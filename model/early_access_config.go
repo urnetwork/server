@@ -17,6 +17,10 @@
 //	      testflight: https://testflight.apple.com/join/...
 //	      play: https://play.google.com/apps/testing/...
 //
+// Only after the final readout and retirement of this beta, the operator
+// may explicitly record final_readout_utc for sidecar in mode off. Never
+// infer a readout from a pause, a run, a request or the act of closing.
+//
 // Every figure here is the program's setting, read from the parsed instance;
 // nothing has a default but zero. The file fails closed. A key it does not
 // know, or YAML that does not parse, leaves every program absent. A program
@@ -95,13 +99,14 @@ type earlyAccessYaml struct {
 
 // Keep the unvalidated file values separate from the runtime settings.
 type earlyAccessProgramYaml struct {
-	Mode           string               `yaml:"mode"`
-	DailyAdmit     int                  `yaml:"daily_admit"`
-	RandomShareBps int                  `yaml:"random_share_bps"`
-	MaxMembers     int                  `yaml:"max_members"`
-	RunAtUtc       string               `yaml:"run_at_utc"`
-	Platforms      []string             `yaml:"platforms"`
-	Links          earlyAccessLinksYaml `yaml:"links"`
+	FinalReadoutUtc *string              `yaml:"final_readout_utc"`
+	Mode            string               `yaml:"mode"`
+	DailyAdmit      int                  `yaml:"daily_admit"`
+	RandomShareBps  int                  `yaml:"random_share_bps"`
+	MaxMembers      int                  `yaml:"max_members"`
+	RunAtUtc        string               `yaml:"run_at_utc"`
+	Platforms       []string             `yaml:"platforms"`
+	Links           earlyAccessLinksYaml `yaml:"links"`
 }
 
 // The optional member links accepted by the config reader.
@@ -121,7 +126,10 @@ type EarlyAccessLinks struct {
 
 // One program as the file sets it, checked. Immutable once parsed.
 type EarlyAccessProgramConfig struct {
-	Program string
+	// A zero value never authorizes retirement. Keep this event private
+	// to the trusted config reader and the independent retention worker.
+	finalReadoutUtc time.Time
+	Program         string
 	// off, dry_run or on (EarlyAccessMode*)
 	Mode string
 	// people the daily job admits a day; zero admits no one
@@ -212,6 +220,13 @@ func ParseEarlyAccessConfig(data []byte, settings *EarlyAccessSettings) (*EarlyA
 		}
 		config.programs[program] = programConfig
 	}
+	if sidecar := config.Program(EarlyAccessProgramSidecar); sidecar != nil && !sidecar.finalReadoutUtc.IsZero() {
+		var extra any
+		if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+			delete(config.programs, EarlyAccessProgramSidecar)
+			problems = append(problems, errors.New("early access: readout requires one configuration document"))
+		}
+	}
 	return config, errors.Join(problems...)
 }
 
@@ -271,36 +286,51 @@ func parseEarlyAccessProgram(program string, programYaml *earlyAccessProgramYaml
 			return nil, fmt.Errorf("links.%s is not an https URL", link.name)
 		}
 	}
+	var readout time.Time
+	if value := programYaml.FinalReadoutUtc; value != nil {
+		if program != EarlyAccessProgramSidecar || programYaml.Mode != EarlyAccessModeOff {
+			return nil, errors.New("final_readout_utc requires the closed sidecar beta")
+		}
+		parsed, err := time.Parse(time.RFC3339, *value)
+		if err != nil || parsed.IsZero() || parsed.Year() < 1 || parsed.UTC().Format(time.RFC3339) != *value ||
+			parsed.Add(DefaultEarlyAccessSettings().ReadoutRetention).Year() > 9999 {
+			return nil, errors.New("final_readout_utc must be a UTC date and time in whole seconds ending in Z")
+		}
+		readout = parsed.UTC()
+	}
 	programConfig := &EarlyAccessProgramConfig{
-		Program:        program,
-		Mode:           programYaml.Mode,
-		DailyAdmit:     programYaml.DailyAdmit,
-		RandomShareBps: programYaml.RandomShareBps,
-		MaxMembers:     programYaml.MaxMembers,
-		RunAtUtc:       time.Duration(runAt.Hour())*time.Hour + time.Duration(runAt.Minute())*time.Minute,
-		Platforms:      platforms,
-		Links:          links,
+		finalReadoutUtc: readout,
+		Program:         program,
+		Mode:            programYaml.Mode,
+		DailyAdmit:      programYaml.DailyAdmit,
+		RandomShareBps:  programYaml.RandomShareBps,
+		MaxMembers:      programYaml.MaxMembers,
+		RunAtUtc:        time.Duration(runAt.Hour())*time.Hour + time.Duration(runAt.Minute())*time.Minute,
+		Platforms:       platforms,
+		Links:           links,
 	}
 	// the digest's encoding: the checked values under fixed names, in a fixed
 	// order (encoding/json writes struct fields in declaration order)
 	encoded, err := json.Marshal(struct {
-		Program        string           `json:"program"`
-		Mode           string           `json:"mode"`
-		DailyAdmit     int              `json:"daily_admit"`
-		RandomShareBps int              `json:"random_share_bps"`
-		MaxMembers     int              `json:"max_members"`
-		RunAtUtc       string           `json:"run_at_utc"`
-		Platforms      []string         `json:"platforms"`
-		Links          EarlyAccessLinks `json:"links"`
+		Program         string           `json:"program"`
+		Mode            string           `json:"mode"`
+		DailyAdmit      int              `json:"daily_admit"`
+		RandomShareBps  int              `json:"random_share_bps"`
+		MaxMembers      int              `json:"max_members"`
+		RunAtUtc        string           `json:"run_at_utc"`
+		Platforms       []string         `json:"platforms"`
+		Links           EarlyAccessLinks `json:"links"`
+		FinalReadoutUtc *string          `json:"final_readout_utc,omitempty"`
 	}{
-		Program:        programConfig.Program,
-		Mode:           programConfig.Mode,
-		DailyAdmit:     programConfig.DailyAdmit,
-		RandomShareBps: programConfig.RandomShareBps,
-		MaxMembers:     programConfig.MaxMembers,
-		RunAtUtc:       runAt.Format("15:04"),
-		Platforms:      programConfig.Platforms,
-		Links:          programConfig.Links,
+		Program:         programConfig.Program,
+		Mode:            programConfig.Mode,
+		DailyAdmit:      programConfig.DailyAdmit,
+		RandomShareBps:  programConfig.RandomShareBps,
+		MaxMembers:      programConfig.MaxMembers,
+		RunAtUtc:        runAt.Format("15:04"),
+		Platforms:       programConfig.Platforms,
+		Links:           programConfig.Links,
+		FinalReadoutUtc: programYaml.FinalReadoutUtc,
 	})
 	if err != nil {
 		return nil, err

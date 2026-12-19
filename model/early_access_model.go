@@ -104,6 +104,9 @@ type EarlyAccessSettings struct {
 	// when the clock does not pass it: PostgreSQL's timestamp resolution, the
 	// least step that still orders after.
 	RequestTimeStep time.Duration
+	// Q-SB-20 starts this interval at the approved UTC readout.
+	// Only the fixed policy default authorizes retirement.
+	ReadoutRetention time.Duration
 }
 
 // Resolve the process default at construction for an unconfigured owner.
@@ -118,6 +121,7 @@ func (self *EarlyAccessSettings) logger() connect.Logger {
 func DefaultEarlyAccessSettings() *EarlyAccessSettings {
 	return &EarlyAccessSettings{
 		ProgramMaxLength:   32,
+		ReadoutRetention:   60 * 24 * time.Hour,
 		PauseCacheTtl:      60 * time.Second,
 		WaitingCacheTtl:    60 * time.Second,
 		CacheReadTimeout:   5 * time.Second,
