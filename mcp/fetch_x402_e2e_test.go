@@ -2,13 +2,17 @@ package mcp
 
 // The fetch tool's x402 path, end to end, over the real stack.
 //
-// A free network at its plan's limit of one hosted proxy asks fetch for a page
-// from a location it holds no proxy for. The call crosses every layer a paying
+// fetch offers an agent a data pack when its network is out of data, the Team
+// month at the plan's proxy cap once x402 sells it, and never the Pro month
+// (owner 2026-12-18: "Team month, once it ships"). Here a free network at its
+// plan's limit of one hosted proxy is told so in plain words, with no terms;
+// then a free network out of data asks fetch for a page, is quoted a data
+// pack, pays, and gets the page. The paid call crosses every layer a paying
 // agent's call crosses: an MCP client over streamable HTTP, the OAuth resource
-// server, the fetch tool, model.AuthNetworkClient's proxy cap,
-// controller.X402TermsFor, controller.X402Purchase against a facilitator, the
-// Pro month grant in Postgres, a newly provisioned hosted proxy, the real proxy
-// ingress, and the local provider's egress to the test web server.
+// server, the fetch tool, controller.X402TermsFor, controller.X402Purchase
+// against a facilitator, the data grant in Postgres, a newly provisioned hosted
+// proxy, the real proxy ingress, and the local provider's egress to the test
+// web server.
 //
 // The client side does what an x402 MCP client does (x402-foundation/x402
 // typescript/packages/mcp and go/mcp/client.go): it reads the PaymentRequired
@@ -353,8 +357,10 @@ func fetchX402TestConfig(t testing.TB, facilitatorUrl string) *controller.X402Co
 	c.Facilitator.Url = facilitatorUrl
 	c.Facilitator.ApiKeyId = "00000000-0000-4000-8000-0000000000e1"
 	c.Facilitator.ApiKeySecret = base64.StdEncoding.EncodeToString(cdpKey)
-	// the Pro month on sale, as x402.yml's skus says it; the sku config's type
-	// is the controller's own, so it is decoded as the vault loader decodes it
+	// the Pro month on sale, as x402.yml's skus says it today, which fetch
+	// never offers an agent; the data packs are pro.yml's (the test's prices);
+	// the sku config's type is the controller's own, so it is decoded as the
+	// vault loader decodes it
 	if err := json.Unmarshal([]byte(`{"pro_1month":{}}`), &c.Skus); err != nil {
 		t.Fatal(err)
 	}
@@ -419,8 +425,12 @@ func TestFetchX402PaymentRequiredPayRetrySucceeds(t *testing.T) {
 		defer controller.SetX402Config(nil)
 		// the settle transaction is synthetic: never book it in Stripe
 		defer controller.Testing_SetX402StripeRecordEnabled(func() bool { return false })()
-		// a Pro month at $5, whatever this environment's pro.yml says
-		defer model.Testing_SetSkuPrices(5, 600*model.Gib, nil)()
+		// the data packs sold over x402 at the test's prices, whatever this
+		// environment's pro.yml says: the 256 GiB pack is the smallest
+		defer model.Testing_SetSkuPrices(5, 600*model.Gib, []model.ProDataCodeSku{
+			{Sku: "data_256gib", Data: 256 * model.Gib, PriceUsd: 0.75, Rails: []string{model.DataRailX402}},
+			{Sku: "data_1tib", Data: model.Tib, PriceUsd: 3, Rails: []string{model.DataRailX402}},
+		})()
 		// the plans' hosted proxy caps as production has them
 		defer model.Testing_SetProxyClientLimits(1, 20)()
 
@@ -457,26 +467,27 @@ func TestFetchX402PaymentRequiredPayRetrySucceeds(t *testing.T) {
 			t.Fatalf("the held proxy was not created: %+v", held.Error)
 		}
 
-		// ---- an agent connected with an OAuth token for that network --------------
+		// ---- agents connected with OAuth tokens -----------------------------------
 		// the fixture vault holds no auth.yml: a signer of the test's own mints
-		// the token and the resource server verifies it
+		// the tokens and the resource server verifies them
 		restoreSigner, err := oauth.Testing_InstallSigner()
 		connect.AssertEqual(t, err, nil)
 		defer restoreSigner()
-		accessToken, _, err := oauth.MintAccessToken(&oauth.MintAccessTokenArgs{
-			UserId:    userId,
-			NetworkId: networkId,
-			ClientId:  fetchTestOAuthClientId,
-			Audience:  McpResource,
-			Scopes:    []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch},
-		})
-		connect.AssertEqual(t, err, nil)
-		session, cleanup := connectFetchTestClient(t, ctx, stack, fetchTestClientOptions{
-			connect: func(serverUrl string, cleanupServer func()) *mcpsdk.ClientSession {
-				return connectTestClientWithToken(t, ctx, serverUrl, accessToken)
-			},
-		})
-		defer cleanup()
+		connectAgent := func(networkId server.Id, userId server.Id) (*mcpsdk.ClientSession, func()) {
+			accessToken, _, err := oauth.MintAccessToken(&oauth.MintAccessTokenArgs{
+				UserId:    userId,
+				NetworkId: networkId,
+				ClientId:  fetchTestOAuthClientId,
+				Audience:  McpResource,
+				Scopes:    []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch},
+			})
+			connect.AssertEqual(t, err, nil)
+			return connectFetchTestClient(t, ctx, stack, fetchTestClientOptions{
+				connect: func(serverUrl string, cleanupServer func()) *mcpsdk.ClientSession {
+					return connectTestClientWithToken(t, ctx, serverUrl, accessToken)
+				},
+			})
+		}
 
 		// a location the network holds no fetch proxy for: the provider itself
 		args := map[string]any{
@@ -484,6 +495,32 @@ func TestFetchX402PaymentRequiredPayRetrySucceeds(t *testing.T) {
 			"location":          stack.providerClientId.String(),
 			"include_resources": includeResourcesNone,
 		}
+
+		// ---- 0. at the proxy cap: the plain refusal, no plan's terms -------------
+		capSession, capCleanup := connectAgent(networkId, userId)
+		capped, err := capSession.CallTool(ctx, &mcpsdk.CallToolParams{Name: "fetch", Arguments: args})
+		connect.AssertEqual(t, err, nil)
+		capCleanup()
+		connect.AssertEqual(t, capped.IsError, true)
+		if terms, _ := fetchX402TestPaymentRequired(t, capped); terms != nil {
+			t.Fatalf("the proxy cap quoted a plan's x402 terms: %s", errorText(capped))
+		}
+		cappedOut := &FetchResult{}
+		connect.AssertEqual(t, unmarshalStructured(t, capped, cappedOut), nil)
+		connect.AssertEqual(t, cappedOut.NextStep, MsgFetchProxyLimitNextStep)
+		connect.AssertEqual(t, strings.Contains(errorText(capped), "pro_1month"), false)
+		verifies, settles, _, _ := facilitator.counts()
+		connect.AssertEqual(t, verifies, 0)
+		connect.AssertEqual(t, settles, 0)
+
+		// ---- a free network out of data, at none of its caps ---------------------
+		networkId = server.NewId()
+		userId = server.NewId()
+		networkName = fmt.Sprintf("x402-mcp-dry-%s", networkId)
+		model.Testing_CreateNetwork(ctx, networkId, networkName, userId)
+		connect.AssertEqual(t, model.GetActiveTransferBalanceByteCount(ctx, networkId), model.ByteCount(0))
+		session, cleanup := connectAgent(networkId, userId)
+		defer cleanup()
 
 		// ---- 1. the call is answered with the x402 MCP PaymentRequired ------------
 		refused, err := session.CallTool(ctx, &mcpsdk.CallToolParams{Name: "fetch", Arguments: args})
@@ -503,11 +540,16 @@ func TestFetchX402PaymentRequiredPayRetrySucceeds(t *testing.T) {
 		connect.AssertEqual(t, unmarshalStructured(t, refused, refusedOut), nil)
 		connect.AssertEqual(t, refusedOut.PaymentRequired != nil, true)
 		connect.AssertEqual(t, strings.Contains(refusedOut.NextStep, `_meta["x402/payment"]`), true)
-		connect.AssertEqual(t, strings.Contains(refusedOut.NextStep, "$5.00"), true)
+		// the smallest pack, which a client at its $1 default cap can pay
+		connect.AssertEqual(t, strings.Contains(refusedOut.NextStep, "$0.75"), true)
+		connect.AssertEqual(t, strings.Contains(refusedOut.NextStep, "over $1"), false)
 		// and content[0].text is the same terms, for a client that reads it there
 		textTerms := &controller.X402PaymentRequiredV2{}
 		connect.AssertEqual(t, json.Unmarshal([]byte(refused.Content[0].(*mcpsdk.TextContent).Text), textTerms), nil)
 		connect.AssertEqual(t, textTerms.Accepts, paymentRequired.Accepts)
+		// the Bazaar's discovery of the tool
+		bazaar, _ := paymentRequired.Extensions["bazaar"].(map[string]any)
+		connect.AssertNotEqual(t, bazaar, nil)
 
 		connect.AssertEqual(t, paymentRequired.X402Version, 2)
 		connect.AssertEqual(t, paymentRequired.Resource.Url, fetchX402Resource)
@@ -515,13 +557,12 @@ func TestFetchX402PaymentRequiredPayRetrySucceeds(t *testing.T) {
 		accepted := paymentRequired.Accepts[0]
 		connect.AssertEqual(t, accepted.Scheme, "exact")
 		connect.AssertEqual(t, accepted.Network, "eip155:8453")
-		connect.AssertEqual(t, accepted.Amount, "5000000")
+		connect.AssertEqual(t, accepted.Amount, "750000")
 		connect.AssertEqual(t, accepted.PayTo, fetchX402TestPayTo)
 		connect.AssertEqual(t, accepted.Asset, "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913")
-		verifies, settles, _, _ := facilitator.counts()
+		verifies, settles, _, _ = facilitator.counts()
 		connect.AssertEqual(t, verifies, 0)
 		connect.AssertEqual(t, settles, 0)
-		connect.AssertEqual(t, model.IsProFresh(ctx, &networkId), false)
 
 		// ---- 2. the agent signs, 3. and repeats the identical call ---------------
 		payment := fetchX402TestSign(t, payer, paymentRequired, accepted)
@@ -556,8 +597,10 @@ func TestFetchX402PaymentRequiredPayRetrySucceeds(t *testing.T) {
 		connect.AssertEqual(t, settlement["network"], "eip155:8453")
 		connect.AssertEqual(t, settlement["payer"], crypto.PubkeyToAddress(payer.PublicKey).Hex())
 
-		// the network is Pro now, by this payment
-		connect.AssertEqual(t, model.IsProFresh(ctx, &networkId), true)
+		// the network holds the pack now, by this payment, and is not Pro
+		connect.AssertEqual(t, model.GetActiveTransferBalanceByteCount(ctx, networkId) <= 256*model.Gib, true)
+		connect.AssertEqual(t, 0 < model.GetActiveTransferBalanceByteCount(ctx, networkId), true)
+		connect.AssertEqual(t, model.IsProFresh(ctx, &networkId), false)
 
 		// ---- 4. success: the page, through a proxy provisioned for the call -------
 		result, out := paid, &FetchResult{}
@@ -565,7 +608,7 @@ func TestFetchX402PaymentRequiredPayRetrySucceeds(t *testing.T) {
 			// the paid call provisioned the proxy, and its device can be
 			// slower to reach the provider than the call's budget, as on any
 			// first call after a proxy is created. The calls after it carry
-			// no payment: the network is Pro and fetch reuses that proxy.
+			// no payment: the network has data and fetch reuses that proxy.
 			t.Logf("the paid call settled and provisioned the proxy, then: %s", errorText(paid))
 			result, out = fetchX402TestUntilOk(t, ctx, session, args, 120*time.Second)
 		} else {
@@ -574,7 +617,7 @@ func TestFetchX402PaymentRequiredPayRetrySucceeds(t *testing.T) {
 		connect.AssertEqual(t, out.Status, 200)
 		connect.AssertEqual(t, strings.Contains(errorText(result), fetchTestPageMarker), true)
 
-		// through a fetch proxy of this network, not the one it held
+		// through a fetch proxy of this network, not the other network's held one
 		handle := &sealedProxyHandle{}
 		binding := identityStateBinding(userId.String(), networkId, fetchTestOAuthClientId, McpResource)
 		connect.AssertEqual(t, unseal(sealLabelProxy, binding, out.SignedProxyId, handle), nil)
@@ -593,8 +636,8 @@ func TestFetchX402PaymentRequiredPayRetrySucceeds(t *testing.T) {
 		connect.AssertEqual(t, len(refusals), 0)
 
 		// the same payment presented again buys nothing more: the
-		// facilitator refuses the used authorization, the call is answered
-		// as payment required with the reason, and the network stays Pro
+		// facilitator refuses the used authorization, and the call is
+		// answered as payment required with the reason
 		replayed, err := session.CallTool(ctx, &mcpsdk.CallToolParams{
 			Name:      "fetch",
 			Arguments: args,
@@ -608,7 +651,7 @@ func TestFetchX402PaymentRequiredPayRetrySucceeds(t *testing.T) {
 		connect.AssertEqual(t, replayTerms.Error, "invalid_exact_evm_payload_authorization_nonce_used")
 		_, settles, _, _ = facilitator.counts()
 		connect.AssertEqual(t, settles, 1)
-		connect.AssertEqual(t, model.IsProFresh(ctx, &networkId), true)
+		connect.AssertEqual(t, model.IsProFresh(ctx, &networkId), false)
 	})
 }
 

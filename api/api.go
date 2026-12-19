@@ -399,7 +399,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/x402/purchase", handlers.X402Purchase),
 		// the agents' skus, one route each, 402 before sign-in, and their
 		// discovery (controller/x402_agent_purchase.go)
-		router.NewRoute("POST", "/x402/agent/([a-z0-9_]+)", handlers.X402AgentPurchase),
+		router.NewRoute("POST", "/x402/agent/([^/]+)", handlers.X402AgentPurchase),
 		router.NewRoute("GET", "/\\.well-known/x402", handlers.X402WellKnown),
 		router.NewRoute("POST", "/device/add", handlers.DeviceAdd),
 		router.NewRoute("POST", "/device/create-share-code", handlers.DeviceCreateShareCode),

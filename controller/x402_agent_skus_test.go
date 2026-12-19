@@ -227,7 +227,7 @@ func TestX402PurchaseWithoutAnAccountIsQuoted402(t *testing.T) {
 
 	routes := router.NewRouter(t.Context(), []*router.Route{
 		router.NewRoute("POST", "/x402/purchase", X402PurchaseHandler),
-		router.NewRoute("POST", "/x402/agent/([a-z0-9_]+)", X402AgentPurchaseHandler),
+		router.NewRoute("POST", "/x402/agent/([^/]+)", X402AgentPurchaseHandler),
 	})
 	purchase := func(target string, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodPost, target, strings.NewReader(body))
@@ -290,4 +290,25 @@ func TestX402WellKnownListsTheAgentSkus(t *testing.T) {
 	}
 	connect.AssertEqual(t, strings.Contains(strings.Join(wellKnown.Resources, " "), "/x402/agent/data_1tib"), true)
 	connect.AssertEqual(t, strings.Contains(strings.Join(wellKnown.Resources, " "), "/x402/agent/compute_credit_5"), true)
+}
+
+// fetch's 402 (owner 2026-12-18: "Team month, once it ships"): at the proxy
+// cap no plan until the Team month is sold, then the Team month; a data pack,
+// the smallest, when out of data; never the Pro month.
+func TestX402FetchOffers(t *testing.T) {
+	t.Cleanup(model.Testing_SetSkuPrices(5, 600*model.Gib, []model.ProDataCodeSku{
+		{Sku: "data_256gib", Data: 256 * model.Gib, PriceUsd: 0.75, Rails: []string{model.DataRailX402}},
+		{Sku: "data_1tib", Data: model.Tib, PriceUsd: 3, Rails: []string{model.DataRailX402}},
+	}))
+	x402AgentTestTeamPrices(t)
+
+	SetX402Config(x402AgentTestConfig(t, X402SkuProMonth))
+	t.Cleanup(func() { SetX402Config(nil) })
+	connect.AssertEqual(t, X402FetchProxyCapSkuId(), "")
+	connect.AssertEqual(t, X402FetchDataSkuId(), "data_256gib")
+	connect.AssertEqual(t, X402FetchPaymentSkuIds(), []string{"data_256gib", "data_1tib"})
+
+	SetX402Config(x402AgentTestConfig(t, X402SkuProMonth, model.TeamX402SkuMonth))
+	connect.AssertEqual(t, X402FetchProxyCapSkuId(), model.TeamX402SkuMonth)
+	connect.AssertEqual(t, X402FetchPaymentSkuIds(), []string{model.TeamX402SkuMonth, "data_256gib", "data_1tib"})
 }

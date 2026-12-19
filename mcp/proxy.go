@@ -91,12 +91,16 @@ func settleFetchPayment(clientSession *session.ClientSession, payment string) (*
 		return nil, err
 	}
 
-	return controller.X402Purchase(
+	// the payment is for one of the skus fetch quotes: the Team month at the
+	// proxy cap once x402 sells it, or a data pack (owner 2026-12-18: "Team
+	// month, once it ships"); never the Pro month
+	return controller.X402PurchaseMatching(
 		clientSession.Ctx,
 		clientSession.ByJwt.NetworkId,
 		payment,
 		// an agent key's token: the key's payment and spend caps hold it
-		&controller.X402PurchaseArgs{SkuId: controller.X402SkuProMonth, ApiKeyId: clientSession.ApiKeyId},
+		&controller.X402PurchaseArgs{ApiKeyId: clientSession.ApiKeyId},
+		controller.X402FetchPaymentSkuIds(),
 		fetchX402Resource,
 	)
 }
@@ -218,10 +222,13 @@ func createProxy(
 			upgrade := &upgradeRequired{
 				message: authClientResult.Error.Message,
 			}
-			if controller.X402Enabled() {
+			// at the plan's proxy cap: the Team month by x402 once it is
+			// sold, and until then no plan's terms at all (owner
+			// 2026-12-18: "Team month, once it ships")
+			if skuId := controller.X402FetchProxyCapSkuId(); controller.X402Enabled() && skuId != "" {
 				terms, err := controller.X402TermsFor(
 					fetchX402Resource,
-					controller.X402SkuProMonth,
+					skuId,
 					authClientResult.Error.Message,
 				)
 				if err == nil {

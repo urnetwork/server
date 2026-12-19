@@ -73,7 +73,7 @@ State is threaded through you, the caller, and every result tells you exactly wh
 - signed_proxy_id names the egress that was used. Pass it back to load more pages from the same location; this is faster and reuses one client instead of opening a new one per call. Keep passing location too, so the egress can be re-established if it expires. Reuse guarantees the same location, not the same exit IP address.
 - cookies carries the site session, so logins and consent banners survive across calls. It is opaque; pass it back unchanged, do not edit or interpret it.
 - continuation appears when the page referenced more resources than fit in one call. Call again passing continuation to collect the rest; url is not needed then.
-- payment_required appears when the network is at its plan's client limit and payment can settle it. Sign the payment it describes and call again with the same arguments plus payment set to the signed payment.
+- payment_required appears when the network is out of data, or at its plan's proxy limit once a plan is sold by payment, and a payment can settle it: a data pack, or the Team month. Sign the payment it describes and call again with the same arguments plus payment set to the signed payment.
 
 Resource discovery is static: the HTML is parsed for references. Content that a page loads with JavaScript is not seen.`,
 	}

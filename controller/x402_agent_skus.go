@@ -618,3 +618,84 @@ func WriteX402ListingSafeShort(w http.ResponseWriter) {
 	w.WriteHeader(http.StatusPaymentRequired)
 	fmt.Fprintf(w, `{"error":%q,"reason":"plan_or_balance_short"}`+"\n", oauth.ListingSafeShortText)
 }
+
+// ----- what fetch's 402 offers -----
+
+// fetch's 402 (owner 2026-12-18: "Team month, once it ships"): at the free
+// plan's proxy cap, the Team month by x402 once x402 sells it, and until then
+// no plan at all; when the network is out of data, a data pack. Never the Pro
+// month. A listing-safe client is offered nothing (mcp/listing_safe.go).
+
+// The sku fetch offers at the plan's proxy cap: the Team month when x402 sells
+// it, else "" (the plain refusal).
+func X402FetchProxyCapSkuId() string {
+	if X402SkuById(model.TeamX402SkuMonth) != nil {
+		return model.TeamX402SkuMonth
+	}
+	return ""
+}
+
+// The data pack fetch offers a network out of data: the smallest x402 sells,
+// which a client at its $1 default cap can pay when it is data_256gib; ""
+// when x402 sells none.
+func X402FetchDataSkuId() string {
+	for _, sku := range x402AgentOffers(X402Skus(), true, &X402AgentNeed{ShortByteCount: 1}, nil) {
+		if sku.Kind == X402SkuKindData {
+			return sku.SkuId
+		}
+	}
+	return ""
+}
+
+// The skus a payment presented on a fetch call may be for: the Team month
+// once sold, and every data pack.
+func X402FetchPaymentSkuIds() []string {
+	skuIds := []string{}
+	if skuId := X402FetchProxyCapSkuId(); skuId != "" {
+		skuIds = append(skuIds, skuId)
+	}
+	for _, sku := range X402Skus() {
+		if sku.Kind == X402SkuKindData {
+			skuIds = append(skuIds, sku.SkuId)
+		}
+	}
+	return skuIds
+}
+
+// Buys, with a payment presented on a retried call, the one of skuIds whose
+// terms for resource it matches: the call quoted one of them, and their
+// prices differ. Matching is local; nothing is verified or settled for a
+// payment that matches none, which is answered 402 with the first sku's terms.
+func X402PurchaseMatching(
+	ctx context.Context,
+	networkId server.Id,
+	payment string,
+	purchase *X402PurchaseArgs,
+	skuIds []string,
+	resource string,
+) (*X402PurchaseResult, error) {
+	decoded, err := x402DecodePayment(payment)
+	if err != nil {
+		return nil, &X402PaymentError{Status: http.StatusBadRequest, Message: x402MalformedText(err)}
+	}
+	var firstTerms *X402Terms
+	for _, skuId := range skuIds {
+		terms, err := X402TermsFor(resource, skuId, "")
+		if err != nil {
+			continue
+		}
+		if firstTerms == nil {
+			firstTerms = terms
+		}
+		if _, err := x402MatchPayment(terms, decoded, purchase.Network); err == nil {
+			matched := *purchase
+			matched.SkuId = skuId
+			return X402Purchase(ctx, networkId, payment, &matched, resource)
+		}
+	}
+	return nil, &X402PaymentError{
+		Status:  http.StatusPaymentRequired,
+		Message: "The payment matches none of the terms this call quoted. Sign one of the quoted terms and call again.",
+		Terms:   firstTerms,
+	}
+}

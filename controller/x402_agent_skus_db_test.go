@@ -290,7 +290,7 @@ func TestX402PurchaseWithoutAnAccountMakesOneAgentNetwork(t *testing.T) {
 		tb.Cleanup(model.Testing_SetAgentSignupSettings(&model.AgentSignupSettings{PaidDailyMax: 5}))
 		routes := router.NewRouter(ctx, []*router.Route{
 			router.NewRoute("POST", "/x402/purchase", X402PurchaseHandler),
-			router.NewRoute("POST", "/x402/agent/([a-z0-9_]+)", X402AgentPurchaseHandler),
+			router.NewRoute("POST", "/x402/agent/([^/]+)", X402AgentPurchaseHandler),
 		})
 		buy := func(target string, payment string) *httptest.ResponseRecorder {
 			r := httptest.NewRequest(http.MethodPost, target, nil)

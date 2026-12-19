@@ -41,7 +41,7 @@ func listingSafeContext(ctx context.Context) bool {
 // The fetch input fields and output fields that carry a payment or its terms.
 var (
 	listingSafeFetchInputFields  = []string{"payment"}
-	listingSafeFetchOutputFields = []string{"x402Version", "error", "resource", "accepts", "payment_required"}
+	listingSafeFetchOutputFields = []string{"x402Version", "error", "resource", "accepts", "payment_required", "extensions"}
 )
 
 // fetch as a listing-safe client sees it: the payment line gone from its

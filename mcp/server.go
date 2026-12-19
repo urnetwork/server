@@ -45,7 +45,7 @@ This server keeps no session state between calls. Anything that must persist is 
 
 3. continuation -- present when a page referenced more resources than fit in one call. Call the same tool again passing continuation to collect the remainder. This is also how a long-running load finishes: each call returns what it completed, and the continuation resumes it.
 
-4. payment_required -- present when the network has hit its plan's concurrent client limit and the limit can be settled by payment. Sign the payment described in that object and repeat the identical call with the additional argument payment set to the signed payment. The upgrade settles inline and the call proceeds. Do not start a separate purchase flow.
+4. payment_required -- present when the network is out of data, or at its plan's proxy limit once a plan is sold by payment, and a payment can settle it: a data pack, or the Team month. Sign the payment described in that object and repeat the identical call with the additional argument payment set to the signed payment. The purchase settles inline and the call proceeds. Do not start a separate purchase flow.
 
 Discard these values when you move to an unrelated task; they expire on their own.`
 
