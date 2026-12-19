@@ -57,6 +57,7 @@ func TestProxyEmbedPreferenceAndPaymentPermissions(t *testing.T) {
 			"POST /preferences/set-epoch-earnings-email",
 		},
 		model.RolePermissionBilling: {
+			"POST /compute/paygo",
 			"POST /stripe/payment-intent",
 			"POST /subscription/stripe/payment-sheet",
 			"POST /pay/gamma/intent",

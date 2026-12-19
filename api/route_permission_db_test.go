@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/urnetwork/sidecar/handler"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
@@ -47,6 +49,7 @@ func testRoleServe(route *router.Route, method string, path string, bearer strin
 // which the route changes for the caller's own user (QD-1716); a personal
 // network's owner reaches both.
 func TestRoleGateAtTheRoutes(t *testing.T) {
+	setComputeApiRead(t, &computeApiLedgerLinked, func() bool { return true })
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		teamId, ownerOfRecordId := server.NewId(), server.NewId()
@@ -105,6 +108,48 @@ func TestRoleGateAtTheRoutes(t *testing.T) {
 		w = testRoleServe(addAuth, http.MethodPost, "/auth/add-auth", personalToken)
 		if !reached {
 			t.Fatalf("a personal owner was refused by the role gate: %d %s", w.Code, w.Body.String())
+		}
+
+		// §48.9. An empty body stops authorized requests at the frame's input
+		// validation, before any setup or payment handler can run.
+		api := router.NewRouter(ctx, Routes())
+		origin := DefaultComputeApiMountSettings().PaygoOrigin
+		billingToken := memberToken(model.NetworkMemberRoleBillingAdmin)
+		setup := func(token string, webOrigin string) *httptest.ResponseRecorder {
+			r := httptest.NewRequest(http.MethodPost, "/compute/paygo", nil)
+			r.Header.Set("Authorization", "Bearer "+token)
+			if webOrigin != "" {
+				r.Header.Set("Origin", webOrigin)
+			}
+			w := httptest.NewRecorder()
+			api.ServeHTTP(w, r)
+			return w
+		}
+		for label, token := range map[string]string{
+			"personal":      personalToken,
+			"owner":         ownerToken,
+			"billing admin": billingToken,
+		} {
+			w := setup(token, origin)
+			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), handler.ComputeApiRefusalBadRequest) {
+				t.Errorf("%s did not reach paygo input validation: %d %s", label, w.Code, w.Body.String())
+			}
+		}
+		for role, token := range map[model.NetworkMemberRole]string{
+			model.NetworkMemberRoleAdmin:        adminToken,
+			model.NetworkMemberRoleNetworkAdmin: memberToken(model.NetworkMemberRoleNetworkAdmin),
+			model.NetworkMemberRoleItAdmin:      memberToken(model.NetworkMemberRoleItAdmin),
+			model.NetworkMemberRoleAuditor:      auditorToken,
+			model.NetworkMemberRoleMember:       memberToken(model.NetworkMemberRoleMember),
+		} {
+			w := setup(token, origin)
+			if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), router.RolePermissionRefusedMessage) {
+				t.Errorf("%s escaped the paygo role gate: %d %s", role, w.Code, w.Body.String())
+			}
+		}
+		w = setup(billingToken, "")
+		if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), handler.ComputeApiRefusalCredentialRefused) {
+			t.Errorf("a billing admin without the web origin: %d %s", w.Code, w.Body.String())
 		}
 	})
 }
