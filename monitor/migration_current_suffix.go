@@ -1275,6 +1275,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// what a wallet challenge was issued for and to which network,
 		// versioned by its position
 		[]snMainnetMigrationContract{walletAuthChallengeBindingMigrationContract()},
+		// the partial index of the paid sweeps, versioned by its position;
+		// the operator prepares it on Main before the migration
+		[]snMainnetMigrationContract{sweepPaymentPaidIndexMigrationContract()},
 		// active child clients by parent, built online, versioned by its
 		// position
 		[]snMainnetMigrationContract{activeChildNetworkClientIndexMigrationContract()},

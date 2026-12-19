@@ -150,17 +150,23 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // (wallet_auth_challenge_binding_schema.go), two nullable columns that every
 // challenge the api that ships with it issues writes and every use reads; a
 // head without them refuses every wallet challenge, so it takes no allowance.
-// Then a parent's active children by the parent, 1074
-// (db_network_client_active_child_index.go), an index built online, which the
-// descendant walk of the release that ships with it reads; that walk reads
-// the parents' devices while the index is missing or invalid, but a head
-// without it leaves every walk on the devices' history, so it takes no
-// allowance. Binaries require the full head 1074. Pinned to this list:
-// whoever appends migration 1075 updates this test, and decides there whether
-// binaries with it run against a head without it.
+// Then the partial index of the paid sweeps, 1074
+// (db_sweep_payment_paid_index.go): an index the operator prepares on Main
+// first, which no statement names, so it takes no allowance. Then the index
+// diet's record of the operator's drop of
+// transfer_escrow_sweep_payment_contract, 1075 (db_index_diet_migrations.go),
+// a DROP INDEX CONCURRENTLY IF EXISTS that no binary reads and that finds
+// nothing on Main; it takes no allowance. Then a parent's active children by
+// the parent, 1076 (db_network_client_active_child_index.go), an index built
+// online, which the descendant walk of the release that ships with it reads;
+// that walk reads the parents' devices while the index is missing or invalid,
+// but a head without it leaves every walk on the devices' history, so it
+// takes no allowance. Binaries require the full head 1076. Pinned to this
+// list: whoever appends migration 1077 updates this test, and decides there
+// whether binaries with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1074 || required != 1074 {
-		t.Fatalf("%d migrations require head %d, want 1074 requiring 1074", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1076 || required != 1076 {
+		t.Fatalf("%d migrations require head %d, want 1076 requiring 1076", count, required)
 	}
 }
 

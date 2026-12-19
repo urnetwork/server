@@ -182,8 +182,6 @@ func TestNetworkConcurrentClientLimitUsesTheEmbedPlanOverride(t *testing.T) {
 	})
 	ctx := context.Background()
 	connect.AssertEqual(t, networkConcurrentClientLimit(ctx, networkId), 5000)
-	// the provider intent's normal client limit follows the same allowance
-	connect.AssertEqual(t, networkNormalClientLimit(ctx, networkId), 5000)
 
 	limit, override := networkClientLimitOverride(ctx, networkId)
 	connect.AssertEqual(t, limit, 5000)

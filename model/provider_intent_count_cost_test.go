@@ -1,5 +1,5 @@
-// The redis cost of a provider intent count, measured as the commands one slot
-// decision or one count runs. On 2026-11-01 the walk over every registry
+// The redis cost of a provider intent count, measured as the commands one
+// intent write or one count runs. On 2026-11-01 the walk over every registry
 // member (two or three commands per member) saturated a redis node for one
 // network of about 950 members.
 package model
@@ -44,13 +44,13 @@ return {counted_calls, counted_result}
 	return
 }
 
-// The commands of one normal slot decision of a failed client (the apply that
-// runs count_clients atomically with its write) and of one network count, in
-// a network of `connectedCount` connected members and half as many provider
-// installs. Half of each are exempt intent clients with a live presence. The
-// measured calls are the production scripts with the production arguments,
-// once the network's index is complete.
-func testingProviderIntentCountCosts(t testing.TB, ctx context.Context, connectedCount int) (decisionCommands int64, countCommands int64) {
+// The commands of one intent write of a failed client (the apply) and of one
+// network count, in a network of `connectedCount` connected members and half
+// as many provider installs. Half of each, and the failed client, are exempt
+// intent clients with a live presence. The measured calls are the production
+// scripts with the production arguments, once the network's index is
+// complete.
+func testingProviderIntentCountCosts(t testing.TB, ctx context.Context, connectedCount int) (writeCommands int64, countCommands int64) {
 	now := server.NowUtc()
 	networkId := server.NewId()
 	noProvideModes := func() (map[ProvideMode]bool, error) {
@@ -88,54 +88,51 @@ func testingProviderIntentCountCosts(t testing.TB, ctx context.Context, connecte
 		CheckTime:   now.Add(DefaultProviderIntentSettings().AttemptAllowance),
 	}
 	testingSetProviderIntentState(t, ctx, networkId, failedId, normal, time.Hour, now)
+	exemptCount += 1
 
-	// every decision finds a free slot and rewrites the same record
-	record, _ := getProviderIntentRecord(ctx, networkId, failedId, now)
-	overLimit := *normal
-	overLimit.Status = ProviderIntentStatusOverLimit
-	decisionArgs := providerIntentApplyArgs(failedId, record, normal.record(), overLimit.record(), 1<<20, normal, now.Add(time.Hour), now, DefaultProviderIntentSettings())
-	// the decisions build the index first, a quarter of the registries or the
-	// build limit per decision; the decision that completes the build reads
-	// the index too, so the decision after it is the one measured
+	// the counts build the index first, a quarter of the registries or the
+	// build limit per count; the count that completes the build reads the
+	// index too, so the count after it is the one measured
 	for builds := 0; testingProviderIntentExemptBuildState(ctx, networkId) != "#ready"; builds += 1 {
-		_, result := testingCountedScript(t, ctx, providerIntentApplyLua, providerIntentKeys(networkId), decisionArgs...)
-		connect.AssertEqual(t, result[0], int64(1))
+		getNetworkConnectedClientCountsAt(ctx, networkId, now)
 		if 4 < builds {
-			t.Fatalf("decisions did not complete the index in %d decisions", builds)
+			t.Fatalf("counts did not complete the index in %d counts", builds)
 		}
 	}
-	decisionCommands, result := testingCountedScript(t, ctx, providerIntentApplyLua, providerIntentKeys(networkId), decisionArgs...)
-	connect.AssertEqual(t, result[0], int64(1))
-	connect.AssertEqual(t, result[2], int64(1))
-
-	countCommands, result = testingCountedScript(t, ctx, providerIntentCountClientsLua, providerIntentKeys(networkId), providerIntentCountArgs(now)...)
+	countCommands, result := testingCountedScript(t, ctx, providerIntentCountClientsLua, providerIntentKeys(networkId), providerIntentCountArgs(now)...)
 	connect.AssertEqual(t, result[0], int64(connectedCount+providerCount+1-exemptCount))
 	connect.AssertEqual(t, result[1], int64(exemptCount))
 	connect.AssertEqual(t, result[2], int64(1))
+
+	// every write rewrites the same record
+	record, _ := getProviderIntentRecord(ctx, networkId, failedId, now)
+	writeArgs := providerIntentApplyArgs(failedId, record, normal.record(), normal, now.Add(time.Hour), now, DefaultProviderIntentSettings())
+	writeCommands, result = testingCountedScript(t, ctx, providerIntentApplyLua, providerIntentKeys(networkId), writeArgs...)
+	connect.AssertEqual(t, result[0], int64(1))
 	return
 }
 
-// A slot decision and a count run the same handful of redis commands in a
+// An intent write and a count run the same handful of redis commands in a
 // network of 49 registry members and of 1537, where the walk over every member
 // ran two or three commands per member.
 func TestProviderIntentCountCostIndependentOfNetworkSize(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 
-		smallDecision, smallCount := testingProviderIntentCountCosts(t, ctx, 32)
-		largeDecision, largeCount := testingProviderIntentCountCosts(t, ctx, 1024)
+		smallWrite, smallCount := testingProviderIntentCountCosts(t, ctx, 32)
+		largeWrite, largeCount := testingProviderIntentCountCosts(t, ctx, 1024)
 		t.Logf(
-			"redis commands per decision: %d (49 members), %d (1537 members); per count: %d, %d",
-			smallDecision,
-			largeDecision,
+			"redis commands per write: %d (49 members), %d (1537 members); per count: %d, %d",
+			smallWrite,
+			largeWrite,
 			smallCount,
 			largeCount,
 		)
 
-		connect.AssertEqual(t, largeDecision, smallDecision)
+		connect.AssertEqual(t, largeWrite, smallWrite)
 		connect.AssertEqual(t, largeCount, smallCount)
-		if 48 < smallDecision || 13 < smallCount {
-			t.Fatalf("redis commands per decision %d (want at most 48), per count %d (want at most 13)", smallDecision, smallCount)
+		if 35 < smallWrite || 13 < smallCount {
+			t.Fatalf("redis commands per write %d (want at most 35), per count %d (want at most 13)", smallWrite, smallCount)
 		}
 	})
 }

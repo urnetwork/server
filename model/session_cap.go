@@ -98,11 +98,11 @@ func Testing_SetMaxSessions(maxSessions int) func() {
 
 // The session cap exempts exactly the clients the concurrent client limit
 // exempts (owner decision 2026-11-18, ~23:50Z): a top-level client that
-// declared provide intent, while its qualification (a registered Public
-// provide key, a passing egress probe, the reliability floor) is pending or
-// qualified and its intent connection is live: ClientCapExemptUntil, the one
-// predicate both apply. A client with only a Stream key (every connected app),
-// a hosted proxy, and a network-only or friends-and-family provider count.
+// declared provide intent, while its intent record and its intent connection
+// are live, whatever its qualification (owner decision 2026-12-19):
+// ClientCapExemptUntil, the one predicate both apply. A client with only a
+// Stream key (every connected app), a hosted proxy, and a network-only or
+// friends-and-family provider count.
 //
 // A provider install, a top-level client created with provide intent, skips
 // the creation gates of the client limits (AuthNetworkClientArgs.ProvideIntent)
@@ -177,11 +177,10 @@ const clientCapSessionMirrorRenewMargin = providerInstallSessionExemptTimeout / 
 // mirrorClientCapSessionExemption records a top-level client's exemption from
 // the client caps on its own session (session.UpdateSessionCapExemption) after
 // a write of its intent state: the same predicate, read after the write. An
-// observation (a presence refresh) records it only when the client's status
-// is exempt and the recorded end is near. Best effort: a failure leaves the
-// recorded end to lapse, and the client's next intent write or mint records it
-// again.
-func mirrorClientCapSessionExemption(ctx context.Context, networkId server.Id, clientId server.Id, observation bool, exemptStatus bool) {
+// observation (a presence refresh) records it only when the recorded end is
+// near. Best effort: a failure leaves the recorded end to lapse, and the
+// client's next intent write or mint records it again.
+func mirrorClientCapSessionExemption(ctx context.Context, networkId server.Id, clientId server.Id, observation bool) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			glog.Infof("[session]client cap exemption of %s not recorded: %v\n", clientId, recovered)
@@ -194,7 +193,7 @@ func mirrorClientCapSessionExemption(ctx context.Context, networkId server.Id, c
 	if cached && now.Sub(entry.at) >= clientCapSessionMirrorEntryAge {
 		cached = false
 	}
-	if observation && cached && (entry.sessionId == nil || !exemptStatus || clientCapSessionMirrorRenewMargin < entry.end.Sub(now)) {
+	if observation && cached && (entry.sessionId == nil || clientCapSessionMirrorRenewMargin < entry.end.Sub(now)) {
 		return
 	}
 	if !cached {
