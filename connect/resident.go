@@ -955,6 +955,9 @@ type Exchange struct {
 	// Nil in production; registration tests wait for a resident's teardown,
 	// its peer registration cleanup included, to finish.
 	afterResidentTeardownForTest func(*Resident)
+	// Nil in production; teardown tests observe when a resident's teardown
+	// starts to wait for its registration heartbeat to stop.
+	beforeResidentRegistrationRefreshJoinForTest func(*Resident)
 	// Nil in production; refresh tests replace a resident's registration
 	// refresh and observe when each one comes.
 	refreshResidentRegistrationForTest func(*Resident) bool

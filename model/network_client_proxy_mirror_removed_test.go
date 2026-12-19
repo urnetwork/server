@@ -1,0 +1,76 @@
+// A proxy device config's Redis mirror stays removed after its config's
+// removal, whatever mirror write was on its way.
+package model
+
+import (
+	"context"
+	"encoding/json"
+	"testing"
+
+	"github.com/urnetwork/connect"
+
+	"github.com/urnetwork/server"
+)
+
+// Creates a config, and returns it with the json a writer read for it
+// (a move of its exit, an auth-client, a migration) before any removal.
+func testingProxyDeviceConfigRead(t testing.TB, ctx context.Context, clientId server.Id) (*ProxyDeviceConfig, []byte) {
+	t.Helper()
+	proxyDeviceConfig := &ProxyDeviceConfig{}
+	proxyDeviceConfig.ClientId = clientId
+	proxyDeviceConfig.ProxyDeviceMode = ProxyDeviceModeDevice
+	connect.AssertEqual(t, CreateProxyDeviceConfig(ctx, proxyDeviceConfig), nil)
+	connect.AssertEqual(t, GetProxyDeviceConfig(ctx, proxyDeviceConfig.ProxyId) != nil, true)
+	configJson, err := json.Marshal(proxyDeviceConfig)
+	connect.AssertEqual(t, err, nil)
+	return proxyDeviceConfig, configJson
+}
+
+// Reports whether the proxy's mirror holds a config.
+func testingProxyDeviceConfigMirrored(ctx context.Context, proxyId server.Id) (mirrored bool) {
+	server.Redis(ctx, func(r server.RedisClient) {
+		count, err := r.Exists(ctx, proxyDeviceConfigKey(proxyId)).Result()
+		server.Raise(err)
+		mirrored = count == 1
+	})
+	return
+}
+
+// A writer writes the mirror after its transaction commits. Its config's
+// removal (RemoveProxyDeviceConfig, as a ban's) deleted the row and the
+// mirror in between, and the write landed after the delete: the removed
+// config was back in the mirror for its ttl (72 h), and GetProxyDeviceConfig
+// served it. Now the write lands as nothing.
+func TestProxyDeviceConfigMirrorWriteAfterRemovalWritesNothing(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		proxyDeviceConfig, configJson := testingProxyDeviceConfigRead(t, ctx, server.NewId())
+		proxyId := proxyDeviceConfig.ProxyId
+
+		RemoveProxyDeviceConfig(ctx, proxyId)
+		connect.AssertEqual(t, GetProxyDeviceConfig(ctx, proxyId) == nil, true)
+
+		// the writer's mirror write, on its way since before the removal
+		setProxyDeviceConfigMirror(ctx, proxyId, configJson)
+		connect.AssertEqual(t, testingProxyDeviceConfigMirrored(ctx, proxyId), false)
+		connect.AssertEqual(t, GetProxyDeviceConfig(ctx, proxyId) == nil, true)
+	})
+}
+
+// The same for a removal by the client reap (removeProxyDeviceConfigsForClientIds).
+func TestProxyDeviceConfigMirrorWriteAfterReapWritesNothing(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		clientId := server.NewId()
+		proxyDeviceConfig, configJson := testingProxyDeviceConfigRead(t, ctx, clientId)
+		proxyId := proxyDeviceConfig.ProxyId
+
+		connect.AssertEqual(t, removeProxyDeviceConfigsForClientIds(ctx, []server.Id{clientId}), []server.Id{proxyId})
+		connect.AssertEqual(t, GetProxyDeviceConfig(ctx, proxyId) == nil, true)
+
+		// the writer's mirror write, on its way since before the reap
+		setProxyDeviceConfigMirror(ctx, proxyId, configJson)
+		connect.AssertEqual(t, testingProxyDeviceConfigMirrored(ctx, proxyId), false)
+		connect.AssertEqual(t, GetProxyDeviceConfig(ctx, proxyId) == nil, true)
+	})
+}
