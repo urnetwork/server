@@ -5,6 +5,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"crypto/hpke"
 	"crypto/sha256"
@@ -48,7 +49,7 @@ func TestE2eUserPay7BrokerStop(t *testing.T) {
 			t.Fatalf("set payment stop: %+v, %v", incident, err)
 		}
 
-		inference := sidecar.NewId()
+		inference := world.stoppedInference()
 		search := userPayStoppedSearch(t, world)
 		world.requireStoppedAuthorizations(ctx, caller, inference, search)
 		local, closeLocal := openPay3WalletLocalHarness(ctx, t, caller.device.Sidecar(), model)
@@ -69,7 +70,13 @@ func TestE2eUserPay7BrokerStop(t *testing.T) {
 		world.awaitCaller(ctx, caller.device)
 		requireUserPayStopped(ctx, t, computeservice.NewComputeChainStop(db), userPayGammaConfig(t), incident)
 		world.requireStoppedAuthorizations(ctx, caller, inference, search)
-		world.requireStoppedAuthorizations(ctx, caller, sidecar.NewId(), userPayStoppedSearch(t, world))
+		freshInference := world.stoppedInference()
+		freshSearch := userPayStoppedSearch(t, world)
+		if bytes.Equal(inference.RequestId, freshInference.RequestId) || bytes.Equal(search.RequestId, freshSearch.RequestId) ||
+			inference.Nonce == freshInference.Nonce || bytes.Equal(search.SealedPayee, freshSearch.SealedPayee) {
+			t.Fatal("the fresh calls reused their request identity, nonce or sealed payee")
+		}
+		world.requireStoppedAuthorizations(ctx, caller, freshInference, freshSearch)
 		after, err := client.Balance(ctx)
 		if err != nil || after == nil || after.Version != funded.Version || after.BalanceNanoUsd != funded.BalanceNanoUsd ||
 			after.AvailableNanoUsd != funded.AvailableNanoUsd || after.HeldNanoUsd != 0 {
@@ -107,14 +114,28 @@ func userPayStoppedSearch(t testing.TB, world *directComputeWorld) *protocol.Com
 	}
 }
 
+// Capture the nonce together with the request ID and body. A retry uses
+// this exact message even when the replacement broker starts later.
+func (self *directComputeWorld) stoppedInference() *protocol.InferAuthorizeRequest {
+	digest := sha256.Sum256([]byte("{}"))
+	return &protocol.InferAuthorizeRequest{
+		RequestId: sidecar.NewId().Bytes(), Model: directFixtureModel, CatalogVersion: 1, BodySha256: digest[:],
+		MaxInputTokens: 1000, MaxOutputTokens: 500, Nonce: self.clock.Now().UnixNano(),
+	}
+}
+
 // Require a paused response from each route, with neither credentials nor
 // a paid operation. An unavailable signer would return a different code.
-func (self *directComputeWorld) requireStoppedAuthorizations(ctx context.Context, caller *directComputeCaller, inference sidecar.Id, search *protocol.ComputeSearchAuthorizeRequest) {
+func (self *directComputeWorld) requireStoppedAuthorizations(ctx context.Context, caller *directComputeCaller, inference *protocol.InferAuthorizeRequest, search *protocol.ComputeSearchAuthorizeRequest) {
 	t := self.t
 	t.Helper()
 	assertPaused := func(path string, request, reply proto.Message) {
 		t.Helper()
-		err := caller.Broker.Post(ctx, path, request, reply, 0)
+		body := proto.Clone(request)
+		err := caller.Broker.Post(ctx, path, body, reply, 0)
+		if !proto.Equal(body, request) {
+			t.Fatalf("the caller changed the stored authorization body on %s", path)
+		}
 		var refusal *sidecar.ComputeServiceError
 		if !errors.As(err, &refusal) || refusal.Route != "POST "+path || refusal.Status != http.StatusServiceUnavailable ||
 			refusal.Code != string(computeservice.ComputeRefusalPaused) || refusal.Reason != "" ||
@@ -122,11 +143,7 @@ func (self *directComputeWorld) requireStoppedAuthorizations(ctx context.Context
 			t.Fatalf("%s did not return a paused refusal without credentials: %v", path, err)
 		}
 	}
-	digest := sha256.Sum256([]byte("{}"))
-	assertPaused("/v1/infer/authorize", &protocol.InferAuthorizeRequest{
-		RequestId: inference.Bytes(), Model: directFixtureModel, CatalogVersion: 1, BodySha256: digest[:],
-		MaxInputTokens: 1000, MaxOutputTokens: 500, Nonce: self.clock.Now().UnixNano(),
-	}, &protocol.InferAuthorizeAnswer{})
+	assertPaused("/v1/infer/authorize", inference, &protocol.InferAuthorizeAnswer{})
 	assertPaused("/v1/search/authorize", search, &protocol.ComputeSearchAuthorizeResponse{})
 	self.ledger.stateLock.Lock()
 	holds := len(self.ledger.holds)
