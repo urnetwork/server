@@ -25,5 +25,11 @@ var indexDietMigrationContracts = migrationCatalogValue(func() []snMainnetMigrat
 		// lost it to the operator's drop (bringyourctl db drop-escrow-balance-index)
 		migrationCurrentSuffix(server.IndexDietMigrationVersion(server.IndexDietEscrowBalanceIndexDrop), "unread full escrow balance index removed for the unsettled partial index",
 			migrationIndexRemoved("transfer_escrow", "transfer_escrow_balance_contract")),
+		// retires the v597 index artifact; Main's partitioned
+		// transfer_escrow_sweep lost it to the operator's drop (bringyourctl db
+		// drop-sweep-payment-index) once the partial index of the paid sweeps
+		// was valid on every partition
+		migrationCurrentSuffix(server.IndexDietMigrationVersion(server.IndexDietSweepPaymentContractIndexDrop), "full sweep payment index removed for the partial index of the paid sweeps",
+			migrationIndexRemoved("transfer_escrow_sweep", "transfer_escrow_sweep_payment_contract")),
 	}
 })

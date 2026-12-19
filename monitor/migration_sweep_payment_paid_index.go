@@ -14,8 +14,9 @@ const sweepPaymentPaidIndexPredicate = "(payment_id IS NOT NULL)"
 // drops the ONLY of a contract table's parent: present only once valid and
 // ready (on a partitioned parent, attached on every partition), with its
 // complete definition and predicate. The full index it replaces,
-// transfer_escrow_sweep_payment_contract (v597), stays required until the
-// index diet records the operator's drop of it.
+// transfer_escrow_sweep_payment_contract (v597), is required up to the index
+// diet's record of the operator's drop of it, which retires the v597 artifact
+// (migration_index_diet.go).
 var sweepPaymentPaidIndexMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
 	return migrationCurrentSuffix(
 		server.SweepPaymentPaidIndexMigrationVersion(),
