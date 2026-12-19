@@ -126,3 +126,35 @@ func TestNewMetricsIsTheProcesss(t *testing.T) {
 		t.Fatal("the process's metrics are not on the default registry")
 	}
 }
+
+// All five counters scrape under the inventory names and carry only the
+// provider and the catalog model or decision. No per-call dimensions.
+func TestMetricsDirectOverrunsScrape(t *testing.T) {
+	registry := prometheus.NewRegistry()
+	metrics := newMetrics(registry)
+	const prefix = "urnetwork_compute_direct_"
+	for _, suffix := range []string{"settled_total", "mismatches_total", "overruns_total", "overrun_nano_usd_total"} {
+		metrics.Counter(prefix+suffix, "direct calls", "provider", "model").Add(1, "engy", "other")
+	}
+	metrics.Counter(prefix+"overrun_answers_total", "provider choices", "provider", "answer").Add(1, "engy", "pause")
+	families, err := registry.Gather()
+	if err != nil || len(families) != 5 {
+		t.Fatalf("families %d: %v", len(families), err)
+	}
+	for _, family := range families {
+		if !strings.HasPrefix(family.GetName(), prefix) || len(family.GetMetric()) != 1 {
+			t.Fatalf("metric %v", family)
+		}
+		metric := family.GetMetric()[0]
+		if len(metric.GetLabel()) != 2 || metric.GetCounter().GetValue() != 1 {
+			t.Fatalf("counter %v", metric)
+		}
+		labels := map[string]string{}
+		for _, label := range metric.GetLabel() {
+			labels[label.GetName()] = label.GetValue()
+		}
+		if labels["provider"] != "engy" || labels["model"] != "other" && labels["answer"] != "pause" {
+			t.Errorf("labels %v", labels)
+		}
+	}
+}

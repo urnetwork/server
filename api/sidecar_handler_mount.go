@@ -1,6 +1,6 @@
 package api
 
-// sidecar/handler's api/compute routes on api (DESIGN-COMPUTE §14.3; CSRV-M12-04): §14.3's eleven api/compute rows and
+// sidecar/handler's api/compute routes on api (DESIGN-COMPUTE §14.3; CSRV-M12-04): §14.3's thirteen api/compute rows and
 // §48.17's two (below), each a router.Route under the session's auth, served by the handler frame (sidecar/handler's
 // compute_api.go, BAL-M12-06), which checks the caller's rights (§9.10) and the request's shape before the route's
 // handler runs, or answers 501 not_built for a route no task has registered:
@@ -9,6 +9,7 @@ package api
 //	POST /compute/checkout        GET  /compute/statement       POST /compute/promo/redeem
 //	GET  /compute/paygo      GET  /compute/spend           GET  /compute/terms
 //	POST /compute/paygo                                    POST /compute/terms
+//	GET  /compute/overruns       POST /compute/overruns
 //
 // and DESIGN-SECOND-PASS.md §48.17's enclave month reserve, GET and POST /compute/reserve (tier-month-reserve-shapes).
 //
@@ -33,8 +34,8 @@ package api
 //     role that membership's, an Owner for a personal network's own;
 //     - on Community (D-CACL-9; owner decision 816), a network whose tier is free while model's Community switch is
 //     on, as the compute block's broker judges it, api holds no projection: a bound client JWT is the network's
-//     client with no member, role or consent, which reads the balance alone, and never 503 for a state api will not
-//     load; the network's own credential, the owner's sign-in, carries the Community mark, by which the frame lets it
+//     client with no member, role or consent. It reads the balance and its own overruns, and can send the provider
+//     choice authorized by the device's signed policy (§44.7). The owner's sign-in carries the Community mark, by which the frame lets it
 //     read the spend view when it is the personal owner's sign-in. The personal owner's id is also the member id
 //     used for billing;
 //     - any other credential, an API key scoped short of billing or an unsigned identity, as an agent's, which no
@@ -191,6 +192,8 @@ func computeApiRoutes() []*router.Route {
 		router.NewRoute("GET", "/compute/paygo", mount.handler(http.MethodGet, "/compute/paygo")),
 		router.NewRoute("POST", "/compute/paygo", mount.handler(http.MethodPost, "/compute/paygo")),
 		router.NewRoute("GET", "/compute/charges", mount.handler(http.MethodGet, "/compute/charges")),
+		router.NewRoute("GET", "/compute/overruns", mount.handler(http.MethodGet, "/compute/overruns")),
+		router.NewRoute("POST", "/compute/overruns", mount.handler(http.MethodPost, "/compute/overruns")),
 		router.NewRoute("GET", "/compute/statement", mount.handler(http.MethodGet, "/compute/statement")),
 		router.NewRoute("GET", "/compute/spend", mount.handler(http.MethodGet, "/compute/spend")),
 		router.NewRoute("POST", "/compute/refund", mount.handler(http.MethodPost, "/compute/refund")),
@@ -308,7 +311,7 @@ func (self *computeApiMount) callerOf(clientSession *session.ClientSession) (*ha
 		return nil, &computeApiMountRefusal{status: http.StatusForbidden, code: handler.ComputeApiRefusalCredentialRefused}
 	}
 	if computeApiNetworkCommunity(ctx, networkId) {
-		// no admission of a Community network's sidecar is held here: its client, and no person's surface (D-CACL-9)
+		// Only the active binding is known here. Policy checks run locally on Community.
 		return &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialSidecar, NetworkId: networkId, SidecarId: &sidecarId, Community: true}, nil
 	}
 	state, loaded := computeApiVerifiedState(networkId)

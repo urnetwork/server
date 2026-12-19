@@ -161,7 +161,7 @@ func TestDeletedNetworkSidecarTablesAreNamedOnce(t *testing.T) {
 var (
 	deletedNetworkOwedGoneTables = []string{
 		"network_dns_custom_host", "network_tls_account", "mail_dns_check", "smtp_dmarc_source",
-		"compute_terms", "compute_auto_renew", "compute_abuse_hold", "compute_direct_mismatch",
+		"compute_terms", "compute_auto_renew", "compute_abuse_hold", "compute_overrun_question", "compute_direct_mismatch",
 	}
 	deletedNetworkOwedKeptTables = []string{"compute_account", "compute_charge_total", "compute_charge_pruned",
 		// entry 23's (DESIGN-SECOND-PASS.md §48.17), owed until the closure cancels their subscriptions
@@ -248,6 +248,7 @@ func addDeletedNetworkComputeRows(t testing.TB, ctx context.Context, networkId s
 			server.NewId(),
 			networkId,
 		))
+		server.RaisePgResult(tx.Exec(ctx, `INSERT INTO compute_overrun_question (network_id,provider,paused,revision) VALUES ($1,2,true,2)`, networkId))
 		// a compute tier bought in a store and pay as you go on Stripe (DESIGN-SECOND-PASS.md §48.17)
 		server.RaisePgResult(tx.Exec(
 			ctx,
