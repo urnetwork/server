@@ -113,6 +113,8 @@ func TestMailDnsStrictManualConsent(t *testing.T) {
 			}
 		})
 		job.Interfaces = nil
+		// Loss of the inventory requires a fresh poll after the successful one.
+		now = now.Add(time.Microsecond)
 		if err := job.check(ctx, networkId, root, &MailDnsPass{Before: now}, now); err != nil {
 			t.Fatal(err)
 		}

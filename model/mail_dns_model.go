@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/urnetwork/sidecar"
 )
 
 // Public DNS facts only. The session's network selects the rows.
@@ -17,18 +19,19 @@ type MailRecords struct {
 
 // Group the displayed records and next action for a single domain.
 type MailDomain struct {
-	Departed   int64               `json:"departed,omitempty"`
-	Management string              `json:"management,omitempty"`
-	Stage      string              `json:"stage,omitempty"`
-	Since      int64               `json:"since,omitempty"`
-	Hold       string              `json:"hold,omitempty"`
-	History    []*MailRecordChange `json:"history,omitempty"`
-	Domain     string              `json:"domain"`
-	Kind       string              `json:"kind"`
-	Prompt     string              `json:"prompt"`
-	Device     string              `json:"device"`
-	Checked    int64               `json:"checked"`
-	Records    []*MailRecord       `json:"records"`
+	Departed     int64               `json:"departed,omitempty"`
+	Management   string              `json:"management,omitempty"`
+	Stage        string              `json:"stage,omitempty"`
+	Since        int64               `json:"since,omitempty"`
+	Hold         string              `json:"hold,omitempty"`
+	Observations []*MailRecordChange `json:"observations,omitempty"`
+	History      []*MailRecordChange `json:"history,omitempty"`
+	Domain       string              `json:"domain"`
+	Kind         string              `json:"kind"`
+	Prompt       string              `json:"prompt"`
+	Device       string              `json:"device"`
+	Checked      int64               `json:"checked"`
+	Records      []*MailRecord       `json:"records"`
 }
 
 // Show the expected and observed answers together with the reason for any difference.
@@ -56,8 +59,10 @@ type MailDnsSettings struct {
 	SecondRetry   time.Duration
 	Daily         time.Duration
 	RepairMinimum int
-	HistoryDays   int
-	DepartureDays int
+	// Current UTC calendar window and transition limit, shared with the enrolled reader.
+	HistoryDays      int
+	ObservationLimit int
+	DepartureDays    int
 	// Worker and monitor schedules. The worker's own DNS queries use a shorter deadline.
 	WorkerTimeout   time.Duration
 	MonitorInterval time.Duration
@@ -92,12 +97,13 @@ type MailDnsSettings struct {
 
 // Set the initial polling intervals and the bounds used by the repair worker.
 func DefaultMailDnsSettings() *MailDnsSettings {
+	history := sidecar.DefaultMailRecordHistorySettings()
 	return &MailDnsSettings{
 		BatchSize: 64, CheckTimeout: 10 * time.Second, StaleAfter: 10 * time.Minute,
 		NowInterval: time.Minute, PollInterval: 30 * time.Second, PollDuration: 10 * time.Minute,
 		GraceLimit: 24 * time.Hour, FirstRetry: time.Hour, SecondRetry: 6 * time.Hour,
 		Daily: 24 * time.Hour, RepairMinimum: 50,
-		HistoryDays: 30, DepartureDays: 90,
+		HistoryDays: history.HistoryDays, ObservationLimit: history.ObservationLimit, DepartureDays: 90,
 		WorkerTimeout: 15 * time.Minute, MonitorInterval: time.Hour, ResolverTimeout: 2 * time.Second,
 		JitterBuckets: 1000, JitterScale: 20000, RepairDenominator: 100,
 		DnsUdpMaxBytes: 512, DnsEdnsMaxBytes: 1232, SpfMaxBytes: 450, DmarcMaxBytes: 255,

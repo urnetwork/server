@@ -187,7 +187,9 @@ func (self *MailRecords) recentChanges(ctx context.Context, tx server.PgTx, netw
 	if len(targets) == 0 {
 		return
 	}
-	cutoff := now.AddDate(0, 0, -DefaultMailDnsSettings().HistoryDays)
+	settings := DefaultMailDnsSettings()
+	cutoff := now.UTC().AddDate(0, 0, -settings.HistoryDays)
+	settings.projectObservations(ctx, tx, networkId, targets, admin, cutoff, now)
 	rows, err := tx.Query(ctx, `
         SELECT target_id, action, event_time FROM network_admin_event
         WHERE network_id=$1 AND target_kind=$2 AND result=$3 AND target_id IS NOT NULL

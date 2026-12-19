@@ -269,4 +269,5 @@ func departMailDomainInTx(ctx context.Context, tx server.PgTx, networkId server.
 			repair_pass = NULL, repair_kind = NULL
 		WHERE network_id = $1 AND domain = $2 AND kind = 'custom' AND depart_time IS NULL
 	`, networkId, strings.TrimSuffix(domain, "."), now))
+	removeDepartedObservations(ctx, tx, networkId, strings.TrimSuffix(domain, "."), now)
 }
