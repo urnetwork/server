@@ -34,6 +34,7 @@ import (
 	voied25519 "github.com/oasisprotocol/curve25519-voi/primitives/ed25519"
 	"github.com/oasisprotocol/curve25519-voi/primitives/sr25519"
 	"github.com/vedhavyas/go-subkey/v2"
+	"golang.org/x/crypto/blake2b"
 	"golang.org/x/crypto/sha3"
 )
 
@@ -607,17 +608,16 @@ func TestBittensorAddressParity(t *testing.T) {
 		check(decredbase58.Encode(walletParityBytes(rng, size)))
 	}
 	// the two-byte spelling of prefix 42, which the reference decodes and
-	// spells otherwise
+	// spells otherwise, so one key would have two addresses
 	payload := append([]byte{0x4a, 0x80}, walletParityBytes(rng, 32)...)
-	for _, address := range []string{"", "1", strings.Repeat("1", 35), decredbase58.Encode(append(payload, walletParitySs58Sum(payload)...))} {
+	sum := blake2b.Sum512(append([]byte("SS58PRE"), payload...))
+	twoBytes := decredbase58.Encode(append(payload, sum[:2]...))
+	if format, _, err := subkey.SS58Decode(twoBytes); err != nil || format != 42 {
+		t.Errorf("the reference decodes %q to format %d, %v", twoBytes, format, err)
+	}
+	for _, address := range []string{"", "1", strings.Repeat("1", 35), twoBytes} {
 		check(address)
 	}
-}
-
-func walletParitySs58Sum(payload []byte) []byte {
-	// go-subkey's address ends on the sum
-	sum := decredbase58.Decode(subkey.SS58Encode(payload[2:], uint16(payload[0]&0x3f)<<2|uint16(payload[1]>>6)))
-	return sum[len(sum)-2:]
 }
 
 // Compares VerifySolanaSignature with the references. Returns the verdict.
