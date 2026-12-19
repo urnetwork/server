@@ -136,22 +136,18 @@ func TestMailDnsPlatformCacheAndAuthority(t *testing.T) {
 		{name: "negative", prior: model.MailDnsObservation{State: "ok", ReplacedTtl: time.Hour, SoaTtl: 5 * time.Hour, SoaMinimum: 3 * time.Hour}, grace: 3 * time.Hour},
 		{name: "capped", prior: model.MailDnsObservation{State: "ok", ReplacedTtl: 48 * time.Hour}, grace: 24 * time.Hour},
 	} {
-		if !t.Run(test.name, func(t *testing.T) {
-			evidence := model.MailDnsEvidence{Authorities: []model.MailDnsObservation{test.prior}, Validators: [2]model.MailDnsObservation{ok, ok}}
-			window := (mailDnsWindow{}).observe(start.Add(-time.Hour), "root", evidence, limits)
-			evidence.Authorities[0] = bad
-			for _, elapsed := range []time.Duration{0, test.grace - time.Nanosecond, test.grace, test.grace + time.Hour - time.Nanosecond} {
-				window = window.observe(start.Add(elapsed), "root", evidence, limits)
-				if window.alarm {
-					t.Fatalf("alarm too early at %v", elapsed)
-				}
+		evidence := model.MailDnsEvidence{Authorities: []model.MailDnsObservation{test.prior}, Validators: [2]model.MailDnsObservation{ok, ok}}
+		window := (mailDnsWindow{}).observe(start.Add(-time.Hour), "root", evidence, limits)
+		evidence.Authorities[0] = bad
+		for _, elapsed := range []time.Duration{0, test.grace - time.Nanosecond, test.grace, test.grace + time.Hour - time.Nanosecond} {
+			window = window.observe(start.Add(elapsed), "root", evidence, limits)
+			if window.alarm {
+				t.Fatalf("%s: alarm too early at %v", test.name, elapsed)
 			}
-			window = window.observe(start.Add(test.grace+time.Hour), "root", evidence, limits)
-			if !window.alarm {
-				t.Fatal("two hourly failures past TTL did not page")
-			}
-		}) {
-			return
+		}
+		window = window.observe(start.Add(test.grace+time.Hour), "root", evidence, limits)
+		if !window.alarm {
+			t.Fatalf("%s: two hourly failures past TTL did not page", test.name)
 		}
 	}
 	evidence := model.MailDnsEvidence{Authorities: []model.MailDnsObservation{ok}, Validators: [2]model.MailDnsObservation{ok, bogus}}
