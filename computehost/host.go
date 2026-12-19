@@ -111,6 +111,9 @@ type HostClusters interface {
 
 // The seams a test, or the change that lands a missing one, fills. Each nil takes the block's own.
 type HostDeps struct {
+	// No enclave routes are installed without the independent C3
+	// authorities and explicitly enabled provider in the engine.
+	Enclaves *computeservice.ComputeEnclaveInstallation
 	// The newest verified policy, the deployment's provider transport and the selected
 	// account bindings. Without them the TEE routes cannot reserve or dispatch.
 	Policy             func() *sidecar.ComputePolicy
@@ -236,20 +239,21 @@ func NewHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSetti
 		regionLookup = hostRegionLookup{}
 	}
 	engine, err := computeservice.NewComputeEngine(ctx, host, hostComputeSettings(settings.Compute), &computeservice.ComputeEngineDeps{
-		SearchRecoveryHeld: self.recoveryHeld,
-		Policy:             deps.Policy,
-		ProviderHttpClient: deps.ProviderHttpClient,
-		HotkeySigner:       deps.HotkeySigner,
-		Tee:                deps.Tee,
-		AuthState:          deps.AuthState,
-		Env:                deps.Env,
-		AdmissionsRedis:    deps.AdmissionsRedis,
-		GroupLinked:        groupLinked,
-		SecretFile:         secretFile,
-		RegionLookup:       regionLookup,
-		ServiceLog:         serviceLog,
-		Log:                hostLogger{},
-		DirectUsd:          deps.DirectUsd,
+		EnclaveInstallation: deps.Enclaves,
+		SearchRecoveryHeld:  self.recoveryHeld,
+		Policy:              deps.Policy,
+		ProviderHttpClient:  deps.ProviderHttpClient,
+		HotkeySigner:        deps.HotkeySigner,
+		Tee:                 deps.Tee,
+		AuthState:           deps.AuthState,
+		Env:                 deps.Env,
+		AdmissionsRedis:     deps.AdmissionsRedis,
+		GroupLinked:         groupLinked,
+		SecretFile:          secretFile,
+		RegionLookup:        regionLookup,
+		ServiceLog:          serviceLog,
+		Log:                 hostLogger{},
+		DirectUsd:           deps.DirectUsd,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("compute host: %w", err)
