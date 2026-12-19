@@ -129,6 +129,29 @@ func teePageWords(reader io.Reader) (string, error) {
 	}
 }
 
+// A key has a single translated string or an entire set of plural forms.
+// Inspect every variant, even those English never uses.
+func teeLocaleForms(label string, value any, check func(string, string)) error {
+	switch forms := value.(type) {
+	case string:
+		check(label, forms)
+	case map[string]any:
+		if len(forms) == 0 {
+			return fmt.Errorf("%s: empty plurals", label)
+		}
+		for form, raw := range forms {
+			text, ok := raw.(string)
+			if !ok {
+				return fmt.Errorf("%s: expected a string for %s", label, form)
+			}
+			check(label+"/"+form, text)
+		}
+	default:
+		return fmt.Errorf("%s: unrecognized localized value", label)
+	}
+	return nil
+}
+
 // A private release fixture uses the built site's frontend root and the
 // matching locale checkout alongside it. The signed policy source comes
 // from the Sidecar module paired with this server.
@@ -159,7 +182,7 @@ func TestE2eUserTee14(t *testing.T) {
 		}
 		var key struct {
 			Source        string
-			Localizations map[string]string
+			Localizations map[string]any
 		}
 		if err := yaml.Unmarshal(data, &key); err != nil {
 			t.Fatalf("%s: %v", file.Name(), err)
@@ -169,7 +192,9 @@ func TestE2eUserTee14(t *testing.T) {
 			if len(locales[locale]) == 0 {
 				t.Fatalf("no placement terms for %s", locale)
 			}
-			check(file.Name()+"/"+locale, text)
+			if err := teeLocaleForms(file.Name()+"/"+locale, text, check); err != nil {
+				t.Fatal(err)
+			}
 			languages[locale]++
 		}
 	}
@@ -250,6 +275,26 @@ func TestE2eUserTee14(t *testing.T) {
 		t.Fatal("empty site build")
 	}
 	t.Logf("%d locales, %d disclosures and %d built pages checked", len(languages), len(entries), pages)
+}
+
+// A single disallowed line among valid sibling forms fails the release.
+func TestTeePluralForms(t *testing.T) {
+	_, terms := teePhrases(t)
+	forms := map[string]any{"few": "where power is cheapest", "other": "verified holder"}
+	found := ""
+	check := func(label, text string) {
+		if teeCheckWords(terms, text) != nil {
+			found = label
+		}
+	}
+	if err := teeLocaleForms("word", forms, check); err != nil || found != "word/few" {
+		t.Fatal(found, err)
+	}
+	for _, bad := range []any{nil, map[string]any{}, map[string]any{"many": true}} {
+		if err := teeLocaleForms("word", bad, check); err == nil {
+			t.Fatal("unreadable form passed", bad)
+		}
+	}
 }
 
 // Planted failures must be rejected even after localization or HTML rendering.
