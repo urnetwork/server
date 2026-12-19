@@ -197,6 +197,7 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"GET /account/wallets":                    model.RolePermissionBilling,
 	"POST /account/wallets/remove":            model.RolePermissionBilling,
 	"POST /account/wallets/verify-seeker":     model.RolePermissionBilling,
+	"POST /compute/paygo":                     model.RolePermissionBilling,
 	"POST /stripe/payment-intent":             model.RolePermissionBilling,
 	"POST /subscription/stripe/payment-sheet": model.RolePermissionBilling,
 	"POST /stripe/customer-portal":            model.RolePermissionBilling,
