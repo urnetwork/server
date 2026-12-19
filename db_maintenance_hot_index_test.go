@@ -20,26 +20,26 @@ import (
 // An index is rebuilt at twice its compact estimate with 64 MiB to reclaim, on
 // a heap a run can read twice; the rebuilds go most reclaimable first and stop
 // at the per-pass bound. An index without an estimate, and a priority index,
-// which keeps its opt-in, are never selected.
+// which keeps its opt-in, are never selected. Every table here holds rows.
 func TestDbHotVacuumSelectsBloatedIndexesMostReclaimFirst(t *testing.T) {
 	const mib = int64(1024 * 1024)
 	settings := DefaultDbHotVacuumSettings()
 	indexes := []dbMaintenancePriorityIndex{
 		// exactly at both bounds
-		{indexName: "synthetic_boundary", indexBytes: 128 * mib, compactBytes: 64 * mib, heapBytes: mib},
+		{indexName: "synthetic_boundary", indexBytes: 128 * mib, compactBytes: 64 * mib, heapBytes: mib, entryCount: 2e6},
 		// far past the factor, below the reclaim floor
-		{indexName: "synthetic_tiny", indexBytes: 63*mib + 8192, compactBytes: 8192, heapBytes: mib},
+		{indexName: "synthetic_tiny", indexBytes: 63*mib + 8192, compactBytes: 8192, heapBytes: mib, entryCount: 100},
 		// below the factor
-		{indexName: "synthetic_compact", indexBytes: 190 * mib, compactBytes: 100 * mib, heapBytes: mib},
+		{indexName: "synthetic_compact", indexBytes: 190 * mib, compactBytes: 100 * mib, heapBytes: mib, entryCount: 3e6},
 		// not a btree, or never vacuumed or analyzed
-		{indexName: "synthetic_unknown", indexBytes: 10000 * mib, heapBytes: mib},
-		{indexName: "synthetic_large_heap", indexBytes: 4000 * mib, compactBytes: 10 * mib, heapBytes: settings.IndexMaxHeapBytes + 1},
-		{indexName: "transfer_escrow_unsettled_balance_contract", indexBytes: 4000 * mib, compactBytes: 10 * mib, heapBytes: mib},
+		{indexName: "synthetic_unknown", indexBytes: 10000 * mib, heapBytes: mib, entryCount: -1},
+		{indexName: "synthetic_large_heap", indexBytes: 4000 * mib, compactBytes: 10 * mib, heapBytes: settings.IndexMaxHeapBytes + 1, entryCount: 3e5},
+		{indexName: "transfer_escrow_unsettled_balance_contract", indexBytes: 4000 * mib, compactBytes: 10 * mib, heapBytes: mib, entryCount: 3e5},
 		// pending_task's poll index on 2026-10-21
-		{indexName: "synthetic_most", indexBytes: 94000 * mib, compactBytes: 20 * mib, heapBytes: 200 * mib},
-		{indexName: "synthetic_middle", indexBytes: 900 * mib, compactBytes: 100 * mib, heapBytes: 200 * mib},
-		{indexName: "synthetic_tie_b", indexBytes: 300 * mib, compactBytes: 100 * mib, heapBytes: mib},
-		{indexName: "synthetic_tie_a", indexBytes: 300 * mib, compactBytes: 100 * mib, heapBytes: mib},
+		{indexName: "synthetic_most", indexBytes: 94000 * mib, compactBytes: 20 * mib, heapBytes: 200 * mib, entryCount: 6e5},
+		{indexName: "synthetic_middle", indexBytes: 900 * mib, compactBytes: 100 * mib, heapBytes: 200 * mib, entryCount: 3e6},
+		{indexName: "synthetic_tie_b", indexBytes: 300 * mib, compactBytes: 100 * mib, heapBytes: mib, entryCount: 3e6},
+		{indexName: "synthetic_tie_a", indexBytes: 300 * mib, compactBytes: 100 * mib, heapBytes: mib, entryCount: 3e6},
 	}
 	names := func(selectedIndexes []dbMaintenancePriorityIndex) []string {
 		selectedNames := []string{}
@@ -61,6 +61,44 @@ func TestDbHotVacuumSelectsBloatedIndexesMostReclaimFirst(t *testing.T) {
 		if got := names(selectedIndexes); !slices.Equal(got, c.want) || bloatedCount != 5 {
 			t.Errorf("at most %d: selected %v of %d bloated, want %v of 5", c.maxRebuilds, got, bloatedCount, c.want)
 		}
+	}
+}
+
+// A bloated index of an emptied leaf, one whose last vacuum counted no entry,
+// is selected in the pass that finds it even when three larger bloated
+// indexes of filled tables would take every rebuild of the pass by reclaimable
+// bytes (2026-12-19: transfer_debit_journal p20261218's contract index, 9,151
+// pages for no entry, stayed behind them hour after hour). Emptied leaves go
+// most reclaimable first among themselves. Being emptied does not lift the
+// reclaim floor, the heap bound, or a priority index's opt-in.
+func TestDbHotVacuumSelectsAnEmptiedLeafAheadOfLargerBloat(t *testing.T) {
+	const mib = int64(1024 * 1024)
+	const blockBytes = int64(8192)
+	settings := DefaultDbHotVacuumSettings()
+	indexes := []dbMaintenancePriorityIndex{
+		{indexName: "synthetic_filled_a_value", indexBytes: 9000 * mib, compactBytes: 1000 * mib, heapBytes: 4000 * mib, entryCount: 40e6},
+		{indexName: "synthetic_filled_b_value", indexBytes: 3000 * mib, compactBytes: 500 * mib, heapBytes: 2000 * mib, entryCount: 20e6},
+		{indexName: "synthetic_filled_c_value", indexBytes: 1000 * mib, compactBytes: 200 * mib, heapBytes: 1000 * mib, entryCount: 8e6},
+		// emptied: the compact estimate of no entry is the metapage
+		{indexName: "synthetic_journal_p20261218_contract", indexBytes: 9151 * blockBytes, compactBytes: blockBytes, heapBytes: 300 * mib},
+		{indexName: "synthetic_journal_p20261219_contract", indexBytes: 13000 * blockBytes, compactBytes: blockBytes, heapBytes: 400 * mib},
+		// emptied, but below the reclaim floor
+		{indexName: "synthetic_journal_p20261217_contract", indexBytes: 4000 * blockBytes, compactBytes: blockBytes, heapBytes: 100 * mib},
+		// emptied, but on a heap too large to read twice in a run
+		{indexName: "synthetic_journal_large_heap", indexBytes: 20000 * blockBytes, compactBytes: blockBytes, heapBytes: settings.IndexMaxHeapBytes + 1},
+		// emptied, but a priority index
+		{indexName: "transfer_escrow_unsettled_balance_contract", indexBytes: 20000 * blockBytes, compactBytes: blockBytes, heapBytes: mib},
+		// a leaf never vacuumed or analyzed has no estimate
+		{indexName: "synthetic_journal_p20261220_contract", indexBytes: 20000 * blockBytes, heapBytes: mib, entryCount: -1},
+	}
+	selectedIndexes, bloatedCount := settings.selectBloatedIndexes(indexes)
+	selectedNames := []string{}
+	for _, selectedIndex := range selectedIndexes {
+		selectedNames = append(selectedNames, selectedIndex.indexName)
+	}
+	want := []string{"synthetic_journal_p20261219_contract", "synthetic_journal_p20261218_contract", "synthetic_filled_a_value"}
+	if settings.MaxIndexRebuilds != 3 || !slices.Equal(selectedNames, want) || bloatedCount != 5 {
+		t.Fatalf("at most %d: selected %v of %d bloated, want %v of 5", settings.MaxIndexRebuilds, selectedNames, bloatedCount, want)
 	}
 }
 
@@ -388,6 +426,72 @@ func TestDbHotIndexPassMeasuresEachLeafOfAPartitionedTable(t *testing.T) {
 		slices.Sort(leaves)
 		if !slices.Equal(leaves, []string{"synthetic_hot_parted_a_pkey on synthetic_hot_parted_a", "synthetic_hot_parted_b_pkey on synthetic_hot_parted_b"}) {
 			t.Fatalf("measured leaves = %v", leaves)
+		}
+	})
+}
+
+// Through the measurement, the selection and the rebuild: a leaf whose every
+// row was deleted and then vacuumed counts no entry, and with one rebuild a
+// pass the pass rebuilds its index rather than the larger bloated index of a
+// leaf that still holds rows, as the debit journal's day leaves empty while
+// the day's leaf fills.
+func TestDbHotIndexPassRebuildsAnEmptiedLeafAheadOfLargerBloat(t *testing.T) {
+	env := DefaultTestEnv()
+	env.ApplyDbMigrations = false
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		Db(ctx, func(conn PgConn) {
+			RaisePgResult(conn.Exec(ctx, `
+				CREATE TABLE synthetic_hot_journal (id bigint NOT NULL, day int NOT NULL, PRIMARY KEY (id, day)) PARTITION BY LIST (day);
+				CREATE TABLE synthetic_hot_journal_emptied PARTITION OF synthetic_hot_journal FOR VALUES IN (1) WITH (autovacuum_enabled = false);
+				CREATE TABLE synthetic_hot_journal_filled PARTITION OF synthetic_hot_journal FOR VALUES IN (2) WITH (autovacuum_enabled = false);
+				INSERT INTO synthetic_hot_journal SELECT n, 1 FROM generate_series(1, 100000) n;
+				INSERT INTO synthetic_hot_journal SELECT n, 2 FROM generate_series(1, 300000) n;
+				DELETE FROM synthetic_hot_journal WHERE day = 1;
+				DELETE FROM synthetic_hot_journal WHERE day = 2 AND id % 50 <> 0
+			`))
+		})
+		testDbMaintenanceVacuumAnalyze(ctx, "synthetic_hot_journal")
+		measured, err := dbMaintenanceTableIndexSizes(ctx, []string{"synthetic_hot_journal"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		reclaimBytes := map[string]int64{}
+		for _, index := range measured {
+			reclaimBytes[index.indexName] = index.indexBytes - index.compactBytes
+			if emptied := index.tableName == "synthetic_hot_journal_emptied"; index.emptied() != emptied {
+				t.Fatalf("measured %+v, want emptied %t", index, emptied)
+			}
+		}
+		// the filled leaf's index ranks first by reclaimable bytes alone
+		if reclaimBytes["synthetic_hot_journal_filled_pkey"] <= reclaimBytes["synthetic_hot_journal_emptied_pkey"] {
+			t.Fatalf("fixture reclaimable bytes = %v", reclaimBytes)
+		}
+		emptiedOid := testDbMaintenanceIndexOid(ctx, "synthetic_hot_journal_emptied_pkey")
+		filledOid := testDbMaintenanceIndexOid(ctx, "synthetic_hot_journal_filled_pkey")
+		emptiedBytes := testDbMaintenanceRelationBytes(ctx, "synthetic_hot_journal_emptied_pkey")
+
+		settings := testDbHotIndexSettings("synthetic_hot_journal")
+		settings.MaxIndexRebuilds = 1
+		clock := newTestDbHotVacuumClock()
+		run := newDbHotVacuumRun(settings, safeMaintenancePool, clock.now, DbHotVacuumState{})
+		run.run(ctx)
+		pass := run.report.indexPass
+		if pass == nil || pass.err != nil || pass.deferred != "" || pass.measuredCount != 2 || pass.bloatedCount != 2 {
+			t.Fatalf("index pass = %+v", pass)
+		}
+		if outcomes := testDbHotIndexOutcomes(pass); !slices.Equal(outcomes, []string{"synthetic_hot_journal_emptied_pkey rebuilt"}) {
+			t.Fatalf("rebuilds = %v (%+v)", outcomes, pass.rebuilds)
+		}
+		if testDbMaintenanceIndexOid(ctx, "synthetic_hot_journal_emptied_pkey") == emptiedOid {
+			t.Fatal("the emptied leaf's index was not rebuilt")
+		}
+		if after := testDbMaintenanceRelationBytes(ctx, "synthetic_hot_journal_emptied_pkey"); emptiedBytes < 16*after {
+			t.Fatalf("the emptied leaf's index is %d bytes after its rebuild, was %d", after, emptiedBytes)
+		}
+		if testDbMaintenanceIndexOid(ctx, "synthetic_hot_journal_filled_pkey") != filledOid {
+			t.Fatal("the filled leaf's index took the pass's one rebuild")
 		}
 	})
 }
