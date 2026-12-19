@@ -255,6 +255,11 @@ func (self *MailDnsJob) watchDepartures(ctx context.Context, snapshot *mailDnsSn
 func (self *mailDnsCheck) recordFinding(settings *MailDnsSettings, now time.Time, finding MailDnsObservation) time.Time {
 	if finding.State == "unreachable" {
 		if self.firstFail != nil && self.State != "unreachable" {
+			// Keep the failure clock, but never reuse an earlier missing
+			// or misaligned policy as permission after a failed check.
+			if self.kind == "custom" && strings.HasPrefix(self.Owner, "_dmarc.") && self.currentDmarc(self.lastCheck) {
+				self.Reason = "dmarc_unavailable"
+			}
 			return now.Add(settings.FirstRetry)
 		}
 		if finding.Reason == "checks_unconfigured" || finding.Reason == "addresses_unavailable" {

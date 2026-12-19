@@ -47,11 +47,6 @@ func (self *MailDnsJob) checkDmarcObservation(ctx context.Context, reader MailDn
 	for _, answer := range evidence.Authorities {
 		if answer.State != finding.State || answer.Have != finding.Have || answer.Reason != finding.Reason {
 			*finding = MailDnsObservation{State: "unreachable", Reason: "dmarc_disagreement"}
-			// An unavailable observation keeps an earlier failure and its
-			// retry clock. Disallow reusing that old TXT as current consent.
-			if target.Type == "TXT" && check.firstFail != nil {
-				check.Reason = finding.Reason
-			}
 			return
 		}
 	}

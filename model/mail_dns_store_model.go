@@ -131,7 +131,15 @@ func mailDnsDisplay(rows []*mailDnsCheck, admin bool, settings *MailDnsSettings)
 			answer.Fixes = append(answer.Fixes, fmt.Sprintf("%s %s  %s → %s", row.Owner, row.Type, row.Have, row.Want))
 		}
 		current.Checked = max(current.Checked, row.lastCheck.UnixMilli())
-		current.Records = append(current.Records, &row.MailRecord)
+		record := &row.MailRecord
+		if !admin && record.Reason == "dmarc_weakened" {
+			// Only administrators receive the policy comparison. Keep
+			// the public observation and the stored finding intact.
+			visible := *record
+			visible.Reason = ""
+			record = &visible
+		}
+		current.Records = append(current.Records, record)
 	}
 	return answer
 }

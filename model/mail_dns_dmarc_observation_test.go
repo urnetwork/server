@@ -38,7 +38,7 @@ func TestMailDnsDmarcWeakening(t *testing.T) {
 func TestMailDnsDmarcConsentEvidence(t *testing.T) {
 	now := time.Unix(10000, 0)
 	record := "v=DMARC1; p=none; adkim=s"
-	check := &mailDnsCheck{MailRecord: MailRecord{Type: "TXT", Want: record}, lastCheck: now}
+	check := &mailDnsCheck{MailRecord: MailRecord{Type: "TXT", Owner: "_dmarc.shop.example.", Want: record}, lastCheck: now}
 	finding := MailDnsObservation{State: "wrong", Reason: "multiple_records", Have: record}
 	judgeMailDmarc(check, &finding)
 	check.observe(DefaultMailDnsSettings(), now, finding)
@@ -67,7 +67,7 @@ func TestMailDnsDmarcConsentEvidence(t *testing.T) {
 	finding = check.checkEvidence(job.Settings, later, evidence)
 	job.checkDmarcObservation(t.Context(), nil, target, check, evidence, &finding)
 	check.recordFinding(job.Settings, later, finding)
-	if check.currentDmarc(later) || check.Reason != "dmarc_disagreement" || !check.lastCheck.Equal(now) {
+	if check.currentDmarc(later) || finding.Reason != "dmarc_disagreement" || !check.lastCheck.Equal(now) {
 		t.Fatal("disputed absence granted consent or refreshed the earlier failure")
 	}
 }
@@ -160,5 +160,33 @@ func TestMailDnsDmarcTargetEvidence(t *testing.T) {
 	job.checkDmarcObservation(t.Context(), reader, target, check, evidence, &finding)
 	if len(reader.queries) != 0 || finding.State != "wrong" {
 		t.Fatal("followed an unrelated target")
+	}
+}
+
+// Losing the reader or part of its answer denies consent without erasing
+// the previous failure. New complete evidence can authorize it again.
+func TestMailDnsDmarcUnavailableConsent(t *testing.T) {
+	now := time.Unix(10000, 0)
+	settings := DefaultMailDnsSettings()
+	for _, previous := range []MailDnsObservation{
+		{State: "missing", Reason: "no_record"},
+		{State: "wrong", Reason: "strict_alignment", Have: "v=DMARC1; p=reject"},
+		{State: "wrong", Reason: "dmarc_weakened", Have: "v=DMARC1; p=none; adkim=s"},
+	} {
+		for _, reason := range []string{"checks_unconfigured", "transport", "no_authority", "dmarc_disagreement"} {
+			check := &mailDnsCheck{kind: "custom", MailRecord: MailRecord{Owner: "_dmarc.shop.example.", Type: "TXT"}}
+			check.recordFinding(settings, now, previous)
+			later := now.Add(time.Minute)
+			next := check.recordFinding(settings, later, MailDnsObservation{State: "unreachable", Reason: reason})
+			if check.currentDmarc(later) || check.State != previous.State || check.Have != previous.Have ||
+				check.firstFail == nil || !check.firstFail.Equal(now) || check.failCount != 1 ||
+				!check.lastCheck.Equal(now) || !next.Equal(later.Add(settings.FirstRetry)) {
+				t.Fatalf("%v then %s changed retry history or renewed permission", previous, reason)
+			}
+			check.recordFinding(settings, later, previous)
+			if !check.currentDmarc(later) {
+				t.Fatalf("no recovery after %s", reason)
+			}
+		}
 	}
 }
