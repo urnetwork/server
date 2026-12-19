@@ -6,9 +6,6 @@ package sidecare2e
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -245,18 +242,8 @@ func installSite1DeviceGrant(t testing.TB) func() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	thumbprint, err := oauth.SignerKid(&privateKey.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	set := oauth.SignerKeySetAdmin
-	restoreKeys := oauth.Testing_SetSignerKeys(serviceKey, accessKey, &oauth.SignerKey{
-		Kid: set.KidPrefix() + thumbprint, Alg: "ES256", Set: set, PrivateKey: privateKey,
-	})
+	adminKey := oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetAdmin)
+	restoreKeys := oauth.Testing_SetSignerKeys(serviceKey, accessKey, adminKey)
 	restoreStore := oauth.InstallDeviceAuthorizationStore()
 	return func() {
 		restoreStore()
