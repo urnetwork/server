@@ -103,7 +103,10 @@ func TestMarkedClientTokensAreRefusedOnEveryAdminRoute(t *testing.T) {
 		_, childToken := self.mintClient(t, self.root(), &legacyClientId)
 		marked := self.mintMarked(t, self.root(), map[string]any{"admin_refused": true}, nil)
 		victimClientId, _ := self.mintClient(t, self.root(), nil)
+		// AUTHZ1 G5 moved code-create to the network gate. Its denial must never reach the
+		// conditional client-admin gate. The latter still counts the app's clients list.
 		const codeCreate = "POST /auth/code-create"
+		const listClients = "GET /network/clients"
 
 		for name, token := range map[string]string{"child": childToken, "admin_refused": *marked.ByClientJwt} {
 			before := childAdminCallCount(codeCreate, p0RefusalClientAdmin, p0ResultRefused)
@@ -111,8 +114,16 @@ func TestMarkedClientTokensAreRefusedOnEveryAdminRoute(t *testing.T) {
 			if w.Code != http.StatusForbidden || strings.TrimSpace(w.Body.String()) != router.ClientCredentialRefusedMessage {
 				t.Fatalf("%s: code-create status = %d: %s", name, w.Code, w.Body.String())
 			}
-			if after := childAdminCallCount(codeCreate, p0RefusalClientAdmin, p0ResultRefused); after != before+1 {
-				t.Fatalf("%s: counted %v", name, after-before)
+			if after := childAdminCallCount(codeCreate, p0RefusalClientAdmin, p0ResultRefused); after != before {
+				t.Fatalf("%s: code-create fell through the network gate", name)
+			}
+			before = childAdminCallCount(listClients, p0RefusalClientAdmin, p0ResultRefused)
+			w = self.serve(http.MethodGet, "/network/clients", "Bearer "+token, nil)
+			if w.Code != http.StatusForbidden || strings.TrimSpace(w.Body.String()) != router.ClientCredentialRefusedMessage {
+				t.Fatalf("%s: clients status = %d: %s", name, w.Code, w.Body.String())
+			}
+			if after := childAdminCallCount(listClients, p0RefusalClientAdmin, p0ResultRefused); after != before+1 {
+				t.Fatalf("%s: clients counted %v", name, after-before)
 			}
 		}
 

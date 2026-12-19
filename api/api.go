@@ -581,6 +581,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/sidecar/availability", handlers.GetSidecarAvailability),
 		// §5.15's sidecar identities: the binding log and its lookups (CORE-M1-06)
 		router.NewRoute("POST", "/sidecar/bind", handlers.SidecarBind),
+		// QD-2030's single-use enrollment invite for an ordinary VM of this member.
+		router.NewRoute("POST", "/sidecar/cloud-invite", handlers.CreateCloudInvite),
 		router.NewRoute("GET", "/sidecar/identity/([^/]+)", handlers.GetSidecarIdentity),
 		router.NewRoute("GET", "/sidecar/identity", handlers.GetSidecarIdentityByClient),
 		// §5.15's signing key by its hash (owner decision 821; D-TEAM-44)

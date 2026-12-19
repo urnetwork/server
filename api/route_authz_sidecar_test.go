@@ -193,6 +193,7 @@ var sidecarAllowlist = []string{
 	"POST /connect/control",
 	// §5.15's (CORE-M1-06)
 	"POST /sidecar/bind",
+	"POST /sidecar/cloud-invite",
 	"GET /sidecar/identity/([^/]+)",
 	"GET /sidecar/identity",
 	"GET /sidecar/signing-key/([^/]+)",
@@ -537,8 +538,8 @@ func TestAnUnclassifiedRouteRefusesAStrictExpToken(t *testing.T) {
 	}
 }
 
-// Only the two routes a sidecar renews and mints on want a proof at the gate. The
-// third §7.4 names, the exchange, checks its own (oauth/exchange.go).
+// Renewal, child minting and cloud invites require proof at the gate.
+// The exchange checks its own (oauth/exchange.go).
 func TestStrictExpProofRoutes(t *testing.T) {
 	for _, route := range Routes() {
 		key := routeAccessKey(route)
@@ -549,7 +550,7 @@ func TestStrictExpProofRoutes(t *testing.T) {
 			t.Errorf("%s wants a proof and is off the allowlist", key)
 		}
 	}
-	for _, key := range []string{"GET /auth/refresh", "POST /network/auth-client"} {
+	for _, key := range []string{"GET /auth/refresh", "POST /network/auth-client", "POST /sidecar/cloud-invite"} {
 		if !strictExpProofRoutes[key] {
 			t.Errorf("%s wants no proof", key)
 		}
@@ -610,17 +611,27 @@ func proofRoutes() []*router.Route {
 	return routes
 }
 
-// §22.5's §7 row, through the gate: a token copied alone fails refresh and
-// auth-client, as do a replayed proof and one by an older generation's key, and
+// The proof fixtures hold ordinary synthetic clients with no owner row. On an MG8 build
+// a missing row refuses before proof, as TestForwardOnlyTokenRoutes separately checks.
+func ordinaryProofClient(t *testing.T, tokens *strictExpTokens) {
+	t.Helper()
+	setClientForwardOnly(t, func(ctx context.Context, networkId server.Id, clientId server.Id) (bool, error) {
+		return networkId != tokens.networkId || clientId != tokens.clientId, nil
+	})
+}
+
+// A copied token fails refresh, child minting and cloud invites through the gate,
+// as do a replayed proof and one by an older generation's key. Only
 // the key's own fresh proof passes. Every refusal is a 403, so the sdk does not
 // sign out. Reads Redis for the jti.
 func TestACopiedStrictExpTokenFailsWithoutItsKey(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		self := newStrictExpProofFixture(t)
+		ordinaryProofClient(t, self.tokens)
 		authorization := "Bearer " + self.tokens.strictToken
 
 		routes := proofRoutes()
-		if len(routes) != 2 {
+		if len(routes) != 3 {
 			t.Fatalf("the proof routes = %d", len(routes))
 		}
 		for _, route := range routes {
@@ -654,6 +665,7 @@ func TestACopiedStrictExpTokenFailsWithoutItsKey(t *testing.T) {
 // client token are never asked for a proof.
 func TestStrictExpProofGateRefusesAClientWithNoBoundKey(t *testing.T) {
 	tokens := newStrictExpTokens()
+	ordinaryProofClient(t, tokens)
 	strictExpProofStub(t)
 
 	for _, config := range retiredP0EnforceConfigs {

@@ -5,8 +5,8 @@ import (
 )
 
 // §7.8's auth key routes take the network credential (Network until TEAM-M6-03's
-// roles): a client token, a sidecar's strict_exp token included, never creates,
-// lists or revokes a key.
+// roles): a client token, a sidecar's strict_exp token included, cannot administer keys. The limited cloud invite
+// has its own route and proof check (QD-2030).
 func TestAuthKeyRoutesTakeTheNetworkCredential(t *testing.T) {
 	served := map[string]bool{}
 	for _, route := range Routes() {

@@ -40,6 +40,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 
 	"github.com/urnetwork/server"
@@ -63,6 +64,8 @@ func DowngradeGraceDeletionId(networkId server.Id, downgradeTime time.Time) side
 
 // One network due for deletion.
 type DowngradeGraceDue struct {
+	// Only for a credit-funded suspension. This mode can never retire a hosted log.
+	Suspension    *sidecarmodel.ComputeStorageSuspended
 	NetworkId     server.Id
 	EndTime       time.Time
 	DowngradeTime time.Time
