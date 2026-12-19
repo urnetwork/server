@@ -221,9 +221,18 @@ func StartAuthorizationLease(ctx context.Context, credential *ByJwt, closeTransp
 // renewals and then retire the authority (retireAuthority), so no caller
 // retires it while the lease can still renew it. An admission refused after
 // the publication retires it too.
+//
+// Every publication carries the credential's horizon, the lease's own, where
+// it stops renewing the authority and retires it: no stream grant that
+// depends on the authority runs past it (ConnectionAuthority.Horizon).
 func StartConnectionAuthorizationLease(ctx context.Context, credential *ByJwt, generation server.Id, version uint32, timerSweep *timersweep.Sweep, closeTransport func(int)) (*AuthorizationLease, error) {
+	return startConnectionAuthorizationLease(ctx, credential, generation, version, timerSweep, checkLeaseCredential, closeTransport)
+}
+
+func startConnectionAuthorizationLease(ctx context.Context, credential *ByJwt, generation server.Id, version uint32, timerSweep *timersweep.Sweep, check func(context.Context, *ByJwt) error, closeTransport func(int)) (*AuthorizationLease, error) {
+	horizon := authorizationLeaseHorizon(credential)
 	publish := func(ctx context.Context, deadline time.Time) error {
-		return PublishConnectionAuthority(ctx, credential, generation, version, deadline)
+		return PublishConnectionAuthority(ctx, credential, generation, version, deadline, horizon)
 	}
 	var retire func(context.Context) error
 	if credential.ClientId != nil {
@@ -232,7 +241,7 @@ func StartConnectionAuthorizationLease(ctx context.Context, credential *ByJwt, g
 			return RetireConnectionAuthority(ctx, clientId, generation)
 		}
 	}
-	return startAuthorizationLeaseWithAuthority(ctx, credential, closeTransport, publish, retire, checkLeaseCredential, timerSweep)
+	return startAuthorizationLeaseUntil(ctx, credential, horizon, closeTransport, publish, retire, check, timerSweep)
 }
 
 // The check performs every authoritative credential read: the final check
@@ -247,7 +256,13 @@ func startAuthorizationLeaseWithSweep(ctx context.Context, credential *ByJwt, cl
 
 // publish and retire are the lease's connection authority, or nil for none.
 func startAuthorizationLeaseWithAuthority(ctx context.Context, credential *ByJwt, closeTransport func(int), publish func(context.Context, time.Time) error, retire func(context.Context) error, check func(context.Context, *ByJwt) error, timerSweep *timersweep.Sweep) (*AuthorizationLease, error) {
-	start := time.Now()
+	return startAuthorizationLeaseUntil(ctx, credential, authorizationLeaseHorizon(credential), closeTransport, publish, retire, check, timerSweep)
+}
+
+// The credential's acceptance horizon, where a lease of it retires its
+// transport and its authority; zero for a credential a lease keeps until a
+// definitive check refuses it.
+func authorizationLeaseHorizon(credential *ByJwt) time.Time {
 	terminal := credential.AcceptUntil()
 	if credential.SessionId == nil && credential.RootClientId == nil && !rejectExpired() {
 		terminal = time.Time{}
@@ -257,6 +272,13 @@ func startAuthorizationLeaseWithAuthority(ctx context.Context, credential *ByJwt
 			terminal = strict
 		}
 	}
+	return terminal
+}
+
+// terminal is the credential's horizon (authorizationLeaseHorizon), computed
+// once by the caller.
+func startAuthorizationLeaseUntil(ctx context.Context, credential *ByJwt, terminal time.Time, closeTransport func(int), publish func(context.Context, time.Time) error, retire func(context.Context) error, check func(context.Context, *ByJwt) error, timerSweep *timersweep.Sweep) (*AuthorizationLease, error) {
+	start := time.Now()
 	checkCtx, cancelCheck := context.WithTimeout(ctx, 2*time.Second)
 	unchecked, err := runAuthorizationCheck(checkCtx, check, credential)
 	cancelCheck()
@@ -501,6 +523,14 @@ func (self *AuthorizationLease) publishAuthority(generation uint64, deadline tim
 // goroutines without the authorization store.
 func Testing_StartConnectionAuthorizationLease(ctx context.Context, credential *ByJwt, timerSweep *timersweep.Sweep, check func(context.Context, *ByJwt) error, closeTransport func(int)) (*AuthorizationLease, error) {
 	return startAuthorizationLeaseWithSweep(ctx, credential, closeTransport, nil, check, timerSweep)
+}
+
+// Starts a connection's lease, as StartConnectionAuthorizationLease does, with
+// its published connection authority, but with check as its authoritative
+// credential check, so a test outside the package runs the real lease and its
+// publications without the credential's session records.
+func Testing_StartConnectionAuthorizationLeaseWithAuthority(ctx context.Context, credential *ByJwt, generation server.Id, version uint32, timerSweep *timersweep.Sweep, check func(context.Context, *ByJwt) error, closeTransport func(int)) (*AuthorizationLease, error) {
+	return startConnectionAuthorizationLease(ctx, credential, generation, version, timerSweep, check, closeTransport)
 }
 
 // The sweep the lease's timers wait on, nil for a sweep of each timer's own.
