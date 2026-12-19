@@ -1,5 +1,6 @@
 //go:build sidecar_pending
 
+// Exercise the domain lifecycle through the network routes with a local resolver.
 package handlers
 
 import (
@@ -22,6 +23,7 @@ type testNetworkDomainTxt struct {
 	record *model.NetworkDomainState
 }
 
+// Return the current challenge only for the exact queried name.
 func (self *testNetworkDomainTxt) LookupTxt(ctx context.Context, name string) ([]string, error) {
 	if self.record != nil && self.record.TxtName == name {
 		return []string{self.record.TxtValue}, nil

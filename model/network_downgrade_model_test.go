@@ -616,7 +616,7 @@ func TestApplyNetworkDowngradesCustomHostRoom(t *testing.T) {
 		connect.AssertEqual(t, testDowngradeEffects(result), ApplyNetworkDowngradesResult{CustomHostsWithheldCount: 1})
 		connect.AssertEqual(t, world.customHostStates(ctx), map[string]string{"a": DnsCustomHostStateWithheld, "s": sidecar.DnsCustomHostStateActive})
 		connect.AssertEqual(t, testDowngradeEffects(testDowngradePass(t, ctx, now)), ApplyNetworkDowngradesResult{})
-		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"dns_entries": 2, "tls_endpoints": 2, "storage": 1 << 30})()
+		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"dns_entries": 2, "tls_endpoints": 2, "storage": 1024 * 1024 * 1024})()
 		result = testDowngradePass(t, ctx, now)
 		connect.AssertEqual(t, testDowngradeEffects(result), ApplyNetworkDowngradesResult{CustomHostsReleasedCount: 1})
 		connect.AssertEqual(t, world.customHostStates(ctx), map[string]string{"a": sidecar.DnsCustomHostStateActive, "s": sidecar.DnsCustomHostStateActive})
