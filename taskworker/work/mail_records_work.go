@@ -7,6 +7,7 @@ import (
 	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/dnshost"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/task"
@@ -43,7 +44,14 @@ func MailRecords(args *MailRecordsArgs, clientSession *session.ClientSession) (*
 	if !server.SidecarMailDnsLinked() || root == "" {
 		return &MailRecordsResult{}, nil
 	}
-	job := model.NewMailDnsJob(model.NewMailDnsReader(root))
+	// Read the same sending addresses as the DNS host. Without configured
+	// validators the job still performs its local checks and backfill.
+	var reader model.MailDnsReader
+	if settings, err := dnshost.LoadHostDnsSettings(); err == nil {
+		reader = model.MailDnsReaderFor(root, settings)
+	}
+	job := model.NewMailDnsJob(reader)
+	job.Interfaces = mailRecordInterfaces
 	pass, err := job.Run(clientSession.Ctx, root, args.Pass, server.NowUtc())
 	if err != nil {
 		glog.Warningf("[maildns] mail records pass will retry\n")
@@ -60,4 +68,25 @@ func MailRecordsPost(args *MailRecordsArgs, result *MailRecordsResult, clientSes
 	}
 	scheduleMailRecords(clientSession, tx, result.Pass, now, limits)
 	return nil
+}
+
+// Read the installed inventory only for strict mail. Missing or malformed
+// inventory withholds the address sets without exposing configuration details.
+func mailRecordInterfaces(routerPort int) (interfaces []server.ServicesMailInterface) {
+	server.HandleError(func() {
+		resource, err := server.Vault.SimpleResource("services.yml")
+		if err != nil {
+			return
+		}
+		data, err := resource.BytesE()
+		if err != nil {
+			return
+		}
+		if active, err := server.ParseServicesMailInterfaces(data, routerPort); err == nil {
+			interfaces = active
+		}
+	}, func(err error) {
+		interfaces = nil
+	})
+	return
 }

@@ -69,9 +69,27 @@ func TestMailDnsScheduleAuthorities(t *testing.T) {
 			answers := mailDnsScheduleAnswers(t, set)
 			for _, state := range []string{"ok", "missing"} {
 				var calls []string
+				want := wantCalls
+				include := state == "ok" && q.Type == "TXT" && q.Owner == "b."+domain
+				if include {
+					want = slices.Concat(wantCalls[:8], []string{
+						"127.0.0.1:5301/udp", "127.0.0.1:5301/include", "[::1]:5302/udp", "[::1]:5302/include",
+					})
+				}
 				reader.exchange = func(ctx context.Context, query *dns.Msg, endpoint, transport string) (*dns.Msg, error) {
-					calls = append(calls, endpoint+"/"+transport)
 					recursive := slices.Contains(settings.MailValidators, endpoint)
+					if include && len(query.Question) == 1 && query.Question[0].Name == "_spf."+root {
+						if !recursive || !query.RecursionDesired || query.IsEdns0() == nil || query.Question[0].Qtype != dns.TypeTXT || transport != "udp" {
+							t.Fatalf("unexpected SPF include at %s: %v", endpoint, query)
+						}
+						calls = append(calls, endpoint+"/include")
+						reply := new(dns.Msg).SetReply(query)
+						reply.Answer = mailDnsScheduleAnswers(t, dnsservice.DnsRecordSet{
+							Owner: "_spf." + root, Type: dns.TypeTXT, Rdata: []string{`"v=spf1 -all"`},
+						})
+						return reply, nil
+					}
+					calls = append(calls, endpoint+"/"+transport)
 					if len(query.Question) != 1 || query.Question[0].Name != q.Owner || query.Question[0].Qtype != set.Type ||
 						query.RecursionDesired != recursive || (query.IsEdns0() != nil) != recursive {
 						t.Fatalf("unexpected %s question at %s: %v", q.Type, endpoint, query)
@@ -91,7 +109,7 @@ func TestMailDnsScheduleAuthorities(t *testing.T) {
 					return reply, nil
 				}
 				evidence := reader.ReadMailRecord(t.Context(), q)
-				if !slices.Equal(calls, wantCalls) || len(evidence.Authorities) != 4 {
+				if !slices.Equal(calls, want) || len(evidence.Authorities) != 4 {
 					t.Fatalf("%s %s %s: calls %v, evidence %+v", q.Owner, q.Type, state, calls, evidence)
 				}
 				for _, observed := range slices.Concat(evidence.Authorities, evidence.Validators[:]) {
