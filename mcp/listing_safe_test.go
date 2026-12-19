@@ -99,7 +99,12 @@ func TestListingSafeFetchShortResultCarriesNoTerms(t *testing.T) {
 		X402Version: controller.X402VersionV1,
 		Error:       "payment required",
 		Accepts:     []controller.X402Accept{{Scheme: "exact", Network: "base", MaxAmountRequired: "5000000", PayTo: "0x" + strings.Repeat("b1", 20)}},
-	}, nil, "UR Pro, 1 month", 5)
+	}, &controller.X402PaymentRequiredV2{
+		X402Version: controller.X402VersionV2,
+		Error:       "payment required",
+		Resource:    controller.X402ResourceInfo{Url: "https://mcp.example/"},
+		Accepts:     []controller.X402AcceptV2{{Scheme: "exact", Network: "eip155:8453", Amount: "5000000", PayTo: "0x" + strings.Repeat("b1", 20)}},
+	}, "UR Pro, 1 month", 5)
 	upgrade := &upgradeRequired{message: MsgFetchUpgradeRequired, terms: terms}
 
 	result, out, err := listingSafeFetchShortResult(upgrade)
@@ -123,7 +128,14 @@ func TestListingSafeFetchShortResultCarriesNoTerms(t *testing.T) {
 	if out.X402Version == 0 || out.Accepts == nil {
 		t.Fatal("an open client's result lost its terms")
 	}
-	_ = result
+	// the open client's PaymentRequired declares the Bazaar's discovery of
+	// the tool, with a PNG icon
+	encoded, _ = json.Marshal(result)
+	for _, want := range []string{`"bazaar"`, `"toolName":"fetch"`, `"type":"mcp"`, `.png`} {
+		if !strings.Contains(string(encoded), strings.ReplaceAll(want, `"`, `\"`)) && !strings.Contains(string(encoded), want) {
+			t.Fatalf("an open client's 402 lacks %s: %s", want, encoded)
+		}
+	}
 }
 
 // The token's client decides, through the allowlist: exact ids and

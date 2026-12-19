@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/google/jsonschema-go/jsonschema"
 	"io"
 	"net"
 	"net/http"
@@ -884,8 +885,25 @@ func fetchUpgradeResult(upgrade *upgradeRequired) (*mcpsdk.CallToolResult, *Fetc
 			},
 		}, out), out, nil
 	}
-	result, out := fetchPaymentRequiredResult(upgrade.terms, message, fetchPayNextStep(upgrade.terms))
+	terms := fetchTermsWithDiscovery(upgrade.terms)
+	result, out := fetchPaymentRequiredResult(terms, message, fetchPayNextStep(terms))
 	return result, out, nil
+}
+
+// The fetch tool's terms declaring the Bazaar's discovery of the tool, its
+// input schema and an example call (controller.X402WithMcpToolDiscovery).
+func fetchTermsWithDiscovery(terms *controller.X402Terms) *controller.X402Terms {
+	inputSchema, err := jsonschema.For[FetchArgs](&jsonschema.ForOptions{})
+	if err != nil {
+		return terms
+	}
+	return controller.X402WithMcpToolDiscovery(
+		terms,
+		"fetch",
+		"Load a URL from a chosen country, region or city through URnetwork, as if browsing from there.",
+		inputSchema,
+		map[string]any{"url": "https://example.com/", "location": "Germany"},
+	)
 }
 
 // fetchPayNextStep says how to pay the terms: the price, how to let a

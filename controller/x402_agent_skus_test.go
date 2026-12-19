@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +12,7 @@ import (
 
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/oauth"
+	"github.com/urnetwork/server/router"
 )
 
 // The Team prices UI-16 sets (DESIGN §20.9): three seats for $10 a month, a
@@ -107,8 +110,9 @@ func TestX402RestoreSkuKind(t *testing.T) {
 	connect.AssertEqual(t, x402RestoreSkuKind(&X402Sku{SkuId: model.TeamX402SkuMonth}).Seats, 3)
 	connect.AssertEqual(t, x402RestoreSkuKind(&X402Sku{SkuId: model.TeamX402SkuSeat}).Kind, X402SkuKindTeamSeat)
 	connect.AssertEqual(t, x402RestoreSkuKind(&X402Sku{SkuId: "compute_credit_25"}).CreditUsd, 25.0)
-	connect.AssertEqual(t, x402RestoreSkuKind(&X402Sku{SkuId: X402SkuProMonth, Pro: true}).Kind, X402SkuKindPro)
-	connect.AssertEqual(t, x402RestoreSkuKind(&X402Sku{SkuId: X402SkuData1Tib}).Kind, X402SkuKindData)
+	// the Pro month and data packs are left as their records leave them
+	connect.AssertEqual(t, x402RestoreSkuKind(&X402Sku{SkuId: X402SkuProMonth, Pro: true}).Kind, "")
+	connect.AssertEqual(t, x402RestoreSkuKind(&X402Sku{SkuId: X402SkuData1Tib}).Kind, "")
 }
 
 // What an agent is offered (owner 2026-12-18: "agents don't buy UR pro. They
@@ -208,4 +212,82 @@ func TestWriteX402ListingSafeShort(t *testing.T) {
 		connect.AssertEqual(t, strings.Contains(w.Body.String(), word), false)
 	}
 	connect.AssertEqual(t, strings.Contains(w.Body.String(), "ur.io"), true)
+}
+
+// An unauthenticated purchase is quoted 402 with the agents' terms, declaring
+// the Bazaar's discovery and a PNG icon, before any sign-in; the Pro month and
+// a seat are not sold to an agent with no account (owner 2026-12-18: "Yes,
+// 402 before sign-in").
+func TestX402PurchaseWithoutAnAccountIsQuoted402(t *testing.T) {
+	x402CdpTestPrices(t)
+	x402AgentTestTeamPrices(t)
+	t.Setenv("WARP_DOMAIN", "x402.example")
+	SetX402Config(x402AgentTestConfig(t, X402SkuProMonth, X402SkuData1Tib, model.TeamX402SkuMonth, model.TeamX402SkuSeat, X402SkuComputeCreditConfigKey))
+	t.Cleanup(func() { SetX402Config(nil) })
+
+	routes := router.NewRouter(t.Context(), []*router.Route{
+		router.NewRoute("POST", "/x402/purchase", X402PurchaseHandler),
+		router.NewRoute("POST", "/x402/agent/([a-z0-9_]+)", X402AgentPurchaseHandler),
+	})
+	purchase := func(target string, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, target, strings.NewReader(body))
+		r.RemoteAddr = "192.0.2.71:4500"
+		w := httptest.NewRecorder()
+		routes.ServeHTTP(w, r)
+		return w
+	}
+
+	// a probe with no body: the Team month's terms, not 401
+	w := purchase("/x402/purchase", "")
+	connect.AssertEqual(t, w.Code, http.StatusPaymentRequired)
+	header := w.Header().Get(X402V2PaymentRequiredHeader)
+	connect.AssertNotEqual(t, header, "")
+	decoded, err := base64.StdEncoding.DecodeString(header)
+	connect.AssertEqual(t, err, nil)
+	v2 := &X402PaymentRequiredV2{}
+	connect.AssertEqual(t, json.Unmarshal(decoded, v2), nil)
+	connect.AssertEqual(t, v2.Accepts[0].Amount, "10000000")
+	connect.AssertEqual(t, strings.HasSuffix(v2.Resource.IconUrl, ".png"), true)
+	connect.AssertEqual(t, v2.Resource.ServiceName, "URnetwork")
+	bazaar, ok := v2.Extensions["bazaar"].(map[string]any)
+	connect.AssertEqual(t, ok, true)
+	input := bazaar["info"].(map[string]any)["input"].(map[string]any)
+	connect.AssertEqual(t, input["type"], "http")
+	connect.AssertEqual(t, input["method"], "POST")
+	connect.AssertNotEqual(t, bazaar["schema"], nil)
+
+	// each agent sku's own route
+	w = purchase(x402AgentRoutePrefix+"compute_credit_5", "")
+	connect.AssertEqual(t, w.Code, http.StatusPaymentRequired)
+	w = purchase(x402AgentRoutePrefix+X402SkuData1Tib, "")
+	connect.AssertEqual(t, w.Code, http.StatusPaymentRequired)
+
+	// never the Pro month, and no seat, without an account
+	w = purchase(x402AgentRoutePrefix+X402SkuProMonth, "")
+	connect.AssertEqual(t, w.Code, http.StatusBadRequest)
+	w = purchase("/x402/purchase", `{"sku_id":"team_seat_1month"}`)
+	connect.AssertEqual(t, w.Code, http.StatusBadRequest)
+}
+
+// GET /.well-known/x402 lists the agents' sku routes with no sign-in, the
+// Team month first, never the Pro month.
+func TestX402WellKnownListsTheAgentSkus(t *testing.T) {
+	x402CdpTestPrices(t)
+	x402AgentTestTeamPrices(t)
+	t.Setenv("WARP_DOMAIN", "x402.example")
+	SetX402Config(x402AgentTestConfig(t, X402SkuProMonth, X402SkuData1Tib, model.TeamX402SkuMonth, X402SkuComputeCreditConfigKey))
+	t.Cleanup(func() { SetX402Config(nil) })
+
+	w := httptest.NewRecorder()
+	X402WellKnownHandler(w, httptest.NewRequest(http.MethodGet, "/.well-known/x402", nil))
+	connect.AssertEqual(t, w.Code, http.StatusOK)
+	wellKnown := &X402WellKnown{}
+	connect.AssertEqual(t, json.Unmarshal(w.Body.Bytes(), wellKnown), nil)
+	connect.AssertEqual(t, wellKnown.Version, 1)
+	connect.AssertEqual(t, wellKnown.Resources[0], "https://api.x402.example/x402/agent/team_1month")
+	for _, resource := range wellKnown.Resources {
+		connect.AssertEqual(t, strings.Contains(resource, X402SkuProMonth), false)
+	}
+	connect.AssertEqual(t, strings.Contains(strings.Join(wellKnown.Resources, " "), "/x402/agent/data_1tib"), true)
+	connect.AssertEqual(t, strings.Contains(strings.Join(wellKnown.Resources, " "), "/x402/agent/compute_credit_5"), true)
 }

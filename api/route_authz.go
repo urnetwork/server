@@ -278,6 +278,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /subscription/verify-stripe-checkout":     routeAccessClient,
 	"GET /x402/skus":                                routeAccessPublic,
 	"POST /x402/purchase":                           routeAccessClient,
+	"POST /x402/agent/([a-z0-9_]+)":                 routeAccessClient,  // an agent sku: 402 before sign-in, or bought signed in
+	"GET /\\.well-known/x402":                       routeAccessPublic,  // the agents' sku routes, for discovery
 	"POST /device/add":                              routeAccessNetwork, // device sharing/adoption into the network
 	"POST /device/create-share-code":                routeAccessNetwork, // device sharing/adoption into the network
 	"GET /device/share-code/([^/]+)/qr.png":         routeAccessNetwork, // device sharing/adoption into the network

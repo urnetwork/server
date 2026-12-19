@@ -180,7 +180,8 @@ func x402AgentSku(sku *X402Sku) bool {
 func x402RestoreSkuKind(sku *X402Sku) *X402Sku {
 	switch {
 	case sku.Pro:
-		sku.Kind = X402SkuKindPro
+		// the Pro month and the data packs are granted by Pro and as data,
+		// as before: their kind is left as their records leave it
 	case sku.SkuId == model.TeamX402SkuMonth:
 		sku.Kind = X402SkuKindTeam
 		sku.Seats = model.GetTeamX402Prices().IncludedSeats
@@ -191,8 +192,6 @@ func x402RestoreSkuKind(sku *X402Sku) *X402Sku {
 		if steps, ok := x402ComputeCreditSteps(sku.SkuId); ok {
 			sku.Kind = X402SkuKindComputeCredit
 			sku.CreditUsd = float64(steps) * ComputeCreditStepUsd
-		} else {
-			sku.Kind = X402SkuKindData
 		}
 	}
 	return sku

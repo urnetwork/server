@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -165,6 +166,9 @@ type X402Config struct {
 	Skus          map[string]x402SkuConfig `yaml:"skus"`
 	MaxPaymentUsd float64                  `yaml:"max_payment_usd"`
 	Receipt       x402ReceiptConfig        `yaml:"receipt"`
+	// the PNG icon the Bazaar's discovery names (x402_agent_purchase.go);
+	// X402IconUrlDefault when unset
+	IconUrl string `yaml:"icon_url"`
 }
 
 // x402ConfigProblem says why a config cannot take money, or nil when it can.
@@ -324,6 +328,12 @@ type X402ResourceInfo struct {
 	Url         string `json:"url"`
 	Description string `json:"description,omitempty"`
 	MimeType    string `json:"mimeType,omitempty"`
+	// the Bazaar's service metadata (x402 extensions/bazaar.md): a PNG icon
+	// (the Bazaar takes no SVG), the service's name and tags; set on the
+	// agents' sku routes (x402_agent_purchase.go)
+	IconUrl     string   `json:"iconUrl,omitempty"`
+	ServiceName string   `json:"serviceName,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
 }
 
 // X402AcceptV2 is one quoted way to pay in x402 v2, its PaymentRequirements
@@ -347,6 +357,9 @@ type X402PaymentRequiredV2 struct {
 	Error       string           `json:"error,omitempty"`
 	Resource    X402ResourceInfo `json:"resource"`
 	Accepts     []X402AcceptV2   `json:"accepts"`
+	// x402 extensions, the Bazaar's discovery among them (extensions.bazaar:
+	// info and schema), which a client echoes in its PaymentPayload
+	Extensions map[string]any `json:"extensions,omitempty"`
 }
 
 // X402Terms are the terms of one quote in both protocol versions: the same
@@ -2124,32 +2137,66 @@ func X402PurchaseHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "x402 is not enabled.", http.StatusNotFound)
 		return
 	}
+	clientSession, ok := x402PurchaseSession(w, r)
+	if !ok {
+		return
+	}
+	purchase, ok := x402ReadPurchaseArgs(w, r)
+	if !ok {
+		return
+	}
+	// 402 before sign-in (owner 2026-12-18): with no credential, the agents'
+	// skus are quoted, and a payment makes an agent-only network
+	// (x402_agent_purchase.go)
+	if r.Header.Get("Authorization") == "" {
+		if purchase.SkuId == "" {
+			// a probe with no body is quoted the agents' first offer
+			purchase.SkuId = model.TeamX402SkuMonth
+		}
+		x402UnauthenticatedPurchase(w, r, purchase, x402PurchaseResource)
+		return
+	}
+	if purchase.SkuId == "" {
+		http.Error(w, "sku_id is required.", http.StatusBadRequest)
+		return
+	}
+	x402AuthenticatedPurchase(w, r, clientSession, purchase, x402PurchaseResource)
+}
 
+// The request's session, before its credential is read: a peer address that
+// does not parse makes none, answered with the router's fixed text, never the
+// session's error, which quotes the address. false when it was answered.
+func x402PurchaseSession(w http.ResponseWriter, r *http.Request) (*session.ClientSession, bool) {
 	clientSession, err := session.NewClientSessionFromRequest(r)
 	if err != nil {
 		glog.Infof("[x402]client session error: %s\n", err)
 		http.Error(w, router.UnexpectedErrorMessage, http.StatusInternalServerError)
-		return
+		return nil, false
 	}
-	if err := clientSession.Auth(r); err != nil {
-		http.Error(w, "Not authorized.", http.StatusUnauthorized)
-		return
-	}
+	return clientSession, true
+}
 
+// The purchase's body, which may be empty; false when it was answered.
+func x402ReadPurchaseArgs(w http.ResponseWriter, r *http.Request) (*X402PurchaseArgs, bool) {
 	purchase := &X402PurchaseArgs{}
-	body, err := io.ReadAll(r.Body)
+	body, err := io.ReadAll(io.LimitReader(r.Body, 64*1024))
 	if err != nil {
 		http.Error(w, "Could not read body.", http.StatusBadRequest)
-		return
+		return nil, false
 	}
-	if 0 < len(body) {
+	if 0 < len(bytes.TrimSpace(body)) {
 		if err := json.Unmarshal(body, purchase); err != nil {
 			http.Error(w, "Could not parse body.", http.StatusBadRequest)
-			return
+			return nil, false
 		}
 	}
-	if purchase.SkuId == "" {
-		http.Error(w, "sku_id is required.", http.StatusBadRequest)
+	return purchase, true
+}
+
+// A purchase by a signed-in network, as before: its key's caps hold it.
+func x402AuthenticatedPurchase(w http.ResponseWriter, r *http.Request, clientSession *session.ClientSession, purchase *X402PurchaseArgs, resource string) {
+	if err := clientSession.Auth(r); err != nil {
+		http.Error(w, "Not authorized.", http.StatusUnauthorized)
 		return
 	}
 	// the key the caller signed in with holds the purchase to its caps
@@ -2172,7 +2219,7 @@ func X402PurchaseHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		// not paid yet: quote the terms
 		terms, err := X402TermsFor(
-			x402PurchaseResource,
+			resource,
 			purchase.SkuId,
 			fmt.Sprintf("payment required for %s", purchase.SkuId),
 		)
@@ -2180,7 +2227,7 @@ func X402PurchaseHandler(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		WriteX402PaymentRequired(w, terms)
+		WriteX402PaymentRequired(w, x402WithAgentDiscovery(terms, purchase.SkuId))
 		return
 	}
 
@@ -2196,7 +2243,7 @@ func X402PurchaseHandler(w http.ResponseWriter, r *http.Request) {
 		clientSession.ByJwt.NetworkId,
 		payment,
 		purchase,
-		x402PurchaseResource,
+		resource,
 	)
 	if err != nil {
 		glog.Errorf("[x402]purchase failed: %s\n", err)

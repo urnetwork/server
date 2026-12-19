@@ -19,7 +19,9 @@ import (
 	"github.com/urnetwork/connect"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/apikey"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
 )
 
@@ -272,4 +274,88 @@ func asAgentSignupRefusal(err error, target **agentSignupRefusal) bool {
 		*target = refusal
 	}
 	return ok
+}
+
+// Paying with no account makes exactly one agent-only network, bound to the
+// paying wallet, and answers its key once; a replay of the payment makes
+// nothing; the paid sign-ups' budget refuses before anything moves (owner
+// 2026-12-18: "Yes, 402 before sign-in"; Q-AG-3).
+func TestX402PurchaseWithoutAnAccountMakesOneAgentNetwork(t *testing.T) {
+	skipWithoutProYml(t)
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		ctx := context.Background()
+		t := tb
+		facilitator := newX402AgentTestFacilitator(tb)
+		x402AgentTestDbConfig(tb, facilitator.url)
+		tb.Cleanup(model.Testing_SetAgentSignupSettings(&model.AgentSignupSettings{PaidDailyMax: 5}))
+		routes := router.NewRouter(ctx, []*router.Route{
+			router.NewRoute("POST", "/x402/purchase", X402PurchaseHandler),
+			router.NewRoute("POST", "/x402/agent/([a-z0-9_]+)", X402AgentPurchaseHandler),
+		})
+		buy := func(target string, payment string) *httptest.ResponseRecorder {
+			r := httptest.NewRequest(http.MethodPost, target, nil)
+			r.RemoteAddr = "192.0.2.72:4500"
+			if payment != "" {
+				r.Header.Set(X402V1PaymentHeader, payment)
+			}
+			w := httptest.NewRecorder()
+			routes.ServeHTTP(w, r)
+			return w
+		}
+		signups := func(transaction string) (count int) {
+			server.Db(ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(ctx, `SELECT COUNT(*) FROM network_agent WHERE signup_transaction = $1`, transaction).Scan(&count))
+			})
+			return
+		}
+
+		// unauthenticated, no payment: 402, nothing verified
+		w := buy("/x402/agent/compute_credit_5", "")
+		connect.AssertEqual(t, w.Code, http.StatusPaymentRequired)
+		connect.AssertEqual(t, facilitator.calls.Load(), int64(0))
+
+		// paid: one agent-only network, its key and seedphrase once
+		payment, _ := x402CdpTestEvmPayment(t, "base", x402CdpTestPayToBase, "5000000")
+		transaction := facilitator.nextTransaction("e7")
+		w = buy("/x402/agent/compute_credit_5", payment)
+		if w.Code != http.StatusOK {
+			t.Fatalf("the paid purchase was answered %d %q", w.Code, w.Body.String())
+		}
+		answer := &X402AgentPurchaseResult{}
+		connect.AssertEqual(t, json.Unmarshal(w.Body.Bytes(), answer), nil)
+		connect.AssertEqual(t, answer.Granted, true)
+		connect.AssertEqual(t, answer.Transaction, transaction)
+		connect.AssertEqual(t, answer.CreatedNetwork.AgentOnly, true)
+		connect.AssertEqual(t, strings.HasPrefix(answer.ApiKey, "urn_"), true)
+		connect.AssertNotEqual(t, answer.Seedphrase, "")
+		networkId := answer.CreatedNetwork.NetworkId
+		agent := model.GetNetworkAgent(ctx, networkId)
+		connect.AssertEqual(t, agent.AgentOnly(), true)
+		connect.AssertEqual(t, agent.PaidSignup, true)
+		connect.AssertEqual(t, signups(transaction), 1)
+		found := apikey.GetNetworkByApiKey(answer.ApiKey, ctx)
+		connect.AssertNotEqual(t, found, nil)
+		connect.AssertEqual(t, found.NetworkId, networkId)
+		credits := 0
+		for _, credit := range model.ListX402ComputeCreditsPending(ctx, 100) {
+			if credit.TransactionId == transaction {
+				credits += 1
+				connect.AssertEqual(t, credit.NetworkId, networkId)
+			}
+		}
+		connect.AssertEqual(t, credits, 1)
+
+		// the same payment again: refused, and no second network
+		w = buy("/x402/agent/compute_credit_5", payment)
+		connect.AssertEqual(t, w.Code, http.StatusConflict)
+		connect.AssertEqual(t, signups(transaction), 1)
+
+		// the paid sign-ups' budget, here 1 a day: refused before anything moves
+		tb.Cleanup(model.Testing_SetAgentSignupSettings(&model.AgentSignupSettings{PaidDailyMax: 1}))
+		callsBefore := facilitator.calls.Load()
+		facilitator.nextTransaction("f8")
+		w = buy("/x402/agent/compute_credit_5", payment)
+		connect.AssertEqual(t, w.Code, http.StatusTooManyRequests)
+		connect.AssertEqual(t, facilitator.calls.Load(), callsBefore)
+	})
 }

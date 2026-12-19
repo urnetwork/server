@@ -7,7 +7,10 @@
 //	network_agent              an agent's own sign-up: the network is agent_only while
 //	                           person_attach_time is null; a paid sign-up is marked, and
 //	                           the paid sign-ups' daily budget counts these rows (Q-AG-3).
-//	                           No address is kept.
+//	                           A network an unauthenticated x402 purchase made names its
+//	                           settle transaction, once (a replay makes no second
+//	                           network), and the paying wallet it is bound to. No
+//	                           address is kept.
 //	account_api_key_policy     an agent key's name lives on account_api_key; here its
 //	                           caps in dollars and bytes a day and a month, its allowed
 //	                           locations, its expiry, its revoke and its x402 payment cap
@@ -34,10 +37,15 @@ const agentAccountsSchemaSql = `
 		network_id uuid NOT NULL PRIMARY KEY,
 		create_time timestamp NOT NULL,
 		paid_signup boolean NOT NULL,
-		person_attach_time timestamp NULL
+		person_attach_time timestamp NULL,
+		signup_transaction varchar(256) NULL,
+		payer_wallet varchar(128) NULL,
+		payer_chain varchar(32) NULL
 	);
 	CREATE INDEX network_agent_paid_signup_create_time
 	ON network_agent (create_time) WHERE paid_signup;
+	CREATE UNIQUE INDEX network_agent_signup_transaction
+	ON network_agent (signup_transaction) WHERE signup_transaction IS NOT NULL;
 
 	CREATE TABLE account_api_key_policy (
 		api_key_id uuid NOT NULL PRIMARY KEY,
