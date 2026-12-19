@@ -11,8 +11,10 @@ import (
 )
 
 // Main's sweeps before the prepare: the full payment index on the
-// partitioned parent and every partition, without the partial one. A migrated
-// test database has both once it is cut over, so the partial one goes.
+// partitioned parent and every partition, without the partial one. A test
+// database migrated to the head has only the partial one (the index diet's
+// record of the operator's drop, IndexDietSweepPaymentContractIndexDrop), so
+// the full one is built as Main had it and the partial one goes.
 func testSweepPaymentIndexesAsOnMain(t testing.TB, ctx context.Context) {
 	t.Helper()
 	if !IsContractPartitioned(ctx) {
@@ -20,6 +22,7 @@ func testSweepPaymentIndexesAsOnMain(t testing.TB, ctx context.Context) {
 	}
 	MaintenanceDb(ctx, func(conn PgConn) {
 		RaisePgResult(conn.Exec(ctx, `DROP INDEX IF EXISTS `+TransferEscrowSweepPaymentPaidIndex))
+		RaisePgResult(conn.Exec(ctx, `CREATE INDEX IF NOT EXISTS `+TransferEscrowSweepPaymentContractIndex+` ON transfer_escrow_sweep (payment_id, contract_id)`))
 	}, OptReadWrite(), OptNoRetry())
 	connect.AssertEqual(t, testContractIndexExists(t, ctx, TransferEscrowSweepPaymentContractIndex), true)
 	connect.AssertEqual(t, testContractIndexExists(t, ctx, TransferEscrowSweepPaymentPaidIndex), false)
@@ -225,10 +228,14 @@ func TestSweepPaymentPaidIndexMigrationTakesNoLockOncePrepared(t *testing.T) {
 // is drift: the audit never reports the sweep payment indexes, and neither its
 // fix nor a forced fix touches them. Before, an audit after the drop reported
 // the full index missing and its fix rebuilt it on every partition under a
-// lock that stops the sweeps' writes.
+// lock that stops the sweeps' writes. The database stands where Main stood
+// through the prepare and the drop, below the partial index's migration; the
+// migrations past it, the partial index's and the index diet's record of the
+// drop, then leave nothing for the audit to report either.
 func TestSweepPaymentIndexesStayOutOfTheAuditThroughPrepareAndDrop(t *testing.T) {
-	DefaultTestEnv().Run(t, func(t testing.TB) {
+	(&TestEnv{ApplyDbMigrations: false}).Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		ApplyDbMigrationsUpTo(ctx, SweepPaymentPaidIndexMigrationVersion()-1)
 		testSweepPaymentIndexesAsOnMain(t, ctx)
 		names := []string{TransferEscrowSweepPaymentContractIndex, TransferEscrowSweepPaymentPaidIndex}
 		check := func(stage string) {
@@ -257,6 +264,13 @@ func TestSweepPaymentIndexesStayOutOfTheAuditThroughPrepareAndDrop(t *testing.T)
 		Raise(err)
 		connect.AssertEqual(t, dropReport.Dropped, true)
 		check("full index dropped")
+
+		ApplyDbMigrations(ctx)
+		connect.AssertEqual(t, DbVersion(ctx), MigrationCount())
+		connect.AssertEqual(t, testContractIndexExists(t, ctx, TransferEscrowSweepPaymentContractIndex), false)
+		_, valid, _ := testContractIndexState(t, ctx, TransferEscrowSweepPaymentPaidIndex)
+		connect.AssertEqual(t, valid, true)
+		check("migrated past the record of the drop")
 	})
 }
 
@@ -292,4 +306,43 @@ func TestAuditAcceptsAnIndexBuiltAheadOfItsPendingMigration(t *testing.T) {
 	diff = diffSchemas(expected, other)
 	diff.acceptPendingIndexBuilds(pendingMigrationIndexBuilds(SweepPaymentPaidIndexMigrationVersion() - 1))
 	connect.AssertEqual(t, diff.extraIdx, []string{TransferEscrowSweepPaymentPaidIndex})
+}
+
+// The index diet's record of the operator's drop of the full sweep payment
+// index (IndexDietSweepPaymentContractIndexDrop): a database migrated to the
+// head has no full index and the audit there expects none, so a full index
+// rebuilt at the head, by hand or by the drop's rollback, is extra. Before the
+// record every migrated database kept the full index and the audit expected
+// it at the head: only its acceptance of the drop beside the partial index
+// kept a fix from rebuilding it on every partition.
+func TestSweepPaymentContractIndexDropIsRecordedAtTheHead(t *testing.T) {
+	DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		if testContractIndexExists(t, ctx, TransferEscrowSweepPaymentContractIndex) {
+			t.Fatalf("%s exists after every migration", TransferEscrowSweepPaymentContractIndex)
+		}
+		_, valid, _ := testContractIndexState(t, ctx, TransferEscrowSweepPaymentPaidIndex)
+		connect.AssertEqual(t, valid, true)
+
+		audit := AuditSchema(ctx)
+		if _, expected := audit.Diff.expected.indexes[TransferEscrowSweepPaymentContractIndex]; expected {
+			t.Fatalf("the audit expects %s at the head %d", TransferEscrowSweepPaymentContractIndex, audit.DbVersion)
+		}
+		if slices.Contains(audit.Diff.pendingDroppedIdx, TransferEscrowSweepPaymentContractIndex) {
+			t.Fatalf("the audit accepts %s as dropped ahead of its record at the head:\n%s", TransferEscrowSweepPaymentContractIndex, audit.Diff.Report())
+		}
+
+		MaintenanceDb(ctx, func(conn PgConn) {
+			RaisePgResult(conn.Exec(ctx, `CREATE INDEX `+TransferEscrowSweepPaymentContractIndex+` ON transfer_escrow_sweep (payment_id, contract_id)`))
+		}, OptReadWrite(), OptNoRetry())
+		audit = AuditSchema(ctx)
+		if !slices.Contains(audit.Diff.extraIdx, TransferEscrowSweepPaymentContractIndex) {
+			t.Fatalf("the audit does not report a rebuilt %s as extra at the head:\n%s", TransferEscrowSweepPaymentContractIndex, audit.Diff.Report())
+		}
+		for _, statement := range audit.Diff.FixStatements() {
+			if strings.Contains(statement, "CREATE INDEX") && strings.Contains(statement, TransferEscrowSweepPaymentContractIndex) {
+				t.Fatalf("the audit's fix would build %s: %s", TransferEscrowSweepPaymentContractIndex, statement)
+			}
+		}
+	})
 }

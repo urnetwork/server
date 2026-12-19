@@ -47,8 +47,9 @@ func sweepIndexTestPaymentId(i int) server.Id {
 // anti-join on a contract's paid sweeps reads at most the partial index whole;
 // and every reader of unpaid sweeps plans on another index, never a scan of
 // the day's leaf. The
-// test database is cut over from the current day; the full index is dropped
-// the way the operator drops it on Main (server.DropTransferEscrowSweepPaymentContractIndex,
+// test database is cut over from the current day; the full index, which a
+// migrated database no longer has, is built as Main had it and dropped the way
+// the operator dropped it on Main (server.DropTransferEscrowSweepPaymentContractIndex,
 // bringyourctl db drop-sweep-payment-index) once the partial index is prepared
 // on every partition. Without the partial index the readers by payment read
 // the full index, and with the full index dropped they read the whole leaf.
@@ -87,8 +88,17 @@ func TestSweepPaymentReadersPlanOnThePaidIndex(t *testing.T) {
 		`, dayStartMs, sweepIndexTestNetworks, dayStart, sweepIndexTestPaidEvery, sweepIndexTestPayments, sweepIndexTestSweeps))
 		server.RaisePgResult(conn.Exec(ctx, `ANALYZE public.`+leaf))
 
-		// the full index, as on Main, beside the partial one the migration
-		// built; the operator's drop refuses until the partial one is valid
+		// a migrated database has no full index (the index diet's record of
+		// the operator's drop, server.IndexDietSweepPaymentContractIndexDrop);
+		// build it as Main had it, beside the partial one the migration built,
+		// then drop it the way the operator did on Main; the drop refuses until
+		// the partial one is valid
+		var exists bool
+		server.Raise(conn.QueryRow(ctx, `SELECT to_regclass('public.'||$1) IS NOT NULL`, server.TransferEscrowSweepPaymentContractIndex).Scan(&exists))
+		if exists {
+			t.Fatalf("%s exists after every migration", server.TransferEscrowSweepPaymentContractIndex)
+		}
+		server.RaisePgResult(conn.Exec(ctx, `CREATE INDEX `+server.TransferEscrowSweepPaymentContractIndex+` ON transfer_escrow_sweep (payment_id, contract_id)`))
 		report, err := server.PrepareSweepPaymentPaidIndex(ctx, false, server.DefaultSweepPaymentIndexPrepareSettings(), t.Logf)
 		server.Raise(err)
 		if !report.Valid {

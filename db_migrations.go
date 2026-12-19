@@ -12494,6 +12494,21 @@ var migrations = []any{
 	// the catalog, finds the shell valid and every partition attached, and
 	// takes no lock. Merged only after that prepare finished on Main.
 	sweepPaymentPaidIndexMigration,
+
+	// The index diet (db_index_diet_migrations.go):
+	// transfer_escrow_sweep_payment_contract (v597), the full (payment_id,
+	// contract_id) index of transfer_escrow_sweep, about 6 GiB a day on Main
+	// and almost all of it entries for unpaid sweeps, which no reader looks
+	// for: every reader by payment plans on the partial index of the paid
+	// sweeps (the migration above; model
+	// TestSweepPaymentReadersPlanOnThePaidIndex). Main's transfer_escrow_sweep
+	// is partitioned, so the operator dropped it first with bringyourctl db
+	// drop-sweep-payment-index once the partial index was valid on every
+	// partition (owner 2026-12-19, "Yes, drop it today"); this records the
+	// drop, so the schema audit never recreates it, and is a no-op there.
+	// Merged only after that drop: on a partitioned table that still had it,
+	// the concurrent drop would fail.
+	sweepPaymentContractIndexDropMigration,
 }
 
 // The deleted_network backfill (the migration above): every network an App

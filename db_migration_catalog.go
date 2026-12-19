@@ -249,16 +249,16 @@ func verifyMigrationIndexShape(ctx context.Context, table string, index string, 
 	return nil
 }
 
-// The version the index diet's drop of transfer_escrow_balance_contract
-// reaches (IndexDietMigrationVersion), read through migrationCatalogMigrations:
-// the migration list holds the catalog installer, which verifies the index.
-func escrowBalanceIndexDropVersion() int {
-	for index, listed := range migrationCatalogMigrations {
-		if listed == any(escrowBalanceIndexDropMigration) {
-			return index + 1
+// The version an index diet drop of an appended migration index reaches
+// (IndexDietMigrationVersion), read through migrationCatalogMigrations: the
+// migration list holds the catalog installer, which verifies the index.
+func appendedMigrationIndexDropVersion(drop *OnlineSqlMigration, index string) int {
+	for position, listed := range migrationCatalogMigrations {
+		if listed == any(drop) {
+			return position + 1
 		}
 	}
-	panic(fmt.Errorf("the %s drop is not in the migration list", TransferEscrowBalanceContractIndex))
+	panic(fmt.Errorf("the %s drop is not in the migration list", index))
 }
 
 func verifyAppendedMigrationArtifacts(ctx context.Context) error {
@@ -300,11 +300,14 @@ func verifyAppendedMigrationArtifacts(ctx context.Context) error {
 		index     string
 		columns   []string
 		predicate string
+		// the index diet migration that drops the index, if one does
+		droppedBy *OnlineSqlMigration
 	}{
 		{
-			table:   "transfer_escrow",
-			index:   "transfer_escrow_balance_contract",
-			columns: []string{"balance_id", "contract_id"},
+			table:     "transfer_escrow",
+			index:     "transfer_escrow_balance_contract",
+			columns:   []string{"balance_id", "contract_id"},
+			droppedBy: escrowBalanceIndexDropMigration,
 		},
 		{
 			table:     "account_payment",
@@ -313,16 +316,18 @@ func verifyAppendedMigrationArtifacts(ctx context.Context) error {
 			predicate: "contract_retention_pending",
 		},
 		{
-			table:   "transfer_escrow_sweep",
-			index:   "transfer_escrow_sweep_payment_contract",
-			columns: []string{"payment_id", "contract_id"},
+			table:     "transfer_escrow_sweep",
+			index:     "transfer_escrow_sweep_payment_contract",
+			columns:   []string{"payment_id", "contract_id"},
+			droppedBy: sweepPaymentContractIndexDropMigration,
 		},
 	}
 	for _, check := range checks {
-		// the index diet's drop of the v594 index: a database past it has
-		// none (the catalog install, at its own position, always precedes it)
-		if check.index == TransferEscrowBalanceContractIndex &&
-			escrowBalanceIndexDropVersion() <= DbVersion(ctx) {
+		// the index diet's drop of the v594 or v597 index: a database past it
+		// has none (the catalog install, at its own position, always precedes
+		// it)
+		if check.droppedBy != nil &&
+			appendedMigrationIndexDropVersion(check.droppedBy, check.index) <= DbVersion(ctx) {
 			if _, err := loadMigrationIndexShape(ctx, check.table, check.index); !errors.Is(err, pgx.ErrNoRows) {
 				return fmt.Errorf("migration index %s on %s exists after its index diet drop (%v)", check.index, check.table, err)
 			}

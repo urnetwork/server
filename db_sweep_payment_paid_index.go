@@ -45,9 +45,12 @@ import (
 //     (dropContractParentIndex). It refuses until the partial index is valid,
 //     that is attached on every partition.
 //  4. An index diet migration records the drop, after it, so the schema audit
-//     never rebuilds the full index. Until then never run db audit --fix on a
-//     database the drop has run on: its additive fix would build the full index
-//     on every partition under a lock that stops writes.
+//     never rebuilds the full index (IndexDietSweepPaymentContractIndexDrop,
+//     db_index_diet_migrations.go). Main's drop ran on 2026-12-19, before the
+//     record merged. A bringyourctl without the audit's acceptance of the drop
+//     (acceptSweepPaymentContractIndexDrop) or the record must never run db
+//     audit --fix on a database the drop has run on: its additive fix would
+//     build the full index on every partition under a lock that stops writes.
 
 // The full (payment_id, contract_id) index of transfer_escrow_sweep.
 const TransferEscrowSweepPaymentContractIndex = "transfer_escrow_sweep_payment_contract"
@@ -148,7 +151,10 @@ var sweepPaymentContractIndexRestore = &contractIndexMigration{
 // Rebuilds the full index (TransferEscrowSweepPaymentContractIndex) after its
 // drop, as PrepareSweepPaymentPaidIndex builds the partial one: the drop's
 // rollback. Each partition's leaf holds an entry for every sweep, about 6 GiB
-// for a day's partition on Main in 2026-12, so a rollback takes hours.
+// for a day's partition on Main in 2026-12, so a rollback takes hours. A
+// database past the index diet's record of the drop
+// (IndexDietSweepPaymentContractIndexDrop) expects no full index, so there the
+// schema audit reports a rebuilt one as extra.
 func RestoreTransferEscrowSweepPaymentContractIndex(ctx context.Context, dryRun bool, settings *SweepPaymentIndexPrepareSettings, logf func(string, ...any)) (*SweepPaymentIndexPrepareReport, error) {
 	return prepareContractIndex(
 		ctx,
