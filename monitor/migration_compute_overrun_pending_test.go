@@ -13,12 +13,12 @@ import (
 )
 
 // Capture the signal's real catalog row on the transaction that owns a fault.
-type computeOverrunMigrationProbe struct {
+type computeLedgerMigrationProbe struct {
 	snMainnetMigrationTxSource
 	row Row
 }
 
-func (self *computeOverrunMigrationProbe) PostgreSQL(ctx context.Context, query string) ([]Row, error) {
+func (self *computeLedgerMigrationProbe) PostgreSQL(ctx context.Context, query string) ([]Row, error) {
 	rows, err := self.snMainnetMigrationTxSource.PostgreSQL(ctx, query)
 	if err == nil && migrationCensusFromContext(ctx) != nil && len(rows) == 1 {
 		self.row = rows[0]
@@ -28,9 +28,9 @@ func (self *computeOverrunMigrationProbe) PostgreSQL(ctx context.Context, query 
 
 // The older pending groups may have gaps. A failed predicate reports drift
 // only once the monitor has uninterrupted authority through this version.
-func checkComputeOverrunFault(t testing.TB, ctx context.Context, tx server.PgTx, artifact migrationArtifact) {
+func checkComputeLedgerMigrationFault(t testing.TB, ctx context.Context, tx server.PgTx, artifact migrationArtifact) {
 	t.Helper()
-	probe := &computeOverrunMigrationProbe{}
+	probe := &computeLedgerMigrationProbe{}
 	probe.tx = tx
 	alerts, err := NewMigrationsSignal().Run(ctx, syntheticSettings(probe))
 	if err != nil {
@@ -80,7 +80,7 @@ func TestComputeOverrunMigrationPredicates(t *testing.T) {
 					tb.Fatalf("apply fault to %s: %v", step.id, err)
 				}
 				snMainnetMigrationAdmitted(tb, ctx, tx, contract.query, false)
-				checkComputeOverrunFault(tb, ctx, tx, contract.artifact)
+				checkComputeLedgerMigrationFault(tb, ctx, tx, contract.artifact)
 			})
 		}
 	})
