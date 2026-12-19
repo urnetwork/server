@@ -122,16 +122,32 @@ func (self *MailRecords) managedDetails(ctx context.Context, tx server.PgTx, net
 		return
 	}
 	rows, err := tx.Query(ctx, `
-        SELECT domain,dmarc_management,coalesce(dmarc_step,''),dmarc_since,coalesce(dmarc_hold,'')
+        SELECT domain,coalesce(dmarc_management,'off'),coalesce(dmarc_step,''),dmarc_since,coalesce(dmarc_hold,''),verify_time
         FROM network_domain
-        WHERE network_id=$1 AND verify_time IS NOT NULL AND dmarc_management IN ('managed','leaving')
+        WHERE network_id=$1 AND verify_time IS NOT NULL
+          AND coalesce(dmarc_management,'off') IN ('off','managed','leaving')
     `, networkId)
 	server.WithPgResult(rows, err, func() {
 		for rows.Next() {
 			var domain, mode, step, hold string
 			var since *time.Time
-			server.Raise(rows.Scan(&domain, &mode, &step, &since, &hold))
+			var verified time.Time
+			server.Raise(rows.Scan(&domain, &mode, &step, &since, &hold, &verified))
 			if zone := visible[domain]; zone != nil {
+				if mode == "off" {
+					// Reclaiming the same name starts a fresh review window.
+					// Older observations cannot attest the new claim.
+					start := verified.UnixMilli()
+					if verified.After(time.UnixMilli(start)) {
+						// A verification just after midnight must exclude the
+						// incomplete day and any check in that millisecond.
+						start++
+					}
+					if start > 0 && zone.Checked >= start {
+						zone.VerifiedSince = start
+					}
+					continue
+				}
 				zone.Management = mode
 				zone.Stage = mailDnsPolicyStage(step)
 				zone.Hold = mailDnsVisibleHold(hold)
