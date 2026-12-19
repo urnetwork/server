@@ -400,6 +400,16 @@ func (self *mailDnsReader) judgeMailDnsAnswer(q MailDnsQuestion, reply *dns.Msg,
 	}
 	answer.Have = mailDnsCanonicalValues(values)
 	if len(values) == 0 {
+		if q.Departed {
+			// A bare empty answer cannot end the watch. Require a negative
+			// answer from the enclosing zone at each observation point.
+			if len(records) != 0 || !slices.ContainsFunc(reply.Ns, func(record dns.RR) bool {
+				soa, ok := record.(*dns.SOA)
+				return ok && soa.Hdr.Class == dns.ClassINET && soa.Hdr.Name != "." && dns.IsSubDomain(soa.Hdr.Name, q.Owner)
+			}) {
+				return answer
+			}
+		}
 		answer.State, answer.Reason = "missing", "no_record"
 		return answer
 	}
@@ -457,7 +467,7 @@ func (self *mailDnsReader) ReadMailRecord(ctx context.Context, q MailDnsQuestion
 	for _, address := range authorities {
 		reply, _ := self.ask(ctx, q.Owner, dns.StringToType[q.Type], address, false)
 		answer := self.judgeMailDnsAnswer(q, reply, false)
-		if answer.State == "missing" && q.Kind == "custom" && strings.HasPrefix(q.Owner, "_dmarc.") {
+		if !q.Departed && answer.State == "missing" && q.Kind == "custom" && strings.HasPrefix(q.Owner, "_dmarc.") {
 			other := q
 			if q.Type == "CNAME" {
 				other.Type, other.Want = "TXT", "v=DMARC1"

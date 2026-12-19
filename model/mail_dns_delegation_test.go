@@ -150,7 +150,7 @@ func TestMailDnsCustomerDelegation(t *testing.T) {
 // A disagreement, wrong zone, forged address or failed exchange cannot
 // reduce the number of required authorities or authorize glue.
 func TestMailDnsCustomerParentRefusal(t *testing.T) {
-	for _, fault := range []string{"unrelated zone", "different parent", "wrong address owner", "private", "unavailable", "truncated stream", "mismatched reply"} {
+	for _, fault := range []string{"unrelated zone", "different parent", "wrong address owner", "unspecified", "unavailable", "truncated stream", "mismatched reply"} {
 		reader := mailDnsCustomerReader(t)
 		exchange := reader.exchange
 		reader.exchange = func(ctx context.Context, query *dns.Msg, endpoint, transport string) (*dns.Msg, error) {
@@ -181,7 +181,7 @@ func TestMailDnsCustomerParentRefusal(t *testing.T) {
 				switch fault {
 				case "wrong address owner":
 					reply.Answer[0].Header().Name = "other.example."
-				case "private":
+				case "unspecified":
 					reply.Answer[0].(*dns.A).A = net.IPv4zero
 				}
 			}
@@ -340,6 +340,8 @@ func TestMailDnsCustomerDeparture(t *testing.T) {
 		{scenario: "retained", state: "ok", value: "_mta-sts.label.zone.example."},
 		{scenario: "replaced", state: "wrong", value: "_mta-sts.other.example."},
 		{scenario: "removed", state: "missing"},
+		{scenario: "empty", state: "unreachable"},
+		{scenario: "other zone", state: "unreachable"},
 		{scenario: "unrelated", state: "unreachable"},
 		{scenario: "failed", state: "unreachable"},
 	} {
@@ -355,8 +357,16 @@ func TestMailDnsCustomerDeparture(t *testing.T) {
 			switch sample.scenario {
 			case "replaced":
 				reply.Answer[0].(*dns.CNAME).Target = sample.value
-			case "removed":
+			case "removed", "other zone", "empty":
 				reply.Answer = nil
+				if sample.scenario != "empty" {
+					name := "shop.example."
+					if sample.scenario == "other zone" {
+						name = "other.example."
+					}
+					reply.Ns = []dns.RR{&dns.SOA{Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeSOA, Class: dns.ClassINET, Ttl: 60},
+						Ns: "dns.host.example.", Mbox: "postmaster.host.example.", Minttl: 60}}
+				}
 			case "unrelated":
 				reply.Answer[0].Header().Name = "_mta-sts.other.example."
 			case "failed":
@@ -435,5 +445,36 @@ func TestMailDnsCustomerPolicyTypeFailure(t *testing.T) {
 	found := reader.ReadMailRecord(t.Context(), q)
 	if len(found.Authorities) != 2 || found.Authorities[0].State != "unreachable" || found.Authorities[1].State != "unreachable" {
 		t.Fatalf("incomplete policy observation %+v", found)
+	}
+}
+
+// A former owner's alias can disappear while the new owner publishes an
+// independent policy. The watch never reads that policy.
+func TestMailDnsCustomerDepartureIgnoresPolicy(t *testing.T) {
+	reader := mailDnsCustomerReader(t)
+	exchange := reader.exchange
+	q := MailDnsQuestion{Domain: "shop.example", Kind: "custom", Owner: "_dmarc.shop.example.", Type: "CNAME",
+		Want: "token._dmarc.label.zone.example.", Departed: true}
+	reader.exchange = func(ctx context.Context, query *dns.Msg, endpoint, transport string) (*dns.Msg, error) {
+		if query.Question[0].Name != q.Owner {
+			return exchange(ctx, query, endpoint, transport)
+		}
+		if query.Question[0].Qtype != dns.TypeCNAME {
+			t.Fatal("read a new owner's policy")
+		}
+		reply := new(dns.Msg).SetReply(query)
+		reply.Authoritative = !query.RecursionDesired
+		reply.Ns = []dns.RR{&dns.SOA{Hdr: dns.RR_Header{Name: "shop.example.", Rrtype: dns.TypeSOA, Class: dns.ClassINET, Ttl: 60},
+			Ns: "dns.host.example.", Mbox: "postmaster.host.example.", Minttl: 60}}
+		return reply, nil
+	}
+	found := reader.ReadMailRecord(t.Context(), q)
+	if len(found.Authorities) != 2 {
+		t.Fatalf("missing observations %+v", found)
+	}
+	for _, answer := range slices.Concat(found.Authorities, found.Validators[:]) {
+		if answer.State != "missing" || answer.Have != "" {
+			t.Fatalf("expected removed alias, got %+v", answer)
+		}
 	}
 }
