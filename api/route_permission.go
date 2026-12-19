@@ -103,6 +103,7 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /auth/network-refresh":                 model.RolePermissionSelf,
 	"GET /network/user":                          model.RolePermissionSelf,
 	"POST /preferences/set-preferences":          model.RolePermissionSelf,
+	"POST /team-launch/notice":                   model.RolePermissionSelf,
 	"POST /preferences/set-epoch-earnings-email": model.RolePermissionSelf,
 	"POST /network/team-create":                  model.RolePermissionSelf,
 	// a person's own joining and switching (§7.5)

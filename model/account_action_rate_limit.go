@@ -27,6 +27,7 @@ const (
 	AccountActionGenerateSeedphrase   = "generate_seedphrase"
 	AccountActionRegenerateSeedphrase = "regenerate_seedphrase"
 	AccountActionVerifyStorePurchase  = "verify_store_purchase"
+	AccountActionTeamLaunchNotice     = "team_launch_notice"
 	// the extender endpoints' budgets (controller/extender_*.go), named here
 	// so a refusal says which budget was spent. An activation is budgeted per
 	// address family, for the calling client, for the address it is probed
@@ -104,6 +105,7 @@ var actionDisplayNames = map[string]string{
 	AccountActionStripeTrialStartAddress:         "starting a free trial from your network address",
 	AccountActionStripePurchaseStartAddress:      "starting a card purchase from your network address",
 	AccountActionWalletDisconnectCodeSend:        "sending payout wallet disconnect codes",
+	AccountActionTeamLaunchNotice:                "requesting a Team launch notice",
 }
 
 // The display name of an action, "this action" for one that has none.

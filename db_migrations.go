@@ -12453,6 +12453,8 @@ var migrations = append([]any{
 	earlyAccessMigration,
 	// Add the two new Team choices before deploying a rollup that writes them.
 	newSqlMigration(reengagementResultsTeamAnswersSql),
+	// QD-2107, before the api or taskworker uses the new preference.
+	newSqlMigration(teamLaunchNoticeSql),
 }, sidecarPendingMigrations()...)
 
 // The deleted_network backfill (the migration above): every network an App

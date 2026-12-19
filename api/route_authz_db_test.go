@@ -416,6 +416,7 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /network/block-location":            {path: "/network/block-location", body: map[string]any{"location_id": locationId}},
 		"POST /network/unblock-location":          {path: "/network/unblock-location", body: map[string]any{"location_id": locationId}},
 		"POST /preferences/set-preferences":       {path: "/preferences/set-preferences", body: map[string]any{"product_updates": true}},
+		"POST /team-launch/notice":                {path: "/team-launch/notice", body: map[string]any{"notify": true}},
 		"POST /stripe/customer-portal":            {path: "/stripe/customer-portal", body: map[string]any{}},
 		"POST /account/payout-wallet":             {path: "/account/payout-wallet", body: map[string]any{"wallet_id": walletId}},
 		"GET /account/payout-wallet":              {path: "/account/payout-wallet"},
