@@ -1,14 +1,16 @@
 package api
 
-// sidecar/handler's api/compute routes on api (DESIGN-COMPUTE §14.3; CSRV-M12-04): §14.3's eleven api/compute rows,
-// each a router.Route under the session's auth, served by the handler frame (sidecar/handler's compute_api.go,
-// BAL-M12-06), which checks the caller's rights (§9.10) and the request's shape before the route's handler runs, or
-// answers 501 not_built for a route no task has registered:
+// sidecar/handler's api/compute routes on api (DESIGN-COMPUTE §14.3; CSRV-M12-04): §14.3's eleven api/compute rows and
+// §48.17's two (below), each a router.Route under the session's auth, served by the handler frame (sidecar/handler's
+// compute_api.go, BAL-M12-06), which checks the caller's rights (§9.10) and the request's shape before the route's
+// handler runs, or answers 501 not_built for a route no task has registered:
 //
 //	GET  /compute/balance         GET  /compute/charges         POST /compute/refund
 //	POST /compute/checkout        GET  /compute/statement       POST /compute/promo/redeem
 //	GET  /compute/auto-renew      GET  /compute/spend           GET  /compute/terms
 //	POST /compute/auto-renew                                    POST /compute/terms
+//
+// and DESIGN-SECOND-PASS.md §48.17's enclave month reserve, GET and POST /compute/reserve (tier-month-reserve-shapes).
 //
 // The model routes, GET /compute/models/{sha256}/..., are public and read no credential (compute_models_mount.go,
 // CSRV-M11-01), so they are not these.
@@ -192,6 +194,8 @@ func computeApiRoutes() []*router.Route {
 		router.NewRoute("POST", "/compute/promo/redeem", mount.handler(http.MethodPost, "/compute/promo/redeem")),
 		router.NewRoute("GET", "/compute/terms", mount.handler(http.MethodGet, "/compute/terms")),
 		router.NewRoute("POST", "/compute/terms", mount.handler(http.MethodPost, "/compute/terms")),
+		router.NewRoute("GET", "/compute/reserve", mount.handler(http.MethodGet, "/compute/reserve")),
+		router.NewRoute("POST", "/compute/reserve", mount.handler(http.MethodPost, "/compute/reserve")),
 	}
 }
 

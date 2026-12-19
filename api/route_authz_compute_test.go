@@ -1,10 +1,10 @@
 package api
 
-// DESIGN-COMPUTE §14.3's api/compute routes' classification (CSRV-M12-04): eleven Client routes on the strict_exp
-// allowlist and off the forwarding one, so a sidecar's token, the network's credential and any client token reach the
-// mount, which resolves and narrows the caller, while a forwarding client's token and a lag.dev guest's are refused
-// before it. Pure, as the other route table tests: tokens are signed with the local vault key and the handler is
-// stubbed.
+// DESIGN-COMPUTE §14.3's api/compute routes' classification (CSRV-M12-04): eleven Client routes, and §48.17's two month
+// reserve routes (tier-month-reserve-shapes), on the strict_exp allowlist and off the forwarding one, so a sidecar's
+// token, the network's credential and any client token reach the mount, which resolves and narrows the caller, while a
+// forwarding client's token and a lag.dev guest's are refused before it. Pure, as the other route table tests: tokens
+// are signed with the local vault key and the handler is stubbed.
 
 import (
 	"context"
@@ -32,6 +32,8 @@ var computeApiRouteKeys = []string{
 	"POST /compute/promo/redeem",
 	"GET /compute/terms",
 	"POST /compute/terms",
+	"GET /compute/reserve",
+	"POST /compute/reserve",
 }
 
 // The served routes by key.

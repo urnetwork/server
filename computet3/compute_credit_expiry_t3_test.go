@@ -137,7 +137,7 @@ func TestCreditExpiryMovesOnEveryCreditAdded(t *testing.T) {
 }
 
 // The open reserves of the test's network: an enclave's month of $4.32 with $1 drawn, and storage retention holding
-// 4.93 credits; an ended month holds nothing. What they hold in all: $8.25.
+// 4.93 credits. An ended month still owes $0.50 to its last interval. Together they protect $8.75.
 func computeT3CreditReserves(t3 *computeT3, networkId server.Id, now time.Time) int64 {
 	t3.mustExec(`
 		INSERT INTO compute_reserve (reserve_id, kind, enclave_id, period_start, network_id, period_end, amount_nano_usd,
@@ -145,10 +145,10 @@ func computeT3CreditReserves(t3 *computeT3, networkId server.Id, now time.Time) 
 		VALUES
 			($1, 1, $2, $3, $4, $5, 4320000000, NULL, NULL, 1000000000, NULL, NULL, 1, true),
 			($6, 2, NULL, $3, $4, NULL, 4930000000, 4930000000, 100000000000, 0, NULL, NULL, 4, false),
-			($7, 1, $8, $9, $4, $3, 4320000000, NULL, NULL, 2000000000, 2320000000, $3, 1, true)
+			($7, 1, $8, $9, $4, $3, 4320000000, NULL, NULL, 2000000000, 1820000000, $3, 1, true)
 	`, server.NewId(), server.NewId(), now.UTC(), networkId, now.UTC().Add(30*24*time.Hour), server.NewId(), server.NewId(),
 		server.NewId(), now.UTC().Add(-30*24*time.Hour))
-	return computeT3Usd(8.25)
+	return computeT3Usd(8.75)
 }
 
 // With the rule in force: the 30-day notice at 30 days, the 7-day one at 7, each owed once however often the run
