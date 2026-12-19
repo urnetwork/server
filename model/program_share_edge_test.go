@@ -1,3 +1,4 @@
+// Verify share-host reservation, signed wildcard policy, downgrade and abuse scanning.
 package model
 
 import (

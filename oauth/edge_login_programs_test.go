@@ -1,3 +1,4 @@
+// Unproved sharing policy must grant no audience, including on a Team network.
 package oauth
 
 import (

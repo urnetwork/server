@@ -1,3 +1,4 @@
+// Project only complete member share names from live listener registrations.
 package model
 
 import (

@@ -1,3 +1,4 @@
+// Resolve a program page audience only from the current verified sharing policy.
 package oauth
 
 import (
