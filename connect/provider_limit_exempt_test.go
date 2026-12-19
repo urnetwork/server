@@ -105,6 +105,9 @@ func TestConnectDeclaredProvidersKeepTheirH1ConnectionsOverTheClientLimit(t *tes
 		ws := testServer.dialH1(t, byJwt, false)
 		testingReadClientLimitExceededControl(t, ws)
 		testingRequireClientLimitExceededClose(t, ws)
+
+		// the overrides are restored only after the connections that read them
+		testServer.closeAndWaitForIdle(t)
 	})
 }
 
@@ -140,5 +143,8 @@ func TestConnectDeclaredProviderKeepsItsH3ConnectionOverTheClientLimit(t *testin
 		_, ordinaryByJwt := testServer.createClient()
 		ordinary := testServer.dialH3(t, ordinaryByJwt, false)
 		testingRequireQuicClientLimitExceeded(t, ordinary.conn)
+
+		// the overrides are restored only after the connections that read them
+		testServer.closeAndWaitForIdle(t)
 	})
 }

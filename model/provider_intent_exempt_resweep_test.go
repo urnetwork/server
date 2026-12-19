@@ -228,9 +228,10 @@ func TestProviderIntentExemptIndexPastItsAgeRepairsWritesWithoutTheIndex(t *test
 		nowMs := now.UnixMilli()
 		server.Redis(ctx, func(r server.RedisClient) {
 			pipe := r.TxPipeline()
-			// the first and the last exempt connected member in sweep order fail
+			// the first and the last exempt connected member in sweep order lose
+			// their intent presence
 			for _, clientId := range []server.Id{exemptConnectedIds[0], exemptConnectedIds[len(exemptConnectedIds)-1]} {
-				pipe.HSet(ctx, providerIntentKey(networkId), string(clientId.Bytes()), "normal {}")
+				pipe.ZRem(ctx, providerIntentPresentKey(networkId), string(clientId.Bytes()))
 			}
 			// and the last normal one qualifies
 			member := string(normalConnectedIds[len(normalConnectedIds)-1].Bytes())

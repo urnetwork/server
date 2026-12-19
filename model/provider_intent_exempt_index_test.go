@@ -1111,9 +1111,9 @@ func testingAgeProviderIntentExemptIndex(t testing.TB, ctx context.Context, netw
 	})
 }
 
-// A writer without the index fails a client (a rollout or a rollback): the
-// index still counts the client exempt, and the count cannot see it, since the
-// client's registry entry and intent keys are all there. A complete index is
+// A writer without the index ends a client's intent presence (a rollout or a
+// rollback): the index still counts the client exempt, and the count cannot
+// see it, since the client's registry entry and intent keys are all there. A complete index is
 // trusted for providerIntentExemptRebuildAge on the redis clock; past it, the
 // next count rebuilds the index and agrees with the walk again. An index built
 // before its build time was recorded (`#ready` scored -inf) is rebuilt at once.
@@ -1123,13 +1123,9 @@ func TestProviderIntentExemptIndexRebuiltPastItsAge(t *testing.T) {
 		for _, built := range []string{"aged", "unrecorded"} {
 			now := server.NowUtc()
 			networkId, connectedIds := testingProviderIntentExemptNetwork(t, ctx, now)
-			failedId := connectedIds[0]
+			lapsedId := connectedIds[0]
 			server.Redis(ctx, func(r server.RedisClient) {
-				err := r.HSet(ctx, providerIntentKey(networkId), string(failedId.Bytes()), (&ProviderIntentState{
-					Status:      ProviderIntentStatusNormal,
-					AttemptTime: now,
-					CheckTime:   now.Add(DefaultProviderIntentSettings().AttemptAllowance),
-				}).record()).Err()
+				err := r.ZRem(ctx, providerIntentPresentKey(networkId), string(lapsedId.Bytes())).Err()
 				server.Raise(err)
 			})
 			oracleNormal, oracleExempt := testingProviderIntentOracleCounts(ctx, networkId, now)
@@ -1243,11 +1239,12 @@ func TestProviderIntentExemptIndexTtlRearmedByCounts(t *testing.T) {
 			addNetworkPeerWithProvideModesLoader(ctx, networkId, &NetworkPeer{ClientId: clientId}, server.NewId(), 5*time.Minute, func() (map[ProvideMode]bool, error) {
 				return map[ProvideMode]bool{}, nil
 			})
+			// a record without a live intent connection: not exempt
 			testingSetProviderIntentState(t, ctx, networkId, clientId, &ProviderIntentState{
 				Status:      ProviderIntentStatusNormal,
 				AttemptTime: now,
 				CheckTime:   now.Add(DefaultProviderIntentSettings().AttemptAllowance),
-			}, 10*time.Minute, now)
+			}, 0, now)
 		}
 		normalCount, exemptCount := getNetworkConnectedClientCountsAt(ctx, networkId, now)
 		connect.AssertEqual(t, normalCount, 4)

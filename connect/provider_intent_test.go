@@ -427,6 +427,7 @@ func TestProviderIntentCheckFailsOpenOnStoreError(t *testing.T) {
 // loopback UDP, and a network to connect clients of.
 type providerIntentTestServer struct {
 	ctx         context.Context
+	handler     *ConnectHandler
 	h1Address   string
 	h3Address   string
 	networkId   server.Id
@@ -487,6 +488,7 @@ func newProviderIntentTestServerWithSettings(t testing.TB, ctx context.Context, 
 
 	testServer := &providerIntentTestServer{
 		ctx:         ctx,
+		handler:     handler,
 		h1Address:   listener.Addr().String(),
 		h3Address:   h3PacketConn.LocalAddr().String(),
 		networkId:   server.NewId(),
@@ -496,6 +498,18 @@ func newProviderIntentTestServerWithSettings(t testing.TB, ctx context.Context, 
 	model.Testing_CreateNetwork(ctx, testServer.networkId, testServer.networkName, testServer.userId)
 	model.Testing_ClearNetworkPeersEnabledCache()
 	return testServer
+}
+
+// Closes the handler and waits until its connections have ended, so a test
+// restores what its connections read (pro.yml overrides) only after them.
+func (self *providerIntentTestServer) closeAndWaitForIdle(t testing.TB) {
+	t.Helper()
+	self.handler.Close()
+	waitCtx, waitCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer waitCancel()
+	if !self.handler.WaitForIdle(waitCtx) {
+		t.Fatal("the handler's connections did not end")
+	}
 }
 
 // Creates a top-level client of the network and its signed client session.
