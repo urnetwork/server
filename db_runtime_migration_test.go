@@ -150,12 +150,18 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // (wallet_auth_challenge_binding_schema.go), two nullable columns that every
 // challenge the api that ships with it issues writes and every use reads; a
 // head without them refuses every wallet challenge, so it takes no allowance.
-// Binaries require the full head 1073. Pinned to this list: whoever appends
-// migration 1074 updates this test, and decides there whether binaries with it
-// run against a head without it.
+// Then the partial index of the paid sweeps, 1074
+// (db_sweep_payment_paid_index.go): an index the operator prepares on Main
+// first, which no statement names, so it takes no allowance. Then the index
+// diet's record of the operator's drop of
+// transfer_escrow_sweep_payment_contract, 1075 (db_index_diet_migrations.go),
+// a DROP INDEX CONCURRENTLY IF EXISTS that no binary reads and that finds
+// nothing on Main; it takes no allowance. Binaries require the full head 1075.
+// Pinned to this list: whoever appends migration 1076 updates this test, and
+// decides there whether binaries with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1073 || required != 1073 {
-		t.Fatalf("%d migrations require head %d, want 1073 requiring 1073", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1075 || required != 1075 {
+		t.Fatalf("%d migrations require head %d, want 1075 requiring 1075", count, required)
 	}
 }
 

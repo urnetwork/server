@@ -55,6 +55,8 @@ Usage:
     bringyourctl db usage-archive-export [--mode=<mode>] [--close-time-floor=<date>] [--max-weeks-per-pass=<n>] [--remove]
     bringyourctl db reindex-index <index> [--dry-run] [--lock-timeout=<duration>] [--timeout=<duration>] [--parallel=<n>]
     bringyourctl db drop-escrow-balance-index [--dry-run] [--lock-wait=<duration>] [--attempts=<n>] [--retry-interval=<duration>]
+    bringyourctl db prepare-sweep-payment-index [--dry-run] [--max-leaves=<n>] [--partition=<partition>] [--restore-full] [--lock-wait=<duration>] [--attempts=<n>] [--retry-interval=<duration>]
+    bringyourctl db drop-sweep-payment-index [--dry-run] [--lock-wait=<duration>] [--attempts=<n>] [--retry-interval=<duration>]
     bringyourctl db contract-legacy-compact [--dry-run] [--table=<table>] [--max-rows=<n>] [--count-timeout=<duration>] [--compact-timeout=<duration>]
     bringyourctl db contract-legacy-export <export_step> [--from-week=<date>] [--inputs=<path>] [--dry-run] [--horizon=<duration>] [--drop-within-horizon] [--min-close-age=<duration>] [--sn-amended-from-epoch=<n>] [--sn-margin=<duration>] [--max-keep=<n>] [--max-rows-per-second=<n>] [--export-batch-rows=<n>] [--max-duration=<duration>] [--cancel-routine-vacuums] [--swap-lock-timeout=<duration>] [--swap-work-timeout=<duration>] [--max-locked-check=<duration>] [--free-bytes=<n>] [--gates-at=<time>] [--deploy-lock=<owner>] [--validator-idle=<duration>] [--table=<table>] [--owner-go=<go>] [--confirm-table=<table>] [--confirm-rows=<n>]
     bringyourctl db contract-legacy-settle [--min-close-age=<duration>] [--max-contract-id=<contract_id>] [--max-contracts-per-second=<n>] [--max-contracts=<n>] [--charge-live-grants] [(--apply --expect=<digest>)]
@@ -596,6 +598,10 @@ func main() {
 			dbReindexIndex(opts)
 		} else if dropEscrowBalanceIndex, _ := opts.Bool("drop-escrow-balance-index"); dropEscrowBalanceIndex {
 			dbDropEscrowBalanceIndex(opts)
+		} else if prepareSweepPaymentIndex, _ := opts.Bool("prepare-sweep-payment-index"); prepareSweepPaymentIndex {
+			dbPrepareSweepPaymentIndex(opts)
+		} else if dropSweepPaymentIndex, _ := opts.Bool("drop-sweep-payment-index"); dropSweepPaymentIndex {
+			dbDropSweepPaymentIndex(opts)
 		} else if contractLegacyCompact, _ := opts.Bool("contract-legacy-compact"); contractLegacyCompact {
 			dbContractLegacyCompact(opts)
 		} else if contractLegacyExport, _ := opts.Bool("contract-legacy-export"); contractLegacyExport {
@@ -1375,6 +1381,107 @@ func dbDropEscrowBalanceIndex(opts docopt.Opts) {
 		panic(err)
 	}
 	report, err := server.DropTransferEscrowBalanceContractIndex(context.Background(), dryRun, settings, func(format string, args ...any) {
+		fmt.Printf(format+"\n", args...)
+	})
+	if report != nil {
+		for _, leaf := range report.Leaves {
+			fmt.Printf("leaf %s of %s bytes %d\n", leaf.Index, leaf.Partition, leaf.Bytes)
+		}
+		fmt.Printf("index %s existed %t partitioned %t leaves %d bytes %d dropped %t attempts %d hold %s\n",
+			report.Index, report.Existed, report.Partitioned, len(report.Leaves), report.Bytes, report.Dropped, report.Attempts, report.Hold)
+	}
+	if err != nil {
+		panic(err)
+	}
+}
+
+// The prepare's settings and dry run from the command line, over
+// server.DefaultSweepPaymentIndexPrepareSettings.
+func prepareSweepPaymentIndexOptions(opts docopt.Opts) (settings *server.SweepPaymentIndexPrepareSettings, dryRun bool, err error) {
+	settings = server.DefaultSweepPaymentIndexPrepareSettings()
+	if value, _ := opts.String("--max-leaves"); value != "" {
+		if settings.MaxLeaves, err = strconv.Atoi(value); err != nil {
+			return
+		}
+	}
+	if value, _ := opts.String("--partition"); value != "" {
+		settings.Partitions = strings.Split(value, ",")
+	}
+	if value, _ := opts.String("--lock-wait"); value != "" {
+		if settings.LockWait, err = time.ParseDuration(value); err != nil {
+			return
+		}
+	}
+	if value, _ := opts.String("--attempts"); value != "" {
+		if settings.Attempts, err = strconv.Atoi(value); err != nil {
+			return
+		}
+	}
+	if value, _ := opts.String("--retry-interval"); value != "" {
+		if settings.RetryInterval, err = time.ParseDuration(value); err != nil {
+			return
+		}
+	}
+	dryRun, _ = opts.Bool("--dry-run")
+	return
+}
+
+// dbPrepareSweepPaymentIndex builds transfer_escrow_sweep_payment_paid, the
+// partial (payment_id, contract_id) index of the paid sweeps
+// (server.PrepareSweepPaymentPaidIndex): the shell ON ONLY the parent, then a
+// leaf per partition, built concurrently and attached, newest partition first,
+// at most --max-leaves a run, only on the --partition ones (comma separated)
+// when named. The shell's creation and each attach are
+// admitted first and wait at most --lock-wait for their brief lock; a build
+// blocks no read or write. A run resumes where the last stopped. --dry-run
+// prints whether the shell exists and the partitions still pending, with their
+// bytes. --restore-full builds the full index the same way instead: the
+// rollback of drop-sweep-payment-index.
+func dbPrepareSweepPaymentIndex(opts docopt.Opts) {
+	settings, dryRun, err := prepareSweepPaymentIndexOptions(opts)
+	if err != nil {
+		panic(err)
+	}
+	prepare := server.PrepareSweepPaymentPaidIndex
+	index := server.TransferEscrowSweepPaymentPaidIndex
+	if restoreFull, _ := opts.Bool("--restore-full"); restoreFull {
+		prepare = server.RestoreTransferEscrowSweepPaymentContractIndex
+		index = server.TransferEscrowSweepPaymentContractIndex
+	}
+	report, err := prepare(context.Background(), dryRun, settings, func(format string, args ...any) {
+		fmt.Printf(format+"\n", args...)
+	})
+	if report != nil {
+		for _, partition := range report.Built {
+			fmt.Printf("built %s bytes %d\n", partition.Partition, partition.Bytes)
+		}
+		for _, partition := range report.Pending {
+			fmt.Printf("pending %s bytes %d\n", partition.Partition, partition.Bytes)
+		}
+		fmt.Printf("index %s partitioned %t shell existed %t created %t built %d pending %d valid %t\n",
+			index, report.Partitioned, report.ShellExisted, report.ShellCreated, len(report.Built), len(report.Pending), report.Valid)
+	}
+	if err != nil {
+		panic(err)
+	}
+}
+
+// dbDropSweepPaymentIndex drops transfer_escrow_sweep_payment_contract, the
+// full (payment_id, contract_id) index of transfer_escrow_sweep
+// (server.DropTransferEscrowSweepPaymentContractIndex), once the partial index
+// is valid on every partition; it refuses before. As drop-escrow-balance-index,
+// the partitioned index drops only as a whole, under ACCESS EXCLUSIVE on
+// transfer_escrow_sweep and every partition: each try is admitted first, waits
+// at most --lock-wait for the locks, and prints the time the table's traffic
+// queued behind it. An operator step with the owner's go, in a quiet minute.
+// --dry-run prints the leaves, their bytes and whether a try would be admitted
+// now.
+func dbDropSweepPaymentIndex(opts docopt.Opts) {
+	settings, dryRun, err := dropEscrowBalanceIndexOptions(opts)
+	if err != nil {
+		panic(err)
+	}
+	report, err := server.DropTransferEscrowSweepPaymentContractIndex(context.Background(), dryRun, settings, func(format string, args ...any) {
 		fmt.Printf(format+"\n", args...)
 	})
 	if report != nil {
