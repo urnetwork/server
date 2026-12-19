@@ -930,6 +930,7 @@ func cryptoStartComputeIntent(
 	if refusal != nil {
 		return refusal
 	}
+	request.showsRefundCode = args.ShowsRefundCode
 	return cryptoStartIntent(clientSession, config, request)
 }
 

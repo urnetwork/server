@@ -233,7 +233,7 @@ caller's network. Refusals, in the order they are checked:
 | `plan_unavailable` | a `plan` or `item_id` naming a compute tier (`compute…` but `compute_credits`): crypto buys compute credits only |
 | `plan_unavailable` | the coin does not sell the plan (`monthly` included), or no price is configured |
 | `item_unavailable` | the coin does not sell the item; no price is configured; the price is over the per-invoice cap |
-| `guest_sign_in_required` | plans only: the network has no sign-in method |
+| `guest_sign_in_required` | the network has no sign-in method for a plan, data pack or compute credits |
 | `offer_unavailable` | `yearly_onboarding` while the welcome offer is not redeemable |
 | `rate_limited` | more than 10 intents a minute for this network (shared with `/solana/payment-intent`) |
 | `asset_unavailable` | the coin cannot be quoted now: fewer than two fresh rates, rates more than 3% apart, the scanner or its source lagging (such a coin is in `unavailable_assets`, not `assets`), the address pool empty, too many open invoices |
@@ -248,14 +248,20 @@ needs no item listed in `crypto_pay.yml`. `price_usd` is `quantity` × $5, $5 to
 
 | `error.code` | When |
 |---|---|
-| `invalid_request` | `quantity` outside 1 to 20, naming the steps and the $100 an invoice |
 | `guest_sign_in_required` | the network has no sign-in method |
 | `rate_limited` | as above |
+| `invalid_request` | `quantity` outside 1 to 20, naming the steps and the $100 an invoice |
 | `item_unavailable` | this binary links no compute ledger (MG-C1) |
 | `sales_closed` | nothing the network may use can spend credits yet (DESIGN-COMPUTE Q-BAL-13) |
 | `balance_cap` | the invoice would take the network's compute balance past $10,000 (§9.11) |
 | `daily_limit` | the invoice would pass the network's $1,500 of compute purchases this UTC day (§9.11) |
 | `start_failed` | the ledger's limits could not be read |
+
+For a new compute invoice, set `shows_refund_code` to `true` only if the client shows the code to the buyer.
+Omit it or send `false` to create an invoice without a code. Only the creator receives the code and can
+recover it with the original `status_token` while the invoice is open. Reuse keeps the original choice,
+even if two requests race to create the invoice. The reused invoice and its nested status both omit the code.
+The separate device route `POST /compute/credits/crypto` never returns a refund code, status token or payment credential.
 
 A crypto purchase has no chargeback, so §9.11's new-account limits, which bound stolen cards, don't bind it; it names
 no payer and counts to its network alone, as a Play purchase does, the daily load and the cap kept (entry 23 item
