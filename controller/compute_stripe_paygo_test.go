@@ -4,20 +4,24 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	sidecarcontroller "github.com/urnetwork/sidecar/controller"
 	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
-	"testing"
-	"time"
 )
 
 // Setup, a metered event, invoice retries and a final failure through Stripe's
 // actual HTTP adapter. Team seat invoices keep going through the Team branch.
-func testComputePaygoSubscription(t *testing.T, team bool) {
+func testComputePaygoSubscription(t *testing.T, team bool, first string, terminal string) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		instance, _, env := newTestComputeRenew(tb)
 		ctx := context.Background()
@@ -39,6 +43,8 @@ func testComputePaygoSubscription(t *testing.T, team bool) {
 				Paygo: ComputeStripePaygoConfig{SuccessUrl: "https://ur.example/app/account/compute?checkout=complete", CancelUrl: "https://ur.example/app/account/compute?checkout=cancel", TestOnly: true, PriceId: "price_test_compute_block", TeamPriceId: "price_test_team_compute_block", MeterId: "mtr_test_compute_blocks", EventName: "compute_blocks"}}, nil
 		}
 		networkId, payer := server.NewId(), server.NewId()
+		InstallComputeNotices()
+		recipient := model.Testing_CreateNetwork(ctx, networkId, "meter-"+networkId.String()[24:], payer)
 		testComputeSpendableOnce.Do(func() {
 			sidecarcontroller.RegisterComputeSpendableService("controller_test_spendable", testComputeSpendableSale)
 		})
@@ -110,17 +116,105 @@ func testComputePaygoSubscription(t *testing.T, team bool) {
 			tb.Fatalf("want one unit and one block, got %d and %+v", count, read())
 		}
 		clock.Advance(2 * time.Hour)
-		for _, kind := range []string{"invoice.payment_failed", "invoice.marked_uncollectible"} {
-			if err := rail.InvoicePaygo("in_block", kind, 1); err != nil {
+		const invoiceId = "in_block"
+		const template = "compute_notice"
+		key := model.AccountMessageKey(template, "compute/paygo/"+networkId.String()+"/"+invoiceId+"/"+recipient)
+		checkMail := func(want int) {
+			tb.Helper()
+			var total, addressed int
+			server.Db(ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(ctx, `
+					SELECT count(*), count(*) FILTER (
+						WHERE user_auth = $3 AND message_key = $4
+							AND strpos(template_json::text, $5) = 0
+							AND strpos(template_json::text, $6) = 0
+					)
+					FROM account_message_outbox
+					WHERE network_id = $1 AND template_name = $2 AND template_json::jsonb->>'Kind' = 'paygo_failed'
+				`, networkId, template, recipient, key, invoiceId, sub).Scan(&total, &addressed))
+			})
+			if total != want || addressed != want {
+				tb.Fatalf("meter notices %d, properly addressed without Stripe references %d, want %d", total, addressed, want)
+			}
+		}
+		checkMail(0)
+		if err := rail.InvoicePaygo(invoiceId, first, 1); err != nil {
+			tb.Fatal(err)
+		}
+		if first == "invoice.payment_failed" && !team {
+			// No such compute line, then a quantity larger than the usage.
+			// The latter must roll back the tentative binding.
+			row, err := sidecarcontroller.ComputePaygoRead(env, ctx, networkId)
+			if err != nil || row == nil {
+				tb.Fatalf("read meter binding: %v", err)
+			}
+			for _, change := range []struct {
+				from string
+				to   string
+				want error
+			}{
+				{from: row.ItemId, to: "si_unrelated"},
+				{from: `"quantity":1`, to: `"quantity":2`, want: sidecarmodel.ErrComputePaygoInvoice},
+			} {
+				event := &StripeWebhookArgs{}
+				if err := json.Unmarshal(rail.Events().Last(first).Body, event); err != nil {
+					tb.Fatal(err)
+				}
+				raw := event.Data.Object
+				if bytes.Count(raw, []byte(change.from)) != 1 {
+					tb.Fatal("expected a single metered item")
+				}
+				event.Data.Object = bytes.Replace(raw, []byte(change.from), []byte(change.to), 1)
+				if handled, _, err := instance.Webhook(ctx, event); !handled || !errors.Is(err, change.want) {
+					tb.Fatalf("unmatched usage: handled=%t, err=%v", handled, err)
+				}
+				if read().State != sidecarmodel.ComputePaygoStateOn {
+					tb.Fatal("unmatched usage suspended the meter")
+				}
+				checkMail(0)
+			}
+		}
+		deliver(first, !team)
+		if first == "invoice.payment_failed" {
+			if read().State != sidecarmodel.ComputePaygoStateSuspended {
+				tb.Fatal("failed invoice did not suspend the meter")
+			}
+			if !team {
+				checkMail(1)
+				// Simulate expiry of this single synthetic outbox key. The
+				// durable invoice binding must still suppress a later replay.
+				server.Tx(ctx, func(tx server.PgTx) {
+					server.RaisePgResult(tx.Exec(ctx, `
+						DELETE FROM account_message_outbox WHERE network_id = $1 AND message_key = $2
+					`, networkId, key))
+				})
+				checkMail(0)
+				deliver(first, true)
+			}
+		}
+		checkMail(0)
+		// Paid, voided and finally failed invoices cannot resume collection.
+		for _, kind := range []string{terminal, "invoice.payment_failed"} {
+			if err := rail.InvoicePaygo(invoiceId, kind, 1); err != nil {
 				tb.Fatal(err)
 			}
 			deliver(kind, !team)
-			if read().State != sidecarmodel.ComputePaygoStateSuspended {
-				tb.Fatalf("%s did not suspend", kind)
+			checkMail(0)
+			state := read()
+			if terminal == "invoice.paid" {
+				if state.State != sidecarmodel.ComputePaygoStateOn || !state.FirstPaid {
+					tb.Fatal("a paid meter was not active")
+				}
+			} else if state.State != sidecarmodel.ComputePaygoStateSuspended {
+				tb.Fatalf("%s did not retain the suspension", kind)
 			}
 		}
 		balance, err := sidecarcontroller.ComputeBalanceOf(env, ctx, settings, networkId)
-		if err != nil || balance.BalanceNanoUsd != 0 {
+		var wantBalance int64
+		if terminal == "invoice.paid" {
+			wantBalance = settings.PaygoBlockNanoUsd
+		}
+		if err != nil || balance == nil || balance.BalanceNanoUsd != wantBalance {
 			tb.Fatalf("only the unpaid block should reverse %+v %v", balance, err)
 		}
 		if len(rail.NotBuiltRequests()) != 0 {
@@ -130,7 +224,31 @@ func testComputePaygoSubscription(t *testing.T, team bool) {
 }
 
 // A personal network gets a new subscription for the metered item.
-func TestComputePaygoPersonalSubscription(t *testing.T) { testComputePaygoSubscription(t, false) }
+func TestComputePaygoPersonalSubscription(t *testing.T) {
+	testComputePaygoSubscription(t, false, "invoice.payment_failed", "invoice.marked_uncollectible")
+}
 
 // A Team gets a new meter on the same subscription and keeps every seat.
-func TestComputePaygoTeamSubscription(t *testing.T) { testComputePaygoSubscription(t, true) }
+func TestComputePaygoTeamSubscription(t *testing.T) {
+	testComputePaygoSubscription(t, true, "invoice.payment_failed", "invoice.marked_uncollectible")
+}
+
+// A successful retry retains its block even if the failure arrives again.
+func TestComputePaygoInvoiceRetryPaid(t *testing.T) {
+	testComputePaygoSubscription(t, false, "invoice.payment_failed", "invoice.paid")
+}
+
+// No retry notice after the meter has already been paid.
+func TestComputePaygoPaidBeforeFailure(t *testing.T) {
+	testComputePaygoSubscription(t, false, "invoice.paid", "invoice.paid")
+}
+
+// A final loss first reverses its block without promising a retry.
+func TestComputePaygoFinalBeforeFailure(t *testing.T) {
+	testComputePaygoSubscription(t, false, "invoice.marked_uncollectible", "invoice.marked_uncollectible")
+}
+
+// A void invoice cannot trigger collection mail.
+func TestComputePaygoVoidBeforeFailure(t *testing.T) {
+	testComputePaygoSubscription(t, false, "invoice.voided", "invoice.voided")
+}
