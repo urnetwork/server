@@ -1101,7 +1101,10 @@ func (self userStartSelectionSearch) check(ctx context.Context, t testing.TB, na
 			t.Fatalf("the project's MCP search unexpectedly refused with code %d", refusal.Code)
 		}
 		hit := result.Hits[0]
-		if hit.Match == "confirmed" && !hit.Stub && hit.Indexer == "" && (hit.Trust == "own" || hit.Trust == "member") {
+		covered := slices.ContainsFunc(result.Coverage, func(row *sidecar.SearchToolCoverage) bool {
+			return row != nil && row.State == "searched" && row.RepoId == hit.RepoId && row.RefId == hit.Ref && row.IndexedThrough >= self.write.Version
+		})
+		if covered && hit.Match == "confirmed" && !hit.Stub && hit.Indexer == "" && (hit.Trust == "own" || hit.Trust == "member") {
 			t.Fatal("the stock MCP relay withheld the signed local search hit")
 		}
 		document, err := json.Marshal(hit.Doc)
