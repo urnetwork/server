@@ -42,9 +42,17 @@ func (self *World) AddNetwork(ctx context.Context, name string, clientCount int,
 	if err != nil {
 		return nil, err
 	}
+	return self.addNetworkDevices(ctx, network, clientCount, settings)
+}
+
+// Enroll and admit devices after any required fixture entitlements are in place.
+func (self *World) addNetworkDevices(ctx context.Context, network *sidecart3.T3Network, clientCount int, settings func(name string, sidecarSettings *sidecar.SidecarSettings)) (*WorldNetwork, error) {
+	if network == nil || clientCount < 1 {
+		return nil, fmt.Errorf("network bootstrap needs an account and an owner device")
+	}
 	clients, err := network.AddSidecars(ctx, clientCount, settings)
 	if err != nil {
-		return nil, fmt.Errorf("%s's sidecars: %w", name, err)
+		return nil, fmt.Errorf("%s's sidecars: %w", network.Name, err)
 	}
 	if err := network.Bootstrap(ctx, clients[0]); err != nil {
 		return nil, err

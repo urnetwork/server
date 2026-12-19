@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
-	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/protocol"
@@ -194,55 +193,6 @@ func requireUserFindHosted(t *testing.T) {
 		t.Skipf("the FIND %s fixture is pending", variant)
 	}
 	requireUserSdkFixture(t)
-}
-
-// The signed admission and the reader key must both be visible before the laptop
-// forms a new group for content read by the phone.
-func userFindAdmitPhone(ctx context.Context, t testing.TB, owner *sidecart3.T3Device, phone *sdk.Sidecar) {
-	t.Helper()
-	identity := phone.Core().Identity()
-	if identity == nil || identity.SidecarId == owner.Sidecar().Identity().SidecarId ||
-		identity.ClientId == owner.Sidecar().Identity().ClientId {
-		t.Fatal("the phone has no independent identity")
-	}
-	approval, err := owner.Sidecar().OpenAdmission(&sidecar.SidecarAdmissionRequest{
-		SidecarId: identity.SidecarId, MemberId: owner.MemberId, IdentityPublicKey: identity.IdentityPublicKey,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := owner.Sidecar().DecideApproval(ctx, approval, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, nil); err != nil {
-		t.Fatalf("approve the phone on the laptop: %v", err)
-	}
-	if _, err := phone.Core().ConfigFollower().WaitStanding(ctx); err != nil {
-		t.Fatalf("the phone's verified configuration did not stand: %v", err)
-	}
-	config := owner.Follower().Client()
-	if err := config.CatchUp(ctx); err != nil {
-		t.Fatal(err)
-	}
-	state := config.State()
-	configRepo, err := sidecar.IdFromBytes(state.Genesis().GetConfigRepoId())
-	if err != nil {
-		t.Fatal(err)
-	}
-	gkmArgs, err := owner.Sidecar().GkmApiArgs()
-	if err != nil {
-		t.Fatal(err)
-	}
-	gkm, err := sidecar.NewGkmApi(gkmArgs)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gkm.SetRepoScopes([]sidecar.GkmRepoScope{{RepoId: configRepo, Role: sidecar.GkmScopeRoleRead}})
-	awaitPassiveVaultT3(t, ctx, "the phone's signed reader key", func(ctx context.Context) (bool, error) {
-		signed, err := gkm.ReaderKey(ctx, identity.SidecarId)
-		if err != nil || signed == nil {
-			return false, err
-		}
-		_, err = sidecar.GkmAdmittedReaderKey(state, signed, identity.SidecarId, time.Now().UnixMilli())
-		return err == nil, err
-	})
 }
 
 // The same EVS origin answers every request. The recorder sees encrypted traffic
@@ -738,45 +688,6 @@ type userFindVaultChangeListener func(*sdk.SidecarRepoChange)
 // Forwards the SDK's verified repo change to the open view.
 func (self userFindVaultChangeListener) RepoChanged(change *sdk.SidecarRepoChange) {
 	self(change)
-}
-
-// An SDK EVS read returns the exact path version the person opened.
-func userFindRead(ctx context.Context, t testing.TB, evs *sdk.SidecarEvs, repo *sdk.Id, path string, version int64) *sdk.SidecarBytes {
-	t.Helper()
-	type result struct {
-		file *sdk.SidecarBytes
-		err  error
-	}
-	answer := make(chan result, 1)
-	callback := userFindBytesCallback(func(file *sdk.SidecarBytes, err error) {
-		answer <- result{file: file, err: err}
-	})
-	if version > 0 {
-		evs.ReadVersion(repo, path, version, callback)
-	} else {
-		evs.ReadHead(repo, path, callback)
-	}
-	select {
-	case reply := <-answer:
-		if reply.err != nil || reply.file == nil {
-			t.Fatalf("read %s on the phone: %v", path, reply.err)
-		}
-		if !reply.file.Ok {
-			t.Fatalf("read %s on the phone: %s (%s)", path, reply.file.Message, reply.file.Code)
-		}
-		return reply.file
-	case <-ctx.Done():
-		t.Fatalf("read %s on the phone: %v", path, ctx.Err())
-		return nil
-	}
-}
-
-// Carries the app's one terminal EVS reply to the test.
-type userFindBytesCallback func(*sdk.SidecarBytes, error)
-
-// Forwards a terminal EVS callback to the awaiting read.
-func (self userFindBytesCallback) Result(file *sdk.SidecarBytes, err error) {
-	self(file, err)
 }
 
 // One presentation update: hits replace the previous update for this page.

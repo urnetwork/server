@@ -801,7 +801,12 @@ func (self *worldInternetSender) Source(kind worldSenderKind) netip.AddrPort {
 // One message of the sender's as kind sends it: the plain message from From's mailbox, a DKIM-Signature under the
 // selector's key above it, and for the kinds that fail DKIM a line added to its body after signing.
 func (self *worldInternetSender) Message(ctx context.Context, kind worldSenderKind, from string, to string, subject string, messageId string, body string) ([]byte, error) {
-	message := worldMailMessageBytes(from, to, subject, messageId, body)
+	return self.messageAt(ctx, kind, from, to, subject, messageId, body, time.Now())
+}
+
+// A scheduled sender supplies the Date before DKIM signs the message.
+func (self *worldInternetSender) messageAt(ctx context.Context, kind worldSenderKind, from string, to string, subject string, messageId string, body string, at time.Time) ([]byte, error) {
+	message := worldMailMessageBytesAt(from, to, subject, messageId, body, at)
 	localPart, domainText, ok := strings.Cut(from, "@")
 	if !ok || !strings.EqualFold(domainText, self.Domain()) {
 		return nil, fmt.Errorf("%s is no address of %s", from, self.Domain())
