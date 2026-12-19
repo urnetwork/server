@@ -922,8 +922,27 @@ func (self *DbHotVacuumSettings) indexBloated(index *dbMaintenancePriorityIndex)
 		index.heapBytes <= self.IndexMaxHeapBytes
 }
 
-// The bloated indexes, most reclaimable bytes first and names breaking ties,
-// at most MaxIndexRebuilds of them, and how many were bloated.
+// Whether the last vacuum or analyze of the index's table counted no entry in
+// it: the table was emptied, as a day's transfer_debit_journal leaf is once its
+// debits are flushed. The leaf's indexes stay as large as they were full until
+// the leaf drops, and every read of the partitioned table that cannot prune
+// the leaf scans them.
+func (self *dbMaintenancePriorityIndex) emptied() bool {
+	return self.entryCount == 0
+}
+
+// The bloated indexes, at most MaxIndexRebuilds of them, and how many were
+// bloated: those of an emptied table first, then the rest, each group most
+// reclaimable bytes first and names breaking ties.
+//
+// An emptied table's index goes ahead of the ranking and so within the cap: its
+// rebuild leaves an index of a page or two, and every read that scans it gains.
+// On 2026-12-19 the (contract_id, balance_id) index of the emptied
+// transfer_debit_journal leaf p20261218, 9,151 pages for no entry, took 1,915
+// of the 1,949 buffer hits of each debit flush's journal read, a skip scan of
+// the whole index. Ranked by reclaimable bytes alone it stayed behind larger
+// indexes of filled tables, which took the pass's rebuilds every hour, and it
+// would have stayed until its leaf dropped two days later.
 func (self *DbHotVacuumSettings) selectBloatedIndexes(indexes []dbMaintenancePriorityIndex) (selectedIndexes []dbMaintenancePriorityIndex, bloatedCount int) {
 	selectedIndexes = []dbMaintenancePriorityIndex{}
 	for _, index := range indexes {
@@ -931,8 +950,16 @@ func (self *DbHotVacuumSettings) selectBloatedIndexes(indexes []dbMaintenancePri
 			selectedIndexes = append(selectedIndexes, index)
 		}
 	}
+	// 0 for an emptied table's index, which sorts first
+	emptiedRank := func(index *dbMaintenancePriorityIndex) int {
+		if index.emptied() {
+			return 0
+		}
+		return 1
+	}
 	slices.SortFunc(selectedIndexes, func(a dbMaintenancePriorityIndex, b dbMaintenancePriorityIndex) int {
 		return cmp.Or(
+			cmp.Compare(emptiedRank(&a), emptiedRank(&b)),
 			cmp.Compare(b.indexBytes-b.compactBytes, a.indexBytes-a.compactBytes),
 			strings.Compare(a.indexName, b.indexName),
 		)
