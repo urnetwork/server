@@ -15,7 +15,7 @@ package controller
 //	             on it. Lossy: a device that misses one reads the state at its next poll.
 //
 // One template family, compute_notice, whose body follows the notice's kind: a top-up's failure and its retry, threshold
-// turned off by the third, the bank's ask for authentication, a card detached, a monthly plan's unpaid invoice, a move
+// turned off by the third, the bank's ask for authentication, a card detached, an unpaid tier or personal meter invoice, a move
 // into low, grace or suspended (from low on naming how many enclaves a suspension would stop and the indexer enclave's
 // days left), a deleted network's closure with what went back to the card and what was forfeited, a suspended network's
 // hosted storage deletion with its date and byte count, and the free
@@ -108,6 +108,10 @@ func computeNoticeRenewUrlFromResources() string {
 
 // The template a notice renders.
 func computeNoticeTemplateOf(notice *sidecarcontroller.ComputeNotice, renewUrl string) *ComputeNoticeTemplate {
+	// Meter setup belongs to the signed-in web page, never to the saved-card flow.
+	if notice.Kind == sidecarcontroller.ComputeNoticePaygoFailed {
+		renewUrl = ""
+	}
 	template := &ComputeNoticeTemplate{
 		Kind:               string(notice.Kind),
 		AmountNanoUsd:      notice.AmountNanoUsd,
@@ -461,6 +465,11 @@ func (self *ComputeNoticeTemplate) IsMonthlyFailed() bool {
 	return self.Kind == string(sidecarcontroller.ComputeNoticeMonthlyFailed)
 }
 
+// Whether a personal pay-as-you-go invoice failed during collection.
+func (self *ComputeNoticeTemplate) IsPaygoFailed() bool {
+	return self.Kind == string(sidecarcontroller.ComputeNoticePaygoFailed)
+}
+
 func (self *ComputeNoticeTemplate) IsLow() bool {
 	return self.Kind == string(sidecarcontroller.ComputeNoticeLow)
 }
@@ -506,6 +515,8 @@ func (self *ComputeNoticeTemplate) Subject() string {
 		return "Compute credit top-ups for " + network + " stopped"
 	case sidecarcontroller.ComputeNoticeMonthlyFailed:
 		return "The monthly compute credit plan for " + network + " was not paid"
+	case sidecarcontroller.ComputeNoticePaygoFailed:
+		return "Pay as you go payment failed for " + network
 	case sidecarcontroller.ComputeNoticeLow:
 		return "Compute credit is running low on " + network
 	case sidecarcontroller.ComputeNoticeGrace:
@@ -537,6 +548,8 @@ func (self *ComputeNoticeTemplate) Headline() string {
 		return "Top-ups stopped"
 	case sidecarcontroller.ComputeNoticeMonthlyFailed:
 		return "Monthly plan unpaid"
+	case sidecarcontroller.ComputeNoticePaygoFailed:
+		return "Payment failed"
 	case sidecarcontroller.ComputeNoticeLow:
 		return "Compute credit low"
 	case sidecarcontroller.ComputeNoticeGrace:

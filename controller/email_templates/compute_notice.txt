@@ -35,6 +35,12 @@ pack with threshold top-up turned on.
 The monthly compute credit plan of {{.AmountText}} for {{.Network}} was not
 paid. Stripe tries the payment again, and the month's credit is added once
 it is paid.
+{{- else if .IsPaygoFailed}}
+Stripe could not collect the pay as you go payment for {{.Network}}.
+Pay as you go cannot add new blocks while this invoice is unpaid.
+Stripe will retry the payment if the invoice is still open.
+
+Sign in on the web to review pay as you go.
 {{- else if .IsLow}}
 {{.Network}} has {{.BalanceText}} of compute credit left, under a day of
 its recent use or its threshold.
@@ -85,10 +91,10 @@ The network's mail indexer enclave has {{.IndexerText}} of its reserve and
 grace left.
 {{- end}}
 {{- end}}
-{{if .RenewUrl}}
+{{if not .IsPaygoFailed}}{{if .RenewUrl}}
 Add credit or manage auto-renew: {{.RenewUrl}}
 {{else}}
 Add credit or manage auto-renew on the compute screen of the URnetwork app.
-{{end}}
+{{end}}{{end}}
 Questions about this notice can go to support@ur.io.
 {{end}}
