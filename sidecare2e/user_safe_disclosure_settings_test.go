@@ -74,8 +74,8 @@ func TestE2eUserSafe2SettingsDisclosureInventory(t *testing.T) {
 }
 
 // Use the checked-in text from the same module that supplies the SDK and CLI's
-// Sidecar dependency. The fixture contains the policy format's version 1 texts.
-func readSafetySettingsDisclosureFixture(t *testing.T) []*sidecar.ComputePolicyDisclosure {
+// Sidecar dependency. Keep the training recordings on that exact dependency too.
+func safetyDisclosureModule(t *testing.T) string {
 	t.Helper()
 	locate := exec.CommandContext(t.Context(), "go", "list", "-mod=readonly", "-m", "-f", "{{.Dir}}", "github.com/urnetwork/sidecar")
 	locate.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off")
@@ -83,7 +83,12 @@ func readSafetySettingsDisclosureFixture(t *testing.T) []*sidecar.ComputePolicyD
 	if err != nil {
 		t.Fatalf("locate the paired Sidecar disclosure fixture: %v", err)
 	}
-	path := filepath.Join(strings.TrimSpace(string(directory)), "testdata", "disclosure", "disclosures.json")
+	return strings.TrimSpace(string(directory))
+}
+
+func readSafetySettingsDisclosureFixture(t *testing.T) []*sidecar.ComputePolicyDisclosure {
+	t.Helper()
+	path := filepath.Join(safetyDisclosureModule(t), "testdata", "disclosure", "disclosures.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -106,9 +111,16 @@ func readSafetySettingsDisclosureFixture(t *testing.T) []*sidecar.ComputePolicyD
 	}
 	wantIDs := []string{
 		"inference:local", "inference:chutes", "inference:engy", "inference:saygm",
+		"harness:claude", "harness:codex", "harness:grok", "harness:agy", "harness:gemini", "harness:copilot",
 		"enclave:hippius", "enclave:lium", "enclave:cathedral", "enclave:gcp", "enclave:aws",
 		"connect:google", "connect:microsoft", "connect:custom",
 		"listeners:publish", "approvals:auto", "support:urnetwork",
+		"plan:chatgpt", "plan:grok",
+	}
+	// Pin the additional entry to the paired registry, independently of
+	// the JSON. Without that entry the earlier registry must still match.
+	if _, err := sidecar.ParseComputeDisclosureId("plan:google", sidecar.DefaultComputeDisclosureSettings()); err == nil {
+		wantIDs = append(wantIDs, "plan:google")
 	}
 	if !slices.Equal(ids, wantIDs) {
 		t.Fatalf("authored non-search disclosure IDs: got %v, want %v", ids, wantIDs)
@@ -132,6 +144,11 @@ func requireSafetySettingsDisclosures(t testing.TB, surface string, data []byte,
 		"inference:chutes": sidecar.ComputeLabelAp,
 		"inference:engy":   sidecar.ComputeLabelNone,
 		"inference:saygm":  sidecar.ComputeLabelNone,
+	}
+	for _, entry := range disclosures {
+		if strings.HasPrefix(entry.Id, "harness:") || strings.HasPrefix(entry.Id, "plan:") {
+			inferenceLabels[entry.Id] = sidecar.ComputeLabelNone
+		}
 	}
 	for i, entry := range disclosures {
 		view := list.Disclosures[i]
