@@ -1,5 +1,6 @@
 // Connection authority is short lived. Stream grants bind immutable endpoint
-// generations and never borrow a later login's authority for an old stream.
+// generations and never borrow a later login's authority for an old stream,
+// and no grant runs past an endpoint credential's horizon.
 package session
 
 import (
@@ -17,6 +18,24 @@ type ConnectionAuthority struct {
 	SessionId    *server.Id `json:"session_id"`
 	LeaseVersion uint32     `json:"lease_version"`
 	Deadline     int64      `json:"deadline"`
+	// The connection credential's horizon in unix milliseconds, where its
+	// lease stops renewing the authority and retires it; 0 for a credential
+	// without one. Every publication carries it, and no stream grant that
+	// depends on the authority runs past it (CapGrantDeadline).
+	Horizon int64 `json:"horizon,omitempty"`
+}
+
+// The latest a grant minted under this authority may run, given the deadline
+// it would otherwise have: never past the credential's horizon. A deadline
+// that ends with the authority's renewal instead would lapse healthy streams:
+// the authority renews every AuthorizationRecheckInterval to
+// AuthorizationLeaseDuration ahead, while a grant is republished every 30 s
+// and its receiver ends it a clock margin of 30 s early.
+func (self *ConnectionAuthority) CapGrantDeadline(deadlineMillis int64) int64 {
+	if 0 < self.Horizon && self.Horizon < deadlineMillis {
+		return self.Horizon
+	}
+	return deadlineMillis
 }
 
 // The authorities by deadline (z) and each authority by generation (h).
@@ -51,11 +70,16 @@ local top=redis.call('ZREVRANGE',KEYS[1],0,0,'WITHSCORES');for i=1,2 do redis.ca
 return 1
 `
 
-func PublishConnectionAuthority(ctx context.Context, credential *ByJwt, generation server.Id, version uint32, deadline time.Time) error {
+// horizon is the credential's horizon (ConnectionAuthority.Horizon), zero for
+// none; deadline is never past it.
+func PublishConnectionAuthority(ctx context.Context, credential *ByJwt, generation server.Id, version uint32, deadline time.Time, horizon time.Time) error {
 	if credential.ClientId == nil {
 		return sessionError("invalid_request")
 	}
 	value := ConnectionAuthority{ClientId: *credential.ClientId, Generation: generation, NetworkId: credential.NetworkId, SessionId: credential.SessionId, LeaseVersion: version, Deadline: deadline.UnixMilli()}
+	if !horizon.IsZero() {
+		value.Horizon = horizon.UnixMilli()
+	}
 	encoded, _ := json.Marshal(value)
 	return server.RedisAuth(ctx, func(ctx context.Context, r server.RedisClient) error {
 		return r.Eval(ctx, connectionAuthorityPublishLua, connectionAuthorityWriteKeys(value.ClientId), server.NowUtc().UnixMilli(), generation.String(), value.Deadline, string(encoded)).Err()
@@ -104,6 +128,10 @@ func ReadConnectionAuthority(ctx context.Context, clientId server.Id, generation
 		return nil, err
 	}
 	if value.ClientId != clientId || value.Deadline <= now.UnixMilli() {
+		return nil, nil
+	}
+	if 0 < value.Horizon && value.Horizon <= now.UnixMilli() {
+		// past the credential's horizon there is no authority
 		return nil, nil
 	}
 	return &value, nil
