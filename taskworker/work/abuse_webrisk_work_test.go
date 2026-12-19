@@ -112,7 +112,9 @@ func setTestAbuseScanPublished(t testing.TB, networkIdHosts map[server.Id][]stri
 		}
 		return names, nil
 	})
+	model.SetTlsLiveNamesSource(func(context.Context, server.Id) ([]string, error) { return nil, nil })
 	t.Cleanup(func() {
+		model.SetTlsLiveNamesSource(nil)
 		model.SetTlsPublishedNamesSource(nil)
 	})
 }

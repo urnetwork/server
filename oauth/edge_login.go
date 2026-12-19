@@ -1074,7 +1074,7 @@ func AuthorizeRedirectHandler(w http.ResponseWriter, r *http.Request) {
 // agree on, and open_routes false. A link or public grant signs no one in, and
 // nil answers none.
 func AclEdgeEndpointGrant(acl *sidecar.AclState, host string, port int, now time.Time) *EdgeEndpoint {
-	if acl == nil || host == "" || port <= 0 {
+	if acl == nil || host == "" || port <= 0 || sidecar.ProgramShareLabelReserved(host) {
 		return nil
 	}
 	socketName := "tls/" + strconv.Itoa(port) + "/" + host
@@ -1139,7 +1139,7 @@ var edgeCommunityPlatformHosts = []string{"b", "mx", "mail", "mta-sts"}
 // front's request states none (the closed reading AclEdgeEndpointGrant takes
 // for grants that disagree); and open_routes false. nil answers none.
 func CommunityEdgeEndpoint(host string, port int) *EdgeEndpoint {
-	if host == "" || port <= 0 || strings.Contains(host, ".") || slices.Contains(edgeCommunityPlatformHosts, host) {
+	if host == "" || port <= 0 || strings.Contains(host, ".") || sidecar.ProgramShareLabelReserved(host) || slices.Contains(edgeCommunityPlatformHosts, host) {
 		return nil
 	}
 	socketName := "tls/" + strconv.Itoa(port) + "/" + host

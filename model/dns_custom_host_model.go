@@ -259,6 +259,9 @@ func dnsCustomHostOwnerLabel(owner string, apex string) (string, error) {
 	if !ok || rest == "" || strings.Contains(rest, ".") {
 		return "", fmt.Errorf("the owner %s is no host of the zone %s", owner, apex)
 	}
+	if sidecar.ProgramShareLabelReserved(rest) {
+		return "", fmt.Errorf("the program share namespace is reserved")
+	}
 	if !isDnsCtLabel(rest) || sidecar.IsWordNumberDnsLabel(rest) {
 		return "", fmt.Errorf("the owner %s is no host a custom host maps to", owner)
 	}
@@ -284,6 +287,9 @@ func AddDnsCustomHost(ctx context.Context, request *DnsCustomHostRequest) (*side
 	host, err := NormalizeNetworkDomain(add.Host)
 	if err != nil {
 		return nil, dnsRecordsInvalid("%v", err)
+	}
+	if sidecar.ProgramShareLabelReserved(host) {
+		return nil, dnsRecordsInvalid("the program share namespace is reserved")
 	}
 	trimmedRoot := strings.TrimSuffix(root, ".")
 	if host == trimmedRoot || strings.HasSuffix(host, "."+trimmedRoot) {
@@ -370,7 +376,8 @@ func dnsPublishedEndpointCount(ctx context.Context, networkId server.Id, now tim
 	if installed := tlsLiveNamesSource.Load(); installed != nil {
 		live = *installed
 	}
-	names, err := tlsPublishedNamesOfNetwork(ctx, source, &live, network, now, GetNetworkLogLocalSettings().CommunityLocal)
+	// Only abuse scanning adds program-page leases to a hosted projection.
+	names, err := tlsPublishedNamesOfNetwork(ctx, source, &live, network, now, GetNetworkLogLocalSettings().CommunityLocal, false)
 	if err != nil {
 		return 0, err
 	}
