@@ -169,6 +169,29 @@ func networkPeerReleasedKey(networkId server.Id, clientId server.Id) string {
 // counts.
 const networkPeerReleasedHold = 10 * time.Minute
 
+// Set for networkPeerLeftAclGroupHold once an ACL group change takes a client
+// out of its old group's registry: "default" is the listed peer registry
+// (isolateNetworkPeer), "isolated" the isolated registry
+// (returnNetworkPeerToDefault). That registry's add checks it in the same
+// script and adds nothing while it is set, so a registration of the old group
+// already on its way at the change cannot put the client back beside its
+// registration in the new group. The change deletes the mark of its new group
+// in the same script, so the new group's registration lands at once, and a
+// change back lands at once too.
+func networkPeerLeftAclGroupKey(networkId server.Id, aclGroup string, clientId server.Id) string {
+	return fmt.Sprintf("{np_%s}left_%s:%s", networkId, aclGroup, clientId)
+}
+
+// How long a registry refuses a client that left it by an ACL group change. A
+// registration of the old group comes from the client's connection: its
+// announce or registerWhenResident, which read the old group just before, or
+// its resident's heartbeat, which polled the resident record just before the
+// change retired it and whose call ends within the heartbeat interval (a
+// quarter of connect's ExchangeResidentTtl). The resident's next poll finds
+// its record gone and closes it. The hold covers all of them with room, and
+// refuses nothing the client is still in.
+const networkPeerLeftAclGroupHold = 10 * time.Minute
+
 // NetworkPeerKeyEventPattern is the psubscribe pattern for the keyspace
 // channels of ALL per-member peer keys on a db. One broad pattern per
 // subscriber connection keeps the redis-side pattern-match cost O(1) per
@@ -784,9 +807,10 @@ func prepareNetworkPeerMutation(
 }
 
 // Registers one member at the expected mutation version, unless the client's
-// slot was released (networkPeerReleasedKey): 1 registered, 0 the version
-// moved, 2 released. The member's provider intent exempt index entry follows
-// its connected entry (provider_intent_exempt_index.go).
+// slot was released (networkPeerReleasedKey) or the client left the default
+// ACL group (networkPeerLeftAclGroupKey): 1 registered, 0 the version moved, 2
+// refused. The member's provider intent exempt index entry follows its
+// connected entry (provider_intent_exempt_index.go).
 var networkPeerAddLua = fmt.Sprintf(`%s
 local meta_key = KEYS[1]
 local member_key = KEYS[2]
@@ -800,6 +824,7 @@ local pi_key = KEYS[9]
 local present_key = KEYS[10]
 local expire_key = KEYS[11]
 local released_key = KEYS[12]
+local left_key = KEYS[13]
 
 local member = ARGV[1]
 local expected_mutation_version = ARGV[2]
@@ -814,7 +839,7 @@ if previous_result ~= false then
 	return tonumber(previous_result)
 end
 
-if redis.call('EXISTS', released_key) == 1 then
+if redis.call('EXISTS', released_key) == 1 or redis.call('EXISTS', left_key) == 1 then
 	return 2
 end
 
@@ -843,8 +868,9 @@ return 1
 var networkPeerAddScript = redis.NewScript(networkPeerAddLua)
 
 // Commits one registration only if no provide update or lifecycle mutation
-// occurred since canonical modes were loaded. A client whose slot was released
-// is never registered (released), whatever its version.
+// occurred since canonical modes were loaded. A client whose slot was released,
+// or that left the default ACL group, is not registered (refused), whatever
+// its version.
 func addNetworkPeerAtMutationVersion(
 	ctx context.Context,
 	networkId server.Id,
@@ -854,7 +880,7 @@ func addNetworkPeerAtMutationVersion(
 	expectedMutationVersion int64,
 	operationId server.Id,
 	pruneOperationId server.Id,
-) (added bool, released bool) {
+) (added bool, refused bool) {
 	meta := &networkPeerMeta{
 		Peer:       peer,
 		ResidentId: residentId,
@@ -880,6 +906,7 @@ func addNetworkPeerAtMutationVersion(
 				providerIntentPresentKey(networkId),
 				providerIntentExpireKey(networkId),
 				networkPeerReleasedKey(networkId, peer.ClientId),
+				networkPeerLeftAclGroupKey(networkId, NetworkClientAclGroupDefault, peer.ClientId),
 			},
 			member,
 			expectedMutationVersion,
@@ -893,7 +920,7 @@ func addNetworkPeerAtMutationVersion(
 			panic(err)
 		}
 		added = addedInt == 1
-		released = addedInt == 2
+		refused = addedInt == 2
 		if added {
 			pruneNetworkPeers(ctx, r, networkId, pruneOperationId)
 		}
@@ -921,8 +948,8 @@ func addNetworkPeerWithProvideModesLoader(
 
 		registeredPeer := cloneNetworkPeer(peer)
 		registeredPeer.ProvideModes = sortedProvideModesList(provideModes)
-		var released bool
-		added, released = addNetworkPeerAtMutationVersion(
+		var refused bool
+		added, refused = addNetworkPeerAtMutationVersion(
 			ctx,
 			networkId,
 			registeredPeer,
@@ -932,8 +959,8 @@ func addNetworkPeerWithProvideModesLoader(
 			operationId,
 			pruneOperationId,
 		)
-		// a released slot is terminal: no later attempt registers the client
-		return added || released
+		// a refusal is terminal: no later attempt registers the client
+		return added || refused
 	})
 	return
 }
@@ -1263,12 +1290,14 @@ func releaseRemovedClientSlot(ctx context.Context, networkId server.Id, clientId
 }
 
 // Registers or refreshes one hosted proxy or isolated client unless its slot
-// was released (networkPeerReleasedKey), then ages out the expired entries,
-// piggybacked on proxy peer activity as pruneNetworkPeers is for clients.
-// Returns 1 when registered.
+// was released (networkPeerReleasedKey) or, for an isolated client only, it
+// left the isolated ACL group (networkPeerLeftAclGroupKey, the optional third
+// key), then ages out the expired entries, piggybacked on proxy peer activity
+// as pruneNetworkPeers is for clients. Returns 1 when registered.
 const networkPeerAddProxyLua = `
 local proxy_key = KEYS[1]
 local released_key = KEYS[2]
+local left_key = KEYS[3]
 
 local member = ARGV[1]
 local expiry_ms = ARGV[2]
@@ -1276,6 +1305,9 @@ local now = ARGV[3]
 local key_ttl_seconds = ARGV[4]
 
 if redis.call('EXISTS', released_key) == 1 then
+	return 0
+end
+if left_key ~= nil and redis.call('EXISTS', left_key) == 1 then
 	return 0
 end
 redis.call('ZADD', proxy_key, expiry_ms, member)
@@ -1296,6 +1328,20 @@ func AddNetworkProxyPeer(
 	clientId server.Id,
 	ttl time.Duration,
 ) {
+	addNetworkProxyZsetPeer(ctx, networkId, clientId, ttl, []string{
+		networkPeerConnectedProxyKey(networkId),
+		networkPeerReleasedKey(networkId, clientId),
+	})
+}
+
+// Runs networkPeerAddProxyLua with its keys.
+func addNetworkProxyZsetPeer(
+	ctx context.Context,
+	networkId server.Id,
+	clientId server.Id,
+	ttl time.Duration,
+	keys []string,
+) {
 	member := string(clientId.Bytes())
 	now := server.NowUtc()
 
@@ -1303,10 +1349,7 @@ func AddNetworkProxyPeer(
 		err := networkPeerAddProxyScript.Run(
 			ctx,
 			r,
-			[]string{
-				networkPeerConnectedProxyKey(networkId),
-				networkPeerReleasedKey(networkId, clientId),
-			},
+			keys,
 			member,
 			now.Add(ttl).UnixMilli(),
 			now.UnixMilli(),
@@ -1336,14 +1379,20 @@ func RemoveNetworkProxyPeer(
 // AddNetworkIsolatedPeer registers a connected isolated client (ACL group
 // "isolated"). It shares the hosted proxy zset: counted toward the network's
 // connected total and the concurrent connection limit, never listed, and no
-// events. Refresh by calling again with a fresh ttl.
+// events. Refresh by calling again with a fresh ttl. A client that has just
+// returned to the default group (returnNetworkPeerToDefault) is not
+// registered.
 func AddNetworkIsolatedPeer(
 	ctx context.Context,
 	networkId server.Id,
 	clientId server.Id,
 	ttl time.Duration,
 ) {
-	AddNetworkProxyPeer(ctx, networkId, clientId, ttl)
+	addNetworkProxyZsetPeer(ctx, networkId, clientId, ttl, []string{
+		networkPeerConnectedProxyKey(networkId),
+		networkPeerReleasedKey(networkId, clientId),
+		networkPeerLeftAclGroupKey(networkId, NetworkClientAclGroupIsolated, clientId),
+	})
 }
 
 // RemoveNetworkIsolatedPeer removes a connected isolated client.
@@ -1355,6 +1404,44 @@ func RemoveNetworkIsolatedPeer(
 	RemoveNetworkProxyPeer(ctx, networkId, clientId)
 }
 
+// returnNetworkPeerToDefault removes a client from the isolated registry when
+// it returns to the "default" ACL group. In the same script the isolated
+// registry starts refusing the client (networkPeerLeftAclGroupKey), so an
+// isolated registration on its way at the change adds nothing, and the listed
+// registry stops refusing it, so its next connection registers it as a listed
+// peer at once.
+func returnNetworkPeerToDefault(ctx context.Context, networkId server.Id, clientId server.Id) {
+	member := string(clientId.Bytes())
+	server.Redis(ctx, func(r server.RedisClient) {
+		err := r.Eval(
+			ctx,
+			`
+			local isolated_key = KEYS[1]
+			local left_isolated_key = KEYS[2]
+			local left_default_key = KEYS[3]
+
+			local member = ARGV[1]
+			local left_hold_seconds = ARGV[2]
+
+			redis.call('SET', left_isolated_key, 1, 'EX', left_hold_seconds)
+			redis.call('DEL', left_default_key)
+			redis.call('ZREM', isolated_key, member)
+			return 1
+			`,
+			[]string{
+				networkPeerConnectedProxyKey(networkId),
+				networkPeerLeftAclGroupKey(networkId, NetworkClientAclGroupIsolated, clientId),
+				networkPeerLeftAclGroupKey(networkId, NetworkClientAclGroupDefault, clientId),
+			},
+			member,
+			int64(networkPeerLeftAclGroupHold/time.Second),
+		).Err()
+		if err != nil && err != server.RedisNil {
+			panic(err)
+		}
+	})
+}
+
 // isolateNetworkPeer removes a client from the listed peer registry when it
 // joins the "isolated" ACL group: its meta, member key, connected entry and any
 // disconnect marker go, so it is reported neither connected nor recently
@@ -1363,6 +1450,12 @@ func RemoveNetworkIsolatedPeer(
 // polling listeners full-read without it; the member key's `del` announces it
 // to key-event listeners. A connected client is moved to the isolated zset with
 // its remaining ttl, so it stays counted until its resident retires.
+//
+// The listed registry starts refusing the client in the same script
+// (networkPeerLeftAclGroupKey): a listed registration whose profile was read
+// before the change reads the advanced fence after it, so the fence alone would
+// let it list the isolated client again. The isolated registry stops refusing
+// it, so its next connection registers it as isolated at once.
 func isolateNetworkPeer(ctx context.Context, networkId server.Id, clientId server.Id) {
 	member := string(clientId.Bytes())
 	server.Redis(ctx, func(r server.RedisClient) {
@@ -1377,9 +1470,15 @@ func isolateNetworkPeer(ctx context.Context, networkId server.Id, clientId serve
 			local mutation_version_key = KEYS[6]
 			local isolated_key = KEYS[7]
 			local exempt_key = KEYS[8]
+			local left_default_key = KEYS[9]
+			local left_isolated_key = KEYS[10]
 
 			local member = ARGV[1]
 			local key_ttl_seconds = ARGV[2]
+			local left_hold_seconds = ARGV[3]
+
+			redis.call('SET', left_default_key, 1, 'EX', left_hold_seconds)
+			redis.call('DEL', left_isolated_key)
 
 			local expiry = redis.call('ZSCORE', connected_key, member)
 			local listed = redis.call('HEXISTS', meta_key, member) == 1 or expiry ~= false or
@@ -1419,9 +1518,12 @@ func isolateNetworkPeer(ctx context.Context, networkId server.Id, clientId serve
 				networkPeerMutationVersionKey(networkId, clientId),
 				networkPeerConnectedProxyKey(networkId),
 				providerIntentExemptKey(networkId),
+				networkPeerLeftAclGroupKey(networkId, NetworkClientAclGroupDefault, clientId),
+				networkPeerLeftAclGroupKey(networkId, NetworkClientAclGroupIsolated, clientId),
 			},
 			member,
 			int64(networkPeerKeyTtl/time.Second),
+			int64(networkPeerLeftAclGroupHold/time.Second),
 		).Err()
 		if err != nil && err != server.RedisNil {
 			panic(err)
