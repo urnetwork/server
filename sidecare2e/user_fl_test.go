@@ -873,6 +873,7 @@ func TestE2eUserFl6(t *testing.T) {
 // processes so no Vite module or browser state can cross between the two runs.
 func TestE2eUserFl10(t *testing.T) {
 	frontend := site1Input(t, "UR_SITE1_FRONTEND_ROOT")
+	chromium := site1Input(t, "SIDECAR_CHROMIUM")
 	site1Private(t)
 	script := site1Read(t, filepath.Join("testdata", "fl", "readers.mjs"))
 	for _, mode := range []string{"dark", "preview"} {
@@ -880,12 +881,13 @@ func TestE2eUserFl10(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 			defer cancel()
 			home := t.TempDir()
-			cmd := exec.CommandContext(ctx, "node", "--input-type=module", "-", mode)
+			cmd := exec.CommandContext(ctx, "node", "--input-type=module", "-", mode, chromium)
 			cmd.Stdin = bytes.NewReader(script)
 			cmd.Dir = filepath.Join(frontend, "ur.io", "astro")
 			cmd.Env = []string{
 				"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + home,
 				"ASTRO_TELEMETRY_DISABLED=1", "npm_config_offline=true", "PUBLIC_BUILD_ENV=main",
+				"SIDECAR_CHROMIUM_NO_SANDBOX=" + os.Getenv("SIDECAR_CHROMIUM_NO_SANDBOX"),
 				"PUBLIC_SITE_URL=https://ur.io", "PUBLIC_WALLETCONNECT_PROJECT_ID=0000000000000000000000000000test",
 				"URNETWORK_ROOT=" + filepath.Dir(frontend), "URNETWORK_MMM_ROOT=" + frontend,
 			}

@@ -2,16 +2,17 @@
 // isolated frontend namespace. The preview changes only the in-memory module.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import path from "node:path";
 import { dev } from "astro";
+import { chromium } from "playwright";
 
-const { JSDOM } = createRequire(path.resolve("../react/package.json"))("jsdom");
 const source = path.resolve("../react/src/config/readerDisclosure.js");
 const before = readFileSync(source, "utf8");
 const held = "export const PERSONAL_READERS_VERIFIED = false;";
 assert.equal(before.split(held).length, 2);
 const mode = process.argv[2];
+const executablePath = process.argv[3];
+assert.ok(path.isAbsolute(executablePath));
 assert.ok(["dark", "preview"].includes(mode));
 const preview = mode === "preview";
 const plugin = {
@@ -27,15 +28,35 @@ const server = await dev({
   server: {host: "127.0.0.1", port: 0},
   vite: {plugins: preview ? [plugin] : []},
 });
+let browser;
 try {
-  const page = async (slug) => {
-    const response = await fetch("http://127.0.0.1:" + server.address.port + "/" + slug, {redirect: "error"});
-    assert.equal(response.status, 200);
-    return new JSDOM(await response.text()).window.document;
+  const origin = "http://127.0.0.1:" + server.address.port;
+  browser = await chromium.launch({
+    executablePath,
+    chromiumSandbox: process.env.SIDECAR_CHROMIUM_NO_SANDBOX !== "1",
+    headless: true,
+    args: ["--disable-background-networking", "--disable-quic",
+      "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"],
+  });
+  // Both tables must be present in the first response. Neither analytics
+  // nor client-side navigation is needed to display them.
+  const context = await browser.newContext({ javaScriptEnabled: false, serviceWorkers: "block" });
+  await context.route("**/*", route => {
+    const request = route.request();
+    const navigation = request.isNavigationRequest() && request.method() === "GET";
+    return navigation && new URL(request.url()).origin === origin ? route.continue() : route.abort();
+  });
+  const page = async slug => {
+    const opened = await context.newPage();
+    const address = origin + "/" + slug;
+    const response = await opened.goto(address, {waitUntil: "domcontentloaded"});
+    assert.equal(response.status(), 200);
+    assert.equal(opened.url(), address);
+    return opened;
   };
-  const rows = (table) => {
-    const result = Array.from(table.tBodies[0].rows, row =>
-      Array.from(row.cells, cell => cell.textContent.trim()));
+  const rows = async (page, selector) => {
+    const result = await page.locator(selector).evaluate(table =>
+      Array.from(table.tBodies[0].rows, row => Array.from(row.cells, cell => cell.textContent.trim())));
     assert.equal(result.length, preview ? 7 : 5);
     for (const row of result) {
       assert.equal(row.length, 3);
@@ -45,13 +66,15 @@ try {
   };
   const bot = await page("bot");
   const security = await page("security");
-  const section = security.querySelector("#where-your-words-go");
-  const create = security.querySelector("#create-a-team");
-  assert.ok(section && create && (section.compareDocumentPosition(create) & 4));
+  assert.ok(await security.evaluate(() => {
+    const section = document.querySelector("#where-your-words-go");
+    const create = document.querySelector("#create-a-team");
+    return section && create && (section.compareDocumentPosition(create) & Node.DOCUMENT_POSITION_FOLLOWING);
+  }));
   const expected = ["On your device", "In a TEE", "Direct", "Web search", "URnetwork"];
   if (preview) expected.splice(3, 0, "Your own plans", "Your own harnesses");
-  const botRows = rows(bot.querySelector("[data-bot-words]"));
-  const securityRows = rows(security.querySelector("[data-words] [lang=en] table"));
+  const botRows = await rows(bot,"[data-bot-words]");
+  const securityRows = await rows(security,"[data-words] [lang=en] table");
   for (const table of [botRows, securityRows]) {
     assert.deepEqual(table.map(row => row[0]), expected);
     for (const row of table.slice(1)) {
@@ -67,16 +90,22 @@ try {
   }
   if (preview) assert.deepEqual(botRows.slice(3,5), securityRows.slice(3,5));
   const languages = ["en", "ar", "de", "es", "ru", "zh"];
-  assert.equal(security.querySelectorAll("[data-words] table").length, languages.length);
+  assert.equal(await security.locator("[data-words] table").count(), languages.length);
+  const labels = new Set();
   for (const lang of languages) {
-    const localized = rows(security.querySelector("[data-words] [lang=" + lang + "] table"));
+    const localized = await rows(security,"[data-words] [lang=" + lang + "] table");
     if (preview) {
-      assert.match(localized[3][2], /OpenAI/);
-      assert.match(localized[4][2], /GitHub/);
+      labels.add(localized[3][0]);
+      labels.add(localized[4][0]);
+      assert.match(localized[3][2], /OpenAI.*xAI.*Google/);
+      assert.match(localized[4][2], /Anthropic.*OpenAI.*SpaceXSI.*Google.*GitHub/);
+      for (const i of [3,4]) assert.match(localized[i][1], /TEE/);
     }
   }
+  if (preview) assert.equal(labels.size, 2 * languages.length);
   console.log("FL-10", mode, "bot=1 security=6 rows=" + expected.length);
 } finally {
+  await browser?.close();
   await server.stop();
   assert.equal(readFileSync(source, "utf8"), before);
 }
