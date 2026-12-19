@@ -1,8 +1,10 @@
-// Keep DMARC source evidence for verified domains that opted in to managed enforcement.
+// Keep managed source evidence and schedule network checks from verified
+// reports. A signal alone never creates a fault or reveals a report detail.
 package model
 
 import (
 	"context"
+	"time"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/smtpedgeservice"
@@ -42,6 +44,17 @@ func (self *SmtpEdgeStore) InsertManagedAggregate(ctx context.Context, report *s
 	var inserted bool
 	err := self.call(ctx, server.SidecarMailDnsLinked, ErrSmtpReportUnlinked, func(ctx context.Context) (err error) {
 		inserted, err = insertSmtpAggregate(ctx, report, server.Id(networkId), sources)
+		return
+	})
+	return inserted && err == nil, err
+}
+
+// Keep the ordinary aggregate write gate even before mail checks are
+// enabled. Only the deduplicating transaction may act on a failure signal.
+func (self *SmtpEdgeStore) InsertTlsAggregate(ctx context.Context, report *smtpedgeservice.SmtpAggregateReport, signals []bool) (bool, error) {
+	var inserted bool
+	err := self.call(ctx, server.SidecarMg5Linked, ErrSmtpReportUnlinked, func(ctx context.Context) (err error) {
+		inserted, err = insertSmtpAggregateWithSignals(ctx, report, server.Id{}, nil, signals)
 		return
 	})
 	return inserted && err == nil, err
@@ -92,16 +105,45 @@ func storeSmtpDmarcSourcesInTx(ctx context.Context, tx server.PgTx, report *smtp
 	`, networkId, smtpUtcDay(report.Day), report.Reporter, domains, prefixes, counts, dkim, spf, overrides))
 }
 
-// A report is a reason to check. It never establishes a DNS failure.
-func requestMailDnsSignalInTx(ctx context.Context, tx server.PgTx, networkId server.Id, domain string) {
+// Lock zones in a stable order before reading the latest checks. At read
+// committed a concurrent worker's completed pass then counts toward the
+// minute window, even if this report started before the worker finished.
+func requestMailDnsSignalsInTx(ctx context.Context, tx server.PgTx, requests []*smtpedgeservice.SmtpAggregateCount, now time.Time) {
+	networkIds := make([]server.Id, len(requests))
+	domains := make([]string, len(requests))
+	for index, count := range requests {
+		networkIds[index] = server.Id(count.NetworkId)
+		domains[index] = count.Domain
+	}
 	server.RaisePgResult(tx.Exec(ctx, `
-		UPDATE network_dns_zone z SET mail_records_due = $3
-		WHERE network_id = $1 AND (mail_records_due IS NULL OR mail_records_due > $3)
-			AND (EXISTS (
-				SELECT 1 FROM network_domain d WHERE d.network_id = z.network_id AND d.domain = $2 AND d.verify_time IS NOT NULL
-			) OR EXISTS (
-				SELECT 1 FROM dns_label l WHERE l.network_id = z.network_id AND l.root = z.root
-					AND ('.' || $2 || '.') LIKE ('%.' || l.label || '.' || z.root)
-			))
-	`, networkId, domain, server.NowUtc()))
+		SELECT network_id FROM network_dns_zone WHERE network_id = ANY($1::uuid[])
+		ORDER BY network_id, root FOR NO KEY UPDATE
+	`, networkIds))
+	// A burner without its own check shares its label's observation. Take
+	// the earliest eligible domain per zone without delaying scheduled
+	// work or spending a person's explicit refresh.
+	server.RaisePgResult(tx.Exec(ctx, `
+		WITH requested AS (
+			SELECT DISTINCT network_id, domain FROM unnest($1::uuid[], $2::varchar[]) AS r(network_id, domain)
+		), eligible AS (
+			SELECT z.network_id, z.root, r.domain, greatest($3::timestamp,
+				coalesce(max(c.last_check_time) FILTER (WHERE c.domain = r.domain), max(c.last_check_time))
+				+ $4::bigint * interval '1 microsecond') AS due
+			FROM requested r JOIN network_dns_zone z ON z.network_id = r.network_id
+			LEFT JOIN dns_label l ON l.network_id = z.network_id AND l.root = z.root AND l.state = $5
+				AND ('.' || r.domain || '.') LIKE ('%.' || l.label || '.' || z.root)
+			LEFT JOIN network_domain d ON d.network_id = z.network_id AND d.domain = r.domain AND d.verify_time IS NOT NULL
+			LEFT JOIN mail_dns_check c ON c.network_id = z.network_id AND c.depart_time IS NULL
+				AND ((d.domain IS NOT NULL AND c.kind = 'custom' AND c.domain = d.domain)
+					OR (l.label IS NOT NULL AND c.kind <> 'custom' AND
+						(c.domain = r.domain OR c.domain || '.' = l.label || '.' || z.root)))
+			WHERE d.domain IS NOT NULL OR l.label IS NOT NULL
+			GROUP BY z.network_id, z.root, r.domain
+		), earliest AS (
+			SELECT network_id, root, min(due) AS due FROM eligible GROUP BY network_id, root
+		)
+		UPDATE network_dns_zone z SET mail_records_due = e.due
+		FROM earliest e WHERE z.network_id = e.network_id AND z.root = e.root
+			AND (z.mail_records_due IS NULL OR z.mail_records_due > e.due)
+	`, networkIds, domains, now, DefaultMailDnsSettings().NowInterval.Microseconds(), DnsLabelStateLive))
 }

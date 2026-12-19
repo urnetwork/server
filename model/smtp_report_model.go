@@ -293,8 +293,31 @@ func InsertSmtpAggregate(ctx context.Context, report *smtpedgeservice.SmtpAggreg
 	return insertSmtpAggregate(ctx, report, server.Id{}, nil)
 }
 
-// Record a deduplicated aggregate, including any supplied source rows in the same transaction.
-func insertSmtpAggregate(ctx context.Context, report *smtpedgeservice.SmtpAggregateReport, tokenOwner server.Id, sources []smtpedgeservice.SmtpDmarcSource) (inserted bool, returnErr error) {
+// Bind each temporary check to its original count before merging duplicate
+// rows. A positive total on a different policy cannot supply missing evidence.
+func smtpTlsReportSignals(report *smtpedgeservice.SmtpAggregateReport, signals []bool) (map[smtpAggregateRowKey]bool, error) {
+	if signals == nil {
+		return nil, nil
+	}
+	if report.Kind != smtpedgeservice.SmtpAggregateKindTlsRpt || len(signals) != len(report.Counts) {
+		return nil, ErrSmtpRowRefused
+	}
+	checks := map[smtpAggregateRowKey]bool{}
+	for index, count := range report.Counts {
+		if signals[index] && count.FailureCount > 0 {
+			checks[smtpAggregateRowKey{networkId: count.NetworkId, domain: count.Domain, policyType: count.PolicyType}] = true
+		}
+	}
+	return checks, nil
+}
+
+// Store an ordinary aggregate or managed sources without any TLS check evidence.
+func insertSmtpAggregate(ctx context.Context, report *smtpedgeservice.SmtpAggregateReport, tokenOwner server.Id, sources []smtpedgeservice.SmtpDmarcSource) (bool, error) {
+	return insertSmtpAggregateWithSignals(ctx, report, tokenOwner, sources, nil)
+}
+
+// Record a deduplicated aggregate, its source rows and any due check in one transaction.
+func insertSmtpAggregateWithSignals(ctx context.Context, report *smtpedgeservice.SmtpAggregateReport, tokenOwner server.Id, sources []smtpedgeservice.SmtpDmarcSource, signals []bool) (inserted bool, returnErr error) {
 	if !server.SidecarMg5Linked() {
 		returnErr = ErrSmtpReportUnlinked
 		return
@@ -303,6 +326,10 @@ func insertSmtpAggregate(ctx context.Context, report *smtpedgeservice.SmtpAggreg
 	if err != nil {
 		returnErr = err
 		return
+	}
+	checks, err := smtpTlsReportSignals(report, signals)
+	if err != nil {
+		return false, err
 	}
 	networkIds := make([]server.Id, 0, len(rows))
 	domains := make([]string, 0, len(rows))
@@ -424,10 +451,15 @@ func insertSmtpAggregate(ctx context.Context, report *smtpedgeservice.SmtpAggreg
 			if len(sources) > 0 && report.Kind == smtpedgeservice.SmtpAggregateKindDmarc {
 				storeSmtpDmarcSourcesInTx(ctx, tx, report, tokenOwner, sources)
 			}
+			var requests []*smtpedgeservice.SmtpAggregateCount
 			for _, count := range rows {
-				if count.FailureCount > 0 || count.DkimPassCount < count.MessageCount {
-					requestMailDnsSignalInTx(ctx, tx, server.Id(count.NetworkId), count.Domain)
+				key := smtpAggregateRowKey{networkId: count.NetworkId, domain: count.Domain, policyType: count.PolicyType}
+				if checks[key] || report.Kind == smtpedgeservice.SmtpAggregateKindDmarc && count.DkimPassCount < count.MessageCount {
+					requests = append(requests, count)
 				}
+			}
+			if len(requests) > 0 {
+				requestMailDnsSignalsInTx(ctx, tx, requests, server.NowUtc())
 			}
 		}
 		inserted = true
