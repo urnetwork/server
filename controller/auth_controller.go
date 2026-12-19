@@ -30,6 +30,18 @@ type AuthWalletChallengeArgs struct {
 	Blockchain    *string `json:"blockchain,omitempty"`
 	// the operator the client means to sign in to (model.WalletAuthChallengeArgs)
 	Operator *string `json:"operator,omitempty"`
+	// "connect" asks for a subnet payout wallet challenge and "add" for a
+	// sign-in method add's, issued to the caller's network: the request must
+	// carry the network's bearer (AuthWalletChallengeWantsCaller). Any other
+	// value, or none, asks for a sign-in challenge.
+	Purpose *string `json:"purpose,omitempty"`
+}
+
+// Whether a challenge request is authenticated: only one for a subnet payout
+// wallet or a sign-in method add, which is issued to the caller's network. A
+// sign-in challenge reads no credential, so a stale token never refuses it.
+func AuthWalletChallengeWantsCaller(args AuthWalletChallengeArgs) bool {
+	return model.WalletAuthChallengeWantsCaller(args.Purpose)
 }
 
 type AuthWalletChallengeResult = model.WalletAuthChallengeResult
@@ -43,10 +55,16 @@ func AuthWalletChallenge(
 		return nil, model.MaxWalletAuthChallengeAttemptsError()
 	}
 
+	var networkId *server.Id
+	if AuthWalletChallengeWantsCaller(args) && clientSession.ByJwt != nil {
+		networkId = &clientSession.ByJwt.NetworkId
+	}
 	result := model.CreateWalletAuthChallenge(model.WalletAuthChallengeArgs{
 		WalletAddress: args.WalletAddress,
 		Blockchain:    args.Blockchain,
 		Operator:      args.Operator,
+		Purpose:       args.Purpose,
+		NetworkId:     networkId,
 	}, clientSession.Ctx)
 
 	success := result.Error == nil
