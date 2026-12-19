@@ -128,9 +128,11 @@ func testDerivedRow(nodeKind int, nodeId server.Id, location *model.Location) *m
 }
 
 // A client with a derived location is published there, ahead of a fresh
-// city-confident probe, and the mmdb lookup is stored beside it as the genesis
-// the next derivation anchors to. The probe's flags still apply: they describe
-// the egress, not a location.
+// city-confident probe in the same country, and the mmdb lookup is stored
+// beside it as the genesis the next derivation anchors to. The derived place
+// crosses the lookup's country, which the probe's agreement allows
+// (derivedLocationRefusal). The probe's flags still apply: they describe the
+// egress, not a location.
 func TestSetConnectionLocationPrefersTheDerivedLocation(t *testing.T) {
 	requireGeoLite2Database(t)
 
@@ -146,7 +148,7 @@ func TestSetConnectionLocationPrefersTheDerivedLocation(t *testing.T) {
 		model.CreateLocation(ctx, mmdbLocation)
 
 		tokyo := testDerivedCity(ctx, "Tokyo", "Tokyo", "Japan", "jp")
-		sydney := testDerivedCity(ctx, "Sydney", "New South Wales", "Australia", "au")
+		osaka := testDerivedCity(ctx, "Osaka", "Osaka", "Japan", "jp")
 
 		clientId, connectionId := testDerivedConnection(t, ctx, clientIp)
 		model.ReplaceDerivedLocations(ctx, []*model.DerivedLocation{
@@ -154,8 +156,8 @@ func TestSetConnectionLocationPrefersTheDerivedLocation(t *testing.T) {
 		})
 		model.SetProviderEgressLocation(ctx, &model.ProviderEgressLocation{
 			ClientId:      clientId,
-			LocationId:    sydney.LocationId,
-			CountryCode:   "au",
+			LocationId:    osaka.LocationId,
+			CountryCode:   "jp",
 			CityConfident: true,
 			Hosting:       true,
 			ObservedAt:    server.NowUtc(),
@@ -180,7 +182,7 @@ func TestSetConnectionLocationPrefersTheDerivedLocation(t *testing.T) {
 		model.ReplaceDerivedLocations(ctx, nil)
 		connect.AssertEqual(t, SetConnectionLocation(ctx, connectionId, clientIp), nil)
 		stored = readTestConnectionLocation(t, ctx, connectionId)
-		connect.AssertEqual(t, stored.cityLocationId, sydney.CityLocationId)
+		connect.AssertEqual(t, stored.cityLocationId, osaka.CityLocationId)
 		if stored.genesisLocationId != nil || stored.accuracyKm != nil {
 			t.Fatalf("the probed location stored a genesis %v, radius %v", stored.genesisLocationId, stored.accuracyKm)
 		}
