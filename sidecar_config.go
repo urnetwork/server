@@ -121,12 +121,15 @@ type SidecarConfigSettings struct {
 	// service, so a gate moves everywhere within a minute of a config push.
 	// Non-positive rereads on every call.
 	RereadInterval time.Duration
+	// Bound each independent database read. Non-positive expires immediately.
+	AdmissionTimeout time.Duration
 }
 
 // §19.11's interval.
 func DefaultSidecarConfigSettings() *SidecarConfigSettings {
 	return &SidecarConfigSettings{
-		RereadInterval: 60 * time.Second,
+		RereadInterval:   60 * time.Second,
+		AdmissionTimeout: 5 * time.Second,
 	}
 }
 
@@ -205,6 +208,8 @@ type SidecarConfig struct {
 
 	// the networks that may hold strict_exp clients before stage 2 (D-TRUST-3)
 	previewNetworkIds map[Id]bool
+	// Share the immutable member set with the service gates.
+	admittedNetworkIds map[Id]bool
 
 	// §19.11's service gates by name, a service the file holds none for absent
 	serviceGates map[string]*SidecarServiceGate
@@ -234,9 +239,9 @@ type SidecarConfig struct {
 	downgradeGraceMode SidecarDowngradeGraceMode
 }
 
-// Whether the network is listed in preview_networks.
+// Whether the network is listed for preview or admitted to the beta.
 func (self *SidecarConfig) PreviewNetwork(networkId Id) bool {
-	return self.previewNetworkIds[networkId]
+	return self.previewNetworkIds[networkId] || self.admittedNetworkIds[networkId]
 }
 
 // Whether this is the zero value of a failed read with no good read before it
@@ -486,7 +491,7 @@ var defaultSidecarConfigReader = newSidecarConfigReader(DefaultSidecarConfigSett
 
 // The current sidecar.yml.
 func CurrentSidecarConfig() *SidecarConfig {
-	return defaultSidecarConfigReader.get()
+	return sidecarAdmissions.get(defaultSidecarConfigReader.get(), false)
 }
 
 // Stands in for sidecar.yml until the returned pop. The next read answers with it
