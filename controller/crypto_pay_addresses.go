@@ -24,6 +24,9 @@ import (
 	"github.com/urfoundation/sn/ss58"
 )
 
+// Bitcoin's base58 alphabet.
+const cryptoBase58Alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
 // Bittensor's SS58 prefix.
 const cryptoTaoSs58Prefix = 42
 
@@ -33,6 +36,13 @@ func cryptoBitcoinAddressCanonical(address string) (string, error) {
 	address = strings.TrimSpace(address)
 	lower := strings.ToLower(address)
 	if strings.HasPrefix(lower, "bc1") {
+		// BIP 173 takes printable ASCII only. U+212A KELVIN SIGN lowers to an
+		// ASCII k and is its own uppercase, so it would pass as an uppercase K.
+		for i := 0; i < len(address); i += 1 {
+			if address[i] < 33 || 126 < address[i] {
+				return "", errors.New("a bech32 address with a character outside ASCII")
+			}
+		}
 		if address != lower && address != strings.ToUpper(address) {
 			return "", errors.New("a bech32 address in mixed case")
 		}
@@ -44,6 +54,13 @@ func cryptoBitcoinAddressCanonical(address string) (string, error) {
 			return "", errors.New("a segwit v0 program of the wrong length")
 		}
 		return lower, nil
+	}
+	// btcutil's decoder indexes a 256-entry table by code point: it panics on
+	// one past U+00FF, and on bytes that are not UTF-8
+	for i := 0; i < len(address); i += 1 {
+		if strings.IndexByte(cryptoBase58Alphabet, address[i]) < 0 {
+			return "", errors.New("a character outside the base58 alphabet")
+		}
 	}
 	decoded, version, err := base58.CheckDecode(address)
 	if err != nil {
