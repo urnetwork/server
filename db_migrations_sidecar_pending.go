@@ -55,6 +55,7 @@ func sidecarPendingMigrations() []any {
 		sidecarMgF1Migrations(),
 		sidecarFeedbackTriageMigrations(),
 		sidecarMailPolicyMigrations(),
+		sidecarMailObservationMigrations(),
 	)
 }
 
@@ -2532,5 +2533,33 @@ func sidecarMailPolicyMigrations() []any {
     ADD COLUMN mail_policy_departure timestamp NULL
   `),
 		newCodeMigration(sidecarMailPolicyMigrationId, func(ctx context.Context) {}),
+	}
+}
+
+// An observation belongs to one exact check. Older writers neither create
+// history nor leave it behind when they remove a check (QD-2243).
+func sidecarMailObservationMigrations() []any {
+	return []any{
+		newSqlMigration(`
+            SET LOCAL lock_timeout = '2s';
+            CREATE TABLE mail_dns_observation (
+                network_id uuid NOT NULL,
+                domain varchar(253) NOT NULL,
+                owner varchar(256) NOT NULL,
+                rrtype varchar(16) NOT NULL,
+                checked_at timestamp NOT NULL,
+                result varchar(16) NOT NULL CHECK (result IN (
+                    'ok', 'propagating', 'missing', 'wrong', 'unreachable',
+                    'bogus', 'by_design', 'note', 'dmarc_weakened'
+                )),
+                PRIMARY KEY (network_id, domain, owner, rrtype, checked_at),
+                FOREIGN KEY (network_id, domain, owner, rrtype)
+                    REFERENCES mail_dns_check (network_id, domain, owner, rrtype) ON DELETE CASCADE
+            )
+        `),
+		newSqlMigration(`
+            CREATE INDEX mail_dns_observation_age ON mail_dns_observation (checked_at)
+        `),
+		newCodeMigration(sidecarMailObservationMigrationId, func(ctx context.Context) {}),
 	}
 }

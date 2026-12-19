@@ -503,6 +503,15 @@ tables:
       rrtype: dns-1
       state: dns-1
       want: dns-1
+  mail_dns_observation:
+    group: MG5
+    columns:
+      checked_at: dns-1
+      domain: dns-1
+      network_id: dns-1
+      owner: dns-1
+      result: dns-1
+      rrtype: dns-1
   smtp_dmarc_source:
     group: MG5
     columns:

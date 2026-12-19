@@ -88,3 +88,28 @@ func mailPolicyMigrationContracts() []snMainnetMigrationContract {
 		)),
 	}
 }
+
+// The history is bounded by the clock index and by deletion of its exact
+// source check. The marker follows both table and index (QD-2243).
+func mailObservationMigrationContracts() []snMainnetMigrationContract {
+	version := server.SidecarMailObservationMigrationVersion()
+	if version == 0 {
+		return nil
+	}
+	return []snMainnetMigrationContract{
+		migrationCurrentSuffix(version, "mail DNS observation history",
+			migrationFp2Table("mail_dns_observation"),
+			snMainnetMigrationColumns("mail_dns_observation",
+				snMainnetMigrationColumn{name: "network_id", kind: "uuid", notNull: true},
+				snMainnetMigrationColumn{name: "domain", kind: "character varying(253)", notNull: true},
+				snMainnetMigrationColumn{name: "owner", kind: "character varying(256)", notNull: true},
+				snMainnetMigrationColumn{name: "rrtype", kind: "character varying(16)", notNull: true},
+				snMainnetMigrationColumn{name: "checked_at", kind: "timestamp without time zone", notNull: true},
+				snMainnetMigrationColumn{name: "result", kind: "character varying(16)", notNull: true}),
+			snMainnetMigrationConstraints("mail_dns_observation",
+				"PRIMARY KEY (network_id, domain, owner, rrtype, checked_at)",
+				"FOREIGN KEY (network_id, domain, owner, rrtype) REFERENCES mail_dns_check(network_id, domain, owner, rrtype) ON DELETE CASCADE",
+				"CHECK (((result)::text = ANY ((ARRAY['ok'::character varying, 'propagating'::character varying, 'missing'::character varying, 'wrong'::character varying, 'unreachable'::character varying, 'bogus'::character varying, 'by_design'::character varying, 'note'::character varying, 'dmarc_weakened'::character varying])::text[])))"),
+			migrationFp2Index("mail_dns_observation", "mail_dns_observation_age", "checked_at", "", false)),
+	}
+}
