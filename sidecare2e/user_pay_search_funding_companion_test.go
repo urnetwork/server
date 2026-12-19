@@ -188,7 +188,7 @@ func checkPay2SignedFundingBoundary(ctx context.Context, world *computeLedgerStr
 	refusePromoOnly(request)
 	world.book(ctx, networkId, 0)
 
-	intent, paid := world.purchase(ctx, payer, &sidecar.ComputeCheckoutArgs{PackCredits: paidCredits})
+	intent, paid := world.purchase(ctx, payer, &sidecar.ComputeCheckoutArgs{Credits: paidCredits})
 	if paid == nil || paid.LotId == redemption.LotId {
 		t.Fatal("the signed Stripe purchase must be a different lot")
 	}

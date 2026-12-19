@@ -1,10 +1,10 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// Check attended recovery separately from invoice suspension and reversal.
 package sidecare2e
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -18,11 +18,12 @@ import (
 	computeledger "github.com/urnetwork/sidecar/controller"
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/pushservice"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// TestE2eUserPay3MockAuthenticationRecovery checks the saved-card worker's
-// authentication response, device and billing notices, and manual recovery.
+// An attended payment with a card that requires authentication cannot
+// authorize a later charge. Check notices and manual recovery on both devices.
 func TestE2eUserPay3MockAuthenticationRecovery(t *testing.T) {
 	runComputeLedgerStripeTest(t, nil, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
@@ -39,9 +40,8 @@ func TestE2eUserPay3MockAuthenticationRecovery(t *testing.T) {
 		const lowBalance = pack - spend
 		const attemptsRoute = "POST /v1/payment_intents"
 		const captureRoute = "POST /v1/payment_intents/{id}/capture"
-		initialCheckout, err := client.Checkout(ctx, &sidecar.ComputeCheckoutArgs{
-			PackCredits: credits, AutoRenew: sidecar.ComputeAutoRenewThreshold, BelowNanoUsd: 5 * computeLedgerCredit, TopUpPackCredits: credits,
-		})
+		requirePay3LegacyRefused(ctx, world, client, credits, pay3Block)
+		initialCheckout, err := client.Checkout(ctx, &sidecar.ComputeCheckoutArgs{Credits: credits})
 		if err != nil || initialCheckout == nil {
 			t.Fatalf("open initial private checkout: %+v, %v", initialCheckout, err)
 		}
@@ -65,9 +65,9 @@ func TestE2eUserPay3MockAuthenticationRecovery(t *testing.T) {
 			}
 		}
 		world.checkCharge(initialIntent, pack, 0)
-		setting, err := client.AutoRenew(ctx)
-		if err != nil || setting == nil || setting.Threshold == nil || !setting.Threshold.On || setting.Threshold.PayerMemberId == nil {
-			t.Fatalf("initial checkout should save a threshold card: %+v, %v", setting, err)
+		setting, err := client.Paygo(ctx)
+		if err != nil || setting == nil || setting.State != "off" {
+			t.Fatalf("an attended purchase enabled the meter: %+v, %v", setting, err)
 		}
 
 		requirePay3BillingMail(ctx, t, buyer, nil)
@@ -94,93 +94,45 @@ func TestE2eUserPay3MockAuthenticationRecovery(t *testing.T) {
 		low, err := client.Balance(ctx)
 		if err != nil || low == nil || low.BalanceNanoUsd != lowBalance || low.AvailableNanoUsd != lowBalance ||
 			low.HeldNanoUsd != 0 || low.State != sidecar.ComputeAccountStateLow {
-			t.Fatalf("wallet before authentication-required attempt: %+v, %v", low, err)
+			t.Fatalf("wallet before the meter sweep: %+v, %v", low, err)
 		}
 
-		eventIds := map[string]bool{}
-		for _, event := range world.stripe.Events().All() {
-			eventIds[event.Id] = true
-		}
+		events := len(world.stripe.Events().All())
 		attempts := world.stripe.RequestCount(attemptsRoute)
 		captures := world.stripe.RequestCount(captureRoute)
-		runPayMockTopupWorker(ctx, world, "authentication_required")
-		if world.stripe.RequestCount(attemptsRoute) != attempts+1 || world.stripe.RequestCount(captureRoute) != captures {
-			t.Fatal("authentication-required top-up should create one mock intent and capture nothing")
+		for range 2 {
+			retry, err := computeledger.ComputeAutoRenewRun(world.env, ctx, world.settings, nil)
+			if err != nil || retry == nil || retry.NetworkCount != 0 ||
+				world.stripe.RequestCount(attemptsRoute) != attempts || world.stripe.RequestCount(captureRoute) != captures ||
+				len(world.stripe.Events().All()) != events {
+				t.Fatalf("a low balance without a mandate triggered a card attempt: %+v, %v", retry, err)
+			}
 		}
-		failedIntent := ""
-		for _, event := range world.stripe.Events().All() {
-			if eventIds[event.Id] {
-				continue
-			}
-			if event.Type == "payment_intent.succeeded" {
-				t.Fatal("the authentication-required top-up emitted a successful payment")
-			}
-			if event.Type != "payment_intent.payment_failed" {
-				continue
-			}
-			var failed struct {
-				Data struct {
-					Object struct {
-						ID             string `json:"id"`
-						Amount         int64  `json:"amount"`
-						AmountReceived int64  `json:"amount_received"`
-						LastError      struct {
-							Code string `json:"code"`
-						} `json:"last_payment_error"`
-					} `json:"object"`
-				} `json:"data"`
-			}
-			if err := json.Unmarshal(event.Body, &failed); err != nil {
-				t.Fatalf("decode mock payment failure: %v", err)
-			}
-			intent := failed.Data.Object
-			if failedIntent != "" || intent.ID == "" || intent.ID == initialIntent ||
-				intent.Amount != credits*100 || intent.AmountReceived != 0 || intent.LastError.Code != "authentication_required" {
-				t.Fatalf("expected a distinct uncaptured authentication-required intent: %+v", intent)
-			}
-			failedIntent = intent.ID
-		}
-		if failedIntent == "" {
-			t.Fatal("mock Stripe did not record the failed intent")
-		}
-		if err := world.deliverStripeObject(ctx, "payment_intent.payment_failed", failedIntent); err != nil {
-			t.Fatalf("replay the failed off-session event: %v", err)
-		}
-		retry, err := computeledger.ComputeAutoRenewRun(world.env, ctx, world.settings, nil)
-		if err != nil || retry == nil || retry.NetworkCount != 0 ||
-			world.stripe.RequestCount(attemptsRoute) != attempts+1 {
-			t.Fatalf("threshold worker repeated the authentication attempt: %+v, %v", retry, err)
-		}
-		requirePay3BillingMail(ctx, t, buyer, &pay3BillingMail{
-			kind: computeledger.ComputeNoticeAuthenticationRequired, subject: "Your bank asks you to confirm a compute credit top-up",
-			body: "confirm a top-up of $10.00",
-		})
+		requirePay3BillingMail(ctx, t, buyer, nil)
 		for _, watch := range watches {
 			watch.requireHints(ctx, t, 1)
 			watch.requireNoEvent(t)
 		}
-		off, err := client.AutoRenew(ctx)
-		if err != nil || off == nil || off.Threshold == nil || off.Threshold.On ||
-			off.Threshold.OffReason != sidecar.ComputeAutoRenewOffAuthenticationRequired ||
-			off.Threshold.TopUpsToday != 0 || off.Threshold.FailuresToday != 1 || off.Threshold.MonthNanoUsd != 0 {
-			t.Fatalf("the failed intent should turn off saved-card top-ups without crediting: %+v, %v", off, err)
+		off, err := client.Paygo(ctx)
+		if err != nil || off == nil || off.State != "off" || off.PeriodBlocksNanoUsd != 0 {
+			t.Fatalf("a low balance enabled a meter: %+v, %v", off, err)
 		}
-		failedBalance, err := client.Balance(ctx)
-		if err != nil || failedBalance == nil || failedBalance.BalanceNanoUsd != low.BalanceNanoUsd ||
-			failedBalance.AvailableNanoUsd != low.AvailableNanoUsd || failedBalance.HeldNanoUsd != low.HeldNanoUsd ||
-			failedBalance.State != low.State || failedBalance.Version != low.Version {
-			t.Fatalf("authentication-required intent changed the wallet: before %+v, after %+v, %v", low, failedBalance, err)
+		unchanged, err := client.Balance(ctx)
+		if err != nil || unchanged == nil || unchanged.BalanceNanoUsd != low.BalanceNanoUsd ||
+			unchanged.AvailableNanoUsd != low.AvailableNanoUsd || unchanged.HeldNanoUsd != low.HeldNanoUsd ||
+			unchanged.State != low.State || unchanged.Version != low.Version {
+			t.Fatalf("worker changed the wallet: before %+v, after %+v, %v", low, unchanged, err)
 		}
 
 		// Separate the manual checkout and original lot timestamps for the fixture's statement lookup.
 		world.clock.Advance(time.Second)
-		manualIntent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{PackCredits: credits})
-		if manualIntent == initialIntent || manualIntent == failedIntent {
+		manualIntent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: credits})
+		if manualIntent == initialIntent {
 			t.Fatal("manual checkout must capture a separate payment intent")
 		}
 		world.checkCharge(manualIntent, pack, 0)
-		if world.stripe.RequestCount(attemptsRoute) != attempts+1 || world.stripe.RequestCount(captureRoute) != captures+1 {
-			t.Fatal("manual recovery should capture once without another off-session attempt")
+		if world.stripe.RequestCount(attemptsRoute) != attempts || world.stripe.RequestCount(captureRoute) != captures+1 {
+			t.Fatal("manual recovery should capture once without an off-session attempt")
 		}
 		for _, watch := range watches {
 			watch.requireHints(ctx, t, 2)
@@ -189,16 +141,67 @@ func TestE2eUserPay3MockAuthenticationRecovery(t *testing.T) {
 		requirePay3BillingMail(ctx, t, buyer, nil)
 		recovered, err := client.Balance(ctx)
 		if err != nil || recovered == nil || recovered.BalanceNanoUsd != lowBalance+pack || recovered.AvailableNanoUsd != recovered.BalanceNanoUsd ||
-			recovered.HeldNanoUsd != 0 || recovered.State != sidecar.ComputeAccountStateActive || recovered.Version <= failedBalance.Version {
+			recovered.HeldNanoUsd != 0 || recovered.State != sidecar.ComputeAccountStateActive || recovered.Version <= unchanged.Version {
 			t.Fatalf("manual checkout should restore the active wallet: %+v, %v", recovered, err)
 		}
 		for _, watch := range watches {
 			watch.requireNoEvent(t)
 		}
 	})
-	t.Log("two enrolled devices observed one event per wallet state change, and the outbox delivered one low-balance email and one authentication email across replay")
+	t.Log("two enrolled devices observed one event per wallet state change and one low-balance email across replay")
 }
 
+// A temporary invoice failure stops the meter. An uncollectible invoice
+// also reverses just its unpaid block. Chargeback suspension requires review.
+func TestE2eUserPay3MockInvoiceSuspension(t *testing.T) {
+	clock := sidecartest.NewFakeClock(time.Now().UTC().Truncate(time.Second))
+	runComputeLedgerStripeWithClock(t, nil, newComputeLedgerWorld, clock, func(ctx context.Context, world *computeLedgerStripeFixture) {
+		t := world.t
+		buyer := world.buyer(ctx, "pay3-mock-invoice")
+		device := buyer.Owner()
+		client := world.client(device)
+		networkId := sidecar.Id(buyer.NetworkId)
+		computeledger.RegisterComputeSpendableService("pay3-mock-invoice", computeLedgerStripeBuyer{networkId: networkId})
+		controller.InstallComputeAutoRenew()
+
+		const initial = 10
+		const spend = 7 * computeLedgerCredit
+		const remainder = initial*computeLedgerCredit - spend
+		clock.AdvanceTo(world.clock.Now())
+		intent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: initial})
+		enablePay3Meter(ctx, world, buyer, client)
+		world.settleInference(ctx, device, spend)
+		world.book(ctx, networkId, 1)
+		runPayMockTopupWorker(ctx, world, "charged")
+		requirePay3Meter(ctx, world, client, "on", 1)
+		clock.AdvanceTo(world.clock.Now().Add(time.Second))
+
+		for _, kind := range []string{"invoice.payment_failed", "invoice.marked_uncollectible"} {
+			if err := world.stripe.InvoicePaygo("in_pay3_private", kind, 1); err != nil {
+				t.Fatalf("create %s: %v", kind, err)
+			}
+			deliverComputeStripeEvent(t, ctx, world.stripe, kind)
+			requirePay3Meter(ctx, world, client, "suspended", 1)
+			want := int64(remainder + pay3Block)
+			state := sidecar.ComputeAccountStateActive
+			if kind == "invoice.marked_uncollectible" {
+				want = remainder
+				state = sidecar.ComputeAccountStateSuspended
+			}
+			balance, err := client.Balance(ctx)
+			if err != nil || balance == nil || balance.BalanceNanoUsd != want || balance.HeldNanoUsd != 0 || balance.State != state {
+				t.Fatalf("%s: wallet %+v, %v, want %d and %s", kind, balance, err, want, state)
+			}
+			if _, err := computeledger.ComputeAutoRenewRun(world.env, ctx, world.settings, nil); err != nil {
+				t.Fatalf("sweep suspended meter: %v", err)
+			}
+			requirePay3Meter(ctx, world, client, "suspended", 1)
+		}
+		world.checkCharge(intent, initial*computeLedgerCredit, 0)
+	})
+}
+
+// Observe push hints and independently delivered wallet events.
 type pay3NoticeDevice struct {
 	id        connect.Id
 	client    *sidecar.ComputeClient
@@ -239,53 +242,57 @@ func observePay3Devices(ctx context.Context, world *computeLedgerStripeFixture, 
 	return devices
 }
 
-func (watch *pay3NoticeDevice) awaitEvent(ctx context.Context, t testing.TB, previous, state sidecar.ComputeAccountState) {
+// Match the delivered event to the device's previous and current states.
+func (self *pay3NoticeDevice) awaitEvent(ctx context.Context, t testing.TB, previous, state sidecar.ComputeAccountState) {
 	t.Helper()
 	wait, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	select {
-	case event := <-watch.events:
-		notice := watch.client.LowNotice()
+	case event := <-self.events:
+		notice := self.client.LowNotice()
 		if event.Outcome != string(state) || notice == nil || notice.State != state || notice.Previous != previous {
-			t.Fatalf("device %s got event %+v and notice %+v, want %s to %s", watch.id, event, notice, previous, state)
+			t.Fatalf("device %s got event %+v and notice %+v, want %s to %s", self.id, event, notice, previous, state)
 		}
 	case <-wait.Done():
-		t.Fatalf("device %s never received a compute event for %s to %s: %v", watch.id, previous, state, wait.Err())
+		t.Fatalf("device %s never received a compute event for %s to %s: %v", self.id, previous, state, wait.Err())
 	}
 }
 
-func (watch *pay3NoticeDevice) requireNoEvent(t testing.TB) {
+// An unchanged state owes no additional event.
+func (self *pay3NoticeDevice) requireNoEvent(t testing.TB) {
 	t.Helper()
 	select {
-	case event := <-watch.events:
-		t.Fatalf("device %s received an extra compute event: %+v", watch.id, event)
+	case event := <-self.events:
+		t.Fatalf("device %s received an extra compute event: %+v", self.id, event)
 	default:
 	}
 }
 
-func (watch *pay3NoticeDevice) requireHints(ctx context.Context, t testing.TB, want int) {
+// Compare the hint count to the initial observation.
+func (self *pay3NoticeDevice) requireHints(ctx context.Context, t testing.TB, want int) {
 	t.Helper()
-	if count := watch.countHints(ctx, t) - watch.hintStart; count != want {
-		t.Fatalf("device %s has %d new compute hints, want %d", watch.id, count, want)
+	if count := self.countHints(ctx, t) - self.hintStart; count != want {
+		t.Fatalf("device %s has %d new compute hints, want %d", self.id, count, want)
 	}
 }
 
-func (watch *pay3NoticeDevice) countHints(ctx context.Context, t testing.TB) int {
+// Read the ordered hint versions from the private push stream.
+func (self *pay3NoticeDevice) countHints(ctx context.Context, t testing.TB) int {
 	t.Helper()
-	entries, err := watch.redis.StreamRange(ctx, pushservice.HintStreamKey(watch.id), "", 256)
+	entries, err := self.redis.StreamRange(ctx, pushservice.HintStreamKey(self.id), "", 256)
 	if err != nil {
-		t.Fatalf("read the compute push stream for device %s: %v", watch.id, err)
+		t.Fatalf("read the compute push stream for device %s: %v", self.id, err)
 	}
 	count := 0
 	var version uint64
 	for _, entry := range entries {
 		hint, err := pushservice.ParseHintEntry(entry)
 		if err != nil {
-			t.Fatalf("read the push envelope for device %s: %v", watch.id, err)
+			t.Fatalf("read the push envelope for device %s: %v", self.id, err)
 		}
 		if hint.Topic == sidecar.PushTopicCompute {
 			if hint.Version <= version || len(hint.Hint) != 0 {
-				t.Fatalf("device %s received an invalid compute clock hint: %+v", watch.id, hint)
+				t.Fatalf("device %s received an invalid compute clock hint: %+v", self.id, hint)
 			}
 			version = hint.Version
 			count++
@@ -294,6 +301,7 @@ func (watch *pay3NoticeDevice) countHints(ctx context.Context, t testing.TB) int
 	return count
 }
 
+// Compare only the intended recipient and rendered billing information.
 type pay3BillingMail struct {
 	kind         computeledger.ComputeNoticeKind
 	recipient    string
@@ -302,11 +310,13 @@ type pay3BillingMail struct {
 	body         string
 }
 
+// Collect messages instead of forwarding them to a mail provider.
 type pay3BillingMailbox struct {
 	messages []pay3BillingMail
 }
 
-func (mailbox *pay3BillingMailbox) SendAccountMessageTemplate(recipient string, template controller.Template, _ ...any) error {
+// Render the production template while keeping delivery in memory.
+func (self *pay3BillingMailbox) SendAccountMessageTemplate(recipient string, template controller.Template, _ ...any) error {
 	message := pay3BillingMail{recipient: recipient, templateName: template.Name()}
 	if notice, ok := template.(*controller.ComputeNoticeTemplate); ok {
 		subject, _, body, err := controller.RenderEmailTemplate(notice)
@@ -317,7 +327,7 @@ func (mailbox *pay3BillingMailbox) SendAccountMessageTemplate(recipient string, 
 		message.subject = subject
 		message.body = strings.Join(strings.Fields(body), " ")
 	}
-	mailbox.messages = append(mailbox.messages, message)
+	self.messages = append(self.messages, message)
 	return nil
 }
 

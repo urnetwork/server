@@ -194,7 +194,7 @@ func (self *enclaveFixtureLaunch) approve(ctx context.Context, world *computeLed
 		world.configureStripeBuyer(name, settings)
 	})
 	buyer := world.client(network.Owner())
-	pack := &sidecar.ComputeCheckoutArgs{PackCredits: 25}
+	pack := &sidecar.ComputeCheckoutArgs{Credits: 25}
 	sessions := world.stripe.RequestCount("POST /v1/checkout/sessions")
 	_, err := buyer.Checkout(ctx, pack)
 	requireComputeRefusal(t, err, http.StatusConflict, sidecar.ComputeRefusalSalesClosed)

@@ -417,7 +417,7 @@ func (self *computeStripeFixture) purchase(ctx context.Context, buyer *sidecar.C
 			purchased = lot
 		}
 	}
-	if purchased == nil || purchased.AmountNanoUsd != pack.PackCredits*computeCredit || purchased.RemainingNanoUsd != purchased.AmountNanoUsd {
+	if purchased == nil || purchased.AmountNanoUsd != pack.Credits*computeCredit || purchased.RemainingNanoUsd != purchased.AmountNanoUsd {
 		self.t.Fatalf("purchase statement: %+v, want the newly credited pack", statement)
 	}
 	return intentId, purchased

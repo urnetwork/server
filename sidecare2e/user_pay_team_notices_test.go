@@ -145,7 +145,7 @@ func TestE2eUserPay3TeamNotices(t *testing.T) {
 			}
 			return wallet
 		}
-		initialIntent, _ := world.purchase(ctx, owner, &sidecar.ComputeCheckoutArgs{PackCredits: initialCredits})
+		initialIntent, _ := world.purchase(ctx, owner, &sidecar.ComputeCheckoutArgs{Credits: initialCredits})
 		wallet := readWallet(sidecar.ComputeAccountStateActive, initialBalance)
 		requireEmptyMail()
 		watches := observePay3Devices(ctx, world, devices...)
@@ -224,7 +224,7 @@ func TestE2eUserPay3TeamNotices(t *testing.T) {
 
 		// Stripe's session expiration follows wall time, which the suspended
 		// wallet's test clock has advanced past. FakeStripe enforces its expiry.
-		checkout, err := owner.Checkout(ctx, &sidecar.ComputeCheckoutArgs{PackCredits: recoveryCredits})
+		checkout, err := owner.Checkout(ctx, &sidecar.ComputeCheckoutArgs{Credits: recoveryCredits})
 		if err != nil || checkout == nil {
 			t.Fatalf("open the private recovery checkout: %+v, %v", checkout, err)
 		}

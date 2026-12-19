@@ -69,7 +69,7 @@ func TestE2eUserDay2(t *testing.T) {
 		}
 		ownerSpend := world.client(ana)
 		computeledger.RegisterComputeSpendableService(settings.Name, computeLedgerStripeBuyer{networkId: sidecar.Id(team.NetworkId)})
-		_, lot := world.purchase(ctx, ownerSpend, &sidecar.ComputeCheckoutArgs{PackCredits: userPayPackCredits})
+		_, lot := world.purchase(ctx, ownerSpend, &sidecar.ComputeCheckoutArgs{Credits: userPayPackCredits})
 
 		project := createUserDayTeamRepo(ctx, t, team, ana, protocol.RepoKind_REPO_KIND_GENERAL)
 		for _, member := range []*WorldTeamMember{ed, dee} {

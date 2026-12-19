@@ -256,7 +256,7 @@ func checkPay2NativeFunding(ctx context.Context, world *computeLedgerStripeFixtu
 	if readPay2NativeWallet(ctx, t, reader, promoValue, promoValue, 0).Version != before.Version {
 		t.Fatal("refused funding changed the wallet version")
 	}
-	intent, paid := world.purchase(ctx, reader, &sidecar.ComputeCheckoutArgs{PackCredits: paidCredits})
+	intent, paid := world.purchase(ctx, reader, &sidecar.ComputeCheckoutArgs{Credits: paidCredits})
 	if paid.LotId == promo.LotId {
 		t.Fatal("the signed capture and promotion did not produce distinct lots")
 	}
@@ -324,7 +324,7 @@ func checkPay2NativeRefundCutoff(ctx context.Context, world *computeLedgerStripe
 	const credits = 10
 	const amount = credits * computeLedgerCredit
 	const refunds = "POST /v1/refunds"
-	request := &sidecar.ComputeCheckoutArgs{PackCredits: credits}
+	request := &sidecar.ComputeCheckoutArgs{Credits: credits}
 	world.clock.Advance(time.Millisecond)
 	expiredIntent, expired := world.purchase(ctx, reader, request)
 	world.clock.Advance(time.Millisecond)

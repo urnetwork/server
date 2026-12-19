@@ -114,7 +114,7 @@ func TestE2eUserPay3WalletGrace(t *testing.T) {
 			}
 		}
 
-		initialIntent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{PackCredits: initialCredits})
+		initialIntent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: initialCredits})
 		readWallet(sidecar.ComputeAccountStateActive, initial, 0)
 		localTurn, closeLocal := openPay3WalletLocalHarness(ctx, t, device.Sidecar(), model)
 		defer closeLocal()
@@ -184,7 +184,7 @@ func TestE2eUserPay3WalletGrace(t *testing.T) {
 
 		// Checkout sessions follow the processor's wall clock. Only the wallet
 		// review clock advanced an hour, so let FakeStripe enforce its expiry.
-		checkout, err := client.Checkout(ctx, &sidecar.ComputeCheckoutArgs{PackCredits: recoveryCredits})
+		checkout, err := client.Checkout(ctx, &sidecar.ComputeCheckoutArgs{Credits: recoveryCredits})
 		if err != nil || checkout == nil {
 			t.Fatalf("open private recovery checkout: %+v, %v", checkout, err)
 		}

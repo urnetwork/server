@@ -229,7 +229,7 @@ func TestE2eUserPay3WalletEnclaveListenerFixture(t *testing.T) {
 			return wallet
 		}
 
-		initialIntent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{PackCredits: initialCredits})
+		initialIntent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: initialCredits})
 		readWallet(sidecar.ComputeAccountStateActive, initialCredits*computeLedgerCredit)
 		world.settleInference(ctx, device, initialCredits*computeLedgerCredit)
 		world.book(ctx, networkId, 1)
@@ -258,7 +258,7 @@ func TestE2eUserPay3WalletEnclaveListenerFixture(t *testing.T) {
 		checkCalls()
 
 		// The ledger clock advanced an hour. FakeStripe checks its sessions on wall time.
-		checkout, err := client.Checkout(ctx, &sidecar.ComputeCheckoutArgs{PackCredits: recoveryCredits})
+		checkout, err := client.Checkout(ctx, &sidecar.ComputeCheckoutArgs{Credits: recoveryCredits})
 		if err != nil || checkout == nil {
 			t.Fatalf("open recovery checkout: %+v, %v", checkout, err)
 		}

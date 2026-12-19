@@ -1,15 +1,21 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// Exercise refunds and web-only billing with the enrolled owner and private processor.
 package sidecare2e
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	operator "github.com/urnetwork/operator-core"
+	"github.com/urnetwork/server/api"
 	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
 	computemodel "github.com/urnetwork/sidecar/model"
@@ -24,7 +30,7 @@ func TestE2eUserPay2MockRefund(t *testing.T) {
 		computeledger.RegisterComputeSpendableService("pay2-mock-refund", computeLedgerStripeBuyer{networkId: sidecar.Id(buyer.NetworkId)})
 		const credits = 10
 		const amount = credits * computeLedgerCredit
-		intent, purchased := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{PackCredits: credits})
+		intent, purchased := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: credits})
 		before, err := client.Balance(ctx)
 		if err != nil || before == nil || before.BalanceNanoUsd != amount || before.AvailableNanoUsd != amount {
 			t.Fatalf("one purchased credit pack: %+v, %v", before, err)
@@ -55,7 +61,7 @@ func TestE2eUserPay2MockRefund(t *testing.T) {
 	})
 }
 
-// TestE2eUserPay3MockTopup checks that only settled spend triggers a saved-card top-up.
+// Only settled spend triggers a metered block.
 func TestE2eUserPay3MockTopup(t *testing.T) {
 	runComputeLedgerStripeTest(t, nil, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
@@ -67,14 +73,9 @@ func TestE2eUserPay3MockTopup(t *testing.T) {
 		controller.InstallComputeAutoRenew()
 		const credit = computeLedgerCredit
 		const credits, threshold, spend = 10, 5 * credit, 7 * credit
-		initialIntent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{
-			PackCredits: credits, AutoRenew: sidecar.ComputeAutoRenewThreshold, BelowNanoUsd: threshold, TopUpPackCredits: credits,
-		})
-		setting, err := client.AutoRenew(ctx)
-		if err != nil || setting == nil || setting.Threshold == nil || !setting.Threshold.On ||
-			setting.Threshold.BelowNanoUsd != threshold || setting.Threshold.PackCredits != credits {
-			t.Fatalf("the buyer's saved threshold settings: %+v, %v", setting, err)
-		}
+		requirePay3LegacyRefused(ctx, world, client, credits, threshold)
+		initialIntent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: credits})
+		enablePay3Meter(ctx, world, buyer, client)
 		const attemptsRoute = "POST /v1/payment_intents"
 		initialAttempts := world.stripe.RequestCount(attemptsRoute)
 		const sessionsRoute = "POST /v1/checkout/sessions"
@@ -86,7 +87,7 @@ func TestE2eUserPay3MockTopup(t *testing.T) {
 			limit.Breaches[0].Reason != computeledger.ComputeLimitNewAccountDay || limit.Breaches[0].Payer {
 			t.Fatalf("the oversized pack should encounter the fresh network's daily purchase cap: %+v, %v", limit, err)
 		}
-		checkout, err := client.Checkout(ctx, &sidecar.ComputeCheckoutArgs{PackCredits: oversizedPack})
+		checkout, err := client.Checkout(ctx, &sidecar.ComputeCheckoutArgs{Credits: oversizedPack})
 		if checkout != nil {
 			t.Fatal("the over-limit request opened a checkout")
 		}
@@ -104,6 +105,7 @@ func TestE2eUserPay3MockTopup(t *testing.T) {
 			t.Fatalf("the hold changes available credit only: %+v, %v", held, err)
 		}
 		runPayMockTopupWorker(ctx, world, "above")
+		requirePay3Meter(ctx, world, client, "on", 0)
 		if calls := world.stripe.RequestCount(attemptsRoute); calls != initialAttempts {
 			t.Fatalf("an unsettled hold sent %d processor requests, want none", calls-initialAttempts)
 		}
@@ -122,57 +124,24 @@ func TestE2eUserPay3MockTopup(t *testing.T) {
 			low.State != sidecar.ComputeAccountStateLow || low.HeldNanoUsd != 0 {
 			t.Fatalf("read the low settled wallet before recovery: %+v, %v", low, err)
 		}
-		const successKind = "payment_intent.succeeded"
-		const expectedCents = credits * credit / (computeLedgerCredit / 100)
-		previousEvents := map[string]bool{}
-		for _, event := range world.stripe.Events().All() {
-			previousEvents[event.Id] = true
-		}
 		runPayMockTopupWorker(ctx, world, "charged")
-		topUpIntent := ""
-		for _, event := range world.stripe.Events().All() {
-			if event.Type != successKind || previousEvents[event.Id] {
-				continue
-			}
-			var success struct {
-				Data struct {
-					Object struct {
-						ID             string
-						AmountReceived int64 `json:"amount_received"`
-					}
-				}
-			}
-			if err := json.Unmarshal(event.Body, &success); err != nil {
-				t.Fatalf("decode the new mock Stripe success: %v", err)
-			}
-			intent := success.Data.Object
-			if topUpIntent != "" || intent.ID == "" || intent.ID == initialIntent || intent.AmountReceived != expectedCents {
-				t.Fatalf("expected one distinct %d-cent top-up intent, got %+v", expectedCents, intent)
-			}
-			topUpIntent = intent.ID
-		}
-		if topUpIntent == "" {
-			t.Fatal("the mock processor did not emit a new top-up success")
-		}
-		if err := world.deliverStripeObject(ctx, successKind, topUpIntent); err != nil {
-			t.Fatalf("replay the exact top-up success: %v", err)
-		}
-		world.checkCharge(topUpIntent, credits*credit, 0)
+		requirePay3Meter(ctx, world, client, "on", 1)
 		runPayMockTopupWorker(ctx, world, "above")
+		requirePay3Meter(ctx, world, client, "on", 1)
 		after, err := client.Balance(ctx)
-		if err != nil || after == nil || after.BalanceNanoUsd != lowBalance+credits*credit || after.AvailableNanoUsd != after.BalanceNanoUsd ||
+		if err != nil || after == nil || after.BalanceNanoUsd != lowBalance+pay3Block || after.AvailableNanoUsd != after.BalanceNanoUsd ||
 			after.HeldNanoUsd != 0 || after.State != sidecar.ComputeAccountStateActive || after.Version <= low.Version {
-			t.Fatalf("settled spend and one automatic credit pack: %+v, %v", after, err)
+			t.Fatalf("settled spend and one metered block: %+v, %v", after, err)
 		}
-		setting, err = client.AutoRenew(ctx)
-		if err != nil || setting == nil || setting.Threshold == nil || setting.Threshold.TopUpsToday != 1 ||
-			setting.Threshold.MonthNanoUsd != credits*credit || world.stripe.RequestCount(attemptsRoute) != initialAttempts+1 {
-			t.Fatalf("the private processor and ledger recorded one automatic top-up: %+v, %v", setting, err)
+		if world.stripe.RequestCount(attemptsRoute) != initialAttempts || world.stripe.RequestCount(sessionsRoute) != sessions {
+			t.Fatal("a meter sweep attempted to charge a saved card or open another session")
 		}
-		t.Log("the low wallet returned to active after one private top-up across worker and webhook replay")
+		world.checkCharge(initialIntent, credits*credit, 0)
+		t.Log("settled spend added one metered block after setup replay")
 	})
 }
 
+// The isolated worker must visit just this account once across all pages.
 func runPayMockTopupWorker(ctx context.Context, world *computeLedgerStripeFixture, outcome string) {
 	world.t.Helper()
 	count := 0
@@ -180,7 +149,7 @@ func runPayMockTopupWorker(ctx context.Context, world *computeLedgerStripeFixtur
 	for {
 		result, err := computeledger.ComputeAutoRenewRun(world.env, ctx, world.settings, cursor)
 		if err != nil || result == nil || result.NetworkCount != result.Results[outcome] {
-			world.t.Fatalf("threshold worker outcome %q: %+v, %v", outcome, result, err)
+			world.t.Fatalf("meter worker outcome %q: %+v, %v", outcome, result, err)
 		}
 		count += result.NetworkCount
 		if result.Cursor == nil {
@@ -189,6 +158,132 @@ func runPayMockTopupWorker(ctx context.Context, world *computeLedgerStripeFixtur
 		cursor = result.Cursor
 	}
 	if count != 1 {
-		world.t.Fatalf("threshold worker saw %d accounts for %q, want one", count, outcome)
+		world.t.Fatalf("meter worker saw %d accounts for %q, want one", count, outcome)
+	}
+}
+
+// Exercise retired instructions against the enrolled client without giving any
+// of them a chance to open a session, save a payment method or charge a card.
+func requirePay3LegacyRefused(ctx context.Context, world *computeLedgerStripeFixture, client *sidecar.ComputeClient, credits, threshold int64) {
+	t := world.t
+	t.Helper()
+	const attempts = "POST /v1/payment_intents"
+	const sessions = "POST /v1/checkout/sessions"
+	beforeSessions, beforeAttempts := world.stripe.RequestCount(sessions), world.stripe.RequestCount(attempts)
+	check := func(err error) {
+		t.Helper()
+		if !errors.Is(err, sidecar.ErrSidecarApiArgs) || !strings.Contains(err.Error(), "manage pay as you go on the signed-in web page") {
+			t.Fatalf("want a local refusal with web guidance, got %v", err)
+		}
+		if world.stripe.RequestCount(sessions) != beforeSessions || world.stripe.RequestCount(attempts) != beforeAttempts {
+			t.Fatal("a retired instruction reached the private processor")
+		}
+	}
+	for _, args := range []*sidecar.ComputeCheckoutArgs{
+		{Credits: credits, AutoRenew: sidecar.ComputeAutoRenewThreshold, BelowNanoUsd: threshold, TopUpPackCredits: credits},
+		{Credits: credits, AutoRenew: sidecar.ComputeAutoRenewMonthly},
+		{Credits: credits, BelowNanoUsd: threshold},
+		{Credits: credits, TopUpPackCredits: credits},
+		{Credits: credits, MonthLimitNanoUsd: pay3Cap},
+	} {
+		checkout, err := client.Checkout(ctx, args)
+		if checkout != nil {
+			t.Fatal("checkout dropped attached renewal instructions")
+		}
+		check(err)
+	}
+	setting, err := client.SetAutoRenew(ctx, &sidecar.ComputeAutoRenewChange{
+		On: true, Mode: sidecar.ComputeAutoRenewThreshold, BelowNanoUsd: threshold, PackCredits: credits, MonthLimitNanoUsd: pay3Cap,
+	})
+	if setting != nil {
+		t.Fatal("the retired renewal setter returned a setting")
+	}
+	check(err)
+}
+
+const (
+	pay3Block = 5 * computeLedgerCredit
+	pay3Cap   = 3 * pay3Block
+)
+
+// Only the synthetic network owner's signed web session may set up the
+// meter. All HTTP goes to the world's local API and the loopback store.
+func enablePay3Meter(ctx context.Context, world *computeLedgerStripeFixture, buyer *WorldNetwork, client *sidecar.ComputeClient) {
+	t := world.t
+	t.Helper()
+	rail, ok := computeledger.ComputeRegisteredPaygoStripe().(*controller.ComputeServerStripe)
+	if !ok || rail == nil {
+		t.Fatal("the private Stripe adapter was not installed")
+	}
+	customer, err := rail.ComputeStripeCustomer(ctx, buyer.NetworkId, buyer.OwnerUserId)
+	if err != nil || customer == "" {
+		t.Fatalf("locate the owner's synthetic customer: %v", err)
+	}
+	world.stripe.OpenPaygo(customer, "", 0)
+	token := session.NewByJwt(buyer.NetworkId, buyer.OwnerUserId, buyer.Name, false, false).Testing_Sign()
+	origin := api.DefaultComputeApiMountSettings().PaygoOrigin
+	if origin == "" {
+		t.Fatal("missing signed-in origin")
+	}
+	post := func(web bool, want int) {
+		t.Helper()
+		body := fmt.Sprintf(`{"on":true,"threshold_nano_usd":%d,"cap_nano_usd":%d}`, pay3Block, pay3Cap)
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, world.apiOrigin()+"/compute/paygo", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Authorization", "Bearer "+token)
+		if web {
+			request.Header.Set("Origin", origin)
+		}
+		response, err := world.apiClient().Do(request)
+		if err != nil {
+			t.Fatalf("private web setup: %v", err)
+		}
+		defer response.Body.Close()
+		if response.StatusCode != want {
+			t.Fatalf("private web setup returned %d, want %d", response.StatusCode, want)
+		}
+		if web {
+			var answer struct {
+				CheckoutUrl string `json:"checkout_url"`
+				State       string `json:"state"`
+			}
+			if err := json.NewDecoder(response.Body).Decode(&answer); err != nil || answer.State != "off" ||
+				!strings.HasPrefix(answer.CheckoutUrl, "https://checkout.example/cs") {
+				t.Fatal("setup did not return a private checkout with the meter still off")
+			}
+		}
+	}
+	const sessions = "POST /v1/checkout/sessions"
+	const attempts = "POST /v1/payment_intents"
+	before := world.stripe.RequestCount(sessions)
+	intentCount := world.stripe.RequestCount(attempts)
+	post(false, http.StatusForbidden)
+	if world.stripe.RequestCount(sessions) != before || world.stripe.RequestCount(attempts) != intentCount {
+		t.Fatal("the API opened a setup session without the signed-in origin")
+	}
+	post(true, http.StatusOK)
+	if world.stripe.RequestCount(sessions) != before+1 || world.stripe.RequestCount(attempts) != intentCount {
+		t.Fatal("the web mandate must open exactly one setup session without a payment")
+	}
+	if err := world.stripe.CompletePaygo(); err != nil {
+		t.Fatal(err)
+	}
+	deliverComputeStripeEvent(t, ctx, world.stripe, "checkout.session.completed")
+	requirePay3Meter(ctx, world, client, "on", 0)
+}
+
+// Check the public device view and the independent fake processor together.
+func requirePay3Meter(ctx context.Context, world *computeLedgerStripeFixture, client *sidecar.ComputeClient, state string, blocks int) {
+	t := world.t
+	t.Helper()
+	subscription, seats, billAt, count := world.stripe.PaygoUsage()
+	row, err := client.Paygo(ctx)
+	if err != nil || row == nil || row.State != state || row.ThresholdNanoUsd != pay3Block ||
+		row.BlockNanoUsd != pay3Block || row.BillAtNanoUsd != world.settings.PaygoBillAtNanoUsd || row.CapNanoUsd != pay3Cap || row.PeriodBlocksNanoUsd != int64(blocks)*pay3Block ||
+		subscription == "" || seats != 0 || billAt != world.settings.PaygoBillAtNanoUsd/pay3Block || count != blocks {
+		t.Fatalf("meter state %+v, %v, %d units, want %s and %d units", row, err, count, state, blocks)
 	}
 }

@@ -29,7 +29,7 @@ func TestE2eUserPay2MockRefundDuringSpend(t *testing.T) {
 		const purchasedAmount = credits * computeLedgerCredit
 		const spent = 3 * computeLedgerCredit
 		const refundedAmount = purchasedAmount - spent
-		intent, purchased := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{PackCredits: credits})
+		intent, purchased := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: credits})
 		settlement := world.settleInference(ctx, device, spent)
 		refund := world.refundWhileBookingInference(ctx, client, networkId, purchased.LotId)
 		if refund == nil || refund.LotId != purchased.LotId || refund.RefundedNanoUsd != refundedAmount {

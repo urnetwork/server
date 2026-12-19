@@ -70,7 +70,7 @@ func TestE2eUserPay3WalletMailContinuity(t *testing.T) {
 			}
 		}
 
-		world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{PackCredits: initialCredits})
+		world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: initialCredits})
 		active := readWallet(sidecar.ComputeAccountStateActive, initial)
 		smoke := defaultWorldSmokeSettings()
 		smoke.Mail.Alias = "inbox"

@@ -136,7 +136,7 @@ func buyUserDay1Credit(ctx context.Context, t testing.TB, world *World, networkI
 	checkouts := fixture.stripe.RequestCount(checkoutRoute)
 	captures := fixture.stripe.RequestCount(captureRoute)
 	startMonth := time.Now().UTC().Format("2006-01")
-	intent, err := fixture.pay(ctx, phoneBuyer, &sidecar.ComputeCheckoutArgs{PackCredits: pack}, "synthetic-train-purchase")
+	intent, err := fixture.pay(ctx, phoneBuyer, &sidecar.ComputeCheckoutArgs{Credits: pack}, "synthetic-train-purchase")
 	if err != nil {
 		t.Fatalf("settle the phone's private checkout: %v", err)
 	}

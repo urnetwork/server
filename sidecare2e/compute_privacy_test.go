@@ -38,7 +38,7 @@ func TestComputePrivacyOnTheLocalStack(t *testing.T) {
 		networkId := sidecar.Id(buyer.NetworkId)
 		client := world.client(buyer.Owner())
 		computeledger.RegisterComputeSpendableService("integration-stripe-privacy", computeLedgerStripeBuyer{networkId: networkId})
-		intentId, lot := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{PackCredits: 25})
+		intentId, lot := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: 25})
 		intent := world.stripe.PaymentIntent(intentId)
 		charge, _ := intent["latest_charge"].(map[string]any)
 		details, _ := charge["payment_method_details"].(map[string]any)
