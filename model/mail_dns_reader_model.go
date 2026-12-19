@@ -21,6 +21,7 @@ import (
 // The worker talks only to its configured validating resolvers and to the
 // authorities. It never falls back to the system resolver for a private name.
 type mailDnsReader struct {
+	spf         mailDnsSpfPolicy
 	limits      *MailDnsSettings
 	authorities []string
 	validators  [2]string
@@ -41,6 +42,7 @@ func MailDnsReaderFor(root string, settings *dnsservice.DnsSettings) MailDnsRead
 		return nil
 	}
 	reader := &mailDnsReader{limits: DefaultMailDnsSettings()}
+	reader.spf = newMailDnsSpfPolicy(root, settings)
 	for index, endpoint := range settings.MailValidators {
 		address, err := netip.ParseAddrPort(endpoint)
 		if err != nil || !address.Addr().IsPrivate() && !address.Addr().IsLoopback() {
@@ -391,7 +393,12 @@ func (self *mailDnsReader) judgeMailDnsAnswer(q MailDnsQuestion, reply *dns.Msg,
 		if q.Type == "TXT" && strings.HasPrefix(q.Want, "v=") {
 			version, _, _ := strings.Cut(q.Want, ";")
 			version, _, _ = strings.Cut(version, " ")
-			if !strings.HasPrefix(strings.ToLower(value), strings.ToLower(version)) {
+			if version == "v=spf1" {
+				token, _, _ := strings.Cut(value, " ")
+				if !strings.EqualFold(token, version) {
+					continue
+				}
+			} else if !strings.HasPrefix(strings.ToLower(value), strings.ToLower(version)) {
 				continue
 			}
 		}
@@ -487,6 +494,7 @@ func (self *mailDnsReader) ReadMailRecord(ctx context.Context, q MailDnsQuestion
 	for index, address := range self.validators {
 		reply, _ := self.ask(ctx, q.Owner, dns.StringToType[q.Type], address, true)
 		evidence.Validators[index] = self.judgeMailDnsAnswer(q, reply, true)
+		self.checkMailDnsSpf(ctx, q, address, &evidence.Validators[index])
 	}
 	if q.Kind == "platform" {
 		// External platform names are checked from both private validating sites.

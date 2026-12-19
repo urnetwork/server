@@ -205,7 +205,7 @@ func (self *mailDnsCheck) pending(now time.Time) bool {
 
 // Require repeated failures separated by the retry interval appropriate to the finding.
 func (self *mailDnsCheck) persistent(settings *MailDnsSettings) bool {
-	if self.firstFail == nil || self.failCount < 2 {
+	if self.Reason == mailDnsSpfTarget || self.firstFail == nil || self.failCount < 2 {
 		return false
 	}
 	minimum := settings.FirstRetry
@@ -222,7 +222,7 @@ func (self *mailDnsCheck) key() bool {
 
 // Decide whether to hide a transient failure or direct the next action to the responsible party.
 func (self *mailDnsCheck) prompt(settings *MailDnsSettings, admin bool) string {
-	if self.State == "bogus" && self.kind != "custom" {
+	if self.State == "bogus" && self.kind != "custom" && self.Reason != mailDnsSpfTarget {
 		return "ours"
 	}
 	if self.State == "propagating" && self.FixedBy != "" {
@@ -243,6 +243,10 @@ func (self *mailDnsCheck) prompt(settings *MailDnsSettings, admin bool) string {
 // Apply the observation and update the failure history used by the next check.
 func (self *mailDnsCheck) observe(settings *MailDnsSettings, now time.Time, finding MailDnsObservation) {
 	previous := self.State
+	// Give the domain its own retry window when a shared outage clears.
+	if (self.Reason == mailDnsSpfTarget) != (finding.Reason == mailDnsSpfTarget) {
+		self.firstFail, self.failCount = nil, 0
+	}
 	self.State, self.Reason, self.Have = finding.State, finding.Reason, finding.Have
 	self.lastCheck = now
 	switch self.State {

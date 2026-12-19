@@ -163,7 +163,12 @@ func checkSharedMailDns(ctx context.Context, root string, settings *dnsservice.D
 		if len(set.Rdata) == 0 || set.Type != dns.TypeMX && set.Type != dns.TypeTXT || set.Owner == "_psl."+root {
 			continue
 		}
-		read(set.Owner, dns.TypeToString[set.Type], strings.Trim(set.Rdata[0], "\""), "root")
+		want := strings.Trim(set.Rdata[0], "\"")
+		if set.Type == dns.TypeTXT && set.Owner == "_spf."+root {
+			// Receivers concatenate the character strings within a single record.
+			want = strings.ReplaceAll(want, "\" \"", "")
+		}
+		read(set.Owner, dns.TypeToString[set.Type], want, "root")
 	}
 	if records := settings.RootRecords[root]; records != nil && records.ReportMx != "" {
 		read(root+"_report._dmarc."+dns.Fqdn(records.ReportMx), "TXT", "v=DMARC1", "platform")
