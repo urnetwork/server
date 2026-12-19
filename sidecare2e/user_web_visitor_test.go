@@ -7,15 +7,11 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/tls"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"math/big"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
@@ -116,7 +112,7 @@ func runUserWeb2Hosted(t *testing.T, verifyRemoval bool, qualification *userWeb2
 		defer installUserWebIdSigner(t)()
 		issuedTokens := make(chan oauth.EdgeTokenResponse, 1)
 		issuerCaPath, issuerRoots := startUserWebIssuer(t, world, issuer, func(response *http.Response) error {
-			return observeUserWebVisitorToken(response, issuedTokens)
+			return observeUserWebIssuerToken(response, issuedTokens)
 		})
 
 		teamSettings := DefaultWorldTeamSettings()
@@ -182,7 +178,8 @@ func runUserWeb2Hosted(t *testing.T, verifyRemoval bool, qualification *userWeb2
 		roomName, landingName := worldTlsServerName("room", zone.Apex()), worldTlsServerName("landing", zone.Apex())
 		room, landing := "https://"+roomName, "https://"+landingName
 
-		var adminRequests atomic.Int64
+		var adminRequests, keyRequests atomic.Int64
+		var expected atomic.Pointer[userWebRoomVisitor]
 		extraRecovery := qualification != nil && qualification.chaos
 		roomContent := ""
 		if extraRecovery {
@@ -192,8 +189,16 @@ func runUserWeb2Hosted(t *testing.T, verifyRemoval bool, qualification *userWeb2
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				privateContent := ""
 				switch {
+				case r.URL.Path == "/.well-known/ur/jwks.json":
+					keyRequests.Add(1)
+					http.NotFound(w, r)
+					return
 				case allowRoom && r.Host == roomName && r.URL.Path == "/admin":
 					adminRequests.Add(1)
+					if !expected.Load().admitted(r, server.NowUtc()) {
+						http.Error(w, "room admission failed", http.StatusUnauthorized)
+						return
+					}
 					privateContent = roomContent
 				case allowLanding && r.Host == landingName && r.URL.Path == "/health":
 				default:
@@ -245,6 +250,14 @@ func runUserWeb2Hosted(t *testing.T, verifyRemoval bool, qualification *userWeb2
 		if output, err := cli.run(ctx, "bridge"); err != nil || !strings.Contains(output, "ur bridge: network "+network.NetworkId.String()+" (") {
 			t.Fatalf("open Dana's bridge view: %v", err)
 		}
+		// The service learns its configuration from the fixture publisher and its own
+		// listener. Neither the browser nor a forwarded header chooses a key.
+		roomService := &sidecar.TlsVisitorService{
+			Directory:    filepath.Join(cli.dir, "ur", "s5", "tls", network.NetworkId.String()),
+			Name:         "tls/443/room",
+			LocalAddress: roomOrigin.Listener.Addr().String(),
+			Origin:       room,
+		}
 		userWebVisitorPublish(t, ctx, cli, binding, roomOrigin.URL, "room", room, sidecar.TlsPublishAudienceMembers)
 		userWebVisitorPublish(t, ctx, cli, binding, origin.URL, "landing", landing, sidecar.TlsPublishAudiencePublic)
 		if verifyRemoval {
@@ -283,6 +296,16 @@ func runUserWeb2Hosted(t *testing.T, verifyRemoval bool, qualification *userWeb2
 
 		stranger := newUserWebVisitorBrowser(t, transport)
 		userWebVisitorHealth(t, ctx, stranger, landing)
+		for _, endpoint := range []string{room, landing} {
+			response, err := userWebNavigate(ctx, stranger, endpoint+"/.well-known/ur/jwks.json", "none")
+			if err != nil {
+				t.Fatal(err)
+			}
+			response.Body.Close()
+			if response.StatusCode != http.StatusNotFound || keyRequests.Load() != 0 {
+				t.Fatal("the front did not retire the visitor key path locally")
+			}
+		}
 		_ = userWebVisitorLogin(t, ctx, stranger, issuer, room)
 		if adminRequests.Load() != 0 {
 			t.Fatal("the signed-out visitor reached the Team origin")
@@ -307,8 +330,9 @@ func runUserWeb2Hosted(t *testing.T, verifyRemoval bool, qualification *userWeb2
 			}
 			select {
 			case token := <-issuedTokens:
-				claims := verifyUserWebVisitorToken(t, ctx, browser, issuer, room, login.Query().Get("nonce"), token)
-				if claims.Subject != visitor.MemberId.String() || claims.NetworkId != network.NetworkId {
+				claims := verifyUserWebIssuerToken(t, ctx, browser, issuer, room, login.Query().Get("nonce"), token)
+				if claims.Subject != visitor.MemberId.String() || claims.NetworkId != network.NetworkId || claims.NetworkName != team.networkName ||
+					claims.UrUserId == nil || *claims.UrUserId != visitor.UserId || claims.UrClientId != nil {
 					t.Fatalf("the issuer's ID token did not name %s's admitted Team membership", visitor.Name)
 				}
 			default:
@@ -316,9 +340,24 @@ func runUserWeb2Hosted(t *testing.T, verifyRemoval bool, qualification *userWeb2
 			}
 			return browser
 		}
-		visitAdmin := func(browser *http.Client, wantRequests int64) []byte {
+		visitAdmin := func(browser *http.Client, visitor *WorldTeamMember, wantRequests int64) []byte {
 			t.Helper()
-			protected, err := userWebNavigate(ctx, browser, room+"/admin", "none")
+			expected.Store(&userWebRoomVisitor{service: roomService, team: team, userId: visitor.UserId})
+			defer expected.Store(nil)
+			request, err := http.NewRequestWithContext(ctx, http.MethodGet, room+"/admin", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Header.Set("Sec-Fetch-Mode", "navigate")
+			request.Header.Set("Sec-Fetch-Dest", "document")
+			request.Header.Set("Sec-Fetch-Site", "none")
+			request.Header.Set("Accept", "text/html")
+			request.Header.Set("Authorization", userWebVisitorPublicAuthorization)
+			request.Header.Set("Ur-Example-Visitor", userWebVisitorPublicMarker)
+			request.Header.Set("Forwarded", "host=visitor.example")
+			request.Header.Set("X-Forwarded-Host", "visitor.example")
+			request.Header.Set("X-Forwarded-Proto", "http")
+			protected, err := browser.Do(request)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -326,14 +365,14 @@ func runUserWeb2Hosted(t *testing.T, verifyRemoval bool, qualification *userWeb2
 			if seen.Path != "/admin" || !seen.PlainHttp || seen.SawEdgeCookie || seen.PrivateContent != roomContent || adminRequests.Load() != wantRequests {
 				t.Fatal("the local app did not deliver the expected private room response")
 			}
-			if verifyRemoval && seen.SawAuthorization {
-				t.Fatal("the ordinary member sign-in sent an issuer authorization credential to the app")
+			if !seen.SawAuthorization || seen.PublicHeadersPreserved {
+				t.Fatal("the room did not receive the front's visitor credential alone")
 			}
 			return body
 		}
 		vicBrowser := openVisitor(vic, vicSession)
 		wantRequests := int64(1)
-		visitAdmin(vicBrowser, wantRequests)
+		visitAdmin(vicBrowser, vic, wantRequests)
 		var cleoBrowser *http.Client
 		checkRoomRecovery := func(position uint64, checkpoint string) bool {
 			if !extraRecovery || qualification.seed%3 != position {
@@ -342,7 +381,7 @@ func runUserWeb2Hosted(t *testing.T, verifyRemoval bool, qualification *userWeb2
 			t.Helper()
 			session := userWeb2RoomSession(t, cleoBrowser, room)
 			wantRequests++
-			before := visitAdmin(cleoBrowser, wantRequests)
+			before := visitAdmin(cleoBrowser, cleo, wantRequests)
 			address := roomOrigin.Listener.Addr().String()
 			witnessUserWeb2RoomOutage(t, ctx, settings.Tls.VisitTimeout, transport, cleoBrowser, room, roomOrigin)
 			if adminRequests.Load() != wantRequests {
@@ -354,7 +393,7 @@ func runUserWeb2Hosted(t *testing.T, verifyRemoval bool, qualification *userWeb2
 			roomOrigin = startUserWeb2RoomOrigin(t, address, roomHandler)
 			waitUserWeb2RoomServing(t, ctx, transport, roomName)
 			wantRequests++
-			after := visitAdmin(cleoBrowser, wantRequests)
+			after := visitAdmin(cleoBrowser, cleo, wantRequests)
 			if !bytes.Equal(after, before) || userWeb2RoomSession(t, cleoBrowser, room) != session {
 				t.Fatal("Cleo's original browser session did not recover the exact private room response")
 			}
@@ -369,7 +408,7 @@ func runUserWeb2Hosted(t *testing.T, verifyRemoval bool, qualification *userWeb2
 			cleoSession := userWebAccountSession(ctx, t, cleo.UserId, cleo.PersonalNetworkId)
 			cleoBrowser = openVisitor(cleo, cleoSession)
 			wantRequests++
-			visitAdmin(cleoBrowser, wantRequests)
+			visitAdmin(cleoBrowser, cleo, wantRequests)
 			t.Log("Both independently signed-in member sessions served Dana's private room.")
 			checkRoomRecovery(2, "both_members_online")
 			revokeEntry = make(chan *sidecar.SidecarAuthorityEntry, 1)
@@ -437,7 +476,7 @@ func runUserWeb2Hosted(t *testing.T, verifyRemoval bool, qualification *userWeb2
 		if verifyRemoval {
 			checkUserWeb2Endpoints(t, ctx, binding)
 			wantRequests++
-			visitAdmin(cleoBrowser, wantRequests)
+			visitAdmin(cleoBrowser, cleo, wantRequests)
 			if checkRoomRecovery(1, "revoked_browser_refused") {
 				refuseRemovedVisitor()
 				t.Log("The recovered room still refused Vic's existing session and fresh consent.")
@@ -445,7 +484,7 @@ func runUserWeb2Hosted(t *testing.T, verifyRemoval bool, qualification *userWeb2
 			t.Log("Cleo independently verified Dana's signed removal of Vic and kept using her existing room session.")
 		}
 		userWebVisitorHealth(t, ctx, vicBrowser, landing)
-		t.Log("Verified the issuer's signed Team ID token, public header delivery, and removal of the existing Team session.")
+		t.Log("Verified the issuer's Team ID token, the room's visitor token, public headers and removal of the existing Team session.")
 		if qualification != nil {
 			qualification.completed = true
 		}
@@ -505,6 +544,33 @@ func checkUserWeb2Endpoints(t testing.TB, parent context.Context, publisher *sid
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// The room checks the current private handoff on each request, including
+// the first request after an outage. Only the fixture knows which user to expect.
+type userWebRoomVisitor struct {
+	service *sidecar.TlsVisitorService
+	team    *WorldTeam
+	userId  server.Id
+}
+
+func (self *userWebRoomVisitor) admitted(r *http.Request, now time.Time) bool {
+	if self == nil || len(r.Header.Values("Authorization")) != 1 ||
+		r.Header.Get("Ur-Example-Visitor") != "" || r.Header.Get("Forwarded") != "" ||
+		r.Header.Get("X-Forwarded-Proto") != "https" || r.Header.Get("X-Forwarded-Host") != r.Host {
+		return false
+	}
+	compact, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		return false
+	}
+	claims, err := self.service.VerifyVisitorToken(compact, now)
+	return err == nil && claims != nil && claims.Subject == self.userId.String() &&
+		claims.Issuer == self.service.Origin && claims.Audience == self.service.Origin &&
+		claims.NetworkId == self.team.NetworkId.String() && claims.NetworkName == self.team.networkName &&
+		claims.ClientId == "" && claims.Route == "required" && claims.Charge == "none" &&
+		claims.JwtId != "" && claims.IssuedAt <= now.Unix() && now.Unix() < claims.ExpireAt &&
+		claims.ExpireAt-claims.IssuedAt <= 300
 }
 
 // The origin's recorded view contains booleans and the requested route.
@@ -653,7 +719,7 @@ func userWebVisitorPublish(t testing.TB, ctx context.Context, cli *s5NativeUr,
 
 // Observes the fixture's real issuer response before the reverse proxy sends
 // it to the native front. The token is kept in memory and never printed.
-func observeUserWebVisitorToken(response *http.Response, tokens chan<- oauth.EdgeTokenResponse) error {
+func observeUserWebIssuerToken(response *http.Response, tokens chan<- oauth.EdgeTokenResponse) error {
 	if request := response.Request; request == nil || request.URL.Path != "/oauth/token" ||
 		request.Method != http.MethodPost || response.StatusCode != http.StatusOK {
 		return nil
@@ -674,7 +740,7 @@ func observeUserWebVisitorToken(response *http.Response, tokens chan<- oauth.Edg
 	return nil
 }
 
-func verifyUserWebVisitorToken(t testing.TB, ctx context.Context, browser *http.Client, issuer *url.URL,
+func verifyUserWebIssuerToken(t testing.TB, ctx context.Context, browser *http.Client, issuer *url.URL,
 	origin, nonce string, token oauth.EdgeTokenResponse) *oauth.EdgeIdTokenClaims {
 	t.Helper()
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, issuer.ResolveReference(&url.URL{Path: "/.well-known/ur/id-jwks.json"}).String(), nil)
@@ -690,36 +756,52 @@ func verifyUserWebVisitorToken(t testing.TB, ctx context.Context, browser *http.
 	if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(keys) != nil {
 		t.Fatal("the fixture issuer did not serve its public ID-token keys")
 	}
+	claims, err := userWebIssuerClaims(keys, issuer.String(), origin, nonce, token, server.NowUtc())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return claims
+}
+
+// Verify the issuer independently of both its private signer and the room's
+// visitor credential. Only the ID set's published pair can satisfy this check.
+func userWebIssuerClaims(keys *oauth.JwkSet, issuer, origin, nonce string, token oauth.EdgeTokenResponse, now time.Time) (*oauth.EdgeIdTokenClaims, error) {
 	claims := &oauth.EdgeIdTokenClaims{}
-	_, err = gojwt.ParseWithClaims(token.IdToken, claims, func(parsed *gojwt.Token) (any, error) {
+	_, err := gojwt.ParseWithClaims(token.IdToken, claims, func(parsed *gojwt.Token) (any, error) {
 		kid, _ := parsed.Header["kid"].(string)
+		var signer *oauth.SignerPublicKey
 		for _, key := range keys.Keys {
-			if kid == "" || key.Kid != kid || key.Kty != "EC" || key.Crv != "P-256" || key.Alg != "ES256" {
+			if key == nil || key.Kid != kid {
 				continue
 			}
-			x, xErr := base64.RawURLEncoding.DecodeString(key.X)
-			y, yErr := base64.RawURLEncoding.DecodeString(key.Y)
-			if xErr != nil || yErr != nil || len(x) != 32 || len(y) != 32 {
-				return nil, errors.New("the published key has invalid P-256 coordinates")
+			if signer != nil || key.Use != "sig" {
+				return nil, errors.New("the issuer key is ambiguous or not a signing key")
 			}
-			public := &ecdsa.PublicKey{Curve: elliptic.P256(), X: new(big.Int).SetBytes(x), Y: new(big.Int).SetBytes(y)}
-			if !public.Curve.IsOnCurve(public.X, public.Y) {
-				return nil, errors.New("the published key is off P-256")
+			pair, err := key.PairPublicKey()
+			if err != nil {
+				return nil, err
 			}
-			return public, nil
+			thumbprint, err := oauth.SignerPairKid(pair.Rsa, pair.MlDsa)
+			if err != nil || kid != oauth.SignerKeySetId.KidPrefix()+thumbprint {
+				return nil, errors.New("the issuer key does not match its ID key name")
+			}
+			signer = pair
 		}
-		return nil, errors.New("no published key matches the issuer's ES256 token")
-	}, gojwt.WithValidMethods([]string{"ES256"}), gojwt.WithIssuer(issuer.String()),
-		gojwt.WithAudience(origin), gojwt.WithIssuedAt(), gojwt.WithExpirationRequired())
+		if signer == nil {
+			return nil, errors.New("no published ID key matches the issuer's token")
+		}
+		return signer, nil
+	}, gojwt.WithValidMethods([]string{oauth.SignerAlgPair}), gojwt.WithIssuer(issuer),
+		gojwt.WithAudience(origin), gojwt.WithIssuedAt(), gojwt.WithExpirationRequired(), gojwt.WithTimeFunc(func() time.Time { return now }))
 	if err != nil {
-		t.Fatal("the actual issuer token did not verify against the published key")
+		return nil, errors.New("the actual issuer token did not verify against the published key")
 	}
 	if claims.IssuedAt == nil || claims.Nonce == "" || claims.Nonce != nonce ||
 		!slices.Equal([]string(claims.Audience), []string{origin}) || token.ExpiresIn <= 0 || token.ExpiresIn > 300 {
-		t.Fatal("the verified ID token did not bind the browser's origin, nonce, and short lifetime")
+		return nil, errors.New("the verified ID token did not bind the browser's origin, nonce, and short lifetime")
 	}
 	if life := claims.ExpiresAt.Time.Sub(claims.IssuedAt.Time); life <= 0 || life > 5*time.Minute {
-		t.Fatalf("the signed ID token's lifetime was %v", life)
+		return nil, fmt.Errorf("the signed ID token's lifetime was %v", life)
 	}
-	return claims
+	return claims, nil
 }

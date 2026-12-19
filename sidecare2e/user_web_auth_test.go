@@ -7,9 +7,6 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -90,17 +87,7 @@ func installUserWebIdSigner(t testing.TB) func() {
 		}
 		keys = append(keys, key)
 	}
-	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	thumbprint, err := oauth.SignerKid(&privateKey.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keys = append(keys, &oauth.SignerKey{
-		Kid: oauth.SignerKeySetId.KidPrefix() + thumbprint, Alg: "ES256", Set: oauth.SignerKeySetId, PrivateKey: privateKey,
-	})
+	keys = append(keys, oauth.Testing_NewSignerKeyPair(oauth.SignerKeySetId))
 	return oauth.Testing_SetSignerKeys(keys...)
 }
 
