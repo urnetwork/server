@@ -159,6 +159,7 @@ func GetMailRecords(clientSession *session.ClientSession, check, force, repair b
 		answer = mailDnsDisplay(rows, admin, settings)
 		if admin {
 			answer.managedDetails(ctx, tx, networkId)
+			answer.deviceLabels(ctx, tx, networkId, rows, settings)
 		}
 		answer.recentChanges(ctx, tx, networkId, admin, now)
 		stale := len(rows) == 0
