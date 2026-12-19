@@ -382,6 +382,22 @@ func (self *tlsCertSubjectSource) customCaller(ctx context.Context, principal *s
 		return caller, nil
 	}
 	caller.IdentityPublicKey = identityPublicKey
+	caller.MailReceiver = func(id server.Id) []byte {
+		receiver := sidecar.Id(id)
+		// The submitting device may differ from the existing orderer.
+		current, status := self.states.State(networkId)
+		if status != sidecar.AclGateLoaded || current == nil || current.Acl == nil || self.scopeOf == nil || self.view == nil {
+			return nil
+		}
+		if _, scoped := self.scopeOf(current, receiver); scoped {
+			return nil
+		}
+		key := tlsCertIdentityKey(current, receiver)
+		if len(key) == 0 || !self.view.MayReceiveByScopeLabel(networkId, sidecar.AclSidecarSubject(receiver), "", now).Allowed {
+			return nil
+		}
+		return key
+	}
 	ports := []int{}
 	for _, name := range snapshot.Acl.PublishedNames(now) {
 		if !slices.Contains(ports, name.Port) {

@@ -54,6 +54,7 @@ func sidecarPendingMigrations() []any {
 		// the feedback service's group, after the follow-ups (db_migrations_feedback_pending.go)
 		sidecarMgF1Migrations(),
 		sidecarFeedbackTriageMigrations(),
+		sidecarMailPolicyMigrations(),
 	)
 }
 
@@ -2518,5 +2519,18 @@ func sidecarMg5MailDnsMigrations() []any {
 			`CREATE INDEX network_dns_zone_records_backfill ON network_dns_zone (network_id, root) WHERE mail_records_backfilled IS NULL`,
 		),
 		newCodeMigration(sidecarMailDnsMigrationId, func(ctx context.Context) {}),
+	}
+}
+
+// QD-2239. Existing rows and writers leave both values null. Only the reserved
+// system host keeps a list of MX names and, on withdrawal, a departure instant.
+func sidecarMailPolicyMigrations() []any {
+	return []any{
+		newSqlMigration(`
+   ALTER TABLE network_dns_custom_host
+    ADD COLUMN mail_policy_mx text[] NULL,
+    ADD COLUMN mail_policy_departure timestamp NULL
+  `),
+		newCodeMigration(sidecarMailPolicyMigrationId, func(ctx context.Context) {}),
 	}
 }

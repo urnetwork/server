@@ -111,6 +111,10 @@ func getTlsServedCustomHosts(ctx context.Context, networkId server.Id) []*tlsSer
 			for result.Next() {
 				customHost := &tlsServedCustomHost{}
 				server.Raise(result.Scan(&customHost.host, &customHost.owner))
+				// The reserved mail publish cannot satisfy an ordinary TLS grant.
+				if strings.HasPrefix(customHost.owner, mailPolicyLabel+".") {
+					continue
+				}
 				customHost.host = strings.TrimSuffix(customHost.host, ".")
 				customHosts = append(customHosts, customHost)
 			}

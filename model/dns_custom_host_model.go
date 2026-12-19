@@ -310,14 +310,7 @@ func AddDnsCustomHost(ctx context.Context, request *DnsCustomHostRequest) (*side
 	var returnErr error
 	err = dnsCatchRefusal(func() {
 		// These readers use their own stores. Keep all their work outside the transaction.
-		facts := &dnsCustomHostFacts{standing: proSidecarLimitNone}
-		facts.scopes, _ = dnsNetworkScopeLabels(ctx, request.NetworkId)
-		if Pro().EnforceSidecarLimits {
-			facts.standing, _, facts.err = networkTlsEndpointsLimit(ctx, request.NetworkId, proSidecarLimitNone)
-			if facts.err == nil {
-				facts.published, facts.err = dnsPublishedEndpointCount(ctx, request.NetworkId, server.NowUtc())
-			}
-		}
+		facts := readDnsCustomHostFacts(ctx, request.NetworkId)
 		server.Tx(ctx, func(tx server.PgTx) {
 			answer, returnErr = addDnsCustomHostInTx(ctx, tx, root, host, owner, mode, request, facts)
 			if returnErr != nil {
@@ -331,12 +324,26 @@ func AddDnsCustomHost(ctx context.Context, request *DnsCustomHostRequest) (*side
 	return answer, nil
 }
 
+// Read endpoint and scope facts before taking the transaction's locks.
+func readDnsCustomHostFacts(ctx context.Context, networkId server.Id) *dnsCustomHostFacts {
+	facts := &dnsCustomHostFacts{standing: proSidecarLimitNone}
+	facts.scopes, _ = dnsNetworkScopeLabels(ctx, networkId)
+	if Pro().EnforceSidecarLimits {
+		facts.standing, _, facts.err = networkTlsEndpointsLimit(ctx, networkId, proSidecarLimitNone)
+		if facts.err == nil {
+			facts.published, facts.err = dnsPublishedEndpointCount(ctx, networkId, server.NowUtc())
+		}
+	}
+	return facts
+}
+
 // Read once per add. The row and replay checks run before a failed read refuses a new mapping.
 type dnsCustomHostFacts struct {
-	scopes    []string
-	published int64
-	standing  int64
-	err       error
+	strictPolicy bool
+	scopes       []string
+	published    int64
+	standing     int64
+	err          error
 }
 
 // The worker installs its gate projection. The API reads its own verified tip and the socket store's listing.
@@ -408,6 +415,21 @@ func dnsCustomHostCount(ctx context.Context, networkId server.Id) (count int64) 
 // Allocate an owner and reserve capacity in both quotas. A replay of the same mapping consumes nothing.
 func addDnsCustomHostInTx(ctx context.Context, tx server.PgTx, root string, host string, owner string, mode string, request *DnsCustomHostRequest, facts *dnsCustomHostFacts) (*sidecar.DnsCustomHostAnswer, error) {
 	networkId := request.NetworkId
+	policyHost := strings.HasPrefix(host, mailPolicyLabel+".")
+	if policyHost {
+		if !server.SidecarMailPolicyLinked() {
+			return nil, dnsRecordsRefused("the mail policy host is reserved")
+		}
+		domain := mailPolicyDomain(host)
+		if domain == "" {
+			return nil, dnsRecordsInvalid("invalid mail policy domain")
+		}
+		// Lock the original authority before the label, zone and map.
+		current := getNetworkDomainWithQuery(ctx, tx, networkId, domain, true)
+		if current == nil || current.VerifyTime == nil {
+			return nil, dnsRecordsRefused("no verified mail policy domain")
+		}
+	}
 	// Serialize with RRset writers before taking the label lock.
 	server.RaisePgResult(tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('dns_records:' || $1::uuid::text, 0))`, networkId))
 	label, err := EnsureNetworkLabelInTx(ctx, tx, networkId, root)
@@ -416,6 +438,17 @@ func addDnsCustomHostInTx(ctx context.Context, tx server.PgTx, root string, host
 	}
 	apex := label + "." + root
 	hostLabel, err := dnsCustomHostOwnerLabel(owner, apex)
+	var snapshot *mailDnsSnapshot
+	if policyHost && owner == mailPolicyLabel+"."+apex {
+		lockDnsZoneInTx(ctx, tx, root, networkId)
+		snapshot = mailPolicyZone(ctx, tx, networkId, root, server.NowUtc())
+		if snapshot == nil || snapshot.apex != apex {
+			return nil, dnsRecordsRefused("the mail policy is unavailable")
+		}
+		hostLabel, err = mailPolicyLabel, nil
+	} else if policyHost {
+		return nil, dnsRecordsRefused("the mail policy host is reserved")
+	}
 	if err != nil {
 		return nil, dnsRecordsInvalid("%v", err)
 	}
@@ -433,15 +466,37 @@ func addDnsCustomHostInTx(ctx context.Context, tx server.PgTx, root string, host
 		return nil, dnsRecordsInvalid("weak mode is a CNAME, which no apex and no mail host takes")
 	}
 	// the network's custom hosts change one at a time, so the owner's count holds
-	server.RaisePgResult(tx.Exec(
-		ctx,
-		`SELECT pg_advisory_xact_lock(hashtextextended('dns_custom_host:' || $1::uuid::text, 0))`,
-		networkId,
-	))
+	lockDnsCustomHostInTx(ctx, tx, networkId)
+	var policyMx []string
+	if policyHost {
+		if host != mailPolicyLabel+"."+domain {
+			return nil, dnsRecordsRefused("the mail policy requires the exact verified domain")
+		}
+		var allowed bool
+		policyMx, allowed = snapshot.approvedPolicy(domain, mode, request.Add, facts.strictPolicy, getNetworkDnsCustomHostsInTx(ctx, tx, networkId))
+		if !allowed {
+			return nil, dnsRecordsRefused("the mail policy mode or disclosure is missing")
+		}
+		var delegated bool
+		server.Raise(tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM network_domain WHERE network_id=$1 AND domain=$2 AND verify_time IS NOT NULL AND acme_token IS NOT NULL)`, networkId, domain).Scan(&delegated))
+		if !delegated {
+			return nil, dnsRecordsRefused("the mail policy challenge target is missing")
+		}
+	}
 	if existing := getDnsCustomHostRowsInTx(ctx, tx, `host = $1`, host); 0 < len(existing) {
 		row := existing[0]
 		if row.NetworkId == networkId && row.Owner == owner && row.CaaMode == mode {
-			return &sidecar.DnsCustomHostAnswer{CustomHost: row.answer()}, nil
+			if policyHost {
+				binding := getMailPolicyBinding(ctx, tx, row)
+				if binding == nil || !binding.verified || binding.departed != nil || !slices.Equal(binding.mx, policyMx) {
+					return nil, dnsRecordsRefused("the mail policy binding is stale")
+				}
+			}
+			answer := &sidecar.DnsCustomHostAnswer{CustomHost: row.answer()}
+			if policyHost && mode == sidecar.DnsCustomHostModeWeak {
+				answer.Disclosure = sidecar.DnsCustomHostWeakDisclosure
+			}
+			return answer, nil
 		}
 		return nil, dnsRecordsError(http.StatusConflict, sidecar.DnsApiCodeRefused, "%s is mapped already; remove it first", host)
 	}
@@ -506,6 +561,12 @@ func addDnsCustomHostInTx(ctx context.Context, tx server.PgTx, root string, host
 		mode,
 		now,
 	))
+	if policyHost {
+		server.RaisePgResult(tx.Exec(ctx, `UPDATE network_dns_custom_host SET mail_policy_mx=$2 WHERE host=$1`, host, policyMx))
+		if err := snapshot.changePolicyInTx(ctx, tx, now); err != nil {
+			return nil, err
+		}
+	}
 	var mapVersion uint64
 	if state == sidecar.DnsCustomHostStateActive && !strictMx {
 		// a weak-mode host enters the map at once (DNS-M6-03), before the admin event's chain lock
@@ -552,6 +613,13 @@ func RemoveDnsCustomHost(ctx context.Context, request *DnsCustomHostRequest) (*s
 	}
 	answer := &sidecar.DnsCustomHostAnswer{}
 	server.Tx(ctx, func(tx server.PgTx) {
+		if strings.HasPrefix(host, mailPolicyLabel+".") {
+			lockDnsCustomHostInTx(ctx, tx, request.NetworkId)
+			rows := getDnsCustomHostRowsInTx(ctx, tx, `network_id=$1 AND host=$2`, request.NetworkId, host)
+			if len(rows) != 0 && rows[0].mailPolicy() {
+				return
+			}
+		}
 		answer.Removed = DnsRemoveCustomHostInTx(ctx, tx, request.NetworkId, host)
 		if answer.Removed {
 			targetId := request.NetworkId
@@ -739,6 +807,17 @@ func getNetworkDnsCustomInTx(ctx context.Context, query server.PgCanQuery, root 
 		return hosts, domains
 	}
 	hosts = getDnsZoneCustomHostsInTx(ctx, query, root, networkId)
+	// Only an approved live normal pair is visible to the existing admin
+	// console. A receiver's policy and a withdrawn name never are.
+	if server.SidecarMailPolicyLinked() {
+		now := server.NowUtc()
+		rows := getNetworkDnsCustomHostsInTx(ctx, query, networkId)
+		for _, row := range rows {
+			if row.Root == root && row.mailPolicy() && approvedNormalPolicy(ctx, query, row, rows, now) {
+				hosts = append(hosts, *row.answer())
+			}
+		}
+	}
 	readiness := map[string]*DnsCustomHostReadinessRow{}
 	for _, row := range getDnsCustomHostReadinessInTx(ctx, query, root, networkId, server.NowUtc()) {
 		readiness[row.Host] = row
@@ -779,7 +858,7 @@ func getDnsZoneCustomHostsInTx(ctx context.Context, query server.PgCanQuery, roo
 		return hosts
 	}
 	for _, row := range getNetworkDnsCustomHostsInTx(ctx, query, networkId) {
-		if row.Root != root {
+		if row.Root != root || row.mailPolicy() {
 			continue
 		}
 		hosts = append(hosts, *row.answer())

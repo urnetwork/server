@@ -122,6 +122,20 @@ func TestSidecarGroupsEndTheMigrations(t *testing.T) {
 	if got := CodeMigrationVersion(sidecarFeedbackTriageMigrationId); got != head+offset {
 		t.Fatalf("feedback triage marker at %d, want %d", got, head+offset)
 	}
+	for _, migration := range sidecarMailPolicyMigrations() {
+		identity, err := migrationIdentity(migration)
+		if err != nil {
+			t.Fatal(err)
+		}
+		linked, err := MigrationIdentity(head + offset)
+		if err != nil || linked != identity {
+			t.Fatalf("migration %d does not match the mail policy follow-up: %v", head+offset, err)
+		}
+		offset++
+	}
+	if got := SidecarMailPolicyMigrationVersion(); got != head+offset {
+		t.Fatalf("mail policy marker at %d, want %d", got, head+offset)
+	}
 	if offset != len(pending) {
 		t.Fatalf("the groups hold %d migrations and the pending tail %d", offset, len(pending))
 	}
@@ -130,7 +144,7 @@ func TestSidecarGroupsEndTheMigrations(t *testing.T) {
 		SidecarMg6Linked, SidecarMg7Linked, SidecarMg8Linked, SidecarMg9Linked,
 		SidecarMgC1Linked, SidecarMgC2Linked, SidecarMgC3Linked,
 		SidecarAbuseFlaggerAttributionLinked,
-		SidecarMailDnsLinked,
+		SidecarMailDnsLinked, SidecarMailPolicyLinked,
 		SidecarMgF1Linked,
 	} {
 		if !linked() {
@@ -165,6 +179,9 @@ func TestSidecarGroupsAreAdditive(t *testing.T) {
 		t.Error(finding)
 	}
 	for _, finding := range sidecarGroupFindings("feedback triage", sidecarFeedbackTriageMigrations()) {
+		t.Error(finding)
+	}
+	for _, finding := range sidecarGroupFindings("mail policy", sidecarMailPolicyMigrations()) {
 		t.Error(finding)
 	}
 	for _, finding := range sidecarGroupFindings("MG-F1", sidecarMgF1Migrations()) {

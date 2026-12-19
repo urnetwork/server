@@ -48,6 +48,7 @@ const (
 	sidecarMgC2MigrationId                    = "sidecar_mg_c2"
 	sidecarMgC3MigrationId                    = "sidecar_mg_c3"
 	sidecarMailDnsMigrationId                 = "sidecar_mail_dns"
+	sidecarMailPolicyMigrationId              = "sidecar_mail_dns_policy"
 	sidecarAbuseFlaggerAttributionMigrationId = "sidecar_abuse_flagger_attribution"
 )
 
@@ -79,6 +80,7 @@ var (
 	sidecarMgC2Linked                    = sidecarGroupLinked(sidecarMgC2MigrationId)
 	sidecarMgC3Linked                    = sidecarGroupLinked(sidecarMgC3MigrationId)
 	sidecarMailDnsLinked                 = sidecarGroupLinked(sidecarMailDnsMigrationId)
+	sidecarMailPolicyLinked              = sidecarGroupLinked(sidecarMailPolicyMigrationId)
 	sidecarAbuseFlaggerAttributionLinked = sidecarGroupLinked(sidecarAbuseFlaggerAttributionMigrationId)
 )
 
@@ -116,6 +118,16 @@ func SidecarMg5Linked() bool {
 // Whether mail DNS status, delegated domains and managed report sources are available together.
 func SidecarMailDnsLinked() bool {
 	return sidecarMailDnsLinked()
+}
+
+// Whether the reserved policy host has durable MX and departure state (QD-2239).
+func SidecarMailPolicyLinked() bool {
+	return SidecarMailDnsLinked() && sidecarMailPolicyLinked()
+}
+
+// The policy marker follows the nullable columns. Unlinked binaries return zero.
+func SidecarMailPolicyMigrationVersion() int {
+	return CodeMigrationVersion(sidecarMailPolicyMigrationId)
 }
 
 // The marker follows every mail DNS table, index and scheduling column.
