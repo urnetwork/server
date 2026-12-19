@@ -5,14 +5,14 @@
 // what it holds of the client.
 //
 // Each connect process also subscribes a channel of its own
-// (ClientRemovedProcessChannel), the first of three builds that send a connect
-// process only the removals of the clients connected to it (CPUOPT20 connect
-// 6): this build reads it; the next publishes each removal there for every
-// process the client is connected to, and stops publishing a hosted proxy's
-// own window-client retirements on the bucket channels, which only connect
-// needs; the last stops connect reading the bucket channels. Each build rolls
-// out in its own nightly, so every listener reads a channel before any sender
-// relies on it alone.
+// (ClientRemovedProcessChannel), and a removal's notice goes there for every
+// connect process its client is connected to, as the removal's transaction
+// read them (ClientRemovedRoutes). A hosted proxy's retirement of its own
+// window client goes there alone: no proxy holds a window client. This is the
+// second of three builds (CPUOPT20 connect 6): the first had connect read its
+// channel, and the last stops connect reading the bucket channels. Each build
+// rolls out in its own nightly, so every listener reads a channel before any
+// sender relies on it alone.
 //
 // A removal is then one message to each of those processes. The flag's
 // keyspace events, which carried the removal before, were three (set and
@@ -78,6 +78,11 @@ func clientRemovedNoticeBucket(clientId server.Id) int {
 
 func clientRemovedNoticeChannel(clientId server.Id) string {
 	return clientRemovedNoticeChannels[clientRemovedNoticeBucket(clientId)]
+}
+
+// The bucket channel of the client's notices, which every proxy reads.
+func ClientRemovedNoticeChannel(clientId server.Id) string {
+	return clientRemovedNoticeChannel(clientId)
 }
 
 // The channel of one connect process: the host, service and block that its
@@ -204,6 +209,46 @@ func DefaultClientRemovedSendSettings() *ClientRemovedSendSettings {
 	}
 }
 
+// One notice: a removed client's id on one channel.
+type clientRemovedNotice struct {
+	channel  string
+	clientId server.Id
+}
+
+// The clients' notices on their bucket channels.
+func clientRemovedBucketNotices(clientIds []server.Id) []clientRemovedNotice {
+	notices := make([]clientRemovedNotice, len(clientIds))
+	for i, clientId := range clientIds {
+		notices[i] = clientRemovedNotice{channel: clientRemovedNoticeChannel(clientId), clientId: clientId}
+	}
+	return notices
+}
+
+// Where the notices of one removal go: the channels of the connect processes
+// each client was connected to when its removal's transaction read them
+// (clientRemovedProcessChannelsInTx), and the bucket channels, which every
+// proxy reads, unless the removal is a hosted proxy's retirement of its own
+// window client (WithClientRemovedOwnRetirement).
+type ClientRemovedRoutes struct {
+	ProcessChannels map[server.Id][]string
+	Buckets         bool
+}
+
+// The notices of the clients by the routes: each client's on its bucket
+// channel first, then on each of its processes' channels.
+func (self *ClientRemovedRoutes) notices(clientIds []server.Id) []clientRemovedNotice {
+	notices := []clientRemovedNotice{}
+	for _, clientId := range clientIds {
+		if self.Buckets {
+			notices = append(notices, clientRemovedNotice{channel: clientRemovedNoticeChannel(clientId), clientId: clientId})
+		}
+		for _, channel := range self.ProcessChannels[clientId] {
+			notices = append(notices, clientRemovedNotice{channel: channel, clientId: clientId})
+		}
+	}
+	return notices
+}
+
 // One notice's publication: how many sockets it reached, or why it was not
 // sent.
 type clientRemovedPublication struct {
@@ -213,65 +258,74 @@ type clientRemovedPublication struct {
 
 var errClientRemovedNoticeNotSent = errors.New("the client removal notice was not sent")
 
-// Sends one notice for each client, whose flags were written before. Best
-// effort: it raises nothing, and takes at most NoticeTimeout (and what
+// Sends one notice for each client on its bucket channel, whose flags were
+// written before (sendClientRemovedNoticesOn).
+func sendClientRemovedNotices(ctx context.Context, clientIds []server.Id, settings *ClientRemovedSendSettings) {
+	sendClientRemovedNoticesOn(ctx, clientRemovedBucketNotices(clientIds), settings)
+}
+
+// Sends the notices, whose clients' flags were written before. Best effort: it
+// raises nothing, and takes at most NoticeTimeout (and what
 // OptRedisKeepLateReplies adds) of time that is its own, so that a flag write
 // that used up the caller's costs no notices.
-func sendClientRemovedNotices(ctx context.Context, clientIds []server.Id, settings *ClientRemovedSendSettings) {
+func sendClientRemovedNoticesOn(ctx context.Context, notices []clientRemovedNotice, settings *ClientRemovedSendSettings) {
+	if len(notices) == 0 {
+		return
+	}
 	server.HandleError(func() {
 		noticeCtx, noticeCancel := context.WithTimeout(context.WithoutCancel(ctx), settings.NoticeTimeout)
 		defer noticeCancel()
-		publishClientRemovedNotices(noticeCtx, clientIds, settings, spublishClientRemovedNotices)
+		publishClientRemovedNotices(noticeCtx, notices, settings, spublishClientRemovedNotices)
 	})
 }
 
-// Publishes each client's notice once, and again only where the channel's slot
-// had moved: that refusal reached no one. Without the resend a slot move would
+// Publishes each notice once, and again only where the channel's slot had
+// moved: that refusal reached no one. Without the resend a slot move would
 // lose the notices of every sender whose slot map is behind, after its
 // listeners had already followed the slot and read the flags.
 func publishClientRemovedNotices(
 	ctx context.Context,
-	clientIds []server.Id,
+	notices []clientRemovedNotice,
 	settings *ClientRemovedSendSettings,
-	spublish func(ctx context.Context, clientIds []server.Id) []clientRemovedPublication,
+	spublish func(ctx context.Context, notices []clientRemovedNotice) []clientRemovedPublication,
 ) {
-	pendingClientIds := clientIds
-	for 0 < len(pendingClientIds) {
-		movedClientIds := []server.Id{}
-		for i, publication := range spublish(ctx, pendingClientIds) {
+	pendingNotices := notices
+	for 0 < len(pendingNotices) {
+		movedNotices := []clientRemovedNotice{}
+		for i, publication := range spublish(ctx, pendingNotices) {
 			if publication.err == nil {
 				clientRemovedSentCounter.Inc()
 				clientRemovedNoticeDeliveriesCounter.Add(float64(publication.receiverCount))
 			} else if _, moved := redis.IsMovedError(publication.err); moved {
-				movedClientIds = append(movedClientIds, pendingClientIds[i])
+				movedNotices = append(movedNotices, pendingNotices[i])
 			} else {
 				clientRemovedSendFailedCounter.Inc()
 			}
 		}
-		if len(movedClientIds) == 0 {
+		if len(movedNotices) == 0 {
 			return
 		}
 		select {
 		case <-ctx.Done():
-			clientRemovedSendFailedCounter.Add(float64(len(movedClientIds)))
+			clientRemovedSendFailedCounter.Add(float64(len(movedNotices)))
 			return
 		case <-time.After(settings.NoticeMovedTimeout):
 		}
-		clientRemovedResentCounter.Add(float64(len(movedClientIds)))
-		pendingClientIds = movedClientIds
+		clientRemovedResentCounter.Add(float64(len(movedNotices)))
+		pendingNotices = movedNotices
 	}
 }
 
-// One SPUBLISH for each client, in one pipeline over the channels' nodes. The
+// One SPUBLISH for each notice, in one pipeline over the channels' nodes. The
 // pool bounds a slow node to its one-second socket timeouts, and replays no
 // command: a notice is delivered at most once.
-func spublishClientRemovedNotices(ctx context.Context, clientIds []server.Id) []clientRemovedPublication {
-	commands := make([]*redis.IntCmd, len(clientIds))
+func spublishClientRemovedNotices(ctx context.Context, notices []clientRemovedNotice) []clientRemovedPublication {
+	commands := make([]*redis.IntCmd, len(notices))
 	executed := false
 	err := server.RedisWithDeadline(ctx, func(r server.RedisClient) error {
 		_, err := r.Pipelined(ctx, func(pipe redis.Pipeliner) error {
-			for i, clientId := range clientIds {
-				commands[i] = pipe.SPublish(ctx, clientRemovedNoticeChannel(clientId), clientId.String())
+			for i, notice := range notices {
+				commands[i] = pipe.SPublish(ctx, notice.channel, notice.clientId.String())
 			}
 			return nil
 		})
@@ -281,7 +335,7 @@ func spublishClientRemovedNotices(ctx context.Context, clientIds []server.Id) []
 	if err == nil {
 		err = errClientRemovedNoticeNotSent
 	}
-	publications := make([]clientRemovedPublication, len(clientIds))
+	publications := make([]clientRemovedPublication, len(notices))
 	for i := range publications {
 		if executed {
 			// each command has its own result: a call that failed, or ended past
