@@ -25,23 +25,24 @@ func TestMigrationsCatalogAuthorityRequiresContiguousExplicitContracts(t *testin
 	if got := migrationCatalogAuthorityHead(nil); got != first-1 {
 		t.Fatalf("absent contracts certified head %d", got)
 	}
-	if got := migrationCatalogAuthorityHead(migrationCurrentSuffixContracts()); got != server.MigrationCount() {
+	if got := migrationCatalogAuthorityHead(migrationCurrentSuffixContracts()); got != server.RegisteredMigrationCount() {
 		t.Fatalf("current source catalog head %d differs from published source", got)
 	}
 }
 
-// A private immutable probe catalog simulates the next compiled append whose
-// schema contract was omitted. The public adapter and real reducers stay used;
-// no global catalog, server migration list or live source is changed.
+// A private probe omits the last registered contract while retaining every
+// linked pending contract. Exercise the public adapter and reducers without
+// altering the shared catalog, server migration list or live source.
 func TestMigrationsCompiledHeadBeyondCatalogStaysUnknown(t *testing.T) {
 	head := server.MigrationCount()
+	registered := server.RegisteredMigrationCount()
 	contracts := make([]snMainnetMigrationContract, 0, len(migrationCurrentSuffixContracts()))
 	for _, contract := range migrationCurrentSuffixContracts() {
-		if contract.artifact.requiredVersion < head {
+		if contract.artifact.requiredVersion != registered {
 			contracts = append(contracts, contract)
 		}
 	}
-	if migrationCatalogAuthorityHead(contracts) != head-1 {
+	if migrationCatalogAuthorityHead(contracts) != registered-1 {
 		t.Fatal("fixture did not remove exactly the catalog successor")
 	}
 	for _, control := range []struct {
@@ -65,7 +66,7 @@ func TestMigrationsCompiledHeadBeyondCatalogStaysUnknown(t *testing.T) {
 			}
 			alerts := migrationFutureSchemaAlerts(t, signal, control.name, row, catalog)
 			unknown := requireAlertClass(t, alerts, "cannot-observe")
-			want := fmt.Sprintf("db_version=%d code_required_version=%d catalog_known_version=%d", head, head, head-1)
+			want := fmt.Sprintf("db_version=%d code_required_version=%d catalog_known_version=%d", head, head, registered-1)
 			if !strings.Contains(unknown.Observed, want) || unknown.Severity != SeverityWarn || !unknown.unobservable {
 				t.Fatal("compiled source head falsely extended catalog authority")
 			}
@@ -85,7 +86,7 @@ func TestMigrationsCompiledHeadBeyondCatalogStaysUnknown(t *testing.T) {
 	// when its own live schema is inside the conservative catalog boundary.
 	signal := NewMigrationsSignal().(*signalAdapter)
 	signal.probe = migrationsProbe{catalogContracts: contracts}
-	alerts := migrationFutureSchemaAlerts(t, signal, "real numeric lag", syntheticMigrationArtifactRow(head-1), syntheticMigrationCatalogRows(head-1))
+	alerts := migrationFutureSchemaAlerts(t, signal, "real numeric lag", syntheticMigrationArtifactRow(registered-1), syntheticMigrationCatalogRows(registered-1))
 	if requireAlertClassCount(alerts, "migration-behind") != 1 || requireAlertClassCount(alerts, "cannot-observe") != 0 {
 		t.Fatal("catalog authority changed real compiled migration lag")
 	}
