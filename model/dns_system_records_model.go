@@ -127,6 +127,12 @@ type DnsZoneState struct {
 	// The report token, report host and MTA-STS policy the mail records name
 	// (DNS-M8-01). nil names none, as a zone with no token does.
 	MailPolicy *DnsZoneMailPolicy
+	// The MCP enclave's name, mcp.<label>.<root> (sidecar DESIGN-MCP.md §51.10,
+	// §51.22; R-AG-19): the HTTPS record's SVCB presentation, the enclave key
+	// set's ECH config list among it, and its A and AAAA of kind edge, from the
+	// zone's creation, before any enclave runs. "" publishes none: G-ECH-enclave
+	// is closed. Only a network's own zone takes it, never a Team scope's.
+	McpEnclaveHttps string
 }
 
 // What §12.7's report and policy records read beyond a zone's flags
@@ -218,6 +224,12 @@ func DnsSystemRecords(state *DnsZoneState, ttl *dnsservice.DnsTtlSettings) ([]dn
 	if state.EdgeApex {
 		sets = append(sets, dnsSystemEdgeRows(apex, ttl.Edge)...)
 	}
+	if state.McpEnclaveHttps != "" {
+		mcpHost := dnsMcpEnclaveLabel + "." + apex
+		sets = append(sets, dnsservice.DnsRecordSet{Owner: mcpHost, Type: dns.TypeHTTPS, Ttl: ttl.Edge, Kind: dnsservice.DnsRecordKindSystem,
+			Rdata: []string{state.McpEnclaveHttps}})
+		sets = append(sets, dnsSystemEdgeRows(mcpHost, ttl.Edge)...)
+	}
 	if state.EdgeWildcard {
 		sets = append(sets, dnsSystemEdgeRows(wildcard, ttl.Edge)...)
 	}
@@ -285,8 +297,15 @@ func dnsZoneSystemKeys(apex string) []dnsservice.DnsRecordKey {
 		{Owner: envelope, Type: dns.TypeTXT},
 		{Owner: dnsMtaStsLabel + "." + apex, Type: dns.TypeTXT},
 		{Owner: dnsTlsRptOwnerPrefix + apex, Type: dns.TypeTXT},
+		{Owner: dnsMcpEnclaveLabel + "." + apex, Type: dns.TypeHTTPS},
+		{Owner: dnsMcpEnclaveLabel + "." + apex, Type: dns.TypeA},
+		{Owner: dnsMcpEnclaveLabel + "." + apex, Type: dns.TypeAAAA},
 	}
 }
+
+// The MCP enclave's own label in every network zone (sidecar DESIGN-MCP.md
+// §51.9), which §12.7 refuses to members (dnsservice's validator).
+const dnsMcpEnclaveLabel = "mcp"
 
 // Turns a network's mail records in root on or off (§12.7, §14.6, §15.4;
 // R-DNS-1, R-DNS-9, D-DNS-6) in the caller's transaction, which must be read

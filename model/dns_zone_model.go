@@ -160,6 +160,8 @@ func ensureNetworkZoneInTx(ctx context.Context, tx server.PgTx, networkId server
 		state.EdgeApex = verified
 	}
 	state.MailPolicy = getDnsZoneMailPolicyVerifiedInTx(ctx, tx, root, networkId, verified)
+	// the MCP enclave's name from the zone's creation (DESIGN-MCP.md §51.22), while G-ECH-enclave is open
+	state.McpEnclaveHttps = dnsZoneSettings().McpEnclave.HttpsRdata()
 	desired, err := DnsSystemRecords(state, ttl)
 	if err != nil {
 		return nil, err
