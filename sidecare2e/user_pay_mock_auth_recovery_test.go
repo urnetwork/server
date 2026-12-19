@@ -172,8 +172,17 @@ func TestE2eUserPay3MockInvoiceSuspension(t *testing.T) {
 		enablePay3Meter(ctx, world, buyer, client)
 		world.settleInference(ctx, device, spend)
 		world.book(ctx, networkId, 1)
+		// Drain the separate low-balance notice before testing invoice mail.
+		if _, err := computeledger.ComputeSuspendEvaluate(world.env, ctx, world.settings, networkId); err != nil {
+			t.Fatalf("review the settled balance: %v", err)
+		}
+		requirePay3BillingMail(ctx, t, buyer, &pay3BillingMail{
+			kind: computeledger.ComputeNoticeLow, subject: "Compute credit is running low",
+			body: "$3.00 of compute credit left",
+		})
 		runPayMockTopupWorker(ctx, world, "charged")
 		requirePay3Meter(ctx, world, client, "on", 1)
+		requirePay3BillingMail(ctx, t, buyer, nil)
 		clock.AdvanceTo(world.clock.Now().Add(time.Second))
 
 		for _, kind := range []string{"invoice.payment_failed", "invoice.marked_uncollectible"} {
@@ -181,6 +190,24 @@ func TestE2eUserPay3MockInvoiceSuspension(t *testing.T) {
 				t.Fatalf("create %s: %v", kind, err)
 			}
 			deliverComputeStripeEvent(t, ctx, world.stripe, kind)
+			if kind == "invoice.payment_failed" {
+				requirePay3BillingMail(ctx, t, buyer, &pay3BillingMail{
+					kind: computeledger.ComputeNoticePaygoFailed, subject: "Pay as you go payment failed for ",
+					body: "Stripe will retry the payment if the invoice is still open.",
+				})
+			} else {
+				requirePay3BillingMail(ctx, t, buyer, &pay3BillingMail{
+					kind: computeledger.ComputeNoticeSuspended, subject: "Compute is suspended on ",
+					body: "Local inference keeps working.",
+				})
+			}
+			// Replay under a fresh event id after the outbox is empty. Both
+			// the original retry and a late retry after reversal must be silent.
+			if err := world.stripe.InvoicePaygo("in_pay3_private", "invoice.payment_failed", 1); err != nil {
+				t.Fatalf("repeat the failed personal invoice: %v", err)
+			}
+			deliverComputeStripeEvent(t, ctx, world.stripe, "invoice.payment_failed")
+			requirePay3BillingMail(ctx, t, buyer, nil)
 			requirePay3Meter(ctx, world, client, "suspended", 1)
 			want := int64(remainder + pay3Block)
 			state := sidecar.ComputeAccountStateActive
