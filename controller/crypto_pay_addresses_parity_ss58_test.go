@@ -6,12 +6,12 @@ import (
 	"github.com/urnetwork/server/internal/cryptosanctionslist"
 )
 
-// KNOWN DIFFERENCE, found 2026-12-18: this FAILS until sn's
-// fix/address-decoders-1219 is in the sibling checkout. sn/ss58.Decode takes 36
-// bytes whose first is not the lead of a two-byte prefix: below 64 it is a
-// one-byte prefix and the account would be 33 bytes, and above 127 it is
-// reserved. Substrate and go-subkey refuse both. A refund to such a string
-// goes to the account in its bytes 3 to 34.
+// A difference found 2026-12-18 and fixed by sn's fix/address-decoders-1219
+// (sn main 44d8e8cf): sn/ss58.Decode took 36 bytes whose first is not the lead
+// of a two-byte prefix: below 64 it is a one-byte prefix and the account would
+// be 33 bytes, and above 127 it is reserved. Substrate and go-subkey refuse
+// both, and so does Decode now. Before the fix, a refund to such a string went
+// to the account in its bytes 3 to 34.
 func TestCryptoTaoAddressParitySs58LeadByte(t *testing.T) {
 	account := make([]byte, 32)
 	for i := range account {
