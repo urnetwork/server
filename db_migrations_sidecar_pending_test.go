@@ -89,6 +89,39 @@ func TestSidecarGroupsEndTheMigrations(t *testing.T) {
 		}
 		offset += 1
 	}
+	// MG-F1 after the follow-ups, ending with its marker
+	feedback := sidecarMgF1Migrations()
+	if marker, ok := feedback[len(feedback)-1].(*CodeMigration); !ok || marker.id != sidecarMgF1MigrationId {
+		t.Fatalf("MG-F1 does not end with its marker %s", sidecarMgF1MigrationId)
+	}
+	for index, migration := range feedback {
+		identity, err := migrationIdentity(migration)
+		if err != nil {
+			t.Fatal(err)
+		}
+		linked, err := MigrationIdentity(head + offset + index)
+		if err != nil || linked != identity {
+			t.Fatalf("migration %d is not MG-F1's entry %d: %v", head+offset+index, index, err)
+		}
+	}
+	offset += len(feedback)
+	if got := CodeMigrationVersion(sidecarMgF1MigrationId); got != head+offset {
+		t.Fatalf("MG-F1's marker is at version %d, not %d", got, head+offset)
+	}
+	for _, migration := range sidecarFeedbackTriageMigrations() {
+		identity, err := migrationIdentity(migration)
+		if err != nil {
+			t.Fatal(err)
+		}
+		linked, err := MigrationIdentity(head + offset)
+		if err != nil || linked != identity {
+			t.Fatalf("migration %d does not match the feedback triage follow-up: %v", head+offset, err)
+		}
+		offset++
+	}
+	if got := CodeMigrationVersion(sidecarFeedbackTriageMigrationId); got != head+offset {
+		t.Fatalf("feedback triage marker at %d, want %d", got, head+offset)
+	}
 	if offset != len(pending) {
 		t.Fatalf("the groups hold %d migrations and the pending tail %d", offset, len(pending))
 	}
@@ -98,6 +131,7 @@ func TestSidecarGroupsEndTheMigrations(t *testing.T) {
 		SidecarMgC1Linked, SidecarMgC2Linked, SidecarMgC3Linked,
 		SidecarAbuseFlaggerAttributionLinked,
 		SidecarMailDnsLinked,
+		SidecarMgF1Linked,
 	} {
 		if !linked() {
 			t.Fatal("a build with the tag does not report every group linked")
@@ -128,6 +162,12 @@ func TestSidecarGroupsAreAdditive(t *testing.T) {
 		t.Error(finding)
 	}
 	for _, finding := range sidecarGroupFindings("compute rollup", sidecarComputeRollupMigrations()) {
+		t.Error(finding)
+	}
+	for _, finding := range sidecarGroupFindings("feedback triage", sidecarFeedbackTriageMigrations()) {
+		t.Error(finding)
+	}
+	for _, finding := range sidecarGroupFindings("MG-F1", sidecarMgF1Migrations()) {
 		t.Error(finding)
 	}
 }
