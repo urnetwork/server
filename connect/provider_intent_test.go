@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -195,7 +196,6 @@ type testingProviderIntentStore struct {
 	observePanic  any
 	countCount    int
 	scheduleTimes []time.Time
-	enforcedValue bool
 	nowValue      time.Time
 
 	// the app version of each connect, in order
@@ -238,13 +238,6 @@ func (self *testingProviderIntentStore) scheduleCheck(ctx context.Context, netwo
 	self.scheduleTimes = append(self.scheduleTimes, runAt)
 }
 
-// The scripted enforcement.
-func (self *testingProviderIntentStore) enforced() bool {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	return self.enforcedValue
-}
-
 // The manual clock.
 func (self *testingProviderIntentStore) now() time.Time {
 	self.stateLock.Lock()
@@ -265,70 +258,61 @@ func newTestingProviderIntentCheck(ctx context.Context, store *testingProviderIn
 	)
 }
 
-// An over limit client is kicked only while enforcement is on. In shadow mode
-// the decision is counted once per decision and the connection keeps serving.
-func TestProviderIntentCheckKicksOverLimitOnlyWhenEnforced(t *testing.T) {
-	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-	overLimit := &model.ProviderIntentState{
-		Status:    model.ProviderIntentStatusOverLimit,
-		CheckTime: now.Add(time.Hour),
-	}
-	normal := &model.ProviderIntentState{
-		Status:    model.ProviderIntentStatusNormal,
-		CheckTime: now.Add(time.Hour),
-	}
+// The check never ends its connection, whatever the client's state: a client
+// that failed qualification, or whose record an earlier release wrote over the
+// limit, is started and observed like any other, and the observation loop
+// runs until the connection ends. Before, an over limit state ended the
+// connection with the client limit exceeded close while enforcement was on.
+func TestProviderIntentCheckNeverEndsItsConnection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		sweep := newBubbleTimerSweep()
+		defer sweep.close()
+		now := time.Now()
+		for _, status := range []model.ProviderIntentStatus{
+			model.ProviderIntentStatusNormal,
+			model.ProviderIntentStatusOverLimit,
+		} {
+			state := &model.ProviderIntentState{
+				Status:    status,
+				CheckTime: now.Add(time.Hour),
+			}
+			store := &testingProviderIntentStore{
+				connectResult: model.ProviderIntentConnectResult{State: state},
+				observeState:  state,
+				nowValue:      now,
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			settings := DefaultProviderIntentCheckSettings()
+			settings.EnableNetworkPeers = true
+			check := newProviderIntentCheckWithStore(ctx, server.NewId(), server.NewId(), connectTransportH1, settings, store, sweep.sweep)
+			check.Start()
+			connect.AssertEqual(t, store.countCount, 1)
 
-	enforcedStore := &testingProviderIntentStore{
-		connectResult: model.ProviderIntentConnectResult{State: overLimit},
-		enforcedValue: true,
-		nowValue:      now,
-	}
-	connect.AssertEqual(t, newTestingProviderIntentCheck(t.Context(), enforcedStore).Start(), false)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				check.Run()
+			}()
+			// three observations, each counted, and the loop goes on
+			time.Sleep(3*settings.ObserveInterval + time.Second)
+			synctest.Wait()
+			select {
+			case <-done:
+				t.Fatalf("the check ended the connection of a %s client", status)
+			default:
+			}
+			connect.AssertEqual(t, store.countCount, 4)
 
-	shadow := clientLimitKicksCounter.WithLabelValues(connectTransportH1, clientLimitKickCauseProviderIntent, "shadow")
-	shadowBefore := testutil.ToFloat64(shadow)
-	shadowStore := &testingProviderIntentStore{
-		connectResult: model.ProviderIntentConnectResult{State: overLimit},
-		observeState:  overLimit,
-		nowValue:      now,
-	}
-	check := newTestingProviderIntentCheck(t.Context(), shadowStore)
-	connect.AssertEqual(t, check.Start(), true)
-	connect.AssertEqual(t, testutil.ToFloat64(shadow), shadowBefore+1)
-	// the same decision observed again is not counted again
-	connect.AssertEqual(t, check.observe(), true)
-	connect.AssertEqual(t, testutil.ToFloat64(shadow), shadowBefore+1)
-	// a new decision is counted again
-	shadowStore.observeState = normal
-	connect.AssertEqual(t, check.observe(), true)
-	shadowStore.observeState = overLimit
-	connect.AssertEqual(t, check.observe(), true)
-	connect.AssertEqual(t, testutil.ToFloat64(shadow), shadowBefore+2)
-
-	// turning enforcement on kicks at the next observation
-	shadowStore.enforcedValue = true
-	connect.AssertEqual(t, check.observe(), false)
-
-	// the loop returns false on the kick, without waiting for a context
-	runStore := &testingProviderIntentStore{
-		observeState:  overLimit,
-		enforcedValue: true,
-		nowValue:      now,
-	}
-	runCheck := newTestingProviderIntentCheck(t.Context(), runStore)
-	runCheck.settings = &ProviderIntentCheckSettings{
-		ObserveInterval:     time.Nanosecond,
-		PresenceTimeout:     time.Minute,
-		OverdueCheckTimeout: time.Minute,
-		MinScheduleInterval: time.Minute,
-	}
-	connect.AssertEqual(t, runCheck.Run(), false)
-
-	// a closed connection ends the loop
-	closedCtx, closedCancel := context.WithCancel(t.Context())
-	closedCancel()
-	closedCheck := newTestingProviderIntentCheck(closedCtx, &testingProviderIntentStore{nowValue: now})
-	connect.AssertEqual(t, closedCheck.Run(), true)
+			// the connection ends: the loop returns
+			cancel()
+			synctest.Wait()
+			select {
+			case <-done:
+			default:
+				t.Fatal("the loop outlived its connection")
+			}
+		}
+	})
 }
 
 // A connection starts the check chain when its connect asks for it, and
@@ -348,7 +332,7 @@ func TestProviderIntentCheckRestartsStoppedChain(t *testing.T) {
 		nowValue: now,
 	}
 	check := newTestingProviderIntentCheck(t.Context(), store)
-	connect.AssertEqual(t, check.Start(), true)
+	check.Start()
 	check.scheduleCheckIfNeeded()
 	connect.AssertEqual(t, store.scheduleTimes, []time.Time{now})
 	// nothing more to start
@@ -361,24 +345,24 @@ func TestProviderIntentCheckRestartsStoppedChain(t *testing.T) {
 		Status:    model.ProviderIntentStatusQualified,
 		CheckTime: now,
 	}
-	connect.AssertEqual(t, check.observe(), true)
+	check.observe()
 	check.scheduleCheckIfNeeded()
 	connect.AssertEqual(t, len(store.scheduleTimes), 1)
 
 	// an overdue check restarts the chain, once per interval
 	store.nowValue = now.Add(settings.OverdueCheckTimeout)
-	connect.AssertEqual(t, check.observe(), true)
+	check.observe()
 	check.scheduleCheckIfNeeded()
 	connect.AssertEqual(t, len(store.scheduleTimes), 1)
 	store.nowValue = now.Add(settings.MinScheduleInterval)
-	connect.AssertEqual(t, check.observe(), true)
+	check.observe()
 	check.scheduleCheckIfNeeded()
 	connect.AssertEqual(t, store.scheduleTimes, []time.Time{now, now.Add(settings.MinScheduleInterval)})
 
 	// a record that expired while connected starts again
 	connectCount := store.connectCount
 	store.observeState = nil
-	connect.AssertEqual(t, check.observe(), true)
+	check.observe()
 	connect.AssertEqual(t, store.connectCount, connectCount+1)
 }
 
@@ -398,9 +382,9 @@ func TestProviderIntentCheckConnectsWithItsAppVersion(t *testing.T) {
 	}
 	check := newTestingProviderIntentCheck(t.Context(), store)
 	check.appVersion = "2026.1.2-synthetic"
-	connect.AssertEqual(t, check.Start(), true)
+	check.Start()
 	// no live record: the observation starts again
-	connect.AssertEqual(t, check.observe(), true)
+	check.observe()
 	connect.AssertEqual(t, store.connectAppVersions, []string{"2026.1.2-synthetic", "2026.1.2-synthetic"})
 
 	production := newProviderIntentCheck(t.Context(), server.NewId(), server.NewId(), "2026.1.2-synthetic", connectTransportH3, DefaultProviderIntentCheckSettings(), nil)
@@ -425,18 +409,17 @@ func TestProviderIntentCheckFailsOpenOnStoreError(t *testing.T) {
 	errorsBefore := testutil.ToFloat64(errorsCounter)
 
 	store := &testingProviderIntentStore{
-		connectPanic:  errors.New("synthetic store outage"),
-		observePanic:  errors.New("synthetic store outage"),
-		enforcedValue: true,
-		nowValue:      now,
+		connectPanic: errors.New("synthetic store outage"),
+		observePanic: errors.New("synthetic store outage"),
+		nowValue:     now,
 	}
 	check := newTestingProviderIntentCheck(t.Context(), store)
-	connect.AssertEqual(t, check.Start(), true)
-	connect.AssertEqual(t, check.observe(), true)
+	check.Start()
+	check.observe()
 	connect.AssertEqual(t, testutil.ToFloat64(errorsCounter), errorsBefore+2)
 
 	store.connectPanic = context.Canceled
-	connect.AssertEqual(t, check.Start(), true)
+	check.Start()
 	connect.AssertEqual(t, testutil.ToFloat64(errorsCounter), errorsBefore+2)
 }
 
@@ -444,6 +427,7 @@ func TestProviderIntentCheckFailsOpenOnStoreError(t *testing.T) {
 // loopback UDP, and a network to connect clients of.
 type providerIntentTestServer struct {
 	ctx         context.Context
+	handler     *ConnectHandler
 	h1Address   string
 	h3Address   string
 	networkId   server.Id
@@ -504,6 +488,7 @@ func newProviderIntentTestServerWithSettings(t testing.TB, ctx context.Context, 
 
 	testServer := &providerIntentTestServer{
 		ctx:         ctx,
+		handler:     handler,
 		h1Address:   listener.Addr().String(),
 		h3Address:   h3PacketConn.LocalAddr().String(),
 		networkId:   server.NewId(),
@@ -513,6 +498,18 @@ func newProviderIntentTestServerWithSettings(t testing.TB, ctx context.Context, 
 	model.Testing_CreateNetwork(ctx, testServer.networkId, testServer.networkName, testServer.userId)
 	model.Testing_ClearNetworkPeersEnabledCache()
 	return testServer
+}
+
+// Closes the handler and waits until its connections have ended, so a test
+// restores what its connections read (pro.yml overrides) only after them.
+func (self *providerIntentTestServer) closeAndWaitForIdle(t testing.TB) {
+	t.Helper()
+	self.handler.Close()
+	waitCtx, waitCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer waitCancel()
+	if !self.handler.WaitForIdle(waitCtx) {
+		t.Fatal("the handler's connections did not end")
+	}
 }
 
 // Creates a top-level client of the network and its signed client session.
@@ -607,105 +604,10 @@ func (self *providerIntentTestServer) dialH3(t testing.TB, byJwt string, provide
 	}
 }
 
-// An intent client that failed qualification finds no normal slot: with
-// enforcement on, its H1 connection gets the client limit exceeded signal.
-func TestConnectProvideIntentOverLimitKicksH1(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		defer model.Testing_SetEnforceConcurrentClients(true)()
-		defer model.Testing_SetConcurrentClientsLimit(1, 1)()
-		testServer := newProviderIntentTestServer(t, ctx)
-
-		testServer.connectOrdinaryClient()
-		clientId, byJwt := testServer.createClient()
-		now := server.NowUtc()
-		model.Testing_SetProviderIntentState(ctx, testServer.networkId, clientId, &model.ProviderIntentState{
-			Status:      model.ProviderIntentStatusNormal,
-			AttemptTime: now,
-			CheckTime:   now.Add(model.DefaultProviderIntentSettings().AttemptAllowance),
-		}, 0)
-
-		kicks := clientLimitKicksCounter.WithLabelValues(connectTransportH1, clientLimitKickCauseProviderIntent, "enforced")
-		kicksBefore := testutil.ToFloat64(kicks)
-		ws := testServer.dialH1(t, byJwt, true)
-		testingReadClientLimitExceededControl(t, ws)
-		testingRequireClientLimitExceededClose(t, ws)
-		connect.AssertEqual(t, testutil.ToFloat64(kicks), kicksBefore+1)
-		connect.AssertEqual(t, model.GetProviderIntentState(ctx, testServer.networkId, clientId).Status, model.ProviderIntentStatusOverLimit)
-	})
-}
-
-// The same client over H3 gets the QUIC application close 4001.
-func TestConnectProvideIntentOverLimitKicksH3(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		defer model.Testing_SetEnforceConcurrentClients(true)()
-		defer model.Testing_SetConcurrentClientsLimit(1, 1)()
-		testServer := newProviderIntentTestServer(t, ctx)
-
-		testServer.connectOrdinaryClient()
-		clientId, byJwt := testServer.createClient()
-		now := server.NowUtc()
-		model.Testing_SetProviderIntentState(ctx, testServer.networkId, clientId, &model.ProviderIntentState{
-			Status:      model.ProviderIntentStatusNormal,
-			AttemptTime: now,
-			CheckTime:   now.Add(model.DefaultProviderIntentSettings().AttemptAllowance),
-		}, 0)
-
-		kicks := clientLimitKicksCounter.WithLabelValues(connectTransportH3, clientLimitKickCauseProviderIntent, "enforced")
-		kicksBefore := testutil.ToFloat64(kicks)
-		h3 := testServer.dialH3(t, byJwt, true)
-		testingRequireQuicClientLimitExceeded(t, h3.conn)
-		connect.AssertEqual(t, testutil.ToFloat64(kicks), kicksBefore+1)
-	})
-}
-
-// Shadow mode: with enforcement dark the same over limit client keeps its
-// connection, and the decision is counted.
-func TestConnectProvideIntentShadowServesOverLimitH1(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
-		defer model.Testing_SetEnforceConcurrentClients(false)()
-		defer model.Testing_SetProviderIntentShadowSampling(true)()
-		defer model.Testing_SetConcurrentClientsLimit(1, 1)()
-		testServer := newProviderIntentTestServer(t, ctx)
-
-		testServer.connectOrdinaryClient()
-		clientId, byJwt := testServer.createClient()
-		now := server.NowUtc()
-		model.Testing_SetProviderIntentState(ctx, testServer.networkId, clientId, &model.ProviderIntentState{
-			Status:      model.ProviderIntentStatusNormal,
-			AttemptTime: now,
-			CheckTime:   now.Add(model.DefaultProviderIntentSettings().AttemptAllowance),
-		}, 0)
-
-		shadow := clientLimitKicksCounter.WithLabelValues(connectTransportH1, clientLimitKickCauseProviderIntent, "shadow")
-		shadowBefore := testutil.ToFloat64(shadow)
-		ws := testServer.dialH1(t, byJwt, true)
-		// the writer starts after the check decided; its first message is a
-		// heartbeat or a test, never the close
-		ws.SetReadDeadline(time.Now().Add(30 * time.Second))
-		messageType, message, err := ws.ReadMessage()
-		if err != nil {
-			t.Fatalf("the connection closed in shadow mode: %s", err)
-		}
-		connect.AssertEqual(t, messageType, websocket.BinaryMessage)
-		if len(message) == 5 && message[0] == transportControlClose {
-			t.Fatal("shadow mode sent the close")
-		}
-		connect.AssertEqual(t, testutil.ToFloat64(shadow), shadowBefore+1)
-		connect.AssertEqual(t, model.GetProviderIntentState(ctx, testServer.networkId, clientId).Status, model.ProviderIntentStatusOverLimit)
-	})
-}
-
 // A connection with the header starts the client's qualification; without it,
 // nothing is recorded for the client.
 func TestConnectProvideIntentHeaderStartsQualification(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		defer model.Testing_SetProviderIntentShadowSampling(true)()
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		testServer := newProviderIntentTestServer(t, ctx)

@@ -19,8 +19,8 @@ import (
 // Ops sets a row for a network on an Embed plan (`bringyourctl network
 // client-limit`), and the row's limit is then the network's client allowance
 // for both: the top-level client limit and the concurrent connection limit
-// (NetworkConcurrentClientsExceeded, CanConnectNetworkPeer and the provider
-// intent's normal client limit). Both stay gated by enforce_concurrent_clients.
+// (NetworkConcurrentClientsExceeded and CanConnectNetworkPeer). Both stay
+// gated by enforce_concurrent_clients.
 // The peer valve (peer_model.go) keeps the constant, so a large embedded
 // network keeps its peer list off and its users stay invisible to each other.
 

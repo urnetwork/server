@@ -2096,13 +2096,8 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 				&self.settings.ProviderIntentCheckSettings,
 				self.exchange.timerSweep,
 			)
-			if !providerIntentCheck.Start() {
-				h1Observation.close(connectH1CloseClientLimit)
-				// over the client limit: no worker writes yet
-				countClientLimitKick(connectTransportH1, clientLimitKickCauseProviderIntent)
-				writeConnectH1ClientLimitExceeded(ws, self.settings.WriteTimeout)
-				return
-			}
+			// a declared provider is never closed by the client limit
+			providerIntentCheck.Start()
 		}
 
 		announce := newConnectionAnnounceWithReconcile(
@@ -2126,7 +2121,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 			ProvideIntent: provideIntent,
 		}
 		if !provideIntent {
-			// an intent connection's check owns its kick
+			// the client limit closes only a connection without declared intent
 			admission.ClientLimitExceeded = func() {
 				kickClientLimit(clientLimitKickCauseConcurrentClientLimit)
 			}
@@ -2162,11 +2157,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 			h1Observation.close(connectH1CloseResident)
 		})
 		if providerIntentCheck != nil {
-			workers.start(func() {
-				if !providerIntentCheck.Run() {
-					kickClientLimit(clientLimitKickCauseProviderIntent)
-				}
-			})
+			workers.start(providerIntentCheck.Run)
 		}
 
 		pingTracker := NewPingTracker(self.settings.PingTrackerCount)
@@ -3165,10 +3156,8 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 				&self.settings.ProviderIntentCheckSettings,
 				self.exchange.timerSweep,
 			)
-			if !providerIntentCheck.Start() {
-				kickClientLimit(clientLimitKickCauseProviderIntent)
-				return
-			}
+			// a declared provider is never closed by the client limit
+			providerIntentCheck.Start()
 		}
 
 		announce := newConnectionAnnounceWithReconcile(
@@ -3209,7 +3198,7 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 			ProvideIntent: provideIntent,
 		}
 		if !provideIntent {
-			// an intent connection's check owns its kick
+			// the client limit closes only a connection without declared intent
 			admission.ClientLimitExceeded = func() {
 				kickClientLimit(clientLimitKickCauseConcurrentClientLimit)
 			}
@@ -3276,11 +3265,7 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 			}
 		})
 		if providerIntentCheck != nil {
-			workers.start(func() {
-				if !providerIntentCheck.Run() {
-					kickClientLimit(clientLimitKickCauseProviderIntent)
-				}
-			})
+			workers.start(providerIntentCheck.Run)
 		}
 
 		pingTracker := NewPingTracker(self.settings.PingTrackerCount)
