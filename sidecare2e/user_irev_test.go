@@ -831,13 +831,16 @@ func (self *userReviewDesk) decide(ctx context.Context, t testing.TB, id sidecar
 
 // File one signed definition, activation and reviewed choice. Observe
 // the schedule on the other device before any verdict can be accepted.
-func (self *userReviewDesk) schedule(ctx context.Context, t testing.TB, name string) sidecar.Id {
+func (self *userReviewDesk) schedule(ctx context.Context, t testing.TB, name string, legacy bool) sidecar.Id {
 	t.Helper()
 	core := self.mailbox.Reader.Sidecar()
 	tools := []string{"mail_send", "write"}
 	spec := sidecar.HarnessAgentSpec{Name: name, Profile: sidecar.HarnessProfileLocal, Model: irevWorker,
 		Instructions: "Write and check the release note. Use only the two local synthetic addresses in the fixture.",
 		Tools:        tools, Reviewer: &sidecar.HarnessReviewer{Model: irevJudge, On: true}, SingleAttempt: true}
+	if legacy {
+		spec.Reviewer = nil
+	}
 	program := &sidecar.Program{Id: sidecar.NewId(), Kind: sidecar.ProgramKindPrompt, Name: name, Description: "Scheduled release notes",
 		Entry: name, Agents: []sidecar.ProgramAgent{{Spec: spec, Role: "Writer"}}, Trusted: true, Favorite: true}
 	store, err := core.ProgramStore()
@@ -867,6 +870,16 @@ func (self *userReviewDesk) schedule(ctx context.Context, t testing.TB, name str
 		t.Fatalf("review signed schedule: %v", err)
 	}
 	chosen := preview.Approval
+	if legacy {
+		words := strings.Join(chosen.Lines(), "\n")
+		if len(chosen.Agents) != 1 || chosen.Agents[0].Reviewer.Choice != "auto" || chosen.Agents[0].Reviewer.WorstCaseNanoUsd != 0 || !strings.Contains(words, irevJudge) || !strings.Contains(words, "a check") {
+			t.Fatal("approval for the saved program lost its Auto reviewer")
+		}
+		current, err := store.Get(ctx, program.Id)
+		if err != nil || current == nil || current.EntryId != definition.EntryId || current.Program == nil || len(current.Program.Agents) != 1 || current.Program.Agents[0].Spec.Reviewer != nil {
+			t.Fatal("preview rewrote the saved program")
+		}
+	}
 	if len(chosen.Agents) != 1 || chosen.Agents[0].Model != irevWorker || chosen.Agents[0].Reviewer.Model != irevJudge ||
 		chosen.Schedule.ProgramEntryId != definition.EntryId || chosen.Schedule.RunnerSidecarId != runner ||
 		!slices.Equal(chosen.Scope.MailRecipients, []string{self.mailbox.Address}) || !slices.Equal(chosen.Tools, tools) {
@@ -1005,6 +1018,13 @@ func checkUserReviewMeter(t testing.TB, event *sidecar.HarnessEvent, pass bool) 
 // request and recipient, then answer only via the authenticated phone.
 func (self *userReviewDesk) release(ctx context.Context, t testing.TB, name string, count int, decision string) {
 	t.Helper()
+	self.releaseChoice(ctx, t, name, count, decision, false)
+}
+
+// Resolve and verify both an older program with no explicit reviewer and
+// a newly named choice through the same occurrence and recipient checks.
+func (self *userReviewDesk) releaseChoice(ctx context.Context, t testing.TB, name string, count int, decision string, legacy bool) {
+	t.Helper()
 	pass := decision == "pass"
 	start := len(self.model.Calls())
 	stall, turns := self.script(t, name, count, pass)
@@ -1020,7 +1040,7 @@ func (self *userReviewDesk) release(ctx context.Context, t testing.TB, name stri
 		}
 	})
 	defer unsub()
-	schedule := self.schedule(ctx, t, name)
+	schedule := self.schedule(ctx, t, name, legacy)
 	subject := func(i int) string { return fmt.Sprintf("%s %d", name, i+1) }
 	assertEmpty := func() {
 		t.Helper()
@@ -1192,6 +1212,8 @@ func TestE2eUserIrev4(t *testing.T) {
 // signed remote policy and serving floors are checked separately by
 // the TEE test. Here every candidate has the same local privacy level.
 func TestE2eUserIrev6(t *testing.T) {
+	requireUserSdkFixture(t)
+	runUserReviewFamilies(t)
 	families := []string{"qwen", "grok", "kimi", "gemma", "glm", "gpt"}
 	var models []*sidecar.InferManifestModel
 	for _, name := range families {
@@ -1285,10 +1307,22 @@ func TestE2eUserIrev6(t *testing.T) {
 	})
 }
 
+// Plan calls have a separate disclosure. Personal TEE only and an
+// enrolled Team's assurance floor both exclude that reviewer.
+func TestE2eUserIrev7(t *testing.T) {
+	requireUserSdkFixture(t)
+	runUserReviewFloors(t)
+}
+
 // A live enrolled member edits independent program and agent choices.
 // A child follows the member's unattended setting. The child's answer
 // also wakes its attended parent, whose next turn stays unreviewed.
 func TestE2eUserIrev10(t *testing.T) {
+	withUserReviewMailbox(t, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
+		mail.host(ctx, t, func(desk *userReviewDesk) {
+			desk.releaseChoice(ctx, t, "legacy-digest", 1, "pass", true)
+		})
+	})
 	worker := computetest.ScriptedManifestModel("writer")
 	worker.Family = "synthetic-writer"
 	judge := computetest.ScriptedManifestModel("grader")
@@ -1371,6 +1405,7 @@ func TestE2eUserIrev10(t *testing.T) {
 			t.Fatal("an old definition was silently rewritten")
 		}
 		check(pull, true)
+		checkUserReviewChat(ctx, t, stack)
 		checkUserReviewLaunch(t, ctx, stack, "before", true)
 		change("", pull.String(), "none")
 		change("", "", "none")
