@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/urnetwork/connect"
@@ -124,15 +125,17 @@ type testFeedbackSender struct {
 
 // The service on fakes, its routes on an httptest server.
 type testFeedbackWorld struct {
-	t        testing.TB
-	ctx      context.Context
-	clock    *sidecartest.FakeClock
-	auth     *testFeedbackAuthenticator
-	push     *testFeedbackPush
-	blobs    *testFeedbackBlobs
-	settings *FeedbackSettings
-	service  *FeedbackService
-	server   *httptest.Server
+	t                testing.TB
+	ctx              context.Context
+	clock            *sidecartest.FakeClock
+	auth             *testFeedbackAuthenticator
+	push             *testFeedbackPush
+	blobs            *testFeedbackBlobs
+	settings         *FeedbackSettings
+	service          *FeedbackService
+	server           *httptest.Server
+	triageCredential string
+	restoreHeld      atomic.Bool
 
 	stateLock sync.Mutex
 	// each member's sidecars, which the service hints
@@ -162,6 +165,7 @@ func newTestFeedbackWorld(t testing.TB, settings *FeedbackSettings, withBlobs bo
 	}
 	deps := &FeedbackServiceDeps{
 		Authenticator: world.auth,
+		RestoreHeld:   func(context.Context) bool { return world.restoreHeld.Load() },
 		Redis:         sidecartest.NewFakeRedis(ctx, clock, nil, nil, nil),
 		Push:          world.push,
 		Clock:         clock,
@@ -179,6 +183,7 @@ func newTestFeedbackWorld(t testing.TB, settings *FeedbackSettings, withBlobs bo
 	if withBlobs {
 		deps.Blobs = world.blobs
 	}
+	world.triageCredential, deps.TriageDigest = testTriageCredential(t)
 	service, err := NewFeedbackService(ctx, settings, deps)
 	if err != nil {
 		t.Fatal(err)

@@ -1464,6 +1464,15 @@ tables:
       status: support-1
       thread_seq: support-1
       tier: support-1
+      triage_author: support-1
+      triage_write_id: support-1
+  feedback_pause:
+    group: MG-F1
+    columns:
+      agent: support-1
+      author: support-1
+      create_time: support-1
+      network_id: support-1
   feedback_attachment:
     group: MG-F1
     columns:

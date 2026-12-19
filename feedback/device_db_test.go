@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"testing"
 
 	"github.com/urnetwork/sidecar"
@@ -108,20 +107,11 @@ func TestFeedbackDevicePostsAndReadsANote(t *testing.T) {
 			t.Fatalf("service received %d messages, error %v", len(answers), err)
 		}
 		entry := answers[0].Id
-		entryId, err := strconv.ParseInt(entry, 10, 64)
-		if err != nil {
-			t.Fatal(err)
-		}
 		note := "Please retry the synthetic job."
-		err = feedbackTx(world.ctx, func(tx server.PgTx) {
-			head, ok := feedbackEntryHeadOf(world.ctx, tx, entryId, true)
-			if !ok {
-				server.Raise(errFeedbackNotFound)
-			}
-			feedbackAppend(world.ctx, tx, head, &feedbackEventRow{Type: FeedbackEventNote, Status: head.Status, By: feedbackBySupport, Note: &note, Time: world.clock.Now()})
-		})
-		if err != nil {
-			t.Fatal(err)
+		response := world.triage(world.triageCredential, "entries/"+entry+"/notes", testFeedbackClientRef(),
+			&TriageWrite{Author: "Test operator", ExpectedSeq: 1, Note: note})
+		if response.Status != http.StatusCreated {
+			t.Fatalf("operator reply returned %d", response.Status)
 		}
 		if err := client.Wake(t.Context()); err != nil {
 			t.Fatal(err)

@@ -278,6 +278,8 @@ type feedbackEventRow struct {
 	ClientRef       *string
 	Body            []byte
 	Note            *string
+	TriageAuthor    *string
+	TriageWriteId   *string
 	Time            time.Time
 }
 
@@ -306,9 +308,11 @@ func feedbackInsertEvent(ctx context.Context, tx server.PgTx, row *feedbackEvent
 				client_ref,
 				body,
 				note,
+				triage_author,
+				triage_write_id,
 				create_time
 			)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
 		`,
 		row.EntryId,
 		row.Seq,
@@ -328,6 +332,8 @@ func feedbackInsertEvent(ctx context.Context, tx server.PgTx, row *feedbackEvent
 		row.ClientRef,
 		row.Body,
 		row.Note,
+		row.TriageAuthor,
+		row.TriageWriteId,
 		row.Time.UTC(),
 	))
 }
@@ -495,6 +501,9 @@ func (self *FeedbackStore) CreateReport(ctx context.Context, limits *feedbackLim
 			answer = replayed
 			return nil
 		}
+		if err := feedbackPauseInTx(ctx, tx, caller.NetworkId, report.Agent); err != nil {
+			return err
+		}
 		var entryId int64
 		var seq int
 		var status string
@@ -646,6 +655,7 @@ type feedbackEntryHead struct {
 	Status          string
 	FixedIn         *string
 	FinalTime       *time.Time
+	CloseReason     *string
 	Seq             int
 	Body            []byte
 	BodyRemoved     bool
@@ -655,7 +665,7 @@ type feedbackEntryHead struct {
 func feedbackEntryHeadOf(ctx context.Context, tx server.PgTx, entryId int64, lock bool) (head *feedbackEntryHead, ok bool) {
 	query := `
 		SELECT entry_id, product, network_id, member_id, sender_sidecar_id, sender_tagged, tier, status, fixed_in,
-			final_time, seq, body, body_removed_time IS NOT NULL
+			final_time, close_reason, seq, body, body_removed_time IS NOT NULL
 		FROM feedback_entry
 		WHERE entry_id = $1
 	`
@@ -677,6 +687,7 @@ func feedbackEntryHeadOf(ctx context.Context, tx server.PgTx, entryId int64, loc
 				&head.Status,
 				&head.FixedIn,
 				&head.FinalTime,
+				&head.CloseReason,
 				&head.Seq,
 				&head.Body,
 				&head.BodyRemoved,
@@ -687,9 +698,9 @@ func feedbackEntryHeadOf(ctx context.Context, tx server.PgTx, entryId int64, loc
 	return
 }
 
-// Whether the caller reads the item: a member's device its member's whole conversation (scope=member), any sender
-// its own items (§28.11); 404 alike for every other.
-func feedbackCallerReads(caller *FeedbackCaller, head *feedbackEntryHead) bool {
+// The route checks send or read permission. Every operation on someone
+// else's entry also requires explicit member scope, even for a partial grant.
+func feedbackCallerOwnsEntry(caller *FeedbackCaller, head *feedbackEntryHead) bool {
 	if head.SenderSidecarId == caller.SidecarId {
 		return true
 	}
@@ -697,18 +708,13 @@ func feedbackCallerReads(caller *FeedbackCaller, head *feedbackEntryHead) bool {
 		caller.Has(sidecar.AclFeedbackScopeReadMember)
 }
 
-// Whether the caller continues or deletes the item: its member's devices any item of their thread, a tagged sidecar
-// its own items alone.
-func feedbackCallerWrites(caller *FeedbackCaller, head *feedbackEntryHead) bool {
-	if head.SenderSidecarId == caller.SidecarId {
-		return true
-	}
-	return !caller.Tagged && caller.MemberId != nil && head.MemberId != nil && *caller.MemberId == *head.MemberId
-}
-
 // Appends the next event to a locked item, raising its seq and moving its status as row says; answers the event's
 // seq.
 func feedbackAppend(ctx context.Context, tx server.PgTx, head *feedbackEntryHead, row *feedbackEventRow) int {
+	// A follow-up, attachment or deletion carries a final item's reason forward.
+	if row.Status == head.Status && row.CloseReason == nil {
+		row.CloseReason = head.CloseReason
+	}
 	seq := head.Seq + 1
 	finalTime := head.FinalTime
 	if row.Final && finalTime == nil {
@@ -739,6 +745,7 @@ func feedbackAppend(ctx context.Context, tx server.PgTx, head *feedbackEntryHead
 	head.Seq = seq
 	head.Status = row.Status
 	head.FixedIn = row.FixedIn
+	head.CloseReason = row.CloseReason
 	head.FinalTime = finalTime
 	return seq
 }
@@ -770,7 +777,7 @@ func (self *FeedbackStore) Followup(ctx context.Context, limits *feedbackLimits,
 			return nil
 		}
 		head, ok := feedbackEntryHeadOf(ctx, tx, entryId, true)
-		if !ok || head.BodyRemoved || !feedbackCallerWrites(caller, head) || head.Tier == string(sidecar.SupportTierAuto) {
+		if !ok || head.BodyRemoved || !feedbackCallerOwnsEntry(caller, head) || head.Tier == string(sidecar.SupportTierAuto) {
 			return errFeedbackNotFound
 		}
 		if err := limits.checkMessageInTx(ctx, tx, caller, message.Person, message.Agent, now); err != nil {
@@ -857,11 +864,13 @@ func feedbackDeclared(body []byte, index int) (*feedbackDeclaredAttachment, bool
 
 // What an attachment's post brings.
 type feedbackAttachmentPost struct {
-	Caller      *FeedbackCaller
-	EntryId     int64
-	Key         string
-	ClientRef   string
-	Index       int
+	Caller    *FeedbackCaller
+	EntryId   int64
+	Key       string
+	ClientRef string
+	Index     int
+	// From the stored message, never the upload request.
+	Agent       string
 	ContentType string
 	ByteCount   int64
 	Sha256      []byte
@@ -875,7 +884,7 @@ func (self *FeedbackStore) AttachmentDeclared(ctx context.Context, post *feedbac
 	returnErr = feedbackTx(ctx, func(tx server.PgTx) {
 		declared, replayed, refusal = nil, nil, nil
 		head, ok := feedbackEntryHeadOf(ctx, tx, post.EntryId, false)
-		if !ok || !feedbackCallerReads(post.Caller, head) {
+		if !ok || !feedbackCallerOwnsEntry(post.Caller, head) {
 			refusal = errFeedbackNotFound
 			return
 		}
@@ -900,6 +909,10 @@ func (self *FeedbackStore) AttachmentDeclared(ctx context.Context, post *feedbac
 		body, ok := feedbackMessageBody(ctx, tx, post.EntryId, post.Caller.SidecarId, post.ClientRef)
 		if !ok {
 			refusal = errFeedbackNotFound
+			return
+		}
+		post.Agent, refusal = feedbackAttachmentAgent(ctx, tx, post.Caller.NetworkId, body)
+		if refusal != nil {
 			return
 		}
 		declared, ok = feedbackDeclared(body, post.Index)
@@ -941,7 +954,7 @@ func (self *FeedbackStore) AddAttachment(ctx context.Context, limits *feedbackLi
 	returnErr = feedbackSubmissionTx(ctx, post.Caller.NetworkId, func(tx server.PgTx) error {
 		answer, target = nil, nil
 		head, ok := feedbackEntryHeadOf(ctx, tx, post.EntryId, true)
-		if !ok || !feedbackCallerReads(post.Caller, head) {
+		if !ok || !feedbackCallerOwnsEntry(post.Caller, head) {
 			return errFeedbackNotFound
 		}
 		var seq int
@@ -965,6 +978,13 @@ func (self *FeedbackStore) AddAttachment(ctx context.Context, limits *feedbackLi
 		// The sender may have deleted the item while the bucket write ran.
 		if head.BodyRemoved {
 			return errFeedbackNotFound
+		}
+		// A retention sweep can expire the message key while the bucket upload runs.
+		if _, ok := feedbackMessageBody(ctx, tx, post.EntryId, post.Caller.SidecarId, post.ClientRef); !ok {
+			return errFeedbackNotFound
+		}
+		if err := feedbackPauseInTx(ctx, tx, post.Caller.NetworkId, post.Agent); err != nil {
+			return err
 		}
 		if kind == feedbackAttachmentBundle {
 			if err := limits.checkBundleInTx(ctx, tx, post.Caller.NetworkId, now); err != nil {
@@ -1037,7 +1057,7 @@ func (self *FeedbackStore) Status(ctx context.Context, caller *FeedbackCaller, e
 	returnErr = feedbackTx(ctx, func(tx server.PgTx) {
 		answer, missing = nil, false
 		head, ok := feedbackEntryHeadOf(ctx, tx, entryId, false)
-		if !ok || !feedbackCallerReads(caller, head) {
+		if !ok || !feedbackCallerOwnsEntry(caller, head) {
 			missing = true
 			return
 		}
@@ -1057,7 +1077,7 @@ func (self *FeedbackStore) Delete(ctx context.Context, caller *FeedbackCaller, e
 	returnErr = feedbackTx(ctx, func(tx server.PgTx) {
 		answer, blobKeys, target, missing = nil, []string{}, nil, false
 		head, ok := feedbackEntryHeadOf(ctx, tx, entryId, true)
-		if !ok || !feedbackCallerWrites(caller, head) {
+		if !ok || !feedbackCallerOwnsEntry(caller, head) {
 			missing = true
 			return
 		}
@@ -1101,7 +1121,8 @@ func feedbackRemoveBodies(ctx context.Context, tx server.PgTx, entryId int64, by
 	))
 	server.RaisePgResult(tx.Exec(
 		ctx,
-		`UPDATE feedback_event SET body = NULL, note = NULL WHERE entry_id = $1 AND (body IS NOT NULL OR note IS NOT NULL)`,
+		`UPDATE feedback_event SET body = NULL, note = NULL, triage_author = NULL, triage_write_id = NULL
+		 WHERE entry_id = $1 AND (body IS NOT NULL OR note IS NOT NULL OR triage_author IS NOT NULL OR triage_write_id IS NOT NULL)`,
 		entryId,
 	))
 	blobKeys := []string{}
@@ -1282,7 +1303,7 @@ func feedbackCountMessagesInTx(ctx context.Context, tx server.PgTx, networkId se
 	return count
 }
 
-// New enumerated reports' fingerprints after since: an agent's by name, or the network's with agent "".
+// New enumerated reports' fingerprints after since: an agent's by reference, or the network's with agent "".
 func feedbackCountFingerprintsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, agent string, since time.Time) *feedbackCount {
 	count := &feedbackCount{}
 	server.Raise(tx.QueryRow(ctx,
@@ -1347,69 +1368,38 @@ func (self *FeedbackStore) Sweep(ctx context.Context, settings *FeedbackSettings
 		}
 		sweep.BodyCount = len(entryIds)
 
-		result, err = tx.Query(
-			ctx,
-			`
-				UPDATE feedback_attachment
-				SET removed_time = $1
-				WHERE (entry_id, attachment_key) IN (
-					SELECT entry_id, attachment_key FROM feedback_attachment
-					WHERE attachment_kind = $2 AND removed_time IS NULL AND create_time < $3
-					LIMIT $4
-					FOR UPDATE SKIP LOCKED
-				)
-				RETURNING blob_key
-			`,
-			now.UTC(),
-			feedbackAttachmentBundle,
-			now.Add(-settings.BundleRetention).UTC(),
-			settings.SweepBatchMaxCount,
-		)
+		// Once a bundle expires the cleanup queue needs only its object key.
+		// Removed files retain a receipt only for the upload retry window.
+		// The event sequence remains, without any expired hash or size.
+		refBefore := now.Add(-settings.ClientRefRetention).UTC()
+		result, err = tx.Query(ctx, `
+			DELETE FROM feedback_attachment
+			WHERE (entry_id, attachment_key) IN (
+				SELECT entry_id, attachment_key FROM feedback_attachment
+				WHERE (attachment_kind = $1 AND create_time < $2)
+					OR (removed_time IS NOT NULL AND create_time < $4)
+				ORDER BY create_time
+				LIMIT $3 FOR UPDATE SKIP LOCKED
+			)
+			RETURNING blob_key, removed_time IS NULL
+		`, feedbackAttachmentBundle, now.Add(-settings.BundleRetention).UTC(), settings.SweepBatchMaxCount, refBefore)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
 				var blobKey string
-				server.Raise(result.Scan(&blobKey))
-				sweep.BlobKeys = append(sweep.BlobKeys, blobKey)
-				sweep.BundleCount += 1
+				var remove bool
+				server.Raise(result.Scan(&blobKey, &remove))
+				if remove {
+					sweep.BlobKeys = append(sweep.BlobKeys, blobKey)
+					sweep.BundleCount++
+				}
 			}
 		})
 
 		feedbackQueueRemovalInTx(ctx, tx, sweep.BlobKeys, now)
 		sweep.BlobKeys = append(sweep.BlobKeys, pending...)
-		refBefore := now.Add(-settings.ClientRefRetention).UTC()
-		tag := server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-				UPDATE feedback_entry
-				SET client_ref = NULL
-				WHERE entry_id IN (
-					SELECT entry_id FROM feedback_entry
-					WHERE client_ref IS NOT NULL AND create_time < $1
-					LIMIT $2
-					FOR UPDATE SKIP LOCKED
-				)
-			`,
-			refBefore,
-			settings.SweepBatchMaxCount,
-		))
-		sweep.ClientRefCount = int(tag.RowsAffected())
-		tag = server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-				UPDATE feedback_event
-				SET client_ref = NULL
-				WHERE (entry_id, seq) IN (
-					SELECT entry_id, seq FROM feedback_event
-					WHERE client_ref IS NOT NULL AND create_time < $1
-					LIMIT $2
-					FOR UPDATE SKIP LOCKED
-				)
-			`,
-			refBefore,
-			settings.SweepBatchMaxCount,
-		))
-		sweep.ClientRefCount += int(tag.RowsAffected())
-		tag = server.RaisePgResult(tx.Exec(ctx, `
+		sweep.ClientRefCount = feedbackExpireReferencesInTx(ctx, tx, refBefore, settings.SweepBatchMaxCount, false)
+		sweep.ClientRefCount += feedbackExpireReferencesInTx(ctx, tx, refBefore, settings.SweepBatchMaxCount, true)
+		tag := server.RaisePgResult(tx.Exec(ctx, `
 			DELETE FROM feedback_coalesced_ref
 			WHERE (sender_sidecar_id, client_ref) IN (
 				SELECT sender_sidecar_id, client_ref FROM feedback_coalesced_ref

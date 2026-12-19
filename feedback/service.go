@@ -20,7 +20,7 @@
 //	DELETE /v1/entries/{id}              the item's bodies and attachments removed, its id and status kept (FB
 //	                                     section 10.4)
 //
-// Every route answers 401 without a feedback token (token.go), and 404 alike for missing and not-yours (FB section
+// Every customer route answers 401 without a feedback token (token.go), and 404 alike for missing and not-yours (FB section
 // 11). Each post is filed in the thread of the token's member, a tagged sidecar's in its sponsor's (§28.11); who
 // the sender is comes from the token, never the body. Each committed event hints the support topic, {product, entry,
 // seq} and never content, to each of the member's sidecars and a tagged sender's own (FB section 7, §28.9), after the
@@ -79,6 +79,8 @@ var (
 	// FB section 10.3's enumerated fields
 	feedbackComponentPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 	feedbackCodePattern      = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
+	// Automatic reports identify an agent with a keyed 128-bit reference.
+	feedbackAgentRefPattern = regexp.MustCompile(`^a_[0-9a-f]{32}$`)
 	// the device's support log version format (sidecar's supportLogVersionPattern)
 	feedbackVersionPattern  = regexp.MustCompile(`^v?[0-9]{1,6}(\.[0-9]{1,6}){0,3}([+-][0-9a-f]{1,16})?$`)
 	feedbackPlatformPattern = regexp.MustCompile(`^[a-z0-9_]{1,16}$`)
@@ -117,6 +119,8 @@ type FeedbackBlobs interface {
 type FeedbackServiceDeps struct {
 	// Verifies feedback tokens: the block's ServiceHost's, over the svc- set it mounts. Required.
 	Authenticator sidecar.Authenticator
+	// The operator credential's digest. Absent in deployments without human triage.
+	TriageDigest []byte
 	// The rows. nil: NewFeedbackStore, on the process's main pool.
 	Store *FeedbackStore
 	// Attachments' bytes. nil: every attachment answers 503, failing closed.
@@ -134,6 +138,8 @@ type FeedbackServiceDeps struct {
 	SourceAddress func(request *http.Request) (netip.Addr, bool)
 	// Whether the block's stores are ready: its group linked and reachable. nil: ready.
 	Ready func() bool
+	// The current recovery hold. The host supplies its own reader. A test may omit it.
+	RestoreHeld func(ctx context.Context) bool
 }
 
 // The service. NewFeedbackService makes one.
@@ -185,8 +191,35 @@ func NewFeedbackService(ctx context.Context, settings *FeedbackSettings, deps *F
 	mux.HandleFunc("GET /v1/entries/{id}/status", self.route(self.serveStatus))
 	mux.HandleFunc("DELETE /v1/entries/{id}", self.route(self.serveDelete))
 	mux.HandleFunc("GET /v1/events", self.route(self.serveEvents))
-	self.handler = mux
+	mux.HandleFunc("GET /v1/triage/entries", self.triageRoute(self.serveTriageList))
+	mux.HandleFunc("GET /v1/triage/entries/{id}", self.triageRoute(self.serveTriageShow))
+	mux.HandleFunc("POST /v1/triage/entries/{id}/status", self.triageRoute(self.serveTriageWrite))
+	mux.HandleFunc("POST /v1/triage/entries/{id}/notes", self.triageRoute(self.serveTriageWrite))
+	mux.HandleFunc("POST /v1/triage/pause", self.triageRoute(self.serveTriagePause))
+	// /status belongs to sidecarhost. Everything mounted here, including an
+	// entry's status and triage, is protected data. Check before credentials,
+	// counters or routing. Requests already admitted can finish (QD-2005).
+	self.handler = http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if self.restoreHeld(request.Context()) {
+			seconds := int64((self.settings.RestoreRetryAfter + time.Second - 1) / time.Second)
+			writer.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
+			writer.Header().Set("X-Content-Type-Options", "nosniff")
+			feedbackWriteError(writer, http.StatusServiceUnavailable, "unavailable", nil)
+			return
+		}
+		mux.ServeHTTP(writer, request)
+	})
 	return self, nil
+}
+
+// The host can enter and leave a recovery hold independently of readiness.
+func (self *FeedbackService) restoreHeld(ctx context.Context) bool {
+	if self.deps.RestoreHeld == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(ctx, self.settings.RequestTimeout)
+	defer cancel()
+	return self.deps.RestoreHeld(ctx)
 }
 
 // See sidecar.Engine.
@@ -306,6 +339,8 @@ func (self *FeedbackService) writeStoreError(writer http.ResponseWriter, err err
 		self.writeLimitError(writer, err)
 	case errors.Is(err, errFeedbackNotFound):
 		feedbackWriteError(writer, http.StatusNotFound, "not_found", nil)
+	case errors.Is(err, errFeedbackPaused):
+		feedbackWriteError(writer, http.StatusForbidden, "support_paused", nil)
 	case errors.Is(err, errFeedbackAttachment):
 		feedbackWriteError(writer, http.StatusUnprocessableEntity, "attachment_not_declared", nil)
 	default:
@@ -400,7 +435,7 @@ func (self *FeedbackService) parseMessage(caller *FeedbackCaller, request *http.
 		}
 		return nil, &feedbackInvalid{Code: "invalid_body"}
 	}
-	if decoder.More() {
+	if decoder.Decode(new(any)) != io.EOF {
 		return nil, &feedbackInvalid{Code: "invalid_body"}
 	}
 	switch {
@@ -518,14 +553,41 @@ type feedbackReportClient struct {
 	HarnessVersion string `json:"harness_version,omitempty"`
 }
 
-// Who sends a report: the person, or an agent by its registered name and where it runs, as the device's
-// SupportBodySender writes it.
+// A person, the network's indexer or an opaque agent reference. A registered
+// name and location belong only to the separate conversation message tiers.
 type feedbackReportSender struct {
 	Person   bool   `json:"person,omitempty"`
 	Agent    string `json:"agent,omitempty"`
 	Where    string `json:"where,omitempty"`
 	Tainted  bool   `json:"tainted,omitempty"`
 	Approved string `json:"approved,omitempty"`
+}
+
+// Only the device registry defines reportable pairs. A valid spelling alone
+// would allow an arbitrary string to enter triage or the stored fingerprint.
+func (self *feedbackReportFields) declared() bool {
+	name := self.Component + "." + self.Code
+	for _, code := range sidecar.SupportLogCodes() {
+		if code.String() == name {
+			return true
+		}
+	}
+	return false
+}
+
+// QD-2080 leaves the automatic grant and keyed derivation to the device.
+// The service checks its wire shape and binds the sender class to the token.
+func (self *feedbackReportSender) allowed(caller *FeedbackCaller) bool {
+	switch {
+	case caller.MemberId == nil:
+		return !self.Person && self.Agent == "indexer" && self.Where == "enclave"
+	case self.Where != "":
+		return false
+	case self.Person:
+		return !caller.Tagged && self.Agent == ""
+	default:
+		return feedbackAgentRefPattern.MatchString(self.Agent)
+	}
 }
 
 // The report a post carries, checked.
@@ -540,7 +602,7 @@ func (self *FeedbackService) parseReport(caller *FeedbackCaller, request *http.R
 		}
 		return nil, &feedbackInvalid{Code: "invalid_body"}
 	}
-	if decoder.More() {
+	if decoder.Decode(new(any)) != io.EOF {
 		return nil, &feedbackInvalid{Code: "invalid_body"}
 	}
 	switch {
@@ -565,7 +627,7 @@ func (self *FeedbackService) parseReport(caller *FeedbackCaller, request *http.R
 		return nil, &feedbackInvalid{Code: "invalid_report", Field: "report.registry"}
 	case !feedbackComponentPattern.MatchString(report.Component):
 		return nil, &feedbackInvalid{Code: "invalid_report", Field: "report.component"}
-	case !feedbackCodePattern.MatchString(report.Code):
+	case !feedbackCodePattern.MatchString(report.Code) || !report.declared():
 		return nil, &feedbackInvalid{Code: "invalid_report", Field: "report.code"}
 	case !slices.Contains(feedbackSeverities, report.Severity):
 		return nil, &feedbackInvalid{Code: "invalid_report", Field: "report.severity"}
@@ -593,7 +655,7 @@ func (self *FeedbackService) parseReport(caller *FeedbackCaller, request *http.R
 		sender = &feedbackReportSender{}
 	}
 	switch {
-	case sender.Person && (sender.Agent != "" || caller.Tagged):
+	case !sender.allowed(caller):
 		return nil, &feedbackInvalid{Code: "invalid_sender", Field: "sender"}
 	case !feedbackPlainField(sender.Agent, self.settings.AgentNameMaxLength):
 		return nil, &feedbackInvalid{Code: "invalid_sender", Field: "sender.agent"}
@@ -601,13 +663,11 @@ func (self *FeedbackService) parseReport(caller *FeedbackCaller, request *http.R
 		return nil, &feedbackInvalid{Code: "invalid_sender", Field: "sender.where"}
 	case !slices.Contains(feedbackApprovers, sender.Approved):
 		return nil, &feedbackInvalid{Code: "invalid_sender", Field: "sender.approved"}
-	case !sender.Person && sender.Agent == "":
-		return nil, &feedbackInvalid{Code: "invalid_sender", Field: "sender"}
 	}
 	stored, err := json.Marshal(&struct {
 		Report *feedbackReportFields `json:"report"`
 		Client *feedbackReportClient `json:"client"`
-	}{report, client})
+	}{Report: report, Client: client})
 	if err != nil {
 		return nil, &feedbackInvalid{Code: "invalid_report"}
 	}
@@ -982,12 +1042,16 @@ func (self *FeedbackService) removeBlobs(ctx context.Context, blobKeys []string)
 	defer cancel()
 	removed := []string{}
 	for _, blobKey := range blobKeys {
-		if cleanupCtx.Err() != nil {
+		if cleanupCtx.Err() != nil || self.restoreHeld(cleanupCtx) {
 			break
 		}
 		if err := self.deps.Blobs.Delete(cleanupCtx, blobKey); err == nil {
 			removed = append(removed, blobKey)
 		}
+	}
+	// A hold between deletes leaves the original work pending. Delete is idempotent.
+	if self.restoreHeld(cleanupCtx) {
+		return
 	}
 	if err := self.store.confirmRemovals(cleanupCtx, removed); err != nil {
 		glog.Errorf("[feedback]attachment cleanup confirmation failed\n")
@@ -999,6 +1063,9 @@ func (self *FeedbackService) removeBlobs(ctx context.Context, blobKeys []string)
 
 // One retention pass (FB section 10.4): the store's rows, then the bytes they held.
 func (self *FeedbackService) Sweep(ctx context.Context) (*FeedbackSweepResult, error) {
+	if self.restoreHeld(ctx) {
+		return &FeedbackSweepResult{}, nil
+	}
 	sweep, err := self.store.Sweep(ctx, self.settings, self.now())
 	if err != nil {
 		return nil, err
@@ -1024,6 +1091,9 @@ func (self *FeedbackService) hint(target *feedbackHintTarget) {
 		defer self.hints.Done()
 		ctx, cancel := context.WithTimeout(self.ctx, self.settings.HintTimeout)
 		defer cancel()
+		if self.restoreHeld(ctx) {
+			return
+		}
 		if err := self.sendHint(ctx, target); err != nil {
 			glog.Infof("[feedback]hint for entry %d.%d not sent: %s\n", target.EntryId, target.Seq, feedbackErrorClass(err))
 		}
@@ -1058,6 +1128,9 @@ func (self *FeedbackService) sendHint(ctx context.Context, target *feedbackHintT
 	connectIds := make([]connect.Id, 0, len(sidecarIds))
 	for _, sidecarId := range sidecarIds {
 		connectIds = append(connectIds, connect.Id(sidecarId))
+	}
+	if self.restoreHeld(ctx) {
+		return nil
 	}
 	return self.deps.Push.HintSidecars(ctx, connectIds, hint)
 }

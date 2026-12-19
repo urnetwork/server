@@ -186,7 +186,7 @@ func TestFeedbackAutoTierClosedSchemaAndDedupe(t *testing.T) {
 
 		// a field the schema does not name is refused, so the tier carries no text
 		withText := map[string]any{}
-		data, _ := json.Marshal(testFeedbackReport("", "storage", "sync_stalled"))
+		data, _ := json.Marshal(testFeedbackReport("", "support_log", "events_dropped"))
 		json.Unmarshal(data, &withText)
 		clientRef := testFeedbackClientRef()
 		withText["client_ref"] = clientRef
@@ -195,20 +195,20 @@ func TestFeedbackAutoTierClosedSchemaAndDedupe(t *testing.T) {
 		if refused.Status != http.StatusUnprocessableEntity || refused.fields(t)["error"] != "field_not_allowed" || refused.fields(t)["field"] != "text" {
 			t.Fatalf("a report with text answered %d: %s", refused.Status, refused.Body)
 		}
-		badSeverity := testFeedbackReport(testFeedbackClientRef(), "storage", "sync_stalled")
+		badSeverity := testFeedbackReport(testFeedbackClientRef(), "support_log", "events_dropped")
 		badSeverity.Report.Severity = "catastrophic"
 		if refused := world.postReport(device, badSeverity.ClientRef, badSeverity); refused.Status != http.StatusUnprocessableEntity || refused.fields(t)["field"] != "report.severity" {
 			t.Fatalf("an unknown severity answered %d: %s", refused.Status, refused.Body)
 		}
 
-		first := testFeedbackReport(testFeedbackClientRef(), "storage", "sync_stalled")
+		first := testFeedbackReport(testFeedbackClientRef(), "support_log", "events_dropped")
 		created := world.postReport(device, first.ClientRef, first)
 		if created.Status != http.StatusCreated {
 			t.Fatalf("a report answered %d: %s", created.Status, created.Body)
 		}
 		entry := created.entry(t).Id
 		// the same fingerprint from the network coalesces into the item
-		second := testFeedbackReport(testFeedbackClientRef(), "storage", "sync_stalled")
+		second := testFeedbackReport(testFeedbackClientRef(), "support_log", "events_dropped")
 		coalesced := world.postReport(device, second.ClientRef, second)
 		if coalesced.Status != http.StatusOK || coalesced.entry(t).Id != entry || coalesced.fields(t)["coalesced"] != true {
 			t.Fatalf("a repeat answered %d: %s", coalesced.Status, coalesced.Body)
@@ -221,19 +221,19 @@ func TestFeedbackAutoTierClosedSchemaAndDedupe(t *testing.T) {
 		if count := testFeedbackColumn(t, world.ctx, entry, "occurrence_count"); count != "2" {
 			t.Fatalf("the item counts %s occurrences", count)
 		}
-		if fingerprint := testFeedbackColumn(t, world.ctx, entry, "fingerprint"); fingerprint != feedbackFingerprint(FeedbackProductUrnetwork, "storage", "sync_stalled") {
+		if fingerprint := testFeedbackColumn(t, world.ctx, entry, "fingerprint"); fingerprint != feedbackFingerprint(FeedbackProductUrnetwork, "support_log", "events_dropped") {
 			t.Fatalf("the item's fingerprint is %q", fingerprint)
 		}
 
 		// the auto tier needs feedback:auto, and a tagged token has none
 		tagged := world.tagged(networkId, memberId)
-		other := testFeedbackReport(testFeedbackClientRef(), "storage", "other_code")
+		other := testFeedbackReport(testFeedbackClientRef(), "support_log", "segment_unreadable")
 		if refused := world.postReport(tagged, other.ClientRef, other); refused.Status != http.StatusForbidden {
 			t.Fatalf("a report without feedback:auto answered %d", refused.Status)
 		}
 		// the indexer's report files in no member's thread, so no member's read sees it
 		indexer := world.senderOf(FeedbackAudience, networkId, nil, true, sidecar.AclFeedbackScopeAuto)
-		indexed := testFeedbackReport(testFeedbackClientRef(), "infer", "index_failed")
+		indexed := testFeedbackReport(testFeedbackClientRef(), "infer", "tee_refused")
 		indexed.Sender = &sidecar.SupportBodySender{Agent: "indexer", Where: "enclave"}
 		answered := world.postReport(indexer, indexed.ClientRef, indexed)
 		if answered.Status != http.StatusCreated {

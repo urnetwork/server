@@ -96,9 +96,10 @@ func TestFeedbackMessageTiersAndHeaders(t *testing.T) {
 
 func TestFeedbackReportSchemaIsClosed(t *testing.T) {
 	service := &FeedbackService{settings: DefaultFeedbackSettings()}
-	device := &FeedbackCaller{scopes: []string{sidecar.AclFeedbackScopeAuto}}
+	memberId := server.NewId()
+	device := &FeedbackCaller{MemberId: &memberId, scopes: []string{sidecar.AclFeedbackScopeAuto}}
 	parse := func(mutate func(fields map[string]any)) *feedbackInvalid {
-		report := testFeedbackReport(testFeedbackClientRef(), "storage", "sync_stalled")
+		report := testFeedbackReport(testFeedbackClientRef(), "support_log", "events_dropped")
 		data, _ := json.Marshal(report)
 		fields := map[string]any{}
 		json.Unmarshal(data, &fields)

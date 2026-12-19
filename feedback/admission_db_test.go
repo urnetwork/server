@@ -22,7 +22,7 @@ func testFeedbackConcurrentPosts(t testing.TB, world *testFeedbackWorld, device 
 	for _, ref := range refs {
 		var body any
 		if tier == sidecar.SupportTierAuto {
-			body = testFeedbackReport(ref, "storage", "sync_stalled")
+			body = testFeedbackReport(ref, "support_log", "events_dropped")
 		} else {
 			body = testFeedbackBody(ref, "", "Synthetic race.", "")
 		}
@@ -134,8 +134,8 @@ func TestFeedbackCoalescedReferenceExpires(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		world := newTestFeedbackWorld(t, nil, true)
 		device := world.device(server.NewId(), server.NewId())
-		first := testFeedbackReport(testFeedbackClientRef(), "storage", "sync_stalled")
-		second := testFeedbackReport(testFeedbackClientRef(), "storage", "sync_stalled")
+		first := testFeedbackReport(testFeedbackClientRef(), "support_log", "events_dropped")
+		second := testFeedbackReport(testFeedbackClientRef(), "support_log", "events_dropped")
 		created := world.postReport(device, first.ClientRef, first)
 		coalesced := world.postReport(device, second.ClientRef, second)
 		if created.Status != http.StatusCreated || coalesced.Status != http.StatusOK || coalesced.entry(t).Id != created.entry(t).Id {

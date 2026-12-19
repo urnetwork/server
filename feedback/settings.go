@@ -71,6 +71,10 @@ type FeedbackSettings struct {
 	// How often the host runs a retention pass.
 	SweepInterval time.Duration
 
+	// Operator names are bounded by the triage columns in bytes. Zero refuses writes.
+	TriageAuthorMaxLength int
+	// Bound each page of event bodies. Zero returns no events.
+	TriagePageMaxCount int
 	// A status's fixed_in: a release, next, or server:<date> (FB section 6).
 	FixedInMaxLength int
 	// An agent's registered name and where it runs, as a message's sender names them (§28.10).
@@ -81,6 +85,8 @@ type FeedbackSettings struct {
 	HintTimeout time.Duration
 	// How long a request's store work may take.
 	RequestTimeout time.Duration
+	// QD-076. The retry delay for new requests during a restore.
+	RestoreRetryAfter time.Duration
 }
 
 // The defaults.
@@ -121,11 +127,14 @@ func DefaultFeedbackSettings() *FeedbackSettings {
 		SweepBatchMaxCount:      500,
 		SweepInterval:           time.Hour,
 
-		FixedInMaxLength:    64,
-		AgentNameMaxLength:  128,
-		AgentWhereMaxLength: 128,
+		TriageAuthorMaxLength: 128,
+		TriagePageMaxCount:    50,
+		FixedInMaxLength:      64,
+		AgentNameMaxLength:    128,
+		AgentWhereMaxLength:   128,
 
-		HintTimeout:    5 * time.Second,
-		RequestTimeout: 30 * time.Second,
+		HintTimeout:       5 * time.Second,
+		RequestTimeout:    30 * time.Second,
+		RestoreRetryAfter: time.Minute,
 	}
 }
