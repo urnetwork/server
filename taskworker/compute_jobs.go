@@ -124,6 +124,7 @@ func startComputeJobsFromProcess(ctx context.Context, lifetime *sync.WaitGroup) 
 	// (BAL-M12-11, BAL-M12-12)
 	controller.InstallComputeAutoRenew()
 	controller.InstallComputeNotices()
+	controller.InstallComputeEnclaveWallet()
 	lifetime.Go(func() {
 		<-ctx.Done()
 		removeDeps()

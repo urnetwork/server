@@ -1402,6 +1402,8 @@ tables:
     columns:
       approval_id: compute-4
       approval_use: compute-4
+      balance_restart: compute-4
+      balance_stop_time: compute-4
       bootstrap_sha256: compute-4
       catalog_out: compute-4
       create_time: compute-4

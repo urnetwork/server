@@ -109,6 +109,7 @@ func (self RunOptions) Validate() error {
 // commands and integration harnesses share this runner so route construction,
 // readiness, warmup, metrics, and drain behavior cannot diverge.
 func Run(ctx context.Context, options RunOptions) error {
+	controller.InstallComputeEnclaveWallet()
 	startStatsPusher := options.StartStatsPusher
 	if startStatsPusher == nil {
 		startStatsPusher = server.StartStatsPusher

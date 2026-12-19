@@ -240,6 +240,7 @@ func NewHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSetti
 	}
 	engine, err := computeservice.NewComputeEngine(ctx, host, hostComputeSettings(settings.Compute), &computeservice.ComputeEngineDeps{
 		EnclaveInstallation: deps.Enclaves,
+		EnclaveRecoveryHeld: self.recoveryHeld,
 		SearchRecoveryHeld:  self.recoveryHeld,
 		Policy:              deps.Policy,
 		ProviderHttpClient:  deps.ProviderHttpClient,

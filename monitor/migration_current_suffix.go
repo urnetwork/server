@@ -1280,6 +1280,7 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		competitionSidecarSourceMigrationContracts(),
 		computePaygoMigrationContracts(),
 		computeOverrunMigrationContracts(),
+		computeEnclaveBalanceMigrationContracts(),
 		computePaymentMigrationContracts(),
 		mailDnsMigrationContracts(),
 		feedbackMigrationContracts(),

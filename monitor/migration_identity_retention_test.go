@@ -188,6 +188,7 @@ func TestMigrationCurrentSuffixContractsEmitInVersionOrder(t *testing.T) {
 		competitionSidecarSourceMigrationContracts(),
 		computePaygoMigrationContracts(),
 		computeOverrunMigrationContracts(),
+		computeEnclaveBalanceMigrationContracts(),
 		computePaymentMigrationContracts(),
 		mailDnsMigrationContracts(),
 		feedbackMigrationContracts(),
