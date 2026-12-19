@@ -384,6 +384,22 @@ func peerConnectionTeardownStalledStage(line string) string {
 
 // the §4 taxonomy. Order matters: first match wins.
 var logClasses = []logClass{
+	// NewMailDnsJob emits only this reason for a tripped repair breaker.
+	// Accept its glog error directly or in warpctl's source envelope.
+	{name: "mail-dns-repair-breaker", services: []string{"taskworker"},
+		re: regexp.MustCompile(
+			`^(?:E[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6} +[0-9]+ mail_dns_job_model\.go:[1-9][0-9]*\] ` +
+				`|(?:\[[A-Za-z0-9._-]+\])?\[taskworker\](?:\[g[0-9]+\])?(?:\[cid:[0-9a-f]{12}\])?\[E\]` +
+				logTimestampRe.String() + `\[mail_dns_job_model\.go:[1-9][0-9]*\])\[maildns\] repair_breaker$`),
+		sample:        func(string) string { return "[maildns] repair_breaker" },
+		frame:         func(string) string { return "" },
+		rateThreshold: 1, tier: tierPage, playbook: "SIGNALS.md §34.1",
+		meaning:   "The mail records breaker blocked repairs of one kind.",
+		mechanism: "Too many networks needed the same repair in a single pass.",
+		context:   "Repeated diagnostics may describe the same fault. The count measures lines.",
+		action:    "Keep the blocked repairs on hold. Check the writer and expected record set for a shared fault.",
+		verify:    "Identify the fault before resuming repairs. Verify the next pass against the expected records.",
+	},
 	// The fixed webhook refusal header owns classification before arbitrary
 	// loader-error details can match a generic resource or transport class.
 	{name: "payment-webhook-refused", re: paymentWebhookRefusedRe,

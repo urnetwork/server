@@ -15,57 +15,149 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
-// The DNS canary already checks the parent DS. Its hourly mail check retains
-// the last findings between runs, so a minute tick cannot clear an outage.
+// The DNS canary ticks every minute. Only fresh hourly observations count
+// toward §19.8's two failures, even if the same record occurs in two sets.
 type mailDnsMonitor struct {
 	stateLock sync.Mutex
 	next      time.Time
+	checking  bool
+	records   map[mailDnsRecord]mailDnsWindow
 	findings  []finding
+}
+
+// Names identify checks only in memory. Never put them or the raw answers in a page.
+type mailDnsRecord struct {
+	root, owner, rrtype, kind string
+}
+
+// Keep the last good cache lifetime and both post-expiry observations for one record.
+type mailDnsWindow struct {
+	ttl     time.Duration
+	until   time.Time
+	first   *time.Time
+	failing bool
+	alarm   bool
+}
+
+// Use the replaced answer and the negative-cache TTL. A continuing
+// failure must not restart the grace period on each hourly observation.
+func (self mailDnsWindow) observe(now time.Time, kind string, evidence model.MailDnsEvidence, settings *model.MailDnsSettings) mailDnsWindow {
+	validators := evidence.Validators
+	failed := len(evidence.Authorities) == 0 || validators[0].State != "ok" && validators[1].State != "ok"
+	bogus := validators[0].State == "bogus" && validators[1].State == "bogus"
+	var ttl time.Duration
+	cache := func(answer model.MailDnsObservation) {
+		ttl = max(ttl, answer.ReplacedTtl, min(answer.SoaMinimum, answer.SoaTtl))
+	}
+	for _, answer := range evidence.Authorities {
+		failed = failed || answer.State != "ok"
+		// The reader copies one validator into Authorities for external
+		// platform names. That copy cannot confirm a bogus chain.
+		bogus = bogus || kind != "platform" && answer.State == "bogus"
+		cache(answer)
+	}
+	for _, answer := range validators {
+		cache(answer)
+	}
+	ttl = min(ttl, settings.GraceLimit)
+	if !failed {
+		return mailDnsWindow{ttl: ttl}
+	}
+	if bogus {
+		// A confirmed broken chain in our zone is an immediate outage (§15.9.1).
+		return mailDnsWindow{failing: true, alarm: true}
+	}
+	if !self.failing {
+		self.failing = true
+		self.until = now.Add(max(self.ttl, ttl))
+	}
+	// These are the rota's hourly checks (§19.8). The six-hour
+	// transport hold in §15.9.1 applies to a person's prompt.
+	if !self.alarm && !now.Before(self.until) {
+		if self.first == nil {
+			self.first = &now
+		} else if now.Sub(*self.first) >= settings.FirstRetry {
+			self.alarm = true
+		}
+	}
+	return self
 }
 
 // Reuse the current findings until the next scheduled observation.
 func (self *mailDnsMonitor) check(ctx context.Context, settings *dnsservice.DnsSettings, now time.Time) []finding {
+	return self.checkWith(ctx, settings, now, model.MailDnsReaderFor)
+}
+
+// Read each configured root outside the state lock. Publish only completed checks.
+func (self *mailDnsMonitor) checkWith(ctx context.Context, settings *dnsservice.DnsSettings, now time.Time, readerFor func(string, *dnsservice.DnsSettings) model.MailDnsReader) []finding {
 	self.stateLock.Lock()
-	if now.Before(self.next) {
+	if ctx.Err() != nil || self.checking || now.Before(self.next) {
 		findings := slices.Clone(self.findings)
 		self.stateLock.Unlock()
 		return findings
 	}
-	self.next = now.Add(model.DefaultMailDnsSettings().MonitorInterval)
+	self.checking = true
+	prior := self.records
 	self.stateLock.Unlock()
+
+	limits := model.DefaultMailDnsSettings()
+	records := map[mailDnsRecord]mailDnsWindow{}
 	var findings []finding
 	for _, root := range settings.Roots {
-		reader := model.MailDnsReaderFor(root, settings)
+		reader := readerFor(root, settings)
 		if reader == nil {
+			// Losing an observation cannot clear an existing incident.
+			for key, window := range prior {
+				if key.root == root {
+					records[key] = window
+					if window.alarm {
+						findings = append(findings, sharedMailDnsFinding())
+					}
+				}
+			}
 			continue
 		}
-		findings = append(findings, checkSharedMailDns(ctx, root, settings, reader)...)
+		observed := func(key mailDnsRecord, evidence model.MailDnsEvidence) bool {
+			window := prior[key].observe(now, key.kind, evidence, limits)
+			records[key] = window
+			return window.alarm
+		}
+		findings = append(findings, checkSharedMailDns(ctx, root, settings, reader, observed)...)
 	}
 	self.stateLock.Lock()
-	self.findings = slices.Clone(findings)
-	self.stateLock.Unlock()
-	return findings
+	defer self.stateLock.Unlock()
+	self.checking = false
+	if ctx.Err() == nil {
+		self.next = now.Add(limits.MonitorInterval)
+		self.records = records
+		// Page once per shared outage. Keep independent per-record windows.
+		self.findings = slices.Clone(findings[:min(1, len(findings))])
+	}
+	return slices.Clone(self.findings)
+}
+
+// The page describes the operator action without identifying a sender or a site.
+func sharedMailDnsFinding() finding {
+	return finding{probeId: dnsCanaryProbeId, tier: tierPage, class: "mail-dns-platform",
+		target: "shared mail DNS", sustain: 1, symptom: "Shared mail DNS does not match the published settings",
+		playbook: "DESIGN.md §15.9.1"}
 }
 
 // Compare the platform's expected mail records with the observations from the supplied reader.
-func checkSharedMailDns(ctx context.Context, root string, settings *dnsservice.DnsSettings, reader model.MailDnsReader) []finding {
+func checkSharedMailDns(ctx context.Context, root string, settings *dnsservice.DnsSettings, reader model.MailDnsReader, report func(mailDnsRecord, model.MailDnsEvidence) bool) []finding {
 	var findings []finding
 	read := func(owner, rrtype, want, kind string) {
 		q := model.MailDnsQuestion{Domain: strings.TrimSuffix(root, "."), Owner: owner, Type: rrtype, Want: want, Kind: kind}
-		evidence := reader.ReadMailRecord(ctx, q)
-		failed := len(evidence.Authorities) == 0
-		for _, reply := range evidence.Authorities {
-			failed = failed || reply.State != "ok"
-		}
-		if failed || evidence.Validators[0].State != "ok" && evidence.Validators[1].State != "ok" {
-			findings = append(findings, finding{probeId: dnsCanaryProbeId, tier: tierPage, class: "mail-dns-platform",
-				target: owner + " " + rrtype, sustain: 1, symptom: "Shared mail DNS does not match the published settings",
-				playbook: "DESIGN.md §15.9.1"})
+		key := mailDnsRecord{root: root, owner: owner, rrtype: rrtype, kind: kind}
+		if report(key, reader.ReadMailRecord(ctx, q)) {
+			findings = append(findings, sharedMailDnsFinding())
 		}
 	}
 	sets, err := model.DnsRootRecords(root, settings)
 	if err != nil {
-		return []finding{{probeId: dnsCanaryProbeId, tier: tierPage, class: "mail-dns-platform", target: root, sustain: 1, symptom: "Invalid root mail policy"}}
+		invalid := sharedMailDnsFinding()
+		invalid.symptom = "Invalid root mail policy"
+		return []finding{invalid}
 	}
 	for _, set := range sets {
 		if len(set.Rdata) == 0 || set.Type != dns.TypeMX && set.Type != dns.TypeTXT || set.Owner == "_psl."+root {
