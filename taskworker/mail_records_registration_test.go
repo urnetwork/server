@@ -1,5 +1,5 @@
 // Check the mail records worker registration and startup schedule on both sides of the migration marker.
-package taskworker
+package taskworker_test
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/task"
+	"github.com/urnetwork/server/taskworker"
 	"github.com/urnetwork/server/taskworker/work"
 )
 
@@ -17,14 +18,14 @@ import (
 func TestMailDnsWorkerRegistration(t *testing.T) {
 	ctx := context.Background()
 	name := task.NewTaskTargetWithPost(work.MailRecords, work.MailRecordsPost).TargetFunctionName()
-	for _, profile := range []WorkloadProfile{WorkloadProfileProduction, WorkloadProfileSubnetOperator} {
-		worker, err := InitTaskWorkerForProfile(ctx, nil, profile)
+	for _, profile := range []taskworker.WorkloadProfile{taskworker.WorkloadProfileProduction, taskworker.WorkloadProfileSubnetOperator} {
+		worker, err := taskworker.InitTaskWorkerForProfile(ctx, nil, profile)
 		if err != nil {
 			t.Fatal(err)
 		}
 		registered := worker.HasTarget(name)
 		worker.Close()
-		if registered != (profile == WorkloadProfileProduction) {
+		if registered != (profile == taskworker.WorkloadProfileProduction) {
 			t.Fatalf("profile %q has mail records target %v", profile, registered)
 		}
 	}
@@ -38,7 +39,7 @@ func TestMailDnsWorkerRegistration(t *testing.T) {
 			wantSeconds = int(model.DefaultMailDnsSettings().WorkerTimeout / time.Second)
 		}
 		for range 2 {
-			initTaskSchedule(ctx)
+			taskworker.InitTaskScheduleForTest(ctx)
 			var count, seconds int
 			server.Db(ctx, func(conn server.PgConn) {
 				server.Raise(conn.QueryRow(ctx, `
