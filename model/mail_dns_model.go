@@ -127,6 +127,8 @@ type MailDnsQuestion struct {
 	Want    string
 	Kind    string
 	Private bool
+	// A former owner's public record requires DNS evidence only.
+	Departed bool
 }
 
 // Capture an answer and the positive or negative cache lifetimes that may delay a change.

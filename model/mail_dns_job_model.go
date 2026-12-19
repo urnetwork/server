@@ -3,6 +3,7 @@ package model
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,6 +33,8 @@ type MailDnsJob struct {
 	Reader   MailDnsReader
 	Alarm    func(reason string, page bool)
 	KeyHint  func(context.Context, server.Id, time.Time) error
+	// Only the worker supplies public addresses for strict custom domains.
+	Interfaces func(int) []server.ServicesMailInterface
 }
 
 // Wire the supplied DNS reader to the default policy and notification hooks.
@@ -173,6 +176,115 @@ func (self *MailDnsJob) write(ctx context.Context, networkId server.Id, root str
 	return err
 }
 
+// A departure is complete only when every source confirms absence or
+// the same complete replacement, without any old value left in the set.
+func mailDnsRemoved(want string, evidence MailDnsEvidence) bool {
+	if want == "" || len(evidence.Authorities) == 0 {
+		return false
+	}
+	first := evidence.Authorities[0]
+	switch first.State {
+	case "missing":
+		if first.Reason != "no_record" || first.Have != "" {
+			return false
+		}
+	case "wrong":
+		lines := strings.Split(first.Have, "\n")
+		if first.Reason != "unexpected_value" || first.Have == "" ||
+			slices.Contains(lines, "") || mailDnsCanonicalValues(lines) != first.Have {
+			return false
+		}
+		for _, old := range strings.Split(want, "\n") {
+			if old == "" || slices.Contains(lines, old) {
+				return false
+			}
+		}
+	default:
+		return false
+	}
+	for _, answers := range [][]MailDnsObservation{evidence.Authorities, evidence.Validators[:]} {
+		for _, answer := range answers {
+			if answer.State != first.State || answer.Reason != first.Reason || answer.Have != first.Have {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// Query public DNS only, without a live domain grant or any sender probe.
+// Keep the original token and cutoff for managed withdrawal on day 90.
+func (self *MailDnsJob) watchDepartures(ctx context.Context, snapshot *mailDnsSnapshot, reader MailDnsReader, now time.Time) {
+	if reader == nil {
+		return
+	}
+	for _, row := range snapshot.checks {
+		if ctx.Err() != nil || !row.departure(self.Settings, now) {
+			continue
+		}
+		var reverified bool
+		server.Db(ctx, func(conn server.PgConn) {
+			reverified = mailDnsReverified(ctx, conn, row.domain)
+		})
+		if reverified {
+			continue
+		}
+		evidence := reader.ReadMailRecord(ctx, MailDnsQuestion{
+			Kind: "custom", Domain: row.domain, Owner: row.Owner,
+			Type: row.Type, Want: row.Want, Departed: true,
+		})
+		if ctx.Err() != nil || !mailDnsRemoved(row.Want, evidence) {
+			continue
+		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			lockNetworkDomainInTx(ctx, tx, row.domain)
+			if mailDnsReverified(ctx, tx, row.domain) {
+				return
+			}
+			server.RaisePgResult(tx.Exec(ctx, `
+				UPDATE mail_dns_check SET reason='delegation_removed', have='', last_check_time=$7
+				WHERE network_id=$1 AND domain=$2 AND owner=$3 AND rrtype=$4
+					AND kind='custom' AND depart_time=$5 AND want=$6 AND reason='remove_delegation'
+			`, snapshot.networkId, row.domain, row.Owner, row.Type, row.departTime, row.Want, now))
+		}, server.TxReadCommitted)
+	}
+}
+
+// An unavailable check cannot replace an existing failure with a pass,
+// change its retry history or renew a previously successful observation.
+func (self *mailDnsCheck) recordFinding(settings *MailDnsSettings, now time.Time, finding MailDnsObservation) time.Time {
+	if finding.State == "unreachable" {
+		if self.firstFail != nil && self.State != "unreachable" {
+			return now.Add(settings.FirstRetry)
+		}
+		if finding.Reason == "checks_unconfigured" || finding.Reason == "addresses_unavailable" {
+			if self.firstFail == nil {
+				self.State, self.Reason, self.lastCheck = finding.State, finding.Reason, now
+				self.Have = ""
+			}
+			return now.Add(settings.FirstRetry)
+		}
+	}
+	self.observe(settings, now, finding)
+	return self.nextCheck(settings)
+}
+
+// Do not infer recovery from a partial lookup, even during cache grace.
+// A single differing validator still cannot establish a new fault.
+func (self *mailDnsCheck) checkEvidence(settings *MailDnsSettings, now time.Time, evidence MailDnsEvidence) MailDnsObservation {
+	if self.firstFail != nil {
+		for _, set := range [][]MailDnsObservation{evidence.Authorities, evidence.Validators[:]} {
+			for _, observation := range set {
+				if observation.State == "" || observation.State == "unreachable" {
+					return MailDnsObservation{State: "unreachable", Reason: "transport"}
+				}
+			}
+		}
+	}
+	self.cacheGrace(settings, now, evidence)
+	return self.finding(now, evidence)
+}
+
 // Snapshot one network's targets before reading DNS and reconciling the answers.
 func (self *MailDnsJob) check(ctx context.Context, networkId server.Id, root string, pass *MailDnsPass, now time.Time) error {
 	var snapshot *mailDnsSnapshot
@@ -191,14 +303,15 @@ func (self *MailDnsJob) check(ctx context.Context, networkId server.Id, root str
 		})
 		return nil
 	}
-	snapshot.addCustomDomains(ctx)
+	snapshot.addCustomDomains(ctx, self)
 	reader := self.readerForCheck()
+	self.watchDepartures(ctx, snapshot, reader, now)
 	due := now.Add(self.Settings.Daily)
 	observed := map[mailDnsKey]*mailDnsCheck{}
 	before, after := map[string]bool{}, map[string]bool{}
 	notify := false
 	for _, check := range snapshot.checks {
-		if check.persistent(self.Settings) {
+		if check.departTime == nil && check.persistent(self.Settings) {
 			before[check.domain] = true
 		}
 	}
@@ -207,7 +320,7 @@ func (self *MailDnsJob) check(ctx context.Context, networkId server.Id, root str
 			continue
 		}
 		check := snapshot.checks[target.id()]
-		if check == nil {
+		if check == nil || check.departTime != nil {
 			check = &mailDnsCheck{domain: target.Domain, kind: target.Kind}
 		} else if check.kind == "custom" && target.Type == "TXT" && strings.HasPrefix(target.Owner, "_dmarc.") && check.Want != "" {
 			target.Want = check.Want
@@ -226,13 +339,13 @@ func (self *MailDnsJob) check(ctx context.Context, networkId server.Id, root str
 			finding = MailDnsObservation{State: "by_design", Reason: "no_receiver"}
 		case target.Kind == "custom" && target.Type == "TXT" && target.Want == "":
 			finding = MailDnsObservation{State: "note", Reason: "customer_spf"}
+		case target.Kind == "custom" && (target.Type == "A" || target.Type == "AAAA") && target.Want == "":
+			finding = MailDnsObservation{State: "unreachable", Reason: "addresses_unavailable"}
 		case reader == nil:
-			// No configured authority or validator is never a passing answer.
-			finding = MailDnsObservation{State: "by_design", Reason: "checks_unconfigured"}
+			finding = MailDnsObservation{State: "unreachable", Reason: "checks_unconfigured"}
 		default:
 			evidence := reader.ReadMailRecord(ctx, target.MailDnsQuestion)
-			check.cacheGrace(self.Settings, now, evidence)
-			finding = check.finding(now, evidence)
+			finding = check.checkEvidence(self.Settings, now, evidence)
 			if target.Kind == "custom" && target.Type == "TXT" && strings.HasPrefix(target.Owner, "_dmarc.") {
 				judgeMailDmarc(check, &finding)
 			}
@@ -247,11 +360,11 @@ func (self *MailDnsJob) check(ctx context.Context, networkId server.Id, root str
 				}
 			}
 		}
-		check.observe(self.Settings, now, finding)
+		next := check.recordFinding(self.Settings, now, finding)
 		if check.persistent(self.Settings) {
 			after[check.domain] = true
 		}
-		if next := check.nextCheck(self.Settings); next.Before(due) {
+		if next.Before(due) {
 			due = next
 		}
 		observed[target.id()] = check
@@ -259,10 +372,15 @@ func (self *MailDnsJob) check(ctx context.Context, networkId server.Id, root str
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if snapshot.addresses != snapshot.publicAddresses(self) {
+		return ErrMailDnsPending
+	}
 	written := false
 	server.Tx(ctx, func(tx server.PgTx) {
 		written = false
-		lockDnsZoneInTx(ctx, tx, root, networkId)
+		if !slices.EqualFunc(snapshot.domains, snapshot.customScopes(ctx, tx, true), sameMailDnsScope) {
+			return
+		}
 		tag := server.RaisePgResult(tx.Exec(ctx, `
 			UPDATE network_dns_zone SET mail_records_due = CASE WHEN EXISTS (
 				SELECT 1 FROM network_domain d WHERE d.network_id = $1 AND d.mail_poll_until > $5
@@ -272,15 +390,14 @@ func (self *MailDnsJob) check(ctx context.Context, networkId server.Id, root str
 			return
 		}
 		delegated := map[string]bool{}
+		for _, domain := range snapshot.domains {
+			if !domain.invalid && domain.mode == "cname" && len(snapshot.selectors[domain.domain]) == 0 {
+				// The other policy records cannot vouch for a missing selector.
+				delegated[domain.domain] = false
+			}
+		}
 		for _, check := range observed {
 			if check.kind == "custom" {
-				var verified bool
-				server.Raise(tx.QueryRow(ctx, `
-					SELECT EXISTS(SELECT 1 FROM network_domain WHERE network_id = $1 AND domain = $2 AND verify_time IS NOT NULL)
-				`, networkId, check.domain).Scan(&verified))
-				if !verified {
-					continue
-				}
 				if check.applyGroup() == "delegate" {
 					all, found := delegated[check.domain]
 					delegated[check.domain] = (!found || all) && check.State == "ok"
@@ -311,7 +428,9 @@ func (self *MailDnsJob) check(ctx context.Context, networkId server.Id, root str
 			}
 		}
 		for domain := range before {
-			if !after[domain] {
+			if !after[domain] && !slices.ContainsFunc(snapshot.domains, func(row mailDnsScope) bool {
+				return row.domain == domain && row.invalid
+			}) {
 				mailDnsEvent(ctx, tx, networkId, "clear", nil)
 			}
 		}
@@ -319,7 +438,7 @@ func (self *MailDnsJob) check(ctx context.Context, networkId server.Id, root str
 	}, server.TxReadCommitted)
 	if written {
 		for _, row := range observed {
-			if row.kind == "custom" && row.Owner == "_dmarc."+row.domain+"." {
+			if row.kind == "custom" && row.State != "unreachable" && row.lastCheck.Equal(now) && row.Owner == "_dmarc."+row.domain+"." {
 				if err := self.settleMailDmarc(ctx, networkId, root, row, now); err != nil {
 					return err
 				}
