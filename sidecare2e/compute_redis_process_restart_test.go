@@ -19,6 +19,7 @@ import (
 
 	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
 	computeledger "github.com/urnetwork/sidecar/controller"
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/sidecartest/localstack"
@@ -80,6 +81,23 @@ func TestE2eComputeLedgerAfterRedisProcessRestart(t *testing.T) {
 			checkRows()
 			requireComputeRedisRestartProjection(ctx, world, networkId, "before restart", credits, fee, reserve, "1")
 			if restart {
+				// PAY-7 must keep the very same incident when the ledger's
+				// private Redis process and all its projections disappear.
+				db, err := world.env.Db()
+				if err != nil {
+					t.Fatal(err)
+				}
+				stop := computeservice.NewComputeChainStop(db)
+				before, err := stop.Status(ctx)
+				if err != nil || before == nil || before.Revision%2 != 0 {
+					t.Fatalf("expected an open payment gate: %+v, %v", before, err)
+				}
+				incident, err := stop.Set(ctx, "operator-one", "private projection loss")
+				if err != nil || incident == nil || incident.Revision != before.Revision+1 {
+					t.Fatalf("set payment stop before Redis restart: %+v, %v", incident, err)
+				}
+				config := userPayGammaConfig(t)
+				requireUserPayStopped(ctx, t, stop, config, incident)
 				restartComputeRedis(ctx, t, dir, namespace)
 				checkRows()
 				for _, id := range []sidecar.Id{networkId, controlId} {
@@ -87,6 +105,12 @@ func TestE2eComputeLedgerAfterRedisProcessRestart(t *testing.T) {
 					if err != nil || projection == nil || projection.Present {
 						t.Fatalf("the restarted Redis still has network %s's old projection: %+v, %v", id, projection, err)
 					}
+				}
+				fresh := computeservice.NewComputeChainStop(db)
+				requireUserPayStopped(ctx, t, fresh, config, incident)
+				keys, proof := clearUserPayIncident(ctx, t, fresh, incident)
+				if _, err := fresh.Clear(ctx, keys, proof); err == nil {
+					t.Fatal("an old approval was accepted after the stop cleared")
 				}
 				if block.currentRun() != broker {
 					t.Fatal("the broker's run changed during the Redis restart")
