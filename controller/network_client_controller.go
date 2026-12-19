@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/server"
@@ -398,9 +399,10 @@ func freshProviderEgressLocationForConnection(
 // Stores where a connection is. The precedence is connect/GEOMAP.md §6: the
 // client's derived location, while it has one -- the sweep removes a row a
 // day after the derivation that wrote it, so a row that is present is fresh
-// -- then a fresh egress probe (subject to probedLocationPreferred), then the
-// mmdb lookup on the control ip, which is the genesis every derivation starts
-// from.
+// -- and while it stays in the country a fresh probe observed, or with no
+// probe in the lookup's country (derivedLocationRefusal); then a fresh egress
+// probe (subject to probedLocationPreferred), then the mmdb lookup on the
+// control ip, which is the genesis every derivation starts from.
 func SetConnectionLocation(
 	ctx context.Context,
 	connectionId server.Id,
@@ -517,7 +519,23 @@ func SetConnectionLocation(
 			return true
 		}
 		if derived := derivedLocation(); derived != nil {
-			if setDerivedLocation(derived) {
+			if refusal := derivedLocationRefusal(derived, location, egress); refusal != "" {
+				// the probe or the lookup locates the connection, as if
+				// there were no derived location
+				connectionDerivedLocationRefusals.WithLabelValues(refusal).Inc()
+				egressCountryCode := ""
+				if egress != nil {
+					egressCountryCode = egress.CountryCode
+				}
+				glog.Infof(
+					"[ncc][%s]derived location in %q refused (%s): the lookup places the connection in %q, a fresh probe in %q; using the probe or mmdb\n",
+					connectionId,
+					derived.CountryCode,
+					refusal,
+					location.CountryCode,
+					egressCountryCode,
+				)
+			} else if setDerivedLocation(derived) {
 				return nil
 			}
 		}
@@ -589,6 +607,61 @@ func SetConnectionLocation(
 		return err
 	}
 	return nil
+}
+
+// The reasons derivedLocationRefusal refuses a derived location for.
+const (
+	// no fresh probe, and the derived place is in another country than the
+	// lookup of the connection's address
+	derivedLocationRefusalUnprobedCrossing = "unprobed_crossing"
+	// a fresh probe observed the exit in another country than the derived
+	// place
+	derivedLocationRefusalProbeDisagrees = "probe_disagrees"
+	// the derived row names no country the location table knows
+	derivedLocationRefusalNoCountry = "no_country"
+)
+
+var connectionDerivedLocationRefusals = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Name: "urnetwork_connection_derived_location_refusals",
+	Help: "Provider connections located without their derived (ping-solved) location, by reason: unprobed_crossing for a derived place in another country than the lookup of the connection's address with no fresh probe to agree, probe_disagrees for one in another country than a fresh probe observed the exit in, no_country for a derived row that names no country",
+}, []string{"reason"})
+
+func init() {
+	prometheus.MustRegister(connectionDerivedLocationRefusals)
+}
+
+// Why a connection may not be listed at its client's derived location, or ""
+// when it may (owner decision 2026-12-18, (d)). The derivation solves where
+// the device sits from its pings (connect/GEOMAP.md §5); a fit that crosses a
+// country border is listed only when a fresh egress probe agrees, since the
+// probe is where the traffic exits and a country is what a caller asks for.
+// With a fresh probe the derived place must be in the probe's country,
+// whatever the lookup says. Without one it must be in the lookup's country,
+// the place the connection's address states: an unprobed fit that crosses it
+// once listed whole fleets across a border on residuals of thousands of
+// kilometres (GEOMAP §5.4 sets no residual bound). A refused connection is
+// located by the probe or the lookup, as one without a derived location is.
+// stated is the lookup's location, never nil; egress is the fresh probe, or
+// nil.
+func derivedLocationRefusal(
+	derived *model.DerivedLocation,
+	stated *model.Location,
+	egress *model.ProviderEgressLocation,
+) string {
+	derivedCountryCode := strings.TrimSpace(derived.CountryCode)
+	if derivedCountryCode == "" {
+		return derivedLocationRefusalNoCountry
+	}
+	if egress != nil {
+		if !strings.EqualFold(egress.CountryCode, derivedCountryCode) {
+			return derivedLocationRefusalProbeDisagrees
+		}
+		return ""
+	}
+	if !strings.EqualFold(stated.CountryCode, derivedCountryCode) {
+		return derivedLocationRefusalUnprobedCrossing
+	}
+	return ""
 }
 
 // probedLocationPreferred decides whether the probed egress location should be

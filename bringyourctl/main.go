@@ -51,6 +51,7 @@ Usage:
     bringyourctl db scrub-network-create-secrets [--after=<event_id>] [--through=<event_id>] [--batch=<n>] [--batch-pause=<duration>] [(--apply --expect=<digest>)]
     bringyourctl db key-history-floor [--rollback | --restore]
     bringyourctl db close-evidence-retention [--mode=<mode>] [--max-rows-per-second=<n>] [--remove]
+    bringyourctl db contract-origin-unlink [--mode=<mode>] [--max-rows-per-second=<n>] [--age-days=<n>] [--remove]
     bringyourctl db usage-archive-export [--mode=<mode>] [--close-time-floor=<date>] [--max-weeks-per-pass=<n>] [--remove]
     bringyourctl db reindex-index <index> [--dry-run] [--lock-timeout=<duration>] [--timeout=<duration>] [--parallel=<n>]
     bringyourctl db drop-escrow-balance-index [--dry-run] [--lock-wait=<duration>] [--attempts=<n>] [--retry-interval=<duration>]
@@ -83,10 +84,11 @@ Usage:
     bringyourctl stats add-sample
     bringyourctl locations add-default [-a]
     bringyourctl network find [--user_auth=<user_auth>] [--network_name=<network_name>]
-    bringyourctl network remove --network_id=<network_id> --user_id=<user_id>
+    bringyourctl network remove --network_id=<network_id> --user_id=<user_id> [--dry-run | --expect=<digest>]
     bringyourctl network cleanup-deleted [--network_ids=<network_ids>] [--ids_file=<path>] [--page=<count>] [--count_chunk=<count>] [--count_statement_timeout=<duration>] [--client_batch=<count>] [--row_batch=<count>] [--network_pause=<duration>] [--start_after=<network_id>] [--max_networks=<count>] [--run_tag=<tag>] [--skip_counts=<labels>] [(--commit --expect=<digest>)]
     bringyourctl network client-limit --network_id=<network_id> [--set=<limit> | --clear]
     bringyourctl network founder --network_id=<network_id>
+    bringyourctl network founder --network_id=<network_id> --grant [(--commit --expect=<digest>)]
     bringyourctl network embed --network_id=<network_id> [--enable [--client-limit=<limit>] | --disable]
     bringyourctl network embed-starter --network_id=<network_id>
     bringyourctl network embed-starter --network_id=<network_id> --monthly-bytes=<bytes> --client-limit=<limit> [--months=<months>] [(--commit --expect=<digest>)]
@@ -146,6 +148,8 @@ Usage:
     bringyourctl payins release --week=<week> --coin=<coin>
     bringyourctl payins settle --transfer=<transfer> (--sent=<txid> | --not-sent)
 		bringyourctl wallets sync-circle
+    bringyourctl wallets remove-refused-key --key=<key> [(--commit --expect=<digest>)]
+    bringyourctl wallets disconnect --network_id=<network_id> [(--commit --expect=<digest>)]
     bringyourctl contracts repair-expiry-route-check
     bringyourctl contracts repair-expiry --private-stdin [--apply]
     bringyourctl contracts repair-redis-expiry --private-stdin [--apply]
@@ -216,6 +220,8 @@ Usage:
     bringyourctl grafana test-alert [--grafana_url=<grafana_url>]
     bringyourctl crash-reports list [--since=<since>] [--limit=<n>]
     bringyourctl crash-reports get <report_id>
+    bringyourctl feedback-logs list [--since=<since>] [--limit=<n>]
+    bringyourctl feedback-logs get <feedback_id> [--out=<path>]
     bringyourctl log id-hash [--at=<at>] <identifier>...
     bringyourctl log unchecked-audit --revoked=<path> [--samples=<path>]
 
@@ -310,16 +316,25 @@ Options:
                    db usage-archive-export, set
                    the export control's mode: on drops exported, verified
                    weeks early, dry_run verifies them and keeps them, off
-                   drops nothing early from the next retention pass.
+                   drops nothing early from the next retention pass. With
+                   db contract-origin-unlink, set the unlink's mode: off,
+                   dry_run (reads and counts, changes nothing) or on, from
+                   its next batch.
     --max-rows-per-second=<n>  With db close-evidence-retention, set the
                    brake's rate: rows deleted a second, at most 5000; 0 stops
-                   the deletes.
+                   the deletes. With db contract-origin-unlink, the contracts
+                   read a second, at most 5000; 0 is off.
                    With db contract-legacy-export capture, the rows staged a
                    second (default 30000).
     --remove       With db close-evidence-retention, delete the brake, so the
                    code's default rate (1000 a second) applies. With db
                    usage-archive-export, delete the export control, so no
-                   week of the usage archive drops before its 52 weeks.
+                   week of the usage archive drops before its 52 weeks. With
+                   db contract-origin-unlink, delete the control, so the
+                   code's settings apply (mode off).
+    --age-days=<n> With db contract-origin-unlink, the window in whole days
+                   (14 to 91): a contract keeps its origin until this long
+                   past its creation and its close.
     --close-time-floor=<date>  With db usage-archive-export, the close time
                    floor (YYYY-MM-DD, UTC), or rolling for none: a week leaves
                    early only when it ends by the floor and every row closed
@@ -419,6 +434,12 @@ Options:
                    (lowercase).
     --status=<status>  With network embed-requests, only the requests in
                    this state: pending, approved, declined or accepted.
+    --grant        With network founder, put the network on the Pro (Founder)
+                   plan, the owner's grant: an active row, basis owner_grant,
+                   1000 active hosted proxies. Only for a live network that
+                   holds Pro, has a paid Pro period (a store or crypto purchase,
+                   or a redeemed paid code whose balance is Pro) and has no
+                   Founder row. A dry run unless --commit.
     --stop         With network embed-starter, end the monthly allowance's
                    term now; this month's grant runs to its end.
     --disable      Disable Embed for the network and return it to the default
@@ -460,7 +481,8 @@ Options:
     --return-tx=<return_tx>  With crypto refund or crypto return, the outgoing transaction the owner sent the coins back in.
     --receipt=<receipt>  With crypto return, a held receipt of the crypto rail as crypto show prints it: <tx>/<output>, with --asset.
     --usdc-tx=<signature>  With crypto return, the Solana transaction signature of a USDC payment recorded unfulfilled (no_intent or underpaid).
-    --expect=<digest>  The digest the account-points backfill-blocks, network sign-out-all, network trim-proxies, balance move-redeemed, balance grant, pro cycle-grant, network embed-starter, network embed-approve, network embed-decline, crypto credit-usdc, crypto refund, crypto return, payouts close-attempted, contracts close-due, reengagement suppress, db scrub-network-create-secrets, db contract-legacy-settle, network reindex-names, payments goodwill or oauth client-delete dry run printed; --commit and --apply refuse any other census.
+    --key=<key>  With wallets remove-refused-key, an ed25519 key the wallet checks refuse (a small-order or non-canonical key): 64 hex digits, a Solana address or a Bittensor ss58 address.
+    --expect=<digest>  The digest the account-points backfill-blocks, network founder --grant, network sign-out-all, network trim-proxies, balance move-redeemed, balance grant, pro cycle-grant, network embed-starter, network embed-approve, network embed-decline, crypto credit-usdc, crypto refund, crypto return, payouts close-attempted, contracts close-due, reengagement suppress, db scrub-network-create-secrets, db contract-legacy-settle, network reindex-names, payments goodwill, wallets remove-refused-key, wallets disconnect, network remove or oauth client-delete dry run printed; --commit and --apply refuse any other census.
     --network_ids_file=<path>  With reengagement suppress, the networks to suppress: one network id a line; blank lines and lines starting with # are skipped. With pro cycle-grant, the networks to grant: one network id a line; blank lines are skipped.
     --client_ids_file=<path>  With oauth client-delete, the OAuth clients to delete: one client id a line (a cimd client id is its url); blank lines and lines starting with # are skipped.
     --allow_network_ids=<network_ids>  With oauth client-delete, the networks, comma separated, whose consents, codes and refresh tokens may be deleted or revoked with the clients; a client with a row of any other network is refused. Omitted, a client with any such row is refused.
@@ -500,7 +522,7 @@ Options:
     --before=<before>  With contracts close-due, the deadline bound (RFC 3339) of the contracts to retire; the dry run defaults to a minute ago and prints it, and --commit needs the one the dry run printed.
     --file=<file>  For account-points backfill-blocks, the awards the dry run saves and --commit commits (omitted, operator-block-points-<digest>.json).
     --blocks=<blocks>  With account-points backfill-blocks, the operator blocks to award, comma separated; omitted, every completed block past the earning boundary that has not expired. A block that has its points is skipped; an expired block, past client_reliability retention or recorded expired by the daily award, is refused.
-    --commit  With account-points backfill-blocks, commit the awards of the dry run whose digest is --expect; with network sign-out-all, sign the network out as its dry run with that digest printed; with balance move-redeemed, move the balance its dry run with that digest printed; with balance grant, write the grant its dry run with that digest printed; with pro cycle-grant, grant each network the cycle its dry run with that digest printed, through the hourly sweep's grant; with network embed-starter, write the Embed plan its dry run with that digest printed; with network embed-approve or embed-decline, write the decision its dry run with that digest printed; with contracts close-due, retire the contracts of the dry run whose digest is --expect; with network trim-proxies, remove the hosted proxies of the dry run whose digest is --expect; with crypto credit-usdc, credit the invoice from the payment as its dry run with that digest printed; with crypto refund, record the refund and end what the payment bought as its dry run with that digest printed; with crypto return, record the return as its dry run with that digest printed; with payouts close-attempted, write the decisions of the dry run whose digest is --expect; with payments goodwill, write the goodwill marker its dry run with that digest printed; with network reindex-names, index the networks of the dry run whose digest is --expect; with oauth client-delete, delete the clients of the dry run whose digest is --expect. Without it the run is a read-only dry run.
+    --commit  With account-points backfill-blocks, commit the awards of the dry run whose digest is --expect; with network founder --grant, write the Founder row its dry run with that digest printed; with network sign-out-all, sign the network out as its dry run with that digest printed; with balance move-redeemed, move the balance its dry run with that digest printed; with balance grant, write the grant its dry run with that digest printed; with pro cycle-grant, grant each network the cycle its dry run with that digest printed, through the hourly sweep's grant; with network embed-starter, write the Embed plan its dry run with that digest printed; with network embed-approve or embed-decline, write the decision its dry run with that digest printed; with contracts close-due, retire the contracts of the dry run whose digest is --expect; with network trim-proxies, remove the hosted proxies of the dry run whose digest is --expect; with crypto credit-usdc, credit the invoice from the payment as its dry run with that digest printed; with crypto refund, record the refund and end what the payment bought as its dry run with that digest printed; with crypto return, record the return as its dry run with that digest printed; with payouts close-attempted, write the decisions of the dry run whose digest is --expect; with payments goodwill, write the goodwill marker its dry run with that digest printed; with network reindex-names, index the networks of the dry run whose digest is --expect; with oauth client-delete, delete the clients of the dry run whose digest is --expect; with wallets remove-refused-key, remove the rows of the dry run whose digest is --expect; with wallets disconnect, disconnect the wallets of the dry run whose digest is --expect. Without it the run is a read-only dry run.
     --remove-clients  With network sign-out-all, also deactivate every active client of the network as /network/remove-clients does.
     --forfeit=<payment_ids>  With payouts close-attempted, close these payments, comma separated, as the owner forfeited them, without reading Circle: each must be a canceled payment an attempt of which reached Circle, not completed and not closed, or the run refuses them all and writes nothing.
     --network_ids=<network_ids>  With network trim-proxies, the networks to trim, comma separated; omitted, every network that holds a hosted proxy (a paged scan of proxy_client).
@@ -514,7 +536,8 @@ Options:
     --to_network_id=<network_id>  With balance move-redeemed, the network the balance and its code move to.
     --balance=<balance>  With balance-code create, the data each code grants; with balance grant, the data the grant gives, such as 500GiB.
     --end=<end>  With balance grant, when the grant ends (RFC 3339, such as 2026-11-26T01:00:00Z); it starts at the commit. With stats rollup-transfer and stats backfill, the last day (YYYY-MM-DD); with st ctf-outage, the outage's end.
-    --since=<since>  With crash-reports list, the first day listed (YYYY-MM-DD or RFC 3339); omitted, the last 30 days.
+    --since=<since>  With crash-reports list, the first day listed (YYYY-MM-DD or RFC 3339); omitted, the last 30 days. With feedback-logs list, the earliest upload listed (RFC 3339, or a duration back from now such as 2h); omitted, every stored zip.
+    --out=<path>  With feedback-logs get, the file the zip is written to with mode 0600, never over an existing file, or a directory to write feedback_<feedback_id>.zip in; omitted, a new private directory under /mnt/data/temp. feedback-logs is read only: it never writes, copies or removes a stored zip, and reads no database.
     --at=<at>  With log id-hash, a time (RFC 3339) in the period whose tokens are printed, with the period before it; omitted, now.
     --revoked=<path>  With log unchecked-audit, the revoked ids, one a line, each optionally followed by when it was revoked (RFC 3339); # starts a comment.
     --samples=<path>  With log unchecked-audit, the log lines holding the services' samples of credentials accepted without their revocation check (warpctl logs output); omitted, standard input.
@@ -567,6 +590,8 @@ func main() {
 			dbKeyHistoryFloor(opts)
 		} else if closeEvidenceRetention, _ := opts.Bool("close-evidence-retention"); closeEvidenceRetention {
 			dbCloseEvidenceRetention(opts)
+		} else if contractOriginUnlink, _ := opts.Bool("contract-origin-unlink"); contractOriginUnlink {
+			dbContractOriginUnlink(opts)
 		} else if usageArchiveExport, _ := opts.Bool("usage-archive-export"); usageArchiveExport {
 			dbUsageArchiveExport(opts)
 		} else if reindexIndex, _ := opts.Bool("reindex-index"); reindexIndex {
@@ -648,6 +673,9 @@ func main() {
 		} else if clientLimit, _ := opts.Bool("client-limit"); clientLimit {
 			networkClientLimit(opts)
 		} else if founder, _ := opts.Bool("founder"); founder {
+			if grant, _ := opts.Bool("--grant"); grant {
+				os.Exit(networkFounderGrantCommand(opts, os.Stdout, os.Stderr))
+			}
 			networkFounder(opts)
 		} else if embed, _ := opts.Bool("embed"); embed {
 			networkEmbed(opts)
@@ -684,6 +712,8 @@ func main() {
 		}
 	} else if crashReports, _ := opts.Bool("crash-reports"); crashReports {
 		os.Exit(crashReportsCommand(opts, os.Stdout, os.Stderr))
+	} else if feedbackLogs, _ := opts.Bool("feedback-logs"); feedbackLogs {
+		os.Exit(feedbackLogsCommand(opts, defaultFeedbackLogsSettings(), os.Stdout, os.Stderr))
 	} else if logIdHash, _ := opts.Bool("id-hash"); logIdHash {
 		os.Exit(logIdHashCommand(opts, os.Stdout, os.Stderr))
 	} else if logUncheckedAudit, _ := opts.Bool("unchecked-audit"); logUncheckedAudit {
@@ -812,6 +842,10 @@ func main() {
 	} else if wallets, _ := opts.Bool("wallets"); wallets {
 		if syncCircle, _ := opts.Bool("sync-circle"); syncCircle {
 			populateMissingCircleAccountWallets()
+		} else if removeRefusedKey, _ := opts.Bool("remove-refused-key"); removeRefusedKey {
+			os.Exit(walletsRemoveRefusedKeyCommand(opts, os.Stdout, os.Stderr))
+		} else if disconnect, _ := opts.Bool("disconnect"); disconnect {
+			os.Exit(walletsDisconnectCommand(opts, os.Stdout, os.Stderr))
 		}
 	} else if task, _ := opts.Bool("task"); task {
 		if ls, _ := opts.Bool("ls"); ls {
@@ -1147,6 +1181,72 @@ func closeEvidenceRetentionBrakeChange(opts docopt.Opts) (fields map[string]stri
 	}
 	if remove && 0 < len(fields) {
 		return nil, false, errors.New("--remove deletes the brake; set fields without it")
+	}
+	return
+}
+
+// dbContractOriginUnlink prints the contract origin unlink's control
+// ({contract_origin_unlink}control, model.UnlinkContractOrigins) and the
+// effective control it narrows the code settings to, after setting its fields
+// with --mode, --max-rows-per-second and --age-days, or deleting it with
+// --remove. The taskworker reads the control before every batch, so a change
+// applies from the next batch; each run logs one [contract_origin_unlink] line
+// with its counts (dry_run included).
+func dbContractOriginUnlink(opts docopt.Opts) {
+	ctx := context.Background()
+	settings := model.DefaultContractOriginUnlinkSettings()
+	fields, remove, err := contractOriginUnlinkControlChange(opts, settings)
+	if err != nil {
+		panic(err)
+	}
+	if remove || 0 < len(fields) {
+		writeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if remove {
+			server.Raise(model.RemoveContractOriginUnlinkControl(writeCtx))
+		}
+		server.Raise(model.SetContractOriginUnlinkControl(writeCtx, fields))
+	}
+	stored, err := model.GetContractOriginUnlinkControlFields(ctx, settings)
+	server.Raise(err)
+	control := model.NarrowContractOriginUnlinkControl(stored, settings)
+	fmt.Printf(
+		"Contract origin unlink control: %v, mode %s at up to %g contracts a second, window %d days\n",
+		stored, control.Mode, control.MaxRowsPerSecond, int64(control.Age/(24*time.Hour)),
+	)
+}
+
+// The control fields and removal the options ask for. A mode other than off,
+// dry_run or on, a rate that is not a number of zero or more, an age outside
+// the floor and the code's longest age in whole days, and --remove with
+// fields are refused.
+func contractOriginUnlinkControlChange(opts docopt.Opts, settings *model.ContractOriginUnlinkSettings) (fields map[string]string, remove bool, err error) {
+	fields = map[string]string{}
+	remove, _ = opts.Bool("--remove")
+	if mode, _ := opts.String("--mode"); mode != "" {
+		if _, ok := model.ParseContractHorizonMode(mode); !ok || mode != strings.TrimSpace(mode) {
+			return nil, false, fmt.Errorf("--mode must be off, dry_run or on, not %q", mode)
+		}
+		fields[model.ContractOriginUnlinkControlFieldMode] = mode
+	}
+	if rate, _ := opts.String("--max-rows-per-second"); rate != "" {
+		value, parseErr := strconv.ParseFloat(rate, 64)
+		if parseErr != nil || math.IsNaN(value) || value < 0 || settings.MaxRowsPerSecond < value {
+			return nil, false, fmt.Errorf("--max-rows-per-second must be a rate from 0 to %g, not %q", settings.MaxRowsPerSecond, rate)
+		}
+		fields[model.ContractOriginUnlinkControlFieldMaxRowsPerSecond] = rate
+	}
+	if ageDays, _ := opts.String("--age-days"); ageDays != "" {
+		const day = 24 * time.Hour
+		minDays, maxDays := int64(model.ContractOriginUnlinkFloor/day), int64(settings.MaxAge/day)
+		value, parseErr := strconv.ParseInt(ageDays, 10, 64)
+		if parseErr != nil || value < minDays || maxDays < value {
+			return nil, false, fmt.Errorf("--age-days must be whole days from %d to %d, not %q", minDays, maxDays, ageDays)
+		}
+		fields[model.ContractOriginUnlinkControlFieldAgeDays] = ageDays
+	}
+	if remove && 0 < len(fields) {
+		return nil, false, errors.New("--remove deletes the control; set fields without it")
 	}
 	return
 }

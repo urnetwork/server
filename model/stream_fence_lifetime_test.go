@@ -55,7 +55,7 @@ func connectStreamTestClients(t testing.TB, ctx context.Context, clientIds []ser
 	t.Helper()
 	for i, clientId := range clientIds {
 		credential := session.NewByJwt(server.NewId(), server.NewId(), "stream-fence", false, false).Client(server.NewId(), clientId)
-		if err := session.PublishConnectionAuthority(ctx, credential, generations[i], 1, server.NowUtc().Add(time.Minute)); err != nil {
+		if err := session.PublishConnectionAuthority(ctx, credential, generations[i], 1, server.NowUtc().Add(time.Minute), time.Time{}); err != nil {
 			t.Fatal(err)
 		}
 	}

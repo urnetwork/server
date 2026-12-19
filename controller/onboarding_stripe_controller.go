@@ -1390,7 +1390,7 @@ func stripeFinalizeTierForCustomer(clientSession *session.ClientSession, custome
 			// pending sheets) runs out as it is: never refused, and its card
 			// never authorized
 			credited := false
-			if refusal != "" || card.Type == stripe.PaymentMethodTypeCard {
+			if refusal != "" || stripeTrialCheckAuthorizes(card) {
 				credited = stripePaymentSheetTrialCredited(clientSession.Ctx, sub)
 			}
 			if refusal != "" && credited {

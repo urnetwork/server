@@ -3236,7 +3236,6 @@
       "id": 53,
       "type": "timeseries",
       "title": "answers by result count, by rank mode",
-      "timeFrom": "3h",
       "interval": "1m",
       "datasource": {
         "type": "prometheus",
@@ -3286,12 +3285,12 @@
             "type": "prometheus",
             "uid": "warp-mimir"
           },
-          "expr": "sum by (rank_mode, result_count) (rate(urnetwork_findproviders2_outcomes_total{env=\"$env\",force_minimum=\"false\"}[5m]))",
+          "expr": "sum by (rank_mode, result_count) (env_force_minimum_rank_mode_result_count:urnetwork_findproviders2_outcomes_total:rate5m{env=\"$env\",force_minimum=\"false\"})",
           "refId": "A",
           "legendFormat": "{{rank_mode}} {{result_count}}"
         }
       ],
-      "description": "Non-forced FindProviders2 answers per second by how many providers they held, after every request-time filter, summed over every process that answers FindProviders2 (the api, the proxy for its hosted devices, and the taskworker). The backfill exists to keep the 0 and 1-2 bands empty; answers there while the buckets above are empty are a probe outage the online bucket could not cover. The last 3 hours only, whatever the dashboard range: the counter carries the caller's country beside four other request labels, about 11,000 series, and a day of it timed out at Grafana's 30 second limit (3 hours reads in about 4 seconds)."
+      "description": "Non-forced FindProviders2 answers per second by how many providers they held, after every request-time filter, summed over every process that answers FindProviders2 (the api, the proxy for its hosted devices, and the taskworker). The backfill exists to keep the 0 and 1-2 bands empty; answers there while the buckets above are empty are a probe outage the online bucket could not cover. The raw counter carries the caller's country beside four other request labels, about 16,000 series, and a day of it timed out at Grafana's 30 second limit, so the panel reads a recording of only the labels it uses and follows the dashboard range. Reads the recorded series env_force_minimum_rank_mode_result_count:urnetwork_findproviders2_outcomes_total:rate5m (warp grafana/recording), which the Mimir ruler evaluates every minute and stamps a minute back, so the newest minute or two fill in late; its values are the raw counters' at the same step."
     },
     {
       "id": 54,
@@ -6045,12 +6044,13 @@
             "type": "prometheus",
             "uid": "warp-mimir"
           },
-          "expr": "sum by (rank_mode, ip, protocol) (rate(urnetwork_findproviders2_select_requests_total{env=\"$env\"}[5m]))",
+          "expr": "sum by (rank_mode, ip, protocol) (env_rank_mode_ip_protocol:urnetwork_findproviders2_select_requests_total:rate5m{env=\"$env\"})",
           "refId": "A",
           "legendFormat": "{{rank_mode}} {{ip}}+{{protocol}}"
         }
       ],
-      "description": "FindProviders2 requests per second that carried select, by rank mode and the selectors they asked for, summed over the api, alt and proxy processes (FP2-PROTOCOL.md §5.1, §8.1). Normal windows ask dualstack+dualproto; the limited window asks ipv4+tcp under the performance profile's rank mode (D10). Requests without select are legacy mode and are not counted here."
+      "description": "FindProviders2 requests per second that carried select, by rank mode and the selectors they asked for, summed over the api, alt and proxy processes (FP2-PROTOCOL.md §5.1, §8.1). Normal windows ask dualstack+dualproto; the limited window asks ipv4+tcp under the performance profile's rank mode (D10). Requests without select are legacy mode and are not counted here. Reads the recorded series env_rank_mode_ip_protocol:urnetwork_findproviders2_select_requests_total:rate5m (warp grafana/recording), which the Mimir ruler evaluates every minute and stamps a minute back, so the newest minute or two fill in late; its values are the raw counters' at the same step.",
+      "interval": "1m"
     },
     {
       "id": 942,
@@ -6104,12 +6104,13 @@
             "type": "prometheus",
             "uid": "warp-mimir"
           },
-          "expr": "sum by (rank_mode, overflow_step, ip, protocol) (rate(urnetwork_findproviders2_select_answered_total{env=\"$env\"}[5m]))",
+          "expr": "sum by (rank_mode, overflow_step, ip, protocol) (env_rank_mode_overflow_step_ip_protocol:urnetwork_findproviders2_select_answered_total:rate5m{env=\"$env\"})",
           "refId": "A",
           "legendFormat": "{{rank_mode}} overflow {{overflow_step}} {{ip}}+{{protocol}}"
         }
       ],
-      "description": "Providers per second that selector-mode answers held, by rank mode, overflow step (1 for a tcp provider given to a dualproto request, tier +33, §6.3, §6.6) and the labels they were answered with, summed over the api, alt and proxy processes (FP2-PROTOCOL.md §8.1). overflow 0 tcp rows are the limited window's answers; overflow 1 rows are normal windows topped up with tcp providers because their location had too few dualproto ones."
+      "description": "Providers per second that selector-mode answers held, by rank mode, overflow step (1 for a tcp provider given to a dualproto request, tier +33, §6.3, §6.6) and the labels they were answered with, summed over the api, alt and proxy processes (FP2-PROTOCOL.md §8.1). overflow 0 tcp rows are the limited window's answers; overflow 1 rows are normal windows topped up with tcp providers because their location had too few dualproto ones. Reads the recorded series env_rank_mode_overflow_step_ip_protocol:urnetwork_findproviders2_select_answered_total:rate5m (warp grafana/recording), which the Mimir ruler evaluates every minute and stamps a minute back, so the newest minute or two fill in late; its values are the raw counters' at the same step.",
+      "interval": "1m"
     },
     {
       "id": 943,
@@ -6281,12 +6282,13 @@
             "type": "prometheus",
             "uid": "warp-mimir"
           },
-          "expr": "sum by (lookup, plan, served) (rate(urnetwork_findproviders2_quality_lookups_total{env=\"$env\"}[5m]))",
+          "expr": "sum by (lookup, plan, served) (env_lookup_plan_served:urnetwork_findproviders2_quality_lookups_total:rate5m{env=\"$env\"})",
           "refId": "A",
           "legendFormat": "{{lookup}} {{plan}} {{served}}"
         }
       ],
-      "description": "find-providers2 quality lookups per second (rank mode quality, or none) by caller, the plan of the lookup's network and what served them, summed over the api, alt, proxy and taskworker processes. The Quality pool is for UR Pro and Embed plans (owner, 2026-12-09): their lookups are served from Quality, then Speed, then Online (quality); a free network's, and one with no network (no credential, one that did not verify, or a plan read that failed: unknown), are answered as speed lookups, Speed then Online (substituted). app is a lookup over http; hosted is a hosted proxy's discovery and the exit draws made for hosted proxies, which follow the plan of the network that owns the proxy."
+      "description": "find-providers2 quality lookups per second (rank mode quality, or none) by caller, the plan of the lookup's network and what served them, summed over the api, alt, proxy and taskworker processes. The Quality pool is for UR Pro and Embed plans (owner, 2026-12-09): their lookups are served from Quality, then Speed, then Online (quality); a free network's, and one with no network (no credential, one that did not verify, or a plan read that failed: unknown), are answered as speed lookups, Speed then Online (substituted). app is a lookup over http; hosted is a hosted proxy's discovery and the exit draws made for hosted proxies, which follow the plan of the network that owns the proxy. Reads the recorded series env_lookup_plan_served:urnetwork_findproviders2_quality_lookups_total:rate5m (warp grafana/recording), which the Mimir ruler evaluates every minute and stamps a minute back, so the newest minute or two fill in late; its values are the raw counters' at the same step.",
+      "interval": "1m"
     },
     {
       "id": 946,

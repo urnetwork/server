@@ -2359,7 +2359,7 @@
       "id": 12,
       "type": "timeseries",
       "title": "WireGuard packets / s by direction and outcome",
-      "description": "Inner packets offered at the aggregate provider-device boundary; delivered and dropped stay distinct.",
+      "description": "Inner packets offered at the aggregate provider-device boundary; delivered and dropped stay distinct. Dropped packets are also shown by reason: device_done (the device ended), strict_gate (a strict unique-exit exit not confirmed), share (over a unique-exit share), not_sent (the device did not take it: no exit, egress policy or a full queue), return_closed (the peer's return attachment changed).",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -2375,6 +2375,11 @@
           "refId": "A",
           "expr": "sum by (direction, outcome) (rate(urnetwork_proxy_wireguard_packets_total{env=\"$env\",service=\"proxy\",block=~\"$block\",host=~\"$host\",instance!=\"\"}[$__rate_interval]))",
           "legendFormat": "{{direction}} {{outcome}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (direction, reason) (rate(urnetwork_proxy_wireguard_dropped_packets_total{env=\"$env\",service=\"proxy\",block=~\"$block\",host=~\"$host\",instance!=\"\"}[$__rate_interval]))",
+          "legendFormat": "{{direction}} dropped {{reason}}"
         }
       ]
     },

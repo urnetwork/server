@@ -60,6 +60,19 @@ var x402StripeNetworks = map[string]string{
 // by having a usable x402 config; see x402ConfigUsable.
 var x402StripeRecordEnabledFunc = func() bool { return X402Enabled() }
 
+// Testing_SetX402StripeRecordEnabled replaces the switch above and returns a
+// function that restores it. It is for tests in other packages that settle
+// x402 payments against a fake facilitator: the settle transaction is
+// synthetic and must never reach Stripe. Tests that use it must not run in
+// parallel.
+func Testing_SetX402StripeRecordEnabled(enabled func() bool) func() {
+	prev := x402StripeRecordEnabledFunc
+	x402StripeRecordEnabledFunc = enabled
+	return func() {
+		x402StripeRecordEnabledFunc = prev
+	}
+}
+
 // stripePaymentIntentResult is the slice of Stripe's PaymentIntent we care
 // about: enough to log what was booked and to tell a refusal from a success.
 type stripePaymentIntentResult struct {

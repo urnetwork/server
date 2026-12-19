@@ -671,7 +671,7 @@ func TestResidentReadsAWithdrawnStreamOnceInRedis(t *testing.T) {
 		clientId, peerId, generation := server.NewId(), server.NewId(), server.NewId()
 		for id, connectionGeneration := range map[server.Id]server.Id{clientId: server.NewId(), peerId: generation} {
 			credential := session.NewByJwt(server.NewId(), server.NewId(), "synthetic-stream", false, false).Client(server.NewId(), id)
-			server.Raise(session.PublishConnectionAuthority(ctx, credential, connectionGeneration, 1, server.NowUtc().Add(time.Minute)))
+			server.Raise(session.PublishConnectionAuthority(ctx, credential, connectionGeneration, 1, server.NowUtc().Add(time.Minute), time.Time{}))
 		}
 		streamId := model.AddToStream(ctx, server.NewId(), clientId, peerId, nil)
 		hop := model.NewStreamHop(nil, &peerId, streamId)

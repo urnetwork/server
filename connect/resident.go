@@ -639,6 +639,11 @@ type ExchangeSettings struct {
 
 	ForwardEnforceActiveContracts bool
 
+	// How long a positive contract-hole lease stays fresh for packet
+	// allowance, refreshed in the background at half of it, and never past
+	// the lease's own deadline (resident_contract_manager.go). A close this
+	// process applies drops the pair at once; a close elsewhere is seen at
+	// the next refresh. 30 s (owner, 2026-12-18; CPUOPT20.md §1), was 5 s.
 	ContractManagerCheckTimeout time.Duration
 	// Retained for settings compatibility only; ignored. Packet allowance is
 	// always Redis-only, even if a caller keeps this obsolete flag enabled.
@@ -840,7 +845,7 @@ func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 		DrainMigrateBroadcastTimeout: 10 * time.Second,
 		DrainStragglerSweepTimeout:   2 * time.Minute,
 
-		ContractManagerCheckTimeout: 5 * time.Second,
+		ContractManagerCheckTimeout: 30 * time.Second,
 
 		StreamPollTimeout: 60 * time.Second,
 
@@ -950,6 +955,9 @@ type Exchange struct {
 	// Nil in production; registration tests wait for a resident's teardown,
 	// its peer registration cleanup included, to finish.
 	afterResidentTeardownForTest func(*Resident)
+	// Nil in production; teardown tests observe when a resident's teardown
+	// starts to wait for its registration heartbeat to stop.
+	beforeResidentRegistrationRefreshJoinForTest func(*Resident)
 	// Nil in production; refresh tests replace a resident's registration
 	// refresh and observe when each one comes.
 	refreshResidentRegistrationForTest func(*Resident) bool
@@ -1484,6 +1492,8 @@ func (self *Exchange) nominateLocalResident(
 	// on the nomination hot path melted pubsub under connection churn and
 	// hung nominations against memory-full redis nodes). The heartbeat below
 	// maintains and re-adds the registration for the resident's lifetime.
+	// Closed when the heartbeat loop returns.
+	registrationRefreshDone := make(chan struct{})
 	go server.HandleError(func() {
 		defer self.residentWorkers.Done()
 		defer func() {
@@ -1496,6 +1506,16 @@ func (self *Exchange) nominateLocalResident(
 			if afterTeardown := self.afterResidentTeardownForTest; afterTeardown != nil {
 				defer afterTeardown(resident)
 			}
+			// The heartbeat stops before the registration goes. It runs on its
+			// own goroutine, and one on its way when the resident ended would
+			// add the registration back after the removal below, holding the
+			// client's slot of the network's limit until the registration's
+			// ttl. The resident is closed, so the loop returns at once and a
+			// heartbeat's call ends with the resident's context.
+			if beforeJoin := self.beforeResidentRegistrationRefreshJoinForTest; beforeJoin != nil {
+				beforeJoin(resident)
+			}
+			<-registrationRefreshDone
 			// RemoveNetworkPeer no-ops (no publish) when this resident never
 			// registered, so churny residents that died before announcing
 			// emit nothing here.
@@ -1543,6 +1563,7 @@ func (self *Exchange) nominateLocalResident(
 	})
 	go server.HandleError(resident.runIdleWatcher)
 	go server.HandleError(func() {
+		defer close(registrationRefreshDone)
 		self.runResidentRegistrationRefresh(resident)
 	})
 	if afterStarted := self.afterResidentWorkersStartedForTest; afterStarted != nil {
@@ -4929,8 +4950,13 @@ func newResidentDuringAdmission(
 		exchange.settings,
 	)
 
+	// a contract this resident's client closes drops the pair's cached packet
+	// allowance in this process's residents of it (dropContractAllowance)
 	residentController := newResidentController(
-		model.WithContractOriginNotifications(cancelCtx, exchange.contractOriginNotifications),
+		model.WithContractHoleRevocationListener(
+			model.WithContractOriginNotifications(cancelCtx, exchange.contractOriginNotifications),
+			exchange.dropContractAllowance,
+		),
 		clientId,
 		residentContractManager,
 		exchange.settings,

@@ -64,6 +64,7 @@ func TestStLedgerV2ShadowCloseDueAtEachOffset(t *testing.T) {
 		{name: "B-72h under way", now: before(71 * time.Hour), publishes: []*model.StPublish{shadowScheduleRow(b72, model.StPublishStatusPending, "", before(72*time.Hour))}, want: ""},
 		{name: "B-72h run gone", now: before(69 * time.Hour), publishes: []*model.StPublish{shadowScheduleRow(b72, model.StPublishStatusPending, "", before(72*time.Hour))}, want: b72},
 		{name: "only a stopped run's row", now: before(70 * time.Hour), publishes: []*model.StPublish{shadowScheduleRow(b72, model.StPublishStatusSkipped, stLedgerV2ShadowCloseStoppedReason, before(72*time.Hour))}, want: b72},
+		{name: "only a canceled run's row", now: before(70 * time.Hour), publishes: []*model.StPublish{shadowScheduleRow(b72, model.StPublishStatusSkipped, stLedgerV2ShadowCloseCanceledReason, before(72*time.Hour))}, want: b72},
 		{name: "started late at B-30h", now: before(30 * time.Hour), want: b72},
 		{name: "at B-24h", now: before(24 * time.Hour), publishes: []*model.StPublish{shadowScheduleRow(b72, model.StPublishStatusConfirmed, "", before(72*time.Hour))}, want: b24},
 		{name: "started late at B-10h skips B-72h", now: before(10 * time.Hour), want: b24},
@@ -115,6 +116,11 @@ func TestStShadowCloseStatesReportOutcomesOverdueAndFailing(t *testing.T) {
 		{name: "overdue", now: before(71 * time.Hour), want: []string{"B-72h overdue 12-22T18"}},
 		{name: "under way is not overdue", now: before(71 * time.Hour), publishes: []*model.StPublish{shadowScheduleRow(b72, model.StPublishStatusPending, "", before(72*time.Hour))}, want: []string{}},
 		{name: "a stopped run is still overdue", now: before(71 * time.Hour), publishes: []*model.StPublish{shadowScheduleRow(b72, model.StPublishStatusSkipped, stLedgerV2ShadowCloseStoppedReason, before(72*time.Hour))}, want: []string{"B-72h overdue 12-22T18"}},
+		{name: "a canceled run is still overdue", now: before(71 * time.Hour), publishes: []*model.StPublish{shadowScheduleRow(b72, model.StPublishStatusSkipped, stLedgerV2ShadowCloseCanceledReason, before(72*time.Hour))}, want: []string{"B-72h overdue 12-22T18"}},
+		{name: "a run canceled after a failure leaves it failing", now: before(60 * time.Hour), publishes: []*model.StPublish{
+			shadowScheduleRow(b72, model.StPublishStatusFailed, "B-72h FAIL", before(72*time.Hour)),
+			shadowScheduleRow(b72, model.StPublishStatusSkipped, stLedgerV2ShadowCloseCanceledReason, before(71*time.Hour)),
+		}, want: []string{"B-72h fail 12-22T18", "failing B-72h"}},
 		{name: "passed", now: before(60 * time.Hour), publishes: []*model.StPublish{shadowScheduleRow(b72, model.StPublishStatusConfirmed, "B-72h PASS", before(72*time.Hour))}, want: []string{"B-72h pass 12-22T18"}},
 		{name: "failed pages", now: before(60 * time.Hour), publishes: []*model.StPublish{shadowScheduleRow(b72, model.StPublishStatusFailed, "B-72h FAIL", before(72*time.Hour))}, want: []string{"B-72h fail 12-22T18", "failing B-72h"}},
 		{name: "a later pass clears it", now: before(20 * time.Hour), publishes: []*model.StPublish{
@@ -311,6 +317,100 @@ func TestStLedgerV2ScheduledShadowCloseStoppedRuns(t *testing.T) {
 		f.ledgerV2BuildFixture.chain.state.Epoch = 3
 		if outcome := stLedgerV2RunScheduledShadowClose(f.ctx, f.cfg, f.chain, f.vault, stLedgerV2Builder{}, StLedgerV2UsageStepShadowCloseB72h, 2); outcome.Status != model.StPublishStatusSkipped || !strings.Contains(outcome.Reason, "the running epoch is 3") {
 			t.Fatalf("an ended epoch: %+v", outcome)
+		}
+		f.requireNothingWritten(t)
+	})
+}
+
+// The root cause (2026-12-17): a deploy rolled the task worker while epoch
+// 10's B-72h run was building, and the drain canceled the run's task 90 s in.
+// The read in flight failed with "context canceled", and the run recorded its
+// offset failed, paged, and did not run again until B-24h. A run whose task is
+// canceled mid build (here in its binding read, as the drain cancels it) is
+// not a failure of the close: its row is skipped, the outcome asks for a
+// retry, nothing pages, and the offset is due again, so the next run, in a
+// live process, runs from the start and passes.
+func TestStLedgerV2ScheduledShadowCloseCanceledByADrainRunsAgain(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		f := newShadowCloseFixture(t)
+		kind := StLedgerV2UsageStepShadowCloseB72h
+		ctx, cancel := context.WithCancel(f.ctx)
+		defer cancel()
+		f.chain.bindings = func(clientIds [][16]byte, epoch uint64, startBlock uint64, closeBlock uint64) ([]*StFleetBindingState, error) {
+			// the drain cancels the task while its read is in flight
+			cancel()
+			return nil, fmt.Errorf("epoch %d bindings: %w", epoch, ctx.Err())
+		}
+		outcome := stLedgerV2RunScheduledShadowClose(ctx, f.cfg, f.chain, f.vault, stLedgerV2Builder{}, kind, 2)
+		if outcome.Status != model.StPublishStatusSkipped || !outcome.Retry || !strings.Contains(outcome.Reason, "canceled before it concluded") {
+			t.Fatalf("a canceled run: %+v", outcome)
+		}
+		rows := shadowScheduleRows(t, f, 2)
+		if len(rows) != 1 || rows[0].Status != model.StPublishStatusSkipped {
+			t.Fatalf("rows %+v (%q)", rows, shadowScheduleReasons(rows))
+		}
+		boundary := server.NowUtc().Add(71 * time.Hour)
+		if failing := stShadowCloseFailing(stShadowCloseStatesAt(server.NowUtc(), 2, boundary, model.GetStPublishes(f.ctx, f.cfg.DeploymentKey(), 2))); failing != nil {
+			t.Fatalf("a canceled run pages: %+v", failing)
+		}
+		if due := stLedgerV2ShadowCloseDue(server.NowUtc(), boundary, model.GetStPublishes(f.ctx, f.cfg.DeploymentKey(), 2)); due == nil || due.kind != kind {
+			t.Fatalf("the canceled offset is not due again: %+v", due)
+		}
+
+		// the retry, in a live process
+		f.chain.bindings = nil
+		resetLedgerV2Caches()
+		if outcome := stLedgerV2RunScheduledShadowClose(f.ctx, f.cfg, f.chain, f.vault, stLedgerV2Builder{}, kind, 2); outcome.Status != model.StPublishStatusConfirmed || outcome.Retry {
+			t.Fatalf("the run after the cancel: %+v", outcome)
+		}
+		if due := stLedgerV2ShadowCloseDue(server.NowUtc(), boundary, model.GetStPublishes(f.ctx, f.cfg.DeploymentKey(), 2)); due != nil {
+			t.Fatalf("still due after the pass: %+v", due)
+		}
+		states := stShadowCloseStatesAt(server.NowUtc(), 2, boundary, model.GetStPublishes(f.ctx, f.cfg.DeploymentKey(), 2))
+		if len(states) != 1 || states[0].outcome != "pass" || stShadowCloseFailing(states) != nil {
+			t.Fatalf("states %+v", states)
+		}
+		f.requireNothingWritten(t)
+	})
+}
+
+// Canceled runs are not stopped runs: a roll that cancels a run more times
+// than the stopped limit still lets the next run run and pass. A run canceled
+// stLedgerV2ShadowCloseCanceledLimit times, more than any roll explains, is
+// recorded failed without another run. A run whose task is bounded, not
+// canceled, still fails as it did.
+func TestStLedgerV2ScheduledShadowCloseCanceledRunsAreBounded(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		f := newShadowCloseFixture(t)
+		key := f.cfg.DeploymentKey()
+		addCanceled := func(kind string, count int) {
+			for range count {
+				stResolvePublish(f.ctx, model.AddStPublish(f.ctx, key, 2, kind), &StPublishOutcome{Status: model.StPublishStatusSkipped, Reason: stLedgerV2ShadowCloseCanceledReason})
+			}
+		}
+
+		kind := StLedgerV2UsageStepShadowCloseB72h
+		addCanceled(kind, stLedgerV2ShadowCloseStoppedLimit+1)
+		if outcome := stLedgerV2RunScheduledShadowClose(f.ctx, f.cfg, f.chain, f.vault, stLedgerV2Builder{}, kind, 2); outcome.Status != model.StPublishStatusConfirmed {
+			t.Fatalf("after %d canceled runs: %+v", stLedgerV2ShadowCloseStoppedLimit+1, outcome)
+		}
+
+		kind = StLedgerV2UsageStepShadowCloseB24h
+		addCanceled(kind, stLedgerV2ShadowCloseCanceledLimit)
+		outcome := stLedgerV2RunScheduledShadowClose(f.ctx, f.cfg, f.chain, f.vault, stLedgerV2Builder{}, kind, 2)
+		if outcome.Status != model.StPublishStatusFailed || outcome.Retry || !strings.Contains(outcome.Reason, fmt.Sprintf("canceled before it concluded %d times", stLedgerV2ShadowCloseCanceledLimit)) {
+			t.Fatalf("after %d canceled runs: %+v", stLedgerV2ShadowCloseCanceledLimit, outcome)
+		}
+
+		kind = StLedgerV2UsageStepShadowCloseB4h
+		ctx, cancel := context.WithTimeout(f.ctx, time.Hour)
+		defer cancel()
+		f.chain.bindings = func(clientIds [][16]byte, epoch uint64, startBlock uint64, closeBlock uint64) ([]*StFleetBindingState, error) {
+			return nil, fmt.Errorf("epoch %d bindings: %w", epoch, context.DeadlineExceeded)
+		}
+		resetLedgerV2Caches()
+		if outcome := stLedgerV2RunScheduledShadowClose(ctx, f.cfg, f.chain, f.vault, stLedgerV2Builder{}, kind, 2); outcome.Status != model.StPublishStatusFailed || outcome.Retry {
+			t.Fatalf("a failed read with a live task: %+v", outcome)
 		}
 		f.requireNothingWritten(t)
 	})

@@ -55,8 +55,19 @@ package controller
 // before the trial is credited (the webhooks, the purchase report, the
 // abandoned-sheet sweep, the hourly reconcile) follows the same answers, so
 // they all decide alike and the bank sees each hold once. A dry run
-// authorizes nothing. Only a card payment method is authorized; another kind
-// (Link) is skipped as before.
+// authorizes nothing.
+//
+// A card and a Link payment method are authorized (stripeTrialCheckAuthorizes);
+// Link takes a manual-capture, off-session payment as a card does. Until
+// 2026-12-17 only a card was, and a trial saved with Link started with no
+// check at all, against the owner's rule that only an approval starts a trial:
+// after the check went live, Link became the way around it (123 of the 518
+// trials running on 2026-12-17 were Link trials, none of them checked), and
+// Link trials' first charges failed four times in five (99 of 121 yearly first
+// charges in the 30 days to 2026-12-17). A Link the bank declines is refused
+// like a card; one Stripe cannot hold this way (a bank account behind Link)
+// is answered as an invalid request and refused unverified. Another kind
+// (a US bank account, Amazon Pay, Cash App) is skipped as before.
 //
 // The release cancels the authorization's payment intent, which is not a
 // refund: the charge stays uncaptured (captured false) with amount_refunded 0,
@@ -128,9 +139,25 @@ const (
 	// no answer within the check's time, another pass's in flight or none:
 	// nothing is decided, and the pass is tried again
 	stripeCardAuthorizationBusy = "busy"
-	// not a card (Link), or the check is off: nothing to authorize
+	// neither a card nor Link (a US bank account, Amazon Pay, Cash App), or
+	// the check is off: nothing to authorize
 	stripeCardAuthorizationSkipped = "skipped"
 )
+
+// stripeTrialCheckAuthorizes reports whether the trial card check authorizes
+// the payment method with its bank: a card, or Link, which takes a
+// manual-capture, off-session payment as a card does. Any other kind is
+// skipped (stripeCardAuthorizationSkipped).
+func stripeTrialCheckAuthorizes(paymentMethod *stripe.PaymentMethod) bool {
+	if paymentMethod == nil {
+		return false
+	}
+	switch paymentMethod.Type {
+	case stripe.PaymentMethodTypeCard, stripe.PaymentMethodTypeLink:
+		return true
+	}
+	return false
+}
 
 var stripeCardAuthorizationResults = []string{
 	stripeCardAuthorizationPassed,
@@ -146,7 +173,7 @@ var stripeCardAuthorizationsTotal = prometheus.NewCounterVec(prometheus.CounterO
 	Namespace: "urnetwork",
 	Subsystem: "subscription",
 	Name:      "stripe_card_check_authorizations_total",
-	Help:      "Stripe trial cards authorized with their bank before the trial starts, by flow (payment_sheet, checkout) and result (passed: approved and released, the trial starts; declined: refused by the bank or Radar, no trial; unverified: no attempt could judge the card, no trial; busy: no answer within the check's time, nothing decided and the pass is tried again; skipped: not a card)",
+	Help:      "Stripe trial cards authorized with their bank before the trial starts, by flow (payment_sheet, checkout) and result (passed: approved and released, the trial starts; declined: refused by the bank or Radar, no trial; unverified: no attempt could judge the card, no trial; busy: no answer within the check's time, nothing decided and the pass is tried again; skipped: neither a card nor Link)",
 }, []string{"flow", "result"})
 
 // Registers the metric, every series from the start so the first of each is
@@ -289,14 +316,15 @@ func stripeTrialCardRefusal(sub *stripe.Subscription, card *stripe.PaymentMethod
 
 // stripeAuthorizeTrialCard authorizes Amount on the card the subscription's
 // trial starts on, and releases it at once, asking again while the bank or
-// Stripe cannot answer (see the file comment). The card is a card payment
-// method of the subscription's customer. stripe.Key must be set.
+// Stripe cannot answer (see the file comment). The card is a card or Link
+// payment method of the subscription's customer (stripeTrialCheckAuthorizes).
+// stripe.Key must be set.
 func stripeAuthorizeTrialCard(
 	sub *stripe.Subscription,
 	card *stripe.PaymentMethod,
 	settings *stripeTrialCardAuthorizationSettings,
 ) *stripeCardAuthorization {
-	if card == nil || card.Type != stripe.PaymentMethodTypeCard {
+	if !stripeTrialCheckAuthorizes(card) {
 		return &stripeCardAuthorization{Result: stripeCardAuthorizationSkipped}
 	}
 	if settings.Amount <= 0 {
@@ -357,7 +385,7 @@ func stripeAuthorizeTrialCardAttempt(
 		Currency:           stripe.String(settings.Currency),
 		Customer:           stripe.String(customerId),
 		PaymentMethod:      stripe.String(card.ID),
-		PaymentMethodTypes: []*string{stripe.String(string(stripe.PaymentMethodTypeCard))},
+		PaymentMethodTypes: []*string{stripe.String(string(card.Type))},
 		CaptureMethod:      stripe.String(string(stripe.PaymentIntentCaptureMethodManual)),
 		Confirm:            stripe.Bool(true),
 		OffSession:         stripe.Bool(true),

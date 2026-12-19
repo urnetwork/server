@@ -16,6 +16,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/redis/go-redis/v9"
 )
@@ -468,7 +469,7 @@ func TestRedisKeyEventSubscriptionIgnoresTtlRefreshFlood(t *testing.T) {
 		floodCount := 2 * settings.MessageBufferSize
 		mergeDropsBefore := testutil.ToFloat64(redisKeyEventMergeDrops)
 		startupDropsBefore := testutil.ToFloat64(redisKeyEventStartupDrops)
-		ignoredBefore := testutil.ToFloat64(redisKeyEventIgnored)
+		ignoredBefore := redisKeyEventIgnoredByPattern(t)["{ns_*}eid"]
 		start := startRedisKeyEventTest(t, settings, pattern)
 		firstSubscription, secondSubscription := first.subscription(t), second.subscription(t)
 		firstSubscription.acknowledge(t, pattern, 1)
@@ -505,8 +506,73 @@ func TestRedisKeyEventSubscriptionIgnoresTtlRefreshFlood(t *testing.T) {
 		if got := testutil.ToFloat64(redisKeyEventStartupDrops) - startupDropsBefore; got != 0 {
 			t.Fatalf("ttl refreshes counted %v startup drops", got)
 		}
-		if got := testutil.ToFloat64(redisKeyEventIgnored) - ignoredBefore; got != float64(2*floodCount) {
+		if got := redisKeyEventIgnoredByPattern(t)["{ns_*}eid"] - ignoredBefore; got != float64(2*floodCount) {
 			t.Fatalf("counted %v ignored events; want %d", got, 2*floodCount)
+		}
+	})
+}
+
+// The ignored count of each pattern label, read from the default registry as
+// Grafana scrapes it. An unlabeled count is under "".
+func redisKeyEventIgnoredByPattern(t *testing.T) map[string]float64 {
+	t.Helper()
+	families, err := prometheus.DefaultGatherer.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]float64{}
+	for _, family := range families {
+		if family.GetName() != "urnetwork_redis_key_event_ignored_total" {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			pattern := ""
+			for _, label := range metric.GetLabel() {
+				if label.GetName() == "pattern" {
+					pattern = label.GetValue()
+				}
+			}
+			counts[pattern] += metric.GetCounter().GetValue()
+		}
+	}
+	return counts
+}
+
+// Main 12-17 (CPUOPT20 round 2, data 3): connect discarded 27.1k keyspace
+// expire events a second, about 900 for each process, and one unlabeled count
+// could not say which subscribed keys' ttl refreshes sent them, so no one
+// could size or target the fix. Each ignored event now counts under the
+// pattern it arrived on, without the keyspace prefix.
+func TestRedisKeyEventIgnoredCountsByPattern(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		node := newRedisKeyEventTestNode(t)
+		installRedisKeyEventTestClient(t, redisKeyEventTestClient(node))
+		const peerPattern = "__keyspace@0__:{np_*}p:*"
+		const closePattern = "__keyspace@0__:{*}c_close"
+		before := redisKeyEventIgnoredByPattern(t)
+		start := startRedisKeyEventTest(t, DefaultRedisKeyEventSubscriptionSettings(), peerPattern, closePattern)
+		subscription := node.subscription(t)
+		subscription.acknowledge(t, peerPattern, 1)
+		subscription.acknowledge(t, closePattern, 2)
+		<-start.returned
+		if start.err != nil {
+			t.Fatal(start.err)
+		}
+		for range 3 {
+			subscription.message(t, peerPattern, "__keyspace@0__:{np_synthetic}p:synthetic", "expire")
+		}
+		for range 2 {
+			subscription.message(t, closePattern, "__keyspace@0__:{synthetic}c_close", "expire")
+		}
+		subscription.message(t, closePattern, "__keyspace@0__:{synthetic}c_close", "sadd")
+		if message := <-start.messages; message.Payload != "sadd" {
+			t.Fatal("delivered an ignored event", message)
+		}
+		after := redisKeyEventIgnoredByPattern(t)
+		for pattern, want := range map[string]float64{"{np_*}p:*": 3, "{*}c_close": 2, "": 0} {
+			if got := after[pattern] - before[pattern]; got != want {
+				t.Errorf("pattern %q counted %v ignored events, want %v (all: %v)", pattern, got, want, after)
+			}
 		}
 	})
 }

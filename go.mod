@@ -3,6 +3,7 @@ module github.com/urnetwork/server
 go 1.27.5
 
 require (
+	filippo.io/edwards25519 v1.2.0
 	github.com/ChainSafe/go-schnorrkel v1.1.0
 	github.com/TwiN/go-away v1.8.1
 	github.com/aws/aws-sdk-go v1.55.8
@@ -68,7 +69,6 @@ require (
 )
 
 require (
-	filippo.io/edwards25519 v1.2.0 // indirect
 	github.com/Microsoft/go-winio v0.6.4 // indirect
 	github.com/ProjectZKM/Ziren/crates/go-runtime/zkvm_runtime v0.0.0-20261129081121-7400c2472ab8 // indirect
 	github.com/andybalholm/brotli v1.3.0 // indirect
@@ -218,6 +218,11 @@ require (
 replace github.com/urnetwork/connect => ../connect
 
 replace github.com/pion/sctp => ../connect/sctp
+
+// go-yamux v5.1.0 with a refused memory reservation failing only its stream
+// (connect/yamux/URNETWORK.md). A dependency's replacements are ignored, so
+// select connect's copy here too, or the gossip node builds with v5.1.0.
+replace github.com/libp2p/go-yamux/v5 => ../connect/yamux
 
 replace github.com/urnetwork/proxy => ../proxy
 

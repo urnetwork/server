@@ -38,50 +38,56 @@ func CleanupSessionOperation(ctx context.Context, operation session.SessionClean
 			}
 		}
 	}()
-	func() {
-		server.Tx(ctx, func(tx server.PgTx) {
-			// The newest first: a child sorts after its parent
-			// (descendantMintClockSkew), so a batch is near the leaves.
-			rows, err := tx.Query(ctx, `SELECT client_id FROM network_client WHERE network_id=$1 AND session_id=ANY($2) AND active ORDER BY client_id DESC LIMIT $3`, operation.NetworkId, operation.TargetSessionIds, sessionCleanupBatchSize)
-			candidateIds := []server.Id{}
-			server.WithPgResult(rows, err, func() {
-				for rows.Next() {
-					var id server.Id
-					server.Raise(rows.Scan(&id))
-					candidateIds = append(candidateIds, id)
-				}
-			})
-			cleanupCtx := withSessionCleanupTargets(withoutSessionFree(ctx), operation.TargetSessionIds)
-			batchIds, candidates, err := sessionCleanupFrontierInTx(cleanupCtx, tx, operation.NetworkId, candidateIds)
-			server.Raise(err)
-			// The predicate is rechecked after waiting for locks. A newer rebind
-			// wins. A descendant the frontier chose is the cascade's: bound to a
-			// target session or to none.
-			predicate := `session_id=ANY($3)`
-			if !candidates {
-				predicate = `(session_id IS NULL OR session_id=ANY($3))`
-			}
-			rows, err = tx.Query(ctx, `SELECT client_id FROM network_client WHERE network_id=$1 AND client_id=ANY($2) AND active AND `+predicate+` ORDER BY client_id FOR UPDATE`, operation.NetworkId, batchIds, operation.TargetSessionIds)
-			ids := []server.Id{}
-			server.WithPgResult(rows, err, func() {
-				for rows.Next() {
-					var id server.Id
-					server.Raise(rows.Scan(&id))
-					ids = append(ids, id)
-				}
-			})
-			// The sessions are revoked: their markers refuse them, and nothing is
-			// freed. The cascade spares a descendant an explicit re-auth bound to
-			// another session (S2 R3): its credentials carry that session.
-			_, err = deactivateLockedNetworkClientsInTx(cleanupCtx, tx, ids, operation.NetworkId)
-			server.Raise(err)
-			server.RaisePgResult(tx.Exec(ctx, `UPDATE auth_code SET remaining_uses=0 WHERE network_id=$1 AND origin_session_id=ANY($2) AND active`, operation.NetworkId, operation.TargetSessionIds))
-			server.Raise(tx.QueryRow(ctx, `SELECT NOT EXISTS(SELECT 1 FROM network_client WHERE network_id=$1 AND session_id=ANY($2) AND active)`, operation.NetworkId, operation.TargetSessionIds).Scan(&complete))
-			if complete {
-				server.Raise(session.CompleteSessionOperationInTx(ctx, tx, operation.NetworkId, operation.OperationId))
-			}
-		}, server.TxReadCommitted)
-	}()
+	server.Tx(ctx, func(tx server.PgTx) {
+		complete = cleanupSessionOperationInTx(ctx, tx, operation)
+	}, server.TxReadCommitted)
+	return
+}
+
+// One bounded cleanup transaction's work: the batch it chooses, deactivated,
+// and the operation completed when none of its sessions' clients is left
+// active. Raises on a failure.
+func cleanupSessionOperationInTx(ctx context.Context, tx server.PgTx, operation session.SessionCleanupOperation) (complete bool) {
+	// The newest first: a child sorts after its parent
+	// (descendantMintClockSkew), so a batch is near the leaves.
+	rows, err := tx.Query(ctx, `SELECT client_id FROM network_client WHERE network_id=$1 AND session_id=ANY($2) AND active ORDER BY client_id DESC LIMIT $3`, operation.NetworkId, operation.TargetSessionIds, sessionCleanupBatchSize)
+	candidateIds := []server.Id{}
+	server.WithPgResult(rows, err, func() {
+		for rows.Next() {
+			var id server.Id
+			server.Raise(rows.Scan(&id))
+			candidateIds = append(candidateIds, id)
+		}
+	})
+	cleanupCtx := withSessionCleanupTargets(withoutSessionFree(ctx), operation.TargetSessionIds)
+	batchIds, candidates, err := sessionCleanupFrontierInTx(cleanupCtx, tx, operation.NetworkId, candidateIds)
+	server.Raise(err)
+	// The predicate is rechecked after waiting for locks. A newer rebind
+	// wins. A descendant the frontier chose is the cascade's: bound to a
+	// target session or to none.
+	predicate := `session_id=ANY($3)`
+	if !candidates {
+		predicate = `(session_id IS NULL OR session_id=ANY($3))`
+	}
+	rows, err = tx.Query(ctx, `SELECT client_id FROM network_client WHERE network_id=$1 AND client_id=ANY($2) AND active AND `+predicate+` ORDER BY client_id FOR UPDATE`, operation.NetworkId, batchIds, operation.TargetSessionIds)
+	ids := []server.Id{}
+	server.WithPgResult(rows, err, func() {
+		for rows.Next() {
+			var id server.Id
+			server.Raise(rows.Scan(&id))
+			ids = append(ids, id)
+		}
+	})
+	// The sessions are revoked: their markers refuse them, and nothing is
+	// freed. The cascade spares a descendant an explicit re-auth bound to
+	// another session (S2 R3): its credentials carry that session.
+	_, err = deactivateLockedNetworkClientsInTx(cleanupCtx, tx, ids, operation.NetworkId)
+	server.Raise(err)
+	server.RaisePgResult(tx.Exec(ctx, `UPDATE auth_code SET remaining_uses=0 WHERE network_id=$1 AND origin_session_id=ANY($2) AND active`, operation.NetworkId, operation.TargetSessionIds))
+	server.Raise(tx.QueryRow(ctx, `SELECT NOT EXISTS(SELECT 1 FROM network_client WHERE network_id=$1 AND session_id=ANY($2) AND active)`, operation.NetworkId, operation.TargetSessionIds).Scan(&complete))
+	if complete {
+		server.Raise(session.CompleteSessionOperationInTx(ctx, tx, operation.NetworkId, operation.OperationId))
+	}
 	return
 }
 

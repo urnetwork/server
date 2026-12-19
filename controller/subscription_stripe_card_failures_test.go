@@ -310,3 +310,39 @@ func TestStripeCardFailuresCountForTheNetworkOfTheCustomer(t *testing.T) {
 		t.Fatalf("blocked card charges counted %v, want 6 (a failed bank debit is no card check)", got)
 	}
 }
+
+// A declined Link is a card check: its decline is its card's, and the trial
+// card check authorizes Link too (stripeTrialCheckAuthorizes). Before, the
+// watch dropped every Link failure as if it were a bank debit, so a burst of
+// declined Links neither held the network nor closed its Checkout session.
+func TestStripeCardFailuresCountADeclinedLink(t *testing.T) {
+	now := time.Date(2026, 12, 17, 5, 0, 0, 0, time.UTC)
+	burstLines := installStripeCardFailureTestRecorder(t, now, map[string]server.Id{})
+	clientSession := session.Testing_CreateClientSession(context.Background(), nil)
+	charges := stripeCardFailuresTotal.WithLabelValues(stripeCardFailureKindCharge, stripeCardFailureReasonBlocked)
+	chargesBefore := testutil.ToFloat64(charges)
+
+	for i := range 6 {
+		event := stripeWebhookEvent(t, "charge.failed", map[string]any{
+			"id":                     "ch_synthetic_link_" + string(rune('a'+i)),
+			"object":                 "charge",
+			"customer":               "cus_synthetic_link",
+			"payment_intent":         "pi_synthetic_link",
+			"payment_method":         "pm_synthetic_link_" + string(rune('a'+i)),
+			"failure_code":           "card_declined",
+			"outcome":                map[string]any{"type": "blocked", "reason": "highest_risk_level"},
+			"payment_method_details": map[string]any{"type": "link"},
+		})
+		event.Created = now.Unix()
+		if _, err := StripeWebhook(event, clientSession); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := testutil.ToFloat64(charges) - chargesBefore; got != 6 {
+		t.Fatalf("blocked link charges counted %v, want 6", got)
+	}
+	lines := burstLines()
+	if len(lines) != 1 || !strings.Contains(lines[0], "for customer cus_synthetic_link (latest charge blocked)") {
+		t.Fatalf("six declined links in minutes must make a burst, got %q", lines)
+	}
+}

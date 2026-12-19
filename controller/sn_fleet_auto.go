@@ -35,6 +35,7 @@ import (
 	"github.com/urfoundation/sn/protocol"
 	"github.com/urfoundation/sn/ss58"
 	"github.com/urfoundation/sn/stabi"
+	connectprotocol "github.com/urnetwork/connect/protocol"
 	"github.com/urnetwork/glog"
 	sdkprotocol "github.com/urnetwork/sdk/sn/protocol"
 	"github.com/urnetwork/server"
@@ -369,7 +370,7 @@ func SnFleetDeviceSignature(args *SnFleetDeviceSignatureArgs, clientSession *ses
 	if member == nil || string(member.Digest) != string(digest) {
 		return fail("That isn't this device's binding.")
 	}
-	if !ed25519.Verify(ed25519.PublicKey(member.ClientKey[:]), digest, signature) {
+	if !connectprotocol.VerifyEd25519(member.ClientKey[:], digest, signature) {
 		return fail("client_signature doesn't verify for this binding.")
 	}
 	if !model.SetSnFleetAutoClientSignature(ctx, deploymentKey, networkId, clientId, digest, signature) {
@@ -503,7 +504,7 @@ func SnFleetDeviceLeave(args *SnFleetDeviceLeaveArgs, clientSession *session.Cli
 	}
 	// the coordinator checks the key it holds, and the relay's preflight finds out
 	// before spending anything. This refuses what's plainly wrong without a chain read
-	if key, known := model.GetStContributingClientCkeys(ctx, []server.Id{clientId})[clientId]; known && !ed25519.Verify(ed25519.PublicKey(key[:]), digest[:], signature) {
+	if key, known := model.GetStContributingClientCkeys(ctx, []server.Id{clientId})[clientId]; known && !connectprotocol.VerifyEd25519(key[:], digest[:], signature) {
 		return fail("client_signature doesn't verify for this revocation.")
 	}
 	calldata, err := stabi.NewSTCoordinator().TryPackRevokeFleetBinding([16]byte(clientId), args.Generation, args.EffectiveEpoch, signature)

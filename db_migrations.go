@@ -12467,6 +12467,22 @@ var migrations = []any{
 	// previous statement.
 	contractHotCloseMigration,
 
+	// The usage archive's capture keeps only snapshots that can credit: a
+	// settled contract whose snapshot is exactly zero-byte, with no expiry, no
+	// exclusion and no provider-work reservation, leaves no copy when it is
+	// deleted (db_provider_usage_archive.go; owner 2026-12-17, zero-usage
+	// contracts are dropped at close; docs/DB-GROWTH-1217.md L4). CREATE OR
+	// REPLACE FUNCTION under the same name: no table is locked or rewritten,
+	// and the trigger on transfer_contract and its partitions keeps calling it.
+	newSqlMigration(providerUsageArchiveZeroByteSkipSql),
+
+	// What a wallet challenge was issued for, and to which network
+	// (wallet_auth_challenge_binding_schema.go): a payout wallet set takes only
+	// a challenge issued to its network for that purpose. Two nullable columns
+	// on a table of five-minute rows, added only when absent under a five-second
+	// lock bound; nothing is rewritten.
+	newSqlMigration(walletAuthChallengeBindingSchemaSql),
+
 	// The partial index of the paid sweeps (db_sweep_payment_paid_index.go;
 	// DB-GROWTH-1217 L7, owner 2026-12-17 "Prep now, drop after epoch 10"):
 	// (payment_id, contract_id) WHERE payment_id IS NOT NULL serves every

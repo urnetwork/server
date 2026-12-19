@@ -1086,6 +1086,7 @@ func TestProxyDashboardCoversBoundedServiceTrafficAndCapacity(t *testing.T) {
 		"urnetwork_proxy_session_interval_max_timestamp_seconds",
 		"urnetwork_proxy_wireguard_packets_total",
 		"urnetwork_proxy_wireguard_bytes_total",
+		"urnetwork_proxy_wireguard_dropped_packets_total",
 		"urnetwork_proxy_devices_live",
 		"urnetwork_proxy_prewarmed_devices",
 		"urnetwork_proxy_wg_peers",
@@ -1150,9 +1151,11 @@ func TestProxyDashboardCoversBoundedServiceTrafficAndCapacity(t *testing.T) {
 		}
 	}
 	directional := dashboardPanelById(dashboard, 12)
-	if directional == nil || len(directional.Targets) != 1 ||
-		!strings.Contains(directional.Targets[0].Expr, "sum by (direction, outcome)") {
-		t.Fatal("proxy dashboard does not preserve WireGuard direction and outcome")
+	if directional == nil || len(directional.Targets) != 2 ||
+		!strings.Contains(directional.Targets[0].Expr, "sum by (direction, outcome)") ||
+		!strings.Contains(directional.Targets[1].Expr, "sum by (direction, reason)") ||
+		!strings.Contains(directional.Targets[1].Expr, "urnetwork_proxy_wireguard_dropped_packets_total") {
+		t.Fatal("proxy dashboard does not preserve WireGuard direction, outcome and drop reason")
 	}
 	rpc := dashboardPanelById(dashboard, 22)
 	if rpc == nil || len(rpc.Targets) != 1 ||

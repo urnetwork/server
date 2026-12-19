@@ -237,6 +237,17 @@ func contractOriginUnlinkAgeFromDays(days int64, ceiling time.Duration) time.Dur
 // Reads the control and narrows the settings with it. One bounded Redis read,
 // never retried. On an error the caller acts as if the mode were off.
 func GetContractOriginUnlinkControl(ctx context.Context, settings *ContractOriginUnlinkSettings) (*ContractOriginUnlinkControl, error) {
+	fields, err := GetContractOriginUnlinkControlFields(ctx, settings)
+	if err != nil {
+		return nil, err
+	}
+	return NarrowContractOriginUnlinkControl(fields, settings), nil
+}
+
+// Reads the control hash as stored, empty when the key is absent. One bounded
+// Redis read, never retried. For GetContractOriginUnlinkControl and operator
+// tools, which print the stored fields beside the effective control.
+func GetContractOriginUnlinkControlFields(ctx context.Context, settings *ContractOriginUnlinkSettings) (map[string]string, error) {
 	readCtx, cancel := context.WithTimeout(ctx, settings.ControlTimeout)
 	defer cancel()
 	var fields map[string]string
@@ -248,7 +259,7 @@ func GetContractOriginUnlinkControl(ctx context.Context, settings *ContractOrigi
 	if err != nil {
 		return nil, err
 	}
-	return NarrowContractOriginUnlinkControl(fields, settings), nil
+	return fields, nil
 }
 
 // Sets control fields, keeping the others. For operator tools and tests.
@@ -466,8 +477,9 @@ func (self *contractOriginUnlinker) setAge(age time.Duration) {
 }
 
 // Reads the SN epochs' floor: nil when the database holds no epoch, the zero
-// time when an epoch's window cannot be placed (-infinity).
-func readContractOriginUnlinkSnFloor(ctx context.Context) (snFloor *time.Time, returnErr error) {
+// time when an epoch's window cannot be placed (-infinity). The contract
+// horizon reaper reads it too (readContractHorizonSnFloor).
+func readSnEpochCloseFloor(ctx context.Context) (snFloor *time.Time, returnErr error) {
 	server.MaintenanceDb(ctx, func(conn server.PgConn) {
 		var infinite bool
 		var floor *time.Time
@@ -530,7 +542,7 @@ func UnlinkContractOrigins(
 		now:                  now.UTC(),
 		paymentDischargeTime: now.UTC().Add(-CompletedContractExpiration),
 	}
-	unlinker.snFloor, err = readContractOriginUnlinkSnFloor(ctx)
+	unlinker.snFloor, err = readSnEpochCloseFloor(ctx)
 	if err != nil {
 		report.Stop = contractOriginUnlinkStopError
 		returnErr = err

@@ -8,7 +8,9 @@
 // dropped (server.ContractDayRetention, CONTRACT-PARTITION.md "S1"), and it
 // remains the only code that decides which contract goes. A contract is
 // deleted only when every one of these holds, at any horizon:
-//   - its id time and its close time are both older than the horizon;
+//   - its id time and its close time are both older than the horizon, which
+//     the SN epochs' floor holds back while an epoch not yet recorded can
+//     still read the contract, up to 18 days (ContractHorizonSnHold);
 //   - it is resolved (outcome IS NOT NULL), so it is closed and no dispute is
 //     open: the usage guard makes a set outcome and close time immutable;
 //   - every escrow of it is settled;
@@ -154,21 +156,28 @@ func (self ContractHorizonMode) String() string {
 // say: 14 days (owner, 2026-11-23, for the C1 cutover's transition horizon,
 // server/CONTRACT-PARTITION-CUTOVER-NOW.md; 35 days from 2026-11-01). The
 // floor is the lowest the control may set, not a recommendation: the control
-// sets the horizon (horizonDays), 18 days for the transition. It is the
-// reaper's: server.ContractRetention, which the partition family declares,
-// stays 91 days. The retirement of the contract days follows the reaper's
-// horizon down to the same floor (server.ContractDayRetentionFloor), so a day
-// the reaper has emptied goes at the horizon the reaper deletes at.
+// sets the horizon (horizonDays), 18 days for the transition, 16 once the
+// SN hold below keeps the epochs' slack (owner, 2026-12-17: "16 days, after
+// epoch 10"). It is the reaper's: server.ContractRetention, which the
+// partition family declares, stays 91 days. The retirement of the contract
+// days follows the reaper's horizon down to the same floor
+// (server.ContractDayRetentionFloor), so a day the reaper has emptied goes at
+// the horizon the reaper deletes at.
 //
 // What reads contracts older than the horizon (CONTRACT-PARTITION-CUTOVER-NOW
 // §3):
 //   - the SN25 amended epochs read the live rows of every contract that
-//     closed in an epoch's window, from the first build, about 9 days after
-//     the window opened, until finalization, about 2 days later, and fail the
-//     epoch on an archived contract with bytes (stEpochAmendedUsage). Below
-//     16 days an on-time first build has less slack than the week of chain
-//     halt the archive's SN floor budgets for: the floor admits 14 for the
-//     disk, and the control's horizon is what keeps the slack;
+//     closed in an epoch's window until the epoch is recorded: the root
+//     commit at the window's end, finalization about 2 days later, and the
+//     next root's, a week on, for an epoch whose commit was missed. They fail
+//     the epoch on an archived contract with bytes (stEpochAmendedUsage). The
+//     horizon alone kept them only by its slack: at 16 days the reaper
+//     reaches a missed epoch's window just as the next root records it (16
+//     days after the window opened), and every epoch's week of placement
+//     margin as its own root does. The SN hold (ContractHorizonSnHold)
+//     lengthens the horizon to the SN epochs' floor, up to 18 days, so the
+//     control's horizon applies only to contracts that closed before every
+//     epoch still to be recorded, less the margin;
 //   - what keeps a contract that operator block points, a payment hold or
 //     review, a dispute or an unsettled escrow can still read is the reaper's
 //     row checks, never its horizon, so each holds at any horizon;
@@ -185,6 +194,68 @@ func (self ContractHorizonMode) String() string {
 // Below 91 days the 90-day provider stats views undercount the days past the
 // horizon by the contracts deleted there. /transfer/stats reads payments only.
 const ContractHorizonFloor = 14 * 24 * time.Hour
+
+// The longest the SN epochs' floor holds the reaper's horizon: 18 days, the
+// transition horizon the reaper ran at from 2026-11-23 (owner) to 2026-12-17.
+// While an SN epoch not yet recorded can still read a contract
+// (server.SnEpochCloseFloorSql: a week before the earliest such epoch's
+// window, the archive's floor), the reaper deletes no contract that closed
+// after that floor, up to this long before now: a shorter control horizon
+// (owner, 2026-12-17: "16 days, after epoch 10") applies by itself once the
+// epochs are recorded, with no operator step at the epoch. While epochs are
+// recorded on time the floor is 9 to 16 days before now, so 16 days never
+// waits for it; a missed epoch holds the horizon until the next root records
+// it.
+//
+// The hold stops at 18 days, so it never keeps more than the transition
+// horizon did: an epoch still not recorded 18 days after its window opened (9
+// days late) loses the contracts of its window past 18 days, as it did before
+// the hold. Holding past it is the disk's decision: each day held keeps a
+// contract day, about 330 GiB on Main in 2026-12.
+const ContractHorizonSnHold = 18 * 24 * time.Hour
+
+// The horizon the reaper applies at now for the control's horizon: lengthened
+// to the SN epochs' floor, up to ContractHorizonSnHold, and never shortened. A
+// nil floor (no epoch) holds nothing; the zero time (a window that cannot be
+// placed, -infinity) holds the whole ContractHorizonSnHold. Pure.
+func contractHorizonHeldForSnEpochs(now time.Time, horizon time.Duration, snFloor *time.Time) time.Duration {
+	if snFloor == nil {
+		return horizon
+	}
+	// the zero time is so far back that Sub saturates
+	return max(horizon, min(ContractHorizonSnHold, now.Sub(*snFloor)))
+}
+
+// The SN epochs' floor as the run's log line prints it.
+func formatContractHorizonSnFloor(snFloor *time.Time) string {
+	switch {
+	case snFloor == nil:
+		return "none"
+	case snFloor.IsZero():
+		return "-infinity"
+	default:
+		return snFloor.Format(time.RFC3339)
+	}
+}
+
+// Reads the SN epochs' floor (server.SnEpochCloseFloorSql) within timeout: nil
+// when the database holds no epoch, the zero time when an epoch's window
+// cannot be placed (-infinity).
+func readContractHorizonSnFloor(ctx context.Context, timeout time.Duration) (snFloor *time.Time, returnErr error) {
+	readCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if r := server.HandleError(func() {
+		snFloor, returnErr = readSnEpochCloseFloor(readCtx)
+	}); r != nil {
+		snFloor = nil
+		if err, ok := r.(error); ok {
+			returnErr = err
+		} else {
+			returnErr = fmt.Errorf("%v", r)
+		}
+	}
+	return
+}
 
 // Code settings, which bound the runtime control.
 type ContractHorizonSettings struct {
@@ -753,7 +824,7 @@ var (
 	}, []string{"table"})
 	contractHorizonArchivedCounter = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "urnetwork_contract_horizon_archived_contracts_total",
-		Help: "Credit-bearing contracts the contract horizon reaper deleted, each archived to st_provider_usage_archive",
+		Help: "Contracts the contract horizon reaper deleted whose usage the capture trigger archived to st_provider_usage_archive: credit-bearing ones, except an exactly zero-byte snapshot (owner 2026-12-17)",
 	})
 	contractHorizonScannedCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "urnetwork_contract_horizon_scanned_contracts_total",
@@ -919,7 +990,7 @@ func RemoveContractsPastHorizon(
 				workerScanned[i] = worker.Scanned
 			}
 			glog.Infof(
-				"[contract_horizon]run mode=%s stop=%s workers=%d worker_stops=%v worker_scanned=%v batches=%d scanned=%d eligible=%d deleted=%v archived=%d protected=%v caught_up=%t horizon_days=%g horizon=%s pass_start=%s pass_skipped=%v zero_byte_mode=%s zero_byte_horizon_days=%g zero_byte_batches=%d zero_byte_scanned=%d zero_byte_eligible=%d zero_byte_deleted=%v zero_byte_archived=%d zero_byte_kept=%v zero_byte_caught_up=%t\n",
+				"[contract_horizon]run mode=%s stop=%s workers=%d worker_stops=%v worker_scanned=%v batches=%d scanned=%d eligible=%d deleted=%v archived=%d protected=%v caught_up=%t horizon_days=%g horizon=%s sn_floor=%s pass_start=%s pass_skipped=%v zero_byte_mode=%s zero_byte_horizon_days=%g zero_byte_batches=%d zero_byte_scanned=%d zero_byte_eligible=%d zero_byte_deleted=%v zero_byte_archived=%d zero_byte_kept=%v zero_byte_caught_up=%t\n",
 				report.Mode,
 				report.Stop,
 				len(report.Workers),
@@ -934,6 +1005,7 @@ func RemoveContractsPastHorizon(
 				report.CaughtUp,
 				reaper.horizon.Hours()/24,
 				report.HorizonTime.Format(time.RFC3339),
+				formatContractHorizonSnFloor(reaper.snFloor),
 				next.PassStartTime.Format(time.RFC3339),
 				next.SkippedReasonCounts,
 				report.ZeroByteMode,
@@ -1072,6 +1144,7 @@ func RemoveContractsPastHorizon(
 	report.ZeroByteCaughtUp = first.ZeroByteCaughtUp
 	zeroBytePending = workers[0].zeroBytePending
 	reaper.horizon = workers[0].reaper.horizon
+	reaper.snFloor = workers[0].reaper.snFloor
 	reaper.zeroByteHorizon = workers[0].reaper.zeroByteHorizon
 	for _, stop := range contractHorizonStopPrecedence {
 		if stops[stop] {
@@ -1111,9 +1184,13 @@ type contractHorizonReaper struct {
 	settings *ContractHorizonSettings
 	// The run's now, which the horizon is measured back from.
 	now time.Time
-	// How long past its creation and its close a contract is kept.
+	// How long past its creation and its close a contract is kept: the
+	// control's horizon as the SN epochs' floor holds it.
 	horizon     time.Duration
 	horizonTime time.Time
+	// The SN epochs' floor the horizon was held to, as the last control read
+	// found it (readContractHorizonSnFloor); nil for none.
+	snFloor *time.Time
 	// A batch reads only ids below this: the floor of the horizon less
 	// CloseSettleTime.
 	windowId server.Id
@@ -1362,13 +1439,14 @@ const contractHorizonDeleteDependentsSql = `
 		(SELECT count(*) FROM deleted_extender)
 `
 
-// Deletes the eligible contracts. The capture trigger archives each
-// credit-bearing one (the outcomes of ProviderUsageArchiveCaptureFunctionBodySql).
-const contractHorizonDeleteContractsSql = `
+// Deletes the eligible contracts, and counts those the capture trigger
+// archives: a credit-bearing one, unless its snapshot is exactly zero-byte
+// (the capture's own condition, server.ProviderUsageArchiveKeepsSql).
+var contractHorizonDeleteContractsSql = `
 	WITH deleted AS (
 		DELETE FROM transfer_contract
 		WHERE contract_id = ANY($1::uuid[])
-		RETURNING outcome IN ('settled','dispute_resolved_to_source','dispute_resolved_to_destination') AS archived
+		RETURNING ` + server.ProviderUsageArchiveKeepsSql("transfer_contract") + ` AS archived
 	)
 	SELECT count(*), count(*) FILTER (WHERE archived) FROM deleted
 `

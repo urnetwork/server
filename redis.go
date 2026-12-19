@@ -239,8 +239,9 @@ func (self *safeRedisClient) open() redis.UniversalClient {
 		authority := redisKeys.RequireString("authority")
 		password := localEvaluationCredential("EVALUATION_REDIS_PASSWORD", redisKeys.RequireString("password"))
 		// every pooled socket counts its deadlines in the timer census
-		// (redis_timer_census.go)
-		dialContext := redisTimerCensusDialer(redisPoolDialer(
+		// (redis_timer_census.go) and takes the replies this process was
+		// late to read (redis_late_read.go)
+		dialContext := redisSocketDialer(redisPoolDialer(
 			currentTestEnvDialGuard(),
 			authority,
 			redisNodeRoutes(LanHosts(), Routes()),
@@ -410,10 +411,22 @@ var redisKeyEventStartupDrops = prometheus.NewCounter(prometheus.CounterOpts{
 	Help: "Keyspace notifications dropped at a full merge before the subscription was handed to its caller; the caller's recovery read covers every event before the handoff, so these end no epoch",
 })
 
-var redisKeyEventIgnored = prometheus.NewCounter(prometheus.CounterOpts{
+var redisKeyEventIgnored = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: "urnetwork_redis_key_event_ignored_total",
-	Help: "Keyspace notifications a node drain discarded before the merge as an ignored event, by default expire (a ttl refresh)",
-})
+	Help: "Keyspace notifications a node drain discarded before the merge as an ignored event, by default expire (a ttl refresh), by the subscribed pattern without its keyspace prefix",
+}, []string{"pattern"})
+
+// The ignored-event label of a subscribed pattern: the pattern without its
+// `__keyspace@<db>__:` prefix, e.g. `{np_*}p:*`. Patterns come from code, so
+// the label set is the handful of patterns a process subscribes.
+func redisKeyEventPatternLabel(pattern string) string {
+	if strings.HasPrefix(pattern, "__keyspace@") {
+		if i := strings.Index(pattern, "__:"); i >= 0 {
+			return pattern[i+len("__:"):]
+		}
+	}
+	return pattern
+}
 
 // pool stats flow to grafana via the default registry (see StartStatsPusher).
 // Timeouts is the earliest caller-side signal of a wedged node or exhausted
@@ -810,6 +823,18 @@ func SubscribeKeyEventsWithSettings(
 	for _, event := range settings.IgnoredKeyspaceEvents {
 		ignoredKeyspaceEvents[event] = true
 	}
+	// the ignored counter of each subscribed pattern, resolved once: a drain
+	// discards about a thousand events a second, so it does no label lookup
+	ignoredCounters := map[string]prometheus.Counter{}
+	for _, pattern := range uniquePatterns {
+		ignoredCounters[pattern] = redisKeyEventIgnored.WithLabelValues(redisKeyEventPatternLabel(pattern))
+	}
+	ignoredCounter := func(pattern string) prometheus.Counter {
+		if counter, ok := ignoredCounters[pattern]; ok {
+			return counter
+		}
+		return redisKeyEventIgnored.WithLabelValues(redisKeyEventPatternLabel(pattern))
+	}
 	// set just before the subscription is returned. The caller's recovery read
 	// runs after that, so it covers whatever a drain drops before it.
 	var handedOff atomic.Bool
@@ -880,7 +905,7 @@ func SubscribeKeyEventsWithSettings(
 					continue
 				case *redis.Message:
 					if ignoredKeyspaceEvents[value.Payload] && strings.HasPrefix(value.Channel, "__keyspace@") {
-						redisKeyEventIgnored.Inc()
+						ignoredCounter(value.Pattern).Inc()
 						continue
 					}
 					select {

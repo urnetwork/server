@@ -15,8 +15,10 @@ import (
 // Closes the hosted devices of a client removed through the api
 // (CLIENTCLOSE.md section 5). After a removal commits, the process that removed
 // the client sets its `{<clientId>}c_removed` flag and sends its removal notice
-// (model.SetClientsRemoved), which reaches every proxy process. Before this, a
-// removed client's device served until its 90-minute idle timeout.
+// on the client's bucket channel, which reaches every proxy process. A hosted
+// proxy's retirement of its own window client, which no proxy holds as a
+// device, goes to connect alone (model.WithClientRemovedOwnRetirement). Before
+// this, a removed client's device served until its 90-minute idle timeout.
 
 var (
 	clientRemovedDeviceClosesCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
