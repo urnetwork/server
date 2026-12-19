@@ -1,5 +1,3 @@
-package model
-
 // The early access programs' waitlist, members and pause (mmm SIDECAR-BETA.md
 // §3 and §6, its HANDOFF.md §4.1 and §5; the tables are server's
 // early_access_schema.go). The Burner and Bot beta is the program "sidecar".
@@ -32,6 +30,7 @@ package model
 // The routes refuse guests using bound sign-in methods. Nothing here stores or reads an
 // address, an email, a device or a platform (§6). The caches are safe for
 // concurrent use and hold no state lock across a database read.
+package model
 
 import (
 	"context"

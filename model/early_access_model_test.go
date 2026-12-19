@@ -1,9 +1,8 @@
-package model
-
 // The early access waitlist, members and pause (early_access_model.go) on the
 // test database: request and leave, the place in line as rows ahead leave and
 // new rows join behind, the admissions, the two caches' 60 s, and the account
 // deletion's cleanup.
+package model
 
 import (
 	"context"

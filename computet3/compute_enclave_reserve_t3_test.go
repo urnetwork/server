@@ -1,13 +1,12 @@
 //go:build sidecar_pending
 
-package computet3
-
 // Entry 23's enclave month reserve on the private stack's PostgreSQL and Redis (DESIGN-SECOND-PASS.md §48.13, §48.17's
 // compute_reserve kind 1; D-TIER-6, D-TIER-15; TIER-9 to TIER-11's ledger part; tier-month-reserve-shapes): a month
 // moves its 720 hours out of what the projection and the balance route admit on, so model calls never reach it; the
 // enclave's booked interval draws it, and nothing else does; ending it early returns the rest to the second; at
 // suspension a running enclave with a month is held from it while one without is refused; and a chargeback takes what
 // the balance lacks from the month.
+package computet3
 
 import (
 	"context"
@@ -70,6 +69,7 @@ func (self *computeT3Ledger) settleEnclaveInterval(request *controller.ComputeIn
 	}
 }
 
+// Only the owning enclave may draw from its month. Ending it twice must release the remainder just once.
 func TestComputeEnclaveMonthIsDrawnByItsEnclaveAloneAndReturnedToTheSecond(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		ledger := newComputeT3Ledger(t3)
@@ -160,6 +160,7 @@ func TestComputeEnclaveMonthIsDrawnByItsEnclaveAloneAndReturnedToTheSecond(t *te
 	})
 }
 
+// A reserved month keeps its enclave running when suspension blocks an uncovered interval.
 func TestComputeEnclaveMonthHoldsAtSuspensionAndAMonthlessEnclaveStops(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		ledger := newComputeT3Ledger(t3)
@@ -183,6 +184,7 @@ func TestComputeEnclaveMonthHoldsAtSuspensionAndAMonthlessEnclaveStops(t *testin
 	})
 }
 
+// A chargeback may reach the reserved month only for the part the balance cannot cover.
 func TestComputeChargebackTakesWhatTheBalanceLacksFromTheMonth(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		ledger := newComputeT3Ledger(t3)

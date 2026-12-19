@@ -1,5 +1,3 @@
-package model
-
 // The early access programs' config (config/<env>/early_access.yml; mmm
 // SIDECAR-BETA.md §3, its HANDOFF.md §4.2). Like onboarding.yml and
 // reengagement.yml it is data shipped by config injection and read once per
@@ -31,6 +29,7 @@ package model
 //
 // A program's links go only to its admitted members (the plan's work); the
 // TestFlight link never reaches public output (HANDOFF.md §4.5).
+package model
 
 import (
 	"bytes"

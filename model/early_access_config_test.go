@@ -1,7 +1,6 @@
-package model
-
 // The early_access.yml reader (early_access_config.go): absent, off, dry run
 // and on, each refusal, the digest, and the read through the config resolver.
+package model
 
 import (
 	"errors"
