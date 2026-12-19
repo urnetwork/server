@@ -53,12 +53,13 @@ const (
 	// §14's sidecar tables (MG5, MG9): reports, aggregate counts and halts past
 	// their 13 months, and DKIM keys 30 days after their selector left DNS
 	// (smtp_retention_model.go)
-	RetentionTableSmtpComplaint   = "smtp_complaint"
-	RetentionTableSmtpDmarcDaily  = "smtp_dmarc_daily"
-	RetentionTableSmtpDmarcSource = "smtp_dmarc_source"
-	RetentionTableMailDnsCheck    = "mail_dns_check"
-	RetentionTableSmtpHalt        = "smtp_halt"
-	RetentionTableSmtpDkimKey     = "smtp_dkim_key"
+	RetentionTableSmtpComplaint      = "smtp_complaint"
+	RetentionTableSmtpDmarcDaily     = "smtp_dmarc_daily"
+	RetentionTableSmtpDmarcSource    = "smtp_dmarc_source"
+	RetentionTableMailDnsCheck       = "mail_dns_check"
+	RetentionTableMailDnsObservation = "mail_dns_observation"
+	RetentionTableSmtpHalt           = "smtp_halt"
+	RetentionTableSmtpDkimKey        = "smtp_dkim_key"
 	// §21's tables (MG5): cases with their actions and appeals 13 months after
 	// the case closes, legal requests 3 years after they close and the access
 	// log 3 years after each read (§21.10)
@@ -120,6 +121,7 @@ var retentionTables = []string{
 	RetentionTableSmtpDmarcDaily,
 	RetentionTableSmtpDmarcSource,
 	RetentionTableMailDnsCheck,
+	RetentionTableMailDnsObservation,
 	RetentionTableSmtpHalt,
 	RetentionTableSmtpDkimKey,
 	RetentionTableAbuseCase,

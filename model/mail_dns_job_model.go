@@ -313,6 +313,7 @@ func (self *MailDnsJob) check(ctx context.Context, networkId server.Id, root str
 	self.watchDepartures(ctx, snapshot, reader, now)
 	due := now.Add(self.Settings.Daily)
 	observed := map[mailDnsKey]*mailDnsCheck{}
+	var outcomes mailDnsOutcomes
 	before, after := map[string]bool{}, map[string]bool{}
 	notify := false
 	for _, check := range snapshot.checks {
@@ -365,6 +366,7 @@ func (self *MailDnsJob) check(ctx context.Context, networkId server.Id, root str
 				}
 			}
 		}
+		outcomes.add(check, finding)
 		next := check.recordFinding(self.Settings, now, finding)
 		if check.persistent(self.Settings) {
 			after[check.domain] = true
@@ -384,6 +386,9 @@ func (self *MailDnsJob) check(ctx context.Context, networkId server.Id, root str
 	server.Tx(ctx, func(tx server.PgTx) {
 		written = false
 		if !slices.EqualFunc(snapshot.domains, snapshot.customScopes(ctx, tx, true), sameMailDnsScope) {
+			return
+		}
+		if !outcomes.current(ctx, tx, networkId, now) {
 			return
 		}
 		tag := server.RaisePgResult(tx.Exec(ctx, `
@@ -410,6 +415,7 @@ func (self *MailDnsJob) check(ctx context.Context, networkId server.Id, root str
 			}
 			check.store(ctx, tx, networkId)
 		}
+		outcomes.store(ctx, tx, networkId, now)
 		for domain, ok := range delegated {
 			if ok {
 				server.RaisePgResult(tx.Exec(ctx, `
@@ -514,6 +520,7 @@ func (self *MailDnsJob) Run(ctx context.Context, root string, pass *MailDnsPass,
 		if err := removeDepartedMailDomains(ctx, root, now, self.Settings.BatchSize); err != nil {
 			return nil, err
 		}
+		self.removeOldObservations(ctx, now)
 		pass = &MailDnsPass{Before: now.UTC().Truncate(time.Microsecond)}
 	}
 	ids, backfill := self.candidates(ctx, root, pass)
