@@ -63,8 +63,15 @@ Authentication: this server is an OAuth 2.1 protected resource. An unauthenticat
 This server keeps no session state between calls.`
 
 // Creates the mcp server with middleware and tools registered, and the
-// instructions that match the tools it lists.
+// instructions that match the tools it lists, the enclave tools on the
+// defaults: every agent gate closed.
 func newMcpServer(settings *McpServerSettings) *mcpsdk.Server {
+	return newMcpServerWith(settings, DefaultMcpEnclaveDependencies())
+}
+
+// Creates the mcp server with middleware and tools registered, the enclave
+// tools on deps.
+func newMcpServerWith(settings *McpServerSettings, deps *McpEnclaveDependencies) *mcpsdk.Server {
 	instructions := McpInstructions
 	if !settings.fetchLive() {
 		instructions = McpInstructionsWithoutFetch
@@ -84,12 +91,20 @@ func newMcpServer(settings *McpServerSettings) *mcpsdk.Server {
 	)
 
 	registerTools(mcpServer, settings)
+	registerEnclaveTools(mcpServer, deps)
 
 	return mcpServer
 }
 
-// Wraps the mcp server in a stateless streamable http handler.
+// Wraps the mcp server in a stateless streamable http handler, on the
+// default enclave dependencies: no handoff.
 func newMcpHandlerFunc(mcpServer *mcpsdk.Server, settings *McpServerSettings) http.HandlerFunc {
+	return newMcpHandlerFuncWith(mcpServer, settings, DefaultMcpEnclaveDependencies())
+}
+
+// Wraps the mcp server in a stateless streamable http handler, answering
+// with the handoff while the network's MCP enclave runs (enclave_handoff.go).
+func newMcpHandlerFuncWith(mcpServer *mcpsdk.Server, settings *McpServerSettings, deps *McpEnclaveDependencies) http.HandlerFunc {
 	mcpHandler := mcpsdk.NewStreamableHTTPHandler(
 		func(req *http.Request) *mcpsdk.Server {
 			return mcpServer
@@ -111,7 +126,7 @@ func newMcpHandlerFunc(mcpServer *mcpsdk.Server, settings *McpServerSettings) ht
 	// every mcp request must present an access token minted for this resource
 	// (IDP.md §10). The middleware emits the 401 and the WWW-Authenticate
 	// challenge that points a client at the authorization server.
-	authorizedHandler := requireAccessToken(mcpHandler, settings)
+	authorizedHandler := requireAccessToken(withEnclaveHandoff(deps, mcpHandler), settings)
 
 	return func(w http.ResponseWriter, r *http.Request) {
 		if settings.RequestBodyMaxByteCount < r.ContentLength {
@@ -137,9 +152,22 @@ func Routes() []*router.Route {
 	return routesWithSettings(DefaultMcpServerSettings())
 }
 
-// The routes of a server under settings.
+// The service's routes on the given enclave dependencies, under the default
+// settings: the plain front at /front (closed while G-MCP-front is), and the
+// handoff at the root.
+func RoutesWith(deps *McpEnclaveDependencies) []*router.Route {
+	return routesWith(DefaultMcpServerSettings(), deps)
+}
+
+// The routes of a server under settings, the enclave tools on the defaults.
 func routesWithSettings(settings *McpServerSettings) []*router.Route {
-	mcpHandlerFunc := newMcpHandlerFunc(newMcpServer(settings), settings)
+	return routesWith(settings, DefaultMcpEnclaveDependencies())
+}
+
+// The routes of a server under settings, the enclave tools on deps.
+func routesWith(settings *McpServerSettings, deps *McpEnclaveDependencies) []*router.Route {
+	mcpHandlerFunc := newMcpHandlerFuncWith(newMcpServerWith(settings, deps), settings, deps)
+	plainFrontHandler := plainFrontHandlerFunc(settings, deps)
 
 	metadataHandler := protectedResourceMetadataHandler(settings)
 
@@ -150,6 +178,7 @@ func routesWithSettings(settings *McpServerSettings) []*router.Route {
 		// authenticated catch-all
 		router.NewRoute("GET", "/\\.well-known/oauth-protected-resource", metadataHandler.ServeHTTP),
 		router.NewRoute("OPTIONS", "/\\.well-known/oauth-protected-resource", metadataHandler.ServeHTTP),
+		router.NewRoute("*", PlainFrontPath+"(/.*)?", plainFrontHandler),
 		router.NewRoute("*", ".*", mcpHandlerFunc),
 	}
 }
@@ -164,5 +193,18 @@ func HttpServerOptions() server.HttpServerOptions {
 		IdleTimeout:           5 * time.Minute,
 		ShutdownTimeout:       60 * time.Second,
 		KeepaliveDrainTimeout: 10 * time.Second,
+	}
+}
+
+// The plain front behind the access token check and the body limit.
+func plainFrontHandlerFunc(settings *McpServerSettings, deps *McpEnclaveDependencies) http.HandlerFunc {
+	authorizedHandler := requireAccessToken(newPlainFrontHandler(settings, deps), settings)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if settings.RequestBodyMaxByteCount < r.ContentLength {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, settings.RequestBodyMaxByteCount)
+		authorizedHandler.ServeHTTP(w, r)
 	}
 }
