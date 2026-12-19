@@ -91,13 +91,7 @@ func checkMailDnsBurnerView(t testing.TB, view *dnsservice.ZoneView, owner, apex
 		authorities: []string{"192.0.2.1:53", "[2001:db8::1]:53", "192.0.2.2:53", "[2001:db8::2]:53"},
 		validators:  [2]string{"127.0.0.1:5301", "[::1]:5302"},
 	}
-	var expected []string
-	for _, endpoint := range reader.authorities {
-		expected = append(expected, endpoint+"/udp", endpoint+"/tcp")
-	}
-	for _, endpoint := range reader.validators {
-		expected = append(expected, endpoint+"/udp")
-	}
+	limits := reader.limits.effective()
 	for _, row := range []struct{ name, kind, want string }{
 		{name: owner, kind: "MX", want: "10 mx." + apex},
 		{name: owner, kind: "TXT", want: "v=spf1 -all"},
@@ -105,7 +99,19 @@ func checkMailDnsBurnerView(t testing.TB, view *dnsservice.ZoneView, owner, apex
 		{name: owner, kind: "AAAA", want: edge.Ipv6.String()},
 		{name: keyOwner, kind: "TXT", want: value},
 	} {
-		var calls []string
+		// The published key fits in a plain datagram. The OPT record takes only
+		// the validator's copy above the reader's UDP limit, forcing a TCP retry.
+		large := published && row.name == keyOwner
+		var calls, expected []string
+		for _, endpoint := range reader.authorities {
+			expected = append(expected, endpoint+"/udp", endpoint+"/tcp")
+		}
+		for _, endpoint := range reader.validators {
+			expected = append(expected, endpoint+"/udp")
+			if large {
+				expected = append(expected, endpoint+"/tcp")
+			}
+		}
 		var udp []byte
 		reader.exchange = func(ctx context.Context, query *dns.Msg, endpoint, transport string) (*dns.Msg, error) {
 			calls = append(calls, endpoint+"/"+transport)
@@ -119,19 +125,26 @@ func checkMailDnsBurnerView(t testing.TB, view *dnsservice.ZoneView, owner, apex
 			if !reply.Authoritative || reply.Truncated || reply.Rcode != dns.RcodeSuccess && !absent {
 				t.Fatalf("unexpected %s %s response at %s", row.name, row.kind, endpoint)
 			}
+			limit := limits.DnsUdpMaxBytes
 			if recursive {
+				requestOpt, replyOpt := query.IsEdns0(), reply.IsEdns0()
+				if requestOpt.UDPSize() != limits.DnsEdnsMaxBytes || replyOpt == nil {
+					t.Fatalf("unexpected EDNS negotiation at %s", endpoint)
+				}
+				limit = int(min(requestOpt.UDPSize(), replyOpt.UDPSize()))
 				reply.Authoritative = false
-				return reply, nil
 			}
 			wire, err := reply.Pack()
-			if err != nil || len(wire) > 512 {
-				t.Fatalf("%s %s response length %d, %v", row.name, row.kind, len(wire), err)
+			if err != nil || len(wire) > limit || (len(wire) > limits.DnsUdpMaxBytes) != (recursive && large) {
+				t.Fatalf("%s %s at %s response length %d, limit %d, %v", row.name, row.kind, endpoint, len(wire), limit, err)
 			}
 			if transport == "udp" {
 				udp = wire
-				// Deliver a truncated datagram to the reader after capturing the served answer.
-				reply.Truncated = true
-				reply.Answer = nil
+				if !recursive {
+					// Deliver a truncated authority datagram after capturing the served answer.
+					reply.Truncated = true
+					reply.Answer = nil
+				}
 			} else if !bytes.Equal(udp, wire) {
 				t.Fatalf("UDP and TCP differ for %s %s at %s", row.name, row.kind, endpoint)
 			}
@@ -140,7 +153,7 @@ func checkMailDnsBurnerView(t testing.TB, view *dnsservice.ZoneView, owner, apex
 		q := MailDnsQuestion{Domain: strings.TrimSuffix(apex, "."), Kind: "label", Owner: row.name, Type: row.kind, Want: row.want, Private: true}
 		evidence := reader.ReadMailRecord(t.Context(), q)
 		if !slices.Equal(calls, expected) || len(evidence.Authorities) != 4 {
-			t.Fatalf("queries %v", calls)
+			t.Fatalf("%s %s queries %v, want %v", row.name, row.kind, calls, expected)
 		}
 		state, have := "ok", row.want
 		if row.name == keyOwner && !published {
