@@ -393,8 +393,11 @@ func (self *AuthorizationLease) runChecks() {
 				if held && self.publish != nil {
 					// best effort: dependent stream grants keep the endpoint
 					// while only the database is unavailable
+					self.stateLock.Lock()
+					publish := self.publish
+					self.stateLock.Unlock()
 					ctx, cancel := context.WithTimeout(self.ctx, 2*time.Second)
-					_ = self.publish(ctx, deadline)
+					_ = publish(ctx, deadline)
 					cancel()
 				}
 				retry = time.After(self.retryDelay(retryInterval))
@@ -417,8 +420,11 @@ func (self *AuthorizationLease) runChecks() {
 		deadline, closed := self.state.deadline, self.state.closed
 		self.stateLock.Unlock()
 		if renewed && self.publish != nil {
+			self.stateLock.Lock()
+			publish := self.publish
+			self.stateLock.Unlock()
 			ctx, cancel := context.WithTimeout(self.ctx, 2*time.Second)
-			_ = self.publish(ctx, deadline)
+			_ = publish(ctx, deadline)
 			cancel()
 		}
 		if !renewed {
@@ -452,6 +458,17 @@ func (self *AuthorizationLease) Testing_InterposeRecheck(interpose func(check fu
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.check = interpose(self.check)
+}
+
+// Routes every later publication of the connection authority through
+// interpose(publish), so a test outside the package can hold a renewal's
+// publication. Admission has already published.
+func (self *AuthorizationLease) Testing_InterposePublish(interpose func(publish func(context.Context, time.Time) error) func(context.Context, time.Time) error) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.publish != nil {
+		self.publish = interpose(self.publish)
+	}
 }
 
 // Closes when the lease ends: when it retires its transport, or when the

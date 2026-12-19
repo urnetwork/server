@@ -567,6 +567,9 @@ type ConnectHandlerSettings struct {
 	// lease runs under, so a test can order a cancellation before the lease.
 	testingBeforeAuthorizationLease func(context.Context, *session.ByJwt)
 	testingAfterAuthorizationLease  func(*session.ByJwt, *session.AuthorizationLease)
+	// Nil outside package tests. Runs last as a registered connection's handler
+	// returns, after its authority is retired and the connection unregistered.
+	testingConnectionEnded func(clientId server.Id)
 	// Accepts the custom H1+ carrier (connect/H1PLUS.md) in addition to
 	// WebSocket. On by default; false opts out, and clients fall back to
 	// WebSocket.
@@ -1962,6 +1965,9 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 		handleCancel()
 	})
 	self.exchange.registerConnectionAuthorizationClose(connectionId, closeAuthorization)
+	if self.settings.testingConnectionEnded != nil {
+		defer self.settings.testingConnectionEnded(clientId)
+	}
 	defer self.exchange.unregisterConnection(clientId, connectionId)
 	defer func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -2987,6 +2993,11 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 	// set only when the credential itself was refused, not a check failed
 	var refusalErr error
 	refusalAppVersion := ""
+	defer func() {
+		if connectionRegistered && self.settings.testingConnectionEnded != nil {
+			self.settings.testingConnectionEnded(clientId)
+		}
+	}()
 	defer func() {
 		if lease != nil {
 			lease.Close()
