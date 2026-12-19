@@ -297,3 +297,39 @@ func TestMailDnsGuidedVerification(t *testing.T) {
 		}
 	})
 }
+
+// The wire has coarser precision than the stored verification. A claim
+// just after midnight cannot supply evidence for the full day it began.
+func TestMailDnsGuidedVerificationPrecision(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		domain := "precision-" + server.NewId().String()[24:] + ".example"
+		networkId, _, _ := newTestVerifiedDomain(t, ctx, newTestDomains(), domain)
+		midnight := time.Date(2026, time.March, 2, 0, 0, 0, 0, time.UTC)
+		start := midnight.UnixMilli()
+		for _, point := range []struct {
+			after   time.Duration
+			checked int64
+			want    int64
+		}{
+			{checked: start - 1},
+			{checked: start, want: start},
+			{after: time.Microsecond, checked: start},
+			{after: time.Microsecond, checked: start + 1, want: start + 1},
+			{after: time.Millisecond - time.Microsecond, checked: start + 1, want: start + 1},
+			{after: time.Millisecond, checked: start + 1, want: start + 1},
+		} {
+			zone := &MailDomain{Kind: "custom", Domain: domain, Checked: point.checked}
+			answer := &MailRecords{Domains: []*MailDomain{zone}}
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `
+					UPDATE network_domain SET verify_time=$3 WHERE network_id=$1 AND domain=$2
+				`, networkId, domain, midnight.Add(point.after)))
+				answer.managedDetails(ctx, tx, networkId)
+			})
+			if zone.VerifiedSince != point.want {
+				t.Fatalf("midnight plus %v checked %d yielded %d, want %d", point.after, point.checked, zone.VerifiedSince, point.want)
+			}
+		}
+	})
+}

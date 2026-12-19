@@ -137,7 +137,13 @@ func (self *MailRecords) managedDetails(ctx context.Context, tx server.PgTx, net
 				if mode == "off" {
 					// Reclaiming the same name starts a fresh review window.
 					// Older observations cannot attest the new claim.
-					if start := verified.UnixMilli(); start > 0 && zone.Checked >= start {
+					start := verified.UnixMilli()
+					if verified.After(time.UnixMilli(start)) {
+						// A verification just after midnight must exclude the
+						// incomplete day and any check in that millisecond.
+						start++
+					}
+					if start > 0 && zone.Checked >= start {
 						zone.VerifiedSince = start
 					}
 					continue

@@ -32,8 +32,8 @@ type MailDomain struct {
 	Device       string              `json:"device"`
 	Checked      int64               `json:"checked"`
 	Records      []*MailRecord       `json:"records"`
-	// Unix milliseconds of this active verification. Only an admin
-	// reviewing an unmanaged custom domain receives the timestamp.
+	// Round active verification up to a whole Unix millisecond.
+	// Only an admin reviewing an unmanaged domain receives this time.
 	VerifiedSince int64 `json:"verified_since,omitempty"`
 }
 
