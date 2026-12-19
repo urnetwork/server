@@ -408,6 +408,7 @@ func DecoratePlan(result *SubscriptionBalanceResult, storefrontCountry string, c
 	result.OnboardingOffer = onboardingOfferResult(offer, tier.Tier, now)
 	result.WinbackOffer = winbackPlanOfferResult(model.GetActiveWinbackOffer(clientSession.Ctx, networkId, now), tier.Tier, now)
 	result.Experiments = planExperimentAssignments(networkId, now)
+	result.EarlyAccess = earlyAccessPlan(clientSession, now)
 	// the apps' in-app re-engagement (the sdk's ReengageInApp) reads these
 	result.ReengageHighlights = model.Reengagement().AppHighlights()
 	// the crypto methods ride on the plan response every app already reads

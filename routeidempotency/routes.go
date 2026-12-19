@@ -45,6 +45,15 @@ type Entry struct {
 	SecretBody bool
 }
 
+// A retry spends no second attempt and receives the first answer.
+func earlyAccessPolicy() *router.IdempotencyPolicy {
+	return &router.IdempotencyPolicy{
+		Store:    router.RedisIdempotencyStore(),
+		Scope:    router.IdempotencyScopeCaller,
+		Settings: router.DefaultIdempotencySettings(),
+	}
+}
+
 // The table, by "METHOD pattern" (Key). A keyed request to a route with a
 // policy runs at most once per caller and key, and its repeats get its first
 // answer; a request without a key runs as before. The api's
@@ -62,6 +71,11 @@ type Entry struct {
 // a credential (SecretBody) folds the body into its record key and keeps its
 // answers briefly.
 var byRoute = map[string]Entry{
+	// A new operation spends one network attempt. Repeating request keeps
+	// the original place, repeating leave after leaving changes nothing.
+	"POST /early-access/request": {Policy: earlyAccessPolicy},
+	"POST /early-access/leave":   {Policy: earlyAccessPolicy},
+
 	// mails or texts a verification code: the address's live code again, or a
 	// new one that voids the code sent before it (model auth_code_resend.go).
 	// A second operation mails the code again while it is live, which leaves
