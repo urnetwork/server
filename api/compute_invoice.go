@@ -32,7 +32,8 @@ func computeApiBindInvoice(client *session.ClientSession, caller *handler.Comput
 			return nil, &handler.ComputeApiRefusal{Status: http.StatusBadRequest, Code: result.Error.Code}
 		}
 		if result.Asset != asset || result.ItemId != controller.CryptoItemComputeCredits || result.Quantity != quantity ||
-			result.ExpiresAt == nil || result.Amount == "" || result.Address == "" || result.IntentId == "" {
+			result.ExpiresAt == nil || result.ExpiresAt.IsZero() || result.Network == "" || result.NetworkWarning == "" ||
+			result.Amount == "" || result.Address == "" || result.IntentId == "" {
 			return nil, &handler.ComputeApiRefusal{Status: http.StatusServiceUnavailable, Code: handler.ComputeApiRefusalUnavailable}
 		}
 		return &sidecar.ComputeInvoice{
