@@ -7,15 +7,15 @@ package controller
 //	             the ledger change's own transaction (core.ServerTxOf), so the notice exists exactly when the change
 //	             commits: a Team's Owners and Billing admins, a personal network's account (QD-1219's billing
 //	             recipients, stripePaymentFailedNoticeEmailsInTx), each keyed by the notice's key and the address, so a
-//	             change run again owes each once. It runs under a savepoint, so a notice that cannot be owed never
-//	             fails the change it reports (a state change is what refuses spending): it counts as failed, and the
-//	             change commits without it; a failure that reruns the whole transaction is the change's.
+//	             change run again owes each once. A personal meter invoice binds its usage once. Enqueue errors
+//	             must roll back that binding so a webhook retry can owe the notice. No contact means no mail.
+//	             Other notices retain the prior handling for changes that must refuse spending even if mail fails.
 //	HintDevices  hints every active sidecar of the network on the compute topic (QD-1238), version the clock's
 //	             milliseconds, which the hint script raises past the stored value; each device reads the balance route
 //	             on it. Lossy: a device that misses one reads the state at its next poll.
 //
 // One template family, compute_notice, whose body follows the notice's kind: a top-up's failure and its retry, threshold
-// turned off by the third, the bank's ask for authentication, a card detached, a monthly plan's unpaid invoice, a move
+// turned off by the third, the bank's ask for authentication, a card detached, an unpaid tier or personal meter invoice, a move
 // into low, grace or suspended (from low on naming how many enclaves a suspension would stop and the indexer enclave's
 // days left), a deleted network's closure with what went back to the card and what was forfeited, a suspended network's
 // hosted storage deletion with its date and byte count, and the free
@@ -108,6 +108,10 @@ func computeNoticeRenewUrlFromResources() string {
 
 // The template a notice renders.
 func computeNoticeTemplateOf(notice *sidecarcontroller.ComputeNotice, renewUrl string) *ComputeNoticeTemplate {
+	// Meter setup belongs to the signed-in web page, never to the saved-card flow.
+	if notice.Kind == sidecarcontroller.ComputeNoticePaygoFailed {
+		renewUrl = ""
+	}
 	template := &ComputeNoticeTemplate{
 		Kind:               string(notice.Kind),
 		AmountNanoUsd:      notice.AmountNanoUsd,
@@ -141,6 +145,15 @@ func (self *ComputeServerNotifier) NoticeInTx(env operator.Env, ctx context.Cont
 	pgTx, ok := core.ServerTxOf(tx)
 	if !ok {
 		return errComputeNoticeTx
+	}
+	if notice.Kind == sidecarcontroller.ComputeNoticePaygoFailed {
+		// The caller's core.Db.Tx propagates a failed insert to the webhook.
+		result := "failed"
+		defer func() {
+			computeNoticeCounter.WithLabelValues(string(notice.Kind), result).Inc()
+		}()
+		result = self.oweInTx(ctx, pgTx, notice)
+		return nil
 	}
 	if _, err := tx.Exec(ctx, `SAVEPOINT compute_notice`); err != nil {
 		return err
@@ -177,7 +190,11 @@ func (self *ComputeServerNotifier) oweInTx(ctx context.Context, tx server.PgTx, 
 	if len(emails) == 0 {
 		return "no_email"
 	}
-	template := computeNoticeTemplateOf(notice, self.renewUrl())
+	renewUrl := ""
+	if notice.Kind != sidecarcontroller.ComputeNoticePaygoFailed {
+		renewUrl = self.renewUrl()
+	}
+	template := computeNoticeTemplateOf(notice, renewUrl)
 	networkId := notice.NetworkId
 	messages := []*accountMessage{}
 	for _, email := range emails {
@@ -461,6 +478,11 @@ func (self *ComputeNoticeTemplate) IsMonthlyFailed() bool {
 	return self.Kind == string(sidecarcontroller.ComputeNoticeMonthlyFailed)
 }
 
+// Whether a personal pay-as-you-go invoice failed during collection.
+func (self *ComputeNoticeTemplate) IsPaygoFailed() bool {
+	return self.Kind == string(sidecarcontroller.ComputeNoticePaygoFailed)
+}
+
 func (self *ComputeNoticeTemplate) IsLow() bool {
 	return self.Kind == string(sidecarcontroller.ComputeNoticeLow)
 }
@@ -506,6 +528,8 @@ func (self *ComputeNoticeTemplate) Subject() string {
 		return "Compute credit top-ups for " + network + " stopped"
 	case sidecarcontroller.ComputeNoticeMonthlyFailed:
 		return "The monthly compute credit plan for " + network + " was not paid"
+	case sidecarcontroller.ComputeNoticePaygoFailed:
+		return "Pay as you go payment failed for " + network
 	case sidecarcontroller.ComputeNoticeLow:
 		return "Compute credit is running low on " + network
 	case sidecarcontroller.ComputeNoticeGrace:
@@ -537,6 +561,8 @@ func (self *ComputeNoticeTemplate) Headline() string {
 		return "Top-ups stopped"
 	case sidecarcontroller.ComputeNoticeMonthlyFailed:
 		return "Monthly plan unpaid"
+	case sidecarcontroller.ComputeNoticePaygoFailed:
+		return "Payment failed"
 	case sidecarcontroller.ComputeNoticeLow:
 		return "Compute credit low"
 	case sidecarcontroller.ComputeNoticeGrace:

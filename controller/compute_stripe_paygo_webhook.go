@@ -114,5 +114,10 @@ func (self *ComputeServerStripe) paygoWebhook(ctx context.Context, event *Stripe
 	if err != nil || item == nil {
 		return personal, err
 	}
+	// The normal API mount already installs the notifier. A standalone
+	// webhook must also have its billing outbox before binding a failure.
+	if personal && event.Type == "invoice.payment_failed" && sidecarcontroller.ComputeRegisteredNotifier() == nil {
+		InstallComputeNotices()
+	}
 	return personal, sidecarcontroller.ComputePaygoApplyInvoice(self.deps.Env(), ctx, self.deps.Ledger, item)
 }

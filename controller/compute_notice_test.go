@@ -65,11 +65,22 @@ func TestComputeNoticeRendersEachKind(t *testing.T) {
 					t.Errorf("%s: a link %q leaves ur.io", name, href)
 				}
 			}
-			if renewUrl != "" && (!strings.Contains(bodyText, renewUrl) || !strings.Contains(bodyHtml, renewUrl)) {
-				t.Errorf("%s: no renew link", name)
-			}
-			if renewUrl == "" && !strings.Contains(bodyText, "compute screen") {
-				t.Errorf("%s: no words for the compute screen", name)
+			if kind == sidecarcontroller.ComputeNoticePaygoFailed {
+				if subject != "Pay as you go payment failed for "+template.Network() || template.Headline() != "Payment failed" || template.RenewUrl != "" {
+					t.Errorf("%s: wrong personal meter notice", name)
+				}
+				for _, part := range []string{bodyText, bodyHtml} {
+					if strings.Contains(part, "auto-renew") || strings.Contains(part, "monthly compute") || renewUrl != "" && strings.Contains(part, renewUrl) {
+						t.Errorf("%s: the meter notice offered a different payment method", name)
+					}
+				}
+			} else {
+				if renewUrl != "" && (!strings.Contains(bodyText, renewUrl) || !strings.Contains(bodyHtml, renewUrl)) {
+					t.Errorf("%s: no renew link", name)
+				}
+				if renewUrl == "" && !strings.Contains(bodyText, "compute screen") {
+					t.Errorf("%s: no words for the compute screen", name)
+				}
 			}
 			if kind == sidecarcontroller.ComputeNoticeMonthReserveDue && (!strings.HasPrefix(subject, "Add credit to renew an enclave reserve on ") ||
 				template.Headline() != "Enclave reserve renewal") {
@@ -81,6 +92,7 @@ func TestComputeNoticeRendersEachKind(t *testing.T) {
 				sidecarcontroller.ComputeNoticeAuthenticationRequired: {"$20.00", "confirm"},
 				sidecarcontroller.ComputeNoticeCardDetached:           {"removed"},
 				sidecarcontroller.ComputeNoticeMonthlyFailed:          {"$20.00"},
+				sidecarcontroller.ComputeNoticePaygoFailed:            {"cannot add new blocks", "Stripe will retry the payment if the invoice is still open.", "Sign in on the web"},
 				sidecarcontroller.ComputeNoticeLow:                    {"$4.12", "2 enclave(s)", "3 days"},
 				sidecarcontroller.ComputeNoticeGrace:                  {"$4.12", "2 enclave(s)"},
 				sidecarcontroller.ComputeNoticeSuspended:              {"$4.12", "Local inference keeps working"},
@@ -164,6 +176,12 @@ func TestComputeNoticeOwedOnceInTheChangesTransaction(t *testing.T) {
 			return notifier.NoticeInTx(env, ctx, tx, other)
 		}); err != nil || testComputeNoticeRows(ctx, elsewhere) != 0 {
 			tb.Fatalf("a network with no email: %v", err)
+		}
+		paygo := &sidecarcontroller.ComputeNotice{NetworkId: elsewhere, Kind: sidecarcontroller.ComputeNoticePaygoFailed, Key: "paygo/" + elsewhere.String() + "/in_synthetic"}
+		if err := db.Tx(ctx, func(tx operator.DbTx) error {
+			return notifier.NoticeInTx(env, ctx, tx, paygo)
+		}); err != nil || testComputeNoticeRows(ctx, elsewhere) != 0 {
+			tb.Fatalf("a personal meter with no billing email: %v", err)
 		}
 		// a transaction another Db made owes nothing and says so
 		if err := notifier.NoticeInTx(env, ctx, nil, notice); err == nil {
