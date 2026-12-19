@@ -12509,6 +12509,17 @@ var migrations = []any{
 	// Merged only after that drop: on a partitioned table that still had it,
 	// the concurrent drop would fail.
 	sweepPaymentContractIndexDropMigration,
+
+	// A parent's active children, by the parent
+	// (db_network_client_active_child_index.go): the descendant walk reads
+	// only its parents' active children instead of their devices' history.
+	// Built CONCURRENTLY over network_client, about 95 GiB of heap on Main
+	// (2026-12-18), which the build reads twice; an interrupted build is
+	// dropped and built again by the rerun, and one built out of band with
+	// the same statement is kept. The release that ships with it reads
+	// children through it, so apply it before that deploy; the nightly's
+	// migrate does.
+	activeChildNetworkClientIndexMigration,
 }
 
 // The deleted_network backfill (the migration above): every network an App

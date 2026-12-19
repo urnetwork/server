@@ -156,12 +156,17 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // diet's record of the operator's drop of
 // transfer_escrow_sweep_payment_contract, 1075 (db_index_diet_migrations.go),
 // a DROP INDEX CONCURRENTLY IF EXISTS that no binary reads and that finds
-// nothing on Main; it takes no allowance. Binaries require the full head 1075.
-// Pinned to this list: whoever appends migration 1076 updates this test, and
-// decides there whether binaries with it run against a head without it.
+// nothing on Main; it takes no allowance. Then a parent's active children by
+// the parent, 1076 (db_network_client_active_child_index.go), an index built
+// online, which the descendant walk of the release that ships with it reads;
+// that walk reads the parents' devices while the index is missing or invalid,
+// but a head without it leaves every walk on the devices' history, so it
+// takes no allowance. Binaries require the full head 1076. Pinned to this
+// list: whoever appends migration 1077 updates this test, and decides there
+// whether binaries with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1075 || required != 1075 {
-		t.Fatalf("%d migrations require head %d, want 1075 requiring 1075", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1076 || required != 1076 {
+		t.Fatalf("%d migrations require head %d, want 1076 requiring 1076", count, required)
 	}
 }
 

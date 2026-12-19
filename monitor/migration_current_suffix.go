@@ -1278,6 +1278,9 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the partial index of the paid sweeps, versioned by its position;
 		// the operator prepares it on Main before the migration
 		[]snMainnetMigrationContract{sweepPaymentPaidIndexMigrationContract()},
+		// active child clients by parent, built online, versioned by its
+		// position
+		[]snMainnetMigrationContract{activeChildNetworkClientIndexMigrationContract()},
 	))
 })
 
