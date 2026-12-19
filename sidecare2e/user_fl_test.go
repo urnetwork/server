@@ -323,6 +323,7 @@ func TestE2eUserFl4(t *testing.T) {
 			t.Fatal(err)
 		}
 		awaitWorldRepoKeys(t, ctx, world, inbox.Network, vaultId)
+		document := newUserFlDocument(t, ctx, world, inbox.Network)
 		running := inbox.Reader.Sidecar()
 		app := net6SdkApp(t, ctx, running, sidecar.DaemonInferMethods(nil))
 		session, runs, runId, closeSession := userEnc3Mcp(ctx, t, inbox.Reader, "claude")
@@ -358,14 +359,15 @@ func TestE2eUserFl4(t *testing.T) {
 			const remedy = "Start it with ur claude"
 			checkStatus(true)
 			userFlBlockedTool(t, ctx, session, "mail_read", message, remedy, body)
-			userFlBlockedTool(t, ctx, session, "evs_read", map[string]any{"repo": vaultId.String(), "path": "private.txt"}, remedy, "private.txt")
-			userFlBlockedTool(t, ctx, session, "search", map[string]any{"query": "private rehearsal"}, remedy, "private rehearsal")
+			userFlBlockedTool(t, ctx, session, "evs_read", document.read, remedy, document.text)
+			userFlBlockedTool(t, ctx, session, "search", document.search, remedy, document.text)
 		}
 		denied()
+		checkUserFlWrite(t, ctx, world, session, inbox.Network, other)
 		revoke := bindUserFlGateway(t, ctx, running, runs, runId)
 		checkStatus(false)
+		document.check(t, ctx, session, other)
 		checkUserEnc3Mailbox(ctx, t, session, inbox.MailboxId, subject, body, other)
-		checkUserEnc3BuildReport(ctx, t, world, session, inbox.Network, other)
 		revoke()
 		denied()
 		if err := app.Models().SetSettings(`{"tee_only":false}`); err != nil {
@@ -373,6 +375,7 @@ func TestE2eUserFl4(t *testing.T) {
 		}
 		checkStatus(false)
 		checkUserEnc3Mailbox(ctx, t, session, inbox.MailboxId, subject, body, other)
+		document.check(t, ctx, session, other)
 		run, err := runs.Get(runId)
 		if err != nil || run == nil || !run.Tainted {
 			t.Fatalf("gateway use lost the original run's taint: %v", err)
