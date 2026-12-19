@@ -150,6 +150,25 @@ func networkPeerMutationReceiptKey(networkId server.Id, operationId server.Id) s
 	return fmt.Sprintf("{np_%s}mr:%s", networkId, operationId)
 }
 
+// Set for networkPeerReleasedHold once a removed client's slot is released
+// (releaseRemovedClientSlot). Each registration of a client in the network's
+// registries checks it in the same script and adds nothing while it is set, so
+// a registration already on its way at the release cannot take the slot back.
+func networkPeerReleasedKey(networkId server.Id, clientId server.Id) string {
+	return fmt.Sprintf("{np_%s}released:%s", networkId, clientId)
+}
+
+// How long a removed client's released slot refuses registrations. A
+// registration comes only from a live connection of the client: its announce,
+// or its resident's heartbeat while it holds a transport. The removal closes
+// the client's transports at once, a transport that missed the close ends at
+// its authorization lease's next renewal (session.AuthorizationLeaseDuration),
+// and a heartbeat's call ends within the heartbeat interval (a quarter of
+// connect's ExchangeResidentTtl). The hold covers all of them with room. A
+// removed client never connects again, so it refuses no registration that
+// counts.
+const networkPeerReleasedHold = 10 * time.Minute
+
 // NetworkPeerKeyEventPattern is the psubscribe pattern for the keyspace
 // channels of ALL per-member peer keys on a db. One broad pattern per
 // subscriber connection keeps the redis-side pattern-match cost O(1) per
@@ -764,9 +783,10 @@ func prepareNetworkPeerMutation(
 	return
 }
 
-// Registers one member at the expected mutation version. The member's
-// provider intent exempt index entry follows its connected entry
-// (provider_intent_exempt_index.go).
+// Registers one member at the expected mutation version, unless the client's
+// slot was released (networkPeerReleasedKey): 1 registered, 0 the version
+// moved, 2 released. The member's provider intent exempt index entry follows
+// its connected entry (provider_intent_exempt_index.go).
 var networkPeerAddLua = fmt.Sprintf(`%s
 local meta_key = KEYS[1]
 local member_key = KEYS[2]
@@ -779,6 +799,7 @@ local exempt_key = KEYS[8]
 local pi_key = KEYS[9]
 local present_key = KEYS[10]
 local expire_key = KEYS[11]
+local released_key = KEYS[12]
 
 local member = ARGV[1]
 local expected_mutation_version = ARGV[2]
@@ -791,6 +812,10 @@ local receipt_ttl_seconds = ARGV[7]
 local previous_result = redis.call('GET', mutation_receipt_key)
 if previous_result ~= false then
 	return tonumber(previous_result)
+end
+
+if redis.call('EXISTS', released_key) == 1 then
+	return 2
 end
 
 if redis.call('GET', mutation_version_key) ~= expected_mutation_version then
@@ -818,7 +843,8 @@ return 1
 var networkPeerAddScript = redis.NewScript(networkPeerAddLua)
 
 // Commits one registration only if no provide update or lifecycle mutation
-// occurred since canonical modes were loaded.
+// occurred since canonical modes were loaded. A client whose slot was released
+// is never registered (released), whatever its version.
 func addNetworkPeerAtMutationVersion(
 	ctx context.Context,
 	networkId server.Id,
@@ -828,7 +854,7 @@ func addNetworkPeerAtMutationVersion(
 	expectedMutationVersion int64,
 	operationId server.Id,
 	pruneOperationId server.Id,
-) (added bool) {
+) (added bool, released bool) {
 	meta := &networkPeerMeta{
 		Peer:       peer,
 		ResidentId: residentId,
@@ -853,6 +879,7 @@ func addNetworkPeerAtMutationVersion(
 				providerIntentKey(networkId),
 				providerIntentPresentKey(networkId),
 				providerIntentExpireKey(networkId),
+				networkPeerReleasedKey(networkId, peer.ClientId),
 			},
 			member,
 			expectedMutationVersion,
@@ -866,6 +893,7 @@ func addNetworkPeerAtMutationVersion(
 			panic(err)
 		}
 		added = addedInt == 1
+		released = addedInt == 2
 		if added {
 			pruneNetworkPeers(ctx, r, networkId, pruneOperationId)
 		}
@@ -883,17 +911,18 @@ func addNetworkPeerWithProvideModesLoader(
 	residentId server.Id,
 	ttl time.Duration,
 	loadProvideModes func() (map[ProvideMode]bool, error),
-) bool {
+) (added bool) {
 	operationId := server.NewId()
 	pruneOperationId := server.NewId()
-	return retryNetworkPeerMutation(ctx, func() bool {
+	retryNetworkPeerMutation(ctx, func() bool {
 		mutationVersion := prepareNetworkPeerMutation(ctx, networkId, peer.ClientId)
 		provideModes, err := loadProvideModes()
 		server.Raise(err)
 
 		registeredPeer := cloneNetworkPeer(peer)
 		registeredPeer.ProvideModes = sortedProvideModesList(provideModes)
-		if addNetworkPeerAtMutationVersion(
+		var released bool
+		added, released = addNetworkPeerAtMutationVersion(
 			ctx,
 			networkId,
 			registeredPeer,
@@ -902,11 +931,11 @@ func addNetworkPeerWithProvideModesLoader(
 			mutationVersion,
 			operationId,
 			pruneOperationId,
-		) {
-			return true
-		}
-		return false
+		)
+		// a released slot is terminal: no later attempt registers the client
+		return added || released
 	})
+	return
 }
 
 // Registers a connected top-level client and publishes an updated event. The
@@ -1206,11 +1235,19 @@ func RemoveNetworkPeer(
 // it is a live one to keep: its peer registration goes whatever resident made
 // it, under the client's mutation fence and with the disconnect marker the peer
 // list reads, and its hosted proxy, isolated and provider registrations go from
-// their zsets. A client peer is not added back, since a refresh re-adds only an
-// active client. A hosted proxy or provider heartbeat that raced the removal can
-// add its registration back until the transport close stops its resident's
-// heartbeats; it then expires on its own, as every registration did before.
+// their zsets.
+//
+// The slot is released first (networkPeerReleasedKey). Until the removal's
+// close reaches the client's connection, its announce or its resident's
+// heartbeat (hosted proxy, isolated, provider install, intent count) can still
+// be on its way, and one that landed after the removals took the slot back until
+// its ttl. Each registration checks the release in its script, so one that
+// lands after it adds nothing, and one that landed before goes with the
+// removals below.
 func releaseRemovedClientSlot(ctx context.Context, networkId server.Id, clientId server.Id) {
+	server.Redis(ctx, func(r server.RedisClient) {
+		server.Raise(r.Set(ctx, networkPeerReleasedKey(networkId, clientId), 1, networkPeerReleasedHold).Err())
+	})
 	operationId := server.NewId()
 	retryNetworkPeerMutation(ctx, func() bool {
 		state := getNetworkPeerMutationState(ctx, networkId, clientId)
@@ -1225,6 +1262,30 @@ func releaseRemovedClientSlot(ctx context.Context, networkId server.Id, clientId
 	RemoveNetworkProviderPeer(ctx, networkId, clientId)
 }
 
+// Registers or refreshes one hosted proxy or isolated client unless its slot
+// was released (networkPeerReleasedKey), then ages out the expired entries,
+// piggybacked on proxy peer activity as pruneNetworkPeers is for clients.
+// Returns 1 when registered.
+const networkPeerAddProxyLua = `
+local proxy_key = KEYS[1]
+local released_key = KEYS[2]
+
+local member = ARGV[1]
+local expiry_ms = ARGV[2]
+local now = ARGV[3]
+local key_ttl_seconds = ARGV[4]
+
+if redis.call('EXISTS', released_key) == 1 then
+	return 0
+end
+redis.call('ZADD', proxy_key, expiry_ms, member)
+redis.call('EXPIRE', proxy_key, key_ttl_seconds)
+redis.call('ZREMRANGEBYSCORE', proxy_key, '-inf', now)
+return 1
+`
+
+var networkPeerAddProxyScript = redis.NewScript(networkPeerAddProxyLua)
+
 // AddNetworkProxyPeer registers a connected hosted proxy client. Proxy clients
 // count toward the network's connected total but never appear in the peer list
 // and emit no events; they live in a separate zset (see
@@ -1236,20 +1297,24 @@ func AddNetworkProxyPeer(
 	ttl time.Duration,
 ) {
 	member := string(clientId.Bytes())
-	expiryMs := server.NowUtc().Add(ttl).UnixMilli()
+	now := server.NowUtc()
 
 	server.Redis(ctx, func(r server.RedisClient) {
-		pipe := r.TxPipeline()
-		pipe.ZAdd(ctx, networkPeerConnectedProxyKey(networkId), redis.Z{
-			Score:  float64(expiryMs),
-			Member: member,
-		})
-		pipe.Expire(ctx, networkPeerConnectedProxyKey(networkId), networkPeerKeyTtl)
-		_, err := pipe.Exec(ctx)
+		err := networkPeerAddProxyScript.Run(
+			ctx,
+			r,
+			[]string{
+				networkPeerConnectedProxyKey(networkId),
+				networkPeerReleasedKey(networkId, clientId),
+			},
+			member,
+			now.Add(ttl).UnixMilli(),
+			now.UnixMilli(),
+			int64(networkPeerKeyTtl/time.Second),
+		).Err()
 		if err != nil {
 			panic(err)
 		}
-		pruneNetworkProxyPeers(ctx, r, networkId)
 	})
 }
 
@@ -1364,21 +1429,6 @@ func isolateNetworkPeer(ctx context.Context, networkId server.Id, clientId serve
 	})
 }
 
-// pruneNetworkProxyPeers ages out expired proxy entries. Piggybacks on proxy
-// peer activity, like pruneNetworkPeers for clients.
-func pruneNetworkProxyPeers(ctx context.Context, r server.RedisClient, networkId server.Id) {
-	nowMs := server.NowUtc().UnixMilli()
-	err := r.ZRemRangeByScore(
-		ctx,
-		networkPeerConnectedProxyKey(networkId),
-		"-inf",
-		strconv.FormatInt(nowMs, 10),
-	).Err()
-	if err != nil {
-		panic(err)
-	}
-}
-
 // GetNetworkConnectedCount returns the number of connected top-level clients of
 // a network, counting ordinary clients, hosted proxy clients and provider
 // installs. This is the combined connected total a client+proxy quota would
@@ -1402,21 +1452,27 @@ func GetNetworkConnectedCount(ctx context.Context, networkId server.Id) (count i
 	return
 }
 
-// Registers or refreshes one provider install, then ages out expired installs,
-// a bounded batch per call. The provider intent exempt index entries follow
-// the provider entries (provider_intent_exempt_index.go).
+// Registers or refreshes one provider install unless its slot was released
+// (networkPeerReleasedKey), then ages out expired installs, a bounded batch per
+// call. The provider intent exempt index entries follow the provider entries
+// (provider_intent_exempt_index.go). Returns 1 when registered.
 var networkPeerAddProviderLua = fmt.Sprintf(`%s
 local provider_key = KEYS[1]
 local exempt_key = KEYS[2]
 local pi_key = KEYS[3]
 local present_key = KEYS[4]
 local expire_key = KEYS[5]
+local released_key = KEYS[6]
 
 local member = ARGV[1]
 local expiry_ms = ARGV[2]
 local now = ARGV[3]
 local key_ttl_seconds = ARGV[4]
 local prune_limit = tonumber(ARGV[5])
+
+if redis.call('EXISTS', released_key) == 1 then
+	return 0
+end
 
 redis.call('ZADD', provider_key, expiry_ms, member)
 redis.call('EXPIRE', provider_key, key_ttl_seconds)
@@ -1427,6 +1483,7 @@ for _, expired_member in ipairs(expired) do
 	redis.call('ZREM', provider_key, expired_member)
 	redis.call('ZREM', exempt_key, 'p' .. expired_member)
 end
+return 1
 `, providerIntentExemptSyncLua)
 
 // Run by sha, since the body carries the exempt index sync.
@@ -1456,6 +1513,7 @@ func AddNetworkProviderPeer(
 				providerIntentKey(networkId),
 				providerIntentPresentKey(networkId),
 				providerIntentExpireKey(networkId),
+				networkPeerReleasedKey(networkId, clientId),
 			},
 			member,
 			now.Add(ttl).UnixMilli(),
@@ -1471,7 +1529,8 @@ func AddNetworkProviderPeer(
 
 // Records one connection that declared provide intent in the provider
 // registry, as networkPeerAddProviderLua does, unless the client is live in the
-// peer registry, where it is already counted. Returns 1 when recorded.
+// peer registry, where it is already counted, or its slot was released
+// (networkPeerReleasedKey). Returns 1 when recorded.
 var networkPeerCountProviderIntentLua = fmt.Sprintf(`%s
 local provider_key = KEYS[1]
 local exempt_key = KEYS[2]
@@ -1479,12 +1538,17 @@ local pi_key = KEYS[3]
 local present_key = KEYS[4]
 local expire_key = KEYS[5]
 local connected_key = KEYS[6]
+local released_key = KEYS[7]
 
 local member = ARGV[1]
 local expiry_ms = ARGV[2]
 local now = ARGV[3]
 local key_ttl_seconds = ARGV[4]
 local prune_limit = tonumber(ARGV[5])
+
+if redis.call('EXISTS', released_key) == 1 then
+	return 0
+end
 
 local peer_expiry = redis.call('ZSCORE', connected_key, member)
 if peer_expiry and tonumber(now) < tonumber(peer_expiry) then
@@ -1540,6 +1604,7 @@ func CountProviderIntentConnection(
 				providerIntentPresentKey(networkId),
 				providerIntentExpireKey(networkId),
 				networkPeerConnectedKey(networkId),
+				networkPeerReleasedKey(networkId, clientId),
 			},
 			member,
 			now.Add(ttl).UnixMilli(),
