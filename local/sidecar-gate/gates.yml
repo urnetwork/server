@@ -47,11 +47,18 @@ gates:
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs150Hello]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs150HelloOnT3]}
+        - {repo: sidecar, package: ., names: [TestSessionProofRefusesEachCheckAlone, TestSessionProofCheckNamesItsReason, TestSessionProofTwoSessionsJoinedInTheMiddleNeverPass, TestSessionProofReplayedOnAnotherSessionIsRefused, TestSessionProofEndsWithItsEpoch]}
     - row: FS-150
       case: tokens
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs150Tokens]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs150TokensOnT3]}
+        - {repo: sidecar, package: ., names: [TestTokenPairNeedsBothSignatures, TestTlsChargeGrantRefusesWhatDoesNotVerify]}
+        - {repo: server, package: ./oauth, stores: true, names: [TestPairTokenNeedsBothSignatures, TestServiceTokenVerifierTakesOnlyServiceKeys, TestServiceTokenVerifierChecksEveryClaim, TestRevocationObjectRefusals, TestRevocationObjectFromApiWriterVoidsAtEvs]}
+    - item: '§22.8''s rules on every row: on T2 each case''s fixed schedule, its twin where it refuses, 10 explorer seeds over both, or the first alone, its report saying so, where the fixed run passed no barrier, no action outlived its step and the baton moved only as each step began (QD-1151; the cases with a schedule taking it: FS-150''s tokens), every write''s lost answer for the unknown list (none at this gate) and each committed trace; on T3 the same with the nightly form''s 100 seeds, a forged case''s twin among them; each row''s FI checks after every step and at the end'
+      tests:
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestGateRunsItsRowsUnderSection228sRules, TestABarrierFreeScheduleRunsOneSeed, TestOneBarrierEventBringsBackEverySeed, TestABackgroundStepBringsBackEverySeed, TestAStepEndingWhenItsFaultFiresBringsBackEverySeed, TestAnActionStartingRunsOfItsOwnBringsBackEverySeed, TestAFirstSeedLeavingTheFixedOrderBringsBackEverySeed, TestAShortFormForACaseTheRulesItemLeavesOutFails, TestTheRulesItemNamesTheCasesTheExplorerRunsOneSeedFor, TestTheRulesItemNamesEveryCaseWithABarrierFreeScheduleAndNoOther]}
+        - {repo: server, package: ./sidecart3, names: [TestGateT3RunsTheNightlySeeds]}
     - item: stage 1 and D-TEAM-14 enforced (§23.4's M1 exit; TEAM-M1-01)
       tests:
         - {repo: server, package: ./api, stores: true, names: [TestClientAdminRefusalIsEnforcedWhateverTheConfigSays, TestEmbedRefusalIsNotCountedAsStageOne, TestStrictExpTokenIsRefusedOnEveryPaymentRoute, TestStrictExpGateRefusesWhateverTheConfigSays, TestSidecarTokenRoutes]}
@@ -409,6 +416,7 @@ gates:
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs15]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs15OnT3]}
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs15RemovalOffline, TestFs15StaleTip]}
     - row: FS-16
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs16]}
@@ -447,6 +455,7 @@ gates:
     - row: FS-20
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs20]}
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs20Kf1Kills]}
     - row: FS-22
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs22]}
@@ -458,6 +467,7 @@ gates:
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs24]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs24OnT3]}
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs24RotationGroupHint]}
     - row: FS-40
       tests:
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs40OnT3]}
@@ -566,6 +576,7 @@ gates:
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs104]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs104OnT3]}
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs104TrailingClock]}
     - row: FS-105
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs105]}
@@ -669,7 +680,18 @@ gates:
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs150]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs150OnT3]}
-    - item: '§22.8''s rules on every row: on T2 each case''s fixed schedule, its twin where it refuses, 10 explorer seeds over both, or the first alone, its report saying so, where the fixed run passed no barrier, no action outlived its step and the baton moved only as each step began (QD-1151; the cases with a schedule taking it: FS-44, FS-45, FS-47, FS-61, FS-116, FS-117, FS-118, FS-133, FS-134, FS-136), every write''s lost answer for the unknown list (FS-1, FS-3, FS-15, FS-44, FS-45, FS-57, FS-63, FS-72, FS-132) and each committed trace; on T3 the same with the nightly form''s 100 seeds, a forged case''s twin among them; each row''s FI checks after every step and at the end'
+        - {repo: sidecar, package: ., names: [TestGkmUseDeliveryAndForgedReaderKey, TestGkmLadderRefusesAMissingKey, TestParseGenRotateRefusesWhatItCannotVerify, TestRecordReaderRefusesAForgedWriter, TestRecordIngestConsumesAForgedWriterUnrecorded, TestPresenceDecisionNeedsTheDevicesSignature, TestSocketTicketMacIsWhatAdmits, TestServiceTlsRefusesWeakKeyExchangeAndChains, TestSidecarSessionsOnX25519MLKEM768Alone, TestTlsChainKeysAcceptedRefusesA256BitCurve, TestTlsFrontNegotiatesX25519MLKEM768First, TestTlsFrontCountsOlderVisitorSessions, TestMailReceiverCountsOlderSenderSessions, TestMailDirectListenerCountsAnOlderSender]}
+        - {repo: sidecar, package: ./protocol/bridge, names: [TestShareCertSignedTakesOnlyDoubleKeys, TestAShareRidesOnlyAShareSignersDelegation]}
+        - {repo: sidecar, package: ./gkmservice, names: [TestGkmReaderKeyRefusedUnlessTheUploadersOwn, TestGkmReaderKeyUploadLandsAndReadsBack]}
+        - {repo: sidecar, package: ./evsservice, names: [TestPushRefusesAForeignSignatureBeforeAnyRead, TestCheckSignatureAndTime]}
+        - {repo: sidecar, package: ./socketsservice, names: [TestGateCommunityClaimSignatureIsTheDialers, TestSocketRegistrationsRefuseAForgedOrMismatchedClaim, TestSocketFindJudgesFailedTicketsByTheLeaseKey]}
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs102CommunityForged]}
+        - {repo: sidecar, package: ./check, tags: sidecar_check, names: [TestHygieneCurveUsesAreListed, TestHygieneCurveUsesAllStillMatch, TestHygieneCurveRowsAreSection26]}
+        - {repo: server, package: ./tlsedgehost, stores: true, names: [TestEdgeClientsSessionsHoldX25519Mlkem768Alone]}
+        - {repo: server, package: ./smtpedgehost, stores: true, names: [TestEdgeClientsSessionsHoldX25519Mlkem768Alone]}
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs150AdmissionTicket, TestFs150ConfigStatements, TestFs150ConfigStatementsSequenced]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs150AdmissionTicketOnT3, TestFs150ConfigStatementsOnT3]}
+    - item: '§22.8''s rules on every row: on T2 each case''s fixed schedule, its twin where it refuses, 10 explorer seeds over both, or the first alone, its report saying so, where the fixed run passed no barrier, no action outlived its step and the baton moved only as each step began (QD-1151; the cases with a schedule taking it: FS-44, FS-45, FS-47, FS-61, FS-116, FS-117, FS-118, FS-133, FS-134, FS-136, FS-150), every write''s lost answer for the unknown list (FS-1, FS-3, FS-15, FS-44, FS-45, FS-57, FS-63, FS-72, FS-132) and each committed trace; on T3 the same with the nightly form''s 100 seeds, a forged case''s twin among them; each row''s FI checks after every step and at the end'
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestGateRunsItsRowsUnderSection228sRules, TestABarrierFreeScheduleRunsOneSeed, TestOneBarrierEventBringsBackEverySeed, TestABackgroundStepBringsBackEverySeed, TestAStepEndingWhenItsFaultFiresBringsBackEverySeed, TestAnActionStartingRunsOfItsOwnBringsBackEverySeed, TestAFirstSeedLeavingTheFixedOrderBringsBackEverySeed, TestAShortFormForACaseTheRulesItemLeavesOutFails, TestTheRulesItemNamesTheCasesTheExplorerRunsOneSeedFor, TestTheRulesItemNamesEveryCaseWithABarrierFreeScheduleAndNoOther]}
         - {repo: server, package: ./sidecart3, names: [TestGateT3RunsTheNightlySeeds]}
@@ -758,8 +780,6 @@ gates:
       external: 'hardware: the production hosts'' PM9A3 staging set, before M2''s exit; a run on this host is a smoke, which is no evidence'
     - item: twenty agents push for an hour, the test published (R-TEST-7; §23.6's M2 exit)
       external: 'hardware: the twenty-agent hour on T5''s performance host; a run on this host is a smoke, which is no evidence'
-    - item: 'the MLS legs of FS-15, FS-20, FS-24 and FS-104 left the gates with MLS (owner decision 610; QD-1040), as did the 0x0010 interop, the mlswg vectors, the differential runs and R2''s epoch resync: until KEYS reworks those rows onto deliveries their drafted schedules still run, so a pass there counts only their delivery legs'
-      external: 'people: the review phase''s rework of FS-15, FS-20, FS-24 and FS-104 onto deliveries (KF1-KF7), and design-records'' fold of owner decision 610 into §22.8, §22.10, §23.6 and D-KEYS-10'
   M3-in:
     - item: 'D-ARCH-4''s assembly check: DESIGN.md rebuilt from design/source equals the checked-in one, validate.json clean, every superseded-option hit read, <me> only in PLAN quotations, and the Q- items added since the last gate listed (TEST-M1-12)'
       commands:
