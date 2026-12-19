@@ -71,6 +71,10 @@ func TestComputeNoticeRendersEachKind(t *testing.T) {
 			if renewUrl == "" && !strings.Contains(bodyText, "compute screen") {
 				t.Errorf("%s: no words for the compute screen", name)
 			}
+			if kind == sidecarcontroller.ComputeNoticeMonthReserveDue && (!strings.HasPrefix(subject, "Add credit to renew an enclave reserve on ") ||
+				template.Headline() != "Enclave reserve renewal") {
+				t.Errorf("%s: unexpected renewal subject %q or headline %q", name, subject, template.Headline())
+			}
 			want := map[sidecarcontroller.ComputeNoticeKind][]string{
 				sidecarcontroller.ComputeNoticeTopUpFailed:            {"$20.00", "November 26, 2026, 15:04 UTC"},
 				sidecarcontroller.ComputeNoticeTopUpOff:               {"$20.00", "third time"},
@@ -81,6 +85,7 @@ func TestComputeNoticeRendersEachKind(t *testing.T) {
 				sidecarcontroller.ComputeNoticeGrace:                  {"$4.12", "2 enclave(s)"},
 				sidecarcontroller.ComputeNoticeSuspended:              {"$4.12", "Local inference keeps working"},
 				sidecarcontroller.ComputeNoticeClosed:                 {"$37.50", "$2.01"},
+				sidecarcontroller.ComputeNoticeMonthReserveDue:        {"$20.00 to reserve its next month", "November 26, 2026, 15:04 UTC", "$4.12 available", "Add compute credit before then"},
 				sidecarcontroller.ComputeNoticeStorageDelete:          {"read-only", "deleted in 7 days, on January 14, 2027", "migration wizard"},
 				sidecarcontroller.ComputeNoticeCreditExpiring:         {"$4.12", "December 16, 2027", "Credits last a year from the last time you add any", "storage retention is kept"},
 			}[kind]

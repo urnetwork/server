@@ -384,6 +384,23 @@ func emailProps() map[string]*EventPropSpec {
 
 var eventSpecs = func() map[string]*EventSpec {
 	specs := []*EventSpec{
+		{Name: "early_access.card_shown", Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
+			"program": propEnum(true, EarlyAccessProgramSidecar),
+			"surface": propEnum(true, "install", "products", "app", "build"),
+		}},
+		{Name: "early_access.requested", Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
+			"program": propEnum(true, EarlyAccessProgramSidecar),
+			"surface": propEnum(true, "install", "products", "app", "build"),
+		}},
+		{Name: "early_access.left", Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
+			"program": propEnum(true, EarlyAccessProgramSidecar),
+			"from":    propEnum(true, "waitlist", "beta"),
+		}},
+		{Name: "early_access.link_tapped", Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
+			"program":  propEnum(true, EarlyAccessProgramSidecar),
+			"platform": propEnum(true, "ios", "android", "desktop"),
+		}},
+
 		{Name: EventOnboardingStepShown, Props: stepProps(), Owner: EventOwnerClient},
 		{Name: EventOnboardingStepCompleted, Props: stepProps(), Owner: EventOwnerClient},
 		{Name: EventOnboardingStepSkipped, Props: stepProps(), Owner: EventOwnerClient},

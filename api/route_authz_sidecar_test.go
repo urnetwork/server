@@ -257,6 +257,7 @@ var sidecarAllowlist = []string{
 	// DESIGN-COMPUTE §14.3's api/compute routes (CSRV-M12-04)
 	"GET /compute/balance",
 	"POST /compute/checkout",
+	"POST /compute/credits/x402",
 	"GET /compute/auto-renew",
 	"POST /compute/auto-renew",
 	"GET /compute/charges",
@@ -266,6 +267,8 @@ var sidecarAllowlist = []string{
 	"POST /compute/promo/redeem",
 	"GET /compute/terms",
 	"POST /compute/terms",
+	"GET /compute/reserve",
+	"POST /compute/reserve",
 }
 
 // The route families §7.4 classifies sidecar. A route under one of these paths

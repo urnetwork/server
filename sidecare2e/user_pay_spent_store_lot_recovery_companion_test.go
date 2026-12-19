@@ -89,7 +89,7 @@ func checkPay2SignedSpentStoreLotRecovery(ctx context.Context, world *computeLed
 	payer, reader := world.client(owner), world.client(witness)
 	computeledger.RegisterComputeSpendableService(teamName, computeLedgerStripeBuyer{networkId: networkId})
 
-	const originalAmount = userPayPackCredits * computeLedgerCredit
+	const originalAmount = userPayStoreTierCredits * computeLedgerCredit
 	const spent = 3 * computeLedgerCredit
 	const promoAmount = computeLedgerCredit
 	const recoveredCredits = 10
@@ -98,23 +98,24 @@ func checkPay2SignedSpentStoreLotRecovery(ctx context.Context, world *computeLed
 	const refundRoute = "POST /v1/refunds"
 	apple := world.markets.AppStore
 	marketSettings := computetest.DefaultFakeStoresSettings().AppStore
-	product := sidecar.ComputeStoreProductId(false, userPayPackCredits)
+	product := sidecar.ComputeStoreProductId(sidecar.ComputeTierMini)
 	defer handlers.Testing_InstallAppleComputeVerifier(apple.RootCertificate(), marketSettings.BundleId, marketSettings.AppAppleId,
 		marketSettings.Environment, product)()
 	notices := apple.Notifications()
 	notices.SetEndpoint(world.apiOrigin()+"/apple/notification", world.apiClient())
 
-	transaction, err := apple.BuyConsumable(&computetest.FakeApplePurchase{
-		ProductId: product, Payer: "pay2-spent-store-owner", AppAccountToken: team.NetworkId.String(), Price: 25_000,
+	transaction, err := apple.Subscribe(&computetest.FakeApplePurchase{
+		ProductId: product, SubscriptionGroupId: "urnetwork_pro", Payer: "pay2-spent-store-owner", AppAccountToken: team.NetworkId.String(),
+		Price: 14_990,
 	})
 	if err != nil || transaction == nil || transaction.TransactionId == "" {
-		t.Fatalf("buy the local App Store pack: %v", err)
+		t.Fatalf("buy Compute Mini in the local App Store: %v", err)
 	}
 	signed, err := apple.SignedTransaction(transaction.TransactionId)
 	if err != nil || signed == "" {
 		t.Fatalf("read the local store's signed purchase report: %v", err)
 	}
-	purchase := notices.Last("ONE_TIME_CHARGE")
+	purchase := notices.Last("SUBSCRIBED/INITIAL_BUY")
 	depositAt := world.clock.Now()
 	deliverPay2SpentStoreNotice(ctx, t, notices, purchase)
 	credited := readPay2SpentStoreWallet(ctx, world, reader, networkId, originalAmount, 0, sidecar.ComputeAccountStateActive, false)
@@ -126,7 +127,7 @@ func checkPay2SignedSpentStoreLotRecovery(ctx context.Context, world *computeLed
 	if replay := readPay2SpentStoreWallet(ctx, world, reader, networkId, originalAmount, 0, sidecar.ComputeAccountStateActive, false); !reflect.DeepEqual(replay, credited) || !reflect.DeepEqual(appleLot, creditedLot) {
 		t.Fatal("the SDK and signed initial purchase replay changed the credited wallet or lot")
 	}
-	if appleLot.Kind != sidecar.ComputeLotKindPurchase || appleLot.AmountNanoUsd != originalAmount ||
+	if appleLot.Kind != sidecar.ComputeLotKindSubscription || appleLot.AmountNanoUsd != originalAmount ||
 		appleLot.RemainingNanoUsd != originalAmount || appleLot.ReversedTime != nil || appleLot.ExpireTime != nil {
 		t.Fatalf("the signed notification and SDK replay should credit one unmodified App Store lot: %+v", appleLot)
 	}

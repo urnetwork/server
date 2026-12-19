@@ -345,9 +345,11 @@ func StripeWebhook(
 	glog.Infof("Stripe webhook hit: %s", stripeWebhook.Id)
 
 	// compute's own purchases, told apart by the metadata compute's checkout
-	// writes, go to compute's branch and never to a Pro handler, so a compute
-	// event grants no Pro and Pro's events credit no compute
-	// (compute_stripe_webhook.go)
+	// writes, go to compute's branch and never to a Pro handler, so Pro's
+	// events credit no compute. A compute tier's paid invoice grants its
+	// period's Pro there, through Pro's cycle chain with market compute_tier
+	// (compute_stripe_renew.go, compute_tier_pro.go; DESIGN-COMPUTE §48.6),
+	// never through Pro's own handlers (compute_stripe_webhook.go)
 	if handled, result, err := ComputeStripeWebhook(stripeWebhook, clientSession); handled {
 		return result, err
 	}
@@ -3007,6 +3009,18 @@ func stripePlanTrialDays(plan string) int {
 	return 0
 }
 
+// Stripe's Pro subscription records the paying membership, which changes on a Team rejoin.
+// A personal network uses its owner's user id as the member id.
+const stripeMetadataProPayer = "pro_payer_member_id"
+
+// The membership whose card pays, using the owner on a personal network.
+func stripeProPayerMember(clientSession *session.ClientSession) server.Id {
+	if member := clientSession.ByJwt.MemberId; member != nil {
+		return *member
+	}
+	return clientSession.ByJwt.UserId
+}
+
 // StripeCreateCheckoutSession creates a real Stripe Checkout Session, either hosted
 // (returns Stripe's url) or embedded (returns a client secret for Stripe.js). See the
 // StripeUiMode* consts: Stripe gives a session ONE of the two, never both.
@@ -3135,7 +3149,8 @@ func StripeCreateCheckoutSession(
 				Type: stripeClassicBillingMode().Type,
 			},
 			Metadata: map[string]string{
-				"network_id": networkId.String(),
+				stripeMetadataNetworkId: networkId.String(),
+				stripeMetadataProPayer:  stripeProPayerMember(clientSession).String(),
 			},
 		}
 		for key, value := range onboardingMetadata {

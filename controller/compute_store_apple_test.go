@@ -2,14 +2,16 @@
 
 package controller
 
-// The App Store's compute products on the private stack's PostgreSQL and Redis (BAL-M12-09; DESIGN-COMPUTE §9.5,
-// §9.11, §9.12, D-BAL-8), from verified claims as Apple's pinned-root verifier answers them, with a stand-in for the
-// App Store's history, until CTEST's computetest.FakeStores lands: a consumable credited once, by the app's report or
-// the notification, whichever comes first; a renewal granting its month once; four upgrades in a sitting granting
-// about the largest plan; a refund and a revocation reversing the lot; a purchase naming no network binding as Pro's
-// offer codes do; a gone network credited nothing and recorded for support; a payer past its limits credited and
-// flagged; and compute's products never reaching Pro's paths. Under -tags sidecar_pending, since the ledger's tables
-// are MG-C1's.
+// The App Store's compute tiers on the private stack's PostgreSQL and Redis (BAL-M12-09; DESIGN-COMPUTE §9.5, §9.11,
+// §9.12, §48.5, §48.6, D-BAL-8, D-TIER-2, D-TIER-12, D-TIER-18; TIER-2, TIER-7, TIER-8 and TIER-11's grant part at the
+// store), from verified claims as Apple's pinned-root verifier answers them, with a stand-in for the App Store's
+// history: a tier's period credited its month's grant once, by the app's report or the notification, whichever comes
+// first, and a retired consumable crediting nothing; a renewal granting its month once, through a billing retry, at the
+// catalog's cpu-1 price of the day; upgrades in a sitting granting about the largest tier's grant, one from Pro's own
+// product the whole; a refund and a revocation reversing the lot; a purchase naming no network binding as Pro's offer
+// codes do; a gone network credited nothing and recorded for support; a payer past its limits credited and flagged; and
+// a tier granting Pro through Pro's cycle chain, never through Pro's own App Store tables, while Pro's products reach
+// no compute path. Under -tags sidecar_pending, since the ledger's tables are MG-C1's.
 
 import (
 	"context"
@@ -26,6 +28,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/core"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecarhost"
 )
@@ -50,15 +53,47 @@ func newTestComputeStoreEnv(t testing.TB) *testComputeStoreEnv {
 	}
 	store := &testComputeStoreEnv{t: t, ctx: context.Background(), env: env, clock: clock, metrics: metrics}
 	store.deps = &ComputeStoreDeps{
-		Env:     func() operator.Env { return env },
-		Secrets: func() sidecarcontroller.ComputeLedgerSecrets { return testComputeSecrets{} },
-		Active:  func() bool { return true },
+		Env:              func() operator.Env { return env },
+		Secrets:          func() sidecarcontroller.ComputeLedgerSecrets { return testComputeSecrets{} },
+		Active:           func() bool { return true },
+		TierEnclavePrice: testComputeTierEnclavePrice{hourNanoUsd: testComputeCpu1HourNanoUsd},
 		NetworkExists: func(ctx context.Context, networkId server.Id) (bool, error) {
 			_, ok := store.networks.Load(networkId)
 			return ok, nil
 		},
 	}
 	return store
+}
+
+// The test catalog's cheapest verified cpu-1, an hour: $0.006, Cathedral's sealed-1x2 at $0.005 with the 1.20 markup,
+// so the mail enclave's 730-hour month is $4.38 (§48.5).
+const testComputeCpu1HourNanoUsd int64 = 6_000_000
+
+// The test catalog's price of an enclave shape, standing in for the catalog's read until tier-month-reserve-shapes
+// prices cpu-1: the hour's price for cpu-1, no verified seller for any other shape.
+type testComputeTierEnclavePrice struct {
+	hourNanoUsd int64
+}
+
+// Return the chosen hourly rate only for cpu-1.
+func (self testComputeTierEnclavePrice) EnclaveHourNanoUsd(env operator.Env, ctx context.Context, shapeId string) (int64, bool, error) {
+	return self.hourNanoUsd, shapeId == "cpu-1", nil
+}
+
+// A tier's month's grant at an hour's cpu-1 price, in nano-USD: the 730-hour month plus the tier's compute credits.
+func testComputeTierGrantNanoUsd(tier sidecar.ComputeTier, hourNanoUsd int64) int64 {
+	product, _ := sidecar.ComputeStoreProductOfTier(nil, tier)
+	return hourNanoUsd*730 + product.ComputeCredits*sidecarmodel.ComputeCreditNanoUsd
+}
+
+// The same grant in credits.
+func testComputeTierGrantCredits(tier sidecar.ComputeTier, hourNanoUsd int64) float64 {
+	return float64(testComputeTierGrantNanoUsd(tier, hourNanoUsd)) / float64(sidecarmodel.ComputeCreditNanoUsd)
+}
+
+// Whether credited is want, to the nano-USD's float rounding.
+func testComputeCreditedIs(credited float64, want float64) bool {
+	return want-0.000001 < credited && credited < want+0.000001
 }
 
 // A network that stands.
@@ -142,6 +177,13 @@ func newTestComputeAppleStore(store *testComputeStoreEnv) (*ComputeAppleStore, *
 	return NewComputeAppleStore(nil, store.deps, history), history
 }
 
+// The tiers' product ids.
+var (
+	testComputeMini  = sidecar.ComputeStoreProductId(sidecar.ComputeTierMini)
+	testComputePro   = sidecar.ComputeStoreProductId(sidecar.ComputeTierPro)
+	testComputeUltra = sidecar.ComputeStoreProductId(sidecar.ComputeTierUltra)
+)
+
 // A compute transaction's verified claims.
 type testAppleTransaction struct {
 	transactionId    string
@@ -171,10 +213,12 @@ func (self *testAppleTransaction) claims() map[string]any {
 	if self.networkId != nil {
 		claims["appAccountToken"] = self.networkId.String()
 	}
-	if product != nil && product.Monthly {
+	if product != nil {
+		// every compute product is a tier, a monthly subscription
 		claims["type"] = computeAppleTypeSubscription
 		claims["expiresDate"] = float64(self.purchase.AddDate(0, 1, 0).UnixMilli())
 	} else {
+		// a retired consumable's id, or one of Pro's the test makes a subscription of itself
 		claims["type"] = computeAppleTypeConsumable
 	}
 	if self.reason != "" {
@@ -194,47 +238,62 @@ func testAppleNotification(kind string, subtype string, claims map[string]any) A
 	}
 }
 
-// A consumable is credited once, by the app's report or by ONE_TIME_CHARGE, whichever comes first: the second
-// answers already_credited, or credits nothing.
-func TestAppleConsumableCreditedOnceByReportOrNotification(t *testing.T) {
+// A tier's first period is credited its month's grant once, by the app's report or by SUBSCRIBED, whichever comes
+// first: the second answers already_credited, or credits nothing. A retired consumable's ONE_TIME_CHARGE is
+// acknowledged and credits nothing (§48.7: no store sells credits).
+func TestAppleTierCreditedOnceByReportOrNotification(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		store := newTestComputeStoreEnv(tb)
 		apple, _ := newTestComputeAppleStore(store)
-		networkId := store.network()
-		reportFirst := (&testAppleTransaction{transactionId: "2000000000000001", productId: "compute.credits_25", networkId: &networkId, purchase: server.NowUtc()}).claims()
-		result, err := apple.VerifyTransaction(store.ctx, reportFirst, networkId)
+		reported := store.network()
+		reportFirst := (&testAppleTransaction{transactionId: "2000000000000001", productId: testComputeMini, networkId: &reported, purchase: server.NowUtc()}).claims()
+		result, err := apple.VerifyTransaction(store.ctx, reportFirst, reported)
 		if err != nil || result.Status != VerifyPurchaseStatusCredited {
 			tb.Fatalf("the report: %+v %v", result, err)
 		}
-		processed, err := apple.Notification(store.ctx, testAppleNotification("ONE_TIME_CHARGE", "", reportFirst))
+		processed, err := apple.Notification(store.ctx, testAppleNotification("SUBSCRIBED", "INITIAL_BUY", reportFirst))
 		if err != nil || processed {
 			tb.Fatalf("the notification after the report: %t %v", processed, err)
 		}
-		notificationFirst := (&testAppleTransaction{transactionId: "2000000000000002", productId: "compute.credits_10", networkId: &networkId, purchase: server.NowUtc()}).claims()
-		processed, err = apple.Notification(store.ctx, testAppleNotification("ONE_TIME_CHARGE", "", notificationFirst))
+		notified := store.network()
+		notificationFirst := (&testAppleTransaction{transactionId: "2000000000000002", productId: testComputePro, networkId: &notified, purchase: server.NowUtc()}).claims()
+		processed, err = apple.Notification(store.ctx, testAppleNotification("SUBSCRIBED", "INITIAL_BUY", notificationFirst))
 		if err != nil || !processed {
 			tb.Fatalf("the notification: %t %v", processed, err)
 		}
-		result, err = apple.VerifyTransaction(store.ctx, notificationFirst, networkId)
+		result, err = apple.VerifyTransaction(store.ctx, notificationFirst, notified)
 		if err != nil || result.Status != VerifyPurchaseStatusAlreadyCredited {
 			tb.Fatalf("the report after the notification: %+v %v", result, err)
 		}
-		if store.credited(networkId) != 35 || store.count(`SELECT count(*) FROM compute_lot WHERE network_id = $1 AND kind = $2`, networkId, int16(sidecarmodel.ComputeLotKindPurchase)) != 2 {
-			tb.Fatalf("credited %v", store.credited(networkId))
+		consumable := (&testAppleTransaction{transactionId: "2000000000000003", productId: "compute.credits_25", networkId: &reported, purchase: server.NowUtc()}).claims()
+		if processed, err := apple.Notification(store.ctx, testAppleNotification("ONE_TIME_CHARGE", "", consumable)); err != nil || processed {
+			tb.Fatalf("a retired consumable: %t %v", processed, err)
+		}
+		if result, err := apple.VerifyTransaction(store.ctx, consumable, reported); err != nil || result.Status != VerifyPurchaseStatusInvalid {
+			tb.Fatalf("a retired consumable reported: %+v %v", result, err)
+		}
+		if !testComputeCreditedIs(store.credited(reported), testComputeTierGrantCredits(sidecar.ComputeTierMini, testComputeCpu1HourNanoUsd)) ||
+			!testComputeCreditedIs(store.credited(notified), testComputeTierGrantCredits(sidecar.ComputeTierPro, testComputeCpu1HourNanoUsd)) {
+			tb.Fatalf("credited %v and %v", store.credited(reported), store.credited(notified))
+		}
+		if store.count(`SELECT count(*) FROM compute_lot WHERE network_id IN ($1, $2) AND kind <> $3`, reported, notified, int16(sidecarmodel.ComputeLotKindSubscription)) != 0 {
+			tb.Fatal("a tier's period credited a lot that is no subscription grant")
 		}
 	})
 }
 
-// A subscription's SUBSCRIBED and each DID_RENEW grant a month under their own transaction ids, each once; a replay
-// and the app's report of a credited month add nothing, and nothing is keyed by the original transaction id.
+// A subscription's SUBSCRIBED and each DID_RENEW grant a month under their own transaction ids, each once; a replay and
+// the app's report of a credited month add nothing, and nothing is keyed by the original transaction id. A billing
+// retry credits nothing until the recovered renewal, which grants its month once. Each grant reads the catalog at its
+// renewal: with cpu-1's price raised, the next grant follows it, its compute credits staying 5 (TIER-11).
 func TestAppleRenewalGrantsItsMonthOnce(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		store := newTestComputeStoreEnv(tb)
 		apple, _ := newTestComputeAppleStore(store)
 		networkId := store.network()
 		start := server.NowUtc().Add(-24 * time.Hour)
-		first := (&testAppleTransaction{transactionId: "3000000000000001", productId: "compute.monthly_25", networkId: &networkId, purchase: start}).claims()
-		renewal := (&testAppleTransaction{transactionId: "3000000000000002", originalId: "3000000000000001", productId: "compute.monthly_25", networkId: &networkId, purchase: start.AddDate(0, 1, 0), reason: computeAppleReasonRenewal}).claims()
+		first := (&testAppleTransaction{transactionId: "3000000000000001", productId: testComputeMini, networkId: &networkId, purchase: start}).claims()
+		renewal := (&testAppleTransaction{transactionId: "3000000000000002", originalId: "3000000000000001", productId: testComputeMini, networkId: &networkId, purchase: start.AddDate(0, 1, 0), reason: computeAppleReasonRenewal}).claims()
 		for _, notification := range []AppleNotificationDecodedPayload{
 			testAppleNotification("SUBSCRIBED", "INITIAL_BUY", first),
 			testAppleNotification("DID_RENEW", "", renewal),
@@ -248,14 +307,36 @@ func TestAppleRenewalGrantsItsMonthOnce(t *testing.T) {
 		if err != nil || result.Status != VerifyPurchaseStatusAlreadyCredited {
 			tb.Fatalf("the report of a credited month: %+v %v", result, err)
 		}
-		if store.credited(networkId) != 50 || store.lot(sidecarmodel.ComputeMarketAppStore, "3000000000000002").Kind != sidecarmodel.ComputeLotKindSubscription {
+		month := testComputeTierGrantCredits(sidecar.ComputeTierMini, testComputeCpu1HourNanoUsd)
+		if !testComputeCreditedIs(store.credited(networkId), 2*month) || store.lot(sidecarmodel.ComputeMarketAppStore, "3000000000000002").Kind != sidecarmodel.ComputeLotKindSubscription {
 			tb.Fatalf("two months credited %v", store.credited(networkId))
+		}
+		// the store's billing retry: the failure credits nothing, the recovered renewal its month once
+		if processed, err := apple.Notification(store.ctx, testAppleNotification("DID_FAIL_TO_RENEW", "GRACE_PERIOD", renewal)); err != nil || processed {
+			tb.Fatalf("the billing retry: %t %v", processed, err)
+		}
+		raised := testComputeCpu1HourNanoUsd + 1_000_000
+		// the catalog's cpu-1 raised: the test's price source is fixed when made, where the catalog's reads its newest
+		// price at each call, so a source at the raised price, and the store paths over it, stand in for the next day
+		store.deps.TierEnclavePrice = testComputeTierEnclavePrice{hourNanoUsd: raised}
+		apple, _ = newTestComputeAppleStore(store)
+		recovered := (&testAppleTransaction{transactionId: "3000000000000003", originalId: "3000000000000001", productId: testComputeMini, networkId: &networkId, purchase: start.AddDate(0, 2, 0), reason: computeAppleReasonRenewal}).claims()
+		for i := 0; i < 2; i += 1 {
+			processed, err := apple.Notification(store.ctx, testAppleNotification("DID_RENEW", "BILLING_RECOVERY", recovered))
+			if err != nil || processed != (i == 0) {
+				tb.Fatalf("the recovered renewal %d: %t %v", i, processed, err)
+			}
+		}
+		next := testComputeTierGrantCredits(sidecar.ComputeTierMini, raised)
+		if !testComputeCreditedIs(store.credited(networkId), 2*month+next) || !testComputeCreditedIs(next-month, 0.73) {
+			tb.Fatalf("after the recovered renewal %v credits, its month %v", store.credited(networkId), next)
 		}
 	})
 }
 
-// Four upgrades in one sitting, 10 to 25 to 50 to 100 credits a month, each taking effect at once with its prorated
-// refund, grant about the largest plan's credits, not their sum.
+// Two upgrades in one sitting, Compute Mini to Pro to Ultra, each taking effect at once with its prorated refund,
+// grant about the largest tier's grant, not their sum (TIER-2); a downgrade takes effect at the next renewal, which
+// grants the smaller tier whole. An upgrade from Pro's own product finds no tier it replaces and grants the whole.
 func TestAppleUpgradesGrantTheDifference(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		store := newTestComputeStoreEnv(tb)
@@ -263,10 +344,10 @@ func TestAppleUpgradesGrantTheDifference(t *testing.T) {
 		networkId := store.network()
 		start := server.NowUtc()
 		original := "4000000000000001"
-		for i, credits := range []int64{10, 25, 50, 100} {
+		for i, productId := range []string{testComputeMini, testComputePro, testComputeUltra} {
 			claims := (&testAppleTransaction{
 				transactionId: fmt.Sprintf("400000000000000%d", i+1), originalId: original,
-				productId: sidecar.ComputeStoreProductId(true, credits), networkId: &networkId, purchase: start.Add(time.Duration(i) * time.Minute),
+				productId: productId, networkId: &networkId, purchase: start.Add(time.Duration(i) * time.Minute),
 			}).claims()
 			history.add(claims)
 			kind, subtype := "DID_CHANGE_RENEWAL_PREF", computeAppleSubtypeUpgrade
@@ -277,23 +358,40 @@ func TestAppleUpgradesGrantTheDifference(t *testing.T) {
 				tb.Fatalf("change %d: %t %v", i, processed, err)
 			}
 		}
-		credited := store.credited(networkId)
-		if credited < 99.9 || 100.1 < credited {
-			tb.Fatalf("four changes in a sitting credited %v credits, not about the largest plan's 100", credited)
+		ultra := testComputeTierGrantCredits(sidecar.ComputeTierUltra, testComputeCpu1HourNanoUsd)
+		if credited := store.credited(networkId); credited < ultra-0.1 || ultra+0.1 < credited {
+			tb.Fatalf("two changes in a sitting credited %v credits, not about the largest tier's %v", credited, ultra)
 		}
-		// a downgrade takes effect at the next renewal, which grants the smaller plan whole
 		downgrade := (&testAppleTransaction{
-			transactionId: "4000000000000009", originalId: original, productId: "compute.monthly_10", networkId: &networkId,
-			purchase: start.Add(3*time.Minute).AddDate(0, 1, 0), reason: computeAppleReasonRenewal,
+			transactionId: "4000000000000009", originalId: original, productId: testComputeMini, networkId: &networkId,
+			purchase: start.Add(2*time.Minute).AddDate(0, 1, 0), reason: computeAppleReasonRenewal,
 		}).claims()
 		if processed, err := apple.Notification(store.ctx, testAppleNotification("DID_CHANGE_RENEWAL_PREF", "DOWNGRADE", downgrade)); err != nil || processed {
 			tb.Fatalf("a downgrade's notice credited: %t %v", processed, err)
 		}
 		if processed, err := apple.Notification(store.ctx, testAppleNotification("DID_RENEW", "", downgrade)); err != nil || !processed {
-			tb.Fatalf("the renewal at the smaller plan: %t %v", processed, err)
+			tb.Fatalf("the renewal at the smaller tier: %t %v", processed, err)
 		}
-		if credited := store.credited(networkId); credited < 109.9 || 110.1 < credited {
+		mini := testComputeTierGrantCredits(sidecar.ComputeTierMini, testComputeCpu1HourNanoUsd)
+		if credited := store.credited(networkId); credited < ultra+mini-0.1 || ultra+mini+0.1 < credited {
 			tb.Fatalf("after the renewal %v credits", credited)
+		}
+		// Pro's own subscription, in the same group, upgraded to a tier
+		fromPro := store.network()
+		pro := (&testAppleTransaction{transactionId: "4100000000000001", productId: "supporter", networkId: &fromPro, purchase: start}).claims()
+		pro["type"] = computeAppleTypeSubscription
+		pro["expiresDate"] = float64(start.AddDate(0, 1, 0).UnixMilli())
+		history.add(pro)
+		upgraded := (&testAppleTransaction{
+			transactionId: "4100000000000002", originalId: "4100000000000001", productId: testComputeMini, networkId: &fromPro,
+			purchase: start.Add(time.Minute),
+		}).claims()
+		history.add(upgraded)
+		if processed, err := apple.Notification(store.ctx, testAppleNotification("DID_CHANGE_RENEWAL_PREF", computeAppleSubtypeUpgrade, upgraded)); err != nil || !processed {
+			tb.Fatalf("the upgrade from Pro: %t %v", processed, err)
+		}
+		if !testComputeCreditedIs(store.credited(fromPro), mini) {
+			tb.Fatalf("the upgrade from Pro credited %v, not the whole grant %v", store.credited(fromPro), mini)
 		}
 	})
 }
@@ -306,8 +404,8 @@ func TestAppleRefundReversesTheLot(t *testing.T) {
 		apple, _ := newTestComputeAppleStore(store)
 		networkId := store.network()
 		for _, kind := range []string{"REFUND", "REVOKE"} {
-			claims := (&testAppleTransaction{transactionId: "5000000000000001" + kind, productId: "compute.credits_50", networkId: &networkId, purchase: server.NowUtc()}).claims()
-			if _, err := apple.Notification(store.ctx, testAppleNotification("ONE_TIME_CHARGE", "", claims)); err != nil {
+			claims := (&testAppleTransaction{transactionId: "5000000000000001" + kind, productId: testComputePro, networkId: &networkId, purchase: server.NowUtc()}).claims()
+			if _, err := apple.Notification(store.ctx, testAppleNotification("SUBSCRIBED", "INITIAL_BUY", claims)); err != nil {
 				tb.Fatal(err)
 			}
 			claims["revocationDate"] = float64(server.NowUtc().UnixMilli())
@@ -334,7 +432,7 @@ func TestAppleNoAccountTokenBindsAsPro(t *testing.T) {
 		apple, _ := newTestComputeAppleStore(store)
 		reporter := store.network()
 		other := store.network()
-		claims := (&testAppleTransaction{transactionId: "6000000000000001", productId: "compute.monthly_10", purchase: server.NowUtc()}).claims()
+		claims := (&testAppleTransaction{transactionId: "6000000000000001", productId: testComputeMini, purchase: server.NowUtc()}).claims()
 		// the notification before any report has no network to credit: Apple sends it again
 		if _, err := apple.Notification(store.ctx, testAppleNotification("SUBSCRIBED", "INITIAL_BUY", claims)); err == nil {
 			tb.Fatal("an unbound notification was taken")
@@ -351,11 +449,12 @@ func TestAppleNoAccountTokenBindsAsPro(t *testing.T) {
 			tb.Fatalf("another network's report: %+v %v", result, err)
 		}
 		// its renewal follows the binding through the chain
-		renewal := (&testAppleTransaction{transactionId: "6000000000000002", originalId: "6000000000000001", productId: "compute.monthly_10", purchase: server.NowUtc().AddDate(0, 1, 0), reason: computeAppleReasonRenewal}).claims()
+		renewal := (&testAppleTransaction{transactionId: "6000000000000002", originalId: "6000000000000001", productId: testComputeMini, purchase: server.NowUtc().AddDate(0, 1, 0), reason: computeAppleReasonRenewal}).claims()
 		if processed, err := apple.Notification(store.ctx, testAppleNotification("DID_RENEW", "", renewal)); err != nil || !processed {
 			tb.Fatalf("the bound renewal: %t %v", processed, err)
 		}
-		if store.credited(reporter) != 20 || store.credited(other) != 0 {
+		month := testComputeTierGrantCredits(sidecar.ComputeTierMini, testComputeCpu1HourNanoUsd)
+		if !testComputeCreditedIs(store.credited(reporter), 2*month) || store.credited(other) != 0 {
 			tb.Fatalf("credited %v to the reporter, %v to the other", store.credited(reporter), store.credited(other))
 		}
 	})
@@ -367,8 +466,8 @@ func TestAppleGoneNetworkCreditsNone(t *testing.T) {
 		store := newTestComputeStoreEnv(tb)
 		apple, _ := newTestComputeAppleStore(store)
 		gone := server.NewId()
-		claims := (&testAppleTransaction{transactionId: "7000000000000001", productId: "compute.credits_100", networkId: &gone, purchase: server.NowUtc()}).claims()
-		processed, err := apple.Notification(store.ctx, testAppleNotification("ONE_TIME_CHARGE", "", claims))
+		claims := (&testAppleTransaction{transactionId: "7000000000000001", productId: testComputeUltra, networkId: &gone, purchase: server.NowUtc()}).claims()
+		processed, err := apple.Notification(store.ctx, testAppleNotification("SUBSCRIBED", "INITIAL_BUY", claims))
 		if err != nil || processed {
 			tb.Fatalf("a gone network: %t %v", processed, err)
 		}
@@ -382,60 +481,75 @@ func TestAppleGoneNetworkCreditsNone(t *testing.T) {
 }
 
 // A payer past its new account's $100 a day across networks is credited all the same, the store having taken the
-// money, and flagged for review.
+// money, and flagged for review: five of Compute Pro's grants come to $96.90, the sixth passes $100.
 func TestApplePayerPastLimitsCreditedAndFlagged(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		store := newTestComputeStoreEnv(tb)
 		apple, _ := newTestComputeAppleStore(store)
-		for i := 0; i < 5; i += 1 {
+		month := testComputeTierGrantCredits(sidecar.ComputeTierPro, testComputeCpu1HourNanoUsd)
+		for i := 0; i < 6; i += 1 {
 			networkId := store.network()
 			claims := (&testAppleTransaction{
-				transactionId: fmt.Sprintf("800000000000000%d", i), productId: "compute.credits_25", networkId: &networkId,
+				transactionId: fmt.Sprintf("800000000000000%d", i), productId: testComputePro, networkId: &networkId,
 				appTransactionId: "app_synthetic_heavy", purchase: server.NowUtc(),
 			}).claims()
-			if processed, err := apple.Notification(store.ctx, testAppleNotification("ONE_TIME_CHARGE", "", claims)); err != nil || !processed {
+			if processed, err := apple.Notification(store.ctx, testAppleNotification("SUBSCRIBED", "INITIAL_BUY", claims)); err != nil || !processed {
 				tb.Fatalf("purchase %d: %t %v", i, processed, err)
 			}
 			flagged := store.metrics.Value("urnetwork_compute_alarms_total", sidecarcontroller.ComputeAlarmPurchaseFlagged)
-			if (i < 4 && flagged != 0) || (i == 4 && flagged != 1) {
+			if (i < 5 && flagged != 0) || (i == 5 && flagged != 1) {
 				tb.Fatalf("purchase %d flagged %v times", i, flagged)
 			}
-			if store.credited(networkId) != 25 {
+			if !testComputeCreditedIs(store.credited(networkId), month) {
 				tb.Fatalf("purchase %d credited %v", i, store.credited(networkId))
 			}
 		}
 	})
 }
 
-// Compute's products reach no Pro path through the routes Pro's purchases take: no renewal, Pro balance or Pro ledger
-// row; and Pro's products reach no compute path.
-func TestAppleComputeNeverGrantsPro(t *testing.T) {
+// A tier includes Pro (D-TIER-2; TIER-8): through the routes Pro's purchases take, a tier's period is credited its
+// grant and grants Pro through Pro's cycle chain, a supporter renewal of market compute_tier with its paid end and the
+// cycle's grant, once a period however often reported, and never through Pro's App Store tables; Pro's products reach
+// no compute path, so Pro grants no credits.
+func TestAppleTierGrantsProAndProGrantsNoCompute(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		store := newTestComputeStoreEnv(tb)
 		apple, _ := newTestComputeAppleStore(store)
 		previous := computeAppleStoreProcess
 		computeAppleStoreProcess = func() *ComputeAppleStore { return apple }
 		defer func() { computeAppleStoreProcess = previous }()
+		setProCycleTestData(tb, 10*model.Tib)
 		networkId := store.network()
+		model.Testing_CreateNetwork(store.ctx, networkId, "compute-apple-tier-pro", server.NewId())
 		clientSession := session.Testing_CreateClientSession(store.ctx, &session.ByJwt{NetworkId: networkId, UserId: server.NewId()})
 		proProducts := []string{"supporter", "supporter_yearly"}
-		consumable := (&testAppleTransaction{transactionId: "9000000000000001", productId: "compute.credits_10", networkId: &networkId, purchase: server.NowUtc()}).claims()
-		result, err := VerifyAppleTransactionClaims(consumable, proProducts, clientSession)
+		start := server.NowUtc().Add(-time.Hour)
+		tier := (&testAppleTransaction{transactionId: "9000000000000001", productId: testComputeMini, networkId: &networkId, purchase: start}).claims()
+		result, err := VerifyAppleTransactionClaims(tier, proProducts, clientSession)
 		if err != nil || result.Status != VerifyPurchaseStatusCredited {
 			tb.Fatalf("the routed report: %+v %v", result, err)
 		}
-		monthly := (&testAppleTransaction{transactionId: "9000000000000002", productId: "compute.monthly_10", networkId: &networkId, purchase: server.NowUtc()}).claims()
-		notification := testAppleNotification("SUBSCRIBED", "INITIAL_BUY", monthly)
-		if processed, err := ProcessAppleNotification(store.ctx, notification, proProducts); err != nil || !processed {
-			tb.Fatalf("the routed notification: %t %v", processed, err)
+		notification := testAppleNotification("SUBSCRIBED", "INITIAL_BUY", tier)
+		if processed, err := ProcessAppleNotification(store.ctx, notification, proProducts); err != nil || processed {
+			tb.Fatalf("the routed notification of a reported period: %t %v", processed, err)
 		}
-		if store.count(`SELECT count(*) FROM subscription_renewal WHERE network_id = $1`, networkId) != 0 ||
-			store.count(`SELECT count(*) FROM transfer_balance WHERE network_id = $1`, networkId) != 0 ||
+		renewals := computeTierProTestRenewals(tb, store.ctx, networkId, model.SubscriptionMarketComputeTier)
+		if len(renewals) != 1 || renewals[0].transactionId != "9000000000000001" || renewals[0].paidEndTime == nil ||
+			!renewals[0].paidEndTime.Equal(start.AddDate(0, 1, 0).Truncate(time.Millisecond)) {
+			tb.Fatalf("the tier's Pro periods %+v", renewals)
+		}
+		if !model.IsProNetworkFresh(store.ctx, networkId) {
+			tb.Fatal("the tier did not grant Pro")
+		}
+		if _, grants := proCycleTestBalances(tb, store.ctx, networkId); len(grants) != 1 || grants[0].startByteCount != 10*model.Tib {
+			tb.Fatalf("the tier's cycle grants %+v", grants)
+		}
+		if store.count(`SELECT count(*) FROM subscription_renewal WHERE network_id = $1 AND market <> $2`, networkId, model.SubscriptionMarketComputeTier) != 0 ||
 			store.count(`SELECT count(*) FROM apple_subscription_transaction WHERE network_id = $1`, networkId) != 0 ||
 			store.count(`SELECT count(*) FROM apple_notification WHERE notification_uuid = $1`, notification.NotificationUUID) != 0 {
-			tb.Fatal("a compute product reached Pro's path")
+			tb.Fatal("a compute product reached Pro's own App Store path")
 		}
-		if store.credited(networkId) != 20 {
+		if !testComputeCreditedIs(store.credited(networkId), testComputeTierGrantCredits(sidecar.ComputeTierMini, testComputeCpu1HourNanoUsd)) {
 			tb.Fatalf("compute credited %v", store.credited(networkId))
 		}
 		// Pro's products are none of compute's
@@ -449,6 +563,14 @@ func TestAppleComputeNeverGrantsPro(t *testing.T) {
 		}
 		if store.lot(sidecarmodel.ComputeMarketAppStore, "9000000000000003") != nil {
 			tb.Fatal("a Pro product credited compute")
+		}
+		// the tier's refund ends its Pro with its lot
+		tier["revocationDate"] = float64(server.NowUtc().UnixMilli())
+		if _, err := apple.Notification(store.ctx, testAppleNotification("REFUND", "", tier)); err != nil {
+			tb.Fatal(err)
+		}
+		if model.IsProNetworkFresh(store.ctx, networkId) {
+			tb.Fatal("the refunded tier left Pro on")
 		}
 	})
 }
@@ -474,54 +596,55 @@ func testAppleRenewalNotification(kind string, subtype string, claims map[string
 	return notification
 }
 
-// A subscription is the network's monthly plan as its notifications report it (BAL-M12-11): SUBSCRIBED records it by
-// its original transaction id, a downgrade's DID_CHANGE_RENEWAL_PREF shows the plan that renews next and credits
-// nothing, DID_CHANGE_RENEWAL_STATUS turns it off and on, EXPIRED ends it, and the app's report of a month credits
-// alone, the plan left as the notifications said.
+// A tier's subscription is the network's monthly plan as its notifications report it (BAL-M12-11, §48.5): SUBSCRIBED
+// records it by its original transaction id, a downgrade's DID_CHANGE_RENEWAL_PREF shows the tier that renews next and
+// credits nothing, DID_CHANGE_RENEWAL_STATUS turns it off and on, EXPIRED ends it, and the app's report of a month
+// credits alone, the plan left as the notifications said.
 func TestApplePlanReportedToAutoRenew(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		store := newTestComputeStoreEnv(tb)
 		apple, _ := newTestComputeAppleStore(store)
 		networkId := store.network()
 		start := server.NowUtc().Add(-24 * time.Hour)
-		monthly25, monthly10 := sidecar.ComputeStoreProductId(true, 25), sidecar.ComputeStoreProductId(true, 10)
-		first := (&testAppleTransaction{transactionId: "6000000000000001", productId: monthly25, networkId: &networkId, purchase: start}).claims()
-		if _, err := apple.Notification(store.ctx, testAppleRenewalNotification("SUBSCRIBED", "INITIAL_BUY", first, 1, monthly25)); err != nil {
+		proTier, miniTier := testComputePro, testComputeMini
+		month := testComputeTierGrantCredits(sidecar.ComputeTierPro, testComputeCpu1HourNanoUsd)
+		first := (&testAppleTransaction{transactionId: "6000000000000001", productId: proTier, networkId: &networkId, purchase: start}).claims()
+		if _, err := apple.Notification(store.ctx, testAppleRenewalNotification("SUBSCRIBED", "INITIAL_BUY", first, 1, proTier)); err != nil {
 			tb.Fatal(err)
 		}
-		if plan := store.plan(networkId); !plan.On || plan.Market != sidecarmodel.ComputeMarketAppStore || plan.Credits != 25 {
+		if plan := store.plan(networkId); !plan.On || plan.Market != sidecarmodel.ComputeMarketAppStore || plan.Credits != 15 || plan.Tier != sidecar.ComputeTierPro {
 			tb.Fatalf("subscribed: %+v", plan)
 		}
-		if _, err := apple.Notification(store.ctx, testAppleRenewalNotification("DID_CHANGE_RENEWAL_PREF", "DOWNGRADE", first, 1, monthly10)); err != nil {
+		if _, err := apple.Notification(store.ctx, testAppleRenewalNotification("DID_CHANGE_RENEWAL_PREF", "DOWNGRADE", first, 1, miniTier)); err != nil {
 			tb.Fatal(err)
 		}
-		if plan := store.plan(networkId); !plan.On || plan.Credits != 10 || store.credited(networkId) != 25 {
+		if plan := store.plan(networkId); !plan.On || plan.Credits != 5 || plan.Tier != sidecar.ComputeTierMini || !testComputeCreditedIs(store.credited(networkId), month) {
 			tb.Fatalf("a downgrade: %+v, %v credited", plan, store.credited(networkId))
 		}
-		if _, err := apple.Notification(store.ctx, testAppleRenewalNotification("DID_CHANGE_RENEWAL_STATUS", "AUTO_RENEW_DISABLED", first, 0, monthly10)); err != nil {
+		if _, err := apple.Notification(store.ctx, testAppleRenewalNotification("DID_CHANGE_RENEWAL_STATUS", "AUTO_RENEW_DISABLED", first, 0, miniTier)); err != nil {
 			tb.Fatal(err)
 		}
 		if plan := store.plan(networkId); plan.On {
 			tb.Fatalf("auto-renew turned off: %+v", plan)
 		}
-		if _, err := apple.Notification(store.ctx, testAppleRenewalNotification("DID_CHANGE_RENEWAL_STATUS", "AUTO_RENEW_ENABLED", first, 1, monthly10)); err != nil {
+		if _, err := apple.Notification(store.ctx, testAppleRenewalNotification("DID_CHANGE_RENEWAL_STATUS", "AUTO_RENEW_ENABLED", first, 1, miniTier)); err != nil {
 			tb.Fatal(err)
 		}
 		if plan := store.plan(networkId); !plan.On {
 			tb.Fatalf("auto-renew turned on: %+v", plan)
 		}
-		if _, err := apple.Notification(store.ctx, testAppleRenewalNotification("EXPIRED", "VOLUNTARY", first, 1, monthly10)); err != nil {
+		if _, err := apple.Notification(store.ctx, testAppleRenewalNotification("EXPIRED", "VOLUNTARY", first, 1, miniTier)); err != nil {
 			tb.Fatal(err)
 		}
 		if plan := store.plan(networkId); plan.On {
 			tb.Fatalf("expired: %+v", plan)
 		}
-		renewal := (&testAppleTransaction{transactionId: "6000000000000002", originalId: "6000000000000001", productId: monthly25, networkId: &networkId, purchase: start.AddDate(0, 1, 0), reason: computeAppleReasonRenewal}).claims()
+		renewal := (&testAppleTransaction{transactionId: "6000000000000002", originalId: "6000000000000001", productId: proTier, networkId: &networkId, purchase: start.AddDate(0, 1, 0), reason: computeAppleReasonRenewal}).claims()
 		result, err := apple.VerifyTransaction(store.ctx, renewal, networkId)
 		if err != nil || result.Status != VerifyPurchaseStatusCredited {
 			tb.Fatalf("the app's report of a month: %+v %v", result, err)
 		}
-		if plan := store.plan(networkId); plan.On || store.credited(networkId) != 50 {
+		if plan := store.plan(networkId); plan.On || !testComputeCreditedIs(store.credited(networkId), 2*month) {
 			tb.Fatalf("after the app's report: %+v, %v credited", plan, store.credited(networkId))
 		}
 		if store.count(`SELECT count(*) FROM compute_auto_renew WHERE network_id = $1 AND store_ref = $2`, networkId, "6000000000000001") != 1 {

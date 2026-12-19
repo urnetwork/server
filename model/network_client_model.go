@@ -3075,6 +3075,9 @@ type NetworkProxiesPlan struct {
 type NetworkClientInfo struct {
 	NetworkClient
 
+	// Desktop menu display only. Never includes child client ids or pairings.
+	SidecarIds []server.Id `json:"sidecar_ids,omitempty"`
+
 	// §7.7's mark of an sdk's device client whose forwarding role left legacy
 	// (owner decision 106); false for a legacy client and in a binary that does
 	// not link MG0
@@ -3470,6 +3473,10 @@ func getNetworkClientList(clientSession *session.ClientSession, kind networkClie
 		if len(listedClientIds) == 0 {
 			clientsResult = newNetworkClientsResult(listedClientInfos)
 			return
+		}
+
+		if kind == networkClientListDevices && server.SidecarMg1Linked() {
+			readDeviceSidecarsInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId, listedClientIds, clientInfos)
 		}
 
 		result, err = tx.Query(

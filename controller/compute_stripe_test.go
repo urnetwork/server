@@ -473,7 +473,7 @@ func TestComputeCardPastLimitsNeverCaptured(t *testing.T) {
 		}
 		networkId, memberId := compute.network()
 		session := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{
-			NetworkId: networkId, MemberId: memberId, PackCredits: 25, AutoRenew: model.ComputeAutoRenewModeThreshold,
+			NetworkId: networkId, MemberId: memberId, Credits: 25, AutoRenew: model.ComputeAutoRenewModeThreshold,
 		})
 		intentId := compute.fake.pay(session.SessionId, "fp_synthetic_spent")
 		compute.deliver(compute.fake.intentEvent("payment_intent.amount_capturable_updated", intentId))
@@ -492,7 +492,7 @@ func TestComputeCardPastLimitsNeverCaptured(t *testing.T) {
 			tb.Fatal("a redelivery decided again")
 		}
 		// another card buys in the same network
-		session = compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, PackCredits: 25})
+		session = compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, Credits: 25})
 		intentId = compute.fake.pay(session.SessionId, "fp_synthetic_fresh")
 		compute.deliver(compute.fake.intentEvent("payment_intent.amount_capturable_updated", intentId))
 		lot := compute.lot(intentId)
@@ -509,7 +509,7 @@ func TestComputeWebhookReplayedCreditsOnce(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		compute := newTestComputeStripeEnv(tb)
 		networkId, memberId := compute.network()
-		session := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, PackCredits: 50})
+		session := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, Credits: 50})
 		intentId := compute.fake.pay(session.SessionId, "fp_synthetic_replayed")
 		compute.deliver(compute.fake.intentEvent("payment_intent.amount_capturable_updated", intentId))
 		for i := 0; i < 2; i += 1 {
@@ -543,21 +543,21 @@ func TestComputeCardSavedOnlyWhenItsPayerTurnsOnAutoRenew(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		compute := newTestComputeStripeEnv(tb)
 		networkId, memberId := compute.network()
-		plain := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, PackCredits: 10})
+		plain := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, Credits: 10})
 		if form := compute.fake.form(plain.SessionId); form.Has("payment_intent_data[setup_future_usage]") ||
 			form.Get("payment_intent_data[capture_method]") != "manual" || form.Get("automatic_tax[enabled]") != "true" ||
 			form.Get("payment_method_types[0]") != "card" || form.Get("mode") != "payment" || form.Has("client_reference_id") {
 			tb.Fatalf("a plain pack's session: %v", form)
 		}
 		renewing := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{
-			NetworkId: networkId, MemberId: memberId, PackCredits: 25, AutoRenew: model.ComputeAutoRenewModeThreshold,
+			NetworkId: networkId, MemberId: memberId, Credits: 25, AutoRenew: model.ComputeAutoRenewModeThreshold,
 			BelowNanoUsd: 7 * model.ComputeCreditNanoUsd, TopUpPackCredits: 30,
 		})
 		form := compute.fake.form(renewing.SessionId)
 		if form.Get("payment_intent_data[setup_future_usage]") != "off_session" || form.Get("customer") != compute.fake.form(plain.SessionId).Get("customer") {
 			tb.Fatalf("a threshold pack's session: %v", form)
 		}
-		other := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: server.NewId(), PackCredits: 10})
+		other := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: server.NewId(), Credits: 10})
 		if compute.fake.form(other.SessionId).Get("customer") == form.Get("customer") || compute.fake.customerCount() != 2 {
 			tb.Fatal("two members of a network share a customer")
 		}
@@ -595,11 +595,11 @@ func TestComputeThreeDSecureOnAFirstPurchaseAboveFifty(t *testing.T) {
 		compute := newTestComputeStripeEnv(tb)
 		const threeDSecure = "payment_method_options[card][request_three_d_secure]"
 		networkId, memberId := compute.network()
-		first := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, PackCredits: 100})
+		first := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, Credits: 100})
 		if compute.fake.form(first.SessionId).Get(threeDSecure) != "any" {
 			tb.Fatal("a first purchase of $100 asked no 3-D Secure")
 		}
-		small := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, PackCredits: 50})
+		small := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, Credits: 50})
 		if compute.fake.form(small.SessionId).Has(threeDSecure) {
 			tb.Fatal("a first purchase of $50 asked 3-D Secure")
 		}
@@ -609,7 +609,7 @@ func TestComputeThreeDSecureOnAFirstPurchaseAboveFifty(t *testing.T) {
 			tb.Fatal("the first purchase was not credited")
 		}
 		compute.clock.Advance(compute.ledger.NewAccountWindow + 24*time.Hour)
-		later := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, PackCredits: 100})
+		later := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, Credits: 100})
 		if compute.fake.form(later.SessionId).Has(threeDSecure) {
 			tb.Fatal("a later purchase of $100 asked 3-D Secure")
 		}
@@ -639,7 +639,7 @@ func TestComputeEventNeverGrantsPro(t *testing.T) {
 		}()
 		clientSession := session.Testing_CreateClientSession(compute.ctx, &session.ByJwt{NetworkId: server.NewId(), UserId: server.NewId()})
 		networkId, memberId := compute.network()
-		checkoutSession := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, PackCredits: 10})
+		checkoutSession := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, Credits: 10})
 		intentId := compute.fake.pay(checkoutSession.SessionId, "fp_synthetic_not_pro")
 		sessionObject, _ := json.Marshal(map[string]any{
 			"id": checkoutSession.SessionId, "object": "checkout.session", "amount_total": 1000, "payment_status": "unpaid",
@@ -697,7 +697,7 @@ func TestComputeDisputeReversesTheLot(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		compute := newTestComputeStripeEnv(tb)
 		networkId, memberId := compute.network()
-		checkoutSession := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, PackCredits: 25})
+		checkoutSession := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, Credits: 25})
 		intentId := compute.fake.pay(checkoutSession.SessionId, "fp_synthetic_disputed")
 		compute.deliver(compute.fake.intentEvent("payment_intent.amount_capturable_updated", intentId))
 		dispute := func(status string) *StripeWebhookArgs {
@@ -737,7 +737,7 @@ func TestComputeRefundOutsideTheLedgerReversesTheLot(t *testing.T) {
 		compute := newTestComputeStripeEnv(tb)
 		networkId, memberId := compute.network()
 		buy := func(fingerprint string) string {
-			checkoutSession := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, PackCredits: 10})
+			checkoutSession := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, Credits: 10})
 			intentId := compute.fake.pay(checkoutSession.SessionId, fingerprint)
 			compute.deliver(compute.fake.intentEvent("payment_intent.amount_capturable_updated", intentId))
 			return intentId

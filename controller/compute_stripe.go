@@ -177,6 +177,12 @@ type ComputeStripeDeps struct {
 	// that links MG-C1, the ledger's tables. Inactive, the webhook judges an event by its own metadata alone, reading
 	// no ledger table and asking Stripe nothing for another's event, and leaves compute's authorizations uncaptured.
 	Active func() bool
+	// A tier's grant and the catalog's price of the enclave in it, nil taking the defaults and the registered price,
+	// which fails closed to the compute credits alone where none is registered; and what a tier's Pro records, nil
+	// taking the defaults.
+	TierGrant        *sidecarcontroller.ComputeTierGrantSettings
+	TierEnclavePrice sidecarcontroller.ComputeTierEnclavePrice
+	TierPro          *ComputeTierProSettings
 }
 
 // Compute's Stripe (see the file header). Safe for concurrent use: it holds its settings and deps alone.
@@ -211,6 +217,12 @@ func NewComputeServerStripe(settings *ComputeStripeSettings, deps *ComputeStripe
 	}
 	if self.deps.Ledger == nil {
 		self.deps.Ledger = model.DefaultComputeLedgerSettings()
+	}
+	if self.deps.TierGrant == nil {
+		self.deps.TierGrant = sidecarcontroller.DefaultComputeTierGrantSettings()
+	}
+	if self.deps.TierPro == nil {
+		self.deps.TierPro = DefaultComputeTierProSettings()
 	}
 	if self.deps.Active == nil {
 		self.deps.Active = func() bool {
@@ -286,14 +298,14 @@ func (self *ComputeServerStripe) customer(ctx context.Context, client *stripe.Cl
 	return customer.ID, nil
 }
 
-// The metadata of request's session and PaymentIntent: the network, the member, the pack and the mode with its
-// settings, never content.
+// The metadata of request's session and PaymentIntent: the network, the member, the credits bought (under the key
+// that named a pack's credits, an identifier) and the mode with its settings, never content.
 func computeStripeCheckoutMetadata(request *sidecarcontroller.ComputeStripeCheckoutRequest) map[string]string {
 	metadata := map[string]string{
 		ComputeStripeMetadataCompute: computeStripeMetadataVersion,
 		computeStripeMetadataNetwork: request.NetworkId.String(),
 		computeStripeMetadataMember:  request.MemberId.String(),
-		computeStripeMetadataPack:    strconv.FormatInt(request.PackCredits, 10),
+		computeStripeMetadataPack:    strconv.FormatInt(request.Credits, 10),
 	}
 	switch request.AutoRenew {
 	case model.ComputeAutoRenewModeThreshold:
@@ -310,8 +322,8 @@ func computeStripeCheckoutMetadata(request *sidecarcontroller.ComputeStripeCheck
 // See sidecarcontroller.ComputeStripeCheckout: request's session (see the file header). A host with no key or no
 // compute product answers ErrComputeStripeUnavailable, which the route answers 503.
 func (self *ComputeServerStripe) CreateCheckout(ctx context.Context, request *sidecarcontroller.ComputeStripeCheckoutRequest) (*sidecarcontroller.ComputeStripeCheckoutSession, error) {
-	if request.PackCredits <= 0 || request.AmountNanoUsd != request.PackCredits*model.ComputeCreditNanoUsd {
-		return nil, fmt.Errorf("%w: a pack is priced at a dollar a credit", sidecarcontroller.ErrComputeCheckoutArgs)
+	if request.Credits <= 0 || request.AmountNanoUsd != request.Credits*model.ComputeCreditNanoUsd {
+		return nil, fmt.Errorf("%w: credits are priced at a dollar a credit", sidecarcontroller.ErrComputeCheckoutArgs)
 	}
 	config, err := self.deps.Config()
 	if err != nil {
@@ -341,7 +353,7 @@ func (self *ComputeServerStripe) CreateCheckout(ctx context.Context, request *si
 			PriceData: &stripe.CheckoutSessionCreateLineItemPriceDataParams{
 				Currency:    stripe.String(computeStripeCurrency),
 				Product:     stripe.String(config.ProductId),
-				UnitAmount:  stripe.Int64(request.PackCredits * computeStripeCentsPerCredit),
+				UnitAmount:  stripe.Int64(request.Credits * computeStripeCentsPerCredit),
 				TaxBehavior: stripe.String(computeStripeTaxExclusive),
 			},
 			Quantity: stripe.Int64(1),
@@ -380,9 +392,10 @@ func (self *ComputeServerStripe) CreateCheckout(ctx context.Context, request *si
 
 // One compute purchase as its PaymentIntent's metadata names it.
 type computeStripePurchase struct {
-	networkId   server.Id
-	memberId    server.Id
-	packCredits int64
+	networkId server.Id
+	memberId  server.Id
+	// The credits bought, in §48.7's $5 steps.
+	credits int64
 	// The mode its payer turned on in that act, zero for none, with threshold's settings.
 	autoRenew         model.ComputeAutoRenewMode
 	belowNanoUsd      int64
@@ -390,13 +403,13 @@ type computeStripePurchase struct {
 	monthLimitNanoUsd int64
 }
 
-// What the pack credits, in nano-USD: a credit a dollar.
+// What the purchase credits, in nano-USD: a credit a dollar.
 func (self *computeStripePurchase) amountNanoUsd() int64 {
-	return self.packCredits * model.ComputeCreditNanoUsd
+	return self.credits * model.ComputeCreditNanoUsd
 }
 
-// The purchase metadata names, refused where it is not compute's whole format or names a pack the settings do not
-// sell: a compute object no checkout of ours made credits nothing.
+// The purchase metadata names, refused where it is not compute's whole format or names credits off §48.7's steps
+// (sidecarcontroller.ComputeCreditsSold): a compute object no checkout of ours made credits nothing.
 func computeStripePurchaseOf(ledger *model.ComputeLedgerSettings, metadata map[string]string) (*computeStripePurchase, error) {
 	if !computeStripeMarked(metadata) {
 		return nil, errors.New("compute stripe: not a compute purchase")
@@ -410,15 +423,11 @@ func computeStripePurchaseOf(ledger *model.ComputeLedgerSettings, metadata map[s
 		return nil, fmt.Errorf("compute stripe: the purchase's member: %w", err)
 	}
 	purchase := &computeStripePurchase{networkId: networkId, memberId: memberId}
-	if purchase.packCredits, err = strconv.ParseInt(metadata[computeStripeMetadataPack], 10, 64); err != nil {
-		return nil, fmt.Errorf("compute stripe: the purchase's pack: %w", err)
+	if purchase.credits, err = strconv.ParseInt(metadata[computeStripeMetadataPack], 10, 64); err != nil {
+		return nil, fmt.Errorf("compute stripe: the purchase's credits: %w", err)
 	}
-	found := false
-	for _, credits := range ledger.StripePackCredits {
-		found = found || credits == purchase.packCredits
-	}
-	if !found {
-		return nil, fmt.Errorf("compute stripe: a pack of %d credits is not sold", purchase.packCredits)
+	if !sidecarcontroller.ComputeCreditsSold(ledger, purchase.credits) {
+		return nil, fmt.Errorf("compute stripe: %d credits are off the $5 steps sold", purchase.credits)
 	}
 	switch metadata[computeStripeMetadataRenew] {
 	case "":
@@ -436,7 +445,7 @@ func computeStripePurchaseOf(ledger *model.ComputeLedgerSettings, metadata map[s
 			*target = value
 		}
 	default:
-		return nil, fmt.Errorf("compute stripe: no auto-renew mode %q rides a pack", metadata[computeStripeMetadataRenew])
+		return nil, fmt.Errorf("compute stripe: no auto-renew mode %q rides a credits purchase", metadata[computeStripeMetadataRenew])
 	}
 	return purchase, nil
 }

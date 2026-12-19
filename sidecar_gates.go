@@ -76,6 +76,7 @@ type SidecarServiceGate struct {
 	enabled    bool
 	writes     bool
 	networkIds map[Id]bool
+	admitted   map[Id]bool
 	percent    int
 }
 
@@ -113,7 +114,7 @@ func (self *SidecarServiceGate) Admits(networkId Id) bool {
 	if !self.Enabled() {
 		return false
 	}
-	return self.networkIds[networkId] || SidecarGateBucket(networkId) < self.percent
+	return self.networkIds[networkId] || self.admitted[networkId] || SidecarGateBucket(networkId) < self.percent
 }
 
 // The share of networks admitted by bucket, 0 to 100.
@@ -129,7 +130,12 @@ func (self *SidecarServiceGate) NetworkIds() []Id {
 	if self == nil {
 		return nil
 	}
-	networkIds := make([]Id, 0, len(self.networkIds))
+	networkIds := make([]Id, 0, len(self.networkIds)+len(self.admitted))
+	for networkId := range self.admitted {
+		if !self.networkIds[networkId] {
+			networkIds = append(networkIds, networkId)
+		}
+	}
 	for networkId := range self.networkIds {
 		networkIds = append(networkIds, networkId)
 	}

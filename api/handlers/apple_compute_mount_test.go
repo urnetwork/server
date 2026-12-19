@@ -34,10 +34,15 @@ import (
 const (
 	appStoreReportPath       = "/subscription/verify-apple-transaction"
 	appStoreNotificationPath = "/apple/notification"
+	// What each Compute Mini period credits here: its 5 compute credits, the
+	// mail enclave's month failing closed to none, since no catalog prices
+	// cpu-1 in this process (§48.5; sidecar/controller's ComputeTierGrant)
+	appStoreTierCredits = 5
 )
 
-// The two public mounted routes race over one real test ledger. Each route
-// also credits a purchase before the other route receives it.
+// The two public mounted routes race over one real test ledger, each period a
+// compute tier's (§48.5, §48.6). Each route also credits a period before the
+// other route receives it.
 func TestComputeAppStoreReportAndNotificationCreditOnce(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -67,7 +72,7 @@ func TestComputeAppStoreReportAndNotificationCreditOnce(t *testing.T) {
 		}
 		defer stores.Close()
 		store := stores.AppStore
-		productId := sidecar.ComputeStoreProductId(false, 25)
+		productId := sidecar.ComputeStoreProductId(sidecar.ComputeTierMini)
 		app := storeSettings.AppStore
 		restoreVerifier := handlers.Testing_InstallAppleComputeVerifier(store.RootCertificate(), app.BundleId, app.AppAppleId, app.Environment, productId)
 		defer restoreVerifier()
@@ -91,8 +96,9 @@ func TestComputeAppStoreReportAndNotificationCreditOnce(t *testing.T) {
 			return response
 		}
 		syntheticPurchase := func(payer string) (string, []byte, []byte) {
-			transaction, err := store.BuyConsumable(&computetest.FakeApplePurchase{
-				ProductId: productId, Payer: payer, AppAccountToken: networkId.String(), Price: 25_000,
+			transaction, err := store.Subscribe(&computetest.FakeApplePurchase{
+				ProductId: productId, SubscriptionGroupId: "urnetwork_pro", Payer: payer, AppAccountToken: networkId.String(),
+				Price: 14_990,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -105,9 +111,9 @@ func TestComputeAppStoreReportAndNotificationCreditOnce(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			notification := store.Notifications().Last("ONE_TIME_CHARGE")
+			notification := store.Notifications().Last("SUBSCRIBED/INITIAL_BUY")
 			if notification == nil {
-				t.Fatal("the synthetic store did not emit a consumable notification")
+				t.Fatal("the synthetic store did not emit a subscription notification")
 			}
 			return transaction.TransactionId, report, notification.Body
 		}
@@ -178,7 +184,7 @@ func TestComputeAppStoreReportAndNotificationCreditOnce(t *testing.T) {
 			t.Fatalf("another buyer's report answered %q", got)
 		}
 		requireComputeAppStoreLot(ctx, t, networkId, raceId)
-		requireComputeAppStoreTotal(ctx, t, networkId, 3, 75*computemodel.ComputeCreditNanoUsd)
+		requireComputeAppStoreTotal(ctx, t, networkId, 3, 3*appStoreTierCredits*computemodel.ComputeCreditNanoUsd)
 		requireComputeAppStoreTotal(ctx, t, otherNetworkId, 0, 0)
 	})
 }
@@ -248,7 +254,7 @@ func requireComputeAppStoreLot(ctx context.Context, t testing.TB, networkId serv
 			var owner server.Id
 			var amount, remaining int64
 			server.Raise(rows.Scan(&owner, &amount, &remaining))
-			if owner != networkId || amount != 25*computemodel.ComputeCreditNanoUsd || amount != remaining {
+			if owner != networkId || amount != appStoreTierCredits*computemodel.ComputeCreditNanoUsd || amount != remaining {
 				t.Fatalf("the store credited network %s with %d and %d remaining", owner, amount, remaining)
 			}
 			count += 1

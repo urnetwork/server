@@ -1,7 +1,5 @@
 //go:build sidecar_pending
 
-package model
-
 // tier-storage-plan-rules: who stores where under entry 23 (DESIGN-SECOND-PASS.md §48.11's "Who stores where", "What
 // changes for Team" and the retention reserve's "Where it applies" and "A fall from a paid plan"; D-TIER-11, D-TIER-33;
 // Q-TIER-31, Q-TIER-32, Q-TIER-36; DESIGN §20.4, §20.7 and §20.9 through entry 23's Appendix D item 50). Pro gets no
@@ -11,6 +9,8 @@ package model
 // and reserves them, and leave no grace on the over-limit list or in QuotaLimits. A fall from Pro alone still takes
 // §20.7's grace, since those bytes were Pro's included storage. Under -tags sidecar_pending through
 // .stack/server-test.sh, since network_quota_state is MG2's, Team's grants MG6's and compute_tier MG-C1's.
+
+package model
 
 import (
 	"context"

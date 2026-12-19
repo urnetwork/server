@@ -1,7 +1,5 @@
 //go:build sidecar_pending
 
-package computet3
-
 // A suspended network's hosted storage on the private stack's PostgreSQL and Redis with a fake clock
 // (DESIGN-SECOND-PASS.md §48.11's "When the balance runs out", D-TIER-25, Q-TIER-22; tier-storage-suspend-warnings):
 // from server's hourly sample of the hosted store, compute_storage's warnings go out at 14, 7 and 1 days before the
@@ -9,6 +7,7 @@ package computet3
 // keeping the shortest lead sent; the balance route answers the day while suspended; a top-up forgets the warnings and
 // deletes nothing; a later suspension warns afresh, a lead its job passed over never sent late; and a chargeback's
 // suspension dates the day from itself.
+package computet3
 
 import (
 	"testing"

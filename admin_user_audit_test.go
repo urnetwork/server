@@ -149,6 +149,9 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	"model/device_association_model.go": {
 		"DeviceConfirmAdopt": {count: 1, class: adminUserIdOwner, why: "the adopting account's sign-in kind"},
 	},
+	"model/early_access_admission.go": {
+		"earlyAccessEligibleNetworkSql": {count: 1, class: adminUserIdMember, why: "a personal owner must have a sign-in. A team requires a live Owner membership with a sign-in and excludes its synthetic owner of record"},
+	},
 	"model/edge_client_model.go": {
 		"MintEdgeClient": {count: 1, class: adminUserIdOwner, why: "the platform's urnetwork-edge network that sidecar.yml names: its clients' jwts carry its account, as a prober's do"},
 	},

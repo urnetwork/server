@@ -217,8 +217,10 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /network/client-acl-group":                routeAccessNetwork,   // set a client's ACL group
 	"GET /network/client-acl-group":                 routeAccessOwnClient, // read an ACL group
 	"GET /network/embed":                            routeAccessNetwork,   // the network's Embed state; the model refuses a client token too
-	"POST /network/embed/request":                   routeAccessNetwork,   // ask for an Embed starter pack; the model takes the sign-in token only
-	"POST /network/embed/accept":                    routeAccessNetwork,   // accept the offered Embed terms; the model takes the sign-in token only
+	"POST /early-access/request":                    routeAccessNetwork,
+	"POST /early-access/leave":                      routeAccessNetwork,
+	"POST /network/embed/request":                   routeAccessNetwork, // ask for an Embed starter pack; the model takes the sign-in token only
+	"POST /network/embed/accept":                    routeAccessNetwork, // accept the offered Embed terms; the model takes the sign-in token only
 	"POST /services/contact-sales":                  routeAccessPublic,
 	"POST /friends/apply":                           routeAccessPublic,
 	"POST /preferences/set-preferences":             routeAccessAppAdmin, // account email preferences
@@ -578,6 +580,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	// network credential, the owner's sign-in, counting to the owner, and a sidecar's token reads the balance alone
 	"GET /compute/balance":       routeAccessClient,
 	"POST /compute/checkout":     routeAccessClient,
+	"POST /compute/credits/x402": routeAccessClient,
 	"GET /compute/auto-renew":    routeAccessClient,
 	"POST /compute/auto-renew":   routeAccessClient,
 	"GET /compute/charges":       routeAccessClient,
@@ -587,6 +590,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /compute/promo/redeem": routeAccessClient,
 	"GET /compute/terms":         routeAccessClient,
 	"POST /compute/terms":        routeAccessClient,
+	"GET /compute/reserve":       routeAccessClient,
+	"POST /compute/reserve":      routeAccessClient,
 }
 
 // The routes that read no credential at all: public routes serving public bytes to every caller alike, in front of
@@ -708,6 +713,7 @@ var strictExpRoutes = map[string]bool{
 	// may not do (the frame), and a client bound to no admitted sidecar is refused by the mount
 	"GET /compute/balance":       true,
 	"POST /compute/checkout":     true,
+	"POST /compute/credits/x402": true,
 	"GET /compute/auto-renew":    true,
 	"POST /compute/auto-renew":   true,
 	"GET /compute/charges":       true,
@@ -717,6 +723,8 @@ var strictExpRoutes = map[string]bool{
 	"POST /compute/promo/redeem": true,
 	"GET /compute/terms":         true,
 	"POST /compute/terms":        true,
+	"GET /compute/reserve":       true,
+	"POST /compute/reserve":      true,
 }
 
 // The only routes a forward_only bearer reaches (§7.4's mark row, owner

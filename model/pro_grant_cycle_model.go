@@ -52,6 +52,14 @@ const legacyRenewalManualPaymentGrace = 30 * 24 * time.Hour
 // paid period.
 const legacySupporterActivationByteCount = 600 * Gib
 
+// The market of a compute tier's Pro (DESIGN-COMPUTE §48.6; D-TIER-2, D-TIER-18):
+// every period of Compute Mini, Compute Pro or Compute Ultra, whichever store or
+// Stripe sold it, writes a supporter renewal row of this market with its
+// paid_end_time, so the cycle chain reads a tier as one more market. Overlapping
+// periods keep the chain's boundaries, and a second market never splits a cycle
+// (controller/compute_tier_pro.go). An identifier.
+const SubscriptionMarketComputeTier = "compute_tier"
+
 // One paid supporter period of a network: what a renewal row's payment or trial
 // covers, without the market's grace.
 type ProPaidPeriod struct {
@@ -250,7 +258,9 @@ func (self proRenewalRow) paidEnd() (paidEndTime time.Time, paid bool) {
 // leaves a plan's length.
 func legacyRenewalGrace(market SubscriptionMarket, startTime time.Time, endTime time.Time) time.Duration {
 	switch market {
-	case SubscriptionMarketApple, SubscriptionMarketGoogle, SubscriptionMarketManual, "":
+	case SubscriptionMarketApple, SubscriptionMarketGoogle, SubscriptionMarketManual, SubscriptionMarketComputeTier, "":
+		// a tier's rows always carry paid_end_time; were one without it, its
+		// period is a month and its grace a day's
 		return legacyRenewalStoreGrace
 	}
 	if legacyPlanDuration(endTime.Sub(startTime) - legacyRenewalManualPaymentGrace) {

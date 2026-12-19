@@ -12442,6 +12442,15 @@ var migrations = append([]any{
 	// deploying the api and taskworker that read and write them; the next
 	// nightly rollup fills them for its whole window.
 	newSqlMigration(reengagementResultsOutboundSql),
+
+	// The early access programs (early_access_schema.go; mmm SIDECAR-BETA.md
+	// §3): the Burner and Bot beta's waitlist and members, the daily
+	// admission job's run rows and the per-program pause switch. Three new
+	// empty tables and the waitlist's index, created only when absent, under
+	// a five-second lock bound. Nothing existing is locked or rewritten, and
+	// the running release never reads them. Apply before deploying the api and
+	// taskworker that read and write them.
+	earlyAccessMigration,
 }, sidecarPendingMigrations()...)
 
 // The deleted_network backfill (the migration above): every network an App

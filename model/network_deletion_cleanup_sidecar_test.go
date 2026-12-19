@@ -6,7 +6,7 @@ package model
 // with it, and a live preservation hold keeps the rows it covers until it ends. QD-1621's rows go in the deletion's
 // own transaction: the custom hosts, moving the custom-host map's version; the ACME accounts, with their domains too;
 // and the compute rows of a closed account, a live hold copying each first, while an account not closed refuses the
-// deletion and the closed account's own rows stay, until compute_rollup_day deletes them (QD-1700, not built yet).
+// deletion and the closed account's own rows stay until compute_rollup_day deletes them (QD-1700).
 
 import (
 	"context"
@@ -157,7 +157,7 @@ func TestDeletedNetworkSidecarTablesAreNamedOnce(t *testing.T) {
 }
 
 // QD-1621's nine tables: those the deletion's own transaction now deletes from, and those the closed compute account
-// keeps until compute_rollup_day deletes them once its last day row goes (QD-1700, not built yet).
+// keeps until compute_rollup_day can retire it (QD-1700).
 var (
 	deletedNetworkOwedGoneTables = []string{
 		"network_dns_custom_host", "network_tls_account",
@@ -322,8 +322,7 @@ func deletedNetworkCustomHostMap(t testing.TB, ctx context.Context, root string)
 // A deleted network's rows in the nine tables go in its deletion's own transaction (QD-1621): its custom hosts, the
 // active one leaving the custom-host map at a new version; its ACME accounts, its verified domain's and one a domain's
 // removal left; and its closed compute account's terms, auto-renew rows, operator's hold and mismatches. The closed
-// account, its lifetime total and its pruned sum stay, owed until compute_rollup_day deletes them (QD-1700, not built
-// yet), and the audit classifies those three alone as owed.
+// account, its lifetime total and its pruned sum stay under the rollup's retention (QD-1700).
 // Another network's ACME account and compute rows stay.
 func TestDeletedNetworkOwedRowsGoInTheDeletion(t *testing.T) {
 	env := server.DefaultTestEnv()
@@ -372,9 +371,13 @@ func TestDeletedNetworkOwedRowsGoInTheDeletion(t *testing.T) {
 
 		owed := deletedNetworkSidecarTableNames(deletedNetworkSidecarOwed)
 		slices.Sort(owed)
-		kept := slices.Clone(deletedNetworkOwedKeptTables)
-		slices.Sort(kept)
-		connect.AssertEqual(t, owed, kept)
+		connect.AssertEqual(t, owed, []string{"compute_paygo", "compute_tier"})
+		retained := deletedNetworkSidecarTableNames(deletedNetworkSidecarRetained)
+		for _, table := range []string{"compute_account", "compute_charge_total", "compute_charge_pruned"} {
+			if !slices.Contains(retained, table) {
+				t.Errorf("%s is absent from the rollup's retention", table)
+			}
+		}
 		deletedTables := deletedNetworkDeletedTableNames()
 		keptReasons := deletedNetworkKeptTableReasons()
 		for _, table := range deletedNetworkOwedGoneTables {

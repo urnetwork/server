@@ -312,6 +312,10 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// while pending), then accept the offered terms once approved, which
 		// starts the pack. The network's sign-in token only
 		router.NewRoute("POST", "/network/embed/request", handlers.NetworkEmbedRequest),
+		// Both spend the signed-in network's action budget.
+		router.NewRoute("POST", "/early-access/request", handlers.EarlyAccessRequest),
+		router.NewRoute("POST", "/early-access/leave", handlers.EarlyAccessLeave),
+
 		router.NewRoute("POST", "/network/embed/accept", handlers.NetworkEmbedAccept),
 
 		// the public Services contact form (EMBED1.md)
@@ -433,6 +437,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// vault/<env>/x402.yml.
 		router.NewRoute("GET", "/x402/skus", handlers.X402Skus),
 		router.NewRoute("POST", "/x402/purchase", handlers.X402Purchase),
+		router.NewRoute("POST", "/compute/credits/x402", computeApiWithLedger(handlers.X402ComputeCredits)),
 		router.NewRoute("POST", "/device/add", handlers.DeviceAdd),
 		router.NewRoute("POST", "/device/create-share-code", handlers.DeviceCreateShareCode),
 		router.NewRoute("GET", "/device/share-code/([^/]+)/qr.png", handlers.DeviceShareCodeQR),

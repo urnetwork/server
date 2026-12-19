@@ -1,5 +1,6 @@
 //go:build sidecar_pending
 
+// Exercise the mounted Play report, webhook and buyer statement as one purchase flow.
 package controller_test
 
 import (
@@ -43,12 +44,16 @@ import (
 const (
 	playReportPath       = "/subscription/verify-play-purchase"
 	playNotificationPath = "/pay/play"
-	playPackCredits      = 25
+	// What each Compute Mini period credits here: its 5 compute credits, the
+	// mail enclave's month failing closed to none, since no catalog prices
+	// cpu-1 in this process (§48.5; sidecar/controller's ComputeTierGrant)
+	playTierCredits = 5
 )
 
-// Both mounted routes can independently credit and consume a purchase. The
-// raced routes see the same unconsumed order and resolve to one committed lot,
-// one new account version, and one new entry on the buyer's statement.
+// Both mounted routes can independently credit and acknowledge a compute
+// tier's period (§48.5, §48.6). The raced routes see the same unacknowledged
+// order and resolve to one committed lot, one new account version, and one
+// new entry on the buyer's statement; no acknowledgement precedes the commit.
 func TestComputePlayReportAndNotificationCreditOnce(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
@@ -86,10 +91,10 @@ func TestComputePlayReportAndNotificationCreditOnce(t *testing.T) {
 		}
 		publisher := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 			current := race.Load()
-			if current != nil && request.Method == http.MethodPost && request.URL.Path == current.path+":consume" {
+			if current != nil && request.Method == http.MethodPost && request.URL.Path == current.acknowledgePath {
 				if err := checkMountedPlayLot(request.Context(), current.networkId, current.orderId); err != nil {
 					current.uncommitted.Add(1)
-					http.Error(writer, "no committed lot before the consume", http.StatusBadGateway)
+					http.Error(writer, "no committed lot before the acknowledgement", http.StatusBadGateway)
 					return
 				}
 			}
@@ -128,31 +133,33 @@ func TestComputePlayReportAndNotificationCreditOnce(t *testing.T) {
 		checkViews := func(wantCount int) {
 			t.Helper()
 			projection, err := computemodel.ComputeProjectionRead(env, ctx, networkId)
-			want := int64(wantCount) * playPackCredits * computemodel.ComputeCreditNanoUsd
+			want := int64(wantCount) * playTierCredits * computemodel.ComputeCreditNanoUsd
 			if err != nil || projection == nil || !projection.Present || projection.Marked ||
 				projection.Version != fmt.Sprint(wantCount) || projection.SettledNanoUsd != want ||
 				projection.HoldsNanoUsd != 0 || projection.UnsettledNanoUsd != 0 {
-				t.Errorf("admission projection after %d packs: %+v, %v", wantCount, projection, err)
+				t.Errorf("admission projection after %d periods: %+v, %v", wantCount, projection, err)
 			}
 			requireMountedPlayView(ctx, t, handler, buyer, month, wantCount)
 		}
-		productId := sidecar.ComputeStoreProductId(false, playPackCredits)
+		productId := sidecar.ComputeStoreProductId(sidecar.ComputeTierMini)
 		buy := func() *playMountedPurchase {
-			purchaseToken, err := play.BuyConsumable(&computetest.FakePlayPurchase{
-				ProductId: productId, ObfuscatedAccountId: networkId.String(),
+			purchaseToken, err := play.Subscribe(&computetest.FakePlayPurchase{
+				ProductId: productId, BasePlanId: "monthly", ObfuscatedAccountId: networkId.String(),
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			path := fmt.Sprintf("/androidpublisher/v3/applications/%s/purchases/products/%s/tokens/%s",
+			path := fmt.Sprintf("/androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/%s",
+				url.PathEscape(playSettings.PackageName), url.PathEscape(purchaseToken))
+			acknowledgePath := fmt.Sprintf("/androidpublisher/v3/applications/%s/purchases/subscriptions/%s/tokens/%s:acknowledge",
 				url.PathEscape(playSettings.PackageName), url.PathEscape(productId), url.PathEscape(purchaseToken))
 			order, err := server.HttpGetRequireStatusOk(ctx, play.Url()+path,
 				func(header http.Header) { header.Set("Authorization", "Bearer "+play.AccessToken()) },
 				server.ResponseJsonObject[struct {
-					OrderId string `json:"orderId"`
+					LatestOrderId string `json:"latestOrderId"`
 				}])
-			if err != nil || order.OrderId == "" {
-				t.Fatalf("read the synthetic purchase's order id: %v", err)
+			if err != nil || order.LatestOrderId == "" {
+				t.Fatalf("read the synthetic subscription's order id: %v", err)
 			}
 			report, err := json.Marshal(&controller.VerifyPlayPurchaseArgs{
 				PackageName: playSettings.PackageName, ProductId: productId, PurchaseToken: purchaseToken,
@@ -160,11 +167,14 @@ func TestComputePlayReportAndNotificationCreditOnce(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			notification := play.Notifications().Last("oneTimeProductNotification.1")
+			notification := play.Notifications().Last(fmt.Sprintf("subscriptionNotification.%d", computetest.FakePlaySubscriptionPurchased))
 			if notification == nil || notification.Header.Get("Authorization") == "" {
-				t.Fatal("Play did not send an authenticated one-time purchase notification")
+				t.Fatal("Play did not send an authenticated subscription purchase notification")
 			}
-			return &playMountedPurchase{path: path, orderId: order.OrderId, purchaseToken: purchaseToken, report: report, notification: notification}
+			return &playMountedPurchase{
+				path: path, acknowledgePath: acknowledgePath, orderId: order.LatestOrderId, purchaseToken: purchaseToken,
+				report: report, notification: notification,
+			}
 		}
 		send := func(path string, header http.Header, body []byte) *httptest.ResponseRecorder {
 			request := httptest.NewRequestWithContext(ctx, http.MethodPost, path, bytes.NewReader(body))
@@ -222,44 +232,32 @@ func TestComputePlayReportAndNotificationCreditOnce(t *testing.T) {
 			expectCode("notification for another audience", notify(reportFirst), http.StatusBadRequest)
 		}()
 		requireMountedPlayTotal(ctx, t, networkId, 0)
-		if got := play.ConsumeCount(); got != 0 {
-			t.Fatalf("rejected requests consumed %d purchases", got)
-		}
 		checkViews(0)
 
-		appProof, err := json.Marshal(struct {
-			controller.VerifyPlayPurchaseArgs
-			Consumable bool `json:"consumable"`
-		}{
-			VerifyPlayPurchaseArgs: controller.VerifyPlayPurchaseArgs{
-				PackageName: playSettings.PackageName, ProductId: productId, PurchaseToken: reportFirst.purchaseToken,
-			},
-			Consumable: true,
+		appProof, err := json.Marshal(&controller.VerifyPlayPurchaseArgs{
+			PackageName: playSettings.PackageName, ProductId: productId, PurchaseToken: reportFirst.purchaseToken,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		checkMountedPlaySdkReport(ctx, t, handler, strings.TrimPrefix(buyer, "Bearer "), appProof)
 		check(reportFirst)
-		if got := play.ConsumeCount(); got != 1 {
-			t.Fatalf("the report-first purchase left %d consumes, want 1", got)
-		}
 		expectCode("notification after report", notify(reportFirst), http.StatusOK)
 		checkViews(1)
 
 		notifyFirst := buy()
 		expectCode("notification-first purchase", notify(notifyFirst), http.StatusOK)
 		check(notifyFirst)
-		if got := play.ConsumeCount(); got != 2 {
-			t.Fatalf("the notification-first purchase left %d consumes, want 2", got)
-		}
 		if got := status(report(buyer, notifyFirst)); got != controller.VerifyPurchaseStatusAlreadyCredited {
 			t.Fatalf("report after notification returned %q", got)
 		}
 		checkViews(2)
 
 		raced := buy()
-		stage := &playMountedRace{path: raced.path, networkId: networkId, orderId: raced.orderId, bothReads: make(chan struct{})}
+		stage := &playMountedRace{
+			path: raced.path, acknowledgePath: raced.acknowledgePath, networkId: networkId, orderId: raced.orderId,
+			bothReads: make(chan struct{}),
+		}
 		race.Store(stage)
 		start := make(chan struct{})
 		var group sync.WaitGroup
@@ -275,11 +273,12 @@ func TestComputePlayReportAndNotificationCreditOnce(t *testing.T) {
 		close(start)
 		group.Wait()
 		race.Store(nil)
-		attempts, duplicates := stage.consumeAttempts.Load(), stage.alreadyConsumed.Load()
-		if stage.reads.Load() != 2 || stage.uncommitted.Load() != 0 || stage.consumed.Load() != 1 ||
-			duplicates != 1 || attempts != 2 || stage.confirmedConsumed.Load() != 1 {
-			t.Fatalf("publisher observed %d unconsumed reads, %d pre-commit consumes, %d consume attempts, %d successes, %d already-consumed answers and %d confirmed rereads",
-				stage.reads.Load(), stage.uncommitted.Load(), attempts, stage.consumed.Load(), duplicates, stage.confirmedConsumed.Load())
+		// each raced route read the unacknowledged order; the acknowledgements, one
+		// or two as the second read's snapshot says, all came after the commit
+		if attempts := stage.acknowledgeAttempts.Load(); stage.reads.Load() != 2 || stage.uncommitted.Load() != 0 ||
+			attempts < 1 || 2 < attempts || stage.acknowledged.Load() != attempts {
+			t.Fatalf("publisher observed %d unacknowledged reads, %d pre-commit acknowledgements, %d acknowledgement attempts and %d successes",
+				stage.reads.Load(), stage.uncommitted.Load(), attempts, stage.acknowledged.Load())
 		}
 		expectCode("raced report", appReply, http.StatusOK)
 		expectCode("raced notification", pushReply, http.StatusOK)
@@ -289,31 +288,68 @@ func TestComputePlayReportAndNotificationCreditOnce(t *testing.T) {
 		check(raced)
 		checkViews(3)
 		if got := status(report(buyer, raced)); got != controller.VerifyPurchaseStatusAlreadyCredited {
-			t.Fatalf("report after a committed, consumed purchase returned %q", got)
+			t.Fatalf("report after a committed, acknowledged period returned %q", got)
 		}
-		expectCode("notification replay after consumption", notify(raced), http.StatusOK)
+		expectCode("notification replay after the acknowledgement", notify(raced), http.StatusOK)
 		check(raced)
 		requireMountedPlayTotal(ctx, t, networkId, 3)
 		requireMountedPlayTotal(ctx, t, otherNetworkId, 0)
 		checkViews(3)
 		requireMountedPlayView(ctx, t, handler, other, month, 0)
-		if got := play.ConsumeCount(); got != 3 || len(play.NotBuiltRequests()) != 0 {
-			t.Fatalf("Play recorded %d successful consumes and %d unsupported requests", got, len(play.NotBuiltRequests()))
+		if got := play.ConsumeCount(); got != 0 || len(play.NotBuiltRequests()) != 0 {
+			t.Fatalf("Play recorded %d consumes and %d unsupported requests, want none", got, len(play.NotBuiltRequests()))
 		}
 	})
 }
 
+// One subscription period and both proofs issued by the test store.
 type playMountedPurchase struct {
-	path          string
-	orderId       string
-	purchaseToken string
-	report        []byte
-	notification  *computetest.FakeStoreNotification
+	path            string
+	acknowledgePath string
+	orderId         string
+	purchaseToken   string
+	report          []byte
+	notification    *computetest.FakeStoreNotification
 }
 
+// Lose the keyed report's first answer and deliver the replay to the app.
 func checkMountedPlaySdkReport(ctx context.Context, t testing.TB, handler http.Handler, jwt string, proof []byte) {
 	t.Helper()
-	endpoint := httptest.NewServer(handler)
+	endpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The strategy discovers its route before reporting the purchase.
+		if r.Method == http.MethodGet && r.URL.Path == "/hello" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Method != http.MethodPost || r.URL.Path != playReportPath {
+			t.Errorf("unexpected request to the purchase fixture, method %s", r.Method)
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get(router.UrIdempotencyKeyHeader) == "" {
+			t.Error("the SDK omitted the purchase report's idempotency key")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		ctx := router.Testing_WithIdempotencyPepper(r.Context(), []byte("compute-play-test-records"))
+		report := func(w http.ResponseWriter) {
+			request := r.Clone(ctx)
+			request.Body = io.NopCloser(bytes.NewReader(body))
+			handler.ServeHTTP(w, request)
+		}
+		lost := httptest.NewRecorder()
+		report(lost)
+		if lost.Code != http.StatusOK {
+			t.Errorf("first keyed Play report returned %d", lost.Code)
+		}
+		report(w)
+	}))
 	defer endpoint.Close()
 	authority := endpoint.Listener.Addr().String()
 	settings := connect.DefaultClientStrategySettings()
@@ -359,48 +395,45 @@ func checkMountedPlaySdkReport(ctx context.Context, t testing.TB, handler http.H
 		t.Fatal(err)
 	}
 	if answer.Status != controller.VerifyPurchaseStatusCredited || !answer.Terminal ||
-		answer.Finalize != sdk.SidecarComputeFinalizeNone || answer.RetryAfterMs != 0 {
+		answer.Finalize != sdk.SidecarComputeFinalizeAcknowledge || answer.RetryAfterMs != 0 {
 		t.Fatalf("SDK Play purchase returned %+v", answer)
 	}
 }
 
 // Lets both mounted requests receive real snapshots taken before either
-// consume. Play supplies the duplicate consume refusal itself.
+// acknowledges the subscription.
 type playMountedRace struct {
-	path              string
-	networkId         server.Id
-	orderId           string
-	bothReads         chan struct{}
-	reads             atomic.Int64
-	consumeAttempts   atomic.Int64
-	uncommitted       atomic.Int64
-	consumed          atomic.Int64
-	alreadyConsumed   atomic.Int64
-	confirmedConsumed atomic.Int64
+	path                string
+	acknowledgePath     string
+	networkId           server.Id
+	orderId             string
+	bothReads           chan struct{}
+	reads               atomic.Int64
+	acknowledgeAttempts atomic.Int64
+	uncommitted         atomic.Int64
+	acknowledged        atomic.Int64
 }
 
+// Hold the unacknowledged reads together, then count acknowledgement results.
 func (self *playMountedRace) observe(response *http.Response) error {
 	request := response.Request
 	switch {
 	case request.Method == http.MethodGet && request.URL.Path == self.path:
-		purchase := struct {
-			OrderId          string `json:"orderId"`
-			PurchaseState    *int   `json:"purchaseState"`
-			ConsumptionState *int   `json:"consumptionState"`
+		subscription := struct {
+			LatestOrderId        string `json:"latestOrderId"`
+			SubscriptionState    string `json:"subscriptionState"`
+			AcknowledgementState string `json:"acknowledgementState"`
 		}{}
-		if err := readMountedPlayResponse(response, &purchase); err != nil {
+		if err := readMountedPlayResponse(response, &subscription); err != nil {
 			return err
 		}
-		if response.StatusCode != http.StatusOK || purchase.OrderId != self.orderId ||
-			purchase.PurchaseState == nil || *purchase.PurchaseState != 0 || purchase.ConsumptionState == nil {
-			return errors.New("the Publisher must return the same purchased order")
+		if response.StatusCode != http.StatusOK || subscription.LatestOrderId != self.orderId ||
+			subscription.SubscriptionState != "SUBSCRIPTION_STATE_ACTIVE" {
+			return errors.New("the Publisher must return the same active period")
 		}
-		if *purchase.ConsumptionState == 1 && self.alreadyConsumed.Load() == 1 {
-			self.confirmedConsumed.Add(1)
+		if subscription.AcknowledgementState != "ACKNOWLEDGEMENT_STATE_PENDING" {
+			// a reread after the race, or the second read after the first acknowledged
 			return nil
-		}
-		if *purchase.ConsumptionState != 0 {
-			return errors.New("each initial raced purchase request must see the unconsumed order")
 		}
 		if self.reads.Add(1) == 2 {
 			close(self.bothReads)
@@ -410,24 +443,10 @@ func (self *playMountedRace) observe(response *http.Response) error {
 		case <-request.Context().Done():
 			return request.Context().Err()
 		}
-	case request.Method == http.MethodPost && request.URL.Path == self.path+":consume":
-		self.consumeAttempts.Add(1)
+	case request.Method == http.MethodPost && request.URL.Path == self.acknowledgePath:
+		self.acknowledgeAttempts.Add(1)
 		if response.StatusCode == http.StatusOK {
-			self.consumed.Add(1)
-			return nil
-		}
-		refusal := struct {
-			Error struct {
-				Status  string `json:"status"`
-				Message string `json:"message"`
-			} `json:"error"`
-		}{}
-		if err := readMountedPlayResponse(response, &refusal); err != nil {
-			return err
-		}
-		if response.StatusCode == http.StatusBadRequest && refusal.Error.Status == "FAILED_PRECONDITION" &&
-			strings.Contains(refusal.Error.Message, "already consumed") {
-			self.alreadyConsumed.Add(1)
+			self.acknowledged.Add(1)
 		}
 	}
 	return nil
@@ -445,6 +464,7 @@ func readMountedPlayResponse(response *http.Response, answer any) error {
 	return json.Unmarshal(body, answer)
 }
 
+// Read the committed period independently of the transaction responding to Play.
 func checkMountedPlayLot(ctx context.Context, networkId server.Id, orderId string) (returnErr error) {
 	var count int
 	server.HandleError(func() {
@@ -458,7 +478,7 @@ func checkMountedPlayLot(ctx context.Context, networkId server.Id, orderId strin
 				var owner server.Id
 				var amount, remaining int64
 				server.Raise(rows.Scan(&owner, &amount, &remaining))
-				if owner != networkId || amount != playPackCredits*computemodel.ComputeCreditNanoUsd || remaining != amount {
+				if owner != networkId || amount != playTierCredits*computemodel.ComputeCreditNanoUsd || remaining != amount {
 					returnErr = fmt.Errorf("Play credited network %s with %d and %d remaining", owner, amount, remaining)
 				}
 				count += 1
@@ -474,6 +494,7 @@ func checkMountedPlayLot(ctx context.Context, networkId server.Id, orderId strin
 	return returnErr
 }
 
+// Verify all purchases credited the intended network exactly once.
 func requireMountedPlayTotal(ctx context.Context, t testing.TB, networkId server.Id, wantCount int) {
 	t.Helper()
 	var count int
@@ -484,11 +505,12 @@ func requireMountedPlayTotal(ctx context.Context, t testing.TB, networkId server
 			WHERE market = $1 AND network_id = $2
 		`, int(computemodel.ComputeMarketGooglePlay), networkId).Scan(&count, &total))
 	})
-	if count != wantCount || total != int64(wantCount)*playPackCredits*computemodel.ComputeCreditNanoUsd {
-		t.Fatalf("the test network holds %d Play lots totaling %d, want %d packs", count, total, wantCount)
+	if count != wantCount || total != int64(wantCount)*playTierCredits*computemodel.ComputeCreditNanoUsd {
+		t.Fatalf("the test network holds %d Play lots totaling %d, want %d periods", count, total, wantCount)
 	}
 }
 
+// Compare the member's mounted balance and statement to the committed periods.
 func requireMountedPlayView(ctx context.Context, t testing.TB, handler http.Handler, bearer string, month string, wantCount int) {
 	t.Helper()
 	get := func(path string, answer any) {
@@ -504,25 +526,25 @@ func requireMountedPlayView(ctx context.Context, t testing.TB, handler http.Hand
 			t.Fatalf("decode %s: %v", path, err)
 		}
 	}
-	packValue := int64(playPackCredits) * computemodel.ComputeCreditNanoUsd
-	want := int64(wantCount) * packValue
+	periodValue := int64(playTierCredits) * computemodel.ComputeCreditNanoUsd
+	want := int64(wantCount) * periodValue
 	var balance computehandler.ComputeBalanceAnswer
 	get("/compute/balance", &balance)
 	if balance.Version != int64(wantCount) || balance.BalanceNanoUsd != want || balance.AvailableNanoUsd != want || balance.HeldNanoUsd != 0 {
-		t.Errorf("mounted balance after %d packs: version %d, balance %d, available %d, held %d",
+		t.Errorf("mounted balance after %d periods: version %d, balance %d, available %d, held %d",
 			wantCount, balance.Version, balance.BalanceNanoUsd, balance.AvailableNanoUsd, balance.HeldNanoUsd)
 	}
 	var statement computehandler.ComputeStatementAnswer
 	get("/compute/statement?month="+month, &statement)
 	if statement.Month != month || len(statement.Rows) != 0 || len(statement.Lots) != wantCount {
-		t.Errorf("mounted %s statement after %d packs: month %q, %d charge rows, %d lots",
+		t.Errorf("mounted %s statement after %d periods: month %q, %d charge rows, %d lots",
 			month, wantCount, statement.Month, len(statement.Rows), len(statement.Lots))
 	}
 	lots := map[operator.Id]bool{}
 	for _, lot := range statement.Lots {
 		if lot == nil || lot.LotId == (operator.Id{}) || lots[lot.LotId] ||
-			lot.Kind != int16(computemodel.ComputeLotKindPurchase) || lot.Market != int16(computemodel.ComputeMarketGooglePlay) ||
-			lot.AmountNanoUsd != packValue || lot.RemainingNanoUsd != packValue {
+			lot.Kind != int16(computemodel.ComputeLotKindSubscription) || lot.Market != int16(computemodel.ComputeMarketGooglePlay) ||
+			lot.AmountNanoUsd != periodValue || lot.RemainingNanoUsd != periodValue {
 			t.Errorf("mounted statement has an unexpected Play lot: %+v", lot)
 			continue
 		}

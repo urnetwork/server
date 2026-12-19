@@ -5,6 +5,7 @@ package monitor
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -57,6 +58,17 @@ func migrationFutureSchemaCatalogRows() []Row {
 // Passing old predicates likewise cannot certify an unknown appended schema.
 func TestMigrationsForwardSchemaAuthorityBoundary(t *testing.T) {
 	head := server.MigrationCount()
+	known := server.RegisteredMigrationCount()
+	if known < head {
+		// All compiled identities are known. Unreviewed pending versions
+		// withhold the live verdict even when every predicate passes.
+		alerts := migrationFutureSchemaAlerts(t, NewMigrationsSignal(), "linked head", syntheticMigrationArtifactRow(head), syntheticMigrationCatalogRows(head))
+		unknown := requireAlertClass(t, alerts, "cannot-observe")
+		want := fmt.Sprintf("db_version=%d code_required_version=%d catalog_known_version=%d unqualified_artifact_predicates=0", head, head, known)
+		if len(alerts) != 1 || unknown.Observed != want || !unknown.unobservable {
+			t.Fatal("the linked head must be unknown without numeric lag")
+		}
+	}
 	cases := []struct {
 		name            string
 		head            int
@@ -66,8 +78,8 @@ func TestMigrationsForwardSchemaAuthorityBoundary(t *testing.T) {
 		wantSustain     int
 		wantUnqualified int
 	}{
-		{name: "known coherent head", head: head},
-		{name: "known corrupt artifact", head: head, missingArtifact: true, wantClass: "migration-schema-drift", wantSeverity: SeverityPage, wantSustain: 1},
+		{name: "known coherent head", head: known},
+		{name: "known corrupt artifact", head: known, missingArtifact: true, wantClass: "migration-schema-drift", wantSeverity: SeverityPage, wantSustain: 1},
 		{name: "unknown successor changes old artifact", head: head + 1, missingArtifact: true, wantClass: "cannot-observe", wantSeverity: SeverityWarn, wantSustain: 2, wantUnqualified: 1},
 		{name: "unknown successor passes old artifacts", head: head + 1, wantClass: "cannot-observe", wantSeverity: SeverityWarn, wantSustain: 2},
 	}
@@ -76,11 +88,18 @@ func TestMigrationsForwardSchemaAuthorityBoundary(t *testing.T) {
 		if test.missingArtifact {
 			row = syntheticMigrationMissingArtifactRow(t, test.head, migrationFutureSchemaArtifact)
 		}
-		catalogRows := syntheticMigrationCatalogRows(head)
+		catalogRows := syntheticMigrationCatalogRows(min(test.head, head))
 		if head < test.head {
 			catalogRows = migrationFutureSchemaCatalogRows()
 		}
 		alerts := migrationFutureSchemaAlerts(t, NewMigrationsSignal(), test.name, row, catalogRows)
+		// A release head on a pending build still has a real numeric lag.
+		if test.head < head {
+			if requireAlertClassCount(alerts, "migration-behind") != 1 {
+				t.Fatalf("%s: the pending migration lag was lost", test.name)
+			}
+			alerts = slices.DeleteFunc(alerts, func(alert Alert) bool { return alert.Class == "migration-behind" })
+		}
 		if test.wantClass == "" {
 			if len(alerts) != 0 {
 				t.Fatalf("%s: coherent current schema produced %d alerts", test.name, len(alerts))
@@ -154,7 +173,8 @@ func TestMigrationsFutureHeadPreservesCatalogFaults(t *testing.T) {
 // The real cadence gate and notifier reducer must retain an open page across
 // both held and emitted unknowns, then require two complete known-head runs.
 func TestMigrationsFutureHeadCannotClearKnownSchemaIncident(t *testing.T) {
-	head := server.MigrationCount()
+	head := server.RegisteredMigrationCount()
+	future := server.MigrationCount() + 1
 	signal := NewMigrationsSignal()
 	gate := newCadenceAlertGate()
 	consumer := &SlackAlertNotifier{
@@ -168,9 +188,9 @@ func TestMigrationsFutureHeadCannotClearKnownSchemaIncident(t *testing.T) {
 		if run == 0 {
 			row = syntheticMigrationMissingArtifactRow(t, head, migrationFutureSchemaArtifact)
 		} else if run == 1 || run == 2 {
-			row = syntheticMigrationArtifactRow(head + 1)
+			row = syntheticMigrationArtifactRow(future)
 			if run == 1 {
-				row = syntheticMigrationMissingArtifactRow(t, head+1, migrationFutureSchemaArtifact)
+				row = syntheticMigrationMissingArtifactRow(t, future, migrationFutureSchemaArtifact)
 			}
 			catalogRows = migrationFutureSchemaCatalogRows()
 		}

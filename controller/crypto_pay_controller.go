@@ -132,6 +132,9 @@ type CreateCryptoPaymentIntentArgs struct {
 	Asset  string `json:"asset"`
 	Plan   string `json:"plan,omitempty"`
 	ItemId string `json:"item_id,omitempty"`
+	// with item_id compute_credits alone: the number of $5 steps of compute
+	// credits, 1 to 20, so $5 to $100 an invoice (crypto_pay_compute.go)
+	Quantity int64 `json:"quantity,omitempty"`
 	// a store's storefront country. No store sells this, so the price tier is
 	// never taken from it (price_tier_signals.go); a plan's invoice keeps it
 	// in its tier's evidence
@@ -193,6 +196,8 @@ type CryptoPaymentStatusResult struct {
 	Asset    string `json:"asset"`
 	Plan     string `json:"plan"`
 	ItemId   string `json:"item_id"`
+	// item_id compute_credits: the invoice's number of $5 steps; else 0
+	Quantity int64 `json:"quantity,omitempty"`
 	// account | network | code
 	Delivery string `json:"delivery"`
 	// the named network (delivery network), else ""
@@ -253,10 +258,12 @@ type CryptoPaymentIntentResult struct {
 	// invoice handed out again (cryptoHandOutOpenIntent), for an invoice made
 	// without shows_refund_code or before refund codes. Kept like the status
 	// token
-	RefundCode   string  `json:"refund_code"`
-	Asset        string  `json:"asset"`
-	Plan         string  `json:"plan"`
-	ItemId       string  `json:"item_id"`
+	RefundCode string `json:"refund_code"`
+	Asset      string `json:"asset"`
+	Plan       string `json:"plan"`
+	ItemId     string `json:"item_id"`
+	// item_id compute_credits: the invoice's number of $5 steps; else 0
+	Quantity     int64   `json:"quantity,omitempty"`
 	Delivery     string  `json:"delivery"`
 	NetworkName  string  `json:"network_name"`
 	Tier         string  `json:"tier"`
@@ -450,6 +457,8 @@ func cryptoItemDescription(item string) string {
 		return "URnetwork 10 TiB data"
 	case giftCryptoItem:
 		return "URnetwork Pro gift codes"
+	case CryptoItemComputeCredits:
+		return "URnetwork compute credits"
 	}
 	return "URnetwork"
 }
@@ -824,6 +833,16 @@ func CreateCryptoPaymentIntent(
 	if (plan == "") == (itemId == "") {
 		return cryptoIntentError(PurchaseErrorCodeInvalidRequest, "Name a plan or a data pack."), nil
 	}
+	// crypto buys compute credits, never a compute tier (crypto_pay_compute.go)
+	if cryptoNamesComputeTier(plan, itemId) {
+		return cryptoComputeTierRefusal(), nil
+	}
+	if itemId != CryptoItemComputeCredits && args.Quantity != 0 {
+		return cryptoIntentError(PurchaseErrorCodeInvalidRequest, "Only compute credits take a quantity."), nil
+	}
+	if itemId == CryptoItemComputeCredits {
+		return cryptoStartComputeIntent(args, clientSession, config, asset), nil
+	}
 	if plan != "" && !assetConfig.SellsPlan(plan) {
 		// monthly included: it is card only
 		return cryptoIntentError(PurchaseErrorCodePlanUnavailable, "That plan is not available with this coin."), nil
@@ -888,6 +907,31 @@ func CreateCryptoPaymentIntent(
 	}
 
 	return cryptoStartIntent(clientSession, config, request), nil
+}
+
+// cryptoStartComputeIntent is CreateCryptoPaymentIntent for compute credits
+// (crypto_pay_compute.go), after the asset: the guest guard, the per-network
+// limit, the ledger's rules, then the rail's last rules.
+func cryptoStartComputeIntent(
+	args *CreateCryptoPaymentIntentArgs,
+	clientSession *session.ClientSession,
+	config *CryptoPayConfig,
+	asset string,
+) *CryptoPaymentIntentResult {
+	// the credits land on the caller's network (purchase_guest_guard.go)
+	if refuseGuestPurchase(clientSession) {
+		return cryptoIntentError(PurchaseErrorCodeGuestSignInRequired, purchaseGuestSignInRequiredMessage)
+	}
+	networkId := clientSession.ByJwt.NetworkId
+	if !allowNetworkIntent(networkId) {
+		return cryptoIntentError(PurchaseErrorCodeRateLimited, "Too many payment attempts. Try again in a minute.")
+	}
+	request, refusal := cryptoComputeIntentRequest(clientSession, asset, networkId, args.Quantity)
+	if refusal != nil {
+		return refusal
+	}
+	request.showsRefundCode = args.ShowsRefundCode
+	return cryptoStartIntent(clientSession, config, request)
 }
 
 // CreateDataCryptoPaymentIntent answers POST /pay/data/crypto-intent: a data
@@ -1013,7 +1057,12 @@ func cryptoStartIntent(
 		// per delivery: the buy-data page never gets a token for the signed-in
 		// account's own invoice, and the reverse (mmm/ZCASH-CONTRACT.md §3.13.5)
 		if open := model.GetOpenCryptoPaymentIntentForReuse(ctx, reuse.NetworkId, reuse.Asset, reuse.Item, reuse.Delivery, now); open != nil {
-			return cryptoHandOutOpenIntent(ctx, config, open, request, now)
+			if cryptoSamePurchase(open, request) {
+				return cryptoHandOutOpenIntent(ctx, config, open, request, now)
+			}
+			// The original invoice retains the single reusable slot. A different
+			// quantity gets its own invoice without taking over that slot.
+			request.reuse = false
 		}
 	}
 
@@ -1157,6 +1206,12 @@ func cryptoIntentReuse(request *cryptoIntentRequest, now time.Time) *model.Crypt
 	}
 }
 
+// A compute item has one SKU for every quantity. Check its price again
+// after a concurrent insert wins a reusable slot.
+func cryptoSamePurchase(open *model.CryptoPaymentIntent, request *cryptoIntentRequest) bool {
+	return request.item != CryptoItemComputeCredits || open.PriceUsdNanoCents == model.UsdToNanoCents(request.priceUsd)
+}
+
 // Hands an open invoice of the purchase out again, with a new status token,
 // to a caller of the same network credential (cryptoIntentReuse). Never with
 // its refund code: one credential may serve many people (an Embed network's
@@ -1171,6 +1226,9 @@ func cryptoHandOutOpenIntent(
 	request *cryptoIntentRequest,
 	now time.Time,
 ) *CryptoPaymentIntentResult {
+	if !cryptoSamePurchase(open, request) {
+		return cryptoIntentError(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
+	}
 	token, tokenHash := cryptoNewStatusToken()
 	if err := model.AddCryptoPaymentIntentStatusToken(ctx, open.IntentId, tokenHash); err != nil {
 		glog.Errorf("[cryptopay]could not hand out invoice %s again: %s\n", open.IntentId, err)
@@ -1279,6 +1337,7 @@ func cryptoIntentResult(
 		Asset:                    intent.Asset,
 		Plan:                     plan,
 		ItemId:                   itemId,
+		Quantity:                 cryptoComputeQuantity(intent),
 		Delivery:                 intent.Delivery,
 		NetworkName:              networkName,
 		Tier:                     intent.Tier,
@@ -1522,6 +1581,7 @@ func cryptoStatusResult(
 		Asset:                    intent.Asset,
 		Plan:                     plan,
 		ItemId:                   itemId,
+		Quantity:                 cryptoComputeQuantity(intent),
 		Delivery:                 intent.Delivery,
 		NetworkName:              networkName,
 		Status:                   view.Status,
