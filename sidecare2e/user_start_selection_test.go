@@ -1092,15 +1092,22 @@ func (self userStartSelectionSearch) check(ctx context.Context, t testing.TB, na
 			t.Logf("the MCP relay returned %d hits and index coverage in %s", count, self.networkId)
 			continue
 		}
-		// The delivery guard currently matches ordinary opaque document IDs.
-		// Reproduce the decision on the public document object from the same query.
-		// The refusal may only carry its status (checked by callUserStartSelectionMcp).
+		// QD-2160 requires a real delivered hit on this project's covered, confirmed local index.
+		// An unconfirmed result still gets the ordinary assignment guard. Reproduce that case
+		// on its public document object and keep checking that no data accompanied the refusal.
 		var tokenForms *sidecar.SecretMatcher
 		if count != 1 || refusal.Code != mcp.McpCodeResultRefused ||
 			refusal.Message != "the result holds a credential or a token, so it is not returned" {
 			t.Fatalf("the project's MCP search unexpectedly refused with code %d", refusal.Code)
 		}
-		document, err := json.Marshal(result.Hits[0].Doc)
+		hit := result.Hits[0]
+		covered := slices.ContainsFunc(result.Coverage, func(row *sidecar.SearchToolCoverage) bool {
+			return row != nil && row.State == "searched" && row.RepoId == hit.RepoId && row.RefId == hit.Ref && row.IndexedThrough >= self.write.Version
+		})
+		if covered && hit.Match == "confirmed" && !hit.Stub && hit.Indexer == "" && (hit.Trust == "own" || hit.Trust == "member") {
+			t.Fatal("the stock MCP relay withheld the signed local search hit")
+		}
+		document, err := json.Marshal(hit.Doc)
 		if err != nil || !tokenForms.Matches(document) {
 			t.Fatal("the MCP refusal did not reproduce on the public document object")
 		}

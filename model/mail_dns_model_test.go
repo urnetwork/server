@@ -312,3 +312,27 @@ func TestMailDnsSettingsSeparateWorkerAndReaderLimits(t *testing.T) {
 		t.Fatal("resolver did not honor its transport bound", err)
 	}
 }
+
+// Two jobs can share DNS endpoints without sharing resolver budgets or published policy ages.
+func TestMailDnsReaderUsesTheCurrentJobTimers(t *testing.T) {
+	shared := &mailDnsReader{limits: DefaultMailDnsSettings()}
+	job := NewMailDnsJob(shared)
+	job.Settings.ResolverTimeout = 750 * time.Millisecond
+	job.Settings.RootPolicyAge = 96 * time.Hour
+	job.Settings.CustomPolicyAge = 10 * time.Hour
+	reader := job.readerForCheck().(*mailDnsReader)
+	other := NewMailDnsJob(shared).readerForCheck().(*mailDnsReader)
+	for _, transport := range []string{"udp", "tcp"} {
+		client := reader.client(transport)
+		if client.Net != transport || client.Timeout != 750*time.Millisecond || other.client(transport).Timeout != 2*time.Second {
+			t.Fatalf("wrong %s resolver timeout or transport", transport)
+		}
+	}
+	if reader.policyAge("root") != 96*time.Hour || reader.policyAge("custom") != 10*time.Hour ||
+		other.policyAge("root") != 14*24*time.Hour || other.policyAge("custom") != 24*time.Hour {
+		t.Fatal("the two jobs shared a policy age or used the wrong domain kind")
+	}
+	if NewMailDnsJob(nil).readerForCheck() != nil || NewMailDnsJob((*mailDnsReader)(nil)).readerForCheck() != nil {
+		t.Fatal("an unavailable reader must stay unavailable")
+	}
+}

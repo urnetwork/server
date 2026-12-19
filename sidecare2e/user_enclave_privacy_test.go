@@ -79,7 +79,8 @@ func TestE2eUserEnc3HostedCrossingConsent(t *testing.T) {
 // Associates the ordinary MCP session with a fixed fixture step label.
 type userEnc3McpRelay struct {
 	*mcpclient.ClientSession
-	label string
+	label  string
+	server *mcp.McpServer
 }
 
 // Binds a private MCP relay to the device's current run and an explicit
@@ -161,7 +162,7 @@ func userEnc3Mcp(ctx context.Context, t testing.TB, device *sidecart3.T3Device, 
 		code, _, wireError := mcp.McpErrorCode(err)
 		t.Fatalf("MCP %s handshake failed wire_error=%t code=%d context_done=%t", label, wireError, code, ctx.Err() != nil)
 	}
-	return &userEnc3McpRelay{ClientSession: session, label: label}, runs, runId, closeMcp
+	return &userEnc3McpRelay{ClientSession: session, label: label, server: server}, runs, runId, closeMcp
 }
 
 // Reads the same delivered message on the member's second admitted device.

@@ -222,9 +222,16 @@ type userBot7Stack struct {
 // Uses the guarded public SDK fixture and the device's real local inference router.
 func withUserBot7Stack(t *testing.T, run func(testing.TB, context.Context, *userBot7Stack)) {
 	t.Helper()
+	withUserBotLocalModels(t, nil, run)
+}
+
+// Keep the same enrollment and vault proof when a fixture needs several
+// distinct model families in the approved local release manifest.
+func withUserBotLocalModels(t *testing.T, models []*sidecar.InferManifestModel, run func(testing.TB, context.Context, *userBot7Stack)) {
+	t.Helper()
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		model, err := computetest.NewScriptedModel(nil)
+		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: models})
 		if err != nil {
 			t.Fatal(err)
 		}
