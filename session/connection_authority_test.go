@@ -20,7 +20,7 @@ func TestConnectionAuthorityRetiredGenerationIsNotRepublished(t *testing.T) {
 		credential := &ByJwt{NetworkId: server.NewId(), UserId: server.NewId(), ClientId: &clientId}
 		generation := server.NewId()
 		now := server.NowUtc()
-		if err := PublishConnectionAuthority(ctx, credential, generation, 1, now.Add(AuthorizationLeaseDuration)); err != nil {
+		if err := PublishConnectionAuthority(ctx, credential, generation, 1, now.Add(AuthorizationLeaseDuration), time.Time{}); err != nil {
 			t.Fatal(err)
 		}
 		if authority, err := ReadConnectionAuthority(ctx, clientId, &generation, server.NowUtc()); err != nil || authority == nil {
@@ -30,7 +30,7 @@ func TestConnectionAuthorityRetiredGenerationIsNotRepublished(t *testing.T) {
 			t.Fatal(err)
 		}
 		// the late renewal of the retired generation
-		if err := PublishConnectionAuthority(ctx, credential, generation, 1, now.Add(AuthorizationLeaseDuration)); err != nil {
+		if err := PublishConnectionAuthority(ctx, credential, generation, 1, now.Add(AuthorizationLeaseDuration), time.Time{}); err != nil {
 			t.Fatal(err)
 		}
 		if authority, err := ReadConnectionAuthority(ctx, clientId, &generation, server.NowUtc()); err != nil || authority != nil {
@@ -53,7 +53,7 @@ func TestConnectionAuthorityRetiredGenerationIsNotRepublished(t *testing.T) {
 		}
 
 		next := server.NewId()
-		if err := PublishConnectionAuthority(ctx, credential, next, 1, server.NowUtc().Add(AuthorizationLeaseDuration)); err != nil {
+		if err := PublishConnectionAuthority(ctx, credential, next, 1, server.NowUtc().Add(AuthorizationLeaseDuration), time.Time{}); err != nil {
 			t.Fatal(err)
 		}
 		if authority, err := ReadConnectionAuthority(ctx, clientId, nil, server.NowUtc()); err != nil || authority == nil || authority.Generation != next {
