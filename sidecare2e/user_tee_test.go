@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/net/html"
 	"golang.org/x/text/unicode/norm"
@@ -73,12 +74,33 @@ func teePhrases(t *testing.T) (map[string][]string, []string) {
 	return locales, slices.Compact(phrases)
 }
 
+// Require whole Latin words. In German, “egal womit” asks about a
+// means of payment, whereas “egal wo” makes a location claim. Scripts
+// written without spaces still require direct substring matching.
+func teePlacementTerm(text, phrase string) bool {
+	first, _ := utf8.DecodeRuneInString(phrase)
+	last, _ := utf8.DecodeLastRuneInString(phrase)
+	for {
+		before, after, found := strings.Cut(text, phrase)
+		if !found {
+			return false
+		}
+		left, _ := utf8.DecodeLastRuneInString(before)
+		right, _ := utf8.DecodeRuneInString(after)
+		if !(unicode.Is(unicode.Latin, first) && unicode.Is(unicode.Latin, left)) &&
+			!(unicode.Is(unicode.Latin, last) && unicode.Is(unicode.Latin, right)) {
+			return true
+		}
+		text = after
+	}
+}
+
 // Remove every exact approved occurrence. A second changed or incomplete
 // occurrence in the same text must still fail.
 func teeCheckWords(phrases []string, text string) error {
 	text = teeComparable(strings.ReplaceAll(text, teeVerifiedSellers, ""))
 	for _, phrase := range phrases {
-		if strings.Contains(text, phrase) {
+		if teePlacementTerm(text, phrase) {
 			return fmt.Errorf("unverified placement claim %q", phrase)
 		}
 	}
@@ -307,12 +329,12 @@ func TestTeeLatePlacementClaims(t *testing.T) {
 			}
 		}
 	}
-	for _, text := range []string{teeVerifiedSellers, "Any verified seller"} {
+	for _, text := range []string{teeVerifiedSellers, "Any verified seller", "Egal womit du zahlst"} {
 		if err := teeCheckWords(phrases, text); err != nil {
 			t.Error(err)
 		}
 	}
-	for _, text := range []string{strings.TrimSuffix(teeVerifiedSellers, "."), teeVerifiedSellers + " Verified sellers compete.", "It DOESN’T\u200b matter\n where."} {
+	for _, text := range []string{"Egal womit du zahlst, egal wo.", "世界任何地方运行", strings.TrimSuffix(teeVerifiedSellers, "."), teeVerifiedSellers + " Verified sellers compete.", "It DOESN’T\u200b matter\n where."} {
 		if err := teeCheckWords(phrases, text); err == nil {
 			t.Errorf("accepted %q", text)
 		}
