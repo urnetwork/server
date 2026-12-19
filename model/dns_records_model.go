@@ -874,6 +874,7 @@ func GetDnsZoneView(ctx context.Context, root string, networkId server.Id) (*sid
 				panic(dnsWriteRefusal{err: returnErr})
 			}
 			zone.CustomHosts = getDnsZoneCustomHostsInTx(ctx, tx, root, networkId)
+			appendMailPoliciesInTx(ctx, tx, zone, server.NowUtc())
 		}, server.TxReadCommitted)
 	})
 	if err != nil {

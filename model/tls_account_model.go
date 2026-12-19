@@ -71,6 +71,9 @@ type TlsCustomCaller struct {
 	// Whether §8's gate holds an active approved publish grant for the caller on a tls/ name of the owner label
 	// ownerLabel now. nil holds none.
 	PublishGranted func(ownerLabel string) bool
+	// The identity key of the exact network's current unscoped SMTP receiver.
+	// This supplies no orderer, general publish or account authority.
+	MailReceiver func(sidecarId server.Id) []byte
 	// Whether the caller's user is a network admin.
 	Admin bool
 	// The caller's identity key from the projection, for the custom branch's attestation.
@@ -460,7 +463,7 @@ func (self *TlsCustomStore) ordererInTx(ctx context.Context, tx server.PgTx, cal
 		return false
 	}
 	for _, ownerLabel := range tlsCustomDomainOwnersInTx(ctx, tx, caller.NetworkId, domain) {
-		if caller.PublishGranted(ownerLabel) {
+		if ownerLabel != mailPolicyLabel && caller.PublishGranted(ownerLabel) {
 			return true
 		}
 	}
@@ -707,6 +710,11 @@ func (self *TlsCustomStore) claimInTx(ctx context.Context, tx server.PgTx, calle
 	default:
 		return nil, tlsCustomRefusal(http.StatusBadRequest, sidecar.TlsCustomRefusalRequest)
 	}
+	if args.Purpose == sidecar.TlsCustomPurposeOrder && certId != nil {
+		if row := getTlsCustomCertForUpdateInTx(ctx, tx, account.networkId, account.domain, *certId); row != nil && !self.permitsPolicyOrder(ctx, tx, caller, row, now) {
+			return nil, tlsCustomRefusal(http.StatusForbidden, sidecar.TlsCustomRefusalGrant)
+		}
+	}
 	leaseMs := tlsCustomMs(self.settings.LockLease)
 
 	// 2: a renewal, or a lock someone else holds
@@ -928,6 +936,9 @@ func (self *TlsCustomStore) progressInTx(ctx context.Context, tx server.PgTx, ca
 	if r == nil {
 		return nil, tlsCustomRefusal(http.StatusConflict, sidecar.TlsCustomRefusalClaim)
 	}
+	if account.lockPurpose != nil && *account.lockPurpose == sidecar.TlsCustomPurposeOrder && !self.permitsPolicyOrder(ctx, tx, caller, r, now) {
+		return nil, tlsCustomRefusal(http.StatusForbidden, sidecar.TlsCustomRefusalGrant)
+	}
 	free := func() {
 		freeTlsCustomLockInTx(ctx, tx, account.networkId, account.domain)
 	}
@@ -1142,6 +1153,9 @@ func (self *TlsCustomStore) registerInTx(ctx context.Context, tx server.PgTx, ca
 	if r == nil || r.state != sidecar.TlsCertStateCustomOrdering {
 		return tlsCustomRefusal(http.StatusConflict, sidecar.TlsCustomRefusalState)
 	}
+	if strings.HasPrefix(r.customHost, mailPolicyLabel+".") && (!self.ordererInTx(ctx, tx, caller, account.domain, false) || !self.permitsPolicyOrder(ctx, tx, caller, r, now)) {
+		return tlsCustomRefusal(http.StatusForbidden, sidecar.TlsCustomRefusalGrant)
+	}
 	leaf, ok := self.checkChain(r, args.Chain, now)
 	if !ok || args.AccountUri != account.accountUri {
 		return tlsCustomRefusal(http.StatusBadRequest, sidecar.TlsCustomRefusalChain)
@@ -1348,7 +1362,7 @@ func (self *TlsCustomStore) Work(ctx context.Context, caller *TlsCustomCaller) (
 				}
 				self.stampOrdererInTx(ctx, tx, account, caller.SidecarId, now)
 				result.Accounts = append(result.Accounts, self.accountView(ctx, tx, account, now))
-				result.QueuedCsrs = append(result.QueuedCsrs, self.workRowsInTx(ctx, tx, account, now)...)
+				result.QueuedCsrs = append(result.QueuedCsrs, self.workRowsInTx(ctx, tx, account, caller, now)...)
 			}
 		})
 	})
@@ -1382,7 +1396,7 @@ func (self *TlsCustomStore) stampOrdererInTx(ctx context.Context, tx server.PgTx
 }
 
 // The account's work rows in 17.2.8's plan order, each with its wait at now.
-func (self *TlsCustomStore) workRowsInTx(ctx context.Context, tx server.PgTx, account *tlsCustomAccountRow, now time.Time) []*sidecar.TlsCertRecord {
+func (self *TlsCustomStore) workRowsInTx(ctx context.Context, tx server.PgTx, account *tlsCustomAccountRow, caller *TlsCustomCaller, now time.Time) []*sidecar.TlsCertRecord {
 	rows := getTlsCustomCertsInTx(
 		ctx,
 		tx,
@@ -1423,6 +1437,9 @@ func (self *TlsCustomStore) workRowsInTx(ctx context.Context, tx server.PgTx, ac
 	}
 	plan := []*planned{}
 	for _, row := range rows {
+		if row.state != sidecar.TlsCertStateCustomRevoking && !self.permitsPolicyOrder(ctx, tx, caller, row, now) {
+			continue
+		}
 		record := row.record()
 		record.HostReady = readyHosts[row.customHost]
 		record.Owner = hostOwners[row.customHost]
@@ -1499,7 +1516,12 @@ func (self *TlsCustomStore) queueOrderInTx(ctx context.Context, tx server.PgTx, 
 		return nil, tlsCustomRefusal(http.StatusNotFound, sidecar.TlsCustomRefusalHost)
 	}
 	ownerLabel, _, _ := strings.Cut(hostRows[0].Owner, ".")
-	if caller.PublishGranted == nil || !caller.PublishGranted(ownerLabel) {
+	if hostRows[0].mailPolicy() || strings.HasPrefix(host, mailPolicyLabel+".") {
+		key := caller.receiverKey(caller.SidecarId)
+		if len(key) == 0 || !bytes.Equal(key, caller.IdentityPublicKey) || !livePolicyHost(ctx, tx, caller.NetworkId, mailPolicyDomain(host), host, now) {
+			return nil, tlsCustomRefusal(http.StatusForbidden, sidecar.TlsCustomRefusalGrant)
+		}
+	} else if caller.PublishGranted == nil || !caller.PublishGranted(ownerLabel) {
 		return nil, tlsCustomRefusal(http.StatusForbidden, sidecar.TlsCustomRefusalGrant)
 	}
 	checked, err := certsservice.CertsCheckCustomOrder(args.Csr, args.Attestation, host, self.roots, caller.IdentityPublicKey, sidecar.Id(caller.NetworkId), sidecar.Id(caller.SidecarId))
@@ -1507,7 +1529,7 @@ func (self *TlsCustomStore) queueOrderInTx(ctx context.Context, tx server.PgTx, 
 		return nil, tlsCustomRefusal(http.StatusBadRequest, sidecar.TlsCustomRefusalCsr)
 	}
 	domain := getNetworkDnsCustomHostDomainInTx(ctx, tx, caller.NetworkId, host)
-	if domain == "" || getTlsCustomAccountInTx(ctx, tx, caller.NetworkId, domain, false) == nil {
+	if domain == "" || (hostRows[0].mailPolicy() && domain != mailPolicyDomain(host)) || getTlsCustomAccountInTx(ctx, tx, caller.NetworkId, domain, hostRows[0].mailPolicy()) == nil {
 		return nil, tlsCustomRefusal(http.StatusConflict, sidecar.TlsCustomRefusalNoAccount)
 	}
 	retryAfterMs := tlsCustomMs(retryAfter)
@@ -1591,6 +1613,12 @@ type TlsCustomRemoval struct {
 // recorded, go to custom_revoking with cessationOfOperation; custom_queued rows and custom_ordering rows with no
 // order go to failed (removed), freeing a lock that names one. How many rows moved.
 func TlsCustomRemoveRowsInTx(ctx context.Context, tx server.PgTx, removal *TlsCustomRemoval) int {
+	return removeTlsCustomRowsInTx(ctx, tx, removal, nil)
+}
+
+// Only removal of a verified domain can pass the exact issued ids reserved
+// for its temporary withdrawal. A device or network removal keeps none.
+func removeTlsCustomRowsInTx(ctx context.Context, tx server.PgTx, removal *TlsCustomRemoval, keep map[server.Id]bool) int {
 	if removal == nil || (removal.SidecarId == nil && removal.Host == "" && removal.Domain == "") {
 		return 0
 	}
@@ -1618,6 +1646,9 @@ func TlsCustomRemoveRowsInTx(ctx context.Context, tx server.PgTx, removal *TlsCu
 	now := server.NowUtc()
 	movedCount := 0
 	for _, row := range getTlsCustomCertsForUpdateInTx(ctx, tx, where, args...) {
+		if row.state == sidecar.TlsCertStateCustomIssued && keep[row.certId] {
+			continue
+		}
 		toRevoking := row.state == sidecar.TlsCertStateCustomIssued || (row.state == sidecar.TlsCertStateCustomOrdering && row.orderUrl != nil)
 		if toRevoking {
 			if tlsCustomMoveInTx(ctx, tx, &certsservice.CertsTransition{
@@ -1663,11 +1694,12 @@ func TlsCustomRemoveRowsInTx(ctx context.Context, tx server.PgTx, removal *TlsCu
 // holds, unlapsed at now, for a row of an active host, with the lock's sequence.
 func getTlsCustomListenFactsInTx(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time) ([]*socketsservice.TlsListenCustomName, []*socketsservice.TlsListenAcmeClaim) {
 	certified := []*socketsservice.TlsListenCustomName{}
+	certIds := []server.Id{}
 	acme := []*socketsservice.TlsListenAcmeClaim{}
 	result, err := query.Query(
 		ctx,
 		`
-			SELECT c.sidecar_id, split_part(h.owner, '.', 1), c.custom_host, c.not_after
+			SELECT c.sidecar_id, split_part(h.owner, '.', 1), c.custom_host, c.not_after, c.cert_id
 			FROM network_tls_cert c
 			JOIN network_dns_custom_host h ON h.host = c.custom_host AND h.network_id = c.network_id
 			WHERE c.network_id = $1 AND c.state = 'custom_issued' AND c.not_after IS NOT NULL AND h.state = 'active'
@@ -1679,11 +1711,25 @@ func getTlsCustomListenFactsInTx(ctx context.Context, query server.PgCanQuery, n
 		for result.Next() {
 			name := &socketsservice.TlsListenCustomName{}
 			var sidecarId server.Id
-			server.Raise(result.Scan(&sidecarId, &name.Owner, &name.Name, &name.NotAfter))
+			var certId server.Id
+			server.Raise(result.Scan(&sidecarId, &name.Owner, &name.Name, &name.NotAfter, &certId))
+			certIds = append(certIds, certId)
 			name.SidecarId = connect.Id(sidecarId)
 			certified = append(certified, name)
 		}
 	})
+	kept := certified[:0]
+	for i, name := range certified {
+		if name.Owner == mailPolicyLabel || strings.HasPrefix(name.Name, mailPolicyLabel+".") {
+			until, ok := policyListenerUntil(ctx, query, networkId, server.Id(name.SidecarId), certIds[i], name.Name, now)
+			if !ok {
+				continue
+			}
+			name.NotAfter = until
+		}
+		kept = append(kept, name)
+	}
+	certified = kept
 	result, err = query.Query(
 		ctx,
 		`
@@ -1704,7 +1750,9 @@ func getTlsCustomListenFactsInTx(ctx context.Context, query server.PgCanQuery, n
 			server.Raise(result.Scan(&sidecarId, &claim.Owner, &claim.Name, &lockSeq))
 			claim.SidecarId = connect.Id(sidecarId)
 			claim.ClaimSeq = uint64(lockSeq)
-			acme = append(acme, claim)
+			if claim.Owner != mailPolicyLabel && !strings.HasPrefix(claim.Name, mailPolicyLabel+".") {
+				acme = append(acme, claim)
+			}
 		}
 	})
 	return certified, acme
@@ -1758,6 +1806,9 @@ func (self *TlsCustomStore) QueueCustomSuccessor(ctx context.Context, predecesso
 				return
 			}
 			predecessor := rows[0]
+			if strings.HasPrefix(predecessor.customHost, mailPolicyLabel+".") && !livePolicyHost(ctx, tx, predecessor.networkId, predecessor.customDomain, predecessor.customHost, now) {
+				return
+			}
 			server.RaisePgResult(tx.Exec(
 				ctx,
 				`

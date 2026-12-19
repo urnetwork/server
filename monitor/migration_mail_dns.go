@@ -74,3 +74,17 @@ func mailDnsMigrationContracts() []snMainnetMigrationContract {
 			migrationFp2Index("network_dns_zone", "network_dns_zone_records_backfill", "network_id, root", "(mail_records_backfilled IS NULL)", false),
 		)}
 }
+
+// Require the reserved policy fields only after their own pending marker.
+func mailPolicyMigrationContracts() []snMainnetMigrationContract {
+	version := server.SidecarMailPolicyMigrationVersion()
+	if version == 0 {
+		return nil
+	}
+	return []snMainnetMigrationContract{
+		migrationCurrentSuffix(version, "custom mail policy hosts", snMainnetMigrationColumns("network_dns_custom_host",
+			snMainnetMigrationColumn{name: "mail_policy_mx", kind: "text[]"},
+			snMainnetMigrationColumn{name: "mail_policy_departure", kind: "timestamp without time zone"},
+		)),
+	}
+}

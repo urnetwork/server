@@ -694,6 +694,7 @@ func (self *networkDomains) verify(args *NetworkDomainArgs, clientSession *sessi
 				now,
 				acmeToken,
 			))
+			clearDepartedPolicyInTx(ctx, tx, domain)
 			verified := getNetworkDomainWithQuery(ctx, tx, networkId, domain, false)
 			AddAdminEventInTx(ctx, tx, NewSessionAdminEvent(clientSession, AdminEventActionDomainVerify, AdminEventTargetDomain, nil))
 			// from here the domain's sign-ins route to the team's IdP (§7.8)
@@ -747,6 +748,8 @@ func (self *networkDomains) remove(args *NetworkDomainArgs, clientSession *sessi
 		if answer, replayErr = self.replayInTx(ctx, tx, clientSession, now); answer != nil || replayErr != nil {
 			return
 		}
+		lockNetworkDomainInTx(ctx, tx, domain)
+		keep := retireMailPolicyInTx(ctx, tx, networkId, domain, now)
 		tag := server.RaisePgResult(tx.Exec(
 			ctx,
 			`DELETE FROM network_domain WHERE network_id = $1 AND domain = $2`,
@@ -759,8 +762,8 @@ func (self *networkDomains) remove(args *NetworkDomainArgs, clientSession *sessi
 			// no delegated _domainkey zone outlives its domain (§14.6; SMTP-M9-34), written ahead of the custom
 			// hosts' map, as a zone write takes its zone's lock before dns_root's
 			SmtpWithdrawCustomDomainDelegationInTx(ctx, tx, networkId)
-			// no custom host outlives its domain (§12.8; DNS-M6-02)
-			DnsRemoveDomainCustomHostsInTx(ctx, tx, networkId, domain)
+			// Only the already issued one-day withdrawal may remain.
+			removeDepartingDomainHostsInTx(ctx, tx, networkId, domain, keep)
 			// nor its ACME account row (cert-1; QD-1621)
 			removeNetworkDomainTlsAccountInTx(ctx, tx, networkId, domain)
 			AddAdminEventInTx(ctx, tx, NewSessionAdminEvent(clientSession, AdminEventActionDomainRemove, AdminEventTargetDomain, nil))
@@ -923,11 +926,13 @@ func (self *networkDomains) recheck(ctx context.Context, now time.Time, after *N
 func (self *networkDomains) settle(ctx context.Context, examined *NetworkDomain, now time.Time, found bool) (dropped bool) {
 	server.Tx(ctx, func(tx server.PgTx) {
 		dropped = false
+		lockNetworkDomainInTx(ctx, tx, examined.Domain)
 		current := getNetworkDomainWithQuery(ctx, tx, examined.NetworkId, examined.Domain, true)
 		if current == nil || current.Challenge != examined.Challenge || (current.VerifyTime == nil) != (examined.VerifyTime == nil) {
 			return
 		}
 		drop := func() {
+			keep := retireMailPolicyInTx(ctx, tx, current.NetworkId, current.Domain, now)
 			server.RaisePgResult(tx.Exec(
 				ctx,
 				`DELETE FROM network_domain WHERE network_id = $1 AND domain = $2`,
@@ -940,8 +945,8 @@ func (self *networkDomains) settle(ctx context.Context, examined *NetworkDomain,
 				// map, as a zone write takes its zone's lock before dns_root's
 				SmtpWithdrawCustomDomainDelegationInTx(ctx, tx, current.NetworkId)
 			}
-			// no custom host outlives its domain (§12.8; DNS-M6-02)
-			DnsRemoveDomainCustomHostsInTx(ctx, tx, current.NetworkId, current.Domain)
+			// Only the already issued one-day withdrawal may remain.
+			removeDepartingDomainHostsInTx(ctx, tx, current.NetworkId, current.Domain, keep)
 			// nor its ACME account row (cert-1; QD-1621)
 			removeNetworkDomainTlsAccountInTx(ctx, tx, current.NetworkId, current.Domain)
 			AddAdminEventInTx(ctx, tx, &AdminEvent{

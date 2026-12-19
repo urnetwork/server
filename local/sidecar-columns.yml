@@ -265,6 +265,8 @@ tables:
       create_time: dns-1
       effective_caa_chain_ok: dns-1
       host: dns-1
+      mail_policy_departure: dns-1
+      mail_policy_mx: dns-1
       map_version: dns-1
       network_id: dns-1
       owner: dns-1

@@ -34,3 +34,30 @@ func TestMailDnsMigrationContractFollowsTheMarker(t *testing.T) {
 		}
 	})
 }
+
+// An older writer has no obligation to populate a policy. Both columns stay nullable.
+func TestMailPolicyMigrationFollowsFeedbackTriage(t *testing.T) {
+	version := server.SidecarMailPolicyMigrationVersion()
+	contracts := mailPolicyMigrationContracts()
+	if !server.SidecarMailPolicyLinked() {
+		if version != 0 || len(contracts) != 0 {
+			t.Fatal("unlinked policy has a pending contract")
+		}
+		return
+	}
+	if version <= server.SidecarMailDnsMigrationVersion() || len(contracts) != 1 {
+		t.Fatal("missing independent policy suffix")
+	}
+	contract := migrationCurrentSuffixTestContract(t, version)
+	for _, name := range []string{"network_dns_custom_host", "mail_policy_mx", "mail_policy_departure"} {
+		if !strings.Contains(contract.query, name) {
+			t.Fatalf("contract omitted %s", name)
+		}
+	}
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		row, drift := migrationPingDatabaseCheck(t, t.Context())
+		if row[contract.artifact.rowColumn] != "t" || drift != "" {
+			t.Fatalf("policy schema at %d returned %q, drift %s", version, row[contract.artifact.rowColumn], drift)
+		}
+	})
+}

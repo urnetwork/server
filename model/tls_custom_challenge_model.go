@@ -50,6 +50,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -370,6 +371,9 @@ func (self *TlsCustomStore) captureChallengeInTx(ctx context.Context, tx server.
 	if len(rows) == 0 || rows[0].state != sidecar.TlsCertStateCustomOrdering || rows[0].claimSeq != account.lockSeq {
 		return nil, tlsCustomRefusal(http.StatusConflict, sidecar.TlsCustomRefusalClaim)
 	}
+	if !self.permitsPolicyOrder(ctx, tx, caller, rows[0], now) {
+		return nil, tlsCustomRefusal(http.StatusForbidden, sidecar.TlsCustomRefusalGrant)
+	}
 	acmeToken := getTlsCustomAcmeTokenInTx(ctx, tx, account.networkId, account.domain)
 	if acmeToken == "" {
 		return nil, tlsCustomRefusal(http.StatusNotFound, sidecar.TlsCustomRefusalNoAccount)
@@ -567,7 +571,7 @@ func (self *TlsCustomStore) challengeWorkStepInTx(ctx context.Context, tx server
 	}
 	switch row.state {
 	case TlsCustomChallengeStateQueued:
-		if refusal := row.recheckInTx(ctx, tx, account); refusal != "" {
+		if refusal := row.recheckInTx(ctx, tx, account, now); refusal != "" {
 			refuseTlsCustomChallengeInTx(ctx, tx, row.challengeId, refusal, nil)
 			return &TlsCustomChallengeStep{}
 		}
@@ -606,7 +610,7 @@ func (self *TlsCustomStore) challengeWorkStepInTx(ctx context.Context, tx server
 }
 
 // Whether the receipt's claim still holds in tx, account read under its lock: its refusal, "" when it holds.
-func (self *tlsCustomChallengeRow) recheckInTx(ctx context.Context, tx server.PgTx, account *tlsCustomAccountRow) string {
+func (self *tlsCustomChallengeRow) recheckInTx(ctx context.Context, tx server.PgTx, account *tlsCustomAccountRow, now time.Time) string {
 	if account == nil {
 		return TlsCustomChallengeRefusalNoAccount
 	}
@@ -617,6 +621,9 @@ func (self *tlsCustomChallengeRow) recheckInTx(ctx context.Context, tx server.Pg
 	}
 	rows := getTlsCustomCertsInTx(ctx, tx, `cert_id = $1 AND network_id = $2 AND custom_domain = $3`, self.certId, self.networkId, self.domain)
 	if len(rows) == 0 || rows[0].state != sidecar.TlsCertStateCustomOrdering || rows[0].claimSeq != self.claimSeq {
+		return TlsCustomChallengeRefusalClaim
+	}
+	if strings.HasPrefix(rows[0].customHost, mailPolicyLabel+".") && !livePolicyHost(ctx, tx, self.networkId, self.domain, rows[0].customHost, now) {
 		return TlsCustomChallengeRefusalClaim
 	}
 	acmeToken := getTlsCustomAcmeTokenInTx(ctx, tx, self.networkId, self.domain)

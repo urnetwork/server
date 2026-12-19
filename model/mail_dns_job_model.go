@@ -501,6 +501,7 @@ func (self *MailDnsJob) Run(ctx context.Context, root string, pass *MailDnsPass,
 	}
 	root = dnsLabelRoot(root)
 	if pass == nil {
+		purgeMailPolicies(ctx, root, now, self.Settings.BatchSize)
 		if err := removeDepartedMailDomains(ctx, root, now, self.Settings.BatchSize); err != nil {
 			return nil, err
 		}
@@ -518,6 +519,11 @@ func (self *MailDnsJob) Run(ctx context.Context, root string, pass *MailDnsPass,
 	for _, networkId := range ids {
 		if err := ctx.Err(); err != nil {
 			return pass, err
+		}
+		if !pass.Repair {
+			if err := syncMailPolicies(ctx, networkId, root, now); err != nil {
+				return pass, err
+			}
 		}
 		var err error
 		if backfill || pass.Repair {
