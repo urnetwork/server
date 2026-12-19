@@ -158,6 +158,7 @@ func mailDnsDkimValid(value string) bool {
 	return err == nil && ok && rsaKey.N.BitLen() == 2048
 }
 
+// Distinguish an authoritative mismatch from an incomplete, unavailable or invalid response.
 func (self *mailDnsReader) judgeMailDnsAnswer(q MailDnsQuestion, reply *dns.Msg, recursive bool) MailDnsObservation {
 	limits := self.limits.effective()
 	answer := MailDnsObservation{State: "unreachable", Reason: "transport"}

@@ -96,7 +96,7 @@ func DefaultMailDnsSettings() *MailDnsSettings {
 		WorkerTimeout: 15 * time.Minute, MonitorInterval: time.Hour, ResolverTimeout: 2 * time.Second,
 		JitterBuckets: 1000, JitterScale: 20000, RepairDenominator: 100,
 		DnsUdpMaxBytes: 512, DnsEdnsMaxBytes: 1232, SpfMaxBytes: 450, DmarcMaxBytes: 255,
-		PolicyMaxBytes: 64 << 10, RootPolicyAge: 14 * 24 * time.Hour, CustomPolicyAge: 24 * time.Hour,
+		PolicyMaxBytes: 64 * 1024, RootPolicyAge: 14 * 24 * time.Hour, CustomPolicyAge: 24 * time.Hour,
 		PolicyObservation: 24 * time.Hour, PolicyStepDays: 30, ReportWindowDays: 30,
 		ReportMinDays: 14, ReportMinSources: 2, ReportMinMessages: 100,
 		ReportMinFailures: 10, ReportFailureDenominator: 200,

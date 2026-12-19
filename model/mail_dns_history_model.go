@@ -1,3 +1,4 @@
+// Attribute mail record events to the current visible DNS rows without exposing raw audit data.
 package model
 
 import (
@@ -142,6 +143,7 @@ func (self *MailRecords) managedDetails(ctx context.Context, tx server.PgTx, net
 	})
 }
 
+// One current DNS row and whether its event target identifies it unambiguously.
 type mailDnsVisibleRecord struct {
 	zone       *MailDomain
 	row        *MailRecord

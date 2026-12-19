@@ -1,3 +1,4 @@
+// Verify provider selection, explicit consent and manual fallback using synthetic host data.
 package model
 
 import (

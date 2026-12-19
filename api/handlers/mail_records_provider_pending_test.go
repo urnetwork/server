@@ -1,5 +1,6 @@
 //go:build sidecar_pending
 
+// Check the authenticated mail setup route against a synthetic DNS host after migration.
 package handlers
 
 import (

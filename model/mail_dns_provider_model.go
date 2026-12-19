@@ -1,3 +1,4 @@
+// Resolve a signed mail setup request against the configured provider list and fixed HTTPS endpoints.
 package model
 
 // D-MAILDNS-13, QD-2060. The operator pins each approved DNS host out
@@ -46,9 +47,10 @@ type mailDnsProviderLimits struct {
 	timeout        time.Duration
 }
 
+// Bound the local configuration, identity list and signing material independently of the provider.
 func defaultMailDnsProviderSettings() *mailDnsProviderSettings {
 	return &mailDnsProviderSettings{limits: mailDnsProviderLimits{
-		configMaxBytes: 64 << 10, keyMaxBytes: 32 << 10, rsaMinimumBits: 2048, rsaMaximumBits: 8192,
+		configMaxBytes: 64 * 1024, keyMaxBytes: 32 * 1024, rsaMinimumBits: 2048, rsaMaximumBits: 8192,
 		maxHosts: 128, nameMaxBytes: 80, hostMaxBytes: 253, labelMaxBytes: 63, baseMaxBytes: 512,
 		answerMaxCount: 32, timeout: 8 * time.Second,
 	}}
@@ -75,6 +77,7 @@ func NewMailDnsConnectHost(root string, config []byte, readKey func() []byte) *M
 	return reader.connectHost(config, readKey)
 }
 
+// Load the configured hosts using the production bounds.
 func (self *mailDnsReader) connectHost(config []byte, readKey func() []byte) *MailDnsConnectHost {
 	return self.loadConnectHost(defaultMailDnsProviderSettings(), config, readKey)
 }
@@ -126,6 +129,7 @@ func (self *mailDnsProviderSettings) key(data []byte) *rsa.PrivateKey {
 	return key
 }
 
+// Reject ambiguous provider names, malformed destinations and invalid signing parameters.
 func (self *mailDnsProviderSettings) valid() bool {
 	if len(self.Hosts) == 0 || len(self.Hosts) > self.limits.maxHosts {
 		return false
@@ -171,6 +175,7 @@ func (self *mailDnsProviderSettings) valid() bool {
 	return true
 }
 
+// Accept fully qualified DNS hosts without IP literals or ambiguous labels.
 func (self *mailDnsProviderSettings) hostname(name string) bool {
 	if len(name) > self.limits.hostMaxBytes || !strings.Contains(name, ".") || strings.HasSuffix(name, ".") {
 		return false

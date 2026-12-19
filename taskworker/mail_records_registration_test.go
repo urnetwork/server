@@ -1,3 +1,4 @@
+// Check the mail records worker registration and startup schedule on both sides of the migration marker.
 package taskworker
 
 import (
@@ -12,8 +13,7 @@ import (
 	"github.com/urnetwork/server/taskworker/work"
 )
 
-// TestMailDnsWorkerRegistration checks startup on both sides of the migration
-// marker. Only the production workload can pick up the recurring DNS check.
+// Only the production workload can pick up the recurring DNS check. A restart may not duplicate it.
 func TestMailDnsWorkerRegistration(t *testing.T) {
 	ctx := context.Background()
 	name := task.NewTaskTargetWithPost(work.MailRecords, work.MailRecordsPost).TargetFunctionName()

@@ -1,3 +1,4 @@
+// Exercise history attribution, departed domains and the safe fields of a managed policy hold.
 package model
 
 import (
@@ -47,6 +48,7 @@ func TestMailDnsHistoryTargetRequiresVisibleRecord(t *testing.T) {
 	}
 }
 
+// Only known hold states, aggregate counts and coarse network prefixes may reach an administrator.
 func TestMailDnsHoldDetailBoundaries(t *testing.T) {
 	for _, hold := range []string{"unsigned 1 192.0.2.39/32", "unsigned 0 192.0.2.0/24", "unsigned 7 192.0.2.5/24", "unsigned 9 2001:db8::1/64", "unknown cause"} {
 		if mailDnsVisibleHold(hold) != "" {
