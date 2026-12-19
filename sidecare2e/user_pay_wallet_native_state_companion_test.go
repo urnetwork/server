@@ -1,5 +1,6 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
+// Compare independent device, app and terminal views on a private wallet.
 package sidecare2e
 
 import (
@@ -27,7 +28,7 @@ import (
 )
 
 const nativePay3Marker = "PAY3_NATIVE_NO_ENCLAVE_WALLET_COMPANION "
-const nativePay3Facts = "floor=0 held_only_no_attempt=true state_path=active,low,suspended,active authentication_attempts=1 attended_captures=2"
+const nativePay3Facts = "floor=0 held_only_no_attempt=true state_path=active,low,suspended,active retired_checkout_refused=true off_session_attempts=0 attended_captures=2"
 
 // TestPay3NativeNoEnclaveWalletCompanion drives the shipped M12 wallet with
 // no running enclave, rate hook, or lifecycle listener. Its zero floor makes
@@ -157,7 +158,7 @@ func checkPay3NativeNoEnclaveWallet(ctx context.Context, world *computeLedgerStr
 	}
 	compute := app.Compute()
 
-	readSQLWallet := func(state sidecar.ComputeAccountState, balance, held int64) *sidecar.ComputeBalance {
+	readSqlWallet := func(state sidecar.ComputeAccountState, balance, held int64) *sidecar.ComputeBalance {
 		t.Helper()
 		want, err := reader.Balance(ctx)
 		if err != nil || want == nil || want.State != state || want.BalanceNanoUsd != balance ||
@@ -169,11 +170,11 @@ func checkPay3NativeNoEnclaveWallet(ctx context.Context, world *computeLedgerStr
 		if err != nil {
 			t.Fatalf("read stock CLI status in %s: %v", state, err)
 		}
-		appJSON, err := compute.Balance()
+		appJson, err := compute.Balance()
 		if err != nil {
 			t.Fatalf("read public app SDK balance in %s: %v", state, err)
 		}
-		for label, raw := range map[string][]byte{"CLI": cli, "SDK": []byte(appJSON)} {
+		for label, raw := range map[string][]byte{"CLI": cli, "SDK": []byte(appJson)} {
 			var got sidecar.ComputeBalance
 			if json.Unmarshal(raw, &got) != nil || got.State != want.State || got.Version != want.Version ||
 				got.BalanceNanoUsd != want.BalanceNanoUsd || got.AvailableNanoUsd != want.AvailableNanoUsd || got.HeldNanoUsd != want.HeldNanoUsd ||
@@ -196,7 +197,7 @@ func checkPay3NativeNoEnclaveWallet(ctx context.Context, world *computeLedgerStr
 	// surfaces still read the committed SQL balance without seeding Redis.
 	readColdWallet := func(balance int64) *sidecar.ComputeBalance {
 		t.Helper()
-		wallet := readSQLWallet(sidecar.ComputeAccountStateActive, balance, 0)
+		wallet := readSqlWallet(sidecar.ComputeAccountStateActive, balance, 0)
 		projection := readProjection()
 		if projection.Present || projection.Marked || projection.Version != "" {
 			t.Fatalf("the pre-hold wallet unexpectedly has a warm or marked admission projection: %+v", projection)
@@ -205,7 +206,7 @@ func checkPay3NativeNoEnclaveWallet(ctx context.Context, world *computeLedgerStr
 	}
 	readWarmWallet := func(state sidecar.ComputeAccountState, balance, held int64) *sidecar.ComputeBalance {
 		t.Helper()
-		wallet := readSQLWallet(state, balance, held)
+		wallet := readSqlWallet(state, balance, held)
 		projection := readProjection()
 		if !projection.Present || projection.Marked || projection.FloorNanoUsd != 0 || projection.AccruedNanoUsd != 0 ||
 			projection.State.String() != string(wallet.State) || projection.Version != strconv.FormatUint(wallet.Version, 10) ||
@@ -223,30 +224,39 @@ func checkPay3NativeNoEnclaveWallet(ctx context.Context, world *computeLedgerStr
 	const remaining = initial - reserve
 	const attempts = "POST /v1/payment_intents"
 	const captures = "POST /v1/payment_intents/{id}/capture"
-	initialIntent := purchasePay3NativeSavedCard(ctx, world, reader, credits)
+	requirePay3LegacyRefused(ctx, world, reader, credits, 4*computeLedgerCredit)
+	initialIntent := purchasePay3NativeCard(ctx, world, reader, credits)
 	start := readColdWallet(initial)
-	if start.AutoRenew == nil || start.AutoRenew.Threshold == nil || !start.AutoRenew.Threshold.On ||
-		start.AutoRenew.Threshold.BelowNanoUsd != 4*computeLedgerCredit || start.AutoRenew.Threshold.PayerMemberId == nil ||
-		*start.AutoRenew.Threshold.PayerMemberId != team.Owner.MemberId {
-		t.Fatal("signed setup did not save the Owner's threshold card and initial four-credit threshold")
-	}
+	const sessions = "POST /v1/checkout/sessions"
+	beforeSessions := world.stripe.RequestCount(sessions)
 	call, stop := context.WithTimeout(ctx, 30*time.Second)
 	terminal := native.command(call, "compute", "auto-renew", "threshold", "--below=5", "--pack=10", "--month-limit=45")
-	output, err := answerUserCliPrompt(t, terminal, "Turn threshold top-up on for this network, charging the card you saved for it?",
-		"[y/N] ", "yes", nil)
+	_, err = terminal.CombinedOutput()
+	timedOut := call.Err() != nil
 	stop()
-	if err != nil || !strings.Contains(string(output), "10 credits once the balance falls below $5.00, at most $45.00 a month") {
-		t.Fatalf("the stock CLI did not confirm and display the changed threshold: %v", err)
+	if err == nil || timedOut || terminal.ProcessState == nil || terminal.ProcessState.ExitCode() <= 0 ||
+		world.stripe.RequestCount(sessions) != beforeSessions || world.stripe.RequestCount(attempts) != 0 {
+		t.Fatalf("the retired CLI command must refuse before reaching the processor: %v", err)
 	}
+	confirmOff := func() {
+		t.Helper()
+		row, err := reader.Paygo(ctx)
+		if err != nil || row == nil || row.State != "off" || row.PeriodBlocksNanoUsd != 0 {
+			t.Fatalf("the independent enrolled reader found an unexpected mandate: %+v, %v", row, err)
+		}
+		text, err := native.run(ctx, "compute", "paygo")
+		if err != nil || !strings.Contains(text, "Pay as you go  off") || !strings.Contains(text, "Manage on the web") {
+			t.Fatalf("the ordinary CLI did not show the meter state and web guidance: %v", err)
+		}
+	}
+	confirmOff()
 	configured := readColdWallet(initial)
-	if configured.AutoRenew == nil || configured.AutoRenew.Threshold == nil || !configured.AutoRenew.Threshold.On ||
-		configured.AutoRenew.Threshold.BelowNanoUsd != 5*computeLedgerCredit || configured.AutoRenew.Threshold.PackCredits != credits ||
-		configured.AutoRenew.Threshold.MonthLimitNanoUsd != 45*computeLedgerCredit {
-		t.Fatal("the independently read threshold did not match the attended CLI change")
+	if configured.Version != start.Version || !reflect.DeepEqual(configured.AutoRenew, start.AutoRenew) {
+		t.Fatal("the retired command or read-only status changed the wallet or renewal settings")
 	}
 	beforeAttempts, beforeCaptures := world.stripe.RequestCount(attempts), world.stripe.RequestCount(captures)
 	if beforeAttempts != 0 || beforeCaptures != 1 {
-		t.Fatal("saved-card setup took a non-attended attempt or the wrong number of captures")
+		t.Fatal("attended checkout took a non-attended attempt or the wrong number of captures")
 	}
 
 	// The ordinary hold performs the lazy SQL-to-Redis rebuild. Check it
@@ -274,42 +284,16 @@ func checkPay3NativeNoEnclaveWallet(ctx context.Context, world *computeLedgerStr
 		t.Fatal("the booked outcome did not advance the active wallet into low")
 	}
 
-	runPay3NativeWalletJob(ctx, t, work.ComputeJobAutoRenew)
-	if world.stripe.RequestCount(attempts) != beforeAttempts+1 || world.stripe.RequestCount(captures) != beforeCaptures {
-		t.Fatal("the low wallet must get one uncaptured authentication-required attempt")
-	}
-	failure := world.stripe.Events().Last("payment_intent.payment_failed")
-	var intent struct {
-		Data struct {
-			Object struct {
-				ID             string
-				Amount         int64 `json:"amount"`
-				AmountReceived int64 `json:"amount_received"`
-				LastError      struct {
-					Code string `json:"code"`
-				} `json:"last_payment_error"`
-			}
+	for range 2 {
+		runPay3NativeWalletJob(ctx, t, work.ComputeJobAutoRenew)
+		off := readWarmWallet(sidecar.ComputeAccountStateLow, remaining, 0)
+		if off.Version != low.Version || world.stripe.RequestCount(attempts) != beforeAttempts ||
+			world.stripe.RequestCount(captures) != beforeCaptures || world.stripe.RequestCount(sessions) != beforeSessions ||
+			world.stripe.Events().Last("payment_intent.payment_failed") != nil {
+			t.Fatal("a sweep without a mandate altered the low wallet or attempted a payment")
 		}
 	}
-	if failure == nil || json.Unmarshal(failure.Body, &intent) != nil || intent.Data.Object.ID == "" ||
-		intent.Data.Object.ID == initialIntent || intent.Data.Object.Amount != credits*100 || intent.Data.Object.AmountReceived != 0 ||
-		intent.Data.Object.LastError.Code != "authentication_required" {
-		t.Fatal("the mock processor did not issue the typed distinct uncaptured failure")
-	}
-	if err := world.deliverStripeObject(ctx, "payment_intent.payment_failed", intent.Data.Object.ID); err != nil {
-		t.Fatalf("replay the signed authentication-required event: %v", err)
-	}
-	runPay3NativeWalletJob(ctx, t, work.ComputeJobAutoRenew)
-	off := readWarmWallet(sidecar.ComputeAccountStateLow, remaining, 0)
-	if off.Version != low.Version || off.AutoRenew == nil || off.AutoRenew.Threshold == nil || off.AutoRenew.Threshold.On ||
-		off.AutoRenew.Threshold.OffReason != sidecar.ComputeAutoRenewOffAuthenticationRequired ||
-		off.AutoRenew.Threshold.TopUpsToday != 0 || off.AutoRenew.Threshold.FailuresToday != 1 || world.stripe.RequestCount(attempts) != beforeAttempts+1 {
-		t.Fatal("authentication failure or replay mutated the wallet, retried the processor, or failed to disable auto-renew")
-	}
-	text, err := native.run(ctx, "compute", "auto-renew")
-	if err != nil || !strings.Contains(text, "threshold  off: a top-up asked for the card's authentication") {
-		t.Fatalf("the ordinary CLI did not name why auto-renew stopped: %v", err)
-	}
+	confirmOff()
 
 	lastDebit := world.settleInference(ctx, owner, remaining)
 	world.book(ctx, networkId, 1)
@@ -325,23 +309,23 @@ func checkPay3NativeNoEnclaveWallet(ctx context.Context, world *computeLedgerStr
 	}
 	runPay3NativeWalletJob(ctx, t, work.ComputeJobSuspend)
 	runPay3NativeWalletJob(ctx, t, work.ComputeJobAutoRenew)
-	if replay := readWarmWallet(sidecar.ComputeAccountStateSuspended, 0, 0); replay.Version != suspended.Version || world.stripe.RequestCount(attempts) != beforeAttempts+1 {
-		t.Fatal("replaying both workers changed the suspended wallet or retried the disabled card")
+	if replay := readWarmWallet(sidecar.ComputeAccountStateSuspended, 0, 0); replay.Version != suspended.Version || world.stripe.RequestCount(attempts) != beforeAttempts {
+		t.Fatal("replaying both workers changed the suspended wallet or retried a card")
 	}
 
 	const recovery = 25
 	world.clock.Advance(time.Millisecond)
 	recoveredIntent, _ := world.purchase(ctx, reader, &sidecar.ComputeCheckoutArgs{Credits: recovery})
-	if recoveredIntent == initialIntent || recoveredIntent == intent.Data.Object.ID || world.stripe.RequestCount(captures) != beforeCaptures+1 ||
-		world.stripe.RequestCount(attempts) != beforeAttempts+1 {
-		t.Fatal("attended recovery did not capture one distinct mock purchase without reusing the saved card")
+	if recoveredIntent == initialIntent || world.stripe.RequestCount(captures) != beforeCaptures+1 ||
+		world.stripe.RequestCount(attempts) != beforeAttempts {
+		t.Fatal("attended recovery did not capture one distinct mock purchase without reusing a saved card")
 	}
 	world.checkCharge(recoveredIntent, recovery*computeLedgerCredit, 0)
 	restored := readWarmWallet(sidecar.ComputeAccountStateActive, recovery*computeLedgerCredit, 0)
-	if restored.Version <= suspended.Version || restored.AutoRenew == nil || restored.AutoRenew.Threshold == nil ||
-		restored.AutoRenew.Threshold.OffReason != sidecar.ComputeAutoRenewOffAuthenticationRequired || restored.AutoRenew.Threshold.On {
-		t.Fatal("funding must restore the wallet, not silently re-enable the card that needs authentication")
+	if restored.Version <= suspended.Version {
+		t.Fatal("funding did not advance the wallet version")
 	}
+	confirmOff()
 	page, err := reader.Charges(ctx, "")
 	if err != nil || page == nil || len(page.Charges) != 2 || page.NextCursor != "" {
 		t.Fatalf("independent reader did not retain exactly two booked debits after recovery: %v", err)
@@ -361,6 +345,7 @@ func checkPay3NativeNoEnclaveWallet(ctx context.Context, world *computeLedgerStr
 	}
 }
 
+// Exercise every page of the registered wallet job in the private fixture.
 func runPay3NativeWalletJob(ctx context.Context, t testing.TB, name string) {
 	t.Helper()
 	job := work.RegisteredJob(name)
@@ -381,17 +366,17 @@ func runPay3NativeWalletJob(ctx context.Context, t testing.TB, name string) {
 	t.Fatalf("private registered job %s did not finish its small fixture", name)
 }
 
-func purchasePay3NativeSavedCard(ctx context.Context, world *computeLedgerStripeFixture, buyer *sidecar.ComputeClient, credits int64) string {
+// Complete the owner's attended purchase on a card requiring authentication.
+func purchasePay3NativeCard(ctx context.Context, world *computeLedgerStripeFixture, buyer *sidecar.ComputeClient, credits int64) string {
 	t := world.t
 	t.Helper()
-	checkout, err := buyer.Checkout(ctx, &sidecar.ComputeCheckoutArgs{Credits: credits, AutoRenew: sidecar.ComputeAutoRenewThreshold,
-		BelowNanoUsd: 4 * computeLedgerCredit, TopUpPackCredits: credits})
+	checkout, err := buyer.Checkout(ctx, &sidecar.ComputeCheckoutArgs{Credits: credits})
 	if err != nil || checkout == nil {
-		t.Fatalf("open private signed saved-card setup: %v", err)
+		t.Fatalf("open private signed attended checkout: %v", err)
 	}
 	session, ok := strings.CutPrefix(checkout.Url, world.checkoutUrlBase)
 	if !ok || session == "" {
-		t.Fatal("the saved-card checkout did not name the synthetic store session")
+		t.Fatal("the attended checkout did not name the synthetic store session")
 	}
 	intent, err := world.stripe.CompleteCheckout(session, &computetest.FakeStripeCard{
 		Label: "pay3-native-authentication-card", Behavior: computetest.FakeStripeCardRequiresAuthentication,

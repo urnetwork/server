@@ -1,10 +1,10 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
+// Exercise the period cap through repeated same-day settlement.
 package sidecare2e
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 	"time"
 
@@ -15,8 +15,8 @@ import (
 	computemodel "github.com/urnetwork/sidecar/model"
 )
 
-// TestE2eUserPay3MockDailyTopupLimit exercises the stock automatic top-up worker
-// on one UTC date through the private Stripe fixture and real compute ledger.
+// The fourth metered block exceeds the mandate. The same account can
+// still buy credit directly without enabling automatic card charges.
 func TestE2eUserPay3MockDailyTopupLimit(t *testing.T) {
 	runComputeLedgerStripeTest(t, nil, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
@@ -33,23 +33,16 @@ func TestE2eUserPay3MockDailyTopupLimit(t *testing.T) {
 		const pack = credits * computeLedgerCredit
 		const threshold = 5 * computeLedgerCredit
 		const lowBalance = 3 * computeLedgerCredit
-		const dailyCap = 3
-		if world.settings.ThresholdDayMaxCount != dailyCap {
-			t.Fatalf("stock daily cap = %d, want %d", world.settings.ThresholdDayMaxCount, dailyCap)
-		}
-		initialIntent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{
-			Credits: credits, AutoRenew: sidecar.ComputeAutoRenewThreshold, BelowNanoUsd: threshold, TopUpPackCredits: credits,
-		})
+		const maxBlocks = 3
+		requirePay3LegacyRefused(ctx, world, client, credits, threshold)
+		initialIntent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: credits})
+		enablePay3Meter(ctx, world, buyer, client)
 		const attemptsRoute = "POST /v1/payment_intents"
-		const successKind = "payment_intent.succeeded"
+		const sessionsRoute = "POST /v1/checkout/sessions"
+		sessions := world.stripe.RequestCount(sessionsRoute)
 		attempts := world.stripe.RequestCount(attemptsRoute)
-		seenEvents := map[string]bool{}
-		for _, event := range world.stripe.Events().All() {
-			seenEvents[event.Id] = true
-		}
-		seenIntents := map[string]bool{initialIntent: true}
 
-		for cycle := 1; cycle <= dailyCap+1; cycle++ {
+		for cycle := 1; cycle <= maxBlocks+1; cycle++ {
 			// Submit already-metered egress through ordinary ledger settlement.
 			// Each report covers a different synthetic enclave.
 			enclaveId := sidecar.NewId()
@@ -58,9 +51,9 @@ func TestE2eUserPay3MockDailyTopupLimit(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			spend := int64(pack)
+			spend := int64(pay3Block)
 			if cycle == 1 {
-				spend -= lowBalance
+				spend = pack - lowBalance
 			}
 			written, err := computeledger.ComputeWriteSettled(world.env, ctx, world.settings, &computeledger.ComputeSettledWrite{
 				NetworkId: identity.NetworkId, OpKey: opKey, Kind: computemodel.ComputeChargeKindEnclaveHostEgress,
@@ -81,8 +74,8 @@ func TestE2eUserPay3MockDailyTopupLimit(t *testing.T) {
 			}
 
 			wantCount, outcome := cycle, "charged"
-			if cycle > dailyCap {
-				wantCount, outcome = dailyCap, "limited"
+			if cycle > maxBlocks {
+				wantCount, outcome = maxBlocks, "limited"
 				eligibility, err := computeledger.ComputePurchaseCheck(world.env, ctx, world.settings, computeledger.ComputeRegisteredLedgerSecrets(),
 					&computeledger.ComputePurchaseRequest{NetworkId: identity.NetworkId, AmountNanoUsd: pack})
 				if err != nil || eligibility == nil || !eligibility.Allowed {
@@ -90,63 +83,20 @@ func TestE2eUserPay3MockDailyTopupLimit(t *testing.T) {
 				}
 			}
 			runPayMockTopupWorker(ctx, world, outcome)
-			if count := world.stripe.RequestCount(attemptsRoute); count != attempts+wantCount {
-				t.Fatalf("cycle %d: %d automatic processor requests, want %d", cycle, count-attempts, wantCount)
+			requirePay3Meter(ctx, world, client, "on", wantCount)
+			if world.stripe.RequestCount(attemptsRoute) != attempts || world.stripe.RequestCount(sessionsRoute) != sessions {
+				t.Fatal("a capped meter used a saved card")
 			}
-			newIntent := ""
-			for _, event := range world.stripe.Events().All() {
-				if seenEvents[event.Id] {
-					continue
-				}
-				seenEvents[event.Id] = true
-				if event.Type != successKind {
-					continue
-				}
-				var success struct {
-					Data struct {
-						Object struct {
-							ID             string
-							AmountReceived int64 `json:"amount_received"`
-						}
-					}
-				}
-				if err := json.Unmarshal(event.Body, &success); err != nil {
-					t.Fatalf("cycle %d: decode mock Stripe intent: %v", cycle, err)
-				}
-				intent := success.Data.Object
-				const wantCents = credits * 100
-				if newIntent != "" || intent.ID == "" || seenIntents[intent.ID] || intent.AmountReceived != wantCents {
-					t.Fatalf("cycle %d: expected a distinct %d-cent success, got %+v", cycle, wantCents, intent)
-				}
-				newIntent = intent.ID
-				seenIntents[intent.ID] = true
+			want := int64(lowBalance)
+			if cycle <= maxBlocks {
+				want += pay3Block
 			}
-			wantBalance := int64(lowBalance)
-			if cycle <= dailyCap {
-				if newIntent == "" {
-					t.Fatalf("cycle %d: no new successful top-up intent", cycle)
-				}
-				world.checkCharge(newIntent, pack, 0)
-				wantBalance += pack
-			} else if newIntent != "" {
-				t.Fatalf("the daily cap still produced a successful intent %q", newIntent)
-			}
-
 			after, err := client.Balance(ctx)
-			if err != nil || after == nil || after.BalanceNanoUsd != wantBalance || after.AvailableNanoUsd != wantBalance || after.HeldNanoUsd != 0 {
-				t.Fatalf("cycle %d: wallet after worker outcome %q: %+v, %v", cycle, outcome, after, err)
-			}
-			if cycle > dailyCap && after.Version != low.Version {
-				t.Fatalf("the capped worker changed wallet version from %d to %d", low.Version, after.Version)
-			}
-			setting, err := client.AutoRenew(ctx)
-			if err != nil || setting == nil || setting.Threshold == nil || !setting.Threshold.On ||
-				setting.Threshold.BelowNanoUsd != threshold || setting.Threshold.PackCredits != credits ||
-				setting.Threshold.TopUpsToday != int64(wantCount) || setting.Threshold.MonthNanoUsd != int64(wantCount)*pack ||
-				setting.Threshold.MonthLimitNanoUsd < (dailyCap+1)*pack {
-				t.Fatalf("cycle %d: saved-card settings and usage: %+v, %v", cycle, setting, err)
+			if err != nil || after == nil || after.BalanceNanoUsd != want || after.AvailableNanoUsd != want ||
+				after.HeldNanoUsd != 0 || !world.clock.Now().Equal(bookedAt) {
+				t.Fatalf("cycle %d: want %d on the original date, got %+v, %v", cycle, want, after, err)
 			}
 		}
-		t.Log("the stock worker credited three distinct mock intents and stopped before a fourth processor request")
+		world.checkCharge(initialIntent, pack, 0)
 	})
 }

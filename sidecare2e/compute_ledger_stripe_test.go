@@ -88,7 +88,19 @@ func (self computeLedgerStripeBuyer) Spendable(_ operator.Env, _ context.Context
 func (self *computeLedgerWorld) installStripe(stripe *computetest.FakeStripe) {
 	self.closes = append(self.closes,
 		server.Vault.PushSimpleResource("stripe.yml", fmt.Appendf(nil, "api:\n  token: %s\nwebhook:\n  signing_secret: %s\n", stripe.ApiKey(), stripe.WebhookSecret())),
-		server.Config.PushSimpleResource("stripe.yml", []byte("compute:\n  product_id: prod_integration\n  success_url: https://billing.example/complete\n  cancel_url: https://billing.example/cancel\n")),
+		server.Config.PushSimpleResource("stripe.yml", []byte(`compute:
+  product_id: prod_integration
+  success_url: https://billing.example/complete
+  cancel_url: https://billing.example/cancel
+  paygo:
+    test_only: true
+    success_url: https://billing.example/app/account/compute?checkout=complete
+    cancel_url: https://billing.example/app/account/compute?checkout=cancel
+    price_id: price_test_compute_block
+    team_price_id: price_test_team_compute_block
+    meter_id: mtr_test_compute_blocks
+    event_name: compute_blocks
+`)),
 	)
 	stripe.Events().SetEndpoint(self.apiOrigin()+"/pay/stripe", self.apiClient())
 }
@@ -117,6 +129,13 @@ func runComputeLedgerStripeTest(t *testing.T, prepareLogs func(), run func(conte
 // Returns the successful child output to callers that need a scenario receipt.
 func runComputeLedgerStripeTestWithWorld(t *testing.T, prepareLogs func(), newWorld func(testing.TB) *computeLedgerWorld, run func(context.Context, *computeLedgerStripeFixture)) (childOutput []byte, ranChild bool) {
 	t.Helper()
+	return runComputeLedgerStripeWithClock(t, prepareLogs, newWorld, sidecar.RealClock{}, run)
+}
+
+// An invoice must bracket its ledger entries. A controllable processor clock
+// lets the invoice test close a period without sleeping or changing JWT time.
+func runComputeLedgerStripeWithClock(t *testing.T, prepareLogs func(), newWorld func(testing.TB) *computeLedgerWorld, clock sidecar.Clock, run func(context.Context, *computeLedgerStripeFixture)) (childOutput []byte, ranChild bool) {
+	t.Helper()
 	if os.Getenv(computeLedgerStripeChildEnv) != strconv.Itoa(os.Getppid()) {
 		timeout := defaultE2eHostsSettings().CaseTimeout
 		ctx, cancel := context.WithTimeout(t.Context(), timeout)
@@ -141,7 +160,7 @@ func runComputeLedgerStripeTestWithWorld(t *testing.T, prepareLogs func(), newWo
 	}
 	stripeSettings := computetest.DefaultFakeStoresSettings()
 	markets, err := computetest.NewFakeStores(&computetest.FakeStoresArgs{
-		Settings: stripeSettings, Seed: t.Name(), Clock: sidecar.RealClock{},
+		Settings: stripeSettings, Seed: t.Name(), Clock: clock, SignatureClock: sidecar.RealClock{},
 	})
 	if err != nil {
 		t.Fatal(err)
