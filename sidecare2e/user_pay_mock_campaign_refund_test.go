@@ -130,7 +130,7 @@ func TestE2eUserPay2MockCampaignRefundProvenance(t *testing.T) {
 			}
 			return lots
 		}
-		intent, paid := world.purchase(ctx, owner, &sidecar.ComputeCheckoutArgs{PackCredits: stripeCredits})
+		intent, paid := world.purchase(ctx, owner, &sidecar.ComputeCheckoutArgs{Credits: stripeCredits})
 		// Synthetic reports pass through the real hold, settlement and booking paths.
 		paidDebit := world.settleInference(ctx, device, paidSpend)
 		world.book(ctx, networkId, 1)

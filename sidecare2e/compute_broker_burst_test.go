@@ -142,7 +142,7 @@ func runComputeBurst(steps ...func() error) error {
 }
 
 func (self *computeLedgerStripeFixture) burstPurchase(ctx context.Context, account *computeBurstAccount, credits int64) (*computemodel.ComputeLot, error) {
-	intentId, err := self.pay(ctx, account.client, &sidecar.ComputeCheckoutArgs{PackCredits: credits}, fmt.Sprintf("%s-card-%d", account.network.Name, credits))
+	intentId, err := self.pay(ctx, account.client, &sidecar.ComputeCheckoutArgs{Credits: credits}, fmt.Sprintf("%s-card-%d", account.network.Name, credits))
 	if err != nil {
 		return nil, fmt.Errorf("%s checkout: %w", account.network.Name, err)
 	}

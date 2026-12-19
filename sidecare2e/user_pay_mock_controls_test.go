@@ -24,7 +24,7 @@ func TestE2eUserPay2MockRefund(t *testing.T) {
 		computeledger.RegisterComputeSpendableService("pay2-mock-refund", computeLedgerStripeBuyer{networkId: sidecar.Id(buyer.NetworkId)})
 		const credits = 10
 		const amount = credits * computeLedgerCredit
-		intent, purchased := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{PackCredits: credits})
+		intent, purchased := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: credits})
 		before, err := client.Balance(ctx)
 		if err != nil || before == nil || before.BalanceNanoUsd != amount || before.AvailableNanoUsd != amount {
 			t.Fatalf("one purchased credit pack: %+v, %v", before, err)
@@ -68,7 +68,7 @@ func TestE2eUserPay3MockTopup(t *testing.T) {
 		const credit = computeLedgerCredit
 		const credits, threshold, spend = 10, 5 * credit, 7 * credit
 		initialIntent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{
-			PackCredits: credits, AutoRenew: sidecar.ComputeAutoRenewThreshold, BelowNanoUsd: threshold, TopUpPackCredits: credits,
+			Credits: credits, AutoRenew: sidecar.ComputeAutoRenewThreshold, BelowNanoUsd: threshold, TopUpPackCredits: credits,
 		})
 		setting, err := client.AutoRenew(ctx)
 		if err != nil || setting == nil || setting.Threshold == nil || !setting.Threshold.On ||
@@ -86,7 +86,7 @@ func TestE2eUserPay3MockTopup(t *testing.T) {
 			limit.Breaches[0].Reason != computeledger.ComputeLimitNewAccountDay || limit.Breaches[0].Payer {
 			t.Fatalf("the oversized pack should encounter the fresh network's daily purchase cap: %+v, %v", limit, err)
 		}
-		checkout, err := client.Checkout(ctx, &sidecar.ComputeCheckoutArgs{PackCredits: oversizedPack})
+		checkout, err := client.Checkout(ctx, &sidecar.ComputeCheckoutArgs{Credits: oversizedPack})
 		if checkout != nil {
 			t.Fatal("the over-limit request opened a checkout")
 		}

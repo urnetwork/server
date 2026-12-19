@@ -57,7 +57,7 @@ func TestE2eComputeLedgerAfterRedisProcessRestart(t *testing.T) {
 			networkId := sidecar.Id(network.NetworkId)
 			computeledger.RegisterComputeSpendableService(name, computeLedgerStripeBuyer{networkId: networkId})
 			client := world.client(network.Owner())
-			_, purchase := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{PackCredits: 25})
+			_, purchase := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: 25})
 			settled := world.settleInference(ctx, network.Owner(), fee)
 			open, err := world.prepareInference(ctx, network.Owner(), reserve)
 			if err != nil {

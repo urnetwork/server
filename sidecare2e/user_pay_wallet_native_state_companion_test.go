@@ -331,7 +331,7 @@ func checkPay3NativeNoEnclaveWallet(ctx context.Context, world *computeLedgerStr
 
 	const recovery = 25
 	world.clock.Advance(time.Millisecond)
-	recoveredIntent, _ := world.purchase(ctx, reader, &sidecar.ComputeCheckoutArgs{PackCredits: recovery})
+	recoveredIntent, _ := world.purchase(ctx, reader, &sidecar.ComputeCheckoutArgs{Credits: recovery})
 	if recoveredIntent == initialIntent || recoveredIntent == intent.Data.Object.ID || world.stripe.RequestCount(captures) != beforeCaptures+1 ||
 		world.stripe.RequestCount(attempts) != beforeAttempts+1 {
 		t.Fatal("attended recovery did not capture one distinct mock purchase without reusing the saved card")
@@ -384,7 +384,7 @@ func runPay3NativeWalletJob(ctx context.Context, t testing.TB, name string) {
 func purchasePay3NativeSavedCard(ctx context.Context, world *computeLedgerStripeFixture, buyer *sidecar.ComputeClient, credits int64) string {
 	t := world.t
 	t.Helper()
-	checkout, err := buyer.Checkout(ctx, &sidecar.ComputeCheckoutArgs{PackCredits: credits, AutoRenew: sidecar.ComputeAutoRenewThreshold,
+	checkout, err := buyer.Checkout(ctx, &sidecar.ComputeCheckoutArgs{Credits: credits, AutoRenew: sidecar.ComputeAutoRenewThreshold,
 		BelowNanoUsd: 4 * computeLedgerCredit, TopUpPackCredits: credits})
 	if err != nil || checkout == nil {
 		t.Fatalf("open private signed saved-card setup: %v", err)

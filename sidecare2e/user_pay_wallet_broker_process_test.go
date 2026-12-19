@@ -188,7 +188,7 @@ func TestE2eUserPay3WalletAcrossBrokerProcesses(t *testing.T) {
 			}
 		}
 
-		initialIntent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{PackCredits: initialCredits})
+		initialIntent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: initialCredits})
 		world.settleInference(ctx, device, firstSpend)
 		world.book(ctx, networkId, 1)
 		review()
@@ -222,7 +222,7 @@ func TestE2eUserPay3WalletAcrossBrokerProcesses(t *testing.T) {
 		restart(computemodel.ComputeAccountStateSuspended, 0, 0)
 
 		// The processor's checkout uses wall time after the wallet clock moves.
-		checkout, err := client.Checkout(ctx, &sidecar.ComputeCheckoutArgs{PackCredits: recoveryCredits})
+		checkout, err := client.Checkout(ctx, &sidecar.ComputeCheckoutArgs{Credits: recoveryCredits})
 		if err != nil || checkout == nil {
 			t.Fatalf("open the private recovery checkout: %v", err)
 		}

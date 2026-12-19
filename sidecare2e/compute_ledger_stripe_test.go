@@ -244,7 +244,7 @@ func (self *computeLedgerStripeFixture) purchase(ctx context.Context, buyer *sid
 			purchased = lot
 		}
 	}
-	if purchased == nil || purchased.AmountNanoUsd != pack.PackCredits*computeLedgerCredit || purchased.RemainingNanoUsd != purchased.AmountNanoUsd {
+	if purchased == nil || purchased.AmountNanoUsd != pack.Credits*computeLedgerCredit || purchased.RemainingNanoUsd != purchased.AmountNanoUsd {
 		self.t.Fatalf("purchase statement: %+v, want the newly credited pack", statement)
 	}
 	return intentId, purchased
@@ -331,7 +331,7 @@ func TestComputePurchaseCreditsOnce(t *testing.T) {
 		buyerClient := world.client(buyer.Owner())
 		otherClient := world.client(other.Owner())
 		networkId := sidecar.Id(buyer.NetworkId)
-		pack := &sidecar.ComputeCheckoutArgs{PackCredits: 25}
+		pack := &sidecar.ComputeCheckoutArgs{Credits: 25}
 		_, err := buyerClient.Checkout(ctx, pack)
 		requireComputeRefusal(t, err, http.StatusConflict, sidecar.ComputeRefusalSalesClosed)
 		if got := world.stripe.RequestCount("POST /v1/checkout/sessions"); got != 0 {
@@ -339,7 +339,7 @@ func TestComputePurchaseCreditsOnce(t *testing.T) {
 		}
 		computeledger.RegisterComputeSpendableService("integration-stripe", computeLedgerStripeBuyer{networkId: networkId})
 		intentId, purchased := world.purchase(ctx, buyerClient, pack)
-		amount := pack.PackCredits * computeLedgerCredit
+		amount := pack.Credits * computeLedgerCredit
 		balance, err := buyerClient.Balance(ctx)
 		if err != nil || balance.BalanceNanoUsd != amount || balance.AvailableNanoUsd != amount || balance.Version != 1 {
 			t.Fatalf("buyer's balance: %+v, %v", balance, err)
@@ -380,8 +380,8 @@ func TestComputeRefundRules(t *testing.T) {
 		buyer := world.buyer(ctx, "stripe-refund-window")
 		client := world.client(buyer.Owner())
 		computeledger.RegisterComputeSpendableService("integration-stripe", computeLedgerStripeBuyer{networkId: sidecar.Id(buyer.NetworkId)})
-		pack := &sidecar.ComputeCheckoutArgs{PackCredits: 10}
-		amount := pack.PackCredits * computeLedgerCredit
+		pack := &sidecar.ComputeCheckoutArgs{Credits: 10}
+		amount := pack.Credits * computeLedgerCredit
 		expiredIntentId, expired := world.purchase(ctx, client, pack)
 		world.clock.Advance(time.Millisecond)
 		eligibleIntentId, eligible := world.purchase(ctx, client, pack)

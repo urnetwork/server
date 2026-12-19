@@ -151,8 +151,8 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool) {
 		world.awaitApiProjection(ctx, anaDevice)
 		buyer := world.client(anaDevice)
 		computeledger.RegisterComputeSpendableService(settings.Name, computeLedgerStripeBuyer{networkId: sidecar.Id(team.NetworkId)})
-		pack := &sidecar.ComputeCheckoutArgs{PackCredits: 10}
-		amount := pack.PackCredits * computeLedgerCredit
+		pack := &sidecar.ComputeCheckoutArgs{Credits: 10}
+		amount := pack.Credits * computeLedgerCredit
 		expiredIntent, expired := world.purchase(ctx, buyer, pack)
 		world.clock.Advance(time.Millisecond)
 		eligibleIntent, eligible := world.purchase(ctx, buyer, pack)

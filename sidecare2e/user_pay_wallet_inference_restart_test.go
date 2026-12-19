@@ -197,7 +197,7 @@ func TestE2eUserPay3WalletInferenceAfterBrokerRestart(t *testing.T) {
 			broker.keptDirectCall(caller, 1)
 		}
 
-		initialIntent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{PackCredits: initialCredits})
+		initialIntent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: initialCredits})
 		// Synthetic metered spend leaves exactly enough for the model's worst-case hold.
 		world.settleInference(ctx, device, firstSpend)
 		world.book(ctx, networkId, 1)
@@ -247,7 +247,7 @@ func TestE2eUserPay3WalletInferenceAfterBrokerRestart(t *testing.T) {
 		}
 
 		// The fake processor still uses wall time, even after the wallet clock advances.
-		checkout, err := client.Checkout(ctx, &sidecar.ComputeCheckoutArgs{PackCredits: recoveryCredits})
+		checkout, err := client.Checkout(ctx, &sidecar.ComputeCheckoutArgs{Credits: recoveryCredits})
 		if err != nil || checkout == nil {
 			t.Fatalf("open recovery checkout: %+v, %v", checkout, err)
 		}

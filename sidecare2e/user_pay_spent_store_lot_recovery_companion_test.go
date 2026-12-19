@@ -223,7 +223,7 @@ func checkPay2SignedSpentStoreLotRecovery(ctx context.Context, world *computeLed
 	// purchase helper's assumption that the whole pack remains would be wrong.
 	world.clock.Advance(time.Millisecond)
 	recoveryAt := world.clock.Now()
-	intent, err := world.pay(ctx, payer, &sidecar.ComputeCheckoutArgs{PackCredits: recoveredCredits}, "pay2-spent-store-stripe-card")
+	intent, err := world.pay(ctx, payer, &sidecar.ComputeCheckoutArgs{Credits: recoveredCredits}, "pay2-spent-store-stripe-card")
 	if err != nil || intent == "" || world.stripe.RequestCount(captureRoute) != 1 || world.stripe.RequestCount(refundRoute) != 0 {
 		t.Fatalf("fund the debt with one signed synthetic Stripe capture and no Stripe refund: %v", err)
 	}

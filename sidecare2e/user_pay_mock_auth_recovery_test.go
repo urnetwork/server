@@ -40,7 +40,7 @@ func TestE2eUserPay3MockAuthenticationRecovery(t *testing.T) {
 		const attemptsRoute = "POST /v1/payment_intents"
 		const captureRoute = "POST /v1/payment_intents/{id}/capture"
 		initialCheckout, err := client.Checkout(ctx, &sidecar.ComputeCheckoutArgs{
-			PackCredits: credits, AutoRenew: sidecar.ComputeAutoRenewThreshold, BelowNanoUsd: 5 * computeLedgerCredit, TopUpPackCredits: credits,
+			Credits: credits, AutoRenew: sidecar.ComputeAutoRenewThreshold, BelowNanoUsd: 5 * computeLedgerCredit, TopUpPackCredits: credits,
 		})
 		if err != nil || initialCheckout == nil {
 			t.Fatalf("open initial private checkout: %+v, %v", initialCheckout, err)
@@ -174,7 +174,7 @@ func TestE2eUserPay3MockAuthenticationRecovery(t *testing.T) {
 
 		// Separate the manual checkout and original lot timestamps for the fixture's statement lookup.
 		world.clock.Advance(time.Second)
-		manualIntent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{PackCredits: credits})
+		manualIntent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: credits})
 		if manualIntent == initialIntent || manualIntent == failedIntent {
 			t.Fatal("manual checkout must capture a separate payment intent")
 		}

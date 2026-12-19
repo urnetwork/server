@@ -200,7 +200,7 @@ func TestE2eUserPay1(t *testing.T) {
 		}
 		const packAmount = userPayPackCredits * computeLedgerCredit
 		const storeAmount = userPayStoreTierCredits * computeLedgerCredit
-		intentId, stripeLot := world.purchase(ctx, dana, &sidecar.ComputeCheckoutArgs{PackCredits: userPayPackCredits})
+		intentId, stripeLot := world.purchase(ctx, dana, &sidecar.ComputeCheckoutArgs{Credits: userPayPackCredits})
 		world.checkCharge(intentId, packAmount, 0)
 		buyUserPayStorePacks(ctx, world, team, cleo, productId)
 		afterCleoCompute, err := computemodel.ComputeAccountGet(world.env, ctx, cleo.PersonalNetworkId)

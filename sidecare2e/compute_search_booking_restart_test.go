@@ -24,8 +24,8 @@ func TestE2eComputeSearchBookingAfterBrokerRestart(t *testing.T) {
 	runComputeStripeTest(t, func(ctx context.Context, world *computeStripeFixture) {
 		t := world.t
 		const fee = int64(12_000_000)
-		pack := &sidecar.ComputeCheckoutArgs{PackCredits: 25}
-		paid := pack.PackCredits * computeCredit
+		pack := &sidecar.ComputeCheckoutArgs{Credits: 25}
+		paid := pack.Credits * computeCredit
 		// Both purchases and the charge belong to one statement month, even
 		// when the test starts just before a UTC day boundary.
 		world.clock.AdvanceTo(world.clock.Now().UTC().Truncate(time.Minute).Add(time.Minute))

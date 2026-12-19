@@ -191,7 +191,7 @@ func (self *computeLedgerStripeFixture) runMixedLedgerSchedule(parent context.Co
 	workers.Go(func() {
 		defer close(paid)
 		<-start
-		purchaseIntent, purchaseErr = self.pay(ctx, buyerClient, &sidecar.ComputeCheckoutArgs{PackCredits: mixedLedgerPackCredits}, "mixed-"+name)
+		purchaseIntent, purchaseErr = self.pay(ctx, buyerClient, &sidecar.ComputeCheckoutArgs{Credits: mixedLedgerPackCredits}, "mixed-"+name)
 	})
 	workers.Go(func() {
 		defer close(redeemed)

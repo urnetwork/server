@@ -38,7 +38,7 @@ func TestE2eUserPay3MockDailyTopupLimit(t *testing.T) {
 			t.Fatalf("stock daily cap = %d, want %d", world.settings.ThresholdDayMaxCount, dailyCap)
 		}
 		initialIntent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{
-			PackCredits: credits, AutoRenew: sidecar.ComputeAutoRenewThreshold, BelowNanoUsd: threshold, TopUpPackCredits: credits,
+			Credits: credits, AutoRenew: sidecar.ComputeAutoRenewThreshold, BelowNanoUsd: threshold, TopUpPackCredits: credits,
 		})
 		const attemptsRoute = "POST /v1/payment_intents"
 		const successKind = "payment_intent.succeeded"
