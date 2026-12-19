@@ -49,6 +49,7 @@ func sidecarPendingMigrations() []any {
 		sidecarMgC3Migrations(),
 		sidecarComputeProjectionRecoveryMigrations(),
 		sidecarAbuseFlaggerAttributionMigrations(),
+		sidecarComputeRollupMigrations(),
 	)
 }
 
@@ -2413,5 +2414,16 @@ func sidecarAbuseFlaggerAttributionMigrations() []any {
 			`CREATE INDEX abuse_action_flagger_kill_window ON abuse_action (flagger_id, create_time, case_id) WHERE kind = 'host_kill' AND by_machine AND flagger_id IS DISTINCT FROM ''`,
 		),
 		newCodeMigration(sidecarAbuseFlaggerAttributionMigrationId, func(ctx context.Context) {}),
+	}
+}
+
+// Append the ledger's index so the prune checks for unbooked work by account, across every shard.
+func sidecarComputeRollupMigrations() []any {
+	return []any{
+		newRestartableOnlineSqlMigration(
+			`DROP INDEX CONCURRENTLY IF EXISTS compute_op_network_state`,
+			`CREATE INDEX CONCURRENTLY compute_op_network_state ON compute_op (network_id, state)`,
+			`CREATE INDEX compute_op_network_state ON compute_op (network_id, state)`,
+		),
 	}
 }

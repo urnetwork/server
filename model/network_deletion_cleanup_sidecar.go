@@ -21,8 +21,8 @@ package model
 //
 // A live hold copies each first: its tables are deletedNetworkSidecarHoldTables, which the deletion's copy at its start
 // takes with main's (copyHeldNetworkRowsBeforeRemovalInTx). The closed compute account, its lifetime totals and its
-// pruned sums stay owed: the ledger reads the closed row after the deletion, and by the owner's answer QD-1700
-// compute_rollup_day deletes them once the network's last day row goes, which is not built yet.
+// pruned sums stay until compute_rollup_day removes the last day and no operation awaits settlement or booking.
+// A held network keeps even its day rows (QD-1700).
 
 import (
 	"context"
@@ -46,9 +46,7 @@ const (
 	deletedNetworkSidecarRetained
 	// the rows are financial records
 	deletedNetworkSidecarFinancial
-	// §2.8 deletes the rows with their network, and nothing deletes them yet: the closed compute account's, which the
-	// ledger reads after the deletion until compute_rollup_day deletes them (QD-1700, not built yet), and a network's
-	// compute tier and pay as you go, which go once the closure cancels their subscriptions (not built yet)
+	// §2.8 deletes these rows with the network once the closure can cancel their subscriptions
 	deletedNetworkSidecarOwed
 )
 
@@ -150,6 +148,11 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "compute_op", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarRetained},
 	{table: "compute_charge", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarRetained},
 	{table: "compute_charge_day", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarRetained},
+	// The closed account refuses late credits and books late settlements. Its totals reconcile until the last day
+	// and last unbooked operation are gone, then the rollup removes all three in its prune transaction (QD-1700).
+	{table: "compute_account", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarRetained},
+	{table: "compute_charge_total", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarRetained},
+	{table: "compute_charge_pruned", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarRetained},
 	{table: "compute_dispute", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarRetained},
 	{table: "compute_budget_raise", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarRetained},
 	{table: "compute_search_flag", linked: server.SidecarMgC2Linked, end: deletedNetworkSidecarRetained},
@@ -168,15 +171,6 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "compute_lot", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarFinancial},
 	{table: "compute_promo_redemption", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarFinancial},
 
-	// "the account for the network's life" and the lifetime totals and pruned sums "deleted with the network"
-	// (compute-3): the closed account refuses a credit landing after the deletion (§9.5), books an operation settling
-	// after it, and is what compute_rollup_day walks to prune the network's day rows and hold its totals to them
-	// (§9.13). By the owner's answer QD-1700 compute_rollup_day deletes the three once the network's last day row is
-	// pruned and no operation of it is open, skipping a held network, and compute-3's ttl says so; until that delete
-	// is built they are owed
-	{table: "compute_account", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarOwed},
-	{table: "compute_charge_total", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarOwed},
-	{table: "compute_charge_pruned", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarOwed},
 	// "while set" (compute-6 as entry 23 of DESIGN-SECOND-PASS.md amends it, §48.17): a network's compute tier and its
 	// pay as you go go with it once the closure (§9.12) cancels the tier's Stripe or store subscription and pay as you
 	// go's metered one, which their tracks build (tier-plans-pro-grant, tier-paygo-team); until then a deleted
