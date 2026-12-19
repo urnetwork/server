@@ -24,17 +24,17 @@ type MailRecordsResult struct {
 }
 
 // Queue a pass at the requested time only when the mail DNS tables are linked.
-func scheduleMailRecords(clientSession *session.ClientSession, tx server.PgTx, pass *model.MailDnsPass, runAt time.Time) {
+func scheduleMailRecords(clientSession *session.ClientSession, tx server.PgTx, pass *model.MailDnsPass, runAt time.Time, limits *model.MailDnsSettings) {
 	if !server.SidecarMailDnsLinked() {
 		return
 	}
 	task.ScheduleTaskInTx(tx, MailRecords, &MailRecordsArgs{Pass: pass}, clientSession,
-		task.RunOnce("mail_records"), task.RunAt(runAt), task.MaxTime(model.DefaultMailDnsSettings().WorkerTimeout))
+		task.RunOnce("mail_records"), task.RunAt(runAt), task.MaxTime(limits.WorkerTimeout))
 }
 
 // Begin a fresh pass at the current server time.
 func ScheduleMailRecords(clientSession *session.ClientSession, tx server.PgTx) {
-	scheduleMailRecords(clientSession, tx, nil, server.NowUtc())
+	scheduleMailRecords(clientSession, tx, nil, server.NowUtc(), model.DefaultMailDnsSettings())
 }
 
 // Run the worker against the configured DNS root when the required schema is available.
@@ -53,10 +53,11 @@ func MailRecords(args *MailRecordsArgs, clientSession *session.ClientSession) (*
 
 // Continue a partial pass promptly and delay the next poll after completion or failure.
 func MailRecordsPost(args *MailRecordsArgs, result *MailRecordsResult, clientSession *session.ClientSession, tx server.PgTx) error {
+	limits := model.DefaultMailDnsSettings()
 	now := server.NowUtc()
 	if result.Pass == nil || result.Failed {
-		now = now.Add(model.DefaultMailDnsSettings().PollInterval)
+		now = now.Add(limits.PollInterval)
 	}
-	scheduleMailRecords(clientSession, tx, result.Pass, now)
+	scheduleMailRecords(clientSession, tx, result.Pass, now, limits)
 	return nil
 }

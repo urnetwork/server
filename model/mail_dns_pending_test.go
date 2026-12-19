@@ -240,6 +240,31 @@ func TestMailDnsVerifiedTeamConsentAndSourceIsolation(t *testing.T) {
 		if err != nil || leaving.Records[0].Type != "TXT" || strings.Contains(leaving.Records[0].Want, "@rpt.report.example") {
 			t.Fatalf("stop %+v %v", leaving, err)
 		}
+		// End the cached CNAME only after the full configured observation period.
+		job.Settings.PolicyObservation = 33 * time.Hour
+		row := &mailDnsCheck{domain: domain, MailRecord: MailRecord{
+			Owner: "_dmarc." + domain + ".", Type: "TXT", Have: leaving.Records[0].Want, State: "ok",
+		}}
+		start := server.NowUtc().Truncate(time.Microsecond)
+		for _, point := range []struct {
+			elapsed time.Duration
+			want    string
+		}{
+			{elapsed: 0, want: "leaving"},
+			{elapsed: 33*time.Hour - time.Microsecond, want: "leaving"},
+			{elapsed: 33 * time.Hour, want: "off"},
+		} {
+			if err := job.settleMailDmarc(ctx, networkId, root, row, start.Add(point.elapsed)); err != nil {
+				t.Fatal(err)
+			}
+			var state string
+			server.Db(ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(ctx, "SELECT dmarc_management FROM network_domain WHERE network_id=$1 AND domain=$2", networkId, domain).Scan(&state))
+			})
+			if state != point.want {
+				t.Fatalf("after %v got %q, want %q", point.elapsed, state, point.want)
+			}
+		}
 	})
 }
 

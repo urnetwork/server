@@ -192,6 +192,7 @@ func (self *MailDnsJob) check(ctx context.Context, networkId server.Id, root str
 		return nil
 	}
 	snapshot.addCustomDomains(ctx)
+	reader := self.readerForCheck()
 	due := now.Add(self.Settings.Daily)
 	observed := map[mailDnsKey]*mailDnsCheck{}
 	before, after := map[string]bool{}, map[string]bool{}
@@ -225,11 +226,11 @@ func (self *MailDnsJob) check(ctx context.Context, networkId server.Id, root str
 			finding = MailDnsObservation{State: "by_design", Reason: "no_receiver"}
 		case target.Kind == "custom" && target.Type == "TXT" && target.Want == "":
 			finding = MailDnsObservation{State: "note", Reason: "customer_spf"}
-		case self.Reader == nil:
+		case reader == nil:
 			// No configured authority or validator is never a passing answer.
 			finding = MailDnsObservation{State: "by_design", Reason: "checks_unconfigured"}
 		default:
-			evidence := self.Reader.ReadMailRecord(ctx, target.MailDnsQuestion)
+			evidence := reader.ReadMailRecord(ctx, target.MailDnsQuestion)
 			check.cacheGrace(self.Settings, now, evidence)
 			finding = check.finding(now, evidence)
 			if target.Kind == "custom" && target.Type == "TXT" && strings.HasPrefix(target.Owner, "_dmarc.") {
@@ -319,7 +320,7 @@ func (self *MailDnsJob) check(ctx context.Context, networkId server.Id, root str
 	if written {
 		for _, row := range observed {
 			if row.kind == "custom" && row.Owner == "_dmarc."+row.domain+"." {
-				if err := settleMailDmarc(ctx, networkId, root, row, now); err != nil {
+				if err := self.settleMailDmarc(ctx, networkId, root, row, now); err != nil {
 					return err
 				}
 			}
