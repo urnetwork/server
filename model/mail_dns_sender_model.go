@@ -31,33 +31,41 @@ type mailDnsSender struct {
 }
 
 // Limit connections to mail and HTTPS ports on public addresses returned by the configured validator.
-func (self *mailDnsReader) sender() *mailDnsSender {
+func (self *mailDnsReader) sender(policyAlias string) *mailDnsSender {
 	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(address)
 		if err != nil || port != "25" && port != "443" {
 			return nil, ErrMailDnsRefused
 		}
-		dialer := net.Dialer{Timeout: self.limits.effective().CheckTimeout}
+		connect := self.dial
+		if connect == nil {
+			dialer := net.Dialer{Timeout: self.limits.effective().CheckTimeout}
+			connect = dialer.DialContext
+		}
+		// Resolve only the address here. The request host remains the
+		// customer's name for the certificate check and policy fetch.
+		alias := ""
+		if port == "443" && strings.HasPrefix(host, "mta-sts.") {
+			alias = policyAlias
+		}
 		for _, rrtype := range []uint16{dns.TypeA, dns.TypeAAAA} {
-			reply, err := self.ask(ctx, host, rrtype, self.validators[0], true)
-			if err != nil || reply == nil {
-				continue
+			addresses, err := self.addresses(ctx, host, alias, rrtype)
+			if err != nil {
+				return nil, err
 			}
-			for _, record := range reply.Answer {
-				if record.Header().Rrtype != rrtype || !strings.EqualFold(record.Header().Name, dns.Fqdn(host)) {
-					continue
-				}
-				ip := net.ParseIP(mailDnsRecordValue(record))
-				if ip.IsGlobalUnicast() && !ip.IsPrivate() {
-					if conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port)); err == nil {
-						return conn, nil
-					}
+			for _, ip := range addresses {
+				if conn, err := connect(ctx, network, net.JoinHostPort(ip, port)); err == nil {
+					return conn, nil
 				}
 			}
 		}
 		return nil, errors.New("no reachable mail host")
 	}
-	return &mailDnsSender{limits: self.limits, dial: dial, transport: &http.Transport{DialContext: dial, DisableKeepAlives: true}}
+	transport := &http.Transport{DialContext: dial, DisableKeepAlives: true}
+	if self.roots != nil {
+		transport.TLSClientConfig = &tls.Config{RootCAs: self.roots, MinVersion: tls.VersionTLS12}
+	}
+	return &mailDnsSender{limits: self.limits, dial: dial, roots: self.roots, transport: transport}
 }
 
 // Read a bounded policy from the domain's MTA-STS host and check its hosts and lifetime.

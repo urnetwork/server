@@ -25,6 +25,8 @@ type mailDnsReader struct {
 	authorities []string
 	validators  [2]string
 	exchange    func(context.Context, *dns.Msg, string, string) (*dns.Msg, error)
+	dial        func(context.Context, string, string) (net.Conn, error)
+	roots       *x509.CertPool
 }
 
 // Use the configured zone settings to choose the authorities and validating resolvers.
@@ -107,45 +109,186 @@ func (self *mailDnsReader) ask(ctx context.Context, name string, rrtype uint16, 
 	}
 	answer, err := self.query(ctx, request, address, "udp")
 	if err == nil && answer != nil && (answer.Truncated || answer.Len() > self.limits.effective().DnsUdpMaxBytes) {
-		return self.query(ctx, request, address, "tcp")
+		answer, err = self.query(ctx, request, address, "tcp")
 	}
-	return answer, err
+	if err != nil {
+		return nil, err
+	}
+	if answer == nil || answer.Truncated || !answer.Response || answer.Id != request.Id || answer.Opcode != request.Opcode ||
+		len(answer.Question) != 1 || answer.Question[0].Qtype != rrtype || answer.Question[0].Qclass != dns.ClassINET ||
+		!strings.EqualFold(answer.Question[0].Name, dns.Fqdn(name)) {
+		return nil, ErrMailDnsRefused
+	}
+	return answer, nil
 }
 
-// Customer authorities come from the reserved validators. No input from
-// DNS may point this lookup at a private or link-local host.
-func (self *mailDnsReader) customerAuthorities(ctx context.Context, domain string) []string {
-	result, err := self.ask(ctx, domain, dns.TypeNS, self.validators[0], true)
-	if err != nil || result == nil {
-		return nil
-	}
-	addresses := []string{}
-	for _, row := range result.Answer {
-		ns, ok := row.(*dns.NS)
-		if !ok || !strings.EqualFold(ns.Hdr.Name, dns.Fqdn(domain)) {
-			continue
+// The validators supply addresses for exact server names. Only the policy
+// host may use the one alias specified by the network's own records.
+func (self *mailDnsReader) addresses(ctx context.Context, host, alias string, rrtype uint16) ([]string, error) {
+	name := dns.CanonicalName(host)
+	settings := defaultMailDnsProviderSettings()
+	for {
+		if !settings.hostname(strings.TrimSuffix(name, ".")) {
+			return nil, ErrMailDnsRefused
 		}
-		for _, rrtype := range []uint16{dns.TypeA, dns.TypeAAAA} {
-			reply, err := self.ask(ctx, ns.Ns, rrtype, self.validators[0], true)
-			if err != nil || reply == nil {
+		reply, err := self.ask(ctx, name, rrtype, self.validators[0], true)
+		if err != nil {
+			return nil, err
+		}
+		if reply.Rcode != dns.RcodeSuccess || len(reply.Answer) > settings.limits.answerMaxCount {
+			return nil, ErrMailDnsRefused
+		}
+		target := name
+		for _, record := range reply.Answer {
+			if link, ok := record.(*dns.CNAME); ok {
+				if target != name || alias == "" || alias == name || link.Hdr.Class != dns.ClassINET ||
+					dns.CanonicalName(link.Hdr.Name) != name || dns.CanonicalName(link.Target) != alias ||
+					!settings.hostname(strings.TrimSuffix(alias, ".")) {
+					return nil, ErrMailDnsRefused
+				}
+				target = alias
+			}
+		}
+		var addresses []string
+		for _, record := range reply.Answer {
+			if record.Header().Rrtype == dns.TypeRRSIG || record.Header().Rrtype == dns.TypeCNAME {
 				continue
 			}
-			for _, record := range reply.Answer {
-				var ip net.IP
-				switch value := record.(type) {
-				case *dns.A:
-					ip = value.A
-				case *dns.AAAA:
-					ip = value.AAAA
-				}
-				if ip.IsGlobalUnicast() && !ip.IsPrivate() {
-					addresses = append(addresses, net.JoinHostPort(ip.String(), "53"))
-				}
+			header := record.Header()
+			if header.Rrtype != rrtype || header.Class != dns.ClassINET || dns.CanonicalName(header.Name) != target {
+				return nil, ErrMailDnsRefused
+			}
+			ip, err := netip.ParseAddr(mailDnsRecordValue(record))
+			if err != nil || ip.Is4() != (rrtype == dns.TypeA) || !ip.IsGlobalUnicast() || ip.IsPrivate() ||
+				netip.MustParsePrefix("100.64.0.0/10").Contains(ip) || netip.MustParsePrefix("0.0.0.0/8").Contains(ip) ||
+				netip.MustParsePrefix("240.0.0.0/4").Contains(ip) || ip.Is6() && !netip.MustParsePrefix("2000::/3").Contains(ip) {
+				return nil, ErrMailDnsRefused
+			}
+			addresses = append(addresses, ip.String())
+		}
+		if len(addresses) > 0 || target == name {
+			return addresses, nil
+		}
+		// Some recursive replies contain just the alias. Ask for its exact
+		// target once, disallowing any further link or cycle.
+		name, alias = target, ""
+	}
+}
+
+// Resolve each nameserver independently, ignoring glue in a referral.
+// A missing server must not silently reduce the required quorum.
+func (self *mailDnsReader) authorityAddresses(ctx context.Context, names []string) []string {
+	var endpoints []string
+	for _, name := range names {
+		start := len(endpoints)
+		for _, rrtype := range []uint16{dns.TypeA, dns.TypeAAAA} {
+			addresses, err := self.addresses(ctx, name, "", rrtype)
+			if err != nil {
+				return nil
+			}
+			for _, address := range addresses {
+				endpoints = append(endpoints, net.JoinHostPort(address, "53"))
 			}
 		}
+		if len(endpoints) == start {
+			return nil
+		}
 	}
-	slices.Sort(addresses)
-	return slices.Compact(addresses)
+	slices.Sort(endpoints)
+	return slices.Compact(endpoints)
+}
+
+// A parent may also serve its child, in which case the names are authoritative
+// answers. Otherwise the delegation must be a referral at the exact zone cut.
+func mailDnsDelegation(reply *dns.Msg, owner string) ([]dns.RR, bool) {
+	if reply.Rcode != dns.RcodeSuccess {
+		return nil, false
+	}
+	records := reply.Answer
+	if !reply.Authoritative {
+		if len(records) != 0 {
+			return nil, false
+		}
+		records = reply.Ns
+	}
+	settings := defaultMailDnsProviderSettings()
+	if len(records) > settings.limits.answerMaxCount {
+		return nil, false
+	}
+	var names []dns.RR
+	for _, record := range records {
+		header := record.Header()
+		if header.Class != dns.ClassINET || !strings.EqualFold(header.Name, owner) {
+			return nil, false
+		}
+		if header.Rrtype == dns.TypeRRSIG || !reply.Authoritative && header.Rrtype == dns.TypeDS {
+			continue
+		}
+		ns, ok := record.(*dns.NS)
+		if !ok || !settings.hostname(strings.TrimSuffix(dns.CanonicalName(ns.Ns), ".")) {
+			return nil, false
+		}
+		names = append(names, ns)
+	}
+	return names, len(names) > 0
+}
+
+// Start at the enclosing zone. Both validators must name the same parent
+// servers and those servers must agree on the delegation before we use it.
+func (self *mailDnsReader) customerAuthorities(ctx context.Context, domain string) []string {
+	domain = dns.CanonicalName(domain)
+	settings := defaultMailDnsProviderSettings()
+	if !settings.hostname(strings.TrimSuffix(domain, ".")) {
+		return nil
+	}
+	var servers []string
+	parent := domain
+	for len(servers) == 0 {
+		_, parent, _ = strings.Cut(parent, ".")
+		if parent == "" {
+			return nil
+		}
+		var ok bool
+		servers, ok = self.providerAnswer(ctx, parent, dns.TypeNS, settings)
+		if !ok {
+			return nil
+		}
+	}
+	parents := self.authorityAddresses(ctx, servers)
+	var children []string
+	for index, endpoint := range parents {
+		reply, err := self.ask(ctx, domain, dns.TypeNS, endpoint, false)
+		if err != nil {
+			return nil
+		}
+		records, ok := mailDnsDelegation(reply, domain)
+		if !ok {
+			// A verified subdomain can share the enclosing zone. Require
+			// its negative answer to carry that zone's own authority.
+			if !reply.Authoritative || reply.Rcode != dns.RcodeSuccess || len(reply.Answer) != 0 ||
+				!slices.ContainsFunc(reply.Ns, func(record dns.RR) bool {
+					soa, ok := record.(*dns.SOA)
+					return ok && soa.Hdr.Class == dns.ClassINET && dns.CanonicalName(soa.Hdr.Name) == parent
+				}) {
+				return nil
+			}
+		}
+		var names []string
+		for _, record := range records {
+			names = append(names, mailDnsRecordValue(record))
+		}
+		slices.Sort(names)
+		names = slices.Compact(names)
+		if index == 0 {
+			children = names
+		} else if !slices.Equal(children, names) {
+			return nil
+		}
+	}
+	if len(children) == 0 {
+		return parents
+	}
+	return self.authorityAddresses(ctx, children)
 }
 
 // Normalize DNS names, addresses, text fragments and certificate digests for comparison.
@@ -211,7 +354,15 @@ func (self *mailDnsReader) judgeMailDnsAnswer(q MailDnsQuestion, reply *dns.Msg,
 			}
 		}
 	}
-	if reply.Rcode != dns.RcodeSuccess && reply.Rcode != dns.RcodeNameError || !recursive && !reply.Authoritative {
+	records := reply.Answer
+	if !recursive && !reply.Authoritative && q.Kind == "custom" && q.Type == "NS" &&
+		(q.Owner == "ur._domainkey."+dns.Fqdn(q.Domain) || q.Owner == "_domainkey."+dns.Fqdn(q.Domain)) {
+		var ok bool
+		records, ok = mailDnsDelegation(reply, q.Owner)
+		if !ok {
+			return answer
+		}
+	} else if reply.Rcode != dns.RcodeSuccess && reply.Rcode != dns.RcodeNameError || !recursive && !reply.Authoritative {
 		return answer
 	}
 	for _, record := range reply.Ns {
@@ -221,12 +372,22 @@ func (self *mailDnsReader) judgeMailDnsAnswer(q MailDnsQuestion, reply *dns.Msg,
 		}
 	}
 	var values []string
-	for _, record := range reply.Answer {
+	for _, record := range records {
 		header := record.Header()
-		if header.Rrtype != dns.StringToType[q.Type] || !strings.EqualFold(header.Name, q.Owner) {
+		if header.Rrtype == dns.TypeRRSIG {
+			continue
+		}
+		if header.Class != dns.ClassINET || header.Rrtype != dns.StringToType[q.Type] || !strings.EqualFold(header.Name, q.Owner) {
+			// An unrelated answer cannot prove a former owner's record is gone.
+			if q.Departed {
+				return answer
+			}
 			continue
 		}
 		value := mailDnsRecordValue(record)
+		if q.Departed && (value == "" || reply.Rcode != dns.RcodeSuccess) {
+			return answer
+		}
 		if q.Type == "TXT" && strings.HasPrefix(q.Want, "v=") {
 			version, _, _ := strings.Cut(q.Want, ";")
 			version, _, _ = strings.Cut(version, " ")
@@ -269,7 +430,7 @@ func (self *mailDnsReader) judgeMailDnsAnswer(q MailDnsQuestion, reply *dns.Msg,
 		answer.Reason = "large_record"
 		return answer
 	}
-	if q.Want == answer.Have || q.Want == "" && (q.Type == "A" || q.Type == "AAAA") {
+	if q.Want == answer.Have || q.Kind != "custom" && q.Want == "" && (q.Type == "A" || q.Type == "AAAA") {
 		answer.State, answer.Reason = "ok", ""
 	}
 	return answer
@@ -282,10 +443,13 @@ func (self *mailDnsReader) ReadMailRecord(ctx context.Context, q MailDnsQuestion
 	evidence := MailDnsEvidence{}
 	authorities := self.authorities
 	if q.Kind == "custom" {
-		if q.Private {
+		if q.Private || !dns.IsSubDomain(dns.Fqdn(q.Domain), q.Owner) || !q.Departed && q.Want == "" && (q.Type == "A" || q.Type == "AAAA") {
 			return evidence
 		}
 		authorities = self.customerAuthorities(ctx, q.Domain)
+		if len(authorities) == 0 {
+			return evidence
+		}
 	}
 	if q.Kind == "platform" {
 		authorities = nil
@@ -301,8 +465,11 @@ func (self *mailDnsReader) ReadMailRecord(ctx context.Context, q MailDnsQuestion
 				other.Type, other.Want = "CNAME", ""
 			}
 			alternate, _ := self.ask(ctx, q.Owner, dns.StringToType[other.Type], address, false)
-			if observed := self.judgeMailDnsAnswer(other, alternate, false); observed.Have != "" {
+			observed := self.judgeMailDnsAnswer(other, alternate, false)
+			if observed.Have != "" {
 				answer.State, answer.Reason, answer.Have = "wrong", "other_policy", observed.Have
+			} else if observed.State != "missing" {
+				answer = observed
 			}
 		}
 		evidence.Authorities = append(evidence.Authorities, answer)
@@ -319,13 +486,17 @@ func (self *mailDnsReader) ReadMailRecord(ctx context.Context, q MailDnsQuestion
 		}
 		evidence.Authorities = []MailDnsObservation{seen}
 	}
-	if !q.Private && len(evidence.Authorities) > 0 && evidence.Authorities[0].State == "ok" {
+	if !q.Departed && !q.Private && len(evidence.Authorities) > 0 && evidence.Authorities[0].State == "ok" {
 		var reason string
 		switch {
 		case q.Type == "TLSA" && q.Want != "" && strings.HasPrefix(q.Owner, "_25._tcp."):
-			reason = self.sender().startTls(ctx, strings.TrimPrefix(q.Owner, "_25._tcp."), q.Want)
+			reason = self.sender("").startTls(ctx, strings.TrimPrefix(q.Owner, "_25._tcp."), q.Want)
 		case strings.HasPrefix(q.Owner, "_mta-sts.") && len(q.MxHosts) > 0:
-			reason = self.sender().policy(ctx, q.Domain, q.MxHosts, self.policyAge(q.Kind))
+			alias := ""
+			if q.Kind == "custom" && q.Type == "CNAME" && strings.HasPrefix(q.Want, "_mta-sts.") {
+				alias = dns.CanonicalName(strings.TrimPrefix(q.Want, "_"))
+			}
+			reason = self.sender(alias).policy(ctx, q.Domain, q.MxHosts, self.policyAge(q.Kind))
 		}
 		if reason != "" {
 			evidence.Authorities[0].State, evidence.Authorities[0].Reason = "wrong", reason
