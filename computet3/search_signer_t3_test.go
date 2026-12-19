@@ -285,6 +285,14 @@ func TestSearchSignerOnT3(t *testing.T) {
 			t.Fatalf("the day's totals went with the nonces: %d", settledCount)
 		}
 
+		// Keep an existing signer online throughout the watcher decision. The broker has
+		// yet to propagate any operator revision when this host must stop.
+		other := *world
+		other.start()
+		defer other.signer.Close()
+		if other.signer.Stopped() {
+			t.Fatal("the second signer was already stopped")
+		}
 		// a foreign transfer stops signing, durably, until an operator restarts the signer
 		if _, err := world.base.Transfer(computetest.FakeEvmAddress(world.payer), stranger.Address(), big.NewInt(1)); err != nil {
 			t.Fatal(err)
@@ -292,7 +300,13 @@ func TestSearchSignerOnT3(t *testing.T) {
 		if result, err := world.signer.Watch(t3.ctx); err != nil || !result.Stopped {
 			t.Fatalf("the watcher answered %+v %v", result, err)
 		}
+		if response, authorization := other.sign("live replica", "live replica", payTo); authorization != nil ||
+			response.GetRefusal() != protocol.SearchSignRefusal_SEARCH_SIGN_REFUSAL_STOPPED || !other.signer.Stopped() {
+			t.Fatalf("a live replica missed the watcher stop, refusal %s", response.GetRefusal())
+		}
+		world.signer.Close()
 		world.start()
+		defer world.signer.Close()
 		if response, _ := world.sign("after the stop", "after the stop", payTo); response.GetRefusal() != protocol.SearchSignRefusal_SEARCH_SIGN_REFUSAL_STOPPED {
 			t.Fatalf("a restarted signer answered %s after a stop", response.GetRefusal())
 		}
@@ -301,6 +315,27 @@ func TestSearchSignerOnT3(t *testing.T) {
 		}
 		if response, authorization := world.sign("after the restart", "after the restart", payTo); authorization == nil {
 			t.Fatalf("after the operator's restart the signer answered %s", response.GetRefusal())
+		}
+	})
+}
+
+// Both a stop and a clear survive restarting the isolated signer. A stale update cannot roll either one back.
+func TestSearchSignerOperatorStopOnT3(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		world := newT3SearchSigner(t3)
+		defer world.base.Close()
+		for _, revision := range []int64{1, 2, 3} {
+			if answer, err := world.signer.OperatorStop(t3.ctx, revision); err != nil || answer.GetRevision() != revision {
+				t3.t.Fatalf("delivery %v %v", answer, err)
+			}
+			world.signer.Close()
+			world.start()
+			if answer, err := world.signer.OperatorStop(t3.ctx, revision-1); err != nil || answer.GetRevision() != revision || world.signer.Stopped() != (revision%2 != 0) {
+				t3.t.Fatalf("stale delivery %v %v", answer, err)
+			}
+			if held := t3.queryInt("SELECT revision FROM search_signer_operator_stop"); held != revision {
+				t3.t.Fatalf("isolated primary holds %d", held)
+			}
 		}
 	})
 }

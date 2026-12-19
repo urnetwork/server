@@ -111,6 +111,7 @@ func startComputeJobsFromProcess(ctx context.Context, lifetime *sync.WaitGroup) 
 	runtime := newComputeJobRuntime(nil)
 	deps := &work.ComputeJobDeps{Settings: runtime.settings, Log: evsBudgetLogger{}}
 	installComputeDirectTopUpRun(deps)
+	installComputeChainStopWatchRun(deps, runtime.linked)
 	if store, ok := server.LoadBlobStore(); ok && store != nil {
 		deps.ModelMirrorStore = server.NewComputeModelBlobStore(nil)
 	}

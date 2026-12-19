@@ -111,10 +111,11 @@ type HostClusters interface {
 
 // The seams a test, or the change that lands a missing one, fills. Each nil takes the block's own.
 type HostDeps struct {
-	// The newest verified policy, the deployment's provider transport and its K-112
+	// The newest verified policy, the deployment's provider transport and the selected
 	// account bindings. Without them the TEE routes cannot reserve or dispatch.
 	Policy             func() *sidecar.ComputePolicy
 	ProviderHttpClient *http.Client
+	HotkeySigner       computeservice.ComputeHotkeySigner
 	Tee                *computeservice.ComputeTeeInstallation
 	// The newest verified state. nil: built over the block's gate cache and rev/ reader.
 	AuthState computeservice.ComputeAuthState
@@ -238,6 +239,7 @@ func NewHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSetti
 		SearchRecoveryHeld: self.recoveryHeld,
 		Policy:             deps.Policy,
 		ProviderHttpClient: deps.ProviderHttpClient,
+		HotkeySigner:       deps.HotkeySigner,
 		Tee:                deps.Tee,
 		AuthState:          deps.AuthState,
 		Env:                deps.Env,

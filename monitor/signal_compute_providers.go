@@ -8,7 +8,7 @@ package monitor
 //   - compute-attestation-failures: attestation failures above 5% of a provider's attestations for 10 minutes;
 //   - compute-provider-balance-low: compute_provider_balance's page (GAMMA-M12-10), a provider's balance under its
 //     method's page line of its forecast (gamma 3 days, a prepaid account 5, QD-1776) or unreadable after its tries;
-//   - compute-gamma-unknown-spend: compute_gamma_watch's alarm, a GammaSpent from our hotkeys no spend explains;
+//   - compute-gamma-unknown-spend: the legacy gamma_unknown_spend alarm for an unexplained wallet movement;
 //   - compute-reconcile-gap: compute_reconcile's gap over 1%;
 //   - compute-dispute-rate: disputes from at least 3 networks past 0.5% of a provider's requests in a day;
 //   - compute-canary-gap: compute_canary's gap over 2%;
@@ -49,6 +49,12 @@ func computeProviderGaugeRule(class string, metric string, line func(settings *C
 		action:  action,
 	}
 }
+
+// Keep the operator page and monitor finding on the same procedure (QD-1636 through QD-1638).
+const (
+	computeProviderBalanceAction   = "Check sidecarctl compute payout status. For gamma use sidecarctl compute treasury topup to reach 7 days. Fund a manual account to 14 days and record the payment once with sidecarctl compute payout record. Chutes USDC requires K-112."
+	computeGammaUnknownSpendAction = "Confirm the payment stop and signer acknowledgment. Reconcile finalized wallet counts against operator receipts and follow the two-operator clear procedure."
+)
 
 // The providers' family.
 func computeProvidersFamily() *computeFamily {
@@ -109,14 +115,20 @@ func computeProvidersFamily() *computeFamily {
 					}
 					return ok && 1 <= page, observed, ok
 				},
-				symptom: "compute_provider_balance pages for a provider: its balance is under its method's page line of its forecast (gamma 3 days, a prepaid account 5), or it could not be read",
-				action:  "sidecarctl compute payout status for its days left; top a gamma provider up to 7 days with sidecarctl compute treasury topup, or pay a prepaid account up to 14 days by card, TAO or USDC and record it with sidecarctl compute payout record",
+				symptom: "a gamma balance under 3 days, a manual account under 5 days, an unreadable balance or a Chutes hold shortfall",
+				action:  computeProviderBalanceAction,
 			},
+			computeAlarmRule(
+				"compute-chain-stopped",
+				[]string{"compute_chain_stopped", "compute_chain_watch_unreadable", "compute_chain_stop_delivery"},
+				"the payment stop stands, the signer has not acknowledged, or a wallet count cannot be verified",
+				"read sidecarctl compute chains status, inspect the signer and compare wallet counts with recorded transactions before authorizing a clear",
+			),
 			computeAlarmRule(
 				"compute-gamma-unknown-spend",
 				[]string{"gamma_unknown_spend"},
-				"a GammaSpent from our hotkeys that no spend the job submitted explains",
-				"compute_gamma_watch has set the deposit's cap to 0: pause the provider in the treasury, rotate K_P and reconcile the provider's VM list",
+				"an unexplained finalized gamma wallet movement",
+				computeGammaUnknownSpendAction,
 			),
 			computeProviderGaugeRule("compute-reconcile-gap", computeMetricReconcileGap,
 				func(settings *ComputeMonitorSettings) float64 { return settings.ReconcileGapShare }, false,

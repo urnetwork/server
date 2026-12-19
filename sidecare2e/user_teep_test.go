@@ -84,9 +84,9 @@ func TestE2eUserTeep10(t *testing.T) {
 		"written yet, and on " + userTeepBrokerWait + " for ur infer's TEE error strings past the router's refusal")
 }
 
-// Chutes joins once its gate passes, paid in gamma, with no agreement.
+// Chutes joins after its gamma gate. TestComputeTeeGammaHost and its short-balance case exercise
+// the installed host on private stores. The local stack also needs a catalog source and both gate fixtures.
 func TestE2eUserTeep11(t *testing.T) {
-	t.Skip("TEEP-11 waits on " + userTeepBrokerWait + "; Chutes paid in gamma (chutes-gamma-first: Payment's " +
-		"gamma form, the hourly balance read, btauth/1 on its routes); a catalog read of Chutes' models; " +
-		userTeepFakeWait + "; FakeGammaChain; Chutes' invocation id header and K-112's confirmations (owner item 4)")
+	t.Skip("TEEP-11 waits on " + userTeepBrokerWait + ", a Chutes catalog read, " + userTeepFakeWait +
+		", FakeGammaChain and the verified E2E test spend. K-112 applies only to the USDC fallback")
 }
