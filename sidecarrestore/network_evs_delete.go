@@ -23,6 +23,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/gkmservice"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 
 	"github.com/urnetwork/server"
@@ -302,6 +303,13 @@ func DeleteFirstClusterPrefix(ctx context.Context, how *PrefixDelete, cluster si
 // switch made mid-run stops the run at its next write. Each run is idempotent: it rereads what it changes, moves each repo once by
 // If-Match, and its shreds' once keys are evs's own.
 
+// The same cluster slot also visits credit-funded suspensions after the
+// downgrade pass or independently with that switch off (QD-1898). The
+// account date, its last warning and the hosted head are checked again at
+// every move. Only content repos can move. Keep config and all log objects.
+// Once every move is final or held, write the retained count and completion
+// time in one transaction. A new suspension starts from a fresh clock.
+
 // The job's name in taskworker's sidecar job registry.
 const DowngradeGraceDeleteJobName = "quota.downgrade_grace_delete"
 
@@ -410,8 +418,18 @@ func (self *DowngradeGraceDeleteSettings) validate() error {
 	return nil
 }
 
+// The credit-funded mode uses the host's checked clock and a read-only
+// count of its retained config repo. A binary without the ledger omits it.
+type StorageSuspensionDeps struct {
+	Host   *sidecar.ServiceHost
+	Ledger *sidecarmodel.ComputeLedgerSettings
+	Evs    *evsservice.EvsSettings
+}
+
 // What the job runs on.
 type DowngradeGraceDeleteDeps struct {
+	// The same per-cluster slot serves both policies. Only a downgrade can remove a log.
+	Storage *StorageSuspensionDeps
 	// every cluster: the first holds proj/, projrows/, place/, hold/ and gkm's per-sidecar objects
 	Blobs sidecar.BlobStore
 	// where the chains, the objects stage and the shreds are queued
@@ -491,6 +509,9 @@ func DowngradeGraceDeleteStartRequest(runAt time.Time) *sidecar.TaskRequest {
 
 // One run's state.
 type downgradeGraceDeleteRun struct {
+	// After the grace scan, use the same cluster slot for content-only suspensions.
+	suspension   bool
+	configRepoId sidecar.Id
 	ctx          context.Context
 	deps         *DowngradeGraceDeleteDeps
 	settings     *DowngradeGraceDeleteSettings
@@ -517,6 +538,14 @@ func (self *downgradeGraceDeleteRun) again(runAt time.Time) error {
 // which deletes nothing (IdleInterval), and while a reseed or restore hold is on, since the stores may not hold what
 // the rows name (PausedRecheckInterval; answer 21).
 func (self *downgradeGraceDeleteRun) halted() (bool, time.Duration) {
+	if self.suspension {
+		deps := self.deps.Storage
+		if deps == nil || deps.Host == nil || deps.Ledger == nil || deps.Host.ClockCheck == nil ||
+			!deps.Host.ClockCheck.Sure() || self.deps.Paused == nil || self.deps.Paused() {
+			return true, self.settings.PausedRecheckInterval
+		}
+		return false, 0
+	}
 	mode := server.SidecarDowngradeGraceObserve
 	if self.deps.Mode != nil {
 		mode = self.deps.Mode()
@@ -561,6 +590,11 @@ func RunDowngradeGraceDeleteJob(ctx context.Context, deps *DowngradeGraceDeleteD
 			}
 		}
 		return nil
+	}
+	// The downgrade switch never controls a credit suspension. Keep existing
+	// object cleanup requests strictly on their own grace checks.
+	if args.Stage == downgradeGraceDeleteStageCluster && deps.Storage != nil && (deps.Mode == nil || !deps.Mode().Deletes()) {
+		run.suspension = true
 	}
 	if halted, wait := run.halted(); halted {
 		// nothing changes while the mode is not on, nor while a reseed or restore hold is
@@ -670,7 +704,13 @@ func (self *downgradeGraceDeleteRun) repoState(networkId server.Id, repoId sidec
 
 // Every repo due's log names, each read from place/ on the first cluster and repo/ on its own.
 func (self *downgradeGraceDeleteRun) repos(due *model.DowngradeGraceDue) ([]*downgradeGraceRepo, error) {
-	repoIds, err := model.DowngradeGraceRepoIds(self.ctx, self.sequencer, due)
+	var repoIds []sidecar.Id
+	var err error
+	if self.suspension {
+		repoIds, self.configRepoId, err = model.StorageSuspensionRepos(self.ctx, self.sequencer, due)
+	} else {
+		repoIds, err = model.DowngradeGraceRepoIds(self.ctx, self.sequencer, due)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -693,6 +733,12 @@ func (self *downgradeGraceDeleteRun) repos(due *model.DowngradeGraceDue) ([]*dow
 		if repo.read, err = RereadRepo(self.ctx, cluster, due.NetworkId, repoId); err != nil {
 			return nil, err
 		}
+		if self.suspension && repo.read.Object != nil {
+			if id, err := sidecar.IdFromBytes(repo.read.Object.GetNetworkId()); err != nil || id != sidecar.Id(due.NetworkId) ||
+				repo.read.Object.GetKind() == protocol.RepoKind_REPO_KIND_CONFIG {
+				return nil, errors.New("storage suspension: unverifiable repo owner")
+			}
+		}
 		if repo.state, err = self.repoState(due.NetworkId, repoId, repo.read); err != nil {
 			return nil, err
 		}
@@ -709,8 +755,15 @@ func (self *downgradeGraceDeleteRun) cluster() error {
 		return nil
 	}
 	var after *model.DowngradeGraceDueCursor
+	var storageAfter *server.Id
 	for {
-		dues, next, err := model.ListDowngradeGraceDeleteDue(self.ctx, self.now, after, self.settings.DuePageCount, self.settings.Due)
+		var dues []*model.DowngradeGraceDue
+		var err error
+		if self.suspension {
+			dues, storageAfter, err = model.ListStorageSuspensions(self.ctx, self.now, storageAfter, self.settings.DuePageCount, self.deps.Storage.Ledger)
+		} else {
+			dues, after, err = model.ListDowngradeGraceDeleteDue(self.ctx, self.now, after, self.settings.DuePageCount, self.settings.Due)
+		}
 		if err != nil {
 			return err
 		}
@@ -741,10 +794,17 @@ func (self *downgradeGraceDeleteRun) cluster() error {
 				return self.again(self.now.Add(self.settings.RecheckInterval))
 			}
 		}
-		if next == nil {
-			return self.again(self.now.Add(self.settings.IdleInterval))
+		if after != nil || storageAfter != nil {
+			continue
 		}
-		after = next
+		if !self.suspension && self.deps.Storage != nil {
+			self.suspension = true
+			if halted, wait := self.halted(); halted {
+				return self.again(self.now.Add(wait))
+			}
+			continue
+		}
+		return self.again(self.now.Add(self.settings.IdleInterval))
 	}
 }
 
@@ -764,6 +824,21 @@ func (self *downgradeGraceDeleteRun) shred(due *model.DowngradeGraceDue, repos [
 			// sidecar.yml read again before each move, so a switch made mid-run stops the run here
 			if halted, wait := self.halted(); halted {
 				return &downgradeGraceHaltedError{wait: wait}
+			}
+			// Recheck on every conditional write, including a retry after a lost response.
+			if self.suspension {
+				owner, err := sidecar.IdFromBytes(read.Object.GetNetworkId())
+				if err != nil || owner != sidecar.Id(networkId) || read.Object.GetKind() == protocol.RepoKind_REPO_KIND_CONFIG {
+					return errDowngradeGraceNoLongerDue
+				}
+				current, err := model.StorageSuspensionDue(ctx, networkId, self.clock.Now(), self.deps.Storage.Ledger)
+				if err != nil {
+					return err
+				}
+				if !due.SameStorageSuspension(current) {
+					return errDowngradeGraceNoLongerDue
+				}
+				return nil
 			}
 			// the tier, the grace and the head row read again before each move
 			current, err := model.CheckDowngradeGraceDeleteDue(ctx, networkId, due.DowngradeTime, self.now, self.settings.Due)
@@ -851,6 +926,10 @@ func (self *downgradeGraceDeleteRun) finishIfDone(due *model.DowngradeGraceDue, 
 	if halted, wait := self.halted(); halted {
 		return &downgradeGraceHaltedError{wait: wait}
 	}
+	// Content-only deletion cannot queue the all-object stage or clear a grace.
+	if self.suspension || due.Suspension != nil {
+		return self.finishStorageSuspension(due)
+	}
 	objects := &downgradeGraceDeleteArgs{Stage: downgradeGraceDeleteStageObjects, NetworkId: &due.NetworkId, DowngradeMs: due.DowngradeTime.UnixMilli()}
 	if err := self.schedule(objects, self.now); err != nil {
 		return err
@@ -863,6 +942,39 @@ func (self *downgradeGraceDeleteRun) finishIfDone(due *model.DowngradeGraceDue, 
 		glog.Infof("[quota][grace]%s's grace ended: its repos shredded or held, its head removed\n", due.NetworkId)
 	}
 	return nil
+}
+
+// A suspended network keeps its log and config repo. Refresh the count only
+// after all other repos are gone or irreversibly held. No placement means
+// the config payload was never created, so there are no retained bytes.
+func (self *downgradeGraceDeleteRun) finishStorageSuspension(due *model.DowngradeGraceDue) error {
+	if !self.suspension || self.configRepoId == (sidecar.Id{}) || due.Suspension == nil {
+		return ErrDowngradeGraceDeleteDeps
+	}
+	deps := self.deps.Storage
+	retained, err := ReadPlacedRepo(self.ctx, self.deps.Blobs, self.firstCluster, due.NetworkId, self.configRepoId)
+	if err != nil {
+		return err
+	}
+	var remaining int64
+	if retained.Cluster != nil {
+		if retained.Object == nil || retained.Object.GetState() != protocol.EvsRepoState_EVS_REPO_ACTIVE ||
+			retained.Object.GetKind() != protocol.RepoKind_REPO_KIND_CONFIG {
+			return errors.New("storage suspension: retained config repo is not active")
+		}
+		counter, err := evsservice.NewNightlyPass(deps.Host, &evsservice.NightlyPassDeps{EvsSettings: deps.Evs})
+		if err != nil {
+			return err
+		}
+		remaining, err = counter.StoredRepoBytes(self.ctx, retained.Cluster, self.configRepoId, sidecar.Id(due.NetworkId))
+		if err != nil {
+			return err
+		}
+	}
+	if halted, wait := self.halted(); halted {
+		return &downgradeGraceHaltedError{wait: wait}
+	}
+	return model.FinishStorageSuspension(self.ctx, due, remaining, self.clock.Now(), deps.Ledger)
 }
 
 // The objects stage (see the section's header).

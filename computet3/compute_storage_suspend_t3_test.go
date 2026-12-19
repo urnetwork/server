@@ -164,13 +164,18 @@ func TestComputeStorageSuspendWarnsAtEachLead(t *testing.T) {
 		if deleteTime := dana.balanceDeleteTime(); deleteTime == nil || !deleteTime.Equal(day) {
 			t.Errorf("past the day the balance route answers %v", deleteTime)
 		}
-		// nothing deletes: the hosted bytes stand
+		// The warning pass itself cannot delete or change the hosted count.
 		if count := t3.queryInt(`SELECT stored_byte_count FROM network_quota_state WHERE network_id = $1`, dana.networkId); count != stored {
 			t.Errorf("the hosted count is %d", count)
 		}
 
-		// a top-up forgets the warnings and the route's day
+		// A later top-up forgets the completion receipt as well as the
+		// warnings. A second suspension must have its own independent run.
+		t3.mustExec(`UPDATE compute_account SET storage_deleted_time = $2 WHERE network_id = $1`, dana.networkId, dana.clock.Now())
 		dana.setState(model.ComputeAccountStateActive)
+		if t3.queryInt(`SELECT count(*) FROM compute_account WHERE network_id = $1 AND storage_deleted_time IS NOT NULL`, dana.networkId) != 0 {
+			t.Fatal("top-up kept the old suspension's completion receipt")
+		}
 		if _, warned := dana.storageWarned(); warned != -1 {
 			t.Errorf("after a top-up the account keeps lead %d", warned)
 		}

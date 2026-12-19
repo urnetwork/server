@@ -41,6 +41,10 @@ func TestDowngradeGraceDeleteJobIsAnEvsJobWithAStart(t *testing.T) {
 	bound.PriceBlockByteCount = 2 * bound.PriceBlockByteCount
 	deps := downgradeGraceDeleteDeps(withEvsJobSettings(t.Context(), bound), &sidecar.ServiceHost{})
 	connect.AssertEqual(t, deps.Settings.PriceBlockByteCount, bound.PriceBlockByteCount)
+	connect.AssertEqual(t, deps.Storage != nil, server.SidecarMg2Linked() && server.SidecarMgC1Linked())
+	if deps.Storage != nil {
+		connect.AssertEqual(t, deps.Storage.Evs == bound && deps.Storage.Ledger != nil && deps.Storage.Host != nil, true)
+	}
 	deps = downgradeGraceDeleteDeps(t.Context(), &sidecar.ServiceHost{})
 	connect.AssertEqual(t, deps.Settings.PriceBlockByteCount, evsservice.DefaultEvsSettings().PriceBlockByteCount)
 
