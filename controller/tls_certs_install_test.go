@@ -308,6 +308,31 @@ func (self tlsInstallScopeRows) Rows(networkId sidecar.Id, rowsSha256 []byte) ([
 	return self.rows, nil
 }
 
+// The local-store answer can authorize a device TLSA. It must not authorize
+// a public policy CSR for a customer name.
+type tlsPolicyLocalStates struct{ *tlsInstallTestStates }
+
+func (self *tlsPolicyLocalStates) State(networkId sidecar.Id) (*sidecar.AclGateSnapshot, sidecar.AclGateStatus) {
+	return nil, sidecar.AclGateLocalStore
+}
+
+func TestTlsPolicyReceiverRejectsLocalOrStaleState(t *testing.T) {
+	world := newTlsInstallTestWorld(t)
+	network, receiver := sidecar.NewId(), sidecar.NewId()
+	local := &tlsPolicyLocalStates{world.states}
+	world.abuse.Set(connect.Id(network), sidecar.AbuseStandingStandard, true)
+	source := &tlsCertSubjectSource{states: local, view: sidecar.NewAclGateView(local, world.abuse, nil)}
+	if source.mailReceiverKey(network, receiver) != nil {
+		t.Fatal("local store authorized a public host")
+	}
+	source.states = world.states
+	source.view = sidecar.NewAclGateView(world.states, world.abuse, nil)
+	world.states.install(network, &sidecar.AclGateSnapshot{})
+	if source.mailReceiverKey(network, receiver) != nil {
+		t.Fatal("incomplete snapshot authorized a public host")
+	}
+}
+
 // An authenticated cert-order call uses the consented device's scope from a signed projection. The same
 // caller, CSR key and grant cannot order the network's wildcard.
 func TestTlsCertOrderUsesSignedScopeOwnership(t *testing.T) {
@@ -324,6 +349,19 @@ func TestTlsCertOrderUsesSignedScopeOwnership(t *testing.T) {
 	memberId, member := network.ConsentedMember("receiver")
 	network.SaveAclPolicy([]byte(`{"grants":[{"src":["autogroup:member"],"dst":["sock:smtp/*"],"allow":["listen"]}]}`), nil)
 	reader := network.ForkedReader(true)
+	// Read authorization before and after the signed scope replaces the
+	// device's unscoped grant, through the same installed subject source.
+	original := reader.State()
+	originalAcl, err := original.Acl()
+	if err != nil {
+		t.Fatal(err)
+	}
+	world.abuse.Set(connect.Id(network.NetworkId()), sidecar.AbuseStandingStandard, true)
+	world.states.install(network.NetworkId(), &sidecar.AclGateSnapshot{Pin: original.Pin(), Acl: originalAcl, Config: original})
+	source := &tlsCertSubjectSource{states: world.states, view: sidecar.NewAclGateView(world.states, world.abuse, nil)}
+	if key := source.mailReceiverKey(network.NetworkId(), member.SidecarId); len(key) == 0 {
+		t.Fatal("unscoped signed receiver denied")
+	}
 	_, raw := network.BaseKeepingTheFold(network.Owner(), nil)
 	rows := &bridge.ProjectionRows{}
 	if err := proto.Unmarshal(raw, rows); err != nil {
@@ -359,6 +397,9 @@ func TestTlsCertOrderUsesSignedScopeOwnership(t *testing.T) {
 	world.labels[networkId] = "network"
 	world.abuse.Set(connect.Id(networkId), sidecar.AbuseStandingStandard, true)
 	world.states.install(networkId, &sidecar.AclGateSnapshot{Pin: config.Pin(), Acl: acl, Config: config})
+	if source.mailReceiverKey(networkId, member.SidecarId) != nil {
+		t.Fatal("old network-wide consent survived signed scope change")
+	}
 	world.on = true
 	if !world.install.Sync(world.ctx) {
 		t.Fatalf("certificates unavailable: %v", world.lines)

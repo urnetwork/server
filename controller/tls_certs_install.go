@@ -383,20 +383,7 @@ func (self *tlsCertSubjectSource) customCaller(ctx context.Context, principal *s
 	}
 	caller.IdentityPublicKey = identityPublicKey
 	caller.MailReceiver = func(id server.Id) []byte {
-		receiver := sidecar.Id(id)
-		// The submitting device may differ from the existing orderer.
-		current, status := self.states.State(networkId)
-		if status != sidecar.AclGateLoaded || current == nil || current.Acl == nil || self.scopeOf == nil || self.view == nil {
-			return nil
-		}
-		if _, scoped := self.scopeOf(current, receiver); scoped {
-			return nil
-		}
-		key := tlsCertIdentityKey(current, receiver)
-		if len(key) == 0 || !self.view.MayReceiveByScopeLabel(networkId, sidecar.AclSidecarSubject(receiver), "", now).Allowed {
-			return nil
-		}
-		return key
+		return self.mailReceiverKey(networkId, sidecar.Id(id))
 	}
 	ports := []int{}
 	for _, name := range snapshot.Acl.PublishedNames(now) {
@@ -437,6 +424,22 @@ type tlsCertSubjectSource struct {
 	names    func(ctx context.Context, networkId sidecar.Id, root string, allocate bool) (label string, aliases []string, err error)
 	scopeOf  func(snapshot *sidecar.AclGateSnapshot, sidecarId sidecar.Id) (sidecar.AclScope, bool)
 	settings *TlsCertsInstallSettings
+}
+
+// The ordering desktop can differ from the submitting device. Read fresh
+// authority at each use, including a lease extension after waiting for a lock.
+// Reject a projection change between the grant and its identity key.
+func (self *tlsCertSubjectSource) mailReceiverKey(networkId, receiver sidecar.Id) []byte {
+	current, status := self.states.State(networkId)
+	if status != sidecar.AclGateLoaded || current == nil || current.Acl == nil || current.Config == nil ||
+		!self.view.MayReceiveMailPolicy(networkId, receiver, server.NowUtc()) {
+		return nil
+	}
+	checked, status := self.states.State(networkId)
+	if status != sidecar.AclGateLoaded || checked == nil || checked.Acl != current.Acl || checked.Config != current.Config {
+		return nil
+	}
+	return tlsCertIdentityKey(checked, receiver)
 }
 
 // TlsCertsDeps.Subject.

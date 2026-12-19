@@ -39,6 +39,33 @@ func approveTestMailPolicy(t testing.TB, world *testTlsCustomWorld, add *sidecar
 	world.now = server.NowUtc().UTC().Truncate(time.Second).Add(time.Second)
 }
 
+func TestMailPolicyPreviousWriter(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		world, add := newMailPolicyWorld(t, ctx)
+		server.Tx(ctx, func(tx server.PgTx) {
+			// The ordinary add above used the preceding column set. The
+			// pending columns must not change it or confer policy authority.
+			var absent bool
+			server.Raise(tx.QueryRow(ctx, `SELECT mail_policy_mx IS NULL AND mail_policy_departure IS NULL
+                FROM network_dns_custom_host WHERE host=$1`, world.host).Scan(&absent))
+			if !absent {
+				t.Error("old writer acquired approval")
+			}
+			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_dns_custom_host
+                (host,root,network_id,owner,state,caa_mode,effective_caa_chain_ok,create_time)
+                VALUES ($1,$2,$3,$4,'active','weak',false,$5)`, add.Host, world.root, world.networkId, add.Owner, server.NowUtc()))
+			rows := getDnsCustomHostRowsInTx(ctx, tx, `host=$1`, add.Host)
+			if len(rows) != 1 || getMailPolicyBinding(ctx, tx, rows[0]) != nil {
+				t.Error("legacy row became a consent record")
+			}
+		})
+		if _, err := world.add(ctx, add); err == nil {
+			t.Fatal("claimed a conflicting legacy row")
+		}
+	})
+}
+
 func TestMailPolicyConsentAndStrictTransition(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -180,6 +207,9 @@ func issueTestMailPolicy(t testing.TB, world *testTlsCustomWorld, host string) (
 	allowed = false
 	if _, err := world.store.Claim(ctx, orderer, claimArgs); err == nil {
 		t.Fatal("extended claim without original receiver")
+	}
+	if _, err := world.store.CaptureChallenge(ctx, orderer, world.domain, "synthetic", DefaultTlsCustomChallengeSettings(), func(tx server.PgTx, id server.Id) { t.Error("scheduled a challenge for a withdrawn grant") }); err == nil {
+		t.Fatal("accepted stale challenge")
 	}
 	if err := world.store.Register(ctx, orderer, registration); err == nil {
 		t.Fatal("registered without original receiver")

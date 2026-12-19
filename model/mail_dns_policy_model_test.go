@@ -28,6 +28,10 @@ func TestMailPolicyAuthorityAndGrace(t *testing.T) {
 	snapshot := &mailDnsSnapshot{networkId: server.NewId(), root: "root.example.", apex: "group.root.example.", policy: &DnsZoneMailPolicy{MtaStsId: "20261219120000"}}
 	row := &DnsCustomHostRow{Host: "mta-sts." + domain, Owner: "mta-sts." + snapshot.apex, NetworkId: snapshot.networkId, Root: snapshot.root, CreateTime: now.Add(-time.Hour), ReadyTime: &now, State: sidecar.DnsCustomHostStateActive, CaaMode: sidecar.DnsCustomHostModeWeak}
 	binding := &mailPolicyBinding{mx: []string{"mx.group.root.example"}, verified: true}
+	var absent *mailDnsSnapshot
+	if absent.policyFor(row, nil, binding, now) != nil || (&mailDnsSnapshot{}).policyFor(row, nil, binding, now) != nil {
+		t.Fatal("missing source yielded policy")
+	}
 	normal := snapshot.policyFor(row, nil, binding, now)
 	if normal == nil || normal.Id != snapshot.policy.MtaStsId || normal.Departed != 0 || !slices.Equal(normal.Mx, binding.mx) {
 		t.Fatalf("normal policy %+v", normal)

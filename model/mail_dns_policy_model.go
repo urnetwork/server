@@ -138,7 +138,7 @@ func getMailPolicyBinding(ctx context.Context, query server.PgCanQuery, row *Dns
 // A weak mapping records explicit disclosure, never a customer's CAA pin.
 func (self *mailDnsSnapshot) policyFor(row *DnsCustomHostRow, rows []*DnsCustomHostRow, binding *mailPolicyBinding, now time.Time) *sidecar.DnsMailPolicy {
 	domain := mailPolicyDomain(row.Host)
-	if self == nil || binding == nil || domain == "" || row.Owner != mailPolicyLabel+"."+self.apex ||
+	if self == nil || self.policy == nil || self.policy.MtaStsId == "" || binding == nil || domain == "" || row.Owner != mailPolicyLabel+"."+self.apex ||
 		row.NetworkId != self.networkId || row.Root != self.root || row.State != sidecar.DnsCustomHostStateActive ||
 		row.ReadyTime == nil || row.ReadyTime.After(now) || row.CreateTime.After(now) ||
 		(row.CaaMode != sidecar.DnsCustomHostModeWeak && (row.CaaMode != sidecar.DnsCustomHostModeStrong || !row.EffectiveCaaChainOk)) {
@@ -173,6 +173,9 @@ func approvedNormalPolicy(ctx context.Context, query server.PgCanQuery, row *Dns
 		return false
 	}
 	snapshot := mailPolicyZone(ctx, query, row.NetworkId, row.Root, now)
+	if snapshot == nil {
+		return false
+	}
 	candidate := *row
 	if candidate.ReadyTime == nil {
 		candidate.ReadyTime = &now
