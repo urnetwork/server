@@ -196,8 +196,7 @@ func ManageMailDmarc(args *MailDnsManageArgs, clientSession *session.ClientSessi
 				if custom.management == "managed" {
 					return
 				}
-				if custom.dmarc == nil || now.Sub(custom.dmarc.lastCheck) > DefaultMailDnsSettings().StaleAfter ||
-					!slices.Contains([]string{"missing", "wrong", "ok", "note"}, custom.dmarc.State) || custom.dmarc.Have == "" && custom.dmarc.State != "missing" {
+				if !custom.dmarc.currentDmarc(now) {
 					panic(dnsWriteRefusal{err: ErrMailDnsPending})
 				}
 				record.Have = custom.dmarc.Have
@@ -461,8 +460,8 @@ func (self *MailDnsConnectHost) Connect(args *MailDnsConnectArgs, clientSession 
 			if delegate && (len(strict) != 0 || provider != nil && provider.SupportsNs == provider.RefusesNs) {
 				provider = nil
 			}
-			if provider != nil && slices.Contains(groups, "dmarc") && (custom.management != "off" || custom.dmarc == nil ||
-				custom.dmarc.State != "missing" || custom.dmarc.Have != "" || custom.dmarc.lastCheck.After(now) || now.Sub(custom.dmarc.lastCheck) > DefaultMailDnsSettings().StaleAfter) {
+			if provider != nil && slices.Contains(groups, "dmarc") && (custom.management != "off" ||
+				!custom.dmarc.currentDmarc(now) || custom.dmarc.State != "missing") {
 				panic(dnsWriteRefusal{err: ErrMailDnsRefused})
 			}
 			if slices.Contains(groups, "managed") && custom.management != "managed" {
@@ -474,7 +473,8 @@ func (self *MailDnsConnectHost) Connect(args *MailDnsConnectArgs, clientSession 
 				!slices.Contains([]string{"ok", "missing"}, custom.mx.State)) {
 				panic(dnsWriteRefusal{err: ErrMailDnsRefused})
 			}
-			if delegate && len(strict) != 0 && !snapshot.strictCopy(domain, strict, now) {
+			if delegate && len(strict) != 0 && !snapshot.strictCopy(domain, strict, now) ||
+				provider == nil && slices.Contains(groups, "dmarc") && custom.management == "off" && !custom.dmarc.currentDmarc(now) {
 				pending = true
 				custom.poll(ctx, tx, now)
 				return
@@ -519,7 +519,7 @@ func (self *MailDnsConnectHost) Connect(args *MailDnsConnectArgs, clientSession 
 // keeps the last policy available for a 90-day recovery.
 func (self *mailDnsCustom) settle(ctx context.Context, tx server.PgTx, observed *mailDnsCheck, now time.Time, observation time.Duration) error {
 	if self.management == "off" {
-		if observed.Type == "TXT" && observed.Have != "" {
+		if observed.observedDmarc() {
 			current, err := parseMailDmarcPolicy(observed.Have)
 			floor, floorErr := parseMailDmarcPolicy(self.floor)
 			if err == nil && floorErr == nil {
@@ -536,7 +536,9 @@ func (self *mailDnsCustom) settle(ctx context.Context, tx server.PgTx, observed 
 	}
 	if self.management == "leaving" {
 		if self.hold != "cache" {
-			if observed.Type == "TXT" && observed.Have == self.step && observed.State == "ok" {
+			// The customer controls the replacement. A valid monitoring
+			// policy or a weaker choice ends hosting after the cache window.
+			if observed.observedDmarc() {
 				self.beginDrain(ctx, tx, now)
 			}
 			return nil
@@ -546,7 +548,7 @@ func (self *mailDnsCustom) settle(ctx context.Context, tx server.PgTx, observed 
 		}
 		return self.endManagement(ctx, tx)
 	}
-	if observed.Type != "CNAME" {
+	if observed.Type != "CNAME" || observed.Want != self.managedOwner() || observed.Reason == mailDnsManagedTarget {
 		return nil
 	}
 	if observed.State != "ok" || observed.Have != self.managedOwner() {
@@ -567,9 +569,6 @@ func (self *mailDnsCustom) settle(ctx context.Context, tx server.PgTx, observed 
 			`, self.networkId, self.domain))
 			self.transition(ctx, tx, "removed", self.step, "CNAME", nil)
 		}
-		return nil
-	}
-	if now.Before(self.since.AddDate(0, 0, DefaultMailDnsSettings().PolicyStepDays)) && self.hold != "removed" {
 		return nil
 	}
 	window := mailDmarcWindowInTx(ctx, tx, self.networkId, self.domain, now)
@@ -635,7 +634,7 @@ func (self *MailDnsJob) settleMailDmarc(ctx context.Context, networkId server.Id
 	return dnsCatchRefusal(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
 			custom := mailDnsCustomInTx(ctx, tx, networkId, root, row.domain)
-			if custom == nil {
+			if custom == nil || custom.since != nil && custom.since.After(now) {
 				return
 			}
 			if err := custom.settle(ctx, tx, row, now, self.Settings.PolicyObservation); err != nil {

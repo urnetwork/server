@@ -1,0 +1,164 @@
+// Keep a customer's DMARC proposal, their own DNS and the hosted target distinct.
+package model
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+)
+
+// A strict alignment fix preserves the policy and every reporting tag.
+// Lowering an inherited subdomain level later is a distinct observation.
+func TestMailDnsDmarcWeakening(t *testing.T) {
+	const customer = "v=DMARC1; p=quarantine; sp=reject; rua=mailto:a@shop.example; ruf=mailto:f@shop.example; fo=1"
+	check := &mailDnsCheck{MailRecord: MailRecord{Type: "TXT", Want: "v=DMARC1; p=none; adkim=s; rua=mailto:token@rpt.example"}}
+	finding := MailDnsObservation{State: "wrong", Reason: "unexpected_value", Have: customer}
+	judgeMailDmarc(check, &finding)
+	if finding.Reason != "strict_alignment" || check.Want != customer+"; adkim=s" || finding.Have != customer {
+		t.Fatalf("changed the customer's records %+v %+v", check, finding)
+	}
+	for _, policy := range []string{
+		"p=none; sp=reject", "p=quarantine; sp=quarantine", "p=quarantine; sp=reject; np=none",
+	} {
+		record := "v=DMARC1; " + policy + "; adkim=s; rua=mailto:b@shop.example; ruf=mailto:f@shop.example"
+		finding = MailDnsObservation{State: "wrong", Reason: "unexpected_value", Have: record}
+		judgeMailDmarc(check, &finding)
+		proposal, err := parseMailDmarcPolicy(check.Want)
+		if err != nil || finding.State != "wrong" || finding.Reason != "dmarc_weakened" || finding.Have != record ||
+			proposal.effective("p") != "quarantine" || proposal.effective("sp") != "reject" || proposal.effective("np") != "reject" ||
+			proposal.tags["rua"] != "mailto:b@shop.example" || proposal.tags["ruf"] != "mailto:f@shop.example" {
+			t.Fatalf("downgrade %q yielded %+v and %q", policy, finding, check.Want)
+		}
+	}
+}
+
+// A duplicate or stale answer cannot grant permission to replace a policy,
+// even if deduplicating its TXT values yields an otherwise valid string.
+func TestMailDnsDmarcConsentEvidence(t *testing.T) {
+	now := time.Unix(10000, 0)
+	record := "v=DMARC1; p=none; adkim=s"
+	check := &mailDnsCheck{MailRecord: MailRecord{Type: "TXT", Want: record}, lastCheck: now}
+	finding := MailDnsObservation{State: "wrong", Reason: "multiple_records", Have: record}
+	judgeMailDmarc(check, &finding)
+	check.observe(DefaultMailDnsSettings(), now, finding)
+	if check.currentDmarc(now) || check.observedDmarc() || check.Reason != "multiple_records" {
+		t.Fatal("duplicate TXT authorized management")
+	}
+	finding = MailDnsObservation{State: "ok", Have: record}
+	judgeMailDmarc(check, &finding)
+	check.observe(DefaultMailDnsSettings(), now, finding)
+	if check.State != "note" || !check.currentDmarc(now) || !check.observedDmarc() ||
+		check.currentDmarc(now.Add(-time.Microsecond)) || check.currentDmarc(now.Add(DefaultMailDnsSettings().StaleAfter+time.Microsecond)) {
+		t.Fatal("wrong consent window for a monitoring policy")
+	}
+	check.observe(DefaultMailDnsSettings(), now, MailDnsObservation{State: "missing"})
+	if !check.currentDmarc(now) || check.observedDmarc() {
+		t.Fatal("confused consent to start with proof of replacement")
+	}
+	check.kind = "custom"
+	evidence := MailDnsEvidence{
+		Authorities: []MailDnsObservation{{State: "missing"}, {State: "ok", Have: record}},
+		Validators:  [2]MailDnsObservation{{State: "missing"}, {State: "missing"}},
+	}
+	job := NewMailDnsJob(nil)
+	target := &mailDnsTarget{MailDnsQuestion: MailDnsQuestion{Type: "TXT", Want: record}}
+	later := now.Add(time.Minute)
+	finding = check.checkEvidence(job.Settings, later, evidence)
+	job.checkDmarcObservation(t.Context(), nil, target, check, evidence, &finding)
+	check.recordFinding(job.Settings, later, finding)
+	if check.currentDmarc(later) || check.Reason != "dmarc_disagreement" || !check.lastCheck.Equal(now) {
+		t.Fatal("disputed absence granted consent or refreshed the earlier failure")
+	}
+}
+
+// Ten days of reports should explain the hold. Even complete coverage
+// cannot step enforcement up before thirty days at the current level.
+func TestMailDnsDmarcEarlyWindow(t *testing.T) {
+	start := time.Unix(10000, 0).UTC()
+	const step = "v=DMARC1; p=none; adkim=s"
+	sample := mailDmarcWindow{days: 10, reporters: 2, messages: 200}
+	early := start.AddDate(0, 0, 10)
+	if next, hold, err := sample.next(step, start, early); err != nil || next != step || hold != "waiting_for_reports" {
+		t.Fatalf("day ten %q %q %v", next, hold, err)
+	}
+	sample.days = 14
+	if next, hold, err := sample.next(step, start, start.AddDate(0, 0, 29)); err != nil || next != step || hold != "" {
+		t.Fatalf("day twenty-nine %q %q %v", next, hold, err)
+	}
+	if next, hold, err := sample.next(step, start, start.AddDate(0, 0, 30)); err != nil || !strings.Contains(next, "p=quarantine") || hold != "" {
+		t.Fatalf("day thirty %q %q %v", next, hold, err)
+	}
+}
+
+// Only a confirmed alias can request the network's own recorded TXT.
+type mailDmarcTestResolver struct {
+	queries []MailDnsQuestion
+	result  MailDnsObservation
+}
+
+// Supply the same observation at both authorities and validating sites.
+func (self *mailDmarcTestResolver) ReadMailRecord(ctx context.Context, q MailDnsQuestion) MailDnsEvidence {
+	self.queries = append(self.queries, q)
+	return MailDnsEvidence{Authorities: []MailDnsObservation{self.result, self.result}, Validators: [2]MailDnsObservation{self.result, self.result}}
+}
+
+// Confirm that an alias alone cannot hide a broken policy, redirect a
+// lookup, trigger a customer's repair or withdraw an existing delegation.
+func TestMailDnsDmarcTargetEvidence(t *testing.T) {
+	zone := &mailDnsSnapshot{apex: "team.zone.example.", policy: &DnsZoneMailPolicy{ReportHost: "rpt.example", ReportToken: "token"}}
+	zone.managedDmarcTarget("shop.example", "shop", "v=DMARC1; p=quarantine; adkim=s")
+	target := zone.targets[0]
+	reader := &mailDmarcTestResolver{}
+	job := NewMailDnsJob(reader)
+	var alarms []string
+	job.Alarm = func(reason string, page bool) { alarms = append(alarms, reason) }
+	check := &mailDnsCheck{kind: "custom", MailRecord: MailRecord{Type: "CNAME", Want: target.Want}}
+	now := time.Unix(10000, 0)
+	valid := MailDnsObservation{State: "ok", Have: target.Want}
+	evidence := MailDnsEvidence{Authorities: []MailDnsObservation{valid, valid}, Validators: [2]MailDnsObservation{valid, valid}}
+	const want = "v=DMARC1; p=quarantine; adkim=s; rua=mailto:token@rpt.example"
+	for _, test := range []struct {
+		state     string
+		have      string
+		wantState string
+	}{
+		{state: "ok", have: want, wantState: "ok"},
+		{state: "wrong", have: "v=DMARC1; p=none", wantState: "wrong"},
+		{state: "missing", wantState: "wrong"},
+		{state: "unreachable", wantState: "unreachable"},
+		{state: "bogus", wantState: "bogus"},
+	} {
+		reader.queries = nil
+		reader.result = MailDnsObservation{State: test.state, Have: test.have}
+		finding := valid
+		job.checkDmarcObservation(t.Context(), reader, target, check, evidence, &finding)
+		if len(reader.queries) != 1 || reader.queries[0].Owner != "shop._dmarc.team.zone.example." || reader.queries[0].Kind != "label" ||
+			reader.queries[0].Type != "TXT" || reader.queries[0].Want != want || finding.Have != valid.Have || finding.State != test.wantState ||
+			test.state != "ok" && finding.Reason != "managed_policy" {
+			t.Fatalf("target %s queried %+v yielded %+v", test.state, reader.queries, finding)
+		}
+		check.observe(job.Settings, now, finding)
+		check.observe(job.Settings, now.Add(job.Settings.SecondRetry), finding)
+		if check.prompt(job.Settings, true) != "hidden" || check.persistent(job.Settings) {
+			t.Fatal("a network-owned target triggered customer action")
+		}
+	}
+	if len(alarms) != 3 || alarms[2] != "hosted_dnssec" {
+		t.Fatalf("operator alarms %v", alarms)
+	}
+	reader.queries = nil
+	bad := MailDnsObservation{State: "wrong", Have: "foreign.example."}
+	finding := bad
+	evidence.Authorities[0] = bad
+	job.checkDmarcObservation(t.Context(), reader, target, check, evidence, &finding)
+	if len(reader.queries) != 0 || finding.State != "unreachable" {
+		t.Fatalf("inconsistent authorities admitted %+v", finding)
+	}
+	evidence.Authorities[1] = bad
+	finding = bad
+	job.checkDmarcObservation(t.Context(), reader, target, check, evidence, &finding)
+	if len(reader.queries) != 0 || finding.State != "wrong" {
+		t.Fatal("followed an unrelated target")
+	}
+}

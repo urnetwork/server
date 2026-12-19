@@ -193,7 +193,10 @@ func mailDmarcWindowInTx(ctx context.Context, tx server.PgTx, networkId server.I
 // the denominator with a round up so a large message count cannot overflow.
 func (self mailDmarcWindow) next(step string, since, now time.Time) (string, string, error) {
 	limits := self.limits.effective()
-	if now.Before(since.AddDate(0, 0, limits.PolicyStepDays)) {
+	// Classify incoming reports every day, including just after a step.
+	// Before the first sample there is no new hold to report.
+	early := now.Before(since.AddDate(0, 0, limits.PolicyStepDays))
+	if early && self.days == 0 {
 		return step, "", nil
 	}
 	if limits.ReportFailureDenominator <= 0 || self.days < limits.ReportMinDays || self.reporters < limits.ReportMinSources || self.messages < limits.ReportMinMessages {
@@ -201,6 +204,9 @@ func (self mailDmarcWindow) next(step string, since, now time.Time) (string, str
 	}
 	if self.failingCount >= limits.ReportMinFailures && self.failingCount >= 1+(self.messages-1)/limits.ReportFailureDenominator {
 		return step, fmt.Sprintf("unsigned %d %s", self.failingCount, self.failingPrefix), nil
+	}
+	if early {
+		return step, "", nil
 	}
 	policy, err := parseMailDmarcPolicy(step)
 	if err != nil {

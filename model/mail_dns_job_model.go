@@ -346,8 +346,8 @@ func (self *MailDnsJob) check(ctx context.Context, networkId server.Id, root str
 		default:
 			evidence := reader.ReadMailRecord(ctx, target.MailDnsQuestion)
 			finding = check.checkEvidence(self.Settings, now, evidence)
-			if target.Kind == "custom" && target.Type == "TXT" && strings.HasPrefix(target.Owner, "_dmarc.") {
-				judgeMailDmarc(check, &finding)
+			if target.Kind == "custom" && strings.HasPrefix(target.Owner, "_dmarc.") {
+				self.checkDmarcObservation(ctx, reader, target, check, evidence, &finding)
 			}
 			if finding.State == "bogus" && target.Kind != "custom" {
 				self.Alarm("hosted_dnssec", true)
@@ -455,7 +455,8 @@ func (self *MailDnsJob) check(ctx context.Context, networkId server.Id, root str
 
 // Check strict DKIM alignment and the minimum enforcement level before accepting a policy.
 func judgeMailDmarc(check *mailDnsCheck, finding *MailDnsObservation) {
-	if finding.State != "wrong" && finding.State != "ok" || finding.Have == "" {
+	if finding.State != "wrong" && finding.State != "ok" || finding.Have == "" ||
+		finding.Reason != "" && finding.Reason != "unexpected_value" {
 		return
 	}
 	current, err := parseMailDmarcPolicy(finding.Have)
@@ -471,6 +472,9 @@ func judgeMailDmarc(check *mailDnsCheck, finding *MailDnsObservation) {
 	if current.tags["adkim"] != "s" || weaker {
 		current.set("adkim", "s")
 		finding.State, finding.Reason = "wrong", "strict_alignment"
+		if weaker {
+			finding.Reason = "dmarc_weakened"
+		}
 	} else if current.tags["p"] == "none" {
 		finding.State, finding.Reason = "note", "monitor_policy"
 	} else {

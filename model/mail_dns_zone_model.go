@@ -20,9 +20,10 @@ import (
 // Pair the DNS question with any managed record set eligible for repair.
 type mailDnsTarget struct {
 	MailDnsQuestion
-	set        *dnsservice.DnsRecordSet
-	stored     *dnsservice.DnsRecordSet
-	repairKind string
+	set           *dnsservice.DnsRecordSet
+	stored        *dnsservice.DnsRecordSet
+	repairKind    string
+	managedPolicy *MailDnsQuestion
 }
 
 // Identify the stored observation for this target by its domain, owner and type.
@@ -417,7 +418,7 @@ func (self *mailDnsSnapshot) addCustomDomain(domain, token, management, step, mo
 		add("_acme-challenge.mta-sts."+domain, "CNAME", token+".acme."+self.root)
 	}
 	if management == "managed" && token != "" {
-		add("_dmarc."+domain, "CNAME", token+"._dmarc."+self.apex)
+		self.managedDmarcTarget(domain, token, step)
 	} else {
 		if management != "leaving" {
 			step = "v=DMARC1; p=none; adkim=s"
