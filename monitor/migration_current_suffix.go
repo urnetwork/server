@@ -1269,6 +1269,7 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		[]snMainnetMigrationContract{proxyClientOpenVpnProfileRevokeMigrationContract()},
 		// the re-engagement results' outbound measures, versioned by its position
 		[]snMainnetMigrationContract{reengagementResultsOutboundMigrationContract()},
+		[]snMainnetMigrationContract{earlyAccessMigrationContract()},
 		// MG0's permissive competition step, once this binary links MG0: the
 		// widened source guards with the epoch-three source recovery's custody, at
 		// the step's position among the pending groups. It stays last, so the list
