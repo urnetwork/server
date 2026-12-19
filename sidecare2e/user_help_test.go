@@ -717,6 +717,15 @@ func (self *userHelpMcpNetwork) Support() (*sidecar.SupportClient, error) { retu
 
 func (self *userHelpMcpNetwork) Runs() (*sidecar.RunStore, error) { return self.core.Runs() }
 
+// The replacement HTTPS service supplies no exception to a live read floor.
+func (self *userHelpMcpNetwork) McpModelFloor(ctx context.Context, id sidecar.Id) (sidecar.ComputeModelRule, error) {
+	return self.core.McpModelFloor(ctx, id)
+}
+
+func (self *userHelpMcpNetwork) McpReadGrant(process sidecar.ProcessIdentity, harness string) (sidecar.Id, error) {
+	return self.core.McpReadGrant(process, harness)
+}
+
 func (self *userHelpMcpNetwork) ResolveAgentId(label string) (sidecar.Id, error) {
 	return self.core.ResolveAgentId(label)
 }

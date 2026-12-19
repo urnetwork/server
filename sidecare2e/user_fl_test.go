@@ -158,6 +158,9 @@ func TestE2eUserFl1(t *testing.T) {
 			t.Fatalf("unexpected initial runs %q: %v", before, err)
 		}
 		const canary = "private task 61942"
+		relay, _, _, closeRelay := userEnc3Mcp(ctx, t, world.phone, "claude")
+		defer closeRelay()
+		userFlBlockedTool(t, ctx, relay, "harness_run", map[string]any{"model": "harness/claude/claude-opus-5-5", "task": canary, "effort": "max"}, "TEE only", canary)
 		for _, model := range []string{"harness/claude/claude-opus-5-5", "harness/codex/recorded", "opus 5.5"} {
 			raw, err := json.Marshal(&sidecar.AttachedTaskInput{Model: model, Task: canary, Effort: "max"})
 			if err != nil {
@@ -306,6 +309,7 @@ func userFlBlockedTool(t testing.TB, ctx context.Context, session *userEnc3McpRe
 // MCP session. The protected message stays marked untrusted on the gateway.
 func TestE2eUserFl4(t *testing.T) {
 	requireUserSdkFixture(t)
+	executable := buildUserGatewayUr(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newUserMailWorld(t)
 		defer world.Close()
@@ -323,6 +327,21 @@ func TestE2eUserFl4(t *testing.T) {
 		app := net6SdkApp(t, ctx, running, sidecar.DaemonInferMethods(nil))
 		session, runs, runId, closeSession := userEnc3Mcp(ctx, t, inbox.Reader, "claude")
 		defer closeSession()
+		status := &sidecar.DaemonMethod{Name: "status", Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
+			return map[string]string{"instance": "model-policy", "version": sidecar.Version}, nil
+		}}
+		notices := &sidecar.DaemonMethod{Name: "status.context", Handler: func(ctx context.Context, _ *sidecar.DaemonCall) (any, error) {
+			return map[string][]string{"lines": session.server.ReadRefusals(ctx, inbox.Network.NetworkId)}, nil
+		}}
+		cli := newUserModelPolicyCli(t, ctx, executable, running, status, notices)
+		checkStatus := func(blocked bool) {
+			t.Helper()
+			output, err := cli.command(ctx, executable, "status").CombinedOutput()
+			if err != nil || bytes.Contains(output, []byte("claude relay 12002")) != blocked ||
+				bytes.Contains(output, []byte("Start it with ur claude")) != blocked || bytes.Contains(output, []byte(body)) {
+				t.Fatalf("incorrect status for the active MCP session: %v", err)
+			}
+		}
 		const other = "other-account-1255"
 		var listed struct {
 			Data struct{ Messages []struct{ Id string } }
@@ -337,12 +356,14 @@ func TestE2eUserFl4(t *testing.T) {
 		}
 		denied := func() {
 			const remedy = "Start it with ur claude"
+			checkStatus(true)
 			userFlBlockedTool(t, ctx, session, "mail_read", message, remedy, body)
 			userFlBlockedTool(t, ctx, session, "evs_read", map[string]any{"repo": vaultId.String(), "path": "private.txt"}, remedy, "private.txt")
 			userFlBlockedTool(t, ctx, session, "search", map[string]any{"query": "private rehearsal"}, remedy, "private rehearsal")
 		}
 		denied()
 		revoke := bindUserFlGateway(t, ctx, running, runs, runId)
+		checkStatus(false)
 		checkUserEnc3Mailbox(ctx, t, session, inbox.MailboxId, subject, body, other)
 		checkUserEnc3BuildReport(ctx, t, world, session, inbox.Network, other)
 		revoke()
@@ -350,6 +371,7 @@ func TestE2eUserFl4(t *testing.T) {
 		if err := app.Models().SetSettings(`{"tee_only":false}`); err != nil {
 			t.Fatal(err)
 		}
+		checkStatus(false)
 		checkUserEnc3Mailbox(ctx, t, session, inbox.MailboxId, subject, body, other)
 		run, err := runs.Get(runId)
 		if err != nil || run == nil || !run.Tainted {
@@ -678,6 +700,9 @@ func TestE2eUserFl6(t *testing.T) {
 			setup := func(t testing.TB, f *userSafetySupportFixture) func(*sidecar.SupportClientArgs) {
 				summary = publishUserFlReaders(t, f, triage, 2)
 				return func(args *sidecar.SupportClientArgs) {
+					if args.Host != f.network.Owner().Sidecar() {
+						return
+					}
 					if err := sidecar.SetRecordedSupportFloorForTest(args, triage); err != nil {
 						t.Fatal(err)
 					}
@@ -728,7 +753,7 @@ func TestE2eUserFl6(t *testing.T) {
 					t.Fatalf("clean send: %v", err)
 				}
 				awaitUserHelp(t, ctx, "the unrestricted clean report", func() bool {
-					_ = client.Wake(ctx)
+					_ = sidecar.PassRecordedSupportFloorForTest(client)
 					return f.service.message(clean.ClientRef) != nil
 				})
 				if triage {
@@ -748,14 +773,20 @@ func TestE2eUserFl6(t *testing.T) {
 					return err == nil && got == expected
 				})
 				seen := map[sidecar.Id]bool{}
-				decide := func(text, verdict string) string {
+				decide := func(text, verdict string, session *mcpclient.ClientSession) string {
 					t.Helper()
-					pending, err := send(text)
-					if err != nil || pending.Outcome != sidecar.SupportOutcomeApprovalPending || pending.ApprovalId == nil {
-						t.Fatalf("fresh floor request: %v", err)
+					var id sidecar.Id
+					var ref string
+					if session != nil {
+						ref, id = queueUserHelpMcp(t, ctx, session, writer, text, nil)
+					} else {
+						pending, err := send(text)
+						if err != nil || pending == nil || pending.Outcome != sidecar.SupportOutcomeApprovalPending || pending.ApprovalId == nil {
+							t.Fatalf("fresh floor request: %v", err)
+						}
+						id, ref = *pending.ApprovalId, pending.ClientRef
 					}
-					id := *pending.ApprovalId
-					if seen[id] || f.service.attemptCount(pending.ClientRef) != 0 {
+					if seen[id] || f.service.attemptCount(ref) != 0 {
 						t.Fatal("a previous decision released the next draft")
 					}
 					seen[id] = true
@@ -786,24 +817,50 @@ func TestE2eUserFl6(t *testing.T) {
 						t.Fatal("the phone did not show the verified readers before the message")
 					}
 					approveUserRecordAction(ctx, t, approvals, phoneRecord, writer, gate, id, verdict, phone.Sidecar().Identity().SidecarId, request)
-					return pending.ClientRef
+					return ref
 				}
 				const allowed = "The progress bar was hidden after a restart."
-				ref := decide(allowed, sdk.SidecarDecisionApprove)
+				ref := decide(allowed, sdk.SidecarDecisionApprove, nil)
 				awaitUserHelp(t, ctx, "only the newly approved report", func() bool {
-					_ = client.Wake(ctx)
+					_ = sidecar.PassRecordedSupportFloorForTest(client)
 					return f.service.message(ref) != nil
 				})
 				post := f.service.message(ref)
 				if post.Body.Text != allowed || post.Approved != sidecar.SupportApprovedPerson || post.Tier != sidecar.SupportTierReleased || f.service.messageCount() != 3 {
 					t.Fatal("approval did not release the exact signed message once")
 				}
-				denied := decide("The second step ran twice.", sdk.SidecarDecisionDeny)
-				_ = client.Wake(ctx)
+				denied := decide("The second step ran twice.", sdk.SidecarDecisionDeny, nil)
+				_ = sidecar.PassRecordedSupportFloorForTest(client)
 				if f.service.attemptCount(denied) != 0 || f.service.messageCount() != 3 {
 					t.Fatal("a declined report reached support")
 				}
+				session := openUserHelpMcp(t, ctx, laptop, client, t.TempDir())
+				declined := decide("The command stopped after restoring its window.", sdk.SidecarDecisionDeny, session)
+				_ = sidecar.PassRecordedSupportFloorForTest(client)
+				if f.service.attemptCount(declined) != 0 || f.service.messageCount() != 3 {
+					t.Fatal("the refused support_send reached the service")
+				}
+				changed := decide("The next start uses the recorded workspace.", sdk.SidecarDecisionApprove, nil)
 				publishUserFlReaders(t, f, !triage, 3)
+				if err := f.phone.app.AckDisclosure(sidecar.SupportDisclosureId); err == nil {
+					t.Fatal("acknowledged new terms without showing them")
+				}
+				current := safetySupportView(t, f.phone.app)
+				if current.Version != 3 || current.Covered || current.Summary == summary {
+					t.Fatal("reader change did not require renewed consent")
+				}
+				if err := f.phone.app.AckDisclosure(sidecar.SupportDisclosureId); err != nil {
+					t.Fatal(err)
+				}
+				awaitUserHelp(t, ctx, "the later reader acknowledgment", func() bool {
+					return f.laptop.check.Require(ctx, sidecar.SupportDisclosureId, "en") == nil
+				})
+				for range 2 {
+					_ = sidecar.PassRecordedSupportFloorForTest(client)
+				}
+				if f.service.attemptCount(changed) != 0 || f.service.messageCount() != 3 {
+					t.Fatal("the old approval released a report to different readers")
+				}
 				if got, err := send("The new reader set has no consent."); err == nil || got != nil || f.service.messageCount() != 3 {
 					t.Fatal("reused the old reader set")
 				}
