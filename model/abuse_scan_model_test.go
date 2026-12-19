@@ -215,6 +215,8 @@ func TestListAbuseScanNamesPagesPublishedHostsThenRecords(t *testing.T) {
 			return published[networkId], nil
 		})
 		defer SetTlsPublishedNamesSource(nil)
+		SetTlsLiveNamesSource(func(context.Context, server.Id) ([]string, error) { return nil, nil })
+		defer SetTlsLiveNamesSource(nil)
 
 		root := testAbuseScanRoot + "."
 		expired := now.Add(-time.Minute)
@@ -263,6 +265,13 @@ func TestListAbuseScanNamesPagesPublishedHostsThenRecords(t *testing.T) {
 		if _, _, err := ListAbuseScanNames(ctx, cursor, []string{testAbuseScanRoot}, now, settings); err != nil {
 			t.Fatalf("the page read again: %v", err)
 		}
+
+		// Missing lease evidence invalidates the whole page even with published grants.
+		SetTlsLiveNamesSource(nil)
+		if page, next, err := ListAbuseScanNames(ctx, nil, []string{testAbuseScanRoot}, now, settings); !errors.Is(err, ErrTlsPublishedNamesUnavailable) || page != nil || next != nil {
+			t.Fatalf("missing lease source answered %v, %+v, %v", page, next, err)
+		}
+		SetTlsLiveNamesSource(func(context.Context, server.Id) ([]string, error) { return nil, nil })
 
 		// with no source the check fails, never an empty list (QD-770)
 		SetTlsPublishedNamesSource(nil)
