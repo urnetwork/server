@@ -223,10 +223,10 @@ a week or two, a month or more).
 | 5 | Removal notices only to the holding process: build B now, C a nightly later | 1.6–3.3 all-in (Redis 1.3, softirq 0.8, the proxies' and connect's reads 1.0) | counted pushes and shares | M (built), medium | **approved**; B can merge now: build A runs on every process | data 1, proxy 2, connect 4 |
 | 6 | Mimir's processors: a core limit for the Grafana bundle, one edge first | 2–3 | inferred (Mimir follows CPU count, not pushes) | S trial; slower fan-out queries | open since round 1 | small 4 |
 | 7 | connect surges: a larger key-event merge buffer; a new listener reuses its group's last revision | about 0 in a quiet hour; 2–4 in a surge hour | inferred | S, low | new | connect 2 |
-| 8 | connect's exchange deadlines with slack (refresh at half the budget) | 1.0–1.5 | profile share 1.14% plus timer work | S, low–medium | new; **owner** (an operation gets half its budget at least, not all) | connect 3 |
+| 8 | connect's exchange deadlines with slack (refresh at half the budget) | 1.0–1.5 | profile share 1.14% plus timer work | S, low–medium | **declined by the owner 12-18**: timings stay exact (CPUOPT-KEEPALIVE.md, 10-30) | connect 3 |
 | 9 | api: the weighted selection reads each candidate's weight once | 0.8–1.3 (1.0–1.6) | measured share (3 recordings) | S, low: identical picks | new | api 1 |
 | 10 | GOMAXPROCS 2 on one edge proxy block | 1–2.5 | inferred (scheduler 24.7% of edge proxy CPU) | S trial | **owner** | proxy 6 |
-| 11 | The `expire` events connect throws away (27.1k a second): label them, then keep TTL refreshes off subscribed keys | 0.9–1.8 | counted pushes | S–M, low–medium | open since round 1 | data 3 |
+| 11 | The `expire` events connect throws away (27.1k a second): label them, then keep TTL refreshes off subscribed keys | 0.9–1.8 | counted pushes | S–M, low–medium | 12-18: label by pattern and the peer update's KEEPTTL built; the heartbeat cut waits for the labelled split (owner) | data 3 |
 | 12 | gossip: GOMAXPROCS 8 and GOGC 400 in code, as the api | 0.5–0.7 (1–1.5 in a burst hour) | measured shares | S, low | open since round 1 (the cap) | twmg 1 |
 | 13 | The probe claim's 15–17 ms a call outside execution (planning, most likely) | up to 1.0 (edge-2) | measured gap, cause inferred | S to name, M to fix | new | data 2 |
 | 14 | Fewer api processes, 30 → 15–20 | 0.5–1.2 | inferred from sysmon | S | **owner** | api 2 |
@@ -449,6 +449,9 @@ Not re-proposed: a GOMAXPROCS cap for connect (the scheduler is 20%; dropped by 
 - **First failing test.** A 10k-a-second event burst into a merge whose consumer pauses for 200 ms ends the epoch at 1,024 and does not with the larger buffer.
 
 #### 3. Exchange deadlines with slack (new)
+- **Declined by the owner on 12-18.** Timings stay exact. The same slack (re-arm at two thirds) ran for a day in
+  October (9976fe0f4) and was taken out for the owner's rule in CPUOPT-KEEPALIVE.md (d6aab314a, 10-30): a stalled
+  operation stops on time, and a healthy one keeps its entire budget. Slack breaks one side or the other.
 - **What.** `exchangeDeadline.refresh` (connect/resident.go:2923) reuses only an identical absolute deadline. So every `WriteMessage` (:3179, :3233) and every socket read (:3022) installs a new one: a `pollSetDeadline` and a runtime timer change each time.
 - **Evidence.** 1.14% of connect (write side 0.64, read side 0.50), plus part of `timers.adjust` (1.3%).
 - **Saving.** Refresh only when less than half the budget is left (WriteTimeout 30 s, ExchangeReadTimeout 15 s). Nearly every set goes: about 1.0–1.5 cores, inferred.
@@ -1242,6 +1245,10 @@ a fixed number of branches (or reuses one prepared plan).
 and drops `expire` events after Redis pushed them (`redis.go:753`, :883-884): 27.1k/s (n 29.0k). Saving about 0.9
 Redis cores, softirq, connect's drain. First label the counter by pattern; then set TTLs once at creation or on a
 companion key outside the patterns. Test: a TTL refresh of a subscribed key produces no message.
+*12-18:* the ignored count is labelled by pattern (`pattern`, without the keyspace prefix), and a peer's metadata
+update keeps its TTL with SET KEEPTTL instead of SET PX of its own remaining TTL. The likely largest source is the
+peer heartbeat: every 75 s it moves each connected client peer's `{np_*}p:*` TTL, and that key's expiry is how peers
+see a device go offline. So fewer events there move that timing. The owner decides once the labelled split is in.
 
 **4. The proxies' network list.** `GET /network/proxies` (`model/network_client_model.go:2849`, query :2969) reads
 307 rows a call: 54.6 calls/s (34.3 in n), 16.4 ms and 8,480 hits a call (24.5, 12.6k), 463k hits/s (9%), 0.89 on a
