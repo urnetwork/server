@@ -83,11 +83,9 @@ func TestE2eUserPay3(t *testing.T) {
 	t.Fatal("PAY-3's route and worker probes no longer block the journey. Verify automatic enclave stop and funded restart with indexer continuity, and paid inference on a replacement broker.")
 }
 
-// PAY-7 waits for the operator stop shared by chain signers and paid routes.
+// Interrupt paid work using the durable operator stop and a local wallet watcher.
 func TestE2eUserPay7(t *testing.T) {
-	t.Skip("PAY-7 requires the durable shared chain-payment stop and two-operator clear, " +
-		"Gamma mint, spend and watch workers and the search signer wired to the stop, " +
-		"and paused responses for paid inference, enclaves and web search")
+	runComputeLedgerStripeTest(t, nil, runUserPayChainStop)
 }
 
 // PAY-1's hosted ledger scenario. All three stores credit Dana's Team through
@@ -259,12 +257,10 @@ func TestE2eUserPay1(t *testing.T) {
 	qualification.report(t, childOutput, ranChild)
 }
 
-// Campaign-funded enclave running time depends on the hosted interval meter.
+// The enrolled Owner spends campaign credit before purchasing and refunding paid credit.
 func TestE2eUserPay2(t *testing.T) {
-	if work.RegisteredJob(work.ComputeJobEnclaveMeter) == nil {
-		t.Skip("PAY-2 requires hosted enclave metering and interval admission to book a running-time charge against campaign credit")
-	}
-	t.Fatal("the enclave meter is registered. Verify a booked campaign-funded running interval in the full PAY-2 journey")
+	defer publishUserPaySearchTerms()()
+	runComputeLedgerStripeTest(t, nil, runUserPayCampaign)
 }
 
 func buyUserPayStorePacks(ctx context.Context, world *computeLedgerStripeFixture, team *WorldTeam, cleo *WorldPerson, productId string) {
