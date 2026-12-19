@@ -1286,6 +1286,7 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		feedbackMigrationContracts(),
 		feedbackTriageMigrationContracts(),
 		mailPolicyMigrationContracts(),
+		mailObservationMigrationContracts(),
 	))
 })
 

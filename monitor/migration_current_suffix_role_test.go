@@ -1,5 +1,5 @@
 // A published predicate can hold early when a migration skips the pool role
-// or a data migration checks an existing table.
+// or a data migration or marker checks an existing schema.
 package monitor
 
 import (
@@ -25,7 +25,17 @@ func migrationPoolRoleSuperuserForTest(t testing.TB, ctx context.Context) bool {
 // A data-only migration's schema predicate first holds at its target table's
 // migration. The transaction bound also accepts a superuser before its migration.
 func migrationCurrentSuffixExpectedPresenceForTest(artifact migrationArtifact, head int, poolRoleSuperuser bool) bool {
+	if artifact.requiredVersion == 0 {
+		return false
+	}
 	switch artifact.requiredVersion {
+	case server.SidecarMailDnsMigrationVersion(), server.CodeMigrationVersion("sidecar_mg_f1"),
+		server.CodeMigrationVersion("sidecar_feedback_triage"), server.SidecarMailPolicyMigrationVersion(),
+		server.SidecarMailObservationMigrationVersion():
+		// Each of these no-op markers follows its last required DDL.
+		// The raw schema predicate sees that DDL one prefix before
+		// the monitor requires it at the published marker.
+		return artifact.requiredVersion-1 <= head
 	case deletedNetworkBackfillMigrationContract().artifact.requiredVersion:
 		return deletedNetworkMigrationContract().artifact.requiredVersion <= head
 	case networkFounderCutoffMigrationContract().artifact.requiredVersion:

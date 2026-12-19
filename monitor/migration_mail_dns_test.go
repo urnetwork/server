@@ -61,3 +61,27 @@ func TestMailPolicyMigrationFollowsFeedbackTriage(t *testing.T) {
 		}
 	})
 }
+
+// A missing expiry index must fail the exact artifact, even on an unqualified pending head.
+func TestMailObservationMigrationFollowsPolicy(t *testing.T) {
+	version := server.SidecarMailObservationMigrationVersion()
+	contracts := mailObservationMigrationContracts()
+	if !server.SidecarMailObservationLinked() {
+		if version != 0 || len(contracts) != 0 {
+			t.Fatal("unlinked binary required observation history")
+		}
+		return
+	}
+	if version <= server.SidecarMailPolicyMigrationVersion() || len(contracts) != 1 {
+		t.Fatal("missing independent observation contract after the policy suffix")
+	}
+	contract := migrationCurrentSuffixTestContract(t, version)
+	for _, part := range []string{"mail_dns_observation", "mail_dns_observation_age", "network_id, domain, owner, rrtype, checked_at", "REFERENCES mail_dns_check(network_id, domain, owner, rrtype) ON DELETE CASCADE", "dmarc_weakened"} {
+		if !strings.Contains(contract.query, part) {
+			t.Fatalf("observation contract omitted %q", part)
+		}
+	}
+	// Exercise the production monitor query and its rollback on the private
+	// fixture, including unqualified-pending-head diagnostics.
+	testFeedbackSchemaFault(t, contract.artifact, "DROP INDEX mail_dns_observation_age")
+}

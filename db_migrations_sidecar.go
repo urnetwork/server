@@ -49,6 +49,7 @@ const (
 	sidecarMgC3MigrationId                    = "sidecar_mg_c3"
 	sidecarMailDnsMigrationId                 = "sidecar_mail_dns"
 	sidecarMailPolicyMigrationId              = "sidecar_mail_dns_policy"
+	sidecarMailObservationMigrationId         = "sidecar_mail_dns_observation"
 	sidecarAbuseFlaggerAttributionMigrationId = "sidecar_abuse_flagger_attribution"
 )
 
@@ -81,6 +82,7 @@ var (
 	sidecarMgC3Linked                    = sidecarGroupLinked(sidecarMgC3MigrationId)
 	sidecarMailDnsLinked                 = sidecarGroupLinked(sidecarMailDnsMigrationId)
 	sidecarMailPolicyLinked              = sidecarGroupLinked(sidecarMailPolicyMigrationId)
+	sidecarMailObservationLinked         = sidecarGroupLinked(sidecarMailObservationMigrationId)
 	sidecarAbuseFlaggerAttributionLinked = sidecarGroupLinked(sidecarAbuseFlaggerAttributionMigrationId)
 )
 
@@ -128,6 +130,16 @@ func SidecarMailPolicyLinked() bool {
 // The policy marker follows the nullable columns. Unlinked binaries return zero.
 func SidecarMailPolicyMigrationVersion() int {
 	return CodeMigrationVersion(sidecarMailPolicyMigrationId)
+}
+
+// Whether QD-2243's bounded history and its parent check table are linked.
+func SidecarMailObservationLinked() bool {
+	return SidecarMailDnsLinked() && sidecarMailObservationLinked()
+}
+
+// The observation marker follows the table and expiry index, or zero in an unlinked binary.
+func SidecarMailObservationMigrationVersion() int {
+	return CodeMigrationVersion(sidecarMailObservationMigrationId)
 }
 
 // The marker follows every mail DNS table, index and scheduling column.
