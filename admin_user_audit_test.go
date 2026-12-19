@@ -143,6 +143,9 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"GetUserAuthsInTx": {count: 1, class: adminUserIdOwner, why: "the account's sign-ins"},
 		"getUserAuth":      {count: 1, class: adminUserIdOwner, why: "the account's sign-in"},
 	},
+	"model/cloud_invite_model.go": {
+		"cloudInviteCallerInTx": {count: 1, class: adminUserIdMember, why: "a VM invite requires the personal owner or a current Team member with OwnDevices. The bound client must belong to that caller and cannot be tagged"},
+	},
 	"model/config_log_restore.go": {
 		"ConfigReseedAdminSidecar": {count: 1, class: adminUserIdMember, why: "a re-seed's admin: a personal network's owner; in a team only an Owner's or Admin's live membership"},
 	},
@@ -161,6 +164,9 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	"model/lag_guest_model.go": {
 		"CreateLagGuestNetwork": {count: 1, class: adminUserIdOwner, why: "a guest network's creation"},
 		"removeExpiredLagGuest": {count: 1, class: adminUserIdOwner, why: "a guest network's removal"},
+	},
+	"model/mail_dns_custom_model.go": {
+		"mailDnsAuthorizesChange": {count: 1, class: adminUserIdMember, why: "a personal owner may change mail DNS only outside a Team. A Team requires the caller's matching active membership with both Admin and Policy permissions"},
 	},
 	"model/mail_dns_store_model.go": {
 		"mailDnsAdmin": {count: 1, class: adminUserIdMember, why: "only a personal network's owner may request repair without a live Owner or Admin membership. A converted team excludes its former personal owner"},
