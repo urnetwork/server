@@ -127,6 +127,18 @@ var pageClasses = []pageClass{
 		action:         "§12.6's runbook",
 	},
 	{
+		class:          "mail-dns-platform",
+		row:            "a shared mail name failing two checks an hour apart past its TTL",
+		firstMilestone: "M9",
+		action:         "§15.9.1's shared names: the record written again by the rota",
+	},
+	{
+		class:          "mail-dns-repair-breaker",
+		row:            "the mail records breaker tripping",
+		firstMilestone: "M9",
+		action:         "§15.9.1's breaker fault found before its repairs resume",
+	},
+	{
 		class:          lbSplitProbeClassFailing,
 		row:            "an interface's split probe failing (W1)",
 		firstMilestone: "M5",

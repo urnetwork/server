@@ -52808,6 +52808,13 @@ Each minute, for each root:
 
 Classes:
 
+- `mail-dns-platform` **PAGE** from M9. Check shared mail DNS hourly.
+  Page after two failures an hour apart past the record's cache lifetime.
+  A confirmed bogus chain in a hosted zone pages immediately. The rota
+  checks the shared records and writes the affected record again (§15.9.1).
+- `mail-dns-repair-breaker` **PAGE** from M9. A taskworker error reporting
+  the mail repair breaker pages in the first log window (§1.5).
+  Keep the blocked repairs on hold until the rota finds the fault.
 - `dns-canary-signature` **PAGE**, sustained 2 minutes: an NS's canary does
   not validate against the KSK (bogus or insecure), or, once the DS is out, a
   public resolver refuses it as bogus. §19.8's rota at any hour from M5 (owner
