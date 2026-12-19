@@ -16,7 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"syscall"
@@ -38,9 +38,9 @@ func TestE2eTier12(t *testing.T) {
 	runTierIndexer(t, 5*365, 100, 24)
 }
 
-// A quick path check for the same five distinct mailbox grants.
+// A short archive with the same five distinct mailbox grants and full burst.
 func TestE2eTierIndexerPath(t *testing.T) {
-	runTierIndexer(t, 2, 5, 1)
+	runTierIndexer(t, 2, 100, 1)
 }
 
 // A received message and its deadline on the wall clock.
@@ -54,6 +54,11 @@ type tierIndexerMessage struct {
 func runTierIndexer(t *testing.T, days, burst, hours int) {
 	previous := runtime.GOMAXPROCS(1)
 	defer runtime.GOMAXPROCS(previous)
+	// T3 keeps even the signed cache in process memory. The runtime gets a
+	// soft goal below the RSS limit so the native libraries have room too.
+	previousLimit := debug.SetMemoryLimit(-1)
+	debug.SetMemoryLimit(min(previousLimit, 1408<<20))
+	defer debug.SetMemoryLimit(previousLimit)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := defaultMailConcurrencySettings()
 		settings.NetworkCount = 1
@@ -61,20 +66,11 @@ func runTierIndexer(t *testing.T, days, burst, hours int) {
 		settings.CaseTimeout = time.Hour
 		settings.Aliases = []string{"inbox"}
 		settings.Groups = []string{"studio", "school", "orders", "news"}
-		// The indexer's quarter-volume cache must be disk backed. The other T3
-		// devices keep the same transient state as the stock mail world.
-		indexerRoot := t.TempDir()
 		local := DefaultWorldSettings()
 		local.NetworkCount = settings.NetworkCount
 		local.ClientsPerNetwork = settings.ClientsPerNetwork
 		local.Hosts.CaseTimeout = settings.CaseTimeout
 		local.T3 = sidecart3.DefaultT3WorldSettings()
-		local.T3.Sidecar.StoreBackendForDevice = func(name string) (sidecar.SidecarStoreBackend, error) {
-			if name != "acme-2" {
-				return nil, nil
-			}
-			return sidecar.NewSidecarOsBackend(indexerRoot)
-		}
 		local.SidecarYamlLines = append(local.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		world := NewWorld(t, local)
 		defer world.Close()
@@ -125,6 +121,9 @@ func runTierIndexer(t *testing.T, days, burst, hours int) {
 		defer stop()
 		indexer := mail.Receiver.Sidecar()
 		cached := syncTierIndexer(ctx, t, indexer, mail)
+		if days == 5*365 && (cached < 550_000_000 || 830_000_000 < cached) {
+			t.Fatalf("TIER-12 expects 550 to 830 MB of signed index shards, got %d bytes", cached)
+		}
 		if cached >= (10<<30)/4 {
 			t.Fatalf("archive of %d bytes exceeds cpu-1 cache", cached)
 		}
@@ -132,17 +131,21 @@ func runTierIndexer(t *testing.T, days, burst, hours int) {
 		phone, closePhone := openTierIndexerPhone(ctx, t, world, network, mail.Receiver)
 		defer closePhone()
 		messages := sendTierBurst(ctx, t, world, mail, settings, burst)
-		late := waitTierSearch(ctx, t, indexer, messages)
+		late := waitTierSearch(ctx, t, mail, messages)
 		// The sender's clock supplies a day of hourly traffic. Service readiness,
 		// SMTP latency and all search deadlines are measured on the wall clock.
+		if advance := time.Since(clock.Now()); advance > 0 {
+			clock.Advance(advance)
+		}
 		for hour := 0; hour < hours; hour++ {
 			clock.Advance(time.Hour)
 			message, err := sendTierMessage(ctx, world, mail, settings, burst+hour, clock.Now(), false)
 			if err != nil {
 				t.Fatalf("hour %d: %v", hour+1, err)
 			}
-			late = max(late, waitTierSearch(ctx, t, indexer, []*tierIndexerMessage{message}))
+			late = max(late, waitTierSearch(ctx, t, mail, []*tierIndexerMessage{message}))
 			messages = append(messages, message)
+			t.Logf("hour %d searchable, longest %v", hour+1, late)
 		}
 		requireTierRemote(ctx, t, phone, mail.Receiver, messages[0])
 		current, err := provider.VmStatus(ctx, vm.VmId)
@@ -284,8 +287,20 @@ func seedTierIndexer(ctx context.Context, t testing.TB, mail *mailNetwork, days 
 		for day := range days {
 			for section := range 4 {
 				at := start.Add(time.Duration(4*day+section) * 6 * time.Hour)
-				message := fmt.Sprintf("From: archive%d@example.test\r\nTo: %s\r\nSubject: Project schedule %d %d\r\nDate: %s\r\n\r\nThe updated schedule for this morning lists the next workshop and delivery times for the project team.\r\n",
-					section, box.Addresses[0], day, section, at.Format(time.RFC1123Z))
+				// Vary real body terms and headers. Repeating one short note across
+				// every archive collapses postings and misses the §48.14 size.
+				digest := func(name string) [32]byte {
+					return sha256.Sum256([]byte(fmt.Sprintf("%s/%d/%d/%s", box.Name, day, section, name)))
+				}
+				message := fmt.Sprintf("From: Acme Regional Dispatch and Workshop Coordination Team <depot-%d@logistics.example.test>\r\n"+
+					"To: Acme Project Office <%s>\r\n"+
+					"Cc: Workshop coordinators <workshops@example.test>, Dispatch desk <dispatch@example.test>\r\n"+
+					"Subject: Project day %d shift %d, delivery schedule for the regional workshop and revised warehouse dispatch instructions\r\n"+
+					"Date: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"+
+					"The updated schedule lists the next workshop, warehouse departure and arrival times. "+
+					"Please confirm the new delivery times with each driver before the next shift.\r\n"+
+					"Checksums for the updated files\r\nSchedule %x\r\nManifest %x\r\nRoutes %x\r\n",
+					section, box.Addresses[0], day, section, at.Format(time.RFC1123Z), digest("schedule"), digest("manifest"), digest("routes"))
 				batches = append(batches, &sidecar.SearchTestMailBatch{
 					First: at, Interval: 24 * time.Hour / 100, Count: 25, Message: []byte(message),
 				})
@@ -397,12 +412,22 @@ func hostTierIndexer(ctx context.Context, t testing.TB, network *WorldNetwork, d
 // All five archives must actually be held by the service before the burst.
 func syncTierIndexer(ctx context.Context, t testing.TB, indexer *sidecar.Sidecar, mail *mailNetwork) int64 {
 	t.Helper()
-	ready, cancel := context.WithTimeout(ctx, 12*time.Minute)
+	ready, cancel := context.WithTimeout(ctx, 25*time.Minute)
 	defer cancel()
 	var nextReport time.Time
 	for {
 		if err := indexer.RunSearchBackgroundSync(ready); err != nil {
 			t.Fatal(err)
+		}
+		// The large cold download can outlast mail's thirty-second flag view.
+		// Open a local mail search to refresh the authenticated mailbox set
+		// before reading coverage. Each setup message must also be searchable.
+		setupHits := readTierSearch(ready, t, mail.ReceiverMail, "Mailbox setup")
+		found := make(map[sidecar.Id]bool)
+		for _, hit := range setupHits {
+			if hit.By == "" && strings.HasPrefix(tierSearchSubject(hit), "Mailbox setup ") {
+				found[hit.Repo] = true
+			}
 		}
 		var bytes int64
 		complete := 0
@@ -414,7 +439,7 @@ func syncTierIndexer(ctx context.Context, t testing.TB, indexer *sidecar.Sidecar
 			if !time.Now().Before(nextReport) {
 				t.Logf("archive status on %s: %+v", box.Name, status)
 			}
-			if status != nil && status.IndexOn && status.AllCachedByteCount > 0 && status.AllMissingByteCount == 0 {
+			if found[box.RepoId] && status != nil && status.IndexOn && status.AllCachedByteCount > 0 && status.AllMissingByteCount == 0 {
 				complete++
 				bytes += status.AllCachedByteCount
 			}
@@ -518,7 +543,7 @@ func sendTierMessage(ctx context.Context, world *World, mail *mailNetwork, setti
 	}
 	body := "Delivery scheduled for " + at.UTC().Format(time.RFC3339)
 	messageId := fmt.Sprintf("tier-%d@%s", sequence, sender.Domain())
-	message, err := sender.Message(ctx, worldSenderAligned, from, to, subject, messageId, body)
+	message, err := sender.messageAt(ctx, worldSenderAligned, from, to, subject, messageId, body, at)
 	if err != nil {
 		return nil, err
 	}
@@ -576,16 +601,12 @@ func sendTierBurst(ctx context.Context, t testing.TB, world *World, mail *mailNe
 }
 
 // Track each subject on its own mailbox and measure when the indexer first returns it.
-func waitTierSearch(ctx context.Context, t testing.TB, indexer *sidecar.Sidecar, messages []*tierIndexerMessage) time.Duration {
+func waitTierSearch(ctx context.Context, t testing.TB, mail *mailNetwork, messages []*tierIndexerMessage) time.Duration {
 	t.Helper()
 	waiting := make(map[string]*tierIndexerMessage)
-	var repos []sidecar.Id
 	first := messages[0].delivered
 	for _, message := range messages {
 		waiting[message.subject] = message
-		if !slices.Contains(repos, message.repo) {
-			repos = append(repos, message.repo)
-		}
 		if message.delivered.Before(first) {
 			first = message.delivered
 		}
@@ -594,12 +615,10 @@ func waitTierSearch(ctx context.Context, t testing.TB, indexer *sidecar.Sidecar,
 	defer cancel()
 	var longest time.Duration
 	for {
-		if err := indexer.RunSearchBackgroundSync(window); err != nil {
+		if err := mail.Receiver.Sidecar().RunSearchBackgroundSync(window); err != nil {
 			t.Fatalf("sync with %d messages outstanding: %v", len(waiting), err)
 		}
-		hits := readTierSearch(window, t, indexer, &sidecar.SearchRequest{
-			Text: "orchardquartz", Repos: repos, Scope: sidecar.SearchLatest, Remote: sidecar.SearchRemoteOff,
-		})
+		hits := readTierSearch(window, t, mail.ReceiverMail, "orchardquartz")
 		for _, hit := range hits {
 			message := waiting[tierSearchSubject(hit)]
 			if message == nil {
@@ -627,9 +646,9 @@ func waitTierSearch(ctx context.Context, t testing.TB, indexer *sidecar.Sidecar,
 }
 
 // Read every page so a truncated response cannot masquerade as a complete index.
-func readTierSearch(ctx context.Context, t testing.TB, core *sidecar.Sidecar, request *sidecar.SearchRequest) []sidecar.SearchHit {
+func readTierSearch(ctx context.Context, t testing.TB, client *sidecar.MailClient, text string) []sidecar.SearchHit {
 	t.Helper()
-	stream, err := core.Search(ctx, request)
+	stream, err := client.Search(ctx, &sidecar.MailSearchArgs{Text: text})
 	if err != nil {
 		t.Fatal(err)
 	}

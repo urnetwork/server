@@ -323,11 +323,16 @@ func worldSmokeMailCheck(t testing.TB, reader *sidecart3.T3Device, got *WorldMai
 
 // One plain-text message as an MTA sends it: its header fields, a blank line and the body, every line ended by CRLF.
 func worldMailMessageBytes(from string, to string, subject string, messageId string, body string) []byte {
+	return worldMailMessageBytesAt(from, to, subject, messageId, body, time.Now())
+}
+
+// The scheduled time belongs to the sender. The receiver records its own arrival.
+func worldMailMessageBytesAt(from string, to string, subject string, messageId string, body string, at time.Time) []byte {
 	lines := []string{
 		"From: " + from,
 		"To: " + to,
 		"Subject: " + subject,
-		"Date: " + time.Now().UTC().Format(time.RFC1123Z),
+		"Date: " + at.UTC().Format(time.RFC1123Z),
 		"Message-ID: <" + messageId + ">",
 		"MIME-Version: 1.0",
 		"Content-Type: text/plain; charset=utf-8",
@@ -336,4 +341,31 @@ func worldMailMessageBytes(from string, to string, subject string, messageId str
 		"",
 	}
 	return []byte(strings.Join(lines, "\r\n"))
+}
+
+// Check the setup and schedule without needing a running mail service.
+func TestWorldTierIndexerFixture(t *testing.T) {
+	world := &World{}
+	if _, err := world.addNetworkDevices(t.Context(), nil, 1, nil); err == nil {
+		t.Fatal("accepted a missing account")
+	}
+	if _, err := world.addNetworkDevices(t.Context(), &sidecart3.T3Network{}, 0, nil); err == nil {
+		t.Fatal("accepted a network without an owner device")
+	}
+	sender, err := newWorldInternetSender(defaultWorldInternetSenderSettings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	from := sender.Address("dispatch")
+	start := time.Date(2026, time.May, 1, 15, 0, 0, 0, time.UTC)
+	for hour := range 24 {
+		at := start.Add(time.Duration(hour) * time.Hour)
+		message, err := sender.messageAt(t.Context(), worldSenderAligned, from, "cleo@example.test", "Daily schedule", fmt.Sprintf("dispatch-%d@sender.example", hour), "Delivery notice", at)
+		if err != nil || !strings.Contains(string(message), "\r\nDate: "+at.Format(time.RFC1123Z)+"\r\n") || !strings.Contains(string(message), "DKIM-Signature: ") {
+			t.Fatalf("missing signed message at %v: %v", at, err)
+		}
+	}
+	if _, err := sender.Message(t.Context(), worldSenderAligned, "not-at-sender@example.test", "cleo@example.test", "Daily schedule", "dispatch@sender.example", "Delivery notice"); err == nil {
+		t.Fatal("signed for an address outside the synthetic sender domain")
+	}
 }
