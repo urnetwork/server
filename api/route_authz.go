@@ -427,6 +427,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /network/usage":                            routeAccessNetwork,  // the network's usage and limits (§20.14), the read roles by the role gate
 	"POST /network/audit-webhook":                   routeAccessNetwork,  // sends a team's admin events to a SIEM (§7.11), the Owner's by its role gate
 	"GET /sidecar/availability":                     routeAccessNetwork,  // the signed-in network's rollout (AN-2). The handler also refuses API keys.
+	"POST /sidecar/cloud-invite":                    routeAccessClient,   // a proved device of the same member (QD-2030)
 	"POST /sidecar/bind":                            routeAccessClient,   // appends the bearer's own client generation (§5.15)
 	"GET /sidecar/identity/([^/]+)":                 routeAccessClient,   // a sidecar of the caller's network (§5.15)
 	"GET /sidecar/identity":                         routeAccessClient,   // ?client_id=: the sidecar a client of the caller's network binds
@@ -637,6 +638,7 @@ var strictExpRoutes = map[string]bool{
 	"POST /connect/control":       true,
 	// §5.15's sidecar routes (CORE-M1-06)
 	"POST /sidecar/bind":               true,
+	"POST /sidecar/cloud-invite":       true,
 	"GET /sidecar/identity/([^/]+)":    true,
 	"GET /sidecar/identity":            true,
 	"GET /sidecar/signing-key/([^/]+)": true,
@@ -742,12 +744,13 @@ var forwardOnlyRoutes = map[string]bool{
 	"POST /connect/control":            true,
 }
 
-// The routes where a strict_exp bearer proves its ClientKey (§7.4). The third
-// §7.4 names, POST /oauth/token's exchange, checks its own proof of its subject
+// The routes where a strict_exp bearer proves its ClientKey (§7.4).
+// POST /oauth/token's exchange checks its own proof of its subject
 // token (oauth/exchange.go).
 var strictExpProofRoutes = map[string]bool{
-	"GET /auth/refresh":         true,
-	"POST /network/auth-client": true,
+	"POST /sidecar/cloud-invite": true,
+	"GET /auth/refresh":          true,
+	"POST /network/auth-client":  true,
 }
 
 func routeAccessKey(route *router.Route) string {
