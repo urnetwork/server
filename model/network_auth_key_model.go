@@ -83,6 +83,8 @@ type NetworkAuthKeySettings struct {
 	// The longest lifetime a key may have: 90 days (§7.8), which §2.8 api-11
 	// publishes, so a longer value breaks that promise.
 	MaxLifetime time.Duration
+	// The longest lifetime of a VM enrollment invite, 15 minutes (QD-2030).
+	CloudInviteMaxLifetime time.Duration
 	// The most uses one key may allow.
 	MaxUses int
 	// The most tags one key may carry.
@@ -98,6 +100,7 @@ type NetworkAuthKeySettings struct {
 
 func DefaultNetworkAuthKeySettings() *NetworkAuthKeySettings {
 	return &NetworkAuthKeySettings{
+		CloudInviteMaxLifetime: 15 * time.Minute,
 		MinLifetime:            5 * time.Minute,
 		MaxLifetime:            90 * 24 * time.Hour,
 		MaxUses:                1000000,
@@ -470,11 +473,23 @@ func authKeyCreatorMemberLiveInTx(ctx context.Context, tx server.PgTx, networkId
 	return
 }
 
+// Creates a key with the administration route's ordinary role and membership checks.
 func createAuthKeyAt(
 	createAuthKey *CreateAuthKeyArgs,
 	clientSession *session.ClientSession,
 	settings *NetworkAuthKeySettings,
 	now time.Time,
+) (*CreateAuthKeyResult, error) {
+	return createAuthKeyCheckedAt(createAuthKey, clientSession, settings, now, nil)
+}
+
+// The same key, security notice and event in one transaction. An invite additionally requires a live device.
+func createAuthKeyCheckedAt(
+	createAuthKey *CreateAuthKeyArgs,
+	clientSession *session.ClientSession,
+	settings *NetworkAuthKeySettings,
+	now time.Time,
+	allow func(context.Context, server.PgTx, *session.ClientSession) bool,
 ) (*CreateAuthKeyResult, error) {
 	if !server.SidecarMg1Linked() {
 		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, authKeysUnavailableMessage)
@@ -576,6 +591,10 @@ func createAuthKeyAt(
 			!authKeyCreatorMemberLiveInTx(clientSession.Ctx, tx, authKey.NetworkId, *memberId, authKey.CreatorUserId) {
 			// the caller's membership ended after its role was read: a removed
 			// member makes no key (the function's doc)
+			refusal = fmt.Errorf("%d %s", http.StatusForbidden, authKeyRoleRefusedMessage)
+			return
+		}
+		if allow != nil && !allow(clientSession.Ctx, tx, clientSession) {
 			refusal = fmt.Errorf("%d %s", http.StatusForbidden, authKeyRoleRefusedMessage)
 			return
 		}
