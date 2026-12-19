@@ -334,7 +334,7 @@ func TestTeeLatePlacementClaims(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	for _, text := range []string{"Egal womit du zahlst, egal wo.", "世界任何地方运行", strings.TrimSuffix(teeVerifiedSellers, "."), teeVerifiedSellers + " Verified sellers compete.", "It DOESN’T\u200b matter\n where."} {
+	for _, text := range []string{"Egal wo", "Egal womit du zahlst, egal wo.", "世界任何地方运行", strings.TrimSuffix(teeVerifiedSellers, "."), teeVerifiedSellers + " Verified sellers compete.", "It DOESN’T\u200b matter\n where."} {
 		if err := teeCheckWords(phrases, text); err == nil {
 			t.Errorf("accepted %q", text)
 		}
