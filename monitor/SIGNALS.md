@@ -52806,8 +52806,35 @@ Each minute, for each root:
   minute judges silence and signers alone; `monitor check-burn`'s one-shot run
   reads no listing.
 
+The scheduled site copy can also check the operator's dark test network
+once per UTC day (QD-2238). Both the monitor and the operator bridge read
+the host DNS inventory, including every sending address in `smtpedge.yml`.
+Leave `dns_canary.mail_auth` absent until the operator supplies the dedicated
+network, its replying burner and the three test accounts. Outside monitors
+and one-shot checks never initiate delivery.
+
+For an enabled site, `socket` names a dedicated absolute Unix socket in
+a private directory owned by the operator with mode 0700. Pin the expected
+DKIM signing domains in `network_domain` and `burner_domain`, and the trusted
+authentication service names in `gmail`, `outlook` and `yahoo`. Use lowercase
+ASCII names without a final dot. Keep provider credentials with the bridge.
+The site hands each accepted local connection to `ServeMailAuth` with its
+own UTC clock and a sender bound only to those test accounts. The bridge
+must deduplicate across restarts by day, address, test identity and provider.
+Its delivery handle can read only that test's provider-added, unfolded
+`Authentication-Results` field. It must never expose a mailbox search,
+raw message or a header supplied by the sender.
+
 Classes:
 
+- `mail-dns-authentication` **WARN** from M9. A provider warns if any
+  test fails SPF, DKIM with the expected `header.d`, or DMARC. A pending
+  delivery warns after the first hour of the UTC day by default. The
+  minute tick retries pending or unavailable observations. An absent
+  sender inventory, invalid evidence or inaccessible bridge warns for
+  the canary and preserves existing failures. Check the pinned identities,
+  receipt scope and sender inventory before retrying. Keep the warning
+  free of addresses, domains, test content and transport errors.
 - `mail-dns-platform` **PAGE** from M9. Check shared mail DNS hourly.
   Page after two failures an hour apart past the record's cache lifetime.
   A confirmed bogus chain in a hosted zone pages immediately. The rota
