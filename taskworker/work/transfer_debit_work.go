@@ -34,9 +34,82 @@ func ScheduleFlushTransferDebits(clientSession *session.ClientSession, tx server
 		scheduleFlushTransferDebits(clientSession, tx, &FlushTransferDebitsArgs{Shard: shard}, settings.nextRunAt(server.NowUtc(), false, false), settings)
 	}
 }
+
+// One run of a partition's chain flushes pages of at most 64 balances one after
+// another (flushTransferDebitPages), each from the cursor the page before it
+// left, in the run's own task and so still one run a partition at a time.
 func FlushTransferDebits(args *FlushTransferDebitsArgs, clientSession *session.ClientSession) (*FlushTransferDebitsResult, error) {
-	result, err := model.FlushTransferDebits(clientSession.Ctx, args.Shard, args.AfterBalanceId, 64)
-	return &FlushTransferDebitsResult{TransferDebitFlushResult: result}, err
+	ctx := clientSession.Ctx
+	return flushTransferDebitPages(ctx, args, DefaultSettlementChainSettings(), model.TransferDebitFlushPageTimeout(ctx), transferDebitRunClock(ctx),
+		func(after *server.Id) (model.TransferDebitFlushResult, error) {
+			return model.FlushTransferDebits(ctx, args.Shard, after, 64)
+		})
+}
+
+// A private test seam replaces the clock of a run's budget. Production contexts
+// carry none.
+type transferDebitRunClockKey struct{}
+
+func transferDebitRunClock(ctx context.Context) func() time.Time {
+	if now, ok := ctx.Value(transferDebitRunClockKey{}).(func() time.Time); ok {
+		return now
+	}
+	return time.Now
+}
+
+// Whether a page or a run leaves work its successor starts at once: it reported
+// more, released debits, and no balance failed. A page that released nothing,
+// its balances busy, or failed a balance waits the active delay instead.
+func transferDebitFlushContinues(result *model.TransferDebitFlushResult) bool {
+	return result.More && result.Failed == 0 && result.Released > 0
+}
+
+// Flushes pages while a page leaves work it would continue at once
+// (transferDebitFlushContinues) and the run's MaxTime keeps a whole page's
+// budget, pageTimeout, so the run ends within MaxTime. A run whose task
+// context ended, as a drain ends it, starts no other page and hands its
+// cursor to its successor.
+//
+// A run of one page re-queued the chain after every 64 balances, and the
+// queue's turnaround to the successor's start, about 1.15 s on Main on
+// 2026-12-19, came on top of each page of about 1.37 s: close to half of every
+// partition's time, while a fair pass over its ~4,600 pending balances took
+// three to four minutes. The pages still visit the partition's balances in key
+// order from the task's cursor, and each batch still takes its rows FOR UPDATE
+// SKIP LOCKED under its balance's owner.
+//
+// The run's result sums its pages' counts and carries its last page's cursor.
+// Its More is whether its successor continues at once, so the post decides as
+// it did after that page alone. A page that fails after earlier pages returns
+// its error with their cursor as the retry's (task.WithRetryArgs), so the retry
+// resumes after them, as the failed page's own run did.
+func flushTransferDebitPages(ctx context.Context, args *FlushTransferDebitsArgs, settings *SettlementChainSettings, pageTimeout time.Duration, now func() time.Time,
+	flushPage func(after *server.Id) (model.TransferDebitFlushResult, error)) (*FlushTransferDebitsResult, error) {
+	start := now()
+	run := &FlushTransferDebitsResult{}
+	after := args.AfterBalanceId
+	for pages := 0; ; pages++ {
+		page, err := flushPage(after)
+		if err != nil {
+			if pages == 0 {
+				return &FlushTransferDebitsResult{TransferDebitFlushResult: page}, err
+			}
+			return run, task.WithRetryArgs(err, &FlushTransferDebitsArgs{Shard: args.Shard, AfterBalanceId: after})
+		}
+		run.LastBalanceId = page.LastBalanceId
+		run.Balances += page.Balances
+		run.Applied += page.Applied
+		run.Released += page.Released
+		run.Busy += page.Busy
+		run.Failed += page.Failed
+		// a page that reports more has visited a balance, so an empty pass
+		// (transferDebitFlushEmpty) still reads More false
+		run.More = transferDebitFlushContinues(&page)
+		if !run.More || settings.MaxTime-now().Sub(start) < pageTimeout || ctx.Err() != nil {
+			return run, nil
+		}
+		after = page.LastBalanceId
+	}
 }
 
 // Whether the pass found its partition empty: a traversal from the start of the
@@ -48,7 +121,7 @@ func transferDebitFlushEmpty(args *FlushTransferDebitsArgs, result *FlushTransfe
 
 func FlushTransferDebitsPost(args *FlushTransferDebitsArgs, result *FlushTransferDebitsResult, clientSession *session.ClientSession, tx server.PgTx) error {
 	settings := DefaultSettlementChainSettings()
-	more := result.More && result.Failed == 0 && result.Released > 0
+	more := transferDebitFlushContinues(&result.TransferDebitFlushResult)
 	emptyPasses := settings.nextEmptyPasses(args.EmptyPasses, transferDebitFlushEmpty(args, result))
 	scheduleFlushTransferDebits(clientSession, tx, &FlushTransferDebitsArgs{Shard: args.Shard, AfterBalanceId: result.LastBalanceId, EmptyPasses: emptyPasses},
 		settings.nextRunAt(server.NowUtc(), more, settings.backedOff(emptyPasses)), settings)
