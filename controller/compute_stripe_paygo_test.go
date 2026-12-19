@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	sidecarcontroller "github.com/urnetwork/sidecar/controller"
@@ -173,6 +175,41 @@ func testComputePaygoSubscription(t *testing.T, team bool, first string, termina
 				}
 				checkMail(0)
 			}
+			if terminal == "invoice.paid" {
+				// Fail the insert itself. A deferred error at commit would
+				// miss an enqueue failure swallowed before commit.
+				event := &StripeWebhookArgs{}
+				if err := json.Unmarshal(rail.Events().Last(first).Body, event); err != nil {
+					tb.Fatal(err)
+				}
+				server.Tx(ctx, func(tx server.PgTx) {
+					server.RaisePgResult(tx.Exec(ctx, `
+						ALTER TABLE account_message_outbox ADD CONSTRAINT synthetic_paygo_mail
+						CHECK (template_json::jsonb->>'Kind' IS DISTINCT FROM 'paygo_failed') NOT VALID
+					`))
+				})
+				handled, _, err := instance.Webhook(ctx, event)
+				server.Tx(ctx, func(tx server.PgTx) {
+					server.RaisePgResult(tx.Exec(ctx, `
+						ALTER TABLE account_message_outbox DROP CONSTRAINT synthetic_paygo_mail
+					`))
+				})
+				var failure *pgconn.PgError
+				if !handled || !errors.As(err, &failure) || failure.ConstraintName != "synthetic_paygo_mail" {
+					tb.Fatalf("the personal invoice did not propagate the outbox failure: handled=%t, err=%v", handled, err)
+				}
+				var unbound int
+				server.Db(ctx, func(conn server.PgConn) {
+					server.Raise(conn.QueryRow(ctx, `
+						SELECT count(*) FROM compute_paygo_usage
+						WHERE network_id = $1 AND sent AND invoice_id IS NULL AND NOT failed AND NOT paid AND NOT final_failure
+					`, networkId).Scan(&unbound))
+				})
+				if unbound != 1 || read().State != sidecarmodel.ComputePaygoStateOn {
+					tb.Fatal("outbox failure committed the invoice binding or suspension")
+				}
+				checkMail(0)
+			}
 		}
 		deliver(first, !team)
 		if first == "invoice.payment_failed" {
@@ -233,7 +270,7 @@ func TestComputePaygoTeamSubscription(t *testing.T) {
 	testComputePaygoSubscription(t, true, "invoice.payment_failed", "invoice.marked_uncollectible")
 }
 
-// A successful retry retains its block even if the failure arrives again.
+// An outbox failure rolls back, redelivery owes mail once and payment keeps the block.
 func TestComputePaygoInvoiceRetryPaid(t *testing.T) {
 	testComputePaygoSubscription(t, false, "invoice.payment_failed", "invoice.paid")
 }
