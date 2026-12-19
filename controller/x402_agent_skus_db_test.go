@@ -345,10 +345,18 @@ func TestX402PurchaseWithoutAnAccountMakesOneAgentNetwork(t *testing.T) {
 		}
 		connect.AssertEqual(t, credits, 1)
 
-		// the same payment again: refused, and no second network
+		// the same payment again: refused, no second network, and answered
+		// the network it made with no key
 		w = buy("/x402/agent/compute_credit_5", payment)
 		connect.AssertEqual(t, w.Code, http.StatusConflict)
 		connect.AssertEqual(t, signups(transaction), 1)
+		replayed := map[string]any{}
+		connect.AssertEqual(t, json.Unmarshal(w.Body.Bytes(), &replayed), nil)
+		connect.AssertEqual(t, replayed["reason"], "already_used")
+		replayedNetwork, _ := replayed["created_network"].(map[string]any)
+		connect.AssertEqual(t, replayedNetwork["network_id"], networkId.String())
+		connect.AssertEqual(t, replayed["api_key"], nil)
+		connect.AssertEqual(t, replayed["seedphrase"], nil)
 
 		// the paid sign-ups' budget, here 1 a day: refused before anything moves
 		tb.Cleanup(model.Testing_SetAgentSignupSettings(&model.AgentSignupSettings{PaidDailyMax: 1}))

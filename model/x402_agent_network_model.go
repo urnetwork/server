@@ -40,7 +40,8 @@ type X402AgentNetwork struct {
 
 // Makes the agent-only network a settled payment bought, bound to payer on
 // chain; replay is true, and nothing is made, when the settle transaction
-// made a network or bought anything before.
+// made a network or bought anything before. A replay answers the network the
+// transaction made, its id and name alone, or nil where it made none.
 func CreateX402AgentNetwork(ctx context.Context, transaction string, payer string, chain string, now time.Time) (network *X402AgentNetwork, replay bool, returnErr error) {
 	settings := DefaultNetworkCreateSeedphraseSettings()
 	for attempt := 0; attempt < max(1, settings.NameAttempts); attempt += 1 {
@@ -70,6 +71,25 @@ func CreateX402AgentNetwork(ctx context.Context, transaction string, payer strin
 					SubscriptionMarketX402,
 				).Scan(&replay))
 				if replay {
+					// the network this settlement made, if it made one: a retried
+					// settlement is answered it, and no second key (§51.25)
+					result, err := tx.Query(
+						ctx,
+						`
+							SELECT network_agent.network_id, network.network_name
+							FROM network_agent
+							INNER JOIN network ON network.network_id = network_agent.network_id
+							WHERE network_agent.signup_transaction = $1
+						`,
+						transaction,
+					)
+					server.WithPgResult(result, err, func() {
+						if result.Next() {
+							made := &X402AgentNetwork{}
+							server.Raise(result.Scan(&made.NetworkId, &made.NetworkName))
+							created = made
+						}
+					})
 					return
 				}
 			}
@@ -122,7 +142,9 @@ func CreateX402AgentNetwork(ctx context.Context, transaction string, payer strin
 			}
 		})
 		if replay {
-			return nil, true, nil
+			// the network the settlement made, with no user or seedphrase; nil
+			// when the settlement bought for a network that was there already
+			return created, true, nil
 		}
 		if taken || reclaimed || created == nil {
 			continue

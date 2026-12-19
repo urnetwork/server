@@ -17,7 +17,8 @@ package controller
 //	             is made, bound to the paying wallet, once per settle
 //	             transaction (model.CreateX402AgentNetwork); the sku is granted
 //	             to it; and the answer carries its seedphrase and an agent key,
-//	             once. A replay of the payment makes nothing and is refused 409
+//	             once. A replay of the payment makes nothing and is refused 409,
+//	             naming the network it made and no key
 //
 // Agents are offered the Team month, data packs and compute credit, never the
 // Pro month (owner 2026-12-18: "agents don't buy UR pro. They buy teams with
@@ -101,6 +102,13 @@ type X402AgentPurchaseResult struct {
 	ApiKey     string `json:"api_key,omitempty"`
 	Seedphrase string `json:"seedphrase,omitempty"`
 	NextStep   string `json:"next_step,omitempty"`
+}
+
+// The answer to a retried settlement: the network it made, never a key.
+type x402AgentReplayResult struct {
+	Error          string                    `json:"error"`
+	Reason         string                    `json:"reason"`
+	CreatedNetwork *X402AgentPurchaseNetwork `json:"created_network,omitempty"`
 }
 
 type X402AgentPurchaseNetwork struct {
@@ -342,7 +350,22 @@ func x402UnauthenticatedPurchase(w http.ResponseWriter, r *http.Request, purchas
 	network, replay, err := model.CreateX402AgentNetwork(ctx, settleResponse.Transaction, payer, settleResponse.Network, server.NowUtc())
 	if replay {
 		x402CountPayment(settled.prepared.version, "already_used")
-		http.Error(w, "This payment was used already: it made its network once, and the network's key was answered then.", http.StatusConflict)
+		// a retried settlement is answered the network it made, and no second
+		// key (§51.25): the key and the seedphrase were answered once
+		replayAnswer := &x402AgentReplayResult{
+			Error:  "This payment was used already: it made its network once, and the network's key was answered then.",
+			Reason: "already_used",
+		}
+		if network != nil {
+			replayAnswer.CreatedNetwork = &X402AgentPurchaseNetwork{
+				NetworkId:   network.NetworkId,
+				NetworkName: network.NetworkName,
+				AgentOnly:   true,
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		json.NewEncoder(w).Encode(replayAnswer)
 		return
 	}
 	if err != nil {
