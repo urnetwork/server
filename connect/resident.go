@@ -955,6 +955,9 @@ type Exchange struct {
 	// Nil in production; registration tests wait for a resident's teardown,
 	// its peer registration cleanup included, to finish.
 	afterResidentTeardownForTest func(*Resident)
+	// Nil in production; teardown tests observe when a resident's teardown
+	// starts to wait for its registration heartbeat to stop.
+	beforeResidentRegistrationRefreshJoinForTest func(*Resident)
 	// Nil in production; refresh tests replace a resident's registration
 	// refresh and observe when each one comes.
 	refreshResidentRegistrationForTest func(*Resident) bool
@@ -1489,6 +1492,8 @@ func (self *Exchange) nominateLocalResident(
 	// on the nomination hot path melted pubsub under connection churn and
 	// hung nominations against memory-full redis nodes). The heartbeat below
 	// maintains and re-adds the registration for the resident's lifetime.
+	// Closed when the heartbeat loop returns.
+	registrationRefreshDone := make(chan struct{})
 	go server.HandleError(func() {
 		defer self.residentWorkers.Done()
 		defer func() {
@@ -1501,6 +1506,16 @@ func (self *Exchange) nominateLocalResident(
 			if afterTeardown := self.afterResidentTeardownForTest; afterTeardown != nil {
 				defer afterTeardown(resident)
 			}
+			// The heartbeat stops before the registration goes. It runs on its
+			// own goroutine, and one on its way when the resident ended would
+			// add the registration back after the removal below, holding the
+			// client's slot of the network's limit until the registration's
+			// ttl. The resident is closed, so the loop returns at once and a
+			// heartbeat's call ends with the resident's context.
+			if beforeJoin := self.beforeResidentRegistrationRefreshJoinForTest; beforeJoin != nil {
+				beforeJoin(resident)
+			}
+			<-registrationRefreshDone
 			// RemoveNetworkPeer no-ops (no publish) when this resident never
 			// registered, so churny residents that died before announcing
 			// emit nothing here.
@@ -1548,6 +1563,7 @@ func (self *Exchange) nominateLocalResident(
 	})
 	go server.HandleError(resident.runIdleWatcher)
 	go server.HandleError(func() {
+		defer close(registrationRefreshDone)
 		self.runResidentRegistrationRefresh(resident)
 	})
 	if afterStarted := self.afterResidentWorkersStartedForTest; afterStarted != nil {
