@@ -314,3 +314,44 @@ func TestBech32DecodeVectors(t *testing.T) {
 		}
 	}
 }
+
+// A Zcash form was told by the characters an address begins with, and the
+// decoded human-readable part was never compared. Bech32 ends that part at the
+// last "1", so a well-formed string under "zs1", "u1other" or "tex1" passed as
+// a Zcash address, and a screen that must hold the payment answered "not
+// listed".
+func TestNormalizeZcashRefusesOtherHumanReadableParts(t *testing.T) {
+	for _, form := range []struct {
+		hrps    []string
+		others  []string
+		size    int
+		variant int
+	}{
+		{hrps: []string{"zs", "ztestsapling"}, others: []string{"zs1", "zs1other", "zs11", "ztestsapling1"}, size: 43, variant: bech32Variant},
+		{hrps: []string{"u", "utest"}, others: []string{"u1", "u1other", "u11", "utest1", "utest1other"}, size: 80, variant: bech32mVariant},
+		{hrps: []string{"tex", "textest"}, others: []string{"tex1", "tex1other", "tex11", "textest1", "textest1other"}, size: 20, variant: bech32mVariant},
+	} {
+		payload := make([]byte, form.size)
+		for i := range payload {
+			payload[i] = byte(i + 1)
+		}
+		groups, err := convertBits(payload, 8, 5, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, hrp := range form.hrps {
+			address := bech32EncodeForTest(hrp, groups, form.variant)
+			if canonical, err := Normalize(AssetZec, address); err != nil || canonical != address {
+				t.Errorf("Normalize(zec, %q) = %q, %v", address, canonical, err)
+			}
+		}
+		for _, hrp := range form.others {
+			address := bech32EncodeForTest(hrp, groups, form.variant)
+			for _, spelling := range []string{address, strings.ToUpper(address)} {
+				if canonical, err := Normalize(AssetZec, spelling); !errors.Is(err, ErrInvalidAddress) {
+					t.Errorf("Normalize(zec, %q) = %q, %v; want ErrInvalidAddress", spelling, canonical, err)
+				}
+			}
+		}
+	}
+}
