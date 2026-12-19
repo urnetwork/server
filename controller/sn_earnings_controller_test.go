@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"math"
 	"math/big"
+	"slices"
 	"strings"
 	"testing"
 
@@ -316,5 +317,59 @@ func TestSnHeadWithChainSettingsStatesTheManifestDeployment(t *testing.T) {
 	snHeadWithChainSettings(unset, nil)
 	if encoded, _ := json.Marshal(unset); unset.Coordinator != "" || strings.Contains(string(encoded), "coordinator") {
 		t.Fatalf("unset head = %s", encoded)
+	}
+}
+
+// A stored wallet is listed by its key's one valid spelling, whatever text was
+// stored with it. sn/ss58 took several spellings of one key, and an unsigned
+// set could store any of them. The strict decoder refuses the others, so the
+// stored text would drop the wallet from Claim now's coldkeys, and its balance
+// with it.
+func TestSnStoredWalletsListTheirKeysOwnAddress(t *testing.T) {
+	// Substrate's development key "Alice", and her prefix 42 written in two
+	// bytes whose first is no lead of a two-byte prefix
+	const address = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY"
+	const malformed = "5dHtKses41pinHQhSicMFxdCpB1awTMP3VSYw6wK3wpcYb4n6"
+	coldkey, err := model.DecodeBittensorAddress(address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := model.DecodeBittensorAddress(malformed); err == nil {
+		t.Fatalf("%q is a valid spelling", malformed)
+	}
+	for _, stored := range []string{malformed, address, "", "not an address"} {
+		setTime := server.NowUtc()
+		networkWallet := snNetworkStWallet(&model.StWallet{NetworkId: server.NewId(), ColdkeySs58: stored, ColdkeyPubkey: coldkey, SetTime: setTime})
+		clientId := server.NewId()
+		providerWallet := snProviderStWallet(&model.StProviderWallet{ClientId: clientId, NetworkId: server.NewId(), ColdkeySs58: stored, ColdkeyPubkey: coldkey, SetTime: setTime})
+		if networkWallet.ColdkeySs58 != address || networkWallet.ClientId != nil || networkWallet.SetAtMillis != setTime.UnixMilli() {
+			t.Errorf("stored as %q, the network's wallet is listed as %+v", stored, networkWallet)
+		}
+		if providerWallet.ColdkeySs58 != address || providerWallet.ClientId == nil || *providerWallet.ClientId != clientId || providerWallet.SetAtMillis != setTime.UnixMilli() || providerWallet.ConsentScope != "" {
+			t.Errorf("stored as %q, the provider's wallet is listed as %+v", stored, providerWallet)
+		}
+		for name, wallets := range map[string]*SnGetWalletResult{
+			"network":  {Wallet: &networkWallet, Wallets: []SnWallet{networkWallet}},
+			"provider": {Wallets: []SnWallet{providerWallet}},
+			"both":     {Wallet: &providerWallet, Wallets: []SnWallet{networkWallet, providerWallet}},
+		} {
+			if coldkeys := snClaimRelayWalletColdkeys(wallets, nil); len(coldkeys) != 1 || coldkeys[0] != coldkey {
+				t.Errorf("stored as %q, the %s wallet gives the relay the coldkeys %x, want %x", stored, name, coldkeys, coldkey)
+			}
+		}
+	}
+	// the zero key is no wallet's: the stored text stays, and names no coldkey
+	disconnected := snNetworkStWallet(&model.StWallet{})
+	if disconnected.ColdkeySs58 != "" || len(snClaimRelayWalletColdkeys(&SnGetWalletResult{Wallets: []SnWallet{disconnected}}, nil)) != 0 {
+		t.Errorf("the zero key is listed as %+v", disconnected)
+	}
+	// the relay's order: the effective wallet, earlier consents, then the rest,
+	// each key once
+	earlier := [32]byte{1}
+	other := snNetworkStWallet(&model.StWallet{ColdkeyPubkey: [32]byte{2}})
+	effective := snNetworkStWallet(&model.StWallet{ColdkeyPubkey: coldkey})
+	coldkeys := snClaimRelayWalletColdkeys(&SnGetWalletResult{Wallet: &effective, Wallets: []SnWallet{other, effective}}, [][32]byte{earlier, coldkey})
+	if !slices.Equal(coldkeys, [][32]byte{coldkey, earlier, {2}}) {
+		t.Errorf("the relay reads the coldkeys %x", coldkeys)
 	}
 }
