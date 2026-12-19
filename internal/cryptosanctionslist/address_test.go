@@ -1,9 +1,13 @@
 package cryptosanctionslist
 
 import (
+	"bytes"
 	"errors"
 	"strings"
 	"testing"
+
+	"filippo.io/edwards25519"
+	"golang.org/x/crypto/sha3"
 )
 
 type normalizeCase struct {
@@ -351,6 +355,61 @@ func TestNormalizeZcashRefusesOtherHumanReadableParts(t *testing.T) {
 				if canonical, err := Normalize(AssetZec, spelling); !errors.Is(err, ErrInvalidAddress) {
 					t.Errorf("Normalize(zec, %q) = %q, %v; want ErrInvalidAddress", spelling, canonical, err)
 				}
+			}
+		}
+	}
+}
+
+// The address of tag and keys, made here: well-formed whatever the keys are.
+func moneroAddressForTest(t *testing.T, tag byte, spendKey []byte, viewKey []byte) string {
+	t.Helper()
+	payload := append([]byte{tag}, append(append([]byte{}, spendKey...), viewKey...)...)
+	hash := sha3.NewLegacyKeccak256()
+	hash.Write(payload)
+	raw := append(payload, hash.Sum(nil)[:4]...)
+	out := ""
+	for 0 < len(raw) {
+		size := min(moneroFullBlockSize, len(raw))
+		value := uint64(0)
+		for _, b := range raw[:size] {
+			value = value<<8 | uint64(b)
+		}
+		raw = raw[size:]
+		digits := make([]byte, moneroEncodedBlockSizes[size])
+		for i := len(digits) - 1; 0 <= i; i -= 1 {
+			digits[i] = moneroBase58Alphabet[value%58]
+			value /= 58
+		}
+		out += string(digits)
+	}
+	return out
+}
+
+// Monero's decoder refuses an address whose spend or view key is not a point
+// of the curve, so no wallet pays it. With its checksum right, such a string
+// screened as "not listed", where an address that is not valid on the chain
+// must be an error.
+func TestNormalizeMoneroRefusesKeysOffTheCurve(t *testing.T) {
+	point := edwards25519.NewGeneratorPoint().Bytes()
+	if address := moneroAddressForTest(t, 18, point, point); len(address) != 95 {
+		t.Fatalf("%q is made here", address)
+	} else if canonical, err := Normalize(AssetXmr, address); err != nil || canonical != address {
+		t.Fatalf("Normalize(xmr, %q) = %q, %v", address, canonical, err)
+	}
+	littleEndian := func(low byte, rest byte, high byte) []byte {
+		key := bytes.Repeat([]byte{rest}, 32)
+		key[0], key[31] = low, high
+		return key
+	}
+	for name, key := range map[string][]byte{
+		"y = 2, on no point":       littleEndian(2, 0, 0),
+		"y = p + 1, not reduced":   littleEndian(0xee, 0xff, 0x7f),
+		"x = 0 with a sign, y = 1": littleEndian(1, 0, 0x80),
+		"all ones":                 littleEndian(0xff, 0xff, 0xff),
+	} {
+		for _, address := range []string{moneroAddressForTest(t, 18, key, point), moneroAddressForTest(t, 18, point, key), moneroAddressForTest(t, 42, key, point)} {
+			if canonical, err := Normalize(AssetXmr, address); !errors.Is(err, ErrInvalidAddress) {
+				t.Errorf("%s: Normalize(xmr, %q) = %q, %v; want ErrInvalidAddress", name, address, canonical, err)
 			}
 		}
 	}

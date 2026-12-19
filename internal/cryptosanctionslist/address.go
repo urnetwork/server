@@ -13,7 +13,8 @@
 //     checksum.
 //   - sol and usdc_solana: base58 of a 32-byte public key, as given. USDC on
 //     Solana is paid from a Solana wallet, so both take the Solana addresses.
-//   - xmr: Monero's block base58, as given, with the Keccak checksum verified.
+//   - xmr: Monero's block base58, as given, with the Keccak checksum verified
+//     and both keys points of the curve.
 //   - zec: base58check transparent addresses as given; Sapling (bech32),
 //     unified and TEX (bech32m) addresses in lowercase.
 //   - tao: the 32-byte account of an SS58 address under any network prefix,
