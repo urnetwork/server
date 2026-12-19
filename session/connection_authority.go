@@ -19,13 +19,29 @@ type ConnectionAuthority struct {
 	Deadline     int64      `json:"deadline"`
 }
 
+// The authorities by deadline (z) and each authority by generation (h).
 func connectionAuthorityKeys(clientId server.Id) []string {
 	prefix := fmt.Sprintf("{ca_%s}", clientId)
 	return []string{prefix + "z", prefix + "h"}
 }
 
+// With the generations retired within connectionAuthorityRetiredHold (r),
+// which the publication and the retirement also use.
+func connectionAuthorityWriteKeys(clientId server.Id) []string {
+	prefix := fmt.Sprintf("{ca_%s}", clientId)
+	return []string{prefix + "z", prefix + "h", prefix + "r"}
+}
+
+// A retired generation is never published again. A publication its lease
+// computed before the retirement can still reach Redis after it (a renewal on
+// its way when the transport ended); it carries a deadline at most
+// AuthorizationLeaseDuration past the retirement, and the retirement is kept
+// that long, with a minute for the clocks of different hosts.
+const connectionAuthorityRetiredHold = AuthorizationLeaseDuration + time.Minute
+
 const connectionAuthorityPublishLua = `
 local now=tonumber(ARGV[1]);local deadline=tonumber(ARGV[3])
+if redis.call('ZSCORE',KEYS[3],ARGV[2]) then return 0 end
 local old=redis.call('ZRANGEBYSCORE',KEYS[1],'-inf',now)
 for _,id in ipairs(old) do redis.call('HDEL',KEYS[2],id) end
 redis.call('ZREMRANGEBYSCORE',KEYS[1],'-inf',now)
@@ -42,12 +58,26 @@ func PublishConnectionAuthority(ctx context.Context, credential *ByJwt, generati
 	value := ConnectionAuthority{ClientId: *credential.ClientId, Generation: generation, NetworkId: credential.NetworkId, SessionId: credential.SessionId, LeaseVersion: version, Deadline: deadline.UnixMilli()}
 	encoded, _ := json.Marshal(value)
 	return server.RedisAuth(ctx, func(ctx context.Context, r server.RedisClient) error {
-		return r.Eval(ctx, connectionAuthorityPublishLua, connectionAuthorityKeys(value.ClientId), server.NowUtc().UnixMilli(), generation.String(), value.Deadline, string(encoded)).Err()
+		return r.Eval(ctx, connectionAuthorityPublishLua, connectionAuthorityWriteKeys(value.ClientId), server.NowUtc().UnixMilli(), generation.String(), value.Deadline, string(encoded)).Err()
 	})
 }
+
+const connectionAuthorityRetireLua = `
+local now=tonumber(ARGV[2])
+redis.call('ZREM',KEYS[1],ARGV[1]);redis.call('HDEL',KEYS[2],ARGV[1])
+redis.call('ZREMRANGEBYSCORE',KEYS[3],'-inf',now)
+redis.call('ZADD',KEYS[3],tonumber(ARGV[3]),ARGV[1])
+local top=redis.call('ZREVRANGE',KEYS[3],0,0,'WITHSCORES');redis.call('PEXPIREAT',KEYS[3],tonumber(top[2]))
+return 1
+`
+
+// Retires the generation for good: a later publication of it publishes
+// nothing (connectionAuthorityRetiredHold). An admitted connection's lease
+// retires its authority when it closes (StartConnectionAuthorizationLease).
 func RetireConnectionAuthority(ctx context.Context, clientId, generation server.Id) error {
+	now := server.NowUtc()
 	return server.RedisAuth(ctx, func(ctx context.Context, r server.RedisClient) error {
-		return r.Eval(ctx, `redis.call('ZREM',KEYS[1],ARGV[1]);redis.call('HDEL',KEYS[2],ARGV[1]);return 1`, connectionAuthorityKeys(clientId), generation.String()).Err()
+		return r.Eval(ctx, connectionAuthorityRetireLua, connectionAuthorityWriteKeys(clientId), generation.String(), now.UnixMilli(), now.Add(connectionAuthorityRetiredHold).UnixMilli()).Err()
 	})
 }
 

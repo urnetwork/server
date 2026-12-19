@@ -171,6 +171,10 @@ type AuthorizationLease struct {
 	closeTransport func(int)
 	once           sync.Once
 	publish        func(context.Context, time.Time) error
+	// retires the published connection authority, once, after the lease
+	// stopped renewing it (retireAuthority)
+	retire     func(context.Context) error
+	retireOnce sync.Once
 	// the authoritative credential check, checkLeaseCredential outside tests;
 	// read under stateLock, since Testing_InterposeRecheck replaces it
 	check func(context.Context, *ByJwt) error
@@ -204,20 +208,31 @@ func (self *AuthorizationLease) retryDelay(interval time.Duration) time.Duration
 // Registration into the owning connection map must happen before calling this.
 // The final check closes the earlier-auth/registration race before admission.
 func StartAuthorizationLease(ctx context.Context, credential *ByJwt, closeTransport func(int)) (*AuthorizationLease, error) {
-	return startAuthorizationLease(ctx, credential, closeTransport, nil, nil)
+	return startAuthorizationLeaseWithAuthority(ctx, credential, closeTransport, nil, nil, checkLeaseCredential, nil)
 }
 
 // The lease's horizon timer and recheck ticker wait on timerSweep, the
 // process's sweep (LBALTOPT2.md §8.1): the horizon retires the transport at
 // the credential's horizon or at most one sweep tick after it, and each
 // recheck comes at most a tick after its place in the 60 second cadence.
+//
+// The lease publishes the connection's authority under generation and owns
+// it to the end: its Close, and its own retirement of the transport, stop the
+// renewals and then retire the authority (retireAuthority), so no caller
+// retires it while the lease can still renew it. An admission refused after
+// the publication retires it too.
 func StartConnectionAuthorizationLease(ctx context.Context, credential *ByJwt, generation server.Id, version uint32, timerSweep *timersweep.Sweep, closeTransport func(int)) (*AuthorizationLease, error) {
-	return startAuthorizationLease(ctx, credential, closeTransport, func(ctx context.Context, deadline time.Time) error {
+	publish := func(ctx context.Context, deadline time.Time) error {
 		return PublishConnectionAuthority(ctx, credential, generation, version, deadline)
-	}, timerSweep)
-}
-func startAuthorizationLease(ctx context.Context, credential *ByJwt, closeTransport func(int), publish func(context.Context, time.Time) error, timerSweep *timersweep.Sweep) (*AuthorizationLease, error) {
-	return startAuthorizationLeaseWithSweep(ctx, credential, closeTransport, publish, checkLeaseCredential, timerSweep)
+	}
+	var retire func(context.Context) error
+	if credential.ClientId != nil {
+		clientId := *credential.ClientId
+		retire = func(ctx context.Context) error {
+			return RetireConnectionAuthority(ctx, clientId, generation)
+		}
+	}
+	return startAuthorizationLeaseWithAuthority(ctx, credential, closeTransport, publish, retire, checkLeaseCredential, timerSweep)
 }
 
 // The check performs every authoritative credential read: the final check
@@ -227,6 +242,11 @@ func startAuthorizationLeaseWithCheck(ctx context.Context, credential *ByJwt, cl
 }
 
 func startAuthorizationLeaseWithSweep(ctx context.Context, credential *ByJwt, closeTransport func(int), publish func(context.Context, time.Time) error, check func(context.Context, *ByJwt) error, timerSweep *timersweep.Sweep) (*AuthorizationLease, error) {
+	return startAuthorizationLeaseWithAuthority(ctx, credential, closeTransport, publish, nil, check, timerSweep)
+}
+
+// publish and retire are the lease's connection authority, or nil for none.
+func startAuthorizationLeaseWithAuthority(ctx context.Context, credential *ByJwt, closeTransport func(int), publish func(context.Context, time.Time) error, retire func(context.Context) error, check func(context.Context, *ByJwt) error, timerSweep *timersweep.Sweep) (*AuthorizationLease, error) {
 	start := time.Now()
 	terminal := credential.AcceptUntil()
 	if credential.SessionId == nil && credential.RootClientId == nil && !rejectExpired() {
@@ -260,6 +280,12 @@ func startAuthorizationLeaseWithSweep(ctx context.Context, credential *ByJwt, cl
 		cancelPublish()
 		if err != nil {
 			if ctx.Err() != nil {
+				// the publication may have reached Redis before the caller ended
+				if retire != nil {
+					retireCtx, cancelRetire := context.WithTimeout(context.Background(), 2*time.Second)
+					_ = retire(retireCtx)
+					cancelRetire()
+				}
 				return nil, ErrAuthUnavailable
 			}
 			unchecked = true
@@ -270,7 +296,7 @@ func startAuthorizationLeaseWithSweep(ctx context.Context, credential *ByJwt, cl
 	// that source does not describe and no other covers yet, so they count as
 	// unknown.
 	leaseCtx, cancel := context.WithCancel(WithStateQuerySource(ctx, StateQueryUnknown))
-	lease := &AuthorizationLease{ctx: leaseCtx, cancel: cancel, state: authorizationLeaseState{deadline: deadline, generation: 1}, wake: make(chan struct{}, 1), terminal: terminal, credential: credential, closeTransport: closeTransport, publish: publish, check: check, started: start, admittedUnverified: unchecked, timerSweep: timerSweep}
+	lease := &AuthorizationLease{ctx: leaseCtx, cancel: cancel, state: authorizationLeaseState{deadline: deadline, generation: 1}, wake: make(chan struct{}, 1), terminal: terminal, credential: credential, closeTransport: closeTransport, publish: publish, retire: retire, check: check, started: start, admittedUnverified: unchecked, timerSweep: timerSweep}
 	go lease.runTimer()
 	go lease.runChecks()
 	return lease, nil
@@ -283,12 +309,36 @@ func checkLeaseCredential(ctx context.Context, credential *ByJwt) (err error) {
 	}()
 	return ValidateByJwtState(ctx, credential, true)
 }
+
+// Ends the lease: it stops renewing, then retires its connection authority.
+// When Close returns the authority is retired, by this call or an earlier one.
 func (self *AuthorizationLease) Close() {
+	self.stop()
+	self.retireAuthority()
+}
+
+// No recheck that has not yet renewed renews the lease or publishes its
+// authority after this.
+func (self *AuthorizationLease) stop() {
 	self.cancel()
 	self.stateLock.Lock()
 	self.state.closed = true
 	self.state.generation++
 	self.stateLock.Unlock()
+}
+
+// Only after stop. A publication already on its way when the lease stopped can
+// still reach Redis after the retirement; the retirement fences the generation
+// for good, so that publication publishes nothing (RetireConnectionAuthority).
+func (self *AuthorizationLease) retireAuthority() {
+	if self.retire == nil {
+		return
+	}
+	self.retireOnce.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = self.retire(ctx)
+	})
 }
 func (self *AuthorizationLease) Recheck() {
 	select {
@@ -308,8 +358,11 @@ func (self *AuthorizationLease) closeWithCause(code int) {
 			cause = "invalid"
 		}
 		sessionLeaseRetirements.WithLabelValues(cause).Inc()
-		self.Close()
+		self.stop()
+		// the transport closes at once; the retirement of its authority, a
+		// Redis write, follows
 		self.closeTransport(code)
+		self.retireAuthority()
 	})
 }
 
@@ -390,12 +443,10 @@ func (self *AuthorizationLease) runChecks() {
 				held := self.state.hold(time.Now(), self.terminal, generation)
 				deadline := self.state.deadline
 				self.stateLock.Unlock()
-				if held && self.publish != nil {
+				if held {
 					// best effort: dependent stream grants keep the endpoint
 					// while only the database is unavailable
-					ctx, cancel := context.WithTimeout(self.ctx, 2*time.Second)
-					_ = self.publish(ctx, deadline)
-					cancel()
+					self.publishAuthority(generation, deadline)
 				}
 				retry = time.After(self.retryDelay(retryInterval))
 				retryInterval = min(2*retryInterval, AuthorizationUnavailableRetryMaxInterval)
@@ -416,10 +467,8 @@ func (self *AuthorizationLease) runChecks() {
 		renewed := self.state.renew(start, time.Now(), self.terminal, generation)
 		deadline, closed := self.state.deadline, self.state.closed
 		self.stateLock.Unlock()
-		if renewed && self.publish != nil {
-			ctx, cancel := context.WithTimeout(self.ctx, 2*time.Second)
-			_ = self.publish(ctx, deadline)
-			cancel()
+		if renewed {
+			self.publishAuthority(generation, deadline)
 		}
 		if !renewed {
 			if closed && !self.terminal.IsZero() && !time.Now().Before(self.terminal) {
@@ -429,6 +478,21 @@ func (self *AuthorizationLease) runChecks() {
 			return
 		}
 	}
+}
+
+// Publishes the deadline that generation of the lease renewed or held, unless
+// the lease has stopped since.
+func (self *AuthorizationLease) publishAuthority(generation uint64, deadline time.Time) {
+	self.stateLock.Lock()
+	publish := self.publish
+	current := !self.state.closed && self.state.generation == generation
+	self.stateLock.Unlock()
+	if publish == nil || !current {
+		return
+	}
+	ctx, cancel := context.WithTimeout(self.ctx, 2*time.Second)
+	_ = publish(ctx, deadline)
+	cancel()
 }
 
 // Starts a connection's lease, as StartConnectionAuthorizationLease does, but
@@ -452,6 +516,17 @@ func (self *AuthorizationLease) Testing_InterposeRecheck(interpose func(check fu
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.check = interpose(self.check)
+}
+
+// Routes every later publication of the connection authority through
+// interpose(publish), so a test outside the package can hold a renewal's
+// publication. Admission has already published.
+func (self *AuthorizationLease) Testing_InterposePublish(interpose func(publish func(context.Context, time.Time) error) func(context.Context, time.Time) error) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.publish != nil {
+		self.publish = interpose(self.publish)
+	}
 }
 
 // Closes when the lease ends: when it retires its transport, or when the
