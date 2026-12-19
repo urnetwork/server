@@ -340,9 +340,10 @@ func (self *mailDnsSnapshot) repairInTx(ctx context.Context, tx server.PgTx, all
 		check.State, check.Reason = "propagating", "waiting_for_dns"
 		check.repairKind, check.repairPass = "", nil
 		check.store(ctx, tx, self.networkId)
-	}
-	if !backfill {
-		mailDnsEvent(ctx, tx, self.networkId, "repair", nil)
+		if !backfill {
+			target := mailDnsAuditTarget(self.networkId, check.id())
+			mailDnsTargetEvent(ctx, tx, self.networkId, "repair", &target, nil)
+		}
 	}
 	return len(desired), nil
 }

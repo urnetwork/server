@@ -56,10 +56,11 @@ func storeSmtpDmarcSourcesInTx(ctx context.Context, tx server.PgTx, report *smtp
 	var domains, prefixes, overrides []string
 	var counts []int64
 	var dkim, spf []bool
+	limits := DefaultMailDnsSettings()
 	for _, row := range sources {
-		bits := 48
+		bits := limits.ReportIPv6PrefixBits
 		if row.Prefix.Addr().Is4() {
-			bits = 24
+			bits = limits.ReportIPv4PrefixBits
 		}
 		if row.Prefix.Bits() != bits || row.MessageCount == 0 {
 			continue

@@ -24,6 +24,7 @@ import (
 // The sender path uses the same validators as the record check. It follows no
 // redirect and sends no envelope. A private name never reaches this transport.
 type mailDnsSender struct {
+	limits    *MailDnsSettings
 	transport http.RoundTripper
 	dial      func(context.Context, string, string) (net.Conn, error)
 	roots     *x509.CertPool
@@ -36,7 +37,7 @@ func (self *mailDnsReader) sender() *mailDnsSender {
 		if err != nil || port != "25" && port != "443" {
 			return nil, ErrMailDnsRefused
 		}
-		dialer := net.Dialer{Timeout: DefaultMailDnsSettings().CheckTimeout}
+		dialer := net.Dialer{Timeout: self.limits.effective().CheckTimeout}
 		for _, rrtype := range []uint16{dns.TypeA, dns.TypeAAAA} {
 			reply, err := self.ask(ctx, host, rrtype, self.validators[0], true)
 			if err != nil || reply == nil {
@@ -56,7 +57,7 @@ func (self *mailDnsReader) sender() *mailDnsSender {
 		}
 		return nil, errors.New("no reachable mail host")
 	}
-	return &mailDnsSender{dial: dial, transport: &http.Transport{DialContext: dial, DisableKeepAlives: true}}
+	return &mailDnsSender{limits: self.limits, dial: dial, transport: &http.Transport{DialContext: dial, DisableKeepAlives: true}}
 }
 
 // Read a bounded policy from the domain's MTA-STS host and check its hosts and lifetime.
@@ -74,8 +75,8 @@ func (self *mailDnsSender) policy(ctx context.Context, domain string, hosts []st
 	if err != nil || response.StatusCode != http.StatusOK || media != "text/plain" {
 		return "policy_type"
 	}
-	const policyLimit = 64 * 1024
-	body, err := io.ReadAll(io.LimitReader(response.Body, policyLimit+1))
+	policyLimit := self.limits.effective().PolicyMaxBytes
+	body, err := io.ReadAll(io.LimitReader(response.Body, int64(policyLimit)+1))
 	if err != nil || len(body) > policyLimit {
 		return "policy_size"
 	}

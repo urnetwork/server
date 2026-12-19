@@ -239,7 +239,11 @@ func TestComputeApiMountAnswersUnavailableWithoutTheLedger(t *testing.T) {
 			if w.Code != http.StatusServiceUnavailable || code != computeApiRefusalUnavailable || retryAfterMs != 60000 || retryAfter != "60" {
 				t.Errorf("%s with %q: %d %s %d %q", key, authorization, w.Code, code, retryAfterMs, retryAfter)
 			}
-			if w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("Content-Type") != "application/json" {
+			cache := "no-store"
+			if path == "/compute/tiers" {
+				cache = "private, no-store"
+			}
+			if w.Header().Get("Cache-Control") != cache || w.Header().Get("Content-Type") != "application/json" {
 				t.Errorf("%s: headers %v", key, w.Header())
 			}
 		}

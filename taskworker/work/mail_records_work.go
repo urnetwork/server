@@ -29,7 +29,7 @@ func scheduleMailRecords(clientSession *session.ClientSession, tx server.PgTx, p
 		return
 	}
 	task.ScheduleTaskInTx(tx, MailRecords, &MailRecordsArgs{Pass: pass}, clientSession,
-		task.RunOnce("mail_records"), task.RunAt(runAt), task.MaxTime(15*time.Minute))
+		task.RunOnce("mail_records"), task.RunAt(runAt), task.MaxTime(model.DefaultMailDnsSettings().WorkerTimeout))
 }
 
 // Begin a fresh pass at the current server time.
