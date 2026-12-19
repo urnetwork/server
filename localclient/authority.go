@@ -353,6 +353,8 @@ func (self *Authority) authNetworkClientAdmitted(ctx context.Context, args *conn
 
 func (self *Authority) RemoveNetworkClient(ctx context.Context, args *connect.RemoveNetworkClientArgs) (*connect.RemoveNetworkClientResult, error) {
 	ctx = session.WithStateQuerySource(ctx, session.StateQueryHostedRetire)
+	// its own window client: the removal's notices go to connect alone
+	ctx = model.WithClientRemovedOwnRetirement(ctx)
 	return server.HandleError2(func() (*connect.RemoveNetworkClientResult, error) {
 		if args == nil || server.Id(args.ClientId) == self.clientId || !self.ownsChild(ctx, server.Id(args.ClientId)) {
 			return nil, errors.New("local retirement requires an owned derived client")

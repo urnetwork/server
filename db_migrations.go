@@ -12476,6 +12476,13 @@ var migrations = []any{
 	// and the trigger on transfer_contract and its partitions keeps calling it.
 	newSqlMigration(providerUsageArchiveZeroByteSkipSql),
 
+	// What a wallet challenge was issued for, and to which network
+	// (wallet_auth_challenge_binding_schema.go): a payout wallet set takes only
+	// a challenge issued to its network for that purpose. Two nullable columns
+	// on a table of five-minute rows, added only when absent under a five-second
+	// lock bound; nothing is rewritten.
+	newSqlMigration(walletAuthChallengeBindingSchemaSql),
+
 	// A parent's active children, by the parent
 	// (db_network_client_active_child_index.go): the descendant walk reads
 	// only its parents' active children instead of their devices' history.

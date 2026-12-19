@@ -55,7 +55,8 @@ func TestEgressProbeDashboardChartsUrlDnsByResolver(t *testing.T) {
 		if panel.FieldConfig.Defaults.Unit != c.unit {
 			t.Errorf("panel %q shows %q, want %q", c.title, panel.FieldConfig.Defaults.Unit, c.unit)
 		}
-		if len(panel.Targets) != 1 || panel.Targets[0].Expr != c.expr {
+		// a recorded read stands for the raw query it records
+		if len(panel.Targets) != 1 || rawEquivalent(panel.Targets[0].Expr) != c.expr {
 			t.Errorf("panel %q reads %+v, want %s", c.title, panel.Targets, c.expr)
 		}
 		for _, word := range c.words {

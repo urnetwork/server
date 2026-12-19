@@ -359,6 +359,20 @@ type EgressIndexSettings struct {
 	// urnetwork_findproviders2_payout_group_reads counts each one.
 	// Non-positive logs none. Code only.
 	PayoutGroupReadFailureLogInterval time.Duration
+	// The most exits of one egress address a window and its answer may hold
+	// (provider_payout_diversity.go): exits whose fresh egress probes saw one
+	// address (one IPv4 address, or one IPv6 /64, by the keyed egress hash
+	// the unique-exit allocation compares) are one vantage point on the
+	// traffic, however many providers or networks they are, so the address
+	// is one more group of the payout diversity rule. One counts each
+	// address once (owner decision 2026-12-18, (c)): a fleet of a thousand
+	// providers on a dozen addresses fills a dozen slots of an answer, not
+	// the answer. The draws pick which exit of an address answers, in
+	// proportion to the exits' weights, so the exits of an address take
+	// turns across answers. The window's shortfall never raises it.
+	// Non-positive makes an address no group. The rule's kill switch,
+	// MaxProvidersPerPayoutGroup, turns it off too. Code only.
+	MaxProvidersPerEgressAddress int
 }
 
 // The format the score export writes its pages in.
@@ -464,6 +478,9 @@ func DefaultEgressIndexSettings() *EgressIndexSettings {
 		PayoutGroupShortfallMaxCount: 2,
 		// a failing process says so once a minute
 		PayoutGroupReadFailureLogInterval: time.Minute,
+		// one exit of an address per window and answer (owner decision
+		// 2026-12-18)
+		MaxProvidersPerEgressAddress: 1,
 	}
 }
 

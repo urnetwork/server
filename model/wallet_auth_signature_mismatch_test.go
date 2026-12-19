@@ -221,7 +221,7 @@ func TestAddWalletAuthSignatureMismatchIsCoded(t *testing.T) {
 		for _, chain := range walletChains {
 			userId, _, clientSession := authParityAccount(t, ctx, "mismatch-"+chain.name)
 			typed := chain.newSigner(t)
-			walletAuth := signedAcceptanceWalletChallenge(t, ctx, typed)
+			walletAuth := signedAddWalletChallengeForTest(t, ctx, typed, clientSession.ByJwt.NetworkId)
 			typedSignature := walletAuth.Signature
 
 			walletAuth.Signature = signedByAnotherAccount(t, chain, walletAuth.Message)

@@ -206,10 +206,11 @@ func TestSnSetWalletSignatureMismatchCode(t *testing.T) {
 	}
 }
 
-// The same refusal against a real challenge issued for the typed address: a
-// signature from another account is coded and leaves the challenge unused, so
-// the typed account's own signature over it still connects. A replay of that
-// signature is a wrong challenge now, refused as before with no code.
+// The same refusal against a real payout wallet challenge issued to the
+// network for the typed address: a signature from another account is coded
+// and leaves the challenge unused, so the typed account's own signature over
+// it still connects. A replay of that signature is a wrong challenge now,
+// refused as before with no code.
 func TestSnSetWalletSignatureMismatchOnIssuedChallenge(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -218,17 +219,20 @@ func TestSnSetWalletSignatureMismatchOnIssuedChallenge(t *testing.T) {
 		typedAddress, typedSign := testSnColdkey(t)
 		_, otherSign := testSnColdkey(t)
 
+		networkId := server.NewId()
 		blockchain := model.TAO.String()
+		purpose := model.WalletAuthChallengePurposeSnWallet
 		challenge := model.CreateWalletAuthChallenge(model.WalletAuthChallengeArgs{
 			WalletAddress: &typedAddress,
 			Blockchain:    &blockchain,
+			Purpose:       &purpose,
+			NetworkId:     &networkId,
 		}, ctx)
 		if challenge.Error != nil {
 			t.Fatalf("challenge: %s", challenge.Error.Message)
 		}
 		message := challenge.MessageTemplate
 
-		networkId := server.NewId()
 		clientSession := session.Testing_CreateClientSession(ctx, &session.ByJwt{
 			NetworkId: networkId,
 			UserId:    server.NewId(),

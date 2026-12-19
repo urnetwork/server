@@ -2465,6 +2465,9 @@ func replaceProxyExit(
 
 	var proxyIds []server.Id
 	var configJsons [][]byte
+	// the mirror's write window starts with the transaction that repins the
+	// config (setProxyDeviceConfigMirror)
+	configReadTime := server.NowUtc()
 	server.Tx(ctx, func(tx server.PgTx) {
 		next = nil
 		removed = false
@@ -2515,7 +2518,7 @@ func replaceProxyExit(
 	})
 	for i, proxyId := range proxyIds {
 		server.HandleError(func() {
-			setProxyDeviceConfigMirror(ctx, proxyId, configJsons[i])
+			setProxyDeviceConfigMirror(ctx, proxyId, configJsons[i], configReadTime)
 		})
 	}
 	if next != nil {

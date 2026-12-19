@@ -26,6 +26,19 @@
 // party with the network whose claim wallet it is. An exit belongs to all of
 // its groups and is left out when any of them is full.
 //
+// An egress address is a group too, of MaxProvidersPerEgressAddress exits
+// (owner decision 2026-12-18): the exits whose fresh egress probes saw one
+// address, one IPv4 address or one IPv6 /64 by the keyed egress hash the
+// unique-exit allocation compares (UniqueExitEgressKeys), are one vantage
+// point on the traffic, whoever operates them, and a destination sees them as
+// one exit. Counted once, a fleet of a thousand providers on a dozen addresses
+// fills at most a dozen slots of an answer. Which exit of an address answers
+// is the draw's pick, in proportion to the exits' weights, so the exits of an
+// address take turns across answers. A probe key is read with the exit's
+// other groups and trusted as long as the probe row keeps it
+// (ProviderEgressKeyRetention); an exit without a fresh key is its own
+// address. The window's shortfall never gives an address a second exit.
+//
 // The rule keeps each draw of a pool, not the finished answer: a draw leaves
 // out the candidates of full groups and draws again from the rest of its pool,
 // so a party that holds most of a pool keeps its one slot while the pool's
@@ -89,6 +102,7 @@ import (
 	"context"
 	"encoding/hex"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -120,8 +134,13 @@ var findProviders2PayoutGroupShortfall = prometheus.NewCounter(prometheus.Counte
 	Help: "Second exits of a payout party answered to selector-mode windows whose open slots distinct parties left uncovered",
 })
 
+var findProviders2SharedEgressDropped = prometheus.NewCounter(prometheus.CounterOpts{
+	Name: "urnetwork_findproviders2_shared_egress_dropped",
+	Help: "Drawn exits left out of provider discovery answers because the caller's window and the answer already held an exit of their egress address (MaxProvidersPerEgressAddress); also counted in urnetwork_findproviders2_payout_group_dropped",
+})
+
 func init() {
-	prometheus.MustRegister(findProviders2PayoutGroupReads, findProviders2PayoutGroupDegraded, findProviders2PayoutGroupDropped, findProviders2PayoutGroupShortfall)
+	prometheus.MustRegister(findProviders2PayoutGroupReads, findProviders2PayoutGroupDegraded, findProviders2PayoutGroupDropped, findProviders2PayoutGroupShortfall, findProviders2SharedEgressDropped)
 	server.OnReset(func() {
 		payoutGroupCache.clear()
 	})
@@ -139,13 +158,32 @@ const providerPayoutGroupUnverifiedKey = "unverified"
 // party that spans networks cannot add one in each answer of an outage.
 const providerPayoutGroupUnverifiedWindowKey = "unverified-window"
 
+// The prefix of an egress address's group key, before the hex of its keyed
+// egress hash.
+const providerPayoutGroupEgressKeyPrefix = "egress:"
+
+// The group key of a keyed egress hash (UniqueExitEgressKeys).
+func providerPayoutGroupEgressKey(egressKey []byte) string {
+	return providerPayoutGroupEgressKeyPrefix + hex.EncodeToString(egressKey)
+}
+
+// Whether the group is an egress address's.
+func isProviderPayoutGroupEgressKey(key string) bool {
+	return strings.HasPrefix(key, providerPayoutGroupEgressKeyPrefix)
+}
+
 // How many exits of a window and its answer the group may hold.
 func (self *EgressIndexSettings) payoutGroupMaxCount(key string) int {
-	switch key {
-	case providerPayoutGroupUnverifiedKey:
+	switch {
+	case key == providerPayoutGroupUnverifiedKey:
 		return self.PayoutGroupUnverifiedMaxCount
-	case providerPayoutGroupUnverifiedWindowKey:
+	case key == providerPayoutGroupUnverifiedWindowKey:
 		return self.PayoutGroupUnverifiedWindowMaxCount
+	case isProviderPayoutGroupEgressKey(key):
+		if self.MaxProvidersPerEgressAddress <= 0 {
+			return math.MaxInt
+		}
+		return self.MaxProvidersPerEgressAddress
 	default:
 		return self.MaxProvidersPerPayoutGroup
 	}
@@ -154,14 +192,21 @@ func (self *EgressIndexSettings) payoutGroupMaxCount(key string) int {
 // How many exits of a window and its answer the group may hold for the
 // window's shortfall (drawShortfall): a party's groups
 // PayoutGroupShortfallMaxCount, never fewer than MaxProvidersPerPayoutGroup,
-// and the unverified groups their own counts.
+// and the unverified and egress address groups their own counts.
 func (self *EgressIndexSettings) payoutGroupShortfallMaxCount(key string) int {
-	switch key {
-	case providerPayoutGroupUnverifiedKey, providerPayoutGroupUnverifiedWindowKey:
+	switch {
+	case key == providerPayoutGroupUnverifiedKey, key == providerPayoutGroupUnverifiedWindowKey, isProviderPayoutGroupEgressKey(key):
 		return self.payoutGroupMaxCount(key)
 	default:
 		return max(self.MaxProvidersPerPayoutGroup, self.PayoutGroupShortfallMaxCount)
 	}
+}
+
+// Whether one of the keys is an egress address group heldCounts fills.
+func (self *EgressIndexSettings) egressAddressFull(keys []string, heldCounts map[string]int) bool {
+	return slices.ContainsFunc(keys, func(key string) bool {
+		return isProviderPayoutGroupEgressKey(key) && self.payoutGroupMaxCount(key) <= heldCounts[key]
+	})
 }
 
 // One exit's operator network and the payout groups it belongs to.
@@ -171,19 +216,23 @@ type providerPayoutGroup struct {
 }
 
 // Each client's network, the network's subnet claim wallet and its selected
-// payout address, a wallet that is no longer active read as none. Only
-// top-level clients are grouped, as every exit is one: a child client (an
-// app's window client, a hosted proxy's client) holds no row, so it stands
-// alone. A request names its window members and the route takes no sign-in,
-// so grouping any client by its network would let anyone holding a window
-// client id find the exits of that client's network, and so the network, by
-// which of the exits it names the rule leaves out.
+// payout address, a wallet that is no longer active read as none, and the
+// keyed egress hashes of its probe observed since $2 (both secrets' while
+// the key secret rotates, so two exits keyed under different secrets still
+// meet in one group). Only top-level clients are grouped, as every exit is
+// one: a child client (an app's window client, a hosted proxy's client) holds
+// no row, so it stands alone. A request names its window members and the
+// route takes no sign-in, so grouping any client by its network would let
+// anyone holding a window client id find the exits of that client's network,
+// and so the network, by which of the exits it names the rule leaves out.
 const providerPayoutGroupsSql = `
 	SELECT
 		network_client.client_id,
 		network_client.network_id,
 		st_wallet.coldkey_pubkey,
-		account_wallet.wallet_address
+		account_wallet.wallet_address,
+		provider_egress_location.egress_key,
+		provider_egress_location.egress_key_alt
 	FROM network_client
 	LEFT JOIN st_wallet ON
 		st_wallet.network_id = network_client.network_id
@@ -193,6 +242,10 @@ const providerPayoutGroupsSql = `
 		account_wallet.wallet_id = payout_wallet.wallet_id AND
 		account_wallet.network_id = payout_wallet.network_id AND
 		account_wallet.active = true
+	LEFT JOIN provider_egress_location ON
+		provider_egress_location.client_id = network_client.client_id AND
+		provider_egress_location.egress_key IS NOT NULL AND
+		$2 <= provider_egress_location.egress_key_observed_at
 	WHERE
 		network_client.client_id = ANY($1::uuid[]) AND
 		network_client.source_client_id IS NULL
@@ -261,17 +314,21 @@ func payoutAddressGroupKey(address string) string {
 	return "address:" + address
 }
 
-// The payout groups of each client that has a row: its network and wallets,
-// then the coldkeys its settled epochs paid, up to the request settings'
-// PayoutGroupEarningEpochCount epochs. The read is two statements on one
-// connection, on a replica when one is attached: a wallet set a moment ago may
-// be missed, which only lets one answer through without it.
+// The payout groups of each client that has a row: its network, wallets and
+// egress address, then the coldkeys its settled epochs paid, up to the
+// request settings' PayoutGroupEarningEpochCount epochs. The read is two
+// statements on one connection, on a replica when one is attached: a wallet
+// set or a probe stored a moment ago may be missed, which only lets one
+// answer through without it.
 func readProviderPayoutGroups(ctx context.Context, clientIds []server.Id) (map[server.Id]providerPayoutGroup, error) {
 	clientPayoutGroups := map[server.Id]providerPayoutGroup{}
 	if len(clientIds) == 0 {
 		return clientPayoutGroups, nil
 	}
-	earningEpochCount := requestEgressIndexSettings().PayoutGroupEarningEpochCount
+	settings := requestEgressIndexSettings()
+	earningEpochCount := settings.PayoutGroupEarningEpochCount
+	egressAddressGroups := 0 < settings.MaxProvidersPerEgressAddress
+	minEgressKeyObservedAt := server.NowUtc().Add(-ProviderEgressKeyRetention)
 	return server.HandleError2(func() (map[server.Id]providerPayoutGroup, error) {
 		var readErr error
 		server.ReplicaDb(ctx, func(conn server.PgConn) {
@@ -307,7 +364,9 @@ func readProviderPayoutGroups(ctx context.Context, clientIds []server.Id) (map[s
 				var networkId server.Id
 				var coldkey []byte
 				var address *string
-				if err := rows.Scan(&clientId, &networkId, &coldkey, &address); err != nil {
+				var egressKey []byte
+				var egressKeyAlt []byte
+				if err := rows.Scan(&clientId, &networkId, &coldkey, &address, &egressKey, &egressKeyAlt); err != nil {
 					return err
 				}
 				add(clientId, networkId, "network:"+networkId.String())
@@ -317,8 +376,15 @@ func readProviderPayoutGroups(ctx context.Context, clientIds []server.Id) (map[s
 				if address != nil && strings.TrimSpace(*address) != "" {
 					add(clientId, networkId, payoutAddressGroupKey(*address))
 				}
+				if egressAddressGroups {
+					for _, key := range [][]byte{egressKey, egressKeyAlt} {
+						if 0 < len(key) {
+							add(clientId, networkId, providerPayoutGroupEgressKey(key))
+						}
+					}
+				}
 				return nil
-			}, clientIds)
+			}, clientIds, minEgressKeyObservedAt)
 			if readErr != nil || earningEpochCount <= 0 {
 				return
 			}
@@ -856,6 +922,9 @@ func (self *findProviders2PayoutRule) draw(
 				if full(group.keys) {
 					self.levelWithheldClientIds[clientId] = true
 					findProviders2PayoutGroupDropped.Inc()
+					if self.settings.egressAddressFull(group.keys, heldCounts) {
+						findProviders2SharedEgressDropped.Inc()
+					}
 					continue
 				}
 				for _, key := range group.keys {
@@ -1031,8 +1100,12 @@ func (self *findProviders2PayoutRule) drawShortfall(
 				continue
 			}
 			// a group its read showed full, as a party that spans networks
+			// or an egress address an exit of another party holds
 			if full(group.keys) {
 				findProviders2PayoutGroupDropped.Inc()
+				if self.settings.egressAddressFull(group.keys, heldCounts) {
+					findProviders2SharedEgressDropped.Inc()
+				}
 				continue
 			}
 			for _, key := range group.keys {

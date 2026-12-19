@@ -328,6 +328,7 @@ func AddAuth(
 		addWalletAuthArgs := &AddWalletAuthArgs{
 			WalletAuth: authArgs.WalletAuth,
 			UserId:     session.ByJwt.UserId,
+			NetworkId:  session.ByJwt.NetworkId,
 		}
 		err := useAddWalletAuthChallenge(addWalletAuthArgs, session.Ctx)
 		if err == nil {
@@ -800,6 +801,10 @@ func getSsoAuthsByUserAuth(
 type AddWalletAuthArgs struct {
 	UserId     server.Id       `json:"user_id"`
 	WalletAuth *WalletAuthArgs `json:"wallet_auth"`
+	// the signed-in network the wallet is added to, which its challenge must
+	// have been issued to (WalletAuthChallengePurposeAddSignIn); from the
+	// caller's session, never from a request body
+	NetworkId server.Id `json:"-"`
 }
 
 func addWalletAuth(
@@ -824,18 +829,21 @@ func useAddWalletAuthChallenge(
 	if err := validateWalletAuth(addWalletAuth.WalletAuth); err != nil {
 		return err
 	}
-	// Adding a wallet is proof of key possession, so it takes the same
-	// server-issued single-use challenge as wallet login and network create:
-	// the signed message must be the exact text issued by
-	// POST /auth/wallet-challenge (challenge value + timestamp), unexpired and
-	// unused. A signature over any other text is rejected here so a captured
-	// signature cannot be replayed to bind the wallet to another account.
+	// Adding a wallet is proof of key possession: the signed message must be
+	// the exact text of a single-use challenge issued by
+	// POST /auth/wallet-challenge for adding a sign-in (purpose "add") to this
+	// network, unexpired and unused. A sign-in challenge, which anyone can ask
+	// for their own wallet, another network's, or a signature over any other
+	// text is refused, so neither a wallet signed for someone else nor a
+	// captured signature can be added to this account.
 	walletAuth := addWalletAuth.WalletAuth
 	useResult, useErr := UseWalletAuthChallenge(&UseWalletAuthChallengeArgs{
 		Blockchain: walletAuth.Blockchain,
 		PublicKey:  walletAuth.PublicKey,
 		Message:    walletAuth.Message,
 		Signature:  walletAuth.Signature,
+		Purpose:    WalletAuthChallengePurposeAddSignIn,
+		NetworkId:  &addWalletAuth.NetworkId,
 	}, ctx)
 	if useErr != nil {
 		return useErr
@@ -846,6 +854,10 @@ func useAddWalletAuthChallenge(
 		return errWalletSignatureMismatch
 	}
 	if !useResult.Valid {
+		if useResult.NotIssuedForThisUse {
+			// an app from before add challenges asks for a sign-in challenge
+			return errors.New("403 " + walletAuthAddChallengeNotIssuedMessage)
+		}
 		if useResult.Error != nil {
 			return errors.New(useResult.Error.Message)
 		}
@@ -853,6 +865,11 @@ func useAddWalletAuthChallenge(
 	}
 	return nil
 }
+
+// the refusal of a wallet add whose challenge was not issued to this network
+// for adding a sign-in: a sign-in challenge, a payout wallet challenge or
+// another network's
+const walletAuthAddChallengeNotIssuedMessage = "This wallet challenge was not issued to this account for adding a sign-in. Update the app to add a wallet sign-in."
 
 // Adds a wallet whose challenge was spent (useAddWalletAuthChallenge) in the
 // caller's transaction (addWalletAuth's, or AddAuth's addAuthWithinBudget),

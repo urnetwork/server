@@ -1254,15 +1254,7 @@ func removeDeletedNetworkClients(
 		})
 	})
 	if 0 < len(proxyIds) {
-		server.Redis(ctx, func(r server.RedisClient) {
-			_, err := r.Pipelined(ctx, func(pipe redis.Pipeliner) error {
-				for _, proxyId := range proxyIds {
-					pipe.Del(ctx, proxyDeviceConfigKey(proxyId))
-				}
-				return nil
-			})
-			server.Raise(err)
-		})
+		removeProxyDeviceConfigMirrors(ctx, proxyIds)
 		clearReleasedProxyEgress(ctx, released)
 	}
 

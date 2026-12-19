@@ -266,9 +266,17 @@ An isolated client:
   disconnect marker (no marker, so the client is not reported as recently
   disconnected), advances the mutation fence, bumps the version, and moves a
   connected client to the proxy zset with its remaining ttl. Returning to
-  default removes it from the proxy zset. Either way the client's resident record
-  is retired, so its poll closes it and the next connection registers with the
-  new group.
+  default removes it from the proxy zset (`returnNetworkPeerToDefault`). Either
+  way the client's resident record is retired, so its poll closes it and the
+  next connection registers with the new group.
+- A registration of the old group can still be on its way at a change: the
+  resident's heartbeat polled its record before the retirement, or the
+  connection's announce read the old group before the commit. Each move marks
+  the registry the client left (`{np_<network>}left_<group>:<client>`, 10
+  minutes) and clears the mark of the group it joined, in the same script. The
+  left registry's add refuses the client while the mark is set, so the late
+  registration adds nothing and the client is never counted twice; the joined
+  registry takes it at once, and so does a change back.
 - The heartbeat's re-add path re-lists only a client still in the default group,
   so a heartbeat racing an isolation cannot list the client again.
 

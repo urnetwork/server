@@ -827,6 +827,9 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 			leaveRegistrationGate = sync.OnceFunc(leave)
 			defer leaveRegistrationGate()
 		}
+		// the proxy device config mirror's write window starts with the
+		// transaction (setProxyDeviceConfigMirror)
+		proxyDeviceConfigReadTime := server.NowUtc()
 		server.Tx(clientSession.Ctx, func(tx server.PgTx) {
 			server.Raise(session.LockSessionLifecycle(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId, false))
 			if !validateParent {
@@ -1296,7 +1299,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 					countProxyOpenVpnProfileRequest(proxyOpenVpnOpCreate, proxyOpenVpnResultOk)
 				}
 				server.HandleError(func() {
-					setProxyDeviceConfigMirror(clientSession.Ctx, proxyClient.ProxyId, proxyDeviceConfigJson)
+					setProxyDeviceConfigMirror(clientSession.Ctx, proxyClient.ProxyId, proxyDeviceConfigJson, proxyDeviceConfigReadTime)
 				})
 				server.HandleError(func() {
 					publishProxyClient(clientSession.Ctx, proxyClient)
@@ -1964,8 +1967,13 @@ func deactivatePrewalkedNetworkClientsCountedInTx(ctx context.Context, tx server
 		return 0, 0, err
 	}
 	// the connect and proxy processes close what they hold of the clients, and
-	// the clients' counterparties close their contracts (CLIENTCLOSE.md)
-	addClientsRemovedPostCommit(ctx, tx, deactivatedClientIds)
+	// the clients' counterparties close their contracts (CLIENTCLOSE.md). The
+	// connect processes are the ones the clients are connected to now.
+	processChannels, err := clientRemovedProcessChannelsInTx(ctx, tx, deactivatedClientIds)
+	if err != nil {
+		return 0, 0, err
+	}
+	addClientsRemovedPostCommit(ctx, tx, deactivatedClientIds, processChannels)
 	return lockedCount, deactivatedCount, nil
 }
 
@@ -5903,7 +5911,8 @@ func clearReleasedProxyEgress(ctx context.Context, released []releasedProxyEgres
 }
 
 // removeProxyDeviceConfigsForClientIds deletes the proxy device configs of the
-// given clients and their redis mirrors, returning the removed proxy ids.
+// given clients and their redis mirrors (removeProxyDeviceConfigMirrors),
+// returning the removed proxy ids.
 func removeProxyDeviceConfigsForClientIds(ctx context.Context, clientIds []server.Id) []server.Id {
 	removedProxyIds := []server.Id{}
 	for chunk := range slices.Chunk(clientIds, removeCascadeChunkCount) {
@@ -5932,17 +5941,7 @@ func removeProxyDeviceConfigsForClientIds(ctx context.Context, clientIds []serve
 		removedProxyIds = append(removedProxyIds, chunkProxyIds...)
 	}
 
-	server.Redis(ctx, func(r server.RedisClient) {
-		for chunk := range slices.Chunk(removedProxyIds, removeRedisCleanupChunkCount) {
-			_, err := r.Pipelined(ctx, func(pipe redis.Pipeliner) error {
-				for _, proxyId := range chunk {
-					pipe.Del(ctx, proxyDeviceConfigKey(proxyId))
-				}
-				return nil
-			})
-			server.Raise(err)
-		}
-	})
+	removeProxyDeviceConfigMirrors(ctx, removedProxyIds)
 
 	return removedProxyIds
 }
@@ -6344,12 +6343,7 @@ func sweepOrphanProxyDeviceConfigs(ctx context.Context, startKey []any, maxRowCo
 			})
 		}, server.TxReadCommitted)
 
-		server.Redis(ctx, func(r server.RedisClient) {
-			for _, proxyId := range orphanProxyIds {
-				err := r.Del(ctx, proxyDeviceConfigKey(proxyId)).Err()
-				server.Raise(err)
-			}
-		})
+		removeProxyDeviceConfigMirrors(ctx, orphanProxyIds)
 		removeProxyClientData(ctx, orphanProxyIds)
 
 		removedCount += int64(len(orphanProxyIds))
