@@ -313,11 +313,17 @@ func smtpTlsReportSignals(report *smtpedgeservice.SmtpAggregateReport, signals [
 
 // Store an ordinary aggregate or managed sources without any TLS check evidence.
 func insertSmtpAggregate(ctx context.Context, report *smtpedgeservice.SmtpAggregateReport, tokenOwner server.Id, sources []smtpedgeservice.SmtpDmarcSource) (bool, error) {
-	return insertSmtpAggregateWithSignals(ctx, report, tokenOwner, sources, nil)
+	return storeSmtpAggregate(ctx, report, tokenOwner, sources, nil, nil)
 }
 
-// Record a deduplicated aggregate, its source rows and any due check in one transaction.
-func insertSmtpAggregateWithSignals(ctx context.Context, report *smtpedgeservice.SmtpAggregateReport, tokenOwner server.Id, sources []smtpedgeservice.SmtpDmarcSource, signals []bool) (inserted bool, returnErr error) {
+// Keep the per-policy TLS evidence independent of any guided claim.
+func insertSmtpAggregateWithSignals(ctx context.Context, report *smtpedgeservice.SmtpAggregateReport, tokenOwner server.Id, sources []smtpedgeservice.SmtpDmarcSource, signals []bool) (bool, error) {
+	return storeSmtpAggregate(ctx, report, tokenOwner, sources, signals, nil)
+}
+
+// Record a deduplicated aggregate, its guided claims, any managed source
+// rows and any due check in one transaction.
+func storeSmtpAggregate(ctx context.Context, report *smtpedgeservice.SmtpAggregateReport, tokenOwner server.Id, sources []smtpedgeservice.SmtpDmarcSource, signals []bool, guided []string) (inserted bool, returnErr error) {
 	if !server.SidecarMg5Linked() {
 		returnErr = ErrSmtpReportUnlinked
 		return
@@ -355,7 +361,7 @@ func insertSmtpAggregateWithSignals(ctx context.Context, report *smtpedgeservice
 	}
 	server.Tx(ctx, func(tx server.PgTx) {
 		// a retried attempt starts over
-		inserted = false
+		inserted, returnErr = false, nil
 		server.RaisePgResult(tx.Exec(
 			ctx,
 			`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
@@ -369,6 +375,10 @@ func insertSmtpAggregateWithSignals(ctx context.Context, report *smtpedgeservice
 			report.ReportId,
 		).Scan(&stored))
 		if stored {
+			return
+		}
+		if guided != nil && !mailDnsGuidedClaimsInTx(ctx, tx, tokenOwner, guided, rows, report.ArrivalTime) {
+			returnErr = ErrSmtpRowRefused
 			return
 		}
 		server.RaisePgResult(tx.Exec(
