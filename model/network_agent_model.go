@@ -12,10 +12,13 @@ package model
 //
 // The per-source limit. A sign-up with no purchase gets the free plan under
 // today's per-source limit, unchanged. A sign-up that buys in the same flow,
-// by an x402 payment that settles, is not counted against it, so agents behind
-// shared cloud addresses can join; paid sign-ups have a daily budget of their
-// own across all sources (AgentSignupSettings.PaidDailyMax), alarmed when
-// reached. Neither keeps an address: the budget counts network_agent rows.
+// by an x402 payment that settles, for a sku of at least the minimum
+// (controller X402SkipSignupLimitMinUsd, $3; owner 2026-12-20: "Minimum $3 to
+// skip limit"), is not counted against it, so agents behind shared cloud
+// addresses can join; a cheaper sku is under the limit, as a free sign-up is.
+// Paid sign-ups have a daily budget of their own across all sources
+// (AgentSignupSettings.PaidDailyMax), alarmed when reached. Neither keeps an
+// address: the budget counts network_agent rows.
 
 import (
 	"context"

@@ -12,17 +12,22 @@ package controller
 //	               JSON body: {error, reason, sku_id, x402 (v1 terms),
 //	               payment_required (v2 terms)}
 //	a payment      once the sign-up's wallet challenge (or seedphrase path) is
-//	               proven, and in place of the per-source limit, the paid
-//	               sign-ups' daily budget is checked and the payment is
-//	               verified; the network is created, marked agent_only and
-//	               paid; then the payment settles and the sku is granted to
-//	               the network (settleAgentPaidSignup)
+//	               proven, the paid sign-ups' daily budget is checked and the
+//	               payment is verified, in place of the per-source limit for a
+//	               sku of at least X402SkipSignupLimitMinUsd ($3), and before
+//	               it for a cheaper one; the network is created, marked
+//	               agent_only and paid; then the payment settles and the sku is
+//	               granted to the network (settleAgentPaidSignup)
 //
 // The budget is a setting (model.AgentSignupSettings.PaidDailyMax), counted
 // from network_agent across all sources, so no address is kept; a sign-up past
 // it is refused before its payment settles, and counted on
 // urnetwork_agent_signups_total{result="paid_budget_refused"}, the alarm's
-// series. A free agent sign-up is under today's per-source limit, unchanged.
+// series. A free agent sign-up is under today's per-source limit, unchanged,
+// and so is a paid one for a sku under the minimum (owner 2026-12-20: "Minimum
+// $3 to skip limit"): data_256gib at $0.75 would otherwise buy a network past
+// the limit for less than a dollar. Refused by the limit, it takes no money:
+// its payment was only verified.
 //
 // The payment settles only once the network committed (paid means
 // delivered). A sign-up that makes no network, whether refused (the wallet
@@ -169,7 +174,7 @@ func prepareAgentPaidSignup(networkCreate *model.NetworkCreateArgs, clientSessio
 		}
 		paid.verified = verified
 		return nil
-	})
+	}, x402SkuSkipsSignupLimit(sku))
 	return paid, nil
 }
 

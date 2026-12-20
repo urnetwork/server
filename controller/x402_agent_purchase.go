@@ -13,8 +13,13 @@ package controller
 //	             in the body, the v2 terms declaring the Bazaar's discovery
 //	             extension and the service's metadata, a PNG icon among it
 //	a payment    within the paid sign-ups' daily budget (refused before payment
-//	             when it is reached), the payment is verified; an agent-only
-//	             network is made, bound to the paying wallet
+//	             when it is reached), the payment is verified; for a sku under
+//	             X402SkipSignupLimitMinUsd ($3), the source's per-source
+//	             sign-up limit is checked, as a free sign-up's is, and a
+//	             source past it is refused 429 with nothing settled (owner
+//	             2026-12-20: "Minimum $3 to skip limit"), while a sku of at
+//	             least the minimum skips the limit; an agent-only network is
+//	             made, bound to the paying wallet
 //	             (model.CreateX402AgentNetwork); only then does the payment
 //	             settle, and its settle transaction is bound to the network,
 //	             once (model.BindX402AgentNetworkTransaction); the sku is
@@ -45,6 +50,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/urnetwork/glog"
@@ -52,6 +58,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
+	"github.com/urnetwork/server/session"
 )
 
 // The agents' sku routes: /x402/agent/<sku>.
@@ -297,7 +304,7 @@ func X402AgentPurchaseHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	resource := x402AgentRoutePrefix + skuId
 	if r.Header.Get("Authorization") == "" {
-		x402UnauthenticatedPurchase(w, r, purchase, resource)
+		x402UnauthenticatedPurchase(w, r, clientSession, purchase, resource)
 		return
 	}
 	x402AuthenticatedPurchase(w, r, clientSession, purchase, resource)
@@ -305,7 +312,7 @@ func X402AgentPurchaseHandler(w http.ResponseWriter, r *http.Request) {
 
 // A purchase with no credential: quoted, or paid, making an agent-only
 // network (the file header).
-func x402UnauthenticatedPurchase(w http.ResponseWriter, r *http.Request, purchase *X402PurchaseArgs, resource string) {
+func x402UnauthenticatedPurchase(w http.ResponseWriter, r *http.Request, clientSession *session.ClientSession, purchase *X402PurchaseArgs, resource string) {
 	sku := X402SkuById(purchase.SkuId)
 	if sku == nil {
 		http.Error(w, fmt.Sprintf("Unknown x402 sku: %s.", purchase.SkuId), http.StatusBadRequest)
@@ -354,6 +361,18 @@ func x402UnauthenticatedPurchase(w http.ResponseWriter, r *http.Request, purchas
 		glog.Infof("[agent]x402 purchase without an account failed: %s\n", err)
 		writeX402PurchaseError(w, err)
 		return
+	}
+	// a sku under the minimum makes its network under the source's sign-up
+	// limit, as a free sign-up does: checked once the payment verified, so a
+	// payment mistake spends no source budget, and before anything settles,
+	// so a refusal takes no money (owner 2026-12-20: "Minimum $3 to skip
+	// limit"). A sku of at least the minimum skips it (Q-AG-3).
+	if !x402SkuSkipsSignupLimit(sku) {
+		if err := model.CheckWalletNetworkCreateRateLimit(r.Context(), clientSession); err != nil {
+			glog.Infof("[agent]x402 purchase without an account of %s: the source's sign-up limit refused it; nothing was charged\n", sku.SkuId)
+			x402WriteSignupSourceLimited(w, err)
+			return
+		}
 	}
 	network, err := model.CreateX402AgentNetwork(r.Context(), verified.payer(), verified.prepared.network, server.NowUtc())
 	if err != nil {
@@ -423,6 +442,28 @@ func x402UnauthenticatedPurchase(w http.ResponseWriter, r *http.Request, purchas
 	}
 	model.CountAgentSignup(model.AgentSignupResultPaid)
 	x402AnswerAgentPurchase(w, ctx, sku, network, verified, settleResponse, granted)
+}
+
+// Answers an agent's purchase with no account that its source's sign-up
+// limit refused (err, the limit's 429): 429 with the limit's Retry-After, as
+// a sign-up is answered, in JSON with the reason, and how to buy anyway.
+func x402WriteSignupSourceLimited(w http.ResponseWriter, err error) {
+	var rateLimit interface{ RetryAfterSeconds() int }
+	if errors.As(err, &rateLimit) && 0 < rateLimit.RetryAfterSeconds() {
+		w.Header().Set("Retry-After", strconv.Itoa(rateLimit.RetryAfterSeconds()))
+	}
+	message := fmt.Sprintf(
+		"%s Nothing was charged. Without an account, a sku of $%.2f or more skips this limit; or sign in and buy this sku for your network.",
+		strings.TrimPrefix(err.Error(), fmt.Sprintf("%d ", http.StatusTooManyRequests)),
+		X402SkipSignupLimitMinUsd,
+	)
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusTooManyRequests)
+	json.NewEncoder(w).Encode(map[string]string{
+		"error":  message,
+		"reason": "source_limit",
+	})
 }
 
 // Answers a payment whose settle transaction made another network, or bought

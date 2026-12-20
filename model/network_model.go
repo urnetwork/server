@@ -147,15 +147,19 @@ type NetworkCreateArgs struct {
 	Agent bool `json:"agent,omitempty"`
 	// A paid agent sign-up (Q-AG-3): an x402 payment for a sku, bought in the
 	// same flow. It is verified before the network is created, settles once
-	// the network committed and is granted to it, and the sign-up skips the
-	// per-source limit under the paid sign-ups' own daily budget
-	// (controller/agent_signup.go).
+	// the network committed and is granted to it, and the sign-up is under the
+	// paid sign-ups' own daily budget. A sku of at least the controller's
+	// minimum skips the per-source limit; a cheaper one is under it too, as a
+	// free sign-up is (controller/agent_signup.go).
 	AgentPayment *NetworkCreateAgentPayment `json:"agent_payment,omitempty"`
 
-	// the paid admission the controller sets for a paid agent sign-up: run in
-	// place of the per-source limit (networkCreateSourceAdmission). It
-	// verifies the payment and moves no money.
+	// the paid admission the controller sets for a paid agent sign-up
+	// (networkCreateSourceAdmission). It verifies the payment and moves no
+	// money.
 	agentPaidAdmission func(ctx context.Context) error
+	// the paid sign-up's sku costs at least the minimum to skip the
+	// per-source limit (owner 2026-12-20: "Minimum $3 to skip limit")
+	agentPaidSkipsSourceLimit bool
 }
 
 // A paid agent sign-up's x402 payment: the sku it buys, and the base64 x402
@@ -169,22 +173,35 @@ type NetworkCreateAgentPayment struct {
 	Network string `json:"network,omitempty"`
 }
 
-// Sets the paid admission of a paid agent sign-up, which the controller runs
-// in place of the per-source limit once the sign-up's credentials are proven.
-func (self *NetworkCreateArgs) SetAgentPaidAdmission(admit func(ctx context.Context) error) {
+// Sets the paid admission of a paid agent sign-up, which runs once the
+// sign-up's credentials are proven. skipsSourceLimit is true when its sku
+// costs at least the minimum to skip the per-source limit: the paid admission
+// runs in place of the limit. Otherwise the sign-up is under the limit too,
+// once its payment verified.
+func (self *NetworkCreateArgs) SetAgentPaidAdmission(admit func(ctx context.Context) error, skipsSourceLimit bool) {
 	self.agentPaidAdmission = admit
+	self.agentPaidSkipsSourceLimit = skipsSourceLimit
 }
 
 // The source budget a seedphrase or wallet sign-up spends: the per-source
-// limit, or for a paid agent sign-up its paid admission instead (Q-AG-3:
-// "free under the limit, paid skips it").
+// limit; for a paid agent sign-up its paid admission, which skips the limit
+// only for a sku of at least the minimum (Q-AG-3: "free under the limit, paid
+// skips it"; owner 2026-12-20: "Minimum $3 to skip limit"). A cheaper paid
+// sign-up is under its paid admission and then the limit, as a free sign-up
+// is: the payment verified, so a payment mistake spends no source budget, and
+// nothing settled, so a refusal by the limit takes no money.
 func networkCreateSourceAdmission(
 	networkCreate *NetworkCreateArgs,
 	clientSession *session.ClientSession,
 	checkSourceLimit func(ctx context.Context, clientSession *session.ClientSession) error,
 ) error {
 	if networkCreate.Agent && networkCreate.agentPaidAdmission != nil {
-		return networkCreate.agentPaidAdmission(clientSession.Ctx)
+		if err := networkCreate.agentPaidAdmission(clientSession.Ctx); err != nil {
+			return err
+		}
+		if networkCreate.agentPaidSkipsSourceLimit {
+			return nil
+		}
 	}
 	return checkSourceLimit(clientSession.Ctx, clientSession)
 }
@@ -490,7 +507,8 @@ func networkCreateWithSeedphraseSettings(
 
 		// the source's budgets: 5 seedphrase accounts per address bucket per
 		// day, and its /24 or /48 network's (network_create_source_limit.go);
-		// a paid agent sign-up's paid admission instead
+		// a paid agent sign-up's paid admission, in place of them for a sku
+		// of at least the minimum (networkCreateSourceAdmission)
 		if err := networkCreateSourceAdmission(&networkCreate, clientSession, CheckNetworkCreateRateLimit); err != nil {
 			return nil, err
 		}
