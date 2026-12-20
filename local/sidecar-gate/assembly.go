@@ -276,6 +276,31 @@ func runAssembly(ctx context.Context, root string, settings *assemblySettings) *
 	if err := copyTree(source, scratchSource); err != nil {
 		return fail("copying design/source: %v", err)
 	}
+	// validate10.py also reads Cathedral owner decisions outside design/source.
+	// Copy only that regular file. Older assemblies may have no report.
+	reports := filepath.Join(sidecarDirectory, "design", "reports")
+	if info, err := os.Lstat(reports); err == nil {
+		if !info.IsDir() {
+			return fail("%s is not a directory", reports)
+		}
+		report := filepath.Join(reports, "Cathedral enclave integration.md")
+		if info, err := os.Lstat(report); err == nil {
+			if !info.Mode().IsRegular() {
+				return fail("%s is not a regular file", report)
+			}
+			target := filepath.Join(scratch, "design", "reports")
+			if err := os.Mkdir(target, 0o700); err != nil {
+				return fail("%v", err)
+			}
+			if err := copyTree(report, filepath.Join(target, filepath.Base(report))); err != nil {
+				return fail("copying Cathedral report: %v", err)
+			}
+		} else if !os.IsNotExist(err) {
+			return fail("%v", err)
+		}
+	} else if !os.IsNotExist(err) {
+		return fail("%v", err)
+	}
 	research := filepath.Join(sidecarDirectory, filepath.FromSlash(assemblyResearchPath))
 	if _, err := os.Stat(research); err == nil {
 		if err := os.Symlink(research, filepath.Join(scratch, filepath.FromSlash(assemblyResearchPath))); err != nil {
@@ -287,7 +312,8 @@ func runAssembly(ctx context.Context, root string, settings *assemblySettings) *
 		return fail("%v", err)
 	}
 	for _, entry := range entries {
-		if entry.Name() == "design" || entry.Name() == assemblyBuiltName || strings.HasPrefix(entry.Name(), ".") {
+		// build.sh writes both outputs beside each other. Neither may point back to the checkout.
+		if entry.Name() == "design" || entry.Name() == assemblyBuiltName || entry.Name() == "DESIGN-DEFER.md" || strings.HasPrefix(entry.Name(), ".") {
 			continue
 		}
 		if err := os.Symlink(filepath.Join(sidecarDirectory, entry.Name()), filepath.Join(scratch, entry.Name())); err != nil {
