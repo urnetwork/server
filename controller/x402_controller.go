@@ -89,6 +89,15 @@ const (
 	X402SkuData256Gib = "data_256gib"
 )
 
+// The least a sku costs for the purchase that makes a network with it, a paid
+// agent sign-up or an agent's purchase with no account, to skip the per-source
+// sign-up limit (owner 2026-12-20: "Minimum $3 to skip limit"). A cheaper sku,
+// such as data_256gib at $0.75, makes its network under the per-source limit
+// as a free sign-up does, and a purchase signed in to a network is under no
+// sign-up limit. The paid sign-ups' daily budget holds either way. Compared
+// in nano cents, as the prices are (x402SkuSkipsSignupLimit).
+const X402SkipSignupLimitMinUsd = 3.0
+
 // UsdcDecimals is the atomic-unit scale for USDC. Terms quote integer atomic units,
 // so $5.00 is "5000000".
 const UsdcDecimals = 6
@@ -526,6 +535,15 @@ func x402SkusForConfig(c *X402Config) []*X402Sku {
 	skus = append(skus, x402AgentSkusForConfig(c)...)
 
 	return skus
+}
+
+// Whether the purchase that makes a network with sku skips the per-source
+// sign-up limit: sku costs at least X402SkipSignupLimitMinUsd. Both sides are
+// compared in nano cents (model.UsdToNanoCents, 1e9 a dollar), as the prices
+// are recorded and capped, so a price pro.yml writes as 3 or 3.00 is at the
+// minimum, whatever float the yaml parse makes of it.
+func x402SkuSkipsSignupLimit(sku *X402Sku) bool {
+	return sku != nil && model.UsdToNanoCents(X402SkipSignupLimitMinUsd) <= model.UsdToNanoCents(sku.PriceUsd)
 }
 
 func x402SkuByIdForConfig(c *X402Config, skuId string) *X402Sku {
@@ -2251,7 +2269,7 @@ func X402PurchaseHandler(w http.ResponseWriter, r *http.Request) {
 			// a probe with no body is quoted the agents' first offer
 			purchase.SkuId = model.TeamX402SkuMonth
 		}
-		x402UnauthenticatedPurchase(w, r, purchase, x402PurchaseResource)
+		x402UnauthenticatedPurchase(w, r, clientSession, purchase, x402PurchaseResource)
 		return
 	}
 	if purchase.SkuId == "" {

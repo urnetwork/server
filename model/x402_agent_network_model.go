@@ -14,7 +14,8 @@ package model
 // grant's own, x402_controller.go). A replay of the payment finds that row,
 // or the transaction's purchase, and binds and answers nothing: one
 // settlement, one network. The paid sign-ups' daily budget counts it, as any
-// paid agent sign-up; the per-source limit doesn't (Q-AG-3).
+// paid agent sign-up; the per-source limit counts it only for a sku under the
+// minimum to skip it (Q-AG-3; owner 2026-12-20: "Minimum $3 to skip limit").
 //
 // The agent gets the network's seedphrase and an agent key once, in the
 // purchase's answer (CreateAgentKeyForNetwork); nothing stores either in a
