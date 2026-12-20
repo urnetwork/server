@@ -6,6 +6,7 @@ package oauth
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/urnetwork/connect"
@@ -29,6 +30,15 @@ func TestRegisterClientRefusesSchemesTheBrowserRuns(t *testing.T) {
 			"invalid",
 			"//evil.example/cb",
 			"urn:ietf:wg:oauth:2.0:oob",
+			// operating system actions, and URnetwork's own app
+			"ms-msdt:/id",
+			"intent://callback",
+			"mailto:someone@client.example",
+			"x-apple.systempreferences:com.apple.preference.security",
+			"urnetwork://oauth/apple",
+			"UR://oauth/apple",
+			// not a well formed scheme
+			"cursor_agent://callback",
 		} {
 			// inferred native, and declared native
 			for _, applicationType := range []string{"", ApplicationTypeNative} {
@@ -50,6 +60,7 @@ func TestRegisterClientRefusesSchemesTheBrowserRuns(t *testing.T) {
 			"com.example.app:/oauth/callback",
 			"workbuddy://workbuddy/mcp/custom-mcp%3Aurnetwork/oauth/callback",
 			"workbuddy-ai://workbuddy/mcp/custom-mcp%3Aurnetwork/oauth/callback",
+			"cursor-agent://oauth/callback",
 		} {
 			client, _, err := RegisterClient(ctx, &clientMetadataDocument{
 				RedirectUris: []string{redirectUri},
@@ -103,5 +114,45 @@ func TestRegisteredJavascriptRedirectIsRefusedAtEveryStep(t *testing.T) {
 			Resource:     testResource,
 		})
 		connect.AssertEqual(t, err != nil, true)
+	})
+}
+
+// A native client that registers a new private-use scheme with no dot, as an
+// mcp client does through dynamic registration, was refused at registration
+// ("unsupported scheme"). It now gets through every step: the consent
+// screen's validation, the approval, and the token exchange, where only its
+// pkce verifier redeems the code. Issuing the tokens needs the signing key
+// (TestAuthorizationCodeExchange covers it), so the exchange here is one with a
+// wrong verifier: past the redirect uri check, and refused by pkce.
+func TestNewClientSchemeIsAcceptedAtEveryStep(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+
+		redirectUri := "cursor-agent://oauth/callback"
+		client, _, err := RegisterClient(ctx, &clientMetadataDocument{
+			ClientName:   "Agent",
+			RedirectUris: []string{redirectUri},
+		})
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, client.ApplicationType, ApplicationTypeNative)
+		user := testAuthorizingUser(t, ctx)
+		request := testAuthorizationRequest(client, []string{ScopeMcpRead})
+
+		// what the consent page asks before it shows the screen
+		_, err = ValidateAuthorizationRequest(ctx, request)
+		connect.AssertEqual(t, err, nil)
+
+		code, err := Authorize(ctx, request, user)
+		connect.AssertEqual(t, err, nil)
+
+		_, err = ExchangeCode(ctx, &ExchangeCodeArgs{
+			Code:         code,
+			ClientId:     client.ClientId,
+			RedirectUri:  redirectUri,
+			CodeVerifier: "wrong-verifier-wrong-verifier-wrong-verifier",
+			Resource:     testResource,
+		})
+		connect.AssertEqual(t, errors.Is(err, ErrInvalidGrant), true)
+		connect.AssertEqual(t, strings.Contains(err.Error(), ErrPkceFailed.Error()), true)
 	})
 }
