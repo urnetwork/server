@@ -226,6 +226,13 @@ the existing progress fields and optional SN textfile metrics separately from
 the missing server-monitor ingestion and V2 replay coverage. The provisional
 alert margins are operational guidance, not newly installed alerts.
 
+Updated 2026-12-20 after an audit against the Grafana-managed rules (warp
+`grafana/alerting`, 56 files and 290 rules), the October–December postmortems,
+the December operations record and the exported metrics: 32 new entries, each
+marked "proposed 2026-12-20"; §7's current routing, 2026-12-20 rows and Grafana
+rule crosswalk; and corrections to §22.9a, §2.19g, §8.14c, §2.5a, §11.6 and
+§11.22. None of the new entries is a monitor probe.
+
 Historical evidence reviewed 2026-10-16: the
 [October outage postmortem](../../factury/postmortem/2026-10-10.md) and its
 [visual timeline](../../factury/postmortem/2026-10-10-timeline.html), the
@@ -270,13 +277,20 @@ active missing capability and must not be read as green.
 <!-- numbered-coverage-start -->
 | Section | Kind | Executable boundary |
 |---|---|---|
+| 1.8 | Coverage gap | `observer-route` and `settings-freshness` check the watcher's own routes and settings; a completed-run heartbeat judged off the monitor's site is missing |
+| 1.9 | Coverage gap | `grafana-ingress` and `grafana-datasources` reach Grafana; reading its active alerts, page routes, acknowledgments and alertmanager clustering is missing |
 | 2.4e | Coverage gap | Disabled: PostgreSQL writes no jsonlog destination, so the cancellation-record source is missing. `pg-autovacuum-discard` sees passes that ended without completing, not why they ended. |
+| 2.4v | Coverage gap | `partition-runway` and `planner-flips` see partition coverage and plan changes; a read of day-leaf statistics is missing (a Grafana rule reads the open-leaf wait) |
+| 2.4w | Coverage gap | `retention-liveness` covers database tables and `minio-storage` capacity; the upload-reaper and Loki-orphan retention read is missing (Grafana rules read both) |
 | 2.5b | Runbook | `migrations` pins the retired queue: its guards and contract key dropped, its empty table kept until a later release drops it. The legacy settlement probe retired with the queue on 2026-10-24 (PARTITION-MAINTENANCE-PLAN.md, Part B). |
 | 2.5c | Runbook | `contract-rate`, `transfer-debits`, `open-contracts`, `task-health`, `migrations`, `pg-cpu`, `active-queries`, `wait-events`; exact target visitation and complete post-commit projection remain separately qualified evidence, not automatic probe coverage. |
+| 2.9f | Coverage gap | `selection-population` and `provider-count` judge the score cache and responses; a read of the admitted egress-index pool is missing (a Grafana rule reads it) |
 | 2.10 | Runbook | Retired 2026-11-13 with USDC provider payouts: no payment completion stamps contract retention. `retention-liveness` and `contract-horizon-reaper` watch contract retention. |
 | 2.11b | Coverage gap | `pgbouncer-backlog` (§26.1) implements replacement backlog and oldest-wait bands without a server-count gate; the original server-gated saturation proposal is superseded, and an exported average-wait read remains missing |
 | 2.11c | Coverage gap | `pgbouncer-stalls` checks that 6432 accepts a connection; the listener-count, per-worker balance, overflow and hop-latency reads are missing |
 | 2.14 | Runbook | Retired 2026-11-13 with USDC provider payouts: no Taskworker submits a Circle transfer. `credentials` checks the Circle API token that customer wallets still use. |
+| 3.3d | Coverage gap | `key-families` watches family growth and `redis-cluster` node state; a keyspace-collapse, control-key and ACL deny-list read is missing |
+| 3.8 | Coverage gap | `redis-pool` and `jwt-rejections` see the Redis dependency and refused tokens; the unchecked-acceptance and session-journal read is missing (Grafana rules read both) |
 | 5.1 | Runbook | `contract-rate`, `provider-connections`, `task-canaries`, `redis-cluster`, `connection-rate`, `log-errors` |
 | 5.2 | Runbook | `redis-cluster`, `redis-process`, `log-errors` |
 | 5.3 | Runbook | `redis-cluster`, `log-errors` |
@@ -297,7 +311,11 @@ active missing capability and must not be read as green.
 | 8.4 | Runbook | `provenance`, `rollout-guard`; a deploy annotation is not an alert |
 | 8.5 | Shared contract | `reboot-collision`, `rollout-guard`, `hostpower` |
 | 8.6 | Shared contract | `provenance`, `rollout-guard`, `connection-rate`, `log-errors` |
-| 8.14c | Coverage gap | `host-pressure` and `host-load` read CPU; the TCP retransmission-timeout read is missing |
+| 8.14c | Coverage gap | `host-pressure` and `host-load` read CPU; the netstat counters reach Mimir and Grafana rules read them since 2026-11-30, but a monitor read of retransmission timeouts and listen overflows is missing |
+| 8.14d | Coverage gap | `pg-disk-space` reads the database volume's space; the drive-health read is missing (Grafana rules read it) |
+| 8.14e | Coverage gap | `host-pressure` reads host metrics; a memory hardware-error read is missing |
+| 8.14f | Coverage gap | `host-pressure` reads host metrics; the clock offset, sync and collector-coverage read is missing (Grafana rules read the first two) |
+| 8.16 | Coverage gap | `provenance`, `release-builder` and `migrations` prove what runs; a comparison with the published release is missing |
 | 10.1 | Runbook | `rollout-guard`, `provenance`, `log-errors`, `key-publication` |
 | 10.2 | Shared contract | `rollout-guard`, `log-errors`, `connection-rate` |
 | 10.3 | Shared contract | `reliability-drift`, `selection-freshness`, `connection-rate` |
@@ -318,6 +336,9 @@ active missing capability and must not be read as green.
 | 11.12 | Runbook | `grafana-node`, `hostpower`, `log-errors`; direct conntrack inspection remains incident evidence |
 | 11.13 | Runbook | `grafana-node`, `log-errors`, `loki-tailers` |
 | 11.16 | Shared contract | `grafana-ingress` |
+| 11.20e | Coverage gap | `mimir-admission` reads Mimir's own refusals; the front's push refusals and per-process metric absence are missing from the monitor (Grafana rules read them) |
+| 11.22a | Coverage gap | `backup-archives` reads archive freshness and integrity; the archive host's pool, stage and disk read is missing (Grafana rules read it) |
+| 11.22b | Coverage gap | `backup-archives` reads the off-site copies and `transfer-debits` the debit age; the on-site run outcome, schedule and restore-point read is missing |
 | 12.1 | Shared contract | `log-errors` owns the taskworker drain outcome class |
 | 12.2 | Shared contract | `task-convergence`, `rollout-guard`, `log-errors` |
 | 13.1 | Shared contract | `log-errors` owns the cut-connection line; `provenance` and `rollout-guard` own generation context |
@@ -326,6 +347,7 @@ active missing capability and must not be read as green.
 | 13.4 | Shared contract | `rollout-guard`, `provenance`, `log-errors` |
 | 13.5 | Runbook | `log-errors`; deterministic API and acceptance tests own the wire contract |
 | 13.6 | Runbook | `log-errors`; platform acceptance suites own the client-side contract |
+| 13.7 | Coverage gap | `jwt-rejections` counts refused tokens; the SSO key-set refusal and refresh read is missing |
 | 14.1 | Shared contract | `proxy-path`, `proxy-runtime`, `rollout-guard`, `provenance` |
 | 14.2 | Shared contract | `proxy-runtime`, `proxy-memory`, `rollout-guard`, `log-errors` |
 | 14.3 | Shared contract | `proxy-path`, `proxy-pool`, `proxy-runtime`, `log-errors` |
@@ -333,6 +355,7 @@ active missing capability and must not be read as green.
 | 14.6 | Probe | `proxy-transport` plus `log-errors`, `proxy-pool`, `proxy-runtime` controls |
 | 15.2 | Shared contract | `key-publication`, `log-errors` |
 | 15.3 | Shared contract | `key-publication`, `log-errors` |
+| 15.4 | Coverage gap | `tls-expiry` reads front certificates; the server-key issuance schedule read is missing (Grafana rules read it) |
 | 16.1 | Shared contract | `key-publication`, `provenance`, `rollout-guard` |
 | 16.2 | Shared contract | `key-publication`, `log-errors` |
 | 16.3 | Shared contract | `key-publication`, `log-errors` |
@@ -341,15 +364,31 @@ active missing capability and must not be read as green.
 | 16.6 | Shared contract | `public-udp`, `edge-ipv6`, `key-publication`, `log-errors` |
 | 16.7 | Runbook | `rollout-guard`, `provenance`, `key-publication`, `log-errors` |
 | 16.8 | Runbook | `edge-ipv6`, `key-publication`, `rollout-guard`, `provenance`, `log-errors` |
+| 16.11 | Coverage gap | `tls-expiry` and `edge-ipv6` read the fronts; the ECH key, rotation and rejection read is missing (Grafana rules read it) |
 | 17.2 | Shared contract | `subtensor`, `subtensor-convergence` |
 | 17.3 | Runbook | `subtensor`, `subtensor-convergence` |
 | 17.4 | Runbook | `subtensor`, `subtensor-convergence`, `provenance` |
+| 17.8 | Coverage gap | `subtensor` and `subtensor-convergence` read the gateway; the client-key registration share and chain-endpoint read is missing (Grafana rules read it) |
+| 18.2b | Coverage gap | `tls-expiry` reads our certificates; the Certificate Transparency read is missing (Grafana rules read it) |
+| 18.3a | Coverage gap | `dns-aliases` reads the lb aliases and `email-auth` the mail TXT records; the NS, MX and SES DKIM watch is missing from the monitor (Grafana rules read it) |
+| 18.7 | Coverage gap | `lbalt-status` (enrollment off by default) and `edge-ipv6` check each lb front; the per-interface receive-rate read is missing (Grafana rules read it) |
+| 18.8 | Coverage gap | `router-conntrack` and `router-config` read router state over SSH; the router CPU, drop and carrier read is missing (Grafana rules read it) |
+| 19.4 | Coverage gap | `association-files` and `tls-expiry` check exact-edge HTTPS; the externally hosted site watch is missing (Grafana rules read it) |
+| 20.3 | Coverage gap | `play-crashes` and `apple-crashes` read store crashes; the release adoption comparison is missing |
 | 22.9a | Coverage gap | `subnet-process`, `subnet-weights`, `subtensor` provide the existing dependency and chain checks; validator progress-file ingestion, external heartbeat alerts, and V2 settlement replay are missing from these readers. The read-only runbook describes their direct observation sources. |
 | 22.10 | Coverage gap | `subnet-coverage` and the registered family readers share the executable evidence, retention and recovery acceptance tests; testnet campaign qualification and on-chain peer review before production paging are missing |
+| 22.11 | Coverage gap | `subnet-root-deadline` and `subnet-settlement` read the chain side; the producer's epoch-step reader is missing (Grafana rules read it) |
+| 22.12 | Coverage gap | `subnet-deposits` and `subnet-demand-events` read deposits; the close-funding runway, horizon and make-up reader is missing (Grafana rules read it) |
+| 22.13 | Coverage gap | `subnet-chain` and `subnet-process` read governance and operator state; the auxiliary service readers are missing (Grafana rules read them) |
+| 22.14 | Coverage gap | `subnet-coverage` keeps missing families visible; the miner release-channel reader is missing |
 | 14.7e | Runbook | `control-route-pressure`, `proxy-runtime`, `provenance`; actual local-authority/no-HTTP tests are release controls, not a production fallback detector |
 | 25.1 | Coverage gap | `contract-failure-share` implements the per-service returned-call failure share; the seasonal reply floor and external Grafana rule/contact-point delivery proof remain missing |
+| 25.2a | Coverage gap | `connection-rate` and `connect-close-cohorts` read new connections and closes; the resident-client drop read is missing (Grafana rules read it) |
 | 25.3 | Coverage gap | `api-route-errors` implements the per-customer-route 5xx share on API and alt. The all-route fleet share, seven-day traffic floor and verified Grafana delivery are missing |
+| 25.3a | Coverage gap | `api-route-errors` reads 5xx and `db-acquire-wait` the pool wait; the API mean-latency and unanswered-share read is missing (Grafana rules read it) |
 | 25.5 | Coverage gap | `hosted-proxy-setup` observes one off-site hosted proxy leg. `provider-picker`, `proxy-path` and `egress-outcomes` observe other components. The external two-vantage end-to-end probe is missing |
+| 25.7 | Coverage gap | `api-route-errors` and `credentials` cover the routes and their secrets; the OAuth and MCP authentication read is missing |
+| 25.8 | Coverage gap | `contract-failure-share` and `api-route-errors` raise customer-impact findings; the public status comparison is missing |
 | 26.5 | Shared contract | `contract-failure-share` (§25.1) is this rule: PAGE at 20% or more for 5 minutes with at least 20 creations/s, read from Mimir history at one-minute steps |
 <!-- numbered-coverage-end -->
 
@@ -1513,6 +1552,12 @@ WHERE function_name LIKE '%UpdateClient%'
   limited to their instant and bounded backend head. Truncated SQL yields
   candidate prefixes, not an exact statement identity; parallel rows are not
   unique requests, and idle-in-transaction query age is not active runtime.
+
+Zero-completion attribution (amendment 2026-12-20, P1): before calling a quiet
+canary a Redis fault, read §12.4's orphaned advisory owners. On 2026-11-29 a
+LAN stall of about 100 s left 75–86 backends idle while holding task-claim
+locks for two hours, and every recurring function they held stopped while the
+workers stayed healthy.
 
 ### 1.3 pg idle-in-transaction count — the redis-latency mirror
 Probe: `pg-state`
@@ -5475,6 +5520,168 @@ its owner ends; live faults/unknowns and pre-canceled no-policy compatibility
 remain separately tested. No ended result is authority to publish an observer
 write or to clear an incident; previously begun writes cannot be rolled back.
 
+### 1.8 Monitor and observer-site liveness
+
+Status: proposed 2026-12-20; no probe and no Grafana rule. Priority P1.
+
+WHAT: the watcher runs on one host (planetoid) at a site other than the colo,
+and that site also holds the Subtensor gateway (snow), the proxy test runner
+and, until 2026-12-16, the off-site backup archive. When the site or its route
+dies, the monitor stops at once and nothing reports its absence: the current
+CLI emits active alerts only, with no all-probes heartbeat (§7). Silence then
+reads as health.
+
+Evidence:
+- 2026-12-02 06:00–14:11Z and 15:03–15:08Z: the monitor's site lost its
+  internet. Planetoid sent no samples 05:59:45–11:16:45Z, 11:25:15–14:09:30Z
+  and 15:02:45–15:08:30Z. Client-key registration failed for 8 hours (§17.8)
+  and no client-facing page went out
+  ([postmortem](../../factury/postmortem/2026-12-02-chain-gateway-registration-outage.md)).
+- 2026-12-02 18:33:45Z to past 12-03 02:00Z: the monitor host sent no metrics.
+  The 12-03 LAN move took Main down for 101 minutes, and "no automatic alert is
+  known to have fired" (postmortem 2026-12-03, action 10).
+- 2026-12-05: the watcher's SSH key file was missing, so it could reach no
+  host. An operator noticed; no signal did.
+- 2026-12-14: planetoid sent 97 of 240 `node_load1` samples in the hour ending
+  06:32Z, the hour of the edge-7 uplink blackout (§18.7). The off-site observer
+  went blind during the outage it should have reported.
+- 10-25 and 11-29: PAGE classes existed (§1.2 `canary-dead`, §2.9b
+  `provider-picker-effective-empty`), yet "no automatic signal is known to have
+  reached anyone" (postmortems 2026-10-25 and 2026-11-29).
+
+Source (proposed): after each complete cadence the watcher writes a textfile
+gauge `urnetwork_monitor_last_complete_run_timestamp_seconds`, with label-free
+companions for the count of signals run and the count that ended
+`cannot-observe`, shipped by the host's Fluent Bit like the clock and backup
+textfiles. A Grafana rule at the colo evaluates it:
+
+```promql
+time() - max by (host) (urnetwork_monitor_last_complete_run_timestamp_seconds{env="main"})
+```
+
+Until the gauge exists, read the observer host and its proxy test runner
+(both exist):
+
+```promql
+count_over_time(node_load1{env="main",job="node",host="planetoid"}[10m])
+time() - max(urnetwork_proxy_test_heartbeat_timestamp_seconds{env="main"})
+```
+
+Healthy (seven days to 2026-12-20): planetoid sent 239–240 `node_load1`
+samples an hour, except the 97 above; snow 223–239. The proxy-test heartbeat
+was 2–24 s old. At 19:35Z: 39 of 40 samples in 10 minutes, heartbeat 28 s.
+Broken: the 12-02 and 12-03 windows above.
+
+Thresholds, proposed (not measured):
+- PAGE `monitor-heartbeat-stale`: no completed run for 45 minutes (three
+  15-minute cadence floors), or the gauge absent for 15 minutes; WARN at 30.
+- WARN `monitor-runs-unobservable`: more than half of a completed run's signals
+  ended `cannot-observe`, for 2 runs.
+- PAGE `observer-site-dark`, until the gauge exists: no planetoid sample for 3
+  minutes, or a proxy-test heartbeat older than 300 s while the colo hosts'
+  `node_load1` is fresh.
+
+The reverse direction, the colo dark while the monitor runs, is the monitor's
+own finding: Grafana's API or Mimir unreachable from the watcher for 2 probes
+(§11.15, §11.17). A Grafana on Main's LAN goes dark with Main (12-03), so one
+evaluator off both sites is needed as well: the external heartbeat of §1.9's
+Watchdog route.
+
+False-positive qualifiers: a planned watcher restart or rebuild (the textfile
+carries the process start, so a restart inside one cadence is quiet);
+planetoid maintenance or a reboot, recorded beforehand. False-negative
+qualifiers: a watcher whose SSH fan-out fails everywhere (12-05) still
+completes runs, full of `cannot-observe`, hence the second class. A heartbeat
+judged on the watcher's own site goes dark with it. Mimir holds no `ALERTS`
+series, so "no pages" is never read from Mimir (§1.9).
+
+ACTION: check the site's uplink and the host-change record, then restart the
+watcher from its current build on its own host; its developer owns it. During
+the outage read the colo Grafana directly. Do not start a second watcher
+elsewhere: it duplicates every alert. VERIFY: two completed runs with fresh
+source observations.
+
+### 1.9 Alert delivery, page routing and acknowledgment
+
+Status: proposed 2026-12-20; no probe. §7's delivery-verification requirement
+had none. Priority P1.
+
+WHAT: a rule fires and nobody acts. A page lands unmentioned in the shared
+channel with Grafana's default four-hour repeat; the dead man's switch has no
+source; the alertmanagers do not cluster; or a page stays unacknowledged.
+Grafana cannot watch its own delivery, so this is the monitor's.
+
+Evidence:
+- 2026-11-17 15:05Z to 11-20 15:42Z: the six Grafana alertmanagers never
+  clustered, so each host sent its own copy of every notification.
+- 2026-11-29: ArinDbRiskSupplyLoss paged at 11:04Z with the right diagnosis;
+  the first response came at about 18:40Z, and about half of the online pool
+  stayed hidden for 10.5 hours (§2.9d).
+- 2026-12-07 to 12-16: the off-site archive's BackupArchive* pages fired for
+  11 days while its volume was locked and then disconnected (§11.22).
+- 2026-12-11: StLedgerV2CommitWindowAtRisk fired at 19:21Z into the root
+  receiver, unmentioned; it was read at 22:22Z, 14 minutes before epoch 9's
+  commit window closed without a root (§22.11).
+- 2026-12-13: AppRedisPoolTimeouts fired 38 minutes after a roll and flapped
+  all day; ApiSlowRequests and ConnectClientsDropped fired with no recorded
+  action. A scheduled health round found it about 10 hours later.
+- 2026-12-15: SnRuntimeUpgradePending fired 95 minutes before a runtime
+  enactment, into the root receiver; no one acted before it (§22.9a).
+- 2026-12-16: of 98 `severity=page` rules, 67 still routed unmentioned to the
+  default receiver; the heartbeat route had no URL.
+- 2026-12-20 ~19:15Z, measured: the always-firing `Watchdog` was not in the
+  active list. warp `grafana/alerting` on main has no Watchdog rule (it is on
+  an unmerged branch), so the Watchdog route of `server/grafana/alert_routing.go`
+  has no source. Five warns had been active for 1–4.7 days with no recorded
+  owner.
+
+Source: Mimir has no `ALERTS` or `grafana_alerting_*` series, so read
+Grafana's own API on every enabled Grafana host; an unclustered host's alerts
+are invisible from another:
+
+```
+GET /api/alertmanager/grafana/api/v2/alerts?active=true&silenced=false&inhibited=false
+    labels.alertname, labels.severity, startsAt
+GET /api/alertmanager/grafana/api/v2/silences     createdBy, matchers, endsAt
+GET /api/alertmanager/grafana/api/v2/status       cluster.status, cluster.peers
+GET /api/v1/provisioning/policies, /api/v1/provisioning/alert-rules
+    the route each severity=page rule matches, and its contact point
+```
+
+Healthy: the Watchdog active and its heartbeat pinged every 5 minutes; every
+`severity=page` rule matching a route that mentions or emails (§7, current
+routing); alertmanager peers equal to the enabled Grafana hosts (six since
+11-20); no page active 15 minutes without an acknowledgment, which is a
+silence created by a person or an incident note.
+
+Thresholds, proposed (not measured):
+- PAGE `alert-page-unacknowledged`: a `severity=page` alert active 15 minutes
+  with no acknowledgment, re-paged every 15 minutes through a second route
+  (email or phone, not the same channel).
+- WARN `alert-warn-unowned`: a warn active 24 hours with none.
+- WARN `alert-page-route-unmentioned`: a page rule whose matched route neither
+  mentions nor emails.
+- PAGE `alert-watchdog-absent`: the Watchdog not active, or the external
+  check's last ping older than 10 minutes.
+- WARN `alertmanager-unclustered`: fewer peers than enabled Grafana hosts for
+  10 minutes.
+
+False-positive qualifiers: a page the incident lead is already working; the
+silence or note is the acknowledgment and also documents it. A silence with an
+end time set by a recorded owner decision is acknowledged. A rule pending, not
+firing, has no page yet. False-negative qualifiers: route changes reach Grafana
+only through `bringyourctl grafana reconcile-alerting`, and rules only with a
+Grafana roll, so read the live tree, not the repository. A rule whose
+`noDataState` is OK reads Normal while its series are missing during a Grafana
+roll, so an empty list then is not "all clear" (§7, Grafana roll qualifier).
+The heartbeat URL is a credential; report only whether it is configured.
+
+ACTION: acknowledge or hand off each page; fix a route in
+`server/grafana/alert_routing.go` and reconcile; merge and roll the Watchdog
+rule; after every routing change, confirm a test notification's receipt
+through the intended route. VERIFY: every page rule routed, the Watchdog
+pinging, and no unacknowledged page for two cadences.
+
 ## 2. pg signal catalog (beyond tier-0)
 
 ### 2.1 Active query sampling (what is the load, really)
@@ -6691,6 +6898,33 @@ bounded rebuild; only a whole-table rebuild of `transfer_escrow` or
 `transfer_escrow_legacy` keeps the whole-table diagnosis, and the evidence
 appends `table=` and `published_index=` for a contract partition.
 
+**Wait-event classes from Mimir (amendment 2026-12-20, P2).** The probe samples
+over SSH. postgres_exporter already ships the same instant counts with
+`wait_event` labels, which no catalog entry read before. Three incidents were
+one class each: LWLock:LockManager on 11-27 (up to about 400 backends, the
+relation locks per backend at a p90 of 80 against 64 fast-path slots,
+PgBouncer at 533 waiting; fixed by raising `max_locks_per_transaction` from 64
+to 512), WALInsert and BufferContent under six autovacuums on 11-30
+14:49–15:04Z (api 33 to 140 ms), and ProcArrayGroupUpdate in the commit queue
+of the 12-13 and 12-17 reconnect waves, whose postmortem asks for this series.
+
+```promql
+sum by (wait_event) (pg_stat_activity_count{env="main",state="active",wait_event=~"ProcArrayGroupUpdate|LockManager|WALInsert|BufferContent|XactGroupUpdate"})
+```
+
+Measured 2026-12-20 17:26–19:26Z at one-minute samples: BufferContent p50
+117.5, p95 321, max 398; LockManager p50 4, p95 24, max 223; WALInsert p50 8,
+p95 72, max 124; XactGroupUpdate p50 2, p95 16; ProcArrayGroupUpdate absent.
+Broken: LockManager 368–417 (11-27). Proposed (not measured): WARN
+`wait-event-lockmanager` over 150 for 5 minutes, `wait-event-procarray` over
+50 for 2 minutes and `wait-event-walinsert` over 150 for 5 minutes;
+BufferContent needs a week's baseline first. Deadlocks are a zero-baseline
+companion: `pg_stat_database_deadlocks{datname="bringyour"}` rose 3 in the
+seven days to 12-20; WARN above 10 an hour, proposed. False-positive
+qualifier: the exporter's counts are instants, so use the 5-minute floor.
+False-negative qualifier: short convoys between scrapes are invisible; this
+probe's sampler stays the authority.
+
 ### 2.2a Incomplete concurrent-index debris — retry residue vs a live build
 Probe: `reindex-debris`
 
@@ -7096,6 +7330,13 @@ snapshot dependency, not a reason to restart or repeat either operation. A
 maintenance alert may classify the structural blocker phase, but it must use
 the sibling target/marker diagnostic to explain why a full anchor exists and
 must never infer the predecessor's phase from a cleanup error.
+
+Grafana rule beside this entry (2026-12-20, P3): DbInvalidIndexLingering
+(warp `db-invalid-index.yml`) warns when the taskworker's
+`urnetwork_db_invalid_index_max_age_seconds`, read from its newest sample, is
+over 7,200 s, with the taskworker log line "invalid index(es) no build owns".
+It reads the same debris from the producer side; a finding here and none there
+means the taskworker's sample is stale.
 
 ### 2.2b Whole-database freezes — the monitor's write heartbeat
 Probe: `pg-freeze`
@@ -7967,6 +8208,14 @@ still reads CPU, load and memory rather than filesystem runway.
 ACTION: remove avoidable spill and growth at their source (`e1956f13` for the
 export). Storage additions and retention changes are owner decisions.
 
+Grafana rules beside this entry (2026-12-20, P3), warp `db-disk.yml`:
+DbDiskRunwayLow below 21 days at the 24-hour net loss, held 3 hours;
+DbDiskRunwayCritical below 10 days or under a 1 TiB hard floor; and
+DbDiskTelemetryMissing. Their 1 TiB floor is ten times this entry's 100 GB
+floor; the Grafana page is the earlier one and this probe's floor is the last
+line. `data-disk.yml` warns at 15% and pages at 5% free on `/mnt/data` and
+`/mnt/blob*`, with DataDiskTelemetryMissing.
+
 ### 2.4c Database disk-runway forecast coverage
 Probe: `pg-disk-runway`
 
@@ -8216,7 +8465,8 @@ decides the estimator so that a runway signal exists for every volume that
 holds state.
 
 Volumes (from inventory roles): edge-2 `/` (PostgreSQL data, WAL and temp),
-edge-5 `/mnt/blob1`..`/mnt/blob4` (one MinIO erasure set: judge the drive with
+edge-5 `/mnt/blob1`..`/mnt/blob8` (one MinIO erasure set of eight drives since
+2026-10-24, four before; §11.6b: judge the drive with
 the least free space, since one full drive fails every write), the Redis data
 volumes (`/mnt/data` on edge-5 and edge-6), and every host's `/`.
 
@@ -8341,6 +8591,11 @@ ACTION: §5.14 for the database root; for other volumes find what is growing
 and remove avoidable growth at its source. Storage additions and retention
 changes are owner decisions. VERIFY: two consecutive complete observations
 outside both bands.
+
+Archive volume (amendment 2026-12-20): edge-6 `/mnt/archive` holds the on-site
+database archive (§11.22b). Its Grafana rules page under a 3 TB floor and warn
+when the 14-day predicted runway falls under it (DbArchiveBelowFloor,
+DbArchiveRunwayShort). Add it to this estimator's volume list.
 
 ### 2.4g Retention liveness — tables whose retention stopped reclaiming
 Probe: `retention-liveness`
@@ -8854,6 +9109,12 @@ ACTION: retention horizons are owner decisions, and the reaper's own control
 narrows or stops it (`mode off`). Never delete contract or archive rows by
 hand. VERIFY: a complete read inside every line for two cadences.
 
+Grafana rule beside this entry (2026-12-20, P3): ContractReaperStalled (warp
+`contract-horizon-reaper.yml`) also fires on two modes this entry does not
+list: the pass keeps skipping contracts it could delete soon (busy, open or
+unsettled) by over 10,000 in an hour, or its deletes fall under 10% of what it
+reads.
+
 ### 2.4s Usage archive hash budget — an epoch window's archive hash in one batch
 Probe: `usage-archive-hash-budget`
 
@@ -8980,6 +9241,95 @@ Keep heavy deletes out of the backup windows. The taskworker dashboard shows
 how far the walk has reached (its cursor's refresh time trails now by 11 days
 once caught up). VERIFY: a complete read inside every line for two cadences.
 
+### 2.4v Partition leaf statistics at the day boundary
+
+Status: proposed 2026-12-20. Grafana rule PartitionOpenLeafUnanalyzed (warn,
+warp `partition-open-leaf.yml`); no monitor probe. Priority P1.
+
+WHAT: two shapes leave a day leaf without usable statistics. (a) A new leaf's
+first-minute ANALYZE is skipped, so the planner plans it without column
+statistics. (b) A future leaf analyzed while empty gets `reltuples = 0` and
+`relpages = 0`, which drops the planner's 10-page floor; cached generic plans
+then sequentially scan it all day after midnight. §2.3 covers one table's
+statistics target and §2.4p the partitions' existence; neither sees a leaf's
+statistics.
+
+Evidence:
+- 2026-11-25 00:01–00:19Z, shape (b): three of the day's leaves had been
+  analyzed empty the morning before. The api went from about 17 ms to 2.8 s,
+  edge-2 ran at 100% CPU, and one leaf was read 29.6 billion rows in 6 minutes.
+- 2026-11-28 00:03–00:14Z, shape (a): the new transfer_contract leaf's open-leaf
+  ANALYZE was deferred; hot reads read the whole leaf on every call until
+  autovacuum analyzed it at 00:12:51Z.
+- The monitor caught neither.
+
+```promql
+max by (family) (urnetwork_db_partition_open_leaf_unanalyzed_wait_seconds{env="main",service="taskworker"}
+  and on (env, service, block, host, instance, family)
+  topk by (family) (1, urnetwork_db_partition_open_leaf_sample_timestamp_seconds{env="main",service="taskworker"}))
+```
+
+```sql
+-- shape (b): read-only catalog read; <next day> is e.g. 20261221
+SELECT count(*) AS leaves,
+       count(*) FILTER (WHERE c.reltuples = 0 AND c.relpages = 0) AS analyzed_empty,
+       count(*) FILTER (WHERE c.reltuples < 0) AS never_analyzed
+FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+WHERE c.relkind = 'r' AND c.relname ~ '_p<next day>$';
+```
+
+Healthy, 2026-12-20: the open-leaf wait read 0 on all nine families. At
+19:27:34Z the next day's 15 leaves were 13 never analyzed, 2 analyzed-empty
+and none with statistics; 12 s later none was analyzed-empty. Broken: the two
+dates above.
+
+Thresholds: WARN `partition-leaf-unanalyzed` over 180 s past the analyze time
+(the Grafana rule, immediate; about 00:04Z for the daily families). Proposed
+(not measured): WARN `partition-leaf-analyzed-empty` when the same future leaf
+reads analyzed-empty on 3 consecutive reads 5 minutes apart; PAGE when a hot
+contract, escrow or close leaf reads analyzed-empty after 23:30Z.
+
+False-positive qualifier: the hot vacuum of the partitioned finished_task and
+debit-journal parents re-zeroes their empty future leaves about every 5
+minutes, and the clear resets them within about a minute, so one read can see
+analyzed-empty leaves (observed above); require persistence. False-negative
+qualifiers: the gauge exists only once a pass runs, and the rule is quiet on
+missing data. A fresh EXPLAIN already uses the index, so a quiet EXPLAIN does
+not clear cached generic plans. Until the SQL read is a probe, the
+taskworker's empty-leaf clear log line is shape (b)'s only signal.
+
+ACTION: ANALYZE the named leaf (on Main, an operator step); for shape (b)
+confirm the empty-leaf clear ran. For the CPU wall, §5.8. VERIFY: every
+family's wait at 0 and no analyzed-empty future leaf on two reads.
+
+### 2.4w Stored-data retention outside the database: uploads and Loki chunks
+
+Status: proposed 2026-12-20. Grafana rules BlobReaperOverdue and
+BlobReaperStopped (warp `blob-reaper.yml`), LokiChunksPastRetention and
+LokiOrphanSweepStale (`loki-orphan-sweep.yml`); no monitor probe. Priority P2.
+
+WHAT: feedback logs past 7 days, crash reports past 30 days, or Loki chunks
+past their retention stay stored, which breaks a retention we state. §2.4g
+covers database tables only.
+
+```promql
+max by (env, prefix) (urnetwork_blob_reaper_oldest_object_age_seconds{service="taskworker"} - urnetwork_blob_reaper_retention_seconds{service="taskworker"}) / 3600
+max by (env) (urnetwork_loki_orphan_sweep_oldest_chunk_age_seconds{env="main"} - urnetwork_loki_orphan_sweep_retention_seconds{env="main"}) / 3600
+```
+
+Healthy, 2026-12-20: uploads −564 h and −6.2 h against their retention; Loki
+chunks 2.2 h past it, inside one daily sweep. Thresholds (the Grafana rules):
+WARN uploads over 6 h past retention, or the reaper silent for 3 h; WARN Loki
+chunks over 48 h past retention, or the sweep stale for 30 h.
+
+False-positive qualifier: a deliberate hold on deletion (an incident's
+evidence) reads as overdue; record the hold. False-negative qualifier: on
+MinIO, listing a lifecycle prefix deletes expired objects, so the reaper must
+stay the only lister: never add a second lister to measure it.
+
+ACTION: restart the stopped reaper or sweep task; never delete objects by hand
+outside them. VERIFY: both ages inside retention for two reads.
+
 ### 2.5 Task-system meta-health
 Probe: `task-health`
 
@@ -9033,6 +9383,31 @@ The export regression trigger, hourly cadence, ten-minute bound and original
 outlier/overlap evidence are unchanged; missing attribution is not a healthy
 export or recovery observation.
 
+**Queue snapshot from the taskworker (amendment 2026-12-20, P2).** This probe
+and §7's `task-overdue` read PostgreSQL. Every taskworker already publishes a
+bounded queue snapshot every 15 s, which is cheaper and survives
+monitor-to-database trouble. The 2026-11-29 taskworker stall was found from
+customer reports after recovery, and whether a due-lag signal fired was not
+checked.
+
+```promql
+min_over_time(max(urnetwork_taskworker_queue_oldest_overdue_seconds{env="main"})[2m:15s])
+max by (state) (urnetwork_taskworker_queue_depth{env="main",state=~"available|reschedule_error"})
+time() - max(urnetwork_taskworker_queue_snapshot_timestamp_seconds{env="main"})
+```
+
+Healthy (seven days to 12-20): oldest overdue per-hour maximum p50 1.5 s, p90
+2.7 s, p99 23.7 s; `available` up to 81; `reschedule_error` 6–39; snapshot
+age 1–25 s; snapshot errors 0. Proposed (not measured): WARN
+`task-queue-overdue` when the two-minute minimum is over 300 s, PAGE over
+1,800 s; WARN `task-queue-snapshot-stale` when the snapshot is older than 120
+s or `urnetwork_taskworker_queue_snapshot_errors_total` rises for 10 minutes.
+False-positive qualifier: one snapshot read 22,554 s at 12-20 07:07Z and the
+next 0, one stale row briefly available, so require two or more consecutive
+snapshots (the `[2m:15s]` minimum). `depth{state="total"}` and `claimed` are
+planner estimates or lower bounds that swing between 108k and 400k minute to
+minute: never alert on them. A failed snapshot is unknown, not healthy.
+
 ### 2.5a Asynchronous payer debit recovery
 Probe: `transfer-debits`
 Classes: `debit-writeback-lag`, `debit-worker-missing`.
@@ -9070,6 +9445,56 @@ observations so the completion/post transition is not mistaken for a stopped
 worker. Actual cadence can be lengthened by the monitor global minimum; preserve
 source clocks. Source/query failures retain visibility errors. No full journal
 COUNT or customer identifiers are collected.
+
+**Correction 2026-12-20: the bands sit below today's resting level (P1).** At
+19:20Z on 12-20 the oldest pending debit read 400–478 s on all sixteen shards,
+an evening level and no incident. The worst shard's two-hour median was
+215–232 s, against 85.5 s on 12-18, 76 s a week earlier at the same hour, and
+427 s on 12-13. The 300 s PAGE therefore fires at rest. The resting level is
+the length of one fair pass over a shard: about 64 balances a page plus a
+1.15 s re-queue gap, roughly 25 balances a second per shard, with 72–75
+thousand balances pending in all. It doubled from 12-19 07Z, and that level
+also stopped the PostgreSQL backup runs of 12-19 and 12-20 (§11.22b). The
+incidents that mattered were one or a few shards climbing about one second per
+second for hours:
+- 2026-11-27 19:00–23:28Z: shards 0, 1, 7 and 8 reached 5,512–8,132 s while a
+  two-hour read snapshot held the vacuum horizon (§2.4l).
+- 2026-11-29: shard 1 climbed from 598 s at 09:00Z to 23,022 s at 22:50Z, for
+  about 11 hours. A closed contract keeps its escrow reserved until its debit
+  flushes, so from 19:40Z one paying network's new contracts were refused as
+  `insufficient_balance`, up to about 6,000 a minute, while its balance held
+  terabytes. No page is recorded; the postmortem's follow-up 4 asks for a page
+  on one shard climbing for more than an hour.
+- 2026-12-16 21:14Z: shard 9 alone grew about 1 s/s to 531 s while the others
+  read 83–90 s (one busy grant's owner lock). A health round found it; it
+  cleared by itself.
+
+Proposed bands (not measured; the probe still implements 60/300 s, and no
+Grafana rule reads the metric):
+- WARN `debit-shard-stall`: one shard over 3× the median of the other fifteen,
+  over 300 s and rising at least 0.5 s/s for 5 minutes. PAGE when a shard is at
+  or over 1,800 s and 4× the shard median for 15 minutes, or any shard at or
+  over 3,600 s.
+- WARN `debit-baseline-drift`: the worst shard's two-hour median over 3× the
+  same window 7 days before, with a 60 s floor.
+- Keep the absolute bands as a ceiling only: PAGE any shard at or over 900 s
+  for 5 minutes, and report 300 s as information until a measured baseline
+  exists.
+
+```promql
+max by (shard) (urnetwork_transfer_debit_oldest_seconds{env="main",state="pending"})
+deriv((max by (shard) (urnetwork_transfer_debit_oldest_seconds{env="main",state="pending"}))[30m:1m])
+max by (shard) (urnetwork_transfer_debit_oldest_seconds{env="main",state="pending"})
+  / scalar(quantile(0.5, max by (shard) (urnetwork_transfer_debit_oldest_seconds{env="main",state="pending"})))
+```
+
+False-positive qualifier: a fleet-wide flush pause (a taskworker roll, the
+11-29 stall) lifts every shard together; the ratio to the median separates one
+busy balance from a stopped worker, which `debit-worker-missing` owns.
+False-negative qualifier: the gauge is per process, and `max` across processes
+can be held up by one stale process series (one read 358 s on 12-20), so
+cross-check with `min by (shard)` or per-taskworker medians. A taskworker
+whose pushes are refused hides its shards (§11.20e).
 
 Idle partitions (2026-10-24, PARTITION-MAINTENANCE-PLAN.md Part B): the second
 consecutive pass that finds its partition's journal empty schedules the next
@@ -11528,6 +11953,11 @@ These are additional detection requirements: `connection-rate`'s insert
 counter and §8.7's resource-presence check do not attest them. A rejection
 counter alone does not distinguish rollout mismatch from invalid client input.
 
+Client moves (amendment 2026-12-20): add the client departure rate of the
+rollout gates (§26, "Rollout gates for connect and alt restarts") to the
+`connects-storm` payload. A wave of reconnects is the departures of the
+blocks a roll restarts, and it loads Main before this entry's rate moves.
+
 ### 2.8 Provider-selection freshness — the score-cache staleness canary
 Probe: `selection-freshness`
 
@@ -13361,6 +13791,22 @@ healthy lists, thresholds, partial positive evidence, old/missing/stale/reset
 sources, cancellation and redaction; model regressions exercise the actual
 selector and backward-compatible directory cache.
 
+**Liveness verdicts that fail open (amendment 2026-12-20, P3).** When the
+provider liveness lease cannot judge a candidate, FindProviders2 admits it
+with verdict `unknown`.
+
+```promql
+sum(rate(urnetwork_findproviders2_liveness_candidates_total{env="main",verdict="unknown"}[15m]))
+  / sum(rate(urnetwork_findproviders2_liveness_candidates_total{env="main"}[15m]))
+```
+
+Healthy: about 0.42% unknown over the seven days to 12-20 (0.23% at 19:35Z).
+Peak: 277M unknown in the hour ending 12-17 22:31Z, with coverage fail-opens at
+541k an hour against a median of 11; the writer coverage gauge fell to 0.66,
+and leases are enforced only at 1. Proposed (not measured): WARN
+`liveness-unknown-share` over 5% for 15 minutes: the picker is admitting
+providers it cannot judge, the grey-dots precursor (§5.9).
+
 ### 2.9d ARIN database canary — fallback, losses the breaker cannot see, protection and staleness
 Probe: `arindb-canary`
 
@@ -13518,6 +13964,20 @@ state rows, invalid count/share/time domains, expired query evaluations,
 independent positives with partial evidence, valid optional/no-attempt and
 small-sample states, and held visibility through the active Slack notifier.
 
+Served build age and pair skew (amendment 2026-12-20, P3). The canary judges
+decisions, not what each process serves. Each process opens its database pair
+once, so a config-only release leaves connect and mcp on the old pair until
+they restart, and the canary sits in `warming` (2026-11-19).
+`count by (job, sha256) (urnetwork_arin_database_info{env="main"})` above one
+per job is skew; ArinDbServedBuildStale (warp `arindb-freshness.yml`) warns
+when a process serves a build older than 10 days:
+
+```promql
+max by (env, service) (time() - (urnetwork_arin_database_build_epoch_seconds{env="main"} > 0)) > 864000
+```
+
+Healthy: one pair per job within a day of a release.
+
 ### 2.9e Provider score-reader failures — independent phase counters
 Probe: `provider-score-read-errors`
 
@@ -13624,6 +14084,54 @@ parent; the required pinned-engine control evaluates the exact raw query before
 feeding its matrices through the public adapter and synthetic native census.
 An engine skip leaves that qualification unmet. No test definition or source
 review establishes deployed behavior or current production health.
+
+### 2.9f Admitted provider pool collapse — the egress index
+
+Status: proposed 2026-12-20. Grafana rules ProviderPoolCollapsed (page) and
+ProviderQualityPoolCollapsed (warn) in warp `egress-probe.yml`; no monitor
+probe. Priority P1.
+
+WHAT: the pool new connections draw from, the providers admitted to the
+egress index, collapses while providers stay connected. §1.1a watches
+transport supply, §2.9 the score cache and §2.9a/§2.9b the responses; none sees
+the admitted pool fall.
+
+Evidence:
+- 2026-11-29: an IP-database release hid about half the pool, 41.9k to 21.2k,
+  for 10.5 hours; the ARIN rule paged (§2.9d).
+- 2026-12-02: URL probes need client-key registration (§17.8); with
+  registration down, evidence aged out over its 8-hour life and the pool fell
+  from 39.8k to 2.4k. No pool page is recorded.
+- 2026-12-03: after the LAN outage, the reliability run scored an hour from
+  two covered blocks, 78.8k of 82.7k providers fell under the 0.95 floor, and
+  the pool fell from 84.2k to 2.6k at 01:25Z until a hand-started run at
+  02:04Z. The gauge itself was missing then (§11.20e).
+
+```promql
+sum by (bucket) (max by (bucket, index) (urnetwork_stats_provider_egress_index{env="main",job="taskworker",bucket=~"online|speed",index!="none"}))
+  / quantile_over_time(0.5, (sum by (bucket) (max by (bucket, index) (urnetwork_stats_provider_egress_index{env="main",job="taskworker",bucket=~"online|speed",index!="none"})))[1d:10m] offset 1h)
+```
+
+Healthy, 2026-12-20: online 38,320 and speed 38,314; two-hour minimum 37,343.
+11-22 to 11-29: p5 32.6k, median 41.1k. Broken: 0.51 of usual (11-29), 0.06
+(12-02), 0.03 (12-03).
+
+Thresholds: the Grafana rule pages when the online or speed pool falls more
+than half from the day's median, on a 30-minute average held 30 minutes (about
+an hour in all), and warns when the quality pool falls more than 0.75.
+Proposed (not measured), a fast tier: PAGE `provider-pool-collapsed` under
+0.25 of the median for 5 minutes, WARN under 0.6 for 15 minutes.
+
+False-positive qualifier: a deliberate change of what the pool admits moves
+the median for a day (on 12-02 22:01Z it doubled to 82k with a new admission
+rule); record such changes as deploy annotations (§8.4). False-negative
+qualifiers: a missing gauge reads as no data, so pair this with §11.20e; the
+pool can hold while one country empties (§2.9d's per-country read).
+
+ACTION: find which admission input moved: probe evidence (§2.19f, §17.8),
+reliability scores (§2.15, §2.15a) or the IP database (§2.9d). Re-run the
+reliability pass only after its input recovers. VERIFY: the ratio above 0.8
+for two reads.
 
 ### 2.10 Payment-completion retention fan-out — retired
 
@@ -16338,6 +16846,15 @@ schema rejection, partial mixed-rollout coverage, duplicate/skewed/unknown/
 extra-label ambiguity, identifier redaction, the exact healthy boundary,
 absent and duplicate aggregate visibility, stale samples, invalid rates, query
 scoping, and detailed Markdown rendering without identifiers.
+
+Grafana rules beside this entry (2026-12-20, P2), warp `contract-failures.yml`
+(three warns): ContractMissingCompanionOriginSpike fires at 40,000/min on
+`companion="false"`, 80 times this entry's 500/min WARN, and
+ContractMissingCompanionOriginRequestedSpike covers `companion="true"`, which
+this entry leaves out, at over 10% of create_contract frames and over
+6,000/min. Measured 12-20: 201/min on `companion="false"`, healthy under both.
+This entry's band stays the early warning and the Grafana rules mark a storm;
+§7's row names both.
 
 ### 2.17a Companion-origin wait amplification and notification loss
 Probe: `origin-wait`
@@ -21453,6 +21970,34 @@ credit/reliability/risk/security checks. Closure requires two fresh coherent
 cadences, per-provider rolling quota recovery, full shard observations, and
 independent FP2 availability and PostgreSQL CPU verification after rollout.
 
+**Probe facets that only Grafana reads (amendment 2026-12-20, P2).** This
+entry reads `urnetwork_url_probe_outcomes_total`. warp `egress-probe.yml`
+(12 rules) also reads the probe's transport, DNS, turn and step facets, which
+no monitor probe reads:
+- EgressProbePassRateDropped: the pass rate under 0.6 of last week's for 30
+  minutes (page).
+- EgressProbeTurnsStalled: turns under 0.2 of their median.
+- EgressProbeDnsAttemptsFailing and EgressProbeDnsResolverDiverged: DNS
+  failing over half, or one resolver 0.25 above the others.
+- EgressProbeHttp3SilentRise: HTTP/3 silent 0.15 above last week.
+- EgressProbeIpv6LegsFailing: the IPv6 legs' failure share 0.1 above last week.
+- EgressProbeCommonModeHeld: over 50 common-mode holds an hour.
+- EgressProbeStepFailureRise: a step's failure share 0.15 above last week.
+- ExtenderProbeFailuresHigh and ExtendersOnlineDropped (§28.5 owns
+  extenders), ProviderPoolCollapsed and ProviderQualityPoolCollapsed (§2.9f).
+
+```promql
+(sum by (env, transport) (rate(urnetwork_url_probe_transport_outcomes_total{job="taskworker",family="ipv6",outcome=~"error|silent"}[2h])) / (sum by (env, transport) (rate(urnetwork_url_probe_transport_outcomes_total{job="taskworker",family="ipv6",outcome=~"success|error|answered|silent"}[2h])) > 0.05)) - on (env, transport) (sum by (env, transport) (rate(urnetwork_url_probe_transport_outcomes_total{job="taskworker",family="ipv6",outcome=~"error|silent"}[7d] offset 1d)) / sum by (env, transport) (rate(urnetwork_url_probe_transport_outcomes_total{job="taskworker",family="ipv6",outcome=~"success|error|answered|silent"}[7d] offset 1d)))
+```
+
+Measured 2026-12-20: EgressProbeIpv6LegsFailing has been active since 12-16
+01:46Z, TCP at +0.153 over its week (over the 0.1 line) and UDP at +0.0004.
+A pass requires HTTPS, HTTP/3 and every IP family. False-positive qualifier: a
+probe-side path fault (the prober's own QUIC or IPv6) reads fleet-wide; the
+common-mode hold separates it. False-negative qualifier: a week-over-week
+difference hides a fault older than a week, so an IPv6 rise left firing becomes
+its own baseline after seven days.
+
 #### Known ARIN classifier-coverage gap in this probe
 
 Status: bounded offline release controls exist; no automatic runtime
@@ -21515,6 +22060,35 @@ resources separate until every activation gate is reviewed.
 
 ### 2.19g Modern provider evidence — the capability probe must keep measuring
 Probe: `capability-probe`
+
+**Status 2026-12-20: the capability probe is retired; read this entry as
+history (P2).** Server a253a22c9 (2026-11-12) deleted `server/capprobe` and
+`work.CapabilityProbe` after `capability_probe.yml` had switched them off.
+URL-probe turns that measure post-quantum now write
+`provider_modern_evidence` (FP2-PROTOCOL.md §12.2 and §12.4,
+`qualityprobe/egresshealth/url_e2e.go`), so "the URL probe writes no evidence"
+below no longer holds, and the `urnetwork_capability_probe_*` series are gone.
+The `capability-probe` signal stays registered: it reports the switched-off
+probe as healthy without reading metrics, so it no longer watches the
+evidence. Grafana rules read the evidence's freshness (warp
+`modern-evidence.yml`, 7 rules) on `urnetwork_url_probe_e2e_outcomes_total`,
+`urnetwork_stats_provider_capability_evidence_age` and
+`urnetwork_stats_provider_post_quantum`:
+
+```promql
+max by (env) (urnetwork_stats_provider_capability_evidence_age{job="taskworker",env="main",age="1d"})
+  / sum by (env) (max by (env, age) (urnetwork_stats_provider_capability_evidence_age{job="taskworker",env="main",age=~"1d|3d|7d|stale"}))
+```
+
+Measured 0.982 on 2026-12-20. Bands (the Grafana rules): the one-day share
+under 0.8 for 30 minutes WARN (ModernEvidenceAging), under 0.5 PAGE
+(ModernEvidenceAgingCritical); positives under 0.2 of their median, or none in
+4 hours, WARN; the modern share under 0.7 of its median WARN, under 0.5
+absolute PAGE; the fresh share under 0.6 WARN. False-positive qualifier: a
+provider without fresh evidence is not modern by definition, so a fleet-wide
+URL-probe stall (§2.19f) shows here as a share collapse. False-negative
+qualifier: the share reads the online bucket only. Follow-up for the monitor:
+point `capability-probe` at these series, or retire it.
 
 WHAT: `provider_modern_evidence`, the evidence a provider is modern by, has
 one writer, the capability probe: the recurring taskworker task
@@ -22486,6 +23060,14 @@ query and parser failures, reject partial health authority, require complete
 healthy controls, and exercise visibility through the cadence gate and notifier
 without treating an incomplete execution as recovery.
 
+Grafana rules beside this entry (2026-12-20, P3): PaymentReconcileStoreErrors
+(warp `payment-delivery.yml`) warns at over 2.5 error runs of a store in 24
+hours, and PaymentReconcileBudgetExhausted (`payment-reconcile-budget.yml`)
+when every run of a store or leg ends budget-exhausted for 3 hours
+(`urnetwork_payment_reconcile_leg_runs_total{budget="exhausted"}`, 0 all week
+to 12-20). An active rule maps to this entry's `payment-reconciliation-*`
+classes.
+
 ### 2.22 Durable payment and entitlement failures
 Probe: `payment-failures`
 
@@ -22931,6 +23513,12 @@ numeric validation, privacy boundaries, severity, and Markdown rendering.
 Google orphan controls also retain the warning for canceled paid history,
 require the implemented deletion capabilities, reject healthy inference from
 unavailable/partial evidence, and keep other markets' guidance separate.
+
+Grafana rules beside this entry (2026-12-20, P3): PaymentUnfulfillable and
+PaymentsUncredited (warp `payment-delivery.yml`); PaymentsUncredited has been
+active on one crypto rail since 12-17. Zero-baseline companion:
+`urnetwork_x402_receipts_refused_total`, 0 all week to 12-20; WARN on any
+increase, proposed.
 
 ### 2.22a Pay with Gamma payments that cannot be credited
 Probe: `gamma-payment-failures`
@@ -24208,6 +24796,14 @@ that cannot create unintended seedphrase accounts or consume either limiter,
 and corrected exhausted requests retaining 429/Retry-After. Fixed input-shape
 messages omit tokens, identities, provider input, and internal classification.
 
+Grafana rules beside this entry (2026-12-20, P3): warp
+`client-events-intake.yml` reads the apps' product events
+(`urnetwork_onboarding_client_events_total`). ClientEventsRefusedShareHigh
+warns at over 0.25 refused over 6 hours with at least 40 events (ios read
+0.010 on 12-20); ClientEventsIntakeStopped and ClientEventsNameRefused warn on
+a stopped intake and refused names. Refused events are lost and the funnel
+goes blind, so read them before trusting this entry's progress counts.
+
 ### 2.29 Modern provider gate readiness — an explicit switch must be decided alike across the fleet
 Probe: `modern-gate-readiness`
 
@@ -25314,6 +25910,66 @@ independent `redis-nonexpiring` run returned no alert. Keep the normal 72-hour
 decay and two-consecutive-sample checks as the final closure boundary; do not
 replace them with immediate deletion.
 
+### 3.3d Redis keyspace collapse and lost runtime-control keys
+
+Status: proposed 2026-12-20; no probe and no Grafana rule (RedisKeyspaceSkew
+compares nodes with each other, not with their past). Priority P1.
+
+WHAT: a flush, a lost master or a restart without persistence drops keys, and
+some keys are runtime controls with no other copy: task controls, ready
+flags, cohort sets and escrow counters. The services keep running on defaults
+that can be expensive or wrong. §3.3 tracks family growth only.
+
+Evidence: on 2026-11-25 17:16–18:11Z a test suite run from an operator machine
+flushed 28 of the 48 masters through a tunnel. Keys fell from 279M to 135M.
+The horizon reaper's control was lost and the reaper paused for 3 hours; the
+score ready flags were lost, so a compatibility mode took Redis memory from 47
+GB to about 260 GB; escrow counters were lost (possible over-admission); and
+the verify cohort's rolling set was lost, so `POST /verify` answered 503 from
+about 18:10Z on 11-25 until it was found at about 01:45Z on 11-27, some 31
+hours. The ACL deny-list added that night (no FLUSHDB, FLUSHALL or KEYS for
+the default user) was applied at runtime only, not in the configuration.
+
+```promql
+1 - sum(redis_db_keys{env="main"}) / sum(redis_db_keys{env="main"} offset 10m)
+1 - sum by (host, node) (redis_db_keys{env="main"}) / sum by (host, node) (redis_db_keys{env="main"} offset 10m)
+sum(increase(redis_acl_access_denied_cmd_total{env="main"}[10m]))
+```
+
+Plus, per probe over SSH and read-only: `EXISTS` on each control key the
+source names, and `ACL GETUSER default` on each node against the intended
+deny-list.
+
+Healthy (seven days to 12-20): 280–342M keys, median 296M (341.8M on 12-20);
+the worst 10-minute fleet drop 0.45% and rise 0.72%; one node −0.6% to +1.4%;
+ACL denials 0 every hour; all 48 nodes reporting. Broken: −52% fleet-wide in
+about 55 minutes (11-25).
+
+Thresholds, proposed (not measured):
+- PAGE `redis-keyspace-collapse`: a fleet drop of 5% or more in 10 minutes, or
+  a node losing half its keys in 10 minutes while its uptime did not reset.
+- PAGE `redis-control-key-missing`: a named control key absent for 2 probes.
+- PAGE `redis-admin-command-denied`: any rise of the denied-command counter.
+  Since the deny-list, every denial is a tool pointed at Main.
+- WARN `redis-acl-deny-list-missing`: a node whose default user allows FLUSHALL,
+  FLUSHDB or KEYS.
+
+False-positive qualifiers: a restarting node reports few keys while it loads
+its snapshot (§5.3), so leave out nodes whose uptime reset or that report
+loading; a mass expiry of one family after a retention change can drop keys
+fast, so attribute by family (§3.3) before paging; a planned whole-cluster
+restart is a recorded event. False-negative qualifiers: a small family's loss
+(the verify cohort, a ready flag) does not move the total, which is why the
+control-key list is needed, and it must come from source, not from the
+keyspace under watch. A node restarted without the deny-list in its
+configuration loses it, and its denial counter then stays 0. A slow delete
+under 5% per 10 minutes is §3.3's.
+
+ACTION: find and stop the client that deletes (CLIENT LIST, ACL LOG); restore
+the control keys from their source defaults; persist the deny-list. Never
+FLUSH Main. VERIFY: keys back in their band and every control key present on
+two probes.
+
 ### 3.4 Node process signals (host-level)
 Probe: `redis-process`
 
@@ -25410,6 +26066,45 @@ lost from the ring or a measured OOM rate.
   identity; renamed processes and overwritten kernel history are outside this
   source's coverage. Require healthy PING/slot checks and an explicit follow-up
   window to assess recovery.
+
+**Snapshot failures and Grafana's Redis rules (amendment 2026-12-20, P2).**
+A failed BGSAVE (a fork or disk error) is silent here: the configuration sets
+`stop-writes-on-bgsave-error no` and `appendonly no`, so writes go on, no
+error reaches a client, and the snapshot on disk ages. A restart then loads
+stale data, and the Redis archive (§11.22) copies stale files.
+
+```promql
+min by (host) (redis_rdb_last_bgsave_status{env="main"})
+max by (host) (time() - redis_rdb_last_save_timestamp_seconds{env="main"})
+```
+
+Healthy (seven days to 12-20): the status 1 on both hosts every hour; the
+oldest node's last save 3,287–5,136 s ago on edge-5 and 2,600–4,073 s on
+edge-6, as saves run about hourly with staggered clocks. Proposed (not
+measured): WARN `redis-snapshot-failed` when a node's status is 0 for 2
+minutes; WARN `redis-snapshot-stale` when a node's last save is older than 3
+hours, two missed saves. False-positive qualifier: a node restarted less than
+an hour ago has no save yet; read its uptime. False-negative qualifier: keep
+the node label in the finding, since the query takes the minimum per host.
+
+warp `redis-cluster.yml` (11 rules) evaluates these in Grafana, with bands
+this catalog did not list:
+
+| Rule | Reads | Fires |
+|---|---|---|
+| RedisNodeDown | `redis_up` | under 1 for 30 s (page) |
+| RedisClusterStateNotOk | `redis_cluster_state` | under 1 for 30 s (page) |
+| RedisNodeWedged | command seconds over commands processed | mean over 5 ms for 2 min (page) |
+| RedisMemoryHigh / RedisMemoryCritical | used over max memory | over 0.85 for 5 min / over 0.92 for 2 min (page) |
+| RedisEvictions | evicted keys | any for 10 min |
+| RedisClientsSpike | connected clients | over 20,000 for 5 min |
+| RedisLazyfreeBacklog | lazyfree pending objects | over 1,000,000 for 1 min |
+| RedisForkStorm | BGSAVEs in progress per host | over 4 for 1 min |
+| AppRedisPoolTimeouts | services' pool timeouts | any for 5 min (§26.7) |
+| RedisKeyspaceSkew | keys per node over the median | over 1.5 for 30 min |
+
+§7's `node-mem-high`, `mem-skew` (3× by memory) and `clients-spike` (+50%) are
+the monitor's bands; the Grafana rules are separate, earlier or later by row.
 
 ### 3.5 Connection-level signals
 Probe: `redis-connections`
@@ -25789,6 +26484,27 @@ Probe: `redis-pool`
   port. Do not raise pool sizes or timeouts: they add connections to the same
   slow or full node.
 
+**Dial failures (amendment 2026-12-20, P2).** Pool timeouts count requests
+that waited; dial failures count connections that could not open: a node down
+or wedged, or LAN loss. The counter appeared in no entry.
+
+```promql
+sum by (job, route, reason) (rate(urnetwork_redis_dial_failures_total{env="main"}[5m]))
+```
+
+Healthy (seven days to 12-20, per hour): api and taskworker 0–5; proxy a
+median of 1 and at most 164; connect a median of 0. Every failure was
+`reason="timeout"` on route `other_host` or `authority_host_other_port`.
+Broken: connect 3,846 an hour on `authority_host_other_port` and 1,913 on
+`other_host` in the hour ending 12-14 06:27Z (the edge-7 reconnect storm);
+seven parallel Mimir readers loading edge-5 also raised them (12-14). Proposed
+(not measured): WARN `redis-dial-failures` for a service over 1/s for 5
+minutes; PAGE on any `reason="refused"` for 2 minutes. False-positive
+qualifier: client reconnect storms make connect dial in bursts; read §2.7.
+False-negative qualifier: the counter names no node, so find it with §3.5's
+connection entries. Routes `unknown` and `missing_host_fallback` mean
+configuration, not network.
+
 ### 3.6 Cluster topology hygiene
 Probe: `redis-topology`
 
@@ -26158,6 +26874,86 @@ redis-cli -p <port> SLOWLOG GET 8       # the key names attribute it
   rollout verify that expired windows advance without the gap scans while
   overlapping windows still roll normally. Provider coverage and fleet CPU
   remain separate acceptance boundaries.
+
+### 3.8 Session revocation checks and session authority
+
+Status: proposed 2026-12-20. Grafana rules in warp `session-auth.yml` (5) and
+`session-authority.yml` (8); no monitor probe. Priority P1.
+
+WHAT: a credential check that cannot reach Redis accepts the credential and
+counts it in `urnetwork_session_check_unavailable_total`; since 2026-12-15 an
+acceptance is bounded at 15 minutes per credential per process. A revoked
+session keeps working while its checks go unanswered. Beside it, the session
+journal orders sign-out, revoke and password-reset operations, mints carry an
+authority tag, and a server stops minting when its clock and Redis's differ
+by more than 15 s.
+
+Evidence:
+- 2026-12-13 07:52Z to 12-14 03:40Z: a Redis pool change accepted about 1.04M
+  credentials unchecked, 3.8 times the same hours a day before and up to 48
+  times a week before, yet at most 0.86% of connect's checks. The 5% share
+  rule never came near firing. A health round found it about 10 hours later
+  (postmortem 2026-12-13, item 7).
+- 2026-12-14, the edge-7 blackout: connect accepted 160,100 unchecked in the
+  hour ending 06:24Z and reached 4.95% of its record checks.
+- 2026-12-16 23:50Z to 12-17 00:35Z: one password reset whose cleanup exceeded
+  the 1 s recovery budget starved 53–58 operations; the oldest `enforced`
+  operation reached 20,010 s and `prepared` 1,571 s. SessionJournalStuckLong
+  paged at 00:27Z.
+
+```promql
+# unchecked share, with an absolute floor
+(sum by (env, service) (rate(urnetwork_session_check_unavailable_total[5m]))
+  / (sum by (env, service) (rate(urnetwork_jwt_state_record_checks_total[5m])) or sum by (env, service) (rate(urnetwork_session_check_unavailable_total[5m]))))
+  and on (env, service) (sum by (env, service) (rate(urnetwork_session_check_unavailable_total[5m])) > 1)
+# the hour against the same hour a week before
+sum by (service) (increase(urnetwork_session_check_unavailable_total{env="main"}[1h]))
+  / clamp_min(sum by (service) (increase(urnetwork_session_check_unavailable_total{env="main"}[1h] offset 1w)), 1)
+# the journal
+max by (state) (urnetwork_session_journal_oldest_seconds{env="main"})
+```
+
+Healthy (seven days to 12-20, per hour): connect a median of 21,880 unchecked
+(0.076% of record checks), api 149, proxy 18, taskworker 13, gossip and mcp 0;
+`capped` 0 everywhere. The journal's `enforced` and `prepared` oldest read 0 in
+155 of 169 hours; `index` stayed under 5 s with under 17 pending. Measured
+12-20 19:2xZ, the last hour: connect 63,212–69,859, api 2,107–2,865,
+taskworker 342–581, proxy 157–210; against a week before, connect 1.0–1.1 and
+api 23–29. Before the 12-13 regression connect ran about 7.2k an hour.
+
+Thresholds (the Grafana rules): WARN `session-checks-unchecked` over 5% for 10
+minutes above 1 unchecked a second, and PAGE `session-checks-unchecked-severe`
+over 25% for 5 minutes above 10 a second; WARN `session-checks-unchecked-rising` at 3 times the same hour a
+week before, above 10,000 an hour on connect and 2,000 elsewhere, held 90
+minutes; WARN capped 503s over 0.05/s per host and service for 10 minutes;
+WARN untagged mints over 1%; PAGE any authority loss or clock refusal; WARN a
+clock disagreement over 10 s; WARN the journal's oldest over 60 s for 2
+minutes and PAGE over 900 s for 5 minutes; WARN revocation-write failures over
+1%; WARN MaintainNetworkSessions under 32 runs a minute or failing more than
+once a minute. Proposed (not measured): take the rise's reference as the
+smaller of `offset 1w` and `offset 2w`, or the seven-day median of the same
+hour. On the evening of 12-20 the week-ago hour lies inside the 12-13
+regression, so connect's ratio reads 1.0 while it runs about nine times its
+pre-regression level, and connect's 10,000 an hour floor no longer filters
+anything.
+
+False-positive qualifiers: connect's lease rechecks (85% of its unchecked on
+12-17) admit nothing new, so split by `path` before calling it exposure; a
+planned Redis failover or a connect wave raises counts for minutes (the
+90-minute hold); a service near 0 a week before reads a huge ratio through the
+clamp, hence the floors. False-negative qualifiers: the share cannot see a
+four- to tenfold rise at a small share; a caller that cancelled is not counted;
+the 12-13 change folded deadline-ended pool waits into pool timeouts, so the
+counter's meaning moves with the pool policy; a service that stops checking
+emits no unavailable count, so read `urnetwork_jwt_state_record_checks_total`
+beside it. An unchecked acceptance is an accepted risk only within the
+documented 15-minute cap; `bringyourctl log unchecked-audit` samples it per
+credential.
+
+ACTION: find the Redis dependency (§3.5b, §26.7, §1.4) before anything else;
+for a stuck journal, find the operation at its head. Never clear the journal
+by hand. VERIFY: the share and the hour back in their bands, and the journal's
+oldest under 60 s, for two reads.
 
 ---
 
@@ -28312,6 +29108,33 @@ effective receiver/integration and an authorized test's receipt through the
 intended route; a configured webhook or healthy scheduler alone is insufficient.
 This is a delivery-verification requirement, not an implemented catalog probe.
 
+Current routing (amendment 2026-12-20, P1), from
+`server/grafana/alert_routing.go` and the warp rules at 6735c07. §1.9 is the
+proposed probe that reads it.
+
+| Route | Matches | Receiver | Mention and email | Repeat |
+|---|---|---|---|---|
+| Watchdog | alertname `Watchdog`, service `watchdog` | an external heartbeat webhook, when the vault holds its URL | none; the external check pages when the pings stop | 5 min |
+| Settlement pages (since 2026-12-14) | `severity=page` of services sn-settlement, sn-settlement-v2, sn-settlement-v2-watcher | the settlement page receiver | channel mention; email when configured, sent only through Grafana's SMTP transport | 1 h |
+| Validator pages (since 2026-12-16) | `severity=page` of services sn-validator, sn-validator-api | the same receiver | the same | 1 h |
+| Competition | service `sim-latency`, warn and page | the competition receiver, owned by the competition developer | — | — |
+| Root | every other alert, every warn included | the default Slack contact point | none | Grafana's default, 4 h |
+
+On 2026-12-20 warp `grafana/alerting` held 290 rules, 110 of them pages: 31
+reach the settlement page receiver, 5 the competition receiver, and 74 the
+root receiver unmentioned, among them the commitment oracle's 5 and the claim
+relay's 2 (§22.13). The Watchdog rule is not on warp main, so the Watchdog
+route has no source and no dead man's switch exists (§1.9). Mimir holds no
+`ALERTS` series; read active alerts through Grafana's alertmanager API.
+
+Grafana roll qualifier (2026-12-20, P3): during a Grafana roll recent data is
+unreadable for about 5–10 minutes. On 12-17 at 10:18:40Z both api pages went
+Normal as MissingSeries in the middle of an incident and then fired again; on
+11-22 rules without a `for:` fired on the gap, eight notifications. For every
+class that mirrors a Grafana rule, a roll window is `cannot-observe`, not
+healthy: suppress new pages for its duration but never clear an active one.
+Roll Grafana after the services, not with them (§11.20).
+
 Tier-0 (page):
 | id | source | check | threshold | payload extras |
 |---|---|---|---|---|
@@ -28359,7 +29182,7 @@ Tier-1 (warn):
 | egress-probe-config-drift / egress-probe-config-unobservable | active monitor Config resource + PostgreSQL durable task arguments | §2.19 complete desired execution settings compared in memory with one coherent shard snapshot | explicit mismatch, or a present desired resource that cannot be compared, for 2 probes; endpoints and raw configuration never leave the process |
 | redis-latencystats-source-drift / redis-latencystats-source-unobservable | bounded host-local Redis source-state reducer | §11.20d exact configured-node census for `CONFIG GET latency-tracking` | any enabled node, or any missing/malformed/unreachable node; immediate; only fixed counts leave the host |
 | task-parked | pg | all `error_count>0` rows grouped by task family before reporting; payload separates parked, live-retrying, and total rows | any family (never limit raw rows first) |
-| task-overdue | pg+task logs | one worst row/task family with live claim; due age over `min(2*p95,max(4*p50,20m))`, then matching `eval active` confirms actual elapsed time | any (median cap prevents repeated long failures from polluting p95; exact task/executor identity retained) |
+| task-overdue | pg+task logs | one worst row/task family with live claim; due age over `min(2*p95,max(4*p50,20m))`, then matching `eval active` confirms actual elapsed time | any (median cap prevents repeated long failures from polluting p95; exact task/executor identity retained); the taskworker's own queue snapshot is a cheaper second source, §2.5 amendment of 2026-12-20 |
 | task-duration-regression | pg | run duration vs 7-day p95 per function | > 2× |
 | idle-in-tx | pg | 1.3 count / oldest | > 100 / > 30 min |
 | node-mem-high | redis | used/maxmemory | > 85% for 5 min |
@@ -28374,7 +29197,7 @@ Tier-1 (warn):
 | tls-key-mitm | logs | 15.2 identity cross-check mismatch class | any |
 | e2e-key-coverage | pg | 15.1 coverage vs trailing 24h median (armed ≥ 5%) | < 50% of median, 3 probes |
 | port-exhaustion | logs | matching cannot-assign diagnostic lines per selected service/class window; native allocation cause unknown | >= 100/min, WARN; no unique-attempt or fixed self-drain inference |
-| new-panic-frame | logs | unseen innermost app frame at rate | > 5/min |
+| new-panic-frame | logs | unseen innermost app frame at rate | > 5/min; proposed, not implemented: no numbered entry and no probe emits it (2026-12-20); §1.5's owner-framed panic buckets cover the log side, and `urnetwork_http_server_errors_total{kind="panic"}` is a zero-baseline metric companion that log loss cannot hide (0 for every service in the seven days to 12-20) |
 | phantom-nodes | redis | noaddr/:0 entries in CLUSTER NODES | > 0 for 1h |
 | zombie-tx | pg | idle-in-tx xact age | > 30 min |
 | dead-tuples | pg | n_dead_tup hot tables | > 10M |
@@ -28424,8 +29247,8 @@ Tier-1 (warn):
 | worker-cpu-allocation-churn | mimir+task logs | 2.12a paired one-minute taskworker CPU/allocation rates by host/block/instance; score phase enrichment requires the complete source-fresh fixed family, independently of the global alias marker | >= 3.8 cores and >= 256MiB/s and both >= 8× fleet medians for 2 probes; missing/mixed phase series remain unobservable |
 | worker-scheduler-capacity / worker-scheduler-unobservable | loopback Mimir | §2.12b exact Taskworker instance's source-fresh five-minute process CPU, GOMAXPROCS, and goroutines | CPU >= 90% of own GOMAXPROCS with >= 10,000 goroutines for 2 probes; missing/stale/mixed tuple is visibility WARN, not spare capacity |
 | selection-stale | pg | 2.8 UpdateClientScores completion gap | > 90 min (page at > 3h — ttl cliff at 5h) |
-| contract-balance-failure-rate | Mimir/Grafana | `urnetwork_connect_contract_failures_total{cause="insufficient_balance"}` 5-minute rate | > 4,000/min for 5 min |
-| missing-origin-rate | Mimir/Grafana | `urnetwork_connect_contract_failures_total{cause="missing_companion_origin",companion="false"}` 5-minute rate plus bounded/reconciled sender-role, server-derived source/destination-owner, resolution, relationship, and lifecycle cohorts | > 500/min on one validated rolling-[5m] sample, WARN/Sustain1; two comparable complete five-minute windows are recovery verification, not extra trigger sustain; `companion=true` is not covered, missing detail never means zero, and legacy `unattributed` cohorts never establish ownership |
+| contract-balance-failure-rate | Mimir/Grafana | `urnetwork_connect_contract_failures_total{cause="insufficient_balance"}` 5-minute rate | > 4,000/min for 5 min; the Grafana rule ContractInsufficientBalanceSpike first removes the largest payer bucket's share (`urnetwork_contract_exhausted_payer_refusals_total`), so one exhausted payer cannot fire it, while this raw band can (§26, "Measured and not adopted") |
+| missing-origin-rate | Mimir/Grafana | `urnetwork_connect_contract_failures_total{cause="missing_companion_origin",companion="false"}` 5-minute rate plus bounded/reconciled sender-role, server-derived source/destination-owner, resolution, relationship, and lifecycle cohorts | > 500/min on one validated rolling-[5m] sample, WARN/Sustain1; two comparable complete five-minute windows are recovery verification, not extra trigger sustain; `companion=true` is not covered, missing detail never means zero, and legacy `unattributed` cohorts never establish ownership; Grafana warns separately at 40,000/min (ContractMissingCompanionOriginSpike) and covers `companion=true` at over 10% of create_contract frames and over 6,000/min (ContractMissingCompanionOriginRequestedSpike), §2.17 |
 | origin-wait-db-amplification / origin-notification-loss / origin-wait-unobservable | Mimir/Grafana | §2.17a source-fresh fixed-class lookup, wait, notification, and completed-request rates | >= 500 fallback+deadline lookups/min and >= 3 lookups/request, or >= 1 notification-loss event/min, each for 2 one-minute probes; absent/mixed metrics are visibility WARN, not healthy zero |
 | keyevent-config-drift | redis | 9.1 notify-keyspace-events class SET per node | any node divergent from the fleet (all-off = healthy dark state) |
 | pubsub-conn-shape | redis | 9.1 CLIENT LIST TYPE pubsub count per node | warn > 300; page > 1,000 (O(clients) = the v1 outage shape) |
@@ -28587,6 +29410,106 @@ Proposed rows from the review of the October postmortems, none implemented:
 `pgbouncer-frontend-imbalance` and §8.14c `services-tcp-timeouts`. Each
 customer-impact PAGE goes to the delivery route of rule 4 above and needs an
 acknowledgement.
+
+### 2026-12-20 rows from the signals audit
+
+Proposed rows from the audit of 2026-12-20, none a monitor probe. Where a
+Grafana rule exists it is named in the entry and is the only reader today;
+these rows are what the monitor should add. Each PAGE goes to a route that
+mentions or emails a person and needs an acknowledgement (§1.9). "Proposed"
+thresholds are not measured.
+
+| id | source | check | threshold |
+|---|---|---|---|
+| monitor-heartbeat-stale / monitor-runs-unobservable / observer-site-dark | watcher textfile + Mimir node metrics | §1.8 completed-run age, judged off the monitor's site | PAGE no completed run for 45 min or the gauge absent 15 min; WARN over half a run's signals `cannot-observe` for 2 runs; until the gauge exists PAGE no observer-host sample for 3 min; proposed |
+| alert-page-unacknowledged / alert-warn-unowned / alert-page-route-unmentioned / alert-watchdog-absent / alertmanager-unclustered | Grafana alertmanager and provisioning APIs | §1.9 | PAGE a page unacknowledged 15 min (re-page every 15 min through a second route) or the Watchdog absent; WARN a warn unowned 24 h, an unmentioned page route, or fewer alertmanager peers than hosts for 10 min; proposed |
+| partition-leaf-unanalyzed / partition-leaf-analyzed-empty | Mimir taskworker gauge + pg catalog | §2.4v | WARN wait over 180 s (Grafana); WARN a future leaf analyzed-empty on 3 reads 5 min apart, PAGE a hot leaf analyzed-empty after 23:30Z, proposed |
+| debit-shard-stall / debit-baseline-drift | Mimir taskworker gauge | §2.5a correction of 2026-12-20 | WARN one shard over 3× the others' median, over 300 s and rising 0.5 s/s for 5 min; PAGE a shard ≥ 1,800 s and 4× the median for 15 min, or any ≥ 3,600 s; WARN the worst shard's 2 h median over 3× a week before; proposed |
+| provider-pool-collapsed | Mimir taskworker gauge | §2.9f admitted online/speed pool against its day's median | PAGE under 0.25 for 5 min, WARN under 0.6 for 15 min, proposed; Grafana pages at a half for about an hour |
+| redis-keyspace-collapse / redis-control-key-missing / redis-admin-command-denied | Mimir Redis exporter + host Redis | §3.3d | PAGE a 5% fleet drop or a node's half in 10 min, a missing control key for 2 probes, or any denied admin command; proposed |
+| session-checks-unchecked / session-checks-unchecked-severe / session-checks-unchecked-rising / session-journal-stuck | Mimir service counters | §3.8 | the Grafana bands; the rise referenced to the smaller of 1 and 2 weeks before, proposed |
+| redis-pool-timeouts-outlier / redis-pool-timeouts-build-regression | Mimir service counters | §26.7 amendment, per block per thousand clients | WARN a block over 20× the fleet median and over 1/s for 10 min; WARN new-build blocks over 5× old-build blocks for 30 min after the wave; proposed |
+| redis-snapshot-failed / redis-snapshot-stale / redis-dial-failures | Mimir Redis exporter + service counters | §3.4 and §3.5b amendments | WARN status 0 for 2 min, last save over 3 h, or dials failing over 1/s for 5 min; PAGE any refused dial for 2 min; proposed |
+| services-tcp-timeouts / tcp-listen-overflows | Mimir node netstat | §8.14c | Grafana: a Redis host over 500 timeouts/s for 1 min, any listen overflow for 1 min |
+| drive-not-optimal / drive-predictive-failure | Mimir drive-health textfile | §8.14d | the Grafana bands: PAGE a volume or drive fault for 15 min |
+| host-memory-page-poisoned / host-memory-ecc-growth | Mimir node metrics + host EDAC | §8.14e | WARN any poisoned page, PAGE growth twice in 24 h or any uncorrected error; WARN corrected errors over 10 a day on one rank; proposed |
+| host-clock-offset / host-clock-unsynced / host-clock-collector-missing | Mimir host-clock textfile | §8.14f | PAGE offset over 1 s for 5 min; WARN unsynced 15 min or the check over 300 s old; WARN a host with node metrics and no collector, proposed |
+| release-not-rolled / release-mixed-versions / migration-head-behind-release / fleet-build-regression | GitHub releases + Mimir build info + pg | §8.16 | WARN Latest 6 h old with no service on it, two versions 2 h outside a roll, the head behind 1 h, or a block below its 24 h high for 10 min; proposed |
+| stats-push-refused-sources / stats-push-rejected / stats-push-near-limit / service-metrics-missing | Mimir front counters + build info | §11.20e | PAGE refused sources for 5 min; WARN the rest as Grafana |
+| backup-archive-locked / backup-archive-pool-degraded | Mimir archive-host textfiles | §11.22a | the Grafana bands |
+| onsite-backup-run-failed / onsite-backup-restore-point-age / onsite-backup-schedule-drift / onsite-backup-guard-starved | Mimir on-site textfiles + host timer | §11.22b | PAGE the newest PostgreSQL restore point over 7 d or two failed runs; WARN one failed run, timer state against inventory for 2 probes, or the debit level at the guard's resume line; proposed |
+| sso-sign-in-refused / sso-key-refresh-failing | Mimir api counters | §13.7 | PAGE any refusal for 5 min; WARN a provider's refresh failing 6 hours running; proposed |
+| client-key-registrations-zero / client-key-chain-endpoint-down / client-key-chain-contested | Mimir service counters | §17.8 | PAGE share under 0.05 for 3 min at 0.5 frames/s or any contested answer; WARN an endpoint under 5% for 10 min |
+| edge-lb-receive-collapsed / edge-lb-receive-telemetry-missing | Mimir node metrics | §18.7 | PAGE an lb interface under 0.05 of its 1 h median for 1 min; WARN a listed interface without series for 10 min |
+| router-core-hot / router-receive-drops / router-carrier-flaps / router-metrics-missing | Mimir router metrics | §18.8 | the Grafana bands |
+| release-adoption-none / release-adoption-low | GitHub releases + Mimir device versions | §20.3 | 6 h after promotion: PAGE under 10%, WARN under 30% of the previous Latest at the same age; proposed |
+| sn-epoch-step-* / st-ledger-v2-commit-window-* | Mimir taskworker step gauges | §22.11 | the Grafana bands; the outcome reader of the pool weight is missing |
+| sn-close-runway / sn-close-horizon / sn-treasury-approval | Mimir taskworker and validator gauges | §22.12 | the Grafana bands |
+| miner-release-lag | GitHub releases | §22.14 | WARN 4 d, PAGE 7 d behind the build Latest; proposed |
+| connect-clients-dropped / connect-host-clients-dropped | Mimir connect and proxy gauges | §25.2a | PAGE a fall over 10% for 1 min, fleet or one host |
+| api-slow-requests / api-unanswered-requests / api-route-slow | Mimir router counters | §25.3a | PAGE mean over 0.2 s for 1 min, unanswered over 2% for 30 s; WARN a customer route at 5× its 7-day same-hour mean for 15 min, proposed |
+| oauth-server-errors / oauth-registration-surge / mcp-not-ready | Mimir router and mcp metrics | §25.7 | WARN any OAuth 5xx in 15 min or registrations at 10× the median; PAGE mcp not ready for 5 min; proposed |
+| status-disagrees-with-pages | public status + §1.9 | §25.8 | WARN a customer-impact page active 15 min while the status reads healthy; proposed |
+
+### Grafana-managed rule crosswalk
+
+Every warp `grafana/alerting` file and the section that interprets its rules,
+at warp main 6735c07 (2026-12-20): 56 files, 290 rules, 110 pages. Pages
+route as the current-routing table above says. A new rule file needs a row
+here, and its section needs the rule's name.
+
+| File | Rules (pages) | Owning section |
+|---|---|---|
+| account-sms-send-cap | 3 (0) | §19.3 |
+| api-user-impact | 5 (4) | §25.3a, §25.2a, §8.14c |
+| arindb-canary | 14 (7) | §2.9d |
+| arindb-freshness | 1 (0) | §2.9d |
+| backup-archive-disks | 9 (3) | §11.22a |
+| backup-archive-health | 15 (8) | §11.22a |
+| backup-archives | 10 (8) | §11.22 |
+| blob-reaper | 2 (0) | §2.4w |
+| client-events-intake | 3 (0) | §2.28 |
+| client-key-registration | 3 (2) | §17.8 |
+| competition, competition-automation | 7 (5), 4 (0) | none: owned by the competition developer, routed to its receiver; no probes |
+| contract-failures | 3 (0) | §2.17, §7 rows |
+| contract-horizon-reaper | 1 (0) | §2.4r |
+| ct-watch | 3 (0) | §18.2b |
+| data-disk | 3 (1) | §2.4b, §2.4f |
+| db-archive | 9 (4) | §11.22b |
+| db-disk | 3 (1) | §2.4b |
+| db-invalid-index | 1 (0) | §2.2a |
+| dns-watch | 6 (3) | §18.3a |
+| drive-health | 11 (5) | §8.14d |
+| ech | 4 (0) | §16.11 |
+| edge-lb-uplink | 2 (1) | §18.7 |
+| egress-probe | 12 (2) | §2.19f, §2.9f, §28.5 |
+| host-clock | 3 (1) | §8.14f |
+| lag-drift | 6 (0) | none yet: the lag.dev drift tests (`urnetwork_lag_drift_*`, `urnetwork_stats_lag_drift_calibration_age_seconds`); a section is proposed |
+| loki-orphan-sweep | 2 (0) | §2.4w |
+| modern-evidence | 7 (2) | §2.19g |
+| partition-open-leaf | 1 (0) | §2.4v |
+| payment-delivery | 3 (0) | §2.21, §2.22 |
+| payment-reconcile-budget | 1 (0) | §2.21 |
+| pgbouncer | 4 (2) | §2.11a |
+| platform-auth | 3 (1) | §15.4 |
+| redis-cluster | 11 (4) | §3.4, §26.7 |
+| retention-stall | 1 (0) | §2.4g |
+| router-metrics | 5 (1) | §18.8, §18.6 |
+| ses-watch | 4 (0) | §19.3 |
+| session-auth, session-authority | 5 (1), 8 (3) | §3.8 |
+| settlement-v2-watcher | 3 (3) | §22.13 |
+| site-watch | 5 (1) | §19.4 |
+| sn-claim-relay | 8 (2) | §22.13 |
+| sn-close-horizons, sn-makeup | 5 (2), 3 (0) | §22.12 |
+| sn-commitment-oracle | 15 (5) | §22.13 |
+| sn-epoch-steps, sn-shadow-close, st-ledger-v2 | 11 (8), 4 (3), 4 (3) | §22.11 |
+| sn-runtime-upgrade | 2 (1) | §22.9a, §17.2 |
+| sn-validator, sn-validator-api | 18 (8), 1 (1) | §22.9a |
+| sn-validator-authority | 3 (2) | §22.9a, §22.12 |
+| stats-push | 4 (1) | §11.20e |
+| tcp-listen | 2 (0) | §8.14c |
+| usage-archive-export | 2 (1) | §11.22b |
+| verify-dead-hop | 2 (0) | §22.13 |
 
 ---
 
@@ -28775,6 +29698,12 @@ The monitor reads this clock only to annotate tickets ("last deploy N min ago;
 builds running X, Y; old-tag drain in progress"). A signal that step-changes
 within ~10 min of a build-tag change is deploy-correlated — correlate before
 diagnosing, and do not re-alert during a post-deploy recovery ramp (1.1).
+
+Exception (amendment 2026-12-20, P2): a deploy, a restart or a database
+restart inside a declared settlement window is an alert, not an annotation.
+The epoch close is one all-or-nothing chain inside an on-chain window of about
+four hours, and five such collisions are recorded; §22.7.1's
+`change-in-settlement-window` owns the class.
 
 ### 8.5 Ansible provisioning restarts every warp unit SIMULTANEOUSLY
 
@@ -29300,6 +30229,15 @@ separately tested capacity correction: it must retain fourfold file headroom
 without excessive inode/directory-reader cost and does not establish a reader
 fix. Closure requires both the file-headroom band and the §11.14 zero-loss
 window, with fresh current-source Loki controls.
+
+**Host syslog that stopped writing (amendment 2026-12-20, P3).** A package
+update reset `/var/log` to mode 0755 on two proxy hosts; rsyslog, which runs
+as user `syslog`, could not reopen its files after rotation and wrote no
+syslog or auth.log from 11-26 to 12-09, thirteen days. The journal kept
+running, so nothing above saw it. Proposed (not measured): the age of the
+newest write to `/var/log/syslog` per host over SSH (`stat -c %Y`), WARN
+`host-syslog-stale` over 1 hour. False-positive qualifier: a host whose rsyslog
+is deliberately off has no file to age; read the unit's enablement first.
 
 ### 8.6 Config-generation restart wave — binary version alone is incomplete
 
@@ -31719,6 +32657,12 @@ noninteractive sudo before Docker or process-binary reads, so independent
 runtime corroboration remains open, especially on saturated edges3/4. This
 48-process metric witness does not close the separate 20/25 API coverage gap.
 
+Build regression across the fleet (amendment 2026-12-20, P3): on 11-17 at
+15:53Z a release script deployed its own older build over a newer one the
+builder had rolled to the whole fleet three hours earlier. This entry proves
+which artifact runs, not whether it is older than what the block ran before;
+§8.16's `fleet-build-regression` compares the two.
+
 ### 8.12a Bounded API release identity and startup readiness
 
 Probe: `api-release-proof`
@@ -32248,6 +33192,24 @@ families, duplicate/invalid contributions, independent positives, alert
 identity, and Markdown detail. Unknown coverage must not emit healthy findings
 that clear a prior saturation observation.
 
+**Read-only filesystems and MemAvailable on the MinIO host (amendment
+2026-12-20, P3).** An ext4 error remounts a filesystem read-only and stops
+every writer on the host, and nothing above reads it:
+
+```promql
+(node_filesystem_readonly{env="main",fstype!~"tmpfs|squashfs|overlay|nsfs|fuse.*|iso9660",mountpoint!~"/boot|/boot/efi"} == 1)
+  or (node_filesystem_device_error{env="main",fstype!~"tmpfs|squashfs|overlay|nsfs|fuse.*"} == 1)
+```
+
+Healthy on 2026-12-20: no series; only `/boot` (14 hosts) and `/boot/efi` (9)
+are read-only, by design. Proposed (not measured): PAGE
+`host-filesystem-readonly` on any series for 2 minutes. Separately, a
+false-positive qualifier for `host-memory-pressure`: on edge-5, about 116 GiB
+of XFS metadata buffer pages sit outside meminfo's counters, so MemAvailable
+read 45 GiB while the kernel could reclaim far more (a cache drop freed 130
+GiB on 11-15). On the MinIO host read memory pressure and MinIO's latency
+before acting on MemAvailable at or under 10%.
+
 ### 8.14a Host CPU runnable-delay pressure
 
 Probe: `host-pressure`
@@ -32410,9 +33372,13 @@ tables. Plan any primary restart with §5.13.
 
 ### 8.14c TCP retransmission timeouts on the services hosts
 
-Status: proposed 2026-10-26; the read is missing. The node exporter's netstat
-families exist in Mimir by name but had no fresh samples on 10-26, and
-`host-pressure` (§8.14a) reads only CPU pressure.
+Status: corrected 2026-12-20 (P2). Proposed 2026-10-26, when the node
+exporter's netstat families had no fresh samples and `host-pressure` (§8.14a)
+read only CPU pressure. Since 2026-11-30 the counters reach Mimir every 15 s
+(`node_netstat_TcpExt_TCPTimeouts`, `node_netstat_TcpExt_ListenOverflows`,
+`node_netstat_TcpExt_ListenDrops`, `node_netstat_Tcp_RetransSegs`,
+`node_netstat_TcpExt_TCPSynRetrans`), and three Grafana rules read them,
+below. No monitor probe reads them yet.
 
 A CPU-starved host processes ACKs late and deschedules senders, so its TCP
 connections stall on retransmission timeouts of at least 200 ms each. On a
@@ -32437,8 +33403,8 @@ of 10 ms. Edge-2's NIC dropped nothing in the window.
 Proposed measurement: every minute, by SSH like §8.14a, the 30-second delta
 of `TcpExtTCPTimeouts`, `TcpRetransSegs`, `TcpOutSegs` and
 `TcpExtListenOverflows` per host; on edge-2, also the share of LAN sockets on
-6432 and the Redis ports that retransmitted in the window (`ss -ti`). No
-baseline exists. Report only until two weeks of readings exist, then WARN
+6432 and the Redis ports that retransmitted in the window (`ss -ti`). Three
+weeks of readings exist since 2026-11-30 (below), so WARN
 `services-tcp-timeouts` when timeouts/s exceed twice the host's median for
 the same hour of the week for 15 minutes.
 
@@ -32453,6 +33419,147 @@ switch's port counters.
 
 ACTION: read §8.14a and per-service CPU, then reduce load on the hot hosts
 (§24 placement, capacity). Do not tune TCP timers to quiet the signal.
+
+Grafana reads and the baseline (2026-12-20). warp `api-user-impact.yml` holds
+CacheHostTcpTimeouts and warp `tcp-listen.yml` TcpListenOverflows and
+TcpListenTelemetryStale:
+
+```promql
+sum by (env, host) (rate(node_netstat_TcpExt_TCPTimeouts[2m])) and on (env, host) count by (env, host) (redis_up)
+max by (env, host) (rate(node_netstat_TcpExt_ListenOverflows[5m]))
+```
+
+| Hosts | Timeouts/s, median of hourly rates (7 days to 12-20) | Maximum |
+|---|---|---|
+| Redis hosts edge-5 and edge-6 | 0.045 | 1.44 |
+| edge-2 (database) | 0.032 | 0.10 |
+| connect and proxy edges | 115–272 | 664 (edge-7, 12-14 06Z) |
+| crisp and fireside | 160–176 | 2,114 |
+
+Listen overflows were 0 on every host every hour. On 12-20 edge-5 read
+0.49–0.56/s and edge-6 0.075–0.13/s. Broken: edge-6 went from about 50/s to
+1.3–3.1k/s in the 11-30 waves (the LAN router's loss) and 10–20k/s in the
+11-29 stall; on 12-13 TcpListenOverflows fired three times on a Redis host
+during dial storms of 186k dials a minute. Thresholds (the Grafana rules): WARN
+a Redis host over 500 timeouts/s for 1 minute; WARN any listen overflow for 1
+minute; WARN the textfile older than 300 s on edge-5 or edge-6. The rule's
+note of 20–35/s as usual predates the 12-03 hardware switch: the Redis hosts
+now run about 40 times lower, so a lower band (about 50/s) has headroom,
+proposed. The services hosts keep this entry's split of LAN and public peers.
+
+### 8.14d Database-host drives (PERC and SMART)
+
+Status: proposed 2026-12-20. Grafana rules in warp `drive-health.yml` (11);
+no monitor probe. Priority P2.
+
+WHAT: a drive under Main's database volume on edge-2 fails, leaves the RAID
+controller or predicts failure, and the mirror runs without redundancy.
+§8.14b covers the database host's memory; nothing read its drives. A host
+timer collects the controller's and SMART's state into a textfile.
+
+```promql
+time() - (max(urnetwork_drive_health_sample_timestamp_seconds{env="main",job="node",host="by-us-fmt-5-edge-2"}) or vector(0))
+```
+
+Healthy on 2026-12-20: the volume optimal; one drive slot with 1 reallocated
+block, flat; media errors 0; the sample 106–539 s old. Thresholds (the Grafana
+rules): PAGE the volume not optimal, a drive not online, a SMART alert, a
+predictive failure or a failed SMART health, each for 15 minutes; WARN
+reallocated blocks, program, erase or media errors grown in 24 hours; WARN the
+source down or the sample older than 1,800 s.
+
+False-positive qualifier: a planned rebuild reads not-optimal until it
+finishes. False-negative qualifier: the collector is a host timer, and a
+stopped timer blinds every rule but the sample-age one.
+
+ACTION: confirm on the controller, then replace the drive in a window agreed
+with the database's owner (§5.13 for a planned primary restart). VERIFY: the
+volume optimal and every drive online on two samples.
+
+### 8.14e Host memory hardware errors
+
+Status: proposed 2026-12-20; no probe and no Grafana rule. Priority P2.
+
+WHAT: memory errors precede DIMM failure and host crashes. The node exporter's
+EDAC collector is not shipped, so corrected errors have no series; the kernel's
+count of poisoned pages does.
+
+Evidence: edge-5 (16 Redis primaries without replicas, and MinIO) logged
+corrected ECC errors on one DIMM rank, 139 on 11-11, 196, then 226 by 11-15
+21:40Z, about 8–10 a day, and a corrected machine check about every 5.5
+minutes on one CPU. An uncorrected error there would drop a third of the
+keyspace. edge-0 has read 4,096 bytes in `node_memory_HardwareCorrupted_bytes`
+(one 4 KiB page) since about 03Z on 12-14, flat since; every other host reads
+0, edge-5 included, because its errors were corrected.
+
+```promql
+max by (host) (node_memory_HardwareCorrupted_bytes{env="main"})
+```
+
+Plus, over SSH and read-only: `/sys/devices/system/edac/mc/mc*/ce_count` and
+`ue_count`, the per-rank `csrow*/ch*_ce_count`, and a count of kernel
+"Hardware Error" lines in the last 15 minutes.
+
+Thresholds, proposed (not measured): WARN `host-memory-page-poisoned` on any
+host above 0 or any increase, PAGE on growth twice in 24 hours; PAGE
+`host-memory-uncorrected` on any uncorrected error; WARN `host-memory-ecc-growth`
+when one rank's corrected count grows over 10 a day.
+
+False-positive qualifier: none known; the poisoned count resets only at a
+reboot. False-negative qualifiers: corrected errors need the EDAC counters
+(the edge-5 case), so enable the collector or keep the SSH read; kernel
+messages are rate-limited, so counts are lower bounds.
+
+ACTION: read the host's BMC event log for the DIMM, then schedule its
+replacement; the stateful roles on the host decide the window. VERIFY: no
+growth over a day.
+
+### 8.14f Host clock offset, sync and collector coverage
+
+Status: proposed 2026-12-20. Grafana rules HostClockOffset (page),
+HostClockNotSynced and HostClockCheckStale in warp `host-clock.yml`; no
+monitor probe. Priority P2.
+
+WHAT: a host's clock drifts. Session expiry and revocation compare times
+written by different hosts, a server stops minting sessions when its clock and
+Redis's differ by more than 15 s (§3.8), and epoch timing depends on clocks
+(§22.0). A timesyncd collector on each host writes
+`urnetwork_host_clock_offset_seconds`, `urnetwork_host_clock_synced` and
+`urnetwork_host_clock_check_timestamp_seconds`.
+
+Evidence: on 12-16 edge-7 and edge-8 had no collector, and crisp's unsynced
+alert was a collector disagreement with `timedatectl`. On 12-18 passenger had
+no collector, and edge-2's unsynced alert came from one distant NTP server
+(127–150 ms round trip) whose samples timesyncd rejected as spikes; nearer
+servers and a 512 s poll cap rolled to 14 hosts on 12-19 and 12-20.
+HostClockCheckStale still judges a fixed host list (edges 0–6, crisp, fireside,
+snow, planetoid), so a collector that stops on edge-7, edge-8 or passenger
+raises nothing.
+
+```promql
+max by (host) (abs(urnetwork_host_clock_offset_seconds{env="main",job="node"}))
+group by (host) (node_uname_info{env="main",job="node"}) unless on (host) group by (host) (urnetwork_host_clock_check_timestamp_seconds{env="main",job="node"})
+```
+
+Healthy on 2026-12-20: colo hosts under 0.7 ms; planetoid 1.5–4.1 ms, snow
+4.4 ms, passenger 5.9 ms; only the management VPN host lacks a collector.
+Seven days to 12-20: edges at most 18.5 ms (medians up to 1.7 ms), snow up to
+182 ms, passenger 137 ms, planetoid 59 ms; `synced` 0 for one hour each on
+edge-1, edge-2, crisp and passenger. Thresholds (the Grafana rules): PAGE an
+offset over 1 s for 5 minutes; WARN unsynced for 15 minutes; WARN the check
+older than 300 s. Proposed (not measured): WARN `host-clock-collector-missing`
+for a host with node metrics and no collector, deriving the host set from
+`node_uname_info`, never a fixed list.
+
+False-positive qualifier: timesyncd rejects single spikes from far servers, so
+a short unsynced spell is not drift. False-negative qualifiers: the offset is
+"at the last exchange", so a host that stopped syncing keeps its last offset,
+hence the unsynced rule; Fluent Bit stamps the textfile with its own scrape
+time, so only the collector's timestamp shows a stale file; `synced=1` against
+one far server can still carry asymmetric error.
+
+ACTION: fix the host's NTP servers or collector through the host playbooks.
+VERIFY: offset under 10 ms and synced on two samples.
 
 ### 8.15 Per-service runtime runaway
 
@@ -33056,6 +34163,57 @@ unchanged CPU threshold edges, no-instance publishers, freshness boundaries,
 privacy, unknown healthy-clear refusal, and coverage recovery. Behavioral Go
 gates remain required before rollout.
 
+### 8.16 Published release against the running fleet
+
+Status: proposed 2026-12-20; no probe and no Grafana rule except
+ServiceMetricsMissing (§11.20e). Priority P2.
+
+WHAT: the release pipeline publishes a build and the fleet does not run it,
+runs two of them, runs an older one, or runs a database head behind what the
+release needs. §8.11 and §8.12 check rollout safety and artifact identity, and
+§8.9 checks the schema against the monitor's own source; none compares the
+running fleet with what was published.
+
+Evidence, each found by hand: on 12-08 the night's build was not rolled (heads
+1026–1032 unapplied, the taskworker on stale config); on 12-12 two published
+nightlies had no service images in the registry, so they never rolled; on
+12-14 a nightly built before a revert became Latest and was held by hand; on
+12-15 and 12-16 the builder's nightly did not start and the drafts were never
+published; on 12-17 a published build waited 2 hours unrolled. On 11-17 a
+release script deployed an older build over a newer one the builder had
+rolled three hours before.
+
+```promql
+count by (job, version) (urnetwork_build_info{env="main",instance!=""})
+```
+
+compared with build Latest (`gh api repos/urnetwork/build/releases/latest`),
+and Main's `migration_audit` head with the head the published code requires.
+
+Healthy on 2026-12-20: all 178 processes (api 30, connect 30, mcp 30, proxy
+70, taskworker 12, gossip 6) ran 2026.12.19+1128867900, the build Latest.
+
+Thresholds, proposed (not measured):
+- WARN `release-not-rolled`: build Latest older than 6 hours and no service on
+  it.
+- WARN `release-mixed-versions`: two versions of one service for over 2 hours
+  outside a roll.
+- WARN `migration-head-behind-release`: Main's head below the published
+  release's required head for over an hour.
+- WARN `nightly-not-built`: no new build in 36 hours.
+- WARN `fleet-build-regression`: a block running a lower build number than the
+  newest it ran in the last 24 hours, outside a recorded rollback, for 10
+  minutes.
+
+False-positive qualifier: deploys can be off on purpose: a skip-deploy marker,
+an owner hold, the daily freeze, or the settlement freeze (§22.7.1); read the
+hold markers first. False-negative qualifier: a process that stopped
+reporting drops out of `urnetwork_build_info` (§11.20e).
+
+ACTION: find which stage stopped (build, publish, registry, roll) from the
+builder's log; never roll an older build over a newer one (§8.12). VERIFY: one
+version per service equal to Latest.
+
 ## 9. Key-event delivery (PEERSSTREAMS2)
 
 Signals for the redis keyspace-notification transport for peers + stream hops
@@ -33391,16 +34549,18 @@ timeout. FIX: pin frontend+scheduler to the external port (loki `frontend.port` 
 ### 11.6 minio object-store persistence (edge-5)
 loki chunks + mimir blocks land in minio (`192.168.51.179:23900`, on edge-5
 172.28.208.176 since the 2026-10-12 move from edge-6, xops
-`main/ansible/MINIO-MIGRATION.md`). Its data is one erasure set (EC:2) over four
-drives, **`/mnt/blob1/minio`** to **`/mnt/blob4/minio`**. Read the drives from the
+`main/ansible/MINIO-MIGRATION.md`). Its data is one erasure set at EC:2 over eight
+drives since 2026-10-24 (6 data and 2 parity, §11.6b), **`/mnt/blob1/minio`** to
+**`/mnt/blob8/minio`**; from 10-12 to 10-24 it was four drives (2+2). Read the drives from the
 host, never from memory — they are `MINIO_VOLUMES` in `/etc/default/minio-storage`
 (`systemctl cat minio` shows `ExecStart=... $MINIO_VOLUMES`). This doc said
 `/data/minio` until 2026-08-18; that path does not exist, so every recipe below
 returned empty at it and read as "storage is empty" — the exact false alarm
 this section exists to prevent. A `du` that prints NOTHING (rather than `0`)
 is the tell that you have the wrong path, not an empty bucket. Every drive holds
-a share of every object, so the file recipes read the first drive; at EC:2 its
-`du` is about half the logical size that `mc du` reports. The drive directories
+a share of every object, so the file recipes read the first drive; at 6+2 its
+`du` is about a sixth of the logical size that `mc du` reports (half at the
+four-drive 2+2 set). The drive directories
 are `minio:minio` 0750, so the file recipes need root: without it they print
 nothing, the same false "empty" as a wrong path.
 ```
@@ -33635,6 +34795,44 @@ negative health does not prove current failed writes or a physical Main outage.
 False-negative qualifier: missing sets or stale/ambiguous caches can hide loss;
 quiet request counters and alert absence cannot supply missing health authority.
 
+
+**Process memory and the scanner (amendment 2026-12-20, P2).** MinIO's live
+heap can outgrow its cgroup. The kernel then throttles it into a hang or
+kills it, drive probes time out, drives go offline, the set loses quorum, and
+every S3 writer and Mimir's store fail; the bands above see that only after
+the fact. On 11-08 at 06:16–06:26Z anonymous memory sat at the cap with swap
+full, at 5.7k major faults/s, and 4 of 8 drives were marked offline; S3 failed
+for Loki, Mimir and blobs. On 11-17 MinIO hung at 06:40–07:38Z, 08:58–09:17Z,
+11:03–11:52Z and 13:33–15:02Z, with OOM kills between, while the scanner
+listed a flat folder: the live heap reached about 36 GiB and grew past a 56
+GiB limit within 25–30 minutes of each start. The 89-minute hang left Mimir's
+bucket index over an hour stale, and every Mimir query failed.
+
+```promql
+max by (host) (go_memstats_heap_inuse_bytes{job="minio"}) / max by (host) (go_gc_gomemlimit_bytes{job="minio"})
+max(minio_scanner_last_activity_seconds)
+```
+
+Healthy: heap in use 4.33 GB against a 60.1 GB limit on 12-20 (0.07), 2.6–5.4
+GB in the seven days before. Mimir holds no MinIO process-start series, so
+read `systemctl show minio -p NRestarts -p ExecMainStartTimestamp` and the
+unit's `memory.pressure` and `memory.events` over SSH. Proposed (not measured):
+WARN `minio-heap-near-limit` over 0.7 for 10 minutes; PAGE `minio-restarted` on
+any OOM kill or restart-count increase; WARN `minio-drive-io-errors` on any
+rise of drive I/O or availability errors (33 in the hour ending 12-14 11:29Z,
+else 0 all week).
+
+False-negative qualifier for `minio-bucket-quota`: the scanner has been off
+since 11-17 by an owner decision, until the flat folder is emptied, and
+`minio_scanner_last_activity_seconds` has risen linearly since (about 33 days
+on 12-20). With it off, bucket usage and MinIO's own quota enforcement stay at
+their 11-17 figures, lifecycle expiry happens only on a list or read, and
+background healing does not run. Report bucket usage as unknown
+(`minio-bucket-usage-stale`, visibility) while the scanner has been inactive
+over 24 hours and a bucket has a quota. Turning the scanner back on reopens the
+11-17 memory risk. False-positive qualifier: memory at the cgroup cap is not by
+itself a fault (page cache and XFS buffers); anonymous memory near the cap
+with swap full is.
 
 ### 11.6b MinIO drive runway, accounting divergence and foreign data on its drives
 Probe: `minio-runway`
@@ -36105,6 +37303,78 @@ source observation loss without suppression of Mimir evidence, strict source
 reduction parsing, malformed Mimir responses, cancellation, and Markdown
 redaction.
 
+### 11.20e Service metrics push admission at the Grafana fronts
+
+Status: proposed 2026-12-20. Grafana rules in warp `stats-push.yml`:
+StatsPushRejected, StatsPushRefusedSources (page), StatsPushNearLimit and
+ServiceMetricsMissing; no monitor probe. Priority P1.
+
+WHAT: every service process pushes its whole registry to a Grafana front every
+15 s, all or nothing. A refused push (a body over the front's limit, a busy
+front, a Mimir rate or series limit) loses every metric of that process for
+that push, and only the process's own log says so. Every rule and dashboard
+that reads the process is then blind, an absent series is unknown in most
+probes, and the fleet's `urnetwork_build_info` count barely moves. §11.20a
+reads Mimir's own refusals and §1.5/§4 their log lines; nothing read the
+front's counters.
+
+Evidence:
+- 2026-12-02 about 23:06Z into 12-03: nine of ten taskworkers had no metrics,
+  their registries past the front's then 4 MiB limit. The admitted-provider
+  gauge went missing exactly when the pool fell from 84k to 2.6k (§2.9f;
+  postmortem 2026-12-03, cause 8). For three days before, Mimir's tenant rate
+  limit had refused pushes of every service, at the end about 60% of the
+  taskworkers'.
+- 2026-12-17: a Grafana roll restarted Mimir with empty heads at 10:13–10:17Z
+  while every service rolled at 10:15–10:26Z; four of seven ingesters hit the
+  local series cap. Between 11:23Z and 13:23Z, 164 processes had every push
+  refused (proxy 71, connect 30, api 25, mcp 23, taskworker 10, gossip 5). The
+  front logged the refusals as `other-client`, so a grep for the series-limit
+  reason pointed the wrong way, and StatsPushRefusedSources first named the
+  wrong reason because Mimir appends to the response.
+
+Source (exists, the fronts' own job): `urnetwork_stats_push_rejected_total`
+(by `job_class` and `reason`), `urnetwork_stats_push_refused_sources`,
+`urnetwork_stats_push_body_bytes` and `urnetwork_stats_push_body_limit_bytes`.
+
+```promql
+sum by (env, job_class, reason) (increase(urnetwork_stats_push_rejected_total[2m]))
+sum by (env, job_class, source_block) (urnetwork_stats_push_refused_sources)
+max by (env, job_class) (urnetwork_stats_push_body_bytes) / on (env) group_left () min by (env) (urnetwork_stats_push_body_limit_bytes)
+count by (env, service, block) (
+  group by (env, service, block, host) (last_over_time(urnetwork_build_info{instance!=""}[1d]))
+  unless on (env, service, block, host) group by (env, service, block, host) (urnetwork_build_info{instance!=""}))
+```
+
+Healthy (seven days to 12-20): refused sources 0 for every class outside
+12-17; reason `server` at 9.5–149 an hour in five hours, the Grafana restarts;
+`unavailable` at most 1.1 an hour; body-too-large, busy, parse, rate-limit and
+series-limit 0. The largest push on 12-20 was 0.113 of the limit for the
+taskworker, 0.073 for the api, 0.030 for connect, 0.023 for the proxy.
+
+Thresholds (the Grafana rules): PAGE `stats-push-refused-sources`, any class
+above 0 for 5 minutes; WARN `stats-push-rejected`, any reason rising for 5
+minutes; WARN `stats-push-near-limit`, the largest body over half the limit for
+15 minutes; WARN `service-metrics-missing`, a block's host silent for 5 minutes
+after reporting within the last day.
+
+False-positive qualifiers: a Grafana or Mimir roll refuses pushes with
+`server` or `unavailable` for a minute or two (the 5-minute hold); a host taken
+down or a block removed on purpose reads as missing, so record the removal.
+Classify by the typed reason label, never the response text. False-negative
+qualifiers: a refused process cannot report its own refusal, so the front's
+counter is the source, and a front whose own write fails is absent too, which
+only ServiceMetricsMissing sees. Before warp 84d1d30 series-limit refusals
+carried reason `other-client`, so treat any reason as real. A process refused
+only now and then never counts as a refused source. Body-too-large never
+clears by itself: the registry grows until a restart. ServiceMetricsMissing
+cannot see a host that never reported.
+
+ACTION: for body-too-large, find the process's growing families (§11.20d) and
+restart it after the fix; for rate or series limits, §11.20a. Do not raise the
+front's limit to clear the page. VERIFY: refused sources 0 and every block
+reporting for two reads.
+
 ### 11.21 Mimir shutdown durability configuration
 
 Probe: `mimir-shutdown`
@@ -36333,6 +37603,29 @@ atomic reports and remote-writes them with `env`, `host`, and `job` labels.
 Grafana is only a renderer; a blank panel is not enough to distinguish no
 archive candidate from a missing collector, and a young structural timestamp
 is not byte-integrity evidence.
+
+**Archive host move (amendment 2026-12-20, P2).** Since 2026-12-16 21:22Z the
+off-site archive is passenger; read "Planetoid" in this entry as the archive
+host. Planetoid's archive volume was locked after its 12-05 reboot, its USB
+disk disconnected on 12-14 at 05:56Z and never returned, and every archive job
+failed until the cutover, while its pages went unheeded for 11 days (§1.9).
+On passenger the archive is an encrypted ZFS dataset whose key is entered by
+hand, so it is locked after every reboot until someone enters it; jobs wait on
+a gate and are owed while it is locked; two archives are new, the router
+configurations and the SN25 validator export; and SMART is pushed as metrics
+since 12-17, because SMART mail reached no one. §11.22a covers the host's pool,
+stage and disks, and §11.22b the on-site archive on edge-6 that feeds it.
+
+Measured 12-20: passenger's pg archive 7.9 days old (12-12 22:24Z); redis,
+github and router-config from 12-20. Planetoid still publishes stale series
+(its pg archive 24.7 days old): the Grafana rules take `max()` over
+`planetoid|passenger`, so planetoid cannot mask passenger, but a rule that
+reads planetoid alone, or `min()`, would page forever; drop or exclude its
+series by name. A partial run is not a run: on 12-19 at 14:00Z a transient DNS
+failure made the GitHub job skip one organization while the other succeeded,
+and the job exited 1; one organization fetched is not a GitHub archive. Owed
+jobs run once after an unlock, so freshness recovers only when the pull
+completes (a 1.1 TB pull took about 30 hours at about 14 MB/s).
 
 Code recovery points use the same sortable UTC naming convention as database
 recovery points: `main-code-urnetwork-YYYY-MM-DD-HH-MM-SS.tar.xz` and
@@ -37416,6 +38709,129 @@ backup generation or fresh source heartbeat.
 Continue watching for the address being re-added and for the next source
 backup's free-space trough and final publication.
 
+### 11.22a Archive host pool, stage and disks
+
+Status: proposed 2026-12-20. Grafana rules in warp `backup-archive-health.yml`
+(15) and `backup-archive-disks.yml` (9), and the freshness rules of
+`backup-archives.yml` (10) for the two new archives; no monitor probe.
+Priority P2.
+
+WHAT: the archive host's dataset is locked after a reboot, so every archive
+job waits; its pool degrades or reports errors, a scrub finds errors or has
+not run; free space runs low; the fast stage where pulls land stops moving or
+runs low; a disk's SMART health, sectors, temperature or endurance goes bad;
+or the router-configuration or SN25 validator-export archive goes stale.
+§11.22 judges the archives' freshness and integrity, not the host under them.
+BackupArchiveSn25ExportNeverRan has been active since 12-19 19:59Z.
+
+```promql
+time() - (max(urnetwork_backup_archive_host_heartbeat_timestamp_seconds{env="main"}) or vector(0))
+min by (pool) (urnetwork_backup_archive_zfs_pool_online{env="main"})
+```
+
+Healthy on 2026-12-20: heartbeat 108 s old; pool `data` online. Thresholds
+(the Grafana rules):
+- PAGE: the host heartbeat older than 1,800 s for 30 minutes; locked for 10
+  minutes, or for five days; the pool not online, any pool or data error, or
+  scrub errors; the newest copy unverified; the stage not moved for 2 hours
+  while unlocked; SMART failed, sectors grown in 24 hours, or the temporary SSD
+  worn out; pg older than 7 days, or redis, either GitHub organization or the
+  router configurations older than 5 days; the SN25 export behind for 6 hours,
+  its check older than a day, or invalid.
+- WARN: a scrub older than 40 days; free space under 20%; a job failed; the
+  self-verify older than 2.25 days; the stage or the vault copy unavailable, or
+  the stage low; a disk hot, its self-test failed, SMART unreadable or older
+  than an hour, endurance low, or the boot disk's sectors grown; the SN25
+  export never run or older than 45 days.
+
+False-positive qualifiers: the freshness pages are gated `unless` the dataset
+is locked, so a locked dataset raises one page, not nine; the pg page holds
+while edge-6's run is in progress and moving (§11.22b); an unlock waiting on
+the owner is a known hold. False-negative qualifiers: every rule depends on the
+host's push, so a missing heartbeat blinds the others; a byte-level verify is
+not a restore drill (§11.22).
+
+ACTION: unlock the dataset (an owner step) and let owed jobs run; replace a
+failing disk; free space only through the retention contract of §11.22.
+VERIFY: unlocked, pool online, every archive fresh, two reads.
+
+### 11.22b On-site archives on edge-6: runs, schedule and restore point
+
+Status: proposed 2026-12-20. Grafana rules in warp `db-archive.yml` (9) and
+`usage-archive-export.yml` (2); none reads a failed or aborted run, schedule
+drift or a starved guard. No monitor probe. Priority P1.
+
+WHAT: edge-6's `db-archive` makes the PostgreSQL base backups and Redis bundle
+copies that the archive host pulls off-site, and the weekly usage-archive
+export. When it stops, every later copy is stale, and §11.22's off-site
+freshness pages only days later, at the end of the chain.
+
+Evidence: the newest restore point stayed at 2026-12-04 19:48Z until at least
+12-20, sixteen days, and every cause was found by hand:
+- Schedule drift, 12-04 to 12-18: the Sunday timer was held once on 12-04; the
+  undo merged on 12-07, but its schedule step was never applied, so the timer
+  stayed disabled until it was found on 12-17 and re-enabled on 12-18.
+  DbArchivePostgresStale paged from 12-07 and again from 12-19, and was read as
+  known both times.
+- A stale in-progress flag, about 11-26 to 12-11: edge-6's run flag stayed set
+  while Main had no base backup and no replication session; it blocked a
+  deploy gate, which found it on 12-11.
+- Guard aborts: the backup's own debit guard stopped the extra run of 12-19
+  (debit 339 s and 396 s, over 300 s twice) and aborted the Sunday run of 12-20
+  after 2 hours paused, because the debit level never fell under 200 s twice
+  (§2.5a). Both published nothing and were found by read-only checks. The guard
+  was loosened on 12-20: pause at 450 s, resume at 300 s, abort after 6 hours
+  paused.
+- The usage-archive export failed on 12-02 and was found ten days later.
+
+```promql
+max by (__name__, archive) ({__name__=~"urnetwork_backup_onsite_.*",env="main",host="by-us-fmt-5-edge-6"})
+time() - max(urnetwork_backup_onsite_latest_timestamp_seconds{env="main",archive="pg"})
+```
+
+Derived per archive (`pg`, `redis`, `usage`): a failed run is
+`last_run_timestamp_seconds > last_success_timestamp_seconds` with
+`in_progress` 0; the guard's pressure is `copy_paused`, `copy_paused_seconds`
+and `copy_pauses`. Two parts are host reads: the timer's state
+(`systemctl is-enabled` and `NextElapseUSecRealtime` of the backup timer)
+against the inventory's intended state, and a stale flag (`in_progress` 1
+while `pg_stat_replication` holds no backup slot and no backup process runs).
+
+Measured 12-20 19:2xZ: the pg restore point 15.98 days old; last success 12-13
+02:20Z; last run 12-20 09:14Z (the aborted Sunday run); `in_progress` 1 for a
+run started by hand at 17:27Z; redis 3.8 days; usage healthy. Healthy: the pg
+restore point under 7 days (Sunday and Thursday runs take 40–75 hours
+incremental, 95–128 hours for a full copy); last success at or after last run
+once `in_progress` is 0.
+
+Thresholds: the Grafana rules page on pg older than 6 days with no moving run,
+a run over 168 hours, a full copy short of room, free space under 3 TB, and a
+usage export over 30 hours; they warn on the Redis copy over 2 days, a
+heartbeat over 3 hours (pg) or 30 hours (redis), the 14-day runway under 3 TB,
+missing telemetry and a failed export. Proposed (not measured):
+- WARN `onsite-backup-run-failed` on the first failed or aborted run, PAGE on
+  two in a row;
+- PAGE `onsite-backup-restore-point-age` when the newest pg generation is over
+  7 days old, whatever is in progress;
+- WARN `onsite-backup-schedule-drift` when the timer's state differs from the
+  inventory for 2 probes;
+- WARN `onsite-backup-guard-starved` when the two-hour median of the worst
+  debit shard is at or above the guard's resume line, so a run cannot finish.
+
+False-positive qualifiers: a run started by hand overlaps the scheduled one and
+shows in progress; a planned hold is a recorded decision with an end time, not
+drift. False-negative qualifiers: DbArchivePostgresStale is suppressed while a
+run is in progress and `/mnt/archive` moves more than 1 GB in 3 hours, so a
+stale flag on a disk busy with other jobs hides a dead backup; a host whose
+timer unit is absent reads "no next elapse", not disabled, so read both; the
+`vector(<epoch>)` defaults page only after the first due date. A long read must
+not hold a snapshot on Main.
+
+ACTION: apply the timer's intended state through the host playbook; clear a
+stale flag only after proving no backup runs; for a starved guard, the debit
+level (§2.5a) is the cause, not the backup. VERIFY: a published generation and
+last success at or after last run.
+
 ---
 
 ## 12. Taskworker drain (deploy) — TASKDRAIN1
@@ -37684,6 +39100,48 @@ WHERE available_block <= floor(extract(epoch FROM now()))::bigint
   worker registry, producing a permanently retried target-not-found row. A
   test must prove the target is registered and its exact run-once key is armed;
   scheduling a function alone is not evidence it can be claimed.
+
+**Orphaned advisory-lock owners after a network stall (amendment 2026-12-20,
+P1).** Each task claim holds a session advisory lock on a direct PostgreSQL
+session. When a network stall drops the client side without a close, the
+backend stays idle and keeps the lock until TCP keepalive ends it; direct
+sessions had no keepalive, and edge-2's `tcp_keepalives_idle=0` meant the
+kernel's 7,200 s. Claimers skip held tasks, so recurring functions stop while
+workers look healthy. The ownership context above reads advisory-held counts
+only when timestamp lag fires, and §12.3 calls an idle owner normal.
+
+Evidence: on 2026-11-29 a LAN stall of about 100 s left 75–86 backends idle
+holding claim locks from 11:48Z to 13:49Z. `UpdateClientLocations` and 23
+other recurring functions had no run for 2 hours; the location cache's
+30-minute lifetime then emptied `/network/provider-locations` from 12:17Z to
+13:49Z, and connected clients fell 46%. It was found from customer reports
+after recovery (postmortem 2026-11-29, taskworker stall).
+
+```sql
+SELECT count(*) FILTER (WHERE a.state = 'idle') AS idle_holder_locks,
+       count(*) FILTER (WHERE a.state = 'idle' AND now() - a.state_change > interval '5 minutes') AS idle_gt5m,
+       coalesce(max(extract(epoch FROM now() - a.state_change)) FILTER (WHERE a.state = 'idle'), 0)::int AS oldest_idle_s
+FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+WHERE l.locktype = 'advisory' AND l.granted AND a.datname = current_database();
+```
+
+The server fix sets `tcp_keepalives_idle=60`, interval 15 and count 4 on each
+direct session. A `SHOW` from the monitor's own session proves nothing about
+the taskworker's sessions, so confirm the fix from the running build's
+provenance (§8.12), and treat edge-2's server default as what a build without
+it gets.
+
+Measured 2026-12-20 19:27Z: 5,373 granted advisory locks, the oldest idle
+holder 9 s, none idle over 5 minutes. Broken: 75–86 holders idle about 2 hours
+(11-29). Proposed (not measured): WARN `orphaned-advisory-owner` when any
+advisory holder is idle over 5 minutes (the claim lease) for 2 probes; PAGE at
+10 or more such holders, or any idle over 15 minutes, while §1.2's canary or
+this entry's due lag is degraded. False-positive qualifiers: a live worker's
+ownership session idles for seconds between pings, and an operator session can
+hold an advisory lock on purpose, so group by application name and leave out
+operator roles. False-negative qualifiers: holders `idle in transaction` are
+§1.3's, and a lock held by an active backend is §2.2's. Never terminate a
+holder from its age alone; §12.3's rule stands.
 
 ## 13. Api drain (deploy) — APIDRAIN1
 
@@ -38789,6 +40247,36 @@ formation and UDP/TCP DNS success, then a stop/replacement with a deliberately
 parked callback. Check each platform's equivalent lifecycle boundary and exact
 artifact. Keep unavailable on-device tests and OS/VPN approval prerequisites
 explicit rather than calling a source-only or focused-test result deployed.
+
+### 13.7 SSO provider key sets — sign-in fails closed
+
+Status: proposed 2026-12-20; no probe and no Grafana rule. Priority P2.
+
+WHAT: the api verifies Apple, Google and Microsoft sign-in tokens against each
+provider's published key set (JWKS). If fetches of a provider's keys fail for
+24 hours, the held keys are dropped and every sign-in through that provider is
+refused (`stale`); a process that has never fetched them refuses as
+`unloaded`. §13.5 owns password sign-in.
+
+```promql
+sum by (provider, reason) (increase(urnetwork_session_sso_jwk_refusals_total{env="main"}[10m]))
+sum by (provider, reason) (increase(urnetwork_session_sso_jwk_refresh_failures_total{env="main"}[1h]))
+```
+
+Healthy since the series began on 12-17 10Z: 0 refusals for every provider
+and reason; one refresh failure (google, `request`, the hour ending 12-18
+07:27Z). Proposed (not measured): PAGE `sso-sign-in-refused` on any refusal for
+5 minutes; WARN `sso-key-refresh-failing` when one provider's refreshes fail in
+6 consecutive hours, well before refusals begin at 24.
+
+False-positive qualifier: a provider's own outage refuses sign-ins we cannot
+fix; the finding still pages, since users cannot sign in. False-negative
+qualifier: the counters exist only on processes that verify SSO tokens (the
+api).
+
+ACTION: read the refresh failures' reason and the provider's status; check the
+api's egress to the provider's key URL. VERIFY: refreshes succeeding and no
+refusal for an hour.
 
 ## 14. Proxy drain (deploy) — PROXYDRAIN1
 
@@ -41836,6 +43324,40 @@ handshakes) once the server vendors the provider-side-enabled sdk; app
 providers as their updates land. Until then 15.1 sits at ~0 (probe unarmed)
 and 15.2/15.3 are silent.
 
+Contract key material (amendment 2026-12-20, P3): a zero-baseline companion to
+§15.1, `urnetwork_contract_metadata_read_failures_total` counts contracts
+issued without the destination's TLS chain or key, which breaks end-to-end
+verification. It read 0 from the series' start on 12-17 10Z to 12-20; WARN on
+any increase, proposed.
+
+### 15.4 Post-quantum front server-key issuance
+
+Status: proposed 2026-12-20. Grafana rules PlatformAuthUnscheduledIssue
+(page), PlatformAuthKeyEnding and PlatformAuthWatchStopped in warp
+`platform-auth.yml`; no monitor probe. Priority P2.
+
+WHAT: a post-quantum server key is issued for the fronts outside the daily
+00:20–00:50Z schedule, a possible misuse; or the daily issue is missed and the
+fronts' keys run out. §15.1–§15.3 cover client key publication, not the
+fronts' server keys.
+
+```promql
+(min by (env, front_host) (urnetwork_taskworker_platform_auth_key_end_timestamp_seconds > 0) - time()) / 3600
+```
+
+Healthy on 2026-12-20: 53.0 hours left on all six fronts (48–71 hours over
+the week). Thresholds (the Grafana rules): PAGE any unscheduled issue in 6
+hours; WARN a key ending within 24 hours for 30 minutes; WARN the watch
+stopped for an hour.
+
+False-positive qualifier: an operator's issue by hand is unscheduled by
+definition; record it first. False-negative qualifier: the watch runs in the
+taskworker, so a stopped taskworker stops it (the stopped rule).
+
+ACTION: an unscheduled issue is a security finding: find who issued it before
+anything else. A missed issue: rerun the scheduled task. VERIFY: every front's
+newest key ending more than 24 hours out.
+
 ---
 
 ## 16. Connect H3 / QUIC over public UDP — H3TRANSPORT1
@@ -43002,6 +44524,35 @@ answers, scope guards, the findings of each verdict, and privacy of the prefix
 and the observer address. Runtime enrollment still requires the normal
 separately authorized settings and watcher workflow.
 
+### 16.11 ECH keys and certificates on the fronts
+
+Status: proposed 2026-12-20. Grafana rules EchRejectionsHigh,
+EchKeyRotationOverdue, EchCertificateExpiring and EchKeysUneven in warp
+`ech.yml`; no monitor probe. Priority P2.
+
+WHAT: Encrypted Client Hello started on 2026-12-07. Clients' ECH handshakes are
+rejected because a block lacks the advertised key; key rotation is overdue; an
+ECH public-name certificate nears expiry; or the fronts disagree on their
+keys.
+
+```promql
+time() - max by (env, host) (urnetwork_front_ech_newest_key_timestamp_seconds)
+```
+
+Measured: EchRejectionsHigh returned no series on 2026-12-20, under 20
+handshakes in 30 minutes or no retry keys. The newest-key series ended on
+12-17 at 10:31Z with the key 242 hours old. An absent series means no keys are
+loaded, either retired on purpose or a fault; record which. Thresholds (the
+Grafana rules): WARN a rejected share over 0.2 for 15 minutes, the newest key
+over 45 days, a certificate under 21 days, or uneven keys for 3 hours.
+
+False-positive qualifier: a rotation's overlap week shows uneven keys during a
+partial deploy. False-negative qualifier: the volume gate hides rejections at
+low use.
+
+ACTION: deploy the advertised key to every block, or roll the rotation
+forward. VERIFY: even keys and a rejected share under 0.05.
+
 ## 17. Subtensor RPC gateway (snow)
 
 Snow provides the testfinney archive node on loopback `127.0.0.1:9945` and an
@@ -43577,6 +45128,24 @@ this standalone node's `SyncingEngine` owns its service for the run. Treat
 0.9.5 notification lifecycle as a pinned candidate only if version 2 records a
 same-episode task or block-announcement protocol exit; neither upstream report
 is presently the qualified cause.
+
+**Pending runtime upgrades, before enactment (amendment 2026-12-20, P1).**
+§17's `subtensor-runtime-ahead` fires only after a chain runtime upgrade is
+enacted. Each upgrade can stop the validator and the api's upload lane until
+the new runtime's tuple is reviewed and admitted (§22.9a). On 2026-12-15 the
+pending-upgrade gauge read 1 from 16:21Z, about 1.5 hours before runtime 506
+was enacted; nobody pre-admitted it, and the validator held for about 2.5
+hours. The Grafana rules SnRuntimeUpgradePending (page, immediate) and
+SnRuntimeUpgradeWatchStale (warn, the watch older than 900 s) read it:
+
+```promql
+max(urnetwork_sn_runtime_upgrade_pending_spec_version{env="main",host="snow"}) or vector(0)
+time() - max(urnetwork_sn_runtime_upgrade_last_success_timestamp_seconds{env="main",host="snow"})
+```
+
+Healthy on 2026-12-20: no pending series; the watch 34 s old. Proposed class
+beside `subtensor-runtime-ahead`: `subtensor-runtime-upgrade-pending`, PAGE at
+once. Both series are produced on snow, so they vanish with it (§1.8).
 
 ### 17.3 2026-08-20 incident signature
 
@@ -44400,6 +45969,61 @@ Synthetic controls cover the migration gate, a warning per recorded block
 with its backfill guidance, no record, malformed records, and the query
 contract.
 
+### 17.8 Client-key registration through the chain gateway
+
+Status: proposed 2026-12-20. Grafana rules ClientKeyRegistrationsZero (page),
+ClientKeyChainEndpointDown and ClientKeyChainContested (page) in warp
+`client-key-registration.yml`; no monitor probe. Priority P1.
+
+WHAT: registration reads the chain before it stores a client's key, and fails
+closed. With the chain endpoint unreachable no new encrypted window can open,
+which apps show as "dots never appear", while connected clients, contracts,
+traffic and latency all stay as they were. §17.1–§17.2 judge the gateway as
+infrastructure, and §2.19e lists the client-key frames as a metric; nothing
+judged registration success.
+
+Evidence: on 2026-12-02 the site that hosts the only chain endpoint lost its
+internet, 06:00–14:11Z and again 15:03–15:08Z. Successful registrations fell
+from 81–92/s to 0 on api, connect and taskworker. A customer report was the
+first signal, at 06:59Z; nothing paged about clients, and the monitor was
+dark with the same site (§1.8). The URL probes' own registrations failed too,
+so the admitted pool drained over the next 8 hours (§2.9f)
+([postmortem](../../factury/postmortem/2026-12-02-chain-gateway-registration-outage.md)).
+
+```promql
+sum by (env, job) (rate(urnetwork_connect_control_frames_total{message="client_key",outcome="handler_ok"}[1m]))
+  / (sum by (env, job) (rate(urnetwork_connect_control_frames_total{message="client_key"}[1m])) > 0.5)
+sum by (env, endpoint) (rate(urnetwork_client_key_chain_reads_total{result="ok"}[5m]) or 0 * rate(urnetwork_client_key_chain_reads_total[5m]))
+  / (sum by (env, endpoint) (rate(urnetwork_client_key_chain_reads_total[5m])) > 0)
+sum by (env) (increase(urnetwork_client_key_chain_reads_total{result="contested"}[10m]))
+```
+
+Healthy: the lowest 5-minute share in each hour over the seven days to 12-20
+had a median of 0.996 on the api (0.62–0.999), 0.999 on the taskworker
+(0.49–1) and 0.71 on connect (0.48–0.80); on 12-20 the api read 0.996–0.997,
+the taskworker 1.0 and connect 0.75–0.78. Connect's lower share is canceled
+and error frames of clients retrying for their own reasons, not an outage.
+Broken: 0 on all three for the whole outage.
+
+Thresholds (the Grafana rules): PAGE `client-key-registrations-zero`, a job's
+share under 0.05 for 3 minutes with at least 0.5 frames/s; WARN
+`client-key-chain-endpoint-down`, an endpoint answering under 5% of its reads
+for 10 minutes; PAGE `client-key-chain-contested`, any contested finalized-block
+answer. Proposed: measure connect's 24-hour band before adding a WARN above
+zero.
+
+False-positive qualifiers: `handler_ok` means the handler returned no error,
+not that the chain registered the key; compare jobs before calling an outage
+from connect alone. Below 0.5 frames/s the share says nothing. False-negative
+qualifiers: the chain-read series count only while a second endpoint list
+(`client_key_rpc_urls`) is configured, and it read 0 all week, so with one
+endpoint the endpoint and contested rules cannot fire; count configured
+endpoints against reporting ones. Grafana evaluates at the colo and survives a
+dark observer site; the monitor does not, and must not be the only reader.
+
+ACTION: restore the chain endpoint (§17.2), and add a second endpoint on
+another site. VERIFY: every job's share back in its band for 15 minutes.
+
 ## 18. Edge IPv6 ingress — EDGEIPV61
 
 ### 18.1 Exact-address HTTPS and upstream identity
@@ -45143,6 +46767,58 @@ closed reasons. The symptom never proves key mismatch or authorizes certificate
 rotation or verifier restart; the existing JWT cause/rotation owner remains
 separate. Public TLS success does not qualify recovery.
 
+**Verifications by a key due for removal (amendment 2026-12-20, P2).** §7's
+rule 3 makes a recorded deadline an alert with a deadline, and key removals
+have them. This entry reads rejections, not which key verified each token, and
+no rule read `urnetwork_auth_jwt_key_verifications_total` (by `algorithm`,
+`key`, `kind` and `kid`). On 12-08 at 06:10Z a check found RS512 tokens naming
+no held key (`key=unnamed`) still verifying at about 23/s on connect and 12.5/s
+on the api, ahead of a removal planned for 12-24; on 12-14 a P-256 removal was
+delayed until after a store release, because about 327 ES256 checks a second
+would have failed.
+
+```promql
+sum by (service, key, algorithm) (rate(urnetwork_auth_jwt_key_verifications_total{env="main"}[5m]))
+```
+
+Measured 12-20: HS512 `signing` at connect 743/s, api 605/s, proxy 976/s and
+taskworker 62/s; ES384 `listed` api 131/s and connect 41/s; ES256 `listed` api
+68/s and connect 45/s; still `unnamed`, ES256 at connect 17.7/s and api 8.7/s
+and RS512 at connect 13.4/s and api 8.2/s. Proposed (not measured): WARN
+`jwt-retiring-key-in-use` when, within 14 days of a recorded removal date, a
+key or algorithm due for removal still verifies over 1/s. False-positive
+qualifier: builds that never refresh expire on their own, so split `kind` and
+app version before blocking a removal. False-negative qualifier: `unnamed`
+covers every key-less token, so map algorithm to key family before judging
+which removal it blocks.
+
+### 18.2b Certificate Transparency watch
+
+Status: proposed 2026-12-20. Grafana rules CtUnexpectedCertificate,
+CtWatchStale and CtWatchStopped in warp `ct-watch.yml`; no monitor probe.
+Priority P2.
+
+WHAT: a certificate for one of our names is issued by a CA the domain does not
+use, or for a name we do not serve: mis-issuance or phishing. Or the watch
+stops. §18.2 covers our own certificates' expiry, not what others issue.
+
+```promql
+(time() - max by (env, domain) (urnetwork_taskworker_ct_watch_read_timestamp_seconds)) / 3600
+```
+
+Healthy on 2026-12-20: reads 0.03–1.2 hours old across the seven watched
+domains; no unexpected certificate all week. Thresholds (the Grafana rules):
+WARN any unexpected unexpired certificate for 1 minute; WARN a read older than
+6 hours for 30 minutes; WARN no run for an hour.
+
+False-positive qualifier: a planned CA change must update the expected issuers
+first. False-negative qualifier: the CT log service's rate limits age the
+reads.
+
+ACTION: an unexpected certificate is a security finding: confirm with the CA,
+revoke if it is not ours, and look for the phishing site. VERIFY: the watch
+fresh and no unexpected certificate.
+
 ### 18.3 Authoritative DNS aliases and recursive address families
 
 Probe: `dns-aliases`
@@ -45219,6 +46895,36 @@ authority and recursive answer to agree exactly for three
 consecutive five-minute samples, including `NOERROR`/NODATA for each forbidden
 family. DNS record repair is an operator/authoritative-provider action; a
 server deployment alone cannot correct an incorrect RRset.
+
+### 18.3a Expected NS, MX and record watch
+
+Status: proposed 2026-12-20. Grafana rules DnsNsChanged, DnsMxChanged and
+DnsDkimChanged (page), DnsRecordChanged, DnsWatchUnobserved and DnsWatchStopped
+in warp `dns-watch.yml`; no monitor probe. Priority P2.
+
+WHAT: a domain's NS set changes (a hijack), its MX moves (password-reset mail
+goes elsewhere), an SES DKIM CNAME goes missing, or another expected record
+differs. §18.3 covers the lb's A and AAAA aliases and §29 the SPF, DMARC and
+DKIM TXT records; nothing covered NS, MX or the SES DKIM CNAMEs.
+
+The taskworker reads each expected record from three sources (the
+authoritative servers and two public resolvers) and judges each source
+separately; `urnetwork_taskworker_dns_watch_mismatches` holds the result.
+
+Healthy on 2026-12-20: 39 domain-and-source series, all 0. Over 12-13 to
+12-17 the mismatch gauge read 1 in 74 of 169 hours, else 0. Thresholds (the
+Grafana rules): PAGE an NS, MX or DKIM mismatch for 1 minute; WARN any other
+record; WARN unobserved or stopped for 30 minutes.
+
+False-positive qualifier: a planned DNS change must update the expected set
+first; the 12-13 to 12-17 mismatches were such changes and the watch's own
+expected set. False-negative qualifier: a resolver's cache can hide a change
+for its own lifetime from one source; the three sources are judged separately
+for that reason.
+
+ACTION: an NS or MX change nobody planned is a security finding: confirm at
+the registrar and the DNS provider before anything else. VERIFY: every source
+matching for two runs.
 
 ### 18.4 Router running and saved configuration agreement
 
@@ -45437,6 +47143,116 @@ or UDP/QUIC operation, or supply the missing zero-drop counter pairs. The
 operator change superseded the prepared capacity plan; no hash resize,
 conntrack flush, persistent configuration deployment or further router
 mutation followed from the probe.
+
+Grafana rule beside this entry (2026-12-20): RouterConntrackHigh (warp
+`router-metrics.yml`) pages when a router's live conntrack count is over 0.8 of
+its live limit for 5 minutes, from the pushed router metrics:
+
+```promql
+max by (router) (urnetwork_router_nf_conntrack_entries{env="main",job="router"} / urnetwork_router_nf_conntrack_entries_limit{env="main",job="router"})
+```
+
+It read 0.01–0.15 across the ten routers on 12-20. This probe's
+`router-conntrack-pressure` and the rule must use the same denominator, the
+live maximum.
+
+### 18.7 Edge public lb interface receive collapse
+
+Status: proposed 2026-12-20. Grafana rules EdgeLbReceiveCollapsed (page) and
+EdgeLbReceiveTelemetryMissing in warp `edge-lb-uplink.yml`, added on 12-14 at
+07:10Z; no monitor probe. Priority P1.
+
+WHAT: the upstream link in front of an edge delivers nothing while the link
+stays up. Every client and provider on that edge's addresses redials other
+edges, so network totals stay normal while the load gathers on the busiest
+host. §18.1 checks each address's HTTPS; §16.10's off-site `lbalt-status`
+would see it, but its enrollment is off by default.
+
+Evidence: on 2026-12-14 at 05:38:52–05:46:34Z both of edge-7's lb interfaces
+fell from about 55k to about 2 packets a second. About 9k providers and 30k
+clients moved, edge-4 ran 0.95–0.98 busy, and hosted proxy sessions fell to
+75–83%. No alert fired; an unrelated investigation found it 27 minutes after
+the start
+([postmortem](../../factury/postmortem/2026-12-14-edge7-uplink-blackout.md)).
+
+Per listed host and lb interface; the rule ORs one such term per edge for 14
+interfaces on edges 0, 1, 3, 4, 7 and 8 (shown for edge-7):
+
+```promql
+rate(node_network_receive_packets_total{env="main",job="node",host="by-us-fmt-5-edge-7",device=~"eno2np1|eno3np2"}[1m])
+  / (quantile_over_time(0.5, (rate(node_network_receive_packets_total{env="main",job="node",host="by-us-fmt-5-edge-7",device=~"eno2np1|eno3np2"}[1m]) > 1000)[1h:1m])
+     or rate(node_network_receive_packets_total{env="main",job="node",host="by-us-fmt-5-edge-7",device=~"eno2np1|eno3np2"}[6h]) > 1000)
+```
+
+Healthy: from 12-07 to 12-14 at one-minute steps, 2.5k–347k packets a second,
+and no minute under 0.10 of its one-hour median outside the outage. On 12-20
+the 14 interfaces read 0.60–1.07 of their medians (the lowest an evening
+decline). Broken: 0.015, then 0 (12-14). Thresholds (the Grafana rules): PAGE
+`edge-lb-receive-collapsed` under 0.05 for 1 minute; WARN
+`edge-lb-receive-telemetry-missing`, a listed interface without series for 10
+minutes.
+
+False-positive qualifiers: planned interface work blips the counter (a
+networkd reload or reconfigure, a host's bring-up: edge-8's interfaces fell
+to 0 on 12-17 during its bring-up), and a whole-host network blip can dip one
+minute to 0.10, which the 0.05 band and its hold were set against; join the
+host-change record. An interface drained on purpose falls under 1,000 packets
+a second and leaves its own baseline, so it cannot page. False-negative
+qualifiers: the hosts and interfaces are listed in the rule, so a new edge or a
+renamed NIC is unwatched until the rule is edited (derive the list from the
+inventory and test it); the 6-hour fallback stops judging an interface that
+has been dark for hours; a dark spell under about 105 s cannot page; packets
+count at the NIC, so a dead lb behind a live uplink is §25.2a's.
+
+ACTION: confirm with the upstream provider and the edge's link; move the
+edge's addresses out of DNS if the link stays dark. VERIFY: every listed
+interface over 0.5 of its median for 15 minutes.
+
+### 18.8 Router CPU, receive drops and carrier
+
+Status: proposed 2026-12-20. Grafana rules RouterCoreHot, RouterReceiveDrops,
+RouterConntrackHigh (page), RouterCarrierFlaps and RouterMetricsMissing in
+warp `router-metrics.yml`; no monitor probe. Priority P1.
+
+WHAT: a software-bridging router saturates its softirq cores and drops LAN
+packets, or a link flaps, while every configuration check passes. §18.4–§18.6
+read configuration agreement, neighbors and conntrack over SSH; ten routers
+push their own metrics to Mimir, which no entry read.
+
+Evidence: on 2026-11-30 at 18:24–18:38Z a generated configuration enabled
+promiscuous mode on the LAN bridge, about 85 times the local work, at about 2.1
+million packets a second: 4–24% LAN loss and an api mean of about 2.2 s. The
+probes could not see it, and an operator's post-change check caught it from the
+api mean
+([postmortem](../../factury/postmortem/2026-11-30-lan-router-convergence-packet-loss.md)).
+At 19:39Z five of 16 cores sat at 100% softirq with about 4.4k packets a second
+dropped. From 11-13 to 12-03, LAN-wide stalls of 1–3 s came 13–82 times a day
+above about 1.8 million packets a second, and the 12-03 LAN switch move had no
+automatic alert either.
+
+```promql
+max by (router, cpu) (1 - sum by (router, cpu) (rate(urnetwork_router_cpu_seconds_total{env="main",job="router",mode="idle"}[3m]))
+  / sum by (router, cpu) (rate(urnetwork_router_cpu_seconds_total{env="main",job="router"}[3m])))
+increase(urnetwork_router_network_carrier_changes_total{env="main",job="router"}[30m])
+```
+
+Healthy on 2026-12-20: series from all ten routers; conntrack 0.01–0.15 of its
+limit. CPU, drop and flap baselines are not yet measured. Thresholds (the
+Grafana rules): WARN a core over 0.85 for 10 minutes; WARN a receive drop
+share over 0.0005 and over 4 times its own one-day share for 15 minutes; WARN
+over 4.5 carrier changes in 30 minutes; WARN a named router's heartbeat absent
+for 10 minutes; PAGE conntrack over 0.8 for 5 minutes (§18.6).
+
+False-positive qualifier: a planned router convergence or reboot flaps
+carriers and stops the heartbeat; read the change record. False-negative
+qualifiers: the routers push through the management VPN, so losing it reads as
+RouterMetricsMissing, not as healthy; router counters cannot see switch-port
+loss (§8.14c). Since 12-03 the LAN no longer crosses a router (a hardware
+switch); WAN paths still do.
+
+ACTION: a configuration diff that touches bridges, offload or promiscuous
+mode is a data-plane change: roll it back first. VERIFY: cores under 0.7 and
+drops at their baseline for 30 minutes.
 
 ## 19. Web platform association metadata
 
@@ -45838,6 +47654,76 @@ private diagnostic text and the existing successful gateway fallback. The exact-
 causal RED, corrected GREEN, package/race and vet qualification are separate
 from this source-only correction and remain required before promotion.
 
+**SMS caps, SMS pumping and SES reputation (amendment 2026-12-20, P2).** This
+entry counts provider calls; three failures happen around them.
+
+SMS caps and pumping. On 11-21 at 16:00–18:00Z an SMS-pumping attack sent 230
+message parts to one country, with small batches elsewhere, and spent the
+account's monthly SMS budget ($11 to $100) in 2 hours; every text, sign-in
+codes included, was then blocked for 10 days. On 12-05 a second wave filled
+the server's global cap of 30 an hour and refused real sign-in texts; the
+server had spent a cap slot before calling AWS, and AWS's blocked-country list
+had drifted from the server's. Refusals happen before AWS, so the call
+counters above never see them. Normal volume is about 5–10 texts a day.
+
+```promql
+sum by (__name__, cap) (increase({__name__=~"urnetwork_account_message_sms_(cap|country_cap|blocked)_refusals_total",env="main"}[2h]))
+```
+
+Healthy on 2026-12-20: 0 refusals for every cap (`global`, `global_daily`,
+`country`, `country_daily`). The Grafana rules AccountSmsSendCapRefusals,
+AccountSmsBlockedCountryDrift and AccountSmsCountryDailyCap (warp
+`account-sms-send-cap.yml`) warn on any refusal or drift at once. Proposed (not
+measured): WARN `sms-global-cap-refusals` on any global-cap refusal (a real
+user refused); report per-country refusals as information (pumping contained);
+WARN `sms-blocked-country-drift` when AWS blocks a country the server does not
+list, or the reverse; WARN `sms-send-surge` when sends run at 10 times the
+seven-day hourly median, or reach a country with no send in 30 days.
+False-positive qualifier: a per-country cap refusing a pumping country is the
+defence working. False-negative qualifier: a blocked send still spends a cap
+slot, so refusals keep counting through an attack.
+
+SES reputation. AWS reviews an account's sending at a 0.05 bounce or 0.001
+complaint rate and pauses it at 0.10 or 0.005, which stops all account email.
+
+```promql
+max by (__name__) ({__name__=~"urnetwork_taskworker_ses_watch_(bounce|complaint)_rate"})
+```
+
+Healthy: bounce 0.09–0.17% and complaints at most 0.02% over the week to
+12-20 (0.16% and 0 on 12-20). The Grafana rules (warp `ses-watch.yml`) warn at
+a bounce rate of 0.04 or a complaint rate of 0.0008 for 10 minutes, on a
+reading older than an hour, or on a stopped watch. False-negative qualifier:
+CloudWatch's reputation lags by hours.
+
+### 19.4 Public site and certificate watch
+
+Status: proposed 2026-12-20. Grafana rules SiteDown, SiteDownCritical (page),
+SiteCertExpiring, SiteWatchStale and SiteWatchStopped in warp `site-watch.yml`;
+no monitor probe. Priority P2.
+
+WHAT: one of our web front doors fails every check, or its certificate nears
+expiry: ur.io, ur.xyz, apt.ur.io, altstore.ur.io, status.ur.io and the api
+front. §18.1 and §18.2 check the
+lb's exact-edge HTTPS and certificates; the externally hosted sites had no
+signal.
+
+```promql
+max by (target) (urnetwork_taskworker_site_watch_check_timestamp_seconds - urnetwork_taskworker_site_watch_success_timestamp_seconds) / 60
+```
+
+Healthy on 2026-12-20: 0 minutes since success on all six targets;
+certificates 25.3–32.4 days from expiry over the week. Thresholds (the
+Grafana rules): WARN failing for 10 minutes, PAGE for 30; WARN a certificate
+under 14 days; WARN a check older than 15 minutes, or no run for 30 minutes.
+
+False-negative qualifier: the watch runs inside the datacenter (the
+taskworker), so a site reachable from here and not from outside reads
+healthy; §25.5's off-site journey is the complement.
+
+ACTION: read the site's host status; renew a certificate through its owner.
+VERIFY: every target succeeding for 15 minutes.
+
 ## 20. Mobile store crash reports
 
 Mobile-store reporting is an optional external observation plane. Each
@@ -46116,6 +48002,52 @@ counts. Verify by shipping the owning fix, observing replacement rather than
 summation for late instances, confirming the affected version stops gaining
 crashes through the five-day completeness window, and retaining a current
 processing date.
+
+### 20.3 Release adoption on Main
+
+Status: proposed 2026-12-20; no probe and no Grafana rule. Priority P1.
+
+WHAT: a build becomes Latest and devices never arrive on it, because it
+crashes at launch or breaks a platform, while §20's store reports lag by a
+day or more and §23.3 groups providers by version without comparing a new
+build with the previous one.
+
+Evidence: on 2026-12-07 at 05:32Z no Android device on 12.5 or 12.6 had ever
+reached Main, against 222 on 12.3. Every Android install crashed at launch, no
+device suite had run, and it was found by hand; Latest was rolled back, became
+the crashing build again at 07:20:48Z, and was rolled back by hand at
+07:22:41Z. On 12-09 at 01:22Z, after auto-updating to 12.8, about 5.1k
+providers on two networks lost UDP and a 729-device WebRTC extender fleet
+failed; Latest was rolled back by hand.
+
+```promql
+sum by (population, version) (urnetwork_stats_device_versions{env="main",version=~".*<build id of Latest>.*"})
+```
+
+`urnetwork_stats_device_versions` holds the top 50 versions plus `unknown` and
+`other`, with its source clock in
+`urnetwork_stats_device_versions_observed_at_seconds`; the build id of Latest
+comes from `gh api repos/urnetwork/build/releases/latest`.
+
+Healthy on 2026-12-20: the Latest build had 12,131 client and 11,603 provider
+devices about 26 hours after it was published; the one before had 8,784 and
+8,749. Broken: 0 Android devices against 222 (12-07). Thresholds, proposed (not
+measured), 6 hours after a build becomes Latest: PAGE `release-adoption-none`
+when devices on it are under 10% of the previous Latest's count at the same
+age; WARN `release-adoption-low` under 30%; WARN `release-provider-regression`
+when providers on the new build lose more than 10% of their online or UDP
+count against the old build's cohort.
+
+False-positive qualifier: a release published as a draft, with deploys
+skipped, or held from Latest is not adopted by design; key the clock on the
+promotion to Latest, not on the publish. False-negative qualifiers: the gauge
+has no platform label, so a crash on one platform hides behind the others'
+adoption (12-07 was Android only); add a `platform` label, or read §20's store
+vitals per platform. The top-50 cut drops a new version while it is small.
+
+ACTION: hold or roll back Latest (the release process), then read the
+platform's crash reports. VERIFY: adoption at the same age within half of the
+previous Latest's.
 
 ## 21. Management VPN session inventory
 
@@ -47148,6 +49080,19 @@ is read again.
   not replayed, so epoch counters are judged only once the published frontier
   covers the epoch; one operator's failure zeroing every pool is not judged.
 
+**A priced entry published past an uncommitted root (amendment 2026-12-20,
+P2).** A missed root under a priced entry makes the next epoch's deposit
+unpriceable, so validators zero the pool for that epoch too. Price entries are
+append-only and carry forward, so publishing a priced entry for epoch e+1
+before epoch e's root commits removes the zero-price bridge. On 2026-12-14 at
+19:20–20:35Z such an entry was signed and merged, and held back before it was
+served (the epoch-close review's RC2, a near miss). Proposed (not measured):
+at each read of the published sheet, take the newest entry's first epoch and
+price; PAGE `price-entry-past-open-root` when it is priced, its first epoch is
+e+1, and e's root is not confirmed (`subnet-root-deadline`, §22.7.1). A held,
+signed entry that is not yet served is not a finding; only the served file
+counts.
+
 ### 22.3a Demand deposit funder events — partial reader
 Probe: `subnet-demand-events`
 
@@ -47364,6 +49309,14 @@ replayed against its demand, quality, head and theta inputs (`decision-replay`);
 the Yuma bond, clipping and stake-weighted adoption replay is not implemented
 (`yuma-replay`). The `subnet_replay` enrollment (`validators`,
 `maximum_weight_limit_u16`) is not provisioned.
+
+Incentive census staleness (amendment 2026-12-20, P3):
+`urnetwork_sn_incentive_stale` (with a `reason` label: `fallback_row`,
+`reference_inactive`, `low_validator_trust` or `no_reference_validator`) read
+1 in 41 of the 169 hours to 12-20, between 12-15 20:30Z and 12-19 16:30Z;
+`urnetwork_sn_incentive_age_seconds` ran 1,695–4,240 s against a tempo of about
+72 minutes. Proposed (not measured): WARN `incentive-census-stale` when it is
+stale for 3 or more consecutive tempos, with the reason in the finding.
 
 ### 22.7 Pool emission capture, roots, claims, carry, and conservation
 Probe: `subnet-settlement`
@@ -47686,6 +49639,27 @@ inconsistent checkpoint emit `subnet-monitor-coverage` with unknown state,
 Sustain 1, target `subnet-root-deadline/coverage`. They never prove a missing
 root or healthy settlement.
 
+**Changes inside the settlement window (amendment 2026-12-20, P2).** The
+epoch close is one all-or-nothing chain inside an on-chain window of about four
+hours. A roll, a database restart or a validator deploy inside it, or a drain
+that cancels a close or its rehearsal, costs the epoch, and through the price
+cascade the next (§22.3). The epoch-close review lists five: on 11-20 a roll
+with its gate exempted; on 11-27 a database restart kit armed inside the
+window; on 12-06 a taskworker roll 7 minutes after a finalize; on 12-11 a
+validator deploy inside the window; on 11-29 the nightly deployed with the
+builder's deploy-off marker in place. On 12-17 at 10:16Z a taskworker drain
+cancelled the 72-hour shadow close, which paged until the 24-hour rehearsal
+passed at 19:05Z. Proposed (not measured): join the deploy annotations (§8.1,
+version changes and process start times) with this entry's window bounds;
+WARN `change-in-settlement-window` at once on any process start of api,
+taskworker or connect, or on the validator host, or a database restart,
+between the epoch's end and its root's confirmation, and PAGE it while the
+close step runs. Healthy: none, with the build's freeze-as-code since 12-15.
+False-positive qualifier: a deliberate break-glass step inside the window;
+record it as an annotation first. False-negative qualifiers: starts on a host
+the monitor does not read, and configuration-only changes that restart nothing
+but change behaviour (§8.6). The shadow-close rehearsals are §22.11's.
+
 ### 22.8 Public artifacts, validator evidence anchors, and audit continuity
 Probe: `subnet-evidence`
 
@@ -47919,7 +49893,15 @@ No slashing, proof-of-routing guarantee or instant vtrust response is invented.
 
 ### 22.9a Validator health: progress, native cycles, and settlement V2
 
-**Read-only runbook; automatic coverage remains incomplete (2026-10-30).**
+**Corrected 2026-12-20 (P1): the validator's Grafana rules are installed; the
+monitor's own coverage remains incomplete.** This entry was written on
+2026-10-30 as a read-only runbook. Since then warp's Grafana rules read the
+validator's health, pending runtime upgrades, the api's reserved upload lane
+and the treasury approval from `urnetwork_sn_validator_*{host="snow"}`,
+`urnetwork_sn_runtime_upgrade_*` and `urnetwork_api_reserved_upload_*`; their
+table follows the alert inputs below, and the paragraph on the optional
+consumer's vocabulary is now history.
+
 The validator publishes `urnetwork-validator-progress-v1` when launched with
 `--progress-file`. The optional `sn-mainnet monitor --services` consumer can
 validate that file and export per-role textfiles. Neither is a registered
@@ -48013,7 +49995,60 @@ errors. Those are the owning readers' defaults in
 validator operation budget or a generic fixed “no progress” timer. Unknown
 enrollment/source state cannot clear these findings.
 
-**Existing metric vocabulary, not installed coverage.** The optional SN
+**Installed Grafana rules (2026-12-20).** warp `sn-validator.yml` (18),
+`sn-runtime-upgrade.yml` (2), `sn-validator-api.yml` (1) and
+`sn-validator-authority.yml` (3). Since 12-16 validator pages reach the
+settlement page receiver, with a channel mention, email and an hourly repeat
+(§7, current routing).
+
+| Rule | Condition | For | Severity | No data |
+|---|---|---|---|---|
+| SnValidatorHealthStale | no health sample from snow for 180 s | 5m | warn | alerting |
+| SnValidatorProgressDown | the progress file missing, invalid or over 2 minutes old | 5m | page | alerting |
+| SnValidatorUnitInactive | sn-validator.service not active and running | 3m | page | alerting |
+| SnValidatorRestarted | a systemd restart in 30 minutes | 0s | warn | OK |
+| SnValidatorIntentLate | this native epoch's intent not begun 100 blocks in | 2m | warn | OK |
+| SnValidatorIntentMissing | not begun 150 blocks in | 1m | page | OK |
+| SnValidatorEpochMissed | a native epoch missed | 1m | page | OK |
+| SnValidatorSteeringSlow | steering passes over 45 s | 10m | warn | OK |
+| SnValidatorSteeringFailing | over 3 hard errors and read waits in 15 minutes | 0s | warn | OK |
+| SnValidatorSteeringStuck | no steering success for 30 minutes (45 after a start) | 2m | page | OK |
+| SnValidatorNativeGapEdgeRecorded | a self-recorded gap edge | 0s | warn | OK |
+| SnValidatorWeightsStale | UID 1's weights over 860 blocks old | 5m | page | alerting |
+| SnValidatorStartingWeightsAging | still starting, weights over 600 blocks old | 5m | warn | OK |
+| SnValidatorDiskLow, SnValidatorDiskCritical | the state filesystem under 20%, 10% free | 15m, 5m | warn, page | OK |
+| SnValidatorIntentsFileLarge, SnValidatorIntentsFileCritical | the live intent file over 51%, 80% of its bound | 15m | warn, page | OK |
+| SnValidatorTrailsNotCompleting | no trail completed | 4h | warn | OK |
+| SnRuntimeUpgradePending | a Finney runtime upgrade pending on chain | 0s | page | OK |
+| SnRuntimeUpgradeWatchStale | the watch's last pass over 900 s old | 5m | warn | alerting |
+| SnValidatorApiLaneOff | an api block's reserved upload lane not started | 5m | page | OK |
+| SnTreasuryApprovalNear, SnTreasuryApprovalCritical | the treasury approval lapses within 60, 14 days | 1h, 10m | warn, page | OK |
+| SnValidatorApiRuntimeNotAdmitted | no api process admits the native runtime | 5m | page | OK |
+
+Measured 2026-12-20: progress 1; the runtime-upgrade watch 34 s old; the
+intent 21 blocks in; no pending upgrade. Evidence: on 11-08 at 12:04Z the
+validator stalled 36 hours (the fallback weight writer shares its hotkey and
+deadlocked it); on 11-16 runtime 491 crash-looped and no page fired, because
+the stuck-steering clock reset on every restart (it is measured from the
+process start now); on 11-24 runtime 495 was noticed about 75 minutes late
+through a held deploy gate; on 12-15 runtime 506 read pending from 16:21Z,
+about 1.5 hours before enactment, paged into an unmentioned receiver, and
+nobody pre-admitted it (§17.2, §1.9). The treasury approval, valid to about
+12-17 04:48Z, was found unrenewed by hand on 12-14.
+
+False-positive qualifiers: one designed gap-edge restart per runtime recovery
+logs a panic and raises the restart count; `stage=retained_* event=failed`
+lines are reveal waits, not faults; an `applied` status lasts about 5 minutes;
+SnValidatorRestarted and SnValidatorNativeGapEdgeRecorded are information.
+False-negative qualifiers: every validator series is produced on snow and
+vanishes with it; only the rules whose no-data state is alerting still raise
+when snow is dark, so keep that pattern for new rules (or §22.13's 7-day
+`max_over_time` one). The api's upload lane checks the same runtime tuple, so
+a validator-only fix leaves uploads refused. The monitor has no reader of its
+own yet; `subnet-process` reports the missing exporters.
+
+**The optional consumer's metric vocabulary (2026-10-30, kept as history).**
+The optional SN
 consumer's `sn_mainnet_validator_*{role}` families include
 `sample_timestamp_seconds`, `read_current`, `source_current`,
 `heartbeat_timestamp_seconds`, `producer_publish_last_success_timestamp_seconds`,
@@ -48112,6 +50147,198 @@ bad-deposit and recovery cycles, more than 200 head candidates, real pool
 Merkle and path proofs, unpaid credit, carry and expiry, pause and upgrade,
 and concurrent adverse traffic to each reader, then peer-reviewing its alerts
 against on-chain evidence.
+
+### 22.11 Epoch-close step pipeline
+
+Status: proposed 2026-12-20. Grafana rules in warp `sn-epoch-steps.yml` (11),
+`st-ledger-v2.yml` (4) and `sn-shadow-close.yml` (4); no monitor reader. Their
+pages reach the settlement page receiver since 12-14. Priority P1.
+
+WHAT: an epoch's deposit, v2 commit or finalize step fails, or waits without
+a sound until its window closes, and a missed root then costs the next epoch's
+pool weight as well (§22.3). §22.7.1's `subnet-root-deadline` reads the chain
+side two hours before the deadline, after the deposit's window has passed;
+these producer-side step gauges read it as it happens.
+
+Evidence (the epoch-close review of 2026-12-14): three of seven roots missed
+their window, epochs 3, 7 and 9. Epoch 7's deposit was refused all week with no
+metric and was found 9 days 8 hours later; epoch 7's root 2 days 5 hours after
+its window; epoch 8's deposit 2 days 9 hours later. On 12-11
+StLedgerV2CommitWindowAtRisk fired at 19:21Z and was read 3 hours later, 14
+minutes before epoch 9's window closed with no root (§1.9). Epoch 10's deposit
+task failed about every 62 s from 12-11 18:36Z ("epoch 9 usage statement is
+not recorded yet") and was found on 12-14, after about three days. The step
+metrics and their rules came on 12-14.
+
+```promql
+time() - (max(urnetwork_st_publish_step_sample_timestamp_seconds{env="main",service="taskworker"}) or vector(1797465600))
+time() - max by (epoch, step) (urnetwork_st_publish_step_outstanding_since_timestamp_seconds{env="main",service="taskworker"})
+max by (step) (urnetwork_st_epoch_step_blocked{env="main"})
+sum(increase(urnetwork_st_ledger_v2_step_failures_total{env="main",service="taskworker",kind="epoch"}[30m]))
+sum(increase(urnetwork_st_ledger_v2_missed_commit_windows_total{env="main",service="taskworker"}[1h]))
+```
+
+The commit window is read with StLedgerV2CommitWindowAtRisk's expression:
+
+```promql
+time() - max((urnetwork_st_ledger_v2_commit_window_open_timestamp_seconds{env="main",service="taskworker"} > 0) and on (env, service, block, host, instance) topk(1, urnetwork_st_ledger_v2_commit_window_sample_timestamp_seconds{env="main",service="taskworker"}))
+```
+
+Healthy on 2026-12-20: the step report 9.7–18 s old; no outstanding step; no
+open window; `v2commit` `missed` held on 12 series (epoch 9's retained miss).
+Over the seven days to 12-20, epoch 10's close of 12-18 included: deposit
+blocked 0; step failures, step timeouts and missed windows 0; the usage
+checkpoint lag 0 or 18,000 s, by design.
+
+Thresholds (the Grafana rules):
+- PAGE: the report older than 900 s for 15 minutes; the deposit's deadline
+  under 48 hours, the commit's under an hour (at once), the finalize's under
+  24 hours; a step failing for 20 minutes, or missed within the last day; the
+  deposit blocked for 10 minutes; 3 or more v2 epoch-step failures in 30
+  minutes; a commit window open over 2,700 s with no root; an epoch-step
+  attempt past its 80-minute bound; a missed commit window; a shadow close
+  failing; a usage statement missing 45 minutes after the root; rows
+  quarantined past the window's midpoint.
+- WARN: an epoch with no recorded row 30 minutes in; a step due and
+  unconcluded; a step skipped for a reason other than a zero price or a write
+  already done; a shadow close 45 minutes overdue; the usage precompute over 12
+  hours behind.
+
+False-positive qualifiers: a zero-price epoch, or a write already done,
+concludes `skipped` on purpose (SnEpochStepSkipped leaves those reasons out);
+compare with `bringyourctl st status`. A make-up waiting on the timelock keeps
+SettlementV2WatcherNoSuccess latched until an owner clears it (§22.13); that is
+not a failed close. The read-only shadow-close rehearsal has its own series.
+False-negative qualifiers: every rule reads the newest taskworker sample, so
+with no taskworker reporting only the report-stale rule fires, and its
+`vector(1797465600)` floor (2026-12-17 00:00Z) covers the gauge's first
+absence. A task that loops before it records an outcome shows only as
+outstanding time (the 12-11 deposit), so keep the outstanding-age band. These
+are the producer's gauges: §22.7.1's chain read is still needed, and nothing
+yet watches the outcome that matters, whether UID 1 weights the pool (the
+review's C1).
+
+ACTION: read the step's newest row in `st_publish` (`bringyourctl st status`)
+and the taskworker log; the epoch-close runbook owns the remedies. VERIFY: the
+step concluded and §22.7.1's root confirmed.
+
+### 22.12 Close funding runway, authority horizons, treasury approval and make-up
+
+Status: proposed 2026-12-20. Grafana rules in warp `sn-close-horizons.yml`
+(5), `sn-makeup.yml` (3) and the treasury rules of
+`sn-validator-authority.yml`; no monitor reader. Priority P1.
+
+WHAT: a close wallet runs dry, so the deposit is refused and the pool gets no
+weight that epoch; a close authority lapses or uses up its lifetime cap; the
+validator's treasury approval lapses; or a make-up owed to the pool stalls or
+needs the owner. §22.3a reads only the operator service's funder events.
+
+Evidence: epoch 7's deposit was never funded, with the wallet holding about
+100 of the roughly 2,150 USDC needed, and nothing alerted (the epoch-close
+review, §1). SnCloseRunwayLow has been active since 12-17 11:17Z, and
+SnCloseRunwayCritical since 12-17 10:27Z under an owner-decided silence. The
+treasury approval was found unrenewed by hand on 12-14, three days before it
+lapsed (§22.9a).
+
+```promql
+min by (wallet) (urnetwork_st_close_runway_epochs{env="main"})
+min by (authority) (urnetwork_st_close_horizon_remaining_epochs{env="main"})
+```
+
+Measured 2026-12-20: the USDC close wallet 0.149 epochs (inside the page
+line, silenced); the deposit signer 4.04, the root signer 26.6 and the SOL
+wallet 28.7 epochs; the campaign deposit cap 50 epochs. Thresholds (the
+Grafana rules): runway WARN under 3 epochs for an hour, PAGE under 1.5 for 10
+minutes, WARN unread for 6 hours after a reading in the last 3 days; horizons
+WARN within 60 days of lapsing, at a quarter of the cap left or 8 or fewer
+epochs, PAGE within 14 days, a twentieth of the cap or 2 or fewer epochs;
+treasury approval WARN within 60 days, PAGE within 14; make-up WARN on any
+top-up in an hour (information), on an owner verdict for 10 minutes, or 3 or
+more failures in 2 hours.
+
+False-positive qualifier: runway is "at the current burn", so a one-off large
+deposit lowers it until the next reading; compare with the deposit schedule.
+False-negative qualifier: a wallet that never reported has no series, and the
+unread rule needs a reading in the last 3 days. Funding decisions are the
+owner's; the alert reports and does not decide.
+
+ACTION: tell the owner the runway and the next deposit's date; renew a
+horizon or approval before its PAGE line. VERIFY: every wallet over 3 epochs.
+
+### 22.13 Auxiliary SN25 services
+
+Status: proposed 2026-12-20. Grafana rules in warp `sn-commitment-oracle.yml`
+(15), `sn-claim-relay.yml` (8), `settlement-v2-watcher.yml` (3) and
+`verify-dead-hop.yml` (2); no monitor reader. Only the watcher's pages reach
+the settlement page receiver: the oracle's 5 and the relay's 2 page into the
+default receiver unmentioned (§7, current routing). Priority P2.
+
+WHAT: the commitment oracle stops, its pending commitments near expiry, its
+balance runs low, its records disagree, or it lags the chain; the claim relay
+stops, overspends its daily cap, meets gas griefing or runs low; the
+settlement-v2 watcher on planetoid stops, or the governance timelock
+schedules a call, executable by anyone 72 hours later; the verify dead-hop
+bench reaches its cap or holds its outage guard. §22.1 names the commitment
+oracle as a role only.
+
+```promql
+time() - max(max_over_time(urnetwork_sn_commitment_oracle_sample_timestamp_seconds{env="main",host="snow"}[7d]))
+time() - max(urnetwork_sn_claim_relay_last_pass_timestamp_seconds{env="main",service="taskworker",instance!=""})
+max(sn_settlement_v2_chain_alarm_timelock_calls_scheduled{env="main",host="planetoid",job="node"})
+```
+
+Healthy on 2026-12-20: the oracle's sample 51 s old; the relay's last pass 192
+s old. Thresholds (the Grafana rules): PAGE the oracle's sample over 300 s for
+10 minutes, the oracle not active, no oracle success for an hour, a pending
+commitment within about a day of expiry, or the oracle's balance under 0.002
+TAO; PAGE a relay griefing stop or overspend; PAGE no watcher run for 2 hours
+or no success for 3; PAGE any timelock call scheduled; WARN the other oracle,
+relay and bench conditions.
+
+False-negative qualifier: the oracle's series are produced on snow and vanish
+with it; the oracle's rules survive with a 7-day `max_over_time`, a pattern to
+keep. The timelock page is a governance-security finding: check the call
+against a reviewed change before its 72 hours pass.
+
+ACTION: the timelock call first, if any; then the stopped service on its
+host. VERIFY: every service's last success inside its band.
+
+### 22.14 Miner release channel and fleet version drift
+
+Status: proposed 2026-12-20; no reader and no Grafana rule. Priority P2.
+
+WHAT: miners update only from the miner release channel (the urfoundation/sn
+repository's Latest, about daily), which a release owner publishes after a
+qualifying nightly. When that channel lags the nightly build, the fleet runs
+old miners, and protocol steps that need a newer miner stall. From 11-29 to
+12-18 15:43Z the miner Latest stayed at v2026.11.28 while the build Latest
+moved every night; health rounds recorded it as amber from 12-05 to 12-18.
+Fleet registration and publishing needed a newer miner, so the bound fleet
+count was 0 from 12-15; and the 12-19 build reached the miner channel only on
+12-20 at 17:10Z.
+
+```
+gh api repos/urfoundation/sn/releases/latest --jq .tag_name,.published_at
+gh api repos/urnetwork/build/releases/latest --jq .tag_name,.published_at
+```
+
+```promql
+sum by (version) (urnetwork_stats_device_versions{env="main",version=~".*-sn"})
+```
+
+Measured 2026-12-20: `-sn` cohorts of 6,373 devices on v2026.11.20, 5,064 on
+v2026.12.10 and 5,426 on v2026.12.15. Healthy: the miner Latest equal to a
+build Latest of the last 3 days. Broken: 19 days behind (above). Proposed (not
+measured): WARN `miner-release-lag` at 4 days behind the build Latest, PAGE at
+7, or at once when a protocol prerequisite needs a newer miner.
+
+False-positive qualifier: an owner's hold of the miner release is a recorded
+decision with an end; carry it. False-negative qualifier: forks and
+third-party `-sn` builds update from their own channels; count first-party tags
+only.
+
+ACTION: run the miner release program on the newest qualifying nightly.
+VERIFY: the miner Latest within 3 days of the build Latest.
 
 ## 23. H1+ authenticated HTTP/1.1 carriers — Main
 
@@ -48775,9 +51002,15 @@ acknowledged by a person, per §7's 2026-10-22 rule 4.
 | 25.3 | `api-route-errors` | `urnetwork_http_requests_total` (yes) | a customer route ≥ 2% 5xx for 10 min; fleet ≥ 1% | a route ≥ 10% for 5 min; fleet ≥ 5%; customer-route requests under 40% of the 7-day median | 10-23 11Z; 10-25 07Z; 10-19 by route at 10:30Z while the fleet share was 0.05% |
 | 25.4 | `delivered-traffic-floor` | Connect socket plus local exchange byte counters, hosted proxy session bytes (yes) | under 50% of the 7-day same-window median for 15 min | under 25% for 10 min | 10-19 WARN at 11Z, PAGE at 12Z; 10-25 08Z |
 | 25.5 | `customer-journey` | external probe (missing) | a step failing 2 of 5 minutes; median over 5 s | a step failing 3 consecutive minutes from both vantage points; median over 10 s | each outage above, by construction |
+| 25.2a | `connect-clients-dropped` | `urnetwork_connect_connected_clients`, `urnetwork_proxy_window_clients` (yes) | — | user sessions falling over 10% from their 5-minute high for 1 min; one host's loss over 10% of all clients for 1 min | 11-29, 11-30, 12-14, 12-17 (Grafana rules since 12-08) |
+| 25.3a | `api-slow-requests`, `api-unanswered-requests` | `urnetwork_http_request_duration_seconds`, `urnetwork_http_requests_total{outcome}` (yes) | a customer route at 5× its 7-day same-hour mean for 15 min, proposed | mean over 0.2 s for 1 min; unanswered over 2% for 30 s | 11-30 waves, 12-08, 12-13, 12-17 |
+| 17.8 | `client-key-registrations-zero` | `urnetwork_connect_control_frames_total{message="client_key"}` (yes) | an endpoint under 5% for 10 min | a job's share under 0.05 for 3 min | 12-02 06:00Z, about an hour before the first customer report |
+| 18.7 | `edge-lb-receive-collapsed` | `node_network_receive_packets_total` (yes) | a listed interface without series for 10 min | an lb interface under 0.05 of its 1 h median for 1 min | 12-14 05:39Z, 27 min before it was found |
+| 25.7 | `oauth-server-errors`, `mcp-not-ready` | `urnetwork_http_requests_total`, `urnetwork_mcp_ready` (yes) | any OAuth 5xx in 15 min; registrations at 10× the median | mcp not ready for 5 min | 12-15 |
+| 25.8 | `status-disagrees-with-pages` | public status plus §1.9 (missing) | a customer-impact page active 15 min while the status reads healthy | — | 12-02 |
 | 2.11b | `pgbouncer-saturated` | `pgbouncer_pool_clients_waiting`, `pgbouncer_pool_servers` (yes) | waiting over 500 with servers ≥ 608 | waiting over 2,000 | 10-21 14:45Z; 10-25 01:00Z; 10-26 22:30Z |
 | 2.11c | `pgbouncer-frontend-imbalance` | SSH read on edge-2 (missing) | reuseport lost, worker skew over 3×, overflows, hop over 2 ms | — | 10-26 before xops `dff7502` |
-| 8.14c | `services-tcp-timeouts` | SSH `nstat` (missing; netstat is not shipped) | twice the hour-of-week median, once a baseline exists | — | 10-26: 10–28k timeouts/s per services host |
+| 8.14c | `services-tcp-timeouts` | `node_netstat_TcpExt_TCPTimeouts` (yes, since 2026-11-30) | twice the hour-of-week median; Grafana: a Redis host over 500/s for 1 min | — | 10-26: 10–28k timeouts/s per services host |
 
 Replays read Mimir at 5- to 30-minute resolution; exact firing times depend on
 the final rule windows.
@@ -49002,6 +51235,68 @@ ACTION: for `auth_dependency`, read Connect's logs for the dependency that
 failed: the database path (§2.11b, §2.11a, §1.3a) or Redis (§1.4, §3.5b).
 Then §5.1.
 
+lbalt's own errors (amendment 2026-12-20, P3): `urnetwork_lbalt_forward_errors_total`
+counts the 504s and 502s the lb front makes itself, which never reach
+connect's counters. Over the week to 12-20 only `service=connect` existed: 504
+at a median of 7 an hour and at most 123 (the 12-17 10Z roll), 502 at 0.
+Proposed (not measured): WARN `lbalt-forward-errors` on any 502 (no live
+block), or over 100 504s in 10 minutes outside a roll.
+
+### 25.2a User sessions and per-host client drops
+
+Status: proposed 2026-12-20. Grafana rules ConnectClientsDropped and
+ConnectHostClientsDropped (page) in warp `api-user-impact.yml`, since the
+2026-12-08 follow-ups; no monitor probe. Priority P1.
+
+WHAT: clients leave fast (a moved address, a dark uplink, a reconnect wave, an
+api stall), and no catalog entry measured connected clients. §2.7 measures new
+connections against an hour before and §24 measures placement; nothing paged
+on the resident count.
+
+Evidence: on 11-29 connect's resident clients fell from 437k to 20k in the
+network stall; on 11-30, in the second wave, one host fell from 59.5k to 12.1k
+clients in seconds and the total by 20%; on 12-13 ConnectClientsDropped fired
+at 07:45Z with nobody owning it; on 12-14 one host fell from 47.0k to 17.2k in
+a minute in the edge-7 blackout (§18.7), found 27 minutes later by chance; on
+12-17 a rollout took 270k to 195k
+([postmortem](../../factury/postmortem/2026-12-17-rollout-reconnect-waves.md)).
+
+User sessions are connect's clients less the hosted proxy's window clients:
+each window client is an H1 session into connect, and they swing by tens of
+thousands by design.
+
+```promql
+1 - (sum by (env) (max by (env, host, block) (urnetwork_connect_connected_clients{job="connect"}))
+     - sum by (env) (max by (env, host, block, window, ip, protocol) (urnetwork_proxy_window_clients{job="proxy"})))
+  / max_over_time((sum by (env) (max by (env, host, block) (urnetwork_connect_connected_clients{job="connect"}))
+     - sum by (env) (max by (env, host, block, window, ip, protocol) (urnetwork_proxy_window_clients{job="proxy"})))[5m:30s])
+(max_over_time(sum by (env, host) (max by (env, host, block) (urnetwork_connect_connected_clients{job="connect"}))[5m:30s])
+  - sum by (env, host) (max by (env, host, block) (urnetwork_connect_connected_clients{job="connect"})))
+  / on (env) group_left () max_over_time(sum by (env) (max by (env, host, block) (urnetwork_connect_connected_clients{job="connect"}))[5m:30s])
+```
+
+Healthy: on 12-20 at 19:2xZ, 318,013 connect clients, 202,026 window clients,
+about 116k user sessions, and a fall of 0.004. User sessions fell under 6% from
+12-15 18:00Z to 12-16 22:30Z and under 8% through a proxy roll; one host's loss
+never passed 4% of all clients outside incidents. Broken: −95% (11-29), −20%
+(11-30), one host −10% of all (11-30, 12-14). Thresholds (the Grafana rules):
+PAGE `connect-clients-dropped`, a fall over 10% for 1 minute; PAGE
+`connect-host-clients-dropped`, one host's loss over 10% of all clients for 1
+minute.
+
+False-positive qualifiers: a planned connect roll drops one block's clients by
+design (§26's rollout gates budget it); a roll that restarts many blocks at
+once reads deeper than clients saw (20 blocks: 25% against 13%), which is why
+the query takes `max by (host, block)`, not `sum`: a plain sum fell 12–21% four
+times on 11-29 with no client loss, counting a draining and a filling
+container together. False-negative qualifiers: a slow fall stays under the
+5-minute high (the 11-30 router change: 9% over 8 minutes); without proxy
+series there is no user count and the rule is quiet, so pair it with §11.20e.
+
+ACTION: find the host or block (§18.7 for an uplink, §25.3a for the api, §8
+for a deploy) before anything else. VERIFY: user sessions back within 5% of
+their pre-drop level.
+
 ### 25.3 API errors on customer routes
 
 Probe: `api-route-errors` (per-route share; the all-route fleet share, seasonal
@@ -49124,6 +51419,67 @@ ACTION: the routes that fail name the dependency: authentication and user
 routes the database path, `find-providers2` the score cache (§2.8, §2.9),
 `/connect/control` contract creation (§25.1, §2.30).
 
+### 25.3a API mean latency and unanswered share
+
+Status: proposed 2026-12-20. Grafana rules ApiSlowRequests and
+ApiUnansweredRequests (page) in warp `api-user-impact.yml`, since the
+2026-12-08 follow-ups; no monitor probe. Priority P1.
+
+WHAT: the api slows and drops requests without 5xx. §25.3 measures only the
+5xx share: a request whose caller or the lb gave up is outcome `canceled`, and
+a 5xx written after the caller left is `status="none"`, so neither is in its
+numerator. §26.3 reads the canceled share only as context for the database
+pool wait.
+
+Evidence: on 11-30 at 17:14–17:48Z three reconnect waves took the api mean from
+about 40 ms to 1.2–2.3 s and left 6–13% of requests unanswered in the worst
+minutes, while 5xx stayed near 0.002%; nothing fired, and it was found two
+hours later. On 12-08 a feature switch-on took the api p95 past 5 s, and its
+rollback trigger watched 5xx while most failures were timeouts ("No alert
+covers the api's timeouts, its latency or the pooler's queue";
+[postmortem](../../factury/postmortem/2026-12-08-sessions-switch-on.md)). In the
+12-13 and 12-17 rollouts up to 18.4% of requests took over 5 s, up to 15.6%
+went unanswered and the mean reached 2.8 s, with 5xx under 2/s; on 12-13 the
+pages fired at 07:44Z and 08:09Z and nobody owned them (§1.9). On 11-04 a plan
+flip took `GET /subscription/balance` from about 20 ms to about 590 ms on the
+api and 2.4–3.6 s on alt while the fleet mean barely moved.
+
+```promql
+sum by (env) (rate(urnetwork_http_request_duration_seconds_sum{env="main",job="api"}[1m]))
+  / sum by (env) (rate(urnetwork_http_request_duration_seconds_count{env="main",job="api"}[1m]))
+sum by (env) (rate(urnetwork_http_requests_total{env="main",job="api",outcome="canceled"}[1m]))
+  / (sum by (env) (rate(urnetwork_http_requests_total{env="main",job="api"}[1m])) > 10)
+# a customer route's mean, the plan-flip shape
+sum by (route) (rate(urnetwork_http_request_duration_seconds_sum{env="main",job=~"api|alt",route=~"GET \\^/subscription/balance\\$|GET \\^/network/provider-locations\\$|POST \\^/network/find-providers2\\$|GET \\^/auth/refresh\\$"}[5m]))
+  / (sum by (route) (rate(urnetwork_http_request_duration_seconds_count{env="main",job=~"api|alt",route=~"GET \\^/subscription/balance\\$|GET \\^/network/provider-locations\\$|POST \\^/network/find-providers2\\$|GET \\^/auth/refresh\\$"}[5m])) > 1)
+```
+
+Healthy: over the seven days to 12-20 at 5-minute windows, the mean at p50 29
+ms, p90 38 ms and p99 118 ms, and the unanswered share at p50 0.20%, p90 0.27%
+and p99 0.54%. On 12-20 at 19:2xZ the mean read 49–66 ms and the share
+0.24–0.31%. Broken: 1.55 s and 7.3% (12-17 10:26Z, the nightly roll), 0.90 s and
+4.6% (12-17 22:11Z), 0.5–2.3 s and 3.8–13% (11-30). Thresholds (the Grafana
+rules): PAGE `api-slow-requests`, the 1-minute mean over 0.2 s for 1 minute;
+PAGE `api-unanswered-requests`, the share over 2% for 30 s with at least 10
+requests/s. Proposed (not measured): WARN `api-route-slow`, a customer route's
+mean at 5 times its 7-day same-hour median for 15 minutes (the balance route's
+baseline is about 20 ms).
+
+False-positive qualifiers: one heavy route (a long export, a bot sweep) moves
+the fleet mean, so read requests in flight by route
+(`urnetwork_http_requests_inflight`) first; heavy database work moves the mean
+between 0.1 and 0.5 s (11-30 16:02–16:50Z) and the rule fires and clears about
+seven times, so read §26.1 and §26.3 first; a 1–3 minute connect reconnect wave
+trips both pages (§26's rollout gates budget it). False-negative qualifiers:
+the mean hides a slow tail on a low-volume route, which the route term covers;
+requests that never reach the router are invisible (the lb's 429 and 502 are
+not counted); alt is not in the fleet rules; during a Grafana roll the series
+go missing and the rules read Normal (§7, Grafana roll qualifier).
+
+ACTION: §26.1 and §26.3 for the database path, then the slowest routes by
+in-flight count; for a rollout wave, hold the roll (§26). VERIFY: the mean
+under 0.1 s and the share under 1% for 15 minutes.
+
 ### 25.4 Delivered traffic against the same window last week
 
 Probe: `delivered-traffic-floor`
@@ -49218,6 +51574,17 @@ the requirement for a matched healthy control.
 
 ACTION: confirm with §25.2 and §1.1a, then follow §5.1.
 
+Messages dropped at full queues (amendment 2026-12-20, P3): connect counts
+messages it drops when a queue is full, `urnetwork_connect_forward_dropped_messages`
+and `urnetwork_connect_receive_queue_dropped_messages`. Over the week to 12-20
+forward drops ran at a median of 269k an hour and peaked at 11.15M in the hour
+ending 12-18 22:27Z (41 times); receive-queue drops at a median of 979k an hour
+and 6.0M in the hour ending 12-14 06:27Z (the edge-7 blackout). The
+`abuse_dropped` counter is policy volume and is left out. Proposed (not
+measured): WARN `connect-queue-drops` at 10 times the 7-day median for 15
+minutes. These are lost customer packets, and need a delivered-message
+denominator before they page.
+
 ### 25.5 Synthetic customer journey from outside the datacenter
 
 Status: the full two-vantage probe is missing. Planetoid supplies the off-site hosted setup observation in §25.5a. Other partial observations include the
@@ -49271,6 +51638,23 @@ ACTION: the failing step names the boundary: steps 1–2 ingress and
 authentication (§18, §25.3), step 3 the score cache (§2.8, §2.9), step 4
 Connect and contract creation (§25.2, §25.1, §2.30), step 5 the hosted proxy
 (§14).
+
+**Size-dependent path loss to the colo (amendment 2026-12-20, P2).** From the
+monitor's site, large packets to the colo's public lb addresses were mostly
+dropped while small ones passed (1,200-byte pings lost 90%, 1,400-byte pings
+with don't-fragment 100%, 64-byte pings 10%), and a 1 MB POST stalled after
+256–450 KB. The validator's uploads failed while lb traffic was normal for
+everyone else, on 11-17 from 07:05Z to about 10:30Z and on 11-25 from about
+01:40Z to 02:30Z. A journey probe of small requests would not see it.
+Proposed (not measured), from each off-site vantage against each lb address:
+sized pings (`ping -c 20 -s 1172 -M do`, then small ones) and a 1 MB POST to a
+route that refuses it after authentication, recording loss by size and the
+bytes sent before a stall; WARN `offsite-path-size-loss` when large-size loss
+is over 20% while small-size loss is under 20%, for 2 probes. Healthy: 0% at
+every size, and the POST answered in under 2 s (a colo host gets its 401 in 40
+ms). False-positive qualifier: a colo-side vantage must pass at the same time,
+which proves the lb is fine; size-dependent loss is the path, not our
+services, so never roll back for it.
 
 ### 25.5a Off-site hosted proxy setup p90
 
@@ -49481,6 +51865,63 @@ try again. Land the probe with the API build that exports the counter: before
 it the read is `no_series`; and with, or before, a router that counts a result
 it does not know: until then the read is `unknown_result`.
 VERIFY: a complete read inside every line for two cadences.
+
+### 25.7 OAuth server and MCP authentication
+
+Status: proposed 2026-12-20; no probe and no Grafana rule. Priority P2.
+
+WHAT: the OAuth server (client registration, authorize, consent, token,
+revoke) and the MCP service it authenticates for fail or are abused while the
+rest of the api is healthy. §25.3's customer routes and §8.7's credential
+inventory do not single them out.
+
+Evidence: from about 11:30Z on 2026-12-15 an outside automated tester
+exercised the OAuth endpoints with unusual client registrations; some of its
+requests ended in server errors, and it created 316 OAuth clients across 12
+networks that day. A health round noticed the activity; the faults it exposed
+were fixed in the server afterwards.
+
+```promql
+sum by (route, status) (increase(urnetwork_http_requests_total{env="main",job="api",route=~".*/oauth/.*"}[1h]))
+sum(urnetwork_mcp_ready{env="main"})
+count(urnetwork_mcp_ready{env="main"})
+sum(increase(urnetwork_mcp_calls_total{env="main"}[1h]))
+```
+
+Healthy on 2026-12-20, the last hour: `POST /oauth/token` 12 × 200 and 2 ×
+400, no registrations, authorize and consent once each; MCP ready on 30 of 30;
+316 MCP calls; 11 OAuth code and refresh replays. Thresholds, proposed (not
+measured): WARN `oauth-server-errors` on any 5xx under `/oauth/` in 15 minutes;
+WARN `oauth-registration-surge` when registrations an hour exceed 10 times the
+7-day hourly median and 20; PAGE `mcp-not-ready` when fewer MCP processes are
+ready than run, for 5 minutes, or none; WARN `oauth-replays-surge` at 5 times
+the 7-day median.
+
+False-positive qualifier: after the fixes, a client's malformed request gets a
+4xx, which is expected and not alerted. False-negative qualifiers:
+registrations are counted by HTTP status, so a surge spread over many networks
+at a low rate each needs a per-network count from the database; tokens are
+stateless for an hour, so MCP has no per-request revocation check, a design
+boundary rather than a signal. The off-site synthetic OAuth and MCP flow
+belongs with §25.5's journey.
+
+ACTION: read the failing route's logs; for a registration surge, find the
+registering networks before blocking anything. VERIFY: no 5xx and MCP ready on
+every process for 15 minutes.
+
+### 25.8 Public status against active customer-impact pages
+
+Status: proposed 2026-12-20; no probe. Priority P3.
+
+WHAT: the public status says healthy while a customer-impact page is active.
+On 2026-12-02 the public status read healthy through an 8-hour registration
+outage (§17.8), and nobody owned it while the monitor's site was dark (§1.8).
+Proposed (not measured): WARN `status-disagrees-with-pages` when any §25
+customer-impact PAGE, or the Grafana pages of §25.2a, §25.3a and §17.8, has
+been active 15 minutes while `GET /health` still reads healthy. The active
+pages come from §1.9's alert read. False-positive qualifier: a page already
+acknowledged as not customer-facing. ACTION: update the status page, then work
+the page.
 
 ## 26. Backlog and storm signals — from the 2026-10-26 incidents
 
@@ -49987,6 +52428,36 @@ not raise pool sizes or timeouts. For the proxy, see B's follow-ups 3 and 4
 (a connection closed on every timeout, a PING per callback). Follow-up: add
 the band to `redis-pool`.
 
+**Grafana's band and per-block outliers (amendment 2026-12-20, P2).** Grafana's
+AppRedisPoolTimeouts (warp `redis-cluster.yml`) reads the same expression but
+warns on any timeout for 5 minutes, far below this entry's 10/s. It has been
+active since 12-20 18:54Z with connect at 2.4–2.75/s; on 12-13 it fired 38
+minutes after a roll and flapped all day, unread (§1.9). Both bands are
+service-wide, and a regression on some blocks hides in them: in the 12-13
+regression connect's timeouts rose from about 7.2k an hour to 97k an hour on
+average and 440–500k at the peak. The 12-14 connect gate adopted a
+per-thousand-clients read against the other blocks, and its g4 hold (2.01–2.12
+per thousand on new processes against 0.0–0.4 on old builds) was a false
+positive, because the bursts hit every build.
+
+```promql
+sum by (host, block) (rate(urnetwork_redis_pool_timeouts_total{env="main",service="connect"}[5m])) * 1000
+  / sum by (host, block) (urnetwork_connect_connected_clients{env="main",job="connect"})
+```
+
+Measured 12-20: edge-1's g2 at 0.174/s per thousand clients (2.24/s), every
+other block 0–0.007 (median about 0.0008); the service sum 2.4/s, under this
+entry's 10/s, so the outlier is invisible here. edge-1 recurs (twice on 12-12,
+and 12-20). Proposed (not measured): WARN `redis-pool-timeouts-outlier` for a
+block over 20 times the fleet median per thousand clients and over 1/s for 10
+minutes; WARN `redis-pool-timeouts-build-regression` when, after a roll and
+its reconnect wave, new-build blocks run over 5 times old-build blocks per
+thousand clients for 30 minutes. False-positive qualifiers: a block on a
+CPU-starved host (§8.14a, §26.2), or in its first 10 minutes after a restart,
+reads high without a code regression. False-negative qualifier: the 12-13
+change altered the counter's meaning (deadline-ended waits count as
+timeouts), so note releases that change pool policy.
+
 ### 26.8 Redis node main thread and connection churn
 
 Probe: `redis-main-thread`
@@ -50463,6 +52934,48 @@ check: they are counted at return, up to the cleanup budget later (300 s
 before the proxies took the 5 s budget from 18:00Z on 10-26), and can read
 near zero while the pile grows. Drain one block at a time, and stop the whole
 rollout, not only the block, on any breach.
+
+**Reconnect budget, drains and the unattended nightly (amendment 2026-12-20,
+P1).** A rollout's client moves are a load test of Main. Gates counted in
+blocks and 5-minute means let 34–46k reconnects a minute through, and the api
+queued on commits:
+- 12-13 nightly: all 5 connect blocks in about 9 minutes, about 277k clients
+  in 12 minutes at up to about 46k a minute; api requests over 5 s 18.4%,
+  unanswered 15.6%, mean 2.8 s, PgBouncer 1,371 waiting.
+- 12-15: one block at up to about 18k a minute; the api slowed for 4 minutes.
+- 12-17 nightly: about 270k in 14 minutes at up to about 34k a minute; 15.3%
+  over 5 s, 9.1% unanswered, mean 2.1 s, commits waiting on
+  ProcArrayGroupUpdate (§2.2)
+  ([postmortem](../../factury/postmortem/2026-12-17-rollout-reconnect-waves.md)).
+- 11-30: about 9k a minute measured safe at peak.
+- 12-14: a 5-minute-mean latency gate rolled back g1 after a harmless wave, and
+  the rollback could not land, because warp starts nothing new on a block while
+  its old containers drain (about 85 minutes for connect).
+
+```promql
+sum(clamp_min(-deriv(urnetwork_connect_connected_clients{env="main",job="connect"}[2m]), 0)) * 60
+```
+
+Measured on a quiet two hours of 12-20: at most 8,061 departures a minute,
+hosted window churn included. Add to the gates above:
+- a reconnect budget: hold the next block while departures run over 9k a
+  minute above the two-hour baseline, and WARN `rollout-move-rate` over 18k a
+  minute for 2 minutes during any deploy annotation (proposed, not measured);
+- a wave-window gate: read database health after the wave, never a 5-minute
+  mean across it;
+- a rollback takes effect only after the old containers retire, so hold and
+  report, and never roll back automatically on a 5-minute mean;
+- the unattended nightly carries the same gates as a rollout by hand; today it
+  reads no alerts;
+- compare the last two rolls before blaming the newest change.
+
+False-positive qualifiers: every connect block restart moves about a quarter
+of its clients, so a 1–3 minute wave is expected; hosted window churn and a
+proxy roll move window clients by tens of thousands, so subtract
+`urnetwork_proxy_window_clients` per host when proxy blocks roll.
+False-negative qualifiers: the gauge holds a dead process's last value for 5
+minutes, so a crash loop under-reads departures (pair it with §2.7); a gate
+that reads fleet means misses one block's storm.
 
 ### Measured and not adopted
 
@@ -51661,6 +54174,12 @@ once are the prober's; failures in a few networks are theirs.
 extenders that answered again, which were false revocations. Then read
 §28.1's activations for extenders coming back.
 
+Grafana rules beside this entry (2026-12-20, P2): ExtenderProbeFailuresHigh
+(extender checks failing over 0.3) and ExtendersOnlineDropped (online
+extenders falling by a quarter) in warp `egress-probe.yml` read the URL
+probe's extender checks. This entry owns extenders; §2.19f lists the rest of
+that file.
+
 ### 28.6 Extender webrtc relay
 
 Probe: `extender-webrtc-relay`
@@ -51880,6 +54399,9 @@ resolver (`dig +short TXT _dmarc.ur.io @1.1.1.1`; ur.io and ur.xyz are on
 Cloudflare, bringyour.com on Route 53), restore it, and rerun the signal. A
 selector retired on purpose comes out of `emailauth.DefaultDomains` in the
 same change that retires it.
+
+The MX records and the SES DKIM CNAMEs are not TXT records, and §18.3a's
+record watch covers them (amendment 2026-12-20).
 
 ### 29.2 Email DKIM key strength
 
