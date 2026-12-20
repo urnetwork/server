@@ -32,12 +32,13 @@ func TestNetworkRenameRefusesLookalikesAndReservedNamesOnEveryRoute(t *testing.T
 		networkNameSearch, restoreSearch := model.Testing_InMemoryNetworkNameSearch(ctx)
 		defer restoreSearch()
 
-		// a spelling of official-support for each route, so that no route
-		// meets a name another route took
+		// a spelling of official-support for each route, each two or more
+		// edits from the others, so that no route meets a name another route
+		// took, or one within an edit of it
 		officialSupport := map[string]string{
 			"change": "official-support",
-			"claim":  "0fficial-support",
-			"update": "official-5upport",
+			"claim":  "0fficial-5upport",
+			"update": "offic1al-supp0rt",
 		}
 		for _, route := range networkRenameRoutes {
 			createIndexedNetwork(ctx, networkNameSearch, fmt.Sprintf("%s-lantern-bay", route.name))
