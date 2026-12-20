@@ -25,6 +25,12 @@ type FrontServerSettings struct {
 	// the h3 api servers, DrainTimeout less DrainStopReserve on the drain, and
 	// ForcedCloseTimeout on the forced close that ends it.
 	Front *nginx.FrontSettings
+	// the ECH split step for enclave endpoints (nginx/ech_split.go; sidecar
+	// DESIGN-MCP.md §51.10), ahead of TCP 443's TLS: the enclave set and the
+	// route to tlsedge. Nil, the default, or either missing, leaves the step
+	// off (gate G-ECH-enclave). Its keys are also Front.Tls.EchSplit, for the
+	// public names' retry configs.
+	EchSplit *nginx.EchSplitSettings
 	// SO_REUSEPORT sockets bound for each (interface address, protocol,
 	// port), for receive parallelism within the block: N = 4 (D10, confirmed
 	// by the owner 2026-11-18). The udp sockets of each address and port feed
