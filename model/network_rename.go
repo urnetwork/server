@@ -8,7 +8,8 @@ package model
 //     phone login, a social login, or a wallet;
 //   - the name is valid (ValidateNetworkName) and free: no other user's
 //     network holds it, and it is not in its reclaim cooldown;
-//   - no other network's name is within one edit of it: the near-duplicate
+//   - no other network's name is within one edit of it, or drawn like it, and
+//     it does not read as URnetwork's own or its support: the near-duplicate
 //     rule network create and /auth/network-check apply
 //     (networkNameNearAnotherNetwork). The renamed network's own name is left
 //     out, so a network may keep its name or correct it by a character;

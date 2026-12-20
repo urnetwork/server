@@ -17,6 +17,7 @@ import (
 	bip39 "github.com/tyler-smith/go-bip39"
 	"github.com/urnetwork/glog"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/lookalike"
 	"github.com/urnetwork/server/session"
 
 	// "github.com/urnetwork/server/ulid"
@@ -40,10 +41,15 @@ func newNetworkNameSearchDb() *search.SearchDb {
 	return search.NewSearchDb("network_name", search.SearchTypeFull)
 }
 
+// The network name search keeps each name's skeleton beside it in memory
+// (lookalike.Skeleton), so the near-duplicate rule finds the names a name's
+// skeleton is near (networkNameNearAnotherNetwork).
 func createNetworkNameSearch() *search.SearchLocal {
-	return search.NewSearchLocalWithDefaults(
+	return search.NewSearchLocalWithFold(
 		context.Background(),
 		newNetworkNameSearchDb(),
+		search.DefaultSearchLocalSettings(),
+		lookalike.Skeleton,
 	)
 }
 
@@ -58,7 +64,7 @@ var networkNameSearch = sync.OnceValue(createNetworkNameSearch)
 func Testing_InMemoryNetworkNameSearch(ctx context.Context) (inMemorySearch *search.SearchLocal, restore func()) {
 	canceledCtx, cancel := context.WithCancel(ctx)
 	cancel()
-	inMemorySearch = search.NewSearchLocalWithDefaults(canceledCtx, newNetworkNameSearchDb())
+	inMemorySearch = search.NewSearchLocalWithFold(canceledCtx, newNetworkNameSearchDb(), search.DefaultSearchLocalSettings(), lookalike.Skeleton)
 	previousNetworkNameSearch := networkNameSearch
 	networkNameSearch = func() *search.SearchLocal {
 		return inMemorySearch
@@ -1603,8 +1609,9 @@ func auditNetworkCreate(
 }
 
 // The refusal of a name that is not available: another network holds it or a
-// name within one edit of it (networkNameNearAnotherNetwork), or it is in its
-// reclaim cooldown. Network create and every rename (NetworkUpdate) answer it.
+// name near it, or the name is reserved (networkNameNearAnotherNetwork), or it
+// is in its reclaim cooldown. Network create and every rename (NetworkUpdate)
+// answer it.
 const networkNameNotAvailableMessage = "Network name not available"
 
 // The unique constraint on network.network_name (postgres's name for the
@@ -1677,21 +1684,43 @@ func IndexNetworkNameInTx(ctx context.Context, tx server.PgTx, networkId server.
 	return networkNameSearch().AddInTxPost(ctx, networkName, networkId, 0, tx)
 }
 
-// The near-duplicate name rule: whether the network name search holds a
-// network's name within one edit of the name, the name itself included. A name
-// one character from another network's could pass for that network, so every
-// path that names a network applies the rule. Network create,
-// /auth/network-check and an X sign-up's name apply it to every network
-// (exceptNetworkId nil). Every rename (NetworkUpdate) applies it to every
-// network but the one it renames (exceptNetworkId), so a network may keep its
-// name or correct it by a character.
+// The near-duplicate name rule: whether the name could pass for another
+// network's or for URnetwork's own. It does when the network name search holds
+// a network's name within one edit of the name, the name itself included, or a
+// name whose skeleton is within one edit of the name's skeleton
+// (lookalike.Skeleton: digits drawn as letters, rn for m, vv for w), or when the
+// name is reserved (reservedNetworkName). The rule compared raw edits only, so
+// a lookalike two edits away (vv for w, rn for m) and names that read as
+// URnetwork's own or its support passed. Every path that names a network
+// applies the rule. Network create, /auth/network-check and an X sign-up's
+// name apply it to every network (exceptNetworkId nil). Every rename
+// (NetworkUpdate) applies it to every network but the one it renames
+// (exceptNetworkId), so a network may keep its name or correct it by a
+// character.
+//
+// The search keeps each name's skeleton in memory only (createNetworkNameSearch).
+// Until a process's search has loaded, it answers from the database index,
+// which has the names alone: the skeleton is then compared with the names, not
+// with their skeletons.
 func networkNameNearAnotherNetwork(ctx context.Context, networkName string, exceptNetworkId *server.Id) bool {
-	if exceptNetworkId == nil {
-		return networkNameSearch().AnyAround(ctx, networkName, 1)
+	if reservedNetworkName(networkName) {
+		return true
 	}
-	for networkId := range networkNameSearch().AroundIds(ctx, networkName, 1) {
-		if networkId != *exceptNetworkId {
-			return true
+	queries := []string{networkName}
+	if skeleton := lookalike.Skeleton(networkName); skeleton != networkName {
+		queries = append(queries, skeleton)
+	}
+	for _, query := range queries {
+		if exceptNetworkId == nil {
+			if networkNameSearch().AnyAround(ctx, query, 1) {
+				return true
+			}
+			continue
+		}
+		for networkId := range networkNameSearch().AroundIds(ctx, query, 1) {
+			if networkId != *exceptNetworkId {
+				return true
+			}
 		}
 	}
 	return false
