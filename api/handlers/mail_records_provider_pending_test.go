@@ -93,8 +93,38 @@ func TestMailDnsProviderConsentRoute(t *testing.T) {
 			t.Fatal("unverified name reached discovery")
 		}
 		code, manual := post(personal, domain)
-		if code != http.StatusOK || len(manual.Records) != 2 || manual.ApplyUrl != "" {
+		// The initial copy retains both observations and includes every
+		// delegation target the current zone requires before its first poll.
+		apex := label + "." + root
+		targets := map[string]string{
+			domain + ". MX":                                 "10 mx." + apex,
+			"ur._domainkey." + domain + ". NS":              "ns1." + root + "\nns2." + root,
+			"mta-sts." + domain + ". CNAME":                 "mta-sts." + apex,
+			"_mta-sts." + domain + ". CNAME":                "_mta-sts." + apex,
+			"_smtp._tls." + domain + ". CNAME":              "_smtp._tls." + apex,
+			"_acme-challenge.mta-sts." + domain + ". CNAME": "test-acme.acme." + root,
+		}
+		if code != http.StatusOK || len(manual.Records) != len(targets) || manual.ApplyUrl != "" ||
+			manual.Domain != domain || manual.Provider != "Example DNS" || discoveries != 1 {
 			t.Fatalf("manual fallback status %d rows %d", code, len(manual.Records))
+		}
+		for _, record := range manual.Records {
+			if record == nil {
+				t.Fatal("empty manual record")
+			}
+			name := record.Owner + " " + record.Type
+			want, found := targets[name]
+			if !found || record.Want != want {
+				t.Fatalf("unexpected or repeated manual target %s", name)
+			}
+			delete(targets, name)
+			state := "propagating"
+			if record.Type == "MX" || record.Type == "NS" {
+				state = "missing"
+			}
+			if record.State != state || record.Reason != "waiting_for_dns" || record.Have != "" {
+				t.Fatalf("manual observation for %s was %q (%q), want %q", name, record.State, record.Reason, state)
+			}
 		}
 		host.SigningKey = key
 		code, approved := post(personal, domain)
