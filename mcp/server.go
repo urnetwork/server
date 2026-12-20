@@ -74,7 +74,8 @@ func mcpInstructionsFor(listingSafe bool) string {
 }
 
 // Creates the mcp server with middleware and tools registered, the enclave
-// tools on the defaults: every agent gate closed.
+// tools (where the catalog is listed) on the defaults: every agent gate
+// closed.
 func newMcpServer() *mcpsdk.Server {
 	return newMcpServerWith(DefaultMcpEnclaveDependencies(), false)
 }
@@ -104,7 +105,14 @@ func newMcpServerWith(deps *McpEnclaveDependencies, listingSafe bool) *mcpsdk.Se
 	)
 
 	registerToolsFor(mcpServer, listingSafe)
-	registerEnclaveTools(mcpServer, deps)
+	// the enclave's tools are listed only where the catalog is: with
+	// mcp.yml's gate off the hosted list is what it was (providerLocations
+	// and fetch). Gate on, they serve their catalog rows (enclave_create,
+	// enclave_status, enclave_stop, disclosure_ack and ur) in place of the
+	// catalog's not_available_yet and needs_enclave answers.
+	if McpCatalogListed() {
+		registerEnclaveTools(mcpServer, deps)
+	}
 
 	return mcpServer
 }

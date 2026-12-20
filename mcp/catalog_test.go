@@ -194,6 +194,12 @@ func TestCatalogGateOnListsEveryRow(t *testing.T) {
 		if tool.Name == "fetch" {
 			continue
 		}
+		// a row the enclave's tools serve (enclave_tools.go) is listed by
+		// their definition: sidecar's catalog still carries its M14
+		// placeholder
+		if catalogTestEnclaveServedRows[tool.Name] {
+			continue
+		}
 		entry := document.Entry(tool.Name)
 		if tool.Title == "" || tool.Annotations == nil || tool.Annotations.Title == "" {
 			t.Errorf("%s has no title", tool.Name)
@@ -215,6 +221,16 @@ func TestCatalogGateOnListsEveryRow(t *testing.T) {
 			t.Errorf("the plan's short name %s is listed", short)
 		}
 	}
+}
+
+// The catalog rows the enclave's tools serve once the catalog is listed
+// (newMcpServerWith), each answering by its own result.
+var catalogTestEnclaveServedRows = map[string]bool{
+	"enclave_create": true,
+	"enclave_status": true,
+	"enclave_stop":   true,
+	"disclosure_ack": true,
+	"ur":             true,
 }
 
 // A call's catalog answer: the JSON-RPC error and its data.
@@ -242,18 +258,20 @@ func catalogAnswerOf(t *testing.T, clientSession *mcpsdk.ClientSession, name str
 }
 
 // A content row answers needs_enclave, naming enclave_create and the
-// install; `ur` is never served here; a control-plane row no package serves
-// yet answers not_available_yet with its milestone on server main.
+// install; a control-plane row no package serves yet answers
+// not_available_yet with its milestone on server main. `ur` and
+// enclave_create are the enclave's tools' (enclave_test.go), usage the usage
+// tool's (usage_test.go).
 func TestCatalogAnswers(t *testing.T) {
 	defer Testing_SetMcpCatalogListed(true)()
 	clientSession := connectInMemoryTestClient(t)
-	for _, name := range []string{"evs_read", "mail_send", "ur", "harness_run", "web_search"} {
+	for _, name := range []string{"evs_read", "mail_send", "harness_run", "web_search"} {
 		data := catalogAnswerOf(t, clientSession, name, map[string]any{"path": "secret-argument"})
 		if data.Answer != CatalogNeedsEnclave || data.NextTool != "enclave_create" || data.Install == "" {
 			t.Errorf("%s answers %+v", name, data)
 		}
 	}
-	for name, milestone := range map[string]string{"usage": "M12a", "buy": "M4", "enclave_create": "M14", "compute_balance": "M12a"} {
+	for name, milestone := range map[string]string{"buy": "M4", "compute_balance": "M12a"} {
 		data := catalogAnswerOf(t, clientSession, name, map[string]any{})
 		if data.Answer != CatalogNotAvailableYet || data.Milestone != milestone {
 			t.Errorf("%s answers %+v", name, data)

@@ -157,7 +157,8 @@ type enclaveTestStack struct {
 	deps         *McpEnclaveDependencies
 }
 
-// The endpoint on fakes, its gates open as given, under oauth's test signer.
+// The endpoint on fakes, its gates open as given, under oauth's test signer,
+// with the catalog listed: the enclave tools are listed only where it is.
 func newEnclaveTestStack(t *testing.T, gates McpEnclaveGates, providers ...string) *enclaveTestStack {
 	t.Helper()
 	restore, err := oauth.Testing_InstallSigner()
@@ -165,6 +166,7 @@ func newEnclaveTestStack(t *testing.T, gates McpEnclaveGates, providers ...strin
 		t.Fatal(err)
 	}
 	t.Cleanup(restore)
+	t.Cleanup(Testing_SetMcpCatalogListed(true))
 	stack := &enclaveTestStack{
 		orchestrator: newFakeMcpEnclaveOrchestrator(providers...),
 		plans:        &fakeTeamPlans{teams: map[server.Id]bool{}},
