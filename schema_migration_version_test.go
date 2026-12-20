@@ -53,6 +53,7 @@ func TestSchemaMigrationVersionsNameTheirMigrations(t *testing.T) {
 		{name: "self-serve Embed request history", sql: embedRequestHistorySchemaSql, version: EmbedRequestHistorySchemaMigrationVersion},
 		{name: "network bans", sql: networkBanSchemaSql, version: NetworkBanSchemaMigrationVersion},
 		{name: "network ban warnings", sql: networkBanWarningSchemaSql, version: NetworkBanWarningSchemaMigrationVersion},
+		{name: "agent accounts", sql: agentAccountsSchemaSql, version: AgentAccountsMigrationVersion},
 		{name: "one-click unsubscribe", sql: emailUnsubscribeSchemaSql, version: EmailUnsubscribeSchemaMigrationVersion},
 		{name: "the fronts' post-quantum server keys", sql: platformAuthServerKeySchemaSql, version: PlatformAuthServerKeySchemaMigrationVersion},
 		{name: "confidential oauth clients' secret hash", sql: oauthClientSecretSchemaSql, version: OauthClientSecretSchemaMigrationVersion},

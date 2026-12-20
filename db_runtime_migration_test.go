@@ -165,12 +165,17 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // (network_ban_warning_schema.go): a new empty table that every hosted proxy
 // SMTP attempt of the proxy that ships with it writes, warning a network
 // before a ban; a head without it fails every such record, so it takes no
-// allowance. Binaries require the full head 1077. Pinned to this list:
-// whoever appends migration 1078 updates this test, and decides there whether
-// binaries with it run against a head without it.
+// allowance. Then agents as customers, 1078 (agent_accounts_schema.go): new
+// empty tables (an agent's sign-up, agent keys' policies, the clients they
+// open, per-key day usage, x402 purchases and x402 Team periods) that the api
+// that ships with them reads and writes on every agent sign-up, agent key,
+// x402 purchase and client data usage drain; a head without them fails those,
+// so it takes no allowance. Binaries require the full head 1078. Pinned to
+// this list: whoever appends migration 1079 updates this test, and decides
+// there whether binaries with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1077 || required != 1077 {
-		t.Fatalf("%d migrations require head %d, want 1077 requiring 1077", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1078 || required != 1078 {
+		t.Fatalf("%d migrations require head %d, want 1078 requiring 1078", count, required)
 	}
 }
 
