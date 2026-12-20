@@ -329,6 +329,47 @@ func TestAssemblyFailsOnEachPlantedPart(t *testing.T) {
 		t.Fatalf("the clean fixture: %+v", result)
 	}
 
+	t.Run("scratch report and generated output", func(t *testing.T) {
+		root := writeAssemblyFixture(t)
+		reports := filepath.Join(root, "sidecar", "design", "reports")
+		if err := os.Mkdir(reports, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		const report = "Cathedral enclave integration.md"
+		write(reports, report, "owner answer\n")
+		write(reports, "unrelated.md", "outside the assembly\n")
+		write(root, "sidecar/DESIGN-DEFER.md", "checked in\n")
+		build, err := os.ReadFile(filepath.Join(root, "sidecar", "design", "source", "build.sh"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(root, "sidecar/design/source/build.sh", string(build)+`
+report="design/reports/Cathedral enclave integration.md"
+test ! -L "$report"
+test "$(cat "$report")" = "owner answer"
+test ! -e design/reports/unrelated.md
+printf 'rebuilt\n' > DESIGN-DEFER.md
+`)
+		if result := runAssembly(context.Background(), root, settings); result.outcome != gatePass {
+			t.Fatalf("the build needs a private report: %+v", result)
+		}
+		checkedIn, err := os.ReadFile(filepath.Join(root, "sidecar", "DESIGN-DEFER.md"))
+		if err != nil || string(checkedIn) != "checked in\n" {
+			t.Fatalf("the build changed the checkout: %q, %v", checkedIn, err)
+		}
+
+		if err := os.Rename(filepath.Join(reports, report), filepath.Join(reports, "answer.md")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("answer.md", filepath.Join(reports, report)); err != nil {
+			t.Fatal(err)
+		}
+		result := runAssembly(context.Background(), root, settings)
+		if result.outcome != gateFail || !strings.Contains(strings.Join(result.details, "\n"), "not a regular file") {
+			t.Errorf("a linked report: %+v", result)
+		}
+	})
+
 	root = writeAssemblyFixture(t)
 	write(root, "sidecar/DESIGN.md", "# DESIGN\nedited by hand\n")
 	if result := runAssembly(context.Background(), root, settings); result.outcome != gateFail ||
