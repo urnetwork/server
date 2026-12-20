@@ -222,7 +222,7 @@ a week or two, a month or more).
 | 4 | Restart the warp units on the installed warpctl (no `sudo`, one engine listing a pass) | 2.1–3.7 | measured on edge-0, inferred elsewhere | S, low | **approved; restarts planned after 12-18 23:00Z** | small 1 |
 | 5 | Removal notices only to the holding process: build B now, C a nightly later | 1.6–3.3 all-in (Redis 1.3, softirq 0.8, the proxies' and connect's reads 1.0) | counted pushes and shares | M (built), medium | **approved**; B can merge now: build A runs on every process | data 1, proxy 2, connect 4 |
 | 6 | Mimir's processors: a core limit for the Grafana bundle, one edge first | 2–3 | inferred (Mimir follows CPU count, not pushes) | S trial; slower fan-out queries | open since round 1 | small 4 |
-| 7 | connect surges: a larger key-event merge buffer; a new listener reuses its group's last revision | about 0 in a quiet hour; 2–4 in a surge hour | inferred | S, low | new | connect 2 |
+| 7 | connect surges: a larger key-event merge buffer; a new listener reuses its group's last revision | about 0 in a quiet hour; 2–4 in a surge hour | inferred | S, low | **built 12-20** (connect 2) | connect 2 |
 | 8 | connect's exchange deadlines with slack (refresh at half the budget) | 1.0–1.5 | profile share 1.14% plus timer work | S, low–medium | **declined by the owner 12-18**: timings stay exact (CPUOPT-KEEPALIVE.md, 10-30) | connect 3 |
 | 9 | api: the weighted selection reads each candidate's weight once | 0.8–1.3 (1.0–1.6) | measured share (3 recordings) | S, low: identical picks | new | api 1 |
 | 10 | GOMAXPROCS 2 on one edge proxy block | 1–2.5 | inferred (scheduler 24.7% of edge proxy CPU) | S trial | **owner** | proxy 6 |
@@ -447,6 +447,12 @@ Not re-proposed: a GOMAXPROCS cap for connect (the scheduler is 20%; dropped by 
 - **Saving.** The surge's own work and the cascade are not separated: no profile was taken inside a surge. The busy hour's per-unit excess (b17 1.01–1.03 against i17 0.98) bounds the cascade at about 2–4 cores in a surge hour. In n2 it was about 0.
 - **Risk.** Low for a larger buffer (memory only; a drop still ends the epoch) and for reusing an unchanged revision. Effort S. Finding why the dispatcher stalls in a surge is M.
 - **First failing test.** A 10k-a-second event burst into a merge whose consumer pauses for 200 ms ends the epoch at 1,024 and does not with the larger buffer.
+- **Built (12-20).** From 12-20 02:15Z the cascade ran outside the surges too: resubscribes 0.07 → 1.39 a second over the fleet, lease rechecks 6.2k → 18.4k a second, past the revocation check's 250 ms Redis budget (counted unchecked, the bounded fail-open; no refusal). The build:
+  - the merge holds 32 * 1024 messages (`RedisKeyEventSubscriptionSettings.MergeBufferSize`; the per-node buffer stays 1,024), and a drop still ends the epoch;
+  - a resync never restarts one still running (connect/key_event_resync.go `keyEventResyncQueue`): what it has yet to reach keeps its place, only what it reached goes again;
+  - a resync rechecks the leases of only the networks whose revocation event key exists. A revocation writes `{ns_<network>}rid` after its records refuse the sessions, and the key lives an hour, so one missed in a gap is still rechecked at once by the next epoch. A network whose read goes unanswered, and every network when the last completed sweep started more than 30 minutes before, is rechecked as before. The corrective poll follows the same rule;
+  - a new hint listener reuses its group's last revision while no inventory event or resync came after that read.
+  - Tests: `TestRedisKeyEventMergeHoldsABurstWhileItsConsumerPauses`, `TestKeyEventBurstWithAPausedDispatcherKeepsTheEpochAndRechecksNoLease`, `TestKeyEventRevocationMissedInAnOverflowIsEnforcedWithinTheSpread` and `TestSessionHintListenerReusesItsGroupsCurrentRevision` fail before and pass after.
 
 #### 3. Exchange deadlines with slack (new)
 - **Declined by the owner on 12-18.** Timings stay exact. The same slack (re-arm at two thirds) ran for a day in
