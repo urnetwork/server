@@ -169,12 +169,24 @@ func ParseByteCount(humanReadable string) (ByteCount, error) {
 
 type NanoCents = int64
 
+// One USD is 1e9 nano cents, and 1e6 micro-USD (USDC's atomic unit).
+const (
+	nanoCentsPerUsd NanoCents = 1_000_000_000
+	microUsdPerUsd  int64     = 1_000_000
+)
+
 func UsdToNanoCents(usd float64) NanoCents {
-	return NanoCents(math.Round(usd * float64(1000000000)))
+	return NanoCents(math.Round(usd * float64(nanoCentsPerUsd)))
 }
 
 func NanoCentsToUsd(nanoCents NanoCents) float64 {
-	return float64(nanoCents) / float64(1000000000)
+	return float64(nanoCents) / float64(nanoCentsPerUsd)
+}
+
+// NanoCentsToMicroUsd is an amount in micro-USD, exact in integers and
+// rounded toward zero.
+func NanoCentsToMicroUsd(nanoCents NanoCents) int64 {
+	return nanoCents / (nanoCentsPerUsd / microUsdPerUsd)
 }
 
 type NanoPoints = int64

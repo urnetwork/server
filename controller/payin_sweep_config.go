@@ -18,7 +18,7 @@ package controller
 //	payins:
 //	  mode: shadow                  # shadow (the default) or live
 //	  approved_config_sha256: ""    # bringyourctl payins approve-config prints it
-//	  start: 2026-12-14T00:00:00Z   # optional: pay-ins first seen before this are never swept
+//	  start: 2026-12-14T00:00:00Z   # optional, midnight UTC: pay-ins before this are never swept
 //	  coins:                        # optional: every exchange coin is on unless enabled: false
 //	    btc: {enabled: false}       # e.g. to leave BTC out
 //	    zec:                        # a wallet coin's block turns it on
@@ -194,6 +194,12 @@ func parsePayinSweepConfig(payinsRaw []byte, coinbaseRaw []byte, demandRaw []byt
 			return nil, fmt.Errorf("%s: payins.start is not an RFC 3339 time", payinSweepVaultResource)
 		}
 		cfg.Start = start.UTC()
+		// the retention unlink keeps a credited payment's times to the day, so
+		// a start inside a day would lose the pay-ins of its own day that the
+		// sweep already took in
+		if !cfg.Start.Equal(cfg.Start.Truncate(24 * time.Hour)) {
+			return nil, fmt.Errorf("%s: payins.start is not midnight UTC", payinSweepVaultResource)
+		}
 	}
 	for name := range p.Coins {
 		if _, ok := payinSweepCoinNamed(name); !ok {

@@ -449,7 +449,7 @@ func (self *payinTestHarness) state(mode string) *payinSweepState {
 }
 
 func (self *payinTestHarness) receipt(asset string, atomic int64, usd float64, firstSeen time.Time) {
-	self.store.receipts = append(self.store.receipts, &payinTestReceipt{asset: asset, atomic: atomic, usdNanoCents: int64(usd * 1e11), firstSeen: firstSeen})
+	self.store.receipts = append(self.store.receipts, &payinTestReceipt{asset: asset, atomic: atomic, usdNanoCents: model.UsdToNanoCents(usd), firstSeen: firstSeen})
 }
 
 // The vault config: a valid one reads, with shadow the default and the demand
@@ -494,6 +494,35 @@ func TestPayinSweepConfigRefusals(t *testing.T) {
 		if err != nil && (strings.Contains(err.Error(), "example") || strings.Contains(err.Error(), `"p"`)) {
 			t.Errorf("%s: the refusal repeats a value: %v", c.name, err)
 		}
+	}
+}
+
+// The start is midnight UTC, as every window the sweep reads starts. The
+// retention unlink keeps a credited payment's times to the day (a receipt's
+// first sighting, a USDC invoice's credit, about a minute after it for an
+// invoice whose client showed the refund code), so a pay-in credited on the
+// day of a later start would fall before it once unlinked and leave the
+// totals the sweep had already taken it into. A start inside a day is refused.
+func TestPayinSweepStartIsADaysStart(t *testing.T) {
+	valid := payinTestYaml("shadow", "", "")
+	line := "  start: " + payinTestStart.Format(time.RFC3339) + "\n"
+	withStart := func(start string) string {
+		return strings.Replace(valid, line, "  start: "+start+"\n", 1)
+	}
+	for _, start := range []string{
+		payinTestStart.Add(13 * time.Hour).Format(time.RFC3339),
+		payinTestStart.Add(time.Second).Format(time.RFC3339),
+		"2027-01-04T00:00:00+01:00",
+	} {
+		_, err := parsePayinSweepConfig([]byte(withStart(start)), nil, []byte(payinTestDemandYaml))
+		if err == nil || !strings.Contains(err.Error(), "payins.start") {
+			t.Errorf("start %s: %v, want a refusal naming payins.start", start, err)
+		}
+	}
+	// midnight UTC in any zone's notation
+	cfg, err := parsePayinSweepConfig([]byte(withStart("2027-01-04T01:00:00+01:00")), nil, []byte(payinTestDemandYaml))
+	if err != nil || !cfg.Start.Equal(payinTestStart) {
+		t.Fatalf("start %v: %v", cfg, err)
 	}
 }
 
@@ -772,6 +801,39 @@ func TestPayinSweepCapHoldsAboveTwiceTheShadowWeek(t *testing.T) {
 	if sliced(released) != 1_100_000 || released.ReleasedBase8["btc"] != 0 || len(released.HeldBase8) != 0 ||
 		released.CommittedMicro[payinSweepWeek(nextWeek)+"/btc"] != 50_000_000 {
 		t.Fatalf("after the release: sliced %d, released %v, held %v, committed %v", sliced(released), released.ReleasedBase8, released.HeldBase8, released.CommittedMicro)
+	}
+}
+
+// The caps read the rail's own USD values, 1e9 nano cents to the USD
+// (model.UsdToNanoCents), as its credit stores them. 0.001 BTC at $50,000,
+// valued as the rail values a receipt, is a $50 shadow week: the cap is $100,
+// and live, the $50 waiting commits whole with nothing held. Read as 1e11 nano
+// cents to the USD, the cap was $1 and $49 of it was held.
+func TestPayinSweepCapReadsTheRailsNanoCents(t *testing.T) {
+	h := newPayinTestHarness(t, payinTestYaml("shadow", "", ""), true)
+	h.cfg.Enabled = map[string]bool{"btc": true}
+	h.approved()
+	_, shadowEnd := payinSweepShadowWeek(payinTestStart)
+	value := cryptoAtomicUsdValueNanoCents(100_000, cryptoAssetDecimals(model.CryptoAssetBtc), 50_000)
+	if value != model.UsdToNanoCents(50) {
+		t.Fatalf("the rail values 0.001 BTC at $50,000 at %d nano cents", value)
+	}
+	h.store.receipts = append(h.store.receipts, &payinTestReceipt{asset: model.CryptoAssetBtc, atomic: 100_000, usdNanoCents: value, firstSeen: payinTestStart.Add(time.Hour)})
+	h.settings.MinSliceMicro = 10_000_000
+	now := shadowEnd.Add(time.Minute)
+
+	// the status reads the caps the same way
+	job := &payinSweepJob{cfg: h.cfg, settings: h.settings, mode: model.PayinSweepModeLive, deps: payinSweepDeps{store: h.store}}
+	job.loadCaps(context.Background(), now)
+	if job.caps["btc"] != 100_000_000 {
+		t.Fatalf("the cap is %d micro-USD, not $100", job.caps["btc"])
+	}
+
+	h.run(now)
+	state := h.state(model.PayinSweepModeLive)
+	week := payinSweepWeek(now)
+	if len(state.HeldBase8) != 0 || state.CommittedMicro[week+"/btc"] != 50_000_000 || len(state.Slices) != 1 || state.Slices[0].SizeBase8 != 100_000 {
+		t.Fatalf("held %v, committed %v, slices %+v", state.HeldBase8, state.CommittedMicro, state.Slices)
 	}
 }
 

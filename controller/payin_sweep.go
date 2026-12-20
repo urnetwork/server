@@ -3,11 +3,15 @@ package controller
 // The weekly pay-in sweep: our crypto pay-ins become USDC with the liquidator's
 // approach, and the week's USDC goes to the demand USDC wallet.
 //
-//   - A pay-in is a credited receipt of the pay-in rail (crypto_payment_receipt
-//     in state credited), first seen at or after the config's start: the one
-//     payins.yml names, else the first Monday 00:00 UTC at or after the
-//     sweep's first run. Nothing else is sold: older balances and anything
-//     else the accounts hold stay.
+//   - A pay-in is a credited payment of the pay-in rail at or after the
+//     config's start: the one payins.yml names (midnight UTC), else the first
+//     Monday 00:00 UTC at or after the sweep's first run. A coin's is a
+//     credited receipt (crypto_payment_receipt in state credited) by when it
+//     was first seen; USDC's is a credited USDC invoice by its credit, since
+//     the rail records a USDC payment (credited by the Helius webhook, the
+//     reconcile or an operator) on its invoice and keeps no receipt of it
+//     (model.GetPayinCreditedTotals). Nothing else is sold: older balances and
+//     anything else the accounts hold stay.
 //   - BTC, ETH, SOL and TAO are received into the exchange account and sold
 //     there. USDC pay-ins land at the rail's Solana Pay receiver: when that is
 //     the destination they are delivered in place; when it is one of the
@@ -702,12 +706,10 @@ func (self *payinSweepJob) loadCaps(ctx context.Context, now time.Time) {
 	for _, coin := range payinSweepCoins {
 		total := totals[coin.Asset]
 		value := int64(0)
-		if total != nil {
-			// nano-cents to micro-USD: 1 USD is 1e11 nano-cents and 1e6 micro
-			v := new(big.Int).Quo(total.UsdValueNanoCents, big.NewInt(100_000))
-			if v.IsInt64() {
-				value = v.Int64()
-			}
+		// the rail's nano cents (model.UsdToNanoCents) in micro-USD; a sum past
+		// int64 leaves the coin's cap at zero, so all of it is held
+		if total != nil && total.UsdValueNanoCents.IsInt64() {
+			value = model.NanoCentsToMicroUsd(total.UsdValueNanoCents.Int64())
 		}
 		self.caps[coin.Name] = value * self.settings.CapMultiple
 	}
