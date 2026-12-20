@@ -309,8 +309,12 @@ func (self *testFrontWhodisClientShaper) WriteTo(p []byte, addr net.Addr) (int, 
 
 // Dials whodis on address from a new client socket through a shaper of the
 // client's QUIC datagrams, with the route table's tld. The dial runs on its
-// own goroutine, and its result arrives on the channel; the client's
-// transport closes with the test.
+// own goroutine, and its result arrives on the channel. A dial that completes
+// leaves its connection open, to close with the client's transport when the
+// test ends: quic-go's Dial returns once the client's TLS completes, before
+// its run loop has sent the client's Finished and its ACKs of the front's
+// flight, and a connection closed then sends only its CONNECTION_CLOSE, so
+// the front would see the client close where it should see the answer.
 func (self *testFrontEnv) dialWhodisShaped(
 	address netip.Addr,
 	shaper *testFrontWhodisClientShaper,
@@ -339,10 +343,7 @@ func (self *testFrontEnv) dialWhodisShaped(
 	go func() {
 		ctx, cancel := context.WithTimeout(self.ctx, testFrontProgressTimeout)
 		defer cancel()
-		conn, err := quicTransport.Dial(ctx, target, tlsConfig, quicConfig)
-		if err == nil {
-			conn.CloseWithError(0, "")
-		}
+		_, err := quicTransport.Dial(ctx, target, tlsConfig, quicConfig)
 		dialed <- err
 	}()
 	return dialed
