@@ -65,6 +65,9 @@ const (
 
 	ScopeMcpRead  = "mcp:read"
 	ScopeMcpFetch = "mcp:fetch"
+	// starts, stops and acknowledges for the network's MCP enclave, which
+	// is billed (sidecar DESIGN-MCP.md §51.7, §51.8)
+	ScopeMcpEnclave = "mcp:enclave"
 )
 
 // The scopes a client may request at the authorization server: each one this
@@ -76,6 +79,7 @@ func SupportedScopes() []string {
 		ScopeOfflineAccess,
 		ScopeMcpRead,
 		ScopeMcpFetch,
+		ScopeMcpEnclave,
 	})
 }
 
@@ -85,6 +89,7 @@ func McpResourceScopes() []string {
 	return CurrentMcpScopeSettings().LiveScopes([]string{
 		ScopeMcpRead,
 		ScopeMcpFetch,
+		ScopeMcpEnclave,
 	})
 }
 
