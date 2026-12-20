@@ -235,10 +235,12 @@ func gammaWaitText(wait time.Duration) string {
 	return fmt.Sprintf("about %d hours", hours)
 }
 
-// GammaServicesHandler serves the services document with
-// Access-Control-Allow-Origin: *, as the services guide requires.
-func GammaServicesCors(w http.ResponseWriter) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
+// GammaServicesCors lets any web app read the services document, as the
+// services guide requires, with exactly one Access-Control-Allow-Origin: the
+// load balancer's for the origins on its allowlist, else "*"
+// (PublicDocumentCors).
+func GammaServicesCors(w http.ResponseWriter, r *http.Request) {
+	PublicDocumentCors(w, r)
 }
 
 // ----- terms -----

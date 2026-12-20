@@ -37,7 +37,7 @@ const (
 
 	responseCorsAllowMethods   = "GET, POST, OPTIONS"
 	responseCorsAllowHeaders   = "DNT,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Range,X-Client-Version,X-UR-ClientInfo,X-UR-Intended-Network-Id,Authorization,Accept,Mcp-Session-Id,MCP-Protocol-Version,Last-Event-ID,X-UR-X402,PAYMENT-SIGNATURE,X-PAYMENT,Idempotency-Key,X-UR-Idempotency-Key"
-	responseCorsExposeHeaders  = "Content-Length,Content-Range,Accept,Mcp-Session-Id,MCP-Protocol-Version,Last-Event-ID,PAYMENT-REQUIRED,PAYMENT-RESPONSE,X-PAYMENT-RESPONSE,Idempotent-Replayed,Retry-After"
+	responseCorsExposeHeaders  = "Content-Length,Content-Range,Accept,Mcp-Session-Id,MCP-Protocol-Version,Last-Event-ID,PAYMENT-REQUIRED,PAYMENT-RESPONSE,X-PAYMENT-RESPONSE,Idempotent-Replayed,Retry-After,WWW-Authenticate"
 	responseCorsVary           = "Origin"
 	responseCorsWildcardOrigin = "*"
 	// a preflight's cache lifetime, in seconds, as the generator writes it
