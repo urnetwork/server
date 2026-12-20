@@ -39,7 +39,7 @@ func TestNetworkCheckAndCreateRefuseLookalikesAndReservedNames(t *testing.T) {
 			networkNameSearch.Add(ctx, takenNetworkName, takenNetworkId, 0)
 		}
 
-		for i, networkName := range []string{
+		networkNames := []string{
 			// rn for m: two edits from harbor-lantern
 			"harbor-lantem",
 			// vv for w, twice: four edits from willow-crown
@@ -56,10 +56,15 @@ func TestNetworkCheckAndCreateRefuseLookalikesAndReservedNames(t *testing.T) {
 			"official-support",
 			"bringyour-help",
 			"ur-team",
-		} {
+		}
+		// every check first: a create that takes a name counts against
+		// network create's limit for the address
+		for _, networkName := range networkNames {
 			if networkCheckAvailable(t, ctx, networkName) {
 				t.Errorf("the network check answers %q available", networkName)
 			}
+		}
+		for i, networkName := range networkNames {
 			refused, message := networkCreateRefusal(t, ctx, networkName, fmt.Sprintf("lookalike-%d@example.com", i))
 			if !refused || message != networkNameNotAvailableMessage {
 				t.Errorf("network create for %q answered refused %t %q, want the refusal %q", networkName, refused, message, networkNameNotAvailableMessage)
@@ -69,7 +74,8 @@ func TestNetworkCheckAndCreateRefuseLookalikesAndReservedNames(t *testing.T) {
 }
 
 // Names that only share letters with another network's, or with URnetwork's,
-// stay available, and network create takes them.
+// stay available, and network create takes them. Five creates, as many as
+// network create allows from one address.
 func TestNetworkCheckAndCreateKeepNamesThatOnlyShareLetters(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -83,7 +89,6 @@ func TestNetworkCheckAndCreateKeepNamesThatOnlyShareLetters(t *testing.T) {
 
 		for i, networkName := range []string{
 			"harbor-beacon",
-			"lantern-harbor",
 			"your-network",
 			"bring-your-own-vpn",
 			"my-urnetwork-node",
