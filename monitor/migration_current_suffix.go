@@ -1281,6 +1281,8 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// active child clients by parent, built online, versioned by its
 		// position
 		[]snMainnetMigrationContract{activeChildNetworkClientIndexMigrationContract()},
+		// network ban warnings, versioned by its position
+		[]snMainnetMigrationContract{networkBanWarningMigrationContract()},
 	))
 })
 

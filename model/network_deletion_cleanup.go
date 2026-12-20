@@ -303,6 +303,9 @@ var deletedNetworkTables = []*deletedNetworkTable{
 	{table: "network_founder", keyColumn: "network_id", keyColumns: []string{"network_id"}},
 	// the network's ban (network_ban_model.go), which goes with it
 	{table: "network_ban", keyColumn: "network_id", keyColumns: []string{"network_id"}},
+	// the network's ban warnings (network_ban_warning_model.go), which go
+	// with it
+	{table: "network_ban_warning", keyColumn: "network_id", keyColumns: []string{"network_id", "reason"}},
 	// small: no network index
 	{table: "bulk_client_removal_quota", keyColumn: "network_id", keyColumns: []string{"bulk_client_removal_quota_id"}},
 	{table: "exclude_network_client_location", keyColumn: "network_id", keyColumns: []string{"network_id", "client_location_id"}},
