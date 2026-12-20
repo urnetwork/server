@@ -49,13 +49,26 @@ This server keeps no session state between calls. Anything that must persist is 
 
 Discard these values when you move to an unrelated task; they expire on their own.`
 
+// Added to McpInstructions where the whole catalog is listed (catalog.go).
+const McpCatalogInstructions = `
+
+This server lists URnetwork's whole MCP catalog: the same tools, by the same names and schemas, as the local ur mcp. providerLocations, proxy_create and proxy_release run here, and the other account tools run here as each lands. A tool that needs your network's keys (storage, mail, the record, search, the harness and the rest) runs only in your network's MCP enclave, so here it answers needs_enclave: start the enclave with enclave_create, or install ur and run the catalog on your own device with ur mcp. A tool that isn't available yet answers not_available_yet, naming the milestone it waits on.`
+
+// The instructions: McpCatalogInstructions added where the catalog is listed.
+func mcpInstructions() string {
+	if McpCatalogListed() {
+		return McpInstructions + McpCatalogInstructions
+	}
+	return McpInstructions
+}
+
 // Creates the mcp server with middleware and tools registered.
 func newMcpServer() *mcpsdk.Server {
 	mcpServer := mcpsdk.NewServer(&mcpsdk.Implementation{
 		Name:    "urnetwork-mcp",
 		Version: McpVersion,
 	}, &mcpsdk.ServerOptions{
-		Instructions: McpInstructions,
+		Instructions: mcpInstructions(),
 	})
 
 	// recovery must be first (outermost), see middleware.go
