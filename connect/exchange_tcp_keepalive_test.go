@@ -1,7 +1,10 @@
-//go:build unix
+//go:build unix && !openbsd
 
 // Socket option readback verifies configuration, not a universal detection
 // bound: TCP suppresses idle probes when application data is outstanding.
+// The probe option numbers come from x/sys, since the syscall package lacks
+// them on darwin/amd64. openbsd has no per-socket interval or count at all, so
+// it has nothing to read back.
 package connect
 
 import (
@@ -12,6 +15,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/server"
+	"golang.org/x/sys/unix"
 )
 
 // Idle probing starts after the expected heartbeat. These values describe an
@@ -137,8 +141,8 @@ func assertTcpKeepAliveProbes(t *testing.T, tcpConn *net.TCPConn, keepAlive net.
 	var interval, count int
 	var intervalErr, countErr error
 	if err := rawConn.Control(func(fd uintptr) {
-		interval, intervalErr = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_TCP, syscall.TCP_KEEPINTVL)
-		count, countErr = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_TCP, syscall.TCP_KEEPCNT)
+		interval, intervalErr = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_TCP, unix.TCP_KEEPINTVL)
+		count, countErr = syscall.GetsockoptInt(int(fd), syscall.IPPROTO_TCP, unix.TCP_KEEPCNT)
 	}); err != nil {
 		t.Fatal(err)
 	}
