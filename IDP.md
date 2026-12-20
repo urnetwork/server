@@ -237,13 +237,18 @@ bound redirects, response size, and time; and cache by URL so a `client_id` is
 not refetched on every authorization. DCR's open registration endpoint is rate
 limited.
 
-Native clients (Claude Desktop, the CLI) use loopback redirect URIs, or a
-private-use scheme in reverse domain name form (RFC 8252 §7.1). The
+Native clients (Claude Desktop, the CLI, other MCP apps) use loopback redirect
+URIs, or any well formed private-use scheme (RFC 8252 §7.1, RFC 3986 §3.1),
+with or without a dot, so a new client's scheme needs no server change. The
 authorization server accepts `http://127.0.0.1:<port>/...` and those schemes
 for clients whose `application_type` is native, and requires HTTPS otherwise.
-The consent page sends the browser to the redirect URI, so every other form
-(`javascript:`, `data:`, scheme-less, ...) is refused, at registration and again
-on every authorization and token request (`oauth/redirect_uri.go`).
+The consent page sends the browser to the redirect URI, so the schemes a
+browser handles itself (`javascript:`, `data:`, ...), schemes that load another
+URL, operating system action schemes (`intent:`, `ms-*`, `tel:`, `mailto:`,
+...), URnetwork's own app schemes and scheme-less forms are refused, at
+registration and again on every authorization and token request
+(`oauth/redirect_uri.go` lists them, with the reasons). PKCE S256 keeps a code
+that reaches another app with the same scheme from being exchanged.
 
 ## 9. Authorization flow
 
