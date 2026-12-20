@@ -101,8 +101,17 @@ func TokenHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	grantType := r.PostFormValue("grant_type")
+	// rfc 6749 5.2: a request that leaves out a required parameter is
+	// invalid_request; unsupported_grant_type names a grant type this server
+	// does not support
+	if grantType == "" {
+		writeOauthError(w, http.StatusBadRequest, "invalid_request", "grant_type is required.")
+		return
+	}
+
 	// an agent key's confidential client (agent_client_credentials.go)
-	if r.PostFormValue("grant_type") == GrantTypeClientCredentials {
+	if grantType == GrantTypeClientCredentials {
 		AgentClientCredentialsHandler(w, r)
 		return
 	}
@@ -119,7 +128,7 @@ func TokenHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	clientId := client.ClientId
 
-	switch r.PostFormValue("grant_type") {
+	switch grantType {
 	case "authorization_code":
 		// the network an exact resend must come from to be answered with
 		// the exchange's answer (code_replay.go); unknown on an error, which
@@ -225,11 +234,17 @@ func RegisterHandler(w http.ResponseWriter, r *http.Request) {
 	writeJson(w, http.StatusCreated, response)
 }
 
-// Token revocation (rfc 7009). Always answers 200: per the rfc, a client must
-// not be able to distinguish an unknown token from a revoked one.
+// Token revocation (rfc 7009). Answers 200 for any token: per the rfc, a
+// client must not be able to distinguish an unknown token from a revoked one.
+// A request without a token is invalid_request (rfc 7009 2.1 requires it).
 func RevokeHandler(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		writeOauthError(w, http.StatusBadRequest, "invalid_request", "The form could not be parsed.")
+		return
+	}
+	token := r.PostFormValue("token")
+	if token == "" {
+		writeOauthError(w, http.StatusBadRequest, "invalid_request", "token is required.")
 		return
 	}
 
@@ -244,9 +259,7 @@ func RevokeHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if token := r.PostFormValue("token"); token != "" {
-		RevokeRefreshToken(r.Context(), token)
-	}
+	RevokeRefreshToken(r.Context(), token)
 
 	w.WriteHeader(http.StatusOK)
 }
@@ -341,6 +354,12 @@ type ConsentResult struct {
 // request never reaches a screen that could be used to phish approval. An
 // invalid request is reported to the USER rather than redirected: a redirect
 // uri is only trustworthy once it has matched the registered set.
+//
+// The request is validated before the sign-in is checked, so the page shows a
+// request that can never be approved (an unknown client, an unregistered
+// redirect_uri, no S256 challenge) as its error and does not ask a signed out
+// visitor to sign in first. A valid request without a sign-in is answered
+// login_required, and nothing about the account is read until then.
 func ConsentHandler(w http.ResponseWriter, r *http.Request) {
 	clientSession, err := session.NewClientSessionFromRequest(r)
 	if err != nil {
@@ -348,15 +367,6 @@ func ConsentHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer clientSession.Cancel()
-
-	if err := clientSession.Auth(r); err != nil {
-		writeOauthError(w, http.StatusUnauthorized, "login_required", "Sign in to continue.")
-		return
-	}
-	if !signedInUser(clientSession) {
-		writeOauthError(w, http.StatusForbidden, "access_denied", signInRequiredDescription)
-		return
-	}
 
 	var consentRequest ConsentRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&consentRequest); err != nil {
@@ -370,6 +380,15 @@ func ConsentHandler(w http.ResponseWriter, r *http.Request) {
 	client, err := ValidateAuthorizationRequest(withCimdFetchCaller(clientSession.Ctx, clientSession.ClientAddress), authorizationRequest)
 	if err != nil {
 		writeGrantError(w, err)
+		return
+	}
+
+	if err := clientSession.Auth(r); err != nil {
+		writeOauthError(w, http.StatusUnauthorized, "login_required", "Sign in to continue.")
+		return
+	}
+	if !signedInUser(clientSession) {
+		writeOauthError(w, http.StatusForbidden, "access_denied", signInRequiredDescription)
 		return
 	}
 

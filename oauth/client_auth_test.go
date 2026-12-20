@@ -346,7 +346,8 @@ func TestTokenEndpointUnresolvableClientIsInvalidClient(t *testing.T) {
 		authenticated, err := AuthenticateClient(ctx, r)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, authenticated.ClientId, validClientId)
-		status, refusal, _ := clientAuthTestResponse(TokenHandler, clientAuthTestRequest("/oauth/token", url.Values{"client_id": {validClientId}}, ""))
+		// past client authentication: only the grant type is refused
+		status, refusal, _ := clientAuthTestResponse(TokenHandler, clientAuthTestRequest("/oauth/token", url.Values{"client_id": {validClientId}, "grant_type": {"password"}}, ""))
 		connect.AssertEqual(t, status, http.StatusBadRequest)
 		connect.AssertEqual(t, refusal.Error, "unsupported_grant_type")
 
