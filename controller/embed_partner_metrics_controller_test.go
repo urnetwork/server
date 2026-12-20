@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"sort"
 	"strings"
 	"testing"
@@ -217,4 +218,66 @@ func TestEmbedPartnerMetricsSeriesWithoutPartnersPublishZeros(t *testing.T) {
 			t.Errorf("no partner, yet %s", key)
 		}
 	}
+}
+
+// The refresh the subscription snapshot runs reads the partners from the
+// database and publishes a whole generation: an enabled partner, its
+// installation and the fresh snapshot time.
+func TestRefreshEmbedPartnerMetricsPublishesAGeneration(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		networkId := server.NewId()
+		model.Testing_CreateNetwork(ctx, networkId, "embed-metrics-refresh", server.NewId())
+		if err := model.EnableNetworkEmbed(ctx, networkId, nil); err != nil {
+			t.Fatal(err)
+		}
+		now := server.NowUtc()
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`INSERT INTO network_client (client_id, network_id, active, contract_time) VALUES ($1, $2, true, $3)`,
+				server.NewId(),
+				networkId,
+				now,
+			))
+		})
+		previous := embedPartnerMetrics
+		embedPartnerMetrics = &embedPartnerMetricsCollector{}
+		defer func() {
+			embedPartnerMetrics = previous
+		}()
+
+		refreshEmbedPartnerMetrics(ctx)
+
+		collected := make(chan prometheus.Metric, 1000)
+		embedPartnerMetrics.Collect(collected)
+		close(collected)
+		metrics := []prometheus.Metric{}
+		for metric := range collected {
+			metrics = append(metrics, metric)
+		}
+		series := map[string]float64{}
+		for _, metric := range metrics {
+			out := &dto.Metric{}
+			if err := metric.Write(out); err != nil {
+				t.Fatal(err)
+			}
+			description := metric.Desc().String()
+			name := strings.SplitN(strings.TrimPrefix(description, `Desc{fqName: "`), `"`, 2)[0]
+			labels := []string{}
+			for _, label := range out.GetLabel() {
+				labels = append(labels, label.GetName()+"="+label.GetValue())
+			}
+			sort.Strings(labels)
+			series[name+"{"+strings.Join(labels, ",")+"}"] = out.GetGauge().GetValue()
+		}
+		labels := "name=embed-metrics-refresh,network_id=" + networkId.String()
+		if series["urnetwork_embed_refresh_failures{}"] != 0 ||
+			series["urnetwork_embed_snapshot_timestamp_seconds{}"] < float64(now.Unix()) ||
+			series["urnetwork_embed_partners{state=enabled}"] != 1 ||
+			series["urnetwork_embed_partner_installations{"+labels+"}"] != 1 ||
+			series["urnetwork_embed_partner_users{"+labels+",window=24h}"] != 1 {
+			t.Fatalf("series %v", series)
+		}
+	})
 }
