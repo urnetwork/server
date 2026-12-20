@@ -123,3 +123,55 @@ func TestRegisteredRedirectUriMustStillBeAllowed(t *testing.T) {
 		t.Errorf("a loopback redirect on another port stopped matching")
 	}
 }
+
+// WorkBuddy's AI app registers a workbuddy-ai: redirect, which has no dot, so
+// registration refused it ("unsupported scheme") though it names the same
+// vendor's app as workbuddy:. It is now accepted at workbuddy:'s trust level:
+// at registration and on every use, for a native client only, and described
+// as an app on the consent page. A scheme that only resembles it is still
+// refused.
+func TestRedirectUriAcceptsTheWorkBuddyAiScheme(t *testing.T) {
+	const redirectUri = "workbuddy-ai://workbuddy/mcp/custom-mcp%3Aurnetwork/oauth/callback"
+
+	// registration, declared native and inferred
+	if err := validateRedirectUris([]string{redirectUri}, ApplicationTypeNative); err != nil {
+		t.Errorf("native registration refused %q: %s", redirectUri, err)
+	}
+	if applicationType := inferApplicationType([]string{redirectUri}); applicationType != ApplicationTypeNative {
+		t.Errorf("inferred application type %q, want native", applicationType)
+	}
+	if err := validateRedirectUris([]string{redirectUri}, ApplicationTypeWeb); err == nil {
+		t.Errorf("web registration allowed %q", redirectUri)
+	}
+
+	// every use: the consent screen, the approval and the token exchange
+	native := &Client{
+		ClientType:      ClientTypeDynamic,
+		ClientName:      "WorkBuddy",
+		ApplicationType: ApplicationTypeNative,
+		RedirectUris:    []string{redirectUri},
+	}
+	if !native.ValidRedirectUri(redirectUri) {
+		t.Errorf("a registered %q did not match", redirectUri)
+	}
+	result := testDescribeClient(native, redirectUri)
+	if result.RedirectHost != "workbuddy-ai" || result.RedirectType != RedirectTypeApp || result.Verified {
+		t.Errorf("described as %q %q verified %t, want an unverified app for workbuddy-ai", result.RedirectHost, result.RedirectType, result.Verified)
+	}
+
+	for _, nearMiss := range []string{
+		"workbuddy-ai-x://workbuddy/mcp/custom-mcp%3Aurnetwork/oauth/callback",
+		"workbuddyai://workbuddy/mcp/custom-mcp%3Aurnetwork/oauth/callback",
+		"workbuddy-a://workbuddy/mcp/custom-mcp%3Aurnetwork/oauth/callback",
+		"xworkbuddy-ai://workbuddy/mcp/custom-mcp%3Aurnetwork/oauth/callback",
+		"workbuddy_ai://workbuddy/mcp/custom-mcp%3Aurnetwork/oauth/callback",
+		"workbuddy-ai://workbuddy/mcp/oauth/callback#fragment",
+		"workbuddy-ai://user@workbuddy/mcp/oauth/callback",
+	} {
+		for _, applicationType := range []string{ApplicationTypeNative, ApplicationTypeWeb} {
+			if err := checkRedirectUri(nearMiss, applicationType); err == nil {
+				t.Errorf("%s client: %q was allowed", applicationType, nearMiss)
+			}
+		}
+	}
+}
