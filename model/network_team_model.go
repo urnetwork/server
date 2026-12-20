@@ -409,87 +409,12 @@ func (self *networkTeams) convert(args *CreateNetworkTeamArgs, clientSession *se
 			return
 		}
 
-		// the owner of record: no user_auth, password, wallet or seed phrase, and
-		// no sign-in table row
-		ownerOfRecordUserId := server.NewId()
-		// the revocation record names it before the change commits, so no record
-		// keeps taking the person's credentials as the network's owner's
-		if recordErr = session.MoveNetworkRecordsUser(ctx, networkId, ownerOfRecordUserId); recordErr != nil {
+		var member *NetworkMember
+		member, recordErr = convertNetworkToTeamWritesInTx(ctx, tx, networkId, userId)
+		if recordErr != nil {
 			return
 		}
 		insertAccountActionAttemptInTx(ctx, tx, userId, AccountActionTeamCreate, now)
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-				INSERT INTO network_user (user_id, user_name, auth_type, credential_change_time)
-				VALUES ($1, $2, $3, $4)
-			`,
-			ownerOfRecordUserId,
-			teamOwnerOfRecordUserName,
-			AuthTypeTeamOwnerOfRecord,
-			teamOwnerOfRecordCredentialChangeTime,
-		))
-		tag := server.RaisePgResult(tx.Exec(
-			ctx,
-			`UPDATE network SET admin_user_id = $2 WHERE network_id = $1 AND admin_user_id = $3`,
-			networkId,
-			ownerOfRecordUserId,
-			userId,
-		))
-		if tag.RowsAffected() != 1 {
-			panic(fmt.Errorf("the network's admin user moved during its conversion"))
-		}
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`INSERT INTO network_team (network_id) VALUES ($1)`,
-			networkId,
-		))
-
-		// the first Owner keeps the member the personal network named: its user
-		memberId := userId
-		member, err := AddNetworkMemberInTx(ctx, tx, &AddNetworkMemberArgs{
-			MemberId:  &memberId,
-			NetworkId: networkId,
-			UserId:    userId,
-			Email:     networkMemberEmailOfUserInTx(ctx, tx, userId),
-			Role:      NetworkMemberRoleOwner,
-		})
-		server.Raise(err)
-
-		if server.SidecarMg0Linked() {
-			// the owner's untagged clients that name no member are the
-			// membership's devices, as a team's untagged clients are, so a
-			// removal ends them (network_member_deny_model.go)
-			server.RaisePgResult(tx.Exec(
-				ctx,
-				`
-					UPDATE network_client_owner
-					SET member_id = $2
-					FROM network_client
-					WHERE
-						network_client.client_id = network_client_owner.client_id AND
-						network_client.network_id = $1 AND
-						network_client_owner.owner_user_id = $2 AND
-						network_client_owner.member_id IS NULL AND
-						NOT network_client_owner.tagged
-				`,
-				networkId,
-				userId,
-			))
-			// a legacy API key named no creator and acted as the network's owner;
-			// in a team a key acts as its creator's membership (apikey's
-			// GetNetworkByApiKey), so it names the person
-			server.RaisePgResult(tx.Exec(
-				ctx,
-				`
-					UPDATE account_api_key
-					SET creator_user_id = $2
-					WHERE network_id = $1 AND creator_user_id IS NULL
-				`,
-				networkId,
-				userId,
-			))
-		}
 
 		teamEvent := NewSessionAdminEvent(clientSession, AdminEventActionTeamCreate, AdminEventTargetNetwork, &networkId)
 		teamEvent.NetworkId = networkId
@@ -526,6 +451,99 @@ func (self *networkTeams) convert(args *CreateNetworkTeamArgs, clientSession *se
 		Role:        NetworkMemberRoleOwner,
 		ByJwt:       signed,
 	}, nil
+}
+
+// The conversion's writes (the file header), in the caller's transaction, which
+// holds the network FOR UPDATE and has checked that it is no team, that userId
+// administers it and that userId holds no membership: the owner of record,
+// which the revocation record names before the change commits; network_team;
+// userId's membership as the first Owner under its own id; and, under MG0, the
+// owner's member-less untagged clients and creator-less API keys named for that
+// membership. Both conversions run it: team-create's and an agent-only network's
+// first Team month bought by x402 (team_x402_model.go). recordErr, with
+// nothing written, when the revocation record could not be written.
+func convertNetworkToTeamWritesInTx(ctx context.Context, tx server.PgTx, networkId server.Id, userId server.Id) (member *NetworkMember, recordErr error) {
+	// the owner of record: no user_auth, password, wallet or seed phrase, and
+	// no sign-in table row
+	ownerOfRecordUserId := server.NewId()
+	// the revocation record names it before the change commits, so no record
+	// keeps taking the person's credentials as the network's owner's
+	if recordErr = session.MoveNetworkRecordsUser(ctx, networkId, ownerOfRecordUserId); recordErr != nil {
+		return nil, recordErr
+	}
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			INSERT INTO network_user (user_id, user_name, auth_type, credential_change_time)
+			VALUES ($1, $2, $3, $4)
+		`,
+		ownerOfRecordUserId,
+		teamOwnerOfRecordUserName,
+		AuthTypeTeamOwnerOfRecord,
+		teamOwnerOfRecordCredentialChangeTime,
+	))
+	tag := server.RaisePgResult(tx.Exec(
+		ctx,
+		`UPDATE network SET admin_user_id = $2 WHERE network_id = $1 AND admin_user_id = $3`,
+		networkId,
+		ownerOfRecordUserId,
+		userId,
+	))
+	if tag.RowsAffected() != 1 {
+		panic(fmt.Errorf("the network's admin user moved during its conversion"))
+	}
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`INSERT INTO network_team (network_id) VALUES ($1)`,
+		networkId,
+	))
+
+	// the first Owner keeps the member the personal network named: its user
+	memberId := userId
+	member, err := AddNetworkMemberInTx(ctx, tx, &AddNetworkMemberArgs{
+		MemberId:  &memberId,
+		NetworkId: networkId,
+		UserId:    userId,
+		Email:     networkMemberEmailOfUserInTx(ctx, tx, userId),
+		Role:      NetworkMemberRoleOwner,
+	})
+	server.Raise(err)
+
+	if server.SidecarMg0Linked() {
+		// the owner's untagged clients that name no member are the
+		// membership's devices, as a team's untagged clients are, so a
+		// removal ends them (network_member_deny_model.go)
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				UPDATE network_client_owner
+				SET member_id = $2
+				FROM network_client
+				WHERE
+					network_client.client_id = network_client_owner.client_id AND
+					network_client.network_id = $1 AND
+					network_client_owner.owner_user_id = $2 AND
+					network_client_owner.member_id IS NULL AND
+					NOT network_client_owner.tagged
+			`,
+			networkId,
+			userId,
+		))
+		// a legacy API key named no creator and acted as the network's owner;
+		// in a team a key acts as its creator's membership (apikey's
+		// GetNetworkByApiKey), so it names the person
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				UPDATE account_api_key
+				SET creator_user_id = $2
+				WHERE network_id = $1 AND creator_user_id IS NULL
+			`,
+			networkId,
+			userId,
+		))
+	}
+	return member, nil
 }
 
 // A team network made beside the caller's personal network, named

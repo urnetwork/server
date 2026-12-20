@@ -101,7 +101,8 @@ type NetworkTeamScimState struct {
 
 // The team's seats.
 type NetworkTeamSeats struct {
-	// the seats the team's live subscription includes, 0 while none is live
+	// the seats the team's live subscription includes, or its live x402 month's
+	// with every live x402 seat's (team_x402_model.go); 0 while neither is live
 	Paid int64 `json:"paid"`
 	// the seats the server bills now: members active within the seat
 	// window, Auditor and Billing admin aside
@@ -252,6 +253,10 @@ func (self *networkTeamSettingsReader) get(clientSession *session.ClientSession)
 		}
 		if GetLiveTeamSubscriptionWithQuery(ctx, tx, networkId) != nil {
 			seats.Paid = includedSeats
+		} else if plan := getTeamPlanInTx(ctx, tx, networkId, now); plan.Live {
+			// a Team bought by x402: its month's seats and every live seat's
+			// month (team_x402_model.go)
+			seats.Paid = int64(plan.Seats)
 		}
 
 		result = &GetNetworkTeamSettingsResult{
