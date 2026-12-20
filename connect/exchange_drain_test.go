@@ -103,8 +103,12 @@ func TestExchangeDrainTrackA(t *testing.T) {
 		// draining refuses new nominations before any model work
 		connect.AssertEqual(t, false, exchange.NominateLocalResident(server.NewId(), server.NewId(), nil))
 
-		// draining refuses new connections at the handler
-		handler := NewConnectHandler(ctx, server.NewId(), exchange, DefaultConnectHandlerSettings())
+		// draining refuses new connections at the handler. It binds no listener
+		// of its own: the defaults bind UDP 443 and 4053 on every address
+		handlerSettings := DefaultConnectHandlerSettings()
+		handlerSettings.ListenH3Port = 0
+		handlerSettings.ListenDnsPort = 0
+		handler := NewConnectHandler(ctx, server.NewId(), exchange, handlerSettings)
 		recorder := httptest.NewRecorder()
 		handler.Connect(recorder, httptest.NewRequest("GET", "/", nil))
 		connect.AssertEqual(t, http.StatusServiceUnavailable, recorder.Code)
