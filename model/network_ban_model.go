@@ -16,7 +16,9 @@ package model
 // One ban per network: the record is written once, and a ban of a banned
 // network changes nothing but removes any hosted proxy the network still
 // holds. Bans are recorded by the proxy hosts (proxy/proxy_device_ban.go) when
-// a hosted device of the network sends to SMTP's port 25.
+// a hosted device of the network sends to SMTP's port 25 again after the
+// network was warned (owner 2026-12-20: "Warn first, ban on repeat";
+// network_ban_warning_model.go).
 //
 // An operator lifts a ban (owner 2026-12-19: "Add an unban command first";
 // bringyourctl network unban): UnbanNetworkInTx removes the row when its
@@ -168,8 +170,10 @@ func GetNetworkBanInTx(ctx context.Context, tx server.PgTx, networkId server.Id,
 //
 // The network then mints credentials again: session.RegisterAndSignInTx reads
 // network_ban in each mint's own transaction, and nothing caches it. Nothing
-// else comes back: the hosted proxies the ban removed stay removed. A hosted
-// proxy of the network that sends to SMTP's port 25 again bans it again.
+// else comes back: the hosted proxies the ban removed stay removed, and so
+// does the network's warning (network_ban_warning_model.go): a hosted proxy of
+// the network that sends to SMTP's port 25 again bans it again while that
+// warning lasts, and warns it again after.
 func UnbanNetworkInTx(
 	ctx context.Context,
 	tx server.PgTx,
