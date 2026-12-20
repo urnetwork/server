@@ -30,6 +30,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/urnetwork/glog"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
 )
@@ -339,4 +341,40 @@ func SetUserAuthAttemptSuccess(
 			GlobalRedisKey:  userAuthAttemptId.globalRedisKey,
 		},
 	))
+}
+
+// Clears the histories of `userAuths`, every email and phone one account signs
+// in with, at the caller's address and from anywhere, after a password reset
+// that proved the account's address (AuthPasswordSet): the failed sign-ins and
+// the reset sends before it no longer count, as they would not after a
+// successful sign-in. Before this a person who reached the limit, reset the
+// password and signed in at once was refused again for the limit's lookback
+// (support inbox 10236). The caller ip's lookup budget stays, as after a
+// sign-in. The password has changed by then, so a store that cannot clear is
+// logged and the reset still succeeds.
+func setUserAuthAttemptsResetSuccess(
+	clientSession *session.ClientSession,
+	userAuths []string,
+) {
+	rateLimitClient, ok := userAuthRateLimitClient(clientSession)
+	if !ok {
+		return
+	}
+	for _, userAuth := range userAuths {
+		addressRedisKey, globalRedisKey := userAuthAttemptRedisKeys(&userAuth, rateLimitClient.IpHashHex())
+		if rateLimitClient.Excluded() {
+			// as CheckIpRateLimitAttempt: an excluded caller has no address history
+			addressRedisKey = ""
+		}
+		err := server.ClearIpRateLimitAttempt(
+			clientSession.Ctx,
+			server.IpRateLimitAttemptId{
+				AddressRedisKey: addressRedisKey,
+				GlobalRedisKey:  globalRedisKey,
+			},
+		)
+		if err != nil {
+			glog.Infof("[auth]password set: attempt histories not cleared: %s\n", err)
+		}
+	}
 }
