@@ -34,7 +34,17 @@ func NetworkCreate(
 	networkCreate model.NetworkCreateArgs,
 	clientSession *session.ClientSession,
 ) (*model.NetworkCreateResult, error) {
+	// a paid agent sign-up buys in the same flow (agent_signup.go)
+	agentPaid, err := prepareAgentPaidSignup(&networkCreate, clientSession)
+	if err != nil {
+		return nil, err
+	}
 	result, err := model.NetworkCreate(networkCreate, clientSession)
+	if agentPaid != nil {
+		if finishErr := finishAgentPaidSignup(agentPaid, result, clientSession); finishErr != nil {
+			return nil, finishErr
+		}
+	}
 	if err != nil {
 		return nil, err
 	}

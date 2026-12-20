@@ -21,6 +21,22 @@ this local replacement to the checked-out fork's immutable module revision when
 preparing published modules.
 These compile checks do not run integration fixtures.
 
+The nightly builder does not read the lock: it builds each sibling's main head
+and tags every repository it versions `v<release>`. After a nightly, bump the
+lock to the heads it built: each sibling's `v<release>` tag less the builder's
+version commits (subject `<release>`). Every hand or hotfix build kit must run
+the nightly lock check first, with the running nightly's tag, and stop unless it
+exits 0. It exits 1 when the lock pins a sibling older than the head that
+nightly built, so a build from the lock would roll the nightly back, and 2 when
+it cannot tell (a missing tag or commit; it never fetches):
+
+```sh
+local/source-graph/nightly-lock-check.sh v2026.12.17-1127213230 [lock.yml] [siblings directory]
+```
+
+The lock defaults to the checked-in one and the siblings directory to the one
+holding `server`.
+
 The service build and SN import checks compile against the locked commits
 wherever the sibling checkouts stand. A checkout that is clean at its locked
 commit is used in place; any other sibling's locked commit is exported from its

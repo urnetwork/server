@@ -22,7 +22,9 @@ const TransferDebitShardCount = 16
 // seam (transferDebitFlushSettingsKey), which production contexts never carry.
 type transferDebitFlushSettings struct {
 	// The whole budget of one page: its oldest-age samples, its key reads and
-	// its visits. The task's MaxTime (settlement_chain_cadence.go) is above it.
+	// its visits. The task's MaxTime (settlement_chain_cadence.go) is above it,
+	// and a run starts another page only while its MaxTime keeps this much
+	// (taskworker/work/transfer_debit_work.go).
 	PageTimeout time.Duration
 	// The journal rows one batch applies, releases in Redis and deletes.
 	BatchSize int
@@ -96,6 +98,12 @@ func transferDebitFlushSettingsOf(ctx context.Context) *transferDebitFlushSettin
 		return settings
 	}
 	return defaultTransferDebitFlushSettings()
+}
+
+// The whole budget of one FlushTransferDebits page, for a caller that runs
+// pages one after another within a budget of its own.
+func TransferDebitFlushPageTimeout(ctx context.Context) time.Duration {
+	return transferDebitFlushSettingsOf(ctx).PageTimeout
 }
 
 // The page may start another batch: it is live and, when it has a deadline,

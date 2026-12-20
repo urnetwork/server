@@ -304,8 +304,12 @@ type AuthNetworkClientError struct {
 	// an OpenVPN proxy was asked for and no proxy host can serve OpenVPN right
 	// now. Nothing was created, and neither the proxy cap nor the create rate
 	// was spent.
-	OpenVpnUnavailable bool   `json:"openvpn_unavailable,omitempty"`
-	Message            string `json:"message"`
+	OpenVpnUnavailable bool `json:"openvpn_unavailable,omitempty"`
+	// the agent key the request signed in with refused it: revoked, at its
+	// transfer cap, or at a location it does not allow (agent_key_model.go).
+	// Nothing was created.
+	AgentKeyRefused string `json:"agent_key_refused,omitempty"`
+	Message         string `json:"message"`
 }
 
 type ProxyConfigResult struct {
@@ -377,7 +381,14 @@ func AuthNetworkClient(
 	authClient *AuthNetworkClientArgs,
 	clientSession *session.ClientSession,
 ) (authClientResult *AuthNetworkClientResult, authClientError error) {
-	return authNetworkClient(authClient, clientSession, nil)
+	// an agent key's caps and locations hold the clients and proxies it
+	// opens, and its revoke ends them (agent_key_client.go)
+	if refused := agentKeyClientRefused(authClient, clientSession); refused != nil {
+		return refused, nil
+	}
+	authClientResult, authClientError = authNetworkClient(authClient, clientSession, nil)
+	recordAgentKeyClient(clientSession, authClientResult, authClientError)
+	return
 }
 
 // A local owner supplies cryptographically verified parent claims. Their live
@@ -827,6 +838,9 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 			leaveRegistrationGate = sync.OnceFunc(leave)
 			defer leaveRegistrationGate()
 		}
+		// the proxy device config mirror's write window starts with the
+		// transaction (setProxyDeviceConfigMirror)
+		proxyDeviceConfigReadTime := server.NowUtc()
 		server.Tx(clientSession.Ctx, func(tx server.PgTx) {
 			server.Raise(session.LockSessionLifecycle(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId, false))
 			if !validateParent {
@@ -1298,7 +1312,7 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 					countProxyOpenVpnProfileRequest(proxyOpenVpnOpCreate, proxyOpenVpnResultOk)
 				}
 				server.HandleError(func() {
-					setProxyDeviceConfigMirror(clientSession.Ctx, proxyClient.ProxyId, proxyDeviceConfigJson)
+					setProxyDeviceConfigMirror(clientSession.Ctx, proxyClient.ProxyId, proxyDeviceConfigJson, proxyDeviceConfigReadTime)
 				})
 				server.HandleError(func() {
 					publishProxyClient(clientSession.Ctx, proxyClient)
@@ -1966,8 +1980,13 @@ func deactivatePrewalkedNetworkClientsCountedInTx(ctx context.Context, tx server
 		return 0, 0, err
 	}
 	// the connect and proxy processes close what they hold of the clients, and
-	// the clients' counterparties close their contracts (CLIENTCLOSE.md)
-	addClientsRemovedPostCommit(ctx, tx, deactivatedClientIds)
+	// the clients' counterparties close their contracts (CLIENTCLOSE.md). The
+	// connect processes are the ones the clients are connected to now.
+	processChannels, err := clientRemovedProcessChannelsInTx(ctx, tx, deactivatedClientIds)
+	if err != nil {
+		return 0, 0, err
+	}
+	addClientsRemovedPostCommit(ctx, tx, deactivatedClientIds, processChannels)
 	return lockedCount, deactivatedCount, nil
 }
 
@@ -2019,19 +2038,20 @@ func mintMillisClientId(ms int64) server.Id {
 // (prewalkActiveDescendantsInTx), for the walk under the lock to complete
 // (deactivatePrewalkedNetworkClientsCountedInTx).
 //
-// A parent's children are read from its device, from the parent's own mint
-// on (readActiveChildrenByParentInTx), so the read grows with every client
-// the device minted since. One network's device minted about 9,000 child
-// clients an hour on 2026-12-11, and removing one of them a day old read some
-// 200,000 of its rows, 1.6 s at the median of the slow reads and up to 14 s.
-// The removal held the client's row (FOR UPDATE) through that read, and a
-// second removal of the same client waited behind it past the main pool's
+// A parent's children are read from the parent's own mint on
+// (readActiveChildrenByParentInTx), so the read grows with every active child
+// the parent minted since, and without the active child index with every
+// client its device minted since. One network's device minted about 9,000
+// child clients an hour on 2026-12-11, and removing one of them a day old read
+// some 200,000 of its rows, 1.6 s at the median of the slow reads and up to
+// 14 s. The removal held the client's row (FOR UPDATE) through that read, and
+// a second removal of the same client waited behind it past the main pool's
 // lock bound (server.PgLockTimeout): 34 such waits on 2026-12-11 and 12, each
 // behind this read, and POST /network/remove-client answered them 500. A child
 // mint (FOR KEY SHARE) or a contract (FOR SHARE) of the client waits the same.
 //
 // The prewalk reads the same children with no lock. Under the lock, the walk
-// reads a prewalked parent's device only from floorClientId on, the prewalk's
+// reads a prewalked parent's children only from floorClientId on, the prewalk's
 // start less descendantMintClockSkew: a child that commits after the prewalk
 // read was minted after the prewalk started, less how long its mint ran and
 // how far its host's clock is behind, as descendantMinClientId tolerates for
@@ -2039,8 +2059,8 @@ func mintMillisClientId(ms int64) server.Id {
 // them as active ones are, so one deactivated since is passed over.
 //
 // A parent minted within descendantMintClockSkew of the prewalk is not
-// prewalked: from the floor on is nearly all of its device read, which the
-// walk under the lock reads whole, as before, rather than twice.
+// prewalked: from the floor on is nearly all of its read, which the walk
+// under the lock reads whole, as before, rather than twice.
 type descendantPrewalk struct {
 	floorClientId server.Id
 	// the active children of each parent the prewalk read; a parent it read
@@ -2093,7 +2113,7 @@ func prewalkActiveDescendantsInTx(ctx context.Context, tx server.PgTx, clientIds
 	return prewalk, nil
 }
 
-// Testing_DescendantWalkDeviceRead, when set, runs after each device read of
+// Testing_DescendantWalkDeviceRead, when set, runs after each children read of
 // the descendant walk (readActiveChildrenByParentInTx), the prewalk's and the
 // walk's under the lock. It exists so a test can hold a removal at that read
 // while another removal of the client runs. Test only, and never set in
@@ -2101,23 +2121,25 @@ func prewalkActiveDescendantsInTx(ctx context.Context, tx server.PgTx, clientIds
 var Testing_DescendantWalkDeviceRead func(ctx context.Context)
 
 // The active children of the parents in the network, unlocked, by parent, and
-// the parents whose devices were read. Under the parents' lock (FOR UPDATE),
+// the parents whose children were read. Under the parents' lock (FOR UPDATE),
 // which conflicts with the FOR KEY SHARE a child mint holds on its source
 // until it commits, every child of theirs committed before this read's
 // snapshot. Without it, a prewalk's read is completed under the lock
 // (descendantPrewalk).
 //
-// A child copies its parent's device (AuthNetworkClient), and network_client
-// has no index on source_client_id, so each parent's children are read from
-// network_client_device_id: the parent's device, from the id readFrom gives
-// for the parent's descendantMinClientId on, or not at all; parents on one
-// device share one read of it. Nearly every parent the walk sees is a
-// retired window with no children, and a hosted
-// proxy's device holds every window it minted, active or retired and kept for
-// the reap; the whole device was read on every window retirement (2026-11-06,
-// edge-2 saturated). OFFSET 0 keeps the other conditions out of the device
-// read, so it can only be that range: a hash join, or the network's active
-// range, reads clients of every device in the network.
+// A parent's children are its active clients on its device, a child copying
+// its parent's device (AuthNetworkClient), in the network, from the id readFrom
+// gives for the parent's descendantMinClientId on; readFrom may also leave a
+// parent unread. They are read through network_client's active child index
+// (server db_network_client_active_child_index.go), each parent's active
+// children and nothing else, however many clients its device has minted.
+// Nearly every parent the walk sees is a retired window with no children, and
+// a hosted proxy's device holds every window it minted, active or retired and
+// kept for the reap: a read of the device grew with that history (2026-11-06,
+// edge-2 saturated; 2026-12-18, a device of about 200,000 rows read three times
+// in each cleanup transaction of a revocation). Until the index is built and
+// valid, as before its migration or while it is built, the same children are
+// read from the parents' devices (readActiveChildrenFromDevicesInTx).
 func readActiveChildrenByParentInTx(
 	ctx context.Context,
 	tx server.PgTx,
@@ -2127,15 +2149,32 @@ func readActiveChildrenByParentInTx(
 ) (childClientIdsByParent map[server.Id][]server.Id, readParentClientIds []server.Id, returnErr error) {
 	boundDeviceIds := []server.Id{}
 	minChildClientIds := []server.Id{}
+	childIndexUsable := false
 	result, err := tx.Query(
 		ctx,
 		`
-			SELECT client_id, device_id, create_time
+			SELECT
+				network_client.client_id,
+				network_client.device_id,
+				network_client.create_time,
+				child_index.usable
 			FROM network_client
+			CROSS JOIN (
+				SELECT EXISTS (
+					SELECT 1
+					FROM pg_index
+					WHERE
+						pg_index.indexrelid = to_regclass('public.network_client_active_child_source_client_id') AND
+						pg_index.indrelid = to_regclass('public.network_client') AND
+						pg_index.indisvalid AND
+						pg_index.indisready AND
+						pg_index.indislive
+				) AS usable
+			) AS child_index
 			WHERE
-				client_id = ANY($1) AND
-				network_id = $2 AND
-				device_id IS NOT NULL
+				network_client.client_id = ANY($1) AND
+				network_client.network_id = $2 AND
+				network_client.device_id IS NOT NULL
 		`,
 		parentClientIds,
 		networkId,
@@ -2147,7 +2186,7 @@ func readActiveChildrenByParentInTx(
 		var parentClientId server.Id
 		var deviceId server.Id
 		var createTime time.Time
-		if err := result.Scan(&parentClientId, &deviceId, &createTime); err != nil {
+		if err := result.Scan(&parentClientId, &deviceId, &createTime, &childIndexUsable); err != nil {
 			result.Close()
 			return nil, nil, err
 		}
@@ -2167,18 +2206,91 @@ func readActiveChildrenByParentInTx(
 		return nil, nil, nil
 	}
 
-	// Parents that share a device read it once, from the least of their
-	// bounds, and each child read is kept only for its own parent, on its
-	// parent's device, from its parent's bound on: the children are those a
-	// read per parent finds. A read per parent read a device once for every
-	// parent on it. On 2026-12-18 a revocation's cleanup chose 16 legacy
-	// children of one root on a device of about 24,000 clients, and each
-	// cleanup transaction read that device 48 times, past the maintenance
-	// stage's budget on every pass. MATERIALIZED keeps the device reads to
-	// one evaluation, whatever order the join with the parents takes.
+	if childIndexUsable {
+		childClientIdsByParent, err = readActiveChildrenThroughIndexInTx(ctx, tx, networkId, readParentClientIds, boundDeviceIds, minChildClientIds)
+	} else {
+		childClientIdsByParent, err = readActiveChildrenFromDevicesInTx(ctx, tx, networkId, readParentClientIds, boundDeviceIds, minChildClientIds)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if Testing_DescendantWalkDeviceRead != nil {
+		Testing_DescendantWalkDeviceRead(ctx)
+	}
+	return childClientIdsByParent, readParentClientIds, nil
+}
+
+// Each parent's active children through the active child index: one range of
+// the index for each parent, its active children from its bound on. OFFSET 0
+// keeps the device and network conditions out of that read, so it can only be
+// that range: with the device's condition beside it, network_client_device_id
+// would serve it and read the device's history again. The children kept are
+// those a read of the parent's device finds: on the parent's device, in the
+// network.
+func readActiveChildrenThroughIndexInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	networkId server.Id,
+	parentClientIds []server.Id,
+	deviceIds []server.Id,
+	minChildClientIds []server.Id,
+) (map[server.Id][]server.Id, error) {
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT parent.client_id, child.client_id
+			FROM unnest($1::uuid[], $2::uuid[], $3::uuid[]) AS parent(client_id, device_id, min_child_client_id)
+			CROSS JOIN LATERAL (
+				SELECT
+					network_client.client_id,
+					network_client.device_id,
+					network_client.network_id
+				FROM network_client
+				WHERE
+					network_client.source_client_id = parent.client_id AND
+					network_client.active AND
+					network_client.client_id >= parent.min_child_client_id
+				OFFSET 0
+			) AS child
+			WHERE
+				child.device_id = parent.device_id AND
+				child.network_id = $4
+		`,
+		parentClientIds,
+		deviceIds,
+		minChildClientIds,
+		networkId,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return scanChildClientIdsByParent(result)
+}
+
+// Each parent's active children from its device, without the active child
+// index, from network_client_device_id: the parent's device from the parent's
+// bound on. Parents that share a device read it once, from the least of their
+// bounds, and each child read is kept only for its own parent, on its parent's
+// device, from its parent's bound on: the children are those a read per parent
+// finds. A read per parent read a device once for every parent on it. On
+// 2026-12-18 a revocation's cleanup chose 16 legacy children of one root on a
+// device of about 24,000 clients, and each cleanup transaction read that
+// device 48 times, past the maintenance stage's budget on every pass.
+// MATERIALIZED keeps the device reads to one evaluation, whatever order the
+// join with the parents takes. OFFSET 0 keeps the other conditions out of the
+// device read, so it can only be that range: a hash join, or the network's
+// active range, reads clients of every device in the network.
+func readActiveChildrenFromDevicesInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	networkId server.Id,
+	parentClientIds []server.Id,
+	deviceIds []server.Id,
+	minChildClientIds []server.Id,
+) (map[server.Id][]server.Id, error) {
 	deviceMinChildClientIds := map[server.Id]server.Id{}
 	readDeviceIds := []server.Id{}
-	for i, deviceId := range boundDeviceIds {
+	for i, deviceId := range deviceIds {
 		minChildClientId := minChildClientIds[i]
 		if deviceMinChildClientId, ok := deviceMinChildClientIds[deviceId]; !ok {
 			readDeviceIds = append(readDeviceIds, deviceId)
@@ -2192,8 +2304,7 @@ func readActiveChildrenByParentInTx(
 		readMinChildClientIds[i] = deviceMinChildClientIds[deviceId]
 	}
 
-	childClientIdsByParent = map[server.Id][]server.Id{}
-	result, err = tx.Query(
+	result, err := tx.Query(
 		ctx,
 		`
 			WITH device_client AS MATERIALIZED (
@@ -2230,30 +2341,32 @@ func readActiveChildrenByParentInTx(
 		readDeviceIds,
 		readMinChildClientIds,
 		networkId,
-		readParentClientIds,
-		boundDeviceIds,
+		parentClientIds,
+		deviceIds,
 		minChildClientIds,
 	)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
+	return scanChildClientIdsByParent(result)
+}
+
+// The (parent, child) rows of a children read, by parent. Closes the result.
+func scanChildClientIdsByParent(result pgx.Rows) (map[server.Id][]server.Id, error) {
+	defer result.Close()
+	childClientIdsByParent := map[server.Id][]server.Id{}
 	for result.Next() {
 		var parentClientId server.Id
 		var clientId server.Id
 		if err := result.Scan(&parentClientId, &clientId); err != nil {
-			result.Close()
-			return nil, nil, err
+			return nil, err
 		}
 		childClientIdsByParent[parentClientId] = append(childClientIdsByParent[parentClientId], clientId)
 	}
-	result.Close()
 	if err := result.Err(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	if Testing_DescendantWalkDeviceRead != nil {
-		Testing_DescendantWalkDeviceRead(ctx)
-	}
-	return childClientIdsByParent, readParentClientIds, nil
+	return childClientIdsByParent, nil
 }
 
 // The active children of the parents in the network, unlocked: those read
@@ -2750,6 +2863,12 @@ type NetworkClientsResult struct {
 	// what the network's plan does with the Pro-only proxy features, in the
 	// proxies list only (GetNetworkProxies)
 	Plan *NetworkProxiesPlan `json:"plan,omitempty"`
+
+	// the network's live warning for a hosted proxy that sent to SMTP's port
+	// 25, in the proxies list only (GetNetworkProxies,
+	// network_ban_warning_model.go): the apps and ur.io show it where they
+	// list the proxies. Absent when the network has none
+	SmtpWarning *NetworkSmtpWarning `json:"smtp_warning,omitempty"`
 }
 
 // NetworkProxiesPlan is the plan beside the network's proxies, so an app can
@@ -2902,7 +3021,21 @@ func GetNetworkProxies(clientSession *session.ClientSession) (*NetworkClientsRes
 	addProxyOpenVpnProfilesToClientList(clientSession.Ctx, result)
 	addProxyExitsToClientList(clientSession.Ctx, result)
 	addProxyProFeaturesToClientList(clientSession.Ctx, clientSession.ByJwt.NetworkId, result)
+	addSmtpWarningToClientList(clientSession.Ctx, clientSession.ByJwt.NetworkId, result)
 	return result, nil
+}
+
+// addSmtpWarningToClientList reports the network's live SMTP warning beside
+// its proxies (network_ban_warning_model.go). Read best effort: a list that
+// cannot reach it still lists the proxies, with no warning.
+func addSmtpWarningToClientList(ctx context.Context, networkId server.Id, result *NetworkClientsResult) {
+	err := server.HandleError(func() {
+		result.SmtpWarning = GetNetworkSmtpWarning(ctx, networkId, server.NowUtc(), DefaultNetworkBanWarningSettings())
+	})
+	if err != nil {
+		glog.Infof("[nc][%s]smtp warning unread, listed without it: %v\n", networkId, err)
+		result.SmtpWarning = nil
+	}
 }
 
 // addProxyProFeaturesToClientList marks each proxy with the Pro-only features
@@ -5830,7 +5963,8 @@ func clearReleasedProxyEgress(ctx context.Context, released []releasedProxyEgres
 }
 
 // removeProxyDeviceConfigsForClientIds deletes the proxy device configs of the
-// given clients and their redis mirrors, returning the removed proxy ids.
+// given clients and their redis mirrors (removeProxyDeviceConfigMirrors),
+// returning the removed proxy ids.
 func removeProxyDeviceConfigsForClientIds(ctx context.Context, clientIds []server.Id) []server.Id {
 	removedProxyIds := []server.Id{}
 	for chunk := range slices.Chunk(clientIds, removeCascadeChunkCount) {
@@ -5859,17 +5993,7 @@ func removeProxyDeviceConfigsForClientIds(ctx context.Context, clientIds []serve
 		removedProxyIds = append(removedProxyIds, chunkProxyIds...)
 	}
 
-	server.Redis(ctx, func(r server.RedisClient) {
-		for chunk := range slices.Chunk(removedProxyIds, removeRedisCleanupChunkCount) {
-			_, err := r.Pipelined(ctx, func(pipe redis.Pipeliner) error {
-				for _, proxyId := range chunk {
-					pipe.Del(ctx, proxyDeviceConfigKey(proxyId))
-				}
-				return nil
-			})
-			server.Raise(err)
-		}
-	})
+	removeProxyDeviceConfigMirrors(ctx, removedProxyIds)
 
 	return removedProxyIds
 }
@@ -6271,12 +6395,7 @@ func sweepOrphanProxyDeviceConfigs(ctx context.Context, startKey []any, maxRowCo
 			})
 		}, server.TxReadCommitted)
 
-		server.Redis(ctx, func(r server.RedisClient) {
-			for _, proxyId := range orphanProxyIds {
-				err := r.Del(ctx, proxyDeviceConfigKey(proxyId)).Err()
-				server.Raise(err)
-			}
-		})
+		removeProxyDeviceConfigMirrors(ctx, orphanProxyIds)
 		removeProxyClientData(ctx, orphanProxyIds)
 
 		removedCount += int64(len(orphanProxyIds))

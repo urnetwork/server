@@ -1732,6 +1732,93 @@
           "legendFormat": "days left"
         }
       ]
+    },
+    {
+      "id": 40,
+      "type": "timeseries",
+      "title": "ECH split hellos / s by result and kem",
+      "description": "ClientHellos under the ECH split public name, mcp.bringyour.com, that offered ECH (server nginx/ech_split.go; sidecar DESIGN-MCP.md \u00a751.10): forwarded, opened with the enclave set and sent unread to tlsedge for its MCP enclave; not_opened, no key of the set opened it, so the front served mcp.bringyour.com with the retry configs; refused_name, the inner name is no enclave endpoint; malformed; upstream_failed, tlsedge could not be reached. By kem: the x25519 line is the share Q-AG-21 counts beside the hybrid. Empty while gate G-ECH-enclave is closed (no ech/enclave.yml).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 160
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (result, kem) (rate(urnetwork_front_ech_split_hellos_total{env=\"$env\",block=~\"$block\",host=~\"$host\"}[$__rate_interval]))",
+          "legendFormat": "{{result}} {{kem}}"
+        }
+      ]
+    },
+    {
+      "id": 41,
+      "type": "timeseries",
+      "title": "ECH split keys loaded, min and max across blocks",
+      "description": "The keys of the ECH enclave set (the vault's ech/enclave.yml) each block loaded, by kem and retry: true for the advertised keys (the hybrid first, X25519 second), false for keys accepted only. 0 everywhere while gate G-ECH-enclave is closed. Min and max differ while a rotation's step is rolling through the blocks.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 160
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "min by (kem, retry) (urnetwork_front_ech_split_keys{env=\"$env\",block=~\"$block\",host=~\"$host\"})",
+          "legendFormat": "min {{kem}} retry={{retry}}"
+        },
+        {
+          "refId": "B",
+          "expr": "max by (kem, retry) (urnetwork_front_ech_split_keys{env=\"$env\",block=~\"$block\",host=~\"$host\"})",
+          "legendFormat": "max {{kem}} retry={{retry}}"
+        }
+      ]
     }
   ]
 }

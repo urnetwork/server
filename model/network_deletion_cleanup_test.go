@@ -732,6 +732,10 @@ var deletedNetworkKeptTables = map[string]string{
 	// 30 days with its transition (VerifyOriginalRetention), deleted by the
 	// retention alone
 	"verify_original_request_lookup": deletedNetworkKeepRetention,
+	// a payout wallet challenge names the network it was issued to; it lives
+	// five minutes and the taskworker sweep deletes it once expired
+	// (RemoveExpiredWalletAuthChallenges)
+	"wallet_auth_challenge": deletedNetworkKeepRetention,
 	// the gated tier's releases of a record to other clients, kept their
 	// window, and the per-country counts, which name no client
 	"network_extender_release":         deletedNetworkKeepRetention,

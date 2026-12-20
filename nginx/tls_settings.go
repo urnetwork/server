@@ -81,6 +81,12 @@ type TlsSettings struct {
 	// a vault without the file, serves no ECH: every handshake is what it
 	// was before. Secret: never logged or labeled.
 	Ech *EchKeySet
+	// the ECH enclave set for split mode (ech_split.go; sidecar
+	// DESIGN-MCP.md §51.10), from the vault's ech/enclave.yml. Here only for
+	// the retry configs of its public names' TCP configs: the split step,
+	// ahead of TLS, opens the hellos. Nil, the default, adds nothing (gate
+	// G-ECH-enclave). Secret: never logged or labeled.
+	EchSplit *EchSplitKeySet
 	// given the first request each client connection makes of the api, how the
 	// connection arrived (server.KeyExchangeTransport...) and its address, for
 	// what is counted once a connection, such as its key exchange

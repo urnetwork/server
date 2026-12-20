@@ -18,6 +18,7 @@ import (
 
 	"maps"
 
+	"github.com/redis/go-redis/v9"
 	"gopkg.in/yaml.v3"
 
 	"github.com/urnetwork/glog"
@@ -232,6 +233,60 @@ func proxyDeviceConfigKey(proxyId server.Id) string {
 	return fmt.Sprintf("{pd_%s}c", proxyId)
 }
 
+// Set for proxyDeviceConfigRemovedHold when the proxy's config is removed
+// (removeProxyDeviceConfigMirrors). A mirror write of the proxy writes nothing
+// while it is set.
+func proxyDeviceConfigRemovedKey(proxyId server.Id) string {
+	return fmt.Sprintf("{pd_%s}r", proxyId)
+}
+
+// The mirror and the removal mark, in one {pd_<proxyId>} slot.
+func proxyDeviceConfigMirrorKeys(proxyId server.Id) []string {
+	return []string{proxyDeviceConfigKey(proxyId), proxyDeviceConfigRemovedKey(proxyId)}
+}
+
+// A writer writes the mirror after the transaction or read its config comes
+// from, and a removal of the config could delete the row and the mirror in
+// between. Its write then put the removed config back in the mirror for the
+// mirror's ttl. So a mirror write lands within proxyDeviceConfigMirrorWriteWindow
+// of the moment its writer began that transaction or read, or writes nothing
+// (the mirror is a cache: GetProxyDeviceConfig reads the row when it is
+// missing), and a removal marks the proxy for the window and a minute more, for
+// the clocks of different hosts. A write whose config was read before a
+// removal lands while the mark is set, or not at all.
+const proxyDeviceConfigMirrorWriteWindow = 5 * time.Minute
+
+const proxyDeviceConfigRemovedHold = proxyDeviceConfigMirrorWriteWindow + time.Minute
+
+// Writes the mirror unless the proxy's config was removed or the write is past
+// its window (ARGV[3], unix milli, against the Redis clock). Returns 1 when
+// written.
+const proxyDeviceConfigMirrorSetLua = `
+local mirror_key = KEYS[1]
+local removed_key = KEYS[2]
+
+local config_json = ARGV[1]
+local ttl_ms = ARGV[2]
+local not_after_ms = tonumber(ARGV[3])
+
+if redis.call('EXISTS', removed_key) == 1 then
+	return 0
+end
+local now = redis.call('TIME')
+if not_after_ms < tonumber(now[1]) * 1000 + math.floor(tonumber(now[2]) / 1000) then
+	return 0
+end
+redis.call('SET', mirror_key, config_json, 'PX', ttl_ms)
+return 1
+`
+
+// Deletes the mirror and marks the proxy's config removed.
+const proxyDeviceConfigMirrorRemoveLua = `
+redis.call('DEL', KEYS[1])
+redis.call('SET', KEYS[2], 1, 'PX', ARGV[1])
+return 1
+`
+
 // MigrateProxyDeviceConfig backfills the redis proxy-device-config state from
 // postgres for proxies whose proxy_device_config rows predate the redis layer.
 // The db is the source of truth, so existing redis keys are overwritten.
@@ -242,6 +297,7 @@ func MigrateProxyDeviceConfig(ctx context.Context, blockSize int) {
 	for b := 0; true; b += 1 {
 		proxyDeviceConfigJsons := map[server.Id]string{}
 
+		readTime := server.NowUtc()
 		server.Db(ctx, func(conn server.PgConn) {
 			result, err := conn.Query(
 				ctx,
@@ -289,12 +345,7 @@ func MigrateProxyDeviceConfig(ctx context.Context, blockSize int) {
 					}
 				}()
 
-				server.Redis(ctx, func(r server.RedisClient) {
-
-					err := r.Set(ctx, proxyDeviceConfigKey(proxyId), proxyDeviceConfigJsons[proxyId], proxyDeviceConfigMirrorTtl).Err()
-					server.Raise(err)
-
-				})
+				setProxyDeviceConfigMirror(ctx, proxyId, []byte(proxyDeviceConfigJsons[proxyId]), readTime)
 
 			})
 		}
@@ -350,6 +401,7 @@ func CreateProxyDeviceConfig(ctx context.Context, proxyDeviceConfig *ProxyDevice
 	var proxyDeviceConfigJson []byte
 	var networkId *server.Id
 
+	readTime := server.NowUtc()
 	server.Tx(ctx, func(tx server.PgTx) {
 		proxyDeviceConfigJson, returnErr = createProxyDeviceConfigInTx(ctx, tx, proxyDeviceConfig)
 		if returnErr != nil {
@@ -374,7 +426,7 @@ func CreateProxyDeviceConfig(ctx context.Context, proxyDeviceConfig *ProxyDevice
 		bumpNetworkProxyListRevision(ctx, *networkId)
 	}
 
-	setProxyDeviceConfigMirror(ctx, proxyDeviceConfig.ProxyId, proxyDeviceConfigJson)
+	setProxyDeviceConfigMirror(ctx, proxyDeviceConfig.ProxyId, proxyDeviceConfigJson, readTime)
 
 	return nil
 }
@@ -415,10 +467,42 @@ func createProxyDeviceConfigInTx(
 }
 
 // The mirror is a cache: GetProxyDeviceConfig falls back to the
-// proxy_device_config row when it is missing.
-func setProxyDeviceConfigMirror(ctx context.Context, proxyId server.Id, proxyDeviceConfigJson []byte) {
+// proxy_device_config row when it is missing. readTime is when the writer began
+// the transaction or read the json comes from; the write lands only within
+// proxyDeviceConfigMirrorWriteWindow of it, and never once the config was
+// removed (proxyDeviceConfigRemovedKey).
+func setProxyDeviceConfigMirror(ctx context.Context, proxyId server.Id, proxyDeviceConfigJson []byte, readTime time.Time) {
 	server.Redis(ctx, func(r server.RedisClient) {
-		server.Raise(r.Set(ctx, proxyDeviceConfigKey(proxyId), proxyDeviceConfigJson, proxyDeviceConfigMirrorTtl).Err())
+		server.Raise(r.Eval(
+			ctx,
+			proxyDeviceConfigMirrorSetLua,
+			proxyDeviceConfigMirrorKeys(proxyId),
+			proxyDeviceConfigJson,
+			proxyDeviceConfigMirrorTtl.Milliseconds(),
+			readTime.Add(proxyDeviceConfigMirrorWriteWindow).UnixMilli(),
+		).Err())
+	})
+}
+
+// Deletes the proxies' mirrors and marks their configs removed, after the rows'
+// delete commits, so that no mirror write already on its way restores a removed
+// config. Each proxy's keys share its {pd_<proxyId>} slot, and a plain pipeline
+// routes each script to its node. A failure raises: a silently failed delete
+// would leave a stale mirror serving a removed config for up to the mirror ttl.
+func removeProxyDeviceConfigMirrors(ctx context.Context, proxyIds []server.Id) {
+	if len(proxyIds) == 0 {
+		return
+	}
+	server.Redis(ctx, func(r server.RedisClient) {
+		for chunk := range slices.Chunk(proxyIds, removeRedisCleanupChunkCount) {
+			_, err := r.Pipelined(ctx, func(pipe redis.Pipeliner) error {
+				for _, proxyId := range chunk {
+					pipe.Eval(ctx, proxyDeviceConfigMirrorRemoveLua, proxyDeviceConfigMirrorKeys(proxyId), proxyDeviceConfigRemovedHold.Milliseconds())
+				}
+				return nil
+			})
+			server.Raise(err)
+		}
 	})
 }
 
@@ -470,11 +554,7 @@ func RemoveProxyDeviceConfig(ctx context.Context, proxyId server.Id) {
 	})
 	clearReleasedProxyEgress(ctx, released)
 
-	server.Redis(ctx, func(r server.RedisClient) {
-		// a silently failed Del would leave a stale mirror serving a removed
-		// config for up to the mirror ttl
-		server.Raise(r.Del(ctx, proxyDeviceConfigKey(proxyId)).Err())
-	})
+	removeProxyDeviceConfigMirrors(ctx, []server.Id{proxyId})
 }
 
 func GetProxyDeviceConfig(ctx context.Context, proxyId server.Id) *ProxyDeviceConfig {

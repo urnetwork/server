@@ -29,6 +29,9 @@ func TestEveryApiKeyWriteOwesTheSecurityNotice(t *testing.T) {
 		"apikey/apikey.go": 1,
 		// the synthetic rows of the account deletion's test helper
 		"model/network_deletion_cleanup_testing.go": 1,
+		// CreateAgentKeyForNetwork's insert, the key a purchase made with no
+		// account answers with, which owes the notice in its transaction
+		"model/x402_agent_network_model.go": 1,
 	}
 	root := ".."
 	got := map[string]int{}

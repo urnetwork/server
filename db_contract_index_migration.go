@@ -137,84 +137,129 @@ func (self *contractIndexMigration) execute(ctx context.Context, conn PgConn, ex
 }
 
 func (self *contractIndexMigration) executePartitioned(ctx context.Context, conn PgConn) error {
-	if err := contractIndexMigrationExecRetry(ctx, conn, fmt.Sprintf(
+	lockedExec := func(ctx context.Context, relation string, statement string) error {
+		return contractIndexMigrationExecRetry(ctx, conn, statement)
+	}
+	if _, err := self.ensureShell(ctx, conn, lockedExec); err != nil {
+		return err
+	}
+	partitions, err := self.pendingPartitions(ctx, conn)
+	if err != nil {
+		return err
+	}
+	for _, partition := range partitions {
+		if err := self.buildLeaf(ctx, conn, partition.Partition, lockedExec); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Runs a statement that takes a brief lock: the shell's creation (SHARE on
+// the parent alone) or a leaf's attach (ACCESS EXCLUSIVE on the new leaf
+// index). relation is the table whose traffic would queue behind it.
+type contractIndexLockedExec func(ctx context.Context, relation string, statement string) error
+
+// Creates the shell ON ONLY the parent, unless it is there. A CREATE INDEX IF
+// NOT EXISTS takes the parent's SHARE lock before it finds the name taken, so
+// writers would queue behind a statement that changes nothing; the catalog
+// read first leaves a prepared database's migration without any lock.
+func (self *contractIndexMigration) ensureShell(ctx context.Context, conn PgConn, lockedExec contractIndexLockedExec) (created bool, err error) {
+	var exists bool
+	var onTable bool
+	if err := conn.QueryRow(
+		ctx,
+		`
+		SELECT
+			to_regclass($1) IS NOT NULL,
+			EXISTS (SELECT 1 FROM pg_index WHERE indexrelid = to_regclass($1) AND indrelid = to_regclass($2))
+		`,
+		"public."+self.index,
+		"public."+self.table,
+	).Scan(&exists, &onTable); err != nil {
+		return false, err
+	}
+	switch {
+	case onTable:
+		return false, nil
+	case exists:
+		return false, fmt.Errorf("%s exists, but not as an index of %s", self.index, self.table)
+	}
+	if err := lockedExec(ctx, self.table, fmt.Sprintf(
 		"CREATE INDEX IF NOT EXISTS %s ON ONLY public.%s %s",
 		quoteIdentifier(self.index),
 		quoteIdentifier(self.table),
 		self.shape,
 	)); err != nil {
-		return fmt.Errorf("create the %s shell on %s: %w", self.index, self.table, err)
+		return false, fmt.Errorf("create the %s shell on %s: %w", self.index, self.table, err)
 	}
+	return true, nil
+}
 
-	var partitions []string
+// One partition of the table and the bytes of its heap.
+type ContractIndexPartition struct {
+	Partition string
+	Bytes     int64
+}
+
+// The partitions without an attached leaf of the shell, by name.
+func (self *contractIndexMigration) pendingPartitions(ctx context.Context, conn PgConn) (partitions []ContractIndexPartition, err error) {
 	rows, err := conn.Query(
 		ctx,
 		`
-		SELECT partition_class.relname
+		SELECT partition_class.relname::text, pg_relation_size(partition_class.oid)
 		FROM pg_inherits partition
 		INNER JOIN pg_class partition_class ON partition_class.oid = partition.inhrelid
 		WHERE partition.inhparent = to_regclass($1)
-		ORDER BY partition_class.relname
-		`,
-		"public."+self.table,
-	)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var partition string
-		if err := rows.Scan(&partition); err != nil {
-			rows.Close()
-			return err
-		}
-		partitions = append(partitions, partition)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-
-	for _, partition := range partitions {
-		var attached bool
-		if err := conn.QueryRow(
-			ctx,
-			`
-			SELECT EXISTS (
+			AND NOT EXISTS (
 				SELECT 1
 				FROM pg_inherits leaf
 				INNER JOIN pg_index leaf_index ON leaf_index.indexrelid = leaf.inhrelid
-				WHERE leaf.inhparent = to_regclass($1) AND leaf_index.indrelid = to_regclass($2)
+				WHERE leaf.inhparent = to_regclass($2) AND leaf_index.indrelid = partition.inhrelid
 			)
-			`,
-			"public."+self.index,
-			"public."+partition,
-		).Scan(&attached); err != nil {
-			return err
+		ORDER BY partition_class.relname
+		`,
+		"public."+self.table,
+		"public."+self.index,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var partition ContractIndexPartition
+		if err := rows.Scan(&partition.Partition, &partition.Bytes); err != nil {
+			return nil, err
 		}
-		if attached {
-			continue
-		}
-		leaf := self.leafName(partition)
-		if err := self.dropInvalidLeftover(ctx, conn, partition, leaf); err != nil {
-			return err
-		}
-		// CONCURRENTLY cannot run in a transaction block, so this is its own
-		// autocommit statement
-		if _, err := conn.Exec(ctx, fmt.Sprintf(
-			"CREATE INDEX CONCURRENTLY IF NOT EXISTS %s ON public.%s %s",
-			quoteIdentifier(leaf),
-			quoteIdentifier(partition),
-			self.shape,
-		)); err != nil {
-			return fmt.Errorf("build %s on %s: %w", leaf, partition, err)
-		}
-		if err := contractIndexMigrationExecRetry(ctx, conn, fmt.Sprintf(
-			"ALTER INDEX public.%s ATTACH PARTITION public.%s",
-			quoteIdentifier(self.index),
-			quoteIdentifier(leaf),
-		)); err != nil {
-			return fmt.Errorf("attach %s to %s: %w", leaf, self.index, err)
-		}
+		partitions = append(partitions, partition)
+	}
+	return partitions, rows.Err()
+}
+
+// Builds partition's leaf concurrently and attaches it to the shell. An
+// invalid leftover of an interrupted build is dropped first, and a valid leaf
+// a failed attach left is attached without a rebuild.
+func (self *contractIndexMigration) buildLeaf(ctx context.Context, conn PgConn, partition string, lockedExec contractIndexLockedExec) error {
+	leaf := self.leafName(partition)
+	if err := self.dropInvalidLeftover(ctx, conn, partition, leaf); err != nil {
+		return err
+	}
+	// CONCURRENTLY cannot run in a transaction block, so this is its own
+	// autocommit statement
+	if _, err := conn.Exec(ctx, fmt.Sprintf(
+		"CREATE INDEX CONCURRENTLY IF NOT EXISTS %s ON public.%s %s",
+		quoteIdentifier(leaf),
+		quoteIdentifier(partition),
+		self.shape,
+	)); err != nil {
+		return fmt.Errorf("build %s on %s: %w", leaf, partition, err)
+	}
+	if err := lockedExec(ctx, partition, fmt.Sprintf(
+		"ALTER INDEX public.%s ATTACH PARTITION public.%s",
+		quoteIdentifier(self.index),
+		quoteIdentifier(leaf),
+	)); err != nil {
+		return fmt.Errorf("attach %s to %s: %w", leaf, self.index, err)
 	}
 	return nil
 }

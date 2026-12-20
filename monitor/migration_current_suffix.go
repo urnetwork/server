@@ -1272,6 +1272,20 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the usage archive's capture leaves no copy of a zero-byte snapshot,
 		// versioned by its position
 		[]snMainnetMigrationContract{providerUsageArchiveZeroByteSkipMigrationContract()},
+		// what a wallet challenge was issued for and to which network,
+		// versioned by its position
+		[]snMainnetMigrationContract{walletAuthChallengeBindingMigrationContract()},
+		// the partial index of the paid sweeps, versioned by its position;
+		// the operator prepares it on Main before the migration
+		[]snMainnetMigrationContract{sweepPaymentPaidIndexMigrationContract()},
+		// active child clients by parent, built online, versioned by its
+		// position
+		[]snMainnetMigrationContract{activeChildNetworkClientIndexMigrationContract()},
+		// network ban warnings, versioned by its position
+		[]snMainnetMigrationContract{networkBanWarningMigrationContract()},
+		// agent sign-up, agent keys, per-key day usage, x402 purchases and x402
+		// Team periods, versioned by its position
+		[]snMainnetMigrationContract{agentAccountsMigrationContract()},
 	))
 })
 

@@ -567,6 +567,9 @@ type ConnectHandlerSettings struct {
 	// lease runs under, so a test can order a cancellation before the lease.
 	testingBeforeAuthorizationLease func(context.Context, *session.ByJwt)
 	testingAfterAuthorizationLease  func(*session.ByJwt, *session.AuthorizationLease)
+	// Nil outside package tests. Runs last as a registered connection's handler
+	// returns, after its authority is retired and the connection unregistered.
+	testingConnectionEnded func(clientId server.Id)
 	// Accepts the custom H1+ carrier (connect/H1PLUS.md) in addition to
 	// WebSocket. On by default; false opts out, and clients fall back to
 	// WebSocket.
@@ -1962,12 +1965,10 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 		handleCancel()
 	})
 	self.exchange.registerConnectionAuthorizationClose(connectionId, closeAuthorization)
+	if self.settings.testingConnectionEnded != nil {
+		defer self.settings.testingConnectionEnded(clientId)
+	}
 	defer self.exchange.unregisterConnection(clientId, connectionId)
-	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = session.RetireConnectionAuthority(ctx, clientId, connectionId)
-	}()
 	if self.settings.testingBeforeAuthorizationLease != nil {
 		self.settings.testingBeforeAuthorizationLease(handleCtx, byJwt)
 	}
@@ -1987,6 +1988,8 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 	if self.settings.testingAfterAuthorizationLease != nil {
 		self.settings.testingAfterAuthorizationLease(byJwt, lease)
 	}
+	// the lease publishes the connection's authority; its Close stops the
+	// renewals and then retires it (session.StartConnectionAuthorizationLease)
 	defer lease.Close()
 	if self.exchange.keyEventSubscriber != nil {
 		remove := self.exchange.keyEventSubscriber.AddSessionListener(byJwt.NetworkId, lease.Recheck, nil)
@@ -2093,13 +2096,8 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 				&self.settings.ProviderIntentCheckSettings,
 				self.exchange.timerSweep,
 			)
-			if !providerIntentCheck.Start() {
-				h1Observation.close(connectH1CloseClientLimit)
-				// over the client limit: no worker writes yet
-				countClientLimitKick(connectTransportH1, clientLimitKickCauseProviderIntent)
-				writeConnectH1ClientLimitExceeded(ws, self.settings.WriteTimeout)
-				return
-			}
+			// a declared provider is never closed by the client limit
+			providerIntentCheck.Start()
 		}
 
 		announce := newConnectionAnnounceWithReconcile(
@@ -2123,7 +2121,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 			ProvideIntent: provideIntent,
 		}
 		if !provideIntent {
-			// an intent connection's check owns its kick
+			// the client limit closes only a connection without declared intent
 			admission.ClientLimitExceeded = func() {
 				kickClientLimit(clientLimitKickCauseConcurrentClientLimit)
 			}
@@ -2159,11 +2157,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 			h1Observation.close(connectH1CloseResident)
 		})
 		if providerIntentCheck != nil {
-			workers.start(func() {
-				if !providerIntentCheck.Run() {
-					kickClientLimit(clientLimitKickCauseProviderIntent)
-				}
-			})
+			workers.start(providerIntentCheck.Run)
 		}
 
 		pingTracker := NewPingTracker(self.settings.PingTrackerCount)
@@ -2988,6 +2982,11 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 	var refusalErr error
 	refusalAppVersion := ""
 	defer func() {
+		if connectionRegistered && self.settings.testingConnectionEnded != nil {
+			self.settings.testingConnectionEnded(clientId)
+		}
+	}()
+	defer func() {
 		if lease != nil {
 			lease.Close()
 		}
@@ -3115,12 +3114,9 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 	if self.settings.testingAfterAuthorizationLease != nil {
 		self.settings.testingAfterAuthorizationLease(byJwt, lease)
 	}
+	// the lease publishes the connection's authority; its Close stops the
+	// renewals and then retires it (session.StartConnectionAuthorizationLease)
 	defer lease.Close()
-	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = session.RetireConnectionAuthority(ctx, clientId, connectionId)
-	}()
 	if self.exchange.keyEventSubscriber != nil {
 		remove := self.exchange.keyEventSubscriber.AddSessionListener(byJwt.NetworkId, lease.Recheck, nil)
 		defer remove()
@@ -3160,10 +3156,8 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 				&self.settings.ProviderIntentCheckSettings,
 				self.exchange.timerSweep,
 			)
-			if !providerIntentCheck.Start() {
-				kickClientLimit(clientLimitKickCauseProviderIntent)
-				return
-			}
+			// a declared provider is never closed by the client limit
+			providerIntentCheck.Start()
 		}
 
 		announce := newConnectionAnnounceWithReconcile(
@@ -3204,7 +3198,7 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 			ProvideIntent: provideIntent,
 		}
 		if !provideIntent {
-			// an intent connection's check owns its kick
+			// the client limit closes only a connection without declared intent
 			admission.ClientLimitExceeded = func() {
 				kickClientLimit(clientLimitKickCauseConcurrentClientLimit)
 			}
@@ -3271,11 +3265,7 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 			}
 		})
 		if providerIntentCheck != nil {
-			workers.start(func() {
-				if !providerIntentCheck.Run() {
-					kickClientLimit(clientLimitKickCauseProviderIntent)
-				}
-			})
+			workers.start(providerIntentCheck.Run)
 		}
 
 		pingTracker := NewPingTracker(self.settings.PingTrackerCount)

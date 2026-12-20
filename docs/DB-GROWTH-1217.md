@@ -387,6 +387,23 @@ All four scale with contracts, with their row counts per contract fixed (§3).
 - **Saves** about 7 GiB a day.
 - **The work.** A partitioned index can only be dropped with ACCESS EXCLUSIVE on all 25 leaves, so
   this needs an operator window, a migration and its monitor contract. **Owner go for the window.**
+- **Status (12-17, owner "Prep now, drop after epoch 10").** Only (payment_id, contract_id) goes
+  partial. The network index stays full, since the provider payout stats read a network's unpaid
+  sweeps through it.
+  - PostgreSQL clones a partitioned index into every partition attached later, so a new day cannot
+    leave the full index off while the parent has it.
+  - `bringyourctl db prepare-sweep-payment-index` builds `transfer_escrow_sweep_payment_paid`
+    partition by partition, concurrently. Migration 1074 records it.
+  - The full index's drop (`bringyourctl db drop-sweep-payment-index`) is a separate owner-gated
+    step after epoch 10. It refuses until the partial index is valid on every partition.
+  - See `db_sweep_payment_paid_index.go`.
+- **Status (12-19, owner "Yes, drop it today").** Main's full index dropped at 06:50 UTC: 27 leaves,
+  104 GB. The first try's LOCK TABLE ran out of its 500 ms bound and rolled back; the second took
+  the locks. The tool printed a hold of 5.1 s, LOCK TABLE to the commit's return, which includes
+  removing the files. Sampled `pg_stat_activity` showed the table's queue at 380 waiting backends,
+  the oldest 0.41 s, and 6 a second later. Migration 1075, the index diet's
+  `IndexDietSweepPaymentContractIndexDrop`, records the drop, and the monitor's v597 artifact ends
+  there.
 
 ### L8: HOT settles on transfer_escrow
 

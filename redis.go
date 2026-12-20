@@ -411,10 +411,22 @@ var redisKeyEventStartupDrops = prometheus.NewCounter(prometheus.CounterOpts{
 	Help: "Keyspace notifications dropped at a full merge before the subscription was handed to its caller; the caller's recovery read covers every event before the handoff, so these end no epoch",
 })
 
-var redisKeyEventIgnored = prometheus.NewCounter(prometheus.CounterOpts{
+var redisKeyEventIgnored = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: "urnetwork_redis_key_event_ignored_total",
-	Help: "Keyspace notifications a node drain discarded before the merge as an ignored event, by default expire (a ttl refresh)",
-})
+	Help: "Keyspace notifications a node drain discarded before the merge as an ignored event, by default expire (a ttl refresh), by the subscribed pattern without its keyspace prefix",
+}, []string{"pattern"})
+
+// The ignored-event label of a subscribed pattern: the pattern without its
+// `__keyspace@<db>__:` prefix, e.g. `{np_*}p:*`. Patterns come from code, so
+// the label set is the handful of patterns a process subscribes.
+func redisKeyEventPatternLabel(pattern string) string {
+	if strings.HasPrefix(pattern, "__keyspace@") {
+		if i := strings.Index(pattern, "__:"); i >= 0 {
+			return pattern[i+len("__:"):]
+		}
+	}
+	return pattern
+}
 
 // pool stats flow to grafana via the default registry (see StartStatsPusher).
 // Timeouts is the earliest caller-side signal of a wedged node or exhausted
@@ -732,8 +744,17 @@ type RedisKeyEventSubscriptionSettings struct {
 	AcknowledgementTimeout time.Duration
 	// Interval between cluster master-set checks. Must be positive.
 	TopologyRefreshInterval time.Duration
-	// Messages buffered per node and in the shared merge. Must be positive.
+	// Messages buffered per node, between go-redis's reader and the node's
+	// drain, which never blocks. Must be positive.
 	MessageBufferSize int
+	// Messages the shared merge holds for the caller. A message that finds it
+	// full is dropped and ends the epoch, and the caller resubscribes and
+	// resyncs. It holds a burst through a pause of the caller's dispatcher:
+	// 1,024 overflowed in about 100 ms at a surge's 10k events a second, and
+	// the epochs it ended made 1.39 resubscribes a second over the connect
+	// fleet on 2026-12-20 (CPUOPT20 connect 2). Each slot is a pointer. Must
+	// be positive.
+	MergeBufferSize int
 	// Keyspace events, the payload of a `__keyspace@` message, that each node
 	// drain discards before the shared merge, so they take no merge slot and
 	// cannot end an epoch. expire: a ttl set on a key that still exists, which
@@ -750,6 +771,7 @@ func DefaultRedisKeyEventSubscriptionSettings() *RedisKeyEventSubscriptionSettin
 		AcknowledgementTimeout:  5 * time.Second,
 		TopologyRefreshInterval: 60 * time.Second,
 		MessageBufferSize:       1024,
+		MergeBufferSize:         32 * 1024,
 		IgnoredKeyspaceEvents:   []string{"expire"},
 	}
 }
@@ -777,8 +799,37 @@ func SubscribeKeyEventsWithSettings(
 	settings *RedisKeyEventSubscriptionSettings,
 	patterns ...string,
 ) (messages <-chan RedisMessage, done <-chan struct{}, unsub func(), returnErr error) {
-	if settings == nil || settings.AcknowledgementTimeout <= 0 || settings.TopologyRefreshInterval <= 0 || settings.MessageBufferSize <= 0 {
-		return nil, nil, nil, fmt.Errorf("invalid redis key-event subscription settings")
+	uniquePatterns, err := redisKeyEventSubscriptionPatterns(ctx, settings, patterns)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var client RedisClient
+	Redis(ctx, func(c RedisClient) {
+		client = c
+	})
+	return subscribeKeyEvents(ctx, client, settings, uniquePatterns)
+}
+
+// SubscribeKeyEventsWithSettings on client instead of the process's Redis, so
+// a test drives the subscription through synthetic nodes.
+func SubscribeKeyEventsWithClient(
+	ctx context.Context,
+	client RedisClient,
+	settings *RedisKeyEventSubscriptionSettings,
+	patterns ...string,
+) (messages <-chan RedisMessage, done <-chan struct{}, unsub func(), returnErr error) {
+	uniquePatterns, err := redisKeyEventSubscriptionPatterns(ctx, settings, patterns)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return subscribeKeyEvents(ctx, client, settings, uniquePatterns)
+}
+
+// Checks the settings and the context before any Redis is touched, and
+// returns the patterns once each.
+func redisKeyEventSubscriptionPatterns(ctx context.Context, settings *RedisKeyEventSubscriptionSettings, patterns []string) ([]string, error) {
+	if settings == nil || settings.AcknowledgementTimeout <= 0 || settings.TopologyRefreshInterval <= 0 || settings.MessageBufferSize <= 0 || settings.MergeBufferSize <= 0 {
+		return nil, fmt.Errorf("invalid redis key-event subscription settings")
 	}
 	// Duplicate patterns produce extra confirmations with an unchanged count;
 	// subscribe once so they cannot look like a reconnect or prevent readiness.
@@ -791,25 +842,42 @@ func SubscribeKeyEventsWithSettings(
 		}
 	}
 	if len(uniquePatterns) == 0 {
-		return nil, nil, nil, fmt.Errorf("no redis key-event patterns")
+		return nil, fmt.Errorf("no redis key-event patterns")
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, nil, nil, context.Cause(ctx)
+		return nil, context.Cause(ctx)
 	}
-	var client RedisClient
-	Redis(ctx, func(c RedisClient) {
-		client = c
-	})
+	return uniquePatterns, nil
+}
 
+// The subscription on client, with checked settings and unique patterns.
+func subscribeKeyEvents(
+	ctx context.Context,
+	client RedisClient,
+	settings *RedisKeyEventSubscriptionSettings,
+	uniquePatterns []string,
+) (messages <-chan RedisMessage, done <-chan struct{}, unsub func(), returnErr error) {
 	cancelCtx, cancel := context.WithCancelCause(ctx)
 	startupCtx, startupCancel := context.WithTimeout(cancelCtx, settings.AcknowledgementTimeout)
 	defer startupCancel()
 	stopStartupCancel := context.AfterFunc(startupCtx, func() { cancel(context.Cause(startupCtx)) })
 	defer stopStartupCancel()
-	out := make(chan RedisMessage, settings.MessageBufferSize)
+	out := make(chan RedisMessage, settings.MergeBufferSize)
 	ignoredKeyspaceEvents := map[string]bool{}
 	for _, event := range settings.IgnoredKeyspaceEvents {
 		ignoredKeyspaceEvents[event] = true
+	}
+	// the ignored counter of each subscribed pattern, resolved once: a drain
+	// discards about a thousand events a second, so it does no label lookup
+	ignoredCounters := map[string]prometheus.Counter{}
+	for _, pattern := range uniquePatterns {
+		ignoredCounters[pattern] = redisKeyEventIgnored.WithLabelValues(redisKeyEventPatternLabel(pattern))
+	}
+	ignoredCounter := func(pattern string) prometheus.Counter {
+		if counter, ok := ignoredCounters[pattern]; ok {
+			return counter
+		}
+		return redisKeyEventIgnored.WithLabelValues(redisKeyEventPatternLabel(pattern))
 	}
 	// set just before the subscription is returned. The caller's recovery read
 	// runs after that, so it covers whatever a drain drops before it.
@@ -881,7 +949,7 @@ func SubscribeKeyEventsWithSettings(
 					continue
 				case *redis.Message:
 					if ignoredKeyspaceEvents[value.Payload] && strings.HasPrefix(value.Channel, "__keyspace@") {
-						redisKeyEventIgnored.Inc()
+						ignoredCounter(value.Pattern).Inc()
 						continue
 					}
 					select {

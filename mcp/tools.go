@@ -25,8 +25,26 @@ import (
 	"github.com/urnetwork/server/oauth"
 )
 
-// Registers all tools with the mcp server.
+// Registers all tools with the mcp server: the whole catalog where its gate
+// is on (catalog.go), else providerLocations; and fetch, until Bot launch.
 func registerTools(mcpServer *mcpsdk.Server) {
+	registerToolsFor(mcpServer, false)
+}
+
+// Registers the tools, for a listing-safe client without x402 or for every
+// other: fetch's description, input and output carry no payment for a
+// listing-safe client (listing_safe.go).
+func registerToolsFor(mcpServer *mcpsdk.Server, listingSafe bool) {
+	if McpCatalogListed() {
+		registerCatalogTools(mcpServer)
+	} else {
+		registerProviderLocations(mcpServer)
+	}
+	registerFetch(mcpServer, listingSafe)
+}
+
+// Registers providerLocations as the server listed it before the catalog.
+func registerProviderLocations(mcpServer *mcpsdk.Server) {
 	// the connectors directory requires a title and the applicable
 	// read-only/destructive annotation on every tool
 	mcpsdk.AddTool(mcpServer, &mcpsdk.Tool{
@@ -40,12 +58,16 @@ func registerTools(mcpServer *mcpsdk.Server) {
 			OpenWorldHint:  boolPtr(false),
 		},
 	}, getProviderLocations)
+}
 
+// Registers fetch, which is no catalog row: it runs on this server and
+// retires at Bot launch (sidecar DESIGN-SECOND-PASS.md entry 30 item 2).
+func registerFetch(mcpServer *mcpsdk.Server, listingSafe bool) {
 	// fetch is not read-only: it provisions a billed egress client, and it
 	// issues whatever method the caller asks for. It is additive rather than
 	// destructive (it creates clients, never removes anything), and its world
 	// is open -- it reaches arbitrary sites.
-	mcpsdk.AddTool(mcpServer, &mcpsdk.Tool{
+	fetch := &mcpsdk.Tool{
 		Name:  "fetch",
 		Title: "Fetch a URL from a location",
 		Annotations: &mcpsdk.ToolAnnotations{
@@ -67,10 +89,14 @@ State is threaded through you, the caller, and every result tells you exactly wh
 - signed_proxy_id names the egress that was used. Pass it back to load more pages from the same location; this is faster and reuses one client instead of opening a new one per call. Keep passing location too, so the egress can be re-established if it expires. Reuse guarantees the same location, not the same exit IP address.
 - cookies carries the site session, so logins and consent banners survive across calls. It is opaque; pass it back unchanged, do not edit or interpret it.
 - continuation appears when the page referenced more resources than fit in one call. Call again passing continuation to collect the rest; url is not needed then.
-- payment_required appears when the network is at its plan's client limit and payment can settle it. Sign the payment it describes and call again with the same arguments plus payment set to the signed payment.
+- payment_required appears when the network is out of data, or at its plan's proxy limit once a plan is sold by payment, and a payment can settle it: a data pack, or the Team month. Sign the payment it describes and call again with the same arguments plus payment set to the signed payment.
 
 Resource discovery is static: the HTML is parsed for references. Content that a page loads with JavaScript is not seen.`,
-	}, fetchTool)
+	}
+	if listingSafe {
+		listingSafeFetchTool(fetch)
+	}
+	mcpsdk.AddTool(mcpServer, fetch, fetchTool)
 }
 
 // The sdk takes optional annotation hints by pointer to distinguish unset

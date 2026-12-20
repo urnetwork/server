@@ -286,6 +286,9 @@ type dbMaintenancePriorityIndex struct {
 	heapBytes int64
 	// zero when the compact size cannot be estimated
 	compactBytes int64
+	// the entries the last vacuum or analyze counted (reltuples); negative
+	// when neither has run since the index was built
+	entryCount float64
 }
 
 // The index's name in the log: a leaf also names its partitioned index.
@@ -542,6 +545,7 @@ func dbMaintenanceIndexSizes(ctx context.Context, query string, names []string) 
 		return nil, returnErr
 	}
 	for _, state := range indexStates {
+		state.priorityIndex.entryCount = state.entryCount
 		// the estimate follows the btree leaf layout
 		if state.priorityIndex.method == "btree" {
 			if compactBytes, ok := dbMaintenanceEstimateBtreeBytes(state.columns, state.entryCount, state.fillfactor, state.blockSize); ok {

@@ -64,6 +64,11 @@ const sessionCleanupDeviceReadLimit = 4
 // each read the device once per parent, 48 times in all, and on Main, with
 // about 24,000 clients on the device, no cleanup transaction fit the
 // one-second maintenance stage, so the revocation's cleanup stopped.
+//
+// The walk reads children through the active child index once it is built
+// (TestSessionCleanupTransactionReadsActiveChildrenNotDeviceHistory); this
+// reads them as a binary does before the index's migration, or while it is
+// built, from the devices.
 func TestSessionCleanupTransactionReadsItsDeviceOncePerGeneration(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -73,6 +78,9 @@ func TestSessionCleanupTransactionReadsItsDeviceOncePerGeneration(t *testing.T) 
 		defer restore()
 		legacyChildCount := 40
 		tree := newSessionCleanupTree(t, ctx, "synthetic-cleanup-device-history", sessionCleanupBatchSize-1, legacyChildCount)
+		server.Db(ctx, func(conn server.PgConn) {
+			server.RaisePgResult(conn.Exec(ctx, `DROP INDEX network_client_active_child_source_client_id`))
+		}, server.OptReadWrite())
 		var deviceId server.Id
 		server.Db(ctx, func(conn server.PgConn) {
 			server.Raise(conn.QueryRow(ctx, `SELECT device_id FROM network_client WHERE client_id=$1`, tree.rootId).Scan(&deviceId))

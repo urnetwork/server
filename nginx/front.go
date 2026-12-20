@@ -222,6 +222,9 @@ func NewFront(ctx context.Context, routeTable *RouteTable, revision string, cert
 	if err := checkEchPublicNames(settings.Tls.Ech, matcher); err != nil {
 		return nil, err
 	}
+	if err := checkEchSplitKeySet(settings.Tls.EchSplit, settings.Tls.Ech, matcher); err != nil {
+		return nil, err
+	}
 	tls12Names := tls12NamesOf(routeTable, matcher, settings.Tls)
 	tlsConfig, quicTlsConfig := newTlsConfigs(certificateStore, matcher, routeTable.Lb.Names[0], routeTable.Listen, routeTable.Interfaces, settings.Tls, tls12Names, defaultFrontMetrics, time.Now)
 	bodyStore := newBodyStore(settings.Body)

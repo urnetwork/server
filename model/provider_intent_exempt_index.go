@@ -3,7 +3,7 @@
 //
 // count_clients (provider_intent_model.go) counts every live member of the
 // connected and provider registries, except a skipped member, as a normal or
-// an exempt client. An exempt client has a pending or qualified record, a live
+// an exempt client. An exempt client has a record, whatever its status, a live
 // record expiry and a live intent presence. The walk costs three commands per
 // member per count; on 2026-11-01 a network of about 950 members in a
 // reconnect wave kept it running hundreds of times a second and saturated the
@@ -179,8 +179,11 @@ const providerIntentExemptRebuildWalkLimit = 4 * providerIntentExemptBuildLimit
 
 // The client caps' provider exemption, one predicate for both
 // (ClientCapExemptUntil; owner decision 2026-11-18): an intent client is exempt
-// while it has a pending or qualified record, a live record expiry and a live
-// intent presence. intent_exempt_until returns when its exemption ends, the
+// while it has a record, a live record expiry and a live intent presence. The
+// record's status does not matter: a declared provider is exempt whatever its
+// qualification (owner decision 2026-12-19). Before, only a pending or
+// qualified record was, so a failed provider counted toward the limit and the
+// limit closed its connections. intent_exempt_until returns when its exemption ends, the
 // first of its presence and record expiries as their original score strings
 // (the presence on a tie), or false. With live_min_ms, an exemption that ends
 // before it is false without the record read. The concurrent client count
@@ -209,12 +212,7 @@ local function intent_exempt_until(pi_key, present_key, expire_key, member, live
 	if live_min_ms ~= nil and tonumber(exempt_end) < live_min_ms then
 		return false
 	end
-	local record = redis.call('HGET', pi_key, member)
-	if record == false then
-		return false
-	end
-	local status = string.match(record, '^(%S+)')
-	if status ~= 'pending' and status ~= 'qualified' then
+	if redis.call('HEXISTS', pi_key, member) == 0 then
 		return false
 	end
 	return exempt_end
@@ -258,8 +256,8 @@ return intent_exempt_until(KEYS[1], KEYS[2], KEYS[3], ARGV[1], nil)
 
 // ClientCapExemptUntil is the one exemption both client caps apply (owner
 // decision 2026-11-18): a top-level client that declared provide intent on its
-// connection is exempt while its qualification record is pending or qualified
-// and live, and its intent presence is live (intent_exempt_until, which the
+// connection is exempt while its qualification record is live, whatever its
+// status, and its intent presence is live (intent_exempt_until, which the
 // concurrent client count applies to each of a network's registry members).
 // Returns when the client's exemption ends, or the zero time when the client
 // is not exempt at `now`.

@@ -21,6 +21,10 @@ const MaxApiKeyNameLength = 128
 
 type CreateApiKeyArgs struct {
 	Name string `json:"name"`
+	// an agent key's policy: caps, locations, expiry and payment cap
+	// (agent_key_model.go; DESIGN-MCP.md §51.5). Absent, the key is an API
+	// key as before.
+	Agent *AgentKeyPolicyArgs `json:"agent,omitempty"`
 }
 
 type CreateApiKeyError struct {
@@ -31,6 +35,7 @@ type CreateApiKeyResult struct {
 	Id     server.Id          `json:"id,omitempty"`
 	ApiKey string             `json:"api_key,omitempty"`
 	Name   string             `json:"name,omitempty"`
+	Agent  *AgentKeyPolicy    `json:"agent,omitempty"`
 	Error  *CreateApiKeyError `json:"error,omitempty"`
 }
 
@@ -61,11 +66,28 @@ func CreateApiKey(createApiKey *CreateApiKeyArgs, session *session.ClientSession
 		}, nil
 	}
 
+	// a key with caps cannot make a key without them: an agent key mints no
+	// keys (agent_key_model.go)
+	if session.ApiKeyId != nil {
+		if policy := GetAgentKeyPolicy(session.Ctx, *session.ApiKeyId); policy != nil {
+			return nil, errApiKeySessionManagesKeys
+		}
+	}
+
 	var apiKeyId server.Id
 	var apiKey string
+	var policy *AgentKeyPolicy
+	now := server.NowUtc()
+	if createApiKey.Agent != nil {
+		// checked before the transaction, against a placeholder id
+		if _, policyErr := createApiKey.Agent.policy(server.Id{}, session.ByJwt.NetworkId, now); policyErr != nil {
+			return &CreateApiKeyResult{Error: &CreateApiKeyError{Message: policyErr.Message}}, nil
+		}
+	}
 
 	server.Tx(session.Ctx, func(tx server.PgTx) {
 		apiKeyId = server.NewId()
+		policy = nil
 
 		var keyErr error
 		apiKey, keyErr = generateApiKey()
@@ -94,6 +116,12 @@ func CreateApiKey(createApiKey *CreateApiKeyArgs, session *session.ClientSession
 			createApiKey.Name,
 		))
 
+		if createApiKey.Agent != nil {
+			// checked above; the same args give the same policy
+			policy, _ = createApiKey.Agent.policy(apiKeyId, session.ByJwt.NetworkId, now)
+			setAgentKeyPolicyInTx(session.Ctx, tx, policy)
+		}
+
 		oweSecurityApiKeyNoticeInTx(
 			session.Ctx,
 			tx,
@@ -110,6 +138,7 @@ func CreateApiKey(createApiKey *CreateApiKeyArgs, session *session.ClientSession
 		Id:     apiKeyId,
 		ApiKey: apiKey,
 		Name:   createApiKey.Name,
+		Agent:  policy,
 	}, nil
 }
 
@@ -144,6 +173,8 @@ type PublicAccountApiKey struct {
 	Id         server.Id `json:"id"`
 	Name       string    `json:"name"`
 	CreateTime time.Time `json:"create_time"`
+	// an agent key's policy, revoke included; nil for a key without one
+	Agent *AgentKeyPolicy `json:"agent,omitempty"`
 }
 
 /**
@@ -189,6 +220,12 @@ func GetAccountApiKeys(session *session.ClientSession) (apiKeys []*PublicAccount
 			})
 		}
 		server.Raise(result.Err())
+		result.Close()
+
+		policies := getAgentKeyPoliciesInTx(session.Ctx, tx, session.ByJwt.NetworkId)
+		for _, apiKey := range apiKeys {
+			apiKey.Agent = policies[apiKey.Id]
+		}
 	})
 	return
 }

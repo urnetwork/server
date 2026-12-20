@@ -86,7 +86,7 @@ func ServerMetadata() *AuthorizationServerMetadata {
 		// oauth 2.1: authorization code only, no implicit
 		ResponseTypesSupported: []string{"code"},
 		ResponseModesSupported: []string{"query"},
-		GrantTypesSupported:    []string{"authorization_code", "refresh_token"},
+		GrantTypesSupported:    []string{"authorization_code", "refresh_token", GrantTypeClientCredentials},
 		// oauth 2.1 removes `plain`
 		CodeChallengeMethodsSupported: []string{PkceMethodS256},
 		// every client here is public: a native or browser client cannot keep

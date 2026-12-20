@@ -253,6 +253,14 @@ func (self *deletedNetworkTable) countSql() string {
 var deletedNetworkTables = []*deletedNetworkTable{
 	{table: "account_preferences", keyColumn: "network_id", keyColumns: []string{"network_id"}},
 	{table: "account_api_key", keyColumn: "network_id", keyColumns: []string{"api_key_id"}},
+	// an agent key's policy, the clients it opened and its day usage
+	// (agent_key_model.go, agent_usage_model.go); its x402 purchases stay,
+	// as every payment does
+	{table: "account_api_key_policy", keyColumn: "network_id", keyColumns: []string{"api_key_id"}},
+	{table: "account_api_key_client", keyColumn: "network_id", keyColumns: []string{"client_id"}},
+	{table: "account_api_key_usage_day", keyColumn: "network_id", keyColumns: []string{"network_id", "api_key_id", "day"}},
+	// an agent's own sign-up (network_agent_model.go)
+	{table: "network_agent", keyColumn: "network_id", keyColumns: []string{"network_id"}},
 	// small: no network index
 	{table: "auth_code_redemption", keyColumn: "network_id", keyColumns: []string{"code_sha256", "request_id"}},
 	{table: "account_feedback", keyColumn: "network_id", keyColumns: []string{"feedback_id"}},
@@ -303,6 +311,9 @@ var deletedNetworkTables = []*deletedNetworkTable{
 	{table: "network_founder", keyColumn: "network_id", keyColumns: []string{"network_id"}},
 	// the network's ban (network_ban_model.go), which goes with it
 	{table: "network_ban", keyColumn: "network_id", keyColumns: []string{"network_id"}},
+	// the network's ban warnings (network_ban_warning_model.go), which go
+	// with it
+	{table: "network_ban_warning", keyColumn: "network_id", keyColumns: []string{"network_id", "reason"}},
 	// small: no network index
 	{table: "bulk_client_removal_quota", keyColumn: "network_id", keyColumns: []string{"bulk_client_removal_quota_id"}},
 	{table: "exclude_network_client_location", keyColumn: "network_id", keyColumns: []string{"network_id", "client_location_id"}},
@@ -1254,15 +1265,7 @@ func removeDeletedNetworkClients(
 		})
 	})
 	if 0 < len(proxyIds) {
-		server.Redis(ctx, func(r server.RedisClient) {
-			_, err := r.Pipelined(ctx, func(pipe redis.Pipeliner) error {
-				for _, proxyId := range proxyIds {
-					pipe.Del(ctx, proxyDeviceConfigKey(proxyId))
-				}
-				return nil
-			})
-			server.Raise(err)
-		})
+		removeProxyDeviceConfigMirrors(ctx, proxyIds)
 		clearReleasedProxyEgress(ctx, released)
 	}
 

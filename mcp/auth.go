@@ -32,6 +32,7 @@ import (
 
 	"github.com/urnetwork/server"
 
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/server/session"
 )
@@ -67,6 +68,12 @@ func verifyAccessToken(ctx context.Context, tokenStr string, req *http.Request) 
 		return nil, fmt.Errorf("%w: no expiry", auth.ErrInvalidToken)
 	}
 
+	// a token minted for an agent key ends with the key: its revoke or expiry
+	// reaches here within ApiKeyUsableCacheTtl (sidecar DESIGN-MCP.md §51.5)
+	if claims.ApiKeyId != nil && !model.ApiKeyUsable(ctx, *claims.ApiKeyId) {
+		return nil, fmt.Errorf("%w: the agent key is revoked or expired", auth.ErrInvalidToken)
+	}
+
 	return &auth.TokenInfo{
 		Scopes:     oauth.ParseScope(claims.Scope),
 		Expiration: expiry.Time,
@@ -78,6 +85,7 @@ func verifyAccessToken(ctx context.Context, tokenStr string, req *http.Request) 
 			"principal":  claims.Principal,
 			"roles":      claims.Roles,
 			"client_id":  claims.ClientId,
+			"api_key_id": claims.ApiKeyId,
 		},
 	}, nil
 }
@@ -155,6 +163,10 @@ func clientSessionFromToken(ctx context.Context, req *mcpsdk.CallToolRequest) (*
 	byJwt.Roles = roles
 	clientSession.ByJwt = byJwt
 	clientSession.UnsignedIdentity = true
+	// an agent key's token: the key's caps hold what the call opens and buys
+	if apiKeyId, _ := tokenInfo.Extra["api_key_id"].(*server.Id); apiKeyId != nil {
+		clientSession.ApiKeyId = apiKeyId
+	}
 
 	return clientSession, nil
 }

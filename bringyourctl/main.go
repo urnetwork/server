@@ -55,6 +55,8 @@ Usage:
     bringyourctl db usage-archive-export [--mode=<mode>] [--close-time-floor=<date>] [--max-weeks-per-pass=<n>] [--remove]
     bringyourctl db reindex-index <index> [--dry-run] [--lock-timeout=<duration>] [--timeout=<duration>] [--parallel=<n>]
     bringyourctl db drop-escrow-balance-index [--dry-run] [--lock-wait=<duration>] [--attempts=<n>] [--retry-interval=<duration>]
+    bringyourctl db prepare-sweep-payment-index [--dry-run] [--max-leaves=<n>] [--partition=<partition>] [--restore-full] [--lock-wait=<duration>] [--attempts=<n>] [--retry-interval=<duration>]
+    bringyourctl db drop-sweep-payment-index [--dry-run] [--lock-wait=<duration>] [--attempts=<n>] [--retry-interval=<duration>]
     bringyourctl db contract-legacy-compact [--dry-run] [--table=<table>] [--max-rows=<n>] [--count-timeout=<duration>] [--compact-timeout=<duration>]
     bringyourctl db contract-legacy-export <export_step> [--from-week=<date>] [--inputs=<path>] [--dry-run] [--horizon=<duration>] [--drop-within-horizon] [--min-close-age=<duration>] [--sn-amended-from-epoch=<n>] [--sn-margin=<duration>] [--max-keep=<n>] [--max-rows-per-second=<n>] [--export-batch-rows=<n>] [--max-duration=<duration>] [--cancel-routine-vacuums] [--swap-lock-timeout=<duration>] [--swap-work-timeout=<duration>] [--max-locked-check=<duration>] [--free-bytes=<n>] [--gates-at=<time>] [--deploy-lock=<owner>] [--validator-idle=<duration>] [--table=<table>] [--owner-go=<go>] [--confirm-table=<table>] [--confirm-rows=<n>]
     bringyourctl db contract-legacy-settle [--min-close-age=<duration>] [--max-contract-id=<contract_id>] [--max-contracts-per-second=<n>] [--max-contracts=<n>] [--charge-live-grants] [(--apply --expect=<digest>)]
@@ -85,6 +87,7 @@ Usage:
     bringyourctl network remove --network_id=<network_id> --user_id=<user_id> [--dry-run | --expect=<digest>]
     bringyourctl network cleanup-deleted [--network_ids=<network_ids>] [--ids_file=<path>] [--page=<count>] [--count_chunk=<count>] [--count_statement_timeout=<duration>] [--client_batch=<count>] [--row_batch=<count>] [--network_pause=<duration>] [--start_after=<network_id>] [--max_networks=<count>] [--run_tag=<tag>] [--skip_counts=<labels>] [(--commit --expect=<digest>)]
     bringyourctl network client-limit --network_id=<network_id> [--set=<limit> | --clear]
+    bringyourctl network unban --network_id=<network_id> --reason=<reason> [(--commit --expect=<digest>)]
     bringyourctl network founder --network_id=<network_id>
     bringyourctl network founder --network_id=<network_id> --grant [(--commit --expect=<digest>)]
     bringyourctl network embed --network_id=<network_id> [--enable [--client-limit=<limit>] | --disable]
@@ -480,7 +483,7 @@ Options:
     --receipt=<receipt>  With crypto return, a held receipt of the crypto rail as crypto show prints it: <tx>/<output>, with --asset.
     --usdc-tx=<signature>  With crypto return, the Solana transaction signature of a USDC payment recorded unfulfilled (no_intent or underpaid).
     --key=<key>  With wallets remove-refused-key, an ed25519 key the wallet checks refuse (a small-order or non-canonical key): 64 hex digits, a Solana address or a Bittensor ss58 address.
-    --expect=<digest>  The digest the account-points backfill-blocks, network founder --grant, network sign-out-all, network trim-proxies, balance move-redeemed, balance grant, pro cycle-grant, network embed-starter, network embed-approve, network embed-decline, crypto credit-usdc, crypto refund, crypto return, payouts close-attempted, contracts close-due, reengagement suppress, db scrub-network-create-secrets, db contract-legacy-settle, network reindex-names, payments goodwill, wallets remove-refused-key, wallets disconnect, network remove or oauth client-delete dry run printed; --commit and --apply refuse any other census.
+    --expect=<digest>  The digest the account-points backfill-blocks, network founder --grant, network unban, network sign-out-all, network trim-proxies, balance move-redeemed, balance grant, pro cycle-grant, network embed-starter, network embed-approve, network embed-decline, crypto credit-usdc, crypto refund, crypto return, payouts close-attempted, contracts close-due, reengagement suppress, db scrub-network-create-secrets, db contract-legacy-settle, network reindex-names, payments goodwill, wallets remove-refused-key, wallets disconnect, network remove or oauth client-delete dry run printed; --commit and --apply refuse any other census.
     --network_ids_file=<path>  With reengagement suppress, the networks to suppress: one network id a line; blank lines and lines starting with # are skipped. With pro cycle-grant, the networks to grant: one network id a line; blank lines are skipped.
     --client_ids_file=<path>  With oauth client-delete, the OAuth clients to delete: one client id a line (a cimd client id is its url); blank lines and lines starting with # are skipped.
     --allow_network_ids=<network_ids>  With oauth client-delete, the networks, comma separated, whose consents, codes and refresh tokens may be deleted or revoked with the clients; a client with a row of any other network is refused. Omitted, a client with any such row is refused.
@@ -520,7 +523,7 @@ Options:
     --before=<before>  With contracts close-due, the deadline bound (RFC 3339) of the contracts to retire; the dry run defaults to a minute ago and prints it, and --commit needs the one the dry run printed.
     --file=<file>  For account-points backfill-blocks, the awards the dry run saves and --commit commits (omitted, operator-block-points-<digest>.json).
     --blocks=<blocks>  With account-points backfill-blocks, the operator blocks to award, comma separated; omitted, every completed block past the earning boundary that has not expired. A block that has its points is skipped; an expired block, past client_reliability retention or recorded expired by the daily award, is refused.
-    --commit  With account-points backfill-blocks, commit the awards of the dry run whose digest is --expect; with network founder --grant, write the Founder row its dry run with that digest printed; with network sign-out-all, sign the network out as its dry run with that digest printed; with balance move-redeemed, move the balance its dry run with that digest printed; with balance grant, write the grant its dry run with that digest printed; with pro cycle-grant, grant each network the cycle its dry run with that digest printed, through the hourly sweep's grant; with network embed-starter, write the Embed plan its dry run with that digest printed; with network embed-approve or embed-decline, write the decision its dry run with that digest printed; with contracts close-due, retire the contracts of the dry run whose digest is --expect; with network trim-proxies, remove the hosted proxies of the dry run whose digest is --expect; with crypto credit-usdc, credit the invoice from the payment as its dry run with that digest printed; with crypto refund, record the refund and end what the payment bought as its dry run with that digest printed; with crypto return, record the return as its dry run with that digest printed; with payouts close-attempted, write the decisions of the dry run whose digest is --expect; with payments goodwill, write the goodwill marker its dry run with that digest printed; with network reindex-names, index the networks of the dry run whose digest is --expect; with oauth client-delete, delete the clients of the dry run whose digest is --expect; with wallets remove-refused-key, remove the rows of the dry run whose digest is --expect; with wallets disconnect, disconnect the wallets of the dry run whose digest is --expect. Without it the run is a read-only dry run.
+    --commit  With account-points backfill-blocks, commit the awards of the dry run whose digest is --expect; with network founder --grant, write the Founder row its dry run with that digest printed; with network unban, remove the ban its dry run with that digest printed and record its audit event; with network sign-out-all, sign the network out as its dry run with that digest printed; with balance move-redeemed, move the balance its dry run with that digest printed; with balance grant, write the grant its dry run with that digest printed; with pro cycle-grant, grant each network the cycle its dry run with that digest printed, through the hourly sweep's grant; with network embed-starter, write the Embed plan its dry run with that digest printed; with network embed-approve or embed-decline, write the decision its dry run with that digest printed; with contracts close-due, retire the contracts of the dry run whose digest is --expect; with network trim-proxies, remove the hosted proxies of the dry run whose digest is --expect; with crypto credit-usdc, credit the invoice from the payment as its dry run with that digest printed; with crypto refund, record the refund and end what the payment bought as its dry run with that digest printed; with crypto return, record the return as its dry run with that digest printed; with payouts close-attempted, write the decisions of the dry run whose digest is --expect; with payments goodwill, write the goodwill marker its dry run with that digest printed; with network reindex-names, index the networks of the dry run whose digest is --expect; with oauth client-delete, delete the clients of the dry run whose digest is --expect; with wallets remove-refused-key, remove the rows of the dry run whose digest is --expect; with wallets disconnect, disconnect the wallets of the dry run whose digest is --expect. Without it the run is a read-only dry run.
     --remove-clients  With network sign-out-all, also deactivate every active client of the network as /network/remove-clients does.
     --forfeit=<payment_ids>  With payouts close-attempted, close these payments, comma separated, as the owner forfeited them, without reading Circle: each must be a canceled payment an attempt of which reached Circle, not completed and not closed, or the run refuses them all and writes nothing.
     --network_ids=<network_ids>  With network trim-proxies, the networks to trim, comma separated; omitted, every network that holds a hosted proxy (a paged scan of proxy_client).
@@ -596,6 +599,10 @@ func main() {
 			dbReindexIndex(opts)
 		} else if dropEscrowBalanceIndex, _ := opts.Bool("drop-escrow-balance-index"); dropEscrowBalanceIndex {
 			dbDropEscrowBalanceIndex(opts)
+		} else if prepareSweepPaymentIndex, _ := opts.Bool("prepare-sweep-payment-index"); prepareSweepPaymentIndex {
+			dbPrepareSweepPaymentIndex(opts)
+		} else if dropSweepPaymentIndex, _ := opts.Bool("drop-sweep-payment-index"); dropSweepPaymentIndex {
+			dbDropSweepPaymentIndex(opts)
 		} else if contractLegacyCompact, _ := opts.Bool("contract-legacy-compact"); contractLegacyCompact {
 			dbContractLegacyCompact(opts)
 		} else if contractLegacyExport, _ := opts.Bool("contract-legacy-export"); contractLegacyExport {
@@ -666,6 +673,8 @@ func main() {
 			os.Exit(networkCleanupDeletedCommand(opts))
 		} else if clientLimit, _ := opts.Bool("client-limit"); clientLimit {
 			networkClientLimit(opts)
+		} else if unban, _ := opts.Bool("unban"); unban {
+			os.Exit(networkUnbanCommand(opts, os.Stdout, os.Stderr))
 		} else if founder, _ := opts.Bool("founder"); founder {
 			if grant, _ := opts.Bool("--grant"); grant {
 				os.Exit(networkFounderGrantCommand(opts, os.Stdout, os.Stderr))
@@ -1375,6 +1384,107 @@ func dbDropEscrowBalanceIndex(opts docopt.Opts) {
 		panic(err)
 	}
 	report, err := server.DropTransferEscrowBalanceContractIndex(context.Background(), dryRun, settings, func(format string, args ...any) {
+		fmt.Printf(format+"\n", args...)
+	})
+	if report != nil {
+		for _, leaf := range report.Leaves {
+			fmt.Printf("leaf %s of %s bytes %d\n", leaf.Index, leaf.Partition, leaf.Bytes)
+		}
+		fmt.Printf("index %s existed %t partitioned %t leaves %d bytes %d dropped %t attempts %d hold %s\n",
+			report.Index, report.Existed, report.Partitioned, len(report.Leaves), report.Bytes, report.Dropped, report.Attempts, report.Hold)
+	}
+	if err != nil {
+		panic(err)
+	}
+}
+
+// The prepare's settings and dry run from the command line, over
+// server.DefaultSweepPaymentIndexPrepareSettings.
+func prepareSweepPaymentIndexOptions(opts docopt.Opts) (settings *server.SweepPaymentIndexPrepareSettings, dryRun bool, err error) {
+	settings = server.DefaultSweepPaymentIndexPrepareSettings()
+	if value, _ := opts.String("--max-leaves"); value != "" {
+		if settings.MaxLeaves, err = strconv.Atoi(value); err != nil {
+			return
+		}
+	}
+	if value, _ := opts.String("--partition"); value != "" {
+		settings.Partitions = strings.Split(value, ",")
+	}
+	if value, _ := opts.String("--lock-wait"); value != "" {
+		if settings.LockWait, err = time.ParseDuration(value); err != nil {
+			return
+		}
+	}
+	if value, _ := opts.String("--attempts"); value != "" {
+		if settings.Attempts, err = strconv.Atoi(value); err != nil {
+			return
+		}
+	}
+	if value, _ := opts.String("--retry-interval"); value != "" {
+		if settings.RetryInterval, err = time.ParseDuration(value); err != nil {
+			return
+		}
+	}
+	dryRun, _ = opts.Bool("--dry-run")
+	return
+}
+
+// dbPrepareSweepPaymentIndex builds transfer_escrow_sweep_payment_paid, the
+// partial (payment_id, contract_id) index of the paid sweeps
+// (server.PrepareSweepPaymentPaidIndex): the shell ON ONLY the parent, then a
+// leaf per partition, built concurrently and attached, newest partition first,
+// at most --max-leaves a run, only on the --partition ones (comma separated)
+// when named. The shell's creation and each attach are
+// admitted first and wait at most --lock-wait for their brief lock; a build
+// blocks no read or write. A run resumes where the last stopped. --dry-run
+// prints whether the shell exists and the partitions still pending, with their
+// bytes. --restore-full builds the full index the same way instead: the
+// rollback of drop-sweep-payment-index.
+func dbPrepareSweepPaymentIndex(opts docopt.Opts) {
+	settings, dryRun, err := prepareSweepPaymentIndexOptions(opts)
+	if err != nil {
+		panic(err)
+	}
+	prepare := server.PrepareSweepPaymentPaidIndex
+	index := server.TransferEscrowSweepPaymentPaidIndex
+	if restoreFull, _ := opts.Bool("--restore-full"); restoreFull {
+		prepare = server.RestoreTransferEscrowSweepPaymentContractIndex
+		index = server.TransferEscrowSweepPaymentContractIndex
+	}
+	report, err := prepare(context.Background(), dryRun, settings, func(format string, args ...any) {
+		fmt.Printf(format+"\n", args...)
+	})
+	if report != nil {
+		for _, partition := range report.Built {
+			fmt.Printf("built %s bytes %d\n", partition.Partition, partition.Bytes)
+		}
+		for _, partition := range report.Pending {
+			fmt.Printf("pending %s bytes %d\n", partition.Partition, partition.Bytes)
+		}
+		fmt.Printf("index %s partitioned %t shell existed %t created %t built %d pending %d valid %t\n",
+			index, report.Partitioned, report.ShellExisted, report.ShellCreated, len(report.Built), len(report.Pending), report.Valid)
+	}
+	if err != nil {
+		panic(err)
+	}
+}
+
+// dbDropSweepPaymentIndex drops transfer_escrow_sweep_payment_contract, the
+// full (payment_id, contract_id) index of transfer_escrow_sweep
+// (server.DropTransferEscrowSweepPaymentContractIndex), once the partial index
+// is valid on every partition; it refuses before. As drop-escrow-balance-index,
+// the partitioned index drops only as a whole, under ACCESS EXCLUSIVE on
+// transfer_escrow_sweep and every partition: each try is admitted first, waits
+// at most --lock-wait for the locks, and prints the time the table's traffic
+// queued behind it. An operator step with the owner's go, in a quiet minute.
+// --dry-run prints the leaves, their bytes and whether a try would be admitted
+// now.
+func dbDropSweepPaymentIndex(opts docopt.Opts) {
+	settings, dryRun, err := dropEscrowBalanceIndexOptions(opts)
+	if err != nil {
+		panic(err)
+	}
+	report, err := server.DropTransferEscrowSweepPaymentContractIndex(context.Background(), dryRun, settings, func(format string, args ...any) {
 		fmt.Printf(format+"\n", args...)
 	})
 	if report != nil {

@@ -287,10 +287,11 @@ func TestSessionNotificationsSkipRevisionReadWithoutHintListeners(t *testing.T) 
 	})
 }
 
-// A (re)subscribe and every corrective poll resync all registrations, and the
-// settings promise those resyncs trickle over ResyncSpreadTimeout. Session
-// listeners were instead all rechecked at once, so every resubscribe made each
-// lease of the process start a PostgreSQL check in the same instant.
+// A resync that cannot answer from the networks' revocation event keys (no
+// sweep window here) rechecks every lease, and the settings promise those
+// rechecks trickle over ResyncSpreadTimeout. Session listeners were instead all
+// rechecked at once, so every resubscribe made each lease of the process start
+// a PostgreSQL check in the same instant.
 func TestKeyEventResyncSpreadsSessionRechecks(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -434,5 +435,67 @@ func TestSessionHintsRereadTheRevisionOncePerCorrectivePeriod(t *testing.T) {
 		subscriber.resyncAll()
 		at(44*time.Minute + time.Second)
 		requireReads("a resync", append(slices.Clone(periodic), 32*time.Minute, 37*time.Minute, 39*time.Minute, 44*time.Minute)...)
+	})
+}
+
+// CPUOPT20 connect 2 (item 7): every new listener kicked its group's revision
+// read, though nothing that could change the revision had arrived since the
+// last read, so each resident's registration in a reconnect wave read its
+// network's revision again. A new hint listener now gets the group's last
+// revision while no inventory event or resync arrived since that read, and a
+// transport lease's registration kicks no read.
+func TestSessionHintListenerReusesItsGroupsCurrentRevision(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var revisionReads atomic.Int64
+		subscriber := newSessionFanoutSubscriber(ctx, &revisionReads)
+
+		networkId := server.NewId()
+		const listenerCount = 5
+		hintEventIds := make([][]int64, listenerCount+1)
+		var hintsLock sync.Mutex
+		hintListener := func(i int) func(*protocol.NetworkSessionsChanged) {
+			return func(hint *protocol.NetworkSessionsChanged) {
+				hintsLock.Lock()
+				defer hintsLock.Unlock()
+				hintEventIds[i] = append(hintEventIds[i], hint.EventId)
+			}
+		}
+		removes := []func(){
+			subscriber.AddSessionListener(networkId, func() {}, nil),
+		}
+		// residents registering 10 s apart, past the hints' 5 s coalescing
+		for i := range listenerCount {
+			removes = append(removes, subscriber.AddSessionListener(networkId, nil, hintListener(i)))
+			time.Sleep(10 * time.Second)
+			synctest.Wait()
+		}
+		if got := revisionReads.Load(); got != 1 {
+			t.Errorf("%d hint listeners registered 10 s apart read the revision %d times; want 1", listenerCount, got)
+		}
+
+		// an inventory change reads at once, and a listener after that read
+		// gets the new revision without another
+		subscriber.dispatch("__keyspace@0__:{ns_"+networkId.String()+"}eid", "incrby")
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		readsAfterEvent := revisionReads.Load()
+		removes = append(removes, subscriber.AddSessionListener(networkId, nil, hintListener(listenerCount)))
+		synctest.Wait()
+		if got := revisionReads.Load(); got != readsAfterEvent {
+			t.Errorf("a listener after the event's read read the revision again (%d reads, then %d)", readsAfterEvent, got)
+		}
+		hintsLock.Lock()
+		for i, eventIds := range hintEventIds {
+			if len(eventIds) == 0 || eventIds[len(eventIds)-1] != readsAfterEvent {
+				t.Errorf("listener %d got the revisions %v; want ending with %d", i, eventIds, readsAfterEvent)
+			}
+		}
+		hintsLock.Unlock()
+
+		for _, remove := range removes {
+			remove()
+		}
 	})
 }

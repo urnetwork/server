@@ -20,7 +20,7 @@ func TestSessionStreamGrantFanoutProfile(t *testing.T) {
 			claims := session.NewByJwt(network, user, "fanout", false, false).Client(server.NewId(), id)
 			sid := server.NewId()
 			claims.SessionId = &sid
-			if err := session.PublishConnectionAuthority(ctx, claims, server.NewId(), 1, now.Add(90*time.Second)); err != nil {
+			if err := session.PublishConnectionAuthority(ctx, claims, server.NewId(), 1, now.Add(90*time.Second), time.Time{}); err != nil {
 				t.Fatal(err)
 			}
 		}

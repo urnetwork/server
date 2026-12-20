@@ -1,0 +1,18 @@
+{{define "headline"}}A HOSTED PROXY TRIED TO SEND EMAIL{{end}}
+{{define "why"}}Sent to the sign-in email addresses of your URnetwork account
+when one of its hosted proxies tries to send email over SMTP port 25.{{end}}
+{{define "content"}}
+On {{.WarnWhen}}, a hosted proxy on your URnetwork network tried to send
+email over SMTP port 25. It was blocked, as every connection a hosted proxy
+makes to port 25 is, and your network is not suspended. This is a warning.
+
+Sending email through hosted proxies isn't allowed. Find the app or tool
+that did it and stop it before {{.RepeatBanStart}}.
+
+If a hosted proxy on your network tries again between {{.RepeatBanStart}}
+and {{.RepeatBanEnd}}, your network will be suspended. An attempt after
+{{.RepeatBanEnd}} gets a new warning instead.
+
+Your hosted proxies: https://ur.io/app/proxies
+The rule: https://ur.io/terms and https://ur.io/docs/hosted-proxies
+{{end}}

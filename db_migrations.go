@@ -12475,6 +12475,66 @@ var migrations = []any{
 	// REPLACE FUNCTION under the same name: no table is locked or rewritten,
 	// and the trigger on transfer_contract and its partitions keeps calling it.
 	newSqlMigration(providerUsageArchiveZeroByteSkipSql),
+
+	// What a wallet challenge was issued for, and to which network
+	// (wallet_auth_challenge_binding_schema.go): a payout wallet set takes only
+	// a challenge issued to its network for that purpose. Two nullable columns
+	// on a table of five-minute rows, added only when absent under a five-second
+	// lock bound; nothing is rewritten.
+	newSqlMigration(walletAuthChallengeBindingSchemaSql),
+
+	// The partial index of the paid sweeps (db_sweep_payment_paid_index.go;
+	// DB-GROWTH-1217 L7, owner 2026-12-17 "Prep now, drop after epoch 10"):
+	// (payment_id, contract_id) WHERE payment_id IS NOT NULL serves every
+	// reader of transfer_escrow_sweep_payment_contract, so the operator can
+	// later drop that full index of NULL entries. On a partitioned table the
+	// shell goes ON ONLY the parent and a leaf is built concurrently on each
+	// partition (newContractIndexMigration). On Main the operator built it
+	// first (bringyourctl db prepare-sweep-payment-index), so here it reads
+	// the catalog, finds the shell valid and every partition attached, and
+	// takes no lock. Merged only after that prepare finished on Main.
+	sweepPaymentPaidIndexMigration,
+
+	// The index diet (db_index_diet_migrations.go):
+	// transfer_escrow_sweep_payment_contract (v597), the full (payment_id,
+	// contract_id) index of transfer_escrow_sweep, about 6 GiB a day on Main
+	// and almost all of it entries for unpaid sweeps, which no reader looks
+	// for: every reader by payment plans on the partial index of the paid
+	// sweeps (the migration above; model
+	// TestSweepPaymentReadersPlanOnThePaidIndex). Main's transfer_escrow_sweep
+	// is partitioned, so the operator dropped it first with bringyourctl db
+	// drop-sweep-payment-index once the partial index was valid on every
+	// partition (owner 2026-12-19, "Yes, drop it today"); this records the
+	// drop, so the schema audit never recreates it, and is a no-op there.
+	// Merged only after that drop: on a partitioned table that still had it,
+	// the concurrent drop would fail.
+	sweepPaymentContractIndexDropMigration,
+
+	// A parent's active children, by the parent
+	// (db_network_client_active_child_index.go): the descendant walk reads
+	// only its parents' active children instead of their devices' history.
+	// Built CONCURRENTLY over network_client, about 95 GiB of heap on Main
+	// (2026-12-18), which the build reads twice; an interrupted build is
+	// dropped and built again by the rerun, and one built out of band with
+	// the same statement is kept. The release that ships with it reads
+	// children through it, so apply it before that deploy; the nightly's
+	// migrate does.
+	activeChildNetworkClientIndexMigration,
+
+	// Network ban warnings (network_ban_warning_schema.go,
+	// model/network_ban_warning_model.go): one new empty table, created only
+	// when absent, under a five-second lock bound. Nothing existing is locked
+	// or rewritten, and the running release never reads it. Apply before
+	// deploying the api and proxy that read and write it; the nightly's
+	// migrate does.
+	newSqlMigration(networkBanWarningSchemaSql),
+
+	// Agents as customers (agent_accounts_schema.go; sidecar DESIGN-MCP.md
+	// §51.5, §51.8, §51.12; CO-148, CO-150): an agent's own sign-up, agent
+	// keys' policies, the clients they open, per-key day usage, every x402
+	// purchase by its settle transaction and x402 Team periods. New tables
+	// only, under a five-second lock bound; the running release writes none.
+	newSqlMigration(agentAccountsSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

@@ -403,7 +403,7 @@ func TestResidentPacketRedisPositiveDeliversAndReusesSocket(t *testing.T) {
 	})
 }
 
-// A live forward cannot indefinitely bypass the five-second authorization
+// A live forward cannot indefinitely bypass the freshness window's authorization
 // bound. A resumable checkpoint keeps its allowance, while a later final close
 // drops offers without renewing activity or retaining their payload owners.
 func TestResidentPacketLiveForwardRechecksAndRevokes(t *testing.T) {

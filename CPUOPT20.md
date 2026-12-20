@@ -216,17 +216,17 @@ a week or two, a month or more).
 
 | # | Change | Cores saved at n2 (busy hour) | Sure? | Effort, risk | Status | Section |
 |---|---|---|---|---|---|---|
-| 1 | connect's packet allowance: keep a positive contract-hole lease 30 s, not 5 s | 4.5–7 (same) | connect measured (2.7% of it, 31k reads a second); Redis inferred | S as a setting, M with the closing process dropping its own cache; medium | new; **owner**: how long a pair may forward after its last contract closes early | connect 1, data 5 |
+| 1 | connect's packet allowance: keep a positive contract-hole lease 30 s, not 5 s | 4.5–7 (same) | connect measured (2.7% of it, 31k reads a second); Redis inferred | S as a setting, M with the closing process dropping its own cache; medium | **applied** (owner 12-18: 30 s + drop on close); rides the 12-19 nightly | connect 1, data 5 |
 | 2 | Idle-balancing trial on one edge | 3.5–5 (4–6) | inferred from kernel shares (newidle 2.5–5.7% of edge service CPU) | S trial; wake-up latency | **owner**; open since CPUOPT10 | small 2 |
 | 3 | NUMA balancing off, one-edge trial | 3–4 (2.7–3.2 measured in the api and edge proxies; connect not profiled for it) | measured shares, net effect unknown | S trial; remote-node memory | **owner**; open since CPUOPT10 | small 3, proxy 1, api 3 |
 | 4 | Restart the warp units on the installed warpctl (no `sudo`, one engine listing a pass) | 2.1–3.7 | measured on edge-0, inferred elsewhere | S, low | **approved; restarts planned after 12-18 23:00Z** | small 1 |
 | 5 | Removal notices only to the holding process: build B now, C a nightly later | 1.6–3.3 all-in (Redis 1.3, softirq 0.8, the proxies' and connect's reads 1.0) | counted pushes and shares | M (built), medium | **approved**; B can merge now: build A runs on every process | data 1, proxy 2, connect 4 |
 | 6 | Mimir's processors: a core limit for the Grafana bundle, one edge first | 2–3 | inferred (Mimir follows CPU count, not pushes) | S trial; slower fan-out queries | open since round 1 | small 4 |
-| 7 | connect surges: a larger key-event merge buffer; a new listener reuses its group's last revision | about 0 in a quiet hour; 2–4 in a surge hour | inferred | S, low | new | connect 2 |
-| 8 | connect's exchange deadlines with slack (refresh at half the budget) | 1.0–1.5 | profile share 1.14% plus timer work | S, low–medium | new; **owner** (an operation gets half its budget at least, not all) | connect 3 |
+| 7 | connect surges: a larger key-event merge buffer; a new listener reuses its group's last revision | about 0 in a quiet hour; 2–4 in a surge hour | inferred | S, low | **built 12-20** (connect 2) | connect 2 |
+| 8 | connect's exchange deadlines with slack (refresh at half the budget) | 1.0–1.5 | profile share 1.14% plus timer work | S, low–medium | **declined by the owner 12-18**: timings stay exact (CPUOPT-KEEPALIVE.md, 10-30) | connect 3 |
 | 9 | api: the weighted selection reads each candidate's weight once | 0.8–1.3 (1.0–1.6) | measured share (3 recordings) | S, low: identical picks | new | api 1 |
 | 10 | GOMAXPROCS 2 on one edge proxy block | 1–2.5 | inferred (scheduler 24.7% of edge proxy CPU) | S trial | **owner** | proxy 6 |
-| 11 | The `expire` events connect throws away (27.1k a second): label them, then keep TTL refreshes off subscribed keys | 0.9–1.8 | counted pushes | S–M, low–medium | open since round 1 | data 3 |
+| 11 | The `expire` events connect throws away (27.1k a second): label them, then keep TTL refreshes off subscribed keys | 0.9–1.8 | counted pushes | S–M, low–medium | 12-18: label by pattern and the peer update's KEEPTTL built; the heartbeat cut waits for the labelled split (owner) | data 3 |
 | 12 | gossip: GOMAXPROCS 8 and GOGC 400 in code, as the api | 0.5–0.7 (1–1.5 in a burst hour) | measured shares | S, low | open since round 1 (the cap) | twmg 1 |
 | 13 | The probe claim's 15–17 ms a call outside execution (planning, most likely) | up to 1.0 (edge-2) | measured gap, cause inferred | S to name, M to fix | new | data 2 |
 | 14 | Fewer api processes, 30 → 15–20 | 0.5–1.2 | inferred from sysmon | S | **owner** | api 2 |
@@ -423,7 +423,7 @@ Shares of connect CPU in n2 (six loaded blocks, weighted by CPU) beside CPUOPT10
 
 | # | Change | Cores at n2 (busy hour) | Sure? | Effort, risk | Status |
 |---|---|---|---|---|---|
-| 1 | Packet allowance: keep a positive contract-hole lease 30 s, not 5 s | 4.5–7 (same) | connect measured; Redis inferred | S (a setting), medium; M with invalidation | new; **owner** (forwarding window after close) |
+| 1 | Packet allowance: keep a positive contract-hole lease 30 s, not 5 s | 4.5–7 (same) | connect measured; Redis inferred | S (a setting), medium; M with invalidation | **applied** (owner 12-18: 30 s + drop on close) |
 | 2 | Surges: a larger key-event merge buffer; a new listener reuses its group's last revision | about 0 (2–4 in a surge hour) | inferred | S, low; M to find the dispatcher's stall | new |
 | 3 | Exchange deadlines with slack | 1.0–1.5 | profile share; saving inferred | S, low–medium | new; needs the connect owner's view |
 | 4 | Removal notices, builds B and C (connect's part) | about 0.55 | inferred | M, low–medium | approved; not merged |
@@ -439,6 +439,7 @@ Not re-proposed: a GOMAXPROCS cap for connect (the scheduler is 20%; dropped by 
 - **Saving.** A 30 s freshness (refresh at 15 s) removes 60–80% of the reads: connect 1.8–2.4, Redis 2.5–3.4 at round 1's 134.5 µs a request (inferred; the script is heavier than the average request), softirq 0.4–1.0: **about 4.5–7 cores**, about the same in the busy hour (allowance checks 44.8k in b17, 44.4k in i17).
 - **Risk.** Medium: a pair could keep forwarding, unpaid, up to 30 s instead of 5 s after its last contract closed early. The connect process that closes a contract already removes its hole member (2.3k removals a second come from connect); dropping the cached allowance there narrows the window for residents on that process, but a pair's other processes still need the timeout. The owner decides the window. Effort S for the setting, M with the invalidation.
 - **First failing test.** A resident forwarding on one pair for 60 s against a counting fake reader makes 24 reads today, and at most 4 after. A pair whose member is removed stops within the chosen window.
+- **Applied (12-18; owner: "30 s + drop on close").** `ContractManagerCheckTimeout` is 30 s, refreshed in the background at 15 s, and still capped by the lease's `validUntil`. The connect process that commits a close (or a dispute or invalidation) of a pair's contract drops that pair's cached allowance at once, in its own residents of both ends. The model calls a revocation listener carried on the resident controller's context, after the Redis event ran (`model.WithContractHoleRevocationListener`, `Exchange.dropContractAllowance`, `residentContractManager.DropContract`). The next packet re-reads at once, inside the pair's one-second read spacing. A read in flight at the drop answers its own packet and caches nothing. Another process's close is seen at the pair's next refresh, so the pair stops within 30 s. Tests: connect/resident_contract_lease_window_test.go (24 reads before, 4 after; a remote removal stops at the 15 s refresh; never past `validUntil`; drop, a drop during a read, the exchange and the controller context), connect/resident_contract_close_drop_db_test.go (a CloseContract control frame stops the next packet through the real controller, model and Redis), and model/subscription_contract_hole_revocation_test.go (the listener runs after the member left Redis, on both connect close paths). Merged after the 12-18 nightly cut; it ships in the 12-19 nightly.
 
 #### 2. The surges' key-event epoch ends (new)
 - **What.** All keyspace events of a process go through one merge channel of 1,024 messages (redis.go:752, :809). When the dispatcher falls behind, the drain drops an event and ends the epoch (:902). The resubscription runs `resyncAll` (connect/key_event_subscriber.go:243): it re-reads every peer, hop and close listener and rechecks every session lease (a PostgreSQL read each), spread over 30 s (connect/resident.go:814), and kicks every session group's revision read (connect/session_notifications.go:145); a new resubscription cancels the running resync and starts it again. Separately, every new listener kicks its group's revision read (:79), even when no event arrived since the last read.
@@ -446,8 +447,17 @@ Not re-proposed: a GOMAXPROCS cap for connect (the scheduler is 20%; dropped by 
 - **Saving.** The surge's own work and the cascade are not separated: no profile was taken inside a surge. The busy hour's per-unit excess (b17 1.01–1.03 against i17 0.98) bounds the cascade at about 2–4 cores in a surge hour. In n2 it was about 0.
 - **Risk.** Low for a larger buffer (memory only; a drop still ends the epoch) and for reusing an unchanged revision. Effort S. Finding why the dispatcher stalls in a surge is M.
 - **First failing test.** A 10k-a-second event burst into a merge whose consumer pauses for 200 ms ends the epoch at 1,024 and does not with the larger buffer.
+- **Built (12-20).** From 12-20 02:15Z the cascade ran outside the surges too: resubscribes 0.07 → 1.39 a second over the fleet, lease rechecks 6.2k → 18.4k a second, past the revocation check's 250 ms Redis budget (counted unchecked, the bounded fail-open; no refusal). The build:
+  - the merge holds 32 * 1024 messages (`RedisKeyEventSubscriptionSettings.MergeBufferSize`; the per-node buffer stays 1,024), and a drop still ends the epoch;
+  - a resync never restarts one still running (connect/key_event_resync.go `keyEventResyncQueue`): what it has yet to reach keeps its place, only what it reached goes again;
+  - a resync rechecks the leases of only the networks whose revocation event key exists. A revocation writes `{ns_<network>}rid` after its records refuse the sessions, and the key lives an hour, so one missed in a gap is still rechecked at once by the next epoch. A network whose read goes unanswered, and every network when the last completed sweep started more than 30 minutes before, is rechecked as before. The corrective poll follows the same rule;
+  - a new hint listener reuses its group's last revision while no inventory event or resync came after that read.
+  - Tests: `TestRedisKeyEventMergeHoldsABurstWhileItsConsumerPauses`, `TestKeyEventBurstWithAPausedDispatcherKeepsTheEpochAndRechecksNoLease`, `TestKeyEventRevocationMissedInAnOverflowIsEnforcedWithinTheSpread` and `TestSessionHintListenerReusesItsGroupsCurrentRevision` fail before and pass after.
 
 #### 3. Exchange deadlines with slack (new)
+- **Declined by the owner on 12-18.** Timings stay exact. The same slack (re-arm at two thirds) ran for a day in
+  October (9976fe0f4) and was taken out for the owner's rule in CPUOPT-KEEPALIVE.md (d6aab314a, 10-30): a stalled
+  operation stops on time, and a healthy one keeps its entire budget. Slack breaks one side or the other.
 - **What.** `exchangeDeadline.refresh` (connect/resident.go:2923) reuses only an identical absolute deadline. So every `WriteMessage` (:3179, :3233) and every socket read (:3022) installs a new one: a `pollSetDeadline` and a runtime timer change each time.
 - **Evidence.** 1.14% of connect (write side 0.64, read side 0.50), plus part of `timers.adjust` (1.3%).
 - **Saving.** Refresh only when less than half the budget is left (WriteTimeout 30 s, ExchangeReadTimeout 15 s). Nearly every set goes: about 1.0–1.5 cores, inferred.
@@ -1241,6 +1251,10 @@ a fixed number of branches (or reuses one prepared plan).
 and drops `expire` events after Redis pushed them (`redis.go:753`, :883-884): 27.1k/s (n 29.0k). Saving about 0.9
 Redis cores, softirq, connect's drain. First label the counter by pattern; then set TTLs once at creation or on a
 companion key outside the patterns. Test: a TTL refresh of a subscribed key produces no message.
+*12-18:* the ignored count is labelled by pattern (`pattern`, without the keyspace prefix), and a peer's metadata
+update keeps its TTL with SET KEEPTTL instead of SET PX of its own remaining TTL. The likely largest source is the
+peer heartbeat: every 75 s it moves each connected client peer's `{np_*}p:*` TTL, and that key's expiry is how peers
+see a device go offline. So fewer events there move that timing. The owner decides once the labelled split is in.
 
 **4. The proxies' network list.** `GET /network/proxies` (`model/network_client_model.go:2849`, query :2969) reads
 307 rows a call: 54.6 calls/s (34.3 in n), 16.4 ms and 8,480 hits a call (24.5, 12.6k), 463k hits/s (9%), 0.89 on a

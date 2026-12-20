@@ -145,13 +145,37 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // triggers. Then the usage archive's capture that leaves no copy of a
 // zero-byte snapshot, 1072 (db_provider_usage_archive.go), a function body
 // only; the release that ships with it deletes zero-usage contracts at close,
-// which a head without it would archive, so it takes no allowance. Binaries
-// require the full head 1072. Pinned to this list: whoever appends migration
-// 1073 updates this test, and decides there whether binaries with it run
-// against a head without it.
+// which a head without it would archive, so it takes no allowance. Then what a
+// wallet challenge was issued for and to which network, 1073
+// (wallet_auth_challenge_binding_schema.go), two nullable columns that every
+// challenge the api that ships with it issues writes and every use reads; a
+// head without them refuses every wallet challenge, so it takes no allowance.
+// Then the partial index of the paid sweeps, 1074
+// (db_sweep_payment_paid_index.go): an index the operator prepares on Main
+// first, which no statement names, so it takes no allowance. Then the index
+// diet's record of the operator's drop of
+// transfer_escrow_sweep_payment_contract, 1075 (db_index_diet_migrations.go),
+// a DROP INDEX CONCURRENTLY IF EXISTS that no binary reads and that finds
+// nothing on Main; it takes no allowance. Then a parent's active children by
+// the parent, 1076 (db_network_client_active_child_index.go), an index built
+// online, which the descendant walk of the release that ships with it reads;
+// that walk reads the parents' devices while the index is missing or invalid,
+// but a head without it leaves every walk on the devices' history, so it
+// takes no allowance. Then the network ban warnings, 1077
+// (network_ban_warning_schema.go): a new empty table that every hosted proxy
+// SMTP attempt of the proxy that ships with it writes, warning a network
+// before a ban; a head without it fails every such record, so it takes no
+// allowance. Then agents as customers, 1078 (agent_accounts_schema.go): new
+// empty tables (an agent's sign-up, agent keys' policies, the clients they
+// open, per-key day usage, x402 purchases and x402 Team periods) that the api
+// that ships with them reads and writes on every agent sign-up, agent key,
+// x402 purchase and client data usage drain; a head without them fails those,
+// so it takes no allowance. Binaries require the full head 1078. Pinned to
+// this list: whoever appends migration 1079 updates this test, and decides
+// there whether binaries with it run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1072 || required != 1072 {
-		t.Fatalf("%d migrations require head %d, want 1072 requiring 1072", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1078 || required != 1078 {
+		t.Fatalf("%d migrations require head %d, want 1078 requiring 1078", count, required)
 	}
 }
 

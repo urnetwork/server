@@ -280,7 +280,7 @@ var migrationArtifacts = migrationCatalogValue(func() []migrationArtifact {
 		{name: "transfer_escrow_balance_contract", requiredVersion: 594, removedVersion: server.IndexDietMigrationVersion(server.IndexDietEscrowBalanceIndexDrop), rowColumn: 7},
 		{name: "account_payment.contract_retention_cursor+pending", requiredVersion: 595, rowColumn: 8},
 		{name: "account_payment_contract_retention_pending", requiredVersion: 596, rowColumn: 9},
-		{name: "transfer_escrow_sweep_payment_contract", requiredVersion: 597, rowColumn: 10},
+		{name: "transfer_escrow_sweep_payment_contract", requiredVersion: 597, removedVersion: server.IndexDietMigrationVersion(server.IndexDietSweepPaymentContractIndexDrop), rowColumn: 10},
 		{name: "migration_catalog", requiredVersion: 599, rowColumn: 11},
 		{name: "transfer_escrow_unsettled_balance_contract", requiredVersion: 601, rowColumn: 12},
 		{name: "client_reliability_running_window.degraded_classification_version", requiredVersion: 602, rowColumn: 13},

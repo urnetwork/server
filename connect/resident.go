@@ -639,6 +639,11 @@ type ExchangeSettings struct {
 
 	ForwardEnforceActiveContracts bool
 
+	// How long a positive contract-hole lease stays fresh for packet
+	// allowance, refreshed in the background at half of it, and never past
+	// the lease's own deadline (resident_contract_manager.go). A close this
+	// process applies drops the pair at once; a close elsewhere is seen at
+	// the next refresh. 30 s (owner, 2026-12-18; CPUOPT20.md §1), was 5 s.
 	ContractManagerCheckTimeout time.Duration
 	// Retained for settings compatibility only; ignored. Packet allowance is
 	// always Redis-only, even if a caller keeps this obsolete flag enabled.
@@ -812,6 +817,10 @@ func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 			ResubscribeTimeout:      5 * time.Second,
 			TopologyRefreshInterval: 60 * time.Second,
 			ResyncSpreadTimeout:     30 * time.Second,
+			// half of session.SessionRevocationEventTtl
+			SessionRevocationSweepWindow:    30 * time.Minute,
+			SessionRevocationSweepBatchSize: 256,
+			SessionRevocationSweepTimeout:   2 * time.Second,
 		},
 		ClientRemovedNotices:      *model.DefaultClientRemovedNoticeSettings(),
 		ClientCloseBatchSize:      512,
@@ -840,7 +849,7 @@ func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 		DrainMigrateBroadcastTimeout: 10 * time.Second,
 		DrainStragglerSweepTimeout:   2 * time.Minute,
 
-		ContractManagerCheckTimeout: 5 * time.Second,
+		ContractManagerCheckTimeout: 30 * time.Second,
 
 		StreamPollTimeout: 60 * time.Second,
 
@@ -889,6 +898,19 @@ type KeyEventDeliverySettings struct {
 	// a (re)subscribe resyncs every registration; the resyncs are trickled
 	// over this window so they do not stampede the registry
 	ResyncSpreadTimeout time.Duration
+	// a resync rechecks the session leases of only the networks whose
+	// revocation event key exists, when the last completed sweep started less
+	// than this long before (key_event_resync.go). Past it, every lease is
+	// rechecked. It is capped at half of session.SessionRevocationEventTtl, so
+	// a revocation since that sweep still shows; non-positive rechecks every
+	// lease
+	SessionRevocationSweepWindow time.Duration
+	// networks read in one pipelined round trip of a sweep; non-positive reads
+	// one a round trip
+	SessionRevocationSweepBatchSize int
+	// the longest a sweep's round trip may take; the networks of one that does
+	// not answer in time have their leases rechecked
+	SessionRevocationSweepTimeout time.Duration
 }
 
 const defaultKeyEventCorrectivePollInterval = 5 * time.Minute
@@ -950,6 +972,9 @@ type Exchange struct {
 	// Nil in production; registration tests wait for a resident's teardown,
 	// its peer registration cleanup included, to finish.
 	afterResidentTeardownForTest func(*Resident)
+	// Nil in production; teardown tests observe when a resident's teardown
+	// starts to wait for its registration heartbeat to stop.
+	beforeResidentRegistrationRefreshJoinForTest func(*Resident)
 	// Nil in production; refresh tests replace a resident's registration
 	// refresh and observe when each one comes.
 	refreshResidentRegistrationForTest func(*Resident) bool
@@ -1137,7 +1162,7 @@ func newExchange(
 		// one shared key-event subscriber per exchange (PEERSSTREAMS2.md §5.1):
 		// residents register their listeners with it in `Resident.Run`
 		exchange.keyEventSubscriber = newKeyEventSubscriber(cancelCtx, &settings.KeyEventDelivery, settings.EnableStuckProviderRecycle)
-		// every client's removal notices, and those sent to this process: the
+		// the removal notices of the clients connected to this process: the
 		// process its transports' connection rows name, which in production
 		// is the exchange's host, service and block
 		exchange.clientRemovedNotices = model.NewClientRemovedNotices(
@@ -1293,8 +1318,8 @@ func (self *Exchange) NominateLocalResidentWithContext(
 
 // What a nomination carries beyond the resident to replace.
 type residentNominationArgs struct {
-	// the transport declared provide intent: its provider intent check decides
-	// the client limit (model.CanConnectNetworkPeer)
+	// the transport declared provide intent: the client limit never refuses it
+	// (model.CanConnectNetworkPeer)
 	provideIntent bool
 	// the move whose intent this nomination takes over by (MOVE.md §5.3);
 	// zero for an ordinary nomination
@@ -1380,11 +1405,10 @@ func (self *Exchange) nominateLocalResident(
 	}
 
 	// Refuse to nominate a resident for a client that would push the network past
-	// its limit, which keeps the client from becoming active. An intent provider
-	// is judged by its provider intent check and a re-nomination of an
-	// already-connected client is not a new connection (see
-	// model.CanConnectNetworkPeer). This is a no-op while
-	// enforce_concurrent_clients is false in pro.yml.
+	// its limit, which keeps the client from becoming active. A declared
+	// provider is never refused, and a re-nomination of an already-connected
+	// client is not a new connection (see model.CanConnectNetworkPeer). This is
+	// a no-op while enforce_concurrent_clients is false in pro.yml.
 	if !model.CanConnectNetworkPeer(admissionCtx, clientId, args.provideIntent) {
 		nominationRefusedCounter.WithLabelValues("concurrent_client_limit").Inc()
 		if glog.V(1) {
@@ -1484,6 +1508,8 @@ func (self *Exchange) nominateLocalResident(
 	// on the nomination hot path melted pubsub under connection churn and
 	// hung nominations against memory-full redis nodes). The heartbeat below
 	// maintains and re-adds the registration for the resident's lifetime.
+	// Closed when the heartbeat loop returns.
+	registrationRefreshDone := make(chan struct{})
 	go server.HandleError(func() {
 		defer self.residentWorkers.Done()
 		defer func() {
@@ -1496,6 +1522,16 @@ func (self *Exchange) nominateLocalResident(
 			if afterTeardown := self.afterResidentTeardownForTest; afterTeardown != nil {
 				defer afterTeardown(resident)
 			}
+			// The heartbeat stops before the registration goes. It runs on its
+			// own goroutine, and one on its way when the resident ended would
+			// add the registration back after the removal below, holding the
+			// client's slot of the network's limit until the registration's
+			// ttl. The resident is closed, so the loop returns at once and a
+			// heartbeat's call ends with the resident's context.
+			if beforeJoin := self.beforeResidentRegistrationRefreshJoinForTest; beforeJoin != nil {
+				beforeJoin(resident)
+			}
+			<-registrationRefreshDone
 			// RemoveNetworkPeer no-ops (no publish) when this resident never
 			// registered, so churny residents that died before announcing
 			// emit nothing here.
@@ -1543,6 +1579,7 @@ func (self *Exchange) nominateLocalResident(
 	})
 	go server.HandleError(resident.runIdleWatcher)
 	go server.HandleError(func() {
+		defer close(registrationRefreshDone)
 		self.runResidentRegistrationRefresh(resident)
 	})
 	if afterStarted := self.afterResidentWorkersStartedForTest; afterStarted != nil {
@@ -3840,8 +3877,8 @@ type ResidentTransport struct {
 // How the connection behind a resident transport is admitted against the
 // network's concurrent client limit.
 type ResidentTransportAdmission struct {
-	// the connection declared provide intent: its provider intent check decides
-	// the client limit (model.CanConnectNetworkPeer)
+	// the connection declared provide intent: the client limit never refuses
+	// it (model.CanConnectNetworkPeer)
 	ProvideIntent bool
 	// called when a nomination is refused for the concurrent client limit, so
 	// the connection closes with the client limit exceeded signal. It must not
@@ -4929,8 +4966,13 @@ func newResidentDuringAdmission(
 		exchange.settings,
 	)
 
+	// a contract this resident's client closes drops the pair's cached packet
+	// allowance in this process's residents of it (dropContractAllowance)
 	residentController := newResidentController(
-		model.WithContractOriginNotifications(cancelCtx, exchange.contractOriginNotifications),
+		model.WithContractHoleRevocationListener(
+			model.WithContractOriginNotifications(cancelCtx, exchange.contractOriginNotifications),
+			exchange.dropContractAllowance,
+		),
 		clientId,
 		residentContractManager,
 		exchange.settings,

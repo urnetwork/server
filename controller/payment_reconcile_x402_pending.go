@@ -234,6 +234,9 @@ func x402ReconcileGrant(run *paymentReconcileRun, networkId server.Id, sku *X402
 	if sku.Pro {
 		return x402GrantProMonthFunc(run.connOwner, run.clientSession.Ctx, networkId, sku, netRevenue, settleResponse, nil)
 	}
+	if x402AgentSku(sku) {
+		return x402GrantAgentSkuFunc(run.connOwner, run.clientSession.Ctx, networkId, sku, netRevenue, settleResponse, nil)
+	}
 	return x402GrantDataFunc(run.connOwner, run.clientSession.Ctx, networkId, sku, netRevenue, settleResponse, nil)
 }
 

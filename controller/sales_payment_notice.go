@@ -910,9 +910,12 @@ func x402SalesNotice(networkId server.Id, sku *X402Sku, settleResponse *X402Sett
 		Amount:    "not reported",
 		Method:    "x402 USDC",
 	}
-	if sku.Pro {
+	switch {
+	case sku.Pro:
 		notice.Item = model.SalesProItem(model.PlanMonthly)
-	} else {
+	case x402AgentSku(sku):
+		notice.Item = x402AgentSkuSalesItem(sku)
+	default:
 		notice.Item = model.SalesDataItem(sku.ByteCount)
 	}
 	if atomic, ok := new(big.Int).SetString(usdToAtomic(sku.PriceUsd), 10); ok && 0 < sku.PriceUsd {
