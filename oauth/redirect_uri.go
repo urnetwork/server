@@ -33,8 +33,9 @@ import (
 // app belongs here: a scheme the browser or the operating system handles
 // itself never does.
 var allowedPrivateUseSchemes = map[string]bool{
-	// WorkBuddy's mcp connector
-	"workbuddy": true,
+	// WorkBuddy's mcp connector, and its AI app's (owner 2026-12-20)
+	"workbuddy":    true,
+	"workbuddy-ai": true,
 }
 
 // Reports why a redirect uri may not be used by a client of the application

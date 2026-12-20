@@ -49,6 +49,7 @@ func TestRegisterClientRefusesSchemesTheBrowserRuns(t *testing.T) {
 			"http://127.0.0.1:8976/callback",
 			"com.example.app:/oauth/callback",
 			"workbuddy://workbuddy/mcp/custom-mcp%3Aurnetwork/oauth/callback",
+			"workbuddy-ai://workbuddy/mcp/custom-mcp%3Aurnetwork/oauth/callback",
 		} {
 			client, _, err := RegisterClient(ctx, &clientMetadataDocument{
 				RedirectUris: []string{redirectUri},
