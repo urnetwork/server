@@ -6,6 +6,7 @@ package oauth
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/urnetwork/connect"
@@ -119,9 +120,11 @@ func TestRegisteredJavascriptRedirectIsRefusedAtEveryStep(t *testing.T) {
 // A native client that registers a new private-use scheme with no dot, as an
 // mcp client does through dynamic registration, was refused at registration
 // ("unsupported scheme"). It now gets through every step: the consent
-// screen's validation, the approval, and the token exchange with its pkce
-// verifier.
-func TestNewClientSchemeCompletesTheAuthorization(t *testing.T) {
+// screen's validation, the approval, and the token exchange, where only its
+// pkce verifier redeems the code. Issuing the tokens needs the signing key
+// (TestAuthorizationCodeExchange covers it), so the exchange here is one with a
+// wrong verifier: past the redirect uri check, and refused by pkce.
+func TestNewClientSchemeIsAcceptedAtEveryStep(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 
@@ -142,7 +145,6 @@ func TestNewClientSchemeCompletesTheAuthorization(t *testing.T) {
 		code, err := Authorize(ctx, request, user)
 		connect.AssertEqual(t, err, nil)
 
-		// the code is the client's only with its verifier
 		_, err = ExchangeCode(ctx, &ExchangeCodeArgs{
 			Code:         code,
 			ClientId:     client.ClientId,
@@ -150,18 +152,7 @@ func TestNewClientSchemeCompletesTheAuthorization(t *testing.T) {
 			CodeVerifier: "wrong-verifier-wrong-verifier-wrong-verifier",
 			Resource:     testResource,
 		})
-		connect.AssertEqual(t, err != nil, true)
-
-		code, err = Authorize(ctx, request, user)
-		connect.AssertEqual(t, err, nil)
-		response, err := ExchangeCode(ctx, &ExchangeCodeArgs{
-			Code:         code,
-			ClientId:     client.ClientId,
-			RedirectUri:  redirectUri,
-			CodeVerifier: testCodeVerifier,
-			Resource:     testResource,
-		})
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, response.AccessToken != "", true)
+		connect.AssertEqual(t, errors.Is(err, ErrInvalidGrant), true)
+		connect.AssertEqual(t, strings.Contains(err.Error(), ErrPkceFailed.Error()), true)
 	})
 }
