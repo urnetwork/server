@@ -948,10 +948,24 @@ type X402PaymentError struct {
 	// for a failed settlement: its response, in the payment's version
 	version    int
 	settlement *x402SettlementResponse
+	// for a settlement the facilitator broadcast and could not confirm: its
+	// answer, recorded for the network it was for (x402RecordSettlementPending)
+	pending *X402SettleResponse
 }
 
 func (self *X402PaymentError) Error() string {
 	return self.Message
+}
+
+// The settlement of a payment error for a settlement the facilitator
+// broadcast and could not confirm, or nil for any other error. The money may
+// still move, and the reconciler grants it once its chain confirms it.
+func x402PendingSettlement(err error) *X402SettleResponse {
+	paymentError := &X402PaymentError{}
+	if !errors.As(err, &paymentError) {
+		return nil
+	}
+	return paymentError.pending
 }
 
 // SettlementResponse is the failed settlement's SettlementResponse, in the
@@ -1197,10 +1211,26 @@ type x402SettledPayment struct {
 	settleResponse *X402SettleResponse
 }
 
+// A payment matched to the terms of its sku and verified by the facilitator,
+// not yet settled: nothing has moved.
+type x402VerifiedPayment struct {
+	sku            *X402Sku
+	terms          *X402Terms
+	prepared       *x402PreparedPayment
+	verifyResponse *X402VerifyResponse
+}
+
+// The paying wallet, as the facilitator reported it at verify.
+func (self *x402VerifiedPayment) payer() string {
+	if self.verifyResponse == nil {
+		return ""
+	}
+	return self.verifyResponse.Payer
+}
+
 // Verifies and settles payment for sku against the terms resource quotes.
 // From the settle on, the money can move. A settlement the facilitator could
-// not confirm is recorded for networkId, which is nil for a sign-up whose
-// network does not exist yet (the reconciler then records it for support).
+// not confirm is recorded for networkId.
 func x402SettlePayment(
 	ctx context.Context,
 	networkId *server.Id,
@@ -1209,6 +1239,28 @@ func x402SettlePayment(
 	sku *X402Sku,
 	resource string,
 ) (*x402SettledPayment, error) {
+	verified, err := x402VerifyPayment(ctx, networkId, payment, purchase, sku, resource)
+	if err != nil {
+		return nil, err
+	}
+	return x402SettleVerifiedPayment(ctx, networkId, verified)
+}
+
+// Matches payment to the terms resource quotes for sku and has the
+// facilitator verify it. Nothing moves: a purchase that makes what it buys
+// (a paid agent sign-up's network, agent_signup.go; an agent's purchase with
+// no account, x402_agent_purchase.go) verifies first, makes it, and settles
+// only then (x402SettleVerifiedPayment), so a payment never settles for
+// something that was not made. networkId is the buyer's, or nil before its
+// network exists, and is only logged here.
+func x402VerifyPayment(
+	ctx context.Context,
+	networkId *server.Id,
+	payment string,
+	purchase *X402PurchaseArgs,
+	sku *X402Sku,
+	resource string,
+) (*x402VerifiedPayment, error) {
 	// rebuild the terms we would have quoted, so the payment is checked against OUR
 	// price and OUR merchant address -- never against anything the agent supplied
 	terms, err := X402TermsFor(resource, sku.SkuId, "")
@@ -1252,6 +1304,28 @@ func x402SettlePayment(
 		}
 	}
 
+	return &x402VerifiedPayment{
+		sku:            sku,
+		terms:          terms,
+		prepared:       prepared,
+		verifyResponse: verifyResponse,
+	}, nil
+}
+
+// Settles a verified payment: from here on the money can move. A settlement
+// the facilitator could not confirm is recorded for networkId
+// (x402RecordSettlementPending), and its error carries the settlement
+// (x402PendingSettlement).
+func x402SettleVerifiedPayment(
+	ctx context.Context,
+	networkId *server.Id,
+	verified *x402VerifiedPayment,
+) (*x402SettledPayment, error) {
+	sku := verified.sku
+	terms := verified.terms
+	prepared := verified.prepared
+	verifyResponse := verified.verifyResponse
+
 	// From the settle on, the money can move whatever the agent does, so the
 	// settlement, the grant and the record of a grant that failed run on a
 	// context the request's end does not cancel. Each keeps its own bound: the
@@ -1289,6 +1363,7 @@ func x402SettlePayment(
 			Terms:      terms,
 			version:    prepared.version,
 			settlement: x402SettlementFor(prepared.version, settleResponse, settleResponse.Network, verifyResponse.Payer),
+			pending:    settleResponse,
 		}
 	}
 	if !settleResponse.Success {
@@ -1470,29 +1545,45 @@ func x402GrantSettled(
 		return err
 	}
 	if err != nil {
-		glog.Errorf(
-			"[x402]SETTLED BUT NOT GRANTED network=%s sku=%s tx=%s err=%s\n",
-			networkId, sku.SkuId, settleResponse.Transaction, err,
-		)
-		recordErr := addPaymentReconciliationEvent(nil, ctx, &model.PaymentReconciliationEvent{
-			// a fresh provenance id, like the other webhook-time events
-			RunId:     server.NewId(),
-			Store:     model.SubscriptionMarketX402,
-			NetworkId: &networkId,
-			Action:    model.PaymentReconcileActionSettledNotGranted,
-			Evidence:  settleResponse.Transaction,
-			Details:   x402SettledNotGrantedDetails(sku, settleResponse, err),
-		})
-		if recordErr != nil {
-			// the log line above is now the only record
-			glog.Errorf(
-				"[x402]SETTLED BUT NOT GRANTED tx=%s could not be recorded for the reconciler: %s\n",
-				settleResponse.Transaction, recordErr,
-			)
-		}
+		x402RecordSettledNotGranted(ctx, networkId, sku, settleResponse, err)
 		return fmt.Errorf("x402 grant failed after settlement: %w", err)
 	}
 	return nil
+}
+
+// Records a settled payment that bought nothing yet for networkId, keyed by
+// its settle transaction, as a settled_not_granted reconciliation event: the
+// payment reconciler grants it from there (idempotent on the transaction),
+// and until it does the payment counts on the x402 rail of
+// urnetwork_subscription_payments_uncredited (PaymentsUncredited). A record
+// that cannot be written leaves the log line as the only trace.
+func x402RecordSettledNotGranted(
+	ctx context.Context,
+	networkId server.Id,
+	sku *X402Sku,
+	settleResponse *X402SettleResponse,
+	err error,
+) {
+	glog.Errorf(
+		"[x402]SETTLED BUT NOT GRANTED network=%s sku=%s tx=%s err=%s\n",
+		networkId, sku.SkuId, settleResponse.Transaction, err,
+	)
+	recordErr := addPaymentReconciliationEvent(nil, context.WithoutCancel(ctx), &model.PaymentReconciliationEvent{
+		// a fresh provenance id, like the other webhook-time events
+		RunId:     server.NewId(),
+		Store:     model.SubscriptionMarketX402,
+		NetworkId: &networkId,
+		Action:    model.PaymentReconcileActionSettledNotGranted,
+		Evidence:  settleResponse.Transaction,
+		Details:   x402SettledNotGrantedDetails(sku, settleResponse, err),
+	})
+	if recordErr != nil {
+		// the log line above is now the only record
+		glog.Errorf(
+			"[x402]SETTLED BUT NOT GRANTED tx=%s could not be recorded for the reconciler: %s\n",
+			settleResponse.Transaction, recordErr,
+		)
+	}
 }
 
 // x402SettledNotGrantedDetails is what the reconciler needs to retry the grant
@@ -1713,6 +1804,13 @@ const (
 	x402SettleTransactionUsedMessage = "x402 payment already used: its settlement was granted to another account. Write to support@ur.io with the transaction if it was yours"
 	x402SettleTransactionUsedReason  = "payment_already_used"
 )
+
+// Whether err is a purchase's refusal of a settle transaction another network
+// was granted, or first recorded for (x402GrantSettledPayment).
+func x402SettleTransactionUsedError(err error) bool {
+	paymentError := &X402PaymentError{}
+	return errors.As(err, &paymentError) && paymentError.Reason == x402SettleTransactionUsedReason
+}
 
 // The reconciliation events that record a settle transaction for the network
 // that presented it before any grant: the settlement the facilitator could

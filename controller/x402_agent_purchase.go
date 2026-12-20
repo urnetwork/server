@@ -13,12 +13,22 @@ package controller
 //	             in the body, the v2 terms declaring the Bazaar's discovery
 //	             extension and the service's metadata, a PNG icon among it
 //	a payment    within the paid sign-ups' daily budget (refused before payment
-//	             when it is reached), the payment settles; an agent-only network
-//	             is made, bound to the paying wallet, once per settle
-//	             transaction (model.CreateX402AgentNetwork); the sku is granted
-//	             to it; and the answer carries its seedphrase and an agent key,
-//	             once. A replay of the payment makes nothing and is refused 409,
-//	             naming the network it made and no key
+//	             when it is reached), the payment is verified; an agent-only
+//	             network is made, bound to the paying wallet
+//	             (model.CreateX402AgentNetwork); only then does the payment
+//	             settle, and its settle transaction is bound to the network,
+//	             once (model.BindX402AgentNetworkTransaction); the sku is
+//	             granted to it; and the answer carries its seedphrase and an
+//	             agent key, once. A replay of the payment binds nothing and is
+//	             refused 409, naming the network it made and no key
+//
+// Paid means delivered: a network that cannot be made takes no money, as the
+// payment has not settled yet. Once the money moved there is a network: a
+// step after the settle that fails or panics leaves the payment recorded for
+// the network (settled_not_granted, which the payment reconciler grants), and
+// the agent still gets the network's seedphrase. A payment that does not
+// settle leaves its network unbound and unanswered. Before, the payment
+// settled first, and a create that panicked left it taken with no record.
 //
 // Agents are offered the Team month, data packs and compute credit, never the
 // Pro month (owner 2026-12-18: "agents don't buy UR pro. They buy teams with
@@ -32,6 +42,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -92,9 +103,12 @@ func x402AgentPreAuthSkus() []*X402Sku {
 // once.
 type X402AgentPurchaseResult struct {
 	*X402PurchaseResult
-	// false when the grant failed after the payment settled: the reconciler
-	// grants it from its record
-	Granted        bool                      `json:"granted"`
+	// false when the grant failed after the payment settled, or the
+	// settlement is pending: the reconciler grants it from its record
+	Granted bool `json:"granted"`
+	// the facilitator broadcast the transaction and could not confirm it: it
+	// is granted to the network once its chain confirms it
+	Pending        bool                      `json:"pending,omitempty"`
 	CreatedNetwork *X402AgentPurchaseNetwork `json:"created_network,omitempty"`
 	// shown once: the agent key, and the network's seedphrase, its account's
 	// recovery
@@ -332,102 +346,180 @@ func x402UnauthenticatedPurchase(w http.ResponseWriter, r *http.Request, purchas
 		return
 	}
 
-	settled, err := x402SettlePayment(r.Context(), nil, payment, purchase, sku, resource)
+	// verified only: the payment settles once its network committed, so a
+	// create that fails or panics takes no money
+	verified, err := x402VerifyPayment(r.Context(), nil, payment, purchase, sku, resource)
 	if err != nil {
 		model.CountAgentSignup(model.AgentSignupResultPaidPaymentRefused)
 		glog.Infof("[agent]x402 purchase without an account failed: %s\n", err)
 		writeX402PurchaseError(w, err)
 		return
 	}
-	// the money moved: what follows runs whatever the agent does
-	ctx := context.WithoutCancel(r.Context())
-	settleResponse := settled.settleResponse
-	payer := settleResponse.Payer
-	if payer == "" && settled.verifyResponse != nil {
-		payer = settled.verifyResponse.Payer
-	}
-
-	network, replay, err := model.CreateX402AgentNetwork(ctx, settleResponse.Transaction, payer, settleResponse.Network, server.NowUtc())
-	if replay {
-		x402CountPayment(settled.prepared.version, "already_used")
-		// a retried settlement is answered the network it made, and no second
-		// key (§51.25): the key and the seedphrase were answered once
-		replayAnswer := &x402AgentReplayResult{
-			Error:  "This payment was used already: it made its network once, and the network's key was answered then.",
-			Reason: "already_used",
-		}
-		if network != nil {
-			replayAnswer.CreatedNetwork = &X402AgentPurchaseNetwork{
-				NetworkId:   network.NetworkId,
-				NetworkName: network.NetworkName,
-				AgentOnly:   true,
-			}
-		}
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusConflict)
-		json.NewEncoder(w).Encode(replayAnswer)
-		return
-	}
+	network, err := model.CreateX402AgentNetwork(r.Context(), verified.payer(), verified.prepared.network, server.NowUtc())
 	if err != nil {
-		glog.Errorf("[agent]SETTLED BUT NO NETWORK sku=%s tx=%s network=%s: %s\n", sku.SkuId, settleResponse.Transaction, settleResponse.Network, err)
-		if recordErr := addPaymentReconciliationEvent(nil, ctx, &model.PaymentReconciliationEvent{
-			RunId:    server.NewId(),
-			Store:    model.SubscriptionMarketX402,
-			Action:   model.PaymentReconcileActionSettledNotGranted,
-			Evidence: settleResponse.Transaction,
-			Details:  x402SettledNotGrantedDetails(sku, settleResponse, err),
-		}); recordErr != nil {
-			glog.Errorf("[agent]settled payment %s could not be recorded: %s\n", settleResponse.Transaction, recordErr)
-		}
-		http.Error(w, fmt.Sprintf(
-			"The payment settled (transaction %s on %s) but no network was made. Do not pay again: write to support@ur.io with the transaction.",
-			settleResponse.Transaction, settleResponse.Network,
-		), http.StatusBadGateway)
+		glog.Errorf("[agent]x402 purchase without an account: no network was made, so nothing was charged: %s\n", err)
+		http.Error(w, "No network could be made, so nothing was charged. Try again.", http.StatusServiceUnavailable)
 		return
 	}
 
+	// the money can move from the settle on: what follows runs whatever the
+	// agent does
+	ctx := context.WithoutCancel(r.Context())
+	networkId := network.NetworkId
+	settled, err := x402SettleVerifiedPayment(ctx, &networkId, verified)
+	var settleResponse *X402SettleResponse
+	if err == nil {
+		settleResponse = settled.settleResponse
+	} else if settleResponse = x402PendingSettlement(err); settleResponse == nil {
+		// nothing moved: the network stays unbound, its credentials never
+		// answered
+		model.CountAgentSignup(model.AgentSignupResultPaidPaymentRefused)
+		glog.Infof("[agent]x402 purchase without an account: the payment did not settle; network %s is not answered: %s\n", networkId, err)
+		writeX402PurchaseError(w, err)
+		return
+	}
+	// else broadcast and not confirmed: recorded for the network
+	// (x402RecordSettlementPending), which the reconciler grants once its
+	// chain confirms it, so the agent gets the network it pays for
+
+	// The money moved, or may, and there is a network for it: from here a
+	// step that fails or panics leaves the payment recorded for the network,
+	// and the agent gets the network's credentials.
+	var madeBy *model.X402AgentNetwork
+	replay := false
+	x402AgentPurchaseStep(networkId, "the settle transaction's binding", func() {
+		madeBy, replay = model.BindX402AgentNetworkTransaction(ctx, networkId, settleResponse.Transaction)
+	})
+	if replay {
+		x402CountPayment(verified.prepared.version, "already_used")
+		x402AnswerAgentPurchaseReplay(w, networkId, settleResponse, madeBy)
+		return
+	}
+
+	granted := false
+	if settled != nil {
+		usedElsewhere := false
+		if grantFailed := x402AgentPurchaseStep(networkId, "the grant", func() {
+			_, err := x402GrantSettledPayment(ctx, networkId, purchase, settled)
+			switch {
+			case err == nil:
+				granted = true
+			case x402SettleTransactionUsedError(err):
+				// another network's, though its binding did not say so (the
+				// binding failed): a replay all the same
+				usedElsewhere = true
+			default:
+				// recorded for the reconciler by the grant; the network stands
+				glog.Errorf("[agent]x402 network %s: the grant of %s failed after settlement: %s\n", networkId, sku.SkuId, err)
+			}
+		}); grantFailed {
+			// paid, with the network there: the reconciler grants it
+			x402RecordSettledNotGranted(ctx, networkId, sku, settleResponse, errors.New("the grant panicked after settlement"))
+		}
+		if usedElsewhere {
+			x402AnswerAgentPurchaseReplay(w, networkId, settleResponse, nil)
+			return
+		}
+	}
+	model.CountAgentSignup(model.AgentSignupResultPaid)
+	x402AnswerAgentPurchase(w, ctx, sku, network, verified, settleResponse, granted)
+}
+
+// Answers a payment whose settle transaction made another network, or bought
+// anything before: refused 409, naming the network it made (madeBy, nil when
+// it made none) and no key (§51.25). The network made for this request stays
+// unbound and unanswered.
+func x402AnswerAgentPurchaseReplay(w http.ResponseWriter, networkId server.Id, settleResponse *X402SettleResponse, madeBy *model.X402AgentNetwork) {
+	glog.Infof("[agent]x402 purchase without an account: settle transaction %s was used already; network %s is not answered\n", settleResponse.Transaction, networkId)
+	replayAnswer := &x402AgentReplayResult{
+		Error:  "This payment was used already: it made its network once, and the network's key was answered then.",
+		Reason: "already_used",
+	}
+	if madeBy != nil {
+		replayAnswer.CreatedNetwork = &X402AgentPurchaseNetwork{
+			NetworkId:   madeBy.NetworkId,
+			NetworkName: madeBy.NetworkName,
+			AgentOnly:   true,
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusConflict)
+	json.NewEncoder(w).Encode(replayAnswer)
+}
+
+// Runs one step of an agent's purchase after its payment settled: a step that
+// panics is logged, and failed is true.
+func x402AgentPurchaseStep(networkId server.Id, step string, do func()) (failed bool) {
+	server.HandleError(do, func(err error) {
+		failed = true
+		glog.Errorf("[agent]x402 network %s: %s failed after settlement: %s\n", networkId, step, err)
+	})
+	return
+}
+
+// Answers an agent's purchase with no account whose payment settled, or was
+// broadcast (settleResponse): the network it made, its seedphrase and a key
+// minted for it, once. A key that cannot be minted leaves the seedphrase to
+// sign in with.
+func x402AnswerAgentPurchase(
+	w http.ResponseWriter,
+	ctx context.Context,
+	sku *X402Sku,
+	network *model.X402AgentNetwork,
+	verified *x402VerifiedPayment,
+	settleResponse *X402SettleResponse,
+	granted bool,
+) {
+	networkId := network.NetworkId
+	payer := settleResponse.Payer
+	if payer == "" {
+		payer = verified.payer()
+	}
 	answer := &X402AgentPurchaseResult{
+		X402PurchaseResult: &X402PurchaseResult{
+			Complete:    granted,
+			SkuId:       sku.SkuId,
+			Pro:         sku.Pro,
+			ByteCount:   sku.ByteCount,
+			Kind:        sku.Kind,
+			Transaction: settleResponse.Transaction,
+			Network:     settleResponse.Network,
+			Payer:       payer,
+			X402Version: verified.prepared.version,
+		},
+		Granted: granted,
 		CreatedNetwork: &X402AgentPurchaseNetwork{
-			NetworkId:   network.NetworkId,
+			NetworkId:   networkId,
 			NetworkName: network.NetworkName,
 			AgentOnly:   true,
 		},
 		Seedphrase: network.Seedphrase,
 		NextStep:   "Keep the api_key and the seedphrase: neither is shown again. Sign in with the key as Authorization: Bearer <api_key>, or exchange it at /oauth/token (grant_type client_credentials, client_id urn_agent_<api_key_id>) for the hosted MCP.",
 	}
-	result, err := x402GrantSettledPayment(ctx, network.NetworkId, purchase, settled)
-	if err != nil {
-		// recorded for the reconciler by the grant; the network stands
-		glog.Errorf("[agent]x402 network %s: the grant of %s failed after settlement: %s\n", network.NetworkId, sku.SkuId, err)
-		result = &X402PurchaseResult{
-			SkuId:       sku.SkuId,
-			Kind:        sku.Kind,
-			Transaction: settleResponse.Transaction,
-			Network:     settleResponse.Network,
-			Payer:       payer,
-			X402Version: settled.prepared.version,
-		}
-	} else {
-		answer.Granted = true
+	if settleResponse.pending() {
+		answer.Pending = true
 	}
-	answer.X402PurchaseResult = result
 
-	apiKeyId, apiKey, err := model.CreateAgentKeyForNetwork(ctx, network.NetworkId, "x402", nil)
-	if err != nil {
-		glog.Errorf("[agent]x402 network %s: its key was not minted: %s\n", network.NetworkId, err)
-		answer.NextStep = "The network was made and its key was not: sign in with the seedphrase and mint a key at POST /account/api-key. Keep the seedphrase: it is not shown again."
-	} else {
+	minted := false
+	x402AgentPurchaseStep(networkId, "the key's mint", func() {
+		apiKeyId, apiKey, err := model.CreateAgentKeyForNetwork(ctx, networkId, "x402", nil)
+		if err != nil {
+			glog.Errorf("[agent]x402 network %s: its key was not minted: %s\n", networkId, err)
+			return
+		}
 		answer.ApiKeyId = apiKeyId.String()
 		answer.ApiKey = apiKey
+		minted = true
+	})
+	if !minted {
+		answer.NextStep = "The network was made and its key was not: sign in with the seedphrase and mint a key at POST /account/api-key. Keep the seedphrase: it is not shown again."
 	}
 	// the day's free data, as every new network gets it
-	server.HandleError(func() {
-		AddRefreshTransferBalance(ctx, network.NetworkId)
-	}, func(err error) {
-		glog.Errorf("[agent]x402 network %s: the day's free data: %s\n", network.NetworkId, err)
+	x402AgentPurchaseStep(networkId, "the day's free data", func() {
+		AddRefreshTransferBalance(ctx, networkId)
 	})
 
-	writeX402Settlement(w, settled.prepared.version, x402SettlementFor(settled.prepared.version, settleResponse, settleResponse.Network, payer))
+	writeX402Settlement(w, verified.prepared.version, x402SettlementFor(verified.prepared.version, settleResponse, settleResponse.Network, payer))
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	body, err := json.Marshal(answer)

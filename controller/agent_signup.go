@@ -14,8 +14,9 @@ package controller
 //	a payment      once the sign-up's wallet challenge (or seedphrase path) is
 //	               proven, and in place of the per-source limit, the paid
 //	               sign-ups' daily budget is checked and the payment is
-//	               verified and settled; the network is created, marked
-//	               agent_only and paid, and the sku is granted to it
+//	               verified; the network is created, marked agent_only and
+//	               paid; then the payment settles and the sku is granted to
+//	               the network (settleAgentPaidSignup)
 //
 // The budget is a setting (model.AgentSignupSettings.PaidDailyMax), counted
 // from network_agent across all sources, so no address is kept; a sign-up past
@@ -23,9 +24,14 @@ package controller
 // urnetwork_agent_signups_total{result="paid_budget_refused"}, the alarm's
 // series. A free agent sign-up is under today's per-source limit, unchanged.
 //
-// A payment that settled for a sign-up whose network was then not created is
-// recorded settled_not_granted with no network, which the reconciler records
-// for support (destination_unresolved), and the agent is told the transaction.
+// The payment settles only once the network committed (paid means
+// delivered). A sign-up that makes no network, whether refused (the wallet
+// has an account, the name is taken), failed or panicked, takes no money.
+// Once the money moved, there is a network to grant to: a grant that fails,
+// or a panic after the settle, is recorded settled_not_granted with the
+// network, and the payment reconciler grants it. Before, the payment settled
+// in the admission, before the network was created, and a create that
+// panicked left the payment taken with no record of it.
 
 import (
 	"context"
@@ -94,8 +100,9 @@ func agentSignupRefusalOf(err error) error {
 type agentPaidSignup struct {
 	purchase *X402PurchaseArgs
 	sku      *X402Sku
-	// set once the payment settled, by the paid admission
-	settled *x402SettledPayment
+	// set once the payment verified, by the paid admission: nothing has moved
+	// yet. It settles once the network committed (settleAgentPaidSignup).
+	verified *x402VerifiedPayment
 }
 
 // Prepares a paid agent sign-up: nil, nil for any other sign-up; an error for
@@ -152,57 +159,87 @@ func prepareAgentPaidSignup(networkCreate *model.NetworkCreateArgs, clientSessio
 				body:   &agentSignupPaymentBody{Error: "Paid agent sign-ups are at today's budget. Nothing was charged; try again after 00:00 UTC.", Reason: "paid_signup_budget"},
 			}
 		}
-		settled, err := x402SettlePayment(ctx, nil, payment, paid.purchase, sku, agentSignupResource)
+		// verified only: the payment settles once the network committed
+		// (settleAgentPaidSignup), so a sign-up that makes no network, refused
+		// or failed, takes no money
+		verified, err := x402VerifyPayment(ctx, nil, payment, paid.purchase, sku, agentSignupResource)
 		if err != nil {
 			model.CountAgentSignup(model.AgentSignupResultPaidPaymentRefused)
 			return agentSignupRefusalOf(err)
 		}
-		paid.settled = settled
+		paid.verified = verified
 		return nil
 	})
 	return paid, nil
 }
 
-// Grants a paid agent sign-up's sku to its new network, once the network
-// committed; or, when the payment settled and no network was made, records the
-// payment for support and says so.
-func finishAgentPaidSignup(paid *agentPaidSignup, result *model.NetworkCreateResult, clientSession *session.ClientSession) error {
-	if paid == nil || paid.settled == nil {
+// Settles a paid agent sign-up's verified payment once its network committed,
+// and grants the sku to the network. Nothing settles for a sign-up that made
+// no network: it was refused, failed or panicked before the network committed,
+// and no money moved.
+//
+//	settled, granted         the network, with its purchase
+//	settled, grant failed    the network, its purchase not granted: recorded
+//	                         for the reconciler with the network, which grants
+//	                         it (x402GrantSettled); a panic after the settle is
+//	                         recorded the same way
+//	broadcast, not confirmed the network, its purchase pending: recorded for
+//	                         the network (x402RecordSettlementPending), and
+//	                         granted once its chain confirms it
+//	not settled              refused as the payment's failure, as before the
+//	                         network existed: nothing was bought, and the
+//	                         network stands unpaid and is not answered
+//	another network's        the settle transaction was granted to another
+//	                         network already: refused 409, as a replay
+func settleAgentPaidSignup(paid *agentPaidSignup, result *model.NetworkCreateResult, clientSession *session.ClientSession) error {
+	if paid == nil || paid.verified == nil || result == nil || result.Network == nil {
 		return nil
 	}
-	ctx := clientSession.Ctx
-	settleResponse := paid.settled.settleResponse
-	if result == nil || result.Network == nil {
-		glog.Errorf(
-			"[agent]SETTLED BUT NO NETWORK sku=%s tx=%s network=%s: the sign-up failed after its payment settled\n",
-			paid.sku.SkuId, settleResponse.Transaction, settleResponse.Network,
-		)
-		details := x402SettledNotGrantedDetails(paid.sku, settleResponse, errors.New("the agent sign-up's network was not created"))
-		if err := addPaymentReconciliationEvent(nil, ctx, &model.PaymentReconciliationEvent{
-			RunId:    server.NewId(),
-			Store:    model.SubscriptionMarketX402,
-			Action:   model.PaymentReconcileActionSettledNotGranted,
-			Evidence: settleResponse.Transaction,
-			Details:  details,
-		}); err != nil {
-			glog.Errorf("[agent]settled sign-up payment %s could not be recorded: %s\n", settleResponse.Transaction, err)
-		}
-		return fmt.Errorf(
-			"409 The payment settled (transaction %s on %s) but the network was not created. Do not pay again: write to support@ur.io with the transaction.",
-			settleResponse.Transaction, settleResponse.Network,
-		)
-	}
-
 	networkId := result.Network.NetworkId
+	sku := paid.sku
+	// the money can move from the settle on, whatever the agent does
+	ctx := context.WithoutCancel(clientSession.Ctx)
+
+	settled, err := x402SettleVerifiedPayment(ctx, &networkId, paid.verified)
+	if err != nil {
+		if pending := x402PendingSettlement(err); pending != nil {
+			model.CountAgentSignup(model.AgentSignupResultPaid)
+			result.AgentPurchase = &model.NetworkCreateAgentPurchase{
+				SkuId:       sku.SkuId,
+				Transaction: pending.Transaction,
+				Network:     pending.Network,
+				Pending:     true,
+			}
+			return nil
+		}
+		model.CountAgentSignup(model.AgentSignupResultPaidPaymentRefused)
+		glog.Infof("[agent]paid sign-up %s: the payment did not settle, so nothing was bought; the network is not answered: %s\n", networkId, err)
+		return agentSignupRefusalOf(err)
+	}
+	settleResponse := settled.settleResponse
 	purchase := &model.NetworkCreateAgentPurchase{
-		SkuId:       paid.sku.SkuId,
+		SkuId:       sku.SkuId,
 		Transaction: settleResponse.Transaction,
 		Network:     settleResponse.Network,
 	}
-	if _, err := x402GrantSettledPayment(ctx, networkId, paid.purchase, paid.settled); err != nil {
-		// recorded for the reconciler by the grant (x402GrantSettled); the
-		// network stands
-		glog.Errorf("[agent]paid sign-up %s: the grant of %s failed after settlement: %s\n", networkId, paid.sku.SkuId, err)
+
+	var grantErr error
+	server.HandleError(func() {
+		_, grantErr = x402GrantSettledPayment(ctx, networkId, paid.purchase, settled)
+	}, func(err error) {
+		// paid, with the network there: the reconciler grants it
+		x402RecordSettledNotGranted(ctx, networkId, sku, settleResponse, err)
+		grantErr = err
+	})
+	if x402SettleTransactionUsedError(grantErr) {
+		model.CountAgentSignup(model.AgentSignupResultPaidPaymentRefused)
+		glog.Infof("[agent]paid sign-up %s: settle transaction %s is another network's; the network is not answered\n", networkId, settleResponse.Transaction)
+		return agentSignupRefusalOf(grantErr)
+	}
+	model.CountAgentSignup(model.AgentSignupResultPaid)
+	if grantErr != nil {
+		// recorded for the reconciler with the network; the network stands
+		glog.Errorf("[agent]paid sign-up %s: the grant of %s failed after settlement: %s\n", networkId, sku.SkuId, grantErr)
 	} else {
 		purchase.Granted = true
 	}
