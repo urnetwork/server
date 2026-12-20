@@ -238,11 +238,27 @@ func requireWinnerHandoffBlocks(t *testing.T) {
 	}
 }
 
+// A storage root like the native review's own Mkdir(0700) output directory:
+// canonical and mode 0700. TempDir's leaf is made with 0777 less the umask (0775
+// under 0002, 0755 under 0022) and keeps any symlink in TMPDIR, so the fixture
+// sets both itself; the root check under test is unchanged.
+func privateWinnerHandoffStorageRoot(t *testing.T) string {
+	t.Helper()
+	directory, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return directory
+}
+
 // A single window is reused only after the caller completed protected custody
 // and cleanup; an outstanding window never permits a second provider attempt.
 func TestWinnerHandoffSpoolStorageRequiresCompletedWindowBeforeNextInvocation(t *testing.T) {
 	requireWinnerHandoffBlocks(t)
-	directory := t.TempDir()
+	directory := privateWinnerHandoffStorageRoot(t)
 	storage, err := allocateWinnerHandoffStorage(directory, []string{directory}, 128*1024)
 	if err != nil {
 		t.Fatal(err)
@@ -296,7 +312,7 @@ func (self *winnerHandoffStorage) Close() error {
 
 func TestWinnerHandoffStorageAllocatesAndConsumesOnlyItsOwnReservation(t *testing.T) {
 	requireWinnerHandoffBlocks(t)
-	directory := t.TempDir()
+	directory := privateWinnerHandoffStorageRoot(t)
 	storage, err := allocateWinnerHandoffStorage(directory, []string{directory}, 64*1024)
 	if err != nil {
 		t.Fatal(err)
@@ -318,7 +334,7 @@ func TestWinnerHandoffStorageAllocatesAndConsumesOnlyItsOwnReservation(t *testin
 
 func TestWinnerHandoffStorageRejectsAliasAndNeverReplacesExistingReservation(t *testing.T) {
 	requireWinnerHandoffBlocks(t)
-	directory := t.TempDir()
+	directory := privateWinnerHandoffStorageRoot(t)
 	storage, err := allocateWinnerHandoffStorage(directory, []string{directory}, 4096)
 	if err != nil {
 		t.Fatal(err)
@@ -327,7 +343,7 @@ func TestWinnerHandoffStorageRejectsAliasAndNeverReplacesExistingReservation(t *
 	if _, err := allocateWinnerHandoffStorage(directory, []string{directory}, 4096); err == nil {
 		t.Fatal("existing reservation was replaced")
 	}
-	alias := filepath.Join(t.TempDir(), "alias")
+	alias := filepath.Join(privateWinnerHandoffStorageRoot(t), "alias")
 	if err := os.Symlink(directory, alias); err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +356,7 @@ func TestWinnerHandoffStorageRejectsAliasAndNeverReplacesExistingReservation(t *
 // larger review allowance and may never fund an extra operation.
 func TestWinnerHandoffStorageDoesNotSpendBlockPadding(t *testing.T) {
 	requireWinnerHandoffBlocks(t)
-	directory := t.TempDir()
+	directory := privateWinnerHandoffStorageRoot(t)
 	storage, err := allocateWinnerHandoffStorage(directory, []string{directory}, 4097)
 	if err != nil {
 		t.Fatal(err)
