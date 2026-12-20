@@ -397,6 +397,10 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// vault/<env>/x402.yml.
 		router.NewRoute("GET", "/x402/skus", handlers.X402Skus),
 		router.NewRoute("POST", "/x402/purchase", handlers.X402Purchase),
+		// the agents' skus, one route each, 402 before sign-in, and their
+		// discovery (controller/x402_agent_purchase.go)
+		router.NewRoute("POST", "/x402/agent/([^/]+)", handlers.X402AgentPurchase),
+		router.NewRoute("GET", "/\\.well-known/x402", handlers.X402WellKnown),
 		router.NewRoute("POST", "/device/add", handlers.DeviceAdd),
 		router.NewRoute("POST", "/device/create-share-code", handlers.DeviceCreateShareCode),
 		router.NewRoute("GET", "/device/share-code/([^/]+)/qr.png", handlers.DeviceShareCodeQR),
@@ -484,6 +488,11 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/account/api-key", handlers.CreateApiKey),
 		router.NewRoute("POST", "/account/api-key/remove", handlers.DeleteApiKey),
 		router.NewRoute("GET", "/account/api-keys", handlers.GetApiKeys),
+		// agent keys: one-switch revoke, caps and usage (sidecar DESIGN-MCP.md
+		// §51.5, §51.12)
+		router.NewRoute("POST", "/account/api-key/revoke", handlers.RevokeApiKey),
+		router.NewRoute("POST", "/account/api-key/policy", handlers.SetApiKeyPolicy),
+		router.NewRoute("GET", "/account/usage", handlers.GetApiKeyUsage),
 		router.NewRoute("POST", "/account/payout-wallet", handlers.SetPayoutWallet),
 		router.NewRoute("GET", "/account/payout-wallet", handlers.GetPayoutWallet),
 		router.NewRoute("POST", "/account/circle-wallet", handlers.CircleWebhook),

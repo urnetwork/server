@@ -54,6 +54,7 @@ func (self *ClientSession) AuthUnlessAnswered(req *http.Request, answer BeforeSt
 			answered = false
 			self.ByJwt = nil
 			self.ApiKeyAuthenticated = false
+			self.ApiKeyId = nil
 		}
 	}()
 	return self.authenticate(authCtx, req, answer)

@@ -15,8 +15,14 @@ type NetworkByApiKey struct {
 	NetworkId   server.Id
 	UserId      server.Id
 	NetworkName string
+	// the key's own id: an agent key's caps, revoke and usage are its
+	// (model/agent_key_model.go)
+	ApiKeyId server.Id
 }
 
+// The network the key stands for, or nil for a key that does not exist, is
+// revoked or has expired (sidecar DESIGN-MCP.md §51.5: a revoked key signs in
+// nowhere, at once; past its expiry, nowhere).
 func GetNetworkByApiKey(apiKey string, ctx context.Context) *NetworkByApiKey {
 	var result *NetworkByApiKey
 
@@ -29,12 +35,18 @@ func GetNetworkByApiKey(apiKey string, ctx context.Context) *NetworkByApiKey {
 				SELECT
 					network.network_id,
 					network.admin_user_id,
-					network.network_name
+					network.network_name,
+					account_api_key.api_key_id
 				FROM account_api_key
 				JOIN network ON network.network_id = account_api_key.network_id
-				WHERE account_api_key.api_key = $1
+				LEFT JOIN account_api_key_policy ON
+					account_api_key_policy.api_key_id = account_api_key.api_key_id
+				WHERE account_api_key.api_key = $1 AND
+					account_api_key_policy.revoke_time IS NULL AND
+					(account_api_key_policy.expire_time IS NULL OR $2 < account_api_key_policy.expire_time)
 			`,
 			hex.EncodeToString(apiKeyHash[:]),
+			server.NowUtc(),
 		)
 
 		server.WithPgResult(rows, err, func() {
@@ -44,6 +56,7 @@ func GetNetworkByApiKey(apiKey string, ctx context.Context) *NetworkByApiKey {
 					&r.NetworkId,
 					&r.UserId,
 					&r.NetworkName,
+					&r.ApiKeyId,
 				), err)
 				result = &r
 			}

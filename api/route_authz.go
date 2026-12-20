@@ -278,6 +278,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /subscription/verify-stripe-checkout":     routeAccessClient,
 	"GET /x402/skus":                                routeAccessPublic,
 	"POST /x402/purchase":                           routeAccessClient,
+	"POST /x402/agent/([^/]+)":                      routeAccessClient,  // an agent sku: 402 before sign-in, or bought signed in
+	"GET /\\.well-known/x402":                       routeAccessPublic,  // the agents' sku routes, for discovery
 	"POST /device/add":                              routeAccessNetwork, // device sharing/adoption into the network
 	"POST /device/create-share-code":                routeAccessNetwork, // device sharing/adoption into the network
 	"GET /device/share-code/([^/]+)/qr.png":         routeAccessNetwork, // device sharing/adoption into the network
@@ -356,6 +358,9 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /account/api-key":                         routeAccessNetwork,  // creates an API key = a full network credential (escalation)
 	"POST /account/api-key/remove":                  routeAccessNetwork,  // revokes an API key
 	"GET /account/api-keys":                         routeAccessNetwork,  // lists API keys
+	"POST /account/api-key/revoke":                  routeAccessNetwork,  // one-switch revoke of an agent key, its clients removed
+	"POST /account/api-key/policy":                  routeAccessNetwork,  // an agent key's caps (never from a key: the model refuses)
+	"GET /account/usage":                            routeAccessNetwork,  // per-key day usage; a key sees its own
 	"POST /account/payout-wallet":                   routeAccessAppAdmin, // redirects payouts
 	"GET /account/payout-wallet":                    routeAccessAppAdmin, // payout wallet read
 	"POST /account/circle-wallet":                   routeAccessPublic,

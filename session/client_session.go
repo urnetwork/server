@@ -60,6 +60,11 @@ type ClientSession struct {
 	// holds the key, not a token, so no route may sign ByJwt back to it as one.
 	// Only authenticate sets it; a session built any other way never has it.
 	ApiKeyAuthenticated bool
+	// ApiKeyId is the agent key the request signed in with: the key itself
+	// (ApiKeyAuthenticated), or an MCP token minted for it by its OAuth
+	// client_credentials grant. Its caps hold what the request opens and buys,
+	// and its usage counts them (model/agent_key_model.go). nil otherwise.
+	ApiKeyId *server.Id
 	// OAuth/MCP request identities are unsigned and cannot be renewed as logins.
 	UnsignedIdentity bool
 }
@@ -244,6 +249,7 @@ type BeforeStateAnswer func(ctx context.Context, clientId server.Id) bool
 func (self *ClientSession) authenticate(ctx context.Context, req *http.Request, answer BeforeStateAnswer) (answered bool, returnErr error) {
 	// only a resolved API key sets it, below
 	self.ApiKeyAuthenticated = false
+	self.ApiKeyId = nil
 	if auth := req.Header.Get("Authorization"); auth != "" {
 		if strings.HasPrefix(auth, authBearerPrefix) {
 			authStr := auth[len(authBearerPrefix):]
@@ -270,6 +276,8 @@ func (self *ClientSession) authenticate(ctx context.Context, req *http.Request, 
 					false, // pro mode - for api keys we don't need to thread this for now
 				)
 				self.ApiKeyAuthenticated = true
+				apiKeyId := network.ApiKeyId
+				self.ApiKeyId = &apiKeyId
 				if glog.V(2) {
 					// the network by id only: a network's name is the person's
 					// own, and no log boundary can recognize it to hash it

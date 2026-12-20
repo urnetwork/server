@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/google/jsonschema-go/jsonschema"
 	"io"
 	"net"
 	"net/http"
@@ -36,6 +37,7 @@ import (
 	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/oauth"
 )
 
@@ -80,6 +82,12 @@ const (
 const (
 	MsgFetchUnauthenticated = "This tool requires an authorized access token carrying the mcp:fetch scope."
 	MsgFetchUpgradeRequired = "The network is at its plan's concurrent client limit and cannot open another egress proxy."
+
+	// at the plan's proxy cap with no plan sold by x402 (owner 2026-12-18)
+	MsgFetchProxyLimitNextStep = "The network's plan is at its hosted proxy limit. Release a proxy (or pass back a signed_proxy_id to reuse one), or a person on the account upgrades the plan; then call again."
+
+	MsgFetchOutOfData         = "The network is out of data, so the page cannot be loaded."
+	MsgFetchOutOfDataNextStep = "A person on the account adds data for the network at https://ur.io, then call again."
 )
 
 // Input of the fetch tool. Every threaded field is optional on the first call
@@ -149,6 +157,9 @@ type FetchResult struct {
 	Accepts     any                          `json:"accepts,omitempty"`
 	// the same terms in x402 v1, as earlier results carried them
 	PaymentRequired *controller.X402PaymentRequired `json:"payment_required,omitempty"`
+	// the v2 terms' extensions, the Bazaar's discovery of the tool among them,
+	// where the x402 MCP transport looks for them
+	Extensions map[string]any `json:"extensions,omitempty"`
 
 	// what the caller should do next, restated in the structured output as
 	// well as in the text content
@@ -317,6 +328,12 @@ func fetchToolImpl(
 	if err != nil {
 		return fetchErrorResult(err.Error()), nil, nil
 	}
+	// a store's client pays nothing in the tool: its network's plan and
+	// balance pay (listing_safe.go)
+	listingSafe := listingSafeContext(ctx)
+	if listingSafe && payment != "" {
+		return fetchErrorResult(oauth.ListingSafeShortText), nil, nil
+	}
 	if payment != "" {
 		result, err := settleFetchPayment(clientSession, payment)
 		if err != nil {
@@ -324,6 +341,12 @@ func fetchToolImpl(
 			return fetchPaymentFailedResult(err)
 		}
 		purchase.settlement = result.SettlementResponse()
+	}
+
+	// a network with no data left loads nothing: say so first, with a data
+	// pack's terms where they may be shown, before an egress is opened
+	if model.GetActiveTransferBalanceByteCount(clientSession.Ctx, clientSession.ByJwt.NetworkId) <= 0 {
+		return fetchOutOfDataResult(listingSafe)
 	}
 
 	var continuation *fetchContinuation
@@ -358,6 +381,9 @@ func fetchToolImpl(
 		return fetchErrorResult(err.Error()), nil, nil
 	}
 	if upgrade != nil {
+		if listingSafe {
+			return listingSafeFetchShortResult(upgrade)
+		}
 		return fetchUpgradeResult(upgrade)
 	}
 
@@ -865,7 +891,7 @@ func fetchUpgradeResult(upgrade *upgradeRequired) (*mcpsdk.CallToolResult, *Fetc
 	if upgrade.terms == nil {
 		out := &FetchResult{
 			Resources: []*FetchResourceEntry{},
-			NextStep:  "The network is at its plan's client limit. Reuse an existing signed_proxy_id, or upgrade the network's plan, then retry.",
+			NextStep:  MsgFetchProxyLimitNextStep,
 		}
 		return withStructuredOutput(&mcpsdk.CallToolResult{
 			IsError: true,
@@ -875,14 +901,60 @@ func fetchUpgradeResult(upgrade *upgradeRequired) (*mcpsdk.CallToolResult, *Fetc
 			},
 		}, out), out, nil
 	}
-	result, out := fetchPaymentRequiredResult(upgrade.terms, message, fetchPayNextStep(upgrade.terms))
+	terms := fetchTermsWithDiscovery(upgrade.terms)
+	result, out := fetchPaymentRequiredResult(terms, message, fetchPayNextStep(terms, "Payment is required to open another egress proxy."))
 	return result, out, nil
+}
+
+// A network out of data: a data pack's terms, or for a listing-safe client,
+// or with x402 off, the refusal in plain words (owner 2026-12-18: "When the
+// refusal is out of data: offer data packs by x402").
+func fetchOutOfDataResult(listingSafe bool) (*mcpsdk.CallToolResult, *FetchResult, error) {
+	var terms *controller.X402Terms
+	if !listingSafe && controller.X402Enabled() {
+		if skuId := controller.X402FetchDataSkuId(); skuId != "" {
+			terms, _ = controller.X402TermsFor(fetchX402Resource, skuId, MsgFetchOutOfData)
+		}
+	}
+	if terms == nil {
+		nextStep := MsgFetchOutOfDataNextStep
+		if listingSafe {
+			nextStep = oauth.ListingSafeShortText
+		}
+		out := &FetchResult{Resources: []*FetchResourceEntry{}, NextStep: nextStep}
+		return withStructuredOutput(&mcpsdk.CallToolResult{
+			IsError: true,
+			Content: []mcpsdk.Content{
+				&mcpsdk.TextContent{Text: MsgFetchOutOfData},
+				&mcpsdk.TextContent{Text: nextStep},
+			},
+		}, out), out, nil
+	}
+	terms = fetchTermsWithDiscovery(terms)
+	result, out := fetchPaymentRequiredResult(terms, MsgFetchOutOfData, fetchPayNextStep(terms, "Data is required to load the page."))
+	return result, out, nil
+}
+
+// The fetch tool's terms declaring the Bazaar's discovery of the tool, its
+// input schema and an example call (controller.X402WithMcpToolDiscovery).
+func fetchTermsWithDiscovery(terms *controller.X402Terms) *controller.X402Terms {
+	inputSchema, err := jsonschema.For[FetchArgs](&jsonschema.ForOptions{})
+	if err != nil {
+		return terms
+	}
+	return controller.X402WithMcpToolDiscovery(
+		terms,
+		"fetch",
+		"Load a URL from a chosen country, region or city through URnetwork, as if browsing from there.",
+		inputSchema,
+		map[string]any{"url": "https://example.com/", "location": "Germany"},
+	)
 }
 
 // fetchPayNextStep says how to pay the terms: the price, how to let a
 // default x402 client pay it, and where the signed payment goes.
-func fetchPayNextStep(terms *controller.X402Terms) string {
-	step := "Payment is required to open another egress proxy."
+func fetchPayNextStep(terms *controller.X402Terms, why string) string {
+	step := why
 	if priceUsd := terms.PriceUsd(); 0 < priceUsd {
 		step += fmt.Sprintf(" %s costs $%.2f in USDC.", terms.Description(), priceUsd)
 		if 1 < priceUsd {
@@ -916,6 +988,7 @@ func fetchPaymentRequiredResult(terms *controller.X402Terms, message string, nex
 		out.Error = terms.V2.Error
 		out.Resource = &terms.V2.Resource
 		out.Accepts = terms.V2.Accepts
+		out.Extensions = terms.V2.Extensions
 	case terms.V1 != nil:
 		paymentRequired = terms.V1
 		out.X402Version = terms.V1.X402Version

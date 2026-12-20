@@ -304,8 +304,12 @@ type AuthNetworkClientError struct {
 	// an OpenVPN proxy was asked for and no proxy host can serve OpenVPN right
 	// now. Nothing was created, and neither the proxy cap nor the create rate
 	// was spent.
-	OpenVpnUnavailable bool   `json:"openvpn_unavailable,omitempty"`
-	Message            string `json:"message"`
+	OpenVpnUnavailable bool `json:"openvpn_unavailable,omitempty"`
+	// the agent key the request signed in with refused it: revoked, at its
+	// transfer cap, or at a location it does not allow (agent_key_model.go).
+	// Nothing was created.
+	AgentKeyRefused string `json:"agent_key_refused,omitempty"`
+	Message         string `json:"message"`
 }
 
 type ProxyConfigResult struct {
@@ -377,7 +381,14 @@ func AuthNetworkClient(
 	authClient *AuthNetworkClientArgs,
 	clientSession *session.ClientSession,
 ) (authClientResult *AuthNetworkClientResult, authClientError error) {
-	return authNetworkClient(authClient, clientSession, nil)
+	// an agent key's caps and locations hold the clients and proxies it
+	// opens, and its revoke ends them (agent_key_client.go)
+	if refused := agentKeyClientRefused(authClient, clientSession); refused != nil {
+		return refused, nil
+	}
+	authClientResult, authClientError = authNetworkClient(authClient, clientSession, nil)
+	recordAgentKeyClient(clientSession, authClientResult, authClientError)
+	return
 }
 
 // A local owner supplies cryptographically verified parent claims. Their live

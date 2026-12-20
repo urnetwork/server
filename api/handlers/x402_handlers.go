@@ -22,3 +22,15 @@ func X402Skus(w http.ResponseWriter, r *http.Request) {
 func X402Purchase(w http.ResponseWriter, r *http.Request) {
 	controller.X402PurchaseHandler(w, r)
 }
+
+// X402AgentPurchase quotes or settles one agent sku at /x402/agent/<sku>,
+// signed in or not (controller/x402_agent_purchase.go).
+func X402AgentPurchase(w http.ResponseWriter, r *http.Request) {
+	controller.X402AgentPurchaseHandler(w, r)
+}
+
+// X402WellKnown lists the agents' sku routes at /.well-known/x402, with no
+// sign-in.
+func X402WellKnown(w http.ResponseWriter, r *http.Request) {
+	controller.X402WellKnownHandler(w, r)
+}
