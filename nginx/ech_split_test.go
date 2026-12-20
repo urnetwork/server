@@ -477,8 +477,8 @@ func TestEchSplitHelloRetryRequestCompletes(t *testing.T) {
 	ca := newEchSplitTestCa(t)
 	hybrid := echSplitTestKey(t, connect.EchKemMlkem768X25519, 7, true)
 	keySet := echSplitTestKeySet(t, hybrid)
-	// the client sends shares for the hybrid and X25519 only, so P-256
-	// forces a retry
+	// Go's client sends no P-256 share (since go1.27.5 its shares are the
+	// hybrid and P-384), so an enclave that takes only P-256 forces a retry
 	enclaveAddress, enclave := startEchSplitTestEnclave(t, ca, []tls.CurveID{tls.CurveP256})
 	front := startEchSplitTestFront(t, ca, keySet, enclaveAddress)
 	conn, err := echSplitTestDial(front.address, &tls.Config{
