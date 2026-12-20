@@ -5,14 +5,16 @@ package model
 // paid sign-up; the marketplace report's step D2).
 //
 // An agent with no account pays an agent sku at POST /x402/purchase or
-// /x402/agent/<sku>. Once the payment settles, CreateX402AgentNetwork makes an
-// agent-only network bound to the paying wallet, in one transaction under the
-// settle transaction's lock (the grant's own, x402_controller.go): the user,
-// its seedphrase, the network, its referral code and its network_agent row,
-// which names the settle transaction under a unique index. A replay of the
-// payment finds that row, or the transaction's purchase, and makes nothing:
-// one settlement, one network. The paid sign-ups' daily budget counts it, as
-// any paid agent sign-up; the per-source limit doesn't (Q-AG-3).
+// /x402/agent/<sku>. Once the payment verified, CreateX402AgentNetwork makes
+// an agent-only network bound to the paying wallet, in one transaction: the
+// user, its seedphrase, the network, its referral code and its network_agent
+// row. Only then does the payment settle, so a create that fails takes no
+// money; BindX402AgentNetworkTransaction then names the settle transaction in
+// the network_agent row, under a unique index and the transaction's lock (the
+// grant's own, x402_controller.go). A replay of the payment finds that row,
+// or the transaction's purchase, and binds and answers nothing: one
+// settlement, one network. The paid sign-ups' daily budget counts it, as any
+// paid agent sign-up; the per-source limit doesn't (Q-AG-3).
 //
 // The agent gets the network's seedphrase and an agent key once, in the
 // purchase's answer (CreateAgentKeyForNetwork); nothing stores either in a
@@ -38,61 +40,24 @@ type X402AgentNetwork struct {
 	Seedphrase string
 }
 
-// Makes the agent-only network a settled payment bought, bound to payer on
-// chain; replay is true, and nothing is made, when the settle transaction
-// made a network or bought anything before. A replay answers the network the
-// transaction made, its id and name alone, or nil where it made none.
-func CreateX402AgentNetwork(ctx context.Context, transaction string, payer string, chain string, now time.Time) (network *X402AgentNetwork, replay bool, returnErr error) {
-	settings := DefaultNetworkCreateSeedphraseSettings()
+// Makes the agent-only network a verified payment is to buy, bound to payer
+// on chain, with no settle transaction yet: the payment has not moved, and
+// settles only once this committed, so a create that fails or panics takes no
+// money. BindX402AgentNetworkTransaction binds the settle transaction to it
+// once the payment settled. A network whose payment then does not settle, or
+// whose settle transaction was another's, stays unbound: no credential of it
+// was ever answered.
+func CreateX402AgentNetwork(ctx context.Context, payer string, chain string, now time.Time) (network *X402AgentNetwork, returnErr error) {
+	settings := networkCreateSeedphraseSettingsOrDefault()
 	for attempt := 0; attempt < max(1, settings.NameAttempts); attempt += 1 {
 		networkName, err := settings.GenerateName()
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		var created *X402AgentNetwork
 		reclaimed := false
-		replay = false
 		taken := NetworkNameTx(ctx, func(tx server.PgTx) {
 			created = nil
-			replay = false
-			if transaction != "" {
-				// the grant's lock: a replay, and the grant itself, wait here
-				server.RaisePgResult(tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "x402_settle/"+transaction))
-				server.Raise(tx.QueryRow(
-					ctx,
-					`
-						SELECT
-							EXISTS (SELECT 1 FROM network_agent WHERE signup_transaction = $1) OR
-							EXISTS (SELECT 1 FROM x402_purchase WHERE transaction_id = $1) OR
-							EXISTS (SELECT 1 FROM subscription_renewal WHERE market = $2 AND transaction_id = $1) OR
-							EXISTS (SELECT 1 FROM transfer_balance WHERE purchase_token = $1)
-					`,
-					transaction,
-					SubscriptionMarketX402,
-				).Scan(&replay))
-				if replay {
-					// the network this settlement made, if it made one: a retried
-					// settlement is answered it, and no second key (§51.25)
-					result, err := tx.Query(
-						ctx,
-						`
-							SELECT network_agent.network_id, network.network_name
-							FROM network_agent
-							INNER JOIN network ON network.network_id = network_agent.network_id
-							WHERE network_agent.signup_transaction = $1
-						`,
-						transaction,
-					)
-					server.WithPgResult(result, err, func() {
-						if result.Next() {
-							made := &X402AgentNetwork{}
-							server.Raise(result.Scan(&made.NetworkId, &made.NetworkName))
-							created = made
-						}
-					})
-					return
-				}
-			}
 			reclaimed = networkNameInReclaimCooldown(ctx, tx, networkName)
 			if reclaimed {
 				return
@@ -118,19 +83,15 @@ func CreateX402AgentNetwork(ctx context.Context, transaction string, payer strin
 			))
 			CreateNetworkReferralCodeInTx(ctx, tx, networkId)
 
-			var signupTransaction *string
-			if transaction != "" {
-				signupTransaction = &transaction
-			}
+			// a paid sign-up: it counts on the paid sign-ups' budget from here
 			server.RaisePgResult(tx.Exec(
 				ctx,
 				`
-					INSERT INTO network_agent (network_id, create_time, paid_signup, signup_transaction, payer_wallet, payer_chain)
-					VALUES ($1, $2, true, $3, $4, $5)
+					INSERT INTO network_agent (network_id, create_time, paid_signup, payer_wallet, payer_chain)
+					VALUES ($1, $2, true, $3, $4)
 				`,
 				networkId,
 				now,
-				signupTransaction,
 				payer,
 				chain,
 			))
@@ -141,18 +102,75 @@ func CreateX402AgentNetwork(ctx context.Context, transaction string, payer strin
 				Seedphrase:  seedphrase,
 			}
 		})
-		if replay {
-			// the network the settlement made, with no user or seedphrase; nil
-			// when the settlement bought for a network that was there already
-			return created, true, nil
-		}
 		if taken || reclaimed || created == nil {
 			continue
 		}
-		CountAgentSignup(AgentSignupResultPaid)
-		return created, false, nil
+		return created, nil
 	}
-	return nil, false, errSeedphraseNetworkNamesTaken
+	return nil, errSeedphraseNetworkNamesTaken
+}
+
+// Binds the settle transaction of the payment that bought networkId (made by
+// CreateX402AgentNetwork) to it, once per transaction, under the
+// transaction's lock (the grant's own, x402_controller.go). replay is true,
+// and nothing is bound, when the transaction made another network or bought
+// anything for another before: madeBy is then the network it made, its id
+// and name alone, or nil where it made none. A retried settlement is answered
+// that network, and no second key (§51.25).
+func BindX402AgentNetworkTransaction(ctx context.Context, networkId server.Id, transaction string) (madeBy *X402AgentNetwork, replay bool) {
+	if transaction == "" {
+		return nil, false
+	}
+	server.Tx(ctx, func(tx server.PgTx) {
+		madeBy = nil
+		replay = false
+		// the grant's lock: a replay, and the grant itself, wait here
+		server.RaisePgResult(tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, "x402_settle/"+transaction))
+		result, err := tx.Query(
+			ctx,
+			`
+				SELECT network_agent.network_id, network.network_name
+				FROM network_agent
+				INNER JOIN network ON network.network_id = network_agent.network_id
+				WHERE network_agent.signup_transaction = $1 AND network_agent.network_id <> $2
+			`,
+			transaction,
+			networkId,
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				made := &X402AgentNetwork{}
+				server.Raise(result.Scan(&made.NetworkId, &made.NetworkName))
+				madeBy = made
+			}
+		})
+		if madeBy != nil {
+			replay = true
+			return
+		}
+		server.Raise(tx.QueryRow(
+			ctx,
+			`
+				SELECT
+					EXISTS (SELECT 1 FROM x402_purchase WHERE transaction_id = $1 AND network_id <> $3) OR
+					EXISTS (SELECT 1 FROM subscription_renewal WHERE market = $2 AND transaction_id = $1 AND network_id <> $3) OR
+					EXISTS (SELECT 1 FROM transfer_balance WHERE purchase_token = $1 AND network_id <> $3)
+			`,
+			transaction,
+			SubscriptionMarketX402,
+			networkId,
+		).Scan(&replay))
+		if replay {
+			return
+		}
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`UPDATE network_agent SET signup_transaction = $2 WHERE network_id = $1`,
+			networkId,
+			transaction,
+		))
+	})
+	return
 }
 
 // Mints an agent key for the network with no session: the key an

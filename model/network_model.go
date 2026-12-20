@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	// "github.com/urnetwork/glog"
 
@@ -145,13 +146,15 @@ type NetworkCreateArgs struct {
 	// until a person attaches (network_agent_model.go).
 	Agent bool `json:"agent,omitempty"`
 	// A paid agent sign-up (Q-AG-3): an x402 payment for a sku, bought in the
-	// same flow. It settles before the network is created and is granted to
-	// it, and the sign-up skips the per-source limit under the paid sign-ups'
-	// own daily budget (controller/agent_signup.go).
+	// same flow. It is verified before the network is created, settles once
+	// the network committed and is granted to it, and the sign-up skips the
+	// per-source limit under the paid sign-ups' own daily budget
+	// (controller/agent_signup.go).
 	AgentPayment *NetworkCreateAgentPayment `json:"agent_payment,omitempty"`
 
 	// the paid admission the controller sets for a paid agent sign-up: run in
-	// place of the per-source limit (networkCreateSourceAdmission)
+	// place of the per-source limit (networkCreateSourceAdmission). It
+	// verifies the payment and moves no money.
 	agentPaidAdmission func(ctx context.Context) error
 }
 
@@ -187,7 +190,8 @@ func networkCreateSourceAdmission(
 }
 
 // Records an agent's sign-up after its network commits: agent_only, and paid
-// when its paid admission ran.
+// when its paid admission ran. A paid one counts on the paid sign-ups' budget
+// from here, and is counted by the controller once its payment settled.
 func (self *networkCreateCommitted) recordAgent(networkCreate *NetworkCreateArgs, networkId server.Id) {
 	if !networkCreate.Agent {
 		return
@@ -196,9 +200,7 @@ func (self *networkCreateCommitted) recordAgent(networkCreate *NetworkCreateArgs
 	self.run("the agent's sign-up", func(postSession *session.ClientSession) {
 		AddNetworkAgent(postSession.Ctx, networkId, paid, server.NowUtc())
 	})
-	if paid {
-		CountAgentSignup(AgentSignupResultPaid)
-	} else {
+	if !paid {
 		CountAgentSignup(AgentSignupResultFree)
 	}
 }
@@ -223,12 +225,16 @@ type NetworkCreateResult struct {
 }
 
 // What a paid agent sign-up bought. Granted is false when the grant failed
-// after the payment settled: the reconciler grants it from its record.
+// after the payment settled, or the settlement is pending: the reconciler
+// grants it to the network from its record.
 type NetworkCreateAgentPurchase struct {
 	SkuId       string `json:"sku_id"`
 	Transaction string `json:"transaction"`
 	Network     string `json:"network,omitempty"`
 	Granted     bool   `json:"granted"`
+	// the facilitator broadcast the transaction and could not confirm it: it
+	// is granted to the network once its chain confirms it
+	Pending bool `json:"pending,omitempty"`
 }
 
 type NetworkCreateResultNetwork struct {
@@ -409,7 +415,27 @@ func NetworkCreate(
 	networkCreate NetworkCreateArgs,
 	clientSession *session.ClientSession,
 ) (*NetworkCreateResult, error) {
-	return networkCreateWithSeedphraseSettings(networkCreate, clientSession, DefaultNetworkCreateSeedphraseSettings())
+	return networkCreateWithSeedphraseSettings(networkCreate, clientSession, networkCreateSeedphraseSettingsOrDefault())
+}
+
+// The seedphrase networks' settings NetworkCreate and CreateX402AgentNetwork
+// use, nil for the defaults. Set only by tests
+// (Testing_SetNetworkCreateSeedphraseSettings).
+var networkCreateSeedphraseSettings atomic.Pointer[NetworkCreateSeedphraseSettings]
+
+func networkCreateSeedphraseSettingsOrDefault() *NetworkCreateSeedphraseSettings {
+	if settings := networkCreateSeedphraseSettings.Load(); settings != nil {
+		return settings
+	}
+	return DefaultNetworkCreateSeedphraseSettings()
+}
+
+// Sets the seedphrase networks' settings NetworkCreate and
+// CreateX402AgentNetwork use, for a test that fails the create from its name
+// draw; the returned function restores the previous ones.
+func Testing_SetNetworkCreateSeedphraseSettings(settings *NetworkCreateSeedphraseSettings) func() {
+	previous := networkCreateSeedphraseSettings.Swap(settings)
+	return func() { networkCreateSeedphraseSettings.Store(previous) }
 }
 
 // NetworkCreate with the seedphrase path's settings.

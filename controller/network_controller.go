@@ -34,17 +34,14 @@ func NetworkCreate(
 	networkCreate model.NetworkCreateArgs,
 	clientSession *session.ClientSession,
 ) (*model.NetworkCreateResult, error) {
-	// a paid agent sign-up buys in the same flow (agent_signup.go)
+	// a paid agent sign-up buys in the same flow (agent_signup.go): its
+	// payment is verified in the model's admission, and settles below only
+	// once the network committed
 	agentPaid, err := prepareAgentPaidSignup(&networkCreate, clientSession)
 	if err != nil {
 		return nil, err
 	}
 	result, err := model.NetworkCreate(networkCreate, clientSession)
-	if agentPaid != nil {
-		if finishErr := finishAgentPaidSignup(agentPaid, result, clientSession); finishErr != nil {
-			return nil, finishErr
-		}
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -58,6 +55,9 @@ func NetworkCreate(
 		// every result message into a plain error reported ordinary form and
 		// duplicate-account refusals as unhandled HTTP 500 failures.
 		return nil, result.Error
+	}
+	if err := settleAgentPaidSignup(agentPaid, result, clientSession); err != nil {
+		return nil, err
 	}
 
 	// The network is committed. Each step below runs on its own context, which
