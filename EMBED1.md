@@ -555,6 +555,35 @@ routes and the client token gate read 802).
 Client-driven errors are logged only at V(1). A Slack failure is logged at the
 default level, with the lead id only.
 
+### The Embed partners dashboard
+
+`grafana/dashboards/embed-partners.json` (owner, 2026-12-20) shows how many
+partners there are and each one's users and data. The taskworker that runs the
+subscription snapshot refreshes it every 15 minutes
+(`controller/embed_partner_metrics_controller.go`); the measures are defined
+in `model/network_embed_partner_stats.go`:
+
+- A partner is a network that was ever Embed-enabled (§5), enabled or
+  disabled. Self-serve requests (§7) are counted by status.
+- Installations are the client allowance population (§1). Users in a window
+  are the installations whose last-seen contract marker
+  (`network_client.contract_time`) is inside it.
+- Data is the billable bytes of §2 (`network_client_data_usage`), every
+  top-level client of the network: the current and previous UTC month
+  exactly, and 24h / 7d / 30d from a running total kept per partner in Redis
+  (`embed_partner_usage.{<network_id>}`, a reading per refresh for 31 days). A
+  window the readings do not reach back to is not reported.
+- `urnetwork_embed_partners{state}`, `urnetwork_embed_active_partners{window}`,
+  `urnetwork_embed_paying_partners`, `urnetwork_embed_requests{status}`,
+  `urnetwork_embed_bytes{window}` and
+  `urnetwork_embed_bytes_unknown_partners{window}` cover every partner. One
+  series set per partner, labelled by network id and network name, for the 200
+  with the most users (the rest fold into `other`):
+  `urnetwork_embed_partner_installations`,
+  `urnetwork_embed_partner_users{window}`,
+  `urnetwork_embed_partner_bytes{window}` and
+  `urnetwork_embed_partner_flags{flag}` (`enabled`, `pack`, `paying`).
+
 ## Test plan
 
 Every changed file has tests; the coverage table is in the branch's final report.
