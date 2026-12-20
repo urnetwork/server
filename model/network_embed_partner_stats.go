@@ -242,34 +242,44 @@ func LoadEmbedPartnerStats(ctx context.Context, now time.Time, settings *EmbedPa
 	return stats
 }
 
-// The partners with their enable state, name, pack and paying flags. The
-// grant and balance reads are primary key and
-// (network_id, end_time, start_time) lookups.
+// The partners with their enable state, name, pack and paying flags. The name
+// is a subquery and each flag a lateral read with a limit, so each is always
+// a per-partner lookup by the partner's network id (network's and
+// network_embed_grant's primary keys, a transfer_balance index on network_id
+// and the time range), never a join or a hashed subplan over every network or
+// every balance that covers now.
 const embedPartnerListSql = `
 	SELECT
 		network_embed.network_id,
 		network_embed.disable_time IS NULL,
 		network_embed.enable_time,
-		COALESCE(network.network_name, ''),
-		EXISTS (
-			SELECT 1
-			FROM network_embed_grant
-			WHERE
-				network_embed_grant.network_id = network_embed.network_id AND
-				network_embed_grant.start_time <= $1 AND
-				$1 < network_embed_grant.end_time
-		),
-		EXISTS (
-			SELECT 1
-			FROM transfer_balance
-			WHERE
-				transfer_balance.network_id = network_embed.network_id AND
-				transfer_balance.start_time <= $1 AND
-				$1 < transfer_balance.end_time AND
-				transfer_balance.paid
-		)
+		COALESCE((
+			SELECT network.network_name
+			FROM network
+			WHERE network.network_id = network_embed.network_id
+		), ''),
+		COALESCE(pack.found, false),
+		COALESCE(paying.found, false)
 	FROM network_embed
-	LEFT JOIN network ON network.network_id = network_embed.network_id
+	LEFT JOIN LATERAL (
+		SELECT true AS found
+		FROM network_embed_grant
+		WHERE
+			network_embed_grant.network_id = network_embed.network_id AND
+			network_embed_grant.start_time <= $1 AND
+			$1 < network_embed_grant.end_time
+		LIMIT 1
+	) pack ON true
+	LEFT JOIN LATERAL (
+		SELECT true AS found
+		FROM transfer_balance
+		WHERE
+			transfer_balance.network_id = network_embed.network_id AND
+			transfer_balance.start_time <= $1 AND
+			$1 < transfer_balance.end_time AND
+			transfer_balance.paid
+		LIMIT 1
+	) paying ON true
 	ORDER BY network_embed.network_id
 `
 
@@ -301,20 +311,28 @@ func embedPartnerUsersSql(windows []EmbedPartnerStatsWindow) string {
 
 // One partner's billable bytes of the current ($2) and the previous ($3) UTC
 // month. Its clients come from network_client_network_id_client_id, and each
-// one's month rows from network_client_data_usage's primary key. Only
-// top-level clients have usage rows, and a row keeps its network.
+// one's month rows from network_client_data_usage's primary key: the lateral
+// read is fenced (OFFSET 0), so the usage rows are always read per client and
+// never by month across every network. Only top-level clients have usage
+// rows, and a row keeps its network.
 const embedPartnerMonthBytesSql = `
 	SELECT
-		network_client_data_usage.period_start,
-		SUM(network_client_data_usage.used_byte_count)::bigint
+		client_usage.period_start,
+		SUM(client_usage.used_byte_count)::bigint
 	FROM network_client
-	INNER JOIN network_client_data_usage ON
-		network_client_data_usage.client_id = network_client.client_id
-	WHERE
-		network_client.network_id = $1 AND
-		network_client_data_usage.network_id = $1 AND
-		network_client_data_usage.period_start IN ($2, $3)
-	GROUP BY network_client_data_usage.period_start
+	CROSS JOIN LATERAL (
+		SELECT
+			network_client_data_usage.period_start,
+			network_client_data_usage.used_byte_count
+		FROM network_client_data_usage
+		WHERE
+			network_client_data_usage.client_id = network_client.client_id AND
+			network_client_data_usage.period_start IN ($2, $3) AND
+			network_client_data_usage.network_id = $1
+		OFFSET 0
+	) client_usage
+	WHERE network_client.network_id = $1
+	GROUP BY client_usage.period_start
 `
 
 // Runs a read in its own short read-only transaction under the statement

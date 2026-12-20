@@ -7,6 +7,7 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -275,16 +276,42 @@ func TestEmbedPartnerStatsWindowBytesFollowTheUsageHistory(t *testing.T) {
 	})
 }
 
-// Each read uses its index on the large tables, with sequential scans off as
-// in the planner's choice against Main's sizes: the partner list reads
-// network and the balances by key, the users read the top-level partial index,
-// the month read the network's clients and the usage primary key.
+// Each read reaches the large tables through an index on the partner's
+// network, with sequential scans off and statistics of several networks, as
+// the planner sees Main: the partner list looks up each partner's name, grant and
+// paid balance by its network id (never a hashed subplan over every balance
+// that covers now), the users read and the month read find the partner's
+// clients by network id, and the month read each client's usage rows by the
+// usage primary key.
 func TestEmbedPartnerStatsReadsAreIndexBacked(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		now := server.NowUtc()
-		networkId := server.NewId()
-		explain := func(sql string, args ...any) string {
+		monthStart := clientDataCapMonthStart(now)
+		var networkId server.Id
+		for i := range 20 {
+			networkId = server.NewId()
+			Testing_CreateNetwork(ctx, networkId, fmt.Sprintf("embed-stats-plan-%d", i), server.NewId())
+			connect.AssertEqual(t, EnableNetworkEmbed(ctx, networkId, nil), nil)
+			testingInsertNetworkEmbedGrant(ctx, networkId, Tib, monthStart, monthStart.AddDate(1, 0, 0))
+			AddTransferBalance(ctx, &TransferBalance{
+				NetworkId:             networkId,
+				StartTime:             now.Add(-time.Hour),
+				EndTime:               now.Add(time.Hour),
+				StartBalanceByteCount: Gib,
+				BalanceByteCount:      Gib,
+				NetRevenue:            UsdToNanoCents(5),
+			})
+			for range 10 {
+				clientId := testingInsertEmbedStatsClient(ctx, networkId, true, nil, &now)
+				testingSetEmbedStatsUsage(ctx, networkId, clientId, monthStart, 1)
+			}
+		}
+		server.Db(ctx, func(conn server.PgConn) {
+			server.RaisePgResult(conn.Exec(ctx, `ANALYZE network_embed, network_embed_grant, transfer_balance, network_client, network_client_data_usage`))
+		})
+
+		explain := func(sql string, args ...any) []string {
 			plan := []string{}
 			server.Db(ctx, func(conn server.PgConn) {
 				tx, err := conn.Begin(ctx)
@@ -300,29 +327,65 @@ func TestEmbedPartnerStatsReadsAreIndexBacked(t *testing.T) {
 					}
 				})
 			})
-			return strings.Join(plan, "\n")
+			return plan
+		}
+		// the index condition of the scan of a table: the lines of its node up
+		// to the next node, and for a bitmap heap scan those of its bitmap
+		// index scan too
+		indexCondition := func(plan []string, table string) string {
+			for i, line := range plan {
+				if !strings.Contains(line, " on "+table+" ") && !strings.HasSuffix(line, " on "+table) {
+					continue
+				}
+				node := []string{line}
+				bitmap := strings.Contains(line, "Bitmap Heap Scan")
+				for _, next := range plan[i+1:] {
+					if strings.Contains(next, "->") {
+						if !bitmap || !strings.Contains(next, "Bitmap Index Scan") {
+							break
+						}
+						bitmap = false
+					}
+					node = append(node, next)
+				}
+				joined := strings.Join(node, "\n")
+				if strings.Contains(joined, "Index Cond:") {
+					return joined
+				}
+				return ""
+			}
+			return ""
 		}
 		windowArgs := []any{networkId}
 		for _, window := range EmbedPartnerStatsWindows() {
 			windowArgs = append(windowArgs, now.Add(-window.Duration))
 		}
 		for _, c := range []struct {
-			plan    string
-			indexes []string
-			tables  []string
+			plan       []string
+			conditions map[string]string
 		}{
-			{explain(embedPartnerListSql, now), []string{"network_pkey", "network_embed_grant_pkey"}, []string{"network", "network_embed_grant", "transfer_balance"}},
-			{explain(embedPartnerUsersSql(EmbedPartnerStatsWindows()), windowArgs...), []string{"network_client_network_id_top_level", "network_client_provider_intent_pkey", "proxy_device_config_client_id_instance_id"}, []string{"network_client", "network_client_provider_intent", "proxy_device_config"}},
-			{explain(embedPartnerMonthBytesSql, networkId, now, now), []string{"network_client_network_id_client_id", "network_client_data_usage_pkey"}, []string{"network_client", "network_client_data_usage"}},
+			{explain(embedPartnerListSql, now), map[string]string{
+				"network":             "network_id = network_embed.network_id",
+				"network_embed_grant": "network_id = network_embed.network_id",
+				"transfer_balance":    "network_id = network_embed.network_id",
+			}},
+			{explain(embedPartnerUsersSql(EmbedPartnerStatsWindows()), windowArgs...), map[string]string{
+				"network_client":                 "network_id = ",
+				"network_client_provider_intent": "client_id = top_level.client_id",
+				"proxy_device_config":            "client_id = top_level.client_id",
+			}},
+			{explain(embedPartnerMonthBytesSql, networkId, monthStart, monthStart.AddDate(0, -1, 0)), map[string]string{
+				"network_client":            "network_id = ",
+				"network_client_data_usage": "client_id = network_client.client_id",
+			}},
 		} {
-			for _, index := range c.indexes {
-				if !strings.Contains(c.plan, index) {
-					t.Errorf("the read does not use %s:\n%s", index, c.plan)
-				}
+			planText := strings.Join(c.plan, "\n")
+			if strings.Contains(planText, "hashed SubPlan") {
+				t.Errorf("the read hashes a subplan:\n%s", planText)
 			}
-			for _, table := range c.tables {
-				if strings.Contains(c.plan, "Seq Scan on "+table+" ") || strings.HasSuffix(c.plan, "Seq Scan on "+table) {
-					t.Errorf("the read scans %s:\n%s", table, c.plan)
+			for table, condition := range c.conditions {
+				if node := indexCondition(c.plan, table); !strings.Contains(node, condition) {
+					t.Errorf("the read does not reach %s by %q:\n%s", table, condition, planText)
 				}
 			}
 		}
