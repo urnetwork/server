@@ -817,6 +817,10 @@ func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 			ResubscribeTimeout:      5 * time.Second,
 			TopologyRefreshInterval: 60 * time.Second,
 			ResyncSpreadTimeout:     30 * time.Second,
+			// half of session.SessionRevocationEventTtl
+			SessionRevocationSweepWindow:    30 * time.Minute,
+			SessionRevocationSweepBatchSize: 256,
+			SessionRevocationSweepTimeout:   2 * time.Second,
 		},
 		ClientRemovedNotices:      *model.DefaultClientRemovedNoticeSettings(),
 		ClientCloseBatchSize:      512,
@@ -894,6 +898,19 @@ type KeyEventDeliverySettings struct {
 	// a (re)subscribe resyncs every registration; the resyncs are trickled
 	// over this window so they do not stampede the registry
 	ResyncSpreadTimeout time.Duration
+	// a resync rechecks the session leases of only the networks whose
+	// revocation event key exists, when the last completed sweep started less
+	// than this long before (key_event_resync.go). Past it, every lease is
+	// rechecked. It is capped at half of session.SessionRevocationEventTtl, so
+	// a revocation since that sweep still shows; non-positive rechecks every
+	// lease
+	SessionRevocationSweepWindow time.Duration
+	// networks read in one pipelined round trip of a sweep; non-positive reads
+	// one a round trip
+	SessionRevocationSweepBatchSize int
+	// the longest a sweep's round trip may take; the networks of one that does
+	// not answer in time have their leases rechecked
+	SessionRevocationSweepTimeout time.Duration
 }
 
 const defaultKeyEventCorrectivePollInterval = 5 * time.Minute

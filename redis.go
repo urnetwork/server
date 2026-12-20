@@ -744,8 +744,17 @@ type RedisKeyEventSubscriptionSettings struct {
 	AcknowledgementTimeout time.Duration
 	// Interval between cluster master-set checks. Must be positive.
 	TopologyRefreshInterval time.Duration
-	// Messages buffered per node and in the shared merge. Must be positive.
+	// Messages buffered per node, between go-redis's reader and the node's
+	// drain, which never blocks. Must be positive.
 	MessageBufferSize int
+	// Messages the shared merge holds for the caller. A message that finds it
+	// full is dropped and ends the epoch, and the caller resubscribes and
+	// resyncs. It holds a burst through a pause of the caller's dispatcher:
+	// 1,024 overflowed in about 100 ms at a surge's 10k events a second, and
+	// the epochs it ended made 1.39 resubscribes a second over the connect
+	// fleet on 2026-12-20 (CPUOPT20 connect 2). Each slot is a pointer. Must
+	// be positive.
+	MergeBufferSize int
 	// Keyspace events, the payload of a `__keyspace@` message, that each node
 	// drain discards before the shared merge, so they take no merge slot and
 	// cannot end an epoch. expire: a ttl set on a key that still exists, which
@@ -762,6 +771,7 @@ func DefaultRedisKeyEventSubscriptionSettings() *RedisKeyEventSubscriptionSettin
 		AcknowledgementTimeout:  5 * time.Second,
 		TopologyRefreshInterval: 60 * time.Second,
 		MessageBufferSize:       1024,
+		MergeBufferSize:         32 * 1024,
 		IgnoredKeyspaceEvents:   []string{"expire"},
 	}
 }
@@ -818,7 +828,7 @@ func SubscribeKeyEventsWithClient(
 // Checks the settings and the context before any Redis is touched, and
 // returns the patterns once each.
 func redisKeyEventSubscriptionPatterns(ctx context.Context, settings *RedisKeyEventSubscriptionSettings, patterns []string) ([]string, error) {
-	if settings == nil || settings.AcknowledgementTimeout <= 0 || settings.TopologyRefreshInterval <= 0 || settings.MessageBufferSize <= 0 {
+	if settings == nil || settings.AcknowledgementTimeout <= 0 || settings.TopologyRefreshInterval <= 0 || settings.MessageBufferSize <= 0 || settings.MergeBufferSize <= 0 {
 		return nil, fmt.Errorf("invalid redis key-event subscription settings")
 	}
 	// Duplicate patterns produce extra confirmations with an unchanged count;
@@ -852,7 +862,7 @@ func subscribeKeyEvents(
 	defer startupCancel()
 	stopStartupCancel := context.AfterFunc(startupCtx, func() { cancel(context.Cause(startupCtx)) })
 	defer stopStartupCancel()
-	out := make(chan RedisMessage, settings.MessageBufferSize)
+	out := make(chan RedisMessage, settings.MergeBufferSize)
 	ignoredKeyspaceEvents := map[string]bool{}
 	for _, event := range settings.IgnoredKeyspaceEvents {
 		ignoredKeyspaceEvents[event] = true
