@@ -789,8 +789,37 @@ func SubscribeKeyEventsWithSettings(
 	settings *RedisKeyEventSubscriptionSettings,
 	patterns ...string,
 ) (messages <-chan RedisMessage, done <-chan struct{}, unsub func(), returnErr error) {
+	uniquePatterns, err := redisKeyEventSubscriptionPatterns(ctx, settings, patterns)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var client RedisClient
+	Redis(ctx, func(c RedisClient) {
+		client = c
+	})
+	return subscribeKeyEvents(ctx, client, settings, uniquePatterns)
+}
+
+// SubscribeKeyEventsWithSettings on client instead of the process's Redis, so
+// a test drives the subscription through synthetic nodes.
+func SubscribeKeyEventsWithClient(
+	ctx context.Context,
+	client RedisClient,
+	settings *RedisKeyEventSubscriptionSettings,
+	patterns ...string,
+) (messages <-chan RedisMessage, done <-chan struct{}, unsub func(), returnErr error) {
+	uniquePatterns, err := redisKeyEventSubscriptionPatterns(ctx, settings, patterns)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return subscribeKeyEvents(ctx, client, settings, uniquePatterns)
+}
+
+// Checks the settings and the context before any Redis is touched, and
+// returns the patterns once each.
+func redisKeyEventSubscriptionPatterns(ctx context.Context, settings *RedisKeyEventSubscriptionSettings, patterns []string) ([]string, error) {
 	if settings == nil || settings.AcknowledgementTimeout <= 0 || settings.TopologyRefreshInterval <= 0 || settings.MessageBufferSize <= 0 {
-		return nil, nil, nil, fmt.Errorf("invalid redis key-event subscription settings")
+		return nil, fmt.Errorf("invalid redis key-event subscription settings")
 	}
 	// Duplicate patterns produce extra confirmations with an unchanged count;
 	// subscribe once so they cannot look like a reconnect or prevent readiness.
@@ -803,16 +832,21 @@ func SubscribeKeyEventsWithSettings(
 		}
 	}
 	if len(uniquePatterns) == 0 {
-		return nil, nil, nil, fmt.Errorf("no redis key-event patterns")
+		return nil, fmt.Errorf("no redis key-event patterns")
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, nil, nil, context.Cause(ctx)
+		return nil, context.Cause(ctx)
 	}
-	var client RedisClient
-	Redis(ctx, func(c RedisClient) {
-		client = c
-	})
+	return uniquePatterns, nil
+}
 
+// The subscription on client, with checked settings and unique patterns.
+func subscribeKeyEvents(
+	ctx context.Context,
+	client RedisClient,
+	settings *RedisKeyEventSubscriptionSettings,
+	uniquePatterns []string,
+) (messages <-chan RedisMessage, done <-chan struct{}, unsub func(), returnErr error) {
 	cancelCtx, cancel := context.WithCancelCause(ctx)
 	startupCtx, startupCancel := context.WithTimeout(cancelCtx, settings.AcknowledgementTimeout)
 	defer startupCancel()

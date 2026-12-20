@@ -89,6 +89,12 @@ type keyEventSubscriber struct {
 	// the session revision read behind hints; session.NetworkSessionRevision
 	// when unset
 	sessionRevision func(context.Context, server.Id) (string, int64, error)
+	// opens one subscription epoch; server.SubscribeKeyEvents on the
+	// subscriber's patterns when unset
+	subscribe func(context.Context) (<-chan server.RedisMessage, <-chan struct{}, func(), error)
+	// whether each network's revocation event key exists, a revocation
+	// announced within the key's ttl. Not read yet
+	sessionRevocationEvents func(context.Context, []server.Id) ([]bool, error)
 
 	resyncLock   sync.Mutex
 	resyncCancel context.CancelFunc
@@ -429,7 +435,13 @@ func (self *keyEventSubscriber) dispatch(channel string, event string) {
 func (self *keyEventSubscriber) run() {
 	defer self.cancel()
 
-	patterns := self.patterns(server.RedisDb())
+	subscribe := self.subscribe
+	if subscribe == nil {
+		patterns := self.patterns(server.RedisDb())
+		subscribe = func(ctx context.Context) (<-chan server.RedisMessage, <-chan struct{}, func(), error) {
+			return server.SubscribeKeyEvents(ctx, self.settings.TopologyRefreshInterval, patterns...)
+		}
+	}
 
 	for {
 		select {
@@ -438,11 +450,7 @@ func (self *keyEventSubscriber) run() {
 		default:
 		}
 
-		messages, done, unsub, err := server.SubscribeKeyEvents(
-			self.ctx,
-			self.settings.TopologyRefreshInterval,
-			patterns...,
-		)
+		messages, done, unsub, err := subscribe(self.ctx)
 		if err != nil {
 			glog.Infof("[kes]subscribe error = %s\n", err)
 			select {
