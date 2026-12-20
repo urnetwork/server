@@ -38,6 +38,7 @@ func DefaultProxyDeviceManagerSettings() *ProxyDeviceManagerSettings {
 		CreationFailureSweepMinEntries: 1024,
 		NetworkBanTryCount:             5,
 		NetworkBanRetryTimeout:         5 * time.Second,
+		NetworkBanWarning:              model.DefaultNetworkBanWarningSettings(),
 		UnusedReopen:                   DefaultUnusedReopenSettings(),
 		WindowClientStats:              defaultWindowClientStats,
 		DisableStrictWindowHandover:    !proxyWindowStrictHandoverFromConfig(),
@@ -160,11 +161,15 @@ type ProxyDeviceManagerSettings struct {
 	// Initial failure-count threshold for expiry sweeps; later sweeps follow
 	// map growth. Nonpositive starts at one entry.
 	CreationFailureSweepMinEntries int
-	// A hosted device that sends to SMTP's port 25 bans its network
-	// (proxy_device_ban.go). A failed ban record is tried this many times in
-	// all, NetworkBanRetryTimeout apart. Nonpositive tries once.
+	// A hosted device that sends to SMTP's port 25 warns its network, and
+	// bans it on a repeat (proxy_device_ban.go). A failed record is tried this
+	// many times in all, NetworkBanRetryTimeout apart. Nonpositive tries once.
 	NetworkBanTryCount     int
 	NetworkBanRetryTimeout time.Duration
+	// The windows of a network's warning
+	// (model.NetworkBanWarningSettings): its fix window, in which a repeat
+	// changes nothing, and its end, after which a repeat warns again.
+	NetworkBanWarning *model.NetworkBanWarningSettings
 	// Holds a client's opens that would build a device for a proxy whose last
 	// devices closed idle without carrying user traffic
 	// (proxy_device_unused_reopen.go). The zero value holds none.
@@ -1602,8 +1607,8 @@ func NewProxyDevice(
 	// device holds for its shorter hold and builds its smaller windows
 	freePlan := !localControl.Pro()
 	deviceLocalSettings := newProxyDeviceLocalSettings(ctx, proxyDeviceConfig, settings, freePlan)
-	// a refused packet to SMTP's port 25 bans the proxy's network, with
-	// nothing of the packet (proxy_device_ban.go)
+	// a refused packet to SMTP's port 25 warns the proxy's network, and bans
+	// it on a repeat, with nothing of the packet (proxy_device_ban.go)
 	if attempt := settings.hostedSmtpAttempt; attempt != nil {
 		clientId := proxyDeviceConfig.ClientId
 		deviceLocalSettings.HostedSmtpAttempt = func() {

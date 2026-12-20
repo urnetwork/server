@@ -65,7 +65,11 @@ func init() {
 // explicitly registered listeners; there is no broadcast path.
 //
 // Every (re)established subscription triggers a trickled resync of all
-// registrations — anything published while unsubscribed is gone forever.
+// registrations — anything published while unsubscribed is gone forever. A
+// resync never restarts one still running (key_event_resync.go): what the
+// running one has yet to reach stays in place, and only what it reached goes
+// again. Session leases are rechecked only for the networks whose revocation
+// events say a revocation may have been missed (sweepSessionRevocations).
 type keyEventSubscriber struct {
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -89,9 +93,26 @@ type keyEventSubscriber struct {
 	// the session revision read behind hints; session.NetworkSessionRevision
 	// when unset
 	sessionRevision func(context.Context, server.Id) (string, int64, error)
+	// opens one subscription epoch; server.SubscribeKeyEvents on the
+	// subscriber's patterns when unset
+	subscribe func(context.Context) (<-chan server.RedisMessage, <-chan struct{}, func(), error)
+	// whether each network's revocation event key exists, a revocation
+	// announced within the key's ttl; session.ReadSessionRevocationEvents when
+	// unset
+	sessionRevocationEvents func(context.Context, []server.Id) ([]bool, error)
 
-	resyncLock   sync.Mutex
-	resyncCancel context.CancelFunc
+	// the peer and hop registrations a resync has yet to reach
+	listenerResyncs keyEventResyncQueue
+	// the session leases a revocation sweep left to recheck
+	leaseResyncs keyEventResyncQueue
+
+	sweepLock    sync.Mutex
+	sweepRunning bool
+	// a resync arrived while a sweep ran: one more sweep follows it
+	sweepPending bool
+	// the start of the last completed sweep. A revocation after it may be
+	// unseen; zero rechecks every lease
+	sweepCoveredFrom time.Time
 }
 
 // clientRecyclePattern subscribes the recycle flags' channel; an exchange
@@ -107,6 +128,9 @@ func newKeyEventSubscriber(ctx context.Context, settings *KeyEventDeliverySettin
 		closeListeners:       map[server.Id]map[int64]*clientCloseListener{},
 		clientRecyclePattern: clientRecyclePattern,
 		newPeerDelta:         model.NewNetworkPeerDelta,
+		// a lease registers after its own check, so revocations before the
+		// subscriber exists are its own check's
+		sweepCoveredFrom: time.Now(),
 	}
 	go server.HandleError(s.run)
 	return s
@@ -233,90 +257,78 @@ func (self *keyEventSubscriber) resyncCloseListeners() {
 	})
 }
 
-// resyncAll trickles a forced resync across every registration, spread over
-// the resync spread timeout so a resubscribe does not stampede the registry
-// with simultaneous full reads. Session listeners trickle too: each recheck
-// is an authoritative PostgreSQL read, and a resubscribe or corrective poll
-// used to start one for every lease of the process in the same instant. Each
-// lease's own recheck timer still bounds its staleness meanwhile.
+// resyncAll resyncs every registration after a (re)subscribe or the
+// corrective poll. Peer and hop listeners are trickled over the resync spread
+// so a resubscribe does not stampede the registry with simultaneous full
+// reads; a resync that arrives while an earlier one runs does not restart it
+// (keyEventResyncQueue). Session leases are rechecked only where a revocation
+// may have been missed (sweepSessionRevocations); each lease's own recheck
+// timer still bounds its staleness. Every session group's revision read is
+// nudged now, so hint listeners converge without waiting.
 func (self *keyEventSubscriber) resyncAll() {
-	sessionRechecks := self.resyncSessionRechecks()
-	peerListeners := map[server.Id][]*model.NetworkPeerListener{}
-	hopListeners := []*model.StreamHopListener{}
+	self.kickSessionGroups()
+	self.requestSessionSweep()
+
+	type peerItem struct {
+		networkId server.Id
+		listeners []*model.NetworkPeerListener
+	}
+	peerItems := []peerItem{}
+	hopListeners := map[int64]*model.StreamHopListener{}
 	func() {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		for networkId, listeners := range self.peerListeners {
+			item := peerItem{networkId: networkId}
 			for _, listener := range listeners {
-				peerListeners[networkId] = append(peerListeners[networkId], listener)
+				item.listeners = append(item.listeners, listener)
 			}
+			peerItems = append(peerItems, item)
 		}
 		for _, listeners := range self.hopListeners {
-			for _, listener := range listeners {
-				hopListeners = append(hopListeners, listener)
+			for listenerId, listener := range listeners {
+				hopListeners[listenerId] = listener
 			}
 		}
 	}()
-	count := len(sessionRechecks) + len(peerListeners) + len(hopListeners)
-	if count == 0 {
-		return
-	}
-	spacing := self.settings.ResyncSpreadTimeout / time.Duration(count)
-
-	self.resyncLock.Lock()
-	if self.resyncCancel != nil {
-		self.resyncCancel()
-	}
-	resyncCtx, resyncCancel := context.WithCancel(self.ctx)
-	self.resyncCancel = resyncCancel
-	self.resyncLock.Unlock()
-
-	go server.HandleError(func() {
-		for _, recheck := range sessionRechecks {
-			recheck()
-			select {
-			case <-resyncCtx.Done():
-				return
-			case <-time.After(spacing):
-			}
-		}
-		for networkId, listeners := range peerListeners {
-			// One authoritative read per network/process, then distribute the
-			// immutable snapshot to every resident listener. This prevents a
-			// normal network mutation or reconnect from becoming N duplicate
-			// full reads and N copies of the peer list.
-			var eventId int64
-			var peers []*model.NetworkPeer
-			if r := server.HandleError(func() {
-				eventId, peers = model.GetNetworkPeers(resyncCtx, networkId)
-			}); r != nil {
-				// Do not fan a failed shared read back into one full read per
-				// listener: that recreates the incident-time N-way Redis
-				// stampede this process-wide reconcile exists to avoid. The
-				// next corrective epoch retries the one shared read.
-			} else {
+	items := []keyEventResyncItem{}
+	for _, peerItem := range peerItems {
+		items = append(items, keyEventResyncItem{
+			key: keyEventResyncKey{kind: keyEventResyncPeerNetwork, networkId: peerItem.networkId},
+			run: func(ctx context.Context) {
+				// One authoritative read per network/process, then distribute
+				// the immutable snapshot to every resident listener. This
+				// prevents a normal network mutation or reconnect from becoming
+				// N duplicate full reads and N copies of the peer list.
+				var eventId int64
+				var peers []*model.NetworkPeer
+				if r := server.HandleError(func() {
+					eventId, peers = model.GetNetworkPeers(ctx, peerItem.networkId)
+				}); r != nil {
+					// Do not fan a failed shared read back into one full read
+					// per listener: that recreates the incident-time N-way Redis
+					// stampede this process-wide reconcile exists to avoid. The
+					// next corrective epoch retries the one shared read.
+					return
+				}
 				snapshot := model.PrepareNetworkPeerSnapshot(eventId, peers)
-				for _, listener := range listeners {
+				for _, listener := range peerItem.listeners {
 					listener.ApplySnapshot(snapshot)
 					keyEventResyncs.Inc()
 				}
-			}
-			select {
-			case <-resyncCtx.Done():
-				return
-			case <-time.After(spacing):
-			}
-		}
-		for _, listener := range hopListeners {
-			listener.Reconcile()
-			keyEventResyncs.Inc()
-			select {
-			case <-resyncCtx.Done():
-				return
-			case <-time.After(spacing):
-			}
-		}
-	})
+			},
+		})
+	}
+	for listenerId, listener := range hopListeners {
+		items = append(items, keyEventResyncItem{
+			key: keyEventResyncKey{kind: keyEventResyncHopListener, listenerId: listenerId},
+			run: func(context.Context) {
+				listener.Reconcile()
+				keyEventResyncs.Inc()
+			},
+		})
+	}
+	self.listenerResyncs.request(self.ctx, self.settings.ResyncSpreadTimeout, items)
 }
 
 // dispatch routes one keyspace notification. `channel` names the key;
@@ -429,7 +441,13 @@ func (self *keyEventSubscriber) dispatch(channel string, event string) {
 func (self *keyEventSubscriber) run() {
 	defer self.cancel()
 
-	patterns := self.patterns(server.RedisDb())
+	subscribe := self.subscribe
+	if subscribe == nil {
+		patterns := self.patterns(server.RedisDb())
+		subscribe = func(ctx context.Context) (<-chan server.RedisMessage, <-chan struct{}, func(), error) {
+			return server.SubscribeKeyEvents(ctx, self.settings.TopologyRefreshInterval, patterns...)
+		}
+	}
 
 	for {
 		select {
@@ -438,11 +456,7 @@ func (self *keyEventSubscriber) run() {
 		default:
 		}
 
-		messages, done, unsub, err := server.SubscribeKeyEvents(
-			self.ctx,
-			self.settings.TopologyRefreshInterval,
-			patterns...,
-		)
+		messages, done, unsub, err := subscribe(self.ctx)
 		if err != nil {
 			glog.Infof("[kes]subscribe error = %s\n", err)
 			select {
@@ -483,8 +497,7 @@ func (self *keyEventSubscriber) run() {
 					self.dispatch(message.Channel, message.Payload)
 				case <-correctiveTicker.C:
 					// Correct missed expiry/events even when the registry
-					// version did not move. resyncAll cancels an older wave
-					// before starting this generation.
+					// version did not move. A wave still running continues.
 					self.resyncAll()
 				}
 			}
@@ -499,11 +512,7 @@ func (self *keyEventSubscriber) run() {
 	}
 }
 
+// Ends the subscription and every resync.
 func (self *keyEventSubscriber) Close() {
-	self.resyncLock.Lock()
-	if self.resyncCancel != nil {
-		self.resyncCancel()
-	}
-	self.resyncLock.Unlock()
 	self.cancel()
 }

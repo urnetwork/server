@@ -2026,6 +2026,8 @@ func AuthPasswordSet(
 	var networkId server.Id
 	var networkName string
 	var hasPasswordAuth bool
+	// the account's emails and phones, whose attempt histories the reset clears
+	var passwordUserAuths []string
 
 	server.Db(clientSession.Ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
@@ -2144,9 +2146,30 @@ func AuthPasswordSet(
 
 		// the password-changed notice commits with the change
 		addPasswordSetNoticeInTx(clientSession.Ctx, tx, networkId, *userAuthResetId)
+
+		// a rerun starts over
+		passwordUserAuths = nil
+		result, err := tx.Query(
+			clientSession.Ctx,
+			`
+				SELECT user_auth FROM network_user_auth_password
+				WHERE user_id = $1
+			`,
+			userId,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var userAuth string
+				server.Raise(result.Scan(&userAuth))
+				passwordUserAuths = append(passwordUserAuths, userAuth)
+			}
+		})
 	}, server.TxReadCommitted)
 
 	SetUserAuthAttemptSuccess(clientSession.Ctx, userAuthAttemptId, true)
+	// the reset proved the account's address: its earlier failed sign-ins and
+	// reset sends no longer refuse the sign-in that follows
+	setUserAuthAttemptsResetSuccess(clientSession, passwordUserAuths)
 
 	result := &AuthPasswordSetResult{
 		NetworkId: networkId,

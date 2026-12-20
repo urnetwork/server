@@ -12521,6 +12521,14 @@ var migrations = []any{
 	// migrate does.
 	activeChildNetworkClientIndexMigration,
 
+	// Network ban warnings (network_ban_warning_schema.go,
+	// model/network_ban_warning_model.go): one new empty table, created only
+	// when absent, under a five-second lock bound. Nothing existing is locked
+	// or rewritten, and the running release never reads it. Apply before
+	// deploying the api and proxy that read and write it; the nightly's
+	// migrate does.
+	newSqlMigration(networkBanWarningSchemaSql),
+
 	// Agents as customers (agent_accounts_schema.go; sidecar DESIGN-MCP.md
 	// §51.5, §51.8, §51.12; CO-148, CO-150): an agent's own sign-up, agent
 	// keys' policies, the clients they open, per-key day usage, every x402

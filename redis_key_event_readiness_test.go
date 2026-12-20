@@ -420,6 +420,7 @@ func TestRedisKeyEventSubscriptionStartupOverflow(t *testing.T) {
 		installRedisKeyEventTestClient(t, redisKeyEventTestCluster(first, second))
 		settings := DefaultRedisKeyEventSubscriptionSettings()
 		settings.MessageBufferSize = 1
+		settings.MergeBufferSize = 1
 		startupDropsBefore := testutil.ToFloat64(redisKeyEventStartupDrops)
 		mergeDropsBefore := testutil.ToFloat64(redisKeyEventMergeDrops)
 		start := startRedisKeyEventTest(t, settings, "removed:*")
@@ -466,7 +467,7 @@ func TestRedisKeyEventSubscriptionIgnoresTtlRefreshFlood(t *testing.T) {
 		settings := DefaultRedisKeyEventSubscriptionSettings()
 		const pattern = "__keyspace@0__:{ns_*}eid"
 		const channel = "__keyspace@0__:{ns_synthetic}eid"
-		floodCount := 2 * settings.MessageBufferSize
+		floodCount := 2 * settings.MergeBufferSize
 		mergeDropsBefore := testutil.ToFloat64(redisKeyEventMergeDrops)
 		startupDropsBefore := testutil.ToFloat64(redisKeyEventStartupDrops)
 		ignoredBefore := redisKeyEventIgnoredByPattern(t)["{ns_*}eid"]

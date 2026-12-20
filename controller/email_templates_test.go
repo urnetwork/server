@@ -119,6 +119,9 @@ func TestEmailTemplatesRender(t *testing.T) {
 		{securityWalletNoticeSample(), false},
 		{securitySignInNoticeSample(model.SecuritySignInAdded, model.SecuritySignInRemoved), false},
 		{securityApiKeyNoticeSample(model.SecurityApiKeyCreated, model.SecurityApiKeyDeleted), false},
+		// the warning of a hosted proxy that sent to SMTP's port 25, email
+		// only
+		{hostedProxySmtpWarningSample(), false},
 		// the payout wallet disconnect's confirmation code, email only
 		{&WalletDisconnectCodeTemplate{Code: "482917", Minutes: 15}, false},
 		// the email change's codes, email only: to the current address and to

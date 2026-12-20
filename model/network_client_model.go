@@ -2861,6 +2861,12 @@ type NetworkClientsResult struct {
 	// what the network's plan does with the Pro-only proxy features, in the
 	// proxies list only (GetNetworkProxies)
 	Plan *NetworkProxiesPlan `json:"plan,omitempty"`
+
+	// the network's live warning for a hosted proxy that sent to SMTP's port
+	// 25, in the proxies list only (GetNetworkProxies,
+	// network_ban_warning_model.go): the apps and ur.io show it where they
+	// list the proxies. Absent when the network has none
+	SmtpWarning *NetworkSmtpWarning `json:"smtp_warning,omitempty"`
 }
 
 // NetworkProxiesPlan is the plan beside the network's proxies, so an app can
@@ -3008,7 +3014,21 @@ func GetNetworkProxies(clientSession *session.ClientSession) (*NetworkClientsRes
 	addProxyOpenVpnProfilesToClientList(clientSession.Ctx, result)
 	addProxyExitsToClientList(clientSession.Ctx, result)
 	addProxyProFeaturesToClientList(clientSession.Ctx, clientSession.ByJwt.NetworkId, result)
+	addSmtpWarningToClientList(clientSession.Ctx, clientSession.ByJwt.NetworkId, result)
 	return result, nil
+}
+
+// addSmtpWarningToClientList reports the network's live SMTP warning beside
+// its proxies (network_ban_warning_model.go). Read best effort: a list that
+// cannot reach it still lists the proxies, with no warning.
+func addSmtpWarningToClientList(ctx context.Context, networkId server.Id, result *NetworkClientsResult) {
+	err := server.HandleError(func() {
+		result.SmtpWarning = GetNetworkSmtpWarning(ctx, networkId, server.NowUtc(), DefaultNetworkBanWarningSettings())
+	})
+	if err != nil {
+		glog.Infof("[nc][%s]smtp warning unread, listed without it: %v\n", networkId, err)
+		result.SmtpWarning = nil
+	}
 }
 
 // addProxyProFeaturesToClientList marks each proxy with the Pro-only features
