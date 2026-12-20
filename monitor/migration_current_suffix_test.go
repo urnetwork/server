@@ -701,49 +701,62 @@ func TestMigrationsCurrentSuffixConcurrentIndexReadiness(t *testing.T) {
 	})
 }
 
-// Missing future columns are pending; published omissions must reach the public reducer.
+// The device columns become mandatory at 852. Only a monitor that knows
+// the recorded head can distinguish missing columns from a later replacement.
 func TestMigrationsDeviceClientVersionPublicationBoundary(t *testing.T) {
+	const published = 852
+	known := server.RegisteredMigrationCount()
 	head := server.MigrationCount()
-	if head < 852 {
-		t.Fatalf("device client-version migration is not published: head=%d", head)
+	if known < published || head < known {
+		t.Fatalf("device version %d requires a registered migration, got registered=%d linked=%d", published, known, head)
 	}
-	artifact := migrationCurrentSuffixTestContract(t, 852).artifact
+	artifact := migrationCurrentSuffixTestContract(t, published).artifact
+	observe := func(version int, present bool) Alerts {
+		t.Helper()
+		row := syntheticMigrationArtifactRow(version)
+		if !present {
+			row[artifact.rowColumn] = "f"
+		}
+		return migrationFutureSchemaAlerts(t, NewMigrationsSignal(), artifact.name, row, syntheticMigrationCatalogRows(version))
+	}
+
 	for _, test := range []struct {
 		version int
 		present bool
-		class   string
+		drift   bool
 	}{
-		{version: 851, class: "migration-behind"},
-		{version: head, present: true},
-		{version: head, class: "migration-schema-drift"},
+		{version: published - 1},
+		{version: published, present: true},
+		{version: published, drift: true},
+		{version: known, present: true},
+		{version: known, drift: true},
 	} {
-		row := syntheticMigrationArtifactRow(test.version)
-		row[artifact.rowColumn] = "f"
-		if test.present {
-			row[artifact.rowColumn] = "t"
+		alerts := observe(test.version, test.present)
+		want := 0
+		if test.version < head {
+			requireAlertClass(t, alerts, "migration-behind")
+			want++
 		}
-		source := &syntheticSource{postgresFn: func(query string) ([]Row, error) {
-			if strings.Contains(query, "FROM migration_catalog") {
-				return syntheticMigrationCatalogRows(test.version), nil
+		if test.drift {
+			drift := requireAlertClass(t, alerts, "migration-schema-drift")
+			if drift.Severity != SeverityPage || !strings.Contains(drift.Markdown(), fmt.Sprintf("%s@v%d", artifact.name, published)) {
+				t.Fatalf("version %d lost the published device-column fault", test.version)
 			}
-			return []Row{row}, nil
-		}}
-		alerts, err := NewMigrationsSignal().Run(context.Background(), syntheticSettings(source))
-		if err != nil {
-			t.Fatal(err)
+			want++
 		}
-		if test.class == "" {
-			if len(alerts) != 0 {
-				t.Fatalf("coherent device columns produced %d alerts", len(alerts))
+		if len(alerts) != want {
+			t.Fatalf("version %d present=%t produced %d alerts, want %d", test.version, test.present, len(alerts), want)
+		}
+	}
+
+	if known < head {
+		for missing, present := range []bool{true, false} {
+			alerts := observe(head, present)
+			unknown := requireAlertClass(t, alerts, "cannot-observe")
+			want := fmt.Sprintf("db_version=%d code_required_version=%d catalog_known_version=%d unqualified_artifact_predicates=%d", head, head, known, missing)
+			if len(alerts) != 1 || unknown.Severity != SeverityWarn || !unknown.unobservable || unknown.Observed != want {
+				t.Fatalf("linked head with device columns present=%t expected only %q, got %d alerts with %q", present, want, len(alerts), unknown.Observed)
 			}
-			continue
-		}
-		if len(alerts) != 1 {
-			t.Fatalf("version %d produced %d alerts, want exactly one %s", test.version, len(alerts), test.class)
-		}
-		alert := requireAlertClass(t, alerts, test.class)
-		if test.class == "migration-schema-drift" && !strings.Contains(alert.Markdown(), fmt.Sprintf("%s@v%d", artifact.name, artifact.requiredVersion)) {
-			t.Fatal("published device-column drift lost its owning artifact")
 		}
 	}
 }
