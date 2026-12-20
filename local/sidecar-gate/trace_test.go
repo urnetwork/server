@@ -329,7 +329,8 @@ func TestAssemblyFailsOnEachPlantedPart(t *testing.T) {
 		t.Fatalf("the clean fixture: %+v", result)
 	}
 
-	t.Run("scratch report and generated output", func(t *testing.T) {
+	// A required report is private to the assembly, as is its generated deferral file.
+	{
 		root := writeAssemblyFixture(t)
 		reports := filepath.Join(root, "sidecar", "design", "reports")
 		if err := os.Mkdir(reports, 0o700); err != nil {
@@ -368,7 +369,7 @@ printf 'rebuilt\n' > DESIGN-DEFER.md
 		if result.outcome != gateFail || !strings.Contains(strings.Join(result.details, "\n"), "not a regular file") {
 			t.Errorf("a linked report: %+v", result)
 		}
-	})
+	}
 
 	root = writeAssemblyFixture(t)
 	write(root, "sidecar/DESIGN.md", "# DESIGN\nedited by hand\n")
