@@ -311,6 +311,29 @@ func (self *localBlocks) set(value *SearchValue, aliases []SearchAlias, blockVal
 	}
 }
 
+// Removes one variant of a value id. The other variants stay.
+func (self *localBlocks) removeVariant(valueId server.Id, valueVariant int) {
+	blocks := *self
+	if len(blocks) == 0 {
+		return
+	}
+
+	blockIndex := blocks.find(valueId)
+	block := blocks[blockIndex]
+	valueIndex, found := block.find(valueId, valueVariant)
+	if !found {
+		return
+	}
+	if len(block.values) == 1 {
+		*self = slices.Delete(blocks, blockIndex, blockIndex+1)
+		return
+	}
+	builder := newLocalBlockBuilder(len(block.values)-1, len(block.runs), len(block.text))
+	builder.addValues(block, 0, valueIndex)
+	builder.addValues(block, valueIndex+1, len(block.values))
+	blocks[blockIndex] = builder.build()
+}
+
 // Removes all variants of a value id.
 func (self *localBlocks) remove(valueId server.Id) {
 	blocks := *self
