@@ -2976,7 +2976,7 @@
             "id": 75,
             "type": "timeseries",
             "title": "drain refusals and drain moves / min",
-            "description": "A draining process refuses new client transports (h1, quic) and inbound exchange handshakes for a resident it does not have (exchange), so a redialing client lands on a sibling at once (connect/MOVE.md 2.3). Drain moves: every resident gets a compulsory move to this host's own addresses (capable=true) or the legacy migrate (capable=false), each with a drain intent. Refusals outside a drain mean a process is stuck draining while it still takes traffic. No-data: no drain.",
+            "description": "A draining process refuses new client transports (h1, quic) and inbound exchange handshakes for a resident it does not have (exchange), so a redialing client lands on a sibling at once (connect/MOVE.md 2.3). Drain moves: every resident gets a compulsory move to this host's own addresses (capable=true) or the legacy migrate (capable=false), each with a drain intent. Drain pace: the most clients a minute the block's draining processes move by their own setting (DrainMigratePerSecond), which a rollout reads before it restarts the block; no line for a build that publishes none. Refusals outside a drain mean a process is stuck draining while it still takes traffic. No-data: no drain.",
             "gridPos": {
                 "h": 8,
                 "w": 12,
@@ -3015,6 +3015,11 @@
                     "refId": "B",
                     "expr": "sum by (capable) (rate(urnetwork_connect_drain_moves_sent_total{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\"}[$__rate_interval])) * 60",
                     "legendFormat": "drain moves capable={{capable}}"
+                },
+                {
+                    "refId": "C",
+                    "expr": "sum by (block) (urnetwork_connect_drain_migrations_per_second{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\"} and on (host, block, instance) (urnetwork_connect_drain_residents_remaining{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\"} > 0)) * 60",
+                    "legendFormat": "drain pace {{block}}"
                 }
             ]
         },
