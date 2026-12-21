@@ -45,7 +45,7 @@ func agentKeyEndTestRun(t testing.TB, ctx context.Context) {
 		if _, _, _, err := taskWorker.EvalTasks(10); err != nil {
 			t.Fatal(err)
 		}
-		if due := agentKeyEndTestCount(ctx, `SELECT count(*) FROM pending_task WHERE run_at <= $1`, server.NowUtc()); due == 0 {
+		if due := agentKeyEndTestCount(ctx, `SELECT count(*) FROM pending_task WHERE function_name LIKE '%RemoveEndedAgentKeyClients' AND run_at <= $1`, server.NowUtc()); due == 0 {
 			return
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -195,7 +195,7 @@ func TestAgentKeyWithALaterExpiryKeepsItsClients(t *testing.T) {
 		agentKeyEndTestRun(t, ctx)
 
 		connect.AssertEqual(t, testingClientActive(ctx, clientId), true)
-		pending := agentKeyEndTestCount(ctx, `SELECT count(*) FROM pending_task WHERE $1 < run_at`, server.NowUtc().Add(47*time.Hour))
+		pending := agentKeyEndTestCount(ctx, `SELECT count(*) FROM pending_task WHERE function_name LIKE '%RemoveEndedAgentKeyClients' AND $1 < run_at`, server.NowUtc().Add(47*time.Hour))
 		connect.AssertEqual(t, pending, 1)
 	})
 }
