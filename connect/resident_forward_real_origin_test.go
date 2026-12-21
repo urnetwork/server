@@ -1035,8 +1035,12 @@ func (self *p2OriginFixture) close() {
 			returnReadyPooledMessages(route)
 		}
 		for _, endpoint := range self.endpoints {
-			returnQueuedPooledMessages(endpoint.toClient)
-			returnQueuedPooledMessages(endpoint.toResident)
+			// a configured endpoint may bridge one direction elsewhere
+			for _, queue := range []*messageQueue{endpoint.toClient, endpoint.toResident} {
+				if queue != nil {
+					returnQueuedPooledMessages(queue)
+				}
+			}
 		}
 	}
 	if self.exchange != nil {
