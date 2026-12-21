@@ -15,7 +15,10 @@
 //     the oldest item without waiting, for the drains.
 //
 // The queue is never closed, as the channels were not: an admitted callback can
-// never send on a closed queue during teardown.
+// never send on a closed queue during teardown. A nil queue is a nil channel,
+// as a resident's was before its callback workers start: it holds nothing,
+// refuses every send, and its head never fires, so a resident whose
+// construction ends early drains it as it drained the nil channel.
 //
 // A queue of bound 0 or 1 is exactly a channel of that capacity, its head.
 // Above 1, an item in head is older than every item in the ring, which holds
@@ -52,9 +55,17 @@ func newResidentIngressQueue[T any](bound int) *residentIngressQueue[T] {
 	}
 }
 
-// Bound 0 or 1: the queue is its head channel.
+// Bound 0 or 1, or a nil queue: the queue is its head channel, nil for a nil
+// queue.
 func (self *residentIngressQueue[T]) isChannel() bool {
-	return self.bound <= 1
+	return self == nil || self.bound <= 1
+}
+
+func (self *residentIngressQueue[T]) channel() chan T {
+	if self == nil {
+		return nil
+	}
+	return self.headItems
 }
 
 // Sends without waiting. False leaves the item with the caller: the queue
@@ -62,7 +73,7 @@ func (self *residentIngressQueue[T]) isChannel() bool {
 func (self *residentIngressQueue[T]) trySend(item T) bool {
 	if self.isChannel() {
 		select {
-		case self.headItems <- item:
+		case self.channel() <- item:
 			return true
 		default:
 			return false
@@ -104,7 +115,7 @@ func (self *residentIngressQueue[T]) head() <-chan T {
 		defer self.stateLock.Unlock()
 		self.settleWithLock()
 	}
-	return self.headItems
+	return self.channel()
 }
 
 // Follows a receive from head(): moves the next item into head.
@@ -122,7 +133,7 @@ func (self *residentIngressQueue[T]) tryReceive() (T, bool) {
 	var zero T
 	if self.isChannel() {
 		select {
-		case item := <-self.headItems:
+		case item := <-self.channel():
 			return item, true
 		default:
 			return zero, false
@@ -148,7 +159,7 @@ func (self *residentIngressQueue[T]) tryReceive() (T, bool) {
 // The items the queue holds.
 func (self *residentIngressQueue[T]) len() int {
 	if self.isChannel() {
-		return len(self.headItems)
+		return len(self.channel())
 	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -156,6 +167,9 @@ func (self *residentIngressQueue[T]) len() int {
 }
 
 func (self *residentIngressQueue[T]) capacity() int {
+	if self == nil {
+		return 0
+	}
 	return self.bound
 }
 

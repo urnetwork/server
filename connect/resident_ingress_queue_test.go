@@ -111,6 +111,25 @@ func TestResidentIngressQueueKeepsChannelSemantics(t *testing.T) {
 	}
 }
 
+// A nil queue is a nil channel, as a resident's ingress was before its
+// callback workers started: it refuses every send, holds nothing, and its head
+// never fires. A resident whose construction ends before the workers start
+// drains its control queue in CloseAndWait, which panicked on a nil queue
+// (TestResidentConstructionAbort*).
+func TestResidentIngressQueueNilIsANilChannel(t *testing.T) {
+	var queue *residentIngressQueue[int]
+	channelEvents := runIngressQueueScriptForTest(ingressChannelForTest(nil), 0)
+	queueEvents := runIngressQueueScriptForTest(queue, 0)
+	if !slices.Equal(channelEvents, queueEvents) {
+		t.Fatalf("the nil queue differs from the nil channel:\nchannel %q\nqueue   %q", channelEvents, queueEvents)
+	}
+	if queue.capacity() != 0 || queue.len() != 0 || queue.head() != nil {
+		t.Fatal("a nil queue is not empty with a nil head")
+	}
+	resident := &Resident{}
+	resident.drainControlPayloads()
+}
+
 // An item taken from the queue leaves no reference in its slot, so a resident
 // keeps no payload reachable after its consumer took it, and the ring grows
 // only as far as the queue fills.
