@@ -86,8 +86,9 @@ func residentMoveScratchTestFamilies(candidate ResidentMoveCandidate) map[uint8]
 
 // After its first tick, the mover's snapshot allocates only the mover's own
 // candidates: one per resident and their list. Before, each tick also
-// allocated a list of the residents, a snapshot candidate per resident and
-// each candidate's transports, 2N+3 allocations for N residents.
+// allocated a list of the residents, the snapshot's candidates and each
+// candidate's transports, grown once per transport: 163 allocations for the
+// 64 residents here, against at most 65 now.
 func TestExchangeMoveCandidatesReuseTheSnapshotStorage(t *testing.T) {
 	fixture := newResidentMoveScratchTestExchange(t)
 	const residentCount = 64
