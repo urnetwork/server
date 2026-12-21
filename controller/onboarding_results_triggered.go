@@ -31,7 +31,8 @@ import (
 // holdout where it would have seen the offer. A network that never reached
 // the decision (an App Store build that cannot show the screen, a build from
 // before the event, an API account) is in the experiment's rows and not in
-// these.
+// these, and so is a network the offer's country rule refuses in every arm
+// (welcomeOfferCountryAllowed): its decision is accepted and not stored.
 
 // The pseudo-experiment of the networks that entered with no app or web
 // platform, beside ResultsExperimentAll. Its only variant is `all`.

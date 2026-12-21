@@ -31,7 +31,7 @@ var onboardingClientEventsTotal = prometheus.NewCounterVec(prometheus.CounterOpt
 	Namespace: "urnetwork",
 	Subsystem: "onboarding",
 	Name:      "client_events_total",
-	Help:      "Client events received by POST /client/events, by platform and name (unknown outside the schema), outcome (accepted: stored; deduplicated: accepted but already stored once for the network; rejected: refused for good, answered in the rejected list; failed: not stored, the client resends) and reason (none, or the class of a rejection or failure).",
+	Help:      "Client events received by POST /client/events, by platform and name (unknown outside the schema), outcome (accepted: stored; deduplicated: accepted but already stored once for the network; excluded: accepted but not stored, a welcome offer decision of a network the offer's country rule refuses; rejected: refused for good, answered in the rejected list; failed: not stored, the client resends) and reason (none, or the class of an exclusion, rejection or failure).",
 }, []string{"platform", "name", "outcome", "reason"})
 
 func init() {
@@ -42,16 +42,21 @@ func init() {
 const (
 	clientEventOutcomeAccepted     = "accepted"
 	clientEventOutcomeDeduplicated = "deduplicated"
-	clientEventOutcomeRejected     = "rejected"
-	clientEventOutcomeFailed       = "failed"
+	// accepted and not stored: the client does not resend it
+	clientEventOutcomeExcluded = "excluded"
+	clientEventOutcomeRejected = "rejected"
+	clientEventOutcomeFailed   = "failed"
 )
 
-// Reason classes. none for a stored or deduplicated event; a rejection is one
-// of missing_event through bad_session; a failure is store (the batch could
-// not be stored), rate_limit (the caller's budget, a 429) or batch_size (more
+// Reason classes. none for a stored or deduplicated event; an exclusion is
+// offer_country (the welcome offer decision of a network the offer's country
+// rule refuses, welcomeOfferCountryAllowed); a rejection is one of
+// missing_event through bad_session; a failure is store (the batch could not
+// be stored), rate_limit (the caller's budget, a 429) or batch_size (more
 // than MaxClientEventsPerCall, a 400).
 const (
 	clientEventReasonNone          = "none"
+	clientEventReasonOfferCountry  = "offer_country"
 	clientEventReasonMissingEvent  = "missing_event"
 	clientEventReasonUnknownName   = "unknown_name"
 	clientEventReasonServerOnly    = "server_only"
