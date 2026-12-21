@@ -34,6 +34,7 @@
 package connect
 
 import (
+	"container/heap"
 	"context"
 	"errors"
 	"fmt"
@@ -1122,80 +1123,180 @@ func (self *Exchange) sendDrainResidentMove(
 	return move, true
 }
 
-// Broadcasts drain moves with migrate times jittered across the drain migrate
-// window (broadcastResidentMigrates), then enforces each move's deadline in
-// deadline order. Returns when every moved client has left this process or the
-// last deadline passed, which is no later than the drain deadline; whatever
-// remains falls to the straggler sweep. Drains do not poll the resident
-// record.
-func (self *Exchange) moveResidentsForDrain(residents []*Resident, drainEndTime time.Time) {
-	type drainMove struct {
-		resident *Resident
-		move     *residentMove
+// One sent drain move.
+type drainMove struct {
+	resident *Resident
+	move     *residentMove
+}
+
+// A drain's sent moves whose deadline is still to be enforced, the earliest
+// deadline first (container/heap). Not safe for concurrent use.
+type drainMoveQueue []drainMove
+
+func (self drainMoveQueue) Len() int {
+	return len(self)
+}
+
+func (self drainMoveQueue) Less(i int, j int) bool {
+	return self[i].move.closeTime.Before(self[j].move.closeTime)
+}
+
+func (self drainMoveQueue) Swap(i int, j int) {
+	self[i], self[j] = self[j], self[i]
+}
+
+func (self *drainMoveQueue) Push(x any) {
+	*self = append(*self, x.(drainMove))
+}
+
+func (self *drainMoveQueue) Pop() any {
+	n := len(*self)
+	last := (*self)[n-1]
+	(*self)[n-1] = drainMove{}
+	*self = (*self)[:n-1]
+	return last
+}
+
+// The earliest deadline, or false when none is queued.
+func (self drainMoveQueue) nextCloseTime() (time.Time, bool) {
+	if len(self) == 0 {
+		return time.Time{}, false
 	}
-	var movesLock sync.Mutex
-	moves := []drainMove{}
-	attemptedCount, sentClientIds, _ := self.broadcastResidentMigrates(
+	return self[0].move.closeTime, true
+}
+
+// Broadcasts drain moves paced across the drain migrate window
+// (broadcastResidentMigrates) and enforces each move's deadline in deadline
+// order, beside the broadcast: a long window streams its frames for most of
+// its length, and the first moves' deadlines come long before the last frame.
+// Returns once the broadcast ended and every moved client has left this
+// process or the last deadline passed, which is no later than the drain
+// deadline; whatever remains falls to the straggler sweep. Drains do not poll
+// the resident record.
+func (self *Exchange) moveResidentsForDrain(residents []*Resident, drainEndTime time.Time) {
+	self.moveResidentsForDrainWith(
 		residents,
 		drainEndTime,
-		func(resident *Resident, migrateTime time.Time, sendTimeout time.Duration) bool {
-			move, sent := self.sendDrainResidentMove(resident, migrateTime, drainEndTime, self.drainMoveTargets(), sendTimeout)
-			if move != nil {
-				func() {
+		func(resident *Resident, migrateTime time.Time, sendTimeout time.Duration) (*residentMove, bool) {
+			return self.sendDrainResidentMove(resident, migrateTime, drainEndTime, self.drainMoveTargets(), sendTimeout)
+		},
+		self.enforceResidentMoveDeadline,
+	)
+}
+
+// moveResidentsForDrain with the move's send (sendDrainResidentMove) and its
+// deadline's enforcement (enforceResidentMoveDeadline). send runs on the
+// broadcast's fanout goroutines, enforce on the caller's.
+func (self *Exchange) moveResidentsForDrainWith(
+	residents []*Resident,
+	drainEndTime time.Time,
+	send func(resident *Resident, migrateTime time.Time, sendTimeout time.Duration) (*residentMove, bool),
+	enforce func(resident *Resident, move *residentMove),
+) {
+	var movesLock sync.Mutex
+	// every resident sent a move, and the moves whose deadline is to come
+	movedResidents := []*Resident{}
+	pendingMoves := &drainMoveQueue{}
+	var attemptedCount int
+	var sentCount int
+	broadcastDone := make(chan struct{})
+	go server.HandleError(func() {
+		defer close(broadcastDone)
+		var sentClientIds map[server.Id]struct{}
+		attemptedCount, sentClientIds, _ = self.broadcastResidentMigrates(
+			residents,
+			drainEndTime,
+			func(resident *Resident, migrateTime time.Time, sendTimeout time.Duration) bool {
+				move, sent := send(resident, migrateTime, sendTimeout)
+				if move != nil {
+					func() {
+						movesLock.Lock()
+						defer movesLock.Unlock()
+						movedResidents = append(movedResidents, resident)
+						heap.Push(pendingMoves, drainMove{resident: resident, move: move})
+					}()
+				}
+				return sent
+			},
+		)
+		sentCount = len(sentClientIds)
+	})
+
+	broadcasting := true
+	// the moved residents still here, counted at most once a second
+	movedRemainingCount := 0
+	var nextCountTime time.Time
+	for {
+		if broadcasting {
+			select {
+			case <-broadcastDone:
+				broadcasting = false
+				if sentCount == 0 {
+					return
+				}
+				movedCount := func() int {
 					movesLock.Lock()
 					defer movesLock.Unlock()
-					moves = append(moves, drainMove{resident: resident, move: move})
+					return len(movedResidents)
 				}()
-			}
-			return sent
-		},
-	)
-	if len(sentClientIds) == 0 {
-		return
-	}
-	glog.Infof(
-		"[c]drain move broadcast to %d residents, %d with intents (%d/%d attempted)\n",
-		len(sentClientIds),
-		len(moves),
-		attemptedCount,
-		len(residents),
-	)
-	if len(moves) == 0 {
-		return
-	}
-
-	slices.SortFunc(moves, func(a drainMove, b drainMove) int {
-		return a.move.closeTime.Compare(b.move.closeTime)
-	})
-	nextIndex := 0
-	for {
-		now := time.Now()
-		for nextIndex < len(moves) && !now.Before(moves[nextIndex].move.closeTime) {
-			resident, move := moves[nextIndex].resident, moves[nextIndex].move
-			server.HandleError(func() {
-				self.enforceResidentMoveDeadline(resident, move)
-			})
-			resident.move.CompareAndSwap(move, nil)
-			nextIndex += 1
-		}
-		remainingCount := func() int {
-			self.stateLock.Lock()
-			defer self.stateLock.Unlock()
-			n := 0
-			for _, drainMove := range moves {
-				clientId := drainMove.resident.clientId
-				if self.residents[clientId] != nil || 0 < len(self.connections[clientId]) {
-					n += 1
+				glog.Infof(
+					"[c]drain move broadcast to %d residents, %d with intents (%d/%d attempted)\n",
+					sentCount,
+					movedCount,
+					attemptedCount,
+					len(residents),
+				)
+				if movedCount == 0 {
+					return
 				}
+				// count the moves the broadcast's last frames added
+				nextCountTime = time.Time{}
+			default:
 			}
-			return n
+		}
+
+		now := time.Now()
+		for {
+			due, ok := func() (drainMove, bool) {
+				movesLock.Lock()
+				defer movesLock.Unlock()
+				if closeTime, ok := pendingMoves.nextCloseTime(); !ok || now.Before(closeTime) {
+					return drainMove{}, false
+				}
+				return heap.Pop(pendingMoves).(drainMove), true
+			}()
+			if !ok {
+				break
+			}
+			server.HandleError(func() {
+				enforce(due.resident, due.move)
+			})
+			due.resident.move.CompareAndSwap(due.move, nil)
+		}
+
+		if !now.Before(nextCountTime) {
+			drainResidentsRemainingGauge.Set(float64(self.drainResidentsRemainingCount(residents)))
+			// append only: the entries up to its length stay as they are
+			moved := func() []*Resident {
+				movesLock.Lock()
+				defer movesLock.Unlock()
+				return movedResidents[:len(movedResidents):len(movedResidents)]
+			}()
+			movedRemainingCount = self.drainResidentsRemainingCount(moved)
+			nextCountTime = now.Add(time.Second)
+		}
+		nextCloseTime, pending := func() (time.Time, bool) {
+			movesLock.Lock()
+			defer movesLock.Unlock()
+			return pendingMoves.nextCloseTime()
 		}()
-		drainResidentsRemainingGauge.Set(float64(remainingCount))
-		if remainingCount == 0 || nextIndex == len(moves) || drainEndTime.Before(now) {
+		if !broadcasting && (movedRemainingCount == 0 || !pending || drainEndTime.Before(now)) {
 			return
 		}
-		timeout := time.Until(moves[nextIndex].move.closeTime)
-		timeout = max(min(timeout, time.Second), time.Millisecond)
+		timeout := time.Second
+		if pending {
+			timeout = max(min(time.Until(nextCloseTime), timeout), time.Millisecond)
+		}
 		select {
 		case <-self.ctx.Done():
 			return

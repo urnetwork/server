@@ -232,6 +232,19 @@ the natural place to hang the new-vs-old service coordination.
    the 5 min had already ended before a client swept at the end of a 2 min
    drain had redialled. Excuses outside a drain keep `DrainExcuseTtl`
    (`drainPacingFor`, `connect/resident.go`).
+   **Revised 2026-12-21 (window sized by the pace alone):** the 4 min 30 s cap
+   held the window under the clients' 5 min cap on a scheduled migration, so
+   a block of 146k clients (22-34k a process) migrated about 90 a second a
+   process, not 40, and held the api's p95 at 5 s for about six minutes. The
+   window is now as long as `DrainMigratePerSecond` needs for the residents,
+   ending before the drain's own deadline (`DrainAllTimeout`, which warp's
+   graceful stop matches) leaves the last move's deadline and the sweep. The
+   residents take the window's slots in a random order, one each, so no second
+   holds more than the pace, plus one. The clients' cap now bounds only the
+   lead: a frame is sent at most `DrainMigrateMaxScheduleDelay` (4 min 30 s,
+   was `DrainMigrateMaxWindow`) before its migrate time, so a long window
+   streams its frames at the pace, and a drain enforces each move's deadline
+   beside the stream. A 30k process spreads its migrations over 12.5 min.
 3. **Track B make-before-break: implemented now.** `ResidentMigrate` control
    frame (proto msg type 28) + SDK `deviceLocalProvider` make-before-break +
    server migrate broadcast in `Drain()`. Old SDKs ignore the unknown frame and

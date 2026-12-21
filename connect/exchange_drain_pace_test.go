@@ -10,7 +10,10 @@ package connect
 // On 2026-12-15 one connect block (five processes of about 13k clients each)
 // migrated its clients within the two-minute window, about 100 migrations a
 // second a process: their reconnects saturated the database pools and held
-// the api's p95 at 5 s for about three minutes.
+// the api's p95 at 5 s for about three minutes. On 2026-12-21 the window was
+// capped at 4 min 30 s, under the clients' cap on a scheduled migration, so
+// a block of 22-34k clients a process again migrated about 90 a second a
+// process and held the api's p95 at 5 s for about six minutes.
 
 import (
 	"context"
@@ -21,6 +24,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 )
 
 // The residents of a large connect process: about what one process of a
@@ -30,6 +34,9 @@ const drainPaceTestLargeResidentCount = 12000
 // The most migrations a second a drain of a large process may schedule on
 // average: half of what saturated the database on 2026-12-15.
 const drainPaceTestMaxPerSecond = 50
+
+// The residents of the largest connect processes on 2026-12-21.
+const drainPaceTestThirtyThousandResidentCount = 30000
 
 // The redial, the announce delay and the first sync of a migrated client,
 // which its excuse must still cover after the drain's last scheduled
@@ -47,11 +54,17 @@ func drainPaceTestResidents(count int) []*Resident {
 	return residents
 }
 
-// Broadcasts a drain's migrations to residents with the default settings and
-// returns its window from the broadcast's start, and the migrate times sent.
-func drainPaceTestBroadcast(t *testing.T, exchange *Exchange, residents []*Resident) (time.Duration, []time.Time) {
+// One migrate frame a drain sent: when, and the migrate time it carries.
+type drainPaceTestFrame struct {
+	sendTime    time.Time
+	migrateTime time.Time
+}
+
+// Broadcasts a drain's migrations to residents with the exchange's settings
+// and returns its window from the broadcast's start, and the frames sent.
+func drainPaceTestBroadcast(t *testing.T, exchange *Exchange, residents []*Resident) (time.Duration, []drainPaceTestFrame) {
 	var lock sync.Mutex
-	migrateTimes := make([]time.Time, 0, len(residents))
+	frames := make([]drainPaceTestFrame, 0, len(residents))
 	startTime := time.Now()
 	attemptedCount, sentClientIds, migrateEndTime := exchange.broadcastResidentMigrates(
 		residents,
@@ -59,7 +72,10 @@ func drainPaceTestBroadcast(t *testing.T, exchange *Exchange, residents []*Resid
 		func(resident *Resident, migrateTime time.Time, sendTimeout time.Duration) bool {
 			lock.Lock()
 			defer lock.Unlock()
-			migrateTimes = append(migrateTimes, migrateTime)
+			frames = append(frames, drainPaceTestFrame{
+				sendTime:    time.Now(),
+				migrateTime: migrateTime,
+			})
 			return true
 		},
 	)
@@ -67,32 +83,75 @@ func drainPaceTestBroadcast(t *testing.T, exchange *Exchange, residents []*Resid
 		t.Fatalf("the broadcast reached %d (sent %d) of %d residents", attemptedCount, len(sentClientIds), len(residents))
 	}
 	window := migrateEndTime.Sub(startTime)
-	for _, migrateTime := range migrateTimes {
-		if migrateTime.Before(startTime) || !migrateTime.Before(migrateEndTime) {
-			t.Fatalf("a migrate time %s is outside the window [0, %s)", migrateTime.Sub(startTime), window)
+	for _, frame := range frames {
+		if frame.migrateTime.Before(startTime) || !frame.migrateTime.Before(migrateEndTime) {
+			t.Fatalf("a migrate time %s is outside the window [0, %s)", frame.migrateTime.Sub(startTime), window)
 		}
 	}
-	return window, migrateTimes
+	return window, frames
+}
+
+// The most migrate times in any one second of the window, counted in the
+// seconds from startTime.
+func drainPaceTestPeakSecondCount(startTime time.Time, frames []drainPaceTestFrame) int {
+	secondCounts := map[int64]int{}
+	maxCount := 0
+	for _, frame := range frames {
+		second := int64(frame.migrateTime.Sub(startTime) / time.Second)
+		secondCounts[second] += 1
+		maxCount = max(maxCount, secondCounts[second])
+	}
+	return maxCount
+}
+
+// The root cause of 2026-12-21: a process of 30k residents is moved no faster
+// than its target rate (DrainMigratePerSecond) in any second of its drain, and
+// still within the drain's deadline. With the window capped at 4 min 30 s it
+// scheduled about 111 migrations a second.
+func TestDrainMovesThirtyThousandResidentsNoFasterThanTheTargetRate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		settings := DefaultExchangeSettings()
+		exchange := &Exchange{ctx: ctx, settings: settings}
+		startTime := time.Now()
+
+		window, frames := drainPaceTestBroadcast(t, exchange, drainPaceTestResidents(drainPaceTestThirtyThousandResidentCount))
+
+		perSecond := settings.DrainMigratePerSecond
+		if maxCount := drainPaceTestPeakSecondCount(startTime, frames); perSecond+1 < maxCount {
+			t.Fatalf("a drain of %d residents scheduled %d migrations in one second, more than its target of %d a second (window %s)", drainPaceTestThirtyThousandResidentCount, maxCount, perSecond, window)
+		}
+		// the drain's last eviction still comes before its deadline, which
+		// warp's graceful stop matches
+		lastEviction := window + settings.MoveCompulsoryTimeout + settings.DrainStragglerSweepTimeout
+		if settings.DrainAllTimeout < lastEviction {
+			t.Fatalf("a drain of %d residents ends its last eviction at %s, after its deadline %s", drainPaceTestThirtyThousandResidentCount, lastEviction, settings.DrainAllTimeout)
+		}
+	})
 }
 
 // A large process spreads its migrations so that it schedules at most
-// drainPaceTestMaxPerSecond a second, and none later than a client waits for
-// a scheduled migration. With the two-minute window it scheduled 100 a second.
+// drainPaceTestMaxPerSecond a second, and sends each frame no earlier than a
+// client waits for a scheduled migration: a client cuts a longer wait short
+// and migrates at once.
 func TestDrainPacesALargeProcessUnderTheClientMigrateCap(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		exchange := &Exchange{ctx: ctx, settings: DefaultExchangeSettings()}
+		startTime := time.Now()
 
-		window, _ := drainPaceTestBroadcast(t, exchange, drainPaceTestResidents(drainPaceTestLargeResidentCount))
+		window, frames := drainPaceTestBroadcast(t, exchange, drainPaceTestResidents(drainPaceTestThirtyThousandResidentCount))
 
 		clientCap := connect.DefaultApiMultiClientGeneratorSettings().MigrateMaxScheduleDelay
-		if clientCap <= window {
-			t.Fatalf("the migrate window %s reaches the clients' cap on a scheduled migration %s", window, clientCap)
+		for _, frame := range frames {
+			if lead := frame.migrateTime.Sub(frame.sendTime); clientCap <= lead {
+				t.Fatalf("a frame sent at %s carries a migrate time %s later, at or past the clients' cap on a scheduled migration %s", frame.sendTime.Sub(startTime), lead, clientCap)
+			}
 		}
-		perSecond := float64(drainPaceTestLargeResidentCount) / window.Seconds()
-		if drainPaceTestMaxPerSecond < perSecond {
-			t.Fatalf("a drain of %d residents schedules %.1f migrations a second over %s, more than %d", drainPaceTestLargeResidentCount, perSecond, window, drainPaceTestMaxPerSecond)
+		if maxCount := drainPaceTestPeakSecondCount(startTime, frames); drainPaceTestMaxPerSecond < maxCount {
+			t.Fatalf("a drain of %d residents schedules %d migrations in one second over %s, more than %d", drainPaceTestThirtyThousandResidentCount, maxCount, window, drainPaceTestMaxPerSecond)
 		}
 	})
 }
@@ -180,4 +239,69 @@ func TestDrainExcuseOutsideADrainKeepsItsTtl(t *testing.T) {
 	if len(ttls) != 1 || ttls[0] != settings.DrainExcuseTtl {
 		t.Fatalf("an excuse outside a drain was written with %v, not %s", ttls, settings.DrainExcuseTtl)
 	}
+}
+
+// A long drain streams its moves for most of its window, and each move's
+// deadline is enforced as it comes, beside the stream. Enforced only after
+// the last frame, as when every frame went out at once, the clients that did
+// not move would stay on the draining process up to the window's length past
+// their deadline and then close together.
+func TestDrainEnforcesEachMoveDeadlineWhileTheMovesStream(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		settings := DefaultExchangeSettings()
+		residents := drainPaceTestResidents(drainPaceTestThirtyThousandResidentCount)
+		exchange := &Exchange{
+			ctx:         ctx,
+			settings:    settings,
+			residents:   map[server.Id]*Resident{},
+			connections: map[server.Id]map[server.Id]context.CancelFunc{},
+		}
+		for _, resident := range residents {
+			exchange.residents[resident.clientId] = resident
+		}
+		startTime := time.Now()
+		drainEndTime := startTime.Add(settings.DrainAllTimeout)
+
+		var lock sync.Mutex
+		var lastSendTime time.Time
+		lateness := []time.Duration{}
+		exchange.moveResidentsForDrainWith(
+			residents,
+			drainEndTime,
+			func(resident *Resident, migrateTime time.Time, sendTimeout time.Duration) (*residentMove, bool) {
+				move := exchange.newResidentMove(server.Id{}, model.ResidentMoveKindDrain, "", nil, migrateTime)
+				resident.move.Store(move)
+				lock.Lock()
+				defer lock.Unlock()
+				lastSendTime = time.Now()
+				return move, true
+			},
+			func(resident *Resident, move *residentMove) {
+				// none of the clients moved: the deadline retires each resident
+				exchange.stateLock.Lock()
+				delete(exchange.residents, resident.clientId)
+				exchange.stateLock.Unlock()
+				lock.Lock()
+				defer lock.Unlock()
+				lateness = append(lateness, time.Since(move.closeTime))
+			},
+		)
+
+		if len(lateness) != len(residents) {
+			t.Fatalf("the drain enforced %d of %d move deadlines", len(lateness), len(residents))
+		}
+		if !startTime.Add(settings.MoveCompulsoryTimeout).Before(lastSendTime) {
+			t.Fatalf("the last frame went out %s into the drain, before the first deadline: the moves did not stream", lastSendTime.Sub(startTime))
+		}
+		for _, late := range lateness {
+			if late < 0 || time.Second < late {
+				t.Fatalf("a move's deadline was enforced %s after it came", late)
+			}
+		}
+		if len(exchange.residents) != 0 {
+			t.Fatalf("%d residents remain after the drain moves", len(exchange.residents))
+		}
+	})
 }
