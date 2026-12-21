@@ -64,8 +64,10 @@ func TestE3aWaitsForALateOffersLastDay(t *testing.T) {
 	if d := Decide(StepE3, f); d.Action != ActionSkip {
 		t.Errorf("e3a where the offer may not be emailed: %+v", d)
 	}
-	// path B's E3 is the feedback email, whatever the offer
+	// path B's E3 is the feedback email, whatever the offer (to a network
+	// that connected: the trimmed sequence drops the not-activated one)
 	f = healthy(PathB)
+	f.HasConnected = true
 	f.OfferState = OfferStateActive
 	f.LastChanceAt = &lastChance
 	if d := Decide(StepE3, f); d.Action != ActionSend || d.Template != TemplateE4Feedback {
@@ -127,8 +129,8 @@ func TestLastChanceAtNamesTheReadersTomorrow(t *testing.T) {
 
 // P7: the step after a send never goes within MinSendGap of it. The
 // schedule's days are a day apart, but an E3a that waited for a late offer's
-// last day can run on or after E4a's day 6, and E4a, already due, went a
-// minute later.
+// last day can run on or after path A's E4 day (6, then 7 since the trimmed
+// sequence), and E4, already due, went a minute later.
 func TestNextStepWaitsAfterASend(t *testing.T) {
 	ny, err := time.LoadLocation("America/New_York")
 	if err != nil {
@@ -136,8 +138,8 @@ func TestNextStepWaitsAfterASend(t *testing.T) {
 	}
 	w := DefaultSendWindow
 	createdAt := time.Date(2026, 11, 10, 15, 0, 0, 0, ny)
-	// E3a waited for an offer expiring on day 7 and went on day 6
-	sentAt := LastChanceAt(createdAt.Add(7*24*time.Hour), ny, w)
+	// E3a waited for an offer expiring on day 8 and went on day 7, E4's day
+	sentAt := LastChanceAt(createdAt.Add(8*24*time.Hour), ny, w)
 	e4a := NextSendAt(createdAt, DefaultSchedule.E4aDay, &sentAt, sentAt, ny, w)
 	if e4a.Before(sentAt.Add(MinSendGap)) {
 		t.Fatalf("e4a at %s, %s after the e3a send", e4a.In(ny), e4a.Sub(sentAt))
@@ -220,9 +222,10 @@ func TestE2DesktopEmail(t *testing.T) {
 		} else if d.Action != ActionSend || d.Template != TemplateE2Widget || d.Variant != c.want || d.NextStep != StepE3 {
 			t.Errorf("e2 on %q (widget %t, desktop template %t): %+v, want %s", c.platform, c.widgetAdded, c.template, d, c.want)
 		}
-		// a reader who never connected gets the connect nudge, everywhere
+		// a reader who never connected got the connect nudge, everywhere,
+		// until the trimmed sequence dropped it (owner 2026-12-21)
 		f.HasConnected = false
-		if d := Decide(StepE2, f); d.Action != ActionSend || d.Variant != VariantNotActivated {
+		if d := Decide(StepE2, f); d.Action != ActionSkip || d.NextStep != StepE3 {
 			t.Errorf("e2 not activated on %q: %+v", c.platform, d)
 		}
 	}

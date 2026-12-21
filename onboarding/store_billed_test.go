@@ -45,7 +45,7 @@ func TestOfferDecisionsCarryTheReadersBilling(t *testing.T) {
 		}{
 			{"e3a", StepE3, facts(PathA, OfferStateActive)},
 			{"e4b", StepE4, facts(PathB, OfferStateNone)},
-			{"e5b", StepE5, facts(PathB, OfferStateActive)},
+			// E5b is dropped in the trimmed sequence (TestOfferGateE5b)
 		} {
 			d := Decide(s.step, s.facts)
 			if d.Action != ActionSend {

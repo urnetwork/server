@@ -1012,9 +1012,13 @@ func OnboardingFeedbackToken(
 	if err != nil || claims == nil {
 		return &OnboardingFeedbackTokenResult{Ok: false, Error: "invalid"}, nil
 	}
+	// a feedback link opens the feedback screen whichever email carried it:
+	// the setup help (e4b_setup_help) carries the one-tap reasons since the
+	// trimmed sequence (owner 2026-12-21), and its token's own slug,
+	// connect, would send the tap to Connect
 	result := &OnboardingFeedbackTokenResult{
 		Ok:     true,
-		Step:   onboarding.LandingSlug(claims.Step),
+		Step:   onboarding.SlugFeedback,
 		Rating: claims.Rating,
 		Reason: claims.Reason,
 	}

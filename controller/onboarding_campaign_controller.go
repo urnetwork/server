@@ -732,7 +732,7 @@ func OnboardingCampaignStep(
 	if decision.NextStep != "" {
 		// a step that is already due (a long retry, a late enable) goes out at
 		// the next window edge rather than immediately, and never within
-		// MinSendGap of the email this step sent (a deferred E3a, then E4a)
+		// MinSendGap of the email this step sent (a deferred E3a, then E4)
 		day := onboardingSchedule().Day(decision.NextStep, facts.Path)
 		at := onboarding.NextSendAt(row.CreatedAt, day, sentAt, now, loc, window)
 		result.NextSendAt = &at
