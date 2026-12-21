@@ -1762,8 +1762,8 @@ func X402SettleInlineUpgrade(w http.ResponseWriter, r *http.Request) bool {
 		clientSession.Ctx,
 		clientSession.ByJwt.NetworkId,
 		payment,
-		// the key the caller signed in with holds the payment to its caps
-		&X402PurchaseArgs{SkuId: X402SkuProMonth, ApiKeyId: clientSession.ApiKeyId},
+		// the key behind the caller's credential holds the payment to its caps
+		&X402PurchaseArgs{SkuId: X402SkuProMonth, ApiKeyId: model.AgentKeyOfSession(clientSession)},
 		x402AuthClientResource,
 	)
 	if err != nil {
@@ -2315,8 +2315,8 @@ func x402AuthenticatedPurchase(w http.ResponseWriter, r *http.Request, clientSes
 		http.Error(w, "Not authorized.", http.StatusUnauthorized)
 		return
 	}
-	// the key the caller signed in with holds the purchase to its caps
-	purchase.ApiKeyId = clientSession.ApiKeyId
+	// the key behind the caller's credential holds the purchase to its caps
+	purchase.ApiKeyId = model.AgentKeyOfSession(clientSession)
 
 	payment, err := x402PresentedPayment(r.Header)
 	if err != nil {

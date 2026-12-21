@@ -410,6 +410,23 @@ type SetApiKeyPolicyResult struct {
 
 var errApiKeySessionManagesKeys = errors.New("403 An API key cannot manage keys; sign in as the network.")
 
+// Whether err is the refusal of a key managing keys it may not, answered 403.
+func ApiKeyManagementRefused(err error) bool {
+	return errors.Is(err, errApiKeySessionManagesKeys)
+}
+
+// The refusal of an agent key asking for a sign-in code (AuthCodeCreate): the
+// code signs in as the network, past every cap of the key.
+var errAgentKeyCreatesNoAuthCode = errors.New("403 An agent key cannot create a sign-in code; sign in as the network.")
+
+// Whether the session signed in with an agent key, an API key with a policy:
+// the key itself, or a token minted for it. A key without a policy, and every
+// other credential, is not one.
+func agentKeySession(clientSession *session.ClientSession) bool {
+	return clientSession != nil && clientSession.ApiKeyId != nil &&
+		GetAgentKeyPolicy(clientSession.Ctx, *clientSession.ApiKeyId) != nil
+}
+
 // A key's caps, locations, expiry and payment cap, set by the network's
 // Owner, or in an agent-only network by the agent signed in as its account.
 // Never by an API key: a key cannot widen its own caps.
@@ -552,23 +569,40 @@ func apiKeyClientIdsInTx(ctx context.Context, tx server.PgTx, networkId server.I
 	return
 }
 
-// Records that the key opened the client, so its revoke removes it and the
-// usage drain counts its bytes to the key.
-func recordApiKeyClient(ctx context.Context, apiKeyId server.Id, networkId server.Id, clientId server.Id) {
-	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-				INSERT INTO account_api_key_client (client_id, api_key_id, network_id, create_time)
-				VALUES ($1, $2, $3, $4)
-				ON CONFLICT (client_id) DO NOTHING
-			`,
-			clientId,
-			apiKeyId,
-			networkId,
-			server.NowUtc(),
-		))
-	})
+// Whether the key opened the client, of the network.
+func apiKeyOpenedClientInTx(ctx context.Context, tx server.PgTx, apiKeyId server.Id, networkId server.Id, clientId server.Id) (opened bool) {
+	server.Raise(tx.QueryRow(
+		ctx,
+		`
+			SELECT EXISTS (
+				SELECT 1 FROM account_api_key_client
+				WHERE client_id = $1 AND api_key_id = $2 AND network_id = $3
+			)
+		`,
+		clientId,
+		apiKeyId,
+		networkId,
+	).Scan(&opened))
+	return
+}
+
+// Records that the key opened the client, in the transaction that creates it,
+// so no client of the key exists unrecorded: its revoke removes the client,
+// the usage drain counts its bytes to the key, and its token is held to the
+// key's limits (agentKeyOfClient).
+func recordApiKeyClientInTx(ctx context.Context, tx server.PgTx, apiKeyId server.Id, networkId server.Id, clientId server.Id) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			INSERT INTO account_api_key_client (client_id, api_key_id, network_id, create_time)
+			VALUES ($1, $2, $3, $4)
+			ON CONFLICT (client_id) DO NOTHING
+		`,
+		clientId,
+		apiKeyId,
+		networkId,
+		server.NowUtc(),
+	))
 }
 
 // ----- the checks a key's caps make -----
