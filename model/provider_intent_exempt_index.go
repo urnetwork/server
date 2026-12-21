@@ -3,9 +3,10 @@
 //
 // count_clients (provider_intent_model.go) counts every live member of the
 // connected and provider registries, except a skipped member, as a normal or
-// an exempt client. An exempt client has a pending or qualified record, a live
-// record expiry and a live intent presence. The walk costs three commands per
-// member per count; on 2026-11-01 a network of about 950 members in a
+// an exempt client. An exempt client has a pending or qualified record, or a
+// failed one exempt in its address group, a live record expiry and a live
+// intent presence. The walk costs three commands per member per count; on
+// 2026-11-01 a network of about 950 members in a
 // reconnect wave kept it running hundreds of times a second and saturated the
 // network's redis node.
 //
@@ -179,9 +180,11 @@ const providerIntentExemptRebuildWalkLimit = 4 * providerIntentExemptBuildLimit
 
 // The client caps' provider exemption, one predicate for both
 // (ClientCapExemptUntil; owner decision 2026-11-18): an intent client is exempt
-// while it has a pending or qualified record, a live record expiry and a live
-// intent presence. intent_exempt_until returns when its exemption ends, the
-// first of its presence and record expiries as their original score strings
+// while it has a pending or qualified record, or a failed record exempt in its
+// address group (providerIntentGroupExemptToken, owner decision 2026-12-21), a
+// live record expiry and a live intent presence. intent_exempt_until returns
+// when its exemption ends, the first of its presence and record expiries as
+// their original score strings
 // (the presence on a tie), or false. With live_min_ms, an exemption that ends
 // before it is false without the record read. The concurrent client count
 // applies it to each registry member (count_clients_walk, and the exempt index
@@ -214,7 +217,7 @@ local function intent_exempt_until(pi_key, present_key, expire_key, member, live
 		return false
 	end
 	local status = string.match(record, '^(%S+)')
-	if status ~= 'pending' and status ~= 'qualified' then
+	if status ~= 'pending' and status ~= 'qualified' and status ~= '` + providerIntentGroupExemptToken + `' then
 		return false
 	end
 	return exempt_end
@@ -258,9 +261,10 @@ return intent_exempt_until(KEYS[1], KEYS[2], KEYS[3], ARGV[1], nil)
 
 // ClientCapExemptUntil is the one exemption both client caps apply (owner
 // decision 2026-11-18): a top-level client that declared provide intent on its
-// connection is exempt while its qualification record is pending or qualified
-// and live, and its intent presence is live (intent_exempt_until, which the
-// concurrent client count applies to each of a network's registry members).
+// connection is exempt while its qualification record is pending, qualified or
+// failed and exempt in its address group and live, and its intent presence is
+// live (intent_exempt_until, which the concurrent client count applies to each
+// of a network's registry members).
 // Returns when the client's exemption ends, or the zero time when the client
 // is not exempt at `now`.
 func ClientCapExemptUntil(ctx context.Context, networkId server.Id, clientId server.Id, now time.Time) (exemptUntil time.Time, returnErr error) {

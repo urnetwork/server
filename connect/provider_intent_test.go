@@ -200,14 +200,17 @@ type testingProviderIntentStore struct {
 
 	// the app version of each connect, in order
 	connectAppVersions []string
+	// the address group of each connect, in order
+	connectAddressGroups []string
 }
 
 // Returns the scripted result, or panics with the scripted error.
-func (self *testingProviderIntentStore) connect(ctx context.Context, networkId server.Id, clientId server.Id, appVersion string, presenceTimeout time.Duration) model.ProviderIntentConnectResult {
+func (self *testingProviderIntentStore) connect(ctx context.Context, networkId server.Id, clientId server.Id, appVersion string, addressGroup string, presenceTimeout time.Duration) model.ProviderIntentConnectResult {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.connectCount += 1
 	self.connectAppVersions = append(self.connectAppVersions, appVersion)
+	self.connectAddressGroups = append(self.connectAddressGroups, addressGroup)
 	if self.connectPanic != nil {
 		panic(self.connectPanic)
 	}
@@ -403,9 +406,11 @@ func TestProviderIntentCheckConnectsWithItsAppVersion(t *testing.T) {
 	connect.AssertEqual(t, check.observe(), true)
 	connect.AssertEqual(t, store.connectAppVersions, []string{"2026.1.2-synthetic", "2026.1.2-synthetic"})
 
-	production := newProviderIntentCheck(t.Context(), server.NewId(), server.NewId(), "2026.1.2-synthetic", connectTransportH3, DefaultProviderIntentCheckSettings(), nil)
+	production := newProviderIntentCheck(t.Context(), server.NewId(), server.NewId(), "2026.1.2-synthetic", "", connectTransportH3, DefaultProviderIntentCheckSettings(), nil)
 	connect.AssertEqual(t, production.appVersion, "2026.1.2-synthetic")
 	connect.AssertEqual(t, production.transport, connectTransportH3)
+	// an address that does not parse has no group
+	connect.AssertEqual(t, production.addressGroup, "")
 }
 
 // Unset settings fall back to the defaults: a zero observe interval would spin
@@ -444,6 +449,7 @@ func TestProviderIntentCheckFailsOpenOnStoreError(t *testing.T) {
 // loopback UDP, and a network to connect clients of.
 type providerIntentTestServer struct {
 	ctx         context.Context
+	handler     *ConnectHandler
 	h1Address   string
 	h3Address   string
 	networkId   server.Id
@@ -504,6 +510,7 @@ func newProviderIntentTestServerWithSettings(t testing.TB, ctx context.Context, 
 
 	testServer := &providerIntentTestServer{
 		ctx:         ctx,
+		handler:     handler,
 		h1Address:   listener.Addr().String(),
 		h3Address:   h3PacketConn.LocalAddr().String(),
 		networkId:   server.NewId(),
@@ -513,6 +520,45 @@ func newProviderIntentTestServerWithSettings(t testing.TB, ctx context.Context, 
 	model.Testing_CreateNetwork(ctx, testServer.networkId, testServer.networkName, testServer.userId)
 	model.Testing_ClearNetworkPeersEnabledCache()
 	return testServer
+}
+
+// Closes the handler and waits until its connections have ended, so a test
+// restores what its connections read (pro.yml overrides) only after them.
+func (self *providerIntentTestServer) closeAndWaitForIdle(t testing.TB) {
+	t.Helper()
+	self.handler.Close()
+	waitCtx, waitCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer waitCancel()
+	if !self.handler.WaitForIdle(waitCtx) {
+		t.Fatal("the handler's connections did not end")
+	}
+}
+
+// The client address of a connection the tests dial without a forwarded
+// address: H1 reads its peer, and H3 its packet source, on loopback.
+const testingLoopbackClientAddress = "127.0.0.1:1"
+
+// Takes every failed provider exemption of the network in the address group
+// of `clientAddress` with synthetic failed providers whose intent presence
+// outlives the test, so a failed provider connecting from that group takes the
+// normal slot decision.
+func (self *providerIntentTestServer) fillGroupExemptions(t testing.TB, clientAddress string) {
+	t.Helper()
+	addressGroup := model.ProviderIntentAddressGroup(clientAddress)
+	if addressGroup == "" {
+		t.Fatalf("no address group for %s", clientAddress)
+	}
+	now := server.NowUtc()
+	for range model.Testing_ProviderIntentFailedExemptPerAddressGroup() {
+		clientId, _ := self.createClient()
+		model.Testing_SetProviderIntentState(self.ctx, self.networkId, clientId, &model.ProviderIntentState{
+			Status:       model.ProviderIntentStatusNormal,
+			AttemptTime:  now,
+			CheckTime:    now.Add(model.DefaultProviderIntentSettings().AttemptAllowance),
+			AddressGroup: addressGroup,
+			GroupExempt:  true,
+		}, time.Hour)
+	}
 }
 
 // Creates a top-level client of the network and its signed client session.
@@ -607,8 +653,9 @@ func (self *providerIntentTestServer) dialH3(t testing.TB, byJwt string, provide
 	}
 }
 
-// An intent client that failed qualification finds no normal slot: with
-// enforcement on, its H1 connection gets the client limit exceeded signal.
+// An intent client that failed qualification, past its address group's
+// exemptions, finds no normal slot: with enforcement on, its H1 connection gets
+// the client limit exceeded signal.
 func TestConnectProvideIntentOverLimitKicksH1(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -618,6 +665,8 @@ func TestConnectProvideIntentOverLimitKicksH1(t *testing.T) {
 		testServer := newProviderIntentTestServer(t, ctx)
 
 		testServer.connectOrdinaryClient()
+		// the loopback address group's failed provider exemptions are taken
+		testServer.fillGroupExemptions(t, testingLoopbackClientAddress)
 		clientId, byJwt := testServer.createClient()
 		now := server.NowUtc()
 		model.Testing_SetProviderIntentState(ctx, testServer.networkId, clientId, &model.ProviderIntentState{
@@ -646,6 +695,8 @@ func TestConnectProvideIntentOverLimitKicksH3(t *testing.T) {
 		testServer := newProviderIntentTestServer(t, ctx)
 
 		testServer.connectOrdinaryClient()
+		// the loopback address group's failed provider exemptions are taken
+		testServer.fillGroupExemptions(t, testingLoopbackClientAddress)
 		clientId, byJwt := testServer.createClient()
 		now := server.NowUtc()
 		model.Testing_SetProviderIntentState(ctx, testServer.networkId, clientId, &model.ProviderIntentState{
@@ -674,6 +725,7 @@ func TestConnectProvideIntentShadowServesOverLimitH1(t *testing.T) {
 		testServer := newProviderIntentTestServer(t, ctx)
 
 		testServer.connectOrdinaryClient()
+		testServer.fillGroupExemptions(t, testingLoopbackClientAddress)
 		clientId, byJwt := testServer.createClient()
 		now := server.NowUtc()
 		model.Testing_SetProviderIntentState(ctx, testServer.networkId, clientId, &model.ProviderIntentState{

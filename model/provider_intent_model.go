@@ -16,8 +16,21 @@
 // passing egress probe in the grace, and passes the 12 hour reliability floor
 // once it has that much history. A qualified client is re-checked every probe
 // refresh.
-// A client that fails holds a normal client slot when one is free, otherwise it
+// A client that fails stays exempt while it is one of the first
+// providerIntentFailedExemptPerAddressGroup failed clients of its network in
+// its address group (the /29 network of its IPv4 address, the /56 of its IPv6
+// one). Past them it holds a normal client slot when one is free, otherwise it
 // is over the limit and the connection kicks it while enforcement is on.
+//
+// The address group bounds what failed clients add at one site. Failed clients
+// share their egress with the providers of their site, and a site's resolvers
+// and uplink serve every one of them: on 2026-12-20, exempting every failed
+// client readmitted thousands of them onto the address groups of established
+// providers, and the DNS step of those providers' egress probes failed in
+// proportion to the failed clients added to their group, so the platform's
+// qualified pool shrank by a third in hours. A household's few providers that
+// fail together stay exempt; a fleet's failed instances past the first few of
+// each group take the normal slot decision, as before, until their next trial.
 //
 // A client whose trials keep failing at the DNS step waits longer before each
 // next one (ProviderIntentSettings): every measured URL probe of the trial
@@ -49,10 +62,13 @@
 // judged as before, so an untested or unreliable provider stays held.
 //
 // The state lives in redis under the network's peer hash tag, next to the
-// connected zsets it is counted against, so one script can decide a normal slot
-// atomically. Connections refresh a presence entry while they declare intent:
-// exemption needs both an exempt status and a live intent connection, so a
-// client that reconnects without intent counts as a normal client again. The
+// connected zsets it is counted against, so one script can decide a slot
+// atomically: a failed client's exemption against its address group's entries
+// (providerIntentGroupKey), and its normal slot against the network's count.
+// Connections refresh a presence entry while they declare intent: exemption
+// needs both an exempt status and a live intent connection, so a client that
+// reconnects without intent counts as a normal client again, and a failed
+// client's exemption in its group ends with its last intent connection. The
 // taskworker check (controller.ProviderIntentCheck) is the only writer of
 // qualification outcomes and runs only while the client is present.
 package model
@@ -60,6 +76,7 @@ package model
 import (
 	"context"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
@@ -84,7 +101,8 @@ const (
 	ProviderIntentStatusPending ProviderIntentStatus = "pending"
 	// qualified as a public provider, exempt and re-checked every refresh
 	ProviderIntentStatusQualified ProviderIntentStatus = "qualified"
-	// failed qualification and holds a normal client slot
+	// failed qualification and admitted: it holds a normal client slot, or
+	// with GroupExempt one of its address group's failed exemptions
 	ProviderIntentStatusNormal ProviderIntentStatus = "normal"
 	// failed qualification with no normal slot free. While enforcement is on
 	// the connection disconnects the client with the client limit close.
@@ -95,6 +113,48 @@ const (
 func (self ProviderIntentStatus) Failed() bool {
 	return self == ProviderIntentStatusNormal || self == ProviderIntentStatusOverLimit
 }
+
+// How many failed clients of one network one address group keeps exempt from
+// the client limit at once (owner 2026-12-21: exempt failed providers only up
+// to a fixed number per network per address group). Past them a failed client
+// takes the normal slot decision. Two, from 2026-12-21 with every failed client
+// exempt:
+//   - the harm: the share of established providers' egress probes that failed
+//     at the DNS step rose by 4 points in address groups that gained no
+//     client, by 7 to 10 points in groups that gained one to four failed or
+//     returning clients, by 12 with five or six, by 27 with seven to nine and
+//     by 51 or more with ten or more; nine in ten of the clients a group gained
+//     were of one network.
+//   - the spread: 69% of the network address groups with a failing provider
+//     held one or two of them (113 networks had a group with one); the about
+//     1,900 groups with more, of at most 40 networks, held 80% of the failing
+//     providers. Two leaves 35% of them exempt, four 49%.
+//
+// Two keeps every group of one or two failed clients whole and leaves room
+// under the knee for the trials of the group's other clients, which are exempt
+// in their grace.
+const providerIntentFailedExemptPerAddressGroup = 2
+
+// The failed providers' exemptions per address group, for the tests of other
+// packages.
+func Testing_ProviderIntentFailedExemptPerAddressGroup() int {
+	return providerIntentFailedExemptPerAddressGroup
+}
+
+// The most entries of an address group one decision examines. A group holds
+// at most providerIntentFailedExemptPerAddressGroup live entries and the
+// entries of clients that left it since its last decision, which each decision
+// removes as it passes them, so a decision past the limit finds the group full
+// and grants nothing.
+const providerIntentGroupScanLimit = 64
+
+// The record token of a failed client exempt in its address group. Records
+// lead with the token the redis scripts judge the exemption by
+// (intent_exempt_until): the status, or this token for a failed client with
+// GroupExempt. Its json keeps the normal status, so a release without address
+// groups reads the client as failed with a normal slot and decides its slot
+// again at its next connection.
+const providerIntentGroupExemptToken = "failed_exempt"
 
 // How long a client that failed qualification waits before it may start its
 // next attempt. Every decision of one call reads one instance, which is never
@@ -209,8 +269,15 @@ var providerIntentAttemptsCounter = prometheus.NewCounterVec(prometheus.CounterO
 
 var providerIntentSlotDecisionsCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: "urnetwork_provider_intent_slot_decisions_total",
-	Help: "Normal client slot decisions for intent clients that failed qualification, enforced or computed in shadow mode (shadow decisions sampled 1 in 64)",
+	Help: "Slot decisions for intent clients that failed qualification (exempt in their address group, a normal slot, or over the limit), enforced or computed in shadow mode (shadow decisions sampled 1 in 64)",
 }, []string{"decision", "mode"})
+
+// the `decision` label values of urnetwork_provider_intent_slot_decisions_total
+const (
+	providerIntentSlotDecisionGroupExempt = "group_exempt"
+	providerIntentSlotDecisionNormalSlot  = "normal_slot"
+	providerIntentSlotDecisionOverLimit   = "over_limit"
+)
 
 // Every label value is exported from the start, so a rate is defined before
 // the first event.
@@ -231,7 +298,7 @@ func init() {
 	} {
 		providerIntentAttemptsCounter.WithLabelValues(event)
 	}
-	for _, decision := range []string{"normal_slot", "over_limit"} {
+	for _, decision := range []string{providerIntentSlotDecisionGroupExempt, providerIntentSlotDecisionNormalSlot, providerIntentSlotDecisionOverLimit} {
 		for _, mode := range []string{"enforced", "shadow"} {
 			providerIntentSlotDecisionsCounter.WithLabelValues(decision, mode)
 		}
@@ -315,6 +382,34 @@ type ProviderIntentState struct {
 	// the app version of the client's latest intent connection that reported
 	// one, empty when none did
 	AppVersion string `json:"app_version,omitempty"`
+	// The address group of the client's latest intent connection: the hex of
+	// its client address hash (ProviderIntentAddressGroup), empty when none was
+	// known. A record written by a release without it reads as none.
+	AddressGroup string `json:"address_group,omitempty"`
+	// A failed client exempt from the limit as one of the first
+	// providerIntentFailedExemptPerAddressGroup failed clients of its network in
+	// AddressGroup. Set only by the slot decision (providerIntentApplyLua),
+	// which counts the group's exemptions atomically; a connection from another
+	// address group clears it.
+	GroupExempt bool `json:"group_exempt,omitempty"`
+}
+
+// Whether the client is exempt from the client limit by its record: in its
+// grace, qualified, or failed and exempt in its address group. The limit
+// exempts it while its intent connection is live as well
+// (intent_exempt_until).
+func (self *ProviderIntentState) Exempt() bool {
+	switch self.Status {
+	case ProviderIntentStatusPending, ProviderIntentStatusQualified:
+		return true
+	default:
+		return self.groupExempt()
+	}
+}
+
+// Whether the client failed qualification and is exempt in its address group.
+func (self *ProviderIntentState) groupExempt() bool {
+	return self.Status == ProviderIntentStatusNormal && self.GroupExempt
 }
 
 // A span in which connections of the client were turned away by the limit and
@@ -416,13 +511,18 @@ func (self *ProviderIntentState) attemptAllowed(now time.Time, settings *Provide
 }
 
 // Records keep the status in front of the json so the redis scripts can read it
-// without decoding json.
+// without decoding json: the status, or providerIntentGroupExemptToken for a
+// failed client exempt in its address group.
 func (self *ProviderIntentState) record() string {
 	stateJson, err := json.Marshal(self)
 	if err != nil {
 		panic(err)
 	}
-	return fmt.Sprintf("%s %s", self.Status, stateJson)
+	token := string(self.Status)
+	if self.groupExempt() {
+		token = providerIntentGroupExemptToken
+	}
+	return fmt.Sprintf("%s %s", token, stateJson)
 }
 
 // Returns nil for an empty record.
@@ -469,12 +569,13 @@ func newProviderIntentAttempt(now time.Time) *ProviderIntentState {
 }
 
 // The client's next attempt at `now`: it keeps the client's holds, its run of
-// DNS-only trials and its app version.
+// DNS-only trials, its app version and its address group.
 func (self *ProviderIntentState) nextAttempt(now time.Time) *ProviderIntentState {
 	next := newProviderIntentAttempt(now)
 	next.LimitHolds = self.LimitHolds
 	next.DnsFailureCount = self.DnsFailureCount
 	next.AppVersion = self.AppVersion
+	next.AddressGroup = self.AddressGroup
 	return next
 }
 
@@ -485,26 +586,42 @@ func (self *ProviderIntentState) nextAttempt(now time.Time) *ProviderIntentState
 // DNS-only trials that connects with another app version than the one
 // recorded ends its run (`versionReset`): the host changed, and may resolve
 // now, so it waits only the allowance. An unknown version on either side is no
-// change.
+// change. The connection's address group, when known, is recorded too, and
+// the slot decision judges a failed client in the recorded group. A failed
+// client exempt in its group keeps that group while another intent connection
+// of it is live (`present`, its presence before this connection): the
+// connections of one client over IPv4 and IPv6 arrive from two groups, and the
+// client holds one exemption, in the group it got it in. Otherwise a
+// connection from another group moves the client there, and it leaves its
+// exemption in the old one.
 func nextProviderIntentConnectState(
 	state *ProviderIntentState,
 	appVersion string,
+	addressGroup string,
+	present bool,
 	now time.Time,
 	settings *ProviderIntentSettings,
 ) (next *ProviderIntentState, started bool, versionReset bool) {
 	if state == nil {
 		next := newProviderIntentAttempt(now)
 		next.AppVersion = appVersion
+		next.AddressGroup = addressGroup
 		return next, true, false
 	}
 	next = state
 	if appVersion != "" && appVersion != state.AppVersion {
-		changed := *state
+		changed := *next
 		changed.AppVersion = appVersion
 		if state.Status.Failed() && 0 < state.DnsFailureCount && state.AppVersion != "" {
 			changed.DnsFailureCount = 0
 			versionReset = true
 		}
+		next = &changed
+	}
+	if addressGroup != "" && addressGroup != state.AddressGroup && !(state.groupExempt() && present) {
+		changed := *next
+		changed.AddressGroup = addressGroup
+		changed.GroupExempt = false
 		next = &changed
 	}
 	if next.attemptAllowed(now, settings) {
@@ -641,8 +758,9 @@ func providerIntentEvidenceSince(state *ProviderIntentState, now time.Time) (sin
 }
 
 // One check of the qualification state machine. `decideSlot` means the next
-// state failed and needs a normal slot decision (normal, else over limit).
-// Every next state keeps the client's holds and its app version. A failed
+// state failed and needs a slot decision (exempt in its address group, else
+// normal, else over limit). Every next state keeps the client's holds, its app
+// version and its address group. A failed
 // trial whose every measured URL probe failed at the DNS step adds one to the
 // client's run of them (ProviderIntentState.DnsFailureCount), which a new
 // attempt carries; any other judgment, and a pass seen while the client
@@ -687,6 +805,7 @@ func nextProviderIntentCheckState(
 				CheckTime:    now.Add(providerIntentRecheckTimeout),
 				LimitHolds:   state.LimitHolds,
 				AppVersion:   state.AppVersion,
+				AddressGroup: state.AddressGroup,
 			}, providerIntentEventQualified, false
 		}
 		failed := &ProviderIntentState{
@@ -696,6 +815,7 @@ func nextProviderIntentCheckState(
 			CheckTime:    state.AttemptTime.Add(settings.AttemptAllowance),
 			LimitHolds:   state.LimitHolds,
 			AppVersion:   state.AppVersion,
+			AddressGroup: state.AddressGroup,
 		}
 		if evidence.dnsFailureOnly() {
 			failed.DnsFailureCount = state.DnsFailureCount + 1
@@ -716,6 +836,7 @@ func nextProviderIntentCheckState(
 			CheckTime:    now.Add(settings.AttemptAllowance),
 			LimitHolds:   state.LimitHolds,
 			AppVersion:   state.AppVersion,
+			AddressGroup: state.AddressGroup,
 		}, providerIntentEventRecheckFailed, true
 	default:
 		next := *state
@@ -750,6 +871,17 @@ func providerIntentPresentKey(networkId server.Id) string {
 // zset: client id bytes scored by the record expiry unix milli
 func providerIntentExpireKey(networkId server.Id) string {
 	return fmt.Sprintf("{np_%s}pi_expire", networkId)
+}
+
+// zset: client id bytes of the failed clients exempt in one address group of
+// the network (ProviderIntentState.GroupExempt), scored by their record expiry
+// unix milli. An entry counts only while its member's record is group exempt
+// in this group with a live exemption (count_group_exempt), so an entry left
+// by a client that moved on is removed by the next decision that passes it.
+// `addressGroup` is the group's hex; an unknown group names a key no client is
+// ever recorded in.
+func providerIntentGroupKey(networkId server.Id, addressGroup string) string {
+	return fmt.Sprintf("{np_%s}pi_group_%s", networkId, addressGroup)
 }
 
 // The keys of the scripts, in their KEYS order.
@@ -791,18 +923,62 @@ local function count_clients(pi_key, present_key, expire_key, connected_key, pro
 end
 `, providerIntentExemptCountLua)
 
+// Counts the failed clients of the network exempt in one address group,
+// except `skip_member`: the group's entries whose member's record is group
+// exempt (providerIntentGroupExemptToken) in this group, `group_marker` being
+// the record json's address group field, with a live exemption
+// (intent_exempt_until). An entry that fails any of these is removed. The
+// count stops at `group_limit`, and a group with more than `scan_limit`
+// entries to examine counts as full, so a decision grants nothing it has not
+// counted.
+var providerIntentGroupExemptCountLua = `
+local function count_group_exempt(group_key, pi_key, present_key, expire_key, group_marker, live_min, skip_member, group_limit, scan_limit)
+	local live_min_ms = tonumber(live_min)
+	redis.call('ZREMRANGEBYSCORE', group_key, '-inf', '(' .. live_min)
+	local members = redis.call('ZRANGEBYSCORE', group_key, live_min, '+inf', 'LIMIT', 0, scan_limit + 1)
+	local count = 0
+	for i, member in ipairs(members) do
+		if group_limit <= count then
+			return count
+		end
+		if scan_limit < i then
+			return group_limit
+		end
+		if member ~= skip_member then
+			local record = redis.call('HGET', pi_key, member)
+			local exempt = record ~= false
+				and string.match(record, '^(%S+)') == '` + providerIntentGroupExemptToken + `'
+				and string.find(record, group_marker, 1, true) ~= nil
+				and intent_exempt_until(pi_key, present_key, expire_key, member, live_min_ms) ~= false
+			if exempt then
+				count = count + 1
+			else
+				redis.call('ZREM', group_key, member)
+			end
+		end
+	end
+	return count
+end
+`
+
 // Compares the client's record with the one the caller read and, when they
-// match, writes the next record. An expired record compares as none. With an
-// over limit record the script decides a normal slot atomically with the
-// count: the next record when the normal count (without this client) is under
-// the limit, else the over limit record. Presence is refreshed when asked.
-// Expired records and presences are pruned first, a bounded batch per call.
-// The client's exempt index entries follow every write.
+// match, writes the next record. An expired record compares as none. With a
+// group exempt record the script first decides the client's exemption in its
+// address group atomically with the group's count: the group exempt record
+// when fewer than `group_limit` other failed clients of the group are exempt.
+// Otherwise, with an over limit record, it decides a normal slot atomically
+// with the network's count: the next record when the normal count (without
+// this client) is under the limit, else the over limit record. Presence is
+// refreshed when asked. Expired records and presences are pruned first, a
+// bounded batch per call. The client's exempt index entries and its address
+// group entry follow every write: the entry is kept while the written record
+// is group exempt, and removed otherwise.
 // Returns {chosen, record, count_path}: chosen 0 when the comparison failed
 // (record is the current one, and there is no count_path), 1 for the next
-// record and 2 for the over limit record; count_path is 0 without a count,
-// else count_clients' path.
+// record, 2 for the over limit record and 3 for the group exempt record;
+// count_path is 0 without a count of the network, else count_clients' path.
 var providerIntentApplyLua = fmt.Sprintf(`%s
+%s
 local pi_key = KEYS[1]
 local present_key = KEYS[2]
 local expire_key = KEYS[3]
@@ -810,6 +986,7 @@ local connected_key = KEYS[4]
 local proxy_key = KEYS[5]
 local provider_key = KEYS[6]
 local index_key = KEYS[7]
+local group_key = KEYS[8]
 
 local member = ARGV[1]
 local expected_record = ARGV[2]
@@ -823,6 +1000,10 @@ local presence_expiry_ms = ARGV[9]
 local key_ttl_seconds = ARGV[10]
 local prune_limit = tonumber(ARGV[11])
 local build_limit = ARGV[12]
+local group_exempt_record = ARGV[13]
+local group_marker = ARGV[14]
+local group_limit = tonumber(ARGV[15])
+local group_scan_limit = tonumber(ARGV[16])
 local now_ms = tonumber(now)
 
 local expired = redis.call('ZRANGEBYSCORE', expire_key, '-inf', now, 'LIMIT', 0, prune_limit)
@@ -855,7 +1036,10 @@ end
 local chosen = 1
 local record = next_record
 local count_path = 0
-if over_limit_record ~= '' and 0 < limit then
+if group_exempt_record ~= '' and count_group_exempt(group_key, pi_key, present_key, expire_key, group_marker, live_min, member, group_limit, group_scan_limit) < group_limit then
+	chosen = 3
+	record = group_exempt_record
+elseif over_limit_record ~= '' and 0 < limit then
 	local normal_count, exempt_count
 	normal_count, exempt_count, count_path = count_clients(pi_key, present_key, expire_key, connected_key, proxy_key, provider_key, index_key, live_min, member, build_limit, key_ttl_seconds)
 	if limit <= normal_count then
@@ -872,10 +1056,16 @@ end
 redis.call('EXPIRE', pi_key, key_ttl_seconds)
 redis.call('EXPIRE', present_key, key_ttl_seconds)
 redis.call('EXPIRE', expire_key, key_ttl_seconds)
+if string.match(record, '^(%%S+)') == '%s' then
+	redis.call('ZADD', group_key, record_expiry_ms, member)
+	redis.call('EXPIRE', group_key, key_ttl_seconds)
+else
+	redis.call('ZREM', group_key, member)
+end
 sync_exempt_index(index_key, 'c', connected_key, pi_key, present_key, expire_key, member, key_ttl_seconds)
 sync_exempt_index(index_key, 'p', provider_key, pi_key, present_key, expire_key, member, key_ttl_seconds)
 return {chosen, record, count_path}
-`, providerIntentCountLua)
+`, providerIntentCountLua, providerIntentGroupExemptCountLua, providerIntentGroupExemptToken)
 
 // The provider intent scripts run by sha: their bodies carry the exempt index
 // library (several KB), which EVAL would send and hash on every call.
@@ -923,17 +1113,31 @@ return record
 type providerIntentApplyResult struct {
 	applied bool
 	// the record written, or the current record when the comparison failed
-	record    string
-	overLimit bool
+	record      string
+	overLimit   bool
+	groupExempt bool
+}
+
+// The slot decision label of an applied write that decided a slot.
+func (self *providerIntentApplyResult) slotDecision() string {
+	switch {
+	case self.groupExempt:
+		return providerIntentSlotDecisionGroupExempt
+	case self.overLimit:
+		return providerIntentSlotDecisionOverLimit
+	default:
+		return providerIntentSlotDecisionNormalSlot
+	}
 }
 
 // Writes `next` if the client's record is still `expectedRecord`. With
-// `decideSlot` the script decides between `next` as a normal client and the
-// same state over the limit; while enforcement is on, the over limit state
-// records that the limit turns the client away at `now`. A replay of a write
-// that already applied (a lost response) compares equal to one of the
-// candidates and reports applied. The record is kept as long as `settings`
-// says (ProviderIntentState.expireTime).
+// `decideSlot` the script decides between `next` exempt in its address group
+// (when the group is known), `next` as a normal client and the same state over
+// the limit; while enforcement is on, the over limit state records that the
+// limit turns the client away at `now`. A replay of a write that already
+// applied (a lost response) compares equal to one of the candidates and
+// reports applied. The record is kept as long as `settings` says
+// (ProviderIntentState.expireTime).
 func applyProviderIntentState(
 	ctx context.Context,
 	networkId server.Id,
@@ -949,9 +1153,16 @@ func applyProviderIntentState(
 	// every write keeps only the holds a reliability window can still reach
 	nextState := *next
 	nextState.LimitHolds = pruneProviderIntentLimitHolds(next.LimitHolds, now)
-	nextRecord := nextState.record()
+	groupExemptRecord := ""
 	overLimitRecord := ""
 	if decideSlot {
+		// the exemption in the address group is decided here, never carried in
+		nextState.GroupExempt = false
+		if nextState.AddressGroup != "" {
+			groupExemptState := nextState
+			groupExemptState.GroupExempt = true
+			groupExemptRecord = groupExemptState.record()
+		}
 		overLimitState := nextState
 		overLimitState.Status = ProviderIntentStatusOverLimit
 		if Pro().EnforceConcurrentClients {
@@ -960,12 +1171,13 @@ func applyProviderIntentState(
 		}
 		overLimitRecord = overLimitState.record()
 	}
+	nextRecord := nextState.record()
 	server.Redis(ctx, func(r server.RedisClient) {
 		values, err := providerIntentApplyScript.Run(
 			ctx,
 			r,
-			providerIntentKeys(networkId),
-			providerIntentApplyArgs(clientId, expectedRecord, nextRecord, overLimitRecord, normalLimit, &nextState, presenceExpireTime, now, settings)...,
+			append(providerIntentKeys(networkId), providerIntentGroupKey(networkId, nextState.AddressGroup)),
+			providerIntentApplyArgs(clientId, expectedRecord, nextRecord, overLimitRecord, groupExemptRecord, normalLimit, &nextState, presenceExpireTime, now, settings)...,
 		).Slice()
 		if err != nil {
 			panic(err)
@@ -981,11 +1193,15 @@ func applyProviderIntentState(
 			result = providerIntentApplyResult{applied: true, record: record}
 		case chosen == 2:
 			result = providerIntentApplyResult{applied: true, record: record, overLimit: true}
+		case chosen == 3:
+			result = providerIntentApplyResult{applied: true, record: record, groupExempt: true}
 		case record == nextRecord:
 			// a replay of this write
 			result = providerIntentApplyResult{applied: true, record: record}
 		case overLimitRecord != "" && record == overLimitRecord:
 			result = providerIntentApplyResult{applied: true, record: record, overLimit: true}
+		case groupExemptRecord != "" && record == groupExemptRecord:
+			result = providerIntentApplyResult{applied: true, record: record, groupExempt: true}
 		default:
 			result = providerIntentApplyResult{applied: false, record: record}
 		}
@@ -1004,6 +1220,7 @@ func providerIntentApplyArgs(
 	expectedRecord string,
 	nextRecord string,
 	overLimitRecord string,
+	groupExemptRecord string,
 	normalLimit int,
 	next *ProviderIntentState,
 	presenceExpireTime time.Time,
@@ -1028,7 +1245,22 @@ func providerIntentApplyArgs(
 		int64(networkPeerKeyTtl / time.Second),
 		providerIntentPruneLimit,
 		providerIntentExemptBuildLimit,
+		groupExemptRecord,
+		providerIntentGroupMarker(next.AddressGroup),
+		providerIntentFailedExemptPerAddressGroup,
+		providerIntentGroupScanLimit,
 	}
+}
+
+// The address group field as the record json holds it, which the group count
+// finds in a record without decoding it.
+func providerIntentGroupMarker(addressGroup string) string {
+	marker, err := json.Marshal(map[string]string{"address_group": addressGroup})
+	if err != nil {
+		panic(err)
+	}
+	// without the braces
+	return string(marker[1 : len(marker)-1])
 }
 
 // Rate-limits a conflicting retry; false when the context ended.
@@ -1121,11 +1353,28 @@ type ProviderIntentConnectResult struct {
 }
 
 // Starts the provider intent of a client connection that declared intent: it
-// begins a new attempt when allowed, decides a normal slot for a client that
-// failed, and refreshes the client's presence. `appVersion` is the
-// connection's app version, empty when it reported none.
-func ConnectProviderIntent(ctx context.Context, networkId server.Id, clientId server.Id, appVersion string, presenceTimeout time.Duration) ProviderIntentConnectResult {
-	return connectProviderIntent(ctx, networkId, clientId, appVersion, presenceTimeout, server.NowUtc(), DefaultProviderIntentSettings())
+// begins a new attempt when allowed, decides the slot of a client that failed
+// (exempt in its address group, else a normal slot, else over the limit), and
+// refreshes the client's presence. `appVersion` is the connection's app
+// version, empty when it reported none, and `addressGroup` the group of its
+// client address (ProviderIntentAddressGroup), empty when unknown.
+func ConnectProviderIntent(ctx context.Context, networkId server.Id, clientId server.Id, appVersion string, addressGroup string, presenceTimeout time.Duration) ProviderIntentConnectResult {
+	return connectProviderIntent(ctx, networkId, clientId, appVersion, addressGroup, presenceTimeout, server.NowUtc(), DefaultProviderIntentSettings())
+}
+
+// The address group of a connection's client address ("ip:port" as the
+// connect transports resolve it, or an ip): the hex of the keyed hash of the address's
+// network (server.ClientIpHashForAddr: the /29 of an IPv4 address, the /56 of
+// an IPv6 one), the value network_client_connection records for a providing
+// connection. An IPv4 address in its IPv6 form is grouped as IPv4. Empty when
+// the address does not parse.
+func ProviderIntentAddressGroup(clientAddress string) string {
+	addrPort, err := server.ParseClientAddress(clientAddress)
+	if err != nil {
+		return ""
+	}
+	addressHash := server.ClientIpHashForAddr(addrPort.Addr().Unmap())
+	return hex.EncodeToString(addressHash[:])
 }
 
 // Connects at an explicit time and with explicit settings, for deterministic
@@ -1135,6 +1384,7 @@ func connectProviderIntent(
 	networkId server.Id,
 	clientId server.Id,
 	appVersion string,
+	addressGroup string,
 	presenceTimeout time.Duration,
 	now time.Time,
 	settings *ProviderIntentSettings,
@@ -1143,14 +1393,21 @@ func connectProviderIntent(
 	normalLimitLoaded := false
 	for attemptIndex := 0; attemptIndex < providerIntentMutationMaxAttempts; attemptIndex += 1 {
 		record, state := getProviderIntentRecord(ctx, networkId, clientId, now)
-		next, started, versionReset := nextProviderIntentConnectState(state, appVersion, now, settings)
+		present := false
+		if state != nil && state.groupExempt() && addressGroup != "" && addressGroup != state.AddressGroup {
+			// a client exempt in another group keeps it while another intent
+			// connection of it is live
+			present = providerIntentPresent(ctx, networkId, clientId, now)
+		}
+		next, started, versionReset := nextProviderIntentConnectState(state, appVersion, addressGroup, present, now, settings)
 		decideSlot := !started && next.Status.Failed() && providerIntentDecideSlotNow()
 		if decideSlot && !normalLimitLoaded {
 			normalLimit = networkNormalClientLimit(ctx, networkId)
 			normalLimitLoaded = true
 		}
 		if decideSlot {
-			// a failed client decides its slot again on each connection
+			// a failed client decides its slot again on each connection, its
+			// exemption in its address group first
 			normal := *next
 			normal.Status = ProviderIntentStatusNormal
 			next = &normal
@@ -1193,7 +1450,7 @@ func connectProviderIntent(
 			providerIntentAttemptsCounter.WithLabelValues(providerIntentEventDnsBackoffAppVersion).Inc()
 		}
 		if decideSlot {
-			countProviderIntentSlotDecision(applyResult.overLimit)
+			countProviderIntentSlotDecision(applyResult.slotDecision())
 		}
 		return
 	}
@@ -1202,12 +1459,8 @@ func connectProviderIntent(
 	return
 }
 
-// Counts one normal slot decision in the current enforcement mode.
-func countProviderIntentSlotDecision(overLimit bool) {
-	decision := "normal_slot"
-	if overLimit {
-		decision = "over_limit"
-	}
+// Counts one slot decision in the current enforcement mode.
+func countProviderIntentSlotDecision(decision string) {
 	providerIntentSlotDecisionsCounter.WithLabelValues(decision, providerIntentEnforcementMode()).Inc()
 }
 
@@ -1252,7 +1505,7 @@ func observeProviderIntentAt(
 	}
 	// a presence refresh renews the session cap's record of the exemption
 	// before it lapses (session_cap.go)
-	mirrorClientCapSessionExemption(ctx, networkId, clientId, true, state.Status == ProviderIntentStatusPending || state.Status == ProviderIntentStatusQualified)
+	mirrorClientCapSessionExemption(ctx, networkId, clientId, true, state.Exempt())
 	return state
 }
 
@@ -1398,7 +1651,7 @@ func checkProviderIntent(ctx context.Context, networkId server.Id, clientId serv
 			providerIntentAttemptsCounter.WithLabelValues(providerIntentEventDnsBackoffPassed).Inc()
 		}
 		if decideSlot {
-			countProviderIntentSlotDecision(applyResult.overLimit)
+			countProviderIntentSlotDecision(applyResult.slotDecision())
 		}
 		if state.Status == ProviderIntentStatusPending && next.Status != ProviderIntentStatusPending {
 			removeProviderIntentProbePriority(ctx, clientId)

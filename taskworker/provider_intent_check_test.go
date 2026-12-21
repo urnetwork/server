@@ -40,7 +40,7 @@ func TestProviderIntentCheckChainOnProductionWorker(t *testing.T) {
 		model.Testing_CreateDevice(ctx, networkId, server.NewId(), clientId, "synthetic", "synthetic")
 
 		// an intent connection starts the attempt and the chain
-		result := model.ConnectProviderIntent(ctx, networkId, clientId, "", 5*time.Minute)
+		result := model.ConnectProviderIntent(ctx, networkId, clientId, "", "", 5*time.Minute)
 		if !result.ScheduleCheck || result.State.Status != model.ProviderIntentStatusPending {
 			t.Fatalf("connect did not start an attempt: %+v", result)
 		}

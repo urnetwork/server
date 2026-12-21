@@ -35,7 +35,7 @@ func TestProviderIntentDnsBackoffStepsWithoutSpread(t *testing.T) {
 	var state *ProviderIntentState
 	start := providerIntentTestStart
 	for i, wait := range []time.Duration{8 * time.Hour, 24 * time.Hour, 72 * time.Hour, 72 * time.Hour} {
-		pending, started, _ := nextProviderIntentConnectState(state, "", start, settings)
+		pending, started, _ := nextProviderIntentConnectState(state, "", "", false, start, settings)
 		connect.AssertEqual(t, started, true)
 		connect.AssertEqual(t, pending.DnsFailureCount, i)
 		pending, _, _ = nextProviderIntentCheckState(pending, &providerIntentEvidence{ProbeCycleReady: true}, start, settings)
@@ -47,7 +47,7 @@ func TestProviderIntentDnsBackoffStepsWithoutSpread(t *testing.T) {
 		connect.AssertEqual(t, failed.CheckTime, start.Add(8*time.Hour))
 		connect.AssertEqual(t, failed.attemptAllowed(start.Add(wait-time.Nanosecond), settings), false)
 		connect.AssertEqual(t, failed.attemptAllowed(start.Add(wait), settings), true)
-		_, started, _ = nextProviderIntentConnectState(failed, "", start.Add(wait-time.Nanosecond), settings)
+		_, started, _ = nextProviderIntentConnectState(failed, "", "", false, start.Add(wait-time.Nanosecond), settings)
 		connect.AssertEqual(t, started, false)
 		state, start = failed, start.Add(wait)
 	}
@@ -123,14 +123,14 @@ func TestProviderIntentNewAppVersionEndsDnsBackoff(t *testing.T) {
 	allowanceTime := attemptTime.Add(8 * time.Hour)
 
 	for _, appVersion := range []string{"2026.1.1-synthetic", ""} {
-		next, started, versionReset := nextProviderIntentConnectState(failed, appVersion, allowanceTime, settings)
+		next, started, versionReset := nextProviderIntentConnectState(failed, appVersion, "", false, allowanceTime, settings)
 		connect.AssertEqual(t, started, false)
 		connect.AssertEqual(t, versionReset, false)
 		connect.AssertEqual(t, next.DnsFailureCount, 3)
 		connect.AssertEqual(t, next.AppVersion, "2026.1.1-synthetic")
 	}
 
-	next, started, versionReset := nextProviderIntentConnectState(failed, "2026.1.2-synthetic", allowanceTime, settings)
+	next, started, versionReset := nextProviderIntentConnectState(failed, "2026.1.2-synthetic", "", false, allowanceTime, settings)
 	connect.AssertEqual(t, started, true)
 	connect.AssertEqual(t, versionReset, true)
 	connect.AssertEqual(t, next.Status, ProviderIntentStatusPending)
@@ -142,19 +142,19 @@ func TestProviderIntentNewAppVersionEndsDnsBackoff(t *testing.T) {
 
 	// within the allowance the run ends as well, and the client waits only the
 	// allowance; a later connection of that version finds the run ended
-	next, started, versionReset = nextProviderIntentConnectState(failed, "2026.1.2-synthetic", attemptTime.Add(time.Hour), settings)
+	next, started, versionReset = nextProviderIntentConnectState(failed, "2026.1.2-synthetic", "", false, attemptTime.Add(time.Hour), settings)
 	connect.AssertEqual(t, started, false)
 	connect.AssertEqual(t, versionReset, true)
 	connect.AssertEqual(t, next.DnsFailureCount, 0)
 	connect.AssertEqual(t, next.AppVersion, "2026.1.2-synthetic")
 	connect.AssertEqual(t, next.retryTime(settings), allowanceTime)
-	_, started, versionReset = nextProviderIntentConnectState(next, "2026.1.2-synthetic", allowanceTime, settings)
+	_, started, versionReset = nextProviderIntentConnectState(next, "2026.1.2-synthetic", "", false, allowanceTime, settings)
 	connect.AssertEqual(t, started, true)
 	connect.AssertEqual(t, versionReset, false)
 
 	unknown := *failed
 	unknown.AppVersion = ""
-	next, started, versionReset = nextProviderIntentConnectState(&unknown, "2026.1.2-synthetic", allowanceTime, settings)
+	next, started, versionReset = nextProviderIntentConnectState(&unknown, "2026.1.2-synthetic", "", false, allowanceTime, settings)
 	connect.AssertEqual(t, started, false)
 	connect.AssertEqual(t, versionReset, false)
 	connect.AssertEqual(t, next.DnsFailureCount, 3)
@@ -163,7 +163,7 @@ func TestProviderIntentNewAppVersionEndsDnsBackoff(t *testing.T) {
 	for _, status := range []ProviderIntentStatus{ProviderIntentStatusPending, ProviderIntentStatusQualified} {
 		live := *failed
 		live.Status = status
-		next, started, versionReset = nextProviderIntentConnectState(&live, "2026.1.2-synthetic", attemptTime.Add(time.Minute), settings)
+		next, started, versionReset = nextProviderIntentConnectState(&live, "2026.1.2-synthetic", "", false, attemptTime.Add(time.Minute), settings)
 		connect.AssertEqual(t, started, false)
 		connect.AssertEqual(t, versionReset, false)
 		connect.AssertEqual(t, next.Status, status)
@@ -172,7 +172,7 @@ func TestProviderIntentNewAppVersionEndsDnsBackoff(t *testing.T) {
 	}
 
 	// a client with no record starts with the connection's version
-	next, started, _ = nextProviderIntentConnectState(nil, "2026.1.2-synthetic", attemptTime, settings)
+	next, started, _ = nextProviderIntentConnectState(nil, "2026.1.2-synthetic", "", false, attemptTime, settings)
 	connect.AssertEqual(t, started, true)
 	connect.AssertEqual(t, next.AppVersion, "2026.1.2-synthetic")
 }
@@ -328,11 +328,11 @@ func TestProviderIntentDnsBackoffEventsThroughTheStores(t *testing.T) {
 		// another client backs off, and connects with another app version
 		testingProviderIntentStoredTrial(t, ctx, networkId, versionClientId, start, dnsStages)
 		testingProviderIntentStoredTrial(t, ctx, networkId, versionClientId, second, dnsStages)
-		result := connectProviderIntent(ctx, networkId, versionClientId, "2026.1.1-synthetic", 30*time.Hour, look, settings)
+		result := connectProviderIntent(ctx, networkId, versionClientId, "2026.1.1-synthetic", "", 30*time.Hour, look, settings)
 		connect.AssertEqual(t, result.AttemptStarted, false)
 		connect.AssertEqual(t, result.State.DnsFailureCount, 2)
 		connect.AssertEqual(t, result.State.AppVersion, "2026.1.1-synthetic")
-		result = connectProviderIntent(ctx, networkId, versionClientId, "2026.1.2-synthetic", 30*time.Hour, look, settings)
+		result = connectProviderIntent(ctx, networkId, versionClientId, "2026.1.2-synthetic", "", 30*time.Hour, look, settings)
 		connect.AssertEqual(t, result.AttemptStarted, true)
 		connect.AssertEqual(t, result.State.DnsFailureCount, 0)
 		connect.AssertEqual(t, result.State.AppVersion, "2026.1.2-synthetic")
