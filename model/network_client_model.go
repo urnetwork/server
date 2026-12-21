@@ -381,14 +381,7 @@ func AuthNetworkClient(
 	authClient *AuthNetworkClientArgs,
 	clientSession *session.ClientSession,
 ) (authClientResult *AuthNetworkClientResult, authClientError error) {
-	// an agent key's caps and locations hold the clients and proxies it
-	// opens, and its revoke ends them (agent_key_client.go)
-	if refused := agentKeyClientRefused(authClient, clientSession); refused != nil {
-		return refused, nil
-	}
-	authClientResult, authClientError = authNetworkClient(authClient, clientSession, nil)
-	recordAgentKeyClient(clientSession, authClientResult, authClientError)
-	return
+	return authNetworkClient(authClient, clientSession, nil)
 }
 
 // A local owner supplies cryptographically verified parent claims. Their live
@@ -409,9 +402,23 @@ func authNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 	return authNetworkClientWithParentState(authClient, clientSession, registration, false)
 }
 
+// Every client a session opens is opened here, whichever route or caller asks:
+// POST /network/auth-client, the versioned registration, the hosted MCP, a
+// local owner's child, the prober. So an agent key's caps and locations hold
+// every client and proxy it opens, and every one is recorded for its revoke
+// to end (agent_key_client.go).
+func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientSession *session.ClientSession, registration *networkClientRegistrationOwner, validateParent bool, internalProbe ...bool) (*AuthNetworkClientResult, error) {
+	agentKeyId, refused := agentKeyClientAdmission(authClient, clientSession)
+	if refused != nil {
+		return refused, nil
+	}
+	return mintNetworkClient(authClient, clientSession, registration, validateParent, agentKeyId, internalProbe...)
+}
+
 // Parent validation belongs to the transaction that creates the child. Other
-// entry points keep their existing caller-owned authentication boundary.
-func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientSession *session.ClientSession, registration *networkClientRegistrationOwner, validateParent bool, internalProbe ...bool) (authClientResult *AuthNetworkClientResult, authClientError error) {
+// entry points keep their existing caller-owned authentication boundary. A
+// client agentKeyId opens is recorded as the key's in that transaction too.
+func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session.ClientSession, registration *networkClientRegistrationOwner, validateParent bool, agentKeyId *server.Id, internalProbe ...bool) (authClientResult *AuthNetworkClientResult, authClientError error) {
 	// a mint refused in the transaction (409 session_limit_reached, ...) is
 	// the route's answer, not a 500
 	defer recoverSessionRefusal(&authClientResult, &authClientError)
@@ -1189,6 +1196,9 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 			if registration != nil {
 				registration.bindInTx(tx, clientSession, clientId, deviceId)
 			}
+			if agentKeyId != nil {
+				recordApiKeyClientInTx(clientSession.Ctx, tx, *agentKeyId, clientSession.ByJwt.NetworkId, clientId)
+			}
 
 			// a failure here panics, which rolls back the client, its device
 			// and its roles with the proxy
@@ -1586,6 +1596,10 @@ func RemoveNetworkClient(
 
 	// the removed client's own session is freed (session_cap.go)
 	removeCtx := withSessionFreePath(clientSession.Ctx, session.SessionFreePathRemoveClient)
+	// an agent key removes only the clients it opened (agent_key_client.go),
+	// as it revokes only itself: never the network's other devices and
+	// proxies. A key without a policy is the network's credential.
+	agentKey := clientSession.ByJwt.ClientId == nil && agentKeySession(clientSession)
 	// A wait for a row lock that ran past the main pool's bound (55P03,
 	// server.PgLockTimeout) removed nothing, and the caller may try again as
 	// soon as the holder finishes. It is returned rather than raised, so the
@@ -1616,6 +1630,9 @@ func RemoveNetworkClient(
 					clientSession.ByJwt.NetworkId,
 					*callerClientId,
 				)
+			} else if agentKey && !apiKeyOpenedClientInTx(removeCtx, tx, *clientSession.ApiKeyId, clientSession.ByJwt.NetworkId, removeClient.ClientId) {
+				// another's client answers as one that does not exist
+				removed = false
 			} else {
 				var rowCount int64
 				rowCount, err = deactivateNetworkClientsInTx(

@@ -263,7 +263,7 @@ func createProxy(
 }
 
 // The newest active proxy this tool created for the network at the connect
-// location, sealed into a fresh handle, or nil when there is none (or its
+// location, or for an agent key the newest it created for the key, sealed into a fresh handle, or nil when there is none (or its
 // credential cannot be read), in which case the caller provisions one.
 func reuseLocationProxy(
 	clientSession *session.ClientSession,
@@ -271,12 +271,19 @@ func reuseLocationProxy(
 	connectLocation *sdk.ConnectLocation,
 	locationName string,
 ) *acquiredProxy {
+	agentKeyId, allowed := model.AgentKeyProxyReuse(clientSession, connectLocation)
+	if !allowed {
+		// the create refuses the key too, with the reason
+		return nil
+	}
+	reuseSettings := model.DefaultReusableNetworkProxySettings()
+	reuseSettings.AgentKeyId = agentKeyId
 	proxyId := model.FindReusableNetworkProxy(
 		clientSession.Ctx,
 		clientSession.ByJwt.NetworkId,
 		fetchProxyDeviceSpec,
 		connectLocation,
-		model.DefaultReusableNetworkProxySettings(),
+		reuseSettings,
 	)
 	if proxyId == nil {
 		return nil

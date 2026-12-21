@@ -160,12 +160,15 @@ func serveRouteAccess(handler http.Handler, method string, path string, authoriz
 	return w
 }
 
-// setNetworkRefusesClientAdmin replaces the Embed decision for one test.
+// setNetworkRefusesClientAdmin replaces the decision for one test with one by
+// the token's network alone, the Embed decision.
 func setNetworkRefusesClientAdmin(t *testing.T, refuses func(ctx context.Context, networkId server.Id) bool) {
-	previous := networkRefusesClientAdmin
-	networkRefusesClientAdmin = refuses
+	previous := clientCredentialRefusesAdmin
+	clientCredentialRefusesAdmin = func(ctx context.Context, byJwt *session.ByJwt) bool {
+		return refuses(ctx, byJwt.NetworkId)
+	}
 	t.Cleanup(func() {
-		networkRefusesClientAdmin = previous
+		clientCredentialRefusesAdmin = previous
 	})
 }
 
