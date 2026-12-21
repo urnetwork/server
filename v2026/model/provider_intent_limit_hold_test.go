@@ -1,8 +1,6 @@
-// Provider intent limit holds: the spans in which the client limit of an
-// earlier release turned a client away, and the reliability floor that judges
-// the rest of the window. No release records a hold any more; the holds
-// recorded are kept and judged until they age out. The pure tests use explicit
-// clocks; the redis test runs a connection.
+// Provider intent limit holds: the spans in which the client limit turned a
+// client away, and the reliability floor that judges the rest of the window.
+// The pure tests use explicit clocks; the redis tests run the slot decisions.
 package model
 
 import (
@@ -14,38 +12,67 @@ import (
 	"github.com/urnetwork/server/v2026"
 )
 
-// A connection let in within a hold ends the hold there, a hold that starts at
-// or after the admission (another service's clock) is dropped, and a client
-// never held has none.
-func TestProviderIntentLimitHoldsEndWhenAConnectionIsAdmitted(t *testing.T) {
+// The turn-aways of a client that keeps dialing join into one hold, a client
+// that stops dialing is held for one back-off after its last turn-away, and an
+// admitted connection ends the hold.
+func TestProviderIntentLimitHoldsJoinWhileTheClientKeepsDialing(t *testing.T) {
 	start := providerIntentTestStart
-	returnTime := start.Add(3 * time.Hour)
-	holds := []ProviderIntentLimitHold{
-		{StartTime: start, EndTime: start.Add(time.Hour)},
-		{StartTime: returnTime, EndTime: returnTime.Add(25 * time.Minute)},
-	}
 
+	holds := providerIntentLimitHoldsTurnedAway(nil, start)
+	connect.AssertEqual(t, holds, []ProviderIntentLimitHold{
+		{StartTime: start, EndTime: start.Add(providerIntentLimitHoldTimeout)},
+	})
+
+	// the client holds off 15 to 20 minutes and dials again: one hold
+	dialTime := start
+	for _, backoff := range []time.Duration{15 * time.Minute, 20 * time.Minute, 17 * time.Minute, 20*time.Minute + 30*time.Second} {
+		dialTime = dialTime.Add(backoff)
+		holds = providerIntentLimitHoldsTurnedAway(holds, dialTime)
+	}
+	connect.AssertEqual(t, holds, []ProviderIntentLimitHold{
+		{StartTime: start, EndTime: dialTime.Add(providerIntentLimitHoldTimeout)},
+	})
+
+	// a client that stops dialing is held for one back-off after its last
+	// turn-away; when it comes back it is turned away into a new hold
+	returnTime := dialTime.Add(2 * time.Hour)
+	holds = providerIntentLimitHoldsTurnedAway(holds, returnTime)
+	connect.AssertEqual(t, holds, []ProviderIntentLimitHold{
+		{StartTime: start, EndTime: dialTime.Add(providerIntentLimitHoldTimeout)},
+		{StartTime: returnTime, EndTime: returnTime.Add(providerIntentLimitHoldTimeout)},
+	})
+
+	// a connection let in within a hold ends it there
 	admitTime := returnTime.Add(10 * time.Minute)
 	admitted := providerIntentLimitHoldsAdmitted(holds, admitTime)
 	connect.AssertEqual(t, admitted, []ProviderIntentLimitHold{
-		{StartTime: start, EndTime: start.Add(time.Hour)},
+		{StartTime: start, EndTime: dialTime.Add(providerIntentLimitHoldTimeout)},
 		{StartTime: returnTime, EndTime: admitTime},
 	})
 	// the given holds are not changed
-	connect.AssertEqual(t, holds[1].EndTime, returnTime.Add(25*time.Minute))
+	connect.AssertEqual(t, holds[1].EndTime, returnTime.Add(providerIntentLimitHoldTimeout))
 
+	// a hold that starts at or after the admission (another service's clock) is
+	// dropped, and a client never held has none
 	connect.AssertEqual(t, len(providerIntentLimitHoldsAdmitted(holds, returnTime)), 1)
 	if providerIntentLimitHoldsAdmitted(nil, admitTime) != nil {
 		t.Fatal("a client never held has holds")
 	}
+
+	// a turn-away earlier than a recorded hold (another service's clock) joins it
+	skewed := providerIntentLimitHoldsTurnedAway(admitted, returnTime.Add(-time.Minute))
+	connect.AssertEqual(t, skewed[len(skewed)-1], ProviderIntentLimitHold{
+		StartTime: returnTime.Add(-time.Minute),
+		EndTime:   returnTime.Add(providerIntentLimitHoldTimeout - time.Minute),
+	})
 }
 
 // Holds are kept while a reliability window can reach them, and at most
 // providerIntentLimitHoldMaxCount of them, the newest.
 func TestProviderIntentLimitHoldsKeptWhileAWindowReachesThem(t *testing.T) {
 	start := providerIntentTestStart
-	end := start.Add(25 * time.Minute)
-	holds := []ProviderIntentLimitHold{{StartTime: start, EndTime: end}}
+	holds := providerIntentLimitHoldsTurnedAway(nil, start)
+	end := start.Add(providerIntentLimitHoldTimeout)
 
 	connect.AssertEqual(t, len(pruneProviderIntentLimitHolds(holds, end.Add(providerIntentLimitHoldRetention-time.Second))), 1)
 	if pruneProviderIntentLimitHolds(holds, end.Add(providerIntentLimitHoldRetention)) != nil {
@@ -56,17 +83,22 @@ func TestProviderIntentLimitHoldsKeptWhileAWindowReachesThem(t *testing.T) {
 		t.Fatalf("retention %s does not outlast the reliability window", providerIntentLimitHoldRetention)
 	}
 
-	// separate holds, one every half hour: the newest are kept
+	// separate holds, one every hour: the newest are kept
 	var many []ProviderIntentLimitHold
-	holdTime := start
+	turnAwayTime := start
 	for range providerIntentLimitHoldMaxCount + 5 {
-		many = append(many, ProviderIntentLimitHold{StartTime: holdTime, EndTime: holdTime.Add(10 * time.Minute)})
-		holdTime = holdTime.Add(30 * time.Minute)
+		many = providerIntentLimitHoldsTurnedAway(many, turnAwayTime)
+		turnAwayTime = turnAwayTime.Add(10 * time.Minute)
+		many = providerIntentLimitHoldsAdmitted(many, turnAwayTime)
+		turnAwayTime = turnAwayTime.Add(20 * time.Minute)
 	}
-	kept := pruneProviderIntentLimitHolds(many, holdTime)
-	connect.AssertEqual(t, len(kept), providerIntentLimitHoldMaxCount)
-	connect.AssertEqual(t, kept[len(kept)-1], many[len(many)-1])
-	connect.AssertEqual(t, kept[0], many[5])
+	connect.AssertEqual(t, len(many), providerIntentLimitHoldMaxCount)
+	connect.AssertEqual(t, many[len(many)-1].StartTime, turnAwayTime.Add(-30*time.Minute))
+	for i := 1; i < len(many); i += 1 {
+		if !many[i-1].EndTime.Before(many[i].StartTime) {
+			t.Fatalf("holds overlap or are out of order at %d: %+v", i, many)
+		}
+	}
 }
 
 // A hold counts the reliability blocks of the window it covers whole.
@@ -193,35 +225,36 @@ func TestProviderIntentReliabilityFloorTakesOutLimitHolds(t *testing.T) {
 // re-check of a recovered provider still judges the window without them.
 func TestProviderIntentStatesKeepLimitHolds(t *testing.T) {
 	start := providerIntentTestStart
-	holds := []ProviderIntentLimitHold{{StartTime: start.Add(-7 * time.Hour), EndTime: start.Add(-6 * time.Hour)}}
+	holds := providerIntentLimitHoldsTurnedAway(nil, start.Add(-7*time.Hour))
+	holds = providerIntentLimitHoldsAdmitted(holds, start.Add(-6*time.Hour))
 	qualifying := &providerIntentEvidence{PublicProvider: true, ProbeAttempted: true, ProbePassed: true}
 	failing := &providerIntentEvidence{PublicProvider: true, ProbeAttempted: true, ProbePassed: false}
 
 	pending := newProviderIntentAttempt(start)
 	pending.LimitHolds = holds
 	graceEndTime := pending.GraceEndTime
-	inGrace, _ := providerIntentCheckState(pending, &providerIntentEvidence{}, start)
+	inGrace, _, _ := providerIntentCheckState(pending, &providerIntentEvidence{}, start)
 	connect.AssertEqual(t, inGrace.LimitHolds, holds)
-	extended, _ := providerIntentCheckState(pending, &providerIntentEvidence{PublicProvider: true}, graceEndTime)
+	extended, _, _ := providerIntentCheckState(pending, &providerIntentEvidence{PublicProvider: true}, graceEndTime)
 	connect.AssertEqual(t, extended.LimitHolds, holds)
-	qualified, event := providerIntentCheckState(pending, qualifying, graceEndTime)
+	qualified, event, _ := providerIntentCheckState(pending, qualifying, graceEndTime)
 	connect.AssertEqual(t, event, providerIntentEventQualified)
 	connect.AssertEqual(t, qualified.LimitHolds, holds)
-	failed, event := providerIntentCheckState(pending, failing, graceEndTime)
+	failed, event, _ := providerIntentCheckState(pending, failing, graceEndTime)
 	connect.AssertEqual(t, event, providerIntentEventFailed)
 	connect.AssertEqual(t, failed.LimitHolds, holds)
 
 	recheckTime := qualified.CheckTime
-	requalified, event := providerIntentCheckState(qualified, qualifying, recheckTime)
+	requalified, event, _ := providerIntentCheckState(qualified, qualifying, recheckTime)
 	connect.AssertEqual(t, event, providerIntentEventRecheckPassed)
 	connect.AssertEqual(t, requalified.LimitHolds, holds)
-	unqualified, event := providerIntentCheckState(qualified, failing, recheckTime)
+	unqualified, event, _ := providerIntentCheckState(qualified, failing, recheckTime)
 	connect.AssertEqual(t, event, providerIntentEventRecheckFailed)
 	connect.AssertEqual(t, unqualified.LimitHolds, holds)
 
-	waiting, _ := providerIntentCheckState(unqualified, &providerIntentEvidence{}, recheckTime)
+	waiting, _, _ := providerIntentCheckState(unqualified, &providerIntentEvidence{}, recheckTime)
 	connect.AssertEqual(t, waiting.LimitHolds, holds)
-	restarted, event := providerIntentCheckState(unqualified, &providerIntentEvidence{}, unqualified.CheckTime)
+	restarted, event, _ := providerIntentCheckState(unqualified, &providerIntentEvidence{}, unqualified.CheckTime)
 	connect.AssertEqual(t, event, providerIntentEventStarted)
 	connect.AssertEqual(t, restarted.LimitHolds, holds)
 
@@ -237,9 +270,7 @@ func TestProviderIntentRecordKeepsLimitHolds(t *testing.T) {
 		Status:      ProviderIntentStatusOverLimit,
 		AttemptTime: providerIntentTestStart,
 		CheckTime:   providerIntentTestStart.Add(DefaultProviderIntentSettings().AttemptAllowance),
-		LimitHolds: []ProviderIntentLimitHold{
-			{StartTime: providerIntentTestStart.Add(time.Hour), EndTime: providerIntentTestStart.Add(time.Hour + 25*time.Minute)},
-		},
+		LimitHolds:  providerIntentLimitHoldsTurnedAway(nil, providerIntentTestStart.Add(time.Hour)),
 	}
 	record := state.record()
 	if record[:len("over_limit ")] != "over_limit " {
@@ -261,13 +292,16 @@ func TestProviderIntentRecordKeepsLimitHolds(t *testing.T) {
 	connect.AssertEqual(t, old.record(), oldRecord)
 }
 
-// A connection never records a hold, and one let in ends a hold an earlier
-// release recorded there. The hold survives the client's new attempt, so its
-// next judgment still takes it out of the window.
-func TestProviderIntentConnectionEndsARecordedLimitHold(t *testing.T) {
+// The limit's slot decisions record the holds: in shadow mode nothing is
+// turned away and nothing is recorded; enforced, each turn-away holds the
+// client for its back-off, the turn-aways of a client that keeps dialing join,
+// and a connection let in ends the hold. The hold survives the client's new
+// attempt.
+func TestProviderIntentSlotDecisionsRecordLimitHolds(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		defer Testing_SetEnforceConcurrentClients(true)()
+		defer Testing_SetProviderIntentShadowSampling(true)()
+		defer Testing_SetEnforceConcurrentClients(false)()
 		defer Testing_SetConcurrentClientsLimit(1, 1)()
 		networkId := testingProviderIntentNetwork(ctx)
 		// the network's one normal slot is taken
@@ -275,33 +309,48 @@ func TestProviderIntentConnectionEndsARecordedLimitHold(t *testing.T) {
 		clientId := testingProviderIntentConnectedClient(ctx, networkId)
 		start := server.NowUtc().Truncate(time.Millisecond)
 		presenceTimeout := 5 * time.Minute
-		turnAwayTime := start.Add(-10 * time.Minute)
 		testingSetProviderIntentState(t, ctx, networkId, clientId, &ProviderIntentState{
-			Status:      ProviderIntentStatusOverLimit,
-			AttemptTime: start.Add(-time.Hour),
-			CheckTime:   start.Add(-time.Hour).Add(DefaultProviderIntentSettings().AttemptAllowance),
-			LimitHolds: []ProviderIntentLimitHold{
-				{StartTime: turnAwayTime, EndTime: turnAwayTime.Add(25 * time.Minute)},
-			},
+			Status:      ProviderIntentStatusNormal,
+			AttemptTime: start,
+			CheckTime:   start.Add(DefaultProviderIntentSettings().AttemptAllowance),
 		}, 0, start)
 
+		// shadow: the decision is over the limit and the connection is let in
 		result := connectProviderIntentAt(ctx, networkId, clientId, presenceTimeout, start)
+		connect.AssertEqual(t, result.State.Status, ProviderIntentStatusOverLimit)
+		if result.State.LimitHolds != nil {
+			t.Fatalf("shadow decision recorded a hold: %+v", result.State.LimitHolds)
+		}
+
+		Testing_SetEnforceConcurrentClients(true)
+		turnAwayTime := start.Add(time.Minute)
+		result = connectProviderIntentAt(ctx, networkId, clientId, presenceTimeout, turnAwayTime)
+		connect.AssertEqual(t, result.State.Status, ProviderIntentStatusOverLimit)
 		connect.AssertEqual(t, result.State.LimitHolds, []ProviderIntentLimitHold{
-			{StartTime: turnAwayTime, EndTime: start},
+			{StartTime: turnAwayTime, EndTime: turnAwayTime.Add(providerIntentLimitHoldTimeout)},
 		})
-		// at the limit, a later connection records nothing new
-		result = connectProviderIntentAt(ctx, networkId, clientId, presenceTimeout, start.Add(20*time.Minute))
+		redialTime := turnAwayTime.Add(20 * time.Minute)
+		result = connectProviderIntentAt(ctx, networkId, clientId, presenceTimeout, redialTime)
 		connect.AssertEqual(t, result.State.LimitHolds, []ProviderIntentLimitHold{
-			{StartTime: turnAwayTime, EndTime: start},
+			{StartTime: turnAwayTime, EndTime: redialTime.Add(providerIntentLimitHoldTimeout)},
+		})
+
+		// a slot frees and the next connection is let in: the hold ends there
+		defer Testing_SetConcurrentClientsLimit(2, 2)()
+		admitTime := redialTime.Add(15 * time.Minute)
+		result = connectProviderIntentAt(ctx, networkId, clientId, presenceTimeout, admitTime)
+		connect.AssertEqual(t, result.State.Status, ProviderIntentStatusNormal)
+		connect.AssertEqual(t, result.State.LimitHolds, []ProviderIntentLimitHold{
+			{StartTime: turnAwayTime, EndTime: admitTime},
 		})
 
 		// the client's next attempt keeps the hold
-		attemptTime := start.Add(-time.Hour).Add(DefaultProviderIntentSettings().AttemptAllowance)
+		attemptTime := start.Add(DefaultProviderIntentSettings().AttemptAllowance)
 		result = connectProviderIntentAt(ctx, networkId, clientId, presenceTimeout, attemptTime)
 		connect.AssertEqual(t, result.AttemptStarted, true)
 		connect.AssertEqual(t, result.State.Status, ProviderIntentStatusPending)
 		connect.AssertEqual(t, result.State.LimitHolds, []ProviderIntentLimitHold{
-			{StartTime: turnAwayTime, EndTime: start},
+			{StartTime: turnAwayTime, EndTime: admitTime},
 		})
 	})
 }

@@ -38,9 +38,10 @@ func TestProviderIntentDnsBackoffStepsWithoutSpread(t *testing.T) {
 		pending, started, _ := nextProviderIntentConnectState(state, "", start, settings)
 		connect.AssertEqual(t, started, true)
 		connect.AssertEqual(t, pending.DnsFailureCount, i)
-		pending, _ = nextProviderIntentCheckState(pending, &providerIntentEvidence{ProbeCycleReady: true}, start, settings)
-		failed, event := nextProviderIntentCheckState(pending, testingProviderIntentDnsOnlyEvidence(), pending.GraceEndTime, settings)
+		pending, _, _ = nextProviderIntentCheckState(pending, &providerIntentEvidence{ProbeCycleReady: true}, start, settings)
+		failed, event, decideSlot := nextProviderIntentCheckState(pending, testingProviderIntentDnsOnlyEvidence(), pending.GraceEndTime, settings)
 		connect.AssertEqual(t, event, providerIntentEventFailed)
+		connect.AssertEqual(t, decideSlot, true)
 		connect.AssertEqual(t, failed.DnsFailureCount, i+1)
 		connect.AssertEqual(t, failed.retryTime(settings), start.Add(wait))
 		connect.AssertEqual(t, failed.CheckTime, start.Add(8*time.Hour))
@@ -277,6 +278,7 @@ func TestProviderIntentEvidenceReadsDnsStepFailures(t *testing.T) {
 // run of another client (dns_backoff_app_version).
 func TestProviderIntentDnsBackoffEventsThroughTheStores(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer Testing_SetProviderIntentShadowSampling(true)()
 		ctx := t.Context()
 		settings := DefaultProviderIntentSettings()
 		networkId := testingProviderIntentNetwork(ctx)

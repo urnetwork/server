@@ -479,11 +479,12 @@ func TestApiKeyReissueKeepsTheClientsSession(t *testing.T) {
 // The session cap's exemption is the concurrent client count's (owner
 // decision 2026-11-18): for each state a connected client's provider intent
 // can be in, ClientCapExemptUntil answers exactly what the count decides of
-// the client. Exempt with a live record of any status, failed included (owner
-// decision 2026-12-19), and a live intent presence; not without intent,
+// the client. Exempt while pending or qualified with a live record and a live
+// intent presence; not without intent, failed (normal, over the limit),
 // without a presence, or once its presence or record has ended.
 func TestClientCapExemptUntilIsTheConcurrentCountsExemption(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer Testing_SetProviderIntentShadowSampling(true)()
 		ctx := t.Context()
 		now := server.NowUtc()
 		presence := 5 * time.Minute
@@ -503,9 +504,8 @@ func TestClientCapExemptUntilIsTheConcurrentCountsExemption(t *testing.T) {
 			{name: "no intent", at: now},
 			{name: "pending with its intent connection", state: state(ProviderIntentStatusPending), presence: presence, at: now, exempt: true},
 			{name: "qualified with its intent connection", state: state(ProviderIntentStatusQualified), presence: presence, at: now, exempt: true},
-			{name: "failed", state: state(ProviderIntentStatusNormal), presence: presence, at: now, exempt: true},
-			{name: "failed, over the limit by an earlier release", state: state(ProviderIntentStatusOverLimit), presence: presence, at: now, exempt: true},
-			{name: "failed, no intent connection", state: state(ProviderIntentStatusNormal), at: now},
+			{name: "failed, in a normal slot", state: state(ProviderIntentStatusNormal), presence: presence, at: now},
+			{name: "failed, over the limit", state: state(ProviderIntentStatusOverLimit), presence: presence, at: now},
 			{name: "qualified, no intent connection", state: state(ProviderIntentStatusQualified), at: now},
 			{name: "qualified, at its presence's last millisecond", state: state(ProviderIntentStatusQualified), presence: presence, at: now.Add(presence - 2*time.Millisecond), exempt: true},
 			{name: "qualified, its presence ended", state: state(ProviderIntentStatusQualified), presence: presence, at: now.Add(presence)},
@@ -535,8 +535,8 @@ func TestClientCapExemptUntilIsTheConcurrentCountsExemption(t *testing.T) {
 
 // Owner decision 2026-11-18 (~23:50Z): the session cap exempts exactly the
 // clients the concurrent client limit exempts, a top-level client that
-// declared provide intent while its intent connection is live, whatever its
-// qualification (owner decision 2026-12-19). A client with only a
+// declared provide intent while its qualification (by a Public provide key) is
+// pending or qualified and its intent connection is live. A client with only a
 // Stream key (every connected app), a hosted proxy, a network-only or
 // friends-and-family provider, and a client with a Public key but no declared
 // intent all count; the declared, qualified provider is exempt from both caps.
@@ -546,6 +546,7 @@ func TestOnlyIntentProvidersAreExemptFromTheSessionCap(t *testing.T) {
 	env.Run(t, func(t testing.TB) {
 		defer session.Testing_SetSessionCreationEnabled(true)()
 		defer Testing_SetProxyClientCreatesPerMinute(0, 0)()
+		defer Testing_SetProviderIntentShadowSampling(true)()
 		ctx := t.Context()
 		network := newSessionCapTestNetwork(t, ctx)
 		Testing_ClearNetworkPeersEnabledCache()
@@ -638,13 +639,14 @@ func TestProviderInstallIsExemptFromItsCreation(t *testing.T) {
 
 // The session cap follows a client's intent state as the concurrent client
 // count does: each write of the state records the exemption on the client's
-// own session, ending when its intent presence or record ends, whatever its
-// qualification, and a presence refresh renews it before it lapses.
+// own session, ending when its intent presence or record ends, and a presence
+// refresh renews it before it lapses.
 func TestIntentStateMovesTheSessionExemption(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		defer session.Testing_SetSessionCreationEnabled(true)()
+		defer Testing_SetProviderIntentShadowSampling(true)()
 		ctx := t.Context()
 		network := newSessionCapTestNetwork(t, ctx)
 		client, claims := sessionCapTestClient(t, ctx, func() (*AuthNetworkClientResult, error) {
@@ -690,31 +692,14 @@ func TestIntentStateMovesTheSessionExemption(t *testing.T) {
 		if end := exemptEnd(); end != later.Add(presence).UnixMilli() {
 			t.Fatal("a refreshed provider is exempt until", end, "not its presence's end", later.Add(presence).UnixMilli())
 		}
-		// a failed qualification stays exempt while its intent connection is
-		// live, and a refresh renews it
+		// a failed qualification counts
 		testingSetProviderIntentState(t, ctx, network.networkId, client, &ProviderIntentState{
 			Status:      ProviderIntentStatusNormal,
 			AttemptTime: now,
 			CheckTime:   now.Add(DefaultProviderIntentSettings().AttemptAllowance),
 		}, presence, now)
-		if exemptEnd() == 0 {
-			t.Fatal("a failed provider is counted")
-		}
-		laterStill := later.Add(time.Minute)
-		if observed := observeProviderIntentAt(ctx, network.networkId, client, presence, laterStill); observed == nil || observed.Status != ProviderIntentStatusNormal {
-			t.Fatal("the presence refresh", observed)
-		}
-		if end := exemptEnd(); end != laterStill.Add(presence).UnixMilli() {
-			t.Fatal("a refreshed failed provider is exempt until", end, "not its presence's end", laterStill.Add(presence).UnixMilli())
-		}
-		// the intent connection ends: the exemption ends with its presence
-		testingSetProviderIntentState(t, ctx, network.networkId, client, &ProviderIntentState{
-			Status:      ProviderIntentStatusNormal,
-			AttemptTime: now,
-			CheckTime:   now.Add(DefaultProviderIntentSettings().AttemptAllowance),
-		}, 0, laterStill.Add(presence))
 		if exemptEnd() != 0 {
-			t.Fatal("a provider without an intent connection is exempt")
+			t.Fatal("a failed provider is exempt")
 		}
 	})
 }

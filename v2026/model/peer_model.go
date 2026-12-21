@@ -1672,17 +1672,17 @@ return 1
 // Run by sha, since the body carries the exempt index sync.
 var networkPeerCountProviderIntentScript = redis.NewScript(networkPeerCountProviderIntentLua)
 
-// Records an admitted connection that declared provide intent in the
-// connected registries of a network whose peers are off (NetworkPeersEnabled),
-// which register none of its connections as peers. The client is recorded in
-// the provider registry like a provider install: counted by the provider
-// intent rules, so it is counted apart from the network's normal clients,
-// exempt from the limit while its intent connection is live, whatever its
-// qualification (owner decision 2026-12-19); never a peer, and no events. A
-// network with peers on counts its clients through the peer registry, and a
-// client still live there (its network's peers were on when it connected) is
-// not recorded twice. Refresh by calling again with a fresh ttl; a closed
-// connection ages out.
+// Counts an admitted connection that declared provide intent toward the client
+// limit of a network whose peers are off (NetworkPeersEnabled). Such a network
+// registers none of its connections as peers, so before this its intent
+// clients were never counted, and every normal slot decision found room under
+// the limit however many of them had failed qualification. The client is
+// recorded in the provider registry like a provider install: counted by the
+// provider intent rules, so it stays exempt while pending or qualified with a
+// live intent connection; never a peer, and no events. A network with peers on
+// counts its clients through the peer registry, and a client still live there
+// (its network's peers were on when it connected) is not recorded twice.
+// Refresh by calling again with a fresh ttl; a closed connection ages out.
 func CountProviderIntentConnection(
 	ctx context.Context,
 	networkId server.Id,
@@ -1743,9 +1743,10 @@ func RemoveNetworkProviderPeer(
 
 // GetNetworkEnforceableConnectedCount returns the number of connected top-level
 // clients that count toward a network's concurrent-client limit: ordinary
-// clients and hosted proxy clients. An intent client is counted separately
-// (GetNetworkConnectedClientCounts) and is exempt while it holds a live intent
-// connection, whatever its provider qualification; without declared intent a
+// clients, hosted proxy clients and intent clients that failed the provider
+// qualification. An intent client in its qualification grace or qualified as a
+// provider is counted separately (GetNetworkConnectedClientCounts) and is
+// exempt while it holds a live intent connection; without declared intent a
 // public provider counts like any client.
 //
 // This is the count to compare against model.Pro().ConcurrentClientsExceeded.
@@ -1804,34 +1805,37 @@ func NetworkConcurrentClientsExceeded(ctx context.Context, networkId server.Id) 
 // otherwise its tier's pro.yml concurrent_clients.
 //
 // It is always true when:
-//   - the connection declared provide intent — a declared provider never
-//     counts toward the limit and is never refused by it, whatever its
-//     qualification (owner decision 2026-12-19; ConnectProviderIntent);
 //   - enforcement is dark (pro.yml enforce_concurrent_clients = false);
 //   - the client is not a top-level client — only top-level clients count;
 //   - the client is already registered as connected — a re-nomination (e.g.
 //     resident replacement) is not a new connection and is already counted.
 //
-// Otherwise the network's enforceable connected count is compared against its
-// tier limit. A public provider without declared intent counts like any
-// client. This is the connection-activation gate; AuthNetworkClient applies
-// the same limit at client creation. It fails open (allows) for an unknown
-// client.
+// A connection that declared provide intent is judged by its provider intent
+// check instead (ConnectProviderIntent): the client is exempt while pending or
+// qualified, a client that failed holds a normal slot that was decided
+// atomically, and only a client over the limit is refused. Otherwise the
+// network's enforceable connected count is compared against its tier limit. A
+// public provider without declared intent counts like any client. This is the
+// connection-activation gate; AuthNetworkClient applies the same limit at
+// client creation. It fails open (allows) for an unknown client.
 //
 // A network whose peers are off (NetworkPeersEnabled) registers only its
 // provider installs and intent connections (CountProviderIntentConnection), so
 // its count holds providers alone: an ordinary connection there is neither
 // counted nor checked against it, as before the providers were counted.
 func CanConnectNetworkPeer(ctx context.Context, clientId server.Id, provideIntent bool) bool {
-	// a declared provider, or dark, or no pro.yml at all -> allowed, and no i/o
-	// to find that out
-	if provideIntent || !Pro().EnforceConcurrentClients {
+	// dark, or no pro.yml at all -> allowed, and no i/o to find that out
+	if !Pro().EnforceConcurrentClients {
 		return true
 	}
 
 	networkId, topLevel, category, _, peersEnabled := GetNetworkPeerProfile(ctx, clientId)
 	if !topLevel {
 		return true
+	}
+	if provideIntent {
+		state := GetProviderIntentState(ctx, networkId, clientId)
+		return state == nil || state.Status != ProviderIntentStatusOverLimit
 	}
 	if !peersEnabled && category != NetworkPeerCategoryProvider {
 		return true

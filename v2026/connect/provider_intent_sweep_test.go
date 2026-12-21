@@ -47,10 +47,9 @@ func TestProviderIntentCheckObservesWithinASweepTickOfEachInterval(t *testing.T)
 
 		time.Sleep(53*time.Millisecond + 29*time.Microsecond)
 		start := time.Now()
-		done := make(chan struct{})
+		done := make(chan bool, 1)
 		go func() {
-			defer close(done)
-			check.Run()
+			done <- check.Run()
 		}()
 		synctest.Wait()
 		if armed := sweep.ownerArmedCount(); armed != 1 {
@@ -79,7 +78,9 @@ func TestProviderIntentCheckObservesWithinASweepTickOfEachInterval(t *testing.T)
 		}
 
 		cancel()
-		<-done
+		if !<-done {
+			t.Fatal("a check whose connection ended reported a kick")
+		}
 		if armed := sweep.ownerArmedCount(); armed != 0 {
 			t.Fatalf("%d check timers on the sweep after the check ended", armed)
 		}

@@ -1112,7 +1112,7 @@
             "id": 33,
             "type": "timeseries",
             "title": "client limit kicks / s",
-            "description": "Client limit closes sent to connections without declared provide intent (a declared provider is never closed by the limit).",
+            "description": "Client limit closes sent (enforced) or computed but not sent while enforce_concurrent_clients is false (shadow).",
             "gridPos": {
                 "h": 8,
                 "w": 12,
@@ -2051,7 +2051,7 @@
             "id": 55,
             "type": "timeseries",
             "title": "provider intent qualification / s",
-            "description": "Qualification events by class. Qualification no longer admits anyone: a declared provider is exempt from the client limit whatever its qualification.",
+            "description": "Qualification events by class, and normal client slot decisions for intent clients that failed qualification, enforced or computed in shadow mode.",
             "gridPos": {
                 "h": 8,
                 "w": 12,
@@ -2085,6 +2085,11 @@
                     "refId": "A",
                     "expr": "sum by (service, event) (rate(urnetwork_provider_intent_attempts_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))",
                     "legendFormat": "attempt {{service}} {{event}}"
+                },
+                {
+                    "refId": "B",
+                    "expr": "sum by (service, decision, mode) (rate(urnetwork_provider_intent_slot_decisions_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))",
+                    "legendFormat": "slot {{service}} {{decision}} {{mode}}"
                 }
             ]
         },

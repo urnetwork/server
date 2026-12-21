@@ -39,9 +39,8 @@ func testingMarkProviderInstall(ctx context.Context, clientId server.Id) {
 }
 
 // With peers off an intent connection is recorded and counted by the provider
-// intent rules: exempt while its intent connection is live, failed or pending,
-// and normal once it lapsed. With peers on nothing is recorded, since the peer
-// registry counts the network's clients.
+// intent rules: normal while failed, exempt while pending. With peers on
+// nothing is recorded, since the peer registry counts the network's clients.
 func TestCountProviderIntentConnectionOnlyWithPeersOff(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -61,26 +60,22 @@ func TestCountProviderIntentConnectionOnlyWithPeersOff(t *testing.T) {
 			Status:      ProviderIntentStatusNormal,
 			AttemptTime: now,
 			CheckTime:   now.Add(DefaultProviderIntentSettings().AttemptAllowance),
-		}, time.Hour, now)
+		}, 0, now)
 		pendingId := server.NewId()
 		Testing_CreateDevice(ctx, networkId, server.NewId(), pendingId, "synthetic", "synthetic")
 		testingSetProviderIntentState(t, ctx, networkId, pendingId, newProviderIntentAttempt(now), time.Hour, now)
-		lapsedId := server.NewId()
-		Testing_CreateDevice(ctx, networkId, server.NewId(), lapsedId, "synthetic", "synthetic")
-		testingSetProviderIntentState(t, ctx, networkId, lapsedId, newProviderIntentAttempt(now), 0, now)
 
 		connect.AssertEqual(t, CountProviderIntentConnection(ctx, networkId, failedId, time.Hour), true)
 		connect.AssertEqual(t, CountProviderIntentConnection(ctx, networkId, pendingId, time.Hour), true)
-		connect.AssertEqual(t, CountProviderIntentConnection(ctx, networkId, lapsedId, time.Hour), true)
 		normalCount, exemptCount := GetNetworkConnectedClientCounts(ctx, networkId)
 		connect.AssertEqual(t, normalCount, 1)
-		connect.AssertEqual(t, exemptCount, 2)
+		connect.AssertEqual(t, exemptCount, 1)
 
 		// a renewal changes nothing
 		connect.AssertEqual(t, CountProviderIntentConnection(ctx, networkId, failedId, time.Hour), true)
 		normalCount, exemptCount = GetNetworkConnectedClientCounts(ctx, networkId)
 		connect.AssertEqual(t, normalCount, 1)
-		connect.AssertEqual(t, exemptCount, 2)
+		connect.AssertEqual(t, exemptCount, 1)
 	})
 }
 
@@ -100,10 +95,9 @@ func TestCountProviderIntentConnectionSkipsLivePeer(t *testing.T) {
 	})
 }
 
-// With a network whose peers are off at its limit (a recorded intent client
-// whose intent connection lapsed counts as normal), an ordinary client is
-// neither refused at connection nor at creation, while a provider install
-// without intent is checked like on any network.
+// With the counted providers of a network whose peers are off at its limit, an
+// ordinary client is neither refused at connection nor at creation, while a
+// provider install without intent is checked like on any network.
 func TestPeersOffGatesCheckOnlyProviders(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
