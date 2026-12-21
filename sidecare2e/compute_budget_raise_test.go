@@ -5,13 +5,18 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -315,10 +320,7 @@ func computeBudgetTLS(t testing.TB) *tls.Config {
 	t.Helper()
 	// The native client owns its TLS transport. This child trusts only the
 	// synthetic broker certificate and resolves the fixture through loopback.
-	certificate, err := sidecartest.NewMxCertificate(computeBudgetHost, false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	certificate := newComputeBudgetCertificate(t)
 	t.Setenv("GODEBUG", strings.TrimPrefix(os.Getenv("GODEBUG")+",x509usefallbackroots=1", ","))
 	roots := x509.NewCertPool()
 	roots.AddCert(certificate.Leaf)
@@ -326,6 +328,30 @@ func computeBudgetTLS(t testing.TB) *tls.Config {
 	serveComputeBudgetDns(t)
 
 	return &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12}
+}
+
+// The client takes a URnetwork service's chain only in P-384 or stronger.
+func newComputeBudgetCertificate(t testing.TB) tls.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: computeBudgetHost}, DNSNames: []string{computeBudgetHost},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}
 }
 
 func listenForComputeBudget(t testing.TB) (net.Listener, string) {

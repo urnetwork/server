@@ -87,6 +87,8 @@ func (self computeLedgerStripeBuyer) Spendable(_ operator.Env, _ context.Context
 // Installs only test-generated resources for the production Stripe adapter.
 func (self *computeLedgerWorld) installStripe(stripe *computetest.FakeStripe) {
 	self.closes = append(self.closes,
+		// a money route answers no keyed request without the server's pepper
+		server.Vault.PushSimpleResource("idempotency.yml", []byte("idempotency_pepper: synthetic-e2e-idempotency-pepper\n")),
 		server.Vault.PushSimpleResource("stripe.yml", fmt.Appendf(nil, "api:\n  token: %s\nwebhook:\n  signing_secret: %s\n", stripe.ApiKey(), stripe.WebhookSecret())),
 		server.Config.PushSimpleResource("stripe.yml", []byte(`compute:
   product_id: prod_integration
