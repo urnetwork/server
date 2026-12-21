@@ -105,6 +105,20 @@ type NodeResult struct {
 	// still moving when the solve stopped has not arrived, and the publish
 	// gate refuses it past PublishMaxLastStepKm
 	LastStepKm float64
+	// The post-solve uncertainty of the position, in km: the semi-major axis
+	// of its one-sigma error ellipse under the objective's own weights, from
+	// the Gauss–Newton information of the node's block at the derived
+	// position with every other node held where it was derived. Each weight
+	// is the inverse square of the error its term allows (§5.2): the genesis
+	// its radius, a ping max(d̂, DistanceFloorKm)/√(q·n). So a node with no
+	// weighed pings has its genesis radius, and pings that all lie along one
+	// direction narrow it only along that direction. It is a lower bound,
+	// since the peers' own uncertainty is not added, and the containment
+	// hinges, a prior on where borders are, do not narrow it. 0 for a pinned
+	// node. The derive job publishes a city for a node whose genesis placed
+	// it only in a region or a country only while this is under
+	// PublishCoarseMaxUncertaintyKm.
+	UncertaintyKm float64
 
 	// Reputation (§5.5): the weight of the node's own terms in the final
 	// solve, whether they were left out of it instead, and the statistics and
@@ -427,6 +441,7 @@ func (self *problem) nodeResult(i int, used func(term *problemTerm) bool) NodeRe
 		nodeResult.ResidualKm = math.Sqrt(sumSquares / float64(termCount))
 		nodeResult.GenesisResidualKm = math.Sqrt(genesisSumSquares / float64(termCount))
 	}
+	nodeResult.UncertaintyKm = self.uncertaintyKm(i, used)
 	if self.scores != nil {
 		self.scores.fill(i, &nodeResult)
 	}

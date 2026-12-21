@@ -531,6 +531,19 @@ type DeriveLocationsRun struct {
 	RefusedNoImprovement int `json:"refused_no_improvement"`
 	RefusedProbeCountry  int `json:"refused_probe_country"`
 	Unmapped             int `json:"unmapped"`
+	// The job's later gates and what followed the rows: the publishable
+	// providers without a fresh probe whose place contradicts their lookup's
+	// country, which the listing would refuse; the publishable nodes whose
+	// genesis placed them at no city of their own and whose pings do not fix
+	// them to a city's width; of the rows published, those at their genesis
+	// city, since the derived point lies within the genesis radius of it; and
+	// the live connections listed again because the run withdrew or moved
+	// their provider's row. Absent from a record written before they existed,
+	// which reads them as 0.
+	RefusedLookupCountry   int `json:"refused_lookup_country"`
+	RefusedCoarseUncertain int `json:"refused_coarse_uncertain"`
+	KeptGenesisPlace       int `json:"kept_genesis_place"`
+	Relisted               int `json:"relisted"`
 
 	// What the run cost (GEOMAP §5.3, "Scale"), measured at the cores it ran
 	// on: the sweeps of every round, the cursors the day was read over and
