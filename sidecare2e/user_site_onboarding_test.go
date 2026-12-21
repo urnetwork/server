@@ -233,10 +233,7 @@ func site1Input(t *testing.T, name string) string {
 
 func site1Private(t *testing.T) {
 	t.Helper()
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&(net.FlagLoopback|net.FlagUp) != net.FlagLoopback|net.FlagUp {
-		t.Fatalf("SITE-1 requires an isolated network namespace with only its active loopback interface: %v", err)
-	}
+	requireLoopbackOnly(t, "SITE-1")
 }
 
 func site1Read(t *testing.T, path string) []byte {

@@ -9,7 +9,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -43,10 +42,7 @@ func runLife6EvsFormatTransition(t *testing.T, qualification *life6Qualification
 	if olderPath == "" && newerPath == "" && olderDigest == "" && newerDigest == "" {
 		t.Skip("requires the two pinned stock EVS binaries and their SHA-256 digests")
 	}
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatalf("the EVS format fixture needs an isolated, up loopback interface: %v", err)
-	}
+	requireLoopbackOnly(t, "the EVS format fixture")
 	if olderDigest == newerDigest {
 		t.Fatal("the EVS format fixture needs two different binaries")
 	}

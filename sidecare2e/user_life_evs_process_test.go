@@ -40,10 +40,7 @@ func TestE2eUserLife6HostedEvsProcessRollback(t *testing.T) {
 	if olderPath == "" && newerPath == "" && olderDigest == "" && newerDigest == "" {
 		t.Skip("requires the two pinned stock EVS binaries and their SHA-256 digests")
 	}
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatalf("the EVS process fixture needs an isolated, up loopback interface: %v", err)
-	}
+	requireLoopbackOnly(t, "the EVS process fixture")
 	if olderDigest == newerDigest {
 		t.Fatal("the EVS process fixture needs two different binaries")
 	}
