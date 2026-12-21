@@ -1018,30 +1018,12 @@ func TestOperatorSpecSecurity(t *testing.T) {
 	}
 }
 
+// The sim-latency competition ended on 2026-12-21; only its published v2
+// round results are still served.
 func competitionRegistry() []specEndpoint {
 	return []specEndpoint{
-		{"GET", "/competition/healthz", nil, rt(controller.HealthResult{})},
-		{"GET", "/competition/readyz", nil, rt(controller.ReadinessResult{})},
-		{"GET", "/competition/info", nil, rt(controller.InfoResult{})},
-		{"GET", "/competition/leaderboard", nil, rt(controller.SeasonLeaderboardResult{})},
-		{"POST", "/competition/generate-staging-round", nil, rt(controller.RoundResult{})},
-		{"POST", "/competition/close-staging-round", nil, rt(controller.RoundResult{})},
-		{"POST", "/competition/generate-round", rt(controller.GenerateRoundArgs{}), rt(controller.RoundResult{})},
-		{"GET", "/competition/round/{roundId}/providers.yml", nil, nil},
-		{"POST", "/competition/score", rt(controller.ScoreArgs{}), rt(controller.ScoreAcceptedResult{})},
-		{"GET", "/competition/score/{jobId}", nil, rt(controller.ScoreJobResult{})},
-		{method: "POST", path: "/competition/v2/score", argType: rt(controller.ScoreArgs{}), resultType: rt(controller.ScoreAcceptedResult{})},
-		{method: "POST", path: "/competition/v2/score/preflight", argType: rt(controller.ScoreArgs{}), resultType: rt(model.CompetitionV2SubmissionPreflight{})},
-		{method: "GET", path: "/competition/v2/score/{jobId}", resultType: rt(controller.ScoreJobResult{})},
 		{method: "GET", path: "/competition/v2/rounds/{roundId}/result", resultType: rt(model.CompetitionV2RoundResult{})},
 		{method: "GET", path: "/competition/v2/rounds/{roundId}/decisions", resultType: rt(model.CompetitionV2RoundResult{})},
-		{method: "POST", path: "/competition/v2/rounds/{roundId}/seal", resultType: rt(model.CompetitionV2RoundResult{})},
-		{method: "POST", path: "/competition/v2/rounds/{roundId}/reviews", argType: rt(model.CompetitionIntegrityReviewRequest{}), resultType: rt(model.CompetitionIntegrityReviewResult{})},
-		{method: "GET", path: "/competition/v2/events", resultType: rt(model.CompetitionRewardEventPage{})},
-		{method: "POST", path: "/competition/v2/receipts", argType: rt(model.CompetitionSettlementReceipt{}), resultType: rt(model.CompetitionSettlementReceipt{})},
-		{method: "POST", path: "/competition/v2/source/{generation}/readiness", resultType: rt(model.CompetitionSourceReadiness{})},
-		{method: "POST", path: "/competition/v2/holds", argType: rt(model.CompetitionAutomationHoldArgs{}), resultType: rt(model.CompetitionAutomationHold{})},
-		{method: "POST", path: "/competition/v2/rounds/{roundId}/incidents", argType: rt(model.CompetitionAutomationIncidentArgs{}), resultType: rt(model.CompetitionAutomationIncident{})},
 	}
 }
 
@@ -1089,10 +1071,6 @@ func TestCompetitionSpecSecurity(t *testing.T) {
 		t.Fatal("competition spec must default every operation to CompetitionBearerAuth")
 	}
 	public := map[string]bool{
-		"GET /competition/healthz":                       true,
-		"GET /competition/info":                          true,
-		"GET /competition/leaderboard":                   true,
-		"GET /competition/round/{roundId}/providers.yml": true,
 		"GET /competition/v2/rounds/{roundId}/result":    true,
 		"GET /competition/v2/rounds/{roundId}/decisions": true,
 	}

@@ -66,34 +66,11 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/health", handlers.Health),
 		// the blocker's signed list for the apps' network updates
 		router.NewRoute("GET", "/blocker/update", handlers.BlockerUpdate),
-		// The sim-latency competition is a separate, fail-closed security
-		// domain served by this API process. Its health and published policy
-		// are public; round control and scoring use role-scoped opaque tokens.
-		router.NewRoute("GET", "/competition/healthz", handlers.CompetitionHealth),
-		router.NewRoute("GET", "/competition/readyz", handlers.CompetitionReady),
-		router.NewRoute("GET", "/competition/info", handlers.CompetitionInfo),
-		router.NewRoute("GET", "/competition/leaderboard", handlers.CompetitionLeaderboard),
-		router.NewRoute("GET", "/competition/round/([^/]+)/providers.yml", handlers.CompetitionGetRoundWorkload),
-		router.NewRoute("POST", "/competition/generate-staging-round", handlers.CompetitionGenerateStagingRound),
-		router.NewRoute("POST", "/competition/close-staging-round", handlers.CompetitionCloseStagingRound),
-		router.NewRoute("POST", "/competition/generate-round", handlers.CompetitionGenerateRound),
-		router.NewRoute("POST", "/competition/score", handlers.CompetitionSubmitScore),
-		router.NewRoute("GET", "/competition/score/([^/]+)", handlers.CompetitionGetScore),
-		router.NewRoute("POST", "/competition/v2/score", handlers.CompetitionV2SubmitScore),
-		router.NewRoute("POST", "/competition/v2/score/preflight", handlers.CompetitionV2Preflight),
-		router.NewRoute("GET", "/competition/v2/score/([^/]+)", handlers.CompetitionV2GetScore),
+		// The sim-latency competition ended on 2026-12-21. Only its published
+		// v2 round results stay, read-only and public, because the ur.xyz
+		// research page links them; /decisions is the same view's alias.
 		router.NewRoute("GET", "/competition/v2/rounds/([^/]+)/result", handlers.CompetitionV2RoundResult),
 		router.NewRoute("GET", "/competition/v2/rounds/([^/]+)/decisions", handlers.CompetitionV2Decisions),
-		router.NewRoute("POST", "/competition/v2/rounds/([^/]+)/seal", handlers.CompetitionV2Seal),
-		router.NewRoute("POST", "/competition/v2/rounds/([^/]+)/reviews", handlers.CompetitionV2Review),
-		router.NewRoute("GET", "/competition/v2/events", handlers.CompetitionV2Events),
-		router.NewRoute("POST", "/competition/v2/receipts", handlers.CompetitionV2Receipt),
-		router.NewRoute("POST", "/competition/v2/source/([^/]+)/readiness", handlers.CompetitionV2SourceReadiness),
-		router.NewRoute("POST", "/competition/v2/holds", handlers.CompetitionV2Hold),
-		router.NewRoute("POST", "/competition/v2/source-handoffs", handlers.CompetitionV2SourceHandoff),
-		router.NewRoute("POST", "/competition/v2/review-handoff-imports", handlers.CompetitionV2ReviewHandoffImport),
-		router.NewRoute("POST", "/competition/v2/official-review-imports", handlers.CompetitionV2OfficialReviewImport),
-		router.NewRoute("POST", "/competition/v2/rounds/([^/]+)/incidents", handlers.CompetitionV2Incident),
 		// /stats/last-90 stays up: it serves a redis-exported blob and does not
 		// touch the db.
 		router.NewRoute("GET", "/stats/last-90", handlers.StatsLast90),
