@@ -138,8 +138,8 @@ func (self *localForwardPumpFixture) attach() *localForwardTestLink {
 		self.exchange.localForward,
 		self.resident,
 		self.header,
-		func() (chan []byte, chan []byte, func(), error) {
-			return nil, testLink.queue, func() {
+		func() (pooledMessageQueue, pooledMessageQueue, func(), error) {
+			return nil, pooledMessageChannel(testLink.queue), func() {
 				testLink.closeForward.Add(1)
 				if queueClose := self.queueClose; queueClose != nil {
 					queueClose()

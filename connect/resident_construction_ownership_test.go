@@ -156,10 +156,9 @@ func TestResidentConstructionAbortJoinsHeldAck(t *testing.T) {
 		clientconnect.MessagePoolReturn(frame.MessageBytes)
 		t.Fatal("synthetic constructor client refused send")
 	}
-	select {
-	case transferFrameBytes := <-send:
+	if transferFrameBytes, result := send.receiveWait(ctx.Done()); result == messageQueueReceived {
 		clientconnect.MessagePoolReturn(transferFrameBytes)
-	case <-ctx.Done():
+	} else {
 		t.Fatal("synthetic constructor client did not write")
 	}
 	activeOwners := ownerLedger.Snapshot()

@@ -897,8 +897,8 @@ func TestResidentHeartbeatRegistersProviderInstallApart(t *testing.T) {
 			if err := resident.CloseAndWait(context.Background()); err != nil {
 				t.Error(err)
 			}
-			returnReadyPooledMessages(send)
-			returnReadyPooledMessages(receive)
+			returnQueuedPooledMessages(send)
+			returnQueuedPooledMessages(receive)
 		}()
 		nominee := &model.NetworkClientResident{
 			ClientId:        resident.clientId,

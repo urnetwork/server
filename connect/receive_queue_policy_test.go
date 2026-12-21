@@ -441,11 +441,11 @@ func TestResidentForwardCallbackRefusesFullIngressWithoutWaiting(t *testing.T) {
 	defer cancel()
 	clientId := server.NewId()
 	destinationId := server.NewId()
-	queue := make(chan residentForwardIngress, 1)
+	queue := newResidentIngressQueue[residentForwardIngress](1)
 	queued := clientconnect.MessagePoolGet(1)
-	queue <- residentForwardIngress{transferFrameBytes: queued}
+	queue.sendForTest(residentForwardIngress{transferFrameBytes: queued})
 	defer func() {
-		message := <-queue
+		message := queue.receiveReadyForTest()
 		clientconnect.MessagePoolReturn(message.transferFrameBytes)
 	}()
 	resident := &Resident{
@@ -469,8 +469,8 @@ func TestResidentForwardCallbackRefusesFullIngressWithoutWaiting(t *testing.T) {
 		},
 		message,
 	)
-	if len(queue) != 1 {
-		t.Fatalf("forward shard holds %d frames, want the one it held before the refusal", len(queue))
+	if queue.len() != 1 {
+		t.Fatalf("forward shard holds %d frames, want the one it held before the refusal", queue.len())
 	}
 	if ctx.Err() != nil {
 		t.Fatal("a full forward shard retired the resident generation")
@@ -499,9 +499,9 @@ func TestResidentControlCallbackRefusesAndRetiresFullIngressWithoutWaiting(t *te
 		clientconnect.NewNoContractClientOob(),
 		clientSettings,
 	)
-	queue := make(chan []*protocol.Frame, 1)
+	queue := newResidentIngressQueue[[]*protocol.Frame](1)
 	queued := &protocol.Frame{MessageBytes: clientconnect.MessagePoolGet(1)}
-	queue <- []*protocol.Frame{queued}
+	queue.sendForTest([]*protocol.Frame{queued})
 	clientId := server.NewId()
 	resident := &Resident{
 		ctx:            ctx,
@@ -539,7 +539,7 @@ func TestResidentControlCallbackRefusesAndRetiresFullIngressWithoutWaiting(t *te
 	if !clientconnect.MessagePoolReturn(witness) {
 		t.Fatal("resident control refusal retained callback-owned bytes")
 	}
-	returnResidentControlFrames(<-queue)
+	returnResidentControlFrames(queue.receiveReadyForTest())
 	closeCtx, closeCancel := context.WithTimeout(context.Background(), time.Second)
 	defer closeCancel()
 	if err := client.CloseAndWait(closeCtx); err != nil {
@@ -580,7 +580,7 @@ func TestResidentClientCallbacksContainOnlyZeroWaitIngressWork(t *testing.T) {
 			required: []string{
 				"controlIngressAdmission.start()",
 				"shareResidentControlFrames(frames)",
-				"case self.controlIngress <- shared:",
+				"self.controlIngress.trySend(shared)",
 				"default:",
 				"self.Cancel()",
 			},
@@ -598,7 +598,7 @@ func TestResidentClientCallbacksContainOnlyZeroWaitIngressWork(t *testing.T) {
 				"shardIndex := int(destinationId[len(destinationId)-1]) % len(self.forwardIngress)",
 				"queue := self.startClientForwardIngress(shardIndex)",
 				"MessagePoolShareReadOnly(transferFrameBytes)",
-				"case queue <- message:",
+				"queue.trySend(message)",
 				"default:",
 				"self.releaseForwardIngress(shared)",
 				"recordReceiveQueueDrop(receiveQueueBoundaryResidentClientForward,",

@@ -52,8 +52,8 @@ func TestResidentMetadataTailCannotStarveOwnerHeartbeat(t *testing.T) {
 		if err := resident.CloseAndWait(joinCtx); err != nil {
 			t.Error(err)
 		}
-		returnReadyPooledMessages(send)
-		returnReadyPooledMessages(receive)
+		returnQueuedPooledMessages(send)
+		returnQueuedPooledMessages(receive)
 	}()
 	nominee := &model.NetworkClientResident{ClientId: resident.clientId, InstanceId: resident.instanceId, ResidentId: resident.residentId, ResidentHost: "127.0.0.1", ResidentService: "connect", ResidentBlock: "private-heartbeat"}
 	if !model.NominateResident(ctx, nil, nominee, settings.ExchangeResidentTtl) {
@@ -146,8 +146,10 @@ func TestResidentMetadataDeadlinePreservesHealthyPeerAndNativeACK(t *testing.T) 
 	peer := clientconnect.NewClient(ctx, clientconnect.Id(resident.clientId), clientconnect.NewNoContractClientOob(), peerSettings)
 	peer.ContractManager().AddNoContractPeer(clientconnect.ControlId)
 	resident.client.ContractManager().AddNoContractPeer(clientconnect.Id(resident.clientId))
-	peer.RouteManager().UpdateTransport(clientconnect.NewSendGatewayTransport(), []clientconnect.Route{receive})
-	peer.RouteManager().UpdateTransport(clientconnect.NewReceiveGatewayTransport(), []clientconnect.Route{send})
+	peerSendRoute, stopPeerSend := receive.peerSendRouteForTest()
+	peerReceiveRoute, peerReceiveQueue := send.peerReceiveRouteForTest()
+	peer.RouteManager().UpdateTransport(clientconnect.NewSendGatewayTransport(), []clientconnect.Route{peerSendRoute})
+	peer.RouteManager().UpdateTransportWithProperties(clientconnect.NewReceiveGatewayTransport(), []clientconnect.Route{peerReceiveRoute}, clientconnect.TransferCarrierProperties{RouteQueue: peerReceiveQueue})
 	defer func() {
 		detach()
 		resident.Cancel()
@@ -159,8 +161,9 @@ func TestResidentMetadataDeadlinePreservesHealthyPeerAndNativeACK(t *testing.T) 
 		if err := resident.CloseAndWait(joinCtx); err != nil {
 			t.Error(err)
 		}
-		returnReadyPooledMessages(send)
-		returnReadyPooledMessages(receive)
+		stopPeerSend()
+		returnQueuedPooledMessages(send)
+		returnQueuedPooledMessages(receive)
 	}()
 	nominee := &model.NetworkClientResident{ClientId: resident.clientId, InstanceId: resident.instanceId, ResidentId: resident.residentId, ResidentHost: "127.0.0.1", ResidentService: "connect", ResidentBlock: "private-heartbeat"}
 	if !model.NominateResident(ctx, nil, nominee, settings.ExchangeResidentTtl) {

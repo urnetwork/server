@@ -290,7 +290,7 @@ func finishPausedAcceptSideWrite(
 	resumeWriter func(),
 	writeDone <-chan writerResult,
 	message []byte,
-	send <-chan []byte,
+	send *messageQueue,
 ) {
 	t.Helper()
 	resumeWriter()
@@ -300,7 +300,7 @@ func finishPausedAcceptSideWrite(
 			clientconnect.MessagePoolReturn(message)
 			return
 		}
-		returnReadyPooledMessages(send)
+		returnQueuedPooledMessages(send)
 	case <-time.After(time.Second):
 		t.Error("accept-side writer did not stop during failure cleanup")
 	}
@@ -645,7 +645,7 @@ func TestResidentForwardIngressStartsLazilyWithStableCapacity(t *testing.T) {
 		if queue == nil {
 			t.Fatalf("forward shard %d did not start", shardIndex)
 		}
-		if got := cap(queue); got != wantCapacity[shardIndex] {
+		if got := queue.capacity(); got != wantCapacity[shardIndex] {
 			t.Fatalf("forward shard %d capacity=%d, want %d", shardIndex, got, wantCapacity[shardIndex])
 		}
 		if !resident.forwardIngressAdmission.start() {
@@ -656,7 +656,7 @@ func TestResidentForwardIngressStartsLazilyWithStableCapacity(t *testing.T) {
 		if repeatedQueue != queue {
 			t.Fatalf("forward shard %d did not retain one destination-stable queue", shardIndex)
 		}
-		totalCapacity += cap(queue)
+		totalCapacity += queue.capacity()
 	}
 	if totalCapacity != settings.ResidentForwardQueueSize {
 		t.Fatalf("aggregate forward capacity=%d, want %d", totalCapacity, settings.ResidentForwardQueueSize)
@@ -688,7 +688,7 @@ func TestResidentForwardIngressWorkerRegistrationIsJoinedByClose(t *testing.T) {
 	if !resident.forwardIngressAdmission.start() {
 		t.Fatal("lazy forward producer was not admitted")
 	}
-	queueResult := make(chan chan residentForwardIngress, 1)
+	queueResult := make(chan *residentIngressQueue[residentForwardIngress], 1)
 	go func() {
 		queueResult <- resident.startClientForwardIngress(0)
 		resident.forwardIngressAdmission.done()
@@ -777,26 +777,26 @@ func TestResidentCloseAndWaitDrainsLateCallbackOwners(t *testing.T) {
 
 	controlBytes := clientconnect.MessagePoolGet(17)
 	controlWitness := retainResidentPoolWitness(controlBytes)
-	resident.controlIngress <- []*protocol.Frame{{MessageBytes: controlBytes}}
+	resident.controlIngress.sendForTest([]*protocol.Frame{{MessageBytes: controlBytes}})
 	forwardBytes := clientconnect.MessagePoolGet(19)
 	forwardWitness := retainResidentPoolWitness(forwardBytes)
-	forwardQueue <- residentForwardIngress{
+	forwardQueue.sendForTest(residentForwardIngress{
 		path: clientconnect.TransferPath{
 			SourceId:      clientconnect.NewId(),
 			DestinationId: clientconnect.NewId(),
 		},
 		transferFrameBytes: forwardBytes,
-	}
+	})
 	resident.controlIngressAdmission.done()
 	resident.forwardIngressAdmission.done()
 
 	if err := resident.CloseAndWait(testCtx); err != nil {
 		t.Fatalf("close resident with late callback owners: %v", err)
 	}
-	if got := len(resident.controlIngress); got != 0 {
+	if got := resident.controlIngress.len(); got != 0 {
 		t.Fatalf("resident close left %d late control owners", got)
 	}
-	if got := len(forwardQueue); got != 0 {
+	if got := forwardQueue.len(); got != 0 {
 		t.Fatalf("resident close left %d late forward owners", got)
 	}
 	requireResidentPoolOwnerReturned(t, controlWitness, "late control callback")
@@ -836,7 +836,7 @@ func TestResidentAddForwardCloseJoinsConsumerAndDrainsQueue(t *testing.T) {
 
 	firstMessage := clientconnect.MessagePoolGet(128)
 	firstWitness := retainResidentPoolWitness(firstMessage)
-	forward <- firstMessage
+	forward.sendForTest(firstMessage)
 	select {
 	case <-consumerEntered:
 	case <-time.After(time.Second):
@@ -844,7 +844,7 @@ func TestResidentAddForwardCloseJoinsConsumerAndDrainsQueue(t *testing.T) {
 	}
 	secondMessage := clientconnect.MessagePoolGet(128)
 	secondWitness := retainResidentPoolWitness(secondMessage)
-	forward <- secondMessage
+	forward.sendForTest(secondMessage)
 
 	closeDone := make(chan struct{})
 	go func() {
@@ -868,8 +868,8 @@ func TestResidentAddForwardCloseJoinsConsumerAndDrainsQueue(t *testing.T) {
 		t.Fatal("forward close did not join its consumer")
 	}
 
-	if len(forward) != 0 {
-		t.Fatalf("forward close left %d queued messages", len(forward))
+	if forward.len() != 0 {
+		t.Fatalf("forward close left %d queued messages", forward.len())
 	}
 	requireResidentPoolOwnerReturned(t, firstWitness, "in-flight forward close")
 	requireResidentPoolOwnerReturned(t, secondWitness, "queued forward close")
@@ -891,10 +891,10 @@ func TestCloseExchangeTransportQueuesDrainsJoinedOldSnapshotWriter(t *testing.T)
 	routeManager := clientconnect.NewRouteManager(ctx, "accept-side-test")
 	writer := routeManager.OpenMultiRouteWriter(clientconnect.DestinationId(clientconnect.NewId()))
 	defer routeManager.CloseMultiRouteWriter(writer)
-	send := make(chan []byte, 1)
-	receive := make(chan []byte, 1)
+	send := newRouteSendQueue(4)
+	receive := newMessageQueue(4)
 	transport := clientconnect.NewSendGatewayTransport()
-	routeManager.UpdateTransport(transport, []clientconnect.Route{send})
+	routeManager.UpdateTransportWithProperties(transport, []clientconnect.Route{send.route()}, clientconnect.TransferCarrierProperties{RouteQueue: send.routeQueue()})
 	defer routeManager.RemoveTransport(transport)
 
 	message := clientconnect.MessagePoolGet(128)
@@ -960,8 +960,8 @@ func TestCloseExchangeTransportQueuesDrainsJoinedOldSnapshotWriter(t *testing.T)
 	case <-time.After(time.Second):
 		t.Fatal("accept-side cleanup did not finish after old writer release")
 	}
-	if len(send) != 0 {
-		t.Fatalf("accept-side cleanup left %d old-snapshot messages", len(send))
+	if send.len() != 0 {
+		t.Fatalf("accept-side cleanup left %d old-snapshot messages", send.len())
 	}
 	requireResidentPoolOwnerReturned(t, witness, "accept-side old-snapshot cleanup")
 }
@@ -1160,10 +1160,8 @@ func TestExchangeWaitForIdleJoinsResidentInternalClientOwnership(t *testing.T) {
 		t.Fatal("resident internal client did not admit the reliable send")
 	}
 
-	var transferFrameBytes []byte
-	select {
-	case transferFrameBytes = <-send:
-	case <-testCtx.Done():
+	transferFrameBytes, result := send.receiveWait(testCtx.Done())
+	if result != messageQueueReceived {
 		t.Fatalf("resident internal client did not write its transfer frame: %v", testCtx.Err())
 	}
 	witnessBeforeRelease := clientconnect.MessagePoolShareReadOnly(transferFrameBytes)
@@ -1275,13 +1273,18 @@ func TestExchangeResidentControllerContextOutlivesTransportCancellation(t *testi
 	sourceClient.ContractManager().AddNoContractPeer(clientconnect.ControlId)
 	sourceSendTransport := clientconnect.NewSendGatewayTransport()
 	sourceReceiveTransport := clientconnect.NewReceiveGatewayTransport()
+	// stopped after the deferred cleanup below has closed the source client
+	sourceSendRoute, stopSourceSend := residentReceive.peerSendRouteForTest()
+	defer stopSourceSend()
+	sourceReceiveRoute, sourceReceiveQueue := residentSend.peerReceiveRouteForTest()
 	sourceClient.RouteManager().UpdateTransport(
 		sourceSendTransport,
-		[]clientconnect.Route{residentReceive},
+		[]clientconnect.Route{sourceSendRoute},
 	)
-	sourceClient.RouteManager().UpdateTransport(
+	sourceClient.RouteManager().UpdateTransportWithProperties(
 		sourceReceiveTransport,
-		[]clientconnect.Route{residentSend},
+		[]clientconnect.Route{sourceReceiveRoute},
+		clientconnect.TransferCarrierProperties{RouteQueue: sourceReceiveQueue},
 	)
 
 	callbackEntered := make(chan struct{})

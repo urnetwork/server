@@ -92,7 +92,7 @@ func (self *Exchange) attachLocalForward(ctx context.Context, header ExchangeHea
 	if beforeAttach := self.beforeLocalForwardAttachForTest; beforeAttach != nil {
 		beforeAttach(resident)
 	}
-	return self.attachLocalTransportRoutes(ctx, localForward, resident, header, func() (chan []byte, chan []byte, func(), error) {
+	return self.attachLocalTransportRoutes(ctx, localForward, resident, header, func() (pooledMessageQueue, pooledMessageQueue, func(), error) {
 		forward, closeForward, err := resident.AddForward()
 		return nil, forward, closeForward, err
 	})
@@ -115,7 +115,7 @@ func (self *ResidentForward) runLocal(link *localTransportLink, pending *[]byte,
 		link:         link,
 		direction:    localTransportDirectionForward,
 		source:       self.send,
-		destination:  pooledMessageChannel(link.routeReceive),
+		destination:  link.routeReceive,
 		dropBoundary: receiveQueueBoundaryLocalForwardSend,
 		sourceClosed: func() {
 			// a closed send queue ends the forward, as it ends its socket's

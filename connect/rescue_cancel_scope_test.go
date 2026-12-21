@@ -139,7 +139,7 @@ func TestResidentControlConsumerRaiseCancelsResident(t *testing.T) {
 			panic(errors.New("synthetic control consumer fault"))
 		}
 		resident.startClientCallbackWorkers()
-		resident.controlIngress <- []*protocol.Frame{}
+		resident.controlIngress.sendForTest([]*protocol.Frame{})
 		synctest.Wait()
 		if ctx.Err() == nil {
 			t.Fatal("a raise in the control consumer left the resident running without one")
@@ -177,13 +177,13 @@ func TestResidentForwardConsumerRaiseCancelsResident(t *testing.T) {
 		}
 		resident.startClientCallbackWorkers()
 		queue := resident.startClientForwardIngress(0)
-		queue <- residentForwardIngress{
+		queue.sendForTest(residentForwardIngress{
 			path: clientconnect.TransferPath{
 				SourceId:      clientconnect.Id(resident.clientId),
 				DestinationId: clientconnect.Id(server.NewId()),
 			},
 			transferFrameBytes: clientconnect.MessagePoolGet(64),
-		}
+		})
 		synctest.Wait()
 		if ctx.Err() == nil {
 			t.Fatal("a raise in a forward consumer left the resident running without it")
