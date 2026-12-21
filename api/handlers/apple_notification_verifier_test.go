@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -12,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -312,10 +314,21 @@ func TestParseAppleRootCertificates(t *testing.T) {
 	connect.AssertEqual(t, len(certificates), 1)
 }
 
+// The repository's synthetic stand-in for apple_roots.pem, a self-signed
+// fixture.example CA. It is the config home's in a checkout with no config
+// checkout beside it, where test-env.sh selects local/testdata/config, and in
+// copies of that config (local/crypto-regtest), so it is told by its bytes.
+var syntheticAppleRootsPath = filepath.Join("..", "..", "local", "testdata", "config", "local", "apple_roots.pem")
+
+// The configured roots are Apple's, or, from a portable fixture or the
+// repository's synthetic config, one synthetic root that the production trust
+// policy refuses.
 func TestConfiguredAppleRootCertificates(t *testing.T) {
 	rootPem := server.Config.RequireBytes("apple_roots.pem")
+	syntheticPem, syntheticErr := os.ReadFile(syntheticAppleRootsPath)
+	synthetic := syntheticErr == nil && bytes.Equal(rootPem, syntheticPem)
 	var certificates []*x509.Certificate
-	if os.Getenv("WARP_TEST_ENV_USE_PORTABLE_RESOURCES") == "1" {
+	if os.Getenv("WARP_TEST_ENV_USE_PORTABLE_RESOURCES") == "1" || synthetic {
 		block, rest := pem.Decode(rootPem)
 		if block == nil || block.Type != "CERTIFICATE" || len(rest) != 0 {
 			t.Fatal("portable Apple root fixture is not one complete PEM certificate")
