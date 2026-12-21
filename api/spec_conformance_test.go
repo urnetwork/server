@@ -798,6 +798,7 @@ func TestSpecRoutesImplemented(t *testing.T) {
 
 	specKeys := map[string]bool{}
 	var missing []string
+	var plannedRouted []string
 	for path, methodsAny := range spec.paths {
 		for method := range asMap(methodsAny) {
 			switch method {
@@ -807,14 +808,18 @@ func TestSpecRoutesImplemented(t *testing.T) {
 			}
 			key := strings.ToUpper(method) + " " + normalizePath(path)
 			specKeys[key] = true
-			if !implKeys[key] {
-				// An operation the spec marks `x-status: planned` documents a
-				// route that a later change lands; it is logged, not failed,
-				// so the spec can lead the implementation by one deploy.
-				if asMap(asMap(methodsAny)[method])["x-status"] == "planned" {
-					t.Logf("spec endpoint %q is planned (x-status) and not yet in Routes()", key)
-					continue
-				}
+			// An operation the spec marks `x-status: planned` documents a
+			// route that a later change lands; until then it is logged, not
+			// failed, so the spec can lead the implementation by one deploy.
+			// Once the route is served the marker is stale, and fails.
+			planned := asMap(asMap(methodsAny)[method])["x-status"] == "planned"
+			switch {
+			case implKeys[key] && planned:
+				plannedRouted = append(plannedRouted, key)
+			case implKeys[key]:
+			case planned:
+				t.Logf("spec endpoint %q is planned (x-status) and not yet in Routes()", key)
+			default:
 				missing = append(missing, key)
 			}
 		}
@@ -823,6 +828,10 @@ func TestSpecRoutesImplemented(t *testing.T) {
 	sort.Strings(missing)
 	for _, k := range missing {
 		t.Errorf("spec endpoint %q has no matching route in Routes()", k)
+	}
+	sort.Strings(plannedRouted)
+	for _, k := range plannedRouted {
+		t.Errorf("spec endpoint %q is marked x-status: planned but Routes() serves it: remove its x-status: planned marker from connect api/bringyour.yml", k)
 	}
 
 	undocumented := undocumentedRoutes(implKeys, specKeys, specOperationKeys(loadCompetitionSpec(t)), specOperationKeys(loadOperatorSpec(t)))
