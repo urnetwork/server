@@ -2916,7 +2916,7 @@
     {
       "type": "timeseries",
       "title": "message pool lifecycle / s",
-      "description": "Pooled buffers taken, returned, and newly allocated. Taken and returned should track; created tracking taken means the pool is not reusing buffers effectively.",
+      "description": "Pooled buffers taken, returned, and newly allocated, and returned buffers dropped because their free list was full. Taken and returned should track; created or dropped tracking taken means the pool is not reusing buffers effectively (the class panels below say which service and class).",
       "datasource": {
         "type": "prometheus",
         "uid": "warp-mimir"
@@ -2982,6 +2982,15 @@
           "expr": "sum(rate(urnetwork_message_pool_created_total{env=\"$env\"}[$__rate_interval]))",
           "refId": "C",
           "legendFormat": "created"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum(rate(urnetwork_message_pool_dropped_total{env=\"$env\"}[$__rate_interval]))",
+          "refId": "D",
+          "legendFormat": "dropped"
         }
       ]
     },
@@ -3067,13 +3076,195 @@
     },
     {
       "type": "row",
-      "title": "completed drain outcomes",
+      "title": "message pool classes",
       "collapsed": false,
       "gridPos": {
         "h": 1,
         "w": 24,
         "x": 0,
         "y": 140
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "message pool class misses / s",
+      "description": "By service and class (size, the class's buffer size in bytes): buffers a class allocated because its free list was empty (created), and returned buffers it left to the collector because its free list was full (dropped). A class whose created or dropped rate climbs with its takes keeps too few free buffers for its service's bursts; the service's message pool budget is server ResizeServiceMessagePools.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 141
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (service, size) (rate(urnetwork_message_pool_class_created_total{env=\"$env\"}[$__rate_interval]))",
+          "refId": "A",
+          "legendFormat": "created {{service}} {{size}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (service, size) (rate(urnetwork_message_pool_class_dropped_total{env=\"$env\"}[$__rate_interval]))",
+          "refId": "B",
+          "legendFormat": "dropped {{service}} {{size}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "message pool class takes / s",
+      "description": "Pooled buffers taken, by service and class (size, the class's buffer size in bytes). Read the misses beside it against these.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 141
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (service, size) (rate(urnetwork_message_pool_class_taken_total{env=\"$env\"}[$__rate_interval]))",
+          "refId": "A",
+          "legendFormat": "{{service}} {{size}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "message pool class free buffers",
+      "description": "Free buffers each class keeps for reuse, by service and class (size, the class's buffer size in bytes), summed over the service's processes. A class at its budget's ceiling (its capacity) drops what comes back past it.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 141
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (service, size) (urnetwork_message_pool_class_retained{env=\"$env\"})",
+          "refId": "A",
+          "legendFormat": "{{service}} {{size}}"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "completed drain outcomes",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 149
       }
     },
     {
@@ -3088,7 +3279,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 141
+        "y": 150
       },
       "fieldConfig": {
         "defaults": {
@@ -3151,7 +3342,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 141
+        "y": 150
       },
       "fieldConfig": {
         "defaults": {
@@ -3211,7 +3402,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 149
+        "y": 158
       }
     },
     {
@@ -3226,7 +3417,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 150
+        "y": 159
       },
       "fieldConfig": {
         "defaults": {
@@ -3316,7 +3507,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 150
+        "y": 159
       },
       "fieldConfig": {
         "defaults": {
@@ -3407,7 +3598,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 158
+        "y": 167
       },
       "fieldConfig": {
         "defaults": {
@@ -3479,7 +3670,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 158
+        "y": 167
       },
       "fieldConfig": {
         "defaults": {
@@ -3547,7 +3738,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 166
+        "y": 175
       }
     },
     {
@@ -3562,7 +3753,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 167
+        "y": 176
       },
       "fieldConfig": {
         "defaults": {
@@ -3626,7 +3817,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 167
+        "y": 176
       },
       "fieldConfig": {
         "defaults": {
@@ -3703,7 +3894,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 175
+        "y": 184
       }
     },
     {
@@ -3718,7 +3909,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 176
+        "y": 185
       },
       "fieldConfig": {
         "defaults": {
@@ -3771,7 +3962,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 184
+        "y": 193
       },
       "fieldConfig": {
         "defaults": {
@@ -3820,7 +4011,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 192
+        "y": 201
       }
     },
     {
@@ -3831,7 +4022,7 @@
         "h": 7,
         "w": 24,
         "x": 0,
-        "y": 193
+        "y": 202
       },
       "options": {
         "mode": "markdown",
@@ -3846,7 +4037,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 200
+        "y": 209
       }
     },
     {
@@ -3857,7 +4048,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 201
+        "y": 210
       },
       "datasource": {
         "type": "prometheus",
@@ -3898,7 +4089,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 201
+        "y": 210
       },
       "datasource": {
         "type": "prometheus",
@@ -3944,7 +4135,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 201
+        "y": 210
       },
       "datasource": {
         "type": "prometheus",
@@ -3984,7 +4175,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 209
+        "y": 218
       },
       "datasource": {
         "type": "prometheus",
@@ -4024,7 +4215,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 209
+        "y": 218
       },
       "datasource": {
         "type": "prometheus",
@@ -4074,7 +4265,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 209
+        "y": 218
       },
       "datasource": {
         "type": "prometheus",
@@ -4114,7 +4305,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 217
+        "y": 226
       },
       "datasource": {
         "type": "prometheus",
@@ -4159,7 +4350,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 217
+        "y": 226
       },
       "datasource": {
         "type": "prometheus",
@@ -4221,7 +4412,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 217
+        "y": 226
       },
       "datasource": {
         "type": "prometheus",
@@ -4276,7 +4467,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 225
+        "y": 234
       },
       "datasource": {
         "type": "prometheus",
@@ -4316,7 +4507,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 225
+        "y": 234
       },
       "datasource": {
         "type": "prometheus",
@@ -4356,7 +4547,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 233
+        "y": 242
       },
       "datasource": {
         "type": "prometheus",
@@ -4414,7 +4605,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 233
+        "y": 242
       },
       "datasource": {
         "type": "prometheus",
@@ -4476,7 +4667,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 241
+        "y": 250
       }
     },
     {
@@ -4487,7 +4678,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 242
+        "y": 251
       },
       "datasource": {
         "type": "prometheus",
@@ -4542,7 +4733,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 242
+        "y": 251
       },
       "datasource": {
         "type": "prometheus",
@@ -4605,7 +4796,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 242
+        "y": 251
       },
       "datasource": {
         "type": "loki",
@@ -4650,7 +4841,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 250
+        "y": 259
       },
       "datasource": {
         "type": "prometheus",
@@ -4695,7 +4886,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 250
+        "y": 259
       },
       "datasource": {
         "type": "prometheus",
@@ -4740,7 +4931,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 250
+        "y": 259
       },
       "datasource": {
         "type": "prometheus",
@@ -4781,7 +4972,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 258
+        "y": 267
       },
       "datasource": {
         "type": "prometheus",
@@ -4821,7 +5012,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 258
+        "y": 267
       },
       "datasource": {
         "type": "prometheus",
@@ -4877,7 +5068,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 258
+        "y": 267
       },
       "datasource": {
         "type": "prometheus",
@@ -4946,7 +5137,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 266
+        "y": 275
       }
     },
     {
@@ -4957,7 +5148,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 267
+        "y": 276
       },
       "datasource": {
         "type": "prometheus",
@@ -5007,7 +5198,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 267
+        "y": 276
       },
       "datasource": {
         "type": "prometheus",
@@ -5057,7 +5248,7 @@
         "h": 8,
         "w": 24,
         "x": 0,
-        "y": 275
+        "y": 284
       },
       "datasource": {
         "type": "prometheus",
@@ -5097,7 +5288,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 283
+        "y": 292
       }
     },
     {
@@ -5112,7 +5303,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 284
+        "y": 293
       },
       "fieldConfig": {
         "defaults": {
@@ -5184,7 +5375,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 284
+        "y": 293
       },
       "fieldConfig": {
         "defaults": {
@@ -5239,7 +5430,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 292
+        "y": 301
       },
       "fieldConfig": {
         "defaults": {
@@ -5311,7 +5502,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 292
+        "y": 301
       },
       "fieldConfig": {
         "defaults": {
@@ -5362,7 +5553,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 300
+        "y": 309
       }
     },
     {
@@ -5378,7 +5569,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 301
+        "y": 310
       },
       "fieldConfig": {
         "defaults": {
@@ -5433,7 +5624,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 301
+        "y": 310
       },
       "fieldConfig": {
         "defaults": {
@@ -5495,7 +5686,7 @@
         "h": 8,
         "w": 8,
         "x": 0,
-        "y": 309
+        "y": 318
       },
       "fieldConfig": {
         "defaults": {
@@ -5556,7 +5747,7 @@
         "h": 8,
         "w": 8,
         "x": 8,
-        "y": 309
+        "y": 318
       },
       "fieldConfig": {
         "defaults": {
@@ -5609,7 +5800,7 @@
         "h": 8,
         "w": 8,
         "x": 16,
-        "y": 309
+        "y": 318
       },
       "fieldConfig": {
         "defaults": {
