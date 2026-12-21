@@ -47,6 +47,8 @@ var retentionSweepHoldLines = []retentionSweepHoldLine{
 	{sweep: "abuse_legal_hold", row: "api-14", how: retentionSweepHonors, detail: "a hold goes at its own deadline (AbuseHoldPass), its copied rows with it or to a later hold"},
 
 	// the edges' rows
+	{sweep: RetentionTableMailDnsCheck, row: "dns-1", how: retentionSweepHonors, detail: "removeDepartedMailDomains skips networks with a live part 0 and rechecks under the domain lock"},
+	{sweep: RetentionTableMailDnsObservation, row: "dns-1", how: retentionSweepHonors, detail: "removeOldObservations and removeDepartedObservations skip networks with a live part 0"},
 	{sweep: RetentionTableTlsConnectionDay, row: "tls-3", how: retentionSweepHonors, detail: "removeExpiredTlsConnectionDaysSql skips a network with a live part 0"},
 	{sweep: "tls_connection_record", row: "tls-3", how: retentionSweepHonors, detail: "its hourly drop waits on AbuseHoldCopyPending until each hold has copied"},
 	{sweep: RetentionTableTlsSignIn, row: "tls-5", how: retentionSweepHonors, detail: "removeExpiredTlsSignInsSql skips a network with a live part 0"},
@@ -56,6 +58,7 @@ var retentionSweepHoldLines = []retentionSweepHoldLine{
 	{sweep: RetentionTableMailHostKey, row: "mx-3", how: retentionSweepHonors, detail: "removeRetiredMailHostKeysSql skips a network with a live part 0"},
 	{sweep: RetentionTableSmtpComplaint, row: "smtp-5", how: retentionSweepHonors, detail: "removeExpiredSmtpComplaintsSql and the sealed copies' clearing skip a network with a live part 0"},
 	{sweep: RetentionTableSmtpDmarcDaily, row: "smtp-5", how: retentionSweepHonors, detail: "removeExpiredSmtpDmarcDaysSql skips a network with a live part 0"},
+	{sweep: RetentionTableSmtpDmarcSource, row: "smtp-5", how: retentionSweepHonors, detail: "removeExpiredDmarcSourcesSql skips a network with a live part 0"},
 	{sweep: RetentionTableSmtpHalt, row: "smtp-4", how: retentionSweepHonors, detail: "removeExpiredSmtpHaltsSql skips a network with a live part 0"},
 	{sweep: RetentionTableSmtpDkimKey, row: "smtp-6", how: retentionSweepHonors, detail: "removeExpiredSmtpDkimKeysSql skips a network with a live part 0"},
 
@@ -167,6 +170,8 @@ func TestEveryRetentionSweepHonorsHolds(t *testing.T) {
 	}
 
 	// what the honoring SQL sweeps say they read
+	// The mail DNS queries use smtpRetentionNotHeld inline. TestMailDnsDepartureOwnership
+	// and TestMailDnsObservationRetention exercise them on the linked schema.
 	for name, sql := range map[string]string{
 		RetentionTableTlsConnectionDay: removeExpiredTlsConnectionDaysSql,
 		RetentionTableTlsSignIn:        removeExpiredTlsSignInsSql,
@@ -174,6 +179,7 @@ func TestEveryRetentionSweepHonorsHolds(t *testing.T) {
 		RetentionTableMailHostKey:      removeRetiredMailHostKeysSql,
 		RetentionTableSmtpComplaint:    removeExpiredSmtpComplaintsSql,
 		RetentionTableSmtpDmarcDaily:   removeExpiredSmtpDmarcDaysSql,
+		RetentionTableSmtpDmarcSource:  removeExpiredDmarcSourcesSql,
 		RetentionTableSmtpHalt:         removeExpiredSmtpHaltsSql,
 		RetentionTableSmtpDkimKey:      removeExpiredSmtpDkimKeysSql,
 		"smtp_complaint sealed copies": clearExpiredSmtpSealedReportsSql,
