@@ -5649,6 +5649,115 @@
         }
       ],
       "description": "urnetwork_contract_exhausted_payers: the distinct payer networks a process refused for their exhaustion in its last full minute, at most 65,536; the largest process by job. Processes see overlapping payers, so they are not summed. Hundreds of payers is out-of-data users; a handful with many refusals is one payer's clients."
+    },
+    {
+      "type": "row",
+      "title": "MCP enclaves (DESIGN-MCP.md \u00a751.27)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 317
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "MCP enclaves ever created",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 318
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "hidden",
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max(urnetwork_stats_mcp_enclaves_created{env=\"$env\"})",
+          "refId": "A",
+          "legendFormat": "ever created"
+        }
+      ],
+      "description": "Every MCP enclave ever created, across all networks, from the compute block's durable count (sidecar DESIGN-MCP.md \u00a751.27): a replacement, a wake or a restart never counts again, and a stop or a delete never lowers it. The public /stats.json feed carries the same number as mcp_enclaves_created. The collector runs on every taskworker, so max selects the replicated measurement; no data until a binary that links MG-C3 runs it."
+    },
+    {
+      "type": "timeseries",
+      "title": "MCP enclaves created per day",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 318
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "hidden",
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum(increase(urnetwork_compute_mcp_enclaves_created_total{env=\"$env\"}[1d]))",
+          "refId": "A",
+          "legendFormat": "created"
+        }
+      ],
+      "description": "MCP enclaves the compute block's broker created, each once at its first claim (urnetwork_compute_mcp_enclaves_created_total), summed across compute processes over a day. No data until the compute block runs the MCP enclave broker."
     }
   ]
 }

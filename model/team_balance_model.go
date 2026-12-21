@@ -49,6 +49,8 @@ const (
 	TeamCreditLineWithheldNoPrice     = "no_transfer_tib_price"
 	TeamCreditLineWithheldGate        = "escrow_draw_order_not_open"
 	TeamCreditLineWithheldNoCreditMax = "no_credit_line"
+	// a prepaid period, bought by x402, has no post-paid credit line (AddTeamPrepaidGrantInTx)
+	TeamCreditLineWithheldPrepaid = "prepaid"
 )
 
 var ErrTeamGrantUnavailable = errors.New("Team balances need MG6.")
@@ -94,22 +96,9 @@ func AddTeamGrantInTx(
 	periodEnd time.Time,
 	subsidyNetRevenue NanoCents,
 ) (*TeamGrant, error) {
-	if !server.SidecarMg6Linked() {
-		return nil, ErrTeamGrantUnavailable
-	}
-	if GetNetworkTeamInTx(ctx, tx, networkId) == nil {
-		return nil, ErrTeamGrantNotTeam
-	}
-	if !periodStart.Before(periodEnd) {
-		return nil, fmt.Errorf("Team period must end after it starts.")
-	}
-	if subsidyNetRevenue < 0 {
-		return nil, fmt.Errorf("Team period revenue must not be negative.")
-	}
-	config := Pro()
-	data := config.TierFor(NetworkTierTeam).Data
-	if data <= 0 {
-		return nil, fmt.Errorf("Team data is not configured (is pro.yml present?).")
+	config, err := teamGrantCheckInTx(ctx, tx, networkId, periodStart, periodEnd, subsidyNetRevenue)
+	if err != nil {
+		return nil, err
 	}
 	grace, _ := grantGrace(GrantKindTeam)
 	startTime := periodStart.UTC()
@@ -119,37 +108,8 @@ func AddTeamGrantInTx(
 		NetworkId:      networkId,
 		StartTime:      startTime,
 		EndTime:        endTime,
-		GrantBalanceId: server.NewId(),
+		GrantBalanceId: addTeamGrantBalanceInTx(ctx, tx, networkId, startTime, endTime, config, subsidyNetRevenue),
 	}
-	server.RaisePgResult(tx.Exec(
-		ctx,
-		`
-			INSERT INTO transfer_balance (
-				balance_id,
-				network_id,
-				start_time,
-				end_time,
-				start_balance_byte_count,
-				net_revenue_nano_cents,
-				subsidy_net_revenue_nano_cents,
-				balance_byte_count,
-				pro,
-				grant_kind,
-				tier
-			)
-			VALUES ($1, $2, $3, $4, $5, 0, $6, $5, true, $7, $8)
-		`,
-		grant.GrantBalanceId,
-		networkId,
-		startTime,
-		endTime,
-		data,
-		subsidyNetRevenue,
-		GrantKindTeam,
-		string(NetworkTierTeam),
-	))
-	// paid again in its window: a downgrade's grace ends in this transaction
-	endPaidNetworkDowngradeGraceInTx(ctx, tx, networkId)
 
 	lineRevenue, withheld := teamCreditLineRevenue(config)
 	if withheld == "" && !EscrowDrawOrderOpenForCredit() {
@@ -188,6 +148,107 @@ func AddTeamGrantInTx(
 	))
 	grant.LineBalanceId = &lineBalanceId
 	return grant, nil
+}
+
+// Refuses a Team period that cannot be written: no MG6, no Team, a period that ends before it
+// starts, negative revenue or no Team data in pro.yml. The config the period is written from.
+func teamGrantCheckInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	networkId server.Id,
+	periodStart time.Time,
+	periodEnd time.Time,
+	subsidyNetRevenue NanoCents,
+) (*ProConfig, error) {
+	if !server.SidecarMg6Linked() {
+		return nil, ErrTeamGrantUnavailable
+	}
+	if GetNetworkTeamInTx(ctx, tx, networkId) == nil {
+		return nil, ErrTeamGrantNotTeam
+	}
+	if !periodStart.Before(periodEnd) {
+		return nil, fmt.Errorf("Team period must end after it starts.")
+	}
+	if subsidyNetRevenue < 0 {
+		return nil, fmt.Errorf("Team period revenue must not be negative.")
+	}
+	config := Pro()
+	if config.TierFor(NetworkTierTeam).Data <= 0 {
+		return nil, fmt.Errorf("Team data is not configured (is pro.yml present?).")
+	}
+	return config, nil
+}
+
+// Writes a period's team grant over [startTime, endTime): Pro's data with pro = true and tier
+// 'team'. Its id.
+func addTeamGrantBalanceInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	networkId server.Id,
+	startTime time.Time,
+	endTime time.Time,
+	config *ProConfig,
+	subsidyNetRevenue NanoCents,
+) server.Id {
+	balanceId := server.NewId()
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			INSERT INTO transfer_balance (
+				balance_id,
+				network_id,
+				start_time,
+				end_time,
+				start_balance_byte_count,
+				net_revenue_nano_cents,
+				subsidy_net_revenue_nano_cents,
+				balance_byte_count,
+				pro,
+				grant_kind,
+				tier
+			)
+			VALUES ($1, $2, $3, $4, $5, 0, $6, $5, true, $7, $8)
+		`,
+		balanceId,
+		networkId,
+		startTime,
+		endTime,
+		config.TierFor(NetworkTierTeam).Data,
+		subsidyNetRevenue,
+		GrantKindTeam,
+		string(NetworkTierTeam),
+	))
+	// paid again in its window: a downgrade's grace ends in this transaction
+	endPaidNetworkDowngradeGraceInTx(ctx, tx, networkId)
+	return balanceId
+}
+
+// Writes a prepaid Team period, one bought by x402 (team_x402_model.go; sidecar DESIGN-MCP.md
+// §51.8): the team grant alone over exactly [periodStart, periodEnd), with no credit line, since a
+// prepaid Team has no post-paid credit line and no usage billing, and no grace past the end, since
+// the period is fixed and the network returns to its earlier plan when it ends. The caller
+// refreshes the tier after commit (UpdateProNetwork).
+func AddTeamPrepaidGrantInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	networkId server.Id,
+	periodStart time.Time,
+	periodEnd time.Time,
+	subsidyNetRevenue NanoCents,
+) (*TeamGrant, error) {
+	config, err := teamGrantCheckInTx(ctx, tx, networkId, periodStart, periodEnd, subsidyNetRevenue)
+	if err != nil {
+		return nil, err
+	}
+	startTime := periodStart.UTC()
+	endTime := periodEnd.UTC()
+	return &TeamGrant{
+		NetworkId:      networkId,
+		StartTime:      startTime,
+		EndTime:        endTime,
+		GrantBalanceId: addTeamGrantBalanceInTx(ctx, tx, networkId, startTime, endTime, config, subsidyNetRevenue),
+		LineWithheld:   TeamCreditLineWithheldPrepaid,
+	}, nil
 }
 
 // The line's revenue at overage_usd.transfer_tib, or why no line is written. The revenue is the
@@ -266,6 +327,9 @@ func RefreshTeamTransferBalances(ctx context.Context, now time.Time, runIds ...s
 					WHERE
 						subscription_renewal.network_id = network_team.network_id AND
 						subscription_renewal.subscription_type = $1 AND
+						-- a prepaid month bought by x402 is no period of the subscription
+						-- (team_x402_model.go)
+						subscription_renewal.market <> $4 AND
 						subscription.start_time <= subscription_renewal.start_time
 					ORDER BY end_time DESC, start_time DESC
 					LIMIT 1
@@ -286,6 +350,7 @@ func RefreshTeamTransferBalances(ctx context.Context, now time.Time, runIds ...s
 			SubscriptionTypeTeam,
 			now,
 			teamBalanceSettings.MaxTeamsPerRun,
+			SubscriptionMarketX402,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
