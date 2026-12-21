@@ -122,6 +122,11 @@ func CreateApiKey(createApiKey *CreateApiKeyArgs, session *session.ClientSession
 			setAgentKeyPolicyInTx(session.Ctx, tx, policy)
 		}
 
+		recordAccountChangeInTx(session.Ctx, tx, session.ByJwt.NetworkId, AccountChangeTrail{
+			Change:    AccountChangeApiKeyCreated,
+			SubjectId: apiKeyId.String(),
+			New:       createApiKey.Name,
+		})
 		oweSecurityApiKeyNoticeInTx(
 			session.Ctx,
 			tx,
@@ -164,6 +169,11 @@ func DeleteApiKey(apiKeyId *server.Id, session *session.ClientSession) error {
 		))
 		if tag.RowsAffected() == 1 {
 			watch.noticeInTx(session.Ctx, tx)
+			recordAccountChangeInTx(session.Ctx, tx, session.ByJwt.NetworkId, AccountChangeTrail{
+				Change:    AccountChangeApiKeyDeleted,
+				SubjectId: apiKeyId.String(),
+				Previous:  watch.name,
+			})
 		}
 	})
 	return nil
