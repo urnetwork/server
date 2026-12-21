@@ -1,14 +1,16 @@
-package connect
-
-// A loopback-only pprof listener for the connect process (LBALTOPT1.md R1).
+// Package loopbackpprof is a loopback-only pprof listener for a service
+// process: connect, proxy, api and taskworker (connect LBALTOPT1.md R1).
 //
-// On the edges connect runs with host networking, so 127.0.0.1 is the host's
-// loopback: an operator on the host reaches the listener with curl, and
-// nothing off the host does. Five connect blocks share a host, so each binds
-// a port the kernel picks, 127.0.0.1:0, and publishes it as
-// urnetwork_connect_pprof_port, which the stats push keys by host and block.
-// The address is fixed, not a setting, so nothing can make the listener bind
-// a wildcard or public address.
+// It binds 127.0.0.1 on a port the kernel picks and nothing else. Where a
+// service runs with host networking, as connect on the edges, that is the
+// host's loopback: an operator on the host reaches the listener with curl, and
+// nothing off the host does; in a container's own network it is the
+// container's loopback. Several processes of a service can share a host, so
+// each binds 127.0.0.1:0 and publishes the port as its service's gauge,
+// urnetwork_<service>_pprof_port, which the stats push keys by host and block.
+// The network and address are fixed, not settings, and a listener that binds
+// anything but the loopback is closed and refused, so nothing can make it
+// bind a wildcard or public address.
 //
 // Served, on GET only, and nothing else (404):
 //   - /debug/pprof/profile: a CPU profile of the process for `seconds`, 30 by
@@ -25,9 +27,11 @@ package connect
 // not imported, since its init registers every profile, goroutine and
 // cmdline included, on http.DefaultServeMux.
 //
-// CONNECT_PPROF=0 (services.yml env_vars) turns the listener off. Only the
-// connect command starts it (RunOptions.LoopbackPprof): the operator's
-// one-process command and the tests run connect without it.
+// The service's environment variable, CONNECT_PPROF, PROXY_PPROF, API_PPROF
+// or TASKWORKER_PPROF, set to 0 (services.yml env_vars) turns the listener
+// off. Only the service commands start it: the operator's one-process command
+// and the tests run the services without it.
+package loopbackpprof
 
 import (
 	"context"
@@ -49,14 +53,79 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// The environment variable whose value turns the listener off.
-const pprofListenerEnvName = "CONNECT_PPROF"
+// A service that serves a loopback pprof listener: its name in logs, the
+// environment variable that turns its listener off, and its port gauge. The
+// services are fixed, so every gauge name is a literal.
+type Service struct {
+	name          string
+	envName       string
+	portGaugeOpts prometheus.GaugeOpts
+}
+
+// The services.
+var (
+	Connect = &Service{
+		name:    "connect",
+		envName: "CONNECT_PPROF",
+		portGaugeOpts: prometheus.GaugeOpts{
+			Name: "urnetwork_connect_pprof_port",
+			Help: "Loopback TCP port of the process's pprof listener, on its host",
+		},
+	}
+	Proxy = &Service{
+		name:    "proxy",
+		envName: "PROXY_PPROF",
+		portGaugeOpts: prometheus.GaugeOpts{
+			Name: "urnetwork_proxy_pprof_port",
+			Help: "Loopback TCP port of the proxy process's pprof listener, in its network namespace",
+		},
+	}
+	Api = &Service{
+		name:    "api",
+		envName: "API_PPROF",
+		portGaugeOpts: prometheus.GaugeOpts{
+			Name: "urnetwork_api_pprof_port",
+			Help: "Loopback TCP port of the api process's pprof listener, in its network namespace",
+		},
+	}
+	Taskworker = &Service{
+		name:    "taskworker",
+		envName: "TASKWORKER_PPROF",
+		portGaugeOpts: prometheus.GaugeOpts{
+			Name: "urnetwork_taskworker_pprof_port",
+			Help: "Loopback TCP port of the taskworker process's pprof listener, in its network namespace",
+		},
+	}
+)
+
+// The services, in the order above.
+func Services() []*Service {
+	return []*Service{Connect, Proxy, Api, Taskworker}
+}
+
+// The service's name in logs.
+func (self *Service) Name() string {
+	return self.name
+}
+
+// The environment variable whose value turns the service's listener off.
+func (self *Service) EnvName() string {
+	return self.envName
+}
+
+// The name of the service's port gauge.
+func (self *Service) PortGaugeName() string {
+	return self.portGaugeOpts.Name
+}
+
+// IPv4 only, as the address below.
+const listenNetwork = "tcp4"
 
 // The loopback, on a port the kernel picks.
-const pprofListenAddress = "127.0.0.1:0"
+const listenAddress = "127.0.0.1:0"
 
 // How the listener serves. Read-only once the listener starts.
-type pprofListenerSettings struct {
+type Settings struct {
 	// a CPU profile's length when the request names no seconds: 30 s, as
 	// net/http/pprof. Non-positive is refused at start.
 	DefaultCpuProfileDuration time.Duration
@@ -86,8 +155,8 @@ type pprofListenerSettings struct {
 }
 
 // The listener's defaults, a new instance on every call.
-func defaultPprofListenerSettings() *pprofListenerSettings {
-	return &pprofListenerSettings{
+func DefaultSettings() *Settings {
+	return &Settings{
 		DefaultCpuProfileDuration: 30 * time.Second,
 		MaxCpuProfileDuration:     60 * time.Second,
 		MaxConcurrentRequestCount: 2,
@@ -98,7 +167,7 @@ func defaultPprofListenerSettings() *pprofListenerSettings {
 }
 
 // Refuses settings that leave a wait unbounded or serve nothing.
-func (self *pprofListenerSettings) validate() error {
+func (self *Settings) validate() error {
 	if self.DefaultCpuProfileDuration <= 0 || self.MaxCpuProfileDuration <= 0 {
 		return errors.New("pprof listener CPU profile durations must be positive")
 	}
@@ -112,7 +181,7 @@ func (self *pprofListenerSettings) validate() error {
 }
 
 // The length of a CPU profile asked for seconds, cut to MaxCpuProfileDuration.
-func (self *pprofListenerSettings) cpuProfileDuration(seconds int64) time.Duration {
+func (self *Settings) cpuProfileDuration(seconds int64) time.Duration {
 	// compared in whole seconds first, so a large request can't overflow
 	if int64(self.MaxCpuProfileDuration/time.Second) < seconds {
 		return self.MaxCpuProfileDuration
@@ -122,7 +191,7 @@ func (self *pprofListenerSettings) cpuProfileDuration(seconds int64) time.Durati
 
 // Unset or a true value (1, t, true) serves. Any other value, 0 and false
 // among them, turns the listener off, so a mistyped "off" does too.
-func pprofListenerEnabled(value string) bool {
+func enabled(value string) bool {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return true
@@ -161,8 +230,9 @@ func pprofQueryValue(query url.Values, name string) (value string, present bool,
 
 // One process's loopback pprof listener. Its methods are safe for concurrent
 // use.
-type pprofListener struct {
-	settings   *pprofListenerSettings
+type Listener struct {
+	service    *Service
+	settings   *Settings
 	address    *net.TCPAddr
 	registerer prometheus.Registerer
 	portGauge  prometheus.Gauge
@@ -176,37 +246,32 @@ type pprofListener struct {
 	closeOnce sync.Once
 }
 
-// The listener, or nil when CONNECT_PPROF turns it off.
-func newPprofListenerFromEnv(settings *pprofListenerSettings, registerer prometheus.Registerer) (*pprofListener, error) {
-	if !pprofListenerEnabled(os.Getenv(pprofListenerEnvName)) {
-		glog.Infof("[connect]loopback pprof is off (%s)\n", pprofListenerEnvName)
+// The service's listener, or nil when its environment variable turns it off.
+func NewFromEnv(service *Service, settings *Settings, registerer prometheus.Registerer) (*Listener, error) {
+	if !enabled(os.Getenv(service.envName)) {
+		glog.Infof("[%s]loopback pprof is off (%s)\n", service.name, service.envName)
 		return nil, nil
 	}
-	return newPprofListener(settings, registerer)
+	return New(service, settings, registerer)
 }
 
 // Binds the loopback on a port the kernel picks, publishes the port in
-// registerer, and serves until Close.
-func newPprofListener(settings *pprofListenerSettings, registerer prometheus.Registerer) (*pprofListener, error) {
+// registerer as the service's gauge, and serves until Close.
+func New(service *Service, settings *Settings, registerer prometheus.Registerer) (*Listener, error) {
 	if err := settings.validate(); err != nil {
 		return nil, err
 	}
-	listener, err := net.Listen("tcp4", pprofListenAddress)
+	listener, err := net.Listen(listenNetwork, listenAddress)
 	if err != nil {
 		return nil, err
 	}
 	// a guard on the fixed address above
-	address, ok := listener.Addr().(*net.TCPAddr)
-	if !ok || !address.IP.IsLoopback() {
+	address, err := loopbackAddress(listener)
+	if err != nil {
 		listener.Close()
-		return nil, fmt.Errorf("the pprof listener bound %s, not the loopback", listener.Addr())
+		return nil, err
 	}
-	portGauge := prometheus.NewGauge(prometheus.GaugeOpts{
-		Namespace: "urnetwork",
-		Subsystem: "connect",
-		Name:      "pprof_port",
-		Help:      "Loopback TCP port of the process's pprof listener, on its host",
-	})
+	portGauge := prometheus.NewGauge(service.portGaugeOpts)
 	if err := registerer.Register(portGauge); err != nil {
 		listener.Close()
 		return nil, fmt.Errorf("publish the pprof port: %w", err)
@@ -214,7 +279,8 @@ func newPprofListener(settings *pprofListenerSettings, registerer prometheus.Reg
 	portGauge.Set(float64(address.Port))
 
 	ctx, cancel := context.WithCancel(context.Background())
-	self := &pprofListener{
+	self := &Listener{
+		service:    service,
 		settings:   settings,
 		address:    address,
 		registerer: registerer,
@@ -233,21 +299,35 @@ func newPprofListener(settings *pprofListenerSettings, registerer prometheus.Reg
 	go server.HandleError(func() {
 		self.run(listener)
 	})
-	glog.Infof("[connect]loopback pprof on port %d\n", address.Port)
+	glog.Infof("[%s]loopback pprof on port %d\n", service.name, address.Port)
 	return self, nil
 }
 
+// The TCP address listener bound, or an error when it is not the loopback.
+func loopbackAddress(listener net.Listener) (*net.TCPAddr, error) {
+	address, ok := listener.Addr().(*net.TCPAddr)
+	if !ok || !address.IP.IsLoopback() {
+		return nil, fmt.Errorf("the pprof listener bound %s, not the loopback", listener.Addr())
+	}
+	return address, nil
+}
+
+// The port the listener bound.
+func (self *Listener) Port() int {
+	return self.address.Port
+}
+
 // Serves until Close.
-func (self *pprofListener) run(listener net.Listener) {
+func (self *Listener) run(listener net.Listener) {
 	defer close(self.served)
 	err := self.httpServer.Serve(listener)
 	if !errors.Is(err, http.ErrServerClosed) {
-		glog.Errorf("[connect]loopback pprof stopped serving (%s)\n", err)
+		glog.Errorf("[%s]loopback pprof stopped serving (%s)\n", self.service.name, err)
 	}
 }
 
 // Routes by exact path: another path is 404 whatever its method.
-func (self *pprofListener) serveHttp(w http.ResponseWriter, r *http.Request) {
+func (self *Listener) serveHttp(w http.ResponseWriter, r *http.Request) {
 	snapshotName, snapshot := pprofSnapshotName(r.URL.Path)
 	cpuProfile := r.URL.Path == "/debug/pprof/profile"
 	if !snapshot && !cpuProfile {
@@ -270,7 +350,7 @@ func (self *pprofListener) serveHttp(w http.ResponseWriter, r *http.Request) {
 // MaxCpuProfileDuration. It ends early when the client goes away or the
 // listener closes. The process runs one CPU profile at a time, so a second
 // is refused with 409.
-func (self *pprofListener) serveCpuProfile(w http.ResponseWriter, r *http.Request) {
+func (self *Listener) serveCpuProfile(w http.ResponseWriter, r *http.Request) {
 	value, present, ok := pprofQueryValue(r.URL.Query(), "seconds")
 	if !ok {
 		http.Error(w, "only one seconds parameter is accepted", http.StatusBadRequest)
@@ -314,7 +394,7 @@ func (self *pprofListener) serveCpuProfile(w http.ResponseWriter, r *http.Reques
 
 // A snapshot of one runtime/pprof profile, as protobuf, or as text with
 // debug=1.
-func (self *pprofListener) serveSnapshot(w http.ResponseWriter, r *http.Request, name string) {
+func (self *Listener) serveSnapshot(w http.ResponseWriter, r *http.Request, name string) {
 	value, present, ok := pprofQueryValue(r.URL.Query(), "debug")
 	if !ok {
 		http.Error(w, "only one debug parameter is accepted; for a delta, compare two snapshots with go tool pprof -base", http.StatusBadRequest)
@@ -350,7 +430,7 @@ func (self *pprofListener) serveSnapshot(w http.ResponseWriter, r *http.Request,
 
 // Takes one of the places for a request being served, or reports none is
 // free.
-func (self *pprofListener) admit() bool {
+func (self *Listener) admit() bool {
 	select {
 	case self.admission <- struct{}{}:
 		return true
@@ -360,13 +440,13 @@ func (self *pprofListener) admit() bool {
 }
 
 // Gives back a place admit took.
-func (self *pprofListener) release() {
+func (self *Listener) release() {
 	<-self.admission
 }
 
 // Stops serving, ends a CPU profile in flight early, waits for the requests
 // in flight, and withdraws the port. Safe on nil and more than once.
-func (self *pprofListener) Close() {
+func (self *Listener) Close() {
 	if self == nil {
 		return
 	}

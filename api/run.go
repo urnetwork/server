@@ -16,6 +16,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/internal/loopbackpprof"
 	"github.com/urnetwork/server/internal/privateprovidercapture"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/oauth"
@@ -54,6 +55,10 @@ type RunOptions struct {
 	// Optional owners for a process composing multiple service runners.
 	WarpStatus       *router.WarpStatusState
 	StartStatsPusher func(context.Context) func()
+	// Serves pprof on a loopback port for the run (internal/loopbackpprof),
+	// unless API_PPROF turns it off. The api command sets it; a process
+	// composing several services leaves it off.
+	LoopbackPprof bool
 }
 
 // The lb streams the request body of a `streamable_paths` route through at
@@ -130,6 +135,16 @@ func runWithDependencies(
 	}
 	if err := options.Validate(); err != nil {
 		return err
+	}
+	if options.LoopbackPprof {
+		// up before readiness, so a stuck start can be profiled, and closed
+		// last, after the drain
+		pprofListener, err := loopbackpprof.NewFromEnv(loopbackpprof.Api, loopbackpprof.DefaultSettings(), prometheus.DefaultRegisterer)
+		if err != nil {
+			// Optional diagnostics must not gate serving.
+			glog.Errorf("[api]loopback pprof unavailable (%s); continuing primary startup\n", err)
+		}
+		defer pprofListener.Close()
 	}
 
 	processCtx, processCancel := context.WithCancel(context.Background())

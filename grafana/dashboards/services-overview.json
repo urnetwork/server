@@ -1654,6 +1654,62 @@
                     "legendFormat": "{{service}} {{block}}"
                 }
             ]
+        },
+        {
+            "id": 38,
+            "type": "timeseries",
+            "title": "processes serving loopback pprof",
+            "description": "Processes of each service with a loopback pprof listener: each binds 127.0.0.1 on a port the kernel picks and publishes it as urnetwork_<service>_pprof_port (internal/loopbackpprof; off with <SERVICE>_PPROF=0). Read a process's port from its gauge and curl it on the loopback of its network namespace (LBALTOPT1.md Appendix C).",
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 12,
+                "y": 113
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "warp-mimir"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "short",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "expr": "count(urnetwork_connect_pprof_port{env=\"$env\",service=~\"$service\",block=~\"$block\",host=~\"$host\"})",
+                    "legendFormat": "connect"
+                },
+                {
+                    "refId": "B",
+                    "expr": "count(urnetwork_proxy_pprof_port{env=\"$env\",service=~\"$service\",block=~\"$block\",host=~\"$host\"})",
+                    "legendFormat": "proxy"
+                },
+                {
+                    "refId": "C",
+                    "expr": "count(urnetwork_api_pprof_port{env=\"$env\",service=~\"$service\",block=~\"$block\",host=~\"$host\"})",
+                    "legendFormat": "api"
+                },
+                {
+                    "refId": "D",
+                    "expr": "count(urnetwork_taskworker_pprof_port{env=\"$env\",service=~\"$service\",block=~\"$block\",host=~\"$host\"})",
+                    "legendFormat": "taskworker"
+                }
+            ]
         }
     ]
 }

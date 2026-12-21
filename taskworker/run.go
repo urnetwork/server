@@ -16,6 +16,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/internal/loopbackpprof"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/task"
@@ -68,6 +69,10 @@ type RunOptions struct {
 	// Optional owners for a process composing multiple service runners.
 	WarpStatus       *router.WarpStatusState
 	StartStatsPusher func(context.Context) func()
+	// Serves pprof on a loopback port for the run (internal/loopbackpprof),
+	// unless TASKWORKER_PPROF turns it off. The taskworker command sets it; a
+	// process composing several services leaves it off.
+	LoopbackPprof bool
 }
 
 func (self RunOptions) Validate() error {
@@ -239,6 +244,16 @@ func runWithStartupWait(
 	}
 	if err := options.Validate(); err != nil {
 		return err
+	}
+	if options.LoopbackPprof {
+		// up before readiness, so a stuck start can be profiled, and closed
+		// last, after the drain and the final handback
+		pprofListener, err := loopbackpprof.NewFromEnv(loopbackpprof.Taskworker, loopbackpprof.DefaultSettings(), prometheus.DefaultRegisterer)
+		if err != nil {
+			// Optional diagnostics must not gate serving.
+			glog.Errorf("[taskworker]loopback pprof unavailable (%s); continuing primary startup\n", err)
+		}
+		defer pprofListener.Close()
 	}
 	// Journald/stdout backpressure must never delay drain, cancellation, or
 	// final metric handback. This logger is deliberately best effort at exit.

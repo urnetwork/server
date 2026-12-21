@@ -87,7 +87,9 @@ Options:
 	// single port on the rest (server db_pgbouncer_path_rollout.go); init-tasks,
 	// which returns above, keeps the single port
 	server.SetServicePgBouncerPath("taskworker")
-	if err := taskworker.Run(ctx, taskworker.RunOptions{Port: port, Count: count, BatchSize: batchSize}); err != nil {
+	// the loopback pprof listener, off with TASKWORKER_PPROF=0
+	// (internal/loopbackpprof)
+	if err := taskworker.Run(ctx, taskworker.RunOptions{Port: port, Count: count, BatchSize: batchSize, LoopbackPprof: true}); err != nil {
 		panic(err)
 	}
 }

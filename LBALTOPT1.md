@@ -391,7 +391,7 @@ Run as an unprivileged user, with no sudo:
 
 Deployed 2026-11-20 in connect `2026.11.20-outerwerld+1103971130` (§8).
 
-**Taking a profile of one connect block.** connect serves pprof on 127.0.0.1 only, on a port the kernel picks for each process (`connect/pprof_listener.go`). connect runs with host networking, so the edge's own loopback reaches it, and nothing off the host does.
+**Taking a profile of one connect block.** connect serves pprof on 127.0.0.1 only, on a port the kernel picks for each process (`internal/loopbackpprof/listener.go`). connect runs with host networking, so the edge's own loopback reaches it, and nothing off the host does.
 1. Read the block's port from `urnetwork_connect_pprof_port{host="<host>", block="<block>"}`. During a deploy's drain a block has two processes, each with its own `instance` and port; the newer has the later `process_start_time_seconds`. Without Mimir, the block's log says `[connect]loopback pprof on port <port>`.
 2. On the edge, for 30 s of CPU: `curl -s 'http://127.0.0.1:<port>/debug/pprof/profile?seconds=30' -o /tmp/connect.cpu`. `seconds` is cut to 60.
 3. A heap snapshot the same way: `curl -s 'http://127.0.0.1:<port>/debug/pprof/heap' -o /tmp/connect.heap`, or `allocs`, `mutex` or `block`. Read the files with `go tool pprof`.
@@ -404,6 +404,8 @@ What it serves and refuses:
 - The mutex and block profiles are empty: their sampling stays off.
 - The kill switch: `CONNECT_PPROF=0` in connect's services.yml `env_vars`. A process started with it binds nothing and logs that the listener is off.
 - A CPU profile at peak can also replace `cli/connect/default.pgo`, the build's profile-guided optimization input.
+
+**proxy, api and taskworker (2026-12-21).** Their processes serve the same listener, with the same paths, bounds and refusals: 127.0.0.1 on a port the kernel picks, published as `urnetwork_proxy_pprof_port`, `urnetwork_api_pprof_port` and `urnetwork_taskworker_pprof_port`, and logged as `[<service>]loopback pprof on port <port>`. The kill switches are `PROXY_PPROF=0`, `API_PPROF=0` and `TASKWORKER_PPROF=0`. The loopback is the one of the process's network namespace: the host's under host networking, else its container's, where the curl runs inside it (`docker exec`, or `nsenter -n -t <pid>`). The services overview dashboard counts the processes serving it, by service. No service imports `net/http/pprof` or `expvar` (`TestLoopbackPprofIsTheOnlyProfileServer`).
 
 **Runtime metrics.** Every service exports these through the stats push, 21 series a process, none labeled:
 - `go_cpu_classes_<class>_cpu_seconds_total`, 11 counters: `gc_total` and its parts `gc_mark_assist`, `gc_mark_dedicated`, `gc_mark_idle` and `gc_pause`; `scavenge_total`, `scavenge_assist` and `scavenge_background`; `user`, `idle` and `total`;

@@ -9,11 +9,13 @@ import (
 	"time"
 
 	"github.com/docopt/docopt-go"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/glog"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/edgeplacement"
+	"github.com/urnetwork/server/internal/loopbackpprof"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/proxy"
 )
@@ -73,6 +75,18 @@ func newProxyDeviceManagerSettings(
 // a hosted window's connection to its own edge never leaves the host. The
 // devices are pinned to h1, which the local preference requires. A proxy on a
 // host that is no edge has nothing to prefer and places as before.
+// The process's loopback pprof listener (internal/loopbackpprof), publishing
+// its port in the registry the stats push gathers; nil when PROXY_PPROF=0
+// turns it off or it cannot bind, which never stops the proxy from serving.
+func startProxyLoopbackPprof() *loopbackpprof.Listener {
+	pprofListener, err := loopbackpprof.NewFromEnv(loopbackpprof.Proxy, loopbackpprof.DefaultSettings(), prometheus.DefaultRegisterer)
+	if err != nil {
+		// Optional diagnostics must not gate serving.
+		glog.Errorf("[proxy]loopback pprof unavailable (%s); continuing primary startup\n", err)
+	}
+	return pprofListener
+}
+
 func newProxyEdgePlacementSettings(localHost string) *edgeplacement.EdgePlacementSettings {
 	placementSettings := edgeplacement.DefaultEdgePlacementSettings()
 	placementSettings.LocalHost = localHost
@@ -121,6 +135,12 @@ Options:
 	// the PgBouncer instances directly on the blocks the rollout lists, nginx's
 	// single port on the rest (server db_pgbouncer_path_rollout.go)
 	server.SetServicePgBouncerPath("proxy")
+
+	// the loopback pprof listener, off with PROXY_PPROF=0: up before
+	// readiness, so a stuck start can be profiled, and serving until the
+	// process exits
+	pprofListener := startProxyLoopbackPprof()
+	defer pprofListener.Close()
 
 	settings := proxy.DefaultProxySettings()
 	configureProxyControlFamily()
