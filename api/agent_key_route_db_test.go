@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/urnetwork/sdk"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
@@ -180,7 +182,14 @@ func TestAgentKeyCreatesNoSignInCode(t *testing.T) {
 
 		w := self.serve(http.MethodPost, "/auth/code-create", self.agent(), map[string]any{"uses": 1, "duration_minutes": 5})
 		if w.Code != http.StatusForbidden {
-			t.Fatalf("code-create: status = %d, want 403", w.Code)
+			// what the code is worth: the network's own session, which
+			// makes a key with no caps
+			var code model.AuthCodeCreateResult
+			json.Unmarshal(w.Body.Bytes(), &code)
+			var login model.AuthCodeLoginResult
+			self.call(t, http.MethodPost, "/auth/code-login", "", map[string]any{"auth_code": code.AuthCode}, http.StatusOK, &login)
+			made := self.serve(http.MethodPost, "/account/api-key", "Bearer "+login.ByJwt, map[string]any{"name": "uncapped"})
+			t.Fatalf("code-create: status = %d, want 403; the code signs in: %t; its session makes a key: %t", w.Code, login.ByJwt != "", made.Code == http.StatusOK)
 		}
 		if count := self.count(t, `SELECT count(*) FROM auth_code WHERE network_id = $1`, self.networkId); count != 0 {
 			t.Fatalf("%d sign-in codes were created", count)
@@ -311,20 +320,43 @@ func TestAgentKeysClientTokenOpensNoProxyPastTheKeysLocations(t *testing.T) {
 		defer cancel()
 		self := newAgentKeyDbFixture(t, ctx, map[string]any{"locations": []string{"de"}})
 		clientId, clientToken := self.mintClient(t, self.agent(), nil)
-		proxyConfig := map[string]any{"initial_device_state": map[string]any{"country_code": "us"}}
-
-		for name, c := range map[string]struct {
-			authorization string
-			body          map[string]any
-		}{
-			"the key":            {self.agent(), map[string]any{"description": "agent", "device_spec": "agent", "proxy_config": proxyConfig}},
-			"its client's token": {"Bearer " + clientToken, map[string]any{"source_client_id": clientId, "description": "agent", "device_spec": "agent", "proxy_config": proxyConfig}},
-		} {
+		country := func(name string, countryCode string) server.Id {
+			location := &model.Location{LocationType: model.LocationTypeCountry, Country: name, CountryCode: countryCode}
+			model.CreateLocation(ctx, location)
+			return location.LocationId
+		}
+		openProxy := func(authorization string, sourceClientId *server.Id, locationId server.Id) *model.AuthNetworkClientResult {
 			var result model.AuthNetworkClientResult
-			self.call(t, http.MethodPost, "/network/auth-client", c.authorization, c.body, http.StatusOK, &result)
+			self.call(t, http.MethodPost, "/network/auth-client", authorization, &model.AuthNetworkClientArgs{
+				SourceClientId: sourceClientId,
+				Description:    "agent",
+				DeviceSpec:     "agent",
+				ProxyConfig: &model.ProxyConfig{InitialDeviceState: &model.ExtendedProxyDeviceState{
+					ProxyDeviceState: model.ProxyDeviceState{
+						Location: &sdk.ConnectLocation{ConnectLocationId: &sdk.ConnectLocationId{LocationId: server.ToSdkId(locationId)}},
+					},
+				}},
+			}, http.StatusOK, &result)
+			return &result
+		}
+
+		unitedStates := country("United States", "us")
+		for _, c := range []struct {
+			name           string
+			authorization  string
+			sourceClientId *server.Id
+		}{
+			{"the key", self.agent(), nil},
+			{"its client's token", "Bearer " + clientToken, &clientId},
+		} {
+			result := openProxy(c.authorization, c.sourceClientId, unitedStates)
 			if result.Error == nil || result.Error.AgentKeyRefused != model.AgentKeyRefusalLocation || result.ByClientJwt != nil {
-				t.Fatalf("%s: proxy past the key's locations = %+v", name, result.Error)
+				t.Fatalf("%s: a proxy past the key's locations: opened = %t, error = %+v", c.name, result.ProxyConfigResult != nil, result.Error)
 			}
+		}
+		// the same request at the key's location opens one
+		if result := openProxy("Bearer "+clientToken, &clientId, country("Germany", "de")); result.Error != nil || result.ProxyConfigResult == nil {
+			t.Fatalf("a proxy at the key's location was not opened: %+v", result.Error)
 		}
 	})
 }
