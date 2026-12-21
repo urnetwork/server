@@ -334,3 +334,44 @@ func TestStCtfShadowReportsAMixedDraw(t *testing.T) {
 		t.Fatalf("shadow epoch: drawn %t mixed %t cap %s awards %d", e.Drawn, e.Mixed, e.AwardCap.Dec(), len(e.Awards))
 	}
 }
+
+// A key changed after the census committed its secret stops the live build,
+// as it stops the shadow's, and is alerted at once: retrying brings nothing
+// until the vault holds the key the census committed under again, and without
+// the alert the first sign would be the missed commit window. Nothing is
+// committed or revealed meanwhile; with the key back the root commits.
+func TestStCtfDriverAlertsADrawSecretTheKeyNoLongerDerives(t *testing.T) {
+	f := newCtfFixture(t, StCtfModeLive)
+	f.cfg.Ctf.AmendmentLines, f.cfg.Ctf.DrawSecretKey = []string{ctfTestMixedEntryLine(t, 8)}, ctfTestDrawSecretKey
+	SetStConfig(f.cfg)
+	secret, err := stCtfDrawSecret(f.cfg, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.census[8] = ctfTestMixedCensusOf(t, 8, secret, ctfTestCandidates()...)
+	f.commitRound(8, 1000)
+	f.emission(8, 1_000_000_000_000)
+	f.chain.head = f.chain.end(8)
+	requireLedgerV2Outcome(t, f.run(StCtfDriverStepCensus, 8), model.StPublishStatusConfirmed, false, "")
+	requireCtfLog(t, f.takeLog(), "census 8")
+
+	// the vault's key is replaced after the commitment
+	f.cfg.Ctf.DrawSecretKey = bytes.Repeat([]byte{0x6c}, stCtfDrawSecretKeyBytes)
+	requireLedgerV2Outcome(t, f.run(StCtfDriverStepEpoch, 8), model.StPublishStatusFailed, true, "does not derive the draw secret")
+	requireCtfLog(t, f.takeLog(), "close 8")
+	requireCtfAlerts(t, f.alerts, StCtfAlertBuild+" epoch 8")
+	if f.chain.pending != nil || len(f.records.results) != 0 || len(f.records.draws) != 0 || len(f.records.ledgers) != 0 {
+		t.Fatalf("built without the key: pending %v results %v draws %v ledgers %v", f.chain.pending, f.records.results, f.records.draws, f.records.ledgers)
+	}
+	if _, err := GetStLedgerV2Object(f.ctx, ledger.RefOf(secret).String()); err == nil {
+		t.Fatal("the draw secret is revealed without a root")
+	}
+
+	// the key the census committed under, back in the vault
+	f.cfg.Ctf.DrawSecretKey = ctfTestDrawSecretKey
+	requireLedgerV2Outcome(t, f.run(StCtfDriverStepEpoch, 8), model.StPublishStatusConfirmed, false, "")
+	requireCtfLog(t, f.takeLog(), "commit 8 prev 0")
+	if data, err := GetStLedgerV2Object(f.ctx, ledger.RefOf(secret).String()); err != nil || !bytes.Equal(data, secret) {
+		t.Fatalf("the root does not reveal the draw secret: %v", err)
+	}
+}

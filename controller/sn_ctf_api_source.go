@@ -21,6 +21,9 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/holiman/uint256"
+
+	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -43,15 +46,28 @@ func newSnCtfCoreSource() (snCtfSource, error) {
 	return &snCtfCoreSource{cfg: cfg}, nil
 }
 
-// snCtfCarryOf is the carry contract the answers name: the capture the flag
-// driver's (st.yml ctf.carry_address, which live mode requires to equal the
-// signed amendment entry's carry). While the driver is off or names none, the
-// routes are unavailable. Tests replace it.
+// snCtfCarryOf is the carry contract the answers name: the live capture the
+// flag driver's (st.yml ctf.carry_address, which live mode requires to equal
+// the signed amendment entry's carry). A shadow run's carry is checked against
+// no signed entry and may stand in for a carry not created yet, so the answers
+// never name it. While the driver is not live or names none, the routes are
+// unavailable. Tests replace it.
 var snCtfCarryOf = func(ctx context.Context, cfg *StConfig, epoch uint64) (common.Address, error) {
-	if !cfg.Ctf.On() || cfg.Ctf.CarryAddress == (common.Address{}) {
+	if cfg.Ctf.Mode != StCtfModeLive || cfg.Ctf.CarryAddress == (common.Address{}) {
 		return common.Address{}, errSnCtfNotConfigured
 	}
 	return cfg.Ctf.CarryAddress, nil
+}
+
+// snCtfAwardCapOf is the award cap of epoch's draw: the one the amendment
+// entry in force for the epoch states (version 3), zero for none (version 2,
+// or no entry). An entry that cannot be read is an error. Tests replace it.
+var snCtfAwardCapOf = func(ctx context.Context, cfg *StConfig, epoch uint64) (uint256.Int, error) {
+	entry, err := stCtfEntryAt(ctx, cfg, epoch)
+	if err != nil {
+		return uint256.Int{}, err
+	}
+	return stCtfRules(entry).AwardCap, nil
 }
 
 type snCtfPoolRegistration struct {
@@ -228,9 +244,10 @@ func (self *snCtfCoreSource) view(ctx context.Context) (*snCtfView, error) {
 	carry, err := snCtfCarryOf(ctx, cfg, clock.Epoch)
 	// Not started: vault2 has not registered the pool, which it does before
 	// the pool's first epoch, or it has and that epoch is still to come while
-	// st.yml names no carry. No root of the pool exists before its first epoch
-	// ends, so nothing has been drawn or won. Once the first epoch has begun,
-	// a missing carry is a driver that is not configured, and unavailable.
+	// st.yml names no live carry. No root of the pool exists before its first
+	// epoch ends, so nothing has been drawn or won. Once the first epoch has
+	// begun, a missing carry is a driver that is not configured, and
+	// unavailable.
 	if !registered || (errors.Is(err, errSnCtfNotConfigured) && clock.Epoch < firstEpoch) {
 		view := &snCtfView{
 			Pool:       snCtfPoolFacts{NoId: cfg.NoId, PoolId: poolId, Vault: cfg.VaultV2, FirstEpoch: firstEpoch},
@@ -261,6 +278,12 @@ func (self *snCtfCoreSource) view(ctx context.Context) (*snCtfView, error) {
 		if view.AsOf.Before(root.changeTime()) {
 			view.AsOf = root.changeTime()
 		}
+	}
+	// the next draw is this epoch's; an entry that cannot be read leaves the
+	// win estimates out rather than uncapped
+	if view.AwardCap, err = snCtfAwardCapOf(ctx, cfg, clock.Epoch); err != nil {
+		view.AwardCapUnknown = true
+		glog.Infof("[sn]ctf the award cap of epoch %d is unknown: %s\n", clock.Epoch, err)
 	}
 	lastRootEpoch := uint64(0)
 	if 0 < len(roots) {
