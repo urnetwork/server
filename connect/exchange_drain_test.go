@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -46,6 +48,9 @@ func TestExchangeDrainTrackA(t *testing.T) {
 			settings,
 		)
 		defer exchange.Close()
+
+		// a rollout reads the drain's pace from the running process
+		connect.AssertEqual(t, float64(settings.DrainMigratePerSecond), testutil.ToFloat64(drainMigrationsPerSecondGauge))
 
 		// markers are written exactly once per resident
 		clientId := server.NewId()

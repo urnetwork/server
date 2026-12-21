@@ -371,6 +371,20 @@ var drainResidentsRemainingGauge = prometheus.NewGauge(
 	},
 )
 
+// drainMigrationsPerSecondGauge is the pace this process's drain keeps, so a
+// rollout can tell how fast a block's clients will reconnect elsewhere from
+// the build the block runs, before it restarts the block: the drain runs the
+// old process's code, not the release's. A process whose build does not
+// publish it moves all its clients within 4 min 30 s, however many it holds
+var drainMigrationsPerSecondGauge = prometheus.NewGauge(
+	prometheus.GaugeOpts{
+		Namespace: "urnetwork",
+		Subsystem: "connect",
+		Name:      "drain_migrations_per_second",
+		Help:      "The most clients a second this process moves to other processes while it drains; 0 when its drain keeps no pace",
+	},
+)
+
 // the `carrier` label values of drainRefusalsCounter
 const (
 	drainRefusalCarrierH1       = "h1"
@@ -432,6 +446,7 @@ func init() {
 	prometheus.MustRegister(residentForwardWorkersGauge)
 	prometheus.MustRegister(residentForwardIdleWatchersGauge)
 	prometheus.MustRegister(drainResidentsRemainingGauge)
+	prometheus.MustRegister(drainMigrationsPerSecondGauge)
 	prometheus.MustRegister(drainExcusesWrittenCounter)
 	prometheus.MustRegister(nominationRefusedCounter)
 	prometheus.MustRegister(drainRefusalsCounter)
@@ -1198,6 +1213,8 @@ func newExchange(
 			max(0, settings.ExtenderWebRtcRelay.MaxConcurrentRelays),
 		),
 	}
+
+	exchange.publishDrainPace()
 
 	if settings.KeyEventDelivery.Enabled {
 		// one shared key-event subscriber per exchange (PEERSSTREAMS2.md §5.1):
@@ -2501,6 +2518,18 @@ func (self *Exchange) markClientDrained(clientId server.Id, residentId server.Id
 		}
 		drainExcusesWrittenCounter.Inc()
 	}
+}
+
+// Publishes the most migrations a second this process's drain schedules
+// (drainMigrationsPerSecondGauge), or 0 when it keeps no pace: without
+// DrainMigratePerSecond, or without the migrate broadcast
+// (EnableDrainCoordination), whose drain closes its clients instead.
+func (self *Exchange) publishDrainPace() {
+	perSecond := 0
+	if self.settings.EnableDrainCoordination {
+		perSecond = max(self.settings.DrainMigratePerSecond, 0)
+	}
+	drainMigrationsPerSecondGauge.Set(float64(perSecond))
 }
 
 // The pace of a drain of residentCount residents: the window its migrate times

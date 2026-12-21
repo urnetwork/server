@@ -172,6 +172,11 @@ the natural place to hang the new-vs-old service coordination.
 - `urnetwork_connect_drain_residents_remaining` (gauge, per service) — drain
   ETA without ssh-ing to find the `docker stop` child, which is what today's
   incident required.
+- `urnetwork_connect_drain_migrations_per_second` (gauge, per service) — the pace
+  the process's own drain keeps (`DrainMigratePerSecond`), published from its
+  start. A rollout reads it from the block it is about to restart, since a drain
+  runs the old process's code: a process without it moves all its clients within
+  4 min 30 s.
 - `urnetwork_connect_drain_excuses_written` / `urnetwork_connect_drain_excuses_consumed`
   — excuse markers minted vs redeemed; a large written-minus-consumed gap =
   clients not returning (real capacity loss, not a deploy artifact).
