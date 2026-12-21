@@ -245,6 +245,17 @@ the natural place to hang the new-vs-old service coordination.
    was `DrainMigrateMaxWindow`) before its migrate time, so a long window
    streams its frames at the pace, and a drain enforces each move's deadline
    beside the stream. A 30k process spreads its migrations over 12.5 min.
+   **Revised 2026-12-21 (back-pressure on the fleet's pool wait):** a paced
+   drain still lands on whatever the database already carries, and a draining
+   process cannot see the queue its migrations make: its own pool empties as
+   its residents leave. Each connect process publishes its mean pool acquire
+   wait in its load record (`poolAcquireWaitSeconds`), and a drain reads the
+   median of the processes that are not draining before each frame. Above
+   `DrainDbWaitPauseThreshold` (50 ms) it sends no frame; when the wait falls,
+   the migrate times still to send move later by the pause, so the frames
+   resume at the pace. The pauses add at most `DrainDbWaitMaxPause` (15 min)
+   and never pass the drain's own bound; excuses outlive the longest window
+   (`broadcastResidentMigrates`, `drainFleetPoolAcquireWait`).
 3. **Track B make-before-break: implemented now.** `ResidentMigrate` control
    frame (proto msg type 28) + SDK `deviceLocalProvider` make-before-break +
    server migrate broadcast in `Drain()`. Old SDKs ignore the unknown frame and

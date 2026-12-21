@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/urnetwork/connect/protocol"
@@ -157,10 +158,12 @@ func (self *exchangeMoveDependencies) PoolAcquireWait() time.Duration {
 }
 
 // Starts the mover and the load publisher beside the connect service's
-// exchange, hears its arrivals for arrival-time moves (D9), and makes the
-// Redis move control the drain's switch for drain moves (D14). A drain that
-// cannot read the control keeps the code switches, since its clients must
-// still leave.
+// exchange, hears its arrivals for arrival-time moves (D9), makes the Redis
+// move control the drain's switch for drain moves (D14), and gives the drain
+// the fleet's pool acquire wait from the load table for its back-pressure
+// (drainFleetPoolAcquireWait). A drain that cannot read the control keeps the
+// code switches, since its clients must still leave; one that cannot read the
+// load table does not pause.
 //
 // The mover and the publisher start once the edge inventory's first load
 // ends, so the process keys its load record by its inventory host name
@@ -192,6 +195,16 @@ func startExchangeMover(ctx context.Context, exchange *Exchange, sampler moveCpu
 			return true
 		}
 		return control.DrainMoves
+	})
+	exchange.SetDrainFleetPoolAcquireWait(func(ctx context.Context) (time.Duration, bool) {
+		loads, nodeTime, err := moveModelStore{}.getLoads(ctx)
+		if err != nil {
+			if glog.V(1) {
+				glog.Infof("[move]drain pool wait read failed; the drain does not pause (%s)\n", err)
+			}
+			return 0, false
+		}
+		return drainFleetPoolAcquireWait(loads, nodeTime, settings.MoveLoadStaleTimeout)
 	})
 	go server.HandleError(func() {
 		if edgeInventory := exchange.EdgeInventory(); edgeInventory != nil {
@@ -236,4 +249,28 @@ func startExchangeMover(ctx context.Context, exchange *Exchange, sampler moveCpu
 		exchange.SetResidentArrivalListener(nil)
 		moverCancel()
 	}
+}
+
+// The fleet's Postgres pool acquire wait a drain pauses on
+// (DrainDbWaitPauseThreshold): the median of the waits in the records, fresh
+// within staleTimeout of nodeTime, of the processes that are not draining. The
+// median, so one hot process or a few new ones that read no wait yet do not
+// decide it. On 2026-12-21 the processes' one-minute mean waits had a median
+// of 2-9 ms in ordinary hours and 100-460 ms while a block's drain stalled the
+// database. False when no such record carries a wait (builds before the field,
+// or a non-positive staleTimeout, which leaves every record out, as the
+// mover's fleet load does).
+func drainFleetPoolAcquireWait(loads []*model.ConnectMoveLoad, nodeTime time.Time, staleTimeout time.Duration) (time.Duration, bool) {
+	waits := []time.Duration{}
+	for _, load := range loads {
+		if load.Draining || load.PoolAcquireWait < 0 || staleTimeout <= 0 || staleTimeout < nodeTime.Sub(load.Time) {
+			continue
+		}
+		waits = append(waits, load.PoolAcquireWait)
+	}
+	if len(waits) == 0 {
+		return 0, false
+	}
+	slices.Sort(waits)
+	return waits[len(waits)/2], true
 }

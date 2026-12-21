@@ -405,3 +405,54 @@ func TestConnectMoveLoadStaleCleanup(t *testing.T) {
 		}
 	})
 }
+
+// A record carries the process's pool acquire wait in seconds, which draining
+// processes read; a record from a build before the field, or with a value
+// that is not a wait, reads as unknown rather than as no wait. An unknown wait
+// is left out of the record, as builds before the field wrote it.
+func TestConnectMoveLoadCarriesThePoolAcquireWait(t *testing.T) {
+	exchangeId := server.NewId()
+	field, err := connectMoveLoadField("edge-a.example", "g1", exchangeId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(newConnectMoveLoadBody(&ConnectMoveLoad{
+		Residents:       1200,
+		HostCpuBusy:     0.5,
+		PoolAcquireWait: 230 * time.Millisecond,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `"poolAcquireWaitSeconds":0.23`) {
+		t.Fatalf("the record %s does not carry the wait in seconds", body)
+	}
+	load, ok := parseConnectMoveLoad(field, `{"time":1800000000000,`+strings.TrimPrefix(string(body), "{"))
+	if !ok || load.PoolAcquireWait != 230*time.Millisecond || load.Residents != 1200 {
+		t.Fatalf("read %+v (%t), want the wait 230ms", load, ok)
+	}
+
+	unknownBody, err := json.Marshal(newConnectMoveLoadBody(&ConnectMoveLoad{
+		Residents:       1200,
+		PoolAcquireWait: ConnectMoveLoadPoolAcquireWaitUnknown,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(unknownBody), "poolAcquireWait") {
+		t.Fatalf("the record %s carries an unknown wait", unknownBody)
+	}
+
+	values := []string{
+		// a build before the field
+		`{"time":1800000000000,"residents":1200,"processCpu":1,"hostCpuBusy":0.5,"hostCores":72,"draining":false}`,
+		`{"time":1800000000000,"residents":1200,"poolAcquireWaitSeconds":-1}`,
+		`{"time":1800000000000,"residents":1200,"poolAcquireWaitSeconds":null}`,
+	}
+	for _, value := range values {
+		load, ok := parseConnectMoveLoad(field, value)
+		if !ok || load.PoolAcquireWait != ConnectMoveLoadPoolAcquireWaitUnknown {
+			t.Errorf("read %s as %+v (%t), want an unknown wait", value, load, ok)
+		}
+	}
+}

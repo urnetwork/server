@@ -41,6 +41,10 @@ const connectMoveLoadKey = "{connect_load}"
 // (no /proc/stat, or no interval yet).
 const ConnectMoveLoadCpuUnknown = float64(-1)
 
+// The pool acquire wait of a record that carries none: written by a build
+// before the field, or by a publisher that could not measure it.
+const ConnectMoveLoadPoolAcquireWaitUnknown = time.Duration(-1)
+
 // One process's load record.
 type ConnectMoveLoad struct {
 	// The field: `<host>/<block>/<exchangeId>`.
@@ -67,6 +71,12 @@ type ConnectMoveLoad struct {
 	HostCores int
 	// The process is draining: its residents are leaving it.
 	Draining bool
+	// The mean wait of the process's Postgres pool acquires over the
+	// publisher's last interval. Draining connect processes pause their
+	// migrations while the other processes' waits are high
+	// (connect drainFleetPoolAcquireWait). ConnectMoveLoadPoolAcquireWaitUnknown
+	// when the record carries none.
+	PoolAcquireWait time.Duration
 
 	// The stored value as read, which the stale cleanup compares before it
 	// deletes. Empty for a record that was not read.
@@ -74,19 +84,21 @@ type ConnectMoveLoad struct {
 }
 
 // The JSON record without its time, which the publish script adds.
+// poolAcquireWaitSeconds is left out when unknown, as builds before it wrote.
 type connectMoveLoadBody struct {
-	Residents         int     `json:"residents"`
-	ProviderResidents int     `json:"providerResidents"`
-	Transports        int     `json:"transports"`
-	ProcessCpu        float64 `json:"processCpu"`
-	HostCpuBusy       float64 `json:"hostCpuBusy"`
-	HostCores         int     `json:"hostCores"`
-	Draining          bool    `json:"draining"`
+	Residents              int      `json:"residents"`
+	ProviderResidents      int      `json:"providerResidents"`
+	Transports             int      `json:"transports"`
+	ProcessCpu             float64  `json:"processCpu"`
+	HostCpuBusy            float64  `json:"hostCpuBusy"`
+	HostCores              int      `json:"hostCores"`
+	Draining               bool     `json:"draining"`
+	PoolAcquireWaitSeconds *float64 `json:"poolAcquireWaitSeconds,omitempty"`
 }
 
 // The stored JSON record: {time, residents, providerResidents, transports,
-// processCpu, hostCpuBusy, hostCores, draining}, `time` in unix milliseconds
-// of the Redis node's clock.
+// processCpu, hostCpuBusy, hostCores, draining, poolAcquireWaitSeconds},
+// `time` in unix milliseconds of the Redis node's clock.
 type connectMoveLoadValue struct {
 	Time int64 `json:"time"`
 	connectMoveLoadBody
@@ -158,15 +170,7 @@ func PublishConnectMoveLoad(ctx context.Context, load *ConnectMoveLoad) (publish
 	if err != nil {
 		return time.Time{}, err
 	}
-	body, err := json.Marshal(&connectMoveLoadBody{
-		Residents:         load.Residents,
-		ProviderResidents: load.ProviderResidents,
-		Transports:        load.Transports,
-		ProcessCpu:        finiteConnectMoveLoadValue(load.ProcessCpu, 0),
-		HostCpuBusy:       finiteConnectMoveLoadValue(load.HostCpuBusy, ConnectMoveLoadCpuUnknown),
-		HostCores:         load.HostCores,
-		Draining:          load.Draining,
-	})
+	body, err := json.Marshal(newConnectMoveLoadBody(load))
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -221,6 +225,25 @@ func GetConnectMoveLoads(ctx context.Context) (loads []*ConnectMoveLoad, nodeTim
 	return
 }
 
+// The record a publish writes. A measurement that is NaN or infinite is
+// written as unknown (CPU, pool acquire wait) or zero.
+func newConnectMoveLoadBody(load *ConnectMoveLoad) *connectMoveLoadBody {
+	body := &connectMoveLoadBody{
+		Residents:         load.Residents,
+		ProviderResidents: load.ProviderResidents,
+		Transports:        load.Transports,
+		ProcessCpu:        finiteConnectMoveLoadValue(load.ProcessCpu, 0),
+		HostCpuBusy:       finiteConnectMoveLoadValue(load.HostCpuBusy, ConnectMoveLoadCpuUnknown),
+		HostCores:         load.HostCores,
+		Draining:          load.Draining,
+	}
+	if 0 <= load.PoolAcquireWait {
+		poolAcquireWaitSeconds := load.PoolAcquireWait.Seconds()
+		body.PoolAcquireWaitSeconds = &poolAcquireWaitSeconds
+	}
+	return body
+}
+
 // One stored record, or false for one this build does not parse. Unknown JSON
 // fields are allowed: a newer build may add them.
 func parseConnectMoveLoad(field string, value string) (*ConnectMoveLoad, bool) {
@@ -231,6 +254,10 @@ func parseConnectMoveLoad(field string, value string) (*ConnectMoveLoad, bool) {
 	var stored connectMoveLoadValue
 	if err := json.Unmarshal([]byte(value), &stored); err != nil {
 		return nil, false
+	}
+	poolAcquireWait := ConnectMoveLoadPoolAcquireWaitUnknown
+	if seconds := stored.PoolAcquireWaitSeconds; seconds != nil && 0 <= *seconds && !math.IsInf(*seconds, 0) && !math.IsNaN(*seconds) {
+		poolAcquireWait = time.Duration(*seconds * float64(time.Second))
 	}
 	return &ConnectMoveLoad{
 		Host:              host,
@@ -244,6 +271,7 @@ func parseConnectMoveLoad(field string, value string) (*ConnectMoveLoad, bool) {
 		HostCpuBusy:       stored.HostCpuBusy,
 		HostCores:         stored.HostCores,
 		Draining:          stored.Draining,
+		PoolAcquireWait:   poolAcquireWait,
 		value:             value,
 	}, true
 }
