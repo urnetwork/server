@@ -19,7 +19,7 @@ package nginx
 // carries one. The one exception to "missing" is an optional field, tagged
 // omitempty: warpctl leaves it out at its zero value, which means off, so a
 // file without it has the bytes, and the revision, it had before the field
-// existed (rate_limit's identity fields).
+// existed (rate_limit's identity fields, lb.status_token_sha256).
 
 import (
 	"bytes"
@@ -50,6 +50,9 @@ const (
 	maxRouteNameBytes  = 253
 	maxRouteLabelBytes = 63
 )
+
+// A sha256 as the route file writes it.
+var routeSha256Regexp = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // One connect generation's route file.
 //
@@ -104,6 +107,13 @@ type RouteLb struct {
 	// "/" + each hidden lb prefix, or [""] when there is none. Secret: never
 	// logged.
 	RoutePrefixes []string `json:"route_prefixes"`
+	// Optional: the lowercase hex sha256 of each operator status token
+	// (services.yml lb_status_tokens). With any listed, the hidden `/by/`
+	// routes answer only a request that carries one of the tokens
+	// (route_http_operator.go), and the lb status tells everyone else only
+	// that it is ok. Absent, the prefix alone opens them, as before the field
+	// existed.
+	StatusTokenSha256 []string `json:"status_token_sha256,omitempty"`
 }
 
 // One lb interface: a public address on the host, DNATed to its own docker
@@ -495,6 +505,14 @@ func (self *RouteTable) validate() error {
 		}
 	}
 	if err := checkRoutePrefixes("lb.route_prefixes", self.Lb.RoutePrefixes); err != nil {
+		return err
+	}
+	for i, tokenSha256 := range self.Lb.StatusTokenSha256 {
+		if !routeSha256Regexp.MatchString(tokenSha256) {
+			return routeFieldErrorf(fmt.Sprintf("lb.status_token_sha256[%d]", i), "must be 64 lowercase hex digits")
+		}
+	}
+	if err := checkRouteUnique("lb.status_token_sha256", self.Lb.StatusTokenSha256); err != nil {
 		return err
 	}
 

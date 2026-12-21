@@ -36,6 +36,8 @@ type lbAltStatusTestServed struct {
 	path   string
 	// the SNI, empty on plain HTTP
 	serverName string
+	// the operator status tokens the request carried
+	statusTokens []string
 }
 
 // The lb status routes as the lb_alt front answers them (LBALT-IMPL.md §2.6),
@@ -47,7 +49,7 @@ type lbAltStatusTestFront struct {
 }
 
 func (self *lbAltStatusTestFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	served := lbAltStatusTestServed{method: r.Method, host: r.Host, path: r.URL.Path}
+	served := lbAltStatusTestServed{method: r.Method, host: r.Host, path: r.URL.Path, statusTokens: r.Header.Values(lbAltStatusTokenHeader)}
 	if r.TLS != nil {
 		served.serverName = r.TLS.ServerName
 	}
@@ -219,6 +221,47 @@ func lbAltStatusTestObserve(
 	dialer := &lbAltStatusTestDialer{t: t, request: request, target: server.Listener.Addr().String()}
 	observation, err := observeLbAltStatus(ctx, request, settings, dialer.dial, roots)
 	return observation, err, dialer
+}
+
+// A front that lists operator status tokens answers a block route only to a
+// request that carries one, and any other request as an unknown path. The
+// block request carries the configured token over TLS and is healthy; without
+// one it is the front's 404, a finding rather than a silent pass. The lb route
+// is plain HTTP and never carries a token: the transport refuses to send one
+// there before it dials.
+func TestLbAltStatusBlockRouteCarriesTheOperatorToken(t *testing.T) {
+	front := &lbAltStatusTestFront{}
+	front.answer = func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/by/") && r.Header.Get(lbAltStatusTokenHeader) != lbAltStatusTestToken {
+			http.NotFound(w, r)
+			return
+		}
+		lbAltStatusTestHealthyAnswer(w, r)
+	}
+	server, roots := lbAltStatusTestServer(t, front, true)
+	request := lbAltStatusTestRequest(t, "ipv4", lbAltStatusRouteBlock, lbAltStatusTestBlocks[0])
+	observed, err, _ := lbAltStatusTestObserve(t, context.Background(), request, server, roots, DefaultLbAltStatusProbeSettings())
+	if verdict := lbAltStatusEvaluate(request, observed, err, DefaultLbAltStatusProbeSettings()); err != nil || verdict.healthy || verdict.reason != "http-status" {
+		t.Fatalf("a block route without a token: %+v err=%v, want an http-status finding", verdict, err)
+	}
+	request.StatusToken = lbAltStatusTestToken
+	observed, err, _ = lbAltStatusTestObserve(t, context.Background(), request, server, roots, DefaultLbAltStatusProbeSettings())
+	if verdict := lbAltStatusEvaluate(request, observed, err, DefaultLbAltStatusProbeSettings()); err != nil || !verdict.healthy {
+		t.Fatalf("a block route with the token: %+v err=%v, want healthy", verdict, err)
+	}
+	served := front.servedRequests()
+	if len(served) != 2 || len(served[0].statusTokens) != 0 || !reflect.DeepEqual(served[1].statusTokens, []string{lbAltStatusTestToken}) {
+		t.Fatalf("the front served %d requests with other tokens than configured", len(served))
+	}
+
+	lbFront := &lbAltStatusTestFront{}
+	lbServer, _ := lbAltStatusTestServer(t, lbFront, false)
+	lbRequest := lbAltStatusTestRequest(t, "ipv4", lbAltStatusRouteLb, "")
+	lbRequest.StatusToken = lbAltStatusTestToken
+	observed, err, dialer := lbAltStatusTestObserve(t, context.Background(), lbRequest, lbServer, nil, DefaultLbAltStatusProbeSettings())
+	if err == nil || observed.Failure != LbAltStatusFailureConfiguration || dialer.dialCount() != 0 {
+		t.Fatalf("a token on the plain HTTP route: failure %q after %d dials, want it refused before a dial", observed.Failure, dialer.dialCount())
+	}
 }
 
 // The lb route answers Route53's request: one fresh connection to the pin in
