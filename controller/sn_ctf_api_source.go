@@ -21,6 +21,9 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/holiman/uint256"
+
+	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -54,6 +57,17 @@ var snCtfCarryOf = func(ctx context.Context, cfg *StConfig, epoch uint64) (commo
 		return common.Address{}, errSnCtfNotConfigured
 	}
 	return cfg.Ctf.CarryAddress, nil
+}
+
+// snCtfAwardCapOf is the award cap of epoch's draw: the one the amendment
+// entry in force for the epoch states (version 3), zero for none (version 2,
+// or no entry). An entry that cannot be read is an error. Tests replace it.
+var snCtfAwardCapOf = func(ctx context.Context, cfg *StConfig, epoch uint64) (uint256.Int, error) {
+	entry, err := stCtfEntryAt(ctx, cfg, epoch)
+	if err != nil {
+		return uint256.Int{}, err
+	}
+	return stCtfRules(entry).AwardCap, nil
 }
 
 type snCtfPoolRegistration struct {
@@ -264,6 +278,12 @@ func (self *snCtfCoreSource) view(ctx context.Context) (*snCtfView, error) {
 		if view.AsOf.Before(root.changeTime()) {
 			view.AsOf = root.changeTime()
 		}
+	}
+	// the next draw is this epoch's; an entry that cannot be read leaves the
+	// win estimates out rather than uncapped
+	if view.AwardCap, err = snCtfAwardCapOf(ctx, cfg, clock.Epoch); err != nil {
+		view.AwardCapUnknown = true
+		glog.Infof("[sn]ctf the award cap of epoch %d is unknown: %s\n", clock.Epoch, err)
 	}
 	lastRootEpoch := uint64(0)
 	if 0 < len(roots) {

@@ -18,6 +18,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/crypto"
@@ -302,9 +303,43 @@ func TestStCtfLaunchLiveDrawsAMixedEpochInTheDatabase(t *testing.T) {
 			}
 		}
 
-		// final, recorded, and the carry returned
+		// the root, mirrored
 		model.AddStLedgerV2Commit(f.ctx, key, &model.StLedgerV2Root{NoId: ctfTestPoolId, Seq: pending.Seq, Epoch: 8, Root: pending.Root, Total: pending.Total,
 			LeafCount: pending.LeafCount, LedgerHash: pending.LedgerHash}, pending.CommittedBlock, 0)
+
+		// GET /sn/ctf over these records in epoch 9: every slot was above the
+		// cap, so every role's win estimate is the next draw's cap, 5 α
+		SetStClient(newStubStClient(&StEpochState{Epoch: 9, EpochStartBlock: f.chain.end(8) + 1, TEpochBlocks: 50_400, HeadBlock: f.chain.head, HeadBlockTime: time.Now().UTC()}))
+		snCtfPoolRegistrations.Clear()
+		snCtfFinalizedEpochs.Clear()
+		t.Cleanup(func() {
+			SetStClient(nil)
+			snCtfPoolRegistrations.Clear()
+			snCtfFinalizedEpochs.Clear()
+		})
+		source, err := newSnCtfCoreSource()
+		if err != nil {
+			t.Fatal(err)
+		}
+		view, err := source.View(f.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if view.NotStarted || view.Pool.CarryContract != ctfTestCarry || view.AwardCapUnknown || !view.AwardCap.Eq(awardCap) || view.lastEpoch() == nil || view.lastEpoch().Epoch != 8 {
+			t.Fatalf("view: not started %t, carry %s, cap %s unknown %t", view.NotStarted, view.Pool.CarryContract.Hex(), view.AwardCap.Dec(), view.AwardCapUnknown)
+		}
+		if slot := view.lastEpoch().SlotBase; !awardCap.Lt(&slot) {
+			t.Fatalf("the slot amount %s is not above the cap", slot.Dec())
+		}
+		for _, country := range snCtfResultOf(view).Countries {
+			for _, role := range []SnCtfRoleState{country.Providers, country.Extenders} {
+				if role.WinEstimate == nil || role.WinEstimate.Rao != awardCap.Uint64() {
+					t.Fatalf("%s: win estimate %+v, the cap %s", country.Code, role.WinEstimate, awardCap.Dec())
+				}
+			}
+		}
+
+		// final, recorded, and the carry returned
 		f.chain.approvals = 1
 		f.chain.head += f.chain.challenge
 		requireLedgerV2Outcome(t, f.run(StCtfDriverStepFinalize, 8), model.StPublishStatusConfirmed, false, "")
