@@ -114,6 +114,9 @@ Options:
 	// (proxy_sizing.yml), before the process builds its working set; other
 	// hosts keep the service's GOMEMLIMIT
 	proxy.ApplyHostGoMemoryLimit()
+	// GOGC 300 where that limit is at least 16 GiB (the lb edges), the
+	// runtime's elsewhere (the proxy hosts); the limit stays the guard
+	proxy.ApplyHostGcPercent()
 
 	// the PgBouncer instances directly on the blocks the rollout lists, nginx's
 	// single port on the rest (server db_pgbouncer_path_rollout.go)

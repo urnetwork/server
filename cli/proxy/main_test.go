@@ -228,6 +228,34 @@ func TestProxyMainAppliesTheHostGoMemoryLimit(t *testing.T) {
 	}
 }
 
+// main sets the collector from the host's Go memory limit once that limit is
+// in place, and before the process builds its device manager and its working
+// set (proxy.TestApplyHostGcPercentFollowsTheHostGoMemoryLimit tests what it
+// sets). Before 2026-12-21 main set none, and every proxy process ran GOGC
+// 100 (server CPUOPT21.md, do now 1).
+func TestProxyMainAppliesTheHostGcPercentAfterTheGoMemoryLimit(t *testing.T) {
+	source, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainStart := strings.Index(string(source), "func main()")
+	if mainStart < 0 {
+		t.Fatal("main function not found")
+	}
+	mainSource := string(source[mainStart:])
+	limitIndex := strings.Index(mainSource, "proxy.ApplyHostGoMemoryLimit()")
+	gcPercentIndex := strings.Index(mainSource, "proxy.ApplyHostGcPercent()")
+	if gcPercentIndex < 0 {
+		t.Fatal("production main does not set the collector from the host's memory limit")
+	}
+	if limitIndex < 0 || gcPercentIndex < limitIndex {
+		t.Fatal("production main sets the collector before it applies the host's Go memory limit")
+	}
+	if managerIndex := strings.Index(mainSource, "proxy.NewProxyDeviceManager("); managerIndex < 0 || managerIndex < gcPercentIndex {
+		t.Fatal("production main builds its device manager before it sets the collector")
+	}
+}
+
 // The environment variable that makes this test binary run the proxy's main
 // with the arguments it holds, as the proxy binary would.
 const proxyMainTestArgsEnvironment = "URNETWORK_PROXY_MAIN_TEST_ARGS"
