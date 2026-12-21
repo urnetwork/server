@@ -59,9 +59,16 @@ func (self *snClientKeyBatchDeadlineWriter) SetReadDeadline(deadline time.Time) 
 // Every request describes the same actual decision and a distinct client.
 func snClientKeyBatchTestBody(t testing.TB, count int) []byte {
 	t.Helper()
+	return snClientKeyBatchTestBodyOf(t, 6, 0, count)
+}
+
+// The clients from first to end, asked for with one read's nonce. A reader that
+// sends a failed batch again keeps its nonces, and a later read has new ones.
+func snClientKeyBatchTestBodyOf(t testing.TB, nonce byte, first int, end int) []byte {
+	t.Helper()
 	batch := protocol.ClientKeyObservationBatchRequest{MaximumResponseBytes: protocol.MaxClientKeyObservationBatchResponseBytes}
-	for index := 0; index < count; index++ {
-		item := protocol.ClientKeyObservationRequest{ValidatorHotkey: [32]byte{1}, NativeBlock: 101, NativeHash: [32]byte{2}, NativeEpoch: 3, DecisionBoundary: protocol.ClientKeyEffectiveBoundary{Epoch: 4, Block: 100, Hash: [32]byte{5}}, Nonce: [32]byte{6}}
+	for index := first; index < end; index++ {
+		item := protocol.ClientKeyObservationRequest{ValidatorHotkey: [32]byte{1}, NativeBlock: 101, NativeHash: [32]byte{2}, NativeEpoch: 3, DecisionBoundary: protocol.ClientKeyEffectiveBoundary{Epoch: 4, Block: 100, Hash: [32]byte{5}}, Nonce: [32]byte{nonce}}
 		binary.BigEndian.PutUint64(item.ClientID[8:], uint64(index+1))
 		batch.Requests = append(batch.Requests, item)
 	}
@@ -72,7 +79,10 @@ func snClientKeyBatchTestBody(t testing.TB, count int) []byte {
 	return body
 }
 
-// One transport containing two logical clients cannot consume one reservation.
+// One transport containing two logical clients cannot consume one reservation,
+// and a batch that does not fit is charged nothing. This test once required the
+// first member's charge to stay spent: such a batch did no work, yet it drained
+// what was left of the hour for every other upload of the account.
 func TestSnClientKeyHistoryBatchChargesEveryMemberBeforeController(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		_, identity := snAttemptUploadTestIdentity(tb)
@@ -86,8 +96,11 @@ func TestSnClientKeyHistoryBatchChargesEveryMemberBeforeController(t *testing.T)
 		if response.Code != http.StatusTooManyRequests {
 			tb.Fatalf("two logical clients escaped a one-item quota: status=%d body=%s", response.Code, response.Body.String())
 		}
+		if err := controller.StReserveAttemptUpload(tb.Context(), identity.UserId, protocol.MaxClientKeyHistoryResponseBytes); err != nil {
+			tb.Fatal("a batch that did not fit spent the hour's one charge", err)
+		}
 		if err := controller.StReserveAttemptUpload(tb.Context(), identity.UserId, protocol.MaxClientKeyHistoryResponseBytes); err == nil {
-			tb.Fatal("failed batch refunded its first admitted logical item")
+			tb.Fatal("the hour holds more than its one charge")
 		}
 	})
 }

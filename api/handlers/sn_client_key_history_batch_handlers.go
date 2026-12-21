@@ -70,10 +70,8 @@ func SnClientKeyObservations(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, errors.New("400 Client-key batch request is invalid.")
 		}
-		for range request.Requests {
-			if err := controller.StReserveAttemptUpload(clientSession.Ctx, clientSession.ByJwt.UserId, protocol.MaxClientKeyHistoryResponseBytes); err != nil {
-				return nil, err
-			}
+		if err := controller.StReserveClientKeyObservations(clientSession.Ctx, clientSession.ByJwt.UserId, request.Requests); err != nil {
+			return nil, err
 		}
 		result, err := controller.SnClientKeyObservations(&request, clientSession)
 		if errors.Is(err, stabi.ErrClientKeyAuthorityRpcWork) {
