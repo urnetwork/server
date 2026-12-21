@@ -7,6 +7,8 @@ package model
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,6 +60,9 @@ type streamTestRedis struct {
 	// client id -> the generations retired, which are never published again
 	retiredConnections map[server.Id]map[string]bool
 	commandCounts      map[string]int
+	// the script cache, as a node keeps one: the text of each script sent as
+	// EVAL, by its SHA1 digest (server.RedisScript sends EVALSHA first)
+	scripts sync.Map
 
 	// runs before a command takes effect; an error fails the command
 	before func(command string) error
@@ -96,6 +101,12 @@ func (self *streamTestRedis) ProcessPipelineHook(redis.ProcessPipelineHook) redi
 // The next hook would dial, so it is never called.
 func (self *streamTestRedis) ProcessHook(redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, cmd redis.Cmder) error {
+		if cmd.Name() == "evalsha" {
+			// a digest never sent as text is not cached, and runs nothing
+			if _, ok := self.scripts.Load(cmd.Args()[1].(string)); !ok {
+				return streamTestRedisError("NOSCRIPT No matching script. Please use EVAL.")
+			}
+		}
 		command, run := self.command(cmd)
 		if run == nil {
 			return fmt.Errorf("the stand-in has no command %v", cmd.Args())
@@ -118,6 +129,12 @@ func (self *streamTestRedis) ProcessHook(redis.ProcessHook) redis.ProcessHook {
 	}
 }
 
+// A refusal in Redis's own error type, as a node answers.
+type streamTestRedisError string
+
+func (self streamTestRedisError) Error() string { return string(self) }
+func (self streamTestRedisError) RedisError()   {}
+
 // The command and what it does, which the caller runs under the lock.
 func (self *streamTestRedis) command(cmd redis.Cmder) (string, func()) {
 	args := cmd.Args()
@@ -138,10 +155,20 @@ func (self *streamTestRedis) command(cmd redis.Cmder) (string, func()) {
 			typed.SetVal(values)
 		}
 	case *redis.Cmd:
-		if cmd.Name() != "eval" {
+		script, keyCount := args[1].(string), args[2].(int)
+		switch cmd.Name() {
+		case "eval":
+			digest := sha1.Sum([]byte(script))
+			self.scripts.Store(hex.EncodeToString(digest[:]), script)
+		case "evalsha":
+			text, ok := self.scripts.Load(script)
+			if !ok {
+				return "", nil
+			}
+			script = text.(string)
+		default:
 			return "", nil
 		}
-		script, keyCount := args[1].(string), args[2].(int)
 		keys := []string{}
 		for _, key := range args[3 : 3+keyCount] {
 			keys = append(keys, key.(string))
