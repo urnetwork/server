@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/session"
 )
 
 // A client token (a by_jwt with a client_id) acts for its own client and the
@@ -24,4 +25,13 @@ func NetworkRefusesClientAdmin(ctx context.Context, networkId server.Id) bool {
 	}
 	_, embedPlan := networkClientLimitOverride(ctx, networkId)
 	return embedPlan
+}
+
+// ClientCredentialRefusesAdmin reports whether the client token is refused on
+// every admin route, including the ones the URnetwork apps call with theirs,
+// and on the own client payout routes: every client token of a network that
+// refuses them all (NetworkRefusesClientAdmin), and the token of a client that
+// comes from a device adoption on any network (ClientDescendsFromAdoption).
+func ClientCredentialRefusesAdmin(ctx context.Context, byJwt *session.ByJwt) bool {
+	return NetworkRefusesClientAdmin(ctx, byJwt.NetworkId) || ClientDescendsFromAdoption(ctx, byJwt)
 }

@@ -81,8 +81,8 @@ step 1).
    | Public | No credential, or one of its own kind (operator secret, webhook signature, signed objects, competition or admin token, OAuth protocol). A by_jwt grants nothing more | 113 |
    | Client | Any credential: acts for the caller's own client, reads what every installation shows, or buys or credits something the caller pays for | 43 |
    | Own client | A client token is accepted; the model limits it to its own client and the clients it created | 5 |
-   | Own client payout | Its own client's provider payout: the subnet wallet mapping, the mapping's consent, the wallet read and the fleet binding. A client token is accepted and the model limits its writes to its own client, except a client token of an Embed network, which is refused | 4 |
-   | App admin | Administration the URnetwork apps call with their client token today. Refused for a client token of an Embed network | 27 |
+   | Own client payout | Its own client's provider payout: the subnet wallet mapping, the mapping's consent, the wallet read and the fleet binding. A client token is accepted and the model limits its writes to its own client, except a client token of an Embed network or of an adopted device (section 14), which is refused | 4 |
+   | App admin | Administration the URnetwork apps call with their client token today. Refused for a client token of an Embed network or of an adopted device (section 14) | 27 |
    | Network only | Administration: the network credential only | 38 |
 
 2. **The router enforces it.** `api.applyRouteAccess` wraps the route list
@@ -1073,3 +1073,47 @@ gated route tests (`routeAccessAdminRequests`). The spec documents both 403s
 (connect `feat/gift-gamma-open-order-api-1215`): the shared
 `EmbedClientJwtRefused` on the re-check, and the cancel's own, since its route
 is public.
+
+## 14. Adopted devices (`fix/adopt-lineage-authz-1221`)
+
+A device adopted into a network (`/device/create-adopt-code`, `/device/add`,
+`/device/confirm-adopt`) gets a client of that network, to use the network.
+Decision 1 leaves the App admin routes open to an ordinary network's client
+tokens because the URnetwork apps call them. No URnetwork app adopts a device
+or is adopted as one, so an adopted device's client token is not one of those.
+It is refused wherever an Embed network's client token is, on every network:
+
+| Where | What an adopted device gets |
+|---|---|
+| every App admin and Own client payout route | 403 from the router's client token gate (`api.clientCredentialRefusesAdmin`) |
+| `POST /pay/crypto/intent` for its account | an invoice of its own, never the network's open one |
+| `POST /pay/gift/gamma-cancel` by sign-in | the gate's 403 |
+| `GET /preferences` | the preferences without the admin's address |
+
+The three handlers ask `model.ClientCredentialRefusesAdmin`, which is the same
+rule as the gate.
+
+**Which tokens.** `model.ClientDescendsFromAdoption` reads the client's
+ancestry, so the rule covers the adopted client's token, its renewals, and
+the tokens of every client below it. `DeviceConfirmAdopt` records the client
+in `device_adopt.client_id` (an existing column) in the transaction that
+creates it, and removing the association of a confirmed adoption keeps the
+row. No migration and no data change is needed for adoptions confirmed before
+that: such a row has no client, and every top-level client its network opened
+while the code was live (15 minutes) counts as adopted. An app of the network
+opened in those minutes keeps the network credential's routes, and signing in
+again opens a client that is not counted. A network that never adopted a
+device costs one indexed read per client and process.
+
+**Tests** (DB, through the routes the API serves): in
+`api/device_adopt_authz_db_test.go`,
+`TestRealAdoptedClientTokenIsRefusedOnEveryAdminRoute` calls every gated route
+with the adopted device's token, its renewal, its child's, its child's renewal
+and its grandchild's, and requires no change to the network;
+`TestRealClientTokenOfAnEarlierAdoptionIsRefusedOnEveryAdminRoute` does so for
+a row with no client; the others cover the wallets, the name and referrer, the
+billing, the preferences and a removed association. In
+`controller/device_adopt_client_token_db_test.go`, the crypto invoice and the
+gift cancel. `TestARefusedClientReachesOnlyTheRoutesThatAdministerNothing`
+(`api/device_adopt_authz_test.go`, pure) checks every route: gated ones refuse,
+all others reach their handler, and the network's app is served as before.

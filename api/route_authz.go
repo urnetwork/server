@@ -38,12 +38,14 @@ const (
 	// party (the Embed plan) is refused: what the network's clients provide is
 	// the network's to be paid for, not its users' (AUTHZ1.md, decision 3).
 	// Unlike the app admin routes, these stay open to an ordinary network's
-	// client tokens
+	// client tokens. An adopted device's client token is refused on every
+	// network (§14)
 	routeAccessOwnClientPayout
 	// network or account administration that the URnetwork apps call with
 	// their client token today. A client token of a network that hands its
-	// tokens to a third party (the Embed plan) is refused; for every other
-	// network this waits on the owner (AUTHZ1.md, decision 1). Account
+	// tokens to a third party (the Embed plan) is refused, and so is an adopted
+	// device's client token on every network (§14); for every other client
+	// token this waits on the owner (AUTHZ1.md, decision 1). Account
 	// deletion and the sign-in method routes left this class for network only
 	// (decision 1, step 1)
 	routeAccessAppAdmin
@@ -406,12 +408,12 @@ func routeAccessFor(route *router.Route) routeAccess {
 	return routeAccessNetwork
 }
 
-// networkRefusesClientAdmin decides whether a network's client tokens are
-// refused on the app admin and own client payout routes too. Tests replace it.
-var networkRefusesClientAdmin = model.NetworkRefusesClientAdmin
+// clientCredentialRefusesAdmin decides whether a client token is refused on
+// the app admin and own client payout routes too. Tests replace it.
+var clientCredentialRefusesAdmin = model.ClientCredentialRefusesAdmin
 
 func refuseClientAdmin(ctx context.Context, byJwt *session.ByJwt) bool {
-	return networkRefusesClientAdmin(ctx, byJwt.NetworkId)
+	return clientCredentialRefusesAdmin(ctx, byJwt)
 }
 
 // applyRouteAccess puts the client token gate in front of every admin route and

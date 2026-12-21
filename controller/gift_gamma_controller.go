@@ -472,8 +472,9 @@ var giftGammaCancelLimiter = &payDataIpLimiter{limitPerMinute: payDataLookupIpLi
 // credential.
 var errGiftGammaCancelCredentialRequired = errors.New("401 Send the order's token, or sign in as the account whose Gamma deposit pays the order.")
 
-// The answer to a cancel by sign-in with an Embed network's client token: the
-// client token gate's 403, as POST /pay/gift/gamma-intent answers it.
+// The answer to a cancel by sign-in with an Embed network's or an adopted
+// device's client token: the client token gate's 403, as POST
+// /pay/gift/gamma-intent answers it.
 var errGiftGammaCancelClientCredentialRefused = errors.New("403 " + router.ClientCredentialRefusedMessage)
 
 // GiftGammaCancelBySignIn reports whether a cancel names its order by the
@@ -503,8 +504,8 @@ func GiftGammaCancelBySignIn(args *GiftOrderStatusArgs) bool {
 //     does not exist: invalid_request with no status, so the answer says
 //     nothing about which orders exist. A signed-out request is 401. A bearer
 //     that does not verify is 401 from the handler. An Embed network's client
-//     token, which its operator hands to every user of its app, is 403 before
-//     any order is read (AUTHZ1.md section 12).
+//     token, which its operator hands to every user of its app, and an adopted
+//     device's are 403 before any order is read (AUTHZ1.md sections 12, 14).
 //
 // The sign-in grants no power its bearer lacks: a new gift purchase with it
 // voids the account's open gift purchase too.
@@ -520,7 +521,7 @@ func GiftGammaCancel(
 		if clientSession.ByJwt == nil {
 			return nil, errGiftGammaCancelCredentialRequired
 		}
-		if clientSession.ByJwt.ClientId != nil && model.NetworkRefusesClientAdmin(clientSession.Ctx, clientSession.ByJwt.NetworkId) {
+		if clientSession.ByJwt.ClientId != nil && model.ClientCredentialRefusesAdmin(clientSession.Ctx, clientSession.ByJwt) {
 			return nil, errGiftGammaCancelClientCredentialRefused
 		}
 		orderId := ""
