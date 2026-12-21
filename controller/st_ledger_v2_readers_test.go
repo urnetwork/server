@@ -366,10 +366,11 @@ func TestStLedgerV2AccountEpochs(t *testing.T) {
 }
 
 // SV-5: an earnings email with a v2 amount offers the claim even when the
-// amount's share of the epoch rounds to zero basis points.
+// amount's share of the epoch rounds to zero basis points, and shows that
+// share as under 0.01%, not 0.
 func TestEpochEarningsTemplateWithAV2Amount(t *testing.T) {
 	template := &EpochEarningsTemplate{Epoch: 7, Points: 1, HasWallet: true, UnclaimedRao: big.NewInt(1_500_000_000), EpochEnd: server.NowUtc()}
-	if !template.HasUnclaimed() || template.AlphaText() != "1.5000 SN25α" || template.SharePercent() != "0.00%" {
+	if !template.HasUnclaimed() || template.AlphaText() != "1.5000 SN25α" || template.SharePercent() != "<0.01%" {
 		t.Fatalf("%t %s %s", template.HasUnclaimed(), template.AlphaText(), template.SharePercent())
 	}
 	_, bodyHtml, bodyText, err := RenderEmailTemplate(template)
