@@ -175,8 +175,12 @@ func DeleteApiKey(apiKeyId *server.Id, session *session.ClientSession) error {
 		))
 		if tag.RowsAffected() == 1 {
 			watch.noticeInTx(session.Ctx, tx)
+			endDeletedAgentKeysInTx(session.Ctx, tx, session.ByJwt.NetworkId, []server.Id{*apiKeyId})
 		}
 	})
+	if apiKeyId != nil {
+		forgetApiKeyUsable(*apiKeyId)
+	}
 	return nil
 }
 
