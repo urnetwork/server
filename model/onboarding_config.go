@@ -532,6 +532,13 @@ const (
 	// the onboarding mail sequence E1..E5 as a whole
 	ExperimentSurfaceEmailSequence = "email.sequence"
 	ExperimentSurfaceCadence       = "cadence"
+	// which card form the Windows and Linux apps open first when a card
+	// purchase starts: the in-app pay sheet (ur.io /app/pay-sheet in a web
+	// view, the control) or Stripe's hosted Checkout in the system browser
+	// (config main/onboarding.yml desktop_card_checkout_1). The apps' card
+	// purchase events are stamped with it (controller clientEventAssignment),
+	// so the test is read per purchase start from the events.
+	ExperimentSurfacePurchaseDesktopCard = "purchase.desktop_card"
 )
 
 // experimentBuckets is the resolution of the hash allocation: percents are
