@@ -87,6 +87,10 @@ Options:
 	// single port on the rest (server db_pgbouncer_path_rollout.go); init-tasks,
 	// which returns above, keeps the single port
 	server.SetServicePgBouncerPath("taskworker")
+	// one 256 MiB free-list allowance for the message pools, a ceiling the
+	// free lists grow to only as buffers come back to them, instead of the
+	// library's 2 MiB (server.ServiceMessagePoolByteCount)
+	server.ResizeServiceMessagePools(server.ServiceMessagePoolByteCount)
 	if err := taskworker.Run(ctx, taskworker.RunOptions{Port: port, Count: count, BatchSize: batchSize}); err != nil {
 		panic(err)
 	}
