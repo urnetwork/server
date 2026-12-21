@@ -37,7 +37,7 @@ So the bridge is not a general OpenVPN server:
   which translates OpenVPN into the network's own protocol. The proxy host sees what the
   providers' exits see, and the plaintext of anything the client's own protocol does not
   encrypt. This is the same trade as the WireGuard bridge. Every surface that offers
-  OpenVPN says so, the profile's first lines say it (`proxy/openvpn_profile.go:243`), and
+  OpenVPN says so, the profile's first lines say it (`proxy/openvpn_profile.go:248`), and
   the apps remain the most private path.
 
 Why our own Go and not the OpenVPN daemon: no sound, maintained Go OpenVPN server exists
@@ -119,7 +119,7 @@ client (UDP or TCP, one external port per proxy block)
   `server/model/network_client_proxy_openvpn_model.go:288`). The api makes a profile only
   for a block whose announced fingerprints match its own issuer's
   (`server/model/network_client_proxy_openvpn_model.go:301`,
-  `proxy/openvpn_profile.go:174`). A block with different trust receives no profiles.
+  `proxy/openvpn_profile.go:179`). A block with different trust receives no profiles.
   After an announcing instance stops, its last advertisement can remain valid until its
   TTL expires.
 - **Client removal.** A removed client's proxies end their sessions through the same
@@ -165,7 +165,7 @@ client (UDP or TCP, one external port per proxy block)
 
 ### The `.ovpn` file
 
-`proxy/openvpn_profile.go:240` writes the whole file. It holds:
+`proxy/openvpn_profile.go:245` writes the whole file. It holds:
 - `client`, `dev tun`, and one of `proto udp` or `proto tcp-client`;
 - `remote <proxy host> <port>`, `nobind` and `resolv-retry infinite`;
 - `remote-cert-tls server`, `verify-x509-name urnetwork-openvpn name` and
@@ -179,21 +179,25 @@ default groups, and the server picks: a client with X25519MLKEM768 negotiates it
 
 An issuer given groups takes only the TLS 1.3 groups that `openvpn` takes by name on
 OpenSSL 1.1.1 and on 3.0: `X25519`, `X448`, `secp256r1`, `prime256v1`, `secp384r1` and
-`secp521r1`, each group once (`proxy/openvpn_profile.go:67`, `proxy/openvpn_profile.go:126`).
-Any other name is refused with the reason, before any profile is made (owner, 2026-12-21). `openvpn`
+`secp521r1`, each group once, and `X25519` must be one of them
+(`proxy/openvpn_profile.go:69`, `proxy/openvpn_profile.go:128`). Any other name, or a list
+without `X25519`, is refused with the reason, before any profile is made (owner,
+2026-12-21). `openvpn`
 on an OpenSSL older than 3.5 exits at startup on a line naming a hybrid such as
 X25519MLKEM768 ("Failed to set allowed TLS group list"), as 2.6.19 on OpenSSL 3.0.13 does
 here, and on a group named twice. `P-256`, `P-384`, `P-521`, `x25519`, `x448` and `ffdhe*`
 are OpenSSL 3.0's alone. A pinned TLS 1.3 suite must be `TLS_AES_128_GCM_SHA256`,
 `TLS_AES_256_GCM_SHA384` or `TLS_CHACHA20_POLY1305_SHA256`, which OpenSSL 1.1.1 and 3.0 and
 Go's TLS all have. A named list keeps every client to it, so a client with the hybrid no
-longer offers it, and the bridge negotiates only its own groups: X25519MLKEM768 and X25519.
+longer offers it, and the bridge negotiates only its own groups, X25519MLKEM768 and X25519:
+a client kept to `secp384r1` or `X448` alone gets a handshake failure, so every named list
+holds `X25519`, and the other groups follow as extras.
 
 ### Locked settings
 
 | Setting | Value | Code |
 |---|---|---|
-| Transport | UDP or TCP, the profile's one choice; the same port serves both | `proxy/openvpn_profile.go:247`, `proxy/openvpn.go:323` |
+| Transport | UDP or TCP, the profile's one choice; the same port serves both | `proxy/openvpn_profile.go:252`, `proxy/openvpn.go:323` |
 | Control channel wrapping | tls-crypt-v2 on every control packet, with a client key of each profile's own, whose metadata names the profile | `proxy/openvpn_tlscrypt.go:229`, `proxy/openvpn_tlscrypt.go:252`, `proxy/openvpn.go:69` |
 | TLS | TLS 1.3 only, from Go's crypto/tls; the client certificate is required and verified against the CA; session tickets off | `proxy/openvpn.go:1089`, `proxy/openvpn.go:1092`, `proxy/openvpn.go:1095` |
 | Client certificate | Its common name must be the profile id, and its SHA-256 must be the one the profile row pins | `proxy/openvpn.go:1101`, `proxy/openvpn.go:1104` |
@@ -201,7 +205,7 @@ longer offers it, and the bridge negotiates only its own groups: X25519MLKEM768 
 | TLS 1.3 suite | Any of TLS 1.3's AEAD suites; `openvpn.yml` can pin `TLS_AES_256_GCM_SHA384`, which then goes in the profile and is enforced | `server/model/network_client_proxy_openvpn_model.go:216`, `proxy/openvpn_session.go:771` |
 | Data channel keys | Key method 2, with the keys from the TLS keying material exporter (`tls-ekm`, label `EXPORTER-OpenVPN-datakeys`) | `proxy/openvpn_session.go:44`, `proxy/openvpn_session.go:791` |
 | Data channel | AES-256-GCM only, `P_DATA_V2` with a peer id, a sliding replay window | `proxy/openvpn_session.go:57`, `proxy/openvpn_session.go:124`, `proxy/openvpn_packet.go:169`, `proxy/openvpn_session.go:66` |
-| Certificates | ECDSA P-256 throughout: CA, server certificate named `urnetwork-openvpn`, client certificates | `proxy/openvpn_profile.go:283`, `proxy/openvpn_profile.go:308`, `proxy/openvpn_profile.go:193`, `proxy/openvpn_profile.go:29` |
+| Certificates | ECDSA P-256 throughout: CA, server certificate named `urnetwork-openvpn`, client certificates | `proxy/openvpn_profile.go:288`, `proxy/openvpn_profile.go:313`, `proxy/openvpn_profile.go:198`, `proxy/openvpn_profile.go:29` |
 | Compression | None: a client with any compression setting is refused, and none is ever pushed | `proxy/openvpn_session.go:471` |
 | Device | `dev tun`, IP packets; `dev tap` is refused | `proxy/openvpn_session.go:478` |
 | Fragmentation | None: `fragment` is refused; the server pushes `tun-mtu 1280` to a client that takes it | `proxy/openvpn_session.go:481`, `proxy/openvpn_session.go:1270`, `proxy/openvpn.go:120` |
@@ -293,9 +297,9 @@ Clients, as surveyed and tested:
   `key_exchange` and `tls_groups`, so no file can seem to choose what is locked.
 - **One command makes the trust:** `bringyourctl proxy openvpn-keygen`
   (`server/bringyourctl/main.go:2793`) prints both files. It makes:
-  - an ECDSA P-256 CA for 20 years (`proxy/openvpn_profile.go:283`);
+  - an ECDSA P-256 CA for 20 years (`proxy/openvpn_profile.go:288`);
   - a server certificate named `urnetwork-openvpn`, with the server-auth usage, for 5
-    years (`proxy/openvpn_profile.go:308`);
+    years (`proxy/openvpn_profile.go:313`);
   - a tls-crypt-v2 server key (`proxy/openvpn_tlscrypt.go:184`).
 - **No secret is in any repo.** All of it comes from the vault.
 - **Where the CA key lives (owner item 22).** Only the api reads `openvpn_issuer.yml`. But
@@ -310,24 +314,24 @@ Clients, as surveyed and tested:
   Narrowing the proxy's vault mount is follow-up work (section 7).
 - **Fingerprints** name the trust a block serves with: `ca:` and the first 8 bytes of the
   CA certificate's SHA-256, and `tc:` and the tls-crypt-v2 server key's fingerprint
-  (`proxy/openvpn_profile.go:174`). Blocks announce theirs, and the api places profiles
+  (`proxy/openvpn_profile.go:179`). Blocks announce theirs, and the api places profiles
   only where they match its own (section 2).
 
 ### Making a profile
 
-The issuer runs in the api (`proxy/openvpn_profile.go:180`). For each new profile it makes:
-- a new P-256 key (`proxy/openvpn_profile.go:193`);
+The issuer runs in the api (`proxy/openvpn_profile.go:185`). For each new profile it makes:
+- a new P-256 key (`proxy/openvpn_profile.go:198`);
 - a client certificate whose common name is the profile id, with the client-auth usage,
   valid 10 years or to the CA's expiry, whichever is sooner
-  (`proxy/openvpn_profile.go:197`, `proxy/openvpn_profile.go:203`,
-  `proxy/openvpn_profile.go:208`);
+  (`proxy/openvpn_profile.go:202`, `proxy/openvpn_profile.go:208`,
+  `proxy/openvpn_profile.go:213`);
 - a tls-crypt-v2 client key whose metadata carries the profile id, wrapped by the first
-  server key of the list (`proxy/openvpn_profile.go:219`,
+  server key of the list (`proxy/openvpn_profile.go:224`,
   `server/model/network_client_proxy_openvpn_model.go:242`).
 
-Only the certificate's SHA-256 is kept (`proxy/openvpn_profile.go:229`). The client's
+Only the certificate's SHA-256 is kept (`proxy/openvpn_profile.go:234`). The client's
 private key and its tls-crypt-v2 key go into the answer, the only place they are ever shown,
-and the issuer clears its copy of the key (`proxy/openvpn_profile.go:232`).
+and the issuer clears its copy of the key (`proxy/openvpn_profile.go:237`).
 
 ### Revocation and replacement
 
@@ -497,7 +501,7 @@ gets at most 20 profiles a day, so it gains at most as many rows a day.
 |---|---|
 | Anyone on the internet probes the port, or floods it | tls-crypt-v2 answers nothing but a valid key of a held profile, before any TLS or certificate work (`proxy/openvpn.go:934`). The new-session limits per source, per profile and for the whole bridge, and the replay check, bound the work an attacker can cause (section 5) |
 | Someone on the path downgrades the TLS version, the group or the cipher | TLS 1.3 only. The group is bound into the transcript, and tls-crypt-v2 wraps the handshake. The data cipher is fixed, and a client offering another is refused (section 3) |
-| Someone impersonates the server | The file pins the server by `verify-x509-name urnetwork-openvpn` and our own CA (`proxy/openvpn_profile.go:257`). Client certificates are named for their profile, never `urnetwork-openvpn`, so a stolen client certificate cannot pass as the server |
+| Someone impersonates the server | The file pins the server by `verify-x509-name urnetwork-openvpn` and our own CA (`proxy/openvpn_profile.go:262`). Client certificates are named for their profile, never `urnetwork-openvpn`, so a stolen client certificate cannot pass as the server |
 | A profile file is stolen or leaked | It has keys of its own: revoke it, or make a new profile with `revoke_previous`. The live session ends within seconds, and the file gets no answer again. One session per proxy means a thief's connection replaces the owner's, which shows |
 | Someone guesses or reuses a profile | It must hold the profile's tls-crypt-v2 key, and a certificate signed by our CA that is the exact certificate the row pins (`proxy/openvpn.go:1104`) |
 | The tunnel address links a client's flows | The privacy NAT sends every connection from a random address of the reserved list. The tunnel address never reaches a provider, and the bridge never draws from the list (section 2) |
@@ -562,7 +566,7 @@ goes at the sweep's next hourly run (section 6).
 | proxy | `openvpn.go` | The bridge: settings (`:101`), profiles (`:445` add, `:465` revoke, `:471` sync, `:519` remove proxies), listeners (`:323`, `:740`, `:842`), admission (`:918`), the TLS config (`:1087`), tunnel addresses (`:1141`, `:1178`), the device handoff (`:1207`, `:1351`, `:1370`) |
 | proxy | `openvpn_session.go` | One session: the reliability layer (`:270`), the control channel (`:558`), TLS and key method 2 (`:738`), refusals (`:455`, `:845`), establishing (`:889`), the push (`:1236`), the AES-256-GCM data channel (`:119`, `:148`) |
 | proxy | `openvpn_tlscrypt.go`, `openvpn_packet.go` | tls-crypt and tls-crypt-v2 keys (`openvpn_tlscrypt.go:134`, `:229`, `:252`); the wire format |
-| proxy | `openvpn_profile.go` | The issuer (`:99`, `:180`), the TLS settings it takes (`:43`, `:67`, `:126`), the file (`:240`), the CA and server certificate (`:283`, `:308`), the trust (`:341`) |
+| proxy | `openvpn_profile.go` | The issuer (`:101`, `:185`), the TLS settings it takes (`:43`, `:69`, `:128`), the file (`:245`), the CA and server certificate (`:288`, `:313`), the trust (`:346`) |
 | server | `server/proxy/openvpn_server.go` | The bridge on a proxy host: start (`:124`), the plan check (`:231`), use marks (`:252`), deliveries and views (`:294`, `:325`, `:340`), removal (`:377`, `:402`), the capability (`:440`), metrics (`:43`, `:464`), the device (`:498`) |
 | server | `server/proxy/proxy_client_removed.go` | The removal holders (`:172`, `:180`) |
 | server | `model/network_client_proxy_openvpn_model.go` | Settings (`:48`), the vault (`:153`, `:183`, `:225`, `:975`), the capability (`:288`, `:301`), create with a proxy (`:357`), new (`:535`), revoke (`:718`), the sweep of expired profiles (`:783`), what hosts read (`:828`, `:864`, `:914`), the list (`:926`) |
@@ -586,7 +590,7 @@ goes at the sweep's next hourly run (section 6).
 |---|---|
 | A real client on the issued file connects and pings, over UDP and TCP | `proxy/openvpn_test.go:403` (host openvpn), `proxy/openvpn_docker_test.go:127` (Alpine 3.23 and Debian 12 in containers, with routes, MTU and traffic) |
 | The file and the profile as issued | `proxy/openvpn_test.go:466` |
-| The issuer refuses groups and TLS 1.3 suites a client's OpenSSL or the bridge lacks, the old example X25519MLKEM768:X25519 first, and writes the portable ones as one line | `proxy/openvpn_profile_test.go` |
+| The issuer refuses groups and TLS 1.3 suites a client's OpenSSL or the bridge lacks, the old example X25519MLKEM768:X25519 first, and a list without X25519, and writes the portable ones as one line | `proxy/openvpn_profile_test.go` |
 | The api's issuer names no groups, and `openvpn.yml` cannot name any | `server/model/network_client_proxy_openvpn_model_test.go:674` |
 | Other configurations are refused, with the reason | `proxy/openvpn_test.go:629` (the options strings), `proxy/openvpn_test.go:700` (real clients: another cipher, compression, TLS 1.2, `fragment`, `dev tap`) |
 | Unknown, revoked and other-profile packets get no answer | `proxy/openvpn_test.go:743`, `proxy/openvpn_tlscrypt_test.go:17`, `proxy/openvpn_tlscrypt_test.go:64` |
@@ -775,4 +779,8 @@ decision.
   that line stops `openvpn` on any OpenSSL older than 3.5 at startup. The owner chose "Refuse
   unsupported groups (Recommended)": the setting stays, its example is fixed, and the issuer
   refuses groups that common OpenSSL versions lack. Clients keep negotiating the hybrid on
-  their own when they have it (section 3).
+  their own when they have it (section 3). The owner then kept "Keep 1.1.1 + 3.0 rule
+  (Recommended)": only the names `openvpn` takes on both OpenSSL 1.1.1 and 3.0, so `P-256`,
+  `P-384`, `P-521`, `x25519`, `x448` and `ffdhe*` are refused. And, since the bridge's TLS
+  offers only X25519MLKEM768 and X25519, "Require X25519 in any list (Recommended)": every
+  issued profile can connect, with `X448` and the `secp*` groups as extras.
