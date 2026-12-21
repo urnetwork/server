@@ -78,7 +78,9 @@ func TestResidentContractRefreshRaiseKeepsResident(t *testing.T) {
 		if !manager.HasActiveContract(source, destination) {
 			t.Fatal("initial positive result was refused")
 		}
-		time.Sleep(2500 * time.Millisecond)
+		// the refresh comes halfway to the lease's deadline, which the setting
+		// decides; the test reads it rather than assume its default
+		time.Sleep(manager.settings.ContractManagerCheckTimeout / 2)
 		if !manager.HasActiveContract(source, destination) {
 			t.Fatal("half-window refresh refused the cached allowance")
 		}

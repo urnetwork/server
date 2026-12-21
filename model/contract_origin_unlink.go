@@ -29,9 +29,10 @@
 //     by its payment or unpaid, no unpaid sweep in the window of an operator
 //     block still to be awarded, no payment under attribution review;
 //   - it has no legacy sweep (provider_payouts NULL), whose payout
-//     attribution reads the contract's endpoints (contractProviderPayoutRowsSql);
-//     no legacy settlement intent, whose settlement reads them; and no
-//     payment plan row, which names the sweep's balance.
+//     attribution reads the contract's endpoints (contractProviderPayoutRowsSql),
+//     and no payment plan row, which names the sweep's balance. The legacy
+//     settlement queue is retired and empty (PARTITION-MAINTENANCE-PLAN.md,
+//     Part B), so nothing settles from it and the pass does not read it.
 //
 // The unlink, in one short transaction per batch:
 //   - the origin party's client and network ids become the zero id, and the
@@ -297,7 +298,7 @@ type ContractOriginUnlinkCursor struct {
 const (
 	// already unlinked
 	contractOriginUnlinkKeptUnlinked = "unlinked"
-	// a legacy sweep, legacy settlement intent or payment plan row reads it
+	// a legacy sweep or payment plan row reads it
 	contractOriginUnlinkKeptLegacy = "legacy"
 )
 
@@ -373,9 +374,8 @@ var contractOriginUnlinkScanLockSql = fmt.Sprintf(contractOriginUnlinkScanSqlFor
 
 // The candidates whose endpoints or balance a legacy reader still needs: a
 // sweep without provider payouts (legacy payout attribution reads the
-// contract's endpoints), a legacy settlement intent (its settlement reads
-// them) or a payment plan row (it names the sweep's balance). Each table's
-// key leads with the contract id. $1 the candidate ids.
+// contract's endpoints) or a payment plan row (it names the sweep's balance).
+// Each table's key leads with the contract id. $1 the candidate ids.
 const contractOriginUnlinkLegacySql = `
 	SELECT ARRAY(
 		SELECT candidate.contract_id
@@ -383,8 +383,6 @@ const contractOriginUnlinkLegacySql = `
 		WHERE
 			EXISTS (SELECT 1 FROM transfer_escrow_sweep AS sweep
 				WHERE sweep.contract_id = candidate.contract_id AND sweep.provider_payouts IS NULL) OR
-			EXISTS (SELECT 1 FROM legacy_settlement_intent AS intent
-				WHERE intent.contract_id = candidate.contract_id) OR
 			EXISTS (SELECT 1 FROM payment_plan_sweep AS plan
 				WHERE plan.contract_id = candidate.contract_id)
 		ORDER BY candidate.contract_id
