@@ -7,6 +7,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -65,6 +66,31 @@ func (self *agentKeyDbFixture) requireClientActive(t testing.TB, clientId server
 	}
 }
 
+// approvableOauthRequest is an authorization request of a client registered by
+// the public route: only a sign-in stands between it and an approval.
+func (self *agentKeyDbFixture) approvableOauthRequest(t testing.TB) map[string]any {
+	t.Helper()
+	redirectUri := "https://agent.example/callback"
+	w := self.serve(http.MethodPost, "/oauth/register", "", map[string]any{
+		"client_name":   "agent app",
+		"redirect_uris": []string{redirectUri},
+	})
+	var registered struct {
+		ClientId string `json:"client_id"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &registered); err != nil || registered.ClientId == "" {
+		t.Fatalf("register: status = %d body = %q", w.Code, w.Body.String())
+	}
+	return map[string]any{
+		"client_id":             registered.ClientId,
+		"redirect_uri":          redirectUri,
+		"response_type":         "code",
+		"scope":                 "openid",
+		"code_challenge":        strings.Repeat("a", 43),
+		"code_challenge_method": "S256",
+	}
+}
+
 // The admin routes that refuse a credential in an answer of their own shape:
 // the session operations, which name the caller's operation, and the OAuth
 // consent page's.
@@ -86,6 +112,18 @@ func TestRealAgentKeyIsRefusedOnEveryAdminRoute(t *testing.T) {
 		victimClientId, _ := self.mintClient(t, self.root(), nil)
 
 		requests := routeAccessAdminRequests(self.routeAccessDbFixture, victimClientId)
+		// the consent page answers a request that can never be approved before
+		// it reads the sign-in, so the OAuth routes get one that can be: a
+		// registered client. Signed out, it is asked to sign in, not refused
+		oauthRequest := self.approvableOauthRequest(t)
+		for _, key := range []string{"POST /oauth/authorize", "POST /oauth/consent"} {
+			request := requests[key]
+			request.body = oauthRequest
+			requests[key] = request
+			if w := self.serve(http.MethodPost, request.path, "", request.body); w.Code != http.StatusUnauthorized {
+				t.Fatalf("%s signed out: status = %d body = %q, want 401", key, w.Code, w.Body.String())
+			}
+		}
 		before := self.snapshot(t)
 		refusedCount := 0
 		for _, route := range Routes() {
