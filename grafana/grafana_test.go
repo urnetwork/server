@@ -327,74 +327,6 @@ func TestEgressProbeDashboardRatesHealthFailuresOverOkAndFailedLoads(t *testing.
 	}
 }
 
-func TestCompetitionDashboardOperationalSignals(t *testing.T) {
-	dashboard := readTestDashboard(t, "competition.json")
-	joined := strings.Join(dashboardExpressions(dashboard), "\n")
-	for _, metric := range []string{
-		"urnetwork_competition_runner_heartbeat_timestamp_seconds",
-		"urnetwork_competition_submission_queue_size",
-		"urnetwork_competition_current_evaluation_info",
-		"urnetwork_competition_current_evaluation_elapsed_seconds",
-		"urnetwork_competition_significant_submission_found",
-		"urnetwork_competition_evaluation_duration_estimate_seconds",
-		"urnetwork_competition_submission_backlog_estimated_seconds",
-		"urnetwork_competition_live_evaluation_metric_value",
-		"urnetwork_competition_current_round_staging",
-	} {
-		if !strings.Contains(joined, metric) {
-			t.Errorf("competition dashboard is missing %s", metric)
-		}
-	}
-
-	heartbeat := dashboardPanelById(dashboard, 15)
-	if heartbeat == nil || heartbeat.Title != "runner heartbeat age" || len(heartbeat.Targets) != 1 {
-		t.Fatal("competition runner heartbeat panel is missing")
-	}
-	if !strings.Contains(heartbeat.Targets[0].Expr, "time() - max(") {
-		t.Errorf("runner heartbeat panel does not calculate heartbeat age: %s", heartbeat.Targets[0].Expr)
-	}
-	foundWarning := false
-	for _, step := range heartbeat.FieldConfig.Defaults.Thresholds.Steps {
-		if step.Color == "orange" && step.Value != nil && *step.Value == 30 {
-			foundWarning = true
-		}
-	}
-	if !foundWarning {
-		t.Fatal("runner heartbeat panel must warn at 30 seconds")
-	}
-	era := dashboardPanelById(dashboard, 26)
-	if era == nil || era.Title != "current era" || len(era.Targets) != 1 ||
-		!strings.Contains(era.Targets[0].Expr, "urnetwork_competition_current_round_staging") {
-		t.Fatal("competition staging-era panel is missing")
-	}
-	for _, panelId := range []int{22, 23, 24, 25} {
-		panel := dashboardPanelById(dashboard, panelId)
-		if panel == nil || panel.Type != "bargauge" || len(panel.Targets) != 1 ||
-			!strings.Contains(panel.Targets[0].Expr, "urnetwork_competition_live_evaluation_metric_value") {
-			t.Errorf("live evaluation plot %d is missing or invalid", panelId)
-		}
-		colors := map[string]string{}
-		if panel != nil {
-			for _, override := range panel.FieldConfig.Overrides {
-				for _, property := range override.Properties {
-					if property.Id == "color" {
-						var color struct {
-							FixedColor string `json:"fixedColor"`
-						}
-						if err := json.Unmarshal(property.Value, &color); err != nil {
-							t.Fatalf("parse live plot color override: %v", err)
-						}
-						colors[override.Matcher.Options] = color.FixedColor
-					}
-				}
-			}
-		}
-		if colors[`.*\[improved\].*`] != "#3987e5" || colors[`.*\[regressed\].*`] != "#e02f44" {
-			t.Errorf("live evaluation plot %d does not map improvement blue and regression red: %#v", panelId, colors)
-		}
-	}
-}
-
 // Each archive's freshness reads ERROR past its objective, as Grafana's
 // alert rules and the monitor's §11.22 do: 7 days for pg (owner, 2026-11-15,
 // for edge-6's Sun/Thu runs of 40 to 75 hours), 5 days for the others.
@@ -2433,6 +2365,9 @@ func TestProxyDashboardCoversPrivateDeviceMemoryTargets(t *testing.T) {
 }
 
 // Requires each application family to have an authenticated dashboard query.
+// The metrics of the ended sim-latency competition, which no dashboard reads.
+const retiredCompetitionMetricPrefix = "urnetwork_competition_"
+
 func TestInternalDashboardsCoverEveryApplicationMetric(t *testing.T) {
 	entries, err := dashboardsFs.ReadDir("dashboards")
 	if err != nil {
@@ -2455,6 +2390,12 @@ func TestInternalDashboardsCoverEveryApplicationMetric(t *testing.T) {
 		t.Fatal("did not find any registered application metrics")
 	}
 	for _, metric := range metrics {
+		// The sim-latency competition ended on 2026-12-21 and its dashboards
+		// were removed. Its code stays for audits and the competition
+		// developer's own worker, which alone may still export these.
+		if strings.HasPrefix(metric, retiredCompetitionMetricPrefix) {
+			continue
+		}
 		if !strings.Contains(queries, metric) {
 			t.Errorf("custom application metric %s is absent from the internal dashboards", metric)
 		}

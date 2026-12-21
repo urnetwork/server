@@ -29117,7 +29117,7 @@ proposed probe that reads it.
 | Watchdog | alertname `Watchdog`, service `watchdog` | an external heartbeat webhook, when the vault holds its URL | none; the external check pages when the pings stop | 5 min |
 | Settlement pages (since 2026-12-14) | `severity=page` of services sn-settlement, sn-settlement-v2, sn-settlement-v2-watcher | the settlement page receiver | channel mention; email when configured, sent only through Grafana's SMTP transport | 1 h |
 | Validator pages (since 2026-12-16) | `severity=page` of services sn-validator, sn-validator-api | the same receiver | the same | 1 h |
-| Competition | service `sim-latency`, warn and page | the competition receiver, owned by the competition developer | — | — |
+| Competition (removed 2026-12-21, when the competition ended) | none: its rules left warp and reconciliation drops the route | — | — | — |
 | Root | every other alert, every warn included | the default Slack contact point | none | Grafana's default, 4 h |
 
 On 2026-12-20 warp `grafana/alerting` held 290 rules, 110 of them pages: 31
