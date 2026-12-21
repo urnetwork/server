@@ -8,6 +8,11 @@ local_state_error() {
   printf 'run-local state: %s\n' "$*" >&2
 }
 
+# Reports one takeover step. run-local.sh replaces it with its own log.
+local_state_log() {
+  printf 'run-local state: %s\n' "$*" >&2
+}
+
 # Prints a hosts file without the one complete block owned by this launcher.
 # Zero, multiple, incomplete, or mismatched blocks are ambiguous and fail closed.
 local_hosts_strip_managed_blocks() {
@@ -387,8 +392,10 @@ local_hosts_restore() {
 }
 
 # Uses atomic directory creation as a portable Darwin/Linux single-owner lock.
-# Existing locks are never guessed stale: manual inspection is safer than two
-# launchers independently owning destructive test-service aliases.
+# An existing lock is never guessed stale here: two launchers independently
+# owning destructive test-service aliases is worse than a refusal. Only the
+# explicit takeover (run-local.sh -f: local_run_lock_stop_holder, then
+# local_run_lock_reclaim) replaces one.
 local_run_lock_acquire() {
   local lock_dir="$1"
   local owner_token="$2"
@@ -689,6 +696,302 @@ local_run_lock_release() {
     printf '%s\n' "$owner_token" > "$lock_dir/owner" 2>/dev/null || true
     local_state_error "local launcher lock contains unexpected state: $lock_dir"
     return 1
+  fi
+}
+
+# Prints one row per process: pid, parent pid, state, then argv as ps renders
+# it. Tests replace it, so a scan never sees, or signals, a launcher outside
+# their fixture.
+local_run_process_table() {
+  LC_ALL=C ps -A -ww -o pid= -o ppid= -o stat= -o command=
+}
+
+# Prints "pid nonce" for each live launcher, ordered by pid. A launcher is a
+# process that is not a zombie and whose argv holds a run-local.sh path and an
+# exact --urnetwork-local-owner-nonce field. Forked subshells (the sudo
+# keepalive, the lock heartbeat) carry their launcher's argv, so a row whose
+# parent carries the same nonce is one of those, not a launcher. A nonce
+# argument leaves out the caller's own launcher. An unreadable process table
+# fails: it never proves that no launcher runs.
+local_run_launcher_processes() {
+  local exclude_nonce="${1:-}"
+  local table
+  table="$(local_run_process_table)" || {
+    local_state_error "cannot read the process table to find local launchers"
+    return 1
+  }
+  printf '%s\n' "$table" | LC_ALL=C awk -v exclude_nonce="$exclude_nonce" '
+    $1 ~ /^[1-9][0-9]*$/ && $2 ~ /^[0-9]+$/ && NF >= 5 && $3 !~ /^[ZX]/ {
+      nonce = ""
+      script = 0
+      for (i = 4; i <= NF; i++) {
+        # "--urnetwork-local-owner-nonce=" is 30 bytes, the nonce 32 hex digits
+        if (length($i) == 62 && index($i, "--urnetwork-local-owner-nonce=") == 1 &&
+            substr($i, 31) ~ /^[0-9a-f]+$/) {
+          nonce = substr($i, 31)
+        }
+        if ($i ~ /(^|\/)run-local\.sh$/) {
+          script = 1
+        }
+      }
+      if (nonce != "" && script == 1 && nonce != exclude_nonce) {
+        launcher_nonce[$1] = nonce
+        launcher_parent[$1] = $2
+      }
+    }
+    END {
+      for (pid in launcher_nonce) {
+        parent = launcher_parent[pid]
+        if ((parent in launcher_nonce) && launcher_nonce[parent] == launcher_nonce[pid]) {
+          continue
+        }
+        print pid, launcher_nonce[pid]
+      }
+    }
+  ' | LC_ALL=C sort -n
+}
+
+# First half of the -f takeover: stops the launcher that holds the lock, so
+# that its own cleanup withdraws readiness, restores its hosts block, stops
+# its containers and releases the lock, and waits up to timeout_seconds for
+# it to exit. The holder is the lock's live owner. When the owner record is
+# missing or malformed, or names a process that is gone, the holders are the
+# live launchers found by nonce: a launcher whose lock files were removed
+# under it still holds its hosts block, alias and containers.
+#
+# TERM goes to the holder's process group when the holder leads a group other
+# than the caller's, as Ctrl-C in its terminal would: bash runs a trap only
+# after its foreground child (`compose logs -f`) exits, so TERM to the
+# launcher alone would wait on that child. Otherwise TERM goes to the launcher
+# and its direct children. Never KILL: a killed launcher leaves its hosts
+# block, alias and containers behind. Each pid is matched to its nonce again
+# immediately before the signal, so a reused pid is never signalled. Returns 0
+# once no holder is live, including when none was.
+local_run_lock_stop_holder() {
+  local lock_dir="$1"
+  local own_nonce="$2"
+  local timeout_seconds="$3"
+  local holder_tokens=()
+  local live_pids=()
+  local launchers
+  local token
+  local pid
+  local nonce
+  local group
+  local own_group
+  local children
+  local child
+  local waited=0
+  local i
+
+  if [[ ! "$timeout_seconds" =~ ^[1-9][0-9]{0,4}$ ]]; then
+    local_state_error "invalid takeover timeout: $timeout_seconds"
+    return 1
+  fi
+  if local_run_lock_read_owner "$lock_dir" 2>/dev/null &&
+      local_run_owner_process_matches "$LOCAL_RUN_LOCK_OWNER" 2>/dev/null; then
+    holder_tokens=("$LOCAL_RUN_LOCK_OWNER")
+  else
+    launchers="$(local_run_launcher_processes "$own_nonce")" || return 1
+    while read -r pid nonce; do
+      if [[ -n "$pid" ]]; then
+        holder_tokens+=("v2:$pid:$nonce")
+      fi
+    done <<< "$launchers"
+  fi
+  if [[ "${#holder_tokens[@]}" == 0 ]]; then
+    local_state_log "no live local launcher holds $lock_dir"
+    return 0
+  fi
+
+  own_group="$(LC_ALL=C ps -o pgid= -p "$$" 2>/dev/null | tr -d '[:space:]')" || own_group=""
+  for (( i = 0; i < ${#holder_tokens[@]}; i++ )); do
+    token="${holder_tokens[$i]}"
+    pid="${token#v2:}"
+    pid="${pid%%:*}"
+    if ! local_run_owner_process_matches "$token" 2>/dev/null; then
+      continue
+    fi
+    group="$(LC_ALL=C ps -o pgid= -p "$pid" 2>/dev/null | tr -d '[:space:]')" || group=""
+    if [[ "$group" == "$pid" && "$group" != "$own_group" ]]; then
+      local_state_log "stopping local launcher pid $pid: TERM to its process group, as Ctrl-C in its terminal would"
+      if ! kill -TERM -- "-$pid"; then
+        local_state_error "could not signal local launcher process group $pid"
+        return 1
+      fi
+    else
+      # Started without job control: a terminal's Ctrl-C would also reach its
+      # direct children, among them the foreground log stream.
+      children="$(LC_ALL=C ps -A -o pid= -o ppid= 2>/dev/null |
+        awk -v parent="$pid" -v caller="$$" '$2 == parent && $1 != caller { printf "%s%s", separator, $1; separator = " " }')" ||
+        children=""
+      local_state_log "stopping local launcher pid $pid: TERM to it${children:+ and its child processes $children}"
+      if ! kill -TERM "$pid"; then
+        local_state_error "could not signal local launcher pid $pid"
+        return 1
+      fi
+      for child in $children; do
+        kill -TERM "$child" 2>/dev/null || true
+      done
+    fi
+  done
+
+  while :; do
+    live_pids=()
+    for (( i = 0; i < ${#holder_tokens[@]}; i++ )); do
+      token="${holder_tokens[$i]}"
+      if local_run_owner_process_matches "$token" 2>/dev/null; then
+        pid="${token#v2:}"
+        live_pids+=("${pid%%:*}")
+      fi
+    done
+    if [[ "${#live_pids[@]}" == 0 ]]; then
+      local_state_log "the local launcher exited after ${waited}s"
+      return 0
+    fi
+    if (( waited >= timeout_seconds )); then
+      local_state_error "local launcher pid ${live_pids[*]} did not exit within ${timeout_seconds}s of TERM;" \
+        "stop it with Ctrl-C in its terminal, then rerun with -f"
+      return 1
+    fi
+    local_state_log "waiting for local launcher pid ${live_pids[*]} to clean up and exit (${waited}s of ${timeout_seconds}s)"
+    sleep 1
+    waited=$((waited + 1))
+  done
+}
+
+# Second half of the -f takeover: acquires the lock once no launcher holds
+# it. A lock directory left behind (no owner record, a malformed one, or one
+# naming a process that is gone) is removed when it holds only launcher
+# records, then acquired as usual. A live owner, a running launcher, an
+# unreadable process table, or any other entry refuses and changes nothing.
+local_run_lock_reclaim() {
+  local lock_dir="$1"
+  local owner_token="$2"
+  local own_nonce="$3"
+  local launchers
+  local launcher_pids
+  local entries
+  local entry
+  local reason
+
+  if [[ ! -e "$lock_dir" && ! -L "$lock_dir" ]]; then
+    local_run_lock_acquire "$lock_dir" "$owner_token"
+    return $?
+  fi
+  if [[ -L "$lock_dir" || ! -d "$lock_dir" ]]; then
+    local_state_error "local launcher lock is not a directory: $lock_dir"
+    return 1
+  fi
+  if local_run_lock_read_owner "$lock_dir" 2>/dev/null; then
+    if local_run_owner_process_matches "$LOCAL_RUN_LOCK_OWNER" 2>/dev/null; then
+      local_state_error "local launcher lock is still owned by a live launcher: $lock_dir"
+      return 1
+    fi
+    reason="its owner process is gone"
+  elif [[ -e "$lock_dir/owner" || -L "$lock_dir/owner" ]]; then
+    reason="its owner record is unreadable or malformed"
+  else
+    reason="it has no owner record"
+  fi
+  launchers="$(local_run_launcher_processes "$own_nonce")" || return 1
+  if [[ -n "$launchers" ]]; then
+    launcher_pids="$(printf '%s\n' "$launchers" | awk '{ printf "%s%s", separator, $1; separator = " " }')"
+    local_state_error "local launcher pid $launcher_pids is still running; refusing to reclaim $lock_dir"
+    return 1
+  fi
+  entries="$(ls -A "$lock_dir")" || {
+    local_state_error "cannot list the local launcher lock: $lock_dir"
+    return 1
+  }
+  while IFS= read -r entry; do
+    case "$entry" in
+      "" | owner | ready | ready.pending) ;;
+      *)
+        local_state_error "local launcher lock contains unexpected state: $lock_dir/$entry"
+        return 1
+        ;;
+    esac
+  done <<< "$entries"
+  local_state_log "reclaiming $lock_dir: $reason"
+  rm -f "$lock_dir/ready" "$lock_dir/ready.pending" "$lock_dir/owner" || return $?
+  if ! rmdir "$lock_dir"; then
+    local_state_error "local launcher lock changed during reclaim: $lock_dir"
+    return 1
+  fi
+  local_run_lock_acquire "$lock_dir" "$owner_token"
+}
+
+# Refreshes the access and modify times of the lock records and of each extra
+# existing path. macOS deletes /tmp files whose access, modify and change
+# times are all over three days old (/usr/libexec/tmp_cleaner, daily), and
+# per-user temp files on a similar schedule (dirhelper). A launcher writes
+# these once and can run for days, so without this they are deleted under it
+# and every reader refuses. Touches nothing unless the lock still carries the
+# caller's token, and never creates a missing record.
+local_run_lock_refresh() {
+  local lock_dir="$1"
+  local owner_token="$2"
+  shift 2
+  local path
+  local_run_lock_require_owner "$lock_dir" "$owner_token" || return $?
+  for path in "$lock_dir/owner" "$lock_dir/ready" "$lock_dir" "$@"; do
+    if [[ -e "$path" ]]; then
+      touch -c -- "$path" || return $?
+    fi
+  done
+}
+
+# Runs in the background for the launcher's lifetime and refreshes its lock
+# records and the extra paths every interval_seconds. Ends when the launcher
+# exits, on TERM (the launcher's cleanup sends it), or once the lock no longer
+# carries the launcher's token: a lost or replaced record is never recreated.
+local_run_lock_heartbeat() {
+  local lock_dir="$1"
+  local owner_token="$2"
+  local interval_seconds="$3"
+  local main_pid="$4"
+  shift 4
+  local sleep_pid=""
+  # wait returns at once on a trapped signal; the trap ends the sleep as well,
+  # so cleanup leaves no hour-long sleep behind
+  trap 'if [[ -n "${sleep_pid:-}" ]]; then kill "$sleep_pid" 2>/dev/null; fi; exit 0' TERM
+  while kill -0 "$main_pid" 2>/dev/null; do
+    sleep "$interval_seconds" &
+    sleep_pid=$!
+    wait "$sleep_pid" || true
+    sleep_pid=""
+    if ! kill -0 "$main_pid" 2>/dev/null; then
+      break
+    fi
+    if ! local_run_lock_refresh "$lock_dir" "$owner_token" "$@"; then
+      local_state_error "stopped refreshing $lock_dir: it no longer carries this launcher's owner record"
+      return 1
+    fi
+  done
+}
+
+# Explains a lock directory with no owner record to a reader that refused it.
+# While a launcher still runs, its lock files were removed under it (for
+# example by an age-based temp cleaner); it still holds its hosts block, alias
+# and containers, and run-local.sh -f stops it and takes the lock over. Prints
+# nothing for an absent lock or one with an owner record.
+local_run_lock_diagnose_lost_owner() {
+  local lock_dir="$1"
+  local launchers
+  local launcher_pids
+  if [[ ! -d "$lock_dir" || -e "$lock_dir/owner" || -L "$lock_dir/owner" ]]; then
+    return 0
+  fi
+  launchers="$(local_run_launcher_processes 2>/dev/null)" || return 0
+  if [[ -n "$launchers" ]]; then
+    launcher_pids="$(printf '%s\n' "$launchers" | awk '{ printf "%s%s", separator, $1; separator = " " }')"
+    local_state_error "the lock directory $lock_dir has no owner file, but local launcher pid $launcher_pids" \
+      "(run-local.sh) is still running: its lock files were removed while it ran." \
+      "Restart it with ./local/run-local.sh -f, which stops it and takes the lock over"
+  else
+    local_state_error "the lock directory $lock_dir has no owner file and no local launcher is running;" \
+      "start ./local/run-local.sh -f, which reclaims it"
   fi
 }
 
