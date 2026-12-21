@@ -77,9 +77,12 @@ func TestStepRefreshesPingPricingAfterContainment(t *testing.T) {
 		trial  func(*Settings)
 	}{
 		{
-			name:   "round_trip_calibration",
-			gapKm:  50,
-			before: func(*Settings) {},
+			name:  "round_trip_calibration",
+			gapKm: 50,
+			// the symmetric squares, under which the longer distances of
+			// the changed calibration price the trial higher; the
+			// upper-bound loss would read them as slack
+			before: func(settings *Settings) { settings.Asymmetric = false },
 			trial:  func(settings *Settings) { settings.KmPerMs = 125 },
 		},
 		{

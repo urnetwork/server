@@ -95,17 +95,31 @@ type NodeResult struct {
 	// distinct peers at their other ends.
 	PingCount int
 	PeerCount int
-	// The RMS ping residual d(p_s, p_t) − d̂_st over the same terms, in km:
-	// with every node at its derived position, and with this node back at its
-	// genesis while every other node stays where it was derived. Holding the
-	// peers fixed makes the comparison about this node's correction alone.
+	// The RMS ping residual d(p_s, p_t) − d̂_st over the same terms, in km, as
+	// the loss sees it (the slack side scaled by √AsymmetricSlackWeight, so by
+	// default only the distance by which a bound is broken): with every node
+	// at its derived position, and with this node back at its genesis while
+	// every other node stays where it was derived. Holding the peers fixed
+	// makes the comparison about this node's correction alone.
 	ResidualKm        float64
 	GenesisResidualKm float64
+	// The node's access delay as a source, in ms: the delay its round trips
+	// carry beyond the propagation its genesis and its peers' allow, taken
+	// off every round trip it measured before the implied distance
+	// (problem.accessOffsetMs). 0 for a node with no terms of its own, and
+	// under the symmetric loss.
+	AccessOffsetMs float64
 	// how far the node moved in the last sweep of the final solve: a node
 	// still moving when the solve stopped has not arrived, and the publish
 	// gate refuses it past PublishMaxLastStepKm
 	LastStepKm float64
-	// The post-solve uncertainty of the position, in km: the semi-major axis
+	// The post-solve uncertainty of the position, in km. Under the default
+	// upper-bound loss (Asymmetric, AsymmetricSlackWeight 0) it is the
+	// farthest the node could be from its position and still meet every
+	// weighed bound and stay within its genesis radius
+	// (problem.boundRegionExtentKm): a node with no weighed bound has its
+	// genesis radius, and one whose bounds close in from every side, the
+	// width they leave. Otherwise it is the semi-major axis
 	// of its one-sigma error ellipse under the objective's own weights, from
 	// the Gauss–Newton information of the node's block at the derived
 	// position with every other node held where it was derived. Each weight
@@ -175,18 +189,23 @@ type Result struct {
 	Stagnated bool
 	// why the nodes that are not publishable were refused, by reason
 	PublishRefusals PublishRefusals
-	// The RMS ping residual over the terms of the final solve, with every node
-	// at its derived position and with every node at its genesis. The job logs
-	// both, so drift in k, o or the population is visible.
+	// The RMS ping residual over the terms of the final solve, as the loss
+	// sees it (NodeResult.ResidualKm), with every node at its derived position
+	// and with every node at its genesis. The job logs both, so drift in k, o
+	// or the population is visible.
 	ResidualKm        float64
 	GenesisResidualKm float64
 	// The terms the solve used, and the inputs it dropped: a node with an
 	// invalid genesis or a repeated id; a term naming an unknown node or one
 	// node twice, with a round trip that is negative or not finite, with no
-	// samples, or repeating an ordered pair.
+	// samples, repeating an ordered pair, or bounding nothing.
 	TermCount        int
 	DroppedNodeCount int
 	DroppedTermCount int
+	// of DroppedTermCount, the terms whose implied distance, the source's
+	// access delay taken off, is over half the earth's circumference: an
+	// upper bound every two points meet
+	DroppedFarTermCount int
 
 	nodeIdIndexes map[string]int
 }
@@ -294,15 +313,16 @@ func Solve(nodes []Node, terms []Term, nodeIdRefusals map[string]Refusals, conta
 // refusal, the network's residuals, and the scoring behind the final weights.
 func (self *problem) result(sweeps []int, stop solveStop) *Result {
 	result := &Result{
-		Nodes:            make([]NodeResult, len(self.resultOrder)),
-		Excluded:         []string{},
-		Sweeps:           sweeps,
-		Converged:        stop != solveStopSweepCap,
-		Stagnated:        stop == solveStopStagnation,
-		TermCount:        len(self.terms),
-		DroppedNodeCount: self.droppedNodeCount,
-		DroppedTermCount: self.droppedTermCount,
-		nodeIdIndexes:    make(map[string]int, len(self.resultOrder)),
+		Nodes:               make([]NodeResult, len(self.resultOrder)),
+		Excluded:            []string{},
+		Sweeps:              sweeps,
+		Converged:           stop != solveStopSweepCap,
+		Stagnated:           stop == solveStopStagnation,
+		TermCount:           len(self.terms),
+		DroppedNodeCount:    self.droppedNodeCount,
+		DroppedTermCount:    self.droppedTermCount,
+		DroppedFarTermCount: self.droppedFarTermCount,
+		nodeIdIndexes:       make(map[string]int, len(self.resultOrder)),
 	}
 
 	// the network's residuals over the terms of the final solve, each term
@@ -325,7 +345,7 @@ func (self *problem) result(sweeps []int, stop solveStop) *Result {
 			for k := self.sourceStarts[i]; k < self.sourceStarts[i+1]; k += 1 {
 				term := &self.terms[k]
 				if used(term) {
-					residual := surfaceKm(self.positions[i], self.positions[term.target]) - self.impliedKm(term)
+					residual := self.lossResidual(surfaceKm(self.positions[i], self.positions[term.target]) - self.impliedKm(term))
 					partial += residual * residual
 				}
 			}
@@ -336,7 +356,7 @@ func (self *problem) result(sweeps []int, stop solveStop) *Result {
 			for k := self.sourceStarts[i]; k < self.sourceStarts[i+1]; k += 1 {
 				term := &self.terms[k]
 				if used(term) {
-					residual := surfaceKm(self.frames[i].origin, self.frames[term.target].origin) - self.impliedKm(term)
+					residual := self.lossResidual(surfaceKm(self.frames[i].origin, self.frames[term.target].origin) - self.impliedKm(term))
 					partial += residual * residual
 				}
 			}
@@ -387,6 +407,7 @@ func (self *problem) nodeResult(i int, used func(term *problemTerm) bool) NodeRe
 		Position:        self.positions[i].latLon(),
 		Correction:      self.corrections[i],
 		LastStepKm:      self.lastStepLengths[i],
+		AccessOffsetMs:  self.accessOffsetsMs[i],
 		Q:               self.q[i],
 		Excluded:        self.excluded[i],
 		SourceTermCount: int(self.sourceStarts[i+1] - self.sourceStarts[i]),
@@ -397,8 +418,8 @@ func (self *problem) nodeResult(i int, used func(term *problemTerm) bool) NodeRe
 	measure := func(term *problemTerm) {
 		other := term.other(i)
 		impliedKm := self.impliedKm(term)
-		residual := surfaceKm(self.positions[i], self.positions[other]) - impliedKm
-		genesisResidual := surfaceKm(self.frames[i].origin, self.positions[other]) - impliedKm
+		residual := self.lossResidual(surfaceKm(self.positions[i], self.positions[other]) - impliedKm)
+		genesisResidual := self.lossResidual(surfaceKm(self.frames[i].origin, self.positions[other]) - impliedKm)
 		sumSquares += residual * residual
 		genesisSumSquares += genesisResidual * genesisResidual
 		termCount += 1

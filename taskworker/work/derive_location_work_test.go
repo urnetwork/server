@@ -82,9 +82,12 @@ func deriveTestSettings() *solve.Settings {
 	return settings
 }
 
-// The whole-millisecond round trip the settings imply between two points.
+// The whole-millisecond round trip the settings imply between two points,
+// rounded up as the wire rounds it (connect's extenderProbeRttMs), so a
+// stored round trip is never shorter than the one measured and stays an upper
+// bound on the distance.
 func deriveTestRttMs(settings *solve.Settings, from solve.LatLon, to solve.LatLon) int {
-	return int(math.Round(solve.DistanceKm(from, to)/settings.KmPerMs + settings.OverheadMs))
+	return int(math.Ceil(solve.DistanceKm(from, to)/settings.KmPerMs + settings.OverheadMs))
 }
 
 // A place's coordinates as the solver takes them.
@@ -205,7 +208,8 @@ func TestDeriveRefusalReasonsCountAgainstTheirParties(t *testing.T) {
 }
 
 // Samples aggregate per ordered pair (§5.1): the two directions of a pair are
-// two terms, each the median of its own source's samples.
+// two terms, each the least of its own source's samples (the default
+// aggregate, the tightest bound the pair's samples give).
 func TestDeriveInputsAggregatePerOrderedPair(t *testing.T) {
 	settings := solve.DefaultSettings()
 	provider := server.NewId()
@@ -240,10 +244,9 @@ func TestDeriveInputsAggregatePerOrderedPair(t *testing.T) {
 		terms[[2]string{term.Source, term.Target}] = term
 	}
 	connect.AssertEqual(t, len(terms), 3)
-	connect.AssertEqual(t, terms[[2]string{a, b}], solve.Term{Source: a, Target: b, RttMs: 12, Samples: 3})
+	connect.AssertEqual(t, terms[[2]string{a, b}], solve.Term{Source: a, Target: b, RttMs: 10, Samples: 3})
 	connect.AssertEqual(t, terms[[2]string{b, a}], solve.Term{Source: b, Target: a, RttMs: 20, Samples: 1})
-	// the median of an even count is the mean of the middle two
-	connect.AssertEqual(t, terms[[2]string{p, a}], solve.Term{Source: p, Target: a, RttMs: 6.5, Samples: 2})
+	connect.AssertEqual(t, terms[[2]string{p, a}], solve.Term{Source: p, Target: a, RttMs: 5, Samples: 2})
 
 	connect.AssertEqual(t, inputs.cosignedPings, 7)
 	connect.AssertEqual(t, inputs.droppedPings, 2)
@@ -750,7 +753,8 @@ func derivePublicationFor(plan *derivePlan, nodeId string) *derivePublication {
 }
 
 // The plan on the synthetic graph: the two providers whose geneses were wrong
-// are placed where their pings say, mapped to their true cities, and reported
+// are placed where their pings say -- within the room their bounds leave the
+// truth -- mapped to their true cities, and reported
 // as crossing the region and the country lines; a warm start from the plan's
 // own rows reaches the same answer. With the containment terms on, the same
 // crossing costs the solve (§5.2) and the providers stop short of it. The
@@ -794,9 +798,12 @@ func TestPlanDerivationOnASyntheticGraph(t *testing.T) {
 		}
 		errorKm := solve.DistanceKm(publication.nodeResult.Position, graph.truth[nodeId])
 		genesisErrorKm := solve.DistanceKm(graph.geneses[nodeId].position, graph.truth[nodeId])
-		t.Logf("%s: genesis %.1f km off, derived %.2f km off; mapped to %s", name, genesisErrorKm, errorKm, publication.mapping.place.City)
-		if !(errorKm < 10) {
-			t.Fatalf("%s: derived %.2f km from the truth", name, errorKm)
+		t.Logf("%s: genesis %.1f km off, derived %.2f km off, uncertainty %.2f km; mapped to %s", name, genesisErrorKm, errorKm, publication.nodeResult.UncertaintyKm, publication.mapping.place.City)
+		// each ping an upper bound (the default loss), the node stops where
+		// its bounds first hold, on the side of its genesis: the truth is
+		// within the room the bounds leave it
+		if !(errorKm <= publication.nodeResult.UncertaintyKm) || !(publication.nodeResult.UncertaintyKm < 50) {
+			t.Fatalf("%s: derived %.2f km from the truth, uncertainty %.2f km", name, errorKm, publication.nodeResult.UncertaintyKm)
 		}
 		connect.AssertEqual(t, publication.mapping.place.City, want.city)
 		connect.AssertEqual(t, publication.mapping.crossedRegion, want.crossedRegion)
@@ -1120,7 +1127,10 @@ func TestDeriveLocationsOnASeededGraph(t *testing.T) {
 			truth := deriveTestCity(t, places, want.geonameId)
 			errorKm := geo.DistanceKm(row.Latitude, row.Longitude, truth.Latitude, truth.Longitude)
 			t.Logf("%s: derived %.2f km from its true city", name, errorKm)
-			if !(errorKm < 10) {
+			// each ping an upper bound, the node stops where its bounds
+			// first hold, short of its city by up to the room they leave
+			// (about 36 km here, TestPlanDerivationOnASyntheticGraph)
+			if !(errorKm < 50) {
 				t.Fatalf("%s: derived %.2f km from its city", name, errorKm)
 			}
 		}

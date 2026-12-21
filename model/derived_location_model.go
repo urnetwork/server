@@ -573,6 +573,95 @@ type DeriveLocationsRun struct {
 	// provider's
 	ExpectedExtenderPeers int `json:"expected_extender_peers"`
 	ExpectedProviderPeers int `json:"expected_provider_peers"`
+
+	// The light-speed check of where providers are listed (connect/GEOMAP.md
+	// §5.9; flag and metric only): the providers it could test, the
+	// extenders it left out as suspect, the providers it flagged, and those
+	// by listed country and the country of their closest extender, at most
+	// the job's LightBoundMaxLabelPairs pairs with the rest added into
+	// other/other (the dashboard's gauge). Absent from a record written
+	// before the check, which reads them as none.
+	LightBoundTested           int                     `json:"light_bound_tested"`
+	LightBoundSuspectExtenders int                     `json:"light_bound_suspect_extenders"`
+	LightBoundFlagged          int                     `json:"light_bound_flagged"`
+	LightBoundFalsified        []DeriveLightBoundCount `json:"light_bound_falsified,omitempty"`
+}
+
+// The providers one derivation flagged as listed in a country light speed
+// rules out (DeriveLocationsRun.LightBoundFalsified): the country they are
+// listed in and the country of the extender they measured the least round
+// trip to, both lower case, or "other" for both past the label bound.
+type DeriveLightBoundCount struct {
+	Listed  string `json:"listed"`
+	Closest string `json:"closest"`
+	Count   int    `json:"count"`
+}
+
+// The label both countries of a DeriveLightBoundCount take past the bound on
+// how many pairs a run names.
+const DeriveLightBoundOtherLabel = "other"
+
+// A provider the last derivation flagged as listed in a country light speed
+// rules out (connect/GEOMAP.md §5.9): at least two independent extenders it
+// pinged are farther from every city of that country than light travels in
+// its round trip to them. A flag moves and excludes nothing; it is the
+// evidence an operator acts on. Its countries are lower case.
+type DeriveLightBoundFlag struct {
+	ClientId server.Id `json:"client_id"`
+	// the country the provider is listed in: a fresh probe's, else its
+	// lookup's
+	Listed string `json:"listed"`
+	// the country of the extender it measured the least round trip to
+	Closest string `json:"closest"`
+	// the independent extenders that rule the listed country out, and the
+	// least round trip among all its pings
+	Extenders  int     `json:"extenders"`
+	LeastRttMs float64 `json:"least_rtt_ms"`
+}
+
+// The last derivation's flags, kept whole under one key, which each run
+// replaces: a flag holds only while the run that raised it is the latest.
+const DeriveLightBoundFlagsRedisKey = "derive_locations.light_bound_flags"
+
+// The flags of one run as they are stored.
+type deriveLightBoundFlags struct {
+	RunTime time.Time               `json:"run_time"`
+	Flags   []*DeriveLightBoundFlag `json:"flags"`
+}
+
+// Replaces the stored flags with a run's (none included), kept as long as the
+// run history (deriveLocationsRunsTtl).
+func SetDeriveLightBoundFlags(ctx context.Context, runTime time.Time, flags []*DeriveLightBoundFlag) {
+	if flags == nil {
+		flags = []*DeriveLightBoundFlag{}
+	}
+	flagsJson, err := json.Marshal(&deriveLightBoundFlags{
+		RunTime: runTime.UTC(),
+		Flags:   flags,
+	})
+	if err != nil {
+		panic(err)
+	}
+	server.Redis(ctx, func(client server.RedisClient) {
+		server.Raise(client.Set(ctx, DeriveLightBoundFlagsRedisKey, flagsJson, deriveLocationsRunsTtl).Err())
+	})
+}
+
+// The flags of the last run that stored any, and its time; ok is false when
+// none are stored or they cannot be read.
+func GetDeriveLightBoundFlags(ctx context.Context) (runTime time.Time, flags []*DeriveLightBoundFlag, ok bool) {
+	server.Redis(ctx, func(client server.RedisClient) {
+		value, err := client.Get(ctx, DeriveLightBoundFlagsRedisKey).Result()
+		if err != nil {
+			return
+		}
+		stored := &deriveLightBoundFlags{}
+		if json.Unmarshal([]byte(value), stored) != nil {
+			return
+		}
+		runTime, flags, ok = stored.RunTime, stored.Flags, true
+	})
+	return
 }
 
 // The runs are kept in Redis as a list, newest first. The monitor compares a
@@ -656,13 +745,18 @@ type NetworkExtenderGenesis struct {
 	RegionLocationId  *server.Id
 	CountryLocationId *server.Id
 	AccuracyKm        *float32
+	// the place is an earlier activation's, the directory row having none
+	FromActivationHistory bool
 }
 
 // Each extender's genesis, keyed by extender id, read from its directory row,
 // where every activation writes its place and radius
-// (ActivateNetworkExtender). An extender that is gone, or whose place a
-// revocation's retention cleared (RemoveExpiredNetworkExtenderHistory), is
-// absent.
+// (ActivateNetworkExtender). An extender whose latest activation's lookup
+// placed it nowhere -- which leaves the row's place empty -- stands at the
+// place and radius of its latest activation that did have one
+// (network_extender_activation; B9). An extender
+// that is gone, or whose places a revocation's retention cleared
+// (RemoveExpiredNetworkExtenderHistory), is absent.
 func GetNetworkExtenderGeneses(ctx context.Context, extenderIds []server.Id) map[server.Id]*NetworkExtenderGenesis {
 	geneses := map[server.Id]*NetworkExtenderGenesis{}
 	if len(extenderIds) == 0 {
@@ -694,6 +788,60 @@ func GetNetworkExtenderGeneses(ctx context.Context, extenderIds []server.Id) map
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
 				genesis := &NetworkExtenderGenesis{}
+				server.Raise(result.Scan(
+					&genesis.ExtenderId,
+					&genesis.LocationId,
+					&genesis.CityLocationId,
+					&genesis.RegionLocationId,
+					&genesis.CountryLocationId,
+					&genesis.AccuracyKm,
+				))
+				geneses[genesis.ExtenderId] = genesis
+			}
+		})
+
+		unplacedIds := []server.Id{}
+		for _, extenderId := range extenderIds {
+			if _, ok := geneses[extenderId]; !ok {
+				unplacedIds = append(unplacedIds, extenderId)
+			}
+		}
+		if len(unplacedIds) == 0 {
+			return
+		}
+		result, err = conn.Query(
+			ctx,
+			`
+			SELECT DISTINCT ON (network_extender_activation.extender_id)
+				network_extender_activation.extender_id,
+				network_extender_activation.location_id,
+				network_extender_activation.city_location_id,
+				network_extender_activation.region_location_id,
+				network_extender_activation.country_location_id,
+				network_extender_activation.accuracy_km
+			FROM network_extender_activation
+			INNER JOIN network_extender ON
+				network_extender.extender_id = network_extender_activation.extender_id
+			WHERE
+				network_extender_activation.extender_id = ANY($1) AND
+				(
+					network_extender_activation.location_id IS NOT NULL OR
+					network_extender_activation.city_location_id IS NOT NULL OR
+					network_extender_activation.region_location_id IS NOT NULL OR
+					network_extender_activation.country_location_id IS NOT NULL
+				)
+			ORDER BY
+				network_extender_activation.extender_id,
+				network_extender_activation.activate_time DESC,
+				network_extender_activation.activation_id
+			`,
+			unplacedIds,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				genesis := &NetworkExtenderGenesis{
+					FromActivationHistory: true,
+				}
 				server.Raise(result.Scan(
 					&genesis.ExtenderId,
 					&genesis.LocationId,

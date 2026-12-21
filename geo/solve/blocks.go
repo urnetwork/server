@@ -319,6 +319,9 @@ func (self *problem) uncertaintyKm(i int, used func(term *problemTerm) bool) flo
 	if self.pinned[i] {
 		return 0
 	}
+	if self.settings.Asymmetric && self.settings.AsymmetricSlackWeight == 0 {
+		return self.boundRegionExtentKm(i, used)
+	}
 	terms := self.terms
 	positions := self.positions
 	frame := &self.frames[i]
@@ -364,6 +367,82 @@ func (self *problem) uncertaintyKm(i int, used func(term *problemTerm) bool) flo
 		return math.Inf(1)
 	}
 	return uncertaintyKm
+}
+
+// The directions boundRegionExtentKm looks along, evenly spaced: at 32, a
+// direction is at most 5.6° from any other, so a lens a bound leaves is never
+// missed by more than its width at that angle.
+const uncertaintyDirections = 32
+
+// Node i's uncertainty in km under the upper-bound loss with no slack weight
+// (the default): the farthest the node could lie from its derived position,
+// looking along each of uncertaintyDirections directions, and still meet
+// every weighed bound touching it that `used` keeps and, while it is within
+// its genesis radius of its genesis, stay there. A bound's information is
+// one-sided -- it
+// says how far the node can be from a peer, never how near -- so the
+// Gauss–Newton information of the symmetric loss, which counts only the
+// bounds broken at the end of the solve, says nothing of where the node can
+// be. The region the bounds leave is what does: the node is somewhere in it,
+// and it is wide or narrow by how far each bound has room. A bound or a
+// genesis the derived position still breaks counts as passing through that
+// position, so a node on the edge of what it is allowed can still move along
+// that edge; the genesis radius of a node its bounds moved beyond it is
+// shown wrong, and bounds nothing. Each circle is laid out in the azimuthal equidistant plane at
+// the derived position (tangentFrame.offsetTo), exact in its distance from
+// the node and close to the circle on the sphere within the few hundred km
+// that decide a city. With no weighed bound it is the genesis radius, as the
+// symmetric loss gives.
+func (self *problem) boundRegionExtentKm(i int, used func(term *problemTerm) bool) float64 {
+	frame := newTangentFrame(self.positions[i].latLon())
+	// each circle as its center's offset from the node, and its radius
+	type circle struct {
+		center   Offset
+		radiusKm float64
+	}
+	circles := []circle{}
+	add := func(center vec3, radiusKm float64) {
+		offset := frame.offsetTo(center)
+		circles = append(circles, circle{center: offset, radiusKm: max(radiusKm, offset.LengthKm())})
+	}
+	// the genesis radius bounds the room only while the node is within it: a
+	// node its bounds moved out of its genesis radius has shown that radius
+	// wrong
+	if genesisOffset := frame.offsetTo(self.frames[i].origin); genesisOffset.LengthKm() <= self.radiiKm[i] {
+		add(self.frames[i].origin, self.radiiKm[i])
+	}
+	pricing := self.pingPricing()
+	bound := func(term *problemTerm) {
+		if term.weight == 0 || !used(term) {
+			return
+		}
+		add(self.positions[term.other(i)], pricing.impliedKm(term.rttMsOrImpliedKm))
+	}
+	for k := self.sourceStarts[i]; k < self.sourceStarts[i+1]; k += 1 {
+		bound(&self.terms[k])
+	}
+	for _, k := range self.incoming[self.incomingStarts[i]:self.incomingStarts[i+1]] {
+		bound(&self.terms[k])
+	}
+
+	extentKm := 0.0
+	for d := 0; d < uncertaintyDirections; d += 1 {
+		sinAngle, cosAngle := math.Sincos(2 * math.Pi * float64(d) / uncertaintyDirections)
+		// along the direction, the node leaves the first circle it leaves:
+		// |s·u − c|² = R² at s = b + √(b² + R² − |c|²), b = c·u, and the root
+		// is real and not negative since |c| ≤ R
+		exitKm := math.Inf(1)
+		for _, c := range circles {
+			b := c.center.NorthKm*cosAngle + c.center.EastKm*sinAngle
+			lengthSquared := c.center.NorthKm*c.center.NorthKm + c.center.EastKm*c.center.EastKm
+			exitKm = min(exitKm, b+math.Sqrt(max(0, b*b+c.radiusKm*c.radiusKm-lengthSquared)))
+		}
+		extentKm = max(extentKm, exitKm)
+	}
+	if math.IsNaN(extentKm) || math.IsInf(extentKm, 0) {
+		return math.Inf(1)
+	}
+	return extentKm
 }
 
 // The calibration and loss terms used throughout one pricing pass for a block.
@@ -454,6 +533,26 @@ func (self pingLoss) cost(impliedKm float64, weight float64, residualKm float64)
 // Prices a ping with the current loss settings outside a block.
 func (self *problem) pingCost(impliedKm float64, weight float64, residualKm float64) float64 {
 	return newPingLoss(self.settings).cost(impliedKm, weight, residualKm)
+}
+
+// A ping's residual as its loss sees it: the slack side of an asymmetric term
+// -- a round trip longer than the geometry needs -- scaled by
+// √AsymmetricSlackWeight, so that its square, weighed, is the term's cost
+// below the Huber threshold. With the default slack weight of 0 it is the
+// distance by which the geometry breaks the ping's upper bound, and 0 while
+// the bound holds: a ping that only overstates a distance is no error.
+func (self pingLoss) residual(residualKm float64) float64 {
+	if self.asymmetric && residualKm < 0 {
+		return residualKm * math.Sqrt(self.asymmetricSlackWeight)
+	}
+	return residualKm
+}
+
+// A ping's residual d(p_s, p_t) − d̂_st as the loss sees it (pingLoss.residual),
+// with the current loss settings: what every residual the solve reports, and
+// every reputation statistic it scores, is made of.
+func (self *problem) lossResidual(residualKm float64) float64 {
+	return newPingLoss(self.settings).residual(residualKm)
 }
 
 // The containment terms of node i at the given hinges, those it has enabled.

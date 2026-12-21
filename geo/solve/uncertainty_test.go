@@ -14,7 +14,7 @@ import (
 // east alone narrow the east and leave the north at the genesis radius, so
 // the uncertainty stays 100 km; pings both ways give 1/√(w + v) along each.
 func TestUncertaintyKmIsTheLeastInformedDirection(t *testing.T) {
-	settings := DefaultSettings()
+	settings := symmetricSettings()
 	settings.ReputationRounds = 1
 	settings.LambdaRegion = 0
 	settings.LambdaCountry = 0

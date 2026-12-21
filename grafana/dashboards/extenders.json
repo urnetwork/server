@@ -3530,6 +3530,63 @@
    "description": "Each derivation's peak heap over its read of the day and its solve, the planner's projection of the next, and MaxSolveBytes, over time (GEOMAP \u00a75.3, \"Scale\"). The aggregation keeps a bounded reservoir of samples per ordered pair, so the heap follows the pairs, not the pings. A projection climbing toward the budget is the fleet outgrowing the host's memory; SIGNALS.md \u00a72.19c finds it at 80 %."
   },
   {
+   "id": 195,
+   "type": "timeseries",
+   "title": "providers flagged by light speed",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "warp-mimir"
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 24,
+    "x": 0,
+    "y": 127
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "decimals": 0,
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 12,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none",
+       "group": "A"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "warp-mimir"
+     },
+     "expr": "max by (listed, closest) (urnetwork_stats_derive_light_bound_falsified{env=\"$env\"})",
+     "refId": "A",
+     "legendFormat": "listed {{listed}}, closest {{closest}}"
+    }
+   ],
+   "description": "Providers each derivation flagged as listed in a country that light speed rules out (\u00a75.9): at least two independent extenders they pinged are farther from every city of that country than light travels in the round trip, past the extender's genesis radius and 300 km of slack, and none of those extenders rules out so many providers that it is suspect itself. By the listed country and the country of the provider's closest extender; at most 20 pairs, the rest as other/other. A flag moves and excludes nothing (owner, 2026-12-21): a rising pair is a fleet listed where it cannot be, or an egress that leaves elsewhere than the device sits, for an operator to look at."
+  },
+  {
    "id": 62,
    "type": "row",
    "title": "activations",
@@ -3538,7 +3595,7 @@
     "h": 1,
     "w": 24,
     "x": 0,
-    "y": 127
+    "y": 135
    },
    "panels": []
   },
@@ -3554,7 +3611,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 128
+    "y": 136
    },
    "fieldConfig": {
     "defaults": {
@@ -3611,7 +3668,7 @@
     "h": 8,
     "w": 12,
     "x": 12,
-    "y": 128
+    "y": 136
    },
    "fieldConfig": {
     "defaults": {
@@ -3669,7 +3726,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 136
+    "y": 144
    },
    "fieldConfig": {
     "defaults": {
@@ -3726,7 +3783,7 @@
     "h": 8,
     "w": 12,
     "x": 12,
-    "y": 136
+    "y": 144
    },
    "fieldConfig": {
     "defaults": {
@@ -3783,7 +3840,7 @@
     "h": 8,
     "w": 24,
     "x": 0,
-    "y": 144
+    "y": 152
    },
    "fieldConfig": {
     "defaults": {
@@ -3837,7 +3894,7 @@
     "h": 1,
     "w": 24,
     "x": 0,
-    "y": 152
+    "y": 160
    },
    "panels": []
   },
@@ -3853,7 +3910,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 153
+    "y": 161
    },
    "fieldConfig": {
     "defaults": {
@@ -3910,7 +3967,7 @@
     "h": 8,
     "w": 12,
     "x": 12,
-    "y": 153
+    "y": 161
    },
    "fieldConfig": {
     "defaults": {
@@ -3967,7 +4024,7 @@
     "h": 9,
     "w": 12,
     "x": 0,
-    "y": 161
+    "y": 169
    },
    "fieldConfig": {
     "defaults": {
@@ -4015,7 +4072,7 @@
     "h": 9,
     "w": 12,
     "x": 12,
-    "y": 161
+    "y": 169
    },
    "fieldConfig": {
     "defaults": {
@@ -4072,7 +4129,7 @@
     "h": 8,
     "w": 8,
     "x": 0,
-    "y": 170
+    "y": 178
    },
    "fieldConfig": {
     "defaults": {
@@ -4129,7 +4186,7 @@
     "h": 8,
     "w": 8,
     "x": 8,
-    "y": 170
+    "y": 178
    },
    "fieldConfig": {
     "defaults": {
@@ -4186,7 +4243,7 @@
     "h": 8,
     "w": 8,
     "x": 16,
-    "y": 170
+    "y": 178
    },
    "fieldConfig": {
     "defaults": {
@@ -4240,7 +4297,7 @@
     "h": 1,
     "w": 24,
     "x": 0,
-    "y": 178
+    "y": 186
    },
    "panels": []
   },
@@ -4256,7 +4313,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 179
+    "y": 187
    },
    "fieldConfig": {
     "defaults": {
@@ -4319,7 +4376,7 @@
     "h": 1,
     "w": 24,
     "x": 0,
-    "y": 187
+    "y": 195
    },
    "panels": []
   },
@@ -4335,7 +4392,7 @@
     "h": 5,
     "w": 6,
     "x": 0,
-    "y": 188
+    "y": 196
    },
    "fieldConfig": {
     "defaults": {
@@ -4389,7 +4446,7 @@
     "h": 5,
     "w": 6,
     "x": 6,
-    "y": 188
+    "y": 196
    },
    "fieldConfig": {
     "defaults": {
@@ -4443,7 +4500,7 @@
     "h": 5,
     "w": 6,
     "x": 12,
-    "y": 188
+    "y": 196
    },
    "fieldConfig": {
     "defaults": {
@@ -4497,7 +4554,7 @@
     "h": 5,
     "w": 6,
     "x": 18,
-    "y": 188
+    "y": 196
    },
    "fieldConfig": {
     "defaults": {
@@ -4551,7 +4608,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 193
+    "y": 201
    },
    "fieldConfig": {
     "defaults": {
@@ -4608,7 +4665,7 @@
     "h": 8,
     "w": 12,
     "x": 12,
-    "y": 193
+    "y": 201
    },
    "fieldConfig": {
     "defaults": {
@@ -4665,7 +4722,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 201
+    "y": 209
    },
    "fieldConfig": {
     "defaults": {
@@ -4740,7 +4797,7 @@
     "h": 8,
     "w": 12,
     "x": 12,
-    "y": 201
+    "y": 209
    },
    "fieldConfig": {
     "defaults": {
@@ -4806,7 +4863,7 @@
     "h": 8,
     "w": 24,
     "x": 0,
-    "y": 209
+    "y": 217
    },
    "fieldConfig": {
     "defaults": {
@@ -4860,7 +4917,7 @@
     "h": 1,
     "w": 24,
     "x": 0,
-    "y": 217
+    "y": 225
    },
    "panels": []
   },
@@ -4876,7 +4933,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 218
+    "y": 226
    },
    "fieldConfig": {
     "defaults": {
@@ -4933,7 +4990,7 @@
     "h": 8,
     "w": 12,
     "x": 12,
-    "y": 218
+    "y": 226
    },
    "fieldConfig": {
     "defaults": {
@@ -5005,7 +5062,7 @@
     "h": 1,
     "w": 24,
     "x": 0,
-    "y": 226
+    "y": 234
    },
    "panels": []
   },
@@ -5021,7 +5078,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 227
+    "y": 235
    },
    "fieldConfig": {
     "defaults": {
@@ -5087,7 +5144,7 @@
     "h": 8,
     "w": 12,
     "x": 12,
-    "y": 227
+    "y": 235
    },
    "fieldConfig": {
     "defaults": {

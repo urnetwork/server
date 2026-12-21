@@ -28,9 +28,10 @@ func rttFor(settings *Settings, distanceKm float64) float64 {
 }
 
 // Settings that solve to a tight tolerance and leave reputation out, for the
-// tests with a closed-form answer.
+// tests with a closed-form answer: the closed forms of the symmetric squares
+// (symmetricSettings).
 func preciseSettings() *Settings {
-	settings := DefaultSettings()
+	settings := symmetricSettings()
 	settings.ReputationRounds = 1
 	settings.MaxIterations = 2000
 	settings.MinStepKm = 1e-10
@@ -235,11 +236,17 @@ func TestSolveRobustTerms(t *testing.T) {
 	plainKm := v * (impliedKm - d0Km) / (w + v)
 	assertNear(t, "plain", solveAway(preciseSettings()), plainKm, 1e-6)
 
-	// Asymmetric: a slack residual weighs α·v.
+	// Asymmetric: a slack residual weighs α·v, with a slack weight above the
+	// default 0, under which a slack round trip moves nothing. The node's
+	// access delay (accessOffsetMs) first takes off what its round trip has
+	// beyond the farthest its genesis radius allows, D0 + r, so d̂ is D0 + r.
 	asymmetric := preciseSettings()
 	asymmetric.Asymmetric = true
+	asymmetric.AsymmetricSlackWeight = 0.25
 	alpha := asymmetric.AsymmetricSlackWeight
-	asymmetricKm := alpha * v * (impliedKm - d0Km) / (w + alpha*v)
+	boundKm := d0Km + radiusKm
+	vBound := float64(float32(samples / (boundKm * boundKm)))
+	asymmetricKm := alpha * vBound * (boundKm - d0Km) / (w + alpha*vBound)
 	assertNear(t, "asymmetric", solveAway(asymmetric), asymmetricKm, 1e-6)
 
 	// Huber: past the threshold c the cost is v·d̂²·(2c|u| − c²) with
@@ -409,7 +416,7 @@ func TestSolveLeavesSettingsAlone(t *testing.T) {
 // still when the solve stopped, a residual below genesis, and no cap on the
 // distance moved.
 func TestPublishable(t *testing.T) {
-	settings := DefaultSettings()
+	settings := symmetricSettings()
 	improved := NodeResult{PingCount: 3, PeerCount: 3, ResidualKm: 4, GenesisResidualKm: 9}
 	for _, test := range []struct {
 		name string
@@ -444,7 +451,7 @@ func TestPublishable(t *testing.T) {
 	// that are not on one line. Its genesis still pulls it by w/(w + Σv) of
 	// the error along its least measured direction, which 50 samples a term
 	// keep under a km.
-	solveSettings := DefaultSettings()
+	solveSettings := symmetricSettings()
 	solveSettings.ReputationRounds = 1
 	truth := []LatLon{
 		onEquator(0),
@@ -485,7 +492,7 @@ func TestPublishable(t *testing.T) {
 // gate is what refuses it, as few peers. A third peer off the line breaks the
 // tie: from the same genesis the node settles where it is, and publishes.
 func TestPublishRefusesTwoPeers(t *testing.T) {
-	settings := DefaultSettings()
+	settings := symmetricSettings()
 	// exact anchors and no reputation: only the pings move the node
 	settings.GenesisMinRadiusKm = 0
 	settings.ReputationRounds = 1
@@ -699,7 +706,7 @@ func stiffPairNetwork(settings *Settings) *syntheticNetwork {
 // the pair settled in a wrong arrangement 72 km off, which no later sweep
 // undid.
 func TestSolveKeepsStiffPairsApart(t *testing.T) {
-	settings := DefaultSettings()
+	settings := symmetricSettings()
 	network := stiffPairNetwork(settings)
 	pair := [2]int{11, 14}
 	if gapKm := DistanceKm(network.truth[pair[0]], network.truth[pair[1]]); !(gapKm < 100) {

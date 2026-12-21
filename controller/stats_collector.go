@@ -55,6 +55,7 @@ package controller
 //	urnetwork_stats_derive_excluded_sources          sources the last derivation excluded on reputation (redis, written by the derivation)
 //	urnetwork_stats_derive_residual_km               the last derivation's RMS ping residual {at} (redis, written by the derivation)
 //	urnetwork_stats_derive_last_run_seconds          unix time of the last derivation (redis, written by the derivation)
+//	urnetwork_stats_derive_light_bound_falsified     providers the last derivation flagged as listed in a country light speed rules out {listed, closest} (redis, written by the derivation)
 //
 // the extender restart gauges are internal (connect/EXTENDER.md G3) and are
 // read only by grafana/dashboards/extenders.json:
@@ -638,6 +639,19 @@ var statsDeriveResidualKmGauge = newStatsGaugeVec(
 var statsDeriveLastRunSecondsGauge = newStatsGauge(
 	"derive_last_run_seconds",
 	"Unix time of the last derivation",
+)
+
+// The providers the last derivation flagged as listed in a country light
+// speed rules out (GEOMAP §5.9; taskworker/work derive_location_light_bound.go),
+// by the country they are listed in and the country of the extender they
+// measured the least round trip to. The run names at most
+// LightBoundMaxLabelPairs pairs and adds the rest into other/other, so the
+// label set stays bounded. A flag moves and excludes nothing.
+var statsDeriveLightBoundFalsifiedGauge = newStatsGaugeVec(
+	"derive_light_bound_falsified",
+	"Providers the last derivation flagged as listed in a country that light speed rules out from at least two independent extenders, by listed country and the country of their closest extender (flagged only, never moved or excluded); past the run's bound on pairs, other/other",
+	"listed",
+	"closest",
 )
 
 // The derive job's capacity (GEOMAP §5.3, "Scale"; SIGNALS.md §2.19c,
@@ -1486,7 +1500,30 @@ func statsRefreshDerivedLocations(ctx context.Context) {
 			{labelValues: []string{"budget"}, value: float64(run.MaxSolveBytes)},
 		})
 		statsDeriveIngestSecondsGauge.set(run.IngestSeconds)
+		statsDeriveLightBoundFalsifiedGauge.replace(statsDeriveLightBoundValues(run.LightBoundFalsified))
 	}
+}
+
+// The light-speed gauge's series from a run's counts: one per (listed,
+// closest) pair the run named, a pair named twice added up. A run before the
+// check names none, which leaves the gauge with no series. Pure.
+func statsDeriveLightBoundValues(counts []model.DeriveLightBoundCount) []statsLabeledValue {
+	values := []statsLabeledValue{}
+	keyIndexes := map[string]int{}
+	for _, count := range counts {
+		labelValues := []string{count.Listed, count.Closest}
+		key := statsLabelKey(labelValues)
+		if index, ok := keyIndexes[key]; ok {
+			values[index].value += float64(count.Count)
+			continue
+		}
+		keyIndexes[key] = len(values)
+		values = append(values, statsLabeledValue{
+			labelValues: labelValues,
+			value:       float64(count.Count),
+		})
+	}
+	return values
 }
 
 // statsRefreshChain publishes the epoch's alpha accumulators and the staked
