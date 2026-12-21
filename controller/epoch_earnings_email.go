@@ -74,9 +74,8 @@ func (self *EpochEarningsTemplate) PointsText() string {
 	return text
 }
 
-// SharePercent is the network's share of the current block
-// (snEpochShareText): "<0.01%" for a share under one basis point that paid
-// an amount, never 0.
+// The network's share of the current block (snEpochShareText): "<0.01%"
+// for a share under one basis point that paid an amount, never 0.
 func (self *EpochEarningsTemplate) SharePercent() string {
 	return snEpochShareText(self.ShareBps, self.UnclaimedRao)
 }
@@ -111,8 +110,8 @@ func (self *EpochEarningsTemplate) HasUnclaimed() bool {
 	return self.HasWallet && (0 < self.ShareBps || (self.UnclaimedRao != nil && 0 < self.UnclaimedRao.Sign()))
 }
 
-// AlphaText is the claimable amount as "3.2410 SN25α" (snAlphaText), or ""
-// when the pool total was not readable.
+// The claimable amount as "3.2410 SN25α" (snAlphaText), or "" when the pool
+// total was not readable.
 func (self *EpochEarningsTemplate) AlphaText() string {
 	if self.UnclaimedRao == nil || self.UnclaimedRao.Sign() <= 0 {
 		return ""
@@ -120,8 +119,8 @@ func (self *EpochEarningsTemplate) AlphaText() string {
 	return snAlphaText(self.UnclaimedRao)
 }
 
-// snEpochShareText renders a network's share of an epoch's pool, as the sdk's
-// FormatEpochShare does for the apps:
+// A network's share of an epoch's pool, as the sdk's FormatEpochShare shows
+// it in the apps:
 //   - "0.71%" from its basis points;
 //   - "<0.01%" for a share under one basis point that paid an amount. A
 //     settlement v2 share is rounded down to whole basis points
@@ -139,10 +138,10 @@ func snEpochShareText(shareBps int, amountRao *big.Int) string {
 	}
 }
 
-// snAlphaText renders rao as SN25α with four decimals, "3.2410 SN25α", as the
-// sdk's FormatAlpha does for the apps. An amount under 0.0001 α that is not
-// zero shows its exact digits instead, "0.00004 SN25α", so a nonzero amount
-// never reads as zero.
+// Rao as SN25α with four decimals, "3.2410 SN25α", as the sdk's FormatAlpha
+// shows it in the apps. An amount under 0.0001 α that is not zero shows its
+// exact digits instead, "0.00004 SN25α", so a nonzero amount never reads as
+// zero.
 func snAlphaText(rao *big.Int) string {
 	alpha := new(big.Rat).SetFrac(rao, big.NewInt(snRaoPerAlpha))
 	// 1e-4 alpha, the step of four decimals
