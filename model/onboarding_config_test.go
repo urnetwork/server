@@ -405,7 +405,9 @@ func TestOnboardingRegistryFile(t *testing.T) {
 
 // TestReengagementConfigFile parses config/main/reengagement.yml, when there is
 // one: every highlight's dates parse, and the comeback offer keeps its
-// accepted shape.
+// accepted shape. The offer is 20% off the first month from 2026-12-22 (owner
+// 2026-12-21, growth guardrail G8 "Cap at 20%, welcome offer aside"; config
+// 83da210), 50% before, and its W test goes on as reengage_winback_2.
 func TestReengagementConfigFile(t *testing.T) {
 	root := os.Getenv("URNETWORK_CONFIG_ROOT")
 	if root == "" {
@@ -435,20 +437,27 @@ func TestReengagementConfigFile(t *testing.T) {
 		return
 	}
 	connect.AssertEqual(t, PlanMonthly, w.Plan)
-	connect.AssertEqual(t, 50, w.PercentOff)
+	connect.AssertEqual(t, 20, w.PercentOff)
 	connect.AssertEqual(t, 14, w.ValidityDays)
-	connect.AssertEqual(t, "winback_monthly_50", w.StripeCouponId)
+	// a coupon of its own for 20%: the server never edits a coupon, and codes
+	// already sent on winback_monthly_50 run out on their own
+	connect.AssertEqual(t, "winback_monthly_20", w.StripeCouponId)
 	// a store's handle may be empty (no offer on that store: Google Play's
 	// waits for a Play release whose app selects the offer only when the plan
-	// response carries it); a set one is the store's offer
+	// response carries it, and the App Store's for a 20% win-back offer in App
+	// Store Connect); a set one is the store's 20% offer, never the 50% one
 	if w.PlayOfferTag != "" {
-		connect.AssertEqual(t, "winback-monthly-50", w.PlayOfferTag)
+		connect.AssertEqual(t, "winback-monthly-20", w.PlayOfferTag)
 	}
 	if w.AppleOfferId != "" {
-		connect.AssertEqual(t, "winback_monthly_50", w.AppleOfferId)
+		connect.AssertEqual(t, "winback_monthly_20", w.AppleOfferId)
 	}
 	if w.AppleOfferUrl != "" {
+		// the link comes with its offer's identifier, is of the documented
+		// form, and is not the 50% offer's (Apple ID 6836386014)
+		connect.AssertEqual(t, true, w.AppleOfferId != "")
 		connect.AssertEqual(t, w.AppleOfferUrl, c.WinbackAppleOfferUrl())
+		connect.AssertEqual(t, false, w.AppleOfferUrl == AppleWinbackOfferUrlPrefix+"6836386014")
 	}
 	welcomePercentOff := 25
 	if data, err := os.ReadFile(filepath.Join(root, "main", "onboarding.yml")); err == nil {
@@ -465,19 +474,53 @@ func TestReengagementConfigFile(t *testing.T) {
 		enabled.WinbackOffer.Enabled = true
 		connect.AssertEqual(t, "", enabled.winbackOfferRefusal(welcomePercentOff, tiers))
 	}
-	// the W experiment: a holdout, and the mailed split offer against none
-	var winback *OnboardingExperiment
+	// the W experiment: a holdout, and the mailed split offer against none.
+	// reengage_winback_1, whose offer arm was 50%, stops at 2026-12-22 and
+	// reengage_winback_2 goes on from then with the same arms and the 20%
+	// offer, so the two are read apart
+	winbacks := map[string]*OnboardingExperiment{}
 	for _, e := range c.Experiments {
 		if e.Surface == ExperimentSurfaceReengagementWinback {
-			winback = e
+			winbacks[e.Id] = e
 		}
 	}
-	if winback == nil {
+	if len(winbacks) == 0 {
 		t.Fatal("winback_offer is configured without the W experiment")
 	}
-	connect.AssertEqual(t, 20.0, winback.Allocation[ExperimentVariantHoldout])
-	connect.AssertEqual(t, winback.Allocation[reengagement.ArmControl], winback.Allocation[reengagement.ArmOffer])
-	connect.AssertEqual(t, 80.0, winback.Allocation[reengagement.ArmControl]+winback.Allocation[reengagement.ArmOffer])
+	for _, winback := range winbacks {
+		connect.AssertEqual(t, 20.0, winback.Allocation[ExperimentVariantHoldout])
+		connect.AssertEqual(t, winback.Allocation[reengagement.ArmControl], winback.Allocation[reengagement.ArmOffer])
+		connect.AssertEqual(t, 80.0, winback.Allocation[reengagement.ArmControl]+winback.Allocation[reengagement.ArmOffer])
+		connect.AssertEqual(t, "pro_restart_30d", winback.PrimaryMetric)
+	}
+	if winbacks["reengage_winback_1"] == nil || winbacks["reengage_winback_2"] == nil {
+		t.Fatalf("the W tests are %d, want reengage_winback_1 and its successor reengage_winback_2", len(winbacks))
+	}
+	connect.AssertEqual(t, "", winbacks["reengage_winback_2"].Stop)
+	// every W1 scan belongs to exactly one of them: the 50% test up to
+	// 2026-12-22 00:00 UTC, the 20% test from then on
+	for _, scan := range []struct {
+		at time.Time
+		id string
+	}{
+		{time.Date(2026, 12, 21, 23, 59, 0, 0, time.UTC), "reengage_winback_1"},
+		{time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC), "reengage_winback_2"},
+		{time.Date(2026, 12, 22, 2, 30, 0, 0, time.UTC), "reengage_winback_2"},
+		{time.Date(2027, 6, 1, 2, 30, 0, 0, time.UTC), "reengage_winback_2"},
+	} {
+		active := []string{}
+		for id, winback := range winbacks {
+			if winback.Active(scan.at) {
+				active = append(active, id)
+			}
+		}
+		connect.AssertEqual(t, []string{scan.id}, active)
+		a := c.AssignmentForSurface(server.NewId(), ExperimentSurfaceReengagementWinback, scan.at)
+		if a == nil {
+			t.Fatalf("no W test covers the scan at %s", scan.at)
+		}
+		connect.AssertEqual(t, scan.id, a.ExperimentId)
+	}
 }
 
 // Stream L stays 50/50 past 2026-12-02 (owner, 2026-11-15): the checked-in
