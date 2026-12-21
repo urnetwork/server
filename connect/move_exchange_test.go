@@ -133,10 +133,21 @@ func TestExchangeMoverMovesAnIdleClientToTheEmptyHost(t *testing.T) {
 		sentBefore := testutil.ToFloat64(movesSentCounter.WithLabelValues(moveKindAdvisory, moveTriggerBalance, "alpha-edge-0", "alpha-edge-1"))
 		sentBackBefore := testutil.ToFloat64(movesSentCounter.WithLabelValues(moveKindAdvisory, moveTriggerBalance, "alpha-edge-1", "alpha-edge-0"))
 		sampler := &moveExchangeTestCpuSampler{hostCpuBusy: 0.2, hostCores: 4}
-		stopA := startExchangeMover(ctx, envA.exchange, sampler)
+		startedA := make(chan *Mover, 1)
+		stopA := startExchangeMover(ctx, envA.exchange, sampler, func(mover *Mover) {
+			startedA <- mover
+		})
 		defer stopA()
-		stopB := startExchangeMover(ctx, envB.exchange, sampler)
+		stopB := startExchangeMover(ctx, envB.exchange, sampler, nil)
 		defer stopB()
+		var moverA *Mover
+		select {
+		case <-ctx.Done():
+			return
+		case moverA = <-startedA:
+		case <-time.After(30 * time.Second):
+			t.Fatal("the mover did not start")
+		}
 
 		// the mover sends x its move to alpha-edge-1
 		var intent *model.ResidentMoveIntent
@@ -160,6 +171,18 @@ func TestExchangeMoverMovesAnIdleClientToTheEmptyHost(t *testing.T) {
 		// the client was seen on IPv4 only, so the move offers that family's
 		// target alone (D4)
 		connect.AssertEqual(t, residentMoveTestTargets[:1], intent.Targets)
+		// the executor writes the intent before the send returns, and the tick
+		// counts the send after: wait for a tick to end after the intent was
+		// read. Ticks run one at a time, so that is the tick that sent it or
+		// a later one.
+		_, tickEnded := moverA.ticks()
+		select {
+		case <-ctx.Done():
+			return
+		case <-tickEnded:
+		case <-time.After(30 * time.Second):
+			t.Fatal("the mover's tick did not end")
+		}
 		connect.AssertEqual(t, sentBefore+1, testutil.ToFloat64(movesSentCounter.WithLabelValues(moveKindAdvisory, moveTriggerBalance, "alpha-edge-0", "alpha-edge-1")))
 		// y, which declared no moves, got none
 		intentY, err := model.GetResidentMoveIntent(ctx, clientIdY)
@@ -222,7 +245,7 @@ func TestExchangeMoverDrainSwitchReadsTheMoveControl(t *testing.T) {
 
 		env := testing_newPeerDiscoveryEnvWithSettings(ctx, t, residentMoveTestExchangeSettings("alpha-edge-0", nil))
 		defer env.Close()
-		stop := startExchangeMover(ctx, env.exchange, &moveExchangeTestCpuSampler{hostCpuBusy: 0.2, hostCores: 4})
+		stop := startExchangeMover(ctx, env.exchange, &moveExchangeTestCpuSampler{hostCpuBusy: 0.2, hostCores: 4}, nil)
 		defer stop()
 
 		controlCtx, controlCancel := context.WithTimeout(ctx, 10*time.Second)
