@@ -24,9 +24,9 @@
 # second address or 127.0.0.1. Tests create and DROP databases, and a tunnel to
 # a real (prod) database commonly listens on 127.0.0.1:5432. The launcher does
 # not guess which resolver result is safe or rewrite operator-owned aliases: an
-# unmanaged alias, legacy managed block, or existing launcher lock stops startup
-# before host/network/Docker mutation. LOCAL_HOST_IP is a distinct dedicated
-# address.
+# unmanaged alias, a legacy managed block, or (without -f) a held launcher lock
+# stops startup before host/network/Docker mutation. LOCAL_HOST_IP is a
+# distinct dedicated address.
 #
 # Once this launcher exits and restores /etc/hosts, a client that resolves the
 # names again reaches whatever answers next. Public DNS answered 127.0.0.1 (the
@@ -66,12 +66,24 @@
 #   --fresh      wipe the postgres data volume first (forces DB re-init)
 #   --keep-up    leave the containers running after this script exits
 #   -f, --reclaim-stale-hosts
-#                remove a stale /etc/hosts block left by a launcher that died
-#                without cleanup (e.g. at a reboot). Applies only when the
-#                block is exactly this launcher's own mappings, no interface
-#                holds the dedicated address (a live launcher always does),
-#                and this run holds the launcher lock. An unmanaged alias or
-#                any other managed content still stops startup.
+#                take over from whatever holds the local environment:
+#                - a running launcher (the lock's owner, or, when its lock
+#                  files were lost, any run-local.sh process carrying an
+#                  owner nonce) is sent TERM, as Ctrl-C in its terminal
+#                  would, and given up to 60 s to clean up (withdraw
+#                  readiness, restore its hosts block, stop its containers,
+#                  release the lock) and exit. It is never killed: if it does
+#                  not exit, this run stops and says so;
+#                - a lock left behind (no owner file, a malformed one, or one
+#                  naming a process that is gone) is reclaimed at once;
+#                - a stale /etc/hosts block left by a launcher that died
+#                  without cleanup (e.g. at a reboot) is removed, only when
+#                  the block is exactly this launcher's own mappings, no
+#                  interface holds the dedicated address (a live launcher
+#                  always does), and this run holds the launcher lock. An
+#                  unmanaged alias or any other managed content still stops
+#                  startup.
+#                Without -f a held lock stops startup and names -f.
 #   -h, --help   show this help and exit
 
 set -euo pipefail
@@ -124,6 +136,7 @@ OS="$(uname -s)"
 source "$LOCAL_STATE_FILE"
 [[ -f "$LOCAL_SERVICES_FILE" ]] || die "local services helper not found: $LOCAL_SERVICES_FILE"
 source "$LOCAL_SERVICES_FILE"
+local_state_log() { log "$*"; }
 
 WARP_ENV="${WARP_ENV:-local}"
 [[ "$WARP_ENV" == "local" ]] || die "refusing WARP_ENV=$WARP_ENV; the local test stack requires WARP_ENV=local"
@@ -464,6 +477,14 @@ loopback_alias() { # loopback_alias add|del
 
 HOSTS_FILE=/etc/hosts
 RUN_LOCK_DIR=/tmp/urnetwork-server-run-local.lock
+# How long -f waits for a launcher it sent TERM to clean up and exit. Its
+# cleanup restores /etc/hosts and runs `compose down`, which can take tens of
+# seconds.
+RUN_LOCK_TAKEOVER_SECONDS=60
+# How often a running launcher refreshes the times of its lock records and
+# hosts snapshots (local_run_lock_refresh). The macOS temp cleaners delete
+# files untouched for three days, so any interval well below that keeps them.
+RUN_LOCK_HEARTBEAT_SECONDS=3600
 MARKER_BEGIN="# >>> urnetwork local-env (server/local/run-local.sh) >>>"
 MARKER_END="# <<< urnetwork local-env (server/local/run-local.sh) <<<"
 HOSTS_BACKUP=""
@@ -538,6 +559,7 @@ restore_hosts() {
 
 MAIN_PID=$$
 SUDO_KEEPALIVE_PID=""
+LOCK_HEARTBEAT_PID=""
 HOSTS_INSTALLED=0
 HOSTS_BACKUP_RETAIN=0
 ALIAS_ADDED=0
@@ -560,6 +582,9 @@ cleanup() {
   trap - EXIT
   [[ "$CLEANED" == 1 ]] && return
   CLEANED=1
+  if [[ -n "$LOCK_HEARTBEAT_PID" ]]; then
+    kill "$LOCK_HEARTBEAT_PID" 2>/dev/null || true
+  fi
   if [[ "$RUN_LOCK_HELD" == 1 ]]; then
     local_run_attestation_remove "$RUN_LOCK_DIR" "$RUN_LOCK_OWNER" ||
       log "warning: failed to withdraw local launcher readiness from $RUN_LOCK_DIR"
@@ -630,11 +655,43 @@ trap 'exit 143' TERM
 if [[ "$RUN_LOCK_DEFERRED_SIGNAL_STATUS" != 0 ]]; then
   exit "$RUN_LOCK_DEFERRED_SIGNAL_STATUS"
 fi
+if [[ "$RUN_LOCK_HELD" != 1 && "$RECLAIM_STALE_HOSTS" == 1 ]]; then
+  # -f takes over. Stopping the holder can take up to a minute, so it runs
+  # with the ordinary traps: an interrupt here simply ends this run, which
+  # holds nothing yet.
+  log "taking over $RUN_LOCK_DIR (-f)"
+  local_run_lock_stop_holder "$RUN_LOCK_DIR" "$RUN_OWNER_NONCE" "$RUN_LOCK_TAKEOVER_SECONDS" ||
+    die "could not stop the local launcher that holds $RUN_LOCK_DIR (see above)"
+  trap 'defer_lock_signal 129' HUP
+  trap 'defer_lock_signal 130' INT
+  trap 'defer_lock_signal 143' TERM
+  RUN_LOCK_HELD=1
+  if ! local_run_lock_reclaim "$RUN_LOCK_DIR" "$RUN_LOCK_OWNER" "$RUN_OWNER_NONCE"; then
+    RUN_LOCK_HELD=0
+  fi
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  if [[ "$RUN_LOCK_DEFERRED_SIGNAL_STATUS" != 0 ]]; then
+    exit "$RUN_LOCK_DEFERRED_SIGNAL_STATUS"
+  fi
+  if [[ "$RUN_LOCK_HELD" != 1 ]]; then
+    die "could not take over $RUN_LOCK_DIR (see above); inspect it and rerun with -f"
+  fi
+  log "took over $RUN_LOCK_DIR (-f)"
+fi
 if [[ "$RUN_LOCK_HELD" != 1 ]]; then
-  die "another local launcher owns $RUN_LOCK_DIR; inspect it before removing a stale lock"
+  die "another local launcher owns $RUN_LOCK_DIR, or one lost its owner file; rerun with -f to stop that launcher and take over"
 fi
 
 # --- run ---------------------------------------------------------------------
+
+# macOS deletes /tmp and per-user temp files nothing has touched for three
+# days, and a launcher can run longer than that: keep the lock records and
+# the hosts snapshots fresh while it runs (local_run_lock_refresh).
+local_run_lock_heartbeat "$RUN_LOCK_DIR" "$RUN_LOCK_OWNER" "$RUN_LOCK_HEARTBEAT_SECONDS" "$MAIN_PID" \
+  "$HOSTS_BACKUP" "$HOSTS_APPLIED" &
+LOCK_HEARTBEAT_PID=$!
 
 log "vault:    $VAULT_LOCAL"
 log "postgres: $PG_HOST -> $LOCAL_HOST_IP:$PG_PORT  (user=$PG_USER db=$PG_DB)"

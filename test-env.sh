@@ -619,6 +619,7 @@ test_env_validate_launcher() {
         "$redis_port" \
         "$TEST_ENV_HOSTS_MARKER_BEGIN" \
         "$TEST_ENV_HOSTS_MARKER_END"; then
+        local_run_lock_diagnose_lost_owner "$TEST_ENV_RUN_LOCAL_LOCK_DIR"
         test_env_error \
             "launcher-managed local services are not ready; remove legacy aliases only after verifying their owner," \
             "then start ./local/run-local.sh and wait for 'Local environment is up'"
@@ -704,7 +705,18 @@ test_env_configure() {
         fi
         TEST_ENV_HOSTS_FILE="$WARP_TEST_ENV_TEST_HOSTS_FILE"
         TEST_ENV_RUN_LOCAL_LOCK_DIR="$WARP_TEST_ENV_TEST_RUN_LOCAL_LOCK_DIR"
+        # The lost-owner diagnosis then reads a fixed process table, so a test
+        # never reports a launcher that runs on the host.
+        if [[ -n "${WARP_TEST_ENV_TEST_PROCESS_TABLE:-}" ]]; then
+            local_run_process_table() {
+                cat -- "$WARP_TEST_ENV_TEST_PROCESS_TABLE"
+            }
+        fi
     else
+        if [[ -n "${WARP_TEST_ENV_TEST_PROCESS_TABLE:-}" ]]; then
+            test_env_error "WARP_TEST_ENV_TEST_PROCESS_TABLE requires the test-only local-state paths"
+            return 1
+        fi
         TEST_ENV_HOSTS_FILE="/etc/hosts"
         TEST_ENV_RUN_LOCAL_LOCK_DIR="/tmp/urnetwork-server-run-local.lock"
     fi

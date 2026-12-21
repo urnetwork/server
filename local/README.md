@@ -68,9 +68,10 @@ uses `127.0.0.1`: it binds to a distinct dedicated address instead. That alone
 does not make the stack's absence harmless; see
 [Public DNS also answered 127.0.0.1](#public-dns-also-answered-127001).
 The script refuses to run if `LOCAL_HOST_IP` is set to `127.0.0.1`, either
-hostname already has any unmanaged mapping, a legacy managed block remains, or
-another launcher owns `/tmp/urnetwork-server-run-local.lock`. It never tries a
-second resolved address and never silently rewrites an operator-owned entry.
+hostname already has any unmanaged mapping, a legacy managed block remains, or,
+without `-f`, another launcher owns `/tmp/urnetwork-server-run-local.lock`. It
+never tries a second resolved address and never silently rewrites an
+operator-owned entry.
 An alias that happens to reach a database is not sufficient proof: it may be a
 legacy VM route, an independently managed tunnel, or state from a launcher that
 has not finished starting.
@@ -259,6 +260,7 @@ launcher's lock or vault files to make a test run.
 | --- | --- |
 | `--fresh` | Wipe the postgres data volume first (re-runs DB init). |
 | `--keep-up` | Leave the containers running after the script exits. |
+| `-f` | Take over: stop a running launcher, reclaim a lock left behind, and remove a dead launcher's exact hosts block. See [Taking over with -f](#taking-over-with--f). |
 
 ## Configuration (env overrides)
 
@@ -284,20 +286,39 @@ removal and directory removal. `SIGKILL`, host failure, and filesystem errors
 can still leave incomplete state.
 
 Readiness validation rejects an absent owner or an old `v1` token even when
-the containers are healthy. This rejection does not authorize stale-lock
-reclamation: retain the residual state and follow the ownership checks below.
+the containers are healthy. Readers never repair or recreate the records. When
+the lock directory has lost its owner file, `test-env.sh` says whether a
+launcher is still running and points at `run-local.sh -f`.
 
-An empty `/tmp/urnetwork-server-run-local.lock` is not proof that the services
-are unowned. For recovery, first prevent concurrent launcher starts and test
-runs, confirm that the original launcher and its cleanup have ended, and retain
-the lock metadata plus the current hosts, interface, and exact Compose-service
-identities. Recover only the residual mappings, alias, and containers whose
-ownership is established; preserve any ambiguous or unrelated state. Once the
-lock is confirmed abandoned and still empty, use
-`rmdir /tmp/urnetwork-server-run-local.lock`, which refuses unexpected contents.
-Do not recursively delete it or infer abandonment from a missing owner record
-or a PID alone. Start a fresh foreground launcher and wait for `Local
-environment is up` before resuming tests.
+macOS deletes files under `/tmp` whose access, modify and change times are all
+more than three days old (`/usr/libexec/tmp_cleaner`, daily), and per-user
+temporary files on a similar schedule (`dirhelper`). The launcher writes its
+lock records once and can run for days, so while it runs it refreshes the
+times of the lock directory, `owner`, `ready` and its two `/etc/hosts`
+snapshots every hour. It refreshes only while the lock still carries its own
+owner token.
+
+### Taking over with -f
+
+`./local/run-local.sh -f` replaces whatever holds the local environment:
+
+- A running launcher is sent `TERM`: to its process group when it leads one,
+  as Ctrl-C in its terminal would, otherwise to it and its direct children.
+  Its own cleanup then withdraws readiness, restores its hosts block, stops its
+  containers and releases the lock. `-f` waits up to 60 s for it to exit. The
+  launcher is the lock's live owner or, when the owner file is missing,
+  malformed or names a process that is gone, any `run-local.sh` process
+  carrying an owner nonce: a launcher whose lock files were removed under it
+  still holds its hosts block, alias and containers. `-f` never kills a
+  launcher; one that does not exit in time stops `-f` with a message.
+- A lock left behind (no owner file, a malformed one, or one naming a process
+  that is gone) is removed and acquired at once, when it holds only `owner`,
+  `ready` or `ready.pending`. Anything else in it stops `-f`.
+- A dead launcher's exact hosts block is removed as described in the script's
+  help.
+
+Each step is logged. Without `-f`, a held lock stops startup with a message
+that names `-f`.
 
 An isolated portable environment may provision its own disposable PostgreSQL
 and Redis services instead of using this launcher. That workflow must select
@@ -444,8 +465,10 @@ from zsh; do not source `run-local-state.sh` directly into stock zsh.
   Only use `--fresh` to change profiles when the local database contents are
   disposable: it deletes the PostgreSQL data volume and initializes a new one.
 - A refused hosts/lock preflight happens before `--fresh`, loopback, kernel, or
-  Docker mutation. Do not delete a marker or lock merely because its recorded
-  PID looks old. First verify that no `run-local.sh` process and no child
+  Docker mutation. For a held or abandoned lock, rerun with `-f` (see
+  [Taking over with -f](#taking-over-with--f)). For hosts entries `-f` does not
+  reclaim, do not delete a marker merely because a launcher looks gone. First
+  verify that no `run-local.sh` process and no child
   `docker compose ... logs -f` process from any checkout still owns the stack;
   stop and join every owner normally. Then back up `/etc/hosts`, remove the
   complete legacy managed block and any active `local-pg.bringyour.com` or
