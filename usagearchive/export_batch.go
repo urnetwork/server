@@ -37,16 +37,29 @@ type ExportBatchSettings struct {
 	// StatementTimeout is canceled and a lock wait past LockTimeout fails; a
 	// transaction idle past IdleTimeout, or open past TransactionTimeout
 	// (PostgreSQL 17 and later), ends its session. Each fails the export,
-	// which leaves no file.
+	// which keeps the parts it finished before the batch.
 	StatementTimeout   time.Duration
 	LockTimeout        time.Duration
 	IdleTimeout        time.Duration
 	TransactionTimeout time.Duration
+	// a part (export_parts.go) closes at the first batch boundary at which it
+	// holds at least this many rows, and the next batch starts the next part.
+	// A part is what a run keeps when it stops: at its deadline the part in
+	// progress closes too, but a stop inside a batch (a cancel, a crash, a
+	// failed batch) loses the part in progress. Non-positive: a part closes
+	// only at the week's end or the run's deadline.
+	PartRows int64
+	// the statements the exporter counts a week's rows in, each over an equal
+	// slice of the week's contract ids (countWeekRows); non-positive is one
+	CountSlices int
 }
 
 // Batches of at most 2M rows, sized toward 30 s; a batch over 2 minutes
 // pauses the export for 10; PostgreSQL ends a batch's statement at 4 minutes
-// and its transaction at 5.
+// and its transaction at 5. Parts of 20M rows, about 7 minutes of a run at
+// the 50k rows/s of 2026-12-19, so a stop inside a batch costs at most that
+// much, and the week of 2026-11-16 (882M rows) is about 45 files. A week is
+// counted an hour of its ids at a time.
 func DefaultExportBatchSettings() *ExportBatchSettings {
 	return &ExportBatchSettings{
 		MaxRows:            2_000_000,
@@ -58,11 +71,36 @@ func DefaultExportBatchSettings() *ExportBatchSettings {
 		LockTimeout:        30 * time.Second,
 		IdleTimeout:        1 * time.Minute,
 		TransactionTimeout: 5 * time.Minute,
+		PartRows:           20_000_000,
+		CountSlices:        168,
 	}
 }
 
-// The export stopped at a batch boundary at its deadline; it left no file.
+// The export stopped at a batch boundary at its deadline. It keeps the parts
+// it finished (ExportStopped).
 var ErrExportDeadline = errors.New("the export reached its deadline")
+
+// An export that stopped at its deadline, and what it keeps: the week's parts
+// finished so far, the part in progress closed at the stop included. The next
+// export of the week resumes after them. It wraps ErrExportDeadline.
+type ExportStopped struct {
+	Leaf string
+	// the parts kept, of every run, and of this run
+	Parts        int
+	PartsThisRun int
+	// the rows the parts kept hold, and where the next part reads from
+	Rows           int64
+	NextContractId string
+	err            error
+}
+
+func (self *ExportStopped) Error() string {
+	return fmt.Sprintf("%s; %d parts of the week (%d rows, %d parts from this run) are kept, and the next run reads on from %s", self.err, self.Parts, self.Rows, self.PartsThisRun, self.NextContractId)
+}
+
+func (self *ExportStopped) Unwrap() error {
+	return self.err
+}
 
 func (self *ExportSettings) now() time.Time {
 	if self.Clock == nil {
@@ -246,39 +284,80 @@ func (self *exportTotals) add(batch *exportBatch) error {
 	return nil
 }
 
-// Reads every batch of the leaf into stream, from its lower bound to its
-// upper, pacing the batches by settings, and returns their summed figures.
-// Between batches it holds no transaction. It stops with ErrExportDeadline
-// at the first batch boundary at or past the deadline, or when a pause would
-// run past it.
-func exportWeekBatches(ctx context.Context, conn *pgx.Conn, leaf WeekLeaf, settings *ExportSettings, stream io.Writer) (*exportTotals, error) {
+// Reads the week's batches into parts, from where progress ends to the week's
+// upper bound, pacing the batches by settings, and records each part in
+// progress as it closes (export_parts.go). Between batches it holds no
+// transaction. It stops with ExportStopped (ErrExportDeadline) at the first
+// batch boundary at or past the deadline, or when a pause would run past it,
+// keeping the part in progress. Any other error loses the part in progress
+// and keeps the ones before it.
+func exportWeekBatches(ctx context.Context, leaf WeekLeaf, settings *ExportSettings, progress *exportProgress, read exportBatchReader) error {
 	bounds := settings.batch()
-	table := `public."` + leaf.Leaf + `"`
-	totals := &exportTotals{}
+	partsBefore := len(progress.Parts)
+	rows := int64(0)
 	size := max(1, bounds.MaxRows)
-	from := leaf.LowerContractId
+	from := progress.NextContractId
+	var part *exportPartWriter
+	defer func() {
+		if part != nil {
+			part.abort()
+		}
+	}()
+	// closes the part in progress, if any, and records it
+	closePart := func() error {
+		if part == nil {
+			return nil
+		}
+		closing := part
+		part = nil
+		finished, err := closing.finish(settings)
+		if err != nil {
+			return err
+		}
+		return progress.record(finished, leaf, settings)
+	}
+	stopped := func(err error) error {
+		if err := closePart(); err != nil {
+			return err
+		}
+		return &ExportStopped{
+			Leaf:           leaf.Leaf,
+			Parts:          len(progress.Parts),
+			PartsThisRun:   len(progress.Parts) - partsBefore,
+			Rows:           progress.rows(),
+			NextContractId: progress.NextContractId,
+			err:            err,
+		}
+	}
 	for index := 1; ; index++ {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return err
 		}
 		start := settings.now()
 		if settings.pastDeadline(start, 0) {
-			return nil, fmt.Errorf("%w (%s) before batch %d from %s: %d rows read", ErrExportDeadline, settings.Deadline.UTC().Format(time.RFC3339), index, from, totals.rows)
+			return stopped(fmt.Errorf("%w (%s) before batch %d from %s: %d rows read", ErrExportDeadline, settings.Deadline.UTC().Format(time.RFC3339), index, from, rows))
 		}
-		batch, err := exportWeekBatch(ctx, conn, table, from, leaf.UpperContractId, size, bounds, stream)
+		if part == nil {
+			var err error
+			if part, err = newExportPartWriter(settings, progress); err != nil {
+				return err
+			}
+		}
+		batch, err := read(ctx, from, size, part.stream)
 		if err != nil {
-			return nil, fmt.Errorf("batch %d from %s (%d rows): %w", index, from, size, err)
+			return fmt.Errorf("batch %d from %s (%d rows): %w", index, from, size, err)
 		}
-		if err := totals.add(batch); err != nil {
-			return nil, err
+		if err := part.add(batch); err != nil {
+			return err
 		}
+		rows += batch.rows
 		if settings.AfterBatch != nil {
 			if err := settings.AfterBatch(index, batch.rows); err != nil {
-				return nil, err
+				return err
 			}
 		}
 		if batch.last {
-			return totals, nil
+			return closePart()
 		}
 		from = batch.to
 		elapsed := settings.now().Sub(start)
@@ -290,15 +369,20 @@ func exportWeekBatches(ctx context.Context, conn *pgx.Conn, leaf WeekLeaf, setti
 		}
 		size = max(max(1, bounds.MinRows), min(bounds.MaxRows, size))
 		if index%50 == 0 {
-			settings.logf("%s: batch %d read, %d rows so far; the next %d rows from %s\n", leaf.Leaf, index, totals.rows, size, from)
+			settings.logf("%s: batch %d read, %d rows so far; the next %d rows from %s\n", leaf.Leaf, index, rows, size, from)
+		}
+		if 0 < bounds.PartRows && bounds.PartRows <= part.totals.rows {
+			if err := closePart(); err != nil {
+				return err
+			}
 		}
 		if slow {
 			if settings.pastDeadline(settings.now(), bounds.SlowPause) {
-				return nil, fmt.Errorf("%w (%s): batch %d took %s, over %s, and a pause of %s would pass it; %d rows read", ErrExportDeadline, settings.Deadline.UTC().Format(time.RFC3339), index, elapsed.Round(time.Millisecond), bounds.Slow, bounds.SlowPause, totals.rows)
+				return stopped(fmt.Errorf("%w (%s): batch %d took %s, over %s, and a pause of %s would pass it; %d rows read", ErrExportDeadline, settings.Deadline.UTC().Format(time.RFC3339), index, elapsed.Round(time.Millisecond), bounds.Slow, bounds.SlowPause, rows))
 			}
 			settings.logf("%s: batch %d (%d rows) took %s, over %s: Main reads slowly; pausing %s with no transaction open, then %d rows from %s\n", leaf.Leaf, index, batch.rows, elapsed.Round(time.Millisecond), bounds.Slow, bounds.SlowPause, size, from)
 			if err := settings.sleep(ctx, bounds.SlowPause); err != nil {
-				return nil, err
+				return err
 			}
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"math"
 	"math/big"
 	"os"
@@ -288,5 +289,44 @@ func TestVerifyCopy(t *testing.T) {
 	os.Rename(otherPath, renamed)
 	if err := VerifyCopy(renamed, manifest); err == nil {
 		t.Fatal("another stream verified")
+	}
+}
+
+// The slices of a week's ids its count reads cover the week exactly, each
+// after the one before: an hour of the week each for its 168, as ids lead with
+// their creation millisecond. A range of fewer ids than slices has one slice
+// for each id.
+func TestContractIdSlices(t *testing.T) {
+	// the week of 2026-11-16, as its partition bounds hold it
+	lower := "01a1e1a7-4c00-0000-0000-000000000000"
+	upper := "01a205b3-d000-0000-0000-000000000000"
+	bounds, err := contractIdSlices(lower, upper, 168)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bounds) != 169 || bounds[0] != lower || bounds[168] != upper {
+		t.Fatalf("%d bounds from %s to %s", len(bounds), bounds[0], bounds[len(bounds)-1])
+	}
+	hour := int64(time.Hour / time.Millisecond)
+	for i := 1; i < len(bounds); i++ {
+		if !contractIdPattern.MatchString(bounds[i]) || bounds[i] <= bounds[i-1] {
+			t.Fatalf("bound %d %q does not follow %q", i, bounds[i], bounds[i-1])
+		}
+		// the creation milliseconds the slice starts at, an hour apart
+		var ms, previous int64
+		fmt.Sscanf(strings.ReplaceAll(bounds[i], "-", "")[:12], "%x", &ms)
+		fmt.Sscanf(strings.ReplaceAll(bounds[i-1], "-", "")[:12], "%x", &previous)
+		if ms-previous != hour {
+			t.Fatalf("slice %d spans %d ms", i, ms-previous)
+		}
+	}
+	small, err := contractIdSlices(lower, "01a1e1a7-4c00-0000-0000-000000000003", 168)
+	if err != nil || len(small) != 4 {
+		t.Fatalf("a range of three ids has bounds %v, %v", small, err)
+	}
+	for _, bad := range [][2]string{{upper, lower}, {lower, lower}, {"x", upper}} {
+		if _, err := contractIdSlices(bad[0], bad[1], 168); err == nil {
+			t.Fatalf("[%s, %s) sliced", bad[0], bad[1])
+		}
 	}
 }
