@@ -57,8 +57,8 @@ func testingSequenceConfig(experiments ...*model.OnboardingExperiment) func() {
 	return model.Testing_SetOnboardingConfig(&model.OnboardingConfig{
 		Enabled: true,
 		Brevo: model.OnboardingBrevoConfig{Templates: map[string]map[string]map[string]int{
-			onboarding.TemplateE1Connect: {onboarding.VariantDefault: {"en": 30}},
-			onboarding.TemplateE2Widget:  {onboarding.VariantActivated: {"en": 31}, onboarding.VariantNotActivated: {"en": 32}},
+			onboarding.TemplateE1Connect:    {onboarding.VariantDefault: {"en": 30}},
+			onboarding.TemplateE4bSetupHelp: {onboarding.VariantDefault: {"en": 510}},
 		}},
 		Experiments: experiments,
 	})
@@ -203,7 +203,7 @@ func TestOnboardingLateAssignmentLeavesOtherRowsAlone(t *testing.T) {
 		owner := session.NewLocalClientSession(ctx, "", nil)
 		defer owner.Cancel()
 
-		// one step of a day-old network under a registry: how many emails it
+		// one step of a network, a day old unless changed, under a registry: how many emails it
 		// sent, and the row after it
 		step := func(name string, step string, change func(row *model.NetworkOnboarding), recorded bool, experiments ...*model.OnboardingExperiment) (int, *model.NetworkOnboarding) {
 			defer testingSequenceConfig(experiments...)()
@@ -219,7 +219,7 @@ func TestOnboardingLateAssignmentLeavesOtherRowsAlone(t *testing.T) {
 			}
 			if row.E1SentAt != nil {
 				server.Tx(ctx, func(tx server.PgTx) {
-					model.AdvanceNetworkOnboardingInTx(tx, ctx, networkId, onboarding.StepE1, row.E1SentAt, "", step, &now, now)
+					model.AdvanceNetworkOnboardingInTx(tx, ctx, networkId, onboarding.StepE1, row.E1SentAt, row.Path, step, &now, now)
 				})
 			}
 			if recorded {
@@ -257,12 +257,14 @@ func TestOnboardingLateAssignmentLeavesOtherRowsAlone(t *testing.T) {
 		connect.AssertEqual(tb, count, 1)
 		connect.AssertEqual(tb, row.Exited(), false)
 
-		// mailed already: on as it began, with no arm
-		sentAt := now.Add(-48 * time.Hour)
-		count, row = step("mailed", onboarding.StepE2, func(row *model.NetworkOnboarding) { row.E1SentAt = &sentAt }, false, stopped, held)
+		// mailed already: on as it began, with no arm, to its last email
+		sentAt := now.Add(-6 * 24 * time.Hour)
+		count, row = step("mailed", onboarding.StepE4, func(row *model.NetworkOnboarding) {
+			row.CreatedAt, row.Path, row.E1SentAt = now.Add(-7*24*time.Hour), onboarding.PathA, &sentAt
+		}, false, stopped, held)
 		connect.AssertEqual(tb, count, 1)
 		connect.AssertEqual(tb, row.ExperimentId, "")
-		connect.AssertEqual(tb, row.Exited(), false)
+		connect.AssertEqual(tb, row.ExitReason, onboarding.ExitDone)
 
 		// sent, and the step failed before the row recorded it
 		_, row = step("recorded", onboarding.StepE1, nil, true, stopped, held)
