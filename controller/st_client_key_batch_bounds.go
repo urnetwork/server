@@ -7,8 +7,9 @@
 // census again in batches of protocol.ClientKeyObservationFallbackBatchClients.
 // For a reader of every member form, such a small batch is not refused. It
 // carries its members' histories from the cheapest up, and the ones that do not
-// fit are crowded: the reader asks for each alone. Only a history that does not fit a batch of its own is too large,
-// and it costs its own client alone (st_client_key_absence.go).
+// fit are crowded: the reader asks for each alone. Only a history that does not
+// fit a batch of its own is too large, and it costs its own client alone
+// (st_client_key_absence.go).
 package controller
 
 import (

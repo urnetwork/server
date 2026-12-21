@@ -1,7 +1,8 @@
 // A client without a key history to serve is its own signed member of a
-// validator's batch, never a failure of the batch. These tests run the real authenticated batch route
-// (stClientKeyBatchTestEndpoint), SQL history, chain fixture, signatures and
-// blob publication, read by the validator's own HTTP reader.
+// validator's batch, never a failure of the batch. These tests run the real
+// authenticated batch route (stClientKeyBatchTestEndpoint), SQL history, chain
+// fixture, signatures and blob publication, read by the validator's own HTTP
+// reader.
 package controller
 
 import (
@@ -481,9 +482,9 @@ func stClientKeyOutcomesTest(outcomes ...string) (counts []float64) {
 }
 
 // One client with dozens of rotations costs more chain reads than one batch
-// makes. It affects no other client. A long history that fits is served whole. One that does not fit even
-// a batch of its own is that client's own signed result, and not an absence,
-// since the client has a key.
+// makes. It affects no other client. A long history that fits is served whole.
+// One that does not fit even a batch of its own is that client's own signed
+// result, and not an absence, since the client has a key.
 func TestStClientKeyAbsenceOftenRotatedKeyCostsOnlyItsClient(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		test := newStClientKeyAbsenceTest(tb, protocol.ClientKeyObservationFallbackBatchClients+1)
