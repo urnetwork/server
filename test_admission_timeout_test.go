@@ -26,14 +26,18 @@ shift 5
 packages=()
 mode=
 pattern=
+verbose=
 while [[ "$#" -gt 0 ]]; do
   case "$1" in
     -run|-list) mode="$1"; pattern="$2"; shift 2 ;;
+    -v) verbose=1; shift ;;
     ./model|./taskworker/work) packages+=("$1"); shift ;;
     *) exit 86 ;;
   esac
 done
 [[ -n "$mode" && -n "$pattern" && "${#packages[@]}" -gt 0 ]] || exit 86
+# A case runs verbose, so a skip is printed with its reason; a listing is not.
+[[ "$mode" == -run && "$verbose" == 1 || "$mode" == -list && -z "$verbose" ]] || exit 86
 remaining=1
 for package in "${packages[@]}"; do
   if [[ "$package" == ./model ]]; then

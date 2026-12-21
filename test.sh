@@ -133,7 +133,9 @@ run_mandatory_admission_tests() {
         fi
         for admission_test in "${admission_tests[@]}"; do
             printf 'server admission test: %s %s\n' "$admission_package" "$admission_test"
-            WARP_TEST_ENV_FAIL_FAST=1 go test -p=1 -race -count=1 -timeout=5m "$admission_package" -run "^${admission_test}$" || return $?
+            # -v prints a skip and its reason, which RUN-ALL counts and judges
+            # against tests/run-all-skip-allowlist/server.tsv
+            WARP_TEST_ENV_FAIL_FAST=1 go test -p=1 -race -count=1 -timeout=5m "$admission_package" -run "^${admission_test}$" -v || return $?
         done
     done
 }

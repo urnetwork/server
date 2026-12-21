@@ -793,7 +793,7 @@ func writeTestServerRunnerFixture(t *testing.T, grepScript string) (string, stri
 printf '%s\0' "${PWD#"$URNETWORK_ROOT"/}" "${WARP_TEST_ENV_FAIL_FAST:-}" "$@" >> "$URNETWORK_ROOT/go-invocations"
 printf '\n' >> "$URNETWORK_ROOT/go-invocations"
 if [ "$PWD" = "$URNETWORK_ROOT/server" ]; then
-  if [ "$#" -ne 8 ] || [ "$1" != test ] || [ "$2" != -p=1 ] ||
+  if [ "$#" -lt 8 ] || [ "$1" != test ] || [ "$2" != -p=1 ] ||
      [ "$3" != -race ] || [ "$4" != -count=1 ] || [ "$5" != -timeout=5m ] ||
      [ "${WARP_TEST_ENV_FAIL_FAST:-}" != 1 ]; then
     printf 'unexpected admission invocation\n' >&2
@@ -805,11 +805,12 @@ if [ "$PWD" = "$URNETWORK_ROOT/server" ]; then
     *) exit 86 ;;
   esac
   if [ "$7" = -list ]; then
-    [ "$8" = '^(TestRedisAdmission.*|TestAsyncDebit.*|TestTransferDebitTaskPartitionsAndBoundedContinuation|TestSettlementParticipantReadsDoNotHoldSharedGrant|TestRedisSettlementCompletesWithSharedFinancialRowsHeld|TestContractCreationSameNetworkLargeNContentionFree|TestContractSettlementSameNetworkLargeNContentionFree|TestPrivateProviderCreationDoesNotQueueOnSharedFinancialRows)$' ] || exit 86
+    [ "$#" -eq 8 ] && [ "$8" = '^(TestRedisAdmission.*|TestAsyncDebit.*|TestTransferDebitTaskPartitionsAndBoundedContinuation|TestSettlementParticipantReadsDoNotHoldSharedGrant|TestRedisSettlementCompletesWithSharedFinancialRowsHeld|TestContractCreationSameNetworkLargeNContentionFree|TestContractSettlementSameNetworkLargeNContentionFree|TestPrivateProviderCreationDoesNotQueueOnSharedFinancialRows)$' ] || exit 86
     printf '%s\nok synthetic-package 0.001s\n' "$name"
     exit 0
   fi
-  [ "$7" = -run ] && [ "$8" = "^${name}$" ] || exit 86
+  # -v prints the admission test's skip, if any, for RUN-ALL to count
+  [ "$#" -eq 9 ] && [ "$7" = -run ] && [ "$8" = "^${name}$" ] && [ "$9" = -v ] || exit 86
   printf 'test-runner-admission\n'
   exit "${TEST_SERVER_RUNNER_ADMISSION_STATUS:-0}"
 fi
@@ -989,7 +990,7 @@ func testServerRunnerAdmissionInvocations() [][]string {
 		prefix := []string{"server", "1", "test", "-p=1", "-race", "-count=1", "-timeout=5m", test.packagePath}
 		invocations = append(invocations,
 			append(append([]string{}, prefix...), "-list", testServerRunnerAdmissionPattern),
-			append(append([]string{}, prefix...), "-run", "^"+test.name+"$"),
+			append(append([]string{}, prefix...), "-run", "^"+test.name+"$", "-v"),
 		)
 	}
 	return invocations
