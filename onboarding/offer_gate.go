@@ -18,6 +18,10 @@ package onboarding
 // guardrail. Every never-connected network on path B that reaches day 7 with
 // an assignment is exposed, whatever its arm and whatever its day 7 sends
 // (offer.never_connected.exposed).
+//
+// Since the trimmed sequence (owner 2026-12-21; campaign.go) E5b is gone, so
+// the control arm's offer is E4b alone, and a never-connected network on path
+// A gets the setup help on its day 7 too, outside the test.
 
 import (
 	"strconv"
@@ -25,14 +29,17 @@ import (
 	"time"
 )
 
-// TemplateE4bSetupHelp is day 7's email for a never-connected network on path
-// B: what URnetwork does, the one step left, a Connect button (or the update,
-// AppUpdateDue) and the reply line.
+// TemplateE4bSetupHelp is day 7's email for a never-connected network (path B,
+// and path A since the trimmed sequence): what URnetwork does, the one step
+// left, a Connect button (or the update, AppUpdateDue), the reply line, the
+// one-tap "what got in the way?" reasons and the closing line that says no
+// setup email follows (owner 2026-12-21).
 const TemplateE4bSetupHelp = "e4b_setup_help"
 
 // The never-connected offer test's arms (surface offer.never_connected).
 const (
-	// today's offer emails: E4b issues the offer, E5b is its last day
+	// today's offer email: E4b issues the offer (E5b, its last day, is
+	// dropped in the trimmed sequence)
 	NeverConnectedArmControl = "control"
 	// the setup help email on day 7, no offer
 	NeverConnectedArmSetupHelp = "setup_help"

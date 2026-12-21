@@ -344,6 +344,21 @@ func TestOnboardingRegistryFile(t *testing.T) {
 		connect.AssertEqual(t, 50.0, restart.Allocation["holdout"])
 		connect.AssertEqual(t, true, 0 < restart.BaseRate)
 	}
+	// the trimmed sequence's test, when present (owner 2026-12-21): 50/50 on
+	// the sequence surface, decided on pro_start_d1_14d, with its decision
+	// rule written in the note before the start (G11) and the unsubscribe
+	// guardrail kept as the automatic pause
+	if trimmed := byId["email_sequence_4"]; trimmed != nil {
+		connect.AssertEqual(t, ExperimentSurfaceEmailSequence, trimmed.Surface)
+		connect.AssertEqual(t, 50.0, trimmed.Allocation["control"])
+		connect.AssertEqual(t, 50.0, trimmed.Allocation[ExperimentVariantHoldout])
+		connect.AssertEqual(t, "pro_start_d1_14d", trimmed.PrimaryMetric)
+		connect.AssertEqual(t, 0.005, trimmed.Guardrails["unsubscribe_rate"])
+		connect.AssertEqual(t, true, 0 < trimmed.BaseRate)
+		for _, rule := range []string{"21 days", "Clopper-Pearson", "0.50%", "below 1.0"} {
+			connect.AssertEqual(t, true, strings.Contains(trimmed.Note, rule))
+		}
+	}
 	// the program-wide holdout, when present: 90/10 on its own surface,
 	// read on the pre-registered metric, and never running beside the 50/50
 	// sequence test it replaces

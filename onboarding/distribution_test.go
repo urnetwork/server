@@ -122,10 +122,11 @@ func TestE2MacGetsTheDesktopEmail(t *testing.T) {
 		} else if d.Action != ActionSend || d.Template != TemplateE2Widget || d.Variant != c.want || d.NextStep != StepE3 {
 			t.Errorf("e2 on %q (widget %t, desktop template %t): %+v, want %s", c.platform, c.widgetAdded, c.template, d, c.want)
 		}
-		// a reader who never connected gets the connect nudge, which names
-		// no widget, on every platform
+		// a reader who never connected got the connect nudge, which names no
+		// widget, on every platform, until the trimmed sequence dropped it
+		// (owner 2026-12-21)
 		f.HasConnected = false
-		if d := Decide(StepE2, f); d.Action != ActionSend || d.Variant != VariantNotActivated {
+		if d := Decide(StepE2, f); d.Action != ActionSkip || d.NextStep != StepE3 {
 			t.Errorf("e2 not activated on %q: %+v", c.platform, d)
 		}
 	}
