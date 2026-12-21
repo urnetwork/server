@@ -332,8 +332,9 @@ func TestDeriveGenesisReaders(t *testing.T) {
 
 // B9: the genesis fallbacks for a node its live rows no longer place. An
 // extender whose latest activation placed it nowhere -- which empties its
-// directory row's place -- stands at its latest activation that did, with that
-// activation's radius; a provider's reliability row gives its country.
+// directory row's place -- stands at the country of its latest activation
+// that had one, the place its history keeps; a provider's reliability row
+// gives its country.
 func TestDeriveGenesisFallbackReaders(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -342,16 +343,16 @@ func TestDeriveGenesisFallbackReaders(t *testing.T) {
 
 		publicKey := []byte("derive-genesis-extender-key-0002")
 		placed := testExtenderActivation(publicKey, 4, "192.0.2.83")
-		placedAccuracyKm := float32(30)
-		placed.AccuracyKm = &placedAccuracyKm
 		activated := ActivateNetworkExtender(ctx, placed.WithLocation(sydney), sign)
 		ActivateNetworkExtender(ctx, testExtenderActivation(publicKey, 6, "2001:db8::83"), sign)
 		extenderId := activated.Extender.ExtenderId
 		geneses := GetNetworkExtenderGeneses(ctx, []server.Id{extenderId})
 		connect.AssertEqual(t, len(geneses), 1)
+		// the history keeps an activation's country, and that alone
 		connect.AssertEqual(t, geneses[extenderId].FromActivationHistory, true)
-		connect.AssertEqual(t, *geneses[extenderId].LocationId, sydney.LocationId)
-		connect.AssertEqual(t, *geneses[extenderId].AccuracyKm, placedAccuracyKm)
+		connect.AssertEqual(t, geneses[extenderId].LocationId, (*server.Id)(nil))
+		connect.AssertEqual(t, geneses[extenderId].CityLocationId, (*server.Id)(nil))
+		connect.AssertEqual(t, *geneses[extenderId].CountryLocationId, sydney.CountryLocationId)
 
 		clientId := server.NewId()
 		server.Tx(ctx, func(tx server.PgTx) {

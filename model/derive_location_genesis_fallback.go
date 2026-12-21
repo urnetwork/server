@@ -38,7 +38,8 @@ import (
 //
 // An extender's genesis is its directory row's place, which its latest
 // activation writes; an activation whose lookup failed leaves it empty, and
-// the latest of its activations that did place it stands in
+// the country of the latest of its activations that did place it stands in,
+// since the activation history keeps a country and no finer place
 // (GetNetworkExtenderGeneses).
 
 // The key of a provider's recorded lookup.

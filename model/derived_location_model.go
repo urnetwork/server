@@ -745,7 +745,8 @@ type NetworkExtenderGenesis struct {
 	RegionLocationId  *server.Id
 	CountryLocationId *server.Id
 	AccuracyKm        *float32
-	// the place is an earlier activation's, the directory row having none
+	// the place is an earlier activation's, the directory row having none:
+	// its country alone, which is what the history keeps
 	FromActivationHistory bool
 }
 
@@ -753,8 +754,9 @@ type NetworkExtenderGenesis struct {
 // where every activation writes its place and radius
 // (ActivateNetworkExtender). An extender whose latest activation's lookup
 // placed it nowhere -- which leaves the row's place empty -- stands at the
-// place and radius of its latest activation that did have one
-// (network_extender_activation; B9). An extender
+// country of its latest activation that had one, which is all the history
+// keeps of a place (network_extender_activation; B9), anchored as a country
+// is. An extender
 // that is gone, or whose places a revocation's retention cleared
 // (RemoveExpiredNetworkExtenderHistory), is absent.
 func GetNetworkExtenderGeneses(ctx context.Context, extenderIds []server.Id) map[server.Id]*NetworkExtenderGenesis {
@@ -817,8 +819,7 @@ func GetNetworkExtenderGeneses(ctx context.Context, extenderIds []server.Id) map
 				network_extender_activation.location_id,
 				network_extender_activation.city_location_id,
 				network_extender_activation.region_location_id,
-				network_extender_activation.country_location_id,
-				network_extender_activation.accuracy_km
+				network_extender_activation.country_location_id
 			FROM network_extender_activation
 			INNER JOIN network_extender ON
 				network_extender.extender_id = network_extender_activation.extender_id
@@ -848,7 +849,6 @@ func GetNetworkExtenderGeneses(ctx context.Context, extenderIds []server.Id) map
 					&genesis.CityLocationId,
 					&genesis.RegionLocationId,
 					&genesis.CountryLocationId,
-					&genesis.AccuracyKm,
 				))
 				geneses[genesis.ExtenderId] = genesis
 			}

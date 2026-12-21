@@ -1242,6 +1242,11 @@ func TestDeriveLocationsRefusesTwoPeers(t *testing.T) {
 		// let the providers cross from Estuaire into Moyen, where they are
 		settings.LambdaRegion = 0
 		settings.LambdaCountry = 0
+		// the mirror of two peers is the symmetric loss's, which reads each
+		// round trip as the distance itself; under the default upper bounds
+		// a genesis its two peers' bounds allow does not move at all
+		settings.Asymmetric = false
+		settings.EdgeAggregate = solve.EdgeAggregateMedian
 		graph := newDeriveTestGraph(t, settings)
 		graph.places = places
 		now := server.NowUtc()

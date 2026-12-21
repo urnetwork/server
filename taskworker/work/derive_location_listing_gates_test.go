@@ -330,18 +330,18 @@ func TestDeriveLocationsListsAProviderAtItsGenesisWhenItsRowIsWithdrawn(t *testi
 		connect.AssertEqual(t, cityLocationId, centreville.CityLocationId)
 
 		// its pings place it near Centreville, from extenders 125 to 520 km
-		// away, a few samples each
+		// away, a few queued samples each, as addDeriveTestCoarseProvider's
 		truth := deriveTestLatLon(deriveTestCity(t, places, 9008))
 		pings := []*model.NetworkPing{}
 		for _, extenderId := range graph.extenders {
-			rttMs := deriveTestRttMs(settings, truth, graph.truth[deriveNodeId(model.DerivedLocationNodeKindExtender, extenderId)])
-			for range 8 {
+			propagationMs := solve.DistanceKm(truth, graph.truth[deriveNodeId(model.DerivedLocationNodeKindExtender, extenderId)])/settings.KmPerMs + settings.OverheadMs
+			for j := range 8 {
 				pings = append(pings, &model.NetworkPing{
 					PingerKind:       model.NetworkPingPingerKindProvider,
 					PingerId:         clientId,
 					TargetExtenderId: extenderId,
 					ProbeNonce:       server.NewId().Bytes(),
-					RttMs:            rttMs,
+					RttMs:            int(math.Ceil(propagationMs + deriveTestCoarseQueueMs/float64(j+1))),
 					ProbeTime:        now,
 					Cosign:           model.NetworkPingCosignCosigned,
 					PingerSignature:  []byte("pinger-signature"),
