@@ -255,7 +255,9 @@ the natural place to hang the new-vs-old service coordination.
    the migrate times still to send move later by the pause, so the frames
    resume at the pace. The pauses add at most `DrainDbWaitMaxPause` (15 min)
    and never pass the drain's own bound; excuses outlive the longest window
-   (`broadcastResidentMigrates`, `drainFleetPoolAcquireWait`).
+   (`broadcastResidentMigrates`, `drainFleetPoolAcquireWait`). A frame already
+   sent keeps its migrate time, so the lead (`DrainMigrateMaxScheduleDelay`)
+   is now 30 s, not 4 min 30 s: a pause holds back reconnects within it.
 3. **Track B make-before-break: implemented now.** `ResidentMigrate` control
    frame (proto msg type 28) + SDK `deviceLocalProvider` make-before-break +
    server migrate broadcast in `Drain()`. Old SDKs ignore the unknown frame and

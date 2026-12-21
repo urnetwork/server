@@ -687,7 +687,13 @@ type ExchangeSettings struct {
 	// counted from the frame's arrival, and migrates then. This stays under
 	// that, with room for the send and clock skew, so no client cuts its wait
 	// short: a frame whose migrate time is further out is sent later, as its
-	// migrate time approaches
+	// migrate time approaches. A client only waits out the lead, so it is
+	// short: a frame already sent keeps its migrate time, and a drain's pause
+	// on the fleet's pool acquire wait (DrainDbWaitPauseThreshold) holds back
+	// reconnects only from this long after it starts. On 2026-12-21 a
+	// database stall lasted about five minutes, and a lead of 4 min 30 s
+	// would have let almost all of its reconnects land. It leaves room for a
+	// frame's budget past its send time (DrainMigrateBroadcastTimeout)
 	DrainMigrateMaxScheduleDelay time.Duration
 	// bound on enqueueing one migrate frame during the broadcast, so a
 	// wedged client cannot stall the drain
@@ -872,7 +878,7 @@ func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 		DrainExcuseRedialTimeout:     3 * time.Minute,
 		DrainMigrateWindow:           2 * time.Minute,
 		DrainMigratePerSecond:        40,
-		DrainMigrateMaxScheduleDelay: 4*time.Minute + 30*time.Second,
+		DrainMigrateMaxScheduleDelay: 30 * time.Second,
 		DrainMigrateSendTimeout:      1 * time.Second,
 		DrainMigrateFanout:           64,
 		DrainMigrateBroadcastTimeout: 10 * time.Second,

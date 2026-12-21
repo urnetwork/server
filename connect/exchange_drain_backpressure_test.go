@@ -335,3 +335,41 @@ func TestMoveLoadPublisherPublishesThePoolAcquireWait(t *testing.T) {
 		t.Fatalf("published %+v, want a pool acquire wait of 230ms", store.loads)
 	}
 }
+
+// A pause holds back reconnects soon after the fleet's wait rises mid-drain,
+// not only frames: a frame already sent keeps its migrate time, so frames sent
+// minutes ahead keep the reconnects landing on the saturated database for
+// minutes after the drain pauses. On 2026-12-21 each stall lasted about five
+// minutes; with frames sent 4 min 30 s ahead, a pause that began with the
+// stall would have held back almost none of its reconnects.
+func TestDrainHoldsBackReconnectsWithinAMinuteOfTheFleetPoolWaitRising(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		settings := DefaultExchangeSettings()
+		exchange := &Exchange{ctx: ctx, settings: settings}
+		startTime := time.Now()
+		highStartTime := startTime.Add(2 * time.Minute)
+		highEndTime := startTime.Add(7 * time.Minute)
+		exchange.SetDrainFleetPoolAcquireWait(func(ctx context.Context) (time.Duration, bool) {
+			if now := time.Now(); !now.Before(highStartTime) && now.Before(highEndTime) {
+				return drainBackPressureTestHighWait, true
+			}
+			return drainBackPressureTestLowWait, true
+		})
+		residents := drainPaceTestResidents(drainPaceTestLargeResidentCount)
+
+		_, frames := drainBackPressureTestBroadcast(t, exchange, residents)
+
+		heldFromTime := highStartTime.Add(time.Minute)
+		landedCount := 0
+		for _, frame := range frames {
+			if !frame.migrateTime.Before(heldFromTime) && frame.migrateTime.Before(highEndTime) {
+				landedCount += 1
+			}
+		}
+		if 0 < landedCount {
+			t.Fatalf("%d clients were scheduled to reconnect between %s and %s into the drain, while the fleet's pool acquire wait read %s from %s", landedCount, heldFromTime.Sub(startTime), highEndTime.Sub(startTime), drainBackPressureTestHighWait, highStartTime.Sub(startTime))
+		}
+	})
+}
