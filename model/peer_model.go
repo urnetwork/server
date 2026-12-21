@@ -1785,6 +1785,47 @@ func isNetworkPeerConnected(ctx context.Context, networkId server.Id, clientId s
 	return
 }
 
+// The most clients one networkPeersConnected round trip asks about.
+const networkPeersConnectedBatch = 500
+
+// networkPeersConnected reports which of `clientIds` are registered as
+// connected top-level clients of the network, each read as
+// isNetworkPeerConnected reads one, a batch of clients per round trip.
+func networkPeersConnected(ctx context.Context, networkId server.Id, clientIds []server.Id) map[server.Id]bool {
+	connected := map[server.Id]bool{}
+	for start := 0; start < len(clientIds); start += networkPeersConnectedBatch {
+		batch := clientIds[start:min(start+networkPeersConnectedBatch, len(clientIds))]
+		server.Redis(ctx, func(r server.RedisClient) {
+			nowMs := server.NowUtc().UnixMilli()
+
+			pipe := r.TxPipeline()
+			cmds := make([][]*redis.FloatCmd, len(batch))
+			for i, clientId := range batch {
+				member := string(clientId.Bytes())
+				cmds[i] = []*redis.FloatCmd{
+					pipe.ZScore(ctx, networkPeerConnectedKey(networkId), member),
+					pipe.ZScore(ctx, networkPeerConnectedProxyKey(networkId), member),
+					pipe.ZScore(ctx, networkPeerConnectedProviderKey(networkId), member),
+				}
+			}
+			_, err := pipe.Exec(ctx)
+			if err != nil && err != server.RedisNil {
+				panic(err)
+			}
+
+			for i, clientCmds := range cmds {
+				for _, cmd := range clientCmds {
+					if expiryMs, err := cmd.Result(); err == nil && nowMs < int64(expiryMs) {
+						connected[batch[i]] = true
+						break
+					}
+				}
+			}
+		})
+	}
+	return connected
+}
+
 // NetworkConcurrentClientsExceeded reports whether a network already has its plan's
 // full complement of connected top-level clients, i.e. there is no room for another.
 // The limit is the network's Embed plan allowance when it has one

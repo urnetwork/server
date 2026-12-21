@@ -2905,6 +2905,15 @@ type NetworkClientInfo struct {
 	// enforce_features is on, for a proxy that actually uses it
 	// (proxyClientProFeatures)
 	ProFeatures []string `json:"pro_features,omitempty"`
+
+	// the concurrent client limit's hold on the hosted proxy, in the proxies
+	// list only (addProxyClientLimitToClientList): the network's connected
+	// top-level clients fill its limit and the proxy is not one of them, so
+	// its connection is refused when it goes active now and its traffic waits
+	// until a slot frees. The refusal is the one client creation gives at the
+	// limit: upgrade_required when UR Pro lifts it. Absent otherwise, and
+	// always while enforce_concurrent_clients is off.
+	ClientLimit *AuthNetworkClientError `json:"client_limit,omitempty"`
 }
 
 type NetworkClientConnection struct {
@@ -3011,7 +3020,8 @@ func ListNetworkClients(listNetworkClients *ListNetworkClientsArgs, clientSessio
 // else about a row (resident, connections, roles, provide mode) reads the same
 // as GetNetworkClients. Each proxy also says which Pro-only features it used
 // recently, and the list carries the network's plan
-// (addProxyProFeaturesToClientList).
+// (addProxyProFeaturesToClientList). A proxy the concurrent client limit holds
+// off says so (addProxyClientLimitToClientList).
 func GetNetworkProxies(clientSession *session.ClientSession) (*NetworkClientsResult, error) {
 	result, err := getNetworkProxyList(clientSession)
 	if err != nil || result == nil {
@@ -3022,6 +3032,7 @@ func GetNetworkProxies(clientSession *session.ClientSession) (*NetworkClientsRes
 	addProxyExitsToClientList(clientSession.Ctx, result)
 	addProxyProFeaturesToClientList(clientSession.Ctx, clientSession.ByJwt.NetworkId, result)
 	addSmtpWarningToClientList(clientSession.Ctx, clientSession.ByJwt.NetworkId, result)
+	addProxyClientLimitToClientList(clientSession.Ctx, clientSession.ByJwt.NetworkId, result)
 	return result, nil
 }
 
