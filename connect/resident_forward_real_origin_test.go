@@ -188,7 +188,7 @@ func runP2RealOriginRefusal(t *testing.T, warm, noAck bool) {
 			t.Fatal("actual cold source frame did not reach the real allowance seam")
 		}
 		queue := f.source.resident.forwardIngress[int(f.cold.id[15])%len(f.source.resident.forwardIngress)].queue
-		capacity := cap(queue)
+		capacity := queue.capacity()
 		if capacity != (f.settings.ResidentForwardQueueSize+f.settings.ResidentForwardQueueShardCount-1)/f.settings.ResidentForwardQueueShardCount {
 			t.Fatalf("actual configured shard capacity=%d settings=%+v", capacity, f.settings)
 		}
@@ -207,7 +207,7 @@ func runP2RealOriginRefusal(t *testing.T, warm, noAck bool) {
 			f.expected[label] = 1
 		}
 		// Sole consumer is explicitly held: this is a stable invariant, not polling.
-		if len(queue) != capacity {
+		if queue.len() != capacity {
 			t.Fatal("actual callback shard was not full at its held cold owner")
 		}
 		f.send(f.source, f.victim, "victim", noAck)

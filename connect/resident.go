@@ -4840,7 +4840,7 @@ type Resident struct {
 	// Redis allowance and may block as senders without parking shared receive.
 	controlIngressAdmission pooledMessageSendAdmission
 	forwardIngressAdmission pooledMessageSendAdmission
-	controlIngress          chan []*protocol.Frame
+	controlIngress          *residentIngressQueue[[]*protocol.Frame]
 	forwardIngress          []residentForwardIngressShard
 	callbackWorkers         sync.WaitGroup
 	closeOnce               sync.Once
@@ -5076,7 +5076,7 @@ type residentForwardIngress struct {
 // callbacks without multiplying the configured aggregate capacity.
 type residentForwardIngressShard struct {
 	startOnce sync.Once
-	queue     chan residentForwardIngress
+	queue     *residentIngressQueue[residentForwardIngress]
 }
 
 func shareResidentControlFrames(frames []*protocol.Frame) []*protocol.Frame {
@@ -5106,38 +5106,37 @@ func residentControlFrameByteCount(frames []*protocol.Frame) int {
 }
 
 // Returns every control-frame owner left after producers and the consumer have
-// joined. Channels remain open so an admitted callback can never send on a
-// closed channel during teardown.
-func returnReadyResidentControlIngress(queue <-chan []*protocol.Frame) {
+// joined. Queues remain open so an admitted callback can never send on a
+// closed queue during teardown.
+func returnReadyResidentControlIngress(queue *residentIngressQueue[[]*protocol.Frame]) {
 	for {
-		select {
-		case frames := <-queue:
-			returnResidentControlFrames(frames)
-		default:
+		frames, ok := queue.tryReceive()
+		if !ok {
 			return
 		}
+		returnResidentControlFrames(frames)
 	}
 }
 
 // Returns every forward-frame owner left after producers and the consumer have
 // joined. The final owner can arrive after cancellation won the worker select.
-func returnReadyResidentForwardIngress(queue <-chan residentForwardIngress) {
+func returnReadyResidentForwardIngress(queue *residentIngressQueue[residentForwardIngress]) {
 	for {
-		select {
-		case message := <-queue:
-			connect.MessagePoolReturn(message.transferFrameBytes)
-		default:
+		message, ok := queue.tryReceive()
+		if !ok {
 			return
 		}
+		connect.MessagePoolReturn(message.transferFrameBytes)
 	}
 }
 
 // Starts the ordered control consumer and installs lightweight descriptors for
 // destination-stable forward shards. Each forward queue and sole consumer are
-// started lazily by an admitted callback; cancellation leaves channels open.
+// started lazily by an admitted callback; cancellation leaves queues open.
+// The queues allocate as they fill (residentIngressQueue).
 func (self *Resident) startClientCallbackWorkers() {
 	settings := self.exchange.settings
-	self.controlIngress = make(chan []*protocol.Frame, max(0, settings.ResidentControlQueueSize))
+	self.controlIngress = newResidentIngressQueue[[]*protocol.Frame](settings.ResidentControlQueueSize)
 
 	shardCount := max(1, settings.ResidentForwardQueueShardCount)
 	self.forwardIngress = make([]residentForwardIngressShard, shardCount)
@@ -5174,12 +5173,11 @@ func (self *Resident) runClientControlIngress() {
 		self.controlIngressAdmission.close()
 		self.controlIngressAdmission.wait()
 		for {
-			select {
-			case frames := <-self.controlIngress:
-				handle(frames)
-			default:
+			frames, ok := self.controlIngress.tryReceive()
+			if !ok {
 				return
 			}
+			handle(frames)
 		}
 	}
 	for {
@@ -5193,7 +5191,8 @@ func (self *Resident) runClientControlIngress() {
 		case <-self.ctx.Done():
 			drainAccepted()
 			return
-		case frames := <-self.controlIngress:
+		case frames := <-self.controlIngress.head():
+			self.controlIngress.received()
 			handle(frames)
 		}
 	}
@@ -5202,7 +5201,7 @@ func (self *Resident) runClientControlIngress() {
 // Starts one callback shard at most once. The caller must hold a successful
 // forwardIngressAdmission until this returns: CloseAndWait relies on that
 // producer fence to put every callbackWorkers.Add before callbackWorkers.Wait.
-func (self *Resident) startClientForwardIngress(shardIndex int) chan residentForwardIngress {
+func (self *Resident) startClientForwardIngress(shardIndex int) *residentIngressQueue[residentForwardIngress] {
 	shard := &self.forwardIngress[shardIndex]
 	shard.startOnce.Do(func() {
 		select {
@@ -5219,7 +5218,7 @@ func (self *Resident) startClientForwardIngress(shardIndex int) chan residentFor
 		if shardIndex < totalCapacity%shardCount {
 			shardCapacity++
 		}
-		queue := make(chan residentForwardIngress, shardCapacity)
+		queue := newResidentIngressQueue[residentForwardIngress](shardCapacity)
 		shard.queue = queue
 		self.callbackWorkers.Add(1)
 		residentCallbackWorkersGauge.Inc()
@@ -5236,7 +5235,7 @@ func (self *Resident) startClientForwardIngress(shardIndex int) chan residentFor
 	return shard.queue
 }
 
-func (self *Resident) runClientForwardIngress(queue <-chan residentForwardIngress) {
+func (self *Resident) runClientForwardIngress(queue *residentIngressQueue[residentForwardIngress]) {
 	defer self.drainForwardIngress(queue)
 	for {
 		select {
@@ -5247,9 +5246,10 @@ func (self *Resident) runClientForwardIngress(queue <-chan residentForwardIngres
 		select {
 		case <-self.ctx.Done():
 			return
-		case message := <-queue:
+		case message := <-queue.head():
+			queue.received()
 			if h1RelayLineageTraceEnabled {
-				beginH1RelayLineage("resident_forward_dequeue", self.clientId, server.Id(message.path.DestinationId), message.transferFrameBytes, len(queue), cap(queue))
+				beginH1RelayLineage("resident_forward_dequeue", self.clientId, server.Id(message.path.DestinationId), message.transferFrameBytes, queue.len(), queue.capacity())
 			}
 			self.processClientForward(message.path, message.transferFrameBytes)
 		}
@@ -5630,9 +5630,10 @@ func (self *Resident) handleClientForward(path connect.TransferPath, transferFra
 	select {
 	case <-self.ctx.Done():
 		self.releaseForwardIngress(shared)
-	case queue <- message:
 		return
 	default:
+	}
+	if !queue.trySend(message) {
 		// Refuse this complete frame without waiting or retiring unrelated flows.
 		// The resident has not acknowledged it: the endpoint owns ack-required
 		// Transfer retries, while no-ack loss is counted. Rebinding the carrier
@@ -5866,9 +5867,10 @@ func (self *Resident) handleClientReceive(source connect.TransferPath, frames []
 	select {
 	case <-self.ctx.Done():
 		self.releaseControlPayload(shared)
-	case self.controlIngress <- shared:
 		return
 	default:
+	}
+	if !self.controlIngress.trySend(shared) {
 		self.releaseControlPayload(shared)
 		recordReceiveQueueDrop(receiveQueueBoundaryResidentClientControl, byteCount)
 		// Control Transfer delivery has already reached its final application

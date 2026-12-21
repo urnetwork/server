@@ -645,7 +645,7 @@ func TestResidentForwardIngressStartsLazilyWithStableCapacity(t *testing.T) {
 		if queue == nil {
 			t.Fatalf("forward shard %d did not start", shardIndex)
 		}
-		if got := cap(queue); got != wantCapacity[shardIndex] {
+		if got := queue.capacity(); got != wantCapacity[shardIndex] {
 			t.Fatalf("forward shard %d capacity=%d, want %d", shardIndex, got, wantCapacity[shardIndex])
 		}
 		if !resident.forwardIngressAdmission.start() {
@@ -656,7 +656,7 @@ func TestResidentForwardIngressStartsLazilyWithStableCapacity(t *testing.T) {
 		if repeatedQueue != queue {
 			t.Fatalf("forward shard %d did not retain one destination-stable queue", shardIndex)
 		}
-		totalCapacity += cap(queue)
+		totalCapacity += queue.capacity()
 	}
 	if totalCapacity != settings.ResidentForwardQueueSize {
 		t.Fatalf("aggregate forward capacity=%d, want %d", totalCapacity, settings.ResidentForwardQueueSize)
@@ -688,7 +688,7 @@ func TestResidentForwardIngressWorkerRegistrationIsJoinedByClose(t *testing.T) {
 	if !resident.forwardIngressAdmission.start() {
 		t.Fatal("lazy forward producer was not admitted")
 	}
-	queueResult := make(chan chan residentForwardIngress, 1)
+	queueResult := make(chan *residentIngressQueue[residentForwardIngress], 1)
 	go func() {
 		queueResult <- resident.startClientForwardIngress(0)
 		resident.forwardIngressAdmission.done()
@@ -777,26 +777,26 @@ func TestResidentCloseAndWaitDrainsLateCallbackOwners(t *testing.T) {
 
 	controlBytes := clientconnect.MessagePoolGet(17)
 	controlWitness := retainResidentPoolWitness(controlBytes)
-	resident.controlIngress <- []*protocol.Frame{{MessageBytes: controlBytes}}
+	resident.controlIngress.sendForTest([]*protocol.Frame{{MessageBytes: controlBytes}})
 	forwardBytes := clientconnect.MessagePoolGet(19)
 	forwardWitness := retainResidentPoolWitness(forwardBytes)
-	forwardQueue <- residentForwardIngress{
+	forwardQueue.sendForTest(residentForwardIngress{
 		path: clientconnect.TransferPath{
 			SourceId:      clientconnect.NewId(),
 			DestinationId: clientconnect.NewId(),
 		},
 		transferFrameBytes: forwardBytes,
-	}
+	})
 	resident.controlIngressAdmission.done()
 	resident.forwardIngressAdmission.done()
 
 	if err := resident.CloseAndWait(testCtx); err != nil {
 		t.Fatalf("close resident with late callback owners: %v", err)
 	}
-	if got := len(resident.controlIngress); got != 0 {
+	if got := resident.controlIngress.len(); got != 0 {
 		t.Fatalf("resident close left %d late control owners", got)
 	}
-	if got := len(forwardQueue); got != 0 {
+	if got := forwardQueue.len(); got != 0 {
 		t.Fatalf("resident close left %d late forward owners", got)
 	}
 	requireResidentPoolOwnerReturned(t, controlWitness, "late control callback")

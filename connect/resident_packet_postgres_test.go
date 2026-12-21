@@ -53,12 +53,14 @@ func TestResidentPacketDeniedCohortHasOneCheckPerPair(t *testing.T) {
 			resident.exchange.payloadOwnerLedger = ledger
 			ledgers = append(ledgers, ledger)
 			shard := &resident.forwardIngress[0]
-			shard.startOnce.Do(func() { shard.queue = make(chan residentForwardIngress, settings.ResidentForwardQueueSize) })
+			shard.startOnce.Do(func() {
+				shard.queue = newResidentIngressQueue[residentForwardIngress](settings.ResidentForwardQueueSize)
+			})
 			destination := server.NewId()
 			for range packetCount {
 				witnesses = append(witnesses, offerResidentPacket(t, resident, resident.clientId, destination))
 			}
-			if len(shard.queue) != packetCount {
+			if shard.queue.len() != packetCount {
 				t.Fatal("callback cohort was not completely admitted before consumption")
 			}
 			residents = append(residents, resident)
@@ -75,7 +77,7 @@ func TestResidentPacketDeniedCohortHasOneCheckPerPair(t *testing.T) {
 			t.Errorf("denied packet checks=%d, want %d for %d queued packets", got, residentCount, residentCount*packetCount)
 		}
 		for index, resident := range residents {
-			if len(resident.forwards) != 0 || len(resident.forwardIngress[0].queue) != 0 {
+			if len(resident.forwards) != 0 || resident.forwardIngress[0].queue.len() != 0 {
 				t.Error("denied cohort created a forward or retained queued work")
 			}
 			if snapshot := ledgers[index].snapshot(); !snapshot.Complete || snapshot.Groups[residentPayloadForwardIngress].Messages != 0 || snapshot.Groups[residentPayloadForwardOutput].Messages != 0 {

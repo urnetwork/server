@@ -199,3 +199,33 @@ func BenchmarkResidentTransportAndForwardChannelsSetup(b *testing.B) {
 		}
 	}
 }
+
+// A callback producer offers items without waiting, retrying a refusal, to
+// the consumer waiting on a resident ingress queue of the production shard
+// bound: the cost of an item through the queue.
+func benchmarkResidentIngressHandoff(b *testing.B, queue ingressQueueForTest) {
+	b.ReportAllocs()
+	b.ResetTimer()
+	go func() {
+		for i := 0; i < b.N; {
+			if queue.trySend(i) {
+				i += 1
+			}
+		}
+	}()
+	for range b.N {
+		if _, ok := queue.tryReceive(); ok {
+			continue
+		}
+		<-queue.head()
+		queue.received()
+	}
+}
+
+func BenchmarkResidentIngressHandoffQueue(b *testing.B) {
+	benchmarkResidentIngressHandoff(b, newResidentIngressQueue[int](256))
+}
+
+func BenchmarkResidentIngressHandoffChannel(b *testing.B) {
+	benchmarkResidentIngressHandoff(b, make(ingressChannelForTest, 256))
+}
