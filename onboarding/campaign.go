@@ -182,7 +182,7 @@ type Facts struct {
 	// ----- global exits -----
 	HasEmail       bool
 	Holdout        bool // email.sequence variant is `holdout`
-	Paused         bool // the row's (experiment, variant) is paused by the guardrail overlay, or the row has no variant (AssignmentStopped)
+	Paused         bool // the row's (experiment, variant) is paused by the guardrail overlay, the row has no variant (AssignmentStopped), or it has no experiment, was never mailed, and no sequence test runs any more
 	ProductUpdates bool // the sign-up preference; false after an unsubscribe too
 	Pro            bool
 	NetworkExists  bool

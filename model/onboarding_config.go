@@ -562,6 +562,9 @@ var onboardingConfig = sync.OnceValue(func() *OnboardingConfig {
 func newOnboardingConfig(y *onboardingYaml) *OnboardingConfig {
 	c := &y.Onboarding
 	c.Experiments = validExperiments(c.Experiments)
+	for _, gap := range ExperimentStopGaps(c.Experiments, server.NowUtc()) {
+		glog.Errorf("[onboarding]experiments: %s\n", gap)
+	}
 	clampAppleOfferCodeExpiry(c)
 	return c
 }
