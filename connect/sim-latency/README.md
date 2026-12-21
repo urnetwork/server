@@ -1,5 +1,12 @@
 # sim-latency
 
+**The sim-latency competition has ended (2026-12-21).** It no longer accepts
+submissions, and no new round or epoch will open. The API serves only the
+published v2 round results, read-only
+(`GET /competition/v2/rounds/{roundId}/result` and its `/decisions` alias);
+its other competition routes, its alerts and its dashboards were removed. The
+rest of this document records the competition as it ran.
+
 Epoch 1's operator-authorized official review is Astra max; it approved the
 elected submission on 2026-11-08. See the
 [review and remaining control-plane status](launch/EPOCH1-ASTRA-OFFICIAL-REVIEW-2026-11-08.md).

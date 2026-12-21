@@ -8,10 +8,7 @@ package grafana
 // Writes send X-Disable-Provenance so the routing stays editable in the UI,
 // which is also the rollback path.
 //
-// Six pieces are managed:
-//   - the canonical child route for service=sim-latency warn and page alerts,
-//     through the existing native main receiver, never an unconfigured email
-//     transport; the support address identifies incident ownership;
+// Five pieces are managed:
 //   - the Slack default contact point, when vault monitor.yml carries
 //     alerts.slack_webhook_url. It becomes the root receiver, so every alert
 //     that matches no child route reaches Slack. Before it, the root routed to
@@ -64,6 +61,13 @@ package grafana
 // settlement page addresses. Only then is the error bounded to
 // alertRoutingErrorLimit bytes, so the bound cannot cut a secret in half.
 // Inside the package, errors quote Grafana's body whole.
+//
+// The sim-latency competition ended on 2026-12-21 (owner: "The sim latency
+// competition is over"), and its alert rules left warp. Reconciliation drops
+// the competition's old canonical child route (service=sim-latency,
+// severity=~warn|page, to the main receiver or the historical
+// sim-latency-support email contact) and writes none in its place. A manual
+// route that only resembles it is kept.
 
 import (
 	"bytes"
@@ -88,8 +92,11 @@ import (
 )
 
 const (
-	// Historical email identities remain readable, but reconciliation neither
-	// creates nor rewrites this contact point. Only its exact old route migrates.
+	// The ended competition's historical identities. Reconciliation never
+	// writes them; it only recognizes the competition's old route to drop it.
+	// The competition developer's launch preflight
+	// (connect/sim-latency/launch_tools.go) still names them, and now fails
+	// closed because the route is gone.
 	CompetitionAlertContactUid  = "sim-latency-support-email"
 	CompetitionAlertContactName = "sim-latency-support"
 	CompetitionIncidentContact  = "support@ur.xyz"
@@ -249,14 +256,11 @@ func AlertRoutingSettingsFromMonitorVault(data []byte) (AlertRoutingSettings, er
 // ReconcileAlertRouting converges the managed contact points and the live
 // notification-policy tree. It reads and preserves every unrelated contact
 // point and route, then replaces the tree through Grafana's atomic policy
-// endpoint. Competition alerts use the existing configured native main Slack
-// integration; unrelated and historical email contacts are left unchanged.
-// With a Slack webhook, the Slack default contact point is written
+// endpoint. Unrelated and historical email contacts are left unchanged, and
+// the ended competition's old route is dropped. With a Slack webhook, the Slack default contact point is written
 // (always: Grafana redacts the stored URL, so a changed vault URL cannot be
 // detected) and becomes the root receiver. Without one, the root receiver is
-// unchanged and the result reports whether it has any integration. Without a
-// configured native main integration, competition reconciliation refuses
-// before policy mutation instead of creating an unusable email destination.
+// unchanged and the result reports whether it has any integration.
 // With a heartbeat url, its webhook contact point is written (always, like
 // Slack's) and the Watchdog route goes first in the tree, replacing any
 // top-level route to the heartbeat's receiver. With a Slack webhook, the
@@ -336,8 +340,6 @@ func ReconcileAlertRouting(
 		if !found {
 			plannedContacts = append(plannedContacts, defaultSlackContact(slackWebhookUrl))
 		}
-	} else if !configuredDefaultAlertContact(contacts) {
-		return AlertRoutingResult{}, errors.New("competition alerts require the configured existing main Slack integration")
 	}
 	if watchdogHeartbeatUrl != "" {
 		plannedContacts, err = withWatchdogContact(plannedContacts, watchdogHeartbeatUrl)
@@ -351,30 +353,19 @@ func ReconcileAlertRouting(
 			return AlertRoutingResult{}, err
 		}
 	}
-	policy, previousDefaultReceiver, err := client.competitionPolicy(ctx, defaultReceiver)
+	policy, previousDefaultReceiver, err := client.plannedPolicy(ctx, defaultReceiver)
 	if err != nil {
 		return AlertRoutingResult{}, err
 	}
 	if slackWebhookUrl != "" {
-		// competitionPolicy always leaves a routes list
+		// plannedPolicy always leaves a routes list
 		routes, _ := policy["routes"].([]any)
 		policy["routes"] = withPageRoutes(routes)
 	}
 	if watchdogHeartbeatUrl != "" {
-		// competitionPolicy always leaves a routes list
+		// plannedPolicy always leaves a routes list
 		routes, _ := policy["routes"].([]any)
 		policy["routes"] = withWatchdogRoute(routes)
-	}
-	contactsJson, err := json.Marshal(plannedContacts)
-	if err != nil {
-		return AlertRoutingResult{}, errors.New("Grafana planned integrations cannot be encoded")
-	}
-	policyJson, err := json.Marshal(policy)
-	if err != nil {
-		return AlertRoutingResult{}, errors.New("Grafana planned policy cannot be encoded")
-	}
-	if err := ValidateCompetitionAlertRouting(contactsJson, policyJson); err != nil {
-		return AlertRoutingResult{}, err
 	}
 	if slackWebhookUrl != "" {
 		if err := client.reconcileDefaultSlackContact(ctx, contacts, slackWebhookUrl); err != nil {
@@ -395,7 +386,7 @@ func ReconcileAlertRouting(
 			return AlertRoutingResult{}, err
 		}
 	}
-	if err := client.writeCompetitionPolicy(ctx, policy); err != nil {
+	if err := client.writePolicy(ctx, policy); err != nil {
 		return AlertRoutingResult{}, err
 	}
 	result := AlertRoutingResult{
@@ -817,9 +808,8 @@ func (self *grafanaProvisioningClient) emailTransport(ctx context.Context) strin
 // The routes with the page routes first, the settlement page route and then
 // the validator page route, in place of every top-level route to their
 // receiver. First, so no manual route takes a settlement or validator page;
-// withWatchdogRoute then puts the Watchdog's before them. Their matchers
-// exclude sim-latency, so they never shadow the competition route, and their
-// services are disjoint, so their order between them does not matter.
+// withWatchdogRoute then puts the Watchdog's before them. Their services are
+// disjoint, so their order between them does not matter.
 func withPageRoutes(routes []any) []any {
 	planned := []any{
 		map[string]any{
@@ -865,8 +855,10 @@ func defaultSlackContact(slackWebhookUrl string) grafanaContactPoint {
 	}
 }
 
-// Plans the managed change without mutations so reachability is proved before even a contact write.
-func (self *grafanaProvisioningClient) competitionPolicy(ctx context.Context, defaultReceiver string) (map[string]any, string, error) {
+// Reads the live tree and plans the managed change without mutations: the
+// ended competition's old route is dropped, every other route is kept in
+// order, and the root receiver becomes defaultReceiver when one is given.
+func (self *grafanaProvisioningClient) plannedPolicy(ctx context.Context, defaultReceiver string) (map[string]any, string, error) {
 	status, body, err := self.request(ctx, http.MethodGet, "/api/v1/provisioning/policies", nil)
 	if err != nil {
 		return nil, "", err
@@ -896,19 +888,12 @@ func (self *grafanaProvisioningClient) competitionPolicy(ctx context.Context, de
 			return nil, "", errors.New("Grafana notification policy routes are malformed")
 		}
 	}
-	kept := make([]any, 0, len(routes)+1)
+	kept := make([]any, 0, len(routes))
 	for _, route := range routes {
 		if !managedCompetitionRoute(route) {
 			kept = append(kept, route)
 		}
 	}
-	kept = append(kept, map[string]any{
-		"receiver": DefaultAlertContactName,
-		"object_matchers": [][]string{
-			{"service", "=", "sim-latency"},
-			{"severity", "=~", "warn|page"},
-		},
-	})
 	policy["routes"] = kept
 	if defaultReceiver != "" {
 		policy["receiver"] = defaultReceiver
@@ -916,8 +901,8 @@ func (self *grafanaProvisioningClient) competitionPolicy(ctx context.Context, de
 	return policy, previousDefaultReceiver, nil
 }
 
-// Commits only a completely validated plan; caller validation also precedes any native contact upsert.
-func (self *grafanaProvisioningClient) writeCompetitionPolicy(ctx context.Context, policy map[string]any) error {
+// Replaces the whole tree through Grafana's atomic policy endpoint.
+func (self *grafanaProvisioningClient) writePolicy(ctx context.Context, policy map[string]any) error {
 	status, body, err := self.request(ctx, http.MethodPut, "/api/v1/provisioning/policies", policy)
 	if err != nil {
 		return err
@@ -928,8 +913,10 @@ func (self *grafanaProvisioningClient) writeCompetitionPolicy(ctx context.Contex
 	return nil
 }
 
-// Only exact canonical old-email/new-main signatures are controller-owned;
-// extra matchers, grouping, timing, continuation or child routes are manual.
+// The ended competition's old canonical route, to the historical email
+// contact or to the main receiver. Only these exact signatures were written
+// by reconciliation; extra matchers, grouping, timing, continuation or child
+// routes are manual.
 func managedCompetitionRoute(value any) bool {
 	route, ok := value.(map[string]any)
 	if !ok || len(route) != 2 {

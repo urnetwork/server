@@ -457,6 +457,18 @@ from zsh; do not source `run-local-state.sh` directly into stock zsh.
   ledger settlement select an explicit zero-subsidy copy. These files stay
   under `testdata/*/local` and are selected by the existing local-resource
   rules; they neither load Main resources nor change application policy.
+- The synthetic config also stands in for the config files that tests reach
+  through production constructors, which a checkout without a sibling `config`
+  otherwise lacks. `tls.yml` allows only `fixture.example`: the Connect
+  handler and the proxy service load it, and the tests that complete a TLS
+  handshake self-sign or bring their own loader, so the fixture vault has no
+  `tls` tree (`TestTransportTls`, which reads a pair, runs only on the portable
+  root the release gate generates). `email.yml` names a `fixture.example`
+  sender for the SES sender tests, which send to a local stand-in endpoint.
+  `apple_roots.pem` is a self-signed `fixture.example` CA, not an Apple root,
+  that the production trust policy refuses. Tests that assert what a
+  deployment configures, such as Apple's roots or the GeoLite2 build's places,
+  read these as synthetic or skip.
 - Startup authenticates with the selected application password and checks
   `CREATEDB`. Container health and an open port alone do not prove that the
   selected profile matches an existing PostgreSQL volume.

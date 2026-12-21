@@ -167,7 +167,6 @@ func runWithDependencies(
 	flushStats := func() {}
 	if err := activateAfterReadiness(ctx, readiness, func() {
 		server.Warmup(apiWarmupTargets()...)
-		controller.StartMetrics(processCtx)
 		// the key-history and extender directory signers (G6, G8, connect
 		// PLATFORM-AUTH.md §11, §12); none without WARP_HOST
 		controller.StartApiPlatformSigners(processCtx)
