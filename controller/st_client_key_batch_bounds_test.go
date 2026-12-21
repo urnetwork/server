@@ -104,3 +104,28 @@ func TestStClientKeyBatchBoundsAdmitTheCheapestHistories(t *testing.T) {
 		t.Fatal("the small batches of a full census exceed its response allowance")
 	}
 }
+
+// Superseded is signed only over a later block. The decision's own block under
+// another hash or epoch names another chain, which is a failure and never a
+// signed statement about the client.
+func TestStClientKeySupersededNeedsALaterBlock(t *testing.T) {
+	decision := protocol.ClientKeyEffectiveBoundary{Epoch: 7, Block: 700, Hash: [32]byte{7}}
+	for _, test := range []struct {
+		name    string
+		head    protocol.ClientKeyEffectiveBoundary
+		follows bool
+	}{
+		{"an earlier block", protocol.ClientKeyEffectiveBoundary{Epoch: 6, Block: 699, Hash: [32]byte{6}}, false},
+		{"the decision", decision, false},
+		{"the decision's block under another hash", protocol.ClientKeyEffectiveBoundary{Epoch: 7, Block: 700, Hash: [32]byte{8}}, false},
+		{"the decision's block under another epoch", protocol.ClientKeyEffectiveBoundary{Epoch: 8, Block: 700, Hash: [32]byte{7}}, false},
+		{"a later block", protocol.ClientKeyEffectiveBoundary{Epoch: 7, Block: 701, Hash: [32]byte{9}}, true},
+	} {
+		history := []model.StClientKeyHistoryRecord{{}, {}}
+		history[0].Registration.EffectiveBoundary = protocol.ClientKeyEffectiveBoundary{Epoch: 1, Block: 1, Hash: [32]byte{1}}
+		history[1].Registration.EffectiveBoundary = test.head
+		if follows := stClientKeyHistoryFollows(history, decision); follows != test.follows {
+			t.Errorf("%s: follows %v, want %v", test.name, follows, test.follows)
+		}
+	}
+}

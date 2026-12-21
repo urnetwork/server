@@ -109,11 +109,11 @@ func stClientKeyHistoryWithdrawn(history []model.StClientKeyHistoryRecord) bool 
 	return !history[len(history)-1].Registration.Present
 }
 
-// Whether the history's head was registered after the decision, by the rule
-// the batch refuses a registration that follows its decision with.
+// Whether the history's head was registered in a block after the decision's.
+// A head at the decision's own block under another epoch or hash is no later
+// key: the two name different chains, and that still fails the batch.
 func stClientKeyHistoryFollows(history []model.StClientKeyHistoryRecord, decision protocol.ClientKeyEffectiveBoundary) bool {
-	boundary := history[len(history)-1].Registration.EffectiveBoundary
-	return boundary.Block > decision.Block || boundary.Epoch > decision.Epoch || boundary.Block == decision.Block && boundary != decision
+	return history[len(history)-1].Registration.EffectiveBoundary.Block > decision.Block
 }
 
 // The canonical body of a member without a history: the root-signed statement
