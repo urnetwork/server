@@ -126,7 +126,8 @@ func TestEndedAgentKeysClientsAreRemoved(t *testing.T) {
 }
 
 // The verified owner's claim of an account deletes its keys, and ends their
-// clients with them.
+// clients with them. The clients the new owner opens, itself and with a key of
+// its own, before and after the old key's task runs, are not touched.
 func TestVerifierTakeoverEndsAgentKeyClients(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -141,9 +142,34 @@ func TestVerifierTakeoverEndsAgentKeyClients(t *testing.T) {
 		if result.Error != nil || result.Network == nil {
 			t.Fatalf("the verifier was not signed in: %+v", result)
 		}
+		ownerJwt, err := session.ParseByJwt(ctx, result.Network.ByJwt)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, ownerJwt.NetworkId, networkId)
+		newOwner := session.Testing_CreateClientSession(ctx, ownerJwt)
+		newAgent := agentKeyEndTestKey(t, newOwner, nil)
+		newOwnerClients := map[string]server.Id{
+			"the new owner's client":       agentKeyEndTestClient(t, newOwner),
+			"the new owner's key's client": agentKeyEndTestClient(t, agentKeyDbTestKeySession(ctx, networkId, userId, newAgent.Id)),
+		}
+		connect.AssertEqual(t, testingClientActive(ctx, clientId), true)
+
+		agentKeyEndTestRun(t, ctx)
+		// and the task worker's start finds nothing more to end
+		server.Tx(ctx, func(tx server.PgTx) {
+			ScheduleAgentKeyEnds(session.NewLocalClientSession(ctx, "0.0.0.0:0", nil), tx)
+		})
 		agentKeyEndTestRun(t, ctx)
 
-		connect.AssertEqual(t, testingClientActive(ctx, clientId), false)
+		if testingClientActive(ctx, clientId) {
+			t.Error("the old key's client is still active")
+		}
+		for name, newOwnerClientId := range newOwnerClients {
+			if !testingClientActive(ctx, newOwnerClientId) {
+				t.Errorf("%s was removed", name)
+			}
+		}
+		again := agentKeyEndTestClient(t, agentKeyDbTestKeySession(ctx, networkId, userId, newAgent.Id))
+		connect.AssertEqual(t, testingClientActive(ctx, again), true)
 	})
 }
 
