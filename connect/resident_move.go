@@ -1068,6 +1068,73 @@ func (self *Exchange) drainMovesEnabled() bool {
 	})
 }
 
+// Installs the drain's reading of the fleet's Postgres pool acquire wait, the
+// back-pressure on its broadcast (DrainDbWaitPauseThreshold). The mover
+// installs one that reads the load table (StartExchangeMover). Nil, the
+// default, never pauses. It runs on the broadcast's sending goroutine with a
+// context bounded by DrainMigrateSendTimeout; false or a raise does not pause.
+func (self *Exchange) SetDrainFleetPoolAcquireWait(read func(context.Context) (time.Duration, bool)) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.drainFleetPoolAcquireWait = read
+}
+
+// Whether a drain pauses its broadcast on the fleet's pool acquire wait.
+func (self *Exchange) drainDbWaitEnabled() bool {
+	return self.newDrainDbWaitReader() != nil
+}
+
+// The drain's reading of the fleet's pool acquire wait, or nil when the drain
+// does not pause: no reading installed (SetDrainFleetPoolAcquireWait), or a
+// non-positive DrainDbWaitPauseThreshold or DrainDbWaitReadInterval.
+func (self *Exchange) newDrainDbWaitReader() *drainDbWaitReader {
+	if self.settings.DrainDbWaitPauseThreshold <= 0 || self.settings.DrainDbWaitReadInterval <= 0 {
+		return nil
+	}
+	read := func() func(context.Context) (time.Duration, bool) {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		return self.drainFleetPoolAcquireWait
+	}()
+	if read == nil {
+		return nil
+	}
+	return &drainDbWaitReader{
+		exchange: self,
+		read:     read,
+	}
+}
+
+// One drain's reading of the fleet's pool acquire wait, read again once the
+// last reading is DrainDbWaitReadInterval old. Owned by the broadcast's
+// sending goroutine; not safe for concurrent use.
+type drainDbWaitReader struct {
+	exchange *Exchange
+	read     func(context.Context) (time.Duration, bool)
+
+	readTime time.Time
+	wait     time.Duration
+	ok       bool
+}
+
+// The fleet's pool acquire wait, and whether it is above the pause threshold.
+// Reads again when fresh is set or the last reading is
+// DrainDbWaitReadInterval old. A reading that fails is not above it.
+func (self *drainDbWaitReader) high(fresh bool) (time.Duration, bool) {
+	settings := self.exchange.settings
+	if fresh || self.readTime.IsZero() || settings.DrainDbWaitReadInterval <= time.Since(self.readTime) {
+		ctx, cancel := context.WithTimeout(self.exchange.ctx, settings.DrainMigrateSendTimeout)
+		self.wait, self.ok = server.HandleError2(func() (time.Duration, bool) {
+			return self.read(ctx)
+		}, func() (time.Duration, bool) {
+			return 0, false
+		})
+		cancel()
+		self.readTime = time.Now()
+	}
+	return self.wait, self.ok && settings.DrainDbWaitPauseThreshold < self.wait
+}
+
 // The targets of one drain move: one address per family of this host's
 // inventory interfaces, weighted by dns_weight (D13). None when the inventory
 // has no entry for this host, so the client migrates by name.

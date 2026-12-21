@@ -146,18 +146,20 @@ func TestConnectMoveLoadPublishReadsBack(t *testing.T) {
 			HostCpuBusy:       0.42,
 			HostCores:         72,
 			Draining:          false,
+			PoolAcquireWait:   120 * time.Millisecond,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if _, err := PublishConnectMoveLoad(ctx, &ConnectMoveLoad{
-			Host:        "edge-b.example",
-			Block:       "g2",
-			ExchangeId:  otherExchangeId,
-			Residents:   10,
-			HostCpuBusy: ConnectMoveLoadCpuUnknown,
-			HostCores:   96,
-			Draining:    true,
+			Host:            "edge-b.example",
+			Block:           "g2",
+			ExchangeId:      otherExchangeId,
+			Residents:       10,
+			HostCpuBusy:     ConnectMoveLoadCpuUnknown,
+			HostCores:       96,
+			Draining:        true,
+			PoolAcquireWait: ConnectMoveLoadPoolAcquireWaitUnknown,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -185,11 +187,13 @@ func TestConnectMoveLoadPublishReadsBack(t *testing.T) {
 		if load.Host != "edge-a.example" || load.Block != "g1" ||
 			!load.Time.Equal(publishTime) ||
 			load.Residents != 1200 || load.ProviderResidents != 900 || load.Transports != 1500 ||
-			load.ProcessCpu != 2.5 || load.HostCpuBusy != 0.42 || load.HostCores != 72 || load.Draining {
+			load.ProcessCpu != 2.5 || load.HostCpuBusy != 0.42 || load.HostCores != 72 || load.Draining ||
+			load.PoolAcquireWait != 120*time.Millisecond {
 			t.Fatalf("read back %+v", load)
 		}
 		other := connectMoveTestFindLoad(loads, otherExchangeId)
-		if other == nil || !other.Draining || other.HostCpuBusy != ConnectMoveLoadCpuUnknown || other.HostCores != 96 {
+		if other == nil || !other.Draining || other.HostCpuBusy != ConnectMoveLoadCpuUnknown || other.HostCores != 96 ||
+			other.PoolAcquireWait != ConnectMoveLoadPoolAcquireWaitUnknown {
 			t.Fatalf("read back %+v", other)
 		}
 
@@ -202,12 +206,12 @@ func TestConnectMoveLoadPublishReadsBack(t *testing.T) {
 		if err := json.Unmarshal([]byte(raw), &stored); err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range []string{"time", "residents", "providerResidents", "transports", "processCpu", "hostCpuBusy", "hostCores", "draining"} {
+		for _, name := range []string{"time", "residents", "providerResidents", "transports", "processCpu", "hostCpuBusy", "hostCores", "draining", "poolAcquireWaitSeconds"} {
 			if _, ok := stored[name]; !ok {
 				t.Errorf("stored record lacks %q: %s", name, raw)
 			}
 		}
-		if len(stored) != 8 {
+		if len(stored) != 9 {
 			t.Errorf("stored record has %d values: %s", len(stored), raw)
 		}
 
@@ -404,4 +408,55 @@ func TestConnectMoveLoadStaleCleanup(t *testing.T) {
 			t.Error("cleanup deleted the fresh record")
 		}
 	})
+}
+
+// A record carries the process's pool acquire wait in seconds, which draining
+// processes read; a record from a build before the field, or with a value
+// that is not a wait, reads as unknown rather than as no wait. An unknown wait
+// is left out of the record, as builds before the field wrote it.
+func TestConnectMoveLoadCarriesThePoolAcquireWait(t *testing.T) {
+	exchangeId := server.NewId()
+	field, err := connectMoveLoadField("edge-a.example", "g1", exchangeId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(newConnectMoveLoadBody(&ConnectMoveLoad{
+		Residents:       1200,
+		HostCpuBusy:     0.5,
+		PoolAcquireWait: 230 * time.Millisecond,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), `"poolAcquireWaitSeconds":0.23`) {
+		t.Fatalf("the record %s does not carry the wait in seconds", body)
+	}
+	load, ok := parseConnectMoveLoad(field, `{"time":1800000000000,`+strings.TrimPrefix(string(body), "{"))
+	if !ok || load.PoolAcquireWait != 230*time.Millisecond || load.Residents != 1200 {
+		t.Fatalf("read %+v (%t), want the wait 230ms", load, ok)
+	}
+
+	unknownBody, err := json.Marshal(newConnectMoveLoadBody(&ConnectMoveLoad{
+		Residents:       1200,
+		PoolAcquireWait: ConnectMoveLoadPoolAcquireWaitUnknown,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(unknownBody), "poolAcquireWait") {
+		t.Fatalf("the record %s carries an unknown wait", unknownBody)
+	}
+
+	values := []string{
+		// a build before the field
+		`{"time":1800000000000,"residents":1200,"processCpu":1,"hostCpuBusy":0.5,"hostCores":72,"draining":false}`,
+		`{"time":1800000000000,"residents":1200,"poolAcquireWaitSeconds":-1}`,
+		`{"time":1800000000000,"residents":1200,"poolAcquireWaitSeconds":null}`,
+	}
+	for _, value := range values {
+		load, ok := parseConnectMoveLoad(field, value)
+		if !ok || load.PoolAcquireWait != ConnectMoveLoadPoolAcquireWaitUnknown {
+			t.Errorf("read %s as %+v (%t), want an unknown wait", value, load, ok)
+		}
+	}
 }
