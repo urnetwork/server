@@ -889,6 +889,19 @@ mode-correct checkpoint, matching config, and evaluator image are approved.
 The legacy `staging-source-check` command rejects explicit v2 staging manifests;
 use `source-record --staging` for the separate v2 ledger.
 
+The competition is closed (owner, 2026-12-21), and server main can no longer
+be frozen: its `go.mod` requires `../quic-go`, which is not a frozen source
+repository, and Go 1.27.5, newer than the evaluator base image's golang 1.27.4.
+`competitionRoundPreparationOpen` in `source_round_release.go` records this.
+While it is off, the tests that assert server main can be frozen now skip and
+name it. Every round release checks the server checkout it is prepared from
+whatever the switch says: `source-record` (and so `build-base.sh`) and
+`bootstrap-source` refuse a head whose `go.mod` needs an unfrozen local
+repository or a newer golang than its `Dockerfile.base` pins, and while the
+switch is off they refuse a freezable head too. The sealed evaluator release
+that adds quic-go as a frozen repository and moves the base image to 1.27.5
+turns the switch on in the same change.
+
 Create a mode-0600 file containing the operator bearer token, then export:
 
 ```sh
