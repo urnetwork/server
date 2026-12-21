@@ -146,18 +146,20 @@ func TestConnectMoveLoadPublishReadsBack(t *testing.T) {
 			HostCpuBusy:       0.42,
 			HostCores:         72,
 			Draining:          false,
+			PoolAcquireWait:   120 * time.Millisecond,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if _, err := PublishConnectMoveLoad(ctx, &ConnectMoveLoad{
-			Host:        "edge-b.example",
-			Block:       "g2",
-			ExchangeId:  otherExchangeId,
-			Residents:   10,
-			HostCpuBusy: ConnectMoveLoadCpuUnknown,
-			HostCores:   96,
-			Draining:    true,
+			Host:            "edge-b.example",
+			Block:           "g2",
+			ExchangeId:      otherExchangeId,
+			Residents:       10,
+			HostCpuBusy:     ConnectMoveLoadCpuUnknown,
+			HostCores:       96,
+			Draining:        true,
+			PoolAcquireWait: ConnectMoveLoadPoolAcquireWaitUnknown,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -185,11 +187,13 @@ func TestConnectMoveLoadPublishReadsBack(t *testing.T) {
 		if load.Host != "edge-a.example" || load.Block != "g1" ||
 			!load.Time.Equal(publishTime) ||
 			load.Residents != 1200 || load.ProviderResidents != 900 || load.Transports != 1500 ||
-			load.ProcessCpu != 2.5 || load.HostCpuBusy != 0.42 || load.HostCores != 72 || load.Draining {
+			load.ProcessCpu != 2.5 || load.HostCpuBusy != 0.42 || load.HostCores != 72 || load.Draining ||
+			load.PoolAcquireWait != 120*time.Millisecond {
 			t.Fatalf("read back %+v", load)
 		}
 		other := connectMoveTestFindLoad(loads, otherExchangeId)
-		if other == nil || !other.Draining || other.HostCpuBusy != ConnectMoveLoadCpuUnknown || other.HostCores != 96 {
+		if other == nil || !other.Draining || other.HostCpuBusy != ConnectMoveLoadCpuUnknown || other.HostCores != 96 ||
+			other.PoolAcquireWait != ConnectMoveLoadPoolAcquireWaitUnknown {
 			t.Fatalf("read back %+v", other)
 		}
 
@@ -202,12 +206,12 @@ func TestConnectMoveLoadPublishReadsBack(t *testing.T) {
 		if err := json.Unmarshal([]byte(raw), &stored); err != nil {
 			t.Fatal(err)
 		}
-		for _, name := range []string{"time", "residents", "providerResidents", "transports", "processCpu", "hostCpuBusy", "hostCores", "draining"} {
+		for _, name := range []string{"time", "residents", "providerResidents", "transports", "processCpu", "hostCpuBusy", "hostCores", "draining", "poolAcquireWaitSeconds"} {
 			if _, ok := stored[name]; !ok {
 				t.Errorf("stored record lacks %q: %s", name, raw)
 			}
 		}
-		if len(stored) != 8 {
+		if len(stored) != 9 {
 			t.Errorf("stored record has %d values: %s", len(stored), raw)
 		}
 
