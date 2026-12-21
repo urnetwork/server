@@ -75,7 +75,7 @@ An old profile does no harm. Its call sites that moved simply stop matching, and
 ## How to refresh
 
 1. **Capture.** Take ten 30-second CPU profiles of connect: two blocks on each of five edges, at an ordinary or busy hour, from the build that runs everywhere. On Main, follow the operations notes for captures there (one process at a time).
-   - connect serves pprof on the host's loopback only (`connect/pprof_listener.go`). Read the block's port from `urnetwork_connect_pprof_port{host="<host>", block="<block>"}`. On the host: `curl -s 'http://127.0.0.1:<port>/debug/pprof/profile?seconds=30' -o /tmp/connect-<host>-<block>.cpu`.
+   - connect serves pprof on the host's loopback only (`internal/loopbackpprof/listener.go`). Read the block's port from `urnetwork_connect_pprof_port{host="<host>", block="<block>"}`. On the host: `curl -s 'http://127.0.0.1:<port>/debug/pprof/profile?seconds=30' -o /tmp/connect-<host>-<block>.cpu`.
    - Copy the files off the host and delete them there.
 2. **Build the file.** `go run ./cli/pgoprofile -out cli/connect/default.pgo <files>`. It prints each input and the share of each namespace. It refuses an input that is not a CPU profile or has no function start lines. `-years` names other years.
    - Do not merge with `go tool pprof -proto`. It rewrites the names of generic functions (`hmac.New[go.shape.interface { BlockSize() int; ...}]` loses its parentheses), so the compiler no longer matches them.

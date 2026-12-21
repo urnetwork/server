@@ -1,20 +1,26 @@
-package connect
+package loopbackpprof
 
-// The loopback pprof listener (pprof_listener.go): what it binds, serves and
-// refuses, its port gauge, its kill switch, its bounds, and its life inside
-// connect's start, as run.go wires it.
+// The loopback pprof listener (listener.go): what it binds, serves and
+// refuses, each service's port gauge and kill switch, and its bounds. Each
+// service's start that serves it has its own test (connect/run.go,
+// api/run.go, taskworker/run.go, cli/proxy/main.go).
 
 import (
 	"bytes"
 	"compress/gzip"
 	"context"
 	"fmt"
+	"go/parser"
+	"go/token"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"runtime/pprof"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,14 +29,21 @@ import (
 	"github.com/prometheus/client_golang/prometheus/push"
 
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/router"
 )
 
-// A listener publishing in a registry of its own, closed at the test's end.
-func testPprofListener(t *testing.T, settings *pprofListenerSettings) (*pprofListener, *prometheus.Registry) {
+// A connect listener publishing in a registry of its own, closed at the
+// test's end.
+func testPprofListener(t *testing.T, settings *Settings) (*Listener, *prometheus.Registry) {
+	t.Helper()
+	return testPprofServiceListener(t, Connect, settings)
+}
+
+// A listener of service publishing in a registry of its own, closed at the
+// test's end.
+func testPprofServiceListener(t *testing.T, service *Service, settings *Settings) (*Listener, *prometheus.Registry) {
 	t.Helper()
 	registry := prometheus.NewRegistry()
-	listener, err := newPprofListener(settings, registry)
+	listener, err := New(service, settings, registry)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +76,7 @@ func testPprofRequest(method string, port int, path string) (int, http.Header, [
 }
 
 // A GET of path on the listener: the status and the body.
-func testPprofGet(listener *pprofListener, path string) (int, []byte) {
+func testPprofGet(listener *Listener, path string) (int, []byte) {
 	status, _, body := testPprofRequest(http.MethodGet, listener.address.Port, path)
 	return status, body
 }
@@ -78,15 +91,21 @@ func testPprofProto(body []byte) ([]byte, bool) {
 	return decoded, err == nil && 0 < len(decoded)
 }
 
-// The port gauge's value in the registry, or 0 without one.
+// The connect port gauge's value in the registry, or 0 without one.
 func testPprofPort(t *testing.T, gatherer prometheus.Gatherer) int {
+	t.Helper()
+	return testPprofServicePort(t, Connect, gatherer)
+}
+
+// The service's port gauge's value in the registry, or 0 without one.
+func testPprofServicePort(t *testing.T, service *Service, gatherer prometheus.Gatherer) int {
 	t.Helper()
 	families, err := gatherer.Gather()
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, family := range families {
-		if family.GetName() == "urnetwork_connect_pprof_port" {
+		if family.GetName() == service.PortGaugeName() {
 			if len(family.Metric) != 1 || 0 < len(family.Metric[0].Label) {
 				t.Fatalf("the port gauge has series %v, want one unlabeled", family.Metric)
 			}
@@ -140,32 +159,137 @@ func testPprofAwaitWait[T any](t *testing.T, started <-chan T) T {
 	return zero
 }
 
-// The listener binds 127.0.0.1 on a port the kernel picks, and the port
-// answers on no other address of the host.
-func TestPprofListenerBindsTheLoopbackOnly(t *testing.T) {
-	listener, _ := testPprofListener(t, defaultPprofListenerSettings())
-	if !listener.address.IP.Equal(net.IPv4(127, 0, 0, 1)) || listener.address.Port == 0 {
-		t.Fatalf("bound %s, want 127.0.0.1 on a picked port", listener.address)
-	}
-	port := strconv.Itoa(listener.address.Port)
-	if !testPprofAccepts("tcp4", net.JoinHostPort("127.0.0.1", port)) {
-		t.Fatal("the loopback port refuses connections")
-	}
-	if testPprofAccepts("tcp6", net.JoinHostPort("::1", port)) {
-		t.Error("the port answers on ::1")
-	}
+// Every service's listener binds 127.0.0.1 on a port the kernel picks, and
+// the port answers on no other address of the host: not ::1, not any address
+// of the host's interfaces.
+func TestLoopbackPprofBindsTheLoopbackOnly(t *testing.T) {
 	interfaceAddresses, err := net.InterfaceAddrs()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, interfaceAddress := range interfaceAddresses {
-		ipNet, ok := interfaceAddress.(*net.IPNet)
-		// a link-local address needs a zone to dial
-		if !ok || ipNet.IP.IsLoopback() || ipNet.IP.IsLinkLocalUnicast() {
-			continue
+	for _, service := range Services() {
+		listener, _ := testPprofServiceListener(t, service, DefaultSettings())
+		if !listener.address.IP.Equal(net.IPv4(127, 0, 0, 1)) || listener.address.Port == 0 || listener.Port() != listener.address.Port {
+			t.Fatalf("%s bound %s, want 127.0.0.1 on a picked port", service.Name(), listener.address)
 		}
-		if testPprofAccepts("tcp", net.JoinHostPort(ipNet.IP.String(), port)) {
-			t.Errorf("the port answers on the host's address %s", ipNet.IP)
+		port := strconv.Itoa(listener.Port())
+		if !testPprofAccepts("tcp4", net.JoinHostPort("127.0.0.1", port)) {
+			t.Fatalf("%s's loopback port refuses connections", service.Name())
+		}
+		if testPprofAccepts("tcp6", net.JoinHostPort("::1", port)) {
+			t.Errorf("%s's port answers on ::1", service.Name())
+		}
+		for _, interfaceAddress := range interfaceAddresses {
+			ipNet, ok := interfaceAddress.(*net.IPNet)
+			// a link-local address needs a zone to dial
+			if !ok || ipNet.IP.IsLoopback() || ipNet.IP.IsLinkLocalUnicast() {
+				continue
+			}
+			if testPprofAccepts("tcp", net.JoinHostPort(ipNet.IP.String(), port)) {
+				t.Errorf("%s's port answers on the host's address %s", service.Name(), ipNet.IP)
+			}
+		}
+	}
+}
+
+// The address is fixed: IPv4's loopback on a picked port, as connect's
+// listener has always bound. No environment variable names another: a
+// service's variable set to an address turns its listener off, and neither
+// it nor any other variable moves the listener off the loopback.
+func TestLoopbackPprofAddressIsFixed(t *testing.T) {
+	if listenNetwork != "tcp4" || listenAddress != "127.0.0.1:0" {
+		t.Fatalf("the listener binds %s %s, want tcp4 127.0.0.1:0", listenNetwork, listenAddress)
+	}
+	for _, service := range Services() {
+		for _, value := range []string{"0.0.0.0:6060", ":6060", "[::]:6060", "192.0.2.1:6060", "203.0.113.7", "::"} {
+			t.Setenv(service.EnvName(), value)
+			registry := prometheus.NewRegistry()
+			listener, err := NewFromEnv(service, DefaultSettings(), registry)
+			if listener != nil || err != nil {
+				listener.Close()
+				t.Fatalf("%s=%q started %v, %v; an address is not a true value", service.EnvName(), value, listener, err)
+			}
+			if published := testPprofServicePort(t, service, registry); published != 0 {
+				t.Fatalf("%s=%q published port %d", service.EnvName(), value, published)
+			}
+		}
+		t.Setenv(service.EnvName(), "1")
+		for _, name := range []string{"PPROF_ADDR", "PPROF_ADDRESS", "PPROF_HOST", "PPROF_PORT", "HOST", "WARP_HOST"} {
+			t.Setenv(name, "0.0.0.0")
+		}
+		listener, err := NewFromEnv(service, DefaultSettings(), prometheus.NewRegistry())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !listener.address.IP.Equal(net.IPv4(127, 0, 0, 1)) {
+			t.Errorf("%s bound %s with wildcard addresses in the environment", service.Name(), listener.address)
+		}
+		listener.Close()
+	}
+}
+
+// A listener whose address is not the loopback is refused: the guard after
+// the bind refuses any wildcard, public, private or documentation address of
+// either family, and an address that is not TCP.
+func TestLoopbackPprofRefusesAListenerOffTheLoopback(t *testing.T) {
+	for _, address := range []net.Addr{
+		&net.TCPAddr{IP: net.IPv4zero, Port: 6060},
+		&net.TCPAddr{IP: net.IPv6zero, Port: 6060},
+		&net.TCPAddr{IP: net.ParseIP("192.0.2.1"), Port: 6060},
+		&net.TCPAddr{IP: net.ParseIP("198.51.100.1"), Port: 6060},
+		&net.TCPAddr{IP: net.ParseIP("10.0.0.1"), Port: 6060},
+		&net.TCPAddr{IP: net.ParseIP("2001:db8::1"), Port: 6060},
+		&net.TCPAddr{IP: net.ParseIP("fe80::1"), Port: 6060, Zone: "en0"},
+		&net.TCPAddr{Port: 6060},
+		&net.UnixAddr{Name: "/tmp/pprof.example.sock", Net: "unix"},
+	} {
+		if _, err := loopbackAddress(testPprofAddrListener{address: address}); err == nil {
+			t.Errorf("a listener on %s passed the loopback guard", address)
+		}
+	}
+	for _, address := range []net.Addr{
+		&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 6060},
+		&net.TCPAddr{IP: net.IPv6loopback, Port: 6060},
+	} {
+		if _, err := loopbackAddress(testPprofAddrListener{address: address}); err != nil {
+			t.Errorf("a listener on the loopback %s was refused: %s", address, err)
+		}
+	}
+}
+
+// A listener that reports address and accepts nothing.
+type testPprofAddrListener struct {
+	address net.Addr
+}
+
+func (self testPprofAddrListener) Accept() (net.Conn, error) { return nil, net.ErrClosed }
+func (self testPprofAddrListener) Close() error              { return nil }
+func (self testPprofAddrListener) Addr() net.Addr            { return self.address }
+
+// Each service publishes its own gauge, named for it, so the services of one
+// host push their ports apart; two services' listeners publish side by side
+// in one registry.
+func TestLoopbackPprofPublishesEachServicesPort(t *testing.T) {
+	names := map[string]bool{}
+	registry := prometheus.NewRegistry()
+	for _, service := range Services() {
+		if want := "urnetwork_" + service.Name() + "_pprof_port"; service.PortGaugeName() != want {
+			t.Errorf("%s publishes %s, want %s", service.Name(), service.PortGaugeName(), want)
+		}
+		if want := strings.ToUpper(service.Name()) + "_PPROF"; service.EnvName() != want {
+			t.Errorf("%s's kill switch is %s, want %s", service.Name(), service.EnvName(), want)
+		}
+		if names[service.PortGaugeName()] {
+			t.Errorf("two services publish %s", service.PortGaugeName())
+		}
+		names[service.PortGaugeName()] = true
+		listener, err := New(service, DefaultSettings(), registry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer listener.Close()
+		if published := testPprofServicePort(t, service, registry); published != listener.Port() {
+			t.Errorf("%s published port %d, bound %d", service.Name(), published, listener.Port())
 		}
 	}
 }
@@ -173,8 +297,8 @@ func TestPprofListenerBindsTheLoopbackOnly(t *testing.T) {
 // The CPU profile and the four snapshots answer with their profiles, and a
 // snapshot with debug=1 answers in text. The CPU profile's cases need the
 // process's profiler, so they're left out while it's held elsewhere.
-func TestPprofListenerServesTheChosenProfiles(t *testing.T) {
-	settings := defaultPprofListenerSettings()
+func TestLoopbackPprofServesTheChosenProfiles(t *testing.T) {
+	settings := DefaultSettings()
 	settings.cpuProfileWaitForTest = func(context.Context, time.Duration) time.Duration {
 		// a real profile, stopped at once
 		return 0
@@ -219,8 +343,8 @@ func TestPprofListenerServesTheChosenProfiles(t *testing.T) {
 
 // goroutine, trace, cmdline, symbol, threadcreate and the index are 404, as
 // is every other path; a served path answers only GET.
-func TestPprofListenerServesNothingElse(t *testing.T) {
-	listener, _ := testPprofListener(t, defaultPprofListenerSettings())
+func TestLoopbackPprofServesNothingElse(t *testing.T) {
+	listener, _ := testPprofListener(t, DefaultSettings())
 	for _, path := range []string{
 		"/debug/pprof/goroutine",
 		"/debug/pprof/goroutine?debug=2",
@@ -254,8 +378,8 @@ func TestPprofListenerServesNothingElse(t *testing.T) {
 }
 
 // A snapshot takes only debug, 0 or 1: no delta (seconds), no forced GC.
-func TestPprofListenerRefusesUnservedSnapshotParameters(t *testing.T) {
-	listener, _ := testPprofListener(t, defaultPprofListenerSettings())
+func TestLoopbackPprofRefusesUnservedSnapshotParameters(t *testing.T) {
+	listener, _ := testPprofListener(t, DefaultSettings())
 	for _, path := range []string{
 		"/debug/pprof/heap?seconds=30",
 		"/debug/pprof/allocs?seconds=30",
@@ -276,8 +400,8 @@ func TestPprofListenerRefusesUnservedSnapshotParameters(t *testing.T) {
 // than the cap; a malformed seconds is refused before any profile starts. The
 // profiled cases need the process's profiler, so they're left out while it's
 // held elsewhere; the refusals and the cap's arithmetic don't.
-func TestPprofListenerCapsCpuProfileSeconds(t *testing.T) {
-	settings := defaultPprofListenerSettings()
+func TestLoopbackPprofCapsCpuProfileSeconds(t *testing.T) {
+	settings := DefaultSettings()
 	waits := make(chan time.Duration, 1)
 	settings.cpuProfileWaitForTest = func(_ context.Context, duration time.Duration) time.Duration {
 		waits <- duration
@@ -338,7 +462,7 @@ func TestPprofListenerCapsCpuProfileSeconds(t *testing.T) {
 	}
 
 	// the cap is the setting's, a fraction of a second included
-	capped := defaultPprofListenerSettings()
+	capped := DefaultSettings()
 	capped.MaxCpuProfileDuration = 1500 * time.Millisecond
 	for seconds, duration := range map[int64]time.Duration{
 		1: 1 * time.Second,
@@ -352,9 +476,9 @@ func TestPprofListenerCapsCpuProfileSeconds(t *testing.T) {
 
 // The port gauge carries the bound port, unlabeled, while the listener
 // serves, and is withdrawn with the port when it closes.
-func TestPprofListenerPublishesItsPortUntilClosed(t *testing.T) {
+func TestLoopbackPprofPublishesItsPortUntilClosed(t *testing.T) {
 	registry := prometheus.NewRegistry()
-	listener, err := newPprofListener(defaultPprofListenerSettings(), registry)
+	listener, err := New(Connect, DefaultSettings(), registry)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +487,7 @@ func TestPprofListenerPublishesItsPortUntilClosed(t *testing.T) {
 		t.Fatalf("the gauge carries %d, the listener bound %d", published, port)
 	}
 	// a second listener can't publish beside the first
-	if second, err := newPprofListener(defaultPprofListenerSettings(), registry); err == nil {
+	if second, err := New(Connect, DefaultSettings(), registry); err == nil {
 		second.Close()
 		t.Fatal("a second listener published its port in the same registry")
 	}
@@ -376,14 +500,14 @@ func TestPprofListenerPublishesItsPortUntilClosed(t *testing.T) {
 	if testPprofAccepts("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port))) {
 		t.Fatal("the port accepts after the listener closed")
 	}
-	var absent *pprofListener
+	var absent *Listener
 	absent.Close()
 }
 
 // The port gauge pushes under the stats push's grouping
 // (server.StatsPushReservedLabelNames), as connect pushes it.
-func TestPprofListenerPortPushesUnderStatsPushGrouping(t *testing.T) {
-	_, registry := testPprofListener(t, defaultPprofListenerSettings())
+func TestLoopbackPprofPortPushesUnderStatsPushGrouping(t *testing.T) {
+	_, registry := testPprofListener(t, DefaultSettings())
 	pushServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 	}))
@@ -401,10 +525,11 @@ func TestPprofListenerPortPushesUnderStatsPushGrouping(t *testing.T) {
 	}
 }
 
-// CONNECT_PPROF unset or true serves; 0, false, or any other value binds and
-// publishes nothing.
-func TestPprofListenerKillSwitch(t *testing.T) {
-	for value, enabled := range map[string]bool{
+// A service's variable (CONNECT_PPROF, PROXY_PPROF, API_PPROF,
+// TASKWORKER_PPROF) unset or true serves; 0, false, or any other value binds
+// and publishes nothing.
+func TestLoopbackPprofKillSwitch(t *testing.T) {
+	for value, want := range map[string]bool{
 		"":      true,
 		"1":     true,
 		"true":  true,
@@ -415,38 +540,40 @@ func TestPprofListenerKillSwitch(t *testing.T) {
 		"no":    false,
 		"2":     false,
 	} {
-		if pprofListenerEnabled(value) != enabled {
-			t.Errorf("CONNECT_PPROF=%q enabled %t, want %t", value, !enabled, enabled)
+		if enabled(value) != want {
+			t.Errorf("%q enabled %t, want %t", value, !want, want)
 		}
 	}
 
-	t.Setenv(pprofListenerEnvName, "0")
-	registry := prometheus.NewRegistry()
-	listener, err := newPprofListenerFromEnv(defaultPprofListenerSettings(), registry)
-	if listener != nil || err != nil {
-		listener.Close()
-		t.Fatalf("CONNECT_PPROF=0 started %v, %v", listener, err)
-	}
-	if published := testPprofPort(t, registry); published != 0 {
-		t.Fatalf("CONNECT_PPROF=0 published port %d", published)
-	}
+	for _, service := range Services() {
+		t.Setenv(service.EnvName(), "0")
+		registry := prometheus.NewRegistry()
+		listener, err := NewFromEnv(service, DefaultSettings(), registry)
+		if listener != nil || err != nil {
+			listener.Close()
+			t.Fatalf("%s=0 started %v, %v", service.EnvName(), listener, err)
+		}
+		if published := testPprofServicePort(t, service, registry); published != 0 {
+			t.Fatalf("%s=0 published port %d", service.EnvName(), published)
+		}
 
-	t.Setenv(pprofListenerEnvName, "")
-	listener, err = newPprofListenerFromEnv(defaultPprofListenerSettings(), registry)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	if published := testPprofPort(t, registry); published == 0 || published != listener.address.Port {
-		t.Fatalf("unset CONNECT_PPROF published port %d", published)
+		t.Setenv(service.EnvName(), "")
+		listener, err = NewFromEnv(service, DefaultSettings(), registry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if published := testPprofServicePort(t, service, registry); published == 0 || published != listener.Port() {
+			t.Fatalf("unset %s published port %d", service.EnvName(), published)
+		}
+		listener.Close()
 	}
 }
 
 // Past MaxConcurrentRequestCount a request is refused at once, and served
 // again once a place is free.
-func TestPprofListenerRefusesRequestsBeyondItsCapacity(t *testing.T) {
+func TestLoopbackPprofRefusesRequestsBeyondItsCapacity(t *testing.T) {
 	testPprofRequireCpuProfiler(t)
-	settings := defaultPprofListenerSettings()
+	settings := DefaultSettings()
 	settings.MaxConcurrentRequestCount = 1
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -477,9 +604,9 @@ func TestPprofListenerRefusesRequestsBeyondItsCapacity(t *testing.T) {
 
 // The process runs one CPU profile at a time: a second is refused with 409
 // while a snapshot is still served.
-func TestPprofListenerRefusesASecondCpuProfile(t *testing.T) {
+func TestLoopbackPprofRefusesASecondCpuProfile(t *testing.T) {
 	testPprofRequireCpuProfiler(t)
-	settings := defaultPprofListenerSettings()
+	settings := DefaultSettings()
 	settings.MaxConcurrentRequestCount = 3
 	started := make(chan struct{})
 	release := make(chan struct{})
@@ -511,7 +638,7 @@ func TestPprofListenerRefusesASecondCpuProfile(t *testing.T) {
 // While the process's profiler is held elsewhere, as go test -cpuprofile
 // holds it, a CPU profile is refused with 409 at once, never begun and never
 // stopping the other profile, and a snapshot is still served.
-func TestPprofListenerRefusesACpuProfileWhileTheProcessProfilerIsHeld(t *testing.T) {
+func TestLoopbackPprofRefusesACpuProfileWhileTheProcessProfilerIsHeld(t *testing.T) {
 	if testPprofCpuProfilerFree() {
 		// hold it here, as another profiler in the process would
 		if err := pprof.StartCPUProfile(io.Discard); err != nil {
@@ -519,7 +646,7 @@ func TestPprofListenerRefusesACpuProfileWhileTheProcessProfilerIsHeld(t *testing
 		}
 		t.Cleanup(pprof.StopCPUProfile)
 	}
-	settings := defaultPprofListenerSettings()
+	settings := DefaultSettings()
 	var waitCount atomic.Int32
 	settings.cpuProfileWaitForTest = func(context.Context, time.Duration) time.Duration {
 		waitCount.Add(1)
@@ -543,16 +670,16 @@ func TestPprofListenerRefusesACpuProfileWhileTheProcessProfilerIsHeld(t *testing
 
 // Close ends a CPU profile in flight at once rather than waiting out its
 // seconds, waits for it, and leaves the process's profiler free.
-func TestPprofListenerCloseEndsACpuProfileInFlight(t *testing.T) {
+func TestLoopbackPprofCloseEndsACpuProfileInFlight(t *testing.T) {
 	testPprofRequireCpuProfiler(t)
-	settings := defaultPprofListenerSettings()
+	settings := DefaultSettings()
 	started := make(chan time.Duration, 1)
 	settings.cpuProfileWaitForTest = func(_ context.Context, duration time.Duration) time.Duration {
 		started <- duration
 		// the real wait, which only the listener's close can end
 		return duration
 	}
-	listener, err := newPprofListener(settings, prometheus.NewRegistry())
+	listener, err := New(Connect, settings, prometheus.NewRegistry())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -585,9 +712,9 @@ func TestPprofListenerCloseEndsACpuProfileInFlight(t *testing.T) {
 
 // A CPU profile whose wait panics, which net/http recovers, still stops the
 // process's profiler and gives back its place, so the next one is served.
-func TestPprofListenerStopsTheProfilerWhenAProfilePanics(t *testing.T) {
+func TestLoopbackPprofStopsTheProfilerWhenAProfilePanics(t *testing.T) {
 	testPprofRequireCpuProfiler(t)
-	settings := defaultPprofListenerSettings()
+	settings := DefaultSettings()
 	settings.MaxConcurrentRequestCount = 1
 	var waitCount atomic.Int32
 	settings.cpuProfileWaitForTest = func(context.Context, time.Duration) time.Duration {
@@ -611,19 +738,19 @@ func TestPprofListenerStopsTheProfilerWhenAProfilePanics(t *testing.T) {
 
 // Settings that would leave a wait unbounded or serve nothing are refused,
 // before anything binds.
-func TestPprofListenerRefusesInvalidSettings(t *testing.T) {
-	for _, change := range []func(*pprofListenerSettings){
-		func(settings *pprofListenerSettings) { settings.DefaultCpuProfileDuration = 0 },
-		func(settings *pprofListenerSettings) { settings.MaxCpuProfileDuration = -time.Second },
-		func(settings *pprofListenerSettings) { settings.MaxConcurrentRequestCount = 0 },
-		func(settings *pprofListenerSettings) { settings.ReadHeaderTimeout = 0 },
-		func(settings *pprofListenerSettings) { settings.WriteTimeoutMargin = 0 },
-		func(settings *pprofListenerSettings) { settings.IdleTimeout = 0 },
+func TestLoopbackPprofRefusesInvalidSettings(t *testing.T) {
+	for _, change := range []func(*Settings){
+		func(settings *Settings) { settings.DefaultCpuProfileDuration = 0 },
+		func(settings *Settings) { settings.MaxCpuProfileDuration = -time.Second },
+		func(settings *Settings) { settings.MaxConcurrentRequestCount = 0 },
+		func(settings *Settings) { settings.ReadHeaderTimeout = 0 },
+		func(settings *Settings) { settings.WriteTimeoutMargin = 0 },
+		func(settings *Settings) { settings.IdleTimeout = 0 },
 	} {
-		settings := defaultPprofListenerSettings()
+		settings := DefaultSettings()
 		change(settings)
 		registry := prometheus.NewRegistry()
-		if listener, err := newPprofListener(settings, registry); err == nil {
+		if listener, err := New(Connect, settings, registry); err == nil {
 			listener.Close()
 			t.Errorf("settings %+v started a listener", settings)
 		}
@@ -633,81 +760,45 @@ func TestPprofListenerRefusesInvalidSettings(t *testing.T) {
 	}
 }
 
-// connect's start serves the listener from before readiness to after its
-// last listener returns, publishing its port in the default registry the
-// stats push gathers. A start that is not ready runs without a database.
-func TestRunServesLoopbackPprofUntilItReturns(t *testing.T) {
-	setTestFrontRunEnv(t)
-	t.Setenv(pprofListenerEnvName, "")
-	port := 0
-	err := runWithDependencies(
-		t.Context(),
-		RunOptions{Port: 8081, WarpStatus: &router.WarpStatusState{}, PrivateHeapProfileTarget: "disabled", LoopbackPprof: true},
-		func(context.Context) error {
-			port = testPprofPort(t, prometheus.DefaultGatherer)
-			return fmt.Errorf("the test's readiness failure")
-		},
-		func(context.Context) func() {
-			t.Error("a start that is not ready published a metrics cohort")
-			return func() {}
-		},
-		func(context.Context, string, http.Handler, bool, server.HttpServerOptions) error {
-			if published := testPprofPort(t, prometheus.DefaultGatherer); published == 0 || published != port {
-				t.Errorf("the listener's port %d while serving, %d at readiness", published, port)
-			}
-			status, _, body := testPprofRequest(http.MethodGet, port, "/debug/pprof/heap")
-			if _, ok := testPprofProto(body); status != http.StatusOK || !ok {
-				t.Errorf("the heap profile answered %d while serving", status)
+// No service serves pprof or expvar any other way: no non-test file of the
+// repository imports net/http/pprof, whose init registers every profile,
+// goroutine and cmdline among them, on http.DefaultServeMux, or expvar, whose
+// init registers the command line and memory stats there. A handler on a
+// public mux would serve them to anyone; this listener is the one way in.
+func TestLoopbackPprofIsTheOnlyProfileServer(t *testing.T) {
+	root := filepath.Join("..", "..")
+	judgedCount := 0
+	err := filepath.WalkDir(root, func(osPath string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		name := entry.Name()
+		if entry.IsDir() {
+			// what the go tool leaves out of a module's packages
+			if osPath != root && (strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") || name == "testdata" || name == "vendor" || name == "node_modules") {
+				return filepath.SkipDir
 			}
 			return nil
-		},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if port == 0 {
-		t.Fatal("no pprof port was published before readiness")
-	}
-	if published := testPprofPort(t, prometheus.DefaultGatherer); published != 0 {
-		t.Fatalf("the pprof port %d is still published after the start returned", published)
-	}
-	if testPprofAccepts("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port))) {
-		t.Fatal("the pprof port accepts after the start returned")
-	}
-}
-
-// Without RunOptions.LoopbackPprof, or with the kill switch, connect's start
-// binds no pprof listener and still serves.
-func TestRunWithoutLoopbackPprofServesNone(t *testing.T) {
-	setTestFrontRunEnv(t)
-	for _, c := range []struct {
-		loopbackPprof bool
-		killSwitch    string
-	}{
-		{loopbackPprof: false, killSwitch: ""},
-		{loopbackPprof: true, killSwitch: "0"},
-	} {
-		t.Setenv(pprofListenerEnvName, c.killSwitch)
-		served := false
-		err := runWithDependencies(
-			t.Context(),
-			RunOptions{Port: 8081, WarpStatus: &router.WarpStatusState{}, PrivateHeapProfileTarget: "disabled", LoopbackPprof: c.loopbackPprof},
-			func(context.Context) error {
-				return fmt.Errorf("the test's readiness failure")
-			},
-			func(context.Context) func() {
-				return func() {}
-			},
-			func(context.Context, string, http.Handler, bool, server.HttpServerOptions) error {
-				served = true
-				if published := testPprofPort(t, prometheus.DefaultGatherer); published != 0 {
-					t.Errorf("LoopbackPprof %t with CONNECT_PPROF=%q published port %d", c.loopbackPprof, c.killSwitch, published)
-				}
-				return nil
-			},
-		)
-		if err != nil || !served {
-			t.Fatalf("LoopbackPprof %t with CONNECT_PPROF=%q: served %t, %v", c.loopbackPprof, c.killSwitch, served, err)
 		}
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			return nil
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), osPath, nil, parser.ImportsOnly)
+		if err != nil {
+			return err
+		}
+		judgedCount += 1
+		for _, spec := range file.Imports {
+			if importPath, _ := strconv.Unquote(spec.Path.Value); importPath == "net/http/pprof" || importPath == "expvar" {
+				t.Errorf("%s imports %s", filepath.ToSlash(osPath), importPath)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk the repository: %v", err)
+	}
+	if judgedCount < 100 {
+		t.Fatalf("the walk read %d files, so it read the wrong tree", judgedCount)
 	}
 }

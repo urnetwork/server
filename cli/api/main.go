@@ -51,7 +51,8 @@ Options:
 	server.SetServicePgBouncerPath("api")
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGQUIT, syscall.SIGTERM)
 	defer stop()
-	if err := api.Run(ctx, api.RunOptions{Port: port}); err != nil {
+	// the loopback pprof listener, off with API_PPROF=0 (internal/loopbackpprof)
+	if err := api.Run(ctx, api.RunOptions{Port: port, LoopbackPprof: true}); err != nil {
 		panic(err)
 	}
 }

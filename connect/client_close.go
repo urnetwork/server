@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"sync/atomic"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"google.golang.org/protobuf/proto"
@@ -77,15 +78,49 @@ func newClientCloseListener(ctx context.Context, clientId server.Id, send func(*
 	return listener
 }
 
+// The batch size the last measured settings give, by the two settings values
+// the measurement reads (clientCloseBatchSize).
+type clientCloseBatchSizeMemo struct {
+	configuredBatchSize int
+	maxMessageLen       int
+	batchSize           int
+}
+
+// The last measurement, shared by every resident's listener. Each resident
+// starts a listener, and a measurement builds carriers of a whole batch (about
+// 13.5 KB and one id per request at the defaults), so only a change of the
+// settings values measures again.
+var clientCloseBatchSizeLast atomic.Pointer[clientCloseBatchSizeMemo]
+
+// The batch size for settings: measured once for each change of
+// ClientCloseBatchSize or FramerSettings.MaxMessageLen, the settings values
+// the measurement reads, and remembered for the listeners after it.
+func clientCloseBatchSize(settings *ExchangeSettings) int {
+	configuredBatchSize := settings.ClientCloseBatchSize
+	maxMessageLen := settings.FramerSettings.MaxMessageLen
+	if memo := clientCloseBatchSizeLast.Load(); memo != nil && memo.configuredBatchSize == configuredBatchSize && memo.maxMessageLen == maxMessageLen {
+		return memo.batchSize
+	}
+	batchSize := measureClientCloseBatchSize(configuredBatchSize, maxMessageLen)
+	clientCloseBatchSizeLast.Store(&clientCloseBatchSizeMemo{
+		configuredBatchSize: configuredBatchSize,
+		maxMessageLen:       maxMessageLen,
+		batchSize:           batchSize,
+	})
+	return batchSize
+}
+
 // Measures the larger legacy control envelope, including maximum sequence
 // and RTT tags. Control packs have no contract or peer-encryption envelope.
 // Halving oversized batches also bounds scratch space for custom settings.
-func clientCloseBatchSize(settings *ExchangeSettings) int {
-	batchSize := settings.ClientCloseBatchSize
+// Reads only its arguments and protocol facts, so the same arguments measure
+// the same size.
+func measureClientCloseBatchSize(configuredBatchSize int, maxMessageLen int) int {
+	batchSize := configuredBatchSize
 	if batchSize <= 0 {
 		batchSize = DefaultExchangeSettings().ClientCloseBatchSize
 	}
-	messageLimit := min(settings.FramerSettings.MaxMessageLen, int(connect.DefaultClientSettings().MinimumMessageLenLimit()))
+	messageLimit := min(maxMessageLen, int(connect.DefaultClientSettings().MinimumMessageLenLimit()))
 	if messageLimit < clientCloseMinCarrierSize {
 		// Keep the Redis requests for another listener or the expiry backstop;
 		// taking them cannot produce a safe carrier on this configuration.

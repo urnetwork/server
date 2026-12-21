@@ -16,6 +16,7 @@ import (
 	"errors"
 	"net/netip"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/urnetwork/connect/protocol"
@@ -34,12 +35,21 @@ var errMoveInventoryNotLoaded = errors.New("the edge inventory is not loaded")
 type exchangeMoveDependencies struct {
 	exchange *Exchange
 	dbWait   *moveDbPoolWait
+
+	// the snapshot storage MoveCandidates reuses every tick; held while a
+	// snapshot is read into the mover's candidates
+	residentCandidatesLock    sync.Mutex
+	residentCandidatesScratch ResidentMoveCandidateScratch
 }
 
 // The local residents, from the exchange's snapshot. Probes leave themselves
-// out: they declare no move capability (qualityprobe/providertunnel).
+// out: they declare no move capability (qualityprobe/providertunnel). The
+// candidates copy what they need from the snapshot, so the snapshot's storage
+// is reused by the next call.
 func (self *exchangeMoveDependencies) MoveCandidates() []*MoveCandidate {
-	residentCandidates := self.exchange.ResidentMoveCandidates()
+	self.residentCandidatesLock.Lock()
+	defer self.residentCandidatesLock.Unlock()
+	residentCandidates := self.exchange.ResidentMoveCandidatesInto(&self.residentCandidatesScratch)
 	candidates := make([]*MoveCandidate, 0, len(residentCandidates))
 	for _, residentCandidate := range residentCandidates {
 		ipv4, ipv6 := residentCandidate.IpFamilies()

@@ -836,26 +836,60 @@ func (self ResidentMoveCandidate) IpFamilies() (ipv4 bool, ipv6 bool) {
 // The local residents with what the mover selects on. A snapshot: a resident
 // can change or end right after. Safe for concurrent use.
 func (self *Exchange) ResidentMoveCandidates() []ResidentMoveCandidate {
+	return self.ResidentMoveCandidatesInto(&ResidentMoveCandidateScratch{})
+}
+
+// Storage that snapshots of the local residents reuse
+// (Exchange.ResidentMoveCandidatesInto), so the mover's snapshot every tick
+// does not allocate one candidate per resident (about 5 MB at 30k residents).
+// The zero value is empty. One snapshot at a time uses it: its owner holds it
+// while it reads a snapshot, and the next snapshot overwrites the last.
+type ResidentMoveCandidateScratch struct {
+	residents  []*Resident
+	candidates []ResidentMoveCandidate
+}
+
+// ResidentMoveCandidates in scratch's storage: the returned candidates, their
+// Transports included, are scratch's, and valid until the next snapshot into
+// scratch. The scratch keeps no resident: the residents are let go once their
+// candidates are taken, and the candidates the last snapshot had past this
+// one's are cleared. Safe for concurrent use with distinct scratches.
+func (self *Exchange) ResidentMoveCandidatesInto(scratch *ResidentMoveCandidateScratch) []ResidentMoveCandidate {
 	residents := func() []*Resident {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
-		residents := make([]*Resident, 0, len(self.residents))
+		residents := scratch.residents[:0]
 		for _, resident := range self.residents {
 			residents = append(residents, resident)
 		}
 		return residents
 	}()
-	candidates := make([]ResidentMoveCandidate, 0, len(residents))
+	candidates := scratch.candidates[:0]
 	for _, resident := range residents {
 		if resident.IsDone() {
 			continue
 		}
-		candidates = append(candidates, resident.moveCandidate())
+		// the slot's transports from the last snapshot hold this one's
+		var transports []ResidentTransportEdge
+		if len(candidates) < cap(candidates) {
+			transports = candidates[:len(candidates)+1][len(candidates)].Transports[:0]
+		}
+		candidates = append(candidates, resident.moveCandidateInto(transports))
 	}
+	clear(residents)
+	scratch.residents = residents[:0]
+	clear(candidates[len(candidates):cap(candidates)])
+	scratch.candidates = candidates
 	return candidates
 }
 
 func (self *Resident) moveCandidate() ResidentMoveCandidate {
+	return self.moveCandidateInto(nil)
+}
+
+// The resident's candidate, its transports appended to transports, whose
+// storage it reuses.
+func (self *Resident) moveCandidateInto(transports []ResidentTransportEdge) ResidentMoveCandidate {
 	candidate := ResidentMoveCandidate{
 		ClientId:            self.clientId,
 		ResidentId:          self.residentId,
@@ -864,6 +898,7 @@ func (self *Resident) moveCandidate() ResidentMoveCandidate {
 		StreamCount:         int(self.streamHopCount.Load()),
 		MoveOutstanding:     self.move.Load() != nil,
 		ArrivedByMove:       self.arrivedMoveId != (server.Id{}),
+		Transports:          transports,
 	}
 	func() {
 		self.stateLock.RLock()
