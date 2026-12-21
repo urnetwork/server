@@ -11,8 +11,11 @@ import (
 	"math"
 	"math/bits"
 	mathrand "math/rand/v2"
+	"os"
+	"os/exec"
 	"reflect"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -942,9 +945,46 @@ func TestClientScorePageTypedDecodeAllocations(t *testing.T) {
 	}
 }
 
+const clientScorePageSizeEstimateChildEnvName = "URNETWORK_TEST_CLIENT_SCORE_PAGE_SIZE_ESTIMATE_CHILD"
+
 // The heap a typed decode estimates for the page cache is the heap it
 // retains, within a quarter, and less than a gob decode's estimate.
+//
+// The retained heap is the process's live heap after the decodes less the one
+// before them, and every goroutine of the process moves that difference: in a
+// package run, a goroutine an earlier test left running that frees what it
+// held between the two reads takes its bytes off the measurement (seen as 15.7
+// of 21.1 MB on a loaded host, 2026-12-21). So the measurement runs in a child
+// process that runs only this test.
 func TestClientScorePageTypedSizeEstimate(t *testing.T) {
+	if os.Getenv(clientScorePageSizeEstimateChildEnvName) != "" {
+		testClientScorePageTypedSizeEstimate(t)
+		return
+	}
+	command := exec.CommandContext(
+		t.Context(),
+		os.Args[0],
+		"-test.run=^TestClientScorePageTypedSizeEstimate$",
+		"-test.count=1",
+		"-test.v",
+	)
+	command.Env = append(os.Environ(), clientScorePageSizeEstimateChildEnvName+"=1")
+	output, err := command.CombinedOutput()
+	if err != nil || !strings.Contains(string(output), "--- PASS: TestClientScorePageTypedSizeEstimate") {
+		// the check's own lines, without the child's logs
+		checkLines := []string{}
+		for _, line := range strings.Split(string(output), "\n") {
+			line = strings.TrimSpace(line)
+			if strings.Contains(line, "_test.go:") || strings.HasPrefix(line, "--- ") || strings.HasPrefix(line, "panic:") {
+				checkLines = append(checkLines, line)
+			}
+		}
+		t.Fatalf("the size estimate check in its own process: %v\n%s", err, strings.Join(checkLines, "\n"))
+	}
+}
+
+// The check, in a process that runs nothing else.
+func testClientScorePageTypedSizeEstimate(t *testing.T) {
 	// deterministic for reproducible failures; never shapes traffic
 	r := mathrand.New(mathrand.NewPCG(8, 7))
 	sample := clientScorePageTestRealisticSample(r, ClientScoreSampleCount)
