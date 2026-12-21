@@ -7,7 +7,6 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -25,10 +24,7 @@ import (
 // A tagged runner and a scoped Team OAuth client cannot use the Owner's code.
 // The Owner's second device reads both lots and both charges after a refund.
 func TestE2eUserPay2MockCampaignRefundProvenance(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&(net.FlagLoopback|net.FlagUp) != net.FlagLoopback|net.FlagUp {
-		t.Fatalf("the campaign and refund fixture needs an isolated loopback interface: %v", err)
-	}
+	requireLoopbackOnly(t, "the campaign and refund fixture")
 	runComputeLedgerStripeTest(t, nil, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		settings := DefaultWorldTeamSettings()
