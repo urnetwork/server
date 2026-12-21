@@ -1,1 +1,1 @@
-A hosted proxy on your URnetwork network tried to send email
+A port 25 warning for your URnetwork network

@@ -11,7 +11,10 @@ import (
 // the end of the warning suspends it. model.RecordNetworkSmtpAttempt adds it
 // to the account message outbox, to the admin's sign-in email addresses, in
 // the warning's transaction (model/network_ban_warning_model.go). Email only,
-// in English. Nothing of the traffic is in it.
+// in English. Nothing of the traffic is in it, and it words the warning as the
+// port rule hosted proxies enforce, not as a report on the network's traffic
+// (owner 2026-12-21): the block checks only the port, and only the warning's
+// time is kept.
 type HostedProxySmtpWarningTemplate struct {
 	model.NetworkSmtpWarning
 	BaseTemplate
