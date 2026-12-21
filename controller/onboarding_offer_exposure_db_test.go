@@ -42,6 +42,9 @@ func TestClientEventsRecordTheWelcomeOfferDecisionOncePerSurface(t *testing.T) {
 			networkId := networkIn(arm)
 			userId := server.NewId()
 			model.Testing_CreateNetwork(ctx, networkId, name, userId)
+			// a country the offer's country rule allows: the decision of a
+			// network it refuses is not stored (onboarding_offer_country_db_test.go)
+			createWelcomeOfferSignupRow(ctx, networkId, welcomeOfferAllowedTestCountry)
 			clientSession := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: networkId, UserId: userId})
 			shows := arm != model.ExperimentVariantHoldout
 
