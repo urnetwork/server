@@ -307,6 +307,65 @@ func (self *problem) step(i int) {
 	}
 }
 
+// The node's post-solve uncertainty in km (NodeResult.UncertaintyKm): the
+// block's information as step builds it, at the node's final position, from
+// the genesis and every weighed ping term touching the node that `used`
+// keeps, with the least information along any direction inverted. The
+// containment hinges are left out, since they say where a border is, not
+// where the node is. The genesis alone gives w·I, so the least information is
+// at least w and the uncertainty at most the anchored genesis radius; a
+// result that is not finite reads as +Inf, which no bound admits.
+func (self *problem) uncertaintyKm(i int, used func(term *problemTerm) bool) float64 {
+	if self.pinned[i] {
+		return 0
+	}
+	terms := self.terms
+	positions := self.positions
+	frame := &self.frames[i]
+	correction := self.corrections[i]
+	position := positions[i]
+	stepKm := self.settings.DerivativeStepKm
+	northPlus := frame.at(Offset{NorthKm: correction.NorthKm + stepKm, EastKm: correction.EastKm})
+	northMinus := frame.at(Offset{NorthKm: correction.NorthKm - stepKm, EastKm: correction.EastKm})
+	eastPlus := frame.at(Offset{NorthKm: correction.NorthKm, EastKm: correction.EastKm + stepKm})
+	eastMinus := frame.at(Offset{NorthKm: correction.NorthKm, EastKm: correction.EastKm - stepKm})
+
+	genesisWeight := self.genesisWeights[i]
+	h11, h12, h22 := genesisWeight, 0.0, genesisWeight
+	pricing := self.pingPricing()
+	add := func(term *problemTerm) {
+		if term.weight == 0 || !used(term) {
+			return
+		}
+		impliedKm := pricing.impliedKm(term.rttMsOrImpliedKm)
+		other := positions[term.other(i)]
+		residual := surfaceKm(position, other) - impliedKm
+		j1 := (surfaceKm(northPlus, other) - surfaceKm(northMinus, other)) / (2 * stepKm)
+		j2 := (surfaceKm(eastPlus, other) - surfaceKm(eastMinus, other)) / (2 * stepKm)
+		termWeight := pricing.loss.linearWeight(impliedKm, float64(term.weight), residual)
+		h11 += termWeight * j1 * j1
+		h12 += termWeight * j1 * j2
+		h22 += termWeight * j2 * j2
+	}
+	for k := self.sourceStarts[i]; k < self.sourceStarts[i+1]; k += 1 {
+		add(&terms[k])
+	}
+	for _, k := range self.incoming[self.incomingStarts[i]:self.incomingStarts[i+1]] {
+		add(&terms[k])
+	}
+
+	// the smaller eigenvalue of the symmetric 2×2 information, as the
+	// determinant over the larger one, which keeps its precision when the
+	// pings are much stiffer than the genesis
+	largest := (h11+h22)/2 + math.Hypot((h11-h22)/2, h12)
+	smallest := max((h11*h22-h12*h12)/largest, genesisWeight)
+	uncertaintyKm := 1 / math.Sqrt(smallest)
+	if math.IsNaN(uncertaintyKm) || math.IsInf(uncertaintyKm, 0) {
+		return math.Inf(1)
+	}
+	return uncertaintyKm
+}
+
 // The calibration and loss terms used throughout one pricing pass for a block.
 type pingPricing struct {
 	loss           pingLoss

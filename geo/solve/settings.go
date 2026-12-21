@@ -116,6 +116,15 @@ type Settings struct {
 	MinDerivePings       int
 	MinDerivePeers       int
 	PublishMaxLastStepKm float64
+	// A node whose genesis placed it only in a region or a country is
+	// published at a city only when its post-solve uncertainty
+	// (NodeResult.UncertaintyKm) is under this many km, a city's width: a
+	// city is a claim the lookup could not make, and a correction that the
+	// pings fix no better than a region or a country would list the node in
+	// whatever city its point happened to land nearest. Otherwise the node
+	// keeps its genesis region or country. Non-positive publishes no city for
+	// such a node. Read by the derive job.
+	PublishCoarseMaxUncertaintyKm float64
 
 	// Source reputation (§5.5): ReputationRounds solves, each weighted by the
 	// scores of the one before. A source's weight is
@@ -183,6 +192,9 @@ func DefaultSettings() *Settings {
 		// on the mirror of where it is
 		MinDerivePeers:       3,
 		PublishMaxLastStepKm: 0.01,
+		// the radius a city-level lookup is anchored with when it carries none
+		// (CityRadiusKm)
+		PublishCoarseMaxUncertaintyKm: 25,
 
 		ReputationRounds: 3,
 		MinQ:             0.05,

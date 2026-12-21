@@ -134,11 +134,13 @@ func TestPlanDerivationNoPings(t *testing.T) {
 			t.Fatalf("%s was published", name)
 		}
 	}
-	// the graph's own providers still publish
-	for name, id := range graph.providers {
-		if !published[deriveNodeId(model.DerivedLocationNodeKindProvider, id)] {
-			t.Fatalf("the %s provider is no longer published", name)
-		}
+	// the graph's region provider still publishes; its country provider,
+	// unprobed, crosses its lookup's country, which the listing refuses
+	if !published[deriveNodeId(model.DerivedLocationNodeKindProvider, graph.providers["region"])] {
+		t.Fatal("the region provider is no longer published")
+	}
+	if published[deriveNodeId(model.DerivedLocationNodeKindProvider, graph.providers["country"])] {
+		t.Fatal("the country provider was published across its lookup's country")
 	}
 
 	fewResult := plan.result.Node(few)
@@ -338,7 +340,7 @@ func TestDeriveLocationsRemovesTheRowOfANodeWithNoPings(t *testing.T) {
 		}
 		connect.AssertEqual(t, result.Removed, 1)
 		// the graph itself still publishes
-		if model.GetDerivedLocation(ctx, model.DerivedLocationNodeKindProvider, graph.providers["country"]) == nil {
+		if model.GetDerivedLocation(ctx, model.DerivedLocationNodeKindProvider, graph.providers["region"]) == nil {
 			t.Fatal("the graph's provider was not published")
 		}
 
