@@ -997,6 +997,48 @@ edge-8 would take it further.
 - **P-256 and P-384 signing on an edge-class amd64 CPU,** to narrow the P-384 range.
 - **A histogram of frames per writev,** if the owner wants write coalescing sized.
 
+### Do now 1, built: the edge proxies at GOGC 300 (owner go 12-21)
+
+- **What it does.** At start, after the host's Go memory limit (`proxy/host_go_memory_limit.go`), the proxy sets GOGC
+  300 when the smaller of its Go limit and its container's cap is at least 16 GiB (`proxy/host_gc_percent.go`). There
+  is no new setting: the limit decides. The edges (24 GiB in 28 GiB) take 300. The proxy hosts (9000 and 7000 MiB in
+  10 GiB) keep 100, and so does a process with no Go limit. A GOGC in the service's environment still wins, and the
+  Go limit is not changed: it stays the guard. It ships with the next nightly.
+- **Expected GC CPU** (r3's figures):
+  - Today the 50 edge processes spend 6.72 cores on GC (7.8%), with a cycle every 45-47 s and a heap goal of 6.1-6.7 GB.
+    That is a live heap plus stacks of about 3.2 GB.
+  - A cycle's mark work follows the live heap, not the goal, so GC CPU follows the number of cycles.
+  - At 300 the headroom triples, so the heap would allow a cycle every ~135 s. The runtime's forced cycle at 120 s
+    comes first, so cycles come every 120-125 s, 0.37-0.38 times as often as now.
+  - GC falls to about 2.5 cores: **4.2-4.3 saved (4.7 in the busy hour), 0.8-0.9 an edge**. Allow −10% for what a larger
+    heap costs back (page faults while the heap grows, cache, TLB and NUMA misses).
+  - Memory: the goal grows to about 12-13 GB a process, +4.5 GB, about +45 GB an edge. That is half the 24 GiB limit.
+    A live heap past about 6 GB would bring the goal to the limit, and the limit would pace the collector from there, as
+    it does today.
+- **Measure after the roll.** Use day-old processes, so that no proxy process starts inside the window. Compare
+  06:20-07:20Z (against r3) and 17:30-19:30Z (against B). Read each figure per edge from `job="proxy"`, by `host`.
+  - **Check the setting.** `go_gc_gogc_percent` should read 300 on every edge process and 100 on both proxy hosts.
+    `go_gc_gomemlimit_bytes` should be unchanged (24 GiB, 9000 and 7000 MiB).
+  - **GC CPU.** Watch `rate(go_cpu_classes_gc_total_cpu_seconds_total)` and its share of
+    `rate(process_cpu_seconds_total)`. Expected: about 0.85 cores less an edge (edge-1 0.90), and a share falling from
+    7.8% to about 3%.
+  - **Cycles.** `rate(go_gc_duration_seconds_count)` per process should go from a cycle every 45-47 s to one every
+    120-125 s.
+  - **Proxy CPU per live device.** Divide `process_cpu_seconds_total` by `urnetwork_proxy_devices_live` at the same
+    clock hour. It must fall by about the GC saving.
+  - **Memory.** Read `process_resident_memory_bytes` (sum and max per process) and `go_memstats_next_gc_bytes`.
+    Expected: RSS from about 7.5 to about 12 GB a process, about +45 GB an edge. Host `node_memory_MemAvailable_bytes`
+    at its daily minimum should drop by about that much (edge-1 from 509 to about 465 GiB).
+  - **What it costs back.** NUMA hinting faults and page faults per live device must not rise by more than the GC
+    saving. Mimir has no `node_vmstat` series, so read `numa_hint_faults` and `pgfault` from `/proc/vmstat` on edge-1,
+    twice an hour apart: once before the roll reaches the proxies, and again in the after window.
+  - **Back to 100.** Set `GOGC=100` in the proxy service's env_vars; it applies at each block's next start. Do this if
+    proxy CPU per device does not fall, if any process's heap plus stacks holds above 0.8 of its limit, or if an edge
+    proxy is OOM-killed.
+- **The monitor's owner** is told first: the proxy live-set signal (14.7b) counts HeapAlloc, which now runs up to the
+  larger goal, and the action text that says not to raise GOGC was written for the proxy hosts. The heap-limit signal
+  (26.13, 0.95 of the limit) should read about 0.5 at the edges.
+
 ## What round 3 did not check
 
 - **One connect profile.** It covers 1 of 30 blocks for 30 s, in a quiet hour with no GC cycle in it, and g2 is known
