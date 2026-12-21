@@ -7,6 +7,22 @@ package onboarding
 // the controller loads, and where the next send lands in the network's local
 // time. Nothing here touches the database or Brevo, so every branch has a unit
 // test.
+//
+// The trimmed sequence (owner 2026-12-21, "approved go ahead and merge"; option
+// C of the unsubscribe investigation that followed email_sequence_2's guardrail
+// breach), which cuts the mail to networks that never connected and the late
+// emails:
+//   - a network that never connected gets E1 and the day 7 setup help
+//     (TemplateE4bSetupHelp, on either path) and nothing else: E2's
+//     not-activated nudge and the not-activated feedback email (E3b, E4a) are
+//     gone, and the setup help now carries the one-tap "what got in the way?"
+//     reasons and says it is the last setup email;
+//   - a connected network on path B gets E2, the E3b feedback and the E4b
+//     offer; on path A, E2 and E3a;
+//   - E4a's feedback (day 6, path A) and E5b's last chance (day 11, path B)
+//     are dropped. A row still waiting on e5 ends as done.
+// In the never-connected offer test's control arm (offer_gate.go), day 7
+// still sends the offer instead of the setup help, as the test requires.
 
 import (
 	"fmt"
@@ -92,20 +108,25 @@ type Schedule struct {
 	E1Day  int
 	E2Day  int
 	E3aDay int
+	// path A's E4: since the trimmed sequence, the setup help for a network
+	// that never connected (E4a's feedback is dropped), on day 7 as path B's
 	E4aDay int
 	E3bDay int
 	E4bDay int
+	// E5b is dropped in the trimmed sequence: no step is scheduled on it. The
+	// field stays so a config that still names e5b_day parses
 	E5bDay int
 	// "HH:MM-HH:MM" local; sends outside it are clamped to its edges
 	SendWindow string
 }
 
-// DefaultSchedule is the plan's table.
+// DefaultSchedule is the plan's table, trimmed (owner 2026-12-21): E4 is day 7
+// on both paths.
 var DefaultSchedule = Schedule{
 	E1Day:      1,
 	E2Day:      3,
 	E3aDay:     4,
-	E4aDay:     6,
+	E4aDay:     7,
 	E3bDay:     5,
 	E4bDay:     7,
 	E5bDay:     11,
@@ -113,7 +134,7 @@ var DefaultSchedule = Schedule{
 }
 
 // Day is the offset in days of `step` on `path`, or -1 when the path has no
-// such step (E5 exists only on path B).
+// such step (E5b was path B's alone and is dropped in the trimmed sequence).
 func (s Schedule) Day(step string, path string) int {
 	switch step {
 	case StepE1:
@@ -130,15 +151,13 @@ func (s Schedule) Day(step string, path string) int {
 			return s.E4aDay
 		}
 		return s.E4bDay
-	case StepE5:
-		if path == PathB {
-			return s.E5bDay
-		}
 	}
 	return -1
 }
 
-// NextStep is the step after `step` on `path`, or "" when the sequence is over.
+// NextStep is the step after `step` on `path`, or "" when the sequence is over:
+// E4 is the last step on both paths since the trimmed sequence (E5b is
+// dropped), so `path` no longer changes the answer.
 func NextStep(step string, path string) string {
 	switch step {
 	case "":
@@ -149,10 +168,6 @@ func NextStep(step string, path string) string {
 		return StepE3
 	case StepE3:
 		return StepE4
-	case StepE4:
-		if path == PathB {
-			return StepE5
-		}
 	}
 	return ""
 }
@@ -178,7 +193,7 @@ type Facts struct {
 	Suppressed bool
 	// the mail policy's exit (policy.go: country and consent evidence), or ""
 	PolicyExit string
-	// the offer steps (E3a, E4b, E5b) may not go: the country gets no offers by
+	// the offer steps (E3a, E4b) may not go: the country gets no offers by
 	// email, or the network's store cannot redeem the emailed offer yet
 	NoOfferEmail bool
 
@@ -214,8 +229,9 @@ type Facts struct {
 	// (account_feedback, feedback.submitted) or a one-tap answer from the
 	// feedback email (feedback.tapped)
 	FeedbackSubmitted bool
-	// a feedback email (e4_feedback) already went to the network: after a
-	// B -> A path flip E3b sent it and E4a would send it again
+	// a feedback email (e4_feedback) already went to the network. Before the
+	// trimmed sequence a B -> A path flip let E4a send E3b's again; E3b is the
+	// only feedback step now, and the check still keeps it to one
 	FeedbackEmailSent bool
 	// ----- the offer gate (offer_gate.go) -----
 	// the never-connected offer test (surface offer.never_connected): its
@@ -386,15 +402,21 @@ func Decide(step string, f Facts) Decision {
 			StoreBilled: StoreBilledPlatform(f.Platform, f.Distribution), NextStep: next}
 	}
 	feedback := func() Decision {
-		// once per network: a network that flips from B to A between day 5
-		// and 7 reaches E4a's feedback after E3b's
-		if f.FeedbackSubmitted || f.FeedbackEmailSent {
+		// once per network, and only to a network that connected: the
+		// not-activated feedback email is dropped in the trimmed sequence
+		// (the setup help asks a never-connected network instead)
+		if f.FeedbackSubmitted || f.FeedbackEmailSent || !engaged(f) {
 			return skip
 		}
-		if engaged(f) {
-			return send(TemplateE4Feedback, VariantEngaged)
+		return send(TemplateE4Feedback, VariantEngaged)
+	}
+	// day 7 for a network that never connected: the setup help, which issues
+	// no offer; nothing until the release uploads its template
+	setupHelp := func() Decision {
+		if !f.SetupHelpTemplate {
+			return skip
 		}
-		return send(TemplateE4Feedback, VariantNotActivated)
+		return Decision{Action: ActionSend, Template: TemplateE4bSetupHelp, Variant: VariantDefault, NextStep: next}
 	}
 
 	switch step {
@@ -409,28 +431,30 @@ func Decide(step string, f Facts) Decision {
 		// day 3: activated -> the widget habit on a phone whose app has the
 		// widget, unless one is added; the desktop habit on a computer or the
 		// web; nothing on a phone without the widget or an unknown platform.
-		// Not activated -> another connect nudge
-		if f.HasConnected {
-			switch {
-			case WidgetPlatform(f.Platform):
-				if f.WidgetBuild && !f.WidgetAdded {
-					return send(TemplateE2Widget, VariantActivated)
-				}
-			case DesktopPlatform(f.Platform):
-				// windows, linux and macos: the desktop email, the app
-				// started with the computer; the web: the extension pinned to
-				// the toolbar, once the extension is linked (widget.added on
-				// the web). Each once its template is uploaded
-				// (mmm/ONBOARDING-RETENTION.md P18)
-				if f.DesktopTemplate && (f.Platform != PlatformWeb || f.WidgetAdded) {
-					d := send(TemplateE2Widget, VariantDesktop)
-					d.Browser = f.Platform == PlatformWeb
-					return d
-				}
-			}
+		// Not activated -> nothing: the trimmed sequence dropped E2's second
+		// connect nudge (E1 and the day 7 setup help cover a network that
+		// never connected)
+		if !f.HasConnected {
 			return skip
 		}
-		return send(TemplateE2Widget, VariantNotActivated)
+		switch {
+		case WidgetPlatform(f.Platform):
+			if f.WidgetBuild && !f.WidgetAdded {
+				return send(TemplateE2Widget, VariantActivated)
+			}
+		case DesktopPlatform(f.Platform):
+			// windows, linux and macos: the desktop email, the app started
+			// with the computer; the web: the extension pinned to the
+			// toolbar, once the extension is linked (widget.added on the
+			// web). Each once its template is uploaded
+			// (mmm/ONBOARDING-RETENTION.md P18)
+			if f.DesktopTemplate && (f.Platform != PlatformWeb || f.WidgetAdded) {
+				d := send(TemplateE2Widget, VariantDesktop)
+				d.Browser = f.Platform == PlatformWeb
+				return d
+			}
+		}
+		return skip
 	case StepE3:
 		if path == PathA {
 			// E3a day 4: the in-app offer's last day, still free. Only when the
@@ -451,12 +475,17 @@ func Decide(step string, f Facts) Decision {
 			}
 			return skip
 		}
-		// E3b day 5: feedback
+		// E3b day 5: feedback, to a network that connected
 		return feedback()
 	case StepE4:
 		if path == PathA {
-			// E4a day 6: feedback
-			return feedback()
+			// path A's day 7: the setup help for a network that never
+			// connected; a connected one is done after E3a (E4a's feedback is
+			// dropped in the trimmed sequence)
+			if f.HasConnected {
+				return skip
+			}
+			return setupHelp()
 		}
 		// E4b day 7: issue the offer by email when none exists yet, and only
 		// where the offer may be emailed and redeemed, to a network that has
@@ -465,14 +494,9 @@ func Decide(step string, f Facts) Decision {
 		// (offer_gate.go; owner, 2026-11-30)
 		exposed := neverConnectedExposure(f)
 		if !OfferEmailAllowed(f) {
-			if !f.SetupHelpTemplate {
-				// until the release uploads the setup help, day 7 sends
-				// nothing, and still issues no offer
-				d := skip
-				d.NeverConnectedExposure = exposed
-				return d
-			}
-			d := Decision{Action: ActionSend, Template: TemplateE4bSetupHelp, Variant: VariantDefault, NextStep: next}
+			// until the release uploads the setup help, day 7 sends nothing,
+			// and still issues no offer
+			d := setupHelp()
 			d.NeverConnectedExposure = exposed
 			return d
 		}
@@ -485,21 +509,9 @@ func Decide(step string, f Facts) Decision {
 		d := skip
 		d.NeverConnectedExposure = exposed
 		return d
-	case StepE5:
-		if path == PathB {
-			// E5b day 11: the emailed offer's last day, no complaint on E4b. As
-			// E3a (the same "end tomorrow" subject), only when the offer ends
-			// within LastChanceWindow: a late E4b issued it later. As E4b,
-			// only to a network that has connected or is in the
-			// never-connected test's control arm (offer_gate.go)
-			if f.OfferState == OfferStateActive && !f.NoOfferEmail && f.OfferEndsSoon && !(f.Complained && f.ComplainedStep == StepE4) && OfferEmailAllowed(f) {
-				d := send(TemplateE3LastChance, VariantDefault)
-				d.Opening = OpeningLastNote
-				return d
-			}
-			return skip
-		}
 	}
+	// E5b (day 11, path B) is dropped in the trimmed sequence: a row still
+	// waiting on e5 ends here, as does an unknown step
 	return Decision{Action: ActionExit, ExitReason: ExitDone}
 }
 

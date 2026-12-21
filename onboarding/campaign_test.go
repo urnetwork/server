@@ -66,9 +66,11 @@ func TestE1(t *testing.T) {
 }
 
 func TestE2(t *testing.T) {
+	// a network that never connected gets no E2: the trimmed sequence dropped
+	// the not-activated nudge (owner 2026-12-21)
 	f := healthy(PathA)
 	d := Decide(StepE2, f)
-	if d.Action != ActionSend || d.Template != TemplateE2Widget || d.Variant != VariantNotActivated || d.NextStep != StepE3 {
+	if d.Action != ActionSkip || d.NextStep != StepE3 {
 		t.Errorf("e2 not activated: %+v", d)
 	}
 	// the widget email goes to a phone whose app has the widget
@@ -106,25 +108,26 @@ func TestPathA(t *testing.T) {
 			t.Errorf("e3a %q: %+v", state, d)
 		}
 	}
-	// E4a: feedback, engaged only by a connection. Opens never count: Apple
-	// Mail Privacy Protection opens every message, and a network that never
-	// connected was told "You've connected on 0 of your first 6 days".
+	// path A's E4 (day 7) since the trimmed sequence: E4a's feedback is
+	// dropped, and a network that never connected gets the setup help, with
+	// no offer issued. Opens never count as a connection: Apple Mail Privacy
+	// Protection opens every message
 	f = healthy(PathA)
-	d = Decide(StepE4, f)
-	if d.Action != ActionSend || d.Template != TemplateE4Feedback || d.Variant != VariantNotActivated || d.NextStep != "" {
-		t.Errorf("e4a not activated: %+v", d)
-	}
+	f.SetupHelpTemplate = true
+	f.OfferState = OfferStateActive
 	f.EmailOpens = 5
-	if d := Decide(StepE4, f); d.Variant != VariantNotActivated {
-		t.Errorf("e4a opens without a connection must stay not activated: %+v", d)
+	d = Decide(StepE4, f)
+	if d.Action != ActionSend || d.Template != TemplateE4bSetupHelp || d.Variant != VariantDefault || d.IssueOffer || d.NeverConnectedExposure || d.NextStep != "" {
+		t.Errorf("e4 on A, never connected: %+v", d)
 	}
+	f.SetupHelpTemplate = false
+	if d := Decide(StepE4, f); d.Action != ActionSkip || d.NextStep != "" {
+		t.Errorf("e4 on A before the setup help is uploaded: %+v", d)
+	}
+	f.SetupHelpTemplate = true
 	f.HasConnected = true
-	if d := Decide(StepE4, f); d.Variant != VariantEngaged {
-		t.Errorf("e4a connected: %+v", d)
-	}
-	f.FeedbackSubmitted = true
-	if d := Decide(StepE4, f); d.Action != ActionSkip {
-		t.Errorf("e4a feedback exists: %+v", d)
+	if d := Decide(StepE4, f); d.Action != ActionSkip || d.NextStep != "" {
+		t.Errorf("e4 on A, connected (E4a's feedback is dropped): %+v", d)
 	}
 	// no E5 on path A
 	if d := Decide(StepE5, healthy(PathA)); d.Action != ActionExit || d.ExitReason != ExitDone {
@@ -145,7 +148,7 @@ func TestPathB(t *testing.T) {
 	f = healthy(PathB)
 	f.HasConnected = true
 	d = Decide(StepE4, f)
-	if d.Action != ActionSend || d.Template != TemplateE4bOffer || !d.IssueOffer || d.NextStep != StepE5 {
+	if d.Action != ActionSend || d.Template != TemplateE4bOffer || !d.IssueOffer || d.NextStep != "" {
 		t.Errorf("e4b: %+v", d)
 	}
 	for _, state := range []string{OfferStateActive, OfferStateRedeemed, OfferStateExpired} {
@@ -154,22 +157,17 @@ func TestPathB(t *testing.T) {
 			t.Errorf("e4b with offer %q: %+v", state, d)
 		}
 	}
-	// E5b: the emailed offer's last day (it ends within LastChanceWindow;
-	// TestE5bOnlyWhenTheOfferEndsWithin36Hours has the offer with days left)
+	// E5b, the emailed offer's last day, is dropped in the trimmed sequence:
+	// a row still waiting on e5 ends as done, the offer's last day or not
 	f = healthy(PathB)
 	f.HasConnected = true
 	f.OfferState = OfferStateActive
 	f.OfferEndsSoon = true
 	d = Decide(StepE5, f)
-	if d.Action != ActionSend || d.Template != TemplateE3LastChance || d.Opening != OpeningLastNote || d.NextStep != "" {
+	if d.Action != ActionExit || d.ExitReason != ExitDone || d.Template != "" {
 		t.Errorf("e5b: %+v", d)
 	}
-	f.OfferState = OfferStateRedeemed
-	if d := Decide(StepE5, f); d.Action != ActionSkip {
-		t.Errorf("e5b redeemed: %+v", d)
-	}
-	// a complaint on E4b is a global exit before E5b runs at all
-	f.OfferState = OfferStateActive
+	// a complaint is still the global exit it was
 	f.Complained = true
 	f.ComplainedStep = StepE4
 	if d := Decide(StepE5, f); d.Action != ActionExit || d.ExitReason != ExitComplained {
@@ -185,8 +183,8 @@ func TestPathB(t *testing.T) {
 
 // The offer steps stand down when the offer may not be emailed (a no-offer
 // country) or can't be redeemed from the email (the App Store build without the
-// offer route): no E3a, no E4b (so no offer is issued by email), no E5b. The
-// rest of the sequence is untouched.
+// offer route): no E3a, no E4b (so no offer is issued by email). The rest of
+// the sequence is untouched.
 func TestOfferStepsStandDownWithoutAnEmailOffer(t *testing.T) {
 	f := healthy(PathA)
 	f.HasConnected = true
@@ -200,14 +198,11 @@ func TestOfferStepsStandDownWithoutAnEmailOffer(t *testing.T) {
 	// connected, so the offer gate (offer_gate.go) is not what stands them down
 	f.HasConnected = true
 	f.NoOfferEmail = true
-	if d := Decide(StepE4, f); d.Action != ActionSkip || d.IssueOffer || d.NextStep != StepE5 {
+	if d := Decide(StepE4, f); d.Action != ActionSkip || d.IssueOffer || d.NextStep != "" {
 		t.Errorf("e4b without an email offer: %+v", d)
 	}
 	f.OfferState = OfferStateActive
 	f.OfferEndsSoon = true
-	if d := Decide(StepE5, f); d.Action != ActionSkip {
-		t.Errorf("e5b without an email offer: %+v", d)
-	}
 	f.HasConnected = false
 	if d := Decide(StepE1, f); d.Action != ActionSend {
 		t.Errorf("e1 must still go: %+v", d)
@@ -220,7 +215,8 @@ func TestOfferStepsStandDownWithoutAnEmailOffer(t *testing.T) {
 
 func TestScheduleDaysAndNextStep(t *testing.T) {
 	s := DefaultSchedule
-	want := map[string][2]int{StepE1: {1, 1}, StepE2: {3, 3}, StepE3: {4, 5}, StepE4: {6, 7}, StepE5: {-1, 11}}
+	// the trimmed sequence: E4 is day 7 on both paths, and E5b is dropped
+	want := map[string][2]int{StepE1: {1, 1}, StepE2: {3, 3}, StepE3: {4, 5}, StepE4: {7, 7}, StepE5: {-1, -1}}
 	for step, days := range want {
 		if got := s.Day(step, PathA); got != days[0] {
 			t.Errorf("%s A day = %d, want %d", step, got, days[0])
@@ -229,7 +225,7 @@ func TestScheduleDaysAndNextStep(t *testing.T) {
 			t.Errorf("%s B day = %d, want %d", step, got, days[1])
 		}
 	}
-	if NextStep("", PathA) != StepE1 || NextStep(StepE4, PathA) != "" || NextStep(StepE4, PathB) != StepE5 || NextStep(StepE5, PathB) != "" {
+	if NextStep("", PathA) != StepE1 || NextStep(StepE4, PathA) != "" || NextStep(StepE4, PathB) != "" || NextStep(StepE5, PathB) != "" {
 		t.Error("next step chain")
 	}
 }
