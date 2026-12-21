@@ -6,7 +6,9 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -119,7 +121,11 @@ func writeClientScoreDigestTestExport(ctx context.Context, r server.RedisClient,
 // script's text once per call that met NOSCRIPT, and every call runs once.
 func TestClientScoreExportSendsScriptsByDigest(t *testing.T) {
 	node := newClientScoreScriptNode()
-	client := redis.NewClient(&redis.Options{Addr: "192.0.2.1:6379", Protocol: 2, DisableIdentity: true, MaxRetries: -1})
+	client := redis.NewClient(&redis.Options{Addr: "192.0.2.1:6379", Protocol: 2, DisableIdentity: true, MaxRetries: -1,
+		Dialer: func(context.Context, string, string) (net.Conn, error) {
+			t.Error("score export digest test attempted a Redis dial")
+			return nil, errors.New("score export digest test forbids dialing")
+		}})
 	client.AddHook(node)
 	t.Cleanup(func() { client.Close() })
 	ctx := context.WithValue(t.Context(), clientScoreExportExpiryContextKey{}, server.NowUtc().Add(time.Hour))
