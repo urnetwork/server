@@ -2051,7 +2051,7 @@
             "id": 55,
             "type": "timeseries",
             "title": "provider intent qualification / s",
-            "description": "Qualification events by class, and normal client slot decisions for intent clients that failed qualification, enforced or computed in shadow mode.",
+            "description": "Qualification events by class, and slot decisions for intent clients that failed qualification (group_exempt: one of the first failed clients of its network in its address group; normal_slot; over_limit), enforced or computed in shadow mode.",
             "gridPos": {
                 "h": 8,
                 "w": 12,

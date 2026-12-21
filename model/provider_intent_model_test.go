@@ -24,7 +24,7 @@ var providerIntentTestStart = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 // settings, and a connection that reports no app version. A test of the DNS
 // back-off (provider_intent_dns_backoff_test.go) passes its own.
 func providerIntentConnectState(state *ProviderIntentState, now time.Time) (next *ProviderIntentState, started bool) {
-	next, started, _ = nextProviderIntentConnectState(state, "", now, DefaultProviderIntentSettings())
+	next, started, _ = nextProviderIntentConnectState(state, "", "", false, now, DefaultProviderIntentSettings())
 	return
 }
 
@@ -33,7 +33,7 @@ func providerIntentCheckState(state *ProviderIntentState, evidence *providerInte
 }
 
 func connectProviderIntentAt(ctx context.Context, networkId server.Id, clientId server.Id, presenceTimeout time.Duration, now time.Time) ProviderIntentConnectResult {
-	return connectProviderIntent(ctx, networkId, clientId, "", presenceTimeout, now, DefaultProviderIntentSettings())
+	return connectProviderIntent(ctx, networkId, clientId, "", "", presenceTimeout, now, DefaultProviderIntentSettings())
 }
 
 func checkProviderIntentAt(ctx context.Context, networkId server.Id, clientId server.Id, now time.Time) *time.Time {
@@ -622,7 +622,7 @@ func TestNetworkProviderIntentExemptFromLimit(t *testing.T) {
 			providerId := server.NewId()
 			Testing_CreateDevice(ctx, networkId, server.NewId(), providerId, fmt.Sprintf("provider %d", i), "synthetic")
 			SetProvide(ctx, providerId, publicStream)
-			result := ConnectProviderIntent(ctx, networkId, providerId, "", presenceTimeout)
+			result := ConnectProviderIntent(ctx, networkId, providerId, "", "", presenceTimeout)
 			connect.AssertEqual(t, result.State.Status, ProviderIntentStatusPending)
 			if !CanConnectNetworkPeer(ctx, providerId, true) {
 				t.Fatalf("intent provider %d refused at the network's client limit", i)

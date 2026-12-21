@@ -3,10 +3,13 @@
 // Auth frame's `provide_intent` field. Only such a connection runs the provider
 // intent check: it starts or resumes the client's qualification when the
 // connection opens, keeps the client's intent presence live, and observes the
-// state the taskworker check writes. When the client is over the normal client
-// limit and enforce_concurrent_clients is on, the connection closes with the
-// client limit exceeded signal; while enforcement is dark the same decision is
-// only counted (shadow mode).
+// state the taskworker check writes. The connection's address group (its
+// client address hash, model.ProviderIntentAddressGroup) goes with each start,
+// so a client that failed qualification is judged against the other failed
+// clients of its network in its group before the network's normal slots. When
+// the client is over the normal client limit and enforce_concurrent_clients is
+// on, the connection closes with the client limit exceeded signal; while
+// enforcement is dark the same decision is only counted (shadow mode).
 //
 // The client limit exceeded signal (the wire contract the client recognizes):
 //   - H1 (WebSocket and H1+ framed): one 5 byte binary message, transport
@@ -210,8 +213,9 @@ func DefaultProviderIntentCheckSettings() *ProviderIntentCheckSettings {
 // The model calls of the provider intent check, a seam for deterministic tests.
 type providerIntentStore interface {
 	// starts or resumes the client's qualification for a new intent connection
-	// that reported `appVersion` (empty for none)
-	connect(ctx context.Context, networkId server.Id, clientId server.Id, appVersion string, presenceTimeout time.Duration) model.ProviderIntentConnectResult
+	// that reported `appVersion` (empty for none) from `addressGroup` (empty
+	// when unknown)
+	connect(ctx context.Context, networkId server.Id, clientId server.Id, appVersion string, addressGroup string, presenceTimeout time.Duration) model.ProviderIntentConnectResult
 	// refreshes the client's presence and reads its live state
 	observe(ctx context.Context, networkId server.Id, clientId server.Id, presenceTimeout time.Duration) *model.ProviderIntentState
 	// counts the admitted connection toward the client limit of a network whose
@@ -228,8 +232,8 @@ type providerIntentStore interface {
 type modelProviderIntentStore struct{}
 
 // See ConnectProviderIntent.
-func (self modelProviderIntentStore) connect(ctx context.Context, networkId server.Id, clientId server.Id, appVersion string, presenceTimeout time.Duration) model.ProviderIntentConnectResult {
-	return model.ConnectProviderIntent(ctx, networkId, clientId, appVersion, presenceTimeout)
+func (self modelProviderIntentStore) connect(ctx context.Context, networkId server.Id, clientId server.Id, appVersion string, addressGroup string, presenceTimeout time.Duration) model.ProviderIntentConnectResult {
+	return model.ConnectProviderIntent(ctx, networkId, clientId, appVersion, addressGroup, presenceTimeout)
 }
 
 // See ObserveProviderIntent.
@@ -269,9 +273,13 @@ type providerIntentCheck struct {
 	// unknown: another version than the client's last ends a DNS back-off
 	// (model.ConnectProviderIntent)
 	appVersion string
-	transport  string
-	settings   *ProviderIntentCheckSettings
-	store      providerIntentStore
+	// the address group of the connection's client address, empty when
+	// unknown: a failed client is exempt only among the first few failed
+	// clients of its network in its group (model.ConnectProviderIntent)
+	addressGroup string
+	transport    string
+	settings     *ProviderIntentCheckSettings
+	store        providerIntentStore
 	// the observation timer waits here, off the runtime's timer heaps
 	// (CPUOPT7 §11). Nil gives the timer a sweep of its own.
 	timerSweep *timersweep.Sweep
@@ -286,18 +294,21 @@ type providerIntentCheck struct {
 
 // A check for one connection, on the production store. `ctx` is the
 // connection's lifetime, `appVersion` the app version its client info reports,
-// and timerSweep the process's sweep.
+// `clientAddress` the connection's client address and timerSweep the
+// process's sweep.
 func newProviderIntentCheck(
 	ctx context.Context,
 	networkId server.Id,
 	clientId server.Id,
 	appVersion string,
+	clientAddress string,
 	transport string,
 	settings *ProviderIntentCheckSettings,
 	timerSweep *timersweep.Sweep,
 ) *providerIntentCheck {
 	check := newProviderIntentCheckWithStore(ctx, networkId, clientId, transport, settings, modelProviderIntentStore{}, timerSweep)
 	check.appVersion = appVersion
+	check.addressGroup = model.ProviderIntentAddressGroup(clientAddress)
 	return check
 }
 
@@ -351,7 +362,7 @@ func (self *providerIntentCheck) guard(do func()) (ok bool) {
 func (self *providerIntentCheck) Start() bool {
 	var result model.ProviderIntentConnectResult
 	if !self.guard(func() {
-		result = self.store.connect(self.ctx, self.networkId, self.clientId, self.appVersion, self.settings.PresenceTimeout)
+		result = self.store.connect(self.ctx, self.networkId, self.clientId, self.appVersion, self.addressGroup, self.settings.PresenceTimeout)
 	}) {
 		return true
 	}
