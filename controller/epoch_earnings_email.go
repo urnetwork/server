@@ -20,6 +20,9 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
+// 1 SN25α is 1e9 rao
+const snRaoPerAlpha = 1_000_000_000
+
 // pace sends so one finalized epoch does not burst past the SES send rate
 const stEpochEarningsSendInterval = 80 * time.Millisecond
 const stEpochEarningsSendTimeout = 2 * time.Hour
@@ -71,9 +74,10 @@ func (self *EpochEarningsTemplate) PointsText() string {
 	return text
 }
 
-// SharePercent is share_bps as a percentage of the current block.
+// The network's share of the current block (snEpochShareText): "<0.01%"
+// for a share under one basis point that paid an amount, never 0.
 func (self *EpochEarningsTemplate) SharePercent() string {
-	return fmt.Sprintf("%.2f%%", float64(self.ShareBps)/100)
+	return snEpochShareText(self.ShareBps, self.UnclaimedRao)
 }
 
 // RankText is "#R of T", or "unranked" for a network without ranked payouts.
@@ -106,13 +110,45 @@ func (self *EpochEarningsTemplate) HasUnclaimed() bool {
 	return self.HasWallet && (0 < self.ShareBps || (self.UnclaimedRao != nil && 0 < self.UnclaimedRao.Sign()))
 }
 
-// AlphaText is the claimable amount as "3.2410 SN25α", or "" when the pool
+// The claimable amount as "3.2410 SN25α" (snAlphaText), or "" when the pool
 // total was not readable.
 func (self *EpochEarningsTemplate) AlphaText() string {
 	if self.UnclaimedRao == nil || self.UnclaimedRao.Sign() <= 0 {
 		return ""
 	}
-	alpha := new(big.Rat).SetFrac(self.UnclaimedRao, big.NewInt(1_000_000_000))
+	return snAlphaText(self.UnclaimedRao)
+}
+
+// A network's share of an epoch's pool, as the sdk's FormatEpochShare shows
+// it in the apps:
+//   - "0.71%" from its basis points;
+//   - "<0.01%" for a share under one basis point that paid an amount. A
+//     settlement v2 share is rounded down to whole basis points
+//     (stLedgerV2ShareBps), so a network with under 0.01% of the epoch has
+//     share 0 beside its amount, and it was paid;
+//   - "0%" for no share, so a true zero reads apart from a tiny one.
+func snEpochShareText(shareBps int, amountRao *big.Int) string {
+	switch {
+	case 0 < shareBps:
+		return fmt.Sprintf("%.2f%%", float64(shareBps)/100)
+	case amountRao != nil && 0 < amountRao.Sign():
+		return "<0.01%"
+	default:
+		return "0%"
+	}
+}
+
+// Rao as SN25α with four decimals, "3.2410 SN25α", as the sdk's FormatAlpha
+// shows it in the apps. An amount under 0.0001 α that is not zero shows its
+// exact digits instead, "0.00004 SN25α", so a nonzero amount never reads as
+// zero.
+func snAlphaText(rao *big.Int) string {
+	alpha := new(big.Rat).SetFrac(rao, big.NewInt(snRaoPerAlpha))
+	// 1e-4 alpha, the step of four decimals
+	step := big.NewInt(snRaoPerAlpha / 10_000)
+	if rao.Sign() != 0 && new(big.Int).Abs(rao).Cmp(step) < 0 {
+		return strings.TrimRight(alpha.FloatString(9), "0") + " SN25α"
+	}
 	return alpha.FloatString(4) + " SN25α"
 }
 
