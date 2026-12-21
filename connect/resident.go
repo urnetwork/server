@@ -2037,7 +2037,7 @@ func (self *Exchange) handleExchangeConnection(conn net.Conn) {
 		}
 	})
 
-	runTransport := func(send chan []byte, receive chan []byte, removeTransport func()) {
+	runTransport := func(send *messageQueue, receive *messageQueue, removeTransport func()) {
 		var workers sync.WaitGroup
 		// startWorker joins socket ownership before queue drainage.
 		startWorker := func(run func()) {
@@ -2061,29 +2061,22 @@ func (self *Exchange) handleExchangeConnection(conn net.Conn) {
 			var batch [][]byte
 			// gather pending messages into `batch` without blocking, bounded by
 			// the write batch limits, and write them with a single writev.
-			// returns false to end the send loop (closed channel or write error).
+			// returns false to end the send loop (closed queue or write error).
 			writeBatch := func(message []byte, ok bool) bool {
 				if !ok {
 					return false
 				}
 				resident.UpdateActivity()
-				open := true
-				batch = append(batch[:0], message)
-				batchByteCount := ByteCount(len(message))
-			gather:
-				for open && len(batch) < self.settings.ExchangeWriteBatchCount && batchByteCount < self.settings.ExchangeWriteBatchByteCount {
-					select {
-					case next, nextOk := <-send:
-						if !nextOk {
-							open = false
-						} else {
-							batch = append(batch, next)
-							batchByteCount += ByteCount(len(next))
-						}
-					default:
-						break gather
-					}
-				}
+				// the gather takes ready messages under one lock of the queue
+				var drained bool
+				batch, _, drained = send.tryReceiveBatch(
+					append(batch[:0], message),
+					ByteCount(len(message)),
+					self.settings.ExchangeWriteBatchCount,
+					self.settings.ExchangeWriteBatchByteCount,
+					nil,
+				)
+				open := !drained
 				var trace []h1RelayLineageSpan
 				if h1RelayLineageTraceEnabled {
 					trace = beginH1RelayLineageBatch("exchange_client_write_begin", header.ClientId, header.ResidentId, batch)
@@ -2111,18 +2104,20 @@ func (self *Exchange) handleExchangeConnection(conn net.Conn) {
 				select {
 				case <-handleCtx.Done():
 					return
-				case message, ok := <-send:
-					if !writeBatch(message, ok) {
+				default:
+				}
+				if message, result := send.tryReceive(); result != messageQueueEmpty {
+					if !writeBatch(message, result == messageQueueReceived) {
 						return
 					}
 					continue
-				default:
 				}
 
 				select {
 				case <-handleCtx.Done():
 					return
-				case message, ok := <-send:
+				case message, ok := <-send.head():
+					send.received()
 					if !writeBatch(message, ok) {
 						return
 					}
@@ -2142,7 +2137,7 @@ func (self *Exchange) handleExchangeConnection(conn net.Conn) {
 		startWorker(func() {
 			defer func() {
 				handleCancel()
-				close(receive)
+				receive.close()
 			}()
 
 			// Messages from the transport are received by the resident; messages
@@ -2166,17 +2161,17 @@ func (self *Exchange) handleExchangeConnection(conn net.Conn) {
 				messageByteCount := len(message)
 				var trace h1RelayLineageSpan
 				if h1RelayLineageTraceEnabled {
-					trace = beginH1RelayLineage("exchange_transport_read", header.ClientId, header.ResidentId, message, len(receive), cap(receive))
+					trace = beginH1RelayLineage("exchange_transport_read", header.ClientId, header.ResidentId, message, receive.len(), receive.capacity())
 				}
 				sendResult := sendPooledReceive(
 					handleCtx.Done(),
 					nil,
-					pooledMessageChannel(receive),
+					receive,
 					message,
 					connect.CarrierReliabilityReliable,
 				)
 				if h1RelayLineageTraceEnabled {
-					trace.end("exchange_transport_admit", sendResult == pooledMessageSendDelivered, len(receive), cap(receive))
+					trace.end("exchange_transport_admit", sendResult == pooledMessageSendDelivered, receive.len(), receive.capacity())
 				}
 				switch sendResult {
 				case pooledMessageSendDelivered:
@@ -2217,7 +2212,7 @@ func (self *Exchange) handleExchangeConnection(conn net.Conn) {
 		)
 	}
 
-	runForward := func(forward chan []byte, closeForward func()) {
+	runForward := func(forward *messageQueue, closeForward func()) {
 		// messages from the forward are to be forwarded by the resident
 		// the only route a resident has is to its client_id
 		// a forward is a send where the source id does not match the client
@@ -2258,7 +2253,7 @@ func (self *Exchange) handleExchangeConnection(conn net.Conn) {
 		startWorker(func() {
 			defer func() {
 				handleCancel()
-				close(forward)
+				forward.close()
 			}()
 
 			for {
@@ -2276,17 +2271,17 @@ func (self *Exchange) handleExchangeConnection(conn net.Conn) {
 				messageByteCount := len(message)
 				var trace h1RelayLineageSpan
 				if h1RelayLineageTraceEnabled {
-					trace = beginH1RelayLineage("exchange_forward_read", header.ClientId, header.ResidentId, message, len(forward), cap(forward))
+					trace = beginH1RelayLineage("exchange_forward_read", header.ClientId, header.ResidentId, message, forward.len(), forward.capacity())
 				}
 				sendResult := sendPooledReceive(
 					handleCtx.Done(),
 					nil,
-					pooledMessageChannel(forward),
+					forward,
 					message,
 					connect.CarrierReliabilityReliable,
 				)
 				if h1RelayLineageTraceEnabled {
-					trace.end("exchange_forward_admit", sendResult == pooledMessageSendDelivered, len(forward), cap(forward))
+					trace.end("exchange_forward_admit", sendResult == pooledMessageSendDelivered, forward.len(), forward.capacity())
 				}
 				switch sendResult {
 				case pooledMessageSendDelivered:
@@ -2318,7 +2313,7 @@ func (self *Exchange) handleExchangeConnection(conn net.Conn) {
 		conn.Close()
 		workers.Wait()
 		closeForward()
-		returnReadyPooledMessages(forward)
+		returnQueuedPooledMessages(forward)
 	}
 
 	switch header.Op {
@@ -4077,14 +4072,14 @@ func closeExchangeTransportQueues(
 	removeTransport func(),
 	stopWorkers func(),
 	workers *sync.WaitGroup,
-	send <-chan []byte,
-	receive <-chan []byte,
+	send *messageQueue,
+	receive *messageQueue,
 ) {
 	removeTransport()
 	stopWorkers()
 	workers.Wait()
-	returnReadyPooledMessages(send)
-	returnReadyPooledMessages(receive)
+	returnQueuedPooledMessages(send)
+	returnQueuedPooledMessages(receive)
 }
 
 func NewResidentTransport(
@@ -5886,8 +5881,8 @@ func (self *Resident) handleClientReceive(source connect.TransferPath, frames []
 
 // The caller removes the returned transport after its socket workers stop.
 func (self *Resident) AddTransport() (
-	send chan []byte,
-	receive chan []byte,
+	send *messageQueue,
+	receive *messageQueue,
 	closeTransport func(),
 	returnErr error,
 ) {
@@ -5899,8 +5894,8 @@ func (self *Resident) AddTransport() (
 func (self *Resident) AddTransportWithProperties(
 	properties connect.TransferCarrierProperties,
 ) (
-	send chan []byte,
-	receive chan []byte,
+	send *messageQueue,
+	receive *messageQueue,
 	closeTransport func(),
 	returnErr error,
 ) {
@@ -5910,17 +5905,22 @@ func (self *Resident) AddTransportWithProperties(
 // Publishes one resident route and records what its edge connection declared
 // (the move version and carrier, MOVE.md D2). Closing the route wakes the
 // watcher of an outstanding move to re-read the resident record (§5.3).
+//
+// Both directions are queues of ExchangeBufferSize messages that allocate as
+// they fill (CPU21-LAZYCHAN), published to the client's route manager as
+// connect.RouteQueue routes: the same bound, order and backpressure as the
+// channels of that size they replace, which were 96 KiB each from the start.
 func (self *Resident) addTransportWithEdge(
 	properties connect.TransferCarrierProperties,
 	edge ResidentTransportEdge,
 ) (
-	send chan []byte,
-	receive chan []byte,
+	send *messageQueue,
+	receive *messageQueue,
 	closeTransport func(),
 	returnErr error,
 ) {
-	send = make(chan []byte, self.exchange.settings.ExchangeBufferSize)
-	receive = make(chan []byte, self.exchange.settings.ExchangeBufferSize)
+	send = newRouteSendQueue(self.exchange.settings.ExchangeBufferSize)
+	receive = newMessageQueue(self.exchange.settings.ExchangeBufferSize)
 	self.observeTransportEdge(edge)
 
 	// in `connect` the transport is bidirectional
@@ -5932,16 +5932,18 @@ func (self *Resident) addTransportWithEdge(
 	}
 
 	routeManager := self.client.RouteManager()
+	properties.RouteQueue = send.routeQueue()
 	routeManager.UpdateTransportWithProperties(
 		transport.sendTransport,
-		[]connect.Route{send},
+		[]connect.Route{send.route()},
 		properties,
 	)
 	routeManager.UpdateTransportWithProperties(
 		transport.receiveTransport,
-		[]connect.Route{receive},
+		[]connect.Route{receive.route()},
 		connect.TransferCarrierProperties{
 			ReceiveReliability: connect.CarrierReliabilityReliable,
+			RouteQueue:         receive.routeQueue(),
 		},
 	)
 
@@ -5967,7 +5969,7 @@ func (self *Resident) addTransportWithEdge(
 			move.notifyTransportClosed()
 		}
 
-		// note `send` is not closed. This channel is left open.
+		// note `send` is not closed. This queue is left open.
 		// it used to be closed after a delay, but it is not needed to close it.
 	}
 
@@ -5978,7 +5980,7 @@ func (self *Resident) addTransportWithEdge(
 // accept path's forward connections and in-process forward links
 // (resident_local_forward.go) both deliver into it.
 func (self *Resident) AddForward() (
-	forward chan []byte,
+	forward *messageQueue,
 	closeForward func(),
 	returnErr error,
 ) {
@@ -5990,18 +5992,20 @@ func (self *Resident) AddForward() (
 	})
 }
 
-// addForwardWithReceive creates the accept-side forward queue. Tests provide
-// a controlled receiver to verify teardown while a delivery is in progress.
+// addForwardWithReceive creates the accept-side forward queue, of
+// ExchangeBufferSize messages, which allocates as it fills (CPU21-LAZYCHAN).
+// Tests provide a controlled receiver to verify teardown while a delivery is
+// in progress.
 func (self *Resident) addForwardWithReceive(
 	receive func(context.Context, []byte) bool,
 ) (
-	forward chan []byte,
+	forward *messageQueue,
 	closeForward func(),
 	returnErr error,
 ) {
 	forwardCtx, forwardCancel := context.WithCancel(self.ctx)
 
-	forward = make(chan []byte, self.exchange.settings.ExchangeBufferSize)
+	forward = newMessageQueue(self.exchange.settings.ExchangeBufferSize)
 	forwardDone := make(chan struct{})
 
 	go server.HandleError(func() {
@@ -6013,7 +6017,8 @@ func (self *Resident) addForwardWithReceive(
 			select {
 			case <-forwardCtx.Done():
 				return
-			case message, ok := <-forward:
+			case message, ok := <-forward.head():
+				forward.received()
 				if !ok {
 					return
 				}
@@ -6037,7 +6042,7 @@ func (self *Resident) addForwardWithReceive(
 				self.beforeForwardCloseJoinForTest()
 			}
 			<-forwardDone
-			returnReadyPooledMessages(forward)
+			returnQueuedPooledMessages(forward)
 		})
 	}
 

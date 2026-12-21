@@ -191,8 +191,8 @@ func (self *localTransportPumpFixture) attach() *localTransportTestLink {
 		self.exchange.localTransport,
 		self.resident,
 		self.header,
-		func() (chan []byte, chan []byte, func(), error) {
-			return testLink.routeSend, testLink.routeReceive, func() {
+		func() (pooledMessageQueue, pooledMessageQueue, func(), error) {
+			return pooledMessageChannel(testLink.routeSend), pooledMessageChannel(testLink.routeReceive), func() {
 				testLink.closeTransport.Add(1)
 				if routeRemoval := self.routeRemoval; routeRemoval != nil {
 					routeRemoval()
@@ -1725,8 +1725,8 @@ func TestLocalTransportDetachRemovesRoutesBeforeTheDrain(t *testing.T) {
 			}
 		}()
 		synctest.Wait()
-		if writtenCount.Load() != blockedIndex || len(link.routeSend) != 1 || len(otherSend) != 1 {
-			t.Fatalf("written=%d routes %d and %d, want %d written over two full routes", writtenCount.Load(), len(link.routeSend), len(otherSend), blockedIndex)
+		if writtenCount.Load() != blockedIndex || link.routeSend.len() != 1 || otherSend.len() != 1 {
+			t.Fatalf("written=%d routes %d and %d, want %d written over two full routes", writtenCount.Load(), link.routeSend.len(), otherSend.len(), blockedIndex)
 		}
 
 		transport.Cancel()
@@ -1734,18 +1734,21 @@ func TestLocalTransportDetachRemovesRoutesBeforeTheDrain(t *testing.T) {
 			t.Fatalf("detach reason = %d, want transport_done", reason)
 		}
 		// the remaining route frees one slot: the blocked frame must take it
-		clientconnect.MessagePoolReturn(<-otherSend)
+		if frame, result := otherSend.tryReceive(); result == messageQueueReceived {
+			clientconnect.MessagePoolReturn(frame)
+		} else {
+			t.Fatal("the remaining route held no frame")
+		}
 		synctest.Wait()
-		select {
-		case frame := <-otherSend:
+		if frame, result := otherSend.tryReceive(); result == messageQueueReceived {
 			if index := localTransportTestMessageIndex(frame); index != blockedIndex {
 				t.Errorf("the remaining route carried %d, want the blocked frame %d", index, blockedIndex)
 			}
 			clientconnect.MessagePoolReturn(frame)
-		default:
+		} else {
 			t.Error("the frame a resident writer had blocked on the detaching route was dropped with it")
 		}
-		if left := len(link.routeSend); left != 0 {
+		if left := link.routeSend.len(); left != 0 {
 			t.Errorf("the detached route kept %d frames", left)
 		}
 
@@ -1753,9 +1756,9 @@ func TestLocalTransportDetachRemovesRoutesBeforeTheDrain(t *testing.T) {
 		<-writerDone
 		resident.client.RouteManager().CloseMultiRouteWriter(writer)
 		closeOther()
-		returnReadyPooledMessages(otherSend)
-		returnReadyPooledMessages(otherReceive)
-		returnReadyPooledMessages(link.routeSend)
+		returnQueuedPooledMessages(otherSend)
+		returnQueuedPooledMessages(otherReceive)
+		returnQueuedPooledMessages(link.routeSend)
 		if err := resident.CloseAndWait(context.Background()); err != nil {
 			t.Error(err)
 		}

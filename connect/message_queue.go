@@ -38,6 +38,24 @@
 // channel send does. A sender admitted to the queue is sent even when its
 // timeout fires before it resumes, since the queue then owns its message.
 //
+// A resident's routes to its client are queues too (CPU21-LAZYCHAN). The
+// connect client's route manager reads, writes and keys a route as a channel,
+// so a queue publishes one channel as its route and is the route's
+// connect.RouteQueue:
+//   - a receive route is the queue's head. The route manager's reader calls
+//     received() after each receive from it, as any receiver of head does;
+//   - a send route has a tail: a channel of one slot that holds the route's
+//     last message, beside the queue's bound - 1. A writer sends with
+//     trySend, which takes the queue's room and then the empty tail, as a
+//     channel takes its last slot. Only a writer that found the route full
+//     sends on the tail, and waits there as on a full channel, in the order
+//     writers began to wait; after its send it calls sent(). Every admit moves
+//     the tail into the queue while it has room, and each receive from a full
+//     tail lets the next waiting writer in, so the tail's writers enter the
+//     queue in order and only once it has room. A queue with a tail is sent to
+//     only through its route, and is never closed, as the resident's send
+//     route channel was not.
+//
 // Safe for concurrent use.
 package connect
 
@@ -98,9 +116,12 @@ type messageQueueWaiter struct {
 
 type messageQueue struct {
 	bound int
-	// the channel a receiver selects on, with capacity min(bound, 1). Above
-	// bound 1, a message in it is older than the ring's, it is filled under
-	// the lock, and it closes once the queue is closed and the ring is empty.
+	// whether the queue is its head channel, of capacity bound
+	channel bool
+	// the channel a receiver selects on, with capacity min(bound, 1), or bound
+	// for a channel queue. In a queue that is not its channel, a message in it
+	// is older than the ring's, it is filled under the lock, and it closes once
+	// the queue is closed and the ring is empty.
 	headMessages chan []byte
 
 	stateLock sync.Mutex
@@ -116,6 +137,9 @@ type messageQueue struct {
 	// a waiter kept for reuse, so a sender waiting on a full queue again and
 	// again does not allocate
 	spareWaiter *messageQueueWaiter
+	// a send route's last slot, of capacity 1, which writers that found the
+	// route full wait to send on; nil for other queues. Set at construction.
+	tailMessages chan []byte
 }
 
 // A negative bound is 0.
@@ -123,27 +147,65 @@ func newMessageQueue(bound int) *messageQueue {
 	bound = max(0, bound)
 	return &messageQueue{
 		bound:        bound,
+		channel:      bound <= 1,
 		headMessages: make(chan []byte, min(bound, 1)),
 	}
 }
 
-// Bound 0 or 1: the queue is its head channel.
-func (self *messageQueue) isChannel() bool {
-	return self.bound <= 1
+// A resident's send route to its client, of bound messages: the queue holds
+// bound - 1 and its tail the last. Below bound 3, where the queue would be
+// its head channel, the route is a channel queue of the bound, as the route
+// channel was.
+func newRouteSendQueue(bound int) *messageQueue {
+	bound = max(0, bound)
+	if bound < 3 {
+		return &messageQueue{
+			bound:        bound,
+			channel:      true,
+			headMessages: make(chan []byte, bound),
+		}
+	}
+	queue := newMessageQueue(bound - 1)
+	queue.tailMessages = make(chan []byte, 1)
+	return queue
 }
 
-// The messages the queue holds.
+// Bound 0 or 1, or a small send route: the queue is its head channel.
+func (self *messageQueue) isChannel() bool {
+	return self.channel
+}
+
+// The messages the queue holds, its tail's included.
 func (self *messageQueue) len() int {
 	if self.isChannel() {
 		return len(self.headMessages)
 	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	return self.lenWithLock()
+	return self.lenWithLock() + len(self.tailMessages)
 }
 
+// Its tail's slot included.
 func (self *messageQueue) capacity() int {
-	return self.bound
+	return self.bound + cap(self.tailMessages)
+}
+
+// The channel the connect client's route manager uses as the queue's route:
+// a send route's tail, else the head.
+func (self *messageQueue) route() connect.Route {
+	if self.tailMessages != nil {
+		return self.tailMessages
+	}
+	return self.headMessages
+}
+
+// The queue as its route's connect.RouteQueue, or nil when the queue is its
+// head channel and the route manager uses that channel as is.
+func (self *messageQueue) routeQueue() connect.RouteQueue {
+	if self.isChannel() {
+		return nil
+	}
+	return (*messageRouteQueue)(self)
 }
 
 // Head's count only falls outside the lock, as receivers take from it, so the
@@ -218,6 +280,12 @@ func (self *messageQueue) takeWithLock() ([]byte, messageQueueReceiveResult) {
 	default:
 	}
 	if self.ringCount == 0 {
+		if 0 < len(self.tailMessages) {
+			// a writer's message in the tail of an empty queue, before its
+			// sent(): it is the oldest
+			self.admitWithLock()
+			return self.takeWithLock()
+		}
 		if self.closed {
 			self.settleWithLock()
 			return nil, messageQueueDrained
@@ -315,10 +383,26 @@ func (self *messageQueue) trySend(message []byte) messageQueueSendResult {
 	// room the receivers left goes to the senders already waiting
 	self.admitWithLock()
 	if 0 < len(self.waiters) || self.bound <= self.lenWithLock() {
+		if self.tailMessages != nil && len(self.waiters) == 0 {
+			// the route's last slot. A writer waits on the tail only while it
+			// is full, so an empty tail has none ahead of this one.
+			select {
+			case self.tailMessages <- message:
+				return messageQueueSent
+			default:
+			}
+		}
 		return messageQueueFull
 	}
 	self.pushWithLock(message)
 	return messageQueueSent
+}
+
+// Follows a send on the tail: moves it into the queue while it has room.
+func (self *messageQueue) sent() {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.admitWithLock()
 }
 
 // Sends, waiting while the queue is full until it has room, done or peerDone
@@ -460,7 +544,9 @@ func (self *messageQueue) close() {
 	self.settleWithLock()
 }
 
-// Gives the queue's room to the oldest waiting senders.
+// Gives the queue's room to the oldest waiting senders: those of sendWait, or
+// a send route's tail. A receive from a full tail moves the next writer waiting
+// on it into the tail, which the loop then admits too.
 func (self *messageQueue) admitWithLock() {
 	for 0 < len(self.waiters) && self.lenWithLock() < self.bound {
 		waiter := self.waiters[0]
@@ -473,6 +559,14 @@ func (self *messageQueue) admitWithLock() {
 		select {
 		case waiter.wake <- struct{}{}:
 		default:
+		}
+	}
+	for self.tailMessages != nil && self.lenWithLock() < self.bound {
+		select {
+		case message := <-self.tailMessages:
+			self.pushWithLock(message)
+		default:
+			return
 		}
 	}
 }
@@ -553,7 +647,7 @@ func receiveReadyChannelBatch(
 
 // Returns every pooled message the queue holds to the pool. The queue may be
 // open or closed, and may have another receiver during teardown.
-func returnQueuedPooledMessages(queue *messageQueue) {
+func returnQueuedPooledMessages(queue pooledMessageSource) {
 	for {
 		message, result := queue.tryReceive()
 		if result != messageQueueReceived {
@@ -561,6 +655,22 @@ func returnQueuedPooledMessages(queue *messageQueue) {
 		}
 		connect.MessagePoolReturn(message)
 	}
+}
+
+// A queue as its route's connect.RouteQueue (messageQueue.routeQueue), for the
+// connect client's route manager.
+type messageRouteQueue messageQueue
+
+func (self *messageRouteQueue) TrySend(message []byte) bool {
+	return (*messageQueue)(self).trySend(message) == messageQueueSent
+}
+
+func (self *messageRouteQueue) Sent() {
+	(*messageQueue)(self).sent()
+}
+
+func (self *messageRouteQueue) Received() {
+	(*messageQueue)(self).received()
 }
 
 // Where a writer takes pooled messages from: a messageQueue, or a channel as
@@ -581,9 +691,15 @@ type pooledMessageDestination interface {
 	sendWait(message []byte, done <-chan struct{}, peerDone <-chan struct{}, timeout <-chan time.Time) messageQueueSendResult
 }
 
+// A queue that is sent to and drained: a messageQueue, or a channel as
+// pooledMessageChannel.
+type pooledMessageQueue interface {
+	pooledMessageSource
+	pooledMessageDestination
+}
+
 // A channel as a pooledMessageSource and pooledMessageDestination, with a
-// channel's own semantics: a resident's routes, which the connect client's
-// route manager owns as channels, and a resident's forward queue.
+// channel's own semantics: an h3 transport's hybrid stream queue.
 type pooledMessageChannel chan []byte
 
 func (self pooledMessageChannel) head() <-chan []byte {

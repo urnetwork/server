@@ -92,9 +92,9 @@ type p2OriginEndpoint struct {
 	client                *clientconnect.Client
 	resident              *Resident
 	payload               *clientconnect.TransferPayloadOwnerLedger
-	toClient              chan []byte
-	toResident            chan []byte
-	incomingForward       chan []byte
+	toClient              *messageQueue
+	toResident            *messageQueue
+	incomingForward       *messageQueue
 	removeTransport       func()
 	removeIncomingForward func()
 }
@@ -351,10 +351,14 @@ func (self *p2OriginFixture) newEndpoint(suffix byte) *p2OriginEndpoint {
 	if err != nil {
 		self.t.Fatal(err)
 	}
+	toClientRoute, toClientQueue := endpoint.toClient.peerReceiveRouteForTest()
 	endpoint.client.RouteManager().UpdateTransportWithProperties(
 		clientconnect.NewReceiveGatewayTransportWithType(clientconnect.TransportTypeH1),
-		[]clientconnect.Route{endpoint.toClient},
-		clientconnect.TransferCarrierProperties{ReceiveReliability: clientconnect.CarrierReliabilityReliable},
+		[]clientconnect.Route{toClientRoute},
+		clientconnect.TransferCarrierProperties{
+			ReceiveReliability: clientconnect.CarrierReliabilityReliable,
+			RouteQueue:         toClientQueue,
+		},
 	)
 	endpoint.client.AddReceiveCallback(func(source clientconnect.TransferPath, frames []*protocol.Frame, peer clientconnect.Peer) {
 		for _, frame := range frames {
@@ -526,9 +530,7 @@ func (self *p2OriginFixture) link(source, destination *p2OriginEndpoint) {
 				if self.deliverOutgoing != nil && self.deliverOutgoing(source, wire) {
 					continue
 				}
-				select {
-				case source.toResident <- wire:
-				case <-self.ctx.Done():
+				if source.toResident.sendWait(wire, self.ctx.Done(), nil, nil) != messageQueueSent {
 					clientconnect.MessagePoolReturn(wire)
 					return
 				}
@@ -548,9 +550,7 @@ func (self *p2OriginFixture) link(source, destination *p2OriginEndpoint) {
 			}
 			shared := clientconnect.MessagePoolShareReadOnly(wire)
 			forward.releasePayload(wire)
-			select {
-			case destination.incomingForward <- shared:
-			case <-self.ctx.Done():
+			if destination.incomingForward.sendWait(shared, self.ctx.Done(), nil, nil) != messageQueueSent {
 				clientconnect.MessagePoolReturn(shared)
 				return
 			}
@@ -1035,8 +1035,8 @@ func (self *p2OriginFixture) close() {
 			returnReadyPooledMessages(route)
 		}
 		for _, endpoint := range self.endpoints {
-			returnReadyPooledMessages(endpoint.toClient)
-			returnReadyPooledMessages(endpoint.toResident)
+			returnQueuedPooledMessages(endpoint.toClient)
+			returnQueuedPooledMessages(endpoint.toResident)
 		}
 	}
 	if self.exchange != nil {

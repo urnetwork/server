@@ -171,10 +171,9 @@ func TestResidentUnreliableTransportPublishesTransferFlightPolicy(t *testing.T) 
 		clientconnect.MessagePoolReturn(frame.MessageBytes)
 		t.Fatal("resident client did not admit the flight test frame")
 	}
-	select {
-	case transferFrameBytes := <-send:
+	if transferFrameBytes, result := send.receiveWithinForTest(10 * time.Second); result == messageQueueReceived {
 		clientconnect.MessagePoolReturn(transferFrameBytes)
-	case <-time.After(10 * time.Second):
+	} else {
 		t.Fatal("resident unreliable route did not receive a Transfer Pack")
 	}
 

@@ -290,7 +290,7 @@ func finishPausedAcceptSideWrite(
 	resumeWriter func(),
 	writeDone <-chan writerResult,
 	message []byte,
-	send <-chan []byte,
+	send *messageQueue,
 ) {
 	t.Helper()
 	resumeWriter()
@@ -300,7 +300,7 @@ func finishPausedAcceptSideWrite(
 			clientconnect.MessagePoolReturn(message)
 			return
 		}
-		returnReadyPooledMessages(send)
+		returnQueuedPooledMessages(send)
 	case <-time.After(time.Second):
 		t.Error("accept-side writer did not stop during failure cleanup")
 	}
@@ -836,7 +836,7 @@ func TestResidentAddForwardCloseJoinsConsumerAndDrainsQueue(t *testing.T) {
 
 	firstMessage := clientconnect.MessagePoolGet(128)
 	firstWitness := retainResidentPoolWitness(firstMessage)
-	forward <- firstMessage
+	forward.sendForTest(firstMessage)
 	select {
 	case <-consumerEntered:
 	case <-time.After(time.Second):
@@ -844,7 +844,7 @@ func TestResidentAddForwardCloseJoinsConsumerAndDrainsQueue(t *testing.T) {
 	}
 	secondMessage := clientconnect.MessagePoolGet(128)
 	secondWitness := retainResidentPoolWitness(secondMessage)
-	forward <- secondMessage
+	forward.sendForTest(secondMessage)
 
 	closeDone := make(chan struct{})
 	go func() {
@@ -868,8 +868,8 @@ func TestResidentAddForwardCloseJoinsConsumerAndDrainsQueue(t *testing.T) {
 		t.Fatal("forward close did not join its consumer")
 	}
 
-	if len(forward) != 0 {
-		t.Fatalf("forward close left %d queued messages", len(forward))
+	if forward.len() != 0 {
+		t.Fatalf("forward close left %d queued messages", forward.len())
 	}
 	requireResidentPoolOwnerReturned(t, firstWitness, "in-flight forward close")
 	requireResidentPoolOwnerReturned(t, secondWitness, "queued forward close")
@@ -891,10 +891,10 @@ func TestCloseExchangeTransportQueuesDrainsJoinedOldSnapshotWriter(t *testing.T)
 	routeManager := clientconnect.NewRouteManager(ctx, "accept-side-test")
 	writer := routeManager.OpenMultiRouteWriter(clientconnect.DestinationId(clientconnect.NewId()))
 	defer routeManager.CloseMultiRouteWriter(writer)
-	send := make(chan []byte, 1)
-	receive := make(chan []byte, 1)
+	send := newRouteSendQueue(4)
+	receive := newMessageQueue(4)
 	transport := clientconnect.NewSendGatewayTransport()
-	routeManager.UpdateTransport(transport, []clientconnect.Route{send})
+	routeManager.UpdateTransportWithProperties(transport, []clientconnect.Route{send.route()}, clientconnect.TransferCarrierProperties{RouteQueue: send.routeQueue()})
 	defer routeManager.RemoveTransport(transport)
 
 	message := clientconnect.MessagePoolGet(128)
@@ -960,8 +960,8 @@ func TestCloseExchangeTransportQueuesDrainsJoinedOldSnapshotWriter(t *testing.T)
 	case <-time.After(time.Second):
 		t.Fatal("accept-side cleanup did not finish after old writer release")
 	}
-	if len(send) != 0 {
-		t.Fatalf("accept-side cleanup left %d old-snapshot messages", len(send))
+	if send.len() != 0 {
+		t.Fatalf("accept-side cleanup left %d old-snapshot messages", send.len())
 	}
 	requireResidentPoolOwnerReturned(t, witness, "accept-side old-snapshot cleanup")
 }
@@ -1160,10 +1160,8 @@ func TestExchangeWaitForIdleJoinsResidentInternalClientOwnership(t *testing.T) {
 		t.Fatal("resident internal client did not admit the reliable send")
 	}
 
-	var transferFrameBytes []byte
-	select {
-	case transferFrameBytes = <-send:
-	case <-testCtx.Done():
+	transferFrameBytes, result := send.receiveWait(testCtx.Done())
+	if result != messageQueueReceived {
 		t.Fatalf("resident internal client did not write its transfer frame: %v", testCtx.Err())
 	}
 	witnessBeforeRelease := clientconnect.MessagePoolShareReadOnly(transferFrameBytes)
@@ -1275,13 +1273,18 @@ func TestExchangeResidentControllerContextOutlivesTransportCancellation(t *testi
 	sourceClient.ContractManager().AddNoContractPeer(clientconnect.ControlId)
 	sourceSendTransport := clientconnect.NewSendGatewayTransport()
 	sourceReceiveTransport := clientconnect.NewReceiveGatewayTransport()
+	// stopped after the deferred cleanup below has closed the source client
+	sourceSendRoute, stopSourceSend := residentReceive.peerSendRouteForTest()
+	defer stopSourceSend()
+	sourceReceiveRoute, sourceReceiveQueue := residentSend.peerReceiveRouteForTest()
 	sourceClient.RouteManager().UpdateTransport(
 		sourceSendTransport,
-		[]clientconnect.Route{residentReceive},
+		[]clientconnect.Route{sourceSendRoute},
 	)
-	sourceClient.RouteManager().UpdateTransport(
+	sourceClient.RouteManager().UpdateTransportWithProperties(
 		sourceReceiveTransport,
-		[]clientconnect.Route{residentSend},
+		[]clientconnect.Route{sourceReceiveRoute},
+		clientconnect.TransferCarrierProperties{RouteQueue: sourceReceiveQueue},
 	)
 
 	callbackEntered := make(chan struct{})
