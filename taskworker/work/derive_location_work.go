@@ -104,10 +104,28 @@ type DeriveLocationsSettings struct {
 	// how often the heap is sampled for the run's peak
 	MemorySampleInterval time.Duration
 
-	// the most excluded sources, and the most country refusals, one run
-	// names in its log; the counts are always complete
+	// the most excluded sources, the most country refusals, and the most
+	// light-speed flags one run names in its log; the counts are always
+	// complete
 	LoggedExcludedSourcesMax int
 	LoggedCountryRefusalsMax int
+	LoggedLightBoundFlagsMax int
+
+	// The light-speed check of where providers are listed
+	// (derive_location_light_bound.go; GEOMAP §5.9): the distance light
+	// covers per ms of round trip, there and back (c in vacuum); the slack
+	// past an extender's genesis radius, for a provider away from its
+	// country's nearest city; the independent extenders a flag takes, and how
+	// far apart their geneses must be to count as two; when an extender is
+	// suspect itself; and how many (listed, closest) pairs the run names,
+	// the rest added into other/other.
+	LightBoundKmPerMs             float64
+	LightBoundSlackKm             float64
+	LightBoundMinExtenders        int
+	LightBoundIndependentKm       float64
+	LightBoundSuspectMinProviders int
+	LightBoundSuspectShare        float64
+	LightBoundMaxLabelPairs       int
 }
 
 // The defaults: sixteen cursors, the pingers' designed samples (D26), and the
@@ -129,6 +147,19 @@ func DefaultDeriveLocationsSettings() *DeriveLocationsSettings {
 		MemorySampleInterval:     250 * time.Millisecond,
 		LoggedExcludedSourcesMax: 20,
 		LoggedCountryRefusalsMax: 20,
+		LoggedLightBoundFlagsMax: 20,
+		// 299 792 km/s, there and back
+		LightBoundKmPerMs: 149.896229,
+		// the slack and the suspect threshold the 2026-12-21 read of the
+		// fleet used (21 robust flags of 4 814 pingers, one extender
+		// misplaced past a hundred of its pingers' countries)
+		LightBoundSlackKm:             300,
+		LightBoundMinExtenders:        2,
+		LightBoundIndependentKm:       50,
+		LightBoundSuspectMinProviders: 10,
+		LightBoundSuspectShare:        0.2,
+		// a bounded label set on the gauge
+		LightBoundMaxLabelPairs: 20,
 	}
 }
 
@@ -162,6 +193,14 @@ type DeriveLocationsResult struct {
 	ExtenderNodes       int `json:"extender_nodes"`
 	NodesWithoutGenesis int `json:"nodes_without_genesis"`
 	StandInGeneses      int `json:"stand_in_geneses"`
+	// of those solved, the ones their live rows no longer place, placed by a
+	// fallback (model/derive_location_genesis_fallback.go, B9): a departed
+	// provider by the lookup its ping report recorded, or by the country its
+	// reliability row keeps; an extender by its latest activation that
+	// placed it
+	RecordedLookupGeneses    int `json:"recorded_lookup_geneses"`
+	LastCountryGeneses       int `json:"last_country_geneses"`
+	ActivationHistoryGeneses int `json:"activation_history_geneses"`
 
 	// the terms solved on, and those the solver dropped (a term toward a node
 	// without a genesis)
@@ -204,6 +243,17 @@ type DeriveLocationsResult struct {
 	// each failed: too few pings, too few peers, still moving when the solve
 	// stopped (PublishMaxLastStepKm), or no better than genesis
 	PublishRefusals solve.PublishRefusals `json:"publish_refusals"`
+	// of the dropped terms, those whose bound, the source's access delay
+	// taken off, is past half the earth (solve.Result.DroppedFarTermCount)
+	DroppedFarTerms int `json:"dropped_far_terms"`
+
+	// the light-speed check (derive_location_light_bound.go): the providers
+	// it tested, the extenders it left out as suspect, and the providers it
+	// flagged as listed in a country light speed rules out; it moves and
+	// excludes nothing
+	LightBoundTested           int `json:"light_bound_tested"`
+	LightBoundSuspectExtenders int `json:"light_bound_suspect_extenders"`
+	LightBoundFlagged          int `json:"light_bound_flagged"`
 
 	// the RMS ping residual over the final solve's terms at the derived
 	// positions and at genesis, in km
@@ -353,6 +403,33 @@ func deriveLocations(
 	}
 	logCountryRefusals()
 
+	// The light-speed check of where the providers are listed: flags and
+	// counts only, nothing moved or excluded (derive_location_light_bound.go).
+	lightBound := checkLightBound(inputs.terms, inputs.nodeKeys, geneses, geo.NewPlaceContainment(places).CountryDistanceKm, jobSettings)
+	logLightBound := func() {
+		loggedMax := max(0, jobSettings.LoggedLightBoundFlagsMax)
+		for _, flag := range lightBound.flags[:min(len(lightBound.flags), loggedMax)] {
+			glog.Infof(
+				"[derive]%s is listed in %s, which %d independent extenders rule out by light speed (least round trip %.0f ms, closest extender in %s); flagged only\n",
+				flag.nodeId,
+				flag.listedCountryCode,
+				flag.extenders,
+				flag.leastRttMs,
+				flag.closestCountryCode,
+			)
+		}
+		if loggedMax < len(lightBound.flags) {
+			glog.Infof("[derive]and %d more providers flagged by light speed\n", len(lightBound.flags)-loggedMax)
+		}
+		glog.Infof(
+			"[derive]light speed: %d providers tested, %d flagged, %d extenders left out as suspect\n",
+			lightBound.tested,
+			len(lightBound.flags),
+			len(lightBound.suspectExtenders),
+		)
+	}
+	logLightBound()
+
 	sweeps := 0
 	for _, roundSweeps := range plan.result.Sweeps {
 		sweeps += roundSweeps
@@ -459,6 +536,9 @@ func deriveLocations(
 	result.Removed = removed
 	result.KeptGenesisPlace = keptGenesisPlace
 	result.Relisted = controller.RelistConnectionsAfterDerivation(ctx, relistClientIds)
+	result.LightBoundTested = lightBound.tested
+	result.LightBoundSuspectExtenders = len(lightBound.suspectExtenders)
+	result.LightBoundFlagged = len(lightBound.flags)
 	result.IngestSeconds = ingestSeconds
 	result.SolveSeconds = solveSeconds
 	for _, derivedLocation := range derivedLocations {
@@ -481,15 +561,19 @@ func deriveLocations(
 			excludedNames += fmt.Sprintf(" and %d more", len(excluded)-loggedMax)
 		}
 		glog.Infof(
-			"[derive]%d nodes solved of %d seen (%d providers, %d extenders; %d without a genesis, %d at a region or country stand-in) on %d terms (%d dropped) from %d co-signed pings (%d dropped), %d refusals (%d not evidence); published %d (crossed region %d, crossed country %d, at the genesis city %d), unmapped %d, refused %d for few pings, %d for few peers, %d still moving, %d for no improvement, %d against a fresh probe's country, %d against the lookup's country, %d at a region or country the pings do not fix to a city, removed %d, relisted %d live connections; excluded %d sources [%s]; residual %.2f km against %.2f km at genesis; read in %.2fs, solved and mapped in %.2fs\n",
+			"[derive]%d nodes solved of %d seen (%d providers, %d extenders; %d without a genesis, %d at a region or country stand-in, %d placed by a recorded lookup, %d by a last country, %d by an earlier activation) on %d terms (%d dropped, %d of them bounds past half the earth) from %d co-signed pings (%d dropped), %d refusals (%d not evidence); published %d (crossed region %d, crossed country %d, at the genesis city %d), unmapped %d, refused %d for few pings, %d for few peers, %d still moving, %d for no improvement, %d against a fresh probe's country, %d against the lookup's country, %d at a region or country the pings do not fix to a city, removed %d, relisted %d live connections; excluded %d sources [%s]; residual %.2f km against %.2f km at genesis; read in %.2fs, solved and mapped in %.2fs\n",
 			result.Nodes,
 			result.NodesSeen,
 			result.ProviderNodes,
 			result.ExtenderNodes,
 			result.NodesWithoutGenesis,
 			result.StandInGeneses,
+			result.RecordedLookupGeneses,
+			result.LastCountryGeneses,
+			result.ActivationHistoryGeneses,
 			result.Terms,
 			result.DroppedTerms,
+			result.DroppedFarTerms,
 			result.CosignedPings,
 			result.DroppedPings,
 			result.Refusals,
@@ -591,9 +675,19 @@ func deriveLocations(
 		MaxSolveBytes:          jobSettings.MaxSolveBytes,
 		ExpectedExtenderPeers:  extenderPeers,
 		ExpectedProviderPeers:  providerPeers,
+
+		LightBoundTested:           lightBound.tested,
+		LightBoundSuspectExtenders: len(lightBound.suspectExtenders),
+		LightBoundFlagged:          len(lightBound.flags),
+		LightBoundFalsified:        lightBound.counts,
 	}
 	server.HandleError(func() {
 		model.AddDeriveLocationsRun(ctx, run)
+	})
+	// the flags, for an operator to look at; a failure to store them costs
+	// one run's list, never the derivation
+	server.HandleError(func() {
+		model.SetDeriveLightBoundFlags(ctx, now, lightBound.modelFlags())
 	})
 	return result, nil
 }
@@ -777,6 +871,13 @@ const (
 	deriveGenesisSourceActivation deriveGenesisSource = iota
 	deriveGenesisSourceProbe
 	deriveGenesisSourceConnection
+	// the fallbacks for a node its live rows no longer place
+	// (model/derive_location_genesis_fallback.go, B9): the lookup a
+	// provider's ping report recorded, the country of a provider's
+	// reliability row, and an extender's latest activation that placed it
+	deriveGenesisSourceRecordedLookup
+	deriveGenesisSourceLastCountry
+	deriveGenesisSourceActivationHistory
 )
 
 // One node's genesis as the solver anchors it (§5.1).
@@ -871,6 +972,26 @@ func loadDeriveGeneses(
 	activations := model.GetNetworkExtenderGeneses(ctx, extenderIds)
 	probes := model.GetFreshProviderEgressLocations(ctx, clientIds, now.Add(-model.ProviderEgressLocationMaxAge))
 	connections := model.GetConnectionGenesisLocations(ctx, clientIds)
+	// A provider with neither a fresh probe nor a live connection has left
+	// since it pinged, and a disconnect deletes its connection's lookup
+	// within a minute while its pings stay a day (B9): the lookup its ping
+	// report recorded, else the country its reliability row keeps.
+	departedIds := []server.Id{}
+	for _, clientId := range clientIds {
+		_, probed := probes[clientId]
+		_, connected := connections[clientId]
+		if !probed && !connected {
+			departedIds = append(departedIds, clientId)
+		}
+	}
+	recordedLookups := model.GetRecordedPingerGeneses(ctx, departedIds)
+	unrecordedIds := []server.Id{}
+	for _, clientId := range departedIds {
+		if _, ok := recordedLookups[clientId]; !ok {
+			unrecordedIds = append(unrecordedIds, clientId)
+		}
+	}
+	lastCountries := model.GetLastLookupCountryLocationIds(ctx, unrecordedIds)
 
 	locationIds := []server.Id{}
 	addLocationId := func(locationId *server.Id) {
@@ -887,11 +1008,16 @@ func loadDeriveGeneses(
 	for _, probe := range probes {
 		addLocationId(&probe.LocationId)
 	}
-	for _, connection := range connections {
-		addLocationId(connection.GenesisLocationId)
-		addLocationId(&connection.CityLocationId)
-		addLocationId(&connection.RegionLocationId)
-		addLocationId(&connection.CountryLocationId)
+	for _, connections := range []map[server.Id]*model.ConnectionGenesisLocation{connections, recordedLookups} {
+		for _, connection := range connections {
+			addLocationId(connection.GenesisLocationId)
+			addLocationId(&connection.CityLocationId)
+			addLocationId(&connection.RegionLocationId)
+			addLocationId(&connection.CountryLocationId)
+		}
+	}
+	for _, countryLocationId := range lastCountries {
+		addLocationId(&countryLocationId)
 	}
 	slices.SortFunc(locationIds, func(a server.Id, b server.Id) int {
 		return a.Cmp(b)
@@ -915,6 +1041,13 @@ func loadDeriveGeneses(
 			genesis, ok = resolver.providerGenesis(probes[key.id], connections[key.id])
 			if probe := probes[key.id]; ok && probe != nil {
 				genesis.probeCountryCode = strings.ToLower(probe.CountryCode)
+			}
+			if !ok {
+				var lastCountryLocationId *server.Id
+				if countryLocationId, found := lastCountries[key.id]; found {
+					lastCountryLocationId = &countryLocationId
+				}
+				genesis, ok = resolver.departedProviderGenesis(recordedLookups[key.id], lastCountryLocationId)
 			}
 		}
 		if ok {
@@ -959,7 +1092,11 @@ func (self *deriveGenesisResolver) extenderGenesis(activation *model.NetworkExte
 	if location == nil {
 		return nil, false
 	}
-	return self.genesis(location, deriveGenesisSourceActivation, func(level solve.GenesisLevel) float64 {
+	source := deriveGenesisSourceActivation
+	if activation.FromActivationHistory {
+		source = deriveGenesisSourceActivationHistory
+	}
+	return self.genesis(location, source, func(level solve.GenesisLevel) float64 {
 		return self.settings.GenesisRadiusKm(deriveAccuracyKm(activation.AccuracyKm), level)
 	})
 }
@@ -984,6 +1121,50 @@ func (self *deriveGenesisResolver) providerGenesis(
 	if connection == nil {
 		return nil, false
 	}
+	return self.connectionGenesis(connection, deriveGenesisSourceConnection)
+}
+
+// A provider that has left since it pinged (B9): the lookup its ping report
+// recorded beside its pings, anchored as its connection's would be, else the
+// country its reliability row keeps, at the country's representative and the
+// country's width -- only the country, since the row keeps where the provider
+// was listed, which may be a derived place, and a derived place is only ever
+// published in the provider's listed country.
+func (self *deriveGenesisResolver) departedProviderGenesis(
+	recorded *model.ConnectionGenesisLocation,
+	lastCountryLocationId *server.Id,
+) (*deriveGenesis, bool) {
+	if recorded != nil {
+		if genesis, ok := self.connectionGenesis(recorded, deriveGenesisSourceRecordedLookup); ok {
+			return genesis, true
+		}
+	}
+	if lastCountryLocationId == nil {
+		return nil, false
+	}
+	location, ok := self.locations[*lastCountryLocationId]
+	if !ok || location.CountryCode == "" {
+		return nil, false
+	}
+	country := &model.Location{
+		LocationId:        location.CountryLocationId,
+		LocationType:      model.LocationTypeCountry,
+		Country:           location.Country,
+		CountryCode:       location.CountryCode,
+		CountryLocationId: location.CountryLocationId,
+		CountryGeonameId:  location.CountryGeonameId,
+	}
+	return self.genesis(country, deriveGenesisSourceLastCountry, func(level solve.GenesisLevel) float64 {
+		return self.settings.GenesisRadiusKm(0, level)
+	})
+}
+
+// The lookup a connection's location row keeps, or a report recorded from
+// one, anchored with the lookup's radius.
+func (self *deriveGenesisResolver) connectionGenesis(
+	connection *model.ConnectionGenesisLocation,
+	source deriveGenesisSource,
+) (*deriveGenesis, bool) {
 	var location *model.Location
 	if connection.GenesisLocationId != nil {
 		// The connection stores its genesis apart from where it is published.
@@ -1007,7 +1188,7 @@ func (self *deriveGenesisResolver) providerGenesis(
 	if location == nil {
 		return nil, false
 	}
-	return self.genesis(location, deriveGenesisSourceConnection, func(level solve.GenesisLevel) float64 {
+	return self.genesis(location, source, func(level solve.GenesisLevel) float64 {
 		return self.settings.GenesisRadiusKm(deriveAccuracyKm(connection.AccuracyKm), level)
 	})
 }
@@ -1219,6 +1400,10 @@ type derivePlan struct {
 	extenderNodes  int
 	standInGeneses int
 	nodesSeen      int
+	// the nodes placed by a fallback, by source (B9)
+	recordedLookupGeneses    int
+	lastCountryGeneses       int
+	activationHistoryGeneses int
 }
 
 // Solves the nodes that have a genesis on the window's terms, each warm
@@ -1270,6 +1455,14 @@ func planDerivation(
 		}
 		if genesis.standIn {
 			plan.standInGeneses += 1
+		}
+		switch genesis.source {
+		case deriveGenesisSourceRecordedLookup:
+			plan.recordedLookupGeneses += 1
+		case deriveGenesisSourceLastCountry:
+			plan.lastCountryGeneses += 1
+		case deriveGenesisSourceActivationHistory:
+			plan.activationHistoryGeneses += 1
 		}
 	}
 
@@ -1360,11 +1553,16 @@ func (self *derivePlan) summary(inputs *deriveInputs) *DeriveLocationsResult {
 		ExtenderNodes:       self.extenderNodes,
 		NodesWithoutGenesis: self.nodesSeen - len(self.nodes),
 		StandInGeneses:      self.standInGeneses,
-		Terms:               self.result.TermCount,
-		DroppedTerms:        self.result.DroppedTermCount,
-		ExcludedSources:     len(self.result.Excluded),
-		Unmapped:            self.unmapped,
-		RefusedProbeCountry: refusedProbeCountry,
+		// the fallbacks (B9)
+		RecordedLookupGeneses:    self.recordedLookupGeneses,
+		LastCountryGeneses:       self.lastCountryGeneses,
+		ActivationHistoryGeneses: self.activationHistoryGeneses,
+		Terms:                    self.result.TermCount,
+		DroppedTerms:             self.result.DroppedTermCount,
+		DroppedFarTerms:          self.result.DroppedFarTermCount,
+		ExcludedSources:          len(self.result.Excluded),
+		Unmapped:                 self.unmapped,
+		RefusedProbeCountry:      refusedProbeCountry,
 		// the listing's rule for an unprobed provider, and the coarse gate
 		RefusedLookupCountry:   refusedLookupCountry,
 		RefusedCoarseUncertain: self.coarseUncertain,

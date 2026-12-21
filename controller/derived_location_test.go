@@ -347,7 +347,8 @@ func TestExtenderActivateSignsTheDerivedCountry(t *testing.T) {
 
 // The derived-location gauges: the published rows by kind and crossing, from
 // the table, and the last derivation, from its record, with the capacity the
-// planner projects for the next against its budget.
+// planner projects for the next against its budget and the providers its
+// light-speed check flagged.
 func TestStatsRefreshPublishesTheDerivedLocations(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -373,6 +374,11 @@ func TestStatsRefreshPublishesTheDerivedLocations(t *testing.T) {
 			ProjectedBytes:    190 * 1024 * 1024,
 			MaxSolveSeconds:   600,
 			MaxSolveBytes:     8 * 1024 * 1024 * 1024,
+			LightBoundFlagged: 4,
+			LightBoundFalsified: []model.DeriveLightBoundCount{
+				{Listed: "bd", Closest: "us", Count: 3},
+				{Listed: model.DeriveLightBoundOtherLabel, Closest: model.DeriveLightBoundOtherLabel, Count: 1},
+			},
 		})
 
 		statsRefreshDerivedLocations(ctx)
@@ -392,6 +398,12 @@ func TestStatsRefreshPublishesTheDerivedLocations(t *testing.T) {
 			connect.AssertEqual(t, testutil.ToFloat64(statsDeriveSolveBytesGauge.gauge.WithLabelValues(at)), want)
 		}
 		connect.AssertEqual(t, testStatsGaugeValue(t, statsDeriveIngestSecondsGauge), 1.25)
+		// the light-speed flags by the pairs the run named, and no others
+		if count := testutil.CollectAndCount(statsDeriveLightBoundFalsifiedGauge.gauge, "urnetwork_stats_derive_light_bound_falsified"); count != 2 {
+			t.Fatalf("derive_light_bound_falsified series = %d, want 2", count)
+		}
+		connect.AssertEqual(t, testutil.ToFloat64(statsDeriveLightBoundFalsifiedGauge.gauge.WithLabelValues("bd", "us")), 3.0)
+		connect.AssertEqual(t, testutil.ToFloat64(statsDeriveLightBoundFalsifiedGauge.gauge.WithLabelValues("other", "other")), 1.0)
 
 		// the sweep empties the table: the kinds read zero rather than
 		// disappearing

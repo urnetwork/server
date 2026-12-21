@@ -43,6 +43,20 @@ var syntheticAnchorCorners = []LatLon{
 	{Latitude: 54, Longitude: 24},
 }
 
+// The settings of the symmetric model the solver ran before the 2026-12-21
+// recalibration, which a caller still gets by turning the asymmetric loss off:
+// each pair's median read as its distance, the squared error counted both
+// ways. The acceptance tests of §5.6 and the tests of the solver's mechanics
+// with a closed form (the two-node solve, the colour sweeps, the stiff pair,
+// the mirror of two peers, the uncertainty) are specified on it; the default
+// upper-bound model has its own (bound_test.go).
+func symmetricSettings() *Settings {
+	settings := DefaultSettings()
+	settings.EdgeAggregate = EdgeAggregateMedian
+	settings.Asymmetric = false
+	return settings
+}
+
 // The id of synthetic node i.
 func syntheticNodeId(i int) string {
 	return fmt.Sprintf("node-%02d", i)

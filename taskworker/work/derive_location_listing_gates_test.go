@@ -2,6 +2,7 @@ package work
 
 import (
 	"context"
+	"math"
 	"net/netip"
 	"testing"
 	"time"
@@ -68,7 +69,9 @@ func TestPlanDerivationRefusesAnUnprobedCrossingOfTheLookupCountry(t *testing.T)
 
 // A provider whose lookup placed it only in ga, with GeoLite2's country radius,
 // added to the synthetic graph. It is truly at Centreville and pings every
-// extender `samples` times with the round trips Centreville implies.
+// extender `samples` times with the round trips Centreville implies, each
+// queued: sample j waits deriveTestCoarseQueueMs/(j+1) longer, so the least of
+// a few samples still runs a few ms long, and of many, hardly at all.
 func addDeriveTestCoarseProvider(t testing.TB, graph *deriveTestGraph, samples int) (string, []*model.NetworkPingTerm) {
 	t.Helper()
 	gabon := &model.Location{
@@ -98,23 +101,29 @@ func addDeriveTestCoarseProvider(t testing.TB, graph *deriveTestGraph, samples i
 	graph.truth[nodeId] = truth
 	rows := []*model.NetworkPingTerm{}
 	for _, extenderId := range graph.extenders {
-		rttMs := deriveTestRttMs(graph.settings, truth, graph.truth[deriveNodeId(model.DerivedLocationNodeKindExtender, extenderId)])
-		for range samples {
+		propagationMs := solve.DistanceKm(truth, graph.truth[deriveNodeId(model.DerivedLocationNodeKindExtender, extenderId)])/graph.settings.KmPerMs + graph.settings.OverheadMs
+		for j := range samples {
 			rows = append(rows, &model.NetworkPingTerm{
 				PingerKind:       model.NetworkPingPingerKindProvider,
 				PingerId:         id,
 				TargetExtenderId: extenderId,
-				RttMs:            rttMs,
+				// rounded up, as the wire rounds (deriveTestRttMs)
+				RttMs: int(math.Ceil(propagationMs + deriveTestCoarseQueueMs/float64(j+1))),
 			})
 		}
 	}
 	return nodeId, rows
 }
 
+// The longest a coarse provider's first sample waits in a queue
+// (addDeriveTestCoarseProvider): the least of 8 samples waits 5 ms, 50 km at
+// the test's KmPerMs of 10, and of 1 000, a rounding.
+const deriveTestCoarseQueueMs = 40.0
+
 // B3: a provider placed only in its country, whose pings move it toward
 // Centreville and pass every gate of §5.4, but whose extenders lie 125 to 520
-// km away with a few samples each: the solve fixes it no better than a
-// hundred-odd km north to south. The nearest city to its point would be a
+// km away with a few queued samples each: the least of them still runs about
+// 5 ms (50 km) long, so its bounds leave it more than a city's width of room. The nearest city to its point would be a
 // city its lookup never named, chosen by where the point happened to stop --
 // how country-level providers were listed in border towns. It is not
 // published, and keeps its country. Pure.
@@ -321,18 +330,18 @@ func TestDeriveLocationsListsAProviderAtItsGenesisWhenItsRowIsWithdrawn(t *testi
 		connect.AssertEqual(t, cityLocationId, centreville.CityLocationId)
 
 		// its pings place it near Centreville, from extenders 125 to 520 km
-		// away, a few samples each
+		// away, a few queued samples each, as addDeriveTestCoarseProvider's
 		truth := deriveTestLatLon(deriveTestCity(t, places, 9008))
 		pings := []*model.NetworkPing{}
 		for _, extenderId := range graph.extenders {
-			rttMs := deriveTestRttMs(settings, truth, graph.truth[deriveNodeId(model.DerivedLocationNodeKindExtender, extenderId)])
-			for range 8 {
+			propagationMs := solve.DistanceKm(truth, graph.truth[deriveNodeId(model.DerivedLocationNodeKindExtender, extenderId)])/settings.KmPerMs + settings.OverheadMs
+			for j := range 8 {
 				pings = append(pings, &model.NetworkPing{
 					PingerKind:       model.NetworkPingPingerKindProvider,
 					PingerId:         clientId,
 					TargetExtenderId: extenderId,
 					ProbeNonce:       server.NewId().Bytes(),
-					RttMs:            rttMs,
+					RttMs:            int(math.Ceil(propagationMs + deriveTestCoarseQueueMs/float64(j+1))),
 					ProbeTime:        now,
 					Cosign:           model.NetworkPingCosignCosigned,
 					PingerSignature:  []byte("pinger-signature"),

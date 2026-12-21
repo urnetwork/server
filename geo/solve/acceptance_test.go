@@ -11,7 +11,8 @@ import (
 )
 
 // The acceptance tests of connect/GEOMAP.md §5.6, the bar for turning the
-// derive job on. Each runs the default settings on the synthetic continent of
+// derive job on. Each runs the symmetric model (symmetricSettings, the model
+// the section specifies them on) on the synthetic continent of
 // synthetic_test.go: 20 nodes, four of them tight-radius anchors near the
 // corners, the rest with a 1 000 km genesis radius, and every source pinging
 // every peer unless a test says otherwise. Each runs on several seeds, so a
@@ -67,7 +68,7 @@ func everyNode(id string) bool {
 // frame.
 func TestAcceptancePerfectPings(t *testing.T) {
 	for _, seed := range acceptanceSeeds {
-		settings := DefaultSettings()
+		settings := symmetricSettings()
 		result := solveSynthetic(newSyntheticNetwork(seed, settings, false), 100, 0, nil, nil)
 		largestCorrectionKm := 0.0
 		for _, node := range result.Nodes {
@@ -110,7 +111,7 @@ func zeroMeanNoise(t *testing.T, seed int64, edgeAggregate EdgeAggregate) (bool,
 	}
 	errorsKm := []float64{}
 	for _, samples := range []int{acceptanceFixedSamples, acceptanceLargerSamples} {
-		settings := DefaultSettings()
+		settings := symmetricSettings()
 		settings.EdgeAggregate = edgeAggregate
 		// the test measures the aggregate of every sample, so the reservoir
 		// keeps them all
@@ -141,7 +142,7 @@ func TestAcceptanceZeroMeanNoise(t *testing.T) {
 		}
 		// the fixed count at the production reservoir, which then keeps every
 		// sample of a pair
-		productionSettings := DefaultSettings()
+		productionSettings := symmetricSettings()
 		productionNetwork := newSyntheticNetwork(seed, productionSettings, true)
 		productionResult := solveSynthetic(productionNetwork, acceptanceFixedSamples, acceptanceNoiseMs, nil, nil)
 		productionKm, _ := productionNetwork.errorsKm(productionResult, nil)
@@ -172,7 +173,7 @@ func TestAcceptanceMaliciousSource(t *testing.T) {
 	const fakeEastKm = 800.0
 	for _, seed := range acceptanceSeeds {
 		for _, truthful := range []bool{false, true} {
-			settings := DefaultSettings()
+			settings := symmetricSettings()
 			network := newSyntheticNetwork(seed, settings, true)
 			// a wide-radius node, not an anchor
 			bad := len(syntheticAnchorCorners) + 3
@@ -284,7 +285,7 @@ func TestAcceptanceNoPings(t *testing.T) {
 
 		for _, warm := range []bool{false, true} {
 			// (a) cold and (b) warm started from a stale correction
-			settings := DefaultSettings()
+			settings := symmetricSettings()
 			network, aggregator, extra, stale := setup(settings)
 			if warm {
 				extra.PreviousCorrection = stale
@@ -314,9 +315,9 @@ func TestAcceptanceNoPings(t *testing.T) {
 			wantPeers int
 		}{
 			{name: "fewer pings than MinDerivePings", samples: []int{1, 1}, wantPeers: 2},
-			{name: "MinDerivePings pings from one peer", samples: []int{DefaultSettings().MinDerivePings}, wantPeers: 1},
+			{name: "MinDerivePings pings from one peer", samples: []int{symmetricSettings().MinDerivePings}, wantPeers: 1},
 		} {
-			settings := DefaultSettings()
+			settings := symmetricSettings()
 			network, aggregator, extra, _ := setup(settings)
 			truth := Move(extra.Genesis, Offset{NorthKm: 48, EastKm: 64})
 			terms := aggregator.Terms()
@@ -345,7 +346,7 @@ func TestAcceptanceNoPings(t *testing.T) {
 
 		// (e) the whole network with no terms at all, cold and warm started
 		for _, warm := range []bool{false, true} {
-			settings := DefaultSettings()
+			settings := symmetricSettings()
 			network := newSyntheticNetwork(seed, settings, true)
 			nodes := slices.Clone(network.nodes)
 			if warm {

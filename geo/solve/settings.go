@@ -10,12 +10,16 @@ type EdgeAggregate int
 
 const (
 	// The median of the samples: unbiased under symmetric noise, and it still
-	// shrugs off the odd queued sample. The default (D17).
+	// shrugs off the odd queued sample. The aggregate of the symmetric model
+	// (D17), which the acceptance tests of §5.6 run with zero-mean noise.
 	EdgeAggregateMedian EdgeAggregate = 0
 	// The minimum, the classic propagation floor: queueing only ever adds
-	// delay, so on a queue-dominated path the least sample is nearest the
-	// wire. It is biased low under symmetric noise, which the acceptance tests
-	// of §5.6 measure.
+	// delay, so the least sample is nearest the wire, and it is the tightest
+	// upper bound on the distance a pair's samples give. The default since
+	// the 2026-12-21 recalibration (GEOMAP §5.1): the fleet's round trips are
+	// queue- and access-dominated (a median excess of about 140 ms over the
+	// geometry), not symmetric about it. It is biased low under symmetric
+	// noise, which the acceptance tests of §5.6 measure.
 	EdgeAggregateMin EdgeAggregate = 1
 )
 
@@ -32,9 +36,14 @@ const (
 // OverheadMs and the two containment weights in one pass (§5.4); the rest are
 // the defaults the acceptance tests of §5.6 hold to.
 type Settings struct {
-	// Implied distance d̂ = KmPerMs · max(0, rtt − OverheadMs) (§5.1). 100 km
+	// Implied distance d̂ = KmPerMs · max(0, rtt − OverheadMs − a_s) (§5.1),
+	// with a_s the source's access delay (NodeResult.AccessOffsetMs). 100 km
 	// per ms of round trip is about two thirds of c one way, the speed of
-	// light in fibre, where c in vacuum would overstate what a path can do.
+	// light in fibre, where c in vacuum would overstate what a path can do;
+	// a fibre path can only be longer than the great circle, so d̂ is an upper
+	// bound on the distance. A term whose d̂ is over half the earth's
+	// circumference bounds nothing -- every two points are nearer -- and is
+	// dropped (Result.DroppedFarTermCount).
 	KmPerMs float64
 	// fixed handling time inside every round trip
 	OverheadMs    float64
@@ -64,9 +73,15 @@ type Settings struct {
 	Huber         bool
 	HuberRelative float64
 	// Asymmetric ping terms (D9): a round trip can overstate a distance
-	// (detours, queues) but not understate it, so a ping whose round trip is
-	// longer than the geometry needs (d < d̂) weighs AsymmetricSlackWeight of
-	// one that is shorter than the geometry allows.
+	// (detours, queues, the access delay a_s does not cover) but not
+	// understate it, so a ping whose round trip is longer than the geometry
+	// needs (d < d̂) weighs AsymmetricSlackWeight of one that is shorter than
+	// the geometry allows. On since the 2026-12-21 recalibration with a slack
+	// weight of 0: each ping is an upper bound on its pair's distance, the
+	// objective is zero wherever every bound holds, and a node moves only as
+	// far as its genesis breaks a bound. Every residual the solve reports and
+	// scores is the residual this loss sees (the slack side scaled by
+	// √AsymmetricSlackWeight), so a ping that only overstates is no error.
 	Asymmetric            bool
 	AsymmetricSlackWeight float64
 
@@ -147,9 +162,11 @@ type Settings struct {
 // The settings of connect/GEOMAP.md §5.
 func DefaultSettings() *Settings {
 	return &Settings{
-		KmPerMs:       100,
-		OverheadMs:    2,
-		EdgeAggregate: EdgeAggregateMedian,
+		KmPerMs:    100,
+		OverheadMs: 2,
+		// the propagation floor of each pair, the tightest bound its samples
+		// give (2026-12-21)
+		EdgeAggregate: EdgeAggregateMin,
 
 		ProbedCityRadiusKm:  25,
 		ProbedOtherRadiusKm: 100,
@@ -163,12 +180,16 @@ func DefaultSettings() *Settings {
 		// one accuracy radius from its genesis; the same 1 buys only 2 km
 		// over a country line, because GeoLite2's country is far more
 		// reliable than its city
-		LambdaRegion:          1.0 / (10 * 10),
-		LambdaCountry:         1.0 / (2 * 2),
-		Huber:                 false,
-		HuberRelative:         0.5,
-		Asymmetric:            false,
-		AsymmetricSlackWeight: 0.25,
+		LambdaRegion:  1.0 / (10 * 10),
+		LambdaCountry: 1.0 / (2 * 2),
+		Huber:         false,
+		HuberRelative: 0.5,
+		// A ping is an upper bound on its pair's distance (2026-12-21): with
+		// the symmetric square, a source's access delay -- a median 140 ms,
+		// 14 000 km at KmPerMs -- read as distance and pushed every node
+		// outward, a fleet residual of 35 000-54 000 km
+		Asymmetric:            true,
+		AsymmetricSlackWeight: 0,
 
 		MaxIterations: 100,
 		MinStepKm:     0.01,
