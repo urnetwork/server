@@ -3,10 +3,10 @@
 // Auth frame's `provide_intent` field. Only such a connection runs the provider
 // intent check: it starts or resumes the client's qualification when the
 // connection opens, keeps the client's intent presence live, and observes the
-// state the taskworker check writes. A declared provider is exempt from the
-// network's client limit whatever its qualification, so the check never closes
-// its connection (owner decision 2026-12-19); the limit closes only
-// connections that declared no intent (CanConnectNetworkPeer).
+// state the taskworker check writes. When the client is over the normal client
+// limit and enforce_concurrent_clients is on, the connection closes with the
+// client limit exceeded signal; while enforcement is dark the same decision is
+// only counted (shadow mode).
 //
 // The client limit exceeded signal (the wire contract the client recognizes):
 //   - H1 (WebSocket and H1+ framed): one 5 byte binary message, transport
@@ -60,10 +60,11 @@ const (
 	connectTransportH3 = "h3"
 )
 
-// The `cause` label value of urnetwork_connect_client_limit_kicks_total. The
-// cause `provider_intent`, a declared provider that failed qualification with
-// no normal slot free, is gone with that kick.
-const clientLimitKickCauseConcurrentClientLimit = "concurrent_client_limit"
+// the `cause` label values of urnetwork_connect_client_limit_kicks_total
+const (
+	clientLimitKickCauseProviderIntent        = "provider_intent"
+	clientLimitKickCauseConcurrentClientLimit = "concurrent_client_limit"
+)
 
 var provideIntentConnectionsGauge = prometheus.NewGaugeVec(
 	prometheus.GaugeOpts{
@@ -80,7 +81,7 @@ var clientLimitKicksCounter = prometheus.NewCounterVec(
 		Namespace: "urnetwork",
 		Subsystem: "connect",
 		Name:      "client_limit_kicks_total",
-		Help:      "Client limit exceeded closes sent (mode enforced)",
+		Help:      "Client limit exceeded closes sent (enforced) or computed but not sent while enforce_concurrent_clients is false (shadow)",
 	},
 	[]string{"transport", "cause", "mode"},
 )
@@ -102,7 +103,11 @@ func init() {
 		for _, intent := range []string{"declared", "none"} {
 			provideIntentConnectionsGauge.WithLabelValues(transport, intent)
 		}
-		clientLimitKicksCounter.WithLabelValues(transport, clientLimitKickCauseConcurrentClientLimit, "enforced")
+		for _, cause := range []string{clientLimitKickCauseProviderIntent, clientLimitKickCauseConcurrentClientLimit} {
+			for _, mode := range []string{"enforced", "shadow"} {
+				clientLimitKicksCounter.WithLabelValues(transport, cause, mode)
+			}
+		}
 		provideIntentCheckErrorsCounter.WithLabelValues(transport)
 	}
 	prometheus.MustRegister(
@@ -181,9 +186,9 @@ type ProviderIntentCheckSettings struct {
 	// a connection starts a stopped check chain at most once per interval
 	MinScheduleInterval time.Duration
 	// set from ExchangeSettings.EnableNetworkPeers in NewConnectHandler (the
-	// single network-peers switch): a connection of a network whose peers are
-	// off is recorded in its connected registries only with registration on,
-	// like every other registration
+	// single network-peers switch): an admitted connection of a network whose
+	// peers are off is counted toward its client limit only with registration
+	// on, like every other registration
 	EnableNetworkPeers bool
 }
 
@@ -209,11 +214,13 @@ type providerIntentStore interface {
 	connect(ctx context.Context, networkId server.Id, clientId server.Id, appVersion string, presenceTimeout time.Duration) model.ProviderIntentConnectResult
 	// refreshes the client's presence and reads its live state
 	observe(ctx context.Context, networkId server.Id, clientId server.Id, presenceTimeout time.Duration) *model.ProviderIntentState
-	// records the connection in the connected registries of a network whose
+	// counts the admitted connection toward the client limit of a network whose
 	// peers are off, for a ttl
 	count(ctx context.Context, networkId server.Id, clientId server.Id, ttl time.Duration)
 	// starts the client's check chain, or pulls a pending check forward
 	scheduleCheck(ctx context.Context, networkId server.Id, clientId server.Id, runAt time.Time)
+	// enforce_concurrent_clients
+	enforced() bool
 	now() time.Time
 }
 
@@ -238,6 +245,11 @@ func (self modelProviderIntentStore) count(ctx context.Context, networkId server
 // See ScheduleProviderIntentCheck.
 func (self modelProviderIntentStore) scheduleCheck(ctx context.Context, networkId server.Id, clientId server.Id, runAt time.Time) {
 	controller.ScheduleProviderIntentCheck(ctx, networkId, clientId, runAt)
+}
+
+// pro.yml enforce_concurrent_clients, read live.
+func (self modelProviderIntentStore) enforced() bool {
+	return model.Pro().EnforceConcurrentClients
 }
 
 // The server clock.
@@ -268,6 +280,8 @@ type providerIntentCheck struct {
 	scheduleCheck bool
 	// the last time this connection started the check chain
 	scheduleTime time.Time
+	// the current over limit decision was counted in shadow mode
+	shadowCounted bool
 }
 
 // A check for one connection, on the production store. `ctx` is the
@@ -331,22 +345,27 @@ func (self *providerIntentCheck) guard(do func()) (ok bool) {
 	return true
 }
 
-// Starts or resumes the client's qualification for this connection. The
-// connection serves whatever the client's state.
-func (self *providerIntentCheck) Start() {
+// Starts or resumes the client's qualification for this connection. False
+// means the client is over the limit with enforcement on: the caller closes
+// the connection with the client limit exceeded signal.
+func (self *providerIntentCheck) Start() bool {
 	var result model.ProviderIntentConnectResult
 	if !self.guard(func() {
 		result = self.store.connect(self.ctx, self.networkId, self.clientId, self.appVersion, self.settings.PresenceTimeout)
 	}) {
-		return
+		return true
 	}
 	if result.ScheduleCheck {
 		self.scheduleCheck = true
 	}
-	self.count()
+	admitted := self.decide(result.State)
+	if admitted {
+		self.count()
+	}
+	return admitted
 }
 
-// Records the connection in its network's connected registries for one
+// Counts the admitted connection toward its network's client limit for one
 // presence timeout while the network's peers are off
 // (model.CountProviderIntentConnection); each observation renews it, so a
 // closed connection ages out. A store error fails open.
@@ -359,25 +378,45 @@ func (self *providerIntentCheck) count() {
 	})
 }
 
-// One observation: refreshes the presence. A client whose record expired
-// starts again; a check overdue past the stopped chain timeout starts the
-// chain again.
-func (self *providerIntentCheck) observe() {
+// Acts on an observed state: false when the connection must close. An over
+// limit state is counted once per decision in shadow mode.
+func (self *providerIntentCheck) decide(state *model.ProviderIntentState) bool {
+	if state == nil || state.Status != model.ProviderIntentStatusOverLimit {
+		self.shadowCounted = false
+		return true
+	}
+	if self.store.enforced() {
+		return false
+	}
+	if !self.shadowCounted {
+		self.shadowCounted = true
+		clientLimitKicksCounter.WithLabelValues(self.transport, clientLimitKickCauseProviderIntent, "shadow").Inc()
+	}
+	return true
+}
+
+// One observation: refreshes the presence and decides on the live state. A
+// client whose record expired starts again; a check overdue past the stopped
+// chain timeout starts the chain again.
+func (self *providerIntentCheck) observe() bool {
 	now := self.store.now()
 	var state *model.ProviderIntentState
 	if !self.guard(func() {
 		state = self.store.observe(self.ctx, self.networkId, self.clientId, self.settings.PresenceTimeout)
 	}) {
-		return
+		return true
 	}
 	if state == nil {
-		self.Start()
-		return
+		return self.Start()
 	}
 	if !now.Before(state.CheckTime.Add(self.settings.OverdueCheckTimeout)) {
 		self.scheduleCheck = true
 	}
-	self.count()
+	admitted := self.decide(state)
+	if admitted {
+		self.count()
+	}
+	return admitted
 }
 
 // Starts the check chain when asked, at most once per interval.
@@ -397,11 +436,13 @@ func (self *providerIntentCheck) scheduleCheckIfNeeded() {
 	}
 }
 
-// The observation loop, until the connection ends. Each observation waits
-// ObserveInterval from the end of the last pass on the sweep, so it comes at
-// that deadline or at most one sweep tick after it, never before, and the
-// timer leaves the sweep as the loop returns.
-func (self *providerIntentCheck) Run() {
+// The observation loop. Returns false when the client went over the limit with
+// enforcement on (the caller closes with the client limit exceeded signal), and
+// true when the connection ended. Each observation waits ObserveInterval from
+// the end of the last pass on the sweep, so it comes at that deadline or at
+// most one sweep tick after it, never before, and the timer leaves the sweep
+// as the loop returns.
+func (self *providerIntentCheck) Run() bool {
 	var observeTimer *timersweep.Timer
 	defer func() {
 		if observeTimer != nil {
@@ -417,9 +458,11 @@ func (self *providerIntentCheck) Run() {
 		}
 		select {
 		case <-self.ctx.Done():
-			return
+			return true
 		case <-observeTimer.C:
 		}
-		self.observe()
+		if !self.observe() {
+			return false
+		}
 	}
 }

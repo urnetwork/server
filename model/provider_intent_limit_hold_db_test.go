@@ -1,8 +1,6 @@
 // The provider intent exemption loop, end to end with real reliability scores.
-// Until 2026-12-19 the limit turned failed providers away and recorded the
-// hold; no release records one any more, and a hold an earlier release
-// recorded is judged until it ages out. These tests write such a hold as that
-// release did.
+// These tests use only what the release before the limit holds had, so they
+// run against it too: the good provider test fails there.
 package model
 
 import (
@@ -19,8 +17,7 @@ import (
 )
 
 // The times of the loop. Attempt A fails at the end of its grace and the limit
-// of an earlier release holds the provider off until attempt B, one allowance
-// after A. B's grace ends
+// holds the provider off until attempt B, one allowance after A. B's grace ends
 // one probe refresh before `recheck`, the first re-check of a provider that
 // qualifies at the end of B's grace.
 type providerIntentLoopTimeline struct {
@@ -58,11 +55,10 @@ const providerIntentLoopPresenceTimeout = 2 * time.Hour
 // Runs a provider through the loop up to the start of attempt B's grace, in a
 // network of its own whose one normal slot an ordinary client holds. The
 // provider is an established public provider, created two days before. Attempt
-// A's probe fails, so A fails, and the hold an earlier release recorded for a
-// provider failed with no normal slot free, from the end of A's grace until
-// attempt B, is written to its state. Attempt B starts once the allowance
-// passes; B's probe passes when `probePasses`. The caller writes the
-// provider's reliability blocks.
+// A's probe fails, so A fails with no normal slot free. The provider then
+// dials every 20 minutes and the limit turns it away each time, until the
+// allowance passes and attempt B starts. B's probe passes when `probePasses`.
+// The caller writes the provider's reliability blocks.
 func testingProviderIntentLoopProvider(
 	ctx context.Context,
 	t testing.TB,
@@ -88,14 +84,15 @@ func testingProviderIntentLoopProvider(
 	connectProviderIntentAt(ctx, networkId, clientId, providerIntentLoopPresenceTimeout, timeline.attemptA)
 	testingProviderIntentUrlProbe(ctx, clientId, timeline.attemptA.Add(10*time.Minute), false)
 	checkProviderIntentAt(ctx, networkId, clientId, timeline.graceEndA)
-	failed := getProviderIntentStateAt(ctx, networkId, clientId, timeline.graceEndA)
-	connect.AssertEqual(t, failed.Status, ProviderIntentStatusNormal)
-	held := *failed
-	held.Status = ProviderIntentStatusOverLimit
-	held.LimitHolds = []ProviderIntentLimitHold{
-		{StartTime: timeline.graceEndA, EndTime: timeline.attemptB},
+	connect.AssertEqual(t, getProviderIntentStateAt(ctx, networkId, clientId, timeline.graceEndA).Status, ProviderIntentStatusOverLimit)
+
+	dialCount := 0
+	for dialTime := timeline.graceEndA.Add(20 * time.Minute); dialTime.Before(timeline.attemptB); dialTime = dialTime.Add(20 * time.Minute) {
+		result := connectProviderIntentAt(ctx, networkId, clientId, providerIntentLoopPresenceTimeout, dialTime)
+		connect.AssertEqual(t, result.State.Status, ProviderIntentStatusOverLimit)
+		dialCount += 1
 	}
-	testingSetProviderIntentState(t, ctx, networkId, clientId, &held, 0, timeline.graceEndA)
+	connect.AssertEqual(t, dialCount, 20)
 
 	result := connectProviderIntentAt(ctx, networkId, clientId, providerIntentLoopPresenceTimeout, timeline.attemptB)
 	connect.AssertEqual(t, result.AttemptStarted, true)
@@ -139,13 +136,13 @@ func (self *providerIntentLoopProvider) reliabilityWeight(ctx context.Context, t
 	return score.IndependentReliabilityWeight
 }
 
-// The exemption loop. The limit of an earlier release turned a provider away
-// for its whole allowance, and the 12 hour score counts that hold as
-// unreliable time. Judged on the score, the provider failed the reliability
-// floor at its next attempt and was turned away again, so it never qualified
-// while its network stayed at the limit, however good it was. A provider valid
-// whenever the limit let it in qualifies at its next attempt, and its
-// re-check, whose window still holds the hold, passes.
+// The exemption loop. The limit turns a provider away for its whole allowance,
+// and the 12 hour score counts that hold as unreliable time. Judged on the
+// score, the provider failed the reliability floor at its next attempt and was
+// turned away again, so it never qualified while its network stayed at the
+// limit, however good it was. A provider valid whenever the limit let it in
+// now qualifies at its next attempt, and its re-check, whose window still
+// holds the hold, passes.
 func TestProviderIntentLimitHoldDoesNotFailAGoodProvider(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -199,12 +196,11 @@ func TestProviderIntentLimitHoldDoesNotFailAGoodProvider(t *testing.T) {
 	})
 }
 
-// The hold excuses no provider that really is untested or unreliable. After
-// the same hold, a provider whose probe fails in its next grace, and one valid
-// for only half of the time the limit let it in (absent on its own, then
-// reconnecting more than once a block), fail their next trial, and their
-// connections are let in all the same.
-func TestProviderIntentLimitHoldStillFailsUntestedAndUnreliableProviders(t *testing.T) {
+// The limit itself is unchanged for providers that really are untested or
+// unreliable. After the same hold, a provider whose probe fails in its next
+// grace, and one valid for only half of the time the limit let it in (absent on
+// its own, then reconnecting more than once a block), are turned away again.
+func TestProviderIntentLimitStillHoldsUntestedAndUnreliableProviders(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		defer Testing_SetEnforceConcurrentClients(true)()
@@ -227,12 +223,11 @@ func TestProviderIntentLimitHoldStillFailsUntestedAndUnreliableProviders(t *test
 		for _, provider := range []*providerIntentLoopProvider{untested, unreliable} {
 			checkTime := checkProviderIntentAt(ctx, provider.networkId, provider.clientId, timeline.graceEndB)
 			state := getProviderIntentStateAt(ctx, provider.networkId, provider.clientId, timeline.graceEndB)
-			connect.AssertEqual(t, state.Status, ProviderIntentStatusNormal)
+			connect.AssertEqual(t, state.Status, ProviderIntentStatusOverLimit)
 			// the next attempt waits a full allowance from attempt B
 			connect.AssertEqual(t, checkTime.Equal(timeline.attemptB.Add(DefaultProviderIntentSettings().AttemptAllowance)), true)
 			result := connectProviderIntentAt(ctx, provider.networkId, provider.clientId, providerIntentLoopPresenceTimeout, timeline.graceEndB.Add(20*time.Minute))
-			connect.AssertEqual(t, result.State.Status, ProviderIntentStatusNormal)
-			connect.AssertEqual(t, CanConnectNetworkPeer(ctx, provider.clientId, true), true)
+			connect.AssertEqual(t, result.State.Status, ProviderIntentStatusOverLimit)
 		}
 	})
 }

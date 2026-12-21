@@ -1,29 +1,23 @@
 // Provider intent: a top-level client that declares on its connection that it
 // provides publicly (the H1 `X-UR-Provide-Intent: 1` header, or
-// `Auth.provide_intent` on frame-authenticated transports) is a declared
-// provider. A declared provider never counts toward the network's concurrent
-// client limit and the limit never turns its connections away, whatever its
-// qualification below (owner decision 2026-12-19): the limit caps a
-// subscription's clients, and a network's providers serve the platform. Until
-// then a client that failed qualification took a normal client slot, or was
-// over the limit and kicked, and its connections held off for each back-off;
-// a fleet whose providers failed a trial lost most of its connections to the
-// limit (server#453).
+// `Auth.provide_intent` on frame-authenticated transports) is judged as a
+// provider instead of counted toward the network's concurrent client limit.
 //
-// Each client gets one qualification attempt per allowance. Qualification no
-// longer admits anyone: it gives a new provider probe priority through its
-// grace (URL probe admission without reliability history), and its outcomes
-// pace the client's trials and are counted. An attempt starts with a grace.
-// The grace closes only once at least one egress probe has been attempted, so
-// a broken probe system extends it rather than failing providers. A turn the
-// probe itself missed (providerUrlProbeMissClasses: its run never started,
-// nothing could be measured on the local path, its ingest failed, or a run
-// guard held it back) is no attempt, so a probe fault on one prober host
-// neither closes a grace nor fails a re-check. At the end of the grace the
-// client qualifies when it is a registered public provider with a passing
-// egress probe in the grace, and passes the 12 hour reliability floor once it
-// has that much history. A qualified client is re-checked every probe
-// refresh. A client that fails waits for its next attempt.
+// Each client gets one qualification attempt per allowance. An attempt starts
+// with a grace in which the client is exempt from the limit. The grace closes
+// only once at least one egress probe has been attempted, so a broken probe
+// system extends it rather than failing providers. A turn the probe itself
+// missed (providerUrlProbeMissClasses: its run never started, nothing could
+// be measured on the local path, its ingest failed, or a run guard held it
+// back) is no attempt, so a probe fault on one prober host neither closes a
+// grace nor fails a re-check, and never turns the limit on a provider whose
+// kicks would then cost it the serving reliability floor. At the end of the
+// grace the client qualifies when it is a registered public provider with a
+// passing egress probe in the grace, and passes the 12 hour reliability floor
+// once it has that much history. A qualified client is re-checked every probe
+// refresh.
+// A client that fails holds a normal client slot when one is free, otherwise it
+// is over the limit and the connection kicks it while enforcement is on.
 //
 // A client whose trials keep failing at the DNS step waits longer before each
 // next one (ProviderIntentSettings): every measured URL probe of the trial
@@ -44,21 +38,23 @@
 // no attempt, so the platform's own DNS faults never back a client off. The
 // run lives in the client's record, which is kept through its wait.
 //
-// The limit holds of earlier releases: while the limit could turn a failed
-// client away, a kicked client held off for its back-off and had no
-// reliability blocks meanwhile, which the 12 hour score counts as unreliable
-// time. The state keeps the spans in which the limit turned the client away,
-// and the floor judges the score over the rest of the window. No release
-// records a hold any more; the holds already recorded are judged that way
-// until they age out of their retention.
+// Being turned away by the limit never counts against a client's reliability
+// floor. A kicked client holds off for its back-off and has no reliability
+// blocks meanwhile, which the 12 hour score counts as unreliable time: judged on
+// that score, a provider held off for its allowance fails its next attempt on
+// reliability, is held off again, and never qualifies while its network stays
+// at the limit. The state keeps the spans in which the limit turned the client
+// away (each turn-away holds it for its back-off), and the floor judges the
+// score over the rest of the window. Probes and the client's own time are
+// judged as before, so an untested or unreliable provider stays held.
 //
 // The state lives in redis under the network's peer hash tag, next to the
-// connected zsets it is counted against. Connections refresh a presence entry
-// while they declare intent: exemption needs a live record and a live intent
-// connection, so a client that reconnects without intent counts as a normal
-// client again. The taskworker check (controller.ProviderIntentCheck) is the
-// only writer of qualification outcomes and runs only while the client is
-// present.
+// connected zsets it is counted against, so one script can decide a normal slot
+// atomically. Connections refresh a presence entry while they declare intent:
+// exemption needs both an exempt status and a live intent connection, so a
+// client that reconnects without intent counts as a normal client again. The
+// taskworker check (controller.ProviderIntentCheck) is the only writer of
+// qualification outcomes and runs only while the client is present.
 package model
 
 import (
@@ -68,6 +64,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"math"
+	mathrand "math/rand/v2"
 	"slices"
 	"strings"
 	"time"
@@ -82,20 +79,15 @@ import (
 // the qualification state of one intent client
 type ProviderIntentStatus string
 
-// Every status is exempt from the client limit while the client's intent
-// connection is live.
 const (
-	// in the qualification grace
+	// in the qualification grace, exempt from the client limit
 	ProviderIntentStatusPending ProviderIntentStatus = "pending"
-	// qualified as a public provider, re-checked every refresh
+	// qualified as a public provider, exempt and re-checked every refresh
 	ProviderIntentStatusQualified ProviderIntentStatus = "qualified"
-	// failed qualification, waiting for the next attempt. The name is the
-	// record's from when a failed client took a normal client slot.
+	// failed qualification and holds a normal client slot
 	ProviderIntentStatusNormal ProviderIntentStatus = "normal"
-	// failed qualification. Written only by releases before 2026-12-19, for a
-	// failed client with no normal slot free, whose connections the limit
-	// closed. It reads as normal until the client's next attempt replaces it
-	// or the record expires.
+	// failed qualification with no normal slot free. While enforcement is on
+	// the connection disconnects the client with the client limit close.
 	ProviderIntentStatusOverLimit ProviderIntentStatus = "over_limit"
 )
 
@@ -187,6 +179,13 @@ const providerIntentReliabilityHistory = 12 * time.Hour
 // the lookback index of the 12 hour reliability window in `ClientLookbacks`
 const providerIntentReliabilityLookbackIndex = 2
 
+// How long one turn-away by the limit holds a client off. The client holds off
+// 15 minutes plus up to 5 minutes of jitter (connect ClientLimitBackoffTimeout
+// and ClientLimitBackoffJitter), then dials again; 5 more minutes cover the
+// redial, so the turn-aways of a client that keeps dialing join into one hold.
+// A hold ends early when a connection of the client is admitted.
+const providerIntentLimitHoldTimeout = 25 * time.Minute
+
 // A hold is kept this long past its end: the 12 hour reliability window, and
 // margin for a score window that ends behind the check.
 const providerIntentLimitHoldRetention = providerIntentReliabilityHistory + ProviderEgressProbeRefreshAge
@@ -208,6 +207,11 @@ var providerIntentAttemptsCounter = prometheus.NewCounterVec(prometheus.CounterO
 	Help: "Provider intent qualification events by a fixed event class",
 }, []string{"event"})
 
+var providerIntentSlotDecisionsCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Name: "urnetwork_provider_intent_slot_decisions_total",
+	Help: "Normal client slot decisions for intent clients that failed qualification, enforced or computed in shadow mode (shadow decisions sampled 1 in 64)",
+}, []string{"decision", "mode"})
+
 // Every label value is exported from the start, so a rate is defined before
 // the first event.
 func init() {
@@ -227,7 +231,12 @@ func init() {
 	} {
 		providerIntentAttemptsCounter.WithLabelValues(event)
 	}
-	prometheus.MustRegister(providerIntentAttemptsCounter)
+	for _, decision := range []string{"normal_slot", "over_limit"} {
+		for _, mode := range []string{"enforced", "shadow"} {
+			providerIntentSlotDecisionsCounter.WithLabelValues(decision, mode)
+		}
+	}
+	prometheus.MustRegister(providerIntentAttemptsCounter, providerIntentSlotDecisionsCounter)
 }
 
 // the `event` label values of urnetwork_provider_intent_attempts_total
@@ -240,8 +249,7 @@ const (
 	providerIntentEventRecheckFailed = "recheck_failed"
 	providerIntentEventStopped       = "stopped"
 	// a judgment passed the reliability floor that the score alone would have
-	// failed, because the limit holds of earlier releases were taken out of its
-	// window
+	// failed, because the limit's holds were taken out of its window
 	providerIntentEventHoldExcused = "hold_excused"
 	// a failed trial whose every measured URL probe failed at the DNS step,
 	// counted as failed as well
@@ -255,6 +263,33 @@ const (
 	providerIntentEventDnsBackoffAppVersion = "dns_backoff_app_version"
 )
 
+// While enforcement is dark a normal slot decision only feeds
+// providerIntentSlotDecisionsCounter, yet deciding one walks every live member
+// of the network's registries (count_clients). A reconnect wave of a large
+// network then saturates the network's redis node, and every key on it stalls.
+// Shadow decisions are sampled, one in providerIntentShadowSampleRate; with
+// enforcement on every decision is made.
+const providerIntentShadowSampleRate = 64
+
+// Draws one shadow sample. A seam for deterministic tests.
+var providerIntentShadowSampled = func() bool {
+	return mathrand.IntN(providerIntentShadowSampleRate) == 0
+}
+
+// Reports whether a failed client's normal slot is decided now.
+func providerIntentDecideSlotNow() bool {
+	return Pro().EnforceConcurrentClients || providerIntentShadowSampled()
+}
+
+// Shadow while enforce_concurrent_clients is false: decisions are computed and
+// counted, and nothing is refused or kicked.
+func providerIntentEnforcementMode() string {
+	if Pro().EnforceConcurrentClients {
+		return "enforced"
+	}
+	return "shadow"
+}
+
 // The qualification state of one client. Times are UTC.
 type ProviderIntentState struct {
 	Status ProviderIntentStatus `json:"status"`
@@ -265,11 +300,10 @@ type ProviderIntentState struct {
 	GraceEndTime time.Time `json:"grace_end_time"`
 	// the next time the check task evaluates the state
 	CheckTime time.Time `json:"check_time"`
-	// The spans in which the limit of an earlier release turned the client
-	// away, oldest first and disjoint, kept while a reliability window can
-	// reach them. Every state the client moves to carries them, and none is
-	// added. A record written by a release without them reads as none, and
-	// that release drops them on its next write.
+	// The spans in which the limit turned the client away, oldest first and
+	// disjoint, kept while a reliability window can reach them. Every state the
+	// client moves to carries them. A record written by a release without them
+	// reads as none, and that release drops them on its next write.
 	LimitHolds []ProviderIntentLimitHold `json:"limit_holds,omitempty"`
 	// How many of the client's latest trials in a row failed at the DNS step
 	// alone (every measured URL probe did, none passed): the run its next wait
@@ -283,8 +317,8 @@ type ProviderIntentState struct {
 	AppVersion string `json:"app_version,omitempty"`
 }
 
-// A span in which connections of the client were turned away by the limit of
-// an earlier release and the client held off for its back-off. Times are UTC.
+// A span in which connections of the client were turned away by the limit and
+// the client held off for its back-off. Times are UTC.
 type ProviderIntentLimitHold struct {
 	StartTime time.Time `json:"start_time"`
 	EndTime   time.Time `json:"end_time"`
@@ -305,6 +339,34 @@ func pruneProviderIntentLimitHolds(holds []ProviderIntentLimitHold, now time.Tim
 		retained = slices.Clone(retained[len(retained)-providerIntentLimitHoldMaxCount:])
 	}
 	return retained
+}
+
+// The holds after the limit turns the client away at `now`: the client holds
+// off for providerIntentLimitHoldTimeout, and a turn-away that overlaps or
+// touches a hold continues it.
+func providerIntentLimitHoldsTurnedAway(holds []ProviderIntentLimitHold, now time.Time) []ProviderIntentLimitHold {
+	turnedAway := ProviderIntentLimitHold{
+		StartTime: now,
+		EndTime:   now.Add(providerIntentLimitHoldTimeout),
+	}
+	var next []ProviderIntentLimitHold
+	for _, hold := range pruneProviderIntentLimitHolds(holds, now) {
+		if hold.EndTime.Before(turnedAway.StartTime) || turnedAway.EndTime.Before(hold.StartTime) {
+			next = append(next, hold)
+			continue
+		}
+		if hold.StartTime.Before(turnedAway.StartTime) {
+			turnedAway.StartTime = hold.StartTime
+		}
+		if turnedAway.EndTime.Before(hold.EndTime) {
+			turnedAway.EndTime = hold.EndTime
+		}
+	}
+	next = append(next, turnedAway)
+	slices.SortFunc(next, func(a ProviderIntentLimitHold, b ProviderIntentLimitHold) int {
+		return a.StartTime.Compare(b.StartTime)
+	})
+	return pruneProviderIntentLimitHolds(next, now)
 }
 
 // The holds once a connection of the client is admitted at `now`: no hold
@@ -578,8 +640,9 @@ func providerIntentEvidenceSince(state *ProviderIntentState, now time.Time) (sin
 	}
 }
 
-// One check of the qualification state machine. Every next state keeps the
-// client's holds and its app version. A failed
+// One check of the qualification state machine. `decideSlot` means the next
+// state failed and needs a normal slot decision (normal, else over limit).
+// Every next state keeps the client's holds and its app version. A failed
 // trial whose every measured URL probe failed at the DNS step adds one to the
 // client's run of them (ProviderIntentState.DnsFailureCount), which a new
 // attempt carries; any other judgment, and a pass seen while the client
@@ -591,9 +654,9 @@ func nextProviderIntentCheckState(
 	evidence *providerIntentEvidence,
 	now time.Time,
 	settings *ProviderIntentSettings,
-) (next *ProviderIntentState, event string) {
+) (next *ProviderIntentState, event string, decideSlot bool) {
 	if now.Before(state.CheckTime) {
-		return state, ""
+		return state, "", false
 	}
 	switch state.Status {
 	case ProviderIntentStatusPending:
@@ -608,13 +671,13 @@ func nextProviderIntentCheckState(
 					next.CheckTime = state.GraceEndTime
 				}
 			}
-			return &next, ""
+			return &next, "", false
 		}
 		if !evidence.ProbeAttempted {
 			// the grace does not close before a probe was attempted
 			next := *state
 			next.CheckTime = now.Add(ProviderIntentGraceExtendTimeout)
-			return &next, providerIntentEventGraceExtended
+			return &next, providerIntentEventGraceExtended, false
 		}
 		if evidence.qualifies(now) {
 			return &ProviderIntentState{
@@ -624,7 +687,7 @@ func nextProviderIntentCheckState(
 				CheckTime:    now.Add(providerIntentRecheckTimeout),
 				LimitHolds:   state.LimitHolds,
 				AppVersion:   state.AppVersion,
-			}, providerIntentEventQualified
+			}, providerIntentEventQualified, false
 		}
 		failed := &ProviderIntentState{
 			Status:       ProviderIntentStatusNormal,
@@ -637,12 +700,12 @@ func nextProviderIntentCheckState(
 		if evidence.dnsFailureOnly() {
 			failed.DnsFailureCount = state.DnsFailureCount + 1
 		}
-		return failed, providerIntentEventFailed
+		return failed, providerIntentEventFailed, true
 	case ProviderIntentStatusQualified:
 		if evidence.requalifies(now) {
 			next := *state
 			next.CheckTime = now.Add(providerIntentRecheckTimeout)
-			return &next, providerIntentEventRecheckPassed
+			return &next, providerIntentEventRecheckPassed, false
 		}
 		// leaving qualification counts as an attempt, so the client waits a full
 		// allowance before it can try again
@@ -653,7 +716,7 @@ func nextProviderIntentCheckState(
 			CheckTime:    now.Add(settings.AttemptAllowance),
 			LimitHolds:   state.LimitHolds,
 			AppVersion:   state.AppVersion,
-		}, providerIntentEventRecheckFailed
+		}, providerIntentEventRecheckFailed, true
 	default:
 		next := *state
 		if 0 < state.DnsFailureCount && evidence.ProbePassed {
@@ -661,13 +724,13 @@ func nextProviderIntentCheckState(
 			next.DnsFailureCount = 0
 		}
 		if next.attemptAllowed(now, settings) {
-			return next.nextAttempt(now), providerIntentEventStarted
+			return next.nextAttempt(now), providerIntentEventStarted, false
 		}
 		next.CheckTime = next.retryTime(settings)
 		if lookTime := now.Add(settings.AttemptAllowance); 0 < next.DnsFailureCount && lookTime.Before(next.CheckTime) {
 			next.CheckTime = lookTime
 		}
-		return &next, ""
+		return &next, "", false
 	}
 }
 
@@ -703,16 +766,15 @@ func providerIntentKeys(networkId server.Id) []string {
 }
 
 // Counts the live connected top-level clients of a network, except
-// `skip_member` (none for the network's count): normal clients, and intent
-// clients exempt from the limit (a live record and a live intent connection,
-// whatever the status). Peers and provider installs follow the same rules, so
-// the registry category never changes a count; hosted proxy clients are always
-// normal. `live_min` is the decimal unix milli string of the first live
-// expiry. The count reads the network's exempt index
-// (provider_intent_exempt_index.go), a fixed handful of commands, and walks
-// the registries only while the index builds, or when the index disagrees with
-// its sources, which drops it for a rebuild. The third value is the path
-// taken: 1 the index, 2 the walk, 3 the walk after a drop.
+// `skip_member`: normal clients, and intent clients exempt from the limit (an
+// exempt status, a live record and a live intent connection). Peers and
+// provider installs follow the same rules, so the registry category never
+// changes a count; hosted proxy clients are always normal. `live_min` is the
+// decimal unix milli string of the first live expiry. The count reads the
+// network's exempt index (provider_intent_exempt_index.go), a fixed handful of
+// commands, and walks the registries only while the index builds, or when the
+// index disagrees with its sources, which drops it for a rebuild. The third
+// value is the path taken: 1 the index, 2 the walk, 3 the walk after a drop.
 var providerIntentCountLua = fmt.Sprintf(`%s
 local function count_clients(pi_key, present_key, expire_key, connected_key, proxy_key, provider_key, index_key, live_min, skip_member, build_limit, key_ttl_seconds)
 	local path = 2
@@ -730,27 +792,37 @@ end
 `, providerIntentExemptCountLua)
 
 // Compares the client's record with the one the caller read and, when they
-// match, writes the next record. An expired record compares as none. Presence
-// is refreshed when asked. Expired records and presences are pruned first, a
-// bounded batch per call. The client's exempt index entries follow every
-// write. Returns {applied, record}: applied 0 when the comparison failed
-// (record is the current one), else 1 and the record written.
+// match, writes the next record. An expired record compares as none. With an
+// over limit record the script decides a normal slot atomically with the
+// count: the next record when the normal count (without this client) is under
+// the limit, else the over limit record. Presence is refreshed when asked.
+// Expired records and presences are pruned first, a bounded batch per call.
+// The client's exempt index entries follow every write.
+// Returns {chosen, record, count_path}: chosen 0 when the comparison failed
+// (record is the current one, and there is no count_path), 1 for the next
+// record and 2 for the over limit record; count_path is 0 without a count,
+// else count_clients' path.
 var providerIntentApplyLua = fmt.Sprintf(`%s
 local pi_key = KEYS[1]
 local present_key = KEYS[2]
 local expire_key = KEYS[3]
 local connected_key = KEYS[4]
+local proxy_key = KEYS[5]
 local provider_key = KEYS[6]
 local index_key = KEYS[7]
 
 local member = ARGV[1]
 local expected_record = ARGV[2]
 local next_record = ARGV[3]
-local now = ARGV[4]
-local record_expiry_ms = ARGV[5]
-local presence_expiry_ms = ARGV[6]
-local key_ttl_seconds = ARGV[7]
-local prune_limit = tonumber(ARGV[8])
+local over_limit_record = ARGV[4]
+local limit = tonumber(ARGV[5])
+local now = ARGV[6]
+local live_min = ARGV[7]
+local record_expiry_ms = ARGV[8]
+local presence_expiry_ms = ARGV[9]
+local key_ttl_seconds = ARGV[10]
+local prune_limit = tonumber(ARGV[11])
+local build_limit = ARGV[12]
 local now_ms = tonumber(now)
 
 local expired = redis.call('ZRANGEBYSCORE', expire_key, '-inf', now, 'LIMIT', 0, prune_limit)
@@ -780,7 +852,19 @@ if current_record ~= expected_record then
 	return {0, current_record}
 end
 
-redis.call('HSET', pi_key, member, next_record)
+local chosen = 1
+local record = next_record
+local count_path = 0
+if over_limit_record ~= '' and 0 < limit then
+	local normal_count, exempt_count
+	normal_count, exempt_count, count_path = count_clients(pi_key, present_key, expire_key, connected_key, proxy_key, provider_key, index_key, live_min, member, build_limit, key_ttl_seconds)
+	if limit <= normal_count then
+		chosen = 2
+		record = over_limit_record
+	end
+end
+
+redis.call('HSET', pi_key, member, record)
 redis.call('ZADD', expire_key, record_expiry_ms, member)
 if presence_expiry_ms ~= '0' then
 	redis.call('ZADD', present_key, presence_expiry_ms, member)
@@ -790,8 +874,8 @@ redis.call('EXPIRE', present_key, key_ttl_seconds)
 redis.call('EXPIRE', expire_key, key_ttl_seconds)
 sync_exempt_index(index_key, 'c', connected_key, pi_key, present_key, expire_key, member, key_ttl_seconds)
 sync_exempt_index(index_key, 'p', provider_key, pi_key, present_key, expire_key, member, key_ttl_seconds)
-return {1, next_record}
-`, providerIntentExemptSyncLua)
+return {chosen, record, count_path}
+`, providerIntentCountLua)
 
 // The provider intent scripts run by sha: their bodies carry the exempt index
 // library (several KB), which EVAL would send and hash on every call.
@@ -839,19 +923,25 @@ return record
 type providerIntentApplyResult struct {
 	applied bool
 	// the record written, or the current record when the comparison failed
-	record string
+	record    string
+	overLimit bool
 }
 
-// Writes `next` if the client's record is still `expectedRecord`. A replay of
-// a write that already applied (a lost response) compares equal to `next` and
-// reports applied. The record is kept as long as `settings` says
-// (ProviderIntentState.expireTime).
+// Writes `next` if the client's record is still `expectedRecord`. With
+// `decideSlot` the script decides between `next` as a normal client and the
+// same state over the limit; while enforcement is on, the over limit state
+// records that the limit turns the client away at `now`. A replay of a write
+// that already applied (a lost response) compares equal to one of the
+// candidates and reports applied. The record is kept as long as `settings`
+// says (ProviderIntentState.expireTime).
 func applyProviderIntentState(
 	ctx context.Context,
 	networkId server.Id,
 	clientId server.Id,
 	expectedRecord string,
 	next *ProviderIntentState,
+	decideSlot bool,
+	normalLimit int,
 	presenceExpireTime time.Time,
 	now time.Time,
 	settings *ProviderIntentSettings,
@@ -860,28 +950,50 @@ func applyProviderIntentState(
 	nextState := *next
 	nextState.LimitHolds = pruneProviderIntentLimitHolds(next.LimitHolds, now)
 	nextRecord := nextState.record()
+	overLimitRecord := ""
+	if decideSlot {
+		overLimitState := nextState
+		overLimitState.Status = ProviderIntentStatusOverLimit
+		if Pro().EnforceConcurrentClients {
+			// the client's connections close with the client limit signal
+			overLimitState.LimitHolds = providerIntentLimitHoldsTurnedAway(next.LimitHolds, now)
+		}
+		overLimitRecord = overLimitState.record()
+	}
 	server.Redis(ctx, func(r server.RedisClient) {
 		values, err := providerIntentApplyScript.Run(
 			ctx,
 			r,
 			providerIntentKeys(networkId),
-			providerIntentApplyArgs(clientId, expectedRecord, nextRecord, &nextState, presenceExpireTime, now, settings)...,
+			providerIntentApplyArgs(clientId, expectedRecord, nextRecord, overLimitRecord, normalLimit, &nextState, presenceExpireTime, now, settings)...,
 		).Slice()
 		if err != nil {
 			panic(err)
 		}
-		applied := values[0].(int64)
+		chosen := values[0].(int64)
 		record, _ := values[1].(string)
-		// a replay of this write compares equal to it
-		result = providerIntentApplyResult{
-			applied: applied == 1 || record == nextRecord,
-			record:  record,
+		if 2 < len(values) {
+			countPath, _ := values[2].(int64)
+			countProviderIntentCountPath(countPath)
+		}
+		switch {
+		case chosen == 1:
+			result = providerIntentApplyResult{applied: true, record: record}
+		case chosen == 2:
+			result = providerIntentApplyResult{applied: true, record: record, overLimit: true}
+		case record == nextRecord:
+			// a replay of this write
+			result = providerIntentApplyResult{applied: true, record: record}
+		case overLimitRecord != "" && record == overLimitRecord:
+			result = providerIntentApplyResult{applied: true, record: record, overLimit: true}
+		default:
+			result = providerIntentApplyResult{applied: false, record: record}
 		}
 	})
 	if result.applied {
 		// the session cap applies the same exemption to the client's own
 		// session (session_cap.go)
-		mirrorClientCapSessionExemption(ctx, networkId, clientId, false)
+		mirrorClientCapSessionExemption(ctx, networkId, clientId, false, false)
 	}
 	return
 }
@@ -891,6 +1003,8 @@ func providerIntentApplyArgs(
 	clientId server.Id,
 	expectedRecord string,
 	nextRecord string,
+	overLimitRecord string,
+	normalLimit int,
 	next *ProviderIntentState,
 	presenceExpireTime time.Time,
 	now time.Time,
@@ -904,11 +1018,16 @@ func providerIntentApplyArgs(
 		string(clientId.Bytes()),
 		expectedRecord,
 		nextRecord,
+		overLimitRecord,
+		normalLimit,
 		now.UnixMilli(),
+		// count only entries whose expiry is still in the future
+		now.UnixMilli() + 1,
 		next.expireTime(now, settings).UnixMilli(),
 		presenceExpiryMs,
 		int64(networkPeerKeyTtl / time.Second),
 		providerIntentPruneLimit,
+		providerIntentExemptBuildLimit,
 	}
 }
 
@@ -978,10 +1097,17 @@ func Testing_SetProviderIntentState(
 	if 0 < presenceTimeout {
 		presenceExpireTime = now.Add(presenceTimeout)
 	}
-	result := applyProviderIntentState(ctx, networkId, clientId, record, state, presenceExpireTime, now, DefaultProviderIntentSettings())
+	result := applyProviderIntentState(ctx, networkId, clientId, record, state, false, 0, presenceExpireTime, now, DefaultProviderIntentSettings())
 	if !result.applied {
 		panic(fmt.Errorf("Provider intent state not applied."))
 	}
+}
+
+// The normal client limit of a network's plan, whether or not it is enforced:
+// its Embed plan allowance when it has one, otherwise its tier's. Zero or less
+// is unlimited.
+func networkNormalClientLimit(ctx context.Context, networkId server.Id) int {
+	return networkConcurrentClientLimit(ctx, networkId)
 }
 
 // The outcome of an intent connection's start.
@@ -995,8 +1121,8 @@ type ProviderIntentConnectResult struct {
 }
 
 // Starts the provider intent of a client connection that declared intent: it
-// begins a new attempt when allowed and refreshes the client's presence. The
-// connection is let in whatever the client's state. `appVersion` is the
+// begins a new attempt when allowed, decides a normal slot for a client that
+// failed, and refreshes the client's presence. `appVersion` is the
 // connection's app version, empty when it reported none.
 func ConnectProviderIntent(ctx context.Context, networkId server.Id, clientId server.Id, appVersion string, presenceTimeout time.Duration) ProviderIntentConnectResult {
 	return connectProviderIntent(ctx, networkId, clientId, appVersion, presenceTimeout, server.NowUtc(), DefaultProviderIntentSettings())
@@ -1013,18 +1139,37 @@ func connectProviderIntent(
 	now time.Time,
 	settings *ProviderIntentSettings,
 ) (result ProviderIntentConnectResult) {
+	normalLimit := 0
+	normalLimitLoaded := false
 	for attemptIndex := 0; attemptIndex < providerIntentMutationMaxAttempts; attemptIndex += 1 {
 		record, state := getProviderIntentRecord(ctx, networkId, clientId, now)
 		next, started, versionReset := nextProviderIntentConnectState(state, appVersion, now, settings)
-		// the connection is let in: a hold of an earlier release ends here
-		admitted := *next
-		admitted.LimitHolds = providerIntentLimitHoldsAdmitted(next.LimitHolds, now)
+		decideSlot := !started && next.Status.Failed() && providerIntentDecideSlotNow()
+		if decideSlot && !normalLimitLoaded {
+			normalLimit = networkNormalClientLimit(ctx, networkId)
+			normalLimitLoaded = true
+		}
+		if decideSlot {
+			// a failed client decides its slot again on each connection
+			normal := *next
+			normal.Status = ProviderIntentStatusNormal
+			next = &normal
+		}
+		if next.Status != ProviderIntentStatusOverLimit || !Pro().EnforceConcurrentClients {
+			// the connection is let in (a slot decision may still turn it
+			// away): the limit holds the client off no longer
+			admitted := *next
+			admitted.LimitHolds = providerIntentLimitHoldsAdmitted(next.LimitHolds, now)
+			next = &admitted
+		}
 		applyResult := applyProviderIntentState(
 			ctx,
 			networkId,
 			clientId,
 			record,
-			&admitted,
+			next,
+			decideSlot,
+			normalLimit,
 			now.Add(presenceTimeout),
 			now,
 			settings,
@@ -1047,11 +1192,23 @@ func connectProviderIntent(
 		if versionReset {
 			providerIntentAttemptsCounter.WithLabelValues(providerIntentEventDnsBackoffAppVersion).Inc()
 		}
+		if decideSlot {
+			countProviderIntentSlotDecision(applyResult.overLimit)
+		}
 		return
 	}
 	// a client changing continuously keeps its last state for this connection
 	_, result.State = getProviderIntentRecord(ctx, networkId, clientId, now)
 	return
+}
+
+// Counts one normal slot decision in the current enforcement mode.
+func countProviderIntentSlotDecision(overLimit bool) {
+	decision := "normal_slot"
+	if overLimit {
+		decision = "over_limit"
+	}
+	providerIntentSlotDecisionsCounter.WithLabelValues(decision, providerIntentEnforcementMode()).Inc()
 }
 
 // Refreshes the presence of an intent connection's client and returns its live
@@ -1095,7 +1252,7 @@ func observeProviderIntentAt(
 	}
 	// a presence refresh renews the session cap's record of the exemption
 	// before it lapses (session_cap.go)
-	mirrorClientCapSessionExemption(ctx, networkId, clientId, true)
+	mirrorClientCapSessionExemption(ctx, networkId, clientId, true, state.Status == ProviderIntentStatusPending || state.Status == ProviderIntentStatusQualified)
 	return state
 }
 
@@ -1115,9 +1272,9 @@ func providerIntentPresent(ctx context.Context, networkId server.Id, clientId se
 }
 
 // Counts the live connected top-level clients of a network that count toward
-// its concurrent client limit (normal clients and hosted proxy clients) and,
-// separately, the intent clients exempt from it, whatever their qualification.
-// A fixed handful of redis commands once the network's exempt index is built.
+// its concurrent client limit (normal clients, failed intent clients and hosted
+// proxy clients) and, separately, the intent clients exempt from it. A fixed
+// handful of redis commands once the network's exempt index is built.
 func GetNetworkConnectedClientCounts(ctx context.Context, networkId server.Id) (normalCount int, providerIntentCount int) {
 	return getNetworkConnectedClientCountsAt(ctx, networkId, server.NowUtc())
 }
@@ -1201,13 +1358,20 @@ func checkProviderIntent(ctx context.Context, networkId server.Id, clientId serv
 			// attempt of a failed client is due at once and gets it next run.
 			evidence.ProbeCycleReady = setProviderIntentProbePriority(ctx, clientId, state.AttemptTime)
 		}
-		next, event := nextProviderIntentCheckState(state, evidence, now, settings)
+		next, event, decideSlot := nextProviderIntentCheckState(state, evidence, now, settings)
+		decideSlot = decideSlot && providerIntentDecideSlotNow()
+		normalLimit := 0
+		if decideSlot {
+			normalLimit = networkNormalClientLimit(ctx, networkId)
+		}
 		applyResult := applyProviderIntentState(
 			ctx,
 			networkId,
 			clientId,
 			record,
 			next,
+			decideSlot,
+			normalLimit,
 			time.Time{},
 			now,
 			settings,
@@ -1232,6 +1396,9 @@ func checkProviderIntent(ctx context.Context, networkId server.Id, clientId serv
 		}
 		if state.Status.Failed() && 0 < state.DnsFailureCount && next.DnsFailureCount == 0 {
 			providerIntentAttemptsCounter.WithLabelValues(providerIntentEventDnsBackoffPassed).Inc()
+		}
+		if decideSlot {
+			countProviderIntentSlotDecision(applyResult.overLimit)
 		}
 		if state.Status == ProviderIntentStatusPending && next.Status != ProviderIntentStatusPending {
 			removeProviderIntentProbePriority(ctx, clientId)

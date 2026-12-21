@@ -72,6 +72,7 @@ func testingProviderIntentUrlTurn(t testing.TB, ctx context.Context, clientId se
 // ends with no tunnel is no miss, and closes the grace without a pass.
 func TestProviderIntentGraceOutlivesProbeMisses(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer Testing_SetProviderIntentShadowSampling(true)()
 		ctx := t.Context()
 		networkId := testingProviderIntentNetwork(ctx)
 		clientId := testingProviderIntentUrlProvider(t, ctx, networkId)
@@ -118,6 +119,7 @@ func TestProviderIntentGraceOutlivesProbeMisses(t *testing.T) {
 // provider into the limit.
 func TestProviderIntentRecheckOutlivesProbeMisses(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer Testing_SetProviderIntentShadowSampling(true)()
 		ctx := t.Context()
 		networkId := testingProviderIntentNetwork(ctx)
 		clientId := testingProviderIntentUrlProvider(t, ctx, networkId)
