@@ -1279,7 +1279,10 @@ func newPrivateSdkProductionReadinessFixture(t testing.TB, plan *nativeBrowsingP
 		return nil, errors.New("SDK fixture changed default pacing or bypassed its generator constructor")
 	}
 	fixture.report.Before = *device.MemoryUsed()
-	if fixture.report.Before.TargetByteCount != 32*1024*1024 || fixture.report.Before.TransferRootBudgetByteCount != 21810380 || fixture.report.Before.ClientTransferBudgetByteCount != 21810380 || fixture.report.Before.PackQueueCapacityByteCount != 2181038 {
+	// the SDK takes its connect and flows ledgers out of the transfer root
+	// (sdk efbf9f07), so the root is the client share less them
+	before := &fixture.report.Before
+	if before.TargetByteCount != 32*1024*1024 || before.TransferRootBudgetByteCount <= 0 || before.TransferRootBudgetByteCount+before.DialLedgerBudgetByteCount+before.FlowLedgerBudgetByteCount != before.ClientTransferBudgetByteCount || before.ClientTransferBudgetByteCount != 21810380 || before.PackQueueCapacityByteCount != 2181038 {
 		return nil, errors.New("SDK constructor did not retain its 32-MiB owner and shared low-profile admission hierarchy")
 	}
 	// The public host readout exposes exact used bytes but no receive leaf

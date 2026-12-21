@@ -167,8 +167,10 @@ func newSdkBrowsingSetupFixture(t testing.TB, plan *nativeBrowsingPressurePlan, 
 	specs := sdk.NewProviderSpecList()
 	specs.Add(&sdk.ProviderSpec{BestAvailable: true})
 	device.SetDestination(&sdk.ConnectLocation{ConnectLocationId: &sdk.ConnectLocationId{BestAvailable: true}}, specs)
+	// the SDK takes its connect and flows ledgers out of the transfer root
+	// (sdk efbf9f07), so the root is the client share less them
 	memory := device.MemoryUsed()
-	if settings.GeneratorFunc != nil || settings.MultiClientIdentityStore != nil || fixture.space.GetAsyncLocalState() != nil || settings.SendBufferSettings.ApplicationPacing || memory.TargetByteCount != 32*1024*1024 || memory.TransferRootBudgetByteCount != 21810380 || memory.ClientTransferBudgetByteCount != 21810380 || memory.PackQueueCapacityByteCount != 2181038 {
+	if settings.GeneratorFunc != nil || settings.MultiClientIdentityStore != nil || fixture.space.GetAsyncLocalState() != nil || settings.SendBufferSettings.ApplicationPacing || memory.TargetByteCount != 32*1024*1024 || memory.TransferRootBudgetByteCount <= 0 || memory.TransferRootBudgetByteCount+memory.DialLedgerBudgetByteCount+memory.FlowLedgerBudgetByteCount != memory.ClientTransferBudgetByteCount || memory.ClientTransferBudgetByteCount != 21810380 || memory.PackQueueCapacityByteCount != 2181038 {
 		return fixture, errors.New("public SDK32 factory or shared mobile admission policy changed")
 	}
 	constructed = true
