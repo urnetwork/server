@@ -473,7 +473,15 @@ func checkUserPayChargeback(ctx context.Context, world *computeLedgerStripeFixtu
 
 func checkUserPayClosedPurchase(ctx context.Context, world *computeLedgerStripeFixture, team *WorldTeam, client *sidecar.ComputeClient, productId string) {
 	world.t.Helper()
-	answer, err := computeledger.ComputeCloseNetwork(world.env, ctx, world.settings, team.NetworkId, nil)
+	// The deletion's store steps read both phones' subscriptions first. A closure they did not cover changes nothing.
+	covered, err := computeledger.ComputeStoreSubscriptionsOf(world.env, ctx, world.settings, team.NetworkId)
+	if err != nil || covered == nil || covered.Truncated || len(covered.AppStoreTransactionIds) != 1 || len(covered.GooglePlayPurchaseTokens) != 1 {
+		world.t.Fatalf("the closing network's store subscriptions: %+v, %v", covered, err)
+	}
+	if _, err := computeledger.ComputeCloseNetwork(world.env, ctx, world.settings, team.NetworkId, nil); !errors.Is(err, computeledger.ErrComputeCloseStoresChanged) {
+		world.t.Fatalf("a closure that checked no store subscription: %v", err)
+	}
+	answer, err := computeledger.ComputeCloseNetwork(world.env, ctx, world.settings, team.NetworkId, covered)
 	if err != nil || answer == nil || !answer.ClosedNow {
 		world.t.Fatalf("close the buyer's compute account: %+v, %v", answer, err)
 	}
@@ -486,8 +494,8 @@ func checkUserPayClosedPurchase(ctx context.Context, world *computeLedgerStripeF
 		world.t.Fatalf("purchase for the closed network: %q, %v", status, err)
 	}
 	notices := world.markets.AppStore.Notifications()
-	notice := notices.Last("ONE_TIME_CHARGE")
-	if notice == nil {
+	notice := notices.Last("SUBSCRIBED/INITIAL_BUY")
+	if notice == nil || len(notice.DeliveryStatuses) != 0 {
 		world.t.Fatal("the App Store did not notify the closed buyer's charge")
 	}
 	if status, err := notices.Deliver(ctx, notice.Id); err != nil || status != http.StatusOK {
