@@ -43,12 +43,14 @@ func newSnCtfCoreSource() (snCtfSource, error) {
 	return &snCtfCoreSource{cfg: cfg}, nil
 }
 
-// snCtfCarryOf is the carry contract the answers name: the capture the flag
-// driver's (st.yml ctf.carry_address, which live mode requires to equal the
-// signed amendment entry's carry). While the driver is off or names none, the
-// routes are unavailable. Tests replace it.
+// snCtfCarryOf is the carry contract the answers name: the live capture the
+// flag driver's (st.yml ctf.carry_address, which live mode requires to equal
+// the signed amendment entry's carry). A shadow run's carry is checked against
+// no signed entry and may stand in for a carry not created yet, so the answers
+// never name it. While the driver is not live or names none, the routes are
+// unavailable. Tests replace it.
 var snCtfCarryOf = func(ctx context.Context, cfg *StConfig, epoch uint64) (common.Address, error) {
-	if !cfg.Ctf.On() || cfg.Ctf.CarryAddress == (common.Address{}) {
+	if cfg.Ctf.Mode != StCtfModeLive || cfg.Ctf.CarryAddress == (common.Address{}) {
 		return common.Address{}, errSnCtfNotConfigured
 	}
 	return cfg.Ctf.CarryAddress, nil
@@ -228,9 +230,10 @@ func (self *snCtfCoreSource) view(ctx context.Context) (*snCtfView, error) {
 	carry, err := snCtfCarryOf(ctx, cfg, clock.Epoch)
 	// Not started: vault2 has not registered the pool, which it does before
 	// the pool's first epoch, or it has and that epoch is still to come while
-	// st.yml names no carry. No root of the pool exists before its first epoch
-	// ends, so nothing has been drawn or won. Once the first epoch has begun,
-	// a missing carry is a driver that is not configured, and unavailable.
+	// st.yml names no live carry. No root of the pool exists before its first
+	// epoch ends, so nothing has been drawn or won. Once the first epoch has
+	// begun, a missing carry is a driver that is not configured, and
+	// unavailable.
 	if !registered || (errors.Is(err, errSnCtfNotConfigured) && clock.Epoch < firstEpoch) {
 		view := &snCtfView{
 			Pool:       snCtfPoolFacts{NoId: cfg.NoId, PoolId: poolId, Vault: cfg.VaultV2, FirstEpoch: firstEpoch},
