@@ -47,11 +47,16 @@ Usage:
     bringyourctl db backfill-contract-reap-time [--batch=<n>]
     bringyourctl db sweep-orphans [--slice=<n>]
     bringyourctl db scrub-client-addresses
+    bringyourctl db replace-kept-places
     bringyourctl db scrub-network-create-secrets [--after=<event_id>] [--through=<event_id>] [--batch=<n>] [--batch-pause=<duration>] [(--apply --expect=<digest>)]
     bringyourctl db key-history-floor [--rollback | --restore]
     bringyourctl db close-evidence-retention [--mode=<mode>] [--max-rows-per-second=<n>] [--remove]
+    bringyourctl db contract-origin-unlink [--mode=<mode>] [--max-rows-per-second=<n>] [--age-days=<n>] [--remove]
     bringyourctl db usage-archive-export [--mode=<mode>] [--close-time-floor=<date>] [--max-weeks-per-pass=<n>] [--remove]
     bringyourctl db reindex-index <index> [--dry-run] [--lock-timeout=<duration>] [--timeout=<duration>] [--parallel=<n>]
+    bringyourctl db drop-escrow-balance-index [--dry-run] [--lock-wait=<duration>] [--attempts=<n>] [--retry-interval=<duration>]
+    bringyourctl db prepare-sweep-payment-index [--dry-run] [--max-leaves=<n>] [--partition=<partition>] [--restore-full] [--lock-wait=<duration>] [--attempts=<n>] [--retry-interval=<duration>]
+    bringyourctl db drop-sweep-payment-index [--dry-run] [--lock-wait=<duration>] [--attempts=<n>] [--retry-interval=<duration>]
     bringyourctl db contract-legacy-compact [--dry-run] [--table=<table>] [--max-rows=<n>] [--count-timeout=<duration>] [--compact-timeout=<duration>]
     bringyourctl db contract-legacy-export <export_step> [--from-week=<date>] [--inputs=<path>] [--dry-run] [--horizon=<duration>] [--drop-within-horizon] [--min-close-age=<duration>] [--sn-amended-from-epoch=<n>] [--sn-margin=<duration>] [--max-keep=<n>] [--max-rows-per-second=<n>] [--export-batch-rows=<n>] [--max-duration=<duration>] [--cancel-routine-vacuums] [--swap-lock-timeout=<duration>] [--swap-work-timeout=<duration>] [--max-locked-check=<duration>] [--free-bytes=<n>] [--gates-at=<time>] [--deploy-lock=<owner>] [--validator-idle=<duration>] [--table=<table>] [--owner-go=<go>] [--confirm-table=<table>] [--confirm-rows=<n>]
     bringyourctl db contract-legacy-settle [--min-close-age=<duration>] [--max-contract-id=<contract_id>] [--max-contracts-per-second=<n>] [--max-contracts=<n>] [--charge-live-grants] [(--apply --expect=<digest>)]
@@ -79,10 +84,12 @@ Usage:
     bringyourctl stats add-sample
     bringyourctl locations add-default [-a]
     bringyourctl network find [--user_auth=<user_auth>] [--network_name=<network_name>]
-    bringyourctl network remove --network_id=<network_id> --user_id=<user_id>
-    bringyourctl network cleanup-deleted [--network_ids=<network_ids>] [--ids_file=<path>] [--page=<count>] [--count_chunk=<count>] [--count_statement_timeout=<duration>] [--client_batch=<count>] [--row_batch=<count>] [--network_pause=<duration>] [--start_after=<network_id>] [--max_networks=<count>] [--run_tag=<tag>] [(--commit --expect=<digest>)]
+    bringyourctl network remove --network_id=<network_id> --user_id=<user_id> [--dry-run | --expect=<digest>]
+    bringyourctl network cleanup-deleted [--network_ids=<network_ids>] [--ids_file=<path>] [--page=<count>] [--count_chunk=<count>] [--count_statement_timeout=<duration>] [--client_batch=<count>] [--row_batch=<count>] [--network_pause=<duration>] [--start_after=<network_id>] [--max_networks=<count>] [--run_tag=<tag>] [--skip_counts=<labels>] [(--commit --expect=<digest>)]
     bringyourctl network client-limit --network_id=<network_id> [--set=<limit> | --clear]
+    bringyourctl network unban --network_id=<network_id> --reason=<reason> [(--commit --expect=<digest>)]
     bringyourctl network founder --network_id=<network_id>
+    bringyourctl network founder --network_id=<network_id> --grant [(--commit --expect=<digest>)]
     bringyourctl network embed --network_id=<network_id> [--enable [--client-limit=<limit>] | --disable]
     bringyourctl network embed-starter --network_id=<network_id>
     bringyourctl network embed-starter --network_id=<network_id> --monthly-bytes=<bytes> --client-limit=<limit> [--months=<months>] [(--commit --expect=<digest>)]
@@ -94,7 +101,9 @@ Usage:
     bringyourctl lag drift-test --drift_test_id=<drift_test_id> [--revoke]
     bringyourctl network sign-out-all --network_id=<network_id> [--remove-clients] [(--commit --expect=<digest>)]
     bringyourctl network trim-proxies [--network_ids=<network_ids>] [--include_pro] [--keep=<keep>] [--keep_described] [--keep_used_since=<since>] [--rate=<rate>] [--list] [(--commit --expect=<digest>)]
+    bringyourctl network reindex-names [--after=<network_id>] [--through=<network_id>] [--batch=<n>] [--batch-pause=<duration>] [--max_networks=<count>] [(--commit --expect=<digest>)]
     bringyourctl health status
+    bringyourctl acquisition report [--campaign=<campaign>]
     bringyourctl health degrade --reason=<reason> [--level=<level>]
     bringyourctl health recover
     bringyourctl balance-code create --duration=<duration> --balance=<balance> --cost=<usd> --email=<email> [--count=<count>]
@@ -125,15 +134,23 @@ Usage:
     bringyourctl payments reconcile [--dry-run] [--store=<store>]
     bringyourctl payments stripe-dunning [--send]
     bringyourctl payments goodwill --network_id=<network_id> --transaction_id=<transaction_id> --until=<until> --reason=<reason> [(--commit --expect=<digest>)]
+    bringyourctl payments goodwill --network_id=<network_id> --purchase_token=<purchase_token> --order_id=<order_id> --until=<until> --reason=<reason> [(--commit --expect=<digest>)]
     bringyourctl crypto list [--asset=<asset>] [--state=<state>] [--limit=<n>]
     bringyourctl crypto show --intent=<intent_id>
     bringyourctl crypto credit --intent=<intent_id> [--sanctions-cleared]
     bringyourctl crypto credit-usdc --intent=<intent_id> --tx=<signature> [(--commit --expect=<digest>)]
     bringyourctl payouts close-attempted [--forfeit=<payment_ids>] [(--commit --expect=<digest>)]
     bringyourctl crypto void --intent=<intent_id>
-    bringyourctl crypto refund --intent=<intent_id> --address=<payout_address>
+    bringyourctl crypto refund (--refund-code=<refund_code> | --intent=<intent_id> | --reference=<reference>) --address=<payout_address> [--return-tx=<return_tx>] [(--commit --expect=<digest>)]
+    bringyourctl crypto return (--asset=<asset> --receipt=<receipt> | --usdc-tx=<signature>) --address=<payout_address> --return-tx=<return_tx> [--sanctions-cleared] [(--commit --expect=<digest>)]
     bringyourctl crypto alchemy-webhook [--signing-key-file=<path>]
+    bringyourctl payins status
+    bringyourctl payins approve-config
+    bringyourctl payins release --week=<week> --coin=<coin>
+    bringyourctl payins settle --transfer=<transfer> (--sent=<txid> | --not-sent)
 		bringyourctl wallets sync-circle
+    bringyourctl wallets remove-refused-key --key=<key> [(--commit --expect=<digest>)]
+    bringyourctl wallets disconnect --network_id=<network_id> [(--commit --expect=<digest>)]
     bringyourctl contracts repair-expiry-route-check
     bringyourctl contracts repair-expiry --private-stdin [--apply]
     bringyourctl contracts repair-redis-expiry --private-stdin [--apply]
@@ -149,6 +166,7 @@ Usage:
     bringyourctl task release <task_id>
     bringyourctl task kick <run_once_key>
     bringyourctl auth login <auth_code>
+    bringyourctl oauth client-delete --client_ids_file=<path> [--allow_network_ids=<network_ids>] [(--commit --expect=<digest>)]
     bringyourctl account-points backfill-blocks [--blocks=<blocks>] [--file=<file>] [(--commit --expect=<digest>)]
     bringyourctl client connection fix
     bringyourctl migrate-user-auth
@@ -158,6 +176,7 @@ Usage:
     bringyourctl upgrade-plan --network_id=<network_id> [--days=<days>] [(--commit --expect=<digest>)]
     bringyourctl proxy parse-id <signed_proxy_id>
     bringyourctl proxy keygen
+    bringyourctl proxy openvpn-keygen
     bringyourctl proxy reset-client-ipv4
     bringyourctl proxy inspect <proxy_id>
     bringyourctl provider inspect --client_id=<client_id>
@@ -192,6 +211,8 @@ Usage:
     bringyourctl st ctf-outage --start=<start_time> --end=<end_time> --reason=<reason> --by=<operator>
     bringyourctl st v2-extender-replay --epoch=<epoch> [--out=<path>]
     bringyourctl st v2-extender-shadow --epoch=<epoch> [--out=<path>]
+    bringyourctl st v2-shadow-close [--epoch=<epoch>] [--block=<block>] [--funding_rao=<rao>] [--budget=<duration>] [--max_time=<duration>] [--statement_timeout=<duration>] [--out=<path>]
+    bringyourctl st v2-epoch-step --epoch=<epoch> --by=<operator> [--max_time=<duration>]
     bringyourctl st v2-platform-endpoints
     bringyourctl st v2-platform-endpoint-register --client_id=<client_id> --kind=<kind> --by=<operator>
     bringyourctl st v2-platform-endpoint-revoke --client_id=<client_id> --by=<operator>
@@ -200,6 +221,10 @@ Usage:
     bringyourctl grafana test-alert [--grafana_url=<grafana_url>]
     bringyourctl crash-reports list [--since=<since>] [--limit=<n>]
     bringyourctl crash-reports get <report_id>
+    bringyourctl feedback-logs list [--since=<since>] [--limit=<n>]
+    bringyourctl feedback-logs get <feedback_id> [--out=<path>]
+    bringyourctl log id-hash [--at=<at>] <identifier>...
+    bringyourctl log unchecked-audit --revoked=<path> [--samples=<path>]
 
 Options:
     -h --help     Show this screen.
@@ -292,16 +317,25 @@ Options:
                    db usage-archive-export, set
                    the export control's mode: on drops exported, verified
                    weeks early, dry_run verifies them and keeps them, off
-                   drops nothing early from the next retention pass.
+                   drops nothing early from the next retention pass. With
+                   db contract-origin-unlink, set the unlink's mode: off,
+                   dry_run (reads and counts, changes nothing) or on, from
+                   its next batch.
     --max-rows-per-second=<n>  With db close-evidence-retention, set the
                    brake's rate: rows deleted a second, at most 5000; 0 stops
-                   the deletes.
+                   the deletes. With db contract-origin-unlink, the contracts
+                   read a second, at most 5000; 0 is off.
                    With db contract-legacy-export capture, the rows staged a
                    second (default 30000).
     --remove       With db close-evidence-retention, delete the brake, so the
                    code's default rate (1000 a second) applies. With db
                    usage-archive-export, delete the export control, so no
-                   week of the usage archive drops before its 52 weeks.
+                   week of the usage archive drops before its 52 weeks. With
+                   db contract-origin-unlink, delete the control, so the
+                   code's settings apply (mode off).
+    --age-days=<n> With db contract-origin-unlink, the window in whole days
+                   (14 to 91): a contract keeps its origin until this long
+                   past its creation and its close.
     --close-time-floor=<date>  With db usage-archive-export, the close time
                    floor (YYYY-MM-DD, UTC), or rolling for none: a week leaves
                    early only when it ends by the floor and every row closed
@@ -396,8 +430,17 @@ Options:
                    current month first (default 12). With network
                    embed-approve, the offer's term: at least that many full
                    months from the acceptance (default 3).
+    --campaign=<campaign>  With acquisition report, only the sign-ups whose
+                   utm_campaign is this value, as the server keeps it
+                   (lowercase).
     --status=<status>  With network embed-requests, only the requests in
                    this state: pending, approved, declined or accepted.
+    --grant        With network founder, put the network on the Pro (Founder)
+                   plan, the owner's grant: an active row, basis owner_grant,
+                   1000 active hosted proxies. Only for a live network that
+                   holds Pro, has a paid Pro period (a store or crypto purchase,
+                   or a redeemed paid code whose balance is Pro) and has no
+                   Founder row. A dry run unless --commit.
     --stop         With network embed-starter, end the monthly allowance's
                    term now; this month's grant runs to its end.
     --disable      Disable Embed for the network and return it to the default
@@ -425,18 +468,33 @@ Options:
     --asset=<asset>  A crypto payment asset: usdc_solana, zec or xmr.
     --state=<state>  A crypto invoice status: pending, seen, confirming, paid, expired or review.
     --intent=<intent_id>  A crypto invoice id.
-    --sanctions-cleared  With crypto credit, credit an invoice whose payment the sanctions screen held as a match (sanctions_hold): only once the owner and counsel cleared it.
+    --week=<week>    With payins release, the sweep's week: its Monday, as YYYY-MM-DD.
+    --coin=<coin>    With payins release, a sweep coin: btc, eth, sol, tao, usdc, zec or xmr.
+    --transfer=<transfer>  With payins settle, a wallet send whose outcome is unknown, by the id payins status names.
+    --sent=<txid>    With payins settle, the transaction id the wallet shows for that send.
+    --not-sent       With payins settle, the wallet shows no such send: its amount goes with the next week's transfer.
+    --sanctions-cleared  With crypto credit, credit an invoice whose payment the sanctions screen held as a match (sanctions_hold): only once the owner and counsel cleared it. With crypto return, record the return of such a payment: only once the owner and counsel cleared it.
     --signing-key-file=<path>  With crypto alchemy-webhook, the file the webhook's signing key is written to (mode 0600) when Alchemy returns it; it is never printed.
     --tx=<signature>  With crypto credit-usdc, the Solana transaction signature of the payment recorded unfulfilled (no_intent) that pays the invoice: owner's go only, for a memo-less payment whose amount is not the quote's.
-    --address=<payout_address>  The address the account holder gave for a refund, in the invoice's coin.
-    --expect=<digest>  The digest the account-points backfill-blocks, network sign-out-all, network trim-proxies, balance move-redeemed, balance grant, pro cycle-grant, network embed-starter, network embed-approve, network embed-decline, crypto credit-usdc, payouts close-attempted, contracts close-due, reengagement suppress, db scrub-network-create-secrets, db contract-legacy-settle or payments goodwill dry run printed; --commit and --apply refuse any other census.
+    --address=<payout_address>  The address the account holder gave for a refund or a return, in the payment's coin.
+    --reference=<reference>  With crypto refund, the Solana Pay reference of a payment of the old endpoints (POST /solana/payment-intent, POST /pay/data/solana-intent), which no crypto invoice names, that has no refund code (its client did not show one, or it was made before them).
+    --refund-code=<refund_code>  With crypto refund, the refund code the buyer received with the invoice (REFUND-XXXX-...), which they present to claim a refund: the only way to what a payment unlinked with its refund code bought.
+    --return-tx=<return_tx>  With crypto refund or crypto return, the outgoing transaction the owner sent the coins back in.
+    --receipt=<receipt>  With crypto return, a held receipt of the crypto rail as crypto show prints it: <tx>/<output>, with --asset.
+    --usdc-tx=<signature>  With crypto return, the Solana transaction signature of a USDC payment recorded unfulfilled (no_intent or underpaid).
+    --key=<key>  With wallets remove-refused-key, an ed25519 key the wallet checks refuse (a small-order or non-canonical key): 64 hex digits, a Solana address or a Bittensor ss58 address.
+    --expect=<digest>  The digest the account-points backfill-blocks, network founder --grant, network unban, network sign-out-all, network trim-proxies, balance move-redeemed, balance grant, pro cycle-grant, network embed-starter, network embed-approve, network embed-decline, crypto credit-usdc, crypto refund, crypto return, payouts close-attempted, contracts close-due, reengagement suppress, db scrub-network-create-secrets, db contract-legacy-settle, network reindex-names, payments goodwill, wallets remove-refused-key, wallets disconnect, network remove or oauth client-delete dry run printed; --commit and --apply refuse any other census.
     --network_ids_file=<path>  With reengagement suppress, the networks to suppress: one network id a line; blank lines and lines starting with # are skipped. With pro cycle-grant, the networks to grant: one network id a line; blank lines are skipped.
+    --client_ids_file=<path>  With oauth client-delete, the OAuth clients to delete: one client id a line (a cimd client id is its url); blank lines and lines starting with # are skipped.
+    --allow_network_ids=<network_ids>  With oauth client-delete, the networks, comma separated, whose consents, codes and refresh tokens may be deleted or revoked with the clients; a client with a row of any other network is refused. Omitted, a client with any such row is refused.
     --transaction_id=<transaction_id>  With payments goodwill, the App Store transaction id that paid the window the marker keeps.
-    --until=<until>  With payments goodwill, the time (RFC 3339) before which the window is never ended.
-    --after=<event_id>  With db scrub-network-create-secrets, scrub only the audit rows after this event id: a stopped --apply prints the last one it committed.
-    --through=<event_id>  With db scrub-network-create-secrets, the newest audit event id in scope; the dry run defaults to the newest row and prints it, and --apply needs the one the dry run printed.
-    --batch=<n>  With db scrub-network-create-secrets, the audit rows each statement reads and each transaction rewrites, at most 5000 (the default).
-    --batch-pause=<duration>  With db scrub-network-create-secrets, the wait after each batch (Go duration; default 2s).
+    --purchase_token=<purchase_token>  With payments goodwill, the Google Play purchase token of the window the marker keeps.
+    --order_id=<order_id>  With payments goodwill, the Google Play order id (the GPA. id on the receipt) that paid the window the marker keeps.
+    --until=<until>  With payments goodwill, the time (RFC 3339) before which the window is never ended; for a Google Play purchase, at most the end of its open window.
+    --after=<event_id>  With db scrub-network-create-secrets, scrub only the audit rows after this event id: a stopped --apply prints the last one it committed. With network reindex-names, index only the networks after this network id: a stopped or --max_networks --commit prints the last one it committed.
+    --through=<event_id>  With db scrub-network-create-secrets, the newest audit event id in scope; the dry run defaults to the newest row and prints it, and --apply needs the one the dry run printed. With network reindex-names, the newest network id in scope; the dry run defaults to the newest network created 10 minutes or longer ago and prints it, and --commit needs the one the dry run printed.
+    --batch=<n>  With db scrub-network-create-secrets, the audit rows each statement reads and each transaction rewrites, at most 5000 (the default). With network reindex-names --commit, the networks each transaction indexes, at most 200 (default 10).
+    --batch-pause=<duration>  With db scrub-network-create-secrets, the wait after each batch (Go duration; default 2s). With network reindex-names --commit, the wait after each batch (default 2s).
     --min-close-age=<duration>  With db contract-legacy-settle, settle only contracts that closed at least this long ago (Go duration; default 48h). With db contract-legacy-export, never drop a contract that closed less than this long ago (default 192h, at least 168h).
     --from-week=<date>  With db contract-legacy-export, the first archive week whose contracts are captured (a Monday, YYYY-MM-DD). Every contract of the legacy minted before it is kept. A run in progress carries its own.
     --inputs=<path>  With db contract-legacy-export plan, a file of what inputs-sql read (its one SELECT through psql -At) instead of the database.
@@ -465,7 +523,7 @@ Options:
     --before=<before>  With contracts close-due, the deadline bound (RFC 3339) of the contracts to retire; the dry run defaults to a minute ago and prints it, and --commit needs the one the dry run printed.
     --file=<file>  For account-points backfill-blocks, the awards the dry run saves and --commit commits (omitted, operator-block-points-<digest>.json).
     --blocks=<blocks>  With account-points backfill-blocks, the operator blocks to award, comma separated; omitted, every completed block past the earning boundary that has not expired. A block that has its points is skipped; an expired block, past client_reliability retention or recorded expired by the daily award, is refused.
-    --commit  With account-points backfill-blocks, commit the awards of the dry run whose digest is --expect; with network sign-out-all, sign the network out as its dry run with that digest printed; with balance move-redeemed, move the balance its dry run with that digest printed; with balance grant, write the grant its dry run with that digest printed; with pro cycle-grant, grant each network the cycle its dry run with that digest printed, through the hourly sweep's grant; with network embed-starter, write the Embed plan its dry run with that digest printed; with network embed-approve or embed-decline, write the decision its dry run with that digest printed; with contracts close-due, retire the contracts of the dry run whose digest is --expect; with network trim-proxies, remove the hosted proxies of the dry run whose digest is --expect; with crypto credit-usdc, credit the invoice from the payment as its dry run with that digest printed; with payouts close-attempted, write the decisions of the dry run whose digest is --expect; with payments goodwill, write the goodwill marker its dry run with that digest printed. Without it the run is a read-only dry run.
+    --commit  With account-points backfill-blocks, commit the awards of the dry run whose digest is --expect; with network founder --grant, write the Founder row its dry run with that digest printed; with network unban, remove the ban its dry run with that digest printed and record its audit event; with network sign-out-all, sign the network out as its dry run with that digest printed; with balance move-redeemed, move the balance its dry run with that digest printed; with balance grant, write the grant its dry run with that digest printed; with pro cycle-grant, grant each network the cycle its dry run with that digest printed, through the hourly sweep's grant; with network embed-starter, write the Embed plan its dry run with that digest printed; with network embed-approve or embed-decline, write the decision its dry run with that digest printed; with contracts close-due, retire the contracts of the dry run whose digest is --expect; with network trim-proxies, remove the hosted proxies of the dry run whose digest is --expect; with crypto credit-usdc, credit the invoice from the payment as its dry run with that digest printed; with crypto refund, record the refund and end what the payment bought as its dry run with that digest printed; with crypto return, record the return as its dry run with that digest printed; with payouts close-attempted, write the decisions of the dry run whose digest is --expect; with payments goodwill, write the goodwill marker its dry run with that digest printed; with network reindex-names, index the networks of the dry run whose digest is --expect; with oauth client-delete, delete the clients of the dry run whose digest is --expect; with wallets remove-refused-key, remove the rows of the dry run whose digest is --expect; with wallets disconnect, disconnect the wallets of the dry run whose digest is --expect. Without it the run is a read-only dry run.
     --remove-clients  With network sign-out-all, also deactivate every active client of the network as /network/remove-clients does.
     --forfeit=<payment_ids>  With payouts close-attempted, close these payments, comma separated, as the owner forfeited them, without reading Circle: each must be a canceled payment an attempt of which reached Circle, not completed and not closed, or the run refuses them all and writes nothing.
     --network_ids=<network_ids>  With network trim-proxies, the networks to trim, comma separated; omitted, every network that holds a hosted proxy (a paged scan of proxy_client).
@@ -479,7 +537,11 @@ Options:
     --to_network_id=<network_id>  With balance move-redeemed, the network the balance and its code move to.
     --balance=<balance>  With balance-code create, the data each code grants; with balance grant, the data the grant gives, such as 500GiB.
     --end=<end>  With balance grant, when the grant ends (RFC 3339, such as 2026-11-26T01:00:00Z); it starts at the commit. With stats rollup-transfer and stats backfill, the last day (YYYY-MM-DD); with st ctf-outage, the outage's end.
-    --since=<since>  With crash-reports list, the first day listed (YYYY-MM-DD or RFC 3339); omitted, the last 30 days.
+    --since=<since>  With crash-reports list, the first day listed (YYYY-MM-DD or RFC 3339); omitted, the last 30 days. With feedback-logs list, the earliest upload listed (RFC 3339, or a duration back from now such as 2h); omitted, every stored zip.
+    --out=<path>  With feedback-logs get, the file the zip is written to with mode 0600, never over an existing file, or a directory to write feedback_<feedback_id>.zip in; omitted, a new private directory under /mnt/data/temp. feedback-logs is read only: it never writes, copies or removes a stored zip, and reads no database.
+    --at=<at>  With log id-hash, a time (RFC 3339) in the period whose tokens are printed, with the period before it; omitted, now.
+    --revoked=<path>  With log unchecked-audit, the revoked ids, one a line, each optionally followed by when it was revoked (RFC 3339); # starts a comment.
+    --samples=<path>  With log unchecked-audit, the log lines holding the services' samples of credentials accepted without their revocation check (warpctl logs output); omitted, standard input.
     -c --count=<count>	Number to process [default: 1000].`
 
 func main() {
@@ -521,16 +583,26 @@ func main() {
 			dbSweepOrphans(opts)
 		} else if scrubClientAddresses, _ := opts.Bool("scrub-client-addresses"); scrubClientAddresses {
 			dbScrubClientAddresses(opts)
+		} else if replaceKeptPlaces, _ := opts.Bool("replace-kept-places"); replaceKeptPlaces {
+			dbReplaceKeptPlaces(opts)
 		} else if scrubNetworkCreateSecrets, _ := opts.Bool("scrub-network-create-secrets"); scrubNetworkCreateSecrets {
 			os.Exit(dbScrubNetworkCreateSecretsCommand(opts))
 		} else if keyHistoryFloor, _ := opts.Bool("key-history-floor"); keyHistoryFloor {
 			dbKeyHistoryFloor(opts)
 		} else if closeEvidenceRetention, _ := opts.Bool("close-evidence-retention"); closeEvidenceRetention {
 			dbCloseEvidenceRetention(opts)
+		} else if contractOriginUnlink, _ := opts.Bool("contract-origin-unlink"); contractOriginUnlink {
+			dbContractOriginUnlink(opts)
 		} else if usageArchiveExport, _ := opts.Bool("usage-archive-export"); usageArchiveExport {
 			dbUsageArchiveExport(opts)
 		} else if reindexIndex, _ := opts.Bool("reindex-index"); reindexIndex {
 			dbReindexIndex(opts)
+		} else if dropEscrowBalanceIndex, _ := opts.Bool("drop-escrow-balance-index"); dropEscrowBalanceIndex {
+			dbDropEscrowBalanceIndex(opts)
+		} else if prepareSweepPaymentIndex, _ := opts.Bool("prepare-sweep-payment-index"); prepareSweepPaymentIndex {
+			dbPrepareSweepPaymentIndex(opts)
+		} else if dropSweepPaymentIndex, _ := opts.Bool("drop-sweep-payment-index"); dropSweepPaymentIndex {
+			dbDropSweepPaymentIndex(opts)
 		} else if contractLegacyCompact, _ := opts.Bool("contract-legacy-compact"); contractLegacyCompact {
 			dbContractLegacyCompact(opts)
 		} else if contractLegacyExport, _ := opts.Bool("contract-legacy-export"); contractLegacyExport {
@@ -601,7 +673,12 @@ func main() {
 			os.Exit(networkCleanupDeletedCommand(opts))
 		} else if clientLimit, _ := opts.Bool("client-limit"); clientLimit {
 			networkClientLimit(opts)
+		} else if unban, _ := opts.Bool("unban"); unban {
+			os.Exit(networkUnbanCommand(opts, os.Stdout, os.Stderr))
 		} else if founder, _ := opts.Bool("founder"); founder {
+			if grant, _ := opts.Bool("--grant"); grant {
+				os.Exit(networkFounderGrantCommand(opts, os.Stdout, os.Stderr))
+			}
 			networkFounder(opts)
 		} else if embed, _ := opts.Bool("embed"); embed {
 			networkEmbed(opts)
@@ -619,6 +696,8 @@ func main() {
 			os.Exit(networkSignOutAllCommand(opts))
 		} else if trimProxies, _ := opts.Bool("trim-proxies"); trimProxies {
 			os.Exit(networkTrimProxiesCommand(opts))
+		} else if reindexNames, _ := opts.Bool("reindex-names"); reindexNames {
+			os.Exit(networkReindexNamesCommand(opts))
 		}
 	} else if lag, _ := opts.Bool("lag"); lag {
 		if driftTest, _ := opts.Bool("drift-test"); driftTest {
@@ -626,6 +705,8 @@ func main() {
 		}
 	} else if health, _ := opts.Bool("health"); health {
 		os.Exit(healthCommand(opts, os.Stdout))
+	} else if acquisition, _ := opts.Bool("acquisition"); acquisition {
+		os.Exit(acquisitionReportCommand(opts, os.Stdout))
 	} else if network, _ := opts.Bool("balance-code"); network {
 		if create, _ := opts.Bool("create"); create {
 			balanceCodeCreate(opts)
@@ -634,6 +715,12 @@ func main() {
 		}
 	} else if crashReports, _ := opts.Bool("crash-reports"); crashReports {
 		os.Exit(crashReportsCommand(opts, os.Stdout, os.Stderr))
+	} else if feedbackLogs, _ := opts.Bool("feedback-logs"); feedbackLogs {
+		os.Exit(feedbackLogsCommand(opts, defaultFeedbackLogsSettings(), os.Stdout, os.Stderr))
+	} else if logIdHash, _ := opts.Bool("id-hash"); logIdHash {
+		os.Exit(logIdHashCommand(opts, os.Stdout, os.Stderr))
+	} else if logUncheckedAudit, _ := opts.Bool("unchecked-audit"); logUncheckedAudit {
+		os.Exit(logUncheckedAuditCommand(opts, os.Stdin, os.Stdout, os.Stderr))
 	} else if balance, _ := opts.Bool("balance"); balance {
 		if moveRedeemed, _ := opts.Bool("move-redeemed"); moveRedeemed {
 			os.Exit(balanceMoveRedeemedCommand(opts, os.Stdout, os.Stderr))
@@ -670,7 +757,15 @@ func main() {
 		if creditUsdc, _ := opts.Bool("credit-usdc"); creditUsdc {
 			os.Exit(cryptoCreditUsdcCommand(opts, os.Stdout, os.Stderr))
 		}
+		if refund, _ := opts.Bool("refund"); refund {
+			os.Exit(cryptoRefundCommand(opts, os.Stdout, os.Stderr))
+		}
+		if return_, _ := opts.Bool("return"); return_ {
+			os.Exit(cryptoReturnCommand(opts, os.Stdout, os.Stderr))
+		}
 		os.Exit(cryptoCommand(opts, os.Stdout))
+	} else if payins, _ := opts.Bool("payins"); payins {
+		os.Exit(payinsCommand(opts, os.Stdout))
 	} else if reengagement_, _ := opts.Bool("reengagement"); reengagement_ {
 		if status, _ := opts.Bool("status"); status {
 			reengagementStatus(opts)
@@ -750,6 +845,10 @@ func main() {
 	} else if wallets, _ := opts.Bool("wallets"); wallets {
 		if syncCircle, _ := opts.Bool("sync-circle"); syncCircle {
 			populateMissingCircleAccountWallets()
+		} else if removeRefusedKey, _ := opts.Bool("remove-refused-key"); removeRefusedKey {
+			os.Exit(walletsRemoveRefusedKeyCommand(opts, os.Stdout, os.Stderr))
+		} else if disconnect, _ := opts.Bool("disconnect"); disconnect {
+			os.Exit(walletsDisconnectCommand(opts, os.Stdout, os.Stderr))
 		}
 	} else if task, _ := opts.Bool("task"); task {
 		if ls, _ := opts.Bool("ls"); ls {
@@ -764,6 +863,10 @@ func main() {
 	} else if auth, _ := opts.Bool("auth"); auth {
 		if login, _ := opts.Bool("login"); login {
 			authLogin(opts)
+		}
+	} else if oauthCommand, _ := opts.Bool("oauth"); oauthCommand {
+		if clientDelete, _ := opts.Bool("client-delete"); clientDelete {
+			os.Exit(oauthClientDeleteCommand(opts, os.Stdout, os.Stderr))
 		}
 	} else if accountPoints, _ := opts.Bool("account-points"); accountPoints {
 		// populate --plan_id is retired (owner, 2026-11-13: "yes retire it"): its
@@ -797,6 +900,8 @@ func main() {
 			proxyParseId(opts)
 		} else if keygen, _ := opts.Bool("keygen"); keygen {
 			proxyKeygen(opts)
+		} else if openVpnKeygen, _ := opts.Bool("openvpn-keygen"); openVpnKeygen {
+			proxyOpenVpnKeygen(opts)
 		} else if r, _ := opts.Bool("reset-client-ipv4"); r {
 			proxyResetClientIpv4(opts)
 		} else if inspect, _ := opts.Bool("inspect"); inspect {
@@ -874,6 +979,10 @@ func main() {
 			stV2ExtenderReplay(opts)
 		} else if extenderShadow, _ := opts.Bool("v2-extender-shadow"); extenderShadow {
 			stV2ExtenderShadow(opts)
+		} else if shadowClose, _ := opts.Bool("v2-shadow-close"); shadowClose {
+			stV2ShadowClose(opts)
+		} else if epochStep, _ := opts.Bool("v2-epoch-step"); epochStep {
+			stV2EpochStep(opts)
 		} else if platformEndpoints, _ := opts.Bool("v2-platform-endpoints"); platformEndpoints {
 			stV2PlatformEndpoints(opts)
 		} else if register, _ := opts.Bool("v2-platform-endpoint-register"); register {
@@ -918,6 +1027,86 @@ func dbScrubClientAddresses(opts docopt.Opts) {
 	fmt.Printf("Scrubbing raw client addresses from task and audit rows ...\n")
 	scrubbedTaskCount, scrubbedAuditCount := server.ScrubTaskAndAuditClientAddresses(context.Background())
 	fmt.Printf("Scrubbed %d task row(s) and %d audit blob(s).\n", scrubbedTaskCount, scrubbedAuditCount)
+}
+
+// dbReplaceKeptPlaces replaces the places the release before kept for a
+// client that does not provide (owner 2026-12-10: "Rule outcomes only") with
+// what they resolve to, including what the migrations kept for that release
+// while it ran: the countries and time zones the mail programs kept, with the
+// mail policy's outcomes and the price tier (server.ReplaceKeptMailCountries),
+// the countries the purchases kept, with their outcomes
+// (model.ReplaceKeptPurchaseCountries), the countries the purchases' price
+// tier evidence kept, with its tiers alone
+// (model.ReplaceKeptPriceTierEvidenceCountries), and the country a device's
+// unique exit kept as what it is drawn from, with best available unless its
+// live exit is in that country (model.ReplaceKeptExitCountries), and the
+// countries the gated tier's ledger kept beside a client, with the split's
+// per-country counts (model.ReplaceKeptExtenderCountries), and the address
+// hashes and the places finer than the country the extender activation
+// history kept, left empty (model.ClearKeptNetworkExtenderActivationPlaces),
+// and the zero bytes the Top 200 members keep in place of a prefix hash, set
+// to null (model.ClearKeptSnFleetAutoPrefixHashes), and the languages
+// the mail programs kept, each as the template locale it resolves to
+// (controller.ReplaceKeptMailLanguages), and the city, region and country the
+// session uses kept in Redis, left empty (session.ReplaceKeptSessionUsePlaces,
+// a paced scan of every master). Then, once, it sends each onboarding
+// contact's Brevo LOCALE as its row's template locale
+// (controller.ResyncBrevoOnboardingLocales): paced at two contacts a second,
+// so it takes about an hour for every 7,200 contacts, and resumed by a rerun
+// after the last contact it finished. Run once after the deploy that brings
+// the outcomes, when no service of the release before runs; the nightly
+// onboarding results job does the same for the mail, the purchases, the price
+// tier evidence and the languages, and the hourly extender sweep for the
+// ledger, the activation history and, once, the session uses, and the Top 200
+// claim's step for the prefixes, from two days after the migrations (the
+// languages at once), and only this command rewrites the exits and sends the
+// LOCALE. Idempotent, and safe to re-run any time once the release before is
+// gone.
+func dbReplaceKeptPlaces(opts docopt.Opts) {
+	ctx := context.Background()
+	fmt.Printf("Replacing the kept mail countries and time zones ...\n")
+	replacedCount := server.ReplaceKeptMailCountries(ctx, false)
+	fmt.Printf("Replaced %d row(s) and event(s).\n", replacedCount)
+	fmt.Printf("Replacing the kept purchase countries ...\n")
+	replacedCount = model.ReplaceKeptPurchaseCountries(ctx, false)
+	fmt.Printf("Replaced %d purchase(s).\n", replacedCount)
+	fmt.Printf("Removing the countries the purchases' price tier evidence kept ...\n")
+	replacedCount = model.ReplaceKeptPriceTierEvidenceCountries(ctx)
+	fmt.Printf("Replaced the evidence of %d purchase(s).\n", replacedCount)
+	fmt.Printf("Replacing the countries devices' unique exits kept ...\n")
+	replacedCount = model.ReplaceKeptExitCountries(ctx)
+	fmt.Printf("Replaced %d unique exit(s).\n", replacedCount)
+	fmt.Printf("Replacing the countries the extender ledger kept beside a client ...\n")
+	releaseCount, reportCount := model.ReplaceKeptExtenderCountries(ctx)
+	fmt.Printf("Replaced %d release(s) and %d block report(s).\n", releaseCount, reportCount)
+	fmt.Printf("Removing the address hashes and places the extender activation history kept ...\n")
+	replacedCount = model.ClearKeptNetworkExtenderActivationPlaces(ctx)
+	fmt.Printf("Cleared %d activation(s).\n", replacedCount)
+	fmt.Printf("Removing what the Top 200 members keep in place of a prefix hash ...\n")
+	replacedCount = model.ClearKeptSnFleetAutoPrefixHashes(ctx)
+	fmt.Printf("Cleared %d member(s).\n", replacedCount)
+	fmt.Printf("Keeping only the template locales of the kept mail languages ...\n")
+	replacedCount = controller.ReplaceKeptMailLanguages(ctx)
+	fmt.Printf("Replaced %d language list(s) and locale(s).\n", replacedCount)
+	fmt.Printf("Removing the places the session uses kept in Redis ...\n")
+	replacedCount, err := session.ReplaceKeptSessionUsePlaces(ctx, session.DefaultSessionUsePlacesSettings())
+	fmt.Printf("Replaced the places of %d session use(s).\n", replacedCount)
+	server.Raise(err)
+	fmt.Printf("Sending each onboarding contact's Brevo LOCALE as its template locale, once ...\n")
+	settings := controller.DefaultBrevoLocaleResyncSettings()
+	settings.Progress = func(result *controller.BrevoLocaleResyncResult) {
+		fmt.Printf("  %d contact(s) updated, %d skipped so far.\n", result.Updated, result.Skipped)
+	}
+	resync, err := controller.ResyncBrevoOnboardingLocales(ctx, settings)
+	switch {
+	case resync.Waiting:
+		fmt.Printf("Not yet: the release before may still run. Run this again two days after the migrations.\n")
+	case resync.AlreadyDone:
+		fmt.Printf("Sent already by an earlier run.\n")
+	default:
+		fmt.Printf("Updated %d contact(s) and skipped %d; done: %t.\n", resync.Updated, resync.Skipped, resync.Done)
+	}
+	server.Raise(err)
 }
 
 // dbKeyHistoryFloor prints the floor the key history guard and the retention's
@@ -995,6 +1184,72 @@ func closeEvidenceRetentionBrakeChange(opts docopt.Opts) (fields map[string]stri
 	}
 	if remove && 0 < len(fields) {
 		return nil, false, errors.New("--remove deletes the brake; set fields without it")
+	}
+	return
+}
+
+// dbContractOriginUnlink prints the contract origin unlink's control
+// ({contract_origin_unlink}control, model.UnlinkContractOrigins) and the
+// effective control it narrows the code settings to, after setting its fields
+// with --mode, --max-rows-per-second and --age-days, or deleting it with
+// --remove. The taskworker reads the control before every batch, so a change
+// applies from the next batch; each run logs one [contract_origin_unlink] line
+// with its counts (dry_run included).
+func dbContractOriginUnlink(opts docopt.Opts) {
+	ctx := context.Background()
+	settings := model.DefaultContractOriginUnlinkSettings()
+	fields, remove, err := contractOriginUnlinkControlChange(opts, settings)
+	if err != nil {
+		panic(err)
+	}
+	if remove || 0 < len(fields) {
+		writeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if remove {
+			server.Raise(model.RemoveContractOriginUnlinkControl(writeCtx))
+		}
+		server.Raise(model.SetContractOriginUnlinkControl(writeCtx, fields))
+	}
+	stored, err := model.GetContractOriginUnlinkControlFields(ctx, settings)
+	server.Raise(err)
+	control := model.NarrowContractOriginUnlinkControl(stored, settings)
+	fmt.Printf(
+		"Contract origin unlink control: %v, mode %s at up to %g contracts a second, window %d days\n",
+		stored, control.Mode, control.MaxRowsPerSecond, int64(control.Age/(24*time.Hour)),
+	)
+}
+
+// The control fields and removal the options ask for. A mode other than off,
+// dry_run or on, a rate that is not a number of zero or more, an age outside
+// the floor and the code's longest age in whole days, and --remove with
+// fields are refused.
+func contractOriginUnlinkControlChange(opts docopt.Opts, settings *model.ContractOriginUnlinkSettings) (fields map[string]string, remove bool, err error) {
+	fields = map[string]string{}
+	remove, _ = opts.Bool("--remove")
+	if mode, _ := opts.String("--mode"); mode != "" {
+		if _, ok := model.ParseContractHorizonMode(mode); !ok || mode != strings.TrimSpace(mode) {
+			return nil, false, fmt.Errorf("--mode must be off, dry_run or on, not %q", mode)
+		}
+		fields[model.ContractOriginUnlinkControlFieldMode] = mode
+	}
+	if rate, _ := opts.String("--max-rows-per-second"); rate != "" {
+		value, parseErr := strconv.ParseFloat(rate, 64)
+		if parseErr != nil || math.IsNaN(value) || value < 0 || settings.MaxRowsPerSecond < value {
+			return nil, false, fmt.Errorf("--max-rows-per-second must be a rate from 0 to %g, not %q", settings.MaxRowsPerSecond, rate)
+		}
+		fields[model.ContractOriginUnlinkControlFieldMaxRowsPerSecond] = rate
+	}
+	if ageDays, _ := opts.String("--age-days"); ageDays != "" {
+		const day = 24 * time.Hour
+		minDays, maxDays := int64(model.ContractOriginUnlinkFloor/day), int64(settings.MaxAge/day)
+		value, parseErr := strconv.ParseInt(ageDays, 10, 64)
+		if parseErr != nil || value < minDays || maxDays < value {
+			return nil, false, fmt.Errorf("--age-days must be whole days from %d to %d, not %q", minDays, maxDays, ageDays)
+		}
+		fields[model.ContractOriginUnlinkControlFieldAgeDays] = ageDays
+	}
+	if remove && 0 < len(fields) {
+		return nil, false, errors.New("--remove deletes the control; set fields without it")
 	}
 	return
 }
@@ -1085,6 +1340,159 @@ func dbReindexIndex(opts docopt.Opts) {
 	if result != nil {
 		fmt.Printf("index %s table %s bytes_before %d bytes_after %d compact_estimate %d heap %d rebuilt %t elapsed %s\n",
 			result.IndexName, result.TableName, result.BytesBefore, result.BytesAfter, result.CompactBytes, result.HeapBytes, result.Rebuilt, result.Elapsed.Round(time.Second))
+	}
+	if err != nil {
+		panic(err)
+	}
+}
+
+// The drop's settings and dry run from the command line, over
+// server.DefaultContractParentIndexDropSettings.
+func dropEscrowBalanceIndexOptions(opts docopt.Opts) (settings *server.ContractParentIndexDropSettings, dryRun bool, err error) {
+	settings = server.DefaultContractParentIndexDropSettings()
+	if value, _ := opts.String("--lock-wait"); value != "" {
+		if settings.LockWait, err = time.ParseDuration(value); err != nil {
+			return
+		}
+	}
+	if value, _ := opts.String("--attempts"); value != "" {
+		if settings.Attempts, err = strconv.Atoi(value); err != nil {
+			return
+		}
+	}
+	if value, _ := opts.String("--retry-interval"); value != "" {
+		if settings.RetryInterval, err = time.ParseDuration(value); err != nil {
+			return
+		}
+	}
+	dryRun, _ = opts.Bool("--dry-run")
+	return
+}
+
+// dbDropEscrowBalanceIndex drops transfer_escrow_balance_contract, the full
+// (balance_id, contract_id) index of transfer_escrow that no reader uses
+// (server.DropTransferEscrowBalanceContractIndex). A partitioned index drops
+// only as a whole, under ACCESS EXCLUSIVE on transfer_escrow and every
+// partition: each try is admitted first (no autovacuum or long transaction
+// holds the table), waits at most --lock-wait for the locks, and prints the
+// time the table's traffic queued behind it. Run it in a quiet minute, outside
+// an epoch close and the nightly, with the owner's go. --dry-run prints the
+// leaves, their bytes and whether a try would be admitted now.
+func dbDropEscrowBalanceIndex(opts docopt.Opts) {
+	settings, dryRun, err := dropEscrowBalanceIndexOptions(opts)
+	if err != nil {
+		panic(err)
+	}
+	report, err := server.DropTransferEscrowBalanceContractIndex(context.Background(), dryRun, settings, func(format string, args ...any) {
+		fmt.Printf(format+"\n", args...)
+	})
+	if report != nil {
+		for _, leaf := range report.Leaves {
+			fmt.Printf("leaf %s of %s bytes %d\n", leaf.Index, leaf.Partition, leaf.Bytes)
+		}
+		fmt.Printf("index %s existed %t partitioned %t leaves %d bytes %d dropped %t attempts %d hold %s\n",
+			report.Index, report.Existed, report.Partitioned, len(report.Leaves), report.Bytes, report.Dropped, report.Attempts, report.Hold)
+	}
+	if err != nil {
+		panic(err)
+	}
+}
+
+// The prepare's settings and dry run from the command line, over
+// server.DefaultSweepPaymentIndexPrepareSettings.
+func prepareSweepPaymentIndexOptions(opts docopt.Opts) (settings *server.SweepPaymentIndexPrepareSettings, dryRun bool, err error) {
+	settings = server.DefaultSweepPaymentIndexPrepareSettings()
+	if value, _ := opts.String("--max-leaves"); value != "" {
+		if settings.MaxLeaves, err = strconv.Atoi(value); err != nil {
+			return
+		}
+	}
+	if value, _ := opts.String("--partition"); value != "" {
+		settings.Partitions = strings.Split(value, ",")
+	}
+	if value, _ := opts.String("--lock-wait"); value != "" {
+		if settings.LockWait, err = time.ParseDuration(value); err != nil {
+			return
+		}
+	}
+	if value, _ := opts.String("--attempts"); value != "" {
+		if settings.Attempts, err = strconv.Atoi(value); err != nil {
+			return
+		}
+	}
+	if value, _ := opts.String("--retry-interval"); value != "" {
+		if settings.RetryInterval, err = time.ParseDuration(value); err != nil {
+			return
+		}
+	}
+	dryRun, _ = opts.Bool("--dry-run")
+	return
+}
+
+// dbPrepareSweepPaymentIndex builds transfer_escrow_sweep_payment_paid, the
+// partial (payment_id, contract_id) index of the paid sweeps
+// (server.PrepareSweepPaymentPaidIndex): the shell ON ONLY the parent, then a
+// leaf per partition, built concurrently and attached, newest partition first,
+// at most --max-leaves a run, only on the --partition ones (comma separated)
+// when named. The shell's creation and each attach are
+// admitted first and wait at most --lock-wait for their brief lock; a build
+// blocks no read or write. A run resumes where the last stopped. --dry-run
+// prints whether the shell exists and the partitions still pending, with their
+// bytes. --restore-full builds the full index the same way instead: the
+// rollback of drop-sweep-payment-index.
+func dbPrepareSweepPaymentIndex(opts docopt.Opts) {
+	settings, dryRun, err := prepareSweepPaymentIndexOptions(opts)
+	if err != nil {
+		panic(err)
+	}
+	prepare := server.PrepareSweepPaymentPaidIndex
+	index := server.TransferEscrowSweepPaymentPaidIndex
+	if restoreFull, _ := opts.Bool("--restore-full"); restoreFull {
+		prepare = server.RestoreTransferEscrowSweepPaymentContractIndex
+		index = server.TransferEscrowSweepPaymentContractIndex
+	}
+	report, err := prepare(context.Background(), dryRun, settings, func(format string, args ...any) {
+		fmt.Printf(format+"\n", args...)
+	})
+	if report != nil {
+		for _, partition := range report.Built {
+			fmt.Printf("built %s bytes %d\n", partition.Partition, partition.Bytes)
+		}
+		for _, partition := range report.Pending {
+			fmt.Printf("pending %s bytes %d\n", partition.Partition, partition.Bytes)
+		}
+		fmt.Printf("index %s partitioned %t shell existed %t created %t built %d pending %d valid %t\n",
+			index, report.Partitioned, report.ShellExisted, report.ShellCreated, len(report.Built), len(report.Pending), report.Valid)
+	}
+	if err != nil {
+		panic(err)
+	}
+}
+
+// dbDropSweepPaymentIndex drops transfer_escrow_sweep_payment_contract, the
+// full (payment_id, contract_id) index of transfer_escrow_sweep
+// (server.DropTransferEscrowSweepPaymentContractIndex), once the partial index
+// is valid on every partition; it refuses before. As drop-escrow-balance-index,
+// the partitioned index drops only as a whole, under ACCESS EXCLUSIVE on
+// transfer_escrow_sweep and every partition: each try is admitted first, waits
+// at most --lock-wait for the locks, and prints the time the table's traffic
+// queued behind it. An operator step with the owner's go, in a quiet minute.
+// --dry-run prints the leaves, their bytes and whether a try would be admitted
+// now.
+func dbDropSweepPaymentIndex(opts docopt.Opts) {
+	settings, dryRun, err := dropEscrowBalanceIndexOptions(opts)
+	if err != nil {
+		panic(err)
+	}
+	report, err := server.DropTransferEscrowSweepPaymentContractIndex(context.Background(), dryRun, settings, func(format string, args ...any) {
+		fmt.Printf(format+"\n", args...)
+	})
+	if report != nil {
+		for _, leaf := range report.Leaves {
+			fmt.Printf("leaf %s of %s bytes %d\n", leaf.Index, leaf.Partition, leaf.Bytes)
+		}
+		fmt.Printf("index %s existed %t partitioned %t leaves %d bytes %d dropped %t attempts %d hold %s\n",
+			report.Index, report.Existed, report.Partitioned, len(report.Leaves), report.Bytes, report.Dropped, report.Attempts, report.Hold)
 	}
 	if err != nil {
 		panic(err)
@@ -2669,6 +3077,30 @@ func proxyKeygen(opts docopt.Opts) {
 		panic(err)
 	}
 	fmt.Printf("%s %s\n", privateKey, publicKey)
+}
+
+// Prints a new OpenVPN trust as the vault's two files: openvpn.yml, which the
+// proxy hosts and the api read, and openvpn_issuer.yml, the CA key, which only
+// the api needs (server proxy/OPENVPN.md).
+func proxyOpenVpnKeygen(opts docopt.Opts) {
+	now := time.Now()
+	caCert, caKey, err := proxy.GenerateOpenVpnCa("URnetwork OpenVPN CA", now.Add(-time.Hour), now.Add(model.OpenVpnCaValidity))
+	if err != nil {
+		panic(err)
+	}
+	serverCert, serverKey, err := proxy.IssueOpenVpnServerCertificate(caCert, caKey, now.Add(-time.Hour), now.Add(model.OpenVpnServerCertificateValidity))
+	if err != nil {
+		panic(err)
+	}
+	tlsCryptV2Key, err := proxy.GenerateOpenVpnTlsCryptV2ServerKey()
+	if err != nil {
+		panic(err)
+	}
+	openVpnYml, issuerYml, err := model.OpenVpnVaultFiles(caCert, caKey, serverCert, serverKey, tlsCryptV2Key.Pem())
+	if err != nil {
+		panic(err)
+	}
+	fmt.Printf("# openvpn.yml\n%s---\n# openvpn_issuer.yml\n%s", openVpnYml, issuerYml)
 }
 
 func proxyResetClientIpv4(opts docopt.Opts) {

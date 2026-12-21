@@ -13,7 +13,7 @@ import (
 
 func migrationCurrentSuffixTestContract(t testing.TB, version int) snMainnetMigrationContract {
 	t.Helper()
-	for _, contract := range migrationCurrentSuffixContracts {
+	for _, contract := range migrationCurrentSuffixContracts() {
 		if contract.artifact.requiredVersion == version {
 			return contract
 		}
@@ -32,7 +32,7 @@ func TestMigrationsCurrentSuffixExactSchemaPrefixes(t *testing.T) {
 			if drift != "" {
 				t.Fatalf("published prefix %d reports schema drift: %s", head, drift)
 			}
-			for _, contract := range migrationCurrentSuffixContracts {
+			for _, contract := range migrationCurrentSuffixContracts() {
 				artifact := contract.artifact
 				if len(row) <= artifact.rowColumn {
 					t.Fatalf("prefix %d omitted artifact column %d", head, artifact.rowColumn)
@@ -272,12 +272,19 @@ func TestMigrationsCurrentSuffixSchemaFaultsReachSignal(t *testing.T) {
 			LANGUAGE plpgsql AS ` + snMainnetMigrationLiteral(server.ContractCloseEvidenceMoveGuardBodySql())},
 		{name: "close evidence guard back at its 35-day retention", version: contractCloseEvidenceWindowGuardMigrationVersion, sql: `CREATE OR REPLACE FUNCTION contract_close_report_evidence_guard() RETURNS trigger
 			LANGUAGE plpgsql AS ` + snMainnetMigrationLiteral(server.ContractCloseEvidenceHorizonGuardBodySql())},
-		{name: "key history guard back on its fixed 91 days", version: server.ClientKeyHistoryRetentionSevenDayFloorMigrationVersion(), sql: `CREATE OR REPLACE FUNCTION st_client_key_history_immutable_guard()
+		// registration v2's contract keeps the 7-day floor's custody
+		{name: "key history guard back on its fixed 91 days", version: server.ClientKeyRegistrationV2MigrationVersion(), sql: `CREATE OR REPLACE FUNCTION st_client_key_history_immutable_guard()
 			RETURNS trigger LANGUAGE plpgsql AS $guard$` + server.ClientKeyHistoryGuardBodySql() + `$guard$`},
-		{name: "key history floor rolled back to 91 days", version: server.ClientKeyHistoryRetentionSevenDayFloorMigrationVersion(), sql: server.ClientKeyHistoryRetentionFloorRollbackSql},
-		{name: "key history floor back at 30 days", version: server.ClientKeyHistoryRetentionSevenDayFloorMigrationVersion(), sql: `CREATE OR REPLACE FUNCTION st_client_key_history_retention_floor()
+		{name: "key history floor rolled back to 91 days", version: server.ClientKeyRegistrationV2MigrationVersion(), sql: server.ClientKeyHistoryRetentionFloorRollbackSql},
+		{name: "key history floor back at 30 days", version: server.ClientKeyRegistrationV2MigrationVersion(), sql: `CREATE OR REPLACE FUNCTION st_client_key_history_retention_floor()
 			RETURNS interval LANGUAGE sql STABLE AS $floor$` + server.ClientKeyHistoryRetentionFloorBodySql() + `$floor$`},
-		{name: "key history floor made immutable", version: server.ClientKeyHistoryRetentionSevenDayFloorMigrationVersion(), sql: `ALTER FUNCTION st_client_key_history_retention_floor() IMMUTABLE`},
+		{name: "key history floor made immutable", version: server.ClientKeyRegistrationV2MigrationVersion(), sql: `ALTER FUNCTION st_client_key_history_retention_floor() IMMUTABLE`},
+		{name: "key history guard without the v1 purge", version: server.ClientKeyRegistrationV2MigrationVersion(), sql: `CREATE OR REPLACE FUNCTION st_client_key_history_immutable_guard()
+			RETURNS trigger LANGUAGE plpgsql AS $guard$` + server.ClientKeyHistoryFloorGuardBodySql() + `$guard$`},
+		{name: "key history head guard without the v2 step", version: server.ClientKeyRegistrationV2MigrationVersion(), sql: `CREATE OR REPLACE FUNCTION st_client_key_head_identity_guard()
+			RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'`},
+		{name: "key history head without its v2 time", version: server.ClientKeyRegistrationV2MigrationVersion(), sql: `ALTER TABLE st_client_key_head DROP COLUMN v2_time`},
+		{name: "key history head v2 generation required", version: server.ClientKeyRegistrationV2MigrationVersion(), sql: `ALTER TABLE st_client_key_head ALTER COLUMN v2_generation SET DEFAULT 1`},
 		{name: "task queue pages filled again", version: server.TaskHeartbeatFillfactorMigrationVersion(), sql: `ALTER TABLE pending_task RESET (fillfactor)`},
 		{name: "task queue pages filled to 70", version: server.TaskHeartbeatFillfactorMigrationVersion(), sql: `ALTER TABLE pending_task SET (fillfactor = 70)`},
 		{name: "legacy auth attempt table recreated", version: server.WritePathMigrationVersion(server.WritePathUserAuthAttemptDrop), sql: `CREATE TABLE user_auth_attempt (user_auth_attempt_id uuid PRIMARY KEY)`},
@@ -313,6 +320,8 @@ func TestMigrationsCurrentSuffixSchemaFaultsReachSignal(t *testing.T) {
 		{name: "dropped sweep payment index rebuilt", version: server.IndexDietMigrationVersion(server.IndexDietSweepPaymentIndexDrop), sql: `CREATE INDEX transfer_escrow_sweep_payment_id ON transfer_escrow_sweep (payment_id)`},
 		{name: "dropped contract create-time index rebuilt", version: server.IndexDietMigrationVersion(server.IndexDietCreateTimeIndexDrop), sql: `CREATE INDEX transfer_contract_create_time ON transfer_contract (create_time, open, contract_id)`},
 		{name: "dropped open payer contract index rebuilt", version: server.IndexDietMigrationVersion(server.IndexDietOpenPayerIndexDrop), sql: `CREATE INDEX transfer_contract_open_payer_network_id_transfer_byte_count ON transfer_contract (open, payer_network_id, transfer_byte_count)`},
+		{name: "dropped full escrow balance index rebuilt", version: server.IndexDietMigrationVersion(server.IndexDietEscrowBalanceIndexDrop), sql: `CREATE INDEX transfer_escrow_balance_contract ON transfer_escrow (balance_id, contract_id)`},
+		{name: "dropped full sweep payment index rebuilt", version: server.IndexDietMigrationVersion(server.IndexDietSweepPaymentContractIndexDrop), sql: `CREATE INDEX transfer_escrow_sweep_payment_contract ON transfer_escrow_sweep (payment_id, contract_id)`},
 		// The retired queue's guard, function and key stay gone; its empty
 		// table keeps the published shape.
 		{name: "retired legacy settlement guard function restored", version: server.LegacySettlementIntentRetirementMigrationVersion(),
@@ -671,6 +680,8 @@ func TestMigrationsCurrentSuffixConcurrentIndexReadiness(t *testing.T) {
 				{server.IndexDietMigrationVersion(server.IndexDietSweepPaymentIndexDrop), "transfer_escrow_sweep", "transfer_escrow_sweep_payment_id"},
 				{server.IndexDietMigrationVersion(server.IndexDietCreateTimeIndexDrop), "transfer_contract", "transfer_contract_create_time"},
 				{server.IndexDietMigrationVersion(server.IndexDietOpenPayerIndexDrop), "transfer_contract", "transfer_contract_open_payer_network_id_transfer_byte_count"},
+				{server.IndexDietMigrationVersion(server.IndexDietEscrowBalanceIndexDrop), "transfer_escrow", "transfer_escrow_balance_contract"},
+				{server.IndexDietMigrationVersion(server.IndexDietSweepPaymentContractIndexDrop), "transfer_escrow_sweep", "transfer_escrow_sweep_payment_contract"},
 			} {
 				guard := migrationCurrentSuffixTestContract(t, index.version).query
 				var absent bool

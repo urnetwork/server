@@ -17,9 +17,17 @@ package model
 // beside it. The address itself is never stored.
 //
 // Who reads them: one process-wide listing (providerCarrierListings), read
-// at most once per ProviderCarrierSettings.ListingTtl from the replica pool,
-// holds the connected public providers whose latest carrier facts, no older
-// than MaxAge, are a mobile network's, by carrier and by location. From it:
+// at most once per ProviderCarrierSettings.ListingTtl, holds the connected
+// public providers whose latest carrier facts, no older than MaxAge, are a
+// mobile network's, by carrier and by location, and of them only the modern
+// ones. Every lookup answers only modern providers
+// (network_client_location_modern_rule.go), so the listing counts and offers
+// only modern supply, for every client, as every location list does
+// (locationSupply.listed, FP2-MODERN.md "The carrier list"): a carrier listed
+// for providers no lookup answers would answer nothing. Its rows come from
+// the replica pool, and each is modern as a lookup decides a provider it does
+// not draw from the score index (readProviderLookupModernClientIds). From the
+// listing:
 //   - find-providers2's `carrier` filter keeps the discovered providers the
 //     listing holds for the carrier (findProviders2CarrierFilter). The filter
 //     reads no database on the request's path, so a request with it costs
@@ -30,11 +38,11 @@ package model
 //
 // Privacy (HOSTED-PROXY-RESIDENTIAL-LOCK.md §3.3): no answer ever carries one
 // exit's carrier, ASN or address. The listing is aggregate only, and lists a
-// carrier in a location only with at least MinListedProviders providers
-// there. The filter matches only where the listing lists the carrier for one
-// of the request's targets, and answers a provider named by client id
-// without the filter, so no request learns whether one provider is on a
-// carrier.
+// carrier in a location only with at least MinListedProviders modern
+// providers there, the providers a lookup can answer. The filter matches only
+// where the listing lists the carrier for one of the request's targets, and
+// answers a provider named by client id without the filter, so no request
+// learns whether one provider is on a carrier.
 
 import (
 	"context"
@@ -71,9 +79,9 @@ type ProviderCarrierSettings struct {
 	// as long (ResidentialExitSettings.ClassMaxAge), so the facts written with
 	// it expire with it. Non-positive matches and lists nothing.
 	MaxAge time.Duration
-	// The fewest providers a carrier needs in a location for the listing to
-	// list it there, and for the filter to match it there: the privacy floor.
-	// Less than one is one.
+	// The fewest modern providers a carrier needs in a location for the
+	// listing to list it there, and for the filter to match it there: the
+	// privacy floor. Less than one is one.
 	MinListedProviders int
 	// How long one process answers from the listing it read before it reads
 	// again. The listing is an aggregate of connected providers, so minutes
@@ -155,9 +163,9 @@ type ProviderEgressCarrier struct {
 // One find-providers2 request's carrier filter. A nil filter filters nothing.
 // Immutable once built.
 type findProviders2CarrierFilter struct {
-	// the providers on the carrier's mobile network, as the listing holds
-	// them; empty when the listing lists the carrier for none of the request's
-	// targets, so the filter matches no discovered provider
+	// the modern providers on the carrier's mobile network, as the listing
+	// holds them; empty when the listing lists the carrier for none of the
+	// request's targets, so the filter matches no discovered provider
 	carrierClientIds map[server.Id]bool
 	// the providers the request names by client id, which the filter never
 	// drops, in whichever draw they appear
@@ -249,14 +257,18 @@ func (self *findProviders2CarrierFilter) drop(
 
 // The listing
 
-// One mobile provider as the listing holds it: its carrier, and the
-// locations it counts in, its city, region and country as the reliability
-// rollup places it.
+// One mobile provider as the listing reads it: its carrier, the locations it
+// counts in, its city, region and country as the reliability rollup places
+// it, and whether it is modern.
 type providerCarrierRow struct {
 	ClientId    server.Id
 	Asn         uint32
 	AsnOrg      string
 	LocationIds []server.Id
+	// modern as a lookup decides a provider it does not draw from the score
+	// index (readProviderLookupModernClientIds); one that is not modern counts
+	// in no listing: no lookup answers it
+	Modern bool
 }
 
 // The connected public providers whose carrier facts, observed since $1, are
@@ -295,8 +307,8 @@ const providerCarrierLocationGroupsSql = `
 	FROM location_group_member
 `
 
-// The listing's read, injectable for tests: the mobile providers, and the
-// groups of each location.
+// The listing's read, injectable for tests: the mobile providers, each
+// marked modern or not, and the groups of each location.
 var readProviderCarrierRows = readProviderCarrierRowsFromDb
 
 func Testing_SetProviderCarrierRowsRead(read func(ctx context.Context, now time.Time) ([]*providerCarrierRow, map[server.Id][]server.Id, error)) func() {
@@ -309,6 +321,9 @@ func Testing_SetProviderCarrierRowsRead(read func(ctx context.Context, now time.
 	}
 }
 
+// The connected public mobile providers whose carrier facts are no older than
+// MaxAge at now, each marked modern or not, and the groups of each location.
+// A failed read of any of them is the listing's error.
 func readProviderCarrierRowsFromDb(ctx context.Context, now time.Time) (rows []*providerCarrierRow, locationGroupIds map[server.Id][]server.Id, returnErr error) {
 	settings := GetProviderCarrierSettings()
 	rows = []*providerCarrierRow{}
@@ -355,23 +370,47 @@ func readProviderCarrierRowsFromDb(ctx context.Context, now time.Time) (rows []*
 	}, func(err error) {
 		returnErr = err
 	})
+	if returnErr != nil || len(rows) == 0 {
+		return
+	}
+	// whether each is modern, as a lookup decides a provider it names, read
+	// once the replica's connection is released
+	postQuantumReady, err := clientScorePostQuantumReadyState.get(ctx, requestEgressIndexSettings().RequestSettingsMaxAge)
+	if err != nil {
+		return nil, nil, err
+	}
+	clientIds := make([]server.Id, 0, len(rows))
+	for _, row := range rows {
+		clientIds = append(clientIds, row.ClientId)
+	}
+	modernClientIds, err := readProviderLookupModernClientIds(ctx, postQuantumReady, clientIds, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, row := range rows {
+		row.Modern = modernClientIds[row.ClientId]
+	}
 	return
 }
 
 // The mobile carriers of every location and location group, as one process
-// read them. Immutable once built: requests share its maps read-only.
+// read them, by their modern providers alone. Immutable once built: requests
+// share its maps read-only.
 type providerCarrierListing struct {
 	minListedProviders int
-	// for each location and group id, the providers of each carrier
+	// for each location and group id, the modern providers of each carrier
 	targetAsnCounts map[server.Id]map[uint32]int
-	// each carrier's providers
+	// each carrier's modern providers
 	asnClientIds map[uint32]map[server.Id]bool
-	// each carrier's name: the organization most of its providers carry
+	// each carrier's name: the organization most of its modern providers
+	// carry
 	asnNames map[uint32]string
 }
 
-// buildProviderCarrierListing counts each provider once in each of its
-// locations, and once in each group any of them is a member of.
+// buildProviderCarrierListing counts each modern provider once in each of its
+// locations, and once in each group any of them is a member of. A provider
+// that is not modern counts nowhere and names no carrier: no lookup answers
+// it.
 func buildProviderCarrierListing(rows []*providerCarrierRow, locationGroupIds map[server.Id][]server.Id, settings *ProviderCarrierSettings) *providerCarrierListing {
 	listing := &providerCarrierListing{
 		minListedProviders: max(1, settings.MinListedProviders),
@@ -381,6 +420,9 @@ func buildProviderCarrierListing(rows []*providerCarrierRow, locationGroupIds ma
 	}
 	asnOrgCounts := map[uint32]map[string]int{}
 	for _, row := range rows {
+		if !row.Modern {
+			continue
+		}
 		clientIds, ok := listing.asnClientIds[row.Asn]
 		if !ok {
 			clientIds = map[server.Id]bool{}
@@ -591,15 +633,16 @@ type ProviderCarrier struct {
 	CarrierId string `json:"carrier_id"`
 	// the carrier's organization, as GeoLite2 ASN names it
 	Name string `json:"name"`
-	// the providers on the carrier's mobile network there, at least
+	// the modern providers on the carrier's mobile network there, at least
 	// ProviderCarrierSettings.MinListedProviders
 	ProviderCount int `json:"provider_count"`
 }
 
 // FindProviderCarriers lists the mobile carriers of a location or a location
 // group, or with neither, of best available: the caller's country where
-// best-available discovery draws from it, else the US. Public, as the
-// location lists are; it reads no credential.
+// best-available discovery draws from it, else the US. It counts modern
+// providers alone, the only providers a lookup answers, for every client.
+// Public, as the location lists are; it reads no credential.
 func FindProviderCarriers(args *FindProviderCarriersArgs, clientSession *session.ClientSession) (*FindProviderCarriersResult, error) {
 	now := server.NowUtc()
 	if args == nil {

@@ -83,6 +83,9 @@ func (self *frontTcpRun) serve() error {
 		frontServer: self.frontServer,
 	}
 	if self.socket.key.portKind == frontPortHttps {
+		// nil while G-ECH-enclave is closed, which leaves the listener as
+		// it is
+		listener = nginx.NewEchSplitListener(listener, self.frontServer.echSplitter)
 		listener = nginx.NewTlsListener(
 			listener,
 			self.frontServer.tlsConfig,

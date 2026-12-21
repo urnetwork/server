@@ -178,6 +178,9 @@ func TestAuthNetworkClientRedisFailureAfterCommitKeepsClient(t *testing.T) {
 		}
 		sourceClientId, _ := authClientTestClient(ctx, t, userSession)
 		authClientTestSeedProxyClientIpv4s(ctx)
+		// every new WireGuard config has a secret, which a proxy host block
+		// must be able to set
+		Testing_AnnounceProxyWgSecretCapability(ctx, time.Hour)
 
 		callCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
@@ -258,8 +261,13 @@ func TestAuthNetworkClientRedisFailureAfterCommitKeepsClient(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertNotEqual(t, storedProxyClient, nil)
 		connect.AssertEqual(t, storedProxyClient.ClientId, clientId)
-		connect.AssertNotEqual(t, storedProxyClient.WgConfig, nil)
-		connect.AssertEqual(t, storedProxyClient.WgConfig.ClientIpv4, proxyClient.WgConfig.ClientIpv4)
+		// the config has a secret, so its peer is in the proxy's rows rather
+		// than the stored json
+		peers := storedProxyClient.HostWgPeers(server.NowUtc())
+		if len(peers) != 1 || !peers[0].Preshared || peers[0].PresharedKey != proxyClient.WgConfig.PresharedKey ||
+			peers[0].ClientIpv4 != proxyClient.WgConfig.ClientIpv4 {
+			t.Fatalf("the host reads %v", peers)
+		}
 	})
 }
 

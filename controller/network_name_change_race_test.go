@@ -20,15 +20,13 @@ import (
 )
 
 // Another network takes the name and commits between the availability check
-// and the write (changeNetworkNameBeforeWrite). The change or claim is refused
-// as a taken name, and nothing it would have written remains: the network
-// keeps its name and its old name gets no reclaim cooldown.
+// and the write (model.Testing_SetNetworkUpdateBeforeWrite). The change, claim
+// or update is refused as a taken name, and nothing it would have written
+// remains: the network keeps its name and its old name gets no reclaim
+// cooldown.
 func TestChangeNetworkNameRefusesNameTakenBeforeWrite(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer func() {
-			changeNetworkNameBeforeWrite = nil
-		}()
 
 		for _, c := range []struct {
 			name   string
@@ -42,6 +40,10 @@ func TestChangeNetworkNameRefusesNameTakenBeforeWrite(t *testing.T) {
 				name:   "claim",
 				change: ClaimNetworkName,
 			},
+			{
+				name:   "update",
+				change: updateNetworkNameAsChange,
+			},
 		} {
 			networkId := server.NewId()
 			userId := server.NewId()
@@ -53,7 +55,7 @@ func TestChangeNetworkNameRefusesNameTakenBeforeWrite(t *testing.T) {
 			takenName := fmt.Sprintf("%s-race-taken", c.name)
 
 			hookCount := 0
-			changeNetworkNameBeforeWrite = func() {
+			restoreHook := model.Testing_SetNetworkUpdateBeforeWrite(func() {
 				hookCount += 1
 				if hookCount != 1 {
 					return
@@ -66,7 +68,7 @@ func TestChangeNetworkNameRefusesNameTakenBeforeWrite(t *testing.T) {
 						takenName,
 					))
 				})
-			}
+			})
 
 			var result *ChangeNetworkNameResult
 			var err error
@@ -87,7 +89,7 @@ func TestChangeNetworkNameRefusesNameTakenBeforeWrite(t *testing.T) {
 				)
 				return
 			}()
-			changeNetworkNameBeforeWrite = nil
+			restoreHook()
 
 			if panicValue != nil || err != nil {
 				t.Errorf("%s: a name taken before the write ended with %v (panic %v), want the refusal", c.name, err, panicValue)
@@ -96,7 +98,7 @@ func TestChangeNetworkNameRefusesNameTakenBeforeWrite(t *testing.T) {
 			if hookCount != 1 {
 				t.Errorf("%s: the hook between the check and the write ran %d times, want 1", c.name, hookCount)
 			}
-			if result == nil || result.Error == nil || result.Error.Message != "Network name not available." {
+			if result == nil || result.Error == nil || result.Error.Message != "Network name not available" {
 				t.Errorf("%s: a name taken before the write answered %+v, want the refusal", c.name, result)
 			}
 			network := model.GetNetwork(session.Testing_CreateClientSession(ctx, &session.ByJwt{

@@ -7,7 +7,7 @@
   ],
   "timezone": "utc",
   "schemaVersion": 39,
-  "refresh": "1m",
+  "refresh": "5m",
   "time": {
     "from": "now-3h",
     "to": "now"
@@ -471,7 +471,7 @@
     },
     {
       "type": "row",
-      "title": "log signal taxonomy (SIGNALS.md \u00a74) \u2014 all services, lines/min",
+      "title": "log signal taxonomy (SIGNALS.md \u00a74) \u2014 every service but grafana, lines/min",
       "collapsed": false,
       "gridPos": {
         "h": 1,
@@ -487,6 +487,7 @@
         "type": "loki",
         "uid": "warp-loki"
       },
+      "interval": "1m",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -525,7 +526,7 @@
             "type": "loki",
             "uid": "warp-loki"
           },
-          "expr": "sum(count_over_time({env=\"$env\"} |~ `dial tcp [0-9.]+:[0-9]+.*i/o timeout` [1m]))",
+          "expr": "sum(count_over_time({env=\"$env\",service!=\"grafana\"} |~ `dial tcp [0-9.]+:[0-9]+.*i/o timeout` [1m]))",
           "refId": "A",
           "legendFormat": "dial-io-timeout (page >10/min)"
         },
@@ -534,7 +535,7 @@
             "type": "loki",
             "uid": "warp-loki"
           },
-          "expr": "sum(count_over_time({env=\"$env\"} |~ `connect: connection refused` [1m]))",
+          "expr": "sum(count_over_time({env=\"$env\",service!=\"grafana\"} |~ `connect: connection refused` [1m]))",
           "refId": "B",
           "legendFormat": "connection-refused (page >10/min)"
         },
@@ -543,7 +544,7 @@
             "type": "loki",
             "uid": "warp-loki"
           },
-          "expr": "sum(count_over_time({env=\"$env\"} |~ `CLUSTERDOWN` [1m]))",
+          "expr": "sum(count_over_time({env=\"$env\",service!=\"grafana\"} |~ `CLUSTERDOWN` [1m]))",
           "refId": "C",
           "legendFormat": "clusterdown (page >5/min)"
         },
@@ -552,7 +553,7 @@
             "type": "loki",
             "uid": "warp-loki"
           },
-          "expr": "sum(count_over_time({env=\"$env\"} |~ `OOM command not allowed` [1m]))",
+          "expr": "sum(count_over_time({env=\"$env\",service!=\"grafana\"} |~ `OOM command not allowed` [1m]))",
           "refId": "D",
           "legendFormat": "oom-writes (page >1/min)"
         },
@@ -561,12 +562,12 @@
             "type": "loki",
             "uid": "warp-loki"
           },
-          "expr": "sum(count_over_time({env=\"$env\"} |~ `panic:|goroutine [0-9]+ \\[` [1m]))",
+          "expr": "sum(count_over_time({env=\"$env\",service!=\"grafana\"} |~ `panic:|goroutine ` |~ `panic:|goroutine [0-9]+ \\[` [1m]))",
           "refId": "E",
           "legendFormat": "panic (page >5/min)"
         }
       ],
-      "description": "First-match taxonomy from the monitor tailers. dial-io-timeout = accept-path starvation (5.2); connection-refused = process dead / wrong interface (5.2); clusterdown = slot coverage lost (5.3); oom-writes = node at maxmemory, writes fail while reads work (5.4); panic = read the innermost app frame."
+      "description": "First-match taxonomy from the monitor tailers. dial-io-timeout = accept-path starvation (5.2); connection-refused = process dead / wrong interface (5.2); clusterdown = slot coverage lost (5.3); oom-writes = node at maxmemory, writes fail while reads work (5.4); panic = read the innermost app frame. The panic class keeps lines containing panic: or goroutine first and runs the goroutine-frame regex on those alone: the regex over every log line took 25 s for one hour and timed out at the 3-hour default. Grafana's own logs (service grafana) are left out: Loki and Grafana log the text of every query they run, so a class counted this board's own queries, about one line a minute per open board; and the Grafana stack's ring gossip (memberlist) logs its dial timeouts to departed members, which read as dial-io-timeout (about one a minute on 2026-12-17) though no service's accept path was starved."
     },
     {
       "type": "timeseries",
@@ -575,6 +576,7 @@
         "type": "loki",
         "uid": "warp-loki"
       },
+      "interval": "1m",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -613,7 +615,7 @@
             "type": "loki",
             "uid": "warp-loki"
           },
-          "expr": "sum(count_over_time({env=\"$env\"} |~ `connect: cannot assign requested address` [1m]))",
+          "expr": "sum(count_over_time({env=\"$env\",service!=\"grafana\"} |~ `connect: cannot assign requested address` [1m]))",
           "refId": "F",
           "legendFormat": "port-exhaustion (warn >100/min)"
         },
@@ -622,7 +624,7 @@
             "type": "loki",
             "uid": "warp-loki"
           },
-          "expr": "sum(count_over_time({env=\"$env\"} |~ `redis: connection pool timeout` [1m]))",
+          "expr": "sum(count_over_time({env=\"$env\",service!=\"grafana\"} |~ `redis: connection pool timeout` [1m]))",
           "refId": "G",
           "legendFormat": "pool-timeout (warn >10/min)"
         },
@@ -631,7 +633,7 @@
             "type": "loki",
             "uid": "warp-loki"
           },
-          "expr": "sum(count_over_time({env=\"$env\"} |~ `channel is full for .* \\(message is dropped\\)` [1m]))",
+          "expr": "sum(count_over_time({env=\"$env\",service!=\"grafana\"} |~ `channel is full for .* \\(message is dropped\\)` [1m]))",
           "refId": "H",
           "legendFormat": "pubsub-drops (warn >10/min)"
         },
@@ -640,7 +642,7 @@
             "type": "loki",
             "uid": "warp-loki"
           },
-          "expr": "sum(count_over_time({env=\"$env\"} |~ `connection reset by peer|unexpected EOF` [1m]))",
+          "expr": "sum(count_over_time({env=\"$env\",service!=\"grafana\"} |~ `connection reset by peer|unexpected EOF` [1m]))",
           "refId": "I",
           "legendFormat": "conn-reset (warn >50/min)"
         },
@@ -649,7 +651,7 @@
             "type": "loki",
             "uid": "warp-loki"
           },
-          "expr": "sum(count_over_time({env=\"$env\"} |~ `LOADING|READONLY` [1m]))",
+          "expr": "sum(count_over_time({env=\"$env\",service!=\"grafana\"} |~ `LOADING|READONLY` [1m]))",
           "refId": "J",
           "legendFormat": "redis-loading (warn >50/min)"
         },
@@ -658,12 +660,12 @@
             "type": "loki",
             "uid": "warp-loki"
           },
-          "expr": "sum(count_over_time({env=\"$env\"} |~ `\\[taskworker\\]drain gave up` [1m]))",
+          "expr": "sum(count_over_time({env=\"$env\",service!=\"grafana\"} |~ `\\[taskworker\\]drain gave up` [1m]))",
           "refId": "L",
           "legendFormat": "taskworker-drain-gave-up (warn >1/min)"
         }
       ],
-      "description": "port-exhaustion self-drains ~60s after its target is fixed; redis-loading only matters sustained > 2 min; drain-gave-up = check stranded task leases (12.1)."
+      "description": "port-exhaustion self-drains ~60s after its target is fixed; redis-loading only matters sustained > 2 min; drain-gave-up = check stranded task leases (12.1). Grafana's own logs (service grafana) are left out: Loki and Grafana log the text of every query they run, so a class counted this board's own queries, about one line a minute per open board."
     },
     {
       "type": "timeseries",
@@ -672,6 +674,7 @@
         "type": "loki",
         "uid": "warp-loki"
       },
+      "interval": "1m",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -710,7 +713,7 @@
             "type": "loki",
             "uid": "warp-loki"
           },
-          "expr": "sum(count_over_time({env=\"$env\"} |~ `\\[contract\\]\\[error\\].*Insufficient balance` [1m]))",
+          "expr": "sum(count_over_time({env=\"$env\",service!=\"grafana\"} |~ `\\[contract\\]\\[error\\].*Insufficient balance` [1m]))",
           "refId": "M",
           "legendFormat": "insufficient-balance (warn >4000/min)"
         },
@@ -719,12 +722,12 @@
             "type": "loki",
             "uid": "warp-loki"
           },
-          "expr": "sum(count_over_time({env=\"$env\"} |~ `Missing origin contract for companion` [1m]))",
+          "expr": "sum(count_over_time({env=\"$env\",service!=\"grafana\"} |~ `Missing origin contract for companion` [1m]))",
           "refId": "N",
           "legendFormat": "missing-origin-contract (warn >500/min)"
         }
       ],
-      "description": "SAMPLED log exemplars (the api rate-limits these lines) \u2014 judge rates from the lossless contract-failures counter above once the instrumented build is live."
+      "description": "SAMPLED log exemplars (the api rate-limits these lines) \u2014 judge rates from the lossless contract-failures counter above once the instrumented build is live. Grafana's own logs (service grafana) are left out: Loki and Grafana log the text of every query they run, so a class counted this board's own queries, about one line a minute per open board."
     },
     {
       "type": "timeseries",
@@ -733,6 +736,7 @@
         "type": "loki",
         "uid": "warp-loki"
       },
+      "interval": "1m",
       "gridPos": {
         "h": 8,
         "w": 12,
@@ -771,12 +775,12 @@
             "type": "loki",
             "uid": "warp-loki"
           },
-          "expr": "sum by (service) (count_over_time({env=\"$env\"} |~ `error|panic|fatal` [1m]))",
+          "expr": "sum by (service) (count_over_time({env=\"$env\",service!=\"grafana\"} |~ `error|panic|fatal` [1m]))",
           "refId": "O",
           "legendFormat": "{{service}}"
         }
       ],
-      "description": "Cheap approximation of the monitor's `novel` classifier (the full word-boundary regex times out in loki at fleet volume). A NEW sustained band that no \u00a74 class explains is the novel signal \u2014 drill in with urnetwork / service logs; the monitor normalizes and samples the exact shapes."
+      "description": "Cheap approximation of the monitor's `novel` classifier (the full word-boundary regex times out in loki at fleet volume). A NEW sustained band that no \u00a74 class explains is the novel signal \u2014 drill in with urnetwork / service logs; the monitor normalizes and samples the exact shapes. Grafana's own logs (service grafana) are left out: Loki and Grafana log the text of every query they run, so a class counted this board's own queries, about one line a minute per open board."
     },
     {
       "type": "row",
@@ -3859,6 +3863,7 @@
         "type": "prometheus",
         "uid": "warp-mimir"
       },
+      "interval": "1m",
       "fieldConfig": {
         "defaults": {
           "unit": "short",
@@ -3899,6 +3904,7 @@
         "type": "prometheus",
         "uid": "warp-mimir"
       },
+      "interval": "1m",
       "fieldConfig": {
         "defaults": {
           "unit": "short",
@@ -4476,7 +4482,7 @@
     {
       "type": "timeseries",
       "title": "credentials accepted unchecked / s by service, path and credential",
-      "description": "Credentials accepted without their revocation check because their Redis keys could not be reached, per second by service, check path and credential (session or tagged client). Owner decision 3 of 2026-11-18 (REVOKE-FINAL.md \u00a715): such a check accepts the credential and counts it here, and never answers 503 for that reason, so a credential revoked during the failure keeps working until Redis answers again. A caller that cancelled its request is not counted. Redis pool timeouts per service are drawn on the same axis: when both rise together the services cannot reach Redis. Read it beside the Redis pool dial failures panel and urnetwork / redis cluster. The alerts read the share in the next panel.",
+      "description": "Credentials accepted without their revocation check because their Redis keys could not be reached, per second by service, check path and credential (session or tagged client). Owner decision 3 of 2026-11-18 (REVOKE-FINAL.md \u00a715): such a check accepts the credential and counts it here, and never answers 503 for that reason, so a credential revoked during the failure keeps working until Redis answers again. A caller that cancelled its request is not counted. An unanswered check of a credential that a check of the same process was answered a refusal for within the last ten minutes (its record's, its session marker's or the SQL fallback's) refuses it again instead, drawn as refused from memory (urnetwork_session_check_unavailable_refused_total, session/revocation_refusal_memory.go): a refused credential that keeps retrying is not accepted at the checks Redis leaves unanswered. Once a credential's checks in a process have gone unanswered for fifteen minutes with none answered (RevocationUncheckedCap), each further unanswered check answers 503 instead, and a lease recheck closes its transport with 4002, drawn as capped 503 (urnetwork_session_check_unavailable_capped_total, session/revocation_unchecked_cap.go): a credential revoked during a failure keeps working on the failing host for at most that long, and while one Redis master stays unanswered longer, the credentials whose keys it holds get 503 until it answers. Redis pool timeouts per service are drawn on the same axis: when both rise together the services cannot reach Redis. Read it beside the Redis pool dial failures panel and urnetwork / redis cluster. The share alerts read the share in the next panel; SessionChecksUncheckedRising (warp session-auth.yml) reads this count per service, warning when the last hour is over 3 times the same hour a week before and over 10,000 an hour on connect or 2,000 elsewhere, for 90 minutes. Each process also samples these acceptances by credential into its log (owner decision 2026-12-14, \"Alert + sampled log\"): bringyourctl log unchecked-audit checks revoked ids against the samples, within the 7 days Loki keeps them (session/REVOKE-OPERATIONS.md).",
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -4515,6 +4521,16 @@
           "refId": "B",
           "expr": "sum by (service) (rate(urnetwork_redis_pool_timeouts_total{env=\"$env\"}[$__rate_interval]))",
           "legendFormat": "redis pool timeouts {{service}}"
+        },
+        {
+          "refId": "C",
+          "expr": "sum by (service, path, credential) (rate(urnetwork_session_check_unavailable_refused_total{env=\"$env\"}[$__rate_interval]))",
+          "legendFormat": "refused from memory {{service}} {{path}} {{credential}}"
+        },
+        {
+          "refId": "D",
+          "expr": "sum by (service, path, credential) (rate(urnetwork_session_check_unavailable_capped_total{env=\"$env\"}[$__rate_interval]))",
+          "legendFormat": "capped 503 {{service}} {{path}} {{credential}}"
         }
       ]
     },
@@ -4532,6 +4548,7 @@
         "type": "prometheus",
         "uid": "warp-mimir"
       },
+      "interval": "1m",
       "fieldConfig": {
         "defaults": {
           "unit": "percentunit",
@@ -4583,7 +4600,7 @@
     {
       "type": "timeseries",
       "title": "Redis pool dial failures / min by service",
-      "description": "go-redis connection pool dial failures logged per minute by service, the line `redis: connection pool: failed to dial after N attempts: dial tcp <node>:<port>: <error>`. No counter records them; this log line is the signal. A rise here with unchecked acceptances or untagged mints means checks and mints could not reach Redis. i/o timeout points at the network path or a stalled node, connection refused at a node that is down; the \u00a74 page-tier classes chart those dial errors across every client. Drill in with urnetwork / service logs (the port names the node), then urnetwork / redis cluster.",
+      "description": "go-redis connection pool dial failures logged per minute by service, the line `redis: connection pool: failed to dial after N attempts: dial tcp <node>:<port>: <error>`. No counter records them; this log line is the signal. A rise here with unchecked acceptances or untagged mints means checks and mints could not reach Redis. i/o timeout points at the network path or a stalled node, connection refused at a node that is down; the \u00a74 page-tier classes chart those dial errors across every client. Drill in with urnetwork / service logs (the port names the node), then urnetwork / redis cluster. Grafana's own logs (service grafana) are left out: Loki and Grafana log the text of every query they run, so a class counted this board's own queries, about one line a minute per open board.",
       "gridPos": {
         "h": 8,
         "w": 8,
@@ -4594,6 +4611,7 @@
         "type": "loki",
         "uid": "warp-loki"
       },
+      "interval": "1m",
       "fieldConfig": {
         "defaults": {
           "unit": "short",
@@ -4615,7 +4633,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (service) (count_over_time({env=\"$env\"} |= \"connection pool: failed to dial\" [1m]))",
+          "expr": "sum by (service) (count_over_time({env=\"$env\",service!=\"grafana\"} |= \"connection pool: failed to dial\" [1m]))",
           "legendFormat": "{{service}}",
           "datasource": {
             "type": "loki",
@@ -4728,6 +4746,7 @@
         "type": "prometheus",
         "uid": "warp-mimir"
       },
+      "interval": "5m",
       "fieldConfig": {
         "defaults": {
           "unit": "short",
@@ -4808,6 +4827,7 @@
         "type": "prometheus",
         "uid": "warp-mimir"
       },
+      "interval": "5m",
       "fieldConfig": {
         "defaults": {
           "unit": "short",
@@ -4863,6 +4883,7 @@
         "type": "prometheus",
         "uid": "warp-mimir"
       },
+      "interval": "5m",
       "fieldConfig": {
         "defaults": {
           "unit": "short",
@@ -5332,6 +5353,302 @@
           "legendFormat": "{{service}} {{host}} / {{block}} / {{instance}}"
         }
       ]
+    },
+    {
+      "type": "row",
+      "title": "sign-in token keys (session/by_jwt_keyring.go, PQ plan G3: session/TOKEN-HS512.md)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 300
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "jwt verifications by algorithm and kid / s",
+      "description": "Tokens verified in full per second, by signing algorithm (HS512: a shared secret; ES256, ES384, ES512, RS512: classical keys), by what the verifying key is to the process (signing; listed; retired: no longer in jwt.yml, accepted until restart; unnamed: the token names no held key) and by the verifying key's kid. A token one process sees often counts about once per 10 minutes. Once HS512 signs, the classical series fall as the apps refresh, between 40% and 50% of a token's 30 day lifetime. A key's series is who its removal from jwt.yml signs out.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "interval": "1m",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 301
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (algorithm, key, kid) (rate(urnetwork_auth_jwt_key_verifications_total{env=\"$env\"}[$__rate_interval]))",
+          "refId": "A",
+          "legendFormat": "{{algorithm}} / {{key}} / {{kid}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "classical tokens not swapped for HS512, by app / s",
+      "description": "Classical tokens (ECDSA, RSA) verified in full that their app has not swapped for an HS512 token, by age (past_half: past half the lifetime, the point by which the apps refresh; expired; no_expiry), by the app's version (its release day for the newest 62 days, else its month) and by platform, beside every token verified in full by algorithm. Expired and no-expiry tokens are never cached, so they count on every request; the others about once per 10 minutes per process. Long after HS512 signs, the first series are who the classical stop would sign out (PQ plan G3).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "interval": "1m",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 301
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (algorithm, age, version, platform) (rate(urnetwork_auth_jwt_app_verifications_total{env=\"$env\",algorithm!=\"HS512\",age!=\"fresh\"}[$__rate_interval]))",
+          "refId": "A",
+          "legendFormat": "not swapped {{algorithm}} / {{age}} / {{version}} / {{platform}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (algorithm) (rate(urnetwork_auth_jwt_app_verifications_total{env=\"$env\"}[$__rate_interval]))",
+          "refId": "B",
+          "legendFormat": "all {{algorithm}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "\u00a74 exhaustion refusals by payer bucket / min (largest 5)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 0,
+        "y": 309
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "topk(5, sum by (payer_bucket) (rate(urnetwork_contract_exhausted_payer_refusals_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))) * 60",
+          "refId": "A",
+          "legendFormat": "bucket {{payer_bucket}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum (rate(urnetwork_contract_exhausted_payer_refusals_total{env=\"$env\",instance!=\"\"}[$__rate_interval])) * 60",
+          "refId": "B",
+          "legendFormat": "all buckets"
+        }
+      ],
+      "description": "Escrow admission refusals for the payer's exhaustion (urnetwork_contract_exhausted_payer_refusals_total), by payer_bucket: a fixed hash of the payer network into 32 buckets, the same in every process. One payer's refusals fill one bucket; a fleet's spread over all 32. The five largest buckets and the total. The insufficient_balance cause of the contract failures panel counts the same refusals by cause, less the ones the degradation valve turned into zero-escrow contracts. A bucket holds one network or a few; the exhausted payers log line names the payer with the most refusals each minute as a log id."
+    },
+    {
+      "type": "timeseries",
+      "title": "\u00a74 exhaustion refusals: largest payer bucket share %",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 8,
+        "y": 309
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            }
+          },
+          "min": 0,
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "100 * max (sum by (payer_bucket) (rate(urnetwork_contract_exhausted_payer_refusals_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))) / (sum (rate(urnetwork_contract_exhausted_payer_refusals_total{env=\"$env\",instance!=\"\"}[$__rate_interval])) > 0)",
+          "refId": "A",
+          "legendFormat": "largest bucket %"
+        }
+      ],
+      "description": "The largest payer bucket's share of the exhaustion refusals. Out-of-data users spread over the 32 buckets, a few percent each; one payer out of balance takes most of its bucket, toward 100%. The ContractInsufficientBalanceSpike alert discounts this share: it fires on the refusals the other buckets make."
+    },
+    {
+      "type": "timeseries",
+      "title": "\u00a74 distinct payers refused for exhaustion (last minute, largest process)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 309
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (job) (urnetwork_contract_exhausted_payers{env=\"$env\",instance!=\"\"})",
+          "refId": "A",
+          "legendFormat": "{{job}}"
+        }
+      ],
+      "description": "urnetwork_contract_exhausted_payers: the distinct payer networks a process refused for their exhaustion in its last full minute, at most 65,536; the largest process by job. Processes see overlapping payers, so they are not summed. Hundreds of payers is out-of-data users; a handful with many refusals is one payer's clients."
     }
   ]
 }

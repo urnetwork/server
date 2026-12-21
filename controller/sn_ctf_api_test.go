@@ -24,6 +24,7 @@ import (
 	"github.com/holiman/uint256"
 	"gopkg.in/yaml.v3"
 
+	"github.com/urfoundation/sn/amendment"
 	snapi "github.com/urfoundation/sn/api"
 	"github.com/urfoundation/sn/ctf"
 
@@ -360,6 +361,78 @@ func TestSnCtfStateAfterAnEpochWithoutADraw(t *testing.T) {
 // The top: the roles not fully captured at last epoch's draw, by pot, then
 // code; both pots together for any; the seven uninhabited territories only when
 // asked; and the limit.
+// A version 3 entry caps each award (sn CAPTURETHEFLAG-DRAW-MIX.md), so a win
+// estimate is at most the next draw's award cap: a role whose slot and fifth
+// of its pot pass 5 α is estimated at 5 α, a role below it as before, and with
+// the cap unknown no estimate is given rather than an uncapped one.
+func TestSnCtfWinEstimateIsAtMostTheAwardCap(t *testing.T) {
+	view := snCtfTestView(t)
+	last := view.lastEpoch()
+	last.testPot(t, "is", snCtfRoleProvider).Out = snCtfTestRao(30_000_000_000)
+	extenders := last.testPot(t, "is", snCtfRoleExtender)
+	view.AwardCap = snCtfTestRao(5_000_000_000)
+	uncapped := last.SlotBase.Uint64() + 6_000_000_000
+	below := last.SlotBase.Uint64() + extenders.Out.Uint64()/snCtfRanks
+	if below >= 5_000_000_000 {
+		t.Fatalf("the extenders' estimate %d is not below the cap", below)
+	}
+
+	result := snCtfResultOf(view)
+	is := result.Countries[snCtfTestCountry(t, "is")]
+	if is.Providers.WinEstimate == nil || is.Providers.WinEstimate.Rao != 5_000_000_000 || is.Providers.WinEstimate.Alpha != "5.000000000" {
+		t.Fatalf("capped providers %+v, uncapped %d", is.Providers.WinEstimate, uncapped)
+	}
+	if is.Extenders.WinEstimate == nil || is.Extenders.WinEstimate.Rao != below {
+		t.Fatalf("extenders %+v, want %d", is.Extenders.WinEstimate, below)
+	}
+	if !strings.HasSuffix(result.Definitions.WinEstimate, "and at most the draw's award cap.") {
+		t.Fatalf("definition %q", result.Definitions.WinEstimate)
+	}
+
+	// no cap (a version 2 entry): the slot and the fifth
+	view.AwardCap = uint256.Int{}
+	if is := snCtfResultOf(view).Countries[snCtfTestCountry(t, "is")]; is.Providers.WinEstimate == nil || is.Providers.WinEstimate.Rao != uncapped {
+		t.Fatalf("uncapped providers %+v, want %d", is.Providers.WinEstimate, uncapped)
+	}
+
+	// the cap unknown: no estimate anywhere
+	view.AwardCap, view.AwardCapUnknown = snCtfTestRao(5_000_000_000), true
+	for _, country := range snCtfResultOf(view).Countries {
+		if country.Providers.WinEstimate != nil || country.Extenders.WinEstimate != nil {
+			t.Fatalf("%s: an estimate with the cap unknown", country.Code)
+		}
+	}
+}
+
+// The award cap the routes estimate with is the one the amendment entry in
+// force for the next draw states: 5 α under the launch's version 3 entry,
+// none under version 2 or before any entry, and unknown is an error. The
+// routes read what the entry states, so a server without the draw secret key
+// (as here) still estimates with the cap.
+func TestSnCtfAwardCapIsTheEntrysInForce(t *testing.T) {
+	resetCtfAmendments(t)
+	captureLedgerV2Alerts(t)
+	stCtfAmendmentSigner = func(uint64, uint16) (common.Address, bool) { return common.Address{}, false }
+	mixed, err := amendment.NewCaptureTheFlagMixed(945, 25, ctfTestNoId, 8, ctfTestCarry, 5).Line()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := ctfTestAmendmentConfig(ctfTestEntryLine(t, 6), mixed)
+	for epoch, want := range map[uint64]uint64{5: 0, 6: 0, 7: 0, 8: 5_000_000_000, 9: 5_000_000_000} {
+		if got, err := snCtfAwardCapOf(t.Context(), cfg, epoch); err != nil || got.Uint64() != want {
+			t.Fatalf("epoch %d: %s %v, want %d", epoch, got.Dec(), err, want)
+		}
+	}
+	// a pinned signer whose file cannot be read: unknown
+	stCtfAmendmentHolders.Clear()
+	stCtfAmendmentSigner = func(uint64, uint16) (common.Address, bool) { return common.Address{1}, true }
+	stCtfAmendmentUrl = "http://127.0.0.1:1/amendments.yml"
+	stCtfAmendmentStorer = func(*StConfig) amendment.Store { return &ctfTestAmendmentStore{} }
+	if _, err := snCtfAwardCapOf(t.Context(), cfg, 8); !errors.Is(err, amendment.ErrUnknown) {
+		t.Fatalf("unknown: %v", err)
+	}
+}
+
 func TestSnCtfTop(t *testing.T) {
 	view := snCtfTestView(t)
 	last := view.lastEpoch()

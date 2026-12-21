@@ -21,6 +21,13 @@ func TestEmailDkimKeysWarnsOfShortKeysOnly(t *testing.T) {
 		emailDkimWeakKeyClass + " main/email-dkim-keys/ur.io/w4g7i33vibzg67arjy7ydpmh3pvovx5q": "healthy",
 		emailDkimWeakKeyClass + " main/email-dkim-keys/ur.xyz/google":                          "healthy",
 		emailDkimWeakKeyClass + " main/email-dkim-keys/bringyour.com/google2048":               "healthy",
+		// the selectors emailauth.DefaultDomains gained on 2026-12-08
+		// (97b46323d, 4576b6ee9), whose records the fixture holds since c33c0bbda
+		emailDkimWeakKeyClass + " main/email-dkim-keys/bringyour.com/brevo1":                           "healthy",
+		emailDkimWeakKeyClass + " main/email-dkim-keys/bringyour.com/brevo2":                           "healthy",
+		emailDkimWeakKeyClass + " main/email-dkim-keys/bringyour.com/yhpfw3ktx2tkqw35kbtvdcv2xrg4flw5": "healthy",
+		emailDkimWeakKeyClass + " main/email-dkim-keys/updates.ur.io/brevo1":                           "healthy",
+		emailDkimWeakKeyClass + " main/email-dkim-keys/updates.ur.io/brevo2":                           "healthy",
 	}
 	if len(states) != len(want) {
 		t.Fatalf("states = %v, want %v", states, want)

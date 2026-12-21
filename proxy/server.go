@@ -224,6 +224,8 @@ const InternalHttpsPort = 8082
 const InternalApiPort = 8083
 const InternalWgPort = 8084
 
+// InternalOpenVpnPort is 8085 (openvpn_server.go).
+
 func DefaultProxySettings() *ProxySettings {
 	// HttpProxy interprets ProxyConnectTimeout as the first retry backoff and
 	// ProxyConnectBudget as the bound on all of a CONNECT's retries. Follow its
@@ -237,6 +239,7 @@ func DefaultProxySettings() *ProxySettings {
 		HttpPort:                 InternalHttpPort,
 		HttpsPort:                InternalHttpsPort,
 		WgPort:                   InternalWgPort,
+		OpenVpnPort:              InternalOpenVpnPort,
 		ProxyReadTimeout:         30 * time.Second,
 		ProxyWriteTimeout:        15 * time.Second,
 		ProxyIdleTimeout:         5 * time.Minute,
@@ -295,6 +298,8 @@ type ProxySettings struct {
 	HttpPort  int
 	HttpsPort int
 	WgPort    int
+	// udp and tcp, one number (openvpn_server.go)
+	OpenVpnPort int
 
 	ProxyReadTimeout         time.Duration
 	ProxyWriteTimeout        time.Duration
@@ -636,7 +641,9 @@ func (self *socks5Server) newSocksProxy() *proxy.SocksProxy {
 		if err != nil {
 			// a proxy whose last devices relayed nothing is refused as
 			// unused_reopen (proxy_device_unused_reopen.go), answered host
-			// unreachable
+			// unreachable; one whose one provider is offline as
+			// pinned_exit_offline (proxy_device_pinned_exit.go), answered
+			// network unreachable
 			return nil, newProxyDialError(proxyDeviceOpenReason(err), err)
 		}
 
@@ -861,6 +868,12 @@ func (self *httpServer) newHttpProxy() *proxy.HttpProxy {
 			var unusedReopen *proxyDeviceUnusedReopenRefusal
 			if errors.As(err, &unusedReopen) {
 				return nil, newProxyDialError(proxyDialReasonUnusedReopen, proxy.NewConnectRefusal(proxy.ConnectRefusalReset, err))
+			}
+			// answered 503 at once, with the reason in the body: the proxy's
+			// one provider is offline, and a retry within the budget would
+			// wait for it to its 504 (proxy_device_pinned_exit.go)
+			if proxyPinnedExitOffline(err) {
+				return nil, newProxyDialError(proxyDialReasonPinnedExitOffline, proxy.NewConnectRefusal(proxy.ConnectRefusalUnavailable, err))
 			}
 			return nil, newProxyDialError(proxyDeviceOpenReason(err), err)
 		}

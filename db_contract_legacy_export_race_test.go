@@ -65,6 +65,11 @@ func TestContractLegacyExportEpochsMatchTheArchiveFloor(t *testing.T) {
 			"no chain sync anchor":                      {chain.epochSql(1, ago(1), "finalized"), chain.epochSql(2, ago(2), "open")},
 			"the earliest of two deployments":           append(main(chain.rootSql(1, 2, 5, "finalized", true), chain.rowsSql(1, 5, false)), other.anchorSql(), other.epochSql(30, 6*testSnEpoch, "closed"), other.epochSql(31, 5*testSnEpoch, "open")),
 			"a deployment without an anchor of its own": append(main(chain.rootSql(1, 2, 5, "finalized", true), chain.rowsSql(1, 5, false)), other.epochSql(30, 6*testSnEpoch, "closed"), other.epochSql(31, 5*testSnEpoch, "open")),
+			"a missed epoch the next root covers":       testSnMissedEpoch(chain, ago, chain.rootSql(1, 2, 6, "finalized", true)),
+			"a missed epoch, the next root pending":     testSnMissedEpoch(chain, ago, chain.rootSql(1, 2, 6, "pending", false)),
+			"a missed epoch, its cover not recorded":    testSnMissedEpoch(chain, ago, chain.rootSql(1, 2, 6, "finalized", false), chain.rootSql(1, 3, 7, "finalized", true), chain.rowsSql(1, 7, false)),
+			"a missed epoch, a rebuild requested": testSnMissedEpoch(chain, ago,
+				`UPDATE st_ledger_v2_epoch_rows SET rebuild_requested_by = 'operator' WHERE epoch = 5`, chain.rootSql(1, 2, 6, "finalized", true)),
 		} {
 			connect.AssertEqual(t, testArchiveExec(ctx,
 				`DELETE FROM st_epoch`, `DELETE FROM st_chain_sync`, `DELETE FROM st_ledger_v2_activation`,

@@ -22,8 +22,9 @@ package controller
 //     run's row limit;
 //   - a record its amount and time already decide costs no chain read: no
 //     intent was quoted the amount, more than one was, the one quoted it was
-//     paid, made after the payment or expired before it, or its crypto
-//     invoice is credited, voided, refunded or holds a payment for sanctions
+//     paid, made after the payment or its amount's hold ended before it (a
+//     payment after the quote expired, inside the hold, is credited), or its
+//     crypto invoice is credited, voided, refunded or holds a payment for sanctions
 //     screening (solanaMemolessIntentOf). A payment of exactly a plan's price
 //     that no intent was quoted is matched by its price: the one intent of
 //     that price open when it was sent, its suffix left off (on Main, a
@@ -57,8 +58,10 @@ package controller
 //
 // Each record is its own step (paymentReconcileRun.isolatePurchase): a panic
 // in one is that record's error event, and the leg goes on. A dry run reads as
-// a real run does and records would_credit; it writes nothing else. A failed
-// read or credit is an error event, and the record is examined again next run.
+// a real run does and records would_credit; it writes nothing else. A chain
+// read that failed transiently is sent once more (paymentReconcileLegRpc). A
+// failed read or credit is an error event, and the record is examined again
+// next run.
 
 import (
 	"fmt"
@@ -117,7 +120,7 @@ func reconcileSolanaUnfulfilledByAmount(run *paymentReconcileRun) {
 	if !ok {
 		return
 	}
-	rpc := solanaChainRpcFor(rpcUrl)
+	rpc := newPaymentReconcileLegRpc(run, store, solanaChainRpcFor(rpcUrl), nil)
 	lookups := solanaChainLookupsFor(run)
 	memoGrace := max(settings.MemoGrace, 0)
 

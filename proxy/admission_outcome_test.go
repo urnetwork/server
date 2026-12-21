@@ -289,7 +289,7 @@ func TestProxyDialReasonsAreBounded(t *testing.T) {
 		proxyDialReasonNone, proxyDialReasonCredential, proxyDialReasonCallerAddress,
 		proxyDialReasonUnknownProxy, proxyDialReasonForbidden, proxyDialReasonCallerCheck,
 		proxyDialReasonNotInPlan, proxyDialReasonPlanCheck, proxyDialReasonDeviceOpen,
-		proxyDialReasonUnusedReopen,
+		proxyDialReasonUnusedReopen, proxyDialReasonPinnedExitOffline,
 		proxyDialReasonDeviceUnroutable, proxyDialReasonNoRoute, proxyDialReasonExitUnconfirmed,
 		proxyDialReasonDialReset, proxyDialReasonNoSuchHost, proxyDialReasonDialError,
 		proxyDialReasonOther,
@@ -300,6 +300,7 @@ func TestProxyDialReasonsAreBounded(t *testing.T) {
 		errProxyDeviceNotFound, errCallerNotAuthorized, errors.New("redis"),
 		&net.DNSError{IsNotFound: true}, errUniqueExitGateClosed, errors.New("tun"),
 		&proxyDeviceUnusedReopenRefusal{unusedCount: 2, retryAfter: 30 * time.Second},
+		errProxyPinnedExitOffline,
 	} {
 		for _, reason := range []string{proxyCallerCheckReason(err), proxyDeviceOpenReason(err), proxyTunDialReason(err), proxyDialReason(err)} {
 			if !bounded[reason] {

@@ -9,7 +9,6 @@ package model
 //	presence:
 //	  enabled: false            # the score export publishes its Online set and
 //	                            # the quarter-hour sampler runs
-//	  retention_epochs: 4       # samples kept after an epoch's census is built
 //	census:
 //	  enabled: false            # each epoch's census is built once its end is final
 //	  first_epoch: 7            # the first epoch whose census is built
@@ -18,7 +17,12 @@ package model
 //	                            # and every extender canary's network
 //	  object_retention_epochs: 8   # stored census objects kept, at least until a
 //	                               # finalized ledger covers their epoch
-//	  member_retention_epochs: 60
+//	  member_retention_epochs: 8   # census members kept, at least until a
+//	                               # finalized ledger covers their epoch
+//
+// An epoch's presence samples are deleted once its census is built (owner
+// 2026-12-12, "Short, deletable"): the census keeps what it decided of every
+// miner. A presence.retention_epochs that ctf.yml still sets is not read.
 
 import (
 	"strings"
@@ -30,15 +34,15 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// Retention when ctf.yml leaves it out: presence for four epochs after a
-// census; a census's stored objects for eight epochs, and never before a
-// finalized ledger covers its epoch (they also stay in the ledger object
-// store); and census members for sixty, more than the year a client's status
-// covers. A census itself, its counts and its exclusions are kept.
+// Retention when ctf.yml leaves it out: a census's stored objects for eight
+// epochs, and never before a finalized ledger covers its epoch (they also stay
+// in the ledger object store); and census members for eight (owner
+// 2026-12-12), and never before a finalized ledger covers their epoch either,
+// since a first build of the epoch is paid from their coldkeys. A census
+// itself, its counts and its exclusions are kept.
 const (
-	ctfDefaultPresenceRetentionEpochs = 4
-	ctfDefaultObjectRetentionEpochs   = 8
-	ctfDefaultMemberRetentionEpochs   = 60
+	ctfDefaultObjectRetentionEpochs = 8
+	ctfDefaultMemberRetentionEpochs = 8
 )
 
 // How long one read of ctf.yml decides. Turning presence or the census on or
@@ -46,8 +50,7 @@ const (
 const ctfConfigMaxAge = time.Minute
 
 type CtfPresenceConfig struct {
-	Enabled         bool   `yaml:"enabled"`
-	RetentionEpochs uint64 `yaml:"retention_epochs"`
+	Enabled bool `yaml:"enabled"`
 }
 
 type CtfCensusConfig struct {
@@ -69,12 +72,6 @@ type CtfDataConfig struct {
 // OwnNetworkIds are the networks the operator declares it controls.
 func (self *CtfDataConfig) OwnNetworkIds() []server.Id {
 	return self.ownNetworkIds
-}
-
-// PresenceRetentionEpochs is how many epochs of samples are kept after an
-// epoch's census.
-func (self *CtfDataConfig) PresenceRetentionEpochs() uint64 {
-	return ctfRetention(self.Presence.RetentionEpochs, ctfDefaultPresenceRetentionEpochs)
 }
 
 func (self *CtfDataConfig) ObjectRetentionEpochs() uint64 {

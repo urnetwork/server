@@ -30,6 +30,18 @@ type AuthWalletChallengeArgs struct {
 	Blockchain    *string `json:"blockchain,omitempty"`
 	// the operator the client means to sign in to (model.WalletAuthChallengeArgs)
 	Operator *string `json:"operator,omitempty"`
+	// "connect" asks for a subnet payout wallet challenge and "add" for a
+	// sign-in method add's, issued to the caller's network: the request must
+	// carry the network's bearer (AuthWalletChallengeWantsCaller). Any other
+	// value, or none, asks for a sign-in challenge.
+	Purpose *string `json:"purpose,omitempty"`
+}
+
+// Whether a challenge request is authenticated: only one for a subnet payout
+// wallet or a sign-in method add, which is issued to the caller's network. A
+// sign-in challenge reads no credential, so a stale token never refuses it.
+func AuthWalletChallengeWantsCaller(args AuthWalletChallengeArgs) bool {
+	return model.WalletAuthChallengeWantsCaller(args.Purpose)
 }
 
 type AuthWalletChallengeResult = model.WalletAuthChallengeResult
@@ -43,10 +55,16 @@ func AuthWalletChallenge(
 		return nil, model.MaxWalletAuthChallengeAttemptsError()
 	}
 
+	var networkId *server.Id
+	if AuthWalletChallengeWantsCaller(args) && clientSession.ByJwt != nil {
+		networkId = &clientSession.ByJwt.NetworkId
+	}
 	result := model.CreateWalletAuthChallenge(model.WalletAuthChallengeArgs{
 		WalletAddress: args.WalletAddress,
 		Blockchain:    args.Blockchain,
 		Operator:      args.Operator,
+		Purpose:       args.Purpose,
+		NetworkId:     networkId,
 	}, clientSession.Ctx)
 
 	success := result.Error == nil
@@ -209,9 +227,10 @@ func authVerifySendResult(
 
 type authVerifyCreateCodeFunction func(model.AuthVerifyCreateCodeArgs, *session.ClientSession) (*model.AuthVerifyCreateCodeResult, error)
 
-// Creates a verification code and sends it. A rate-limit refusal and a send
-// failure come back in the result `Error`, never dropped: the caller must not
-// tell the user a code was sent. Other errors are returned as errors.
+// Sends a verification code: the address's live code again, or a new one
+// (model.AuthVerifyCreateCode). A rate-limit refusal and a send failure come
+// back in the result `Error`, never dropped: the caller must not tell the user
+// a code was sent. Other errors are returned as errors.
 func authVerifySend(
 	verifySend AuthVerifySendArgs,
 	clientSession *session.ClientSession,
@@ -394,10 +413,11 @@ const passwordResetSendFailedMessage = "The password reset code could not be sen
 
 type authPasswordResetCreateCodeFunction func(model.AuthPasswordResetCreateCodeArgs, *session.ClientSession) (*model.AuthPasswordResetCreateCodeResult, error)
 
-// Creates a password reset code and sends it. A rate-limit refusal and a send
-// failure come back in the result `Error` with the verify send codes, never
-// dropped: the caller must not tell the user a code was sent. Other errors are
-// returned as errors.
+// Sends a password reset code: the address's live code again, or a new one
+// (model.AuthPasswordResetCreateCode). A rate-limit refusal and a send failure
+// come back in the result `Error` with the verify send codes, never dropped:
+// the caller must not tell the user a code was sent. Other errors are returned
+// as errors.
 func authPasswordReset(
 	reset AuthPasswordResetArgs,
 	clientSession *session.ClientSession,

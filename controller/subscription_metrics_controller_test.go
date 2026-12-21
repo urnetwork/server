@@ -430,7 +430,8 @@ func requireSubscriptionMetricsGeneration(
 	// to the 152 of four stores, and the active trials 21 (seven stores by
 	// three plans); bittensor, bitcoin and ethereum add 29 samples and 3 trial
 	// series each (96), and gamma 32 more; the received payments not credited
-	// add a count and an oldest age for each of eight rails (16); the past-due
+	// add a count and an oldest age for each of nine rails, x402 the ninth
+	// (18); the past-due
 	// accounts one per store and deduplicated (11), and Stripe's failed
 	// renewals one open count and four reasons by three windows (13); the
 	// revenue 121: the forecast and recurring revenue by eleven stores and
@@ -441,8 +442,8 @@ func requireSubscriptionMetricsGeneration(
 	// error) and the error runs by the ten tracked stores, x402 and gift by
 	// three windows (108); and the App Store Family Sharing grants, the
 	// accounts and the grants started by three windows (4)
-	if len(metrics) != 633 {
-		t.Fatalf("collected metrics = %d, want 633 bounded samples", len(metrics))
+	if len(metrics) != 635 {
+		t.Fatalf("collected metrics = %d, want 635 bounded samples", len(metrics))
 	}
 	for _, metric := range metrics {
 		var dtoMetric dto.Metric

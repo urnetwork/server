@@ -1,13 +1,14 @@
 package controller
 
 // st_ctf_amendment.go — E_c and the capture the flag terms (sn
-// CAPTURETHEFLAG.md §2.4): the signed settlement amendment entry v2 in force
-// for an epoch, read with sn/amendment. A deployment with a pinned signer reads
-// the published file (amendment.URL) verified against it and keeps the last
-// verified copy in the blob store, so a restart does not depend on the site; one
-// without (testnet) has no signed entries, and only the configured lines stand
-// in (st.yml ctf.amendment_lines). The entries in force being unknown is never
-// read as "not in force": a live step that cannot tell waits and alerts.
+// CAPTURETHEFLAG.md §2.4): the signed settlement amendment entry, v2 or v3
+// (CAPTURETHEFLAG-DRAW-MIX.md), in force for an epoch, read with
+// sn/amendment. A deployment with a pinned signer reads the published file
+// (amendment.URL) verified against it and keeps the last verified copy in the
+// blob store, so a restart does not depend on the site; one without (testnet)
+// has no signed entries, and only the configured lines stand in (st.yml
+// ctf.amendment_lines). The entries in force being unknown is never read as
+// "not in force": a live step that cannot tell waits and alerts.
 
 import (
 	"context"
@@ -156,6 +157,22 @@ func stCtfAmendmentFile(ctx context.Context, cfg *StConfig) (file *amendment.Fil
 // unknown file, or a last copy without the entry while the published file
 // cannot be read, is an error wrapping amendment.ErrUnknown.
 func stCtfInForce(ctx context.Context, cfg *StConfig, epoch uint64) (*amendment.Entry, error) {
+	entry, err := stCtfEntryAt(ctx, cfg, epoch)
+	if err != nil || entry == nil {
+		return nil, err
+	}
+	if err := stCtfCheckTerms(cfg, entry); err != nil {
+		stCtfAlert(cfg, StCtfAlertAmendment, fmt.Sprintf("epoch %d", epoch), "%s", err)
+		return nil, err
+	}
+	return entry, nil
+}
+
+// stCtfEntryAt returns the capture the flag entry in force for an epoch, nil
+// when none is, as stCtfInForce does but without checking its terms against
+// what this server builds: what the entry states, for readers such as the
+// routes' estimates. Unknown is an error wrapping amendment.ErrUnknown.
+func stCtfEntryAt(ctx context.Context, cfg *StConfig, epoch uint64) (*amendment.Entry, error) {
 	file, stale, err := stCtfAmendmentFile(ctx, cfg)
 	if err != nil {
 		return nil, err
@@ -173,20 +190,15 @@ func stCtfInForce(ctx context.Context, cfg *StConfig, epoch uint64) (*amendment.
 		// An older copy may predate the entry: unknown, never "not in force".
 		return nil, fmt.Errorf("%w: the published file could not be read, and the last verified copy has no capture the flag entry for epoch %d", amendment.ErrUnknown, epoch)
 	}
-	if entry == nil {
-		return nil, nil
-	}
-	if err := stCtfCheckTerms(cfg, entry); err != nil {
-		stCtfAlert(cfg, StCtfAlertAmendment, fmt.Sprintf("epoch %d", epoch), "%s", err)
-		return nil, err
-	}
 	return entry, nil
 }
 
-// stCtfCheckTerms refuses an entry whose terms package ctf does not build, or
-// whose carry differs from the configured carry. Only chain, sn, no, the first
-// epoch and the carry vary between valid lines (sn/amendment), so these checks
-// guard a later grammar against a server that predates it.
+// stCtfCheckTerms refuses an entry whose terms package ctf does not build,
+// whose carry differs from the configured carry, or that mixes the draw while
+// this server has no draw secret key to commit and reveal its secrets with
+// (st_ctf_draw_secret.go). Only chain, sn, no, the first epoch, the carry and
+// a version 3 entry's award cap vary between valid lines (sn/amendment), so
+// these checks guard a later grammar against a server that predates it.
 func stCtfCheckTerms(cfg *StConfig, entry *amendment.Entry) error {
 	terms := entry.Ctf
 	switch {
@@ -208,6 +220,8 @@ func stCtfCheckTerms(cfg *StConfig, entry *amendment.Entry) error {
 		return fmt.Errorf("%w: no carry contract", errStCtfTerms)
 	case cfg.Ctf.CarryAddress != (common.Address{}) && cfg.Ctf.CarryAddress != terms.Carry:
 		return fmt.Errorf("%w: carry %s, configured %s", errStCtfTerms, terms.Carry.Hex(), cfg.Ctf.CarryAddress.Hex())
+	case terms.MixedDraw && len(cfg.Ctf.DrawSecretKey) != stCtfDrawSecretKeyBytes:
+		return fmt.Errorf("%w: %w", errStCtfTerms, errStCtfNoDrawSecretKey)
 	}
 	return nil
 }

@@ -36,7 +36,7 @@ func TestEgressProbeDashboardChartsUrlDnsByResolver(t *testing.T) {
 			"sum by (resolver, outcome) (rate(" + metric + "{" + selector + "}[$__rate_interval])) * 60",
 			[]string{"answer", "beaten", "timeout", "reset", "unsent", "error", "empty", "plain", "other", "none", "url_probe_evidence.dns"}},
 		{"resolver failure share by country (1h, top 15)", "percentunit",
-			"topk(15, (" + failed + " / clamp_min(" + tried + ", 1)) and " + tried + " >= 100)",
+			"topk(15, " + failed + " / (" + tried + " >= 100))",
 			[]string{"timeout, reset or error", "beaten", "unsent", "under 100 attempts"}},
 	} {
 		panels := []testPanel{}
@@ -55,7 +55,8 @@ func TestEgressProbeDashboardChartsUrlDnsByResolver(t *testing.T) {
 		if panel.FieldConfig.Defaults.Unit != c.unit {
 			t.Errorf("panel %q shows %q, want %q", c.title, panel.FieldConfig.Defaults.Unit, c.unit)
 		}
-		if len(panel.Targets) != 1 || panel.Targets[0].Expr != c.expr {
+		// a recorded read stands for the raw query it records
+		if len(panel.Targets) != 1 || rawEquivalent(panel.Targets[0].Expr) != c.expr {
 			t.Errorf("panel %q reads %+v, want %s", c.title, panel.Targets, c.expr)
 		}
 		for _, word := range c.words {

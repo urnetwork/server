@@ -297,9 +297,17 @@ func DefaultSubscriptionMetricsSettings() *SubscriptionMetricsSettings {
 // The gamma rail of the uncredited payments: Pay with Gamma's charges.
 const SubscriptionMetricsRailGamma = "gamma"
 
+// The x402 rail of the uncredited payments: x402 settlements the purchase
+// could not grant (settled_not_granted, settlement_pending).
+const SubscriptionMetricsRailX402 = SubscriptionMarketX402
+
 // The closed rail label set of the uncredited payments: every crypto asset
-// (USDC on Solana is usdc_solana), and gamma.
-var subscriptionMetricsUncreditedRails = append(append([]string{}, CryptoAssets...), SubscriptionMetricsRailGamma)
+// (USDC on Solana is usdc_solana), gamma and x402.
+var subscriptionMetricsUncreditedRails = append(
+	append([]string{}, CryptoAssets...),
+	SubscriptionMetricsRailGamma,
+	SubscriptionMetricsRailX402,
+)
 
 // The rails of the uncredited payments, a new slice on every call.
 func SubscriptionMetricsUncreditedRails() []string {
@@ -314,11 +322,23 @@ func SubscriptionMetricsUncreditedRails() []string {
 //     aged from its on-chain time. Dust ($3, UncreditedSolanaDustUsd) is not
 //     a purchase and is not counted: on Main a dust transfer recorded months
 //     earlier kept the uncredited payments alert firing with nothing anyone
-//     could credit;
+//     could credit. A payment the owner returned by hand (the returned
+//     reason, bringyourctl crypto return) is not counted either;
 //   - each crypto rail coin: a receipt not credited (in the mempool, in a
-//     block, or held for review), aged from when the scanner first saw it;
+//     block, or held for review), aged from when the scanner first saw it. A
+//     receipt the owner returned (returned) is not held;
 //   - gamma: a charge our spend took whose intent is neither credited nor
-//     voided, aged from the spend.
+//     voided, aged from the spend;
+//   - x402: a settle transaction whose grant failed (settled_not_granted) or
+//     that the facilitator broadcast and could not confirm
+//     (settlement_pending), that no resolving event of the reconciler's
+//     (PaymentReconcileSettledNotGrantedResolvingActions,
+//     PaymentReconcileSettlementPendingResolvingActions) resolves yet, aged
+//     from its first unresolved record. A pending one may not have moved the
+//     money: the reconciler grants it once the chain confirms it, resolves it
+//     when the chain fails it, and records it for support
+//     (credit_unfulfillable) once the chain has not shown it for its max age,
+//     which moves it to the unfulfillable count.
 //
 // Only rails and counts leave PostgreSQL.
 var subscriptionMetricsUncreditedQuery = `
@@ -328,6 +348,7 @@ WITH received AS (
            COALESCE(unfulfilled.transaction_time, unfulfilled.record_time) AS received_at
     FROM solana_unfulfilled_payment unfulfilled
     WHERE $3 <= unfulfilled.token_amount_usd
+      AND unfulfilled.reason <> '` + SolanaUnfulfilledReasonReturned + `'
     UNION ALL
     SELECT receipt.asset::text, receipt.first_seen_at
     FROM crypto_payment_receipt receipt
@@ -340,6 +361,27 @@ WITH received AS (
       AND charge.resolved_at IS NOT NULL
       AND intent.credited_at IS NULL
       AND intent.voided_at IS NULL
+    UNION ALL
+    SELECT ` + subscriptionMetricsSqlList([]string{SubscriptionMetricsRailX402}) + `::text, min(event.event_time)
+    FROM payment_reconciliation_event event
+    WHERE event.store = ` + subscriptionMetricsSqlList([]string{SubscriptionMarketX402}) + `
+      AND event.action IN (` + subscriptionMetricsSqlList([]string{PaymentReconcileActionSettledNotGranted, PaymentReconcileActionSettlementPending}) + `)
+      AND event.evidence IS NOT NULL
+      AND NOT event.dry_run
+      AND NOT EXISTS (
+          SELECT 1
+          FROM payment_reconciliation_event resolved
+          WHERE resolved.store = event.store
+            AND resolved.evidence = event.evidence
+            AND NOT resolved.dry_run
+            AND (
+                (event.action = ` + subscriptionMetricsSqlList([]string{PaymentReconcileActionSettledNotGranted}) + `
+                 AND resolved.action IN (` + subscriptionMetricsSqlList(paymentReconcileSettledNotGrantedResolvingActions) + `))
+                OR (event.action = ` + subscriptionMetricsSqlList([]string{PaymentReconcileActionSettlementPending}) + `
+                    AND resolved.action IN (` + subscriptionMetricsSqlList(paymentReconcileSettlementPendingResolvingActions) + `))
+            )
+      )
+    GROUP BY event.evidence
 )
 SELECT rail,
        count(*)::bigint,
@@ -671,7 +713,11 @@ ORDER BY store, plan
 //     A credit made by hand outside the store's path (a manual grant) leaves
 //     the object counted until its last record leaves the window. The x402
 //     settlements and gift checkout sessions have no such ledger and count
-//     while recorded.
+//     while recorded. An x402 record is a settlement for a network that is
+//     gone or named nowhere, or a settlement_pending transaction the chain
+//     never showed within the reconciler's max age (reason
+//     settlement_unconfirmed), recorded once for support: it may have moved
+//     the money under another transaction.
 //
 // Every read of the event table is a range of its (store, action,
 // event_time) index inside the 30-day window, and the credit probes run once
@@ -813,9 +859,24 @@ LEFT JOIN subscription_renewal renewal
 GROUP BY metric_window.window_name
 `
 
-const subscriptionMetricsDataPackQuery = `
+// The data packs fulfilled, by when each was made ($1 now, $2-$4 the rolling
+// windows' starts, and all time): the paid data codes, and the paid data
+// balances no code made (the ledgers of the balance code note further up). A
+// refunded pack is no fulfilment: a code voided (by a refund, a dispute, or a
+// payment that left the chain: its cancel_time), and a balance a crypto
+// refund covers (its refunded_balance event, AddCryptoRefundMarkersInTx), a
+// pack's own or a redeemed code's, whether the refund ended it or it was over
+// already.
+var subscriptionMetricsDataPackQuery = `
 /* subscription-metrics-data-packs */
-WITH fulfillment AS MATERIALIZED (
+WITH refunded_balance AS MATERIALIZED (
+    SELECT DISTINCT event.evidence AS refunded_balance_id
+    FROM payment_reconciliation_event event
+    WHERE event.store IN (` + subscriptionMetricsSqlList(SubscriptionOneTimeCryptoMarkets) + `)
+      AND event.action = '` + PaymentReconcileActionRefundedBalance + `'
+      AND NOT event.dry_run
+      AND event.evidence IS NOT NULL
+), fulfillment AS MATERIALIZED (
     SELECT 'balance_code'::text AS source,
            create_time AS fulfilled_at,
            balance_byte_count::bigint AS byte_count
@@ -823,6 +884,12 @@ WITH fulfillment AS MATERIALIZED (
     WHERE 0 < net_revenue_nano_cents
       AND 0 < balance_byte_count
       AND purchase_event_id <> ''
+      AND cancel_time IS NULL
+      AND NOT EXISTS (
+          SELECT 1
+          FROM refunded_balance
+          WHERE refunded_balance.refunded_balance_id = transfer_balance_code.redeem_balance_id::text
+      )
     UNION ALL
     SELECT 'direct_balance',
            transfer_balance.start_time,
@@ -835,6 +902,11 @@ WITH fulfillment AS MATERIALIZED (
           SELECT 1
           FROM transfer_balance_code
           WHERE transfer_balance_code.redeem_balance_id = transfer_balance.balance_id
+      )
+      AND NOT EXISTS (
+          SELECT 1
+          FROM refunded_balance
+          WHERE refunded_balance.refunded_balance_id = transfer_balance.balance_id::text
       )
 ), metric_window(window_name, since_time) AS (
     VALUES

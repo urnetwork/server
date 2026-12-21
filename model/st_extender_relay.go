@@ -19,9 +19,10 @@
 // about one contract in two hundred has an extender party (11,360 party rows in
 // an hour on Main on 2026-11-16). So this walks contract_extender by its create time
 // index, in slices of a settings' span, each slice one short read-only
-// statement joined to transfer_contract by its primary key (about 11k probes
-// and 3 s an hour of contracts on Main on 2026-11-16, about 9 minutes for an
-// epoch and its lookback), and keeps a contract only when its close falls in
+// statement, without JIT (stEpochExtenderRelaySliceJitSql), joined to
+// transfer_contract by its primary key (about 11k probes and 3 s an hour of
+// contracts on Main on 2026-11-16, about 9 minutes for an epoch and its
+// lookback), and keeps a contract only when its close falls in
 // the earning window. A contract is created before it closes, so the walk
 // starts the settings' lookback before the window opens, and a contract created
 // earlier than that and closed in the window adds no relay bytes: of 1,957
@@ -40,6 +41,8 @@ import (
 	"math"
 	"slices"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/urnetwork/glog"
 
@@ -120,6 +123,9 @@ func (self *stEpochRelayReader) add(row *stEpochUsageRow, snapshot *contractUsag
 	if row.originNetworkId == nil {
 		return fmt.Errorf("subnet contract %s has usage shares but no usage origin", row.contractId)
 	}
+	if err := stEpochUnlinkedOriginError(row); err != nil {
+		return err
+	}
 	if row.createTime == nil {
 		return fmt.Errorf("subnet contract %s has usage shares but no create time", row.contractId)
 	}
@@ -183,10 +189,24 @@ const stEpochExtenderRelaySql = `
 	ORDER BY contract_extender.contract_id, contract_extender.client_id
 `
 
+// A relay slice's statement runs without JIT compilation, set in its own
+// transaction only, so the maintenance session keeps its own setting. The
+// join reads contract_extender and transfer_contract, 25 partitions each on
+// Main, so its plan has about 1,400 functions to compile, and an hour's slice
+// costs about a million, past jit_optimize_above_cost. On Main on 2026-12-17
+// the heaviest hour of epoch 9's walk (69.5k parties) ran 2.4 s warm with JIT,
+// which compiled for 10.6 s of CPU over the leader and its parallel workers,
+// and 0.25 s without; the B-24h shadow close of epoch 10 spent 1,286 s of its
+// 1,518 s build in the walks of epochs 9 and 10. The epoch usage read keeps
+// JIT: an hour's slice there holds millions of rows, and JIT's faster rows
+// about repay its compile of about 4 s a slice.
+const stEpochExtenderRelaySliceJitSql = `SET LOCAL jit = off`
+
 // Reads the relay bytes of the contracts created in [createStart, createEnd)
 // that closed in [windowStart, windowEnd) into reader, which it resets first,
-// in one read-only statement on a maintenance connection. A row the usage read
-// would refuse is refused here too, as an stEpochUsageRefusal.
+// in one read-only statement of its own transaction on a maintenance
+// connection, without JIT (stEpochExtenderRelaySliceJitSql). A row the usage
+// read would refuse is refused here too, as an stEpochUsageRefusal.
 func readStEpochExtenderRelaySlice(
 	ctx context.Context,
 	reader *stEpochRelayReader,
@@ -199,7 +219,18 @@ func readStEpochExtenderRelaySlice(
 	server.MaintenanceDb(ctx, func(conn server.PgConn) {
 		// a rerun of the callback on a new connection reads from nothing
 		reader.relay, returnErr = StEpochExtenderRelay{ClientIdRelayBytes: map[server.Id]ByteCount{}}, nil
-		rows, err := conn.Query(ctx, stEpochExtenderRelaySql, createStart, createEnd, windowStart, windowEnd)
+		tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		if err != nil {
+			returnErr = fmt.Errorf("read epoch extender relay: %w", err)
+			return
+		}
+		// read only, so a rollback ends it
+		defer tx.Rollback(context.WithoutCancel(ctx))
+		if _, err := tx.Exec(ctx, stEpochExtenderRelaySliceJitSql); err != nil {
+			returnErr = fmt.Errorf("read epoch extender relay: %w", err)
+			return
+		}
+		rows, err := tx.Query(ctx, stEpochExtenderRelaySql, createStart, createEnd, windowStart, windowEnd)
 		if err != nil {
 			returnErr = fmt.Errorf("read epoch extender relay: %w", err)
 			return

@@ -169,17 +169,17 @@ func redisGrantCounterHeld(err error) bool {
 // payers or balances. Reservations are pending until the request's contract
 // transaction has joined.
 func selectRedisTransferBalances(ctx context.Context, admission *redisContractAdmission, reservation *redisPendingReservation,
-	payerNetworkId, payerClientId server.Id, requested ByteCount) ([]*TransferEscrowBalance, Priority, error) {
+	payerNetworkId, payerClientId server.Id, requested ByteCount) ([]*TransferEscrowBalance, error) {
 	limits, ok := ctx.Value(redisGrantSelectionContextKey{}).(redisGrantSelectionLimits)
 	if !ok {
 		var err error
 		limits, err = configuredRedisGrantSelectionLimits()
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 	}
 	if err := limits.validate(); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	now := server.NowUtc()
 	rowsRead := 0
@@ -207,13 +207,12 @@ func selectRedisTransferBalances(ctx context.Context, admission *redisContractAd
 			// payer's first in the hold (runRedisContractAdmission)
 			admission.noteProvenExhaustion(payerNetworkId)
 			redisContractReservationResults.WithLabelValues("exhaustion-proof", "proven").Inc()
-			return nil, 0, fmt.Errorf("%w (%d).", errRedisReservationInsufficient, room)
+			return nil, fmt.Errorf("%w (%d).", errRedisReservationInsufficient, room)
 		}
 		// the census decides this payer's requests for the hold
 		exhaustedRedisPayers.noteUnproven(payerNetworkId, time.Now())
 		redisContractReservationResults.WithLabelValues("exhaustion-proof", "unproven").Inc()
 	}
-	var priority Priority
 	remaining := requested
 	var held error
 	heldBalanceIds := map[server.Id]bool{}
@@ -274,9 +273,6 @@ func selectRedisTransferBalances(ctx context.Context, admission *redisContractAd
 			return false, errors.New("whole-grant Redis reservation returned partial authority")
 		}
 		selected = append(selected, &TransferEscrowBalance{BalanceId: balance.balanceId, BalanceByteCount: amount})
-		if balance.paid {
-			priority += PaidPriority
-		}
 		remaining -= amount
 		warn()
 		return remaining == 0, nil
@@ -308,7 +304,7 @@ func selectRedisTransferBalances(ctx context.Context, admission *redisContractAd
 			count = proberGrantExtendedCount
 		}
 		if limits.MaxRows-rowsRead < count {
-			return nil, 0, capacity()
+			return nil, capacity()
 		}
 		raw := 0
 		readRedisGrants(ctx, func(query server.PgCanQuery) {
@@ -357,7 +353,7 @@ func selectRedisTransferBalances(ctx context.Context, admission *redisContractAd
 				probe.observe(ctx, attempts[index:])
 				done, err := reserve(balance, true)
 				if err != nil {
-					return nil, 0, err
+					return nil, err
 				}
 				if done {
 					if internal {
@@ -367,7 +363,7 @@ func selectRedisTransferBalances(ctx context.Context, admission *redisContractAd
 						}
 					}
 					exhaustedRedisPayers.forget(payerNetworkId, time.Now())
-					return selected, priority, nil
+					return selected, nil
 				}
 			}
 		}
@@ -391,10 +387,10 @@ func selectRedisTransferBalances(ctx context.Context, admission *redisContractAd
 		var cursor *escrowTransferBalance
 		for {
 			if err := ctx.Err(); err != nil {
-				return nil, 0, err
+				return nil, err
 			}
 			if rowsRead == limits.MaxRows || len(selected) == limits.MaxSelected {
-				return nil, 0, capacity()
+				return nil, capacity()
 			}
 			count := min(redisGrantPageRows, limits.MaxRows-rowsRead)
 			sql := escrowTransferBalanceSql + phase
@@ -423,16 +419,16 @@ func selectRedisTransferBalances(ctx context.Context, admission *redisContractAd
 			for index, balance := range page {
 				cursor, last = balance, balance.balanceId
 				if len(selected) == limits.MaxSelected {
-					return nil, 0, capacity()
+					return nil, capacity()
 				}
 				probe.observe(ctx, page[index:])
 				done, err := reserve(balance, false)
 				if err != nil {
-					return nil, 0, err
+					return nil, err
 				}
 				if done {
 					exhaustedRedisPayers.forget(payerNetworkId, time.Now())
-					return selected, priority / Priority(len(selected)), nil
+					return selected, nil
 				}
 			}
 			if len(page) < count {
@@ -443,19 +439,19 @@ func selectRedisTransferBalances(ctx context.Context, admission *redisContractAd
 	}
 	// the census is complete: every phase read to its end
 	if held != nil {
-		return nil, 0, fmt.Errorf("Redis grant funding incomplete because a counter remains unknown: %w", held)
+		return nil, fmt.Errorf("Redis grant funding incomplete because a counter remains unknown: %w", held)
 	}
 	// Only a complete bounded census can authorize shrink-to-fit. A
 	// capacity refusal or unknown counter is not proof of less funding.
 	if _, ok := grantTransferEscrowByteCount(requested, requested-remaining); ok && len(selected) != 0 {
 		exhaustedRedisPayers.forget(payerNetworkId, time.Now())
-		return selected, priority / Priority(len(selected)), nil
+		return selected, nil
 	}
 	// The internal prober keeps its census and selection outcomes.
 	if !internal {
 		exhaustedRedisPayers.note(payerNetworkId, time.Now())
 	}
-	return nil, 0, fmt.Errorf("%w (%d).", errRedisReservationInsufficient, requested-remaining)
+	return nil, fmt.Errorf("%w (%d).", errRedisReservationInsufficient, requested-remaining)
 }
 
 // A blocked endpoint, or the wait for the transaction, can outlive a grant.

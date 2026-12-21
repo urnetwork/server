@@ -105,6 +105,8 @@ func registry() []specEndpoint {
 		{"POST", "/network/remove-client", rt(model.RemoveNetworkClientArgs{}), rt(model.RemoveNetworkClientResult{})},
 		{"GET", "/network/clients", nil, rt(model.NetworkClientsResult{})},
 		{"POST", "/network/proxy/wg-config", rt(model.ProxyWgConfigArgs{}), rt(model.ProxyWgConfigResult{})},
+		{"POST", "/network/proxy/openvpn-profile", rt(model.ProxyOpenVpnProfileArgs{}), rt(model.ProxyOpenVpnProfileResult{})},
+		{"POST", "/network/proxy/openvpn-profile/revoke", rt(model.ProxyOpenVpnRevokeArgs{}), rt(model.ProxyOpenVpnRevokeResult{})},
 		{"GET", "/network/client-exit", nil, rt(model.ClientExitResult{})},
 		{"POST", "/network/client-exit", rt(model.ClientExitArgs{}), rt(model.ClientExitResult{})},
 		{"POST", "/network/client-exit/rotate", rt(model.ClientExitRotateArgs{}), rt(model.ClientExitResult{})},
@@ -240,7 +242,7 @@ func registry() []specEndpoint {
 		{method: "POST", path: "/pay/crypto/intent", argType: rt(controller.CreateCryptoPaymentIntentArgs{}), resultType: rt(controller.CryptoPaymentIntentResult{})},
 		{method: "POST", path: "/pay/data/crypto-intent", argType: rt(controller.CreateDataCryptoPaymentIntentArgs{}), resultType: rt(controller.CryptoPaymentIntentResult{})},
 		{method: "POST", path: "/pay/crypto/status", argType: rt(controller.CryptoPaymentStatusArgs{}), resultType: rt(controller.CryptoPaymentStatusResult{})},
-		{method: "POST", path: "/pay/crypto/requote", argType: rt(controller.CryptoPaymentStatusArgs{}), resultType: rt(controller.CryptoPaymentIntentResult{})},
+		{method: "POST", path: "/pay/crypto/requote", argType: rt(controller.CryptoPaymentRequoteArgs{}), resultType: rt(controller.CryptoPaymentIntentResult{})},
 		{method: "POST", path: "/pay/crypto/quote", argType: rt(controller.CryptoPaymentQuoteArgs{}), resultType: rt(controller.CryptoPaymentQuoteResult{})},
 		// gift codes (controller/gift_*_controller.go, mmm/GIFTOFPRIVACY.md §10.2)
 		{method: "GET", path: "/pay/gift/config", argType: nil, resultType: rt(controller.GiftConfigResult{})},
@@ -248,6 +250,7 @@ func registry() []specEndpoint {
 		{method: "POST", path: "/pay/gift/crypto-intent", argType: rt(controller.GiftCryptoIntentArgs{}), resultType: rt(controller.GiftCryptoIntentResult{})},
 		{method: "POST", path: "/pay/gift/gamma-intent", argType: rt(controller.GiftGammaIntentArgs{}), resultType: rt(controller.GiftGammaIntentResult{})},
 		{method: "POST", path: "/pay/gift/gamma-cancel", argType: rt(controller.GiftOrderStatusArgs{}), resultType: rt(controller.GiftGammaCancelResult{})},
+		{method: "GET", path: "/pay/gift/gamma-orders", argType: nil, resultType: rt(controller.GiftGammaOrdersResult{})},
 		{method: "POST", path: "/pay/gift/order", argType: rt(controller.GiftOrderStatusArgs{}), resultType: rt(controller.GiftOrderStatusResult{})},
 		{method: "POST", path: "/pay/gift/check-code", argType: rt(controller.GiftCheckCodeArgs{}), resultType: rt(controller.GiftCheckCodeResult{})},
 		{method: "POST", path: "/pay/alchemy", argType: rt(controller.AlchemyWebhookArgs{}), resultType: rt(controller.AlchemyWebhookResult{})},
@@ -795,6 +798,7 @@ func TestSpecRoutesImplemented(t *testing.T) {
 
 	specKeys := map[string]bool{}
 	var missing []string
+	var plannedRouted []string
 	for path, methodsAny := range spec.paths {
 		for method := range asMap(methodsAny) {
 			switch method {
@@ -804,14 +808,18 @@ func TestSpecRoutesImplemented(t *testing.T) {
 			}
 			key := strings.ToUpper(method) + " " + normalizePath(path)
 			specKeys[key] = true
-			if !implKeys[key] {
-				// An operation the spec marks `x-status: planned` documents a
-				// route that a later change lands; it is logged, not failed,
-				// so the spec can lead the implementation by one deploy.
-				if asMap(asMap(methodsAny)[method])["x-status"] == "planned" {
-					t.Logf("spec endpoint %q is planned (x-status) and not yet in Routes()", key)
-					continue
-				}
+			// An operation the spec marks `x-status: planned` documents a
+			// route that a later change lands; until then it is logged, not
+			// failed, so the spec can lead the implementation by one deploy.
+			// Once the route is served the marker is stale, and fails.
+			planned := asMap(asMap(methodsAny)[method])["x-status"] == "planned"
+			switch {
+			case implKeys[key] && planned:
+				plannedRouted = append(plannedRouted, key)
+			case implKeys[key]:
+			case planned:
+				t.Logf("spec endpoint %q is planned (x-status) and not yet in Routes()", key)
+			default:
 				missing = append(missing, key)
 			}
 		}
@@ -820,6 +828,10 @@ func TestSpecRoutesImplemented(t *testing.T) {
 	sort.Strings(missing)
 	for _, k := range missing {
 		t.Errorf("spec endpoint %q has no matching route in Routes()", k)
+	}
+	sort.Strings(plannedRouted)
+	for _, k := range plannedRouted {
+		t.Errorf("spec endpoint %q is marked x-status: planned but Routes() serves it: remove its x-status: planned marker from connect api/bringyour.yml", k)
 	}
 
 	undocumented := undocumentedRoutes(implKeys, specKeys, specOperationKeys(loadCompetitionSpec(t)), specOperationKeys(loadOperatorSpec(t)))
@@ -1015,30 +1027,12 @@ func TestOperatorSpecSecurity(t *testing.T) {
 	}
 }
 
+// The sim-latency competition ended on 2026-12-21; only its published v2
+// round results are still served.
 func competitionRegistry() []specEndpoint {
 	return []specEndpoint{
-		{"GET", "/competition/healthz", nil, rt(controller.HealthResult{})},
-		{"GET", "/competition/readyz", nil, rt(controller.ReadinessResult{})},
-		{"GET", "/competition/info", nil, rt(controller.InfoResult{})},
-		{"GET", "/competition/leaderboard", nil, rt(controller.SeasonLeaderboardResult{})},
-		{"POST", "/competition/generate-staging-round", nil, rt(controller.RoundResult{})},
-		{"POST", "/competition/close-staging-round", nil, rt(controller.RoundResult{})},
-		{"POST", "/competition/generate-round", rt(controller.GenerateRoundArgs{}), rt(controller.RoundResult{})},
-		{"GET", "/competition/round/{roundId}/providers.yml", nil, nil},
-		{"POST", "/competition/score", rt(controller.ScoreArgs{}), rt(controller.ScoreAcceptedResult{})},
-		{"GET", "/competition/score/{jobId}", nil, rt(controller.ScoreJobResult{})},
-		{method: "POST", path: "/competition/v2/score", argType: rt(controller.ScoreArgs{}), resultType: rt(controller.ScoreAcceptedResult{})},
-		{method: "POST", path: "/competition/v2/score/preflight", argType: rt(controller.ScoreArgs{}), resultType: rt(model.CompetitionV2SubmissionPreflight{})},
-		{method: "GET", path: "/competition/v2/score/{jobId}", resultType: rt(controller.ScoreJobResult{})},
 		{method: "GET", path: "/competition/v2/rounds/{roundId}/result", resultType: rt(model.CompetitionV2RoundResult{})},
 		{method: "GET", path: "/competition/v2/rounds/{roundId}/decisions", resultType: rt(model.CompetitionV2RoundResult{})},
-		{method: "POST", path: "/competition/v2/rounds/{roundId}/seal", resultType: rt(model.CompetitionV2RoundResult{})},
-		{method: "POST", path: "/competition/v2/rounds/{roundId}/reviews", argType: rt(model.CompetitionIntegrityReviewRequest{}), resultType: rt(model.CompetitionIntegrityReviewResult{})},
-		{method: "GET", path: "/competition/v2/events", resultType: rt(model.CompetitionRewardEventPage{})},
-		{method: "POST", path: "/competition/v2/receipts", argType: rt(model.CompetitionSettlementReceipt{}), resultType: rt(model.CompetitionSettlementReceipt{})},
-		{method: "POST", path: "/competition/v2/source/{generation}/readiness", resultType: rt(model.CompetitionSourceReadiness{})},
-		{method: "POST", path: "/competition/v2/holds", argType: rt(model.CompetitionAutomationHoldArgs{}), resultType: rt(model.CompetitionAutomationHold{})},
-		{method: "POST", path: "/competition/v2/rounds/{roundId}/incidents", argType: rt(model.CompetitionAutomationIncidentArgs{}), resultType: rt(model.CompetitionAutomationIncident{})},
 	}
 }
 
@@ -1086,10 +1080,6 @@ func TestCompetitionSpecSecurity(t *testing.T) {
 		t.Fatal("competition spec must default every operation to CompetitionBearerAuth")
 	}
 	public := map[string]bool{
-		"GET /competition/healthz":                       true,
-		"GET /competition/info":                          true,
-		"GET /competition/leaderboard":                   true,
-		"GET /competition/round/{roundId}/providers.yml": true,
 		"GET /competition/v2/rounds/{roundId}/result":    true,
 		"GET /competition/v2/rounds/{roundId}/decisions": true,
 	}

@@ -184,9 +184,11 @@ func RequirePgReadOnly() {
 	PgReset()
 }
 
-// Returns a test process to ordinary sessions after RequirePgReadOnly.
+// Returns a test process to ordinary sessions after RequirePgReadOnly, and
+// drops any bounds SetPgReadOnlyBounds set.
 func Testing_ReleasePgReadOnly() {
 	pgReadOnly.Store(false)
+	pgReadOnlyBounds.Store(nil)
 	PgReset()
 }
 
@@ -375,6 +377,7 @@ func (self *safePgPool) open() *pgxpool.Pool {
 			panic(fmt.Sprintf("Unable to parse url: %s", err))
 		}
 		configurePgPoolReadOnly(config)
+		configurePgPoolReadOnlyBounds(config)
 		configurePgPoolApplicationName(config, direct)
 		// a direct session's locks must not outlive a vanished client by the
 		// operating system's two-hour keepalive (db_direct_keepalive.go)
@@ -864,8 +867,9 @@ func dbWithPool(ctx context.Context, pool *safePgPool, callback func(PgConn), op
 			// 	debugOptions = v
 		}
 	}
-	if pgReadOnly.Load() {
-		// never escalate the read-only session default
+	if PgReadOnlyIntent(ctx) {
+		// never escalate the read-only session default, nor a read-only
+		// context's callback (WithPgReadOnlyIntent)
 		rwOptions = OptReadOnly()
 	}
 	if ownedConnection != nil {
@@ -1203,10 +1207,9 @@ func txWithConnection(ctx context.Context, use func(func(PgConn)), callback func
 			// 	debugOptions = v
 		}
 	}
-	if pgReadOnly.Load() {
-		// an explicit read-write BEGIN would override the session default
-		txOptions.AccessMode = pgx.ReadOnly
-	}
+	// an explicit read-write BEGIN would override the session default; a
+	// read-only context's transactions begin READ ONLY (WithPgReadOnlyIntent)
+	txOptions.AccessMode = pgTxAccessModeFor(ctx, txOptions.AccessMode)
 	if 0 < lockTimeout {
 		// in the BEGIN round trip itself, so the bound costs no statement
 		txOptions.BeginQuery = beginSqlWithLockTimeout(txOptions, lockTimeout)

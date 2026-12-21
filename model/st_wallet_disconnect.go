@@ -25,6 +25,7 @@ package model
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/urfoundation/sn/protocol"
@@ -162,6 +163,14 @@ func SendStWalletDisconnectCode(ctx context.Context, settings *StWalletDisconnec
 	server.Tx(ctx, func(tx server.PgTx) {
 		recipients = nil
 		returnErr = nil
+		// the account's code sends one after another, each counting the codes
+		// the one before it recorded: two copies of one request sent together
+		// used to count the day's codes before either recorded one, and both
+		// passed a budget with room for one
+		lockAccountActionBudgetsInTx(ctx, tx, accountActionBudgetLockKeys([]AccountActionBudget{{
+			Id:     userId,
+			Action: AccountActionWalletDisconnectCodeSend,
+		}}))
 		if !networkAdminInTx(ctx, tx, userId, networkId) {
 			returnErr = ErrStWalletDisconnectOwnerOnly
 			return
@@ -184,7 +193,7 @@ func SendStWalletDisconnectCode(ctx context.Context, settings *StWalletDisconnec
 			}
 			return
 		}
-	})
+	}, server.TxReadCommitted)
 	if returnErr != nil {
 		return nil, returnErr
 	}
@@ -205,10 +214,23 @@ func SendStWalletDisconnectCode(ctx context.Context, settings *StWalletDisconnec
 	return code, nil
 }
 
+// A disconnect whose code another copy used first, raised in the disconnect's
+// transaction so the transaction rolls back what it wrote, and recovered as
+// the refusal.
+type stWalletDisconnectAbort struct {
+	cause error
+}
+
 // With the code, disconnects the network's payout wallet: removes its side
 // copy and disconnects the account-history wallet of each provider that has
 // one without a consent, owing the payout wallet notice. The code is used up
-// before the change, so it confirms one disconnect at most.
+// in the disconnect's transaction, after its writes and before its commit, so
+// it confirms one disconnect at most: a copy whose code another copy used
+// first rolls back, and is answered that the code expired. A disconnect that
+// fails before the code is used up, a server error, leaves the code to try
+// again (the code used to be used up before the transaction, so such a
+// failure spent it); only a commit lost after the code was used up can still
+// spend it.
 func DisconnectStWallets(ctx context.Context, settings *StWalletDisconnectSettings, userId server.Id, networkId server.Id, code string) (disconnected *StWalletDisconnected, returnErr error) {
 	code = normalizeAccountCode(code)
 	state := getAccountCodeRequest(ctx, accountCodePurposeWalletDisconnect, userId, 1)
@@ -225,14 +247,25 @@ func DisconnectStWallets(ctx context.Context, settings *StWalletDisconnectSettin
 	case tried.Wrong || !tried.Confirmed[0]:
 		return nil, ErrStWalletDisconnectCodeInvalid
 	}
-	if !removeAccountCodeRequest(ctx, accountCodePurposeWalletDisconnect, userId, state.Id) {
-		// another try used the code first
-		return nil, ErrStWalletDisconnectCodeExpired
-	}
 
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			if abort, ok := recovered.(stWalletDisconnectAbort); ok {
+				disconnected, returnErr = nil, abort.cause
+			} else {
+				panic(recovered)
+			}
+		}
+	}()
 	server.Tx(ctx, func(tx server.PgTx) {
 		disconnected = nil
 		returnErr = nil
+		// a rerun after another copy used the code up, and committed, is that
+		// copy's disconnect
+		if waiting := getAccountCodeRequest(ctx, accountCodePurposeWalletDisconnect, userId, 1); waiting == nil || waiting.Id != state.Id {
+			returnErr = ErrStWalletDisconnectCodeExpired
+			return
+		}
 		if !networkAdminInTx(ctx, tx, userId, networkId) {
 			returnErr = ErrStWalletDisconnectOwnerOnly
 			return
@@ -242,41 +275,107 @@ func DisconnectStWallets(ctx context.Context, settings *StWalletDisconnectSettin
 			returnErr = ErrStWalletDisconnectNoWallet
 			return
 		}
-		now := server.NowUtc()
-		if networkColdkey != nil {
-			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM st_wallet WHERE network_id = $1`, networkId))
+		written := disconnectStWalletsInTx(ctx, tx, networkId, networkColdkey, providers)
+		// the code is used up last: a failure before this leaves it to try
+		// again, and a copy that used it first rolls this one back
+		if !removeAccountCodeRequest(ctx, accountCodePurposeWalletDisconnect, userId, state.Id) {
+			panic(stWalletDisconnectAbort{cause: ErrStWalletDisconnectCodeExpired})
 		}
-		zero := make([]byte, 32)
-		for _, provider := range providers {
-			server.RaisePgResult(tx.Exec(
-				ctx,
-				`
-					INSERT INTO st_provider_wallet_history (
-						client_id, network_id, coldkey_ss58, coldkey_pubkey, set_time, original_message, original_signature
-					) VALUES ($1, $2, '', $3, $4, NULL, NULL)
-				`,
-				provider.clientId,
-				networkId,
-				zero,
-				now,
-			))
-		}
-		oweSecurityWalletNoticeInTx(ctx, tx, networkId, SecurityNoticeSubnetWallet, func() []*SecurityWalletChange {
-			changes := []*SecurityWalletChange{}
-			if networkColdkey != nil {
-				changes = append(changes, newSecurityWalletChange(ctx, SecurityWalletDestinationSubnetNetwork, subnetKeyWallet(*networkColdkey), nil, 0, 0))
-			}
-			for _, provider := range providers {
-				changes = append(changes, newSecurityWalletChange(ctx, SecurityWalletDestinationSubnetProvider, subnetKeyWallet(provider.coldkey), nil, 0, 0))
-			}
-			return changes
-		})
-		disconnected = &StWalletDisconnected{
-			NetworkWallet:       networkColdkey != nil,
-			ProviderWalletCount: len(providers),
-		}
+		disconnected = written
 	})
 	return
+}
+
+// The disconnect's writes, in the caller's transaction, for what
+// stWalletsToDisconnectInTx read in it: removes the side copy, appends a
+// disconnect row (an empty address and the zero key) for each provider, and
+// owes the payout wallet notice. The owner's disconnect (DisconnectStWallets)
+// and the operator's (DisconnectStWalletsByOperatorInTx) both write through
+// it.
+func disconnectStWalletsInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	networkId server.Id,
+	networkColdkey *[32]byte,
+	providers []*stDisconnectProviderWallet,
+) *StWalletDisconnected {
+	now := server.NowUtc()
+	if networkColdkey != nil {
+		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM st_wallet WHERE network_id = $1`, networkId))
+	}
+	zero := make([]byte, 32)
+	for _, provider := range providers {
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				INSERT INTO st_provider_wallet_history (
+					client_id, network_id, coldkey_ss58, coldkey_pubkey, set_time, original_message, original_signature
+				) VALUES ($1, $2, '', $3, $4, NULL, NULL)
+			`,
+			provider.clientId,
+			networkId,
+			zero,
+			now,
+		))
+	}
+	// the changes are known without a read
+	disconnectChanges := func() []*SecurityWalletChange {
+		changes := []*SecurityWalletChange{}
+		if networkColdkey != nil {
+			changes = append(changes, newSecurityWalletChange(ctx, SecurityWalletDestinationSubnetNetwork, subnetKeyWallet(*networkColdkey), nil, 0, 0))
+		}
+		for _, provider := range providers {
+			changes = append(changes, newSecurityWalletChange(ctx, SecurityWalletDestinationSubnetProvider, subnetKeyWallet(provider.coldkey), nil, 0, 0))
+		}
+		return changes
+	}
+	oweSecurityWalletNoticeInTx(ctx, tx, networkId, SecurityNoticeSubnetWallet, disconnectChanges, disconnectChanges)
+	return &StWalletDisconnected{
+		NetworkWallet:       networkColdkey != nil,
+		ProviderWalletCount: len(providers),
+	}
+}
+
+// What a disconnect of a network removes: its side copy's key (nil for none)
+// and each provider whose newest account-history wallet names the network, is
+// a key, and is not the projection of the provider's own signed consent.
+type StWalletDisconnectPlan struct {
+	NetworkColdkey *[32]byte
+	Providers      []*StWalletDisconnectProvider
+}
+
+type StWalletDisconnectProvider struct {
+	ClientId server.Id
+	Coldkey  [32]byte
+}
+
+// What a disconnect of the network would remove, read in the caller's
+// transaction, providers in client order.
+func ReadStWalletDisconnectInTx(ctx context.Context, tx server.PgTx, networkId server.Id) *StWalletDisconnectPlan {
+	networkColdkey, providers := stWalletsToDisconnectInTx(ctx, tx, networkId)
+	plan := &StWalletDisconnectPlan{
+		NetworkColdkey: networkColdkey,
+		Providers:      []*StWalletDisconnectProvider{},
+	}
+	for _, provider := range providers {
+		plan.Providers = append(plan.Providers, &StWalletDisconnectProvider{ClientId: provider.clientId, Coldkey: provider.coldkey})
+	}
+	slices.SortFunc(plan.Providers, func(a *StWalletDisconnectProvider, b *StWalletDisconnectProvider) int {
+		return a.ClientId.Cmp(b.ClientId)
+	})
+	return plan
+}
+
+// An operator's disconnect (bringyourctl wallets disconnect), with no code:
+// the same writes as the owner's, in the caller's transaction, of what
+// ReadStWalletDisconnectInTx reads in it. Returns nil and writes nothing when
+// the network has nothing to disconnect.
+func DisconnectStWalletsByOperatorInTx(ctx context.Context, tx server.PgTx, networkId server.Id) *StWalletDisconnected {
+	networkColdkey, providers := stWalletsToDisconnectInTx(ctx, tx, networkId)
+	if networkColdkey == nil && len(providers) == 0 {
+		return nil
+	}
+	return disconnectStWalletsInTx(ctx, tx, networkId, networkColdkey, providers)
 }
 
 // Whether the network has a wallet the disconnect would remove.

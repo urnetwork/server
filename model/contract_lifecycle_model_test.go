@@ -202,16 +202,19 @@ func TestContractLifecycleWritesUsePrimaryDatabaseClockAfterLocks(t *testing.T) 
 
 	// 7b941e32 moved the deactivation write out of deactivateNetworkClientsInTx
 	// into deactivateLockedNetworkClientsInTx, which requires its caller to
-	// hold FOR UPDATE on every target row, and da2872676 moved it on into
+	// hold FOR UPDATE on every target row, da2872676 moved it on into
 	// deactivateLockedNetworkClientsCountedInTx, which the former only calls
-	// with its own arguments. The writer reads the database clock in its
-	// single UPDATE, and every reviewed caller of either locks before calling
-	// it.
-	lockedWriter := functionSource("network_client_model.go", "deactivateLockedNetworkClientsCountedInTx")
+	// with its own arguments, and 832b313f5 moved it on into
+	// deactivatePrewalkedNetworkClientsCountedInTx, which the latter only calls
+	// with its own arguments and no prewalk: a caller may read its clients'
+	// descendants before it locks them, and the writer locks every descendant
+	// it writes. The writer reads the database clock in its single UPDATE, and
+	// every reviewed caller of any of the three locks before calling it.
+	lockedWriter := functionSource("network_client_model.go", "deactivatePrewalkedNetworkClientsCountedInTx")
 	lockedWriteIndex := strings.Index(lockedWriter, "WITH lifecycle_clock AS MATERIALIZED")
 	if strings.Count(lockedWriter, "WITH lifecycle_clock AS MATERIALIZED") != 1 || strings.Count(lockedWriter, clockMarker) != 1 ||
 		lockedWriteIndex < 0 || strings.Index(lockedWriter, clockMarker) <= lockedWriteIndex {
-		t.Errorf("deactivateLockedNetworkClientsCountedInTx: want one write reading the database clock")
+		t.Errorf("deactivatePrewalkedNetworkClientsCountedInTx: want one write reading the database clock")
 	}
 	lockedWrapper := functionSource("network_client_model.go", "deactivateLockedNetworkClientsInTx")
 	if strings.ContainsAny(lockedWrapper, "`\"") ||
@@ -219,9 +222,15 @@ func TestContractLifecycleWritesUsePrimaryDatabaseClockAfterLocks(t *testing.T) 
 		!strings.Contains(lockedWrapper, "deactivateLockedNetworkClientsCountedInTx(ctx, tx, lockedClientIds, networkId)") {
 		t.Errorf("deactivateLockedNetworkClientsInTx: want no statement of its own, only one call of deactivateLockedNetworkClientsCountedInTx with its caller's locked clients")
 	}
+	countedWrapper := functionSource("network_client_model.go", "deactivateLockedNetworkClientsCountedInTx")
+	if strings.ContainsAny(countedWrapper, "`\"") ||
+		strings.Count(countedWrapper, "deactivatePrewalkedNetworkClientsCountedInTx(") != 1 ||
+		!strings.Contains(countedWrapper, "deactivatePrewalkedNetworkClientsCountedInTx(ctx, tx, lockedClientIds, networkId, nil)") {
+		t.Errorf("deactivateLockedNetworkClientsCountedInTx: want no statement of its own, only one call of deactivatePrewalkedNetworkClientsCountedInTx with its caller's locked clients and no prewalk")
+	}
 	deactivation := functionSource("network_client_model.go", "deactivateNetworkClientsInTx")
 	if marked := strings.Index(deactivation, "/* network_client_deactivation_write_boundary */"); marked < 0 ||
-		strings.Index(deactivation, "deactivateLockedNetworkClientsInTx(") <= marked {
+		strings.Index(deactivation, "deactivatePrewalkedNetworkClientsCountedInTx(") <= marked {
 		t.Errorf("deactivateNetworkClientsInTx: want its marked lock before the locked write")
 	}
 	// The proxy trim's deactivation (af97b471c) is deactivateNetworkClientsInTx
@@ -238,12 +247,14 @@ func TestContractLifecycleWritesUsePrimaryDatabaseClockAfterLocks(t *testing.T) 
 	lockedWriterCalls := []string{
 		"deactivateLockedNetworkClientsInTx(",
 		"deactivateLockedNetworkClientsCountedInTx(",
+		"deactivatePrewalkedNetworkClientsCountedInTx(",
 	}
 	lockedCallers := []string{}
 	for _, source := range sources {
 		for _, declaration := range source.file.Decls {
 			function, ok := declaration.(*ast.FuncDecl)
-			if !ok || function.Name.Name == "deactivateLockedNetworkClientsInTx" || function.Name.Name == "deactivateLockedNetworkClientsCountedInTx" {
+			if !ok || function.Name.Name == "deactivateLockedNetworkClientsInTx" || function.Name.Name == "deactivateLockedNetworkClientsCountedInTx" ||
+				function.Name.Name == "deactivatePrewalkedNetworkClientsCountedInTx" {
 				continue
 			}
 			start := source.fileSet.Position(function.Pos()).Offset
@@ -273,7 +284,8 @@ func TestContractLifecycleWritesUsePrimaryDatabaseClockAfterLocks(t *testing.T) 
 	}
 	slices.Sort(lockedCallers)
 	reviewedCallers := []string{
-		"CleanupSessionOperation",
+		// a session revocation's cleanup transaction (CleanupSessionOperation)
+		"cleanupSessionOperationInTx",
 		// reviewed 2026-11-06: the proxy trim's active-only deactivateNetworkClientsInTx
 		"deactivateActiveNetworkClientsInTx",
 		// reviewed 2026-11-18: the account deletion cleanup (da2872676) locks

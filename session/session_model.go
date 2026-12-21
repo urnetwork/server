@@ -239,6 +239,7 @@ end
 // starts the session, the session is admitted at any count and never counted
 // (Flag 4, owner 2026-11-20, "Renew it uncounted"). Its later mints keep it
 // uncounted (the session's uncounted field, and xu) while it is live.
+// ARGV[18] is the shared keys' headroom in milliseconds (sessionMintSettings).
 const sessionMintLua = sessionLuaCommon + `
 local sid=ARGV[3];local accept=tonumber(ARGV[4]);local retain=tonumber(ARGV[5]);local nominal=tonumber(ARGV[6]);local kind=ARGV[7];local created=ARGV[8];local origin=ARGV[9]
 local S,U,R,O=KEYS[SHARED+1],KEYS[SHARED+2],KEYS[SHARED+3],KEYS[SHARED+4]
@@ -285,7 +286,7 @@ local oldnominal=tonumber(redis.call('HGET',S,'token_expire_time')) or 0
 redis.call('HSET',S,'last_mint_time',math.max(now,oldmint),'token_expire_time',math.max(nominal,oldnominal))
 extend(S,accept);extend(U,accept)
 if not previous then changed() end
-local generation,eid=revision();shared(retain)
+local generation,eid=revision();shared(retain,retain+tonumber(ARGV[18]))
 return cjson.encode({accept_until=accept,retain_until=retain,generation=generation,event_id=eid,created=(not previous),would=would,class=class})
 `
 
@@ -364,6 +365,28 @@ func sessionMemberKeys(networkId, sid server.Id) []string {
 	return []string{SessionKey(networkId, "s:"+sid.String()), SessionKey(networkId, "u:"+sid.String()), SessionMarkerKey(networkId, sid)}
 }
 
+// How a mint keeps the network's shared session keys alive.
+type sessionMintSettings struct {
+	// How far past the mint's retention a mint sets the shared keys' expiry
+	// when it finds that expiry short of the retention. A mint that finds it
+	// at or past the retention leaves it. Every mint's retention moves with
+	// its token's expiry, so with no headroom nearly every mint refreshed the
+	// twelve keys, and each refresh of the event id key was a keyspace expire
+	// event that reached every connect process, which discards it: 7.7k a
+	// second once sessions were on (CPUOPT20 connect 5). 1h, as the inventory
+	// reads have (sessionInventorySettings): about one refresh an hour per
+	// network that mints steadily, and the keys outlive the latest retention
+	// by at most an hour more. Non-positive refreshes on every mint whose
+	// retention passes the expiry.
+	retentionHeadroom time.Duration
+}
+
+func defaultSessionMintSettings() *sessionMintSettings {
+	return &sessionMintSettings{
+		retentionHeadroom: time.Hour,
+	}
+}
+
 // Registering before signing is required even while new session creation is dark.
 // The network's session cap is read on a pooled connection.
 func RegisterNetworkSession(ctx context.Context, credential *ByJwt, kind string, origin *server.Id, fenceOrigin bool, now time.Time) (*registeredSession, error) {
@@ -401,8 +424,9 @@ func registerNetworkSession(ctx context.Context, credential *ByJwt, kind string,
 	if credential.legacyRenewal() {
 		legacyRenewal = "1"
 	}
+	settings := defaultSessionMintSettings()
 	var result registeredSession
-	err := sessionEval(ctx, sessionMintLua, keys, []any{now.UnixMilli(), server.NewId().String(), credential.SessionId.String(), DeadlineMillis(credential.AcceptUntil()), DeadlineMillis(credential.AcceptUntil().Add(SessionRetentionMargin)), DeadlineMillis(credential.ExpiresAt.Time), kind, credential.CreateTime.UTC().Format(time.RFC3339Nano), originValue, fence, max(0, policy.Live), max(0, policy.Retained), credential.CreateTime.UTC().Format("2006-01-02T15:04:05.000000000Z"), network, exempt, enforce, legacyRenewal}, &result)
+	err := sessionEval(ctx, sessionMintLua, keys, []any{now.UnixMilli(), server.NewId().String(), credential.SessionId.String(), DeadlineMillis(credential.AcceptUntil()), DeadlineMillis(credential.AcceptUntil().Add(SessionRetentionMargin)), DeadlineMillis(credential.ExpiresAt.Time), kind, credential.CreateTime.UTC().Format(time.RFC3339Nano), originValue, fence, max(0, policy.Live), max(0, policy.Retained), credential.CreateTime.UTC().Format("2006-01-02T15:04:05.000000000Z"), network, exempt, enforce, legacyRenewal, max(0, settings.retentionHeadroom.Milliseconds())}, &result)
 	if err != nil {
 		// a refused mint is always of a new session, of the class its kind gives
 		observeSessionCap(true, sessionClass(kind, credential.ClientId == nil), sessionCapOfRefusal(err))
@@ -804,6 +828,13 @@ func GetNetworkSessionsPage(clientSession *ClientSession, args *NetworkSessionsA
 			if row.Used != "" {
 				var use SessionLastUsed
 				if json.Unmarshal([]byte(row.Used), &use) == nil {
+					// a use an earlier release recorded with its place is
+					// listed without it: a use keeps no place
+					// (LastUsedObservation). The keys stay, empty.
+					use.City = ""
+					use.Region = ""
+					use.Country = ""
+					use.CountryCode = ""
 					item.LastUsed = &use
 				}
 			}

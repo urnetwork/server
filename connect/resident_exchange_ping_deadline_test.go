@@ -80,7 +80,7 @@ func (self *exchangeFrameCountingConn) Write(b []byte) (int, error) {
 type exchangePingFixture struct {
 	forward     *ResidentForward
 	destination *Resident
-	send        chan []byte
+	send        *messageQueue
 	dialSent    *exchangeFrameCounter
 	acceptSent  *exchangeFrameCounter
 	dials       *atomic.Int64

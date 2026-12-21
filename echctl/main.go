@@ -9,21 +9,35 @@
 // only, certificate copies a public name's key beside it, and every other
 // command prints the configs, the public half.
 //
+// A new key is of the hybrid kem MLKEM768-X25519 (0x647a), so a recorded
+// hello keeps its inner name hidden after X25519 falls (connect ech.go);
+// --kem=x25519 makes an X25519 key, the way back. A change of kem is a
+// rotation like any other.
+//
 // A file or pair that is not there yet is created create-only (O_EXCL), mode
 // 0600, in a folder made 0700, so no run replaces what another wrote; an
 // edit of an existing file goes through a private temporary file and a
 // rename. check loads the vault's file and certificates exactly as a front
 // starts from them, since a front that can't use them fails connect's start.
 //
-//	echctl generate    --file=<ech.yml> --public-name=<name> [--maximum-name-length=32]
+// The same commands keep the ECH enclave set, the vault's ech/enclave.yml, for
+// ECH split mode on enclave endpoints (nginx/ech_split.go; sidecar
+// DESIGN-MCP.md §51.10): --file=<vault>/main/ech/enclave.yml
+// --public-name=mcp.bringyour.com. Its list offers the hybrid first and
+// X25519 second (Q-AG-21): generate one key of each kem, then publish
+// --newest --each-kem advertises the newest key of each. A key generated
+// into enclave.yml takes a config id the edge's ech.yml beside it doesn't
+// use, so a hello's config id names one set. check checks both files.
+//
+//	echctl generate    --file=<ech.yml> --public-name=<name> [--maximum-name-length=32] [--kem=mlkem768x25519|x25519]
 //	echctl certificate --file=<ech.yml> --public-name=<name> --from=<dir>
-//	echctl publish     --file=<ech.yml> (--config-id=<id> | --newest)
+//	echctl publish     --file=<ech.yml> (--config-id=<id> | --newest [--each-kem])
 //	echctl retire      --file=<ech.yml> (--config-id=<id> | --older | --all)
 //	echctl status      --file=<ech.yml>
 //	echctl check       --vault=<vault home> --env=<env>
 //	echctl records     --file=<ech.yml> --host=<name> [--host=<name> ...] [--ttl=300]
 //	echctl bundle      --file=<ech.yml> --space-host=<host>
-//	echctl probe       --address=<ip:port> --server-name=<name> (--file=<ech.yml> | --config-list=<base64>) [--quic]
+//	echctl probe       --address=<ip:port> --server-name=<name> (--file=<ech.yml> [--config-id=<id> | --newest] | --config-list=<base64>) [--quic]
 package main
 
 import (
@@ -72,6 +86,24 @@ type commandDependencies struct {
 
 const usage = "usage: echctl {generate|certificate|publish|retire|status|check|records|bundle|probe} [flags]"
 
+// The kems generate makes keys of, by their --kem names: the hybrid, the
+// kem of the edge's keys, and X25519, the way back (connect
+// GenerateEchKeyWithKem).
+var kemNameKemIds = map[string]uint16{
+	"mlkem768x25519": connect.EchKemMlkem768X25519,
+	"x25519":         connect.EchKemX25519HkdfSha256,
+}
+
+// The --kem name of kemId, or its number for a kem generate doesn't make.
+func kemName(kemId uint16) string {
+	for name, id := range kemNameKemIds {
+		if id == kemId {
+			return name
+		}
+	}
+	return fmt.Sprintf("%#04x", kemId)
+}
+
 // The comment the key file starts with.
 const keyFileHeader = "# The edge's ECH keys (server nginx/ech.go, connect/ECH.md). Secret.\n" +
 	"# Keep it with echctl; each public name's certificate sits beside it as\n" +
@@ -88,6 +120,7 @@ func runCommand(ctx context.Context, args []string, output io.Writer, dependenci
 	file := flags.String("file", "", "the vault's ech/ech.yml")
 	publicName := flags.String("public-name", "", "the outer name a censor sees")
 	maximumNameLength := flags.Uint("maximum-name-length", 32, "the inner names are padded to at least this many bytes")
+	kem := flags.String("kem", "mlkem768x25519", "the new key's kem: mlkem768x25519, the hybrid, or x25519, the way back")
 	configId := flags.Int("config-id", -1, "a key's config id")
 	var hosts multiFlag
 	flags.Var(&hosts, "host", "a name the records publish the configs for (repeatable)")
@@ -98,6 +131,7 @@ func runCommand(ctx context.Context, args []string, output io.Writer, dependenci
 	encodedConfigList := flags.String("config-list", "", "the config list to probe with, standard base64")
 	probeQuic := flags.Bool("quic", false, "probe over quic instead of tcp")
 	newest := flags.Bool("newest", false, "publish the key created last, in place of --config-id")
+	eachKem := flags.Bool("each-kem", false, "with --newest: publish the key created last of each kem, the enclave set's hybrid and x25519 pair")
 	older := flags.Bool("older", false, "retire every key accepted only that was created before the advertised one, in place of --config-id")
 	all := flags.Bool("all", false, "retire every key, the advertised one included, keeping the public names: the rollback")
 	from := flags.String("from", "", "a folder holding <name>.pem and .key, or a tls tree of <version>/<name>/<name>.pem and .key")
@@ -109,7 +143,11 @@ func runCommand(ctx context.Context, args []string, output io.Writer, dependenci
 
 	switch command {
 	case "generate":
-		return generateKey(*file, *publicName, *maximumNameLength, output, dependencies.now)
+		kemId, ok := kemNameKemIds[*kem]
+		if !ok {
+			return fmt.Errorf("generate: --kem %q is not mlkem768x25519 or x25519", *kem)
+		}
+		return generateKey(*file, *publicName, *maximumNameLength, kemId, output, dependencies.now)
 	case "certificate":
 		return importCertificate(*file, *publicName, *from, output, dependencies.now)
 	case "check":
@@ -121,6 +159,21 @@ func runCommand(ctx context.Context, args []string, output io.Writer, dependenci
 			switch {
 			case *newest && *configId != -1:
 				return errors.New("publish: --newest or --config-id, not both")
+			case *eachKem && !*newest:
+				return errors.New("publish: --each-kem goes with --newest")
+			case *eachKem:
+				indexes, err := newestKeyIndexEachKem(contents)
+				if err != nil {
+					return err
+				}
+				for i := range file.Keys {
+					file.Keys[i].Retry = slices.Contains(indexes, i)
+				}
+				for _, i := range indexes {
+					fmt.Fprintf(output, "key %d, kem %s, is advertised\n", contents.Keys[i].Config.ConfigId, kemName(contents.Keys[i].Config.KemId))
+				}
+				fmt.Fprintf(output, "every other key is accepted only; the list offers the hybrid first\n")
+				return nil
 			case *newest:
 				index, err = newestKeyIndex(contents)
 			default:
@@ -189,7 +242,7 @@ func runCommand(ctx context.Context, args []string, output io.Writer, dependenci
 		fmt.Fprintf(output, "// sdk/ech.go bundledEchConfigLists\n%q: %q,\n", *spaceHost, encoded)
 		return nil
 	case "probe":
-		configList, err := probeConfigList(*file, *encodedConfigList)
+		configList, err := probeConfigList(*file, *encodedConfigList, *configId, *newest)
 		if err != nil {
 			return err
 		}
@@ -353,6 +406,32 @@ func newestKeyIndex(contents *nginx.EchKeyFileContents) (int, error) {
 	return index, nil
 }
 
+// The index of the key created last of each kem, the hybrid's first: the
+// enclave set's advertised pair. The hybrid must be among them.
+func newestKeyIndexEachKem(contents *nginx.EchKeyFileContents) ([]int, error) {
+	indexes := []int{}
+	for _, kemId := range []uint16{connect.EchKemMlkem768X25519, connect.EchKemX25519HkdfSha256} {
+		index := -1
+		for i, key := range contents.Keys {
+			if key.Config.KemId != kemId {
+				continue
+			}
+			if index < 0 || key.Created.After(contents.Keys[index].Created) {
+				index = i
+			} else if key.Created.Equal(contents.Keys[index].Created) {
+				return nil, fmt.Errorf("two %s keys were created last, at the same time", kemName(kemId))
+			}
+		}
+		if 0 <= index {
+			indexes = append(indexes, index)
+		}
+	}
+	if len(indexes) == 0 || contents.Keys[indexes[0]].Config.KemId != connect.EchKemMlkem768X25519 {
+		return nil, errors.New("the file has no hybrid key: generate one first")
+	}
+	return indexes, nil
+}
+
 // Removes every key accepted only that was created before the advertised
 // one: the end of a rotation's overlap, once every client has had the new
 // list for a week. A key created after it, the next rotation's, stays.
@@ -399,11 +478,12 @@ func keyIndex(contents *nginx.EchKeyFileContents, configId int) (int, error) {
 	return 0, fmt.Errorf("no key has config id %d", configId)
 }
 
-// Adds a new key for publicName, accepted only, to the file at path. A file
-// that is not there yet is created create-only (createPrivateFile), so a
-// first run never replaces a key file. The new key is advertised only once
-// it is published, after a deploy has every block accepting it.
-func generateKey(path string, publicName string, maximumNameLength uint, output io.Writer, now func() time.Time) error {
+// Adds a new key of kemId for publicName, accepted only, to the file at
+// path. A file that is not there yet is created create-only
+// (createPrivateFile), so a first run never replaces a key file. The new key
+// is advertised only once it is published, after a deploy has every block
+// accepting it.
+func generateKey(path string, publicName string, maximumNameLength uint, kemId uint16, output io.Writer, now func() time.Time) error {
 	if path == "" {
 		return errors.New("generate: --file is required")
 	}
@@ -434,11 +514,24 @@ func generateKey(path string, publicName string, maximumNameLength uint, output 
 	if !slices.Contains(file.PublicNames, publicName) {
 		file.PublicNames = append(file.PublicNames, publicName)
 	}
+	// the enclave set takes no config id of the edge's set beside it
+	if filepath.Base(path) == filepath.Base(nginx.EchSplitKeyFileResource) {
+		edgePath := filepath.Join(filepath.Dir(path), filepath.Base(nginx.EchKeyFileResource))
+		if _, err := os.Stat(edgePath); err == nil {
+			edgeContents, _, err := readKeyFile(edgePath)
+			if err != nil {
+				return err
+			}
+			for _, key := range edgeContents.Keys {
+				usedConfigIds = append(usedConfigIds, key.Config.ConfigId)
+			}
+		}
+	}
 	configId, err := connect.NewEchConfigId(usedConfigIds)
 	if err != nil {
 		return err
 	}
-	config, privateKey, err := connect.GenerateEchKey(configId, publicName, uint8(maximumNameLength))
+	config, privateKey, err := connect.GenerateEchKeyWithKem(kemId, configId, publicName, uint8(maximumNameLength))
 	if err != nil {
 		return err
 	}
@@ -460,7 +553,7 @@ func generateKey(path string, publicName string, maximumNameLength uint, output 
 	} else if err := writeKeyFile(path, file); err != nil {
 		return err
 	}
-	fmt.Fprintf(output, "key %d added for %s, accepted only: deploy connect, probe it, then publish it\n", configId, publicName)
+	fmt.Fprintf(output, "key %d added for %s, kem %#04x (%s), accepted only: deploy connect, probe it, then publish it\n", configId, publicName, kemId, kemName(kemId))
 	fmt.Fprintf(output, "config %s\n", base64.StdEncoding.EncodeToString(config))
 	return nil
 }
@@ -640,7 +733,7 @@ func checkVault(vaultHome string, env string, output io.Writer, now func() time.
 	keyFilePath, err := resolve(nginx.EchKeyFileResource)
 	if errors.Is(err, server.ErrResourceNotFound) {
 		fmt.Fprintf(output, "no %s for %s: its fronts serve no ECH\n", nginx.EchKeyFileResource, env)
-		return nil
+		return checkSplitVault(resolve, nil, output)
 	}
 	if err != nil {
 		return fmt.Errorf("check: %w", err)
@@ -672,7 +765,55 @@ func checkVault(vaultHome string, env string, output io.Writer, now func() time.
 		fmt.Fprintf(output, "warning: under %d days, EchCertificateExpiring fires: renew it (echctl certificate) before a deploy\n", certificateExpiringDays)
 	}
 	keyCount, retryKeyCount := keySet.KeyCounts()
+	if err := checkSplitVault(resolve, keySet, output); err != nil {
+		return err
+	}
 	fmt.Fprintf(output, "ok: a front of %s starts with %d keys, %d advertised\n", env, keyCount, retryKeyCount)
+	return nil
+}
+
+// Checks the enclave set, ech/enclave.yml, when the vault holds one, as a
+// front loads it beside the edge's set: its advertised list (the hybrid
+// first) and no config id of the edge's. Its public names must also be
+// names the route table serves, which a front checks at start.
+func checkSplitVault(resolve func(string) (string, error), edge *nginx.EchKeySet, output io.Writer) error {
+	splitPath, err := resolve(nginx.EchSplitKeyFileResource)
+	if errors.Is(err, server.ErrResourceNotFound) {
+		fmt.Fprintf(output, "no %s: the ECH split step stays off (G-ECH-enclave)\n", nginx.EchSplitKeyFileResource)
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("check: %w", err)
+	}
+	splitKeySet, err := nginx.LoadEchSplitKeySet(splitPath)
+	if err != nil {
+		return fmt.Errorf("check: a front would fail to start: %w", err)
+	}
+	contents, _, err := readKeyFile(splitPath)
+	if err != nil {
+		return err
+	}
+	edgeContents := []uint8{}
+	if edge != nil {
+		if edgePath, err := resolve(nginx.EchKeyFileResource); err == nil {
+			if parsed, _, err := readKeyFile(edgePath); err == nil {
+				for _, key := range parsed.Keys {
+					edgeContents = append(edgeContents, key.Config.ConfigId)
+				}
+			}
+		}
+	}
+	for _, key := range contents.Keys {
+		if slices.Contains(edgeContents, key.Config.ConfigId) {
+			return fmt.Errorf("check: a front would fail to start: %s key %d has a config id of %s's", nginx.EchSplitKeyFileResource, key.Config.ConfigId, nginx.EchKeyFileResource)
+		}
+	}
+	fmt.Fprintf(output, "enclave set %s\n", splitPath)
+	if err := printStatus(contents, output); err != nil {
+		return err
+	}
+	keyCount, retryKeyCount := splitKeySet.KeyCounts()
+	fmt.Fprintf(output, "enclave set: %d keys, %d advertised, for public names %s (each must be a name the route table serves)\n", keyCount, retryKeyCount, strings.Join(splitKeySet.PublicNames(), ", "))
 	return nil
 }
 
@@ -684,7 +825,7 @@ func printStatus(contents *nginx.EchKeyFileContents, output io.Writer) error {
 		if key.Retry {
 			state = "advertised"
 		}
-		fmt.Fprintf(output, "key %d: %s, %s, created %s, kem %#04x\n", key.Config.ConfigId, key.Config.PublicName, state, key.Created.UTC().Format(time.RFC3339), key.Config.KemId)
+		fmt.Fprintf(output, "key %d: %s, %s, created %s, kem %#04x (%s)\n", key.Config.ConfigId, key.Config.PublicName, state, key.Created.UTC().Format(time.RFC3339), key.Config.KemId, kemName(key.Config.KemId))
 	}
 	if encoded, err := advertisedConfigList(contents); err == nil {
 		fmt.Fprintf(output, "advertised config list %s\n", encoded)
@@ -697,9 +838,13 @@ func printStatus(contents *nginx.EchKeyFileContents, output io.Writer) error {
 // The advertised keys' config list in standard base64.
 func advertisedConfigList(contents *nginx.EchKeyFileContents) (string, error) {
 	configs := [][]byte{}
-	for _, key := range contents.Keys {
-		if key.Retry {
-			configs = append(configs, key.Config.Raw)
+	// the hybrid's configs first, as the enclave set's list offers them
+	// (Q-AG-21); the edge set advertises one key
+	for _, hybrid := range []bool{true, false} {
+		for _, key := range contents.Keys {
+			if key.Retry && (key.Config.KemId == connect.EchKemMlkem768X25519) == hybrid {
+				configs = append(configs, key.Config.Raw)
+			}
 		}
 	}
 	if len(configs) == 0 {
@@ -768,34 +913,62 @@ func printRecords(contents *nginx.EchKeyFileContents, hosts []string, ttl uint, 
 	return nil
 }
 
-// The config list a probe offers: the file's advertised list, or one given
-// in base64.
-func probeConfigList(path string, encodedConfigList string) ([]byte, error) {
+// The config list a probe offers: one given in base64, or the file's. Of a
+// file, the key with configId or the newest key alone, or else every key's
+// config, so keys not yet advertised can be probed too; Go's client offers
+// the first config of a list it can use, so a rotation's new key, listed
+// after the old one, is probed by its id or as the newest.
+func probeConfigList(path string, encodedConfigList string, configId int, newest bool) ([]byte, error) {
 	if encodedConfigList != "" {
+		if configId != -1 || newest {
+			return nil, errors.New("probe: --config-id and --newest pick a key of --file, not of --config-list")
+		}
 		return connect.DecodeEchConfigList(encodedConfigList)
 	}
 	contents, _, err := readKeyFile(path)
 	if err != nil {
 		return nil, err
 	}
-	// a probe of keys not yet advertised offers every key's config
-	configs := [][]byte{}
-	for _, key := range contents.Keys {
-		configs = append(configs, key.Config.Raw)
-	}
-	if len(configs) == 0 {
+	if len(contents.Keys) == 0 {
 		return nil, errors.New("probe: the file has no keys")
+	}
+	configs := [][]byte{}
+	switch {
+	case newest && configId != -1:
+		return nil, errors.New("probe: --newest or --config-id, not both")
+	case newest:
+		index, err := newestKeyIndex(contents)
+		if err != nil {
+			return nil, err
+		}
+		configs = append(configs, contents.Keys[index].Config.Raw)
+	case configId != -1:
+		index, err := keyIndex(contents, configId)
+		if err != nil {
+			return nil, err
+		}
+		configs = append(configs, contents.Keys[index].Config.Raw)
+	default:
+		for _, key := range contents.Keys {
+			configs = append(configs, key.Config.Raw)
+		}
 	}
 	return connect.MarshalEchConfigList(configs)
 }
 
 // Dials address once with ECH for serverName, verifying the edge with roots,
-// and prints what the edge did: accepted, with the protocol, or rejected,
-// with the retry configs it advertised.
+// and prints the config it offers, the first of the list Go's client can
+// use, and what the edge did: accepted, with the protocol, or rejected, with
+// the retry configs it advertised.
 func probe(ctx context.Context, address string, serverName string, configList []byte, overQuic bool, roots *x509.CertPool, output io.Writer) error {
 	if address == "" || serverName == "" {
 		return errors.New("probe: --address and --server-name are required")
 	}
+	configs, err := connect.ParseEchConfigList(configList)
+	if err != nil {
+		return fmt.Errorf("probe: %w", err)
+	}
+	fmt.Fprintf(output, "offering key %d (%s), kem %#04x (%s)\n", configs[0].ConfigId, configs[0].PublicName, configs[0].KemId, kemName(configs[0].KemId))
 	tlsConfig := &tls.Config{
 		ServerName:                     serverName,
 		RootCAs:                        roots,

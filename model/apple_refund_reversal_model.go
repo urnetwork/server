@@ -94,7 +94,10 @@ func appleRefundEndedEvent(action string, details string) bool {
 // subscription started a cycle after the refund, the network has a running
 // grant, and a second one would grant the same month twice. A balance that
 // retention already removed is not recreated here; the caller's
-// RepairReconciledProEntitlement adds its marker.
+// RepairReconciledProEntitlement adds its marker. A make-good the refund slid
+// up to the cut overlaps the restored window, and moves back after it
+// (restackMakeGoodsAfterRestoreInTx): the network gets exactly the paid time
+// and the make-good.
 //
 // It returns the restored renewal, or nil when there is no such window (the
 // refund ended nothing here, or a redelivery found it restored). The caller has
@@ -197,12 +200,7 @@ func RestoreRefundedAppleEntitlementInTx(
 		WHERE cycle.network_id = $1
 		  AND cycle.ended_time IS NOT NULL
 		  AND balance.end_time = $2
-		  AND NOT EXISTS (
-			SELECT 1 FROM pro_grant_cycle AS later
-			WHERE later.network_id = cycle.network_id
-			  AND later.cycle_start_time > cycle.cycle_start_time
-			  AND later.cycle_start_time >= cycle.ended_time
-		  )
+		  AND `+proCycleNotMovedOnSql+`
 		`,
 		networkId,
 		cutTime,
@@ -270,6 +268,8 @@ func RestoreRefundedAppleEntitlementInTx(
 		cutTime,
 		fmt.Sprintf("%d seconds", int64(ProGrantGrace/time.Second)),
 	))
+	// a make-good the refund slid up to the cut overlaps the window again
+	restackMakeGoodsAfterRestoreInTx(tx, ctx, networkId, cutTime)
 	return &ReconcileSubscriptionRenewal{
 		NetworkId:     networkId,
 		StartTime:     startTime,

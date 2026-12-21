@@ -54,27 +54,25 @@ type sdkBrowsingSetupProvider struct {
 // Every acquired resource is retained until joined, including partial setup.
 // The absent ordinal4 is the future physically late quality provider.
 type sdkBrowsingSetupFixture struct {
-	t                 testing.TB
-	ctx               context.Context
-	setupCtx          context.Context
-	cancel            context.CancelFunc
-	cancelSetup       context.CancelFunc
-	environment       *routeEnvironment
-	providerNetworkId server.Id
-	providerUserId    server.Id
-	providers         [sdkBrowsingProviderCount]sdkBrowsingSetupProvider
-	deviceCarrier     *clientconnect.Tun
-	deviceStrategy    *clientconnect.ClientStrategy
-	space             *sdk.NetworkSpace
-	device            *sdk.DeviceLocal
-	discovery         *sdkBrowsingSetupDiscovery
-	closeOnce         sync.Once
-	closeErr          error
-	afterJoin         *sdk.DeviceLocalMemoryUsage
-	consumerClientId  server.Id
-	callerToken       string
-	scenario          *sdkBrowsingScenario
-	native            atomic.Pointer[sdkBrowsingNative]
+	t                testing.TB
+	ctx              context.Context
+	setupCtx         context.Context
+	cancel           context.CancelFunc
+	cancelSetup      context.CancelFunc
+	environment      *routeEnvironment
+	providers        [sdkBrowsingProviderCount]sdkBrowsingSetupProvider
+	deviceCarrier    *clientconnect.Tun
+	deviceStrategy   *clientconnect.ClientStrategy
+	space            *sdk.NetworkSpace
+	device           *sdk.DeviceLocal
+	discovery        *sdkBrowsingSetupDiscovery
+	closeOnce        sync.Once
+	closeErr         error
+	afterJoin        *sdk.DeviceLocalMemoryUsage
+	consumerClientId server.Id
+	callerToken      string
+	scenario         *sdkBrowsingScenario
+	native           atomic.Pointer[sdkBrowsingNative]
 }
 
 // Retain the public factory and its default multi-client/profile construction.
@@ -102,8 +100,6 @@ func newSdkBrowsingSetupFixture(t testing.TB, plan *nativeBrowsingPressurePlan, 
 	fixture.environment = newRouteEnvironmentWithNetworkPeers(ctx, t, plan.profile, false)
 	fixture.environment.deviceAccessProfile = plan.profile
 	fixture.environment.providerAccessProfile = plan.provider
-	fixture.providerNetworkId, fixture.providerUserId = server.NewId(), server.NewId()
-	model.Testing_CreateNetwork(ctx, fixture.providerNetworkId, fmt.Sprintf("sdk-browsing-provider-%s", fixture.providerNetworkId), fixture.providerUserId)
 	for ordinal := range fixture.providers {
 		if ordinal != 4 {
 			if err := fixture.buildProvider(ordinal, plan); err != nil {
@@ -165,15 +161,16 @@ func newSdkBrowsingSetupFixture(t testing.TB, plan *nativeBrowsingPressurePlan, 
 		device.SetTransportSettings(&sdk.TransportSettings{Mode: sdk.TransportModeH1})
 	}
 	device.SetRouteLocal(false)
-	// The baselines measure a device without post-quantum encryption, the
-	// app default before 2026-11-24, and these providers are not probed
-	// modern: an explicit profile keeps them comparable.
+	// Keep post-quantum encryption off for comparison with the baseline,
+	// which used the app default before 2026-11-24.
 	device.SetPerformanceProfile(&sdk.PerformanceProfile{WindowType: sdk.WindowTypeAuto})
 	specs := sdk.NewProviderSpecList()
 	specs.Add(&sdk.ProviderSpec{BestAvailable: true})
 	device.SetDestination(&sdk.ConnectLocation{ConnectLocationId: &sdk.ConnectLocationId{BestAvailable: true}}, specs)
+	// the SDK takes its connect and flows ledgers out of the transfer root
+	// (sdk efbf9f07), so the root is the client share less them
 	memory := device.MemoryUsed()
-	if settings.GeneratorFunc != nil || settings.MultiClientIdentityStore != nil || fixture.space.GetAsyncLocalState() != nil || settings.SendBufferSettings.ApplicationPacing || memory.TargetByteCount != 32*1024*1024 || memory.TransferRootBudgetByteCount != 21810380 || memory.ClientTransferBudgetByteCount != 21810380 || memory.PackQueueCapacityByteCount != 2181038 {
+	if settings.GeneratorFunc != nil || settings.MultiClientIdentityStore != nil || fixture.space.GetAsyncLocalState() != nil || settings.SendBufferSettings.ApplicationPacing || memory.TargetByteCount != 32*1024*1024 || memory.TransferRootBudgetByteCount <= 0 || memory.TransferRootBudgetByteCount+memory.DialLedgerBudgetByteCount+memory.FlowLedgerBudgetByteCount != memory.ClientTransferBudgetByteCount || memory.ClientTransferBudgetByteCount != 21810380 || memory.PackQueueCapacityByteCount != 2181038 {
 		return fixture, errors.New("public SDK32 factory or shared mobile admission policy changed")
 	}
 	constructed = true
@@ -206,9 +203,14 @@ func sdkBrowsingProviderNatSettings(plan *nativeBrowsingPressurePlan) *clientcon
 // Construction repeats the existing real provider hierarchy and publishes last.
 func (self *sdkBrowsingSetupFixture) buildProvider(ordinal int, plan *nativeBrowsingPressurePlan) error {
 	provider := &self.providers[ordinal]
+	// Each provider, the late ordinal4 too, is its own operator network and so
+	// its own payout party: FindProviders2 answers a window at most one exit
+	// of a party (model/provider_payout_diversity.go).
+	networkId, userId := server.NewId(), server.NewId()
+	model.Testing_CreateNetwork(self.ctx, networkId, fmt.Sprintf("sdk-browsing-provider-%s", networkId), userId)
 	deviceId, clientId := server.NewId(), server.NewId()
-	model.Testing_CreateDevice(self.ctx, self.providerNetworkId, deviceId, clientId, "sdk browsing provider", "synthetic sdk browsing provider")
-	byJwt := session.NewByJwt(self.providerNetworkId, self.providerUserId, fmt.Sprintf("sdk-browsing-provider-%s", self.providerNetworkId), false, false).Client(deviceId, clientId).Testing_Sign()
+	model.Testing_CreateDevice(self.ctx, networkId, deviceId, clientId, "sdk browsing provider", "synthetic sdk browsing provider")
+	byJwt := session.NewByJwt(networkId, userId, fmt.Sprintf("sdk-browsing-provider-%s", networkId), false, false).Client(deviceId, clientId).Testing_Sign()
 	provider.id = clientconnect.Id(clientId)
 	provider.carrier, provider.strategy = self.environment.newClientNodeWithProfileAt(false, plan.provider, self.environment.providerEdgeName)
 	provider.noAck, provider.packs, provider.returns = newNoAckSendTracker(), newSendPackLifecycleTracker(), newProviderReturnSendTracker()
@@ -253,10 +255,14 @@ func (self *sdkBrowsingSetupFixture) buildProvider(ordinal int, plan *nativeBrow
 	})
 	select {
 	case err := <-registered:
-		if err == nil {
-			provider.ready.Store(true)
+		if err != nil {
+			return err
 		}
-		return err
+		if err := recordFixtureProviderModernEvidence(self.setupCtx, clientId); err != nil {
+			return err
+		}
+		provider.ready.Store(true)
+		return nil
 	case <-self.setupCtx.Done():
 		return self.setupCtx.Err()
 	}

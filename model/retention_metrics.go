@@ -20,6 +20,13 @@ const (
 	RetentionTableNetworkExtenderReleaseRequest = "network_extender_release_request"
 	RetentionTableNetworkExtenderRelease        = "network_extender_release"
 	RetentionTableNetworkExtenderBlockReport    = "network_extender_block_report"
+	// and its per-country counts, which name no client
+	RetentionTableNetworkExtenderReleaseCountry = "network_extender_release_country"
+	RetentionTableNetworkExtenderBlockCountry   = "network_extender_block_country"
+	// the extender directory's history (network_extender_history_retention.go)
+	RetentionTableNetworkExtenderActivation = "network_extender_activation"
+	RetentionTableNetworkExtenderAddress    = "network_extender_address"
+	RetentionTableNetworkExtenderPublish    = "network_extender_publish"
 	// gone clients' signed key history
 	RetentionTableStClientKeyHistory = "st_client_key_history"
 	RetentionTableStClientKeyHead    = "st_client_key_head"
@@ -35,6 +42,14 @@ const (
 	RetentionTableContractOriginLinger = "contract_origin_linger"
 	// the feedback log uploads' metadata (feedback_log_upload_model.go)
 	RetentionTableFeedbackLogUpload = "feedback_log_upload"
+	// the durable idempotency records past their expiry
+	// (http_idempotency_record_retention.go)
+	RetentionTableHttpIdempotencyRecord = "http_idempotency_record"
+	// the replaced OpenVPN profiles and WireGuard peers past their expire_time
+	// (network_client_proxy_openvpn_model.go,
+	// network_client_proxy_wg_peer_model.go)
+	RetentionTableProxyClientOpenVpnProfile = "proxy_client_openvpn_profile"
+	RetentionTableProxyClientWgPeer         = "proxy_client_wg_peer"
 )
 
 var retentionTables = []string{
@@ -48,6 +63,11 @@ var retentionTables = []string{
 	RetentionTableNetworkExtenderReleaseRequest,
 	RetentionTableNetworkExtenderRelease,
 	RetentionTableNetworkExtenderBlockReport,
+	RetentionTableNetworkExtenderReleaseCountry,
+	RetentionTableNetworkExtenderBlockCountry,
+	RetentionTableNetworkExtenderActivation,
+	RetentionTableNetworkExtenderAddress,
+	RetentionTableNetworkExtenderPublish,
 	RetentionTableStClientKeyHistory,
 	RetentionTableStClientKeyHead,
 	RetentionTableStClientKeyGone,
@@ -56,6 +76,9 @@ var retentionTables = []string{
 	RetentionTableNetworkClientLocationReliability,
 	RetentionTableContractOriginLinger,
 	RetentionTableFeedbackLogUpload,
+	RetentionTableHttpIdempotencyRecord,
+	RetentionTableProxyClientOpenVpnProfile,
+	RetentionTableProxyClientWgPeer,
 }
 
 // Rows the expiry and retention tasks deleted, by table: their rate signal,

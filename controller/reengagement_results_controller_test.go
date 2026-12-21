@@ -45,12 +45,12 @@ func TestReengagementResultsWindow(t *testing.T) {
 // Episodes aggregate by (experiment, variant, stream, platform, tier); a
 // dimension nothing recorded is `unknown`, an episode with no recorded stream
 // takes the one its first step opens, and a window that has not closed counts
-// nothing.
+// nothing. The tier is the one the episode kept.
 func TestBuildReengagementResultsRows(t *testing.T) {
 	day := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 	now := day.Add(10*24*time.Hour + 3*time.Hour)
 	step := day.Add(10 * time.Hour)
-	episode := func(experiment string, variant string, stream string, flowStep string, platform string, country string, facts reengagement.EpisodeFacts) *model.ReengagementCohortEpisode {
+	episode := func(experiment string, variant string, stream string, flowStep string, platform string, priceTier string, facts reengagement.EpisodeFacts) *model.ReengagementCohortEpisode {
 		facts.FirstStepAt = step
 		return &model.ReengagementCohortEpisode{
 			NetworkId:  server.NewId(),
@@ -59,17 +59,18 @@ func TestBuildReengagementResultsRows(t *testing.T) {
 			Stream:     stream,
 			FlowStep:   flowStep,
 			Platform:   platform,
-			Country:    country,
+			PriceTier:  priceTier,
 			Facts:      facts,
 		}
 	}
+	usTier := model.Pro().PriceTierForCountry("US").Name
 	reconnected := []time.Time{step.Add(2 * 24 * time.Hour)}
 	rows := buildReengagementResultsRows(day.Add(5*time.Hour), []*model.ReengagementCohortEpisode{
-		episode("reengage_lapsed_1", "control", reengagement.StreamLapsed, "r2", "android", "US",
+		episode("reengage_lapsed_1", "control", reengagement.StreamLapsed, "r2", "android", usTier,
 			reengagement.EpisodeFacts{Sent: true, Delivered: true, ConnectDays: reconnected}),
-		episode("reengage_lapsed_1", "control", reengagement.StreamLapsed, "r1", "android", "US",
+		episode("reengage_lapsed_1", "control", reengagement.StreamLapsed, "r1", "android", usTier,
 			reengagement.EpisodeFacts{Sent: true, Unsubscribed: true}),
-		episode("reengage_lapsed_1", "holdout", reengagement.StreamLapsed, "r2", "android", "US",
+		episode("reengage_lapsed_1", "holdout", reengagement.StreamLapsed, "r2", "android", usTier,
 			reengagement.EpisodeFacts{Virtual: true, ConnectDays: reconnected}),
 		// no stream recorded: the first step's (w1 opens a win-back)
 		episode("", "", "", "w1", "", "", reengagement.EpisodeFacts{Sent: true, Bounced: true}),
@@ -178,12 +179,13 @@ func (s reengagementResultsSeed) episode(networkId server.Id, stream string, ste
 		server.RaisePgResult(tx.Exec(
 			s.ctx,
 			`
-				INSERT INTO network_reengagement (network_id, stream, started_at, platform, country, experiment_id, variant)
-				VALUES ($1, $2, $3, 'android', 'US', $4, $5)
+				INSERT INTO network_reengagement (network_id, stream, started_at, platform, price_tier, experiment_id, variant)
+				VALUES ($1, $2, $3, 'android', $4, $5, $6)
 			`,
 			networkId,
 			stream,
 			step.Add(-6*time.Hour),
+			model.Pro().PriceTierForCountry("US").Name,
 			experiment,
 			variant,
 		))

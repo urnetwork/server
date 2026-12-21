@@ -125,6 +125,12 @@ var accountMessageTemplates = map[string]func() Template{
 	(&SecurityApiKeyChangedTemplate{}).Name(): func() Template {
 		return &SecurityApiKeyChangedTemplate{}
 	},
+	// the warning of a hosted proxy that sent to SMTP's port 25, written by
+	// the model with the warning (model/network_ban_warning_model.go); email
+	// only
+	(&HostedProxySmtpWarningTemplate{}).Name(): func() Template {
+		return &HostedProxySmtpWarningTemplate{}
+	},
 	// the service reminders (service_reminders_controller.go)
 	(&ProEndingTemplate{}).Name(): func() Template {
 		return &ProEndingTemplate{}

@@ -150,10 +150,21 @@ func subnetOperatorTasks() []subnetOperatorTask {
 		{target: task.NewTaskTarget(work.RemoveRetiredHostedProxyClients), schedule: work.ScheduleRemoveRetiredHostedProxyClients},
 		{target: task.NewTaskTarget(work.SweepProxyExits), schedule: work.ScheduleSweepProxyExits},
 		{target: task.NewTaskTarget(work.RetryHeldProxyExits), schedule: work.ScheduleRetryHeldProxyExits},
+		// the replaced OpenVPN profiles and WireGuard peers of its hosted proxies
+		// past their expire_time
+		{target: task.NewTaskTarget(work.RemoveExpiredProxyOpenVpnProfiles), schedule: work.ScheduleRemoveExpiredProxyOpenVpnProfiles},
+		{target: task.NewTaskTarget(work.RemoveExpiredProxyWgPeers), schedule: work.ScheduleRemoveExpiredProxyWgPeers},
 		{target: task.NewTaskTarget(work.RemoveGoneStClientKeyHistory), schedule: work.ScheduleRemoveGoneStClientKeyHistory},
+		{target: task.NewTaskTarget(work.ReissueStClientKeyHistoryV2), schedule: work.ScheduleReissueStClientKeyHistoryV2},
+		{target: task.NewTaskTarget(work.PurgeStClientKeyHistoryV1), schedule: work.SchedulePurgeStClientKeyHistoryV1},
 		{target: task.NewTaskTarget(work.RemoveExpiredSessionState), schedule: work.ScheduleRemoveExpiredSessionState},
 		{target: task.NewTaskTarget(work.RemoveExpiredContractOriginLinger), schedule: work.ScheduleRemoveExpiredContractOriginLinger},
+		// the durable idempotency records, wherever the api writes them
+		{target: task.NewTaskTarget(work.RemoveExpiredHttpIdempotencyRecords), schedule: work.ScheduleRemoveExpiredHttpIdempotencyRecords},
 		{target: task.NewTaskTarget(work.SweepOrphanNetworkClientData), schedule: work.ScheduleSweepOrphanNetworkClientData},
+		// a closed connection's location, latency and speed rows, which its
+		// disconnect leaves (owner decision 65)
+		{target: task.NewTaskTarget(work.SweepClosedConnectionDependents), schedule: work.ScheduleSweepClosedConnectionDependents},
 		{target: task.NewTaskTarget(model.RemoveNetworkClientsTask)},
 		{target: model.NewLegacyProviderTotalsTaskTarget()},
 		// armed by work.ScheduleSettlementAccountingTasks, as in production
@@ -176,6 +187,7 @@ func subnetOperatorTasks() []subnetOperatorTask {
 		{target: task.NewTaskTarget(controller.ComputeSnTopSnapshot), schedule: controller.ScheduleComputeSnTopSnapshot},
 		{target: task.NewTaskTarget(work.RemoveCompletedContracts), schedule: work.ScheduleRemoveCompletedContracts},
 		{target: task.NewTaskTarget(work.RemoveContractsPastHorizon), schedule: work.ScheduleRemoveContractsPastHorizon},
+		{target: task.NewTaskTarget(work.UnlinkContractOrigins), schedule: work.ScheduleUnlinkContractOrigins},
 		{target: task.NewTaskTarget(work.ReconcileNetEscrow), schedule: work.ScheduleReconcileNetEscrow},
 		{target: work.NewTransferDebitTaskTarget(), schedule: work.ScheduleFlushTransferDebits},
 		{target: task.NewTaskTarget(work.DbMaintenance), schedule: func(clientSession *session.ClientSession, tx server.PgTx) {
@@ -216,11 +228,14 @@ func subnetOperatorTasks() []subnetOperatorTask {
 		{target: task.NewTaskTarget(work.RefreshVerifyProxyEgress), schedule: work.ScheduleRefreshVerifyProxyEgress},
 		{target: task.NewTaskTarget(work.RollupSearchProviderStats), schedule: work.ScheduleRollupSearchProviderStats},
 		{target: task.NewTaskTarget(work.RemoveOldSearchProviderStats), schedule: work.ScheduleRemoveOldSearchProviderStats},
+		// the provider list's transfer rollup, wherever the api serves the list
+		{target: task.NewTaskTarget(work.RollupProviderTransfer), schedule: work.ScheduleRollupProviderTransfer},
 		{target: task.NewTaskTarget(work.StSyncChain), schedule: work.ScheduleStSyncChain},
 		{target: task.NewTaskTarget(work.StEpochClose)},
 		{target: task.NewTaskTarget(work.StCommitRoot)},
 		{target: task.NewTaskTarget(work.StDeposit)},
 		{target: task.NewTaskTarget(work.StDepositLateEntry)},
+		{target: task.NewTaskTarget(work.StMakeup)},
 		{target: task.NewTaskTarget(work.StFinalizePoke)},
 		{target: task.NewTaskTarget(work.StLedgerV2Step)},
 		{target: task.NewTaskTarget(work.StLedgerV2UsageStep)},

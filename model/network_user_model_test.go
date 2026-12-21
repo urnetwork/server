@@ -130,16 +130,18 @@ func TestAddUserAuthWallet(t *testing.T) {
 		Testing_CreateNetwork(ctx, networkId, networkName, userId)
 
 		signer := newSolanaAcceptanceWalletSigner(t)
-		walletAuth := signedAcceptanceWalletChallenge(
+		walletAuth := signedAddWalletChallengeForTest(
 			t,
 			ctx,
 			signer,
+			networkId,
 		)
 
 		err := addWalletAuth(
 			&AddWalletAuthArgs{
 				WalletAuth: walletAuth,
 				UserId:     userId,
+				NetworkId:  networkId,
 			},
 			ctx,
 		)
@@ -170,10 +172,11 @@ func TestAddUserAuthWallet(t *testing.T) {
 		 */
 		firstWalletAddress := walletAuth.PublicKey
 		signer = newSolanaAcceptanceWalletSigner(t)
-		walletAuth = signedAcceptanceWalletChallenge(
+		walletAuth = signedAddWalletChallengeForTest(
 			t,
 			ctx,
 			signer,
+			networkId,
 		)
 		assert.NotEqual(t, walletAuth.PublicKey, firstWalletAddress)
 
@@ -181,6 +184,7 @@ func TestAddUserAuthWallet(t *testing.T) {
 			&AddWalletAuthArgs{
 				WalletAuth: walletAuth,
 				UserId:     userId,
+				NetworkId:  networkId,
 			},
 			ctx,
 		)

@@ -105,11 +105,13 @@ func TestSolanaConsumedIntentIsNotFoundAgain(t *testing.T) {
 
 // TestSolanaPaymentIntentExpiry pins the quote's lifetime and WHO enforces it.
 //
-// An intent is payable for a full hour. The search does not check expires_at -- expiry
-// is enforced by the periodic sweep (CleanupExpiredPaymentIntents), so a payment that
-// arrives after the hour but before the sweep still lands rather than being orphaned.
-// Once swept, the reference is gone: a payment against it finds no intent and buys
-// nothing, which is why the sweep must never run ahead of the expiry it enforces.
+// An intent is quoted for an hour. The search does not check expires_at -- the
+// periodic sweep (CleanupExpiredPaymentIntents) decides how long a payment still
+// finds its intent, and it keeps an unpaid intent until its expiry plus
+// SolanaUniqueAmountHold, while no other quote can take its amount. A late payment in
+// that time lands rather than being orphaned; the sweep used to delete the intent an
+// hour past its expiry, and a payment after that bought nothing. Once swept, the
+// reference is gone: a payment against it finds no intent.
 //
 // A CONSUMED intent is never swept, however old: the completed row is the audit record
 // tying the on-chain signature to the grant.
@@ -140,23 +142,24 @@ func TestSolanaPaymentIntentExpiry(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertNotEqual(t, search, nil)
 
-		// ...for the full hour the customer was given to pay...
-		err = CleanupExpiredPaymentIntents(ctx, now.Add(59*time.Minute))
+		// ...for the hour the customer was given to pay and the amount's hold
+		// after it...
+		err = CleanupExpiredPaymentIntents(ctx, now.Add(time.Hour+SolanaUniqueAmountHold-time.Minute))
 		connect.AssertEqual(t, err, nil)
 		search, err = SearchPaymentIntents([]string{reference}, userSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertNotEqual(t, search, nil)
 
 		// ...and no longer
-		err = CleanupExpiredPaymentIntents(ctx, now.Add(61*time.Minute))
+		err = CleanupExpiredPaymentIntents(ctx, now.Add(time.Hour+SolanaUniqueAmountHold+time.Minute))
 		connect.AssertEqual(t, err, nil)
 		search, err = SearchPaymentIntents([]string{reference}, userSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, search, nil)
 
-		// an EXPIRED intent the sweep has not reached yet is still payable: the sweep
-		// cadence owns the cutoff, not the search. A payment in that window lands
-		// instead of being silently orphaned.
+		// an intent expired 61 minutes ago, past the hour the sweep used to keep
+		// it, is still payable: a payment that late lands instead of being
+		// silently orphaned
 		lateReference := "expiry-late-1"
 		err = CreateSolanaPaymentIntent(lateReference, 40.00, SolanaPlanYearly, userSession)
 		connect.AssertEqual(t, err, nil)
@@ -165,15 +168,17 @@ func TestSolanaPaymentIntentExpiry(t *testing.T) {
 				ctx,
 				`UPDATE solana_payment_intent SET expires_at = $2 WHERE payment_reference = $1`,
 				lateReference,
-				now.Add(-1*time.Minute),
+				now.Add(-61*time.Minute),
 			))
 		})
+		err = CleanupExpiredPaymentIntents(ctx, now)
+		connect.AssertEqual(t, err, nil)
 		search, err = SearchPaymentIntents([]string{lateReference}, userSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertNotEqual(t, search, nil)
 
-		// once the sweep catches up, the reference is gone
-		err = CleanupExpiredPaymentIntents(ctx, now)
+		// once its hold has run out, the reference is gone
+		err = CleanupExpiredPaymentIntents(ctx, now.Add(SolanaUniqueAmountHold))
 		connect.AssertEqual(t, err, nil)
 		search, err = SearchPaymentIntents([]string{lateReference}, userSession)
 		connect.AssertEqual(t, err, nil)

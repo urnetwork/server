@@ -370,9 +370,9 @@ func LoadOnboardingCohortFacts(ctx context.Context, rows []*NetworkOnboarding) m
 
 		// connection days come from the connect.day events the client
 		// connection path writes (one per network per UTC day). The
-		// connection table cannot be used: RemoveDisconnectedNetworkClients
-		// prunes its rows 8 h after disconnect, so it holds days of history
-		// against the 31 days the retention windows need. There is no
+		// connection table cannot be used: a connection's row is deleted as
+		// it closes (DisconnectNetworkClient), so it holds no history against
+		// the 31 days the retention windows need. There is no
 		// history before the deploy of that writer.
 		result, err = conn.Query(
 			ctx,

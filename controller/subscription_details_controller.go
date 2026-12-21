@@ -503,6 +503,8 @@ type stripeCustomerSubscription struct {
 	Status            string            `json:"status"`
 	CancelAtPeriodEnd bool              `json:"cancel_at_period_end"`
 	Metadata          map[string]string `json:"metadata"`
+	// the customer Stripe bills it to: an id, or the object when expanded
+	Customer json.RawMessage `json:"customer,omitempty"`
 	// on the subscription before API version 2025-03-31, on the items since
 	CurrentPeriodEnd int64 `json:"current_period_end"`
 	Created          int64 `json:"created"`
@@ -534,6 +536,8 @@ type stripeCustomerSubscriptionList struct {
 }
 
 type stripeInvoiceWithSubscription struct {
+	// the customer the invoice billed: an id, or the object when expanded
+	Customer     json.RawMessage             `json:"customer"`
 	Subscription *stripeCustomerSubscription `json:"subscription"`
 }
 
@@ -678,7 +682,9 @@ func stripeListCustomerSubscriptions(ctx context.Context, customerId string) ([]
 }
 
 // stripeSubscriptionFromInvoice resolves the subscription an invoice billed
-// (the renewal's transaction id is the invoice id).
+// (the renewal's transaction id is the invoice id). Its customer is the
+// invoice's: an invoice whose subscription names another customer is an
+// error, never a customer to act for.
 func stripeSubscriptionFromInvoice(ctx context.Context, invoiceId string) (*stripeCustomerSubscription, error) {
 	invoiceUrl := fmt.Sprintf(
 		"%s/v1/invoices/%s?expand[]=subscription",
@@ -697,24 +703,48 @@ func stripeSubscriptionFromInvoice(ctx context.Context, invoiceId string) (*stri
 	if invoice.Subscription == nil || invoice.Subscription.Id == "" {
 		return nil, fmt.Errorf("invoice %s has no subscription", invoiceId)
 	}
+	invoiceCustomerId := stripeIdFromRaw(invoice.Customer)
+	switch subCustomerId := stripeIdFromRaw(invoice.Subscription.Customer); {
+	case subCustomerId == "":
+		invoice.Subscription.Customer = invoice.Customer
+	case invoiceCustomerId != "" && invoiceCustomerId != subCustomerId:
+		return nil, fmt.Errorf("invoice %s and its subscription %s name different customers", invoiceId, invoice.Subscription.Id)
+	}
 	return invoice.Subscription, nil
 }
 
-// stripeFindSubscription finds the subscription that bills the network: the
-// customer's billing subscription when there is a customer, else the one
-// behind the renewal's invoice.
+// stripeFindSubscription finds the subscription that bills the network, from
+// the two handles the server recorded for it: customerId, the customer it made
+// for the network (stripe_customer, "" for none), and invoiceId, the invoice
+// of the network's Stripe renewal ("" for none). The customer's billing
+// subscription comes first; then the subscription behind the renewal's
+// invoice, billing or not, since that is the one the network was credited
+// for; then the customer's newest ended one.
+//
+// The two can name different customers. A Stripe Checkout makes a customer of
+// its own, so a network whose payment sheet was abandoned before it checked
+// out has a stripe_customer holding only the abandoned, canceled subscription,
+// and its trial bills another customer. Taking the recorded customer's first
+// subscription whatever its status showed that network "Auto-renew off" and
+// refused its cancel, though its trial renewed.
 func stripeFindSubscription(ctx context.Context, customerId string, invoiceId string) (*stripeCustomerSubscription, error) {
+	var customerSubs []*stripeCustomerSubscription
 	if customerId != "" {
 		subs, err := stripeListCustomerSubscriptions(ctx, customerId)
 		if err != nil {
 			return nil, err
 		}
-		if 0 < len(subs) {
+		// the billing ones are listed first
+		if 0 < len(subs) && stripeSubscriptionBilling(subs[0].Status) {
 			return subs[0], nil
 		}
+		customerSubs = subs
 	}
 	if invoiceId != "" {
 		return stripeSubscriptionFromInvoice(ctx, invoiceId)
+	}
+	if 0 < len(customerSubs) {
+		return customerSubs[0], nil
 	}
 	return nil, errors.New("no stripe subscription to look up")
 }
@@ -889,20 +919,7 @@ func playLookupSubscriptionState(ctx context.Context, purchaseToken string) (*su
 	if !playReconcileHasCredentials() {
 		return nil, errors.New("no Play credentials")
 	}
-	subUrl := fmt.Sprintf(
-		"%s/androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/%s",
-		playPublisherApiBaseUrl,
-		playPackageNameFunc(),
-		purchaseToken,
-	)
-	sub, err := server.HttpGetRequireStatusOk[*PlaySubscription](
-		ctx,
-		subUrl,
-		func(header http.Header) {
-			playAuthHeaderFunc(ctx, header)
-		},
-		server.ResponseJsonObject[*PlaySubscription],
-	)
+	sub, err := playGetSubscription(ctx, playPackageNameFunc(), purchaseToken)
 	if err != nil {
 		return nil, fmt.Errorf("subscriptionsv2: %w", err)
 	}

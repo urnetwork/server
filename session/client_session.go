@@ -43,7 +43,11 @@ type ClientSession struct {
 	// working against the stored hash.
 	clientAddressHash     *[32]byte
 	clientAddressHashPort int
-	Header                map[string][]string
+	// a session a task runs with (NewDeferredClientSession): its record keeps
+	// no part of the scheduling client's address (owner, 2026-12-10), so it
+	// has none, and it never counts as a use of its credential's session
+	deferred bool
+	Header   map[string][]string
 	// the host the request was addressed to: the Host header, or the
 	// :authority of an h2 or h3 request, as the ingress passed it on. Empty on
 	// a session that was not made from a request.
@@ -56,6 +60,11 @@ type ClientSession struct {
 	// holds the key, not a token, so no route may sign ByJwt back to it as one.
 	// Only authenticate sets it; a session built any other way never has it.
 	ApiKeyAuthenticated bool
+	// ApiKeyId is the agent key the request signed in with: the key itself
+	// (ApiKeyAuthenticated), or an MCP token minted for it by its OAuth
+	// client_credentials grant. Its caps hold what the request opens and buys,
+	// and its usage counts them (model/agent_key_model.go). nil otherwise.
+	ApiKeyId *server.Id
 	// OAuth/MCP request identities are unsigned and cannot be renewed as logins.
 	UnsignedIdentity bool
 }
@@ -208,13 +217,30 @@ func NewLocalClientSessionWithAddressHash(ctx context.Context, clientAddressHash
 	}
 }
 
+// Creates the session a task runs with, from a task record that keeps no part
+// of the scheduling client's address: the session has no address, so a
+// consumer that needs one gets a parse error, as for any unparseable address,
+// and it never observes a use (ObserveAuthenticatedUse).
+func NewDeferredClientSession(ctx context.Context, byJwt *ByJwt) *ClientSession {
+	cancelCtx, cancel := context.WithCancel(ctx)
+
+	return &ClientSession{
+		Ctx:      cancelCtx,
+		Cancel:   cancel,
+		deferred: true,
+		Header:   map[string][]string{},
+		ByJwt:    byJwt,
+	}
+}
+
 // Replies to a client credential's request before its client state query.
 // It runs with the credential's verified client id after the signature, the
 // claims, the session horizon, the session revocation marker and this
 // process's remembered state refusals, and returns whether it replied. A
 // reply must grant nothing: it may only report again a refusal this process
-// recorded for that same client, or refuse the request because that client
-// is over its rate limit. No result of the state query is assumed.
+// recorded for that same client (one for the payer's balance only when the
+// balance, read then, refuses it again), or refuse the request because that
+// client is over its rate limit. No result of the state query is assumed.
 type BeforeStateAnswer func(ctx context.Context, clientId server.Id) bool
 
 // Sets authentication claims or returns an authentication error. A non-nil
@@ -223,6 +249,7 @@ type BeforeStateAnswer func(ctx context.Context, clientId server.Id) bool
 func (self *ClientSession) authenticate(ctx context.Context, req *http.Request, answer BeforeStateAnswer) (answered bool, returnErr error) {
 	// only a resolved API key sets it, below
 	self.ApiKeyAuthenticated = false
+	self.ApiKeyId = nil
 	if auth := req.Header.Get("Authorization"); auth != "" {
 		if strings.HasPrefix(auth, authBearerPrefix) {
 			authStr := auth[len(authBearerPrefix):]
@@ -249,8 +276,12 @@ func (self *ClientSession) authenticate(ctx context.Context, req *http.Request, 
 					false, // pro mode - for api keys we don't need to thread this for now
 				)
 				self.ApiKeyAuthenticated = true
+				apiKeyId := network.ApiKeyId
+				self.ApiKeyId = &apiKeyId
 				if glog.V(2) {
-					glog.Infof("[session]authed via api key as (%s %s)\n", network.NetworkName, network.NetworkId)
+					// the network by id only: a network's name is the person's
+					// own, and no log boundary can recognize it to hash it
+					glog.Infof("[session]authed via api key as %s\n", network.NetworkId)
 				}
 				return false, nil
 
@@ -281,7 +312,8 @@ func (self *ClientSession) authenticate(ctx context.Context, req *http.Request, 
 					return false, err
 				}
 				if glog.V(2) {
-					glog.Infof("[session]authed as %s (%s %s)\n", byJwt.UserId, byJwt.NetworkName, byJwt.NetworkId)
+					// the network by id only, as above
+					glog.Infof("[session]authed as %s (%s)\n", byJwt.UserId, byJwt.NetworkId)
 				}
 				self.ByJwt = byJwt
 				self.ObserveAuthenticatedUse()
@@ -333,6 +365,7 @@ func (self *ClientSession) WithByJwt(byJwt *ByJwt) *ClientSession {
 		ClientAddress:         self.ClientAddress,
 		clientAddressHash:     self.clientAddressHash,
 		clientAddressHashPort: self.clientAddressHashPort,
+		deferred:              self.deferred,
 		Header:                self.Header,
 		Host:                  self.Host,
 		ClientInfo:            self.ClientInfo,

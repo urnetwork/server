@@ -1721,6 +1721,7 @@
     "x": 12,
     "y": 51
    },
+   "interval": "1h",
    "fieldConfig": {
     "defaults": {
      "unit": "short",
@@ -2181,6 +2182,7 @@
     "x": 12,
     "y": 66
    },
+   "interval": "1h",
    "fieldConfig": {
     "defaults": {
      "unit": "short",
@@ -2295,6 +2297,7 @@
     "x": 12,
     "y": 74
    },
+   "interval": "1h",
    "fieldConfig": {
     "defaults": {
      "unit": "short",
@@ -2400,6 +2403,7 @@
     "x": 12,
     "y": 83
    },
+   "interval": "1h",
    "fieldConfig": {
     "defaults": {
      "unit": "short",
@@ -2559,12 +2563,12 @@
       "type": "prometheus",
       "uid": "warp-mimir"
      },
-     "expr": "sum by (reason) (increase(urnetwork_extender_ping_report_refused_total{env=\"$env\"}[1h]))",
+     "expr": "sum by (reason) (increase(urnetwork_extender_ping_report_refused_total{env=\"$env\",service=\"api\"}[1h]))",
      "refId": "A",
      "legendFormat": "{{reason}}"
     }
    ],
-   "description": "Ping claims POST /network/ping-report refused before storing them, per hour, by why: these never reach the counts above, and the pinger's reporter logs only a refused report, never a refused claim. oversized and rate_limited refuse a whole report, and the reporter does not post its claims again. malformed: a claim that does not decode; time_window: its timestamp is outside the window the report accepts (a day back, five minutes ahead); pinger_not_reporter: its pinger is not the reporting client -- another client id, or an extender key another client activated last, as when an extender's slots share one key; pinger_unknown: the operator holds no key for the pinger; target_unknown: no extender activated under the target's key; target_own: the pinger measuring itself or another extender of its client; bad_signature: the pinger's signature does not verify; uncosigned_cap: a claim without a verifying co-signature past the report's cap; replay: already stored, or repeated in the report. The counter is per api and alt process, read through increase(); every reason exists at zero."
+   "description": "Ping claims POST /network/ping-report refused before storing them, per hour, by why: these never reach the counts above, and the pinger's reporter logs only a refused report, never a refused claim. oversized and rate_limited refuse a whole report, and the reporter does not post its claims again. malformed: a claim that does not decode; time_window: its timestamp is outside the window the report accepts (a day back, five minutes ahead); pinger_not_reporter: its pinger is not the reporting client -- another client id, or an extender key another client activated last, as when an extender's slots share one key; pinger_unknown: the operator holds no key for the pinger; target_unknown: no extender activated under the target's key; target_own: the pinger measuring itself or another extender of its client; bad_signature: the pinger's signature does not verify; uncosigned_cap: a claim without a verifying co-signature past the report's cap; replay: already stored, or repeated in the report. The counter is per api process, read through increase(); every reason exists at zero in every service that links the controller, so the query reads only the api, which serves the route."
   },
   {
    "id": 45,
@@ -3588,7 +3592,7 @@
       "type": "prometheus",
       "uid": "warp-mimir"
      },
-     "expr": "sum by (stage, outcome) (increase(urnetwork_extender_activations_total{env=\"$env\"}[1h]))",
+     "expr": "sum by (stage, outcome) (increase(urnetwork_extender_activations_total{env=\"$env\",service=\"api\"}[1h]))",
      "refId": "A",
      "legendFormat": "{{stage}} {{outcome}}"
     }
@@ -3645,7 +3649,7 @@
       "type": "prometheus",
       "uid": "warp-mimir"
      },
-     "expr": "sum by (family, stage) (increase(urnetwork_extender_activations_total{env=\"$env\",outcome!=\"activated\"}[1h]))",
+     "expr": "sum by (family, stage) (increase(urnetwork_extender_activations_total{env=\"$env\",service=\"api\",outcome!=\"activated\"}[1h]))",
      "refId": "A",
      "legendFormat": "{{family}} {{stage}}"
     }
@@ -3656,6 +3660,7 @@
    "id": 65,
    "type": "timeseries",
    "title": "probe step time, p95",
+   "interval": "1m",
    "datasource": {
     "type": "prometheus",
     "uid": "warp-mimir"
@@ -3702,12 +3707,12 @@
       "type": "prometheus",
       "uid": "warp-mimir"
      },
-     "expr": "histogram_quantile(0.95, sum by (le, step) (rate(urnetwork_extender_activation_step_seconds_bucket{env=\"$env\"}[$__rate_interval])))",
+     "expr": "histogram_quantile(0.95, sum by (le, step) (avg_over_time(env_service_le_step:urnetwork_extender_activation_step_seconds_bucket:rate75s{env=\"$env\",service=\"api\"}[$__interval])))",
      "refId": "A",
      "legendFormat": "{{step}}"
     }
    ],
-   "description": "The 95th percentile of how long each activation probe step ran: the tcp challenge, the forward through it, each dns port, quic. The steps share one 10 s budget, in that order, and a dns port has 3 s of its own, so a tcp challenge near 10 s leaves the forward nothing; the buckets end at 10 s."
+   "description": "The 95th percentile of how long each activation probe step ran: the tcp challenge, the forward through it, each dns port, quic. The steps share one 10 s budget, in that order, and a dns port has 3 s of its own, so a tcp challenge near 10 s leaves the forward nothing; the buckets end at 10 s. Reads the recorded series env_service_le_step:urnetwork_extender_activation_step_seconds_bucket:rate75s (warp grafana/recording), which the Mimir ruler evaluates every minute and stamps a minute back, so the newest minute or two fill in late; its values are the raw counters' at the same step."
   },
   {
    "id": 66,
@@ -3759,7 +3764,7 @@
       "type": "prometheus",
       "uid": "warp-mimir"
      },
-     "expr": "sum by (step, outcome) (increase(urnetwork_extender_activation_step_seconds_count{env=\"$env\"}[1h]))",
+     "expr": "sum by (step, outcome) (increase(urnetwork_extender_activation_step_seconds_count{env=\"$env\",service=\"api\"}[1h]))",
      "refId": "A",
      "legendFormat": "{{step}} {{outcome}}"
     }
@@ -3816,7 +3821,7 @@
       "type": "prometheus",
       "uid": "warp-mimir"
      },
-     "expr": "sum by (stage, outcome, family) (increase(urnetwork_extender_activations_total{env=\"$env\",stage=~\"busy|budget\"}[1h]))",
+     "expr": "sum by (stage, outcome, family) (increase(urnetwork_extender_activations_total{env=\"$env\",service=\"api\",stage=~\"busy|budget\"}[1h]))",
      "refId": "A",
      "legendFormat": "{{stage}} {{outcome}} {{family}}"
     }
@@ -3886,7 +3891,7 @@
       "type": "prometheus",
       "uid": "warp-mimir"
      },
-     "expr": "sum by (outcome) (increase(urnetwork_extender_releases_total{env=\"$env\"}[1h]))",
+     "expr": "sum by (outcome) (increase(urnetwork_extender_releases_total{env=\"$env\",service=\"api\"}[1h]))",
      "refId": "A",
      "legendFormat": "{{outcome}}"
     }
@@ -3943,7 +3948,7 @@
       "type": "prometheus",
       "uid": "warp-mimir"
      },
-     "expr": "sum by (family, capable, outcome) (increase(urnetwork_extender_releases_total{env=\"$env\",outcome!=\"ok\"}[1h]))",
+     "expr": "sum by (family, capable, outcome) (increase(urnetwork_extender_releases_total{env=\"$env\",service=\"api\",outcome!=\"ok\"}[1h]))",
      "refId": "A",
      "legendFormat": "{{family}} capable={{capable}} {{outcome}}"
     }
@@ -3984,7 +3989,7 @@
    "targets": [
     {
      "refId": "A",
-     "expr": "topk(20, sum by (country, outcome) (increase(urnetwork_extender_release_country_outcomes_total{env=\"$env\"}[$__range])))",
+     "expr": "topk(20, sum by (country, outcome) (increase(urnetwork_extender_release_country_outcomes_total{env=\"$env\",service=\"api\"}[$__range])))",
      "legendFormat": "{{country}} {{outcome}}",
      "format": "table",
      "instant": true,
@@ -4056,6 +4061,177 @@
    "description": "Records signed for an extender in a configured capability cohort (extender.yml directory.capability_cohorts; docs/operations/extender-capability-cohort.md), per hour, by capability (unknown for a configured value the server does not know) and how the requirement was decided: required, the record requires the capability; no_camouflage_key, the record carries no camouflage key, so tcp-camouflage-v1 is not required and the cohort is still inert; not_release_only, the extender is reached by an open channel, so nothing is required. A Phase B cohort may splice only once its members show required and no other result for at least one record lifetime. Any unknown series is a misspelled cohort, which withholds those extenders from every release."
   },
   {
+   "id": 192,
+   "type": "timeseries",
+   "title": "release requests with and without receipts (per hour)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "warp-mimir"
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 0,
+    "y": 170
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "decimals": 0,
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 12,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none",
+       "group": "A"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "warp-mimir"
+     },
+     "expr": "sum by (mode) (increase(urnetwork_extender_release_modes_total{env=\"$env\",service=\"api\"}[1h]))",
+     "refId": "A",
+     "legendFormat": "{{mode}}"
+    }
+   ],
+   "description": "Gated release requests per hour by whether the client keeps release receipts (owner, 2026-12-12; docs/operations/extender-gated-release.md, Receipts): receipts, a client that keeps a receipt of each record it was released, sealed to the device, and sends them back, so the api keeps no link from a device to its records; without_receipts, a client that predates them, answered update_required, which falls back to open records. The without_receipts line is the clients still to update; it reads zero once every cohort build keeps receipts."
+  },
+  {
+   "id": 193,
+   "type": "timeseries",
+   "title": "release receipts sent and refused (per hour)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "warp-mimir"
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 8,
+    "y": 170
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "decimals": 0,
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 12,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none",
+       "group": "A"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "warp-mimir"
+     },
+     "expr": "sum by (result) (increase(urnetwork_extender_release_receipts_total{env=\"$env\",service=\"api\"}[1h]))",
+     "refId": "A",
+     "legendFormat": "{{result}}"
+    }
+   ],
+   "description": "Release receipts per hour: sent, every receipt the release requests carried; and those of them refused, by why: invalid, another device's, altered or not a receipt; expired, past its window and epoch; unknown_key, sealed under a secret no longer kept; excess, past the most one request carries. A receipt of the current epoch is a record already disclosed to the device, dealt again without spending the epoch's budget (connect net_extender_directory_release_receipt.go). Refusals are normally small beside sent. unknown_key grows when receipts sealed under a secret the api no longer keeps come back, and invalid counts receipts not sealed to the device that sends them."
+  },
+  {
+   "id": 194,
+   "type": "timeseries",
+   "title": "epoch keys drawn (per hour)",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "warp-mimir"
+   },
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 16,
+    "y": 170
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "decimals": 0,
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 12,
+      "showPoints": "never",
+      "spanNulls": true,
+      "stacking": {
+       "mode": "none",
+       "group": "A"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "warp-mimir"
+     },
+     "expr": "sum(increase(urnetwork_extender_release_epoch_key_draws_total{env=\"$env\"}[1h]))",
+     "refId": "A",
+     "legendFormat": "epoch keys drawn"
+    }
+   ],
+   "description": "Epoch keys of the gated release the api drew and inserted, per hour (model/extender_release_epoch_key.go): 32 random bytes for each 7-day epoch, under which a device's request and disclosure counts in Redis are named, held in an unlogged table and in process memory only, and deleted a day after the epoch ends. Normally one an epoch across the api, drawn by the first release that needs it after the epoch starts (Thursday 00:00 UTC). A draw at any other time means the epoch's key was lost, as an unlogged table is empty after a primary's crash or a failover, and drawn again, which starts every device's counts for the epoch again."
+  },
+  {
    "id": 73,
    "type": "row",
    "title": "restarts",
@@ -4064,7 +4240,7 @@
     "h": 1,
     "w": 24,
     "x": 0,
-    "y": 170
+    "y": 178
    },
    "panels": []
   },
@@ -4080,7 +4256,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 171
+    "y": 179
    },
    "fieldConfig": {
     "defaults": {
@@ -4143,7 +4319,7 @@
     "h": 1,
     "w": 24,
     "x": 0,
-    "y": 179
+    "y": 187
    },
    "panels": []
   },
@@ -4159,7 +4335,7 @@
     "h": 5,
     "w": 6,
     "x": 0,
-    "y": 180
+    "y": 188
    },
    "fieldConfig": {
     "defaults": {
@@ -4213,7 +4389,7 @@
     "h": 5,
     "w": 6,
     "x": 6,
-    "y": 180
+    "y": 188
    },
    "fieldConfig": {
     "defaults": {
@@ -4267,7 +4443,7 @@
     "h": 5,
     "w": 6,
     "x": 12,
-    "y": 180
+    "y": 188
    },
    "fieldConfig": {
     "defaults": {
@@ -4321,7 +4497,7 @@
     "h": 5,
     "w": 6,
     "x": 18,
-    "y": 180
+    "y": 188
    },
    "fieldConfig": {
     "defaults": {
@@ -4356,12 +4532,12 @@
       "type": "prometheus",
       "uid": "warp-mimir"
      },
-     "expr": "sum(increase(urnetwork_taskworker_extender_probe_results_total{env=\"$env\",result=\"held\"}[24h]))",
+     "expr": "sum(increase(urnetwork_taskworker_extender_probe_results_total{env=\"$env\",result=\"held\"}[24h])) or on() (sum(increase(urnetwork_taskworker_extender_probe_results_total{env=\"$env\"}[24h])) * 0)",
      "refId": "A",
      "legendFormat": "held"
     }
    ],
-   "description": "Probe failures in the last 24 hours that counted against no extender because the pass was the prober's: three quarters of a family's addresses failed, across three quarters of its networks or with the prober's own control target failing too (taskworker/work/extender_probe_common_mode.go). Normally zero; anything else is a prober fault the guard kept from revoking the directory."
+   "description": "Probe failures in the last 24 hours that counted against no extender because the pass was the prober's: three quarters of a family's addresses failed, across three quarters of its networks or with the prober's own control target failing too (taskworker/work/extender_probe_common_mode.go). Normally zero; anything else is a prober fault the guard kept from revoking the directory. Zero while the prober ran and held nothing (the held series exists only once a failure was held); no value means the prober reported nothing in 24 hours."
   },
   {
    "id": 180,
@@ -4375,7 +4551,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 185
+    "y": 193
    },
    "fieldConfig": {
     "defaults": {
@@ -4432,7 +4608,7 @@
     "h": 8,
     "w": 12,
     "x": 12,
-    "y": 185
+    "y": 193
    },
    "fieldConfig": {
     "defaults": {
@@ -4475,7 +4651,7 @@
      "legendFormat": "ipv{{ip_version}} {{set}} {{result}}"
     }
    ],
-   "description": "Every uptime probe of the last hour by family, by set and by result. active is the addresses in the directory, whose failures count toward the six that deactivate an address; recovery is the deactivated addresses probed for their return, every pass for two hours after they last worked and then every half hour. held is a failure of a pass the verdict held. A healthy hour fails a few percent of active probes; a failure share that jumps for one family alone points at the prober's path for that family."
+   "description": "Every uptime probe of the last hour by family, by set and by result. active is the addresses in the directory, whose failures count toward the six that deactivate an address; recovery is the deactivated addresses probed for their return, every pass for two hours after they last worked and then every half hour or so, each wait moved by up to a quarter hour either way so the addresses one pass probed do not come due together again; an address on webrtc alone backs off, its wait doubling with each failed probe up to four hours. held is a failure of a pass the verdict held. A healthy hour fails a few percent of active probes; a failure share that jumps for one family alone points at the prober's path for that family."
   },
   {
    "id": 182,
@@ -4489,7 +4665,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 193
+    "y": 201
    },
    "fieldConfig": {
     "defaults": {
@@ -4564,7 +4740,7 @@
     "h": 8,
     "w": 12,
     "x": 12,
-    "y": 193
+    "y": 201
    },
    "fieldConfig": {
     "defaults": {
@@ -4630,7 +4806,7 @@
     "h": 8,
     "w": 24,
     "x": 0,
-    "y": 201
+    "y": 209
    },
    "fieldConfig": {
     "defaults": {
@@ -4684,7 +4860,7 @@
     "h": 1,
     "w": 24,
     "x": 0,
-    "y": 209
+    "y": 217
    },
    "panels": []
   },
@@ -4700,7 +4876,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 210
+    "y": 218
    },
    "fieldConfig": {
     "defaults": {
@@ -4757,7 +4933,7 @@
     "h": 8,
     "w": 12,
     "x": 12,
-    "y": 210
+    "y": 218
    },
    "fieldConfig": {
     "defaults": {
@@ -4813,7 +4989,7 @@
       "type": "prometheus",
       "uid": "warp-mimir"
      },
-     "expr": "sum(increase(urnetwork_extender_activations_total{env=\"$env\",stage=\"webrtc\",outcome=\"cap\"}[1h]))",
+     "expr": "sum(increase(urnetwork_extender_activations_total{env=\"$env\",service=\"api\",stage=\"webrtc\",outcome=\"cap\"}[1h]))",
      "refId": "B",
      "legendFormat": "refused at the cap"
     }
@@ -4829,7 +5005,7 @@
     "h": 1,
     "w": 24,
     "x": 0,
-    "y": 218
+    "y": 226
    },
    "panels": []
   },
@@ -4845,7 +5021,7 @@
     "h": 8,
     "w": 12,
     "x": 0,
-    "y": 219
+    "y": 227
    },
    "fieldConfig": {
     "defaults": {
@@ -4911,7 +5087,7 @@
     "h": 8,
     "w": 12,
     "x": 12,
-    "y": 219
+    "y": 227
    },
    "fieldConfig": {
     "defaults": {

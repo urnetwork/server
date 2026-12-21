@@ -6,14 +6,18 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/urnetwork/glog"
 	"github.com/urnetwork/server"
 )
 
 // A missing peer accepts the existing count for billing only. A checkpoint
 // receives a zero increment, leaving its original byte contribution unchanged.
+// Each edit names its party: a self-pair's one client id would resolve both
+// edits to the source, so its destination could never close.
 type contractExpiryReportContinuation struct {
 	clientId              server.Id
+	party                 ContractParty
 	usedTransferByteCount ByteCount
 	label                 string
 }
@@ -21,8 +25,8 @@ type contractExpiryReportContinuation struct {
 // Ordinary expiry chooses its report edits here. An accepted adjudication
 // finalizes only its selected, already present report.
 func contractExpiryReportContinuations(state *contractExpiryState, outcome ContractOutcome) ([]contractExpiryReportContinuation, error) {
-	sourceFinal := contractExpiryReportContinuation{clientId: state.sourceId, label: "finalize source checkpoint"}
-	destinationFinal := contractExpiryReportContinuation{clientId: state.destinationId, label: "finalize destination checkpoint"}
+	sourceFinal := contractExpiryReportContinuation{clientId: state.sourceId, party: ContractPartySource, label: "finalize source checkpoint"}
+	destinationFinal := contractExpiryReportContinuation{clientId: state.destinationId, party: ContractPartyDestination, label: "finalize destination checkpoint"}
 	switch outcome {
 	case ContractOutcomeDisputeResolvedToSource:
 		if state.sourceCloseTime == nil {
@@ -90,8 +94,8 @@ func continueContractExpiryReportsInTx(ctx context.Context, tx server.PgTx, stat
 		return err
 	}
 	for _, report := range reports {
-		_, _, err := applyContractCloseReportWithExpiryInTx(ctx, tx, state.contractId, report.clientId,
-			report.usedTransferByteCount, false, nil, state)
+		_, _, err := applyContractPartyCloseReportInTx(ctx, tx, state.contractId, report.clientId, report.party,
+			report.usedTransferByteCount, false, state)
 		if err != nil {
 			return err
 		}
@@ -103,7 +107,7 @@ func continueContractExpiryReportsInTx(ctx context.Context, tx server.PgTx, stat
 // Admit any no-escrow report edit under that same contract lock; the separate
 // outcome transaction keeps normal settlement and projection ownership.
 func closeContractWithExpiryScope(ctx context.Context, scope *contractExpiryRepairScope,
-	contractId, clientId server.Id, usedTransferByteCount ByteCount, checkpoint bool,
+	contractId, clientId server.Id, party ContractParty, usedTransferByteCount ByteCount, checkpoint bool,
 ) (returnErr error) {
 	if usedTransferByteCount < 0 {
 		return errors.New("invalid used transfer byte count")
@@ -111,7 +115,14 @@ func closeContractWithExpiryScope(ctx context.Context, scope *contractExpiryRepa
 	var terminalReplay bool
 	contractExpiryContinuationTx(ctx, contractId, scope, func(tx server.PgTx) {
 		var currentOutcome *ContractOutcome
-		server.Raise(tx.QueryRow(ctx, `SELECT outcome FROM transfer_contract WHERE contract_id=$1 FOR UPDATE`, contractId).Scan(&currentOutcome))
+		err := tx.QueryRow(ctx, `SELECT outcome FROM transfer_contract WHERE contract_id=$1 FOR UPDATE`, contractId).Scan(&currentOutcome)
+		if errors.Is(err, pgx.ErrNoRows) {
+			// A live report settled the contract after the sweep selected it,
+			// and deleted it as zero-usage (contract_zero_usage_close.go).
+			returnErr = fmt.Errorf("%w: contract %s was deleted at its close", errContractAlreadySettled, contractId)
+			return
+		}
+		server.Raise(err)
 		if currentOutcome == nil {
 			var hasEscrow bool
 			server.Raise(tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM transfer_escrow WHERE contract_id=$1)`, contractId).Scan(&hasEscrow))
@@ -119,9 +130,13 @@ func closeContractWithExpiryScope(ctx context.Context, scope *contractExpiryRepa
 				server.Raise(validateContractFreeSettlementOwnerInTx(ctx, tx, contractId))
 			}
 		}
-		_, terminalReplay, returnErr = applyContractCloseReportInTx(ctx, tx, contractId, clientId, usedTransferByteCount, checkpoint, nil)
+		_, terminalReplay, returnErr = applyContractPartyCloseReportInTx(ctx, tx, contractId, clientId, party, usedTransferByteCount, checkpoint, nil)
 		server.Raise(returnErr)
 	})
+	if returnErr != nil {
+		// deleted at its close: already settled, and nothing is left to settle
+		return returnErr
+	}
 	if terminalReplay {
 		return nil
 	}
@@ -239,7 +254,7 @@ func continueContractExpiry(ctx context.Context, tag string, openContract *contr
 			if report.label != "" {
 				recordForceCloseContract(report.label, tag)
 			}
-			if err := closeContractWithExpiryScope(ctx, scope, openContract.contractId, report.clientId,
+			if err := closeContractWithExpiryScope(ctx, scope, openContract.contractId, report.clientId, report.party,
 				report.usedTransferByteCount, false); err != nil {
 				return err
 			}
@@ -251,7 +266,13 @@ func continueContractExpiry(ctx context.Context, tag string, openContract *contr
 		var err error
 		contractExpiryContinuationTx(ctx, openContract.contractId, scope, func(tx server.PgTx) {
 			var currentOutcome *ContractOutcome
-			server.Raise(tx.QueryRow(ctx, `SELECT outcome FROM transfer_contract WHERE contract_id=$1 FOR UPDATE`, openContract.contractId).Scan(&currentOutcome))
+			outcomeErr := tx.QueryRow(ctx, `SELECT outcome FROM transfer_contract WHERE contract_id=$1 FOR UPDATE`, openContract.contractId).Scan(&currentOutcome)
+			if errors.Is(outcomeErr, pgx.ErrNoRows) {
+				// settled and deleted as zero-usage after the sweep selected it
+				// (contract_zero_usage_close.go): nothing is left to settle
+				return
+			}
+			server.Raise(outcomeErr)
 			if currentOutcome != nil {
 				return
 			}

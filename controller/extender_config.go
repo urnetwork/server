@@ -5,8 +5,10 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"math"
 	mathrand "math/rand/v2"
 	"net/url"
 	"slices"
@@ -38,6 +40,8 @@ import (
 //	directory:
 //	  durable_network_ids:
 //	    - <operator account network id>
+//	  volunteer_gated_share: 0.5
+//	  release_disabled: false
 //	  capability_cohorts:
 //	    - capability: tcp-camouflage-v1
 //	      extender_public_keys_hex:
@@ -176,19 +180,79 @@ type ExtenderMeasurementConfig struct {
 
 // The directory tiers (connect/EXTENDER.md R1). An extender activated by a
 // client of one of the durable networks -- the operator's own account
-// networks, whose extenders are its hosts -- is signed into the gated tier;
-// every other activation is the open tier. An unset list gates nothing, which
-// is the directory as it was.
+// networks, whose extenders are its hosts -- is signed into the gated tier.
+// So is a share of the volunteers' new extenders (owner 2026-12-12: "segment
+// some of the extenders to slow release them, so not every extender would be
+// released to the open extenders by default"): a key the share selects
+// (ExtenderVolunteerGatedSelects) is gated when it is new to the operator and
+// its address was never in an open record, and a published extender stays
+// open (model.ActivateNetworkExtender). Every other activation is the open
+// tier. An unset list and an unset share gate nothing, which is the directory
+// as it was.
 type ExtenderDirectoryConfig struct {
 	DurableNetworkIds []string `yaml:"durable_network_ids"`
+	// The share of new volunteer extenders signed into the gated tier, from 0
+	// to 1; unset is 0. Raising it gates more new keys and never a published
+	// one. Lowering it moves the gated keys it no longer selects to the open
+	// tier at their next activation, which publishes them, so it is only ever
+	// raised: the rollback is ReleaseDisabled. Gated volunteers earn as open ones do:
+	// the pools exclude only the operator's own networks
+	// (model/extender_eligibility.go).
+	VolunteerGatedShare float64 `yaml:"volunteer_gated_share"`
+	// The kill switch of the gated tier's two routes. True answers every
+	// release unavailable, with a retry time a client keeps, and records no
+	// block report; neither route reads or writes the ledger. Read once per
+	// process like the rest of this resource, so a change takes a restart of
+	// every process that serves the api routes.
+	ReleaseDisabled bool `yaml:"release_disabled"`
 	// The gated extenders whose records require a client capability
 	// (connect/EXTENDER-UPDATE2.md §3.2, extender_capability.go). Unset
 	// requires nothing, which is the directory as it was.
 	CapabilityCohorts []ExtenderCapabilityCohortConfig `yaml:"capability_cohorts"`
+	// The secrets the release's receipts are sealed under, hex, 32 bytes or
+	// more each (connect ExtenderReleaseReceiptSealer; owner, 2026-12-12): the
+	// first seals and every one opens, so a replaced secret is kept second for
+	// the client window. Unset, they are sealed under one derived from the
+	// root seed (ReceiptSealer).
+	ReceiptSecretsHex []string `yaml:"receipt_secrets_hex"`
 }
 
 // The hmac domain the directory secret is derived under.
 const extenderDirectorySecretDomain = "ur-extender-directory-secret-v1"
+
+// The hmac domain the fallback receipt secret is derived under.
+const extenderReceiptSecretDomain = "ur-extender-receipt-secret-v1"
+
+// ReceiptSealer seals and opens the release's receipts (connect
+// ExtenderReleaseReceiptSealer) under the configured secrets
+// (directory.receipt_secrets_hex). A secret derived from the root seed under
+// a fixed domain always opens, last, and seals while none is configured, so
+// nothing new need be stored to start and the receipts sealed before ops sets
+// secrets still open. A root key's rotation replaces the derived secret, so
+// configured secrets are the ones that outlive it.
+func (self *ExtenderConfig) ReceiptSealer() (*connect.ExtenderReleaseReceiptSealer, error) {
+	secrets := [][]byte{}
+	for _, secretHex := range self.Directory.ReceiptSecretsHex {
+		secret, err := hex.DecodeString(strings.TrimSpace(secretHex))
+		if err != nil || len(secret) < connect.ExtenderReleaseReceiptMinSecretSize {
+			return nil, &extenderConfigError{message: "a receipt secret is not readable"}
+		}
+		secrets = append(secrets, secret)
+	}
+	if strings.TrimSpace(self.RootPrivateKeyHex) != "" {
+		seed, err := connect.ParseExtenderKeySeedHex(self.RootPrivateKeyHex)
+		if err != nil {
+			return nil, &extenderConfigError{message: "the extender root key is not readable", cause: err}
+		}
+		mac := hmac.New(sha256.New, seed)
+		mac.Write([]byte(extenderReceiptSecretDomain))
+		secrets = append(secrets, mac.Sum(nil))
+	}
+	if len(secrets) == 0 {
+		return nil, &extenderConfigError{message: "the extender network has no receipt secret"}
+	}
+	return connect.NewExtenderReleaseReceiptSealer(secrets...)
+}
 
 // DirectorySecret keys every partition of the directory the operator serves
 // (connect/EXTENDER.md R2, R3): the dns sets' locations and the gated tier's
@@ -229,6 +293,60 @@ func (self *ExtenderConfig) DirectoryTierForNetwork(networkId server.Id) int {
 		return connect.ExtenderDirectoryTierGated
 	}
 	return connect.ExtenderDirectoryTierOpen
+}
+
+// The hash domain the volunteer share orders keys under. A fixed domain and no
+// secret: the order must outlive every restart, deploy and root key rotation,
+// so nothing but the share moves an extender between tiers.
+const extenderVolunteerGatedDomain = "ur-extender-volunteer-gated-v1"
+
+// VolunteerGatedShare is volunteer_gated_share bounded to [0, 1]: a value
+// that is not a number, or is at most 0, gates nothing, and one above 1 gates
+// every new key.
+func (self *ExtenderConfig) VolunteerGatedShare() float64 {
+	return extenderVolunteerGatedShareBounded(self.Directory.VolunteerGatedShare)
+}
+
+func extenderVolunteerGatedShareBounded(share float64) float64 {
+	if math.IsNaN(share) || share <= 0 {
+		return 0
+	}
+	return min(share, 1)
+}
+
+// ExtenderVolunteerGatedPosition is a key's place in the volunteer share, in
+// [0, 1): the first 53 bits of SHA-256 over a fixed domain and the key. It
+// depends on the key alone, so it never changes for an extender.
+func ExtenderVolunteerGatedPosition(publicKey []byte) float64 {
+	message := make([]byte, 0, len(extenderVolunteerGatedDomain)+1+len(publicKey))
+	message = append(message, extenderVolunteerGatedDomain...)
+	message = append(message, 0)
+	message = append(message, publicKey...)
+	digest := sha256.Sum256(message)
+	return float64(binary.BigEndian.Uint64(digest[:8])>>11) / (1 << 53)
+}
+
+// ExtenderVolunteerGatedSelects reports whether a share selects the key for
+// the gated tier: the key's position is below the share. A larger share
+// selects every key a smaller one does, so raising the share only adds keys.
+func ExtenderVolunteerGatedSelects(publicKey []byte, share float64) bool {
+	share = extenderVolunteerGatedShareBounded(share)
+	if share <= 0 {
+		return false
+	}
+	return 1 <= share || ExtenderVolunteerGatedPosition(publicKey) < share
+}
+
+// VolunteerGatedSelects is ExtenderVolunteerGatedSelects under the configured
+// share.
+func (self *ExtenderConfig) VolunteerGatedSelects(publicKey []byte) bool {
+	return ExtenderVolunteerGatedSelects(publicKey, self.VolunteerGatedShare())
+}
+
+// ReleaseDisabled is the kill switch of the gated routes
+// (directory.release_disabled).
+func (self *ExtenderConfig) ReleaseDisabled() bool {
+	return self.Directory.ReleaseDisabled
 }
 
 // Geo dns publishing (C5), read by the dns half of the publish tick. An unset

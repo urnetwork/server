@@ -20,8 +20,9 @@
 // it finds is the true oldest one. Each read remembers new bounds, from facts
 // that hold for every later snapshot:
 //
-//   - A row is inserted pending, applied=false becomes true only by the flush,
-//     an applied row is deleted only by the flush's cleanup, a pending row is
+//   - A row is inserted pending, applied=false becomes true only by a flush
+//     batch (the flush's, or a deadline owner turn's after its commit), an
+//     applied row is deleted only by a batch's cleanup, a pending row is
 //     never deleted, and create_time never changes. A partition move copies a
 //     row with its create_time and applied flag and deletes the original in
 //     the same transaction, so at every snapshot each row is seen once, as it

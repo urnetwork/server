@@ -139,7 +139,35 @@ with no database read, which keeps the stateless MCP hot path free of a lookup.
 Refresh tokens **rotate**: each use issues a new one and retires the old. Reuse
 of a retired token is treated as theft — the entire token family is revoked.
 This is the OAuth 2.1 recommendation for public clients, which Claude Desktop
-and the CLI are.
+and the CLI are. A rotation writes the successor and signs its tokens in the
+transaction that retires the old token, so a refresh that fails, or whose
+client hangs up, before it commits leaves the old token usable, and one that
+commits keeps its answer for the client's exact resend.
+
+An authorization code is **single use**: a second presentation is refused with
+`invalid_grant`. The one exception is an exact resend of the exchange that
+redeemed it, as a client sends when the answer was lost: the same client,
+redirect URI, resource and PKCE verifier, from the same /29 (IPv4) or /56
+(IPv6) network, within 60 seconds, while the account's credentials are
+unchanged and the refresh token in the answer is unused. That resend gets the
+first answer again, the same tokens, never new ones (`oauth/code_replay.go`).
+A code minted without a PKCE challenge is never answered twice. The tokens are
+issued in the transaction that redeems the code, so an exchange that fails
+before it commits leaves the code redeemable.
+
+A code used twice **revokes** what it issued (RFC 6749 §4.1.2): a second
+presentation that proves what the first proved (the same client, redirect URI
+and resource, and the PKCE verifier, or for a code minted without a challenge
+the confidential client's secret) but is not an exact resend revokes the
+refresh token family the exchange issued, so the first answer's refresh token
+and its successors stop working. The exact-resend check comes first, so an
+exact resend is never revoked. A presentation that does not prove as much,
+such as a code taken without its verifier, is refused and revokes nothing. The
+code records its family in `oauth_authorization_code.refresh_family_id`; a
+code whose exchange issued no refresh token has nothing to revoke. While the
+store of kept answers cannot be read, whether a presentation is the client's
+exact resend is unknown, so one that proves the verifier is refused and
+revokes nothing.
 
 ID tokens are addressed to the client and are never presented to a resource
 server. They carry `at_hash` binding them to the access token issued alongside
@@ -209,13 +237,18 @@ bound redirects, response size, and time; and cache by URL so a `client_id` is
 not refetched on every authorization. DCR's open registration endpoint is rate
 limited.
 
-Native clients (Claude Desktop, the CLI) use loopback redirect URIs, or a
-private-use scheme in reverse domain name form (RFC 8252 §7.1). The
+Native clients (Claude Desktop, the CLI, other MCP apps) use loopback redirect
+URIs, or any well formed private-use scheme (RFC 8252 §7.1, RFC 3986 §3.1),
+with or without a dot, so a new client's scheme needs no server change. The
 authorization server accepts `http://127.0.0.1:<port>/...` and those schemes
 for clients whose `application_type` is native, and requires HTTPS otherwise.
-The consent page sends the browser to the redirect URI, so every other form
-(`javascript:`, `data:`, scheme-less, ...) is refused, at registration and again
-on every authorization and token request (`oauth/redirect_uri.go`).
+The consent page sends the browser to the redirect URI, so the schemes a
+browser handles itself (`javascript:`, `data:`, ...), schemes that load another
+URL, operating system action schemes (`intent:`, `ms-*`, `tel:`, `mailto:`,
+...), URnetwork's own app schemes and scheme-less forms are refused, at
+registration and again on every authorization and token request
+(`oauth/redirect_uri.go` lists them, with the reasons). PKCE S256 keeps a code
+that reaches another app with the same scheme from being exchanged.
 
 ## 9. Authorization flow
 
@@ -278,7 +311,7 @@ auth-code → JWT → `Authorization: Bearer` flow, which will stop working.
 
 | Table | Purpose |
 |---|---|
-| `oauth_client` | registered clients: CIMD-resolved, DCR-registered, or pre-registered |
+| `oauth_client` | registered clients: CIMD-resolved, DCR-registered, or pre-registered; a confidential client's secret hash |
 | `oauth_authorization_code` | single-use codes bound to PKCE, redirect, resource, scope, user, network |
 | `oauth_refresh_token` | hashed opaque refresh tokens, with family id for rotation and reuse detection |
 | `oauth_consent` | remembered (user, client, scope set) approvals |
@@ -306,13 +339,34 @@ settled before the first token is issued.
   test, and never add an OAuth key to `jwt.yml`.
 - **Audience binding** — a resource server accepts only tokens minted for it
   (RFC 8707). Verification requires naming the audience.
-- **PKCE is mandatory** (OAuth 2.1). No implicit grant.
+- **PKCE is mandatory for public clients** (OAuth 2.1). No implicit grant.
+  A confidential client (registered with `token_endpoint_auth_method`
+  `client_secret_basic` or `client_secret_post`, web redirects only) is checked
+  against its PKCE challenge when it sends one; a code it gets without one is
+  redeemable only with its secret. Integration platforms such as Zapier
+  register this way. The secret is returned once at registration and stored
+  only as its SHA-256 hash (`oauth_client.client_secret_hash`).
+- **Defaults for generic clients** — a request without `resource` is for the
+  MCP resource, and one without `scope` gets the client's registered scope,
+  else `mcp:read mcp:fetch offline_access`.
 - **Issuer validation** — emit `iss` on authorization responses and advertise
   it, so clients can defend against mix-up attacks.
 - **CIMD fetching is SSRF-exposed** (§8) and hardened accordingly.
 - **Refresh reuse is treated as theft** — the family is revoked.
+- **A code is single use** — only an exact resend of the exchange that
+  redeemed it, which proves the same PKCE verifier from the same network within
+  a minute, is answered, and with the tokens already issued (§4). Any other
+  presentation that proves the verifier revokes the grant the code issued. A
+  code taken without its verifier is refused and revokes nothing; the answer
+  kept for the resend is sealed under the code and the verifier, which no store
+  keeps.
 - **Consent is never silently granted** to a client that has not been approved
   for the requested scopes.
+- **A client's name proves nothing** — a DCR or CIMD client names itself, so
+  the consent page labels every client URnetwork did not pre-register as an
+  unverified third party and names where approving sends the user. Its
+  `client_uri` and `logo_uri` are shown only on its redirect's site, and a
+  name that reads as URnetwork's own is refused (`oauth/client_trust.go`).
 - **Only a sign-in approves** — the consent endpoints refuse an API key and a
   client token.
 - **A credential rotation ends grants** — and a grant approved before the

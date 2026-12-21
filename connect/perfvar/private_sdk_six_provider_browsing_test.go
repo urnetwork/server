@@ -74,8 +74,6 @@ type privateSdkBrowsingFixture struct {
 	cancelSetup           context.CancelFunc
 	cancel                context.CancelFunc
 	environment           *routeEnvironment
-	providerNetworkId     server.Id
-	providerUserId        server.Id
 	providers             [6]privateSdkBrowsingProvider
 	deviceCarrier         *clientconnect.Tun
 	deviceStrategy        *clientconnect.ClientStrategy
@@ -88,6 +86,7 @@ type privateSdkBrowsingFixture struct {
 	bridgeWaitGroup       sync.WaitGroup
 	bridgeDone            chan struct{}
 	bridgeRunning         bool
+	unmapTunnelNat        func()
 	bridgeStarted         atomic.Uint64
 	bridgeCompleted       atomic.Uint64
 	bridgeAccepted        atomic.Uint64
@@ -604,11 +603,9 @@ func (self *privateSdkBrowsingFixture) captureProviderReports(lateAbsent bool) e
 	return result
 }
 
-// Each SDK device owns a non-nil generated instance, like the mobile host.
-// The public constructor treats this as required input, not an optional value.
-// The baselines measure a device without post-quantum encryption, the app
-// default before 2026-11-24, and these providers are not probed modern: an
-// explicit profile keeps them comparable.
+// Each SDK device owns the required generated instance, like the mobile host.
+// Keep post-quantum encryption off for comparison with the baseline, which
+// used the app default before 2026-11-24.
 func privateSdkBrowsingNewDevice(space *sdk.NetworkSpace, byJwt string, settings *sdk.DeviceLocalSettings) (*sdk.DeviceLocal, error) {
 	device, err := sdk.NewDeviceLocal(space, byJwt, "sdk browsing device", "synthetic sdk browsing device", "perfvar", sdk.NewId(), settings)
 	if err != nil {
@@ -628,21 +625,21 @@ func (self *privateSdkBrowsingFixture) closeUnlessConstructed(constructed *bool)
 	}
 }
 
-// Sharing the consumer's network would select Network, not the Public mode
-// these real providers advertise, and fall back to an origin-less reply.
-func (self *privateSdkBrowsingFixture) createProviderNetwork() {
-	self.providerNetworkId, self.providerUserId = server.NewId(), server.NewId()
-	model.Testing_CreateNetwork(self.ctx, self.providerNetworkId, fmt.Sprintf("perfvar-provider-%s", self.providerNetworkId), self.providerUserId)
-}
-
 // Each actual provider repeats the existing full-TUN provider construction,
 // including real TLS, authenticated control and the socket-owned TCP return.
 func (self *privateSdkBrowsingFixture) buildProvider(index int, plan *nativeBrowsingPressurePlan) error {
 	provider := &self.providers[index]
 	provider.lifecycle.Store(privateSdkBrowsingProviderPartial)
+	// Each provider is its own operator network. Sharing the consumer's would
+	// select Network, not the Public mode these providers advertise, and fall
+	// back to an origin-less reply; sharing one among the providers would make
+	// them one payout party, of which FindProviders2 answers a window at most
+	// one exit (model/provider_payout_diversity.go).
+	networkId, userId := server.NewId(), server.NewId()
+	model.Testing_CreateNetwork(self.ctx, networkId, fmt.Sprintf("perfvar-provider-%s", networkId), userId)
 	deviceId, clientId := server.NewId(), server.NewId()
-	model.Testing_CreateDevice(self.ctx, self.providerNetworkId, deviceId, clientId, "sdk browsing provider", "synthetic sdk browsing provider")
-	jwt := session.NewByJwt(self.providerNetworkId, self.providerUserId, fmt.Sprintf("perfvar-provider-%s", self.providerNetworkId), false, false).Client(deviceId, clientId).Testing_Sign()
+	model.Testing_CreateDevice(self.ctx, networkId, deviceId, clientId, "sdk browsing provider", "synthetic sdk browsing provider")
+	jwt := session.NewByJwt(networkId, userId, fmt.Sprintf("perfvar-provider-%s", networkId), false, false).Client(deviceId, clientId).Testing_Sign()
 	provider.id = clientconnect.Id(clientId)
 	provider.carrier, provider.strategy = self.environment.newClientNodeWithProfileAt(false, plan.provider, self.environment.providerEdgeName)
 	provider.noAck, provider.packs, provider.returns = newNoAckSendTracker(), newSendPackLifecycleTracker(), newProviderReturnSendTracker()
@@ -705,11 +702,15 @@ func (self *privateSdkBrowsingFixture) buildProvider(index int, plan *nativeBrow
 	})
 	select {
 	case err := <-registered:
-		provider.provideAcked = err == nil
-		if err == nil {
-			provider.lifecycle.Store(privateSdkBrowsingProviderReady)
+		if err != nil {
+			return err
 		}
-		return err
+		if err := recordFixtureProviderModernEvidence(self.setupCtx, clientId); err != nil {
+			return err
+		}
+		provider.provideAcked = true
+		provider.lifecycle.Store(privateSdkBrowsingProviderReady)
+		return nil
 	case <-self.setupCtx.Done():
 		return self.setupCtx.Err()
 	}
@@ -722,7 +723,8 @@ func (self *privateSdkBrowsingFixture) startNativeBridge(resources tunResourcePr
 	self.bridgeRunning = true
 	self.bridgeWaitGroup.Add(1)
 	go func() {
-		defer func() { self.bridgeWaitGroup.Done(); close(self.bridgeDone) }()
+		// The mapping is released after this producer's last send.
+		defer func() { self.unmapTunnelNat(); self.bridgeWaitGroup.Done(); close(self.bridgeDone) }()
 		packets := make([][]byte, max(1, resources.BatchSize))
 		var midCall uint64
 		for {
@@ -1191,7 +1193,6 @@ func newPrivateSdkProductionReadinessFixture(t testing.TB, plan *nativeBrowsingP
 	fixture.environment = newRouteEnvironmentWithNetworkPeers(ctx, t, plan.profile, false)
 	fixture.environment.deviceAccessProfile = plan.profile
 	fixture.environment.providerAccessProfile = plan.provider
-	fixture.createProviderNetwork()
 	extraOrigins := 0
 	if readiness.midSession != nil && readiness.midSession.cold {
 		extraOrigins = 1
@@ -1262,6 +1263,11 @@ func newPrivateSdkProductionReadinessFixture(t testing.TB, plan *nativeBrowsingP
 	}
 	path.appTun = appTun
 	fixture.path = path
+	// The device's tunnel NAT drops every packet from a source it does not
+	// hold, so a host maps its own TUN before the TUN's first packet.
+	if fixture.unmapTunnelNat, err = device.MapTunnelNatAddresses(appTun.LocalAddresses()); err != nil {
+		return nil, err
+	}
 	device.AddReceivePacketsCallback(func(_ clientconnect.TransferPath, _ protocol.ProvideMode, _ *clientconnect.IpPath, packets [][]byte) {
 		_, _ = appTun.WriteBatch(packets)
 	})
@@ -1273,7 +1279,10 @@ func newPrivateSdkProductionReadinessFixture(t testing.TB, plan *nativeBrowsingP
 		return nil, errors.New("SDK fixture changed default pacing or bypassed its generator constructor")
 	}
 	fixture.report.Before = *device.MemoryUsed()
-	if fixture.report.Before.TargetByteCount != 32*1024*1024 || fixture.report.Before.TransferRootBudgetByteCount != 21810380 || fixture.report.Before.ClientTransferBudgetByteCount != 21810380 || fixture.report.Before.PackQueueCapacityByteCount != 2181038 {
+	// the SDK takes its connect and flows ledgers out of the transfer root
+	// (sdk efbf9f07), so the root is the client share less them
+	before := &fixture.report.Before
+	if before.TargetByteCount != 32*1024*1024 || before.TransferRootBudgetByteCount <= 0 || before.TransferRootBudgetByteCount+before.DialLedgerBudgetByteCount+before.FlowLedgerBudgetByteCount != before.ClientTransferBudgetByteCount || before.ClientTransferBudgetByteCount != 21810380 || before.PackQueueCapacityByteCount != 2181038 {
 		return nil, errors.New("SDK constructor did not retain its 32-MiB owner and shared low-profile admission hierarchy")
 	}
 	// The public host readout exposes exact used bytes but no receive leaf

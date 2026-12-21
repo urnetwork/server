@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/netip"
 	"os"
 	"strings"
@@ -66,6 +67,46 @@ type IpRateLimitAttemptId struct {
 	GlobalRedisKey  string
 }
 
+// Configures a sliding history of the distinct identities one caller looks
+// up, such as the emails and phones an unauthenticated route reads an account
+// by (CheckIpRateLimitLookup).
+//
+// It differs from IpRateLimitAttemptSettings in two ways. It counts by the
+// caller's own network at the prefix lengths below, not by the subnet bucket
+// of ClientIpHashForAddr. And it counts each identity once per window: a
+// repeat of an identity already counted refreshes it and spends nothing more,
+// so a caller's budget is the number of different identities it may look up.
+type IpRateLimitLookupSettings struct {
+	KeyPrefix string
+	// How long an identity stays counted after the caller last looked it up.
+	// At least a millisecond.
+	Lookback time.Duration
+	// The distinct identities one caller may look up within Lookback. A
+	// lookup of one more is refused, and so is every lookup while the window
+	// holds more than this. Positive.
+	Limit int
+	// The network one caller is counted by, as a prefix length in bits, 1 to
+	// 32 and 1 to 128: 32 counts each IPv4 address on its own, 64 each IPv6
+	// /64.
+	Ipv4PrefixBits int
+	Ipv6PrefixBits int
+}
+
+// Configures a sliding history of the distinct identities looked up under one
+// key that the caller owns and names (CheckRateLimitLookup), such as the
+// addresses one account names. It counts as IpRateLimitLookupSettings does,
+// each identity once per window, but by its key rather than by a caller's
+// network.
+type RateLimitLookupSettings struct {
+	// How long an identity stays counted after it was last looked up. At
+	// least a millisecond.
+	Lookback time.Duration
+	// The distinct identities the key may look up within Lookback. A lookup
+	// of one more is refused, and so is every lookup while the window holds
+	// more than this. Positive.
+	Limit int
+}
+
 // Reports the database state of a seedphrase account-creation check.
 type NetworkCreateIpRateLimitResult struct {
 	Count             int
@@ -75,18 +116,34 @@ type NetworkCreateIpRateLimitResult struct {
 	AttemptId Id
 }
 
-// Configures Connect's burst and concurrent-connection budgets.
+// Configures Connect's burst and concurrent-connection budgets. Both count by
+// the caller's network (ClientIpHashForAddr). An address over either is refused
+// at once, with the wait until its budget frees (ConnectionRateLimitError).
 type ConnectionRateLimitSettings struct {
+	// The new connections a network may open in one fixed window of
+	// BurstDuration, the windows counted from the Unix epoch in whole seconds.
+	// A refusal of the burst asks its client to wait until its window ends,
+	// when the network's burst is whole again. At least one second.
 	BurstDuration        time.Duration
 	BurstConnectionCount int
 
-	// Linear delay per connection above the burst allowance.
-	BurstConnectionDelay time.Duration
-
-	// Concurrent connections allowed for one ip and handler.
+	// Concurrent connections allowed for one network and handler.
 	MaxTotalConnectionCount int
-	TotalConnectionDelay    time.Duration
-	TotalExpiration         time.Duration
+	// The wait a refusal of the total asks for: TotalConnectionRetryAfter and a
+	// draw uniform in [0, TotalConnectionRetryAfterJitter). A slot frees when
+	// one of the network's connections to the handler ends, which no counter
+	// tells, so the draw spreads the clients behind one address that the
+	// total refused together. 5 s and 25 s are the wait a client takes after
+	// the front's QUIC connection cap (connect transport_retry_after.go), so
+	// H1 and H3 refusals of the total pace alike. Non-positive jitter draws
+	// nothing.
+	TotalConnectionRetryAfter       time.Duration
+	TotalConnectionRetryAfterJitter time.Duration
+	// The concurrent counter's expiry, re-armed at each admission. The release
+	// of its last connection deletes the counter, so the expiry only ends a
+	// counter whose connections outlived it without a new admission, or one a
+	// connect process left when it ended without releasing.
+	TotalExpiration time.Duration
 
 	// How long an admission waits for its counters. One whose store fails or
 	// takes longer is admitted uncounted (ConnectionRateLimit.OpenErr). Well
@@ -101,7 +158,7 @@ type ConnectionRateLimit struct {
 	client    *RateLimitClient
 	handlerId Id
 	settings  *ConnectionRateLimitSettings
-	// set by Connect when it admits uncounted
+	// set by Admit when it admits uncounted
 	openErr error
 }
 
@@ -120,7 +177,8 @@ type connectionRateLimitCharge struct {
 type rateLimitWindowCounter func(
 	ctx context.Context,
 	key string,
-	duration time.Duration,
+	// the time left in the key's window: the key expires then
+	ttl time.Duration,
 ) (int64, error)
 
 // Atomically records one sliding-window attempt. Key position is conditional:
@@ -172,6 +230,23 @@ end
 return 0
 `)
 
+// Releases one connection from its address's concurrent counter
+// ({connect_<hash>}total_<handler>) and returns the count left. The release of
+// the last connection deletes the counter, so the address hash in its name is
+// kept only while the address has a connection counted (owner, 2026-12-10).
+// A decrement can recreate an expired counter: one that falls to zero or below
+// is deleted, and a counter otherwise without an expiry gets ARGV[1] ms,
+// without extending a live counter's expiry.
+var connectionTotalReleaseScript = redis.NewScript(`
+local count = redis.call('DECR', KEYS[1])
+if count <= 0 then
+    redis.call('DEL', KEYS[1])
+elseif redis.call('PTTL', KEYS[1]) == -1 then
+    redis.call('PEXPIRE', KEYS[1], ARGV[1])
+end
+return count
+`)
+
 // Removes histories after a successful authenticated operation.
 var ipRateLimitAttemptSuccessScript = redis.NewScript(`
 for _, key in ipairs(KEYS) do
@@ -183,13 +258,17 @@ return 1
 // Returns the production Connect admission limits.
 func DefaultConnectionRateLimitSettings() *ConnectionRateLimitSettings {
 	return &ConnectionRateLimitSettings{
-		BurstDuration:           60 * time.Second,
-		BurstConnectionCount:    200,
-		BurstConnectionDelay:    500 * time.Millisecond,
-		MaxTotalConnectionCount: 200,
-		TotalConnectionDelay:    30 * time.Second,
-		TotalExpiration:         7 * 24 * time.Hour,
-		StoreTimeout:            2 * time.Second,
+		BurstDuration:                   60 * time.Second,
+		BurstConnectionCount:            200,
+		MaxTotalConnectionCount:         200,
+		TotalConnectionRetryAfter:       5 * time.Second,
+		TotalConnectionRetryAfterJitter: 25 * time.Second,
+		// the counter is deleted at the release of its last connection; this
+		// bounds one a connect process left when it ended without releasing
+		// (owner, 2026-12-10: the hash in its name is kept no longer than its
+		// connections need; it was 7 days)
+		TotalExpiration: 24 * time.Hour,
+		StoreTimeout:    2 * time.Second,
 	}
 }
 
@@ -437,6 +516,111 @@ func ClearIpRateLimitAttempt(
 	return returnErr
 }
 
+// The key of this caller's lookup history (CheckIpRateLimitLookup): its own
+// network at the settings' prefix lengths. A caller known only by a stored
+// subnet hash (a deferred session) is counted by that bucket, in a key of its
+// own, since a bucket's hash is also the hash of its first address alone.
+func (self *RateLimitClient) lookupRedisKey(settings IpRateLimitLookupSettings) string {
+	if !self.clientAddr.IsValid() {
+		return fmt.Sprintf("%s{lookup_%s}.bucket", settings.KeyPrefix, self.clientIpHashHex)
+	}
+	ipHash := ClientIpHashForAddrPrefix(self.clientAddr, settings.Ipv4PrefixBits, settings.Ipv6PrefixBits)
+	return fmt.Sprintf("%s{lookup_%s}.ip", settings.KeyPrefix, hex.EncodeToString(ipHash[:]))
+}
+
+// Records one caller's lookup of an identity, after the canonical
+// infrastructure exclusion, and reports whether it is within the caller's
+// budget (IpRateLimitLookupSettings).
+//
+// identity must be a stable keyed hash of what was looked up, never the raw
+// value: it is the history's member, and a repeat of it is how the history
+// knows a lookup it has already counted. A refused lookup is recorded too, so
+// a caller that keeps going stays refused until it stops for a lookback.
+// Nothing clears the history early. The returned key names the history; it is
+// empty for an excluded caller, which is not counted.
+func CheckIpRateLimitLookup(
+	ctx context.Context,
+	client *RateLimitClient,
+	identity string,
+	now time.Time,
+	settings IpRateLimitLookupSettings,
+) (redisKey string, allowed bool, returnErr error) {
+	if settings.KeyPrefix == "" || settings.Lookback < time.Millisecond || settings.Limit <= 0 ||
+		settings.Ipv4PrefixBits <= 0 || 32 < settings.Ipv4PrefixBits ||
+		settings.Ipv6PrefixBits <= 0 || 128 < settings.Ipv6PrefixBits {
+		return "", false, fmt.Errorf("invalid ip rate-limit lookup settings")
+	}
+	if identity == "" {
+		return "", false, fmt.Errorf("an ip rate-limit lookup needs an identity")
+	}
+	if client.excluded {
+		return "", true, nil
+	}
+	redisKey = client.lookupRedisKey(settings)
+	allowed, returnErr = runRateLimitLookup(ctx, redisKey, identity, now, settings.Lookback, settings.Limit)
+	return redisKey, allowed, returnErr
+}
+
+// Records one lookup of an identity in the history at redisKey, a key the
+// caller owns and names, and reports whether it is within the history's budget
+// (RateLimitLookupSettings). It is the history CheckIpRateLimitLookup keeps
+// for a caller's network, kept for another owner, such as an account: the
+// identity must be a stable keyed hash, never the raw value; a repeat of an
+// identity already counted spends nothing more; a refused lookup is recorded
+// too; and nothing clears the history early. The key names no address, so no
+// exclusion applies.
+func CheckRateLimitLookup(
+	ctx context.Context,
+	redisKey string,
+	identity string,
+	now time.Time,
+	settings RateLimitLookupSettings,
+) (allowed bool, returnErr error) {
+	if redisKey == "" || settings.Lookback < time.Millisecond || settings.Limit <= 0 {
+		return false, fmt.Errorf("invalid rate-limit lookup settings")
+	}
+	if identity == "" {
+		return false, fmt.Errorf("a rate-limit lookup needs an identity")
+	}
+	return runRateLimitLookup(ctx, redisKey, identity, now, settings.Lookback, settings.Limit)
+}
+
+// The lookup history of CheckIpRateLimitLookup and CheckRateLimitLookup, after
+// their checks of the settings.
+func runRateLimitLookup(
+	ctx context.Context,
+	redisKey string,
+	identity string,
+	now time.Time,
+	lookback time.Duration,
+	limit int,
+) (allowed bool, returnErr error) {
+	var allowedInt int64
+	Redis(ctx, func(r RedisClient) {
+		// the attempt script's address history alone, with the identity as
+		// the member, so a repeat replaces its own entry. The script refuses
+		// the entry that brings a history to its limit, so it is given one
+		// past the budget: the budget's own identities pass, the next is
+		// refused, and the history never holds more than one past it.
+		allowedInt, returnErr = ipRateLimitAttemptScript.Run(
+			ctx,
+			r,
+			[]string{redisKey},
+			1,
+			0,
+			now.UnixMilli(),
+			now.Add(lookback).UnixMilli(),
+			0,
+			identity,
+			limit+1,
+			0,
+			lookback.Milliseconds(),
+			0,
+		).Int64()
+	})
+	return allowedInt == 1, returnErr
+}
+
 // Increments one caller-owned Redis counter unless its subnet is excluded.
 // The caller owns the stable key name and threshold; this function owns the
 // exclusion-before-storage invariant and bounded ttl.
@@ -470,7 +654,11 @@ const networkCreateIpRateLimitWindowSQL = `
 			`
 
 // Atomically checks and records a seedphrase account creation. PostgreSQL owns
-// the rolling-window history; excluded callers return before opening it.
+// the rolling-window history; excluded callers return before opening it. The
+// checks of one address bucket take turns, each counting the attempt the one
+// before it recorded: two sign-ups sent together, such as two copies of one
+// request, used to count the window before either recorded, and both passed a
+// window with room for one.
 func CheckNetworkCreateIpRateLimit(
 	ctx context.Context,
 	client *RateLimitClient,
@@ -488,6 +676,14 @@ func CheckNetworkCreateIpRateLimit(
 		// a rerun of the transaction starts over: only the committed run's
 		// insert is the recorded attempt
 		result = NetworkCreateIpRateLimitResult{}
+		// the bucket's lock, held to the commit. Read committed: a check that
+		// waited for it counts what the check before it recorded, which a
+		// repeatable read snapshot, taken before the wait, would miss.
+		RaisePgResult(tx.Exec(
+			ctx,
+			`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
+			"network-create-attempt/v1:"+client.clientIpHashHex,
+		))
 		queryResult, err := tx.Query(
 			ctx,
 			networkCreateIpRateLimitWindowSQL,
@@ -515,7 +711,7 @@ func CheckNetworkCreateIpRateLimit(
 			NowUtc(),
 		))
 		result.AttemptId = attemptId
-	})
+	}, TxReadCommitted)
 	return
 }
 
@@ -565,21 +761,23 @@ func CheckWalletChallengeIpRateLimit(
 
 	Tx(ctx, func(tx PgTx) {
 		attemptId = NewId()
-		// The port is recorded for forensics but must not be part of the
-		// count key: every request arrives on a fresh ephemeral port, so
-		// keying on it gave each attempt its own bucket and no limit ever
-		// engaged. Key on the address hash alone, as
-		// CheckNetworkCreateIpRateLimit and CheckIpRateLimitAttempt do.
+		// The port is not kept (owner, 2026-12-10: a rate limit keeps no more
+		// of an address than it counts by): the column, NOT NULL in the
+		// schema, is written 0. It must never be part of the count key either:
+		// every request arrives on a fresh ephemeral port, so keying on it gave
+		// each attempt its own bucket and no limit ever engaged. Key on the
+		// address hash alone, as CheckNetworkCreateIpRateLimit and
+		// CheckIpRateLimitAttempt do. An attempt is removed once past the
+		// lookback (model.RemoveExpiredWalletAuthChallengeAttempts).
 		RaisePgResult(tx.Exec(
 			ctx,
 			`
 				INSERT INTO wallet_auth_challenge_attempt
 				(wallet_auth_challenge_attempt_id, client_address_hash, client_address_port, success)
-				VALUES ($1, $2, $3, $4)
+				VALUES ($1, $2, 0, $3)
 			`,
 			attemptId,
 			client.clientIpHash[:],
-			clientPort,
 			false,
 		))
 
@@ -679,12 +877,29 @@ func newConnectionRateLimit(
 	}
 }
 
-// The refusal of an address over one of its connection limits.
+// The limits a Connect admission refuses for, as their metric label values.
+const (
+	// the network's new connections in its burst window
+	ConnectionRateLimitBurst = "burst"
+	// the network's concurrent connections to the handler
+	ConnectionRateLimitTotal = "total"
+)
+
+// The refusal of an address over one of its connection limits. Its caller
+// answers at once and tells its client the wait: a connection kept waiting
+// outlasts what its client gives a dial, ends unanswered, and comes back as
+// the next connection of its network.
 type ConnectionRateLimitError struct {
 	// the limit, in words
 	Message string
-	// how long Connect keeps the connection waiting before it refuses it
-	Delay time.Duration
+	// ConnectionRateLimitBurst or ConnectionRateLimitTotal, the total when
+	// both refuse
+	Limit string
+	// how long until the refused budget frees, as far as the counters tell:
+	// the end of the burst window, or the total's wait
+	// (ConnectionRateLimitSettings.TotalConnectionRetryAfter), and the later
+	// of the two when both refuse
+	RetryAfter time.Duration
 }
 
 // Names the limit.
@@ -698,27 +913,19 @@ func (self *ConnectionRateLimit) OpenErr() error {
 	return self.openErr
 }
 
-// Records one Connect admission and returns its mandatory release callback. An
-// address over a limit is kept waiting its delay, or until ctx ends, before it
-// is refused: the caller has no refusal a client understands.
-func (self *ConnectionRateLimit) Connect() (err error, disconnect func()) {
-	err, disconnect = self.Admit()
-	var limitErr *ConnectionRateLimitError
-	if !errors.As(err, &limitErr) {
-		return
-	}
-	select {
-	case <-self.ctx.Done():
-		err = fmt.Errorf("Done.")
-	case <-time.After(limitErr.Delay):
-	}
-	return
-}
-
-// Records one Connect admission and returns its mandatory release callback. An
-// address over a limit is refused at once, with a ConnectionRateLimitError:
-// the caller tells its client which. Excluded infrastructure returns before
-// touching Redis.
+// Records one Connect admission and returns its mandatory disconnect callback.
+// An address over a limit is refused at once, with a ConnectionRateLimitError
+// that carries the wait until its budget frees, for the caller to tell its
+// client. Excluded infrastructure returns before touching Redis.
+//
+// Only an admitted connection keeps its charge. Its disconnect gives back its
+// place in the total, and its place in the burst stays spent: the burst counts
+// the connections a network opened in its window. A connection that was not
+// admitted, refused over a limit or ended before its charge was decided, gives
+// back both, so the dial its client makes next is the only one counted.
+// Charged anyway, a refusal of the total spent the burst the network's next
+// admission needed, and a connection its client could not complete in time
+// counted twice.
 //
 // A store that fails, or takes longer than StoreTimeout, admits the connection
 // uncounted: an address's connections are still bound by the front's own caps,
@@ -736,36 +943,51 @@ func (self *ConnectionRateLimit) Admit() (err error, disconnect func()) {
 
 	// Both counters for one caller share a Redis hash tag so the transaction
 	// stays in one cluster slot while different callers distribute normally.
+	now := NowUtc()
+	windowSeconds := max(int64(self.settings.BurstDuration/time.Second), 1)
+	window := now.Unix() / windowSeconds
 	burstKey := fmt.Sprintf(
 		"{connect_%s}burst_%d",
 		self.client.clientIpHashHex,
-		NowUtc().Unix()/int64(self.settings.BurstDuration/time.Second),
+		window,
 	)
 	totalKey := fmt.Sprintf(
 		"{connect_%s}total_%s",
 		self.client.clientIpHashHex,
 		self.handlerId,
 	)
+	// a network the burst refuses is whole again when its window ends
+	burstWindowEnd := time.Unix((window+1)*windowSeconds, 0)
+	// the burst counter expires at the end of the window it counts (owner,
+	// 2026-12-10: a counter keeps the hash in its name no longer than its
+	// window); it was kept a whole window past its last admission
+	burstTtl := max(burstWindowEnd.Sub(now), time.Millisecond)
 
-	release := func() {
-		// Cleanup must survive cancellation of the admitted connection.
+	// Gives back a charge's place in the total, and with burst its place in the
+	// burst as well.
+	uncharge := func(burst bool) {
+		// Cleanup must survive cancellation of the connection.
 		cleanupCtx := context.Background()
 		var cleanupErr error
 		var totalCount int64
 		Redis(cleanupCtx, func(r RedisClient) {
-			var totalCmd *redis.IntCmd
-			_, pipelineErr := r.Pipelined(cleanupCtx, func(pipe redis.Pipeliner) error {
-				totalCmd = pipe.Decr(cleanupCtx, totalKey)
-				// A decrement can recreate an expired key. Keep that repair bounded
-				// without extending a live counter's original expiry.
-				pipe.ExpireNX(cleanupCtx, totalKey, self.settings.TotalExpiration)
-				return nil
-			})
-			if pipelineErr != nil {
-				cleanupErr = pipelineErr
+			totalCount, cleanupErr = connectionTotalReleaseScript.Run(
+				cleanupCtx,
+				r,
+				[]string{totalKey},
+				self.settings.TotalExpiration.Milliseconds(),
+			).Int64()
+			if cleanupErr != nil || !burst {
 				return
 			}
-			totalCount, cleanupErr = totalCmd.Result()
+			_, cleanupErr = r.Pipelined(cleanupCtx, func(pipe redis.Pipeliner) error {
+				pipe.Decr(cleanupCtx, burstKey)
+				// A decrement can recreate an expired key. Keep that repair
+				// bounded, to the end of the window the counter counts, without
+				// extending a live counter's expiry.
+				pipe.ExpireNX(cleanupCtx, burstKey, burstTtl)
+				return nil
+			})
 		})
 		// the connect limit lines name no caller: not its address, and not the
 		// address hash its counters are keyed by, which is reversible over the
@@ -777,10 +999,19 @@ func (self *ConnectionRateLimit) Admit() (err error, disconnect func()) {
 			)
 		} else if glog.V(1) {
 			glog.Infof(
-				"[ratelimit][connect]total -1 @%d\n",
+				"[ratelimit][connect]total -1 @%d (burst %t)\n",
 				totalCount,
+				burst,
 			)
 		}
+	}
+	// the end of an admitted connection
+	release := func() {
+		uncharge(false)
+	}
+	// a connection that was not admitted
+	refund := func() {
+		uncharge(true)
 	}
 
 	charged := make(chan connectionRateLimitCharge, 1)
@@ -790,13 +1021,13 @@ func (self *ConnectionRateLimit) Admit() (err error, disconnect func()) {
 			charge.raised = recover()
 			charged <- charge
 		}()
-		self.charge(burstKey, totalKey, &charge)
+		self.charge(burstKey, burstTtl, totalKey, &charge)
 	}()
-	// what the store charges once nothing waits for it is released when it has
-	releaseLate := func() {
+	// what the store charges once nothing waits for it is given back when it has
+	unchargeLate := func(uncharge func()) {
 		go HandleError(func() {
 			if charge := <-charged; charge.raised == nil && charge.err == nil {
-				release()
+				uncharge()
 			}
 		})
 	}
@@ -808,18 +1039,20 @@ func (self *ConnectionRateLimit) Admit() (err error, disconnect func()) {
 	select {
 	case charge = <-charged:
 	case <-storeTimeout:
-		releaseLate()
+		// admitted uncounted: the burst keeps the place its late charge takes,
+		// and the total, which no disconnect releases, is given back
+		unchargeLate(release)
 		self.openErr = ErrConnectionRateLimitStoreTimeout
 		return
 	case <-self.ctx.Done():
-		releaseLate()
+		unchargeLate(refund)
 		err = self.ctx.Err()
 		return
 	}
 	if err = self.ctx.Err(); err != nil {
 		// its store's failure is the end of its context
 		if charge.raised == nil && charge.err == nil {
-			disconnect = release
+			disconnect = refund
 		}
 		return
 	}
@@ -830,7 +1063,6 @@ func (self *ConnectionRateLimit) Admit() (err error, disconnect func()) {
 		self.openErr = charge.err
 		return
 	}
-	disconnect = release
 	burstCount := charge.burstCount
 	totalCount := charge.totalCount
 
@@ -840,51 +1072,50 @@ func (self *ConnectionRateLimit) Admit() (err error, disconnect func()) {
 			totalCount,
 		)
 	}
-	if int64(self.settings.MaxTotalConnectionCount) < totalCount {
-		delay := self.settings.TotalConnectionDelay
-		if glog.V(1) {
-			glog.Infof(
-				"[ratelimit][connect]total limit @%d (+%.2fs delay)\n",
-				totalCount,
-				float64(delay/time.Millisecond)/1000.0,
-			)
-		}
-		err = &ConnectionRateLimitError{
-			Message: "Total connection count exceeded.",
-			Delay:   delay,
-		}
+	totalOver := int64(self.settings.MaxTotalConnectionCount) < totalCount
+	burstOver := int64(self.settings.BurstConnectionCount) < burstCount
+	if !totalOver && !burstOver {
+		disconnect = release
 		return
 	}
 
-	if int64(self.settings.BurstConnectionCount) < burstCount {
-		delay := time.Duration(
-			burstCount-int64(self.settings.BurstConnectionCount),
-		) * self.settings.BurstConnectionDelay
-		if glog.V(1) {
-			glog.Infof(
-				"[ratelimit][connect]burst limit @%d (+%.2fs delay)\n",
-				burstCount,
-				float64(delay/time.Millisecond)/1000.0,
-			)
-		}
-		err = &ConnectionRateLimitError{
-			Message: "Burst connection count exceeded.",
-			Delay:   delay,
-		}
-		return
+	disconnect = refund
+	limitErr := &ConnectionRateLimitError{}
+	if burstOver {
+		limitErr.Message = "Burst connection count exceeded."
+		limitErr.Limit = ConnectionRateLimitBurst
+		limitErr.RetryAfter = burstWindowEnd.Sub(now)
 	}
-
+	if totalOver {
+		retryAfter := self.settings.TotalConnectionRetryAfter
+		if 0 < self.settings.TotalConnectionRetryAfterJitter {
+			retryAfter += rand.N(self.settings.TotalConnectionRetryAfterJitter)
+		}
+		limitErr.Message = "Total connection count exceeded."
+		limitErr.Limit = ConnectionRateLimitTotal
+		limitErr.RetryAfter = max(limitErr.RetryAfter, retryAfter)
+	}
+	if glog.V(1) {
+		glog.Infof(
+			"[ratelimit][connect]%s limit @%d total @%d burst (retry after %.2fs)\n",
+			limitErr.Limit,
+			totalCount,
+			burstCount,
+			limitErr.RetryAfter.Seconds(),
+		)
+	}
+	err = limitErr
 	return
 }
 
 // Charges both counters for one connection.
-func (self *ConnectionRateLimit) charge(burstKey string, totalKey string, charge *connectionRateLimitCharge) {
+func (self *ConnectionRateLimit) charge(burstKey string, burstTtl time.Duration, totalKey string, charge *connectionRateLimitCharge) {
 	Redis(self.ctx, func(r RedisClient) {
 		var burstCmd *redis.IntCmd
 		var totalCmd *redis.IntCmd
 		_, pipelineErr := r.TxPipelined(self.ctx, func(pipe redis.Pipeliner) error {
 			burstCmd = pipe.Incr(self.ctx, burstKey)
-			pipe.Expire(self.ctx, burstKey, self.settings.BurstDuration)
+			pipe.PExpire(self.ctx, burstKey, burstTtl)
 
 			totalCmd = pipe.Incr(self.ctx, totalKey)
 			pipe.Expire(self.ctx, totalKey, self.settings.TotalExpiration)
@@ -939,7 +1170,8 @@ func checkRateLimitWindow(
 		}, nil
 	}
 
-	window := NowUtc().UnixMilli() / settings.Duration.Milliseconds()
+	now := NowUtc()
+	window := now.UnixMilli() / settings.Duration.Milliseconds()
 	key := fmt.Sprintf(
 		"{ratelimit_%s_%s}%s_%d",
 		settings.Namespace,
@@ -947,7 +1179,8 @@ func checkRateLimitWindow(
 		settings.Name,
 		window,
 	)
-	count, err := counter(ctx, key, settings.Duration)
+	// the counter is given the time left in its window as its ttl
+	count, err := counter(ctx, key, rateLimitWindowRemaining(settings.Duration, now))
 	if err != nil {
 		return RateLimitResult{}, err
 	}
@@ -970,7 +1203,10 @@ func rateLimitWindowKey(key string, duration time.Duration, now time.Time) (stri
 }
 
 // IncrementRateLimitWindow atomically increments the current epoch-aligned
-// fixed-window counter and gives that physical key a bounded cleanup TTL.
+// fixed-window counter. The window's key expires at the window's end (owner,
+// 2026-12-10: a counter keeps the hash in its name no longer than its window);
+// it used to be given a whole window from each count, so a counter last
+// counted near the end of its window lived almost two.
 func IncrementRateLimitWindow(ctx context.Context, key string, duration time.Duration) (int64, error) {
 	return incrementRateLimitWindowAt(ctx, key, duration, NowUtc())
 }
@@ -985,15 +1221,20 @@ func incrementRateLimitWindowAt(
 	if err != nil {
 		return 0, err
 	}
-	return incrementRateLimitCounter(ctx, windowKey, duration)
+	return incrementRateLimitCounter(ctx, windowKey, rateLimitWindowRemaining(duration, now))
 }
 
-// IncrementRateLimitWindowToEnd is IncrementRateLimitWindow for a counter
-// that must not outlive the window it counts: the window's key expires at the
-// window's end (PEXPIREAT). IncrementRateLimitWindow gives the key a TTL of a
-// whole window from each count instead, so a counter last counted near the
-// end of its window lives almost two. The lag limits keep no counter past
-// its window (lag.dev/PLAN.md A6).
+// The time from now to the end of the epoch-aligned fixed window of length
+// duration that now falls in, at least a millisecond.
+func rateLimitWindowRemaining(duration time.Duration, now time.Time) time.Duration {
+	windowMillis := duration.Milliseconds()
+	windowEnd := time.UnixMilli((now.UnixMilli()/windowMillis + 1) * windowMillis)
+	return max(windowEnd.Sub(now), time.Millisecond)
+}
+
+// IncrementRateLimitWindowToEnd is IncrementRateLimitWindow with the
+// window's end set as a time (PEXPIREAT) rather than as the time left in it.
+// The lag limits keep no counter past its window (lag.dev/PLAN.md A6).
 func IncrementRateLimitWindowToEnd(ctx context.Context, key string, duration time.Duration) (int64, error) {
 	return incrementRateLimitWindowToEndAt(ctx, key, duration, NowUtc())
 }
@@ -1027,17 +1268,18 @@ func incrementRateLimitWindowToEndAt(
 }
 
 // incrementRateLimitCounter owns only the atomic Redis increment and cleanup
-// TTL. Its callers must supply an already window-qualified physical key.
+// TTL. Its callers must supply an already window-qualified physical key, and
+// the time left in that window as its ttl.
 func incrementRateLimitCounter(
 	ctx context.Context,
 	key string,
-	duration time.Duration,
+	ttl time.Duration,
 ) (count int64, returnErr error) {
 	Redis(ctx, func(r RedisClient) {
 		var countCmd *redis.IntCmd
 		_, err := r.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
 			countCmd = pipe.Incr(ctx, key)
-			pipe.Expire(ctx, key, duration)
+			pipe.PExpire(ctx, key, ttl)
 			return nil
 		})
 		if err != nil {

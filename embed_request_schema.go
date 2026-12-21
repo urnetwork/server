@@ -9,8 +9,10 @@ package server
 //     the offer an approval stores. The owner's list reads it by status and
 //     request time.
 //   - embed_terms_acceptance: each acceptance of the Embed terms, with the
-//     version, the SHA-256 of the exact markdown served, who accepted it and
-//     from what address. A record: never updated.
+//     version, the SHA-256 of the exact markdown served and who accepted it.
+//     A record: never updated. Its client_ip held the caller's address until
+//     embed_terms_acceptance_address_schema.go cleared it and made it hold
+//     nothing.
 //
 // Both go with their network (model/network_deletion_cleanup.go). New tables
 // only, under a five-second lock bound. The running release never reads them.

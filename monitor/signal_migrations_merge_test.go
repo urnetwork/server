@@ -117,9 +117,11 @@ func TestMigrationsSignalMergedCatalogUsesExactColumns(t *testing.T) {
 				restore:  `ALTER TABLE prober_shard_run ALTER COLUMN retired_client_ids SET DEFAULT '{}'::uuid[]`,
 				artifact: "private prober shard ownership and cleanup fences@v752",
 			},
+			// The restore is the head's function: migration v1026's bounded body
+			// with its plan setting (db_net_escrow_revision_bounds.go).
 			{
 				apply:    `CREATE OR REPLACE FUNCTION transfer_contract_escrow_revision() RETURNS trigger LANGUAGE plpgsql AS $body$` + server.NetEscrowContractsRevisionLegacyFunctionBodySql + `$body$`,
-				restore:  `CREATE OR REPLACE FUNCTION transfer_contract_escrow_revision() RETURNS trigger LANGUAGE plpgsql AS $body$` + server.NetEscrowContractsRedisRevisionFunctionBodySql + `$body$`,
+				restore:  `CREATE OR REPLACE FUNCTION transfer_contract_escrow_revision() RETURNS trigger LANGUAGE plpgsql SET ` + strings.Replace(server.NetEscrowContractsBoundedRevisionFunctionConfig, "=", " = ", 1) + ` AS $body$` + server.NetEscrowContractsBoundedRevisionFunctionBodySql + `$body$`,
 				artifact: "net escrow contract revision point lookup@v753",
 			},
 			{

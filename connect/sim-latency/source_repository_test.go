@@ -21,7 +21,10 @@ import (
 // Audit the repository under test through a private immutable Git object. The
 // operator's deployed checkpoint may intentionally preserve historical pins;
 // it must never choose this regression's input or require live Git access.
+// It asserts server main can be frozen now, so it runs only while a round is
+// being prepared (competitionRoundPreparationOpen).
 func TestSourceRepositorySetMatchesRequiredLocalModules(t *testing.T) {
+	skipUnlessCompetitionRoundPreparation(t)
 	moduleBytes, err := os.ReadFile(filepath.Join("..", "..", "go.mod"))
 	if err != nil {
 		t.Fatal(err)

@@ -76,6 +76,192 @@ func TestPaymentsGoodwillCommandLine(t *testing.T) {
 	}
 }
 
+// A Google Play marker names the purchase and the order, with and without a
+// commit; it needs both, and names no App Store transaction.
+func TestPaymentsGoodwillPlayCommandLine(t *testing.T) {
+	networkId := server.NewId().String()
+	base := []string{"payments", "goodwill", "--network_id=" + networkId, "--purchase_token=synthetic-purchase", "--order_id=GPA.0000-0000-0000-80008", "--until=2030-01-02T03:04:05Z", "--reason=goodwill-refund"}
+	for _, args := range [][]string{
+		base,
+		append(append([]string{}, base...), "--commit", "--expect=0123456789abcdef"),
+	} {
+		opts, err := parseUpgradePlanArgs(args)
+		if err != nil {
+			t.Fatal(args, err)
+		}
+		goodwill, _ := opts.Bool("goodwill")
+		purchaseToken, _ := opts.String("--purchase_token")
+		orderId, _ := opts.String("--order_id")
+		transactionId, _ := opts.String("--transaction_id")
+		if !goodwill || purchaseToken != "synthetic-purchase" || orderId != "GPA.0000-0000-0000-80008" || transactionId != "" {
+			t.Fatal("command line", args, opts)
+		}
+	}
+	for _, args := range [][]string{
+		{"payments", "goodwill", "--network_id=" + networkId, "--purchase_token=synthetic-purchase", "--until=2030-01-02T03:04:05Z", "--reason=goodwill-refund"},
+		{"payments", "goodwill", "--network_id=" + networkId, "--order_id=GPA.0000-0000-0000-80008", "--until=2030-01-02T03:04:05Z", "--reason=goodwill-refund"},
+		append(append([]string{}, base...), "--transaction_id=synthetic-txn"),
+		append(append([]string{}, base...), "--commit"),
+	} {
+		if _, err := parseUpgradePlanArgs(args); err == nil {
+			t.Fatal("an invalid command line was accepted", args)
+		}
+	}
+}
+
+// A Google Play window of purchaseToken on a new network, from 125 days ago to
+// ends, as the Play credit writes it: the row and its Pro marker.
+func paymentsGoodwillTestPlayWindow(t testing.TB, ctx context.Context, name string, purchaseToken string, ends time.Time) server.Id {
+	networkId := server.NewId()
+	model.Testing_CreateNetwork(ctx, networkId, name+"-"+networkId.String()[24:], server.NewId())
+	startTime := server.NowUtc().Add(-125 * 24 * time.Hour)
+	paidEndTime := ends.Add(-24 * time.Hour)
+	if err := model.AddSubscriptionRenewal(ctx, &model.SubscriptionRenewal{
+		NetworkId:          networkId,
+		SubscriptionType:   model.SubscriptionTypeSupporter,
+		StartTime:          startTime,
+		EndTime:            ends,
+		NetRevenue:         model.UsdToNanoCents(3.5),
+		PurchaseToken:      purchaseToken,
+		SubscriptionMarket: model.SubscriptionMarketGoogle,
+		PaidEndTime:        &paidEndTime,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	model.AddTransferBalance(ctx, &model.TransferBalance{
+		NetworkId:         networkId,
+		StartTime:         startTime,
+		EndTime:           ends,
+		SubsidyNetRevenue: model.UsdToNanoCents(3.5),
+		PurchaseToken:     purchaseToken,
+		Pro:               true,
+	})
+	return networkId
+}
+
+// The dry run prints the purchase's Google Play window, the order and the
+// digest, and writes nothing; the commit writes a marker of the order that
+// names the purchase; the purchase's end then keeps the window, and the same
+// commit again is refused, since the marker in force is part of the digest.
+func TestPaymentsGoodwillPlaySetsAMarkerTheEndHonors(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		purchaseToken := "synthetic-goodwill-play-command"
+		orderId := "GPA.0000-0000-0000-80009"
+		ends := server.NowUtc().Add(20 * 24 * time.Hour).Truncate(time.Second)
+		networkId := paymentsGoodwillTestPlayWindow(t, ctx, "payments-goodwill-play", purchaseToken, ends)
+		until := ends.UTC().Format(time.RFC3339)
+		args := []string{"payments", "goodwill", "--network_id=" + networkId.String(), "--purchase_token=" + purchaseToken, "--order_id=" + orderId, "--until=" + until, "--reason=goodwill-refund"}
+
+		exit, stdout, stderr := paymentsGoodwillTestRun(t, args)
+		match := paymentsGoodwillCommitLine.FindStringSubmatch(stdout)
+		if exit != 0 || stderr != "" || match == nil {
+			t.Fatal("dry run", exit, stdout, stderr)
+		}
+		for _, want := range []string{
+			"Google Play renewals of purchase " + purchaseToken + ": 1\n",
+			"marker in force: none\n",
+			"order " + orderId + ": not recorded voided\n",
+			"write a goodwill marker: the window is never ended before " + until + " (goodwill-refund)\n",
+			"state set\n",
+			"to set exactly this: bringyourctl payments goodwill --network_id=" + networkId.String() + " --purchase_token=" + purchaseToken + " --order_id=" + orderId + " --until=" + until + " --reason=goodwill-refund --commit --expect=",
+		} {
+			if !strings.Contains(stdout, want) {
+				t.Fatalf("the dry run did not print %q:\n%s", want, stdout)
+			}
+		}
+		if markers := paymentsGoodwillTestMarkers(ctx, networkId, orderId); markers != 0 {
+			t.Fatal("the dry run wrote", markers)
+		}
+
+		exit, stdout, stderr = paymentsGoodwillTestRun(t, append(append([]string{}, args...), "--commit", "--expect="+match[1]))
+		if exit != 0 || stderr != "" || !strings.Contains(stdout, "audit payment_goodwill ") || !strings.Contains(stdout, " store=google purchase_token="+purchaseToken+" order_id="+orderId+" ") || paymentsGoodwillTestMarkers(ctx, networkId, orderId) != 1 {
+			t.Fatal("commit", exit, stdout, stderr)
+		}
+		var goodwills []*model.PaymentGoodwill
+		server.Tx(ctx, func(tx server.PgTx) {
+			goodwills = model.GetPlayPaymentGoodwillsInTx(tx, ctx, &networkId, purchaseToken)
+		})
+		if len(goodwills) != 1 || goodwills[0].OrderId != orderId || !goodwills[0].Until.Equal(ends) {
+			t.Fatal("the marker", goodwills)
+		}
+
+		// the purchase's end keeps the marked window
+		ended, err := model.EndReconciledEntitlementForNetworkPurchaseToken(ctx, networkId, model.SubscriptionMarketGoogle, purchaseToken, server.NowUtc())
+		if err != nil || ended {
+			t.Fatal("the end did not keep the marked window", ended, err)
+		}
+
+		// the same commit again: the marker in force changed the digest
+		exit, _, stderr = paymentsGoodwillTestRun(t, append(append([]string{}, args...), "--commit", "--expect="+match[1]))
+		if exit != 1 || !strings.Contains(stderr, errPaymentsGoodwillDigestMismatch.Error()) || paymentsGoodwillTestMarkers(ctx, networkId, orderId) != 1 {
+			t.Fatal("a repeated commit", exit, stderr)
+		}
+	})
+}
+
+// Refused, writing nothing: an until past the end of the purchase's open
+// window (a Play end is scoped by the purchase, so the marker would keep a
+// later order's window), a purchase with no open window on the network, an
+// order recorded voided for another purchase, and an empty order.
+func TestPaymentsGoodwillPlayRefusals(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		purchaseToken := "synthetic-goodwill-play-refused"
+		ends := server.NowUtc().Add(20 * 24 * time.Hour).Truncate(time.Second)
+		networkId := paymentsGoodwillTestPlayWindow(t, ctx, "payments-goodwill-play-refused", purchaseToken, ends)
+		voidedElsewhere := "GPA.0000-0000-0000-80010"
+		if err := model.AddPaymentReconciliationEvent(ctx, &model.PaymentReconciliationEvent{
+			RunId:    server.NewId(),
+			Store:    model.SubscriptionMarketGoogle,
+			Action:   model.PaymentReconcileActionRefunded,
+			Evidence: voidedElsewhere,
+			Details:  map[string]any{"purchase_token": "synthetic-goodwill-play-another"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		until := ends.UTC().Format(time.RFC3339)
+		for _, c := range []struct {
+			name    string
+			args    []string
+			refusal string
+		}{
+			{
+				name:    "an until past the window",
+				args:    []string{"--purchase_token=" + purchaseToken, "--order_id=GPA.0000-0000-0000-80011", "--until=" + ends.Add(time.Hour).UTC().Format(time.RFC3339)},
+				refusal: "is past the end of the purchase's open window",
+			},
+			{
+				name:    "no open window of the purchase",
+				args:    []string{"--purchase_token=synthetic-goodwill-play-unknown", "--order_id=GPA.0000-0000-0000-80011", "--until=" + until},
+				refusal: "the network holds no open Google Play window of purchase synthetic-goodwill-play-unknown",
+			},
+			{
+				name:    "an order voided for another purchase",
+				args:    []string{"--purchase_token=" + purchaseToken, "--order_id=" + voidedElsewhere, "--until=" + until},
+				refusal: "is recorded voided for another purchase",
+			},
+			{
+				name:    "an empty order",
+				args:    []string{"--purchase_token=" + purchaseToken, "--order_id=", "--until=" + until},
+				refusal: "--order_id is empty",
+			},
+		} {
+			args := append([]string{"payments", "goodwill", "--network_id=" + networkId.String()}, c.args...)
+			args = append(args, "--reason=goodwill")
+			exit, stdout, stderr := paymentsGoodwillTestRun(t, args)
+			if exit != 1 || !strings.Contains(stdout, c.refusal) || strings.Contains(stdout, "digest ") || !strings.Contains(stderr, errPaymentsGoodwillRefused.Error()) {
+				t.Fatalf("%s: exit %d, want the refusal %q\n%s\n%s", c.name, exit, c.refusal, stdout, stderr)
+			}
+		}
+		for _, orderId := range []string{"GPA.0000-0000-0000-80011", voidedElsewhere} {
+			if markers := paymentsGoodwillTestMarkers(ctx, networkId, orderId); markers != 0 {
+				t.Fatal("a refused run wrote", orderId, markers)
+			}
+		}
+	})
+}
+
 // The dry run prints the transaction's App Store window and the digest and
 // writes nothing; a commit with another digest writes nothing; the commit
 // writes the marker, the end then keeps the window, and the same commit again

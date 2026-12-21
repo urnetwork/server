@@ -110,12 +110,13 @@ func brevoHeader(header http.Header) {
 	header.Add("api-key", brevoApiKey())
 }
 
+// An email as a log line may name it: its keyed hash, the token the process's
+// log scrubber gives the address (server.ProcessLogIdHasher), so its lines can
+// still be found by the address. The first and last characters of the mailbox
+// and the whole domain, which this used to keep, identify a person on a
+// domain of their own.
 func maskEmail(userEmail string) string {
-	user, host, ok := strings.Cut(userEmail, "@")
-	if !ok {
-		return server.MaskValue(userEmail)
-	}
-	return fmt.Sprintf("%s@%s", server.MaskValue(user), host)
+	return server.ProcessLogIdHasher().HashEmail(userEmail, server.NowUtc())
 }
 
 /*
@@ -648,11 +649,10 @@ func SyncProductUpdatesForUser(
 		userId = clientSession.ByJwt.UserId
 	}
 
-	productUpdates, marketingSuppressed, country, userEmails := model.GetProductUpdateUserEmailsForUser(
+	productUpdates, marketingSuppressed, noMarketingCountry, userEmails := model.GetProductUpdateUserEmailsForUser(
 		clientSession.Ctx,
 		userId,
 	)
-	noMarketingCountry := model.Onboarding().MailPolicy().NoMarketing(country)
 	// the network's confirmed product-updates address, for a network with no
 	// email login (product_updates_email_controller.go), follows the same rule
 	if networkId, ok := model.GetAdminNetworkId(clientSession.Ctx, userId); ok {
@@ -755,10 +755,11 @@ func scheduleSyncProductUpdatesForNetworkInTx(tx server.PgTx, ctx context.Contex
 
 // MirrorNetworkMarketingSuppressions queues the product-updates sync for the
 // admin of every network whose marketing is suppressed, for the suppressions
-// recorded before the mirror existed, and of every network whose sign-up
-// country gets no marketing, for the countries added to the mail policy's
-// no_marketing_countries after their networks joined the lists (bringyourctl
-// reengagement mirror-suppressions). The syncs are paced
+// recorded before the mirror existed, and of every network whose sign-up kept
+// the no-marketing outcome, so none is left on the lists (bringyourctl
+// reengagement mirror-suppressions). A sign-up keeps its outcomes, not its
+// country (owner, 2026-12-10), so a country added to the mail policy's
+// no_marketing_countries later reaches only the sign-ups after it. The syncs are paced
 // (ProductUpdatesMirrorSettings). Safe to repeat: queued syncs coalesce per
 // user, and the sync of a mirrored network changes nothing. Returns how many
 // networks it queued, by kind.
@@ -809,6 +810,10 @@ func mirrorProductUpdatesNetworkAdmins(ctx context.Context, pacer *productUpdate
 }
 
 type RemoveProductUpdatesArgs struct {
+	// keeps the arguments out of task logs (task.ArgumentsForLog): the user
+	// auth is an email or a phone number (owner 2026-12-08: "logs should not
+	// include unhashed ids")
+	Private  bool   `json:"_private_task_arguments,omitempty"`
 	UserAuth string `json:"user_auth"`
 }
 
@@ -820,6 +825,7 @@ func ScheduleRemoveProductUpdates(clientSession *session.ClientSession, userAuth
 		tx,
 		RemoveProductUpdates,
 		&RemoveProductUpdatesArgs{
+			Private:  true,
 			UserAuth: userAuth,
 		},
 		clientSession,

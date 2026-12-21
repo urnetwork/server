@@ -13,12 +13,12 @@ import (
 )
 
 func main() {
-	// Address scrubbing for everything this process writes to stdout and
-	// stderr, installed before anything can log. A failure here is not fatal:
-	// it degrades to the previous unscrubbed behavior rather than losing
-	// logging entirely. Every way out of main flushes it first, so the last
-	// lines written, a failure's report included, are not lost: the deferred
-	// Flush for a return or a panic, logs.Exit for an exit, and
+	// Address and identifier scrubbing for everything this process writes to
+	// stdout and stderr, installed before anything can log. A failure here is
+	// fatal: the process says why and refuses to start, so nothing is logged
+	// unscrubbed (owner 2026-12-08). Every way out of main flushes it first, so
+	// the last lines written, a failure's report included, are not lost: the
+	// deferred Flush for a return or a panic, logs.Exit for an exit, and
 	// logs.DocoptHelp for docopt's own. See server.ScrubCommandLogs.
 	logs := server.ScrubCommandLogs()
 	defer logs.Flush()
@@ -43,6 +43,9 @@ Options:
 	if err != nil {
 		panic(err)
 	}
+	// GOGC 400 under a 10 GiB soft memory limit, before the process builds
+	// its working set (server CPUOPT20.md api 1, api/runtime_settings.go)
+	api.ApplyRuntimeSettings()
 	// the PgBouncer instances directly on the blocks the rollout lists, nginx's
 	// single port on the rest (server db_pgbouncer_path_rollout.go)
 	server.SetServicePgBouncerPath("api")

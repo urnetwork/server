@@ -35,11 +35,14 @@ const Mib = ByteCount(1024 * 1024)
 const Gib = ByteCount(1024 * 1024 * 1024)
 const Tib = ByteCount(1024 * 1024 * 1024 * 1024)
 
-type Priority = uint32
-
-const UnpaidPriority = 0
-const PaidPriority = 100
-const TrustedPriority = 200
+// What a new contract row writes to transfer_contract.priority. The column
+// held the payer's paid status, for the old idea that paid traffic earned the
+// provider more and should be prioritized. That no longer holds (owner
+// decision, 2026-12-08), so no contract carries paid status and nothing reads
+// the column. Zero is no priority, where the column's default (100) would read
+// as paid. A post-deployment cleanup migration drops the column, with the
+// indexes that include it, once no running release writes it.
+const retiredContractPriority = 0
 
 // Closed contracts that remain safely unplanned after this long expire. Active
 // and ambiguous processor payments are protected independently of age.
@@ -166,12 +169,24 @@ func ParseByteCount(humanReadable string) (ByteCount, error) {
 
 type NanoCents = int64
 
+// One USD is 1e9 nano cents, and 1e6 micro-USD (USDC's atomic unit).
+const (
+	nanoCentsPerUsd NanoCents = 1_000_000_000
+	microUsdPerUsd  int64     = 1_000_000
+)
+
 func UsdToNanoCents(usd float64) NanoCents {
-	return NanoCents(math.Round(usd * float64(1000000000)))
+	return NanoCents(math.Round(usd * float64(nanoCentsPerUsd)))
 }
 
 func NanoCentsToUsd(nanoCents NanoCents) float64 {
-	return float64(nanoCents) / float64(1000000000)
+	return float64(nanoCents) / float64(nanoCentsPerUsd)
+}
+
+// NanoCentsToMicroUsd is an amount in micro-USD, exact in integers and
+// rounded toward zero.
+func NanoCentsToMicroUsd(nanoCents NanoCents) int64 {
+	return nanoCents / (nanoCentsPerUsd / microUsdPerUsd)
 }
 
 type NanoPoints = int64
@@ -1675,7 +1690,6 @@ type TransferEscrow struct {
 	ContractId          server.Id
 	CompanionContractId *server.Id
 	ExpirationTime      time.Time
-	Priority            Priority
 	TransferByteCount   ByteCount
 	Balances            []*TransferEscrowBalance
 }
@@ -2075,9 +2089,8 @@ func grantTransferEscrowByteCount(
 // hold balance locks through commit for positive-byte admission and read
 // reservations afterward in read committed, so a lock wait cannot authorize
 // already-reserved credit.
-// Zero-byte contracts read the anchor and priority of the grant that funds
-// first without taking financial locks; their client lifecycle fences precede
-// this read.
+// Zero-byte contracts read the grant that funds first, their anchor, without
+// taking financial locks; their client lifecycle fences precede this read.
 // A positive request larger than the available balance is granted for the
 // available balance when it is at least the shrink floor (see
 // grantTransferEscrowByteCount); the returned escrow's TransferByteCount is the
@@ -2186,7 +2199,7 @@ func createTransferEscrowInTx(
 
 	for _, transferBalance := range orderedTransferBalances {
 		// Active balances can be fully reserved by open contracts. They
-		// must not create empty rows, dilute priority, or refresh mirrors.
+		// must not create empty rows or refresh mirrors.
 		if 0 < contractTransferByteCount && transferBalance.balanceByteCount == 0 {
 			continue
 		}
@@ -2220,21 +2233,6 @@ func createTransferEscrowInTx(
 	// the contract row, escrow rows, mirror and returned escrow all carry the
 	// granted size, which may be smaller than the request (shrink to fit)
 	contractTransferByteCount = grantedTransferByteCount
-
-	// the priority is blended between 0 and 100 depending on escrows
-	var priority Priority
-	if 0 < len(balanceEscrows) {
-		for _, escrow := range balanceEscrows {
-			if escrow.paid {
-				priority += PaidPriority
-			} else {
-				priority += UnpaidPriority
-			}
-		}
-		priority /= Priority(len(balanceEscrows))
-	} else {
-		priority = UnpaidPriority
-	}
 
 	// Revision triggers serialize per balance. Keep multi-balance reservations
 	// in the same order as settlement and reconciliation revision updates.
@@ -2316,7 +2314,7 @@ func createTransferEscrowInTx(
 			contractTransferByteCount,
 			companionContractId,
 			payerNetworkId,
-			priority,
+			retiredContractPriority,
 			DefaultContractExpiration.Milliseconds(),
 			streamId,
 			// a normalized same-network companion keeps its destination as
@@ -2366,7 +2364,6 @@ func createTransferEscrowInTx(
 		CompanionContractId: companionContractId,
 		ExpirationTime:      expirationTime,
 		TransferByteCount:   contractTransferByteCount,
-		Priority:            priority,
 		Balances:            balances,
 	}
 
@@ -3061,7 +3058,11 @@ func createCompanionTransferEscrow(
 // - with transfer escrow
 // - unexpired, so inside the contract id bound (unexpiredContractIdAge), which
 // each joined table repeats
-func GetOpenTransferEscrowsOrderedByPriorityCreateTime(
+//
+// Create time alone orders them. The payer's paid status ordered them first,
+// for the old idea that paid traffic earned the provider more and should be
+// prioritized, which no longer holds.
+func GetOpenTransferEscrowsOrderedByCreateTime(
 	ctx context.Context,
 	sourceId server.Id,
 	destinationId server.Id,
@@ -3076,8 +3077,7 @@ func GetOpenTransferEscrowsOrderedByPriorityCreateTime(
                 SELECT
 
                     transfer_contract.contract_id,
-                    transfer_contract.transfer_byte_count,
-                    transfer_contract.priority
+                    transfer_contract.transfer_byte_count
 
                 FROM transfer_contract
 
@@ -3106,7 +3106,7 @@ func GetOpenTransferEscrowsOrderedByPriorityCreateTime(
                     transfer_contract.transfer_byte_count <= $3 AND
                     contract_close.contract_id IS NULL
 
-                ORDER BY transfer_contract.priority DESC, transfer_contract.create_time ASC
+                ORDER BY transfer_contract.create_time ASC
             `),
 			sourceId,
 			destinationId,
@@ -3116,11 +3116,9 @@ func GetOpenTransferEscrowsOrderedByPriorityCreateTime(
 			for result.Next() {
 				var contractId server.Id
 				var transferByteCount ByteCount
-				var priority Priority
-				server.Raise(result.Scan(&contractId, &transferByteCount, &priority))
+				server.Raise(result.Scan(&contractId, &transferByteCount))
 				transferEscrow := &TransferEscrow{
 					ContractId:        contractId,
-					Priority:          priority,
 					TransferByteCount: transferByteCount,
 				}
 				transferEscrows = append(transferEscrows, transferEscrow)
@@ -3137,8 +3135,7 @@ func GetTransferEscrow(ctx context.Context, contractId server.Id) (transferEscro
 			ctx,
 			`
                 SELECT
-                    transfer_byte_count,
-                    priority
+                    transfer_byte_count
 
                 FROM transfer_contract
                 WHERE
@@ -3151,7 +3148,6 @@ func GetTransferEscrow(ctx context.Context, contractId server.Id) (transferEscro
 				transferEscrow = &TransferEscrow{}
 				server.Raise(result.Scan(
 					&transferEscrow.TransferByteCount,
-					&transferEscrow.Priority,
 				))
 			}
 		})
@@ -3494,6 +3490,24 @@ func applyContractCloseReportWithExpiryInTx(ctx context.Context, tx server.PgTx,
 	return
 }
 
+// A close the server writes for one named party: the expiry sweep's missing
+// peer or finalized checkpoint, and a report owner's completion of the
+// receiver. A self-pair (source_id = destination_id) has one client for both
+// parties, so its client id resolves only to the source
+// (applyContractCloseReportOrderInTx); naming the party is what lets the
+// server write the destination's close. clientId must still be that party's
+// client.
+func applyContractPartyCloseReportInTx(ctx context.Context, tx server.PgTx,
+	contractId, clientId server.Id, party ContractParty, usedTransferByteCount ByteCount,
+	checkpoint bool, expiry *contractExpiryState,
+) (applied, terminalReplay bool, returnErr error) {
+	if party != ContractPartySource && party != ContractPartyDestination {
+		return false, false, fmt.Errorf("invalid contract party: %s", party)
+	}
+	applied, terminalReplay, _, _, _, returnErr = applyContractCloseReportPartyOrderInTx(ctx, tx, contractId, clientId, party, usedTransferByteCount, checkpoint, nil, expiry, false)
+	return
+}
+
 // The contract lock serializes each report and its returned accounting delta.
 // A legacy checkpoint establishes a lower bound, not an identifiable increment.
 // Mixed transports take max(legacy bound, sum of identified checkpoints), since
@@ -3535,8 +3549,21 @@ var contractCloseReportOrderPriorSql = `
 
 // Also retains the applied report's completion decision. Legacy client reports
 // may authorize zero-final completion; internal legacy closes may not.
+// The client id names the party: the source when it is the source's client,
+// else the destination. A self-pair's client is both, so its reports all
+// apply to the source.
 func applyContractCloseReportOrderInTx(ctx context.Context, tx server.PgTx,
 	contractId, clientId server.Id, usedTransferByteCount ByteCount,
+	checkpoint bool, reportId *server.Id, expiry *contractExpiryState,
+	clientReport bool,
+) (applied, terminalReplay bool, addedByteCount ByteCount, completion contractCheckpointCompletion, settlementUnready bool, returnErr error) {
+	return applyContractCloseReportPartyOrderInTx(ctx, tx, contractId, clientId, "", usedTransferByteCount, checkpoint, reportId, expiry, clientReport)
+}
+
+// requestedParty, when set, is the party the report applies to, and clientId
+// must be that party's client; empty resolves the party from the client id.
+func applyContractCloseReportPartyOrderInTx(ctx context.Context, tx server.PgTx,
+	contractId, clientId server.Id, requestedParty ContractParty, usedTransferByteCount ByteCount,
 	checkpoint bool, reportId *server.Id, expiry *contractExpiryState,
 	clientReport bool,
 ) (applied, terminalReplay bool, addedByteCount ByteCount, completion contractCheckpointCompletion, settlementUnready bool, returnErr error) {
@@ -3559,9 +3586,15 @@ func applyContractCloseReportOrderInTx(ctx context.Context, tx server.PgTx,
 		if result.Next() {
 			found = true
 			server.Raise(result.Scan(&sourceId, &destinationId, &outcome, &dispute))
-			if clientId == sourceId {
+			switch {
+			case requestedParty == ContractPartySource && clientId == sourceId:
 				party = ContractPartySource
-			} else if clientId == destinationId {
+			case requestedParty == ContractPartyDestination && clientId == destinationId:
+				party = ContractPartyDestination
+			case requestedParty != "":
+			case clientId == sourceId:
+				party = ContractPartySource
+			case clientId == destinationId:
 				party = ContractPartyDestination
 			}
 		}
@@ -4031,7 +4064,8 @@ func settleContractWithOptions(ctx context.Context, contractId server.Id, scope 
 			if outcome == nil && !dispute && !expiryStarted &&
 				sourceOk && !sourceClose.checkpoint && !sourceClose.conservative &&
 				(zeroFinal || destinationOk && destinationClose.checkpoint && countsAgree) {
-				applied, _, _, err := applyContractCloseReportUsageInTx(ctx, tx, contractId, destinationId, 0, false, nil, nil)
+				// Name the receiver: a self-pair's client id alone resolves to the source.
+				applied, _, err := applyContractPartyCloseReportInTx(ctx, tx, contractId, destinationId, ContractPartyDestination, 0, false, nil)
 				server.Raise(err)
 				if applied {
 					completedCheckpoint = true
@@ -4105,6 +4139,11 @@ func settleContractWithOptions(ctx context.Context, contractId server.Id, scope 
 				closed, returnErr = claimContractOutcomeInTx(ctx, tx, contractId, ContractOutcomeSettled)
 				if closed {
 					clockTransferByteCount = destinationUsedTransferByteCount
+					if returnErr == nil && sourceUsedTransferByteCount == 0 && destinationUsedTransferByteCount == 0 {
+						// a zero-usage free contract goes with its rows
+						// (contract_zero_usage_close.go)
+						deleteZeroUsageContractInTx(ctx, tx, contractId)
+					}
 				}
 			}
 		}
@@ -5331,6 +5370,9 @@ func forceCloseOpenContractIdsPageDispatched(ctx context.Context, minTime time.T
 	// cannot occupy every future selection. The existing row-level proof
 	// still owns every mutation.
 	rawOpen, rawDisputed := 0, 0
+	// the open set or the previous partial indexes, decided before either
+	// page acquires its connection
+	openPageSql, disputedPageSql := forceCloseContractPageStatements(ctx)
 	if !next.OpenDone {
 		position := ContractExpiryPosition{}
 		if next.Open != nil {
@@ -5338,7 +5380,7 @@ func forceCloseOpenContractIdsPageDispatched(ctx context.Context, minTime time.T
 		}
 		seen := 0
 		server.Db(ctx, func(conn server.PgConn) {
-			rows, queryErr := conn.Query(ctx, forceCloseOpenContractPageSql, ContractPartySource, ContractPartyDestination, minTime.UTC(), maxCount, position.CreateTime, position.ContractId, next.ScanBefore)
+			rows, queryErr := conn.Query(ctx, openPageSql, ContractPartySource, ContractPartyDestination, minTime.UTC(), maxCount, position.CreateTime, position.ContractId, next.ScanBefore)
 			server.WithPgResult(rows, queryErr, func() {
 				for rows.Next() {
 					c := &OpenContract{}
@@ -5372,7 +5414,7 @@ func forceCloseOpenContractIdsPageDispatched(ctx context.Context, minTime time.T
 		}
 		seen := 0
 		server.Db(ctx, func(conn server.PgConn) {
-			rows, queryErr := conn.Query(ctx, forceCloseDisputedContractPageSql, minTime.UTC(), maxCount, position.CreateTime, position.ContractId, next.ScanBefore)
+			rows, queryErr := conn.Query(ctx, disputedPageSql, minTime.UTC(), maxCount, position.CreateTime, position.ContractId, next.ScanBefore)
 			server.WithPgResult(rows, queryErr, func() {
 				for rows.Next() {
 					c := &OpenContract{dispute: true}
@@ -5544,7 +5586,11 @@ func forceCloseOpenContractIdsPageDispatched(ctx context.Context, minTime time.T
 			readState()
 		}
 		if !found {
-			return fmt.Errorf("contract disappeared before force-close verification")
+			// A live report settled the contract after the sweep selected it
+			// and deleted it as zero-usage (contract_zero_usage_close.go), or a
+			// reaper removed it: nothing is left open.
+			RemoveFromStream(ctx, openContract.contractId)
+			return nil
 		}
 		if !finalized {
 			return &forceCloseNonfinalError{disputed: disputed}
@@ -7247,6 +7293,33 @@ func BackfillSweepDestinationIds(ctx context.Context, limit int) (backfilledCoun
 // payment uncovered.
 const completedReapBackfillPaymentLookback = StragglerContractExpiration + 7*24*time.Hour
 
+// One batch of a completed payment's unstamped contracts ($1 the payment, $2
+// the batch's row bound), reached through the sweeps' payment index; interval
+// '7 days' mirrors CompletedContractExpiration.
+const completedReapBackfillBatchSql = `
+	WITH batch AS (
+		SELECT
+			transfer_escrow_sweep.contract_id,
+			account_payment.complete_time
+		FROM account_payment
+		INNER JOIN transfer_escrow_sweep ON
+			transfer_escrow_sweep.payment_id = account_payment.payment_id
+		INNER JOIN transfer_contract ON
+			transfer_contract.contract_id = transfer_escrow_sweep.contract_id
+		WHERE
+			account_payment.payment_id = $1 AND
+			account_payment.completed AND
+			transfer_contract.reap_time IS NULL
+		LIMIT $2
+	)
+	UPDATE transfer_contract
+	SET reap_time = batch.complete_time + interval '7 days'
+	FROM batch
+	WHERE
+		transfer_contract.contract_id = batch.contract_id AND
+		transfer_contract.reap_time IS NULL
+`
+
 // BackfillCompletedContractReapTime seeds reap_time on existing contracts whose
 // payment already completed, so the indexed reaper can retire them on the normal
 // completed-payout window. New completions are handled by the recurring bounded
@@ -7307,32 +7380,9 @@ func BackfillCompletedContractReapTime(ctx context.Context, rowLimit int, progre
 		for {
 			var batchCount int64
 			server.MaintenanceTx(ctx, func(tx server.PgTx) {
-				// interval '7 days' mirrors CompletedContractExpiration
 				tag := server.RaisePgResult(tx.Exec(
 					ctx,
-					`
-					WITH batch AS (
-						SELECT
-							transfer_escrow_sweep.contract_id,
-							account_payment.complete_time
-						FROM account_payment
-						INNER JOIN transfer_escrow_sweep ON
-							transfer_escrow_sweep.payment_id = account_payment.payment_id
-						INNER JOIN transfer_contract ON
-							transfer_contract.contract_id = transfer_escrow_sweep.contract_id
-						WHERE
-							account_payment.payment_id = $1 AND
-							account_payment.completed AND
-							transfer_contract.reap_time IS NULL
-						LIMIT $2
-					)
-					UPDATE transfer_contract
-					SET reap_time = batch.complete_time + interval '7 days'
-					FROM batch
-					WHERE
-						transfer_contract.contract_id = batch.contract_id AND
-						transfer_contract.reap_time IS NULL
-					`,
+					completedReapBackfillBatchSql,
 					paymentId,
 					rowLimit,
 				))
@@ -7395,11 +7445,17 @@ func GetOpenTransferByteCount(
 
 	var openTransferByteCount ByteCount = 0
 
+	// the open set or the previous payer partial, decided before the
+	// transaction acquires its connection
+	statement := openTransferByteCountSql
+	if contractHotCloseReads.openSetReady(ctx) {
+		statement = openTransferByteCountSideSql
+	}
 	server.Tx(ctx, func(tx server.PgTx) {
 
 		result, err := tx.Query(
 			ctx,
-			openTransferByteCountSql,
+			statement,
 			payerNetworkId,
 		)
 		server.WithPgResult(result, err, func() {

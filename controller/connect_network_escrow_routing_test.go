@@ -4,9 +4,7 @@
 // transfer balance"). newContract runs escrow admission for them; only
 // escrow's exhausted refusal, while the contract degradation valve is open,
 // falls back to a zero escrow contract, and every other refusal stands. The
-// controller signs what the creator returned: its shrunk size and its escrow
-// priority, never the trusted priority these contracts were signed with when
-// they carried no escrow. Database free.
+// controller signs what the creator returned: its shrunk size. Database free.
 package controller
 
 import (
@@ -65,21 +63,19 @@ func TestNewContractEscrowsNetworkAndFriendsAndFamilyContracts(t *testing.T) {
 				ContractId:        server.NewId(),
 				ExpirationTime:    expirationTime,
 				TransferByteCount: 2 * model.Mib,
-				Priority:          model.PaidPriority,
 			}
 			freeResult := &model.TransferEscrow{
 				ContractId:        server.NewId(),
 				ExpirationTime:    expirationTime,
 				TransferByteCount: capSize,
-				Priority:          model.UnpaidPriority,
 				Balances:          []*model.TransferEscrowBalance{},
 			}
 			calls := &zeroEscrowRoutingCalls{}
 			restore := withZeroEscrowRoutingCreators(sourceNetworkId, destinationNetworkId, escrowResult, test.escrowErr, freeResult, test.valveOpen, calls)
-			contractId, count, priority, err := newContractRecovering(func() (server.Id, model.ByteCount, model.Priority, error) {
-				contractId, count, priority, _, _, err := newContract(context.Background(), server.NewId(), server.NewId(), nil,
+			contractId, count, err := newContractRecovering(func() (server.Id, model.ByteCount, error) {
+				contractId, count, _, _, err := newContract(context.Background(), server.NewId(), server.NewId(), nil,
 					false, true, 128*model.Mib, mode.provideMode, false, 0, connect.DefaultContractManagerSettings())
-				return contractId, count, priority, err
+				return contractId, count, err
 			})
 			restore()
 
@@ -109,8 +105,8 @@ func TestNewContractEscrowsNetworkAndFriendsAndFamilyContracts(t *testing.T) {
 			} else if len(calls.freeRequests) != 0 {
 				t.Errorf("%s: a payer escrow funded was given a free contract", name)
 			}
-			if contractId != want.ContractId || count != want.TransferByteCount || priority != want.Priority || priority == model.TrustedPriority {
-				t.Errorf("%s: contract %s signs %d bytes at priority %d, want %s %d %d", name, contractId, count, priority, want.ContractId, want.TransferByteCount, want.Priority)
+			if contractId != want.ContractId || count != want.TransferByteCount {
+				t.Errorf("%s: contract %s signs %d bytes, want %s %d", name, contractId, count, want.ContractId, want.TransferByteCount)
 			}
 		}
 	}
@@ -118,7 +114,7 @@ func TestNewContractEscrowsNetworkAndFriendsAndFamilyContracts(t *testing.T) {
 
 // A creation path that bypasses the replaced creators and reaches the
 // database reports that as an error instead of ending the test.
-func newContractRecovering(create func() (server.Id, model.ByteCount, model.Priority, error)) (contractId server.Id, count model.ByteCount, priority model.Priority, err error) {
+func newContractRecovering(create func() (server.Id, model.ByteCount, error)) (contractId server.Id, count model.ByteCount, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			err = fmt.Errorf("creation bypassed escrow admission: %v", recovered)

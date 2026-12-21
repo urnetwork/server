@@ -38,8 +38,7 @@
 //
 // The signed size is the caller's request: no balance shrinks it, and the
 // internal prober's companion clamp, which bounds a reservation, does not
-// apply. The priority is the would-be payer's normal escrow priority, read from
-// its active grants without reserving them.
+// apply. Like every contract it carries no paid status (retiredContractPriority).
 //
 // What zero escrow gives up, beyond provider payouts:
 //   - settlement meters the usage of escrowed contracts only, so zero escrow
@@ -359,7 +358,7 @@ func CreateZeroEscrowCompanionContract(
 }
 
 // Refuses and inserts in the order of escrow admission, without reserving: the
-// drain and data cap refusals, the probe shard fence, the priority read, the
+// drain and data cap refusals, the probe shard fence, the
 // endpoint lifecycle fence, the shard deadline and companion origin rechecks
 // after that wait, then the contract. A refusal returns before any write.
 func createZeroEscrowContractInTx(
@@ -399,7 +398,6 @@ func createZeroEscrowContractInTx(
 	if err != nil {
 		return nil, err
 	}
-	priority := zeroEscrowContractPriorityInTx(ctx, tx, payerNetworkId, contractTransferByteCount, now)
 	if err := lockActiveContractClientsInTx(ctx, tx, sourceNetworkId, sourceId, destinationNetworkId, destinationId); err != nil {
 		return nil, err
 	}
@@ -425,7 +423,7 @@ func createZeroEscrowContractInTx(
 			destinationId,
 			contractTransferByteCount,
 			companionContractId,
-			priority,
+			retiredContractPriority,
 			DefaultContractExpiration.Milliseconds(),
 			streamId,
 			contractUsageOriginInsertArg(ctx, sourceNetworkId, destinationNetworkId, companionContractId),
@@ -442,7 +440,6 @@ func createZeroEscrowContractInTx(
 		CompanionContractId: companionContractId,
 		ExpirationTime:      expirationTime,
 		TransferByteCount:   contractTransferByteCount,
-		Priority:            priority,
 		Balances:            []*TransferEscrowBalance{},
 	}, nil
 }
@@ -503,67 +500,4 @@ func zeroEscrowCompanionOriginInTx(
 		})
 	}()
 	return
-}
-
-// The priority escrow admission would give the would-be payer, without
-// reserving or locking a grant: the blend of paid and unpaid grants it would
-// fund the request from, in its funding order (paid Pro grants first, then
-// the earliest expiry; transfer_balance_funding_order.go). Nothing
-// is reserved, so each active grant counts its whole balance. A zero-byte
-// request takes the first grant, as a zero-byte anchor does, and a payer with
-// no active grant is unpaid. It is never the trusted priority, which no
-// escrowed contract carries, network and friends-and-family contracts included.
-// One page of grants bounds the read; a request that page does not cover blends
-// the page.
-func zeroEscrowContractPriorityInTx(
-	ctx context.Context,
-	tx server.PgTx,
-	payerNetworkId server.Id,
-	contractTransferByteCount ByteCount,
-	now time.Time,
-) Priority {
-	defer server.EnterContractCreationStage(ctx, server.ContractStageGrantSelection)()
-	type grant struct {
-		paid             bool
-		balanceByteCount ByteCount
-	}
-	grants := []grant{}
-	result, err := tx.Query(
-		ctx,
-		transferBalanceFundingPageSql("$3"),
-		payerNetworkId,
-		now,
-		redisGrantPageRows,
-	)
-	server.WithPgResult(result, err, func() {
-		for result.Next() {
-			var balanceId server.Id
-			var g grant
-			var startTime time.Time
-			var endTime time.Time
-			var fundsFirst bool
-			server.Raise(result.Scan(&balanceId, &g.paid, &g.balanceByteCount, &startTime, &endTime, &fundsFirst))
-			grants = append(grants, g)
-		}
-	})
-
-	var priority Priority
-	fundingCount := 0
-	remaining := contractTransferByteCount
-	for _, g := range grants {
-		if g.paid {
-			priority += PaidPriority
-		} else {
-			priority += UnpaidPriority
-		}
-		fundingCount += 1
-		remaining -= min(remaining, g.balanceByteCount)
-		if remaining <= 0 {
-			break
-		}
-	}
-	if fundingCount == 0 {
-		return UnpaidPriority
-	}
-	return priority / Priority(fundingCount)
 }

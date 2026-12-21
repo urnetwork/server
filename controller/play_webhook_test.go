@@ -58,6 +58,9 @@ type playWebhookTestEnv struct {
 	voidedListReads atomic.Int64
 
 	testServer *httptest.Server
+	// when set, a subscription read it returns true for (the purchase token
+	// and its read count, from 1) is answered by it
+	subscriptionReadHook func(w http.ResponseWriter, r *http.Request, purchaseToken string, read int) bool
 }
 
 func newPlayWebhookTestEnv(t testing.TB, skus map[string]*Sku) *playWebhookTestEnv {
@@ -80,12 +83,16 @@ func newPlayWebhookTestEnv(t testing.TB, skus map[string]*Sku) *playWebhookTestE
 			env.readsLock.Lock()
 			env.subscriptionReads[r.PathValue("token")] += 1
 			reads := env.subscriptionReads[r.PathValue("token")]
+			totalReads := reads
 			failureCount := env.statusFailureCounts[r.PathValue("token")]
 			// reads counted from the first one that fails
 			if firstRead := env.statusFailureFirstReads[r.PathValue("token")]; 1 < firstRead {
 				reads -= firstRead - 1
 			}
 			env.readsLock.Unlock()
+			if hook := env.subscriptionReadHook; hook != nil && hook(w, r, r.PathValue("token"), totalReads) {
+				return
+			}
 			if status := env.statusFailures[r.PathValue("token")]; status != 0 && 0 < reads && (failureCount <= 0 || reads <= failureCount) {
 				http.Error(w, "synthetic provider failure", status)
 				return
@@ -152,20 +159,20 @@ func newPlayWebhookTestEnv(t testing.TB, skus map[string]*Sku) *playWebhookTestE
 	prevBaseUrl := playPublisherApiBaseUrl
 	prevPackageName := playPackageNameFunc
 	prevSkus := playSkusFunc
-	prevAuthHeader := playAuthHeaderFunc
+	prevAuthorization := playAuthorizationFunc
 
 	playPublisherApiBaseUrl = env.testServer.URL
 	playPackageNameFunc = func() string { return env.packageName }
 	playSkusFunc = func() map[string]*Sku { return skus }
-	playAuthHeaderFunc = func(ctx context.Context, header http.Header) {
-		header.Add("Authorization", "Bearer test-token")
+	playAuthorizationFunc = func(ctx context.Context) (string, error) {
+		return "Bearer test-token", nil
 	}
 
 	t.Cleanup(func() {
 		playPublisherApiBaseUrl = prevBaseUrl
 		playPackageNameFunc = prevPackageName
 		playSkusFunc = prevSkus
-		playAuthHeaderFunc = prevAuthHeader
+		playAuthorizationFunc = prevAuthorization
 		env.testServer.Close()
 	})
 

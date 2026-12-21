@@ -362,9 +362,12 @@ func TestObservedAddressReachesProviderGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	deviceSendRoute, stopDeviceSend := receiveRoute.peerSendRouteForTest()
+	defer stopDeviceSend()
 	defer closeTransport()
-	device.RouteManager().UpdateTransport(clientconnect.NewReceiveGatewayTransport(), []clientconnect.Route{send})
-	device.RouteManager().UpdateTransport(clientconnect.NewSendGatewayTransport(), []clientconnect.Route{receiveRoute})
+	deviceReceiveRoute, deviceReceiveQueue := send.peerReceiveRouteForTest()
+	device.RouteManager().UpdateTransportWithProperties(clientconnect.NewReceiveGatewayTransport(), []clientconnect.Route{deviceReceiveRoute}, clientconnect.TransferCarrierProperties{RouteQueue: deviceReceiveQueue})
+	device.RouteManager().UpdateTransport(clientconnect.NewSendGatewayTransport(), []clientconnect.Route{deviceSendRoute})
 
 	select {
 	case <-observed:

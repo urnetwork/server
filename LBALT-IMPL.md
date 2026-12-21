@@ -72,7 +72,7 @@ The revision is the lowercase hex SHA-256 of the exact file bytes.
     }
   ],
   "listen": {"http_port": 7080, "https_port": 7443, "quic_port": 7443, "whodis_port": 7453},
-  "front": {"connect_service": "connect", "api_service": "api", "whodis_tlds": ["ur.xyz."]},
+  "front": {"connect_service": "connect", "api_service": "api", "whodis_tlds": ["ur.xyz.", "ww.dev."]},
   "services": [
     {
       "name": "api",
@@ -545,7 +545,7 @@ Server:
 - **Routing to the forwarder.** Routing sets `forwardOptions.host` to the `$host` it routed by.
 
 warp:
-- **`whodis_tlds`.** warpctl's constant `ur.xyz.` is the one source. services.yml gets no key, since the tld is out of scope (LBALT.md §10).
+- **`whodis_tlds`.** warpctl's `lbAltDefaultWhodisTlds`, `ur.xyz.` then `ww.dev.` (connect's `DefaultDnsListenerTlds`, 2026-12-16), is the one source. The first names a reply the front has no query to pair with, so it stays `ur.xyz.`, which every client decodes. services.yml gets no key, since the tld is out of scope (LBALT.md §10).
 - **Connect host.** `--lbalthost` (§2.2). It is required with `--lbaltnets`.
 - **Rollback keeps block chains** (§2.5).
 - **lb version polls.** `deploy lb` reads services.yml. When no lb interface of the env is left on nginx, it skips the version poll and logs why. Otherwise it polls as before, ignoring `"front":"lbalt"` samples.

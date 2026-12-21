@@ -38,6 +38,9 @@ func TestAuthNetworkClientIssuesSocksAndWireguardOnlyToANetworkWithPro(t *testin
 
 		networkId, userSession := authClientTestNetwork(ctx, "test")
 		authClientTestSeedProxyClientIpv4s(ctx)
+		// every new WireGuard config has a secret, which a proxy host block
+		// must be able to set
+		Testing_AnnounceProxyWgSecretCapability(ctx, time.Hour)
 		createProxy := func() *ProxyConfigResult {
 			result, err := AuthNetworkClient(
 				&AuthNetworkClientArgs{

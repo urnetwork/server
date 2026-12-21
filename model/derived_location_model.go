@@ -531,6 +531,19 @@ type DeriveLocationsRun struct {
 	RefusedNoImprovement int `json:"refused_no_improvement"`
 	RefusedProbeCountry  int `json:"refused_probe_country"`
 	Unmapped             int `json:"unmapped"`
+	// The job's later gates and what followed the rows: the publishable
+	// providers without a fresh probe whose place contradicts their lookup's
+	// country, which the listing would refuse; the publishable nodes whose
+	// genesis placed them at no city of their own and whose pings do not fix
+	// them to a city's width; of the rows published, those at their genesis
+	// city, since the derived point lies within the genesis radius of it; and
+	// the live connections listed again because the run withdrew or moved
+	// their provider's row. Absent from a record written before they existed,
+	// which reads them as 0.
+	RefusedLookupCountry   int `json:"refused_lookup_country"`
+	RefusedCoarseUncertain int `json:"refused_coarse_uncertain"`
+	KeptGenesisPlace       int `json:"kept_genesis_place"`
+	Relisted               int `json:"relisted"`
 
 	// What the run cost (GEOMAP §5.3, "Scale"), measured at the cores it ran
 	// on: the sweeps of every round, the cursors the day was read over and
@@ -632,56 +645,68 @@ func GetDeriveLocationsRun(ctx context.Context) (run *DeriveLocationsRun, ok boo
 // The genesis inputs of the derive phase (§5.1), read for the whole node set
 // at once.
 
-// Each extender's latest activation, an extender's genesis, keyed by extender
-// id. An extender with none is absent.
-func GetLatestNetworkExtenderActivations(ctx context.Context, extenderIds []server.Id) map[server.Id]*NetworkExtenderActivationRecord {
-	activations := map[server.Id]*NetworkExtenderActivationRecord{}
+// Where an extender's latest activation placed it, as its directory row keeps
+// it (connect/EXTENDER.md M1): the place the lookup resolved to, each id nil
+// past the granularity it reached, and the lookup's radius, nil when it gave
+// none. The extender's genesis (§5.1).
+type NetworkExtenderGenesis struct {
+	ExtenderId        server.Id
+	LocationId        *server.Id
+	CityLocationId    *server.Id
+	RegionLocationId  *server.Id
+	CountryLocationId *server.Id
+	AccuracyKm        *float32
+}
+
+// Each extender's genesis, keyed by extender id, read from its directory row,
+// where every activation writes its place and radius
+// (ActivateNetworkExtender). An extender that is gone, or whose place a
+// revocation's retention cleared (RemoveExpiredNetworkExtenderHistory), is
+// absent.
+func GetNetworkExtenderGeneses(ctx context.Context, extenderIds []server.Id) map[server.Id]*NetworkExtenderGenesis {
+	geneses := map[server.Id]*NetworkExtenderGenesis{}
 	if len(extenderIds) == 0 {
-		return activations
+		return geneses
 	}
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
 			`
-			SELECT DISTINCT ON (extender_id)
+			SELECT
 				extender_id,
-				activation_id,
-				activate_time,
-				ip_version,
-				client_address_hash,
-				country_code,
 				location_id,
 				city_location_id,
 				region_location_id,
 				country_location_id,
 				accuracy_km
-			FROM network_extender_activation
-			WHERE extender_id = ANY($1)
-			ORDER BY extender_id, activate_time DESC, activation_id
+			FROM network_extender
+			WHERE
+				extender_id = ANY($1) AND
+				(
+					location_id IS NOT NULL OR
+					city_location_id IS NOT NULL OR
+					region_location_id IS NOT NULL OR
+					country_location_id IS NOT NULL
+				)
 			`,
 			extenderIds,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
-				activation := &NetworkExtenderActivationRecord{}
+				genesis := &NetworkExtenderGenesis{}
 				server.Raise(result.Scan(
-					&activation.ExtenderId,
-					&activation.ActivationId,
-					&activation.ActivateTime,
-					&activation.IpVersion,
-					&activation.ClientAddressHash,
-					&activation.CountryCode,
-					&activation.LocationId,
-					&activation.CityLocationId,
-					&activation.RegionLocationId,
-					&activation.CountryLocationId,
-					&activation.AccuracyKm,
+					&genesis.ExtenderId,
+					&genesis.LocationId,
+					&genesis.CityLocationId,
+					&genesis.RegionLocationId,
+					&genesis.CountryLocationId,
+					&genesis.AccuracyKm,
 				))
-				activations[activation.ExtenderId] = activation
+				geneses[genesis.ExtenderId] = genesis
 			}
 		})
 	})
-	return activations
+	return geneses
 }
 
 // The egress probe of each provider observed at or after `minObservedAt`,

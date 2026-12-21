@@ -397,9 +397,14 @@ func TestUnusedReopenIsNotAffectedByCallersWithoutTheProxysCredentials(t *testin
 		f := newUnusedReopenTestFixture(t, settings, netip.MustParsePrefix("192.0.2.0/24"))
 		reopen := f.manager.settings.UnusedReopen
 		signed := model.SignProxyId(f.proxyId)
-		forged := signed[:len(signed)-1] + "a"
-		if forged == signed {
-			forged = signed[:len(signed)-1] + "b"
+		// Change a character inside the signature, which carries five whole
+		// bits. The last character carries three, so three of the values that
+		// change it still decode to the same signature, and the decode ignores
+		// case.
+		i := len(signed) - 10
+		forged := signed[:i] + "a" + signed[i+1:]
+		if strings.EqualFold(forged, signed) {
+			forged = signed[:i] + "b" + signed[i+1:]
 		}
 		basic := func(credential string) string {
 			return "Basic " + base64.StdEncoding.EncodeToString([]byte(credential+":x"))

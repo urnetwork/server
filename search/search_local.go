@@ -16,6 +16,16 @@ import (
 
 // search local provides a local search implementation around an upstream index
 // the implementation is basic with parallel scans and fast rejects
+//
+// A folding search (NewSearchLocalWithFold) also keeps each value's folded form
+// in its index, under its own variant (foldedVariant), when the fold changes
+// the value. Its searches then match a query against the values and their
+// folded forms alike, so a search for a folded query finds every value whose
+// folded form is near it. The folded forms are made in memory only, from the
+// values the index loads and the records it reads: the database index and its
+// update log keep the values alone, so a fold needs no stored entries and no
+// backfill. Until the first load is done, a search goes to the database index,
+// as every search does, and finds only the values themselves there.
 
 func DefaultSearchLocalSettings() *SearchLocalSettings {
 	return &SearchLocalSettings{
@@ -58,6 +68,10 @@ type SearchLocal struct {
 	// the update poll's position in the update log; read and written only by
 	// pollUpdates, which only the update loop calls
 	updatePosition SearchUpdatePosition
+
+	// folds a value to the form the index keeps beside it; nil keeps the values
+	// alone. Pure, and safe for concurrent use
+	fold func(value string) string
 }
 
 // The most records one poll of the update log reads past its position.
@@ -68,6 +82,14 @@ func NewSearchLocalWithDefaults(ctx context.Context, impl Search) *SearchLocal {
 }
 
 func NewSearchLocal(ctx context.Context, impl Search, settings *SearchLocalSettings) *SearchLocal {
+	return NewSearchLocalWithFold(ctx, impl, settings, nil)
+}
+
+// A local search whose index keeps, beside each value, its form under the fold
+// when the fold changes it (see the file header). The values of a folding
+// search's realm have variants of 0 and above. A nil fold keeps the values
+// alone, as NewSearchLocal does.
+func NewSearchLocalWithFold(ctx context.Context, impl Search, settings *SearchLocalSettings, fold func(value string) string) *SearchLocal {
 	cancelCtx, cancel := context.WithCancel(ctx)
 
 	initialSync, initialSyncDone := context.WithCancel(cancelCtx)
@@ -77,6 +99,7 @@ func NewSearchLocal(ctx context.Context, impl Search, settings *SearchLocalSetti
 		impl:        impl,
 		initialSync: initialSync,
 		settings:    settings,
+		fold:        fold,
 	}
 	go server.HandleError(func() {
 		searchLocal.update(initialSyncDone)
@@ -155,7 +178,9 @@ func (self *SearchLocal) index(update *SearchValueUpdate) {
 		// update the value
 
 		if glog.V(1) {
-			glog.Infof("[s][%s][%s/%d]index update[%d] add %s\n", self.Realm(), update.ValueId, update.ValueVariant, update.UpdateId, server.MaskValue(update.Value))
+			// the value is not logged, even masked: a network name's first and
+			// last characters are part of the person's own name for it
+			glog.Infof("[s][%s][%s/%d]index update[%d] add\n", self.Realm(), update.ValueId, update.ValueVariant, update.UpdateId)
 		}
 
 		if self.blocks.has(&update.SearchValue) {
@@ -165,7 +190,29 @@ func (self *SearchLocal) index(update *SearchValueUpdate) {
 		}
 		aliases := GenerateAliases(update.Value, self.SearchType(), self.MinAliasLength())
 		self.blocks.set(&update.SearchValue, aliases, self.settings.BlockValueCount)
+
+		if self.fold != nil && 0 <= update.ValueVariant {
+			folded := SearchValue{
+				Value:        self.fold(update.Value),
+				ValueId:      update.ValueId,
+				ValueVariant: foldedVariant(update.ValueVariant),
+			}
+			if folded.Value == update.Value {
+				// the value is its own folded form; a folded form kept for
+				// an earlier value of the variant goes
+				self.blocks.removeVariant(folded.ValueId, folded.ValueVariant)
+			} else {
+				foldedAliases := GenerateAliases(folded.Value, self.SearchType(), self.MinAliasLength())
+				self.blocks.set(&folded, foldedAliases, self.settings.BlockValueCount)
+			}
+		}
 	}
+}
+
+// The variant under which a folding search keeps the folded form of a
+// value's variant: below 0, where no value is added, one for each variant.
+func foldedVariant(valueVariant int) int {
+	return -1 - valueVariant
 }
 
 func (self *SearchLocal) Realm() string {

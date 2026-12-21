@@ -28,7 +28,9 @@ import (
 	"github.com/urnetwork/server/controller"
 )
 
-// Terms for a Pro month as the controller quotes them, in both versions.
+// Terms for a data pack as the controller quotes them, in both versions:
+// fetch offers an agent a data pack, or the Team month once it is sold, and
+// never the Pro month (owner 2026-12-18).
 func fetchX402TestTerms() *controller.X402Terms {
 	extra := map[string]any{"name": "USD Coin", "version": "2"}
 	payTo := "0x" + strings.Repeat("b1", 20)
@@ -36,24 +38,24 @@ func fetchX402TestTerms() *controller.X402Terms {
 	return controller.Testing_NewX402Terms(
 		&controller.X402PaymentRequired{
 			X402Version: 1,
-			Error:       "limit reached. UR Pro, 1 month costs $5.00 in USDC.",
+			Error:       "out of data. URnetwork data, 1 TiB costs $3.00 in USDC.",
 			Accepts: []controller.X402Accept{{
-				Scheme: "exact", Network: "base", MaxAmountRequired: "5000000",
-				Resource: fetchX402Resource, Description: "UR Pro, 1 month", MimeType: "application/json",
+				Scheme: "exact", Network: "base", MaxAmountRequired: "3000000",
+				Resource: fetchX402Resource, Description: "URnetwork data, 1 TiB", MimeType: "application/json",
 				PayTo: payTo, Asset: asset, MaxTimeoutSeconds: 300, Extra: extra,
 			}},
 		},
 		&controller.X402PaymentRequiredV2{
 			X402Version: 2,
-			Error:       "limit reached. UR Pro, 1 month costs $5.00 in USDC.",
-			Resource:    controller.X402ResourceInfo{Url: fetchX402Resource, Description: "UR Pro, 1 month", MimeType: "application/json"},
+			Error:       "out of data. URnetwork data, 1 TiB costs $3.00 in USDC.",
+			Resource:    controller.X402ResourceInfo{Url: fetchX402Resource, Description: "URnetwork data, 1 TiB", MimeType: "application/json"},
 			Accepts: []controller.X402AcceptV2{{
-				Scheme: "exact", Network: "eip155:8453", Amount: "5000000",
+				Scheme: "exact", Network: "eip155:8453", Amount: "3000000",
 				Asset: asset, PayTo: payTo, MaxTimeoutSeconds: 300, Extra: extra,
 			}},
 		},
-		"UR Pro, 1 month",
-		5,
+		"URnetwork data, 1 TiB",
+		3,
 	)
 }
 
@@ -91,6 +93,11 @@ func requireFetchX402PaymentRequired(t *testing.T, result *mcpsdk.CallToolResult
 	t.Helper()
 	if !result.IsError {
 		t.Fatal("a payment required result is not a tool error")
+	}
+	// the sdk sends no structured content for an error result, so the result
+	// carries its own (withStructuredOutput)
+	if result.StructuredContent != any(out) {
+		t.Fatalf("the result's structured content is %v, not the output", result.StructuredContent)
 	}
 	structured := fetchX402TestStructured(t, out)
 	if structured["x402Version"] != float64(2) {
@@ -139,7 +146,7 @@ func TestFetchUpgradeResultIsTheX402McpPaymentRequired(t *testing.T) {
 	if v1["x402Version"] != float64(1) {
 		t.Errorf("payment_required = %v, want the v1 terms", structured["payment_required"])
 	}
-	for _, says := range []string{"$5.00", "over $1", `_meta["x402/payment"]`, "PAYMENT-SIGNATURE"} {
+	for _, says := range []string{"$3.00", "over $1", `_meta["x402/payment"]`, "PAYMENT-SIGNATURE"} {
 		if !strings.Contains(out.NextStep, says) {
 			t.Errorf("next step %q does not say %q", out.NextStep, says)
 		}
@@ -159,6 +166,10 @@ func TestFetchUpgradeResultIsTheX402McpPaymentRequired(t *testing.T) {
 	result, out, _ = fetchUpgradeResult(&upgradeRequired{message: "Your plan's concurrent client limit is reached."})
 	if !result.IsError || out.X402Version != 0 || out.Accepts != nil || out.PaymentRequired != nil {
 		t.Errorf("a refusal without terms: %+v", out)
+	}
+	// its next_step reaches the client too
+	if result.StructuredContent != any(out) {
+		t.Errorf("a refusal without terms carries structured content %v, not the output", result.StructuredContent)
 	}
 	fetchX402TestStructured(t, out)
 }

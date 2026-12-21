@@ -182,11 +182,13 @@ func TestResidentContractReadOtherPairsRemainParallel(t *testing.T) {
 	})
 }
 
-// A refresh keeps only the original five-second allowance. An unresolved
-// refresh cannot extend it or accumulate blocked packet callers after expiry.
-func TestResidentContractReadRefreshPreservesFiveSecondBoundary(t *testing.T) {
+// A refresh keeps only the original freshness window's allowance. An
+// unresolved refresh cannot extend it or accumulate blocked packet callers
+// after expiry.
+func TestResidentContractReadRefreshPreservesFreshnessBoundary(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		manager, _, source, destination := residentReadControl(t)
+		half := manager.settings.ContractManagerCheckTimeout / 2
 		var calls atomic.Int32
 		started, release := make(chan struct{}), make(chan struct{})
 		manager.readContract = residentContractReadForTest(func(context.Context, server.Id, server.Id) bool {
@@ -200,12 +202,12 @@ func TestResidentContractReadRefreshPreservesFiveSecondBoundary(t *testing.T) {
 		if !manager.HasActiveContract(source, destination) {
 			t.Fatal("initial positive result was refused")
 		}
-		time.Sleep(2500 * time.Millisecond)
+		time.Sleep(half)
 		if !manager.HasActiveContract(source, destination) {
 			t.Fatal("half-window refresh blocked fresh authorization")
 		}
 		<-started
-		time.Sleep(2500 * time.Millisecond)
+		time.Sleep(half)
 		for range 32 {
 			if manager.HasActiveContract(source, destination) {
 				t.Fatal("in-flight refresh extended expired authorization")

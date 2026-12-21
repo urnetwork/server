@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -88,6 +89,15 @@ const (
 	X402SkuData256Gib = "data_256gib"
 )
 
+// The least a sku costs for the purchase that makes a network with it, a paid
+// agent sign-up or an agent's purchase with no account, to skip the per-source
+// sign-up limit (owner 2026-12-20: "Minimum $3 to skip limit"). A cheaper sku,
+// such as data_256gib at $0.75, makes its network under the per-source limit
+// as a free sign-up does, and a purchase signed in to a network is under no
+// sign-up limit. The paid sign-ups' daily budget holds either way. Compared
+// in nano cents, as the prices are (x402SkuSkipsSignupLimit).
+const X402SkipSignupLimitMinUsd = 3.0
+
 // UsdcDecimals is the atomic-unit scale for USDC. Terms quote integer atomic units,
 // so $5.00 is "5000000".
 const UsdcDecimals = 6
@@ -165,6 +175,9 @@ type X402Config struct {
 	Skus          map[string]x402SkuConfig `yaml:"skus"`
 	MaxPaymentUsd float64                  `yaml:"max_payment_usd"`
 	Receipt       x402ReceiptConfig        `yaml:"receipt"`
+	// the PNG icon the Bazaar's discovery names (x402_agent_purchase.go);
+	// X402IconUrlDefault when unset
+	IconUrl string `yaml:"icon_url"`
 }
 
 // x402ConfigProblem says why a config cannot take money, or nil when it can.
@@ -324,6 +337,12 @@ type X402ResourceInfo struct {
 	Url         string `json:"url"`
 	Description string `json:"description,omitempty"`
 	MimeType    string `json:"mimeType,omitempty"`
+	// the Bazaar's service metadata (x402 extensions/bazaar.md): a PNG icon
+	// (the Bazaar takes no SVG), the service's name and tags; set on the
+	// agents' sku routes (x402_agent_purchase.go)
+	IconUrl     string   `json:"iconUrl,omitempty"`
+	ServiceName string   `json:"serviceName,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
 }
 
 // X402AcceptV2 is one quoted way to pay in x402 v2, its PaymentRequirements
@@ -347,6 +366,9 @@ type X402PaymentRequiredV2 struct {
 	Error       string           `json:"error,omitempty"`
 	Resource    X402ResourceInfo `json:"resource"`
 	Accepts     []X402AcceptV2   `json:"accepts"`
+	// x402 extensions, the Bazaar's discovery among them (extensions.bazaar:
+	// info and schema), which a client echoes in its PaymentPayload
+	Extensions map[string]any `json:"extensions,omitempty"`
 }
 
 // X402Terms are the terms of one quote in both protocol versions: the same
@@ -433,6 +455,13 @@ type X402Sku struct {
 	// skus grant data only and never confer Pro.
 	Pro       bool            `json:"pro"`
 	ByteCount model.ByteCount `json:"byte_count,omitempty"`
+	// Kind is what the sku buys: pro, data, team, team_seat or
+	// compute_credit (x402_agent_skus.go)
+	Kind string `json:"kind,omitempty"`
+	// a Team month's included seats, or a further seat's one
+	Seats int `json:"seats,omitempty"`
+	// compute credit: the dollars of compute the sku credits
+	CreditUsd float64 `json:"credit_usd,omitempty"`
 }
 
 // X402Skus is everything purchasable over x402, with prices and amounts from pro.yml
@@ -471,6 +500,7 @@ func x402SkusForConfig(c *X402Config) []*X402Sku {
 				Amount:      usdToAtomic(priceUsd),
 				Pro:         true,
 				ByteCount:   byteCount,
+				Kind:        X402SkuKindPro,
 			})
 		}
 	}
@@ -496,10 +526,24 @@ func x402SkusForConfig(c *X402Config) []*X402Sku {
 			Amount:      usdToAtomic(dataSku.PriceUsd),
 			Pro:         false,
 			ByteCount:   dataSku.Data,
+			Kind:        X402SkuKindData,
 		})
 	}
 
+	// the agents' skus: a Team month, a further seat's month and compute
+	// credit in $5 steps (x402_agent_skus.go; DESIGN-MCP.md §51.8)
+	skus = append(skus, x402AgentSkusForConfig(c)...)
+
 	return skus
+}
+
+// Whether the purchase that makes a network with sku skips the per-source
+// sign-up limit: sku costs at least X402SkipSignupLimitMinUsd. Both sides are
+// compared in nano cents (model.UsdToNanoCents, 1e9 a dollar), as the prices
+// are recorded and capped, so a price pro.yml writes as 3 or 3.00 is at the
+// minimum, whatever float the yaml parse makes of it.
+func x402SkuSkipsSignupLimit(sku *X402Sku) bool {
+	return sku != nil && model.UsdToNanoCents(X402SkipSignupLimitMinUsd) <= model.UsdToNanoCents(sku.PriceUsd)
 }
 
 func x402SkuByIdForConfig(c *X402Config, skuId string) *X402Sku {
@@ -508,7 +552,8 @@ func x402SkuByIdForConfig(c *X402Config, skuId string) *X402Sku {
 			return sku
 		}
 	}
-	return nil
+	// compute credit in any number of $5 steps, though the catalog lists a few
+	return x402ComputeCreditSkuForConfig(c, skuId)
 }
 
 // usdToAtomic converts a USD price to the integer atomic units the terms quote.
@@ -857,6 +902,10 @@ type X402PurchaseArgs struct {
 	Network string `json:"network,omitempty"`
 	// Email to send the receipt to. Optional.
 	Email string `json:"email,omitempty"`
+	// the agent key the purchase is made with, from the caller's session,
+	// never from the body: its payment and spend caps hold the purchase, and
+	// the purchase counts to its usage (agent_key_model.go)
+	ApiKeyId *server.Id `json:"-"`
 }
 
 type X402PurchaseResult struct {
@@ -871,6 +920,8 @@ type X402PurchaseResult struct {
 	Payer string `json:"payer,omitempty"`
 	// the protocol version of the payment, which its receipt is written in
 	X402Version int `json:"x402_version,omitempty"`
+	// what the sku bought (X402Sku.Kind)
+	Kind string `json:"kind,omitempty"`
 }
 
 // SettlementResponse is the purchase's SettlementResponse in the version the
@@ -899,6 +950,8 @@ func writeX402PaymentResponse(w http.ResponseWriter, result *X402PurchaseResult)
 //     refused it at verify or settle; the answer quotes the terms again, with
 //     the reason as their error, and a failed settlement's response in the
 //     payment response header.
+//   - 409: the payment settled to a transaction another network was granted,
+//     or first recorded for: one payment buys once (x402SettleTransactionUseInTx).
 //   - 502: the facilitator could not be asked, or answered with an error, or
 //     the grant failed after the money moved (recorded for the reconciler).
 //     The cause stays in the log.
@@ -913,10 +966,24 @@ type X402PaymentError struct {
 	// for a failed settlement: its response, in the payment's version
 	version    int
 	settlement *x402SettlementResponse
+	// for a settlement the facilitator broadcast and could not confirm: its
+	// answer, recorded for the network it was for (x402RecordSettlementPending)
+	pending *X402SettleResponse
 }
 
 func (self *X402PaymentError) Error() string {
 	return self.Message
+}
+
+// The settlement of a payment error for a settlement the facilitator
+// broadcast and could not confirm, or nil for any other error. The money may
+// still move, and the reconciler grants it once its chain confirms it.
+func x402PendingSettlement(err error) *X402SettleResponse {
+	paymentError := &X402PaymentError{}
+	if !errors.As(err, &paymentError) {
+		return nil
+	}
+	return paymentError.pending
 }
 
 // SettlementResponse is the failed settlement's SettlementResponse, in the
@@ -963,7 +1030,7 @@ var x402PaymentsCounter = prometheus.NewCounterVec(
 		Namespace: "urnetwork",
 		Subsystem: "x402",
 		Name:      "payments_total",
-		Help:      "x402 payments presented, by protocol version and outcome: granted, malformed, unmatched, invalid (verify refused), settle_refused, pending (settlement_pending), facilitator_error, grant_failed",
+		Help:      "x402 payments presented, by protocol version and outcome: granted, malformed, unmatched, invalid (verify refused), settle_refused, pending (settlement_pending), already_used (settled to a transaction another network has), facilitator_error, grant_failed",
 	},
 	[]string{"version", "result"},
 )
@@ -1140,6 +1207,78 @@ func X402Purchase(
 		return nil, &X402PaymentError{Status: http.StatusBadRequest, Message: fmt.Sprintf("unknown x402 sku: %s", purchase.SkuId)}
 	}
 
+	// what the purchase may not do is refused before anything moves: the
+	// key's payment and spend caps, a seat without a live Team month, the
+	// day's load of compute credit (x402_agent_skus.go)
+	if err := x402PreSettleCheck(ctx, networkId, sku, purchase.ApiKeyId); err != nil {
+		return nil, err
+	}
+
+	settled, err := x402SettlePayment(ctx, &networkId, payment, purchase, sku, resource)
+	if err != nil {
+		return nil, err
+	}
+	return x402GrantSettledPayment(ctx, networkId, purchase, settled)
+}
+
+// A payment verified and settled for a sku, not yet granted.
+type x402SettledPayment struct {
+	sku            *X402Sku
+	prepared       *x402PreparedPayment
+	verifyResponse *X402VerifyResponse
+	settleResponse *X402SettleResponse
+}
+
+// A payment matched to the terms of its sku and verified by the facilitator,
+// not yet settled: nothing has moved.
+type x402VerifiedPayment struct {
+	sku            *X402Sku
+	terms          *X402Terms
+	prepared       *x402PreparedPayment
+	verifyResponse *X402VerifyResponse
+}
+
+// The paying wallet, as the facilitator reported it at verify.
+func (self *x402VerifiedPayment) payer() string {
+	if self.verifyResponse == nil {
+		return ""
+	}
+	return self.verifyResponse.Payer
+}
+
+// Verifies and settles payment for sku against the terms resource quotes.
+// From the settle on, the money can move. A settlement the facilitator could
+// not confirm is recorded for networkId.
+func x402SettlePayment(
+	ctx context.Context,
+	networkId *server.Id,
+	payment string,
+	purchase *X402PurchaseArgs,
+	sku *X402Sku,
+	resource string,
+) (*x402SettledPayment, error) {
+	verified, err := x402VerifyPayment(ctx, networkId, payment, purchase, sku, resource)
+	if err != nil {
+		return nil, err
+	}
+	return x402SettleVerifiedPayment(ctx, networkId, verified)
+}
+
+// Matches payment to the terms resource quotes for sku and has the
+// facilitator verify it. Nothing moves: a purchase that makes what it buys
+// (a paid agent sign-up's network, agent_signup.go; an agent's purchase with
+// no account, x402_agent_purchase.go) verifies first, makes it, and settles
+// only then (x402SettleVerifiedPayment), so a payment never settles for
+// something that was not made. networkId is the buyer's, or nil before its
+// network exists, and is only logged here.
+func x402VerifyPayment(
+	ctx context.Context,
+	networkId *server.Id,
+	payment string,
+	purchase *X402PurchaseArgs,
+	sku *X402Sku,
+	resource string,
+) (*x402VerifiedPayment, error) {
 	// rebuild the terms we would have quoted, so the payment is checked against OUR
 	// price and OUR merchant address -- never against anything the agent supplied
 	terms, err := X402TermsFor(resource, sku.SkuId, "")
@@ -1168,7 +1307,7 @@ func X402Purchase(
 	verifyResponse, err := x402Verify(ctx, prepared)
 	if err != nil {
 		// the facilitator's error quotes its answer, which stays in the log
-		glog.Errorf("[x402]verify failed network=%s sku=%s v%d: %s\n", networkId, sku.SkuId, prepared.version, err)
+		glog.Errorf("[x402]verify failed network=%s sku=%s v%d: %s\n", x402LogNetwork(networkId), sku.SkuId, prepared.version, err)
 		x402CountPayment(prepared.version, "facilitator_error")
 		return nil, &X402PaymentError{Status: http.StatusBadGateway, Message: "x402 verify failed"}
 	}
@@ -1183,6 +1322,28 @@ func X402Purchase(
 		}
 	}
 
+	return &x402VerifiedPayment{
+		sku:            sku,
+		terms:          terms,
+		prepared:       prepared,
+		verifyResponse: verifyResponse,
+	}, nil
+}
+
+// Settles a verified payment: from here on the money can move. A settlement
+// the facilitator could not confirm is recorded for networkId
+// (x402RecordSettlementPending), and its error carries the settlement
+// (x402PendingSettlement).
+func x402SettleVerifiedPayment(
+	ctx context.Context,
+	networkId *server.Id,
+	verified *x402VerifiedPayment,
+) (*x402SettledPayment, error) {
+	sku := verified.sku
+	terms := verified.terms
+	prepared := verified.prepared
+	verifyResponse := verified.verifyResponse
+
 	// From the settle on, the money can move whatever the agent does, so the
 	// settlement, the grant and the record of a grant that failed run on a
 	// context the request's end does not cancel. Each keeps its own bound: the
@@ -1195,7 +1356,7 @@ func X402Purchase(
 
 	settleResponse, err := x402Settle(ctx, prepared)
 	if err != nil {
-		glog.Errorf("[x402]settle failed network=%s sku=%s v%d: %s\n", networkId, sku.SkuId, prepared.version, err)
+		glog.Errorf("[x402]settle failed network=%s sku=%s v%d: %s\n", x402LogNetwork(networkId), sku.SkuId, prepared.version, err)
 		x402CountPayment(prepared.version, "facilitator_error")
 		return nil, &X402PaymentError{Status: http.StatusBadGateway, Message: "x402 settle failed"}
 	}
@@ -1220,6 +1381,7 @@ func X402Purchase(
 			Terms:      terms,
 			version:    prepared.version,
 			settlement: x402SettlementFor(prepared.version, settleResponse, settleResponse.Network, verifyResponse.Payer),
+			pending:    settleResponse,
 		}
 	}
 	if !settleResponse.Success {
@@ -1237,6 +1399,30 @@ func X402Purchase(
 		}
 	}
 
+	return &x402SettledPayment{
+		sku:            sku,
+		prepared:       prepared,
+		verifyResponse: verifyResponse,
+		settleResponse: settleResponse,
+	}, nil
+}
+
+// Grants a settled payment to networkId: the grant, the Stripe record and the
+// result. The context the settle ran on, which the request's end does not
+// cancel, carries the grant.
+func x402GrantSettledPayment(
+	ctx context.Context,
+	networkId server.Id,
+	purchase *X402PurchaseArgs,
+	settled *x402SettledPayment,
+) (*X402PurchaseResult, error) {
+	c := X402()
+	sku := settled.sku
+	prepared := settled.prepared
+	verifyResponse := settled.verifyResponse
+	settleResponse := settled.settleResponse
+	ctx = withX402PurchaseApiKey(context.WithoutCancel(ctx), purchase.ApiKeyId)
+
 	// paid. grant it. The receipt, when one was asked for, commits with the
 	// grant in the account message outbox.
 	var receipt *x402Receipt
@@ -1247,6 +1433,17 @@ func X402Purchase(
 		}
 	}
 	if err := x402GrantSettled(ctx, networkId, sku, settleResponse, receipt); err != nil {
+		if errors.Is(err, errX402SettleTransactionUsed) {
+			// the payment bought what it bought for the network it was
+			// granted to, or first recorded for: presented again by another
+			// network it buys nothing (x402SettleTransactionUseInTx)
+			x402CountPayment(prepared.version, "already_used")
+			return nil, &X402PaymentError{
+				Status:  http.StatusConflict,
+				Message: x402SettleTransactionUsedMessage,
+				Reason:  x402SettleTransactionUsedReason,
+			}
+		}
 		// x402GrantSettled logged the cause and recorded it for the reconciler
 		x402CountPayment(prepared.version, "grant_failed")
 		return nil, &X402PaymentError{Status: http.StatusBadGateway, Message: "x402 grant failed after settlement"}
@@ -1275,6 +1472,7 @@ func X402Purchase(
 		SkuId:       sku.SkuId,
 		Pro:         sku.Pro,
 		ByteCount:   sku.ByteCount,
+		Kind:        sku.Kind,
 		Transaction: settleResponse.Transaction,
 		Network:     settleResponse.Network,
 		Payer:       payer,
@@ -1283,20 +1481,22 @@ func X402Purchase(
 }
 
 // x402RecordSettlementPending records a settlement the facilitator broadcast
-// but could not confirm, keyed by its transaction, for the operator: the money
-// may still move, and nothing is granted for it. The facilitator was already
-// asked twice (x402Settle). A record that cannot be written leaves the log
-// line as the only trace.
+// but could not confirm, keyed by its transaction: the money may still move,
+// and nothing is granted for it here. The facilitator was already asked twice
+// (x402Settle). The payment reconciler reads the transaction on its chain and
+// grants it exactly as bought, from what the details keep, once the chain
+// confirms it (payment_reconcile_x402_pending.go). A record that cannot be
+// written leaves the log line as the only trace.
 func x402RecordSettlementPending(
 	ctx context.Context,
-	networkId server.Id,
+	networkId *server.Id,
 	sku *X402Sku,
 	prepared *x402PreparedPayment,
 	settleResponse *X402SettleResponse,
 ) {
 	glog.Errorf(
 		"[x402]SETTLEMENT PENDING network=%s sku=%s tx=%s network=%s v%d: not granted; check the transaction on chain\n",
-		networkId, sku.SkuId, settleResponse.Transaction, settleResponse.Network, prepared.version,
+		x402LogNetwork(networkId), sku.SkuId, settleResponse.Transaction, settleResponse.Network, prepared.version,
 	)
 	details := x402SettledNotGrantedDetails(sku, settleResponse, errors.New(x402SettlementPending))
 	details["x402_version"] = prepared.version
@@ -1304,7 +1504,7 @@ func x402RecordSettlementPending(
 	if err := addPaymentReconciliationEvent(nil, ctx, &model.PaymentReconciliationEvent{
 		RunId:     server.NewId(),
 		Store:     model.SubscriptionMarketX402,
-		NetworkId: &networkId,
+		NetworkId: networkId,
 		Action:    model.PaymentReconcileActionSettlementPending,
 		Evidence:  settleResponse.Transaction,
 		Details:   details,
@@ -1342,38 +1542,66 @@ func x402GrantSettled(
 	// other: the payment is recorded for the reconciler, not lost with the
 	// request
 	server.HandleError(func() {
-		if sku.Pro {
+		switch {
+		case sku.Pro:
 			err = x402GrantProMonthFunc(nil, ctx, networkId, sku, netRevenue, settleResponse, receipt)
-		} else {
+		case x402AgentSku(sku):
+			err = x402GrantAgentSkuFunc(nil, ctx, networkId, sku, netRevenue, settleResponse, receipt)
+		default:
 			err = x402GrantDataFunc(nil, ctx, networkId, sku, netRevenue, settleResponse, receipt)
 		}
 	}, func(grantErr error) {
 		err = grantErr
 	})
-	if err != nil {
-		glog.Errorf(
-			"[x402]SETTLED BUT NOT GRANTED network=%s sku=%s tx=%s err=%s\n",
-			networkId, sku.SkuId, settleResponse.Transaction, err,
+	if errors.Is(err, errX402SettleTransactionUsed) {
+		// not a failed grant: the settle transaction is another network's,
+		// so there is nothing for the reconciler to grant
+		glog.Warningf(
+			"[x402]settle transaction %s presented by network %s is another network's: not granted\n",
+			settleResponse.Transaction, networkId,
 		)
-		recordErr := addPaymentReconciliationEvent(nil, ctx, &model.PaymentReconciliationEvent{
-			// a fresh provenance id, like the other webhook-time events
-			RunId:     server.NewId(),
-			Store:     model.SubscriptionMarketX402,
-			NetworkId: &networkId,
-			Action:    model.PaymentReconcileActionSettledNotGranted,
-			Evidence:  settleResponse.Transaction,
-			Details:   x402SettledNotGrantedDetails(sku, settleResponse, err),
-		})
-		if recordErr != nil {
-			// the log line above is now the only record
-			glog.Errorf(
-				"[x402]SETTLED BUT NOT GRANTED tx=%s could not be recorded for the reconciler: %s\n",
-				settleResponse.Transaction, recordErr,
-			)
-		}
+		return err
+	}
+	if err != nil {
+		x402RecordSettledNotGranted(ctx, networkId, sku, settleResponse, err)
 		return fmt.Errorf("x402 grant failed after settlement: %w", err)
 	}
 	return nil
+}
+
+// Records a settled payment that bought nothing yet for networkId, keyed by
+// its settle transaction, as a settled_not_granted reconciliation event: the
+// payment reconciler grants it from there (idempotent on the transaction),
+// and until it does the payment counts on the x402 rail of
+// urnetwork_subscription_payments_uncredited (PaymentsUncredited). A record
+// that cannot be written leaves the log line as the only trace.
+func x402RecordSettledNotGranted(
+	ctx context.Context,
+	networkId server.Id,
+	sku *X402Sku,
+	settleResponse *X402SettleResponse,
+	err error,
+) {
+	glog.Errorf(
+		"[x402]SETTLED BUT NOT GRANTED network=%s sku=%s tx=%s err=%s\n",
+		networkId, sku.SkuId, settleResponse.Transaction, err,
+	)
+	recordErr := addPaymentReconciliationEvent(nil, context.WithoutCancel(ctx), &model.PaymentReconciliationEvent{
+		// a fresh provenance id, like the other webhook-time events
+		RunId:     server.NewId(),
+		Store:     model.SubscriptionMarketX402,
+		NetworkId: &networkId,
+		Action:    model.PaymentReconcileActionSettledNotGranted,
+		Evidence:  settleResponse.Transaction,
+		Details:   x402SettledNotGrantedDetails(sku, settleResponse, err),
+	})
+	if recordErr != nil {
+		// the log line above is now the only record
+		glog.Errorf(
+			"[x402]SETTLED BUT NOT GRANTED tx=%s could not be recorded for the reconciler: %s\n",
+			settleResponse.Transaction, recordErr,
+		)
+	}
 }
 
 // x402SettledNotGrantedDetails is what the reconciler needs to retry the grant
@@ -1400,15 +1628,16 @@ func x402SkuFromSettledNotGrantedDetails(details map[string]any) (*X402Sku, stri
 	if skuId == "" || !proOk || !byteCountOk || !priceUsdOk {
 		return nil, "", fmt.Errorf("settled_not_granted details are incomplete: %v", details)
 	}
-	return &X402Sku{
+	return x402RestoreSkuKind(&X402Sku{
 		SkuId:     skuId,
 		PriceUsd:  priceUsd,
 		Pro:       pro,
 		ByteCount: model.ByteCount(byteCount),
-	}, network, nil
+	}), network, nil
 }
 
-// x402TransactionGranted is x402AlreadyGrantedForTransaction in its own read.
+// x402TransactionGranted reports, in its own read, whether the settle
+// transaction was granted to networkId (x402SettleTransactionUseInTx).
 func x402TransactionGranted(ctx context.Context, networkId server.Id, transaction string) (granted bool) {
 	return x402TransactionGrantedInConn(nil, ctx, networkId, transaction)
 }
@@ -1416,7 +1645,7 @@ func x402TransactionGranted(ctx context.Context, networkId server.Id, transactio
 // Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
 func x402TransactionGrantedInConn(connOwner server.PgConn, ctx context.Context, networkId server.Id, transaction string) (granted bool) {
 	server.TxInConn(ctx, connOwner, func(tx server.PgTx) {
-		granted = x402AlreadyGrantedForTransaction(ctx, tx, networkId, transaction)
+		granted = x402SettleTransactionUseInTx(ctx, tx, networkId, transaction) == x402SettleTransactionGrantedHere
 	}, server.TxReadCommitted)
 	return
 }
@@ -1533,7 +1762,8 @@ func X402SettleInlineUpgrade(w http.ResponseWriter, r *http.Request) bool {
 		clientSession.Ctx,
 		clientSession.ByJwt.NetworkId,
 		payment,
-		&X402PurchaseArgs{SkuId: X402SkuProMonth},
+		// the key the caller signed in with holds the payment to its caps
+		&X402PurchaseArgs{SkuId: X402SkuProMonth, ApiKeyId: clientSession.ApiKeyId},
 		x402AuthClientResource,
 	)
 	if err != nil {
@@ -1570,38 +1800,131 @@ func x402RequirementsForNetwork(paymentRequired *X402PaymentRequired, network st
 // row and extended nothing.
 const x402ProMonthDuration = 30 * 24 * time.Hour
 
-// x402AlreadyGrantedForTransaction reports whether a settle transaction has already
-// been granted, in either grant shape (a renewal row for Pro, a purchase-token
-// balance for data). This is what makes settle->grant IDEMPOTENT on the settle tx:
-// an agent retrying a request whose settlement succeeded (the facilitator settles
-// the same signed payment to the same transaction) must not be granted twice.
-func x402AlreadyGrantedForTransaction(
+// Where a settle transaction stands for a network presenting it.
+type x402SettleTransactionUse int
+
+const (
+	// granted to no network, and first recorded for none but this one
+	x402SettleTransactionFree x402SettleTransactionUse = iota
+	// granted to this network: a retry of its purchase
+	x402SettleTransactionGrantedHere
+	// granted to another network, or first recorded for one
+	x402SettleTransactionUsedElsewhere
+)
+
+// An x402 payment is presented again by another network than the one its
+// settle transaction was granted to, or first recorded for.
+var errX402SettleTransactionUsed = errors.New("the x402 settle transaction belongs to another network")
+
+// What the agent is told when its payment belongs to another network, and
+// the reason code of the answer.
+const (
+	x402SettleTransactionUsedMessage = "x402 payment already used: its settlement was granted to another account. Write to support@ur.io with the transaction if it was yours"
+	x402SettleTransactionUsedReason  = "payment_already_used"
+)
+
+// Whether err is a purchase's refusal of a settle transaction another network
+// was granted, or first recorded for (x402GrantSettledPayment).
+func x402SettleTransactionUsedError(err error) bool {
+	paymentError := &X402PaymentError{}
+	return errors.As(err, &paymentError) && paymentError.Reason == x402SettleTransactionUsedReason
+}
+
+// The reconciliation events that record a settle transaction for the network
+// that presented it before any grant: the settlement the facilitator could
+// not confirm, and the settled payment whose grant failed. The reconciler
+// grants a transaction's first such event (one per evidence, oldest first),
+// so that event's network is the one the transaction is for.
+var x402SettleTransactionClaimActions = []string{
+	model.PaymentReconcileActionSettlementPending,
+	model.PaymentReconcileActionSettledNotGranted,
+}
+
+// x402SettleTransactionUseInTx is where a settle transaction stands for
+// networkId, keyed on the transaction alone: a payment buys once, whichever
+// networks present it. The facilitator answers the same signed payment with
+// the same transaction (x402Settle asks again with the same request, and an
+// agent retries the same payment), and nothing in the payment names the
+// network it was made for, so the transaction is the only key of the
+// purchase. Granted to this network (a renewal row for Pro, a purchase-token
+// balance for data) is a retry, which grants nothing new; granted to another
+// network, or first recorded for one (x402SettleTransactionClaimActions)
+// before any grant, it is that network's. A transaction is granted only under
+// its lock (x402LockSettleTransactionInTx), so two networks never pass this
+// check at once.
+func x402SettleTransactionUseInTx(
 	ctx context.Context,
 	tx server.PgTx,
 	networkId server.Id,
 	transaction string,
-) (granted bool) {
+) x402SettleTransactionUse {
 	if transaction == "" {
-		return false
+		return x402SettleTransactionFree
 	}
+	grantedHere := false
+	grantedElsewhere := false
 	result, err := tx.Query(
 		ctx,
 		`
-		SELECT 1 FROM subscription_renewal
-		WHERE network_id = $1 AND market = $2 AND transaction_id = $3
+		SELECT network_id FROM subscription_renewal
+		WHERE market = $1 AND transaction_id = $2
 		UNION ALL
-		SELECT 1 FROM transfer_balance
-		WHERE network_id = $1 AND purchase_token = $3
-		LIMIT 1
+		SELECT network_id FROM transfer_balance
+		WHERE purchase_token = $2
+		UNION ALL
+		SELECT network_id FROM x402_purchase
+		WHERE transaction_id = $2
 		`,
-		networkId,
 		model.SubscriptionMarketX402,
 		transaction,
 	)
 	server.WithPgResult(result, err, func() {
-		granted = result.Next()
+		for result.Next() {
+			var grantee server.Id
+			server.Raise(result.Scan(&grantee))
+			if grantee == networkId {
+				grantedHere = true
+			} else {
+				grantedElsewhere = true
+			}
+		}
 	})
-	return
+	if grantedHere {
+		return x402SettleTransactionGrantedHere
+	}
+	if grantedElsewhere {
+		return x402SettleTransactionUsedElsewhere
+	}
+
+	// recorded first for another network: the reconciler grants it there
+	var claimant *server.Id
+	result, err = tx.Query(
+		ctx,
+		`
+		SELECT network_id FROM payment_reconciliation_event
+		WHERE store = $1
+		  AND action = ANY($2::text[])
+		  AND evidence = $3
+		  AND NOT dry_run
+		  AND network_id IS NOT NULL
+		ORDER BY event_time ASC, event_id ASC
+		LIMIT 1
+		`,
+		model.SubscriptionMarketX402,
+		x402SettleTransactionClaimActions,
+		transaction,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			var recorded server.Id
+			server.Raise(result.Scan(&recorded))
+			claimant = &recorded
+		}
+	})
+	if claimant != nil && *claimant != networkId {
+		return x402SettleTransactionUsedElsewhere
+	}
+	return x402SettleTransactionFree
 }
 
 // x402GrantProMonth grants Pro for one ROLLING month from the purchase: a
@@ -1675,13 +1998,8 @@ func x402GrantProMonthInTx(
 		return false, err
 	}
 	x402LockSettleTransactionInTx(ctx, tx, settleResponse.Transaction)
-	if x402AlreadyGrantedForTransaction(ctx, tx, networkId, settleResponse.Transaction) {
-		// this settle tx already granted -- an agent retry, not a new purchase
-		glog.Infof(
-			"[x402]tx %s already granted for network %s; ignoring retry\n",
-			settleResponse.Transaction, networkId,
-		)
-		return false, nil
+	if grant, err := x402SettleTransactionGrantableInTx(ctx, tx, networkId, settleResponse.Transaction); !grant {
+		return false, err
 	}
 
 	// the paid month, without the manual-payment grace the caller added to
@@ -1713,12 +2031,38 @@ func x402GrantProMonthInTx(
 	if returnErr != nil {
 		return false, returnErr
 	}
+	// the purchase by its settle transaction, with the key it was made with
+	x402RecordPurchaseInTx(ctx, tx, networkId, sku, settleResponse, startTime)
 	addX402ReceiptInTx(ctx, tx, networkId, receipt, sku, settleResponse)
 	// the settle transaction had no grant: a new payment, posted once the
 	// transaction commits
 	addSalesPaymentNoticeInTx(tx, func() *model.SalesPaymentNotice {
 		return x402SalesNotice(networkId, sku, settleResponse)
 	})
+	return true, nil
+}
+
+// x402SettleTransactionGrantableInTx is the gate of both grants, under the
+// transaction's lock: grant = true for a settle transaction no network has,
+// false with no error for this network's retry (granted already), and false
+// with errX402SettleTransactionUsed for another network's.
+func x402SettleTransactionGrantableInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	networkId server.Id,
+	transaction string,
+) (grant bool, returnErr error) {
+	switch x402SettleTransactionUseInTx(ctx, tx, networkId, transaction) {
+	case x402SettleTransactionGrantedHere:
+		// this settle tx already granted -- an agent retry, not a new purchase
+		glog.Infof(
+			"[x402]tx %s already granted for network %s; ignoring retry\n",
+			transaction, networkId,
+		)
+		return false, nil
+	case x402SettleTransactionUsedElsewhere:
+		return false, errX402SettleTransactionUsed
+	}
 	return true, nil
 }
 
@@ -1793,12 +2137,8 @@ func x402GrantDataInTx(
 		return false, err
 	}
 	x402LockSettleTransactionInTx(ctx, tx, settleResponse.Transaction)
-	if x402AlreadyGrantedForTransaction(ctx, tx, networkId, settleResponse.Transaction) {
-		glog.Infof(
-			"[x402]tx %s already granted for network %s; ignoring retry\n",
-			settleResponse.Transaction, networkId,
-		)
-		return false, nil
+	if grant, err := x402SettleTransactionGrantableInTx(ctx, tx, networkId, settleResponse.Transaction); !grant {
+		return false, err
 	}
 
 	model.AddTransferBalanceInTx(ctx, tx, &model.TransferBalance{
@@ -1810,6 +2150,8 @@ func x402GrantDataInTx(
 		NetRevenue:            netRevenue,
 		PurchaseToken:         settleResponse.Transaction,
 	})
+	// the purchase by its settle transaction, with the key it was made with
+	x402RecordPurchaseInTx(ctx, tx, networkId, sku, settleResponse, startTime)
 	addX402ReceiptInTx(ctx, tx, networkId, receipt, sku, settleResponse)
 	// the settle transaction had no grant: a new payment, posted once the
 	// transaction commits
@@ -1911,34 +2253,70 @@ func X402PurchaseHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "x402 is not enabled.", http.StatusNotFound)
 		return
 	}
-
-	clientSession, err := session.NewClientSessionFromRequest(r)
-	if err != nil {
-		glog.Infof("[x402]client session error: %s\n", err)
-		http.Error(w, router.UnexpectedErrorMessage, http.StatusInternalServerError)
+	clientSession, ok := x402PurchaseSession(w, r)
+	if !ok {
 		return
 	}
-	if err := clientSession.Auth(r); err != nil {
-		http.Error(w, "Not authorized.", http.StatusUnauthorized)
+	purchase, ok := x402ReadPurchaseArgs(w, r)
+	if !ok {
 		return
 	}
-
-	purchase := &X402PurchaseArgs{}
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		http.Error(w, "Could not read body.", http.StatusBadRequest)
-		return
-	}
-	if 0 < len(body) {
-		if err := json.Unmarshal(body, purchase); err != nil {
-			http.Error(w, "Could not parse body.", http.StatusBadRequest)
-			return
+	// 402 before sign-in (owner 2026-12-18): with no credential, the agents'
+	// skus are quoted, and a payment makes an agent-only network
+	// (x402_agent_purchase.go)
+	if r.Header.Get("Authorization") == "" {
+		if purchase.SkuId == "" {
+			// a probe with no body is quoted the agents' first offer
+			purchase.SkuId = model.TeamX402SkuMonth
 		}
+		x402UnauthenticatedPurchase(w, r, clientSession, purchase, x402PurchaseResource)
+		return
 	}
 	if purchase.SkuId == "" {
 		http.Error(w, "sku_id is required.", http.StatusBadRequest)
 		return
 	}
+	x402AuthenticatedPurchase(w, r, clientSession, purchase, x402PurchaseResource)
+}
+
+// The request's session, before its credential is read: a peer address that
+// does not parse makes none, answered with the router's fixed text, never the
+// session's error, which quotes the address. false when it was answered.
+func x402PurchaseSession(w http.ResponseWriter, r *http.Request) (*session.ClientSession, bool) {
+	clientSession, err := session.NewClientSessionFromRequest(r)
+	if err != nil {
+		glog.Infof("[x402]client session error: %s\n", err)
+		http.Error(w, router.UnexpectedErrorMessage, http.StatusInternalServerError)
+		return nil, false
+	}
+	return clientSession, true
+}
+
+// The purchase's body, which may be empty; false when it was answered.
+func x402ReadPurchaseArgs(w http.ResponseWriter, r *http.Request) (*X402PurchaseArgs, bool) {
+	purchase := &X402PurchaseArgs{}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 64*1024))
+	if err != nil {
+		http.Error(w, "Could not read body.", http.StatusBadRequest)
+		return nil, false
+	}
+	if 0 < len(bytes.TrimSpace(body)) {
+		if err := json.Unmarshal(body, purchase); err != nil {
+			http.Error(w, "Could not parse body.", http.StatusBadRequest)
+			return nil, false
+		}
+	}
+	return purchase, true
+}
+
+// A purchase by a signed-in network, as before: its key's caps hold it.
+func x402AuthenticatedPurchase(w http.ResponseWriter, r *http.Request, clientSession *session.ClientSession, purchase *X402PurchaseArgs, resource string) {
+	if err := clientSession.Auth(r); err != nil {
+		http.Error(w, "Not authorized.", http.StatusUnauthorized)
+		return
+	}
+	// the key the caller signed in with holds the purchase to its caps
+	purchase.ApiKeyId = clientSession.ApiKeyId
 
 	payment, err := x402PresentedPayment(r.Header)
 	if err != nil {
@@ -1947,9 +2325,17 @@ func X402PurchaseHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if payment == "" {
+		// a key's caps refuse before a quote: an agent is never offered what
+		// its key would not let it pay
+		if sku := X402SkuById(purchase.SkuId); sku != nil && purchase.ApiKeyId != nil {
+			if err := x402PreSettleCheck(clientSession.Ctx, clientSession.ByJwt.NetworkId, sku, purchase.ApiKeyId); err != nil {
+				writeX402PurchaseError(w, err)
+				return
+			}
+		}
 		// not paid yet: quote the terms
 		terms, err := X402TermsFor(
-			x402PurchaseResource,
+			resource,
 			purchase.SkuId,
 			fmt.Sprintf("payment required for %s", purchase.SkuId),
 		)
@@ -1957,7 +2343,7 @@ func X402PurchaseHandler(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		WriteX402PaymentRequired(w, terms)
+		WriteX402PaymentRequired(w, x402WithAgentDiscovery(terms, purchase.SkuId))
 		return
 	}
 
@@ -1973,7 +2359,7 @@ func X402PurchaseHandler(w http.ResponseWriter, r *http.Request) {
 		clientSession.ByJwt.NetworkId,
 		payment,
 		purchase,
-		x402PurchaseResource,
+		resource,
 	)
 	if err != nil {
 		glog.Errorf("[x402]purchase failed: %s\n", err)

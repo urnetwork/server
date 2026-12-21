@@ -160,7 +160,8 @@ func runWithDependencies(
 	settings := exchangeSettingsForRun(options)
 	// counts the process's runtime timer changes by site and horizon
 	// (timer_census.go, CPUOPT7 §11) for its whole life, as the pprof
-	// listener below profiles it
+	// listener below profiles it, when the settings give a sample period.
+	// The default leaves it off (CPUOPT20).
 	stopTimerCensus, timerCensusErr := startTimerCensus(&settings.TimerCensus)
 	if timerCensusErr != nil {
 		// Optional diagnostics must not gate serving.
@@ -219,6 +220,10 @@ func runWithDependencies(
 		if err != nil {
 			return fmt.Errorf("initialize Connect ingress: %w", err)
 		}
+		// the platform's post-quantum signer: this host's server key, read in
+		// the background, which the front and the QUIC listeners sign each
+		// asking connection's exporter with (platform_auth.go)
+		connectRouter.connectHandler.setPlatformAuthSigner(newPlatformAuthSignerFromEnv(runCtx))
 		statusHandler = func(w http.ResponseWriter, r *http.Request) {
 			connectRouter.statusWithWarpStatus(w, r, options.WarpStatus, publicFront)
 		}

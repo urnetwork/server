@@ -4,6 +4,7 @@ package sourcegraph
 
 import (
 	"encoding/json"
+	"go/version"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -194,9 +195,20 @@ func TestReleaseSourceGraphPinsSharedGvisorFork(t *testing.T) {
 	}
 }
 
+// The one Go a locked sibling may declare below the release, held back by name.
+// The Windows release image builds the cgo SDK with its pinned Go 1.27.4 until
+// the build repo reprovisions it (build 8062d9b moved only the release host and
+// F-Droid to Go 1.27.5). The SDK's module closure is sdk, connect, glog,
+// quic-go, goidenticons and gvisor, and a dependency that declares go 1.27.5
+// stops that build. sn requires server, so it moves to the release Go with
+// server. Once the image moves, move the other siblings and delete this
+// hold-back.
+const releaseSourceGraphHeldBackGo = "1.27.4"
+
 // A compiler-only lock bump must not leave the selected first-party modules on
-// older Go declarations. Inspect the locked commits, not the sibling HEADs:
-// otherwise newer working checkouts could hide a stale source lock.
+// older Go declarations, except the named hold-back. Inspect the locked
+// commits, not the sibling HEADs: otherwise newer working checkouts could hide
+// a stale source lock.
 func TestReleaseSourceGraphLockedModulesUseReleaseGoToolchain(t *testing.T) {
 	server := serverDirectory(t)
 	lock := readSourceLock(t)
@@ -219,6 +231,11 @@ func TestReleaseSourceGraphLockedModulesUseReleaseGoToolchain(t *testing.T) {
 	if lock.Go != want {
 		t.Fatalf("source lock Go = %q, server go.mod requires %q", lock.Go, want)
 	}
+	// a hold-back at or above the release would admit a sibling the release
+	// can't build, or one that is no longer held back
+	if version.Compare("go"+releaseSourceGraphHeldBackGo, "go"+want) >= 0 {
+		t.Fatalf("held-back Go%s is not older than the release Go%s; delete the hold-back", releaseSourceGraphHeldBackGo, want)
+	}
 	for _, sibling := range lock.Siblings {
 		t.Run(sibling.Path, func(t *testing.T) {
 			revision := reviewedRevision(t, sibling.Path, sibling.Repository)
@@ -229,8 +246,8 @@ func TestReleaseSourceGraphLockedModulesUseReleaseGoToolchain(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read locked %s go.mod at %s without fetching: %v\n%s", sibling.Path, revision, err, raw)
 			}
-			if got := moduleGoVersion(t, sibling.Path+"@"+revision+"/go.mod", raw); got != want {
-				t.Fatalf("locked %s at %s declares Go%s; release source graph requires Go%s", sibling.Path, revision, got, want)
+			if got := moduleGoVersion(t, sibling.Path+"@"+revision+"/go.mod", raw); got != want && got != releaseSourceGraphHeldBackGo {
+				t.Fatalf("locked %s at %s declares Go%s; release source graph requires Go%s, or the held-back Go%s", sibling.Path, revision, got, want, releaseSourceGraphHeldBackGo)
 			}
 		})
 	}

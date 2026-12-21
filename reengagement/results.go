@@ -79,8 +79,9 @@ type EpisodeFacts struct {
 	Complained     bool
 	Bounced        bool
 
-	// ConnectDays are the network's connect.day times (one per UTC day with a
-	// connection, at its first connection that day) from the first step on
+	// ConnectDays are the network's connect.day days (one per UTC day with a
+	// connection, at the day's start) from the first step's day on; a day
+	// counts after a step when any of it is (anyDayAfterStep)
 	ConnectDays []time.Time
 	// PaidStarts are the starts of the network's supporter windows with
 	// positive net revenue from the first step on that the network bought: a
@@ -156,24 +157,40 @@ func ComputeEpisodeOutcomes(f EpisodeFacts, now time.Time) EpisodeOutcomes {
 		HardBounce:     f.Bounced,
 	}
 	if closed(WindowReactivation7d) {
-		o.Reactivation7d = anyAfterStep(step, f.ConnectDays, 0, WindowReactivation7d)
+		o.Reactivation7d = anyDayAfterStep(step, f.ConnectDays, 0, WindowReactivation7d)
 	}
 	if closed(WindowReactivation30d) {
-		o.Reactivation30d = anyAfterStep(step, f.ConnectDays, 0, WindowReactivation30d)
+		o.Reactivation30d = anyDayAfterStep(step, f.ConnectDays, 0, WindowReactivation30d)
 	}
 	if closed(WindowRetention90dTo) {
-		o.Retention90d = anyAfterStep(step, f.ConnectDays, WindowRetention90dFrom, WindowRetention90dTo)
+		o.Retention90d = anyDayAfterStep(step, f.ConnectDays, WindowRetention90dFrom, WindowRetention90dTo)
 	}
 	if closed(WindowProRestart30d) {
 		o.ProRestart30d = anyAfterStep(step, f.PaidStarts, 0, WindowProRestart30d)
 	}
 	if closed(WindowReactivation14d) {
-		o.Reactivation14d = anyAfterStep(step, f.ConnectDays, 0, WindowReactivation14d)
+		o.Reactivation14d = anyDayAfterStep(step, f.ConnectDays, 0, WindowReactivation14d)
 	}
 	if closed(WindowTrialToPaid35d) {
 		o.TrialToPaid35d = anyAfterStep(step, f.PaidPeriodStarts, 0, WindowTrialToPaid35d)
 	}
 	return o
+}
+
+// Whether any of days, each a UTC day's start, overlaps (step+from,
+// step+to]: a connect.day keeps only its day, so a connection on the step's
+// own day counts as after it. A lapsed episode's network has not connected
+// earlier on the day its first step goes out.
+func anyDayAfterStep(step time.Time, days []time.Time, from time.Duration, to time.Duration) bool {
+	start := step.Add(from)
+	end := step.Add(to)
+	for _, day := range days {
+		dayStart := day.UTC().Truncate(24 * time.Hour)
+		if start.Before(dayStart.Add(24*time.Hour)) && !end.Before(dayStart) {
+			return true
+		}
+	}
+	return false
 }
 
 // anyAfterStep is whether any time falls in (step + from, step + to].

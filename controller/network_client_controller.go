@@ -2,14 +2,19 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
 	"net/netip"
 	"strings"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
 )
 
@@ -98,12 +103,11 @@ func recordAuthNetworkClientOnboarding(
 		// the device path of campaign enrollment: a network without an email
 		// login enters on its first device (one row lookup per auth-client)
 		EnrollNetworkOnboarding(postSession, networkId, "", true)
-		// the device's zone, locale and platform place and render the
-		// onboarding campaign's emails
+		// the device's locale and platform render the onboarding campaign's
+		// emails (its zone, kept above, places them)
 		RecordOnboardingClientContext(
 			postSession,
 			networkId,
-			authClient.TimeZone,
 			authClient.Locale,
 			authClient.DeviceSpec,
 		)
@@ -182,6 +186,31 @@ func CreateProxyWgConfig(
 	return result, nil
 }
 
+// The download commits with its rotation. A refusal must also still own its
+// claim, since a repeat could have taken it over and issued a profile.
+func CreateProxyOpenVpnProfile(
+	args *model.ProxyOpenVpnProfileArgs,
+	clientSession *session.ClientSession,
+) (*model.ProxyOpenVpnProfileResult, error) {
+	ctx := clientSession.Ctx
+	settings := model.DefaultProxyOpenVpnSettings()
+	if _, keyed := router.IdempotencyProviderKey(ctx); !keyed {
+		return model.CreateProxyOpenVpnProfile(args, clientSession, settings)
+	}
+	record := func(tx server.PgTx, result *model.ProxyOpenVpnProfileResult) {
+		body, err := json.Marshal(result)
+		server.Raise(err)
+		if !router.IdempotencyRecordInTx(ctx, tx, http.StatusOK, body) {
+			server.Raise(errors.New("another request took over the OpenVPN profile's idempotency key"))
+		}
+	}
+	result, err := model.CreateProxyOpenVpnProfileWithRecord(args, clientSession, settings, record)
+	if err == nil && result.Error != nil {
+		server.Tx(ctx, func(tx server.PgTx) { record(tx, result) })
+	}
+	return result, err
+}
+
 // ConnectNetworkClient records a legacy, family-agnostic connection (intent
 // 0). Family-pinned transports use ConnectNetworkClientWithIpFamily.
 func ConnectNetworkClient(
@@ -197,10 +226,11 @@ func ConnectNetworkClient(
 // Keys a test-only replacement for the connection location writer.
 type connectionLocationWriterKey struct{}
 
-// Returns a context whose ConnectNetworkClientWithIpFamily calls writer in
-// place of SetConnectionLocation, for the first attempt and every retry, with
-// the connection's context, id and ip. Production contexts never carry one,
-// and a context without one costs one lookup per connection. Tests only.
+// Returns a context whose ConnectNetworkClientWithOptions and
+// RecordConnectionAddress call writer in place of SetConnectionLocation, for
+// the first attempt and every retry, with the connection's context, id and ip.
+// Production contexts never carry one, and a context without one costs one
+// lookup per connection. Tests only.
 func Testing_WithConnectionLocationWriter(
 	ctx context.Context,
 	writer func(ctx context.Context, connectionId server.Id, clientIp string) error,
@@ -210,7 +240,8 @@ func Testing_WithConnectionLocationWriter(
 
 // ConnectNetworkClientWithIpFamily is ConnectNetworkClient with the address
 // family the transport declared it intends to prove (0, 4 or 6; see
-// model.ConnectionProvenIpFamily).
+// model.ConnectionProvenIpFamily). It records and locates the connection as a
+// provider's; a transport connects through ConnectNetworkClientWithOptions.
 func ConnectNetworkClientWithIpFamily(
 	ctx context.Context,
 	clientId server.Id,
@@ -220,12 +251,78 @@ func ConnectNetworkClientWithIpFamily(
 	ipFamilyIntent int,
 	authenticatedNetworkIds ...server.Id,
 ) (connectionId server.Id, clientAddressHash [32]byte, err error) {
+	return ConnectNetworkClientWithOptions(
+		ctx,
+		clientId,
+		clientAddress,
+		handlerId,
+		retryLocationTimeout,
+		&model.ConnectNetworkClientOptions{
+			IpFamilyIntent:          ipFamilyIntent,
+			Providing:               true,
+			AuthenticatedNetworkIds: authenticatedNetworkIds,
+		},
+	)
+}
+
+// ConnectNetworkClientWithOptions records a connection
+// (model.ConnectNetworkClientWithOptions) and, for a client that provides as
+// it connects, locates it. A client that does not provide is not located: the
+// server keeps no address data for it (owner, 2026-12-10), and
+// RecordConnectionAddress locates its connection once it provides.
+// clientAddressHash is for the caller to hold in memory.
+func ConnectNetworkClientWithOptions(
+	ctx context.Context,
+	clientId server.Id,
+	clientAddress string,
+	handlerId server.Id,
+	retryLocationTimeout time.Duration,
+	options *model.ConnectNetworkClientOptions,
+) (connectionId server.Id, clientAddressHash [32]byte, err error) {
 	var clientIp string
-	connectionId, clientIp, _, clientAddressHash, err = model.ConnectNetworkClientWithIpFamily(ctx, clientId, clientAddress, handlerId, ipFamilyIntent, authenticatedNetworkIds...)
+	connectionId, clientIp, clientAddressHash, err = model.ConnectNetworkClientWithOptions(ctx, clientId, clientAddress, handlerId, options)
 	if err != nil {
 		return
 	}
+	if options.Providing {
+		locateConnection(ctx, connectionId, clientIp, retryLocationTimeout)
+	}
+	return
+}
 
+// RecordConnectionAddress records the address facts of a live connection whose
+// client began providing, from the address its transport holds in memory
+// (model.RecordConnectionAddress), then locates it, as a connection that
+// provides as it connects is located, so the new provider is found without
+// reconnecting. recorded is false for a row no longer connected, which is
+// neither recorded nor located. model.ClearConnectionAddress is the reverse.
+func RecordConnectionAddress(
+	ctx context.Context,
+	connectionId server.Id,
+	clientAddress string,
+	ipFamilyIntent int,
+	retryLocationTimeout time.Duration,
+) (recorded bool, err error) {
+	recorded, err = model.RecordConnectionAddress(ctx, connectionId, clientAddress, ipFamilyIntent)
+	if err != nil || !recorded {
+		return
+	}
+	// model.RecordConnectionAddress split the address
+	clientIp, _, _ := server.SplitClientAddress(clientAddress)
+	locateConnection(ctx, connectionId, clientIp, retryLocationTimeout)
+	return
+}
+
+// Locates a connection whose row records its address, retrying in the
+// background each retryLocationTimeout until the location is stored, the
+// context ends, or the row no longer records an address
+// (model.ErrConnectionAddressNotRecorded: its client stopped providing).
+func locateConnection(
+	ctx context.Context,
+	connectionId server.Id,
+	clientIp string,
+	retryLocationTimeout time.Duration,
+) {
 	setLocation := SetConnectionLocation
 	if writer, ok := ctx.Value(connectionLocationWriterKey{}).(func(context.Context, server.Id, string) error); ok {
 		setLocation = writer
@@ -245,7 +342,7 @@ func ConnectNetworkClientWithIpFamily(
 			return err
 		},
 	)
-	if locationErr != nil && 0 < retryLocationTimeout {
+	if locationErr != nil && !errors.Is(locationErr, model.ErrConnectionAddressNotRecorded) && 0 < retryLocationTimeout {
 		// keep the client ip in memory and do not persist to task, etc
 		// the retry remains active as long as the context (which should be the connection context)
 		go server.HandleError(func() {
@@ -257,14 +354,12 @@ func ConnectNetworkClientWithIpFamily(
 				}
 
 				locationErr := setLocation(ctx, connectionId, clientIp)
-				if locationErr == nil {
+				if locationErr == nil || errors.Is(locationErr, model.ErrConnectionAddressNotRecorded) {
 					return
 				}
 			}
 		})
 	}
-
-	return
 }
 
 // FIXME store the result in a db by client address hash
@@ -304,9 +399,10 @@ func freshProviderEgressLocationForConnection(
 // Stores where a connection is. The precedence is connect/GEOMAP.md §6: the
 // client's derived location, while it has one -- the sweep removes a row a
 // day after the derivation that wrote it, so a row that is present is fresh
-// -- then a fresh egress probe (subject to probedLocationPreferred), then the
-// mmdb lookup on the control ip, which is the genesis every derivation starts
-// from.
+// -- and while it stays in the country a fresh probe observed, or with no
+// probe in the lookup's country (derivedLocationRefusal); then a fresh egress
+// probe (subject to probedLocationPreferred), then the mmdb lookup on the
+// control ip, which is the genesis every derivation starts from.
 func SetConnectionLocation(
 	ctx context.Context,
 	connectionId server.Id,
@@ -331,10 +427,10 @@ func SetConnectionLocation(
 	// probe making a provider *less* locatable than it was.
 	// GetFreshProviderEgressLocationForConnection is
 	// a single query joining network_client_connection to
-	// provider_egress_location: this runs for every connection (provider or
-	// not) on the connect-announce path and inside a retry loop, so it must
-	// not cost the two round trips (client lookup, then egress lookup) the
-	// naive version would.
+	// provider_egress_location: this runs for every provider's connection on
+	// the connect-announce path and inside a retry loop, so it must not cost
+	// the two round trips (client lookup, then egress lookup) the naive
+	// version would.
 	//
 	// The lookup is non-fatal by construction. model.Db raises non-transient,
 	// non-connection postgres errors as a panic (see isTransientError /
@@ -423,7 +519,23 @@ func SetConnectionLocation(
 			return true
 		}
 		if derived := derivedLocation(); derived != nil {
-			if setDerivedLocation(derived) {
+			if refusal := derivedLocationRefusal(derived, location, egress); refusal != "" {
+				// the probe or the lookup locates the connection, as if
+				// there were no derived location
+				connectionDerivedLocationRefusals.WithLabelValues(refusal).Inc()
+				egressCountryCode := ""
+				if egress != nil {
+					egressCountryCode = egress.CountryCode
+				}
+				glog.Infof(
+					"[ncc][%s]derived location in %q refused (%s): the lookup places the connection in %q, a fresh probe in %q; using the probe or mmdb\n",
+					connectionId,
+					derived.CountryCode,
+					refusal,
+					location.CountryCode,
+					egressCountryCode,
+				)
+			} else if setDerivedLocation(derived) {
 				return nil
 			}
 		}
@@ -470,6 +582,10 @@ func SetConnectionLocation(
 			connectionLocationScores = scores
 			return nil
 		}
+		if errors.Is(setErr, model.ErrConnectionAddressNotRecorded) {
+			// the client stopped providing: no path may locate it
+			return setErr
+		}
 		// fall through to the mmdb path on a storage error
 		glog.Infof("[ncc][%s]could not set probed egress location. err = %s\n", connectionId, setErr)
 	}
@@ -491,6 +607,61 @@ func SetConnectionLocation(
 		return err
 	}
 	return nil
+}
+
+// The reasons derivedLocationRefusal refuses a derived location for.
+const (
+	// no fresh probe, and the derived place is in another country than the
+	// lookup of the connection's address
+	derivedLocationRefusalUnprobedCrossing = "unprobed_crossing"
+	// a fresh probe observed the exit in another country than the derived
+	// place
+	derivedLocationRefusalProbeDisagrees = "probe_disagrees"
+	// the derived row names no country the location table knows
+	derivedLocationRefusalNoCountry = "no_country"
+)
+
+var connectionDerivedLocationRefusals = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Name: "urnetwork_connection_derived_location_refusals",
+	Help: "Provider connections located without their derived (ping-solved) location, by reason: unprobed_crossing for a derived place in another country than the lookup of the connection's address with no fresh probe to agree, probe_disagrees for one in another country than a fresh probe observed the exit in, no_country for a derived row that names no country",
+}, []string{"reason"})
+
+func init() {
+	prometheus.MustRegister(connectionDerivedLocationRefusals)
+}
+
+// Why a connection may not be listed at its client's derived location, or ""
+// when it may (owner decision 2026-12-18, (d)). The derivation solves where
+// the device sits from its pings (connect/GEOMAP.md §5); a fit that crosses a
+// country border is listed only when a fresh egress probe agrees, since the
+// probe is where the traffic exits and a country is what a caller asks for.
+// With a fresh probe the derived place must be in the probe's country,
+// whatever the lookup says. Without one it must be in the lookup's country,
+// the place the connection's address states: an unprobed fit that crosses it
+// once listed whole fleets across a border on residuals of thousands of
+// kilometres (GEOMAP §5.4 sets no residual bound). A refused connection is
+// located by the probe or the lookup, as one without a derived location is.
+// stated is the lookup's location, never nil; egress is the fresh probe, or
+// nil.
+func derivedLocationRefusal(
+	derived *model.DerivedLocation,
+	stated *model.Location,
+	egress *model.ProviderEgressLocation,
+) string {
+	derivedCountryCode := strings.TrimSpace(derived.CountryCode)
+	if derivedCountryCode == "" {
+		return derivedLocationRefusalNoCountry
+	}
+	if egress != nil {
+		if !strings.EqualFold(egress.CountryCode, derivedCountryCode) {
+			return derivedLocationRefusalProbeDisagrees
+		}
+		return ""
+	}
+	if !strings.EqualFold(stated.CountryCode, derivedCountryCode) {
+		return derivedLocationRefusalUnprobedCrossing
+	}
+	return ""
 }
 
 // probedLocationPreferred decides whether the probed egress location should be

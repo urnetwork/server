@@ -37,8 +37,9 @@ func ScheduleRemoveExpiredAuthCodes(clientSession *session.ClientSession, tx ser
 
 // The hourly account expiry: auth codes and verify codes, then the rate limit
 // histories and the codes and cool-downs that end, each past the longest
-// reader of its rows. Deleted rows are counted by table
-// (urnetwork_retention_deleted_rows_total), not logged per row.
+// reader of its rows, and the address a reset code keeps once the code ends.
+// Deleted rows are counted by table (urnetwork_retention_deleted_rows_total),
+// not logged per row.
 func RemoveExpiredAuthCodes(
 	removeExpiredAuthCodes *RemoveExpiredAuthCodesArgs,
 	clientSession *session.ClientSession,
@@ -51,16 +52,22 @@ func RemoveExpiredAuthCodes(
 	model.RemoveExpiredVerifyCodes(ctx, minTime)
 
 	attemptCount := model.RemoveExpiredAccountActionAttempts(ctx, now.Add(-model.AccountActionAttemptRetention))
+	// the budgets keyed by an address hash keep their attempts only for
+	// their window (owner, 2026-12-10)
+	attemptCount += model.RemoveExpiredAddressActionAttempts(ctx, now)
 	createAttemptCount := model.RemoveExpiredNetworkCreateAttempts(ctx, now.Add(-model.NetworkCreateAttemptRetention))
 	resetCount := model.RemoveExpiredUserAuthResets(ctx, now.Add(-model.UserAuthResetRetention))
+	// a reset code keeps the address it was sent to only while it lives
+	resetAddressCount := model.ClearEndedResetCodeAddresses(ctx, now)
 	deviceAddCount := model.RemoveExpiredDeviceAddHistory(ctx, now.Add(-model.DeviceAddHistoryRetention))
 	nameReclaimCount := model.RemoveExpiredNetworkNameReclaims(ctx, now.Add(-model.NetworkNameReclaimRetention))
-	if 0 < attemptCount+createAttemptCount+resetCount+deviceAddCount+nameReclaimCount {
+	if 0 < attemptCount+createAttemptCount+resetCount+resetAddressCount+deviceAddCount+nameReclaimCount {
 		glog.Infof(
-			"[authw]removed %d account action attempts, %d network create attempts, %d reset codes, %d device adds, %d name cool-downs\n",
+			"[authw]removed %d account action attempts, %d network create attempts, %d reset codes, %d reset code addresses, %d device adds, %d name cool-downs\n",
 			attemptCount,
 			createAttemptCount,
 			resetCount,
+			resetAddressCount,
 			deviceAddCount,
 			nameReclaimCount,
 		)

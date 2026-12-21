@@ -8,6 +8,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -232,30 +233,33 @@ func TestByJwtKeyVerificationsCounted(t *testing.T) {
 	keyring := newByJwtTestKeyringWithPaths(vault, clock, &keyPaths)
 	clientClaims := newByJwtTestClaims().Client(server.NewId(), server.NewId())
 
-	count := func(algorithm string, key AuthKeyState, kind AuthCredentialKind) float64 {
-		return testutil.ToFloat64(authKeyVerificationCounter.WithLabelValues(algorithm, string(key), string(kind)))
+	tokenKid := byJwtTestKid(t, tokenKey)
+	webKid := byJwtTestKid(t, webKey)
+	count := func(algorithm string, key AuthKeyState, kind AuthCredentialKind, kid string) float64 {
+		return testutil.ToFloat64(authKeyVerificationCounter.WithLabelValues(algorithm, string(key), string(kind), kid))
 	}
-	expect := func(name string, signed string, algorithm string, key AuthKeyState, kind AuthCredentialKind) {
+	expect := func(name string, signed string, algorithm string, key AuthKeyState, kind AuthCredentialKind, kid string) {
 		t.Helper()
-		before := count(algorithm, key, kind)
+		before := count(algorithm, key, kind, kid)
 		if _, err := parseByJwtSigned(keyring, signed); err != nil {
 			t.Fatalf("%s: %s", name, err)
 		}
-		if counted := count(algorithm, key, kind) - before; counted != 1 {
-			t.Fatalf("%s counted %v times as %s", name, counted, fmt.Sprintf("%s %s %s", algorithm, key, kind))
+		if counted := count(algorithm, key, kind, kid) - before; counted != 1 {
+			t.Fatalf("%s counted %v times as %s", name, counted, fmt.Sprintf("%s %s %s %s", algorithm, key, kind, kid))
 		}
 	}
-	expect("signing key", signWithKeyring(keyring, newByJwtTestClaims()), "ES384", AuthKeySigning, AuthCredentialNetwork)
-	expect("signing key, client", signWithKeyring(keyring, clientClaims), "ES384", AuthKeySigning, AuthCredentialClient)
-	expect("listed key", signByJwtWithCurve(t, newByJwtTestClaims(), webKey), "ES256", AuthKeyListed, AuthCredentialNetwork)
-	expect("no kid", signByJwtWithKey(t, newByJwtTestClaims(), webKey, false), "ES256", AuthKeyUnnamed, AuthCredentialNetwork)
+	expect("signing key", signWithKeyring(keyring, newByJwtTestClaims()), "ES384", AuthKeySigning, AuthCredentialNetwork, tokenKid)
+	expect("signing key, client", signWithKeyring(keyring, clientClaims), "ES384", AuthKeySigning, AuthCredentialClient, tokenKid)
+	expect("listed key", signByJwtWithCurve(t, newByJwtTestClaims(), webKey), "ES256", AuthKeyListed, AuthCredentialNetwork, webKid)
+	// a token that names no key counts under the key that verified it
+	expect("no kid", signByJwtWithKey(t, newByJwtTestClaims(), webKey, false), "ES256", AuthKeyUnnamed, AuthCredentialNetwork, webKid)
 
 	keyPaths = []string{byJwtTestTokenKeyPath}
 	keyring.reread(keyring.heldKeys())
-	expect("retired key", signByJwtWithCurve(t, newByJwtTestClaims(), webKey), "ES256", AuthKeyRetired, AuthCredentialNetwork)
+	expect("retired key", signByJwtWithCurve(t, newByJwtTestClaims(), webKey), "ES256", AuthKeyRetired, AuthCredentialNetwork, webKid)
 
 	// a refused token is not counted
-	before := count("ES256", AuthKeyUnnamed, AuthCredentialNetwork)
+	before := count("ES256", AuthKeyUnnamed, AuthCredentialNetwork, webKid)
 	foreignKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -263,7 +267,7 @@ func TestByJwtKeyVerificationsCounted(t *testing.T) {
 	if _, err := parseByJwtSigned(keyring, signByJwtWithKey(t, newByJwtTestClaims(), foreignKey, false)); err == nil {
 		t.Fatal("a foreign token verified")
 	}
-	if counted := count("ES256", AuthKeyUnnamed, AuthCredentialNetwork) - before; counted != 0 {
+	if counted := count("ES256", AuthKeyUnnamed, AuthCredentialNetwork, webKid) - before; counted != 0 {
 		t.Fatalf("a refused token counted %v times", counted)
 	}
 }
@@ -272,7 +276,7 @@ func TestByJwtKeyVerificationsCounted(t *testing.T) {
 func TestByJwtKeyVerificationsCountedOncePerCacheAge(t *testing.T) {
 	vault := newByJwtTestVault(t)
 	clock := newByJwtTestClock()
-	writeByJwtTestKey(t, vault, "1.0.0", clock.time.Add(-3*time.Hour))
+	key := writeByJwtTestKey(t, vault, "1.0.0", clock.time.Add(-3*time.Hour))
 	keyring := newByJwtKeyring(&byJwtKeyringSettings{
 		keyPaths: func() ([]string, error) {
 			return []string{byJwtRotationKeyPath}, nil
@@ -291,7 +295,7 @@ func TestByJwtKeyVerificationsCountedOncePerCacheAge(t *testing.T) {
 	// reads it: move it to now so the token is remembered
 	clock.time = server.NowUtc()
 	signed := signWithKeyring(keyring, newByJwtTestClaims())
-	counter := authKeyVerificationCounter.WithLabelValues("ES256", string(AuthKeySigning), string(AuthCredentialNetwork))
+	counter := authKeyVerificationCounter.WithLabelValues("ES256", string(AuthKeySigning), string(AuthCredentialNetwork), byJwtTestKid(t, key))
 	before := testutil.ToFloat64(counter)
 	for range 5 {
 		if _, err := parseByJwtSigned(keyring, signed); err != nil {
@@ -307,5 +311,176 @@ func TestByJwtKeyVerificationsCountedOncePerCacheAge(t *testing.T) {
 	}
 	if counted := testutil.ToFloat64(counter) - before; counted != 2 {
 		t.Fatalf("counted %v times after the cache age, want twice", counted)
+	}
+}
+
+// The exact path of one web key version, as a pinned jwt.yml lists it.
+func byJwtTestWebKeyVersionPathOf(version string) string {
+	return fmt.Sprintf("tls/%s/test.example/test.example.key", version)
+}
+
+// Writes a new key on curve as a version of the synthetic web key path,
+// modified at modifyTime.
+func writeByJwtTestWebKeyOnCurve(t *testing.T, vault *byJwtTestVault, version string, curve elliptic.Curve, modifyTime time.Time) *ecdsa.PrivateKey {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(curve, rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeByJwtKeyFile(t, byJwtRotationKeyFile(vault.root, version), key)
+	setModifyTime(t, byJwtRotationKeyFile(vault.root, version), modifyTime)
+	return key
+}
+
+// Writes a new P-384 token key as a version of jwt/by_jwt.key, modified at
+// modifyTime.
+func writeByJwtTestTokenKeyVersion(t *testing.T, vault *byJwtTestVault, version string, modifyTime time.Time) *ecdsa.PrivateKey {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(vault.root, "all", "jwt", version, "by_jwt.key")
+	writeByJwtKeyFile(t, path, key)
+	setModifyTime(t, path, modifyTime)
+	return key
+}
+
+// The kids keys holds, and whether each is retired.
+func byJwtTestHeldKids(keys *byJwtKeys) map[string]bool {
+	kids := map[string]bool{}
+	for _, key := range keys.keys {
+		kids[key.kid] = key.retired
+	}
+	return kids
+}
+
+// A pinned jwt.yml names web key versions by their exact paths, and a version
+// that a delivery left on some hosts only is listed for the hosts that hold
+// it. On a host that lacks it, every reread failed on that path and kept the
+// held keys, so the host gained no key until its processes restarted: a token
+// key version (or shared secret) the other hosts sign with was refused here.
+func TestByJwtKeyringRereadGainsKeysPastAPinnedVersionTheHostLacks(t *testing.T) {
+	vault := newByJwtTestVault(t)
+	clock := newByJwtTestClock()
+	settledTime := clock.time.Add(-3 * time.Hour)
+	tokenKey := writeByJwtTestTokenKeyVersion(t, vault, "2026.12.5", settledTime)
+	webKey := writeByJwtTestKey(t, vault, "1.0.0", settledTime)
+
+	// 0.9.0: a version other hosts hold and this one lacks
+	keyPaths := []string{
+		byJwtTestTokenKeyPath,
+		byJwtTestWebKeyVersionPathOf("1.0.0"),
+		byJwtTestWebKeyVersionPathOf("0.9.0"),
+	}
+	keyring := newByJwtTestKeyringWithPaths(vault, clock, &keyPaths)
+	webToken := signByJwtWithCurve(t, newByJwtTestClaims(), webKey)
+	if _, err := parseByJwtSigned(keyring, webToken); err != nil {
+		t.Fatalf("a pinned version's token: %s", err)
+	}
+
+	// the vault gains a token key version, which reaches every host
+	clock.time = clock.time.Add(byJwtTestRereadInterval)
+	gainedKey := writeByJwtTestTokenKeyVersion(t, vault, "2026.12.20", clock.time)
+	if _, err := parseByJwtSigned(keyring, signByJwtWithCurve(t, newByJwtTestClaims(), gainedKey)); err != nil {
+		t.Fatalf("a token of the token key version the vault gained: %s", err)
+	}
+
+	for kid, retired := range byJwtTestHeldKids(keyring.heldKeys()) {
+		if retired {
+			t.Fatalf("held key %s retired", kid)
+		}
+	}
+	if _, err := parseByJwtSigned(keyring, webToken); err != nil {
+		t.Fatalf("a pinned version's token after the reread: %s", err)
+	}
+	// the gained version has not settled: the settled token key signs
+	if kid := byJwtTokenKid(t, signWithKeyring(keyring, newByJwtTestClaims())); kid != byJwtTestKid(t, tokenKey) {
+		t.Fatalf("signed with %q, want the settled token key", kid)
+	}
+}
+
+// The pin before a web certificate renewal: jwt.yml lists each web key
+// version by its exact path, newest first, in place of the directory path. A
+// running process that rereads the pinned list and a restarted one hold the
+// keys they held before, each file once, sign with the same key and verify
+// every token they verified before. A renewed certificate's key then verifies
+// no token, where under the directory path it did.
+func TestByJwtKeyringPinHoldsTheTokenKeysThroughAWebKeyRenewal(t *testing.T) {
+	vault := newByJwtTestVault(t)
+	clock := newByJwtTestClock()
+	settledTime := clock.time.Add(-3 * time.Hour)
+	tokenKey := writeByJwtTestTokenKeyVersion(t, vault, "2026.12.5", settledTime)
+	olderWebKey := writeByJwtTestKey(t, vault, "1.0.0", settledTime)
+	webKey := writeByJwtTestKey(t, vault, "2.0.0", settledTime)
+
+	directoryKeyPaths := []string{byJwtTestTokenKeyPath, byJwtRotationKeyPath}
+	keyPaths := directoryKeyPaths
+	running := newByJwtTestKeyringWithPaths(vault, clock, &keyPaths)
+	tokens := map[string]string{
+		"signed":                signWithKeyring(running, newByJwtTestClaims()),
+		"web":                   signByJwtWithCurve(t, newByJwtTestClaims(), webKey),
+		"older web":             signByJwtWithCurve(t, newByJwtTestClaims(), olderWebKey),
+		"web without kid":       signByJwtWithKey(t, newByJwtTestClaims(), webKey, false),
+		"older web without kid": signByJwtWithKey(t, newByJwtTestClaims(), olderWebKey, false),
+	}
+	for name, token := range tokens {
+		if _, err := parseByJwtSigned(running, token); err != nil {
+			t.Fatalf("before the pin, %s token: %s", name, err)
+		}
+	}
+	heldKids := byJwtTestHeldKids(running.heldKeys())
+
+	// the pin; 0.5.0 is a version only other hosts hold
+	keyPaths = []string{
+		byJwtTestTokenKeyPath,
+		byJwtTestWebKeyVersionPathOf("2.0.0"),
+		byJwtTestWebKeyVersionPathOf("1.0.0"),
+		byJwtTestWebKeyVersionPathOf("0.5.0"),
+	}
+	clock.time = clock.time.Add(byJwtTestRereadInterval)
+	running.reread(running.heldKeys())
+	restarted := newByJwtTestKeyringWithPaths(vault, clock, &keyPaths)
+	pinned := map[string]*byJwtKeyring{"running": running, "restarted": restarted}
+	for name, keyring := range pinned {
+		keys := keyring.heldKeys()
+		if len(keys.keys) != len(heldKids) {
+			t.Fatalf("pinned, %s: holds %d keys, want each of the %d files once", name, len(keys.keys), len(heldKids))
+		}
+		if kids := byJwtTestHeldKids(keys); !maps.Equal(kids, heldKids) {
+			t.Fatalf("pinned, %s: holds %v, want %v", name, kids, heldKids)
+		}
+		if kid := byJwtTokenKid(t, signWithKeyring(keyring, newByJwtTestClaims())); kid != byJwtTestKid(t, tokenKey) {
+			t.Fatalf("pinned, %s: signed with %q, want the token key", name, kid)
+		}
+		for tokenName, token := range tokens {
+			if _, err := parseByJwtSigned(keyring, token); err != nil {
+				t.Fatalf("pinned, %s, %s token: %s", name, tokenName, err)
+			}
+		}
+	}
+
+	// the renewal: a P-384 web key under the directory, settled
+	renewedKey := writeByJwtTestWebKeyOnCurve(t, vault, "3.0.0", elliptic.P384(), settledTime)
+	renewedToken := signByJwtWithCurve(t, newByJwtTestClaims(), renewedKey)
+	clock.time = clock.time.Add(byJwtTestRereadInterval)
+	for name, keyring := range pinned {
+		if _, err := parseByJwtSigned(keyring, renewedToken); err == nil {
+			t.Fatalf("pinned, %s: the renewed web key verified a token", name)
+		}
+		if kid := byJwtTokenKid(t, signWithKeyring(keyring, newByJwtTestClaims())); kid != byJwtTestKid(t, tokenKey) {
+			t.Fatalf("pinned, %s, after the renewal: signed with %q, want the token key", name, kid)
+		}
+		for tokenName, token := range tokens {
+			if _, err := parseByJwtSigned(keyring, token); err != nil {
+				t.Fatalf("pinned, %s, after the renewal, %s token: %s", name, tokenName, err)
+			}
+		}
+	}
+
+	// what the pin prevents: the directory path takes the renewed key in
+	unpinned := newByJwtTestKeyringWithPaths(vault, clock, &directoryKeyPaths)
+	if _, err := parseByJwtSigned(unpinned, renewedToken); err != nil {
+		t.Fatalf("under the directory path, the renewed web key's token: %s", err)
 	}
 }

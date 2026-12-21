@@ -22,6 +22,8 @@ type observedConnection struct {
 	// how it arrived
 	transport string
 	observed  atomic.Bool
+	// its post-quantum proof (platform_auth.go)
+	platformAuth PlatformAuthConnection
 }
 
 // WithObservedConnection marks a connection's context, with how the connection

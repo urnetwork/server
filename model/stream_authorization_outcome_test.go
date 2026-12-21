@@ -30,6 +30,9 @@ const (
 	streamTestBind      = "bind"
 	streamTestRetire    = "retire"
 	streamTestPublish   = "publish"
+	// a connection's lease publishing or retiring its authority
+	streamTestPublishAuthority = "publish authority"
+	streamTestRetireAuthority  = "retire authority"
 )
 
 // One stored record and the millisecond it expires at.
@@ -52,7 +55,9 @@ type streamTestRedis struct {
 	records   map[string]streamTestRecord
 	// client id -> generation -> its authority
 	clientConnections map[server.Id]map[string]streamTestConnection
-	commandCounts     map[string]int
+	// client id -> the generations retired, which are never published again
+	retiredConnections map[server.Id]map[string]bool
+	commandCounts      map[string]int
 
 	// runs before a command takes effect; an error fails the command
 	before func(command string) error
@@ -66,9 +71,10 @@ func newStreamTestRedis(t testing.TB) *streamTestRedis {
 	_, pop := server.Testing_StallAuthRedisDials(1)
 	t.Cleanup(pop)
 	standIn := &streamTestRedis{
-		records:           map[string]streamTestRecord{},
-		clientConnections: map[server.Id]map[string]streamTestConnection{},
-		commandCounts:     map[string]int{},
+		records:            map[string]streamTestRecord{},
+		clientConnections:  map[server.Id]map[string]streamTestConnection{},
+		retiredConnections: map[server.Id]map[string]bool{},
+		commandCounts:      map[string]int{},
 	}
 	if err := server.RedisAuth(context.Background(), func(_ context.Context, r server.RedisClient) error {
 		r.AddHook(standIn)
@@ -157,6 +163,15 @@ func (self *streamTestRedis) command(cmd redis.Cmder) (string, func()) {
 			return streamTestPublish, func() {
 				typed.SetVal(self.publish(keys[0], keys[1], keys[2], string(values[0].([]byte)), values[1].(int64)))
 			}
+		case strings.Contains(script, "if redis.call('ZSCORE',KEYS[3],ARGV[2]) then return 0 end"):
+			return streamTestPublishAuthority, func() {
+				typed.SetVal(self.publishAuthority(keys[0], values[1].(string), values[2].(int64), values[3].(string)))
+			}
+		case strings.Contains(script, "redis.call('ZADD',KEYS[3],tonumber(ARGV[3]),ARGV[1])"):
+			return streamTestRetireAuthority, func() {
+				self.retireAuthority(keys[0], values[0].(string))
+				typed.SetVal(int64(1))
+			}
 		}
 	}
 	return "", nil
@@ -236,6 +251,35 @@ func (self *streamTestRedis) publish(participantsKey string, bindingKey string, 
 		}
 	}
 	return 1
+}
+
+// The client of a connection authority key, {ca_<client>}<suffix>.
+func streamTestAuthorityClient(key string) server.Id {
+	return server.RequireParseId(key[len("{ca_"):strings.Index(key, "}")])
+}
+
+// As the connection authority's publication: a retired generation publishes
+// nothing, nor does a deadline already past. The lock is held.
+func (self *streamTestRedis) publishAuthority(key string, generation string, deadlineMillis int64, raw string) int64 {
+	clientId := streamTestAuthorityClient(key)
+	if self.retiredConnections[clientId][generation] || deadlineMillis <= time.Now().UnixMilli() {
+		return 0
+	}
+	if self.clientConnections[clientId] == nil {
+		self.clientConnections[clientId] = map[string]streamTestConnection{}
+	}
+	self.clientConnections[clientId][generation] = streamTestConnection{raw, deadlineMillis}
+	return 1
+}
+
+// As the connection authority's retirement, for good. The lock is held.
+func (self *streamTestRedis) retireAuthority(key string, generation string) {
+	clientId := streamTestAuthorityClient(key)
+	delete(self.clientConnections[clientId], generation)
+	if self.retiredConnections[clientId] == nil {
+		self.retiredConnections[clientId] = map[string]bool{}
+	}
+	self.retiredConnections[clientId][generation] = true
 }
 
 func (self *streamTestRedis) set(key string, value string, ttl time.Duration) {

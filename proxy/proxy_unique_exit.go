@@ -4,6 +4,10 @@ package proxy
 // model/proxy_unique_exit_model.go):
 //   - the device follows its exit assignment, and repins its location when the
 //     provider changes (a replacement or a rotate);
+//   - a parked proxy, an idle auto proxy whose exit failed, has its new exit
+//     drawn when its device asks for its exit, which it does as it loads
+//     (model.AllocateParkedProxyExit): the sweep draws none while nobody uses
+//     the proxy;
 //   - it confirms its exit through its own tunnel with the operator's /ip echo,
 //     and the model compares the keyed address with the network's other
 //     exits; a strict device in use confirms at every poll;
@@ -229,7 +233,12 @@ func (self *uniqueExitShareConn) Write(b []byte) (int, error) {
 // The model calls the device makes, injectable for tests.
 type proxyUniqueExitSource interface {
 	GetProxyExitForDevice(ctx context.Context, proxyClientId server.Id) *model.ProxyExitForDevice
-	ConfirmProxyExit(ctx context.Context, proxyClientId server.Id, assignmentId server.Id, observedKey []byte, now time.Time) string
+	// a parked proxy's new exit, and the device's view after
+	// (model.AllocateParkedProxyExit)
+	AllocateParkedProxyExit(ctx context.Context, proxyClientId server.Id, now time.Time) *model.ProxyExitForDevice
+	// observedKeys is the echoed address under every listed key secret, the
+	// primary first (model.UniqueExitEgressKeys)
+	ConfirmProxyExit(ctx context.Context, proxyClientId server.Id, assignmentId server.Id, observedKeys [][]byte, now time.Time) string
 	ReportProxyExitFailing(ctx context.Context, proxyClientId server.Id, assignmentId server.Id, reason string, now time.Time)
 }
 
@@ -239,8 +248,12 @@ func (modelProxyUniqueExitSource) GetProxyExitForDevice(ctx context.Context, pro
 	return model.GetProxyExitForDevice(ctx, proxyClientId)
 }
 
-func (modelProxyUniqueExitSource) ConfirmProxyExit(ctx context.Context, proxyClientId server.Id, assignmentId server.Id, observedKey []byte, now time.Time) string {
-	return model.ConfirmProxyExit(ctx, proxyClientId, assignmentId, observedKey, now)
+func (modelProxyUniqueExitSource) AllocateParkedProxyExit(ctx context.Context, proxyClientId server.Id, now time.Time) *model.ProxyExitForDevice {
+	return model.AllocateParkedProxyExit(ctx, proxyClientId, now)
+}
+
+func (modelProxyUniqueExitSource) ConfirmProxyExit(ctx context.Context, proxyClientId server.Id, assignmentId server.Id, observedKeys [][]byte, now time.Time) string {
+	return model.ConfirmProxyExitKeys(ctx, proxyClientId, assignmentId, observedKeys, now)
 }
 
 func (modelProxyUniqueExitSource) ReportProxyExitFailing(ctx context.Context, proxyClientId server.Id, assignmentId server.Id, reason string, now time.Time) {
@@ -280,6 +293,12 @@ type proxyUniqueExit struct {
 // held exit while the sweeper would hold it again (a bad verdict, for example).
 func (self *proxyUniqueExit) step(ctx context.Context) {
 	exit := self.source.GetProxyExitForDevice(ctx, self.clientId)
+	if exit != nil && exit.Parked {
+		// the proxy was idle when its exit failed, and is in use again: this
+		// device asks for the new exit the sweep did not draw while nobody
+		// used the proxy, and follows it below
+		exit = self.source.AllocateParkedProxyExit(ctx, self.clientId, self.now())
+	}
 	if exit == nil {
 		// no live exit: a strict device has nothing it may carry
 		self.gate.closeIfSet()
@@ -333,7 +352,7 @@ func (self *proxyUniqueExit) step(ctx context.Context) {
 		return
 	}
 	self.confirmFailures = 0
-	outcome := self.source.ConfirmProxyExit(ctx, self.clientId, self.assignmentId, model.UniqueExitEgressKey(ip), now)
+	outcome := self.source.ConfirmProxyExit(ctx, self.clientId, self.assignmentId, model.UniqueExitEgressKeys(ip), now)
 	self.lastConfirm = now
 	if self.gate != nil {
 		if outcome == model.ProxyExitConfirmMatch {
@@ -484,17 +503,27 @@ func (self *ProxyDevice) newUniqueExitLoop(apiUrl string, initialProviderClientI
 	}
 }
 
-// policeUniqueExitPacket spends one WireGuard packet from the share, and
-// counts it when the share drops it. A strict device's closed gate drops
-// every packet. A device without unique exit allows all.
-func (self *ProxyDevice) policeUniqueExitPacket(direction string, n int) bool {
+// policeUniqueExitPacket spends one WireGuard packet of n bytes from the
+// share (policeUniqueExitPackets).
+func (self *ProxyDevice) policeUniqueExitPacket(direction string, n int) (allowed bool, reason wireGuardDropReason) {
+	return self.policeUniqueExitPackets(direction, 1, n)
+}
+
+// policeUniqueExitPackets spends a burst of packetCount WireGuard packets, n
+// bytes in all, from the share, which takes or drops the burst whole, and
+// counts every packet of a burst it drops. A strict device's closed gate drops
+// every packet. A device without unique exit allows all. When the burst is
+// dropped, reason says why.
+func (self *ProxyDevice) policeUniqueExitPackets(direction string, packetCount int, n int) (allowed bool, reason wireGuardDropReason) {
 	if self.uniqueExitGate.isClosed() {
-		return false
+		return false, wireGuardDropStrictGate
 	}
 	share := self.uniqueExitShare
 	if share == nil || share.allow(n) {
-		return true
+		return true, 0
 	}
-	proxyUniqueExitSharePoliced.WithLabelValues(direction).Inc()
-	return false
+	// the counter counts packets: a burst dropped whole is every one of its
+	// packets, not one
+	proxyUniqueExitSharePoliced.WithLabelValues(direction).Add(float64(packetCount))
+	return false, wireGuardDropShare
 }

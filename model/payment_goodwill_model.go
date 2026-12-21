@@ -21,6 +21,19 @@ package model
 // App Store refund and revocation webhook among them, so its window and the Pro
 // balance it granted run to their own end. A marker never lengthens a window:
 // the window still ends at its own end_time.
+//
+// A Google Play window has no transaction id: Play's ends are scoped by the
+// purchase token (owner, 2026-12-10: "Extend to Play", keyed on the purchase
+// token and order). A Play marker's evidence is the order that paid the window
+// (the GPA.… id on the customer's receipt, as the voided order's record names
+// it), and its details also name the purchase token; the latest marker of a
+// network's order decides. While a marker of the purchase holds past now, the
+// purchase-token-scoped end on its network (on any network, for an end that
+// names none) ends nothing: the Play refund leg and the voided purchase
+// notification (EndVoidedPlayPurchaseInConn), the revocation webhook, and the
+// renewal poll's and the reconcile's end of a purchase Play reports over. The
+// command bounds a Play marker by the purchase's open window
+// (bringyourctl payments goodwill), so it never keeps a later order's window.
 
 import (
 	"context"
@@ -36,12 +49,17 @@ import (
 const PaymentReconcileActionGoodwill = "goodwill"
 
 // One goodwill marker: the window of NetworkId's renewals in Store that
-// TransactionId paid is not ended before Until.
+// TransactionId paid (for Google Play, that OrderId paid for the purchase
+// PurchaseToken) is not ended before Until.
 type PaymentGoodwill struct {
-	EventId       server.Id
-	Store         string
-	NetworkId     server.Id
+	EventId   server.Id
+	Store     string
+	NetworkId server.Id
+	// the store transaction that paid the window; "" for Google Play
 	TransactionId string
+	// Google Play only: the purchase, and the order that paid the window
+	PurchaseToken string
+	OrderId       string
 	Until         time.Time
 	Reason        string
 	EventTime     time.Time
@@ -51,9 +69,11 @@ type PaymentGoodwill struct {
 type paymentGoodwillDetails struct {
 	Until  string `json:"until"`
 	Reason string `json:"reason"`
+	// Google Play only
+	PurchaseToken string `json:"purchase_token,omitempty"`
 }
 
-var errPaymentGoodwillIncomplete = errors.New("a goodwill marker needs a store, a network, a transaction id and an until")
+var errPaymentGoodwillIncomplete = errors.New("a goodwill marker needs a store, a network, a transaction id (for Google Play, a purchase token and an order) and an until")
 
 // Writes the marker as a payment_reconciliation_event row in the caller's
 // transaction, the run id runId (the command or run that set it). The marker's
@@ -64,7 +84,22 @@ func AddPaymentGoodwillInTx(
 	runId server.Id,
 	goodwill *PaymentGoodwill,
 ) error {
-	if goodwill.Store == "" || goodwill.NetworkId == (server.Id{}) || goodwill.TransactionId == "" || goodwill.Until.IsZero() {
+	if goodwill.Store == "" || goodwill.NetworkId == (server.Id{}) || goodwill.Until.IsZero() {
+		return errPaymentGoodwillIncomplete
+	}
+	details := map[string]any{
+		"until":  goodwill.Until.UTC().Format(time.RFC3339Nano),
+		"reason": goodwill.Reason,
+	}
+	evidence := goodwill.TransactionId
+	if goodwill.Store == SubscriptionMarketGoogle {
+		if goodwill.PurchaseToken == "" || goodwill.OrderId == "" || goodwill.TransactionId != "" {
+			return errPaymentGoodwillIncomplete
+		}
+		evidence = goodwill.OrderId
+		details["purchase_token"] = goodwill.PurchaseToken
+	}
+	if evidence == "" {
 		return errPaymentGoodwillIncomplete
 	}
 	networkId := goodwill.NetworkId
@@ -73,11 +108,8 @@ func AddPaymentGoodwillInTx(
 		Store:     goodwill.Store,
 		NetworkId: &networkId,
 		Action:    PaymentReconcileActionGoodwill,
-		Evidence:  goodwill.TransactionId,
-		Details: map[string]any{
-			"until":  goodwill.Until.UTC().Format(time.RFC3339Nano),
-			"reason": goodwill.Reason,
-		},
+		Evidence:  evidence,
+		Details:   details,
 	}
 	if err := AddPaymentReconciliationEventInTx(tx, ctx, event); err != nil {
 		return err
@@ -89,8 +121,9 @@ func AddPaymentGoodwillInTx(
 
 // The latest goodwill marker of each (network, transaction) among
 // transactionIds in store: on networkId's renewals, or on any network's when
-// networkId is nil. A marker whose details don't read is left out, so it
-// keeps nothing. A range of the (store, action, event_time) index.
+// networkId is nil. For Google Play the transaction ids are order ids, and each
+// marker carries its purchase token. A marker whose details don't read is left
+// out, so it keeps nothing. A range of the (store, action, event_time) index.
 func GetPaymentGoodwillsInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -98,10 +131,41 @@ func GetPaymentGoodwillsInTx(
 	networkId *server.Id,
 	transactionIds []string,
 ) []*PaymentGoodwill {
-	goodwills := []*PaymentGoodwill{}
 	if len(transactionIds) == 0 {
-		return goodwills
+		return []*PaymentGoodwill{}
 	}
+	return readPaymentGoodwillsInTx(tx, ctx, store, networkId, transactionIds, "")
+}
+
+// The latest goodwill marker of each (network, order) of store google that
+// names the Play purchase token: on networkId's renewals, or on any network's
+// when networkId is nil. Each order's latest marker decides, whichever
+// purchase it names, as GetPaymentGoodwillsInTx reads them.
+func GetPlayPaymentGoodwillsInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	networkId *server.Id,
+	purchaseToken string,
+) []*PaymentGoodwill {
+	if purchaseToken == "" {
+		return []*PaymentGoodwill{}
+	}
+	return readPaymentGoodwillsInTx(tx, ctx, SubscriptionMarketGoogle, networkId, nil, purchaseToken)
+}
+
+// The latest marker of each (network, evidence) in store, among evidences
+// (nil reads every evidence), then those that name purchaseToken when it is
+// given. The store's markers are few (an operator sets each), and a range of
+// the (store, action, event_time) index reads them.
+func readPaymentGoodwillsInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	store string,
+	networkId *server.Id,
+	evidences []string,
+	purchaseToken string,
+) []*PaymentGoodwill {
+	goodwills := []*PaymentGoodwill{}
 	result, err := tx.Query(
 		ctx,
 		`
@@ -116,23 +180,25 @@ func GetPaymentGoodwillsInTx(
 		  AND action = $2
 		  AND NOT dry_run
 		  AND network_id IS NOT NULL
-		  AND evidence = ANY($3)
+		  AND evidence IS NOT NULL
+		  AND ($3::varchar[] IS NULL OR evidence = ANY($3))
 		  AND ($4::uuid IS NULL OR network_id = $4)
 		ORDER BY network_id, evidence, event_time DESC, event_id DESC
 		`,
 		store,
 		PaymentReconcileActionGoodwill,
-		transactionIds,
+		evidences,
 		networkId,
 	)
 	server.WithPgResult(result, err, func() {
 		for result.Next() {
 			goodwill := &PaymentGoodwill{Store: store}
+			var evidence string
 			var detailsJson string
 			server.Raise(result.Scan(
 				&goodwill.EventId,
 				&goodwill.NetworkId,
-				&goodwill.TransactionId,
+				&evidence,
 				&detailsJson,
 				&goodwill.EventTime,
 			))
@@ -142,6 +208,20 @@ func GetPaymentGoodwillsInTx(
 			}
 			until, parseErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(details.Until))
 			if parseErr != nil {
+				continue
+			}
+			if store == SubscriptionMarketGoogle {
+				// a Play marker names its purchase: one that names none keeps
+				// nothing
+				if details.PurchaseToken == "" {
+					continue
+				}
+				goodwill.OrderId = evidence
+				goodwill.PurchaseToken = details.PurchaseToken
+			} else {
+				goodwill.TransactionId = evidence
+			}
+			if purchaseToken != "" && goodwill.PurchaseToken != purchaseToken {
 				continue
 			}
 			goodwill.Until = until.UTC()
@@ -164,10 +244,38 @@ func paymentGoodwillKeptTransactionIdsInTx(
 	now time.Time,
 ) map[string]bool {
 	kept := map[string]bool{}
+	if store == SubscriptionMarketGoogle {
+		// Play's ends are scoped by the purchase token
+		// (paymentGoodwillKeepsPurchaseInTx)
+		return kept
+	}
 	for _, goodwill := range GetPaymentGoodwillsInTx(tx, ctx, store, networkId, transactionIds) {
 		if now.Before(goodwill.Until) {
 			kept[goodwill.TransactionId] = true
 		}
 	}
 	return kept
+}
+
+// Whether a goodwill marker keeps the Play purchase from ending at now: a
+// latest marker of one of its orders (GetPlayPaymentGoodwillsInTx) that holds
+// past now, on networkId's renewals or, nil, any network's. Only Google Play
+// ends are scoped by a purchase token; another store's keeps nothing here.
+func paymentGoodwillKeepsPurchaseInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	store string,
+	networkId *server.Id,
+	purchaseToken string,
+	now time.Time,
+) bool {
+	if store != SubscriptionMarketGoogle || purchaseToken == "" {
+		return false
+	}
+	for _, goodwill := range GetPlayPaymentGoodwillsInTx(tx, ctx, networkId, purchaseToken) {
+		if now.Before(goodwill.Until) {
+			return true
+		}
+	}
+	return false
 }

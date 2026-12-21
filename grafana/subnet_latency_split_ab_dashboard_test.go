@@ -11,9 +11,9 @@ import (
 
 func TestLatencySplitAbPanelsCompareTheArms(t *testing.T) {
 	dashboard := readTestDashboard(t, "taskworker.json")
-	row := dashboardPanelById(dashboard, 196)
+	row := dashboardPanelById(dashboard, 238)
 	if row == nil || row.Type != "row" || !strings.Contains(row.Title, "latency split A/B") {
-		t.Fatalf("the taskworker dashboard has no latency split A/B row 196")
+		t.Fatalf("the taskworker dashboard has no latency split A/B row 238")
 	}
 	const selector = `{env="$env",service="taskworker",block=~"$block",host=~"$host",instance!=""`
 	newest := ` and on (env, service, block, host, instance) topk(1, max by (env, service, block, host, instance) (urnetwork_subnet_latency_shadow_measured_timestamp_seconds` + selector + `}))`
@@ -24,16 +24,16 @@ func TestLatencySplitAbPanelsCompareTheArms(t *testing.T) {
 		return `sum by (` + by + `) (increase(` + name + selector + `}[1h]))`
 	}
 	want := map[int][]string{
-		197: {
+		239: {
 			gauge("arm, signal", "urnetwork_subnet_latency_split_arm_latency_ms"),
 			gauge("arm", "urnetwork_subnet_latency_split_arm_url_success_ratio"),
 		},
-		198: {
+		240: {
 			gauge("arm", "urnetwork_subnet_latency_split_arm_providers"),
 			gauge("arm", "urnetwork_subnet_latency_split_arm_effective_providers"),
 			gauge("arm", "urnetwork_subnet_latency_split_arm_over_capacity_providers"),
 		},
-		199: {
+		241: {
 			rate("arm, kind", "urnetwork_subnet_latency_split_drain_rows_total"),
 			rate("arm, outcome", "urnetwork_subnet_latency_split_drain_subnets_total"),
 			rate("outcome", "urnetwork_subnet_latency_split_drain_blocks_total"),

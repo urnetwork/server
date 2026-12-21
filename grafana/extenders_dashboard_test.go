@@ -68,11 +68,11 @@ func TestExtendersDashboardCoversGossipDnsAndPopularity(t *testing.T) {
 		// (connect/EXTENDER.md S8)
 		"extenders on webrtc without tcp": "urnetwork_stats_webrtc_only_extenders",
 		"addresses the webrtc cap counts": "urnetwork_stats_webrtc_only_extender_addresses",
-		"refused at the webrtc cap":       `urnetwork_extender_activations_total{env="$env",stage="webrtc",outcome="cap"}`,
+		"refused at the webrtc cap":       `urnetwork_extender_activations_total{env="$env",service="api",stage="webrtc",outcome="cap"}`,
 		"activation step times":           "urnetwork_extender_activation_step_seconds",
 		// the refusals for room, which the activator waits out rather than
 		// backing off (connect#230)
-		"busy and budget refusals": `urnetwork_extender_activations_total{env="$env",stage=~"busy|budget"}`,
+		"busy and budget refusals": `urnetwork_extender_activations_total{env="$env",service="api",stage=~"busy|budget"}`,
 		// the gated release's rollout gates (connect/EXTENDER-UPDATE2.md)
 		"how releases end":               "urnetwork_extender_releases_total",
 		"release outcomes by country":    "urnetwork_extender_release_country_outcomes_total",
@@ -355,7 +355,7 @@ func TestExtendersDashboardReadsTheRefusalReason(t *testing.T) {
 
 	route := panelTitled("claims the operator refused (per hour)")
 	if route.Type != "timeseries" || len(route.Targets) != 1 ||
-		route.Targets[0].Expr != `sum by (reason) (increase(urnetwork_extender_ping_report_refused_total{env="$env"}[1h]))` {
+		route.Targets[0].Expr != `sum by (reason) (increase(urnetwork_extender_ping_report_refused_total{env="$env",service="api"}[1h]))` {
 		t.Errorf("claims the operator refused is not the route's refusals per hour by reason: %s %+v", route.Type, route.Targets)
 	}
 	for _, want := range []string{"POST /network/ping-report", "pinger_not_reporter", "replay", "rate_limited"} {

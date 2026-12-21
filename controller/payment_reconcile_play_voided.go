@@ -24,13 +24,15 @@ package controller
 //	    gone                                               -> end that
 //	    purchase's windows on each network that holds them, and record the
 //	    order voided, in one transaction (model.EndVoidedPlayPurchaseInConn)
+//	a data plan purchase with a data window open now, the voided order
+//	    paying for it by the same rule                     -> end that
+//	    purchase's open data windows on each network that holds them, and
+//	    record the order voided, in one transaction
+//	    (model.EndVoidedPlayDataPlanInConn; owner, 2026-12-10: "End it now")
 //	the voided order is an earlier one, and a later order paid for the open
 //	    window                                             -> record it only:
 //	    the window a later payment paid for is kept
 //	the purchase's windows are all over                    -> record it only
-//	a data plan purchase                                   -> record it only:
-//	    the credit gate never credits the voided window again, and its data
-//	    window runs out on its own
 //	no window of ours                                      -> record it only:
 //	    the gate never credits the voided order's window
 //
@@ -38,7 +40,8 @@ package controller
 // credit gate's: Play can keep a refunded purchase active, and a window ended
 // early is no longer in the purchase's credit history, so the gate
 // (playCreditWindowInTx) refuses a window whose paying order was voided.
-// Otherwise the next poll or run credited it afresh.
+// Otherwise the next poll or run credited it afresh. Before 2026-12-10 a data
+// plan's voided order was only recorded, so its data window ran to its end.
 //
 // Every pass lists the orders voided within RefundLookback (Play keeps 30
 // days), like the Stripe refund leg, so the leg never holds the store's
@@ -111,6 +114,8 @@ type playVoidOutcome struct {
 	reason string
 	// the dispositions a dry run would write
 	wouldEndNetworkIds []server.Id
+	// the purchase is a data plan: its windows are data, never Pro
+	dataPlan bool
 }
 
 // The details of a voided order's record.
@@ -163,10 +168,17 @@ func playHandleVoidedOrderInConn(connOwner server.PgConn,
 	}
 
 	networkIds, open := model.GetPlayPurchaseTokenNetworkIdsInConn(connOwner, ctx, purchaseToken, now)
+	dataPlan := false
 	if len(networkIds) == 0 {
-		if model.PlayPurchaseTokenIsDataPlanInConn(connOwner, ctx, purchaseToken) {
-			return recordOnly("data_plan")
-		}
+		// a data plan writes no renewal row: its windows are data balances
+		networkIds, open = model.GetPlayDataPlanNetworkIdsInConn(connOwner, ctx, purchaseToken, now)
+		dataPlan = 0 < len(networkIds)
+	}
+	if dataPlan {
+		details["data_plan"] = true
+		outcome.dataPlan = true
+	}
+	if len(networkIds) == 0 {
 		// never credited here: the record keeps the gate from crediting the
 		// voided order's window later. Not refund_unmatched, which names a
 		// Stripe refund to the payment monitor.
@@ -212,13 +224,19 @@ func playHandleVoidedOrderInConn(connOwner server.PgConn,
 		return recordOnly("earlier_order")
 	}
 
+	// a UR Pro purchase ends its supporter windows and the Pro they granted, a
+	// data plan its data windows
+	endVoided := model.EndVoidedPlayPurchaseInConn
+	if dataPlan {
+		endVoided = model.EndVoidedPlayDataPlanInConn
+	}
 	details["ended"] = true
 	for _, networkId := range networkIds {
 		if dryRun {
 			outcome.wouldEndNetworkIds = append(outcome.wouldEndNetworkIds, networkId)
 			continue
 		}
-		ended, err := model.EndVoidedPlayPurchaseInConn(connOwner, ctx, networkId, purchaseToken, &model.PaymentReconciliationEvent{
+		ended, err := endVoided(connOwner, ctx, networkId, purchaseToken, &model.PaymentReconciliationEvent{
 			RunId:     server.NewId(),
 			Store:     model.SubscriptionMarketGoogle,
 			NetworkId: &networkId,
@@ -306,14 +324,7 @@ func (self *paymentReconcileRun) reconcilePlayVoided(packageName string) {
 			)
 			// a transient failure is sent once more (payment_reconcile_retry.go)
 			page, err := paymentReconcileStoreCall(self, store, func() (*playVoidedPurchaseList, error) {
-				return server.HttpGetRequireStatusOk[*playVoidedPurchaseList](
-					ctx,
-					listUrl,
-					func(header http.Header) {
-						playAuthHeaderFunc(ctx, header)
-					},
-					server.ResponseJsonObject[*playVoidedPurchaseList],
-				)
+				return playApiGet(ctx, listUrl, server.ResponseJsonObject[*playVoidedPurchaseList])
 			})
 			if err != nil {
 				self.record(
@@ -398,22 +409,9 @@ func (self *paymentReconcileRun) reconcilePlayVoidedOrder(packageName string, vo
 				budgetSpent = true
 				return nil, errPlayVoidedBudgetSpent
 			}
-			subUrl := fmt.Sprintf(
-				"%s/androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/%s",
-				playPublisherApiBaseUrl,
-				packageName,
-				voided.PurchaseToken,
-			)
 			// a transient failure is sent once more (payment_reconcile_retry.go)
 			sub, err := paymentReconcileStoreCall(self, store, func() (*PlaySubscription, error) {
-				return server.HttpGetRequireStatusOk[*PlaySubscription](
-					ctx,
-					subUrl,
-					func(header http.Header) {
-						playAuthHeaderFunc(ctx, header)
-					},
-					server.ResponseJsonObject[*PlaySubscription],
-				)
+				return playGetSubscription(ctx, packageName, voided.PurchaseToken)
 			})
 			var statusErr *server.HttpStatusError
 			if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusGone {
@@ -482,19 +480,7 @@ func playHandleVoidedPurchaseNotification(
 		notification.OrderId,
 		details,
 		func() (*PlaySubscription, error) {
-			sub, err := server.HttpGetRequireStatusOk[*PlaySubscription](
-				ctx,
-				fmt.Sprintf(
-					"%s/androidpublisher/v3/applications/%s/purchases/subscriptionsv2/tokens/%s",
-					playPublisherApiBaseUrl,
-					packageName,
-					notification.PurchaseToken,
-				),
-				func(header http.Header) {
-					playAuthHeaderFunc(ctx, header)
-				},
-				server.ResponseJsonObject[*PlaySubscription],
-			)
+			sub, err := playGetSubscription(ctx, packageName, notification.PurchaseToken)
 			var statusErr *server.HttpStatusError
 			if errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusGone {
 				return nil, nil
@@ -507,9 +493,12 @@ func playHandleVoidedPurchaseNotification(
 	if err != nil {
 		return nil, err
 	}
-	for _, networkId := range outcome.endedNetworkIds {
-		// the onboarding refund outcome
-		RecordRefund(ctx, networkId, model.OnboardingStorePlay, 0)
+	if !outcome.dataPlan {
+		for _, networkId := range outcome.endedNetworkIds {
+			// the onboarding refund outcome; a data plan was never an
+			// onboarding purchase
+			RecordRefund(ctx, networkId, model.OnboardingStorePlay, 0)
+		}
 	}
 	glog.Infof("[sub]play voided purchase notification: ended %d network(s) (%s)\n", len(outcome.endedNetworkIds), outcome.reason)
 	return &PlayWebhookResult{}, nil

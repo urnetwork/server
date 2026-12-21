@@ -1,6 +1,8 @@
 package controller
 
 import (
+	"errors"
+
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/urnetwork/connect"
@@ -37,7 +39,24 @@ var extenderReleaseOutcomes = []string{
 	connect.ExtenderReleaseOutcomeRateLimited,
 	connect.ExtenderReleaseOutcomeIncompatible,
 	connect.ExtenderReleaseOutcomeUnavailable,
+	connect.ExtenderReleaseOutcomeUpdateRequired,
 }
+
+// Whether a release request kept receipts (owner, 2026-12-12): the share
+// without them is the clients that predate receipts, answered update_required.
+const (
+	extenderReleaseModeReceipts        = "receipts"
+	extenderReleaseModeWithoutReceipts = "without_receipts"
+)
+
+// What became of the receipts a request sent: read, or refused by why.
+const (
+	extenderReleaseReceiptSent       = "sent"
+	extenderReleaseReceiptInvalid    = "invalid"
+	extenderReleaseReceiptExpired    = "expired"
+	extenderReleaseReceiptUnknownKey = "unknown_key"
+	extenderReleaseReceiptExcess     = "excess"
+)
 
 // The country label of an unlocated caller, or a request refused before its
 // caller was located.
@@ -46,6 +65,8 @@ const extenderReleaseCountryUnknown = "unknown"
 type extenderReleaseMetrics struct {
 	releases        *prometheus.CounterVec
 	countryOutcomes *prometheus.CounterVec
+	modes           *prometheus.CounterVec
+	receipts        *prometheus.CounterVec
 }
 
 func newExtenderReleaseMetrics(registerer prometheus.Registerer) *extenderReleaseMetrics {
@@ -60,6 +81,14 @@ func newExtenderReleaseMetrics(registerer prometheus.Registerer) *extenderReleas
 			Name: "urnetwork_extender_release_country_outcomes_total",
 			Help: "Gated extender releases by outcome and the caller's country, a lower case ISO 3166 alpha-2 code (unknown when unlocated or refused before it was located).",
 		}, []string{"outcome", "country"}),
+		modes: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "urnetwork_extender_release_modes_total",
+			Help: "Gated extender release requests by whether the client keeps receipts: receipts, or without_receipts, a client that predates them, answered update_required.",
+		}, []string{"mode"}),
+		receipts: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "urnetwork_extender_release_receipts_total",
+			Help: "Release receipts gated extender release requests sent (sent), and those refused: invalid, another device's, altered or not a receipt; expired, past its window and epoch; unknown_key, sealed under a secret no longer kept; excess, past the most a request carries.",
+		}, []string{"result"}),
 	}
 	for _, outcome := range extenderReleaseOutcomes {
 		for _, family := range []string{
@@ -73,8 +102,53 @@ func newExtenderReleaseMetrics(registerer prometheus.Registerer) *extenderReleas
 			}
 		}
 	}
-	registerer.MustRegister(metrics.releases, metrics.countryOutcomes)
+	for _, mode := range []string{extenderReleaseModeReceipts, extenderReleaseModeWithoutReceipts} {
+		metrics.modes.WithLabelValues(mode)
+	}
+	for _, result := range []string{
+		extenderReleaseReceiptSent,
+		extenderReleaseReceiptInvalid,
+		extenderReleaseReceiptExpired,
+		extenderReleaseReceiptUnknownKey,
+		extenderReleaseReceiptExcess,
+	} {
+		metrics.receipts.WithLabelValues(result)
+	}
+	registerer.MustRegister(metrics.releases, metrics.countryOutcomes, metrics.modes, metrics.receipts)
 	return metrics
+}
+
+// Counts one request by whether it kept receipts. Nil counts nothing.
+func (self *extenderReleaseMetrics) observeReceiptMode(keepsReceipts bool) {
+	if self == nil {
+		return
+	}
+	mode := extenderReleaseModeWithoutReceipts
+	if keepsReceipts {
+		mode = extenderReleaseModeReceipts
+	}
+	self.modes.WithLabelValues(mode).Inc()
+}
+
+// Counts the receipts a request sent, and those refused by why. Nil counts
+// nothing.
+func (self *extenderReleaseMetrics) observeReceipts(sentCount int, refusals map[error]int) {
+	if self == nil {
+		return
+	}
+	self.receipts.WithLabelValues(extenderReleaseReceiptSent).Add(float64(sentCount))
+	for err, count := range refusals {
+		result := extenderReleaseReceiptInvalid
+		switch {
+		case errors.Is(err, connect.ErrExtenderReleaseReceiptExpired):
+			result = extenderReleaseReceiptExpired
+		case errors.Is(err, connect.ErrExtenderReleaseReceiptUnknownKey):
+			result = extenderReleaseReceiptUnknownKey
+		case connect.IsExtenderReleaseReceiptExcess(err):
+			result = extenderReleaseReceiptExcess
+		}
+		self.receipts.WithLabelValues(result).Add(float64(count))
+	}
 }
 
 var defaultExtenderReleaseMetrics = newExtenderReleaseMetrics(prometheus.DefaultRegisterer)

@@ -1,6 +1,6 @@
 // The score export counts each location's modern public supply in its filter
-// (ClientFilter.ModernCount), the count the location list of a client in
-// post-quantum mode publishes (FP2-MODERN.md "The location list").
+// (ClientFilter.ModernCount), the only supply the location lists publish
+// (FP2-MODERN.md "The location list").
 package model
 
 import (
@@ -8,17 +8,16 @@ import (
 	"encoding/gob"
 	"testing"
 
-	"github.com/urnetwork/connect"
-
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
 )
 
-// A country whose providers are all classical is offered to a client that
-// requires modern providers no more, while a country with one modern provider
-// is offered with that one. The export counts the public providers it counts
-// today, so a network-only provider measured modern adds nothing; and it
-// marks every filter counted, the modern-free country's too.
+// A country whose providers are all classical is offered to no client,
+// post-quantum on or off, while a country with one modern provider is offered
+// with that one, from the export's own filters through every list. The export
+// counts the public providers it counts today, so a network-only provider
+// measured modern adds nothing; and it marks every filter counted, the
+// modern-free country's too.
 func TestUpdateClientScoresCountsModernSupplyForTheLocationList(t *testing.T) {
 	useSyntheticIpDb(t)
 
@@ -69,22 +68,13 @@ func TestUpdateClientScoresCountsModernSupplyForTheLocationList(t *testing.T) {
 		}
 
 		clientSession := testingCreateProviderSearchSession(ctx, session.NewByJwt(server.NewId(), server.NewId(), "modern-list", false, false))
-		result, err := FindProviderLocations(providerPickerModernTestArgs(t, `{"query":"","require_modern_provider":true}`), clientSession)
-		connect.AssertEqual(t, err, nil)
-		listed := providerPickerModernTestListed(result)
-		if location := listed[modernCity.CountryLocationId]; location == nil || location.ProviderCount != 1 {
-			t.Errorf("modern supply: listed %+v, want 1 provider", location)
-		}
-		if location := listed[classicalCity.CountryLocationId]; location != nil {
-			t.Errorf("no modern supply: listed %+v to a client that requires modern providers", location)
-		}
-
-		result, err = FindProviderLocations(providerPickerModernTestArgs(t, `{"query":""}`), clientSession)
-		connect.AssertEqual(t, err, nil)
-		listed = providerPickerModernTestListed(result)
-		for _, locationId := range []server.Id{modernCity.CountryLocationId, classicalCity.CountryLocationId} {
-			if listed[locationId] == nil {
-				t.Errorf("capability-blind list: a country with public supply is not listed")
+		for name, result := range providerPickerModernTestBlankLists(t, clientSession) {
+			listed := providerPickerModernTestListed(result)
+			if location := listed[modernCity.CountryLocationId]; location == nil || location.ProviderCount != 1 {
+				t.Errorf("%s: modern supply listed %+v, want 1 provider", name, location)
+			}
+			if location := listed[classicalCity.CountryLocationId]; location != nil {
+				t.Errorf("%s: listed %+v, a country without modern supply", name, location)
 			}
 		}
 	})

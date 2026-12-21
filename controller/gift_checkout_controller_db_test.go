@@ -452,10 +452,12 @@ func TestGiftCardOrderLifecycle(t *testing.T) {
 
 // A coin order: its invoice is priced at the order's total and capped by
 // gift.crypto_max_invoice_usd (20 gifts, $479.80, over the data rail's $100);
-// the payment's credit makes the order's codes once under the invoice's
-// prefix, records the first as the invoice's grant and never shows a code in
-// the invoice's status; and an operator's refund voids every code and marks
-// the order refunded.
+// the payment's credit makes the order's codes once and, the page having shown
+// the invoice's refund code, the payment once final unlinks the order from the
+// invoice, its codes under a base only that code derives; the invoice's status
+// never shows a code; a credit after the fact makes nothing; and an operator's
+// refund of an order whose page did not show the code voids every code and
+// marks the order refunded.
 func TestGiftCryptoOrderLifecycle(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -490,6 +492,8 @@ func TestGiftCryptoOrderLifecycle(t *testing.T) {
 			},
 			Asset:           model.CryptoAssetZec,
 			BittensorFooter: true,
+			// the gift page shows the buyer the invoice's refund code
+			ShowsRefundCode: true,
 		}
 		invoice, err := GiftCryptoIntent(args, pageSession)
 		connect.AssertEqual(t, err, nil)
@@ -514,29 +518,40 @@ func TestGiftCryptoOrderLifecycle(t *testing.T) {
 		connect.AssertEqual(t, order.ReferrerNetworkId == nil, true)
 		connect.AssertEqual(t, *model.GetGiftOrderIdForCryptoIntent(ctx, intentId), giftOrderId)
 
-		// paid on the chain, credited by the scanner
+		// paid on the chain 24 blocks deep, Zcash's final depth: credited by
+		// the scanner, and unlinked in the same scan (owner decision 31)
 		intent := model.GetCryptoPaymentIntent(ctx, intentId)
 		connect.AssertEqual(t, intent.Item, giftCryptoItem)
 		connect.AssertEqual(t, intent.Email, "")
 		wallet.pay("tx-gift", uint64(*intent.AddressIndex), uint64(intent.AmountAtomic))
-		wallet.mine("tx-gift", 991)
+		wallet.mine("tx-gift", 977)
 		_, err = RunCryptoPaymentScan(taskSession, model.CryptoAssetZec)
 		connect.AssertEqual(t, err, nil)
 
+		// unlinked once final: the order forgets the invoice, and its codes
+		// move to a base only the invoice's refund code derives
 		order = model.GetGiftOrder(ctx, giftOrderId)
 		connect.AssertEqual(t, order.Status, model.GiftOrderStatusPaid)
+		connect.AssertEqual(t, order.CryptoIntentId, (*server.Id)(nil))
+		refundSecret, ok := model.ParseCryptoRefundCode(invoice.RefundCode)
+		connect.AssertEqual(t, ok, true)
+		base := model.CryptoInvoiceUnlinkKeys(intentId, refundSecret).GiftPurchaseEventBase()
+		connect.AssertEqual(t, strings.Contains(base, intentId.String()), false)
 		codes := model.GetGiftOrderCodes(ctx, giftOrderId)
 		connect.AssertEqual(t, len(codes), 20)
 		for n, code := range codes {
 			balanceCode, err := model.GetBalanceCode(ctx, code.BalanceCodeId)
 			connect.AssertEqual(t, err, nil)
-			connect.AssertEqual(t, balanceCode.PurchaseEventId, fmt.Sprintf("crypto/%s/gift/%d", intentId, n))
+			connect.AssertEqual(t, balanceCode.PurchaseEventId, fmt.Sprintf("%s/gift/%d", base, n))
 			connect.AssertEqual(t, code.RecipientIndex == nil, true)
 		}
 		credited := model.GetCryptoPaymentIntent(ctx, intentId)
 		connect.AssertEqual(t, credited.CreditedAt != nil, true)
-		connect.AssertEqual(t, *credited.BalanceCodeId, codes[0].BalanceCodeId)
+		connect.AssertEqual(t, credited.UnlinkedAt != nil, true)
+		connect.AssertEqual(t, credited.BalanceCodeId, (*server.Id)(nil))
 		connect.AssertEqual(t, credited.BalanceId == nil, true)
+		connect.AssertEqual(t, credited.RefundSecret, ([]byte)(nil))
+		connect.AssertEqual(t, credited.RefundHash, model.CryptoRefundHash(refundSecret))
 
 		// the invoice reads paid, and never shows one of the order's codes
 		status, err := CryptoPaymentStatus(&CryptoPaymentStatusArgs{IntentId: invoice.IntentId, StatusToken: invoice.StatusToken}, pageSession)

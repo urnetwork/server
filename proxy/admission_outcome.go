@@ -58,6 +58,9 @@ const (
 	// relayed nothing, and this open was not a retry or a probe
 	// (proxy_device_unused_reopen.go)
 	proxyDialReasonUnusedReopen = "unused_reopen"
+	// the one provider the proxy is pinned to is offline
+	// (proxy_device_pinned_exit.go)
+	proxyDialReasonPinnedExitOffline = "pinned_exit_offline"
 	// the device's window is known to hold no exit (proxy_device_unroutable.go)
 	proxyDialReasonDeviceUnroutable = "device_unroutable"
 	// the device's window held no exit while the request waited for one
@@ -133,6 +136,9 @@ func proxyDeviceOpenReason(err error) string {
 	var unusedReopen *proxyDeviceUnusedReopenRefusal
 	if errors.As(err, &unusedReopen) {
 		return proxyDialReasonUnusedReopen
+	}
+	if proxyPinnedExitOffline(err) {
+		return proxyDialReasonPinnedExitOffline
 	}
 	return proxyDialReasonDeviceOpen
 }

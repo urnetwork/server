@@ -38,6 +38,10 @@ type AccessTokenClaims struct {
 	// identity carried through from the authorizing session
 	Principal string   `json:"principal,omitempty"`
 	Roles     []string `json:"roles,omitempty"`
+	// the agent key a client_credentials token was minted for
+	// (agent_client_credentials.go): a resource server ends the token when
+	// the key is revoked or expires
+	ApiKeyId *server.Id `json:"api_key_id,omitempty"`
 
 	gojwt.RegisteredClaims
 }
@@ -51,6 +55,10 @@ type MintAccessTokenArgs struct {
 	Scopes    []string
 	Principal string
 	Roles     []string
+	// an agent key's token: the key, and its expiry, past which the token
+	// does not live
+	ApiKeyId     *server.Id
+	NotAfterTime *time.Time
 }
 
 // Mints a signed access token. The caller has already authorized the request;
@@ -68,6 +76,9 @@ func MintAccessToken(args *MintAccessTokenArgs) (string, time.Time, error) {
 
 	now := server.NowUtc()
 	expiry := now.Add(AccessTokenDuration)
+	if args.NotAfterTime != nil && args.NotAfterTime.Before(expiry) {
+		expiry = *args.NotAfterTime
+	}
 
 	claims := &AccessTokenClaims{
 		Scope:     FormatScope(args.Scopes),
@@ -75,6 +86,7 @@ func MintAccessToken(args *MintAccessTokenArgs) (string, time.Time, error) {
 		ClientId:  args.ClientId,
 		Principal: args.Principal,
 		Roles:     args.Roles,
+		ApiKeyId:  args.ApiKeyId,
 		RegisteredClaims: gojwt.RegisteredClaims{
 			Issuer:    Issuer(),
 			Subject:   args.UserId.String(),

@@ -17,6 +17,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"net"
 	"os"
@@ -649,4 +650,260 @@ func TestRotationByNewestAndOlder(t *testing.T) {
 	if len(contents.Keys) != 0 || len(contents.PublicNames) != 1 || contents.PublicNames[0] != testPublicName {
 		t.Fatalf("after retire --all: %+v", contents)
 	}
+}
+
+// A local edge that holds the keys of the file at path as a front does,
+// every one advertised, and serves edgeName with the public name's
+// certificate for a rejection. Returns its address and the roots that verify
+// it.
+func startTestProbeEdge(t *testing.T, path string, edgeName string) (string, *x509.CertPool) {
+	t.Helper()
+	contents := testKeyFile(t, path)
+	roots, certificatePems, keyPems := newTestAuthority(t, edgeName, testPublicName)
+	edgeCertificate, err := tls.X509KeyPair(certificatePems[edgeName], keyPems[edgeName])
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicCertificate, err := tls.X509KeyPair(certificatePems[testPublicName], keyPems[testPublicName])
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := []tls.EncryptedClientHelloKey{}
+	for _, key := range contents.Keys {
+		keys = append(keys, tls.EncryptedClientHelloKey{Config: key.Config.Raw, PrivateKey: key.PrivateKey, SendAsRetry: true})
+	}
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	tlsListener := tls.NewListener(listener, &tls.Config{
+		EncryptedClientHelloKeys: keys,
+		NextProtos:               []string{"h2", "http/1.1"},
+		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			if hello.ServerName == testPublicName {
+				return &publicCertificate, nil
+			}
+			return &edgeCertificate, nil
+		},
+	})
+	go func() {
+		for {
+			conn, err := tlsListener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				conn.(*tls.Conn).Handshake()
+				conn.Read(make([]byte, 1))
+			}()
+		}
+	}()
+	return listener.Addr().String(), roots
+}
+
+// generate makes a key of the hybrid kem MLKEM768-X25519 (0x647a), the kem
+// of the edge's keys, and says so, as status does; --kem=x25519 makes an
+// X25519 key, the way back, and any other kem is refused with the file
+// unchanged.
+func TestGenerateMakesHybridKeysAndX25519OnRequest(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ech.yml")
+	output, err := runTestCommand(t, nil, "generate", "--file="+path, "--public-name="+testPublicName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents := testKeyFile(t, path)
+	if len(contents.Keys) != 1 || contents.Keys[0].Config.KemId != 0x647a || len(contents.Keys[0].Config.PublicKey) != 1216 {
+		t.Fatalf("generate made kem %#04x with a %d byte public key, want MLKEM768-X25519 (0x647a) with 1216 bytes", contents.Keys[0].Config.KemId, len(contents.Keys[0].Config.PublicKey))
+	}
+	if !strings.Contains(output, "kem 0x647a (mlkem768x25519)") {
+		t.Fatalf("generate %q does not name the kem", output)
+	}
+	assertNoPrivateKey(t, path, output)
+
+	output, err = runTestCommand(t, nil, "generate", "--file="+path, "--public-name="+testPublicName, "--kem=x25519")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents = testKeyFile(t, path)
+	if len(contents.Keys) != 2 || contents.Keys[1].Config.KemId != 0x0020 || len(contents.Keys[1].Config.PublicKey) != 32 || !strings.Contains(output, "kem 0x0020 (x25519)") {
+		t.Fatalf("generate --kem=x25519 made %+v: %q", contents.Keys[1].Config, output)
+	}
+	assertNoPrivateKey(t, path, output)
+
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kem := range []string{"p256", "mlkem768", "0x647a", ""} {
+		if _, err := runTestCommand(t, nil, "generate", "--file="+path, "--public-name="+testPublicName, "--kem="+kem); err == nil {
+			t.Fatalf("generate --kem=%q made a key", kem)
+		}
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("a refused generate changed the file: %v", err)
+	}
+
+	output, err = runTestCommand(t, nil, "status", "--file="+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range contents.Keys {
+		want := fmt.Sprintf("key %d: %s, accepted only, created 2026-12-01T10:00:00Z, kem %#04x (%s)", key.Config.ConfigId, testPublicName, key.Config.KemId, map[uint16]string{0x647a: "mlkem768x25519", 0x0020: "x25519"}[key.Config.KemId])
+		if !strings.Contains(output, want) {
+			t.Fatalf("status %q, want %q", output, want)
+		}
+	}
+}
+
+// The edge's switch from an X25519 key to the hybrid kem is a rotation:
+// generate adds the hybrid key, accepted only; probe --newest offers that
+// key, where a probe of the whole file offers the X25519 key, listed first,
+// which Go's client picks; publish --newest advertises the hybrid key and
+// retire --older removes the X25519 one, leaving a file the front loads with
+// the hybrid key alone. An X25519 key never advertised, as the first keys of
+// 2026-12-07 were, can go at once instead: retire --all, then generate.
+func TestKemSwitchFromX25519IsARotation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ech.yml")
+	clock := time.Date(2026, 12, 7, 17, 0, 0, 0, time.UTC)
+	run := func(roots *x509.CertPool, args ...string) string {
+		t.Helper()
+		var output bytes.Buffer
+		err := runCommand(context.Background(), args, &output, commandDependencies{
+			now:   func() time.Time { return clock },
+			roots: func() (*x509.CertPool, error) { return roots, nil },
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", args[0], err)
+		}
+		return output.String()
+	}
+	run(nil, "generate", "--file="+path, "--public-name="+testPublicName, "--kem=x25519")
+	x25519Id := testKeyFile(t, path).Keys[0].Config.ConfigId
+	clock = clock.Add(2 * 24 * time.Hour)
+	run(nil, "generate", "--file="+path, "--public-name="+testPublicName)
+	contents := testKeyFile(t, path)
+	hybridId := contents.Keys[1].Config.ConfigId
+	if contents.Keys[0].Config.KemId != 0x0020 || contents.Keys[1].Config.KemId != 0x647a || contents.Keys[0].Retry || contents.Keys[1].Retry {
+		t.Fatalf("after generate: %+v", contents.Keys)
+	}
+
+	edgeName := "api.ech-test.example"
+	address, roots := startTestProbeEdge(t, path, edgeName)
+	output := run(roots, "probe", "--file="+path, "--newest", "--address="+address, "--server-name="+edgeName)
+	if !strings.Contains(output, fmt.Sprintf("offering key %d (%s), kem 0x647a (mlkem768x25519)", hybridId, testPublicName)) || !strings.Contains(output, "accepted: ech true for "+edgeName) {
+		t.Fatalf("probe --newest %q, want the hybrid key accepted", output)
+	}
+	output = run(roots, "probe", "--file="+path, "--config-id="+strconv.Itoa(int(x25519Id)), "--address="+address, "--server-name="+edgeName)
+	if !strings.Contains(output, fmt.Sprintf("offering key %d (%s), kem 0x0020 (x25519)", x25519Id, testPublicName)) || !strings.Contains(output, "accepted: ech true for "+edgeName) {
+		t.Fatalf("probe --config-id %q, want the X25519 key accepted", output)
+	}
+	if output := run(roots, "probe", "--file="+path, "--address="+address, "--server-name="+edgeName); !strings.Contains(output, fmt.Sprintf("offering key %d ", x25519Id)) {
+		t.Fatalf("probe of the whole file %q, want the first key offered", output)
+	}
+	if _, err := runTestCommand(t, roots, "probe", "--file="+path, "--newest", "--config-id=1", "--address="+address, "--server-name="+edgeName); err == nil {
+		t.Fatal("probe took both selectors")
+	}
+
+	run(nil, "publish", "--file="+path, "--newest")
+	output = run(nil, "retire", "--file="+path, "--older")
+	contents = testKeyFile(t, path)
+	if len(contents.Keys) != 1 || contents.Keys[0].Config.ConfigId != hybridId || contents.Keys[0].Config.KemId != 0x647a || !contents.Keys[0].Retry || output != fmt.Sprintf("keys %d removed\n", x25519Id) {
+		t.Fatalf("after publish --newest and retire --older: %+v, %q", contents.Keys, output)
+	}
+
+	// a never advertised X25519 key goes at once
+	path = filepath.Join(t.TempDir(), "ech.yml")
+	run(nil, "generate", "--file="+path, "--public-name="+testPublicName, "--kem=x25519")
+	run(nil, "retire", "--file="+path, "--all")
+	run(nil, "generate", "--file="+path, "--public-name="+testPublicName)
+	contents = testKeyFile(t, path)
+	if len(contents.Keys) != 1 || contents.Keys[0].Config.KemId != 0x647a || contents.Keys[0].Retry || len(contents.PublicNames) != 1 {
+		t.Fatalf("after retire --all and generate: %+v", contents)
+	}
+}
+
+// The ECH enclave set (nginx/ech_split.go; sidecar DESIGN-MCP.md §51.10):
+// generate into ech/enclave.yml takes no config id of the edge's ech.yml
+// beside it, publish --newest --each-kem advertises the newest key of each
+// kem, the list offers the hybrid first and X25519 second (Q-AG-21), and
+// check loads it as a front does, even with no edge set.
+func TestEnclaveSetOffersTheHybridFirstWithItsOwnConfigIds(t *testing.T) {
+	vault := t.TempDir()
+	edgePath := filepath.Join(vault, "main", "ech", "ech.yml")
+	splitPath := filepath.Join(vault, "main", "ech", "enclave.yml")
+	output, err := runTestCommand(t, nil, "check", "--vault="+vault, "--env=main")
+	if err != nil || !strings.Contains(output, "the ECH split step stays off") {
+		t.Fatalf("a vault without either file: %q, %v", output, err)
+	}
+	for i := 0; i < 3; i += 1 {
+		if _, err := runTestCommand(t, nil, "generate", "--file="+edgePath, "--public-name="+testPublicName); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := runTestCommand(t, nil, "generate", "--file="+splitPath, "--public-name=mcp.bringyour.com", "--kem=x25519"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runTestCommand(t, nil, "publish", "--file="+splitPath, "--newest", "--each-kem"); err == nil || !strings.Contains(err.Error(), "no hybrid key") {
+		t.Fatalf("x25519 alone: %v, want the hybrid asked for", err)
+	}
+	if _, err := runTestCommand(t, nil, "generate", "--file="+splitPath, "--public-name=mcp.bringyour.com"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runTestCommand(t, nil, "publish", "--file="+splitPath, "--each-kem"); err == nil {
+		t.Fatal("--each-kem without --newest was taken")
+	}
+	output, err = runTestCommand(t, nil, "publish", "--file="+splitPath, "--newest", "--each-kem")
+	if err != nil || !strings.Contains(output, "kem mlkem768x25519, is advertised") || !strings.Contains(output, "kem x25519, is advertised") {
+		t.Fatalf("publish --each-kem: %q, %v", output, err)
+	}
+	assertNoPrivateKey(t, splitPath, output)
+
+	edgeIds := []uint8{}
+	for _, key := range testKeyFile(t, edgePath).Keys {
+		edgeIds = append(edgeIds, key.Config.ConfigId)
+	}
+	raw, err := os.ReadFile(splitPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents, err := nginx.ParseEchSplitKeyFile(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range contents.Keys {
+		for _, edgeId := range edgeIds {
+			if key.Config.ConfigId == edgeId {
+				t.Fatalf("enclave key %d takes an edge config id", edgeId)
+			}
+		}
+	}
+	keySet, err := nginx.NewEchSplitKeySet(contents)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configs, err := connect.ParseEchConfigList(keySet.ConfigList())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(configs) != 2 || configs[0].KemId != connect.EchKemMlkem768X25519 || configs[1].KemId != connect.EchKemX25519HkdfSha256 {
+		t.Fatal("the enclave list is not the hybrid then x25519")
+	}
+	output, err = runTestCommand(t, nil, "records", "--file="+splitPath, "--host=mcp.netx.ur.network")
+	if err != nil || !strings.Contains(output, keySet.EncodedConfigList()) {
+		t.Fatalf("records: %q, %v; want the hybrid-first list", output, err)
+	}
+
+	// check: the edge set without a certificate fails as before, so check
+	// the enclave set alone
+	if err := os.Remove(edgePath); err != nil {
+		t.Fatal(err)
+	}
+	output, err = runTestCommand(t, nil, "check", "--vault="+vault, "--env=main")
+	if err != nil || !strings.Contains(output, "enclave set: 2 keys, 2 advertised, for public names mcp.bringyour.com") {
+		t.Fatalf("check of the enclave set: %q, %v", output, err)
+	}
+	assertNoPrivateKey(t, splitPath, output)
 }

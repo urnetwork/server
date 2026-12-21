@@ -48,7 +48,15 @@ const (
 
 	ScopeMcpRead  = "mcp:read"
 	ScopeMcpFetch = "mcp:fetch"
+	// starts, stops and acknowledges for the network's MCP enclave, which
+	// is billed (sidecar DESIGN-MCP.md §51.7, §51.8)
+	ScopeMcpEnclave = "mcp:enclave"
 )
+
+// The resource a token is for when the authorization request names none: the
+// mcp server, the one resource this server issues tokens for. Kept equal to
+// mcp.McpResource (its test checks).
+var DefaultResource = "https://mcp.bringyour.com"
 
 // The scopes a client may request at the authorization server.
 func SupportedScopes() []string {
@@ -57,6 +65,7 @@ func SupportedScopes() []string {
 		ScopeOfflineAccess,
 		ScopeMcpRead,
 		ScopeMcpFetch,
+		ScopeMcpEnclave,
 	}
 }
 
@@ -66,6 +75,7 @@ func McpResourceScopes() []string {
 	return []string{
 		ScopeMcpRead,
 		ScopeMcpFetch,
+		ScopeMcpEnclave,
 	}
 }
 

@@ -26,10 +26,10 @@ func migrationPoolRoleSuperuserForTest(t testing.TB, ctx context.Context) bool {
 // migration. The transaction bound also accepts a superuser before its migration.
 func migrationCurrentSuffixExpectedPresenceForTest(artifact migrationArtifact, head int, poolRoleSuperuser bool) bool {
 	switch artifact.requiredVersion {
-	case deletedNetworkBackfillMigrationContract.artifact.requiredVersion:
-		return deletedNetworkMigrationContract.artifact.requiredVersion <= head
-	case networkFounderCutoffMigrationContract.artifact.requiredVersion:
-		return networkFounderMigrationContract.artifact.requiredVersion <= head
+	case deletedNetworkBackfillMigrationContract().artifact.requiredVersion:
+		return deletedNetworkMigrationContract().artifact.requiredVersion <= head
+	case networkFounderCutoffMigrationContract().artifact.requiredVersion:
+		return networkFounderMigrationContract().artifact.requiredVersion <= head
 	}
 	return artifact.requiredVersion <= head || poolRoleSuperuser &&
 		artifact.requiredVersion == server.CodeMigrationVersion(server.ApplicationTransactionTimeoutMigrationId)
@@ -70,7 +70,7 @@ func TestMigrationCurrentSuffixTransactionBoundRoleExpectations(t *testing.T) {
 			if got := migrationCurrentSuffixExpectedPresenceForTest(artifact, head, superuser); got != want {
 				t.Fatalf("transaction-bound role=%t head=%d present=%t want=%t", superuser, head, got, want)
 			}
-			for _, other := range migrationCurrentSuffixContracts {
+			for _, other := range migrationCurrentSuffixContracts() {
 				if other.artifact.requiredVersion == version {
 					continue
 				}

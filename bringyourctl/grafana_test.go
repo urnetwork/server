@@ -43,6 +43,9 @@ func newGrafanaAlertingFake(t *testing.T) *httptest.Server {
 			response.WriteHeader(http.StatusAccepted)
 		case request.Method == http.MethodPost && strings.HasSuffix(request.URL.Path, "/test"):
 			_, _ = io.WriteString(response, `{"status":"failure","duration":"2s","error":"Post \"https://hooks.slack.example/services/T0/B0/`+grafanaTestWebhookSecret+`\": i/o timeout"}`)
+		case request.Method == http.MethodGet && request.URL.Path == "/api/admin/settings":
+			// a Grafana without an [smtp] section: Grafana's default
+			_, _ = io.WriteString(response, `{"smtp":{"enabled":"false","host":"localhost:25"}}`)
 		default:
 			response.WriteHeader(http.StatusNotFound)
 		}
@@ -51,17 +54,18 @@ func newGrafanaAlertingFake(t *testing.T) *httptest.Server {
 	return server
 }
 
-// The commands print routing names and verdicts, never the webhook. An absent
-// existing main integration fails closed instead of printing routing success.
+// The commands print routing names and verdicts, never the webhook. Without
+// a webhook the default receiver is left as it is, with a warning when it
+// reaches no one.
 func TestGrafanaAlertingCommandsNeverPrintTheWebhook(t *testing.T) {
 	webhookUrl := "https://hooks.slack.example/services/T0/B0/" + grafanaTestWebhookSecret
 
-	var refused bytes.Buffer
-	if err := grafanaReconcileAlerting(context.Background(), &refused, newGrafanaAlertingFake(t).URL, "secret", grafana.AlertRoutingSettings{}); err == nil {
-		t.Fatal("unconfigured existing receiver was accepted")
+	var unreached bytes.Buffer
+	if err := grafanaReconcileAlerting(context.Background(), &unreached, newGrafanaAlertingFake(t).URL, "secret", grafana.AlertRoutingSettings{}); err != nil {
+		t.Fatal(err)
 	}
-	if refused.Len() != 0 {
-		t.Fatalf("unconfigured-receiver output = %q", refused.String())
+	if !strings.Contains(unreached.String(), "WARNING: the default receiver empty has no integrations") {
+		t.Fatalf("no-webhook output = %q", unreached.String())
 	}
 
 	grafanaUrl := newGrafanaAlertingFake(t).URL
@@ -91,7 +95,7 @@ func TestGrafanaAlertingCommandsNeverPrintTheWebhook(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "i/o timeout") {
 		t.Fatalf("test-alert error = %v", err)
 	}
-	for _, output := range []string{refused.String(), configured.String(), watched.String(), tested.String(), err.Error()} {
+	for _, output := range []string{unreached.String(), configured.String(), watched.String(), tested.String(), err.Error()} {
 		if strings.Contains(output, grafanaTestWebhookSecret) || strings.Contains(output, "hooks.slack.example") || strings.Contains(output, "heartbeat.example") {
 			t.Fatalf("output quotes the webhook or the heartbeat: %q", output)
 		}

@@ -22,10 +22,10 @@ func TestProductUpdates(t *testing.T) {
 
 		fakeUserId := server.NewId()
 
-		productUpdates, marketingSuppressed, country, userEmails := GetProductUpdateUserEmailsForUser(ctx, fakeUserId)
+		productUpdates, marketingSuppressed, noMarketing, userEmails := GetProductUpdateUserEmailsForUser(ctx, fakeUserId)
 		connect.AssertEqual(t, productUpdates, false)
 		connect.AssertEqual(t, marketingSuppressed, false)
-		connect.AssertEqual(t, country, "")
+		connect.AssertEqual(t, noMarketing, false)
 		connect.AssertEqual(t, len(userEmails), 0)
 
 		connect.AssertEqual(t, len(ListProductUpdatesInitialSyncUserIds(ctx, nil, server.Id{}, 10)), 0)
@@ -61,9 +61,9 @@ func TestProductUpdatesHonorMarketingSuppression(t *testing.T) {
 
 		expect := func(label string, productUpdates bool, suppressed bool, reason string) {
 			t.Helper()
-			readProductUpdates, readSuppressed, country, userEmails := GetProductUpdateUserEmailsForUser(ctx, userId)
-			if readProductUpdates != productUpdates || readSuppressed != suppressed || country != "" || len(userEmails) != 1 || userEmails[0] != email {
-				t.Fatalf("%s: sync read (%t, %t, %q, %d logins), want (%t, %t, \"\", 1)", label, readProductUpdates, readSuppressed, country, len(userEmails), productUpdates, suppressed)
+			readProductUpdates, readSuppressed, noMarketing, userEmails := GetProductUpdateUserEmailsForUser(ctx, userId)
+			if readProductUpdates != productUpdates || readSuppressed != suppressed || noMarketing || len(userEmails) != 1 || userEmails[0] != email {
+				t.Fatalf("%s: sync read (%t, %t, %t, %d logins), want (%t, %t, false, 1)", label, readProductUpdates, readSuppressed, noMarketing, len(userEmails), productUpdates, suppressed)
 			}
 			state := GetNetworkMailState(ctx, networkId)
 			if (state.SuppressedAt != nil) != suppressed || state.SuppressedReason != reason {
@@ -171,10 +171,14 @@ func TestProductUpdatesHonorMarketingSuppression(t *testing.T) {
 	})
 }
 
-// The product-updates queries leave out a network whose sign-up country gets
-// no marketing: the initial sync would add neither list, the per-user sync
-// reads the country, and the mirror's listing pages through exactly those
-// networks. A network without an onboarding row has no country and stays in.
+// The product-updates queries leave out a network whose sign-up kept the
+// no-marketing outcome: the initial sync would add neither list, the per-user
+// sync reads the bit, and the mirror's listing pages through exactly those
+// networks. A network without an onboarding row, or whose sign-up country was
+// unknown, kept no outcome and stays in. A row the release before wrote keeps
+// a country and no outcome, which the list of no-marketing countries reads
+// until the country is replaced; the kept outcome needs no list (owner,
+// 2026-12-10: "Rule outcomes only").
 func TestProductUpdatesLeaveOutNoMarketingCountries(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -191,7 +195,8 @@ func TestProductUpdatesLeaveOutNoMarketingCountries(t *testing.T) {
 			f.email = Testing_CreateNetwork(ctx, f.networkId, name, f.userId)
 			AccountPreferencesSetForNetwork(ctx, f.networkId, true)
 			if onboardingRow {
-				CreateNetworkOnboarding(ctx, &NetworkOnboarding{NetworkId: f.networkId, CreatedAt: now, Email: true, Country: country})
+				outcomes, tier := MailOutcomesForCountry(country)
+				CreateNetworkOnboarding(ctx, &NetworkOnboarding{NetworkId: f.networkId, CreatedAt: now, Email: true, Outcomes: outcomes, PriceTier: tier})
 			}
 			return f
 		}
@@ -199,16 +204,23 @@ func TestProductUpdatesLeaveOutNoMarketingCountries(t *testing.T) {
 		syria := create("synthetic-country-b", "SY", true)
 		unitedStates := create("synthetic-country-c", "US", true)
 		withoutRow := create("synthetic-country-d", "", false)
+		unknown := create("synthetic-country-e", "", true)
+		// a sign-up in Cuba as the release before kept it: the country and
+		// no outcome
+		cuba := create("synthetic-country-f", "", false)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_onboarding (network_id, created_at, email, country) VALUES ($1, $2, true, 'CU')`, cuba.networkId, now))
+		})
 		noMarketingCountries := []string{"IR", "SY", "CU", "KP"}
 
-		for f, want := range map[fixture]string{iran: "IR", syria: "SY", unitedStates: "US", withoutRow: ""} {
-			if _, _, country, _ := GetProductUpdateUserEmailsForUser(ctx, f.userId); country != want {
-				t.Fatalf("the sync read country %q, want %q", country, want)
+		for f, want := range map[fixture]bool{iran: true, syria: true, unitedStates: false, withoutRow: false, unknown: false, cuba: true} {
+			if _, _, noMarketing, _ := GetProductUpdateUserEmailsForUser(ctx, f.userId); noMarketing != want {
+				t.Fatalf("%s: the sync read no-marketing %t, want %t", f.email, noMarketing, want)
 			}
 		}
 
 		listed := ListProductUpdatesInitialSyncUserIds(ctx, noMarketingCountries, server.Id{}, 100)
-		for _, f := range []fixture{iran, syria} {
+		for _, f := range []fixture{iran, syria, cuba} {
 			pending := GetProductUpdatesInitialSyncUser(ctx, f.userId, noMarketingCountries)
 			if 0 < len(pending.Logins) {
 				t.Fatal("the initial sync would add a no-marketing country's login to network_users")
@@ -220,43 +232,51 @@ func TestProductUpdatesLeaveOutNoMarketingCountries(t *testing.T) {
 				t.Fatal("the initial sync listed a no-marketing country's user")
 			}
 		}
-		for _, f := range []fixture{unitedStates, withoutRow} {
+		for _, f := range []fixture{unitedStates, withoutRow, unknown} {
 			pending := GetProductUpdatesInitialSyncUser(ctx, f.userId, noMarketingCountries)
 			if len(pending.Logins) != 1 || pending.Logins[0].Email != f.email || len(pending.NetworkIds) != 1 || pending.NetworkIds[0] != f.networkId || !slices.Contains(listed, f.userId) {
 				t.Fatal("the initial sync left out a login whose country gets marketing")
 			}
 		}
-		// without a list every subscribed login is added, as before
-		if GetProductUpdatesInitialSyncUser(ctx, iran.userId, nil).Empty() || !slices.Contains(ListProductUpdatesInitialSyncUserIds(ctx, nil, server.Id{}, 100), iran.userId) {
-			t.Fatal("no list left out a login")
-		}
-		if GetProductUpdatesInitialSyncUser(ctx, iran.userId, []string{}).Empty() {
-			t.Fatal("an empty list left out a login")
+		// without a list the kept outcome still leaves a login out; the
+		// release before's row, read by its country, is added, as before
+		for _, list := range [][]string{nil, {}} {
+			if !GetProductUpdatesInitialSyncUser(ctx, iran.userId, list).Empty() || slices.Contains(ListProductUpdatesInitialSyncUserIds(ctx, list, server.Id{}, 100), iran.userId) {
+				t.Fatal("no list added a login whose sign-up kept the no-marketing outcome")
+			}
+			if GetProductUpdatesInitialSyncUser(ctx, cuba.userId, list).Empty() {
+				t.Fatal("no list left out the release before's row")
+			}
 		}
 
 		// the mirror's listing, one network a page
-		want := map[server.Id]server.Id{iran.networkId: iran.userId, syria.networkId: syria.userId}
-		got := map[server.Id]server.Id{}
-		var after *server.Id
-		for pages := 0; ; pages += 1 {
-			if 3 < pages {
-				t.Fatal("the listing did not end")
+		listing := func(countries []string) map[server.Id]server.Id {
+			got := map[server.Id]server.Id{}
+			var after *server.Id
+			for pages := 0; ; pages += 1 {
+				if 5 < pages {
+					t.Fatal("the listing did not end")
+				}
+				admins := ListNoMarketingCountryNetworkAdmins(ctx, countries, after, 1)
+				if len(admins) == 0 {
+					break
+				}
+				if len(admins) != 1 {
+					t.Fatal("a page held more than its limit", len(admins))
+				}
+				got[admins[0].NetworkId] = admins[0].AdminUserId
+				after = &admins[0].NetworkId
 			}
-			admins := ListNoMarketingCountryNetworkAdmins(ctx, noMarketingCountries, after, 1)
-			if len(admins) == 0 {
-				break
-			}
-			if len(admins) != 1 {
-				t.Fatal("a page held more than its limit", len(admins))
-			}
-			got[admins[0].NetworkId] = admins[0].AdminUserId
-			after = &admins[0].NetworkId
+			return got
 		}
-		if len(got) != len(want) || got[iran.networkId] != iran.userId || got[syria.networkId] != syria.userId {
+		got := listing(noMarketingCountries)
+		if len(got) != 3 || got[iran.networkId] != iran.userId || got[syria.networkId] != syria.userId || got[cuba.networkId] != cuba.userId {
 			t.Fatal("the listing", got)
 		}
-		if admins := ListNoMarketingCountryNetworkAdmins(ctx, nil, nil, 10); len(admins) != 0 {
-			t.Fatal("no list listed networks", len(admins))
+		// without a list, the kept outcomes alone
+		got = listing(nil)
+		if len(got) != 2 || got[iran.networkId] != iran.userId || got[syria.networkId] != syria.userId {
+			t.Fatal("the listing without a list", got)
 		}
 	})
 }

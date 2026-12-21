@@ -36,6 +36,7 @@ import (
 	// "github.com/urnetwork/server/controller"
 
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/platformauth"
 	"github.com/urnetwork/server/session"
 )
 
@@ -527,6 +528,7 @@ func DefaultConnectHandlerSettings() *ConnectHandlerSettings {
 		// rolling Connect-first / LB-second migration has no compatibility hole.
 		ListenDnsPort:               4053,
 		ListenDnsCompatibilityPorts: []int{8053},
+		DnsTlds:                     connect.DefaultDnsListenerTlds(),
 		ListenerRestartInitialDelay: 100 * time.Millisecond,
 		ListenerRestartMaxDelay:     5 * time.Second,
 		EnableProxyProtocol:         true,
@@ -565,6 +567,9 @@ type ConnectHandlerSettings struct {
 	// lease runs under, so a test can order a cancellation before the lease.
 	testingBeforeAuthorizationLease func(context.Context, *session.ByJwt)
 	testingAfterAuthorizationLease  func(*session.ByJwt, *session.AuthorizationLease)
+	// Nil outside package tests. Runs last as a registered connection's handler
+	// returns, after its authority is retired and the connection unregistered.
+	testingConnectionEnded func(clientId server.Id)
 	// Accepts the custom H1+ carrier (connect/H1PLUS.md) in addition to
 	// WebSocket. On by default; false opts out, and clients fall back to
 	// WebSocket.
@@ -598,6 +603,14 @@ type ConnectHandlerSettings struct {
 	ListenH3Port                int
 	ListenDnsPort               int
 	ListenDnsCompatibilityPorts []int
+	// The tlds the h3dns listener decodes (decode53), each ending in ".".
+	// The first names a reply to a client the listener has no query from, so
+	// it must be one every client decodes. The default is
+	// connect.DefaultDnsListenerTlds: the legacy tld, which every client
+	// build decodes and an old one alone encodes with, then
+	// connect.WhodisDnsTld, which a new one encodes with. Drop the legacy
+	// tld only once no client build before connect.WhodisDnsTld is left.
+	DnsTlds                     [][]byte
 	ListenerRestartInitialDelay time.Duration
 	ListenerRestartMaxDelay     time.Duration
 	EnableProxyProtocol         bool
@@ -993,6 +1006,10 @@ type ConnectHandler struct {
 	handlerId server.Id
 	exchange  *Exchange
 	settings  *ConnectHandlerSettings
+
+	// the platform's post-quantum signer (platform_auth.go); nil, outside a
+	// connect process that serves the public names, signs nothing
+	platformAuthSigner atomic.Pointer[platformauth.Signer]
 
 	transportTls               *server.TransportTls
 	serviceTransitionTime      time.Time
@@ -1628,12 +1645,15 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 		glog.Infof("[t]rate limit init err = %s\n", err)
 		return
 	}
-	err, disconnect := rateLimit.Connect()
+	// an address over a limit is answered at once, with the wait until its
+	// budget frees (writeConnectH1RateLimitRefusal)
+	err, disconnect := rateLimit.Admit()
 	defer disconnect()
 	noteConnectRateLimitOpen(connectTransportH1, rateLimit.OpenErr())
 	if authCtx.Err() != nil {
 		if connectRequestCanceled(authCtx) {
-			// the client left during the delay; no one reads an answer
+			// the client left while its counters were charged; no one reads
+			// an answer
 			h1Observation.result = connectH1ResultClientCanceled
 			return
 		}
@@ -1643,8 +1663,10 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		h1Observation.result = connectH1ResultRateLimit
-		if glog.V(1) {
-			glog.Infof("[t]rate limit err = %s\n", err)
+		var limitErr *server.ConnectionRateLimitError
+		if errors.As(err, &limitErr) {
+			noteConnectRateLimitRefusal(connectTransportH1, limitErr)
+			writeConnectH1RateLimitRefusal(w, limitErr)
 		}
 		return
 	}
@@ -1689,7 +1711,10 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 					ResidentMoveVersion: residentMoveVersionFromHeader(r.Header.Get(HeaderResidentMoveVersion)),
 				}, transportVersion
 			} else {
-				glog.Infof("[c]Bad header X-UR-InstanceId: %s\n", headerInstanceId)
+				// Never the value: it is what a client sent, and an id written a
+				// little wrong (a digit too many, no dashes and a stray byte) is
+				// still the client's id but no scrubber recognizes it.
+				glog.Infof("[c]bad header X-UR-InstanceId (%d bytes)\n", len(headerInstanceId))
 			}
 		}
 
@@ -1732,6 +1757,9 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 	// decided once for either carrier, so a later switch of the Redis control
 	// leaves this connection's wire as it is
 	upgradeResponseHeader := connectH1TransportDelayResponseHeader(self.acceptTransportDelay(), auth != nil, r)
+	// a client with post quantum on asks for the platform's proof, which the
+	// 101 carries (platform_auth.go)
+	upgradeResponseHeader = self.platformAuthUpgradeHeader(r, upgradeResponseHeader)
 	// After a 101 that accepted the header, ws stamps and strips it on every
 	// message, the out-of-band closes and keepalives included. The peer conn
 	// only stamps and echoes and publishes nothing, so it needs no client id,
@@ -1860,7 +1888,12 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 		// Auth failures are client-driven and unbounded in rate, so they are
 		// counted in the jwt package rather than logged per occurrence.
 		var err error
-		byJwt, err = session.ParseByJwtForAudience(authCtx, auth.ByJwt, session.ByJwtAudienceConnect)
+		// the token is counted by the app its auth declares
+		// (urnetwork_auth_jwt_app_verifications_total)
+		verificationCtx := session.WithVerificationClientInfo(authCtx, func() session.ClientInfo {
+			return session.ParseClientInfo(auth.ClientInfo, auth.AppVersion)
+		})
+		byJwt, err = session.ParseByJwtForAudience(verificationCtx, auth.ByJwt, session.ByJwtAudienceConnect)
 		if err != nil {
 			h1Observation.result = connectH1ResultJwtRefused
 			if glog.V(1) {
@@ -1932,12 +1965,10 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 		handleCancel()
 	})
 	self.exchange.registerConnectionAuthorizationClose(connectionId, closeAuthorization)
+	if self.settings.testingConnectionEnded != nil {
+		defer self.settings.testingConnectionEnded(clientId)
+	}
 	defer self.exchange.unregisterConnection(clientId, connectionId)
-	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = session.RetireConnectionAuthority(ctx, clientId, connectionId)
-	}()
 	if self.settings.testingBeforeAuthorizationLease != nil {
 		self.settings.testingBeforeAuthorizationLease(handleCtx, byJwt)
 	}
@@ -1957,6 +1988,8 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 	if self.settings.testingAfterAuthorizationLease != nil {
 		self.settings.testingAfterAuthorizationLease(byJwt, lease)
 	}
+	// the lease publishes the connection's authority; its Close stops the
+	// renewals and then retires it (session.StartConnectionAuthorizationLease)
 	defer lease.Close()
 	if self.exchange.keyEventSubscriber != nil {
 		remove := self.exchange.keyEventSubscriber.AddSessionListener(byJwt.NetworkId, lease.Recheck, nil)
@@ -2058,6 +2091,8 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 				handleCtx,
 				byJwt.NetworkId,
 				clientId,
+				observation.ClientInfo.AppVersion,
+				clientAddress,
 				connectTransportH1,
 				&self.settings.ProviderIntentCheckSettings,
 				self.exchange.timerSweep,
@@ -2079,6 +2114,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 			clientAddress,
 			ipFamilyIntent,
 			auth.AppVersion,
+			provideIntent,
 			self.handlerId,
 			self.connectionReconcile,
 			announceTimeout,
@@ -2493,17 +2529,25 @@ func (self *ConnectHandler) listenH3Dns(
 			if self.settings.EnableProxyProtocol {
 				packetConn = NewPpPacketConn(packetConn, DefaultWarpPpSettings())
 			}
-			ptSettings := connect.DefaultPacketTranslationSettings()
-			// FIXME read from config
-			ptSettings.DnsTlds = [][]byte{[]byte("ur.xyz.")}
 			return connect.NewPacketTranslation(
 				self.ctx,
 				connect.PacketTranslationModeDecode53,
 				packetConn,
-				ptSettings,
+				h3DnsTranslationSettings(self.settings),
 			)
 		},
 	)
+}
+
+// The decode53 translation settings of the h3dns listener: the settings'
+// tlds, or connect.DefaultDnsListenerTlds when they name none.
+func h3DnsTranslationSettings(settings *ConnectHandlerSettings) *connect.PacketTranslationSettings {
+	ptSettings := connect.DefaultPacketTranslationSettings()
+	ptSettings.DnsTlds = settings.DnsTlds
+	if len(ptSettings.DnsTlds) == 0 {
+		ptSettings.DnsTlds = connect.DefaultDnsListenerTlds()
+	}
+	return ptSettings
 }
 
 func (self *ConnectHandler) listenQuic(
@@ -2885,6 +2929,9 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 	if err := AwaitQuicHandshake(authCtx, conn); err != nil {
 		return err
 	}
+	// a client with post quantum on asks for the platform's proof on a
+	// stream of its own (platform_auth.go)
+	self.servePlatformAuthQuic(conn, carrier)
 
 	rateLimit, err := NewConnectionRateLimit(
 		authCtx,
@@ -2900,13 +2947,16 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 	defer disconnect()
 	noteConnectRateLimitOpen(connectTransportH3, rateLimit.OpenErr())
 	if err != nil {
-		glog.Infof("[t]rate limit err = %s\n", err)
 		var limitErr *server.ConnectionRateLimitError
 		if errors.As(err, &limitErr) {
+			noteConnectRateLimitRefusal(connectTransportH3, limitErr)
 			// at once, with the code the front's connection cap closes with: a
 			// client waits on it before its next dial, where one kept waiting
 			// for its auth answer only times out and holds this connection
 			_ = conn.CloseWithError(frontQuicErrorCodeRateLimited, "too many connections")
+		} else if glog.V(1) {
+			// the connection ended while its counters were charged
+			glog.Infof("[t]rate limit err = %s\n", err)
 		}
 		return err
 	}
@@ -2942,6 +2992,11 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 	var refusalErr error
 	refusalAppVersion := ""
 	defer func() {
+		if connectionRegistered && self.settings.testingConnectionEnded != nil {
+			self.settings.testingConnectionEnded(clientId)
+		}
+	}()
+	defer func() {
 		if lease != nil {
 			lease.Close()
 		}
@@ -2973,8 +3028,13 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 				return errConnectKeyExchange
 			}
 			var authErr error
+			// the token is counted by the app its auth declares
+			// (urnetwork_auth_jwt_app_verifications_total)
+			verifiedClientInfo := clientInfo
 			byJwt, authErr = session.ParseByJwtForAudience(
-				authCtx,
+				session.WithVerificationClientInfo(authCtx, func() session.ClientInfo {
+					return verifiedClientInfo
+				}),
 				auth.ByJwt,
 				session.ByJwtAudienceConnect,
 			)
@@ -3064,12 +3124,9 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 	if self.settings.testingAfterAuthorizationLease != nil {
 		self.settings.testingAfterAuthorizationLease(byJwt, lease)
 	}
+	// the lease publishes the connection's authority; its Close stops the
+	// renewals and then retires it (session.StartConnectionAuthorizationLease)
 	defer lease.Close()
-	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = session.RetireConnectionAuthority(ctx, clientId, connectionId)
-	}()
 	if self.exchange.keyEventSubscriber != nil {
 		remove := self.exchange.keyEventSubscriber.AddSessionListener(byJwt.NetworkId, lease.Recheck, nil)
 		defer remove()
@@ -3104,6 +3161,8 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 				handleCtx,
 				byJwt.NetworkId,
 				clientId,
+				observation.ClientInfo.AppVersion,
+				clientAddress,
 				connectTransportH3,
 				&self.settings.ProviderIntentCheckSettings,
 				self.exchange.timerSweep,
@@ -3122,6 +3181,7 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 			clientAddress,
 			ipFamilyIntent,
 			appVersion,
+			provideIntent,
 			self.handlerId,
 			self.connectionReconcile,
 			announceTimeout,

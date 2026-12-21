@@ -397,6 +397,8 @@ func TestConnectionAnnounceMeasurementPublishersShareOneBatch(t *testing.T) {
 				settings: settings, testConfig: V0TestConfig(),
 				measurementWake:     make(chan struct{}, 1),
 				measurementSnapshot: connectionMeasurements{connectionId: connectionId},
+				// only a provider's connection is measured (owner, 2026-12-10)
+				providing: true,
 			}
 			announce.measurementPublishedForTest = func(measurements connectionMeasurements) {
 				published <- measurements

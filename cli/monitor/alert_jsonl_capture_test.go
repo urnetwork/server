@@ -216,6 +216,18 @@ func runJsonlQualificationCapture(t *testing.T, mode string) jsonlQualificationC
 	return result
 }
 
+// The child's command stderr without its scrubber's notice: the fixture home
+// has no log id key, so the scrubber first says once that it drops
+// identifiers rather than hashing them (46f1c45e5).
+func jsonlCommandStderr(result jsonlQualificationCapture) string {
+	commandStderr := string(result.commandStderr)
+	if notice, rest, ok := strings.Cut(commandStderr, "\n"); ok && strings.HasPrefix(notice, "[scrub]no log id key (") &&
+		strings.HasSuffix(notice, "): identifiers are dropped from this process's logs, not hashed") {
+		return rest
+	}
+	return commandStderr
+}
+
 func assertJsonlQualificationCapture(t *testing.T, mode string, result jsonlQualificationCapture) {
 	t.Helper()
 	var expected bytes.Buffer
@@ -232,8 +244,9 @@ func assertJsonlQualificationCapture(t *testing.T, mode string, result jsonlQual
 		expectedExit = 1
 		expectedDiagnostic += " synthetic failure peer [scrubbed]\n"
 	}
-	if result.exitCode != expectedExit || !bytes.Equal(result.stdout, expectedBytes) || string(result.commandStderr) != expectedDiagnostic {
-		t.Fatalf("coupled privacy/capture mismatch mode=%s exit=%d expected_exit=%d stdout_bytes=%d expected_bytes=%d stderr_matches=%t", mode, result.exitCode, expectedExit, len(result.stdout), len(expectedBytes), string(result.commandStderr) == expectedDiagnostic)
+	commandStderr := jsonlCommandStderr(result)
+	if result.exitCode != expectedExit || !bytes.Equal(result.stdout, expectedBytes) || commandStderr != expectedDiagnostic {
+		t.Fatalf("coupled privacy/capture mismatch mode=%s exit=%d expected_exit=%d stdout_bytes=%d expected_bytes=%d stderr_matches=%t", mode, result.exitCode, expectedExit, len(result.stdout), len(expectedBytes), commandStderr == expectedDiagnostic)
 	}
 	for _, address := range []string{"192.0.2.23", "2001:db8::7"} {
 		if bytes.Contains(result.stdout, []byte(address)) || bytes.Contains(result.stderr, []byte(address)) {
@@ -291,7 +304,7 @@ func TestJsonlCoupledFailedCommandDrainsBothDescriptors(t *testing.T) {
 
 func TestJsonlCoupledEmptyStreamCannotSupplyHealthEvidence(t *testing.T) {
 	result := runJsonlQualificationCapture(t, "empty")
-	if result.exitCode != 0 || len(result.stdout) != 0 || len(result.commandStderr) != 0 {
+	if result.exitCode != 0 || len(result.stdout) != 0 || jsonlCommandStderr(result) != "" {
 		t.Fatal("empty synthetic execution unexpectedly emitted source bytes")
 	}
 }

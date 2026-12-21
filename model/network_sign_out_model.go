@@ -62,8 +62,9 @@ const networkSignOutDigestVersion = "urnetwork network sign-out-all v1"
 const NetworkSignOutMaxRemovedClients = RemoveNetworkClientsBatchCount
 
 // After the commit, the session cleanup runs at most this many batches of
-// sessionCleanupBatchSize clients; the maintenance task finishes any rest.
-const networkSignOutCleanupBatchLimit = 100
+// sessionCleanupBatchSize clients, 12,800 clients as before the batch shrank
+// from 128 to 16; the maintenance task finishes any rest.
+const networkSignOutCleanupBatchLimit = 800
 
 var ErrNetworkSignOutNotFound = errors.New("network sign-out-all: no such network, or it has no admin user")
 

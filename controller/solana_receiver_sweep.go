@@ -45,7 +45,9 @@ package controller
 // leg stops (a call cap, a budget, a failure, a panic in one transaction's
 // step), so one failed transaction never restarts the read; it is read again
 // first on the next run. A panic is that transaction's error event
-// (paymentReconcileRun.isolatePurchase), and the store's other legs go on.
+// (paymentReconcileRun.isolatePurchase), and the store's other legs go on. A
+// read that failed transiently is sent once more first
+// (paymentReconcileLegRpc), the retry one of the leg's calls.
 
 import (
 	"context"
@@ -79,7 +81,8 @@ type SolanaReceiverSweepSettings struct {
 	// acted on, since an older transaction would be passed over for good.
 	MaxPages int
 	// The RPC calls the leg takes from the Solana store's budget in one run,
-	// so a backlog never starves the other legs; the next run goes on.
+	// so a backlog never starves the other legs; the next run goes on. A
+	// read's retry (payment_reconcile_retry.go) is one of them.
 	MaxCallsPerRun int
 	// The lookup of a Shopify order's Solana Pay payment
 	// (solana_shopify_order.go).
@@ -193,7 +196,6 @@ func reconcileSolanaReceivers(run *paymentReconcileRun) {
 	if settings == nil {
 		settings = DefaultSolanaReceiverSweepSettings()
 	}
-	rpc := solanaChainRpcFor(rpcUrl)
 	lookups := solanaChainLookupsFor(run)
 	storeDetailValues := run.storeDetail(store)
 
@@ -209,6 +211,17 @@ func reconcileSolanaReceivers(run *paymentReconcileRun) {
 		callCount += 1
 		return true
 	}
+	// a read's retry is one of the leg's calls too; a retry the cap refuses
+	// leaves the read's failure and marks nothing, as a retry the budget
+	// refuses does (payment_reconcile_retry.go)
+	retrySpend := func() bool {
+		if settings.MaxCallsPerRun <= callCount || !run.spend(store) {
+			return false
+		}
+		callCount += 1
+		return true
+	}
+	rpc := newPaymentReconcileLegRpc(run, store, solanaChainRpcFor(rpcUrl), retrySpend)
 	fail := func(evidence string, err error) {
 		run.record(store, model.PaymentReconcileActionError, nil, evidence, map[string]any{
 			"error": err.Error(),

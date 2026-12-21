@@ -1062,11 +1062,11 @@ func TestCryptoUsdcAdapterLinksASolanaIntent(t *testing.T) {
 	var created *model.CryptoPaymentIntent
 	var createdPrice float64
 	previous := cryptoCreateLinkedSolanaIntent
-	cryptoCreateLinkedSolanaIntent = func(ctx context.Context, intent *model.CryptoPaymentIntent, priceUsd float64) error {
+	cryptoCreateLinkedSolanaIntent = func(ctx context.Context, intent *model.CryptoPaymentIntent, priceUsd float64, reuse *model.CryptoPaymentIntentReuse) (*model.CryptoPaymentIntent, error) {
 		created = intent
 		createdPrice = priceUsd
 		intent.AmountAtomic = model.SolanaUsdToMicro(priceUsd) + 202
-		return nil
+		return nil, nil
 	}
 	t.Cleanup(func() { cryptoCreateLinkedSolanaIntent = previous })
 

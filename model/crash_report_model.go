@@ -70,6 +70,11 @@ type CrashReportSettings struct {
 	MaxTokenLength      int
 	MaxBinaryNameLength int
 	MaxReasonLength     int
+	// how far back a report being stored is looked for under the days before
+	// its own (StoreCrashReport): a resend that crossed midnight (utc) finds
+	// the copy its first send stored. Each day back is one list of the store
+	// per report. Non-positive looks under the report's own day only.
+	ResendLookback time.Duration
 }
 
 // A new value on every call.
@@ -84,6 +89,10 @@ func DefaultCrashReportSettings() *CrashReportSettings {
 		MaxTokenLength:       64,
 		MaxBinaryNameLength:  128,
 		MaxReasonLength:      200,
+		// the day before: a resend comes seconds after its first send. The
+		// sdk's resend at its next start can be later, and is stored again
+		// under its own day
+		ResendLookback: 24 * time.Hour,
 	}
 }
 
@@ -400,9 +409,29 @@ func CrashReportKey(store server.BlobStore, storedDay string, platform string, r
 }
 
 // Stores one normalized report, once: a report already stored under its id
-// (an upload retried) is left as it is. Returns whether it was stored now.
-func StoreCrashReport(ctx context.Context, store server.BlobStore, report *CrashReport, now time.Time) (bool, error) {
+// (an upload retried) is left as it is. Returns whether it was stored now. A
+// report under another id is another report. Two copies of one report stored
+// at once on one day are stored once (PutIfAbsent); two that straddle
+// midnight at once can each store it under its own day, a duplicate of a
+// diagnostic that no invariant counts.
+func StoreCrashReport(ctx context.Context, store server.BlobStore, report *CrashReport, settings *CrashReportSettings, now time.Time) (bool, error) {
 	storedDay := now.UTC().Format(crashReportDayLayout)
+	// the days before the report's own that a resend of it reaches back to
+	// (ResendLookback): its first send stored it under one of them when the
+	// two straddle midnight
+	today := now.UTC().Truncate(24 * time.Hour)
+	for day := now.UTC().Add(-settings.ResendLookback).Truncate(24 * time.Hour); day.Before(today); day = day.Add(24 * time.Hour) {
+		key := CrashReportKey(store, day.Format(crashReportDayLayout), report.Platform, report.ReportId)
+		objects, err := store.List(ctx, key)
+		if err != nil {
+			return false, err
+		}
+		for _, object := range objects {
+			if object.Key == key {
+				return false, nil
+			}
+		}
+	}
 	content, err := json.Marshal(&StoredCrashReport{StoredDay: storedDay, Report: report})
 	if err != nil {
 		return false, err
@@ -420,8 +449,8 @@ func StoreCrashReport(ctx context.Context, store server.BlobStore, report *Crash
 	if err != nil {
 		return false, err
 	}
-	// a report retried on another day is stored again under that day; the
-	// day's own retries are kept once
+	// the day's own retries are kept once; a report retried later than
+	// ResendLookback is stored again under its day
 	return store.PutIfAbsent(ctx, CrashReportKey(store, storedDay, report.Platform, report.ReportId), temporaryPath, "application/json")
 }
 

@@ -169,12 +169,14 @@ func (self *exchangeMoveDependencies) PoolAcquireWait() time.Duration {
 // record as it ends. The connect service stops them only after its drain, so
 // through the drain the fleet reads this process as draining.
 func StartExchangeMover(ctx context.Context, exchange *Exchange) func() {
-	return startExchangeMover(ctx, exchange, newProcMoveCpuSampler())
+	return startExchangeMover(ctx, exchange, newProcMoveCpuSampler(), nil)
 }
 
 // StartExchangeMover with the publisher's CPU sampler. Tests fix the sampler,
 // since a host without /proc/stat measures no host CPU and is never a target.
-func startExchangeMover(ctx context.Context, exchange *Exchange, sampler moveCpuSampler) func() {
+// started, when not nil, gets the mover once it runs, so a test can wait on
+// its ticks (Mover.ticks).
+func startExchangeMover(ctx context.Context, exchange *Exchange, sampler moveCpuSampler, started func(*Mover)) func() {
 	settings := exchange.settings
 	moverCtx, moverCancel := context.WithCancel(ctx)
 	dependencies := &exchangeMoveDependencies{
@@ -225,6 +227,9 @@ func startExchangeMover(ctx context.Context, exchange *Exchange, sampler moveCpu
 			return
 		default:
 			exchange.SetResidentArrivalListener(mover.OnResidentArrival)
+		}
+		if started != nil {
+			started(mover)
 		}
 	})
 	return func() {

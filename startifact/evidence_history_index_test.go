@@ -27,21 +27,22 @@ func historyIndexEvidenceTest(t *testing.T, kind string) *EvidenceEnvelope {
 	return envelope
 }
 
-// Exactly the two client-key kinds leave the history index.
+// Exactly the client-key kinds, registrations of both schemas and
+// observations, leave the history index.
 func TestEvidenceHistoryIndexExcludesOnlyClientKeyKinds(t *testing.T) {
-	for _, kind := range []string{ClientKeyRegistrationEvidenceKind, ClientKeyObservationEvidenceKind} {
+	for _, kind := range []string{ClientKeyRegistrationEvidenceKind, ClientKeyRegistrationV2EvidenceKind, ClientKeyObservationEvidenceKind} {
 		if EvidenceHistoryIndexed(kind) {
 			t.Fatalf("%s is still history indexed", kind)
 		}
 	}
-	for _, kind := range []string{"scenario-result", "deployment-manifest", "scenario-evidence-file", "client-key-registration-v2", ""} {
+	for _, kind := range []string{"scenario-result", "deployment-manifest", "scenario-evidence-file", "client-key-registration-v3", ""} {
 		if !EvidenceHistoryIndexed(kind) {
 			t.Fatalf("%q left the history index", kind)
 		}
 	}
 	unindexed := EvidenceHistoryUnindexedKinds()
 	slices.Sort(unindexed)
-	if !slices.Equal(unindexed, []string{ClientKeyObservationEvidenceKind, ClientKeyRegistrationEvidenceKind}) {
+	if !slices.Equal(unindexed, []string{ClientKeyObservationEvidenceKind, ClientKeyRegistrationEvidenceKind, ClientKeyRegistrationV2EvidenceKind}) {
 		t.Fatalf("unindexed kinds = %v", unindexed)
 	}
 	unindexed[0] = "mutated"

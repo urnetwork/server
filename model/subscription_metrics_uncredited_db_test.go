@@ -140,7 +140,77 @@ func TestLoadSubscriptionMetricsSnapshotLeavesSolanaDustUncounted(t *testing.T) 
 	})
 }
 
-// The uncredited query reads the three ledgers, names a closed rail set, and
+// The x402 rail counts each settle transaction whose grant failed
+// (settled_not_granted) or that the facilitator broadcast and could not
+// confirm (settlement_pending), once, while no real event of the
+// reconciler's resolving actions for its kind resolves it, aged from its
+// first open record. Before, a settlement_pending event was counted nowhere:
+// a broadcast that later confirmed was money taken with nothing surfaced.
+func TestLoadSubscriptionMetricsSnapshotCountsX402SettlementsNotGranted(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		now := server.NowUtc()
+
+		event := func(store string, action string, evidence string, age time.Duration, dryRun bool) {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(
+					ctx,
+					`
+						INSERT INTO payment_reconciliation_event
+						(event_id, run_id, store, action, evidence, dry_run, event_time)
+						VALUES ($1, $2, $3, $4, $5, $6, $7)
+					`,
+					server.NewId(),
+					server.NewId(),
+					store,
+					action,
+					evidence,
+					dryRun,
+					now.Add(-age),
+				))
+			})
+		}
+		x402 := func(action string, evidence string, age time.Duration) {
+			event(SubscriptionMarketX402, action, evidence, age, false)
+		}
+
+		// counted: open, or resolved only by a dry run, or settled with only a
+		// settlement_failed against it, or open in one of its two records
+		x402(PaymentReconcileActionSettlementPending, "x402-pending-open", 3*time.Hour)
+		x402(PaymentReconcileActionSettlementPending, "x402-pending-dry-resolved", 2*time.Hour)
+		event(SubscriptionMarketX402, PaymentReconcileActionCredited, "x402-pending-dry-resolved", time.Hour, true)
+		x402(PaymentReconcileActionSettledNotGranted, "x402-settled-open", time.Hour)
+		x402(PaymentReconcileActionSettledNotGranted, "x402-settled-failed", 2*time.Hour)
+		x402(PaymentReconcileActionSettlementFailed, "x402-settled-failed", time.Hour)
+		x402(PaymentReconcileActionSettlementPending, "x402-both", 90*time.Minute)
+		x402(PaymentReconcileActionSettledNotGranted, "x402-both", 80*time.Minute)
+		x402(PaymentReconcileActionSettlementFailed, "x402-both", time.Hour)
+
+		// not counted: resolved, young, dry run, or another store's
+		x402(PaymentReconcileActionSettlementPending, "x402-pending-failed", 2*time.Hour)
+		x402(PaymentReconcileActionSettlementFailed, "x402-pending-failed", time.Hour)
+		x402(PaymentReconcileActionSettlementPending, "x402-pending-support", 30*time.Hour)
+		x402(PaymentReconcileActionCreditUnfulfillable, "x402-pending-support", 5*time.Hour)
+		x402(PaymentReconcileActionSettlementPending, "x402-pending-retried", 2*time.Hour)
+		x402(PaymentReconcileActionAlreadyCredited, "x402-pending-retried", time.Hour)
+		x402(PaymentReconcileActionSettledNotGranted, "x402-settled-credited", 2*time.Hour)
+		x402(PaymentReconcileActionCredited, "x402-settled-credited", time.Hour)
+		x402(PaymentReconcileActionSettlementPending, "x402-pending-young", 10*time.Minute)
+		event(SubscriptionMarketX402, PaymentReconcileActionSettlementPending, "x402-pending-dry-run", 5*time.Hour, true)
+		event(SubscriptionMarketStripe, PaymentReconcileActionSettlementPending, "x402-other-store", 6*time.Hour, false)
+
+		snapshot := LoadSubscriptionMetricsSnapshot(ctx, now)
+		if got := snapshot.UncreditedPayments[SubscriptionMarketX402]; got != 5 {
+			t.Fatalf("x402 uncredited = %d, want the 5 open settlements", got)
+		}
+		age := time.Duration(snapshot.UncreditedOldestAgeSeconds[SubscriptionMarketX402]) * time.Second
+		if age < 3*time.Hour-time.Minute || 3*time.Hour+time.Minute < age {
+			t.Fatalf("x402 oldest age = %s, want the open pending settlement's 3 h", age)
+		}
+	})
+}
+
+// The uncredited query reads the four ledgers, names a closed rail set, and
 // exports only rails, counts and ages.
 func TestSubscriptionMetricsUncreditedQueryContract(t *testing.T) {
 	for _, required := range []string{
@@ -153,6 +223,13 @@ func TestSubscriptionMetricsUncreditedQueryContract(t *testing.T) {
 		"charge.state = 'spent'",
 		"intent.credited_at IS NULL",
 		"intent.voided_at IS NULL",
+		"FROM payment_reconciliation_event event",
+		"event.action IN ('settled_not_granted', 'settlement_pending')",
+		"AND NOT event.dry_run",
+		"AND NOT resolved.dry_run",
+		"resolved.action IN (" + subscriptionMetricsSqlList(PaymentReconcileSettledNotGrantedResolvingActions()) + ")",
+		"resolved.action IN (" + subscriptionMetricsSqlList(PaymentReconcileSettlementPendingResolvingActions()) + ")",
+		"GROUP BY event.evidence",
 		"WHERE received_at <= $2",
 		"rail IN (" + subscriptionMetricsSqlList(SubscriptionMetricsUncreditedRails()) + ")",
 	} {
@@ -166,12 +243,16 @@ func TestSubscriptionMetricsUncreditedQueryContract(t *testing.T) {
 			t.Errorf("uncredited rails %v omit the crypto asset %s", rails, asset)
 		}
 	}
-	if !slices.Contains(rails, SubscriptionMetricsRailGamma) {
-		t.Errorf("uncredited rails %v omit gamma", rails)
+	// the x402 rail is the x402 market's name
+	for _, rail := range []string{SubscriptionMetricsRailGamma, SubscriptionMarketX402} {
+		if !slices.Contains(rails, rail) {
+			t.Errorf("uncredited rails %v omit %s", rails, rail)
+		}
 	}
 	selectTail := subscriptionMetricsUncreditedQuery[strings.LastIndex(subscriptionMetricsUncreditedQuery, "SELECT "):]
 	for _, identifier := range []string{
 		"network_id", "tx_signature", "tx_id", "intent_id", "sender_account", "address", "reference",
+		"evidence", "details", "event_id", "run_id",
 	} {
 		if strings.Contains(selectTail, identifier) {
 			t.Errorf("uncredited result tail exports identifier %q: %s", identifier, selectTail)

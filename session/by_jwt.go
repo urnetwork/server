@@ -69,17 +69,24 @@ const (
 	ByJwtAudienceConnect = "urnetwork:connect"
 )
 
-// DerivedKeys returns one 32-byte HMAC key per held key, bound to a purpose
-// label, for signed tokens that must not need a vault secret of their own (the
-// onboarding landing/feedback tokens). The signing key's comes first: sign with
-// it, verify against each, so a token outlives a key rotation exactly as a jwt
-// does, and a verifier that fails every key retries after RereadKeys. The
-// derivation is HMAC-SHA256 over the purpose keyed by the private key's PKCS#8
-// encoding, so the private key itself never leaves this package.
+// DerivedKeys returns one 32-byte HMAC key per held key file, bound to a
+// purpose label, for signed tokens that must not need a vault secret of their
+// own (the onboarding landing/feedback tokens). The classical signing key's
+// (byJwtKeys.classicalSigningKey) comes first: sign with it, verify against
+// each, so a token outlives a key rotation exactly as a jwt does, and a
+// verifier that fails every key retries after RereadKeys. The derivation is
+// HMAC-SHA256 over the purpose keyed by the private key's PKCS#8 encoding, so
+// the private key itself never leaves this package. A shared secret derives
+// none: these keys stay what they were before jwt.yml listed one (PQ plan G3
+// moves only the sign-in tokens).
 func DerivedKeys(purpose string) [][]byte {
-	keyring := defaultByJwtKeyring
+	return derivedKeys(defaultByJwtKeyring, purpose)
+}
+
+// DerivedKeys of keyring.
+func derivedKeys(keyring *byJwtKeyring, purpose string) [][]byte {
 	keys := keyring.heldKeys()
-	privateKeys := keys.privateKeysSigningFirst(keys.signingKey(keyring.settings.now(), keyring.settings.signingDelay))
+	privateKeys := keys.privateKeysSigningFirst(keys.classicalSigningKey(keyring.settings.now(), keyring.settings.signingDelay))
 	derived := make([][]byte, 0, len(privateKeys))
 	for _, key := range privateKeys {
 		der, err := x509.MarshalPKCS8PrivateKey(key)
@@ -176,6 +183,11 @@ type ByJwt struct {
 	// client into its revocation record (projectMintedRevocationRecordInTx).
 	// Never signed or serialized, and not carried by a renewal or a copy.
 	mintRootResolved bool
+	// the algorithm the token's signature verified under (byJwtAlgorithm*), set
+	// when the keyring verifies it, for the classical stop. Never signed or
+	// serialized; kept by a copy, not carried by a renewal. Empty on a token
+	// that was minted or read without verification.
+	verifiedAlgorithm string
 }
 
 func newRegisteredClaims(userId server.Id) gojwt.RegisteredClaims {
@@ -341,6 +353,9 @@ const (
 	AuthRejectionClientRequired     AuthRejectionCause = "client_required"
 	AuthRejectionNoActiveRow        AuthRejectionCause = "no_active_row"
 	AuthRejectionCredentialRotated  AuthRejectionCause = "credential_rotated"
+	// a token signed with an ECDSA or RSA key after the classical stop
+	// (byJwtKeyringSettings.classicalKeyStopTime)
+	AuthRejectionClassicalKey AuthRejectionCause = "classical_key"
 )
 
 // AuthLegacyAcceptCause is the bounded reason a credential was accepted only
@@ -407,20 +422,23 @@ var authLegacyAcceptCounter = prometheus.NewCounterVec(
 	[]string{"cause", "kind"},
 )
 
-// Counts each token verified in full, by the key that verified it. A token
-// answered from the verified claims cache is not counted again: a process
-// counts a token it sees often about once per cache age. A key other than the
-// signing one can be taken out of jwt.yml once its counts fall to what may be
-// signed out. The count is of signatures, before the claims and state checks, so
-// tokens of removed clients are in it.
+// Counts each token verified in full, by the key that verified it: its
+// algorithm, what it is to the process, and its kid, a public key's hash or a
+// shared secret's one-way kid (jwtSecretKid), which the token names unless key
+// is unnamed. A token answered from the verified claims cache is not counted
+// again: a process counts a token it sees often about once per cache age. A
+// key other than the signing one can be taken out of jwt.yml once its counts
+// fall to what may be signed out. The count is of signatures, before the claims
+// and state checks, so tokens of removed clients are in it. The kids are the
+// held keys', so the label is bounded by them.
 var authKeyVerificationCounter = prometheus.NewCounterVec(
 	prometheus.CounterOpts{
 		Namespace: "urnetwork",
 		Subsystem: "auth",
 		Name:      "jwt_key_verifications_total",
-		Help:      "Tokens whose signature was verified in full, by signing algorithm, by what the verifying key is to the process (signing, listed, retired or unnamed) and by credential kind",
+		Help:      "Tokens whose signature was verified in full, by signing algorithm, by what the verifying key is to the process (signing, listed, retired or unnamed: the token names no held key), by credential kind and by the verifying key's kid",
 	},
-	[]string{"algorithm", "key", "kind"},
+	[]string{"algorithm", "key", "kind", "kid"},
 )
 
 func init() {
@@ -465,67 +483,130 @@ func ParseByJwt(ctx context.Context, jwtSigned string) (*ByJwt, error) {
 
 // Decodes a token and verifies its signature and signing method with the
 // keyring, without validating claims. The token's `kid` selects the
-// verification key when the keyring holds it; otherwise every held key is
-// tried, so an absent or unknown kid never changes which tokens verify. When
-// the kid selected no key and no held key verifies, the keyring rereads the
-// vault (at most once per reread interval) and the token is verified once more
-// if a key was gained: it may be signed with a key version the vault gained
-// after this process read its keys. The token is parsed directly into the
-// ByJwt struct (a gojwt.Claims via its embedded RegisteredClaims) to avoid a
-// MapClaims map plus a json marshal/unmarshal round-trip on every request.
+// verification key when the keyring holds it, and that key verifies only a
+// token of its own algorithm (byJwtKey.algorithm): a token whose algorithm is
+// not its key's is refused, so an HS512 token never verifies against a public
+// key, and an ECDSA or RSA token never against a shared secret. A token that
+// names no held key is tried against every held key file of its algorithm, so
+// an absent or unknown kid never changes which classical tokens verify; an
+// HS512 token verifies only under the shared secret it names. When the token
+// names a kid the keyring does not hold, or names none and no held key of its
+// algorithm verifies it, the keyring rereads the vault (at most once per
+// reread interval) and the token is verified once more if a key was gained: it
+// may be signed with a key the vault gained after this process read its keys.
+// The token is parsed directly into the ByJwt struct (a gojwt.Claims via its
+// embedded RegisteredClaims) to avoid a MapClaims map plus a json
+// marshal/unmarshal round-trip on every request.
 //
 // A token this keyring verified before answers from its verified claims cache
 // (by_jwt_verified_cache.go) with a copy of the claims it decoded to, and a
 // token verified now is remembered. The result is the caller's to change.
 func parseByJwtSigned(keyring *byJwtKeyring, jwtSigned string) (*ByJwt, error) {
+	byJwt, _, err := parseByJwtSignedVerification(keyring, jwtSigned)
+	return byJwt, err
+}
+
+// parseByJwtSigned, with the verification when the token was verified in full
+// now; nil when the verified claims cache answered.
+func parseByJwtSignedVerification(keyring *byJwtKeyring, jwtSigned string) (*ByJwt, *byJwtVerification, error) {
 	keys := keyring.heldKeys()
 	if byJwt := keyring.verifiedCache.lookup(jwtSigned, keys.removalGeneration); byJwt != nil {
-		return byJwt.clone(), nil
+		return byJwt.clone(), nil, nil
 	}
-	byJwt, verifiedKeys, token, err := verifyByJwtSigned(keyring, keys, jwtSigned)
+	byJwt, verification, err := verifyByJwtSigned(keyring, keys, jwtSigned)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	byJwt.verifiedAlgorithm = verification.key.algorithm
 	authKeyVerificationCounter.WithLabelValues(
-		token.Method.Alg(),
-		string(keyring.keyState(verifiedKeys, token)),
+		verification.key.algorithm,
+		string(keyring.keyState(verification.keys, verification.key, verification.named)),
 		string(authCredentialKind(byJwt)),
+		verification.key.kid,
 	).Inc()
-	keyring.verifiedCache.store(jwtSigned, byJwt, verifiedKeys.removalGeneration)
-	return byJwt, nil
+	keyring.verifiedCache.store(jwtSigned, byJwt, verification.keys.removalGeneration)
+	return byJwt, verification, nil
+}
+
+// The algorithms a token may be signed with: each held key's.
+var byJwtValidMethods = []string{
+	byJwtAlgorithmHs512,
+	byJwtAlgorithmEs256,
+	byJwtAlgorithmEs384,
+	byJwtAlgorithmEs512,
+	byJwtAlgorithmRs512,
+}
+
+// A token's key named by a kid under another algorithm.
+var errByJwtKeyAlgorithm = errors.New("the key the kid names verifies another algorithm")
+
+// A token no held key verifies.
+var errByJwtNoKey = errors.New("no held key verifies the token")
+
+// How a token verified: the key, the key set holding it, and whether the
+// token's kid named the key.
+type byJwtVerification struct {
+	key   *byJwtKey
+	keys  *byJwtKeys
+	named bool
 }
 
 // The verification of parseByJwtSigned against keys, rereading once as it
-// describes, with the key set that verified the token and the parsed token.
-func verifyByJwtSigned(keyring *byJwtKeyring, keys *byJwtKeys, jwtSigned string) (*ByJwt, *byJwtKeys, *gojwt.Token, error) {
+// describes.
+func verifyByJwtSigned(keyring *byJwtKeyring, keys *byJwtKeys, jwtSigned string) (*ByJwt, *byJwtVerification, error) {
 	parserOptions := []gojwt.ParserOption{
-		gojwt.WithValidMethods([]string{"ES256", "ES384", "ES512", "RS512"}),
+		gojwt.WithValidMethods(byJwtValidMethods),
 		gojwt.WithoutClaimsValidation(),
 	}
-	parse := func(keys *byJwtKeys) (byJwt *ByJwt, token *gojwt.Token, kidMissed bool, err error) {
+	// missed: a key the vault gained since keys were read may verify the token
+	parse := func(keys *byJwtKeys) (byJwt *ByJwt, verification *byJwtVerification, missed bool, err error) {
+		// the parser calls this only for a token that decodes and whose
+		// algorithm is a valid method
 		keyFunc := func(token *gojwt.Token) (any, error) {
-			if kid, ok := token.Header["kid"].(string); ok {
-				if matchedPublicKey, ok := keys.kidPublicKeys[kid]; ok {
-					return matchedPublicKey, nil
+			algorithm := token.Method.Alg()
+			kid, hasKid := token.Header["kid"].(string)
+			if hasKid {
+				if key, ok := keys.kidKeys[kid]; ok {
+					// a kid names one exact key, which verifies its own
+					// algorithm only; a mismatch is no rotation, so no reread
+					if key.algorithm != algorithm {
+						return nil, errByJwtKeyAlgorithm
+					}
+					verification = &byJwtVerification{key: key, keys: keys, named: true}
+					return key.verificationKey(), nil
 				}
 			}
-			kidMissed = true
-			return gojwt.VerificationKeySet{Keys: keys.verificationKeys}, nil
+			if algorithm == byJwtAlgorithmHs512 {
+				// a shared secret verifies only a token that names it; a kid
+				// it does not hold may be a secret the vault gained
+				missed = hasKid
+				return nil, errByJwtNoKey
+			}
+			missed = true
+			// the key file of the token's algorithm that verifies it, so its
+			// count names the key
+			signingString := token.Raw[:strings.LastIndexByte(token.Raw, '.')]
+			for _, key := range keys.algorithmKeys[algorithm] {
+				if token.Method.Verify(signingString, token.Signature, key.verificationKey()) == nil {
+					verification = &byJwtVerification{key: key, keys: keys, named: false}
+					return key.verificationKey(), nil
+				}
+			}
+			return nil, errByJwtNoKey
 		}
 		byJwt = &ByJwt{}
-		token, err = gojwt.ParseWithClaims(jwtSigned, byJwt, keyFunc, parserOptions...)
+		_, err = gojwt.ParseWithClaims(jwtSigned, byJwt, keyFunc, parserOptions...)
 		return
 	}
 
-	byJwt, token, kidMissed, err := parse(keys)
-	if err != nil && kidMissed && errors.Is(err, gojwt.ErrTokenSignatureInvalid) && keyring.reread(keys) {
-		keys = keyring.heldKeys()
-		byJwt, token, _, err = parse(keys)
+	byJwt, verification, missed, err := parse(keys)
+	if err != nil && missed && keyring.reread(keys) {
+		byJwt, verification, _, err = parse(keyring.heldKeys())
 	}
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
-	return byJwt, keys, token, nil
+	return byJwt, verification, nil
 }
 
 // ParseByJwtForAudience verifies the signature and the registered lifetime
@@ -554,11 +635,27 @@ func parseByJwtForAudience(ctx context.Context, keyring *byJwtKeyring, jwtSigned
 	}
 	rejectMissing := rejectMissingExpiration()
 
-	byJwt, err := parseByJwtSigned(keyring, jwtSigned)
+	byJwt, verification, err := parseByJwtSignedVerification(keyring, jwtSigned)
 	if err != nil {
 		// the caller-facing error stays opaque; the reason (malformed token
 		// vs bad signature) is only visible server-side
 		return nil, rejectByJwt(AuthRejectionSignature, "parse err = %v", err)
+	}
+	keyringNow := keyring.settings.now()
+	if verification != nil {
+		keyring.appVerificationCounts.count(
+			verification.key.algorithm,
+			byJwtAge(byJwt, keyringNow),
+			authCredentialKind(byJwt),
+			verificationClientInfo(ctx),
+			keyringNow,
+		)
+	}
+	// the classical stop (PQ plan G3): refuses only while this process signs
+	// with a shared secret, so it never refuses what this process would sign
+	if stopTime := keyring.settings.classicalKeyStopTime; !stopTime.IsZero() && !keyringNow.Before(stopTime) &&
+		byJwt.verifiedAlgorithm != byJwtAlgorithmHs512 && keyring.signsWithSecret() {
+		return nil, rejectByJwt(AuthRejectionClassicalKey, "%s token after the classical stop", byJwt.verifiedAlgorithm)
 	}
 
 	// lifetime claims, validated whenever present with gojwt's comparison and
@@ -1082,6 +1179,7 @@ func (self *ByJwt) Renew() *ByJwt {
 	copy.ClientLimitUpgrade = cloneClientLimitUpgrade(self.ClientLimitUpgrade)
 	copy.mintStart = nil
 	copy.mintRootResolved = false
+	copy.verifiedAlgorithm = ""
 	copy.carried = self.carriedByRenewal()
 	return &copy
 }
@@ -1316,35 +1414,42 @@ func sign(claims gojwt.Claims) string {
 func signWithKeyring(keyring *byJwtKeyring, claims gojwt.Claims) string {
 	signingKey := keyring.signingKey()
 
+	// the method is the key's one algorithm (byJwtKey.algorithm)
 	var signingMethod gojwt.SigningMethod
-	switch v := signingKey.privateKey.(type) {
-	case *ecdsa.PrivateKey:
-		switch bitLen := v.Curve.Params().N.BitLen(); bitLen {
-		case 256:
-			signingMethod = gojwt.SigningMethodES256
-		case 384:
-			signingMethod = gojwt.SigningMethodES384
-		case 521:
-			signingMethod = gojwt.SigningMethodES512
-		default:
-			panic(fmt.Errorf("Unsupported ECDSA bit len %d", bitLen))
-		}
-	case *rsa.PrivateKey:
-		if bitLen := v.N.BitLen(); 2048 <= bitLen {
-			signingMethod = gojwt.SigningMethodRS512
-		} else {
+	var key any
+	switch signingKey.algorithm {
+	case byJwtAlgorithmHs512:
+		signingMethod = gojwt.SigningMethodHS512
+		key = signingKey.secret
+	case byJwtAlgorithmEs256:
+		signingMethod = gojwt.SigningMethodES256
+		key = signingKey.privateKey
+	case byJwtAlgorithmEs384:
+		signingMethod = gojwt.SigningMethodES384
+		key = signingKey.privateKey
+	case byJwtAlgorithmEs512:
+		signingMethod = gojwt.SigningMethodES512
+		key = signingKey.privateKey
+	case byJwtAlgorithmRs512:
+		if bitLen := signingKey.privateKey.(*rsa.PrivateKey).N.BitLen(); bitLen < 2048 {
 			panic(fmt.Errorf("Unsupported RSA bit len %d", bitLen))
 		}
+		signingMethod = gojwt.SigningMethodRS512
+		key = signingKey.privateKey
 	default:
+		if v, ok := signingKey.privateKey.(*ecdsa.PrivateKey); ok {
+			panic(fmt.Errorf("Unsupported ECDSA bit len %d", v.Curve.Params().N.BitLen()))
+		}
 		panic(fmt.Errorf("No signing key found"))
 	}
 	token := gojwt.NewWithClaims(signingMethod, claims)
 	// tag the token with the signing key's kid so the verifier can select the
-	// exact key instead of trying all of them
+	// exact key instead of trying all of them; a shared secret's token is
+	// verified only under the secret its kid names
 	if signingKey.kid != "" {
 		token.Header["kid"] = signingKey.kid
 	}
-	jwtSigned, err := token.SignedString(signingKey.privateKey)
+	jwtSigned, err := token.SignedString(key)
 	if err != nil {
 		panic(err)
 	}

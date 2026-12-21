@@ -145,12 +145,26 @@ func initTaskSchedule(ctx context.Context) {
 		work.ScheduleRemoveRetiredHostedProxyClients(clientSession, tx)
 		work.ScheduleSweepProxyExits(clientSession, tx)
 		work.ScheduleRetryHeldProxyExits(clientSession, tx)
+		// the replaced OpenVPN profiles and WireGuard peers past their
+		// expire_time (hourly)
+		work.ScheduleRemoveExpiredProxyOpenVpnProfiles(clientSession, tx)
+		work.ScheduleRemoveExpiredProxyWgPeers(clientSession, tx)
 		work.ScheduleRemoveGoneStClientKeyHistory(clientSession, tx)
+		// registration v2's re-issue and v1 purge, idle while st.yml keeps
+		// them off (controller/st_client_key_registration_v2.go)
+		work.ScheduleReissueStClientKeyHistoryV2(clientSession, tx)
+		work.SchedulePurgeStClientKeyHistoryV1(clientSession, tx)
 		work.ScheduleRemoveExpiredSessionState(clientSession, tx)
 		// the lingering origins' side table past its prune time
 		// (model/contract_origin_linger.go)
 		work.ScheduleRemoveExpiredContractOriginLinger(clientSession, tx)
+		// the durable idempotency records past their expiry
+		// (model/http_idempotency_record_retention.go)
+		work.ScheduleRemoveExpiredHttpIdempotencyRecords(clientSession, tx)
 		work.ScheduleSweepOrphanNetworkClientData(clientSession, tx)
+		// the location, latency and speed rows of closed connections, every
+		// 30 s (owner decision 65; model/network_client_connection_dependents_sweep.go)
+		work.ScheduleSweepClosedConnectionDependents(clientSession, tx)
 		work.ScheduleSweepOrphanContractData(clientSession, tx)
 		task.ScheduleTaskCleanup(clientSession, tx)
 		work.ScheduleBackfillInitialTransferBalance(clientSession, tx)
@@ -175,6 +189,9 @@ func initTaskSchedule(ctx context.Context) {
 		work.ScheduleRemoveCompletedContracts(clientSession, tx)
 		// idle until the runtime control `{contract_horizon}control` sets a mode
 		work.ScheduleRemoveContractsPastHorizon(clientSession, tx)
+		// idle until the runtime control `{contract_origin_unlink}control`
+		// sets a mode
+		work.ScheduleUnlinkContractOrigins(clientSession, tx)
 		// the prober shard generations past their retention; idle until the
 		// runtime control `{prober_retention}control` sets a mode
 		work.ScheduleRemoveProberShardGenerations(clientSession, tx)
@@ -258,6 +275,9 @@ func initTaskSchedule(ctx context.Context) {
 		work.ScheduleRemoveOldVerifyProviderStats(clientSession, tx)
 		work.ScheduleRollupSearchProviderStats(clientSession, tx)
 		work.ScheduleRemoveOldSearchProviderStats(clientSession, tx)
+		// the provider list's hourly transfer rollup, its backfill included
+		// (model/provider_transfer_rollup.go)
+		work.ScheduleRollupProviderTransfer(clientSession, tx)
 		work.ScheduleRefreshVerifyProxyEgress(clientSession, tx)
 		work.ScheduleStSyncChain(clientSession, tx)
 		// the SN top board's live binding census and on-chain incentive
@@ -277,6 +297,10 @@ func initTaskSchedule(ctx context.Context) {
 		// Pay with Gamma (controller/gamma_biller.go): the biller and the
 		// watcher, one chain
 		work.ScheduleGammaBiller(clientSession, tx)
+		// the weekly pay-in sweep (controller/payin_sweep.go): our crypto
+		// pay-ins sold for USDC and sent to the demand wallet; shadow unless
+		// payins.yml approves live
+		work.SchedulePayinSweep(clientSession, tx)
 		// lag.dev guest expiry and result retention (lag.dev/PLAN.md A2, A5)
 		work.ScheduleSweepLag(clientSession, tx)
 		// lag.dev drift tests: runs completed past their report wait, the
@@ -290,10 +314,17 @@ func initTaskSchedule(ctx context.Context) {
 		// logs for them (CLOUDFLARE.md G14 in the xops repo); env main only
 		work.ScheduleDnsWatch(clientSession, tx)
 		work.ScheduleCtWatch(clientSession, tx)
+		// the watch of the fronts' post-quantum server keys: alerts on an
+		// issue outside the daily schedule and on a key near its end
+		// (connect PLATFORM-AUTH.md)
+		work.SchedulePlatformAuthWatch(clientSession, tx)
 		// the SES account's bounce and complaint rates from CloudWatch, for
 		// the warp alert rules that warn before AWS's review lines; env main
 		// only
 		work.ScheduleSesWatch(clientSession, tx)
+		// the HTTPS checks of our public sites' key URLs (CLOUDFLARE.md G14's
+		// outside probe, in the xops repo); env main only
+		work.ScheduleSiteWatch(clientSession, tx)
 	}, server.TxReadCommitted)
 	work.ScheduleSettlementAccountingTasks(ctx)
 	// After the commit, in its own bounded transactions.
@@ -510,8 +541,24 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			work.RetryHeldProxyExitsPost,
 		),
 		task.NewTaskTargetWithPost(
+			work.RemoveExpiredProxyOpenVpnProfiles,
+			work.RemoveExpiredProxyOpenVpnProfilesPost,
+		),
+		task.NewTaskTargetWithPost(
+			work.RemoveExpiredProxyWgPeers,
+			work.RemoveExpiredProxyWgPeersPost,
+		),
+		task.NewTaskTargetWithPost(
 			work.RemoveGoneStClientKeyHistory,
 			work.RemoveGoneStClientKeyHistoryPost,
+		),
+		task.NewTaskTargetWithPost(
+			work.ReissueStClientKeyHistoryV2,
+			work.ReissueStClientKeyHistoryV2Post,
+		),
+		task.NewTaskTargetWithPost(
+			work.PurgeStClientKeyHistoryV1,
+			work.PurgeStClientKeyHistoryV1Post,
 		),
 		task.NewTaskTargetWithPost(
 			work.RemoveExpiredSessionState,
@@ -522,8 +569,16 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			work.RemoveExpiredContractOriginLingerPost,
 		),
 		task.NewTaskTargetWithPost(
+			work.RemoveExpiredHttpIdempotencyRecords,
+			work.RemoveExpiredHttpIdempotencyRecordsPost,
+		),
+		task.NewTaskTargetWithPost(
 			work.SweepOrphanNetworkClientData,
 			work.SweepOrphanNetworkClientDataPost,
+		),
+		task.NewTaskTargetWithPost(
+			work.SweepClosedConnectionDependents,
+			work.SweepClosedConnectionDependentsPost,
 		),
 		model.NewLegacyProviderTotalsTaskTarget(),
 		// armed by work.ScheduleSettlementAccountingTasks
@@ -604,6 +659,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			work.RemoveContractsPastHorizon,
 			work.RemoveContractsPastHorizonPost,
+		),
+		task.NewTaskTargetWithPost(
+			work.UnlinkContractOrigins,
+			work.UnlinkContractOriginsPost,
 		),
 		task.NewTaskTargetWithPost(
 			work.RemoveProberShardGenerations,
@@ -908,6 +967,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			work.RemoveOldSearchProviderStatsPost,
 		),
 		task.NewTaskTargetWithPost(
+			work.RollupProviderTransfer,
+			work.RollupProviderTransferPost,
+		),
+		task.NewTaskTargetWithPost(
 			work.RemoveOldVerifyProviderStats,
 			work.RemoveOldVerifyProviderStatsPost,
 		),
@@ -931,6 +994,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			work.StDepositLateEntry,
 			work.StDepositLateEntryPost,
+		),
+		task.NewTaskTargetWithPost(
+			work.StMakeup,
+			work.StMakeupPost,
 		),
 		task.NewTaskTargetWithPost(
 			work.StFinalizePoke,
@@ -997,10 +1064,19 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			work.CryptoPaymentUnlink,
 			work.CryptoPaymentUnlinkPost,
 		),
+		task.NewTaskTargetWithPost(
+			work.CryptoPaymentUnlinkFinal,
+			work.CryptoPaymentUnlinkFinalPost,
+		),
 		// Pay with Gamma (controller/gamma_biller.go)
 		task.NewTaskTargetWithPost(
 			work.GammaBiller,
 			work.GammaBillerPost,
+		),
+		// the weekly pay-in sweep (controller/payin_sweep.go)
+		task.NewTaskTargetWithPost(
+			work.PayinSweep,
+			work.PayinSweepPost,
 		),
 		// lag.dev/PLAN.md A2, A5
 		task.NewTaskTargetWithPost(
@@ -1026,10 +1102,20 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			work.CtWatch,
 			work.CtWatchPost,
 		),
+		// connect PLATFORM-AUTH.md
+		task.NewTaskTargetWithPost(
+			work.PlatformAuthWatch,
+			work.PlatformAuthWatchPost,
+		),
 		// the SES reputation watch (taskworker/work/ses_watch.go)
 		task.NewTaskTargetWithPost(
 			work.SesWatch,
 			work.SesWatchPost,
+		),
+		// the site watch (taskworker/work/site_watch.go)
+		task.NewTaskTargetWithPost(
+			work.SiteWatch,
+			work.SiteWatchPost,
 		),
 	)
 

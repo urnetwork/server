@@ -335,9 +335,9 @@ func loadSignalSettingsSnapshot() (SignalSettings, error) {
 		VerificationEnabled:       stConfiguration.configuredEnabled,
 		STConfigStatus:            stConfiguration.status,
 		STDeploymentKey:           stConfiguration.deploymentKey,
-		SubnetCorrectness:         subnetCorrectnessSettingsFromNode(y.SubnetCorrectness, loadSubnetDeploymentIdentity),
+		SubnetCorrectness:         subnetCorrectnessSettingsWithEvidenceSecret(subnetCorrectnessSettingsFromNode(y.SubnetCorrectness, loadSubnetDeploymentIdentity), loadSubnetEvidenceSecret),
 		SubnetArtifacts:           subnetArtifactSettingsFromNode(y.SubnetArtifacts),
-		SubnetReplay:              subnetReplaySettingsFromNode(y.SubnetReplay),
+		SubnetReplay:              subnetReplaySettingsWithEvidenceSecret(subnetReplaySettingsFromNode(y.SubnetReplay), loadSubnetEvidenceSecret),
 		SubnetDeployment:          loadSubnetReplayPin(),
 		ContractDegradationConfig: loadContractDegradationConfig(),
 		SSHUser:                   y.Ssh.User,
@@ -906,6 +906,13 @@ func loadCredentialRequirements(environment string, stConfiguredEnabled bool, se
 			fields: []credentialFieldSpec{field("client_ip_hash_pepper", "client_ip_hash_pepper")},
 		},
 		{
+			// without it every keyed request runs unrecorded on a Redis route
+			// and is refused 503 on a Postgres (money) route
+			// (router/idempotency.go loadIdempotencyPepper)
+			key: "http-idempotency", resource: "idempotency.yml", purpose: "HTTP idempotency record and provider key derivation", required: required,
+			fields: []credentialFieldSpec{field("idempotency_pepper", "idempotency_pepper")},
+		},
+		{
 			key: "wireguard-handoff", resource: "wireguard.yml", purpose: "WireGuard peer handoff encryption", required: required,
 			fields: []credentialFieldSpec{field("handoff_encryption_key", "handoff_encryption_key")},
 		},
@@ -945,7 +952,7 @@ func loadCredentialRequirements(environment string, stConfiguredEnabled bool, se
 			},
 		},
 		{
-			key: "provider-egress", resource: "provider_egress.yml", purpose: "Provider egress result ingestion", required: required,
+			key: "provider-egress", resource: "provider_egress.yml", purpose: "Provider egress result ingestion, and the monitor's reads of the verification evidence", required: required,
 			fields: []credentialFieldSpec{field("ingest_secret", "ingest_secret")},
 		},
 		{

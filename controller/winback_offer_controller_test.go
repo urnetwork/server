@@ -338,17 +338,26 @@ func winbackPaidNetwork(t testing.TB, ctx context.Context, market string, now ti
 	return networkId
 }
 
+// A win-back episode of a network whose sign-up was in the United States: the
+// episode keeps that country's outcomes and tier, never the country.
 func winbackTestRow(networkId server.Id, arm string, now time.Time) *model.NetworkReengagement {
-	return &model.NetworkReengagement{
+	row := &model.NetworkReengagement{
 		NetworkId:    networkId,
 		Stream:       reengagement.StreamWinback,
 		Episode:      1,
 		StartedAt:    now.Add(-time.Hour),
-		Country:      "US",
 		ExperimentId: "reengage_winback_1",
 		Variant:      arm,
 		NextStep:     reengagement.StepW1,
 	}
+	winbackTestRowIn(row, "US")
+	return row
+}
+
+// winbackTestRowIn gives the episode the outcomes and tier of the country
+// ("" for an unknown one).
+func winbackTestRowIn(row *model.NetworkReengagement, country string) {
+	row.Outcomes, row.PriceTier = model.MailOutcomesForCountry(country)
 }
 
 var winbackTestDecision = reengagement.Decision{Action: reengagement.ActionSend, Template: reengagement.TemplateW1Winback, Variant: reengagement.VariantOffer}
@@ -464,11 +473,11 @@ func TestIssueWinbackOfferForSend(t *testing.T) {
 		} {
 			switch name {
 			case "unknown":
-				row.Country = ""
+				winbackTestRowIn(row, "")
 			case "Iran":
-				row.Country = "IR"
+				winbackTestRowIn(row, "IR")
 			case "Brazil on Stripe":
-				row.Country = "BR"
+				winbackTestRowIn(row, "BR")
 				facts := winbackOfferFacts(ctx, row, now)
 				connect.AssertEqual(t, reengagement.WinbackOfferRefusal(facts), reengagement.WinbackRefusalBelowMinimumCharge)
 			}
@@ -480,7 +489,7 @@ func TestIssueWinbackOfferForSend(t *testing.T) {
 		}
 		// Play prices its own regions: a Brazilian Play network gets the offer
 		brazilPlayRow := winbackTestRow(winbackPaidNetwork(t, ctx, model.SubscriptionMarketGoogle, now), reengagement.ArmOffer, now)
-		brazilPlayRow.Country = "BR"
+		winbackTestRowIn(brazilPlayRow, "BR")
 		offer, _, err = issueWinbackOfferForSend(ctx, brazilPlayRow, winbackTestDecision, now)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertNotEqual(t, offer, nil)

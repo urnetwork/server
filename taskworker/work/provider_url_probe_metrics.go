@@ -59,6 +59,15 @@ var urlProbeIpv6CommonModeHeld = prometheus.NewCounterVec(prometheus.CounterOpts
 	Help: "URL turns held back from provider history because their only failures were IPv6 legs (transport tcp: the HTTPS leg over IPv6 failed; udp: its HTTP/3 leg over IPv6 was silent) while no recently measured network's IPv6 leg of that transport reached its site: the platform's IPv6 path, not each provider's",
 }, []string{"transport"})
 
+// URL turns the DNS common-mode guard held back: every counted load failed
+// resolving its URL's name while most recently measured networks' latest
+// turns, and most of the probes behind them, failed the same way
+// (provider_url_probe_common_mode.go).
+var urlProbeDnsCommonModeHeld = prometheus.NewCounter(prometheus.CounterOpts{
+	Name: "urnetwork_url_probe_dns_common_mode_held_total",
+	Help: "URL turns held back from provider history because every counted load failed resolving its URL's name through the provider (dial_dns or request_dns_timeout) while at least three quarters of the recently measured networks' latest turns failed at DNS too, and at least half of the probes behind those networks: the platform's DNS path, not each provider's. A turn the pre-response guard also held is counted here as well",
+})
+
 // A dual-stack provider's IPv6 HTTPS legs by the URL they loaded (the load's
 // own, or its stand-in), so a URL whose IPv6 fails the fleet shows apart from
 // the providers it is loaded through. no_aaaa is a leg that was not measured
@@ -180,8 +189,27 @@ type providerUrlProbeFleetSnapshot struct {
 	observedAt time.Time
 }
 
+// The census is global, but each taskworker keeps the last one it computed.
+// Only shard 0's owner refreshes it, about once a minute on its pass
+// heartbeat, and shard 0 moves between taskworkers from pass to pass. A
+// former owner kept pushing its last census as current for hours, so a max()
+// or sum() across taskworkers mixed in a census hours old. A process now
+// stops publishing a census, and its latest census read, once the comparison
+// clock is older than this: one census interval with the heartbeat's skip and
+// the ten-second read, rounded up to the three minutes the monitor (SIGNALS.md
+// §2.19f) and the egress probes dashboard accept as fresh. A retained
+// generation stays in memory, so a failed refresh still keeps its clock.
+const urlProbeFleetCensusMaxAge = 3 * time.Minute
+
+// Whether a census, or a census read, compared at comparedAt is too old at now
+// to publish as current.
+func urlProbeFleetCensusExpired(comparedAt time.Time, now time.Time) bool {
+	return now.Sub(comparedAt) > urlProbeFleetCensusMaxAge
+}
+
 type providerUrlProbeFleetCollector struct {
 	snapshot        atomic.Pointer[providerUrlProbeFleetSnapshot]
+	now             func() time.Time
 	fleet           *prometheus.Desc
 	oldest          *prometheus.Desc
 	observed        *prometheus.Desc
@@ -196,6 +224,7 @@ type providerUrlProbeFleetCollector struct {
 
 func newProviderUrlProbeFleetCollector() *providerUrlProbeFleetCollector {
 	return &providerUrlProbeFleetCollector{
+		now:            time.Now,
 		refreshMetrics: urlProbeFleetRefreshMetrics,
 		readMetrics:    urlProbeFleetReadMetrics,
 		fleet: prometheus.NewDesc("urnetwork_url_probe_fleet",
@@ -230,7 +259,9 @@ func (self *providerUrlProbeFleetCollector) Describe(metrics chan<- *prometheus.
 
 func (self *providerUrlProbeFleetCollector) Collect(metrics chan<- prometheus.Metric) {
 	snapshot := self.snapshot.Load()
-	if snapshot == nil {
+	// The whole generation goes together: the census clock is published only
+	// with the states it describes.
+	if snapshot == nil || urlProbeFleetCensusExpired(snapshot.observedAt, self.now()) {
 		return
 	}
 	fleet := snapshot.fleet
@@ -335,7 +366,8 @@ func (self *providerUrlProbeFleetCollector) Collect(metrics chan<- prometheus.Me
 var urlProbeFleetMetrics = newProviderUrlProbeFleetCollector()
 
 // Accepted URL history and unresolved TLS are read in one SQL snapshot at the
-// supplied comparison clock. A failed or late census retains the old generation.
+// supplied comparison clock. A failed or late census retains the old generation,
+// which the scrape stops publishing once it is urlProbeFleetCensusMaxAge old.
 func (self *providerUrlProbeFleetCollector) refresh(ctx context.Context, observedAt time.Time, read func(context.Context, time.Time) model.ProviderUrlProbeFleet) (refreshErr error) {
 	return self.refreshRead(ctx, observedAt, func(ctx context.Context, at time.Time, _ *server.DbReadObservation) model.ProviderUrlProbeFleet {
 		return read(ctx, at)
@@ -437,6 +469,6 @@ func init() {
 	for _, source := range []string{"general", "country", "general_country_unavailable", "security_recheck"} {
 		urlProbeSources.WithLabelValues(source)
 	}
-	prometheus.MustRegister(urlProbeTurns, urlProbePassSeconds, urlProbeSources, urlProbeOutcomes, urlProbeTransportOutcomes, urlProbeH3CommonModeHeld, urlProbeIpv6CommonModeHeld, urlProbeIpv6DestinationLegs, urlProbeTurnSeconds,
+	prometheus.MustRegister(urlProbeTurns, urlProbePassSeconds, urlProbeSources, urlProbeOutcomes, urlProbeTransportOutcomes, urlProbeH3CommonModeHeld, urlProbeIpv6CommonModeHeld, urlProbeDnsCommonModeHeld, urlProbeIpv6DestinationLegs, urlProbeTurnSeconds,
 		urlProbeFleetMetrics, urlProbeConfiguredShards, urlProbeCapability, urlProbeShardObservedAt, urlProbeShardPasses)
 }

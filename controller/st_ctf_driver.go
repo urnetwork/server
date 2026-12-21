@@ -49,6 +49,7 @@ import (
 
 	"github.com/urnetwork/glog"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 )
 
@@ -734,7 +735,9 @@ func stCtfCommitEpoch(ctx context.Context, cfg *StConfig, client StLedgerV2Clien
 // pulse whose round is not published, or a relay outage, which is alerted
 // once its round is stCtfDrandAlertAfter old. Inputs that retrying will not
 // bring are alerted at once: a committed census without its recorded
-// coldkeys, or a previous root whose published objects do not rebuild it.
+// coldkeys, a previous root whose published objects do not rebuild it, or a
+// committed draw secret that st.yml's draw_secret_key no longer derives, which
+// only the key the census committed under, put back in the vault, brings.
 func stCtfInputWait(cfg *StConfig, state *StLedgerV2State, epoch uint64, err error) *StPublishOutcome {
 	if errors.Is(err, errStCtfPulseNotYet) {
 		return stLedgerV2Wait(cfg, state, err.Error(), 0)
@@ -745,6 +748,8 @@ func stCtfInputWait(cfg *StConfig, state *StLedgerV2State, epoch uint64, err err
 		stCtfAlert(cfg, StCtfAlertCensusUnavailable, fmt.Sprintf("epoch %d", epoch), "the capture the flag root of epoch %d cannot be built: %s", epoch, err)
 	case errors.Is(err, ledger.ErrPrevious):
 		stCtfAlert(cfg, StCtfAlertBuild, fmt.Sprintf("epoch %d", epoch), "the capture the flag root of epoch %d cannot be built on the latest final root: %s", epoch, err)
+	case errors.Is(err, errStCtfDrawSecret), errors.Is(err, errStCtfNoDrawSecretKey):
+		stCtfAlert(cfg, StCtfAlertBuild, fmt.Sprintf("epoch %d", epoch), "the capture the flag root of epoch %d cannot be built until st.yml's ctf.draw_secret_key is the key its census committed under: %s", epoch, err)
 	}
 	glog.Infof("[st]ctf epoch %d build input: %s\n", epoch, err)
 	return &StPublishOutcome{Status: model.StPublishStatusFailed, Reason: err.Error(), Retry: true, RetryAt: stCtfServerNow().Add(stCtfPollDelay)}
@@ -773,7 +778,9 @@ func stCtfReport(cfg *StConfig, built *ctf.Ledger, prefix string) {
 				continue
 			}
 			stCtfAlert(cfg, StCtfAlertPotCapture, fmt.Sprintf("%sepoch %d %s %s rank %d", prefix, e.Epoch, award.Country, award.Role, award.Rank),
-				"client %x (coldkey 0x%x, unit %x) takes a pot share of %s rao in %s as %s rank %d, pending %t", award.ClientID, award.Coldkey, award.Unit, award.Pot.Dec(), award.Country, award.Role, award.Rank, award.Deferred)
+				// the client as its canonical id and the keys with 0x, the shapes
+				// the log scrubber hashes (server scrub.go)
+				"client %s (coldkey 0x%x, unit 0x%x) takes a pot share of %s rao in %s as %s rank %d, pending %t", server.Id(award.ClientID), award.Coldkey, award.Unit, award.Pot.Dec(), award.Country, award.Role, award.Rank, award.Deferred)
 		}
 	}
 	if len(built.Epochs) == 0 {

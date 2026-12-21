@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/solana-foundation/solana-go/v2"
 	"github.com/urnetwork/glog"
 	"github.com/urnetwork/server"
@@ -56,6 +57,50 @@ const (
 // challenge line as any non-empty value.
 var walletAuthUnboundChallengeEnd = time.Date(2027, time.January, 12, 0, 0, 0, 0, time.UTC)
 
+// What a challenge is issued for. A sign-in challenge proves a wallet to sign
+// in or to create a network. A subnet wallet challenge proves the coldkey a
+// network sets as its subnet payout wallet (POST /sn/wallet), and an add
+// challenge the wallet a network adds as a sign-in method (POST
+// /auth/add-auth). Those two are issued only to an authenticated network, and
+// only that network can use them, each only for its own purpose. No challenge
+// is ever taken for another purpose, so a signature made for one cannot be
+// used for another, and a challenge issued to one network, or a sign-in
+// challenge anyone can ask for their own wallet, cannot change another
+// network's wallets.
+const (
+	WalletAuthChallengePurposeSignIn = ""
+	// the request's purpose for it, which the apps' wallet sessions, ur.io and
+	// the miner send (sdk BittensorWalletPurposeConnect)
+	WalletAuthChallengePurposeSnWallet = "connect"
+	// the request's purpose for it, which the apps' wallet sessions and the
+	// apps' and ur.io's other wallet adds send (sdk BittensorWalletPurposeAdd)
+	WalletAuthChallengePurposeAddSignIn = "add"
+	// a Seeker or Saga token holder verify (POST /account/wallets/verify-seeker)
+	WalletAuthChallengePurposeSeeker = "seeker"
+)
+
+// The purpose a request names: a subnet wallet challenge for "connect", an
+// add challenge for "add", a Seeker verify challenge for "seeker", and a
+// sign-in challenge for every other value (the apps also name "login",
+// "create" and "consent"), as before purposes were kept.
+func walletAuthChallengePurpose(requested *string) string {
+	if requested == nil {
+		return WalletAuthChallengePurposeSignIn
+	}
+	switch purpose := strings.TrimSpace(*requested); purpose {
+	case WalletAuthChallengePurposeSnWallet, WalletAuthChallengePurposeAddSignIn, WalletAuthChallengePurposeSeeker:
+		return purpose
+	default:
+		return WalletAuthChallengePurposeSignIn
+	}
+}
+
+// Whether a challenge request names a purpose that is issued only to the
+// caller's network, so the request is authenticated.
+func WalletAuthChallengeWantsCaller(requested *string) bool {
+	return walletAuthChallengePurpose(requested) != WalletAuthChallengePurposeSignIn
+}
+
 type WalletAuthChallengeArgs struct {
 	WalletAddress *string `json:"wallet_address,omitempty"`
 	Blockchain    *string `json:"blockchain,omitempty"`
@@ -63,6 +108,13 @@ type WalletAuthChallengeArgs struct {
 	// host it reached. A domain outside this operator's is refused. The
 	// challenge names this operator's domain.
 	Operator *string `json:"operator,omitempty"`
+	// "connect" for a subnet wallet challenge, "add" for an add challenge,
+	// else a sign-in challenge (walletAuthChallengePurpose)
+	Purpose *string `json:"purpose,omitempty"`
+	// The authenticated network a subnet wallet or add challenge is issued to,
+	// from the caller's session, never from the request body. Without one such
+	// a challenge is refused.
+	NetworkId *server.Id `json:"-"`
 }
 
 // WalletAuthChallengeResult carries everything a wallet needs to sign in.
@@ -202,6 +254,25 @@ func CreateWalletAuthChallenge(
 		}
 	}
 
+	// a subnet wallet or add challenge is issued to the caller's network, so
+	// only a signed-in caller gets one. Not a 401: a client reads that as its
+	// own sign-in having ended.
+	purpose := walletAuthChallengePurpose(args.Purpose)
+	// NULL for a sign-in challenge
+	var storedPurpose *string
+	var networkId *server.Id
+	if purpose != WalletAuthChallengePurposeSignIn {
+		storedPurpose = &purpose
+		if args.NetworkId == nil || *args.NetworkId == (server.Id{}) {
+			return &WalletAuthChallengeResult{
+				Error: &WalletAuthChallengeResultError{
+					Message: "403 this wallet challenge is issued only to a signed-in network; sign in and ask again",
+				},
+			}
+		}
+		networkId = args.NetworkId
+	}
+
 	challengeBytes := make([]byte, WalletAuthChallengeValueBytes)
 	if _, err := rand.Read(challengeBytes); err != nil {
 		glog.Errorf("Failed to generate wallet auth challenge: %v", err)
@@ -272,9 +343,11 @@ func CreateWalletAuthChallenge(
 					blockchain,
 					create_time,
 					expire_time,
-					used
+					used,
+					purpose,
+					network_id
 				)
-				VALUES ($1, $2, $3, $4, $5, $6, false)
+				VALUES ($1, $2, $3, $4, $5, $6, false, $7, $8)
 			`,
 			server.NewId(),
 			challengeValue,
@@ -282,6 +355,8 @@ func CreateWalletAuthChallenge(
 			blockchain,
 			now,
 			expire,
+			storedPurpose,
+			networkId,
 		))
 	})
 
@@ -328,11 +403,47 @@ func parseWalletAuthChallengeMessage(message string) (challenge string, timestam
 	return challenge, timestamp, nil
 }
 
+// The purpose a message's challenge was issued for, and whether the message
+// is an issued challenge at all: a message that is not challenge text, or
+// names no challenge this server issued, reads no database row beyond the
+// lookup and reports false. Used or expired challenges still report their
+// purpose, so a replay is recognized as one.
+func WalletAuthChallengeIssuedPurpose(ctx context.Context, message string) (purpose string, issued bool) {
+	challengeValue, _, err := parseWalletAuthChallengeMessage(message)
+	if err != nil {
+		return "", false
+	}
+	server.Db(ctx, func(conn server.PgConn) {
+		var issuedPurpose *string
+		err := conn.QueryRow(
+			ctx,
+			`SELECT purpose FROM wallet_auth_challenge WHERE challenge_value = $1`,
+			challengeValue,
+		).Scan(&issuedPurpose)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return
+		}
+		server.Raise(err)
+		issued = true
+		if issuedPurpose != nil {
+			purpose = *issuedPurpose
+		}
+	})
+	return
+}
+
 type UseWalletAuthChallengeArgs struct {
 	Blockchain string
 	PublicKey  string
 	Message    string
 	Signature  string
+	// what the challenge must have been issued for: WalletAuthChallengePurposeSignIn
+	// (the zero value) for a sign-in and a network create;
+	// WalletAuthChallengePurposeSnWallet for a subnet wallet set and
+	// WalletAuthChallengePurposeAddSignIn for a sign-in method add, each with
+	// NetworkId the caller's network
+	Purpose   string
+	NetworkId *server.Id
 }
 
 type UseWalletAuthChallengeResult struct {
@@ -344,7 +455,11 @@ type UseWalletAuthChallengeResult struct {
 	// which text) was signed, only that it was not this address over this
 	// message.
 	SignatureMismatch bool
-	Error             *WalletAuthChallengeResultError
+	// a challenge issued for another purpose (a sign-in challenge for a payout
+	// wallet or a wallet add, or any other pair), or a payout wallet or add
+	// challenge issued to another network. It is left unused.
+	NotIssuedForThisUse bool
+	Error               *WalletAuthChallengeResultError
 }
 
 // The stable `error.code` of a wallet sign-in, network create or add-auth
@@ -471,6 +586,8 @@ func UseWalletAuthChallenge(
 	var createTime time.Time
 	var issuedWalletAddress *string
 	var issuedBlockchain string
+	var issuedPurpose *string
+	var issuedNetworkId *server.Id
 	server.Tx(ctx, func(tx server.PgTx) {
 		result, dbErr := tx.Query(
 			ctx,
@@ -480,7 +597,9 @@ func UseWalletAuthChallenge(
 					expire_time,
 					create_time,
 					wallet_address,
-					blockchain
+					blockchain,
+					purpose,
+					network_id
 				FROM wallet_auth_challenge
 				WHERE challenge_value = $1
 				FOR UPDATE
@@ -495,10 +614,26 @@ func UseWalletAuthChallenge(
 				err = errors.New("challenge not found")
 				return
 			}
-			server.Raise(result.Scan(&used, &expireTime, &createTime, &issuedWalletAddress, &issuedBlockchain))
+			server.Raise(result.Scan(&used, &expireTime, &createTime, &issuedWalletAddress, &issuedBlockchain, &issuedPurpose, &issuedNetworkId))
 		})
 
 		if err != nil {
+			return
+		}
+		// A challenge is used only for what it was issued for, and a subnet
+		// wallet or add challenge only by the network it was issued to.
+		// Refused before it is spent, so the challenge stays for its own use.
+		issuedPurposeValue := WalletAuthChallengePurposeSignIn
+		if issuedPurpose != nil {
+			issuedPurposeValue = *issuedPurpose
+		}
+		if issuedPurposeValue != args.Purpose {
+			err = errors.New("challenge purpose mismatch")
+			return
+		}
+		if args.Purpose != WalletAuthChallengePurposeSignIn &&
+			(issuedNetworkId == nil || args.NetworkId == nil || *issuedNetworkId != *args.NetworkId) {
+			err = errors.New("challenge network mismatch")
 			return
 		}
 		if issuedBlockchain != blockchain {
@@ -553,19 +688,44 @@ func UseWalletAuthChallenge(
 
 	if err != nil {
 		code := "401"
+		notIssuedForThisUse := false
 		switch err.Error() {
+		case "challenge purpose mismatch", "challenge network mismatch":
+			code = "403"
+			notIssuedForThisUse = true
 		case "challenge already used", "challenge expired":
 			code = "403"
 		case "challenge timestamp mismatch", "challenge timestamp outside allowed skew", "challenge blockchain mismatch", "challenge wallet address mismatch":
 			code = "400"
 		}
 		return &UseWalletAuthChallengeResult{
-			Valid: false,
-			Error: &WalletAuthChallengeResultError{Message: fmt.Sprintf("%s %s", code, err.Error())},
+			Valid:               false,
+			NotIssuedForThisUse: notIssuedForThisUse,
+			Error:               &WalletAuthChallengeResultError{Message: fmt.Sprintf("%s %s", code, err.Error())},
 		}, nil
 	}
 
 	return &UseWalletAuthChallengeResult{Valid: true}, nil
+}
+
+// Removes the wallet challenge attempts made before minTime. An attempt is
+// counted only within WalletAuthChallengeAttemptLookback, and is removed once
+// past it (owner, 2026-12-10: a rate limit keeps an address hash no longer than
+// its window needs): the sweep (taskworker RemoveExpiredWalletAuthChallenges)
+// runs every lookback with minTime a lookback ago.
+func RemoveExpiredWalletAuthChallengeAttempts(ctx context.Context, minTime time.Time) (removedCount int64) {
+	server.MaintenanceTx(ctx, func(tx server.PgTx) {
+		tag := server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				DELETE FROM wallet_auth_challenge_attempt
+				WHERE attempt_time < $1
+			`,
+			minTime.UTC(),
+		))
+		removedCount = tag.RowsAffected()
+	})
+	return
 }
 
 func RemoveExpiredWalletAuthChallenges(ctx context.Context, minTime time.Time) {

@@ -6,16 +6,18 @@ package work
 // pending_task shards) and record their findings in Postgres through the
 // operator ingest client. Grafana only has the Mimir and Loki datasources, so
 // the dashboard in grafana/dashboards/egress-probes.json needs the same
-// findings as metrics. Two things are exported here:
+// findings as metrics. Two kinds of metric are exported here:
 //
 //   - per-outcome counters and histograms, recorded by egressProbeMetricsReporter,
 //     a decorator around the ingest client that sees every submission the
 //     prober makes (attempt outcome, egress location, per-destination health
 //     check, blackhole check, bandwidth sample) at the moment it is made;
-//   - fleet gauges (healthy / failed providers, the dominant failure class),
-//     refreshed from the durable tables at the end of a pass, at most once a
-//     minute per process, so a dashboard reads the fleet state without every
-//     shard re-counting the fleet on every pass.
+//   - pass counters and gauges for each probe pass.
+//
+// The fleet state itself is the URL probes' census (provider_url_probe*.go).
+// The fleet snapshot gauges (urnetwork_egress_probe_fleet_*) were retired on
+// 2026-12-17: nothing had refreshed them since the URL probe rebuild of
+// 2026-09-27, which covers the same ground.
 //
 // Label cardinality is bounded on purpose: the destination table is ~140 names
 // and the country dimension ~250 codes, so they are never crossed with each
@@ -42,10 +44,6 @@ import (
 // egressProbeUnknownCountry labels an outcome whose provider has no known
 // egress country (never located, or the lookup failed).
 const egressProbeUnknownCountry = "unknown"
-
-// egressProbeFleetRefreshInterval bounds how often one process re-counts the
-// fleet tables for the gauges.
-const egressProbeFleetRefreshInterval = time.Minute
 
 // egressProbeHealthLatencyInterval is the wall-clock bucket owned by the
 // paired maximum and timestamp. The sum/count summary remains cumulative.
@@ -300,62 +298,6 @@ var egressProbePassErrorsTotal = prometheus.NewCounterVec(prometheus.CounterOpts
 	Help:      "Batch-level errors by step: blackhole_due, full_due, pins, blackhole_run, blackhole_submit, full_run, canceled",
 }, []string{"step"})
 
-var egressProbeFleetAttemptProviders = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-	Namespace: "urnetwork",
-	Subsystem: "egress_probe",
-	Name:      "fleet_attempt_providers",
-	Help:      "Current eligible providers by reconstructed full-probe outcome: ok, a bounded failure class, inconsistent, or unobserved",
-}, []string{"result"})
-
-var egressProbeFleetHealthProviders = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-	Namespace: "urnetwork",
-	Subsystem: "egress_probe",
-	Name:      "fleet_health_providers",
-	Help:      "Providers with a recorded egress health result, by state: healthy, degraded, dead",
-}, []string{"state"})
-
-var egressProbeFleetFlaggedProviders = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-	Namespace: "urnetwork",
-	Subsystem: "egress_probe",
-	Name:      "fleet_flagged_providers",
-	Help:      "Providers carrying a flag: blackholed, tls_authentication_failed",
-}, []string{"flag"})
-
-var egressProbeFleetDominantFailure = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-	Namespace: "urnetwork",
-	Subsystem: "egress_probe",
-	Name:      "fleet_dominant_failure",
-	Help:      "1 for the failure class the fleet diagnosis blames on the prober (one class covers nearly every eligible provider), 0 otherwise",
-}, []string{"class"})
-
-var egressProbeFleetDominantShare = prometheus.NewGauge(prometheus.GaugeOpts{
-	Namespace: "urnetwork",
-	Subsystem: "egress_probe",
-	Name:      "fleet_dominant_share",
-	Help:      "Share of the complete current eligible population covered by the dominant known failure class; 0 when no class dominates",
-})
-
-var egressProbeFleetDarkShare = prometheus.NewGauge(prometheus.GaugeOpts{
-	Namespace: "urnetwork",
-	Subsystem: "egress_probe",
-	Name:      "fleet_dark_share",
-	Help:      "Share of the providers with a current measured blackhole check that are dark by the consecutive-failure rule (connect/GEOMAP.md §11.3)",
-})
-
-var egressProbeFleetFailureShare = prometheus.NewGaugeVec(prometheus.GaugeOpts{
-	Namespace: "urnetwork",
-	Subsystem: "egress_probe",
-	Name:      "fleet_failure_share",
-	Help:      "Failed share of the scored loads, after retries, of the health runs measured within the prober-fault window, by class (dns, connectivity, cdn, site, all); 0 with no loads",
-}, []string{"class"})
-
-var egressProbeFleetSnapshotTimestamp = prometheus.NewGauge(prometheus.GaugeOpts{
-	Namespace: "urnetwork",
-	Subsystem: "egress_probe",
-	Name:      "fleet_snapshot_timestamp_seconds",
-	Help:      "Unix time when this Taskworker last completed a fleet snapshot; consumers must select one fresh process snapshot rather than combine process-local gauges",
-})
-
 func init() {
 	for _, kind := range []string{"health", "attempt"} {
 		for _, outcome := range []string{"acknowledged", "unsupported", "canceled", "error_or_unknown"} {
@@ -385,14 +327,6 @@ func init() {
 		egressProbeBatchGuardTripsTotal,
 		egressProbeBatchShare,
 		egressProbePoolFetchesTotal,
-		egressProbeFleetAttemptProviders,
-		egressProbeFleetHealthProviders,
-		egressProbeFleetFlaggedProviders,
-		egressProbeFleetDominantFailure,
-		egressProbeFleetDominantShare,
-		egressProbeFleetDarkShare,
-		egressProbeFleetFailureShare,
-		egressProbeFleetSnapshotTimestamp,
 	)
 }
 
@@ -735,154 +669,4 @@ func lookupProviderEgressCountry(ctx context.Context, providerClientId string) s
 		return ""
 	}
 	return location.CountryCode
-}
-
-// egressProbeFleetSnapshot is what the fleet gauges are set from.
-type egressProbeFleetSnapshot struct {
-	outcomeTally     map[string]int
-	healthStates     map[string]int
-	blackholed       int
-	tlsAuthFailed    int
-	dominantClass    string
-	dominantShare    float64
-	knownFailClasses []string
-	// darkShare is the dark set over the providers with a current measured
-	// check; failureShares the failed share of recent scored loads per class,
-	// "all" over every class
-	darkShare     float64
-	failureShares map[string]float64
-	refreshedAt   time.Time
-}
-
-// egressProbeKnownFailureClasses are the classes the dominant-failure gauge
-// always carries, so a cleared diagnosis reads 0 instead of disappearing.
-var egressProbeKnownFailureClasses = []string{
-	prober.FailureTunnel,
-	prober.FailureHealthNotRun,
-	prober.FailureNotMeasured,
-	prober.FailureNoExitIp,
-	prober.FailureSubmit,
-	model.ProbeRunBatchGuardClass,
-	"contract_failed",
-}
-
-// egressProbeFleetOutcomeClasses are emitted on every successful fleet
-// refresh. Pre-seeding the bounded label set distinguishes a live exporter
-// reporting zero providers in one state from an absent exporter, which must
-// remain no-data in Prometheus and Grafana.
-//
-// The three consensus-era classes (no_consensus, locate_failed, not_confident)
-// stay in the set until the attempts that carry them age out: the prober no
-// longer reports them, and they read zero rather than vanish from a panel
-// that still names them.
-var egressProbeFleetOutcomeClasses = []string{
-	model.ProbeAttemptSuccessClass,
-	prober.FailureTunnel,
-	"contract_failed",
-	prober.FailureHealthNotRun,
-	prober.FailureNotMeasured,
-	prober.FailureNoExitIp,
-	prober.FailureSubmit,
-	model.ProbeRunBatchGuardClass,
-	"no_consensus",
-	"locate_failed",
-	"not_confident",
-	model.ProbeFleetUnknownFailureClass,
-	model.ProbeFleetInconsistentClass,
-	model.ProbeFleetUnobservedClass,
-}
-
-func setEgressProbeFleetGauges(snapshot egressProbeFleetSnapshot) {
-	egressProbeFleetAttemptProviders.Reset()
-	for _, class := range egressProbeFleetOutcomeClasses {
-		egressProbeFleetAttemptProviders.WithLabelValues(egressProbeResultLabel(class)).Set(0)
-	}
-	for class, count := range snapshot.outcomeTally {
-		egressProbeFleetAttemptProviders.WithLabelValues(egressProbeResultLabel(class)).Set(float64(count))
-	}
-	egressProbeFleetHealthProviders.Reset()
-	for _, state := range []string{"healthy", "degraded", "dead"} {
-		egressProbeFleetHealthProviders.WithLabelValues(state).Set(float64(snapshot.healthStates[state]))
-	}
-	egressProbeFleetFlaggedProviders.WithLabelValues("blackholed").Set(float64(snapshot.blackholed))
-	egressProbeFleetFlaggedProviders.WithLabelValues("tls_authentication_failed").Set(float64(snapshot.tlsAuthFailed))
-	classes := append([]string{}, egressProbeKnownFailureClasses...)
-	classes = append(classes, snapshot.knownFailClasses...)
-	if snapshot.dominantClass != "" {
-		classes = append(classes, snapshot.dominantClass)
-	}
-	for _, class := range classes {
-		value := 0.0
-		if class == snapshot.dominantClass {
-			value = 1
-		}
-		egressProbeFleetDominantFailure.WithLabelValues(class).Set(value)
-	}
-	egressProbeFleetDominantShare.Set(snapshot.dominantShare)
-	egressProbeFleetDarkShare.Set(snapshot.darkShare)
-	for _, class := range append(append([]string{}, model.ProviderEgressSiteClasses...), "all") {
-		egressProbeFleetFailureShare.WithLabelValues(class).Set(snapshot.failureShares[class])
-	}
-	egressProbeFleetSnapshotTimestamp.Set(float64(snapshot.refreshedAt.Unix()))
-}
-
-var egressProbeFleetRefreshLock sync.Mutex
-var egressProbeFleetRefreshedAt time.Time
-
-// refreshEgressProbeFleetMetrics re-counts the fleet tables into the gauges,
-// at most once per egressProbeFleetRefreshInterval per process.
-func refreshEgressProbeFleetMetrics(ctx context.Context) {
-	egressProbeFleetRefreshLock.Lock()
-	due := egressProbeFleetRefreshedAt.IsZero() || egressProbeFleetRefreshInterval <= time.Since(egressProbeFleetRefreshedAt)
-	if due {
-		egressProbeFleetRefreshedAt = time.Now()
-	}
-	egressProbeFleetRefreshLock.Unlock()
-	if !due {
-		return
-	}
-
-	tally := model.GetProviderEgressProbeFleetOutcomeTally(ctx)
-	snapshot := egressProbeFleetSnapshot{
-		outcomeTally: tally,
-		healthStates: map[string]int{},
-	}
-	for class := range tally {
-		if class != model.ProbeAttemptSuccessClass &&
-			class != model.ProbeFleetUnobservedClass &&
-			class != model.ProbeFleetInconsistentClass &&
-			class != model.ProbeFleetUnknownFailureClass {
-			snapshot.knownFailClasses = append(snapshot.knownFailClasses, class)
-		}
-	}
-	for _, counts := range model.GetAllProviderEgressHealthCounts(ctx) {
-		snapshot.healthStates[egressProbeHealthState(counts.OKCount, counts.Total)] += 1
-	}
-	snapshot.blackholed = len(model.GetAllProviderBlackholedClientIds(ctx))
-	if checked := model.CountCurrentProviderBlackholeChecks(ctx); 0 < checked {
-		snapshot.darkShare = float64(snapshot.blackholed) / float64(checked)
-	}
-	siteSettings, err := model.GetProviderEgressSiteSettings()
-	if err != nil {
-		siteSettings = model.DefaultProviderEgressSiteSettings()
-	}
-	// the failed share of each class's scored loads, and of all of them as
-	// "all", over the prober-fault window
-	snapshot.failureShares = map[string]float64{}
-	classTotals := model.GetProviderEgressHealthClassTotals(ctx, server.NowUtc().Add(-siteSettings.SiteProberFaultWindow()))
-	for class, total := range classTotals {
-		if class == "" {
-			class = "all"
-		}
-		if 0 < total.Total {
-			snapshot.failureShares[class] = float64(total.Total-total.Ok) / float64(total.Total)
-		}
-	}
-	snapshot.tlsAuthFailed = len(model.GetAllProviderEgressTLSAuthenticationFailedClientIds(ctx))
-	if diagnosis := model.AssessProbeFleetOutcomes(tally).Dominant; diagnosis != nil && 0 < diagnosis.Eligible {
-		snapshot.dominantClass = diagnosis.DominantClass
-		snapshot.dominantShare = float64(diagnosis.DominantCount) / float64(diagnosis.Eligible)
-	}
-	snapshot.refreshedAt = time.Now()
-	setEgressProbeFleetGauges(snapshot)
 }

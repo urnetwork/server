@@ -2338,7 +2338,7 @@
     {
       "id": 39,
       "type": "stat",
-      "title": "left out: blackhole",
+      "title": "left out: blackhole (legacy, stays 0)",
       "datasource": {
         "type": "prometheus",
         "uid": "warp-mimir"
@@ -2387,7 +2387,7 @@
           "legendFormat": "blackhole"
         }
       ],
-      "description": "Providers with a current blackhole verdict: absent from every bucket, every count, force_minimum and an explicit client id. The verdict lifts by itself when the next check passes. A wave here is the checker before it is the fleet (GEOMAP §11.2)."
+      "description": "A legacy reason that stays 0: the egress rules no longer report blackhole (model/egress_index.go, ProviderExcludedReasons), and the collector still publishes the label as 0. It once counted providers with a current blackhole verdict, absent from every bucket, every count, force_minimum and an explicit client id (GEOMAP §11.2). Anything above 0 means the rule came back."
     },
     {
       "id": 40,
@@ -2446,7 +2446,7 @@
     {
       "id": 41,
       "type": "stat",
-      "title": "left out: country",
+      "title": "left out: country (legacy, stays 0)",
       "datasource": {
         "type": "prometheus",
         "uid": "warp-mimir"
@@ -2495,7 +2495,7 @@
           "legendFormat": "country"
         }
       ],
-      "description": "Providers a fresh probe observed exiting in a country other than the one they are listed in: out of every bucket and the counts as a minimum, still reachable with force_minimum or an explicit client id. Only a derived location that crossed a border can put a provider here, and the derive job refuses those, so anything above zero is worth a look."
+      "description": "A legacy reason that stays 0: the egress rules no longer report country (model/egress_index.go, ProviderExcludedReasons), and the collector still publishes the label as 0. It once counted providers a fresh probe observed exiting in a country other than the one they are listed in, out of every bucket and the counts as a minimum. Anything above 0 means the rule came back."
     },
     {
       "id": 64,
@@ -3236,6 +3236,7 @@
       "id": 53,
       "type": "timeseries",
       "title": "answers by result count, by rank mode",
+      "interval": "1m",
       "datasource": {
         "type": "prometheus",
         "uid": "warp-mimir"
@@ -3284,12 +3285,12 @@
             "type": "prometheus",
             "uid": "warp-mimir"
           },
-          "expr": "sum by (rank_mode, result_count) (rate(urnetwork_findproviders2_outcomes_total{env=\"$env\",force_minimum=\"false\"}[5m]))",
+          "expr": "sum by (rank_mode, result_count) (env_force_minimum_rank_mode_result_count:urnetwork_findproviders2_outcomes_total:rate5m{env=\"$env\",force_minimum=\"false\"})",
           "refId": "A",
           "legendFormat": "{{rank_mode}} {{result_count}}"
         }
       ],
-      "description": "Non-forced FindProviders2 answers per second by how many providers they held, after every request-time filter, summed over every api process. The backfill exists to keep the 0 and 1-2 bands empty; answers there while the buckets above are empty are a probe outage the online bucket could not cover."
+      "description": "Non-forced FindProviders2 answers per second by how many providers they held, after every request-time filter, summed over every process that answers FindProviders2 (the api, the proxy for its hosted devices, and the taskworker). The backfill exists to keep the 0 and 1-2 bands empty; answers there while the buckets above are empty are a probe outage the online bucket could not cover. The raw counter carries the caller's country beside four other request labels, about 16,000 series, and a day of it timed out at Grafana's 30 second limit, so the panel reads a recording of only the labels it uses and follows the dashboard range. Reads the recorded series env_force_minimum_rank_mode_result_count:urnetwork_findproviders2_outcomes_total:rate5m (warp grafana/recording), which the Mimir ruler evaluates every minute and stamps a minute back, so the newest minute or two fill in late; its values are the raw counters' at the same step."
     },
     {
       "id": 54,
@@ -4022,7 +4023,7 @@
     {
       "id": 55,
       "type": "row",
-      "title": "egress site pool and dark verdicts",
+      "title": "egress site pool",
       "collapsed": false,
       "gridPos": {
         "h": 1,
@@ -4031,134 +4032,7 @@
         "y": 129
       },
       "panels": [],
-      "description": "The prober's dark verdicts and the destination pool its health runs load (the geomap design, §11.3 and §11.4). The fleet shares are snapshots each taskworker takes for itself, so they are read from the one with the freshest snapshot; the pool gauges are read from the taskworker that ran the latest refresh; the prober's and the refresh's event counters are summed across the taskworkers on the egress probes dashboard."
-    },
-    {
-      "id": 56,
-      "type": "stat",
-      "title": "fleet dark share",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "warp-mimir"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 6,
-        "x": 0,
-        "y": 130
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percentunit",
-          "decimals": 1,
-          "min": 0,
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "#e71d36"
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "orientation": "auto",
-        "colorMode": "value",
-        "graphMode": "area",
-        "justifyMode": "center",
-        "textMode": "value",
-        "wideLayout": true
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "warp-mimir"
-          },
-          "expr": "max(urnetwork_egress_probe_fleet_dark_share{env=\"$env\"} and on(env,service,block,host,instance) topk(1, (max by (env, service, block, host, instance) (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"}) > time() - 900) and (max by (env, service, block, host, instance) (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"}) <= time() + 30)))",
-          "refId": "A",
-          "legendFormat": "dark"
-        }
-      ],
-      "description": "The share of the providers with a current measured blackhole check that are dark. Dark is a verdict over consecutive failed checks -- three in a row spanning at least 30 minutes by default (geomap §11.3) -- never a single failed check, and one passing check clears it; only a tls authentication failure is dark at once. Read from the one taskworker with the freshest fleet snapshot."
-    },
-    {
-      "id": 57,
-      "type": "timeseries",
-      "title": "fleet failure share by class",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "warp-mimir"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 9,
-        "x": 6,
-        "y": 130
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percentunit",
-          "decimals": 1,
-          "min": 0,
-          "max": 1,
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 2,
-            "fillOpacity": 10,
-            "showPoints": "never",
-            "stacking": {
-              "mode": "none",
-              "group": "A"
-            }
-          },
-          "color": {
-            "mode": "palette-classic"
-          },
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "orange",
-                "value": 0.2
-              }
-            ]
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "warp-mimir"
-          },
-          "expr": "max by (class) (urnetwork_egress_probe_fleet_failure_share{env=\"$env\"} and on(env,service,block,host,instance) topk(1, (max by (env, service, block, host, instance) (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"}) > time() - 900) and (max by (env, service, block, host, instance) (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env=\"$env\",service=\"taskworker\"}) <= time() + 30)))",
-          "refId": "A",
-          "legendFormat": "{{class}}"
-        }
-      ],
-      "description": "The failed share of the scored loads, after retries, of the health runs measured within the prober-fault window (an hour by default), per class and over all of them. Above the 20 % prober-fault line across every class for an hour is a fault on the prober -- its request shape or its capacity -- not on the sites (monitor signal §2.19b), and the pool refresh skips its run while the share of the loads that reached their provider is over the line, or while fewer than a fifth of the recent loads reached their provider at all (this panel counts every failure, a provider that was never reached included). Read from the one taskworker with the freshest fleet snapshot."
+      "description": "The destination pool the prober's URL checks load and its daily refresh (the geomap design, §11.4), and the batch guard share. The pool gauges are read from the taskworker that ran the latest refresh; the prober's and the refresh's event counters are summed across the taskworkers on the egress probes dashboard. The fleet dark share and fleet failure share panels were removed: no taskworker has published the fleet snapshot they read since the URL probes replaced the blackhole and full health runs (2026-09-27), so its timestamp stays 0 and they could only show no data."
     },
     {
       "id": 63,
@@ -4170,8 +4044,8 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 9,
-        "x": 15,
+        "w": 24,
+        "x": 0,
         "y": 130
       },
       "fieldConfig": {
@@ -6170,12 +6044,13 @@
             "type": "prometheus",
             "uid": "warp-mimir"
           },
-          "expr": "sum by (rank_mode, ip, protocol) (rate(urnetwork_findproviders2_select_requests_total{env=\"$env\"}[5m]))",
+          "expr": "sum by (rank_mode, ip, protocol) (env_rank_mode_ip_protocol:urnetwork_findproviders2_select_requests_total:rate5m{env=\"$env\"})",
           "refId": "A",
           "legendFormat": "{{rank_mode}} {{ip}}+{{protocol}}"
         }
       ],
-      "description": "FindProviders2 requests per second that carried select, by rank mode and the selectors they asked for, summed over the api, alt and proxy processes (FP2-PROTOCOL.md §5.1, §8.1). Normal windows ask dualstack+dualproto; the limited window asks ipv4+tcp under the performance profile's rank mode (D10). Requests without select are legacy mode and are not counted here."
+      "description": "FindProviders2 requests per second that carried select, by rank mode and the selectors they asked for, summed over the api, alt and proxy processes (FP2-PROTOCOL.md §5.1, §8.1). Normal windows ask dualstack+dualproto; the limited window asks ipv4+tcp under the performance profile's rank mode (D10). Requests without select are legacy mode and are not counted here. Reads the recorded series env_rank_mode_ip_protocol:urnetwork_findproviders2_select_requests_total:rate5m (warp grafana/recording), which the Mimir ruler evaluates every minute and stamps a minute back, so the newest minute or two fill in late; its values are the raw counters' at the same step.",
+      "interval": "1m"
     },
     {
       "id": 942,
@@ -6229,12 +6104,13 @@
             "type": "prometheus",
             "uid": "warp-mimir"
           },
-          "expr": "sum by (rank_mode, overflow_step, ip, protocol) (rate(urnetwork_findproviders2_select_answered_total{env=\"$env\"}[5m]))",
+          "expr": "sum by (rank_mode, overflow_step, ip, protocol) (env_rank_mode_overflow_step_ip_protocol:urnetwork_findproviders2_select_answered_total:rate5m{env=\"$env\"})",
           "refId": "A",
           "legendFormat": "{{rank_mode}} overflow {{overflow_step}} {{ip}}+{{protocol}}"
         }
       ],
-      "description": "Providers per second that selector-mode answers held, by rank mode, overflow step (1 for a tcp provider given to a dualproto request, tier +33, §6.3, §6.6) and the labels they were answered with, summed over the api, alt and proxy processes (FP2-PROTOCOL.md §8.1). overflow 0 tcp rows are the limited window's answers; overflow 1 rows are normal windows topped up with tcp providers because their location had too few dualproto ones."
+      "description": "Providers per second that selector-mode answers held, by rank mode, overflow step (1 for a tcp provider given to a dualproto request, tier +33, §6.3, §6.6) and the labels they were answered with, summed over the api, alt and proxy processes (FP2-PROTOCOL.md §8.1). overflow 0 tcp rows are the limited window's answers; overflow 1 rows are normal windows topped up with tcp providers because their location had too few dualproto ones. Reads the recorded series env_rank_mode_overflow_step_ip_protocol:urnetwork_findproviders2_select_answered_total:rate5m (warp grafana/recording), which the Mimir ruler evaluates every minute and stamps a minute back, so the newest minute or two fill in late; its values are the raw counters' at the same step.",
+      "interval": "1m"
     },
     {
       "id": 943,
@@ -6406,12 +6282,169 @@
             "type": "prometheus",
             "uid": "warp-mimir"
           },
-          "expr": "sum by (lookup, plan, served) (rate(urnetwork_findproviders2_quality_lookups_total{env=\"$env\"}[5m]))",
+          "expr": "sum by (lookup, plan, served) (env_lookup_plan_served:urnetwork_findproviders2_quality_lookups_total:rate5m{env=\"$env\"})",
           "refId": "A",
           "legendFormat": "{{lookup}} {{plan}} {{served}}"
         }
       ],
-      "description": "find-providers2 quality lookups per second (rank mode quality, or none) by caller, the plan of the lookup's network and what served them, summed over the api, alt, proxy and taskworker processes. The Quality pool is for UR Pro and Embed plans (owner, 2026-12-09): their lookups are served from Quality, then Speed, then Online (quality); a free network's, and one with no network (no credential, one that did not verify, or a plan read that failed: unknown), are answered as speed lookups, Speed then Online (substituted). app is a lookup over http; hosted is a hosted proxy's discovery and the exit draws made for hosted proxies, which follow the plan of the network that owns the proxy."
+      "description": "find-providers2 quality lookups per second (rank mode quality, or none) by caller, the plan of the lookup's network and what served them, summed over the api, alt, proxy and taskworker processes. The Quality pool is for UR Pro and Embed plans (owner, 2026-12-09): their lookups are served from Quality, then Speed, then Online (quality); a free network's, and one with no network (no credential, one that did not verify, or a plan read that failed: unknown), are answered as speed lookups, Speed then Online (substituted). app is a lookup over http; hosted is a hosted proxy's discovery and the exit draws made for hosted proxies, which follow the plan of the network that owns the proxy. Reads the recorded series env_lookup_plan_served:urnetwork_findproviders2_quality_lookups_total:rate5m (warp grafana/recording), which the Mimir ruler evaluates every minute and stamps a minute back, so the newest minute or two fill in late; its values are the raw counters' at the same step.",
+      "interval": "1m"
+    },
+    {
+      "id": 946,
+      "type": "row",
+      "title": "post-quantum identity (connect PQ-IDENTITY.md)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 289
+      },
+      "panels": []
+    },
+    {
+      "id": 947,
+      "type": "timeseries",
+      "title": "seal-proven providers by post-quantum identity key",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 290
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            }
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max by (state) (urnetwork_stats_post_quantum_identity_providers{env=\"$env\"})",
+          "refId": "A",
+          "legendFormat": "{{state}}"
+        }
+      ],
+      "description": "The seal-proven providers, the online bucket's positive post-quantum signal, by whether the platform lists a post-quantum identity key for them (connect PQ-IDENTITY.md §3.6): listed when a ckeypq_ record holds the hash of the ML-DSA-87 key they published beside their Ed25519 key, unlisted otherwise. Counted by the provider dashboard refresh, once for the fleet every 5 minutes; absent while the records could not be read."
+    },
+    {
+      "id": 948,
+      "type": "timeseries",
+      "title": "post-quantum identity share, and strict",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 290
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 0.8
+              }
+            ]
+          },
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max(urnetwork_stats_post_quantum_identity_share{env=\"$env\"})",
+          "refId": "A",
+          "legendFormat": "listed share"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "max(urnetwork_stats_post_quantum_identity_strict{env=\"$env\"})",
+          "refId": "B",
+          "legendFormat": "strict started"
+        }
+      ],
+      "description": "The listed share of the seal-proven providers, and whether strict post-quantum identity has started (connect PQ-IDENTITY.md §3.6; owner decision D8). At 80% the first refresh sets the latch post_quantum_identity_strict_since, and from then on post-quantum clients use only providers whose post-quantum identity checks out: discovery answers their requests with listed providers only, and their new window clients refuse any other. Strict reads 100% once started and stays there until the latch is deleted, the undo."
     }
   ]
 }

@@ -155,8 +155,9 @@ RollupClientDataUsage task (rescheduled 30s after each run)
   contract.
 - **Running total**: counts only blocks that started inside its period, so usage
   recorded before a reset is not added after it.
-- Retention: monthly usage 400 days; drain rows 24 hours. The task reaps up to
-  1,000 rows of each per run.
+- Retention: monthly usage, the current and previous UTC month (owner,
+  2026-12-16; it was 400 days), and a reaped client's rows go with it; drain
+  rows 24 hours. The task reaps up to 1,000 rows of each per run.
 
 ### Enforcement
 
@@ -265,9 +266,17 @@ An isolated client:
   disconnect marker (no marker, so the client is not reported as recently
   disconnected), advances the mutation fence, bumps the version, and moves a
   connected client to the proxy zset with its remaining ttl. Returning to
-  default removes it from the proxy zset. Either way the client's resident record
-  is retired, so its poll closes it and the next connection registers with the
-  new group.
+  default removes it from the proxy zset (`returnNetworkPeerToDefault`). Either
+  way the client's resident record is retired, so its poll closes it and the
+  next connection registers with the new group.
+- A registration of the old group can still be on its way at a change: the
+  resident's heartbeat polled its record before the retirement, or the
+  connection's announce read the old group before the commit. Each move marks
+  the registry the client left (`{np_<network>}left_<group>:<client>`, 10
+  minutes) and clears the mark of the group it joined, in the same script. The
+  left registry's add refuses the client while the mark is set, so the late
+  registration adds nothing and the client is never counted twice; the joined
+  registry takes it at once, and so does a change back.
 - The heartbeat's re-add path re-lists only a client still in the default group,
   so a heartbeat racing an isolation cannot list the client again.
 
@@ -545,6 +554,35 @@ routes and the client token gate read 802).
 
 Client-driven errors are logged only at V(1). A Slack failure is logged at the
 default level, with the lead id only.
+
+### The Embed partners dashboard
+
+`grafana/dashboards/embed-partners.json` (owner, 2026-12-20) shows how many
+partners there are and each one's users and data. The taskworker that runs the
+subscription snapshot refreshes it every 15 minutes
+(`controller/embed_partner_metrics_controller.go`); the measures are defined
+in `model/network_embed_partner_stats.go`:
+
+- A partner is a network that was ever Embed-enabled (§5), enabled or
+  disabled. Self-serve requests (§7) are counted by status.
+- Installations are the client allowance population (§1). Users in a window
+  are the installations whose last-seen contract marker
+  (`network_client.contract_time`) is inside it.
+- Data is the billable bytes of §2 (`network_client_data_usage`), every
+  top-level client of the network: the current and previous UTC month
+  exactly, and 24h / 7d / 30d from a running total kept per partner in Redis
+  (`embed_partner_usage.{<network_id>}`, a reading per refresh for 31 days). A
+  window the readings do not reach back to is not reported.
+- `urnetwork_embed_partners{state}`, `urnetwork_embed_active_partners{window}`,
+  `urnetwork_embed_paying_partners`, `urnetwork_embed_requests{status}`,
+  `urnetwork_embed_bytes{window}` and
+  `urnetwork_embed_bytes_unknown_partners{window}` cover every partner. One
+  series set per partner, labelled by network id and network name, for the 200
+  with the most users (the rest fold into `other`):
+  `urnetwork_embed_partner_installations`,
+  `urnetwork_embed_partner_users{window}`,
+  `urnetwork_embed_partner_bytes{window}` and
+  `urnetwork_embed_partner_flags{flag}` (`enabled`, `pack`, `paying`).
 
 ## Test plan
 

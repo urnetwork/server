@@ -26,9 +26,14 @@ import (
 // and extender that took part in one is, by the least squares of §5.2 with the
 // source reputation of §5.5 (server/geo/solve), and every node whose derived
 // point explains its pings better than its genesis did (§5.4) is published to
-// `derived_location`, mapped to the nearest city of the place list (§6). The
-// rest keep their genesis: a derivation is a whole answer, so the table after a
-// run holds exactly the nodes that run published.
+// `derived_location`, mapped to the nearest city of the place list (§6) --
+// unless its genesis placed it only in a region or a country and the pings do
+// not fix it to a city's width, or, for a provider, the place is outside the
+// country it is listed in; and a node that stayed within its genesis radius
+// keeps its genesis city. The rest keep their genesis: a derivation is a whole
+// answer, so the table after a run holds exactly the nodes that run published,
+// and the live listings of every provider whose row the run withdrew or moved
+// follow it (controller.RelistConnectionsAfterDerivation).
 //
 // The window is the ingest's Retention, the pings' own life (§5.7): the job
 // bounds its read by create_time over that span, and the sweep keeps every
@@ -99,31 +104,31 @@ type DeriveLocationsSettings struct {
 	// how often the heap is sampled for the run's peak
 	MemorySampleInterval time.Duration
 
-	// the most excluded sources, and the most probe-country refusals, one run
+	// the most excluded sources, and the most country refusals, one run
 	// names in its log; the counts are always complete
-	LoggedExcludedSourcesMax      int
-	LoggedProbeCountryRefusalsMax int
+	LoggedExcludedSourcesMax int
+	LoggedCountryRefusalsMax int
 }
 
 // The defaults: sixteen cursors, the pingers' designed samples (D26), and the
 // budget GEOMAP §5.3 sizes the solve to on the taskworker host.
 func DefaultDeriveLocationsSettings() *DeriveLocationsSettings {
 	return &DeriveLocationsSettings{
-		MaxTime:                       30 * time.Minute,
-		DeriveReadCursors:             16,
-		ExtenderPeerSampleSize:        64,
-		ProviderProbeSampleSize:       4,
-		MaxSolveSeconds:               600,
-		MaxSolveBytes:                 8 * 1024 * 1024 * 1024,
-		SweepSafetyFactor:             3,
-		SecondsPerTermSweep:           0.5e-6,
-		SecondsPerNodeSweep:           3e-6,
-		BytesPerTerm:                  100,
-		BytesPerNode:                  2 * 1024,
-		DefaultSweeps:                 36,
-		MemorySampleInterval:          250 * time.Millisecond,
-		LoggedExcludedSourcesMax:      20,
-		LoggedProbeCountryRefusalsMax: 20,
+		MaxTime:                  30 * time.Minute,
+		DeriveReadCursors:        16,
+		ExtenderPeerSampleSize:   64,
+		ProviderProbeSampleSize:  4,
+		MaxSolveSeconds:          600,
+		MaxSolveBytes:            8 * 1024 * 1024 * 1024,
+		SweepSafetyFactor:        3,
+		SecondsPerTermSweep:      0.5e-6,
+		SecondsPerNodeSweep:      3e-6,
+		BytesPerTerm:             100,
+		BytesPerNode:             2 * 1024,
+		DefaultSweeps:            36,
+		MemorySampleInterval:     250 * time.Millisecond,
+		LoggedExcludedSourcesMax: 20,
+		LoggedCountryRefusalsMax: 20,
 	}
 }
 
@@ -179,6 +184,22 @@ type DeriveLocationsResult struct {
 	// fresh egress probe observed their exit in, which keep their genesis
 	// (§5.4 as amended by §10.3)
 	RefusedProbeCountry int `json:"refused_probe_country"`
+	// the publishable providers without a fresh probe whose mapped country
+	// contradicts their lookup's, which the listing would refuse, and which
+	// keep their genesis
+	RefusedLookupCountry int `json:"refused_lookup_country"`
+	// the publishable nodes whose genesis placed them at no city of their own
+	// and whose post-solve uncertainty is not under
+	// PublishCoarseMaxUncertaintyKm, which keep their genesis region or
+	// country
+	RefusedCoarseUncertain int `json:"refused_coarse_uncertain"`
+	// of the rows published, those at their genesis city, since the derived
+	// point lies within the genesis radius of it
+	KeptGenesisPlace int `json:"kept_genesis_place"`
+	// the live provider connections listed at a derived place this run
+	// withdrew or moved, listed again by the precedence of §6
+	// (controller.RelistConnectionsAfterDerivation)
+	Relisted int `json:"relisted"`
 	// the solved nodes the publish gates of §5.4 refused, by the first gate
 	// each failed: too few pings, too few peers, still moving when the solve
 	// stopped (PublishMaxLastStepKm), or no better than genesis
@@ -302,29 +323,35 @@ func deriveLocations(
 	solveSeconds := time.Since(solveStart).Seconds()
 	peakBytes := memoryPeak.finish()
 
-	// Per node, why a publishable node was not published: its derived place is
-	// in a country other than the one a fresh egress probe watched its exit
-	// leave from. A rising count is a solver or genesis fault to look at, not
-	// a provider fault -- the provider is reachable and exits where it was
-	// probed.
-	logProbeCountryRefusals := func() {
-		refusals := plan.probeCountryRefusals
-		loggedMax := max(0, jobSettings.LoggedProbeCountryRefusalsMax)
+	// Per node, why a publishable provider was not published: its derived
+	// place is in a country other than the one a fresh egress probe watched
+	// its exit leave from, or without a probe the one its lookup placed it
+	// in. A rising count is a solver or genesis fault to look at, not a
+	// provider fault -- the provider is reachable and exits where it was
+	// probed or looked up.
+	logCountryRefusals := func() {
+		refusals := plan.countryRefusals
+		loggedMax := max(0, jobSettings.LoggedCountryRefusalsMax)
 		for _, refusal := range refusals[:min(len(refusals), loggedMax)] {
+			source := "its address lookup placed it"
+			if refusal.probed {
+				source = "a fresh egress probe observed its exit"
+			}
 			glog.Infof(
-				"[derive]%s not published: it maps to %s, %s, %s, but a fresh egress probe observed its exit in %s; it keeps its genesis\n",
+				"[derive]%s not published: it maps to %s, %s, %s, but %s in %s; it keeps its genesis\n",
 				refusal.nodeId,
 				refusal.place.City,
 				refusal.place.Region,
 				refusal.place.CountryCode,
-				refusal.probeCountryCode,
+				source,
+				refusal.listingCountryCode,
 			)
 		}
 		if loggedMax < len(refusals) {
-			glog.Infof("[derive]and %d more nodes not published against a fresh probe's country\n", len(refusals)-loggedMax)
+			glog.Infof("[derive]and %d more nodes not published against the country they are listed in\n", len(refusals)-loggedMax)
 		}
 	}
-	logProbeCountryRefusals()
+	logCountryRefusals()
 
 	sweeps := 0
 	for _, roundSweeps := range plan.result.Sweeps {
@@ -377,11 +404,15 @@ func deriveLocations(
 	}
 	derivedLocations := make([]*model.DerivedLocation, 0, len(plan.publications))
 	unmapped := plan.unmapped
+	keptGenesisPlace := 0
 	for _, publication := range plan.publications {
 		location := cityLocation(publication.mapping.place)
 		if location == nil {
 			unmapped += 1
 			continue
+		}
+		if publication.mapping.keptGenesis {
+			keptGenesisPlace += 1
 		}
 		derivedLocations = append(derivedLocations, publication.derivedLocation(location, now))
 	}
@@ -392,10 +423,42 @@ func deriveLocations(
 	}
 	written, removed := model.ReplaceDerivedLocations(ctx, derivedLocations)
 
+	// The listings follow the derivation (§6): every provider whose row this
+	// run withdrew, or moved to another place, has its live connections listed
+	// again where a connect would list them now. Every row is re-derived from
+	// scratch each run, so this reaches a node the gates now refuse as well as
+	// one they never published, and a withdrawn place stops answering for the
+	// provider at this run rather than at its next connect. A provider the run
+	// publishes for the first time is listed there at its next connect.
+	relistClientIds := func() []server.Id {
+		writtenLocationIds := map[server.Id]server.Id{}
+		for _, derivedLocation := range derivedLocations {
+			if derivedLocation.NodeKind == model.DerivedLocationNodeKindProvider {
+				writtenLocationIds[derivedLocation.NodeId] = derivedLocation.LocationId
+			}
+		}
+		clientIds := []server.Id{}
+		for _, previous := range previousDerivedLocations {
+			if previous.NodeKind != model.DerivedLocationNodeKindProvider {
+				continue
+			}
+			if locationId, ok := writtenLocationIds[previous.NodeId]; ok && locationId == previous.LocationId {
+				continue
+			}
+			clientIds = append(clientIds, previous.NodeId)
+		}
+		slices.SortFunc(clientIds, func(a server.Id, b server.Id) int {
+			return a.Cmp(b)
+		})
+		return clientIds
+	}()
+
 	result := plan.summary(inputs)
 	result.Published = written
 	result.Unmapped = unmapped
 	result.Removed = removed
+	result.KeptGenesisPlace = keptGenesisPlace
+	result.Relisted = controller.RelistConnectionsAfterDerivation(ctx, relistClientIds)
 	result.IngestSeconds = ingestSeconds
 	result.SolveSeconds = solveSeconds
 	for _, derivedLocation := range derivedLocations {
@@ -418,7 +481,7 @@ func deriveLocations(
 			excludedNames += fmt.Sprintf(" and %d more", len(excluded)-loggedMax)
 		}
 		glog.Infof(
-			"[derive]%d nodes solved of %d seen (%d providers, %d extenders; %d without a genesis, %d at a region or country stand-in) on %d terms (%d dropped) from %d co-signed pings (%d dropped), %d refusals (%d not evidence); published %d (crossed region %d, crossed country %d), unmapped %d, refused %d for few pings, %d for few peers, %d still moving, %d for no improvement, %d against a fresh probe's country, removed %d; excluded %d sources [%s]; residual %.2f km against %.2f km at genesis; read in %.2fs, solved and mapped in %.2fs\n",
+			"[derive]%d nodes solved of %d seen (%d providers, %d extenders; %d without a genesis, %d at a region or country stand-in) on %d terms (%d dropped) from %d co-signed pings (%d dropped), %d refusals (%d not evidence); published %d (crossed region %d, crossed country %d, at the genesis city %d), unmapped %d, refused %d for few pings, %d for few peers, %d still moving, %d for no improvement, %d against a fresh probe's country, %d against the lookup's country, %d at a region or country the pings do not fix to a city, removed %d, relisted %d live connections; excluded %d sources [%s]; residual %.2f km against %.2f km at genesis; read in %.2fs, solved and mapped in %.2fs\n",
 			result.Nodes,
 			result.NodesSeen,
 			result.ProviderNodes,
@@ -434,13 +497,17 @@ func deriveLocations(
 			result.Published,
 			result.CrossedRegion,
 			result.CrossedCountry,
+			result.KeptGenesisPlace,
 			result.Unmapped,
 			result.PublishRefusals.FewPings,
 			result.PublishRefusals.FewPeers,
 			result.PublishRefusals.StillMoving,
 			result.PublishRefusals.NoImprovement,
 			result.RefusedProbeCountry,
+			result.RefusedLookupCountry,
+			result.RefusedCoarseUncertain,
 			result.Removed,
+			result.Relisted,
 			result.ExcludedSources,
 			excludedNames,
 			result.ResidualKm,
@@ -485,41 +552,45 @@ func deriveLocations(
 		lastRoundSweeps = plan.result.Sweeps[len(plan.result.Sweeps)-1]
 	}
 	run := &model.DeriveLocationsRun{
-		RunTime:               now,
-		Nodes:                 result.Nodes,
-		Sources:               sources,
-		Terms:                 result.Terms,
-		CosignedPings:         result.CosignedPings,
-		Published:             result.Published,
-		ExcludedSources:       result.ExcludedSources,
-		ResidualKm:            result.ResidualKm,
-		GenesisResidualKm:     result.GenesisResidualKm,
-		Converged:             plan.result.Converged,
-		Stagnated:             plan.result.Stagnated,
-		LastRoundSweeps:       lastRoundSweeps,
-		SweepCap:              settings.MaxIterations,
-		RefusedFewPings:       result.PublishRefusals.FewPings,
-		RefusedFewPeers:       result.PublishRefusals.FewPeers,
-		RefusedStillMoving:    result.PublishRefusals.StillMoving,
-		RefusedNoImprovement:  result.PublishRefusals.NoImprovement,
-		RefusedProbeCountry:   result.RefusedProbeCountry,
-		Unmapped:              result.Unmapped,
-		Sweeps:                costs.sweeps,
-		Cores:                 costs.cores,
-		ReadCursors:           jobSettings.DeriveReadCursors,
-		IngestSeconds:         ingestSeconds,
-		SolveSeconds:          costs.solveSeconds,
-		PeakBytes:             costs.peakBytes,
-		SecondsPerTermSweep:   costs.secondsPerTermSweep,
-		SecondsPerNodeSweep:   costs.secondsPerNodeSweep,
-		BytesPerTerm:          costs.bytesPerTerm,
-		BytesPerNode:          costs.bytesPerNode,
-		ProjectedSeconds:      next.seconds,
-		ProjectedBytes:        next.bytes,
-		MaxSolveSeconds:       jobSettings.MaxSolveSeconds,
-		MaxSolveBytes:         jobSettings.MaxSolveBytes,
-		ExpectedExtenderPeers: extenderPeers,
-		ExpectedProviderPeers: providerPeers,
+		RunTime:                now,
+		Nodes:                  result.Nodes,
+		Sources:                sources,
+		Terms:                  result.Terms,
+		CosignedPings:          result.CosignedPings,
+		Published:              result.Published,
+		ExcludedSources:        result.ExcludedSources,
+		ResidualKm:             result.ResidualKm,
+		GenesisResidualKm:      result.GenesisResidualKm,
+		Converged:              plan.result.Converged,
+		Stagnated:              plan.result.Stagnated,
+		LastRoundSweeps:        lastRoundSweeps,
+		SweepCap:               settings.MaxIterations,
+		RefusedFewPings:        result.PublishRefusals.FewPings,
+		RefusedFewPeers:        result.PublishRefusals.FewPeers,
+		RefusedStillMoving:     result.PublishRefusals.StillMoving,
+		RefusedNoImprovement:   result.PublishRefusals.NoImprovement,
+		RefusedProbeCountry:    result.RefusedProbeCountry,
+		RefusedLookupCountry:   result.RefusedLookupCountry,
+		RefusedCoarseUncertain: result.RefusedCoarseUncertain,
+		KeptGenesisPlace:       result.KeptGenesisPlace,
+		Relisted:               result.Relisted,
+		Unmapped:               result.Unmapped,
+		Sweeps:                 costs.sweeps,
+		Cores:                  costs.cores,
+		ReadCursors:            jobSettings.DeriveReadCursors,
+		IngestSeconds:          ingestSeconds,
+		SolveSeconds:           costs.solveSeconds,
+		PeakBytes:              costs.peakBytes,
+		SecondsPerTermSweep:    costs.secondsPerTermSweep,
+		SecondsPerNodeSweep:    costs.secondsPerNodeSweep,
+		BytesPerTerm:           costs.bytesPerTerm,
+		BytesPerNode:           costs.bytesPerNode,
+		ProjectedSeconds:       next.seconds,
+		ProjectedBytes:         next.bytes,
+		MaxSolveSeconds:        jobSettings.MaxSolveSeconds,
+		MaxSolveBytes:          jobSettings.MaxSolveBytes,
+		ExpectedExtenderPeers:  extenderPeers,
+		ExpectedProviderPeers:  providerPeers,
 	}
 	server.HandleError(func() {
 		model.AddDeriveLocationsRun(ctx, run)
@@ -723,10 +794,41 @@ type deriveGenesis struct {
 	// the position is the region's or country's representative, not a place
 	// of the node's own
 	standIn bool
+	// The genesis city in the place list, the place a derivation that does
+	// not move the node beyond its genesis radius keeps (mapDerivedPosition):
+	// the list's city for the row's GeoNames id, else the list's city nearest
+	// the row's own coordinates in its country, for a row that predates the
+	// ids. nil for a coarse genesis.
+	place *geo.Place
 	// the country a fresh egress probe observed the provider's exit in, lower
 	// case, whatever the genesis was placed from; "" for an extender and for a
 	// provider without a fresh probe
 	probeCountryCode string
+}
+
+// Whether the genesis places the node at no city of its own: a lookup that
+// reached only a region or a country, or a city the job could place only at
+// its region's or country's representative. Such a node is published at a
+// city only when the pings fix it to a city's width
+// (solve.Settings.PublishCoarseMaxUncertaintyKm).
+func (self *deriveGenesis) coarse() bool {
+	return self.level != solve.GenesisLevelCity || self.standIn
+}
+
+// The country a provider's derived place must be in to be listed (owner
+// decision 2026-12-18, (d); controller derivedLocationRefusal), and whether
+// the probe set it: a fresh probe's, else the lookup's, which is the genesis
+// of a provider without a fresh probe. False for an extender, whose record
+// carries its derived country under no listing rule
+// (model.NetworkExtender.RecordCountryCode).
+func (self *deriveGenesis) listingCountryCode(nodeKind int) (countryCode string, probed bool, ok bool) {
+	if nodeKind != model.DerivedLocationNodeKindProvider {
+		return "", false, false
+	}
+	if self.probeCountryCode != "" {
+		return self.probeCountryCode, true, true
+	}
+	return self.countryCode, false, true
 }
 
 // The containment key of the genesis region (geo.ContainmentRegionKey), ""
@@ -766,7 +868,7 @@ func loadDeriveGeneses(
 			clientIds = append(clientIds, key.id)
 		}
 	}
-	activations := model.GetLatestNetworkExtenderActivations(ctx, extenderIds)
+	activations := model.GetNetworkExtenderGeneses(ctx, extenderIds)
 	probes := model.GetFreshProviderEgressLocations(ctx, clientIds, now.Add(-model.ProviderEgressLocationMaxAge))
 	connections := model.GetConnectionGenesisLocations(ctx, clientIds)
 
@@ -831,8 +933,9 @@ type deriveGenesisResolver struct {
 	locations       map[server.Id]*model.Location
 }
 
-// An extender's latest activation, anchored with its lookup's radius.
-func (self *deriveGenesisResolver) extenderGenesis(activation *model.NetworkExtenderActivationRecord) (*deriveGenesis, bool) {
+// An extender's latest activation, as its directory row keeps it, anchored
+// with its lookup's radius.
+func (self *deriveGenesisResolver) extenderGenesis(activation *model.NetworkExtenderGenesis) (*deriveGenesis, bool) {
 	if activation == nil {
 		return nil, false
 	}
@@ -942,16 +1045,25 @@ func (self *deriveGenesisResolver) genesis(
 	genesis.radiusKm = radiusKm(genesis.level)
 
 	if genesis.level == solve.GenesisLevelCity {
+		var listed *geo.Place
+		if location.CityGeonameId != 0 {
+			listed = self.places.CityByGeonameId(location.CityGeonameId)
+		}
 		// the mmdb gives 0,0 for unknown coordinates and the rows store that
 		// as NULL, which reads back as 0,0
 		if location.Latitude != 0 || location.Longitude != 0 {
 			genesis.position = solve.LatLon{Latitude: location.Latitude, Longitude: location.Longitude}
 			valid := -90 <= genesis.position.Latitude && genesis.position.Latitude <= 90 &&
 				-180 <= genesis.position.Longitude && genesis.position.Longitude <= 180
+			genesis.place = listed
+			if valid && listed == nil {
+				genesis.place, _ = self.places.NearestCity(genesis.position.Latitude, genesis.position.Longitude, genesis.countryCode)
+			}
 			return genesis, valid
 		}
-		if place := self.places.CityByGeonameId(location.CityGeonameId); location.CityGeonameId != 0 && place != nil {
-			genesis.position = solve.LatLon{Latitude: place.Latitude, Longitude: place.Longitude}
+		if listed != nil {
+			genesis.position = solve.LatLon{Latitude: listed.Latitude, Longitude: listed.Longitude}
+			genesis.place = listed
 			return genesis, true
 		}
 	}
@@ -984,16 +1096,31 @@ func deriveAccuracyKm(accuracyKm *float32) float64 {
 // the genesis region or country. A crossing is not an error: the containment
 // terms of §5.2 already made the solve pay for it, so one that survives is
 // evidence -- of a wrong genesis, a bad k, or a colluding cluster -- and is
-// counted and shown rather than refused.
+// counted and shown. The mapping refuses none; planDerivation publishes a
+// provider's place only in the country the provider is listed in.
 type deriveMapping struct {
-	place          *geo.Place
+	place *geo.Place
+	// the place is the genesis's own, kept because the derived point lies
+	// within the genesis radius of the genesis
+	keptGenesis    bool
 	crossedRegion  bool
 	crossedCountry bool
 }
 
 // Maps a derived point to the nearest city anywhere; the genesis bias is the
-// solve's, not the mapping's (D10).
+// solve's, not the mapping's (D10). A point within the genesis radius of a
+// genesis placed at a city of its own keeps that city: the lookup already
+// allowed the node to be anywhere that close, so a shift inside it is no move,
+// and the nearest list city to the shifted point would only relabel the node
+// (a lookup's coordinate is rarely its list city's, and a fraction of a km
+// can change which city is nearest).
 func mapDerivedPosition(position solve.LatLon, genesis *deriveGenesis, places *geo.Places) (*deriveMapping, bool) {
+	if genesis.place != nil && !genesis.coarse() && solve.DistanceKm(genesis.position, position) <= genesis.radiusKm {
+		return &deriveMapping{
+			place:       genesis.place,
+			keptGenesis: true,
+		}, true
+	}
 	place, _ := places.NearestCity(position.Latitude, position.Longitude, "")
 	if place == nil {
 		return nil, false
@@ -1063,11 +1190,15 @@ func (self *derivePublication) derivedLocation(location *model.Location, now tim
 	}
 }
 
-// A publishable node the probe-country gate kept at its genesis.
-type deriveProbeCountryRefusal struct {
-	nodeId           string
-	place            *geo.Place
-	probeCountryCode string
+// A publishable provider the country gate kept at its genesis: its place is
+// in another country than the one it is listed in, a fresh probe's when
+// probed, else its lookup's.
+type deriveCountryRefusal struct {
+	nodeId string
+	place  *geo.Place
+	// lower case
+	listingCountryCode string
+	probed             bool
 }
 
 // One derivation's answer before anything is stored.
@@ -1077,8 +1208,12 @@ type derivePlan struct {
 	publications []*derivePublication
 	// publishable nodes whose point maps to no place
 	unmapped int
-	// publishable nodes whose place contradicts a fresh probe's country
-	probeCountryRefusals []*deriveProbeCountryRefusal
+	// publishable nodes whose genesis placed them at no city of their own and
+	// whose post-solve uncertainty is not under a city's width
+	coarseUncertain int
+	// publishable providers whose place contradicts the country they are
+	// listed in: a fresh probe's, or without one the lookup's
+	countryRefusals []*deriveCountryRefusal
 	// nodes that have a genesis, by kind, and those that stand in
 	providerNodes  int
 	extenderNodes  int
@@ -1151,30 +1286,48 @@ func planDerivation(
 			continue
 		}
 		genesis := geneses[nodeResult.Id]
+		key := inputs.nodeKeys[nodeResult.Id]
+		// A genesis that placed the node only in a region or a country is
+		// published at a city only when the pings fix the node to a city's
+		// width. Otherwise the nearest city to its point is false precision:
+		// a coarse genesis is the weakest anchor, so the point goes wherever
+		// the pings pull it, and with round trips read as distances that has
+		// listed country-level providers in border towns hundreds of km from
+		// anywhere their lookup said. The node keeps its genesis region or
+		// country.
+		if genesis.coarse() && !(nodeResult.UncertaintyKm < settings.PublishCoarseMaxUncertaintyKm) {
+			plan.coarseUncertain += 1
+			continue
+		}
 		mapping, ok := mapDerivedPosition(nodeResult.Position, genesis, places)
 		if !ok {
 			plan.unmapped += 1
 			continue
 		}
-		// One more gate (§5.4 as amended by §10.3): a place in a country other
-		// than the one a fresh egress probe watched the exit leave from is not
-		// published. Without a derivation a fresh probe is where the provider
-		// is published (§6), so the only way it could be listed away from its
-		// observed exit is a derivation that crossed that border -- and the
-		// ranking's country gate would then take it out of both buckets. The
-		// probe is evidence of where the traffic exits; the pings, of where the
-		// device sits. Where they disagree on the country, the listing keeps the
-		// genesis, and the ranking gate stays the backstop.
-		if genesis.probeCountryCode != "" && strings.ToLower(mapping.place.CountryCode) != genesis.probeCountryCode {
-			plan.probeCountryRefusals = append(plan.probeCountryRefusals, &deriveProbeCountryRefusal{
-				nodeId:           nodeResult.Id,
-				place:            mapping.place,
-				probeCountryCode: genesis.probeCountryCode,
+		// One more gate for a provider (§5.4 as amended by §10.3), the
+		// listing's own rule (controller derivedLocationRefusal): a place in a
+		// country other than the one a fresh egress probe watched the exit
+		// leave from, or without a fresh probe the one its lookup placed it
+		// in, is not published. Without a derivation a fresh probe or the
+		// lookup is where the provider is listed (§6), and the listing refuses
+		// a derived place in another country, so publishing one would only
+		// have the listing refuse it at every connect while the row counted as
+		// published. The probe is evidence of where the traffic exits; the
+		// pings, of where the device sits. Where they disagree on the country,
+		// the listing keeps the genesis, and the ranking gate stays the
+		// backstop.
+		if listingCountryCode, probed, ok := genesis.listingCountryCode(key.nodeKind); ok &&
+			strings.ToLower(mapping.place.CountryCode) != listingCountryCode {
+			plan.countryRefusals = append(plan.countryRefusals, &deriveCountryRefusal{
+				nodeId:             nodeResult.Id,
+				place:              mapping.place,
+				listingCountryCode: listingCountryCode,
+				probed:             probed,
 			})
 			continue
 		}
 		plan.publications = append(plan.publications, &derivePublication{
-			key:        inputs.nodeKeys[nodeResult.Id],
+			key:        key,
 			genesis:    genesis,
 			nodeResult: nodeResult,
 			mapping:    mapping,
@@ -1187,6 +1340,15 @@ func planDerivation(
 // counts the published rows, which are the publications that also found a
 // location row.
 func (self *derivePlan) summary(inputs *deriveInputs) *DeriveLocationsResult {
+	refusedProbeCountry := 0
+	refusedLookupCountry := 0
+	for _, refusal := range self.countryRefusals {
+		if refusal.probed {
+			refusedProbeCountry += 1
+		} else {
+			refusedLookupCountry += 1
+		}
+	}
 	return &DeriveLocationsResult{
 		CosignedPings:       inputs.cosignedPings,
 		DroppedPings:        inputs.droppedPings,
@@ -1202,12 +1364,15 @@ func (self *derivePlan) summary(inputs *deriveInputs) *DeriveLocationsResult {
 		DroppedTerms:        self.result.DroppedTermCount,
 		ExcludedSources:     len(self.result.Excluded),
 		Unmapped:            self.unmapped,
-		RefusedProbeCountry: len(self.probeCountryRefusals),
-		PublishRefusals:     self.result.PublishRefusals,
-		ResidualKm:          self.result.ResidualKm,
-		GenesisResidualKm:   self.result.GenesisResidualKm,
-		Sweeps:              self.result.Sweeps,
-		Converged:           self.result.Converged,
-		Stagnated:           self.result.Stagnated,
+		RefusedProbeCountry: refusedProbeCountry,
+		// the listing's rule for an unprobed provider, and the coarse gate
+		RefusedLookupCountry:   refusedLookupCountry,
+		RefusedCoarseUncertain: self.coarseUncertain,
+		PublishRefusals:        self.result.PublishRefusals,
+		ResidualKm:             self.result.ResidualKm,
+		GenesisResidualKm:      self.result.GenesisResidualKm,
+		Sweeps:                 self.result.Sweeps,
+		Converged:              self.result.Converged,
+		Stagnated:              self.result.Stagnated,
 	}
 }

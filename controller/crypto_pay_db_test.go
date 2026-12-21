@@ -47,6 +47,7 @@ func cryptoTestResetLimiters() {
 		limiter.stateLock.Unlock()
 	}
 	cryptoCodeIntentLimiter.reset()
+	cryptoNetworkIntentLimiter.reset()
 }
 
 func cryptoDbExec(ctx context.Context, sql string, args ...any) {
@@ -510,7 +511,7 @@ func TestCryptoScannerEndToEnd(t *testing.T) {
 			cryptoRateSourceKraken:    {model.CryptoAssetXmr: 600},
 			cryptoRateSourceCoingecko: {model.CryptoAssetXmr: 600},
 		})
-		requoted, err := CryptoPaymentRequote(&CryptoPaymentStatusArgs{IntentId: result.IntentId, StatusToken: result.StatusToken}, clientSession)
+		requoted, err := CryptoPaymentRequote(&CryptoPaymentRequoteArgs{IntentId: result.IntentId, StatusToken: result.StatusToken}, clientSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, requoted.Error, (*CryptoPaymentError)(nil))
 		connect.AssertEqual(t, requoted.Address, result.Address)
@@ -535,7 +536,7 @@ func TestCryptoScannerEndToEnd(t *testing.T) {
 		connect.AssertEqual(t, status.Confirmations, 0)
 		connect.AssertEqual(t, status.Received, requoted.Amount)
 		// nothing can be re-quoted under a payment
-		refused, err := CryptoPaymentRequote(&CryptoPaymentStatusArgs{IntentId: result.IntentId, StatusToken: result.StatusToken}, clientSession)
+		refused, err := CryptoPaymentRequote(&CryptoPaymentRequoteArgs{IntentId: result.IntentId, StatusToken: result.StatusToken}, clientSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, refused.Error.Code, PurchaseErrorCodeInvalidRequest)
 
@@ -823,7 +824,6 @@ func TestCryptoUsdcThroughHelius(t *testing.T) {
 		legacy, err := PayDataSolanaStatus(&PayDataSolanaStatusArgs{Reference: code.Memo}, webhookSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, legacy.Status, PayDataSolanaStatusUnknown)
-		connect.AssertEqual(t, legacy.NetworkName, "")
 	})
 }
 
@@ -944,8 +944,10 @@ func TestCryptoRetentionUnlink(t *testing.T) {
 }
 
 // The hourly reconcile's Monero leg: a review cleared by a top-up is
-// credited; a credited transaction that left the chain ends its grant and is
-// held for review; a ledger the daemon disagrees with is an error.
+// credited; a credited transaction that left the chain before its invoice was
+// unlinked ends its grant and is held for review, whether or not its client
+// showed the refund code (owner decision 31: the link is kept until the
+// payment is final); a ledger the daemon disagrees with is an error.
 func TestCryptoReconcileLegs(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -970,8 +972,11 @@ func TestCryptoReconcileLegs(t *testing.T) {
 		wallet.pay("tx-short-b", 501, uint64(short.AmountAtomic/2+1))
 		wallet.mine("tx-short-b", 998)
 
-		// a credited plan whose transaction the daemon no longer has
+		// a credited plan whose transaction the daemon no longer has, bought
+		// by a client that showed its refund code: not unlinked yet, so the
+		// reconcile still finds what it bought (owner decision 31)
 		plan := cryptoDbCreateIntent(t, ctx, model.CryptoAssetXmr, &networkId, model.SolanaPlanYearly, 40, 502)
+		cryptoTestShowRefundCode(t, ctx, plan)
 		planReceipt := cryptoDbReceipt(t, ctx, plan, "tx-gone", plan.AmountAtomic, 12)
 		credited, err := cryptoCreditIntent(clientSession, plan, &cryptoCredit{
 			usdNanoCents: plan.PriceUsdNanoCents,
@@ -1137,7 +1142,8 @@ func TestCryptoOperatorTools(t *testing.T) {
 		connect.AssertEqual(t, recorded, 1)
 		connect.AssertEqual(t, recordedToPayout, 1)
 
-		// a refund that would end nothing is refused, and not recorded
+		// a refund whose grant ran out ends nothing, and is recorded (owner
+		// decision 3, 2026-12-10; TestCryptoOperatorRefundAfterTheGrantEnded)
 		pack := cryptoDbCreateIntent(t, ctx, model.CryptoAssetXmr, &networkId, StripeItemData1Tib, 3, 603)
 		packReceipt := cryptoDbReceipt(t, ctx, pack, "tx-operator-pack", pack.AmountAtomic, 4)
 		credited, err = cryptoCreditIntent(clientSession, pack, &cryptoCredit{usdNanoCents: pack.PriceUsdNanoCents, receipts: []model.CryptoPaymentReceiptKey{packReceipt.Key()}})
@@ -1145,14 +1151,10 @@ func TestCryptoOperatorTools(t *testing.T) {
 		connect.AssertEqual(t, credited, true)
 		pack = model.GetCryptoPaymentIntent(ctx, pack.IntentId)
 		cryptoDbExec(ctx, `UPDATE transfer_balance SET end_time = $2 WHERE balance_id = $1`, *pack.BalanceId, server.NowUtc().Add(-time.Hour))
-		_, err = CryptoOperatorRefund(clientSession, pack.IntentId, payout)
-		connect.AssertEqual(t, errors.Is(err, errCryptoRefundEndedNothing), true)
-		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, pack.IntentId).RefundedAt, (*time.Time)(nil))
-		// an unlinked invoice is refused
-		cryptoDbExec(ctx, `UPDATE crypto_payment_intent SET unlinked_at = $2 WHERE intent_id = $1`, pack.IntentId, server.NowUtc())
-		_, err = CryptoOperatorRefund(clientSession, pack.IntentId, payout)
-		connect.AssertEqual(t, err != nil && strings.Contains(err.Error(), "the invoice is unlinked"), true)
-		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, pack.IntentId).RefundedAt, (*time.Time)(nil))
+		packRefund, err := CryptoOperatorRefund(clientSession, pack.IntentId, payout)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, packRefund.EndedNetworkIds, []server.Id(nil))
+		connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, pack.IntentId).RefundedAt != nil, true)
 
 		// a voided invoice is never credited
 		_, err = CryptoOperatorCredit(clientSession, open.IntentId, false)
@@ -1209,7 +1211,7 @@ func TestCryptoScanWhileSwitchedOff(t *testing.T) {
 		refused, err := CreateCryptoPaymentIntent(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: StripeItemData10Tib}, clientSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, refused.Error.Code, PurchaseErrorCodeAssetUnavailable)
-		requote, err := CryptoPaymentRequote(&CryptoPaymentStatusArgs{IntentId: plan.IntentId, StatusToken: plan.StatusToken}, clientSession)
+		requote, err := CryptoPaymentRequote(&CryptoPaymentRequoteArgs{IntentId: plan.IntentId, StatusToken: plan.StatusToken}, clientSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, requote.Error.Code, PurchaseErrorCodeAssetUnavailable)
 
@@ -1378,8 +1380,9 @@ func TestCryptoScannerOrphansOnlyFromACaughtUpWallet(t *testing.T) {
 // Reconcile leg 2 ends a credit only on the word of a wallet that passed its
 // identity check, whose scanner is current and within max_lag_blocks of a
 // known network height, the final depth past the receipt; and never more
-// than cryptoReconcileMaxOrphansPerRun credits in one run (mmm/ZCASH-CONTRACT.md
-// §3.13.2). A wallet rebuilt or resyncing shows nothing, and must end nothing.
+// than PaymentReconcileSettings.CryptoMaxOrphansPerRun credits in one run
+// (mmm/ZCASH-CONTRACT.md §3.13.2). A wallet rebuilt or resyncing shows
+// nothing, and must end nothing.
 func TestCryptoReconcileOrphanNeedsATrustedWallet(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -1488,9 +1491,10 @@ func TestCryptoReconcileOrphanNeedsATrustedWallet(t *testing.T) {
 	})
 }
 
-// Invoice reuse is per delivery: the buy-data page naming a network never
-// gets the signed-in account's own invoice, nor the reverse (mmm/ZCASH-CONTRACT.md
-// §3.13.5). Open code invoices of a coin are capped (§3.13.15).
+// Invoice reuse is the signed-in account's only: the buy-data page naming a
+// network never gets the account's own invoice, nor its own earlier one
+// (mmm/ZCASH-CONTRACT.md §3.13.5). Open code invoices of a coin are capped
+// (§3.13.15).
 func TestCryptoReusePerDeliveryAndCodeCap(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -1522,10 +1526,12 @@ func TestCryptoReusePerDeliveryAndCodeCap(t *testing.T) {
 		status, err := CryptoPaymentStatus(&CryptoPaymentStatusArgs{IntentId: account.IntentId, StatusToken: named.StatusToken}, pageSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, status.Status, CryptoPaymentStatusUnknown)
-		// each delivery reuses its own
+		// the account reuses its own; a page naming the network holds no
+		// credential, and gets a new invoice every time
 		namedAgain, err := CreateDataCryptoPaymentIntent(&CreateDataCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: StripeItemData1Tib, NetworkName: "cryptoreuse"}, pageSession)
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, namedAgain.IntentId, named.IntentId)
+		connect.AssertEqual(t, namedAgain.Error, (*CryptoPaymentError)(nil))
+		connect.AssertEqual(t, namedAgain.IntentId != named.IntentId, true)
 		accountAgain, err := CreateCryptoPaymentIntent(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: StripeItemData1Tib}, clientSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, accountAgain.IntentId, account.IntentId)
@@ -1541,7 +1547,7 @@ func TestCryptoReusePerDeliveryAndCodeCap(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, third.Error.Code, PurchaseErrorCodeAssetUnavailable)
 		// what is left of the pool stays for everyone else
-		connect.AssertEqual(t, model.CountFreeCryptoPaymentAddresses(ctx, model.CryptoAssetXmr), 6)
+		connect.AssertEqual(t, model.CountFreeCryptoPaymentAddresses(ctx, model.CryptoAssetXmr), 5)
 	})
 }
 
@@ -1607,12 +1613,13 @@ func TestCryptoVoidHoldsPaymentsAndKeepsLinkedIntents(t *testing.T) {
 		connect.AssertEqual(t, usdcStatus.Status, CryptoPaymentStatusExpired)
 
 		// the cleanup keeps the expired Solana intent while its invoice links
-		// it, and sweeps it after the invoice's unlink
-		cryptoDbExec(ctx, `UPDATE solana_payment_intent SET expires_at = $2 WHERE payment_reference = $1`, usdc.Memo, server.NowUtc().Add(-48*time.Hour))
-		connect.AssertEqual(t, model.CleanupExpiredPaymentIntents(ctx, server.NowUtc().Add(-24*time.Hour)), nil)
+		// it, even past its amount's hold, and sweeps it after the invoice's
+		// unlink
+		cryptoDbExec(ctx, `UPDATE solana_payment_intent SET expires_at = $2 WHERE payment_reference = $1`, usdc.Memo, server.NowUtc().Add(-model.SolanaUniqueAmountHold-48*time.Hour))
+		connect.AssertEqual(t, model.CleanupExpiredPaymentIntents(ctx, server.NowUtc()), nil)
 		connect.AssertEqual(t, model.GetSolanaPaymentIntent(ctx, usdc.Memo) != nil, true)
 		cryptoDbExec(ctx, `UPDATE crypto_payment_intent SET unlinked_at = $2 WHERE intent_id = $1`, server.RequireParseId(usdc.IntentId), server.NowUtc())
-		connect.AssertEqual(t, model.CleanupExpiredPaymentIntents(ctx, server.NowUtc().Add(-24*time.Hour)), nil)
+		connect.AssertEqual(t, model.CleanupExpiredPaymentIntents(ctx, server.NowUtc()), nil)
 		connect.AssertEqual(t, model.GetSolanaPaymentIntent(ctx, usdc.Memo), (*model.SolanaPaymentIntent)(nil))
 
 		// a USDC data pack for the named network: the old status does not name it
@@ -1622,7 +1629,6 @@ func TestCryptoVoidHoldsPaymentsAndKeepsLinkedIntents(t *testing.T) {
 		legacy, err := PayDataSolanaStatus(&PayDataSolanaStatusArgs{Reference: named.Memo}, webhookSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, legacy.Status, PayDataSolanaStatusUnknown)
-		connect.AssertEqual(t, legacy.NetworkName, "")
 	})
 }
 
@@ -1686,7 +1692,7 @@ func TestCryptoLaggingCoinIsNeitherOfferedNorQuoted(t *testing.T) {
 		refused(CreateCryptoPaymentIntent(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, Plan: model.SolanaPlanYearly}, clientSession))
 		refused(CreateDataCryptoPaymentIntent(&CreateDataCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: StripeItemData10Tib, NetworkName: "cryptolagging"}, pageSession))
 		refused(CreateDataCryptoPaymentIntent(&CreateDataCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: StripeItemData1Tib}, pageSession))
-		refused(CryptoPaymentRequote(&CryptoPaymentStatusArgs{IntentId: open.IntentId, StatusToken: open.StatusToken}, clientSession))
+		refused(CryptoPaymentRequote(&CryptoPaymentRequoteArgs{IntentId: open.IntentId, StatusToken: open.StatusToken}, clientSession))
 		// the invoice handed out before still reads as it was
 		status, err := CryptoPaymentStatus(&CryptoPaymentStatusArgs{IntentId: open.IntentId, StatusToken: open.StatusToken}, clientSession)
 		connect.AssertEqual(t, err, nil)
@@ -1698,7 +1704,7 @@ func TestCryptoLaggingCoinIsNeitherOfferedNorQuoted(t *testing.T) {
 		listed, err = CryptoPaymentAssets(pageSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, cryptoTestAssetNames(listed.Assets), []string{model.CryptoAssetUsdcSolana, model.CryptoAssetXmr})
-		requoted, err := CryptoPaymentRequote(&CryptoPaymentStatusArgs{IntentId: open.IntentId, StatusToken: open.StatusToken}, clientSession)
+		requoted, err := CryptoPaymentRequote(&CryptoPaymentRequoteArgs{IntentId: open.IntentId, StatusToken: open.StatusToken}, clientSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, requoted.Error, (*CryptoPaymentError)(nil))
 		connect.AssertEqual(t, requoted.Address, open.Address)

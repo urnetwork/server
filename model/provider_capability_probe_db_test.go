@@ -129,8 +129,12 @@ func newCapabilityProbeOnlineTestProviders(ctx context.Context, t testing.TB) *c
 	usCity := egressTestCity(ctx, "Palo Alto", "California", "United States", "us")
 	vnCity := egressTestCity(ctx, "Hanoi", "Hanoi", "Vietnam", "vn")
 	now := server.NowUtc()
+	// each with a completed reliability check, which serving needs; the
+	// unreliable one's fails below
 	connected := func(city *Location, scores *ConnectionLocationScores) server.Id {
-		return egressTestConnect(ctx, t, city, egressTestFast, nil, scores).clientId
+		provider := egressTestConnect(ctx, t, city, egressTestFast, nil, scores)
+		egressTestChecked(ctx, provider)
+		return provider.clientId
 	}
 	providers := &capabilityProbeOnlineTestProviders{
 		usCity:     usCity,

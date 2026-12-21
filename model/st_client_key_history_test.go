@@ -47,7 +47,7 @@ func newStClientKeyHistoryUnitTestInput(t testing.TB, clientID server.Id) StClie
 
 // Seals one generation exactly as StoreStClientKeyRegistration does, without
 // a database, so stored row shapes can be built and decoded directly.
-func sealStClientKeyHistoryTestRecord(t testing.TB, input StClientKeyRegistrationInput, networkID server.Id, prior *protocol.ClientKeyRegistration) (StClientKeyHistoryRecord, [32]byte) {
+func sealStClientKeyHistoryTestRecord(t testing.TB, input StClientKeyRegistrationInput, networkID server.Id, prior *startifact.ClientKeyRegistration) (StClientKeyHistoryRecord, [32]byte) {
 	t.Helper()
 	registration := protocol.ClientKeyRegistration{Domain: input.Domain, ClientID: [16]byte(input.ClientID), NetworkID: [16]byte(networkID), Generation: 1, Present: len(input.PublicKey) != 0, EffectiveBoundary: input.Boundary}
 	copy(registration.PublicKey[:], input.PublicKey)
@@ -62,7 +62,12 @@ func sealStClientKeyHistoryTestRecord(t testing.TB, input StClientKeyRegistratio
 	if err := protocol.SignClientKeyRegistration(&registration, input.RootKey); err != nil {
 		t.Fatal(err)
 	}
-	if err := registration.Follows(prior); err != nil {
+	var priorV1 *protocol.ClientKeyRegistration
+	if prior != nil {
+		owned := protocol.ClientKeyRegistration(*prior)
+		priorV1 = &owned
+	}
+	if err := registration.Follows(priorV1); err != nil {
 		t.Fatal(err)
 	}
 	registrationBytes, err := registration.Bytes()
@@ -73,12 +78,12 @@ func sealStClientKeyHistoryTestRecord(t testing.TB, input StClientKeyRegistratio
 	if err != nil {
 		t.Fatal(err)
 	}
-	return StClientKeyHistoryRecord{Registration: registration, RegistrationBytes: registrationBytes, EvidenceHash: evidenceHash, EvidenceBytes: evidenceBytes}, sha256.Sum256(registrationBytes)
+	return StClientKeyHistoryRecord{Registration: startifact.ClientKeyRegistrationOfV1(registration), RegistrationBytes: registrationBytes, EvidenceHash: evidenceHash, EvidenceBytes: evidenceBytes}, sha256.Sum256(registrationBytes)
 }
 
 // Installs one sealed generation as its current head the way rows look once
 // writers stop filling the registration column: only its hash and evidence.
-func insertStClientKeyHistoryTestRecordWithoutRegistration(t testing.TB, input StClientKeyRegistrationInput, prior *protocol.ClientKeyRegistration) StClientKeyHistoryRecord {
+func insertStClientKeyHistoryTestRecordWithoutRegistration(t testing.TB, input StClientKeyRegistrationInput, prior *startifact.ClientKeyRegistration) StClientKeyHistoryRecord {
 	t.Helper()
 	domainHash, err := input.Domain.Digest()
 	if err != nil {

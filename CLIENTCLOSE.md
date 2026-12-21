@@ -269,6 +269,19 @@ Within minutes the rule settled about 124 unused contracts per second.
 - **Rollback:** B to A at any time. A to an older build only while no process runs B.
 - **After B, watch:** the proxies' device closes (about 6 a second) and connect's transport closes (about 25 a second) stay; `urnetwork_redis_key_event_ignored_total` of the proxy goes to 0; Redis pushes fall.
 
+**Removal notices to the connect process that holds the client (CPUOPT20 connect 6, 2026-12-15), in three builds.** At S14 every connect process read about 400 notices a second and used about 3 (the fleet: 10.1k received, 58 used); the proxies read 28.3k and used about 9, and about half of all removals were the window clients a hosted proxy retires through its local authority, which no proxy holds.
+
+| Build | What it does | Branch |
+|---|---|---|
+| A, connect listens | Each connect process also subscribes its own channel, `client-removed:v2:{<host>.<service>.<block>}` (`model.ClientRemovedProcessChannel`), named by the identity its transports' connection rows record (`WARP_HOST`, `WARP_SERVICE`, `WARP_BLOCK`), and checks the flags of every client it holds when that subscription starts. Senders are unchanged. | `perf/client-removed-notices-to-holders-1215` |
+| B, senders route | The removal transaction reads, after the revocation records, the processes its clients are connected to (`network_client_connection`, `connected`), and after commit sends each client's notice on each of those processes' channels. A hosted proxy's own window-client retirement (`localclient.Authority.RemoveNetworkClient`, `model.WithClientRemovedOwnRetirement`) no longer goes on the bucket channels; every other removal still does, for the proxies. | `perf/client-removed-notices-routed-1215` |
+| C, connect leaves the buckets | Connect reads only its own channel (`exchangeClientRemovedNoticeSettings`). The proxies keep the bucket channels. | `perf/client-removed-notices-connect-only-1215` |
+
+- **One nightly each, in this order.** A listener must read a channel before any sender relies on it alone: B rolls only after every connect process runs A, and C only after every process that removes clients (api, taskworker, proxy, connect, and any `bringyourctl` run by hand) runs B. Check before each: the running versions of those jobs.
+- **Rollback:** C to B at any time; B to A at any time (connect still reads the buckets); A to an older build only while no sender runs B.
+- **What a missed notice costs is unchanged:** the flag stays, the checks after a subscription starts stay, and a transport that passed its final admission check just before the removal's revocation records, and records its connection only after the removal read the connection rows, is closed by its lease's recheck within a minute, as after any lost notice.
+- **After B, watch:** the proxies' `received` falls by about half and their device closes stay; connect's transport closes stay. **After C:** connect's `received` falls from about 10k a second to about its `used`, and Redis pushes fall by about 10k a second.
+
 ## Testing
 
 Integration tests run against Redis and PostgreSQL on the local test gate. Subscription startup and library concurrency regressions use deterministic barriers and virtual time without external services.

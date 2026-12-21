@@ -33,10 +33,11 @@ func TestOnboardingCampaignCountsConnectDayAsConnected(t *testing.T) {
 			// a Play phone on a build with the widget: E2's activated
 			// email goes only there (onboarding.WidgetSettings)
 			if !model.CreateNetworkOnboarding(ctx, &model.NetworkOnboarding{NetworkId: networkId, CreatedAt: createdAt,
-				Path: path, Email: true, TimeZone: "UTC", Platform: "android", Distribution: session.ClientDistributionPlay,
+				Path: path, Email: true, Platform: "android", Distribution: session.ClientDistributionPlay,
 				NextStep: onboarding.StepE1, NextSendAt: &now}) {
 				t.Fatal("campaign fixture missing")
 			}
+			testingReportUtcMailZone(t, ctx, networkId)
 			clientId := server.NewId()
 			model.Testing_CreateDevice(ctx, networkId, server.NewId(), clientId, "synthetic phone", "17.1 Pixel 8 Pro")
 			model.SetDeviceClientVersion(ctx, clientId, "2026.10.15-1072765730")

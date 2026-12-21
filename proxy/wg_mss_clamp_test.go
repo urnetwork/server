@@ -109,7 +109,7 @@ func TestWireGuardPeerTcpStaysWithinTheTunnelMtu(t *testing.T) {
 	}
 	defer client.CloseAndWait()
 
-	device := natTestDevice(t, true, peer)
+	device := wgTestDevice(t)
 	device.ctx = ctx
 	device.settings = DefaultProxyDeviceSettings()
 	tunnelMtu := device.settings.Mtu

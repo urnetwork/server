@@ -9,16 +9,17 @@ import (
 	"github.com/docopt/docopt-go"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/platformauth"
 	"github.com/urnetwork/server/taskworker"
 )
 
 func main() {
-	// Address scrubbing for everything this process writes to stdout and
-	// stderr, installed before anything can log. A failure here is not fatal:
-	// it degrades to the previous unscrubbed behavior rather than losing
-	// logging entirely. Every way out of main flushes it first, so the last
-	// lines written, a failure's report included, are not lost: the deferred
-	// Flush for a return or a panic, logs.Exit for an exit, and
+	// Address and identifier scrubbing for everything this process writes to
+	// stdout and stderr, installed before anything can log. A failure here is
+	// fatal: the process says why and refuses to start, so nothing is logged
+	// unscrubbed (owner 2026-12-08). Every way out of main flushes it first, so
+	// the last lines written, a failure's report included, are not lost: the
+	// deferred Flush for a return or a panic, logs.Exit for an exit, and
 	// logs.DocoptHelp for docopt's own. See server.ScrubCommandLogs.
 	logs := server.ScrubCommandLogs()
 	defer logs.Flush()
@@ -28,6 +29,7 @@ func main() {
 Usage:
   taskworker [--port=<port>] [--count=<count>] [--batch_size=<batch_size>]
   taskworker init-tasks
+  taskworker platform-auth-issue [--root=<root>] [--manual]
   taskworker -h | --help
   taskworker --version
 
@@ -36,7 +38,9 @@ Options:
   --version     Show version.
   -p --port=<port>  Listen port [default: 80].
   -n --count=<count>  Number of worker processes [default: 8].
-  -b --batch_size=<batch_size>  Batch size [default: 4].`
+  -b --batch_size=<batch_size>  Batch size [default: 4].
+  --root=<root>  The platform-auth root file [default: /srv/warp/secrets/platform_auth_root.yml].
+  --manual  Issue now, outside the daily schedule (the watch alerts on it).`
 
 	opts, err := (&docopt.Parser{HelpHandler: logs.DocoptHelp}).ParseArgs(usage, os.Args[1:], server.RequireVersion())
 	if err != nil {
@@ -50,6 +54,21 @@ Options:
 	}
 	if initTasks {
 		taskworker.InitTasks(ctx)
+		return
+	}
+	// the issuing job of the fronts' post-quantum server keys: one run, by a
+	// daily timer on one host with the root mounted for it alone
+	// (platformauth, connect PLATFORM-AUTH.md)
+	if platformAuthIssue, _ := opts.Bool("platform-auth-issue"); platformAuthIssue {
+		root, err := opts.String("--root")
+		if err != nil {
+			panic(err)
+		}
+		manual, _ := opts.Bool("--manual")
+		server.SetServicePgBouncerPath("taskworker")
+		if err := platformauth.RunIssue(ctx, root, manual); err != nil {
+			panic(err)
+		}
 		return
 	}
 	port, err := opts.Int("--port")

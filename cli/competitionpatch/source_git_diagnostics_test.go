@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // SDK initialization runs before a test role. Preserve the native pipes outside
@@ -140,7 +142,9 @@ func TestRepositorySourceGitDiagnosticHelper(t *testing.T) {
 		stdout.Rdev != discard.Rdev || stderr.Rdev != discard.Rdev ||
 		nativeStdout.Mode&syscall.S_IFMT != syscall.S_IFIFO || nativeStderr.Mode&syscall.S_IFMT != syscall.S_IFIFO ||
 		nativeStdout.Dev != nativeStderr.Dev || nativeStdout.Ino != nativeStderr.Ino ||
-		syscall.Dup2(3, 1) != nil || syscall.Dup2(4, 2) != nil ||
+		// x/sys spells dup2 as dup3 with no flags on linux, as scrub_dup_linux.go
+		// does: linux/arm64 has no dup2 syscall, so the syscall package has no Dup2
+		unix.Dup2(3, 1) != nil || unix.Dup2(4, 2) != nil ||
 		syscall.Close(3) != nil || syscall.Close(4) != nil {
 		// A malformed bootstrap must never resemble the deliberate exit1 role.
 		os.Exit(96)

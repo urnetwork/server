@@ -342,6 +342,12 @@ func StLedgerV2RunUsageStep(ctx context.Context, step *StLedgerV2UsageStep) (*St
 			return nil, err
 		}
 		return stLedgerV2RunPrecompute(ctx, cfg, client, v2, step.Epoch), nil
+	case StLedgerV2UsageStepShadowCloseB72h, StLedgerV2UsageStepShadowCloseB24h, StLedgerV2UsageStepShadowCloseB4h:
+		_, v2, err := stLedgerV2Require()
+		if err != nil {
+			return nil, err
+		}
+		return stLedgerV2RunScheduledShadowClose(ctx, cfg, client, v2, stLedgerV2Builder{}, step.Kind, step.Epoch), nil
 	}
 	return nil, fmt.Errorf("st ledger v2: unknown usage step %q", step.Kind)
 }
@@ -647,8 +653,11 @@ func stDepositStatementTotals(ctx context.Context, cfg *StConfig, client StClien
 // stDepositSourceTotals reads a priced deposit's source totals from what settled
 // the source epoch: the payout artifact under v1, the usage statement under v2. The
 // pool's first v2 epoch decides that, never whether a v1 root exists, because the
-// phase C sweep commits one on a v2 epoch.
-func stDepositSourceTotals(ctx context.Context, cfg *StConfig, client StClient, sourceEpoch uint64) (usageBytes uint64, users uint64, failed *StPublishOutcome) {
+// phase C sweep commits one on a v2 epoch. head is the finalized head the attempt
+// read, or 0 for none: a v2 statement that is missing at a known head is also asked
+// whether it can still come, and one that never will blocks the deposit
+// (stDepositBlocked) instead of waiting for it.
+func stDepositSourceTotals(ctx context.Context, cfg *StConfig, client StClient, sourceEpoch uint64, head uint64) (usageBytes uint64, users uint64, failed *StPublishOutcome) {
 	v1, err := stV1EpochAllowed(ctx, cfg, sourceEpoch)
 	if err != nil {
 		return 0, 0, &StPublishOutcome{Status: model.StPublishStatusFailed, Reason: err.Error(), Retry: true}
@@ -656,5 +665,48 @@ func stDepositSourceTotals(ctx context.Context, cfg *StConfig, client StClient, 
 	if v1 {
 		return stDepositArtifactTotals(ctx, cfg, client, sourceEpoch)
 	}
-	return stDepositStatementTotals(ctx, cfg, client, sourceEpoch)
+	usageBytes, users, failed = stDepositStatementTotals(ctx, cfg, client, sourceEpoch)
+	if failed == nil || head == 0 {
+		return usageBytes, users, failed
+	}
+	// only a statement that is not recorded can be one that never will be
+	if record, err := stDemandReadEpochUsage(ctx, cfg, sourceEpoch); err != nil || (record != nil && len(record.Statement) != 0) {
+		return usageBytes, users, failed
+	}
+	if why := stDepositStatementBlocked(ctx, cfg, client, sourceEpoch, head); why != "" {
+		return 0, 0, stDepositBlocked(sourceEpoch, why)
+	}
+	return usageBytes, users, failed
+}
+
+// stDepositStatementBlocked says why a v2 epoch can have no usage statement, as
+// StLedgerV2UsageSync decides when it gives the epoch up: the finalized head has passed
+// its root window with no root committed in it, more than one was, or the root
+// committed for it cannot attest it or declares its rows unrecoverable. It is "" while
+// one may still come, and when that cannot be told now (a read failed, or settlement
+// v2 has no client), which leaves the deposit waiting as before.
+func stDepositStatementBlocked(ctx context.Context, cfg *StConfig, chain StClient, epoch uint64, head uint64) string {
+	_, v2, err := stLedgerV2Require()
+	if err != nil {
+		return ""
+	}
+	root, closed, err := stLedgerV2CommittedRoot(ctx, cfg, v2, chain, epoch, head)
+	switch {
+	case errors.Is(err, errStLedgerV2UsageRoots):
+		return stScrubEndpoints(err.Error())
+	case err != nil:
+		return ""
+	case root == nil && closed:
+		return fmt.Sprintf("no root was committed for epoch %d in its root window", epoch)
+	case root == nil:
+		return ""
+	}
+	committed, err := stLedgerV2CommittedEpoch(ctx, cfg, root, epoch)
+	switch {
+	case errors.Is(err, errStLedgerV2UsageHeader):
+		return stScrubEndpoints(err.Error())
+	case err == nil && committed.Null:
+		return fmt.Sprintf("the root committed for epoch %d declares its rows unrecoverable", epoch)
+	}
+	return ""
 }

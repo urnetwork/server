@@ -11,12 +11,12 @@ package model
 // letters, digits and dashes, at most 50 characters) with the apps' minimum of
 // 6 characters (their sign-up field refuses fewer, "Network names must be 6
 // characters or more"), and must be free (the fuzzy network name search, as
-// for /auth/network-check, and the exact name): the handle normalized
-// (lowercase, "_" as "-", other characters dropped), as is when that is valid
-// and free, else with the smallest numeric suffix that is ("alice-b" taken:
-// "alice-b-1"; "bob", too short: "bob-10"). An existing account keeps its
-// name: only a new network is named, and adding X as a sign-in method renames
-// nothing.
+// for /auth/network-check, the exact name, and the name's reclaim cooldown, as
+// network create checks it): the handle normalized (lowercase, "_" as "-",
+// other characters dropped), as is when that is valid and free, else with the
+// smallest numeric suffix that is ("alice-b" taken: "alice-b-1"; "bob", too
+// short: "bob-10"). An existing account keeps its name: only a new network is
+// named, and adding X as a sign-in method renames nothing.
 
 import (
 	"context"
@@ -140,7 +140,7 @@ func isXHandleNetworkName(handle string, networkName string) bool {
 func suggestXNetworkName(ctx context.Context, handle string) string {
 	heldChecks := 0
 	networkName := xHandleNetworkName(handle, func(candidate string) bool {
-		if networkNameSearch().AnyAround(ctx, candidate, 1) {
+		if networkNameNearAnotherNetwork(ctx, candidate, nil) {
 			return true
 		}
 		if xHandleNetworkNameMaxHeldChecks <= heldChecks {
@@ -149,7 +149,8 @@ func suggestXNetworkName(ctx context.Context, handle string) string {
 		heldChecks += 1
 		held := false
 		server.Tx(ctx, func(tx server.PgTx) {
-			held = networkNameHeldInTx(ctx, tx, candidate)
+			// network create refuses a name in its reclaim cooldown
+			held = networkNameUnavailableInTx(ctx, tx, candidate)
 		})
 		return held
 	})
@@ -192,14 +193,14 @@ func xSignUpNetworkName(
 }
 
 // Whether a valid network name is taken: the fuzzy name search, then the
-// exact name.
+// exact name and its reclaim cooldown, as network create checks it.
 func networkNameTaken(ctx context.Context, networkName string) bool {
-	if networkNameSearch().AnyAround(ctx, networkName, 1) {
+	if networkNameNearAnotherNetwork(ctx, networkName, nil) {
 		return true
 	}
 	held := false
 	server.Tx(ctx, func(tx server.PgTx) {
-		held = networkNameHeldInTx(ctx, tx, networkName)
+		held = networkNameUnavailableInTx(ctx, tx, networkName)
 	})
 	return held
 }

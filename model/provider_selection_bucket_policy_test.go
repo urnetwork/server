@@ -39,6 +39,9 @@ func TestFindProviders2FallbackUsesSelectedBucketPolicy(t *testing.T) {
 		// Two thirds stays Online, as does the completely unmeasured provider.
 		egressTestHealth(ctx, onlineFailed.clientId, server.NowUtc(), 3, 1)
 		SetProviderEgressHealth(ctx, &ProviderEgressHealth{ClientId: intercepted.clientId, MeasuredAt: server.NowUtc(), TLSAuthenticationFailure: true})
+		// every other provider has passed its reliability check, which
+		// serving needs
+		egressTestChecked(ctx, speedUnknown, speedExcluded, onlineUnknown, onlineFailed, risky, intercepted, private, otherTarget)
 		egressTestReliability(ctx, unreliable.clientId, 1, 0, 0)
 		egressTestPasses(ctx, t)
 		clientSession := testingCreateProviderSearchSession(ctx, session.NewByJwt(server.NewId(), server.NewId(), "bucket-policy-test", false, false))

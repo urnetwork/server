@@ -14,6 +14,12 @@ package controller
 //	crypto invoices (every rail coin)       crypto_payment_intent one-shot
 //	Pay with Gamma (Pro and data)           gamma_payment_intent credited mark
 //
+// The notice of a crypto payment (Solana Pay, crypto invoices) whose client
+// showed its refund code holds no network: the payment is unlinked from the
+// account it paid for once final (owner, 2026-12-10; decision 31), and the
+// channel keeps every notice. Any other crypto payment's holds its network,
+// as before refund codes.
+//
 // The webhooks, the client reports, the scheduled renewals and the payment
 // reconciler all credit through these gates, so each payment is posted once
 // whichever of them records it. Building a notice never fails the purchase:
@@ -904,9 +910,12 @@ func x402SalesNotice(networkId server.Id, sku *X402Sku, settleResponse *X402Sett
 		Amount:    "not reported",
 		Method:    "x402 USDC",
 	}
-	if sku.Pro {
+	switch {
+	case sku.Pro:
 		notice.Item = model.SalesProItem(model.PlanMonthly)
-	} else {
+	case x402AgentSku(sku):
+		notice.Item = x402AgentSkuSalesItem(sku)
+	default:
 		notice.Item = model.SalesDataItem(sku.ByteCount)
 	}
 	if atomic, ok := new(big.Int).SetString(usdToAtomic(sku.PriceUsd), 10); ok && 0 < sku.PriceUsd {
@@ -929,18 +938,27 @@ func solanaSalesAmount(tokenAmountUsd float64) string {
 }
 
 // solanaSalesNotice is the notice of a credited Solana Pay intent: a plan or,
-// from the buy-data page, a data pack.
+// from the buy-data page, a data pack. showsRefundCode: its client showed the
+// refund code, so the payment is unlinked once final.
 func solanaSalesNotice(
 	paymentSearchResult *model.PaymentIntentSearchResult,
 	tokenAmountUsd float64,
 	byteCount model.ByteCount,
+	showsRefundCode bool,
 ) *model.SalesPaymentNotice {
 	notice := &model.SalesPaymentNotice{
 		RecordKey: "solana_intent/" + paymentSearchResult.PaymentReference,
-		NetworkId: paymentSearchResult.NetworkId,
 		Kind:      model.SalesPaymentKindOneTime,
 		Amount:    solanaSalesAmount(tokenAmountUsd),
 		Method:    "USDC on Solana (Solana Pay)",
+	}
+	if showsRefundCode {
+		// no network: the payment is unlinked from the account it paid for
+		// once final, and the channel keeps what it is posted (owner,
+		// 2026-12-10)
+		notice.Unlinked = true
+	} else {
+		notice.NetworkId = paymentSearchResult.NetworkId
 	}
 	switch {
 	case 0 < byteCount:
@@ -1005,12 +1023,21 @@ func cryptoSalesMethod(asset string) string {
 
 // cryptoSalesNotice is the notice of a credited crypto invoice: the amount it
 // was quoted in its coin, and the USD value the credit recorded.
-func cryptoSalesNotice(intent *model.CryptoPaymentIntent, credit *cryptoCredit, plan bool, byteCount model.ByteCount) *model.SalesPaymentNotice {
+// showsRefundCode: its client showed the refund code, so the payment is
+// unlinked once final.
+func cryptoSalesNotice(intent *model.CryptoPaymentIntent, credit *cryptoCredit, plan bool, byteCount model.ByteCount, showsRefundCode bool) *model.SalesPaymentNotice {
 	notice := &model.SalesPaymentNotice{
 		RecordKey: "crypto_intent/" + intent.IntentId.String(),
-		NetworkId: intent.NetworkId,
 		Kind:      model.SalesPaymentKindOneTime,
 		Method:    cryptoSalesMethod(intent.Asset),
+	}
+	if showsRefundCode {
+		// no network: the invoice is unlinked from the account it paid for
+		// once final, and the channel keeps what it is posted (owner,
+		// 2026-12-10). A data code bought without one has none to name
+		notice.Unlinked = intent.Delivery != model.CryptoDeliveryCode
+	} else {
+		notice.NetworkId = intent.NetworkId
 	}
 	switch {
 	case plan && intent.Item == model.SolanaPlanYearlyOnboarding:

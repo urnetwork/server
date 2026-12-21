@@ -47,6 +47,8 @@ type fakeAlertingGrafana struct {
 	policyStatus int
 	policyBody   string
 	testResponse string
+	// the body of GET /api/admin/settings; empty answers 404
+	adminSettings string
 }
 
 func newFakeAlertingGrafana(t *testing.T, contacts []grafanaContactPoint, policy map[string]any) (*fakeAlertingGrafana, *httptest.Server) {
@@ -145,7 +147,8 @@ func (self *fakeAlertingGrafana) serve(response http.ResponseWriter, request *ht
 		}
 		// Grafana refuses a tree that names a receiver it does not have. The
 		// fixtures' manual routes name receivers they do not model, so child
-		// routes are checked only for the heartbeat's.
+		// routes are checked only for the heartbeat's and the settlement
+		// pages'.
 		receiver, _ := policy["receiver"].(string)
 		if receiver != "empty" && !self.hasReceiverWithLock(receiver) {
 			response.WriteHeader(http.StatusBadRequest)
@@ -158,14 +161,26 @@ func (self *fakeAlertingGrafana) serve(response http.ResponseWriter, request *ht
 				response.WriteHeader(http.StatusBadRequest)
 				return
 			}
+			if route["receiver"] == SettlementPageAlertContactName && !self.hasReceiverWithLock(SettlementPageAlertContactName) {
+				response.WriteHeader(http.StatusBadRequest)
+				return
+			}
 		}
 		self.policy = policy
 		response.WriteHeader(http.StatusAccepted)
 	case request.Method == http.MethodPost && strings.HasPrefix(request.URL.Path, grafanaReceiversApiPath+"/") && strings.HasSuffix(request.URL.Path, "/test"):
 		_, _ = io.WriteString(response, self.testResponse)
+	case request.Method == http.MethodGet && request.URL.Path == "/api/admin/settings" && self.adminSettings != "":
+		_, _ = io.WriteString(response, self.adminSettings)
 	default:
 		response.WriteHeader(http.StatusNotFound)
 	}
+}
+
+func (self *fakeAlertingGrafana) serveAdminSettings(body string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.adminSettings = body
 }
 
 func (self *fakeAlertingGrafana) hasReceiverWithLock(name string) bool {
@@ -280,7 +295,7 @@ func (self *fakeAlertingGrafana) respondToTests(body string) {
 }
 
 // Synthetic unmatched alerts have no integration; the unrelated team route
-// explicitly excludes competition so readiness need not invent team labels.
+// still carries the ended competition's service exclusion, as live trees may.
 func unroutedToNobodyPolicy() map[string]any {
 	return map[string]any{
 		"receiver": "empty",
@@ -300,7 +315,9 @@ func teamCoreContacts() []grafanaContactPoint {
 	}
 }
 
-func TestCompetitionAlertRoutingPreservesTheMainPolicyTree(t *testing.T) {
+// The root receiver, the grouping and an unrelated route are kept as they
+// are, and no route for the ended competition is added.
+func TestAlertRoutingPreservesTheMainPolicyTree(t *testing.T) {
 	contacts := []grafanaContactPoint{
 		{Uid: "main-on-call", Name: "main-on-call", Type: "webhook", Settings: map[string]any{"url": "https://alerts.invalid/main"}},
 		{Uid: DefaultAlertContactUid, Name: DefaultAlertContactName, Type: "slack", Settings: map[string]any{"url": syntheticSlackWebhookUrl}},
@@ -345,26 +362,22 @@ func TestCompetitionAlertRoutingPreservesTheMainPolicyTree(t *testing.T) {
 		t.Fatalf("contacts = %+v", storedContacts)
 	}
 	routes, ok := storedPolicy["routes"].([]any)
-	if !ok || len(routes) != 2 {
+	if !ok || len(routes) != 1 {
 		t.Fatalf("policy routes = %#v", storedPolicy["routes"])
 	}
 	unrelated, _ := routes[0].(map[string]any)
-	managed, _ := routes[1].(map[string]any)
-	if unrelated["receiver"] != "main-on-call" || managed["receiver"] != DefaultAlertContactName ||
-		storedPolicy["receiver"] != "main-on-call" {
+	if unrelated["receiver"] != "main-on-call" || storedPolicy["receiver"] != "main-on-call" {
 		t.Fatalf("policy = %#v", storedPolicy)
 	}
-	encoded, err := json.Marshal(managed["object_matchers"])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(encoded) != `[["service","=","sim-latency"],["severity","=~","warn|page"]]` {
-		t.Fatalf("managed matchers = %s", encoded)
+	group, _ := json.Marshal(storedPolicy["group_by"])
+	if string(group) != `["grafana_folder","alertname"]` {
+		t.Fatalf("policy grouping = %s", group)
 	}
 }
 
-// The retired email name is no longer managed; an operator-owned integration remains untouched.
-func TestCompetitionAlertRoutingPreservesLegacyNameCollision(t *testing.T) {
+// The ended competition's historical email name is not managed; an
+// operator-owned integration under it remains untouched.
+func TestAlertRoutingPreservesTheHistoricalCompetitionContactName(t *testing.T) {
 	contacts := []grafanaContactPoint{
 		{Uid: "synthetic-other-integration", Name: CompetitionAlertContactName, Type: "email", Settings: map[string]any{"addresses": "operator@notify.example"}},
 		{Uid: DefaultAlertContactUid, Name: DefaultAlertContactName, Type: "slack", Settings: map[string]any{"url": syntheticSlackWebhookUrl}},
@@ -384,7 +397,7 @@ func TestCompetitionAlertRoutingPreservesLegacyNameCollision(t *testing.T) {
 	}
 }
 
-func TestCompetitionAlertRoutingRejectsInsecureRemoteEndpointsAndRedirects(t *testing.T) {
+func TestAlertRoutingRejectsInsecureRemoteEndpointsAndRedirects(t *testing.T) {
 	if _, err := newGrafanaProvisioningClient("http://grafana.example.com", "admin", "secret"); err == nil || !strings.Contains(err.Error(), "requires HTTPS") {
 		t.Fatalf("insecure Grafana endpoint error = %v", err)
 	}
@@ -428,6 +441,7 @@ func TestAlertRoutingRoutesUnmatchedAlertsToSlack(t *testing.T) {
 		DefaultReceiver:                DefaultAlertContactName,
 		DefaultReceiverHasIntegrations: true,
 		SlackConfigured:                true,
+		SettlementPageConfigured:       true,
 	}
 	if result != want {
 		t.Fatalf("result = %+v, want %+v", result, want)
@@ -443,13 +457,13 @@ func TestAlertRoutingRoutesUnmatchedAlertsToSlack(t *testing.T) {
 		t.Fatalf("default integration = %+v", slack)
 	}
 
-	// The rest of the tree is preserved: grouping, the unrelated route, and
-	// the managed competition route after it.
+	// The rest of the tree is preserved: grouping and the unrelated route,
+	// behind the settlement pages'.
 	_, storedPolicy, _ := fake.snapshot()
 	group, _ := json.Marshal(storedPolicy["group_by"])
 	routes, _ := json.Marshal(storedPolicy["routes"])
 	if string(group) != `["grafana_folder","alertname"]` ||
-		string(routes) != `[{"object_matchers":[["team","=","core"],["service","!=","sim-latency"]],"receiver":"team-core"},{"object_matchers":[["service","=","sim-latency"],["severity","=~","warn|page"]],"receiver":"urnetwork-default"}]` {
+		string(routes) != `[`+settlementPageRouteJson+`,`+validatorPageRouteJson+`,{"object_matchers":[["team","=","core"],["service","!=","sim-latency"]],"receiver":"team-core"}]` {
 		t.Fatalf("policy = %#v", storedPolicy)
 	}
 
@@ -778,8 +792,7 @@ func TestAlertRoutingSendsTheWatchdogOnlyToItsHeartbeat(t *testing.T) {
 	_, storedPolicy, _ := fake.snapshot()
 	routes, _ := json.Marshal(storedPolicy["routes"])
 	if string(routes) != `[{"group_by":["alertname"],"group_interval":"1m","group_wait":"30s","object_matchers":[["alertname","=","Watchdog"],["service","=","watchdog"]],"receiver":"urnetwork-watchdog","repeat_interval":"5m"},`+
-		`{"object_matchers":[["team","=","core"],["service","!=","sim-latency"]],"receiver":"team-core"},`+
-		`{"object_matchers":[["service","=","sim-latency"],["severity","=~","warn|page"]],"receiver":"urnetwork-default"}]` {
+		`{"object_matchers":[["team","=","core"],["service","!=","sim-latency"]],"receiver":"team-core"}]` {
 		t.Fatalf("routes = %s", routes)
 	}
 
@@ -893,5 +906,129 @@ func TestAlertRoutingRefusesAnUnsafeHeartbeat(t *testing.T) {
 	}
 	if writes := fake.recordedWrites(); len(writes) != 0 {
 		t.Fatalf("writes = %+v", writes)
+	}
+}
+
+// The settlement page route as the reconcile writes it.
+const settlementPageRouteJson = `{"group_by":["alertname","epoch","step"],"group_interval":"5m","group_wait":"30s",` +
+	`"object_matchers":[["service","=~","sn-settlement|sn-settlement-v2|sn-settlement-v2-watcher"],["severity","=","page"]],` +
+	`"receiver":"urnetwork-settlement-page","repeat_interval":"1h"}`
+
+// Settlement pages (owner, 2026-12-14: "We can't keep missing epoch closes").
+// On 2026-12-11 StLedgerV2CommitWindowAtRisk fired from 19:21Z into the root
+// receiver with every other alert, unmentioned and repeated every 4 hours, and
+// was read at 22:22Z, 14 minutes before epoch 9's window closed with no root.
+// With the vault webhook, every page of the settlement services reaches only
+// the settlement page integration, which mentions the channel and repeats
+// hourly; their warnings, other services' pages, competition alerts and the
+// Watchdog are routed as before. Reconciling again keeps one route, first
+// after the Watchdog's, and rewrites the integration in place, before the
+// policy that names it.
+func TestAlertRoutingPagesSettlementWithAChannelMention(t *testing.T) {
+	fake, server := newFakeAlertingGrafana(t, slackRootContacts(), slackRootPolicy())
+	page := map[string]string{"alertname": "StLedgerV2CommitWindowAtRisk", "service": "sn-settlement-v2", "severity": "page", "grafana_folder": "urnetwork alerts"}
+	if reached := fake.integrationsFor(page); len(reached) != 1 || reached[0].Uid != DefaultAlertContactUid {
+		t.Fatalf("fixture routes a settlement page to %+v", reached)
+	}
+
+	for i := 0; i < 2; i++ {
+		result, err := ReconcileAlertRouting(context.Background(), server.URL, "admin", "secret", AlertRoutingSettings{
+			SlackWebhookUrl:      syntheticSlackWebhookUrl,
+			WatchdogHeartbeatUrl: syntheticWatchdogHeartbeatUrl,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !result.SettlementPageConfigured || !result.SlackConfigured || !result.WatchdogConfigured {
+			t.Fatalf("result = %+v", result)
+		}
+	}
+
+	for _, labels := range []map[string]string{
+		page,
+		{"alertname": "SnEpochStepMissed", "service": "sn-settlement", "severity": "page", "epoch": "10", "step": "deposit"},
+		{"alertname": "SnEpochStepReportStale", "service": "sn-settlement", "severity": "page"},
+		{"alertname": "SettlementV2WatcherNoRun", "service": "sn-settlement-v2-watcher", "severity": "page"},
+	} {
+		reached := fake.integrationsFor(labels)
+		if len(reached) != 1 {
+			t.Fatalf("%v reaches %+v", labels, reached)
+		}
+		settlement := reached[0]
+		if settlement.Uid != SettlementPageAlertContactUid || settlement.Name != SettlementPageAlertContactName || settlement.Type != "slack" ||
+			settlement.Settings["url"] != syntheticSlackWebhookUrl || settlement.Settings["mentionChannel"] != "channel" ||
+			len(settlement.Settings) != 2 || settlement.DisableResolveMessage {
+			t.Fatalf("%v reaches %+v, want the settlement page integration", labels, settlement)
+		}
+	}
+	for _, labels := range []map[string]string{
+		{"alertname": "SnEpochStepLate", "service": "sn-settlement", "severity": "warn", "epoch": "10", "step": "deposit"},
+		{"alertname": "StLedgerV2UsagePrecomputeBehind", "service": "sn-settlement-v2", "severity": "warn"},
+		{"alertname": "DbArchiveRunOver168h", "service": "db-archive", "severity": "page"},
+		{"alertname": "SimLatencyStale", "service": "sim-latency", "severity": "page"},
+		{"alertname": "SnEpochStepMissed", "service": "sn-settlement-extra", "severity": "page"},
+	} {
+		if reached := fake.integrationsFor(labels); len(reached) != 1 || reached[0].Uid != DefaultAlertContactUid {
+			t.Errorf("%v reaches %+v, want only the Slack default", labels, reached)
+		}
+	}
+	if reached := fake.integrationsFor(watchdogAlertLabels()); len(reached) != 1 || reached[0].Uid != WatchdogAlertContactUid {
+		t.Fatalf("the Watchdog reaches %+v", reached)
+	}
+
+	_, storedPolicy, _ := fake.snapshot()
+	routes, _ := json.Marshal(storedPolicy["routes"])
+	if string(routes) != `[{"group_by":["alertname"],"group_interval":"1m","group_wait":"30s","object_matchers":[["alertname","=","Watchdog"],["service","=","watchdog"]],"receiver":"urnetwork-watchdog","repeat_interval":"5m"},`+
+		settlementPageRouteJson+`,`+validatorPageRouteJson+`,`+
+		`{"object_matchers":[["team","=","core"],["service","!=","sim-latency"]],"receiver":"team-core"}]` {
+		t.Fatalf("routes = %s", routes)
+	}
+
+	// created once, then rewritten in place, each time before the policy
+	creates, rewrites := 0, 0
+	lastContact, lastPolicy := -1, -1
+	for i, write := range fake.recordedWrites() {
+		switch {
+		case write.method == http.MethodPost && strings.Contains(write.body, `"uid":"`+SettlementPageAlertContactUid+`"`):
+			creates++
+			lastContact = i
+		case write.method == http.MethodPut && write.path == "/api/v1/provisioning/contact-points/"+SettlementPageAlertContactUid:
+			rewrites++
+			lastContact = i
+		case write.path == "/api/v1/provisioning/policies":
+			lastPolicy = i
+		}
+	}
+	if creates != 1 || rewrites != 1 || lastPolicy < lastContact {
+		t.Fatalf("settlement page creates = %d, rewrites = %d, writes = %+v", creates, rewrites, fake.recordedWrites())
+	}
+
+	// without the vault webhook the route and its integration are left as they are
+	writes := len(fake.recordedWrites())
+	if _, err := ReconcileAlertRouting(context.Background(), server.URL, "admin", "secret", AlertRoutingSettings{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, write := range fake.recordedWrites()[writes:] {
+		if write.path != "/api/v1/provisioning/policies" {
+			t.Fatalf("write without the webhook: %+v", write)
+		}
+	}
+	_, after, _ := fake.snapshot()
+	if afterRoutes, _ := json.Marshal(after["routes"]); string(afterRoutes) != string(routes) {
+		t.Fatalf("routes without the webhook = %s, want %s", afterRoutes, routes)
+	}
+}
+
+// An integration an operator added under the settlement page receiver would
+// be mentioned in every settlement page: the reconcile refuses before any write.
+func TestAlertRoutingRefusesAnUnmanagedSettlementPageIntegration(t *testing.T) {
+	contacts := append(slackRootContacts(), grafanaContactPoint{Uid: "operator-added", Name: SettlementPageAlertContactName, Type: "email", Settings: map[string]any{"addresses": "oncall@example.com"}})
+	fake, server := newFakeAlertingGrafana(t, contacts, slackRootPolicy())
+	_, err := ReconcileAlertRouting(context.Background(), server.URL, "admin", "secret", AlertRoutingSettings{SlackWebhookUrl: syntheticSlackWebhookUrl})
+	if err == nil || !strings.Contains(err.Error(), "settlement page receiver") {
+		t.Fatalf("err = %v", err)
+	}
+	if writes := fake.recordedWrites(); len(writes) != 0 {
+		t.Fatalf("a refused reconcile wrote %+v", writes)
 	}
 }

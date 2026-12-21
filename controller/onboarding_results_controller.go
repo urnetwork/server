@@ -178,16 +178,30 @@ type OnboardingResultsRollupArgs struct {
 }
 
 type OnboardingResultsRollupResult struct {
-	From             time.Time `json:"from"`
-	To               time.Time `json:"to"`
-	CohortNetworks   int       `json:"cohort_networks"`
-	Rows             int       `json:"rows"`
-	RetentionEvents  int       `json:"retention_events"`
-	TrialBackstops   int       `json:"trial_backstops"`
-	GuardrailPauses  int       `json:"guardrail_pauses"`
-	PrunedEvents     int64     `json:"pruned_events"`
-	DurationSeconds  float64   `json:"duration_seconds"`
-	ExperimentsFound int       `json:"experiments_found"`
+	From            time.Time `json:"from"`
+	To              time.Time `json:"to"`
+	CohortNetworks  int       `json:"cohort_networks"`
+	Rows            int       `json:"rows"`
+	RetentionEvents int       `json:"retention_events"`
+	TrialBackstops  int       `json:"trial_backstops"`
+	GuardrailPauses int       `json:"guardrail_pauses"`
+	PrunedEvents    int64     `json:"pruned_events"`
+	// connect.day events rewritten to keep their day alone
+	CoarsenedConnectDays int64 `json:"coarsened_connect_days"`
+	// the rows and events whose kept country or zone was replaced
+	// (server.ReplaceKeptMailCountries)
+	ReplacedMailCountries int64 `json:"replaced_mail_countries"`
+	// the purchases whose kept country was replaced
+	// (model.ReplaceKeptPurchaseCountries)
+	ReplacedPurchaseCountries int64 `json:"replaced_purchase_countries"`
+	// the purchases whose price tier evidence lost the countries it kept
+	// (model.ReplaceKeptPriceTierEvidenceCountries)
+	ReplacedPriceTierEvidence int64 `json:"replaced_price_tier_evidence"`
+	// the language lists and locales that kept more than their template
+	// locales (ReplaceKeptMailLanguages)
+	ReplacedMailLanguages int64   `json:"replaced_mail_languages"`
+	DurationSeconds       float64 `json:"duration_seconds"`
+	ExperimentsFound      int     `json:"experiments_found"`
 }
 
 const onboardingResultsRollupTaskKey = "onboarding_results_rollup"
@@ -257,6 +271,25 @@ func RunOnboardingResultsRollup(ctx context.Context, from time.Time, to time.Tim
 	}
 	result = &OnboardingResultsRollupResult{From: from, To: to}
 
+	// 0. the countries and zones the mail programs kept before they kept the
+	// policy's outcomes, and what a release before this one wrote since, are
+	// replaced by their outcomes and tier (owner, 2026-12-10: "Rule outcomes
+	// only"), before the cohort reads them; a no-marketing network's country
+	// goes once the release before is gone
+	result.ReplacedMailCountries = server.ReplaceKeptMailCountriesAfterTheMigration(ctx)
+	// the countries the purchases kept, alike: filled with their outcomes,
+	// and removed once the release before, which prices and mails from them,
+	// is gone
+	result.ReplacedPurchaseCountries = model.ReplaceKeptPurchaseCountriesAfterTheMigration(ctx)
+	// and the countries the purchases' price tier evidence kept, removed once
+	// the release before, which writes them, is gone; the tiers stay (owner
+	// decision 25, 2026-12-11)
+	result.ReplacedPriceTierEvidence = model.ReplaceKeptPriceTierEvidenceCountriesAfterTheMigration(ctx)
+	// and the languages the mail programs kept, each only as the template
+	// locale it resolves to (owner decision 27, 2026-12-11), before the
+	// cohort reads the rows' locales
+	result.ReplacedMailLanguages = ReplaceKeptMailLanguages(ctx)
+
 	// 1. the cohort and its facts
 	cohort := model.ListNetworkOnboardingCohort(ctx, from, to.Add(24*time.Hour))
 	facts := model.LoadOnboardingCohortFacts(ctx, cohort)
@@ -283,11 +316,13 @@ func RunOnboardingResultsRollup(ctx context.Context, from time.Time, to time.Tim
 
 	// 6. event retention
 	result.PrunedEvents = model.PruneOnboardingEvents(ctx, now, 100000)
+	// connect.day events written before they kept the day alone
+	result.CoarsenedConnectDays = model.CoarsenConnectDayEvents(ctx, now, 2000000, 10000, 10*time.Minute)
 
 	result.DurationSeconds = server.NowUtc().Sub(start).Seconds()
-	glog.Infof("[onboarding]results rollup %s..%s: %d networks, %d rows, %d retention events, %d trial backstops, %d guardrail pauses, %d pruned events in %.1fs\n",
+	glog.Infof("[onboarding]results rollup %s..%s: %d networks, %d rows, %d retention events, %d trial backstops, %d guardrail pauses, %d pruned events, %d coarsened connect days in %.1fs\n",
 		from.Format("2006-01-02"), to.Format("2006-01-02"),
-		result.CohortNetworks, result.Rows, result.RetentionEvents, result.TrialBackstops, result.GuardrailPauses, result.PrunedEvents, result.DurationSeconds)
+		result.CohortNetworks, result.Rows, result.RetentionEvents, result.TrialBackstops, result.GuardrailPauses, result.PrunedEvents, result.CoarsenedConnectDays, result.DurationSeconds)
 	return result, nil
 }
 
@@ -332,10 +367,8 @@ func writeRetentionEvents(ctx context.Context, cohort []*model.NetworkOnboarding
 			glog.Errorf("[onboarding]refusing %s: %s\n", name, err)
 			return
 		}
-		tier := ""
-		if row.Country != "" {
-			tier = model.Pro().PriceTierForCountry(row.Country).Name
-		}
+		// the tier the sign-up kept, "" when its country was unknown
+		tier := row.PriceTier
 		batch = append(batch, &model.OnboardingEvent{
 			NetworkId:  row.NetworkId,
 			Name:       name,
@@ -464,7 +497,7 @@ func onboardingRowCohorts(cohort []*model.NetworkOnboarding, facts map[server.Id
 			CreatedAt:     row.CreatedAt,
 			Platform:      row.Platform,
 			Locale:        row.Locale,
-			Country:       row.Country,
+			PriceTier:     row.PriceTier,
 			RequestCohort: request,
 		}
 	}
@@ -505,8 +538,8 @@ func buildOnboardingResultsRows(config *model.OnboardingConfig, cohort []*model.
 			platform = resultsUnknown
 		}
 		tier := resultsUnknown
-		if row.Country != "" {
-			tier = model.Pro().PriceTierForCountry(row.Country).Name
+		if row.PriceTier != "" {
+			tier = row.PriceTier
 		}
 		path := row.Path
 		if path == "" {

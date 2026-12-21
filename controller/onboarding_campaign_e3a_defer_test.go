@@ -26,9 +26,11 @@ func TestOnboardingCampaignE3aWaitsForALateOffersLastDay(t *testing.T) {
 		now := server.NowUtc()
 		createdAt := now.Add(-4 * 24 * time.Hour)
 		if !model.CreateNetworkOnboarding(ctx, &model.NetworkOnboarding{NetworkId: networkId, CreatedAt: createdAt,
-			Email: true, TimeZone: "UTC", Path: onboarding.PathA, NextStep: onboarding.StepE3, NextSendAt: &now}) {
+			Email: true, Path: onboarding.PathA, NextStep: onboarding.StepE3, NextSendAt: &now}) {
 			t.Fatal("campaign fixture missing")
 		}
+		// a device zone that keeps UTC all year places the reader as UTC
+		testingReportUtcMailZone(t, ctx, networkId)
 		// E3a goes only to a network that connected (owner 2026-11-30: offers
 		// only to connected networks): this one connected on its first day
 		server.Raise(model.AddOnboardingEvent(ctx, &model.OnboardingEvent{

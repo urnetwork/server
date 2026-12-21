@@ -21,10 +21,12 @@ import (
 // columns, identifier truncation, canonical index definitions, etc., so the
 // diff has no parser false positives.
 //
-// Code migrations are intentionally NOT replayed: all of them are data
-// backfills or database-level settings with no effect on the audited public
-// catalog. Online SQL migrations provide a transaction-safe audit equivalent,
-// so concurrent index changes remain visible to the expected schema.
+// Code migration callbacks are intentionally NOT replayed: they backfill data
+// or change database-level settings, and may read config. A code migration
+// whose callback also changes the audited public catalog declares that DDL
+// (newSchemaCodeMigration), which is replayed in the callback's place. Online
+// SQL migrations provide a transaction-safe audit equivalent, so concurrent
+// index changes remain visible to the expected schema.
 
 type auditColumn struct {
 	name       string
@@ -274,9 +276,9 @@ db: "%s"`,
 }
 
 // applyAuditMigrations replays the SQL migrations at slice indices [0, upTo)
-// onto the database the pool currently points at. Code migrations are skipped
-// (see the package comment above); online migrations use their transaction-safe
-// audit form.
+// onto the database the pool currently points at. Online migrations use their
+// transaction-safe audit form; a code migration replays only the catalog DDL
+// it declares, and none for most (see the package comment above).
 func applyAuditMigrations(ctx context.Context, upTo int) {
 	if upTo > len(migrations) {
 		upTo = len(migrations)
@@ -287,6 +289,8 @@ func applyAuditMigrations(ctx context.Context, upTo int) {
 		case *SqlMigration:
 			sql = m.sql
 		case *OnlineSqlMigration:
+			sql = m.auditSql
+		case *CodeMigration:
 			sql = m.auditSql
 		}
 		if sql != "" {
@@ -319,6 +323,10 @@ type SchemaDiff struct {
 	// expected at this version but dropped ahead of the pending migration that
 	// drops them (acceptPendingIndexDrops): not drift, and never rebuilt
 	pendingDroppedIdx []string
+	// not expected at this version but built ahead of the pending contract
+	// index migration that creates them (acceptPendingIndexBuilds): not drift,
+	// and never dropped
+	pendingBuiltIdx []string
 
 	// adoptConstraintIndex[name] means a missing PK/UNIQUE constraint should be
 	// added with ADD CONSTRAINT ... USING INDEX name, because a bare index of that
@@ -637,6 +645,13 @@ func (d *SchemaDiff) Report() string {
 		}
 	}
 
+	if len(d.pendingBuiltIdx) > 0 {
+		b.WriteString("\nINDEXES built ahead of the pending migration that creates them (not drift, never dropped):\n")
+		for _, name := range d.pendingBuiltIdx {
+			fmt.Fprintf(&b, "  . %s  ON %s\n", name, d.actual.indexes[name].table)
+		}
+	}
+
 	if !d.HasDifferences() {
 		b.WriteString("\nNo differences: the DB matches the expected schema at this version.\n")
 	}
@@ -937,6 +952,8 @@ func AuditSchema(ctx context.Context) *SchemaAuditResult {
 
 	diff := diffSchemas(expected, actual)
 	diff.acceptPendingIndexDrops(pendingMigrationIndexDrops(dbVersion))
+	diff.acceptPendingIndexBuilds(pendingMigrationIndexBuilds(dbVersion))
+	diff.acceptSweepPaymentContractIndexDrop()
 	return &SchemaAuditResult{
 		DbVersion:    dbVersion,
 		LocalVersion: localVersion,
@@ -979,6 +996,60 @@ func (d *SchemaDiff) acceptPendingIndexDrops(drops map[string]bool) {
 	kept := d.missingIdx[:0]
 	for _, name := range d.missingIdx {
 		if drops[name] {
+			d.pendingDroppedIdx = append(d.pendingDroppedIdx, name)
+		} else {
+			kept = append(kept, name)
+		}
+	}
+	d.missingIdx = kept
+}
+
+// The indexes, with their tables, that the pending contract index migrations
+// (newContractIndexMigration), at slice indices [dbVersion, len(migrations)),
+// create.
+func pendingMigrationIndexBuilds(dbVersion int) map[string]string {
+	builds := map[string]string{}
+	for i := max(dbVersion, 0); i < len(migrations); i += 1 {
+		if m, ok := migrations[i].(*OnlineSqlMigration); ok && m.contractIndex != nil {
+			builds[m.contractIndex.index] = m.contractIndex.table
+		}
+	}
+	return builds
+}
+
+// An index present ahead of the pending contract index migration that creates
+// it is not drift. The operator builds such an index on Main first, one
+// partition at a time (bringyourctl db prepare-sweep-payment-index), so that
+// the migration finds it built and takes no lock; until the migration runs the
+// database's version does not expect it, and a forced fix would drop it, under
+// ACCESS EXCLUSIVE on every partition. Such an index is reported apart and
+// never dropped. An extra index on another table is still extra.
+func (d *SchemaDiff) acceptPendingIndexBuilds(builds map[string]string) {
+	kept := d.extraIdx[:0]
+	for _, name := range d.extraIdx {
+		if table, ok := builds[name]; ok && d.actual.indexes[name].table == table {
+			d.pendingBuiltIdx = append(d.pendingBuiltIdx, name)
+		} else {
+			kept = append(kept, name)
+		}
+	}
+	d.extraIdx = kept
+}
+
+// The full sweep payment index absent beside the partial one is the operator's
+// drop (bringyourctl db drop-sweep-payment-index), ahead of the index diet
+// migration that records it: the drop refuses until the partial index is valid
+// on every partition. As acceptPendingIndexDrops, it is reported apart and
+// never rebuilt: the fix's plain CREATE INDEX on the partitioned parent would
+// build every partition's leaf under a lock that stops the sweeps' writes.
+func (d *SchemaDiff) acceptSweepPaymentContractIndexDrop() {
+	paid, ok := d.actual.indexes[TransferEscrowSweepPaymentPaidIndex]
+	if !ok || paid.table != "transfer_escrow_sweep" {
+		return
+	}
+	kept := d.missingIdx[:0]
+	for _, name := range d.missingIdx {
+		if name == TransferEscrowSweepPaymentContractIndex {
 			d.pendingDroppedIdx = append(d.pendingDroppedIdx, name)
 		} else {
 			kept = append(kept, name)

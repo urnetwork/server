@@ -51,8 +51,8 @@ the device.
 | G2 | A client token removed **any or all** clients (up to 1M per call) | Critical | `POST /network/remove-client`, `POST /network/remove-clients` | **Fixed**: remove-client is limited to its own client and children (model); remove-clients refuses a client token (router) |
 | G3 | Escalation to a network credential: an API key is a full network credential | Critical | `POST /account/api-key` (and `/remove`, `GET /account/api-keys`) | **Fixed** (router) |
 | G4 | Escalation through OAuth: a client token could approve a third-party OAuth client (dynamic registration is open) | Critical | `POST /oauth/authorize`, `POST /oauth/consent` | **Fixed** (router) |
-| G5 | Escalation through sign-in methods: `/auth/code-create` makes an auth code that `/auth/code-login` exchanges for a **network** token; add-auth and the seedphrase routes add a way to sign in as the network | Critical | `POST /auth/code-create`, `/auth/add-auth`, `/auth/generate-seedphrase`, `/auth/regenerate-seedphrase` | **Fixed for Embed networks.** Open for ordinary networks: the apps call these with their client token (decision 1) |
-| G6 | Account destruction and lockout | Critical | `POST /auth/network-delete`, `POST /auth/remove-auth` | **Fixed for Embed networks**; ordinary networks: decision 1 |
+| G5 | Escalation through sign-in methods: `/auth/code-create` makes an auth code that `/auth/code-login` exchanges for a **network** token; add-auth and the seedphrase routes add a way to sign in as the network | Critical | `POST /auth/code-create`, `/auth/add-auth`, `/auth/generate-seedphrase`, `/auth/regenerate-seedphrase` | **Fixed** (router, 2026-12-12): network only for every network (decision 1, step 1) |
+| G6 | Account destruction and lockout | Critical | `POST /auth/network-delete`, `POST /auth/remove-auth` | **Fixed** (router, 2026-12-12): network only for every network (decision 1, step 1); `controller.NetworkRemove` refuses a client token too |
 | G7 | Money movement and payout redirection | High | `POST /wallet/circle-transfer-out`, `/wallet/circle-init`, `GET /wallet/balance` (**fixed**, router); `/account/payout-wallet`, `/account/wallet`, `/account/wallets/remove`, `/account/wallets/verify-seeker` (Embed fixed; decision 1) | see routes |
 | G8 | Billing | High | `POST /subscription/cancel`, `/subscription/resume`, `GET /subscription/details` (**fixed**, router); `POST /stripe/customer-portal` (Embed fixed; decision 1) | see routes |
 | G9 | Device sharing and adoption into the network | High | `/device/add`, `/device/create-share-code`, share status/confirm/QR, associations | **Fixed** (router) |
@@ -68,7 +68,8 @@ G3 to G5 matter more than their routes suggest. While any route hands out a
 network credential, or a way to sign in as the network, a client token can
 become the network, and every other refusal is moot. On an Embed network all
 of them are now closed. On an ordinary network the API key and OAuth routes
-are closed, and the sign-in routes stay open until decision 1 is made.
+are closed, and since 2026-12-12 the sign-in routes are too (decision 1,
+step 1).
 
 ## 3. The rule
 
@@ -187,6 +188,18 @@ apps. What is implemented now is option (a).
 **Owner (2026-10-09):** (a) now, then (c): the SDK makes its admin calls with
 the network credential (sdk branch `fix/admin-jwt-for-account-calls`), and
 once that SDK is widely installed the App admin routes become Network only.
+
+**Step 1, 2026-12-12 (owner: fix every security report).** The six G5 and G6
+routes are Network only for every network: `/auth/network-delete`,
+`/auth/remove-auth`, `/auth/add-auth`, `/auth/code-create` and both seedphrase
+routes. A security report showed what they left open: a client token carries
+the admin's user id and every device of the network keeps one, so any one
+device could delete the account, or sign in as the network through a method,
+an auth code or a seed phrase of its own. The SDK has sent the network
+credential on them since 2026-10-09; an app build from before that gets the
+403 on these six and updates, or uses ur.io. The flip came ahead of the
+counter AUTHZ-CLIENT.md describes. The other 21 App admin routes keep their
+class until the owner decides (step 2).
 
 **Decision 2: an Embed disable re-opens the App admin routes.** The Embed
 flag has landed, and this branch is merged with it. `GET /network/embed` is
@@ -434,7 +447,7 @@ shipped client that calls it with a client token (call sites); the verdict.
 | `POST /auth/wallet-nonce` | `handlers.AuthWalletNonce` → `model.AuthWalletNonceCreate` | WrapNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `POST /auth/login-with-password` | `handlers.AuthLoginWithPassword` → `controller.AuthLoginWithPassword` | WrapWithInputNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `POST /auth/verify` | `handlers.AuthVerify` → `controller.AuthVerify` | WrapWithInputNoAuth | — (no by_jwt) | Public | — | unchanged |
-| `POST /auth/wallet-challenge` | `handlers.AuthWalletChallenge` → `controller.AuthWalletChallenge` | WrapWithInputNoAuth | — (no by_jwt) | Public | — | unchanged |
+| `POST /auth/wallet-challenge` | `handlers.AuthWalletChallenge` → `controller.AuthWalletChallenge` | WrapWithInputOptionalAuthWhen (purpose `connect` or `add`) | a `connect` or `add` challenge is issued to the bearer's network | Public | apps, ur.io, miner send their bearer with `connect`/`add` | 2026-12-18: a payout wallet (`connect`) or add sign-in (`add`) challenge is bound to the bearer's network; a sign-in challenge reads no credential |
 | `GET /auth/refresh` | `handlers.AuthRefreshToken` → `controller.RefreshToken` | WrapRequireAuth | required | Client | — | unchanged; keeps the presented create time since `feat/network-token-refresh` (§9) |
 | `POST /auth/network-refresh` | `handlers.AuthNetworkRefreshToken` → `controller.NetworkRefreshToken` | WrapRequireAuth | — (new in `feat/network-token-refresh`) | Network only | — | new: renews a network token; a client token is refused (403), an API key is refused (§9) |
 | `POST /auth/verify-send` | `handlers.AuthVerifySend` → `controller.AuthVerifySend` | WrapWithInputNoAuth | — (no by_jwt) | Public | — | unchanged |
@@ -442,16 +455,16 @@ shipped client that calls it with a client token (call sites); the verdict.
 | `POST /auth/password-set` | `handlers.AuthPasswordSet` → `controller.AuthPasswordSet` | WrapWithInputNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `POST /auth/network-check` | `handlers.NetworkCheck` → `model.NetworkCheck` | WrapWithInputNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `POST /auth/network-create` | `handlers.NetworkCreate` → `controller.NetworkCreate` | WrapWithInputNoAuth | — (no by_jwt) | Public | — | unchanged |
-| `POST /auth/network-delete` | `handlers.RemoveNetwork` → `controller.NetworkRemove` | WrapRequireAuth | yes | App admin | apple UrApiService.swift:1250, android SettingsViewModel.kt:303 | **FIXED** for Embed networks (403); ordinary networks: decision 1 |
-| `POST /auth/code-create` | `handlers.AuthCodeCreate` → `model.AuthCodeCreate` | WrapWithInputRequireAuth | yes | App admin | apple UrApiService.swift:882, android SettingsViewModel.kt:499 | **FIXED** for Embed networks (403); ordinary networks: decision 1 |
+| `POST /auth/network-delete` | `handlers.RemoveNetwork` → `controller.NetworkRemove` | WrapRequireAuth | yes | Network only | apple UrApiService.swift:1250, android SettingsViewModel.kt:303 | **FIXED** (router): 403 for every network since 2026-12-12 (decision 1, step 1) |
+| `POST /auth/code-create` | `handlers.AuthCodeCreate` → `model.AuthCodeCreate` | WrapWithInputRequireAuth | yes | Network only | apple UrApiService.swift:882, android SettingsViewModel.kt:499 | **FIXED** (router): 403 for every network since 2026-12-12 (decision 1, step 1) |
 | `POST /auth/code-login` | `handlers.AuthCodeLogin` → `model.AuthCodeLogin` | WrapWithInputNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `POST /auth/apple/callback` | `handlers.AuthAppleOAuthCallback` | custom | — (no by_jwt) | Public | — | unchanged |
 | `GET /auth/apple/callback` | `handlers.AuthAppleOAuthCallback` | custom | — (no by_jwt) | Public | — | unchanged |
 | `GET /auth/google/callback` | `handlers.AuthGoogleOAuthCallback` | custom | — (no by_jwt) | Public | — | unchanged |
-| `POST /auth/add-auth` | `handlers.AuthAdd` → `controller.AddAuth` | WrapWithInputRequireAuth | yes | App admin | apple UrApiService.swift:702, android SettingsViewModel.kt:343 | **FIXED** for Embed networks (403); ordinary networks: decision 1 |
-| `POST /auth/remove-auth` | `handlers.AuthRemove` → `controller.RemoveAuth` | WrapWithInputRequireAuth | yes | App admin | apple UrApiService.swift:775, android SettingsViewModel.kt:377 | **FIXED** for Embed networks (403); ordinary networks: decision 1 |
-| `POST /auth/regenerate-seedphrase` | `handlers.AuthRegenerateSeedphrase` → `controller.RegenerateSeedphrase` | WrapWithInputRequireAuth | yes | App admin | apple UrApiService.swift:668, android SettingsViewModel.kt:434 | **FIXED** for Embed networks (403); ordinary networks: decision 1 |
-| `POST /auth/generate-seedphrase` | `handlers.AuthGenerateSeedphrase` → `controller.GenerateSeedphrase` | WrapWithInputRequireAuth | yes | App admin | apple UrApiService.swift:639, android SettingsViewModel.kt:410 | **FIXED** for Embed networks (403); ordinary networks: decision 1 |
+| `POST /auth/add-auth` | `handlers.AuthAdd` → `controller.AddAuth` | WrapWithInputRequireAuth | yes | Network only | apple UrApiService.swift:702, android SettingsViewModel.kt:343 | **FIXED** (router): 403 for every network since 2026-12-12 (decision 1, step 1) |
+| `POST /auth/remove-auth` | `handlers.AuthRemove` → `controller.RemoveAuth` | WrapWithInputRequireAuth | yes | Network only | apple UrApiService.swift:775, android SettingsViewModel.kt:377 | **FIXED** (router): 403 for every network since 2026-12-12 (decision 1, step 1) |
+| `POST /auth/regenerate-seedphrase` | `handlers.AuthRegenerateSeedphrase` → `controller.RegenerateSeedphrase` | WrapWithInputRequireAuth | yes | Network only | apple UrApiService.swift:668, android SettingsViewModel.kt:434 | **FIXED** (router): 403 for every network since 2026-12-12 (decision 1, step 1) |
+| `POST /auth/generate-seedphrase` | `handlers.AuthGenerateSeedphrase` → `controller.GenerateSeedphrase` | WrapWithInputRequireAuth | yes | Network only | apple UrApiService.swift:639, android SettingsViewModel.kt:410 | **FIXED** (router): 403 for every network since 2026-12-12 (decision 1, step 1) |
 | `POST /network/auth-client` | `handlers.AuthNetworkClient` → `controller.AuthNetworkClient` | WrapWithInputRequireAuth | yes: top-level mint, child of ANY client, reissue of ANY client | Own client | connect ip_remote_multi_client_api.go:812 (own children); apps/sn mint top-level with the ROOT token | **FIXED** (model): own client and its children only |
 | `POST /network/register-client-v1` | `handlers.RegisterNetworkClient` → `controller.RegisterNetworkClient` | WrapWithInputRequireAuth | model refuses | Network only | sdk api_client_registration.go (root token) | **FIXED** at the router (403); the model already refused |
 | `POST /network/remove-client` | `handlers.RemoveNetworkClient` → `model.RemoveNetworkClient` | WrapWithInputRequireAuth | yes: ANY client | Own client | connect ip_remote_multi_client_api.go:969, sn validator/transport_client.go:240 (own children) | **FIXED** (model): own client and its children only |
@@ -500,7 +513,7 @@ shipped client that calls it with a client token (call sites); the verdict.
 | `GET /network/embed` | `handlers.NetworkEmbedGet` → `model.GetNetworkEmbedStatus` | WrapRequireAuth | model refuses | Network only | none (ur.io /app reads it with the root token) | **FIXED** at the router (403); the model already refused |
 | `POST /services/contact-sales` | `handlers.ServicesContactSales` → `model.ServicesContactSales` | WrapWithInputNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `POST /preferences/set-preferences` | `handlers.AccountPreferencesSet` → `controller.AccountPreferencesSet` | WrapWithInputRequireAuth | yes | App admin | apple AccountPreferencesViewModel.swift:144 | **FIXED** for Embed networks (403); ordinary networks: decision 1 |
-| `GET /preferences` | `handlers.AccountPreferencesGet` → `controller.AccountPreferencesGet` | WrapRequireAuth | yes | Client | apple | unchanged |
+| `GET /preferences` | `handlers.AccountPreferencesGet` → `controller.AccountPreferencesGet` | WrapRequireAuth | yes | Client | apple | served; an Embed network's client token reads no product-updates address (`email`, `confirmed`, `confirm_sent_at` left out; owner decision 2026-12-15, `TestPreferencesOmitsTheEmailForAnEmbedNetworksClientToken`) |
 | `POST /feedback/send-feedback` | `handlers.FeedbackSend` → `model.FeedbackSend` | WrapWithInputRequireAuth | yes | Client | — | unchanged |
 | `POST /pay/stripe` | `handlers.StripeWebhook` → `controller.VerifyStripeBody` | WrapWithInputBodyFormatterNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `POST /pay/coinbase` | `handlers.CoinbaseWebhook` → `controller.VerifyCoinbaseBody` | WrapWithInputBodyFormatterNoAuth | — (no by_jwt) | Public | — | unchanged |
@@ -509,7 +522,7 @@ shipped client that calls it with a client token (call sites); the verdict.
 | `POST /pay/solana` | `handlers.HeliusWebhook` → `controller.VerifyHeliusBody` | WrapWithInputBodyFormatterNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `POST /solana/payment-intent` | `handlers.CreateSolanaPaymentIntent` → `controller.CreateSolanaPaymentIntent` | WrapWithInputRequireAuth | yes | Client | — | unchanged |
 | `POST /solana/payment-transaction` | `handlers.CreateSolanaPaymentTransaction` → `controller.CreateSolanaPaymentTransaction` | WrapWithInputRequireAuth | yes | Client | — | unchanged |
-| `POST /stripe/payment-intent` | `handlers.CreateStripePaymentIntent` → `controller.StripeCreatePaymentIntent` | WrapWithInputRequireAuth | yes | Client | — | unchanged |
+| `POST /stripe/payment-intent` | `handlers.CreateStripePaymentIntent` → `controller.StripeCreatePaymentIntent` | WrapWithInputRequireAuth | yes | App admin | — | **FIXED** for Embed networks (403) since 2026-12-15 (§12); ordinary networks: decision 1 |
 | `POST /stripe/customer-portal` | `handlers.StripeCreateCustomerPortal` → `controller.StripeCreateCustomerPortal` | WrapWithInputRequireAuth | yes | App admin | apple StripeBillingClient.swift:143, android SettingsViewModel.kt:532 | **FIXED** for Embed networks (403); ordinary networks: decision 1 |
 | `POST /stripe/create-checkout-session` | `handlers.StripeCreateCheckoutSession` → `controller.StripeCreateCheckoutSession` | WrapWithInputRequireAuth | yes | Client | — | unchanged |
 | `POST /pay/data/checkout` | `handlers.PayDataCheckout` → `controller.PayDataCheckout` | WrapWithInputNoAuth | — (no by_jwt) | Public | — | unchanged |
@@ -530,7 +543,7 @@ shipped client that calls it with a client token (call sites); the verdict.
 | `GET /admin/onboarding/results` | `handlers.AdminOnboardingResults` → `func` | WrapNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `GET /admin/onboarding/email-tracker` | `handlers.AdminOnboardingEmailTracker` → `func` | WrapNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `GET /admin/onboarding/experiments` | `handlers.AdminOnboardingExperiments` → `controller.AdminOnboardingExperiments` | WrapNoAuth | — (no by_jwt) | Public | — | unchanged |
-| `POST /subscription/stripe/payment-sheet` | `handlers.StripePaymentSheet` → `controller.StripePaymentSheet` | WrapWithInputRequireAuth | yes | Client | — | unchanged |
+| `POST /subscription/stripe/payment-sheet` | `handlers.StripePaymentSheet` → `controller.StripePaymentSheet` | WrapWithInputRequireAuth | yes | App admin | apple StripeBillingClient.swift:163, android StripeSheetRequest.kt:38, windows BalanceSheets.cpp:1209, linux UpgradeSheet.cpp:746 | **FIXED** for Embed networks (403) since 2026-12-15 (§12); ordinary networks: decision 1 |
 | `GET /subscription/stripe/prices` | `handlers.StripePrices` | WrapRequireAuth | yes | Client | — | unchanged |
 | `GET /subscription/details` | `handlers.SubscriptionDetails` → `controller.SubscriptionDetails` | WrapRequireAuth | yes | Network only | none | **FIXED** at the router (403) |
 | `POST /subscription/cancel` | `handlers.SubscriptionCancel` → `controller.SubscriptionCancel` | WrapWithInputRequireAuth | yes | Network only | none | **FIXED** at the router (403) |
@@ -563,19 +576,19 @@ shipped client that calls it with a client token (call sites); the verdict.
 | `POST /sn/client-key/observations` | `handlers.SnClientKeyObservations` → `func` | WrapRequireClient | required | Client | — | unchanged |
 | `POST /verify` | `handlers.Verify` → `controller.Verify` | WrapWithInputNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `GET /verify/keys` | `handlers.GetVerifyKeys` → `controller.GetVerifyKeys` | WrapNoAuth | — (no by_jwt) | Public | — | unchanged |
-| `GET /verify/stats` | `handlers.GetVerifyStats` → `func` | WrapNoAuth | — (no by_jwt) | Public | — | unchanged |
-| `GET /verify/proofs` | `handlers.GetVerifyProofs` → `func` | WrapNoAuth | — (no by_jwt) | Public | — | unchanged |
+| `GET /verify/stats` | `handlers.GetVerifyStats` → `func` | WrapNoAuth after its own check | operator secret, or an admitted validator's bearer and class token | Public (a credential of its own kind) | — | sign-in only since 2026-12-12 (owner decision): 401 for everyone else |
+| `GET /verify/proofs` | `handlers.GetVerifyProofs` → `func` | WrapNoAuth after its own check | operator secret, or an admitted validator's bearer and class token | Public (a credential of its own kind) | — | sign-in only since 2026-12-12 (owner decision): 401 for everyone else; `originals=true` for the operator secret only (403) |
 | `POST /verify/original` | `handlers.GetVerifyOriginalRequest` → `controller.GetVerifyOriginalRequest` | WrapWithInputNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `POST /verify/original/close` | `verifyRequestClosure.ServeHTTP` | custom (signed) | — (no by_jwt) | Public | — | unchanged |
 | `POST /sn/wallet` | `handlers.SnSetWallet` → `controller.SnSetWallet` | WrapWithInputRequireAuth | own client only (model) | Own client payout | sdk sn_wallet.go:308 (own client id) | **FIXED for Embed networks** at the router (403); ordinary networks unchanged (the model scopes it to its own client) |
 | `POST /sn/wallet/consent` | `handlers.SnWalletMappingChallenge` → `controller.SnWalletMappingChallenge` | WrapWithInputRequireAuth | own client only (model) | Own client payout | — | **FIXED for Embed networks** at the router (403); ordinary networks unchanged (the model scopes it to its own client) |
-| `POST /sn/wallet/consent/history` | `handlers.SnWalletMappingHistory` → `controller.SnWalletMappingHistory` | WrapWithInputNoAuth | — (no by_jwt) | Public | — | unchanged |
+| `POST /sn/wallet/consent/history` | `handlers.SnWalletMappingHistory` → `controller.SnWalletMappingHistory` | WrapWithInputNoAuth after its own check | operator secret, or an admitted validator's bearer and class token | Public (a credential of its own kind) | — | sign-in only since 2026-12-12 (owner decision 53): 401 for everyone else, 503 when the bearer cannot be checked; private, no-store |
 | `POST /sn/wallet/network-consent` | `handlers.SnNetworkWalletMappingChallenge` → `controller.SnNetworkWalletMappingChallenge` | WrapWithInputRequireAuth | model refuses | Network only | none (sn hotkeywallet uses the root token) | **FIXED** at the router (403); the model already refused |
-| `POST /sn/wallet/network-consent/history` | `handlers.SnNetworkWalletMappingHistory` → `controller.SnNetworkWalletMappingHistory` | WrapWithInputNoAuth | — (no by_jwt) | Public | — | unchanged |
+| `POST /sn/wallet/network-consent/history` | `handlers.SnNetworkWalletMappingHistory` → `controller.SnNetworkWalletMappingHistory` | WrapWithInputNoAuth after its own check | operator secret, or an admitted validator's bearer and class token | Public (a credential of its own kind) | — | sign-in only since 2026-12-12 (owner decision 53): 401 for everyone else, 503 when the bearer cannot be checked; private, no-store |
 | `POST /sn/wallet/hotkey-consent` | `handlers.SnHotkeyWalletMappingConsent` → `controller.SnHotkeyWalletMappingConsent` | WrapWithInputRequireAuth | model refuses | Network only | none (sn miner uses the operator root token) | **FIXED** at the router (403); the model already refused |
-| `POST /sn/wallet/hotkey-consent/history` | `handlers.SnHotkeyWalletMappingHistory` → `controller.SnHotkeyWalletMappingHistory` | WrapWithInputNoAuth | — (no by_jwt) | Public | — | unchanged |
+| `POST /sn/wallet/hotkey-consent/history` | `handlers.SnHotkeyWalletMappingHistory` → `controller.SnHotkeyWalletMappingHistory` | WrapWithInputNoAuth after its own check | operator secret, or an admitted validator's bearer and class token | Public (a credential of its own kind) | — | sign-in only since 2026-12-12 (owner decision 53): 401 for everyone else, 503 when the bearer cannot be checked; private, no-store |
 | `POST /sn/wallet/hotkey-delegation` | `handlers.SnHotkeyNetworkDelegationChallenge` → `controller.SnHotkeyNetworkDelegationChallenge` | WrapWithInputRequireAuth | model refuses | Network only | none | **FIXED** at the router (403); the model already refused |
-| `POST /sn/wallet/hotkey-delegation/history` | `handlers.SnHotkeyNetworkDelegationHistory` → `controller.SnHotkeyNetworkDelegationHistory` | WrapWithInputNoAuth | — (no by_jwt) | Public | — | unchanged |
+| `POST /sn/wallet/hotkey-delegation/history` | `handlers.SnHotkeyNetworkDelegationHistory` → `controller.SnHotkeyNetworkDelegationHistory` | WrapWithInputNoAuth after its own check | operator secret, or an admitted validator's bearer and class token | Public (a credential of its own kind) | — | sign-in only since 2026-12-12 (owner decision 53): 401 for everyone else, 503 when the bearer cannot be checked; private, no-store |
 | `GET /sn/wallet` | `handlers.SnGetWallet` → `controller.SnGetWallet` | WrapRequireAuth | every provider wallet of the network, with client ids | Own client payout | sdk `SyncSnWallet` (sn_wallet.go:349) | **FIXED for Embed networks** at the router (403); ordinary networks unchanged |
 | `POST /sn/wallet/validate` | `handlers.SnValidateWallet` → `controller.SnValidateWallet` | WrapWithInputNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `GET /sn/head` | `handlers.SnHead` → `controller.SnHead` | WrapRequireAuth | yes | Client | apps | unchanged |
@@ -646,12 +659,12 @@ refuses it after an Embed disable, and its documented 403 by
 | `POST /stats/providers-overview-last-n` | Network only | `TestAdminRoutesRefuseAClientTokenThroughTheRouter`, `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork` | `TestRealClientTokenIsRefusedOnEveryNetworkRoute`, `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential` |
 | `GET /stats/providers-overview-last-90` | Network only | `TestAdminRoutesRefuseAClientTokenThroughTheRouter`, `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork` | `TestRealClientTokenIsRefusedOnEveryNetworkRoute`, `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential` |
 | `POST /stats/provider-last-90` | Network only | `TestAdminRoutesRefuseAClientTokenThroughTheRouter`, `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork` | `TestRealClientTokenIsRefusedOnEveryNetworkRoute`, `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential` |
-| `POST /auth/network-delete` | App admin | `TestAdminRoutesRefuseAClientTokenThroughTheRouter` (Embed); `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork` (ordinary: served) | `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential` |
-| `POST /auth/code-create` | App admin | `TestAdminRoutesRefuseAClientTokenThroughTheRouter` (Embed); `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork` (ordinary: served) | `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential`, `TestNetworkCredentialAdministersTheNetwork` (root token + API key, state checked) |
-| `POST /auth/add-auth` | App admin | `TestAdminRoutesRefuseAClientTokenThroughTheRouter` (Embed); `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork` (ordinary: served) | `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential` |
-| `POST /auth/remove-auth` | App admin | `TestAdminRoutesRefuseAClientTokenThroughTheRouter` (Embed); `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork` (ordinary: served) | `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential` |
-| `POST /auth/regenerate-seedphrase` | App admin | `TestAdminRoutesRefuseAClientTokenThroughTheRouter` (Embed); `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork` (ordinary: served) | `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential` |
-| `POST /auth/generate-seedphrase` | App admin | `TestAdminRoutesRefuseAClientTokenThroughTheRouter` (Embed); `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork` (ordinary: served) | `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential` |
+| `POST /auth/network-delete` | Network only | `TestAdminRoutesRefuseAClientTokenThroughTheRouter`, `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork`, `TestAccountScopeRoutesRefuseAnOrdinaryNetworksClientToken` | `TestRealClientTokenIsRefusedOnEveryNetworkRoute`, `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute`, `TestNetworkRemoveRefusesTheAdminsClientToken` (controller) | `TestAdminRoutesServeTheNetworkCredential` |
+| `POST /auth/code-create` | Network only | `TestAdminRoutesRefuseAClientTokenThroughTheRouter`, `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork`, `TestAccountScopeRoutesRefuseAnOrdinaryNetworksClientToken` | `TestRealClientTokenIsRefusedOnEveryNetworkRoute`, `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential`, `TestNetworkCredentialAdministersTheNetwork` (root token + API key, state checked) |
+| `POST /auth/add-auth` | Network only | `TestAdminRoutesRefuseAClientTokenThroughTheRouter`, `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork`, `TestAccountScopeRoutesRefuseAnOrdinaryNetworksClientToken` | `TestRealClientTokenIsRefusedOnEveryNetworkRoute`, `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential` |
+| `POST /auth/remove-auth` | Network only | `TestAdminRoutesRefuseAClientTokenThroughTheRouter`, `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork`, `TestAccountScopeRoutesRefuseAnOrdinaryNetworksClientToken` | `TestRealClientTokenIsRefusedOnEveryNetworkRoute`, `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential` |
+| `POST /auth/regenerate-seedphrase` | Network only | `TestAdminRoutesRefuseAClientTokenThroughTheRouter`, `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork`, `TestAccountScopeRoutesRefuseAnOrdinaryNetworksClientToken` | `TestRealClientTokenIsRefusedOnEveryNetworkRoute`, `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential` |
+| `POST /auth/generate-seedphrase` | Network only | `TestAdminRoutesRefuseAClientTokenThroughTheRouter`, `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork`, `TestAccountScopeRoutesRefuseAnOrdinaryNetworksClientToken` | `TestRealClientTokenIsRefusedOnEveryNetworkRoute`, `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential` |
 | `POST /network/auth-client` | Own client | `TestAuthNetworkClientClientTokenCreatesOnlyItsOwnChildren`, `TestAuthNetworkClientClientTokenReissuesOnlyItsOwnClients` | `TestRealClientTokenActsOnlyForItsOwnClients` | `TestNetworkCredentialAdministersTheNetwork` (reissue of another client) |
 | `POST /network/register-client-v1` | Network only | `TestAdminRoutesRefuseAClientTokenThroughTheRouter`, `TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork` | `TestRealClientTokenIsRefusedOnEveryNetworkRoute`, `TestRealClientTokenOfAnEmbedNetworkIsRefusedOnEveryAdminRoute` | `TestAdminRoutesServeTheNetworkCredential` |
 | `POST /network/remove-client` | Own client | `TestRemoveNetworkClientClientTokenRemovesOnlyItsOwnClients` | `TestRealClientTokenActsOnlyForItsOwnClients` | `TestRemoveNetworkClientClientTokenRemovesOnlyItsOwnClients` (network session) |
@@ -996,3 +1009,67 @@ stays at zero, the old installs are gone and this path can be removed.
   refused, writes nothing and counts; an inactive caller gets no child either
   way. The existing `TestAuthNetworkClientClientTokenCreatesOnlyItsOwnChildren`
   still pins the refusal of a request whose spec is not the caller's device's.
+
+## 12. Purchases paid with the network's own money (`fix/gamma-intent-embed-refuse-1215`, `fix/stripe-intent-embed-refuse-1215`)
+
+The Client class is for a call that acts for the caller's own client, reads
+what every installation shows, or buys something **the caller** pays for. A
+purchase paid from what the network's operator funded is not one of those:
+it is the network's to start, and on an Embed network its client tokens are
+held by a third party's users. These routes left Client for App admin
+(2026-12-15): an Embed network's client token is refused with 403 before the
+handler, the network's root token and API keys are served, and so is an
+ordinary network's client token (decision 1 still governs those).
+
+| Route | Paid from | First-party callers |
+|---|---|---|
+| `POST /pay/gamma/intent` | the network's Gamma deposit hotkeys (a plan, a data pack to the account, or a data pack as a code) | ur.io (`pages/Gamma.jsx`) and scripts, with the network JWT or an API key |
+| `POST /pay/gift/gamma-intent` | the same deposit, for gift codes | ur.io (`gift/giftApi.js`), with the network JWT |
+| `POST /stripe/payment-intent` | the network's Stripe customer: an ephemeral key, which reads and uses its saved payment methods, and two incomplete subscriptions | none (the sdk's `CreateStripePaymentIntent` has no caller) |
+| `POST /subscription/stripe/payment-sheet` | the same customer: an ephemeral key, a new subscription, and the cancel of its abandoned sheets' subscriptions | the Stripe-billed apps through the sdk's `StripePaymentSheet`, with the device's client token, on ordinary networks |
+
+No app calls the Gamma routes, and the sdk has no method for them. The apps
+that call the payment sheet keep working on an ordinary network; on an Embed
+network the operator's own app users are refused it, as on the other App
+admin routes.
+
+**Tests** (`api/embed_pay_route_authz_db_test.go`, DB, through the routes the
+API serves with their gates and the database's Embed state):
+`TestEmbedClientTokenCannotStartAGammaPurchaseOfItsNetwork` (fails before the
+change: the Embed network's client token reached both handlers; passes
+after: 403 before the handler, the root token and the API key reach it, and
+the network's rows, its Gamma intents included, are unchanged) and
+`TestOrdinaryNetworkClientTokenStillStartsAGammaPurchase`; for Stripe,
+`TestEmbedClientTokenGetsNoStripeKeyOfItsNetworksCustomer` (fails before,
+passes after, as above, `stripe_customer` unchanged) and
+`TestOrdinaryNetworkClientTokenStillStartsAStripePurchase`. The generic gated
+route tests cover all four routes too (`routeAccessAdminRequests`), and the
+spec documents their 403 (`EmbedClientJwtRefused`, connect
+`fix/spec-embed-pay-routes-1215`).
+
+### The gift Gamma orders' re-check and cancel (`fix/gift-gamma-recheck-1215`)
+
+The gift Gamma re-check added two ways to reach the orders that deposit pays,
+for an app that never got a gift order's answer, and they follow `POST
+/pay/gift/gamma-intent` (owner 2026-12-15):
+
+| Route | What it reaches | Class |
+|---|---|---|
+| `GET /pay/gift/gamma-orders` | the network's gift orders paid from the deposit that can still be charged, are being charged or were paid in the last day, with each open purchase's deposit hotkey and mint command | App admin: an Embed network's client token is refused with 403 before the handler |
+| `POST /pay/gift/gamma-cancel` with `order_id` and no token | voids the order's open Gamma purchase | Public, for the order's token; without a token the controller refuses an Embed network's client token with the gate's 403 before it reads an order (`controller/gift_gamma_controller.go`) |
+
+The cancel with the order's token is unchanged: the token is the credential,
+and no bearer is read.
+
+**Tests:** `TestGiftGammaOrdersAndCancelBySignInRefuseAnEmbedClientToken`
+(`controller/gift_gamma_recheck_db_test.go`, DB, through the routes the API
+serves, with a real order: a client token reads the order while its network
+is ordinary; once the network is Embed, both routes answer the same token 403
+and the order's purchase stays open, and the root token reads and cancels it.
+It fails without the change: the cancel voided the purchase, and with the
+re-check classed Client the re-check named the order),
+`TestGiftGammaOrdersRouteIsAuthenticatedAsTheGiftGammaIntent`, and the generic
+gated route tests (`routeAccessAdminRequests`). The spec documents both 403s
+(connect `feat/gift-gamma-open-order-api-1215`): the shared
+`EmbedClientJwtRefused` on the re-check, and the cancel's own, since its route
+is public.

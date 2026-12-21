@@ -14,10 +14,11 @@ import (
 // to Brevo for a user: the preference of the network the user administers,
 // whether the network's marketing is suppressed (a bounce or complaint on any
 // campaign, a re-engagement "switched" answer, an operator's
-// suppression), the network's sign-up country (network_onboarding.country,
-// "" for a network that never entered the onboarding program), and the user's
-// email logins. A user without a preference row reads as opted out.
-func GetProductUpdateUserEmailsForUser(ctx context.Context, userId server.Id) (productUpdates bool, marketingSuppressed bool, country string, userEmails []string) {
+// suppression), whether its sign-up kept the no-marketing outcome
+// (network_onboarding.no_marketing; false for a network that never entered
+// the onboarding program or whose country was unknown), and the user's email
+// logins. A user without a preference row reads as opted out.
+func GetProductUpdateUserEmailsForUser(ctx context.Context, userId server.Id) (productUpdates bool, marketingSuppressed bool, noMarketing bool, userEmails []string) {
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
@@ -25,6 +26,7 @@ func GetProductUpdateUserEmailsForUser(ctx context.Context, userId server.Id) (p
 			SELECT
 				account_preferences.product_updates,
 				account_preferences.marketing_suppressed_at IS NOT NULL,
+				network_onboarding.no_marketing,
 				COALESCE(network_onboarding.country, '')
 			FROM network
 			INNER JOIN account_preferences ON account_preferences.network_id = network.network_id
@@ -36,7 +38,16 @@ func GetProductUpdateUserEmailsForUser(ctx context.Context, userId server.Id) (p
 		)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
-				server.Raise(result.Scan(&productUpdates, &marketingSuppressed, &country))
+				var keptNoMarketing *bool
+				// kept only by a row the release before wrote
+				var legacyCountry string
+				server.Raise(result.Scan(&productUpdates, &marketingSuppressed, &keptNoMarketing, &legacyCountry))
+				if keptNoMarketing != nil {
+					noMarketing = *keptNoMarketing
+				} else {
+					outcomes, _ := MailOutcomesForCountry(legacyCountry)
+					noMarketing = Onboarding().MailPolicy().NoMarketing(outcomes)
+				}
 			}
 		})
 
@@ -112,7 +123,7 @@ func GetNetworkAdminUserIdInTx(tx server.PgTx, ctx context.Context, networkId se
 
 // ProductUpdatesNetworkAdmin is a network whose admin's logins the
 // product-updates sync takes off the lists (its marketing is suppressed, or
-// its country gets no marketing), and that admin.
+// its sign-up kept the no-marketing outcome), and that admin.
 type ProductUpdatesNetworkAdmin struct {
 	NetworkId   server.Id
 	AdminUserId server.Id
@@ -152,13 +163,11 @@ func ListMarketingSuppressedNetworkAdmins(ctx context.Context, after *server.Id,
 }
 
 // ListNoMarketingCountryNetworkAdmins pages through the existing networks
-// whose sign-up country (network_onboarding.country) is one of `countries`
-// (upper-case alpha-2), in network id order after `after` (nil for the first
-// page). One pass reads network_onboarding once, in its key order.
+// whose sign-up kept the no-marketing outcome (network_onboarding.no_marketing;
+// a row the release before wrote, with no outcome, by its kept country, one of
+// `countries`, upper-case alpha-2), in network id order after `after` (nil for
+// the first page). One pass reads network_onboarding once, in its key order.
 func ListNoMarketingCountryNetworkAdmins(ctx context.Context, countries []string, after *server.Id, limit int) (admins []*ProductUpdatesNetworkAdmin) {
-	if len(countries) == 0 {
-		return
-	}
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
@@ -169,7 +178,7 @@ func ListNoMarketingCountryNetworkAdmins(ctx context.Context, countries []string
 			FROM network_onboarding
 			INNER JOIN network ON network.network_id = network_onboarding.network_id
 			WHERE
-				network_onboarding.country = ANY($1::text[]) AND
+				COALESCE(network_onboarding.no_marketing, network_onboarding.country = ANY($1::text[]), false) AND
 				($2::uuid IS NULL OR $2::uuid < network_onboarding.network_id)
 			ORDER BY network_onboarding.network_id
 			LIMIT $3
@@ -196,11 +205,12 @@ func ListNoMarketingCountryNetworkAdmins(ctx context.Context, countries []string
 // marker: network.product_updates_sync for new_networks, and the login row's
 // product_updates_sync for network_users. A user is subscribed through a
 // network it administers: product updates on, marketing not suppressed, and
-// the sign-up country (network_onboarding.country) not one of the mail
-// policy's no-marketing countries. A login left out stays unsynced, so the
-// sync adds it if the user subscribes later, the suppression is lifted or the
-// country leaves the list. The sync walks the users in user id order: the
-// markers' indexes lead with the marker and the user id.
+// the sign-up's kept outcome not no-marketing (network_onboarding.no_marketing;
+// a row the release before wrote by its kept country, not one of the mail
+// policy's no-marketing countries). A login left out stays unsynced, so the
+// sync adds it if the user subscribes later or the suppression is lifted. The
+// sync walks the users in user id order: the markers' indexes lead with the
+// marker and the user id.
 
 // ProductUpdatesInitialSyncLogin is one email login the initial sync adds to
 // network_users, by its row's key (the table and the auth type, with the user
@@ -255,7 +265,7 @@ func ListProductUpdatesInitialSyncUserIds(ctx context.Context, noMarketingCountr
 						$2 < network.admin_user_id AND
 						account_preferences.product_updates AND
 						account_preferences.marketing_suppressed_at IS NULL AND
-						NOT COALESCE(network_onboarding.country = ANY($1::text[]), false) AND
+						NOT COALESCE(network_onboarding.no_marketing, network_onboarding.country = ANY($1::text[]), false) AND
 						(
 							EXISTS (
 								SELECT 1
@@ -303,7 +313,7 @@ func ListProductUpdatesInitialSyncUserIds(ctx context.Context, noMarketingCountr
 							network.admin_user_id = login.user_id AND
 							account_preferences.product_updates AND
 							account_preferences.marketing_suppressed_at IS NULL AND
-							NOT COALESCE(network_onboarding.country = ANY($1::text[]), false)
+							NOT COALESCE(network_onboarding.no_marketing, network_onboarding.country = ANY($1::text[]), false)
 					)
 					ORDER BY login.user_id
 					LIMIT $3
@@ -349,7 +359,7 @@ func GetProductUpdatesInitialSyncUser(ctx context.Context, userId server.Id, noM
 						account_preferences.marketing_suppressed_at IS NULL,
 					false
 				) AND
-					NOT COALESCE(network_onboarding.country = ANY($2::text[]), false)
+					NOT COALESCE(network_onboarding.no_marketing, network_onboarding.country = ANY($2::text[]), false)
 			FROM network
 			LEFT JOIN account_preferences ON account_preferences.network_id = network.network_id
 			LEFT JOIN network_onboarding ON network_onboarding.network_id = network.network_id
@@ -500,7 +510,7 @@ func SetProductUpdatesInitialSyncMarkersInTx(
 				network.admin_user_id = $1 AND
 				account_preferences.product_updates AND
 				account_preferences.marketing_suppressed_at IS NULL AND
-				NOT COALESCE(network_onboarding.country = ANY($2::text[]), false)
+				NOT COALESCE(network_onboarding.no_marketing, network_onboarding.country = ANY($2::text[]), false)
 		)
 		`,
 		userId,

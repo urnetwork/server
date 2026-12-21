@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/onboarding"
 	"github.com/urnetwork/server/reengagement"
 )
 
@@ -27,14 +28,18 @@ type NetworkReengagement struct {
 	LastConnectAt *time.Time
 	Platform      string
 	Locale        string
-	TimeZone      string
-	Country       string
-	ExperimentId  string
-	Variant       string
-	LastStep      string
-	NextStep      string
-	NextSendAt    *time.Time
-	LastSentAt    *time.Time
+	// the mail policy's outcomes the episode was opened with and the price
+	// tier its offers are priced at, a copy of the network's (the onboarding
+	// row's, else its purchase country's): never the country or a zone
+	// (owner, 2026-12-10). nil and "" when unknown.
+	Outcomes     *onboarding.MailOutcomes
+	PriceTier    string
+	ExperimentId string
+	Variant      string
+	LastStep     string
+	NextStep     string
+	NextSendAt   *time.Time
+	LastSentAt   *time.Time
 	// the R2 answer in this episode
 	Reason   string
 	ReasonAt *time.Time
@@ -71,21 +76,31 @@ type NetworkReengagementEmail struct {
 	SentAt            time.Time
 }
 
+// The row's columns. country is read only for a row the release before wrote,
+// which keeps it with no outcomes (legacyMailOutcomes); this release writes
+// none.
 const networkReengagementColumns = `
-	network_id, stream, episode, started_at, last_connect_at, platform, locale, time_zone, country,
+	network_id, stream, episode, started_at, last_connect_at, platform, locale,
+	no_marketing, no_offer, evidence_needed, COALESCE(price_tier, ''),
 	experiment_id, variant, last_step, next_step, next_send_at, last_sent_at,
 	reason, reason_at, fix_reason, fix_reason_at, fix_platform, fix_sent_at,
-	quiet_until, keep_until, exit_reason, exited_at, send_failures, last_send_error
+	quiet_until, keep_until, exit_reason, exited_at, send_failures, last_send_error,
+	country
 `
 
 func scanNetworkReengagement(result pgx.Rows) *NetworkReengagement {
 	r := &NetworkReengagement{}
+	var noMarketing, noOffer, evidenceNeeded *bool
+	var legacyCountry string
 	server.Raise(result.Scan(
-		&r.NetworkId, &r.Stream, &r.Episode, &r.StartedAt, &r.LastConnectAt, &r.Platform, &r.Locale, &r.TimeZone, &r.Country,
+		&r.NetworkId, &r.Stream, &r.Episode, &r.StartedAt, &r.LastConnectAt, &r.Platform, &r.Locale,
+		&noMarketing, &noOffer, &evidenceNeeded, &r.PriceTier,
 		&r.ExperimentId, &r.Variant, &r.LastStep, &r.NextStep, &r.NextSendAt, &r.LastSentAt,
 		&r.Reason, &r.ReasonAt, &r.FixReason, &r.FixReasonAt, &r.FixPlatform, &r.FixSentAt,
 		&r.QuietUntil, &r.KeepUntil, &r.ExitReason, &r.ExitedAt, &r.SendFailures, &r.LastSendError,
+		&legacyCountry,
 	))
+	r.Outcomes, r.PriceTier = legacyMailOutcomes(mailOutcomesFromColumns(noMarketing, noOffer, evidenceNeeded), r.PriceTier, legacyCountry)
 	return r
 }
 
@@ -129,10 +144,11 @@ func StartNetworkReengagement(ctx context.Context, row *NetworkReengagement, coo
 			ctx,
 			`
 				INSERT INTO network_reengagement (
-					network_id, stream, episode, started_at, last_connect_at, platform, locale, time_zone, country,
+					network_id, stream, episode, started_at, last_connect_at, platform, locale,
+					no_marketing, no_offer, evidence_needed, price_tier,
 					experiment_id, variant, next_step, next_send_at
 				)
-				VALUES ($1, $2, 1, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+				VALUES ($1, $2, 1, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 				ON CONFLICT (network_id) DO UPDATE SET
 					stream = EXCLUDED.stream,
 					episode = network_reengagement.episode + 1,
@@ -140,8 +156,10 @@ func StartNetworkReengagement(ctx context.Context, row *NetworkReengagement, coo
 					last_connect_at = EXCLUDED.last_connect_at,
 					platform = CASE WHEN EXCLUDED.platform = '' THEN network_reengagement.platform ELSE EXCLUDED.platform END,
 					locale = CASE WHEN EXCLUDED.locale = '' THEN network_reengagement.locale ELSE EXCLUDED.locale END,
-					time_zone = CASE WHEN EXCLUDED.time_zone = '' THEN network_reengagement.time_zone ELSE EXCLUDED.time_zone END,
-					country = CASE WHEN EXCLUDED.country = '' THEN network_reengagement.country ELSE EXCLUDED.country END,
+					no_marketing = COALESCE(EXCLUDED.no_marketing, network_reengagement.no_marketing),
+					no_offer = COALESCE(EXCLUDED.no_offer, network_reengagement.no_offer),
+					evidence_needed = COALESCE(EXCLUDED.evidence_needed, network_reengagement.evidence_needed),
+					price_tier = COALESCE(EXCLUDED.price_tier, network_reengagement.price_tier),
 					experiment_id = EXCLUDED.experiment_id,
 					variant = EXCLUDED.variant,
 					last_step = '',
@@ -156,8 +174,8 @@ func StartNetworkReengagement(ctx context.Context, row *NetworkReengagement, coo
 					last_send_error = ''
 				WHERE
 					network_reengagement.exited_at IS NOT NULL AND
-					(EXCLUDED.stream IN ('fix', 'trial') OR network_reengagement.stream = 'trial' OR network_reengagement.started_at < $13) AND
-					(network_reengagement.quiet_until IS NULL OR network_reengagement.quiet_until <= $14)
+					(EXCLUDED.stream IN ('fix', 'trial') OR network_reengagement.stream = 'trial' OR network_reengagement.started_at < $15) AND
+					(network_reengagement.quiet_until IS NULL OR network_reengagement.quiet_until <= $16)
 			`,
 			row.NetworkId,
 			row.Stream,
@@ -165,8 +183,10 @@ func StartNetworkReengagement(ctx context.Context, row *NetworkReengagement, coo
 			row.LastConnectAt,
 			row.Platform,
 			row.Locale,
-			row.TimeZone,
-			row.Country,
+			mailOutcomeNoMarketing(row.Outcomes),
+			mailOutcomeNoOffer(row.Outcomes),
+			mailOutcomeEvidenceNeeded(row.Outcomes),
+			nullablePriceTier(row.PriceTier),
 			row.ExperimentId,
 			row.Variant,
 			row.NextStep,
@@ -725,30 +745,6 @@ func NetworkOnboardingAnswer(ctx context.Context, networkId server.Id) (reason s
 	return
 }
 
-// NetworkLastPaidEnd is the end of the network's latest paid supporter window, or nil.
-// Paid means the network bought it: a redeemed gift year (market gift) carries
-// its giver's payment, so it is no purchase of the network's (CASL's purchase
-// window in onboarding.MailPolicy reads this).
-func NetworkLastPaidEnd(ctx context.Context, networkId server.Id) (at *time.Time) {
-	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(
-			ctx,
-			`
-				SELECT MAX(end_time) FROM subscription_renewal
-				WHERE network_id = $1 AND subscription_type = 'supporter' AND 0 < net_revenue_nano_cents AND market <> $2
-			`,
-			networkId,
-			SubscriptionMarketGift,
-		)
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				server.Raise(result.Scan(&at))
-			}
-		})
-	})
-	return
-}
-
 // NetworkLastPaidWindow is the end and market of the network's latest paid
 // supporter window: one the network bought, never a redeemed gift year, so a
 // win-back offer goes to the store the network paid in.
@@ -773,29 +769,6 @@ func NetworkLastPaidWindow(ctx context.Context, networkId server.Id) (end time.T
 		})
 	})
 	return
-}
-
-// NetworkStripeBillingCountry is the billing country of the network's Stripe
-// customer, or "".
-func NetworkStripeBillingCountry(ctx context.Context, networkId server.Id) (country string) {
-	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(
-			ctx,
-			`
-				SELECT COALESCE(billing_country, '') FROM stripe_customer
-				WHERE network_id = $1 AND COALESCE(billing_country, '') <> ''
-				ORDER BY create_time DESC
-				LIMIT 1
-			`,
-			networkId,
-		)
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				server.Raise(result.Scan(&country))
-			}
-		})
-	})
-	return strings.ToUpper(strings.TrimSpace(country))
 }
 
 // NetworkClientContext is what a network's own clients last reported about

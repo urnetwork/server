@@ -55,14 +55,30 @@ package controller
 // before the trial is credited (the webhooks, the purchase report, the
 // abandoned-sheet sweep, the hourly reconcile) follows the same answers, so
 // they all decide alike and the bank sees each hold once. A dry run
-// authorizes nothing. Only a card payment method is authorized; another kind
-// (Link) is skipped as before.
+// authorizes nothing.
 //
-// A released authorization reaches the webhook as charge.refunded on a charge
-// that was never captured: no money moved, so the refund handlers leave it
-// alone (stripeChargeNeverCaptured). A declined one reaches it as
-// charge.failed, which counts toward its owner's card failures like any failed
-// card check (subscription_stripe_card_failures.go).
+// A card and a Link payment method are authorized (stripeTrialCheckAuthorizes);
+// Link takes a manual-capture, off-session payment as a card does. Until
+// 2026-12-17 only a card was, and a trial saved with Link started with no
+// check at all, against the owner's rule that only an approval starts a trial:
+// after the check went live, Link became the way around it (123 of the 518
+// trials running on 2026-12-17 were Link trials, none of them checked), and
+// Link trials' first charges failed four times in five (99 of 121 yearly first
+// charges in the 30 days to 2026-12-17). A Link the bank declines is refused
+// like a card; one Stripe cannot hold this way (a bank account behind Link)
+// is answered as an invalid request and refused unverified. Another kind
+// (a US bank account, Amazon Pay, Cash App) is skipped as before.
+//
+// The release cancels the authorization's payment intent, which is not a
+// refund: the charge stays uncaptured (captured false) with amount_refunded 0,
+// so the charge alone can't tell a released hold from one still held, and the
+// payment intent's status can (canceled, or requires_capture). Every approved
+// trial card check since the check went live shows it so. No money moved
+// either way; should a charge.refunded ever come for a charge never captured,
+// the refund handlers leave it alone
+// (StripeEventChargeObject.neverCaptured). A declined authorization reaches
+// the webhook as charge.failed, which counts toward its owner's card failures
+// like any failed card check (subscription_stripe_card_failures.go).
 //
 // The card networks expect a merchant to verify an account with a $0 request,
 // which only the SetupIntent can make; a small authorization released at once
@@ -123,9 +139,25 @@ const (
 	// no answer within the check's time, another pass's in flight or none:
 	// nothing is decided, and the pass is tried again
 	stripeCardAuthorizationBusy = "busy"
-	// not a card (Link), or the check is off: nothing to authorize
+	// neither a card nor Link (a US bank account, Amazon Pay, Cash App), or
+	// the check is off: nothing to authorize
 	stripeCardAuthorizationSkipped = "skipped"
 )
+
+// stripeTrialCheckAuthorizes reports whether the trial card check authorizes
+// the payment method with its bank: a card, or Link, which takes a
+// manual-capture, off-session payment as a card does. Any other kind is
+// skipped (stripeCardAuthorizationSkipped).
+func stripeTrialCheckAuthorizes(paymentMethod *stripe.PaymentMethod) bool {
+	if paymentMethod == nil {
+		return false
+	}
+	switch paymentMethod.Type {
+	case stripe.PaymentMethodTypeCard, stripe.PaymentMethodTypeLink:
+		return true
+	}
+	return false
+}
 
 var stripeCardAuthorizationResults = []string{
 	stripeCardAuthorizationPassed,
@@ -141,7 +173,7 @@ var stripeCardAuthorizationsTotal = prometheus.NewCounterVec(prometheus.CounterO
 	Namespace: "urnetwork",
 	Subsystem: "subscription",
 	Name:      "stripe_card_check_authorizations_total",
-	Help:      "Stripe trial cards authorized with their bank before the trial starts, by flow (payment_sheet, checkout) and result (passed: approved and released, the trial starts; declined: refused by the bank or Radar, no trial; unverified: no attempt could judge the card, no trial; busy: no answer within the check's time, nothing decided and the pass is tried again; skipped: not a card)",
+	Help:      "Stripe trial cards authorized with their bank before the trial starts, by flow (payment_sheet, checkout) and result (passed: approved and released, the trial starts; declined: refused by the bank or Radar, no trial; unverified: no attempt could judge the card, no trial; busy: no answer within the check's time, nothing decided and the pass is tried again; skipped: neither a card nor Link)",
 }, []string{"flow", "result"})
 
 // Registers the metric, every series from the start so the first of each is
@@ -164,8 +196,9 @@ type stripeTrialCardAuthorizationSettings struct {
 	Amount int64
 	// The currency of Amount, the currency the trial is charged in.
 	Currency string
-	// Bounds the whole check: every attempt, the waits between them and the
-	// release. 20 seconds keeps a webhook within Stripe's wait.
+	// Bounds the authorizations: every attempt and the waits between them.
+	// 20 seconds keeps a webhook within Stripe's wait. The release has its own
+	// time, ReleaseTimeout.
 	Timeout time.Duration
 	// The most authorizations one check makes of a card the bank could not
 	// judge (a processing error, "try again later") or that Stripe failed (a
@@ -173,20 +206,29 @@ type stripeTrialCardAuthorizationSettings struct {
 	// never a pass): a passing glitch clears within the check, and a card
 	// that keeps answering so is refused. Below 1 is 1.
 	MaxAttempts int
-	// The wait before the next attempt, and before asking again for an
-	// authorization another pass holds in flight. 2 seconds: a bank's
-	// passing error clears in seconds, and the check stays within Timeout.
+	// The wait before the next attempt, before asking again for an
+	// authorization another pass holds in flight, and before the release's
+	// retry. 2 seconds: a bank's passing error clears in seconds, and the
+	// check stays within Timeout.
 	RetryDelay time.Duration
+	// Bounds the release of an approved authorization: its cancel, the wait
+	// before the one retry and the retry. Its own time rather than what is
+	// left of Timeout, so an approval that comes back as Timeout runs out is
+	// still released. 5 seconds: a cancel answers in well under one, which
+	// leaves room for the retry after RetryDelay. It adds to Timeout only when
+	// an approval comes back near its end or Stripe is slow to cancel.
+	ReleaseTimeout time.Duration
 }
 
 // A new instance on every call.
 func defaultStripeTrialCardAuthorizationSettings() *stripeTrialCardAuthorizationSettings {
 	return &stripeTrialCardAuthorizationSettings{
-		Amount:      100,
-		Currency:    string(stripe.CurrencyUSD),
-		Timeout:     20 * time.Second,
-		MaxAttempts: 3,
-		RetryDelay:  2 * time.Second,
+		Amount:         100,
+		Currency:       string(stripe.CurrencyUSD),
+		Timeout:        20 * time.Second,
+		MaxAttempts:    3,
+		RetryDelay:     2 * time.Second,
+		ReleaseTimeout: 5 * time.Second,
 	}
 }
 
@@ -223,6 +265,17 @@ func stripeTrialCardAuthorizationKey(subscriptionId string, paymentMethodId stri
 		return fmt.Sprintf("trial-card-authorization-%s-%s", subscriptionId, paymentMethodId)
 	}
 	return fmt.Sprintf("trial-card-authorization-%s-%s-retry-%d", subscriptionId, paymentMethodId, attempt)
+}
+
+// The idempotency key of the release (the cancel) of a trial card
+// authorization's payment intent, attempt 0 first. Stripe replays a key's
+// first answer for 24 hours, a server error included, so the retry has its
+// own key; a replayed pass's release gets the first release's answer.
+func stripeTrialCardReleaseKey(paymentIntentId string, attempt int) string {
+	if attempt <= 0 {
+		return fmt.Sprintf("trial-card-release-%s", paymentIntentId)
+	}
+	return fmt.Sprintf("trial-card-release-%s-retry-%d", paymentIntentId, attempt)
 }
 
 // errStripeTrialCardBusy is the check that decided nothing: no attempt was
@@ -263,14 +316,15 @@ func stripeTrialCardRefusal(sub *stripe.Subscription, card *stripe.PaymentMethod
 
 // stripeAuthorizeTrialCard authorizes Amount on the card the subscription's
 // trial starts on, and releases it at once, asking again while the bank or
-// Stripe cannot answer (see the file comment). The card is a card payment
-// method of the subscription's customer. stripe.Key must be set.
+// Stripe cannot answer (see the file comment). The card is a card or Link
+// payment method of the subscription's customer (stripeTrialCheckAuthorizes).
+// stripe.Key must be set.
 func stripeAuthorizeTrialCard(
 	sub *stripe.Subscription,
 	card *stripe.PaymentMethod,
 	settings *stripeTrialCardAuthorizationSettings,
 ) *stripeCardAuthorization {
-	if card == nil || card.Type != stripe.PaymentMethodTypeCard {
+	if !stripeTrialCheckAuthorizes(card) {
 		return &stripeCardAuthorization{Result: stripeCardAuthorizationSkipped}
 	}
 	if settings.Amount <= 0 {
@@ -331,7 +385,7 @@ func stripeAuthorizeTrialCardAttempt(
 		Currency:           stripe.String(settings.Currency),
 		Customer:           stripe.String(customerId),
 		PaymentMethod:      stripe.String(card.ID),
-		PaymentMethodTypes: []*string{stripe.String(string(stripe.PaymentMethodTypeCard))},
+		PaymentMethodTypes: []*string{stripe.String(string(card.Type))},
 		CaptureMethod:      stripe.String(string(stripe.PaymentIntentCaptureMethodManual)),
 		Confirm:            stripe.Bool(true),
 		OffSession:         stripe.Bool(true),
@@ -351,7 +405,7 @@ func stripeAuthorizeTrialCardAttempt(
 
 	switch intent.Status {
 	case stripe.PaymentIntentStatusRequiresCapture:
-		stripeReleaseTrialCardAuthorization(ctx, sub.ID, intent.ID)
+		stripeReleaseTrialCardAuthorization(sub.ID, intent.ID, settings)
 		return &stripeCardAuthorization{Result: stripeCardAuthorizationPassed}, stripeCardAuthorizationNextDone
 	case stripe.PaymentIntentStatusCanceled:
 		// a replay of a pass whose authorization was released since
@@ -367,27 +421,49 @@ func stripeAuthorizeTrialCardAttempt(
 		// requires_action (an off-session intent errors instead), processing,
 		// or a status this server does not know: release what can be
 		// released, and pass nothing
-		stripeReleaseTrialCardAuthorization(ctx, sub.ID, intent.ID)
+		stripeReleaseTrialCardAuthorization(sub.ID, intent.ID, settings)
 		return &stripeCardAuthorization{Result: stripeCardAuthorizationUnverified, Reason: string(intent.Status)}, stripeCardAuthorizationNextDone
 	}
 }
 
+// The most cancels one release sends: the first and one retry.
+const stripeTrialCardReleaseAttempts = 2
+
 // stripeReleaseTrialCardAuthorization cancels the authorization, which
-// releases its hold. Best effort: an authorization never captured lapses by
+// releases its hold. It runs on its own time (ReleaseTimeout), not what is
+// left of the check's, and a cancel that fails is sent once more, under its
+// own idempotency key. Best effort: an authorization never captured lapses by
 // itself within days, and the card's result stands either way.
-func stripeReleaseTrialCardAuthorization(ctx context.Context, subscriptionId string, paymentIntentId string) {
-	params := &stripe.PaymentIntentCancelParams{
-		CancellationReason: stripe.String(stripePaymentIntentCancelAbandoned),
-	}
-	params.Context = ctx
-	if _, err := paymentintent.Cancel(paymentIntentId, params); err != nil {
+func stripeReleaseTrialCardAuthorization(subscriptionId string, paymentIntentId string, settings *stripeTrialCardAuthorizationSettings) {
+	ctx, cancel := context.WithTimeout(context.Background(), settings.ReleaseTimeout)
+	defer cancel()
+
+	var err error
+	for attempt := 0; attempt < stripeTrialCardReleaseAttempts; attempt += 1 {
+		if 0 < attempt {
+			select {
+			case <-ctx.Done():
+			case <-time.After(settings.RetryDelay):
+			}
+			if ctx.Err() != nil {
+				break
+			}
+		}
+		params := &stripe.PaymentIntentCancelParams{
+			CancellationReason: stripe.String(stripePaymentIntentCancelAbandoned),
+		}
+		params.Context = ctx
+		params.IdempotencyKey = stripe.String(stripeTrialCardReleaseKey(paymentIntentId, attempt))
+		if _, err = paymentintent.Cancel(paymentIntentId, params); err == nil {
+			return
+		}
 		var stripeErr *stripe.Error
 		if errors.As(err, &stripeErr) && stripeErr.Code == stripe.ErrorCodePaymentIntentUnexpectedState {
 			// released before (a replayed pass)
 			return
 		}
-		glog.Warningf("[stripe]card check: could not release the authorization %s of subscription %s: %s\n", paymentIntentId, subscriptionId, err)
 	}
+	glog.Warningf("[stripe]card check: could not release the authorization %s of subscription %s: %s\n", paymentIntentId, subscriptionId, err)
 }
 
 // The decline code of a card error, else its error code.

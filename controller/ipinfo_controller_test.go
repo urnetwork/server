@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"maps"
@@ -153,15 +154,39 @@ func assertMyIpInfoJsonShape(t testing.TB, resultJson []byte) {
 	}
 }
 
+// The repository's synthetic GeoLite2 City database, which knows no address
+// (local/testdata/config/local/mmdb/README.md).
+var syntheticGeoLite2Database = filepath.Join("..", "local", "testdata", "config", "local", "mmdb", "geolite2.mmdb")
+
 // Skips a test that asserts the geography the deployed GeoLite2 City build
 // gives a public address. The portable fixture has no GeoLite2 database, and
 // the repository's synthetic one places no address, so such a test runs only
-// where the config home deploys the build.
+// where the config home deploys the build. The synthetic one is the config
+// home's in a checkout with no config checkout beside it, where test-env.sh
+// selects local/testdata/config, and in copies of that config
+// (local/crypto-regtest), so it is told by its bytes.
 func requireGeoLite2Database(t testing.TB) {
 	t.Helper()
-	if _, err := server.Config.ResourcePath("mmdb/geolite2.mmdb"); err != nil {
+	path, err := server.Config.ResourcePath("mmdb/geolite2.mmdb")
+	if err != nil {
 		t.Skipf("requires the GeoLite2 City database: %s", err)
 	}
+	if sameFileBytes(path, syntheticGeoLite2Database) {
+		t.Skipf("requires the GeoLite2 City database: %s is the repository's synthetic one, which places no address", path)
+	}
+}
+
+// Whether the files at the two paths hold the same bytes. A deployed database
+// is large, so the sizes are compared before anything is read.
+func sameFileBytes(path string, otherPath string) bool {
+	info, err := os.Stat(path)
+	otherInfo, otherErr := os.Stat(otherPath)
+	if err != nil || otherErr != nil || info.Size() != otherInfo.Size() {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	otherData, otherErr := os.ReadFile(otherPath)
+	return err == nil && otherErr == nil && bytes.Equal(data, otherData)
 }
 
 // Makes every address resolve to no location for the rest of the test, as the
@@ -172,7 +197,7 @@ func requireGeoLite2Database(t testing.TB) {
 func useGeolocationThatPlacesNothing(t testing.TB) {
 	t.Helper()
 	server.UseNoIpOverridesForTest(t)
-	server.UseIpDbFileForTest(t, filepath.Join("..", "local", "testdata", "config", "local", "mmdb", "geolite2.mmdb"))
+	server.UseIpDbFileForTest(t, syntheticGeoLite2Database)
 }
 
 // No GeoLite2 test can take this test binary down on a config home without
@@ -255,11 +280,21 @@ func TestGetMyIpInfo(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		assertMyIpInfoJsonShape(t, resultJson)
 
-		// connect a client from the same ip; the ip is now connected to the network
+		// connect a client from the same ip that does not provide: connected
+		// means a provider's exit address (owner, 2026-12-10), so the ip is
+		// not connected
 		handlerId := model.CreateNetworkClientHandler(ctx)
-		_, _, _, _, err = model.ConnectNetworkClient(ctx, server.NewId(), clientIp+":5555", handlerId)
+		clientId := server.NewId()
+		_, _, _, _, err = model.ConnectNetworkClient(ctx, clientId, clientIp+":5555", handlerId)
 		connect.AssertEqual(t, err, nil)
 
+		result, err = GetMyIpInfo(clientSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.ConnectedToNetwork, false)
+
+		// the client provides to the public: the ip is now an exit of the
+		// network
+		model.SetProvide(ctx, clientId, map[model.ProvideMode][]byte{model.ProvideModePublic: bytes.Repeat([]byte{1}, 32)})
 		result, err = GetMyIpInfo(clientSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, result.ConnectedToNetwork, true)

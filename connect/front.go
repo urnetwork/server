@@ -198,7 +198,12 @@ func (self *frontRequestIdentifier) identify(r *http.Request, upstream nginx.Nam
 	if !ok {
 		return nginx.LimitIdentity{}, false
 	}
-	byJwt, err := self.parseByJwt(r.Context(), token, audience)
+	// the token is counted by the app its request declares
+	// (urnetwork_auth_jwt_app_verifications_total)
+	verificationCtx := session.WithVerificationClientInfo(r.Context(), func() session.ClientInfo {
+		return session.ClientInfoFromHeader(r.Header)
+	})
+	byJwt, err := self.parseByJwt(verificationCtx, token, audience)
 	if err != nil {
 		return nginx.LimitIdentity{}, false
 	}
@@ -326,6 +331,9 @@ type frontServer struct {
 	routeTable        *nginx.RouteTable
 	certificateStore  *nginx.CertificateStore
 	settings          *FrontServerSettings
+	// the ECH split step ahead of TCP 443's TLS (nginx/ech_split.go), nil
+	// while its gate is closed
+	echSplitter *nginx.EchSplitter
 	// the route table's whodis tlds, as decode53 reads them
 	whodisTlds [][]byte
 	// every expected socket, in route table order, fixed at construction
@@ -386,6 +394,7 @@ func newFrontServer(load *frontLoad, settings *FrontServerSettings) (*frontServe
 		routeTable:        load.routeTable,
 		certificateStore:  load.certificateStore,
 		settings:          settings,
+		echSplitter:       nginx.NewEchSplitter(settings.EchSplit),
 		whodisTlds:        whodisTlds,
 		sockets:           sockets,
 		drainStarted:      make(chan struct{}),
@@ -486,6 +495,12 @@ func (self *frontServer) startWithConnect(ctx context.Context, connectHandler ht
 	version, err := server.Version()
 	if err != nil {
 		return err
+	}
+	// the platform's post-quantum proof of each connection that asks
+	// (platform_auth.go), when connect's handler signs
+	if platformAuth, ok := connectQuic.(frontPlatformAuth); ok {
+		self.settings.Front.Tls.PlatformAuthProof = platformAuth.platformAuthProof
+		self.settings.Front.Tls.PlatformAuthReport = platformAuth.platformAuthReport
 	}
 	front, err := nginx.NewFront(
 		ctx,

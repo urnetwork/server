@@ -154,9 +154,9 @@ func ReengagementScan(args *ReengagementScanArgs, clientSession *session.ClientS
 
 	open := func(stream string, candidate *model.ReengagementCandidate, firstStep string, lastConnect *time.Time) {
 		result.Candidates[stream]++
-		mailContext, reader := reengagementContextReader(ctx, candidate.NetworkId, lastConnect)
+		mailContext, reader := reengagementContextReader(ctx, candidate.NetworkId)
 		countReengagementContextSources(stream, mailContext)
-		if refusal := reengagementPolicyExit(ctx, candidate.NetworkId, stream, mailContext.Country, now); refusal != "" {
+		if refusal := reengagementPolicyExit(ctx, candidate.NetworkId, stream, mailContext.Outcomes); refusal != "" {
 			result.Refused[stream]++
 			reengagementEpisodesTotal.WithLabelValues(stream, "policy").Inc()
 			return
@@ -204,7 +204,7 @@ func ReengagementScan(args *ReengagementScanArgs, clientSession *session.ClientS
 			if platform == "" {
 				platform = row.Platform
 			}
-			if len(reengagement.FixHighlights(cfg.ParsedHighlights(), platform, row.Country, row.FixReason, *row.FixReasonAt, now)) == 0 {
+			if len(reengagement.FixHighlights(cfg.ParsedHighlights(), platform, reengagementMailHighlightCountry, row.FixReason, *row.FixReasonAt, now)) == 0 {
 				continue
 			}
 			open(reengagement.StreamFix, &model.ReengagementCandidate{NetworkId: row.NetworkId, At: *row.FixReasonAt}, reengagement.StepF1, row.LastConnectAt)
@@ -261,18 +261,22 @@ func reengagementPurpose(stream string) string {
 	return onboarding.PurposeReengagement
 }
 
-// reengagementPolicyExit is the mail policy's verdict for the network now.
-func reengagementPolicyExit(ctx context.Context, networkId server.Id, stream string, country string, now time.Time) string {
+// reengagementPolicyExit is the mail policy's verdict for the network now,
+// under the outcomes its context kept (nil when its country was unknown).
+func reengagementPolicyExit(ctx context.Context, networkId server.Id, stream string, outcomes *onboarding.MailOutcomes) string {
 	mail := model.GetNetworkMailState(ctx, networkId)
-	_, createTime, _ := model.NetworkEnrollmentFacts(ctx, networkId)
 	return model.Onboarding().MailPolicy().Exit(reengagementPurpose(stream), onboarding.MailFacts{
-		Country:       country,
+		Outcomes:      outcomes,
 		ConsentSource: mail.Source,
-		CreatedAt:     createTime,
-		LastPaidEnd:   model.NetworkLastPaidEnd(ctx, networkId),
-		Now:           now,
 	})
 }
+
+// The country a mail's "what changed" items are matched with: none, since no
+// reader's country is kept (owner, 2026-12-10: "Rule outcomes only"). An item
+// that names countries is never mailed; the one configured (connection_region,
+// for CN) names a no-marketing country, whose networks get no campaign mail.
+// The apps match the same items with the device's own country.
+const reengagementMailHighlightCountry = ""
 
 // openReengagementEpisode starts the episode in the network's resolved mail
 // context and schedules its first step in the context's send zone.
@@ -287,8 +291,8 @@ func openReengagementEpisode(clientSession *session.ClientSession, networkId ser
 		LastConnectAt: lastConnect,
 		Platform:      mailContext.Platform,
 		Locale:        mailContext.Locale,
-		TimeZone:      mailContext.TimeZone,
-		Country:       mailContext.Country,
+		Outcomes:      mailContext.Outcomes,
+		PriceTier:     mailContext.PriceTier,
 		NextStep:      firstStep,
 	}
 	// the program-wide holdout comes first (onboarding.yml's registry): a
@@ -313,11 +317,13 @@ func openReengagementEpisode(clientSession *session.ClientSession, networkId ser
 		props["experiment"] = row.ExperimentId
 		props["arm"] = row.Variant
 	}
-	if mailContext.Country != "" {
-		// the country signal and its source, kept with the episode
-		// (PLAN.md "Compliance" 7)
-		props["country"] = mailContext.Country
-		props["country_source"] = mailContext.CountrySource
+	if mailContext.Outcomes != nil {
+		// the mail policy's outcomes and their source, kept with the episode
+		// (PLAN.md "Compliance" 7) in place of the country (owner, 2026-12-10)
+		props["no_marketing"] = mailContext.Outcomes.NoMarketing
+		props["no_offer"] = mailContext.Outcomes.NoOffer
+		props["evidence_needed"] = mailContext.Outcomes.EvidenceNeeded
+		props["country_source"] = mailContext.OutcomesSource
 	}
 	WriteServerEventWithContext(ctx, networkId, model.EventReengageEpisodeStarted, props, mailContext.Platform)
 	server.Tx(ctx, func(tx server.PgTx) {
@@ -433,7 +439,7 @@ func ReengagementStep(args *ReengagementStepArgs, clientSession *session.ClientS
 			sentAt = &now
 		}
 	case reengagement.ActionVirtual:
-		writeReengagementEmailEvent(ctx, row, model.EventReengageVirtualSend, decision.Template, decision.Variant, args.Step, now)
+		writeReengagementEmailEvent(ctx, server.Id{}, row, model.EventReengageVirtualSend, decision.Template, decision.Variant, args.Step, now)
 		reengagementEmailsTotal.WithLabelValues(args.Step, decision.Template, decision.Variant, "virtual").Inc()
 	default:
 		reengagementEmailsTotal.WithLabelValues(args.Step, decision.Template, decision.Variant, "skipped").Inc()
@@ -504,7 +510,7 @@ func loadReengagementFacts(ctx context.Context, row *model.NetworkReengagement, 
 		ProductUpdates: mail.ProductUpdates,
 		Suppressed:     mail.SuppressedAt != nil,
 		Pro:            model.IsProNetwork(ctx, row.NetworkId),
-		PolicyExit:     reengagementPolicyExit(ctx, row.NetworkId, row.Stream, row.Country, now),
+		PolicyExit:     reengagementPolicyExit(ctx, row.NetworkId, row.Stream, row.Outcomes),
 		SentLastYear:   model.CountNetworkReengagementSendsSince(ctx, row.NetworkId, now.Add(-365*day)),
 		Reason:         row.Reason,
 	}
@@ -526,7 +532,7 @@ func loadReengagementFacts(ctx context.Context, row *model.NetworkReengagement, 
 	case reengagement.StreamLapsed:
 		_, f.Reactivated = model.NetworkConnectDays(ctx, row.NetworkId, dayStart(row.StartedAt))
 		if row.LastConnectAt != nil {
-			f.Highlights = reengagement.NewsHighlights(cfg.ParsedHighlights(), row.Platform, row.Country, *row.LastConnectAt, now)
+			f.Highlights = reengagement.NewsHighlights(cfg.ParsedHighlights(), row.Platform, reengagementMailHighlightCountry, *row.LastConnectAt, now)
 		}
 		// R3, the one-tap reconnect, goes once the release uploaded it
 		f.ReconnectTemplate = cfg.Brevo.HasTemplateVariant(reengagement.TemplateR3Reconnect, reengagement.VariantLapsed)
@@ -537,7 +543,7 @@ func loadReengagementFacts(ctx context.Context, row *model.NetworkReengagement, 
 			if platform == "" {
 				platform = row.Platform
 			}
-			f.Highlights = reengagement.FixHighlights(cfg.ParsedHighlights(), platform, row.Country, row.FixReason, *row.FixReasonAt, now)
+			f.Highlights = reengagement.FixHighlights(cfg.ParsedHighlights(), platform, reengagementMailHighlightCountry, row.FixReason, *row.FixReasonAt, now)
 		}
 	case reengagement.StreamWinback:
 		// the comeback offer (Google Play and Stripe, the offer arm); the App
@@ -737,11 +743,15 @@ func sendReengagementEmail(ctx context.Context, row *model.NetworkReengagement, 
 			SentAt:            now,
 		})
 	})
-	writeReengagementEmailEvent(ctx, row, model.EventReengageEmailSent, plan.Template, plan.Variant, step, now)
+	writeReengagementEmailEvent(ctx, server.Id{}, row, model.EventReengageEmailSent, plan.Template, plan.Variant, step, now)
 	return "sent", decision, nil
 }
 
-func writeReengagementEmailEvent(ctx context.Context, row *model.NetworkReengagement, name string, template string, variant string, step string, at time.Time) {
+// Records a reengage.* email event. eventId names the event
+// (BrevoWebhookArgs.eventIdFor), so a repeat of what writes it stores it once;
+// the zero id names nothing. repeated is true only when an event with eventId
+// was stored already. Never fails the caller.
+func writeReengagementEmailEvent(ctx context.Context, eventId server.Id, row *model.NetworkReengagement, name string, template string, variant string, step string, at time.Time) (repeated bool) {
 	props := map[string]any{"step": template, "flow_step": step, "variant": variant}
 	if row.ExperimentId != "" {
 		props["experiment"] = row.ExperimentId
@@ -750,9 +760,10 @@ func writeReengagementEmailEvent(ctx context.Context, row *model.NetworkReengage
 	validated, err := model.ValidateServerEvent(name, props)
 	if err != nil {
 		glog.Errorf("[reengagement]refusing %s: %s\n", name, err)
-		return
+		return false
 	}
 	event := &model.OnboardingEvent{
+		EventId:    eventId,
 		NetworkId:  row.NetworkId,
 		Name:       name,
 		At:         at,
@@ -762,9 +773,12 @@ func writeReengagementEmailEvent(ctx context.Context, row *model.NetworkReengage
 		Variant:    row.Variant,
 		Props:      validated,
 	}
-	if err := model.AddOnboardingEvent(ctx, event); err != nil {
+	stored, err := model.AddOnboardingEventOnce(ctx, event)
+	if err != nil {
 		glog.Errorf("[reengagement]could not write %s for network %s: %s\n", name, row.NetworkId, err)
+		return false
 	}
+	return !stored
 }
 
 // ----- the webhook -----
@@ -824,14 +838,18 @@ func handleReengagementBrevoWebhook(ctx context.Context, args *BrevoWebhookArgs)
 	if 0 < args.TsEvent {
 		at = time.Unix(args.TsEvent, 0).UTC()
 	}
-	reengagementWebhookEventsTotal.WithLabelValues(name, email.Template).Inc()
 	row := model.GetNetworkReengagement(ctx, email.NetworkId)
 	if row == nil {
 		row = &model.NetworkReengagement{NetworkId: email.NetworkId}
 	}
 	eventRow := *row
 	eventRow.ExperimentId, eventRow.Variant = email.Experiment, email.ExperimentVariant
-	writeReengagementEmailEvent(ctx, &eventRow, name, email.Template, email.Variant, email.Step, at)
+	// a redelivery stores and counts the event once: N1's hard-bounce stop
+	// counts the bounce events. What follows sets state, so it runs again, in
+	// case the first delivery stopped before it
+	if !writeReengagementEmailEvent(ctx, args.eventIdFor(name), &eventRow, name, email.Template, email.Variant, email.Step, at) {
+		reengagementWebhookEventsTotal.WithLabelValues(name, email.Template).Inc()
+	}
 	switch name {
 	case model.EventReengageEmailBounced:
 		SuppressNetworkMarketing(ctx, email.NetworkId, reengagement.ExitBounced, at)
@@ -853,18 +871,20 @@ func handleReengagementBrevoWebhook(ctx context.Context, args *BrevoWebhookArgs)
 // tokens with a re-engagement flow step here) -----
 
 // recordReengagementClick records a landing click; the keep page's click is
-// the keep-or-go answer.
-func recordReengagementClick(clientSession *session.ClientSession, claims *onboarding.TokenClaims, slug string) {
+// the keep-or-go answer. eventIdFor names each event the click writes, so a
+// resent click stores each once (the zero id names nothing). The keep itself
+// is set again by a resend, to the same days from its own time.
+func recordReengagementClick(clientSession *session.ClientSession, claims *onboarding.TokenClaims, slug string, eventIdFor func(name string) server.Id) {
 	ctx := clientSession.Ctx
 	now := server.NowUtc()
-	WriteServerEvent(clientSession, claims.NetworkId, model.EventReengageLandingClicked, map[string]any{
+	writeServerEventOnce(clientSession, claims.NetworkId, eventIdFor(model.EventReengageLandingClicked), model.EventReengageLandingClicked, map[string]any{
 		"step":      slug,
 		"flow_step": claims.FlowStep,
 	}, "")
 	if slug == onboarding.SlugKeep {
 		s := model.Reengagement().ScheduleValue()
 		model.SetNetworkReengagementKeep(ctx, claims.NetworkId, now.Add(time.Duration(s.KeepDays)*day))
-		WriteServerEvent(clientSession, claims.NetworkId, model.EventReengageKeep, map[string]any{"flow_step": claims.FlowStep}, "")
+		writeServerEventOnce(clientSession, claims.NetworkId, eventIdFor(model.EventReengageKeep), model.EventReengageKeep, map[string]any{"flow_step": claims.FlowStep}, "")
 	}
 }
 
@@ -917,11 +937,7 @@ func ReengagementNetworkStatus(ctx context.Context, networkId server.Id) *Reenga
 		Emails:      model.ListNetworkReengagementEmails(ctx, networkId),
 		MailContext: model.GetNetworkMailContext(ctx, networkId),
 	}
-	var lastConnect *time.Time
-	if status.Row != nil {
-		lastConnect = status.Row.LastConnectAt
-	}
-	status.Context = reengagementContext(ctx, networkId, lastConnect)
+	status.Context = reengagementContext(ctx, networkId)
 	if status.Row != nil {
 		facts := loadReengagementFacts(ctx, status.Row, server.NowUtc())
 		status.Facts = &facts

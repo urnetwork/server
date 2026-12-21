@@ -10,11 +10,33 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/urnetwork/connect"
+	"github.com/urnetwork/server"
 )
+
+// What a service's logs carry in place of an id: its keyed token, "h:" and
+// 12 hex digits (connect LogIdHasher), or without a key the marker "[id]".
+// The services' descriptors hash every id they write (server scrub.go), so a
+// reader that finds an id in their logs finds these too.
+const (
+	logIdTokenPattern  = `h:[0-9a-f]{12}`
+	logIdMarkerPattern = `\[id\]`
+)
+
+// A task id as a service logs it: the id, or its token. The marker names no
+// task, so a line with it names no attempt.
+const taskLogIdPattern = `[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}|` + logIdTokenPattern
 
 var taskActiveDurationRe = regexp.MustCompile(`eval active\(([0-9]+(?:\.[0-9]+)?)s\)`)
 var taskTerminalDurationRe = regexp.MustCompile(`eval error\(([0-9]+(?:\.[0-9]+)?)s\).* = (.+)$`)
-var taskRunIDRe = regexp.MustCompile(`\[([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})\]eval (?:active|done|error)\(`)
+var taskRunIDRe = regexp.MustCompile(`\[(` + taskLogIdPattern + `)\]eval (?:active|done|error)\(`)
+
+// The marker in a run-id position: a service without the deployment's log key
+// names each run by it (server scrub.go), so the line is some run's, but not
+// which run's.
+var taskRunMarkerRe = regexp.MustCompile(`\[` + logIdMarkerPattern + `\]eval (?:active|done|error)\(`)
+var taskUuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$`)
 var warpLogTimeRe = regexp.MustCompile(`\[(\d{4}-\d{2}-\d{2}T[^]]+Z)\]`)
 var taskActiveFunctionRe = regexp.MustCompile(`eval active\([0-9]+(?:\.[0-9]+)?s\) ([^\s(]+)\(`)
 
@@ -35,9 +57,11 @@ type taskTerminalRun struct {
 }
 
 type executorActiveTask struct {
-	name       string
-	seconds    int
-	taskID     string
+	name    string
+	seconds int
+	taskID  string
+	// named by the marker: some run's line, but not which run's
+	unnamed    bool
 	observedAt time.Time
 }
 
@@ -341,6 +365,131 @@ func readTaskLifecycleLogWithGatewayTimeout(
 	)
 }
 
+// The most task ids readTaskLifecycleLogIds hashes to find the ones its log
+// names: far more than one function's pending tasks and the ones it finished
+// within a probe's lookback.
+const taskLogIdCandidateLimit = 10000
+
+// readTaskLifecycleLog for a probe that joins the attempts its log names with
+// their task rows. A service logs a task's id as its keyed token, so each token
+// in a run-id position is put back as the id whose token it is, among the
+// function's pending tasks and the ones it finished within lookback
+// (resolveTaskLogIds). A token that matches none is left as it is, and so is
+// every token when the rows cannot be read: the probe's joins then miss that
+// attempt (taskIDLiteral), as they miss one a line does not name.
+func readTaskLifecycleLogIds(
+	ctx context.Context,
+	env *probeEnv,
+	taskName string,
+	lookback time.Duration,
+	limit int,
+) (output string, source string, returnErr error) {
+	output, source, returnErr = readTaskLifecycleLog(ctx, env, taskName, lookback, limit)
+	// the task name is a literal of the query
+	if !taskworkerJournalTokenRe.MatchString(taskName) || !strings.Contains(output, "h:") {
+		return output, source, returnErr
+	}
+	lookbackMinutes := int((lookback + time.Minute - 1) / time.Minute)
+	rows, err := env.runner.pg(ctx, fmt.Sprintf(`
+		SELECT task_id::text FROM pending_task
+		WHERE split_part(function_name,'.',3) = '%[1]s'
+		UNION
+		SELECT task_id::text FROM finished_task
+		WHERE split_part(function_name,'.',3) = '%[1]s'
+		  AND run_end_time > now() - interval '%[2]d minutes'
+		LIMIT %[3]d;
+	`, taskName, lookbackMinutes, taskLogIdCandidateLimit))
+	if err != nil {
+		return output, source, returnErr
+	}
+	candidates := make([]connect.Id, 0, len(rows))
+	for _, row := range rows {
+		if 0 < len(row) {
+			if id, err := server.ParseId(row[0]); err == nil {
+				candidates = append(candidates, connect.Id(id))
+			}
+		}
+	}
+	return resolveTaskLogIds(output, server.ProcessLogIdHasher(), candidates, time.Now()), source, returnErr
+}
+
+// The window either side of a line's time in which the service may have
+// hashed its ids: a line written just before a period's end can be hashed in
+// the period before its time.
+const taskLogIdHashSkew = time.Minute
+
+// logOutput with the token in each run-id position (taskRunIDRe) put back as
+// the candidate id whose token it is (newTaskLogIdResolver); a line without a
+// time is matched at now.
+func resolveTaskLogIds(logOutput string, hasher *connect.LogIdHasher, candidates []connect.Id, now time.Time) string {
+	resolve := newTaskLogIdResolver(hasher, candidates, now)
+	if resolve == nil {
+		// no key: a line holds markers, which name no task
+		return logOutput
+	}
+	lines := strings.Split(logOutput, "\n")
+	for i, line := range lines {
+		match := taskRunIDRe.FindStringSubmatchIndex(line)
+		if len(match) < 4 || !strings.HasPrefix(line[match[2]:match[3]], "h:") {
+			continue
+		}
+		at := now
+		if timeMatch := warpLogTimeRe.FindStringSubmatch(line); len(timeMatch) == 2 {
+			if lineTime, err := time.Parse(time.RFC3339Nano, timeMatch[1]); err == nil {
+				at = lineTime
+			}
+		}
+		if id, ok := resolve(line[match[2]:match[3]], at); ok {
+			lines[i] = line[:match[2]] + id.String() + line[match[3]:]
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// Finds the candidate whose token a run-id position holds, under hasher at the
+// line's time or taskLogIdHashSkew either side. The tokens of the candidates
+// are computed once for each period, which a fixed id's token tells apart. Nil
+// when hasher has no key, so that the services write markers, or there are no
+// candidates.
+func newTaskLogIdResolver(hasher *connect.LogIdHasher, candidates []connect.Id, now time.Time) func(token string, at time.Time) (connect.Id, bool) {
+	var periodId connect.Id
+	if len(candidates) == 0 || !strings.HasPrefix(hasher.HashId(periodId, now), "h:") {
+		return nil
+	}
+	periodIds := map[string]map[string]connect.Id{}
+	candidateOf := func(token string, at time.Time) (connect.Id, bool) {
+		period := hasher.HashId(periodId, at)
+		ids, ok := periodIds[period]
+		if !ok {
+			ids = make(map[string]connect.Id, len(candidates))
+			for _, candidate := range candidates {
+				ids[hasher.HashId(candidate, at)] = candidate
+			}
+			periodIds[period] = ids
+		}
+		id, ok := ids[token]
+		return id, ok
+	}
+	return func(token string, at time.Time) (connect.Id, bool) {
+		for _, hashedAt := range []time.Time{at, at.Add(-taskLogIdHashSkew), at.Add(taskLogIdHashSkew)} {
+			if id, ok := candidateOf(token, hashedAt); ok {
+				return id, true
+			}
+		}
+		return connect.Id{}, false
+	}
+}
+
+// A task id as a SQL literal: the id, which taskUuidRe allows only in its
+// fixed hexadecimal shape, or NULL for an attempt named by a token no task's
+// matched (readTaskLifecycleLogIds) or by nothing.
+func taskIDLiteral(taskID string) string {
+	if !taskUuidRe.MatchString(taskID) {
+		return "NULL"
+	}
+	return "'" + taskID + "'"
+}
+
 // parseExecutorActiveTasks turns a fleet-wide eval-active window into the
 // newest heartbeat for each task on one exact host/block executor. Mimir's
 // runtime instance is a process metric id rather than warp's container id;
@@ -383,6 +532,8 @@ func parseExecutorActiveTasks(logOutput, host, block string, now time.Time) []ex
 		candidate := executorActiveTask{name: name, seconds: int(seconds)}
 		if idMatch := taskRunIDRe.FindStringSubmatch(line); len(idMatch) == 2 {
 			candidate.taskID = idMatch[1]
+		} else {
+			candidate.unnamed = taskRunMarkerRe.MatchString(line)
 		}
 		if timeMatch := warpLogTimeRe.FindStringSubmatch(line); len(timeMatch) == 2 {
 			candidate.observedAt, _ = time.Parse(time.RFC3339Nano, timeMatch[1])
@@ -439,6 +590,22 @@ func formatExecutorActiveTasks(runs []executorActiveTask, limit int) string {
 		parts = append(parts, part)
 	}
 	return strings.Join(parts, ",")
+}
+
+// Whether a line for taskName names its run by the marker. A probe looking for
+// one task's run cannot then tell whether the log shows it: that run is not
+// observable from logs, which is not the same as absent from them.
+func taskLogNamesARunByTheMarker(logOutput, taskName string) bool {
+	if taskName == "" {
+		return false
+	}
+	marker := "." + taskName + "("
+	for _, line := range strings.Split(logOutput, "\n") {
+		if strings.Contains(line, marker) && taskRunMarkerRe.MatchString(line) {
+			return true
+		}
+	}
+	return false
 }
 
 // parseTaskActiveRun selects the newest matching heartbeat when warpctl's UTC
@@ -558,10 +725,13 @@ func completedTaskSupersedesHeartbeat(
 	if active.seconds == 0 {
 		return false
 	}
-	if completedTaskID != "" && active.taskID != "" {
+	if completedTaskID != "" && taskUuidRe.MatchString(active.taskID) {
 		// Task ids are unique lifecycle identities. Once this exact run has a
 		// finished row, no retained heartbeat for it can become active again
-		// merely because the completion aged past the unlabelled fallback.
+		// merely because the completion aged past the unlabelled fallback. A
+		// heartbeat named by a token no task's matched, as when the monitor's
+		// log key is not the services', or by the marker, names no task, and
+		// is matched as an unlabelled one is.
 		return completedTaskID == active.taskID
 	}
 	if completedAgeSeconds < 0 || int(logLookback/time.Second) < completedAgeSeconds {

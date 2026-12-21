@@ -39,6 +39,19 @@
         "sort": 1,
         "multi": true,
         "includeAll": true
+      },
+      {
+        "name": "connect_host",
+        "label": "connect hosts",
+        "description": "The hosts connect reported from in the time range: the services edges. Hidden; the services-edge CPU panel reads host CPU only on these hosts, so it does not rate every CPU of every host first.",
+        "type": "query",
+        "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+        "query": "label_values(go_goroutines{env=\"$env\",service=\"connect\",instance!=\"\"}, host)",
+        "refresh": 2,
+        "sort": 1,
+        "multi": true,
+        "includeAll": true,
+        "hide": 2
       }
     ]
   },
@@ -212,15 +225,16 @@
     {
       "id": 31,
       "title": "services-edge CPU busy",
-      "description": "Busy share (neither idle nor I/O wait, summed over the CPUs before dividing) of the hosts that run connect: the services edges, which also run api and taskworker. The thick line is the four together, the thin lines each edge. WARN (SIGNALS.md section 26) when the four together stay above 80% for 10 minutes, or one edge above 85% for 30 minutes; a placement hot spot can hold one edge high for hours without a fault, hence the longer hold. The lines are at 80% and 85%. On 2026-10-26 the four together held 82% through the night; healthy is 46-72%.",
+      "description": "Busy share (neither idle nor I/O wait, summed over the CPUs before dividing) of the hosts that run connect: the services edges, which also run api and taskworker. The thick line is all of them together, the thin lines each edge. The edges are the hosts connect reports from, however many (four on 2026-10-26, five on 2026-12-17), and the hidden connect_host variable limits the host CPU read to them. The monitor's services-cpu-busy WARN (SIGNALS.md section 26.2) fires when the thick line stays above 80% for 10 minutes, or a thin line above 85% for 30 minutes; a placement hot spot can hold one edge high for hours without a fault, hence the longer hold. The threshold lines mark those 80% and 85%. Through the night of 2026-10-25 the four edges of the time held 82% together; healthy is 46-72%. One-minute steps at the least.",
+      "interval": "1m",
       "type": "timeseries",
       "gridPos": {"h": 8, "w": 12, "x": 0, "y": 29},
       "datasource": {"type": "prometheus", "uid": "warp-mimir"},
-      "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0, "max": 1, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "orange", "value": 0.8}, {"color": "orange", "value": 0.85}]}, "custom": {"drawStyle": "line", "lineInterpolation": "linear", "lineWidth": 1, "fillOpacity": 0, "showPoints": "never", "spanNulls": false, "axisPlacement": "auto", "stacking": {"mode": "none", "group": "A"}, "thresholdsStyle": {"mode": "line"}}}, "overrides": [{"matcher": {"id": "byName", "options": "4 edges together"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "blue"}}, {"id": "custom.lineWidth", "value": 3}]}]},
+      "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0, "max": 1, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "orange", "value": 0.8}, {"color": "orange", "value": 0.85}]}, "custom": {"drawStyle": "line", "lineInterpolation": "linear", "lineWidth": 1, "fillOpacity": 0, "showPoints": "never", "spanNulls": false, "axisPlacement": "auto", "stacking": {"mode": "none", "group": "A"}, "thresholdsStyle": {"mode": "line"}}}, "overrides": [{"matcher": {"id": "byName", "options": "all edges together"}, "properties": [{"id": "color", "value": {"mode": "fixed", "fixedColor": "blue"}}, {"id": "custom.lineWidth", "value": 3}]}]},
       "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true, "calcs": ["lastNotNull", "max"], "sortBy": "Max", "sortDesc": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
       "targets": [
-        {"refId": "A", "expr": "1 - sum(sum by (host) (rate(node_cpu_seconds_total{env=\"$env\",job=\"node\",mode=~\"idle|iowait\"}[$__rate_interval])) and on (host) count by (host) (go_goroutines{env=\"$env\",service=\"connect\",instance!=\"\"})) / sum(sum by (host) (rate(node_cpu_seconds_total{env=\"$env\",job=\"node\"}[$__rate_interval])) and on (host) count by (host) (go_goroutines{env=\"$env\",service=\"connect\",instance!=\"\"}))", "legendFormat": "4 edges together", "range": true, "editorMode": "code", "datasource": {"type": "prometheus", "uid": "warp-mimir"}},
-        {"refId": "B", "expr": "1 - sum by (host) (rate(node_cpu_seconds_total{env=\"$env\",job=\"node\",mode=~\"idle|iowait\"}[$__rate_interval])) / sum by (host) (rate(node_cpu_seconds_total{env=\"$env\",job=\"node\"}[$__rate_interval])) and on (host) count by (host) (go_goroutines{env=\"$env\",service=\"connect\",instance!=\"\"})", "legendFormat": "{{host}}", "range": true, "editorMode": "code", "datasource": {"type": "prometheus", "uid": "warp-mimir"}}
+        {"refId": "A", "expr": "1 - sum(sum by (host) (rate(node_cpu_seconds_total{env=\"$env\",job=\"node\",host=~\"$connect_host\",mode=~\"idle|iowait\"}[$__rate_interval])) and on (host) count by (host) (go_goroutines{env=\"$env\",service=\"connect\",instance!=\"\"})) / sum(sum by (host) (rate(node_cpu_seconds_total{env=\"$env\",job=\"node\",host=~\"$connect_host\"}[$__rate_interval])) and on (host) count by (host) (go_goroutines{env=\"$env\",service=\"connect\",instance!=\"\"}))", "legendFormat": "all edges together", "range": true, "editorMode": "code", "datasource": {"type": "prometheus", "uid": "warp-mimir"}},
+        {"refId": "B", "expr": "1 - sum by (host) (rate(node_cpu_seconds_total{env=\"$env\",job=\"node\",host=~\"$connect_host\",mode=~\"idle|iowait\"}[$__rate_interval])) / sum by (host) (rate(node_cpu_seconds_total{env=\"$env\",job=\"node\",host=~\"$connect_host\"}[$__rate_interval])) and on (host) count by (host) (go_goroutines{env=\"$env\",service=\"connect\",instance!=\"\"})", "legendFormat": "{{host}}", "range": true, "editorMode": "code", "datasource": {"type": "prometheus", "uid": "warp-mimir"}}
       ]
     },
     {

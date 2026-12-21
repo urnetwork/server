@@ -2051,7 +2051,7 @@
             "id": 55,
             "type": "timeseries",
             "title": "provider intent qualification / s",
-            "description": "Qualification events by class, and normal client slot decisions for intent clients that failed qualification, enforced or computed in shadow mode.",
+            "description": "Qualification events by class, and slot decisions for intent clients that failed qualification (group_exempt: one of the first failed clients of its network in its address group; normal_slot; over_limit), enforced or computed in shadow mode.",
             "gridPos": {
                 "h": 8,
                 "w": 12,
@@ -3334,8 +3334,8 @@
         {
             "id": 84,
             "type": "timeseries",
-            "title": "unused contracts settled at the sender's zero final / s",
-            "description": "Unused contracts settled on the report path because the sender's final reported zero bytes and the receiver had not reported (owner rule, 2026-10-28), counted after a successful settlement commit. Without the rule they wait for the expiry sweep. Every service that settles reports counts here.",
+            "title": "unused contracts settled at the sender's zero final, and zero-usage contracts deleted at close / s",
+            "description": "Unused contracts settled on the report path because the sender's final reported zero bytes and the receiver had not reported (owner rule, 2026-10-28), counted after a successful settlement commit. Without the rule they wait for the expiry sweep. Deleted at close: zero-usage contracts (both closes zero, the sender's own final reports nothing sent, acknowledged or not) deleted with their closes, close reports and escrows in the transaction that settled them (owner 2026-12-17, model/contract_zero_usage_close.go). Every service that settles reports counts here.",
             "gridPos": {
                 "h": 8,
                 "w": 8,
@@ -3369,6 +3369,11 @@
                     "refId": "A",
                     "expr": "sum by (service) (rate(urnetwork_contract_zero_final_settled_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))",
                     "legendFormat": "zero final {{service}}"
+                },
+                {
+                    "refId": "B",
+                    "expr": "sum by (service) (rate(urnetwork_contract_zero_usage_deleted_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))",
+                    "legendFormat": "deleted at close {{service}}"
                 }
             ]
         },
@@ -4427,7 +4432,7 @@
         {
             "id": 118,
             "type": "row",
-            "title": "runtime timer changes (CPUOPT7 §11, timer_census.go)",
+            "title": "runtime timer changes (CPUOPT7 §11, timer_census.go; off by default)",
             "collapsed": false,
             "gridPos": {
                 "h": 1,
@@ -4441,7 +4446,7 @@
             "id": 119,
             "type": "timeseries",
             "title": "timer changes / s by block and horizon",
-            "description": "Sampled one call in 64 and counted as 64 (timer_census.go). A call that may move a Go runtime timer in a P's heap, a Reset or a socket deadline, is counted at its site in the bucket of how far ahead the timer is then due. A P walks its whole timer heap (runtime.(*timers).adjust) when the earliest moved deadline on it arrives, so the walk rate is set by the frequent changes with the shortest horizons, not by their CPU: about 75 walks a second a P, the g2 excess of 11-23, needs a change due about every 13 ms on each of a process's 20 Ps. Compare g2 and g4 with g1 and g3 (CPUOPT7 §11). Stops and deadline clears, which leave zombies and set off no walk, are left out here.",
+            "description": "Off by default since CPUOPT20 (12-15), so empty unless a build sets a sample period. Sampled one call in the period and counted as the period (timer_census.go; 64 until CPUOPT20). A call that may move a Go runtime timer in a P's heap, a Reset or a socket deadline, is counted at its site in the bucket of how far ahead the timer is then due. A P walks its whole timer heap (runtime.(*timers).adjust) when the earliest moved deadline on it arrives, so the walk rate is set by the frequent changes with the shortest horizons, not by their CPU: about 75 walks a second a P, the g2 excess of 11-23, needs a change due about every 13 ms on each of a process's 20 Ps. Compare g2 and g4 with g1 and g3 (CPUOPT7 §11). Stops and deadline clears, which leave zombies and set off no walk, are left out here.",
             "gridPos": {
                 "h": 8,
                 "w": 12,
@@ -4482,7 +4487,7 @@
             "id": 120,
             "type": "timeseries",
             "title": "timer changes due within 100 ms / s by block and site",
-            "description": "Sampled one call in 64 and counted as 64 (timer_census.go). A call that may move a Go runtime timer in a P's heap, a Reset or a socket deadline, is counted at its site in the bucket of how far ahead the timer is then due. A P walks its whole timer heap (runtime.(*timers).adjust) when the earliest moved deadline on it arrives, so the walk rate is set by the frequent changes with the shortest horizons, not by their CPU: about 75 walks a second a P, the g2 excess of 11-23, needs a change due about every 13 ms on each of a process's 20 Ps. Compare g2 and g4 with g1 and g3 (CPUOPT7 §11). Only the buckets under 100 ms (lt_1ms, 1ms_10ms, 10ms_100ms): the candidates for the trigger. The front_* sites count every deadline on a public TCP socket, the h1 transport's (h1_*) among them; client_* are the connect library's waits in residents' clients, quic_* and http3_* quic-go's.",
+            "description": "Off by default since CPUOPT20 (12-15), so empty unless a build sets a sample period. Sampled one call in the period and counted as the period (timer_census.go; 64 until CPUOPT20). A call that may move a Go runtime timer in a P's heap, a Reset or a socket deadline, is counted at its site in the bucket of how far ahead the timer is then due. A P walks its whole timer heap (runtime.(*timers).adjust) when the earliest moved deadline on it arrives, so the walk rate is set by the frequent changes with the shortest horizons, not by their CPU: about 75 walks a second a P, the g2 excess of 11-23, needs a change due about every 13 ms on each of a process's 20 Ps. Compare g2 and g4 with g1 and g3 (CPUOPT7 §11). Only the buckets under 100 ms (lt_1ms, 1ms_10ms, 10ms_100ms): the candidates for the trigger. The front_* sites count every deadline on a public TCP socket, the h1 transport's (h1_*) among them; client_* are the connect library's waits in residents' clients, quic_* and http3_* quic-go's.",
             "gridPos": {
                 "h": 8,
                 "w": 12,
@@ -4523,7 +4528,7 @@
             "id": 121,
             "type": "timeseries",
             "title": "timer changes / s by site, every horizon",
-            "description": "Sampled one call in 64 and counted as 64 (timer_census.go). A call that may move a Go runtime timer in a P's heap, a Reset or a socket deadline, is counted at its site in the bucket of how far ahead the timer is then due. A P walks its whole timer heap (runtime.(*timers).adjust) when the earliest moved deadline on it arrives, so the walk rate is set by the frequent changes with the shortest horizons, not by their CPU: about 75 walks a second a P, the g2 excess of 11-23, needs a change due about every 13 ms on each of a process's 20 Ps. Compare g2 and g4 with g1 and g3 (CPUOPT7 §11).",
+            "description": "Off by default since CPUOPT20 (12-15), so empty unless a build sets a sample period. Sampled one call in the period and counted as the period (timer_census.go; 64 until CPUOPT20). A call that may move a Go runtime timer in a P's heap, a Reset or a socket deadline, is counted at its site in the bucket of how far ahead the timer is then due. A P walks its whole timer heap (runtime.(*timers).adjust) when the earliest moved deadline on it arrives, so the walk rate is set by the frequent changes with the shortest horizons, not by their CPU: about 75 walks a second a P, the g2 excess of 11-23, needs a change due about every 13 ms on each of a process's 20 Ps. Compare g2 and g4 with g1 and g3 (CPUOPT7 §11).",
             "gridPos": {
                 "h": 8,
                 "w": 12,
@@ -5180,7 +5185,7 @@
         {
             "id": 139,
             "type": "row",
-            "title": "connection rate limit without its store",
+            "title": "connection rate limit: refusals, and admissions without its store",
             "collapsed": false,
             "gridPos": {
                 "h": 1,
@@ -5230,7 +5235,116 @@
                 }
             ]
         },
+        {
+            "id": 148,
+            "type": "timeseries",
+            "title": "connections refused over the rate limit / s",
+            "description": "New connections refused at once over their network's connect rate limit (a /29 of IPv4 or a /56 of IPv6), by transport and reason: burst, the network's new connections in its 60 s window, or total, its concurrent connections to one connect process. An H1 refusal is a 429 whose Retry-After is the wait until the refused budget frees; an H3 one is the front's connection cap close, 0x1001. A refused connection's charge is given back, so a refusal never spends the burst.",
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 12,
+                "y": 506
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "warp-mimir"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "short",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "expr": "sum by (transport, reason) (rate(urnetwork_connect_rate_limit_refusals_total{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\"}[$__rate_interval]))",
+                    "legendFormat": "{{transport}} {{reason}}"
+                }
+            ]
+        },
     {"id": 141, "type": "row", "title": "front requests by TLS version (nginx/route_http_tls_metrics.go)", "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 514}, "panels": []},
-    {"id": 142, "type": "timeseries", "title": "front requests / s by service, path and TLS version", "description": "Requests the front served, by the service a request is for, its path (the api's partner notification and sign-in callback paths on their own, every other path as other) and the TLS version its connection negotiated (urnetwork_front_tls_requests_total; measurement only, for the owner's TLS 1.3 plan: what each sender negotiates before the front's oldest version is raised).", "gridPos": {"h": 8, "w": 24, "x": 0, "y": 515}, "datasource": {"type": "prometheus", "uid": "warp-mimir"}, "fieldConfig": {"defaults": {"unit": "reqps", "min": 0}, "overrides": []}, "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}}, "targets": [{"refId": "A", "expr": "sum by (upstream_service, path, version) (rate(urnetwork_front_tls_requests_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))", "legendFormat": "{{upstream_service}} {{path}} {{version}}"}]}
+    {"id": 142, "type": "timeseries", "title": "front requests / s by service, path and TLS version", "description": "Requests the front served, by the service a request is for, its path (the api's partner notification and sign-in callback paths on their own, every other path as other) and the TLS version its connection negotiated (urnetwork_front_tls_requests_total; measurement only, for the owner's TLS 1.3 plan: what each sender negotiates before the front's oldest version is raised).", "gridPos": {"h": 8, "w": 24, "x": 0, "y": 515}, "datasource": {"type": "prometheus", "uid": "warp-mimir"}, "fieldConfig": {"defaults": {"unit": "reqps", "min": 0}, "overrides": []}, "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}}, "targets": [{"refId": "A", "expr": "sum by (upstream_service, path, version) (rate(urnetwork_front_tls_requests_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))", "legendFormat": "{{upstream_service}} {{path}} {{version}}"}]},
+        {"id": 143, "type": "row", "title": "post-quantum proofs of the platform's servers (connect/platform_auth.go, platformauth)", "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 523}, "panels": []},
+        {"id": 144, "type": "timeseries", "title": "proofs asked for / s by transport and result", "description": "Proofs the clients with post quantum on asked for (connect PLATFORM-AUTH.md): api (the first asking answer of a connection), upgrade (the 101), platform_auth (GET /platform-auth), h3 and dns (the QUIC stream). signed and cached are served; no_key, busy and no_exporter are not.", "gridPos": {"h": 8, "w": 12, "x": 0, "y": 524}, "datasource": {"type": "prometheus", "uid": "warp-mimir"}, "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []}, "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}}, "targets": [{"refId": "A", "expr": "sum by (transport, result) (rate(urnetwork_connect_platform_auth_proofs_total{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\"}[$__rate_interval]))", "legendFormat": "{{transport}} {{result}}"}]},
+        {"id": 145, "type": "timeseries", "title": "client outcomes / s by outcome, release month and platform (top 15)", "description": "What the clients with post quantum on found, as they report it on a later request. Refusing needs two weeks with only verified here.", "gridPos": {"h": 8, "w": 12, "x": 12, "y": 524}, "datasource": {"type": "prometheus", "uid": "warp-mimir"}, "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []}, "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}}, "targets": [{"refId": "A", "expr": "topk(15, sum by (outcome, version, platform) (rate(urnetwork_connect_platform_auth_client_outcomes_total{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\"}[$__rate_interval])))", "legendFormat": "{{outcome}} {{version}} {{platform}}"}]},
+        {"id": 146, "type": "timeseries", "title": "server key: hours left, least of each host's processes", "description": "Hours until the end of the post-quantum server key each front process signs with; a process with none reads below zero.", "gridPos": {"h": 8, "w": 12, "x": 0, "y": 532}, "datasource": {"type": "prometheus", "uid": "warp-mimir"}, "fieldConfig": {"defaults": {"unit": "h", "min": 0}, "overrides": []}, "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}}, "targets": [{"refId": "A", "expr": "min by (host) ((urnetwork_connect_platform_auth_key_expiry_timestamp_seconds{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\"} - time()) / 3600)", "legendFormat": "{{host}}"}]},
+        {"id": 147, "type": "timeseries", "title": "proof signature time (p50, p99)", "description": "One ML-DSA-87 signature of a connection's proof, the server's cost per asking connection.", "gridPos": {"h": 8, "w": 12, "x": 12, "y": 532}, "datasource": {"type": "prometheus", "uid": "warp-mimir"}, "fieldConfig": {"defaults": {"unit": "s", "min": 0}, "overrides": []}, "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}}, "targets": [{"refId": "A", "expr": "histogram_quantile(0.5, sum by (le) (rate(urnetwork_connect_platform_auth_sign_seconds_bucket{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\"}[$__rate_interval])))", "legendFormat": "p50"}, {"refId": "B", "expr": "histogram_quantile(0.99, sum by (le) (rate(urnetwork_connect_platform_auth_sign_seconds_bucket{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\"}[$__rate_interval])))", "legendFormat": "p99"}]},
+        {"id": 149, "type": "row", "title": "CreateContract request ids (controller/connect_contract_create_request.go)", "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 540}, "panels": []},
+        {"id": 150, "type": "timeseries", "title": "CreateContract requests with a request id / s by result", "description": "CreateContract requests that carry a request id, by service and what the id's record did (controller/connect_contract_create_request.go): claimed created under the id; repeat answered with the contract the id created; in_progress answered to ask again while another copy held the id; conflict, the id named other request content; unrecorded created without a record while the record was off or unavailable; malformed, an id that is not 16 bytes, created without a record; recorded, record_failed, released and release_failed are the record's own writes. Only series above zero are drawn.", "gridPos": {"h": 8, "w": 24, "x": 0, "y": 541}, "datasource": {"type": "prometheus", "uid": "warp-mimir"}, "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []}, "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}}, "targets": [{"refId": "A", "expr": "sum by (service, result) (rate(urnetwork_connect_contract_create_requests_total{env=\"$env\",instance!=\"\"}[$__rate_interval])) > 0", "legendFormat": "{{service}} {{result}}"}]},
+        {
+            "id": 151,
+            "type": "timeseries",
+            "title": "registered connection lifetime p50, p90, p99",
+            "description": "How long registered connections lasted, from the commit of their row to their final disconnect, which deletes the row: what remains of the closed connections' lifetimes that the connect storm diagnostic read from their rows. A falling median with a rising connect rate is a storm of short reconnects.",
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 0,
+                "y": 549
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "warp-mimir"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "s",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true,
+                    "calcs": [
+                        "lastNotNull",
+                        "max"
+                    ]
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "expr": "histogram_quantile(0.5, sum by (le) (rate(urnetwork_connect_connection_lifetime_seconds_bucket{env=\"$env\",block=~\"$block\",host=~\"$host\",instance!=\"\"}[$__rate_interval])))",
+                    "legendFormat": "p50"
+                },
+                {
+                    "refId": "B",
+                    "expr": "histogram_quantile(0.9, sum by (le) (rate(urnetwork_connect_connection_lifetime_seconds_bucket{env=\"$env\",block=~\"$block\",host=~\"$host\",instance!=\"\"}[$__rate_interval])))",
+                    "legendFormat": "p90"
+                },
+                {
+                    "refId": "C",
+                    "expr": "histogram_quantile(0.99, sum by (le) (rate(urnetwork_connect_connection_lifetime_seconds_bucket{env=\"$env\",block=~\"$block\",host=~\"$host\",instance!=\"\"}[$__rate_interval])))",
+                    "legendFormat": "p99"
+                }
+            ]
+        },
+        {"id": 152, "type": "row", "title": "provider intent DNS back-off (model/provider_intent_model.go)", "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 557}, "panels": []},
+        {"id": 153, "type": "timeseries", "title": "provider intent DNS back-off: trials / min by event", "description": "Provider intent trials that failed (failed), those whose every measured URL probe failed at the DNS step, dial_dns or request_dns_timeout (failed_dns), and of those the ones after another in a row, whose client waits longer than the eight hour allowance before its next trial: a day, then three days, each up to a quarter early (dns_backed_off). A run of DNS-only trials ends early on a pass since the client's attempt (dns_backoff_passed, taskworker) or on a connection with another app version (dns_backoff_app_version, connect). A fleet that cannot resolve through its own resolvers shows as a failed_dns burst; backed off, its next bursts come a day and then three days apart, spread over hours, instead of every eight hours. A DNS failure the URL common-mode guard held back as the platform's is no trial outcome and is not counted here.", "gridPos": {"h": 8, "w": 24, "x": 0, "y": 558}, "datasource": {"type": "prometheus", "uid": "warp-mimir"}, "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []}, "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}}, "targets": [{"refId": "A", "expr": "sum by (service, event) (rate(urnetwork_provider_intent_attempts_total{env=\"$env\",instance!=\"\",event=~\"failed|failed_dns|dns_backed_off|dns_backoff_passed|dns_backoff_app_version\"}[$__rate_interval])) * 60", "legendFormat": "{{service}} {{event}}"}]},
+        {"id": 154, "type": "row", "title": "key histories of child clients (controller/st_client_key_history_public.go)", "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 566}, "panels": []},
+        {"id": 155, "type": "timeseries", "title": "key history reads of child clients refused (404) / h by service", "description": "GET /key/<client_id>/history reads of a child client, one whose network_client.source_client_id is set (an app's window clients and the clients a hosted proxy mints), answered 404 since the owner's decision of 2026-12-12 (controller/st_client_key_history_public.go, docs/operations/client-key-history-children.md), per hour by service: api answers the route, and proxy counts the local authority of its hosted devices, which answers the same. Nothing should read a child's history: providers never resolve their peers' histories, a Required session resolves only its destination, a provider, and validators observe provider bindings. Near zero is expected; a steady count means something reads children's histories, so find the caller. The block and host filters do not apply.", "gridPos": {"h": 8, "w": 12, "x": 0, "y": 567}, "datasource": {"type": "prometheus", "uid": "warp-mimir"}, "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []}, "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}}, "targets": [{"refId": "A", "expr": "sum by (service) (increase(urnetwork_client_key_history_child_refusals_total{env=\"$env\",service=~\"api|proxy\",instance!=\"\"}[1h]))", "legendFormat": "{{service}}"}]},
+        {"id": 156, "type": "row", "title": "contract destination metadata reads (controller/connect_contract_metadata.go)", "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 575}, "panels": []},
+        {"id": 157, "type": "timeseries", "title": "contracts issued after a failed destination metadata read / h by service, path and what they lack", "description": "Contracts issued although the destination's TLS certificate chain and client key could not be read (model.GetClientContractMetadata), per hour by service, path (create, a new contract; repeat, a request id's contract answered again) and what the contract lacks: certificate_and_key, certificate, public_key, or none. Such a contract is issued rather than refused, so a database stall does not stop new traffic, but its sender cannot verify the destination's TLS identity on it unless an earlier contract of the same session carried the chain and key. Zero while Postgres answers; a steady count means sessions that start unverified, so find the failing read.", "gridPos": {"h": 8, "w": 12, "x": 0, "y": 576}, "datasource": {"type": "prometheus", "uid": "warp-mimir"}, "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []}, "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}}, "targets": [{"refId": "A", "expr": "sum by (service, path, missing) (increase(urnetwork_contract_metadata_read_failures_total{env=\"$env\",instance!=\"\"}[1h]))", "legendFormat": "{{service}} {{path}} {{missing}}"}]}
     ]
 }

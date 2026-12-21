@@ -19,8 +19,8 @@ package controller
 //     the network's removal deletes it with its Brevo contact.
 //
 // The mail policy reads the opt-in as consent evidence everywhere it asks
-// for one (onboarding.ConsentSourceOptIn): the EU, EEA, UK and Swiss sends,
-// an unknown country, and Canada past the sign-up.
+// for one (onboarding.ConsentSourceOptIn): the EU, EEA, UK, Swiss and
+// Canadian sends, and an unknown country's.
 
 import (
 	"context"
@@ -102,25 +102,41 @@ func productUpdatesEmailState(emailLogin bool, live *model.ProductUpdatesEmail) 
 }
 
 // accountPreferences is the preferences result of the network now.
+//
+// A client token of a network that hands its client tokens to a third party's
+// users (the Embed plan, model.NetworkRefusesClientAdmin) reads no address: the
+// address is the network admin's, not the app user's (owner decision
+// 2026-12-15). Its state keeps the email login flag and leaves out the address
+// and its confirmation, which the apps read as no address on file (sdk
+// NewProductUpdatesView). The root token, an API key and an ordinary network's
+// client tokens read the address as before.
 func accountPreferences(clientSession *session.ClientSession) *model.AccountPreferencesGetResult {
 	networkId := clientSession.ByJwt.NetworkId
 	preferences := model.AccountPreferencesGet(clientSession)
 	if preferences == nil {
 		preferences = &model.AccountPreferencesGetResult{}
 	}
+	emailLogin := model.NetworkHasEmailLogin(clientSession.Ctx, networkId)
+	if clientSession.ByJwt.ClientId != nil && model.NetworkRefusesClientAdmin(clientSession.Ctx, networkId) {
+		preferences.ProductUpdatesEmail = productUpdatesEmailState(emailLogin, nil)
+		return preferences
+	}
 	preferences.ProductUpdatesEmail = productUpdatesEmailState(
-		model.NetworkHasEmailLogin(clientSession.Ctx, networkId),
+		emailLogin,
 		model.GetLatestProductUpdatesEmail(clientSession.Ctx, networkId),
 	)
 	return preferences
 }
 
 // productUpdatesConsentFromArgs is the consent row a change records, or the
-// refusal (productUpdatesEmailError*) of its address or consent.
+// refusal (productUpdatesEmailError*) of its address or consent. noMarketing
+// is whether the request's address was in a country that gets no marketing
+// (productUpdatesAddressNoMarketing), the bit the consent keeps in place of
+// the country.
 func productUpdatesConsentFromArgs(
 	args *model.AccountPreferencesSetArgs,
 	networkId server.Id,
-	ipCountry string,
+	noMarketing bool,
 	now time.Time,
 ) (*model.ProductUpdatesEmail, string) {
 	if problem := model.ProductUpdatesEmailProblem(args.ProductUpdatesEmail); problem != "" {
@@ -144,8 +160,17 @@ func productUpdatesConsentFromArgs(
 		ConsentAppVersion:  truncateConsentField(consent.AppVersion, 64),
 		ConsentLocale:      truncateConsentField(consent.Locale, 32),
 		ConsentSurface:     surface,
-		ConsentIpCountry:   truncateConsentField(strings.ToUpper(ipCountry), 2),
+		ConsentNoMarketing: noMarketing,
 	}, ""
+}
+
+// productUpdatesAddressNoMarketing reports whether the request's address is in
+// a country the mail policy keeps every campaign from: read now, kept as a bit,
+// the country not kept (owner, 2026-12-10: "Rule outcomes only"). An unknown
+// country is not one.
+func productUpdatesAddressNoMarketing(clientSession *session.ClientSession) bool {
+	policy := model.Onboarding().MailPolicy()
+	return policy.NoMarketing(policy.Outcomes(clientCountryCode(clientSession)))
 }
 
 // truncateConsentField keeps a client-sent field within its column, on a
@@ -178,6 +203,12 @@ func productUpdatesEmailRateLimited(settings *ProductUpdatesEmailSettings, netwo
 
 func productUpdatesEmailRateLimitedNow(ctx context.Context, settings *ProductUpdatesEmailSettings, row *model.ProductUpdatesEmail, now time.Time) bool {
 	networkSends, addressSends := model.ProductUpdatesEmailSendsSince(ctx, row.NetworkId, row.Email, now.Add(-settings.SendWindow))
+	return productUpdatesEmailRateLimited(settings, networkSends, addressSends, row.ConfirmSentTime, now)
+}
+
+// productUpdatesEmailRateLimitedNow in the caller's transaction.
+func productUpdatesEmailRateLimitedNowInTx(tx server.PgTx, ctx context.Context, settings *ProductUpdatesEmailSettings, row *model.ProductUpdatesEmail, now time.Time) bool {
+	networkSends, addressSends := model.ProductUpdatesEmailSendsSinceInTx(tx, ctx, row.NetworkId, row.Email, now.Add(-settings.SendWindow))
 	return productUpdatesEmailRateLimited(settings, networkSends, addressSends, row.ConfirmSentTime, now)
 }
 
@@ -240,7 +271,10 @@ func setPlainProductUpdates(
 // with no email login. The address waiting for its confirmation sends the
 // confirmation again; any other address records a new consent, which replaces
 // the one on file, and sends its confirmation. Over the limits the consent
-// still holds and the result says rate_limited: a later try sends.
+// still holds and the result says rate_limited: a later try sends. A
+// network's changes take turns (model.LockNetworkProductUpdatesEmailInTx), so
+// of two copies of one change sent together the later finds the earlier's
+// consent waiting, as a change sent after it does.
 func setProductUpdatesEmail(
 	preferencesSet *model.AccountPreferencesSetArgs,
 	clientSession *session.ClientSession,
@@ -251,34 +285,35 @@ func setProductUpdatesEmail(
 	networkId := clientSession.ByJwt.NetworkId
 	result := &model.AccountPreferencesSetResult{}
 
-	consent, refusal := productUpdatesConsentFromArgs(preferencesSet, networkId, clientCountryCode(clientSession), now)
+	consent, refusal := productUpdatesConsentFromArgs(preferencesSet, networkId, productUpdatesAddressNoMarketing(clientSession), now)
 	if refusal != "" {
 		result.Error = &model.AccountPreferencesSetError{Code: refusal}
 		result.Preferences = accountPreferences(clientSession)
 		return result, nil
 	}
 
-	// every way the tick turns off ends the live address, so a live address
-	// means the tick is on with it
-	latest := model.GetLatestProductUpdatesEmail(ctx, networkId)
-	if latest != nil && latest.Live() && strings.EqualFold(latest.Email, consent.Email) {
-		if latest.ConfirmTime == nil {
-			// the same address, still waiting: send its confirmation again
-			if productUpdatesEmailRateLimitedNow(ctx, settings, latest, now) {
-				result.Error = &model.AccountPreferencesSetError{Code: productUpdatesEmailErrorRateLimited}
-			} else {
-				server.Tx(ctx, func(tx server.PgTx) {
-					scheduleProductUpdatesEmailConfirmationInTx(tx, clientSession, latest.ConsentId)
-				})
-			}
-		}
-		// confirmed already: nothing to change
-		result.Preferences = accountPreferences(clientSession)
-		return result, nil
-	}
-
-	rateLimited := productUpdatesEmailRateLimitedNow(ctx, settings, consent, now)
+	recorded := false
+	rateLimited := false
 	server.Tx(ctx, func(tx server.PgTx) {
+		// a rerun starts over
+		recorded = false
+		rateLimited = false
+		model.LockNetworkProductUpdatesEmailInTx(tx, ctx, networkId)
+		// every way the tick turns off ends the live address, so a live
+		// address means the tick is on with it
+		latest := model.GetLatestProductUpdatesEmailInTx(tx, ctx, networkId)
+		if latest != nil && latest.Live() && strings.EqualFold(latest.Email, consent.Email) {
+			if latest.ConfirmTime == nil {
+				// the same address, still waiting: send its confirmation again
+				rateLimited = productUpdatesEmailRateLimitedNowInTx(tx, ctx, settings, latest, now)
+				if !rateLimited {
+					scheduleProductUpdatesEmailConfirmationInTx(tx, clientSession, latest.ConsentId)
+				}
+			}
+			// confirmed already: nothing to change
+			return
+		}
+		rateLimited = productUpdatesEmailRateLimitedNowInTx(tx, ctx, settings, consent, now)
 		if latest != nil && latest.Live() && latest.ConfirmTime != nil {
 			// the replaced address may be on Brevo's list
 			scheduleRemoveProductUpdatesEmailFromListsInTx(tx, clientSession, latest.Email)
@@ -288,11 +323,14 @@ func setProductUpdatesEmail(
 			scheduleProductUpdatesEmailConfirmationInTx(tx, clientSession, consent.ConsentId)
 		}
 		ScheduleSyncProductUpdatesForUser(clientSession, clientSession.ByJwt.UserId, tx)
-	})
+		recorded = true
+	}, server.TxReadCommitted)
 	if rateLimited {
 		result.Error = &model.AccountPreferencesSetError{Code: productUpdatesEmailErrorRateLimited}
 	}
-	glog.Infof("[product_updates]consent %s for network %s (%s, %s)\n", consent.ConsentId, networkId, consent.ConsentPlatform, consent.ConsentSurface)
+	if recorded {
+		glog.Infof("[product_updates]consent %s for network %s (%s, %s)\n", consent.ConsentId, networkId, consent.ConsentPlatform, consent.ConsentSurface)
+	}
 	result.Preferences = accountPreferences(clientSession)
 	return result, nil
 }
@@ -473,8 +511,9 @@ const (
 //     "switched" answer or an operator's suppression);
 //   - the address is one a suppressed network mails, its login or an address
 //     it gave for product updates (model.ProductUpdatesEmailAddressSuppressed);
-//   - the consent's request came from a country the mail policy keeps every
-//     campaign from (no_marketing_countries), which would never mail it.
+//   - the consent's request came from an address in a country the mail
+//     policy keeps every campaign from (no_marketing_countries), which would
+//     never mail it: the bit the consent kept (ConsentNoMarketing).
 //
 // The consent stays on file, unconfirmed, so nothing is ever mailed to it.
 func productUpdatesConfirmationSuppression(ctx context.Context, row *model.ProductUpdatesEmail) string {
@@ -484,7 +523,7 @@ func productUpdatesConfirmationSuppression(ctx context.Context, row *model.Produ
 	if model.ProductUpdatesEmailAddressSuppressed(ctx, row.Email) {
 		return productUpdatesConfirmationSuppressedAddress
 	}
-	if model.Onboarding().MailPolicy().NoMarketing(row.ConsentIpCountry) {
+	if row.ConsentNoMarketing {
 		return productUpdatesConfirmationNoMarketingCountry
 	}
 	return ""
@@ -598,7 +637,9 @@ func ProductUpdatesEmailConfirm(
 // ----- Brevo -----
 
 type RemoveProductUpdatesEmailFromListsArgs struct {
-	Email string `json:"email"`
+	// keeps the email out of task logs (task.ArgumentsForLog)
+	Private bool   `json:"_private_task_arguments,omitempty"`
+	Email   string `json:"email"`
 }
 
 type RemoveProductUpdatesEmailFromListsResult struct {
@@ -608,7 +649,7 @@ func scheduleRemoveProductUpdatesEmailFromListsInTx(tx server.PgTx, clientSessio
 	task.ScheduleTaskInTx(
 		tx,
 		RemoveProductUpdatesEmailFromLists,
-		&RemoveProductUpdatesEmailFromListsArgs{Email: email},
+		&RemoveProductUpdatesEmailFromListsArgs{Private: true, Email: email},
 		clientSession,
 		task.RunOnce("remove_product_updates_email_from_lists", strings.ToLower(email)),
 	)
@@ -644,16 +685,16 @@ func RemoveProductUpdatesEmailFromListsPost(
 // syncProductUpdatesEmail makes Brevo's product-updates list match the
 // network's product-updates address: on it while the address is confirmed and
 // live and the network's product updates are on, its marketing is not
-// suppressed and its country gets marketing (the sign-up country the caller
-// read, and the country the consent came from: a network with no email login
-// often has no sign-up country); off it otherwise. An address that never
-// confirmed was never added.
+// suppressed and no kept outcome keeps it from marketing (the sign-up's, which
+// the caller read, and the consent's: a network with no email login often has
+// no sign-up country); off it otherwise. An address that never confirmed was
+// never added.
 func syncProductUpdatesEmail(clientSession *session.ClientSession, networkId server.Id, mailable bool) error {
 	row := model.GetLatestProductUpdatesEmail(clientSession.Ctx, networkId)
 	if row == nil || row.ConfirmTime == nil {
 		return nil
 	}
-	if model.Onboarding().MailPolicy().NoMarketing(row.ConsentIpCountry) {
+	if row.ConsentNoMarketing {
 		mailable = false
 	}
 	if mailable && row.Mailable() {

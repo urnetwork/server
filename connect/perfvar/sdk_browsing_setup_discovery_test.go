@@ -11,7 +11,23 @@ import (
 
 	clientconnect "github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 )
+
+// HTTP discovery requires a fresh capability measurement even for a caller
+// with post-quantum encryption off. Seed that measurement for the fixture's
+// own provider so the workload can exercise real discovery on cold paths.
+func recordFixtureProviderModernEvidence(ctx context.Context, clientId server.Id) error {
+	return model.RecordProviderModernEvidence(ctx, clientId, model.ProviderModernEvidence{
+		E2eNegotiated:             true,
+		KeyExchange:               "X25519MLKEM768",
+		PostQuantum:               true,
+		WindowAdvertised:          true,
+		MaxReceiveWindowByteCount: 4 * 1024 * 1024,
+		ObservedAt:                server.NowUtc(),
+	})
+}
 
 // Each request owns the same authenticated context-bound API path as the SDK.
 type sdkBrowsingSetupApiDiscovery struct {

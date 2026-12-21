@@ -101,8 +101,10 @@ UTC. Paths are repo-relative (`warp/…`, `server/…`, `xops/…`).
     - `http://<host>:<port>`;
     - `https://<signed id>.<host>:<port>`;
     - `https://api.<host>:<port>`;
-    - a WireGuard endpoint, `<host>:<port>`.
-  - WireGuard clients are stored by `(proxy_host, block)`.
+    - a WireGuard endpoint, `<host>:<port>`;
+    - for a proxy without WireGuard, OpenVPN profiles for `<host>` and the block's OpenVPN port,
+      UDP or TCP (OPENVPN.md).
+  - WireGuard clients and OpenVPN profiles are stored by `(proxy_host, block)`.
   - Each process reads `proxy.yml` only once (`sync.OnceValue`,
     `server/model/network_client_proxy_model.go:78`).
 - **Names and TLS.**
@@ -352,7 +354,8 @@ proxy:
   - Review the proxy signals whose comments assume 24-CPU hosts
     (`server/monitor/signal_proxy_host_cpu.go`).
 - **Acceptance.** Before adding an edge to `proxy.yml`, run the proxy acceptance runner
-  (`server/proxy/acceptance`) against its endpoints.
+  (`server/proxy/acceptance`) against its endpoints: SOCKS, HTTP CONNECT and WireGuard on one
+  temporary proxy, OpenVPN over UDP and TCP on another.
 
 ### 3.7 The proxy's flows into connect
 

@@ -178,6 +178,7 @@ var routeAccessNetworkTables = []string{
 	"test_balance_drain",
 	"stripe_customer",
 	"gamma_account",
+	"gamma_payment_intent",
 	// sign-in session revocation (session/REVOKE.md): a served revoke
 	// prepares an operation row and queues the network's index review
 	"network_session_operation",
@@ -336,6 +337,9 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /account/api-key":                   {path: "/account/api-key", body: map[string]any{"name": "attacker"}},
 		"POST /account/api-key/remove":            {path: "/account/api-key/remove", body: map[string]any{"id": self.apiKeyId}},
 		"GET /account/api-keys":                   {path: "/account/api-keys"},
+		"POST /account/api-key/revoke":            {path: "/account/api-key/revoke", body: map[string]any{"id": self.apiKeyId}},
+		"POST /account/api-key/policy":            {path: "/account/api-key/policy", body: map[string]any{"id": self.apiKeyId, "policy": map[string]any{"payment_cap_usd": 1}}},
+		"GET /account/usage":                      {path: "/account/usage"},
 		"POST /oauth/authorize":                   {path: "/oauth/authorize", body: oauthRequest},
 		"POST /oauth/consent":                     {path: "/oauth/consent", body: oauthRequest},
 		"POST /auth/network-refresh":              {path: "/auth/network-refresh"},
@@ -371,6 +375,18 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /account/change-name":               {path: "/account/change-name", body: map[string]any{"network_name": self.networkName, "new_name": "attacker"}},
 		"POST /account/claim-name":                {path: "/account/claim-name", body: map[string]any{"network_name": self.networkName, "new_name": "attacker"}},
 		"GET /account/balance-codes":              {path: "/account/balance-codes"},
+		// the network's Gamma deposit: a code to the attacker's address
+		"POST /pay/gamma/intent":      {path: "/pay/gamma/intent", body: map[string]any{"item_id": "data_1tib", "delivery": "code", "email": "attacker@example.com"}},
+		"POST /pay/gift/gamma-intent": {path: "/pay/gift/gamma-intent", body: map[string]any{"quantity": 1, "delivery": "me", "email": "attacker@example.com"}},
+		// the gift orders that deposit pays, and their purchases' mint commands
+		"GET /pay/gift/gamma-orders": {path: "/pay/gift/gamma-orders"},
+		// the network's Stripe customer: an ephemeral key, and its subscriptions
+		"POST /stripe/payment-intent":             {path: "/stripe/payment-intent", body: map[string]any{}},
+		"POST /subscription/stripe/payment-sheet": {path: "/subscription/stripe/payment-sheet", body: map[string]any{"plan": "monthly"}},
+		// network only: a new OpenVPN profile would show its keys, a revoke
+		// would end the victim's tunnel
+		"POST /network/proxy/openvpn-profile":        {path: "/network/proxy/openvpn-profile", body: map[string]any{"client_id": victimClientId}},
+		"POST /network/proxy/openvpn-profile/revoke": {path: "/network/proxy/openvpn-profile/revoke", body: map[string]any{"client_id": victimClientId}},
 		// the earnings email setting: this one would record the admin's opt-out
 		"POST /preferences/set-epoch-earnings-email": {path: "/preferences/set-epoch-earnings-email", body: map[string]any{"epoch_earnings_email": false}},
 		// own client payout

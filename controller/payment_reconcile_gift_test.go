@@ -619,13 +619,13 @@ func TestPaymentReconcileGiftCheckoutReachesARecentPaymentInABurst(t *testing.T)
 	})
 }
 
-// A paid session whose charge was refunded (in whole or in part) or disputed
-// is never fulfilled: a dispute of an order with no codes voids nothing, so
-// its codes would go live mid-dispute, and a refund the webhook missed would
-// be given away. Each is recorded once (store stripe, refunded or disputed)
-// and not read again. A charge that has not settled, or that cannot be read,
-// is the order's error, read again next run. A dry run records only its
-// dry-run rows.
+// A paid session whose charge was refunded (in whole or in part), or whose
+// dispute was lost, is never fulfilled: a refund the webhook missed would be
+// given away. Each is recorded once (store stripe, refunded) and not read
+// again. A charge that has not settled, or that cannot be read, is the
+// order's error, read again next run. A dry run records only its dry-run
+// rows. A dispute that holds the funds, an inquiry and a won dispute are in
+// TestPaymentReconcileGiftCheckoutDisputedChargeFollowsItsDispute.
 func TestPaymentReconcileGiftCheckoutRefundedOrDisputedChargeIsNotFulfilled(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -652,6 +652,23 @@ func TestPaymentReconcileGiftCheckoutRefundedOrDisputedChargeIsNotFulfilled(t *t
 		env.setCheckoutSession(disputed.StripeSessionId, paidSession(disputed, func(charge map[string]any) {
 			charge["disputed"] = true
 		}))
+		// its dispute was lost; its webhook clawed it back, so the refund leg
+		// finds it in the ledger
+		env.disputes = []map[string]any{{
+			"id":     "dp_giftrec_charge_disputed",
+			"charge": "ch_" + disputed.StripeSessionId,
+			"amount": disputed.TotalCents,
+			"status": "lost",
+		}}
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`INSERT INTO stripe_refund (refund_id, charge_id, action) VALUES ($1, $2, $3)`,
+				"dp_giftrec_charge_disputed",
+				"ch_"+disputed.StripeSessionId,
+				model.PaymentReconcileActionDisputed,
+			))
+		})
 		pending := giftReconcileTestOrder(t, ctx, "cs_giftrec_charge_pending", 1, 4*time.Hour)
 		env.setCheckoutSession(pending.StripeSessionId, paidSession(pending, func(charge map[string]any) {
 			charge["status"] = "pending"
@@ -664,7 +681,7 @@ func TestPaymentReconcileGiftCheckoutRefundedOrDisputedChargeIsNotFulfilled(t *t
 		// a dry run: its own rows, nothing settled
 		result := giftReconcileTestRun(t, ctx, true)
 		connect.AssertEqual(t, result.Credited, 0)
-		dryRows := giftReconcileTestEvents(ctx, result.RunId, model.SubscriptionMarketStripe, model.PaymentReconcileActionDisputed, disputed.StripeSessionId)
+		dryRows := giftReconcileTestEvents(ctx, result.RunId, model.SubscriptionMarketStripe, model.PaymentReconcileActionRefunded, disputed.StripeSessionId)
 		connect.AssertEqual(t, len(dryRows), 1)
 		connect.AssertEqual(t, dryRows[0].DryRun, true)
 
@@ -687,7 +704,8 @@ func TestPaymentReconcileGiftCheckoutRefundedOrDisputedChargeIsNotFulfilled(t *t
 		}{
 			{refunded, model.PaymentReconcileActionRefunded},
 			{partial, model.PaymentReconcileActionRefunded},
-			{disputed, model.PaymentReconcileActionDisputed},
+			// a lost dispute is a refund
+			{disputed, model.PaymentReconcileActionRefunded},
 		} {
 			rows := giftReconcileTestEvents(ctx, result.RunId, model.SubscriptionMarketStripe, check.action, check.order.StripeSessionId)
 			connect.AssertEqual(t, len(rows), 1)
@@ -701,8 +719,8 @@ func TestPaymentReconcileGiftCheckoutRefundedOrDisputedChargeIsNotFulfilled(t *t
 			connect.AssertEqual(t, model.GetGiftOrder(ctx, order.GiftOrderId).Status, model.GiftOrderStatusPending)
 			connect.AssertEqual(t, giftPurchaseTestCodeCount(t, ctx, order.GiftOrderId), 0)
 		}
-		connect.AssertEqual(t, giftReconcileTestCount(giftCheckoutReconcileResultRefunded)-refundedBefore, float64(2))
-		connect.AssertEqual(t, giftReconcileTestCount(giftCheckoutReconcileResultDisputed)-disputedBefore, float64(1))
+		connect.AssertEqual(t, giftReconcileTestCount(giftCheckoutReconcileResultRefunded)-refundedBefore, float64(3))
+		connect.AssertEqual(t, giftReconcileTestCount(giftCheckoutReconcileResultDisputed)-disputedBefore, float64(0))
 
 		// recorded: not read again; the errors are
 		result = giftReconcileTestRun(t, ctx, false)
@@ -808,5 +826,59 @@ func TestPaymentReconcileGiftCheckoutUnknownSessionBoundedRetry(t *testing.T) {
 		connect.AssertEqual(t, result.Errors, 0)
 		connect.AssertEqual(t, result.Credited, 1)
 		connect.AssertEqual(t, model.GetGiftOrder(ctx, order.GiftOrderId).Status, model.GiftOrderStatusPaid)
+	})
+}
+
+// A pending order whose paid charge is disputed: the dispute decides, not
+// the flag, which stays on a charge whose dispute was an inquiry or was won.
+// While the dispute holds the funds the order is not fulfilled and nothing
+// settles it, so the next run reads it again; once the dispute is won, that
+// run fulfils it. An inquiry's order is fulfilled at once.
+func TestPaymentReconcileGiftCheckoutDisputedChargeFollowsItsDispute(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer disableAllReconcileStores(t)()
+		env := newGiftReconcileTest(t)
+		disputedBefore := giftReconcileTestCount(giftCheckoutReconcileResultDisputed)
+
+		held := giftReconcileTestOrder(t, ctx, "cs_giftrec_dispute_held", 2, time.Hour)
+		heldSession := giftReconcileTestSession(held, "complete", "paid")
+		giftReconcileTestCharge(heldSession)["disputed"] = true
+		env.setCheckoutSession(held.StripeSessionId, heldSession)
+		inquiry := giftReconcileTestOrder(t, ctx, "cs_giftrec_dispute_inquiry", 1, 2*time.Hour)
+		inquirySession := giftReconcileTestSession(inquiry, "complete", "paid")
+		giftReconcileTestCharge(inquirySession)["disputed"] = true
+		env.setCheckoutSession(inquiry.StripeSessionId, inquirySession)
+
+		heldChargeId := "ch_" + held.StripeSessionId
+		heldDispute := map[string]any{"id": "dp_giftrec_dispute_held", "charge": heldChargeId, "amount": held.TotalCents, "status": "needs_response"}
+		env.disputes = []map[string]any{
+			heldDispute,
+			{"id": "dp_giftrec_dispute_inquiry", "charge": "ch_" + inquiry.StripeSessionId, "amount": inquiry.TotalCents, "status": "warning_needs_response"},
+		}
+		// the refund leg claws back the held dispute as its webhook would: its
+		// charge and the session its payment intent finds name the order,
+		// whose missing codes it cannot void
+		env.charges[heldChargeId] = map[string]any{"id": heldChargeId, "payment_intent": "pi_" + held.StripeSessionId, "amount": held.TotalCents}
+		env.checkoutResponse = map[string]any{"data": []any{map[string]any{"id": held.StripeSessionId}}, "has_more": false}
+
+		result := giftReconcileTestRun(t, ctx, false)
+		connect.AssertEqual(t, result.Errors, 0)
+		connect.AssertEqual(t, model.GetGiftOrder(ctx, held.GiftOrderId).Status, model.GiftOrderStatusPending)
+		connect.AssertEqual(t, giftPurchaseTestCodeCount(t, ctx, held.GiftOrderId), 0)
+		for _, action := range []string{model.PaymentReconcileActionDisputed, model.PaymentReconcileActionRefunded} {
+			connect.AssertEqual(t, countPaymentReconciliationEventRows(t, ctx, model.SubscriptionMarketStripe, action, held.StripeSessionId), 0)
+		}
+		connect.AssertEqual(t, giftReconcileTestCount(giftCheckoutReconcileResultDisputed)-disputedBefore, float64(1))
+		connect.AssertEqual(t, model.GetGiftOrder(ctx, inquiry.GiftOrderId).Status, model.GiftOrderStatusPaid)
+		connect.AssertEqual(t, giftPurchaseTestCodeCount(t, ctx, inquiry.GiftOrderId), 1)
+
+		heldDispute["status"] = "won"
+		result = giftReconcileTestRun(t, ctx, false)
+		connect.AssertEqual(t, result.Errors, 0)
+		connect.AssertEqual(t, model.GetGiftOrder(ctx, held.GiftOrderId).Status, model.GiftOrderStatusPaid)
+		connect.AssertEqual(t, giftPurchaseTestCodeCount(t, ctx, held.GiftOrderId), 2)
+		credited := giftReconcileTestEvents(ctx, result.RunId, model.SubscriptionMarketStripe, model.PaymentReconcileActionCredited, held.StripeSessionId)
+		connect.AssertEqual(t, len(credited), 1)
 	})
 }

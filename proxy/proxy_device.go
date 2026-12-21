@@ -38,6 +38,7 @@ func DefaultProxyDeviceManagerSettings() *ProxyDeviceManagerSettings {
 		CreationFailureSweepMinEntries: 1024,
 		NetworkBanTryCount:             5,
 		NetworkBanRetryTimeout:         5 * time.Second,
+		NetworkBanWarning:              model.DefaultNetworkBanWarningSettings(),
 		UnusedReopen:                   DefaultUnusedReopenSettings(),
 		WindowClientStats:              defaultWindowClientStats,
 		DisableStrictWindowHandover:    !proxyWindowStrictHandoverFromConfig(),
@@ -160,11 +161,15 @@ type ProxyDeviceManagerSettings struct {
 	// Initial failure-count threshold for expiry sweeps; later sweeps follow
 	// map growth. Nonpositive starts at one entry.
 	CreationFailureSweepMinEntries int
-	// A hosted device that sends to SMTP's port 25 bans its network
-	// (proxy_device_ban.go). A failed ban record is tried this many times in
-	// all, NetworkBanRetryTimeout apart. Nonpositive tries once.
+	// A hosted device that sends to SMTP's port 25 warns its network, and
+	// bans it on a repeat (proxy_device_ban.go). A failed record is tried this
+	// many times in all, NetworkBanRetryTimeout apart. Nonpositive tries once.
 	NetworkBanTryCount     int
 	NetworkBanRetryTimeout time.Duration
+	// The windows of a network's warning
+	// (model.NetworkBanWarningSettings): its fix window, in which a repeat
+	// changes nothing, and its end, after which a repeat warns again.
+	NetworkBanWarning *model.NetworkBanWarningSettings
 	// Holds a client's opens that would build a device for a proxy whose last
 	// devices closed idle without carrying user traffic
 	// (proxy_device_unused_reopen.go). The zero value holds none.
@@ -278,6 +283,10 @@ type ProxyDeviceManager struct {
 	// manager context because its result is shared by independent callers.
 	proxyDeviceConfigReader func(context.Context, server.Id) *model.ProxyDeviceConfig
 	proxyFeatureReader      func(context.Context, server.Id, string) bool
+	// Whether the provider liveness lease knows a pinned proxy's provider
+	// offline (proxy_device_pinned_exit.go): model.ProviderLivenessOffline in
+	// production.
+	pinnedExitOfflineReader func(context.Context, server.Id) (bool, error)
 	// Notes a Pro feature use, in process only: settings.FeatureUses, or nil
 	// for a manager without an owner.
 	featureUseNoter func(proxyId server.Id, feature string, useTime time.Time)
@@ -327,6 +336,10 @@ type ProxyDeviceManager struct {
 	clientDevices map[server.Id]map[server.Id]*ProxyDevice
 	// closes the devices of removed clients; nil without settings.ClientRemoved
 	clientRemoved *clientRemovedSubscriber
+	// what else a client's removal ends on this process, beside its installed
+	// devices (the OpenVPN bridge's sessions; proxy_client_removed.go)
+	clientRemovedHoldersLock sync.Mutex
+	clientRemovedHolders     []clientRemovedHolder
 
 	// Each proxy id's last failed device creation, held for the configured
 	// cooldown so a failing id cannot re-run its setup on
@@ -359,7 +372,10 @@ type proxyLockEntry struct {
 	// hit the db on every attempt.
 	found       bool
 	lockSubnets []netip.Prefix
-	expiry      time.Time
+	// the one provider the proxy is pinned to, or nil
+	// (proxy_device_pinned_exit.go)
+	pinnedExitClientId *server.Id
+	expiry             time.Time
 }
 
 func NewProxyDeviceManagerWithDefaults(ctx context.Context) *ProxyDeviceManager {
@@ -403,6 +419,7 @@ func NewProxyDeviceManager(ctx context.Context, settings *ProxyDeviceManagerSett
 	manager.buildLogf = glog.Infof
 	manager.proxyDeviceConfigReader = model.GetProxyDeviceConfigForAdmission
 	manager.proxyFeatureReader = model.ProxyFeatureAllowedForAdmission
+	manager.pinnedExitOfflineReader = model.ProviderLivenessOffline
 	if settings.FeatureUses != nil {
 		manager.featureUseNoter = settings.FeatureUses.Note
 	}
@@ -552,6 +569,13 @@ func (self *ProxyDeviceManager) proxyDeviceOpenOrOpening(proxyId server.Id) bool
 func (self *ProxyDeviceManager) openProxyDevice(ctx context.Context, proxyId server.Id, cancellableCreator bool) (*ProxyDevice, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	// a client's open of a proxy pinned to one provider that is offline is
+	// refused before any device or lock (proxy_device_pinned_exit.go)
+	if unusedReopenHeldPath(proxyDeviceCallerFromContext(ctx).path) {
+		if err := self.checkPinnedExit(ctx, proxyId); err != nil {
+			return nil, err
+		}
 	}
 	self.lifecycleLock.Lock()
 	if self.closed {
@@ -1043,6 +1067,7 @@ func (self *ProxyDeviceManager) proxyLock(ctx context.Context, proxyId server.Id
 	}
 	if proxyDeviceConfig != nil {
 		entry.lockSubnets = proxyDeviceConfig.LockSubnets
+		entry.pinnedExitClientId = pinnedExitClientId(proxyDeviceConfig)
 	}
 	if self.settings.ProxyLockCacheTtl <= 0 || self.settings.ProxyLockCacheMaxEntries <= 0 {
 		return entry
@@ -1496,25 +1521,16 @@ type ProxyDevice struct {
 	receive        chan []byte
 	receiveAddr    netip.Addr
 
-	// WireGuard source NAT (threat model §9.4). A wg peer's tunnel address is
-	// allocated from a durable pool and written into its config, so it is
-	// stable across sessions AND identical at every provider in the peer's
-	// window -- which lets colluding providers tell that those flows belong to
-	// one client. natAddr is a per-device address from the same 169.254/16 pool
-	// the app path's tun uses; egress packets are rewritten to it and return
-	// packets are rewritten back. Taken once at construction and returned on
-	// close after device callbacks join. Like the app path's tun address, it is
-	// per session and never persisted.
-	// The value stays immutable after construction, even after its lease is returned.
-	//
-	// Invalid when no address was available, which disables the rewrite rather
-	// than dropping traffic: the fallback is the pre-NAT behavior, not an
-	// outage.
-	natAddr netip.Addr
-	// natClientAddr is the peer's own tunnel address, learned from
-	// SetReceiveForAddress. Invalid until a wg peer attaches, which is what
-	// leaves the HTTP and SOCKS paths (no wg address) untouched.
-	natClientAddr netip.Addr
+	// The device's tunnel nat shows the providers of its window an entry of
+	// connect's reserved list where the hosted tun's address and a WireGuard
+	// peer's address would be (proxy_device_tunnel_nat.go).
+	// tunTunnelNatUnmap releases the tun's mapping, made at construction
+	// before the tun's first packet. Set once; nil for none.
+	tunTunnelNatUnmap func()
+	// peerTunnelNatUnmaps releases the mapping of each address a WireGuard
+	// peer attached at, made before the peer's first packet and held until
+	// Close. Guarded by stateLock.
+	peerTunnelNatUnmaps map[netip.Addr]func()
 
 	// Nil in production. Ownership tests replace the final asynchronous sends
 	// while retaining the same borrowed-to-owned copy boundary.
@@ -1530,6 +1546,8 @@ type ProxyDevice struct {
 	runForTest func()
 	// Replaces the dial through the private Tun for a device with no Tun.
 	dialForTest func(ctx context.Context, network string, addr string) (net.Conn, error)
+	// Replaces DeviceLocal.MapTunnelNatAddresses for a peer's mapping.
+	mapTunnelNatAddressesForTest func(localAddresses []netip.Addr) (unmap func(), err error)
 
 	// The throughput share of a unique-exit proxy (proxy_unique_exit.go); nil
 	// for every other device. Set once at construction.
@@ -1589,8 +1607,8 @@ func NewProxyDevice(
 	// device holds for its shorter hold and builds its smaller windows
 	freePlan := !localControl.Pro()
 	deviceLocalSettings := newProxyDeviceLocalSettings(ctx, proxyDeviceConfig, settings, freePlan)
-	// a refused packet to SMTP's port 25 bans the proxy's network, with
-	// nothing of the packet (proxy_device_ban.go)
+	// a refused packet to SMTP's port 25 warns the proxy's network, and bans
+	// it on a repeat, with nothing of the packet (proxy_device_ban.go)
 	if attempt := settings.hostedSmtpAttempt; attempt != nil {
 		clientId := proxyDeviceConfig.ClientId
 		deviceLocalSettings.HostedSmtpAttempt = func() {
@@ -1601,11 +1619,8 @@ func NewProxyDevice(
 	deviceLocalSettings.ClientControl = localControl
 	deviceLocalSettings.ProviderDiscovery = localControl
 	deviceLocalSettings.LocalApi = localControl
-	// the windows read the device's own record of user traffic, which the tun's
-	// upkeep (the DoH keepalive pings it sends through the device) never
-	// refreshes; until the device exists they read as active
 	var activityDevice atomic.Pointer[ProxyDevice]
-	deviceLocalSettings.UserActivitySince = proxyDeviceUserActivitySince(&activityDevice)
+	setProxyDeviceWindowActivity(deviceLocalSettings, &activityDevice)
 	// until the device can route, its window clients may take the manager's
 	// reserved registrations (proxy_device_route_priority.go)
 	localControl.SetRoutable(proxyDeviceRoutable(&activityDevice))
@@ -1698,6 +1713,15 @@ func NewProxyDevice(
 		_ = deviceLocal.CloseAndWait(context.Background())
 		return nil, err
 	}
+	// before Run reads the tun's first packet (proxy_device_tunnel_nat.go)
+	tunTunnelNatUnmap, err := deviceLocal.MapTunnelNatAddresses(tun.LocalAddresses())
+	if err != nil {
+		// release in the same order as `Close`
+		cancel()
+		_ = deviceLocal.CloseAndWait(context.Background())
+		_ = tun.Close()
+		return nil, err
+	}
 
 	// the hosted rpc listener lets a DeviceRemote (e.g. a browser over the
 	// platform websocket) control this device. It is fed by the resident
@@ -1726,12 +1750,7 @@ func NewProxyDevice(
 		receiveMonitor:          connect.NewMonitor(),
 		rpcListener:             rpcListener,
 		deviceGeneration:        deviceGeneration,
-	}
-	// One NAT address per device, held for its lifetime (see natAddr).
-	if natAddr, ok := connect.TakeLocalIpv4Address(); ok {
-		proxyDevice.natAddr = natAddr
-	} else {
-		glog.Infof("[pd]no local nat address available; wg source is not rewritten\n")
+		tunTunnelNatUnmap:       tunTunnelNatUnmap,
 	}
 	proxyDevice.lastActivityNanos.Store(time.Now().UnixNano())
 	activityDevice.Store(proxyDevice)
@@ -1866,18 +1885,20 @@ func newProxyDeviceLocalSettings(
 	// (owner, 2026-11-13: "hosted proxies should use main window as the
 	// limited window, so that dualproto and dualstack requirements are not
 	// applied on the main window for hosted proxies, and there is no need for
-	// a separate limited window"). They take the providers that carry udp
-	// first (dualproto), and tcp providers only as overflow, where the
-	// dualproto ones cannot fill the window, so the window is never short (the
-	// owner, 2026-12-07: a socks proxy selects devices that support udp by
-	// default). A SOCKS or WireGuard client's udp races only the exits that
-	// carry it: with every provider in one pool by rank alone (protocol any), a
-	// window could hold only tcp exits, and the first udp flow failed before a
-	// dualproto exit was swapped in. Apps and iOS, which share the low-memory
+	// a separate limited window"). They take every provider in one pool by
+	// rank alone (protocol any), so a tcp flow races the best ranked
+	// providers whatever they carry (FP2-PROTOCOL.md D14.2). The window a udp
+	// flow asks first (quality in auto) keeps one provider that carries udp
+	// from its first fill on (connect udpLeadWindow), so a SOCKS or WireGuard
+	// client's first udp flow has an exit (the owner, 2026-12-07: a socks
+	// proxy selects devices that support udp by default). Asking for
+	// dualproto instead (D14.1) took from tcp flows the tcp-only providers,
+	// about four in ten of the candidates rank alone gives hosted windows, and
+	// slowed hosted connection setup. Apps and iOS, which share the low-memory
 	// profile, keep connect's dualstack and dualproto windows.
 	deviceLocalSettings.NormalWindowSelectors = &connect.ProviderSelectors{
 		Ip:       connect.ProviderIpCapabilityIpv4,
-		Protocol: connect.ProviderProtocolCapabilityDualproto,
+		Protocol: connect.ProviderProtocolCapabilityAny,
 	}
 	deviceLocalSettings.DisableLimitedWindow = true
 	// a free device's windows hold FreeQualityWindowSize and
@@ -2034,7 +2055,10 @@ func (self *ProxyDevice) Run() {
 // the private gVisor Tun used by HTTP and SOCKS. The old global mode switch
 // could only serve one of those paths at a time: any overlapping Tun dial
 // silently stole every WireGuard return packet, while late Tun packets were
-// handed to WireGuard. Destination demultiplexing keeps all paths live.
+// handed to WireGuard. Destination demultiplexing keeps all paths live. The
+// device's tunnel nat has already restored each return to the address its flow
+// left from (proxy_device_tunnel_nat.go), so a return to the peer carries the
+// peer's own address.
 //
 // Only a delivery to the WireGuard peer is activity (deliverWireGuardReturn).
 // A return to the tun counts when a relay connection reads it, or not at all
@@ -2043,7 +2067,7 @@ func (self *ProxyDevice) deliverReturnPackets(packets [][]byte) {
 	if self.isDone() {
 		return
 	}
-	receive, receiveAddr, natClientAddr, receiveNotify := self.receiveWithNotifyNat()
+	receive, receiveAddr, receiveNotify := self.receiveWithNotify()
 	if receive == nil {
 		_, _ = self.tun.WriteBatch(packets)
 		return
@@ -2075,16 +2099,8 @@ func (self *ProxyDevice) deliverReturnPackets(packets [][]byte) {
 		if !proxyPacketMatchesReceiveAddress(packet, receiveAddr) {
 			continue
 		}
-		if !self.policeUniqueExitPacket("destination_to_client", len(packet)) {
-			observeWireGuardPacket("destination_to_client", "dropped", len(packet))
-			continue
-		}
-		// Restore the peer's own address before it reaches WireGuard. The
-		// packet is this batch's borrowed buffer and is about to be shared
-		// read-only, so the rewrite happens here, after the partition has
-		// finished reading destinations and before anything takes a reference.
-		if !self.natRewriteReturn(packet, natClientAddr) {
-			observeWireGuardPacket("destination_to_client", "dropped", len(packet))
+		if allowed, reason := self.policeUniqueExitPacket("destination_to_client", len(packet)); !allowed {
+			observeWireGuardDrop("destination_to_client", reason, len(packet))
 			continue
 		}
 		// an exit's syn-ack announces its own packetizer's mss; the peer must
@@ -2110,11 +2126,11 @@ func (self *ProxyDevice) deliverWireGuardReturn(receive chan []byte, receiveNoti
 	select {
 	case <-self.ctx.Done():
 		connect.MessagePoolReturn(sharedPacket)
-		observeWireGuardPacket("destination_to_client", "dropped", len(packet))
+		observeWireGuardDrop("destination_to_client", wireGuardDropDeviceDone, len(packet))
 		return false
 	case <-receiveNotify:
 		connect.MessagePoolReturn(sharedPacket)
-		observeWireGuardPacket("destination_to_client", "dropped", len(packet))
+		observeWireGuardDrop("destination_to_client", wireGuardDropReturnClosed, len(packet))
 		return false
 	case receive <- sharedPacket:
 		self.UpdateActivity()
@@ -2133,11 +2149,11 @@ func (self *ProxyDevice) deliverWireGuardReturn(receive chan []byte, receiveNoti
 	select {
 	case <-self.ctx.Done():
 		connect.MessagePoolReturn(sharedPacket)
-		observeWireGuardPacket("destination_to_client", "dropped", len(packet))
+		observeWireGuardDrop("destination_to_client", wireGuardDropDeviceDone, len(packet))
 		return false
 	case <-receiveNotify:
 		connect.MessagePoolReturn(sharedPacket)
-		observeWireGuardPacket("destination_to_client", "dropped", len(packet))
+		observeWireGuardDrop("destination_to_client", wireGuardDropReturnClosed, len(packet))
 		return false
 	case receive <- sharedPacket:
 		self.UpdateActivity()
@@ -2148,22 +2164,16 @@ func (self *ProxyDevice) deliverWireGuardReturn(receive chan []byte, receiveNoti
 
 func (self *ProxyDevice) Send(packet []byte) bool {
 	if !self.UpdateActivity() {
-		observeWireGuardPacket("client_to_destination", "dropped", len(packet))
+		observeWireGuardDrop("client_to_destination", wireGuardDropDeviceDone, len(packet))
 		return false
 	}
-	if !self.policeUniqueExitPacket("client_to_destination", len(packet)) {
-		observeWireGuardPacket("client_to_destination", "dropped", len(packet))
+	if allowed, reason := self.policeUniqueExitPacket("client_to_destination", len(packet)); !allowed {
+		observeWireGuardDrop("client_to_destination", reason, len(packet))
 		return false
 	}
+	// the device's tunnel nat sends the packet from the entry the peer's
+	// attachment mapped (proxy_device_tunnel_nat.go)
 	ownedPacket := connect.MessagePoolCopy(packet)
-	// Rewrite the owned copy, never the borrowed input. A refusal drops rather
-	// than forwards: emitting the peer's tunnel address to a provider is the
-	// linkability this removes (threat model §9.4).
-	if !self.natRewriteEgress(ownedPacket) {
-		connect.MessagePoolReturn(ownedPacket)
-		observeWireGuardPacket("client_to_destination", "dropped", len(packet))
-		return false
-	}
 	// the peer's syn announces its own interface's mss; the exit must return
 	// no segment larger than the tunnel carries (wg_mss_clamp.go)
 	clampTcpMss(ownedPacket, self.wireGuardMssCap())
@@ -2186,7 +2196,7 @@ func (self *ProxyDevice) Send(packet []byte) bool {
 		return true
 	}
 	connect.MessagePoolReturn(ownedPacket)
-	observeWireGuardPacket("client_to_destination", "dropped", len(packet))
+	observeWireGuardDrop("client_to_destination", wireGuardDropNotSent, len(packet))
 	return false
 }
 
@@ -2194,7 +2204,7 @@ func (self *ProxyDevice) Send(packet []byte) bool {
 // handing it to the asynchronous DeviceLocal group path.
 func (self *ProxyDevice) SendBorrowedBatch(packets [][]byte, offset int) int {
 	if !self.UpdateActivity() {
-		observeWireGuardPackets("client_to_destination", "dropped", packets, offset)
+		observeWireGuardDrops("client_to_destination", wireGuardDropDeviceDone, packets, offset)
 		return 0
 	}
 	if self.uniqueExitShare != nil {
@@ -2205,30 +2215,24 @@ func (self *ProxyDevice) SendBorrowedBatch(packets [][]byte, offset int) int {
 		for _, packet := range packets {
 			byteCount += max(0, len(packet)-offset)
 		}
-		if !self.policeUniqueExitPacket("client_to_destination", byteCount) {
-			observeWireGuardPackets("client_to_destination", "dropped", packets, offset)
+		if allowed, reason := self.policeUniqueExitPackets("client_to_destination", len(packets), byteCount); !allowed {
+			observeWireGuardDrops("client_to_destination", reason, packets, offset)
 			return len(packets)
 		}
 	}
 	// The owned copies stay 1:1 with the input, because the count returned
-	// below is a PREFIX of the caller's packets. A packet the rewrite cannot
-	// repair therefore ends the batch instead of being skipped over: skipping
-	// would shift every later index and silently mis-report which of the
-	// caller's packets were consumed. The remainder is reported not-sent and
-	// the caller re-offers it.
+	// below is a PREFIX of the caller's packets. The device's tunnel nat sends
+	// each from the entry the peer's attachment mapped
+	// (proxy_device_tunnel_nat.go).
 	ownedPackets := make([][]byte, 0, len(packets))
 	mssCap := self.wireGuardMssCap()
 	for _, packet := range packets {
 		ownedPacket := connect.MessagePoolCopy(packet[offset:])
-		if !self.natRewriteEgress(ownedPacket) {
-			connect.MessagePoolReturn(ownedPacket)
-			break
-		}
 		clampTcpMss(ownedPacket, mssCap)
 		ownedPackets = append(ownedPackets, ownedPacket)
 	}
 	if len(ownedPackets) == 0 {
-		observeWireGuardPackets("client_to_destination", "dropped", packets, offset)
+		observeWireGuardDrops("client_to_destination", wireGuardDropNotSent, packets, offset)
 		return 0
 	}
 	recorder := self.flowTrace.Load()
@@ -2248,7 +2252,7 @@ func (self *ProxyDevice) SendBorrowedBatch(packets [][]byte, offset int) int {
 			connect.MessagePoolReturn(ownedPacket)
 		}
 		observeWireGuardPackets("client_to_destination", "delivered", packets[:sentPacketCount], offset)
-		observeWireGuardPackets("client_to_destination", "dropped", packets[sentPacketCount:], offset)
+		observeWireGuardDrops("client_to_destination", wireGuardDropNotSent, packets[sentPacketCount:], offset)
 		return sentPacketCount
 	}
 	// DeviceLocal's batch contract consumes every pooled packet, including
@@ -2258,7 +2262,7 @@ func (self *ProxyDevice) SendBorrowedBatch(packets [][]byte, offset int) int {
 		recorder.CompleteDnsBatch(dnsEvents, sentPacketCount, len(ownedPackets))
 	}
 	observeWireGuardPackets("client_to_destination", "delivered", packets[:sentPacketCount], offset)
-	observeWireGuardPackets("client_to_destination", "dropped", packets[sentPacketCount:], offset)
+	observeWireGuardDrops("client_to_destination", wireGuardDropNotSent, packets[sentPacketCount:], offset)
 	return sentPacketCount
 }
 
@@ -2268,7 +2272,9 @@ func (self *ProxyDevice) SetReceive(receive chan []byte) {
 
 // SetReceiveForAddress routes return packets for one WireGuard client address
 // to receive without disabling the Tun return path. An invalid address retains
-// SetReceive's legacy all-packets behavior for non-address-aware callers.
+// SetReceive's legacy all-packets behavior for non-address-aware callers. A
+// valid address is mapped through the device's tunnel nat before this returns,
+// and so before the peer's sender sends from it (proxy_device_tunnel_nat.go).
 func (self *ProxyDevice) SetReceiveForAddress(receiveAddr netip.Addr, receive chan []byte) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -2279,87 +2285,21 @@ func (self *ProxyDevice) SetReceiveForAddress(receiveAddr netip.Addr, receive ch
 		// already attached; avoid monitor churn / waking the receive callback
 		return
 	}
+	if receiveAddr.IsValid() {
+		self.mapPeerTunnelNatAddressWithLock(receiveAddr)
+	}
 	self.receiveMonitor.NotifyAll()
 	self.receive = receive
 	self.receiveAddr = receiveAddr
-	// The wg peer's own address, which egress packets are rewritten FROM and
-	// return packets are rewritten back TO. HTTP and SOCKS attach no address,
-	// so they leave this invalid and the rewrite never engages for them.
-	self.natClientAddr = receiveAddr
 	self.receiveNotify = self.receiveMonitor.NotifyChannel()
 }
 
-// natActiveWithLock reports whether the source rewrite is engaged: a wg peer is
-// attached and this device holds a NAT address. Callers hold stateLock.
-func (self *ProxyDevice) natActiveWithLock() bool {
-	return self.natAddr.IsValid() && self.natClientAddr.IsValid()
-}
-
-// natAddrs snapshots the rewrite pair. The wg send path runs per packet and
-// must not hold stateLock across a send, so it reads the pair once.
-func (self *ProxyDevice) natAddrs() (natAddr netip.Addr, clientAddr netip.Addr, active bool) {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	return self.natAddr, self.natClientAddr, self.natActiveWithLock()
-}
-
-// natRewriteEgress substitutes the NAT address for the peer's tunnel address on
-// a packet leaving for a provider. Reports whether the packet may be sent:
-// false means the rewrite could not be completed and the packet must be
-// dropped rather than forwarded with the peer's address on it, which is the
-// linkability this exists to remove.
-func (self *ProxyDevice) natRewriteEgress(packet []byte) bool {
-	natAddr, clientAddr, active := self.natAddrs()
-	if !active {
-		return true
-	}
-	// only the attached peer's own traffic is rewritten; anything else on this
-	// device is left exactly as it was
-	source, ok := netip.AddrFromSlice(packetIpv4Source(packet))
-	if !ok || source != clientAddr {
-		return true
-	}
-	return connect.RewriteIpv4Source(packet, natAddr)
-}
-
-// natRewriteReturn restores the peer's tunnel address on a return packet, which
-// the provider addressed to the NAT address. Reports whether the packet may be
-// delivered.
-func (self *ProxyDevice) natRewriteReturn(packet []byte, clientAddr netip.Addr) bool {
-	if !clientAddr.IsValid() {
-		return true
-	}
-	return connect.RewriteIpv4Destination(packet, clientAddr)
-}
-
-// packetIpv4Source returns the source field of an IPv4 packet, or nil. Kept
-// allocation-free: it runs once per egress packet.
-func packetIpv4Source(packet []byte) []byte {
-	if len(packet) < 20 || packet[0]>>4 != 4 {
-		return nil
-	}
-	return packet[12:16]
-}
-
-// receiveWithNotify returns the attachment plus the address return packets are
-// MATCHED on. With the rewrite engaged that is the NAT address, because that is
-// what the provider addressed them to; the peer's own address is returned
-// separately so the match can be undone before delivery.
+// receiveWithNotify returns the attachment and the address return packets are
+// matched on: the peer's own, to which the device's tunnel nat restores them.
 func (self *ProxyDevice) receiveWithNotify() (chan []byte, netip.Addr, chan struct{}) {
-	receive, matchAddr, _, receiveNotify := self.receiveWithNotifyNat()
-	return receive, matchAddr, receiveNotify
-}
-
-func (self *ProxyDevice) receiveWithNotifyNat() (chan []byte, netip.Addr, netip.Addr, chan struct{}) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	matchAddr := self.receiveAddr
-	clientAddr := netip.Addr{}
-	if self.natActiveWithLock() {
-		matchAddr = self.natAddr
-		clientAddr = self.natClientAddr
-	}
-	return self.receive, matchAddr, clientAddr, self.receiveNotify
+	return self.receive, self.receiveAddr, self.receiveNotify
 }
 
 // proxyPacketMatchesReceiveAddress is allocation-free because it runs once per
@@ -2601,10 +2541,11 @@ func (self *ProxyDevice) Active() bool {
 }
 
 // UpdateActivity records user traffic, holding the device against the idle
-// reaper for its hold (usedIdleTimeout) from now on. The first traffic after a gap
-// of proxyDeviceActivityWakeGap also wakes any window that waits for a user
-// (connect NoteUserActivity), so a window whose refill the idle hold kept
-// refills at once. False once the device is done.
+// reaper for its hold (usedIdleTimeout) from now on. The device's first
+// traffic, and the first traffic after a gap of proxyDeviceActivityWakeGap,
+// also wake any window that waits for a user (connect NoteUserActivity), so a
+// window the cold hold kept at one exit, or whose refill the idle hold kept,
+// expands at once. False once the device is done.
 func (self *ProxyDevice) UpdateActivity() bool {
 	return self.recordActivity(true)
 }
@@ -2626,24 +2567,28 @@ func (self *ProxyDevice) recordActivity(userTraffic bool) bool {
 	case <-self.ctx.Done():
 		return false
 	default:
+		firstTraffic := false
 		if userTraffic && !self.carriedTraffic.Load() && self.carriedTraffic.CompareAndSwap(false, true) {
+			firstTraffic = true
 			if self.firstTraffic != nil {
 				self.firstTraffic()
 			}
 		}
 		nowNanos := time.Now().UnixNano()
 		previousNanos := self.lastActivityNanos.Swap(nowNanos)
-		if proxyDeviceActivityWakesWindows(previousNanos, nowNanos) && self.deviceLocal != nil {
+		if proxyDeviceActivityWakesWindows(previousNanos, nowNanos, firstTraffic) && self.deviceLocal != nil {
 			self.deviceLocal.NoteUserActivity()
 		}
 		return true
 	}
 }
 
-// Whether activity at `nowNanos`, after the previous at `previousNanos`, ends a
-// gap long enough that a window may be waiting for it.
-func proxyDeviceActivityWakesWindows(previousNanos int64, nowNanos int64) bool {
-	return int64(proxyDeviceActivityWakeGap) <= nowNanos-previousNanos
+// Whether activity at `nowNanos`, after the previous at `previousNanos`, may
+// end a window's wait: it is the device's first user traffic, which the cold
+// hold waits for however soon it follows the open that built the device, or it
+// ends a gap long enough that a window may be waiting for it.
+func proxyDeviceActivityWakesWindows(previousNanos int64, nowNanos int64, firstTraffic bool) bool {
+	return firstTraffic || int64(proxyDeviceActivityWakeGap) <= nowNanos-previousNanos
 }
 
 // Whether the device had activity, user traffic or an open, at or after `since`.
@@ -2659,6 +2604,32 @@ func proxyDeviceUserActivitySince(activityDevice *atomic.Pointer[ProxyDevice]) f
 	return func(since time.Time) bool {
 		device := activityDevice.Load()
 		return device == nil || device.userActivitySince(since)
+	}
+}
+
+// Points the windows of the device in `activityDevice` at its own records:
+//   - of user activity, which the tun's upkeep (the DoH keepalive pings it
+//     sends through the device) never refreshes; until the device exists they
+//     read as active;
+//   - of whether it has carried user traffic, which its opens do not set:
+//     until it has, its windows hold one exit between them (connect's cold
+//     hold), so a device opened and never used builds one window client and
+//     its contracts instead of every exit of its windows (server
+//     docs/DB-GROWTH-1217.md, L1). Its first traffic expands them at once
+//     (recordActivity).
+func setProxyDeviceWindowActivity(deviceLocalSettings *sdk.DeviceLocalSettings, activityDevice *atomic.Pointer[ProxyDevice]) {
+	deviceLocalSettings.UserActivitySince = proxyDeviceUserActivitySince(activityDevice)
+	deviceLocalSettings.UserTrafficCarried = proxyDeviceUserTrafficCarried(activityDevice)
+}
+
+// The windows' read of whether the device in `activityDevice` has carried
+// user traffic since it opened, for the cold hold. Opens are not traffic.
+// Before the device is stored, while it is being created, it has carried
+// none, so its windows form cold.
+func proxyDeviceUserTrafficCarried(activityDevice *atomic.Pointer[ProxyDevice]) func() bool {
+	return func() bool {
+		device := activityDevice.Load()
+		return device != nil && device.carriedTraffic.Load()
 	}
 }
 
@@ -2749,7 +2720,8 @@ func (self *ProxyDevice) Cancel() {
 }
 
 // Called by the owner, never from a receive callback: cancellation stops new
-// traffic, then joins finish before the immutable NAT lease returns exactly once.
+// traffic, then joins finish before the tunnel nat mappings are released
+// exactly once.
 func (self *ProxyDevice) Close() error {
 	self.closeOnce.Do(func() {
 		if self.cancel != nil {
@@ -2774,9 +2746,7 @@ func (self *ProxyDevice) Close() error {
 		if self.tun != nil {
 			self.closeErr = self.tun.Close()
 		}
-		if self.natAddr.IsValid() {
-			connect.ReturnLocalIpv4Address(self.natAddr)
-		}
+		self.unmapTunnelNatAddresses()
 	})
 	return self.closeErr
 }

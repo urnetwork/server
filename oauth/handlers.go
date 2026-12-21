@@ -62,6 +62,9 @@ func writeGrantError(w http.ResponseWriter, err error) {
 		writeOauthError(w, http.StatusBadRequest, "invalid_request", "The request is malformed.")
 	case errors.Is(err, ErrInvalidRedirect):
 		writeOauthError(w, http.StatusBadRequest, "invalid_request", "The redirect_uri is not registered for this client.")
+	case errors.Is(err, ErrCimdFetchLimited):
+		w.Header().Set("Retry-After", cimdFetchRetryAfterSeconds())
+		writeOauthError(w, http.StatusTooManyRequests, "temporarily_unavailable", "Too many client lookups. Try again later.")
 	case errors.Is(err, ErrUnknownClient), errors.Is(err, ErrInvalidClientMeta):
 		writeOauthError(w, http.StatusBadRequest, "invalid_client", "The client could not be resolved.")
 	case errors.Is(err, ErrPkceFailed), errors.Is(err, ErrInvalidCode),
@@ -98,20 +101,47 @@ func TokenHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	clientId := r.PostFormValue("client_id")
-	if clientId == "" {
-		writeOauthError(w, http.StatusBadRequest, "invalid_client", "client_id is required.")
+	grantType := r.PostFormValue("grant_type")
+	// rfc 6749 5.2: a request that leaves out a required parameter is
+	// invalid_request; unsupported_grant_type names a grant type this server
+	// does not support
+	if grantType == "" {
+		writeOauthError(w, http.StatusBadRequest, "invalid_request", "grant_type is required.")
 		return
 	}
 
-	switch r.PostFormValue("grant_type") {
+	// an agent key's confidential client (agent_client_credentials.go)
+	if grantType == GrantTypeClientCredentials {
+		AgentClientCredentialsHandler(w, r)
+		return
+	}
+
+	// a public client is identified by client_id; a confidential one must
+	// authenticate, by basic or by its secret in the body (client_auth.go).
+	// A metadata document its client id names is fetched for this caller.
+	callerAddress, _ := session.ResolveClientAddress(r)
+	client, err := AuthenticateClient(withCimdFetchCaller(r.Context(), callerAddress), r)
+	if err != nil {
+		glog.Infof("[oauth]token client auth error = %s\n", err)
+		writeClientAuthError(w, err, r.Header.Get("Authorization") != "")
+		return
+	}
+	clientId := client.ClientId
+
+	switch grantType {
 	case "authorization_code":
+		// the network an exact resend must come from to be answered with
+		// the exchange's answer (code_replay.go); unknown on an error, which
+		// answers no resend
+		clientAddress, _ := session.ResolveClientAddress(r)
 		response, err := ExchangeCode(r.Context(), &ExchangeCodeArgs{
-			Code:         r.PostFormValue("code"),
-			ClientId:     clientId,
-			RedirectUri:  r.PostFormValue("redirect_uri"),
-			CodeVerifier: r.PostFormValue("code_verifier"),
-			Resource:     r.PostFormValue("resource"),
+			Code:                r.PostFormValue("code"),
+			ClientId:            clientId,
+			RedirectUri:         r.PostFormValue("redirect_uri"),
+			CodeVerifier:        r.PostFormValue("code_verifier"),
+			Resource:            r.PostFormValue("resource"),
+			ClientAuthenticated: client.Confidential,
+			ClientAddress:       clientAddress,
 		})
 		if err != nil {
 			writeGrantError(w, err)
@@ -120,10 +150,15 @@ func TokenHandler(w http.ResponseWriter, r *http.Request) {
 		writeJson(w, http.StatusOK, response)
 
 	case "refresh_token":
+		// the network an exact resend must come from to be answered with
+		// the rotation's answer (refresh_replay.go); unknown on an error,
+		// which answers no resend
+		clientAddress, _ := session.ResolveClientAddress(r)
 		response, err := Refresh(r.Context(), &RefreshArgs{
-			RefreshToken: r.PostFormValue("refresh_token"),
-			ClientId:     clientId,
-			Scopes:       ParseScope(r.PostFormValue("scope")),
+			RefreshToken:  r.PostFormValue("refresh_token"),
+			ClientId:      clientId,
+			Scopes:        ParseScope(r.PostFormValue("scope")),
+			ClientAddress: clientAddress,
 		})
 		if err != nil {
 			writeGrantError(w, err)
@@ -132,7 +167,7 @@ func TokenHandler(w http.ResponseWriter, r *http.Request) {
 		writeJson(w, http.StatusOK, response)
 
 	default:
-		writeOauthError(w, http.StatusBadRequest, "unsupported_grant_type", "Supported: authorization_code, refresh_token.")
+		writeOauthError(w, http.StatusBadRequest, "unsupported_grant_type", "Supported: authorization_code, refresh_token, client_credentials.")
 	}
 }
 
@@ -160,35 +195,71 @@ func RegisterHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client, err := RegisterClient(clientSession.Ctx, &document)
+	client, secret, err := RegisterClient(clientSession.Ctx, &document)
 	if err != nil {
 		glog.Infof("[oauth]register error = %s\n", err)
-		writeOauthError(w, http.StatusBadRequest, "invalid_client_metadata", "The metadata was rejected.")
+		description := "The metadata was rejected."
+		if errors.Is(err, ErrReservedClientName) {
+			description = "The client_name is reserved for URnetwork's own applications. Register under your application's own name."
+		}
+		writeOauthError(w, http.StatusBadRequest, "invalid_client_metadata", description)
 		return
 	}
 
-	writeJson(w, http.StatusCreated, map[string]any{
-		"client_id":        client.ClientId,
-		"client_name":      client.ClientName,
-		"application_type": client.ApplicationType,
-		"redirect_uris":    client.RedirectUris,
-		"scope":            FormatScope(client.Scopes),
-		// public clients only: there is no secret to return
-		"token_endpoint_auth_method": "none",
-	})
+	tokenEndpointAuthMethod := TokenEndpointAuthNone
+	if client.Confidential() {
+		// echo what the client asked for; both are accepted at the token
+		// endpoint either way
+		tokenEndpointAuthMethod = document.TokenEndpointAuthMethod
+	}
+
+	response := map[string]any{
+		"client_id":                  client.ClientId,
+		"client_id_issued_at":        server.NowUtc().Unix(),
+		"client_name":                client.ClientName,
+		"application_type":           client.ApplicationType,
+		"redirect_uris":              client.RedirectUris,
+		"scope":                      FormatScope(client.Scopes),
+		"grant_types":                []string{"authorization_code", "refresh_token"},
+		"response_types":             []string{"code"},
+		"token_endpoint_auth_method": tokenEndpointAuthMethod,
+	}
+	if secret != "" {
+		// shown once: only its hash is kept
+		response["client_secret"] = secret
+		response["client_secret_expires_at"] = 0
+	}
+	// rfc 7591: the response must not be cached, as it can carry a secret
+	w.Header().Set("Cache-Control", "no-store")
+	writeJson(w, http.StatusCreated, response)
 }
 
-// Token revocation (rfc 7009). Always answers 200: per the rfc, a client must
-// not be able to distinguish an unknown token from a revoked one.
+// Token revocation (rfc 7009). Answers 200 for any token: per the rfc, a
+// client must not be able to distinguish an unknown token from a revoked one.
+// A request without a token is invalid_request (rfc 7009 2.1 requires it).
 func RevokeHandler(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
 		writeOauthError(w, http.StatusBadRequest, "invalid_request", "The form could not be parsed.")
 		return
 	}
-
-	if token := r.PostFormValue("token"); token != "" {
-		RevokeRefreshToken(r.Context(), token)
+	token := r.PostFormValue("token")
+	if token == "" {
+		writeOauthError(w, http.StatusBadRequest, "invalid_request", "token is required.")
+		return
 	}
+
+	// rfc 7009: a confidential client authenticates to revoke. A request
+	// that names no client at all is still served, as before, since a public
+	// client's revocation carries nothing to check.
+	if r.PostFormValue("client_id") != "" || r.Header.Get("Authorization") != "" {
+		callerAddress, _ := session.ResolveClientAddress(r)
+		if _, err := AuthenticateClient(withCimdFetchCaller(r.Context(), callerAddress), r); err != nil {
+			writeClientAuthError(w, err, r.Header.Get("Authorization") != "")
+			return
+		}
+	}
+
+	RevokeRefreshToken(r.Context(), token)
 
 	w.WriteHeader(http.StatusOK)
 }
@@ -260,6 +331,15 @@ type ConsentResult struct {
 	LogoUri     string   `json:"logo_uri,omitempty"`
 	Scopes      []string `json:"scopes"`
 	NetworkName string   `json:"network_name,omitempty"`
+	// how the client was registered (ClientType*), whether URnetwork registered
+	// it itself, and where approving sends the user: the host of an https
+	// redirect, the loopback host of an app on this device, or an app's
+	// private-use scheme (RedirectType*). A third-party client's client_uri
+	// and logo_uri are given only on its redirect's site (client_trust.go).
+	ClientType   string `json:"client_type,omitempty"`
+	Verified     bool   `json:"verified"`
+	RedirectHost string `json:"redirect_host,omitempty"`
+	RedirectType string `json:"redirect_type,omitempty"`
 	// the consent page echoes this as `iss` when the user declines: rfc 9207
 	// requires the parameter on error responses too, and the page has no other
 	// trustworthy source for it
@@ -274,6 +354,12 @@ type ConsentResult struct {
 // request never reaches a screen that could be used to phish approval. An
 // invalid request is reported to the USER rather than redirected: a redirect
 // uri is only trustworthy once it has matched the registered set.
+//
+// The request is validated before the sign-in is checked, so the page shows a
+// request that can never be approved (an unknown client, an unregistered
+// redirect_uri, no S256 challenge) as its error and does not ask a signed out
+// visitor to sign in first. A valid request without a sign-in is answered
+// login_required, and nothing about the account is read until then.
 func ConsentHandler(w http.ResponseWriter, r *http.Request) {
 	clientSession, err := session.NewClientSessionFromRequest(r)
 	if err != nil {
@@ -281,6 +367,21 @@ func ConsentHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer clientSession.Cancel()
+
+	var consentRequest ConsentRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&consentRequest); err != nil {
+		writeOauthError(w, http.StatusBadRequest, "invalid_request", "The request could not be parsed.")
+		return
+	}
+
+	authorizationRequest := consentRequest.authorizationRequest()
+
+	// a metadata document the client id names is fetched for this caller
+	client, err := ValidateAuthorizationRequest(withCimdFetchCaller(clientSession.Ctx, clientSession.ClientAddress), authorizationRequest)
+	if err != nil {
+		writeGrantError(w, err)
+		return
+	}
 
 	if err := clientSession.Auth(r); err != nil {
 		writeOauthError(w, http.StatusUnauthorized, "login_required", "Sign in to continue.")
@@ -291,20 +392,6 @@ func ConsentHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var consentRequest ConsentRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&consentRequest); err != nil {
-		writeOauthError(w, http.StatusBadRequest, "invalid_request", "The request could not be parsed.")
-		return
-	}
-
-	authorizationRequest := consentRequest.authorizationRequest()
-
-	client, err := ValidateAuthorizationRequest(clientSession.Ctx, authorizationRequest)
-	if err != nil {
-		writeGrantError(w, err)
-		return
-	}
-
 	scopes := FilterSupportedScopes(authorizationRequest.Scopes)
 
 	// `prompt=consent` forces the screen even when the scopes are already
@@ -312,15 +399,14 @@ func ConsentHandler(w http.ResponseWriter, r *http.Request) {
 	consentRequired := consentRequest.Prompt == "consent" ||
 		!ConsentSatisfies(clientSession.Ctx, clientSession.ByJwt.UserId, client.ClientId, scopes)
 
-	writeJson(w, http.StatusOK, &ConsentResult{
-		ClientName:      client.ClientName,
-		ClientUri:       client.ClientUri,
-		LogoUri:         client.LogoUri,
+	result := &ConsentResult{
 		Scopes:          scopes,
 		NetworkName:     clientSession.ByJwt.NetworkName,
 		Issuer:          Issuer(),
 		ConsentRequired: consentRequired,
-	})
+	}
+	result.describeClient(client, authorizationRequest.RedirectUri)
+	writeJson(w, http.StatusOK, result)
 }
 
 type AuthorizeResult struct {
@@ -360,7 +446,8 @@ func AuthorizeHandler(w http.ResponseWriter, r *http.Request) {
 	authorizationRequest := consentRequest.authorizationRequest()
 
 	byJwt := clientSession.ByJwt
-	code, err := Authorize(clientSession.Ctx, authorizationRequest, &AuthorizingUser{
+	// a metadata document the client id names is fetched for this caller
+	code, err := Authorize(withCimdFetchCaller(clientSession.Ctx, clientSession.ClientAddress), authorizationRequest, &AuthorizingUser{
 		UserId:      byJwt.UserId,
 		NetworkId:   byJwt.NetworkId,
 		NetworkName: byJwt.NetworkName,
@@ -412,7 +499,7 @@ func (self *ConsentRequest) authorizationRequest() *AuthorizationRequest {
 		responseType = "code"
 	}
 	codeChallengeMethod := self.CodeChallengeMethod
-	if codeChallengeMethod == "" {
+	if codeChallengeMethod == "" && self.CodeChallenge != "" {
 		codeChallengeMethod = PkceMethodS256
 	}
 

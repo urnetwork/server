@@ -92,6 +92,13 @@ func (self *KeyExchangeConnection) Labels(now time.Time) (group string, version 
 		keyExchangePlatformLabel(self.DeviceType)
 }
 
+// The bounded release and platform labels of what a client reports, as the
+// key exchange counter labels them: the release month of the newest months,
+// older, other or unknown, and a known platform or unknown.
+func ClientReleaseLabels(appVersion string, deviceType string, now time.Time) (version string, platform string) {
+	return keyExchangeVersionLabel(appVersion, now), keyExchangePlatformLabel(deviceType)
+}
+
 // App reports whether one of our apps made the connection, by the device type it
 // declared. A browser (web) chooses its key exchange itself, and cli and server
 // are other programs.

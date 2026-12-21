@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
@@ -137,11 +138,17 @@ func TestUniqueExitShareWithoutARateWritesAtOnce(t *testing.T) {
 }
 
 type testUniqueExitSource struct {
-	mutex     sync.Mutex
-	exit      *model.ProxyExitForDevice
-	confirms  [][]byte
-	failings  []string
-	confirmed []server.Id
+	mutex sync.Mutex
+	exit  *model.ProxyExitForDevice
+	// the exit a parked proxy's allocation moves it to, nil for none, and
+	// the allocations asked
+	allocated   *model.ProxyExitForDevice
+	allocations int
+	confirms    [][]byte
+	// every key of each confirm, the primary first
+	confirmKeys [][][]byte
+	failings    []string
+	confirmed   []server.Id
 	// what a confirm answers; empty answers match
 	outcome string
 }
@@ -156,10 +163,26 @@ func (self *testUniqueExitSource) GetProxyExitForDevice(ctx context.Context, pro
 	return &exit
 }
 
-func (self *testUniqueExitSource) ConfirmProxyExit(ctx context.Context, proxyClientId server.Id, assignmentId server.Id, observedKey []byte, now time.Time) string {
+func (self *testUniqueExitSource) AllocateParkedProxyExit(ctx context.Context, proxyClientId server.Id, now time.Time) *model.ProxyExitForDevice {
 	self.mutex.Lock()
 	defer self.mutex.Unlock()
-	self.confirms = append(self.confirms, observedKey)
+	self.allocations += 1
+	if self.allocated != nil {
+		self.exit = self.allocated
+		self.allocated = nil
+	}
+	if self.exit == nil {
+		return nil
+	}
+	exit := *self.exit
+	return &exit
+}
+
+func (self *testUniqueExitSource) ConfirmProxyExit(ctx context.Context, proxyClientId server.Id, assignmentId server.Id, observedKeys [][]byte, now time.Time) string {
+	self.mutex.Lock()
+	defer self.mutex.Unlock()
+	self.confirms = append(self.confirms, observedKeys[0])
+	self.confirmKeys = append(self.confirmKeys, observedKeys)
 	self.confirmed = append(self.confirmed, assignmentId)
 	if self.outcome != "" {
 		return self.outcome
@@ -297,20 +320,76 @@ func TestUniqueExitDeviceReportsAnUnreachableExit(t *testing.T) {
 	connect.AssertEqual(t, len(device.source.confirms), 1)
 }
 
+// A parked proxy, idle when its exit failed, gets its new exit when its device
+// asks for one: the device created pinned to the parked exit asks for the
+// allocation at its first step, repins to the new provider and confirms it
+// there. An exit held for another reason (a cap, no supply, manual) asks for
+// nothing: the sweep moves it.
+func TestUniqueExitDeviceAsksForAParkedProxysNewExit(t *testing.T) {
+	defer model.Testing_SetUniqueExitKeySecret(bytes.Repeat([]byte{9}, 32))()
+	parkedProvider := server.NewId()
+	device := newTestUniqueExitDevice(&parkedProvider, &model.ProxyExitForDevice{
+		AssignmentId:     server.NewId(),
+		ProviderClientId: parkedProvider,
+		State:            "replacing",
+		FailingReason:    model.ProxyExitReasonOffline,
+		ReplaceMode:      model.UniqueExitReplaceAuto,
+		Parked:           true,
+	})
+	next := server.NewId()
+	nextAssignment := server.NewId()
+	device.source.allocated = &model.ProxyExitForDevice{
+		AssignmentId:     nextAssignment,
+		ProviderClientId: next,
+		State:            "pending",
+		ReplaceMode:      model.UniqueExitReplaceAuto,
+	}
+	ctx := context.Background()
+
+	device.loop.step(ctx)
+	connect.AssertEqual(t, device.source.allocations, 1)
+	connect.AssertEqual(t, len(device.locations), 1)
+	connect.AssertEqual(t, server.RequireIdFromBytes(device.locations[0].ConnectLocationId.ClientId.Bytes()), next)
+	connect.AssertEqual(t, device.source.confirmed, []server.Id{nextAssignment})
+
+	// the new exit is not parked: no allocation is asked again
+	device.clock.Advance(device.loop.settings.AssignmentPollInterval)
+	device.loop.step(ctx)
+	connect.AssertEqual(t, device.source.allocations, 1)
+
+	held := server.NewId()
+	heldDevice := newTestUniqueExitDevice(&held, &model.ProxyExitForDevice{
+		AssignmentId:     server.NewId(),
+		ProviderClientId: held,
+		State:            "replacing",
+		FailingReason:    model.ProxyExitReasonOffline,
+		ReplaceMode:      model.UniqueExitReplaceAuto,
+	})
+	heldDevice.loop.step(ctx)
+	connect.AssertEqual(t, heldDevice.source.allocations, 0)
+	connect.AssertEqual(t, len(heldDevice.locations), 0)
+	connect.AssertEqual(t, len(heldDevice.source.confirms), 0)
+}
+
 // WireGuard packets over the share are dropped, counted, and the device's
 // other packets are untouched; a device without unique exit polices nothing.
 func TestUniqueExitDevicePolicesWireGuardPackets(t *testing.T) {
 	plain := &ProxyDevice{}
-	connect.AssertEqual(t, plain.policeUniqueExitPacket("client_to_destination", 1<<30), true)
+	allowed, _ := plain.policeUniqueExitPacket("client_to_destination", 1<<30)
+	connect.AssertEqual(t, allowed, true)
 
 	clock := &testUniqueExitClock{now: time.Unix(1_762_380_000, 0)}
 	share := newUniqueExitShare(clock.Now)
 	share.setRate(1_000_000)
 	pinned := &ProxyDevice{uniqueExitShare: share}
-	connect.AssertEqual(t, pinned.policeUniqueExitPacket("client_to_destination", 200_000), true)
-	connect.AssertEqual(t, pinned.policeUniqueExitPacket("destination_to_client", 200_000), false)
+	allowed, _ = pinned.policeUniqueExitPacket("client_to_destination", 200_000)
+	connect.AssertEqual(t, allowed, true)
+	allowed, reason := pinned.policeUniqueExitPacket("destination_to_client", 200_000)
+	connect.AssertEqual(t, allowed, false)
+	connect.AssertEqual(t, reason, wireGuardDropShare)
 	clock.Advance(200 * time.Millisecond)
-	connect.AssertEqual(t, pinned.policeUniqueExitPacket("destination_to_client", 200_000), true)
+	allowed, _ = pinned.policeUniqueExitPacket("destination_to_client", 200_000)
+	connect.AssertEqual(t, allowed, true)
 }
 
 // A unique-exit proxy's pinned location reaches the data plane as one
@@ -370,4 +449,33 @@ func TestUniqueExitPinnedLocationIsAFixedWindowOfOne(t *testing.T) {
 	size, fixed = fixedSize(&connect.ProviderSpec{BestAvailable: true})
 	connect.AssertEqual(t, size, 0)
 	connect.AssertEqual(t, fixed, false)
+}
+
+// A WireGuard burst over a unique-exit proxy's share is dropped whole, and the
+// share's policed counter counts every packet of it, as the WireGuard dropped
+// counter does. Before 2026-12-17 a dropped burst counted once, so the policed
+// rate read a fraction of the packets the share dropped, and the share could
+// not be told apart from the device's other drops.
+func TestUniqueExitShareCountsEveryPacketOfAPolicedBurst(t *testing.T) {
+	clock := &testUniqueExitClock{now: time.Unix(1_762_380_000, 0)}
+	share := newUniqueExitShare(clock.Now)
+	share.setRate(1_000_000)
+	// spend the whole burst; the clock does not move, so nothing refills
+	connect.AssertEqual(t, share.allow(250_000), true)
+	device := &ProxyDevice{
+		ctx:             context.Background(),
+		uniqueExitShare: share,
+		sendOwnedPacketsForTest: func(packets [][]byte) int {
+			t.Errorf("a burst over the share reached the device")
+			return len(packets)
+		},
+	}
+	policed := proxyUniqueExitSharePoliced.WithLabelValues("client_to_destination")
+	policedBefore := testutil.ToFloat64(policed)
+	droppedBefore := testutil.ToFloat64(proxyWireGuardClientDroppedPackets)
+	packets := [][]byte{make([]byte, 100), make([]byte, 100), make([]byte, 100), make([]byte, 100)}
+	// the burst is reported consumed, so the caller does not offer it again
+	connect.AssertEqual(t, device.SendBorrowedBatch(packets, 0), len(packets))
+	connect.AssertEqual(t, testutil.ToFloat64(proxyWireGuardClientDroppedPackets)-droppedBefore, float64(len(packets)))
+	connect.AssertEqual(t, testutil.ToFloat64(policed)-policedBefore, float64(len(packets)))
 }

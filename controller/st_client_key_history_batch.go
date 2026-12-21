@@ -38,6 +38,15 @@ func snClientKeyObservationsWithPublicationStore(request *protocol.ClientKeyObse
 	}
 	owned := *request
 	owned.Requests = slices.Clone(request.Requests)
+	// one member naming another client's child refuses the whole batch, before
+	// any chain read, signature or publication (refuseChildClientKeyObservations)
+	clientIds := make([]server.Id, len(owned.Requests))
+	for index, item := range owned.Requests {
+		clientIds[index] = server.Id(item.ClientID)
+	}
+	if err := refuseChildClientKeyObservations(clientSession.Ctx, *clientSession.ByJwt.ClientId, clientIds); err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithTimeout(clientSession.Ctx, time.Duration(protocol.ClientKeyObservationBatchOperationSeconds)*time.Second)
 	defer cancel()
 	defer func() {

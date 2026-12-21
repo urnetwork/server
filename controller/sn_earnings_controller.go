@@ -120,25 +120,14 @@ func SnGetWallet(clientSession *session.ClientSession) (getResult *SnGetWalletRe
 		}
 	}
 	if wallet := model.GetStWallet(ctx, networkId); wallet != nil {
-		networkWallet := SnWallet{ColdkeySs58: wallet.ColdkeySs58, SetAtMillis: wallet.SetTime.UnixMilli()}
+		networkWallet := snNetworkStWallet(wallet)
 		result.Wallets = append(result.Wallets, networkWallet)
 		sideCopy = &networkWallet
 	}
 	for _, providerWallet := range model.GetStProviderWalletsForNetwork(ctx, networkId) {
-		clientId := providerWallet.ClientId
-		wallet := SnWallet{
-			ColdkeySs58: providerWallet.ColdkeySs58,
-			ClientId:    &clientId,
-			SetAtMillis: providerWallet.SetTime.UnixMilli(),
-		}
-		if providerWallet.OriginalMessage != nil {
-			if statement, err := protocol.DecodeWalletMappingStatement(*providerWallet.OriginalMessage); err == nil && statement.ClientId == [16]byte(clientId) {
-				wallet.ConsentScope = SnWalletConsentScopeProvider
-				wallet.FromEpoch, wallet.ThroughEpoch = statement.FromEpoch, statement.ThroughEpoch
-			}
-		}
+		wallet := snProviderStWallet(providerWallet)
 		result.Wallets = append(result.Wallets, wallet)
-		if clientSession.ByJwt.ClientId != nil && *clientSession.ByJwt.ClientId == clientId {
+		if clientSession.ByJwt.ClientId != nil && *clientSession.ByJwt.ClientId == providerWallet.ClientId {
 			if wallet.ConsentScope == SnWalletConsentScopeProvider {
 				ownConsent = &wallet
 			} else {
@@ -154,6 +143,49 @@ func SnGetWallet(clientSession *session.ClientSession) (getResult *SnGetWalletRe
 		}
 	}
 	return result, nil
+}
+
+// The entry of a network's side copy.
+func snNetworkStWallet(wallet *model.StWallet) SnWallet {
+	return SnWallet{
+		ColdkeySs58: snStWalletColdkeySs58(wallet.ColdkeySs58, wallet.ColdkeyPubkey),
+		SetAtMillis: wallet.SetTime.UnixMilli(),
+	}
+}
+
+// The entry of a provider's newest wallet, a consent when its original message
+// is the provider's own.
+func snProviderStWallet(providerWallet *model.StProviderWallet) SnWallet {
+	clientId := providerWallet.ClientId
+	wallet := SnWallet{
+		ColdkeySs58: snStWalletColdkeySs58(providerWallet.ColdkeySs58, providerWallet.ColdkeyPubkey),
+		ClientId:    &clientId,
+		SetAtMillis: providerWallet.SetTime.UnixMilli(),
+	}
+	if providerWallet.OriginalMessage != nil {
+		if statement, err := protocol.DecodeWalletMappingStatement(*providerWallet.OriginalMessage); err == nil && statement.ClientId == [16]byte(clientId) {
+			wallet.ConsentScope = SnWalletConsentScopeProvider
+			wallet.FromEpoch, wallet.ThroughEpoch = statement.FromEpoch, statement.ThroughEpoch
+		}
+	}
+	return wallet
+}
+
+// The address of a stored wallet: its key's one valid spelling, not the stored
+// text. Both were written from one decode, and settlement pays the key. But
+// sn/ss58 once took several spellings of a key, and an unsigned set
+// (wallet_allow_unsigned) could store any of them: the apps show the text and
+// Claim now reads it back, and the decoder now refuses it. The stored text
+// stays for the zero key, which is no wallet's.
+func snStWalletColdkeySs58(stored string, coldkey [32]byte) string {
+	if coldkey == ([32]byte{}) {
+		return stored
+	}
+	address, err := ss58.Encode(coldkey, ss58.BittensorPrefix)
+	if err != nil {
+		return stored
+	}
+	return address
 }
 
 // snBannedColdkeys is the operator's wallet ban list keyed by the decoded
@@ -754,7 +786,12 @@ func snHeadRankingSafe(ctx context.Context) (ranking *snHeadRanking) {
 
 func snComputeHeadRanking(ctx context.Context) *snHeadRanking {
 	clientIds := model.GetVerifyEligibleClientIds(ctx)
-	hashesByClient := model.GetVerifyLiveEgressHashes(ctx, clientIds)
+	// every client's hash under one key: the egress index attribution reads
+	var settings *model.VerifySettings
+	if StEnabled() {
+		settings = VerifySettings()
+	}
+	hashesByClient := model.GetVerifyLiveEgressHashes(ctx, clientIds, settings)
 	networkByClient := model.GetNetworkIdsForClientIds(ctx, clientIds)
 	return snScoreHeadRanking(hashesByClient, networkByClient)
 }

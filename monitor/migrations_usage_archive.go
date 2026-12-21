@@ -3,18 +3,24 @@
 package monitor
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/urnetwork/server"
 )
 
+// The capture's body is the published original until the migration that
+// skips zero-byte snapshots (server.ProviderUsageArchiveZeroByteSkipMigrationVersion)
+// has run, and that migration's body from then on.
+//
 // Numeric migration progress alone cannot establish durable cleanup custody.
 // Partitioned, the capture and its TRUNCATE guard must cover every partition
 // of transfer_contract, and the archive's own guards every partition of the
 // archive (server.ProviderUsageArchivePartitionMigrationVersion). The archive's
 // partitioned close-time index renders ON ONLY and is valid only with a valid
 // attached copy on every partition.
-var providerUsageArchiveArtifactQuery = `(
+var providerUsageArchiveArtifactQuery = migrationCatalogValue(func() string {
+	return `(
 	(SELECT count(*) = 4 FROM (VALUES
 		('contract_id','uuid','NO'), ('outcome','character varying','NO'),
 		('close_time','timestamp without time zone','YES'), ('provider_usage','jsonb','YES')
@@ -34,7 +40,7 @@ var providerUsageArchiveArtifactQuery = `(
 				'CREATE INDEX st_provider_usage_archive_close_time ON ONLY public.st_provider_usage_archive USING btree (close_time, contract_id)'))
 	AND (SELECT count(*) = 2 FROM (VALUES
 		('st_provider_usage_archive_guard', '` + strings.ReplaceAll(server.ProviderUsageArchiveGuardFunctionBodySql, "'", "''") + `'),
-		('transfer_contract_usage_archive_capture', '` + strings.ReplaceAll(server.ProviderUsageArchiveCaptureFunctionBodySql, "'", "''") + `')
+		('transfer_contract_usage_archive_capture', CASE WHEN (SELECT coalesce(max(end_version_number),0) FROM migration_audit WHERE status='success') >= ` + strconv.Itoa(server.ProviderUsageArchiveZeroByteSkipMigrationVersion()) + ` THEN '` + strings.ReplaceAll(server.ProviderUsageArchiveCaptureFunctionBodySql, "'", "''") + `' ELSE '` + strings.ReplaceAll(server.ProviderUsageArchiveCaptureOriginalFunctionBodySql, "'", "''") + `' END)
 	) AS expected(function_name,body)
 	WHERE EXISTS (SELECT 1 FROM pg_proc AS actual
 		WHERE actual.oid=to_regprocedure('public.' || expected.function_name || '()')
@@ -55,3 +61,4 @@ var providerUsageArchiveArtifactQuery = `(
 	AND ` + migrationContractLeafTriggers("transfer_contract", "transfer_contract_usage_archive_capture", "transfer_contract_usage_archive_truncate_guard") + `
 	AND ` + migrationContractLeafTriggers("st_provider_usage_archive", "st_provider_usage_archive_guard", "st_provider_usage_archive_truncate_guard") + `
 )`
+})

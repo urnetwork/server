@@ -91,6 +91,9 @@ func TestAuthNetworkClientVerifyEgressFeedFailureKeepsClient(t *testing.T) {
 				ipv4Count,
 			))
 		})
+		// every new WireGuard config has a secret, which a proxy host block
+		// must be able to set
+		model.Testing_AnnounceProxyWgSecretCapability(ctx, time.Hour)
 
 		result, err := model.AuthNetworkClient(
 			&model.AuthNetworkClientArgs{

@@ -667,6 +667,9 @@ end
 return redis.call('SET', KEYS[1], ARGV[1], 'PXAT', expiresAt)
 `
 
+// Sent by digest; a node that lost the script gets the text once.
+var clientScoreExportSetRedisScript = server.NewRedisScript("client_score_export_set", clientScoreExportSetScript)
+
 // Publishes each value and its deadline atomically, rejecting expired exports.
 func writeClientScoreRedisStream(ctx context.Context, r server.RedisClient, ttl time.Duration, produce clientScoreExportProduce) error {
 	settings := defaultClientScoreExportSettings()
@@ -694,21 +697,26 @@ func writeClientScoreRedisStream(ctx context.Context, r server.RedisClient, ttl 
 					}
 				}
 			}
-			pipe := r.Pipeline()
-			batchBytes := 0
+			// The scripts go by digest. A call that meets a node without its
+			// script is sent again as text after the rest of the batch; that
+			// reorders nothing that depends on it, because the dirty owners, the
+			// payloads and the commits are flushed as separate batches.
 			modernCommands := []*redis.Cmd{}
-			for _, set := range batch {
-				batchBytes += set.retainedBytes()
-				if set.modernPublication != nil {
-					modernCommands = append(modernCommands, set.modernPublication.queue(ctx, pipe, set, modernExpiresAt))
-				} else if expiresAt.IsZero() {
-					pipe.Set(ctx, set.key, set.value, ttl)
-				} else {
-					pipe.Eval(ctx, clientScoreExportSetScript, []string{set.key}, set.value, expiresAt.UnixMilli())
+			commands, err := server.RedisPipelinedWithScripts(ctx, r, func(pipe *server.RedisScriptPipeline) error {
+				batchBytes := 0
+				for _, set := range batch {
+					batchBytes += set.retainedBytes()
+					if set.modernPublication != nil {
+						modernCommands = append(modernCommands, set.modernPublication.queue(ctx, pipe, set, modernExpiresAt))
+					} else if expiresAt.IsZero() {
+						pipe.Set(ctx, set.key, set.value, ttl)
+					} else {
+						pipe.RunScript(ctx, clientScoreExportSetRedisScript, []string{set.key}, set.value, expiresAt.UnixMilli())
+					}
 				}
-			}
-			updateClientScoresPhaseMetrics.addWork(updateClientScoresPhaseCacheWrite, len(batch), batchBytes)
-			commands, err := pipe.Exec(ctx)
+				updateClientScoresPhaseMetrics.addWork(updateClientScoresPhaseCacheWrite, len(batch), batchBytes)
+				return nil
+			})
 			for _, command := range commands {
 				if command.Err() != nil {
 					return command.Err()
@@ -2856,7 +2864,7 @@ func adoptCityRowInTx(
 			if row == nil {
 				return
 			}
-			resolution := names.resolveCity(countryCode, listRegion, row.name)
+			resolution := names.resolveCity(countryCode, listRegion, row.name, storedLocationCoordinate(row.latitude, row.longitude))
 			if !resolution.resolved() || resolution.candidate.city.Place.GeonameId != listPlace.GeonameId {
 				continue
 			}
@@ -3699,6 +3707,12 @@ type ConnectionLocationScores struct {
 // lets the database revoke positive facts when an older writer updates the row.
 // Each ARIN slot has its own token, so a writer that predates the old slot
 // cannot leave an earlier old-slot positive or epoch in place.
+//
+// Only a connection whose row records its address, a provider's, is located
+// (network_client_connection_address.go): for any other the write is
+// ErrConnectionAddressNotRecorded and writes nothing. The row is read under a
+// share lock, so a write that races ClearConnectionAddress either commits
+// before the clear, which then deletes it, or finds the address gone.
 func SetConnectionLocation(
 	ctx context.Context,
 	connectionId server.Id,
@@ -3706,26 +3720,32 @@ func SetConnectionLocation(
 	connectionLocationScores *ConnectionLocationScores,
 ) (returnErr error) {
 	server.Tx(ctx, func(tx server.PgTx) {
+		// reset in case the tx is retried on a transient error
+		returnErr = nil
 		// note the network_id is allowed to be nil for a connection without an associated client
 		result, err := tx.Query(
 			ctx,
 			`
                 SELECT
                     network_client_connection.client_id,
-                    network_client.network_id
-                FROM network_client_connection 
+                    network_client.network_id,
+                    network_client_connection.client_address_hash IS NOT NULL
+                FROM network_client_connection
                 LEFT JOIN network_client ON network_client.client_id = network_client_connection.client_id
                 WHERE network_client_connection.connection_id = $1
+                FOR SHARE OF network_client_connection
             `,
 			connectionId,
 		)
 		var clientId *server.Id
 		var networkId *server.Id
+		addressRecorded := false
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
 				server.Raise(result.Scan(
 					&clientId,
 					&networkId,
+					&addressRecorded,
 				))
 			}
 		})
@@ -3734,60 +3754,18 @@ func SetConnectionLocation(
 			returnErr = fmt.Errorf("Missing client connection.")
 			return
 		}
+		if !addressRecorded {
+			returnErr = ErrConnectionAddressNotRecorded
+			return
+		}
 
-		result, err = tx.Query(
-			ctx,
-			`
-                SELECT
-                    location.city_location_id,
-                    location.region_location_id,
-                    location.country_location_id
-                FROM location 
-                WHERE location_id = $1
-            `,
-			locationId,
-		)
-		var cityLocationId *server.Id
-		var regionLocationId *server.Id
-		var countryLocationId *server.Id
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				server.Raise(result.Scan(
-					&cityLocationId,
-					&regionLocationId,
-					&countryLocationId,
-				))
-			}
-		})
-
-		// fix(beta): the free-tier ipinfo geo db resolves many IPs --
-		// datacenter, mobile, and VPN egress especially -- to country or
-		// region granularity only, with no city. network_client_location
-		// requires city_location_id and region_location_id NOT NULL, so a
-		// country-only location's NULL city/region made this INSERT panic
-		// inside server.Tx. That panic propagated out of the connection
-		// announce goroutine (connect/transport_announce.go), whose
-		// HandleError wrapper then cancelled the whole connection context --
-		// tearing down every country-only client's connect connection right
-		// after auth (the app itself included, whichever egress it resolved
-		// to), and, because the panic hit before the disconnect-cleanup
-		// defer was registered, orphaning the connection row as
-		// connected=true forever. Fall back to the coarsest available
-		// granularity so the columns are always non-null: a country-only
-		// location stores its country id for city/region too, which keeps
-		// the provider locatable at country level instead of crashing the
-		// connection. If even the country id is missing (location row absent
-		// or malformed), return a clean error so the caller's existing
-		// graceful retry path handles it -- never panic here.
+		cityLocationId, regionLocationId, countryLocationId := connectionListingLocationIdsInTx(ctx, tx, locationId)
+		// If even the country id is missing (location row absent or
+		// malformed), return a clean error so the caller's existing graceful
+		// retry path handles it -- never panic here.
 		if countryLocationId == nil {
 			returnErr = fmt.Errorf("Location %s has no country granularity.", locationId)
 			return
-		}
-		if cityLocationId == nil {
-			cityLocationId = countryLocationId
-		}
-		if regionLocationId == nil {
-			regionLocationId = countryLocationId
 		}
 
 		server.RaisePgResult(tx.Exec(
@@ -3922,13 +3900,11 @@ type FindLocationsArgs struct {
 	MaxDistanceFraction       float32 `json:"max_distance_fraction,omitempty"`
 	EnableMaxDistanceFraction bool    `json:"enable_max_distance_fraction,omitempty"`
 	RankMode                  string  `json:"rank_mode"`
-	// Lists only modern supply, the providers a find-providers2 request with
-	// RequireModernProvider draws from (locationSupply.listed): a location
-	// whose export counted no modern provider is left out, and a listed
-	// location's provider count and stability are its modern providers'. A
-	// client whose connections require end-to-end encryption sends it, so it
-	// is never offered a location it cannot connect to. Unset keeps the
-	// capability-blind list.
+	// Sent by a client whose connections require end-to-end encryption, for
+	// the list of modern supply. Every list has been that list since
+	// 2026-12-10, set or unset (locationSupply.listed), since every lookup
+	// answers only modern providers; the field is accepted and changes
+	// nothing.
 	RequireModernProvider bool `json:"require_modern_provider"`
 }
 
@@ -4101,9 +4077,15 @@ type providerCountFilter struct {
 	arinRisk          map[server.Id]bool
 	arinNonQuality    map[server.Id]bool
 	reliabilityFailed map[server.Id]bool
-	healthCounts      map[server.Id]ProviderEgressHealthCounts
-	healthWindowEnd   time.Time
-	countryCodes      map[server.Id]string
+	// The connected, valid providers without a completed reliability check
+	// (providerReliabilityUncheckedSql), held like a failed floor everywhere
+	// but the URL-success rule's country guard, and whether the rule applies:
+	// some client has a witness score.
+	reliabilityUnchecked       map[server.Id]bool
+	reliabilityWitnessRequired bool
+	healthCounts               map[server.Id]ProviderEgressHealthCounts
+	healthWindowEnd            time.Time
+	countryCodes               map[server.Id]string
 	// Legacy diagnostic only; it never changes bucket admission.
 	blackholed map[server.Id]bool
 	// Security exceptions persist until later authenticated TLS from the same URL.
@@ -4126,9 +4108,11 @@ type providerCountFilter struct {
 
 // Complete means disconnected history too. The partial covering index supplies
 // only ARIN exceptions; one scan of failing scores supplies the independent
-// reliability pass. Missing scores are neutral, and missing rollups retain their
-// old scope. Rechecking every observed score against the same score table would
-// duplicate that work without changing the set of failed clients.
+// reliability pass. Missing scores are neutral here, and missing rollups retain
+// their old scope; the loaders add the connected providers without a completed
+// check (getProviderReliabilityUnchecked). Rechecking every observed score
+// against the same score table would duplicate that work without changing the
+// set of failed clients.
 func providerCountFilterCommonSql() string {
 	return providerCountFilterSql(false)
 }
@@ -4196,6 +4180,7 @@ func newProviderCountFilter(ctx context.Context, loadEgressEvidence bool) provid
 				}
 			}
 		})
+		f.reliabilityWitnessRequired, f.reliabilityUnchecked = getProviderReliabilityUnchecked(ctx, conn, nil)
 	})
 	return f
 }
@@ -4205,16 +4190,37 @@ func (self providerCountFilter) isBlackholed(clientId server.Id) bool {
 }
 
 // A hard exclusion: absent from every result and count, force_minimum and
-// an explicit client id included. The common gates, and a zero-carry verdict.
+// an explicit client id included. The common gates, a zero-carry verdict,
+// and a connected provider without a completed reliability check.
 func (self providerCountFilter) hasHardEgressFailure(clientId server.Id) bool {
-	return self.hasCommonGateFailure(clientId) || self.zeroCarry[clientId]
+	return self.hasCommonGateFailure(clientId) || self.zeroCarry[clientId] || self.reliabilityUnchecked[clientId]
 }
 
-// The common gates alone: ARIN risk, reliability and the URL security
-// quarantine. The URL-success rule's country guard leaves out only these
-// (newProviderOnlineSuccessBaseline): a zero-carry provider still counts
+// Fails the reliability gate: under a floor, or connected without a
+// completed check. The decision's reliability reason reads it.
+func (self providerCountFilter) failsReliability(clientId server.Id) bool {
+	return self.reliabilityFailed[clientId] || self.reliabilityUnchecked[clientId]
+}
+
+// The providers the reliability gate holds: under a floor, or connected
+// without a completed check, each once.
+func (self providerCountFilter) reliabilityGateFailedCount() int {
+	count := len(self.reliabilityFailed)
+	for clientId := range self.reliabilityUnchecked {
+		if !self.reliabilityFailed[clientId] {
+			count += 1
+		}
+	}
+	return count
+}
+
+// The common gates alone: ARIN risk, the reliability floors and the URL
+// security quarantine. The URL-success rule's country guard leaves out only
+// these (newProviderOnlineSuccessBaseline): a zero-carry provider still counts
 // there as measured without a success, as it did before its verdict, so a
-// verdict changes no country's exemption and no other provider's place.
+// verdict changes no country's exemption and no other provider's place, and
+// a provider waiting for its first completed reliability check counts there
+// by its URLs, so a fleet's return moves no country either.
 func (self providerCountFilter) hasCommonGateFailure(clientId server.Id) bool {
 	return self.arinRisk[clientId] || self.reliabilityFailed[clientId] || self.tlsAuthenticationFailed[clientId]
 }
@@ -4767,6 +4773,7 @@ func loadInitialClientLocations(ctx context.Context) (initialClientLocations *In
 // One location's public supply, as its latest export's filter
 // (ClientFilter) counted it.
 type locationSupply struct {
+	// the stability of all its public providers, which no list publishes
 	stable bool
 	// whether the export counted the modern supply; false from an export
 	// before the count
@@ -4775,22 +4782,28 @@ type locationSupply struct {
 	modernStable  bool
 }
 
-// How a list publishes the location: whether at all, with which provider
-// count, and whether stable. A list that requires modern providers
-// (FindLocationsArgs.RequireModernProvider) publishes only modern supply,
-// so a client that connects only to modern providers is never offered a
-// location it cannot connect to. A filter written before the modern count
-// leaves that supply unknown, and the location is published as before: an
-// api that reads the filters ahead of the first export that counts lists
-// what it listed before, not nothing.
-func (self locationSupply) listed(requireModern bool, providerCount int) (listed bool, listedProviderCount int, stable bool) {
-	if requireModern && self.modernCounted {
-		return 0 < self.modernCount, self.modernCount, self.modernStable
+// How every location list publishes the location: whether at all, with which
+// provider count, and whether stable. Every list publishes only modern supply,
+// for every client, post-quantum on or off (owner, 2026-12-10: "Modern-only
+// list"), since every lookup answers only modern providers
+// (network_client_location_modern_rule.go): no client is offered a location
+// whose lookups answer no provider. A location is listed only when its latest
+// export counted a modern provider for it, with its modern providers' count
+// and the stability their weight decides; the same supply a lookup of the
+// location draws from (ClientScore.Modern). A filter from an export before
+// the modern count (2026-11-24) shows no modern supply and lists nothing;
+// every export since counts it.
+func (self locationSupply) listed() (listed bool, providerCount int, stable bool) {
+	if !self.modernCounted || self.modernCount <= 0 {
+		return false, 0, false
 	}
-	return true, providerCount, self.stable
+	return true, self.modernCount, self.modernStable
 }
 
-// a missing entry means the location has no providers
+// The stability of all the public providers of each location with any, as
+// its latest export's filter counted them, whether modern or not. A missing
+// entry means the location has no public providers. No location list reads
+// it: they publish modern supply only (locationSupply.listed).
 func loadLocationStables(
 	ctx context.Context,
 	locationIds []server.Id,
@@ -5019,7 +5032,8 @@ func FindProviderLocations(
 			if !ok {
 				continue
 			}
-			listed, providerCount, stable := supply.listed(findLocations.RequireModernProvider, clientLocation.ClientCount)
+			// modern supply only, whatever the request asked (locationSupply.listed)
+			listed, providerCount, stable := supply.listed()
 			if !listed {
 				continue
 			}
@@ -5056,8 +5070,8 @@ func FindProviderLocations(
 			indexMatches:     indexMatches,
 			locationMetadata: len(clientLocations) > 0,
 			// A false value is a positive count below the stability threshold.
-			// A list that requires modern providers and publishes none of the
-			// positive locations reads positive_filter_no_rendered_rows.
+			// A search whose positive locations have no modern provider, so
+			// none is listed, reads positive_filter_no_rendered_rows.
 			positiveFilter: len(locationSupplies) > 0,
 		}
 
@@ -5108,7 +5122,7 @@ func GetProviderLocations(
 
 	// An unavailable filter cannot be reported as an empty successful picker.
 	observation.enter("filters")
-	locationStables, err := loadLocationStables(
+	locationSupplies, err := loadLocationSupplies(
 		session.Ctx,
 		locationIds,
 		// user-facing listing: only surface locations that meet the bar
@@ -5119,8 +5133,8 @@ func GetProviderLocations(
 	if err != nil {
 		return nil, err
 	}
-	if locationStables == nil {
-		locationStables = map[server.Id]bool{}
+	if locationSupplies == nil {
+		locationSupplies = map[server.Id]locationSupply{}
 	}
 	observation.enter("format_result")
 
@@ -5128,22 +5142,28 @@ func GetProviderLocations(
 	locationGroupResults := []*LocationGroupResult{}
 
 	for _, clientLocation := range initialClientLocations.Locations {
-		stable, ok := locationStables[clientLocation.LocationId]
-		if ok {
-			locationResult := &LocationResult{
-				LocationId:        clientLocation.LocationId,
-				LocationType:      clientLocation.LocationType,
-				Name:              clientLocation.Name,
-				CityLocationId:    clientLocation.CityLocationId,
-				RegionLocationId:  clientLocation.RegionLocationId,
-				CountryLocationId: clientLocation.CountryLocationId,
-				CountryCode:       clientLocation.CountryCode,
-				ProviderCount:     clientLocation.ClientCount,
-				StrongPrivacy:     clientLocation.StrongPrivacy,
-				Stable:            stable,
-			}
-			locationResults = append(locationResults, locationResult)
+		supply, ok := locationSupplies[clientLocation.LocationId]
+		if !ok {
+			continue
 		}
+		// modern supply only, as every list publishes it (locationSupply.listed)
+		listed, providerCount, stable := supply.listed()
+		if !listed {
+			continue
+		}
+		locationResult := &LocationResult{
+			LocationId:        clientLocation.LocationId,
+			LocationType:      clientLocation.LocationType,
+			Name:              clientLocation.Name,
+			CityLocationId:    clientLocation.CityLocationId,
+			RegionLocationId:  clientLocation.RegionLocationId,
+			CountryLocationId: clientLocation.CountryLocationId,
+			CountryCode:       clientLocation.CountryCode,
+			ProviderCount:     providerCount,
+			StrongPrivacy:     clientLocation.StrongPrivacy,
+			Stable:            stable,
+		}
+		locationResults = append(locationResults, locationResult)
 	}
 	for _, clientLocationGroup := range initialClientLocations.LocationGroups {
 		locationGroupResult := &LocationGroupResult{
@@ -5236,6 +5256,15 @@ type FindProviders2Args struct {
 	ForceCount          bool            `json:"force_count"`
 	ExcludeClientIds    []server.Id     `json:"exclude_client_ids"`
 	ExcludeDestinations [][]server.Id   `json:"exclude_destinations"`
+	// The destinations of the exits the asking window holds, followed, within
+	// one discovery round, by those the round's earlier requests were answered
+	// and the remembered exits the round asks for by client id. The payout
+	// diversity rule counts the last hop of each as a window member
+	// (provider_payout_diversity.go). Excluded destinations are not window
+	// members: connect also excludes the exits it cools off, avoids or has
+	// tried. Absent, as from a client before the field, the window holds none
+	// the rule can count, and each answer is limited on its own.
+	WindowDestinations [][]server.Id `json:"window_destinations,omitempty"`
 	// "quality" (the default when empty), "speed" or "online". force_minimum
 	// is accepted with "online" and changes nothing: the online bucket has
 	// no minimums to force. Unlike a forced quality or speed answer, which
@@ -5263,9 +5292,20 @@ type FindProviders2Args struct {
 	// in every draw of the request, named providers included (FP2-MODERN.md):
 	// the probe's evidence of post-quantum encryption with resizable windows,
 	// whatever provide keys the provider holds, and never its own
-	// declaration. A client that requires end-to-end encryption sets it.
-	// Unset keeps the capability-blind answer.
+	// declaration. A client that requires end-to-end encryption sets it, and
+	// the platform sets it on every lookup it answers, whatever the client
+	// sent (FindProviders2ForLookup). Unset keeps the capability-blind answer,
+	// which only a direct call of FindProviders2 still gets.
 	RequireModernProvider bool `json:"require_modern_provider"`
+	// RequirePostQuantumIdentity answers only providers the platform lists
+	// with a post-quantum identity key (`ckeypq_`), named providers included,
+	// and says so (FindProviders2Result.PostQuantumIdentityStrict): a client in
+	// strict post-quantum mode sets it (connect PQ-IDENTITY.md §3.6). A
+	// request that itself sets RequireModernProvider, a post-quantum client,
+	// is answered the same way once strict post-quantum identity has started
+	// (network_client_post_quantum_identity.go); the modern rule's flag on
+	// every other lookup is not such a request.
+	RequirePostQuantumIdentity bool `json:"require_post_quantum_identity,omitempty"`
 	// Strict answers the requested targets only. Unset, as every client
 	// before the field sends, a city or region target the score export
 	// published without an admitted provider is answered from its region,
@@ -5307,6 +5347,11 @@ type FindProviders2Args struct {
 	// neither UR Pro nor an Embed plan, over http and for hosted proxies alike
 	// (FindProviders2WithQualityPool). Unset keeps the answer as it was.
 	ExcludeQualityPool bool `json:"-"`
+	// The modern rule, not the request, set RequireModernProvider
+	// (findProviders2WithModernRule): the metrics that count what requests
+	// ask for, and strict post-quantum identity, read the request's own
+	// field. Never on the wire.
+	modernRequiredByRule bool
 }
 
 // The selectors of a selector-mode request (FP2-PROTOCOL.md §5.1), and the
@@ -5351,6 +5396,11 @@ type FindProviders2Result struct {
 	// The request's carrier, echoed: a client that finds no echo is talking
 	// to a server without the filter, which ignored it. Absent without one.
 	Carrier string `json:"carrier,omitempty"`
+	// The answer holds only providers listed with a post-quantum identity
+	// key, under strict post-quantum identity: the request asked, or strict
+	// has started for post-quantum requests. A client makes its next window
+	// clients strict on it (connect PQ-IDENTITY.md §3.6). Absent otherwise.
+	PostQuantumIdentityStrict bool `json:"post_quantum_identity_strict,omitempty"`
 }
 
 // A refused find-providers2 request, in auth-client's refusal shape
@@ -5538,13 +5588,13 @@ type ClientFilter struct {
 	NetReliabilityWeight float64
 	Index                int
 	// Of Count, the providers modern at the export's instant
-	// (ClientScore.Modern): the supply a require_modern_provider request draws
-	// from (FP2-MODERN.md).
+	// (ClientScore.Modern): the supply every lookup draws from, and the only
+	// supply the location lists publish (FP2-MODERN.md).
 	ModernCount                int
 	ModernNetReliabilityWeight float64
 	// Whether the export counted the modern supply. False from an export
-	// before the count: the location's modern supply is unknown, and a list
-	// that requires modern providers lists it as before.
+	// before the count: the location's modern supply is unknown, and no list
+	// publishes it.
 	ModernCounted bool
 }
 
@@ -5962,6 +6012,11 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	})
 
 	countFilter := newProviderCommonFilterForClients(ctx, slices.Collect(maps.Keys(cohort)))
+	glog.Infof(
+		"[nclm]reliability check: %d connected providers held without a completed one (rule applies: %t)\n",
+		len(countFilter.reliabilityUnchecked),
+		countFilter.reliabilityWitnessRequired,
+	)
 	// SourceMap in the native census has always covered the full accepted
 	// health map, including providers outside this serving cohort. Keep that
 	// diagnostic population and its exact evidence window unchanged.
@@ -6268,7 +6323,7 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	supply.countryFloorFleet = countryFloor.fleetCounts()
 	supply.pool = &clientScorePool{
 		onlineCount:            onlineCount + len(countryFloor.strictClientIds),
-		reliabilityFailedCount: len(countFilter.reliabilityFailed),
+		reliabilityFailedCount: countFilter.reliabilityGateFailedCount(),
 	}
 	if err := writeClientScoreTargetManifest(ctx, targetManifest, ttl); err != nil {
 		return fmt.Errorf("publish client score target manifest: %w", err)
@@ -6801,7 +6856,101 @@ func findProviders2LoadCount(count int, exclusionCount int) int {
 	return base + min(extra, int(^uint(0)>>1)-base)
 }
 
+// How many providers a discovery request draws, in legacy and in selector
+// mode: its own count when it forces it or is a need fill
+// (findProviders2NeedFill), else at least settings.DiscoveryMinCount, the
+// block that brings a client asking for a few at a time back less often.
+func findProviders2DiscoveryCount(findProviders2 *FindProviders2Args, settings *EgressIndexSettings) int {
+	if findProviders2.ForceCount || findProviders2NeedFill(findProviders2) {
+		return findProviders2.Count
+	}
+	return max(findProviders2.Count, settings.DiscoveryMinCount)
+}
+
+// Whether the request is a need fill: a selector-mode request whose count is
+// the whole target it sends and that holds none of it, so it asks for exactly
+// what its window lacks on the protocol axis. Connect's udp fill is one: a
+// window that asks for any protocol and holds no exit that carries udp leads
+// its discovery round with a dualproto request for its one missing exit
+// (connect ip_remote_multi_client_udp_swap.go), then lists the round's main
+// fill with that answer named as its window's. A block for the udp fill took
+// one exit of every payout party the window did not hold, and the main fill
+// came back empty (provider_payout_diversity.go); answered its own count, it
+// leaves the round's parties to the main fill. A request that sends no target
+// is not one: the target it defaults to is no window's.
+func findProviders2NeedFill(findProviders2 *FindProviders2Args) bool {
+	selectArgs := findProviders2.Select
+	if selectArgs == nil || selectArgs.TargetCount == nil {
+		return false
+	}
+	if selectArgs.HeldCount != nil && *selectArgs.HeldCount != 0 {
+		return false
+	}
+	return 0 < findProviders2.Count && *selectArgs.TargetCount == findProviders2.Count
+}
+
 func FindProviders2(
+	findProviders2 *FindProviders2Args,
+	session *session.ClientSession,
+) (*FindProviders2Result, error) {
+	findProviders2 = findProviders2ExcludingCaller(findProviders2, session)
+	result, err := findProviders2Answer(findProviders2, session)
+	if err != nil {
+		return result, err
+	}
+	// strict post-quantum identity filters every answer, in either mode
+	// (network_client_post_quantum_identity.go)
+	return applyFindProviders2PostQuantumIdentity(
+		session.Ctx,
+		findProviders2,
+		result,
+		func() bool {
+			return PostQuantumIdentityStrictStarted(session.Ctx, time.Now())
+		},
+		ReadClientPostQuantumKeyListed,
+	)
+}
+
+// The request with the caller's own client excluded, as if it had named it in
+// ExcludeClientIds. A client is never its own exit: a window to itself would
+// carry the device's traffic back to the device, and the contract it asks for
+// names one client as both parties, which the platform refuses
+// (controller errContractSelfPair). The apps exclude themselves already; this
+// holds for every caller, by name, in discovery and in selector mode. A caller
+// without a client in its jwt is answered as before, and the request is
+// never changed in place.
+func findProviders2ExcludingCaller(findProviders2 *FindProviders2Args, clientSession *session.ClientSession) *FindProviders2Args {
+	if findProviders2 == nil || clientSession == nil || clientSession.ByJwt == nil || clientSession.ByJwt.ClientId == nil {
+		return findProviders2
+	}
+	callerClientId := *clientSession.ByJwt.ClientId
+	if slices.Contains(findProviders2.ExcludeClientIds, callerClientId) {
+		return findProviders2
+	}
+	excludingCaller := *findProviders2
+	excludingCaller.ExcludeClientIds = append(slices.Clone(findProviders2.ExcludeClientIds), callerClientId)
+	return &excludingCaller
+}
+
+// The network whose exits the payout diversity rule exempts as the caller's
+// own, in legacy and in selector mode: the caller the session names, or else
+// the caller the route verified for the rule alone
+// (WithFindProviders2PayoutCaller). Only the rule reads it. The request
+// filter, which answers a network's network-only exits to that network alone,
+// and every other part of a find read the session's caller, so a find that
+// names no caller is answered what it was before the route verified one.
+func findProviders2PayoutCallerNetworkId(clientSession *session.ClientSession) server.Id {
+	if clientSession.ByJwt != nil {
+		return clientSession.ByJwt.NetworkId
+	}
+	if networkId, ok := findProviders2PayoutCaller(clientSession.Ctx); ok {
+		return networkId
+	}
+	return server.Id{}
+}
+
+// The answer to a request before strict post-quantum identity filters it.
+func findProviders2Answer(
 	findProviders2 *FindProviders2Args,
 	session *session.ClientSession,
 ) (*FindProviders2Result, error) {
@@ -6893,6 +7042,34 @@ func FindProviders2(
 			}
 		}
 	}
+	// the named providers, which the payout rule answers whatever their
+	// groups hold unless the request sends its window
+	// (provider_payout_diversity.go); a fallback level clears specClientIds
+	namedClientIds := map[server.Id]bool{}
+	for _, clientId := range specClientIds {
+		namedClientIds[clientId] = true
+	}
+	// the caller the session names, which the request filter reads: a find
+	// without one is answered no network's network-only exits
+	var callerNetworkId server.Id
+	if session.ByJwt != nil {
+		callerNetworkId = session.ByJwt.NetworkId
+	}
+	// at most MaxProvidersPerPayoutGroup exits of a party in the caller's
+	// window, kept by every draw of the answer (provider_payout_diversity.go);
+	// the rule alone also knows a caller the route verified
+	payoutRule := newFindProviders2PayoutRule(session.Ctx, requestEgressIndexSettings(), findProviders2, findProviders2PayoutCallerNetworkId(session), namedClientIds)
+	// under strict post-quantum identity every draw takes listed providers
+	// only, which the filter of the answer keeps (FindProviders2), so the
+	// rule draws from them alone
+	postQuantumIdentityDraws := newFindProviders2PostQuantumIdentityDraws(
+		session.Ctx,
+		findProviders2,
+		func() bool {
+			return PostQuantumIdentityStrictStarted(session.Ctx, time.Now())
+		},
+		ReadClientPostQuantumKeyListed,
+	)
 
 	// Named providers precede discovery results and still pass the common
 	// reliability, ARIN risk and URL security exclusions.
@@ -6920,13 +7097,9 @@ func FindProviders2(
 		modernFirst := partition != clientScorePartitionOff
 		// a union allowance ended inside a modern phase
 		modernPriorityIncomplete := false
-		// use a min block size to reduce db activity
-		var count int
-		if findProviders2.ForceCount {
-			count = findProviders2.Count
-		} else {
-			count = max(findProviders2.Count, 20)
-		}
+		// a min block size to reduce db activity; a legacy request is never a
+		// need fill
+		count := findProviders2DiscoveryCount(findProviders2, requestSettings)
 		observation.requestedCount = count
 
 		// the random process is
@@ -6985,7 +7158,24 @@ func FindProviders2(
 		match := LocationType("")
 		// the providers the online fallback drew, at any level
 		onlineFallbackClientIds := map[server.Id]bool{}
+		// the discovered providers of the levels the payout rule left short,
+		// which a nearer level answered before the request climbed, and how
+		// many of them were borrowed
+		climbedClientIds := map[server.Id]bool{}
+		climbedBorrowedCount := 0
+		// how many of the answer's providers a nearer level answered, before
+		// the request climbed or a best-available US fill
+		earlierAnswered := func() int {
+			answered := bestAvailable.homeAnswered(providers)
+			for _, provider := range providers {
+				if climbedClientIds[provider.ClientId] {
+					answered++
+				}
+			}
+			return answered
+		}
 		for {
+			payoutRule.enterLevel()
 			observation.enter("load_primary")
 			observation.load.privateSource = "primary_legacy"
 			loadStartTime := time.Now()
@@ -7056,10 +7246,6 @@ func FindProviders2(
 			// now, and force_minimum reads the same pool with no minimums at all.
 			// Request-only refusals cannot appear in the answer and need no fresh
 			// security or subscriber read. Preserve the same predicates below.
-			var callerNetworkId server.Id
-			if session.ByJwt != nil {
-				callerNetworkId = session.ByJwt.NetworkId
-			}
 			requestFilter := clientScoreRequestFilter{
 				callerNetworkId:            callerNetworkId,
 				facets:                     facets,
@@ -7090,6 +7276,21 @@ func FindProviders2(
 			incapableClientIds := map[server.Id]bool{}
 			exclusionReadClientIds := map[server.Id]bool{}
 			qualityReadClientIds := map[server.Id]bool{}
+			// the candidates the request's exit class refused, among
+			// incapableClientIds: a union read counts no row of theirs toward
+			// its row allowance (clientScoreCursor.allowanceReadCount)
+			exitClassRefusedClientIds := map[server.Id]bool{}
+			// counts the rows of a cursor's last read, before filterPool, that
+			// the exit class refused
+			noteExitClassRefused := func(cursor *clientScoreCursor, scores map[server.Id]*ClientScore) {
+				refused := 0
+				for clientId := range scores {
+					if exitClassRefusedClientIds[clientId] {
+						refused += 1
+					}
+				}
+				cursor.noteExitClassRefused(refused)
+			}
 			var nativeClientScores map[server.Id]*ClientScore
 			var clientIds, borrowedClientIds []server.Id
 			// each borrowed provider's modern flag, and those the Online fallback
@@ -7136,8 +7337,9 @@ func FindProviders2(
 					return hardExcludedClientIds[provider.ClientId] || offlineSelections[provider.ClientId] || incapableClientIds[provider.ClientId]
 				})
 				// the discovered providers of a best-available request's
-				// caller's country are no named ones either
-				observation.explicitReturned = len(providers) - len(clientIds) - len(borrowedClientIds) - bestAvailable.homeAnswered(providers)
+				// caller's country, and of a level the request climbed from,
+				// are no named ones either
+				observation.explicitReturned = len(providers) - len(clientIds) - len(borrowedClientIds) - earlierAnswered()
 			}
 			readQuality := func(ids []server.Id, strict bool) error {
 				if len(ids) == 0 {
@@ -7196,10 +7398,13 @@ func FindProviders2(
 				// A residential-locked request's candidates the lock does not
 				// admit leave every draw the same way, read once
 				// (proxy_exit_class_model.go).
-				candidateClientIds, err := dropFindProviders2ExitClassRefusals(session.Ctx, findProviders2.ExitClass, candidateClientIds, incapableClientIds, exclusionReadClientIds, requestTime)
+				exitClassRefused := map[server.Id]bool{}
+				candidateClientIds, err := dropFindProviders2ExitClassRefusals(session.Ctx, findProviders2.ExitClass, candidateClientIds, exitClassRefused, exclusionReadClientIds, requestTime)
 				if err != nil {
 					return err
 				}
+				maps.Copy(incapableClientIds, exitClassRefused)
+				maps.Copy(exitClassRefusedClientIds, exitClassRefused)
 				// So do a carrier-filtered request's discovered candidates on
 				// another network; a named provider is never filtered
 				// (provider_carrier_model.go).
@@ -7286,6 +7491,7 @@ func FindProviders2(
 			if err := readExclusions(clientScores, rankMode, true, specClientIds); err != nil {
 				return nil, err
 			}
+			noteExitClassRefused(primaryCursor, clientScores)
 			namedExcludedClientIds := maps.Clone(hardExcludedClientIds)
 			if rankMode == RankModeQuality {
 				maps.Copy(namedExcludedClientIds, qualityExcludedClientIds)
@@ -7526,15 +7732,9 @@ func FindProviders2(
 					if native && cursor.nativeOnly {
 						additionalRows = loadCount
 					} else {
-						// each phase of a union read has an allowance of its own
-						phaseReadCount := cursor.readCount
-						if modernFirst {
-							if modernPhase {
-								phaseReadCount = cursor.modernReadCount
-							} else {
-								phaseReadCount = cursor.readCount - cursor.modernReadCount
-							}
-						}
+						// each phase of a union read has an allowance of its own,
+						// of the rows the request's exit class admits
+						phaseReadCount := cursor.allowanceReadCount(modernFirst, modernPhase)
 						discardedRows := max(0, phaseReadCount-uniqueCount(modernPhase))
 						limit := findProviders2RefillLoadCount(count, len(excludeFinalDestinations()), discardedRows)
 						additionalRows = limit - phaseReadCount
@@ -7571,6 +7771,7 @@ func FindProviders2(
 					if err := readExclusions(extraScores, mode, native, nil); err != nil {
 						return err
 					}
+					noteExitClassRefused(cursor, extraScores)
 					filterPool(extraScores, mode, knownHardExclusions)
 					if native && cursor.nativeOnly {
 						retainNativeClientScores(extraScores, mode)
@@ -7650,11 +7851,14 @@ func FindProviders2(
 				}
 			}
 			drawPools.record(nativeClientScores, count, rankMode)
-			if rankMode == RankModeOnline {
-				clientIds = selectOnlineUniformly(nativeClientScores, count)
-			} else {
-				clientIds = selectProviders(nativeClientScores, rankMode, count)
-			}
+			// every draw for the answer keeps the payout rule
+			// (provider_payout_diversity.go)
+			clientIds = payoutRule.draw(providers, nativeClientScores, count, postQuantumIdentityDraws.listedOnly(func(candidateClientScores map[server.Id]*ClientScore, n int) []server.Id {
+				if rankMode == RankModeOnline {
+					return selectOnlineUniformly(candidateClientScores, n)
+				}
+				return selectProviders(candidateClientScores, rankMode, n)
+			}))
 
 			observation.enter("directory")
 			directory := locationDirectory()
@@ -7743,6 +7947,7 @@ func FindProviders2(
 						if err := readExclusions(pool, RankModeOnline, false, nil); err != nil {
 							return err
 						}
+						noteExitClassRefused(cursor, pool)
 						filterPool(pool, RankModeOnline, hardExcludedClientIds)
 						priorScores := maps.Clone(answeredClientScores)
 						maps.Copy(priorScores, onlineClientScores)
@@ -7757,7 +7962,7 @@ func FindProviders2(
 					}
 					observation.enter("select")
 					drawPools.record(onlineClientScores, remainingCount(), RankModeOnline)
-					for _, clientId := range selectOnlineUniformly(onlineClientScores, remainingCount()) {
+					for _, clientId := range payoutRule.draw(providers, onlineClientScores, remainingCount(), postQuantumIdentityDraws.listedOnly(selectOnlineUniformly)) {
 						clientScore := onlineClientScores[clientId]
 						findProviders2OnlineFallbackEvidence.WithLabelValues(rankMode, clientScoreEvidence(clientScore, filterTime).String()).Inc()
 						borrow(clientScore, RankModeSpeed, 2*backfillTierOffset, true)
@@ -7817,6 +8022,7 @@ func FindProviders2(
 						if err := readExclusions(otherClientScores, otherRankMode, true, nil); err != nil {
 							return nil, err
 						}
+						noteExitClassRefused(otherCursor, otherClientScores)
 						filterPool(otherClientScores, otherRankMode, hardExcludedClientIds)
 						if otherCursor != nil && otherCursor.nativeOnly {
 							retainNativeClientScores(otherClientScores, otherRankMode)
@@ -7848,7 +8054,10 @@ func FindProviders2(
 							borrowableClientScores[clientId] = clientScore
 						}
 						drawPools.record(borrowableClientScores, remainingCount(), otherRankMode)
-						for _, clientId := range selectProviders(borrowableClientScores, otherRankMode, remainingCount()) {
+						selectOther := func(candidateClientScores map[server.Id]*ClientScore, n int) []server.Id {
+							return selectProviders(candidateClientScores, otherRankMode, n)
+						}
+						for _, clientId := range payoutRule.draw(providers, borrowableClientScores, remainingCount(), postQuantumIdentityDraws.listedOnly(selectOther)) {
 							clientScore := otherClientScores[clientId]
 							borrow(clientScore, otherRankMode, clientScore.Tiers[otherRankMode]+backfillTierOffset, false)
 						}
@@ -7898,6 +8107,7 @@ func FindProviders2(
 								if err := readExclusions(pool, source.mode, false, nil); err != nil {
 									return nil, err
 								}
+								noteExitClassRefused(cursor, pool)
 								filterPool(pool, source.mode, hardExcludedClientIds)
 							}
 							priorScores := maps.Clone(answeredClientScores)
@@ -7919,7 +8129,7 @@ func FindProviders2(
 							}
 						}
 						drawPools.record(onlineClientScores, remainingCount(), RankModeOnline)
-						for _, clientId := range selectOnline(onlineClientScores, remainingCount()) {
+						for _, clientId := range payoutRule.draw(providers, onlineClientScores, remainingCount(), postQuantumIdentityDraws.listedOnly(selectOnline)) {
 							clientScore := onlineClientScores[clientId]
 							findProviders2OnlineFallbackEvidence.WithLabelValues(rankMode, clientScoreEvidence(clientScore, filterTime).String()).Inc()
 							borrow(clientScore, RankModeSpeed, 2*backfillTierOffset, true)
@@ -7957,6 +8167,35 @@ func FindProviders2(
 				}
 			}
 
+			// Climbs a level for the exits the payout rule kept out of a level
+			// it left short (provider_payout_diversity.go). The level's answer
+			// stays, and the next level draws only that many more, past every
+			// provider answered so far; a level short for want of supply alone
+			// stays as it was. The level's answer is counted before its scores
+			// are left behind.
+			if !findProviders2.Strict && requestSettings.LocationFallback && 0 < count {
+				if shortfall := payoutRule.levelShortfall(count - len(clientIds) - len(borrowedClientIds)); 0 < shortfall {
+					if fallback == nil {
+						fallback = newFindProviders2LocationFallback(locationIds, directory)
+					}
+					if level, ok := fallback.nextLevel(); ok {
+						recordAnsweredModern()
+						for _, clientId := range clientIds {
+							climbedClientIds[clientId] = true
+						}
+						for _, clientId := range borrowedClientIds {
+							climbedClientIds[clientId] = true
+						}
+						climbedBorrowedCount += len(borrowedClientIds)
+						count = shortfall
+						locationIds, locationGroupIds, match = level.locationIds, map[server.Id]bool{}, level.match
+						observation.fallbackLevel = match
+						specClientIds = nil
+						continue
+					}
+				}
+			}
+
 			// Best available's US fill: the caller's own country answered
 			// fewer discovered providers than count, so the US draws only the
 			// rest, as one more level that keeps every provider this one
@@ -7976,17 +8215,20 @@ func FindProviders2(
 					continue
 				}
 			}
+			// what every level answered after the payout rule, which kept each
+			// draw as it drew
+			earlierAnsweredCount := earlierAnswered()
 			if fallback != nil {
-				fallback.record(observation.targetKind, match, 0 < len(clientIds)+len(borrowedClientIds))
+				fallback.record(observation.targetKind, match, 0 < earlierAnsweredCount+len(clientIds)+len(borrowedClientIds))
 			}
 
 			// the answer's metrics, once for the attempt that answered, with
-			// the caller's country a best-available US fill followed
-			homeAnsweredCount := bestAvailable.homeAnswered(providers)
+			// the caller's country a best-available US fill followed and the
+			// levels the payout rule left short
 			if _, ok := backfillRankMode(rankMode); (ok || rankMode == RankModeOnline) && !findProviders2.ForceMinimum {
 				// The online bucket holds every online provider: it borrows none.
-				findProviders2BackfillProviders.WithLabelValues(rankMode).Observe(float64(homeBorrowedCount + len(borrowedClientIds)))
-				findProviders2AnsweredProviders.WithLabelValues(rankMode).Add(float64(homeAnsweredCount + len(clientIds) + len(borrowedClientIds)))
+				findProviders2BackfillProviders.WithLabelValues(rankMode).Observe(float64(homeBorrowedCount + climbedBorrowedCount + len(borrowedClientIds)))
+				findProviders2AnsweredProviders.WithLabelValues(rankMode).Add(float64(earlierAnsweredCount + len(clientIds) + len(borrowedClientIds)))
 			}
 			chosenClientIds := append(slices.Clone(clientIds), borrowedClientIds...)
 			if len(providers) == 0 {
@@ -7997,7 +8239,7 @@ func FindProviders2(
 					observation.onlineFallback = true
 				}
 			}
-			observation.discoveryReturned = homeAnsweredCount + len(chosenClientIds)
+			observation.discoveryReturned = earlierAnsweredCount + len(chosenClientIds)
 			recordAnsweredModern()
 			bestAvailable.record(providers)
 			if modernPriorityIncomplete {
@@ -8013,7 +8255,6 @@ func FindProviders2(
 					findProviders2,
 					rankMode,
 					count,
-					ipInfo.CountryCode,
 					float64(loadDuration.Nanoseconds())/1e6,
 					clientScores,
 					chosenClientIds,
@@ -8061,6 +8302,10 @@ func FindProviders2(
 		}
 		appendSpecProviders(hardExcludedClientIds)
 	}
+
+	// the payout rule over the finished answer, for any provider no draw
+	// answered; the draws already kept it (provider_payout_diversity.go)
+	providers = payoutRule.limit(providers)
 
 	// record provider "search interest": each provider that appeared in this
 	// result gets one match count, accumulated in redis (never pg on this hot

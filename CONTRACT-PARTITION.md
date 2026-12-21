@@ -226,7 +226,7 @@ they would probe every partition. Bound each one with
 `contract_id >= contract_id_floor(statement_timestamp() - interval '75 minutes')`,
 the bound the closed-origin branches already use:
 
-1. `GetOpenTransferEscrowsOrderedByPriorityCreateTime`
+1. `GetOpenTransferEscrowsOrderedByCreateTime`
    (`subscription_model.go` ~2500): unexpired contracts for a
    source/destination pair. Its caller is in `connect_controller.go`.
 2. `createCompanionTransferEscrow`'s open branches (~2239-2410) and
@@ -451,6 +451,46 @@ rows would be a fraction of that size.
 Do this per query with plans, either before partitioning or after. It
 reduces write amplification right away.
 
+### Dropping an index after the cutover (2026-12-16)
+
+A partitioned index lives on every partition. PostgreSQL drops none of its
+leaves alone, detaches none, builds it on every partition created or
+attached later, and refuses DROP INDEX CONCURRENTLY on it. So no partition
+template leaves an index off the new days while the parent keeps it, and
+the old days cannot shed it one by one: the only drop is a plain DROP INDEX
+of the parent index, under ACCESS EXCLUSIVE on the parent and every
+partition, in one transaction.
+
+That drop is an operator step, never a migration the nightly runs
+(`db_contract_parent_index_drop.go`). Each try is admitted the way the
+cutover's swap is (no autovacuum, prepared or long transaction on the table
+or a leaf), waits at most its lock bound for every lock, and logs the time
+the table's traffic queued behind it. The commit removes every leaf's files
+and scans shared buffers once for their pages; on Main that hold is the part
+no timeout bounds. The migration that records a drop merges only after the
+physical drop, so the nightly's migrate finds nothing left to drop.
+
+First case: `transfer_escrow_balance_contract`, the full
+`(balance_id, contract_id)` index of `transfer_escrow` (11 to 16 GB a day,
+written by every escrow insert and every settle, since a settle is never a
+HOT update). Every reader by balance reads unsettled escrows through
+`transfer_escrow_unsettled_balance_contract`, and readers by contract use the
+primary key; the last reader of every escrow of a balance (the balance move's
+use count) now counts unsettled ones. `bringyourctl db
+drop-escrow-balance-index [--dry-run]` drops it;
+`TestTransferEscrowIndexesAllUsed` pins that every remaining index is read by
+an insert, settle or reconcile plan and that no reader by balance reads a
+day's leaf in full.
+
+Main, 2026-12-17 00:22 UTC: dropped on the first try, 25 leaves and 284 GB.
+The tool printed a hold of 16.7 s, but that is LOCK TABLE to the commit's
+return, and PostgreSQL removes a dropped relation's files and scans shared
+buffers for its pages after it releases the transaction's locks. Sampled
+`pg_stat_activity` showed the table's queue at 642 waiting backends, the
+oldest 0.24 s, and one waiter 0.76 s later; no application statement hit its
+lock timeout. The index diet's `IndexDietEscrowBalanceIndexDrop` records the
+drop.
+
 ## Order of work
 
 1. **Decide** the retention horizon R and the granularity (weekly
@@ -596,7 +636,7 @@ default on and ships with any build from main.
     next day's too around midnight.
   - The reads: the companion origin existence read, the plain and chained
     origin selections and the zero escrow origin reads, each in its side-table
-    and its legacy form, and `GetOpenTransferEscrowsOrderedByPriorityCreateTime`.
+    and its legacy form, and `GetOpenTransferEscrowsOrderedByCreateTime`.
   - PostgreSQL prunes partitions at plan time only by constants, so the
     literals prune the custom plans and the generic plan it caches alike. A
     statement's text changes when a day boundary enters or leaves the window,
@@ -980,7 +1020,9 @@ monitor and the runbook.
   rows were accepted in b23fb286b.
 - **The drop's parent lock once a day:** a day's drop detaches six leaves
   under the parents' ACCESS EXCLUSIVE, catalog work of about 0.2 s, at most a
-  1 s wait and 0.5 s of work, now daily rather than weekly.
+  1 s wait and 0.5 s of work, now daily rather than weekly. *Since
+  2026-12-14 the leaves detach concurrently, under SHARE UPDATE EXCLUSIVE on
+  each parent (S1, step 4).*
 - **Vacuum of the reaper's deletes is smaller:** the reaper's deletes trigger
   autovacuum on the leaf they hit (5M dead rows on `transfer_contract`'s
   leaves), and each pass reads that leaf's indexes whole: a day's, not a
@@ -1164,10 +1206,22 @@ cutover day.
    - The old files are unlinked after the commit releases the lock.
    - Then `SET WITHOUT CLUSTER`, so the leaf's catalog matches the others.
 4. **Drop** once the day's six leaves hold no tuple at all, live or dead, in
-   any heap or TOAST table: detach and drop all six in one transaction,
-   children first. It locks the six parents `ONLY` and the day's leaves, waits
-   at most 1 s, gives the work 500 ms, and reads the leaves again under its
-   locks. Nothing any snapshot could see goes with them.
+   any heap or TOAST table: leaf by leaf, children first and
+   `transfer_contract`'s last, so the day stays listed until its last leaf
+   goes. *Since 2026-12-14* (owner: "Detach concurrently + back-off") each
+   leaf is detached with `DETACH PARTITION ... CONCURRENTLY` on a direct
+   session, which takes only SHARE UPDATE EXCLUSIVE on the parent and waits
+   for the parent's holders without queueing any statement (at most 2 min a
+   wait, 5 min a leaf); a detach cut off in its wait leaves the leaf pending
+   detach, invisible to new statements, and the next try runs `FINALIZE`. The
+   detached table is then read again under its own lock (1 s, 500 ms of
+   work) and dropped only while it holds no tuple; one that holds a row is
+   attached again with the day's bound. Nothing any snapshot could see goes
+   with them. A failed drop backs off 30 min, doubling to 6 h, carried in the
+   task's cursor. Until then the drop took ACCESS EXCLUSIVE on the six parents
+   in one transaction with a 1 s wait: on 2026-12-13 the horizon reaper's
+   2.4-2.7 s batches made every try time out, every 15 minutes, and each try
+   queued all contract traffic behind it for up to a second.
 
 A day whose rows the reaper keeps stays compacted, a few small leaves,
 until the reaper's weekly rescans delete those rows. The next run then

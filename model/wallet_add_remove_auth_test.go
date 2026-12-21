@@ -103,7 +103,7 @@ func addWalletThroughAddAuth(
 ) *AddAuthMethodResult {
 	t.Helper()
 	result, err := AddAuth(AddAuthMethod{
-		WalletAuth: signedAcceptanceWalletChallenge(t, ctx, signer),
+		WalletAuth: signedAddWalletChallengeForTest(t, ctx, signer, clientSession.ByJwt.NetworkId),
 	}, clientSession)
 	if err != nil {
 		t.Fatalf("AddAuth returned a transport error: %v", err)
@@ -290,7 +290,7 @@ func TestAddWalletAuthRequiresAFreshChallenge(t *testing.T) {
 				userId, _, clientSession := authParityAccount(t, ctx, "replay")
 				signer := chain.newSigner(t)
 
-				walletAuth := signedAcceptanceWalletChallenge(t, ctx, signer)
+				walletAuth := signedAddWalletChallengeForTest(t, ctx, signer, clientSession.ByJwt.NetworkId)
 				first, err := AddAuth(AddAuthMethod{WalletAuth: walletAuth}, clientSession)
 				if err != nil {
 					t.Fatal(err)
@@ -871,12 +871,12 @@ func TestRemoveSlotWalletClearsTheSlotWhenTheRemainingWalletIsHeldElsewhere(t *t
 	}
 }
 
-// RemoveAuth locks network_user and reads the bound wallets from its
-// snapshot. An add of the other chain's wallet that commits while the removal
-// waits on that lock must make the removal rerun: otherwise it sees no
-// remaining wallet and clears the slot while the added wallet is bound. The
-// add writes the network_user row even when the slot keeps its value, which is
-// what turns the wait into a serialization failure.
+// RemoveAuth locks network_user before it reads the bound wallets. An add of
+// the other chain's wallet that commits while the removal waits on that lock
+// must be read by the removal: otherwise it sees no remaining wallet and
+// clears the slot while the added wallet is bound. The add writes the
+// network_user row even when the slot keeps its value, which is what makes the
+// removal wait for it; the removal reads committed rows after the wait.
 func TestRemoveSlotWalletRacingAnAddOfTheOtherChainKeepsTheSlot(t *testing.T) {
 	for _, chain := range walletChains {
 		t.Run(chain.name, func(t *testing.T) {

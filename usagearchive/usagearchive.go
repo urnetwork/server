@@ -17,6 +17,16 @@
 // bounds, the counts, the row digest, and the SHA-256 of the COPY stream and of
 // the file.
 //
+// Since 2026-12-21 a week is copied in parts (export_parts.go): each part holds
+// the rows of one contract id range of the week, read in consecutive batches
+// by one run, as a zstd file of its own. A run that stops at its deadline
+// keeps the parts it finished, and the next run reads on after the last one
+// instead of from the week's first batch. The parts concatenated in order are
+// the week's copy (`cat <name>.part*.copy.zst | zstd -dc` restores it), and
+// the manifest (PartsManifestFormat) lists them with their own counts and
+// digests, which sum to the week's. Copies written before then are one file
+// (ManifestFormat); they still verify, register and restore.
+//
 // # The row digest
 //
 // Each line of the COPY stream, without its newline, is hashed with MD5; the
@@ -52,8 +62,15 @@ const (
 	LedgerTable  = "st_provider_usage_archive_export"
 )
 
-// The manifest format this package writes and reads.
-const ManifestFormat = "st_provider_usage_archive_export/v1"
+// The manifest formats this package reads: a copy that is one file, as
+// exports wrote until 2026-12-21, and a copy in parts, as they write since.
+const (
+	ManifestFormat      = "st_provider_usage_archive_export/v1"
+	PartsManifestFormat = "st_provider_usage_archive_export/v2"
+)
+
+// The format of an unfinished export's progress file (export_parts.go).
+const ProgressFormat = "st_provider_usage_archive_export_progress/v1"
 
 // The columns of the archive, in the order a copy holds them.
 const archiveColumns = "contract_id, outcome, close_time, provider_usage"
@@ -103,11 +120,18 @@ func rangePredicateSql(from string, to string) string {
 // rows without a close time, the first and last contract id, the earliest
 // and latest close time and the row digest of the rows in [from, to). table
 // must be a quoted or plain identifier the caller controls.
+//
+// A statement here that selects contract_id::text and orders by contract_id
+// names its output column apart: a bare ORDER BY name binds to an output
+// column before an input column, and the cast keeps the name contract_id, so
+// the rows would be sorted by their text, which no index gives. Until
+// 2026-12-13 each end of a batch sorted the batch's rows that way, and
+// BatchNextSql the whole rest of the week.
 func StatsRangeSql(table string, from string, to string) string {
 	// uuid has no min or max aggregate; the key's index gives both ends
 	return fmt.Sprintf(`SELECT count(*), count(*) FILTER (WHERE close_time IS NULL),
-		coalesce((SELECT contract_id::text FROM %[2]s WHERE %[3]s ORDER BY contract_id LIMIT 1), ''),
-		coalesce((SELECT contract_id::text FROM %[2]s WHERE %[3]s ORDER BY contract_id DESC LIMIT 1), ''),
+		coalesce((SELECT contract_id::text AS first_contract_id FROM %[2]s WHERE %[3]s ORDER BY contract_id LIMIT 1), ''),
+		coalesce((SELECT contract_id::text AS last_contract_id FROM %[2]s WHERE %[3]s ORDER BY contract_id DESC LIMIT 1), ''),
 		coalesce(min(close_time)::text, ''), coalesce(max(close_time)::text, ''),
 		%[1]s
 		FROM %[2]s WHERE %[3]s`, digestExpressionSql, table, rangePredicateSql(from, to))
@@ -118,6 +142,12 @@ func DigestSql(table string) string {
 	return fmt.Sprintf(`SELECT count(*), %s FROM %s`, digestExpressionSql, table)
 }
 
+// The row count of the rows in [from, to): a slice of the exporter's count of
+// a week (countWeekRows). from and to must match contractIdPattern.
+func CountRangeSql(table string, from string, to string) string {
+	return fmt.Sprintf(`SELECT count(*) FROM %s WHERE %s`, table, rangePredicateSql(from, to))
+}
+
 // The row count and row digest of the rows in [from, to): a batch of the drop
 // fence's digest. from and to must match contractIdPattern.
 func DigestRangeSql(table string, from string, to string) string {
@@ -126,9 +156,15 @@ func DigestRangeSql(table string, from string, to string) string {
 
 // The first contract id after the $1 rows that start at from, in id order:
 // the next batch's from, and so this batch's to. No row when no more than $1
-// remain. The key's index gives it.
+// remain. The key's index gives it, reading the $1 rows and one more. The
+// output column is named apart from contract_id so that ORDER BY binds to the
+// uuid column (see StatsRangeSql): ordered by the text, each boundary sorted
+// the rest of the week, 203M to 525M rows on Main. The first batch of
+// 2026-12-02 took 126 s for 2M rows, so a run of 210 minutes could finish no
+// week, and the drop fence's digest, which reads its bounds here too, would
+// meet its statement bound on the largest weeks.
 func BatchNextSql(table string, from string) string {
-	return fmt.Sprintf(`SELECT contract_id::text FROM %s WHERE '%s'::uuid <= contract_id ORDER BY contract_id OFFSET $1 LIMIT 1`, table, from)
+	return fmt.Sprintf(`SELECT contract_id::text AS next_contract_id FROM %s WHERE '%s'::uuid <= contract_id ORDER BY contract_id OFFSET $1 LIMIT 1`, table, from)
 }
 
 // The COPY of a batch: the rows in [from, to), in id order.

@@ -8,6 +8,7 @@ import (
 	"errors"
 	mathrand "math/rand/v2"
 	// "net"
+	"net/http"
 	"net/netip"
 	// "regexp"
 	"runtime"
@@ -36,6 +37,7 @@ import (
 	// "github.com/urnetwork/server/ulid"
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/connect/protocol"
+	"github.com/urnetwork/proxy"
 )
 
 const NetworkClientHandlerHeartbeatTimeout = 60 * time.Second
@@ -227,9 +229,16 @@ type ProxyConfig struct {
 	EnableWg         bool `json:"enable_wg"`
 	// WgPresharedKey, with EnableWg, asks for a WireGuard config with a shared
 	// secret (network_client_proxy_wg_peer_model.go). A create that cannot give
-	// it one is refused. Without it the config has none, unless the server
-	// gives every config one (ProxyWgSecretModeAlways).
+	// it one is refused. Every new config has one by default
+	// (ProxyWgSecretModeAlways), so it matters only while proxy.yml sets
+	// wg_preshared_key to asked or off.
 	WgPresharedKey bool `json:"wg_preshared_key,omitempty"`
+	// EnableOpenVpn gives the proxy an OpenVPN profile
+	// (network_client_proxy_openvpn_model.go). UR Pro only; a proxy carries
+	// WireGuard or OpenVPN, not both.
+	EnableOpenVpn bool `json:"enable_openvpn,omitempty"`
+	// OpenVpnTransport is the profile's transport, udp (the default) or tcp.
+	OpenVpnTransport string `json:"openvpn_transport,omitempty"`
 
 	InitialDeviceState *ExtendedProxyDeviceState `json:"initial_device_state,omitempty"`
 
@@ -291,8 +300,16 @@ type AuthNetworkClientError struct {
 	// a WireGuard config with a shared secret was asked for and cannot be made
 	// right now. Nothing was created, and neither the proxy cap nor the create
 	// rate was spent.
-	WgPresharedKeyUnavailable bool   `json:"wg_preshared_key_unavailable,omitempty"`
-	Message                   string `json:"message"`
+	WgPresharedKeyUnavailable bool `json:"wg_preshared_key_unavailable,omitempty"`
+	// an OpenVPN proxy was asked for and no proxy host can serve OpenVPN right
+	// now. Nothing was created, and neither the proxy cap nor the create rate
+	// was spent.
+	OpenVpnUnavailable bool `json:"openvpn_unavailable,omitempty"`
+	// the agent key the request signed in with refused it: revoked, at its
+	// transfer cap, or at a location it does not allow (agent_key_model.go).
+	// Nothing was created.
+	AgentKeyRefused string `json:"agent_key_refused,omitempty"`
+	Message         string `json:"message"`
 }
 
 type ProxyConfigResult struct {
@@ -300,6 +317,9 @@ type ProxyConfigResult struct {
 	ProxyClient
 	// the unique exit of a proxy created with unique_exit
 	Exit *ProxyExit `json:"exit,omitempty"`
+	// the OpenVPN profile of a proxy created with enable_openvpn, shown here
+	// and never again
+	OpenVpnProfile *OpenVpnProfile `json:"openvpn_profile,omitempty"`
 }
 
 type ProxyAuthResult struct {
@@ -361,7 +381,14 @@ func AuthNetworkClient(
 	authClient *AuthNetworkClientArgs,
 	clientSession *session.ClientSession,
 ) (authClientResult *AuthNetworkClientResult, authClientError error) {
-	return authNetworkClient(authClient, clientSession, nil)
+	// an agent key's caps and locations hold the clients and proxies it
+	// opens, and its revoke ends them (agent_key_client.go)
+	if refused := agentKeyClientRefused(authClient, clientSession); refused != nil {
+		return refused, nil
+	}
+	authClientResult, authClientError = authNetworkClient(authClient, clientSession, nil)
+	recordAgentKeyClient(clientSession, authClientResult, authClientError)
+	return
 }
 
 // A local owner supplies cryptographically verified parent claims. Their live
@@ -388,6 +415,9 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 	// a mint refused in the transaction (409 session_limit_reached, ...) is
 	// the route's answer, not a 500
 	defer recoverSessionRefusal(&authClientResult, &authClientError)
+	// so is a hosted proxy the cap refuses on its recount, after the
+	// transaction rolled back what it wrote (lockNetworkProxyClientLimitInTx)
+	defer recoverProxyClientLimitRefusal(&authClientResult, &authClientError)
 	mintCredential := clientSession.ByJwt.Renew()
 	probe := len(internalProbe) > 0 && internalProbe[0]
 	// a new hosted proxy has a session of its own whatever creates it; a
@@ -595,6 +625,24 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 				proxyWgSecretHosts = capableHosts
 			}
 		}
+		// An OpenVPN proxy needs Pro, a transport, and a proxy host block that
+		// serves OpenVPN with the vault's trust. Refused here, before its rate
+		// is counted and anything is created.
+		var proxyOpenVpnIssuer *proxy.OpenVpnIssuer
+		var proxyOpenVpnHosts map[string]map[string]map[string]int
+		var proxyOpenVpnTransport string
+		if authClient.ProxyConfig != nil && authClient.ProxyConfig.EnableOpenVpn {
+			var refusal *AuthNetworkClientError
+			proxyOpenVpnIssuer, proxyOpenVpnHosts, proxyOpenVpnTransport, refusal = proxyOpenVpnCreatePlan(
+				clientSession.Ctx,
+				clientSession.ByJwt.NetworkId,
+				authClient.ProxyConfig,
+			)
+			if refusal != nil {
+				authClientResult = &AuthNetworkClientResult{Error: refusal}
+				return
+			}
+		}
 		// the device state the proxy is created with, and the exit it is pinned
 		// to; each try of the transaction below sets them again
 		var proxyCreateDeviceState *ProxyDeviceState
@@ -620,8 +668,9 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 		// (network_client_proxy_limit.go): the network's active proxies are
 		// capped and its proxy creates are rated per minute. The Embed row and
 		// this create's count are read before the tx, like the concurrent limit;
-		// the active proxies are counted inside it. The create is counted once
-		// per call, so a retried tx does not count it again.
+		// the active proxies are counted inside it, and counted again under the
+		// network's cap lock once the proxy is written. The create is counted
+		// once per call, so a retried tx does not count it again.
 		proxyLimitOverride, proxyLimitOverridden := 0, false
 		var proxyCreateCount int64
 		proxyCreateCounted := false
@@ -714,6 +763,12 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 				proxyClientOptions.WgPresharedKey = proxyClientOptions.EnableWg
 				proxyClientOptions.WgPresharedKeyHosts = proxyWgSecretHosts
 			}
+			if proxyOpenVpnIssuer != nil {
+				proxyClientOptions.EnableOpenVpn = true
+				proxyClientOptions.OpenVpnIssuer = proxyOpenVpnIssuer
+				proxyClientOptions.OpenVpnHosts = proxyOpenVpnHosts
+				proxyClientOptions.OpenVpnTransport = proxyOpenVpnTransport
+			}
 		}
 
 		clientId := server.NewId()
@@ -783,6 +838,9 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 			leaveRegistrationGate = sync.OnceFunc(leave)
 			defer leaveRegistrationGate()
 		}
+		// the proxy device config mirror's write window starts with the
+		// transaction (setProxyDeviceConfigMirror)
+		proxyDeviceConfigReadTime := server.NowUtc()
 		server.Tx(clientSession.Ctx, func(tx server.PgTx) {
 			server.Raise(session.LockSessionLifecycle(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId, false))
 			if !validateParent {
@@ -826,6 +884,9 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 				authClientResult = proxyClientCreateRateRefusal(isPro)
 				return
 			}
+			// the network's hosted proxy cap, 0 for none or for a client that is
+			// not a proxy; recounted below once the proxy is written
+			proxyLimit := 0
 			if authClient.ProxyConfig != nil {
 				// a Pro network that holds Pro (Founder) keeps the cap of the
 				// cutoff (network_founder_model.go), read in this tx: one key
@@ -834,16 +895,15 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 				if isPro && !proxyLimitOverridden {
 					founderProxyLimit = networkFounderProxyLimitInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId, isPro)
 				}
-				proxyLimit := proxyClientLimitFor(isPro, founderProxyLimit, proxyLimitOverride, proxyLimitOverridden)
+				proxyLimit = proxyClientLimitFor(isPro, founderProxyLimit, proxyLimitOverride, proxyLimitOverridden)
 				if 0 < proxyLimit {
-					activeProxyCount := countNetworkActiveProxyClientsInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId, proxyClientCountBound(proxyLimit))
+					activeProxyCount := countNetworkActiveProxyClientsInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId, proxyClientCountBound(proxyLimit), server.Id{})
+					if proxyClientLimitCountedHook != nil {
+						proxyClientLimitCountedHook(clientSession.ByJwt.NetworkId, activeProxyCount)
+					}
 					if proxyClientLimitReached(proxyLimit, activeProxyCount) {
 						authClientResult = &AuthNetworkClientResult{
-							Error: &AuthNetworkClientError{
-								ClientLimitExceeded: true,
-								UpgradeRequired:     !isPro,
-								Message:             proxyClientLimitMessage(proxyLimit, isPro),
-							},
+							Error: proxyClientLimitRefusal(proxyLimit, isPro),
 						}
 						return
 					}
@@ -1161,6 +1221,26 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 				server.Raise(err)
 			}
 
+			// creates at the same time can each find room in the count above,
+			// so with its proxy written, a create counts the network's other
+			// active proxies again under the network's cap lock, held to the end
+			// of the tx (lockNetworkProxyClientLimitInTx). At the cap the
+			// refusal is raised, which rolls back what this create wrote.
+			if 0 < proxyLimit {
+				lockNetworkProxyClientLimitInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId)
+				otherProxyCount := countNetworkActiveProxyClientsInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId, proxyClientCountBound(proxyLimit), clientId)
+				if proxyClientLimitRecountedHook != nil {
+					proxyClientLimitRecountedHook(clientSession.ByJwt.NetworkId, otherProxyCount)
+				}
+				if proxyClientLimitReached(proxyLimit, otherProxyCount) {
+					proxyDeviceConfigJson = nil
+					proxyClient = nil
+					server.Raise(&proxyClientLimitRefusalError{
+						refusal: proxyClientLimitRefusal(proxyLimit, isPro),
+					})
+				}
+			}
+
 			// re-derive Pro from the source of truth rather than copying the caller's
 			// (possibly stale) jwt claim: a network that turned Pro after the caller's
 			// token was minted would otherwise get a client token stamped Pro=false for
@@ -1185,7 +1265,8 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 			}
 			if proxyClient != nil {
 				authClientResult.ProxyConfigResult = &ProxyConfigResult{
-					ProxyClient: *proxyClient,
+					ProxyClient:    *proxyClient,
+					OpenVpnProfile: proxyClient.createdOpenVpnProfile,
 				}
 				if uniqueExitAssignment != nil {
 					authClientResult.ProxyConfigResult.Exit = proxyExitFromAssignment(
@@ -1222,11 +1303,16 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 			})
 
 			if proxyClient != nil {
+				// the next proxies list of the network lists the new proxy
+				bumpNetworkProxyListRevision(clientSession.Ctx, clientSession.ByJwt.NetworkId)
 				if proxyClient.WgConfig != nil {
 					countProxyWgConfigRequest(proxyWgConfigOpCreate, proxyClient.WgConfig.HasPresharedKey, proxyWgConfigResultOk)
 				}
+				if proxyClient.createdOpenVpnProfile != nil {
+					countProxyOpenVpnProfileRequest(proxyOpenVpnOpCreate, proxyOpenVpnResultOk)
+				}
 				server.HandleError(func() {
-					setProxyDeviceConfigMirror(clientSession.Ctx, proxyClient.ProxyId, proxyDeviceConfigJson)
+					setProxyDeviceConfigMirror(clientSession.Ctx, proxyClient.ProxyId, proxyDeviceConfigJson, proxyDeviceConfigReadTime)
 				})
 				server.HandleError(func() {
 					publishProxyClient(clientSession.Ctx, proxyClient)
@@ -1500,42 +1586,59 @@ func RemoveNetworkClient(
 
 	// the removed client's own session is freed (session_cap.go)
 	removeCtx := withSessionFreePath(clientSession.Ctx, session.SessionFreePathRemoveClient)
-	// important: must check `network_id = session network_id`
-	server.Tx(clientSession.Ctx, func(tx server.PgTx) {
-		var removed bool
-		var err error
-		if callerClientId := clientSession.ByJwt.ClientId; callerClientId != nil {
-			// a client token removes only its own client and its children
-			// (AUTHZ1.md); any other client answers as one that does not exist
-			removed, err = deactivateOwnedNetworkClientInTx(
-				removeCtx,
-				tx,
-				removeClient.ClientId,
-				clientSession.ByJwt.NetworkId,
-				*callerClientId,
-			)
-		} else {
-			var rowCount int64
-			rowCount, err = deactivateNetworkClientsInTx(
-				removeCtx,
-				tx,
-				[]server.Id{removeClient.ClientId},
-				clientSession.ByJwt.NetworkId,
-			)
-			removed = rowCount == 1
-		}
-		server.Raise(err)
-		if !removed {
-			removeClientResult = &RemoveNetworkClientResult{
-				Error: &RemoveNetworkClientError{
-					Message: "Client does not exist.",
-				},
+	// A wait for a row lock that ran past the main pool's bound (55P03,
+	// server.PgLockTimeout) removed nothing, and the caller may try again as
+	// soon as the holder finishes. It is returned rather than raised, so the
+	// route answers it as every lock timeout that reaches a handler: 503 with
+	// Retry-After (router.RaiseHttpError). Raised, it was an unexpected error
+	// and a 500 (2026-12-11).
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				if !server.IsLockTimeoutRefusal(r) {
+					panic(r)
+				}
+				removeClientResult = nil
+				removeClientErr = r.(error)
 			}
-			return
-		}
+		}()
+		// important: must check `network_id = session network_id`
+		server.Tx(clientSession.Ctx, func(tx server.PgTx) {
+			var removed bool
+			var err error
+			if callerClientId := clientSession.ByJwt.ClientId; callerClientId != nil {
+				// a client token removes only its own client and its children
+				// (AUTHZ1.md); any other client answers as one that does not exist
+				removed, err = deactivateOwnedNetworkClientInTx(
+					removeCtx,
+					tx,
+					removeClient.ClientId,
+					clientSession.ByJwt.NetworkId,
+					*callerClientId,
+				)
+			} else {
+				var rowCount int64
+				rowCount, err = deactivateNetworkClientsInTx(
+					removeCtx,
+					tx,
+					[]server.Id{removeClient.ClientId},
+					clientSession.ByJwt.NetworkId,
+				)
+				removed = rowCount == 1
+			}
+			server.Raise(err)
+			if !removed {
+				removeClientResult = &RemoveNetworkClientResult{
+					Error: &RemoveNetworkClientError{
+						Message: "Client does not exist.",
+					},
+				}
+				return
+			}
 
-		removeClientResult = &RemoveNetworkClientResult{}
-	}, server.TxReadCommitted)
+			removeClientResult = &RemoveNetworkClientResult{}
+		}, server.TxReadCommitted)
+	}()
 
 	if removeClientResult != nil && removeClientResult.Error == nil {
 		if clientSession.ByJwt.ClientId == nil {
@@ -1614,6 +1717,13 @@ func deactivateNetworkClientsInTx(
 	})
 	orderedClientIds = slices.Compact(orderedClientIds)
 
+	// the descendant walk's device reads, before the clients are locked
+	// (descendantPrewalk)
+	prewalk, err := prewalkActiveDescendantsInTx(ctx, tx, orderedClientIds, networkId)
+	if err != nil {
+		return 0, err
+	}
+
 	lockedClientIds := []server.Id{}
 	result, err := tx.Query(
 		ctx,
@@ -1647,7 +1757,8 @@ func deactivateNetworkClientsInTx(
 	if len(lockedClientIds) == 0 {
 		return 0, nil
 	}
-	return deactivateLockedNetworkClientsInTx(ctx, tx, lockedClientIds, networkId)
+	lockedCount, _, err := deactivatePrewalkedNetworkClientsCountedInTx(ctx, tx, lockedClientIds, networkId, prewalk)
+	return lockedCount, err
 }
 
 // Deactivates the client only when it is the owner client itself or a child the
@@ -1662,6 +1773,11 @@ func deactivateNetworkClientsInTx(
 // row still active and deactivates it. The owner predicate reads only columns
 // that no statement updates, so evaluating it on the committed row matches
 // exactly the client it matched before the wait.
+//
+// The same predicate is read first without the lock. A client that is not the
+// owner's, or that is already inactive, is answered from it, and only an
+// owned active client has its descendants read (descendantPrewalk) before it
+// is locked.
 func deactivateOwnedNetworkClientInTx(
 	ctx context.Context,
 	tx server.PgTx,
@@ -1669,32 +1785,52 @@ func deactivateOwnedNetworkClientInTx(
 	networkId server.Id,
 	ownerClientId server.Id,
 ) (bool, error) {
-	var active bool
-	err := tx.QueryRow(
-		ctx,
-		`
-			SELECT active
-			FROM network_client
-			WHERE
-				client_id = $1 AND
-				network_id = $2 AND
-				(client_id = $3 OR source_client_id = $3)
-			FOR UPDATE
-		`,
-		clientId,
-		networkId,
-		ownerClientId,
-	).Scan(&active)
-	if err == pgx.ErrNoRows {
-		return false, nil
+	readOwnedActive := func(lockClause string) (owned bool, active bool, err error) {
+		err = tx.QueryRow(
+			ctx,
+			`
+				SELECT active
+				FROM network_client
+				WHERE
+					client_id = $1 AND
+					network_id = $2 AND
+					(client_id = $3 OR source_client_id = $3)
+			`+lockClause,
+			clientId,
+			networkId,
+			ownerClientId,
+		).Scan(&active)
+		if err == pgx.ErrNoRows {
+			return false, false, nil
+		}
+		if err != nil {
+			return false, false, err
+		}
+		return true, active, nil
 	}
-	if err != nil {
+
+	owned, active, err := readOwnedActive("")
+	if err != nil || !owned {
 		return false, err
 	}
 	if !active {
 		return true, nil
 	}
-	rowCount, err := deactivateLockedNetworkClientsInTx(ctx, tx, []server.Id{clientId}, networkId)
+	// the descendant walk's device reads, before the client is locked
+	// (descendantPrewalk)
+	prewalk, err := prewalkActiveDescendantsInTx(ctx, tx, []server.Id{clientId}, networkId)
+	if err != nil {
+		return false, err
+	}
+
+	owned, active, err = readOwnedActive("FOR UPDATE")
+	if err != nil || !owned {
+		return false, err
+	}
+	if !active {
+		return true, nil
+	}
+	rowCount, _, err := deactivatePrewalkedNetworkClientsCountedInTx(ctx, tx, []server.Id{clientId}, networkId, prewalk)
 	return rowCount == 1, err
 }
 
@@ -1719,6 +1855,13 @@ func deactivateLockedNetworkClientsInTx(ctx context.Context, tx server.PgTx, loc
 // deactivateLockedNetworkClientsInTx that also counts every client it
 // deactivated, the caller's and their active descendants.
 func deactivateLockedNetworkClientsCountedInTx(ctx context.Context, tx server.PgTx, lockedClientIds []server.Id, networkId server.Id) (lockedCount int64, deactivatedCount int64, returnErr error) {
+	return deactivatePrewalkedNetworkClientsCountedInTx(ctx, tx, lockedClientIds, networkId, nil)
+}
+
+// deactivateLockedNetworkClientsCountedInTx for clients whose descendants the
+// caller read before it locked them (prewalkActiveDescendantsInTx). A nil
+// prewalk reads every parent's device under the lock.
+func deactivatePrewalkedNetworkClientsCountedInTx(ctx context.Context, tx server.PgTx, lockedClientIds []server.Id, networkId server.Id, prewalk *descendantPrewalk) (lockedCount int64, deactivatedCount int64, returnErr error) {
 	if len(lockedClientIds) == 0 {
 		return 0, 0, nil
 	}
@@ -1727,10 +1870,10 @@ func deactivateLockedNetworkClientsCountedInTx(ctx context.Context, tx server.Pg
 	// client id order after the generation above it. A descendant already among
 	// the caller's clients is not returned again. A generation is read from each
 	// parent's device, only the clients minted since the parent
-	// (readActiveChildClientIdsInTx), and then locked by primary key. A parent
-	// without a device has no descendants this finds, and those stay to the
-	// child reap. The walk stops at session.ClientAncestryDepthLimit
-	// generations.
+	// (readActiveChildClientIdsInTx), or since the prewalk for a parent it read,
+	// and then locked by primary key. A parent without a device has no
+	// descendants this finds, and those stay to the child reap. The walk stops
+	// at session.ClientAncestryDepthLimit generations.
 	lockActiveDescendants := func() ([]server.Id, error) {
 		seenClientIds := map[server.Id]bool{}
 		for _, clientId := range lockedClientIds {
@@ -1739,7 +1882,7 @@ func deactivateLockedNetworkClientsCountedInTx(ctx context.Context, tx server.Pg
 		descendantClientIds := []server.Id{}
 		parentClientIds := lockedClientIds
 		for depth := 0; depth < session.ClientAncestryDepthLimit && 0 < len(parentClientIds); depth += 1 {
-			childClientIds, err := readActiveChildClientIdsInTx(ctx, tx, parentClientIds, networkId)
+			childClientIds, err := readActiveChildClientIdsInTx(ctx, tx, parentClientIds, networkId, prewalk)
 			if err != nil {
 				return nil, err
 			}
@@ -1837,8 +1980,13 @@ func deactivateLockedNetworkClientsCountedInTx(ctx context.Context, tx server.Pg
 		return 0, 0, err
 	}
 	// the connect and proxy processes close what they hold of the clients, and
-	// the clients' counterparties close their contracts (CLIENTCLOSE.md)
-	addClientsRemovedPostCommit(ctx, tx, deactivatedClientIds)
+	// the clients' counterparties close their contracts (CLIENTCLOSE.md). The
+	// connect processes are the ones the clients are connected to now.
+	processChannels, err := clientRemovedProcessChannelsInTx(ctx, tx, deactivatedClientIds)
+	if err != nil {
+		return 0, 0, err
+	}
+	addClientsRemovedPostCommit(ctx, tx, deactivatedClientIds, processChannels)
 	return lockedCount, deactivatedCount, nil
 }
 
@@ -1867,115 +2015,391 @@ func idMintMillis(id server.Id) int64 {
 // prefix with no entropy. The earlier of the two holds when either is not what
 // NewId and the mint wrote. The zero id bounds nothing.
 func descendantMinClientId(parentClientId server.Id, parentCreateTime time.Time) server.Id {
-	ms := min(idMintMillis(parentClientId), parentCreateTime.UnixMilli()) - descendantMintClockSkew.Milliseconds()
-	var minClientId server.Id
-	if ms <= 0 {
-		return minClientId
-	}
-	minClientId[0] = byte(ms >> 40)
-	minClientId[1] = byte(ms >> 32)
-	minClientId[2] = byte(ms >> 24)
-	minClientId[3] = byte(ms >> 16)
-	minClientId[4] = byte(ms >> 8)
-	minClientId[5] = byte(ms)
-	return minClientId
+	return mintMillisClientId(min(idMintMillis(parentClientId), parentCreateTime.UnixMilli()) - descendantMintClockSkew.Milliseconds())
 }
 
-// The active children of the parents, unlocked. The caller holds the parents
-// FOR UPDATE, which conflicts with the FOR KEY SHARE a child mint holds on its
-// source until it commits, so every child of theirs committed before this
-// read's snapshot.
+// The id prefix of the millisecond, with no entropy: the least id server.NewId
+// writes in it. The zero id for a millisecond at or before the epoch.
+func mintMillisClientId(ms int64) server.Id {
+	var clientId server.Id
+	if ms <= 0 {
+		return clientId
+	}
+	clientId[0] = byte(ms >> 40)
+	clientId[1] = byte(ms >> 32)
+	clientId[2] = byte(ms >> 24)
+	clientId[3] = byte(ms >> 16)
+	clientId[4] = byte(ms >> 8)
+	clientId[5] = byte(ms)
+	return clientId
+}
+
+// The clients' active descendants, read before the clients are locked
+// (prewalkActiveDescendantsInTx), for the walk under the lock to complete
+// (deactivatePrewalkedNetworkClientsCountedInTx).
 //
-// A child copies its parent's device (AuthNetworkClient), and network_client
-// has no index on source_client_id, so each parent's children are read from
-// network_client_device_id: the parent's device, only from
-// descendantMinClientId on. Nearly every parent the walk sees is a retired
-// window with no children, and a hosted proxy's device holds every window it
-// minted, active or retired and kept for the reap; the whole device was read
-// on every window retirement (2026-11-06, edge-2 saturated). OFFSET 0 keeps
-// the other conditions out of the device read, so it can only be that range:
-// a hash join, or the network's active range, reads clients of every device
-// in the network.
-func readActiveChildClientIdsInTx(ctx context.Context, tx server.PgTx, parentClientIds []server.Id, networkId server.Id) ([]server.Id, error) {
-	boundParentClientIds := []server.Id{}
+// A parent's children are read from the parent's own mint on
+// (readActiveChildrenByParentInTx), so the read grows with every active child
+// the parent minted since, and without the active child index with every
+// client its device minted since. One network's device minted about 9,000
+// child clients an hour on 2026-12-11, and removing one of them a day old read
+// some 200,000 of its rows, 1.6 s at the median of the slow reads and up to
+// 14 s. The removal held the client's row (FOR UPDATE) through that read, and
+// a second removal of the same client waited behind it past the main pool's
+// lock bound (server.PgLockTimeout): 34 such waits on 2026-12-11 and 12, each
+// behind this read, and POST /network/remove-client answered them 500. A child
+// mint (FOR KEY SHARE) or a contract (FOR SHARE) of the client waits the same.
+//
+// The prewalk reads the same children with no lock. Under the lock, the walk
+// reads a prewalked parent's children only from floorClientId on, the prewalk's
+// start less descendantMintClockSkew: a child that commits after the prewalk
+// read was minted after the prewalk started, less how long its mint ran and
+// how far its host's clock is behind, as descendantMinClientId tolerates for
+// a child and its parent. It adds the children the prewalk read, and locks
+// them as active ones are, so one deactivated since is passed over.
+//
+// A parent minted within descendantMintClockSkew of the prewalk is not
+// prewalked: from the floor on is nearly all of its read, which the walk
+// under the lock reads whole, as before, rather than twice.
+type descendantPrewalk struct {
+	floorClientId server.Id
+	// the active children of each parent the prewalk read; a parent it read
+	// and found none of maps to none
+	children map[server.Id][]server.Id
+}
+
+// Reads the clients' active descendants, a generation at a time, with no
+// lock, as the walk under the lock would (descendantPrewalk). The clients
+// need not be locked or active.
+func prewalkActiveDescendantsInTx(ctx context.Context, tx server.PgTx, clientIds []server.Id, networkId server.Id) (*descendantPrewalk, error) {
+	startMillis := server.NowUtc().UnixMilli()
+	prewalk := &descendantPrewalk{
+		floorClientId: mintMillisClientId(startMillis - descendantMintClockSkew.Milliseconds()),
+		children:      map[server.Id][]server.Id{},
+	}
+	// the least child bound of a parent minted descendantMintClockSkew before
+	// the prewalk
+	youngMinChildClientId := mintMillisClientId(startMillis - 2*descendantMintClockSkew.Milliseconds())
+	readFrom := func(parentClientId server.Id, minChildClientId server.Id) (server.Id, bool) {
+		return minChildClientId, minChildClientId.Cmp(youngMinChildClientId) < 0
+	}
+
+	seenClientIds := map[server.Id]bool{}
+	parentClientIds := []server.Id{}
+	for _, clientId := range clientIds {
+		if !seenClientIds[clientId] {
+			seenClientIds[clientId] = true
+			parentClientIds = append(parentClientIds, clientId)
+		}
+	}
+	for depth := 0; depth < session.ClientAncestryDepthLimit && 0 < len(parentClientIds); depth += 1 {
+		childClientIdsByParent, readParentClientIds, err := readActiveChildrenByParentInTx(ctx, tx, parentClientIds, networkId, readFrom)
+		if err != nil {
+			return nil, err
+		}
+		nextParentClientIds := []server.Id{}
+		for _, parentClientId := range readParentClientIds {
+			childClientIds := childClientIdsByParent[parentClientId]
+			prewalk.children[parentClientId] = childClientIds
+			for _, clientId := range childClientIds {
+				if !seenClientIds[clientId] {
+					seenClientIds[clientId] = true
+					nextParentClientIds = append(nextParentClientIds, clientId)
+				}
+			}
+		}
+		parentClientIds = nextParentClientIds
+	}
+	return prewalk, nil
+}
+
+// Testing_DescendantWalkDeviceRead, when set, runs after each children read of
+// the descendant walk (readActiveChildrenByParentInTx), the prewalk's and the
+// walk's under the lock. It exists so a test can hold a removal at that read
+// while another removal of the client runs. Test only, and never set in
+// production.
+var Testing_DescendantWalkDeviceRead func(ctx context.Context)
+
+// The active children of the parents in the network, unlocked, by parent, and
+// the parents whose children were read. Under the parents' lock (FOR UPDATE),
+// which conflicts with the FOR KEY SHARE a child mint holds on its source
+// until it commits, every child of theirs committed before this read's
+// snapshot. Without it, a prewalk's read is completed under the lock
+// (descendantPrewalk).
+//
+// A parent's children are its active clients on its device, a child copying
+// its parent's device (AuthNetworkClient), in the network, from the id readFrom
+// gives for the parent's descendantMinClientId on; readFrom may also leave a
+// parent unread. They are read through network_client's active child index
+// (server db_network_client_active_child_index.go), each parent's active
+// children and nothing else, however many clients its device has minted.
+// Nearly every parent the walk sees is a retired window with no children, and
+// a hosted proxy's device holds every window it minted, active or retired and
+// kept for the reap: a read of the device grew with that history (2026-11-06,
+// edge-2 saturated; 2026-12-18, a device of about 200,000 rows read three times
+// in each cleanup transaction of a revocation). Until the index is built and
+// valid, as before its migration or while it is built, the same children are
+// read from the parents' devices (readActiveChildrenFromDevicesInTx).
+func readActiveChildrenByParentInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	parentClientIds []server.Id,
+	networkId server.Id,
+	readFrom func(parentClientId server.Id, minChildClientId server.Id) (server.Id, bool),
+) (childClientIdsByParent map[server.Id][]server.Id, readParentClientIds []server.Id, returnErr error) {
 	boundDeviceIds := []server.Id{}
 	minChildClientIds := []server.Id{}
+	childIndexUsable := false
 	result, err := tx.Query(
 		ctx,
 		`
-			SELECT client_id, device_id, create_time
+			SELECT
+				network_client.client_id,
+				network_client.device_id,
+				network_client.create_time,
+				child_index.usable
 			FROM network_client
+			CROSS JOIN (
+				SELECT EXISTS (
+					SELECT 1
+					FROM pg_index
+					WHERE
+						pg_index.indexrelid = to_regclass('public.network_client_active_child_source_client_id') AND
+						pg_index.indrelid = to_regclass('public.network_client') AND
+						pg_index.indisvalid AND
+						pg_index.indisready AND
+						pg_index.indislive
+				) AS usable
+			) AS child_index
 			WHERE
-				client_id = ANY($1) AND
-				device_id IS NOT NULL
+				network_client.client_id = ANY($1) AND
+				network_client.network_id = $2 AND
+				network_client.device_id IS NOT NULL
 		`,
 		parentClientIds,
+		networkId,
 	)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for result.Next() {
 		var parentClientId server.Id
 		var deviceId server.Id
 		var createTime time.Time
-		if err := result.Scan(&parentClientId, &deviceId, &createTime); err != nil {
+		if err := result.Scan(&parentClientId, &deviceId, &createTime, &childIndexUsable); err != nil {
 			result.Close()
-			return nil, err
+			return nil, nil, err
 		}
-		boundParentClientIds = append(boundParentClientIds, parentClientId)
+		minChildClientId, read := readFrom(parentClientId, descendantMinClientId(parentClientId, createTime))
+		if !read {
+			continue
+		}
+		readParentClientIds = append(readParentClientIds, parentClientId)
 		boundDeviceIds = append(boundDeviceIds, deviceId)
-		minChildClientIds = append(minChildClientIds, descendantMinClientId(parentClientId, createTime))
+		minChildClientIds = append(minChildClientIds, minChildClientId)
 	}
 	result.Close()
 	if err := result.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if len(boundParentClientIds) == 0 {
-		return nil, nil
+	if len(readParentClientIds) == 0 {
+		return nil, nil, nil
 	}
 
-	childClientIds := []server.Id{}
-	result, err = tx.Query(
+	if childIndexUsable {
+		childClientIdsByParent, err = readActiveChildrenThroughIndexInTx(ctx, tx, networkId, readParentClientIds, boundDeviceIds, minChildClientIds)
+	} else {
+		childClientIdsByParent, err = readActiveChildrenFromDevicesInTx(ctx, tx, networkId, readParentClientIds, boundDeviceIds, minChildClientIds)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	if Testing_DescendantWalkDeviceRead != nil {
+		Testing_DescendantWalkDeviceRead(ctx)
+	}
+	return childClientIdsByParent, readParentClientIds, nil
+}
+
+// Each parent's active children through the active child index: one range of
+// the index for each parent, its active children from its bound on. OFFSET 0
+// keeps the device and network conditions out of that read, so it can only be
+// that range: with the device's condition beside it, network_client_device_id
+// would serve it and read the device's history again. The children kept are
+// those a read of the parent's device finds: on the parent's device, in the
+// network.
+func readActiveChildrenThroughIndexInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	networkId server.Id,
+	parentClientIds []server.Id,
+	deviceIds []server.Id,
+	minChildClientIds []server.Id,
+) (map[server.Id][]server.Id, error) {
+	result, err := tx.Query(
 		ctx,
 		`
-			SELECT device_client.client_id
+			SELECT parent.client_id, child.client_id
 			FROM unnest($1::uuid[], $2::uuid[], $3::uuid[]) AS parent(client_id, device_id, min_child_client_id)
 			CROSS JOIN LATERAL (
 				SELECT
 					network_client.client_id,
-					network_client.source_client_id,
-					network_client.network_id,
-					network_client.active
+					network_client.device_id,
+					network_client.network_id
 				FROM network_client
 				WHERE
-					network_client.device_id = parent.device_id AND
+					network_client.source_client_id = parent.client_id AND
+					network_client.active AND
 					network_client.client_id >= parent.min_child_client_id
 				OFFSET 0
-			) AS device_client
+			) AS child
 			WHERE
-				device_client.source_client_id = parent.client_id AND
-				device_client.network_id = $4 AND
-				device_client.active
+				child.device_id = parent.device_id AND
+				child.network_id = $4
 		`,
-		boundParentClientIds,
-		boundDeviceIds,
+		parentClientIds,
+		deviceIds,
 		minChildClientIds,
 		networkId,
 	)
 	if err != nil {
 		return nil, err
 	}
+	return scanChildClientIdsByParent(result)
+}
+
+// Each parent's active children from its device, without the active child
+// index, from network_client_device_id: the parent's device from the parent's
+// bound on. Parents that share a device read it once, from the least of their
+// bounds, and each child read is kept only for its own parent, on its parent's
+// device, from its parent's bound on: the children are those a read per parent
+// finds. A read per parent read a device once for every parent on it. On
+// 2026-12-18 a revocation's cleanup chose 16 legacy children of one root on a
+// device of about 24,000 clients, and each cleanup transaction read that
+// device 48 times, past the maintenance stage's budget on every pass.
+// MATERIALIZED keeps the device reads to one evaluation, whatever order the
+// join with the parents takes. OFFSET 0 keeps the other conditions out of the
+// device read, so it can only be that range: a hash join, or the network's
+// active range, reads clients of every device in the network.
+func readActiveChildrenFromDevicesInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	networkId server.Id,
+	parentClientIds []server.Id,
+	deviceIds []server.Id,
+	minChildClientIds []server.Id,
+) (map[server.Id][]server.Id, error) {
+	deviceMinChildClientIds := map[server.Id]server.Id{}
+	readDeviceIds := []server.Id{}
+	for i, deviceId := range deviceIds {
+		minChildClientId := minChildClientIds[i]
+		if deviceMinChildClientId, ok := deviceMinChildClientIds[deviceId]; !ok {
+			readDeviceIds = append(readDeviceIds, deviceId)
+			deviceMinChildClientIds[deviceId] = minChildClientId
+		} else if minChildClientId.Cmp(deviceMinChildClientId) < 0 {
+			deviceMinChildClientIds[deviceId] = minChildClientId
+		}
+	}
+	readMinChildClientIds := make([]server.Id, len(readDeviceIds))
+	for i, deviceId := range readDeviceIds {
+		readMinChildClientIds[i] = deviceMinChildClientIds[deviceId]
+	}
+
+	result, err := tx.Query(
+		ctx,
+		`
+			WITH device_client AS MATERIALIZED (
+				SELECT
+					read_client.device_id,
+					read_client.source_client_id,
+					read_client.client_id
+				FROM unnest($1::uuid[], $2::uuid[]) AS device(device_id, min_child_client_id)
+				CROSS JOIN LATERAL (
+					SELECT
+						network_client.client_id,
+						network_client.device_id,
+						network_client.source_client_id,
+						network_client.network_id,
+						network_client.active
+					FROM network_client
+					WHERE
+						network_client.device_id = device.device_id AND
+						network_client.client_id >= device.min_child_client_id
+					OFFSET 0
+				) AS read_client
+				WHERE
+					read_client.source_client_id IS NOT NULL AND
+					read_client.network_id = $3 AND
+					read_client.active
+			)
+			SELECT parent.client_id, device_client.client_id
+			FROM device_client
+			INNER JOIN unnest($4::uuid[], $5::uuid[], $6::uuid[]) AS parent(client_id, device_id, min_child_client_id) ON
+				parent.client_id = device_client.source_client_id AND
+				parent.device_id = device_client.device_id
+			WHERE device_client.client_id >= parent.min_child_client_id
+		`,
+		readDeviceIds,
+		readMinChildClientIds,
+		networkId,
+		parentClientIds,
+		deviceIds,
+		minChildClientIds,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return scanChildClientIdsByParent(result)
+}
+
+// The (parent, child) rows of a children read, by parent. Closes the result.
+func scanChildClientIdsByParent(result pgx.Rows) (map[server.Id][]server.Id, error) {
+	defer result.Close()
+	childClientIdsByParent := map[server.Id][]server.Id{}
 	for result.Next() {
+		var parentClientId server.Id
 		var clientId server.Id
-		if err := result.Scan(&clientId); err != nil {
-			result.Close()
+		if err := result.Scan(&parentClientId, &clientId); err != nil {
 			return nil, err
 		}
-		childClientIds = append(childClientIds, clientId)
+		childClientIdsByParent[parentClientId] = append(childClientIdsByParent[parentClientId], clientId)
 	}
-	result.Close()
 	if err := result.Err(); err != nil {
 		return nil, err
+	}
+	return childClientIdsByParent, nil
+}
+
+// The active children of the parents in the network, unlocked: those read
+// from the parents' devices (readActiveChildrenByParentInTx), each prewalked
+// parent's from the prewalk's floor on, and those the prewalk read.
+func readActiveChildClientIdsInTx(ctx context.Context, tx server.PgTx, parentClientIds []server.Id, networkId server.Id, prewalk *descendantPrewalk) ([]server.Id, error) {
+	readFrom := func(parentClientId server.Id, minChildClientId server.Id) (server.Id, bool) {
+		if prewalk != nil {
+			if _, prewalked := prewalk.children[parentClientId]; prewalked && minChildClientId.Cmp(prewalk.floorClientId) < 0 {
+				return prewalk.floorClientId, true
+			}
+		}
+		return minChildClientId, true
+	}
+	childClientIdsByParent, _, err := readActiveChildrenByParentInTx(ctx, tx, parentClientIds, networkId, readFrom)
+	if err != nil {
+		return nil, err
+	}
+	seenClientIds := map[server.Id]bool{}
+	childClientIds := []server.Id{}
+	add := func(clientIds []server.Id) {
+		for _, clientId := range clientIds {
+			if !seenClientIds[clientId] {
+				seenClientIds[clientId] = true
+				childClientIds = append(childClientIds, clientId)
+			}
+		}
+	}
+	for _, parentClientId := range parentClientIds {
+		add(childClientIdsByParent[parentClientId])
+		if prewalk != nil {
+			add(prewalk.children[parentClientId])
+		}
 	}
 	return childClientIds, nil
 }
@@ -2431,9 +2855,20 @@ func RemoveNetworkClientsTaskPost(
 type NetworkClientsResult struct {
 	Clients []*NetworkClientInfo `json:"clients"`
 
+	// in a page of the devices list (ListNetworkClients): the cursor of the
+	// next page, absent on the last page, in a one-device answer and in the
+	// whole list
+	NextCursor *string `json:"next_cursor,omitempty"`
+
 	// what the network's plan does with the Pro-only proxy features, in the
 	// proxies list only (GetNetworkProxies)
 	Plan *NetworkProxiesPlan `json:"plan,omitempty"`
+
+	// the network's live warning for a hosted proxy that sent to SMTP's port
+	// 25, in the proxies list only (GetNetworkProxies,
+	// network_ban_warning_model.go): the apps and ur.io show it where they
+	// list the proxies. Absent when the network has none
+	SmtpWarning *NetworkSmtpWarning `json:"smtp_warning,omitempty"`
 }
 
 // NetworkProxiesPlan is the plan beside the network's proxies, so an app can
@@ -2482,13 +2917,12 @@ type NetworkClientConnection struct {
 	ConnectionBlock   string     `json:"connection_block"`
 }
 
-// Builds the wire result with an allocated empty slice. JSON null is not the
-// collection contract and older SDK views dereferenced the generated list.
-func newNetworkClientsResult(clientInfos map[server.Id]*NetworkClientInfo) *NetworkClientsResult {
+// Builds the wire result, in the order given, with an allocated empty slice.
+// JSON null is not the collection contract and older SDK views dereferenced
+// the generated list.
+func newNetworkClientsResult(clientInfos []*NetworkClientInfo) *NetworkClientsResult {
 	clients := make([]*NetworkClientInfo, 0, len(clientInfos))
-	for _, clientInfo := range clientInfos {
-		clients = append(clients, clientInfo)
-	}
+	clients = append(clients, clientInfos...)
 	return &NetworkClientsResult{Clients: clients}
 }
 
@@ -2511,7 +2945,65 @@ const (
 // proxy" devices the proxy host runs for the network's proxies; those are
 // listed by GetNetworkProxies. This is what the apps' device lists show.
 func GetNetworkClients(clientSession *session.ClientSession) (*NetworkClientsResult, error) {
-	return getNetworkClientList(clientSession, networkClientListDevices)
+	return getNetworkClientList(clientSession, networkClientListDevices, nil)
+}
+
+// A devices list request's query (GET /network/clients with `client_id`,
+// `limit` or `cursor`). Empty is absent.
+type ListNetworkClientsArgs struct {
+	// one device of the network: the answer lists it alone, or none when the
+	// network has no such device. Not with `Cursor` or `Limit`.
+	ClientId string
+	// the `next_cursor` of the previous page; empty for the first page
+	Cursor string
+	// the page size; empty for the default
+	Limit string
+}
+
+// The rows a list reads: one client, or a page in client id order, the order
+// of the indexes network_client_network_id_client_id (network_id, client_id)
+// and network_client_network_id_active_client_id (network_id, active,
+// client_id). Nil reads the whole list.
+type networkClientListFilter struct {
+	clientId *server.Id
+
+	// the listed clients by id, in client id order: the proxies list's ids
+	// from its previous read at an unchanged revision (getNetworkProxyList).
+	// Each still passes every test of the list.
+	clientIds []server.Id
+
+	afterClientId *server.Id
+	limit         int
+}
+
+// The devices list of GetNetworkClients one device or a page at a time, so an
+// answer is bounded however many devices the network has. A page's
+// `next_cursor` is absent on the last page. An invalid `client_id`, `limit` or
+// `cursor`, or a `client_id` with either of the others, is a 400.
+func ListNetworkClients(listNetworkClients *ListNetworkClientsArgs, clientSession *session.ClientSession) (*NetworkClientsResult, error) {
+	filter := &networkClientListFilter{}
+	if listNetworkClients.ClientId != "" {
+		if listNetworkClients.Cursor != "" || listNetworkClients.Limit != "" {
+			return nil, fmt.Errorf("%d client_id can't be combined with limit or cursor.", http.StatusBadRequest)
+		}
+		clientId, err := server.ParseId(listNetworkClients.ClientId)
+		if err != nil {
+			return nil, fmt.Errorf("%d Invalid client_id.", http.StatusBadRequest)
+		}
+		filter.clientId = &clientId
+	} else {
+		limit, err := ParseListPageLimit(listNetworkClients.Limit, MaxNetworkClientsPageLimit)
+		if err != nil {
+			return nil, err
+		}
+		afterClientId, err := decodeIdListPageCursor(listNetworkClients.Cursor)
+		if err != nil {
+			return nil, err
+		}
+		filter.afterClientId = afterClientId
+		filter.limit = limit
+	}
+	return getNetworkClientList(clientSession, networkClientListDevices, filter)
 }
 
 // GetNetworkProxies lists the network's hosted proxy devices (clients with a
@@ -2521,14 +3013,29 @@ func GetNetworkClients(clientSession *session.ClientSession) (*NetworkClientsRes
 // recently, and the list carries the network's plan
 // (addProxyProFeaturesToClientList).
 func GetNetworkProxies(clientSession *session.ClientSession) (*NetworkClientsResult, error) {
-	result, err := getNetworkClientList(clientSession, networkClientListProxies)
+	result, err := getNetworkProxyList(clientSession)
 	if err != nil || result == nil {
 		return result, err
 	}
 	addProxyWgPeersToClientList(clientSession.Ctx, result)
+	addProxyOpenVpnProfilesToClientList(clientSession.Ctx, result)
 	addProxyExitsToClientList(clientSession.Ctx, result)
 	addProxyProFeaturesToClientList(clientSession.Ctx, clientSession.ByJwt.NetworkId, result)
+	addSmtpWarningToClientList(clientSession.Ctx, clientSession.ByJwt.NetworkId, result)
 	return result, nil
+}
+
+// addSmtpWarningToClientList reports the network's live SMTP warning beside
+// its proxies (network_ban_warning_model.go). Read best effort: a list that
+// cannot reach it still lists the proxies, with no warning.
+func addSmtpWarningToClientList(ctx context.Context, networkId server.Id, result *NetworkClientsResult) {
+	err := server.HandleError(func() {
+		result.SmtpWarning = GetNetworkSmtpWarning(ctx, networkId, server.NowUtc(), DefaultNetworkBanWarningSettings())
+	})
+	if err != nil {
+		glog.Infof("[nc][%s]smtp warning unread, listed without it: %v\n", networkId, err)
+		result.SmtpWarning = nil
+	}
 }
 
 // addProxyProFeaturesToClientList marks each proxy with the Pro-only features
@@ -2545,7 +3052,7 @@ func addProxyProFeaturesToClientList(ctx context.Context, networkId server.Id, r
 	var uses map[server.Id]map[string]time.Time
 	// with no Pro-only proxy feature (no pro.yml) no proxy lists one, and the
 	// marks are not read
-	if c.ProOnlyFeature(FeatureSocksProxy) || c.ProOnlyFeature(FeatureWireguardProxy) {
+	if c.ProOnlyFeature(FeatureSocksProxy) || c.ProOnlyFeature(FeatureWireguardProxy) || c.ProOnlyFeature(FeatureOpenVpnProxy) {
 		proxyIds := []server.Id{}
 		for _, client := range result.Clients {
 			if client.ProxyClient != nil {
@@ -2613,7 +3120,39 @@ func addProxyExitsToClientList(ctx context.Context, result *NetworkClientsResult
 	}
 }
 
-func getNetworkClientList(clientSession *session.ClientSession, kind networkClientListKind) (*NetworkClientsResult, error) {
+// The settings the client lists read under (getNetworkClientList). A large
+// network's estimates price a one-worker Gather as cheapest for the listing
+// (its generic plan on Main is one, 2026-12-13), so the proxies listing could
+// launch a parallel worker on each of its 34 to 48 calls a second, a large
+// share of Main's 50 launches a second, with "could not map dynamic shared
+// memory segment" errors when a list ended before its worker attached. The
+// lists read with parallel workers off, and each call is planned for its own
+// network, so no session's cached generic plan brings a Gather back.
+var networkClientListSessionSettings = []string{
+	`SET LOCAL max_parallel_workers_per_gather = 0`,
+	`SET LOCAL plan_cache_mode = force_custom_plan`,
+}
+
+// Testing_NetworkClientListSession, when set, runs before the client list's
+// reads (getNetworkClientList) on the session that makes them, so a test can
+// read the settings they run under. Test only, and never set in production.
+var Testing_NetworkClientListSession func(ctx context.Context, query server.PgCanQuery)
+
+// Testing_NetworkClientListBaseRead, when set, runs on the client list's
+// session right after its first read, the listed clients (getNetworkClientList),
+// so a test can read what that read cost. Test only, and never set in
+// production.
+var Testing_NetworkClientListBaseRead func(ctx context.Context, query server.PgCanQuery)
+
+// Testing_NetworkClientListRowRead, when set, runs for each row the client
+// list's role and connection reads return (getNetworkClientList), before the
+// row is matched to a listed client, with the read ("roles" or "connections")
+// and the row's client. It exists so a test can see whose rows a list reads.
+// Test only, and never set in production.
+var Testing_NetworkClientListRowRead func(read string, clientId server.Id)
+
+// A nil filter reads the whole list (networkClientListFilter).
+func getNetworkClientList(clientSession *session.ClientSession, kind networkClientListKind, filter *networkClientListFilter) (*NetworkClientsResult, error) {
 	var clientsResult *NetworkClientsResult
 	var clientsErr error
 
@@ -2633,8 +3172,42 @@ func getNetworkClientList(clientSession *session.ClientSession, kind networkClie
 					)`
 	}
 
-	server.Db(clientSession.Ctx, func(conn server.PgConn) {
-		result, err := conn.Query(
+	listArgs := []any{clientSession.ByJwt.NetworkId, ProvideModePublic}
+	listFilter := ""
+	if filter != nil {
+		if filter.clientIds != nil {
+			listFilter = ` AND
+					network_client.client_id = ANY($3::uuid[])
+				ORDER BY network_client.client_id`
+			listArgs = append(listArgs, filter.clientIds)
+		} else if filter.clientId != nil {
+			listFilter = ` AND
+					network_client.client_id = $3`
+			listArgs = append(listArgs, *filter.clientId)
+		} else {
+			// one row past the page says there is a next page
+			listFilter = `
+				ORDER BY network_client.client_id
+				LIMIT $3`
+			listArgs = append(listArgs, filter.limit+1)
+			if filter.afterClientId != nil {
+				listFilter = ` AND
+					$4 < network_client.client_id` + listFilter
+				listArgs = append(listArgs, *filter.afterClientId)
+			}
+		}
+	}
+
+	// One read-only transaction, so the reads share a snapshot and the
+	// session settings below hold for them alone.
+	server.Tx(clientSession.Ctx, func(tx server.PgTx) {
+		for _, setting := range networkClientListSessionSettings {
+			server.RaisePgResult(tx.Exec(clientSession.Ctx, setting))
+		}
+		if Testing_NetworkClientListSession != nil {
+			Testing_NetworkClientListSession(clientSession.Ctx, tx)
+		}
+		result, err := tx.Query(
 			clientSession.Ctx,
 			`
 				SELECT
@@ -2642,6 +3215,7 @@ func getNetworkClientList(clientSession *session.ClientSession, kind networkClie
 					network_client.source_client_id,
 					network_client.description,
 					network_client.device_id,
+					network_client.network_id,
 					device.device_name,
 					device.device_spec,
 					network_client.create_time,
@@ -2659,12 +3233,12 @@ func getNetworkClientList(clientSession *session.ClientSession, kind networkClie
 					proxy_client.client_id = network_client.client_id
 				WHERE
 					network_client.network_id = $1 AND
-					network_client.active = true AND`+kindFilter+`
+					network_client.active = true AND`+kindFilter+listFilter+`
 			`,
-			clientSession.ByJwt.NetworkId,
-			ProvideModePublic,
+			listArgs...,
 		)
-		clientInfos := map[server.Id]*NetworkClientInfo{}
+		// in the order read: a page's is client id order
+		listedClientInfos := []*NetworkClientInfo{}
 		server.WithPgResult(result, err, func() {
 
 			for result.Next() {
@@ -2677,6 +3251,7 @@ func getNetworkClientList(clientSession *session.ClientSession, kind networkClie
 					&clientInfo.SourceClientId,
 					&clientInfo.Description,
 					&clientInfo.DeviceId,
+					&clientInfo.NetworkId,
 					&deviceName_,
 					&deviceSpec_,
 					&clientInfo.CreateTime,
@@ -2699,57 +3274,84 @@ func getNetworkClientList(clientSession *session.ClientSession, kind networkClie
 						clientInfo.ProxyClient = &proxyClient
 					}
 				}
-				clientInfos[clientInfo.ClientId] = clientInfo
+				listedClientInfos = append(listedClientInfos, clientInfo)
 			}
 		})
+		if Testing_NetworkClientListBaseRead != nil {
+			Testing_NetworkClientListBaseRead(clientSession.Ctx, tx)
+		}
 
-		result, err = conn.Query(
+		var nextCursor *string
+		if filter != nil && filter.clientIds == nil && filter.clientId == nil && filter.limit < len(listedClientInfos) {
+			listedClientInfos = listedClientInfos[:filter.limit]
+			encodedCursor := encodeIdListPageCursor(listedClientInfos[filter.limit-1].ClientId)
+			nextCursor = &encodedCursor
+		}
+		clientInfos := map[server.Id]*NetworkClientInfo{}
+		for _, clientInfo := range listedClientInfos {
+			clientInfos[clientInfo.ClientId] = clientInfo
+		}
+
+		// The roles and live connections of the listed clients alone, read by
+		// their ids. A network's active clients include every window its
+		// devices and hosted proxies mint, so reading the network's active
+		// clients here read thousands of rows that a list then dropped (a
+		// hosted proxy network's proxies list, Main 2026-12-13). A client the
+		// first read listed keeps its rows even if it was deactivated since,
+		// as the list already shows it. A list with no client reads neither.
+		listedClientIds := make([]server.Id, 0, len(listedClientInfos))
+		for _, clientInfo := range listedClientInfos {
+			listedClientIds = append(listedClientIds, clientInfo.ClientId)
+		}
+		if len(listedClientIds) == 0 {
+			clientsResult = newNetworkClientsResult(listedClientInfos)
+			return
+		}
+
+		result, err = tx.Query(
 			clientSession.Ctx,
 			`
 				SELECT
 					network_client_role.client_id,
 					network_client_role.role
-				FROM network_client
-				INNER JOIN network_client_role ON
-					network_client_role.client_id = network_client.client_id
+				FROM network_client_role
 				WHERE
-					network_client.network_id = $1 AND
-					network_client.active = true
+					network_client_role.client_id = ANY($1::uuid[])
 				ORDER BY network_client_role.role
 			`,
-			clientSession.ByJwt.NetworkId,
+			listedClientIds,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
 				var clientId server.Id
 				var role string
 				server.Raise(result.Scan(&clientId, &role))
+				if Testing_NetworkClientListRowRead != nil {
+					Testing_NetworkClientListRowRead("roles", clientId)
+				}
 				if clientInfo, ok := clientInfos[clientId]; ok {
 					clientInfo.Roles = append(clientInfo.Roles, role)
 				}
 			}
 		})
 
-		result, err = conn.Query(
+		result, err = tx.Query(
 			clientSession.Ctx,
 			`
 				SELECT
-					network_client.client_id,
+					network_client_connection.client_id,
 					network_client_connection.connection_id,
 					network_client_connection.connect_time,
 					network_client_connection.disconnect_time,
 					network_client_connection.connection_host,
 					network_client_connection.connection_service,
 					network_client_connection.connection_block
-				FROM network_client
-				INNER JOIN network_client_connection ON
-					network_client.client_id = network_client_connection.client_id AND
-					network_client_connection.connected
+				FROM network_client_connection
 				WHERE
-					network_client.network_id = $1 AND
-					network_client.active = true
+					network_client_connection.client_id = ANY($1::uuid[]) AND
+					network_client_connection.connected
 			`,
-			clientSession.ByJwt.NetworkId,
+			listedClientIds,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
@@ -2763,6 +3365,9 @@ func getNetworkClientList(clientSession *session.ClientSession, kind networkClie
 					&clientConnection.ConnectionService,
 					&clientConnection.ConnectionBlock,
 				))
+				if Testing_NetworkClientListRowRead != nil {
+					Testing_NetworkClientListRowRead("connections", clientConnection.ClientId)
+				}
 				if clientInfo, ok := clientInfos[clientConnection.ClientId]; ok {
 					clientInfo.Connections = append(clientInfo.Connections, clientConnection)
 				}
@@ -2770,8 +3375,9 @@ func getNetworkClientList(clientSession *session.ClientSession, kind networkClie
 			}
 		})
 
-		clientsResult = newNetworkClientsResult(clientInfos)
-	})
+		clientsResult = newNetworkClientsResult(listedClientInfos)
+		clientsResult.NextCursor = nextCursor
+	}, pgx.ReadOnly)
 
 	if clientsResult != nil && 0 < len(clientsResult.Clients) {
 		server.Redis(clientSession.Ctx, func(r server.RedisClient) {
@@ -3816,6 +4422,10 @@ func init() {
 // not: the announce loop counts each as a provide change for reliability
 // (connect/transport_announce.go), and that policy is not a key write.
 //
+// A provide that removes the Public key deletes the client's probed egress
+// row (provider_egress_location) in the same transaction: the prober probes
+// only Public providers, and a provider that stops providing keeps no egress.
+//
 // It declares no capabilities; see SetProvideWithCapabilities.
 func SetProvide(
 	ctx context.Context,
@@ -3923,6 +4533,17 @@ func SetProvideWithCapabilities(
 					clientId,
 					difference.removedProvideModes,
 				))
+				// a provider that stops providing publicly keeps no probed
+				// egress: its location, keyed egress, class and carrier go
+				// with its Public key (owner 2026-12-12), rather than at
+				// their retention
+				if slices.Contains(difference.removedProvideModes, ProvideModePublic) {
+					server.RaisePgResult(tx.Exec(
+						ctx,
+						`DELETE FROM provider_egress_location WHERE client_id = $1`,
+						clientId,
+					))
+				}
 			}
 			if 0 < len(difference.writeSecretKeys) {
 				server.BatchInTx(ctx, tx, func(batch server.PgBatch) {
@@ -4100,16 +4721,32 @@ func RemoveOldProvideKeyChanges(ctx context.Context, minTime time.Time) {
 	})
 }
 
-// Whether an address has an open connection, read through
-// network_client_connection_connected_client_address_hash, which holds open
-// connections only.
-const networkClientAddressConnectedSql = `
+// Whether an address is a URnetwork exit: a provider's open connection holds
+// it, read through network_client_connection_connected_client_address_hash,
+// which holds open connections only. Only a provider's connection records its
+// address hash (network_client_connection_address.go); the provide key check
+// also leaves out a row an earlier release wrote for a client that does not
+// provide.
+const networkClientAddressExitSql = `
 	SELECT true FROM network_client_connection
-	WHERE client_address_hash = $1 AND connected
+	WHERE
+		client_address_hash = $1 AND
+		connected AND
+		EXISTS (
+			SELECT 1 FROM provide_key
+			WHERE
+				provide_key.client_id = network_client_connection.client_id AND
+				provide_key.provide_mode = ANY($2::int[])
+		)
 	LIMIT 1
 `
 
-func IsIpConnectedToNetwork(
+// IsIpNetworkExit is whether clientIp is a URnetwork exit: whether a client
+// that provides (Public or Network) is connected from its network (the /29 or
+// /56 server.ClientIpHash keys). /my-ip-info's connected_to_network (owner,
+// 2026-12-10): a client that does not provide leaves no address on the server,
+// so the answer is never about a consumer's address.
+func IsIpNetworkExit(
 	ctx context.Context,
 	clientIp string,
 ) bool {
@@ -4123,8 +4760,9 @@ func IsIpConnectedToNetwork(
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
-			networkClientAddressConnectedSql,
+			networkClientAddressExitSql,
 			addressHash[:],
+			[]ProvideMode{ProvideModePublic, ProvideModeNetwork},
 		)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
@@ -4297,7 +4935,10 @@ func refreshClientAuthTimesInTx(ctx context.Context, tx server.PgTx, clientId se
 // The connection is recorded as a legacy, family-agnostic transport (intent
 // 0), which the reliability aggregation counts as proof of v4. A
 // family-pinned transport records its declared family through
-// ConnectNetworkClientWithIpFamily.
+// ConnectNetworkClientWithIpFamily. Both record the connection as a
+// provider's, with its address facts (network_client_connection_address.go);
+// a transport connects through ConnectNetworkClientWithOptions, which records
+// them only for a client that provides.
 func ConnectNetworkClient(
 	ctx context.Context,
 	clientId server.Id,
@@ -4336,7 +4977,43 @@ func ConnectNetworkClientWithIpFamily(
 	clientIpHash [32]byte,
 	err error,
 ) {
-	clientIp, clientPort, err = server.SplitClientAddress(clientAddress)
+	if _, clientPort, err = server.SplitClientAddress(clientAddress); err != nil {
+		return
+	}
+	connectionId, clientIp, clientIpHash, err = ConnectNetworkClientWithOptions(
+		ctx,
+		clientId,
+		clientAddress,
+		handlerId,
+		&ConnectNetworkClientOptions{
+			IpFamilyIntent:          ipFamilyIntent,
+			Providing:               true,
+			AuthenticatedNetworkIds: authenticatedNetworkIds,
+		},
+	)
+	return
+}
+
+// ConnectNetworkClientWithOptions records a connection, with the address facts
+// of a client that provides as it connects (options.Providing) and none for
+// one that does not (network_client_connection_address.go): its row then
+// keeps the connection's client, handler, host, service, block, times and
+// extender, and the client's row that it has connected and, for a device, the
+// price tier of the address. The address and its port are never stored;
+// clientIp and clientIpHash are returned for the caller to hold in memory.
+func ConnectNetworkClientWithOptions(
+	ctx context.Context,
+	clientId server.Id,
+	clientAddress string,
+	handlerId server.Id,
+	options *ConnectNetworkClientOptions,
+) (
+	connectionId server.Id,
+	clientIp string,
+	clientIpHash [32]byte,
+	err error,
+) {
+	clientIp, _, err = server.SplitClientAddress(clientAddress)
 	ctx = providerWorkSessionContext(ctx)
 	if err != nil {
 		return
@@ -4358,18 +5035,24 @@ func ConnectNetworkClientWithIpFamily(
 			extenderId = &activeExtenderId
 		}
 	}
-	ipFamilyIntent = normalizeIpFamilyIntent(ipFamilyIntent)
+	ipFamilyIntent := normalizeIpFamilyIntent(options.IpFamilyIntent)
+	authenticatedNetworkIds := options.AuthenticatedNetworkIds
 
 	var expectedLatencyMillis int
+	var priceTier *string
 	if ipInfo, err := server.GetIpInfoFromString(clientIp); err == nil {
-		hostLatitude, hostLongitude := server.HostLatituteLongitude()
-		distanceMillis := server.DistanceMillis(
-			hostLatitude,
-			hostLongitude,
-			ipInfo.Latitude,
-			ipInfo.Longitude,
-		)
-		expectedLatencyMillis = int(2.5*distanceMillis + 0.5)
+		expectedLatencyMillis = connectionExpectedLatencyMillis(ipInfo)
+		priceTier = ConnectionPriceTier(ipInfo)
+	}
+
+	// a client that does not provide: no address facts
+	var addressHash []byte
+	if options.Providing {
+		addressHash = clientIpHash[:]
+	} else {
+		ipVersion = 0
+		ipFamilyIntent = 0
+		expectedLatencyMillis = 0
 	}
 
 	connectTime := server.NowUtc()
@@ -4396,29 +5079,50 @@ func ConnectNetworkClientWithIpFamily(
 		}
 		providerWorkSessionGenesisInTx(ctx, tx, clientId)
 
-		host, _ := server.Host()
-		service, _ := server.Service()
-		block, _ := server.Block()
+		host, service, block := connectionProcessIdentity()
 
+		// client_address_port is never written: its default stands. The
+		// client's row keeps what outlives the connection, which is deleted
+		// as it closes (network_client_connection_address.go): that the client
+		// has connected, written at its first connect, and for a device (a
+		// top-level client) the price tier of its latest connection, written
+		// when it changes. A client that already holds both is not written.
 		server.RaisePgResult(tx.Exec(
 			ctx,
 			`
-				INSERT INTO network_client_connection (
-					client_id,
-					connection_id,
-					connect_time,
-					connection_host,
-					connection_service,
-					connection_block,
-					client_address_hash,
-					client_address_port,
-					handler_id,
-					expected_latency_ms,
-					ip_version,
-					ip_family_intent,
-					extender_id
+				WITH connection AS (
+					INSERT INTO network_client_connection (
+						client_id,
+						connection_id,
+						connect_time,
+						connection_host,
+						connection_service,
+						connection_block,
+						client_address_hash,
+						handler_id,
+						expected_latency_ms,
+						ip_version,
+						ip_family_intent,
+						extender_id
+					)
+					VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+					RETURNING client_id
 				)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+				UPDATE network_client
+				SET
+					has_connected = true,
+					price_tier = CASE
+						WHEN network_client.source_client_id IS NULL THEN $13::varchar(32)
+						ELSE network_client.price_tier
+					END
+				FROM connection
+				WHERE
+					network_client.client_id = connection.client_id AND (
+						network_client.has_connected IS NOT TRUE OR (
+							network_client.source_client_id IS NULL AND
+							network_client.price_tier IS DISTINCT FROM $13::varchar(32)
+						)
+					)
 			`,
 			clientId,
 			connectionId,
@@ -4426,13 +5130,13 @@ func ConnectNetworkClientWithIpFamily(
 			host,
 			service,
 			block,
-			clientIpHash[:],
-			clientPort,
+			addressHash,
 			handlerId,
 			expectedLatencyMillis,
 			ipVersion,
 			ipFamilyIntent,
 			extenderId,
+			priceTier,
 		))
 		providerWorkRetainSessionEventsInTx(ctx, tx, clientId)
 
@@ -4484,11 +5188,17 @@ func ConnectNetworkClientWithIpFamily(
 // handler stays alive, handler expiry never reaches the row; the handler's
 // connection reconcile retires it (RetireNetworkClientHandlerConnection).
 // Handler expiry retires the rows of a handler whose process ended.
+//
+// A disconnect deletes the connection's row (deleteClosedConnectionsInTx): no
+// closed connection is kept (owner, 2026-12-10). Its location, latency and
+// speed rows go in the closed-connection sweep, within about a minute
+// (SweepClosedConnectionDependents).
 func DisconnectNetworkClient(ctx context.Context, connectionId server.Id) error {
 	ctx = providerWorkSessionContext(ctx)
 	var disconnectErr error
 
 	server.Tx(ctx, func(tx server.PgTx) {
+		disconnectErr = nil
 		var originalClientId *server.Id
 		if err := tx.QueryRow(ctx, `SELECT client_id FROM network_client_connection WHERE connection_id=$1`, connectionId).Scan(&originalClientId); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			server.Raise(err)
@@ -4496,22 +5206,12 @@ func DisconnectNetworkClient(ctx context.Context, connectionId server.Id) error 
 		if originalClientId != nil {
 			providerWorkLockCurrentSessionMutationInTx(ctx, tx, *originalClientId)
 		}
-		disconnectTime := server.NowUtc()
-		tag, err := tx.Exec(
+		if deleteClosedConnectionsInTx(
 			ctx,
-			`
-				UPDATE network_client_connection
-				SET
-					connected = false,
-					disconnect_time = $2
-				WHERE
-					connection_id = $1
-			`,
-			connectionId,
-			disconnectTime,
-		)
-		server.Raise(err)
-		if tag.RowsAffected() != 1 {
+			tx,
+			`DELETE FROM network_client_connection WHERE connection_id = $1`,
+			[]any{connectionId},
+		) != 1 {
 			disconnectErr = errors.New("Connection does not exist.")
 			return
 		}
@@ -4653,23 +5353,20 @@ func RetireNetworkClientHandlerConnection(
 			return
 		}
 		server.Raise(errors.Join(err, ctx.Err()))
-		tag := server.RaisePgResult(tx.Exec(
+		// the row is deleted, as a disconnect deletes it
+		// (deleteClosedConnectionsInTx); disconnectTime is no longer kept
+		if deleteClosedConnectionsInTx(
 			ctx,
+			tx,
 			`
-				UPDATE network_client_connection
-				SET
-					connected = false,
-					disconnect_time = $3
+				DELETE FROM network_client_connection
 				WHERE
 					connection_id = $1 AND
 					handler_id = $2 AND
 					connected
 			`,
-			connectionId,
-			handlerId,
-			disconnectTime.UTC(),
-		))
-		if tag.RowsAffected() == 0 {
+			[]any{connectionId, handlerId},
+		) == 0 {
 			return
 		}
 		retired = true
@@ -5105,6 +5802,16 @@ func removeReapedNetworkClientDependents(ctx context.Context, reapedClientIds []
 				`,
 				idStrings(chunk),
 			))
+			// (cascade) and their monthly usage, which is kept only while a
+			// client can still read it (ClientDataUsageRetainedMonths)
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`
+				DELETE FROM network_client_data_usage
+				WHERE client_id = ANY($1::uuid[])
+				`,
+				idStrings(chunk),
+			))
 			// (cascade) and their roles, which a reaped client's identity
 			// lookup would otherwise still return
 			server.RaisePgResult(tx.Exec(
@@ -5256,7 +5963,8 @@ func clearReleasedProxyEgress(ctx context.Context, released []releasedProxyEgres
 }
 
 // removeProxyDeviceConfigsForClientIds deletes the proxy device configs of the
-// given clients and their redis mirrors, returning the removed proxy ids.
+// given clients and their redis mirrors (removeProxyDeviceConfigMirrors),
+// returning the removed proxy ids.
 func removeProxyDeviceConfigsForClientIds(ctx context.Context, clientIds []server.Id) []server.Id {
 	removedProxyIds := []server.Id{}
 	for chunk := range slices.Chunk(clientIds, removeCascadeChunkCount) {
@@ -5285,17 +5993,7 @@ func removeProxyDeviceConfigsForClientIds(ctx context.Context, clientIds []serve
 		removedProxyIds = append(removedProxyIds, chunkProxyIds...)
 	}
 
-	server.Redis(ctx, func(r server.RedisClient) {
-		for chunk := range slices.Chunk(removedProxyIds, removeRedisCleanupChunkCount) {
-			_, err := r.Pipelined(ctx, func(pipe redis.Pipeliner) error {
-				for _, proxyId := range chunk {
-					pipe.Del(ctx, proxyDeviceConfigKey(proxyId))
-				}
-				return nil
-			})
-			server.Raise(err)
-		}
-	})
+	removeProxyDeviceConfigMirrors(ctx, removedProxyIds)
 
 	return removedProxyIds
 }
@@ -5398,9 +6096,11 @@ func SweepOrphanNetworkClientData(ctx context.Context, sliceSize int) (removedCo
 
 // SweepOrphanNetworkClientDataFrom removes rows in the network-client dependent
 // tables whose parent row no longer exists. RemoveDisconnectedNetworkClients
-// cascades dependents together with the parent deletes, so this is a
-// low-cadence safety net for orphans left by other deletion paths or older
-// releases, not the primary cleanup mechanism. Each table is paged in
+// cascades dependents together with the parent deletes, and a closed
+// connection's location, latency and speed rows go in the 30 s closed-connection
+// sweep (SweepClosedConnectionDependents), so this is a low-cadence safety net
+// for orphans left by other deletion paths or older releases, not the primary
+// cleanup mechanism. Each table is paged in
 // primary-key order, with at most sliceSize selected keys per page (see
 // sweepOrphanCursor).
 //
@@ -5695,12 +6395,7 @@ func sweepOrphanProxyDeviceConfigs(ctx context.Context, startKey []any, maxRowCo
 			})
 		}, server.TxReadCommitted)
 
-		server.Redis(ctx, func(r server.RedisClient) {
-			for _, proxyId := range orphanProxyIds {
-				err := r.Del(ctx, proxyDeviceConfigKey(proxyId)).Err()
-				server.Raise(err)
-			}
-		})
+		removeProxyDeviceConfigMirrors(ctx, orphanProxyIds)
 		removeProxyClientData(ctx, orphanProxyIds)
 
 		removedCount += int64(len(orphanProxyIds))

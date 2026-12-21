@@ -367,9 +367,9 @@ type preparedTask struct {
 	taskId       server.Id
 	functionName string
 	argsJson     []byte
-	// the peppered address hash + port (server.ClientIpHash) of the
-	// scheduling session, never the raw ip:port. nil when the session has no
-	// parseable address (local/internal schedulers).
+	// always nil and 0: a task record keeps no part of the scheduling
+	// client's address (owner, 2026-12-10). The columns stay for the rows an
+	// earlier release wrote, which drain as they run.
 	clientAddressHash []byte
 	clientAddressPort int
 	byJwtJson         *string
@@ -440,29 +440,23 @@ func prepareTask[T any, R any](
 		runOnceKey = &runOnceKey_
 	}
 
-	// persist only the peppered hash of the scheduling address. the raw
-	// ip:port used to be stored here verbatim and outlived the request in
-	// pending_task (and finished_task for 24h); the 2024 hashing migration
-	// missed this call site. an unparseable/absent address stores NULL, which
-	// is also what sessions reconstructed from these rows carry.
-	var clientAddressHash []byte
-	clientAddressPort := 0
-	if hash, port, err := clientSession.ClientAddressHashPort(); err == nil {
-		clientAddressHash = hash[:]
-		clientAddressPort = port
-	}
-
+	// No part of the scheduling client's address is kept (owner, 2026-12-10):
+	// no task reads it as it runs. The peppered hash and the port of every
+	// scheduling session were kept until the task ran, then a day in
+	// finished_task (a week when its post failed), and a task that scheduled
+	// another with its session carried them on. The raw ip:port was kept
+	// before the hash. A task's session is deferred
+	// (session.NewDeferredClientSession): it has no address, and never counts
+	// as a use of its credential's session.
 	prepared := preparedTask{
-		taskId:            server.NewId(),
-		functionName:      taskTarget.TargetFunctionName(),
-		argsJson:          argsJson,
-		clientAddressHash: clientAddressHash,
-		clientAddressPort: clientAddressPort,
-		byJwtJson:         byJwtJson,
-		runAt:             runAt.At.UTC(),
-		runOnceKey:        runOnceKey,
-		priority:          runPriority.Priority,
-		maxTimeSeconds:    int(runMaxTime.MaxTime / time.Second),
+		taskId:         server.NewId(),
+		functionName:   taskTarget.TargetFunctionName(),
+		argsJson:       argsJson,
+		byJwtJson:      byJwtJson,
+		runAt:          runAt.At.UTC(),
+		runOnceKey:     runOnceKey,
+		priority:       runPriority.Priority,
+		maxTimeSeconds: int(runMaxTime.MaxTime / time.Second),
 	}
 	requirePreparedTaskOwnership(prepared, opts)
 	return prepared
@@ -1173,27 +1167,28 @@ func (self *Task) ClientSession(ctx context.Context) (*session.ClientSession, er
 		}
 	}
 
-	// rows written since the hash migration carry only the peppered address
-	// hash; reconstruct a session around it directly. legacy rows (written
-	// before the migration, or by an old binary during a rolling deploy)
-	// still carry the raw address and take the plain path until they drain.
-	if len(self.ClientAddressHash) == 32 {
-		clientSession := session.NewLocalClientSessionWithAddressHash(
+	return taskClientSession(ctx, self.ClientAddress, self.ClientAddressHash, self.ClientAddressPort, byJwt), nil
+}
+
+// The session a task runs with. A row this release writes keeps no address,
+// and its session is deferred. Rows an earlier release wrote drain as they
+// run: one written since the hash migration carries only the peppered address
+// hash, and its session is reconstructed around it; an older one (or one an
+// old binary wrote during a rolling deploy) carries the raw address and takes
+// the plain path.
+func taskClientSession(ctx context.Context, clientAddress string, clientAddressHash []byte, clientAddressPort int, byJwt *session.ByJwt) *session.ClientSession {
+	if len(clientAddressHash) == 32 {
+		return session.NewLocalClientSessionWithAddressHash(
 			ctx,
-			[32]byte(self.ClientAddressHash),
-			self.ClientAddressPort,
+			[32]byte(clientAddressHash),
+			clientAddressPort,
 			byJwt,
 		)
-		return clientSession, nil
 	}
-
-	clientSession := session.NewLocalClientSession(
-		ctx,
-		self.ClientAddress,
-		byJwt,
-	)
-
-	return clientSession, nil
+	if clientAddress != "" {
+		return session.NewLocalClientSession(ctx, clientAddress, byJwt)
+	}
+	return session.NewDeferredClientSession(ctx, byJwt)
 }
 
 type FinishedTask struct {
@@ -1226,27 +1221,7 @@ func (self *FinishedTask) ClientSession(ctx context.Context) (*session.ClientSes
 		}
 	}
 
-	// rows written since the hash migration carry only the peppered address
-	// hash; reconstruct a session around it directly. legacy rows (written
-	// before the migration, or by an old binary during a rolling deploy)
-	// still carry the raw address and take the plain path until they drain.
-	if len(self.ClientAddressHash) == 32 {
-		clientSession := session.NewLocalClientSessionWithAddressHash(
-			ctx,
-			[32]byte(self.ClientAddressHash),
-			self.ClientAddressPort,
-			byJwt,
-		)
-		return clientSession, nil
-	}
-
-	clientSession := session.NewLocalClientSession(
-		ctx,
-		self.ClientAddress,
-		byJwt,
-	)
-
-	return clientSession, nil
+	return taskClientSession(ctx, self.ClientAddress, self.ClientAddressHash, self.ClientAddressPort, byJwt), nil
 }
 
 // The post hooks run in the caller's transaction and return the work to run

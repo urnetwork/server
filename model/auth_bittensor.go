@@ -2,7 +2,6 @@ package model
 
 import (
 	"bytes"
-	"crypto/ed25519"
 	"encoding/hex"
 	"fmt"
 	"strings"
@@ -10,6 +9,8 @@ import (
 	"github.com/ChainSafe/go-schnorrkel"
 	"github.com/mr-tron/base58"
 	"golang.org/x/crypto/blake2b"
+
+	"github.com/urnetwork/connect/protocol"
 )
 
 /**
@@ -179,10 +180,12 @@ func VerifyBittensorSignature(publicKey string, message string, signature string
 	// (< 2^253), so that bit is always clear. This is how polkadot-js
 	// signatureVerify tells them apart. Accepting both curves for one key is
 	// safe: a signature under either still requires that curve's private key.
+	// A small-order ed25519 key needs none, so it never verifies
+	// (connect/protocol/ed25519_public_key.go); schnorrkel refuses the identity,
+	// the one small-order ristretto255 element.
 	if signatureFixed[63]&0x80 == 0 {
-		publicKey := ed25519.PublicKey(publicKeyBytes[:])
 		for _, candidate := range candidates {
-			if ed25519.Verify(publicKey, candidate, signatureFixed[:]) {
+			if protocol.VerifyEd25519(publicKeyBytes[:], candidate, signatureFixed[:]) {
 				return true, nil
 			}
 		}

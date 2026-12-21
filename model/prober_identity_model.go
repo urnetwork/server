@@ -408,7 +408,7 @@ func BootstrapProberIdentity(clientSession *session.ClientSession) (*ProberBoots
 		glog.Errorf("[proberboot]could not add transfer balance: %s\n", grantErr)
 	} else if granted {
 		status.BalanceGranted = true
-		glog.Infof("[proberboot]replenished internal prober transfer balance for %s\n", identity.NetworkName)
+		glog.Infof("[proberboot]replenished internal prober transfer balance for network %s\n", identity.NetworkId)
 	}
 
 	if proberJwtNeedsMint(identity, server.NowUtc()) {
@@ -539,19 +539,20 @@ func createProberNetwork(
 	// network to clean up, not an outage nobody can undo.
 	if !setProberIdentityNetwork(ctx, networkId, userId, result.Network.NetworkName) {
 		// Another run recorded an identity first, so this network is an orphan.
-		// It is named here because an account nobody knows about is exactly what
-		// this table exists to prevent, and silence would leave it
-		// undiscoverable.
+		// It is reported here because an account nobody knows about is exactly
+		// what this table exists to prevent, and silence would leave it
+		// undiscoverable. Its id is logged as a keyed hash and its name not at
+		// all (server scrub.go): the network is the prober network that no
+		// prober identity row names.
 		glog.Errorf(
-			"[proberboot]prober identity was already claimed; network %s (%s) is ORPHANED and should be removed\n",
+			"[proberboot]prober identity was already claimed; network %s is ORPHANED and should be removed\n",
 			networkId,
-			result.Network.NetworkName,
 		)
 		return false, nil
 	}
 
 	status.NetworkCreated = true
-	glog.Infof("[proberboot]created prober network %s (%s)\n", networkId, result.Network.NetworkName)
+	glog.Infof("[proberboot]created prober network %s\n", networkId)
 	return true, nil
 }
 

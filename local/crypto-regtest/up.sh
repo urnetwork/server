@@ -71,7 +71,7 @@ start_db() {
         printf '# Source before the server'"'"'s test-env.sh to run the DB tests against the harness'"'"'s\n'
         printf '# own PostgreSQL and Redis (test-env.sh'"'"'s private portable mode). Written by up.sh --db.\n'
         printf 'unset WARP_HOME WARP_VAULT_HOME WARP_CONFIG_HOME URNETWORK_TEST_REAL_VAULT\n'
-        printf 'unset WARP_TEST_ENV_SUITE_PROXY_STATE_DIR WARP_TEST_ENV_TCP_PROBE WARP_TEST_ENV_TEST_HOSTS_FILE WARP_TEST_ENV_TEST_RUN_LOCAL_LOCK_DIR\n'
+        printf 'unset WARP_TEST_ENV_SUITE_PROXY_STATE_DIR WARP_TEST_ENV_TCP_PROBE WARP_TEST_ENV_TEST_HOSTS_FILE WARP_TEST_ENV_TEST_PROCESS_TABLE WARP_TEST_ENV_TEST_RUN_LOCAL_LOCK_DIR\n'
         printf 'export WARP_TEST_ENV_USE_PORTABLE_RESOURCES=1\nexport WARP_TEST_ENV_ALLOW_UNMANAGED_PORTABLE_SERVICES=1\n'
         printf 'export WARP_TEST_ENV_PORTABLE_ROOT=%q\n' "$physical"
         printf 'export WARP_TEST_ENV_PORTABLE_POSTGRES_AUTHORITY=127.0.0.1:%s\n' "$PORT_POSTGRES"

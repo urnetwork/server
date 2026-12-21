@@ -243,7 +243,7 @@ func TestSecurityNoticeOwedOnceForEachSignInChange(t *testing.T) {
 		requireOneTestNotice(t, ctx, networkId, testSignInNoticeTemplate, recipients, map[string]any{
 			"action": "added", "method": "seedphrase",
 		})
-		if _, err := RegenerateSeedphrase(ctx, userId); err != nil {
+		if _, err := RegenerateSeedphrase(ctx, userId, AccountActionRegenerateSeedphraseDailyLimit, AccountActionDailyWindow); err != nil {
 			t.Fatal(err)
 		}
 		requireOneTestNotice(t, ctx, networkId, testSignInNoticeTemplate, recipients, map[string]any{

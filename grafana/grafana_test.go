@@ -118,114 +118,17 @@ func TestEgressDashboardUsesProviderQualityName(t *testing.T) {
 	}
 }
 
-func TestEgressProbeDashboardUsesPopulationAwareOutcomeClasses(t *testing.T) {
+// The egress probes dashboard names monitor signal §2.23 as the authoritative
+// direct-database alert for the fleet. Its fleet snapshot panels, which
+// selected one fresh taskworker snapshot, were retired on 2026-12-17 with the
+// gauges they read (TestNoDashboardReadsTheRetiredEgressProbeFleetGauges).
+// Health-check latency comes from the summaries and the fresh interval
+// maximum, never from the cardinality-multiplying buckets.
+func TestEgressProbeDashboardReadsHealthCheckSummariesAndNamesTheFleetAuthority(t *testing.T) {
 	dashboard := readTestDashboard(t, "egress-probes.json")
-	failures := dashboardPanelById(dashboard, 8)
-	if failures == nil || len(failures.Targets) != 1 {
-		t.Fatal("egress current-failure panel is missing")
-	}
-	if failures.Title != "current proved failures" {
-		t.Fatalf("egress failure panel title = %q", failures.Title)
-	}
-	expression := failures.Targets[0].Expr
-	// exactly the failure vocabulary of the fleet outcome tally, as monitor
-	// signal §2.23 counts it: the classes the prober reports, the run guard's,
-	// the redacted unknown bucket, and the consensus classes, which read zero
-	// once the attempts that carry them age out
-	failureClasses := []string{
-		"tunnel_failed", "contract_failed", "health_not_run", "run_not_measured",
-		"no_exit_ip", "submit_failed", "run_batch_guard", "no_consensus",
-		"locate_failed", "not_confident", "unknown_failure",
-	}
-	resultMatch := regexp.MustCompile(`result=~"([^"]*)"`).FindStringSubmatch(expression)
-	if resultMatch == nil {
-		t.Fatalf("egress failure expression does not select its classes by result: %s", expression)
-	}
-	selectedClasses := strings.Split(resultMatch[1], "|")
-	slices.Sort(selectedClasses)
-	slices.Sort(failureClasses)
-	if !slices.Equal(selectedClasses, failureClasses) {
-		t.Errorf("egress failure expression selects %v, want exactly %v: %s", selectedClasses, failureClasses, expression)
-	}
-	for _, neutral := range []string{"unobserved", "inconsistent", `result!="ok"`} {
-		if strings.Contains(expression, neutral) {
-			t.Errorf("egress failure expression counts neutral state %q: %s", neutral, expression)
-		}
-	}
-	if strings.Contains(expression, "vector(0)") {
-		t.Errorf("egress failure stat hides an absent exporter as zero: %s", expression)
-	}
-	if !strings.Contains(expression, "fleet_snapshot_timestamp_seconds") ||
-		!strings.Contains(expression, "topk(1,") {
-		t.Errorf("egress failure stat does not select one fresh fleet snapshot: %s", expression)
-	}
-
-	dominant := dashboardPanelById(dashboard, 10)
-	share := dashboardPanelById(dashboard, 11)
-	fleet := dashboardPanelById(dashboard, 14)
-	if dominant == nil || !strings.Contains(dominant.Description, "complete") ||
-		!strings.Contains(dominant.Description, "eligible") ||
-		share == nil || !strings.Contains(share.Description, "eligible population") ||
-		fleet == nil || fleet.Title != "eligible fleet by probe outcome" ||
-		!strings.Contains(fleet.Description, "unobserved") {
-		t.Fatal("egress dashboard does not explain the reconstructed eligible-population semantics")
-	}
-	if len(fleet.Targets) != 1 || !strings.Contains(fleet.Targets[0].Expr, "sum by (result)") {
-		t.Fatal("egress fleet panel must preserve each outcome in the selected snapshot")
-	}
-	success := dashboardPanelById(dashboard, 9)
-	if success == nil || len(success.Targets) != 1 ||
-		!strings.HasPrefix(success.Targets[0].Expr, "sum(") ||
-		strings.Contains(success.Targets[0].Expr, "vector(0)") {
-		t.Fatal("egress success panel must preserve exporter absence in its selected fleet snapshot")
-	}
-	// the fleet state row, the prober-fault shares included: every panel reads
-	// the one taskworker with a fresh snapshot
-	for _, id := range []int{5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 71, 72} {
-		panel := dashboardPanelById(dashboard, id)
-		if panel == nil || len(panel.Targets) != 1 {
-			t.Fatalf("fleet snapshot panel %d is missing", id)
-		}
-		expression := panel.Targets[0].Expr
-		for _, contract := range []string{
-			"fleet_snapshot_timestamp_seconds",
-			"topk(1,",
-			"and on(env,service,block,host,instance)",
-			`service="taskworker"`,
-			"time() - 900",
-			"time() + 30",
-		} {
-			if !strings.Contains(expression, contract) {
-				t.Errorf("fleet snapshot panel %d omits %q: %s", id, contract, expression)
-			}
-		}
-		if strings.Contains(expression, "vector(0)") {
-			t.Errorf("fleet snapshot panel %d hides stale or absent telemetry as zero: %s", id, expression)
-		}
-	}
-	// the shares the batch guards and monitor signal §2.19b judge the prober by
-	// (connect/GEOMAP.md §11.3), as the one fresh snapshot holds them
-	const freshSnapshot = ` and on(env,service,block,host,instance) topk(1, (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env="$env",service="taskworker"} > time() - 900) and (urnetwork_egress_probe_fleet_snapshot_timestamp_seconds{env="$env",service="taskworker"} <= time() + 30))`
-	for _, c := range []struct {
-		id     int
-		title  string
-		expr   string
-		legend string
-	}{
-		{id: 71, title: "fleet dark share", expr: `max(urnetwork_egress_probe_fleet_dark_share{env="$env"}` + freshSnapshot + `)`, legend: ""},
-		{id: 72, title: "fleet failure share by class", expr: `max by (class) (urnetwork_egress_probe_fleet_failure_share{env="$env"}` + freshSnapshot + `)`, legend: "{{class}}"},
-	} {
-		panel := dashboardPanelById(dashboard, c.id)
-		if panel.Title != c.title || panel.Type != "stat" || panel.FieldConfig.Defaults.Unit != "percentunit" {
-			t.Errorf("fleet share panel %d is %s %q in %q, want the percentunit stat %q", c.id, panel.Type, panel.Title, panel.FieldConfig.Defaults.Unit, c.title)
-		}
-		if target := panel.Targets[0]; target.Expr != c.expr || target.LegendFormat != c.legend || !target.Instant {
-			t.Errorf("fleet share panel %d reads %+v, want the instant %s as %q", c.id, target, c.expr, c.legend)
-		}
-	}
-	if !strings.Contains(dashboard.Description, "go no-data after 15 minutes") ||
-		!strings.Contains(dashboard.Description, "§2.23") {
-		t.Fatal("egress dashboard does not disclose snapshot freshness and direct-database authority")
+	if !strings.Contains(dashboard.Description, "§2.23") ||
+		!strings.Contains(dashboard.Description, "URL quota row is the live fleet census") {
+		t.Fatal("egress dashboard does not name the live fleet census and the direct-database authority")
 	}
 
 	documentBytes, err := dashboardsFs.ReadFile("dashboards/egress-probes.json")
@@ -420,74 +323,6 @@ func TestEgressProbeDashboardRatesHealthFailuresOverOkAndFailedLoads(t *testing.
 		}
 		if expression := panel.Targets[0].Expr; expression != c.expr {
 			t.Errorf("egress fail rate panel %d reads %s, want %s", c.id, expression, c.expr)
-		}
-	}
-}
-
-func TestCompetitionDashboardOperationalSignals(t *testing.T) {
-	dashboard := readTestDashboard(t, "competition.json")
-	joined := strings.Join(dashboardExpressions(dashboard), "\n")
-	for _, metric := range []string{
-		"urnetwork_competition_runner_heartbeat_timestamp_seconds",
-		"urnetwork_competition_submission_queue_size",
-		"urnetwork_competition_current_evaluation_info",
-		"urnetwork_competition_current_evaluation_elapsed_seconds",
-		"urnetwork_competition_significant_submission_found",
-		"urnetwork_competition_evaluation_duration_estimate_seconds",
-		"urnetwork_competition_submission_backlog_estimated_seconds",
-		"urnetwork_competition_live_evaluation_metric_value",
-		"urnetwork_competition_current_round_staging",
-	} {
-		if !strings.Contains(joined, metric) {
-			t.Errorf("competition dashboard is missing %s", metric)
-		}
-	}
-
-	heartbeat := dashboardPanelById(dashboard, 15)
-	if heartbeat == nil || heartbeat.Title != "runner heartbeat age" || len(heartbeat.Targets) != 1 {
-		t.Fatal("competition runner heartbeat panel is missing")
-	}
-	if !strings.Contains(heartbeat.Targets[0].Expr, "time() - max(") {
-		t.Errorf("runner heartbeat panel does not calculate heartbeat age: %s", heartbeat.Targets[0].Expr)
-	}
-	foundWarning := false
-	for _, step := range heartbeat.FieldConfig.Defaults.Thresholds.Steps {
-		if step.Color == "orange" && step.Value != nil && *step.Value == 30 {
-			foundWarning = true
-		}
-	}
-	if !foundWarning {
-		t.Fatal("runner heartbeat panel must warn at 30 seconds")
-	}
-	era := dashboardPanelById(dashboard, 26)
-	if era == nil || era.Title != "current era" || len(era.Targets) != 1 ||
-		!strings.Contains(era.Targets[0].Expr, "urnetwork_competition_current_round_staging") {
-		t.Fatal("competition staging-era panel is missing")
-	}
-	for _, panelId := range []int{22, 23, 24, 25} {
-		panel := dashboardPanelById(dashboard, panelId)
-		if panel == nil || panel.Type != "bargauge" || len(panel.Targets) != 1 ||
-			!strings.Contains(panel.Targets[0].Expr, "urnetwork_competition_live_evaluation_metric_value") {
-			t.Errorf("live evaluation plot %d is missing or invalid", panelId)
-		}
-		colors := map[string]string{}
-		if panel != nil {
-			for _, override := range panel.FieldConfig.Overrides {
-				for _, property := range override.Properties {
-					if property.Id == "color" {
-						var color struct {
-							FixedColor string `json:"fixedColor"`
-						}
-						if err := json.Unmarshal(property.Value, &color); err != nil {
-							t.Fatalf("parse live plot color override: %v", err)
-						}
-						colors[override.Matcher.Options] = color.FixedColor
-					}
-				}
-			}
-		}
-		if colors[`.*\[improved\].*`] != "#3987e5" || colors[`.*\[regressed\].*`] != "#e02f44" {
-			t.Errorf("live evaluation plot %d does not map improvement blue and regression red: %#v", panelId, colors)
 		}
 	}
 }
@@ -1183,6 +1018,7 @@ func TestProxyDashboardCoversBoundedServiceTrafficAndCapacity(t *testing.T) {
 		"urnetwork_proxy_session_interval_max_timestamp_seconds",
 		"urnetwork_proxy_wireguard_packets_total",
 		"urnetwork_proxy_wireguard_bytes_total",
+		"urnetwork_proxy_wireguard_dropped_packets_total",
 		"urnetwork_proxy_devices_live",
 		"urnetwork_proxy_prewarmed_devices",
 		"urnetwork_proxy_wg_peers",
@@ -1247,9 +1083,11 @@ func TestProxyDashboardCoversBoundedServiceTrafficAndCapacity(t *testing.T) {
 		}
 	}
 	directional := dashboardPanelById(dashboard, 12)
-	if directional == nil || len(directional.Targets) != 1 ||
-		!strings.Contains(directional.Targets[0].Expr, "sum by (direction, outcome)") {
-		t.Fatal("proxy dashboard does not preserve WireGuard direction and outcome")
+	if directional == nil || len(directional.Targets) != 2 ||
+		!strings.Contains(directional.Targets[0].Expr, "sum by (direction, outcome)") ||
+		!strings.Contains(directional.Targets[1].Expr, "sum by (direction, reason)") ||
+		!strings.Contains(directional.Targets[1].Expr, "urnetwork_proxy_wireguard_dropped_packets_total") {
+		t.Fatal("proxy dashboard does not preserve WireGuard direction, outcome and drop reason")
 	}
 	rpc := dashboardPanelById(dashboard, 22)
 	if rpc == nil || len(rpc.Targets) != 1 ||
@@ -1486,8 +1324,11 @@ func TestWebAnalyticsDashboardPrivacyContract(t *testing.T) {
 			t.Fatalf("web analytics page-view panel %d is missing", panelID)
 		}
 		expression := panel.Targets[0].Expr
+		// ur.io's views are the mmm service's lines and ur.xyz's the web
+		// service's (mmm/mmm/nginx and web/web/nginx map one site each), so
+		// a panel that reads one service misses the other site
 		for _, required := range []string{
-			`service="web"`,
+			`service=~"web|mmm"`,
 			`event="web_page_view"`,
 			`privacy_safe="true"`,
 			"count_over_time",
@@ -1563,8 +1404,10 @@ func TestInfrastructureDashboardsCoverServiceAndHostSignals(t *testing.T) {
 			},
 		},
 		{
-			name:        "subtensor.json",
-			diskMatcher: `mountpoint="/"`,
+			name: "subtensor.json",
+			// the data pool that holds the archive's database; the root
+			// filesystem holds no chain data
+			diskMatcher: `mountpoint="/mnt/sn"`,
 			serviceMetrics: []string{
 				"substrate_block_height",
 				"substrate_sub_libp2p_peers_count",
@@ -2401,7 +2244,7 @@ func inventoryApplicationMetrics(root string) ([]string, error) {
 						metrics[name] = true
 					}
 				}
-				if function, ok := call.Fun.(*ast.Ident); ok && (function.Name == "newStatsGauge" || function.Name == "newStatsGaugeVec") && 0 < len(call.Args) {
+				if function, ok := call.Fun.(*ast.Ident); ok && (function.Name == "newStatsGauge" || function.Name == "newStatsGaugeVec" || function.Name == "newStatsCounterVec") && 0 < len(call.Args) {
 					if name, ok := stringLiteral(call.Args[0]); ok {
 						metrics["urnetwork_stats_"+name] = true
 					}
@@ -2522,6 +2365,9 @@ func TestProxyDashboardCoversPrivateDeviceMemoryTargets(t *testing.T) {
 }
 
 // Requires each application family to have an authenticated dashboard query.
+// The metrics of the ended sim-latency competition, which no dashboard reads.
+const retiredCompetitionMetricPrefix = "urnetwork_competition_"
+
 func TestInternalDashboardsCoverEveryApplicationMetric(t *testing.T) {
 	entries, err := dashboardsFs.ReadDir("dashboards")
 	if err != nil {
@@ -2544,6 +2390,12 @@ func TestInternalDashboardsCoverEveryApplicationMetric(t *testing.T) {
 		t.Fatal("did not find any registered application metrics")
 	}
 	for _, metric := range metrics {
+		// The sim-latency competition ended on 2026-12-21 and its dashboards
+		// were removed. Its code stays for audits and the competition
+		// developer's own worker, which alone may still export these.
+		if strings.HasPrefix(metric, retiredCompetitionMetricPrefix) {
+			continue
+		}
 		if !strings.Contains(queries, metric) {
 			t.Errorf("custom application metric %s is absent from the internal dashboards", metric)
 		}

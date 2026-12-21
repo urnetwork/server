@@ -43,6 +43,15 @@ func TestHttpRequestErrorsHoldNoUrlPathOrQuery(t *testing.T) {
 			_, err := HttpDeleteBasic[map[string]any](ctx, requestUrl)
 			return err
 		}},
+		// a caller's own client (the Play API's), whose connections are reused
+		{op: "Get", call: func() error {
+			_, err := HttpGetWithClient(ctx, DefaultHttpClient(), requestUrl, NoCustomHeaders, ResponseJsonObject[map[string]any])
+			return err
+		}},
+		{op: "Post", call: func() error {
+			_, err := HttpPostWithClient(ctx, DefaultHttpClient(), requestUrl, map[string]any{}, NoCustomHeaders, ResponseJsonObject[map[string]any])
+			return err
+		}},
 	} {
 		err := c.call()
 		if err == nil {

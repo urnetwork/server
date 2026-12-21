@@ -14,14 +14,17 @@ import (
 // so the contract follows it wherever a merge places it. The function keeps its
 // name, signature and triggers (netEscrowRevisionArtifactQuery pins those); the
 // migration publishes its body and its custom-plan configuration.
-var netEscrowContractsBoundedRevisionMigrationContract = migrationCurrentSuffix(
-	server.NetEscrowContractsBoundedRevisionMigrationVersion(),
-	"transfer_contract's escrow revision trigger reads only its contracts' escrow partitions",
-	netEscrowContractsBoundedRevisionArtifactQuery,
-)
+var netEscrowContractsBoundedRevisionMigrationContract = migrationCatalogValue(func() snMainnetMigrationContract {
+	return migrationCurrentSuffix(
+		server.NetEscrowContractsBoundedRevisionMigrationVersion(),
+		"transfer_contract's escrow revision trigger reads only its contracts' escrow partitions",
+		netEscrowContractsBoundedRevisionArtifactQuery(),
+	)
+})
 
 // The function as the migration installs it.
-var netEscrowContractsBoundedRevisionArtifactQuery = `EXISTS (
+var netEscrowContractsBoundedRevisionArtifactQuery = migrationCatalogValue(func() string {
+	return `EXISTS (
 	SELECT 1 FROM pg_proc AS actual
 	WHERE actual.oid=to_regprocedure('public.transfer_contract_escrow_revision()')
 		AND actual.prorettype='trigger'::regtype AND actual.pronargs=0
@@ -31,3 +34,4 @@ var netEscrowContractsBoundedRevisionArtifactQuery = `EXISTS (
 		AND actual.proconfig=ARRAY['` + server.NetEscrowContractsBoundedRevisionFunctionConfig + `']::text[]
 		AND actual.prosrc='` + strings.ReplaceAll(server.NetEscrowContractsBoundedRevisionFunctionBodySql, "'", "''") + `'
 )`
+})

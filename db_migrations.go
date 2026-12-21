@@ -82,15 +82,35 @@ func executeOnlineSqlMigration(
 }
 
 // important these migration functions must be idempotent
+//
+// The schema audit (db_audit.go) never runs a callback: it builds the expected
+// public catalog from the SQL migrations. A code migration whose callback also
+// adds or changes tables, columns, indexes or constraints declares that DDL as
+// auditSql (newSchemaCodeMigration), and the audit replays it in the
+// callback's place. auditSql is not part of the migration's identity, which is
+// its id.
 type CodeMigration struct {
 	id       string
 	callback func(context.Context)
+	auditSql string
 }
 
 func newCodeMigration(id string, callback func(context.Context)) *CodeMigration {
 	return &CodeMigration{
 		id:       id,
 		callback: callback,
+	}
+}
+
+// newSchemaCodeMigration is a code migration whose callback runs auditSql, the
+// transaction-safe catalog DDL, besides its data work. Pass the callback's own
+// statement, so the two cannot differ; the schema audit tests compare a
+// migrated database with the replay.
+func newSchemaCodeMigration(id string, auditSql string, callback func(context.Context)) *CodeMigration {
+	return &CodeMigration{
+		id:       id,
+		callback: callback,
+		auditSql: auditSql,
 	}
 }
 
@@ -10955,9 +10975,9 @@ var migrations = []any{
 	// open rows in client order.
 	connectionOpenClientIndexMigration,
 
-	// Open rows by address: IsIpConnectedToNetwork, the ipinfo answer of
-	// whether the caller's address has an open connection
-	// (client_address_hash = $1 AND connected).
+	// Open rows by address: IsIpNetworkExit (IsIpConnectedToNetwork when this
+	// was written), the ipinfo answer of whether the caller's address has an
+	// open connection (client_address_hash = $1 AND connected).
 	connectionOpenAddressIndexMigration,
 
 	// Closed rows by disconnect time: the reaper's oldest closed rows
@@ -12108,6 +12128,413 @@ var migrations = []any{
 	// never reads it. Apply before deploying the api and taskworker that read
 	// and write it; the nightly's migrate does.
 	newSqlMigration(emailUnsubscribeSchemaSql),
+
+	// The post-quantum server keys of the fronts (platform_auth_schema.go,
+	// model/platform_auth_model.go, connect PLATFORM-AUTH.md): one new empty
+	// table and its two indexes, created only when absent, under a
+	// five-second lock bound. Nothing existing is locked or rewritten, and the
+	// running release never reads it. Apply before deploying the connect,
+	// taskworker and platformauth that use it; the nightly's migrate does.
+	newSqlMigration(platformAuthServerKeySchemaSql),
+
+	// Confidential oauth clients (oauth_client_secret_schema.go): one nullable
+	// column on oauth_client, added only when absent under a five-second lock
+	// bound. Nothing is rewritten, and the running release never reads it.
+	// Apply before deploying the api that reads and writes it; the nightly's
+	// migrate does.
+	newSqlMigration(oauthClientSecretSchemaSql),
+
+	// The weekly pay-in sweep (payin_sweep_schema.go,
+	// model/payin_sweep_model.go, controller/payin_sweep.go): two new empty
+	// tables and the ledger's index, created only when absent, under a
+	// five-second lock bound. Nothing existing is locked or rewritten, and the
+	// running release never reads them. Apply before deploying the taskworker
+	// that reads and writes them; the nightly's migrate does.
+	newSqlMigration(payinSweepSchemaSql),
+
+	// The monitor's write heartbeat (monitor_heartbeat_schema.go, monitor
+	// SIGNALS.md §2.2b): one new empty table, created only when absent, under
+	// a five-second lock bound. Nothing existing is locked or rewritten, and
+	// no service reads or writes it. Apply before starting a continuous
+	// monitor watcher that runs pg-freeze; the nightly's migrate does.
+	newSqlMigration(monitorHeartbeatSchemaSql),
+	// Durable idempotency records (http_idempotency_schema.go,
+	// router/idempotency_store.go): one new empty table and its expiry index,
+	// created only when absent, under a five-second lock bound. Nothing
+	// existing is locked or rewritten, and the running release never reads
+	// it. Apply before deploying the api that writes it; the nightly's migrate
+	// does.
+	newSqlMigration(httpIdempotencySchemaSql),
+	// One open purchase per account and item (purchase_reuse_schema.go): a
+	// nullable column on the Gamma intents and on the crypto invoices, and a
+	// unique partial index on each that no row matches yet, created only when
+	// absent under a five-second lock bound. Nothing is rewritten, and the
+	// running release neither reads nor writes the column. Apply before
+	// deploying the api that sets it; the nightly's migrate does.
+	newSqlMigration(purchaseReuseSchemaSql),
+
+	// What a client's row keeps of its connections, which are deleted as they
+	// close (network_client_connect_facts_schema.go, owner 2026-12-10): a
+	// device's latest price tier and whether a client ever connected, two
+	// nullable columns with no default on network_client, added only when
+	// absent under a two-second lock bound. No row is rewritten, and the
+	// running release, which names the columns it writes, leaves them NULL.
+	// Apply before deploying the connect, api, taskworker and monitor that
+	// write and read them.
+	networkClientConnectFactsSchemaMigration,
+
+	// The attempts of the account action budgets keyed by an address hash are
+	// removed once past their window (account_action_address_retention_schema.go,
+	// owner 2026-12-10). The sweep reads them by time through this partial
+	// index, built CONCURRENTLY; a rerun drops an interrupted build first. The
+	// running release neither reads nor needs it. Apply before deploying the
+	// taskworker that sweeps by it.
+	accountActionAddressIndexMigration,
+
+	// The mail programs keep the policy's outcomes for a reader's country and
+	// its price tier, never the country or a time zone
+	// (mail_policy_outcomes_schema.go, owner 2026-12-10: "Rule outcomes only").
+	// Adds the nullable outcome columns under a two-second lock bound, fills
+	// them from the countries kept so far, and removes every time zone and
+	// every country but a no-marketing network's, in bounded batches. The
+	// running release names its columns and runs beside it. Apply before
+	// deploying the api and taskworker that write and read the outcomes; once
+	// deployed, `bringyourctl db replace-kept-places` removes the rest.
+	mailPolicyOutcomesMigration,
+
+	// A purchase keeps the outcomes its country resolves to (the price tier,
+	// the mail policy's outcomes and the mail language), never the country
+	// (purchase_outcomes_schema.go, owner 2026-12-10: "Rule outcomes only").
+	// Adds the nullable columns to stripe_customer and subscription_renewal
+	// under a two-second lock bound; no row is rewritten. The running release
+	// names its columns and still reads and writes the countries, which the
+	// nightly onboarding results job fills the outcomes from and, two days
+	// after this migration, removes. Apply before deploying the api and
+	// taskworker that write and read the outcomes; once deployed, `bringyourctl
+	// db replace-kept-places` fills and removes at once.
+	purchaseOutcomesMigration,
+
+	// A device's unique exit keeps no place of its caller
+	// (unique_exit_place_schema.go, owner 2026-12-10: a client that does not
+	// provide keeps no location). Adds proxy_unique_exit.specs_in_exit_country
+	// in the catalog under a two-second lock bound; no row is rewritten, as
+	// the running release would move a rewritten row's exit. Apply before
+	// deploying the api and taskworker that read it; once deployed,
+	// `bringyourctl db replace-kept-places` rewrites the rows that kept a
+	// country their live exit is not in to best available, and leaves those
+	// whose exit is in it.
+	uniqueExitPlaceMigration,
+
+	// The gated tier's ledger keeps a client's rows without a country and a
+	// country's counts without a client (extender_ledger_split_schema.go, owner
+	// 2026-12-11). Adds network_extender_release.counted and
+	// network_extender_block_report.counted in the catalog and the new count
+	// tables network_extender_release_country and
+	// network_extender_block_country, under a two-second lock bound; no row is
+	// rewritten. The running release names its columns and still writes and
+	// counts the rows that keep a country, which the release after counts too
+	// and replaces, by the hourly extender sweep from two days after this
+	// migration. Apply before deploying the api and taskworker that write and
+	// count the split rows; once deployed, `bringyourctl db replace-kept-places`
+	// replaces at once.
+	extenderLedgerSplitMigration,
+
+	// Crypto payments unlinked with a refund hash
+	// (crypto_payment_refund_schema.go, model/crypto_payment_refund_model.go;
+	// owner, 2026-12-10): four nullable columns with no default on
+	// crypto_payment_intent and solana_payment_intent, added only when
+	// absent, which rewrite no row, and three partial indexes on those two
+	// small tables, under a five-second lock bound. The running release
+	// never reads them. Apply before deploying the api and taskworker that
+	// read and write them; the nightly's migrate does.
+	newSqlMigration(cryptoPaymentRefundSchemaSql),
+
+	// SSO sign-ins keyed by the provider's subject (sso_provider_sub_schema.go,
+	// model/auth_sso_subject.go): one nullable column with no default on
+	// network_user_auth_sso, added only when absent, which rewrites no row,
+	// and a partial index over the rows that keep a subject, under a
+	// five-second lock bound. The running release never reads it. Apply before
+	// deploying the api that reads and writes it; the nightly's migrate does.
+	newSqlMigration(ssoProviderSubSchemaSql),
+
+	// The OpenVPN profiles of hosted proxies
+	// (proxy_client_openvpn_profile_schema.go): one new empty table and its two
+	// indexes, created only when absent, under a five-second lock bound. The
+	// foreign key takes a short lock on proxy_client and scans nothing. The
+	// running release never reads it. Apply before deploying the api and the
+	// proxy that read and write it; the nightly's migrate does.
+	newSqlMigration(proxyClientOpenVpnProfileSchemaSql),
+
+	// The verify trails and original transitions are kept 30 days
+	// (verify_retention_schema.go, owner 2026-12-12: "30 days"). Builds
+	// verify_original_request_trail CONCURRENTLY, so the retention's deletes
+	// of transitions find the request index rows that name them; an
+	// interrupted build is dropped and built again by the rerun. The running
+	// release neither reads nor needs it.
+	verifyOriginalRequestTrailIndexMigration,
+
+	// The verify trails by their create time, built CONCURRENTLY, which the
+	// retention reads its oldest trails by and the proof index reads its
+	// window by (verify_retention_schema.go). An interrupted build is dropped
+	// and built again by the rerun. The running release reads its window
+	// without it, as before.
+	verifyTrailCreateTimeIndexMigration,
+
+	// The guards that keep the verify trails, the original transitions and
+	// their request indexes append-only now admit the retention's deletes
+	// alone: a DELETE in a transaction that sets urnetwork.verify_retention,
+	// of a row older than 30 days; every UPDATE and TRUNCATE is still refused
+	// (verify_retention_schema.go). New triggers and one new function, under a
+	// five-second lock bound; no row is read or rewritten. The running release
+	// never deletes. Apply before deploying the taskworker that deletes.
+	newSqlMigration(verifyRetentionSchemaSql),
+
+	// The provider list's hourly transfer rollup
+	// (provider_transfer_rollup_schema.go, model/provider_transfer_rollup.go):
+	// three new empty tables and two indexes on them, created only when
+	// absent, under a five-second lock bound. Nothing existing is locked, read
+	// or rewritten, and the running release never reads them; the taskworker
+	// fills them, the backfill included. Apply before deploying the taskworker
+	// and the api that use them; the nightly's migrate does.
+	newSqlMigration(providerTransferRollupSchemaSql),
+
+	// An extender's history matched to its readers (extender_history_schema.go,
+	// owner 2026-12-12): network_extender.accuracy_km, a nullable column with no
+	// default added in the catalog under a two-second lock bound, then filled
+	// from each extender's latest activation in its own transaction; no other
+	// row is rewritten. The running release names its columns and leaves the
+	// new one null. Apply before deploying the api and taskworker that write
+	// and read it; once deployed, `bringyourctl db replace-kept-places` clears
+	// the address hashes and places the activation history kept, which the
+	// hourly extender sweep does from two days after this migration.
+	extenderHistoryMigration,
+
+	// The unused record of probed exits that differed from a provider's
+	// networks, unread and unwritten since 2026-11-21
+	// (provider_egress_exit_day_schema.go, owner 2026-12-12): dropped under a
+	// two-second lock bound. The running release never touches it.
+	newSqlMigration(providerEgressExitDayDropSql),
+
+	// A Top 200 member keeps no prefix hash (sn_fleet_auto_prefix_schema.go,
+	// owner 2026-12-12): sn_fleet_auto_member.prefix_hash made nullable in the
+	// catalog and every stored hash overwritten with zero bytes, under a
+	// two-second lock bound, on a table of a few thousand rows. The running
+	// release reads the column as 32 bytes and never uses it. Apply before
+	// deploying the taskworker that stops writing it; once deployed,
+	// `bringyourctl db replace-kept-places` sets it null, which the Top 200
+	// retention does from two days after this migration.
+	newSqlMigration(snFleetAutoPrefixSql),
+
+	// The unique-exit key's cutover (db_proxy_unique_exit_schema.go,
+	// model/proxy_unique_exit_model.go; provider sweep Q5):
+	// provider_egress_location.egress_key_alt, a probe's address under a
+	// cutover's second secret. Nullable with no default, added only when
+	// absent, under a two-second lock bound; no row is rewritten. Apply
+	// before deploying the api, taskworker and proxy that read and write it.
+	newSqlMigration(proxyUniqueExitEgressKeyAltColumnSql),
+
+	// The egress hash key of each scoring window
+	// (db_verify_egress_epoch_key_schema.go,
+	// model/verify_egress_epoch_key_model.go; provider sweep Q5): a new
+	// UNLOGGED table, created only when absent; nothing existing is locked or
+	// rewritten. Apply before deploying the api, connect and taskworker that
+	// read it: the taskworker's trail sweep deletes from it whatever
+	// verify.yml says, and every reader stays off it until
+	// egress_epoch_keys_from_epoch is set.
+	newSqlMigration(verifyEgressEpochKeyTableSql),
+
+	// The extender ids each payout hold's network had while the hold named it
+	// (st_payout_hold_extender_schema.go, owner decision 56, 2026-12-12): one
+	// new empty table, created only when absent, under a five-second lock
+	// bound. Nothing existing is locked, read or rewritten, and the running
+	// release never reads it. Apply before deploying the taskworker and the
+	// api that use it.
+	newSqlMigration(stPayoutHoldExtenderSchemaSql),
+
+	// Registration v2 (db_client_key_registration_v2.go): two nullable
+	// columns on st_client_key_head, a catalog change under a five-second lock
+	// bound, and the head and history guards replaced. Nothing existing is
+	// rewritten. The release that ships with it reads and writes the columns,
+	// so apply it before that deploy; the nightly's migrate does.
+	newSqlMigration(clientKeyRegistrationV2SchemaSql),
+
+	// The gated release's epoch keys (extender_release_epoch_key_schema.go,
+	// model/extender_release_epoch_key.go; owner, 2026-12-12): an unlogged
+	// table of one random key for each release epoch, which names a device's
+	// counts in Redis and is deleted a day after its epoch, under a two-second
+	// lock bound. The running release never reads it. Apply before deploying
+	// the api and taskworker that read it; the database archive leaves its rows
+	// out.
+	newSqlMigration(extenderReleaseEpochKeySchemaSql),
+
+	// A provider's held unique-exit assignments (db_proxy_unique_exit_schema.go;
+	// owner, 2026-12-13: a held strict exit keeps its slot for a day): every
+	// count of a provider's slots reads its held exits through it. Online, with
+	// a recovery drop of an interrupted build, over a table of about 48 MB. The
+	// running release never reads it; apply it before deploying the api, proxy
+	// and taskworker whose slot counts do.
+	proxyExitAssignmentProviderHeldIndexMigration,
+
+	// The provider list's day rows keep a tenth of each page free, not half
+	// (provider_transfer_rollup_schema.go): provider_transfer_day's fillfactor
+	// from 50 to 90, a catalog change under a five-second lock bound that
+	// rewrites nothing. Later rows fill the pages already written to 90%, so
+	// the table stops growing until its rows outgrow them. The running release
+	// does not depend on it; apply it before, or with, the deploy whose
+	// taskworker keeps two days of the rollup instead of nine.
+	newSqlMigration(providerTransferDayFillfactorSql),
+
+	// network_client keeps a tenth of each page free and vacuums at a pace of
+	// its own (network_client_storage_schema.go; owner, 2026-12-14):
+	// fillfactor 90, so connect's write of has_connected and price_tier stays
+	// on its page (HOT) instead of adding an entry to each of the table's 12
+	// indexes, and an autovacuum cost delay and limit of its own, so a pass
+	// ends within about an hour instead of running back to back. Table
+	// settings only, nothing rewritten, each try under a five-second lock
+	// bound, four tries; a routine autovacuum of the table yields to it. The
+	// running release does not depend on it; apply it before, or with, the
+	// next deploy.
+	newSqlMigration(networkClientStorageSql),
+
+	// The refresh family an authorization code's exchange issued
+	// (oauth_code_refresh_family_schema.go, owner 2026-12-12): a code used
+	// twice, by a presentation that proves its verifier but is not an exact
+	// resend, revokes that family. One nullable column on
+	// oauth_authorization_code, added only when absent under a five-second
+	// lock bound; no row is rewritten, and the running release neither reads
+	// nor writes it. Apply before deploying the api that records and revokes
+	// it; the nightly's migrate does.
+	newSqlMigration(oauthCodeRefreshFamilySchemaSql),
+
+	// The address a password reset code was sent to, kept as a keyed hash
+	// while the code lives (user_auth_reset_address_schema.go, owner
+	// 2026-12-12). Adds the nullable user_auth_reset.user_auth_hash in the
+	// catalog and a partial index that no row matches yet, under a two-second
+	// lock bound; no row is rewritten. The running release neither reads nor
+	// writes the column, and its codes keep no address. Apply before deploying
+	// the api and taskworker that set and clear it; the nightly's migrate does.
+	newSqlMigration(userAuthResetAddressSchemaSql),
+
+	// An x402 settle transaction's renewal, once, whichever network it was
+	// granted to (x402_settle_transaction_schema.go): a unique partial index
+	// of the x402 renewals by their transaction, built online. The grant
+	// reads it under the transaction's lock. Main's x402 renewals are read
+	// for a transaction granted to two networks before it is applied: the
+	// build fails on one.
+	x402SettleTransactionIndexMigration,
+
+	// The OpenVPN profiles a hosted proxy's revoke revoked
+	// (proxy_client_openvpn_profile_revoke_schema.go; owner 2026-12-15), so a
+	// repeated revoke answers as the first did: one new empty table and its
+	// index, created only when absent, under a five-second lock bound. The
+	// foreign key takes a short lock on proxy_client and scans nothing. The
+	// running release never reads it. Apply before deploying the api that
+	// writes it; the nightly's migrate does.
+	newSqlMigration(proxyClientOpenVpnProfileRevokeSchemaSql),
+
+	// The Embed terms acceptance keeps no address
+	// (embed_terms_acceptance_address_schema.go; owner 2026-10-13 and
+	// 2026-12-16): clears every stored client_ip and installs a trigger that
+	// blanks it on every insert and update, so the running release, which
+	// still sends the address, stores none either. A table of one row per
+	// acceptance, under a five-second lock bound. Apply before, or with, the
+	// api that stops sending it; the nightly's migrate does.
+	newSqlMigration(embedTermsAcceptanceAddressSchemaSql),
+
+	// The index diet (db_index_diet_migrations.go): transfer_escrow_balance_contract
+	// (v594), the full (balance_id, contract_id) index of transfer_escrow, 11
+	// to 16 GB a day on Main and read by no insert, settle or reconcile plan:
+	// every reader by balance reads unsettled escrows through
+	// transfer_escrow_unsettled_balance_contract, readers by contract use the
+	// primary key, and the balance move's use count, its last reader, counts
+	// unsettled escrows (model TestTransferEscrowIndexesAllUsed). Main's
+	// transfer_escrow is partitioned, so the operator dropped it first with
+	// bringyourctl db drop-escrow-balance-index (owner 2026-12-16, "Tonight in
+	// a quiet minute"); this records the drop, so the schema audit never
+	// recreates it, and is a no-op there. Merged only after that drop: on a
+	// partitioned table that still had it, the concurrent drop would fail.
+	escrowBalanceIndexDropMigration,
+
+	// The side tables of a HOT contract close (contract_hot_close_schema.go,
+	// docs/HOT-CONTRACT-CLOSE.md phase 1; owner 2026-12-17 "Full redesign"):
+	// the open set, the close set partitioned by close time with its DEFAULT
+	// partition, the one-row state and the capture function, each created
+	// only when absent under a five-second lock bound. New tables only:
+	// nothing existing is locked, scanned or rewritten. No trigger is created
+	// on any database; the operator creates the three triggers on Main with
+	// the state row (server.ContractHotCloseOperatorSql), an owner-gated step.
+	// Until then nothing writes or reads the tables, and every reader keeps its
+	// previous statement.
+	contractHotCloseMigration,
+
+	// The usage archive's capture keeps only snapshots that can credit: a
+	// settled contract whose snapshot is exactly zero-byte, with no expiry, no
+	// exclusion and no provider-work reservation, leaves no copy when it is
+	// deleted (db_provider_usage_archive.go; owner 2026-12-17, zero-usage
+	// contracts are dropped at close; docs/DB-GROWTH-1217.md L4). CREATE OR
+	// REPLACE FUNCTION under the same name: no table is locked or rewritten,
+	// and the trigger on transfer_contract and its partitions keeps calling it.
+	newSqlMigration(providerUsageArchiveZeroByteSkipSql),
+
+	// What a wallet challenge was issued for, and to which network
+	// (wallet_auth_challenge_binding_schema.go): a payout wallet set takes only
+	// a challenge issued to its network for that purpose. Two nullable columns
+	// on a table of five-minute rows, added only when absent under a five-second
+	// lock bound; nothing is rewritten.
+	newSqlMigration(walletAuthChallengeBindingSchemaSql),
+
+	// The partial index of the paid sweeps (db_sweep_payment_paid_index.go;
+	// DB-GROWTH-1217 L7, owner 2026-12-17 "Prep now, drop after epoch 10"):
+	// (payment_id, contract_id) WHERE payment_id IS NOT NULL serves every
+	// reader of transfer_escrow_sweep_payment_contract, so the operator can
+	// later drop that full index of NULL entries. On a partitioned table the
+	// shell goes ON ONLY the parent and a leaf is built concurrently on each
+	// partition (newContractIndexMigration). On Main the operator built it
+	// first (bringyourctl db prepare-sweep-payment-index), so here it reads
+	// the catalog, finds the shell valid and every partition attached, and
+	// takes no lock. Merged only after that prepare finished on Main.
+	sweepPaymentPaidIndexMigration,
+
+	// The index diet (db_index_diet_migrations.go):
+	// transfer_escrow_sweep_payment_contract (v597), the full (payment_id,
+	// contract_id) index of transfer_escrow_sweep, about 6 GiB a day on Main
+	// and almost all of it entries for unpaid sweeps, which no reader looks
+	// for: every reader by payment plans on the partial index of the paid
+	// sweeps (the migration above; model
+	// TestSweepPaymentReadersPlanOnThePaidIndex). Main's transfer_escrow_sweep
+	// is partitioned, so the operator dropped it first with bringyourctl db
+	// drop-sweep-payment-index once the partial index was valid on every
+	// partition (owner 2026-12-19, "Yes, drop it today"); this records the
+	// drop, so the schema audit never recreates it, and is a no-op there.
+	// Merged only after that drop: on a partitioned table that still had it,
+	// the concurrent drop would fail.
+	sweepPaymentContractIndexDropMigration,
+
+	// A parent's active children, by the parent
+	// (db_network_client_active_child_index.go): the descendant walk reads
+	// only its parents' active children instead of their devices' history.
+	// Built CONCURRENTLY over network_client, about 95 GiB of heap on Main
+	// (2026-12-18), which the build reads twice; an interrupted build is
+	// dropped and built again by the rerun, and one built out of band with
+	// the same statement is kept. The release that ships with it reads
+	// children through it, so apply it before that deploy; the nightly's
+	// migrate does.
+	activeChildNetworkClientIndexMigration,
+
+	// Network ban warnings (network_ban_warning_schema.go,
+	// model/network_ban_warning_model.go): one new empty table, created only
+	// when absent, under a five-second lock bound. Nothing existing is locked
+	// or rewritten, and the running release never reads it. Apply before
+	// deploying the api and proxy that read and write it; the nightly's
+	// migrate does.
+	newSqlMigration(networkBanWarningSchemaSql),
+
+	// Agents as customers (agent_accounts_schema.go; sidecar DESIGN-MCP.md
+	// §51.5, §51.8, §51.12; CO-148, CO-150): an agent's own sign-up, agent
+	// keys' policies, the clients they open, per-key day usage, every x402
+	// purchase by its settle transaction and x402 Team periods. New tables
+	// only, under a five-second lock bound; the running release writes none.
+	newSqlMigration(agentAccountsSchemaSql),
 
 	// The latency split's stored share (client_reliability_latency_share_schema.go,
 	// model/subnet_latency_split_ab.go): one nullable column without a default

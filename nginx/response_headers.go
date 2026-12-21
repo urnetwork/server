@@ -36,8 +36,8 @@ const (
 	responseXssProtection           = "1; mode=block"
 
 	responseCorsAllowMethods   = "GET, POST, OPTIONS"
-	responseCorsAllowHeaders   = "DNT,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Range,X-Client-Version,X-UR-ClientInfo,X-UR-Intended-Network-Id,Authorization,Accept,Mcp-Session-Id,MCP-Protocol-Version,Last-Event-ID,X-UR-X402,PAYMENT-SIGNATURE,X-PAYMENT"
-	responseCorsExposeHeaders  = "Content-Length,Content-Range,Accept,Mcp-Session-Id,MCP-Protocol-Version,Last-Event-ID,PAYMENT-REQUIRED,PAYMENT-RESPONSE,X-PAYMENT-RESPONSE"
+	responseCorsAllowHeaders   = "DNT,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Range,X-Client-Version,X-UR-ClientInfo,X-UR-Intended-Network-Id,Authorization,Accept,Mcp-Session-Id,MCP-Protocol-Version,Last-Event-ID,X-UR-X402,PAYMENT-SIGNATURE,X-PAYMENT,Idempotency-Key,X-UR-Idempotency-Key"
+	responseCorsExposeHeaders  = "Content-Length,Content-Range,Accept,Mcp-Session-Id,MCP-Protocol-Version,Last-Event-ID,PAYMENT-REQUIRED,PAYMENT-RESPONSE,X-PAYMENT-RESPONSE,Idempotent-Replayed,Retry-After,WWW-Authenticate"
 	responseCorsVary           = "Origin"
 	responseCorsWildcardOrigin = "*"
 	// a preflight's cache lifetime, in seconds, as the generator writes it
@@ -130,6 +130,9 @@ type responseHeaders struct {
 	// the advertised ECH config list, always, on an api name's responses
 	// while the front advertises one (ech.go); "" sends none
 	echConfigList string
+	// the connection's post-quantum proof, on the first answer of an api
+	// connection whose request asked (platform_auth.go); "" sends none
+	platformAuthProof string
 	// the preflight's Access-Control-Max-Age, Content-Type and
 	// Content-Length, not always
 	preflight bool
@@ -175,6 +178,9 @@ func (self *responseHeaders) apply(header http.Header, statusCode int) {
 	}
 	if self.echConfigList != "" {
 		header.Set(EchConfigListHeader, self.echConfigList)
+	}
+	if self.platformAuthProof != "" {
+		header.Set(PlatformAuthProofHeader, self.platformAuthProof)
 	}
 	if addsNotAlways && self.preflight {
 		header.Set("Access-Control-Max-Age", responseCorsMaxAge)
