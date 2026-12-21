@@ -170,12 +170,17 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // open, per-key day usage, x402 purchases and x402 Team periods) that the api
 // that ships with them reads and writes on every agent sign-up, agent key,
 // x402 purchase and client data usage drain; a head without them fails those,
-// so it takes no allowance. Binaries require the full head 1078. Pinned to
-// this list: whoever appends migration 1079 updates this test, and decides
-// there whether binaries with it run against a head without it.
+// so it takes no allowance. Then the latency split's stored share, 1079
+// (client_reliability_latency_share_schema.go): a nullable column on
+// client_reliability that the taskworker that ships with it writes on every
+// reliability drain of a treated subnet and every reliability sum reads; a
+// head without it fails those statements, so it takes no allowance. Binaries
+// require the full head 1079. Pinned to this list: whoever appends migration
+// 1080 updates this test, and decides there whether binaries with it run
+// against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1078 || required != 1078 {
-		t.Fatalf("%d migrations require head %d, want 1078 requiring 1078", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1079 || required != 1079 {
+		t.Fatalf("%d migrations require head %d, want 1079 requiring 1079", count, required)
 	}
 }
 
