@@ -98,13 +98,13 @@ func testingProviderIntentCountCosts(t testing.TB, ctx context.Context, connecte
 	// build limit per decision; the decision that completes the build reads
 	// the index too, so the decision after it is the one measured
 	for builds := 0; testingProviderIntentExemptBuildState(ctx, networkId) != "#ready"; builds += 1 {
-		_, result := testingCountedScript(t, ctx, providerIntentApplyLua, providerIntentKeys(networkId), decisionArgs...)
+		_, result := testingCountedScript(t, ctx, providerIntentApplyLua, providerIntentApplyKeys(networkId, normal.AddressGroup), decisionArgs...)
 		connect.AssertEqual(t, result[0], int64(1))
 		if 4 < builds {
 			t.Fatalf("decisions did not complete the index in %d decisions", builds)
 		}
 	}
-	decisionCommands, result := testingCountedScript(t, ctx, providerIntentApplyLua, providerIntentKeys(networkId), decisionArgs...)
+	decisionCommands, result := testingCountedScript(t, ctx, providerIntentApplyLua, providerIntentApplyKeys(networkId, normal.AddressGroup), decisionArgs...)
 	connect.AssertEqual(t, result[0], int64(1))
 	connect.AssertEqual(t, result[2], int64(1))
 

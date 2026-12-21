@@ -897,6 +897,13 @@ func providerIntentKeys(networkId server.Id) []string {
 	}
 }
 
+// The keys of providerIntentApplyLua, in its KEYS order: the scripts' keys and
+// the address group's key (providerIntentGroupKey), which a record without a
+// group names too.
+func providerIntentApplyKeys(networkId server.Id, addressGroup string) []string {
+	return append(providerIntentKeys(networkId), providerIntentGroupKey(networkId, addressGroup))
+}
+
 // Counts the live connected top-level clients of a network, except
 // `skip_member`: normal clients, and intent clients exempt from the limit (an
 // exempt status, a live record and a live intent connection). Peers and
@@ -1176,7 +1183,7 @@ func applyProviderIntentState(
 		values, err := providerIntentApplyScript.Run(
 			ctx,
 			r,
-			append(providerIntentKeys(networkId), providerIntentGroupKey(networkId, nextState.AddressGroup)),
+			providerIntentApplyKeys(networkId, nextState.AddressGroup),
 			providerIntentApplyArgs(clientId, expectedRecord, nextRecord, overLimitRecord, groupExemptRecord, normalLimit, &nextState, presenceExpireTime, now, settings)...,
 		).Slice()
 		if err != nil {
