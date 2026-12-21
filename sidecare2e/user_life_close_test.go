@@ -11,7 +11,6 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -40,10 +39,7 @@ func TestE2eUserLife4HostedDeauthorization(t *testing.T) {
 // independent Team reader in the exact scenario.
 func runUserLife4HostedDeauthorization(t *testing.T, withSignedExport bool, qualification *userLife4Qualification) {
 	t.Helper()
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatalf("the account deletion fixture needs an isolated, up loopback interface: %v", err)
-	}
+	requireLoopbackOnly(t, "the account deletion fixture")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		worldSettings := DefaultWorldSettings()
 		worldSettings.NetworkCount = 0

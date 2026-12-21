@@ -61,10 +61,7 @@ func testE2eNativeCliPublicTls(t *testing.T, initializeBridge bool) {
 		t.Fatal(nativePublicTlsBinaryEnv + " must be an absolute path")
 	}
 	// The native daemon's CT watcher and the platform's datagram carriers can dial without the HTTPS proxy.
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("S5 requires a private network namespace with only loopback up")
-	}
+	requireLoopbackOnly(t, "S5")
 
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		table, err := sidecar.SidecarHostListV1()
@@ -737,7 +734,7 @@ func startS5PlatformProxyWithIngress(t testing.TB, world *World, settings *sidec
 
 func newS5PlatformCertificate(t testing.TB, dir string, hosts map[string]bool) (tls.Certificate, string) {
 	t.Helper()
-	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	rootKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -748,7 +745,7 @@ func newS5PlatformCertificate(t testing.TB, dir string, hosts map[string]bool) (
 	if err != nil {
 		t.Fatal(err)
 	}
-	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	leafKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -90,6 +90,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/gkmservice"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -132,6 +133,10 @@ type T3WorldSettings struct {
 	// append limits and §20.4's admission caps run on SidecarLimits' numbers. A test that needs them off clears the
 	// limiter and both caps here.
 	AdjustConfigLog func(settings *model.ConfigLogSettings)
+	// Where each network AddNetwork makes keeps its content (DESIGN-SECOND-PASS.md §48.11's "Who stores where"): the
+	// hosted store, as a compute plan's network does, by default. T3WorldStoreLocal makes a Community network, whose
+	// devices store on their own islands. A network AddNetworkOf registers keeps the plan its maker gave it.
+	NetworkStore T3WorldStore
 	// What each network holds in the Net's quota, and in a transfer balance of server's that api's quota surface reads:
 	// 1 TiB, past what any test writes.
 	NetworkBalanceByteCount int64
@@ -197,6 +202,7 @@ func DefaultT3WorldSettings() *T3WorldSettings {
 		GatedServices:           []string{"evs", "gkm"},
 		SidecarYaml:             T3WorldPreviewSidecarYaml,
 		SidecarLimits:           DefaultT3WorldSidecarLimits(),
+		NetworkStore:            T3WorldStoreHosted,
 		NetworkBalanceByteCount: 1024 * 1024 * 1024 * 1024,
 		NetworkBalanceDuration:  24 * time.Hour,
 		AuthKeyDuration:         10 * time.Minute,
@@ -213,6 +219,16 @@ func DefaultT3WorldSettings() *T3WorldSettings {
 func T3WorldPreviewSidecarYaml(previewNetworkIds []string) string {
 	return fmt.Sprintf("sidecar:\n  preview_networks: [%s]\n", strings.Join(previewNetworkIds, ", "))
 }
+
+// Where the networks a world makes keep their content.
+type T3WorldStore string
+
+const (
+	// A compute plan's network, whose current store is the hosted one, with the Pro its plan includes.
+	T3WorldStoreHosted T3WorldStore = "hosted"
+	// A Community network, whose current store is its own devices'.
+	T3WorldStoreLocal T3WorldStore = "local"
+)
 
 // pro.yml's sidecar limits a world runs under (§20.4), which model.Testing_SetEnforceSidecarLimits and
 // Testing_SetSidecarLimits put on the process's parsed pro.yml for the world's life.
@@ -310,9 +326,15 @@ func DefaultT3WorldSidecarLimits() *T3WorldSidecarLimits {
 // Puts limits on the process's parsed pro.yml until the returned pop.
 func installT3WorldSidecarLimits(limits *T3WorldSidecarLimits) func() {
 	popEnforce := model.Testing_SetEnforceSidecarLimits(limits.Enforce)
+	popPro := func() {}
+	if limits.Tier == model.NetworkTierFree {
+		// a hosted network's plan includes Pro, so the world's networks meet the same numbers on either store
+		popPro = model.Testing_SetSidecarLimits(model.NetworkTierPro, limits.LimitKeyValues)
+	}
 	popLimits := model.Testing_SetSidecarLimits(limits.Tier, limits.LimitKeyValues)
 	return func() {
 		popLimits()
+		popPro()
 		popEnforce()
 	}
 }
@@ -872,6 +894,11 @@ func (self *T3World) AddNetworkWithId(ctx context.Context, networkId server.Id, 
 	}
 	networkName := fmt.Sprintf("t3%s%s", strings.ReplaceAll(network.NetworkId.String(), "-", "")[:12], strings.ToLower(name))
 	model.Testing_CreateNetwork(ctx, network.NetworkId, networkName, network.OwnerUserId)
+	if self.settings.NetworkStore != T3WorldStoreLocal {
+		if err := GrantComputePlan(ctx, network.NetworkId, self.settings.NetworkBalanceDuration); err != nil {
+			return nil, fmt.Errorf("%s's compute plan: %w", name, err)
+		}
+	}
 	network.root = "Bearer " + (*sign)(session.NewByJwt(network.NetworkId, network.OwnerUserId, networkName, false, false))
 	network.heads = sidecartest.NewFakeConfigHeads(network.configRepoId)
 	self.net.Fakes().Quota.SetBalance(connect.Id(network.NetworkId), self.settings.NetworkBalanceByteCount)
@@ -888,6 +915,48 @@ func (self *T3World) AddNetworkWithId(ctx context.Context, networkId server.Id, 
 	self.networks = append(self.networks, network)
 	self.gateNetworksWithLock()
 	return network, nil
+}
+
+// Puts networkId on a compute plan from now for period, as a store's first paid period does: the Pro it includes,
+// through the product's own grant, and its compute_tier row, which makes the hosted store the network's current one
+// (§48.11). A binary that does not link the compute ledger has no compute_tier, and there Pro alone is hosted.
+func GrantComputePlan(ctx context.Context, networkId server.Id, period time.Duration) (returnErr error) {
+	now := server.NowUtc()
+	reference := "fixture-plan-" + networkId.String()
+	if granted, err := controller.ComputeTierGrantPro(ctx, nil, &controller.ComputeTierProPeriod{
+		NetworkId:     networkId,
+		Tier:          sidecar.ComputeTierPro,
+		StartTime:     now,
+		PaidEndTime:   now.Add(period),
+		TransactionId: reference,
+		PurchaseToken: reference,
+	}); err != nil {
+		return err
+	} else if !granted {
+		return errors.New("the plan's period granted no Pro")
+	}
+	if !model.GetNetworkStoragePlan(ctx, networkId).PlanRules {
+		return nil
+	}
+	server.HandleError(func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `
+				INSERT INTO compute_tier (network_id, tier, market, market_ref, period_start, period_end, state, update_time)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $5)
+			`, networkId, int16(sidecarmodel.ComputeTierLevelPro), int16(sidecarmodel.ComputeMarketStripe), reference, now, now.Add(period),
+				int16(sidecarmodel.ComputeTierStateActive)))
+		})
+	}, func(err error) {
+		returnErr = err
+	})
+	if returnErr != nil {
+		return returnErr
+	}
+	model.Testing_ExpireNetworkTierCache(ctx, networkId)
+	if plan := model.GetNetworkStoragePlan(ctx, networkId); !plan.Hosted || plan.Tier != model.NetworkTierPro {
+		return fmt.Errorf("a compute plan's network is hosted %t on tier %q", plan.Hosted, plan.Tier)
+	}
+	return nil
 }
 
 // One network of a world: its owner, its sidecars, its log's config heads and genesis.

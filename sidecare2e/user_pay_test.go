@@ -612,7 +612,7 @@ type userPayCharge struct {
 	units  sidecar.ComputeUnits
 }
 
-func readUserPaySpend(ctx context.Context, t *testing.T, client *sidecar.ComputeClient, want map[sidecar.Id]userPayCharge) []*sidecar.ComputeChargeViewRow {
+func readUserPaySpend(ctx context.Context, t testing.TB, client *sidecar.ComputeClient, want map[sidecar.Id]userPayCharge) []*sidecar.ComputeChargeViewRow {
 	t.Helper()
 	page, err := client.Charges(ctx, "")
 	if err != nil || page == nil || len(page.Charges) != len(want) || page.NextCursor != "" {

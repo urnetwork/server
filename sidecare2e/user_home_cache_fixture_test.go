@@ -8,7 +8,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -23,10 +22,7 @@ import (
 // The phone's real sealed mirror applies segment retention to the fixture's
 // verified holder reads, pinned repo and unsent draft.
 func TestE2eUserHome5PrivatePhoneMirrorRetention(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("the private phone cache fixture requires a namespace with only loopback up")
-	}
+	requireLoopbackOnly(t, "the private phone cache fixture")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		const networkName = "sam-home-phone-cache"
 		phoneRoot := t.TempDir()

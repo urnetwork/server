@@ -279,10 +279,7 @@ func computeRedisRestartRendezvous(t testing.TB) (string, string) {
 		os.Getenv("WARP_TEST_ENV_FAIL_FAST") != "1" {
 		t.Fatal("run this selector on the guarded private store fixture with fail-fast enabled")
 	}
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 {
-		t.Fatalf("the test needs a loopback-only network namespace: %v", err)
-	}
+	requireLoopbackOnly(t, "the Redis restart fixture")
 	namespace, err := os.Readlink("/proc/self/ns/net")
 	if err != nil {
 		t.Fatal(err)

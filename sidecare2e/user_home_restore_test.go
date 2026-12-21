@@ -18,7 +18,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -59,10 +58,7 @@ func TestE2eUserHome6(t *testing.T) {
 // Shares the private holder, removable media and recovery controls.
 func runUserHomeBackup(t *testing.T, signedHistory bool, qualification *userHome6Qualification) {
 	t.Helper()
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("the private export fixture requires a namespace with only loopback up")
-	}
+	requireLoopbackOnly(t, "the private export fixture")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		media, destination := t.TempDir(), t.TempDir()
 		contents := []string{

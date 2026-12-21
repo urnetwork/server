@@ -5,7 +5,6 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
-	"net"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -29,10 +28,7 @@ func (self *userDay4EvsClock) Now() time.Time {
 
 // One authorized writer's fast clock holds back its write. An independent reader verifies the old head and recovery.
 func TestE2eUserDay4HostedClockDriftRecovery(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatalf("the hosted clock fixture needs an isolated, up loopback interface: %v", err)
-	}
+	requireLoopbackOnly(t, "the hosted clock fixture")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.NetworkCount = 0

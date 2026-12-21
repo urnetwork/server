@@ -295,7 +295,7 @@ func newE2eCredentials(t testing.TB, settings *e2eHostsSettings, now time.Time) 
 		Rrsigs:    []string{rdata(rrsig)},
 	}
 
-	certificateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	certificateKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}

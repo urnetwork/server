@@ -10,7 +10,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"net"
 	"slices"
 	"strings"
 	"testing"
@@ -25,10 +24,7 @@ import (
 // Dana's new device follows the actual household admission, reads existing
 // mail with its own native client and keeps the resulting MCP run's taint.
 func TestE2eUserEnc3(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&(net.FlagLoopback|net.FlagUp) != net.FlagLoopback|net.FlagUp {
-		t.Fatalf("ENC-3 requires a private namespace with only loopback up: %v", err)
-	}
+	requireLoopbackOnly(t, "ENC-3")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newUserMailWorld(t)
 		defer world.Close()

@@ -45,10 +45,7 @@ func userHomeHolderSafetyNumber(genesisSha256, identityKey []byte) (string, erro
 // The phone keeps one sealed object while the fixture holder is offline and
 // can read the other only once the same on-disk store reopens.
 func TestE2eUserHome3PrivateSocketDiskHolder(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("the private socket fixture requires a namespace with only loopback up")
-	}
+	requireLoopbackOnly(t, "the private socket fixture")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.T3 = sidecart3.DefaultT3WorldSettings()

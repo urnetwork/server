@@ -134,6 +134,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -245,7 +246,9 @@ type WorldSettings struct {
 	KeyResyncInterval time.Duration
 	// pro.yml's pro: sidecar: block for the world's life, beside the T3World's tier (§20.4's Community column), so a
 	// network a scenario makes Pro runs under Pro's numbers: §20.4's Pro column. nil leaves the process's, where every
-	// Pro limit reads zero. sidecar_abuse:'s keys are every tier's and the T3World's.
+	// Pro limit reads zero. sidecar_abuse:'s keys are every tier's and the T3World's. The world's hosted networks run
+	// under them too, since a compute plan includes Pro; a number a scenario sets in T3.SidecarLimits alone holds for
+	// those networks as well (worldProLimits).
 	ProSidecarLimits map[string]int64
 	// The world's router lb interface (world_lb_test.go): its inventory name and its address, a documentation address,
 	// and the source the dns edge's probes come from as the lb's PROXY header names it.
@@ -328,6 +331,23 @@ func DefaultWorldProSidecarLimits() map[string]int64 {
 		"tls_endpoint_new_per_s":      200,
 		"tls_endpoint_mbit_per_s":     200,
 	}
+}
+
+// The Pro limits the world installs: ProSidecarLimits, with each number the scenario changed in T3.SidecarLimits and
+// left at its default here. A scenario that sets one admission rate for its networks gets it on either store.
+func worldProLimits(settings *WorldSettings) map[string]int64 {
+	limits := maps.Clone(settings.ProSidecarLimits)
+	if settings.T3 == nil || settings.T3.SidecarLimits == nil {
+		return limits
+	}
+	defaults, proDefaults := sidecart3.DefaultT3WorldSidecarLimits().LimitKeyValues, DefaultWorldProSidecarLimits()
+	for key, value := range settings.T3.SidecarLimits.LimitKeyValues {
+		current, ok := limits[key]
+		if ok && value != defaults[key] && current == proDefaults[key] {
+			limits[key] = value
+		}
+	}
+	return limits
 }
 
 // The defaults: every block, two networks of three sidecars.
@@ -510,7 +530,7 @@ func NewWorld(t testing.TB, settings *WorldSettings) *World {
 	// urnetwork-edge's row, which api's edge client route mints the edges' clients in
 	worldCreateEdgeNetwork(t.Context(), self.urnetworkEdge)
 	if settings.ProSidecarLimits != nil {
-		self.closes = append(self.closes, worldInstallProLimits(settings.ProSidecarLimits))
+		self.closes = append(self.closes, worldInstallProLimits(worldProLimits(settings)))
 	}
 	// api's root the dns API's, as one dns.yml gives both
 	self.closes = append(self.closes, worldSetDnsUserRoot(hostsSettings.DnsRoot))

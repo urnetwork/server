@@ -36,13 +36,7 @@ func requireUserSdkFixture(t *testing.T) {
 	if os.Getenv("UR_S12_PUBLIC_SDK") != "1" {
 		t.Skip("requires the private SDK loopback fixture")
 	}
-	interfaces, err := net.Interfaces()
-	if err != nil {
-		t.Fatalf("enumerate the SDK fixture's network interfaces: %v", err)
-	}
-	if len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("the SDK fixture requires a network namespace with only loopback")
-	}
+	requireLoopbackOnly(t, "the SDK fixture")
 }
 
 // The SDK reaches the world's real API and service handlers through the fixture's TLS ingress.
@@ -140,11 +134,11 @@ func s12SdkResult(ctx context.Context, t testing.TB, phase string, call func(sdk
 
 func s12SdkCertificate(t testing.TB, hosts map[string]bool) (tls.Certificate, string) {
 	t.Helper()
-	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	rootKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	leafKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}

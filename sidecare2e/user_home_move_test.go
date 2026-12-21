@@ -15,7 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -55,10 +54,7 @@ func TestE2eUserHome4(t *testing.T) {
 // Shares the private cap, lost reply, selection and holder restart sequence.
 func runUserHomeMove(t *testing.T, signedHistory bool, stock *userHome4StockRun) {
 	t.Helper()
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("the private move fixture requires a namespace with only loopback up")
-	}
+	requireLoopbackOnly(t, "the private move fixture")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.T3 = sidecart3.DefaultT3WorldSettings()

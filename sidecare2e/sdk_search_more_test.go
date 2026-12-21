@@ -37,10 +37,7 @@ func TestE2eSdkSearchMoreThroughDesignatedMember(t *testing.T) {
 	if os.Getenv("UR_S12_PUBLIC_SDK") != "1" {
 		t.Skip("requires the opt-in private SDK fixture")
 	}
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("the SDK fixture requires a network namespace with only loopback")
-	}
+	requireLoopbackOnly(t, "the SDK fixture")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 65*time.Second)
 		defer cancel()
