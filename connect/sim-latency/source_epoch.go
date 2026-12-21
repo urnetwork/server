@@ -744,6 +744,12 @@ func runSourceRecord(opts docopt.Opts) {
 	if sourceLock != "" {
 		fatalf("source record is host-only and cannot use an evaluator source lock")
 	}
+	ctx, cancel := signalContext()
+	defer cancel()
+	// Every evaluator base image release starts here (build-base.sh).
+	if err := requireRoundReleaseReady(ctx, filepath.Join(repositoriesRoot, "server"), competitionRoundPreparationOpen); err != nil {
+		fatalf("source record round release: %s", err)
+	}
 	manifest, err := loadSourceManifest(sourceConfig)
 	if err != nil {
 		fatalf("source record config: %s", err)
@@ -758,8 +764,6 @@ func runSourceRecord(opts docopt.Opts) {
 	if err != nil {
 		fatalf("source record config: %s", err)
 	}
-	ctx, cancel := signalContext()
-	defer cancel()
 	if err := verifyFrozenSourceGraphForMode(ctx, filepath.Join(repositoriesRoot, "server"), epoch.Repositories.Server.Commit, manifest.Staging); err != nil {
 		fatalf("source record measured dependency graph: %s", err)
 	}
