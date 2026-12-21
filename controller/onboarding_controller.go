@@ -221,12 +221,28 @@ func onboardingOfferIssueSurface(value string) (surface string, ok bool) {
 	}
 }
 
+// welcomeOfferCountryAllowed is the in-app welcome offer's country rule: the
+// offer emails' rule (onboarding.MailPolicy.OfferAllowed, onboarding.yml
+// policy) over the outcomes the network kept in place of its country
+// (networkKeptOutcomes). So no in-app offer where they say no offer
+// (no_offer_countries: Iran, Cuba, North Korea and Syria; growth guardrail
+// G8, owner 2026-12-21: "Skip those four in-app"), and none where the country
+// is unknown, which the rule reads as its strictest case. It holds whatever
+// policy.apply_to_onboarding says, as in the re-engagement program. Never an
+// address lookup.
+func welcomeOfferCountryAllowed(ctx context.Context, networkId server.Id) bool {
+	return model.Onboarding().MailPolicy().OfferAllowed(networkKeptOutcomes(ctx, networkId))
+}
+
 // OnboardingOfferIssue issues the caller's welcome offer once. Idempotent: a
 // second call returns the existing offer in whatever state it is in, and an
 // expired offer is never re-issued. Refused for networks the in-app offer
-// experiment holds out. The apps also call it when a free account runs out of
-// today's free data (surface out_of_data): the same rules hold there, and an
-// app shows the regular trial whenever it gets no eligible offer back.
+// experiment holds out, and for networks whose country the offer's country
+// rule refuses or does not know (welcomeOfferCountryAllowed), with the answer
+// of an offer that is not enabled, so every app shows its regular plans. The
+// apps also call it when a free account runs out of today's free data
+// (surface out_of_data): the same rules hold there, and an app shows the
+// regular trial whenever it gets no eligible offer back.
 func OnboardingOfferIssue(
 	args *OnboardingOfferIssueArgs,
 	clientSession *session.ClientSession,
@@ -256,6 +272,13 @@ func OnboardingOfferIssue(
 	// the in-app holdout never gets an in-app offer; it reaches the email offer
 	// on path B
 	if a := cfg.AssignmentForSurface(networkId, model.ExperimentSurfaceOfferIntroStep, now); a != nil && a.Variant == model.ExperimentVariantHoldout {
+		return onboardingOfferError("The welcome offer is not available."), nil
+	}
+	// no new offer where its country rule refuses one, in every arm. An offer
+	// the network already holds (above) is answered as before: it was issued
+	// before the rule, or by email before the mail policy, and runs out within
+	// its validity
+	if !welcomeOfferCountryAllowed(clientSession.Ctx, networkId) {
 		return onboardingOfferError("The welcome offer is not available."), nil
 	}
 
@@ -466,9 +489,10 @@ type ClientEventRejection struct {
 
 type ClientEventsSendResult struct {
 	// Accepted counts the events stored (or deduplicated: once-per-network
-	// events, and an event stored already under its id); Rejected lists the
-	// schema refusals by batch index. A rejection is final: the client must
-	// not resend the event.
+	// events, and an event stored already under its id; or excluded: the
+	// welcome offer decision of a network the offer's country rule refuses,
+	// not stored); Rejected lists the schema refusals by batch index. A
+	// rejection is final: the client must not resend the event.
 	Accepted int                     `json:"accepted"`
 	Rejected []*ClientEventRejection `json:"rejected,omitempty"`
 }
@@ -518,6 +542,19 @@ func ClientEventsSend(
 	tier := eventPriceTier(clientSession)
 	path := model.OnboardingPathForNetwork(model.GetOnboardingOffer(clientSession.Ctx, networkId))
 	assignments := planExperimentAssignments(networkId, now)
+	// the welcome offer's country rule, read once and only for a batch that
+	// carries its decision
+	var offerCountryAllowed *bool
+	welcomeOfferDecisionExcluded := func(event *model.OnboardingEvent) bool {
+		if event.Name != model.EventOfferScreenEligible {
+			return false
+		}
+		if offerCountryAllowed == nil {
+			allowed := welcomeOfferCountryAllowed(clientSession.Ctx, networkId)
+			offerCountryAllowed = &allowed
+		}
+		return !*offerCountryAllowed
+	}
 
 	events := []*model.OnboardingEvent{}
 	// the client event each of events came from, for its outcome once stored
@@ -532,6 +569,17 @@ func ClientEventsSend(
 		if err != nil {
 			result.Rejected = append(result.Rejected, &ClientEventRejection{Index: i, Message: err.Error()})
 			intake.add(clientEvent, clientEventOutcomeRejected, clientEventRefusalReason(err))
+			continue
+		}
+		// the welcome offer decision of a network the offer's country rule
+		// refuses is no exposure, in any arm: no app can show it the offer,
+		// as an app sends no decision where it cannot show the offer (the
+		// sdk's NewOfferScreenEligibleEvent). Accepted, so the app does not
+		// resend it, and not stored, so the "<experiment>@exposed" rows leave
+		// the network out of every arm alike
+		if welcomeOfferDecisionExcluded(event) {
+			intake.add(clientEvent, clientEventOutcomeExcluded, clientEventReasonOfferCountry)
+			result.Accepted += 1
 			continue
 		}
 		event.NetworkId = networkId
