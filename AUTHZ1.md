@@ -1074,6 +1074,39 @@ gated route tests (`routeAccessAdminRequests`). The spec documents both 403s
 `EmbedClientJwtRefused` on the re-check, and the cancel's own, since its route
 is public.
 
+## 13. Agent keys (`fix/agent-key-deny-by-default-1221`)
+
+An agent key is an API key with a policy (`model/agent_key_model.go`): caps,
+locations, an expiry and a revoke. The network hands it to an agent it trusts
+only as far as the caps. A key without a policy is the network's credential,
+as section 1 has it.
+
+- **Refused by default.** `api/route_authz.go` `agentKeyRoutes` names the only
+  routes an agent key authenticates on. The router marks a request to one
+  (`router.AllowAgentKeys`), and session authentication fails an agent key on
+  every request without the mark (`session.ErrAgentKeyRouteRefused`, 403). A
+  route added later refuses agent keys until it is listed.
+- **A route is listed** only when the key's caps bound what it does there, or
+  it reads the key's own state: `POST /network/auth-client`,
+  `POST /network/remove-client`, `POST /network/find-providers2`,
+  `POST /x402/purchase`, `POST /x402/agent/<sku>`, `GET /account/usage` and
+  `POST /account/api-key/revoke`.
+- **Its own clients only.** The key is reissued the token of, opens children of,
+  and removes only clients it opened (`account_api_key_client`, written in the
+  transaction that creates the client). The versioned registration is under the
+  same limits in the model.
+- **The tokens it mints are no more than the key.** The client token of a client
+  an agent key opened, or of a client that descends from one, is refused on the
+  App admin and Own client payout routes on every network
+  (`model.ClientCredentialRefusesAdmin`), and a proxy it opens is held to the
+  key's locations and caps and recorded to it.
+- **The hosted MCP** hands an agent key only proxies the key opened
+  (`model.AgentKeyProxyReuse`).
+
+Tests: `api/agent_key_route_test.go` (every route, pure),
+`api/agent_key_route_db_test.go` (every admin route and the key's own routes,
+through the router and the database) and `model/agent_key_client_db_test.go`.
+
 ## 14. Adopted devices (`fix/adopt-lineage-authz-1221`)
 
 A device adopted into a network (`/device/create-adopt-code`, `/device/add`,

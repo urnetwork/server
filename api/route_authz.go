@@ -36,16 +36,18 @@ const (
 	// The provider apps call these with their client token, and the model
 	// limits the writes to its own client. A client token of a network that hands its tokens to a third
 	// party (the Embed plan) is refused: what the network's clients provide is
-	// the network's to be paid for, not its users' (AUTHZ1.md, decision 3).
+	// the network's to be paid for, not its users' (AUTHZ1.md, decision 3). So
+	// is the token of a client an agent key opened, on any network.
 	// Unlike the app admin routes, these stay open to an ordinary network's
 	// client tokens. An adopted device's client token is refused on every
 	// network (§14)
 	routeAccessOwnClientPayout
 	// network or account administration that the URnetwork apps call with
 	// their client token today. A client token of a network that hands its
-	// tokens to a third party (the Embed plan) is refused, and so is an adopted
-	// device's client token on every network (§14); for every other client
-	// token this waits on the owner (AUTHZ1.md, decision 1). Account
+	// tokens to a third party (the Embed plan) is refused, and so are the token
+	// of a client an agent key opened and an adopted device's client token, on
+	// any network (§13, §14); for every other client token this waits on the
+	// owner (AUTHZ1.md, decision 1). Account
 	// deletion and the sign-in method routes left this class for network only
 	// (decision 1, step 1)
 	routeAccessAppAdmin
@@ -397,6 +399,32 @@ var lagGuestRoutes = map[string]bool{
 	"POST /lag/track":    true,
 }
 
+// The only routes an agent key authenticates on (session/agent_key_route.go).
+// An agent key is an API key with a policy (model/agent_key_model.go) that
+// the network hands to an agent: on every other route its authentication
+// fails, 403, whatever the route's class or handler, and so on any route
+// added later until it is listed here. A route is listed only when the key's
+// caps bound what it does there, or it reads only the key's own state. None
+// may mint, exchange or widen a credential: no sign-in code, session, key,
+// key policy, billing portal or payout change.
+var agentKeyRoutes = map[string]bool{
+	// opens a client or a proxy within the key's caps and locations, recorded
+	// so the key's revoke removes it (model/agent_key_client.go)
+	"POST /network/auth-client": true,
+	// removes a client the key opened, and no other (model.RemoveNetworkClient)
+	"POST /network/remove-client": true,
+	// the providers its clients may use, read only; its credential picks the
+	// network's pool
+	"POST /network/find-providers2": true,
+	// x402 purchases within the key's payment cap and spend caps
+	"POST /x402/purchase":      true,
+	"POST /x402/agent/([^/]+)": true,
+	// the key's own usage (model.GetApiKeyUsage)
+	"GET /account/usage": true,
+	// the key revokes itself, and no other key (model.RevokeApiKey)
+	"POST /account/api-key/revoke": true,
+}
+
 func routeAccessKey(route *router.Route) string {
 	return route.Method() + " " + route.Pattern()
 }
@@ -416,16 +444,20 @@ func refuseClientAdmin(ctx context.Context, byJwt *session.ByJwt) bool {
 	return clientCredentialRefusesAdmin(ctx, byJwt)
 }
 
-// applyRouteAccess puts the client token gate in front of every admin route and
-// every own client payout route, the lag.dev guest gate in front of every route
-// but the guest's own, and the intended network gate in front of every route
-// that takes a URnetwork credential: every class but public, whose routes do
-// not act for the bearer's network (AUTHZ1.md §10). The intended network gate
-// runs first, so a request meant for another network is refused before any
-// other gate or the handler looks at it.
+// applyRouteAccess marks the agent key routes as routes an agent key
+// authenticates on, puts the client token gate in front of every admin route
+// and every own client payout route, the lag.dev guest gate in front of every
+// route but the guest's own, and the intended network gate in front of every
+// route that takes a URnetwork credential: every class but public, whose
+// routes do not act for the bearer's network (AUTHZ1.md §10). The intended
+// network gate runs first, so a request meant for another network is refused
+// before any other gate or the handler looks at it.
 func applyRouteAccess(routes []*router.Route) []*router.Route {
 	applied := make([]*router.Route, 0, len(routes))
 	for _, route := range routes {
+		if agentKeyRoutes[routeAccessKey(route)] {
+			route = router.AllowAgentKeys(route)
+		}
 		access := routeAccessFor(route)
 		switch access {
 		case routeAccessNetwork:

@@ -1126,11 +1126,12 @@ var cryptoCreateIntentWithAddress = func(ctx context.Context, intent *model.Cryp
 // cryptoReusesNetworkInvoice reports whether a signed-in caller is handed its
 // network's open invoice of the same purchase again rather than a new one: the
 // network's credential and an ordinary network's client token are. A client
-// token of a network that hands its client tokens to a third party's users
-// (the Embed plan), or of an adopted device
-// (model.ClientCredentialRefusesAdmin), gets an invoice of its own each time,
-// and its invoice never holds the purchase's reuse slot: the network's open
-// invoice may be another user's, and theirs is never handed to anyone else.
+// token that administers nothing (model.ClientCredentialRefusesAdmin: of a
+// network that hands its client tokens to a third party's users, the Embed
+// plan, or of a client an agent key opened, or of an adopted device) gets an
+// invoice of its own each time, and its invoice never holds the purchase's
+// reuse slot: the network's open invoice may be another user's, and theirs is
+// never handed to anyone else.
 func cryptoReusesNetworkInvoice(clientSession *session.ClientSession) bool {
 	if clientSession.ByJwt.ClientId == nil {
 		return true

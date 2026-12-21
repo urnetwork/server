@@ -503,9 +503,11 @@ func GiftGammaCancelBySignIn(args *GiftOrderStatusArgs) bool {
 //     purchase, another network's included, is answered as an order that
 //     does not exist: invalid_request with no status, so the answer says
 //     nothing about which orders exist. A signed-out request is 401. A bearer
-//     that does not verify is 401 from the handler. An Embed network's client
-//     token, which its operator hands to every user of its app, and an adopted
-//     device's are 403 before any order is read (AUTHZ1.md sections 12, 14).
+//     that does not verify is 401 from the handler. A client token
+//     that administers nothing (model.ClientCredentialRefusesAdmin), as an
+//     Embed network's, which its operator hands to every user of its app, or
+//     an adopted device's, is 403 before any order is read (AUTHZ1.md
+//     sections 12, 13, 14).
 //
 // The sign-in grants no power its bearer lacks: a new gift purchase with it
 // voids the account's open gift purchase too.

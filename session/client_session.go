@@ -13,7 +13,6 @@ import (
 	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/apikey"
 )
 
 // https://www.rfc-editor.org/rfc/rfc6750
@@ -264,9 +263,14 @@ func (self *ClientSession) authenticate(ctx context.Context, req *http.Request, 
 					return false, errors.New("Invalid API key.")
 				}
 
-				network := apikey.GetNetworkByApiKey(authStr, ctx)
+				network := lookupApiKey(authStr, ctx)
 				if network == nil {
 					return false, errors.New("Invalid API key.")
+				}
+				// an agent key signs in only on a route that takes one
+				// (agent_key_route.go)
+				if network.Agent && !AgentKeyRoute(req.Context()) {
+					return false, ErrAgentKeyRouteRefused
 				}
 				self.ByJwt = NewByJwt(
 					network.NetworkId,

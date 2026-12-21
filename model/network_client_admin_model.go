@@ -30,8 +30,12 @@ func NetworkRefusesClientAdmin(ctx context.Context, networkId server.Id) bool {
 // ClientCredentialRefusesAdmin reports whether the client token is refused on
 // every admin route, including the ones the URnetwork apps call with theirs,
 // and on the own client payout routes: every client token of a network that
-// refuses them all (NetworkRefusesClientAdmin), and the token of a client that
-// comes from a device adoption on any network (ClientDescendsFromAdoption).
+// refuses them all (NetworkRefusesClientAdmin), the token of a client an agent
+// key opened on any network (ClientOpenedByAgentKey), which is no more than
+// the key that minted it, and the token of a client that comes from a device
+// adoption on any network (ClientDescendsFromAdoption).
 func ClientCredentialRefusesAdmin(ctx context.Context, byJwt *session.ByJwt) bool {
-	return NetworkRefusesClientAdmin(ctx, byJwt.NetworkId) || ClientDescendsFromAdoption(ctx, byJwt)
+	return NetworkRefusesClientAdmin(ctx, byJwt.NetworkId) ||
+		ClientOpenedByAgentKey(ctx, byJwt) ||
+		ClientDescendsFromAdoption(ctx, byJwt)
 }

@@ -103,14 +103,14 @@ func productUpdatesEmailState(emailLogin bool, live *model.ProductUpdatesEmail) 
 
 // accountPreferences is the preferences result of the network now.
 //
-// A client token of a network that hands its client tokens to a third party's
-// users (the Embed plan) reads no address: the address is the network admin's,
-// not the app user's (owner decision 2026-12-15). Nor does an adopted device's
-// client token (model.ClientCredentialRefusesAdmin). Their state keeps the
-// email login flag and leaves out the address and its confirmation, which the
-// apps read as no address on file (sdk NewProductUpdatesView). The root token,
-// an API key and an ordinary network's other client tokens read the address as
-// before.
+// A client token that administers nothing (model.ClientCredentialRefusesAdmin:
+// of a network that hands its client tokens to a third party's users, the Embed
+// plan, or of a client an agent key opened, or of an adopted device) reads no
+// address: the address is the network admin's, not the bearer's (owner decision
+// 2026-12-15). Its state keeps the email login flag and leaves out the address
+// and its confirmation, which the apps read as no address on file (sdk
+// NewProductUpdatesView). The root token, an API key and an ordinary network's
+// other client tokens read the address as before.
 func accountPreferences(clientSession *session.ClientSession) *model.AccountPreferencesGetResult {
 	networkId := clientSession.ByJwt.NetworkId
 	preferences := model.AccountPreferencesGet(clientSession)

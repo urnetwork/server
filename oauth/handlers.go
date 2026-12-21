@@ -384,7 +384,7 @@ func ConsentHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := clientSession.Auth(r); err != nil {
-		writeOauthError(w, http.StatusUnauthorized, "login_required", "Sign in to continue.")
+		writeSignInRequired(w, err)
 		return
 	}
 	if !signedInUser(clientSession) {
@@ -409,6 +409,17 @@ func ConsentHandler(w http.ResponseWriter, r *http.Request) {
 	writeJson(w, http.StatusOK, result)
 }
 
+// Answers a request to the consent page's routes that did not authenticate. An
+// agent key is a credential, and no signed-in user: 403, as signedInUser's
+// refusal of an API key is.
+func writeSignInRequired(w http.ResponseWriter, err error) {
+	if errors.Is(err, session.ErrAgentKeyRouteRefused) {
+		writeOauthError(w, http.StatusForbidden, "access_denied", signInRequiredDescription)
+		return
+	}
+	writeOauthError(w, http.StatusUnauthorized, "login_required", "Sign in to continue.")
+}
+
 type AuthorizeResult struct {
 	// where the consent page should send the user agent
 	RedirectUri string `json:"redirect_uri"`
@@ -429,7 +440,7 @@ func AuthorizeHandler(w http.ResponseWriter, r *http.Request) {
 	defer clientSession.Cancel()
 
 	if err := clientSession.Auth(r); err != nil {
-		writeOauthError(w, http.StatusUnauthorized, "login_required", "Sign in to continue.")
+		writeSignInRequired(w, err)
 		return
 	}
 	if !signedInUser(clientSession) {
