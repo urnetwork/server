@@ -105,7 +105,8 @@ func observeLbAltStatus(
 	}
 	if err != nil || scheme == "" || request.AttemptId == "" || !publicUdpServerName(request.ServerName) ||
 		(request.Family != "ipv4" && request.Family != "ipv6") || (request.Family == "ipv4") != pin.Addr().Is4() ||
-		routePrefix == request.Path || !lbAltStatusRoutePrefixValid(routePrefix) {
+		routePrefix == request.Path || !lbAltStatusRoutePrefixValid(routePrefix) ||
+		request.StatusToken != "" && scheme != "https" {
 		observation.Failure = LbAltStatusFailureConfiguration
 		return observation, errors.New("lb status request authority invalid")
 	}
@@ -119,6 +120,9 @@ func observeLbAltStatus(
 	if err != nil {
 		observation.Failure = LbAltStatusFailureConfiguration
 		return observation, errors.New("lb status request unavailable")
+	}
+	if request.StatusToken != "" {
+		httpRequest.Header.Set(lbAltStatusTokenHeader, request.StatusToken)
 	}
 
 	// Bookkeeping only: no lock is held across the dial.

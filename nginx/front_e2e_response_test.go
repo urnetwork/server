@@ -103,7 +103,7 @@ func TestFrontE2eAnswersCorsPreflightsAndErrorHeaders(t *testing.T) {
 }
 
 // The hidden per-block lb routes reach exactly the named block and pass its
-// answer on, its X-UR-Front-* readiness headers included: on TCP 443 under
+// answer on, its X-UR-Front-Ready header included: on TCP 443 under
 // /by/b/<service>/<block>/ and on TCP 80 at its status path, where the
 // answer is labeled application/json. A block's 503 is its own result and
 // is never retried on another block (D7). /by/service/<service>/ forwards to
@@ -114,7 +114,7 @@ func TestFrontE2eHiddenBlockRoutesReportTheirBlock(t *testing.T) {
 	for key, upstream := range e2e.upstreams {
 		block := upstream.block
 		upstream.setHandler(func(w http.ResponseWriter, r *http.Request, request *e2eUpstreamRequest) {
-			w.Header().Set("X-UR-Front-Generation", "test-connect-"+block)
+			w.Header().Set("X-Test-Block", block)
 			w.Header().Set("X-UR-Front-Ready", "1")
 			w.Header().Set("Content-Type", "text/plain")
 			if request.requestUri == "/status" && r.Header.Get("X-Test-Unavailable") != "" {
@@ -153,8 +153,8 @@ func TestFrontE2eHiddenBlockRoutesReportTheirBlock(t *testing.T) {
 		if response.StatusCode != c.status || string(body) != c.block {
 			t.Errorf("%s: %d %q, want %d from %s", c.url, response.StatusCode, body, c.status, c.block)
 		}
-		if response.Header.Get("X-UR-Front-Generation") != "test-connect-"+e2e.upstreams[c.block].block || response.Header.Get("X-UR-Front-Ready") != "1" {
-			t.Errorf("%s: X-UR-Front-Generation %q, X-UR-Front-Ready %q, want the block's", c.url, response.Header.Get("X-UR-Front-Generation"), response.Header.Get("X-UR-Front-Ready"))
+		if response.Header.Get("X-Test-Block") != e2e.upstreams[c.block].block || response.Header.Get("X-UR-Front-Ready") != "1" {
+			t.Errorf("%s: X-Test-Block %q, X-UR-Front-Ready %q, want the block's", c.url, response.Header.Get("X-Test-Block"), response.Header.Get("X-UR-Front-Ready"))
 		}
 		if contentType := response.Header.Values("Content-Type"); len(contentType) != 1 || contentType[0] != c.contentType {
 			t.Errorf("%s: Content-Type %q, want %q", c.url, contentType, c.contentType)

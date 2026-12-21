@@ -21,6 +21,8 @@ const (
 	// a synthetic hidden prefix, distinctive enough that a leak into any
 	// diagnostic is found by substring
 	lbAltStatusTestPrefix = "synthetic-hidden-7f3a"
+	// a synthetic operator status token, as distinctive
+	lbAltStatusTestToken = "synthetic-status-token-5b1e"
 	// the lb name of the synthetic environment and its primary domain
 	lbAltStatusTestServerName = "synthetic-lb.edge.example"
 	// an observer address an answer echoes, which no diagnostic may keep
@@ -463,13 +465,13 @@ lbalt_status:
 		ExpectedBlocks: 5,
 		routePrefix:    "/" + lbAltStatusTestPrefix,
 	}
-	if settings := lbAltStatusSettingsFromNode(decode(enrolled), lbHiddenPrefixes); !reflect.DeepEqual(settings, want) {
+	if settings := lbAltStatusSettingsFromNode(decode(enrolled), lbHiddenPrefixes, nil); !reflect.DeepEqual(settings, want) {
 		t.Fatalf("enrolled settings = %+v, want %+v", settings, want)
 	}
-	if settings := lbAltStatusSettingsFromNode(decode("public_udp:\n  enabled: false\n"), lbHiddenPrefixes); !reflect.DeepEqual(settings, LbAltStatusSettings{}) {
+	if settings := lbAltStatusSettingsFromNode(decode("public_udp:\n  enabled: false\n"), lbHiddenPrefixes, nil); !reflect.DeepEqual(settings, LbAltStatusSettings{}) {
 		t.Fatalf("an absent block is not off: %+v", settings)
 	}
-	if settings := lbAltStatusSettingsFromNode(decode("lbalt_status:\n  enabled: false\n"), lbHiddenPrefixes); settings.Enabled || settings.Invalid {
+	if settings := lbAltStatusSettingsFromNode(decode("lbalt_status:\n  enabled: false\n"), lbHiddenPrefixes, nil); settings.Enabled || settings.Invalid {
 		t.Fatalf("a disabled block is not off: %+v", settings)
 	}
 	for _, text := range []string{
@@ -480,11 +482,11 @@ lbalt_status:
 		"lbalt_status:\n  enabled: true\n  expected_targets: many\n",
 		"lbalt_status:\n  enabled: true\n  targets:\n    - name: edge-synthetic-eth1\n      ipv4_address: 198.51.100.10\n",
 	} {
-		if settings := lbAltStatusSettingsFromNode(decode(text), lbHiddenPrefixes); !settings.Enabled || !settings.Invalid {
+		if settings := lbAltStatusSettingsFromNode(decode(text), lbHiddenPrefixes, nil); !settings.Enabled || !settings.Invalid {
 			t.Errorf("a malformed block was not invalid: %q gave %+v", text, settings)
 		}
 	}
-	unprefixed := lbAltStatusSettingsFromNode(decode(enrolled), nil)
+	unprefixed := lbAltStatusSettingsFromNode(decode(enrolled), nil, nil)
 	cfg := configFromSignalSettings(lbAltStatusTestSignalSettings(&syntheticSource{}))
 	if _, reason := lbAltStatusRequests(unprefixed, DefaultLbAltStatusProbeSettings(), cfg); reason != "route-prefix" {
 		t.Fatalf("an enrollment with no lb hidden prefix gave %q", reason)
