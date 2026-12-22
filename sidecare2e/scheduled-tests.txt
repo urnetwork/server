@@ -3,6 +3,7 @@
 # Qualified user variants use cadence user, leg stack, the named variant, and package sidecare2e.
 nightly stack - sidecare2e TestE2eEveryHostRunsInOneProcessAndStopsClean
 nightly stack - sidecare2e TestE2eWorldSmokeUnderTheContractGate
+nightly stack - sidecare2e TestE2eWorldRecordsEvsUsage
 nightly stack - sidecare2e TestE2eOutsidePartiesTeam TestE2eOutsidePartiesSupport
 nightly stack - sidecare2e TestE2eWorldGitHost TestE2eWorldGitHostConnection
 nightly stack - sidecare2e TestE2eControlPlaneConcurrencyQuota
@@ -231,7 +232,9 @@ user stack hosted sidecare2e TestE2eUserFl1
 user stack hosted sidecare2e TestE2eUserFl2
 user stack hosted sidecare2e TestE2eUserFl3
 user stack hosted sidecare2e TestE2eUserFl4
+user stack store sidecare2e TestE2eUserFl4 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserFl5
+user stack store sidecare2e TestE2eUserFl5 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserIrev1
 user stack default sidecare2e TestE2eUserIrev2
 user stack default sidecare2e TestE2eUserIrev3
@@ -259,3 +262,5 @@ user stack default sidecare2e TestE2eUserTmpl9
 user stack default sidecare2e TestE2eUserTmpl9Marks
 user stack default sidecare2e TestE2eUserTmpl10
 user stack default sidecare2e TestE2eUserTmpl10Guardrails
+user stack default sidecare2e TestE2eUserTmpl7Refused
+user stack default sidecare2e TestE2eUserTmpl9Update

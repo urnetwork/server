@@ -270,9 +270,9 @@ func TestOutsidePartiesShowDirectOverrunsOnTheDashboard(t *testing.T) {
 			return &sidecartest.PromtoolSample{Labels: labels, Value: value}
 		}
 		const engy, other, pro = `{provider="engy"}`, `{model="other",provider="engy"}`, `{model="engy-glm-5.2-pro",provider="engy"}`
-		// the one call on a series older than the hour is its increase, which Prometheus carries on to the hour's start
-		// from 59 minutes of samples; the others count whole
-		settled := 3 + 60.0/59
+		// the one call on a series older than the hour is its increase, which Prometheus stretches from the 57 minutes
+		// sampled to the hour's start and half a sample past the last; the others count whole
+		settled := 3 + 58.5/57
 		want := map[int][]*sidecartest.PromtoolSample{
 			1: {sample("{}", float64(overruns))},
 			2: {sample("{}", past)},

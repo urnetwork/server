@@ -52,7 +52,7 @@ func runSafetyDisclosureWorld(t *testing.T, run func(context.Context, testing.TB
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
-		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 60
+		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, sidecarYamlLines...)
 		configureComputeLedgerWorld(settings, "")
 		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
