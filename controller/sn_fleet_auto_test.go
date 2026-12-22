@@ -248,16 +248,16 @@ func TestSnFleetAutoRegisterWindow(t *testing.T) {
 	nextStart := uint64(1_050_400)
 
 	state.HeadBlock = 1_000_100
-	after, before, start := snFleetAutoRegisterWindow(state, state.HeadBlock, false)
+	after, before, start := snFleetAutoRegisterWindow(state, state.HeadBlock, false, 0)
 	if start != nextStart || after != nextStart-snFleetAutoImmunityBlocks || before != nextStart-snFleetAutoRegisterRunwayBlocks {
 		t.Fatalf("%d %d %d", after, before, start)
 	}
 	state.HeadBlock = before
-	if after2, before2, _ := snFleetAutoRegisterWindow(state, state.HeadBlock, false); after2 != after || before2 != before {
+	if after2, before2, _ := snFleetAutoRegisterWindow(state, state.HeadBlock, false, 0); after2 != after || before2 != before {
 		t.Fatal("the last block of the window moved it")
 	}
 	state.HeadBlock = before + 1
-	after2, before2, _ := snFleetAutoRegisterWindow(state, state.HeadBlock, false)
+	after2, before2, _ := snFleetAutoRegisterWindow(state, state.HeadBlock, false, 0)
 	if after2 != after+epochBlocks || before2 != before+epochBlocks {
 		t.Fatalf("too late for this epoch: %d %d", after2, before2)
 	}
@@ -283,7 +283,7 @@ func TestSnFleetAutoRegisterWindowLeavesTimeToBind(t *testing.T) {
 		{name: "devices to choose a block late", choose: last + 1, later: true},
 		{name: "this epoch's list is made", choose: state.HeadBlock, listBuilt: true, later: true},
 	} {
-		_, before, _ := snFleetAutoRegisterWindow(state, c.choose, c.listBuilt)
+		_, before, _ := snFleetAutoRegisterWindow(state, c.choose, c.listBuilt, 0)
 		if later := nextStart < before; later != c.later {
 			t.Errorf("%s: register by block %d for the epoch at %d", c.name, before, nextStart)
 		}
@@ -305,6 +305,37 @@ func TestSnFleetAutoRegisterWindowLeavesTimeToBind(t *testing.T) {
 		if got := snFleetAutoChooseFromBlock(cfg, state, c.authorization, c.now); got != c.want {
 			t.Errorf("%s: block %d, want %d", c.name, got, c.want)
 		}
+	}
+}
+
+// On mainnet the first window is epoch 13's, whichever epoch someone claims in: the chain's
+// own window for epoch 12 is open while the releases that sign by themselves go out. From
+// epoch 12 on it changes nothing. A chain not named, a testnet among them, has none.
+func TestSnFleetAutoRegisterWindowWaitsForTheFirstEpoch(t *testing.T) {
+	const epochBlocks, epoch11Start = 50_400, 9_751_228
+	firstEpoch := defaultSnFleetAutoSettings().FirstEpochs[964]
+	const wantAfter, wantBefore = epoch11Start + 2*epochBlocks - snFleetAutoImmunityBlocks, epoch11Start + 2*epochBlocks - snFleetAutoRegisterRunwayBlocks
+	for _, c := range []struct {
+		name  string
+		epoch uint64
+		head  uint64
+		want  uint64
+	}{
+		{name: "epoch 11, before its own window", epoch: 11, head: epoch11Start + 100, want: wantAfter},
+		{name: "epoch 11, inside its own window", epoch: 11, head: epoch11Start + epochBlocks - snFleetAutoImmunityBlocks + 100, want: wantAfter},
+		{name: "epoch 11, past its own window", epoch: 11, head: epoch11Start + epochBlocks - 100, want: wantAfter},
+		{name: "epoch 12", epoch: 12, head: epoch11Start + epochBlocks + 100, want: wantAfter},
+		{name: "epoch 12, past the window", epoch: 12, head: wantBefore + 1, want: wantAfter + epochBlocks},
+		{name: "epoch 13", epoch: 13, head: epoch11Start + 2*epochBlocks + 100, want: wantAfter + epochBlocks},
+	} {
+		state := &StEpochState{Epoch: c.epoch, EpochStartBlock: epoch11Start + (c.epoch-11)*epochBlocks, TEpochBlocks: epochBlocks, HeadBlock: c.head}
+		after, before, start := snFleetAutoRegisterWindow(state, state.HeadBlock, false, firstEpoch)
+		if after != c.want || before != after+wantBefore-wantAfter || start != state.EpochStartBlock+epochBlocks {
+			t.Errorf("%s: register from %d to %d, epoch at %d, want from %d", c.name, after, before, start, c.want)
+		}
+	}
+	if first := defaultSnFleetAutoSettings().FirstEpochs[945]; first != 0 {
+		t.Fatalf("the testnet waits for epoch %d", first)
 	}
 }
 

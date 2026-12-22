@@ -258,6 +258,42 @@ func TestSnFleetAutoTopUpWaitsUntilRegisteringIsOpenDb(t *testing.T) {
 	})
 }
 
+// Before the first window a claim only authorizes, which is free: the server says that
+// registering opens later, and pays no top-up, for a network that has everything else, in
+// an epoch whose own window is open. At the window's first block it does.
+func TestSnFleetAutoNothingIsPaidBeforeTheFirstWindowDb(t *testing.T) {
+	snWalletProviderScopeRun(t, func(t testing.TB) {
+		env := newTestingFleetAuto(t)
+		ctx := env.ctx()
+		previous := snFleetAutoConfig
+		snFleetAutoConfig = defaultSnFleetAutoSettings()
+		snFleetAutoConfig.FirstEpochs = map[uint64]uint64{stConfig().ChainId: 13}
+		t.Cleanup(func() { snFleetAutoConfig = previous })
+		const opens = 500_000 + 3*50_400 - snFleetAutoImmunityBlocks
+		env.consent()
+		env.authorize([32]byte{0xb1})
+		env.device(env.f.provider, 1, 1)
+		for _, c := range []struct {
+			epoch uint64
+			head  uint64
+			open  bool
+		}{{epoch: 10, head: 530_000}, {epoch: 11, head: 580_000}, {epoch: 12, head: opens - 1}, {epoch: 12, head: opens, open: true}} {
+			env.epoch = &StEpochState{Epoch: c.epoch, EpochStartBlock: 500_000 + (c.epoch-10)*50_400, TEpochBlocks: 50_400, HeadBlock: c.head}
+			env.check(env.f.provider, &SnFleetDeviceArgs{})
+			claim := env.claim()
+			if claim.AuthorizationMessage == "" || claim.Counts.Checked != 1 || claim.RegisterAfterBlock != opens || claim.CurrentBlock != c.head {
+				t.Fatalf("epoch %d, block %d: %+v", c.epoch, c.head, claim)
+			}
+			result := env.topUp()
+			SnFleetAutoStep(ctx)
+			SnFleetAutoRelayStep(ctx)
+			if (result.Error == nil) != c.open || (0 < len(env.relayer.sent)) != c.open {
+				t.Fatalf("epoch %d, block %d: %+v, sent %d", c.epoch, c.head, result, len(env.relayer.sent))
+			}
+		}
+	})
+}
+
 // A payout key or hotkey changed in the middle. A device signs only for the keys it
 // pinned, so one that pinned others isn't counted or chosen, and it gets the authorization
 // to see that for itself. What devices asked before the change says nothing after it.

@@ -102,6 +102,11 @@ type snFleetAutoSettings struct {
 	// a binding the coordinator refused for free is tried again this long after, until
 	// its epoch starts
 	BindRetryAfter time.Duration
+	// The first settlement epoch a spot can be registered for, by chain id: none has one
+	// by default. The releases whose devices sign by themselves reach providers before
+	// anyone can pay for a spot. Until its window opens a claim authorizes, which is
+	// free, and nothing else
+	FirstEpochs map[uint64]uint64
 }
 
 func defaultSnFleetAutoSettings() *snFleetAutoSettings {
@@ -113,6 +118,8 @@ func defaultSnFleetAutoSettings() *snFleetAutoSettings {
 		TopUpRetryAfter:  time.Hour,
 		TopUpTries:       3,
 		BindRetryAfter:   time.Hour,
+		// mainnet: registering opens on 2026-12-29 at 18:39Z, for a start on 01-01
+		FirstEpochs: map[uint64]uint64{964: 13},
 	}
 }
 
@@ -703,8 +710,9 @@ type SnFleetClaimResult struct {
 // A registration here has its UID still immune when its binding starts, and leaves
 // time to bind first. Past the runway the window moves to the next epoch. So it does when
 // this network's devices couldn't be bound by then: when they can be chosen only from a
-// block too near the epoch's start, or when this epoch's one list is built already.
-func snFleetAutoRegisterWindow(state *StEpochState, chooseFromBlock uint64, listBuilt bool) (after uint64, before uint64, nextEpochStart uint64) {
+// block too near the epoch's start, or when this epoch's one list is built already. It's
+// never for an epoch before firstEpoch.
+func snFleetAutoRegisterWindow(state *StEpochState, chooseFromBlock uint64, listBuilt bool, firstEpoch uint64) (after uint64, before uint64, nextEpochStart uint64) {
 	nextEpochStart = state.EpochStartBlock + state.TEpochBlocks
 	before = nextEpochStart - min(nextEpochStart, snFleetAutoRegisterRunwayBlocks)
 	after = nextEpochStart - min(nextEpochStart, snFleetAutoImmunityBlocks)
@@ -712,6 +720,7 @@ func snFleetAutoRegisterWindow(state *StEpochState, chooseFromBlock uint64, list
 	if before < state.HeadBlock || nextEpochStart < chooseFromBlock+snFleetAutoConfig.BindRunwayBlocks || listBuilt {
 		epoch += 1
 	}
+	epoch = max(epoch, firstEpoch)
 	later := (epoch - state.Epoch - 1) * state.TEpochBlocks
 	return after + later, before + later, nextEpochStart
 }
@@ -720,7 +729,7 @@ func snFleetAutoRegisterWindow(state *StEpochState, chooseFromBlock uint64, list
 // top-up waits for.
 func snFleetAutoNetworkWindow(cfg *StConfig, state *StEpochState, authorization *model.SnFleetAutoAuthorization, generation *model.SnFleetAutoGeneration, now time.Time) (after uint64, before uint64, nextEpochStart uint64) {
 	listBuilt := generation != nil && generation.BuiltEpoch == state.Epoch
-	return snFleetAutoRegisterWindow(state, snFleetAutoChooseFromBlock(cfg, state, authorization, now), listBuilt)
+	return snFleetAutoRegisterWindow(state, snFleetAutoChooseFromBlock(cfg, state, authorization, now), listBuilt, snFleetAutoConfig.FirstEpochs[cfg.ChainId])
 }
 
 // The first block the network's devices can be chosen at: once they've had time to ask
