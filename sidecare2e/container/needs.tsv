@@ -208,6 +208,7 @@ TestE2eUserMail6	host-table	store5
 TestE2eUserScope12	host-table	store5
 TestE2eUserScope13	module-test	sidecar	sidecar_testhooks
 TestE2eUserMail7	host-table	store5
+TestE2eUserMail8	host-table	store5
 TestE2eUserMail7WrongPasswords	host-table	store5
 TestE2eUserMail7LargeMailbox	host-table	store5
 TestE2eUserMail7Lan	host-table	store5
