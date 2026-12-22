@@ -9,6 +9,8 @@ import (
 	"os"
 	"strconv"
 	"testing"
+
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // One run of a case, in the words the runner reads.
@@ -88,4 +90,27 @@ func (self *safeQualification) report(t testing.TB) {
 		t.Fatal(err)
 	}
 	t.Logf("SIDECAR_E2E_QUALIFICATION %s", payload)
+}
+
+// Why a SAFE case leaves the shared close's privacy and money checks out.
+const (
+	safeCloseWatched   = "the journey scans its world's traffic, stores and logs for its canaries and every key a device held (watchSafePrivacy)"
+	safeCloseSameDesk  = "TestE2eUserSafe1 and TestE2eUserSafe4 scan the same desk's traffic, stores and logs (watchSafePrivacy)"
+	safeCloseOwnStore  = "the case holds that no hosted service was asked for the network's content and that api holds no log of it"
+	safeCloseUnbought  = "nobody buys anything: the model runs on Dana's own computer, and SAFE-3 has none"
+	safeCloseSellerRun = "the case counts the calls that reach the seller; what one costs is PAY's"
+)
+
+// The shared close of a SAFE case (INTEGRATION.md 10.3; README.md, "The shared close"), made before its world and
+// everything else. privacy and money say why it leaves those two out; the others are the case's own, each with where the
+// case makes it.
+func newSafeClose(t *testing.T, caseId string, privacy string, money string) *caseClose {
+	t.Helper()
+	closing := newCaseClose(t, caseId, nil)
+	closing.leaveOut(privacy, sidecartest.CaseCheckPrivacy)
+	closing.leaveOut(money, sidecartest.CaseCheckMoney)
+	closing.leaveOut("the case counts each page, event, comment, message and file where it lands", sidecartest.CaseCheckOnce)
+	closing.leaveOut("the case verifies each decision, verdict and statement against the signed vault or log it is in", sidecartest.CaseCheckRecord)
+	closing.leaveOut("the case reads what each app and ur show in the step that changes it", sidecartest.CaseCheckScreen)
+	return closing
 }
