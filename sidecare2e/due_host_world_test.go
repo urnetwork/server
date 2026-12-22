@@ -215,6 +215,11 @@ func (self *dueHostWorld) openHost(ctx context.Context, t testing.TB, name strin
 	if err := core.SetInferLocalEngine(model); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the last model calls on the %s:\n%s", name, dueModelTrail(model))
+		}
+	})
 	harness, err := core.Harness()
 	if err != nil {
 		t.Fatal(err)
@@ -385,6 +390,23 @@ func (self *dueHostView) trail() string {
 	}
 	slices.Reverse(lines)
 	return strings.Join(lines, "\n")
+}
+
+// The last calls a host's model took, one line each: the turn it answered with,
+// or why it had none, and the end of the last message it was shown.
+func dueModelTrail(model *computetest.ScriptedModel) string {
+	const count, width = 12, 400
+	calls := model.Calls()
+	var lines []string
+	for i := max(0, len(calls)-count); i < len(calls); i++ {
+		role, text := "", ""
+		if messages := calls[i].Request.Messages; len(messages) > 0 && messages[len(messages)-1] != nil {
+			last := messages[len(messages)-1]
+			role, text = string(last.Role), last.Text()
+		}
+		lines = append(lines, fmt.Sprintf("call %d took turn %d (%v), last message from %s: %q", i, calls[i].Turn, calls[i].Err, role, text[max(0, len(text)-width):]))
+	}
+	return strings.Join(append(lines, fmt.Sprintf("%d calls, %d turns left", len(calls), model.Remaining())), "\n")
 }
 
 // Keep one delivered event and wake whoever waits.
@@ -763,4 +785,24 @@ func (self *dueHostWorld) sample(ctx context.Context, t testing.TB, host *dueHos
 		self.clock.Advance(sidecar.DefaultHarnessSettings().Hosts.SampleInterval)
 		host.host.awaitMeasure(ctx, t, count)
 	}
+}
+
+// Launch an agent on a host this surface manages, as its person does. A host
+// says only that it refused, so a failure adds what the host itself met.
+func (self *dueHostView) launch(ctx context.Context, t testing.TB, host *dueHostDevice, spec map[string]any) string {
+	t.Helper()
+	encoded, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentId, err := self.view.Launch("device:"+host.id().String(), string(encoded))
+	if err != nil {
+		local := &sidecar.HarnessAgentSpec{}
+		if invalid := json.Unmarshal(encoded, local); invalid != nil {
+			t.Fatal(invalid)
+		}
+		_, reason := host.harness.NewAgent(ctx, local)
+		t.Fatalf("launch an agent on the %s: %v; the same agent started on it answers: %v", host.name, err, reason)
+	}
+	return agentId
 }
