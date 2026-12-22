@@ -552,7 +552,11 @@ func (self *directComputeWorld) awaitCallerAt(ctx context.Context, networkId sid
 
 // The actual enrolled device and the two fixture handoff channels it owns.
 type directComputeCaller struct {
+	// nil for an app's own core
 	device *sidecart3.T3Device
+	// set by attachDirectCore
+	core          *sidecar.Sidecar
+	inferSettings *sidecar.InferSettings
 	// its member's vault, set by addCallers
 	vaultId sidecar.Id
 	*sidecar.EnrolledDirectInferTest
@@ -622,6 +626,15 @@ func (self *directComputeWorld) configureDirectDevice(name string, settings *sid
 func (self *directComputeWorld) attachDirectCaller(ctx context.Context, device *sidecart3.T3Device) *directComputeCaller {
 	self.t.Helper()
 	self.awaitCaller(ctx, device)
+	caller := self.attachDirectCore(ctx, device.Sidecar(), device.Settings.Infer)
+	caller.device = device
+	return caller
+}
+
+// Points an enrolled core, which may be an app's own, to the private provider. The broker knows its network already, and
+// inferSettings are what the core opened with.
+func (self *directComputeWorld) attachDirectCore(ctx context.Context, core *sidecar.Sidecar, inferSettings *sidecar.InferSettings) *directComputeCaller {
+	self.t.Helper()
 	policy, err := self.fakePolicy.NewDevice(&computetest.FakePolicyDeviceArgs{
 		Release: self.policy, Sources: []sidecar.ComputePolicySource{self.tickets},
 	})
@@ -642,9 +655,9 @@ func (self *directComputeWorld) attachDirectCaller(ctx context.Context, device *
 		roots = computetest.FakeProviderRoots(providers...)
 	}
 	args := &sidecar.EnrolledDirectInferTestArgs{
-		Device: device.Sidecar(), Policy: policy.Gate, PolicyStore: policy.Store, BrokerHttp: self.apiClient(),
+		Device: core, Policy: policy.Gate, PolicyStore: policy.Store, BrokerHttp: self.apiClient(),
 		Egress: session, ProviderRoots: roots, Settlement: keeps, Reporter: keeps,
-		Marks: directFixtureMarks{device: device.Sidecar()},
+		Marks: directFixtureMarks{device: core},
 	}
 	if self.extension.caller != nil {
 		self.extension.caller(args)
@@ -653,7 +666,7 @@ func (self *directComputeWorld) attachDirectCaller(ctx context.Context, device *
 	if err != nil {
 		self.t.Fatal(err)
 	}
-	return &directComputeCaller{device: device, EnrolledDirectInferTest: infer, keeps: keeps, policyDevice: policy, egress: session}
+	return &directComputeCaller{core: core, inferSettings: inferSettings, EnrolledDirectInferTest: infer, keeps: keeps, policyDevice: policy, egress: session}
 }
 
 // Confirms the displayed version on the caller's actual member vault.

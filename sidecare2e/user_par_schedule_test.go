@@ -21,7 +21,7 @@ const userParPauseLimit = time.Hour
 // Cleo, both until an hour after the first of them, and the rest of the work goes on.
 func TestE2eUserPar1Scheduled(t *testing.T) {
 	const model = "nightly"
-	args := &userParDeskArgs{Who: "cleo", Team: true, Calendar: true, Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)}}
+	args := &userParDeskArgs{Who: "cleo", Roomy: true, Team: true, Calendar: true, Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)}}
 	withUserParDesk(t, "PAR-1", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		const setupPath, rulesPath, serversPath = "docs/setup.md", "AGENTS.md", ".mcp.json"
 		pathTexts := map[string]string{setupPath: desk.canary("Setup: install the tools") + "\n",

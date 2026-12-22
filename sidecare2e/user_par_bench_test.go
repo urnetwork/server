@@ -173,6 +173,8 @@ type par16Bench struct {
 	setting string
 	single  bool
 	hosts   map[harnessbench.Profile]*par16Host
+	// sets the trial in place of the task's own fixture where a bench brings another
+	fixture func(profile harnessbench.Profile, model string) *par16Trial
 }
 
 // One Harness on the simulated clock with its vault, its scripted models and the bench's person.
@@ -187,6 +189,8 @@ type par16Host struct {
 	events  chan *sidecar.HarnessEvent
 	// answers each call in place of the timed models where a bench brings its own worker
 	worker func(ctx context.Context, request *sidecar.InferRequest, open sidecar.InferOpenForTest) (<-chan *sidecar.InferEvent, error)
+	// see par16Bench
+	fixture func(profile harnessbench.Profile, model string) *par16Trial
 
 	vaultId, writerId sidecar.Id
 	writer, reader    *sidecar.SidecarRecord
@@ -521,8 +525,16 @@ func newPar16Host(t testing.TB, ctx context.Context, style par16Style, profile h
 	return newPar16HostIn(t, ctx, style, profile, &par16Container{}, on, off)
 }
 
-// The same with the container its enclave agents work in.
-func newPar16HostIn(t testing.TB, ctx context.Context, style par16Style, profile harnessbench.Profile, container sidecar.HarnessContainer, on, off *sidecar.InferManifestModel) *par16Host {
+// The same with the container its enclave agents work in, and the tools a bench has of its own or in place of the
+// release's.
+func newPar16HostIn(t testing.TB, ctx context.Context, style par16Style, profile harnessbench.Profile, container sidecar.HarnessContainer, on, off *sidecar.InferManifestModel, tools ...*sidecar.HarnessToolSpec) *par16Host {
+	t.Helper()
+	return newPar16HostWith(t, ctx, style, profile, container, func(*par16Host, *sidecar.HarnessArgs) {}, on, off, tools...)
+}
+
+// The same, with what a bench of its own adds to its Harness before that opens.
+func newPar16HostWith(t testing.TB, ctx context.Context, style par16Style, profile harnessbench.Profile, container sidecar.HarnessContainer,
+	adjust func(*par16Host, *sidecar.HarnessArgs), on, off *sidecar.InferManifestModel, tools ...*sidecar.HarnessToolSpec) *par16Host {
 	t.Helper()
 	clock := sidecar.RealClock{}
 	host := &par16Host{t: t, style: style, profile: profile, parent: t.TempDir(), events: make(chan *sidecar.HarnessEvent, 4096), running: map[string]time.Time{}}
@@ -619,7 +631,7 @@ func newPar16HostIn(t testing.TB, ctx context.Context, style par16Style, profile
 	args := &sidecar.HarnessArgs{
 		Settings: harnessSettings, Router: router, Journal: sources.Journal, Runs: runs, Skill: par16Skill{}, Clock: clock,
 		Gate: host.person, Approvals: host.person, WorkspaceParent: host.parent,
-		Tools: sidecar.HarnessToolSpecsForTest(
+		Tools: sidecar.HarnessToolSpecsForTest(append(tools,
 			&sidecar.HarnessToolSpec{Name: par16SendTool, Profiles: []sidecar.HarnessProfile{sidecar.HarnessProfileLocal, sidecar.HarnessProfileEnclave},
 				New: func(*sidecar.Harness) (sidecar.HarnessTool, error) {
 					return &par16Send{par16Tool{name: par16SendTool, host: host}}, nil
@@ -627,7 +639,7 @@ func newPar16HostIn(t testing.TB, ctx context.Context, style par16Style, profile
 			&sidecar.HarnessToolSpec{Name: par16BuildTool, Profiles: []sidecar.HarnessProfile{sidecar.HarnessProfileLocal, sidecar.HarnessProfileEnclave},
 				New: func(*sidecar.Harness) (sidecar.HarnessTool, error) {
 					return &par16Tool{name: par16BuildTool, host: host}, nil
-				}}),
+				}})...),
 		TurnHooks: map[string]sidecar.HarnessTurnHook{},
 		Observer: func(agentId sidecar.Id, event *sidecar.HarnessEvent) {
 			sources.Observer(agentId, event)
@@ -637,6 +649,7 @@ func newPar16HostIn(t testing.TB, ctx context.Context, style par16Style, profile
 	if profile == harnessbench.ProfileEnclave {
 		args.Container = container
 	}
+	adjust(host, args)
 	if host.harness, err = sidecar.NewHarness(args); err != nil {
 		t.Fatal(err)
 	}
@@ -715,6 +728,9 @@ func (self *par16Host) run(ctx context.Context, request harnessbench.ParallelReq
 	trial := self.style.trial(self.t, par16KindOf(request.Trial.TaskId), arm, model)
 	if request.SingleCall {
 		trial = self.style.singleCall(self.t, self.profile, request.Setting, request.Enabled, model)
+	}
+	if self.fixture != nil {
+		trial = self.fixture(self.profile, model)
 	}
 	self.stateLock.Lock()
 	self.trial, self.steps, self.sent, self.polls, self.running = trial, nil, nil, 0, map[string]time.Time{}
@@ -939,6 +955,7 @@ func (self *par16Bench) run(ctx context.Context, request harnessbench.ParallelRe
 		host = newPar16Host(self.t, ctx, self.style, profile, arms[0], arms[1])
 		self.hosts[profile] = host
 	}
+	host.fixture = self.fixture
 	return host.run(ctx, request)
 }
 

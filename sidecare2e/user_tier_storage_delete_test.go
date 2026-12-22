@@ -1,8 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // The worker's two deletions of a hosted store, for the TIER storage cases, at the ledger's own time: a deleted
-// repo's shred 7 days on, and a suspended network's store 30 days on. Both run as taskworker runs them, each job
-// queueing the next, over the running evs's objects and the ledger's rows.
+// repo's shred 7 days on, which the daily walk of evs's repos queues, and a suspended network's store 30 days on. They
+// run as taskworker runs them, each job queueing the next, over the running evs's objects and the ledger's rows.
 
 package sidecare2e
 
@@ -37,7 +37,7 @@ import (
 	"github.com/urnetwork/server/sidecarrestore"
 )
 
-// The worker's queue with evs's shred and the suspended store's deletion registered.
+// The worker's queue with evs's reconciler and shred, and the suspended store's deletion, registered.
 type userTierStorageJobs struct {
 	t         testing.TB
 	world     *userTierStorageWorld
@@ -49,7 +49,8 @@ type userTierStorageJobs struct {
 	runErrors []error
 }
 
-// Starts the queue at the ledger's now with the deletion's hourly chain queued, as a taskworker's start queues it.
+// Starts the queue at the ledger's now with the reconciler's daily chain and the deletion's hourly one queued, as a
+// taskworker's start queues them.
 func newUserTierStorageJobs(ctx context.Context, t testing.TB, world *userTierStorageWorld) *userTierStorageJobs {
 	t.Helper()
 	worker, err := newEvsConcurrencyWorker(world.World)
@@ -63,8 +64,19 @@ func newUserTierStorageJobs(ctx context.Context, t testing.TB, world *userTierSt
 	self := &userTierStorageJobs{t: t, world: world, worker: worker, host: *worker.host, closeGate: closeGate,
 		tasks: sidecartest.NewFakeTasks(world.clock, sidecartest.NewFaultQueue(), nil)}
 	self.host.Clock, self.host.Tasks = world.clock, self.tasks
+	deletions := evsservice.NewAclEvsAuthState(gate, nil)
+	reconcile := &sidecar.TaskRequest{Name: evsservice.EvsReconcileTaskName, OnceKey: evsservice.EvsReconcileTaskName, RunAt: world.clock.Now()}
+	self.register(reconcile.Name, func(ctx context.Context, args []byte) error {
+		next := *reconcile
+		next.RunAt = world.clock.Now().Add(24 * time.Hour)
+		if err := self.tasks.Schedule(ctx, &next); err != nil {
+			return err
+		}
+		_, err := evsservice.RunReconcile(ctx, &self.host, &evsservice.EvsReconcileDeps{Deletions: deletions})
+		return err
+	})
 	shred := &evsservice.EvsShredDeps{
-		Deletions: evsservice.NewAclEvsAuthState(gate, nil),
+		Deletions: deletions,
 		ShredGroup: func(ctx context.Context, cluster sidecar.BlobCluster, repoId sidecar.Id, final bool) error {
 			return gkmservice.ShredGroup(ctx, &self.host, cluster, repoId, final, nil)
 		},
@@ -86,8 +98,10 @@ func newUserTierStorageJobs(ctx context.Context, t testing.TB, world *userTierSt
 	self.register(start.Name, func(ctx context.Context, args []byte) error {
 		return sidecarrestore.RunDowngradeGraceDeleteJob(ctx, deletion, args)
 	})
-	if err := self.tasks.Schedule(ctx, start); err != nil {
-		t.Fatal(err)
+	for _, first := range []*sidecar.TaskRequest{reconcile, start} {
+		if err := self.tasks.Schedule(ctx, first); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return self
 }
@@ -152,8 +166,8 @@ func (self *userTierStorageJobs) repo(ctx context.Context, networkId server.Id, 
 	return read.Object
 }
 
-// Deletes the owner's repo as they do with ur, and queues the shred evs's DELETE queues: 7 days and 10 minutes on.
-// Returns when it was deleted.
+// Deletes the owner's repo as they do with ur, and returns when it was deleted. evs holds no queue, so the reconciler's
+// next walk finds the repo and queues its shred.
 func (self *userTierStorageJobs) deleteRepo(ctx context.Context, owner *userTierStorageOwner, repoId sidecar.Id) time.Time {
 	self.t.Helper()
 	client, err := owner.laptop.EvsClient()
@@ -164,15 +178,10 @@ func (self *userTierStorageJobs) deleteRepo(ctx context.Context, owner *userTier
 		self.t.Fatalf("delete the repo: %v", err)
 	}
 	object := self.repo(ctx, owner.network.NetworkId, repoId)
-	deletionId, err := sidecar.IdFromBytes(object.GetDeletionId())
-	if err != nil || object.GetState() != protocol.EvsRepoState_EVS_REPO_DELETED {
-		self.t.Fatalf("the deleted repo reads %s, %v", object.GetState(), err)
+	if object.GetState() != protocol.EvsRepoState_EVS_REPO_DELETED {
+		self.t.Fatalf("the deleted repo reads %s", object.GetState())
 	}
-	deletedAt := time.UnixMilli(object.GetStateMs()).UTC()
-	if err := sidecarrestore.QueueRepoShred(ctx, self.tasks, repoId, deletionId, deletedAt.Add(7*24*time.Hour+10*time.Minute)); err != nil {
-		self.t.Fatal(err)
-	}
-	return deletedAt
+	return time.UnixMilli(object.GetStateMs()).UTC()
 }
 
 // Puts the network on tier for the plan's running period.

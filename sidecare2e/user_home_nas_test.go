@@ -1,0 +1,950 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+
+// HOME-3 on Community: Sam's NAS holds her network's store, and her laptop, phone and a new tablet use it over
+// `evs/store` (FS-129, FS-130, FS-140, FS-149).
+package sidecare2e
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/pushservice"
+	"github.com/urnetwork/sidecar/sidecartest"
+)
+
+const (
+	// the file both devices change, one each device adds, one only the laptop read and one only the phone read
+	home3Plan       = "plan.md"
+	home3PhoneList  = "phone-list.md"
+	home3LaptopList = "laptop-list.md"
+	home3LaptopOnly = "laptop-only.md"
+	home3PhoneOnly  = "phone-only.md"
+	home3Asleep     = "while-you-slept.md"
+	// past the 45 seconds a peer may be silent and the dial after them, and past the 30 seconds between a device's dials
+	// of a holder that was away
+	home3Redial = 90 * time.Second
+	// how long a push's window lets the phone work
+	home3Window = 25 * time.Second
+	// the lines of a file too large to travel inside its commit, which a device has only once it opened it
+	home3LineCount = 6000
+	// where the seed may restart the NAS once more
+	home3Cuts = 3
+)
+
+// The vendor's whole body for one wake: a class and a version.
+var home3WakeBody = regexp.MustCompile(`^\{"aps":\{"content-available":1\},"t":"evs","v":[0-9]+\}$`)
+
+// Sam's NAS, which holds the network's store, with her laptop and phone on it and a repo each may write.
+type home3Store struct {
+	world  *userVariantWorld
+	run    *userVariantRun
+	laptop *userVariantNative
+	repoId *sdk.Id
+}
+
+// What the laptop's agent reads of a file.
+type home3File struct {
+	Version  uint64 `json:"version"`
+	SignerId string `json:"signer_id"`
+	Content  string `json:"content"`
+	State    string `json:"state"`
+}
+
+// The settings of a store world, opened later one device at a time.
+func home3Settings() *userVariantSettings {
+	settings := DefaultUserVariantSettings(userVariantStore)
+	settings.Phone, settings.Laptop = false, false
+	return settings
+}
+
+// Sam's laptop and phone while each holds an island of its own.
+func openHome3Islands(ctx context.Context, t testing.TB, world *userVariantWorld) {
+	t.Helper()
+	world.Laptop = world.openNative(ctx, t, userVariantLaptop)
+	world.Laptop.AwaitStorage(ctx, t, sidecar.StorageModeIsland)
+	phone := world.NewPhone(ctx, t)
+	enrollUserSdkPhone(ctx, t, phone)
+	core := phone.app.Core()
+	if _, err := core.ConfigFollower().WaitStanding(ctx); err != nil {
+		t.Fatalf("the phone's own island did not stand: %v", err)
+	}
+	if mode := core.StorageMode(); mode != sidecar.StorageModeIsland {
+		t.Fatalf("a phone with no store indexer keeps its files on %s", mode)
+	}
+}
+
+// Sam opens the app on her NAS and picks it as her store indexer.
+func designateHome3Nas(ctx context.Context, t testing.TB, world *userVariantWorld) {
+	t.Helper()
+	world.OpenNasIsland(ctx, t)
+	app := openHomeDesktop(ctx, t, world.Nas)
+	nasId, err := sdk.ParseId(world.Nas.Binding.SidecarId.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	userVariantResult(ctx, t, "pick the NAS as the store indexer", func(callback sdk.SidecarResultCallback) {
+		app.Storage().SetStoreIndexer(nasId, nil, callback)
+	})
+	world.Nas.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
+}
+
+// The phone finds the store by itself and joins it: both devices show one number.
+func joinHome3Phone(ctx context.Context, t testing.TB, world *userVariantWorld) {
+	t.Helper()
+	world.JoinApp(ctx, t, world.Phone)
+	world.StandPhone(ctx, t)
+}
+
+// A repo Sam makes on her phone, which each of her devices may write, and the NAS's name on every screen.
+func newHome3Store(ctx context.Context, t testing.TB, world *userVariantWorld, run *userVariantRun, name string) *home3Store {
+	t.Helper()
+	repoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
+		world.Phone.app.GetEvs().CreateRepo("general", name, false, callback)
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	world.Grant(ctx, t, repoId, world.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+	world.Laptop.AwaitConfig(ctx, t, world.NameDevice(ctx, t, world.Nas.Binding.SidecarId, "nas"))
+	return &home3Store{world: world, run: run, laptop: world.Laptop, repoId: repoId}
+}
+
+func (self *home3Store) core() *sidecar.Sidecar {
+	return self.world.Phone.app.Core()
+}
+
+func (self *home3Store) repo(core *sidecar.Sidecar) *sidecar.EvsRepo {
+	return core.EvsClient().Repo(sidecar.Id(self.repoId.Bytes()))
+}
+
+// What app shows of path now. A refusal is an answer.
+func (self *home3Store) open(ctx context.Context, t testing.TB, app *sdk.Sidecar, path string) *sdk.SidecarBytes {
+	t.Helper()
+	file := homeAnswer(ctx, t, "open "+path+" in the app", func(callback connect.ApiCallback[*sdk.SidecarBytes]) {
+		app.GetEvs().ReadHead(self.repoId, path, callback)
+	})
+	if file == nil {
+		t.Fatalf("the app answered nothing for %s", path)
+	}
+	return file
+}
+
+// Waits until app shows path with text.
+func (self *home3Store) awaitOpen(ctx context.Context, t testing.TB, app *sdk.Sidecar, path string, text string) *sdk.SidecarBytes {
+	t.Helper()
+	var file *sdk.SidecarBytes
+	defer func() {
+		if t.Failed() && file != nil {
+			t.Logf("the app shows %s as ok %t, %q, %s %s", path, file.Ok, file.Data, file.Code, file.Message)
+		}
+	}()
+	awaitPassiveVaultWithinT3(t, ctx, home3Redial, path+" in the app", func(ctx context.Context) (bool, error) {
+		file = self.open(ctx, t, app, path)
+		return file.Ok && string(file.Data) == text, nil
+	})
+	return file
+}
+
+// Sam saves text on her phone, which answers "queued" for a change that waits.
+func (self *home3Store) save(ctx context.Context, t testing.TB, path string, text string) string {
+	t.Helper()
+	return userVariantResult(ctx, t, "save "+path+" on the phone", func(callback sdk.SidecarResultCallback) {
+		self.world.Phone.app.GetEvs().Write(self.repoId, path, []byte(text), "", callback)
+	})
+}
+
+// What the agent on native reads of path, or its refusal.
+func (self *home3Store) read(ctx context.Context, t testing.TB, native *userVariantNative, path string) (*home3File, *userStartSelectionMcpError) {
+	t.Helper()
+	file := &home3File{}
+	refusal, err := callUserStartSelectionMcp(ctx, native.s5NativeUr, native.dir, "evs_read", map[string]any{"repo": self.repoId.String(), "path": path}, file)
+	if err != nil {
+		t.Fatalf("evs_read on the %s: %v", native.Name, err)
+	}
+	return file, refusal
+}
+
+// Waits until the agent on native reads path with text.
+func (self *home3Store) awaitRead(ctx context.Context, t testing.TB, native *userVariantNative, path string, text string) *home3File {
+	t.Helper()
+	var file *home3File
+	var refusal *userStartSelectionMcpError
+	defer func() {
+		if t.Failed() {
+			t.Logf("the %s reads %s as %+v, %+v", native.Name, path, file, refusal)
+		}
+	}()
+	awaitPassiveVaultWithinT3(t, ctx, home3Redial, path+" on the "+native.Name, func(ctx context.Context) (bool, error) {
+		file, refusal = self.read(ctx, t, native, path)
+		return refusal == nil && file.Content == text, nil
+	})
+	return file
+}
+
+// The agent on native writes path over base, and answers "written" or, for a change that waits, "queued".
+func (self *home3Store) write(ctx context.Context, t testing.TB, native *userVariantNative, path string, text string, base uint64) string {
+	t.Helper()
+	var wrote struct {
+		Status string `json:"status"`
+	}
+	callHomeMcp(ctx, t, native, "evs_write", map[string]any{"repo": self.repoId.String(), "path": path, "content": text, "base_version": base}, &wrote)
+	return wrote.Status
+}
+
+// The NAS is unplugged, and both devices learn it: a fresh read is answered by the store's holder alone, and an agent's
+// read tries the holder before the device's own copy.
+func (self *home3Store) unplug(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.world.Nas.Stop()
+	repo := self.repo(self.core())
+	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the phone to learn that the NAS is off", func(ctx context.Context) (bool, error) {
+		_, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: home3Plan, Fresh: true, NoWait: true}, io.Discard)
+		if err == nil {
+			return false, errors.New("a store on a device that is off answered a fresh read")
+		}
+		return errors.Is(err, sidecar.ErrEvsHolderOffline), nil
+	})
+	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the laptop to learn that the NAS is off", func(ctx context.Context) (bool, error) {
+		// a call may still go out on a stream the NAS left, and end with its own limit
+		_, _ = callUserStartSelectionMcp(ctx, self.laptop.s5NativeUr, self.laptop.dir, "evs_read",
+			map[string]any{"repo": self.repoId.String(), "path": home3Plan}, &home3File{})
+		words, err := self.laptop.run(ctx, "storage", "status")
+		return err == nil && strings.Contains(words, ", offline"), nil
+	})
+}
+
+// The NAS is on again and holds the store.
+func (self *home3Store) plugIn(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.world.Nas.Start(ctx, t)
+	self.world.Nas.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
+}
+
+// With chaos, the NAS restarts once more, where the seed picks.
+func (self *home3Store) cut(ctx context.Context, t testing.TB, at uint64) {
+	t.Helper()
+	if !self.run.Chaos || self.run.Seed%home3Cuts != at {
+		return
+	}
+	self.unplug(ctx, t)
+	self.plugIn(ctx, t)
+	self.run.AddFaults(1)
+}
+
+// Waits until neither the phone nor the laptop has a change waiting.
+func (self *home3Store) delivered(ctx context.Context, t testing.TB) {
+	t.Helper()
+	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the phone's changes to reach the NAS", func(context.Context) (bool, error) {
+		return self.core().EvsClient().QueueCount() == 0, nil
+	})
+	last := ""
+	defer func() {
+		if t.Failed() {
+			t.Logf("the laptop's storage status: %s", last)
+		}
+	}()
+	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the laptop's changes to reach the NAS", func(ctx context.Context) (bool, error) {
+		words, err := self.laptop.run(ctx, "storage", "status")
+		last = words
+		return err == nil && strings.Contains(words, ", online") && !strings.Contains(words, "queued:"), nil
+	})
+}
+
+// The phone's app hears of a change the laptop made, which shows that its subscription at the NAS stands.
+func (self *home3Store) awaitNotice(ctx context.Context, t testing.TB, changes userStoreRepoChanges) {
+	t.Helper()
+	for {
+		select {
+		case notice := <-changes:
+			if signerId := notice.change.SignerSidecarId; signerId != nil && signerId.String() == self.laptop.Binding.SidecarId.String() {
+				return
+			}
+		case <-ctx.Done():
+			t.Fatalf("the phone heard of no change of the laptop's: %v", ctx.Err())
+		}
+	}
+}
+
+// Each version of path at the store, oldest first, as the phone verifies them.
+func (self *home3Store) history(ctx context.Context, t testing.TB, path string) []*sidecar.EvsHistoryVersion {
+	t.Helper()
+	history, err := self.repo(self.core()).History(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true})
+	if err != nil {
+		t.Fatalf("the history of %s: %v", path, err)
+	}
+	return history.Versions
+}
+
+// The migration bar's kind in the app once it has read one.
+func home3Bar(ctx context.Context, t testing.TB, app *sdk.Sidecar) *home3BarLine {
+	t.Helper()
+	line := &home3BarLine{}
+	awaitPassiveVaultT3(t, ctx, "the app's migration bar", func(context.Context) (bool, error) {
+		text := app.Storage().Bar()
+		if text == "" {
+			return false, nil
+		}
+		return true, json.Unmarshal([]byte(text), line)
+	})
+	return line
+}
+
+// The bar's one line (ST1), as the app is given it.
+type home3BarLine struct {
+	Kind            string `json:"kind"`
+	RepoCount       int64  `json:"repos"`
+	ByteCount       int64  `json:"bytes"`
+	HolderName      string `json:"holder_name"`
+	DestinationName string `json:"destination_name"`
+}
+
+// The phone sleeps with its push token registered, the laptop writes, and one wake with nothing in it brings the phone
+// to the NAS for the change, inside the push's window.
+func (self *home3Store) wakePhone(ctx context.Context, t testing.TB, closing *caseClose, text string) {
+	t.Helper()
+	world, app := self.world, self.world.Phone.app
+	host, identity := world.World.T3().Host(), app.Core().Identity()
+	phone := &userLifeWakePhone{
+		userRecordApprovalWake: &userRecordApprovalWake{
+			redis: host.Redis, clientId: connect.Id(identity.ClientId), settled: make(chan *pushservice.WakeSettled, 64),
+			vendor: sidecartest.NewFakeWakeVendor(sdk.SidecarPushPlatformApns, host.ClockOrReal()),
+		},
+		phone: world.Phone, platform: sdk.SidecarPushPlatformApns, sidecarId: identity.SidecarId,
+	}
+	phone.setToken(ctx, t, "fixture-home3-"+sidecar.NewId().String())
+	sender := startUserLifeWakeSender(ctx, t, world.World, phone)
+	defer sender.Close()
+
+	awaitPaused := func(paused bool) {
+		t.Helper()
+		awaitPassiveVaultT3(t, ctx, "the app to read paused="+strconv.FormatBool(paused), func(context.Context) (bool, error) {
+			return app.GetPaused() == paused, nil
+		})
+	}
+	app.SetForeground(false)
+	awaitPaused(true)
+	world.Ingress.SetOffline(userVariantPhone, true)
+	before := len(phone.vendor.Submissions())
+	if status := self.write(ctx, t, self.laptop, home3Asleep, text, 0); status != "written" {
+		t.Fatalf("the laptop's write beside the NAS is %s", status)
+	}
+	select {
+	case settled := <-phone.settled:
+		if settled.TopicClass != "evs" || settled.Result != pushservice.WakeSettledSent {
+			t.Fatalf("the phone's wake settled as %+v", settled)
+		}
+	case <-time.After(home3Redial):
+		t.Fatalf("no wake reached the sleeping phone; the NAS asked api %d times", len(world.Ingress.Calls(userVariantNas, "api", "/sidecar/hint")))
+	}
+	wakes := phone.vendor.Submissions()[before:]
+	for _, wake := range wakes {
+		if wake.Token != phone.token || !home3WakeBody.Match(wake.Body) {
+			t.Errorf("the phone's vendor was sent %q", wake.Body)
+		}
+	}
+	if len(wakes) != 1 {
+		t.Errorf("one change woke the phone %d times", len(wakes))
+	}
+	if calls := world.Ingress.Calls(userVariantNas, "api", "/sidecar/hint"); len(calls) == 0 {
+		t.Error("the wake did not come from the device that holds the store")
+	}
+
+	world.Ingress.SetOffline(userVariantPhone, false)
+	ended := make(chan error, 1)
+	app.RunWindow(sidecar.SidecarWindowWake, home3Window.Milliseconds(), s12SdkCallback(func(result *sdk.SidecarResult, err error) {
+		if err == nil && (result == nil || !result.Ok) {
+			err = fmt.Errorf("the app refused the push's window: %+v", result)
+		}
+		ended <- err
+	}))
+	file := self.awaitOpen(ctx, t, app, home3Asleep, text)
+	closing.Screens().Showed("phone", home3Asleep, string(file.Data))
+	closing.Screens().Says("phone", home3Asleep, text)
+	select {
+	case err := <-ended:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("the push's window did not end: %v", ctx.Err())
+	}
+	app.SetForeground(true)
+	awaitPaused(false)
+	awaitUserSdkState(ctx, t, app, sidecar.SidecarStateOnline, "")
+}
+
+// HOME-3, "Add a store indexer". Sam makes her NAS the store indexer in the app; her laptop and phone find it, each
+// shows the number the NAS shows, and they use its store. The laptop writes, and the sleeping phone is woken and reads.
+// With the NAS unplugged both change the same file and one more each, and see what waits for it; back on, it takes each
+// change once and in order, and settles the shared file as it does online. A tablet she adds then reads everything.
+func TestE2eUserHome3(t *testing.T) {
+	run := newUserVariantRun(t, "HOME-3", userVariantStore)
+	closing := newCaseClose(t, "HOME-3", nil)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		privacy := newUserVariantPrivacy(t)
+		settings := home3Settings()
+		settings.Configure = append(settings.Configure, closing.join)
+		world := newUserVariantBase(t, settings)
+		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
+		defer cancel()
+		world.SignUp(ctx, t)
+		openHome3Islands(ctx, t, world)
+		designateHome3Nas(ctx, t, world)
+		world.JoinNative(ctx, t, world.Laptop)
+		joinHome3Phone(ctx, t, world)
+		store := newHome3Store(ctx, t, world, run, privacy.Capture.CanaryText("repo name"))
+		app, laptop, core := world.Phone.app, world.Laptop, store.core()
+		phoneId, laptopId := core.Identity().SidecarId, laptop.Binding.SidecarId
+
+		// each device reads what the other wrote, but for one file each has not opened
+		plan := privacy.Capture.CanaryText("the plan") + "\n"
+		store.save(ctx, t, home3Plan, plan)
+		base := store.awaitRead(ctx, t, laptop, home3Plan, plan)
+		if base.SignerId != phoneId.String() {
+			t.Errorf("the laptop reads the phone's plan as signed by %s", base.SignerId)
+		}
+		laptopOnly := privacy.Capture.CanaryText("the laptop's own file") + "\n" + strings.Repeat("A line of the laptop's file.\n", home3LineCount)
+		phoneOnly := privacy.Capture.CanaryText("the phone's own file") + "\n" + strings.Repeat("A line of the phone's file.\n", home3LineCount)
+		changes := make(userStoreRepoChanges, 256)
+		listen := app.GetEvs().AddRepoChangeListener(store.repoId, changes)
+		defer listen.Close()
+		// the app subscribes on its own time; this one answers once the NAS holds the subscription
+		if _, err := store.repo(core).Subscribe(ctx, &sidecar.EvsSubscribeArgs{RefName: sidecar.EvsMainRefName}); err != nil {
+			t.Fatalf("subscribe the phone to its repo: %v", err)
+		}
+		if status := store.write(ctx, t, laptop, home3LaptopOnly, laptopOnly, 0); status != "written" {
+			t.Fatalf("a write with the NAS on is %s", status)
+		}
+		store.awaitNotice(ctx, t, changes)
+		store.save(ctx, t, home3PhoneOnly, phoneOnly)
+		store.cut(ctx, t, 0)
+
+		asleep := privacy.Capture.CanaryText("written while the phone slept") + "\n"
+		store.wakePhone(ctx, t, closing, asleep)
+		store.awaitOpen(ctx, t, app, home3Plan, plan)
+		store.cut(ctx, t, 1)
+
+		// unplugged: each device edits the plan and adds a list, and says what waits
+		store.unplug(ctx, t)
+		phonePlan, laptopPlan := plan+privacy.Capture.CanaryText("the phone's line")+"\n", plan+privacy.Capture.CanaryText("the laptop's line")+"\n"
+		phoneList, laptopList := privacy.Capture.CanaryText("the phone's list")+"\n", privacy.Capture.CanaryText("the laptop's list")+"\n"
+		if value := store.save(ctx, t, home3PhoneList, phoneList); value != "queued" {
+			t.Errorf("with the NAS off the phone's list is saved as %q", value)
+		}
+		if value := store.save(ctx, t, home3Plan, phonePlan); value != "queued" {
+			t.Errorf("with the NAS off the phone's plan is saved as %q", value)
+		}
+		if status := store.write(ctx, t, laptop, home3LaptopList, laptopList, 0); status != "queued" {
+			t.Errorf("with the NAS off the laptop's list is %s", status)
+		}
+		if status := store.write(ctx, t, laptop, home3Plan, laptopPlan, base.Version); status != "queued" {
+			t.Errorf("with the NAS off the laptop's plan is %s", status)
+		}
+		store.checkWaiting(ctx, t, closing)
+
+		// each still opens what it had and its own changes, and says where the rest is
+		if file := store.open(ctx, t, app, home3Plan); !file.Ok || string(file.Data) != phonePlan {
+			t.Errorf("with the NAS off the phone shows its plan as %+v", file)
+		}
+		if file := store.open(ctx, t, app, home3Asleep); !file.Ok || string(file.Data) != asleep {
+			t.Errorf("with the NAS off the phone shows what it had read as %+v", file)
+		}
+		if file, refusal := store.read(ctx, t, laptop, home3Plan); refusal != nil || file.Content != laptopPlan || file.State != "queued" {
+			t.Errorf("with the NAS off the laptop reads its plan as %+v, %+v", file, refusal)
+		}
+		if file := store.open(ctx, t, app, home3LaptopOnly); file.Ok || file.Code != "EVS_HOLDER_OFFLINE" || file.Message != "nas" {
+			t.Errorf("with the NAS off the phone answers a file it never read %+v", file)
+		}
+		if file, refusal := store.read(ctx, t, laptop, home3PhoneOnly); refusal == nil || !strings.Contains(string(refusal.Data)+refusal.Message, "nas") {
+			t.Errorf("with the NAS off the laptop answers a file it never read %+v, %+v", file, refusal)
+		}
+
+		// back on: each change lands once and in order, and the plan settles as two edits of one version do online
+		store.plugIn(ctx, t)
+		store.delivered(ctx, t)
+		winner, versions := store.settled(ctx, t)
+		store.cut(ctx, t, 2)
+
+		// the device whose edit lost reads the other's and adds its own
+		merged, loserName := phonePlan+laptopPlan[len(plan):], "laptop"
+		if winner == phoneId {
+			file := store.awaitRead(ctx, t, laptop, home3Plan, phonePlan)
+			if status := store.write(ctx, t, laptop, home3Plan, merged, file.Version); status != "written" {
+				t.Fatalf("the laptop's merged plan is %s", status)
+			}
+		} else {
+			loserName, merged = "phone", laptopPlan+phonePlan[len(plan):]
+			store.awaitOpen(ctx, t, app, home3Plan, laptopPlan)
+			store.save(ctx, t, home3Plan, merged)
+		}
+		store.awaitOpen(ctx, t, app, home3Plan, merged)
+		store.awaitRead(ctx, t, laptop, home3Plan, merged)
+
+		// a new tablet finds the store too, and reads every file
+		tablet := world.AddPhone(ctx, t).app
+		texts := map[string]string{
+			home3Plan: merged, home3PhoneList: phoneList, home3LaptopList: laptopList, home3LaptopOnly: laptopOnly, home3PhoneOnly: phoneOnly, home3Asleep: asleep,
+		}
+		for path, text := range texts {
+			store.awaitOpen(ctx, t, tablet, path, text)
+			store.awaitOpen(ctx, t, app, path, text)
+			store.awaitRead(ctx, t, laptop, path, text)
+		}
+
+		store.serversHoldNothing(ctx, t)
+		privacy.Check(ctx, t)
+		capture := world.World.T3().Net().Capture()
+		for path, text := range texts {
+			closing.Plant(capture, path, text)
+		}
+		closing.Screens().Reads("tablet", home3Plan, func(ctx context.Context) (string, error) {
+			var content strings.Builder
+			_, err := store.repo(tablet.Core()).ReadHead(ctx, &sidecar.EvsReadArgs{Path: home3Plan, Fresh: true}, &content)
+			return content.String(), err
+		})
+		closing.Screens().Says("tablet", home3Plan, merged)
+		repo := store.repo(core)
+		winnerPlan := laptopPlan
+		names := map[sidecar.Id]string{world.Nas.Binding.SidecarId: "nas", phoneId: "phone", laptopId: "laptop", tablet.Core().Identity().SidecarId: "tablet"}
+		if winner == phoneId {
+			winnerPlan = phonePlan
+		}
+		if versions != 2 {
+			t.Errorf("two edits of one version left the plan with %d versions", versions)
+		}
+		closing.expect(&caseNetwork{
+			network: world.Network, client: core.ConfigFollower().Client(), community: true, deviceNames: names,
+			files: []*caseRepoFile{
+				{repo: repo, path: home3Plan, versions: []*caseFileWrite{
+					{deviceName: "phone", byteCount: len(plan)}, {deviceName: names[winner], byteCount: len(winnerPlan)}, {deviceName: loserName, byteCount: len(merged)},
+				}},
+				{repo: repo, path: home3PhoneList, versions: []*caseFileWrite{{deviceName: "phone", byteCount: len(phoneList)}}},
+				{repo: repo, path: home3LaptopList, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(laptopList)}}},
+				{repo: repo, path: home3LaptopOnly, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(laptopOnly)}}},
+				{repo: repo, path: home3PhoneOnly, versions: []*caseFileWrite{{deviceName: "phone", byteCount: len(phoneOnly)}}},
+				{repo: repo, path: home3Asleep, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(asleep)}}},
+			},
+			statements: []string{"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "sidecar_admit by nas"},
+		})
+		closing.finish(ctx, t)
+		run.Complete()
+	})
+}
+
+// Both devices say two changes wait for nas, which is away, and neither shows the migration bar.
+func (self *home3Store) checkWaiting(ctx context.Context, t testing.TB, closing *caseClose) {
+	t.Helper()
+	app := self.world.Phone.app
+	status := homeStorageStatus(ctx, t, app)
+	if status.Mode != string(sidecar.StorageModeNetwork) || status.HolderThis || status.Holder != "nas" || status.HolderReachable || status.QueuedCount != 2 ||
+		status.HolderId == nil || status.HolderId.String() != self.world.Nas.Binding.SidecarId.String() || status.MigrationPending || status.MigrationCount != 0 {
+		t.Errorf("with the NAS off the phone's storage screen reads %+v", status)
+	}
+	if queue, err := self.core().EvsClient().QueueStatus(); err != nil || queue.Text != "2 changes waiting for nas" {
+		t.Errorf("with the NAS off the phone's sync status is %+v, %v", queue, err)
+	} else {
+		closing.Screens().Showed("phone", "sync status", queue.Text)
+		closing.Screens().Says("phone", "sync status", "2 changes waiting for nas")
+	}
+	if bar := home3Bar(ctx, t, app); bar.Kind != "none" {
+		t.Errorf("changes that wait for the NAS raise the migration bar %+v", bar)
+	}
+	words, err := self.laptop.run(ctx, "storage", "status")
+	if err != nil || !strings.Contains(words, "On nas, your store indexer.") || !strings.Contains(words, ", offline") ||
+		!strings.Contains(words, "2 changes waiting for nas") || strings.Contains(words, "migrations:") {
+		t.Errorf("with the NAS off ur storage status says %q, %v", words, err)
+	}
+	closing.Screens().Showed("laptop", "storage status", words)
+	closing.Screens().Says("laptop", "storage status", "2 changes waiting for nas")
+}
+
+// Each device's new file is at the store once, and the plan has one of the two edits. The device whose edit landed made
+// it after its list, and its commits keep that order; the other's edit ended as a conflict, as it would online. Answers
+// who won and the plan's count of versions.
+func (self *home3Store) settled(ctx context.Context, t testing.TB) (sidecar.Id, int) {
+	t.Helper()
+	phoneId, laptopId := self.core().Identity().SidecarId, self.laptop.Binding.SidecarId
+	plan := self.history(ctx, t, home3Plan)
+	if len(plan) == 0 {
+		t.Fatal("the plan has no history")
+	}
+	last := plan[len(plan)-1]
+	if last.SignerSidecarId != phoneId && last.SignerSidecarId != laptopId || len(plan) == 1 {
+		t.Fatalf("no edit made with the NAS off landed: %+v", plan)
+	}
+	lists := map[sidecar.Id]string{phoneId: home3PhoneList, laptopId: home3LaptopList}
+	for signerId, path := range lists {
+		rows := self.history(ctx, t, path)
+		if len(rows) != 1 || rows[0].SignerSidecarId != signerId {
+			t.Fatalf("%s landed as %+v", path, rows)
+		}
+		if signerId == last.SignerSidecarId && last.CommitVersion <= rows[0].CommitVersion {
+			t.Errorf("%s was changed first and landed at %d, after the plan at %d", path, rows[0].CommitVersion, last.CommitVersion)
+		}
+	}
+	conflicts := 0
+	if last.SignerSidecarId != phoneId {
+		conflicts = 1
+	}
+	if queue, err := self.core().EvsClient().QueueStatus(); err != nil || queue.Conflicts != conflicts || queue.Refused != 0 {
+		t.Errorf("the phone's changes ended as %+v, %v, with %d in conflict expected", queue, err, conflicts)
+	}
+	return last.SignerSidecarId, len(plan)
+}
+
+// api keeps no log of the network and the hosted services were asked for nothing of it: its devices reached the store
+// over contracts between themselves.
+func (self *home3Store) serversHoldNothing(ctx context.Context, t testing.TB) {
+	t.Helper()
+	world := self.world
+	if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
+		t.Errorf("a network whose store is on a NAS asked the hosted services: %+v", calls)
+	}
+	if calls := world.Ingress.Calls("", "api", "/network/config"); len(calls) != 0 {
+		t.Errorf("a network whose log is on a NAS asked api for it: %+v", calls)
+	}
+	if tip := world.HostedTip(ctx, t); tip != 0 {
+		t.Errorf("api holds a log to %d", tip)
+	}
+	contracts, err := itBridgeRelayedContracts(ctx, server.Id(world.Network.NetworkId))
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct := 0
+	for _, contract := range contracts {
+		if contract.StreamBound {
+			direct++
+		}
+	}
+	if len(contracts) == direct {
+		t.Errorf("none of the devices' %d contracts went through a relay", len(contracts))
+	}
+	t.Logf("the devices reached the store over %d relayed and %d direct contracts", len(contracts)-direct, direct)
+}
+
+// The store world of HOME-3's Also cases: the NAS holds the store, and the laptop and phone use it.
+func openHome3World(t testing.TB) *userVariantWorld {
+	t.Helper()
+	return newUserVariantWorld(t, DefaultUserVariantSettings(userVariantStore))
+}
+
+// HOME-3's "the NAS answers with an older or forked head". Sam puts an old copy of its disk back into the NAS, whose own
+// agent then writes on: neither her laptop nor her phone shows the old version or the forked one, and both apps alarm.
+func TestE2eUserHome3OlderHead(t *testing.T) {
+	run := newUserVariantRun(t, "HOME-3", userVariantStore)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		privacy := newUserVariantPrivacy(t)
+		world := openHome3World(t)
+		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
+		defer cancel()
+		store := newHome3Store(ctx, t, world, run, privacy.Capture.CanaryText("repo name"))
+		app, desktop := world.Phone.app, openHomeDesktop(ctx, t, world.Laptop)
+		alarms := map[string]*atomic.Int64{"phone": {}, "laptop": {}}
+		for name, each := range map[string]*sdk.Sidecar{"phone": app, "laptop": desktop} {
+			subscription := each.AddEventListener(userSdkEventListener(func(event *sdk.SidecarEvent) {
+				if event.Kind == string(sidecar.SidecarEventHeadAlarm) {
+					alarms[name].Add(1)
+				}
+			}))
+			defer subscription.Close()
+		}
+		first, second := privacy.Capture.CanaryText("the first plan")+"\n", privacy.Capture.CanaryText("the second plan")+"\n"
+		store.save(ctx, t, home3Plan, first)
+		base := store.awaitRead(ctx, t, world.Laptop, home3Plan, first)
+
+		// a copy of the NAS's disk, then the plan's next version
+		nas, dir := world.Nas, world.Nas.profile.dir
+		nas.Stop()
+		copied := dir + ".copy"
+		userVariantCleanup(t, func() { os.RemoveAll(copied) })
+		if output, err := exec.CommandContext(ctx, "cp", "-a", dir, copied).CombinedOutput(); err != nil {
+			t.Fatalf("copy the NAS's disk: %v\n%s", err, output)
+		}
+		store.plugIn(ctx, t)
+		if status := store.write(ctx, t, world.Laptop, home3Plan, second, base.Version); status != "written" {
+			t.Fatalf("the laptop's second plan is %s", status)
+		}
+		store.awaitOpen(ctx, t, app, home3Plan, second)
+		if count := alarms["phone"].Load() + alarms["laptop"].Load(); count != 0 {
+			t.Errorf("%d alarms before the old disk is in", count)
+		}
+
+		// the old disk goes in
+		nas.Stop()
+		newer := dir + ".newer"
+		userVariantCleanup(t, func() { os.RemoveAll(newer) })
+		if err := errors.Join(os.Rename(dir, newer), os.Rename(copied, dir)); err != nil {
+			t.Fatal(err)
+		}
+		store.plugIn(ctx, t)
+		if run.Chaos {
+			// the NAS goes away once more with the old disk in it
+			store.unplug(ctx, t)
+			store.plugIn(ctx, t)
+			run.AddFaults(1)
+		}
+		store.refusesHead(ctx, t, "an older head", first)
+		for name, count := range alarms {
+			awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the "+name+"'s alarm of an older head", func(context.Context) (bool, error) {
+				return 0 < count.Load(), nil
+			})
+		}
+
+		// the NAS's own agent writes on from the old version: a second history from there
+		forked := privacy.Capture.CanaryText("the forked plan") + "\n"
+		old, refusal := store.read(ctx, t, nas, home3Plan)
+		if refusal != nil || old.Content != first {
+			t.Fatalf("the NAS with its old disk reads the plan as %+v, %+v", old, refusal)
+		}
+		if status := store.write(ctx, t, nas, home3Plan, forked, old.Version); status != "written" {
+			t.Fatalf("the NAS's own write on its old disk is %s", status)
+		}
+		store.refusesHead(ctx, t, "a forked head", first, forked)
+		if app.Core().EvsClient().QueueCount() != 0 {
+			t.Error("a refused head left a change waiting on the phone")
+		}
+		store.serversHoldNothing(ctx, t)
+		privacy.Check(ctx, t)
+		run.Complete()
+	})
+}
+
+// A fresh read on the phone is refused, not because the NAS is away, and no screen of the phone's or the laptop's shows
+// one of texts.
+func (self *home3Store) refusesHead(ctx context.Context, t testing.TB, what string, texts ...string) {
+	t.Helper()
+	var content strings.Builder
+	var last error
+	repo := self.repo(self.core())
+	defer func() {
+		if t.Failed() {
+			t.Logf("the phone's fresh read of %s answered %q, %v", what, content.String(), last)
+		}
+	}()
+	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the phone to refuse "+what, func(ctx context.Context) (bool, error) {
+		content.Reset()
+		_, last = repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: home3Plan, Fresh: true, NoWait: true}, &content)
+		if last == nil {
+			return false, fmt.Errorf("the phone took %s: %q", what, content.String())
+		}
+		return !errors.Is(last, sidecar.ErrEvsHolderOffline) && !errors.Is(last, sidecar.ErrSocketReset), nil
+	})
+	file := self.open(ctx, t, self.world.Phone.app, home3Plan)
+	read, _ := self.read(ctx, t, self.laptop, home3Plan)
+	for _, text := range texts {
+		if string(file.Data) == text {
+			t.Errorf("the phone shows the plan of %s", what)
+		}
+		if read.Content == text {
+			t.Errorf("the laptop shows the plan of %s", what)
+		}
+	}
+}
+
+// HOME-3's "the NAS's disk fills". Sam caps the store under what it holds, which refuses as a full disk does: new content
+// is refused by name on each device, what is there still opens, and with room again the same change lands once.
+func TestE2eUserHome3StoreFull(t *testing.T) {
+	run := newUserVariantRun(t, "HOME-3", userVariantStore)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		privacy := newUserVariantPrivacy(t)
+		world := openHome3World(t)
+		ctx, cancel := world.World.StepContext(t.Context(), 7*time.Minute)
+		defer cancel()
+		store := newHome3Store(ctx, t, world, run, privacy.Capture.CanaryText("repo name"))
+		app, nas := world.Phone.app, world.Nas
+		plan := privacy.Capture.CanaryText("the plan") + "\n"
+		store.save(ctx, t, home3Plan, plan)
+		store.awaitRead(ctx, t, world.Laptop, home3Plan, plan)
+		storageCap := func(size string, words string) {
+			t.Helper()
+			terminal := nas.Terminal(ctx, t, "storage", "cap", size)
+			terminal.Await("[y/N] ")
+			terminal.Answer("yes")
+			if said := terminal.Finish(); !strings.Contains(said, words) {
+				t.Fatalf("ur storage cap %s says %q", size, said)
+			}
+		}
+		storageCap("1KiB", "capped at 1 KiB")
+		if words, err := nas.run(ctx, "storage", "status"); err != nil || !strings.Contains(words, "Storage full on ") {
+			t.Errorf("the full NAS's storage status says %q, %v", words, err)
+		}
+
+		text := privacy.Capture.CanaryText("what does not fit") + "\n"
+		refused := userDecAnswer(ctx, t, "save on the phone with the NAS full", func(callback sdk.SidecarResultCallback) {
+			app.GetEvs().Write(store.repoId, home3PhoneList, []byte(text), "", callback)
+		})
+		if refused.Ok || refused.Code != "EVS_QUOTA_LIMIT" {
+			t.Errorf("a full store answered the phone %+v", refused)
+		}
+		if refusal, err := callUserStartSelectionMcp(ctx, world.Laptop.s5NativeUr, world.Laptop.dir, "evs_write",
+			map[string]any{"repo": store.repoId.String(), "path": home3LaptopList, "content": text, "base_version": 0}, nil); err != nil || refusal == nil {
+			t.Errorf("a full store answered the laptop %+v, %v", refusal, err)
+		}
+		store.awaitOpen(ctx, t, app, home3Plan, plan)
+		store.awaitRead(ctx, t, world.Laptop, home3Plan, plan)
+		if run.Chaos {
+			// a full store keeps its cap over a restart
+			store.unplug(ctx, t)
+			store.plugIn(ctx, t)
+			run.AddFaults(1)
+			if words, err := nas.run(ctx, "storage", "status"); err != nil || !strings.Contains(words, "Storage full on ") {
+				t.Errorf("the restarted NAS's storage status says %q, %v", words, err)
+			}
+		}
+
+		storageCap("none", "cap lifted")
+		userRecoveryWait(ctx, t, "the phone's list with room again", func() (bool, error) {
+			saved := userDecAnswer(ctx, t, "save on the phone with room again", func(callback sdk.SidecarResultCallback) {
+				app.GetEvs().Write(store.repoId, home3PhoneList, []byte(text), "", callback)
+			})
+			return saved.Ok, fmt.Errorf("it is answered %+v", saved)
+		})
+		store.awaitRead(ctx, t, world.Laptop, home3PhoneList, text)
+		if rows := store.history(ctx, t, home3PhoneList); len(rows) != 1 {
+			t.Errorf("the change refused once landed %d times", len(rows))
+		}
+		store.serversHoldNothing(ctx, t)
+		privacy.Check(ctx, t)
+		run.Complete()
+	})
+}
+
+// HOME-3's "two devices claim the store". A desktop of Sam's makes itself a store indexer too, on a log of its own: her
+// laptop and phone stay with the NAS their signed config names, on over a restart of it, and the claimant gets nothing.
+func TestE2eUserHome3TwoClaimants(t *testing.T) {
+	run := newUserVariantRun(t, "HOME-3", userVariantStore)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		privacy := newUserVariantPrivacy(t)
+		world := openHome3World(t)
+		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
+		defer cancel()
+		store := newHome3Store(ctx, t, world, run, privacy.Capture.CanaryText("repo name"))
+		app, nasId := world.Phone.app, world.Nas.Binding.SidecarId
+		plan := privacy.Capture.CanaryText("the plan") + "\n"
+		store.save(ctx, t, home3Plan, plan)
+
+		claimant := world.openNative(ctx, t, userStore1Desktop)
+		claimant.AwaitStorage(ctx, t, sidecar.StorageModeIsland)
+		terminal := claimant.Terminal(ctx, t, "indexer", "add", "--store")
+		terminal.Await("[y/N] ")
+		terminal.Answer("yes")
+		terminal.Finish()
+		claimant.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
+
+		// both listen for the network's devices now, and the NAS goes away and comes back
+		store.unplug(ctx, t)
+		text := privacy.Capture.CanaryText("saved with only the claimant on") + "\n"
+		if value := store.save(ctx, t, home3PhoneList, text); value != "queued" {
+			t.Errorf("with only the claimant on a change is saved as %q", value)
+		}
+		if status := homeStorageStatus(ctx, t, app); status.HolderReachable || status.QueuedCount != 1 || status.HolderId == nil || status.HolderId.String() != nasId.String() {
+			t.Errorf("with only the claimant on the phone's storage screen reads %+v", status)
+		}
+		store.plugIn(ctx, t)
+		if run.Chaos {
+			store.unplug(ctx, t)
+			store.plugIn(ctx, t)
+			run.AddFaults(1)
+		}
+		store.delivered(ctx, t)
+		store.awaitRead(ctx, t, world.Laptop, home3PhoneList, text)
+		for name, status := range map[string]*sdk.SidecarStorageStatus{
+			"phone": homeStorageStatus(ctx, t, app), "laptop": homeStorageStatus(ctx, t, openHomeDesktop(ctx, t, world.Laptop)),
+		} {
+			if status.HolderId == nil || status.HolderId.String() != nasId.String() || !status.HolderReachable {
+				t.Errorf("beside a second claimant the %s uses the store of %+v", name, status)
+			}
+		}
+		if _, refusal := store.read(ctx, t, claimant, home3Plan); refusal == nil {
+			t.Error("the claimant reads the network's plan")
+		}
+		if row := app.Core().ConfigFollower().Client().VerifiedState().SidecarRow(claimant.Binding.SidecarId); row != nil {
+			t.Errorf("the network's log admits the claimant as %+v", row)
+		}
+		store.serversHoldNothing(ctx, t)
+		privacy.Check(ctx, t)
+		run.Complete()
+	})
+}
+
+// HOME-3's "each show the bar and move over", for a laptop and a phone that kept files before the NAS came. Both must
+// say what waits and where; the moving itself has no part in the product yet.
+func TestE2eUserHome3MovesOver(t *testing.T) {
+	run := newUserVariantRun(t, "HOME-3", userVariantStore)
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("requires stock git")
+	}
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		privacy := newUserVariantPrivacy(t)
+		world := newUserVariantBase(t, home3Settings())
+		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
+		defer cancel()
+		world.SignUp(ctx, t)
+		openHome3Islands(ctx, t, world)
+		journey := &userStore1Journey{world: world, run: run, git: git, tools: userStore1Tools(t, world.binary), author: "Sam", holder: world.Laptop}
+		journey.repoId = journey.makeRepo(ctx, t, world.Laptop, privacy.Capture.CanaryText("the laptop's repo name"))
+		clone := journey.clone(ctx, t, world.Laptop)
+		clone.commit(ctx, t, "notes.txt", privacy.Capture.CanaryText("the laptop's file")+"\n", "Start the notes")
+		clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
+		app := world.Phone.app
+		phoneRepoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
+			app.GetEvs().CreateRepo("general", privacy.Capture.CanaryText("the phone's repo name"), false, callback)
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		note := privacy.Capture.CanaryText("the phone's note") + "\n"
+		userVariantResult(ctx, t, "write a note", func(callback sdk.SidecarResultCallback) {
+			app.GetEvs().Write(phoneRepoId, "note.txt", []byte(note), "", callback)
+		})
+		if bar := home3Bar(ctx, t, app); bar.Kind != "none" {
+			t.Errorf("a phone with no store indexer shows the bar %+v", bar)
+		}
+
+		designateHome3Nas(ctx, t, world)
+		world.JoinNative(ctx, t, world.Laptop)
+		joinHome3Phone(ctx, t, world)
+		awaitPassiveVaultT3(t, ctx, "the phone's migration bar", func(ctx context.Context) (bool, error) {
+			return home3Bar(ctx, t, app).Kind == "waiting", nil
+		})
+		if bar := home3Bar(ctx, t, app); bar.RepoCount != 1 || bar.DestinationName == "" {
+			t.Errorf("the phone's bar for one repo reads %+v", bar)
+		}
+		if words, err := world.Laptop.run(ctx, "storage", "status"); err != nil || !strings.Contains(words, "migrations: 1, the newest pending") {
+			t.Errorf("the laptop's storage status for one repo reads %q, %v", words, err)
+		}
+		migrations := homeAnswer(ctx, t, "the phone's migrations", func(callback connect.ApiCallback[*sdk.SidecarMigrationList]) {
+			app.Storage().Migrations().List(callback)
+		})
+		if migrations.Len() != 1 || migrations.Get(0).Repos.Len() != 1 || migrations.Get(0).Repos.Get(0).RepoId.String() != phoneRepoId.String() ||
+			!slices.Contains([]string{"pending", "clash"}, migrations.Get(0).State) {
+			t.Fatalf("the phone lists %d migrations", migrations.Len())
+		}
+		store := &home3Store{world: world, run: run, laptop: world.Laptop, repoId: phoneRepoId}
+		store.serversHoldNothing(ctx, t)
+		privacy.Check(ctx, t)
+		t.Skip("moving an island's files into the network store is not built: a phone's app answers every migration act UNAVAILABLE " +
+			"(sdk/sidecar_storage_migrations.go, sidecarStorageMigrationActsNotBuilt), a Sidecar's own engine has no merge access " +
+			"(sidecar/storage_migrate.go, StorageMigrations sets no MergeAccess), and the island is not kept open as the source after the join " +
+			"(sidecar/storage_migrate_designate.go). The bar on both devices was checked before this line")
+	})
+}

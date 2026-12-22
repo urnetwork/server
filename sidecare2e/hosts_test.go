@@ -198,9 +198,11 @@ type e2eCredentials struct {
 	ticketKeyFile []byte
 	// smtpedge's X-UR-Ref keys (smtpedge-x-ur-ref.yml).
 	xUrRefKeys []*smtpedgeservice.SmtpXUrRefKey
-	// The dns API's bearer digests (internal-verify.yml), over the edge's bearer (internal-dnsedge.yml).
-	dnsBearer string
-	dnsAuth   dnsservice.DnsInternalAuth
+	// The dns API's bearer digests (internal-verify.yml), over the edge's bearer (internal-dnsedge.yml) and the site
+	// monitor's (internal-monitor.yml).
+	dnsBearer        string
+	dnsMonitorBearer string
+	dnsAuth          dnsservice.DnsInternalAuth
 	// The dns root's KSK, the edge's ZSK (dns-zsk.private), and the window the KSK signed over both, which the API
 	// releases.
 	dnsKskRecord *dns.DNSKEY
@@ -249,8 +251,10 @@ func newE2eCredentials(t testing.TB, settings *e2eHostsSettings, now time.Time) 
 	self.xUrRefKeys = []*smtpedgeservice.SmtpXUrRefKey{{KeyId: 1, Key: random(32)}}
 
 	self.dnsBearer = base64.RawURLEncoding.EncodeToString(random(32))
-	digest := sha256.Sum256([]byte(self.dnsBearer))
-	self.dnsAuth, err = dnsservice.NewDnsInternalVerifier([]byte("dnsedge-1: {class: dnsedge, sha256: [" + hex.EncodeToString(digest[:]) + "]}\n"))
+	self.dnsMonitorBearer = base64.RawURLEncoding.EncodeToString(random(32))
+	digest, monitorDigest := sha256.Sum256([]byte(self.dnsBearer)), sha256.Sum256([]byte(self.dnsMonitorBearer))
+	self.dnsAuth, err = dnsservice.NewDnsInternalVerifier([]byte("dnsedge-1: {class: dnsedge, sha256: [" + hex.EncodeToString(digest[:]) + "]}\n" +
+		"monitor: {class: monitor, sha256: [" + hex.EncodeToString(monitorDigest[:]) + "]}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
