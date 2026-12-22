@@ -153,7 +153,6 @@ func TestX402SellsThe256GibPack(t *testing.T) {
 // is touched: it never reaches a Stripe price.
 func TestCardRefusesThe256GibPack(t *testing.T) {
 	skipWithoutProYml(t)
-	cryptoTestHasAuthMethod(t, true)
 	cryptoTestResetLimiters()
 
 	for _, uiMode := range []string{"", StripeUiModeHosted, StripeUiModeEmbedded} {
@@ -196,7 +195,6 @@ func TestCryptoRefusesThe256GibPack(t *testing.T) {
 		model.CryptoAssetXmr: newFakeCryptoWallet(model.CryptoAssetXmr),
 		model.CryptoAssetZec: newFakeCryptoWallet(model.CryptoAssetZec),
 	})
-	cryptoTestHasAuthMethod(t, true)
 	clientSession := solanaTestPaymentSession(server.NewId())
 
 	assets := []string{model.CryptoAssetUsdcSolana, model.CryptoAssetXmr, model.CryptoAssetZec}

@@ -1751,13 +1751,6 @@ func X402SettleInlineUpgrade(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 
-	// nothing is verified or settled for a guest network
-	// (purchase_guest_guard.go)
-	if err := X402RefuseGuest(clientSession); err != nil {
-		writeX402PurchaseError(w, err)
-		return false
-	}
-
 	result, err := X402Purchase(
 		clientSession.Ctx,
 		clientSession.ByJwt.NetworkId,
@@ -2344,13 +2337,6 @@ func x402AuthenticatedPurchase(w http.ResponseWriter, r *http.Request, clientSes
 			return
 		}
 		WriteX402PaymentRequired(w, x402WithAgentDiscovery(terms, purchase.SkuId))
-		return
-	}
-
-	// nothing is verified or settled for a guest network
-	// (purchase_guest_guard.go)
-	if err := X402RefuseGuest(clientSession); err != nil {
-		writeX402PurchaseError(w, err)
 		return
 	}
 

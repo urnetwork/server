@@ -219,11 +219,8 @@ func PayDataCheckout(
 	networkNameArg := strings.TrimSpace(args.NetworkName)
 	if networkNameArg != "" {
 		networkId, storedName := model.FindNetworkByName(clientSession.Ctx, networkNameArg)
-		if networkId == nil {
+		if networkId == nil || expiringDestination(clientSession.Ctx, *networkId) {
 			return payDataCheckoutError(PurchaseErrorCodeNetworkNotFound, fmt.Sprintf("No network named %s", networkNameArg)), nil
-		}
-		if refuseGuestDestination(clientSession.Ctx, *networkId) {
-			return payDataCheckoutError(PurchaseErrorCodeGuestSignInRequired, purchaseGuestNetworkMessage), nil
 		}
 		target.NetworkId = networkId
 		target.NetworkName = storedName

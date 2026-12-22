@@ -101,7 +101,6 @@ func newStripePurchaseLimitTestNetwork(t testing.TB, ctx context.Context, name s
 func TestStripeCheckoutRefusesANetworkPastItsPurchaseStarts(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		cryptoTestHasAuthMethod(t, true)
 		api := newStripePurchaseLimitTestApi(t)
 		clientSession := newStripeCardHoldTestNetwork(t, ctx, "purchaselimit", "198.51.100.150:40001")
 

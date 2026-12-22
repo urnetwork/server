@@ -267,8 +267,8 @@ func TestGiftGammaOrderLifecycle(t *testing.T) {
 	})
 }
 
-// A guest network may buy gifts with Gamma, since the codes are the delivery,
-// though it may not buy a Gamma plan.
+// A guest network may buy a plan and gifts with Gamma, as with every other way to
+// pay (purchase_guest.go).
 func TestGiftGammaGuestNetworkMayBuy(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -279,7 +279,9 @@ func TestGiftGammaGuestNetworkMayBuy(t *testing.T) {
 		guest := newPurchaseGuestDbNetwork(t, ctx)
 
 		plan := gammaDbIntent(t, guest.clientSession, &CreateGammaPaymentIntentArgs{Plan: model.SolanaPlanYearly})
-		connect.AssertEqual(t, plan.Error.Code, PurchaseErrorCodeGuestSignInRequired)
+		if plan.Error != nil {
+			t.Fatalf("a guest's Gamma plan was refused: %+v", plan.Error)
+		}
 
 		gift := giftGammaTestIntent(t, guest.clientSession, giftGammaTestArgs(2, model.GiftDeliveryMe))
 		if gift.Error != nil {
