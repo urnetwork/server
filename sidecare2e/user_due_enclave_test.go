@@ -105,7 +105,10 @@ func (self *due27System) serve(t testing.TB, settings *sidecar.HarnessSettings) 
 func runDue27Build(t *testing.T, zone string, checks func(ctx context.Context, t testing.TB, build *due27Build, secret string), files func(secret string) map[string]string) {
 	t.Helper()
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: due26Models()})
+		models := due26Models()
+		// Room for the enclave's whole tool set: the small one has no shell.
+		models[0].ContextWindow = 256 * 1024
+		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: models})
 		if err != nil {
 			t.Fatal(err)
 		}
