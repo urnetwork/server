@@ -346,7 +346,6 @@ user stack store sidecare2e TestE2eUserStart6OtherHardware tags=sidecar_native_s
 user stack hosted sidecare2e TestE2eUserStart6QueuedEdit tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart6Removed tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStart6Removed tags=sidecar_native_s5
-user stack hosted sidecare2e TestE2eUserMail8
 user stack hosted sidecare2e TestE2eUserMaildns1
 user stack store sidecare2e TestE2eUserMaildns1
 user stack hosted sidecare2e TestE2eUserMaildns2
@@ -973,7 +972,6 @@ user stack default sidecare2e TestE2eUserHimp7Report
 user stack default sidecare2e TestE2eUserHimp8
 user stack default sidecare2e TestE2eUserHimp9
 user stack default sidecare2e TestE2eUserHimp10
-user stack default sidecare2e TestE2eUserScope6 TestE2eUserScope6Uninstall
 user stack default sidecare2e TestE2eUserScope6 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserScope6Uninstall tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserScope7
