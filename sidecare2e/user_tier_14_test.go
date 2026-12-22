@@ -3,14 +3,19 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
@@ -25,23 +30,57 @@ import (
 // What both harnesses tell the person, word for word (§48.15).
 const tier14Fix = "Your compute balance ran out. Compute Pro adds 15 compute credits each month: open sidecar, or run `ur compute plan`."
 
-// A recorded harness: it sends the request it is given to the base URL with the key its environment holds, as the
-// harness does, and prints the answer's status and body.
-const tier14Harness = `import json, os, sys, urllib.error, urllib.request
-request = json.load(open(sys.argv[1]))
-headers = dict(request["headers"])
-key = os.environ["UR_GATEWAY_KEY"]
-headers["Authorization"] = "Bearer " + key
-headers["x-api-key"] = key
-call = urllib.request.Request(os.environ["UR_GATEWAY_BASE_URL"].removesuffix("/v1") + request["path"],
-    data=json.dumps(request["body"]).encode(), headers=headers, method="POST")
-try:
-    answer = urllib.request.urlopen(call, timeout=60)
-    status, body = answer.status, answer.read()
-except urllib.error.HTTPError as refused:
-    status, body = refused.code, refused.read()
-json.dump({"status": status, "body": body.decode()}, sys.stdout)
-`
+// Set in the environment of the harness stand-in alone, naming the recorded request it sends.
+const tier14HarnessEnv = "UR_TIER14_HARNESS_REQUEST"
+
+// Takes the process over before the test flags parse, since ur gateway run starts it as a harness.
+func init() {
+	if path := os.Getenv(tier14HarnessEnv); path != "" {
+		if err := sendTier14Request(path); err != nil {
+			fmt.Fprintln(os.Stderr, "harness stand-in:", err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+}
+
+// Sends one recorded request to the gateway ur gateway run named, with the key it gave, and prints the answer.
+func sendTier14Request(path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var recorded struct {
+		Path    string            `json:"path"`
+		Headers map[string]string `json:"headers"`
+		Body    json.RawMessage   `json:"body"`
+	}
+	if err := json.Unmarshal(data, &recorded); err != nil {
+		return err
+	}
+	base := strings.TrimSuffix(os.Getenv(sidecar.GatewayRunBaseUrlVariable), "/v1")
+	call, err := http.NewRequest(http.MethodPost, base+recorded.Path, bytes.NewReader(recorded.Body))
+	if err != nil {
+		return err
+	}
+	for name, value := range recorded.Headers {
+		call.Header.Set(name, value)
+	}
+	key := os.Getenv(sidecar.GatewayRunKeyVariable)
+	call.Header.Set("Authorization", "Bearer "+key)
+	call.Header.Set("x-api-key", key)
+	client := &http.Client{Transport: &http.Transport{}, Timeout: time.Minute}
+	answer, err := client.Do(call)
+	if err != nil {
+		return err
+	}
+	defer answer.Body.Close()
+	body, err := io.ReadAll(answer.Body)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(&tier14Answer{Status: answer.StatusCode, Body: string(body)})
+}
 
 // The pinned recordings of harness, the current version's.
 func tier14Transcript(t *testing.T, harness string, file string) (*conformance.Transcript, *conformance.TranscriptRequest, string) {
@@ -130,10 +169,6 @@ func TestE2eUserTier14(t *testing.T) {
 
 		// (1) both harnesses ask for a remote model through ur gateway run
 		cli := newUserGatewayCli(t, ctx, executable, dana.device.Sidecar(), dana.Router)
-		script := filepath.Join(cli.home, "recorded_harness.py")
-		if err := os.WriteFile(script, []byte(tier14Harness), 0o600); err != nil {
-			t.Fatal(err)
-		}
 		for index, harness := range []struct {
 			name string
 			kind string
@@ -147,7 +182,7 @@ func TestE2eUserTier14(t *testing.T) {
 			if err := os.WriteFile(request, requests[harness.name], 0o600); err != nil {
 				t.Fatal(err)
 			}
-			answer := cli.runTier14Harness(t, ctx, harness.name, script, request)
+			answer := cli.runTier14Harness(t, ctx, harness.name, request)
 			var refusal struct {
 				Error struct {
 					Type    string `json:"type"`
@@ -205,9 +240,14 @@ type tier14Answer struct {
 }
 
 // Runs one recorded harness under ur gateway run.
-func (self *userGatewayCli) runTier14Harness(t testing.TB, ctx context.Context, harness string, script string, request string) *tier14Answer {
+func (self *userGatewayCli) runTier14Harness(t testing.TB, ctx context.Context, harness string, request string) *tier14Answer {
 	t.Helper()
-	cmd := self.command(ctx, self.executable, "gateway", "run", harness, "--", "/usr/bin/env", "python3", script, request)
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := self.command(ctx, self.executable, "gateway", "run", harness, "--", binary)
+	cmd.Env = append(slices.Clone(cmd.Env), tier14HarnessEnv+"="+request)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	output, err := cmd.Output()

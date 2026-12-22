@@ -132,6 +132,8 @@ type userPolicySurfaces struct {
 	runner       *userCiRunner
 	runnerCli    *userGatewayCli
 	runnerDevice *sidecar.EnrolledDirectInferTest
+
+	closes []func()
 }
 
 // Opens Ana's terminal, and Cleo's app, gateway and agent beside the terminal
@@ -144,6 +146,12 @@ func openUserPolicySurfaces(t testing.TB, ctx context.Context, world *directComp
 		world: world, team: team, ana: ana, cleo: cleo, device: device,
 		anaCli: newUserModelPolicyCli(t, ctx, executable, ana.Sidecar(), userPolicyAclMethods()...),
 	}
+	opened := false
+	defer func() {
+		if !opened {
+			surfaces.close()
+		}
+	}()
 
 	// The desktop app attaches to the daemon Cleo's terminal uses.
 	native, err := running.Harness()
@@ -158,7 +166,7 @@ func openUserPolicySurfaces(t testing.TB, ctx context.Context, world *directComp
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(surfaces.app.Close)
+	surfaces.closes = append(surfaces.closes, surfaces.app.Close)
 	surfaces.appView, err = surfaces.app.NewHarness("{}")
 	if err != nil {
 		t.Fatal(err)
@@ -178,14 +186,14 @@ func openUserPolicySurfaces(t testing.TB, ctx context.Context, world *directComp
 	gateway := sidecar.NewGatewayServer(&sidecar.GatewayServerArgs{
 		StateDirectory: t.TempDir(), Settings: ports, Clock: world.clock, Processes: processes,
 	})
-	t.Cleanup(gateway.Close)
+	surfaces.closes = append(surfaces.closes, gateway.Close)
 	gateway.SetHosts(hosts)
 	gateway.SetRunBinder(mcp.NewMcpServer(nil, mcpSettings).Binder().GatewayRunBinder())
 	fronts := gateway.MountFronts(&sidecar.GatewayFrontsArgs{Recorder: sidecar.NewGatewayCallRecorder(&sidecar.GatewayCallRecorderArgs{Hosts: hosts})})
-	t.Cleanup(fronts.Close)
+	surfaces.closes = append(surfaces.closes, fronts.Close)
 	_, token := mintGatewaySession(t, ctx, gateway, processes, "cleo-editor")
 	transport := &http.Transport{}
-	t.Cleanup(transport.CloseIdleConnections)
+	surfaces.closes = append(surfaces.closes, transport.CloseIdleConnections)
 	surfaces.client = &http.Client{Transport: transport}
 	surfaces.gateway = &gatewaySessionRequest{
 		url:   "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(gateway.Status().Port)),
@@ -196,11 +204,11 @@ func openUserPolicySurfaces(t testing.TB, ctx context.Context, world *directComp
 	if err != nil {
 		t.Fatalf("connect Cleo's agent: %v", err)
 	}
-	t.Cleanup(closeAgent)
+	surfaces.closes = append(surfaces.closes, closeAgent)
 	surfaces.agent = agent
 
 	runner, link, _, _, stop := enrollUserModelRunner(t, ctx, world, team, executable)
-	t.Cleanup(stop)
+	surfaces.closes = append(surfaces.closes, stop)
 	_, surfaces.runnerDevice = installUserModelRunnerPolicy(t, ctx, world, runner.core, &http.Client{Transport: link}, nil, world.clock)
 	if err := runner.daemon.AddSidecar(runner.core.Identity().NetworkId, runner.core); err != nil {
 		t.Fatal(err)
@@ -215,7 +223,15 @@ func openUserPolicySurfaces(t testing.TB, ctx context.Context, world *directComp
 		"HOME=" + runner.dir, "XDG_RUNTIME_DIR=" + runner.dir, "XDG_CONFIG_HOME=" + runner.dir,
 		"XDG_STATE_HOME=" + runner.dir, "UR_INSTANCE=ci", "TERM=dumb",
 	}}
+	opened = true
 	return surfaces
+}
+
+// The runner hands its lease back while the world still serves it.
+func (self *userPolicySurfaces) close() {
+	for _, closeOne := range slices.Backward(self.closes) {
+		closeOne()
+	}
 }
 
 func userGatewayCliEnv(t testing.TB, cli *userGatewayCli, name string) string {
@@ -397,6 +413,18 @@ func (self *userPolicySurfaces) checkReach(t testing.TB, ctx context.Context, wa
 			(answer.Data.GrantId != "") != allowed || !allowed && answer.Data.Reason != "no_grant" {
 			t.Fatalf("Cleo's agent asked whether it may %s %s: %s, want %t", action, userPolicySocket, encoded, allowed)
 		}
+	}
+}
+
+// Cleo's agent was started outside ur, so while a rule keeps it from the remote
+// models its tools read nothing either, and it is told the rule and what to run.
+func (self *userPolicySurfaces) checkAgentRefused(t testing.TB, ctx context.Context, rule string) {
+	t.Helper()
+	reply, err := self.agent.CallTool(ctx, &mcpclient.CallToolParams{
+		Name: "acl_check", Arguments: map[string]any{"action": "dial", "resource": userPolicySocket},
+	})
+	if err == nil || !strings.Contains(err.Error(), string(sidecar.InferErrorModelRefused)+": "+rule) || !strings.Contains(err.Error(), "Start it with ur claude") {
+		t.Fatalf("Cleo's agent under %q: %+v, %v", rule, reply, err)
 	}
 }
 

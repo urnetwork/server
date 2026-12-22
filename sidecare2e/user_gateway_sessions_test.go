@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -46,10 +47,20 @@ type userGateSession struct {
 	name    string
 	harness string
 	// Sends prompt, not waiting for the answer.
-	start func(prompt string) func() *userGateHarnessReply
+	start func(prompt string) *userGateHarnessWait
 	read  func(reply *userGateHarnessReply) *userGateResponseAnswer
 
 	answers []*userGateResponseAnswer
+}
+
+// Gives every direct model the same window. An open call reserves its provider's costliest worst case in its agent's day,
+// so beside a model of a million-token window three open calls of one harness would hold its whole starting budget.
+func narrowUserGateWindows(answer *protocol.InferCatalogAnswer) {
+	for _, model := range answer.Models {
+		if model.Kind == protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_DIRECT {
+			model.ContextWindow = userGateWindow
+		}
+	}
 }
 
 // The answers one prompt gets from the provider, each held until release and different from every other.
@@ -84,16 +95,12 @@ func newUserGateBurst(t testing.TB, desk *userGateDesk, prompt string, count int
 	return burst
 }
 
-// Waits until count of the answers are under way at once.
-func (self *userGateBurst) awaitTaken(ctx context.Context, count int) {
+// Waits until one answer for each of calls is under way at once.
+func (self *userGateBurst) awaitTaken(ctx context.Context, calls ...*userGateHarnessWait) {
 	self.t.Helper()
-	for self.taken < count {
-		select {
-		case <-self.reached:
-			self.taken++
-		case <-ctx.Done():
-			self.t.Fatalf("%d of %d identical requests reached the provider: %v", self.taken, count, ctx.Err())
-		}
+	for self.taken < len(calls) {
+		awaitUserGateTaken(self.t, ctx, self.reached, fmt.Sprintf("identical request %d of %d to reach the provider", self.taken+1, len(calls)), calls...)
+		self.taken++
 	}
 }
 
@@ -133,7 +140,7 @@ func checkUserGateLimitedUse(t testing.TB, desk *userGateDesk, harnesses map[str
 		t.Fatal(err)
 	}
 	for _, session := range []*userGateSession{sessions[1], sessions[4]} {
-		session.start(prompt)().refused(t, http.StatusForbidden, string(sidecar.InferErrorServiceModel))
+		session.start(prompt).reply().refused(t, http.StatusForbidden, string(sidecar.InferErrorServiceModel))
 	}
 	if err := desk.local.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: prompt}, Text: []string{"Kept on the laptop."},
 		Usage: &sidecar.InferUsage{InputTokens: 12, OutputTokens: 4}}); err != nil {

@@ -154,16 +154,26 @@ func (self *userImportRoomWorld) openImports(ctx context.Context, t testing.TB) 
 	self.chooseModels(ctx, t)
 	self.enclaves.paidLot(ctx, self.desk.core.Identity().NetworkId, 20*computeLedgerCredit)
 	self.sponsor = self.enclaves.newSponsor(ctx, self.desk.device, nil, self.desk.record, self.phoneRecord, self.desk.gate)
-	// the phone lists its person's enclaves; no room serves the Harness's channel, so one that is dialed does not answer
-	remove, err := self.phone.app.Core().InstallSshRoster(refuseUserImportRoomDial, refuseUserImportRoomDial, nil)
-	if err != nil {
-		t.Fatalf("open the phone's harness list: %v", err)
-	}
-	t.Cleanup(remove)
+	self.awaitPhoneHarnesses(ctx, t)
 }
 
-func refuseUserImportRoomDial(context.Context, sidecar.Id, sidecar.Id) (net.Conn, error) {
-	return nil, errors.New("no room serves the Harness's channel here")
+// Waits until the phone's app lists its person's enclaves beside their devices. The app binds that list itself, in the
+// background once it has paired; no room serves the Harness's channel, so an enclave it lists does not answer.
+func (self *userImportRoomWorld) awaitPhoneHarnesses(ctx context.Context, t testing.TB) {
+	t.Helper()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		list, err := self.phone.app.Core().RemoteHarnessList(ctx)
+		if err == nil && !slices.Contains(list.NotBuilt, "enclaves") {
+			return
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			t.Fatalf("the phone's app never listed enclaves: %+v, %v", list, err)
+		}
+	}
 }
 
 // The broker with its enclave routes, over the direct fixture's catalog, whose one TEE model the review picks.
@@ -302,6 +312,7 @@ func (self *userImportRoomWorld) newGitHost(t testing.TB) {
 		t.Fatal(err)
 	}
 	t.Cleanup(self.git.Close)
+	owners := map[string]bool{}
 	for _, name := range self.settings.Packs {
 		pack, err := computetest.NewFakePack(name, &computetest.FakePackArgs{Markers: self.markers})
 		if err != nil {
@@ -309,7 +320,12 @@ func (self *userImportRoomWorld) newGitHost(t testing.TB) {
 		}
 		owner, repo, _ := strings.Cut(pack.Repo, "/")
 		files, modes := pack.Files.GitFiles()
-		if err := errors.Join(self.git.AddAccount(&computetest.FakeGitAccountArgs{Login: owner}),
+		// two packs of one owner share its account
+		var account error
+		if !owners[owner] {
+			owners[owner], account = true, self.git.AddAccount(&computetest.FakeGitAccountArgs{Login: owner})
+		}
+		if err := errors.Join(account,
 			self.git.AddRepository(t.Context(), &computetest.FakeGitRepositoryArgs{Owner: owner, Name: repo, Files: files, Modes: modes, CreatedAt: time.Now().UTC().AddDate(0, 0, -7)})); err != nil {
 			t.Fatal(err)
 		}

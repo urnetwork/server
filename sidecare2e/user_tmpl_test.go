@@ -304,7 +304,10 @@ func TestE2eUserTmpl16(t *testing.T) {
 		if _, err := build.ConfigFollower().Client().WaitFor(ctx, network.Owner().Follower().Client().Pin().GetVersion()); err != nil {
 			t.Fatal(err)
 		}
-		userProgramWriter(ctx, t, network.Owner())
+		// a session's claim is the device's own signed write, so the build machine needs its writer as much as the laptop
+		for _, device := range network.Clients {
+			userProgramWriter(ctx, t, device)
+		}
 		userProgramHarness(t, laptop, model)
 		if err := build.SetInferLocalEngine(model); err != nil {
 			t.Fatal(err)
