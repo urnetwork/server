@@ -231,8 +231,15 @@ func openPay3WalletLocalHarness(ctx context.Context, t testing.TB, device *sidec
 	grace := userBotFileTurn{
 		prompt: "Save this rehearsal reminder in my checklist.",
 		answer: "I saved the rehearsal reminder.",
-		steps: []userBotFileStep{{id: "write-checklist", name: "write",
-			args: map[string]any{"path": name, "content": note}, result: "Successfully wrote to " + name}},
+		// A strong run files its work plan before its first write (QD-2024).
+		steps: []userBotFileStep{
+			{id: "plan-checklist", name: sidecar.AgentToolWorkPlan, result: "Work plan updated.", args: map[string]any{
+				"goal": "Save the rehearsal reminder", "done": "The checklist holds the reminder", "first_pass": []string{"save"},
+				"deadline": "propose", "estimate": 5, "steps": []map[string]any{
+					{"id": "save", "title": "Save the reminder", "state": "doing", "estimate": 5, "makes": []string{"checklist"}},
+				}}},
+			{id: "write-checklist", name: "write", args: map[string]any{"path": name, "content": note}, result: "Successfully wrote to " + name},
+		},
 	}
 	suspended := userBotFileTurn{
 		prompt: "Open my saved rehearsal checklist.",
@@ -254,7 +261,7 @@ func openPay3WalletLocalHarness(ctx context.Context, t testing.TB, device *sidec
 	workspace := t.TempDir()
 	harness.SetHost(userBotFileWorkspace(workspace))
 	agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{
-		Name: "pay3-local-checklist", Model: computetest.ScriptedModelDefaultName, Tools: []string{"read", "write"},
+		Name: "pay3-local-checklist", Model: computetest.ScriptedModelDefaultName, Tools: []string{sidecar.AgentToolWorkPlan, "read", "write"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -287,9 +294,10 @@ func openPay3WalletLocalHarness(ctx context.Context, t testing.TB, device *sidec
 		}
 		observed := checkUserBotFileEvents(stepCtx, t, events, turn.steps, turn.answer, true)
 		userBot4Idle(stepCtx, t, agent)
-		if observed.answer != turn.answer || observed.tools[0].text != turn.steps[0].result ||
-			len(model.Calls()) != before+2 {
-			t.Fatalf("local work in wallet state %s did not complete its exact answer, tool result and two local calls", state)
+		last := len(turn.steps) - 1
+		if observed.answer != turn.answer || observed.tools[last].text != turn.steps[last].result ||
+			len(model.Calls()) != before+len(turn.steps)+1 {
+			t.Fatalf("local work in wallet state %s did not complete its exact answer, tool results and local calls", state)
 		}
 		data, err := os.ReadFile(filepath.Join(checkUserBotFileWorkspace(t, workspace, true), name))
 		if err != nil || string(data) != note {

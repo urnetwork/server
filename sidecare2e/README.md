@@ -66,7 +66,7 @@ closing.finish(ctx, t)                                 // last, while the device
 | `privacy` | Every canary of the world's capture, in all encodings, over the blocks' and api's traffic, the stores, Redis, pushes, metrics and logs | `capture.CanaryText(kind)` for text it makes, `closing.Plant(capture, kind, text)` for its own words. A canary no device showed fails; `UnshownKindReasons` names one that no surface can show |
 | `metadata` | The object layouts and Redis key families against `metadata_list.yml` | A family no row names by its key goes in `defaultCaseRedisFamilies` (`case_close_redis_test.go`) with the row that covers it in words, the platform file that had it before Sidecar, or the open question. The static schema half runs on the Mac, `TestSchemaGuard` in `sidecartest` |
 | `once` | The sources it names with `Effects().Read` | `Did`, `Refused` and `Undid` for each effect by its key |
-| `money` | `closing.transferLedger(networks...)`, or a ledger of its own | One line a cause: `Moves`, `MovesNothing`, `DrawsAtLeast` |
+| `money` | `closing.transferLedger(networks...)`, read once the blocks have stopped and settled what they held on a lease, or a ledger of its own | One line a cause: `Moves`, `MovesNothing`, `DrawsAtLeast` |
 | `record` | `closing.authorityRecord(name, client, names)`, each statement's chain and signature worked out again | `Holds(kind, "by "+device)` for every statement, in the log's order |
 | `screen` | What the devices showed | `Showed` or `Reads`, then `Says`, or `SaysError` for the words and the next step |
 | `surprises` | Every device's error lines and events, an sdk app's once its opener has called `hearCaseApp`, the services' error lines, and the alarm metrics | `Surprises().Expect(reason, kind, pattern, min, max)` for one the case causes. One that never comes fails too |
@@ -90,23 +90,34 @@ A case on whole networks says most of this with one `closing.expect(&caseNetwork
 
 `newCaseWorldClock(t, closing)` is one clock for a world: real time and an offset, so 72 hours or 30 days pass by the step while TLS and tokens keep real time. `runSequencer` gives it to the authorization log and its recovery windows, `runGraceWorker` runs the downgrade grace pass at each of its hours, and `Every` adds another worker. `advanceTo` runs each pass at its own time on the way. `runDevices` gives it to the devices, whose proofs api judges at real time, so a device's clock can be stepped by less than a minute. `Skewed` is one part whose clock is wrong. Postgres' `now()` does not move: a case that needs a row in the past writes it there.
 
-## Redis process restart
+## Hosted, store and island worlds
 
-Run this selector on its own on Linux. Set `redis_fixture` to the absolute physical path of a fresh fixture directory owned by the worker with mode 0700. Set `redis_owner` to the unique label value used when provisioning that fixture. Use 1–64 ASCII letters, digits, dashes, or underscores, starting with a letter or digit.
+`newUserVariantWorld` opens Dana's network as `SIDECAR_E2E_VARIANT` names it, with the same handles on each, so one test body serves a case's three variants. `user_variant_proof_test.go` is the smallest one, and START-1 on `island`, START-2 on `store` and STORE-1 on both are the models.
 
-The fixture supplies private PostgreSQL, MinIO, and coordinator Redis on loopback port 56379. Put the full IDs in `anchor.cid` and `redis.cid`. Name those containers `<redis_owner>-net` and `<redis_owner>-redis` and label both `urnetwork.sidecar-integration=<redis_owner>`. Use Docker's `none` network for the anchor and share its network namespace with the store containers. The supervisor checks the full IDs, label, names, namespace, Redis image and port configuration.
-
-On the host, start `sidecare2e/compute_redis_process_restart.sh "$redis_fixture" "$redis_owner"` with access to local Docker and namespace inspection. After `$redis_fixture/redis-restart/supervisor-ready` appears, run the following from the checkout inside the fixture's loopback-only namespace with the private `test-env.sh` environment. Run Go under the fixture owner's unprivileged identity with no access to the Docker socket.
-
-```sh
-export SIDECAR_LEDGER_REDIS_RESTART_DIR="$redis_fixture/redis-restart"
-export WARP_TEST_ENV_FAIL_FAST=1
-go test -mod=readonly -count=1 -p 1 -timeout 10m \
-  -tags sidecar_e2e,sidecar_pending,sidecar_localstack,sidecar_redis_restart_diagnostics \
-  -run '^TestE2eComputeLedgerAfterRedisProcessRestart$' ./sidecare2e
+```go
+variant := userVariantOfEnv(t, userVariantHosted, userVariantStore, userVariantIsland) // the variants the case serves
+settings := DefaultUserVariantSettings(variant)
+settings.Configure = append(settings.Configure, closing.join) // the shared close
+world := newUserVariantWorld(t, settings)                     // or newUserVariantMailWorld, newUserVariantRecoveryWorld
 ```
 
-After Go exits, publish an atomic copy of `supervisor-ready` as `runner-finished` in the same directory, even if Go fails. Wait for the supervisor to exit before base fixture teardown. It owns the dedicated ledger Redis on port 56401, waits for the test to witness the outage, records both Redis process identities, and removes its container. A passing run requires both successful exits and the test's `verified` marker. The fixture uses fresh Redis sockets and synthetic inference outcomes at the ledger controller.
+| Variant | The network | Who holds its store |
+| --- | --- | --- |
+| `hosted` | on a compute plan | evs and gkm. `Owner` is its first device |
+| `store` | Community | `Nas`, a stock `ur daemon` designated with `ur indexer add --store`. The laptop and the phone join it by its safety number |
+| `island` | Community | the one device a case opens, the phone by default. `settings.Phone` and `settings.Laptop` choose. Two devices are two islands |
+
+`Phone` is an sdk app, `Laptop` and `Nas` are stock `ur` processes. `run`, `Terminal`, `Stop`, `Start` and `AwaitStorage` drive a `ur` device. `newUserVariantBase` stops before the sign-up, for a case that watches it: `SignUp`, `OpenDevices`, `NewPhone` with `StandPhone`, `NewNative` with `LoginNative`, `AddNative`, `AddPhone`, and `OpenNasIsland` with `DesignateNas` make each later step. `Grant`, `FileStatement`, `SaveHead` and `NameDevice` write to the network's log from the phone wherever that log is.
+
+Every device reaches the services through `Ingress`, at the origins of the host table built into it. `Calls` lists what a device asked, `AddFault` answers or loses the calls it matches and counts each, `SetOffline` cuts a device, and `CutAfter` cuts it in the middle of a transfer. On `store` and `island` a case ends by showing that evs and gkm were asked nothing and that `HostedTip` is 0.
+
+`newUserVariantRun` reads the seed and chaos of a scheduled row and logs its receipt at `Complete`. `newUserVariantPrivacy` plants canaries and looks for them where the services and the logs could show them. A row needs `tags=sidecar_native_s5`, and its test a `host-table` row in `container/needs.tsv`: the binaries carry the host table of `testdata/store5`, whose names the hosts file has on loopback.
+
+## Redis process restart
+
+`TestE2eComputeLedgerAfterRedisProcessRestart` needs the extra tag `sidecar_redis_restart_diagnostics` and a namespace with only loopback up. It starts a second `redis-server` on loopback port 56401 for the ledger, stops that process once PostgreSQL holds both outstanding states, sees a fresh connection refused, and starts another. The new process must have its own process and run ids and hold no key, and the coordinator Redis on 56379 must stay the same process throughout.
+
+The test takes `redis-server` from the PATH or the end-to-end image. Set `SIDECAR_LEDGER_REDIS_SERVER` to its command, words split at spaces, to use another. Without one the test reports `not run`. It uses fresh Redis sockets and synthetic inference outcomes at the ledger controller.
 
 ## STORE-5 private replay
 
