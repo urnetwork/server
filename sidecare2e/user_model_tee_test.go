@@ -202,13 +202,17 @@ func checkUserModelTeeAttestation(t testing.TB, surface string, attestation, exp
 
 // Offers a normally signed replacement policy and its current ticket. The
 // provider's removal is visible even if the unsigned catalog still lists it.
-func withdrawUserModelTeePolicy(t testing.TB, world *directComputeWorld, device *computetest.FakePolicyDevice, clock sidecar.Clock) {
+func withdrawUserModelTeePolicy(t testing.TB, world *directComputeWorld, device *computetest.FakePolicyDevice, clock sidecar.Clock,
+	version uint64, edit func(policy *sidecar.ComputePolicy)) {
 	t.Helper()
-	policy := world.fakePolicy.NewPolicy(2)
+	policy := world.fakePolicy.NewPolicy(version)
 	policy.Direct.Providers = []*sidecar.ComputePolicyDirect{world.provider.PolicyDirect()}
 	policy.Providers = slices.DeleteFunc(policy.Providers, func(provider *sidecar.ComputePolicyProvider) bool {
 		return provider.Id == userTeeProvider
 	})
+	if edit != nil {
+		edit(policy)
+	}
 	signed, err := world.fakePolicy.Sign(policy, computetest.FakePolicySignerPolicy)
 	if err != nil {
 		t.Fatal(err)
@@ -228,6 +232,7 @@ func withdrawUserModelTeePolicy(t testing.TB, world *directComputeWorld, device 
 // QD-1653 gives each independent run its own salt. The same member's
 // devices have separate keepers, even when given the same run id.
 func TestE2eUserModel4MemberCacheSalt(t *testing.T) {
+	reportUserCase(t, "MODEL-4", "default")
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()

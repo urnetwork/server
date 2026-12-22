@@ -22,7 +22,8 @@ import (
 // would rewrite are findings the install records and deletes nothing for, a pull request sees them as notes, and once
 // Dana applies go fix's own rewrite a second run has nothing to change. No finder is an OpenRewrite recipe.
 func TestE2eUserTmpl14Finders(t *testing.T) {
-	runTmplCi(t, "TMPL-14 finders", func(ctx context.Context, t testing.TB, world *tmplCiWorld) {
+	private := map[string]string{"export": "legacyCart", "function": "traceHook", "source": "runtime/trace.hook"}
+	runTmplCi(t, "TMPL-14 finders", private, func(ctx context.Context, t testing.TB, world *tmplCiWorld) {
 		shell := world.shell()
 		sources := map[string]map[string]string{
 			"web": {

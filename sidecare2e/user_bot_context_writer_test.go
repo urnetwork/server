@@ -18,6 +18,7 @@ import (
 // it, reads as untrusted in what she is shown before she continues, and taints the run that continues it, while its
 // text reaches her model whole.
 func TestE2eUserBot4OtherWriter(t *testing.T) {
+	reportUserCase(t, "BOT-4", "hosted")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		machineModel := newUserBot4Model(t, false, userBot4Turn(bot4DeskModel, bot4FirstPrompt, bot4FirstAnswer))
 		deskModel := newUserBot4Model(t, false, userBot4Turn(bot4DeskModel, bot4SecondPrompt, bot4SecondAnswer))

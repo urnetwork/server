@@ -51,7 +51,7 @@ func TestE2eUserModel4ScriptedTeeSelection(t *testing.T) {
 		}
 		fixture.checkRecord(t, entries[0], &runId)
 
-		withdrawUserModelTeePolicy(t, fixture.world, fixture.policy, fixture.clock)
+		withdrawUserModelTeePolicy(t, fixture.world, fixture.policy, fixture.clock, 2, nil)
 		fixture.requireCliRefusal(t, ctx, userPolicyTee, sidecar.InferErrorModelRefused, userModel4Unlisted)
 		checkUserModel4EvidenceTrace(t, path, 1, computeservice.ErrComputeNotOffered, nil)
 		after := fixture.readCalls(t, ctx)
