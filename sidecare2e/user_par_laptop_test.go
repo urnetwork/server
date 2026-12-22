@@ -587,9 +587,15 @@ func (self *userParAgent) finish(t testing.TB) {
 	}
 }
 
-// Sends the person's prompt from the app and answers where in the feed its turn begins.
+// Sends the person's prompt from the app once the agent is idle, and answers where in the feed its turn begins. A turn's
+// record is still leaving when agent_settled comes, and until it has, the Harness refuses a prompt as a running agent's.
 func (self *userParAgent) prompt(t testing.TB, text string) int {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(self.feed.ctx, self.feed.settings.ShownTimeout)
+	defer cancel()
+	if err := self.WaitForIdle(ctx); err != nil {
+		t.Fatalf("%s's last turn did not end: %v", self.Name(), err)
+	}
 	from := len(self.feed.shown())
 	if err := self.machine.view.Prompt(self.id, text); err != nil {
 		t.Fatalf("prompt %s from the app: %v", self.Name(), err)
