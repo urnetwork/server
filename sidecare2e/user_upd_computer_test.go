@@ -255,9 +255,9 @@ func updAwaitRestart(ctx context.Context, t testing.TB, on *userOffComputer, per
 	}
 }
 
-// Lets time pass until a person's daemon has restarted by itself, and holds that it did so for the new release at its
-// first idle minute, counted from quiet, just before its last session ended. Each stretch passes at once but for the seconds
-// around the minute, so a daemon that restarts too early is seen to.
+// Lets time pass until a person's daemon has restarted by itself, and holds that it did so for the new release and not
+// before its idle minute, counted from quiet, just before its last session ended. A stretch passes at once, and then the
+// daemon has the time to act on it, so one that restarts too early is caught.
 func updIdleRestart(ctx context.Context, t testing.TB, on *userOffComputer, person string, before string, quiet time.Time) {
 	t.Helper()
 	const (
