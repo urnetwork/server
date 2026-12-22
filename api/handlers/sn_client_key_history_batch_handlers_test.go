@@ -246,3 +246,48 @@ func TestSnClientKeyHistoryBatchSharesExactActiveAdmissionWithSingleton(t *testi
 		}
 	})
 }
+
+// The members header selects the reader's contract at the real handler. A
+// batch naming another client's child is refused whole (404) for a reader that
+// did not ask for every member form, or that names a version this handler does
+// not know, as before the header existed. For one that asks, the child is one
+// member, so the request goes on to the operator authority, which is not
+// configured here (503).
+func TestSnClientKeyObservationsMembersHeaderSelectsTheContract(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		_, identity := snAttemptUploadTestIdentity(tb)
+		controller.SetStConfig(&controller.StConfig{Enabled: true, ChainId: 945, ContractAddress: [20]byte{2}, AttemptUploadBudget: snClientKeyErrorTextBudget()})
+		tb.Cleanup(func() { controller.SetStConfig(nil) })
+		networkId, userId, parent, child := server.NewId(), server.NewId(), server.NewId(), server.NewId()
+		model.Testing_CreateNetwork(tb.Context(), networkId, "key-members-"+networkId.String(), userId)
+		model.Testing_CreateDevice(tb.Context(), networkId, server.NewId(), parent, "device", "test")
+		model.Testing_CreateDevice(tb.Context(), networkId, server.NewId(), child, "window", "test")
+		server.Tx(tb.Context(), func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(tb.Context(), `UPDATE network_client SET source_client_id = $2 WHERE client_id = $1`, child, parent))
+		})
+		body, err := json.Marshal(protocol.ClientKeyObservationBatchRequest{MaximumResponseBytes: protocol.MaxClientKeyObservationBatchResponseBytes, Requests: []protocol.ClientKeyObservationRequest{{ClientID: [16]byte(child), ValidatorHotkey: [32]byte{1}, NativeBlock: 101, NativeHash: [32]byte{2}, NativeEpoch: 3, DecisionBoundary: protocol.ClientKeyEffectiveBoundary{Epoch: 4, Block: 100, Hash: [32]byte{5}}, Nonce: [32]byte{6}}}})
+		if err != nil {
+			tb.Fatal(err)
+		}
+		for _, reader := range []struct {
+			members []string
+			status  int
+		}{
+			{members: nil, status: http.StatusNotFound},
+			{members: []string{"v0"}, status: http.StatusNotFound},
+			{members: []string{protocol.ClientKeyObservationMembersV1, protocol.ClientKeyObservationMembersV1}, status: http.StatusNotFound},
+			{members: []string{protocol.ClientKeyObservationMembersV1}, status: http.StatusServiceUnavailable},
+		} {
+			request := snAttemptUploadTestRequest(tb, identity.Testing_Sign(), "metadata", body)
+			request.URL.Path = "/sn/client-key/observations"
+			for _, value := range reader.members {
+				request.Header.Add(protocol.ClientKeyObservationMembersHeader, value)
+			}
+			response := &snClientKeyBatchTestRecorder{snAttemptUploadRecorder: snAttemptUploadTestRecorder()}
+			SnClientKeyObservations(response, request)
+			if response.Code != reader.status {
+				tb.Fatalf("members header %q was answered %d, not %d: %s", reader.members, response.Code, reader.status, response.Body.String())
+			}
+		}
+	})
+}
