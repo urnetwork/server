@@ -30,10 +30,12 @@ const (
 	userBot12Weak  = "weak"
 	userBot12Gains = "weak-gains"
 
-	userBot12Site  = "market.example"
-	userBot12Page  = "/prices"
-	userBot12Path  = "harness/memory.json"
-	userBot12Sales = "Apples: 120 crates."
+	userBot12Site = "market.example"
+	userBot12Page = "/prices"
+	userBot12Path = "harness/memory.json"
+	// at most how many windows the one page's fetch opens
+	userBot12Windows = 8
+	userBot12Sales   = "Apples: 120 crates."
 	// what the cheap model says of its own work, which is nobody's memory
 	userBot12Summary = "Lesson for next time: always round the totals up."
 	// the checks of a week's report
@@ -439,8 +441,15 @@ func (self *userBot12Dana) checkOther(ctx context.Context, t testing.TB) {
 
 // BOT-12's three steps with its Holds and Also lines.
 func TestE2eUserBot12(t *testing.T) {
+	closing := newUserParDeskClose(t, "BOT-12", "default", &userParDeskReads{
+		Once: "the models' script holds each turn to one request, and a turn left over fails the desk (withUserParDesk); the case counts each " +
+			"run's entries (userBot12Dana.checkEntry)",
+		Money:  "the models run on Dana's own machines and the world has no broker, so nothing can be charged",
+		Record: "Dana's second device opens the signed run an entry names and finds her prompt there (userBot12Dana.checkSource)",
+		Screen: "each step compares the memory in Settings on the laptop and on the phone with what the run left",
+	})
 	var public *userPublicNet
-	args := &userParDeskArgs{Who: "dana", Models: userBot12Models(), Team: true, World: func(settings *WorldSettings) {
+	args := &userParDeskArgs{Who: "dana", Close: closing, Models: userBot12Models(), Team: true, World: func(settings *WorldSettings) {
 		public = newUserPublicNet(t, nil)
 		public.addSite(userBot12Site, netip.MustParseAddr("203.0.113.62"), map[string]*computetest.FakeWebPage{
 			userBot12Page: userTool2Page(`<!doctype html><html lang="en"><title>Prices</title><p>Apples cost 2.10 a kilo.</p></html>`),
@@ -450,6 +459,7 @@ func TestE2eUserBot12(t *testing.T) {
 	withUserParDesk(t, "BOT-12", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		public.start(ctx, desk.world)
 		defer public.close()
+		public.expectWindowEnds(closing.caseClose, userBot12Windows)
 		public.awaitPolicy(ctx, desk.laptop.core)
 		phone, err := desk.team.phone.app.NewHarness(`{}`)
 		if err != nil {
