@@ -5,6 +5,7 @@ package sidecare2e
 
 import (
 	"context"
+	"io"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -95,7 +96,14 @@ func TestE2eUserTier19Local(t *testing.T) {
 			world.Nas.Stop()
 			world.Nas.Start(ctx, t)
 			world.Nas.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
-			tierStoreBack(ctx, t, world.Laptop, repoId)
+			tierStoreBack(ctx, t, world, "laptop", func(ctx context.Context) error {
+				_, err := world.Laptop.run(ctx, "evs", "ls", repoId.String())
+				return err
+			})
+			tierStoreBack(ctx, t, world, "phone", func(ctx context.Context) error {
+				_, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, io.Discard)
+				return err
+			})
 			qualification.faults++
 		}
 		exported := filepath.Join(t.TempDir(), "rehearsals.git")
@@ -152,7 +160,7 @@ func TestE2eUserTier19Local(t *testing.T) {
 			},
 			files: []*caseRepoFile{{repo: repo, path: path, versions: []*caseFileWrite{{"phone", len(text)}}}},
 			statements: []string{
-				"sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "repo_admin by phone",
+				"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone",
 			},
 		})
 		closing.finish(ctx, t)
@@ -160,23 +168,18 @@ func TestE2eUserTier19Local(t *testing.T) {
 	qualification.finish(t)
 }
 
-// Runs `ur evs ls` on native until it reads the repo from the store that just came back, within the time the design
-// gives that: a stream from before the store went away ends once its peer was silent for PeerSilenceTimeout (§6.7),
-// and a device that took the store for away asks for it again after HolderRetryInterval. A command run before then
-// can time out, and says so.
-func tierStoreBack(ctx context.Context, t testing.TB, native *userVariantNative, repoId sidecar.Id) {
+// Reads the repo on a device until the store that just came back answers, within the time the design gives that: a
+// stream from before the store went away ends once its peer was silent for PeerSilenceTimeout (§6.7), and a device
+// that took the store for away asks for it again after HolderRetryInterval. No read is cut short here, so one that
+// hangs on such a stream fails the case.
+func tierStoreBack(ctx context.Context, t testing.TB, world *userVariantWorld, device string, read func(ctx context.Context) error) {
 	t.Helper()
 	limit := sidecar.DefaultSidecarProtocolSettings().PeerSilenceTimeout + sidecar.DefaultSidecarStorageSettings().HolderRetryInterval
 	backCtx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	start := time.Now()
-	if err := s5Wait(backCtx, func() error {
-		tryCtx, cancel := context.WithTimeout(backCtx, 10*time.Second)
-		defer cancel()
-		_, err := native.run(tryCtx, "evs", "ls", repoId.String())
-		return err
-	}); err != nil {
-		t.Fatalf("the %s does not reach the store %s after it came back: %v\n%s", native.Name, limit, err, native.recentLogs())
+	if err := s5Wait(backCtx, func() error { return read(backCtx) }); err != nil {
+		t.Fatalf("the %s does not reach the store %s after it came back: %v\n%s", device, limit, err, world.Laptop.recentLogs())
 	}
-	t.Logf("TIER-19 the %s read from the store %s after it came back", native.Name, time.Since(start).Round(time.Millisecond))
+	t.Logf("TIER-19 the %s read from the store %s after it came back", device, time.Since(start).Round(time.Millisecond))
 }

@@ -297,9 +297,10 @@ func TestE2eUserDue21(t *testing.T) {
 		}
 		// Dana sits at her laptop. From build1 she has a session open on each of
 		// the other two, so its Harness counts all three.
-		app := newDueHostView(t, "laptop", laptop.openDesk(ctx, t, "due21-laptop").app)
+		seated := laptop.openDesk(ctx, t, "due21-laptop")
+		seated.skipReview(ctx, t)
+		app := newDueHostView(t, "laptop", seated.app)
 		app.registerKey(t)
-		app.skipReview(t)
 		app.manage(t, build1)
 		desk := build1.openDesk(ctx, t, "due21")
 		seat := newDueHostView(t, "build1", desk.app)
@@ -463,14 +464,18 @@ func TestE2eUserDue21(t *testing.T) {
 		self.pass(ctx, t, helperWait, "the wait for its helper")
 		state, _, _ = shell.state()
 		for i := range docs {
-			stops := 0
+			starts, stops := 0, 0
 			for _, command := range state.Commands {
-				if command.Killed && command.Line == doc(i) {
-					stops++
+				if command.Line == doc(i) {
+					starts++
+					if command.Killed {
+						stops++
+					}
 				}
 			}
-			if name := fmt.Sprintf("docs-%02d", i); state.Ended[name] != 1 || state.Begun[name] != 1+stops {
-				t.Fatalf("%s began %d times, was stopped %d times and ended %d times", name, state.Begun[name], stops, state.Ended[name])
+			// One stopped as it started never said that it began.
+			if name := fmt.Sprintf("docs-%02d", i); state.Ended[name] != 1 || starts != 1+stops || state.Begun[name] < 1 || state.Begun[name] > starts {
+				t.Errorf("%s was started %d times, began %d times, was stopped %d times and ended %d times", name, starts, state.Begun[name], stops, state.Ended[name])
 			}
 		}
 

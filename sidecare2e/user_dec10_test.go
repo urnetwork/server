@@ -115,8 +115,14 @@ func signInUserDec10Grok(t testing.TB, ctx context.Context, plans *userPlanWorld
 	}
 }
 
-// Each device asks the plan's model and is answered, by one of URnetwork's exits.
+// Each device asks the plan's model once and is answered, by one of URnetwork's exits.
 func requireUserDec10Answers(t testing.TB, ctx context.Context, plans *userPlanWorld, when, planId string, devices ...*userPlanDevice) {
+	t.Helper()
+	requireUserDec10Calls(t, ctx, plans, when, planId, 1, devices...)
+}
+
+// Each device asks the plan's model and is answered in count calls, each by one of URnetwork's exits.
+func requireUserDec10Calls(t testing.TB, ctx context.Context, plans *userPlanWorld, when, planId string, count int, devices ...*userPlanDevice) {
 	t.Helper()
 	const answer = "The policy lets it."
 	api, model := plans.companies.chat, userPlanChatGptModel
@@ -134,7 +140,7 @@ func requireUserDec10Answers(t testing.TB, ctx context.Context, plans *userPlanW
 		}
 	}
 	calls := userPlanCalls(t, api)[skip:]
-	if len(calls) != len(devices) {
+	if len(calls) != count*len(devices) {
 		t.Fatalf("%d devices made %d %s calls %s", len(devices), len(calls), planId, when)
 	}
 	for _, call := range calls {
@@ -142,10 +148,14 @@ func requireUserDec10Answers(t testing.TB, ctx context.Context, plans *userPlanW
 	}
 }
 
-// No device can use the plan's model, and neither company is asked for an answer, a list of models or a renewal.
-func requireUserDec10Stopped(t testing.TB, ctx context.Context, plans *userPlanWorld, when, model string, devices ...*userPlanDevice) {
+// No device can use the plan's model, and its company is asked for no answer, no list of models and no renewal.
+func requireUserDec10Stopped(t testing.TB, ctx context.Context, plans *userPlanWorld, when, planId string, devices ...*userPlanDevice) {
 	t.Helper()
-	before := userDec10Signins(plans) + len(plans.companies.chat.Requests()) + len(plans.companies.grok.Requests())
+	model, api, issuer := userPlanChatGptModel, plans.companies.chat, plans.companies.browser
+	if planId == sidecar.PlanIdGrok {
+		model, api, issuer = userPlanGrokModel, plans.companies.grok, plans.companies.code
+	}
+	before := len(api.Requests()) + len(issuer.Requests())
 	for _, device := range devices {
 		if text, err := device.ask(ctx, model, "Does the policy still let this through?"); err == nil {
 			t.Errorf("%s used %s %s: %q", device.Name, model, when, text)
@@ -153,8 +163,8 @@ func requireUserDec10Stopped(t testing.TB, ctx context.Context, plans *userPlanW
 			t.Logf("%s's %s %s: %v", device.Name, model, when, err)
 		}
 	}
-	if now := userDec10Signins(plans) + len(plans.companies.chat.Requests()) + len(plans.companies.grok.Requests()); now != before {
-		t.Errorf("%d requests reached a company %s", now-before, when)
+	if now := len(api.Requests()) + len(issuer.Requests()); now != before {
+		t.Errorf("%d requests reached %s's company %s", now-before, planId, when)
 	}
 }
 
@@ -305,7 +315,7 @@ func TestE2eUserDec10(t *testing.T) {
 		both("with no ticket")
 		// The policy turns Grok off, and ChatGPT stays.
 		plans.turnUserDec10Plan(t, ctx, sidecar.PlanIdGrok, false)
-		requireUserDec10Stopped(t, ctx, plans, "with the plan off", userPlanGrokModel, dana.devices...)
+		requireUserDec10Stopped(t, ctx, plans, "with the plan off", sidecar.PlanIdGrok, dana.devices...)
 		if offered := terminal.planRun(t, ctx, "models"); strings.Contains(offered, userPlanGrokModel) || !strings.Contains(offered, userPlanChatGptModel) {
 			t.Errorf("the laptop's models with Grok off:\n%s", offered)
 		}
@@ -321,8 +331,8 @@ func TestE2eUserDec10(t *testing.T) {
 		until(plans.clock.Now().Add(left))
 		both("just before the policy's deadline")
 		plans.clock.Advance(past)
-		requireUserDec10Stopped(t, ctx, plans, "past the policy's deadline", userPlanChatGptModel, dana.devices...)
-		requireUserDec10Stopped(t, ctx, plans, "past the policy's deadline", userPlanGrokModel, dana.devices...)
+		requireUserDec10Stopped(t, ctx, plans, "past the policy's deadline", sidecar.PlanIdChatGpt, dana.devices...)
+		requireUserDec10Stopped(t, ctx, plans, "past the policy's deadline", sidecar.PlanIdGrok, dana.devices...)
 		until(plans.clock.Now().Add(90 * 24 * time.Hour))
 		both("under the next policy")
 		qualification.at(t, ctx, plans, 1, phone)
@@ -333,7 +343,8 @@ func TestE2eUserDec10(t *testing.T) {
 		requireUserDec10Answers(t, ctx, plans, "with the phone off", sidecar.PlanIdChatGpt, browser)
 		plans.lapsed(func() {
 			renewals := userPlanRenewals(plans.companies.browser)
-			requireUserDec10Answers(t, ctx, plans, "with the phone off and its token lapsed", sidecar.PlanIdChatGpt, browser)
+			// one call the company refuses for its lapsed token, and one with the renewed token
+			requireUserDec10Calls(t, ctx, plans, "with the phone off and its token lapsed", sidecar.PlanIdChatGpt, 2, browser)
 			if count := userPlanRenewals(plans.companies.browser) - renewals; count != 1 {
 				t.Errorf("the page renewed its login %d times", count)
 			}

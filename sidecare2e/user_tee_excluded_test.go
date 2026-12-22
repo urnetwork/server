@@ -57,11 +57,17 @@ func (self *userTeeWorld) listOffers(ctx context.Context, offers []*userTeeOffer
 	self.relistOffers(ctx, offers)
 }
 
+// Lists offers as a build does, each with its interactive tier.
 func (self *userTeeWorld) relistOffers(ctx context.Context, offers []*userTeeOffer) {
 	self.t.Helper()
 	self.editCatalog(ctx, func(answer *protocol.InferCatalogAnswer) {
 		for _, offer := range offers {
-			answer.Models = append(answer.Models, self.listedModel(offer.model, offer.region))
+			row := self.listedModel(offer.model, offer.region)
+			row.Tiers = []*protocol.InferCatalogTier{{
+				Name: "interactive", InputNanoUsdPerMillion: row.InputNanoUsdPerMillion, OutputNanoUsdPerMillion: row.OutputNanoUsdPerMillion,
+				CachedInputNanoUsdPerMillion: row.CachedInputNanoUsdPerMillion,
+			}}
+			answer.Models = append(answer.Models, row)
 		}
 	})
 }
