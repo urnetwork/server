@@ -113,26 +113,38 @@ type safeDesk struct {
 	sparecli *userGatewayCli
 	harness  *sdk.SidecarHarness
 	events   *safeDeskEvents
-	clock    *safeDeskClock
-	mailbox  *worldSmokeMailbox
+	// see safeDeskClock
+	limitsClock *safeDeskClock
+	mailbox     *worldSmokeMailbox
 	// what the network's ACL document was saved with
 	compute string
 	grants  []string
 }
 
-// The laptop's and the spare computer's clock: real time and what the test moved it on by, for §27.8's minute and day.
+// The clock the laptop counts §27.8's minute and day by: from noon of the day the test began, since a test that began
+// before midnight would count two days, on with real time and with what the test moved it by. It is the limits' alone.
+// A device whose whole clock jumps gives up its sessions (QD-2094), and the services refuse what one ahead signs.
 type safeDeskClock struct {
 	sidecar.RealClock
-	offset atomic.Int64
+	startTime time.Time
+	noon      time.Time
+	offset    atomic.Int64
+}
+
+func newSafeDeskClock() *safeDeskClock {
+	clock := &safeDeskClock{}
+	clock.startTime = clock.RealClock.Now()
+	clock.noon = clock.startTime.UTC().Truncate(24 * time.Hour).Add(12 * time.Hour)
+	return clock
 }
 
 func (self *safeDeskClock) Now() time.Time {
-	return self.RealClock.Now().Add(time.Duration(self.offset.Load()))
+	return self.noon.Add(self.RealClock.Now().Sub(self.startTime) + time.Duration(self.offset.Load()))
 }
 
-// Moves Dana's computers' clock on by a minute, past the approvals of the minute before.
+// Moves the limits on by a minute, past the approvals of the minute before.
 func (self *safeDesk) nextMinute() {
-	self.clock.offset.Add(int64(time.Minute))
+	self.limitsClock.offset.Add(int64(time.Minute))
 }
 
 // Runs a test at a desk of its own.
@@ -173,7 +185,7 @@ func withSafeDesk(t *testing.T, args *safeDeskArgs, run func(t testing.TB, ctx c
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), settings.StepTimeout)
 		defer cancel()
-		desk := &safeDesk{settings: settings, world: world, model: model, outside: newWorldOutside(t, nil), clock: &safeDeskClock{},
+		desk := &safeDesk{settings: settings, world: world, model: model, outside: newWorldOutside(t, nil), limitsClock: newSafeDeskClock(),
 			compute: args.Compute, grants: args.Grants}
 		desk.enroll(ctx, t, args, space)
 		defer desk.phone.close(t)
@@ -208,7 +220,6 @@ func (self *safeDesk) enroll(ctx context.Context, t testing.TB, args *safeDeskAr
 	}
 	network, err := self.world.AddNetwork(ctx, args.Name, deviceCount, func(_ string, settings *sidecar.SidecarSettings) {
 		settings.Attest.FetchBaseUrls = nil
-		settings.Clock = self.clock
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -592,6 +603,7 @@ func (self *safeDesk) installCheck(ctx context.Context, t testing.TB) {
 	if err := self.laptop.Sidecar().SetSafetyClassifierHost(check); err != nil {
 		t.Fatal(err)
 	}
+	sidecar.UseSafetyLimitsClockForTest(t, check.component, self.limitsClock)
 	self.check = check
 }
 
