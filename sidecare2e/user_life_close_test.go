@@ -148,6 +148,10 @@ func runUserLife4HostedDeauthorization(t *testing.T, withSignedExport bool, qual
 		t.Log("LIFE-4 preserved the Team's seat count, balance and audit chain head after the last-Owner refusal")
 		readUserLife4File(ctx, t, teamRepo, teamPath, teamContent)
 
+		// since entry 23 a hosted store takes a compute plan, which Sam's own account pays for until he closes it
+		if err := sidecart3.GrantComputePlan(ctx, sam.PersonalNetworkId, 30*24*time.Hour); err != nil {
+			t.Fatalf("put Sam's own network on a compute plan: %v", err)
+		}
 		personal, err := world.T3().AddNetworkOf(ctx, &sidecart3.T3NetworkOf{
 			Name: "life-close-sam", NetworkId: sam.PersonalNetworkId, OwnerUserId: sam.UserId,
 			OwnerMemberId: sidecar.Id(sam.UserId), Root: sam.PersonalRoot,

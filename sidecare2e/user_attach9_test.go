@@ -100,7 +100,6 @@ func openUserAttach9Ledger(ctx context.Context, t testing.TB, desk *userAttachDe
 			t.Fatalf("%s follows the team's record: %v", device.Name, err)
 		}
 	}
-	awaitUserFlKeys(t, ctx, desk.dana.devices, repoId)
 	return ledger
 }
 

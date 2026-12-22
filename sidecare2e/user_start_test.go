@@ -30,13 +30,15 @@ func TestE2eUserStart1(t *testing.T) {
 type userStart1SignupMailbox struct {
 	networkName string
 	address     string
-	codes       chan string
+	// what Dana signs in with again on another device
+	password string
+	codes    chan string
 }
 
 func newUserStart1SignupMailbox(t testing.TB) *userStart1SignupMailbox {
 	t.Helper()
 	name := "dana" + strings.ReplaceAll(server.NewId().String(), "-", "")[:12]
-	mailbox := &userStart1SignupMailbox{networkName: name, address: name + "@signup.example", codes: make(chan string, 1)}
+	mailbox := &userStart1SignupMailbox{networkName: name, address: name + "@signup.example", password: "Da3!" + rand.Text(), codes: make(chan string, 1)}
 	previous := controller.GetAWSMessageSender()
 	controller.SetMessageSender(mailbox)
 	t.Cleanup(func() { controller.SetMessageSender(previous) })
@@ -65,7 +67,7 @@ func signUpUserStart1(ctx context.Context, t testing.TB, world *World, space *sd
 	signupCallback, signupResults := connect.NewBlockingApiCallback[*sdk.NetworkCreateResult](ctx)
 	api.NetworkCreate(&sdk.NetworkCreateArgs{
 		UserName: "Dana", NetworkName: mailbox.networkName, UserAuth: mailbox.address,
-		Password: "Da3!" + rand.Text(), Terms: true, VerifyOtpNumeric: true, ProductUpdatesOptOut: true,
+		Password: mailbox.password, Terms: true, VerifyOtpNumeric: true, ProductUpdatesOptOut: true,
 	}, signupCallback)
 	var signup *sdk.NetworkCreateResult
 	select {

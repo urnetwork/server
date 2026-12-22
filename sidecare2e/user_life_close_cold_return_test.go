@@ -57,6 +57,10 @@ func TestE2eUserLife4HostedColdReturnAfterDelete(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// since entry 23 a hosted store takes a compute plan, which Sam's own account pays for until he closes it
+		if err := sidecart3.GrantComputePlan(ctx, person.PersonalNetworkId, 30*24*time.Hour); err != nil {
+			t.Fatalf("put Sam's own network on a compute plan: %v", err)
+		}
 		network, err := world.T3().AddNetworkOf(ctx, &sidecart3.T3NetworkOf{
 			Name: person.Name, NetworkId: person.PersonalNetworkId, OwnerUserId: person.UserId,
 			OwnerMemberId: sidecar.Id(person.UserId), Root: person.PersonalRoot,
