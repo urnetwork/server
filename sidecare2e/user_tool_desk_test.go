@@ -326,6 +326,17 @@ func (self *userToolStation) script(turns ...*computetest.ScriptedTurn) {
 	}
 }
 
+// The turns of a prompt that changes something. A strong model files what it understood before its first write
+// (DESIGN-COMPUTE §35.6, QD-2024), so the agent's first turn does.
+func userToolPlanned(t testing.TB, turns ...*computetest.ScriptedTurn) []*computetest.ScriptedTurn {
+	t.Helper()
+	first := turns[0]
+	id := "plan-" + first.ToolCalls[0].Id
+	plan := &computetest.ScriptedTurn{Match: first.Match, ToolCalls: []*computetest.ScriptedToolCall{userParPlan(t, id, first.Match.UserText)}}
+	first.Match = &computetest.ScriptedMatch{ToolCallId: id, ToolResultText: "Work plan updated."}
+	return append([]*computetest.ScriptedTurn{plan}, turns...)
+}
+
 // Sends the person's prompt in the app and reads the turn it starts.
 func (self *userToolStation) prompt(ctx context.Context, agent sidecar.HarnessAgent, text string) *userToolTurn {
 	self.t.Helper()

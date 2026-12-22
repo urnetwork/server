@@ -149,8 +149,9 @@ func runUserTool2(t *testing.T, qualification *userToolQualification) {
 			// the page is one part between the markers; what follows is the Harness's own, such as the turn's meter
 			page := last.Parts[0].Text
 			own := strings.TrimPrefix(last.Text(), page)
-			if !strings.HasPrefix(page, sidecar.HarnessUntrustedBegin+" (from the web page at "+userTool2Host+")\n") ||
-				!strings.HasSuffix(page, "\n"+sidecar.HarnessUntrustedEnd) ||
+			if !strings.HasPrefix(page, sidecar.HarnessUntrustedBegin+" (from tool "+sidecar.WebFetchToolName+")\n") ||
+				!strings.HasSuffix(page, "\n"+sidecar.HarnessUntrustedEnd) || strings.Count(page, sidecar.HarnessUntrustedEnd) != 1 ||
+				!strings.Contains(page, " (from the web page at "+userTool2Host+")\n") ||
 				strings.Contains(own, "observatory") || strings.Contains(own, userTool2Origin) {
 				t.Fatalf("the model did not read %s between the untrusted markers:\n%s\nthen %q", id, page, own)
 			}
