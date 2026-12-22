@@ -242,8 +242,8 @@ func userParBash(id, command, more string) *computetest.ScriptedToolCall {
 func TestE2eUserPar6(t *testing.T) {
 	run := parStockRunFor(t, "PAR-6")
 	settings := defaultParStackSettings()
-	// forty children beside four other runs
-	settings.Timeout = 8 * time.Minute
+	// forty children beside four other runs, which a busy host takes over seven minutes for, inside 10.3's ten
+	settings.Timeout = 9*time.Minute + 30*time.Second
 	clock := newParClock()
 	settings.Laptop = parHarnessClock(clock)
 	withParStack(t, settings, func(t testing.TB, ctx context.Context, stack *parStack) {
