@@ -207,7 +207,7 @@ func withUserBot7Stack(t *testing.T, run func(testing.TB, context.Context, *user
 
 // Keep the same enrollment and vault proof when a fixture needs several
 // distinct model families in the approved local release manifest.
-func withUserBotLocalModels(t *testing.T, models []*sidecar.InferManifestModel, run func(testing.TB, context.Context, *userBot7Stack)) {
+func withUserBotLocalModels(t *testing.T, models []*sidecar.InferManifestModel, run func(testing.TB, context.Context, *userBot7Stack), configure ...func(*WorldSettings)) {
 	t.Helper()
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -216,7 +216,7 @@ func withUserBotLocalModels(t *testing.T, models []*sidecar.InferManifestModel, 
 			t.Fatal(err)
 		}
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, configure...)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)

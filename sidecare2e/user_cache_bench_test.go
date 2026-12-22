@@ -154,7 +154,7 @@ func TestE2eUserCache5(t *testing.T) {
 		if first.TaskPlacement != userPolicyTee {
 			t.Fatalf("Dana's first run is placed on %q, want %s at the bench's rates %v", first.TaskPlacement, userPolicyTee, rates)
 		}
-		userCache5RequirePicker(t, first, changes, rates)
+		userCache5RequirePicker(t, dana, changes, rates)
 
 		// on that seller her run reads nothing from the cache, so her own share says otherwise for the next one
 		usage := dana.run(t, ctx, first.TaskPlacement, 3, true)
@@ -324,8 +324,9 @@ func userCache5RequireReport(t testing.TB, model string, report *harnessbench.Ca
 }
 
 // The picker prices a finished code task through goodput's token classes at the same share: the release splits the
-// projection's input by the bench's rate, and Dana's picker shows it on the live list.
-func userCache5RequirePicker(t testing.TB, listing *sidecar.InferModelsListing, changes map[string]*sidecar.ComputePolicyModelChange, rates map[string]float64) {
+// projection's input by the bench's rate, and Dana's app, on that release, shows it in the picker beside the bench's own
+// rates in Settings > Models.
+func userCache5RequirePicker(t testing.TB, dana *userCache5Device, changes map[string]*sidecar.ComputePolicyModelChange, rates map[string]float64) {
 	t.Helper()
 	prices := map[string]sidecar.PickerClasses{
 		userPolicyTee:        {Fresh: userCacheInputNanoUsd / 1_000_000, Read: userCacheCachedNanoUsd / 1_000_000, Output: userCacheOutputNanoUsd / 1_000_000},
@@ -348,12 +349,27 @@ func userCache5RequirePicker(t testing.TB, listing *sidecar.InferModelsListing, 
 		release.Projections = append(release.Projections, sidecar.PickerProjection{Task: sidecar.PickerBuild, Combination: model, Source: "cache-fixture",
 			Low: projected, Central: projected, High: projected})
 	}
-	table, err := sidecar.NewPickerTable(release, nil)
+	dana.caller.policyDevice.Store.UseReleaseProjectionsForTest(t, &release)
+	models := sdk.NewSidecarModelsForTest(t, dana.core)
+	raw, err := models.Catalog()
 	if err != nil {
 		t.Fatal(err)
 	}
-	picker, err := sidecar.BuildInferPicker(listing, table, sidecar.PickerBuild, true, "")
-	if err != nil {
+	settings := &sidecar.InferModelsListing{}
+	if err := json.Unmarshal([]byte(raw), settings); err != nil {
+		t.Fatal(err)
+	}
+	for model, change := range changes {
+		index := slices.IndexFunc(settings.Entries, func(entry *sidecar.InferModelsEntry) bool { return entry.Name == model })
+		if index < 0 || !slices.Equal(settings.Entries[index].BenchCache, change.BenchCache) {
+			t.Fatalf("Settings does not show %s with the bench's rates %+v:\n%s", model, change.BenchCache, userCacheClip(raw))
+		}
+	}
+	if raw, err = models.Picker(string(sidecar.PickerBuild), true); err != nil {
+		t.Fatalf("open the picker for code tasks: %v", err)
+	}
+	picker := &sidecar.InferPicker{}
+	if err := json.Unmarshal([]byte(raw), picker); err != nil {
 		t.Fatal(err)
 	}
 	for model, rate := range rates {
