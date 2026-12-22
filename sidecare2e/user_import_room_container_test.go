@@ -92,11 +92,11 @@ func runUserImportRoomUr(ctx context.Context, args []string) error {
 	}
 	grant := &sidecar.EnclaveContainerGrant{}
 	switch {
-	case len(args) == 3 && args[0] == "install" && args[2] == "--gateway":
+	case (len(args) == 3 || len(args) == 4 && args[3] == "--default") && args[0] == "install" && args[2] == "--gateway":
 		if err := call(sidecar.EnclaveContainerGatewayGrantMethod, &sidecar.EnclaveContainerGrantRequest{Harness: args[1]}, grant); err != nil {
 			return err
 		}
-		return installUserImportRoomHarness(instance, args[1], grant)
+		return installUserImportRoomHarness(instance, args[1], grant, len(args) == 4)
 	case 2 <= len(args) && args[0] == "gateway" && args[1] == "token":
 		harness, agent := option("--harness"), option("--agent")
 		if err := call(sidecar.EnclaveContainerGatewayGrantMethod, &sidecar.EnclaveContainerGrantRequest{
@@ -125,14 +125,14 @@ func runUserImportRoomUr(ctx context.Context, args []string) error {
 }
 
 // Writes the harness's entries, its gateway settings among them, into the room's own home.
-func installUserImportRoomHarness(instance string, harness string, grant *sidecar.EnclaveContainerGrant) error {
+func installUserImportRoomHarness(instance string, harness string, grant *sidecar.EnclaveContainerGrant, makeDefault bool) error {
 	state, err := sidecar.SidecarStateDirectory(instance)
 	if err != nil {
 		return err
 	}
 	// no agent, as none was asked for: the tokens then name the grant's own
 	gateway := &mcp.HarnessGateway{
-		NetworkId: grant.NetworkId, Port: grant.Port, Tiers: grant.Tiers,
+		NetworkId: grant.NetworkId, Port: grant.Port, Tiers: grant.Tiers, Default: makeDefault,
 		StreamIdleTimeoutMillis: sidecar.DefaultGatewaySettings().HarnessStreamIdleTimeout.Milliseconds(),
 	}
 	for _, model := range grant.Models {
