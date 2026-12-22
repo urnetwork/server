@@ -1650,6 +1650,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 	err, disconnect := rateLimit.Admit()
 	defer disconnect()
 	noteConnectRateLimitOpen(connectTransportH1, rateLimit.OpenErr())
+	noteConnectExtenderAdmission(connectTransportH1, rateLimit, err)
 	if authCtx.Err() != nil {
 		if connectRequestCanceled(authCtx) {
 			// the client left while its counters were charged; no one reads
@@ -2945,6 +2946,7 @@ func (self *ConnectHandler) connectQuicWithCarrier(conn *quic.Conn, carrier Resi
 	err, disconnect := rateLimit.Admit()
 	defer disconnect()
 	noteConnectRateLimitOpen(connectTransportH3, rateLimit.OpenErr())
+	noteConnectExtenderAdmission(connectTransportH3, rateLimit, err)
 	if err != nil {
 		var limitErr *server.ConnectionRateLimitError
 		if errors.As(err, &limitErr) {

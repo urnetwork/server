@@ -6,14 +6,20 @@ import (
 	"context"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 )
 
 type ConnectionRateLimitSettings = server.ConnectionRateLimitSettings
 type ConnectionRateLimit = server.ConnectionRateLimit
 
-// Returns the canonical production settings.
+// Returns the canonical production settings, with the known extenders of the
+// directory (model.KnownExtenderAddress), which the parent package can't read,
+// and what the config allows them (server.ExtenderLimitFanOut).
 func DefaultConnectionRateLimitSettings() *ConnectionRateLimitSettings {
-	return server.DefaultConnectionRateLimitSettings()
+	settings := server.DefaultConnectionRateLimitSettings()
+	settings.KnownExtender = model.KnownExtenderAddress
+	settings.ExtenderLimitFanOut = server.ExtenderLimitFanOut()
+	return settings
 }
 
 // Creates canonical Connect admission state with production settings.
