@@ -1,6 +1,7 @@
 package search
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"sync"
@@ -16,6 +17,10 @@ import (
 
 // search local provides a local search implementation around an upstream index
 // the implementation is basic with parallel scans and fast rejects
+//
+// A search for whole values within one edit (SearchTypeFull) does not scan them
+// all: it looks up the few texts it can match (see localNearIndex), and gives the
+// same results.
 //
 // A folding search (NewSearchLocalWithFold) also keeps each value's folded form
 // in its index, under its own variant (foldedVariant), when the fold changes
@@ -38,6 +43,7 @@ func DefaultSearchLocalSettings() *SearchLocalSettings {
 		UpdatePollTimeout: 15 * time.Second,
 		ParallelCount:     8,
 		BlockValueCount:   64,
+		NearBucketCount:   1 << 18,
 	}
 }
 
@@ -48,6 +54,12 @@ type SearchLocalSettings struct {
 	// one block anew, so a smaller count makes writes cheaper, and a larger one
 	// leaves fewer objects in memory. Below 1, each value id has its own block.
 	BlockValueCount int
+	// How many buckets hold the values by their text, for a search of whole
+	// values (see localNearIndex). An empty bucket takes 24 bytes, and each
+	// value about 4 more. A search reads the buckets of the texts it looks up
+	// in full, so they should not hold more than some hundred values each.
+	// Below 1, there are none, and every search scans all the values.
+	NearBucketCount int
 }
 
 type runeCount struct {
@@ -68,8 +80,11 @@ type SearchLocal struct {
 	initialSync context.Context
 
 	stateLock sync.RWMutex
-	// a search reads a copy of the list, so that it holds the lock only to copy
+	// a scan of all the values reads a copy of the list, so that it holds the
+	// lock only to copy
 	blocks localBlocks
+	// the values by their text; nil when every search scans them all
+	near *localNearIndex
 
 	// the update poll's position in the update log; read and written only by
 	// the update loop: its load, then pollUpdates
@@ -105,6 +120,7 @@ func NewSearchLocalWithFold(ctx context.Context, impl Search, settings *SearchLo
 		impl:        impl,
 		initialSync: initialSync,
 		settings:    settings,
+		near:        newSearchLocalNear(impl.SearchType(), settings),
 		fold:        fold,
 	}
 	go server.HandleError(func() {
@@ -112,6 +128,16 @@ func NewSearchLocalWithFold(ctx context.Context, impl Search, settings *SearchLo
 	}, cancel)
 
 	return searchLocal
+}
+
+// The index of the values by their text, for a search whose aliases are whole
+// values. The aliases of the other types are parts of values, too many to look
+// up, and their searches allow more edits: nil.
+func newSearchLocalNear(searchType SearchType, settings *SearchLocalSettings) *localNearIndex {
+	if searchType != SearchTypeFull || settings.NearBucketCount < 1 {
+		return nil
+	}
+	return newLocalNearIndex(settings.NearBucketCount, localNearRefBits)
 }
 
 // Loads the index, then keeps it on the update log until the search closes. A
@@ -140,11 +166,7 @@ func (self *SearchLocal) update(initialSyncDone context.CancelFunc) {
 			if len(values) == 0 {
 				return
 			}
-			for _, value := range values {
-				self.index(&SearchValueUpdate{
-					SearchValue: *value,
-				})
-			}
+			self.indexPage(values)
 			valueCount += len(values)
 			startValueId = values[len(values)-1].ValueId
 		}
@@ -204,11 +226,15 @@ func (self *SearchLocal) index(update *SearchValueUpdate) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 
+	self.indexWithLock(update)
+}
+
+func (self *SearchLocal) indexWithLock(update *SearchValueUpdate) {
 	if update.Remove {
 		if glog.V(1) {
 			glog.Infof("[s][%s][%s]index update[%d] remove\n", self.Realm(), update.ValueId, update.UpdateId)
 		}
-		self.blocks.remove(update.ValueId)
+		self.changed(self.blocks.remove(update.ValueId))
 	} else {
 		// update the value
 
@@ -223,24 +249,81 @@ func (self *SearchLocal) index(update *SearchValueUpdate) {
 			// and what this process wrote itself
 			return
 		}
-		aliases := GenerateAliases(update.Value, self.SearchType(), self.MinAliasLength())
-		self.blocks.set(&update.SearchValue, aliases, self.settings.BlockValueCount)
+		self.changed(self.blocks.set(&update.SearchValue, self.aliases(update.Value), self.settings.BlockValueCount))
 
 		if self.fold != nil && 0 <= update.ValueVariant {
-			folded := SearchValue{
-				Value:        self.fold(update.Value),
-				ValueId:      update.ValueId,
-				ValueVariant: foldedVariant(update.ValueVariant),
-			}
-			if folded.Value == update.Value {
+			if folded := self.folded(&update.SearchValue); folded.Value == update.Value {
 				// the value is its own folded form; a folded form kept for
 				// an earlier value of the variant goes
-				self.blocks.removeVariant(folded.ValueId, folded.ValueVariant)
+				self.changed(self.blocks.removeVariant(folded.ValueId, folded.ValueVariant))
 			} else {
-				foldedAliases := GenerateAliases(folded.Value, self.SearchType(), self.MinAliasLength())
-				self.blocks.set(&folded, foldedAliases, self.settings.BlockValueCount)
+				self.changed(self.blocks.set(folded, self.aliases(folded.Value), self.settings.BlockValueCount))
 			}
 		}
+	}
+}
+
+// Adds a page of the first load, with the folded forms, and leaves the index as
+// it is when each value is added alone (see index). The pages come in value id
+// order, so nearly every value goes after all that the index has, and those are
+// added together, which makes each block once.
+func (self *SearchLocal) indexPage(values []*SearchValue) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+
+	isAfter := func(value *SearchValue) bool {
+		if len(self.blocks) == 0 {
+			return true
+		}
+		last := self.blocks[len(self.blocks)-1]
+		return last.values[len(last.values)-1].valueId.Cmp(value.ValueId) < 0
+	}
+
+	afterValues := make([]*SearchValue, 0, 2*len(values))
+	for _, value := range values {
+		if !isAfter(value) {
+			// this process wrote a later value id while the load ran
+			self.indexWithLock(&SearchValueUpdate{
+				SearchValue: *value,
+			})
+			continue
+		}
+		if self.fold != nil && 0 <= value.ValueVariant {
+			if folded := self.folded(value); folded.Value != value.Value {
+				afterValues = append(afterValues, folded)
+			}
+		}
+		afterValues = append(afterValues, value)
+	}
+	slices.SortFunc(afterValues, func(a *SearchValue, b *SearchValue) int {
+		if d := a.ValueId.Cmp(b.ValueId); d != 0 {
+			return d
+		}
+		return cmp.Compare(a.ValueVariant, b.ValueVariant)
+	})
+	runsOf := func(value string) []localRun {
+		return newLocalRuns(value, self.aliases(value))
+	}
+	self.changed(self.blocks.addAfter(afterValues, runsOf, self.settings.BlockValueCount))
+}
+
+// Makes the change of a write to the blocks in the values by their text.
+func (self *SearchLocal) changed(change localChange) {
+	if self.near != nil {
+		self.near.change(change)
+	}
+}
+
+func (self *SearchLocal) aliases(value string) []SearchAlias {
+	return GenerateAliases(value, self.SearchType(), self.MinAliasLength())
+}
+
+// The value's folded form, under its own variant.
+func (self *SearchLocal) folded(value *SearchValue) *SearchValue {
+	return &SearchValue{
+		Value:        self.fold(value.Value),
+		ValueId:      value.ValueId,
+		ValueVariant: foldedVariant(value.ValueVariant),
 	}
 }
 
@@ -315,6 +398,44 @@ func (self *SearchLocal) aroundIdsRawN(ctx context.Context, query string, distan
 		}
 	}
 
+	var results map[server.Id]*SearchResult
+	if blocks, ok := self.nearBlocks(query, distance); ok {
+		scan := newLocalScan(query, distance)
+		results = map[server.Id]*SearchResult{}
+		for _, block := range blocks {
+			if ctx.Err() != nil || 0 < n && n <= len(results) {
+				break
+			}
+			scan.scan(block, results)
+		}
+		stats.CandidateCount += scan.candidateCount
+	} else {
+		results = self.scanAll(ctx, query, distance, n, stats)
+	}
+
+	if 0 < limit.MostLikely {
+		results = mostLikely(query, results, limit.MostLikely)
+	}
+
+	return results
+}
+
+// The blocks that can have a value within the distance, when the values by their
+// text can tell. All of them are from one state of the index.
+func (self *SearchLocal) nearBlocks(query string, distance int) (blocks []*localBlock, ok bool) {
+	if self.near == nil {
+		return nil, false
+	}
+
+	self.stateLock.RLock()
+	defer self.stateLock.RUnlock()
+
+	return self.near.near(query, distance)
+}
+
+// Scans every value of the index, with ParallelCount goroutines. Adds what it
+// compared to the stats.
+func (self *SearchLocal) scanAll(ctx context.Context, query string, distance int, n int, stats *SearchStats) map[server.Id]*SearchResult {
 	resultsCtx, resultsCancel := context.WithCancel(ctx)
 	defer resultsCancel()
 	go server.HandleError(func() {
@@ -380,10 +501,6 @@ func (self *SearchLocal) aroundIdsRawN(ctx context.Context, query string, distan
 	}
 
 	wg.Wait()
-
-	if 0 < limit.MostLikely {
-		results = mostLikely(query, results, limit.MostLikely)
-	}
 
 	return results
 }

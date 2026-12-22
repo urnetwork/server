@@ -81,12 +81,128 @@ func TestCryptoQuoteAmountRoundsUpToSixDecimals(t *testing.T) {
 	}
 }
 
-// A payment of 99.5% of the quote is paid (a wallet's rounding), rounded up.
-func TestCryptoAcceptThreshold(t *testing.T) {
-	connect.AssertEqual(t, cryptoAcceptThresholdAtomic(72_386_000_000, 99.5), int64(72_024_070_000))
-	connect.AssertEqual(t, cryptoAcceptThresholdAtomic(1001, 99.5), int64(996))
-	connect.AssertEqual(t, cryptoAcceptThresholdAtomic(1000, 100), int64(1000))
-	connect.AssertEqual(t, cryptoAcceptThresholdAtomic(0, 99.5), int64(0))
+// The least that pays an invoice: its amount less the larger of 1% of the
+// price and 5 cents, the cents bounded to 5% of the price, rounded down.
+func TestCryptoShortfallAccepts(t *testing.T) {
+	shortfall := DefaultCryptoPayShortfallConfig()
+	for _, c := range []struct {
+		amountAtomic int64
+		priceUsd     float64
+		accept       int64
+	}{
+		// 1%, from $5 on
+		{72_386_000_000, 40, 71_662_140_000},
+		{10_000, 100, 9_900},
+		{10_000, 5, 9_900},
+		// 5 cents, from $1 to $5
+		{10_000, 4, 9_875},
+		{10_000, 2, 9_750},
+		{10_000, 1, 9_500},
+		// 5% of the price, under $1
+		{10_000, 0.5, 9_500},
+		{10_000, 0.05, 9_500},
+		{10_000, 0.01, 9_500},
+		// rounded down, in the buyer's favor: 990.99, and 5929.5 of a $3
+		// invoice in satoshis
+		{1_001, 40, 990},
+		{6_030, 3, 5_929},
+		// a price that is not known: 1%
+		{10_000, 0, 9_900},
+		// nothing received never pays an amount
+		{1, 40, 1},
+		{1, 0.5, 1},
+		{0, 40, 0},
+		{-1, 40, 0},
+		// an amount near the largest there is
+		{1 << 62, 40, 4_565_569_158_243_114_024},
+	} {
+		if accept := shortfall.AcceptAtomic(c.amountAtomic, model.UsdToNanoCents(c.priceUsd)); accept != c.accept {
+			t.Errorf("%d at $%v is paid from %d, want %d", c.amountAtomic, c.priceUsd, accept, c.accept)
+		}
+	}
+	// the USD value a price takes, and USDC in dollars, are the same rule
+	connect.AssertEqual(t, shortfall.AcceptValueNanoCents(model.UsdToNanoCents(3)), model.UsdToNanoCents(2.95))
+	connect.AssertEqual(t, shortfall.AcceptValueNanoCents(model.UsdToNanoCents(40)), model.UsdToNanoCents(39.60))
+	connect.AssertEqual(t, shortfall.AcceptsUsdc(3, 2.95), true)
+	connect.AssertEqual(t, shortfall.AcceptsUsdc(3, 2.949999), false)
+	connect.AssertEqual(t, shortfall.AcceptsUsdc(40, 100), true)
+}
+
+// No payment is held that was accepted before: the rail took 99.5% of an
+// amount, and a USDC quote less one cent.
+func TestCryptoShortfallHoldsNothingAcceptedBefore(t *testing.T) {
+	shortfall := DefaultCryptoPayShortfallConfig()
+	for cents := int64(1); cents <= 10_000; cents += 7 {
+		priceUsd := float64(cents) / 100
+		for _, amountAtomic := range []int64{1, 2, 199, 200, 201, 5_621, 54_622, 72_386_000_000, 1_507_500_000_000_000} {
+			accept := shortfall.AcceptAtomic(amountAtomic, model.UsdToNanoCents(priceUsd))
+			// ceil(99.5%)
+			before := amountAtomic - amountAtomic*5/1000
+			if before < accept || accept < 1 {
+				t.Fatalf("%d at $%v is paid from %d, and was from %d", amountAtomic, priceUsd, accept, before)
+			}
+		}
+		// every USDC quote is over 50 cents
+		if 0.5 <= priceUsd && !shortfall.AcceptsUsdc(priceUsd, priceUsd-0.01) {
+			t.Fatalf("a USDC quote of $%v no longer takes a cent less", priceUsd)
+		}
+	}
+}
+
+// Splitting a purchase into many invoices, each short by all it may be, keeps
+// at most 5 cents a part: 1.7% at the cheapest item sold for crypto ($3),
+// against the 1% one invoice gives; and never more than 5% at any price.
+func TestCryptoShortfallIsNotWorthSplittingFor(t *testing.T) {
+	shortfall := DefaultCryptoPayShortfallConfig()
+	kept := func(priceUsd float64, parts int64) float64 {
+		partNanoCents := model.UsdToNanoCents(priceUsd) / parts
+		return model.NanoCentsToUsd(parts * (partNanoCents - shortfall.AcceptValueNanoCents(partNanoCents)))
+	}
+	for _, totalUsd := range []float64{3, 6, 20, 40, 99} {
+		parts := int64(totalUsd / 3)
+		if most := kept(totalUsd, parts); totalUsd*0.05/3+0.000001 < most-0.05*(totalUsd/3-float64(parts)) {
+			t.Errorf("$%v in %d parts keeps $%v", totalUsd, parts, most)
+		}
+		if one := kept(totalUsd, 1); max(0.05, totalUsd/100)+0.000001 < one {
+			t.Errorf("$%v in one invoice keeps $%v", totalUsd, one)
+		}
+	}
+	// invoices smaller than any sold
+	for _, parts := range []int64{40, 100, 1_000, 10_000} {
+		if most := kept(40, parts); 40*0.05+0.000001 < most {
+			t.Errorf("$40 in %d parts keeps $%v, over 5%%", parts, most)
+		}
+	}
+}
+
+// The rule holds whatever the file says or leaves out: an older file that
+// still has accept_percent gives the same three numbers as a file with none,
+// a file may change them, and a value no rule can have is the default.
+func TestCryptoShortfallConfig(t *testing.T) {
+	parse := func(quote string) CryptoPayShortfallConfig {
+		pop := server.Config.PushSimpleResource("crypto_pay.yml", []byte("crypto_pay:\n  quote:\n    expiry: 30m\n"+quote))
+		defer pop()
+		resource, err := server.Config.SimpleResource("crypto_pay.yml")
+		connect.AssertEqual(t, err, nil)
+		config := parseCryptoPayConfig(resource)
+		connect.AssertEqual(t, config.Quote.Expiry, 30*time.Minute)
+		// what an invoice is judged by
+		connect.AssertEqual(t, cryptoIntentPolicyFor(config, model.CryptoAssetXmr).shortfall, config.Quote.Shortfall)
+		return config.Quote.Shortfall
+	}
+	defaults := *DefaultCryptoPayShortfallConfig()
+	connect.AssertEqual(t, defaults, CryptoPayShortfallConfig{Percent: 1, Usd: 0.05, MaxPercent: 5})
+	connect.AssertEqual(t, parse(""), defaults)
+	connect.AssertEqual(t, parse("    accept_percent: 99.5\n"), defaults)
+	connect.AssertEqual(t, parse("    shortfall: { percent: 1, usd: 0.05, max_percent: 5 }\n"), defaults)
+	connect.AssertEqual(
+		t,
+		parse("    shortfall: { percent: 2, usd: 0.1, max_percent: 4 }\n"),
+		CryptoPayShortfallConfig{Percent: 2, Usd: 0.1, MaxPercent: 4},
+	)
+	connect.AssertEqual(t, parse("    shortfall: { usd: 0.02 }\n"), CryptoPayShortfallConfig{Percent: 1, Usd: 0.02, MaxPercent: 5})
+	connect.AssertEqual(t, parse("    shortfall: { percent: 0, usd: -1, max_percent: 100 }\n"), defaults)
+	connect.AssertEqual(t, parse("    shortfall: { percent: 100, usd: .nan, max_percent: .inf }\n"), defaults)
 }
 
 // Display amounts are exact decimal strings without trailing zeros.
@@ -265,7 +381,7 @@ func TestCryptoEvaluateIntentStatuses(t *testing.T) {
 	policy := cryptoTestPolicy(model.CryptoAssetXmr)
 	intent := cryptoTestIntent(model.CryptoAssetXmr, 7, now)
 	amount := intent.AmountAtomic
-	threshold := cryptoAcceptThresholdAtomic(amount, 99.5)
+	threshold := policy.shortfall.AcceptAtomic(amount, intent.PriceUsdNanoCents)
 	during := now.Add(10 * time.Minute)
 	after := now.Add(40 * time.Minute)
 
@@ -307,7 +423,7 @@ func TestCryptoEvaluateIntentStatuses(t *testing.T) {
 	connect.AssertEqual(t, view.Action, cryptoIntentActionCredit)
 	connect.AssertEqual(t, view.CreditUsd, intent.PriceUsdNanoCents)
 
-	// 99.5% of the quote is paid; a zatoshi less is not
+	// short by all that is allowed, the quote is paid; one atomic unit less is not
 	atThreshold := cryptoTestReceipt(intent, "tx-threshold", threshold, 1, now.Add(time.Minute), model.CryptoReceiptStateConfirmed)
 	view = cryptoEvaluateIntent(intent, []*model.CryptoPaymentReceipt{atThreshold}, policy, during)
 	connect.AssertEqual(t, view.Action, cryptoIntentActionCredit)
@@ -962,7 +1078,7 @@ func TestCryptoPayConfigAbsentOrMalformedIsOff(t *testing.T) {
 	empty.normalize()
 	connect.AssertEqual(t, len(cryptoEnabledAssets(empty)), 0)
 	connect.AssertEqual(t, empty.Quote.Expiry, 30*time.Minute)
-	connect.AssertEqual(t, empty.Quote.AcceptPercent, 99.5)
+	connect.AssertEqual(t, empty.Quote.Shortfall, *DefaultCryptoPayShortfallConfig())
 	connect.AssertEqual(t, empty.UnlinkAfter, 720*time.Hour)
 }
 
@@ -988,6 +1104,8 @@ func TestCryptoPayConfigFiles(t *testing.T) {
 		connect.AssertEqual(t, config.Asset(model.CryptoAssetXmr).CreditConfirmations, int64(1))
 		connect.AssertEqual(t, config.Asset(model.CryptoAssetZec).CreditConfirmations, int64(10))
 		connect.AssertEqual(t, config.Quote.MaxInvoiceUsd, float64(100))
+		// a payment may be short by the larger of 1% and 5 cents
+		connect.AssertEqual(t, config.Quote.Shortfall, *DefaultCryptoPayShortfallConfig())
 		connect.AssertEqual(t, config.ScanInterval, 20*time.Second)
 		connect.AssertEqual(t, config.MaxLagBlocks[model.CryptoAssetZec], int64(20))
 		connect.AssertEqual(t, config.Asset(model.CryptoAssetZec).MaxLagBlocksAfterNu7, int64(60))

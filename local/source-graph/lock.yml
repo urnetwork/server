@@ -17,18 +17,18 @@ siblings:
   # revision.
   - repository: urnetwork/connect
     path: connect
-    ref: a08a6b8b43c95a1445651e2c13e9cc95395e70b8
+    ref: e32b5a9ebd3b893e2feb132b039ec913e8404ae2
   # URnetwork's quic-go, its own module: connect and the server import
   # github.com/urnetwork/quic-go from this sibling.
   - repository: urnetwork/quic-go
     path: quic-go
-    ref: d3288046d18331417828f8a678ba8a6b275c60ba
+    ref: 2f70da8f643aff2b97d892c5cc42319f6ae3b4c5
   - repository: urnetwork/glog
     path: glog
     ref: 6c0b43c96301719f5de7ab5b954b9c27935788c7
   - repository: urnetwork/sdk
     path: sdk
-    ref: b7987ee8808ce79684540655fa6c40bb60cb5808
+    ref: 997bc926a4e580fb94f4212e7cebc79f0319fadf
   - repository: urnetwork/proxy
     path: proxy
     ref: 24c78d664a91bcaa2cb27e7e0158c5db0cc3ed04
@@ -40,7 +40,7 @@ siblings:
     ref: 342f0aa665469b97e4e3373ff80b167920c015ce
   - repository: urnetwork/warp
     path: warp
-    ref: a924bfc7286feac4f1ce760f4e31c98347c8813b
+    ref: d2761e2f2d410ff480a5209d5f10090625cec6c8
   - repository: urfoundation/sn
     path: sn
     ref: fd99d2b9f4377000d4d57d65fafe6f18426a4dc8

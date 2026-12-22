@@ -1685,7 +1685,7 @@ func cryptoRequoteInGraceMessage(intent *model.CryptoPaymentIntent, policy *cryp
 // cryptoIntentPolicy is what judging an invoice needs from the config.
 type cryptoIntentPolicy struct {
 	decimals            int
-	acceptPercent       float64
+	shortfall           CryptoPayShortfallConfig
 	creditConfirmations int64
 	// how long past the quote's expiry a payment may first be seen and still
 	// count as sent within it (cryptoAssetConfirmationGrace): Bitcoin's 3
@@ -1696,7 +1696,7 @@ type cryptoIntentPolicy struct {
 func cryptoIntentPolicyFor(config *CryptoPayConfig, asset string) *cryptoIntentPolicy {
 	policy := &cryptoIntentPolicy{
 		decimals:            cryptoAssetDecimals(asset),
-		acceptPercent:       config.Quote.AcceptPercent,
+		shortfall:           config.Quote.Shortfall,
 		creditConfirmations: 1,
 		confirmationGrace:   cryptoAssetConfirmationGrace(asset),
 	}
@@ -1824,15 +1824,16 @@ func cryptoReceiptHeld(receipt *model.CryptoPaymentReceipt) bool {
 // "The quote" below ends at expires_at plus the coin's confirmation grace
 // (policy.onTimeUntil): Bitcoin's 3 hours, since its payments are first seen
 // at their block, and none for every other coin. A receipt is on time when it
-// was first seen by then.
+// was first seen by then. "Enough" is the amount, or the price, less the
+// shortfall a payment is allowed (crypto_pay_shortfall.go).
 //
 //	credited                  paid (review/orphaned if a credited payment left the chain)
 //	voided                    review/voided with anything received or held, else expired
 //	held by an operator       review with the reason (orphaned: its credit was taken back
 //	                          because the payment left the chain; credit_failed; extra)
 //	nothing received          pending, or expired past the quote
-//	received on time >= 99.5% confirming until the payment is at credit depth, then credit at the price
-//	past the quote, short     the late value at first-seen rates covers the price: credit
+//	received on time: enough  confirming until the payment is at credit depth, then credit at the price
+//	past the quote, short     the late value at first-seen rates is enough for the price: credit
 //	                          at that value capped at the price; else review (underpaid
 //	                          when anything arrived on time, late_underpaid otherwise)
 //	before the quote ends,    seen, with what remains to be sent
@@ -1975,7 +1976,7 @@ func cryptoJudgeIntent(
 		return view
 	}
 
-	threshold := cryptoAcceptThresholdAtomic(intent.AmountAtomic, policy.acceptPercent)
+	threshold := policy.shortfall.AcceptAtomic(intent.AmountAtomic, intent.PriceUsdNanoCents)
 	// a Bitcoin payment sent before expires_at is first seen at its block: it
 	// is on time while its block is within the confirmation grace, and the
 	// invoice stays open until the grace ends (cryptoBitcoinConfirmationGrace)
@@ -2048,7 +2049,7 @@ func cryptoJudgeIntent(
 		values[receipt.Key()] = value
 		lateValue += value
 	}
-	acceptValue := cryptoAcceptValueNanoCents(intent.PriceUsdNanoCents, policy.acceptPercent)
+	acceptValue := policy.shortfall.AcceptValueNanoCents(intent.PriceUsdNanoCents)
 	if acceptValue <= lateValue && !view.NeedsRate {
 		valued := []*model.CryptoPaymentReceipt{}
 		for _, receipt := range counted {
@@ -2140,10 +2141,4 @@ func cryptoOnTimeShareNanoCents(intent *model.CryptoPaymentIntent, amountAtomic 
 		return intent.PriceUsdNanoCents
 	}
 	return floor.Int64()
-}
-
-// cryptoAcceptValueNanoCents is the least USD value that pays a price: the
-// accept percent of it.
-func cryptoAcceptValueNanoCents(priceNanoCents model.NanoCents, acceptPercent float64) model.NanoCents {
-	return cryptoAcceptThresholdAtomic(priceNanoCents, acceptPercent)
 }

@@ -3424,7 +3424,8 @@ func (self *solanaDbPaymentLookups) intentsByAmountMicro(amountMicro int64, minE
 //     a payment; anything else is skipped
 //   - the reference is searched among the account keys and memo texts
 //     (solanaReferenceCandidates); an open intent found there is credited when
-//     the amount is not under its quote (underpaid is recorded)
+//     the amount is not short of its quote by more than the shortfall allowed
+//     (crypto_pay_shortfall.go; underpaid is recorded)
 //   - no open intent: a redelivery of an already credited signature is
 //     skipped; otherwise the payment is matched by its exact unique amount
 //     (solanaDecideMemolessPayment) and credited only when unambiguous, else
@@ -3592,9 +3593,10 @@ func solanaDecidePaymentMatching(
 	// Verify the payment against what the customer was QUOTED. Underpaying must not
 	// buy a plan; overpaying is their choice and is honored.
 	//
-	// The tolerance absorbs float dust in the token amount (it arrives as a float64
-	// from the chain), not a real discount.
-	if solanaAmountTolerance < paymentSearchResult.ExpectedAmountUsd-tokenAmountReceived {
+	// The shortfall allowed is every crypto payment's (crypto_pay_shortfall.go):
+	// the payment names its quote, so a few cents missing are a wallet's
+	// rounding or an exchange's fee, not another buyer's amount.
+	if !cryptoPayConfigFunc().Quote.Shortfall.AcceptsUsdc(paymentSearchResult.ExpectedAmountUsd, tokenAmountReceived) {
 		glog.Errorf(
 			"HeliusWebhook: underpaid %s: received %.2f USDC, quoted %.2f (reference %s)\n",
 			transaction.Signature,
@@ -3839,10 +3841,6 @@ const solanaPlanIntentDuration = 1 * time.Hour
 var solanaPickAmountSuffixMicro = func() int64 {
 	return 1 + mathrand.Int64N(model.SolanaUniqueAmountMaxSuffixMicro)
 }
-
-// solanaAmountTolerance absorbs float dust in the chain-reported token amount. It is not
-// a discount: anything more than a cent short of the quoted price is an underpayment.
-const solanaAmountTolerance = 0.01
 
 // solanaPlanDuration is how long the plan the customer bought lasts. An empty plan means
 // an intent created before the plan was recorded, which was always treated as yearly --

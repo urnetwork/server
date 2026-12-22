@@ -3335,8 +3335,9 @@ func playRenewalMatchesSubscriptionInConn(connOwner server.PgConn,
 // decision table:
 //
 //	recorded no_intent payment whose reference NOW resolves to an open intent,
-//	    amount >= quote - tolerance -> credit (through the intent one-shot),
-//	    newest records first; under the quote -> left, with a match note
+//	    not short of its quote by more than the shortfall allowed
+//	    (crypto_pay_shortfall.go) -> credit (through the intent one-shot),
+//	    newest records first; shorter -> left, with a match note
 //	recorded no_intent payment already credited elsewhere -> clear the record
 //	recorded no_intent payment past the memo grace whose exact amount names
 //	    one intent, as a payment without a memo is matched, its network not
@@ -4078,8 +4079,10 @@ func cryptoReconcileOrphan(
 			remainingUsd += *other.UsdValueNanoCents
 		}
 	}
-	covered := cryptoAcceptThresholdAtomic(intent.AmountAtomic, policy.acceptPercent) <= remainingAtomic
-	if usdKnown && intent.CreditedUsdNanoCents != nil && cryptoAcceptValueNanoCents(*intent.CreditedUsdNanoCents, policy.acceptPercent) <= remainingUsd {
+	// as the credit judged them: the coins against the amount, or, for a late
+	// payment, their value against what was credited
+	covered := policy.shortfall.AcceptAtomic(intent.AmountAtomic, intent.PriceUsdNanoCents) <= remainingAtomic
+	if usdKnown && intent.CreditedUsdNanoCents != nil && policy.shortfall.AcceptValueNanoCents(*intent.CreditedUsdNanoCents) <= remainingUsd {
 		covered = true
 	}
 

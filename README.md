@@ -93,6 +93,25 @@ checkout or explicit `WARP_VAULT_HOME`/`WARP_CONFIG_HOME` takes precedence. Set
 `WARP_TEST_ENV_USE_PORTABLE_RESOURCES=1` to force the throwaway resources in an
 environment that also has sibling configuration checkouts.
 
+To run tests on a PostgreSQL and Redis of their own, without the launcher, start
+a throwaway pair. It has the local environment's images and settings plus
+`fsync=off` and `full_page_writes=off`, which made a sample of 150 `./model`
+tests about 30% faster; tests that mostly wait, as in `./session`, gain nothing:
+
+```sh
+pair="$(mktemp -d)"
+./local/throwaway/up.sh "$pair"
+(export WARP_TEST_ENV_THROWAWAY_SERVICES="$pair"
+  source ./test-env.sh && go test ./session -count=1)
+./local/throwaway/down.sh "$pair"
+```
+
+`up.sh` needs both images on the machine already and the `sn` checkout beside
+the server, whose generator makes the test resources. Only the variable selects
+the pair, also for `test.sh`; without it nothing changes. `test-env.sh` then asks
+Docker where the pair's own two containers listen and refuses anything else.
+`down.sh` removes them with their data.
+
 Use the same resource selection for the launcher and tests. For example, forcing
 portable resources only for `go test` cannot authenticate to a container started
 with different `vault/local/pg.yml` credentials. A persistent PostgreSQL volume
