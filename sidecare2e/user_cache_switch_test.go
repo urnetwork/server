@@ -58,7 +58,7 @@ func TestE2eUserCache24(t *testing.T) {
 			before := len(world.provider.Calls())
 			turn := desk.prompt(ctx, agent, text)
 			if turn.answer(agent) != answer || world.script.remaining() != 0 {
-				t.Fatalf("%q was answered %q with %d answers left", text, turn.answer(agent), world.script.remaining())
+				t.Fatalf("%q was answered %q with %d answers left after\n%s", text, turn.answer(agent), world.script.remaining(), turn.results())
 			}
 			if labels := turn.misses(agent); fmt.Sprint(labels) != fmt.Sprint(misses) {
 				t.Fatalf("the calls after %q read as %v, wanted %v", text, labels, misses)

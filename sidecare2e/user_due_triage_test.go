@@ -7,8 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -188,13 +186,9 @@ func TestE2eUserDue15(t *testing.T) {
 		for i, title := range []string{"Accounts", "Search", "Export", "Billing", "Imports", "Themes", "Sharing", "Audit log", "Webhooks", "Offline mode", "Translations", "Admin page", "Weekly report", "Mobile page"} {
 			design += fmt.Sprintf("\n%d. %s\n", i+1, title)
 		}
-		if err := os.MkdirAll(filepath.Join(desk.workspace, "docs"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(desk.workspace, "docs", "design.md"), []byte(design), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		desk.knows(ctx, t, accountsName, searchName)
 		leadId, lead := desk.paired(t, name, leadName, mentorName)
+		desk.put(t, "docs/design.md", design)
 		role, mentor := desk.role(leadName), desk.role(mentorName)
 		draft := due15Draft(accountsName, searchName)
 		reasons := map[string]string{"imports": "People can type their first records.", "themes": "One look is enough today.",
@@ -224,7 +218,7 @@ func TestE2eUserDue15(t *testing.T) {
 			t.Fatalf("the mentor triages without the design:\n%s", shown)
 		}
 		advised.stall.Release()
-		if advice := dueText(role.request(ctx, t, drafted)); !strings.Contains(advice, "[Mentor "+mentorName+"]") || !strings.Contains(advice, "smallest") {
+		if advice := dueText(role.request(ctx, t, drafted)); !strings.Contains(advice, "[Mentor "+mentorName+"]") || !strings.Contains(advice, "Mobile page") {
 			t.Fatalf("the mentor's triage did not reach the agent:\n%s", advice)
 		}
 

@@ -229,6 +229,39 @@ func TestComputeRowRefusedAnswersCapacity(t *testing.T) {
 	})
 }
 
+// A call that meets a lost projection asks again when another call has rebuilt it before this one looks: nothing holds
+// its money, so it is not told to wait.
+func TestComputeHoldAsksAgainAfterAnotherCallsRebuild(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		ledger := newComputeT3Ledger(t3)
+		ledger.credit(model.ComputeLotKindPurchase, computeT3Usd(3), time.Now().Add(-time.Hour), nil)
+		ledger.dropCache()
+		var rebuilt bool
+		var rebuildErr error
+		attempts := 0
+		redis := &computeT3TransferRedis{Redis: t3.redis, run: func(ctx context.Context, script *operator.RedisScript, keys, args []string) (*operator.RedisReply, error) {
+			reply, err := t3.redis.RunScript(ctx, script, keys, args)
+			if script.Name == "compute-projection-hold" {
+				if attempts += 1; attempts == 1 {
+					// the other call's rebuild lands between this call's first answer and its own look
+					rebuilt, rebuildErr = controller.ComputeRebuild(t3.env, ctx, ledger.settings, ledger.networkId, ledger.budgets())
+				}
+			}
+			return reply, err
+		}}
+		request := ledger.teeRequest(computeT3Usd(1))
+		request.Budgets = ledger.budgets()
+		answer, err := controller.ComputeHold(&computeT3TransferRedisEnv{Env: t3.env, redis: redis}, t3.ctx, ledger.settings, request)
+		if err != nil || rebuildErr != nil || !rebuilt {
+			t.Fatalf("the hold: %v; the other call's rebuild: %v, %v", err, rebuilt, rebuildErr)
+		}
+		if !answer.Admitted || attempts != 2 {
+			t.Fatalf("after %d attempts the call was answered %+v", attempts, answer.Refusal)
+		}
+	})
+}
+
 // A settlement delivered twice charges once: the first commits its outcome and turns the hold into an unsettled
 // charge; the second, a repeated receipt with another amount, meets the row settled and changes nothing, in the row,
 // the projection or the budget counters.

@@ -302,6 +302,21 @@ func decodeSafeNoticeAnswer(t testing.TB, result *mcpclient.CallToolResult, data
 // The session hands a whole task to a model without a TEE and waits for its answer.
 func (self *safeNoticeDesk) handTask(ctx context.Context, t testing.TB) error {
 	t.Helper()
+	harness, err := self.laptop.Sidecar().Harness()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// why a run ended in an error, which its asker is not told
+	reasons := make(chan string, 8)
+	defer harness.Subscribe(func(event *sidecar.HarnessEvent) {
+		reason := ""
+		if event.Type == sidecar.HarnessEventAgentSettled && event.Decode("errorMessage", &reason) {
+			select {
+			case reasons <- reason:
+			default:
+			}
+		}
+	})()
 	result, err := self.call(ctx, "harness_run", map[string]any{"harness": "ur", "model": directFixtureModel, "task": directFixturePrompt})
 	if err != nil {
 		return err
@@ -324,7 +339,14 @@ func (self *safeNoticeDesk) handTask(ctx context.Context, t testing.TB) error {
 		switch waited.State {
 		case sidecar.HarnessSubagentDone:
 			if !strings.Contains(waited.Result, directFixtureAnswer) {
-				t.Fatalf("the harness's task answered %q (%s)", waited.Result, waited.StopReason)
+				reasonCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+				defer cancel()
+				select {
+				case reason := <-reasons:
+					t.Fatalf("the harness's task answered %q (%s): %s", waited.Result, waited.StopReason, reason)
+				case <-reasonCtx.Done():
+					t.Fatalf("the harness's task answered %q (%s) with no reason", waited.Result, waited.StopReason)
+				}
 			}
 			return nil
 		case sidecar.HarnessSubagentStopped:

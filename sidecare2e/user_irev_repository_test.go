@@ -162,6 +162,8 @@ func withUserReviewRepository(t *testing.T, directory string, run func(testing.T
 			t.Fatal(err)
 		}
 		for _, core := range []*sidecar.Sidecar{laptop, build} {
+			// a session's claim and journal are the device's own signed writes
+			prepareUserBotFileRecord(ctx, t, core)
 			if err := core.SetInferLocalEngine(model); err != nil {
 				t.Fatal(err)
 			}

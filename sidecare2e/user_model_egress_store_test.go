@@ -12,6 +12,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 )
 
 // Dana's NAS, which is her network's store.
@@ -120,5 +121,28 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 				stand(pin.GetVersion())
 			},
 		})
+	})
+}
+
+// Makes Dana's vault on the store core uses, before the first change that would file it.
+func makeUserPlanVault(ctx context.Context, t testing.TB, core *sidecar.Sidecar, memberId sidecar.Id) sidecar.Id {
+	t.Helper()
+	vault, err := core.EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true})
+	if err != nil {
+		t.Fatalf("make Dana's vault: %v", err)
+	}
+	return vault.RepoId()
+}
+
+// Waits until a device reads its member's config from that vault.
+func awaitUserPlanVault(ctx context.Context, t testing.TB, name string, core *sidecar.Sidecar, vault sidecar.Id) {
+	t.Helper()
+	userRecoveryWait(ctx, t, name+"'s read of Dana's vault", func() (bool, error) {
+		config, err := core.MemberHarnessConfig()
+		if err != nil {
+			return false, err
+		}
+		read, err := config.Read(ctx)
+		return err == nil && read.VaultId == vault, err
 	})
 }

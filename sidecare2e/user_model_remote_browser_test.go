@@ -1,0 +1,240 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+// MODEL-3 in Dana's browser. The bot tab asks before its first remote call and
+// cannot accept for her. She reads the text on her phone, accepts it once, and
+// the browser's turn goes on. She stops an answer there and a dropped one is
+// asked again, and each answer she got is charged once.
+//
+// The page Worker's host runs here on a native member device, spoken to in the
+// JSON the key origin's frame passes. The WebAssembly build and the tab's own
+// screen are outside this test.
+func TestE2eUserModel3Browser(t *testing.T) {
+	runUserModelPhoneCase(t, func(ctx context.Context, world *directComputeWorld, space *sdk.NetworkSpace) {
+		t := world.t
+		phone := openUserModelPhone(ctx, t, world, space, "dana-remote-browser")
+		defer phone.close(t)
+		world.paidLot(ctx, phone.core.Identity().NetworkId, directFixtureFunding)
+		browser := world.attachDirectCaller(ctx, phone.network.Owner())
+		if err := browser.InstallOnDevice(); err != nil {
+			t.Fatal(err)
+		}
+		running := browser.device.Sidecar()
+		record, err := running.Record()
+		if err == nil {
+			err = record.BindMemberReplica(browser.device.Follower().Client(), running.EvsClient())
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		keeper := browser.settleOnDevice(t, ctx, world)
+		settleJob := world.installDirectSettleJob(t)
+		spent := int64(0)
+		balance := func(held int64) {
+			t.Helper()
+			if balance := phone.balance(t); balance.BalanceNanoUsd != directFixtureFunding-spent || balance.HeldNanoUsd != held {
+				t.Fatalf("the phone shows %+v, want %d charged and %d held", balance, spent, held)
+			}
+		}
+
+		page := openUserModelPage(ctx, t, running)
+		defer page.host.Close()
+		opened := &sidecar.HarnessPageAgentView{}
+		page.ask(ctx, t, opened, sidecar.HarnessPageOpAgent, map[string]any{"name": "dana-web-chat", "model": directFixtureModel})
+		if opened.Agent == "" || opened.Model != directFixtureModel || !opened.Created {
+			t.Fatalf("the bot tab's new chat: %+v", opened)
+		}
+		prompt := func(text string) {
+			t.Helper()
+			page.ask(ctx, t, nil, sidecar.HarnessPageOpPrompt, map[string]any{"agent": opened.Agent, "text": text})
+		}
+		answered := func() {
+			t.Helper()
+			for !strings.Contains(page.chat.await(ctx, t, sidecar.HarnessEventMessageEnd).line, directFixtureAnswer) {
+			}
+			if settled := page.chat.await(ctx, t, sidecar.HarnessEventAgentSettled); settled.StopReason != sidecar.HarnessStopEnded {
+				t.Fatalf("the browser's turn: %s", settled.line)
+			}
+			if err := keeper.AwaitKept(ctx, 0); err != nil {
+				t.Fatal(err)
+			}
+			spent += userModelPhoneCharge
+		}
+
+		// The page gets the text's id and version. No answer of its own accepts it.
+		seen := make(chan string, 1)
+		first := directFixtureTurn()
+		first.OnAccept = func(peer string, body []byte) {
+			if bytes.Contains(body, []byte(userDirectPrompt)) {
+				seen <- peer
+			}
+		}
+		world.provider.Script(first)
+		prompt(userDirectPrompt)
+		asked := page.chat.await(ctx, t, sidecar.HarnessEventUiRequest)
+		view := phone.disclosure(t)
+		if asked.Method != sidecar.HarnessUiDisclosure || asked.DisclosureId != view.Id || asked.DisclosureVersion != view.Version ||
+			view.Summary == "" || len(view.Exposed) == 0 || view.Acknowledged != 0 {
+			t.Fatalf("the bot tab was asked for %s, and the phone shows %+v", asked.line, view)
+		}
+		for _, answer := range []map[string]any{
+			{"id": asked.Id, "confirmed": true},
+			{"id": asked.Id, "value": sidecar.HarnessDisclosureAcknowledgment},
+			{"id": asked.Id, "acknowledged": true},
+		} {
+			if reply := page.request(ctx, t, sidecar.HarnessPageOpRespondUi, map[string]any{"agent": opened.Agent, "response": answer}); reply.Ok {
+				t.Fatalf("the page accepted the text for Dana with %v", answer)
+			}
+		}
+		requireUserDirectCalls(t, world, 0)
+		balance(0)
+
+		if err := phone.app.AckDisclosure(directFixtureDisclosure); err != nil {
+			t.Fatalf("accept the text on the phone: %v", err)
+		}
+		answered()
+		balance(0)
+		select {
+		case peer := <-seen:
+			if exit := browser.egress.localAddr.Load(); exit == nil || peer != *exit {
+				t.Fatalf("Dana's prompt reached the provider from %s", peer)
+			}
+		default:
+			t.Fatal("the provider did not get Dana's prompt")
+		}
+		world.checkDirectPrivacy(userDirectPrompt, world.keptDirectCall(browser, 1))
+
+		// She stops the next answer in the tab and asks again.
+		stall := computetest.NewScriptedStall(1)
+		defer stall.Release()
+		stopped := directFixtureTurn()
+		stopped.Stall = stall
+		world.provider.Script(stopped, directFixtureTurn())
+		prompt(userDirectStopPrompt)
+		select {
+		case <-stall.Reached():
+		case <-ctx.Done():
+			t.Fatalf("wait for the partial answer: %v", ctx.Err())
+		}
+		balance(directFixtureHold)
+		page.ask(ctx, t, nil, sidecar.HarnessPageOpPrompt, map[string]any{"agent": opened.Agent, "mode": sidecar.HarnessPagePromptModeAbort})
+		if settled := page.chat.await(ctx, t, sidecar.HarnessEventAgentSettled); settled.StopReason != sidecar.HarnessStopAborted {
+			t.Fatalf("the bot tab's stop: %s", settled.line)
+		}
+		world.awaitProviderEnd(ctx, world.keptDirectCall(browser, 2).Nonce)
+		prompt(userDirectRetryPrompt)
+		answered()
+
+		// The connection drops partway through the next one.
+		dropped := directFixtureTurn()
+		dropped.Deltas = []string{"This part arrives, ", "and this one is dropped."}
+		dropped.CutAfterDeltas = 1
+		world.provider.Script(dropped, directFixtureTurn())
+		prompt("Say the fixture observatory's hours once more.")
+		answered()
+		calls := world.provider.Calls()
+		if len(calls) != 5 || calls[3].State != computetest.FakeInferenceCallCut || calls[4].State != computetest.FakeInferenceCallFinished {
+			t.Fatalf("the provider answered %d calls, the dropped one %+v", len(calls), calls[len(calls)-1])
+		}
+
+		// The provider charged nothing for the stopped and the dropped answer.
+		world.clock.Advance(world.settings.Broker.DirectPendingMaxAge)
+		settleJob(ctx)
+		settleJob(ctx)
+		balance(0)
+	})
+}
+
+// Dana's bot tab: JSON requests to the page Worker's host, and its JSON events.
+type userModelPage struct {
+	host     *sidecar.HarnessPageHost
+	chat     *userModelPhoneChat
+	requests int
+	post     func(message []byte)
+}
+
+type userModelPageReply struct {
+	Id      string          `json:"id"`
+	Ok      bool            `json:"ok"`
+	Code    string          `json:"code"`
+	Harness json.RawMessage `json:"harness"`
+}
+
+func openUserModelPage(ctx context.Context, t testing.TB, running *sidecar.Sidecar) *userModelPage {
+	t.Helper()
+	page := &userModelPage{chat: &userModelPhoneChat{events: make(chan string, 512)}}
+	page.post = func(message []byte) {
+		envelope := struct {
+			Kind  string          `json:"kind"`
+			Event json.RawMessage `json:"event"`
+		}{}
+		if err := json.Unmarshal(message, &envelope); err != nil || envelope.Kind != "harness_event" {
+			t.Errorf("the page Worker posted %q: %v", message, err)
+			return
+		}
+		select {
+		case page.chat.events <- string(envelope.Event):
+		case <-ctx.Done():
+		}
+	}
+	harness, err := running.Harness()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.host, err = sidecar.NewHarnessPageHost(&sidecar.HarnessPageHostArgs{Harness: harness, Port: page, Continue: running.SessionContinue}); err != nil {
+		t.Fatal(err)
+	}
+	return page
+}
+
+// See HarnessPagePort.
+func (self *userModelPage) Post(message []byte) {
+	self.post(message)
+}
+
+func (self *userModelPage) request(ctx context.Context, t testing.TB, operation string, args map[string]any) *userModelPageReply {
+	t.Helper()
+	self.requests += 1
+	message := map[string]any{"id": fmt.Sprintf("page-%d", self.requests), "op": operation}
+	for name, value := range args {
+		message[name] = value
+	}
+	encoded, err := json.Marshal(message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := self.host.HandleJson(ctx, encoded)
+	reply := &userModelPageReply{}
+	if err := json.Unmarshal(answer, reply); err != nil || reply.Id != message["id"] {
+		t.Fatalf("the page Worker answered %s to %s: %v", answer, encoded, err)
+	}
+	return reply
+}
+
+// A request the page Worker must take, its answer read into view.
+func (self *userModelPage) ask(ctx context.Context, t testing.TB, view any, operation string, args map[string]any) {
+	t.Helper()
+	reply := self.request(ctx, t, operation, args)
+	if !reply.Ok {
+		t.Fatalf("the page Worker refused %s: %s", operation, reply.Code)
+	}
+	if view != nil {
+		if err := json.Unmarshal(reply.Harness, view); err != nil {
+			t.Fatalf("the page Worker's %s: %v, %s", operation, err, reply.Harness)
+		}
+	}
+}

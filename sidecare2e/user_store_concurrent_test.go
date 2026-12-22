@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/protocol"
 )
 
@@ -224,7 +226,24 @@ func TestE2eUserStore1ConcurrentClones(t *testing.T) {
 			if _, err := reader.Repo(repoId).Export(ctx, &sidecar.EvsExportArgs{Dir: closeDir, RefNames: refNames}); err != nil {
 				return nil, err
 			}
-			return caseGitRefs(seed.command("-C", closeDir, "for-each-ref", "--format=%(objectname)%09%(refname)"))
+			// the notes an export adds are its own, so only what a push may name counts
+			refs, err := caseGitRefs(seed.command("-C", closeDir, "for-each-ref", "--format=%(objectname)%09%(refname)", "refs/heads", "refs/tags"))
+			if err != nil {
+				return nil, err
+			}
+			// an export takes the refs it is asked for, so evs's own heads say whether any other landed
+			cluster, err := world.T3().Host().Blobs.FirstCluster()
+			if err != nil {
+				return nil, err
+			}
+			heads, more, err := cluster.List(ctx, evsservice.HeadRepoPrefix(repoId), "", 128)
+			if err != nil || more {
+				return nil, errors.Join(fmt.Errorf("the repo has %d heads and more %t", len(heads), more), err)
+			}
+			if len(heads) != len(refNames) {
+				refs = append(refs, fmt.Sprintf("one of %d heads where the case names %d", len(heads), len(refNames)))
+			}
+			return refs, nil
 		})
 		phoneFiles := phone.app.Core().EvsClient().Repo(repoId)
 		closing.Screens().Showed("phone", "shared notes", string(userFindRead(ctx, t, evs, sdkRepoId, seedPath, 0).Data))

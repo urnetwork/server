@@ -88,7 +88,6 @@ func publishUserGateCatalog(t testing.TB, ctx context.Context, world *directComp
 		t.Fatalf("fixture catalog: %v", err)
 	}
 	version := versions[0]
-	worst := int64(0)
 	for _, model := range version.Answer.Models {
 		model.Tools = true
 		if model.Kind != protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_DIRECT {
@@ -98,13 +97,18 @@ func publishUserGateCatalog(t testing.TB, ctx context.Context, world *directComp
 		if model.Model == directFixtureOther {
 			model.ContextWindow = userGateLongWindow
 		}
-		worst = max(worst, (model.ContextWindow*model.InputNanoUsdPerMillion+model.MaxOutput*model.OutputNanoUsdPerMillion)/1_000_000)
-	}
-	for _, exposure := range version.Exposures {
-		exposure.WorstCaseNanoUsd = worst
 	}
 	for _, change := range changes {
 		change(version.Answer)
+	}
+	worst := int64(0)
+	for _, model := range version.Answer.Models {
+		if model.Kind == protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_DIRECT {
+			worst = max(worst, (model.ContextWindow*model.InputNanoUsdPerMillion+model.MaxOutput*model.OutputNanoUsdPerMillion)/1_000_000)
+		}
+	}
+	for _, exposure := range version.Exposures {
+		exposure.WorstCaseNanoUsd = worst
 	}
 	version.Version++
 	version.PublishedTime = world.clock.Now()
@@ -669,7 +673,9 @@ func (self *userGateHarnessReply) refusal(t testing.TB) *userGateRefusal {
 func (self *userGateHarnessReply) refused(t testing.TB, status int, code string) *userGateRefusal {
 	t.Helper()
 	refusal := self.refusal(t)
-	if refusal.Code != code && refusal.Type != code || status != 0 && refusal.Status != status {
+	// Messages has no code of its own, so its message starts with it
+	named := refusal.Code == code || refusal.Type == code || strings.HasPrefix(refusal.Message, code+": ")
+	if !named || status != 0 && refusal.Status != status {
 		t.Fatalf("the call was refused as %+v, want HTTP %d %s", refusal, status, code)
 	}
 	return refusal
@@ -887,6 +893,10 @@ func (self *userGateDesk) spend(by string) *sidecar.ComputeSpendView {
 // Checks that the ledger settled exactly want calls since the desk opened, each one charge, holding nothing after.
 func (self *userGateDesk) checkLedger(want int, spentNanoUsd int64) []*sidecar.ComputeChargeRow {
 	self.t.Helper()
+	// a settlement the broker could not answer at once, as over its restart, is sent again within the minute
+	if err := self.router.Settlements.AwaitKept(self.ctx, 0); err != nil {
+		self.t.Fatalf("%d of the laptop's calls have not settled: %v", len(self.router.Settlements.Kept()), err)
+	}
 	self.world.book(self.ctx, self.laptop.device.Sidecar().Identity().NetworkId, want-self.bookedCount)
 	self.bookedCount = want
 	balance := self.balance()

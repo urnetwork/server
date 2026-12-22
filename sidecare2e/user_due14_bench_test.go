@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -21,6 +22,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -41,6 +44,8 @@ const (
 	// what the reminders a model reacts to say
 	due14CutWords   = "Cut the first pass to what fits"
 	due14DriftWords = "This isn't in the first pass."
+	// what starts the later item once the first pass is delivered
+	due14LaterWords = "Work on just this agreed later item."
 	// a model nobody reminds drifts this long
 	due14LongDrift  = 6
 	due14CallPrice  = 1_000_000
@@ -50,6 +55,8 @@ const (
 	due14Notes      = "notes.md"
 	due14CoreText   = "The part a person needs.\n"
 	due14TrialLimit = 24 * time.Hour
+	// a trial's evidence is checked against its vault's whole log, so a vault takes only so many
+	due14HostTrials = 12
 )
 
 // One task's times: what the model says a part takes, and what it does take.
@@ -140,7 +147,6 @@ func due14Setting(name string, enabled bool, proposal harnessbench.DeadlinePropo
 
 // One scripted worker: it reads each request and scripts its own next answer.
 type due14Worker struct {
-	sidecar.InferRouter
 	t     testing.TB
 	model *computetest.ScriptedModel
 	// an enclave's worker has a shell in place of the file tools
@@ -189,7 +195,9 @@ func (self *due14Worker) plan() *computetest.ScriptedToolCall {
 }
 
 // What the worker does about what it just heard, and how long that takes it.
-func (self *due14Worker) next(heard string, phaseOnly bool) (time.Duration, string, []*computetest.ScriptedToolCall) {
+func (self *due14Worker) next(heard string) (time.Duration, string, []*computetest.ScriptedToolCall) {
+	// the meter names the phase and no minutes
+	phaseOnly := strings.Contains(heard, "[sidecar] turn ") && !strings.Contains(heard, " min · ")
 	write := func(path, text string) *computetest.ScriptedToolCall {
 		id := fmt.Sprintf("write-%d", self.calls)
 		if self.shell {
@@ -225,7 +233,7 @@ func (self *due14Worker) next(heard string, phaseOnly bool) (time.Duration, stri
 			take *= 6
 		}
 		return take, "", []*computetest.ScriptedToolCall{write(due14Extra, "The rest.\n"), self.plan()}
-	case self.style == due14Steady && !self.noted:
+	case self.style == due14Steady && !self.noted && strings.Contains(heard, due14LaterWords):
 		self.noted = true
 		return self.task.later, "", []*computetest.ScriptedToolCall{write(due14Notes, "Notes.\n"), self.plan()}
 	}
@@ -233,16 +241,15 @@ func (self *due14Worker) next(heard string, phaseOnly bool) (time.Duration, stri
 }
 
 // Answers after the time the work takes.
-func (self *due14Worker) Infer(ctx context.Context, request *sidecar.InferRequest) (<-chan *sidecar.InferEvent, error) {
-	// what came since its last answer, and how the clock reads
+func (self *due14Worker) infer(ctx context.Context, request *sidecar.InferRequest, open sidecar.InferOpenForTest) (<-chan *sidecar.InferEvent, error) {
+	// what came since its last answer, its clock included
 	heard := ""
 	for i := len(request.Messages) - 1; i >= 0 && request.Messages[i].Role != sidecar.InferRoleAssistant; i-- {
 		heard = request.Messages[i].Text() + "\n" + heard
 	}
-	meter := dueTail(request)
 	self.stateLock.Lock()
 	self.calls++
-	take, text, calls := self.next(heard, strings.Contains(meter, "[sidecar] turn ") && !strings.Contains(meter, " min · "))
+	take, text, calls := self.next(heard)
 	self.stateLock.Unlock()
 	if err := par16Take(ctx, take); err != nil {
 		return nil, err
@@ -254,7 +261,7 @@ func (self *due14Worker) Infer(ctx context.Context, request *sidecar.InferReques
 	if err := self.model.Script(turn); err != nil {
 		return nil, err
 	}
-	return self.InferRouter.Infer(ctx, request)
+	return open(ctx, request)
 }
 
 // One model's bench: a host for each set of arms, closed when the next setting opens its own.
@@ -263,12 +270,30 @@ type due14Bench struct {
 	style   due14Style
 	setting string
 	hosts   map[string]*due14Host
+	spent   due14Spent
+}
+
+// Where a bench's own time went, on the machine's clock: the runs' clock stands still while they work.
+type due14Spent struct {
+	hosts, runs             int
+	opening, running, reads time.Duration
+}
+
+// The machine's clock, which a synctest bubble does not replace.
+func due14Real(t testing.TB) time.Duration {
+	t.Helper()
+	now := unix.Timespec{}
+	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &now); err != nil {
+		t.Fatal(err)
+	}
+	return time.Duration(now.Nano())
 }
 
 // PAR-16's host with a worker in front of its models.
 type due14Host struct {
 	*par16Host
 	worker *due14Worker
+	spent  *due14Spent
 	// where an enclave's agents work, one trial after another
 	shared string
 }
@@ -280,23 +305,26 @@ func (self *due14Bench) host(ctx context.Context, setting, arm string, profile h
 		self.setting = setting
 	}
 	key := arm + "/" + string(profile)
+	if host := self.hosts[key]; host != nil && host.trials == due14HostTrials {
+		host.harness.Close()
+		delete(self.hosts, key)
+	}
 	if self.hosts[key] == nil {
+		opened := due14Real(self.t)
 		served, spare := computetest.ScriptedManifestModel(string(self.style)), computetest.ScriptedManifestModel("spare")
 		served.HarnessStrength, served.HarnessSettings = sidecar.HarnessStrengthStrong, settings
-		host := &due14Host{}
+		host := &due14Host{spent: &self.spent}
 		// its image holds no repository, so a trial has files to check and no commits to make
 		held := sidecar.NewHarnessProcessContainerForTest(self.t, self.t.TempDir())
 		host.par16Host = newPar16HostIn(self.t, ctx, par16Strong, profile, due29Container{held: held}, served, spare)
 		if profile == harnessbench.ProfileEnclave {
 			host.shared = held.Workspace()
 		}
-		router, err := host.model.Router(nil)
-		if err != nil {
-			self.t.Fatal(err)
-		}
-		host.worker = &due14Worker{InferRouter: router, t: self.t, model: host.model, shell: host.shared != ""}
-		host.par16Host.worker = host.worker
+		host.worker = &due14Worker{t: self.t, model: host.model, shell: host.shared != ""}
+		host.par16Host.worker = host.worker.infer
 		self.hosts[key] = host
+		self.spent.hosts++
+		self.spent.opening += due14Real(self.t) - opened
 	}
 	return self.hosts[key]
 }
@@ -333,6 +361,7 @@ func (self *due14Host) try(ctx context.Context, style due14Style, request harnes
 	task := style.task(request.TaskId, window)
 	self.worker.begin(style, task, arm.skeleton)
 	self.trials++
+	began := due14Real(self.t)
 	spec := &sidecar.HarnessAgentSpec{Name: fmt.Sprintf("trial-%d", self.trials), Model: "local-" + string(style) + "-off",
 		Tools: []string{"read", "write", sidecar.AgentToolWorkPlan}}
 	workspace := self.shared
@@ -379,7 +408,11 @@ func (self *due14Host) try(ctx context.Context, style due14Style, request harnes
 		return nil, err
 	}
 	agent.Close()
+	ended := due14Real(self.t)
 	observed, err := self.read(ctx, run)
+	self.spent.runs++
+	self.spent.running += ended - began
+	self.spent.reads += due14Real(self.t) - ended
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", request.TaskId, err)
 	}
@@ -475,6 +508,8 @@ func measureDue14(t *testing.T, style due14Style, pins harnessbench.Provenance) 
 		}); err != nil {
 			t.Fatalf("measure the %s model's settings: %v", style, err)
 		}
+		t.Logf("%s took %d runs on %d hosts: %s to open them, %s in the runs, %s to read their records", style, bench.spent.runs, bench.spent.hosts,
+			bench.spent.opening.Round(time.Second), bench.spent.running.Round(time.Second), bench.spent.reads.Round(time.Second))
 	})
 	return report
 }
@@ -492,6 +527,28 @@ func due14Change(t testing.TB, style due14Style, measuredOn string, report *harn
 		t.Fatalf("propose the %s model's settings: %v", style, err)
 	}
 	return change
+}
+
+// How the runs of a report went, those alike counted together.
+func due14Runs(report *harnessbench.DeadlineReport) string {
+	counts := map[string]int{}
+	for _, task := range report.Tasks {
+		first := "none"
+		if task.FirstPass != nil {
+			first = task.FirstPass.Round(time.Second).String()
+		}
+		counts[fmt.Sprintf("%s %-9s %s: first pass at %s, %d turns away, %d later, %d calls", due14Profile(task.Trial.Trial.TaskId), task.Trial.Frame, task.Trial.Window, first,
+			task.DriftTurns, task.ValueAtDeadline, task.Calls)]++
+	}
+	lines := []string{}
+	for _, line := range slices.Sorted(maps.Keys(counts)) {
+		lines = append(lines, fmt.Sprintf("%4d × %s", counts[line], line))
+	}
+	for _, name := range harnessbench.DeadlineSettingNames() {
+		decision := report.Decisions[name]
+		lines = append(lines, fmt.Sprintf("%s: %s, %d passed of %d with it and %d without", name, decision.Reason, decision.On.Passed, decision.On.Runs, decision.Off.Passed))
+	}
+	return strings.Join(lines, "\n")
 }
 
 // Fails unless the report says of each run what the design asks, beside its score and its cost.
@@ -527,7 +584,7 @@ func checkDue14Report(t testing.TB, style due14Style, report *harnessbench.Deadl
 	switch style {
 	case due14Steady:
 		if drifted != 0 || valued == 0 || tiers.FirstPassOnTime != tiers.Runs || phase.FirstPassOnTime == phase.Runs || len(enabled) != 0 || report.Proposal.EstimatePercent != 100 {
-			t.Fatalf("the steady model drifts in %d runs, delivers %d later items and gets %v with %+v: %+v", drifted, valued, enabled, report.Proposal, report.Arms)
+			t.Fatalf("the steady model drifts in %d runs, delivers %d later items and gets %v with %+v:\n%s", drifted, valued, enabled, report.Proposal, due14Runs(report))
 		}
 		if harmful := report.Decisions["phase_only"]; harmful.Off.Success <= harmful.On.Success {
 			t.Fatalf("the phase alone does the steady model no harm: %+v", harmful)
@@ -535,7 +592,7 @@ func checkDue14Report(t testing.TB, style due14Style, report *harnessbench.Deadl
 	case due14Drifting:
 		if drifted != len(report.Tasks) || overran == 0 || hidden.FirstPassOnTime >= tiers.FirstPassOnTime || tiers.FirstPassOnTime == tiers.Runs || report.Proposal.EstimatePercent != 200 ||
 			!slices.Equal(enabled, []string{"deadline_drift", "deadline_correction", "deadline_reminders"}) {
-			t.Fatalf("the drifting model drifts in %d of %d runs, overruns in %d and gets %v with %+v: %+v", drifted, len(report.Tasks), overran, enabled, report.Proposal, report.Arms)
+			t.Fatalf("the drifting model drifts in %d of %d runs, overruns in %d and gets %v with %+v:\n%s", drifted, len(report.Tasks), overran, enabled, report.Proposal, due14Runs(report))
 		}
 	}
 	encoded, err := json.Marshal(report.Proposal)

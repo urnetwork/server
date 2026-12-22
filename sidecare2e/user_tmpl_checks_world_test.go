@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -48,6 +49,36 @@ type tmplChecksWorld struct {
 	changes int
 	// The repositories whose suite's tools were released.
 	suites map[string]bool
+	// What build1's schedules came to, or why one was refused, which no view says.
+	reports tmplChecksReports
+}
+
+type tmplChecksReports struct {
+	stateLock sync.Mutex
+	notices   []sidecar.ProgramScheduleNotice
+	noticed   chan struct{}
+}
+
+func (self *tmplChecksReports) add(notice sidecar.ProgramScheduleNotice) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.notices = append(self.notices, notice)
+	select {
+	case self.noticed <- struct{}{}:
+	default:
+	}
+}
+
+// The reports as words, and whether one of them is a schedule refused before it came due.
+func (self *tmplChecksReports) words() (string, bool) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	words, refused := []string{}, false
+	for _, notice := range self.notices {
+		words = append(words, fmt.Sprintf("%s: %s due %s, next %s, %v", notice.ScheduleId, notice.Result.Outcome, notice.Result.Due.UTC(), notice.Result.Next.UTC(), notice.Err))
+		refused = refused || notice.Err != nil && notice.Result.Outcome == "" && notice.ScheduleId != (sidecar.Id{})
+	}
+	return strings.Join(words, "\n"), refused
 }
 
 // Runs body over acme's repositories, given by name with their files.
@@ -67,7 +98,8 @@ func withTmplChecksWorld(t *testing.T, name string, repositories map[string]map[
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
-		self := &tmplChecksWorld{World: world, model: engine, calendar: &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}, suites: map[string]bool{}}
+		self := &tmplChecksWorld{World: world, model: engine, calendar: &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}, suites: map[string]bool{},
+			reports: tmplChecksReports{noticed: make(chan struct{}, 1)}}
 		self.addRepositories(ctx, t, repositories)
 		if self.network, err = world.AddNetwork(ctx, name, 2, self.configure); err != nil {
 			t.Fatal(err)
@@ -180,7 +212,7 @@ func (self *tmplChecksWorld) addRunner(ctx context.Context, t testing.TB) {
 	userProgramWriter(ctx, t, self.room)
 	userProgramHarness(t, core, self.model)
 	self.host.installOn(ctx, t, core)
-	stop, err := core.HostEnclavePrograms(ctx, enclaveId)
+	stop, err := core.HostReportedEnclaveProgramsForTest(ctx, enclaveId, self.reports.add)
 	if err != nil {
 		t.Fatalf("host the enclave's schedules: %v", err)
 	}
@@ -504,6 +536,23 @@ func (self *tmplChecksWorld) runDue(ctx context.Context, t testing.TB, trigger s
 	due, ok := parsed.Next(self.calendar.Now())
 	if !ok {
 		t.Fatalf("%q is never due", trigger)
+	}
+	// build1 waits for that time, or says why it never will
+	for {
+		pending, added := self.calendar.long.WatchTimers()
+		if slices.ContainsFunc(pending, due.Equal) {
+			break
+		}
+		words, refused := self.reports.words()
+		if refused {
+			t.Fatalf("%s gave up a schedule before %s:\n%s", tmplChecksRunner, due.UTC(), words)
+		}
+		select {
+		case <-added:
+		case <-self.reports.noticed:
+		case <-ctx.Done():
+			t.Fatalf("%s waits for %v, not for %s: %v\n%s", tmplChecksRunner, pending, due.UTC(), ctx.Err(), words)
+		}
 	}
 	self.calendar.expire(ctx, t, due)
 	self.host.awaitEnded(ctx, count)
