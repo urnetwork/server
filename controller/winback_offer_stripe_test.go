@@ -87,6 +87,9 @@ func installWinbackStripeTestEnv(t testing.TB) *winbackStripeTestEnv {
 		}
 		env.writeJson(w, http.StatusOK, body)
 	})
+	mux.HandleFunc("POST /v1/customers", func(w http.ResponseWriter, r *http.Request) {
+		env.writeJson(w, http.StatusOK, map[string]any{"id": "cus_winback_" + server.NewId().String(), "object": "customer"})
+	})
 	mux.HandleFunc("POST /v1/ephemeral_keys", func(w http.ResponseWriter, r *http.Request) {
 		env.writeJson(w, http.StatusOK, map[string]any{"id": "ephkey_winback", "object": "ephemeral_key", "secret": "ek_winback_secret"})
 	})
