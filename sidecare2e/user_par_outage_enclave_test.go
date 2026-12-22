@@ -57,11 +57,11 @@ func (self *par15RoomEdge) List(context.Context, string, string) (string, error)
 	return self.listing, nil
 }
 
-// Applies the one mode the shipped daemon applies before it serves, none (cli/cmd_enclave_daemon.go), which Dana launched
-// the room with: the room takes no run's command while what it applied is not what its settings say.
+// Applies the network settings Dana launched the room with, as its daemon does before it serves: the room takes no
+// command while it can't say what a command could reach.
 func (self *par15RoomEdge) install(ctx context.Context, t testing.TB, core *sidecar.Sidecar) {
 	t.Helper()
-	self.installMode(ctx, t, core, sidecar.EnclaveEgressNone)
+	self.installMode(ctx, t, core, sidecar.EnclaveEgressAuto)
 }
 
 // Applies one egress mode by the daemon's own plan.
@@ -115,7 +115,8 @@ func TestE2eUserPar15Enclave(t *testing.T) {
 		settings.Measured.measure(ctx, t, world, room)
 		world.readsNotice(t, par15RoomDisclosure)
 		guest, desk := room.room.guest.Sidecar(), world.desk.core
-		(&par15RoomEdge{}).install(ctx, t, guest)
+		// the one mode ur's enclave daemon applies (cli/cmd_enclave_daemon.go), which Dana launched the room with
+		(&par15RoomEdge{}).installMode(ctx, t, guest, sidecar.EnclaveEgressNone)
 		// the check Dana's image has and her laptop doesn't
 		if err := os.WriteFile(room.path("bin/parsecheck"), []byte("#!/bin/sh\nread line\necho \"checked $line\"\necho \"one case skipped\" >&2\nexit 3\n"), 0o755); err != nil {
 			t.Fatal(err)
