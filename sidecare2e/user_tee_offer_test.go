@@ -823,12 +823,12 @@ func TestE2eUserTee6OwnCloudRow(t *testing.T) {
 	})
 }
 
-// TEE-6's row for her own Google Cloud, with its custodian.
+// TEE-6's row for her own Google Cloud, with its custodian and its price, beside the providers' offers.
 func TestE2eUserTee6CustodianRow(t *testing.T) {
-	t.Skip("not run: her Google Cloud has no row. A connected cloud's row needs its price, and Google's comes only from a Billing Catalog result " +
-		"bound to the project and its SKUs, which the adapter does not supply (sidecar/cloud_connected_price.go, QD-2195; AWS's is in " +
-		"TestE2eUserTee6OwnCloudRow). A row there also says \"Google Cloud\" as its holder: \"A1 · custodian: Google Cloud, us-central1\" waits on " +
-		"an own-cloud enclave's custody evidence, as TestE2eUserTee3OwnCloudEnclave does")
+	t.Skip("not run: her Google Cloud has no row beside the providers' offers. A row needs its price, and Google's comes only from a Billing " +
+		"Catalog result bound to the project and its SKUs, which the adapter does not supply (sidecar/cloud_connected_price.go, QD-2195). An AWS " +
+		"account's row is in TestE2eUserTee6OwnCloudRow, and \"A1 · custodian: Google Cloud, us-central1\", on the sheet of a machine she has " +
+		"picked there and on its card, in TestE2eUserTee3CreateSheet and TestE2eUserTee3OwnCloudEnclave")
 }
 
 // TEE-6's weights file, loaded into a Lium GPU enclave.
