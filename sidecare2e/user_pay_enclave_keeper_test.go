@@ -27,8 +27,9 @@ import (
 // Use the enrolled owner and a new broker at each edge. Both roles run
 // on the same synthetic provider. All debits are actual ledger operations.
 func runUserPayEnclaveKeeper(t *testing.T) {
+	run := readUserPayRun(t, "PAY-3", 1)
 	processor := sidecartest.NewFakeClock(time.Now().UTC().Truncate(time.Second))
-	runComputeLedgerStripeWithClock(t, nil, newComputeLedgerWorld, processor, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	childOutput, ranChild := runComputeLedgerStripeWithClock(t, nil, newComputeLedgerWorld, processor, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		buyer := world.buyer(ctx, "pay3-keeper")
 		device := buyer.Owner()
@@ -102,6 +103,7 @@ func runUserPayEnclaveKeeper(t *testing.T) {
 			}
 		}
 		checkIndexer()
+		run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 		// The same worker sees a settled fall below T once, never an
 		// open hold. Three $5 blocks exhaust the $15 signed web mandate.
 		runPayMockTopupWorker(ctx, world, "above")
@@ -238,6 +240,7 @@ func runUserPayEnclaveKeeper(t *testing.T) {
 			t.Fatal("paid inference failed after recovery")
 		}
 	})
+	run.qualify(t, childOutput, ranChild)
 }
 
 // Submit each completed synthetic egress hour through the origin ledger.

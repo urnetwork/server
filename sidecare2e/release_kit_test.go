@@ -21,10 +21,11 @@ import (
 // the tests of installing and updating ur: UPD-1 to UPD-13, INST-14 to INST-27, IMP-4. The real ur, install.sh and
 // package managers run; the kit's computers keep them off the worker's own files.
 
-// Two releases in order, by their file names' spelling.
+// Three releases in order, by their file names' spelling.
 const (
 	releaseKitFirst  = "2026.12.1-100000001"
 	releaseKitSecond = "2026.12.8-100000002"
+	releaseKitThird  = "2026.12.15-100000003"
 )
 
 // The hosts a release is read from, and the real ur to put in one.
@@ -87,7 +88,12 @@ func (self *releaseKit) pair(t *testing.T, number int) *computetest.FakeReleaseP
 // alter what it is made from.
 func (self *releaseKit) release(t *testing.T, version string, change func(args *computetest.FakeReleaseArgs)) *computetest.FakeRelease {
 	t.Helper()
-	pair := self.pair(t, 1)
+	return self.releaseBy(t, self.pair(t, 1), version, change)
+}
+
+// The same, signed by pair and holding a ur built with it.
+func (self *releaseKit) releaseBy(t *testing.T, pair *computetest.FakeReleasePair, version string, change func(args *computetest.FakeReleaseArgs)) *computetest.FakeRelease {
+	t.Helper()
 	program, err := self.Ur.Program(&computetest.FakeReleaseUrArgs{Version: version, Pair: pair})
 	if err != nil {
 		t.Fatal(err)
@@ -323,6 +329,107 @@ func TestE2eReleaseKitSurvivesACutUpdate(t *testing.T) {
 	}
 }
 
+// The real ur reaches a newer key pair through the statements alone, each of whose signatures counts, and then leaves the
+// old pair behind.
+func TestE2eReleaseKitChangesItsKeys(t *testing.T) {
+	kit := newReleaseKit(t, 47)
+	first := kit.promote(t, kit.release(t, releaseKitFirst, nil))
+	on := kit.computer(t, computetest.FakeInstallByScript, nil)
+	if _, err := on.Install(t.Context(), first); err != nil {
+		t.Fatal(err)
+	}
+	kit.promote(t, kit.releaseBy(t, kit.pair(t, 3), releaseKitSecond, nil))
+	refused := func(what string, words string) {
+		t.Helper()
+		before := releaseKitInstalled(t, on)
+		result, err := on.Ur(t.Context(), "update", "--yes")
+		if err != nil || result.Exit == 0 || result.Exit == 2 || !strings.Contains(result.Stderr, words) {
+			t.Fatalf("%s: got %+v and %v, want a refusal with %q", what, result, err, words)
+		}
+		t.Logf("%s: %s", what, strings.TrimSpace(result.Stderr))
+		if !maps.Equal(before, releaseKitInstalled(t, on)) {
+			t.Fatalf("%s: a refused release changed the computer", what)
+		}
+	}
+	refused("no statement", "can't reach from its own")
+	if err := kit.Site.Announce(kit.Seed, 3); err != nil {
+		t.Fatal(err)
+	}
+	refused("statement 2 withheld", "can't reach from its own")
+	if err := kit.Site.Announce(kit.Seed, 2); err != nil {
+		t.Fatal(err)
+	}
+	for _, broken := range computetest.FakeKeyStatementSignatures() {
+		statement, err := computetest.NewFakeKeyStatement(&computetest.FakeKeyStatementArgs{Pair: kit.pair(t, 3), Previous: kit.pair(t, 2), Broken: broken})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := kit.Site.PutKeyStatement(3, statement); err != nil {
+			t.Fatal(err)
+		}
+		refused("statement 3 without a good "+string(broken), "refused: ")
+	}
+	if err := kit.Site.Announce(kit.Seed, 3); err != nil {
+		t.Fatal(err)
+	}
+	releaseKitUr(t, on, 0, "update", "--yes")
+	if words := releaseKitUr(t, on, 0, "--version"); !strings.Contains(words, computetest.FakeReleaseBinaryVersion(releaseKitSecond)) {
+		t.Fatalf("got %q", words)
+	}
+	// the new ur was built with pair 3, and pair 1 signs nothing for it any more
+	kit.promote(t, kit.release(t, releaseKitThird, nil))
+	refused("the first pair again", "refused: ")
+}
+
+// What ur.io's stand-in can do to an honest release: send an old one again, let one run out, or send without end. The
+// real ur names each and changes nothing, for each person of a computer by themselves.
+func TestE2eReleaseKitReplaysExpiresAndSendsWithoutEnd(t *testing.T) {
+	kit := newReleaseKit(t, 48)
+	first := kit.promote(t, kit.release(t, releaseKitFirst, nil))
+	on := kit.computer(t, computetest.FakeInstallByScript, &computer.Args{Others: []string{"sam"}})
+	late := kit.computer(t, computetest.FakeInstallByScript, &computer.Args{ClockOffset: 90 * 24 * time.Hour})
+	for _, each := range []*computetest.FakeReleaseComputer{on, late} {
+		if _, err := each.Install(t.Context(), first); err != nil {
+			t.Fatal(err)
+		}
+	}
+	says := func(each *computetest.FakeReleaseComputer, person string, exit int, words string) {
+		t.Helper()
+		result, err := each.UrAs(t.Context(), person, "update", "--check")
+		if err != nil || result.Exit != exit || !strings.Contains(result.Stdout+result.Stderr, words) {
+			t.Fatalf("%s: got %+v and %v, want exit %d and %q", person, result, err, exit, words)
+		}
+	}
+	says(late, "", 0, "can't confirm it's up to date")
+	kit.promote(t, kit.release(t, releaseKitSecond, nil))
+	says(on, "", 2, releaseKitSecond)
+	if err := kit.Site.Replay(releaseKitFirst); err != nil {
+		t.Fatal(err)
+	}
+	says(on, "", 1, "ur.io sent an older release statement than one already seen")
+	// sam never saw the newer one
+	says(on, "sam", 0, releaseKitFirst)
+	kit.promote(t, kit.release(t, releaseKitThird, nil))
+	fault, err := kit.Site.Fault("latest.json", computetest.FakeFileEndless)
+	if err != nil {
+		t.Fatal(err)
+	}
+	says(on, "sam", 1, "latest.json")
+	if fault.Acted() != 1 {
+		t.Fatalf("latest.json was sent without end %d times", fault.Acted())
+	}
+	kit.Site.ClearFaults()
+	// sam updates the ur both run, and dana's next check knows it
+	result, err := on.UrAs(t.Context(), "sam", "update", "--yes")
+	if err != nil || result.Exit != 0 {
+		t.Fatalf("sam: got %+v and %v", result, err)
+	}
+	says(on, "", 0, releaseKitThird)
+	if err := on.CheckRoot(on.RootSteps()...); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // npm installs a pinned lockfile from the fixture registry with its scripts off, as IMP-4's image build does, and
 // refuses a package whose bytes changed behind the index.
 func TestE2eReleaseKitServesARegistryToNpm(t *testing.T) {
@@ -362,7 +469,7 @@ func TestE2eReleaseKitServesARegistryToNpm(t *testing.T) {
 				}
 			})
 		}
-		result, err := on.Run(t.Context(), &computer.Command{Argv: []string{"npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"}, Dir: on.Home() + "/tools"})
+		result, err := on.Run(t.Context(), &computer.Command{Argv: []string{"npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund", "--fetch-retries=0", "--loglevel=error"}, Dir: on.Home() + "/tools"})
 		if err != nil {
 			t.Fatal(err)
 		}

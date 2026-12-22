@@ -141,7 +141,7 @@ func TestE2eUserPay4(t *testing.T) {
 
 		callAndSettle(1)
 		requireUserPay4Balance(ctx, ledger, laptop.device, 1)
-		requireDirectInferError(t, callDirect(ctx, laptop, request).err, sidecar.InferErrorInsufficientQuota, sidecar.InferQuotaReasonBudget)
+		requireUserPay4Refusal(t, callDirect(ctx, laptop, request).err, agentLine)
 		requireUserPayBudgetLine(ctx, world, laptop.device, &agentId, lines, agentLine)
 		stock.note(t, userPay4AgentCap)
 		approval := userPayBudgetApprovals(ctx, ledger, laptop.device, phone.device)
@@ -152,7 +152,7 @@ func TestE2eUserPay4(t *testing.T) {
 		if len(route.presentations()) != 0 {
 			t.Fatal("the agent's raise request already reached the broker before an approved spend")
 		}
-		requireDirectInferError(t, callDirect(ctx, laptop, request).err, sidecar.InferErrorInsufficientQuota, sidecar.InferQuotaReasonBudget)
+		requireUserPay4Refusal(t, callDirect(ctx, laptop, request).err, agentLine)
 		stock.note(t, userPay4PhoneApproval)
 		stock.recover(ctx, t, ledger, approval, approvalId, userPay4PhoneApproval, userPay4LedgerPoint{charges: 1})
 		spend := func() *sidecar.SidecarOutcome {
@@ -209,7 +209,10 @@ func TestE2eUserPay4(t *testing.T) {
 		point := userPay4LedgerPoint{charges: 1, raise: row, reference: retried.EffectRef}
 		stock.recover(ctx, t, ledger, approval, approvalId, userPay4RaiseReplay, point)
 		callAndSettle(2)
-		requireDirectInferError(t, callDirect(ctx, laptop, request).err, sidecar.InferErrorInsufficientQuota, sidecar.InferQuotaReasonBudget)
+		// A second costlier receipt with no answer pauses the provider. Dana keeps it, and the caps still refuse.
+		requireDirectInferError(t, callDirect(ctx, laptop, request).err, sidecar.InferErrorModelRefused, string(sidecar.ComputeModelRuleProviderPaused))
+		keepUserPay4Provider(ctx, ledger, laptop.device, 2)
+		requireUserPay4Refusal(t, callDirect(ctx, laptop, request).err, deviceLine)
 		requireUserPayBudgetLine(ctx, world, laptop.device, &agentId, lines, deviceLine)
 		requireUserPayBudgetLine(ctx, world, laptop.device, &agentId, []*computemodel.ComputeBudgetLine{memberLine}, memberLine)
 		if len(world.provider.Calls()) != 2 {
@@ -232,6 +235,48 @@ func requireUserPay4Balance(ctx context.Context, world *computeLedgerWorld, devi
 		world.t.Fatalf("wallet after %d direct charges: %+v, %v, want %d with zero holds", count, balance, err, want)
 	}
 	return balance
+}
+
+// Dana reads what the paused provider charged past its reservations and keeps it by her own act.
+func keepUserPay4Provider(ctx context.Context, world *computeLedgerWorld, device *sidecart3.T3Device, count int64) {
+	t := world.t
+	t.Helper()
+	client := world.client(device)
+	view, err := client.Overruns(ctx, "")
+	if err != nil || view == nil || !view.CanAnswer || int64(len(view.Overruns)) != count {
+		t.Fatalf("the provider's %d overruns: %+v, %v", count, view, err)
+	}
+	for _, item := range view.Overruns {
+		if item.AmountNanoUsd != userPay4ChargeNanoUsd || item.OverrunNanoUsd != userPay4OverrunNanoUsd {
+			t.Fatalf("an overrun without its full charge: %+v", item)
+		}
+	}
+	find := func(view *sidecar.ComputeOverrunsView) *sidecar.ComputeProviderStatus {
+		for _, provider := range view.Providers {
+			if provider.Provider == view.Overruns[0].ProviderSlug {
+				return provider
+			}
+		}
+		t.Fatalf("the overruns' provider has no choice: %+v", view.Providers)
+		return nil
+	}
+	asked := find(view)
+	if asked.State != "paused" || !asked.Open || asked.Count != count || asked.OverrunNanoUsd != count*userPay4OverrunNanoUsd {
+		t.Fatalf("the paused provider's question: %+v", asked)
+	}
+	decision := sidecar.ComputeProviderDecision{Provider: asked.Provider, Answer: "keep", Revision: asked.Revision}
+	if err := client.AnswerOverrun(ctx, decision, sidecar.SidecarActMcp); err == nil {
+		t.Fatal("an agent's act answered the overrun question")
+	}
+	if err := client.AnswerOverrun(ctx, decision, sidecar.SidecarActConfirmed); err != nil {
+		t.Fatalf("keep the provider: %v", err)
+	}
+	if view, err = client.Overruns(ctx, ""); err != nil || len(view.Overruns) == 0 {
+		t.Fatalf("the overruns after the answer: %+v, %v", view, err)
+	}
+	if kept := find(view); kept.State != "kept" || kept.Open {
+		t.Fatalf("the kept provider: %+v", kept)
+	}
 }
 
 // Check the visible overrun and all three budgets independently of the
@@ -309,8 +354,16 @@ func userPayBudgetApprovals(ctx context.Context, world *computeLedgerWorld, lapt
 	}
 }
 
-// The ledger names its line even though the pinned direct broker frame keeps
-// only the generic budget refusal. Check the same paid counters independently.
+// The device reads which budget ran out, and for what period.
+func requireUserPay4Refusal(t testing.TB, err error, line *computemodel.ComputeBudgetLine) {
+	t.Helper()
+	refused := requireDirectInferError(t, err, sidecar.InferErrorInsufficientQuota, sidecar.InferQuotaReasonBudget)
+	if refused.Budget != line.Budget || refused.Period != line.Period.String() {
+		t.Fatalf("the refusal names the %s budget for the %s, want the %s's %s", refused.Budget, refused.Period, line.Budget, line.Period)
+	}
+}
+
+// Checks the ledger's own refusal of another call from the same counters.
 func requireUserPayBudgetLine(ctx context.Context, world *directComputeWorld, device *sidecart3.T3Device, agentId *sidecar.Id,
 	lines []*computemodel.ComputeBudgetLine, want *computemodel.ComputeBudgetLine) {
 	t := world.t
