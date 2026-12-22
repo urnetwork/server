@@ -213,7 +213,16 @@ func userFindRgSearches() [][]string {
 	}
 }
 
-// The flags of DESIGN-COMPUTE §32.4's table that ripgrep 15.2.0 has, every one of which a search below uses.
+// The release of ripgrep that ur rg follows (DESIGN-COMPUTE §32.4).
+const userFindRgReference = "ripgrep 15.2.0"
+
+// The searches whose output release 15 changed: the types it knows, and -r in --json. Only an oracle of the reference's
+// release can judge them.
+func userFindRgReferenceSearches() [][]string {
+	return [][]string{{"--type-list"}, {"-r", "[$0]", "--json", "parse_quiet"}}
+}
+
+// The flags of DESIGN-COMPUTE §32.4's table, every one of which a search below uses.
 func userFindRgTableFlags() []string {
 	return strings.Fields(`-e -f -s -i -S -F -w -x -v -m -U --multiline-dotall --no-unicode --crlf --null-data --stop-on-nonmatch -a --binary -E --engine
 		-g --iglob --glob-case-insensitive --hidden -d --max-filesize --no-ignore --no-ignore-dot --no-ignore-exclude --no-ignore-files --no-ignore-global
@@ -243,7 +252,7 @@ func userFindRgTableSearches(url string) [][]string {
 		{"--no-ignore-vcs", "-l", "parse_(third|built)"}, {"--no-require-git", "-l", "parse_(third|built|scratch|quiet)"}, {"--no-require-git", "--files", "-t", "rust", "-g", "!src/**"},
 		{"--no-ignore-exclude", "--no-ignore-global", "--no-ignore-parent", "-l", "parse_(third|quiet)"}, {"--ignore-file", rules, "-l", "parse_(crlf|wide|quiet|owner)"},
 		{"--ignore-file", rules, "--ignore-file-case-insensitive", "--files", "-t", "txt", "-t", "md"}, {"--ignore-file", rules, "--no-ignore-files", "-l", "parse_(crlf|wide|quiet|owner)"},
-		{"--type-add", "note:*.{md,txt}", "-t", "note", "-l", "parse_"}, {"--type-clear", "go", "--type-add", "go:*.rs", "-t", "go", "-l", "parse_(vendored|quiet)"}, {"--type-list"},
+		{"--type-add", "note:*.{md,txt}", "-t", "note", "-l", "parse_"}, {"--type-clear", "go", "--type-add", "go:*.rs", "-t", "go", "-l", "parse_(vendored|quiet)"},
 		{"-u", "-l", "parse_"}, {"-uu", "-l", "parse_"}, {"-uuu", "-l", "parse_"}, {"-L", "-n", "parse_table", "-g", "docs/*.md"}, {"-L", "--files", "-g", "docs/*.md"},
 		{"--sortr", "path", "-l", "parse_"}, {"--sort", "none", "-l", "parse_quiet"},
 		// the output
@@ -257,7 +266,7 @@ func userFindRgTableSearches(url string) [][]string {
 		{"--passthru", "-n", "parse_table", "-g", "docs/mixed.md"}, {"--passthru", "no such word", "-g", "docs/mixed.md"}, {"--passthru", "--json", "parse_table", "-g", "docs/mixed.md"},
 		{"-q", "parse_quiet"}, {"-q", "no such word anywhere"}, {"-q", "--files", "-g", "docs/**"}, {"-q", "--json", "parse_quiet", "-g", "src/rs/nested/**"},
 		{"-r", "<$1>", "-n", `parse_(\w+)`, "-g", "docs/**"}, {"-r", "${name}: $0 $$ $none.", "-o", `parse_(?P<name>t\w+)`}, {"-r", "$1", "-U", "-n", `fn\s+parse_(spread)`},
-		{"-r", "[$0]", "--json", "parse_quiet"}, {"--trim", "-n", "-C", "1", "parse_spread"}, {"--trim", "-o", "-b", ` +parse_\w+`, "-g", "docs/**"},
+		{"--trim", "-n", "-C", "1", "parse_spread"}, {"--trim", "-o", "-b", ` +parse_\w+`, "-g", "docs/**"},
 		{"--vimgrep", "parse_t"}, {"--vimgrep", "-U", `fn\s+parse_spread`}, {"--vimgrep", "-N", "parse_t"}, {"-H", "-n", "parse_quiet"}, {"-I", "-n", "parse_quiet"},
 		// the counts
 		{"--include-zero", "-c", "parse_", "-g", "docs/**"}, {"--include-zero", "--count-matches", "parse_", "-g", "docs/**"}, {"--count-matches", "parse_t"},
@@ -279,11 +288,17 @@ func userFindRgTimeSearches(sort string, by string) [][]string {
 func (self *userFind3Journey) searchTable(ctx context.Context, t testing.TB) {
 	t.Helper()
 	searches := userFindRgTableSearches(self.core.url)
-	used := slices.Concat(slices.Concat(userFindRgSearches()...), slices.Concat(searches...), []string{"--sort", "--sortr"})
+	reference := userFindRgReferenceSearches()
+	used := slices.Concat(slices.Concat(userFindRgSearches()...), slices.Concat(searches...), slices.Concat(reference...), []string{"--sort", "--sortr"})
 	for _, flag := range userFindRgTableFlags() {
 		if !slices.Contains(used, flag) {
 			t.Fatalf("no search uses %s", flag)
 		}
+	}
+	if strings.HasPrefix(self.oracle, userFindRgReference) {
+		searches = append(searches, reference...)
+	} else {
+		t.Logf("not compared, since the image holds %s and not %s: rg %q", self.oracle, userFindRgReference, reference)
 	}
 	want := func(args []string) string { return self.ripgrep(ctx, t, args...) }
 	for _, agent := range []*userFindAgent{self.desk, self.phone} {
@@ -593,9 +608,7 @@ func (self *userFind3Journey) withholdTainted(ctx context.Context, t testing.TB)
 // With the index off every output is the same.
 func (self *userFind3Journey) searchUnindexed(ctx context.Context, t testing.TB) {
 	t.Helper()
-	if output, err := self.Laptop.run(ctx, "evs", "index", self.core.id.String(), "off"); err != nil {
-		t.Fatalf("ur evs index off: %v\n%s", err, output)
-	}
+	answerUserFind(ctx, t, self.Laptop, "evs", "index", self.core.id.String(), "off").Finish()
 	// the tainted run's file is held back in every search now, so the searches here leave its folder's level out
 	searches := slices.DeleteFunc(slices.Concat(userFindRgSearches(), userFindRgTableSearches(self.core.url)), func(args []string) bool { return !slices.Contains(args, "docs/**") && !slices.Contains(args, "go") })
 	self.compare(ctx, t, self.desk, sidecar.HarnessToolRg, searches, func(args []string) string { return self.ripgrep(ctx, t, args...) })

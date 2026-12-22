@@ -84,6 +84,11 @@ func userHstr10Report(t testing.TB, id, what, why string, blocks bool) *computet
 	return userBot9Call(t, id, sidecar.HarnessToolReportProblem, map[string]any{"what": what, "why": why, "blocks": blocks})
 }
 
+// The words of a report without their case and spaces, in which two nights differ. The thread shows the newest night's.
+func userHstr10Folded(text string) string {
+	return strings.ToLower(strings.Join(strings.Fields(text), " "))
+}
+
 // What `ur harness` prints of the run's end.
 func (self *userHstr10Run) result(ctx context.Context, t testing.TB) string {
 	t.Helper()
@@ -111,9 +116,8 @@ func (self *userHstr10Run) checkReported(ctx context.Context, t testing.TB, last
 	if check.Result != "none" || !strings.HasPrefix(check.text(), "Not checked") {
 		t.Fatalf("the run whose tests can't run ended with %q", check.text())
 	}
-	// the result keeps each night's own words, which differ in case and spaces
 	printed := self.result(ctx, t)
-	if folded := strings.ToLower(strings.Join(strings.Fields(printed), " ")); !strings.Contains(folded, "problem reported: "+strings.ToLower(userHstr10What)) || !strings.Contains(printed, "Not checked") {
+	if !strings.Contains(userHstr10Folded(printed), userHstr10Folded("Problem reported: "+userHstr10What)) || !strings.Contains(printed, "Not checked") {
 		t.Errorf("the run's result reads %q", printed)
 	}
 	calls := slices.DeleteFunc(self.machine.desk.model.Calls(), func(call *computetest.ScriptedCall) bool {
@@ -170,7 +174,7 @@ func (self *userHstr10Nights) awaitProblem(ctx context.Context, t testing.TB, ru
 		want = append(want, run.id.String())
 	}
 	device := strings.ReplaceAll(self.desk.build.core.Identity().SidecarId.String(), "-", "")
-	if found.Title != userHstr10What || found.Why != userHstr10Why || !found.Blocks || found.Message != self.programId.String() || found.Device != device ||
+	if userHstr10Folded(found.Title) != userHstr10Folded(userHstr10What) || found.Why != userHstr10Why || !found.Blocks || found.Message != self.programId.String() || found.Device != device ||
 		found.State != "open" || found.Closed != "" {
 		t.Fatalf("Left open lists %+v", found)
 	}
@@ -183,7 +187,7 @@ func (self *userHstr10Nights) awaitProblem(ctx context.Context, t testing.TB, ru
 		if page.Program == nil || page.Program.Name != userHstr10Name || page.Program.ProblemCount != 1 {
 			t.Fatalf("the program's page is of %+v", page.Program)
 		}
-		if problem := page.Problems[0]; problem.Title != userHstr10What || !slices.Equal(problem.ProblemRunIds, want) {
+		if problem := page.Problems[0]; problem.Title != found.Title || !slices.Equal(problem.ProblemRunIds, want) {
 			t.Fatalf("the program's page lists %+v, want the runs %v", problem, want)
 		}
 		if !strings.HasPrefix(night.Text(), "Not checked") {
@@ -327,7 +331,7 @@ func testUserHstr10Nights(ctx context.Context, t testing.TB, desk *userParDesk, 
 		shown = nights.ur(ctx, t, "threads")
 		return strings.Contains(shown, "2 reports"), nil
 	})
-	if strings.Count(shown, "Problem: "+userHstr10What) != 1 || !strings.Contains(shown, "Waiting on you (1)") {
+	if strings.Count(userHstr10Folded(shown), userHstr10Folded("Problem: "+userHstr10What)) != 1 || !strings.Contains(shown, "Waiting on you (1)") {
 		t.Fatalf("ur threads shows:\n%s", shown)
 	}
 
@@ -344,7 +348,7 @@ func testUserHstr10Nights(ctx context.Context, t testing.TB, desk *userParDesk, 
 		}
 	})
 	checkUserBot10End(t, third.events, 0, userBot10Passed("tests pass"))
-	if userBot9Holds(third.script.request(t, 0), userHstr10Earlier) || userBot9Holds(third.script.request(t, 0), userHstr10What) {
+	if userBot9Holds(third.script.request(t, 0), userHstr10Earlier) || userBot9Holds(third.script.request(t, 0), "no Go toolchain in the enclave") {
 		t.Fatal("the run after the fix still carries the closed problem")
 	}
 	if printed := third.result(ctx, t); strings.Contains(printed, "Problem reported") {

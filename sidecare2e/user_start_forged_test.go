@@ -72,6 +72,7 @@ func TestE2eUserStart2RefusesForgedKeys(t *testing.T) {
 			writes = append(writes, &caseFileWrite{deviceName: "phone", byteCount: len(content)})
 			closing.Plant(capture, "note after "+after, content)
 			readUserTeam5Version(ctx, t, files(laptop), userTeam5Version{path: path, ack: ack, content: content, signer: phone.Sidecar().Identity().SidecarId})
+			closing.Screens().Showed("laptop", "note after "+after, content)
 		}
 		if _, err := worldKeysAwaitGeneration(ctx, laptop, repoId, 1, defaultWorldKeysSettings()); err != nil {
 			t.Fatal(err)
@@ -144,6 +145,10 @@ func TestE2eUserStart2RefusesForgedKeys(t *testing.T) {
 		// api refuses the forged admission itself, and a taken-over api that sequences it is refused by the device
 		if err := closing.Surprises().Expect("api puts an admission nobody signed whole into the log, which each device it is served to raises",
 			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+"\\b", 1, 1000); err != nil {
+			t.Fatal(err)
+		}
+		if err := closing.Surprises().Expect("each device that api serves the second entry refuses its log there, and says so in its own log",
+			sidecartest.CaseSurpriseError, `\[config\]\S+ run refused at [0-9]+: a second A_n at a position this log holds$`, 1, 1000); err != nil {
 			t.Fatal(err)
 		}
 		victims := []*sidecart3.T3Device{laptop, desktop}
@@ -279,14 +284,13 @@ func TestE2eUserStart2SelfAdmitOffNeedsAnAdmin(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := config.Pin().GetVersion()
-		// Ben sees the right number on his own device and approves, which the network does not take
-		preview, err := ben.Sidecar().PreviewDeviceAdmission(ctx, identity.SidecarId)
-		if err != nil || preview.SafetyNumber != number {
-			t.Fatalf("Ben's first device looks at his laptop: %+v, %v", preview, err)
+		// Ben's own device offers him no approval, and says whose the laptop needs
+		_, err = ben.Sidecar().PreviewDeviceAdmission(ctx, identity.SidecarId)
+		if !errors.Is(err, sidecar.ErrSidecarAdmissionAdmin) {
+			t.Fatalf("Ben's own device answers for his laptop with %v", err)
 		}
-		if err := ben.Sidecar().ConfirmDeviceAdmission(ctx, identity.SidecarId, *preview, nil); !errors.Is(err, sidecar.ErrSidecarApprovalAuthority) {
-			t.Fatalf("Ben's own device answers his approval with %v", err)
-		}
+		closing.Screens().Showed("ben's phone", "the laptop's approval", err.Error())
+		closing.Screens().SaysError("ben's phone", "the laptop's approval", "only with an Owner's or an Admin's approval", "ask one of them to approve it")
 		// and a log that is asked anyway refuses the statement
 		if _, err := team.FileStatement(ctx, ben, bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
 			NetworkId: sidecar.Id(team.NetworkId).Bytes(), SidecarId: identity.SidecarId.Bytes(), IdentityPublicKey: identity.IdentityPublicKey,

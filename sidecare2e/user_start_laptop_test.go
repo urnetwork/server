@@ -7,9 +7,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os/exec"
 	"path"
 	"slices"
@@ -18,6 +20,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/miekg/dns"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
@@ -169,8 +173,7 @@ func runUserStart2Hosted(t *testing.T, run *userVariantRun) {
 		// its name on both devices, and its private name on the laptop
 		world.NameDevice(ctx, t, laptop.Binding.SidecarId, "dana-laptop")
 		requireUserStart2Name(ctx, t, world, laptop, "dana-laptop")
-		t.Log("not run: the phone resolves dana-laptop's private name, since its VPN component's forwarder is handed no name zone " +
-			"(sdk/device_sidecar_forward.go) and its setup message carries none (ForwardingHandOff)")
+		requireUserStart2PhoneName(ctx, t, world, laptop, "dana-laptop", echo)
 
 		// the second machine still has nothing, and no login's token left its process
 		requireUserStart2Closed(ctx, t, world, second, repoId)
@@ -192,13 +195,14 @@ func runUserStart2Hosted(t *testing.T, run *userVariantRun) {
 		closing.Screens().Says("phone", "new note", note)
 		files := phone.app.Core().EvsClient()
 		closing.expect(&caseNetwork{
-			network: world.Network, client: config,
+			network: world.Network, client: config, reached: true,
 			deviceNames: map[sidecar.Id]string{phoneId: "phone", laptop.Binding.SidecarId: "laptop"},
 			files: []*caseRepoFile{
 				{repo: files.Repo(sidecar.Id(repoId.Bytes())), path: userStart2SavedPath, versions: []*caseFileWrite{{deviceName: "phone", byteCount: len(saved)}}},
 				{repo: files.Repo(sidecar.Id(journey.repoId.Bytes())), path: userStart2NewPath, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(note)}}},
 			},
-			statements: []string{"repo_create by phone", "sidecar_admit by phone", "key_register by laptop", "key_revoke by laptop", "repo_create by laptop"},
+			statements: []string{"repo_create by phone", "sidecar_admit by phone", "key_register by laptop", "key_revoke by laptop", "repo_create by laptop",
+				"bridge_address by laptop", "bridge_map by laptop"},
 		})
 		closing.finish(ctx, t)
 		run.Complete()
@@ -240,7 +244,7 @@ func TestE2eUserStart2RefusesASwappedKey(t *testing.T) {
 		} else {
 			laptop, number = loginUserStart2Laptop(ctx, t, world, userVariantLaptop)
 		}
-		anchor, err := phone.app.Core().Anchor()
+		anchor, err := phone.app.Core().LogAnchor()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -293,7 +297,10 @@ func newUserStart2World(t testing.TB, closing *caseClose, variant string) *userV
 	settings := DefaultUserVariantSettings(variant)
 	settings.Laptop = false // she adds it in the case
 	settings.PhoneComponents = []string{sdk.SidecarComponentEvs, sdk.SidecarComponentSockets}
-	settings.Configure = append(settings.Configure, closing.join)
+	settings.Configure = append(settings.Configure, func(settings *WorldSettings) {
+		// she names her laptop and bridges a port of it within the minute, and api takes one base a minute
+		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+	}, closing.join)
 	world := newUserVariantBase(t, settings)
 	if world.binary == "" {
 		t.Skip("requires the stock ur binary via " + nativePublicTlsBinaryEnv)
@@ -463,6 +470,48 @@ func requireUserStart2NoAuthenticator(ctx context.Context, t testing.TB, closing
 	closing.Screens().Says("laptop", "add-presence", sidecar.ErrPresenceUnavailable.Error())
 	if listed, err := laptop.run(ctx, "keys", "ls"); err != nil || !strings.Contains(listed, "no presence key") {
 		t.Fatalf("ur keys ls after it: %v\n%s", err, listed)
+	}
+}
+
+// The laptop serves the program at target in Dana's private network, and her phone's VPN component answers the laptop's
+// name with the address it is served on. A name nobody has does not exist there.
+func requireUserStart2PhoneName(ctx context.Context, t testing.TB, world *userVariantWorld, laptop *userVariantNative, name string, target string) {
+	t.Helper()
+	words, err := laptop.run(ctx, "bridge", "expose", ":80="+target)
+	if err != nil {
+		t.Fatalf("serve a program of the laptop's in the private network: %v\n%s", err, words)
+	}
+	_, exposed, _ := strings.Cut(words, "exposed    ")
+	shown, _, _ := strings.Cut(exposed, ",")
+	endpoint, err := netip.ParseAddrPort(shown)
+	if err != nil {
+		t.Fatalf("the laptop does not say where it serves the program: %q", words)
+	}
+	block, err := endpoint.Addr().Prefix(16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	component, zone, resolver := startNet1PhonePath(ctx, t, world), net1Zone(ctx, t, world.Phone), net1AddressAt(block, 53)
+	settings := defaultUserNetSettings()
+	waitCtx, cancel := context.WithTimeout(ctx, settings.StepTimeout)
+	defer cancel()
+	if err := s5Wait(waitCtx, func() error {
+		answer, err := askNet1Name(waitCtx, component.tun.DialContext, resolver, name+"."+zone, dns.TypeA)
+		if err != nil {
+			return fmt.Errorf("%w, with the VPN component at %+v", err, component.status(sidecar.Id(world.Network.NetworkId)))
+		}
+		if len(answer.Answer) != 1 {
+			return fmt.Errorf("%s answers %v", name, answer)
+		}
+		if row, ok := answer.Answer[0].(*dns.A); !ok || row.A.String() != endpoint.Addr().String() {
+			return fmt.Errorf("%s answers %v, not %s", name, answer.Answer, endpoint.Addr())
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the laptop's private name on the phone: %v", err)
+	}
+	if answer, err := askNet1Name(ctx, component.tun.DialContext, resolver, "nobody."+zone, dns.TypeA); err != nil || answer.Rcode != dns.RcodeNameError {
+		t.Errorf("a name nobody has answers %v, %v on the phone", answer, err)
 	}
 }
 

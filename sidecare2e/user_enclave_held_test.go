@@ -21,7 +21,9 @@ import (
 
 func TestE2eUserEnc3Held(t *testing.T) {
 	qualification := newUserVariantRun(t, "ENC-3", "default")
+	closing := newCaseClose(t, "ENC-3", nil)
 	settings := newUserEncSettings("dana-enc3-held")
+	settings.ConfigureWorld = closing.join
 	settings.Measured, settings.SignsAgents = newUserTeeEnclaves(t), true
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const (
@@ -33,6 +35,8 @@ func TestE2eUserEnc3Held(t *testing.T) {
 			written = "It is written."
 		)
 		desk := world.desk
+		world.public.expectImportWindows(closing)
+		closing.currentCapture().Forbid("calendar password", []byte(userCalendarPassword))
 		world.registerAgents(ctx, t)
 		calendar := keepUserTool3(ctx, t, world.userToolWorld, startUserToolServices(t, world.public))
 		calendar.saveOnPhone(userTool3Label, userCalendarPassword, "Personal")
@@ -49,6 +53,7 @@ func TestE2eUserEnc3Held(t *testing.T) {
 
 		touch := world.approveAtDesk(ctx, t)
 		room, _ := world.create(ctx, t, name, false, "--egress=auto")
+		world.expectRoomEnds(closing, room)
 		world.openEdge(ctx, t, room)
 		world.measure(ctx, t, room)
 		phone := world.manage(ctx, t, room, name)
@@ -157,7 +162,11 @@ func TestE2eUserEnc3Held(t *testing.T) {
 			t.Errorf("beside a held version the enclave's agent read %s", read.text)
 		}
 		phone.check(t)
-		world.requirePrivate(t, map[string]string{"ENC-3 invitation": "hyssop canary", "ENC-3 released note": "sorrel canary", "ENC-3 held note": "lovage canary"})
+		runId := clerk.Run().Id()
+		world.requireHistory(ctx, t, runId, second)
+		userEncShowed(closing, "phone", "the desktop's run", world.historyText(ctx, t, runId),
+			map[string]string{"invitation": "hyssop canary", "released note": "sorrel canary", "held note": "lovage canary"})
+		world.finishClose(ctx, t, closing, room)
 		qualification.Complete()
 	})
 }

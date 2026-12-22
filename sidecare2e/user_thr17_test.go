@@ -144,6 +144,8 @@ type thr17Worker struct {
 	model *computetest.ScriptedModel
 	// an enclave's worker has a shell in place of the file tools
 	shell bool
+	// a weak harness asks for no first pass and no deadline in a plan, and this worker's plans have none
+	weak bool
 
 	stateLock    sync.Mutex
 	turns, after []thr17Turn
@@ -180,6 +182,9 @@ func (self *thr17Worker) plan(id string, asks []string, marked int, done bool) *
 	}
 	plan := &thr17Plan{duePlan: duePlan{Goal: "Do the task", Ask: "Do the task.", Done: "Every request is done or filed.", FirstPass: []string{"work"},
 		Deadline: "in an hour", Estimate: 5, Steps: []dueStep{{Id: "work", Title: "Do the task", State: state, Pass: 1, Estimate: 5}}}}
+	if self.weak {
+		plan.FirstPass, plan.Deadline, plan.Estimate, plan.Steps[0].Pass = nil, "", 0, nil
+	}
 	for i, ask := range asks {
 		answer := sidecar.AgentWorkAsk{Text: ask}
 		if i < marked {
@@ -340,7 +345,8 @@ func (self *thr17Bench) host(ctx context.Context, arm thr17Arm) *thr17Host {
 			self.t.Fatalf("open the bench's threads: %v", err)
 		}
 		host.threads, args.Threads = store, store
-		args.Tools[sidecar.HarnessToolGit] = &sidecar.HarnessToolSpec{Name: sidecar.HarnessToolGit, Profiles: []sidecar.HarnessProfile{sidecar.HarnessProfileLocal},
+		// a weak agent runs git by its ur tool, which reaches built-in tools alone
+		args.Tools[sidecar.HarnessToolGit] = &sidecar.HarnessToolSpec{Name: sidecar.HarnessToolGit, BuiltIn: true, Profiles: []sidecar.HarnessProfile{sidecar.HarnessProfileLocal},
 			New: func(*sidecar.Harness) (sidecar.HarnessTool, error) {
 				return &thr17Git{par16Tool{name: sidecar.HarnessToolGit, host: opened}}, nil
 			}}
@@ -348,7 +354,7 @@ func (self *thr17Bench) host(ctx context.Context, arm thr17Arm) *thr17Host {
 	if arm.profile == harnessbench.ProfileEnclave {
 		host.shared = held.Workspace()
 	}
-	host.worker = &thr17Worker{t: self.t, model: host.model, shell: host.shared != ""}
+	host.worker = &thr17Worker{t: self.t, model: host.model, shell: host.shared != "", weak: arm.strength == harnessbench.StrengthWeak}
 	host.par16Host.worker = host.worker.infer
 	self.hosts[arm] = host
 	return host
@@ -376,7 +382,7 @@ func (self *thr17Host) run(ctx context.Context, prompt string, prepare func(fold
 	self.worker.begin(turns, after)
 	self.trials++
 	spec := &sidecar.HarnessAgentSpec{Name: fmt.Sprintf("trial-%d", self.trials), Model: "local-" + string(self.arm.style) + "-off",
-		Tools: []string{"read", "write", sidecar.HarnessToolGit, sidecar.AgentToolWorkPlan, sidecar.HarnessToolThreadFile}}
+		Tools: []string{"read", "write", sidecar.HarnessToolGit, thr13Ur, sidecar.AgentToolWorkPlan, sidecar.HarnessToolThreadFile}}
 	run := &thr17Run{folder: self.shared}
 	if self.shared != "" {
 		if err := due14Empty(self.shared); err != nil {
@@ -525,7 +531,11 @@ func (self *thr17Bench) trial(ctx context.Context, arm thr17Arm, scenario harnes
 		work = append(work, worker.write(name, "As asked."))
 	}
 	if left.branch {
-		work = append(work, thr13Change(self.t, "totals", thr17Shop, thr17Branch, "totals.md", "Totals by month.\n")...)
+		change := thr13Change
+		if arm.strength == harnessbench.StrengthWeak {
+			change = thr13WeakChange
+		}
+		work = append(work, change(self.t, "totals", thr17Shop, thr17Branch, "totals.md", "Totals by month.\n")...)
 	}
 	work = append(work, worker.plan("planned", asks, left.marked, true))
 	if left.files != nil {

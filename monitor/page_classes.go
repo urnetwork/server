@@ -348,6 +348,12 @@ var pageClasses = []pageClass{
 		action:         "compute_provider_prices' exposure rule: hold the provider out of direct at the next sitting if the rise outruns the holds",
 	},
 	{
+		class:          "compute-model-instances-low",
+		row:            "a listed TEE model marked `unavailable` for too few instances",
+		firstMilestone: "M12",
+		action:         computeModelInstancesAction,
+	},
+	{
 		class:          "compute-op-stale",
 		row:            "a compute operation row open past 24 hours, or settled and unbooked past 60 s",
 		firstMilestone: "M12",

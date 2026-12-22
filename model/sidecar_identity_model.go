@@ -62,6 +62,18 @@ type SidecarBindingRecord struct {
 	// The marshalled SignedSidecarIdentityBinding as received, which
 	// sidecar_identity_binding.signatures keeps verbatim.
 	SignedBinding []byte
+	// The invite a new member's first device joins by, nil for none: kept only
+	// with the first binding of a sidecar_id.
+	InviteJoin *SidecarInviteJoin
+}
+
+// A new member's first device's join (§7.5's invite block, QD-072): the invite
+// it names and the MAC it made over its ids with the link's one-time secret.
+// api holds no such secret, so it can neither check the MAC nor make one; it
+// keeps both as posted, for the device that issued the invite to check.
+type SidecarInviteJoin struct {
+	InviteId server.Id
+	Mac      []byte
 }
 
 // What a bind did, each refusal named by its route code
@@ -226,6 +238,18 @@ func bindSidecarIdentityInTx(ctx context.Context, tx server.PgTx, record *Sideca
 			if identity == nil {
 				return SidecarBindGenerationConflict, 0
 			}
+		} else if record.InviteJoin != nil && record.Generation == 1 && server.SidecarInviteJoinLinked() {
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`
+					UPDATE sidecar_identity
+					SET invite_id = $2, invite_join_mac = $3
+					WHERE sidecar_id = $1
+				`,
+				record.SidecarId,
+				record.InviteJoin.InviteId,
+				record.InviteJoin.Mac,
+			))
 		}
 	}
 	if identity != nil {
@@ -297,6 +321,9 @@ type SidecarIdentityView struct {
 	Binding []byte
 	// A page of the bindings, newest first (plan-CORE-client-to-sidecar-lookup).
 	Bindings [][]byte
+	// The invite the sidecar joined its team by, in a sidecar_id lookup of its
+	// own network's alone, nil for none.
+	InviteJoin *SidecarInviteJoin
 }
 
 // Whether callerNetworkId may read an identity of networkId, §5.15's caller
@@ -361,6 +388,23 @@ func GetSidecarIdentity(ctx context.Context, callerNetworkId server.Id, sidecarI
 		if view == nil || !sidecarIdentityReadable(ctx, conn, callerNetworkId, view.NetworkId) {
 			view = nil
 			return
+		}
+		if view.NetworkId == callerNetworkId && server.SidecarInviteJoinLinked() {
+			result, err = conn.Query(
+				ctx,
+				`
+					SELECT invite_id, invite_join_mac
+					FROM sidecar_identity
+					WHERE sidecar_id = $1 AND invite_id IS NOT NULL AND invite_join_mac IS NOT NULL
+				`,
+				sidecarId,
+			)
+			server.WithPgResult(result, err, func() {
+				if result.Next() {
+					view.InviteJoin = &SidecarInviteJoin{}
+					server.Raise(result.Scan(&view.InviteJoin.InviteId, &view.InviteJoin.Mac))
+				}
+			})
 		}
 		result, err = conn.Query(
 			ctx,
@@ -575,8 +619,43 @@ func applySidecarIdentityRemovalEffectInTx(ctx context.Context, tx server.PgTx, 
 }
 
 // Removes every identity of networkId and its bindings, in the network's
-// deletion transaction: the one way these rows go (§5.15).
+// deletion transaction: the one way these rows go (§5.15). Each live client
+// they bind is owed its rev/ object here, since the deletion's cleanup
+// deactivates the clients once the bindings that tell which of them may hold a
+// service token are gone (applyRevocationEffectInTx).
 func removeSidecarIdentitiesInTx(ctx context.Context, tx server.PgTx, networkId server.Id) {
+	revocations := []*SidecarRevocation{}
+	notBefore := SidecarRevocationNotBefore(server.NowUtc(), DefaultSidecarRevSettings())
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT DISTINCT network_client.client_id
+			FROM sidecar_identity
+			INNER JOIN sidecar_identity_binding ON
+				sidecar_identity_binding.sidecar_id = sidecar_identity.sidecar_id
+			INNER JOIN network_client ON
+				network_client.client_id = sidecar_identity_binding.client_id
+			WHERE
+				sidecar_identity.network_id = $1 AND
+				network_client.active
+			ORDER BY network_client.client_id
+		`,
+		networkId,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			var clientId server.Id
+			server.Raise(result.Scan(&clientId))
+			revocations = append(revocations, &SidecarRevocation{
+				NetworkId: networkId,
+				Kind:      sidecar.RevocationKindClient,
+				SubjectId: clientId,
+				NotBefore: notBefore,
+				Reason:    sidecar.RevocationReasonRemoved,
+			})
+		}
+	})
+	WriteRevocations(ctx, tx, revocations)
 	server.RaisePgResult(tx.Exec(
 		ctx,
 		`

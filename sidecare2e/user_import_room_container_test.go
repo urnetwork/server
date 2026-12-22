@@ -36,8 +36,8 @@ const (
 	userImportRoomUrName = "ur-room"
 )
 
-// Set, the image's `ur gateway token` prints when the token it was given ends, in place of the token.
-const userImportRoomExpiryEnv = "UR_IMPORT_ROOM_TOKEN_EXPIRY"
+// Names the file in which the image's `ur gateway token` notes, for each token it gives, the time and when it ends.
+const userImportRoomTimesEnv = "UR_IMPORT_ROOM_TOKEN_TIMES"
 
 // The image's ur: the release's own, but for the two commands only the image's build has.
 const userImportRoomUr = `#!/bin/sh
@@ -114,11 +114,15 @@ func runUserImportRoomUr(ctx context.Context, args []string) error {
 		if !strings.HasPrefix(token.Token, sidecar.GatewayTokenPrefix) {
 			return sidecar.ErrEnclaveContainerNoGrant
 		}
-		if os.Getenv(userImportRoomExpiryEnv) != "" {
-			_, err := fmt.Println(token.ExpiresMillis)
+		times, err := os.OpenFile(os.Getenv(userImportRoomTimesEnv), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
 			return err
 		}
-		_, err := fmt.Println(token.Token)
+		_, err = fmt.Fprintln(times, grant.Harness, time.Now().UnixMilli(), token.ExpiresMillis)
+		if err := errors.Join(err, times.Close()); err != nil {
+			return err
+		}
+		_, err = fmt.Println(token.Token)
 		return err
 	}
 	return fmt.Errorf("the image has no ur %v", args)
@@ -317,6 +321,7 @@ func (self *userImportRoom) prepare(executable string) error {
 		"HOME=" + self.path("home"), "XDG_RUNTIME_DIR=" + self.path("run"), "XDG_STATE_HOME=" + self.path("state"),
 		"XDG_CONFIG_HOME=" + self.path("config"), "UR_INSTANCE=" + userImportRoomInstance,
 		"PATH=" + self.path("bin") + ":/usr/local/bin:/usr/bin:/bin", "TERM=dumb",
+		userImportRoomTimesEnv + "=" + self.path("token-times"),
 	}
 	return os.WriteFile(self.path("bin/ur"), []byte(userImportRoomUr), 0o755)
 }

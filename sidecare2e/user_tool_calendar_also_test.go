@@ -128,6 +128,8 @@ func TestE2eUserTool3ReadOnlyCalendar(t *testing.T) {
 		world.requirePrivate(t, map[string]string{"the app password": userCalendarPassword, "the feed's address": address.Path, "a feed's event": parade.Title})
 		closing := world.closing
 		closing.plant(map[string]string{"what Sam asked": ask, "a feed's event": parade.Title, "an event offered to Sam": "Harbor parade picnic"})
+		closing.sealed(userToolPhone, userToolLaptop)
+		closing.registered(userToolLaptop)
 		closing.once("calendar event", sam.titles)
 		closing.Effects().Refused("calendar event", "Crew call")
 		closing.Effects().Refused("calendar event", "Harbor parade picnic")
@@ -218,6 +220,9 @@ func TestE2eUserTool3ChangedPassword(t *testing.T) {
 		world.requirePrivate(t, map[string]string{"the app password": userCalendarPassword, "the new app password": userCalendarNewPassword, "an event's title": lunch})
 		closing := world.closing
 		closing.plant(map[string]string{"an event's title": lunch, "a refused event's title": brunch, "a later event's title": dinner})
+		// the new password went into the link that stood
+		closing.sealed(userToolPhone)
+		closing.registered(userToolLaptop)
 		closing.once("calendar event", sam.titles, lunch, dinner)
 		closing.Effects().Refused("calendar event", brunch)
 		closing.costsNothing(0, "the agent's own model")
@@ -399,6 +404,8 @@ func TestE2eUserTool3TwoDevicesApprove(t *testing.T) {
 		world.requirePrivate(t, map[string]string{"the app password": userCalendarPassword})
 		closing := world.closing
 		closing.plant(map[string]string{"an event's title": "First shift", "a declined event's title": "Second shift", "a late event's title": "Early break"})
+		closing.sealed(userToolPhone)
+		closing.registered(userToolLaptop)
 		closing.once("calendar event", sam.titles, want...)
 		closing.Effects().Refused("calendar event", "Second shift")
 		closing.Effects().Refused("calendar event", map[bool]string{true: "Late break", false: "Early break"}[laptopFirst])
@@ -561,6 +568,7 @@ func TestE2eUserTool3AnotherHarness(t *testing.T) {
 		closing := world.closing
 		closing.shows(userToolLaptop, "the other harness", strings.Join(answered, "\n"), "Costume fitting", "declined")
 		closing.plant(map[string]string{"a letter's text": userTool3Canary, "an event's title": "Costume fitting"})
+		closing.sealed(userToolPhone)
 		closing.once("calendar event", sam.titles, "Costume fitting", standing.Title)
 		closing.Effects().Refused("calendar event", "Studio tour")
 		closing.costsNothing(0, "a harness's own model")

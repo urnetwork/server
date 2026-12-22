@@ -30,6 +30,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/sidecartest/computer"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -131,6 +132,21 @@ func updSetUp(ctx context.Context, t testing.TB, world *userOffWorld, name strin
 		on.Do(ctx, t, 0, append([]string{"ur", "install", "--yes"}, harnesses...)...)
 	}
 	return on
+}
+
+// Dana's computer with ur from the command ur.io shows, signed in and admitted to a network whose close then knows it.
+func updComputer(ctx context.Context, t testing.TB, world *userDocWorld, args *computer.Args, harnesses ...string) *userOffComputer {
+	t.Helper()
+	on := world.LayOut(t, "debian", computetest.FakeInstallByScript, args, harnesses...)
+	updInstall(ctx, t, on, args.Sudo)
+	updJoin(ctx, t, world, on)
+	return on
+}
+
+// Keeps a screen of the computer's for the close, which holds it to say each of words.
+func updShown(closing *caseClose, on *userOffComputer, what string, screen string, words ...string) {
+	closing.Screens().Showed(on.Name, what, screen)
+	closing.Screens().Says(on.Name, what, words...)
 }
 
 // The command ur.io shows, with the person's password where sudo asks for it.
@@ -556,10 +572,14 @@ type updSession struct {
 	process *computer.Process
 	person  *io.PipeWriter
 	calls   int
+	// Its id, as Claude Code gives it to each hook, and what the person asked first.
+	id     string
+	prompt string
 }
 
-// One line of a session's: a hook it ran, its server, or a tool's answer.
+// One line of a session's: its id, a hook it ran, its server, or a tool's answer.
 type updSessionLine struct {
+	Session   string          `json:"session"`
 	Hook      string          `json:"hook"`
 	Command   string          `json:"command"`
 	Exit      int             `json:"exit"`
@@ -585,16 +605,23 @@ func updPlaceClaude(t testing.TB, on *userOffComputer) string {
 	return on.Home() + "/.local/bin/claude"
 }
 
-// Starts Claude Code, whose session has started ur's server and read its tools when this answers.
-func openUpdSession(ctx context.Context, t testing.TB, on *userOffComputer) *updSession {
+// Starts Claude Code with the person's prompt, or one of its own where they give none. Its session has started ur's
+// server and read its tools when this answers.
+func openUpdSession(ctx context.Context, t testing.TB, on *userOffComputer, prompt ...string) *updSession {
 	t.Helper()
 	input, person := io.Pipe()
-	process, err := on.Start(&computer.Command{Argv: []string{updPlaceClaude(t, on)}, Env: on.Env, Stdin: input})
+	process, err := on.Start(&computer.Command{Argv: append([]string{updPlaceClaude(t, on)}, prompt...), Env: on.Env, Stdin: input})
 	if err != nil {
 		t.Fatal(err)
 	}
-	self := &updSession{on: on, process: process, person: person}
+	self := &updSession{on: on, process: process, person: person, prompt: strings.Join(prompt, " ")}
 	t.Cleanup(func() { person.Close() })
+	self.id = self.await(ctx, t, "its id", func(lines []*updSessionLine) *updSessionLine {
+		if len(lines) == 0 {
+			return nil
+		}
+		return lines[0]
+	}).Session
 	opened := self.await(ctx, t, "its start", func(lines []*updSessionLine) *updSessionLine {
 		if at := slices.IndexFunc(lines, func(line *updSessionLine) bool { return line.Server != nil }); 0 <= at {
 			return lines[at]
@@ -691,5 +718,66 @@ func (self *updSession) Close(ctx context.Context, t testing.TB) {
 		} else if line.Complaint != "" {
 			t.Logf("%s: the %s hook says %s", self.on.Name, line.Hook, line.Complaint)
 		}
+	}
+}
+
+// The hooks of a session of one prompt, its calls of ur's tools and its end, in Claude Code's order.
+func updHooks(calls int) []string {
+	return slices.Concat([]string{"SessionStart", "UserPromptSubmit"}, slices.Repeat([]string{"PreToolUse", "PostToolUse"}, calls), []string{"Stop", "SessionEnd"})
+}
+
+// Holds that the ended session ran those hooks, each once and each in the form that stops Claude Code where the daemon
+// does not take its event, and that the daemon took every one.
+func (self *updSession) RequireTaken(t testing.TB, hooks []string) {
+	t.Helper()
+	ran := []string{}
+	for _, line := range self.lines(t) {
+		if line.Hook == "" {
+			continue
+		}
+		ran = append(ran, line.Hook)
+		if !strings.Contains(line.Command, " "+mcp.HarnessHookRequiredFlag) {
+			t.Errorf("%s: the %s hook is not a required one: %s", self.on.Name, line.Hook, line.Command)
+		}
+		if line.Exit != 0 || line.Complaint != "" {
+			t.Errorf("%s: the daemon did not take the %s event: exit %d, %s", self.on.Name, line.Hook, line.Exit, line.Complaint)
+		}
+	}
+	if !slices.Equal(ran, hooks) {
+		t.Errorf("%s: Claude Code ran the hooks %q, want %q", self.on.Name, ran, hooks)
+	}
+}
+
+// Waits until Dana's phone reads the session's one run whole: its prompt, each event of hooks once, each call of a tool
+// of ur's once, and the hooks among what covers it, with no gap.
+func (self *updSession) AwaitRecorded(ctx context.Context, t testing.TB, record *inst1World, hooks []string, calls ...string) {
+	t.Helper()
+	// a call's end is recorded as the call, and every other event as itself
+	events := slices.DeleteFunc(slices.Clone(hooks), func(hook string) bool { return hook == "PostToolUse" })
+	ctx, cancel := context.WithTimeout(ctx, record.Settings.ArriveTimeout)
+	defer cancel()
+	var last error
+	if err := s5Wait(ctx, func() (err error) {
+		runs, err := record.runs(ctx)
+		if ctx.Err() != nil {
+			// the read the deadline cut short says less than the one before it
+			return last
+		}
+		defer func() { last = err }()
+		if err != nil {
+			return err
+		}
+		runs = slices.DeleteFunc(runs, func(run *inst1Run) bool { return !slices.Contains(run.SessionIds, self.id) })
+		if len(runs) != 1 {
+			return fmt.Errorf("the session has %d runs", len(runs))
+		}
+		run := runs[0]
+		if !slices.Equal(run.Prompts, []string{self.prompt}) || !slices.Equal(run.Events, events) || !slices.Equal(run.Tools, calls) || len(run.Observed) != 0 ||
+			!slices.Equal(run.Harness, []string{inst1Claude}) || !slices.Equal(run.Covered, []string{inst1Claude}) || !slices.Contains(run.Sources, sidecar.RecordCoverageSourceHooks) || len(run.Gaps) != 0 {
+			return fmt.Errorf("the phone reads %+v", run)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("%s: the session's record did not reach the phone with the events %q and the calls %q: %v", self.on.Name, events, calls, err)
 	}
 }

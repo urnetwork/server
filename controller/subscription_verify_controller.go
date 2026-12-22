@@ -401,7 +401,7 @@ func VerifyAppleTransactionClaims(
 	clientSession *session.ClientSession,
 ) (*VerifyStorePurchaseResult, error) {
 	if productId, _ := appleControllerStringClaim(transactionClaims, "productId"); sidecar.ComputeStoreProductFamilyOf(productId) {
-		return computeAppleStoreProcess().VerifyTransaction(clientSession.Ctx, transactionClaims, clientSession.ByJwt.NetworkId)
+		return computeAppleStoreProcess().VerifyReport(clientSession, transactionClaims)
 	}
 	// SignedDate here is only the "claims are being judged now" anchor for the
 	// purchase-date plausibility window; the JWS's own signedDate was already
