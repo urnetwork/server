@@ -443,8 +443,19 @@ func (self *sitePage) diagnosis() string {
 	for _, message := range self.shown[max(0, len(self.shown)-12):] {
 		shown = append(shown, fmt.Sprintf("%.600s", message))
 	}
-	return fmt.Sprintf("refused: %q\nconsole:\n%s\nlast shown:\n%s\nended: %v\ncalls:\n%s", self.refused, strings.Join(console, "\n"), strings.Join(shown, "\n"),
-		self.exit, self.world.recentCalls(self.settings.Name))
+	// what its bot's tools answered, which no event of the page's holds whole
+	answered := []string{}
+	if self.settings.Model != nil {
+		if calls := self.settings.Model.Calls(); len(calls) != 0 && calls[len(calls)-1].Request != nil {
+			for _, message := range calls[len(calls)-1].Request.Messages {
+				if message.Role == sidecar.InferRoleTool {
+					answered = append(answered, fmt.Sprintf("%s: %.900s", message.ToolCallId, message.Text()))
+				}
+			}
+		}
+	}
+	return fmt.Sprintf("refused: %q\nconsole:\n%s\nlast shown:\n%s\nits model's tools answered:\n%s\nended: %v\ncalls:\n%s", self.refused, strings.Join(console, "\n"),
+		strings.Join(shown, "\n"), strings.Join(answered, "\n"), self.exit, self.world.recentCalls(self.settings.Name))
 }
 
 // Sends the browser one request and answers its reply.
