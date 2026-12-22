@@ -58,13 +58,14 @@ type userTierPlanSite struct {
 }
 
 // A world where every network starts on Community, with the certificate stack and the DNS hosts around it.
-func newUserTierPlanStack(t testing.TB) (*dnsCertsStack, *sdk.NetworkSpace) {
+func newUserTierPlanStack(t testing.TB, closing *caseClose) (*dnsCertsStack, *sdk.NetworkSpace) {
 	t.Helper()
 	settings := defaultDnsCertsSettings()
 	settings.PebbleNonceRejectPercent = 0
 	settings.CaseTimeout = 9 * time.Minute
 	settings.TlsHost = userTierPlanLabel
 	world, space := newUserSdkWorld(t, func(world *WorldSettings) {
+		closing.join(world)
 		world.NetworkCount = 0
 		world.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockTlsedge, WorldBlockMxedge}
 		world.T3.NetworkStore = sidecart3.T3WorldStoreLocal
@@ -406,6 +407,11 @@ func (self *userTierPlanSite) checkMailRecords(ctx context.Context, t testing.TB
 	for index := range records.Domains.Len() {
 		domain := records.Domains.Get(index)
 		if domain.Domain != userTierPlanDomain {
+			for recordIndex := range domain.Records.Len() {
+				if record := domain.Records.Get(recordIndex); record.State != "ok" {
+					t.Logf("the check read our own %s %s as %s, %s", record.Type, record.Owner, record.State, record.Reason)
+				}
+			}
 			continue
 		}
 		if domain.Kind != "custom" || domain.Checked == 0 {
@@ -472,14 +478,15 @@ func (self *userTierPlanSite) outage(t testing.TB, run *userTierStorageQualifica
 	run.faults++
 }
 
-func runUserTier22Domain(t testing.TB, binary string, run *userTierStorageQualification) {
-	stack, space := newUserTierPlanStack(t)
+func runUserTier22Domain(t testing.TB, closing *caseClose, binary string, run *userTierStorageQualification) {
+	stack, space := newUserTierPlanStack(t, closing)
 	defer stack.World.Close()
 	ctx, cancel := stack.World.StepContext(t.Context(), stack.settings.CaseTimeout)
 	defer cancel()
 	sam := newUserTierPlanSite(ctx, t, stack, false)
 	sam.phone = openUserTierPlanPhone(ctx, t, space, sam.network, sdk.SidecarComponentEvs, sdk.SidecarComponentMail)
 	defer sam.phone.close(t)
+	closing.tierNote(ctx, t, sam.network)
 	sam.checkTier(ctx, t, model.NetworkTierFree)
 	if err := sam.hosts.AddVerifiedDomain(ctx, sam.root, userTierPlanDomain, WorldDnsHostPlain, sidecartest.FakeDnsHostZoneSettings{Signed: true}); err != nil {
 		t.Fatal(err)
@@ -491,16 +498,18 @@ func runUserTier22Domain(t testing.TB, binary string, run *userTierStorageQualif
 	blog.visit(t, ctx, stack)
 	sam.checkMailRecords(ctx, t, binary)
 	sam.checkTier(ctx, t, model.NetworkTierFree)
+	closing.finish(ctx, t)
 }
 
 // Sam's Pro network serves two hosts of his domain, and Community includes one. Past his fourteen days of grace the one
 // he added last is held back, and the first is served as before.
-func runUserTier22Downgrade(t testing.TB, run *userTierStorageQualification) {
-	stack, _ := newUserTierPlanStack(t)
+func runUserTier22Downgrade(t testing.TB, closing *caseClose, run *userTierStorageQualification) {
+	stack, _ := newUserTierPlanStack(t, closing)
 	defer stack.World.Close()
 	ctx, cancel := stack.World.StepContext(t.Context(), stack.settings.CaseTimeout)
 	defer cancel()
 	sam := newUserTierPlanSite(ctx, t, stack, true)
+	closing.tierNote(ctx, t, sam.network)
 	sam.checkTier(ctx, t, model.NetworkTierPro)
 	if err := sam.hosts.AddVerifiedDomain(ctx, sam.root, userTierPlanDomain, WorldDnsHostPlain, sidecartest.FakeDnsHostZoneSettings{Signed: true}); err != nil {
 		t.Fatal(err)
@@ -536,4 +545,5 @@ func runUserTier22Downgrade(t testing.TB, run *userTierStorageQualification) {
 	awaitQuotaDowngradeTlsRefusal(t, ctx, stack.World, tickets.host, dnsCertsSpkiSha256(tickets.leaf), []byte(stack.settings.TlsRequest), stack.settings.Tls)
 	blog.visit(t, ctx, stack)
 	pass(now.Add(3*day), model.ApplyNetworkDowngradesResult{})
+	closing.finish(ctx, t)
 }

@@ -12,9 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/mail"
-	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -24,28 +22,17 @@ import (
 	moxdns "github.com/mjl-/mox/dns"
 	moxsmtp "github.com/mjl-/mox/smtp"
 	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
-	"google.golang.org/protobuf/proto"
 
-	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
-	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// MAIL-6's hosted inbox, signed newsletter and attendee invitation. The tap
-// and CalDAV transport use loopback fixtures for the pending app actions.
-// Ingest, spam filing, the mail read, sealed calendar link, and the review and
-// spend use the shipped code.
-func TestE2eUserMail6(t *testing.T) {
-	if variant := os.Getenv("SIDECAR_E2E_VARIANT"); variant != "" && variant != "hosted" {
-		t.Skipf("the MAIL-6 %s fixture is pending", variant)
-	}
-	qualification := readUserMail6Qualification(t)
-	if qualification != nil {
-		t.Cleanup(func() { qualification.report(t) })
-	}
+// A signed newsletter, spam and an invitation with two guests in one hosted inbox, and the invitation's event reviewed
+// on a second device, added and taken back at the calendar's provider. The writes go through the provider's client here;
+// MAIL-6 (user_mail_tidy_variant_test.go) has the app's own Unsubscribe, assistant and calendar.
+func TestE2eMailInvitationReviewAndUndo(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
@@ -168,19 +155,6 @@ func TestE2eUserMail6(t *testing.T) {
 		}) {
 			t.Fatalf("the inbox should still hold the ordinary message, newsletter and invitation: %v", err)
 		}
-		if qualification.at(userMail6BeforeUnsubscribe) {
-			entry := list.Entry.Entry
-			id, err := sidecar.IdFromBytes(entry.GetId())
-			if err != nil {
-				t.Fatal(err)
-			}
-			path := sidecar.MailMessagePath(sidecar.MailYearMonthOf(entry.GetTime()), id)
-			original := readUserMail6SignedFile(ctx, t, phone, mailbox.MailboxId, nil, path)
-			if !bytes.HasSuffix(original.body, newsletter) {
-				t.Fatal("the phone's signed mailbox file did not hold the original newsletter and one-click headers")
-			}
-			qualification.checkRecovery(ctx, t, world, phone, original)
-		}
 		if requests.Load() != 0 {
 			t.Fatal("listing or reading mail contacted the newsletter's endpoint")
 		}
@@ -194,239 +168,11 @@ func TestE2eUserMail6(t *testing.T) {
 		t.Log("the real inbox filed one message as spam and retained the signed newsletter; the fixture tap sent one HTTPS form POST")
 
 		ical := userCalendarReadAttachment(ctx, t, owner, invitation)
-		mailTriageReviewCalendar(t, ctx, world, mailbox, invitation, ical, mailbox.Address, guest, qualification)
+		mailTriageReviewCalendar(t, ctx, world, mailbox, invitation, ical, mailbox.Address, guest)
 		if requests.Load() != 1 {
 			t.Fatal("reviewing or undoing an event contacted the publisher again")
 		}
-		if qualification != nil {
-			qualification.finish(t, world)
-		}
 	})
-}
-
-const (
-	userMail6BeforeUnsubscribe = "before the newsletter unsubscribe tap"
-	userMail6AfterAddReview    = "after the calendar Add review was signed"
-	userMail6AfterUndoReview   = "after the calendar Undo review was signed"
-)
-
-type userMail6Qualification struct {
-	seed       string
-	chaos      bool
-	checkpoint string
-	witnessed  bool
-	faults     int
-	completed  bool
-}
-
-func readUserMail6Qualification(t *testing.T) *userMail6Qualification {
-	t.Helper()
-	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
-	chaos, chaosSet := os.LookupEnv("SIDECAR_E2E_CHAOS")
-	if !legSet && !chaosSet {
-		return nil
-	}
-	seedText := os.Getenv(worldBurstSeedEnv)
-	seed, err := strconv.ParseUint(seedText, 10, 64)
-	if leg != "stack" || os.Getenv("SIDECAR_E2E_VARIANT") != "hosted" ||
-		(chaos != "0" && chaos != "1") || err != nil || strconv.FormatUint(seed, 10) != seedText {
-		t.Fatal("MAIL-6 scheduling requires the hosted stack variant, an explicit chaos mode, and a canonical decimal seed")
-	}
-	checkpoints := [...]string{userMail6BeforeUnsubscribe, userMail6AfterAddReview, userMail6AfterUndoReview}
-	return &userMail6Qualification{seed: seedText, chaos: chaos == "1", checkpoint: checkpoints[seed%uint64(len(checkpoints))]}
-}
-
-func (run *userMail6Qualification) at(checkpoint string) bool {
-	return run != nil && run.checkpoint == checkpoint
-}
-
-type userMail6SignedFile struct {
-	repo   *sidecar.EvsRepo
-	reader sidecar.Id
-	file   *sidecar.EvsFileInfo
-	body   []byte
-}
-
-func readUserMail6SignedFile(ctx context.Context, t testing.TB, phone *sidecart3.T3Device, repoId sidecar.Id,
-	refName []byte, path string) *userMail6SignedFile {
-	t.Helper()
-	identity, evs := phone.Sidecar().Identity(), phone.Sidecar().EvsClient()
-	if identity == nil || evs == nil || !phone.Sidecar().Admitted() || !worldEvsAccess(phone, repoId).Rights.Has(sidecar.AclEvsRead) {
-		t.Fatal("the enrolled phone did not verify read access to the private repo")
-	}
-	readCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	repo := evs.Repo(repoId)
-	var body bytes.Buffer
-	file, err := repo.ReadHead(readCtx, &sidecar.EvsReadArgs{RefName: refName, Path: path, Fresh: true, MaxByteCount: 128 << 10}, &body)
-	if err != nil || file == nil || file.Path != path || file.RefId == (sidecar.Id{}) || file.PushId == (sidecar.Id{}) ||
-		file.SignerSidecarId == (sidecar.Id{}) || file.Version == 0 || file.CommitVersion == 0 || body.Len() == 0 {
-		t.Fatalf("the phone did not verify the original private EVS file: %v", err)
-	}
-	return &userMail6SignedFile{repo: repo, reader: identity.SidecarId, file: file, body: body.Bytes()}
-}
-
-func (original *userMail6SignedFile) read(ctx context.Context) (*sidecar.EvsFileInfo, []byte, error) {
-	readCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	file := original.file
-	var body bytes.Buffer
-	info, err := original.repo.ReadVersion(readCtx, &sidecar.EvsReadArgs{RefId: &file.RefId, Path: file.Path,
-		Version: file.Version, Fresh: true, MaxByteCount: 128 << 10}, &body)
-	return info, body.Bytes(), err
-}
-
-func (run *userMail6Qualification) checkRecovery(ctx context.Context, t testing.TB, world *World, phone *sidecart3.T3Device,
-	files ...*userMail6SignedFile) {
-	t.Helper()
-	if run.witnessed || len(files) == 0 {
-		t.Fatal("MAIL-6 did not select exactly one checkpoint with private signed files")
-	}
-	verify := func() {
-		t.Helper()
-		identity := phone.Sidecar().Identity()
-		for _, original := range files {
-			if identity == nil || identity.SidecarId != original.reader || !phone.Sidecar().Admitted() {
-				t.Fatal("the same admitted phone must repeat the private read")
-			}
-			file, body, err := original.read(ctx)
-			want := original.file
-			if err != nil || file == nil || file.Path != want.Path || file.RefId != want.RefId || file.PushId != want.PushId ||
-				file.Version != want.Version || file.CommitVersion != want.CommitVersion || file.SignerSidecarId != want.SignerSidecarId ||
-				!bytes.Equal(body, original.body) {
-				t.Fatalf("the phone did not verify the original private file %s: %v", run.checkpoint, err)
-			}
-		}
-	}
-	verify()
-	if run.chaos {
-		block := world.Block(WorldBlockEvs)
-		if block.RunCount() != 1 {
-			t.Fatal("the private EVS block had already restarted")
-		}
-		if err := world.Stop(WorldBlockEvs); err != nil {
-			t.Fatalf("stop the private EVS block: %v", err)
-		}
-		for _, original := range files {
-			file, body, err := original.read(ctx)
-			refusal, ok := sidecar.EvsErrorOf(err)
-			if file != nil || len(body) != 0 || !ok || refusal.Status != http.StatusServiceUnavailable || !refusal.RefusesNothing() {
-				t.Fatalf("the phone did not see a retryable EVS 503 with zero bytes %s: %v", run.checkpoint, err)
-			}
-		}
-		if _, available := block.Status(); available || block.RunCount() != 1 {
-			t.Fatal("EVS did not stay stopped through the phone's private reads")
-		}
-		t.Logf("MAIL-6 seed %s saw retryable EVS 503 with zero bytes on %d private files %s", run.seed, len(files), run.checkpoint)
-		if err := world.Start(WorldBlockEvs); err != nil {
-			t.Fatalf("restart the private EVS block on its existing stores: %v", err)
-		}
-		if block.RunCount() != 2 {
-			t.Fatal("the private EVS block did not start exactly one replacement")
-		}
-		verify()
-		run.faults++
-	}
-	run.witnessed = true
-	t.Logf("MAIL-6 seed %s verified %d original signed private files on the same phone %s", run.seed, len(files), run.checkpoint)
-}
-
-func (run *userMail6Qualification) finish(t testing.TB, world *World) {
-	t.Helper()
-	want := 0
-	if run.chaos {
-		want = 1
-	}
-	if !run.witnessed || run.faults != want || world.Block(WorldBlockEvs).RunCount() != 1+want {
-		t.Fatalf("MAIL-6 signed witness=%t with %d verified EVS outages, want %d", run.witnessed, run.faults, want)
-	}
-	run.completed = true
-}
-
-func (run *userMail6Qualification) report(t *testing.T) {
-	t.Helper()
-	if t.Failed() || t.Skipped() {
-		return
-	}
-	if !run.completed {
-		t.Fatal("MAIL-6 did not complete its stock qualification")
-	}
-	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":"MAIL-6","leg":"stack","variant":"hosted","seed":%q,"chaos":%t,"faults":%d}`,
-		run.seed, run.chaos, run.faults)
-}
-
-// The phone checks the real request and the signed selection already landed in the vault.
-func readUserMail6Review(ctx context.Context, t testing.TB, approvals *userCalendarApprovals, item *sidecar.SidecarRequestItem,
-	request *sidecar.StoredApprovalRequest) []*userMail6SignedFile {
-	t.Helper()
-	if item == nil || request == nil || item.ApprovalId != request.ApprovalId() {
-		t.Fatal("the signed calendar review did not identify its original pending request")
-	}
-	record := approvals.approveRecord.Reader()
-	if err := record.Sync(ctx, item.LogId); err != nil {
-		t.Fatalf("sync the already signed calendar review to the phone: %v", err)
-	}
-	requestEntry, ok := record.Entry(item.LogId, item.EntryId)
-	if !ok || requestEntry == nil || requestEntry.Kind() != sidecar.RecordKindApproval || !bytes.Equal(requestEntry.Body, request.Bytes) {
-		t.Fatal("the phone did not open the signed request for the exact calendar review")
-	}
-	var decisionEntry *sidecar.RecordReadEntry
-	phone := approvals.approver
-	phoneId := phone.Sidecar().Identity().SidecarId
-	config := phone.Follower().VerifiedState()
-	if config == nil {
-		t.Fatal("the phone has no verified configuration for the calendar decision")
-	}
-	decisions, _ := record.EntriesOfKinds(item.LogId, 0, sidecar.RecordKindApprovalDecision)
-	for _, entry := range decisions {
-		decision, err := sidecar.ParseStoredApprovalDecision(entry.Body)
-		if err != nil {
-			t.Fatalf("parse the signed calendar decision on the phone: %v", err)
-		}
-		if !decision.Binds(request) {
-			continue
-		}
-		state, err := config.StateAt(decision.Decision.GetAuthPin())
-		if err != nil || state == nil || decisionEntry != nil || !bytes.Equal(decision.Signed.GetSignerId(), phoneId.Bytes()) ||
-			decision.Decision.GetDecision() != uint32(protocol.ApprovalVerdict_APPROVAL_VERDICT_APPROVE) ||
-			decision.Decision.GetChannel() != uint32(protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE) ||
-			!slices.Equal(decision.Decision.GetSelected(), []uint32{0}) ||
-			decision.Verify(bridge.SignedKeyAlgDouble, state.IdentityKey(phoneId)) != nil {
-			t.Fatalf("the review did not bind one verified phone decision to the exact request: %v", err)
-		}
-		decisionEntry = entry
-	}
-	if decisionEntry == nil {
-		t.Fatal("the phone did not read the original signed calendar decision")
-	}
-	files := make([]*userMail6SignedFile, 0, 2)
-	for _, pair := range []struct {
-		entry  *sidecar.RecordReadEntry
-		writer sidecar.Id
-	}{
-		{requestEntry, approvals.requester.Sidecar().Identity().SidecarId},
-		{decisionEntry, phoneId},
-	} {
-		entry := pair.entry
-		if entry.Header == nil || entry.State != sidecar.RecordEntryLive || entry.BodyInvalid || len(entry.Copies) != 1 || entry.Copies[0] == nil {
-			t.Fatal("the phone did not verify a live signed copy of the calendar review")
-		}
-		source := entry.Copies[0]
-		if source.StreamSidecarId != pair.writer || source.Path == "" || source.Version == 0 ||
-			!bytes.Equal(entry.Header.Header.GetWriterSidecarId(), pair.writer.Bytes()) {
-			t.Fatal("the verified calendar entry did not identify its original writer and commit")
-		}
-		head := readUserMail6SignedFile(ctx, t, phone, item.LogId, sidecar.RecordStreamRefName(pair.writer), source.Path)
-		var signature bridge.Signed
-		var wire protocol.RecordEntry
-		if proto.Unmarshal(entry.SignedBytes, &signature) != nil || proto.Unmarshal(head.body, &wire) != nil ||
-			!proto.Equal(wire.GetHeader(), &signature) || sidecar.RecordLeafHash(signature.GetBody()) != entry.Leaf ||
-			head.file.CommitVersion != source.Version || head.file.SignerSidecarId != pair.writer {
-			t.Fatal("the signed EVS file did not hold the exact verified calendar entry")
-		}
-		files = append(files, head)
-	}
-	return files
 }
 
 // Signs the synthetic sender's original transport bytes, including both RFC
@@ -502,7 +248,7 @@ func mailTriageTapUnsubscribe(t testing.TB, ctx context.Context, client *http.Cl
 // The real gate files and verifies both decisions. The adapter implements
 // only the provider operations for this personal calendar copy and its undo.
 func mailTriageReviewCalendar(t testing.TB, ctx context.Context, world *World, mailbox *worldSmokeMailbox, message *WorldMailMessage,
-	ical []byte, participant, guest string, qualification *userMail6Qualification) {
+	ical []byte, participant, guest string) {
 	t.Helper()
 	const password = "synthetic-mail-triage-app-password"
 	const label = "reading-group"
@@ -578,7 +324,7 @@ func mailTriageReviewCalendar(t testing.TB, ctx context.Context, world *World, m
 		t.Fatalf("the device did not parse the two real MIME attendees: %v", err)
 	}
 	event := parsed.Events[0]
-	spend := func(checkpoint string, eventAction *protocol.CalendarEventAction,
+	spend := func(eventAction *protocol.CalendarEventAction,
 		apply func(context.Context, *sidecar.CalendarLinkOpened, *protocol.CalendarEventAction) ([]byte, error)) []byte {
 		t.Helper()
 		canonical := userCalendarWriteAction(t, owner, link, []*protocol.CalendarEventAction{eventAction})
@@ -634,8 +380,6 @@ func mailTriageReviewCalendar(t testing.TB, ctx context.Context, world *World, m
 			})
 		defer removeLookup()
 		requestsBefore := len(provider.Requests())
-		var review *sidecar.StoredApprovalRequest
-		var reviewItem *sidecar.SidecarRequestItem
 		approvals.approve(ctx, t, action, 0, func(request *sidecar.StoredApprovalRequest) {
 			if !request.Request.GetTainted() || len(provider.Requests()) != requestsBefore {
 				t.Fatal("the mail-linked change reached CalDAV before its review")
@@ -665,17 +409,7 @@ func mailTriageReviewCalendar(t testing.TB, ctx context.Context, world *World, m
 					t.Fatal("the review did not show its attendee")
 				}
 			}
-			if qualification.at(checkpoint) {
-				review, reviewItem = request, pending[index]
-			}
 		})
-		if qualification.at(checkpoint) {
-			files := readUserMail6Review(ctx, t, approvals, reviewItem, review)
-			qualification.checkRecovery(ctx, t, world, phone, files...)
-			if len(provider.Requests()) != requestsBefore {
-				t.Fatal("verifying the signed calendar review reached CalDAV before the gate spent it")
-			}
-		}
 		if err := running.Authorize(ctx, action, nil); err != nil || action.Outcome == nil || action.Outcome.State != sidecar.ApprovalOutcomeDone || len(action.Outcome.EffectRef) == 0 {
 			t.Fatalf("spending the approved calendar action: %+v, %v", action.Outcome, err)
 		}
@@ -685,7 +419,7 @@ func mailTriageReviewCalendar(t testing.TB, ctx context.Context, world *World, m
 		Operation: userCalendarAddOperation, Uid: event.Uid, Title: event.Title, Zone: event.Zone,
 		Start: event.Start.Format(time.RFC3339), End: event.End.Format(time.RFC3339), Attendees: []string{participant, guest}, Source: mailSource,
 	}
-	revision := spend(userMail6AfterAddReview, create, func(ctx context.Context, current *sidecar.CalendarLinkOpened, approved *protocol.CalendarEventAction) ([]byte, error) {
+	revision := spend(create, func(ctx context.Context, current *sidecar.CalendarLinkOpened, approved *protocol.CalendarEventAction) ([]byte, error) {
 		appointment, err := userCalendarEventOf(approved)
 		if err != nil {
 			return nil, err
@@ -698,7 +432,7 @@ func mailTriageReviewCalendar(t testing.TB, ctx context.Context, world *World, m
 	if readRevision, err := userCalendarReadBack(ctx, client, opened, event, calendar); err != nil || !bytes.Equal(revision, readRevision) {
 		t.Fatalf("the reviewed appointment was unavailable at its returned CalDAV revision: %v", err)
 	}
-	spend(userMail6AfterUndoReview, &protocol.CalendarEventAction{
+	spend(&protocol.CalendarEventAction{
 		Operation: userCalendarRemoveOperation, Uid: event.Uid, Expected: string(revision), Title: event.Title, Source: mailSource,
 	}, func(ctx context.Context, current *sidecar.CalendarLinkOpened, approved *protocol.CalendarEventAction) ([]byte, error) {
 		return userCalendarUndo(ctx, client, current, approved)
