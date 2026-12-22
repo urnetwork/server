@@ -85,7 +85,7 @@ func TestE2eUserNet3(t *testing.T) {
 	run := newUserVariantRun(t, "NET-3", userVariantHosted, userVariantStore)
 	closing := newCaseClose(t, "NET-3", nil)
 	settings := DefaultUserVariantSettings(run.Variant)
-	settings.Configure = append(settings.Configure, closing.join)
+	settings.Configure = append(settings.Configure, closing.join, allowUserNetSaves)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), caseBound("NET-3"))
@@ -337,7 +337,7 @@ func TestE2eUserNet2(t *testing.T) {
 	run := newUserVariantRun(t, "NET-2", userVariantHosted)
 	closing := newCaseClose(t, "NET-2", nil)
 	settings := DefaultUserVariantSettings(run.Variant)
-	settings.Configure = append(settings.Configure, closing.join)
+	settings.Configure = append(settings.Configure, closing.join, allowUserNetSaves)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), caseBound("NET-2"))
@@ -506,7 +506,7 @@ func TestE2eUserNet4(t *testing.T) {
 	run := newUserVariantRun(t, "NET-4", userVariantHosted)
 	closing := newCaseClose(t, "NET-4", nil)
 	settings := DefaultUserVariantSettings(run.Variant)
-	settings.Configure = append(settings.Configure, closing.join)
+	settings.Configure = append(settings.Configure, closing.join, allowUserNetSaves)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), caseBound("NET-4"))
