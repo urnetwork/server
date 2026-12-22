@@ -1094,6 +1094,7 @@ func (self *userPickSeat) keepProgram(t testing.TB, ctx context.Context, cli *us
 	}}); err != nil {
 		t.Fatalf("keep %s: %v", name, err)
 	}
+	self.flush(t, ctx)
 	return program
 }
 
