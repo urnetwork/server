@@ -17,7 +17,7 @@ func init() {
 	Testing_SetProviderQualityValidationTimeout(testingProviderQualityValidationTimeout)
 }
 
-// The tests of this file run with the default budget.
+// For a test about the budget: it runs with the default one.
 func useDefaultQualityBudget(t testing.TB) {
 	t.Helper()
 	t.Cleanup(Testing_SetProviderQualityValidationTimeout(0))
@@ -30,7 +30,6 @@ func TestProviderQualityValidationTimeoutDefault(t *testing.T) {
 
 func qualityBudgetFixture(t testing.TB) (server.Id, map[server.Id]bool) {
 	t.Helper()
-	useDefaultQualityBudget(t)
 	enableSubscriberQualityPolicy(t)
 	nativeTestEnableReader(t)
 	previous := providerSubscriberNegativeCache
@@ -100,6 +99,7 @@ func TestFindProviders2QualityValidatesOnlyNeededCandidates(t *testing.T) {
 // validation must leave the request alive to return same-target native Speed.
 func TestFindProviders2QualityBlockedDatabaseKeepsFallback(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		useDefaultQualityBudget(t)
 		location, speedIds := qualityBudgetFixture(t)
 		server.Db(t.Context(), func(conn server.PgConn) {
 			held, err := conn.Begin(t.Context())
@@ -167,6 +167,7 @@ func TestFindProviders2QualityRefillsRejectedCandidates(t *testing.T) {
 
 func TestFindProviders2QualityUnavailablePreservesOnlineAndStrictPolicy(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		useDefaultQualityBudget(t)
 		location, _ := qualityBudgetFixture(t)
 		nativeTestPublishLocation(t, location, RankModeSpeed, nil)
 		strictScore := nativeTestScore(RankModeQuality, ipFamilyFacetV4Only)
@@ -224,7 +225,6 @@ func TestFindProviders2QualityUnavailablePreservesOnlineAndStrictPolicy(t *testi
 // still return only members whose current facts were validated.
 func TestFindProviders2ForcedQualitySparsePoolValidatesInFullBatches(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		useDefaultQualityBudget(t)
 		enableSubscriberQualityPolicy(t)
 		previous := providerSubscriberNegativeCache
 		providerSubscriberNegativeCache = newSubscriberNegativeCache(subscriberNegativeCapacity, time.Now)
