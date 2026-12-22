@@ -199,6 +199,11 @@ user stack fake-clouds sidecare2e TestE2eUserEnc5ConsoleKill
 user stack fake-clouds sidecare2e TestE2eUserEnc5SlowBoot
 user stack fake-clouds sidecare2e TestE2eUserEnc5Invite
 user stack fake-clouds sidecare2e TestE2eUserEnc5Store
+user stack fake-clouds sidecare2e TestE2eUserEnc6
+user stack fake-clouds sidecare2e TestE2eUserEnc6Refused
+user stack fake-clouds sidecare2e TestE2eUserEnc6Store
+user stack fake-clouds sidecare2e TestE2eUserEnc6Launch
+user stack fake-clouds sidecare2e TestE2eUserEnc6Rules
 user stack default sidecare2e TestE2eUserEnc7
 user stack default sidecare2e TestE2eUserEnc7Alone
 user stack fake-provider sidecare2e TestE2eUserEnc1ProviderLifecycle
