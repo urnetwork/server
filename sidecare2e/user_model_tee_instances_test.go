@@ -36,6 +36,11 @@ const (
 	userModel4Runs    = 10
 	userModel4Turns   = 2
 
+	// The same model at the second TEE provider. The policy and the catalog list it, and no build has its adapter: the
+	// owner deferred Partner P's (QD-1836).
+	userModel4Second  = "ptest-" + teeWorldModelPart + "-off"
+	userModel4Unbuilt = "this build reaches no provider"
+
 	// A sealed model the current signed policy does not cover is left out of the device's list. An open chat and the
 	// terminal each say so.
 	userModel4ChatUnlisted = "the model does not resolve in the catalog"
@@ -46,7 +51,9 @@ const (
 // machines fail a check, and no call goes to one. Then the relay swaps keys,
 // every machine fails, an answer comes back under another key, the policy's
 // ticket lapses and the seller is withdrawn: each time her app refuses, and
-// nothing more leaves, by this path or another.
+// nothing more leaves, by this path or another. A second TEE provider lists the
+// same model all along and never sees a call, not even once it is the only one
+// the policy still admits.
 func TestE2eUserModel4(t *testing.T) {
 	qualification := readUserModel4Qualification(t)
 	runUserModel4Case(t, userModel4Settings(10), func(ctx context.Context, world *teeComputeWorld, dana *userModel4Person) {
@@ -71,7 +78,8 @@ func TestE2eUserModel4(t *testing.T) {
 
 		dana.cli.confirm(t, ctx, "set the models key?", "models", "set", "--tee-only=on")
 		assertUserModelSettings(t, ctx, dana.cli, true, nil)
-		dana.checkListing(ctx, true)
+		dana.checkListing(ctx, teeWorldModel, userModel4Second)
+		dana.refusedInTerminal(ctx, userModel4Second, 0, userModel4Unbuilt)
 
 		// Her terminal's one question, before any chat.
 		dana.script(&computetest.FakeTeeTurn{Text: userModel4Answer})
@@ -151,7 +159,7 @@ func TestE2eUserModel4(t *testing.T) {
 		}
 		setFaults(&computetest.FakeTeeInstanceFaults{Cpu: []computetest.FakeTeeFault{computetest.FakeTeeFaultDebug}})
 		dana.refused(ctx, chat, sent, "every machine is a debug build", string(sidecar.InferErrorTeeUnverified))
-		dana.refusedInTerminal(ctx, sent, string(sidecar.InferErrorTeeUnverified))
+		dana.refusedInTerminal(ctx, teeWorldModel, sent, string(sidecar.InferErrorTeeUnverified))
 		setFaults(nil)
 
 		// The answer is sealed to another key than the request asked for. The
@@ -165,13 +173,21 @@ func TestE2eUserModel4(t *testing.T) {
 		world.requireNothingSent(ctx, dana.caller, sent, "the answer under another key")
 
 		// The policy's freshness ticket lapses with no newer one, then a new
-		// policy no longer names the seller, though the catalog still does.
+		// policy no longer names the seller, though the catalog still does. The
+		// next names no TEE provider at all.
 		world.clock.Advance(15 * 24 * time.Hour)
 		dana.refused(ctx, chat, sent, "the policy's ticket lapsed", "freshness ticket lapsed")
-		withdrawUserModelTeePolicy(t, world.directComputeWorld, dana.caller.policyDevice, world.clock)
+		withdrawUserModelTeePolicy(t, world.directComputeWorld, dana.caller.policyDevice, world.clock, 2, func(policy *sidecar.ComputePolicy) {
+			world.evidence.ApplyPolicy(policy)
+			world.evidence.ApplyGpuPolicy(policy)
+			world.second.ApplyPolicy(policy)
+		})
 		dana.refused(ctx, chat, sent, "the seller is withdrawn", userModel4ChatUnlisted)
-		dana.refusedInTerminal(ctx, sent, userModel4Unlisted)
-		dana.checkListing(ctx, false)
+		dana.refusedInTerminal(ctx, teeWorldModel, sent, userModel4Unlisted)
+		dana.checkListing(ctx, userModel4Second)
+		withdrawUserModelTeePolicy(t, world.directComputeWorld, dana.caller.policyDevice, world.clock, 3, nil)
+		dana.refused(ctx, chat, sent, "both sellers are withdrawn", userModel4ChatUnlisted)
+		dana.checkListing(ctx)
 
 		if world.chutes.Remaining() != 0 || world.signer.sign.Load() != 0 {
 			t.Fatalf("%d scripted answers were never asked for, and the broker signed %d direct calls", world.chutes.Remaining(), world.signer.sign.Load())
@@ -266,11 +282,11 @@ type userModel4Person struct {
 }
 
 // Count machines behind a model the app's own agent fits, on one clock with
-// Dana's device.
+// Dana's device, and the same model listed at the second TEE provider.
 func userModel4Settings(count int) *teeComputeWorldSettings {
 	settings := defaultTeeComputeWorldSettings()
 	settings.Clock = &directFixtureClock{}
-	settings.ContextWindow = 128 * 1024
+	settings.ContextWindow, settings.SecondListed = 128*1024, true
 	settings.Instances = nil
 	for range count {
 		settings.Instances = append(settings.Instances, &computetest.FakeTeeInstanceArgs{})
@@ -398,10 +414,10 @@ func (self *userModel4Person) refused(ctx context.Context, chat *userModelPhoneC
 	self.world.requireNothingSent(ctx, self.caller, sent, what)
 }
 
-func (self *userModel4Person) refusedInTerminal(ctx context.Context, sent int, reason string) {
+func (self *userModel4Person) refusedInTerminal(ctx context.Context, model string, sent int, reason string) {
 	t := self.world.t
 	t.Helper()
-	output, err := runUserCliWithoutTty(self.cli.command(ctx, self.cli.executable, "infer", "--model="+teeWorldModel, userModel4Prompt))
+	output, err := runUserCliWithoutTty(self.cli.command(ctx, self.cli.executable, "infer", "--model="+model, userModel4Prompt))
 	if err == nil || !strings.Contains(string(output), reason) {
 		t.Fatalf("the terminal did not say %q: %v\n%s", reason, err, output)
 	}
@@ -409,8 +425,8 @@ func (self *userModel4Person) refusedInTerminal(ctx context.Context, sent int, r
 }
 
 // Her app and terminal list the same models. Of the remote ones she may pick
-// the TEE model alone, or none and is told so.
-func (self *userModel4Person) checkListing(ctx context.Context, offered bool) {
+// the TEE models of offered alone, or none and is told so.
+func (self *userModel4Person) checkListing(ctx context.Context, offered ...string) {
 	t := self.world.t
 	t.Helper()
 	output, err := self.cli.command(ctx, self.cli.executable, "models", "--json").CombinedOutput()
@@ -437,7 +453,7 @@ func (self *userModel4Person) checkListing(ctx context.Context, offered bool) {
 		}
 		picks = append(picks, entry.Name)
 	}
-	if offered != slices.Equal(picks, []string{teeWorldModel}) || offered != (listing.RemoteUnavailable == "") {
+	if !slices.Equal(slices.Sorted(slices.Values(picks)), slices.Sorted(slices.Values(offered))) || (0 < len(offered)) != (listing.RemoteUnavailable == "") {
 		t.Fatalf("Dana may pick %v, told %q: %s", picks, listing.RemoteUnavailable, output)
 	}
 }

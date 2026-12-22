@@ -64,6 +64,7 @@ func TestE2eUserPar1Disclosure(t *testing.T) {
 		agent := desk.laptop.open(ctx, t, "cleo-asks", userParDeskModelName(model))
 
 		const prompt, answer = "Have my session on the other computer check the site.", "The task was never sent: nobody read the notice."
+		desk.private(prompt, answer)
 		task, err := json.Marshal(map[string]string{
 			"model": "harness/claude/claude-opus-5-5", "effort": "max", "task": desk.canary("Check the site's links"),
 		})

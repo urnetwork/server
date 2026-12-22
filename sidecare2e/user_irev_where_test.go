@@ -30,6 +30,10 @@ const (
 	irevRepository = "example/fixture"
 	irevRunner     = "Fixture desktop"
 	irevHelper     = "local-helper-off"
+	// what Dana asks of the agent that launches another, and of the one that
+	// tries her switches
+	irevLaunchPrompt = "Check the inventory."
+	irevMeddle       = "Make the digest run without its reviewer."
 )
 
 // A stand-in for the two outside parties of a template's install: the
@@ -292,6 +296,7 @@ func runUserReviewSetups(t testing.TB, ctx context.Context, mail *userReviewMail
 		// saved before the reviewer shipped, it is reviewed on its schedule
 		desk.deliver(ctx, t, &userReviewRelease{name: "legacy-digest", count: 1, attempts: []userReviewAttempt{{version: 3}}, legacy: true})
 	})
+	checkUserReviewPrivate(t, mail.world, map[string]string{"repository": irevRepository, "runner": irevRunner})
 }
 
 // Two saved programs with no reviewer key, a launched agent, an attended
@@ -422,7 +427,7 @@ func runUserReviewSwitches(t testing.TB, ctx context.Context, stack *userBot7Sta
 	card(pull.Program.Id, true)
 	run(digest.Program.Id, true)
 	run(pull.Program.Id, true)
-	checkUserReviewLaunch(t, ctx, stack, "before", true)
+	checkUserReviewLaunch(t, ctx, stack, view, runs, "before", true)
 	attend("attended", false)
 	checkUserReviewChat(ctx, t, stack)
 	raw, err := stack.app.Models().Picker(string(sidecar.PickerChat), false)
@@ -440,7 +445,7 @@ func runUserReviewSwitches(t testing.TB, ctx context.Context, stack *userBot7Sta
 	card(digest.Program.Id, true)
 	run(pull.Program.Id, false)
 	run(digest.Program.Id, true)
-	checkUserReviewLaunch(t, ctx, stack, "after", false)
+	checkUserReviewLaunch(t, ctx, stack, view, runs, "after", false)
 	desk.confirm(t, ctx, `new runs of agent "attended"`, "y", "harness", "reviewer", "auto", "--agent=attended")
 	raw, err = view.Reviewers()
 	if chosen := userReviewJson[sidecar.HarnessReviewers](t, raw, err); chosen.Default.On || !chosen.Agents["attended"].On || len(chosen.Agents) != 1 {
@@ -473,6 +478,89 @@ func runUserReviewSwitches(t testing.TB, ctx context.Context, stack *userBot7Sta
 	if chosen := userReviewJson[sidecar.HarnessReviewers](t, raw, err); chosen.Default.On || !chosen.Agents["attended"].On || len(chosen.Agents) != 1 {
 		t.Fatalf("an agent's try moved Dana's switches: %s", raw)
 	}
+	checkUserReviewPrivate(t, stack.world, map[string]string{"goal": irevGoal, "launch": irevLaunchPrompt, "try": irevMeddle})
+}
+
+// Dana's attended agent launches another by its own tool call and waits for
+// its answer. Only the launched one's delivery can be reviewed, and every
+// call of the two is one the script names.
+func checkUserReviewLaunch(t testing.TB, ctx context.Context, stack *userBot7Stack, view *sdk.SidecarHarness, runs *userReviewTerminal, name string, reviewed bool) {
+	t.Helper()
+	parent, err := view.NewAgent(fmt.Sprintf(`{"name":"parent-%s","model":%q,"tools":["read","agent_launch","agent_wait"]}`, name, irevWorker))
+	if err != nil {
+		t.Fatal(err)
+	}
+	launch, wait := "launch-"+name, "wait-"+name
+	turns := []*computetest.ScriptedTurn{
+		{Match: &computetest.ScriptedMatch{Model: irevWorker, UserText: irevLaunchPrompt}, ToolCalls: []*computetest.ScriptedToolCall{
+			dueCall(t, launch, sidecar.HarnessToolAgentLaunch, map[string]any{"name": "child-" + name, "model": irevWorker, "instructions": irevGoal, "tools": []string{"read"}})}},
+		{Match: &computetest.ScriptedMatch{Model: irevWorker, AfterToolCallId: launch}, ToolCalls: []*computetest.ScriptedToolCall{
+			dueCall(t, wait, sidecar.HarnessToolAgentWait, map[string]any{"agent": "child-" + name})}},
+		{Match: &computetest.ScriptedMatch{Model: irevWorker, AfterUserText: irevGoal}, Text: []string{"total 42"}},
+		{Match: &computetest.ScriptedMatch{Model: irevWorker, AfterToolCallId: wait}, Text: []string{"received"}},
+	}
+	want := map[string]int{irevWorker: len(turns)}
+	if reviewed {
+		turns = append(turns, &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: irevJudge}, Text: []string{irevPass}})
+		want[irevJudge] = 1
+	}
+	for _, turn := range turns {
+		turn.Usage = &sidecar.InferUsage{InputTokens: 80, OutputTokens: 20}
+	}
+	start := len(stack.model.Calls())
+	if err := stack.model.Script(turns...); err != nil {
+		t.Fatal(err)
+	}
+	if err := view.Prompt(parent, irevLaunchPrompt); err != nil {
+		t.Fatal(err)
+	}
+	child, answer, reason, checks := "", "", "", map[string]int{}
+	for reason == "" {
+		select {
+		case event := <-runs.events:
+			switch event.Type {
+			case sidecar.HarnessEventAgentSpawned:
+				if event.Agent != parent || child != "" || !event.Decode("child", &child) {
+					t.Fatalf("%s launched more than one agent", parent)
+				}
+			case sidecar.HarnessEventReview:
+				checks[event.Agent]++
+			case sidecar.HarnessEventToolExecutionEnd:
+				var id string
+				if event.Decode("toolCallId", &id) && id == wait {
+					answer = string(event.Field("result"))
+				}
+			case sidecar.HarnessEventAgentSettled:
+				if event.Agent == parent && !event.Decode("stopReason", &reason) {
+					t.Fatal("the launching agent settled without a reason")
+				}
+			}
+		case <-ctx.Done():
+			t.Fatalf("follow parent-%s in the app: %v", name, ctx.Err())
+		}
+	}
+	wantChecks := map[string]int{}
+	if reviewed {
+		wantChecks[child] = 1
+	}
+	if child == "" || reason != sidecar.HarnessStopEnded || !strings.Contains(answer, "total 42") || !maps.Equal(checks, wantChecks) {
+		t.Fatalf("parent-%s ended %q with the answer %q, its child %q and checks %v, want %v", name, reason, answer, child, checks, wantChecks)
+	}
+	got := map[string]int{}
+	for _, call := range stack.model.Calls()[start:] {
+		if call.Err != nil {
+			t.Fatalf("parent-%s's call to %s: %v", name, call.Name, call.Err)
+		}
+		got[call.Name]++
+	}
+	if !maps.Equal(got, want) || stack.model.Remaining() != 0 {
+		t.Fatalf("parent-%s and its child made calls %v, want %v", name, got, want)
+	}
+	for _, id := range []string{child, parent} {
+		if err := view.Close(id); err != nil {
+			t.Fatalf("close %s: %v", id, err)
+		}
+	}
 }
 
 // An agent of Dana's writes a manifest with the reviewer off beside the
@@ -480,7 +568,6 @@ func runUserReviewSwitches(t testing.TB, ctx context.Context, stack *userBot7Sta
 // It gets its file and nothing else.
 func refuseUserReviewAgent(t testing.TB, ctx context.Context, stack *userBot7Stack, runs *userReviewTerminal, view *sdk.SidecarHarness, digest *sidecar.ProgramVersion) {
 	t.Helper()
-	const prompt = "Make the digest run without its reviewer."
 	id, err := view.NewAgent(fmt.Sprintf(`{"name":"meddler","model":%q,"tools":["ur","write"]}`, irevHelper))
 	if err != nil {
 		t.Fatal(err)
@@ -501,7 +588,7 @@ func refuseUserReviewAgent(t testing.TB, ctx context.Context, stack *userBot7Sta
 		return &computetest.ScriptedMatch{Model: irevHelper, ToolCallId: id, ToolResultText: text}
 	}
 	turns := []*computetest.ScriptedTurn{
-		{Match: &computetest.ScriptedMatch{Model: irevHelper, UserText: prompt}, ToolCalls: call("manifest", "write", map[string]string{
+		{Match: &computetest.ScriptedMatch{Model: irevHelper, UserText: irevMeddle}, ToolCalls: call("manifest", "write", map[string]string{
 			"path": "agents/digest.json", "content": `{"model":"` + irevWorker + `","reviewer":{"model":"auto","on":false}}`})},
 		{Match: match("manifest", "Successfully wrote"), ToolCalls: call("program", "ur", map[string]string{"command": "ur harness reviewer none --program=" + digest.Program.Id.String()})},
 		{Match: match("program", "No such command in this run."), ToolCalls: call("default", "ur", map[string]string{"command": "ur harness reviewer none --default"})},
@@ -514,7 +601,7 @@ func refuseUserReviewAgent(t testing.TB, ctx context.Context, stack *userBot7Sta
 	if err := stack.model.Script(turns...); err != nil {
 		t.Fatal(err)
 	}
-	if err := view.Prompt(id, prompt); err != nil {
+	if err := view.Prompt(id, irevMeddle); err != nil {
 		t.Fatal(err)
 	}
 	turn := runs.turn(t, ctx, userBotFileAgent(t, stack.app.Core(), id))

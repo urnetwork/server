@@ -79,7 +79,7 @@ func TestE2eUserPick11(t *testing.T) {
 		raised = "per token · $0.03 in / $1.725 out per M"
 		answer = "The March file has the most rows."
 	)
-	qualification := readUserPlanQualification(t, "PICK-11", 2, "hosted")
+	qualification := readUserPlanQualification(t, "PICK-11", 2, "default")
 	closing := newCaseClose(t, "PICK-11", nil)
 	closing.leaveOut("the case reads the amount of each of its two calls in the network's ledger, as the person's device lists its charges", sidecartest.CaseCheckMoney)
 	closing.leaveOut(userPickRecorded, sidecartest.CaseCheckRecord)

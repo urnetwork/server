@@ -103,6 +103,7 @@ func userBot4CliRunLine(t testing.TB, output string, runId sidecar.Id) string {
 // While the desk has it open the laptop may not continue it, nor afterwards on a model the laptop does not have. What
 // Dana erases there is gone from the desk too.
 func TestE2eUserBot4Terminal(t *testing.T) {
+	reportUserCase(t, "BOT-4", "hosted")
 	binary := os.Getenv(nativePublicTlsBinaryEnv)
 	if binary == "" {
 		t.Skip("set " + nativePublicTlsBinaryEnv + " to the private fixture's ur binary")

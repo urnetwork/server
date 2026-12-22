@@ -26,6 +26,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/mcp"
@@ -385,5 +386,26 @@ func TestE2eUserTier6X402(t *testing.T) {
 			t.Fatalf("another agent's first step: HTTP %d %s", status, body)
 		}
 		requireCredits("another agent's first step", 10)
+
+		// The payment itself carries the wallet through the API. No store and no
+		// log keeps it, or what Sam calls his agents.
+		const wallet = "the agents' wallet"
+		capture := world.T3().Net().Capture()
+		capture.Forbid(wallet, []byte(tierX402Payer))
+		for _, name := range []string{"night-indexer", "day-indexer"} {
+			capture.Forbid("an agent's name", []byte(name))
+		}
+		stores, err := sidecart3.CaptureStores(world.T3().Net(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, finding := range capture.Scan() {
+			if finding.Needle != wallet || finding.Class != sidecartest.PrivacyClassHandler {
+				t.Errorf("the services hold %s in %s as %s: %s", finding.Needle, finding.Class, finding.Form, finding.Source)
+			}
+		}
+		if objects, keys, rows := stores.Counts(); objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
+			t.Fatalf("the scan read %d objects, %d Redis keys and %d rows: %v", objects, keys, rows, stores.Errors())
+		}
 	})
 }

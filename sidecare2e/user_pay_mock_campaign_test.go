@@ -4,6 +4,9 @@ package sidecare2e
 
 import (
 	"net/http"
+	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,8 +15,8 @@ import (
 	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
-// TestE2eUserPay2MockCampaign covers an operator-issued private campaign,
-// a team member's refusal, concurrent Owner redemption, inference spend, and lapse.
+// TestE2eUserPay2MockCampaign covers an operator-issued private campaign, a team member's refusal, two codes that race
+// for the network's one credit in 30 days, the winner's retry from both devices, inference spend, and lapse.
 func TestE2eUserPay2MockCampaign(t *testing.T) {
 	run := readUserPayRun(t, "PAY-2", 1)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -61,10 +64,10 @@ func TestE2eUserPay2MockCampaign(t *testing.T) {
 			}
 			return code
 		}
-		code, unused := issue(), issue()
+		codes := [2]string{issue().Code, issue().Code}
 		checkMemberRefusal := func(attempt string) {
 			t.Helper()
-			refused, err := member.Redeem(ctx, code.Code)
+			refused, err := member.Redeem(ctx, codes[0])
 			if refused != nil {
 				t.Fatalf("the invited member received a lot %s the Owner's redemption", attempt)
 			}
@@ -73,21 +76,48 @@ func TestE2eUserPay2MockCampaign(t *testing.T) {
 		checkMemberRefusal("before")
 		world.checkPromoCredit(ctx, owner, nil, 0)
 
-		both := redeemComputePromoTogether(ctx, code.Code, [2]*sidecar.ComputeClient{owner, second})
+		// Each of Dana's devices redeems a code of its own, and both wait on her network's ledger fence.
+		devices := [2]*sidecar.ComputeClient{owner, second}
+		var raced [2]computePromoResult
+		var group sync.WaitGroup
+		raceCtx, endRace := world.StepContext(ctx, 15*time.Second)
+		defer endRace()
+		raceErr := waitForUserPayCreditRace(raceCtx, world.env, buyer.NetworkId, func() {
+			group.Go(func() { raced = redeemComputePromoTogether(raceCtx, codes, devices) })
+		})
+		if raceErr != nil {
+			endRace()
+		}
+		group.Wait()
+		if raceErr != nil {
+			t.Fatalf("hold two redemptions at the ledger's fence: %v", raceErr)
+		}
+		winner := slices.IndexFunc(raced[:], func(result computePromoResult) bool { return result.err == nil })
+		if winner < 0 {
+			t.Fatalf("neither of two codes credited the network: %v and %v", raced[0].err, raced[1].err)
+		}
+		requireComputeRefusal(t, raced[1-winner].err, http.StatusConflict, sidecar.ComputeRefusalRedeemedRecently)
+		if raced[1-winner].redemption != nil {
+			t.Fatal("the refused code returned a lot")
+		}
+		world.checkPromoCredit(ctx, owner, raced[winner].redemption, amount)
+		code, unused := codes[winner], codes[1-winner]
+
+		both := redeemComputePromoTogether(ctx, [2]string{code, code}, devices)
 		for i, result := range both {
 			if result.err != nil || result.redemption == nil {
 				t.Fatalf("enrolled device %d redeem: %+v, %v", i, result.redemption, result.err)
 			}
 		}
-		redemption := both[0].redemption
+		redemption := raced[winner].redemption
 		expiry := now.Add(30 * 24 * time.Hour)
-		if both[1].redemption.LotId != redemption.LotId || !redemption.ExpireTime.Equal(expiry) {
-			t.Fatalf("concurrent requests need the same lot and a 30-day expiry: %+v and %+v", redemption, both[1].redemption)
+		if both[0].redemption.LotId != redemption.LotId || both[1].redemption.LotId != redemption.LotId || !redemption.ExpireTime.Equal(expiry) {
+			t.Fatalf("the winner's retries need its lot and a 30-day expiry: %+v, then %+v and %+v", redemption, both[0].redemption, both[1].redemption)
 		}
 		checkMemberRefusal("after")
 		world.checkPromoCredit(ctx, owner, redemption, amount)
 		world.checkPromoCredit(ctx, second, both[1].redemption, amount)
-		refused, err := second.Redeem(ctx, unused.Code)
+		refused, err := second.Redeem(ctx, unused)
 		requireComputeRefusal(t, err, http.StatusConflict, sidecar.ComputeRefusalRedeemedRecently)
 		if refused != nil {
 			t.Fatal("a second code returned a lot inside the network redemption interval")
@@ -108,7 +138,7 @@ func TestE2eUserPay2MockCampaign(t *testing.T) {
 		if err != nil || before == nil || before.LotCount != 0 {
 			t.Fatalf("no campaign credit should lapse before expiry: %+v, %v", before, err)
 		}
-		refused, err = otherOwner.Redeem(ctx, unused.Code)
+		refused, err = otherOwner.Redeem(ctx, unused)
 		requireComputeRefusal(t, err, http.StatusConflict, sidecar.ComputeRefusalCodeEnded)
 		if refused != nil {
 			t.Fatal("expired unused code returned a lot")
@@ -139,6 +169,8 @@ func TestE2eUserPay2MockCampaign(t *testing.T) {
 			*lot.LapsedNanoUsd != remaining || lot.ExpireTime == nil || !lot.ExpireTime.Equal(expiry) {
 			t.Fatalf("statement campaign lot after inference and lapse: %+v", lot)
 		}
+		// a code is worth money until its last day, so the services keep its keyed hash alone
+		checkUserPayPrivacy(t, world.World, nil, codes[0], codes[1], strings.ToLower(codes[0]), strings.ToLower(codes[1]))
 		t.Log("the invited team member's redemption was refused before and after the Owner redeemed the same code")
 		t.Log("one private campaign credit survived concurrent redemption, funded inference, and lapsed only its unspent remainder")
 	})
