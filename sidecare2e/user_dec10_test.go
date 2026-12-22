@@ -115,8 +115,14 @@ func signInUserDec10Grok(t testing.TB, ctx context.Context, plans *userPlanWorld
 	}
 }
 
-// Each device asks the plan's model and is answered, by one of URnetwork's exits.
+// Each device asks the plan's model once and is answered, by one of URnetwork's exits.
 func requireUserDec10Answers(t testing.TB, ctx context.Context, plans *userPlanWorld, when, planId string, devices ...*userPlanDevice) {
+	t.Helper()
+	requireUserDec10Calls(t, ctx, plans, when, planId, 1, devices...)
+}
+
+// Each device asks the plan's model and is answered in count calls, each by one of URnetwork's exits.
+func requireUserDec10Calls(t testing.TB, ctx context.Context, plans *userPlanWorld, when, planId string, count int, devices ...*userPlanDevice) {
 	t.Helper()
 	const answer = "The policy lets it."
 	api, model := plans.companies.chat, userPlanChatGptModel
@@ -134,7 +140,7 @@ func requireUserDec10Answers(t testing.TB, ctx context.Context, plans *userPlanW
 		}
 	}
 	calls := userPlanCalls(t, api)[skip:]
-	if len(calls) != len(devices) {
+	if len(calls) != count*len(devices) {
 		t.Fatalf("%d devices made %d %s calls %s", len(devices), len(calls), planId, when)
 	}
 	for _, call := range calls {
@@ -337,7 +343,8 @@ func TestE2eUserDec10(t *testing.T) {
 		requireUserDec10Answers(t, ctx, plans, "with the phone off", sidecar.PlanIdChatGpt, browser)
 		plans.lapsed(func() {
 			renewals := userPlanRenewals(plans.companies.browser)
-			requireUserDec10Answers(t, ctx, plans, "with the phone off and its token lapsed", sidecar.PlanIdChatGpt, browser)
+			// one call the company refuses for its lapsed token, and one with the renewed token
+			requireUserDec10Calls(t, ctx, plans, "with the phone off and its token lapsed", sidecar.PlanIdChatGpt, 2, browser)
 			if count := userPlanRenewals(plans.companies.browser) - renewals; count != 1 {
 				t.Errorf("the page renewed its login %d times", count)
 			}

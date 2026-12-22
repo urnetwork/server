@@ -28,11 +28,15 @@ const (
 
 var userPick13Shell = regexp.MustCompile(`harness ([0-9]+)`)
 
-// Adds figures to the release this case ships, beside the ones the PICK cases share.
+// Adds figures to the release this case ships, beside the ones the PICK cases share. One of a combination they share takes
+// its place, since a release has one projection of each.
 func addUserPickFigures(t *testing.T, task sidecar.PickerTask, figures ...userPickFigure) {
 	t.Helper()
 	shared := userPickFigures[task]
-	userPickFigures[task] = slices.Concat(shared, figures)
+	kept := slices.DeleteFunc(slices.Clone(shared), func(held userPickFigure) bool {
+		return slices.ContainsFunc(figures, func(figure userPickFigure) bool { return figure.combination == held.combination })
+	})
+	userPickFigures[task] = append(kept, figures...)
 	t.Cleanup(func() { userPickFigures[task] = shared })
 }
 
@@ -57,27 +61,11 @@ func userPick13Line(row *sidecar.InferPickerRow) string {
 	return strings.Join(parts, " · ")
 }
 
-// Waits for the page that has the person accept a pair. The page ends above the window's last row, which await wants painted.
-func userPick13Accepts(ctx context.Context, t testing.TB, window *userPar12Console) *userPar12Screen {
+// Waits for a frame of the picker's own, which leaves the window's last row empty on Show all and where the person is asked
+// about a pair. The cursor is placed after every line is painted.
+func userPick13Frame(ctx context.Context, t testing.TB, window *userPar12Console, what string, holds func(*userPar12Screen) bool) *userPar12Screen {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(ctx, userPar12ScreenWait)
-	defer cancel()
-	for {
-		window.stateLock.Lock()
-		screen, changed := parseUserPar12Screen(window.frame), window.changed
-		window.stateLock.Unlock()
-		// the cursor is placed after every line is painted
-		if strings.HasSuffix(screen.prompt(), "Enter to accept · Esc to cancel") {
-			return screen
-		}
-		select {
-		case <-changed:
-		case <-window.drained:
-			t.Fatalf("%s's window closed before it asked about the pair:\n%s", window.agent, screen)
-		case <-ctx.Done():
-			t.Fatalf("%s's window never asked about the pair: %v\n%s", window.agent, ctx.Err(), screen)
-		}
-	}
+	return window.awaitFrame(ctx, t, what, func(screen *userPar12Screen) bool { return screen.cursor != 0 && holds(screen) })
 }
 
 // The console's Model pill and ur models show a person the picker their app does, and take a pick the same way: from the
@@ -142,7 +130,7 @@ func TestE2eUserPick13(t *testing.T) {
 			row := ""
 			for {
 				before := row
-				window.await(ctx, t, "a row below "+before, func(screen *userPar12Screen) bool {
+				userPick13Frame(ctx, t, window, "a row below "+before, func(screen *userPar12Screen) bool {
 					for _, line := range screen.rows {
 						if strings.HasPrefix(line, "› ") {
 							row = line
@@ -195,8 +183,11 @@ func TestE2eUserPick13(t *testing.T) {
 		to(sidecar.PickerFiles, sidecar.PickerResearch)
 		down(pairName)
 		window.press(t, userPar12Enter)
-		if screen := userPick13Accepts(ctx, t, window); !screen.holds("Grok receives the synthetic task, answer and evidence.") {
-			t.Errorf("the console asks Dana to accept the pair without what xAI receives:\n%s", screen)
+		asks := userPick13Frame(ctx, t, window, "the question about the pair", func(screen *userPar12Screen) bool {
+			return strings.HasSuffix(screen.prompt(), "Enter to accept · Esc to cancel")
+		})
+		if !asks.holds("Grok receives the synthetic task, answer and evidence.") {
+			t.Errorf("the console asks Dana to accept the pair without what xAI receives:\n%s", asks)
 		}
 		window.press(t, userPar12Escape)
 		prompt("the prompt after the pair is left")
@@ -224,7 +215,7 @@ func TestE2eUserPick13(t *testing.T) {
 		to(sidecar.PickerFiles, sidecar.PickerResearch)
 		down("Show all")
 		window.press(t, userPar12Enter)
-		window.await(ctx, t, "the rows Dana can't run yet", func(screen *userPar12Screen) bool { return screen.holds("Sign in to ChatGPT to use it") })
+		userPick13Frame(ctx, t, window, "the rows Dana can't run yet", func(screen *userPar12Screen) bool { return screen.holds("Sign in to ChatGPT to use it") })
 		window.press(t, userPar12Escape)
 		prompt("the prompt after Show all")
 		checkPicks("after Show all", picked)

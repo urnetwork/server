@@ -728,6 +728,8 @@ func TestE2eUserImp11(t *testing.T) {
 				t.Fatalf("a Get's card doesn't say %q:\n%s", says, card.Text)
 			}
 		}
+		world.applyEgress(ctx, t, room)
+		world.applyEgress(ctx, t, silent)
 		way, silentWay := world.openWay(ctx, t, room), world.openWay(ctx, t, silent)
 
 		// 3. where the enclave reaches out a mail read waits for Dana, whose card shows it, and her no keeps it all out
@@ -762,8 +764,20 @@ func TestE2eUserImp11(t *testing.T) {
 			}
 			return card
 		}
-		requireRead := func(room *userImportRoom, text string) {
+		// What a mail read nobody holds back is answered. Where the policy doesn't open Dana's mailbox to her enclaves
+		// the answer is mail's own, given only past the crossing, and the case stays incomplete.
+		requireRead := func(room *userImportRoom, what string, answered <-chan *userImportCall) {
 			t.Helper()
+			if !world.opensMailbox(t, room) {
+				if text, ok := awaitUserImportCall(ctx, t, what, answered, true); ok && !strings.Contains(text, "this network's mail is not ready on this daemon") {
+					t.Errorf("%s was not let through to mail: %s", what, text)
+				}
+				return
+			}
+			text, ok := awaitUserImportCall(ctx, t, what, answered, false)
+			if !ok {
+				return
+			}
 			runs, err := room.room.guest.Sidecar().Runs()
 			if err != nil {
 				t.Fatal(err)
@@ -801,8 +815,10 @@ func TestE2eUserImp11(t *testing.T) {
 					decision = sdk.SidecarDecisionApprove
 				}
 				world.answerCard(ctx, t, card, decision)
-				if text, ok := awaitUserImportCall(ctx, t, "a crossing after a decided one", answered, !approves); ok && approves {
-					requireRead(room, text)
+				if approves {
+					requireRead(room, "an approved crossing", answered)
+				} else {
+					awaitUserImportCall(ctx, t, "a crossing after an approved one", answered, true)
 				}
 			}
 			if made := classifier.check.callCount(); made != decided {
@@ -820,9 +836,7 @@ func TestE2eUserImp11(t *testing.T) {
 
 		// 6. with no internet the same read needs nobody, is tainted all the same, and nothing leaves
 		dials := len(world.public.siteDials())
-		if text, ok := awaitUserImportCall(ctx, t, "a mail read with no internet", silent.calls(ctx, "mail_read", read), false); ok {
-			requireRead(silent, text)
-		}
+		requireRead(silent, "a mail read with no internet", silent.calls(ctx, "mail_read", read))
 		if got, err := silentWay.fetch(ctx, "https://"+site+"/guide"); err == nil {
 			t.Errorf("an import with no internet fetched %q", got)
 		}
@@ -834,6 +848,7 @@ func TestE2eUserImp11(t *testing.T) {
 		// Holds: a repo binding narrows no read, and neither container has a password or a key of Dana's
 		bounded := world.getMore(ctx, t, bound, source, "--name", bound, "--repo", "acme/api")
 		world.takeCards(t, userImportCreateCard)
+		world.applyEgress(ctx, t, bounded)
 		if repo := world.installed(t, bound).Reference.Fields.Repo; repo != "acme/api" {
 			t.Errorf("the import is bound to %q", repo)
 		}
@@ -853,6 +868,9 @@ func TestE2eUserImp11(t *testing.T) {
 		}
 		world.requirePrivate(t, map[string]string{"Dana's mail": letter, "her note": strings.TrimSpace(note)})
 	})
-	endUserImportPart(t, "IMP-11", "ur's enclave daemon applies no default egress to any enclave (sidecar/cli/cmd_enclave_daemon.go), so step 5's fetch left by this "+
-		"world's own way out, under the mode Dana's device holds for the enclave")
+	endUserImportPart(t, "IMP-11", "no enclave reads its person's mailbox yet, which DESIGN-COMPUTE 11.4 gives it: the policy opens it none (sidecar/acl_evs.go, "+
+		"aclRepoKindEnclaveShared), the mail client knows no member for a tagged device (mail_client.go, mailMemberOf) and the enclave's daemon starts no mail, so "+
+		"the reads of steps 4 and 6 were let through to mail and answered there that it is not ready, and what steps 3 and 4 hold of her mail is not yet put to the "+
+		"test; and ur's enclave daemon applies no egress but none (cli/cmd_enclave_daemon.go), so this test applied each import's, and step 5's fetch left by this "+
+		"world's own way out")
 }

@@ -42,6 +42,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 
 	"google.golang.org/protobuf/proto"
@@ -629,6 +630,10 @@ func (self *caseClose) transferLedger(networks ...*sidecart3.T3Network) *sidecar
 	})
 }
 
+// The rows a Team's day close writes beside its services' own: people at work, and sums of what other lines drew. None
+// of them draws on a balance (model/team_usage_model.go).
+var caseTeamDayMeters = append([]string{model.TeamMeterCreditWindow, model.TeamMeterCreditRunning}, model.TeamStripeMeters...)
+
 func caseTransferLedger(ctx context.Context, networks []*sidecart3.T3Network) (*sidecartest.CaseLedgerState, error) {
 	if err := worldFlushServiceDebits(ctx); err != nil {
 		return nil, err
@@ -650,8 +655,8 @@ func caseTransferLedger(ctx context.Context, networks []*sidecart3.T3Network) (*
 						FROM transfer_balance GROUP BY network_id
 					UNION ALL
 					SELECT network_id, 'usage', meter, SUM(quantity)::bigint
-						FROM network_service_usage GROUP BY network_id, meter
-			`)
+						FROM network_service_usage WHERE meter != ALL($1) GROUP BY network_id, meter
+			`, caseTeamDayMeters)
 			server.WithPgResult(result, err, func() {
 				for result.Next() {
 					var networkId server.Id
