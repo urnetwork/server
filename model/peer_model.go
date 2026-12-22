@@ -1678,10 +1678,9 @@ var networkPeerCountProviderIntentScript = redis.NewScript(networkPeerCountProvi
 // clients were never counted, and every normal slot decision found room under
 // the limit however many of them had failed qualification. The client is
 // recorded in the provider registry like a provider install: counted by the
-// provider intent rules, so it stays exempt while pending, qualified or exempt
-// in its address group with a live intent connection; never a peer, and no
-// events. A network with peers on counts its clients through the peer
-// registry, and a client still live there
+// provider intent rules, so it stays exempt while pending or qualified with a
+// live intent connection; never a peer, and no events. A network with peers on
+// counts its clients through the peer registry, and a client still live there
 // (its network's peers were on when it connected) is not recorded twice.
 // Refresh by calling again with a fresh ttl; a closed connection ages out.
 func CountProviderIntentConnection(
@@ -1745,9 +1744,8 @@ func RemoveNetworkProviderPeer(
 // GetNetworkEnforceableConnectedCount returns the number of connected top-level
 // clients that count toward a network's concurrent-client limit: ordinary
 // clients, hosted proxy clients and intent clients that failed the provider
-// qualification past their address group's exemptions. An intent client in its
-// qualification grace, qualified as a provider, or failed and exempt in its
-// address group is counted separately (GetNetworkConnectedClientCounts) and is
+// qualification. An intent client in its qualification grace or qualified as a
+// provider is counted separately (GetNetworkConnectedClientCounts) and is
 // exempt while it holds a live intent connection; without declared intent a
 // public provider counts like any client.
 //
@@ -1814,11 +1812,9 @@ func NetworkConcurrentClientsExceeded(ctx context.Context, networkId server.Id) 
 //
 // A connection that declared provide intent is judged by its provider intent
 // check instead (ConnectProviderIntent): the client is exempt while pending or
-// qualified, a client that failed is exempt as one of the first few failed
-// clients of its network in its address group or else holds a normal slot,
-// both decided atomically, and only a client over the limit is refused.
-// Otherwise the network's enforceable connected count is compared against its
-// tier limit. A
+// qualified, a client that failed holds a normal slot that was decided
+// atomically, and only a client over the limit is refused. Otherwise the
+// network's enforceable connected count is compared against its tier limit. A
 // public provider without declared intent counts like any client. This is the
 // connection-activation gate; AuthNetworkClient applies the same limit at
 // client creation. It fails open (allows) for an unknown client.
