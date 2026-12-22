@@ -97,10 +97,13 @@ func TestE2eUserStart3(t *testing.T) {
 		ctx, cancel := world.World.StepContext(t.Context(), world.limits.StepTimeout)
 		defer cancel()
 		world.SignUp(ctx, t)
+		community := run.Variant == userVariantStore
+		if !community {
+			world.buyTeam(ctx, t)
+		}
 		world.OpenDevices(ctx, t)
 		world.openTeam(t)
 		world.allowCi(ctx, t)
-		community := run.Variant == userVariantStore
 		phone, laptop := world.Phone.app, world.Laptop
 		phoneId := phone.Core().Identity().SidecarId
 
@@ -125,8 +128,15 @@ func TestE2eUserStart3(t *testing.T) {
 		t.Log("not run: the key is not pre-approved, since the app refuses to make one that is (sdk/sidecar_team_actions.go) and " +
 			"no device admits itself by one (sidecar/identity_enroll.go, ErrSidecarEnrollBundle)")
 		key := world.makeKey(t)
-		oauthKey := world.makeOauthClient(t).mintKey(ctx, t, world.World.T3().Api(), world.Ingress.client.AuthUrl,
-			world.providerTransport(t, "ci provider"), world.tagId)
+		secondKey := ""
+		if community {
+			// an OAuth client is a Team's, and a network whose store is a person's own is that person's alone
+			world.refuseOauthClient(t)
+			secondKey = world.makeKey(t)
+		} else {
+			secondKey = world.makeOauthClient(t).mintKey(ctx, t, world.World.T3().Api(), world.Ingress.client.AuthUrl,
+				world.providerTransport(t, "ci provider"), world.tagId)
+		}
 
 		// 2. A key in the environment is refused before anything is sent. The one in the file is spent and unlinked.
 		first := world.openRunner(t, "first job", world.Ingress.proxyFor(t, "first job"))
@@ -185,7 +195,7 @@ func TestE2eUserStart3(t *testing.T) {
 
 		// The second job's provider lets HTTPS through and no WebSocket.
 		second := world.openRunner(t, "second job", world.startHttpsOnlyProxy(t, world.Ingress.proxyFor(t, "second job")))
-		world.enroll(ctx, t, second, world.writeKey(t, second, oauthKey), oauthKey)
+		world.enroll(ctx, t, second, world.writeKey(t, second, secondKey), secondKey)
 		status, err := second.run(ctx, "status")
 		if err != nil || !strings.Contains(status, "rung 3, HTTPS only: evs, records and the long-poll; no streams, sockets or mail send") {
 			t.Errorf("ur status does not say what HTTPS alone leaves out: %v\n%s", err, status)
@@ -232,6 +242,8 @@ func TestE2eUserStart3(t *testing.T) {
 		closing.Screens().Says("phone", "build result", built)
 		closing.Screens().Showed("first job", "key in the environment", complaints)
 		closing.Screens().SaysError("first job", "key in the environment", "an auth key is in the environment", "takes a key from a file")
+		closing.Screens().Showed("spent job", "connect", sidecar.RedactAuthKey(output))
+		closing.Screens().SaysError("spent job", "connect", "the auth key is not valid", "Make a new key")
 		closing.Effects().Refused("lease", "spent key")
 		closing.Effects().Read("lease", func(ctx context.Context) ([]string, error) { return world.jobs(ctx) })
 		statements, admitter := []string{}, userStore1Owner
@@ -243,7 +255,7 @@ func TestE2eUserStart3(t *testing.T) {
 			names[world.Owner.Sidecar().Identity().SidecarId] = admitter
 		}
 		closing.expect(&caseNetwork{
-			network: world.Network, client: phone.Core().ConfigFollower().Client(), community: community, deviceNames: names, files: files,
+			network: world.Network, client: phone.Core().ConfigFollower().Client(), community: community, reached: true, deviceNames: names, files: files,
 			statements: slices.Concat(statements, []string{"sidecar_admit by " + admitter, "sidecar_admit by " + admitter,
 				"repo_create by laptop", "repo_create by laptop", "repo_grant by phone"}, admissions),
 		})
@@ -323,22 +335,58 @@ func (self *userStart3World) makeKey(t testing.TB) string {
 	return made.AuthKey
 }
 
+// What the app answers to a new OAuth client.
+type userStart3OauthAnswer struct {
+	Ok            bool      `json:"ok"`
+	Code          string    `json:"code"`
+	Message       string    `json:"message"`
+	OauthClientId server.Id `json:"oauth_client_id"`
+	ClientId      string    `json:"client_id"`
+	ClientSecret  string    `json:"client_secret"`
+	Scopes        []string  `json:"scopes"`
+}
+
+// Ana asks the app for an OAuth client that may only make auth keys.
+func (self *userStart3World) askOauthClient(t testing.TB) *userStart3OauthAnswer {
+	t.Helper()
+	answer, err := self.team.CreateOauthClient(fmt.Sprintf(`{"scopes":[%q]}`, model.ApiKeyScopeAuthKeys))
+	made := &userStart3OauthAnswer{}
+	if err != nil {
+		t.Fatalf("ask the app for an OAuth client: %v", err)
+	}
+	if err := json.Unmarshal([]byte(answer), made); err != nil {
+		t.Fatalf("read the app's answer to a new OAuth client: %v", err)
+	}
+	return made
+}
+
+// The app tells Ana that an OAuth client takes a Team, and makes none.
+func (self *userStart3World) refuseOauthClient(t testing.TB) {
+	t.Helper()
+	if made := self.askOauthClient(t); made.Ok || made.ClientId != "" || made.ClientSecret != "" || made.Code != "upgrade" {
+		t.Errorf("the app made an OAuth client without a Team, or does not say what it takes: ok %t, %s %s", made.Ok, made.Code, made.Message)
+	}
+}
+
+// Puts Ana's network on the Team plan, which an OAuth client takes (§7.5), as its first paid month does.
+func (self *userStart3World) buyTeam(ctx context.Context, t testing.TB) {
+	t.Helper()
+	settings := DefaultWorldTeamSettings()
+	// Ana saves her policy as often as the case acts, which in life is minutes apart
+	settings.SidecarLimits["config_bases_per_min"] = 6000
+	userVariantCleanup(t, worldInstallTeamData(settings.GrantDataByteCount))
+	userVariantCleanup(t, worldInstallTeamLimits(settings.SidecarLimits))
+	if err := worldGrantTeamTier(ctx, self.Network.NetworkId, settings.GrantPeriod); err != nil {
+		t.Fatalf("put Ana's network on the Team plan: %v", err)
+	}
+}
+
 // The OAuth client Ana makes in the app, which may only make auth keys.
 func (self *userStart3World) makeOauthClient(t testing.TB) *userCiOauthClient {
 	t.Helper()
-	answer, err := self.team.CreateOauthClient(fmt.Sprintf(`{"scopes":[%q]}`, model.ApiKeyScopeAuthKeys))
-	var made struct {
-		Ok            bool      `json:"ok"`
-		Code          string    `json:"code"`
-		Message       string    `json:"message"`
-		OauthClientId server.Id `json:"oauth_client_id"`
-		ClientId      string    `json:"client_id"`
-		ClientSecret  string    `json:"client_secret"`
-		Scopes        []string  `json:"scopes"`
-	}
-	if err != nil || json.Unmarshal([]byte(answer), &made) != nil || !made.Ok || made.ClientId == "" || made.ClientSecret == "" ||
-		!slices.Equal(made.Scopes, []string{model.ApiKeyScopeAuthKeys}) {
-		t.Fatalf("the app made no OAuth client: %v %s %s", err, made.Code, made.Message)
+	made := self.askOauthClient(t)
+	if !made.Ok || made.ClientId == "" || made.ClientSecret == "" || !slices.Equal(made.Scopes, []string{model.ApiKeyScopeAuthKeys}) {
+		t.Fatalf("the app made no OAuth client: %s %s", made.Code, made.Message)
 	}
 	return &userCiOauthClient{Id: made.OauthClientId, ClientId: made.ClientId, ClientSecret: made.ClientSecret,
 		NetworkId: self.Network.NetworkId, MemberId: server.Id(self.Network.MemberId()), UserId: self.Network.OwnerUserId}

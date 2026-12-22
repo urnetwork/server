@@ -1180,7 +1180,8 @@ type caseNetwork struct {
 	draws map[string]int64
 	// a Community network: its files and its log are on a device of its own
 	community bool
-	// a device alone on its island was reached from another island's, which a relay may carry
+	// a relay may carry what its devices say to each other's sockets: on Community a device alone on its island that
+	// another island's reached, and on hosted any device a stream reached
 	reached bool
 	// its devices went out through volunteers' exits, whose contracts draw on its balance as they settle and stand on no
 	// meter: each network's are one line, "exits <network>"
@@ -1305,6 +1306,9 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 			}
 			for meter, least := range draws {
 				ledger.DrawsAtLeast(meter+" "+account, account, least)
+			}
+			if each.reached {
+				ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+account, account, self.settings.RelayMostByteCount)
 			}
 			if each.carried {
 				func() {
