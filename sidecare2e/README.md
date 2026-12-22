@@ -96,9 +96,8 @@ A case on whole networks says most of this with one `closing.expect(&caseNetwork
 
 ```go
 variant := userVariantOfEnv(t, userVariantHosted, userVariantStore, userVariantIsland) // the variants the case serves
-settings := DefaultUserVariantSettings(variant)
-settings.Configure = append(settings.Configure, closing.join) // the shared close
-world := newUserVariantWorld(t, settings)                     // or newUserVariantMailWorld, newUserVariantRecoveryWorld
+closing := newCaseClose(t, "STORE-1", nil)                    // first; the world joins the running close by itself
+world := newUserVariantWorld(t, DefaultUserVariantSettings(variant)) // or newUserVariantMailWorld, newUserVariantRecoveryWorld
 ```
 
 | Variant | The network | Who holds its store |
@@ -109,9 +108,9 @@ world := newUserVariantWorld(t, settings)                     // or newUserVaria
 
 `Phone` is an sdk app, `Laptop` and `Nas` are stock `ur` processes. `run`, `Terminal`, `Stop`, `Start` and `AwaitStorage` drive a `ur` device. `newUserVariantBase` stops before the sign-up, for a case that watches it: `SignUp`, `OpenDevices`, `NewPhone` with `StandPhone`, `NewNative` with `LoginNative`, `AddNative`, `AddPhone`, and `OpenNasIsland` with `DesignateNas` make each later step. `Grant`, `FileStatement`, `SaveHead` and `NameDevice` write to the network's log from the phone wherever that log is.
 
-Every device reaches the services through `Ingress`, at the origins of the host table built into it. `Calls` lists what a device asked, `AddFault` answers or loses the calls it matches and counts each, `SetOffline` cuts a device, and `CutAfter` cuts it in the middle of a transfer. On `store` and `island` a case ends by showing that evs and gkm were asked nothing and that `HostedTip` is 0.
+Every device reaches the services through `Ingress`, at the origins of the host table built into it. `Calls` lists what a device asked, `AddFault` answers or loses the calls it matches and counts each, `SetOffline` cuts a device, and `CutAfter` cuts it in the middle of a transfer. On `store` and `island` a case ends by showing that evs and gkm were asked nothing and that `HostedTip` is 0. Its `closing.expect` sets `community`: its files draw on no balance, and the stores hold nothing of it.
 
-`newUserVariantRun` reads the seed and chaos of a scheduled row and logs its receipt at `Complete`. `newUserVariantPrivacy` plants canaries and looks for them where the services and the logs could show them. A row needs `tags=sidecar_native_s5`, and its test a `host-table` row in `container/needs.tsv`: the binaries carry the host table of `testdata/store5`, whose names the hosts file has on loopback.
+`newUserVariantRun` reads the seed and chaos of a scheduled row and logs its receipt at `Complete`. `newUserVariantPrivacy` looks through every row, key and log line for its canaries and secrets; its `Canary` hands the text to the close too, which reads the traffic and wants a device to have shown it. A row needs `tags=sidecar_native_s5`, and its test a `host-table` row in `container/needs.tsv`: the binaries carry the host table of `testdata/store5`, whose names the hosts file has on loopback. By hand, `e2e run --host-table store5` does the same.
 
 ## Redis process restart
 

@@ -61,7 +61,7 @@ func newTestSupportParity(t testing.TB) *testSupportParity {
 	return parity
 }
 
-// Sends one request to both and holds the fake's status and body to the service's, answering the service's.
+// Sends one request to both and holds the fake's status, headers and body to the service's, answering the service's.
 func (self *testSupportParity) call(what string, sender *testFeedbackSender, method string, path string, headers map[string]string, body []byte) *testFeedbackResponse {
 	self.t.Helper()
 	want := self.world.call(sender, method, path, headers, body)
@@ -87,8 +87,10 @@ func (self *testSupportParity) call(what string, sender *testFeedbackSender, met
 	if response.StatusCode != want.Status || !testSupportSameBody(got, want.Body) {
 		self.t.Errorf("%s: the fake answered %d %s, the service %d %s", what, response.StatusCode, got, want.Status, want.Body)
 	}
-	if gotType, wantType := response.Header.Get("Content-Type"), want.Header.Get("Content-Type"); gotType != wantType {
-		self.t.Errorf("%s: the fake answers as %q, the service as %q", what, gotType, wantType)
+	for _, name := range []string{"Content-Type", "Cache-Control", "X-Content-Type-Options", "ETag"} {
+		if gotValue, wantValue := response.Header.Get(name), want.Header.Get(name); gotValue != wantValue {
+			self.t.Errorf("%s: the fake's %s is %q, the service's %q", what, name, gotValue, wantValue)
+		}
 	}
 	return want
 }
@@ -204,7 +206,13 @@ func TestFakeSupportAnswersAsTheService(t *testing.T) {
 			{what: "another version", body: func(body *sidecar.SupportBody) { body.V = 2 }},
 			{what: "another product", body: func(body *sidecar.SupportBody) { body.Product = "other" }},
 			{what: "another kind", body: func(body *sidecar.SupportBody) { body.Kind = "rant" }},
-			{what: "a kind of rating", body: func(body *sidecar.SupportBody) { body.Kind = "review" }},
+			{what: "a review with no rating", body: func(body *sidecar.SupportBody) { body.Kind = sidecar.SupportKindReview }},
+			{what: "a review past five", body: func(body *sidecar.SupportBody) { body.Kind, body.Rating = sidecar.SupportKindReview, 6 }},
+			{what: "a bug with a rating", body: func(body *sidecar.SupportBody) { body.Rating = 5 }},
+			{what: "a bug that worked", body: func(body *sidecar.SupportBody) { body.Worked = sidecar.SupportWorkedYes }},
+			{what: "a fix check of no item", body: func(body *sidecar.SupportBody) {
+				body.Kind, body.Worked = sidecar.SupportKindFixCheck, sidecar.SupportWorkedYes
+			}},
 			{what: "no sender", body: func(body *sidecar.SupportBody) { body.Sender = nil }},
 			{what: "a person and an agent", body: func(body *sidecar.SupportBody) { body.Sender.Agent = "builder" }},
 			{what: "an agent as a person", body: func(body *sidecar.SupportBody) { body.Sender = &sidecar.SupportBodySender{Agent: "builder"} }},
@@ -300,6 +308,32 @@ func TestFakeSupportAnswersAsTheService(t *testing.T) {
 			return desk.MarkFixed(t.Context(), entry, "1.4.0", "")
 		})
 		parity.post("a follow-up after the fix", phone, entry, testFeedbackBody(testFeedbackClientRef(), entry, "It still stops.", ""), nil)
+		// the agent's answer to the one fix check, and its private rating, which are items the people read as any other
+		for what, change := range map[string]func(body *sidecar.SupportBody){
+			"a fix check with no answer": func(body *sidecar.SupportBody) { body.Worked = "" },
+			"a fix check with a rating":  func(body *sidecar.SupportBody) { body.Rating = 1 },
+			"a fix check":                func(body *sidecar.SupportBody) {},
+		} {
+			check := testFeedbackBody(testFeedbackClientRef(), entry, "The next build passed.", "builder")
+			check.Kind, check.Worked = sidecar.SupportKindFixCheck, sidecar.SupportWorkedYes
+			change(check)
+			if response := parity.post(what, laptop, entry, check, nil); (response.Status == http.StatusCreated) != (what == "a fix check") {
+				t.Errorf("%s: the service answered %d %s", what, response.Status, response.Body)
+			}
+		}
+		review := testFeedbackBody(testFeedbackClientRef(), "", "Quick to set up.", "builder")
+		review.Kind, review.Rating = sidecar.SupportKindReview, 4
+		rated := parity.post("a review", laptop, "", review, nil)
+		if rated.Status != http.StatusCreated {
+			t.Fatalf("the service answered a review %d: %s", rated.Status, rated.Body)
+		}
+		parity.work("the review", func(desk *sidecartest.SupportDesk) (any, error) {
+			shown, err := desk.Show(t.Context(), rated.entry(t).Id)
+			if err == nil && !bytes.Contains(shown.Body, []byte(`"rating":4`)) {
+				t.Errorf("a person at support reads the review as %s", shown.Body)
+			}
+			return shown, err
+		})
 		parity.work("closed", func(desk *sidecartest.SupportDesk) (any, error) {
 			return desk.CloseEntry(t.Context(), entry, "answered", "")
 		})

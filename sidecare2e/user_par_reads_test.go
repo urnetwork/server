@@ -32,6 +32,11 @@ func testUserParEarlyReads(ctx context.Context, t testing.TB, desk *userParDesk,
 		return &computetest.ScriptedToolCall{Id: id, Name: "write", Arguments: fmt.Sprintf(`{"path":%q,"content":%q}`, path, text)}
 	}
 	const wrote = "Successfully wrote"
+	// only the strong harness asks for a plan before a first write
+	script := desk.script
+	if strength == sidecar.HarnessStrengthStrong {
+		script = desk.planned
+	}
 
 	// Step 1. The read runs while the response is still coming, the write only once it ended.
 	const planPrompt, planAnswer = "Copy my plan into a new note.", "The new note holds your plan."
@@ -42,7 +47,7 @@ func testUserParEarlyReads(ctx context.Context, t testing.TB, desk *userParDesk,
 	}
 	stall := computetest.NewScriptedStall(1 + len(early.Text))
 	defer stall.Release()
-	plan := desk.script(t,
+	plan := script(t,
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: planPrompt}, Stall: stall,
 			ToolCalls: []*computetest.ScriptedToolCall{early, write("write-b", "notes/b.md", copied)}},
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, ToolCallId: "write-b", ToolResultText: wrote}, Text: []string{planAnswer}})
@@ -77,7 +82,7 @@ func testUserParEarlyReads(ctx context.Context, t testing.TB, desk *userParDesk,
 	// Step 2, at Sam's terminal. No read behind a write starts early, and the one of the same note returns what was written.
 	const seedPrompt, seedAnswer = "Update the seeds and read them back.", "The seeds are updated."
 	seeds := desk.canary("the seeds as "+string(strength)+" listed them again") + "\n"
-	behind := desk.script(t,
+	behind := script(t,
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: seedPrompt},
 			ToolCalls: []*computetest.ScriptedToolCall{write("write-c", "notes/c.md", seeds), read("read-c", "notes/c.md"), read("read-d", "notes/d.md")}},
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, ToolCallId: "read-d"}, Text: []string{seedAnswer}})
