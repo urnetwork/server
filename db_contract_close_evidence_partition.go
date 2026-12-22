@@ -464,8 +464,9 @@ const (
 //   - every row is then older than the retention, and a contract's id is
 //     minted before any report of it is accepted, so only an unresolved
 //     contract with an id from before then can be one of the week's: those few
-//     (transfer_contract_outcome_null) are each looked up in the week's
-//     contract index.
+//     (transfer_contract_outcome_null, or the primary key of contract_open_set
+//     once that holds every unresolved contract, contractOpenSetCompleteIn) are
+//     each looked up in the week's contract index.
 //
 // It runs before the drop, and again on the detached week in the drop's
 // transaction, where no statement can reach the week.
@@ -475,8 +476,29 @@ func closeEvidenceWeekBlocker(ctx context.Context, conn PgQuerier, r PartitionRa
 	}
 	leaf := closeEvidencePartitionFamily.LeafName(closeEvidenceTable, r)
 	var blocker string
-	Raise(conn.QueryRow(ctx, closeEvidenceWeekBlockerSql(leaf, r, closeEvidenceRetentionIn(ctx, conn))).Scan(&blocker))
+	statement := closeEvidenceWeekBlockerSql(leaf, r, closeEvidenceRetentionIn(ctx, conn))
+	if contractOpenSetCompleteIn(ctx, conn) {
+		statement = closeEvidenceWeekBlockerSideSql(statement)
+	}
+	Raise(conn.QueryRow(ctx, statement).Scan(&blocker))
 	return blocker
+}
+
+// The precondition's statement with its unresolved contracts from the open
+// set, which holds a row for each: the same contracts by their ids
+// (docs/HOT-CONTRACT-CLOSE.md, phase 2). It panics unless the statement reads
+// them in the one place replaced.
+func closeEvidenceWeekBlockerSideSql(statement string) string {
+	for _, replacement := range [][2]string{
+		{"				FROM transfer_contract\n", "				FROM contract_open_set AS transfer_contract\n"},
+		{"				WHERE transfer_contract.outcome IS NULL\n					AND transfer_contract.contract_id < ", "				WHERE transfer_contract.contract_id < "},
+	} {
+		if count := strings.Count(statement, replacement[0]); count != 1 {
+			panic(fmt.Errorf("close evidence precondition: %q occurs %d times", replacement[0], count))
+		}
+		statement = strings.Replace(statement, replacement[0], replacement[1], 1)
+	}
+	return statement
 }
 
 // The precondition as one statement, so it reads one snapshot. The late index

@@ -212,8 +212,10 @@ func ensureContractDayPartitions(ctx context.Context, now time.Time) (created []
 
 // Creates table's partition for the day r (the family's CreateLeaf): an empty
 // table with the parent's columns and checks, the storage settings of the
-// newest partition (so a setting changed there carries forward) and the
-// TRUNCATE guards, attached so the parent sees only SHARE UPDATE EXCLUSIVE.
+// newest partition (so a setting changed there carries forward) with, once the
+// side tables serve, transfer_contract's fillfactor
+// (contractDayLeafReloptions), and the TRUNCATE guards, attached so the parent
+// sees only SHARE UPDATE EXCLUSIVE.
 func createContractDayLeaf(ctx context.Context, table string, r PartitionRange) error {
 	partitions, err := listContractPartitions(ctx, table)
 	if err != nil {
@@ -229,14 +231,16 @@ func createContractDayLeaf(ctx context.Context, table string, r PartitionRange) 
 	}
 	var parentShape *contractTableShape
 	var templateShape *contractTableShape
+	hotClose := false
 	MaintenanceDb(ctx, func(conn PgConn) {
 		parentShape = readContractTableShape(ctx, conn, table)
 		templateShape = readContractTableShape(ctx, conn, template)
+		hotClose = contractOpenSetCompleteIn(ctx, conn)
 	})
 	if parentShape == nil || templateShape == nil {
 		return fmt.Errorf("%s or %s is missing", table, template)
 	}
-	statements, err := contractDayPartitionSql(table, parentShape, table, r.Lower, templateShape.reloptions, parentShape, table)
+	statements, err := contractDayPartitionSql(table, parentShape, table, r.Lower, contractDayLeafReloptions(table, templateShape.reloptions, hotClose), parentShape, table)
 	if err != nil {
 		return err
 	}
