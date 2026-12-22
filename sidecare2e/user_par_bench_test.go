@@ -524,6 +524,13 @@ func newPar16Host(t testing.TB, ctx context.Context, style par16Style, profile h
 // The same with the container its enclave agents work in.
 func newPar16HostIn(t testing.TB, ctx context.Context, style par16Style, profile harnessbench.Profile, container sidecar.HarnessContainer, on, off *sidecar.InferManifestModel) *par16Host {
 	t.Helper()
+	return newPar16HostWith(t, ctx, style, profile, container, func(*par16Host, *sidecar.HarnessArgs) {}, on, off)
+}
+
+// The same, with what a bench of its own adds to its Harness before that opens.
+func newPar16HostWith(t testing.TB, ctx context.Context, style par16Style, profile harnessbench.Profile, container sidecar.HarnessContainer,
+	adjust func(*par16Host, *sidecar.HarnessArgs), on, off *sidecar.InferManifestModel) *par16Host {
+	t.Helper()
 	clock := sidecar.RealClock{}
 	host := &par16Host{t: t, style: style, profile: profile, parent: t.TempDir(), events: make(chan *sidecar.HarnessEvent, 4096), running: map[string]time.Time{}}
 	host.person = &par16Person{host: host, callbacks: map[int]sidecar.ApprovalUpdateFunction{}, statuses: map[sidecar.Id]*sidecar.ApprovalStatus{}, runs: map[sidecar.Id]sidecar.Id{}}
@@ -637,6 +644,7 @@ func newPar16HostIn(t testing.TB, ctx context.Context, style par16Style, profile
 	if profile == harnessbench.ProfileEnclave {
 		args.Container = container
 	}
+	adjust(host, args)
 	if host.harness, err = sidecar.NewHarness(args); err != nil {
 		t.Fatal(err)
 	}
