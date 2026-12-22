@@ -419,16 +419,12 @@ func measureDue29(t testing.TB) (steady, rushed, hasty *due29Measured) {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
-			// The rushed model does the steady one's work, and no arm of a
-			// comparison carries an estimate, so it needs none of its own.
-			if measured[index], failures[index] = bench.measure(ctx); failures[index] == nil && index != 1 {
+			if measured[index], failures[index] = bench.measure(ctx); failures[index] == nil {
 				arms[index], failures[index] = bench.compare(ctx, measured[index].report)
 			}
 		}()
 	}
 	wait.Wait()
-	// Its report, with half the estimates, is decided on the steady one's arms.
-	arms[1] = arms[0]
 	for index, err := range failures {
 		if err == nil {
 			err = measured[index].decide(ctx, arms[index])
@@ -436,7 +432,8 @@ func measureDue29(t testing.TB) (steady, rushed, hasty *due29Measured) {
 		if err != nil {
 			t.Fatalf("measure %s after %d runs: %v", models[index].name, benches[index].count.Load(), err)
 		}
-		t.Logf("%s's deadline tasks took %d runs in %s", models[index].name, measured[index].runs, measured[index].took.Round(time.Second))
+		t.Logf("%s's deadline tasks took %d runs in %s, and its settings %d more", models[index].name, measured[index].runs,
+			measured[index].took.Round(time.Second), benches[index].count.Load()-int64(measured[index].runs))
 	}
 	return measured[0], measured[1], measured[2]
 }
