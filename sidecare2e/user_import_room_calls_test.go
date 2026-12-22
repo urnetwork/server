@@ -209,7 +209,7 @@ func (self *userImportRoomWorld) sendFromDesk(ctx context.Context, t testing.TB,
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tools.Send(ctx, &sidecar.AgentsToolCaller{Agent: from, NameFixed: true}, &sidecar.AgentSendToolArgs{To: string(to), Body: body}); err != nil {
+	if _, err := tools.Send(ctx, &sidecar.AgentsToolCaller{Agent: from, NameFixed: true, Tainted: func() bool { return false }}, &sidecar.AgentSendToolArgs{To: string(to), Body: body}); err != nil {
 		t.Fatalf("%s writes to %s: %v", from, to, err)
 	}
 }
