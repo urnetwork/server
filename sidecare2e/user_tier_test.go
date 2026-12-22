@@ -433,7 +433,7 @@ func TestE2eUserTier25(t *testing.T) {
 		jobs := newUserTierStorageJobs(ctx, t, world)
 		defer jobs.close()
 
-		libraryId, campaignId := acme.createRepo(ctx, "Library"), acme.createRepo(ctx, "Old campaign")
+		libraryId, campaignId := acme.createRepo(ctx, "Library"), acme.createLaptopRepo(ctx)
 		library := world.write(ctx, acme.laptop, libraryId, "library", 1, 15)
 		world.write(ctx, acme.laptop, campaignId, "campaign", 2, 5)
 		world.scale(world.count(ctx, networkId), 200)
@@ -569,6 +569,10 @@ func TestE2eUserTier21(t *testing.T) {
 		if segments < fileCount*fileByteCount || pushed.requestBody <= segments || pushed.requestHead == 0 || pushed.responseHead == 0 || pushed.responseBody == 0 {
 			t.Fatalf("the push crossed as %+v for %d bytes of segments", pushed, segments)
 		}
+		// the laptop replays its own push from evs, once, and no segment twice for the files it holds
+		if segments*11/10 < pushed.responseBody {
+			t.Fatalf("the push of %d bytes of segments brought %d bytes back", segments, pushed.responseBody)
+		}
 		// what evs was told each object is, is what it keeps
 		if stored < segments || pushed.requestBody < stored {
 			t.Fatalf("evs keeps %d bytes of the %d uploaded as segments, after %d crossed", stored, segments, pushed.requestBody)
@@ -586,7 +590,7 @@ func TestE2eUserTier21(t *testing.T) {
 			}
 		}
 		fetched := front.settled(ctx, meter, danaId).minus(beforeFetch)
-		if fetched.responseBody < fileCount*fileByteCount || fetched.requestBody == 0 {
+		if fetched.responseBody < fileCount*fileByteCount || segments*11/10 < fetched.responseBody || fetched.requestBody == 0 {
 			t.Fatalf("the phone's fetch crossed as %+v", fetched)
 		}
 		qualification.outage(t, world)
