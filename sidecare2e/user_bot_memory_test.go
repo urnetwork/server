@@ -146,17 +146,14 @@ func (self *userBot12Dana) week(ctx context.Context, t testing.TB, week int, rem
 	prompt := self.weekly(week)
 	agent := self.open(ctx, t, fmt.Sprintf("dana-week-%d", week), userBot12Cheap, map[string]string{"sales.csv": "apples,120\n"})
 	id := func(call string) string { return fmt.Sprintf("%s-%d", call, week) }
-	match := &computetest.ScriptedMatch{Model: agent.model, UserText: prompt}
-	if remembered != "" {
-		match = &computetest.ScriptedMatch{Model: agent.model, AfterUserText: remembered}
-	}
-	turns := []*computetest.ScriptedTurn{userBot12Plan(t, match, id("plan"), prompt)}
-	last := id("plan")
+	turns := []*computetest.ScriptedTurn{}
+	planned := &computetest.ScriptedMatch{Model: agent.model, AfterUserText: remembered}
 	if remembered == "" {
-		turns = append(turns, agent.after(last, userBot12Does(userBot9Call(t, id("look"), "ls", map[string]any{"path": "."}))))
-		last = id("look")
+		// it looks before it plans: the strong harness steers back an agent that spends three turns outside its plan
+		turns = append(turns, agent.prompted(prompt, userBot9Call(t, id("look"), "ls", map[string]any{"path": "."})))
+		planned = &computetest.ScriptedMatch{Model: agent.model, ToolCallId: id("look")}
 	}
-	turns = append(turns, agent.after(last, userBot12Does(userParRead(id("read"), "sales.csv"))),
+	turns = append(turns, userBot12Plan(t, planned, id("plan"), prompt), agent.after(id("plan"), userBot12Does(userParRead(id("read"), "sales.csv"))),
 		agent.after(id("read"), userBot12Does(userBot9Call(t, id("write"), "write", map[string]any{"path": "report.md",
 			"content": fmt.Sprintf("# Week %d\n\n%s\n", week, userBot12Sales)}))),
 		agent.after(id("write"), userBot12Said("Wrote report.md. "+userBot12Summary)),
