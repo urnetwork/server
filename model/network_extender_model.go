@@ -255,7 +255,7 @@ func GetActiveNetworkExtenderForRecord(
 	var addresses []*NetworkExtenderAddress
 	server.Tx(ctx, func(tx server.PgTx) {
 		extender = getNetworkExtenderInTx(ctx, tx, extenderId)
-		if extender == nil || !extender.Active || networkExtenderClientRemovedInTx(ctx, tx, extender.ClientId) {
+		if extender == nil || !extender.Active {
 			extender = nil
 			return
 		}
@@ -802,9 +802,6 @@ func insertNetworkExtenderPublishInTx(
 // and would otherwise move the extender, and the contract parties its row
 // names (J2), to the poster's network.
 //
-// An activation of a client that was removed since the caller's credential was
-// checked also stores nothing and returns nil (network_extender_removed_client.go).
-//
 // Everything is one transaction: the upserts, the signature over what they
 // wrote, and the publish row. A caller that signed outside it could publish an
 // address set that was never stored. The transaction reads committed rows,
@@ -884,11 +881,6 @@ func ActivateNetworkExtenderWithinWebRtcOnlyRoom(
 			if roomErr != nil {
 				return
 			}
-		}
-
-		// removed since its credential was checked, while its probes ran
-		if networkExtenderClientRemovedInTx(ctx, tx, activation.ClientId) {
-			return
 		}
 
 		// the tier the upsert writes: the policy's, or the gated tier where
@@ -1325,9 +1317,9 @@ func revokeNetworkExtenderInTx(
 // without a record would skip the extender for a whole rotation, and a record
 // without a stamp would republish it every tick.
 //
-// Returns false when the extender went inactive, lost its last address or had
-// its client removed between being selected and being published, which is
-// expected under a concurrent probe tick and is not an error.
+// Returns false when the extender went inactive or lost its last address
+// between being selected and being published, which is expected under a
+// concurrent probe tick and is not an error.
 func PublishNetworkExtenderRecord(
 	ctx context.Context,
 	extenderId server.Id,
@@ -1346,10 +1338,6 @@ func PublishNetworkExtenderRecord(
 			// never on the queue (R1, R4): the selection leaves these out,
 			// and this is the backstop for an extender whose tier moved
 			// between the selection and the publish
-			return
-		}
-		if networkExtenderClientRemovedInTx(ctx, tx, extender.ClientId) {
-			// the next uptime pass revokes it
 			return
 		}
 		addresses := getActiveNetworkExtenderAddressesInTx(ctx, tx, extenderId)
@@ -1527,7 +1515,7 @@ func GetActiveNetworkExtenderDnsAddresses(ctx context.Context, stableBefore time
 					kind = $3
 			) AS revocation ON
 				revocation.extender_id = network_extender.extender_id
-			WHERE network_extender.active AND `+networkExtenderClientNotRemovedSql+`
+			WHERE network_extender.active
 			ORDER BY network_extender.extender_id, network_extender_address.ip_version
 			`,
 			DerivedLocationNodeKindExtender,
@@ -1779,7 +1767,7 @@ func GetRandomActiveNetworkExtendersUnderNetworkQuota(
 				-- order, and then the rest in the same order
 				ORDER BY drawn.network_rank > $6, drawn.draw
 				LIMIT $1
-			) AND `+networkExtenderClientNotRemovedSql+`
+			)
 			ORDER BY network_extender.extender_id, network_extender_address.ip_version
 			`,
 			limit,
