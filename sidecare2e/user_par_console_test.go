@@ -113,6 +113,8 @@ type userPar12Console struct {
 
 	stateLock sync.Mutex
 	frame     string
+	// all that the window was ever sent, which a terminal's own history may keep
+	output strings.Builder
 	// how many frames the window painted
 	frameCount int
 	changed    chan struct{}
@@ -163,6 +165,7 @@ func startUserPar12Console(t testing.TB, command *exec.Cmd, agent string) *userP
 func (self *userPar12Console) paint(output string) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
+	self.output.WriteString(output)
 	before := strings.Count(self.frame, userPar12Clear)
 	self.frame += output
 	self.frameCount += strings.Count(self.frame, userPar12Clear) - before
@@ -177,6 +180,13 @@ func (self *userPar12Console) painted() string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return self.frame
+}
+
+// Everything the window was sent since it opened.
+func (self *userPar12Console) sentWhole() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.output.String()
 }
 
 // Waits until the screen shows what holds asks for.
