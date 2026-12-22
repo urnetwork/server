@@ -287,6 +287,8 @@ func TestE2eUserDue22(t *testing.T) {
 	hosts := sidecar.DefaultHarnessSettings().Hosts
 	settings := defaultDueHostWorldSettings("sam-due22")
 	settings.Agents = true
+	// Only an agent that holds the tool to launch helpers has its plan's steps started.
+	settings.ContextWindow = 1 << 20
 	desktop := defaultDueHostSettings("desktop")
 	desktop.Physical, desktop.Logical = 8, 16
 	settings.Hosts = append(settings.Hosts, desktop)
@@ -568,7 +570,8 @@ func (self *due22Case) checkTargets(ctx context.Context, t testing.TB, private f
 	}
 	critical := search("critical")
 	wait := &dueCapacityTurn{name: sidecar.HarnessToolAgentWait, args: `{"agent":"old-notes"}`}
-	turns := []*dueCapacityTurn{launch, critical, wait}
+	planned := duePlanTurn(t, "Look for the needle again", "The notes name each place", "Search the notes", 30)
+	turns := []*dueCapacityTurn{planned, launch, critical, wait}
 	// Each check is one search: where the laptop's meters stand, and whether
 	// the search has to wait until they change.
 	checks := []struct {
@@ -601,6 +604,8 @@ func (self *due22Case) checkTargets(ctx context.Context, t testing.TB, private f
 	if err := self.app.view.Prompt(agentId, prompt); err != nil {
 		t.Fatal(err)
 	}
+	planned.await(ctx, t, "its second plan")
+	planned.release()
 	launch.await(ctx, t, "its launch")
 	workspace := self.workspace(t, self.laptop, known)
 	due22Write(t, filepath.Join(workspace, "small"), 1<<16)
