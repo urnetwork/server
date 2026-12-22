@@ -299,7 +299,7 @@ func openUserTierDeviceApp(ctx context.Context, t testing.TB, core *sidecar.Side
 			// the app is the person's own process, not one an agent started
 			Personal: func(context.Context, *sidecar.DaemonCall) bool { return true },
 		}),
-		sidecar.DaemonInferMethods(nil), sidecar.HarnessDaemonMethods(), userTierEnclaveMethods(core),
+		sidecar.DaemonInferMethods(nil), daemon.HarnessMethods(), userTierEnclaveMethods(core),
 		[]*sidecar.DaemonMethod{sidecar.DaemonEventsMethod(daemon.Events()), {
 			Name: "status",
 			Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
@@ -398,6 +398,10 @@ func (self *userTierDevice) openBot(ctx context.Context, t testing.TB, name, mod
 	if agentId != agent.Id().String() {
 		t.Fatalf("the app shows agent %s, not the open one %s", agentId, agent.Id())
 	}
+	// a run asks only a person who watches it, and this one does from the app's first read of its events
+	userRecoveryWait(ctx, t, "the app's view of Bot", func() (bool, error) {
+		return harness.UiBroker().Attached(agent.Run().Id()), nil
+	})
 	return &userTierBot{device: self, view: view, agent: agent, agentId: agentId, events: events}
 }
 
