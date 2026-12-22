@@ -136,6 +136,16 @@ func userDecSaveHead(ctx context.Context, device *sidecart3.T3Device, edit func(
 // head with implicit_tag_owners on and sealed over the inventory the seal names, signed by device: what a device that
 // skips the review would write. sealed nil keeps the settings' own seal.
 func userDecFlaggedHead(device *sidecart3.T3Device, head *sidecar.ConfigHead, sealed []byte) (*sidecar.ConfigHead, error) {
+	return userDecSettingsHead(device, head, func(settings *protocol.ServiceSettings) {
+		settings.AuthFeatures |= uint32(sidecar.AuthFeatureImplicitTagOwners)
+		if sealed != nil {
+			settings.ImplicitTagInventorySha256 = sealed
+		}
+	})
+}
+
+// head with its service settings as edit leaves them, signed by device.
+func userDecSettingsHead(device *sidecart3.T3Device, head *sidecar.ConfigHead, edit func(settings *protocol.ServiceSettings)) (*sidecar.ConfigHead, error) {
 	current, _, err := head.ServiceSettings()
 	if err != nil {
 		return nil, err
@@ -144,10 +154,7 @@ func userDecFlaggedHead(device *sidecart3.T3Device, head *sidecar.ConfigHead, se
 	if current != nil {
 		settings = proto.Clone(current).(*protocol.ServiceSettings)
 	}
-	settings.AuthFeatures |= uint32(sidecar.AuthFeatureImplicitTagOwners)
-	if sealed != nil {
-		settings.ImplicitTagInventorySha256 = sealed
-	}
+	edit(settings)
 	signedType := bridge.SignedType_SIGNED_SERVICE_SETTINGS
 	purpose, ok := sidecar.ConfigStatementPurpose(signedType)
 	if !ok {
@@ -250,6 +257,9 @@ func TestE2eUserDec5(t *testing.T) {
 		teamSettings.Name = "dec-harbor"
 		teamSettings.OwnerDeviceCount = 1
 		teamSettings.Tags = nil
+		// the root the devices' labels are under, once they ask for them
+		labeled := func(_ string, settings *sidecar.SidecarSettings) { settings.UserRoot = userStoreLabelRoot }
+		teamSettings.OwnerDeviceSettings = labeled
 		teamSettings.SidecarLimits["config_bases_per_min"] = 6000
 		team, err := world.AddTeamNetwork(ctx, teamSettings)
 		if err != nil {
@@ -323,7 +333,7 @@ func TestE2eUserDec5(t *testing.T) {
 		}
 		saveTags(inventory)
 		servers, err := team.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{
-			Root: team.Owner.Root, Tags: []string{hex.EncodeToString(tagId.Bytes())}, Count: 3, Name: "server",
+			Root: team.Owner.Root, Tags: []string{hex.EncodeToString(tagId.Bytes())}, Count: 3, Name: "server", Settings: labeled,
 		})
 		if err != nil {
 			t.Fatalf("enroll the servers: %v", err)
@@ -510,7 +520,7 @@ func TestE2eUserDec5(t *testing.T) {
 			},
 			files: []*caseRepoFile{{repo: repo, path: notesPath, versions: []*caseFileWrite{{"laptop", len(notes)}}}},
 			statements: []string{
-				"repo_create(team_directory) by laptop", "repo_create by laptop",
+				"repo_create(directory) by laptop", "repo_create by laptop",
 				"member_admit by laptop", "sidecar_admit by laptop", "member_admit by laptop", "sidecar_admit by laptop",
 				"admin_set by laptop", "sidecar_admit by laptop", "sidecar_admit by Ben's laptop", "admin_set by laptop",
 			},

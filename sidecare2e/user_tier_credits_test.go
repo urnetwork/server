@@ -18,6 +18,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -65,11 +66,14 @@ func readUserTierBalance(t testing.TB, app *sdk.Sidecar) *sidecar.ComputeBalance
 	return balance
 }
 
-// The sheet the app opens for a refused action. The build and its storefront say whether the device can buy credits
-// and whether it may link to web checkout (§48.7); everything else is the network's.
-func openUserTierSheet(t testing.TB, app *sdk.Sidecar, action string, canBuyCredits, canLink bool) *sidecar.ComputeUpsell {
+// The sheet the app opens for a refused action. The app says which build it is and its store's storefront, from which
+// the core decides whether the device can buy credits and may link to web checkout (§48.7); everything else is the
+// network's.
+func openUserTierSheet(t testing.TB, app *sdk.Sidecar, action string, build *userTierBuild) *sidecar.ComputeUpsell {
 	t.Helper()
-	request, err := json.Marshal(&sidecar.ComputeAction{Action: action, Reason: "balance", CanBuyCredits: canBuyCredits, CanLink: canLink})
+	request, err := json.Marshal(&sidecar.ComputeAction{
+		Action: action, Reason: "balance", Distribution: build.distribution, Storefront: build.storefront,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +194,7 @@ func runUserTierCredits(t *testing.T) {
 		}
 
 		// Cleo may not buy for acme: she asks, and Dana sees who asked for what
-		if sheet := openUserTierSheet(t, cleoApp, sidecar.ComputeActionModel, true, true); sheet.Sheet != "request" {
+		if sheet := openUserTierSheet(t, cleoApp, sidecar.ComputeActionModel, userTierDirectMac); sheet.Sheet != "request" {
 			t.Fatalf("Cleo's sheet is %+v, want Ask your admin", sheet)
 		}
 		if text, err := cleoApp.Compute().BuyCredits(5, "card"); err == nil || !strings.Contains(err.Error(), "may_not_buy") {
@@ -260,6 +264,11 @@ func runUserTierCredits(t *testing.T) {
 			if after := readUserTierBalance(t, danaWeb); after.BalanceNanoUsd != before.BalanceNanoUsd || after.Version != before.Version {
 				t.Fatalf("a refused card moved acme's balance from %+v to %+v", before, after)
 			}
+		}
+		// each card let go on Stripe's page is told to operations, and the three below are all there are
+		if err := closing.Surprises().Expect("a card past its limits is refused at capture, three times in the case", sidecartest.CaseSurpriseAlarm,
+			`\{kind=purchase_refused\} rose by 3$`, 1, 1); err != nil {
+			t.Fatal(err)
 		}
 		firstDay := world.clock.Now().UTC().Truncate(24 * time.Hour)
 		dayOf := func(day int) { world.clock.AdvanceTo(firstDay.AddDate(0, 0, day).Add(time.Hour)) }

@@ -43,17 +43,23 @@ var (
 // Serves ur harness show on the machine's daemon, tainting the caller's runs first as ur's own daemon does.
 func serveUserBotShow(t testing.TB, machine *userParMachine) {
 	t.Helper()
-	if err := machine.git.daemon.RegisterMethod(&sidecar.DaemonMethod{
+	serveUserHarnessShow(t, machine.git.daemon, machine.core)
+}
+
+// Serves ur harness show on daemon, over core's record.
+func serveUserHarnessShow(t testing.TB, daemon *sidecar.Daemon, core *sidecar.Sidecar) {
+	t.Helper()
+	if err := daemon.RegisterMethod(&sidecar.DaemonMethod{
 		Name: sidecar.HarnessDaemonMethodShow,
 		Handler: func(ctx context.Context, call *sidecar.DaemonCall) (any, error) {
 			params := &sidecar.HarnessShowParams{}
 			if err := json.Unmarshal(call.Params, params); err != nil {
 				return nil, err
 			}
-			if err := machine.core.TaintAncestorRuns(ctx, int(call.Hello.PeerPid)); err != nil {
+			if err := core.TaintAncestorRuns(ctx, int(call.Hello.PeerPid)); err != nil {
 				return nil, err
 			}
-			return machine.core.HarnessShow(ctx, params)
+			return core.HarnessShow(ctx, params)
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -789,10 +795,8 @@ func testUserBot9EnclaveLog(ctx context.Context, t testing.TB, desk *userParDesk
 
 // Sam's agent on a cheap model in a strong harness: its bad calls, its loop and its long results.
 func TestE2eUserBot9(t *testing.T) {
-	// the enclave reads the log under its model's whole window, so no summary is begun beside it
-	const name, wide = "slips", "roomy"
-	args := &userParDeskArgs{Who: "sam", Build: newUserParContainer(t), Models: []*sidecar.InferManifestModel{
-		userBot9Model(name, sidecar.HarnessStrengthStrong), userParDeskModel(wide, sidecar.HarnessStrengthStrong)}}
+	const name = "slips"
+	args := &userParDeskArgs{Who: "sam", Build: newUserParContainer(t), Models: []*sidecar.InferManifestModel{userBot9Model(name, sidecar.HarnessStrengthStrong)}}
 	withUserParDesk(t, "BOT-9", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		serveUserBotShow(t, desk.laptop)
 		model := userParDeskModelName(name)
@@ -814,7 +818,7 @@ func TestE2eUserBot9(t *testing.T) {
 		agent = desk.laptop.open(ctx, t, "sam-log", model)
 		desk.laptop.clone(ctx, t, repo.id, filepath.Join(agent.workspace, "clone"))
 		testUserBot9LongRun(ctx, t, agent, repo)
-		testUserBot9EnclaveLog(ctx, t, desk, repo, userParDeskModelName(wide))
+		testUserBot9EnclaveLog(ctx, t, desk, repo, model)
 	})
 }
 
@@ -832,15 +836,10 @@ func TestE2eUserBot9CutAnswers(t *testing.T) {
 		const split = "Shorten or split the tool call and try again."
 		first, second := desk.canary("the first half of the parser's story")+"\n", desk.canary("the second half of the parser's story")+"\n"
 		const prompt, answer = "Write the parser's story in two parts.", "Both parts are written."
-		// the plan names both files, so neither write is outside its first pass
-		plan := agent.prompted(prompt, userBot9Call(t, "plan-story", sidecar.AgentToolWorkPlan, map[string]any{
-			"goal": "The parser's story", "done": "Both files hold their half", "first_pass": []string{"write"}, "deadline": "in an hour",
-			"steps": []map[string]any{{"id": "write", "title": "Write the story", "makes": []string{"story.md", "more.md"}, "state": string(sidecar.AgentWorkDoing)}},
-		}))
-		cut := agent.after("plan-story", &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{
-			userBot9Call(t, "cut-first", "write", map[string]any{"path": "story.md", "content": first}),
-			{Id: "cut-second", Name: "write", Arguments: `{"path":"more.md","content":"the second half beg`}}, Usage: full})
-		desk.script(t, plan, cut,
+		cut := agent.prompted(prompt, userBot9Call(t, "cut-first", "write", map[string]any{"path": "story.md", "content": first}),
+			&computetest.ScriptedToolCall{Id: "cut-second", Name: "write", Arguments: `{"path":"more.md","content":"the second half beg`})
+		cut.Usage = full
+		desk.plannedFiles(t, []string{"story.md", "more.md"}, cut,
 			agent.after("cut-second", &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{
 				userBot9Call(t, "first-half", "write", map[string]any{"path": "story.md", "content": first})}}),
 			agent.after("first-half", &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{

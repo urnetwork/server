@@ -110,7 +110,12 @@ func (self *userTeeWorld) intelFetches() (int, int) {
 func TestE2eUserTee10(t *testing.T) {
 	evidence := computetest.DefaultFakeTeeEvidenceSettings()
 	evidence.TcbEvaluationDataNumber, evidence.LowTcbEvaluationDataNumber = userTeeFloorEvaluation, userTeeFloorOldEvaluation
-	runUserTeeCase(t, 10, &userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, SharedClock: true, Evidence: evidence}, func(ctx context.Context, world *userTeeWorld) {
+	runUserTeeCase(t, 10, &userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, SharedClock: true, Evidence: evidence, Close: func(closing *caseClose) {
+		leaveUserTeeChecks(closing, userTeeRecorded)
+		// each refusal names the check it failed
+		closing.Screens().Says(userTeeLaptop, userTeeView, "Maple canary: three errands.", string(sidecar.InferErrorTeeUnverified),
+			sidecar.AttestTeeCheckCollateral, sidecar.AttestTeeCheckTcb, sidecar.AttestTeeCheckTdAttributes, sidecar.AttestTeeCheckMeasurement)
+	}}, func(ctx context.Context, world *userTeeWorld) {
 		floor := func(policy *sidecar.ComputePolicy) {
 			policy.Tcb.Tdx.MinTcbEvaluationDataNumber = userTeeFloorEvaluation
 		}
@@ -119,6 +124,12 @@ func TestE2eUserTee10(t *testing.T) {
 		if err := dana.running.InstallAttestCollateralEgressForTest(userTeeVendorRoute{net: world.seller.net}, world.seller.net.RootCAs()); err != nil {
 			world.t.Fatal(err)
 		}
+		// TEE only is on, so what her machines are refused for is the end of it: the seller outside a TEE is no way round it.
+		if err := dana.app.Models().SetSettings(`{"tee_only":true}`); err != nil {
+			world.t.Fatal(err)
+		}
+		dana.requireUnavailable(ctx, userPolicyTeeOnlyText, directFixtureModel)
+		dana.requireInferRefused(ctx, directFixtureModel, sidecar.InferErrorModelRefused, userPolicyTeeOnlyText)
 		dana.newAgent("errands", userTeeModel, sidecar.HarnessHedgeOff).
 			requireServed(ctx, "Juniper canary: list the errands.", "Maple canary: three errands.", userTeeRegion)
 		if own, answered := world.intelFetches(); own != 0 || answered == 0 {
@@ -193,7 +204,7 @@ func TestE2eUserTee10(t *testing.T) {
 // there her device reads the VM's report itself, refuses it by name, deletes the VM and admits nothing.
 func TestE2eUserTee10OwnCloudEnclave(t *testing.T) {
 	const stateCount = 8
-	qualification := readUserTeeQualification(t, 10)
+	qualification := readUserTeeQualification(t, "TEE-10")
 	restartAt := -1
 	if qualification != nil {
 		if qualification.chaos {

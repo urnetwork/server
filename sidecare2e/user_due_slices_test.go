@@ -66,6 +66,9 @@ func checkDue28Slices(ctx context.Context, t testing.TB, build *due27Build, stoc
 	for _, route := range due28Routes[:5] {
 		answers[route] = "200"
 	}
+	// Another size than the green handler: Python reads a file written twice in
+	// one second from its first bytecode where the size has not changed.
+	answers["profile"] = "None"
 	partial := due28Handler(secret, answers)
 	answers["profile"] = "200"
 	green := due28Handler(secret, answers)

@@ -134,7 +134,8 @@ class UserQualificationTest(unittest.TestCase):
                 "nightly stack - sidecare2e TestE2eWorldSmoke\n"
                 "nightly stack - controller TestSidecarSyncVersionsAndCore\n"
                 "user stack hosted sidecare2e TestE2eUserWeb1 tags=sidecar_native_s5,sidecar_page_console\n"
-                "user stack hosted sidecare2e TestE2eUserFind1\n", encoding="utf-8")
+                # A tag that every user phase has already changes nothing.
+                "user stack hosted sidecare2e TestE2eUserFind1 tags=sidecar_testhooks\n", encoding="utf-8")
             with patch("run.SCHEDULED_TESTS", schedule):
                 for mode, seeds in (("smoke", ("42",)), ("nightly", ("42",)), ("full", ("42", "43", "44"))):
                     with self.subTest(mode=mode):
@@ -252,6 +253,7 @@ class UserQualificationTest(unittest.TestCase):
                  ("            user_pay_test.go:95: the charge opened\n", {"OutputType": "error-continue"}),
                  ("            user_pay_test.go:96: the charge stayed open\n", {"OutputType": "error-continue"}),
                  ("            user_pay_test.go:97: the case ended\n", {"OutputType": "error-continue"}),
+                 *((f"    user_pay_test.go:88: check {number} failed\n", {"OutputType": "error"}) for number in range(1, 4)),
                  ("    user_pay_test.go:90: the world closed\n", {}))
         events = [self.event("start"), self.event("run", Test=self.name),
                   *(self.event("output", Test=self.name, Output=line, **marks) for line, marks in lines),
@@ -260,7 +262,8 @@ class UserQualificationTest(unittest.TestCase):
             log = Path(directory) / "events.jsonl"
             log.write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
             _, _, problems, _ = verify_events(log, self.package, [self.name])
-        self.assertEqual(f"{self.name} failed: the case's own process: exit status 1 | the charge stayed open | the case ended", problems[0])
+        self.assertEqual(f"{self.name} failed: the case's own process: exit status 1 | check 1 failed | check 2 failed | "
+                         "the charge stayed open | the case ended", problems[0])
 
     def test_the_launcher_keeps_the_walls_shards_are_planned_for(self):
         launcher = USER_TESTS.parent.parent / "sidecar-e2e.sh"
@@ -326,7 +329,7 @@ class UserQualificationTest(unittest.TestCase):
             schedule = Path(directory) / "scheduled-tests.txt"
             with patch("run.SCHEDULED_TESTS", schedule):
                 for row in (prefix + "tags=", prefix + "tags=sidecar_native_s5,", prefix + "tags=-overlay",
-                            prefix + "tags=sidecar_native_s5,sidecar_native_s5", prefix + "tags=sidecar_pending",
+                            prefix + "tags=sidecar_native_s5,sidecar_native_s5",
                             prefix + "tags=sidecar_native_s5 tags=sidecar_page_console",
                             prefix + "TestE2eUserFind1 tags=sidecar_native_s5",
                             prefix + "tags=sidecar_native_s5\n" + prefix + "tags=sidecar_other",

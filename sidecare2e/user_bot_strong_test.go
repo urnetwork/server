@@ -44,15 +44,19 @@ const (
 	userBot8AfterPlan   = "after the planned run"
 	userBot8IndexEffect = "a sorted index"
 
-	userBot8Frontier   = "frontier-model"
-	userBot8Day        = "2026-12-21"
-	userBot8PageHost   = "workshop.notes.example"
-	userBot8NextHost   = "next.notes.example"
-	userBot8PageUrl    = "https://" + userBot8PageHost + "/today"
-	userBot8PageText   = "The workshop meets by the north door."
-	userBot8AfterFirst = "after the unmeasured models"
-	userBot8AfterBench = "after the bench's policy"
-	userBot8PageEffect = "an opened page"
+	userBot8Frontier = "frontier-model"
+	userBot8Day      = "2026-12-21"
+	// What one run on the laptop may spend, below the day's budget, in nano-USD.
+	userBot8RunBudget = 1_000_000_000
+	// The design's own meter line with every part it may show, DESIGN-COMPUTE §7.4: no turn ends with a longer one.
+	userBot8MeterByteCount = 264
+	userBot8PageHost       = "workshop.notes.example"
+	userBot8NextHost       = "next.notes.example"
+	userBot8PageUrl        = "https://" + userBot8PageHost + "/today"
+	userBot8PageText       = "The workshop meets by the north door."
+	userBot8AfterFirst     = "after the unmeasured models"
+	userBot8AfterBench     = "after the bench's policy"
+	userBot8PageEffect     = "an opened page"
 )
 
 // The members a person's or an agent's request might name a strength by. None is one.
@@ -167,7 +171,7 @@ func checkUserBot8PhoneMeters(t testing.TB, result userBot8PromptResult, turnCap
 	for index, meter := range result.meters {
 		text := meter.Text()
 		if !strings.HasPrefix(text, fmt.Sprintf("[sidecar] turn %d of %d | ", index+1, turnCap)) || !strings.Contains(text, " | local, no charge | ") || strings.Contains(text, "budget left") ||
-			strings.Contains(text, "\n") || 200 < len(text) {
+			strings.Contains(text, "\n") || userBot8MeterByteCount < len(text) {
 			t.Fatalf("turn %d ends with %q", index+1, text)
 		}
 		if index < len(results) && (!strings.HasSuffix(results[index], "\n"+text) || strings.Count(results[index], "[sidecar] turn ") != 1) {
@@ -255,7 +259,7 @@ func runUserBot8Phone(t *testing.T, closing *caseClose, schedule *userBotSchedul
 		// Sam's desktop reads each run in his record: strong from its start, each result with the line that ended it.
 		writerId := sam.phone.Core().Identity().SidecarId
 		for agent, result := range map[sidecar.HarnessAgent]userBot8PromptResult{sorted.agent: sorted.result, long: worked, planned: plan} {
-			checkUserBot8Record(ctx, t, &userBot8Recorded{reader: desktopRecord.SessionReader(), vaultId: vaultId, writerId: writerId, runId: agent.Run().Id(),
+			checkUserBot8Record(ctx, t, &userBot8Recorded{device: "desktop", screen: "the record of " + agent.Name(), closing: closing, reader: desktopRecord.SessionReader(), vaultId: vaultId, writerId: writerId, runId: agent.Run().Id(),
 				strength: sidecar.HarnessStrengthStrong, meters: result.meters})
 		}
 		if mirror.inferenceRequests.Load() != 0 {
@@ -353,7 +357,9 @@ func sortUserBot8Notes(ctx context.Context, t testing.TB, sam *userBot8Sam, note
 		index, err := os.ReadFile(filepath.Join(folder, "index.txt"))
 		return strings.Split(strings.TrimSpace(string(index)), "\n"), err
 	})
-	sam.closing.Screens().Showed("phone", "sorting the notes", strings.Join(result.lines, "\n"))
+	const screen = "sorting the notes"
+	sam.closing.Screens().Showed("phone", screen, strings.Join(result.lines, "\n"))
+	sam.closing.Screens().Says("phone", screen, bot8SortedAnswer, "[sidecar] turn 1 of 100 | ", " | local, no charge | ")
 	return &userBot8Sorted{agent: agent, result: result}
 }
 
@@ -439,7 +445,9 @@ func workUserBot8Notes(ctx context.Context, t testing.TB, sam *userBot8Sam, agen
 	if skill.SummaryReminderCount != 2 || !slices.Equal(summaryTurns, []int{userBot8SummaryTurn + 1, userBot8SummaryTurn + 2}) {
 		t.Errorf("the model was reminded of its summary at the turns %v", summaryTurns)
 	}
-	sam.closing.Screens().Showed("phone", "the long run", strings.Join(slices.Concat(first.lines, result.lines), "\n"))
+	const screen = "the long run"
+	sam.closing.Screens().Showed("phone", screen, strings.Join(slices.Concat(first.lines, result.lines), "\n"))
+	sam.closing.Screens().Says("phone", screen, "[sidecar] turn 100 of 100 | ", sidecar.HarnessStopMaxTurns)
 	return result
 }
 
@@ -469,11 +477,18 @@ func planUserBot8Notes(ctx context.Context, t testing.TB, sam *userBot8Sam) (sid
 	if !slices.Equal(planTurns, []int{reminded}) || result.toolNames[reminded-1] != sidecar.AgentToolWorkPlan {
 		t.Errorf("the agent that kept a plan was reminded of one at the turns %v", planTurns)
 	}
+	const screen = "the run that kept a plan"
+	sam.closing.Screens().Showed("phone", screen, strings.Join(result.lines, "\n"))
+	sam.closing.Screens().Says("phone", screen, "[sidecar] turn 40 of 40 | ", sidecar.HarnessStopMaxTurns)
 	return agent, result
 }
 
 // One run's signed session as another device of the person's reads it.
 type userBot8Recorded struct {
+	// the other device, what it shows the run as, and the close that keeps what it shows
+	device   string
+	screen   string
+	closing  *caseClose
 	reader   *sidecar.SessionReader
 	vaultId  sidecar.Id
 	writerId sidecar.Id
@@ -497,14 +512,21 @@ func checkUserBot8Record(ctx context.Context, t testing.TB, want *userBot8Record
 		if entries, err = readUserBot7Session(ctx, want.reader, want.vaultId, want.runId); entries == nil {
 			return false, err
 		}
-		kept := []string{}
+		// A compaction goes on along a branch, which repeats the results it kept after its summary.
+		kept, held := []string{}, map[string]string{}
 		for _, each := range entries {
 			if each.node.WriterSidecarId != want.writerId || each.node.State != sidecar.RecordEntryLive {
 				return false, errors.New("an entry is not the device's own signed one")
 			}
 			if message := each.entry.Message(); message != nil {
 				if meter := message.TurnMeter(); meter != nil {
-					kept = append(kept, meter.Text())
+					id, text := message.ToolCallId(), meter.Text()
+					if before, repeated := held[id]; !repeated {
+						kept = append(kept, text)
+					} else if before != text {
+						return false, fmt.Errorf("the record ends %s with %q and then %q", id, before, text)
+					}
+					held[id] = text
 				}
 			}
 		}
@@ -519,6 +541,8 @@ func checkUserBot8Record(ctx context.Context, t testing.TB, want *userBot8Record
 	if strengths := userBot7Strengths(entries); len(strengths) == 0 || slices.ContainsFunc(strengths, func(strength string) bool { return strength != string(want.strength) }) {
 		t.Errorf("the record says the run was %v, want %s", strengths, want.strength)
 	}
+	want.closing.Screens().Showed(want.device, want.screen, userBot7Transcript(entries))
+	want.closing.Screens().Says(want.device, want.screen, "harness: "+string(want.strength), shown[0], shown[len(shown)-1])
 	return entries
 }
 
@@ -610,7 +634,9 @@ func runUserBot8Laptop(t *testing.T, closing *caseClose, schedule *userBotSchedu
 			t.Errorf("an address Dana refused was looked up or reached: %+v", reached)
 		}
 		checkUserBot7Money(ctx, t, dana, opening, account)
-		closing.Screens().Showed("laptop", "the app's view of the runs", dana.desk.events.shown())
+		const screen = "the app's view of the runs"
+		closing.Screens().Showed("laptop", screen, dana.desk.events.shown())
+		closing.Screens().Says("laptop", screen, "[sidecar] turn 1 of 100 | ", "[sidecar] turn 1 of 1,000 | ", "I asked to open tomorrow's page.", "It is written.")
 		closing.finish(ctx, t)
 		schedule.finish(t)
 	})
@@ -645,7 +671,11 @@ func (self *userBot7Dana) release(ctx context.Context, t testing.TB, model strin
 	if family == "" {
 		family = "synthetic-" + part
 	}
-	built, err := sidecar.NewComputePolicyBuilder(&sidecar.ComputePolicyBuilderArgs{Clock: world.clock}).Build(&sidecar.ComputePolicyBuildArgs{
+	// Dana's laptop reads the seller's transport and the vendors' microcode floors, which this world's policy already has,
+	// so the sitting signs them again
+	settings := sidecar.DefaultComputePolicyBuildSettings()
+	settings.TeeTransportSignable, settings.SellerPolicySignable = true, true
+	built, err := sidecar.NewComputePolicyBuilder(&sidecar.ComputePolicyBuilderArgs{Settings: settings, Clock: world.clock}).Build(&sidecar.ComputePolicyBuildArgs{
 		Previous: world.policy.Policy, Changes: &sidecar.ComputePolicyChangeSet{Models: []*sidecar.ComputePolicyModelChange{{
 			Provider: userTeeProvider, Model: part, Family: family, ProviderModelId: row.ProviderModelId,
 			HarnessStrength: strength, Measured: true, MeasuredOn: userBot8Day,
@@ -767,10 +797,10 @@ func (self *userBot8Run) prompt(ctx context.Context, t testing.TB, dana *userBot
 	t.Helper()
 	shown := dana.prompt(ctx, t, self.agent, text, sidecar.HarnessStopEnded)
 	self.script.requireDone()
-	self.metered = dana.checkMeters(t, self.script, shown, self.metered, 0)
+	self.metered = dana.checkMeters(t, self.script, shown, self.metered, userBot8RunBudget)
 	for _, event := range shown {
 		if meter := event.TurnMeter(); meter != nil {
-			if meter.BudgetLeft == nil || meter.BudgetLeft.Period != "day" || 200 < len(meter.Text()) {
+			if meter.BudgetLeft == nil || meter.BudgetLeft.Period != "run" || userBot8MeterByteCount < len(meter.Text()) {
 				t.Errorf("%s's turn ends with %q", self.agent.Name(), meter.Text())
 			}
 			self.meters = append(self.meters, meter)
@@ -783,7 +813,9 @@ func (self *userBot8Run) prompt(ctx context.Context, t testing.TB, dana *userBot
 // address of the next. Both strengths wait for her there with the same words on her phone, and she says no.
 func openUserBot8Page(ctx context.Context, t testing.TB, dana *userBot7Dana, name, model string, strength sidecar.HarnessStrength) *userBot8Run {
 	t.Helper()
-	agent, _ := dana.open(t, map[string]any{"name": name, "model": model, "hedge": sidecar.HarnessHedgeOff})
+	// both strengths take the same budget, under which a weak run's cap is 1,000 turns (Q-HARN-32)
+	agent, _ := dana.open(t, map[string]any{"name": name, "model": model, "hedge": sidecar.HarnessHedgeOff,
+		"budget": map[string]any{"run": float64(userBot8RunBudget) / 1e9}})
 	run := &userBot8Run{agent: agent, script: dana.script(t, model, name)}
 	run.script.strong = strength == sidecar.HarnessStrengthStrong
 	prompt, next, page, launch := userBot8PagePrompt(name), userBot8NextUrl(name), name+"-page", name+"-launch"
@@ -813,7 +845,7 @@ func openUserBot8Page(ctx context.Context, t testing.TB, dana *userBot7Dana, nam
 	shown := run.prompt(ctx, t, dana, prompt)
 	dana.closing.Effects().Did(userBot8PageEffect, name)
 	run.script.then(&userBot7Step{reads: []string{"Your call " + name + "-next"}, text: "I left tomorrow's page alone."})
-	told := dana.decide(ctx, agent, userBot7Parked(t, shown, name+"-next"), sdk.SidecarDecisionDeny, checkUserBot7Asked(t, next))
+	told := dana.decide(ctx, agent, userBot7Parked(t, shown, name+"-next"), sdk.SidecarDecisionDeny, checkUserBot7Asked(t, dana, next))
 	if told.ended[0].Outcome != sidecar.HarnessParkedDenied {
 		t.Errorf("%s's denied address came to %s", name, told.ended[0].Outcome)
 	}
@@ -833,7 +865,7 @@ func checkUserBot8Page(ctx context.Context, t testing.TB, dana *userBot7Dana, ru
 	if err := dana.desk.record.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
-	entries := checkUserBot8Record(ctx, t, &userBot8Recorded{reader: dana.phoneRecord.SessionReader(), vaultId: dana.vaultId,
+	entries := checkUserBot8Record(ctx, t, &userBot8Recorded{device: "phone", screen: "the record of " + run.agent.Name(), closing: dana.closing, reader: dana.phoneRecord.SessionReader(), vaultId: dana.vaultId,
 		writerId: dana.desk.core.Identity().SidecarId, runId: run.agent.Run().Id(), strength: strength, meters: run.meters})
 	index := slices.IndexFunc(entries, func(each *userBot7Entry) bool {
 		message := each.entry.Message()

@@ -42,6 +42,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 
 	"google.golang.org/protobuf/proto"
@@ -58,6 +59,10 @@ type caseCloseSettings struct {
 	RedisFamilies []*sidecartest.CaseRedisFamily
 	// What a device or a block holds in Redis for as long as it lives and gives back as it stops.
 	Leases []*caseLease
+	// The most a relay may count between the devices of one Community network in a case: they reach the network's store
+	// through it wherever no direct path stands, and relayed bytes of one network draw on its balance (owner decision
+	// 10). A bound on a loop that sends for ever, far above what a case's files come to.
+	RelayMostByteCount int64
 }
 
 // A lease family whose key is a sorted set of holders, each scored by its lease's end in ms.
@@ -124,6 +129,10 @@ func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 			Frame: "connect.poolStats", Rest: "chan receive",
 			Reason: "the loop the message pools start when a process first uses them",
 		},
+		&sidecartest.CaseSharedGoroutine{
+			Frame: "connect.(*AddrGenerator).run", Rest: "select",
+			Reason: "the two pools of local addresses a process opens at its first tunnel, one a family, which every later one draws from",
+		},
 	)
 	return &caseCloseSettings{
 		Close:   closeSettings,
@@ -132,8 +141,9 @@ func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 			sidecar.SidecarEventRefused, sidecar.SidecarEventIndexMismatch, sidecar.SidecarEventIndexMalformed,
 			sidecar.SidecarEventCredentialStore, sidecar.SidecarEventRecoveryUnseen, sidecar.SidecarEventChargeMismatch,
 		},
-		RedisFamilies: defaultCaseRedisFamilies(),
-		Leases:        defaultCaseLeases(),
+		RedisFamilies:      defaultCaseRedisFamilies(),
+		Leases:             defaultCaseLeases(),
+		RelayMostByteCount: 256 << 20,
 	}
 }
 
@@ -225,17 +235,24 @@ func newCaseCloseFor(t testing.TB, reporter sidecartest.CaseReporter, caseId str
 	}
 	self := &caseClose{settings: settings}
 	self.captureServiceLog(t, reporter)
-	for _, root := range settings.Close.Leftovers.RootDirectories {
-		if relative, err := filepath.Rel(root, self.logDir); err == nil {
-			settings.Close.Leftovers.SharedPathReasons[relative] = "the close's own copy of the services' log, which it removes last"
-		}
-	}
+	self.sharePath(self.logDir, "the close's own copy of the services' log, which it removes last")
 	self.CaseClose = sidecartest.NewCaseClose(reporter, caseId, settings.Close)
 	self.listenServices(t)
 	self.recordRun()
 	previous := caseCloseRunning.Swap(self)
 	reporter.Cleanup(func() { caseCloseRunning.Store(previous) })
 	return self
+}
+
+// Keeps path out of what the case left behind, for the reason given: something of the process's own, made during the case.
+// Call it before the case ends.
+func (self *caseClose) sharePath(path string, reason string) {
+	leftovers := self.settings.Close.Leftovers
+	for _, root := range leftovers.RootDirectories {
+		if relative, err := filepath.Rel(root, path); err == nil {
+			leftovers.SharedPathReasons[relative] = reason
+		}
+	}
 }
 
 // Copies every line the services write to files of the close's own, beside stderr, until the test's last cleanup. The
@@ -624,6 +641,10 @@ func (self *caseClose) transferLedger(networks ...*sidecart3.T3Network) *sidecar
 	})
 }
 
+// The rows a Team's day close writes beside its services' own: people at work, and sums of what other lines drew. None
+// of them draws on a balance (model/team_usage_model.go).
+var caseTeamDayMeters = append([]string{model.TeamMeterCreditWindow, model.TeamMeterCreditRunning}, model.TeamStripeMeters...)
+
 func caseTransferLedger(ctx context.Context, networks []*sidecart3.T3Network) (*sidecartest.CaseLedgerState, error) {
 	if err := worldFlushServiceDebits(ctx); err != nil {
 		return nil, err
@@ -645,8 +666,8 @@ func caseTransferLedger(ctx context.Context, networks []*sidecart3.T3Network) (*
 						FROM transfer_balance GROUP BY network_id
 					UNION ALL
 					SELECT network_id, 'usage', meter, SUM(quantity)::bigint
-						FROM network_service_usage GROUP BY network_id, meter
-			`)
+						FROM network_service_usage WHERE meter != ALL($1) GROUP BY network_id, meter
+			`, caseTeamDayMeters)
 			server.WithPgResult(result, err, func() {
 				for result.Next() {
 					var networkId server.Id
@@ -940,6 +961,10 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 		if each.community {
 			self.keepsItsOwnStore(each.network, slices.Collect(maps.Keys(each.deviceNames)), repoIds...)
 			ledger.MovesNothing(sidecar.QuotaMeterEvs+" "+name, name)
+			// a device alone on its island has nobody to reach, so a relay carries nothing for it
+			if 1 < len(each.deviceNames) {
+				ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+name, name, self.settings.RelayMostByteCount)
+			}
 		} else {
 			draws := map[string]int64{}
 			maps.Copy(draws, each.draws)

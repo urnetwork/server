@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"github.com/urnetwork/sidecar/sidecartest/conformance"
 )
@@ -367,6 +368,8 @@ func checkCache25Record(ctx context.Context, t testing.TB, desk *cache21Desk, se
 // API and once on a model in a TEE.
 func TestE2eUserCache25(t *testing.T) {
 	stock := readCache21DeskStock(t, "CACHE-25")
+	closing := newCache21DeskClose(t, "CACHE-25", "the case holds each call's charge to its provider's prices and to the ledger (checkCache11Charges)")
+	closing.leaveOut("Dana reads Claude Code's own screen, and the case holds each reply it was given to the model's (runCache11Session)", sidecartest.CaseCheckScreen)
 	transcript := userGate2Transcript(t)
 	executable := buildUserGatewayUr(t)
 	writeCache11Claude(t, executable)
@@ -382,7 +385,6 @@ func TestE2eUserCache25(t *testing.T) {
 	}
 	runCacheStackCase(t, settings, answer, func(ctx context.Context, world *cacheStackWorld) {
 		t := world.t
-		watchCache21DeskPrivacy(t, world.World)
 		callers, records := world.addDana(ctx, "dana-deferral", 2)
 		cli := newUserGatewayCli(t, ctx, executable, callers[0].device.Sidecar(), callers[0].Router)
 		for tier, model := range map[string]string{sidecar.HarnessModelsTierOpus: cacheStackMarkedModel,
@@ -394,7 +396,9 @@ func TestE2eUserCache25(t *testing.T) {
 
 		// The session on a provider that speaks Claude Code's own API, then the same requests to the model in the TEE.
 		for leg, model := range []string{cacheStackMarkedModel, teeWorldModel} {
-			canary := world.T3().Net().Capture().CanaryText("CACHE-25 " + model)
+			kind := "CACHE-25 " + model
+			canary := world.T3().Net().Capture().CanaryText(kind)
+			closing.settings.Privacy.UnshownKindReasons[kind] = "it is in Claude Code's own session, which no view of URnetwork's prints, and each provider received it"
 			session := cache25Session(t, transcript.Sessions[0], fmt.Sprintf("3f6ab3ac-84d2-4f05-a511-00000000025%d", leg), model, canary)
 			runCache11Session(t, ctx, cli, transcript, session, nil)
 			calls, check := world.provider.Calls(), checkCache25Messages
@@ -408,7 +412,7 @@ func TestE2eUserCache25(t *testing.T) {
 			stock.at(ctx, desk, checkCache25Record(ctx, t, desk, session.Id), uint64(leg), 2)
 		}
 		checkCache11Charges(t, ctx, world, callers[0], cache25TurnCount, world.callCount())
-		checkCache21DeskPrivacy(t, world.World)
+		closing.finish(ctx, t)
 		stock.finish(t)
 	})
 }

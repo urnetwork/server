@@ -50,6 +50,7 @@ type userBot3Talker struct {
 	heard     []string
 }
 
+// A talker whose send is answered as a message that went out. peer is the agent it opens a thread with.
 func newUserBot3Talker(t testing.TB, peer string) *userBot3Talker {
 	t.Helper()
 	return &userBot3Talker{ScriptedModel: newUserBotFileModel(t, nil), peer: peer, answer: " of thread "}
@@ -62,6 +63,7 @@ func (self *userBot3Talker) texts() []string {
 	return slices.Clone(self.heard)
 }
 
+// How many messages the model has asked to send.
 func (self *userBot3Talker) sentCount() int {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -87,6 +89,7 @@ func (self *userBot3Talker) Generate(ctx context.Context, call *sidecar.InferCal
 	return self.ScriptedModel.Generate(ctx, call, emit)
 }
 
+// Scripts the turns that answer fresh, the messages the model has not answered yet.
 func (self *userBot3Talker) script(fresh []string) error {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -207,6 +210,7 @@ func (self *userBot3Agent) waiting(ctx context.Context, t testing.TB) []*sidecar
 // Dana asks one agent to agree with another. Each answer wakes the other in the same thread until the wake limit; the
 // message past it waits, the status says so, and Dana's next word hands it on.
 func TestE2eUserBot3Conversation(t *testing.T) {
+	reportUserCase(t, "BOT-3", "hosted")
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		model := newUserBotFileModel(t, nil)
@@ -336,6 +340,7 @@ func TestE2eUserBot3Conversation(t *testing.T) {
 // Ben's agent writes to Dana's, by deposit. It wakes nothing, its text stays out of Dana's run until her own turn, and
 // taints the run that reads it. A Team broadcast reaches both members' agents the same way.
 func TestE2eUserBot3Team(t *testing.T) {
+	reportUserCase(t, "BOT-3", "hosted")
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		model := newUserBotFileModel(t, nil)

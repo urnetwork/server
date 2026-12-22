@@ -77,13 +77,13 @@ func runUserGatePlanCase(t *testing.T, run func(context.Context, *directComputeW
 	})
 }
 
-// Turns the switch at Dana's terminal, which shows text before its question.
-func confirmUserGatePlan(t testing.TB, desk *userGateDesk, state, question, text string) {
+// Turns plan's switch at Dana's terminal, which shows text before its question.
+func confirmUserGatePlan(t testing.TB, desk *userGateDesk, plan, state, question, text string) {
 	t.Helper()
-	command := desk.cli.command(desk.ctx, desk.cli.executable, "plan", "gateway", sidecar.PlanIdChatGpt, "--harness=codex", state)
+	command := desk.cli.command(desk.ctx, desk.cli.executable, "plan", "gateway", plan, "--harness=codex", state)
 	output, err := answerUserCliPrompt(t, command, text, question, "y", nil)
-	if err != nil || !bytes.Contains(output, []byte("codex access to chatgpt is "+state+" on this device.")) {
-		t.Fatalf("ur plan gateway %s: %v: %s", state, err, output)
+	if err != nil || !bytes.Contains(output, []byte("codex access to "+plan+" is "+state+" on this device.")) {
+		t.Fatalf("ur plan gateway %s %s: %v: %s", plan, state, err, output)
 	}
 }
 
@@ -107,12 +107,19 @@ func checkUserGatePlanPhone(t testing.TB, desk *userGateDesk) {
 	if err := router.Router.Check(desk.ctx, request); err == nil {
 		t.Fatal("the phone's call to the plan's model was accepted")
 	}
-	err = phone.SetPlanGateway(desk.ctx, sidecar.SidecarActConfirmed, &sidecar.DaemonPlanGatewayParams{
-		Plan: sidecar.PlanIdChatGpt, Harness: "codex", On: true, Warning: userGatePlanWarning,
-	})
-	if err == nil {
-		t.Fatal("the phone turned the plan on for a harness")
+	// its app shows the laptop's switch, and turns none even with the warning read
+	app := net6SdkApp(t, desk.ctx, phone, userPlanMethods(desk.ctx))
+	reported := []sidecar.PlanGatewayReport{{DeviceId: desk.laptop.device.Sidecar().Identity().SidecarId, Harnesses: []string{"codex"}}}
+	awaitUserDec12Reports(t, desk.ctx, app, "the phone", sidecar.PlanIdChatGpt, reported)
+	if warning := app.Plans().GatewayWarning(sidecar.PlanIdChatGpt, "codex"); warning != userGatePlanWarning {
+		t.Fatalf("the phone's warning reads %q", warning)
 	}
+	for _, on := range []bool{false, true} {
+		if err := app.Plans().SetGateway(sidecar.PlanIdChatGpt, "codex", on); err == nil {
+			t.Fatalf("the phone set the laptop's switch to %t", on)
+		}
+	}
+	awaitUserDec12Reports(t, desk.ctx, app, "the phone", sidecar.PlanIdChatGpt, reported)
 }
 
 // The app shows the plan's reset time and which harness holds the switch.

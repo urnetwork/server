@@ -25,6 +25,7 @@ type userBot2Pair struct {
 	lead, child *userBot3Talker
 }
 
+// Passes a call to its own agent's model.
 func (self *userBot2Pair) Generate(ctx context.Context, call *sidecar.InferCall, emit sidecar.InferEmit) error {
 	if id := call.Request.AgentId; id != nil && *id == self.leadId() {
 		return self.lead.Generate(ctx, call, emit)
@@ -35,6 +36,7 @@ func (self *userBot2Pair) Generate(ctx context.Context, call *sidecar.InferCall,
 // The lead launches a child that asks it about a date. Each answer wakes the other until the wake limit, where the
 // child's next message waits in the lead's inbox, both are idle, and the lead's status says why.
 func TestE2eUserBot2ChildLoop(t *testing.T) {
+	reportUserCase(t, "BOT-2", "default")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		model := newUserBotFileModel(t, nil)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())

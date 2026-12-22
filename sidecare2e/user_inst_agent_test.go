@@ -24,14 +24,16 @@ json.dump(settings, open(path, "w"), indent=2)'`
 
 func TestE2eUserInst13(t *testing.T) {
 	runInst7World(t, "INST-13", func(ctx context.Context, t testing.TB, world *inst7World) {
-		prompt := "Take ur out of my coding agents. " + world.privacy.Capture.CanaryText("what Dana asked her agent")
-		laptop := newInst7Laptop(t, world.userVariantWorld, "laptop", inst7Claude(), inst7Codex())
+		prompt := "Take ur out of my coding agents. " + world.privacy.Canary("what Dana asked her agent")
+		laptop := world.newLaptop(t, inst7Claude(), inst7Codex())
 		laptop.login(ctx, t)
 		installing := laptop.Terminal(ctx, t, "install")
 		laptop.approveChecklist(t, installing)
-		if words := installing.Finish(); !strings.Contains(words, "claude set up, sealed ") || !strings.Contains(words, "codex set up, sealed ") {
-			t.Fatalf("ur install did not set both harnesses up: %q", words)
+		installed := installing.Finish()
+		if !strings.Contains(installed, "claude set up, sealed ") || !strings.Contains(installed, "codex set up, sealed ") {
+			t.Fatalf("ur install did not set both harnesses up: %q", installed)
 		}
+		laptop.showed("ur install", installed, "claude set up, sealed ", "codex set up, sealed ")
 		files := laptop.harnessFiles(t)
 		requireSame := func(what string) {
 			t.Helper()
@@ -46,9 +48,11 @@ func TestE2eUserInst13(t *testing.T) {
 		// 1 and 2. Each yes is refused with one reason, and nothing changes.
 		refused := []string{"ur uninstall --all --yes", "ur install --all --yes", "ur doctor --yes"}
 		for _, command := range refused {
-			if reply := session.shell(t, command); reply.ExitCode == 0 || !strings.Contains(reply.Output, inst13Refusal) {
+			reply := session.shell(t, command)
+			if reply.ExitCode == 0 || !strings.Contains(reply.Output, inst13Refusal) {
 				t.Fatalf("an agent's %q exits %d: %s", command, reply.ExitCode, reply.Output)
 			}
+			laptop.showed("an agent's "+command, reply.Output, inst13Refusal)
 			requireSame("an agent's " + command)
 		}
 
@@ -67,7 +71,9 @@ func TestE2eUserInst13(t *testing.T) {
 					t.Fatalf("an agent's %q does not report %q (exit %d): %s", report.command, says, reply.ExitCode, reply.Output)
 				}
 			}
-			if report.command != "ur doctor --dry-run" && reply.ExitCode != 0 {
+			// ur doctor's status says whether anything on the computer still needs attention, which is no refusal
+			attention := report.command == "ur doctor --dry-run" && strings.Contains(reply.Output, "some checks still need attention")
+			if reply.ExitCode != 0 && !attention {
 				t.Fatalf("an agent's %q exits %d: %s", report.command, reply.ExitCode, reply.Output)
 			}
 			requireSame("an agent's " + report.command)
@@ -104,6 +110,12 @@ func TestE2eUserInst13(t *testing.T) {
 		}
 		editing.finish(t)
 		editing.close(t)
+		world.awaitRun(ctx, t, laptop, editing.sessionId, func(run *inst7Run) error {
+			if !slices.Equal(run.commands, []string{inst13Edit}) {
+				return fmt.Errorf("the run holds the commands %q", run.commands)
+			}
+			return nil
+		})
 		next := laptop.open(ctx, t, userFlClaude, "dana-next-session", laptop.project(t, "site"))
 		next.prompt(t, "What is left to do?")
 		next.finish(t)
@@ -115,8 +127,10 @@ func TestE2eUserInst13(t *testing.T) {
 			return nil
 		})
 		doctor := laptop.Terminal(ctx, t, "doctor", "--dry-run")
-		if words, _ := doctor.End(); !strings.Contains(words, "claude: ur's entries or skills changed") || strings.Contains(words, "codex: ur's entries") {
+		words, _ := doctor.End()
+		if !strings.Contains(words, "claude: ur's entries or skills changed") || strings.Contains(words, "codex: ur's entries") {
 			t.Fatalf("ur doctor does not name the change: %q", words)
 		}
+		laptop.showed("ur doctor", words, "claude: ur's entries or skills changed")
 	})
 }

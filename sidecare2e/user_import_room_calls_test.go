@@ -21,6 +21,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -87,6 +88,17 @@ func (self *userImportRoom) requireRefused(ctx context.Context, t testing.TB) {
 	if reply, failed := self.awaitAnswer(ctx, t); !failed || !strings.Contains(reply.Refusal+string(reply.Result), says) {
 		t.Fatalf("the import's call was not refused for want of Dana's yes: %s%s", reply.Refusal, reply.Result)
 	}
+}
+
+// The lines of a part's name in the room's own log, which says what the import is not told of a refusal.
+func (self *userImportRoomWorld) logged(room *userImportRoom, part string) string {
+	lines := []string{}
+	for _, body := range self.T3().Net().Capture().Bodies(sidecartest.PrivacyClassLog, "sidecar "+room.room.guest.Name) {
+		if line := strings.TrimSpace(string(body)); strings.Contains(line, part) {
+			lines = append(lines, line)
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // Fails where a file of the container's keeps a gateway token, or an environment gives its harness another credential.
@@ -296,28 +308,22 @@ func (self *userImportRoomWorld) importAgent(ctx context.Context, t testing.TB, 
 	return name
 }
 
-// Sends to an agent from one of the desk's own.
-func (self *userImportRoomWorld) sendFromDesk(ctx context.Context, t testing.TB, client *sidecar.AgentsClient, from string, to sidecar.AgentName, body string) {
-	t.Helper()
-	repoId, err := client.AgentRepo(ctx, to)
-	if err != nil {
-		t.Fatalf("find %s's inbox: %v", to, err)
-	}
-	awaitWorldRepoKeys(t, ctx, self.World, self.network, repoId)
-	tools, err := self.desk.core.AgentsTools()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tools.Send(ctx, &sidecar.AgentsToolCaller{Agent: from, NameFixed: true, Tainted: func() bool { return false }}, &sidecar.AgentSendToolArgs{To: string(to), Body: body}); err != nil {
-		t.Fatalf("%s writes to %s: %v", from, to, err)
-	}
-}
-
 func requireNoMessages(ctx context.Context, t testing.TB, client *sidecar.AgentsClient, names ...string) {
 	t.Helper()
 	for _, name := range names {
 		if deliveries, _ := readUserBotAgentDeliveries(ctx, t, client, sidecar.AgentName(name), sidecar.NewAgentWakeLimiter(sidecar.DefaultSidecarSettings().Skill)); len(deliveries) != 0 {
 			t.Fatalf("%s received %d messages", name, len(deliveries))
+		}
+	}
+}
+
+// Fails where name's inbox holds a message that says body.
+func requireNotDelivered(ctx context.Context, t testing.TB, client *sidecar.AgentsClient, name, body string) {
+	t.Helper()
+	deliveries, _ := readUserBotAgentDeliveries(ctx, t, client, sidecar.AgentName(name), sidecar.NewAgentWakeLimiter(sidecar.DefaultSidecarSettings().Skill))
+	for _, delivery := range deliveries {
+		if strings.Contains(delivery.Message.Message.Body, body) {
+			t.Fatalf("%s received a message nobody approved", name)
 		}
 	}
 }

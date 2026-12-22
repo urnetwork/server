@@ -19,6 +19,7 @@ import (
 // gets its one call under its own run, and the lead hears each answer once. Readers share the lead's workspace, since
 // children with a copy of their own are kept below three quarters of the host's cores.
 func TestE2eUserBot2HostedFanout(t *testing.T) {
+	reportUserCase(t, "BOT-2", "default")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		const count = 50
 		const instructions = "Check your assigned studio."
@@ -182,6 +183,7 @@ type botHiringFanoutEngine struct {
 	peak    atomic.Int64
 }
 
+// Answers the lead's call at once, and holds a child's until all are released.
 func (self *botHiringFanoutEngine) Generate(ctx context.Context, call *sidecar.InferCall, emit sidecar.InferEmit) error {
 	if *call.Request.AgentId == self.leadId {
 		return self.lead.Generate(ctx, call, emit)

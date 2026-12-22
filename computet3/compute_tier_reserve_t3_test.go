@@ -7,6 +7,9 @@
 package computet3
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -259,6 +262,61 @@ func TestTierRenewalKeepsAMonthOffWithNoneOpen(t *testing.T) {
 			t.Fatal("the second month credited nothing")
 		}
 		network.checkOpen(end, next, model.ComputeReserveSourceTierRenewal)
+	})
+}
+
+// An off sent while a change of the enclave stands open, as one does through a provider's call, waits for it without the
+// network's fence, so the network's holds and bookings go on, and stands once the change ends.
+func TestComputeEnclaveMonthOffWaitsWithoutTheFence(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		network := newComputeT3TierMonths(t3, time.Now().UTC().Add(time.Hour))
+		ctx, cancel := context.WithTimeout(t3.ctx, time.Minute)
+		defer cancel()
+		done := make(chan error, 1)
+		if err := t3.db.Tx(ctx, func(change operator.DbTx) error {
+			locked, err := change.Exec(ctx, `SELECT 1 FROM compute_enclave WHERE enclave_id = $1 FOR UPDATE`, network.enclaveId)
+			if err != nil || locked.RowsAffected != 1 {
+				return fmt.Errorf("the open change holds %d rows: %v", locked.RowsAffected, err)
+			}
+			go func() {
+				_, err := controller.ComputeEnclaveReserveOff(network.env, ctx, network.settings, network.networkId, network.enclaveId)
+				done <- err
+			}()
+			for waiting := false; !waiting; {
+				rows, err := change.Query(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))`)
+				if err != nil {
+					return err
+				}
+				if rows.Next() {
+					err = rows.Scan(&waiting)
+				}
+				rows.Close()
+				if err := errors.Join(err, rows.Err()); err != nil {
+					return err
+				}
+				select {
+				case err := <-done:
+					return fmt.Errorf("the off did not wait for the open change: %v", err)
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(time.Millisecond):
+				}
+			}
+			// under the two seconds a statement that holds the fence would wait for the row
+			return t3.db.Tx(ctx, func(tx operator.DbTx) error {
+				return model.ComputeFenceInTx(network.env, ctx, tx, network.networkId)
+			}, operator.DbIsolationReadCommitted, operator.DbRetryNone, operator.DbLockTimeout(time.Second))
+		}, operator.DbIsolationReadCommitted, operator.DbRetryNone); err != nil {
+			t.Fatalf("the network's fence while the off waits: %v", err)
+		}
+		if err := <-done; err != nil {
+			t.Fatalf("the off after the change: %v", err)
+		}
+		if months := network.months(); len(months) != 1 || months[0].EndTime == nil ||
+			t3.queryInt(`SELECT count(*) FROM compute_enclave WHERE enclave_id = $1 AND month_off`, network.enclaveId) != 1 {
+			t.Fatalf("the off that waited left %+v", months)
+		}
 	})
 }
 

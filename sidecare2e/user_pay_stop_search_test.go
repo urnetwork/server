@@ -29,6 +29,7 @@ import (
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/searchsigner"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -45,21 +46,13 @@ const (
 func TestE2eUserPay7Search(t *testing.T) {
 	requireLoopbackOnly(t, "the PAY-7 search payer")
 	qualification := readTierQualification(t, "PAY-7", "default", 1)
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	runPayClosedCompute(t, newTierClose(t, "PAY-7", false), func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		payer := newUserPay7Payer(ctx, world)
 		caller := world.addCallers(ctx, "dana-search-stop", 1)[0]
 		client := world.client(caller.device)
 		networkId := caller.device.Sidecar().Identity().NetworkId
-		clause := computemodel.ComputeTermsClauseText{Clause: computemodel.ComputeTermsClauseWebSearch, Version: 1, Text: "Synthetic web search clause."}
-		t.Cleanup(handler.InstallComputeTermsPublicationForTest(world.computeLedgerWorld.settings, clause))
-		if _, err := computeledger.ComputeRebuild(world.env, ctx, world.computeLedgerWorld.settings, networkId, world.inferenceBudgets); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := client.AcceptTerms(ctx, clause.Version); err != nil {
-			t.Fatalf("accept the web search clause: %v", err)
-		}
-		search := payer.openSearch(caller)
+		search := payer.admitSearch(ctx, caller)
 		db, err := world.env.Db()
 		if err != nil {
 			t.Fatal(err)
@@ -166,7 +159,10 @@ type userPay7Payer struct {
 	address  sidecar.WebSearchAddress
 	host     *searchsigner.SearchSignerHost
 	settings *searchsigner.SearchSignerSettings
+	metrics  *sidecartest.FakeMetrics
 	signer   atomic.Pointer[searchsigner.SearchSigner]
+	// The broker's link to the signer is down.
+	cut atomic.Bool
 }
 
 // Puts the search line on the signed policy and the search price in the catalog, and restarts the broker on a real
@@ -199,7 +195,7 @@ func newUserPay7Payer(ctx context.Context, world *directComputeWorld) *userPay7P
 	}
 	keysFile := []byte("payer_key: " + hex.EncodeToString(payerKey.Serialize()) + "\nsigner_key: " + hex.EncodeToString(signerBytes) + "\n")
 	self := &userPay7Payer{t: t, world: world, base: base, parallel: parallel, address: sidecar.WebSearchAddressOfKey(payerKey.PubKey()),
-		settings: searchsigner.DefaultSearchSignerSettings()}
+		settings: searchsigner.DefaultSearchSignerSettings(), metrics: sidecartest.NewFakeMetrics(nil)}
 	self.settings.Enabled = true
 	base.Fund(computetest.FakeEvmAddress(self.address), big.NewInt(1_000_000_000))
 	line, err := sidecar.WebSearchPolicyLineJson(&sidecar.WebSearchPolicyLine{
@@ -252,7 +248,7 @@ func newUserPay7Payer(ctx context.Context, world *directComputeWorld) *userPay7P
 		RedisPersistence: func(context.Context) (*searchsigner.SearchSignerRedisPersistence, error) {
 			return &searchsigner.SearchSignerRedisPersistence{}, nil
 		},
-		BaseSources: sources, Screen: userPay7Screen{}, Clock: world.clock,
+		BaseSources: sources, Screen: userPay7Screen{}, Clock: world.clock, Metrics: self.metrics,
 	}
 	t.Cleanup(func() {
 		if signer := self.signer.Load(); signer != nil {
@@ -403,6 +399,22 @@ func (self *userPay7Payer) requireRefused(ctx context.Context) {
 	}
 }
 
+// Dana takes the web search clause as it stands, and her search client opens.
+func (self *userPay7Payer) admitSearch(ctx context.Context, caller *directComputeCaller) *sidecar.WebSearchClient {
+	t, world := self.t, self.world
+	t.Helper()
+	clause := computemodel.ComputeTermsClauseText{Clause: computemodel.ComputeTermsClauseWebSearch, Version: 1, Text: "Synthetic web search clause."}
+	t.Cleanup(handler.InstallComputeTermsPublicationForTest(world.computeLedgerWorld.settings, clause))
+	networkId := caller.device.Sidecar().Identity().NetworkId
+	if _, err := computeledger.ComputeRebuild(world.env, ctx, world.computeLedgerWorld.settings, networkId, world.inferenceBudgets); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := world.client(caller.device).AcceptTerms(ctx, clause.Version); err != nil {
+		t.Fatalf("accept the web search clause: %v", err)
+	}
+	return self.openSearch(caller)
+}
+
 // Dana's own web search client on her enrolled device, which reads the policy it verified, asks the real broker and
 // leaves through the fixture's exit.
 func (self *userPay7Payer) openSearch(caller *directComputeCaller) *sidecar.WebSearchClient {
@@ -424,25 +436,53 @@ func (self *userPay7Payer) openSearch(caller *directComputeCaller) *sidecar.WebS
 	return client
 }
 
-// The broker's signer client, which follows the signer's current process.
+// The signer as the broker reaches it: its current process, unless their link is down.
+func (self *userPay7Payer) link() (*searchsigner.SearchSigner, error) {
+	if self.cut.Load() {
+		return nil, errors.New("the link to the signer is down")
+	}
+	return self.signer.Load(), nil
+}
+
+// The broker's signer client.
 func (self *userPay7Payer) Sign(ctx context.Context, request *protocol.SearchSignRequest) (*protocol.SearchSignResponse, error) {
-	return self.signer.Load().Sign(ctx, request)
+	signer, err := self.link()
+	if err != nil {
+		return nil, err
+	}
+	return signer.Sign(ctx, request)
 }
 
 func (self *userPay7Payer) Reports(ctx context.Context) (*protocol.SearchSignerReports, error) {
-	return self.signer.Load().Reports(ctx)
+	signer, err := self.link()
+	if err != nil {
+		return nil, err
+	}
+	return signer.Reports(ctx)
 }
 
 func (self *userPay7Payer) Answer(ctx context.Context, answers *protocol.SearchSignerAnswers) error {
-	return self.signer.Load().Answer(ctx, answers)
+	signer, err := self.link()
+	if err != nil {
+		return err
+	}
+	return signer.Answer(ctx, answers)
 }
 
 func (self *userPay7Payer) Day(ctx context.Context, request *protocol.SearchSignerDayRequest) (*protocol.SearchSignerDay, error) {
-	return self.signer.Load().Day(ctx, request)
+	signer, err := self.link()
+	if err != nil {
+		return nil, err
+	}
+	return signer.Day(ctx, request)
 }
 
 func (self *userPay7Payer) OperatorStop(ctx context.Context, revision int64) (*protocol.SearchSignerOperatorAnswer, error) {
-	return self.signer.Load().OperatorStop(ctx, revision)
+	signer, err := self.link()
+	if err != nil {
+		return nil, err
+	}
+	return signer.OperatorStop(ctx, revision)
 }
 
 // Passes every payee: the lists are outside parties of their own.
