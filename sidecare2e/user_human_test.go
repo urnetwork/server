@@ -505,6 +505,8 @@ func TestE2eUserHuman4Service(t *testing.T) {
 			}
 		}
 		typed := sdk.SidecarHumanInputField{Label: "registry", Kind: "password", CanUseForRun: true, CanSave: true}
+		// the name stays the registry's: a value asked afresh at another destination may be kept for the run alone
+		afresh := sdk.SidecarHumanInputField{Label: "registry", Kind: "password", CanUseForRun: true}
 		once := sdk.SidecarHumanInputField{Label: "Code", Kind: "code"}
 		confirm := sdk.SidecarHumanInputField{Label: "registry", Saved: true}
 
@@ -532,7 +534,7 @@ func TestE2eUserHuman4Service(t *testing.T) {
 		run("third", []*userHumanStep{
 			{host: userHumanRegistryHost, standIn: saved, value: password, answer: answer(userHumanRegistryHost, "", userHumanUse{}, confirm, "")},
 			{host: userHumanRegistryHost, standIn: saved, value: password},
-			{host: userHumanOtherHost, standIn: saved, value: other, answer: answer(userHumanOtherHost, other, userHumanUse{}, typed,
+			{host: userHumanOtherHost, standIn: saved, value: other, answer: answer(userHumanOtherHost, other, userHumanUse{}, afresh,
 				"Your saved registry is for https://"+userHumanRegistryHost+":443 and is not used here.")},
 		})
 		kept = dana.savedSecrets(t)
