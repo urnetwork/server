@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/urnetwork/server"
+
+	"github.com/urnetwork/server/session"
 )
 
 func setNetworkNameLoadSettings(t *testing.T, startTimeout time.Duration, checkTimeout time.Duration) {
@@ -58,5 +60,35 @@ func TestWaitForNetworkNamesIsBounded(t *testing.T) {
 	close(index.release)
 	if !WaitForNetworkNames(context.Background()) {
 		t.Errorf("the names are not loaded after their load is done")
+	}
+}
+
+// The load fails for good. The wait of the start ends, so the process serves,
+// and a network create ends unanswered, as a check does: no name is taken from
+// a process that cannot compare it.
+func TestNetworkCreateEndsWhenTheNamesNeverLoad(t *testing.T) {
+	ctx := context.Background()
+	defer Testing_FailedNetworkNameLoad(ctx)()
+
+	if WaitForNetworkNames(ctx) {
+		t.Errorf("the names of a failed load are loaded")
+	}
+	clientSession := session.Testing_CreateClientSession(ctx, nil)
+	defer clientSession.Cancel()
+	userAuth := "name-load@example.com"
+	password := "synthetic-password-1"
+	answered := false
+	r := server.HandleError(func() {
+		NetworkCreate(NetworkCreateArgs{
+			UserName:    "name load",
+			UserAuth:    &userAuth,
+			Password:    &password,
+			NetworkName: "harbor-lantem-8",
+			Terms:       true,
+		}, clientSession)
+		answered = true
+	})
+	if answered || !server.IsDoneError(r) {
+		t.Errorf("a network create without the names answered %t and raised %v, want a done error", answered, r)
 	}
 }
