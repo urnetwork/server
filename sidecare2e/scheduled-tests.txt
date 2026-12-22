@@ -93,10 +93,9 @@ full stack - sidecare2e TestE2eReleaseKitChecksRootsCopyAgain TestE2eReleaseKitG
 user stack default sidecare2e TestE2eUserDay4
 user stack default sidecare2e TestE2eUserDay2
 user stack default sidecare2e TestE2eUserDay3
-user stack hosted sidecare2e TestE2eUserFind2
+user stack hosted sidecare2e TestE2eUserFind2Archive
 user stack store sidecare2e TestE2eUserHome3SignedDiskHolder
 user stack hosted sidecare2e TestE2eUserTeam4
-user stack hosted sidecare2e TestE2eUserFind1
 user stack hosted sidecare2e TestE2eUserNet1 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserNet1 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserNet1 tags=sidecar_native_s5
@@ -106,7 +105,6 @@ user stack hosted sidecare2e TestE2eUserNet1Names
 user stack hosted sidecare2e TestE2eUserFind1 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserFind1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserFind1Corpus
-user stack hosted sidecare2e TestE2eUserNet1
 user stack hosted sidecare2e TestE2eUserStore1
 user stack hosted sidecare2e TestE2eUserStore1Native tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore1OtherHead tags=sidecar_native_s5
@@ -338,10 +336,26 @@ user stack default sidecare2e TestE2eUserHelp1Runner
 user stack default sidecare2e TestE2eUserHelp1Service
 user stack default sidecare2e TestE2eUserHelp1Triage
 user stack hosted sidecare2e TestE2eUserStart6 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserStart6 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart6OtherHardware tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserStart6OtherHardware tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart6QueuedEdit tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart6Removed tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserStart6Removed tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail8
+user stack hosted sidecare2e TestE2eUserMail8 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserMaildns7 tags=sidecar_testhooks
+user stack store sidecare2e TestE2eUserMaildns7 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserMaildns8 tags=sidecar_testhooks
+user stack store sidecare2e TestE2eUserMaildns8 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserMaildns9 tags=sidecar_testhooks
+user stack store sidecare2e TestE2eUserMaildns9 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserMaildns9Terminal tags=sidecar_testhooks,sidecar_native_s5
+user stack store sidecare2e TestE2eUserMaildns9Terminal tags=sidecar_testhooks,sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserMaildns10 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserMaildns10LaptopOff tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserMaildns11 tags=sidecar_testhooks
+user stack store sidecare2e TestE2eUserMaildns11 tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserMaildns18
 user stack store sidecare2e TestE2eUserMaildns18 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMaildns19
@@ -391,8 +405,13 @@ user stack recorded sidecare2e TestE2eUserRec6ConfiguredByHand tags=sidecar_nati
 user stack recorded sidecare2e TestE2eUserRec6TwoVersions tags=sidecar_native_s5
 user stack recorded sidecare2e TestE2eUserRec6UntrustedFolder tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserDay1
+user stack default sidecare2e TestE2eUserProg1
 user stack default sidecare2e TestE2eUserProg2
 user stack hosted sidecare2e TestE2eUserRec7 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserProg2Disclosure
+user stack hosted sidecare2e TestE2eUserProg3 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserProg3 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserRec7
 user stack hosted sidecare2e TestE2eUserNet4 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet4Traffic
 user stack hosted sidecare2e TestE2eUserStore4
@@ -845,6 +864,11 @@ user stack default sidecare2e TestE2eUserHstr18 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr19 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserThr10
 user stack default sidecare2e TestE2eUserThr11
+user stack default sidecare2e TestE2eUserHstr11
+user stack default sidecare2e TestE2eUserHstr12
+user stack default sidecare2e TestE2eUserHstr13
+user stack default sidecare2e TestE2eUserHstr14
+user stack default sidecare2e TestE2eUserHstr15
 user stack hosted sidecare2e TestE2eUserBw5 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw5 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw6 tags=sidecar_native_s5
@@ -884,6 +908,7 @@ user stack hosted sidecare2e TestE2eUserMail1Phone tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserMail2Category tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserMail3Rotation tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserMail4Agent tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserMail4DailyQuota tags=sidecar_testhooks
 user stack store sidecare2e TestE2eUserMail1 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserMail2 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserMail3 tags=sidecar_native_s5
@@ -911,6 +936,11 @@ user stack default sidecare2e TestE2eUserAttach9
 user stack default sidecare2e TestE2eUserAttach10
 user stack default sidecare2e TestE2eUserAttach11
 user stack default sidecare2e TestE2eUserAttach12
+user stack default sidecare2e TestE2eUserAttach13
+user stack default sidecare2e TestE2eUserAttach14
+user stack default sidecare2e TestE2eUserAttach15
+user stack default sidecare2e TestE2eUserAttach16
+user stack default sidecare2e TestE2eUserAttach17
 user stack default sidecare2e TestE2eUserNotice6
 user stack default sidecare2e TestE2eUserNotice7
 user stack default sidecare2e TestE2eUserNotice10
@@ -933,7 +963,6 @@ user stack default sidecare2e TestE2eUserScope10Island tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserHstr1 tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserHstr2 tags=sidecar_testhooks
 user stack node sidecare2e TestE2eUserHstr2 tags=sidecar_testhooks
-user stack hosted sidecare2e TestE2eUserHstr2Texts tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserHstr2Strings tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr3 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr4 tags=sidecar_testhooks
