@@ -131,6 +131,7 @@ func TestE2eUserPar15StoreAway(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	parDeskExplain(t, model)
 	sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
