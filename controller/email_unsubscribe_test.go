@@ -9,6 +9,7 @@ package controller
 import (
 	"context"
 	"encoding/base64"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -25,13 +26,18 @@ func emailUnsubscribeTestToken(t *testing.T, key []byte, stream EmailUnsubscribe
 	return token
 }
 
+// The check of a deployment whose keys are keys alone.
+func emailUnsubscribeTestVerifyKey(keys ...[]byte) emailUnsubscribeVerifyKey {
+	return func(matches func(key []byte) bool) bool { return slices.ContainsFunc(keys, matches) }
+}
+
 // Whether the token verifies for the address, as the POST checks it.
 func emailUnsubscribeTestVerifies(keys [][]byte, token string, userAuth string) (EmailUnsubscribeStream, server.Id, bool) {
 	stream, networkId, payload, mac, err := parseEmailUnsubscribeToken(token)
 	if err != nil {
 		return "", server.Id{}, false
 	}
-	return stream, networkId, verifyEmailUnsubscribeToken(keys, payload, mac, userAuth)
+	return stream, networkId, verifyEmailUnsubscribeToken(emailUnsubscribeTestVerifyKey(keys...), payload, mac, userAuth)
 }
 
 func TestEmailUnsubscribeTokenVerifiesOnlyForItsStreamNetworkAndAddress(t *testing.T) {
@@ -152,7 +158,7 @@ func TestEmailUnsubscribeForgedTokenIsRefused(t *testing.T) {
 func TestEmailUnsubscribeUrl(t *testing.T) {
 	t.Setenv("WARP_DOMAIN", emailUnsubscribeTestDomain)
 	networkId := server.NewId()
-	link, err := emailUnsubscribeUrl(func() [][]byte { return [][]byte{emailUnsubscribeTestKey} }, EmailUnsubscribeStreamProductUpdates, networkId, "reader@synthetic.example")
+	link, err := emailUnsubscribeUrl(func() ([]byte, error) { return emailUnsubscribeTestKey, nil }, EmailUnsubscribeStreamProductUpdates, networkId, "reader@synthetic.example")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,11 +191,11 @@ func TestEmailUnsubscribeGetShowsAConfirmation(t *testing.T) {
 
 // A POST of a malformed token is refused before any database read.
 func TestEmailUnsubscribePostRefusesAMalformedToken(t *testing.T) {
-	keys := func() [][]byte {
+	verifyKey := func(matches func(key []byte) bool) bool {
 		t.Fatal("the keys were read for a malformed token")
-		return nil
+		return false
 	}
-	response := emailUnsubscribePost(context.Background(), "not-a-token", keys, time.Now())
+	response := emailUnsubscribePost(context.Background(), "not-a-token", verifyKey, time.Now())
 	if response.StatusCode != 400 {
 		t.Fatalf("status %d, want 400", response.StatusCode)
 	}

@@ -98,6 +98,17 @@ func writeByJwtTestKeyFiles(t *testing.T, vault *byJwtTestVault, clock *byJwtTes
 	writeByJwtKeyFile(t, byJwtTestTokenKeyFile(vault.root), tokenKey)
 	setModifyTime(t, byJwtTestTokenKeyFile(vault.root), settledTime)
 	webKey := writeByJwtTestKey(t, vault, "1.0.0", settledTime)
+	rsaKey := writeByJwtTestRsaKey(t, vault, settledTime)
+	return &byJwtTestKeyFiles{
+		tokenKey: tokenKey,
+		webKey:   webKey,
+		rsaKey:   rsaKey,
+	}
+}
+
+// Writes a new legacy rsa key modified at modifyTime.
+func writeByJwtTestRsaKey(t *testing.T, vault *byJwtTestVault, modifyTime time.Time) *rsa.PrivateKey {
+	t.Helper()
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -110,12 +121,8 @@ func writeByJwtTestKeyFiles(t *testing.T, vault *byJwtTestVault, clock *byJwtTes
 	if err := os.WriteFile(rsaPath, rsaPem, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	setModifyTime(t, rsaPath, settledTime)
-	return &byJwtTestKeyFiles{
-		tokenKey: tokenKey,
-		webKey:   webKey,
-		rsaKey:   rsaKey,
-	}
+	setModifyTime(t, rsaPath, modifyTime)
+	return rsaKey
 }
 
 // The key paths of every key file, the token key first, as jwt.yml lists them.
@@ -485,9 +492,9 @@ func TestByJwtSigningPicksTheSharedSecretFromItsSignFrom(t *testing.T) {
 	}
 	// the derived keys stay on the key files
 	noSecrets := []byJwtSecretKeySource{}
-	want := derivedKeys(newByJwtTestSecretKeyring(vault, clock, &keyPaths, &noSecrets), "test purpose")
-	if derived := derivedKeys(keyring, "test purpose"); len(derived) == 0 || !slices.EqualFunc(derived, want, hmac.Equal) {
-		t.Fatalf("a signing secret changed the derived keys")
+	want := derivedKeyTestSigningKey(t, newByJwtTestSecretKeyring(vault, clock, &keyPaths, &noSecrets), DerivedKeyOnboarding)
+	if derived := derivedKeyTestSigningKey(t, keyring, DerivedKeyOnboarding); !hmac.Equal(derived, want) {
+		t.Fatalf("a signing secret changed the key derived tokens are signed with")
 	}
 
 	// a later secret takes over at its own sign_from
@@ -532,8 +539,8 @@ func TestByJwtSigningPicksTheSharedSecretFromItsSignFrom(t *testing.T) {
 	}
 }
 
-// The derived keys (onboarding, email unsubscribe, validator class tokens) are
-// the same with a signing secret listed as without one.
+// The keys that onboarding links, unsubscribe links and validator class tokens
+// are signed with are the same with a signing secret listed as without one.
 func TestByJwtDerivedKeysIgnoreSharedSecrets(t *testing.T) {
 	vault := newByJwtTestVault(t)
 	clock := newByJwtTestClock()
@@ -541,14 +548,11 @@ func TestByJwtDerivedKeysIgnoreSharedSecrets(t *testing.T) {
 	keyPaths := byJwtTestAllKeyPaths()
 	noSecrets := []byJwtSecretKeySource{}
 	withSecret := []byJwtSecretKeySource{byJwtTestSecretSource(byJwtTestSecret("derived"), clock.time.Add(-time.Minute))}
-	without := derivedKeys(newByJwtTestSecretKeyring(vault, clock, &keyPaths, &noSecrets), "test purpose")
-	with := derivedKeys(newByJwtTestSecretKeyring(vault, clock, &keyPaths, &withSecret), "test purpose")
-	if len(without) == 0 || len(with) != len(without) {
-		t.Fatalf("derived %d keys with a secret, %d without", len(with), len(without))
-	}
-	for i := range without {
-		if !hmac.Equal(with[i], without[i]) {
-			t.Fatalf("derived key %d changed when a secret was listed", i)
+	without := newByJwtTestSecretKeyring(vault, clock, &keyPaths, &noSecrets)
+	with := newByJwtTestSecretKeyring(vault, clock, &keyPaths, &withSecret)
+	for _, purpose := range derivedKeyPurposes() {
+		if !hmac.Equal(derivedKeyTestSigningKey(t, with, purpose), derivedKeyTestSigningKey(t, without, purpose)) {
+			t.Fatalf("%s: the signing key changed when a secret was listed", purpose.name)
 		}
 	}
 }

@@ -5686,7 +5686,7 @@
       "interval": "1m",
       "gridPos": {
         "h": 8,
-        "w": 24,
+        "w": 12,
         "x": 0,
         "y": 318
       },
@@ -5736,6 +5736,70 @@
           "expr": "sum by (result) (increase(urnetwork_auth_jwt_revoked_key_checks_total{env=\"$env\"}[10m]))",
           "refId": "B",
           "legendFormat": "checks / {{result}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "validator classes and mailed links checked, by the key that signed, last 10 minutes",
+      "description": "Checks of the signed tokens that are no sign-in tokens, by purpose and by what the key that decided is (session/derived_key.go). signing, next and previous verified the token: the key that signs now, one that doesn't yet, and one that stopped within the purpose's grace period. The rest are refused: not_allowed, a held key that may not sign it; none, no held key; limited, not told apart because the process had used up the second's checks. The second query names the held keys by kid, the id sign-in tokens carry in the open. not_allowed for validator_class pages (alert DerivedTokenKeyNotAllowed); for links it is usually an old email.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "interval": "1m",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 318
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (purpose, key) (increase(urnetwork_auth_derived_token_checks_total{env=\"$env\"}[10m]))",
+          "refId": "A",
+          "legendFormat": "{{purpose}} / {{key}}"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (purpose, key, kid) (increase(urnetwork_auth_derived_token_key_checks_total{env=\"$env\",key!=\"signing\"}[10m]))",
+          "refId": "B",
+          "legendFormat": "{{purpose}} / {{key}} / {{kid}}"
         }
       ]
     },

@@ -415,27 +415,6 @@ func TestByJwtKeyringFirstReadRequiresKey(t *testing.T) {
 	keyring.heldKeys()
 }
 
-// Derived keys put the signing key first, then every other held key.
-func TestByJwtKeysPrivateKeysSigningFirst(t *testing.T) {
-	keys := &byJwtKeys{
-		keys: []*byJwtKey{
-			{path: "newest", privateKey: "newest"},
-			{path: "signing", privateKey: "signing"},
-			{path: "retired", privateKey: "retired", retired: true},
-		},
-	}
-	privateKeys := keys.privateKeysSigningFirst(keys.keys[1])
-	want := []string{"signing", "newest", "retired"}
-	if len(privateKeys) != len(want) {
-		t.Fatalf("private keys = %v, want %v", privateKeys, want)
-	}
-	for i, privateKey := range privateKeys {
-		if privateKey != want[i] {
-			t.Fatalf("private keys = %v, want %v", privateKeys, want)
-		}
-	}
-}
-
 // Concurrent first uses read the vault once.
 func TestByJwtKeyringConcurrentFirstUseReadsOnce(t *testing.T) {
 	vault := newByJwtTestVault(t)

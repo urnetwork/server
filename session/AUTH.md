@@ -112,6 +112,21 @@ Every API request (`ClientSession.Auth`) and every connect transport (`connect/t
   - The proxies and the MCP host take no sign-in token from a caller. They refuse these tokens like any other, without this count.
 - An API key skips steps 1–5: its hash lookup is the check.
 
+**Tokens that are no sign-in tokens.** The SN25 validator class, the onboarding and feedback links and the unsubscribe links are signed with HMAC keys derived from the token keys (`session/derived_key.go`). Which of them count depends on the token:
+
+| | Signed with | A replaced key's tokens verify for | A web certificate's key |
+|---|---|---|---|
+| Validator class (`X-UR-Validator-Class`, ≤ 5 min) | The token key file that signs | 1 hour | Never |
+| Onboarding and feedback links (30 days) | The same | 45 days | The first listed one, until 2027-01-15: it signed the links before `jwt.yml` listed a token key |
+| Unsubscribe links (no end) | The same | 1 year | Never |
+
+- A web certificate's key is one that `tls_key_paths` lists under `tls/`. A deployment that lists no other key signs with it, and the same rules hold among its versions.
+- A key counts as replaced once the key before it in the order has settled (its file is 2 hours old). It verifies for at least 1 hour after a process first read that key, so a key made long before its delivery refuses nobody.
+- A key taken out of `jwt.yml` counts for none of them from the next read on, at most a minute later. A class token that is already accepted lasts until it ends.
+- Keys derived from a shared secret (`hs512_keys`) that signs, or will, verify already. Nothing signs with one yet.
+- `urnetwork_auth_derived_token_checks_total{purpose,key}` counts every check. `key="not_allowed"` is a refused token that a held key signed (alert DerivedTokenKeyNotAllowed for the validator class). `urnetwork_auth_derived_token_key_checks_total` names the key by `kid`.
+- Replace the token key only while every api and connect process runs this rule.
+
 **Connect transports.** These register before their final check. After admission, an authorization lease checks each connection again every 60 s. Only a definitive answer retires a connection: revoked (close 4003), expired (4004) or invalid (4005). A recheck that gets no answer keeps the connection, unverified, and tries again on a 5 to 60 s backoff (owner decision, 2026-10-11). So while Redis and the database answer, a revoked session or a removed client loses its connections within about 90 s. During an outage that happens at the first recheck that gets an answer.
 
 **Redis revocation authority (owner decision, 2026-10-26; REVOKE-FINAL.md §14).** With vault `auth.yml` `revocation_record_enabled: true`, a tagged credential skips steps 4 and 5.

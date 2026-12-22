@@ -2,7 +2,8 @@
 // session/TOKEN-HS512.md): who each key verifies for, by algorithm and kid,
 // and the classical tokens whose apps have not swapped them for HS512, by app,
 // which the owner counts before setting the classical stop date. And the tokens
-// that revoked keys signed (session/by_jwt_revoked_key.go).
+// that revoked keys signed (session/by_jwt_revoked_key.go), and the keys behind
+// validator classes and mailed links (session/derived_key.go).
 package grafana
 
 import (
@@ -63,6 +64,32 @@ func TestRevokedKeyPanelShowsRefusalsAndChecks(t *testing.T) {
 		for _, want := range []string{
 			`sum by (service) (increase(urnetwork_auth_jwt_rejections_total{env="$env",cause="revoked_key"}[10m]))`,
 			`sum by (result) (increase(urnetwork_auth_jwt_revoked_key_checks_total{env="$env"}[10m]))`,
+		} {
+			if !slices.Contains(expressions, want) {
+				t.Errorf("%q lacks %q", title, want)
+			}
+		}
+		return
+	}
+	t.Fatalf("signals dashboard lacks the %q panel", title)
+}
+
+// The panel shows the checks the alert DerivedTokenKeyNotAllowed reads, for
+// every purpose and key, and names by kid the keys that sign no longer or never.
+func TestDerivedTokenPanelNamesTheKeys(t *testing.T) {
+	const title = "validator classes and mailed links checked, by the key that signed, last 10 minutes"
+	dashboard := readTestDashboard(t, "signals.json")
+	for _, panel := range dashboard.Panels {
+		if panel.Title != title {
+			continue
+		}
+		expressions := []string{}
+		for _, target := range panel.Targets {
+			expressions = append(expressions, target.Expr)
+		}
+		for _, want := range []string{
+			`sum by (purpose, key) (increase(urnetwork_auth_derived_token_checks_total{env="$env"}[10m]))`,
+			`sum by (purpose, key, kid) (increase(urnetwork_auth_derived_token_key_checks_total{env="$env",key!="signing"}[10m]))`,
 		} {
 			if !slices.Contains(expressions, want) {
 				t.Errorf("%q lacks %q", title, want)
