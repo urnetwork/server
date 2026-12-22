@@ -226,6 +226,22 @@ class UserQualificationTest(unittest.TestCase):
             run_package(Path(directory), phase, tips)
             self.assertEqual(tips + " 42\n", (Path(directory) / "tips.jsonl").read_text(encoding="utf-8"))
 
+    def test_an_exact_repeat_is_one_row_and_a_contradiction_is_refused(self):
+        users = user_inventory(USER_TESTS)
+        user = "nightly stack - sidecare2e TestE2eWorldSmoke\nuser stack hosted sidecare2e TestE2eUserWeb1"
+        package = "nightly stack - evshost TestHostReadyWithEverySeam"
+        with tempfile.TemporaryDirectory() as directory:
+            schedule = Path(directory) / "scheduled-tests.txt"
+            with patch("run.SCHEDULED_TESTS", schedule):
+                schedule.write_text(f"{user}\n{package}\n", encoding="utf-8")
+                once = select_tests("full", users)
+                schedule.write_text(f"{user}\n{package}\n{user}  # again\n{package}\n", encoding="utf-8")
+                self.assertEqual(once, select_tests("full", users))
+                for row in (f"{user.splitlines()[1]} tags=sidecar_native_s5", package.replace("nightly", "full")):
+                    schedule.write_text(f"{user}\n{package}\n{row}\n", encoding="utf-8")
+                    with self.subTest(row=row), self.assertRaises(ValueError):
+                        select_tests("full", users)
+
     def test_rejects_malformed_user_tag_qualifiers(self):
         users = user_inventory(USER_TESTS)
         prefix = "user stack hosted sidecare2e TestE2eUserWeb1 "
