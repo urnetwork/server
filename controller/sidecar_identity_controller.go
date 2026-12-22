@@ -118,6 +118,10 @@ func SidecarBind(bind *SidecarBindArgs, clientSession *session.ClientSession) (*
 	)
 	switch outcome {
 	case model.SidecarBindAppended, model.SidecarBindRetried:
+		if outcome == model.SidecarBindAppended && generation == 1 {
+			// a new device waits for one of its member's others to let it in: they look now, not at their hourly sync
+			hintSidecarMemberDevices(clientSession.Ctx, clientSession.ByJwt, server.Id(binding.SidecarId))
+		}
 		return &SidecarBindResult{Generation: generation}, nil
 	case model.SidecarBindSidecarRevoked:
 		return nil, &sidecarIdentityRefusal{status: http.StatusForbidden, message: "The sidecar is revoked.", code: sidecarBindCodeRevoked}

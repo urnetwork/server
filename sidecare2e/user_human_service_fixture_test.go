@@ -1126,7 +1126,12 @@ func (self *userHumanWorld) recorded(ctx context.Context, t testing.TB, agent *u
 		inputs = append(inputs, input)
 	}
 	text := strings.Join(items, "\n")
-	self.privacy.Add(sidecartest.PrivacyClassMcp, "the run as the laptop shows it", []byte(text))
+	scanned := text
+	// The run's cache salt is the first line of its recorded system text by design (DESIGN-COMPUTE 6.6): there, once.
+	if salt, _ := sidecar.InferCacheSaltCut(agent.model.Calls()[agent.before].Request.Messages[0].Text()); salt != "" {
+		scanned = strings.Replace(text, salt, "", 1)
+	}
+	self.privacy.Add(sidecartest.PrivacyClassMcp, "the run as the laptop shows it", []byte(scanned))
 	return text, inputs
 }
 

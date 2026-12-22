@@ -261,7 +261,7 @@ func TestE2eUserEnc2(t *testing.T) {
 		if err := os.WriteFile(room.path("work/forge"), []byte(userEncMcpCall(t, sidecar.AgentToolSend, map[string]any{"to": "reviewer", "subject": "Dana", "body": forged})), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		session := desk.cli.converse(ctx, []userFlAnswer{{question: "Connect as agent to", reply: "y"}}, "ssh", name, "sh ./forge")
+		session := desk.cli.converse(ctx, []userFlAnswer{{question: "Connect as agent to", reply: "y"}}, "ssh", name, "sh work/forge")
 		if session.err != nil || !strings.Contains(session.output, "Sent, ") {
 			t.Fatalf("the forged prompt: %v\n%s", session.err, session.output)
 		}

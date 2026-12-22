@@ -251,6 +251,8 @@ type WorldSettings struct {
 	EvsStore func(store sidecar.BlobStore) sidecar.BlobStore
 	// An opt-in bounded mxedge receiver wake hold with its native identity resolver.
 	MailWakeHold time.Duration
+	// A local mirror of the listing feeds that mxedge's router refuses senders by. Empty reads no feed.
+	MailListingDirectory string
 	// Supplies the router's own dialer for a startup Find while the receiver is absent.
 	mailWakeDialReady chan *sidecar.SocketEdgeDialer
 	// Whether the world's keys are the T3World's FakeGkm, its deliveries reaching each device and the config repo's

@@ -521,6 +521,7 @@ func newUserRecordHarnessOn(ctx context.Context, t testing.TB, executable, proje
 	if err != nil {
 		t.Fatal(err)
 	}
+	cli.daemon = daemon
 	done := make(chan error, 1)
 	go func() { done <- daemon.Run() }()
 	t.Cleanup(func() {

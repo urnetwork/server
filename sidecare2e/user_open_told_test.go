@@ -1,0 +1,170 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// How OPEN-7 and OPEN-8 read what a person's save left behind: the change and its bytes in her vault, the node in the
+// session she saved from, and the line each agent is told.
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+// How every line about a person's save begins.
+const open8Line = "[sidecar] The person saved "
+
+// open8Change is one save in the person's vault.
+type open8Change struct {
+	path *protocol.ChangedPath
+	blob *protocol.BlobBody
+}
+
+// The person's own changes of a path in her vault, the oldest first, waiting until there are count of them.
+func (self *userParStack) personChanges(ctx context.Context, t testing.TB, path string, count int) []*open8Change {
+	t.Helper()
+	var changes []*open8Change
+	awaitPassiveVaultT3(t, ctx, "the person's changes of "+path+" in her vault", func(ctx context.Context) (bool, error) {
+		if err := self.writer.Flush(ctx); err != nil {
+			return false, err
+		}
+		if err := self.phoneRecord.Reader().Sync(ctx, self.vaultId); err != nil {
+			return false, err
+		}
+		entries, _ := self.phoneRecord.Reader().EntriesOfKinds(self.vaultId, 0, sidecar.RecordKindChange, sidecar.RecordKindBlob)
+		changes = nil
+		blobs := map[sidecar.Id]*protocol.BlobBody{}
+		for _, entry := range entries {
+			if entry.Kind() == sidecar.RecordKindBlob {
+				blob := &protocol.BlobBody{}
+				if err := proto.Unmarshal(entry.Body, blob); err != nil {
+					return false, err
+				}
+				blobs[entry.EntryId] = blob
+				continue
+			}
+			body := &protocol.ChangeBody{}
+			if err := proto.Unmarshal(entry.Body, body); err != nil {
+				return false, err
+			}
+			for _, changed := range body.GetPaths() {
+				if changed.GetPath() != path || changed.GetAttribution() != open8Person {
+					continue
+				}
+				blobId, _ := sidecar.IdFromBytes(changed.GetBlobEntryId())
+				header := entry.Header.Header
+				if header.GetRunId() != nil || sidecar.RecordSource(header.GetSource()) != sidecar.RecordSourceApprover || body.GetPathCount() != 1 {
+					t.Errorf("the person's change is filed as %+v", header)
+				}
+				changes = append(changes, &open8Change{path: changed, blob: blobs[blobId]})
+			}
+		}
+		return count <= len(changes), nil
+	})
+	if len(changes) != count {
+		t.Errorf("the vault holds %d changes of %s by the person, want %d", len(changes), path, count)
+	}
+	return changes
+}
+
+// ChangedPath.attribution's person (RECORD.md section 6.4).
+const open8Person = 4
+
+// Fails unless the change goes from one text to the other, as the record holds them, with the later one in its blob.
+func (self *open8Change) check(t testing.TB, before, after string, redacted bool) {
+	t.Helper()
+	from, to := sha256.Sum256([]byte(before)), sha256.Sum256([]byte(after))
+	if !bytes.Equal(self.path.GetBeforeSha256(), from[:]) || !bytes.Equal(self.path.GetAfterSha256(), to[:]) {
+		t.Errorf("the person's change goes from %x to %x, want %x to %x", self.path.GetBeforeSha256(), self.path.GetAfterSha256(), from, to)
+	}
+	if self.blob == nil || string(self.blob.GetContent()) != after || !bytes.Equal(self.blob.GetSha256(), to[:]) || self.blob.GetRedacted() != redacted {
+		t.Errorf("the person's change names the blob %+v, want %q", self.blob, after)
+	}
+}
+
+// The texts of the file edits the run's session holds, in order, waiting until there are count of them.
+func (self *userParStack) sessionEdits(ctx context.Context, t testing.TB, runId sidecar.Id, count int) []string {
+	t.Helper()
+	var edits []string
+	awaitPassiveVaultT3(t, ctx, "the file edits in the run's session", func(ctx context.Context) (bool, error) {
+		if err := self.writer.Flush(ctx); err != nil {
+			return false, err
+		}
+		view, err := self.phoneRecord.SessionReader().Open(ctx, self.vaultId, runId)
+		if err != nil {
+			return false, err
+		}
+		edits = nil
+		for _, node := range view.Nodes {
+			if node.Body == nil || node.Body.GetType() != uint32(sidecar.SessionNodeFileEdit) {
+				continue
+			}
+			links := node.Body.GetLinks()
+			if node.Invalid != nil || len(links) != 1 || links[0].GetWho() != 1 || links[0].GetKind() != 3 || len(links[0].GetAgentId()) != 0 {
+				t.Errorf("a file edit of the session links %+v: %v", links, node.Invalid)
+			}
+			edits = append(edits, string(node.Body.GetItem()))
+		}
+		return count <= len(edits), nil
+	})
+	if len(edits) != count {
+		t.Errorf("the session holds %d file edits, want %d: %q", len(edits), count, edits)
+	}
+	return edits
+}
+
+// Has the agent read the notes in a turn of its own, and waits until it has nothing more to do.
+func (self *userParStack) readNotes(ctx context.Context, t testing.TB, notes *open6Notes, agent sidecar.HarnessAgent, prompt, holds string) {
+	t.Helper()
+	callId := "read-" + strconv.Itoa(len(self.model.answered())) + "-" + agent.Name()
+	self.model.onText(prompt, userParCalls("", &computetest.ScriptedToolCall{Id: callId, Name: sidecar.HarnessToolEvsRead,
+		Arguments: string(userProgramJson(t, map[string]string{"repo": notes.repo.RepoId().String(), "path": open6Path}))}))
+	self.model.onResult(callId, func(result string) *computetest.ScriptedTurn {
+		if !strings.Contains(result, holds) {
+			t.Errorf("%s read %q, want %q in it", agent.Name(), result, holds)
+		}
+		return userParText("I have read the notes.")
+	})
+	self.prompt(ctx, t, agent, prompt)
+	userProgramIdle(ctx, t, agent)
+}
+
+// What the agent is told of the person's saves in the first request of a new prompt: each note as its whole message.
+func (self *userParStack) nextTold(ctx context.Context, t testing.TB, agent sidecar.HarnessAgent, prompt string) []string {
+	t.Helper()
+	before := len(self.model.requestsOf(agent.Id().String()))
+	self.model.onText(prompt, userParText("Done."))
+	self.prompt(ctx, t, agent, prompt)
+	userProgramIdle(ctx, t, agent)
+	requests := self.model.requestsOf(agent.Id().String())
+	if len(requests) != before+1 {
+		t.Fatalf("%s made %d requests for one prompt", agent.Name(), len(requests)-before)
+	}
+	return open8Told(requests[before])
+}
+
+// Every note of a person's save the request carries, each a message of its own.
+func open8Told(request *sidecar.InferRequest) []string {
+	told := []string{}
+	for _, message := range request.Messages {
+		if message != nil && strings.Contains(message.Text(), open8Line) {
+			told = append(told, message.Text())
+		}
+	}
+	return told
+}
+
+// The fixed line about one save, its time left open, and what follows it.
+func open8Notice(path string, version uint64, counts, after string) *regexp.Regexp {
+	return regexp.MustCompile(`^` + regexp.QuoteMeta(open8Line+path+" at ") + `\d\d:\d\d` +
+		regexp.QuoteMeta(" (version "+strconv.FormatUint(version, 10)+"): "+counts+" lines. Don't undo it unless they ask.\n"+after) + `$`)
+}

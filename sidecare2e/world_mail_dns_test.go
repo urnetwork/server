@@ -933,7 +933,11 @@ func (self *worldInternetSender) Message(ctx context.Context, kind worldSenderKi
 
 // A scheduled sender supplies the Date before DKIM signs the message.
 func (self *worldInternetSender) messageAt(ctx context.Context, kind worldSenderKind, from string, to string, subject string, messageId string, body string, at time.Time) ([]byte, error) {
-	message := worldMailMessageBytesAt(from, to, subject, messageId, body, at)
+	return self.sign(ctx, kind, from, worldMailMessageBytesAt(from, to, subject, messageId, body, at))
+}
+
+// message under the sender's DKIM key as kind sends it, for a message a case composes itself.
+func (self *worldInternetSender) sign(ctx context.Context, kind worldSenderKind, from string, message []byte) ([]byte, error) {
 	localPart, domainText, ok := strings.Cut(from, "@")
 	if !ok || !strings.EqualFold(domainText, self.Domain()) {
 		return nil, fmt.Errorf("%s is no address of %s", from, self.Domain())

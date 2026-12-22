@@ -586,11 +586,11 @@ func userCacheRequirePrivate(t testing.TB, world *directComputeWorld, texts map[
 	if err != nil {
 		t.Fatal(err)
 	}
-	if objects, keys, rows := stores.Counts(); objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
-		t.Fatalf("the scan read %d objects, %d keys and %d rows, errors %v", objects, keys, rows, stores.Errors())
-	}
 	if findings := append(world.serviceLog.Scan(), capture.Scan()...); len(findings) != 0 {
 		t.Fatalf("URnetwork holds the run's content in %d places, first %+v", len(findings), findings[0])
+	}
+	if objects, keys, rows := stores.Counts(); objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
+		t.Fatalf("the scan read %d objects, %d keys and %d rows, errors %v", objects, keys, rows, stores.Errors())
 	}
 }
 
