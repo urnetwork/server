@@ -15,7 +15,9 @@ import (
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/mxedgeservice"
 	"github.com/urnetwork/sidecar/pushservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
@@ -39,7 +41,7 @@ func TestE2eUserMail1Phone(t *testing.T) {
 		})
 		defer world.Close()
 		defer space.Close()
-		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
+		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
 		cut := &userMailCut{run: qualification, world: world, points: 3, blocks: []string{WorldBlockMxedge, WorldBlockEvs, WorldBlockSockets}}
 
@@ -87,6 +89,7 @@ func TestE2eUserMail1Phone(t *testing.T) {
 		if err := phone.app.CloseAndWait(ctx); err != nil {
 			t.Fatal(err)
 		}
+		awaitUserMailListenerLapsed(ctx, t, world, home, route)
 		wakes := startUserMailWakeSender(ctx, t, world, vendor)
 		defer wakes.Close()
 
@@ -206,6 +209,22 @@ func TestE2eUserMail1Phone(t *testing.T) {
 		closing.leaveOut("the message is a few hundred bytes; TIER-3 and MAIL-4 hold mail's draw to its ledger", sidecartest.CaseCheckMoney)
 		closing.finish(ctx, t)
 		qualification.Complete()
+	})
+}
+
+// Waits until sockets lists no receiver at the route: a closed app's lease outlives it (§9.5), and until that ends the MX
+// offers the sender's session to an app that is gone rather than holding it for the one it wakes.
+func awaitUserMailListenerLapsed(ctx context.Context, t testing.TB, world *World, home *userMailHome, dns *WorldMailDns) {
+	t.Helper()
+	route, err := model.GetMailRoute(ctx, model.MailRouteName(world.HostsSettings().DnsRoot, dns.MxHost))
+	if err != nil || route == nil || route.NetworkId != home.network.NetworkId {
+		t.Fatalf("Sam's projected mail route: %+v, %v", route, err)
+	}
+	name := (&mxedgeservice.MailRoute{Host: route.Host}).SocketName()
+	store := model.NewSocketStore(nil, nil)
+	awaitPassiveVaultWithinT3(t, ctx, time.Minute, "the closed app's receiver to leave the listeners", func(ctx context.Context) (bool, error) {
+		listeners, err := store.ListListeners(ctx, connect.Id(route.NetworkId), []byte(name))
+		return err == nil && len(listeners) == 0, err
 	})
 }
 
