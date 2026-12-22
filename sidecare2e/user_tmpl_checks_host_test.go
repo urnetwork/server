@@ -103,6 +103,9 @@ type tmplChecksHost struct {
 	// The agent's work on one attempt, given what the run hands it and the tree it starts from.
 	fix      func(ctx context.Context, request sidecar.ProgramTemplateFixRequest, tree map[string]string) (map[string]string, error)
 	requests []sidecar.ProgramTemplateFixRequest
+	// What the worker measures of a finished attempt, and the tests of it that fail on the base. Nil measures nothing.
+	finish  func(ctx context.Context, run *tmplChecksChecker, base, candidate map[string]string) (sidecar.ProgramTemplateFinishEvidence, error)
+	witness func(ctx context.Context, run *tmplChecksChecker, base, candidate map[string]string) (map[string]bool, error)
 }
 
 func newTmplChecksHost(t testing.TB, git *computetest.FakeGitHost, person *computetest.FakeGitClient) *tmplChecksHost {
@@ -396,6 +399,8 @@ func tmplChecksReport(check sidecar.ProgramTemplateCheck) string {
 	}
 	for i, word := range check.Command {
 		switch {
+		case strings.HasPrefix(word, "--output="):
+			return strings.TrimPrefix(word, "--output=")
 		case word == "--report" && i+1 < len(check.Command):
 			return strings.TrimPrefix(check.Command[i+1], "sarif:")
 		case strings.HasPrefix(word, "--junitxml="):
@@ -623,6 +628,24 @@ func (self *tmplChecksChecker) note(check sidecar.ProgramTemplateCheck, data []b
 		for _, issue := range report.Diagnostics {
 			add(rule, issue.Location.Path, issue.Location.Start.Line, issue.Category+" "+issue.Message)
 		}
+	case "gremlins":
+		report := struct {
+			Files []struct {
+				File_name string
+				Mutations []struct {
+					Type, Status string
+					Line         int
+				}
+			}
+		}{}
+		json.Unmarshal(data, &report)
+		for _, file := range report.Files {
+			for _, mutation := range file.Mutations {
+				if mutation.Status == "LIVED" {
+					add(rule, file.File_name, mutation.Line, "No test sees this change: "+mutation.Type)
+				}
+			}
+		}
 	}
 }
 
@@ -661,12 +684,18 @@ func (self *tmplChecksChecker) Close() error {
 	return self.tmplChecksGuest.Close()
 }
 
-// No test here failed before a fix.
 func (self *tmplChecksChecker) RegressionFailures(ctx context.Context, base, candidate map[string]string) (map[string]bool, error) {
+	if self.host.witness != nil {
+		return self.host.witness(ctx, self, base, candidate)
+	}
+	// no test here failed before a fix
 	return map[string]bool{}, ctx.Err()
 }
 
 func (self *tmplChecksChecker) FinishEvidence(ctx context.Context, base, candidate map[string]string) (sidecar.ProgramTemplateFinishEvidence, error) {
+	if self.host.finish != nil {
+		return self.host.finish(ctx, self, base, candidate)
+	}
 	return sidecar.ProgramTemplateFinishEvidence{}, ctx.Err()
 }
 

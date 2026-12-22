@@ -299,14 +299,10 @@ func (self *computeEnclaveWorld) installation() *computeservice.ComputeEnclaveIn
 	}
 }
 
-// Places the world's own callers. A broker that cannot place a caller launches nothing, and this process has no geo
-// database.
+// Places the world's own callers, which reach the ingress over loopback. A broker that cannot place a caller launches
+// nothing, and this process has no geo database.
 func (self *computeEnclaveWorld) callerRegion() computeservice.ComputeRegionLookup {
-	proxy, err := netip.ParseAddrPort(self.t3.Api().Settings().RemoteAddr)
-	if err != nil {
-		self.t.Errorf("the address the world's callers come from: %v", err)
-	}
-	return directFixtureRegion{address: proxy.Addr()}
+	return directFixtureRegion{address: netip.AddrFrom4([4]byte{127, 0, 0, 1})}
 }
 
 // Points a device or a guest at the broker, polling a launch often enough for a test.
