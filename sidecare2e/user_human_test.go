@@ -1350,8 +1350,10 @@ func TestE2eUserHuman10Service(t *testing.T) {
 		if err := laptopReader.Sync(ctx, dana.vaultId); err != nil {
 			t.Fatalf("sync the runs to the laptop: %v", err)
 		}
+		// each run's model calls, the one that wrote its plan among them
+		modelCalls := []int{len(calls) + 1, len(next.calls()) + 1}
 		for index, run := range []*userHumanAgent{agent, next} {
-			view, rebuilt := userBot4Rebuild(ctx, t, dana.reader, dana.vaultId, userHumanRunId(run), phoneId, computetest.ScriptedModelDefaultName, len(run.calls()))
+			view, rebuilt := userBot4Rebuild(ctx, t, dana.reader, dana.vaultId, userHumanRunId(run), phoneId, computetest.ScriptedModelDefaultName, modelCalls[index])
 			transcript := strings.Builder{}
 			for _, call := range rebuilt {
 				for _, message := range call.Request.Messages {
