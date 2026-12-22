@@ -347,6 +347,8 @@ func (self *MailDnsJob) check(ctx context.Context, networkId server.Id, root str
 			if target.stored == nil {
 				finding.State = "missing"
 			}
+		case target.absent != "":
+			finding = MailDnsObservation{State: "by_design", Reason: target.absent}
 		case target.Type == "TLSA" && target.Want == "":
 			finding = MailDnsObservation{State: "by_design", Reason: "no_receiver"}
 		case target.Kind == "custom" && target.Type == "TXT" && target.Want == "":
