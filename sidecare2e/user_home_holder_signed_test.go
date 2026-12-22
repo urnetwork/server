@@ -32,10 +32,7 @@ import (
 // Sam moves two retained revisions to the NAS, returns after a listener
 // outage, and admits a tablet that verifies the same history on the same disk.
 func TestE2eUserHome3(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("the private holder scenario requires a namespace with only loopback up")
-	}
+	requireLoopbackOnly(t, "the private holder scenario")
 	const (
 		afterPhoneCache      = "after the phone caches revision one"
 		afterPlacementReplay = "after the laptop retries placement"

@@ -14,7 +14,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"io"
-	"net"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -29,10 +28,7 @@ import (
 
 // A returning publisher reads the editor's signed history and serves the exact newest revision over HTTPS.
 func TestE2eUserWeb3(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("the hosted blog fixture requires a network namespace with only loopback up")
-	}
+	requireLoopbackOnly(t, "the hosted blog fixture")
 	qualification := readUserWeb3Qualification(t)
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
