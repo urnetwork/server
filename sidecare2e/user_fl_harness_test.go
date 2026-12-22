@@ -205,6 +205,7 @@ func newUserFlLaptop(t testing.TB, ctx context.Context, executable string, devic
 	daemon, err := sidecar.NewDaemon(ctx, &sidecar.DaemonSettings{
 		Instance: userFlInstance, Home: home, StateDirectory: state, Version: sidecar.Version,
 		SocketPath: filepath.Join(directory, "ur", userFlInstance+".sock"), Local: device.settings.LocalSettings,
+		LabelRoot: device.settings.UserRoot,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -264,7 +265,7 @@ func newUserFlLaptop(t testing.TB, ctx context.Context, executable string, devic
 	methods = append(methods, &sidecar.DaemonMethod{Name: "status", Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
 		return map[string]string{"instance": userFlInstance, "version": sidecar.Version}, nil
 	}}, &sidecar.DaemonMethod{Name: "status.context", Handler: func(ctx context.Context, _ *sidecar.DaemonCall) (any, error) {
-		return map[string][]string{"lines": server.ReadRefusals(ctx, networkId)}, nil
+		return map[string][]string{"lines": append(server.ReadRefusals(ctx, networkId), server.AttachedRefusals()...)}, nil
 	}})
 	if router != nil {
 		hosts := &gatewaySessionNetwork{Sidecar: running, router: router}
