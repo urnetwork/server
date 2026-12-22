@@ -33,6 +33,11 @@ package controller
 //	               granted by its one-label hosts, and a Team scope's device
 //	               by its own scope's hosts alone (TLS-M6-03), so a device
 //	               granted only on a scope host holds no network set
+//	program share  §13.9's program hosts take no grant: a member's own scope's
+//	               device that may serve their shares there, by the gates' own
+//	               evidence (AclGateSnapshot.ProgramShareEvidence), is granted
+//	               the scope's pair in a network verified and not suspended.
+//	               The pair opens no listener by itself
 //	identifier set sidecar.TlsIdentifierSet over certs.yml's root, the
 //	               network's label and its live aliases
 //	               (model.GetNetworkTlsCertNames), the set POST /dns/key-record
@@ -41,6 +46,11 @@ package controller
 //	               scope's pair alone, and a member scope's only for its
 //	               member's consented devices (owner decisions 40, 58, 126),
 //	               the scope read from the signed ownership rows by ScopeOf.
+//
+// On Community, whose log a local store holds, no projection speaks for the
+// caller (D-TLS-16; owner decision 816): any sidecar client of a network with
+// §21.7's network_verified, whose standing is no suspension, orders for its
+// network's set, under the identity key sidecar_identity holds of it.
 //
 // Anything the projection, §21's standing or Postgres cannot answer is an
 // error, which the route answers 503: a network whose state the cache has not
@@ -67,6 +77,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/certsservice"
 	"github.com/urnetwork/sidecar/protocol"
@@ -161,6 +172,29 @@ type TlsCertsInstallDeps struct {
 	// the network's verified state, false for a network-level device
 	// (TLS-M6-03). nil reads the signed ownership rows.
 	ScopeOf func(snapshot *sidecar.AclGateSnapshot, sidecarId sidecar.Id) (sidecar.AclScope, bool)
+	// Whether a local store holds the network's log, and then the identity key
+	// of its sidecar client principal, nil for none that is active. nil:
+	// model.NetworkLogLocal and sidecar_identity.
+	LocalDevice func(ctx context.Context, principal *sidecar.Principal) (local bool, identityPublicKey []byte, err error)
+}
+
+// The network's own rows, since api holds no log of a Community network.
+func tlsCertLocalDevice(ctx context.Context, principal *sidecar.Principal) (local bool, identityPublicKey []byte, returnErr error) {
+	if r := server.HandleError(func() {
+		networkId := server.Id(principal.NetworkId)
+		local, _, returnErr = model.NetworkLogLocal(ctx, networkId)
+		if returnErr != nil || !local {
+			return
+		}
+		identity := model.GetSidecarIdentityByClient(ctx, networkId, server.Id(principal.ClientId))
+		if identity != nil && identity.NetworkId == networkId && identity.SidecarId == server.Id(*principal.SidecarId) &&
+			identity.Status == model.SidecarIdentityStatusActive {
+			identityPublicKey = identity.IdentityPublicKey
+		}
+	}); r != nil {
+		return false, nil, fmt.Errorf("the network's sidecars: %v", r)
+	}
+	return local, identityPublicKey, returnErr
 }
 
 // The same signed ownership projection used by the device when it chooses its requested SANs.
@@ -317,14 +351,19 @@ func buildTlsCerts(ctx context.Context, deps *TlsCertsInstallDeps, settings *Tls
 	if scopeOf == nil {
 		scopeOf = tlsCertScopeOf
 	}
+	localDevice := deps.LocalDevice
+	if localDevice == nil {
+		localDevice = tlsCertLocalDevice
+	}
 	source := &tlsCertSubjectSource{
-		root:     config.Settings.RootDomain,
-		states:   gate.States,
-		view:     sidecar.NewAclGateView(gate.States, gate.Abuse, nil),
-		abuse:    gate.Abuse,
-		names:    names,
-		scopeOf:  scopeOf,
-		settings: settings,
+		root:        config.Settings.RootDomain,
+		states:      gate.States,
+		view:        sidecar.NewAclGateView(gate.States, gate.Abuse, nil),
+		abuse:       gate.Abuse,
+		names:       names,
+		scopeOf:     scopeOf,
+		localDevice: localDevice,
+		settings:    settings,
 	}
 	installed := &TlsCertsDeps{
 		Service:       service,
@@ -420,10 +459,12 @@ type tlsCertSubjectSource struct {
 	states TlsCertsGateStates
 	view   *sidecar.AclGateView
 	// asked at an order's start so a standing not loaded is on its way; may be nil
-	abuse    sidecar.AbuseGate
-	names    func(ctx context.Context, networkId sidecar.Id, root string, allocate bool) (label string, aliases []string, err error)
-	scopeOf  func(snapshot *sidecar.AclGateSnapshot, sidecarId sidecar.Id) (sidecar.AclScope, bool)
-	settings *TlsCertsInstallSettings
+	abuse   sidecar.AbuseGate
+	names   func(ctx context.Context, networkId sidecar.Id, root string, allocate bool) (label string, aliases []string, err error)
+	scopeOf func(snapshot *sidecar.AclGateSnapshot, sidecarId sidecar.Id) (sidecar.AclScope, bool)
+	// TlsCertsInstallDeps.LocalDevice
+	localDevice func(ctx context.Context, principal *sidecar.Principal) (local bool, identityPublicKey []byte, err error)
+	settings    *TlsCertsInstallSettings
 }
 
 // The ordering desktop can differ from the submitting device. Read fresh
@@ -453,11 +494,18 @@ func (self *tlsCertSubjectSource) subject(ctx context.Context, principal *sideca
 		// a standing not loaded starts loading while the state is read
 		self.abuse.Standing(principal.NetworkId)
 	}
+	local, identityPublicKey, err := self.localDevice(ctx, principal)
+	if err != nil {
+		return nil, fmt.Errorf("%w: who holds the network's log: %w", ErrTlsCertSubjectUnavailable, err)
+	}
+	if local {
+		return self.localSubject(ctx, networkId, identityPublicKey)
+	}
 	snapshot, err := self.state(ctx, networkId)
 	if err != nil {
 		return nil, err
 	}
-	identityPublicKey := tlsCertIdentityKey(snapshot, sidecarId)
+	identityPublicKey = tlsCertIdentityKey(snapshot, sidecarId)
 	if identityPublicKey == nil {
 		// no sidecar of the network the projection admits now: granted nothing
 		return &TlsCertSubject{}, nil
@@ -472,9 +520,41 @@ func (self *tlsCertSubjectSource) subject(ctx context.Context, principal *sideca
 	if err != nil {
 		return nil, err
 	}
+	if !granted && scoped {
+		if granted, err = self.sharesPrograms(snapshot, networkId, sidecarId, scope, now); err != nil {
+			return nil, err
+		}
+	}
 	if !granted {
 		return &TlsCertSubject{IdentityPublicKey: identityPublicKey}, nil
 	}
+	return self.grantedSubject(ctx, networkId, identityPublicKey, scope, scoped)
+}
+
+// The subject of a sidecar client of a network whose log a local store holds
+// (the file header's Community row): its network's whole set, there being no
+// grant and no Team scope to read.
+func (self *tlsCertSubjectSource) localSubject(ctx context.Context, networkId sidecar.Id, identityPublicKey []byte) (*TlsCertSubject, error) {
+	if len(identityPublicKey) == 0 {
+		return &TlsCertSubject{}, nil
+	}
+	if self.abuse == nil {
+		return nil, fmt.Errorf("%w: the network's standing is not loaded", ErrTlsCertSubjectUnavailable)
+	}
+	standing, standingLoaded := self.abuse.Standing(connect.Id(networkId))
+	verified, verifiedLoaded := self.abuse.Verified(connect.Id(networkId))
+	if !standingLoaded || !verifiedLoaded {
+		return nil, fmt.Errorf("%w: the network's standing is not loaded", ErrTlsCertSubjectUnavailable)
+	}
+	if !verified || !standing.Known() || standing == sidecar.AbuseStandingSuspended {
+		return &TlsCertSubject{IdentityPublicKey: identityPublicKey}, nil
+	}
+	return self.grantedSubject(ctx, networkId, identityPublicKey, sidecar.AclScope{}, false)
+}
+
+// The subject of a granted sidecar: §13.8's set for it, a network with no label
+// taking one.
+func (self *tlsCertSubjectSource) grantedSubject(ctx context.Context, networkId sidecar.Id, identityPublicKey []byte, scope sidecar.AclScope, scoped bool) (*TlsCertSubject, error) {
 	label, aliases, err := self.names(ctx, networkId, self.root, true)
 	if err != nil {
 		return nil, fmt.Errorf("%w: the network's names: %w", ErrTlsCertSubjectUnavailable, err)
@@ -572,6 +652,29 @@ func tlsCertIdentityKey(snapshot *sidecar.AclGateSnapshot, sidecarId sidecar.Id)
 		}
 	}
 	return nil
+}
+
+// Whether the sidecar may serve its member's program shares under the scope at
+// now (the file header's program share row): the gates' own evidence for the
+// host, and §13.9's verified network in good standing.
+func (self *tlsCertSubjectSource) sharesPrograms(snapshot *sidecar.AclGateSnapshot, networkId sidecar.Id, sidecarId sidecar.Id, scope sidecar.AclScope, now time.Time) (bool, error) {
+	evidence := snapshot.ProgramShareEvidence(networkId, sidecarId, now)
+	if evidence == nil || evidence.Scope != scope {
+		return false, nil
+	}
+	label, err := sidecar.ProgramCommunityShareHost(evidence.Member, sidecar.StorageStoreRef{Mode: sidecar.StorageModeHosted}, nil)
+	if err != nil || !evidence.Holds(label+"."+scope.Label) {
+		return false, nil
+	}
+	if self.abuse == nil {
+		return false, fmt.Errorf("%w: the network's standing is not loaded", ErrTlsCertSubjectUnavailable)
+	}
+	standing, standingLoaded := self.abuse.Standing(connect.Id(networkId))
+	verified, verifiedLoaded := self.abuse.Verified(connect.Id(networkId))
+	if !standingLoaded || !verifiedLoaded {
+		return false, fmt.Errorf("%w: the network's standing is not loaded", ErrTlsCertSubjectUnavailable)
+	}
+	return verified && standing.Known() && standing != sidecar.AbuseStandingSuspended, nil
 }
 
 // Whether the gate holds an active smtp/ or tls/ grant of the network for the

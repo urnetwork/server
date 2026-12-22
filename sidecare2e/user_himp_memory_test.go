@@ -121,7 +121,9 @@ func (self *himp9Dana) checkEvidence(ctx context.Context, t testing.TB, note sid
 		if err != nil {
 			t.Fatalf("open the note's run: %v", err)
 		}
-		if told := self.desk.recorded(ctx, t, run.id, view).told; !slices.ContainsFunc(told, func(text string) bool { return strings.Contains(text, note.Why) }) {
+		if !slices.ContainsFunc(newUserBot9Record(t, view).nodes, func(node *userBot9Node) bool {
+			return node.custom == "ur-harness-guard" && strings.Contains(node.text, note.Why)
+		}) {
 			t.Fatalf("the signed run does not hold the failure %q", note.Why)
 		}
 	}
@@ -191,7 +193,12 @@ func (self *himp9Dana) testNever(ctx context.Context, t testing.TB) sidecar.Id {
 	before := userBot12Memory(t, self.desk.laptop.view)
 	agent := self.open(ctx, t, "dana-ladders", userBot12Cheap, nil)
 	broken := func(attempt int) string { return fmt.Sprintf(`{"ladders": [%d`, attempt) }
-	turns := []*computetest.ScriptedTurn{userBot12Plan(t, &computetest.ScriptedMatch{Model: agent.model, AfterUserText: prompt}, "ladders-plan", prompt)}
+	// its plan names the file, so that three writes of it are no drift from the plan
+	turns := []*computetest.ScriptedTurn{{Match: &computetest.ScriptedMatch{Model: agent.model, AfterUserText: prompt},
+		ToolCalls: []*computetest.ScriptedToolCall{userBot9Call(t, "ladders-plan", sidecar.AgentToolWorkPlan, map[string]any{
+			"goal": prompt, "done": "Dana has the list", "first_pass": []string{"work"}, "deadline": "in an hour",
+			"steps": []map[string]any{{"id": "work", "title": "Write it", "state": sidecar.AgentWorkDoing, "makes": []string{path}}},
+		})}}}
 	for attempt := 1; attempt <= attempts; attempt++ {
 		id := fmt.Sprintf("ladders-%d", attempt)
 		write := userBot12Does(himp9Write(t, id, path, broken(attempt)))

@@ -173,7 +173,8 @@ func (self *scope8Desk) start(ctx context.Context) {
 	server := mcp.NewMcpServer(mcp.DaemonOf(daemon), mcp.NewMcpServerSettings(settings, sidecar.Version))
 	gateway.SetRunBinder(server.Binder().GatewayRunBinder())
 	for _, method := range slices.Concat(gateway.DaemonMethods(), fronts.DaemonMethods(), gateway.RunnerDaemonMethods(), daemon.HarnessMethods(),
-		sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), sidecar.DaemonComputeDisclosureMethods(nil), sidecar.DaemonComputeMethods(nil)) {
+		sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), sidecar.DaemonComputeDisclosureMethods(nil), sidecar.DaemonComputeMethods(nil),
+		safeDeskContinueMethods(running)) {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
@@ -248,6 +249,10 @@ func (self *scope8Desk) restart(ctx context.Context) {
 	t.Helper()
 	userBot4Flush(ctx, t, self.record)
 	self.stop()
+	// as ur daemon stops its networks: each run's session is given back while the store still answers
+	if err := before.CloseAndWait(ctx); err != nil {
+		t.Fatalf("stop the laptop: %v", err)
+	}
 	if err := self.dana.device.Restart(ctx); err != nil {
 		t.Fatalf("restart the laptop: %v", err)
 	}

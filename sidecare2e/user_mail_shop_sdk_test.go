@@ -26,8 +26,9 @@ import (
 // The hosted shop checkout includes the native burner flow and the enrolled
 // SDK phone's vault and order search.
 func TestE2eUserMail2(t *testing.T) {
-	if variant := os.Getenv("SIDECAR_E2E_VARIANT"); variant != "" && variant != "hosted" {
-		t.Skipf("the MAIL-2 %s fixture is pending", variant)
+	if os.Getenv("SIDECAR_E2E_VARIANT") == "store" {
+		runUserMail2Store(t)
+		return
 	}
 	stock := readUserMail2StockRun(t)
 	if stock != nil {

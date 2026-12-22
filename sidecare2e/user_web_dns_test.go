@@ -60,6 +60,7 @@ func TestE2eUserWeb6HostedSignedRecords(t *testing.T) {
 // Writes and verifies native records, orders the publisher's certificate and optionally follows DNS to its listener.
 func userWebDnsSignedRecords(t *testing.T, verifyDeployment bool, qualification *userWeb6Qualification) {
 	t.Helper()
+	closing := newCaseClose(t, "WEB-6", defaultPebbleCaseCloseSettings("WEB-6"))
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		const limit = 3
 		settings := defaultDnsCertsSettings()
@@ -69,9 +70,11 @@ func userWebDnsSignedRecords(t *testing.T, verifyDeployment bool, qualification 
 		worldSettings := DefaultWorldSettings()
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockTlsedge}
 		worldSettings.ProSidecarLimits[model.DnsEntriesLimitKey] = limit
+		closing.join(worldSettings)
 		stack := newDnsCertsStackForWorld(t, settings, worldSettings)
 		world := stack.World
 		defer world.Close()
+		web6ExpectCredentials(t, world)
 		ctx, cancel := world.StepContext(t.Context(), settings.PhaseTimeout)
 		defer cancel()
 
@@ -89,9 +92,13 @@ func userWebDnsSignedRecords(t *testing.T, verifyDeployment bool, qualification 
 			t.Fatal(err)
 		}
 		grants := worldAclPolicy(settings.DnsAclGrant, settings.TlsAclGrant(time.Now().Add(settings.TlsGrantLife)))
-		if _, err := world.SaveAclPolicy(ctx, network, owner, grants); err != nil {
+		if err := web6SavePolicy(ctx, world, closing, network, grants); err != nil {
 			world.FailProgress(t, "save the DNS and TLS grants", err, nil)
 		}
+		console := "Bearer " + session.NewByJwt(network.NetworkId, network.OwnerUserId, network.Name, false, false).Testing_Sign()
+		closing.Effects().Read(web6RecordEffect, func(ctx context.Context) ([]string, error) {
+			return web6WrittenRecords(ctx, world, console)
+		})
 
 		zone := userWebDnsZone(t, ctx, world, network)
 		apex := dns.CanonicalName(zone.Apex())
@@ -108,6 +115,8 @@ func userWebDnsSignedRecords(t *testing.T, verifyDeployment bool, qualification 
 		}
 		if verifyDeployment {
 			before = userWebDnsOwnerAddress(t, ctx, stack, network, zone, before)
+			closing.Effects().Did(web6RecordEffect, web6RecordKey(address.Name, address.Type))
+			closing.Effects().Undid(web6RecordEffect, web6RecordKey(address.Name, address.Type))
 		}
 
 		const ttl = 120
@@ -167,11 +176,22 @@ func userWebDnsSignedRecords(t *testing.T, verifyDeployment bool, qualification 
 		}
 		afterWrites := userWebDnsAwaitSerial(t, ctx, world, stack.Keys, max(versions[0], versions[1]), afterMx, settings.Dns)
 		userWebDnsReadRecords(t, ctx, world, stack.Keys, wireRecords, settings.Dns)
+		for _, record := range records {
+			closing.Effects().Did(web6RecordEffect, web6RecordKey(record.Name, record.Type))
+		}
 
 		overflow := &sidecar.DnsRecordUpsert{Name: "overflow." + apex, Type: "TXT", Values: []string{"one too many"}}
-		if _, err := world.SetDnsRecord(ctx, owner, overflow, settings.Dns); !controlPlaneDnsRefusedFull(err, limit) {
+		_, err = world.SetDnsRecord(ctx, owner, overflow, settings.Dns)
+		if !controlPlaneDnsRefusedFull(err, limit) || !errors.As(err, &apiErr) {
 			t.Fatalf("adding a fourth user RRset to the Pro limit of %d returned %v", limit, err)
 		}
+		closing.Effects().Refused(web6RecordEffect, web6RecordKey(overflow.Name, overflow.Type))
+		refusal, err := json.Marshal(apiErr.Refusal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		closing.Screens().Showed(network.Name+"'s desktop", "refused record", string(refusal))
+		closing.Screens().Says(network.Name+"'s desktop", "refused record", model.DnsEntriesLimitKey, fmt.Sprintf(`"limit":%d,"used":%d`, limit, limit))
 		afterQuota := userWebDnsZone(t, ctx, world, network)
 		if afterQuota.EntryCount != limit || afterQuota.EntryLimit != limit ||
 			afterQuota.Version != max(versions[0], versions[1]) || len(afterQuota.RecordSets) <= limit {
@@ -236,6 +256,17 @@ func userWebDnsSignedRecords(t *testing.T, verifyDeployment bool, qualification 
 		}
 		t.Logf("validated authoritative serials %d, %d, %d, %d, %d and %d user RRsets at the Pro limit",
 			before, afterMx, afterWrites, afterRestart, afterCert, limit)
+
+		closing.Screens().Reads(network.Name+"'s console", "zone", func(ctx context.Context) (string, error) {
+			_, shown, err := web6ConsoleZone(ctx, world, console)
+			return shown, err
+		})
+		closing.Screens().Says(network.Name+"'s console", "zone", "mx.remote.example.", "zone note", "chat.remote.example.")
+		web6Ledger(closing, 1, network)
+		closing.authorityRecord(network.Name+"'s network", owner.Follower().Client(), map[sidecar.Id]string{
+			owner.Sidecar().Identity().SidecarId: "first device", network.Clients[1].Sidecar().Identity().SidecarId: "second device",
+		}).Holds("sidecar_admit", "by first device")
+		closing.finish(ctx, t)
 	})
 }
 
@@ -524,11 +555,26 @@ func userWebDnsReadRecords(t testing.TB, ctx context.Context, world *World, keys
 	}
 }
 
-// Checks the RFC 9824 denial independently of the signing edge by verifying the two
-// authority RRsets and requiring a single-name proof. A wildcard may answer another type.
+// The TTL of a zone's own mail policy records, its wildcard's TXT among them (§15.9.1).
+const userWebDnsPolicyTtl = 3600
+
+// What the zone answers at a name nobody set (§15.9.1's set): the wildcard's TXT, signed, which says of every such name
+// alike that it sends no mail, and for a type the wildcard does not hold the compact denial. So nothing a person wrote
+// or asked for there is answered.
 func userWebDnsCheckDenial(t testing.TB, ctx context.Context, world *World, keys *dnsCertsZoneKeys, name string, settings *WorldDnsSettings) {
 	t.Helper()
-	answer, err := world.DnsQuery(ctx, name, dns.TypeTXT, settings)
+	userWebDnsReadRecords(t, ctx, world, keys, []dns.RR{&dns.TXT{
+		Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: userWebDnsPolicyTtl},
+		Txt: []string{"v=spf1 -all"},
+	}}, settings)
+	userWebDnsCheckNoData(t, ctx, world, keys, name, dns.TypeSRV, settings)
+}
+
+// Checks the RFC 9824 denial of rrType at name independently of the signing edge by verifying the two
+// authority RRsets and requiring a single-name proof. A wildcard may answer another type.
+func userWebDnsCheckNoData(t testing.TB, ctx context.Context, world *World, keys *dnsCertsZoneKeys, name string, rrType uint16, settings *WorldDnsSettings) {
+	t.Helper()
+	answer, err := world.DnsQuery(ctx, name, rrType, settings)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -549,7 +595,7 @@ func userWebDnsCheckDenial(t testing.TB, ctx context.Context, world *World, keys
 		}
 	}
 	if nsec == nil || nsec.Hdr.Name != name || nsec.NextDomain != "\\000."+name ||
-		slices.Contains(nsec.TypeBitMap, dns.TypeTXT) || slices.Contains(nsec.TypeBitMap, dns.TypeCNAME) {
+		slices.Contains(nsec.TypeBitMap, rrType) || slices.Contains(nsec.TypeBitMap, dns.TypeCNAME) {
 		t.Fatalf("the denial for %s was not a single-name proof: %v", name, nsec)
 	}
 	for _, rr := range answer.Ns {
@@ -592,12 +638,15 @@ func TestE2eUserWeb6HostedApprovedDeleteRetry(t *testing.T) {
 // Applies and deletes a TXT record through the agent's typed tools and Dana's signed approvals.
 func userWebDnsMcpApproval(t *testing.T, qualification *userWeb6Qualification, probeOfflineDelete bool) {
 	t.Helper()
+	closing := newCaseClose(t, "WEB-6", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
 			settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockDns, WorldBlockDnsedge}
+			closing.join(settings)
 		})
 		defer world.Close()
 		defer space.Close()
+		web6ExpectCredentials(t, world)
 		ctx, cancel := world.StepContext(t.Context(), 3*time.Minute)
 		defer cancel()
 		dnsSettings := DefaultWorldDnsSettings()
@@ -616,7 +665,7 @@ func userWebDnsMcpApproval(t *testing.T, qualification *userWeb6Qualification, p
 			"src":["autogroup:member"],"dst":["dns:proposal"],"allow":["publish"],"audience":"public","app_mode":"raw"
 		}]}`
 		requester := network.Owner()
-		if _, err := world.SaveAclPolicy(ctx, network, requester, policy); err != nil {
+		if err := web6SavePolicy(ctx, world, closing, network, policy); err != nil {
 			world.FailProgress(t, "save the DNS read grant and device approval policy", err, nil)
 		}
 		phone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
@@ -707,7 +756,10 @@ func userWebDnsMcpApproval(t *testing.T, qualification *userWeb6Qualification, p
 			if err := requestRecord.Flush(ctx); err != nil {
 				t.Fatalf("publish the real MCP request in Dana's vault: %v", err)
 			}
-			userWebDnsApprove(t, ctx, approvals, approveRecord, vault, approvalId, tool, name, expectedValue)
+			asked := userWebDnsApprove(t, ctx, approvals, approveRecord, vault, approvalId, tool, name, expectedValue)
+			closing.Screens().Showed("phone", tool+" request", asked)
+			closing.Screens().Says("phone", tool+" request", name, expectedValue)
+			closing.Effects().Did(web6AgentEffect, tool)
 			if err := approveRecord.Flush(ctx); err != nil {
 				t.Fatalf("publish Dana's signed decision: %v", err)
 			}
@@ -855,6 +907,28 @@ func userWebDnsMcpApproval(t *testing.T, qualification *userWeb6Qualification, p
 			})
 		}
 		t.Logf("one confirmed DNS set and one confirmed delete committed at %d and %d", setVersion, deleted)
+
+		closing.Effects().Read(web6AgentEffect, func(ctx context.Context) ([]string, error) {
+			return web6AgentChanges(ctx, keys.root, zone.Version, name, dns.TypeTXT)
+		})
+		web6Ledger(closing, 0, network)
+		requesterId := requester.Sidecar().Identity().SidecarId
+		log := closing.authorityRecord(network.Name+"'s network", requester.Follower().Client(), map[sidecar.Id]string{
+			requesterId: "desktop", identity.SidecarId: "phone",
+		})
+		log.Holds("sidecar_admit", "by desktop")
+		log.Holds("repo_create(vault)", "by desktop")
+		held := &web6Vault{
+			record: requestRecord, vaultId: vault, follower: requester.Follower(), requesterId: requesterId, phoneId: identity.SidecarId,
+			name: name, tools: map[sidecar.Id]string{setApproval: "dns_set", deleteApproval: "dns_delete"},
+		}
+		approved := closing.Records().Add("Dana's vault", held.entries)
+		for _, tool := range []string{"dns_set", "dns_delete"} {
+			for _, kind := range []sidecar.RecordKind{sidecar.RecordKindApproval, sidecar.RecordKindApprovalDecision, sidecar.RecordKindApprovalUse} {
+				approved.Holds(kind.String(), tool)
+			}
+		}
+		closing.finish(ctx, t)
 	})
 }
 
@@ -899,8 +973,9 @@ func userWebDnsMcpReply[Out any](t testing.TB, tool, source string, result *mcpc
 	return envelope.Data
 }
 
-// Reads the phone's SDK approval list and checks that the matching request lives in Dana's vault.
-func userWebDnsApprove(t testing.TB, ctx context.Context, approvals *sdk.SidecarApprovals, record *sidecar.SidecarRecord, vault, id sidecar.Id, action, name, value string) {
+// Reads the phone's SDK approval list, checks that the matching request lives in Dana's vault, and says yes to it on the
+// phone. It returns what the phone showed her.
+func userWebDnsApprove(t testing.TB, ctx context.Context, approvals *sdk.SidecarApprovals, record *sidecar.SidecarRecord, vault, id sidecar.Id, action, name, value string) string {
 	t.Helper()
 	pendingCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -939,4 +1014,5 @@ func userWebDnsApprove(t testing.TB, ctx context.Context, approvals *sdk.Sidecar
 	s12SdkResult(ctx, t, "confirm the displayed DNS action", func(callback sdk.SidecarResultCallback) {
 		approvals.Decide(request.ApprovalId, sdk.SidecarDecisionApprove, callback)
 	})
+	return request.Text
 }

@@ -104,7 +104,8 @@ func (self *bwHome) chooseBw9Unsubscribe(ctx context.Context, t testing.TB, list
 	return key, cards[0]
 }
 
-// The effect keys of the messages that wait in Dana's outbox, as the device reads it.
+// The effect keys of the messages that wait in Dana's outbox, as the device reads it. One that a server has taken stays
+// there until its approval's window ends, so that a retry finds it, and waits for nothing.
 func (self *bwApp) bw9Outbox(ctx context.Context, t testing.TB) [][]byte {
 	t.Helper()
 	mailbox, err := self.Mail(ctx, t).SmtpMailbox()
@@ -115,7 +116,15 @@ func (self *bwApp) bw9Outbox(ctx context.Context, t testing.TB) [][]byte {
 	if err != nil {
 		t.Fatalf("the %s reads the outbox: %v", self.Name, err)
 	}
-	return keys
+	return slices.DeleteFunc(keys, func(key []byte) bool {
+		outcomes, err := mailbox.ReadOutcomes(ctx, key)
+		if err != nil && !errors.Is(err, sidecar.ErrSmtpMailboxNotFound) {
+			t.Fatalf("the %s reads a message's outcomes: %v", self.Name, err)
+		}
+		return slices.ContainsFunc(outcomes, func(outcome *sidecar.SmtpDomainOutcome) bool {
+			return outcome.Outcome == sidecar.SmtpOutcomeSent
+		})
+	})
 }
 
 // Waits until the lists' server has taken count messages, and answers the newest.
@@ -477,6 +486,7 @@ func TestE2eUserBw9(t *testing.T) {
 		// The laptop goes off right after Dana's Done and stays off past the reply's time, which is short from here on.
 		prover.ready.Store(false)
 		short.Store(true)
+		bw.restartsBw9(t)
 		phone.Stop(ctx, t)
 		laptop.Stop(ctx, t)
 		laptop.Start(ctx, t)
@@ -525,6 +535,9 @@ func TestE2eUserBw9(t *testing.T) {
 		// Nothing but the two unsubscribes ever left Dana's network.
 		if taken := bw.bw9Taken(); len(taken) != 2 {
 			t.Errorf("the lists' server took %d messages, not 2", len(taken))
+		}
+		for _, taken := range bw.bw9Taken() {
+			bw.draws[sidecar.QuotaMeterSmtp] += int64(len(taken.Message))
 		}
 		bw.closing.Effects().Read("unsubscribe", func(context.Context) ([]string, error) {
 			keys := []string{}

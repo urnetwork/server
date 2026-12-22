@@ -47,7 +47,7 @@ func newNet7Home(ctx context.Context, t testing.TB, world *userVariantWorld, clo
 		fmt.Sprintf(`{ "src": ["autogroup:member"], "dst": ["autogroup:internet"], "via": ["sidecar:%s"], "allow": ["route"] }`, self.exit.Binding.SidecarId),
 	}), self.exit, self.laptop)
 	for _, native := range []*userVariantNative{self.exit, self.laptop} {
-		awaitUserNetListing(ctx, t, native, []string{"(enforcing_document)", "  block      100."})
+		awaitUserNetListing(ctx, t, native, []string{"(enforcing_doc)", "  block      100."})
 	}
 	// The Team's policy names the exit, so Ana's server becomes one by her command alone.
 	words, err := self.exit.run(ctx, "bridge", "expose", "0.0.0.0/0")

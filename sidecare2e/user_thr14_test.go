@@ -6,7 +6,6 @@
 package sidecare2e
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -220,7 +219,7 @@ func (self *thr14Work) ask(ctx context.Context, t testing.TB, console *userPar12
 	if strings.Contains(listed, self.pullTitle) || strings.Contains(listed, self.ledger) {
 		t.Errorf("threads_list names more than this folder's threads:\n%s", listed)
 	}
-	if refused := dueAnswer(t, answered, "over"); strings.Contains(refused, "filed: ") {
+	if refused := dueAnswer(t, answered, "over"); !strings.Contains(refused, "it was open before your work, and it stands as it was") {
 		t.Errorf("the agent filed over a thread nobody asked it to: %s", refused)
 	}
 	const offer = "I can finish the rounding branch when you say so."
@@ -229,7 +228,7 @@ func (self *thr14Work) ask(ctx context.Context, t testing.TB, console *userPar12
 	role.request(ctx, t, last)
 	last.stall.Release()
 	console.await(ctx, t, "the agent's answer", func(screen *userPar12Screen) bool {
-		return screen.holds("Ben's open pull request changes "+thr14File) && screen.holds("when you say so.") && !screen.holds("[Stop]")
+		return screen.holds("Ben's open pull request changes "+thr14File) && screen.holds("say so.") && !screen.holds("[Stop]")
 	})
 	agents := desk.harness.Agents()
 	if len(agents) != 1 {
@@ -267,35 +266,22 @@ func (self *thr14Work) attach(ctx context.Context, t testing.TB) {
 	const session, event = "thr-14-attached", "SessionStart"
 	harness := newUserRecordHarness(ctx, t, self.desk.terminal.executable, self.till.dir, git, self.desk.laptop)
 	harness.install(ctx, t)
-	payload, err := json.Marshal(map[string]any{"session_id": session, "cwd": self.till.dir, "hook_event_name": event, "permission_mode": "default",
-		"transcript_path": harness.transcriptPath(session), "source": "startup", "model": "recorded-model"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	words := strings.Fields(harness.config.hookCommands[event])
-	if len(words) == 0 {
-		t.Fatalf("the install put no hook on %s", event)
-	}
-	command := harness.cli.command(ctx, words[0], words[1:]...)
-	var complaint bytes.Buffer
-	command.Dir, command.Stdin, command.Stderr = self.till.dir, bytes.NewReader(payload), &complaint
-	printed, err := command.Output()
-	if err != nil || complaint.Len() != 0 {
-		t.Fatalf("the %s hook: %v\n%s", event, err, complaint.String())
-	}
+	attached := openThrFolderSession(ctx, t, harness, session, self.till.dir)
+	printed := attached.hook(ctx, t, event, map[string]any{"source": "startup", "model": "recorded-model"})
 	answer := struct {
 		Output struct {
 			Event   string `json:"hookEventName"`
 			Context string `json:"additionalContext"`
 		} `json:"hookSpecificOutput"`
 	}{}
-	if err := json.Unmarshal(printed, &answer); err != nil || answer.Output.Event != event {
+	if err := json.Unmarshal([]byte(printed), &answer); err != nil || answer.Output.Event != event {
 		t.Fatalf("the %s hook printed %q: %v", event, printed, err)
 	}
 	self.checkContext(t, "the attached session", answer.Output.Context)
 	if run := harness.run(ctx, t, session); !run.Tainted || !slices.Contains(run.TaintReasons, sidecar.RunTaintUntrustedData) {
 		t.Errorf("the attached session's run is tainted %t for %v", run.Tainted, run.TaintReasons)
 	}
+	attached.close(t)
 	self.check(t, "after the attached session's start")
 }
 

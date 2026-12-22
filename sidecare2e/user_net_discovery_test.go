@@ -204,7 +204,9 @@ func TestE2eUserNet5(t *testing.T) {
 		defer func() {
 			if t.Failed() {
 				if component := viewerDiscovery.Load(); component != nil {
-					t.Logf("B's view: %+v", component.View())
+					for _, instance := range component.View() {
+						t.Logf("B's view: %+v", instance)
+					}
 				}
 				if wire := viewer.currentWire(); wire != nil {
 					t.Logf("B's routes: %+v", wire.bridge.DiscoveryRoutes())
@@ -534,7 +536,8 @@ func attachUserNet5Discovery(t testing.TB, peer *itBridgeDevice, gatherer itBrid
 			instances := make([]*device.BridgeDiscoveryInstance, 0, len(view))
 			for _, instance := range view {
 				instances = append(instances, &device.BridgeDiscoveryInstance{
-					Name: instance.Name, Service: instance.Service, Subtypes: instance.Subtypes, Port: instance.Port,
+					HostSidecarId: connect.Id(instance.HostSidecarId), Name: instance.Name, Service: instance.Service,
+					Subtypes: instance.Subtypes, Port: instance.Port,
 					Txt: instance.Txt, HostLabel: instance.HostLabel, ClientName: instance.HostName, Ipv4: instance.Address,
 				})
 			}

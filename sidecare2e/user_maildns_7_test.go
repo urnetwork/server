@@ -92,19 +92,27 @@ func TestE2eUserMaildns7(t *testing.T) {
 		if values, _ := maildnsFixRow(ctx, t, samId, wildcard, dns.TypeTXT); !slices.Equal(values, had) {
 			t.Errorf("the repaired record is %q, and was %q", values, had)
 		}
-		fix.awaitServed(ctx, t, wildcard, maildns7Text(had))
+		fix.awaitServed(ctx, t, wildcard, maildnsFixText(had))
 		maildns7CheckEvents(ctx, t, samId, 1, repaired)
 		maildns7CheckEvents(ctx, t, dana.networkId, 0, repaired)
 		records := fix.screen(ctx, t, "phone", phone.app)
 		section := maildnsFixDomain(t, records, sam.domain)
 		repairs := maildnsFixRepairs(section, wildcard, "TXT")
-		if records.ShowPrompt || section.Prompt != "hidden" || len(repairs) != 1 || section.History.Len() != 1 {
-			t.Errorf("after the repair Sam's phone shows prompt %q and %d of %d changes for %s", section.Prompt, len(repairs), section.History.Len(), wildcard)
+		// the check that found the record gone, and its repair, are all that has happened to his records
+		happened := []string{}
+		for index := range section.History.Len() {
+			change := section.History.Get(index)
+			happened = append(happened, change.Action+" "+change.Type+" "+change.Owner)
+		}
+		slices.Sort(happened)
+		if records.ShowPrompt || section.Prompt != "hidden" || len(repairs) != 1 ||
+			!slices.Equal(happened, []string{"check.missing TXT " + dns.Fqdn(wildcard), "repair TXT " + dns.Fqdn(wildcard)}) {
+			t.Errorf("after the repair Sam's phone shows prompt %q and the changes %q", section.Prompt, happened)
 		} else if at := time.UnixMilli(repairs[0].Time); at.Before(repaired.Add(-time.Second)) || at.After(time.Now()) {
 			t.Errorf("the repair is dated %v, not between %v and now", at, repaired)
 		}
 		// what stood there before, nothing, and what the repair wrote
-		if row := maildnsFixRecord(section, wildcard, "TXT"); row == nil || row.FixedBy != "server" || row.Have != "" || row.Want != maildns7Text(had) || row.State != "propagating" {
+		if row := maildnsFixRecord(section, wildcard, "TXT"); row == nil || row.FixedBy != "server" || row.Have != "" || row.Want != maildnsFixText(had) || row.State != "propagating" {
 			t.Errorf("the repaired record reads %+v", row)
 		}
 		if alarms := fix.checkAfter(ctx, t, maildnsFixRetry, samId); len(alarms) != 0 {
@@ -277,7 +285,7 @@ func TestE2eUserMaildns7(t *testing.T) {
 		if values, _ := maildnsFixRow(ctx, t, samId, dmarc, dns.TypeTXT); !slices.Equal(values, had) {
 			t.Errorf("the policy was written again as %q, and was %q", values, had)
 		}
-		fix.awaitServed(ctx, t, dmarc, maildns7Text(had))
+		fix.awaitServed(ctx, t, dmarc, maildnsFixText(had))
 		records = fix.screen(ctx, t, "phone", phone.app)
 		if records.ShowPrompt || len(maildnsFixRepairs(maildnsFixDomain(t, records, sam.domain), dmarc, "TXT")) != 1 {
 			t.Errorf("after the repair Sam's phone shows prompt %t", records.ShowPrompt)
@@ -323,18 +331,11 @@ func maildns7Others(ctx context.Context, t testing.TB, root string) []*maildns7N
 	return others
 }
 
-// A TXT row's text, its strings joined as a resolver joins them.
-func maildns7Text(values []string) string {
-	if len(values) != 1 {
-		return strings.Join(values, "\n")
-	}
-	return strings.ReplaceAll(strings.Trim(values[0], `"`), `" "`, "")
-}
-
+// The text of networkId's TXT row at owner, "" for no row.
 func maildns7TextOf(ctx context.Context, t testing.TB, networkId server.Id, owner string) string {
 	t.Helper()
 	values, _ := maildnsFixRow(ctx, t, networkId, owner, dns.TypeTXT)
-	return maildns7Text(values)
+	return maildnsFixText(values)
 }
 
 func maildns7Version(ctx context.Context, t testing.TB, root string, networkId server.Id) uint64 {

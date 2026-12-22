@@ -20,7 +20,7 @@ import (
 
 // Both retained versions carry the original phone's signature. Recovery gives
 // a distinct second phone the keys to open those same versions from its disk.
-func TestE2eUserHome11(t *testing.T) {
+func TestE2eUserHome11PrivatePhoneSignedHistory(t *testing.T) {
 	runUserHome11PhoneBackup(t, true)
 }
 

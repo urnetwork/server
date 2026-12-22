@@ -10,7 +10,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime/pprof"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -73,8 +75,8 @@ func (self *parStockRun) report(t testing.TB) {
 // Passes one checkpoint of the case. On the checkpoint the seed picks under chaos, EVS stops, a device of hers sees
 // its retryable refusal, during runs, and EVS starts again before the case goes on. An agent's opening and a child's
 // launch first claim the session in the store, so during holds what an open run does by itself: its model calls, its
-// tools and its end.
-func (self *parStockRun) checkpoint(ctx context.Context, t testing.TB, stack *parStack, during func()) {
+// tools and its end. Answers whether EVS was stopped.
+func (self *parStockRun) checkpoint(ctx context.Context, t testing.TB, stack *parStack, during func()) bool {
 	t.Helper()
 	index := 0
 	if self != nil {
@@ -83,7 +85,7 @@ func (self *parStockRun) checkpoint(ctx context.Context, t testing.TB, stack *pa
 	}
 	if self == nil || !self.chaos || self.seed%uint64(self.checkpoints) != uint64(index) {
 		during()
-		return
+		return false
 	}
 	block := stack.world.Block(WorldBlockEvs)
 	runs := block.RunCount()
@@ -102,6 +104,13 @@ func (self *parStockRun) checkpoint(ctx context.Context, t testing.TB, stack *pa
 	if !ok || refusal.Status != http.StatusServiceUnavailable || !refusal.RefusesNothing() || body.Len() != 0 {
 		t.Fatalf("Dana's device did not see EVS's retryable refusal at checkpoint %d: %v", index, err)
 	}
+	began := time.Now()
+	defer func() {
+		// before the case's own cleanup releases what its agents wait for
+		if t.Failed() {
+			t.Logf("with EVS stopped %s after the stretch began, the device waited in:\n%s", time.Since(began).Round(time.Millisecond), parHarnessStacks())
+		}
+	}()
 	during()
 	if _, available := block.Status(); available || block.RunCount() != runs {
 		t.Fatal("the EVS block did not stay stopped through the checkpoint")
@@ -113,6 +122,22 @@ func (self *parStockRun) checkpoint(ctx context.Context, t testing.TB, stack *pa
 		t.Fatal("the EVS block did not start exactly once")
 	}
 	self.cuts++
+	return true
+}
+
+// Where the Harness's goroutines wait, equal stacks counted once, for a failed case's log.
+func parHarnessStacks() string {
+	var profile bytes.Buffer
+	if err := pprof.Lookup("goroutine").WriteTo(&profile, 1); err != nil {
+		return err.Error()
+	}
+	stacks := []string{}
+	for _, stack := range strings.Split(profile.String(), "\n\n") {
+		if strings.Contains(stack, "sidecar.(*harness") || strings.Contains(stack, "sidecar.(*Harness") {
+			stacks = append(stacks, stack)
+		}
+	}
+	return strings.Join(stacks, "\n\n")
 }
 
 // The laptop's clock: real time, plus what the case has advanced it by, so ten minutes of waiting pass in a step
@@ -198,16 +223,35 @@ func (self *parClock) advance(step time.Duration) {
 }
 
 // Gives the laptop's Harness a clock of its own, since the services refuse the proofs of a device whose clock runs ahead.
-// The case moves it in one step, as no real clock moves, so each session's claim, which the step would end, outlasts it.
+// The case moves it in one step, as no real clock moves, and each run's claim outlasts the step (parHoldRuns).
 func parHarnessClock(clock *parClock) func(core *sidecar.SidecarSettings) {
 	return func(core *sidecar.SidecarSettings) {
-		if core.Harness == nil {
-			core.Harness = sidecar.DefaultHarnessSettings()
-		}
 		core.Harness.SetClockForTest(clock)
-		core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = time.Hour, time.Hour
-		core.Harness.SessionClaimRenewAfter = 30 * time.Minute
 	}
+}
+
+// How long Dana's devices hold a run they have claimed: past any case, its outage and any step of its clock.
+const parRunClaim = time.Hour
+
+// Has a device hold its runs through the case. By QD-2094 a run whose claim is not renewed ends at once, and at the
+// release's 30 s between renewals one falls within an outage by chance, which would end the run the case follows.
+func parHoldRuns(core *sidecar.SidecarSettings) {
+	if core.Harness == nil {
+		core.Harness = sidecar.DefaultHarnessSettings()
+	}
+	core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = parRunClaim, parRunClaim
+	core.Harness.SessionClaimRenewAfter = parRunClaim / 2
+}
+
+// Dana's phone app, which holds its runs as her laptop does.
+func openParPhoneApp(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+	t.Helper()
+	app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings, parHoldRuns)
+	if err != nil {
+		t.Fatalf("open the SDK app: %v", err)
+	}
+	hearCaseApp(t, app)
+	return app
 }
 
 // The phone's view of the laptop's Harness: the app in process, over device SSH to the laptop's own endpoint, as PAR-2's

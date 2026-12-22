@@ -17,7 +17,7 @@ const (
 	caseRedisHash = `[0-9a-f]{64}`
 )
 
-// A family whose row says it in words, one the platform writes with no Sidecar on, and one a question is open on. A
+// A family whose row says it in words, and one the platform writes with no Sidecar on. A
 // key outside every pattern and every row is a finding, so a new family is one until someone says what covers it.
 func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	families := []*sidecartest.CaseRedisFamily{}
@@ -27,6 +27,7 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	covered("api-11", "Redis enrollment attempt histories",
 		`network_enroll\.\{(enroll_key_`+caseRedisId+`\}\.(global|address\.`+caseRedisHash+`)|address_`+caseRedisHash+`\}\.address)`)
 	covered("api-11", "{dpop_<client_id>} (proof jti)", `\{dpop_`+caseRedisId+`\}[A-Za-z0-9_-]+`)
+	covered("api-14", "report attempts per caller address hash", `abuse_report\.\{address_`+caseRedisHash+`\}\.address`)
 	covered("connect-1", "the Redis contract-hole projection (existing)",
 		`contract-hole:v2:\{(`+caseRedisId+`:`+caseRedisId+`\}:(count|members|closed|publication|oversized)|refresh\}:ready)`)
 	covered("connect-1", "the Redis contract_create_request record for retries", `contract_create_request:\{`+caseRedisId+`\}:`+caseRedisId)
@@ -51,9 +52,8 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 		`client_reliability_stats\.[0-9]+\.[0-9]+`)
 	earlier("model/network_client_location_model.go: the places providers are in, and the scored providers of each",
 		`location_directory_v2|\{cs_[01]_[a-z]_`+caseRedisId+`_`+caseRedisId+`\}[acfms]_[lg](_[0-9a-z]+)*`)
-	earlier("model/egress_index.go and model/network_client_score_capability.go: the providers a search leaves out, by shard, and "+
-		"those that can do each thing a search asks for",
-		`\{provider_(hard_exclusions(:[0-9]+:[0-9]+)?|capability_(dualstack|tcp)|post_quantum_positive|modern)\}`)
+	earlier("model/network_client_score_capability.go: the providers that can do each thing a search asks for",
+		`\{provider_(capability_(dualstack|tcp)|post_quantum_positive|modern)\}`)
 	earlier("model/search_provider_stats_model.go: how often each provider came up in an hour's searches", `search_provider_match(\.[0-9]+|_periods)`)
 	earlier("model/network_client_resident_model.go: a client's resident", `ncr_`+caseRedisId)
 	earlier("model/subscription_model.go: a network's plan and balances",
@@ -63,7 +63,7 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	earlier("model/peer_model.go and model/provider_intent_model.go: a network's connected peers",
 		`\{np_`+caseRedisId+`\}(connected|connected_provider|connected_proxy|disconnected|eid|meta|(mr|mv|p):.*|pi|pi_exempt|pi_expire|pi_present)`)
 	earlier("session: a network's sessions, each one's row, last use and revocation, and when the next of them is due",
-		`\{ns_`+caseRedisId+`\}([a-z_]+|(s|u|r|op):`+caseRedisId+`)|\{nsi_[0-9]{2}\}(z|r:`+caseRedisId+`)?|\{ca_`+caseRedisId+`\}[hz]|\{rv_`+caseRedisId+`_[0-9]+\}|jwt_network_id_[cu]_`+caseRedisId)
+		`\{ns_`+caseRedisId+`\}((s|u|r|op):`+caseRedisId+`|[a-z_]+)|\{nsi_[0-9]{2}\}(z|r:`+caseRedisId+`)?|\{ca_`+caseRedisId+`\}[hz]|\{rv_`+caseRedisId+`_[0-9]+\}|jwt_network_id_[cu]_`+caseRedisId)
 	earlier("model/client_close_model.go: a client removed, or asked to close its contracts", `\{`+caseRedisId+`\}c_(removed|close)`)
 	earlier("model/provider_liveness_lease.go: when each provider was last heard, and the processes that write it",
 		`\{provider_live(:[0-9]{2}|_writers:2)\}`)
@@ -71,8 +71,9 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	earlier("model/clock_model.go: the bytes the whole platform has carried", `clock\.transfer_byte_count\.block_[0-9]+`)
 	earlier("model/network_create_source_limit.go: networks created from a source network, by its keyed hash, and from an ASN",
 		`\{ncsrc_(`+caseRedisHash+`|asn_[0-9]+)\}w[0-9]+_[0-9]+`)
-	earlier("model/auth_model_attempt.go: the sign-in attempts of an address and an account",
-		`auth_attempt\.\{[a-z]+_`+caseRedisHash+`\}\.[a-z]+`)
+	earlier("model/auth_model_attempt.go and model/auth_address_lookup.go: the sign-in attempts of an address and an account, of "+
+		"each address on an account, and the lookups an account made",
+		`auth_attempt\.\{[a-z]+_(`+caseRedisHash+`|`+caseRedisId+`)\}\.[a-z]+(\.`+caseRedisHash+`)?`)
 	earlier("model/network_client_data_cap_model.go: the bytes each paying client's contracts settled in one half minute, until they "+
 		"are added to its month in Postgres", `client_data_usage\.[0-9]+\.[0-9]+`)
 	earlier("model/onboarding_event_model.go: a day's onboarding counts", `\{ocd_[^}]+\}[0-9]+`)
@@ -83,15 +84,12 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	earlier("ip_ratelimit.go and model/connect_control_limit.go: connections from an address",
 		`\{connect_`+caseRedisHash+`\}(burst_[0-9]+|total_.+)|\{connect_control_limit_[^}]+\}`)
 	earlier("model/connect_move_load.go and its budget: the exchange's load", `\{connect_load\}.*|\{connect_move\}.*`)
-
-	open := func(question string, pattern string) {
-		families = append(families, &sidecartest.CaseRedisFamily{Pattern: regexp.MustCompile(`^` + pattern + `$`), Open: question})
-	}
-	open("router/idempotency_store.go keeps an answer, sealed, under a peppered digest of its caller and key until the key "+
-		"expires; which api row takes the family", `http_idempotency:\{`+caseRedisHash+`\}`)
-	open("model/auth_verify_code_limit.go counts the wrong codes of a sign-up, an address and a network, by id and hash; "+
-		"which api row takes the family", `auth_verify_code\.\{(code|network)_`+caseRedisId+`\}\.[a-z]+|auth_verify_code\.\{[a-z]+_`+caseRedisHash+`\}\.[a-z]+`)
-	open("model/auth_code_domain_limit.go counts the codes sent to a mail domain in a window, by half the domain's SHA-256; "+
-		"which api row takes the family", `\{acdom_[0-9a-f]{32}\}w[0-9]+_[0-9]+`)
+	// the platform's main has each of these three and none of Sidecar
+	earlier("router/idempotency_store.go: an answer, sealed, under a peppered digest of its caller and key until the key expires",
+		`http_idempotency:\{`+caseRedisHash+`\}`)
+	earlier("model/auth_verify_code_limit.go: the wrong codes of a sign-up, an address and a network, by id and hash",
+		`auth_verify_code\.\{(code|network)_`+caseRedisId+`\}\.[a-z]+|auth_verify_code\.\{[a-z]+_`+caseRedisHash+`\}\.[a-z]+`)
+	earlier("model/auth_code_domain_limit.go: the codes sent to a mail domain in a window, by half the domain's SHA-256",
+		`\{acdom_[0-9a-f]{32}\}w[0-9]+_[0-9]+`)
 	return families
 }
