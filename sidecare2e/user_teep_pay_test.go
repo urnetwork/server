@@ -562,6 +562,7 @@ func runUserTeep6(t *testing.T) {
 	}
 	runUserTeeCaseOf(t, "TEEP-6", args, func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
+		plantUserTeepWords(prompt, answer)
 		service := world.seller.service
 		dana := world.addPerson(ctx, "user-teep-6-dana")
 		quote, err := authority.Quote(ctx, userTeeModelId, 0)
