@@ -46,6 +46,9 @@ const (
 	// the direct reviewer's window, whose quarter holds a child's one tool and the skill, and whose whole costs less
 	// than the reserve
 	botHiringDirectWindow = 2000
+	// the lead's day and run budgets, which its children's calls spend too: more than the worst case of the TEE reviewer's
+	// call, the dearest, after what the direct reviewer's cost
+	botHiringBudgetNanoUsd = 4 * directFixtureReserve
 )
 
 // The lead and three children complete the private assignment. Dana's phone
@@ -147,7 +150,7 @@ func testUserBotHiring(t *testing.T, verifyRecord bool, schedule *userBotSchedul
 		lead, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{
 			Name: botHiringLead, Model: computetest.ScriptedModelDefaultName,
 			Tools:  []string{botHiringModelsList, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentPrompt, sidecar.HarnessToolAgentWait, sidecar.HarnessToolAgentStop},
-			Budget: &sidecar.HarnessBudget{Id: budgetId, DayNanoUsd: directFixtureReserve, RunNanoUsd: directFixtureReserve},
+			Budget: &sidecar.HarnessBudget{Id: budgetId, DayNanoUsd: botHiringBudgetNanoUsd, RunNanoUsd: botHiringBudgetNanoUsd},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -650,6 +653,7 @@ func newBotHiringHarness(t testing.TB, running *sidecar.Sidecar, infer *sidecar.
 			Client: running.AgentsClient, Harness: "bot-two-fixture",
 		})},
 		Acks: infer.Acks, Tools: tools, Network: running.HarnessNetworkForTest(),
+		RunBudgets: running.HarnessRunBudgetsForTest(),
 		Observer: func(agentId sidecar.Id, event *sidecar.HarnessEvent) {
 			sources.Observer(agentId, event)
 			trace.observe(event)
