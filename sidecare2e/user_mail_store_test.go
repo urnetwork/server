@@ -332,10 +332,12 @@ func runUserMail2Store(t *testing.T) {
 	if err != nil {
 		t.Skip("requires stock git")
 	}
+	// called within the case, whose close then finds the program gone
+	build := func() string { return buildUserGatewayUr(t) }
 	runUserMailStore(t, &userMailStoreCase{
 		name: "MAIL-2", variant: userVariantStore, points: 4, blocks: []string{WorldBlockMxedge, WorldBlockSockets}, home: &userMailHomeSettings{Receives: true},
 	}, func(ctx context.Context, t testing.TB, closing *caseClose, cut *userMailCut, store *userMailStore) {
-		runUserMail2Category(ctx, t, closing, cut, store.home, buildUserGatewayUr(t), git)
+		runUserMail2Category(ctx, t, closing, cut, store.home, build(), git)
 	})
 }
 
