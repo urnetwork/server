@@ -118,6 +118,11 @@ func runDueHostWorld(t *testing.T, settings *dueHostWorldSettings, run func(test
 		self.clock = sidecartest.NewFakeClock(self.started)
 		stop := self.runClock()
 		defer stop()
+		t.Cleanup(func() {
+			if t.Failed() {
+				t.Logf("how the last links between Dana's devices ended:\n%s", self.links.trail())
+			}
+		})
 
 		hosts := map[string]*dueHost{}
 		names := map[string]string{}
@@ -524,6 +529,24 @@ type dueHostLinks struct {
 	stateLock sync.Mutex
 	endpoints map[sidecar.Id]*dueHostEndpoint
 	bytes     int64
+	// How the last links ended, for a failed case.
+	endings []string
+}
+
+// Keep why a device ended a link another one dialed.
+func (self *dueHostLinks) note(device, caller sidecar.Id, err error) {
+	const kept = 20
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.endings = append(self.endings, fmt.Sprintf("%s from %s: %v", device, caller, err))
+	self.endings = self.endings[max(0, len(self.endings)-kept):]
+}
+
+// How the last links ended, one line each.
+func (self *dueHostLinks) trail() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return strings.Join(self.endings, "\n")
 }
 
 // One device's served address.
@@ -702,7 +725,9 @@ func (self *dueHostLinks) dialFrom(caller sidecar.Id) sidecar.SshDeviceDial {
 				delete(endpoint.conns, server)
 				self.stateLock.Unlock()
 			}()
-			endpoint.served.Serve(context.WithoutCancel(ctx), bound)
+			if err := endpoint.served.Serve(context.WithoutCancel(ctx), bound); err != nil {
+				self.note(device, caller, err)
+			}
 		}()
 		return client, nil
 	}
