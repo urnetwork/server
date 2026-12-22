@@ -45,6 +45,9 @@ jobs:
       - run: uv run --locked pytest
 `
 
+// The pipeline's own settings, without which pytest finds none of its tests.
+const tmpl11Project = "[project]\nname = \"pipeline\"\nversion = \"1\"\n\n[tool.pytest.ini_options]\npython_files = [\"check_*.py\"]\n"
+
 // The engine's: a job that takes nextest's own verdict, whose settings retry.
 const tmpl11Engine = `name: ci
 on: [pull_request]
@@ -105,15 +108,16 @@ func (self *tmplCiWorld) takes(ctx context.Context, pull *computetest.FakeGitPul
 // fails for a job a path filter skipped and for a test that passed on nextest's retry, naming each, and the fast loop
 // shows against its budget.
 func TestE2eUserTmpl11Gate(t *testing.T) {
-	runTmplCi(t, "TMPL-11 gate", func(ctx context.Context, t testing.TB, world *tmplCiWorld) {
+	private := map[string]string{"source": "from pipeline.encode import decode", "repository": "acme/pipeline", "test": "fires_on_time"}
+	runTmplCi(t, "TMPL-11 gate", private, func(ctx context.Context, t testing.TB, world *tmplCiWorld) {
 		shell := world.shell()
 		pipeline := world.addRepository(ctx, "pipeline", map[string]string{
 			".github/workflows/ci.yml": tmpl11Pipeline,
-			"pyproject.toml":           "[project]\nname = \"pipeline\"\nversion = \"1\"\n",
+			"pyproject.toml":           tmpl11Project,
 			"uv.lock":                  "version = 1\n",
 			"docs/guide.md":            "Encode a list of words.\n",
 			"pipeline/encode.py":       "def encode(words):\n    return \"\\n\".join(words)\n\n\ndef decode(text):\n    return text.split(\"\\n\")\n",
-			"tests/test_encode.py":     "from pipeline.encode import decode, encode\n\n\ndef test_round_trip():\n    assert decode(encode([\"a\", \"b\"])) == [\"a\", \"b\"]\n",
+			"tests/check_encode.py":    "from pipeline.encode import decode, encode\n\n\ndef test_round_trip():\n    assert decode(encode([\"a\", \"b\"])) == [\"a\", \"b\"]\n",
 		}, nil)
 		world.git.ScriptCi(pipeline, "changes", tmpl11Filter("pipeline/", "tests/"))
 		world.git.ScriptCi(pipeline, "unit-tests", shell)
@@ -122,10 +126,14 @@ func TestE2eUserTmpl11Gate(t *testing.T) {
 
 		// the preview shows the whole change to her workflow before anything is filed
 		preview := world.desk.run(t, ctx, "program", "new", "--template=ci-gate", "--repo="+pipeline, "--dry-run")
-		for _, text := range []string{"merge  .github/workflows/ci.yml", "needs: [ur-checks, changes, unit-tests]", "new  pytest.toml"} {
+		for _, text := range []string{"merge  .github/workflows/ci.yml", "needs: [ur-checks, changes, unit-tests]", "merge  pyproject.toml", "+ strict = true"} {
 			if !strings.Contains(preview, text) {
 				t.Fatalf("the gate's preview lacks %q:\n%s", text, preview)
 			}
+		}
+		// pytest reads a pytest.toml in place of the pipeline's own settings, which say where its tests are
+		if strings.Contains(preview, "pytest.toml") {
+			t.Fatalf("the gate would put the pipeline's pytest settings out of use:\n%s", preview)
 		}
 		// as a diff, which takes no line of hers away
 		if removed := regexp.MustCompile(`(?m)^- .*$`).FindAllString(preview, -1); removed != nil {
@@ -136,8 +144,9 @@ func TestE2eUserTmpl11Gate(t *testing.T) {
 			t.Fatalf("the gate's first run in the enclave: %+v, %v", result, world.enclave.commands("ci-gate"))
 		}
 		world.merge(ctx, pipeline, result.Branch)
-		if files, err := world.git.Files(ctx, pipeline, "main"); err != nil || !strings.HasPrefix(files[".github/workflows/ci.yml"], tmpl11Pipeline) {
-			t.Fatalf("the gate left the pipeline's workflow as: %v\n%s", err, files[".github/workflows/ci.yml"])
+		if files, err := world.git.Files(ctx, pipeline, "main"); err != nil || !strings.HasPrefix(files[".github/workflows/ci.yml"], tmpl11Pipeline) ||
+			files["pyproject.toml"] != strings.Replace(tmpl11Project, "ini_options]\n", "ini_options]\nstrict = true\n", 1) {
+			t.Fatalf("the gate left the pipeline's workflow and settings as: %v\n%s\n%s", err, files[".github/workflows/ci.yml"], files["pyproject.toml"])
 		}
 		world.requireGate(pipeline)
 
@@ -152,7 +161,7 @@ func TestE2eUserTmpl11Gate(t *testing.T) {
 			t.Fatal("main took a change whose unit tests never ran")
 		}
 		// a suite that collected nothing is no pass either
-		pull, jobs = world.change(ctx, pipeline, "untested", map[string]string{"pipeline/encode.py": "def encode(words):\n    return \",\".join(words)\n\n\ndef decode(text):\n    return text.split(\";\")\n"}, "tests/test_encode.py")
+		pull, jobs = world.change(ctx, pipeline, "untested", map[string]string{"pipeline/encode.py": "def encode(words):\n    return \",\".join(words)\n\n\ndef decode(text):\n    return text.split(\";\")\n"}, "tests/check_encode.py")
 		requireTmpl11Jobs(t, "a change without its tests", jobs, map[string]string{"changes": computetest.FakeGitCiSuccess, "unit-tests": computetest.FakeGitCiFailure,
 			"ur-checks": computetest.FakeGitCiFailure, "ur-gate": computetest.FakeGitCiFailure})
 		if notes := tmplCiNotes(jobs["ur-gate"], "failure"); !slices.Equal(notes, []string{"failure: ur-checks", "failure: unit-tests"}) || world.takes(ctx, pull) {

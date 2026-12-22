@@ -323,9 +323,13 @@ def main():
     elif TOOL == "pytest":
         suite(r"^def test_\w+", ".py", option("--junitxml"))
     elif TOOL == "StrykerJS":
-        # a default no test asks for: its mutant lives
+        # a default no test asks for: its mutant lives. It mutates the lines --mutate names, or the whole repository
+        wanted = [part.rpartition(":") for part in option("--mutate").split(",") if part]
+        wanted = {(name, number) for name, _, lines in wanted for number in range(int(lines.split("-")[0]), int(lines.split("-")[1]) + 1)}
         found, lived = {}, 0
         for name, number, match in matches([(name, lines) for name, lines in sources(".ts") if not name.endswith(".test.ts")], r"(\?\? \d+|return (?!.*\?\? \d))"):
+            if wanted and (name, number) not in wanted:
+                continue
             alive = match[1].startswith("??")
             lived += alive
             found.setdefault(name, {"language": "typescript", "mutants": []})["mutants"].append(
