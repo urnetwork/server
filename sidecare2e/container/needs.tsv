@@ -129,3 +129,5 @@ TestE2eUserUpd13	host-table	store5
 TestE2eUserUpd13	release-ur	store5
 TestE2eUserHome5	host-table	store5
 TestE2eUserHome6	host-table	store5
+TestE2eUserHome5MailWaitsWhileFull	host-table	store5
+TestE2eUserHome7	host-table	store5
