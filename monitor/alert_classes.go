@@ -592,6 +592,7 @@ var alertClassKinds = map[string]alertClassKind{
 	"payment-received-uncredited":                         incidentAlertClass,
 	"payment-refund-unmatched":                            incidentAlertClass,
 	"payment-renewal-orphan":                              incidentAlertClass,
+	"payment-other-renewal-left-on":                       incidentAlertClass,
 	"payment-second-subscription":                         incidentAlertClass,
 	"payment-solana-unfulfilled":                          incidentAlertClass,
 	"payment-webhook-refused":                             incidentAlertClass,

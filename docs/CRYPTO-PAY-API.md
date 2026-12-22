@@ -159,6 +159,8 @@ applied before a taskworker that scans Bitcoin is deployed.
   ```json
   {"market": "solana", "asset": "sol", "term_end_time": "2027-10-20T18:00:00Z", "grace_end_time": "2027-11-19T18:00:00Z"}
   ```
+- `crypto_other_plan`: another plan that renewed when a crypto plan was credited, turned off by the server or for the
+  customer to cancel (its fields are below, with a plan's term). Left out when there is nothing to say.
 
   `term_end_time` = `grace_end_time` − 30 days. Show the renewal notice while `term_end_time <= now <
   grace_end_time`, never before. `asset` is the coin the term was paid with (`usdc_solana`, `sol`, `xmr`, `zec`,
@@ -256,6 +258,23 @@ an earlier coin year, a gift year), and at the payment when there is none, so it
 free grant and the grace after a paid period delay nothing. When the plan it waits for ends early (a refund), the term
 moves up within the hour. `crypto_term` in `/subscription/balance` shows its end at once; `/subscription/details`
 lists it once it starts.
+
+After a plan is credited, the server turns off the renewal of the network's other plans where it can (a card plan or
+trial at the end of its period, Google Play, Gamma). An App Store plan can only be canceled by the customer. The
+balance's `crypto_other_plan` says what became of it:
+
+| field | meaning |
+|---|---|
+| `store` | `stripe`, `apple`, `google` or `gamma` |
+| `trial` | the other plan is a free trial |
+| `renewal_off` | `true`: the server turned its renewal off for this payment. `false`: it still renews, and the customer has to cancel it at `manage_url` |
+| `credit_time` | when the crypto payment was credited; the same for every answer about it, so an app can remember that a notice was closed |
+| `end_time` | when the other plan's paid time or trial ends, and its next charge while it renews |
+| `manage_url` | where the customer manages the other plan |
+
+It is left out before the credit, when no other plan renewed, and when the customer had canceled the other plan
+already. With several plans it names one that still renews first. `renewal_off` `true` is sent for 30 days, `false` for
+as long as the plan renews. A renewal the customer turns on again stays on.
 
 Response `CryptoPaymentIntentResult`:
 

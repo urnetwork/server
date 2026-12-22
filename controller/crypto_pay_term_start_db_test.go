@@ -22,7 +22,7 @@ import (
 const runningPlanTestDay = 24 * time.Hour
 
 // runningPlanWindow records a supporter window of a market as its credit does,
-// the renewal and its Pro marker, paid to paidEnd.
+// the renewal and its Pro marker, paid to paidEnd. Returns its store handle.
 func runningPlanWindow(
 	t testing.TB,
 	ctx context.Context,
@@ -32,7 +32,7 @@ func runningPlanWindow(
 	paidEnd time.Time,
 	grace time.Duration,
 	revenue model.NanoCents,
-) {
+) string {
 	handle := "synthetic-" + market + "-" + server.NewId().String()
 	renewal := &model.SubscriptionRenewal{
 		NetworkId:          networkId,
@@ -56,6 +56,7 @@ func runningPlanWindow(
 		SubsidyNetRevenue: revenue,
 		Pro:               true,
 	})
+	return handle
 }
 
 // The Pro markers of the network over exactly one window.

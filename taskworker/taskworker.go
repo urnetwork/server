@@ -488,6 +488,12 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			controller.RebaseQueuedGiftYears,
 			controller.RebaseQueuedGiftYearsPost,
 		),
+		// after a coin plan's credit: the other plans that renew
+		// (crypto_other_plan.go)
+		task.NewTaskTargetWithPost(
+			controller.TurnOffOtherRenewals,
+			controller.TurnOffOtherRenewalsPost,
+		),
 		task.NewTaskTargetWithPost(
 			controller.SweepStripeDunning,
 			controller.SweepStripeDunningPost,

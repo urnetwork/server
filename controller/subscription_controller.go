@@ -247,6 +247,11 @@ type SubscriptionBalanceResult struct {
 	// ended. Apps show the renewal notice while term_end_time <= now <
 	// grace_end_time, and never before.
 	CryptoTerm *CryptoTerm `json:"crypto_term,omitempty"`
+	// CryptoOtherPlan is another plan that renewed when a coin plan was
+	// credited: turned off by the server, or for the customer to cancel
+	// (crypto_other_plan.go). Omitted when there is nothing to say, and never
+	// there before the credit.
+	CryptoOtherPlan *CryptoOtherPlan `json:"crypto_other_plan,omitempty"`
 
 	// ----- failed renewals (subscription_stripe_dunning.go) -----
 	// PaymentPastDue is set while a store retries a payment that did not go
@@ -1318,6 +1323,7 @@ func playWebhook(
 				}
 				networkId = boundNetworkId
 			}
+			cryptoOtherPlanRenewalChanged(clientSession.Ctx, networkId, model.SubscriptionMarketGoogle, playSubscriptionRenews(sub))
 
 			minExpiryTime := sub.LineItems[0].RequireExpiryTime()
 			for _, item := range sub.LineItems[1:] {
@@ -3785,6 +3791,9 @@ func solanaCreditPlanIntentInTx(
 	)
 	// the term's data: the full Pro grant for the cycle it starts
 	model.GrantProCycleInTx(tx, clientSession.Ctx, *paymentSearchResult.NetworkId)
+	// another plan that renews would charge for days this one pays for
+	// (crypto_other_plan.go)
+	scheduleTurnOffOtherRenewalsInTx(tx, clientSession, *paymentSearchResult.NetworkId, server.NowUtc())
 	// the regional tier and the welcome offer, in the credit's transaction
 	// and before its unlink, which takes the reference off the renewal
 	solanaRecordOnboardingInTx(tx, clientSession.Ctx, paymentSearchResult, startTime)

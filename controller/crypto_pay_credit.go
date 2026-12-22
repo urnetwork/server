@@ -240,6 +240,9 @@ func cryptoCreditIntentInTx(
 		// monthly from there to the term's end (the sweep, which also grants
 		// the first cycle of a term that starts later)
 		model.GrantProCycleInTx(tx, ctx, networkId)
+		// another plan that renews would charge for days this one pays for
+		// (crypto_other_plan.go)
+		scheduleTurnOffOtherRenewalsInTx(tx, clientSession, networkId, now)
 		// the regional tier and the welcome offer, in the credit's
 		// transaction on every path
 		model.SetSubscriptionRenewalPriceTierByTransactionInTx(tx, ctx, networkId, market, transactionId, intent.Tier)

@@ -23203,6 +23203,15 @@ establish:
   to the owner, who decides with the customer which subscription stays and
   whether the other's unused payment goes back. The 24-hour count can persist
   after that, and aging out is not proof of disposition.
+- `payment-other-renewal-left-on` (WARN): a crypto plan was credited beside a
+  plan that renews, and for an hour the server could not read that plan's store
+  or turn its renewal off, so the customer may be charged again. The credit's
+  task records it once per network, day and store, as a `payment_reconciliation_event`
+  with action `other_renewal_left_on`, and goes on trying at least hourly. An
+  App Store plan that only the customer can cancel records nothing. Read the
+  task's log lines for the store's answer (a revoked key, a missing permission,
+  an outage) and repair that. A charge made meanwhile goes to the owner; nothing
+  is refunded by itself. The 24-hour count can persist after the repair.
 - `payment-balance-code-undelivered` (PAGE, from the §1.5 log tail): a paid
   fulfillment durably created a balance code, automatic redemption failed,
   and no email recovery channel exists. Preserve the code and provider ledger;

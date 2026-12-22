@@ -35,6 +35,7 @@ func TestPaymentFailuresClassifiesEveryDurableProblemWithoutIdentifiers(t *testi
 			{"orphan_renewal", "google", "2", "5400", "1200"},
 			{"refund_unmatched", "stripe", "3", "3600", "60"},
 			{"second_subscription", "stripe", "1", "1200", "1200"},
+			{"other_renewal_left_on", "google", "1", "900", "900"},
 			{"solana_unfulfilled", "no_intent", "4", "1800", "120"},
 			{"solana_unfulfilled", "underpaid", "1", "600", "600"},
 		}, nil
@@ -51,6 +52,7 @@ func TestPaymentFailuresClassifiesEveryDurableProblemWithoutIdentifiers(t *testi
 		"payment-credit-unfulfillable",
 		"payment-gift-mismatch",
 		"payment-second-subscription",
+		"payment-other-renewal-left-on",
 	} {
 		alert := requireAlertClass(t, alerts, class)
 		for _, forbidden := range []string{
