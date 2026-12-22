@@ -167,13 +167,17 @@ func (self *userOffComputer) Type(t testing.TB, terminal *computer.Terminal, tex
 	}
 }
 
+// The codes a program moves a terminal's cursor and sets its colours with, pacman and dnf among them.
+var userOffTerminalCode = regexp.MustCompile("\x1b(?:\\[[0-9;?]*[A-Za-z]|\\(B)")
+
+// Waits for the terminal's command to end and answers its screen as the person reads it.
 func (self *userOffComputer) Finish(ctx context.Context, t testing.TB, terminal *computer.Terminal, exit int) string {
 	t.Helper()
 	result, err := terminal.Wait(ctx)
 	if err != nil || result.Exit != exit {
 		t.Fatalf("%s: %v and exit %d, want %d\n%s", self.Name, err, result.Exit, exit, result.Stdout)
 	}
-	return result.Stdout
+	return userOffTerminalCode.ReplaceAllString(result.Stdout, "")
 }
 
 // A session with the computer's daemon, as its own ur has one.

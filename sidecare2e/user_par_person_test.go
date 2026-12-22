@@ -191,8 +191,9 @@ func runUserPar11(ctx context.Context, t testing.TB, rig *userPar11Rig, qualific
 	checkUserPar11Phone(ctx, t, rig.phone, runId, len(first.view.Nodes))
 	qualification.at(t, rig.world, userPar11BeforeSlow)
 
-	rig.link.set(false, userPar11StoreDelay)
+	// opening a session claims it at the store and reads the person's settings there; its turns then need neither
 	secondAgentId, secondRunId := running.newAgent(t, "dana-index", tools)
+	rig.link.set(false, userPar11StoreDelay)
 	if err := running.view.Prompt(secondAgentId, userPar11SecondTask.prompt); err != nil {
 		t.Fatal(err)
 	}

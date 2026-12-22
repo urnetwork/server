@@ -840,6 +840,9 @@ type caseNetwork struct {
 	// every signed statement of its log, as "<type> by <device>", in the log's order, a repo of a kind of its own as
 	// "repo_create(vault) by <device>"
 	statements []string
+	// why its log holds nothing but its genesis, in place of statements: another person's network, which a refused step
+	// must leave as it was
+	unwritten string
 }
 
 // One path a case wrote, by a device that still reads it at the close, with every version the case made, oldest first.
@@ -928,6 +931,9 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 			}
 		}
 		record := self.authorityRecord(name, each.client, each.deviceNames)
+		if each.unwritten != "" {
+			record.HoldsNothing(each.unwritten)
+		}
 		for _, statement := range each.statements {
 			kind, signer, _ := strings.Cut(statement, " ")
 			record.Holds(kind, signer)

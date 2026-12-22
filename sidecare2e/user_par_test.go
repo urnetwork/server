@@ -785,7 +785,9 @@ func TestE2eUserPar13BusySession(t *testing.T) {
 		model.onWork(t, "plan-run", prompt, userParCalls("", &computetest.ScriptedToolCall{Id: "send-run", Name: "harness_run",
 			Arguments: string(userProgramJson(t, map[string]any{"model": copilot.model, "task": task, "read_only": true}))}))
 		model.onResult("send-run", func(result string) *computetest.ScriptedTurn {
-			run, ok := strings.CutPrefix(strings.TrimSpace(result), "run ")
+			// the turn's meter line follows the id
+			first, _, _ := strings.Cut(result, "\n")
+			run, ok := strings.CutPrefix(first, "run ")
 			if !ok {
 				return userParText("The run was not sent: " + result)
 			}
