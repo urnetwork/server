@@ -93,6 +93,7 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 	t.Helper()
 	plans, laptop, phone, server, limit := place.plans, place.laptop, place.phone, place.server, place.limit
 	limit(sidecar.AclComputeModelEgressAny)
+	par15WidenDirect(t, ctx, plans.directComputeWorld)
 	plans.paidLot(ctx, place.networkId, directFixtureFunding)
 	terminal, app := laptop.terminal(t, ctx, executable), phone.app(t, ctx)
 	connectUserPlanChatGpt(t, ctx, plans, terminal, plans.companies.name, "connect")
