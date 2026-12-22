@@ -220,10 +220,7 @@ func runUserTool1(t *testing.T, qualification *userToolQualification) {
 		prompt := "When are the harbor lanterns lit?"
 		desk.script(append(userTool1Turns(t, "first", prompt, "This hasn't happened yet", "I asked to search."),
 			userTool3Told("first", "Search is not on for this network yet."))...)
-		from := desk.events.count()
-		if err := desk.view.Prompt(agent.Id().String(), prompt); err != nil {
-			t.Fatal(err)
-		}
+		from := desk.send(ctx, agent, prompt)
 		next := from
 		asked := desk.events.await(ctx, t, "the app to show the disclosure", &next, func(event *sidecar.HarnessEvent) bool {
 			return event.Type == sidecar.HarnessEventUiRequest
