@@ -1,8 +1,9 @@
 #!/usr/bin/python3 -I
 """Claude Code on a test's computer (UPD-1): one session, open until its input ends. It reads ur's hooks and server from
 its person's own files, starts the server as they name it, and calls one of its tools for each line it is given, or, for a
-line that starts with !, runs the rest of it in its own shell (UPD-10). Every hook it ran and every answer is a line of
-JSON."""
+line that starts with !, runs the rest of it in its own shell (UPD-10). As Claude Code does, it runs no tool whose
+PreToolUse hook ended with 2, and hands the model what the hook said. Its id, every hook it ran and every answer is a
+line of JSON."""
 import json, os, re, subprocess, sys, uuid
 
 # as Claude Code titles its process, whatever file it was started from
@@ -12,6 +13,7 @@ with open("/proc/self/comm", "w") as file:
 HOME = os.environ["HOME"]
 SESSION = str(uuid.uuid4())
 TRANSCRIPT = f"{HOME}/.claude/projects/{SESSION}.jsonl"
+PROMPT = sys.argv[1] if 1 < len(sys.argv) else "List my repos"
 
 with open(f"{HOME}/.claude/settings.json") as file:
     HOOKS = json.load(file).get("hooks", {})
@@ -24,6 +26,8 @@ def say(**fields):
 
 
 def hook(event, tool="", **fields):
+    """Runs the event's hooks, and answers what those said that ended with 2, which stops what the event comes before."""
+    stops = []
     payload = dict(fields, hook_event_name=event, session_id=SESSION, transcript_path=TRANSCRIPT, cwd=os.getcwd(), permission_mode="default")
     for group in HOOKS.get(event, []):
         matcher = group.get("matcher") or "*"
@@ -32,6 +36,9 @@ def hook(event, tool="", **fields):
         for each in group["hooks"]:
             ended = subprocess.run(["/bin/sh", "-c", each["command"]], input=json.dumps(payload), capture_output=True, text=True)
             say(hook=event, command=each["command"], exit=ended.returncode, complaint=ended.stderr.strip())
+            if ended.returncode == 2:
+                stops.append(ended.stderr.strip() or "no reason")
+    return stops
 
 
 def ask(method, params):
@@ -50,7 +57,9 @@ def ask(method, params):
 def shell(command, number):
     """The agent's own shell, as Claude Code starts one: a session of its own, with no terminal and nothing to read."""
     call = dict(tool_name="Bash", tool_use_id=f"shell-{number}", tool_input=dict(command=command))
-    hook("PreToolUse", "Bash", **call)
+    if stops := hook("PreToolUse", "Bash", **call):
+        say(tool="Bash", failed=True, exit=2, text="stopped by a hook: " + "; ".join(stops))
+        return
     ended = subprocess.run(["/bin/sh", "-c", command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
     say(tool="Bash", exit=ended.returncode, text=ended.stdout)
     hook("PostToolUse", "Bash", tool_response=dict(stdout=ended.stdout, stderr=""), **call)
@@ -63,7 +72,8 @@ def send(**fields):
 
 os.makedirs(os.path.dirname(TRANSCRIPT), mode=0o700, exist_ok=True)
 with open(TRANSCRIPT, "w") as file:
-    file.write(json.dumps(dict(type="user", message=dict(role="user", content="List my repos"))) + "\n")
+    file.write(json.dumps(dict(type="user", message=dict(role="user", content=PROMPT))) + "\n")
+say(session=SESSION)
 ask.number = 0
 hook("SessionStart", source="startup", model="recorded-model")
 relay = subprocess.Popen([SERVER["command"], *SERVER.get("args", [])], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=dict(os.environ, **SERVER.get("env", {})))
@@ -71,17 +81,21 @@ opened = ask("initialize", dict(protocolVersion="2025-06-18", capabilities={}, c
 send(method="notifications/initialized", params={})
 tools = [tool["name"] for tool in ask("tools/list", {}).get("result", {}).get("tools", [])]
 say(server=opened.get("result", {}).get("serverInfo"), relay=relay.pid, tools=tools)
+hook("UserPromptSubmit", prompt=PROMPT)
 for number, line in enumerate(sys.stdin):
     name = line.strip()
     if name.startswith("!"):
         shell(name[1:], number)
         continue
-    hook("PreToolUse", f"mcp__ur__{name}", tool_name=f"mcp__ur__{name}", tool_use_id=str(ask.number), tool_input={})
+    call = dict(tool_name=f"mcp__ur__{name}", tool_use_id=f"call-{number}", tool_input={})
+    if stops := hook("PreToolUse", call["tool_name"], **call):
+        say(tool=name, failed=True, text="stopped by a hook: " + "; ".join(stops))
+        continue
     answer = ask("tools/call", dict(name=name, arguments={}))
     result = answer.get("result", {})
     text = "\n".join(part.get("text", "") for part in result.get("content", []))
     say(tool=name, failed=bool(result.get("isError")) or "error" in answer, text=text or json.dumps(answer.get("error")))
-    hook("PostToolUse", f"mcp__ur__{name}", tool_name=f"mcp__ur__{name}", tool_use_id=str(ask.number), tool_input={}, tool_response=text)
+    hook("PostToolUse", call["tool_name"], tool_response=text, **call)
 hook("Stop", stop_hook_active=False)
 hook("SessionEnd", reason="exit")
 relay.stdin.close()

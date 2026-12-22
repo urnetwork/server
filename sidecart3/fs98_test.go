@@ -23,6 +23,26 @@ func TestFs98CliOnT3(t *testing.T) {
 	})
 }
 
+// The Team case. Its named clauses run in server/api (fs98_team_db_test.go).
+func TestFs98TeamOnT3(t *testing.T) {
+	testEnvWithSchema().Run(t, func(tb testing.TB) {
+		RunRow(tb, "FS-98", "team", nil)
+	})
+}
+
+// The apps' two calls (sidecartest/fault/fs98_app.go). The part on the sdk's adapters is T4's.
+func TestFs98AppHostOnT3(t *testing.T) {
+	testEnvWithSchema().Run(t, func(tb testing.TB) {
+		RunRow(tb, "FS-98", "app-host", nil)
+	})
+}
+
+func TestFs124AppHostOnT3(t *testing.T) {
+	testEnvWithSchema().Run(t, func(tb testing.TB) {
+		RunRow(tb, "FS-124", "app-host", nil)
+	})
+}
+
 func TestFs98CliMemberOnT3(t *testing.T) {
 	testEnvWithSchema().Run(t, func(tb testing.TB) {
 		Run(tb, fault.Fs98CliMember, nil)
