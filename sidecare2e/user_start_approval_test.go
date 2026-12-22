@@ -4,9 +4,11 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -37,6 +39,7 @@ func TestE2eUserStart2HostedSdkApproval(t *testing.T) {
 
 func runUserStart2HostedSdkApproval(t *testing.T, verifySignedJoin bool, qualification *userStart2Qualification) {
 	t.Helper()
+	closing := newCaseClose(t, "START-2", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		timeout := 2 * time.Minute
@@ -46,7 +49,7 @@ func runUserStart2HostedSdkApproval(t *testing.T, verifySignedJoin bool, qualifi
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), timeout)
 		defer cancel()
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 
@@ -121,28 +124,11 @@ func runUserStart2HostedSdkApproval(t *testing.T, verifySignedJoin bool, qualifi
 			t.Fatal("the laptop had no safety number")
 		}
 
-		approvalId, err := phone.app.Core().OpenAdmission(&sidecar.SidecarAdmissionRequest{
+		// the request as the laptop's own post delivers it: the answer is Dana's
+		if _, err := phone.app.Core().OpenAdmission(&sidecar.SidecarAdmissionRequest{
 			SidecarId: laptopIdentity.SidecarId, MemberId: network.MemberId(), IdentityPublicKey: laptopIdentity.IdentityPublicKey,
-		})
-		if err != nil {
+		}); err != nil {
 			t.Fatalf("deliver the laptop's admission request to the phone: %v", err)
-		}
-		approvals := phone.app.GetApprovals()
-		pending := approvals.GetPending()
-		if pending == nil {
-			t.Fatal("the phone could not read its pending approvals")
-		}
-		var request *sdk.SidecarApprovalItem
-		for i := range pending.Len() {
-			item := pending.Get(i)
-			if item.ApprovalId != nil && item.ApprovalId.String() == approvalId.String() {
-				request = item
-				break
-			}
-		}
-		if request == nil || request.Kind != sdk.SidecarApprovalKindAdmission || request.SidecarId == nil ||
-			request.SidecarId.String() != laptopIdentity.SidecarId.String() || request.SafetyNumber != laptopNumber {
-			t.Fatal("the phone did not show the laptop's identity and matching safety number")
 		}
 		if laptop.Admitted() || laptopReplica.Evs() != nil {
 			t.Fatal("the pending laptop already has access to member files")
@@ -151,9 +137,13 @@ func runUserStart2HostedSdkApproval(t *testing.T, verifySignedJoin bool, qualifi
 			t.Fatal("the pending laptop already holds the shared repo key")
 		}
 
-		s12SdkResult(ctx, t, "approve the compared device", func(callback sdk.SidecarResultCallback) {
-			approvals.Decide(request.ApprovalId, sdk.SidecarDecisionApprove, callback)
+		dana := newCasePerson(closing, "dana", nil)
+		request := dana.approve(ctx, t, "phone", phone.app, &casePersonCard{
+			Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{laptopNumber},
 		})
+		if request.SidecarId == nil || request.SidecarId.String() != laptopIdentity.SidecarId.String() || request.SafetyNumber != laptopNumber {
+			t.Fatal("the card Dana approved was not the laptop's, with its safety number")
+		}
 		laptopConfig, err := laptop.ConfigFollower().WaitStanding(ctx)
 		if err != nil {
 			t.Fatalf("the approved laptop did not verify its network: %v", err)
@@ -161,20 +151,9 @@ func runUserStart2HostedSdkApproval(t *testing.T, verifySignedJoin bool, qualifi
 		if err := phoneConfig.CatchUp(ctx); err != nil {
 			t.Fatalf("the phone did not catch up to the admission: %v", err)
 		}
-		phoneDevices := approvals.GetDevices()
-		admitted := false
-		if phoneDevices != nil {
-			for i := range phoneDevices.Len() {
-				device := phoneDevices.Get(i)
-				if device.SidecarId != nil && device.SidecarId.String() == laptopIdentity.SidecarId.String() {
-					admitted = device.State == sdk.SidecarDeviceLive
-					break
-				}
-			}
-		}
-		if !admitted {
-			t.Fatal("the phone did not list the laptop as a live device")
-		}
+		dana.sees(ctx, t, "phone", "devices", casePersonDevices(phone.app),
+			casePersonDeviceLine(laptopIdentity.SidecarId.String(), sdk.SidecarDeviceLive, false),
+			casePersonDeviceLine(phoneIdentity.SidecarId.String(), sdk.SidecarDeviceLive, true))
 
 		writer := laptopReplica.Evs()
 		if writer == nil {
@@ -293,6 +272,50 @@ func runUserStart2HostedSdkApproval(t *testing.T, verifySignedJoin bool, qualifi
 				writeRepo, path, body, ack, laptopIdentity.SidecarId)
 			qualification.finish(t, world)
 		}
+
+		capture := world.T3().Net().Capture()
+		names := map[sidecar.Id]string{
+			owner.Identity().SidecarId: "first device", phoneIdentity.SidecarId: "phone", laptopIdentity.SidecarId: "laptop",
+		}
+		effects := closing.Effects()
+		for _, id := range slices.Collect(maps.Keys(names)) {
+			effects.Did("admission", names[id])
+		}
+		effects.Read("admission", func(ctx context.Context) ([]string, error) {
+			keys := []string{}
+			for _, id := range phoneConfig.State().SidecarIds() {
+				keys = append(keys, cmp.Or(names[id], id.String()))
+			}
+			return keys, nil
+		})
+		files := []*caseRepoFile{{repo: writeRepo, path: path}}
+		effects.Did("file version", caseFileVersion(path, 1, "laptop"))
+		closing.Plant(capture, "new note", string(body))
+		closing.Screens().Showed("phone", "new note", string(body))
+		record := closing.authorityRecord("Dana's network", phoneConfig, names)
+		record.Holds("sidecar_admit", "by first device")
+		record.Holds("sidecar_admit", "by phone")
+		record.Holds("repo_create", "by first device")
+		record.Holds("repo_admin", "by first device")
+		written := int64(len(body))
+		if verifySignedJoin {
+			files = append(files, &caseRepoFile{repo: writer.Repo(repoId), path: savedPath})
+			effects.Did("file version", caseFileVersion(savedPath, 1, "first device"))
+			closing.Plant(capture, "saved note", string(savedBody))
+			closing.Screens().Reads("laptop", "saved note", func(ctx context.Context) (string, error) {
+				var content bytes.Buffer
+				_, err := writer.Repo(repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: savedPath, Fresh: true}, &content)
+				return content.String(), err
+			})
+			record.Holds("repo_create", "by laptop")
+			record.Holds("repo_admin", "by first device")
+			written += int64(len(savedBody))
+		}
+		effects.Read("file version", func(ctx context.Context) ([]string, error) {
+			return caseRepoFileVersions(ctx, names, files...)
+		})
+		closing.transferLedger(network.T3Network).DrawsAtLeast(sidecar.QuotaMeterEvs+" "+network.Name, network.Name, written)
+		closing.finish(ctx, t)
 	})
 }
 

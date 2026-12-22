@@ -16,6 +16,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -23,12 +24,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
@@ -278,6 +281,11 @@ func (self *caseClose) recordRun() {
 	}
 }
 
+// Hands the close to a world as its settings are made: newUserSdkWorld(t, closing.join).
+func (self *caseClose) join(settings *WorldSettings) {
+	settings.CaseClose = self
+}
+
 // Hears every sidecar of the world and api's traffic from the first (NewWorld).
 func (self *caseClose) listen(sidecarSettings *sidecart3.T3SidecarSettings) {
 	surprises := self.Surprises()
@@ -421,6 +429,28 @@ func (self *caseClose) turnOnWorld(t testing.TB) {
 			self.TurnOn(check)
 		}
 	}
+}
+
+// Leaves out each of checks for one reason, which names what the case has none of or where it is read instead.
+func (self *caseClose) leaveOut(reason string, checks ...sidecartest.CaseCheck) {
+	for _, check := range checks {
+		self.LeaveOut(check, reason)
+	}
+}
+
+// The case's last step: turns on every check it has not left out, and reads its world. What it said of its effects,
+// ledgers, records and screens is what the first four are judged by, and one it said nothing for is a finding.
+func (self *caseClose) finish(ctx context.Context, t testing.TB) {
+	t.Helper()
+	for _, check := range []sidecartest.CaseCheck{
+		sidecartest.CaseCheckOnce, sidecartest.CaseCheckMoney, sidecartest.CaseCheckRecord, sidecartest.CaseCheckScreen,
+	} {
+		if !self.LeftOut(check) {
+			self.TurnOn(check)
+		}
+	}
+	self.turnOnWorld(t)
+	self.CheckWorld(ctx)
 }
 
 // The leases that stood once every device and block of the world had closed.
@@ -597,6 +627,25 @@ func caseFileVersions(ctx context.Context, repo *sidecar.EvsRepo, signerNames ma
 	return keys, nil
 }
 
+// One path of one repo, for a case that writes to several.
+type caseRepoFile struct {
+	repo *sidecar.EvsRepo
+	path string
+}
+
+// caseFileVersions over files of several repos.
+func caseRepoFileVersions(ctx context.Context, signerNames map[sidecar.Id]string, files ...*caseRepoFile) ([]string, error) {
+	keys := []string{}
+	for _, file := range files {
+		versions, err := caseFileVersions(ctx, file.repo, signerNames, file.path)
+		if err != nil {
+			return nil, err
+		}
+		keys = append(keys, versions...)
+	}
+	return keys, nil
+}
+
 func caseFileVersion(path string, version uint64, signerName string) string {
 	return fmt.Sprintf("%s v%d by %s", path, version, signerName)
 }
@@ -620,4 +669,205 @@ func caseEnrolledSidecars(ctx context.Context, networkId server.Id) (keys []stri
 		returnErr = err
 	})
 	return keys, returnErr
+}
+
+// Stands for a case's test, so the close's findings are read in place of failing this one.
+type caseCloseRecorder struct {
+	stateLock sync.Mutex
+	cleanups  []func()
+	errors    []string
+}
+
+func (self *caseCloseRecorder) Helper() {}
+
+func (self *caseCloseRecorder) Cleanup(cleanup func()) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.cleanups = append(self.cleanups, cleanup)
+}
+
+func (self *caseCloseRecorder) Failed() bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return 0 < len(self.errors)
+}
+
+func (self *caseCloseRecorder) Skipped() bool { return false }
+
+func (self *caseCloseRecorder) Logf(format string, args ...any) {}
+
+func (self *caseCloseRecorder) Errorf(format string, args ...any) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.errors = append(self.errors, fmt.Sprintf(format, args...))
+}
+
+// Ends the test it stands for, newest cleanup first, and returns what it was failed with.
+func (self *caseCloseRecorder) end() []string {
+	for {
+		cleanup := func() func() {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			if len(self.cleanups) == 0 {
+				return nil
+			}
+			last := self.cleanups[len(self.cleanups)-1]
+			self.cleanups = self.cleanups[:len(self.cleanups)-1]
+			return last
+		}()
+		if cleanup == nil {
+			break
+		}
+		cleanup()
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.errors)
+}
+
+// One fault of each of 10.3's kinds is planted where it would really stand, and the close names each, by its check, and
+// nothing else. START-1 and STORE-1 show it silent on a world with none.
+func TestE2eCaseCloseFindsEachPlantedFault(t *testing.T) {
+	recorder := &caseCloseRecorder{}
+	settings := defaultCaseCloseSettings()
+	settings.Close.SettleTimeout = 5 * time.Second
+	closing := newCaseCloseFor(t, recorder, "HARNESS-4", settings)
+	release := make(chan struct{})
+	var listener net.Listener
+	leftPath := ""
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		world := NewWorld(t, func() *WorldSettings {
+			settings := DefaultWorldSettings()
+			settings.NetworkCount = 0
+			closing.join(settings)
+			return settings
+		}())
+		defer world.Close()
+		ctx, cancel := world.StepContext(t.Context(), 3*time.Minute)
+		defer cancel()
+		var laptop *sidecar.SidecarSettings
+		network, err := world.AddNetwork(ctx, "dana", 1, func(_ string, settings *sidecar.SidecarSettings) { laptop = settings })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := worldVerifyNetwork(ctx, network.NetworkId, true, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		repoId, err := network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+		if err != nil {
+			t.Fatal(err)
+		}
+		evs, err := network.Owner().EvsClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		repo := evs.Repo(repoId)
+		capture := world.T3().Net().Capture()
+		body := capture.CanaryText("note")
+		if _, err := repo.Write(ctx, &sidecar.EvsWriteArgs{Path: "note.txt", Content: strings.NewReader(body), Size: int64(len(body))}); err != nil {
+			t.Fatal(err)
+		}
+		names := map[sidecar.Id]string{network.Owner().Sidecar().Identity().SidecarId: "laptop"}
+		closing.Effects().Did("file version", caseFileVersion("note.txt", 1, "laptop"))
+		closing.Effects().Read("file version", func(ctx context.Context) ([]string, error) {
+			return caseFileVersions(ctx, repo, names, "note.txt")
+		})
+		closing.transferLedger(network.T3Network).DrawsAtLeast(sidecar.QuotaMeterEvs+" "+network.Name, network.Name, int64(len(body)))
+		record := closing.authorityRecord("the network", network.Owner().Follower().Client(), names)
+		record.Holds("repo_create", "by laptop")
+		record.Holds("repo_admin", "by laptop")
+		closing.Screens().Reads("laptop", "note", func(ctx context.Context) (string, error) {
+			var content strings.Builder
+			_, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: "note.txt", Fresh: true}, &content)
+			return content.String(), err
+		})
+		closing.Screens().Says("laptop", "note", body)
+
+		// 1, privacy: the note in hexadecimal, in a store. 2, metadata: under a key family nobody has listed.
+		server.Redis(ctx, func(client server.RedisClient) {
+			server.Raise(client.Set(ctx, "case_planted:note", hex.EncodeToString([]byte(body)), time.Hour).Err())
+		})
+		// 3, once: an effect of the case that no store holds
+		closing.Effects().Did("file version", caseFileVersion("note.txt", 2, "laptop"))
+		// 4, money: usage that no balance paid
+		server.Tx(ctx, func(tx server.PgTx) {
+			tag := server.RaisePgResult(tx.Exec(ctx, `UPDATE network_service_usage SET quantity = quantity + 1 WHERE network_id = $1 AND meter = $2`,
+				network.NetworkId, sidecar.QuotaMeterEvs))
+			if tag.RowsAffected() == 0 {
+				t.Fatal("the network's write was not metered, so the planted usage reaches no line")
+			}
+		})
+		// 5, record: a statement the case made that the log does not hold
+		record.Holds("sidecar_revoke", "by laptop")
+		// 6, screen: words no device showed
+		closing.Screens().Says("laptop", "note", "a line the note does not hold")
+		// 7, surprises: a service's error line and a device's
+		glog.Errorf("case planted service error\n")
+		laptop.Log.Errorf("case planted device error")
+		// 8, leftovers: a goroutine, a listener and a file
+		go func() {
+			<-release
+		}()
+		if listener, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
+			t.Fatal(err)
+		}
+		left, err := os.CreateTemp("", "case-planted-*.key")
+		if err != nil {
+			t.Fatal(err)
+		}
+		leftPath = left.Name()
+		if err := left.Close(); err != nil {
+			t.Fatal(err)
+		}
+		// 9, bounds: a bound this world cannot keep. 10, replay: a run whose record has no seed.
+		closing.settings.Close.Bound = time.Second
+		closing.Replay("seed", "")
+		closing.finish(ctx, t)
+	})
+	findings := recorder.end()
+	close(release)
+	if err := listener.Close(); err != nil {
+		t.Error(err)
+	}
+	if err := os.Remove(leftPath); err != nil {
+		t.Error(err)
+	}
+	planted := []struct {
+		check sidecartest.CaseCheck
+		says  string
+	}{
+		{sidecartest.CaseCheckPrivacy, "note"},
+		{sidecartest.CaseCheckMetadata, "case_planted"},
+		{sidecartest.CaseCheckOnce, "note.txt v2 by laptop"},
+		{sidecartest.CaseCheckMoney, "dana"},
+		{sidecartest.CaseCheckRecord, "sidecar_revoke"},
+		{sidecartest.CaseCheckScreen, "a line the note does not hold"},
+		{sidecartest.CaseCheckSurprises, "case planted service error"},
+		{sidecartest.CaseCheckSurprises, "case planted device error"},
+		{sidecartest.CaseCheckLeftovers, "TestE2eCaseCloseFindsEachPlantedFault"},
+		{sidecartest.CaseCheckLeftovers, listener.Addr().String()},
+		{sidecartest.CaseCheckLeftovers, "case-planted-"},
+		{sidecartest.CaseCheckBounds, "over its bound of 1s"},
+		{sidecartest.CaseCheckReplay, "holds no seed"},
+	}
+	for _, fault := range planted {
+		if !slices.ContainsFunc(findings, func(finding string) bool {
+			return strings.HasPrefix(finding, "HARNESS-4: "+string(fault.check)+": ") && strings.Contains(finding, fault.says)
+		}) {
+			t.Errorf("the close found nothing of the planted %s fault %q", fault.check, fault.says)
+		}
+	}
+	for _, finding := range findings {
+		if !slices.ContainsFunc(planted, func(fault struct {
+			check sidecartest.CaseCheck
+			says  string
+		}) bool {
+			return strings.HasPrefix(finding, "HARNESS-4: "+string(fault.check)+": ") && strings.Contains(finding, fault.says)
+		}) {
+			t.Errorf("the close found what nobody planted: %s", finding)
+		}
+	}
+	if t.Failed() {
+		t.Logf("every finding:\n%s", strings.Join(findings, "\n"))
+	}
 }

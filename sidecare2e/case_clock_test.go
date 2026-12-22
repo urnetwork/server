@@ -19,6 +19,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/server/taskworker/work"
 )
 
@@ -56,6 +57,15 @@ func (self *caseWorldClock) advanceTo(at time.Time) {
 	if err := self.AdvanceTo(self.t.Context(), at); err != nil {
 		self.t.Fatal(err)
 	}
+}
+
+// Gives every sidecar of the world the clock, before NewWorld. api judges a device's proofs at real time, so a case that
+// steps further than a proof's age keeps its devices off it.
+func (self *caseWorldClock) runDevices(settings *WorldSettings) {
+	if settings.T3 == nil {
+		settings.T3 = sidecart3.DefaultT3WorldSettings()
+	}
+	settings.T3.Sidecar.DeviceClock = self
 }
 
 // Gives the world's hosted log its clock: api's sequencer, which stamps each entry and opens and ends recovery windows,
