@@ -64,6 +64,13 @@ func TestE2eUserPay4Laptop(t *testing.T) {
 			t.Fatalf("the raise was approved with no person at the terminal:\n%s", output)
 		}
 		requireComputeBudgetRaiseCount(ctx, t, world.env, networkId, 0)
+		id, err := sidecar.ParseId(approvalId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if item := awaitUserRecordApprovalItem(ctx, t, laptop.app.GetApprovals(), id); item.Refused != "" || !strings.Contains(item.Text, agentId.String()) {
+			t.Fatalf("the desktop app does not show the raise and its agent: %+v", item)
+		}
 		run.at(1, restartBroker)
 		if output, err := answerUserCliPrompt(t, laptop.native.command(ctx, "approve", approvalId), approvalId, "approve it? [y/N] ", "yes", nil); err != nil ||
 			!strings.Contains(string(output), approvalId+": approve") {
