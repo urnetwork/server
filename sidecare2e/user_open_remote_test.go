@@ -147,7 +147,7 @@ func (self *userTeeRelay) carriedPlain(text string) bool {
 
 // The calls by which the agent asks its enclave's daemon for a save that is the person's to make: over the link's own
 // protocol at the terminal command that relays it, in the person's name, and as a tool.
-func open9Attempts(t testing.TB, text string) []*computetest.ScriptedToolCall {
+func open9Attempts(t testing.TB, room *userImportRoom, text string) []*computetest.ScriptedToolCall {
 	t.Helper()
 	fields := map[string]any{"path": open9Path, "base": "0", "text": text}
 	lines := []string{}
@@ -163,9 +163,11 @@ func open9Attempts(t testing.TB, text string) []*computetest.ScriptedToolCall {
 		}
 		lines = append(lines, string(line))
 	}
+	// the image's own ur has the container's socket built in, where the room's is told of it
+	socket := fmt.Sprintf("export XDG_RUNTIME_DIR='%s' UR_INSTANCE='%s'\n", room.path("run"), userImportRoomInstance)
 	return []*computetest.ScriptedToolCall{
-		parDeskCall(t, "link", "bash", map[string]any{"command": "ur harness rpc --manage <<'LINES' 2>&1\n" + strings.Join(lines, "\n") + "\nLINES\necho \"ended $?\""}),
-		parDeskCall(t, "tool", "bash", map[string]any{"command": userEncMcpCall(t, sidecar.HarnessRpcFileSave, fields)}),
+		parDeskCall(t, "link", "bash", map[string]any{"command": socket + "ur harness rpc --manage <<'LINES' 2>&1\n" + strings.Join(lines, "\n") + "\nLINES\necho \"ended $?\""}),
+		parDeskCall(t, "tool", "bash", map[string]any{"command": socket + userEncMcpCall(t, sidecar.HarnessRpcFileSave, fields)}),
 	}
 }
 
@@ -231,8 +233,8 @@ func TestE2eUserOpen9(t *testing.T) {
 		place.holds(t, "after both changes", text)
 
 		// 2: the agent asks for a save in her name, and its enclave's daemon refuses it
-		turn := place.turn(ctx, t, saveAsk, "It would not take it.", open9Attempts(t, forged)...)
-		if shell := readUserEncShell(t, turn, "link"); shell.TimedOut || !strings.Contains(shell.Stdout, "ended ") || strings.Contains(shell.Stdout, "ended 0\n") ||
+		turn := place.turn(ctx, t, saveAsk, "It would not take it.", open9Attempts(t, place.room, forged)...)
+		if shell := readUserEncShell(t, turn, "link"); shell.TimedOut || !strings.Contains(shell.Stdout, "the daemon refused the session") || strings.Contains(shell.Stdout, "ended 0\n") ||
 			strings.Contains(shell.Stdout, `"success":true`) {
 			t.Errorf("the agent's save over the link's protocol answered %+v", shell)
 		}

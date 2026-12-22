@@ -55,12 +55,12 @@ func life2AdjustWorld(settings *mailReportSealSettings) func(*WorldSettings) {
 	}
 }
 
-func newLife2ReportWorld(t testing.TB, closing *caseClose) *life2ReportWorld {
+func newLife2ReportWorld(t testing.TB, configure ...func(*WorldSettings)) *life2ReportWorld {
 	t.Helper()
 	settings := defaultMailReportSealSettings()
 	settings.Mail.Aliases = []string{"inbox"}
 	settings.ReporterLocalPart = "fbl"
-	world, space := newUserSdkWorld(t, life2AdjustWorld(settings), closing.join)
+	world, space := newUserSdkWorld(t, append([]func(*WorldSettings){life2AdjustWorld(settings)}, configure...)...)
 	userVariantCleanup(t, world.Close)
 	hosts := world.HostsSettings()
 	userVariantCleanup(t, server.Testing_PushAbuseConfig(fmt.Sprintf(
@@ -128,7 +128,7 @@ func TestE2eUserLife2ForgedReport(t *testing.T) {
 	run := newUserVariantRun(t, "LIFE-2", userVariantHosted)
 	closing := newLife2Close(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		mail := newLife2ReportWorld(t, closing)
+		mail := newLife2ReportWorld(t, closing.join)
 		ctx, world := mail.ctx, mail.world
 		sender, innocent := mail.networks[0], mail.networks[1]
 		capture := world.T3().Net().Capture()
@@ -325,7 +325,7 @@ func TestE2eUserLife2BurnerReported(t *testing.T) {
 	run := newUserVariantRun(t, "LIFE-2", userVariantHosted)
 	closing := newLife2Close(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		mail := newLife2ReportWorld(t, closing)
+		mail := newLife2ReportWorld(t, closing.join)
 		ctx, world, settings := mail.ctx, mail.world, mail.settings.Mail
 		sender, neighbor, route := mail.networks[0], mail.networks[1], mail.routes[0]
 		capture := world.T3().Net().Capture()
