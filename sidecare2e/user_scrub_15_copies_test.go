@@ -69,7 +69,7 @@ func checkUserScrub15Absent(t testing.TB, what, value string, text []byte) {
 func TestE2eUserScrub15Reasoning(t *testing.T) {
 	requireLoopbackOnly(t, "SCRUB-15's plan")
 	run := newUserVariantRun(t, "SCRUB-15", "default")
-	runUserPay7Compute(t, func(ctx context.Context, world *directComputeWorld) {
+	runUserPlanCompute(t, "SCRUB-15", func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		companies := newUserReviewCompanies(t, world)
 		companies.install(t, world, false)
@@ -294,11 +294,16 @@ func TestE2eUserScrub15Program(t *testing.T) {
 		run.Complete()
 	})
 	if !ran && !t.Failed() {
-		// the case ran in a process of its own, whose own report fails unless it completed
-		run.Complete()
-		if run.Chaos {
-			run.AddFaults(1)
-		}
+		run.ranInChild()
+	}
+}
+
+// The case ran in a process of its own, which passed: its own report fails unless it completed, with a fault under chaos
+// and none without.
+func (self *userVariantRun) ranInChild() {
+	self.Complete()
+	if self.Chaos {
+		self.AddFaults(1)
 	}
 }
 
