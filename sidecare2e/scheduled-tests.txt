@@ -98,6 +98,8 @@ user stack hosted sidecare2e TestE2eUserTeam4
 user stack hosted sidecare2e TestE2eUserFind1
 user stack hosted sidecare2e TestE2eUserNet1
 user stack hosted sidecare2e TestE2eUserStore1
+user stack hosted sidecare2e TestE2eUserStore1Native tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStore1OtherHead tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStore1 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserStore1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBot1

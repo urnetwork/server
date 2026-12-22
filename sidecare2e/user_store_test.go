@@ -863,6 +863,7 @@ type userStoreEvsOrigin struct {
 	leased  chan userStoreLease
 	gate    atomic.Pointer[userStoreWriteGate]
 	watch   atomic.Pointer[userStorePushWatch]
+	hints   atomic.Pointer[userStoreHintLog]
 }
 
 // Add observation to the existing route without replacing the hosted service.
@@ -907,6 +908,10 @@ func (self *userStoreEvsOrigin) ServeHTTP(w http.ResponseWriter, r *http.Request
 		}
 		if watch := self.watch.Load(); watch != nil && r.URL.Path == watch.path {
 			self.serveWatchedPush(w, r, watch)
+			return
+		}
+		if hints := self.hints.Load(); hints != nil && r.URL.Path == hints.path {
+			hints.serve(self.lb, w, r)
 			return
 		}
 	}
