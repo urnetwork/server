@@ -188,6 +188,18 @@ func (self *cache21DeskTurn) results() string {
 	return strings.Join(results, "\n")
 }
 
+// Every tool agent called did its work: a call the Harness refused would leave the turn's answers in place and prove
+// nothing.
+func (self *cache21DeskTurn) worked(t testing.TB, agent sidecar.HarnessAgent) {
+	t.Helper()
+	for _, event := range self.of(agent, sidecar.HarnessEventToolExecutionEnd) {
+		var failed bool
+		if !event.Decode("isError", &failed) || failed {
+			t.Fatalf("a tool of %s did not do its work:\n%s", agent.Name(), self.results())
+		}
+	}
+}
+
 // The turn's events of one type from agent.
 func (self *cache21DeskTurn) of(agent sidecar.HarnessAgent, eventType sidecar.HarnessEventType) []*sidecar.HarnessEvent {
 	events := []*sidecar.HarnessEvent{}
@@ -245,6 +257,12 @@ func (self *cache21Desk) close(agent sidecar.HarnessAgent) {
 		self.t.Fatalf("close %s: %v", agent.Name(), err)
 	}
 	checkUserBotFileWorkspace(self.t, self.workspaces, false)
+}
+
+// Keeps what the hosted EVS is asked and answers from here on, for the privacy check at the end. No device has a store yet.
+func watchCache21DeskPrivacy(t testing.TB, world *World) {
+	t.Helper()
+	captureUserRecordEvs(t, world, world.T3().Net().Capture(), sidecartest.NewPrivacyCapture())
 }
 
 // Scans what the hosted services held for the canaries the case planted.
