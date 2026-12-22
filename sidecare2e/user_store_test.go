@@ -432,6 +432,10 @@ func checkUserStore1Availability(ctx context.Context, t testing.TB, world *World
 // STORE-2's hosted app path. Two app devices save files, keep the second draft
 // after a same-path refusal, and restore an older signed version.
 func TestE2eUserStore2(t *testing.T) {
+	if os.Getenv("SIDECAR_E2E_VARIANT") == userVariantStore {
+		runUserStore2Folder(t, newUserVariantRun(t, "STORE-2", userVariantStore))
+		return
+	}
 	requireUserSdkFixture(t)
 	stock := userStore2StockRunFor(t)
 	if stock != nil {

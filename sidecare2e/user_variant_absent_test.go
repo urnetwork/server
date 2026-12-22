@@ -17,3 +17,5 @@ func runUserStart1Island(t *testing.T, run *userVariantRun) { failUserVariantAbs
 func runUserStart2Store(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
 
 func runUserStore1Native(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
+
+func runUserStore2Folder(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }

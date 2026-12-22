@@ -350,8 +350,15 @@ func userStore1Tools(t testing.TB, binary string) string {
 
 var userStore1Mounted = regexp.MustCompile(`repo ([0-9a-f-]{36}) is mounted for `)
 
-// `ur mount add` in a new folder, which makes the repo after Dana's yes.
+// makeFolder's repo, for a case whose folders are its clones.
 func (self *userStore1Journey) makeRepo(ctx context.Context, t testing.TB, native *userVariantNative, name string) *sdk.Id {
+	t.Helper()
+	_, repoId, _ := self.makeFolder(ctx, t, native, name)
+	return repoId
+}
+
+// `ur mount add` in a new folder, which makes the repo after Dana's yes. Answers the folder, its repo and what `ur` said.
+func (self *userStore1Journey) makeFolder(ctx context.Context, t testing.TB, native *userVariantNative, name string) (*userStore1Clone, *sdk.Id, string) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), name)
 	if err := os.Mkdir(dir, 0o700); err != nil {
@@ -373,7 +380,7 @@ func (self *userStore1Journey) makeRepo(ctx context.Context, t testing.TB, nativ
 	if err != nil {
 		t.Fatal(err)
 	}
-	return repoId
+	return clone, repoId, words
 }
 
 func (self *userStore1Journey) gitIn(native *userVariantNative, dir string) *userStartReturnGit {
@@ -641,5 +648,5 @@ func (self *userStore1Journey) checkpoint(ctx context.Context, t testing.TB, at 
 	}
 	restore()
 	self.run.AddFaults(1)
-	t.Logf("STORE-1 lost its store at point %d of seed %d and had it back", at, self.run.Seed)
+	t.Logf("%s lost its store at point %d of seed %d and had it back", self.run.Case, at, self.run.Seed)
 }
