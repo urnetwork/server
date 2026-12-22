@@ -196,22 +196,17 @@ func runUserTool1(t *testing.T, qualification *userToolQualification) {
 		search.fund(ctx, networkId, userTool1Credits)
 		session, runs, mcpRunId, closeMcp := userCalendarMcp(ctx, t, computer)
 		defer closeMcp()
-		searchMcp := func() *mcpclient.CallToolResult {
-			t.Helper()
-			reply, err := session.CallTool(ctx, &mcpclient.CallToolParams{Name: sidecar.WebSearchToolName, Arguments: map[string]any{
+		searchMcp := func() (*mcpclient.CallToolResult, error) {
+			return session.CallTool(ctx, &mcpclient.CallToolParams{Name: sidecar.WebSearchToolName, Arguments: map[string]any{
 				"objective": userTool1Objective, "queries": []string{userTool1Query},
 			}})
-			if err != nil || reply == nil {
-				t.Fatalf("search through MCP: %v", err)
-			}
-			return reply
 		}
 
 		// Nobody has read the disclosure. A harness and a script are told whose
 		// act is missing, and nothing leaves the desk.
-		if reply, _ := json.Marshal(searchMcp()); !bytes.Contains(reply, []byte("disclosure_required")) ||
-			!bytes.Contains(reply, []byte("ur disclosures ack "+userToolSearchDisclosure)) {
-			t.Fatalf("a harness should be sent to Dana for the disclosure: %s", reply)
+		if reply, err := searchMcp(); err == nil || !strings.Contains(err.Error(), "disclosure_required") ||
+			!strings.Contains(err.Error(), "ur disclosures ack "+userToolSearchDisclosure) {
+			t.Fatalf("a harness should be sent to Dana for the disclosure: %+v, %v", reply, err)
 		}
 		userTool1RefusedTerminal(ctx, t, desk, "ur disclosures ack "+userToolSearchDisclosure)
 		if len(parallel.Requests()) != 0 || len(search.wire.authorizations()) != 0 {
@@ -282,7 +277,10 @@ func runUserTool1(t *testing.T, qualification *userToolQualification) {
 			t.Fatal("the harness's run was tainted before it read a result")
 		}
 		parallel.Script(userTool1Results())
-		reply := searchMcp()
+		reply, err := searchMcp()
+		if err != nil || reply == nil {
+			t.Fatalf("search through MCP: %v", err)
+		}
 		var answered struct {
 			Text         string `json:"text"`
 			Results      int    `json:"results"`
@@ -334,7 +332,7 @@ func runUserTool1(t *testing.T, qualification *userToolQualification) {
 		savePolicy := func(dayMax int64) {
 			t.Helper()
 			if _, err := world.SaveAclPolicy(ctx, world.network, computer,
-				fmt.Sprintf(`{"compute":{"search":{"enabled":true,"modes":["fast"],"day_max":%d}}}`, dayMax)); err != nil {
+				userToolSearchCap(t, dayMax)); err != nil {
 				t.Fatalf("cap the network's searches: %v", err)
 			}
 			search.awaitCaller(ctx, computer)
