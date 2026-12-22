@@ -206,20 +206,27 @@ user stack hosted sidecare2e TestE2eUserTeam6
 user stack default sidecare2e TestE2eUserTier16
 user stack default sidecare2e TestE2eUserTier17
 user stack default sidecare2e TestE2eUserTier20
+user stack default sidecare2e TestE2eUserTier26
 user stack default sidecare2e TestE2eUserTier28
 user stack default sidecare2e TestE2eUserTier29
+user stack default sidecare2e TestE2eUserTier30
 user stack node sidecare2e TestE2eUserTier18
 user stack default sidecare2e TestE2eUserTier20Page
 user stack default sidecare2e TestE2eUserTier21
+user stack default sidecare2e TestE2eUserTier21StoreIndexer tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserTier22
 user stack default sidecare2e TestE2eUserTier22Downgrade
 user stack default sidecare2e TestE2eUserTier22Mail
 user stack default sidecare2e TestE2eUserTier22Routes
 user stack default sidecare2e TestE2eUserTier23
 user stack default sidecare2e TestE2eUserTier24
+user stack default sidecare2e TestE2eUserTier25
+user stack default sidecare2e TestE2eUserTier25MissedHours
 user stack default sidecare2e TestE2eUserTier19
 user stack default sidecare2e TestE2eUserTier19Team
 user stack default sidecare2e TestE2eUserTier19Local tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserTier2
+user stack default sidecare2e TestE2eUserTier3
 user stack default sidecare2e TestE2eUserTier5
 user stack default sidecare2e TestE2eUserTier11
 user stack default sidecare2e TestE2eUserTier13
@@ -233,6 +240,8 @@ user stack default sidecare2e TestE2eUserCache9Direct
 user stack default sidecare2e TestE2eUserCache10
 user stack default sidecare2e TestE2eUserCache10Gemini
 user stack default sidecare2e TestE2eUserDue1
+user stack default sidecare2e TestE2eUserDue1LocalTime
+user stack default sidecare2e TestE2eUserDue1Terminal
 user stack default sidecare2e TestE2eUserDue1Phone
 user stack default sidecare2e TestE2eUserDue2
 user stack default sidecare2e TestE2eUserDue2Cap
@@ -317,8 +326,13 @@ user stack default sidecare2e TestE2eUserImp15Release
 user stack default sidecare2e TestE2eUserImp16Review
 user stack default sidecare2e TestE2eUserImp16Release
 user stack default sidecare2e TestE2eUserImp17Review
+user stack default sidecare2e TestE2eUserTee11
+user stack default sidecare2e TestE2eUserTee12
+user stack default sidecare2e TestE2eUserTee13
+user stack default sidecare2e TestE2eUserTee14
 user stack default sidecare2e TestE2eUserImp18
 user stack default sidecare2e TestE2eUserImp19Terminal
+user stack default sidecare2e TestE2eUserImp21
 user stack default sidecare2e TestE2eUserImp23
 user stack default sidecare2e TestE2eUserImp23Signature
 user stack default sidecare2e TestE2eUserTmpl6
@@ -333,10 +347,18 @@ user stack default sidecare2e TestE2eUserTmpl10
 user stack default sidecare2e TestE2eUserTmpl10Guardrails
 user stack default sidecare2e TestE2eUserTmpl7Refused
 user stack default sidecare2e TestE2eUserTmpl9Update
+user stack default sidecare2e TestE2eUserCache2
 user stack default sidecare2e TestE2eUserCache3
 user stack default sidecare2e TestE2eUserCache3Redaction
 user stack default sidecare2e TestE2eUserCache4
 user stack default sidecare2e TestE2eUserCache5
+user stack default sidecare2e TestE2eUserTee6
+user stack default sidecare2e TestE2eUserTee6CloudRegions
+user stack default sidecare2e TestE2eUserTee7
+user stack default sidecare2e TestE2eUserTee8
+user stack default sidecare2e TestE2eUserTee9
+user stack default sidecare2e TestE2eUserTee10
+user stack default sidecare2e TestE2eUserTee10OwnCloudEnclave
 user stack default sidecare2e TestE2eUserTmpl11
 user stack default sidecare2e TestE2eUserTmpl11Gate
 user stack default sidecare2e TestE2eUserTmpl11Weekly
@@ -374,9 +396,30 @@ user stack hosted sidecare2e TestE2eUserTmpl1Gallery
 user stack default sidecare2e TestE2eUserInst7
 user stack default sidecare2e TestE2eUserInst11
 user stack default sidecare2e TestE2eUserInst8Download
+user stack default sidecare2e TestE2eUserPar1
+user stack default sidecare2e TestE2eUserPar1Budget
+user stack default sidecare2e TestE2eUserPar1Classifier
+user stack default sidecare2e TestE2eUserPar1Disclosure
+user stack default sidecare2e TestE2eUserPar1Scheduled
+user stack default sidecare2e TestE2eUserPar2Timeout
+user stack default sidecare2e TestE2eUserPar3
+user stack default sidecare2e TestE2eUserPar4
+user stack default sidecare2e TestE2eUserPar5
 user stack default sidecare2e TestE2eUserPar12BusySession
 user stack default sidecare2e TestE2eUserPar13NoWaits
 user stack default sidecare2e TestE2eUserPar13BusySession
 user stack default sidecare2e TestE2eUserInst8 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst12 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst13 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst9 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst10 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserSafe1Limits
+user stack default sidecare2e TestE2eUserSafe1InputChanged
+user stack default sidecare2e TestE2eUserSafe1Race
+user stack default sidecare2e TestE2eUserSafe2
+user stack default sidecare2e TestE2eUserSafe4BenchLabels
+user stack default sidecare2e TestE2eUserHuman6OwnShell
+user stack default sidecare2e TestE2eUserHuman7Presence
+user stack default sidecare2e TestE2eUserHuman8
+user stack default sidecare2e TestE2eUserHuman9Unattended
+user stack default sidecare2e TestE2eUserHuman10Service

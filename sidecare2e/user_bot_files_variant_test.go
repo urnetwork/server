@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -80,8 +81,19 @@ func (self *userBot1VariantJourney) open(ctx context.Context, t testing.TB, phon
 	opened.agent = userBotFileAgent(t, core, id)
 	opened.runId = opened.agent.Run().Id()
 	t.Cleanup(opened.agent.Close)
-	events, stop := watchUserBotFileEvents(ctx, view)
-	t.Cleanup(stop)
+	// this agent's events alone: on an island Dana's second agent works in the same app
+	events := make(chan string, 256)
+	subscription := view.AddListener(userBotFileListener(func(line string) {
+		var event struct{ Agent string }
+		if err := json.Unmarshal([]byte(line), &event); err == nil && event.Agent != id {
+			return
+		}
+		select {
+		case events <- line:
+		case <-ctx.Done():
+		}
+	}))
+	t.Cleanup(subscription.Close)
 	opened.events = events
 	if executable == "" {
 		opened.prompt = func(_ context.Context, t testing.TB, prompt, _ string) string {
@@ -349,7 +361,9 @@ func runUserBot1Variant(t *testing.T, run *userVariantRun) {
 		} else {
 			journey.moveTip(ctx, t, mover)
 		}
-		mover.turn(ctx, t, "Push it now.", "I merged both changes and pushed them.", userBot1MergeSteps("desk", userBot1MergedText, userBot1MergeCommit))
+		// this prompt's first write, the merge, comes after a plan of its own (DESIGN-COMPUTE §33.6)
+		mover.turn(ctx, t, "Push it now.", "I merged both changes and pushed them.", append([]userBotFileStep{userBot1PlanStep("push-plan", "Push the rehearsal's change")},
+			userBot1MergeSteps("desk", userBot1MergedText, userBot1MergeCommit)...))
 		mover.refuseHost(ctx, t, "desk-host")
 		mover.end(ctx, t, world.Phone.app.Core(), journey.read(ctx, t, world.Phone.app.Core(), userBot1MergedText, mover))
 		subjects := []string{userBot1InitialCommit, userBot1SpellCommit, userBot1PersonCommit, userBot1MoveCommit, userBot1MergeCommit}

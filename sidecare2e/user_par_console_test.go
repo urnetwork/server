@@ -529,7 +529,9 @@ func (self *userParStack) holdConsole(ctx context.Context, t testing.TB, link *u
 		idle()
 		if state.history {
 			mark := events.mark()
-			console.paste(ctx, t, strings.Repeat("The nightly log shows one more passing check. ", 940))
+			// more than a compaction keeps of the model's window, and little enough that two of them, the first of which
+			// its summary repeats as Sam's words, start no summary ahead of need
+			console.paste(ctx, t, strings.Repeat("The nightly log shows one more passing check. ", 756))
 			if events.settled(ctx, t, mark, agentId) {
 				t.Fatal("reading the pasted log was aborted")
 			}
@@ -731,10 +733,11 @@ func (self *userParStack) actBeside(ctx context.Context, t testing.TB, view *sdk
 	}
 }
 
-// The turn that asks for a plan's review.
+// The turn that asks for a plan's review. One session reports several, each a
+// call of its own: a report made again under one id is answered as the first was.
 func userPar12Plan(t testing.TB, title string) *computetest.ScriptedTurn {
 	t.Helper()
-	return userParCalls("", &computetest.ScriptedToolCall{Name: sidecar.AgentToolWorkPlan, Arguments: string(userProgramJson(t, map[string]any{
+	return userParCalls("", &computetest.ScriptedToolCall{Id: "plan-" + sidecar.NewId().String(), Name: sidecar.AgentToolWorkPlan, Arguments: string(userProgramJson(t, map[string]any{
 		"goal": title, "done": "Report saved", "deadline": "in an hour", "first_pass": []string{"files"},
 		"steps": []map[string]any{{"id": "files", "title": title, "state": "doing"}},
 	}))})

@@ -1466,6 +1466,7 @@ func (self *TestEnv) runWithSetup(
 				}
 			}()
 			defer testTxIoAudit(t.Name())()
+			defer tb.runBeforeTeardown()
 			callback(tb)
 			attemptReturned = true
 		}()
@@ -1522,6 +1523,36 @@ type retryTB struct {
 	skipped              bool
 	attemptEnded         bool
 	propagateLateFailure bool
+	beforeTeardowns      []func()
+}
+
+// Runs end once the attempt's callback is over, by any way out of it, and before its environment goes: for a fixture
+// that still reads the environment's stores as it closes, which a Cleanup, run after Run returns, cannot. The last
+// registered runs first, as a Cleanup's does.
+func (self *retryTB) BeforeTeardown(end func()) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.beforeTeardowns = append(self.beforeTeardowns, end)
+}
+
+// Runs every registered end, one that ends the goroutine keeping none of the others from running.
+func (self *retryTB) runBeforeTeardown() {
+	end := func() func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		if len(self.beforeTeardowns) == 0 {
+			return nil
+		}
+		last := len(self.beforeTeardowns) - 1
+		end := self.beforeTeardowns[last]
+		self.beforeTeardowns = self.beforeTeardowns[:last]
+		return end
+	}()
+	if end == nil {
+		return
+	}
+	defer self.runBeforeTeardown()
+	end()
 }
 
 func (self *retryTB) Fail() {

@@ -59,8 +59,14 @@ type userImportRoomWorldSettings struct {
 	ApprovalTimeout time.Duration
 	// Turns on the person's mail.
 	Mail bool
+	// Signs the person in to a ChatGPT plan at their desk.
+	Plan bool
 	// Lets the desk's classifier decide what its gate gives it.
 	Auto bool
+	// Disclosures the policy publishes in place of its own of the same id.
+	Disclosures []*sidecar.ComputePolicyDisclosure
+	// A provider that gives evidence, which the policy lists beside the rooms'.
+	Measured *userTeeEnclaves
 }
 
 type userImportRoomWorld struct {
@@ -68,6 +74,7 @@ type userImportRoomWorld struct {
 	t        testing.TB
 	settings *userImportRoomWorldSettings
 	compute  *directComputeWorld
+	plan     *cache21DeskPlan
 	enclaves *computeEnclaveWorld
 	sponsor  *enclaveSponsor
 	tee      *userModelTeePath
@@ -89,6 +96,8 @@ type userImportRoomWorld struct {
 	// What the room image ships and the release read of each pack (user_import_placed_test.go).
 	imageSkills map[string]string
 	switches    []sidecar.ProgramImportSwitchesForTest
+	// What the terminal of the last get showed.
+	gotOutput string
 	// Each card an import's Get, update or removal put on the phone, until takeCards.
 	asked []*sdk.SidecarApprovalItem
 	// Runs once a card is on the phone and before it is answered, nil for nothing.
@@ -153,6 +162,9 @@ func (self *userImportRoomWorld) openImports(ctx context.Context, t testing.TB) 
 			t.Fatalf("answer %s at the desk: %v", method.Name, err)
 		}
 	}
+	if self.settings.Plan {
+		self.addPlan(t)
+	}
 	self.chooseModels(ctx, t)
 	networkId := self.desk.core.Identity().NetworkId
 	self.enclaves.paidLot(ctx, networkId, 20*computeLedgerCredit)
@@ -203,6 +215,9 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 	if price := self.settings.ProviderHourNanoUsd; 0 < price {
 		self.enclaves.cathedral.Templates[0].HourNanoUsd = price
 	}
+	if self.settings.Measured != nil {
+		self.enclaves.image.PayloadRootSha256 = self.settings.Measured.image.PayloadRootSha256()
+	}
 	self.compute = newExtendedDirectComputeWorld(t, ctx, world, &directFixtureClock{}, &directComputeExtension{
 		policy: func(policy *sidecar.ComputePolicy) {
 			// what a person reads before their first import, and Cathedral's notice as it is once its rooms are offered
@@ -212,11 +227,23 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 					SinceMs: policy.Disclosures[0].SinceMs, Locales: []*sidecar.ComputePolicyDisclosureText{{Locale: "en",
 						Summary: "Synthetic text of " + id + ".", Exposed: []string{"What " + id + " could expose."}, Private: []string{"What " + id + " keeps private."}}}})
 			}
+			for _, published := range self.settings.Disclosures {
+				policy.Disclosures = slices.DeleteFunc(policy.Disclosures, func(line *sidecar.ComputePolicyDisclosure) bool { return line.Id == published.Id })
+				policy.Disclosures = append(policy.Disclosures, published)
+			}
+			if self.settings.Measured != nil {
+				self.settings.Measured.provider.ApplyPolicy(policy)
+				self.settings.Measured.evidence.ApplyPolicy(policy)
+			}
 		},
 		settings: func(settings *computeservice.ComputeEngineSettings) {
 			settings.Providers.ProviderEnvironments[computeservice.ComputeProviderIdCathedral] = []string{"direct-fixture"}
 			if 0 < self.settings.ChargeInterval {
 				settings.Broker.Ledger = world.settings
+			}
+			if self.settings.Measured != nil {
+				settings.Collateral = computeservice.DefaultComputeCollateralSettings()
+				settings.Collateral.Attest = self.settings.Measured.evidence.AttestSettings()
 			}
 		},
 		deps: self.installEnclaveRoutes,
@@ -246,6 +273,9 @@ func (self *userImportRoomWorld) installEnclaveRoutes(deps *computeservice.Compu
 	deps.EnclaveInstallation = self.enclaves.installation()
 	deps.RegionLookup = userImportRoomRegion{fixture: deps.RegionLookup, sockets: self.enclaves.callerRegion()}
 	deps.EnclaveRecoveryHeld = func(context.Context) bool { return false }
+	if self.settings.Measured != nil {
+		deps.CollateralHttpClient = self.settings.Measured.evidence.HttpClient()
+	}
 	deps.GroupLinked = func(group computeservice.ComputeMigrationGroup) bool {
 		return group == computeservice.ComputeMigrationGroupC1 || group == computeservice.ComputeMigrationGroupC2 || group == computeservice.ComputeMigrationGroupC3
 	}
@@ -393,6 +423,9 @@ func (self *userImportRoomWorld) chooseModels(ctx context.Context, t testing.TB)
 		if err := errors.Join(infer.InstallOnDevice(), infer.InstallBroker()); err != nil {
 			t.Fatal(err)
 		}
+		if self.plan != nil && core == self.desk.core {
+			self.plan.connect(ctx, t, &directComputeCaller{device: self.desk.device, EnrolledDirectInferTest: infer})
+		}
 	}
 	if err := self.desk.core.SetInferLocalEngine(self.desk.model); err != nil {
 		t.Fatal(err)
@@ -440,6 +473,7 @@ func (self *userImportRoomWorld) get(ctx context.Context, t testing.TB, name str
 	if ended.err != nil || !strings.Contains(ended.output, "ready") {
 		t.Fatalf("ur import %s: %v\n%s\n%s", source, ended.err, ended.output, self.enclaves.rooms.describe())
 	}
+	self.gotOutput = ended.output
 	return self.roomNamed(t, self.installed(t, name).Reference.Enclave)
 }
 

@@ -627,7 +627,7 @@ func userPlanRecord(t testing.TB, ctx context.Context, device *userPlanDevice, v
 	}
 	bodies := map[string][]byte{}
 	for _, entry := range record.Reader().Entries(vault) {
-		name := fmt.Sprintf("%s%d", userPlanRecordSource, entry.Kind)
+		name := fmt.Sprintf("%s%d", userPlanRecordSource, entry.Kind())
 		bodies[name] = append(append(bodies[name], entry.Body...), '\n')
 	}
 	if len(bodies) == 0 {
@@ -785,16 +785,20 @@ func userPlanQuestion(event *sidecar.HarnessEvent) string {
 	return fmt.Sprintf("%s %q %q %q %s %d", request.Method, request.Title, request.Message, request.Options, request.DisclosureId, request.DisclosureVersion)
 }
 
-// The next event the app shows.
+// The next event the app shows in this chat. A view tells of every agent on its device.
 func (self *userPlanChat) next(ctx context.Context) (*sidecar.HarnessEvent, error) {
-	select {
-	case line := <-self.events:
-		event := &sidecar.HarnessEvent{}
-		if err := json.Unmarshal([]byte(line), event); err != nil {
-			return nil, fmt.Errorf("%s: %w", self.name, err)
+	for {
+		select {
+		case line := <-self.events:
+			event := &sidecar.HarnessEvent{}
+			if err := json.Unmarshal([]byte(line), event); err != nil {
+				return nil, fmt.Errorf("%s: %w", self.name, err)
+			}
+			if event.Agent == "" || event.Agent == self.id {
+				return event, nil
+			}
+		case <-ctx.Done():
+			return nil, fmt.Errorf("%s: %w", self.name, ctx.Err())
 		}
-		return event, nil
-	case <-ctx.Done():
-		return nil, fmt.Errorf("%s: %w", self.name, ctx.Err())
 	}
 }

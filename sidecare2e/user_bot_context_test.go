@@ -50,11 +50,15 @@ const (
 	bot4ManualPrompt   = "Answer with the remaining rehearsal decision."
 	bot4LongTail       = "What decision follows from the long log?"
 	bot4LongTailReply  = "Keep the stage booking."
-	bot4CrashPrompt    = "Keep the rehearsal time in this conversation."
-	bot4CrashAnswer    = "The room opens before lunch."
-	bot4ReopenPrompt   = "Remind me when the room opens."
-	bot4CrashChildEnv  = "UR_SIDECAR_BOT4_CRASH_CHILD_PID"
-	bot4CrashExitCode  = 86
+	bot4LongNext       = "Does the lighting plan change with it?"
+	bot4LongNextReply  = "The lighting plan stays as it was."
+	// the most prompts Dana sends before the prepared summary takes the older turns' place
+	bot4LongNextCount = 8
+	bot4CrashPrompt   = "Keep the rehearsal time in this conversation."
+	bot4CrashAnswer   = "The room opens before lunch."
+	bot4ReopenPrompt  = "Remind me when the room opens."
+	bot4CrashChildEnv = "UR_SIDECAR_BOT4_CRASH_CHILD_PID"
+	bot4CrashExitCode = 86
 )
 
 // Uses two actual Harnesses and three independent signing identities. The
@@ -329,7 +333,6 @@ func TestE2eUserBot4(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer longRun.Close()
-		userBot4Prompt(ctx, t, longRun, longPrompt)
 		compacted := make(chan *sidecar.HarnessEvent, 1)
 		remove := longRun.Subscribe(func(event *sidecar.HarnessEvent) {
 			if event.Type == sidecar.HarnessEventCompactionEnd {
@@ -340,31 +343,54 @@ func TestE2eUserBot4(t *testing.T) {
 			}
 		})
 		defer remove()
+		userBot4Prompt(ctx, t, longRun, longPrompt)
 		userBot4Prompt(ctx, t, longRun, bot4LongTail)
-		desktopCalls := userBot4ModelCalls(t, "threshold compaction", desktopModel, 6)
-		compactionWait, stopCompactionWait := context.WithTimeout(ctx, 20*time.Second)
-		defer stopCompactionWait()
-		select {
-		case event := <-compacted:
-			var reason string
-			if !event.Decode("reason", &reason) || reason != sidecar.HarnessCompactionThreshold {
-				t.Fatalf("the long run compacted for %q, wanted the context window threshold", reason)
+		// The summary is prepared beside a turn and takes the older turns' place at the first turn that starts once it is
+		// ready (DESIGN-COMPUTE §34.10). A turn that starts before then keeps its whole context, so Dana goes on asking.
+		var event *sidecar.HarnessEvent
+		nextCount := 0
+		for event == nil && nextCount < bot4LongNextCount {
+			nextCount += 1
+			if err := desktopModel.Script(userBot4Turn(bot4DeskModel, bot4LongNext, bot4LongNextReply)); err != nil {
+				t.Fatal(err)
 			}
-		case <-compactionWait.Done():
-			t.Fatalf("wait for native threshold compaction: %v", compactionWait.Err())
+			userBot4Prompt(ctx, t, longRun, bot4LongNext)
+			select {
+			case event = <-compacted:
+			default:
+			}
 		}
-		stopCompactionWait()
+		if event == nil {
+			t.Fatalf("the long run did not compact by itself in %d prompts past its window's threshold", nextCount)
+		}
+		var reason string
+		if !event.Decode("reason", &reason) || reason != sidecar.HarnessCompactionThreshold || event.Field("result") == nil {
+			t.Fatalf("the long run compacted for %q with %s, wanted the context window threshold and a summary: %s", reason,
+				event.Field("result"), event.Field("errorMessage"))
+		}
 		userBot4Flush(ctx, t, desktopRecord)
 		longRunId := longRun.Run().Id()
 		longView, longCalls := userBot4Rebuild(ctx, t, witnessRecord, vaultId, longRunId, desktopId, bot4DeskModel, 2)
 		userBot4Compaction(t, longView, bot4AutoSummary)
 		userBot4CallContains(t, longCalls[0], []string{longPrompt}, nil)
-		userBot4CallContains(t, longCalls[len(longCalls)-1], []string{bot4AutoSummary, bot4LongTail},
+		userBot4CallContains(t, longCalls[len(longCalls)-1], []string{bot4AutoSummary, bot4LongTail, bot4LongNext},
 			[]string{longPrompt[:2*sidecar.DefaultHarnessSettings().PersonExcerptCharCount]})
-		if desktopModel.Remaining() != 0 || !strings.Contains(userBot4LastModelMessage(desktopCalls[4]).Text(), bot4Summarize) {
-			t.Fatal("threshold compaction did not take its own local model call")
+		// the long log, the tail beside its summary in either order, and what Dana asked until the summary took its place
+		summaryCount, desktopCalls := 0, desktopModel.Calls()
+		for i, call := range desktopCalls {
+			last := userBot4LastModelMessage(call)
+			if call.Err != nil || last == nil {
+				t.Fatalf("the desktop's model attempt %d failed: %v", i+1, call.Err)
+			}
+			if strings.Contains(last.Text(), bot4Summarize) {
+				summaryCount += 1
+			}
 		}
-		qualification.checkVaultAt(ctx, t, world, bot4BeforeExport, phoneView, phoneRecord, longView, longCalls, bot4LongTailReply)
+		if desktopModel.Remaining() != 0 || summaryCount != 1 || len(desktopCalls) != 6+nextCount {
+			t.Fatalf("threshold compaction did not take its own local model call: %d summaries in %d calls, %d prompts after the tail, %d turns left",
+				summaryCount, len(desktopCalls), nextCount, desktopModel.Remaining())
+		}
+		qualification.checkVaultAt(ctx, t, world, bot4BeforeExport, phoneView, phoneRecord, longView, longCalls, bot4LongNextReply)
 		userBot4Export(ctx, t, witnessRecord, desktopRecord.Reader(), desktopId, witnessId, longView, longPrompt)
 		t.Log("an independent device verified the old and compacted request hashes and exported the full history")
 

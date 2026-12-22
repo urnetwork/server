@@ -197,6 +197,8 @@ type userTeeWorldArgs struct {
 	Mentor []*computetest.FakeTeeInstanceArgs
 	// Changes each person's Harness settings; nil for the shipped ones.
 	Harness func(*sidecar.HarnessSettings)
+	// Changes the cloud wizard's settings on each person's devices; nil for the shipped ones.
+	Cloud func(*sidecar.CloudSettings)
 	// Whether the seller routes on a client's prompt_cache_key.
 	RoutingKey bool
 	// Whether the platform's mail runs too, for a person whose agent reads her inbox.
@@ -209,6 +211,8 @@ type userTeeWorldArgs struct {
 	Broker func(*computeservice.ComputeEngineSettings)
 	// What the CPU vendor signs; nil for the fake's defaults.
 	Evidence *computetest.FakeTeeEvidenceSettings
+	// The model of the GPUs its machines name; empty for the fake's own.
+	GpuModel string
 }
 
 // Count plain machines in the region the seller claims, each on a chip of its own.
@@ -285,7 +289,7 @@ func newUserTeeSeller(t testing.TB, args *userTeeWorldArgs) *userTeeSeller {
 		self.mentor = &mentor
 		served = append(served, &computetest.FakeTeeModel{Model: self.mentor, Instances: args.Mentor})
 	}
-	if self.service, err = self.provider.ServeTee(&computetest.FakeTeeServeArgs{Tee: self.evidence, Cache: self.cache, Models: served}); err != nil {
+	if self.service, err = self.provider.ServeTee(&computetest.FakeTeeServeArgs{Tee: self.evidence, Cache: self.cache, Models: served, GpuModel: args.GpuModel}); err != nil {
 		t.Fatal(err)
 	}
 	self.net = computetest.NewFakeEvidenceNet(self.evidence, self.provider)
@@ -806,7 +810,7 @@ func (self *userTeeWorld) runBroker(ctx context.Context, listeners *worldBlockLi
 	}}
 	defer sellerClient.CloseIdleConnections()
 	host := sidecarhost.NewServiceHost(ctx, &sidecarhost.ServiceHostOptions{
-		Blobs: self.clusters(), Clock: sidecar.RealClock{}, ServiceTokens: self.t3.ServiceTokens(), Abuse: self.ledger,
+		Blobs: self.clusters(), Clock: self.clock, ServiceTokens: self.t3.ServiceTokens(), Abuse: self.ledger,
 	})
 	engine, err := computeservice.NewComputeEngine(ctx, host, self.settings, &computeservice.ComputeEngineDeps{
 		AuthState: computeservice.NewComputeAuthState(cache, self.revocations(), sidecar.RealClock{}),
@@ -930,7 +934,8 @@ func (self *userTeeWorld) scriptTurn(turn *computetest.FakeTeeTurn) {
 
 // Brings the ledger to rest: each hold a refused or canceled call left is released by the broker's recovery, from the
 // seller's word that it served nothing. Then what the people, funded alike, paid between them is what the seller's
-// records price, once each.
+// records price, once each. The recovery leaves a call alone until ten minutes after its grant lapsed, so a case with
+// such calls first moves the broker's clock past that.
 func (self *userTeeWorld) requireLedger(ctx context.Context, funded int64, people ...*userTeePerson) {
 	self.t.Helper()
 	paid := int64(0)
@@ -1121,6 +1126,9 @@ func (self *userTeeWorld) configureTeeDevice(name string, settings *sidecar.Side
 	if self.args.Harness != nil {
 		self.args.Harness(settings.Harness)
 	}
+	if self.args.Cloud != nil {
+		self.args.Cloud(settings.Cloud)
+	}
 }
 
 // Funds the person's network and installs what a release and a desktop put on her devices.
@@ -1168,8 +1176,16 @@ func (self *userTeePerson) open(ctx context.Context) {
 	hosted := func() []sidecar.DaemonNetwork {
 		return []sidecar.DaemonNetwork{{NetworkId: identity.NetworkId, Sidecar: self.running}}
 	}
+	// what the app reads the network it shows from
+	status := &sidecar.DaemonMethod{Name: "status", Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
+		status := self.running.Status()
+		return map[string]any{"networks": []map[string]any{{
+			"network_id": identity.NetworkId, "sidecar_id": identity.SidecarId,
+			"state": status.State, "reason": status.Reason, "generation": status.Generation,
+		}}}, nil
+	}}
 	self.cli = newUserModelPolicyCli(world.t, ctx, executable, self.running,
-		append(sidecar.HarnessDaemonMethods(hosted), sidecar.DaemonComputeDisclosureMethods(nil)...)...)
+		slices.Concat([]*sidecar.DaemonMethod{status}, sidecar.HarnessDaemonMethods(hosted), sidecar.DaemonComputeDisclosureMethods(nil))...)
 	for _, line := range self.cli.env {
 		if directory, ok := strings.CutPrefix(line, "XDG_RUNTIME_DIR="); ok {
 			world.t.Setenv("XDG_RUNTIME_DIR", directory)

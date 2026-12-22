@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -193,6 +194,10 @@ func runUserPar11Laptop(t *testing.T) {
 	input := &userPar11Input{}
 	if err := json.Unmarshal(first, input); err != nil {
 		t.Fatal(err)
+	}
+	// what it tries again and why, which the case shows only where it ends early
+	if err := flag.Set("v", "1"); err != nil {
+		t.Fatalf("raise the laptop's log level: %v", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()

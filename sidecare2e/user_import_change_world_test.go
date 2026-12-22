@@ -614,6 +614,28 @@ func (self *userImportRoomWorld) head(ctx context.Context, t testing.TB, reposit
 	return commit
 }
 
+// Saves the policy of a person whose mail is on: the rules a network starts with, which the ones that opened the mail
+// replaced, beside those. Without them no enclave may be created (DESIGN-COMPUTE §16.5).
+func (self *userImportRoomWorld) saveMailPolicy(ctx context.Context, t testing.TB) {
+	t.Helper()
+	grants := append(slices.Clone(defaultWorldSmokeSettings().Mail.AclGrants),
+		`{"src": ["autogroup:member", "autogroup:untagged"], "dst": ["*"], "allow": ["*"]}`,
+		`{"src": ["autogroup:member"], "dst": ["evs:*"], "allow": ["write", "admin"]}`,
+		`{"src": ["autogroup:member"], "dst": ["model:*"], "allow": ["infer"]}`,
+		`{"src": ["autogroup:member"], "dst": ["compute:search"], "allow": ["query"]}`,
+		`{"src": ["autogroup:member"], "dst": ["compute:enclave"], "allow": ["create"]}`)
+	pin, err := self.SaveAclPolicy(ctx, self.network, self.desk.device, worldAclPolicy(grants...))
+	if err != nil {
+		t.Fatalf("save the network's policy: %v", err)
+	}
+	self.awaitApiProjection(ctx, self.desk.device)
+	for name, follower := range map[string]*sidecar.SidecarConfigFollower{"desk": self.desk.device.Follower(), "phone": self.phone.app.Core().ConfigFollower()} {
+		if _, err := follower.Client().WaitFor(ctx, pin.GetVersion()); err != nil {
+			t.Fatalf("follow the network's policy at the %s: %v", name, err)
+		}
+	}
+}
+
 // Has this process's devices run a release that features skills, until the next one. The release's own signature is
 // IMP-23's and the release cases'; here the list is what the running ur carries.
 func (self *userImportRoomWorld) release(t testing.TB, version string, skills ...*computetest.FakeFeaturedSkill) {
