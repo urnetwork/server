@@ -675,3 +675,8 @@ user stack default sidecare2e TestE2eUserAttach12
 user stack default sidecare2e TestE2eUserNotice6
 user stack default sidecare2e TestE2eUserNotice7
 user stack default sidecare2e TestE2eUserNotice10
+user stack default sidecare2e TestE2eUserHimp6
+user stack default sidecare2e TestE2eUserHimp7
+user stack default sidecare2e TestE2eUserHimp8
+user stack default sidecare2e TestE2eUserHimp9
+user stack default sidecare2e TestE2eUserHimp10
