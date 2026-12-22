@@ -320,3 +320,8 @@ user stack default sidecare2e TestE2eUserTier6X402 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserTier7 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserTier9 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserTier9EarlyEnds tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst14 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst15 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst18 tags=sidecar_native_s5
+user stack node sidecare2e TestE2eUserInst20
+user stack headless sidecare2e TestE2eUserInst20
