@@ -508,6 +508,11 @@ user stack default sidecare2e TestE2eUserInst12 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst13 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst9 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst10 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserPick1 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick2 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick3 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick4 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick5 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserSafe1Limits
 user stack default sidecare2e TestE2eUserSafe1InputChanged
 user stack default sidecare2e TestE2eUserSafe1Race
