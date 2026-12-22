@@ -132,6 +132,7 @@ func TestE2eUserBw12(t *testing.T) {
 		bw.mailBw9(ctx, t, slipped)
 		cards := phone.answerBw9(ctx, t, choices)
 		screens.Showed("phone", "cleanup", userBw1CardText(cards[spammers[0]]))
+		screens.Says("phone", "cleanup", cards[spammers[0]].Name, "Blocks only")
 		if len(phone.bw9Messages(ctx, t, "spam", slipped.Message.Subject)) != 0 {
 			t.Fatal("the long message was opened before its sender was blocked")
 		}

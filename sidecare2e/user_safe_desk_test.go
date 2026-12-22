@@ -79,6 +79,10 @@ type safeDeskArgs struct {
 	Case string
 	// The network's name.
 	Name string
+	// Runs once every device has its policy, nil for nothing.
+	Routed func(ctx context.Context, t testing.TB, desk *safeDesk)
+	// Beside the methods of each computer's daemon, nil for none.
+	Methods func(running *sidecar.Sidecar) []*sidecar.DaemonMethod
 	// Nil takes DefaultSafeDeskSettings.
 	Settings *SafeDeskSettings
 	// The world's and the network policy's changes, nil for none.
@@ -138,11 +142,15 @@ type safeDesk struct {
 	// see safeDeskClock
 	limitsClock *safeDeskClock
 	mailbox     *worldSmokeMailbox
+	// Dana's approval of the mailbox's address, zero for a desk with no mail
+	addressApprovalId sidecar.Id
 	// what the network's ACL document was saved with
 	compute string
 	grants  []string
 	// safeDeskArgs.Device, for a computer enrolled later
 	device func(name string, settings *sidecar.SidecarSettings)
+	// safeDeskArgs.Methods
+	methods func(running *sidecar.Sidecar) []*sidecar.DaemonMethod
 }
 
 // The clock the laptop counts §27.8's minute and day by: from noon of the day the test began, since a test that began
@@ -230,12 +238,16 @@ func withSafeDesk(t *testing.T, args *safeDeskArgs, run func(t testing.TB, ctx c
 		desk.enroll(ctx, t, args, space)
 		defer desk.phone.close(t)
 		desk.installPolicy(t, args.Policy)
+		if args.Routed != nil {
+			args.Routed(ctx, t, desk)
+		}
 		desk.installCheck(ctx, t)
 		desk.installGate(ctx, t)
 		desk.outside.install(t, desk.laptop.Sidecar())
 		if err := desk.laptop.Sidecar().SetInferLocalEngine(model); err != nil {
 			t.Fatal(err)
 		}
+		desk.methods = args.Methods
 		desk.startDaemon(ctx, t, executable, space)
 		run(t, ctx, desk)
 		if closing != nil {
@@ -435,8 +447,12 @@ func (self *safeDesk) installGate(ctx context.Context, t testing.TB) {
 func (self *safeDesk) startDaemon(ctx context.Context, t testing.TB, executable string, space *sdk.NetworkSpace) {
 	t.Helper()
 	var directory string
-	self.terminal, directory = safeDeskDaemon(ctx, t, executable, self.laptop.Sidecar())
-	self.sparecli, _ = safeDeskDaemon(ctx, t, executable, self.spare.Sidecar())
+	methods := self.methods
+	if methods == nil {
+		methods = func(*sidecar.Sidecar) []*sidecar.DaemonMethod { return nil }
+	}
+	self.terminal, directory = safeDeskDaemon(ctx, t, executable, self.laptop.Sidecar(), methods(self.laptop.Sidecar())...)
+	self.sparecli, _ = safeDeskDaemon(ctx, t, executable, self.spare.Sidecar(), methods(self.spare.Sidecar())...)
 	// where the app and ur look for the laptop's daemon
 	t.Setenv("XDG_RUNTIME_DIR", directory)
 	self.desktop = self.openDesktop(ctx, t, space)

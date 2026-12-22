@@ -317,7 +317,11 @@ class UserQualificationTest(unittest.TestCase):
                         selection = select_tests("nightly", users)[0]
                         self.assertEqual(["TestE2eWorldSmoke"], selection[("sidecare2e", False)])
                         self.assertEqual(["TestE2eOutsidePartiesTeam"], selection[("sidecare2e", True)])
-                for row in (f"{user.splitlines()[1]} tags=sidecar_native_s5", package.replace("nightly", "full")):
+                # Two lanes' rows of one phase: with a tag that every user phase has, and in a row with another test.
+                web = user.splitlines()[1]
+                schedule.write_text(f"{user}\n{package}\n{web} tags=sidecar_native_s5\n{web} TestE2eUserWeb1Again\n", encoding="utf-8")
+                self.assertEqual({**once[1], ("TestE2eUserWeb1Again", "hosted"): ()}, select_tests("full", users)[1])
+                for row in (f"{web} tags=sidecar_page_console", package.replace("nightly", "full")):
                     schedule.write_text(f"{user}\n{package}\n{row}\n", encoding="utf-8")
                     with self.subTest(row=row), self.assertRaises(ValueError):
                         select_tests("full", users)
@@ -331,13 +335,15 @@ class UserQualificationTest(unittest.TestCase):
                 for row in (prefix + "tags=", prefix + "tags=sidecar_native_s5,", prefix + "tags=-overlay",
                             prefix + "tags=sidecar_native_s5,sidecar_native_s5",
                             prefix + "tags=sidecar_native_s5 tags=sidecar_page_console",
-                            prefix + "TestE2eUserFind1 tags=sidecar_native_s5",
                             prefix + "tags=sidecar_native_s5\n" + prefix + "tags=sidecar_other",
                             "nightly stack - sidecare2e TestE2eWorldSmoke tags=sidecar_native_s5"):
                     with self.subTest(row=row):
                         schedule.write_text(row + "\n", encoding="utf-8")
                         with self.assertRaises(ValueError):
                             select_tests("smoke", users)
+                schedule.write_text(prefix + "TestE2eUserFind1 tags=sidecar_page_console\n", encoding="utf-8")
+                self.assertEqual({(test, "hosted"): ("sidecar_page_console",) for test in ("TestE2eUserWeb1", "TestE2eUserFind1")},
+                                 select_tests("smoke", users)[1])
 
 
 if __name__ == "__main__":

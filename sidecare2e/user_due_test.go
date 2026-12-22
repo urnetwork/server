@@ -52,6 +52,9 @@ func TestE2eUserDue1(t *testing.T) {
 			reading.Requested.Before(stack.start) {
 			t.Fatalf("the card shows %s, set by %q", reading.Due.Local(), reading.Source)
 		}
+		agent.await(ctx, t, "her deadline's event", func(event *sidecar.HarnessEvent) bool {
+			return dueDeadlineEvent(event, due, sidecar.HarnessDeadlinePerson)
+		})
 		early.stall.Release()
 		refused := dueTail(script.request(ctx, t, bare))
 		if !strings.Contains(refused, "write what you understood first") {
@@ -844,6 +847,120 @@ func TestE2eUserDue3Weak(t *testing.T) {
 	})
 }
 
+// DUE-3, also. A weak model's later step, taken before its first pass, runs only in idle capacity: another first pass that
+// waits for room gets the core once the answer under way ends. A step of its own first pass gives its core to nobody.
+func TestE2eUserDue3Idle(t *testing.T) {
+	executable := dueTerminal(t)
+	options := &dueOptions{Harness: func(settings *sidecar.HarnessSettings) {
+		// one agent fills the laptop, whose cores and engine are otherwise idle, as in DUE-3
+		settings.AgentConcurrentCount = 1
+		settings.SetHostMeterForTest(dueIdleHost{})
+		settings.Hosts.EngineSlowdown = 1000
+	}}
+	withDueOptions(t, options, func(t testing.TB, ctx context.Context, stack *dueStack) {
+		desktop, closeDesktop := stack.desktop(ctx, t, executable)
+		defer closeDesktop()
+		stack.clock.advanceTo(t, stack.start)
+		desktop.usedBefore(ctx, t, dueWeak, dueWorker)
+		weak, closeWeak := desktop.openAgent(ctx, t, "weak-idle", dueWeak, "read", "write", "work_plan")
+		defer closeWeak()
+		other, closeOther := desktop.openAgent(ctx, t, "dana-other", dueWorker, "read")
+		defer closeOther()
+		script, answers := stack.script(dueWeak), stack.script(dueWorker)
+
+		// Dana asks the other agent while the one core is taken, and its first pass waits
+		waits := func(agent *dueAgent, count int) {
+			t.Helper()
+			agent.await(ctx, t, "an agent's wait for the core", func(event *sidecar.HarnessEvent) bool {
+				if dueCoreWait(event, agent.id) {
+					count--
+				}
+				return count == 0
+			})
+		}
+		asks := func(count int) *dueTurn {
+			t.Helper()
+			answer := answers.turn(t, "Hello, Dana.")
+			if err := other.view.Prompt(other.id, "Say hello."); err != nil {
+				t.Fatal(err)
+			}
+			waits(other, count)
+			if answer.taken() {
+				t.Fatal("two agents run on one core")
+			}
+			return answer
+		}
+
+		// the weak model takes step 4 first and its first pass is still to start
+		plan := dueOrderPlan("in 40 minutes").with(map[string]string{"1": "todo", "4": "doing"})
+		first := script.turn(t, "", dueCall(t, "plan", "work_plan", plan))
+		if err := weak.view.Prompt(weak.id, "Fix the login bug in 40 minutes."); err != nil {
+			t.Fatal(err)
+		}
+		script.request(ctx, t, first)
+		session := script.turn(t, "", dueWrite(t, "session", dueSessionPath, dueSessionText))
+		first.stall.Release()
+		script.request(ctx, t, session)
+		if steps := weak.steps(t); steps["4"].State != sidecar.AgentWorkDoing || steps["1"].State != sidecar.AgentWorkTodo {
+			t.Fatalf("the weak model's own order stands as %+v", steps)
+		}
+		answer := asks(1)
+		done := plan.with(map[string]string{"4": "done", "1": "doing"})
+		begin := script.turn(t, "", dueCall(t, "begin", "work_plan", done))
+		session.stall.Release()
+		answers.request(ctx, t, answer)
+		waits(weak, 1)
+		if begin.taken() {
+			t.Fatal("step 4 ran in another first pass's place")
+		}
+		answer.stall.Release()
+		script.request(ctx, t, begin)
+		weak.workspaceHolds(t, dueSessionPath, dueSessionText)
+
+		// now its own first pass is under way, and Dana's next question waits for all of it
+		done = done.with(map[string]string{"1": "done", "2": "done", "3": "done"})
+		fix := script.turn(t, "", dueWrite(t, "fix", dueLoginPath, dueLoginFixed))
+		begin.stall.Release()
+		script.request(ctx, t, fix)
+		answer = asks(2)
+		rest := script.turn(t, "", dueWrite(t, "test", dueTestPath, dueTestText), dueWrite(t, "note", dueNotePath, dueNoteText),
+			dueCall(t, "rest", "work_plan", done))
+		fix.stall.Release()
+		script.request(ctx, t, rest)
+		if answer.taken() {
+			t.Fatal("a first pass under way gave its core to another")
+		}
+		report := script.turn(t, "The right password signs in again.")
+		rest.stall.Release()
+		answers.request(ctx, t, answer)
+		waits(weak, 2)
+		if clock := weak.deadline(t); clock.FirstReady.IsZero() || report.taken() {
+			t.Fatalf("the core went to the other agent with %d of %d first-pass steps checked", clock.FirstChecked, clock.FirstCount)
+		}
+		answer.stall.Release()
+		script.request(ctx, t, report)
+
+		// what is left of its later work then runs, in capacity that is idle again
+		docs := script.turn(t, "", dueWrite(t, "docs", dueDocsPath, dueDocsText), dueCall(t, "documented", "work_plan", done.with(map[string]string{"5": "done"})))
+		report.stall.Release()
+		if asked := dueTail(script.request(ctx, t, docs)); !strings.Contains(asked, "Document signing in") {
+			t.Fatalf("after the first pass the agent was asked:\n%s", asked)
+		}
+		last := script.turn(t, "The page is written.")
+		docs.stall.Release()
+		script.request(ctx, t, last)
+		last.stall.Release()
+		for _, agent := range []*dueAgent{weak, other} {
+			if err := agent.agent.WaitForIdle(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		weak.workspaceHolds(t, dueDocsPath, dueDocsText)
+		view := stack.recorded(ctx, t, stack.laptopRecord, stack.phoneRecord, weak.agent)
+		dueWantPasses(t, view, stack.laptop.Sidecar().Identity().SidecarId, "delivered", "kept")
+	})
+}
+
 // DUE-4's plan: DUE-3's, its first pass estimated to end just after 3:14.
 func dueDeliveryPlan(goal string) duePlan {
 	plan := dueOrderPlan("3:40 pm")
@@ -1332,6 +1449,33 @@ func (self *dueAgent) laterSteps(t testing.TB) []sidecar.HarnessPassResult {
 	return results
 }
 
+// The later items in the order the plan view ranks them, which is also the order it lists their steps in.
+func (self *dueAgent) ranked(t testing.TB) []string {
+	t.Helper()
+	card := self.card(t)
+	items, steps := []string{}, []string{}
+	for _, item := range card.Later {
+		items = append(items, item.Text)
+	}
+	for _, step := range card.Steps {
+		if step.Later {
+			steps = append(steps, step.Title)
+		}
+	}
+	if !slices.Equal(items, steps) {
+		t.Fatalf("the plan view ranks %q and lists %q", items, steps)
+	}
+	return items
+}
+
+// Drags one later item before another in the plan view, as it stands there now.
+func (self *dueAgent) drag(t testing.TB, step, before string) error {
+	t.Helper()
+	card := self.card(t)
+	_, err := self.view.MovePlanStep(self.id, card.Clock.Run.String(), int64(card.Clock.Revision), int64(card.WorkRevision), step, before, false)
+	return err
+}
+
 // DUE-5. Each later item starts from the last checkpoint and stays only if the enclave's own tests still pass. One that
 // breaks them is put back, and the delivery is always the last state that passed.
 func TestE2eUserDue5(t *testing.T) {
@@ -1347,18 +1491,13 @@ func TestE2eUserDue5(t *testing.T) {
 		fix := agent.beginBuild(ctx, t, script, plan)
 
 		// Dana drags the refactor before the docs while the first pass is open
-		card := agent.card(t)
-		if _, err := agent.view.MovePlanStep(agent.id, card.Clock.Run.String(), int64(card.Clock.Revision), int64(card.WorkRevision), "refactor", "docs", false); err != nil {
+		if err := agent.drag(t, "refactor", "docs"); err != nil {
 			t.Fatalf("reorder the later items: %v", err)
 		}
-		ranked := []string{}
-		for _, item := range agent.card(t).Later {
-			ranked = append(ranked, item.Text)
-		}
-		if !slices.Equal(ranked, []string{"Test an empty password", "Refactor the auth package", "Document signing in"}) {
+		hers := []string{"Test an empty password", "Refactor the auth package", "Document signing in"}
+		if ranked := agent.ranked(t); !slices.Equal(ranked, hers) {
 			t.Fatalf("the plan view ranks %q", ranked)
 		}
-		plan.Steps[2], plan.Steps[3] = plan.Steps[3], plan.Steps[2]
 
 		done := plan.with(map[string]string{"fix": "done"})
 		report := script.turn(t, "The right password signs in again.")
@@ -1366,6 +1505,10 @@ func TestE2eUserDue5(t *testing.T) {
 		script.request(ctx, t, report)
 		first := agent.firstPass(ctx, t)
 		stack.container.wantTree(ctx, t, first.Branch, map[string]string{dueBuildLogin: dueBuildFixed})
+		// the agent has since reported its plan in its own order
+		if ranked := agent.ranked(t); !slices.Equal(ranked, hers) {
+			t.Fatalf("after the agent's report the plan view ranks %q", ranked)
+		}
 
 		// a new test is kept, a refactor that breaks TestLogin is not, and the docs go on top of the test
 		done = done.with(map[string]string{"empty": "done"})
@@ -1482,6 +1625,116 @@ func TestE2eUserDue5Offered(t *testing.T) {
 			t.Fatalf("the run ended in %s with %d later items kept", clock.Phase, clock.LaterKept)
 		}
 		stack.container.wantTree(ctx, t, first.Branch, map[string]string{dueBuildLogin: dueBuildFixed})
+	})
+}
+
+// DUE-5, its order. The agent ranks its later items again when its mentor advises it to, and Dana orders what is left in
+// the plan view, also once the first pass is ready. The item in hand keeps its place, and the agent's next report in its
+// own order undoes nothing of hers.
+func TestE2eUserDue5Ranked(t *testing.T) {
+	withDueStack(t, func(t testing.TB, ctx context.Context, stack *dueStack) {
+		agent, closeAgent := stack.openPhoneChoice(ctx, t, &dueChoice{Name: "dana-ranked", Model: dueWorker, Mentor: dueMentor, Tools: []string{"read", "write", "work_plan"}})
+		defer closeAgent()
+		stack.clock.advanceTo(t, stack.start)
+		script, mentor := stack.script(dueWorker), stack.script(dueMentor)
+		titles := map[string]string{"signing": "Document signing in", "errors": "List the errors", "tests": "Explain the tests"}
+		page := func(id string) string { return "docs/" + id + ".md" }
+		text := func(id string) string { return "# " + titles[id] + "\n\nWritten for new people.\n" }
+		named := func(ids ...string) []string {
+			names := []string{}
+			for _, id := range ids {
+				names = append(names, titles[id])
+			}
+			return names
+		}
+		// the agent's plan, its later items ranked like this
+		plan := func(ids ...string) duePlan {
+			plan := duePlan{Goal: "Fix the login bug", Done: "The right password signs in.", FirstPass: []string{"fix"}, Deadline: "in 40 minutes", Estimate: 9,
+				Steps: []dueStep{{Id: "fix", Title: "Fix the comparison", State: "doing", Pass: 1, Estimate: 9, Makes: []string{dueLoginPath}}}}
+			for _, id := range ids {
+				plan.Later = append(plan.Later, dueLater{Text: titles[id], Why: "New people ask.", Kind: "do"})
+				plan.Steps = append(plan.Steps, dueStep{Id: id, Title: titles[id], State: "todo", Pass: "later", Estimate: 2, Makes: []string{page(id)}})
+			}
+			return plan
+		}
+		first := script.turn(t, "", dueCall(t, "plan", "work_plan", plan("signing", "errors", "tests")))
+		if err := agent.view.Prompt(agent.id, "Fix the login bug in 40 minutes."); err != nil {
+			t.Fatal(err)
+		}
+		script.request(ctx, t, first)
+		states := map[string]string{"fix": "done"}
+		fix := script.turn(t, "", dueWrite(t, "fix", dueLoginPath, dueLoginFixed), dueCall(t, "fixed", "work_plan", plan("signing", "errors", "tests").with(states)))
+		first.stall.Release()
+		script.request(ctx, t, fix)
+
+		// the first pass is ready, and the mentor says what is worth the most of the rest
+		const question, advice = "Which later item is worth the most now?", "Explain the tests first."
+		review := mentor.turn(t, "The comparison is right.")
+		ask := script.turn(t, "", dueCall(t, "ask", "mentor_ask", map[string]string{"question": question}))
+		fix.stall.Release()
+		mentor.request(ctx, t, review)
+		review.stall.Release()
+		script.request(ctx, t, ask)
+		agent.firstPass(ctx, t)
+		advised := mentor.turn(t, advice)
+		rank := script.turn(t, "", dueCall(t, "rank", "work_plan", plan("tests", "signing", "errors").with(states)))
+		ask.stall.Release()
+		if asked := dueText(mentor.request(ctx, t, advised)); !strings.Contains(asked, question) {
+			t.Fatal("the mentor did not get the agent's question")
+		}
+		advised.stall.Release()
+		if told := dueAnswer(t, script.request(ctx, t, rank), "ask"); !strings.Contains(told, advice) {
+			t.Fatalf("the agent heard %q from its mentor", told)
+		}
+		last := script.turn(t, "The right password signs in again.")
+		rank.stall.Release()
+		script.request(ctx, t, last)
+		if ranked := agent.ranked(t); !slices.Equal(ranked, named("tests", "signing", "errors")) {
+			t.Fatalf("after the mentor's advice the plan view ranks %q", ranked)
+		}
+
+		// the items come in the plan view's order, which Dana changes while the first one is being written
+		for i, id := range []string{"tests", "errors", "signing"} {
+			states[id] = "done"
+			write := script.turn(t, "", dueWrite(t, id+"-write", page(id), text(id)), dueCall(t, id+"-done", "work_plan", plan("tests", "signing", "errors").with(states)))
+			last.stall.Release()
+			asked := ""
+			for _, message := range script.request(ctx, t, write).Messages {
+				if strings.Contains(message.Text(), "Work on just this agreed later item.") {
+					asked = message.Text()
+				}
+			}
+			if !strings.Contains(asked, titles[id]) {
+				t.Fatalf("later item %d is %q, want %q", i+1, asked, titles[id])
+			}
+			if i == 0 {
+				if err := agent.drag(t, "errors", "tests"); err == nil {
+					t.Fatal("an item went before the one in hand")
+				}
+				if err := agent.drag(t, "errors", "signing"); err != nil {
+					t.Fatalf("reorder what is left of the later items: %v", err)
+				}
+			}
+			last = script.turn(t, titles[id]+": done.")
+			write.stall.Release()
+			script.request(ctx, t, last)
+			if ranked := agent.ranked(t); !slices.Equal(ranked, named("tests", "errors", "signing")) {
+				t.Fatalf("after %q the plan view ranks %q", titles[id], ranked)
+			}
+		}
+		last.stall.Release()
+		if err := agent.agent.WaitForIdle(ctx); err != nil {
+			t.Fatal(err)
+		}
+		view := stack.recorded(ctx, t, stack.phoneRecord, stack.laptopRecord, agent.agent)
+		for i, result := range dueWantPasses(t, view, stack.phone.Core().Identity().SidecarId, "delivered", "kept", "kept", "kept") {
+			if result.Index != i {
+				t.Fatalf("result %d is of later item %d", i, result.Index)
+			}
+		}
+		for id := range titles {
+			agent.workspaceHolds(t, page(id), text(id))
+		}
 	})
 }
 
