@@ -556,14 +556,21 @@ func TestE2eUserDue3(t *testing.T) {
 	options := &dueOptions{Harness: func(settings *sidecar.HarnessSettings) {
 		// the agent and one child fill the laptop, so a third must wait for room
 		settings.AgentConcurrentCount = 2
+		// its cores are otherwise idle, and an answer here comes as fast as the test gives it: DUE-30 holds the engine's own
+		// speed to its limit
+		settings.SetHostMeterForTest(dueIdleHost{})
+		settings.Hosts.EngineSlowdown = 1000
 	}}
 	withDueOptions(t, options, func(t testing.TB, ctx context.Context, stack *dueStack) {
 		desktop, closeDesktop := stack.desktop(ctx, t, executable)
 		defer closeDesktop()
+		// an agent's own children have their results reviewed unless Dana turns that off (§49.10), and IREV's cases cover it
+		desktop.terminal(ctx, t, "Turn off independent review for unattended runs?", "y", "harness", "reviewer", "none", "--default")
+		stack.clock.advanceTo(t, stack.start)
+		desktop.usedBefore(ctx, t, dueMeasured, dueHelper)
 		const name = "dana-order"
 		agent, closeAgent := desktop.openAgent(ctx, t, name, dueWorker, "read", "write", "work_plan", "agent_launch")
 		defer closeAgent()
-		stack.clock.advanceTo(t, stack.start)
 		script := stack.script(dueWorker)
 		word := stack.privacy.word("Dana's request")
 		plan := dueOrderPlan("3:40 pm")
@@ -606,7 +613,7 @@ func TestE2eUserDue3(t *testing.T) {
 		docsPlan := duePlan{Goal: "Document signing in", Done: "The page tells how to sign in.", FirstPass: []string{"page"}, Deadline: "with the run", Estimate: 3,
 			Steps: []dueStep{{Id: "page", Title: "Write the page", State: "doing", Pass: 1, Estimate: 3, Makes: []string{dueDocsPath}}}}
 		docsFirst := docs.turn(t, "", dueCall(t, "docs-plan", "work_plan", docsPlan))
-		fix := script.turn(t, "", dueCall(t, "check", "agent_launch", map[string]any{"name": "check", "model": dueHelper,
+		fix := script.begun(t, "The empty password first.", dueCall(t, "check", "agent_launch", map[string]any{"name": "check", "model": dueHelper,
 			"instructions": "Tell which password cases the login test misses.", "tools": []string{"read"}, "paths": []string{dueTestPath}}))
 		launch.stall.Release()
 		docs.request(ctx, t, docsFirst)
@@ -623,7 +630,7 @@ func TestE2eUserDue3(t *testing.T) {
 		helper := stack.script(dueHelper)
 		look := helper.turn(t, "", dueCall(t, "helper-look", "read", map[string]string{"path": dueLoginPath}))
 		done := plan.with(map[string]string{"1": "done", "2": "doing"})
-		write := script.turn(t, "", dueWrite(t, "fix", dueLoginPath, dueLoginFixed), dueCall(t, "fixed", "work_plan", done))
+		write := script.begun(t, "Now the comparison.", dueWrite(t, "fix", dueLoginPath, dueLoginFixed), dueCall(t, "fixed", "work_plan", done))
 		fix.stall.Release()
 		script.request(ctx, t, write)
 		checkChild := agent.child(ctx, t, "check")

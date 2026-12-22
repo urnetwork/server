@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -154,4 +155,37 @@ func (self *dueDesktop) terminal(ctx context.Context, t testing.TB, prompt, answ
 		t.Fatalf("ur %s asked=%t and ended with %v:\n%s", strings.Join(args, " "), answered, err, text)
 	}
 	return text
+}
+
+// A laptop with cores and memory to spare all through a case, whatever the machine under the test does meanwhile.
+type dueIdleHost struct{}
+
+func (dueIdleHost) WatchPressure(func()) func() { return func() {} }
+
+func (dueIdleHost) Measure(_ context.Context, sample *sidecar.HarnessHostSample) error {
+	sample.Physical, sample.Logical, sample.Load = 8, 8, 0.1
+	sample.Battery, sample.Thermal = 1, "nominal"
+	sample.Total, sample.Available = 64<<30, 48<<30
+	sample.Volumes = []sidecar.HarnessHostVolume{{Name: "workspace", Total: 1 << 40, Free: 1 << 39}}
+	return nil
+}
+
+// Has the laptop answer once on each of these models, as it has on any other day. It runs a model it never measured
+// alone, and only then knows what fits beside it (§35.13).
+func (self *dueDesktop) usedBefore(ctx context.Context, t testing.TB, models ...string) {
+	t.Helper()
+	for i, model := range models {
+		agent, closeAgent := self.openAgent(ctx, t, fmt.Sprintf("dana-earlier-%d", i+1), model, "read")
+		script := self.stack.script(model)
+		hello := script.turn(t, "Hello, Dana.")
+		if err := agent.view.Prompt(agent.id, "Say hello."); err != nil {
+			t.Fatal(err)
+		}
+		script.request(ctx, t, hello)
+		hello.stall.Release()
+		if err := agent.agent.WaitForIdle(ctx); err != nil {
+			t.Fatal(err)
+		}
+		closeAgent()
+	}
 }

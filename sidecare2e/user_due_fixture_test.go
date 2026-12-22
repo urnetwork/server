@@ -499,7 +499,20 @@ func (self *dueStack) script(model string) *dueScript {
 // Adds the next answer: its tool calls, or its last words where it has none.
 func (self *dueScript) turn(t testing.TB, text string, calls ...*computetest.ScriptedToolCall) *dueTurn {
 	t.Helper()
-	turn := &dueTurn{index: self.stack.scripted, stall: computetest.NewScriptedStall(0)}
+	return self.held(t, 0, text, calls...)
+}
+
+// The same, held once its first words are out. A laptop starts no later work's answer beside a first pass's that has not
+// begun, as it can't yet tell what sharing its engine costs that one (§35.13).
+func (self *dueScript) begun(t testing.TB, text string, calls ...*computetest.ScriptedToolCall) *dueTurn {
+	t.Helper()
+	return self.held(t, 1, text, calls...)
+}
+
+// Adds an answer held after this many of its pieces.
+func (self *dueScript) held(t testing.TB, pieces int, text string, calls ...*computetest.ScriptedToolCall) *dueTurn {
+	t.Helper()
+	turn := &dueTurn{index: self.stack.scripted, stall: computetest.NewScriptedStall(pieces)}
 	scripted := &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: self.model}, ToolCalls: calls, Stall: turn.stall,
 		Usage: &sidecar.InferUsage{InputTokens: 90, OutputTokens: 12}}
 	if text != "" {
