@@ -1,0 +1,1063 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+
+// HOME-9 on Community (INTEGRATION.md): one of Sam's devices receives his network's mail and his other devices read it
+// and send through it, with nothing of it on a server. His mail comes from a shop's own server on the internet, which
+// tries again for days, and from Rosa, whose network is another one.
+//
+//	island  the laptop's island holds the mail, and the phone, an island of its own, is paired with the laptop
+//	store   the laptop holds the network's store, and with it the mail, and the phone is joined to it
+//
+// Each device is the sdk's app on a link of its own, so the laptop can sleep. The race of two receivers, the wake of a
+// closed app, a receiving phone and a store indexer that is away are in user_home_mail_devices_test.go.
+
+package sidecare2e
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/miekg/dns"
+
+	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
+)
+
+// Sam's devices, by the names his account has for them.
+const (
+	userHome9Laptop  = "sam-laptop"
+	userHome9Phone   = "sam-phone"
+	userHome9Desktop = "sam-desktop"
+)
+
+type userHome9Settings struct {
+	Variant string
+	// Sam's devices that can prove mail to the outside, which a phone never can.
+	Proves []string
+	// Further lines of the servers' sidecar.yml.
+	YamlLines []string
+	// Changes to a device's mail.
+	AdjustMail func(name string, mail *sidecar.MailSettings)
+	// The internet and another network write to Sam.
+	Senders bool
+	Timeout time.Duration
+}
+
+func defaultUserHome9Settings(variant string) *userHome9Settings {
+	return &userHome9Settings{Variant: variant, Proves: []string{userHome9Laptop, userHome9Desktop}, Timeout: 9 * time.Minute}
+}
+
+// Sam's home with its case around it.
+type userHome9 struct {
+	*bwHome
+	ctx     context.Context
+	run     *userVariantRun
+	closing *caseClose
+	privacy *userVariantPrivacy
+	sam     *casePerson
+	links   map[string]*sidecartest.CaseLink
+	hosts   *WorldDnsHosts
+	// the shop's server, on a clock of its own
+	mta   *sidecartest.RetryingMta
+	clock *sidecartest.FakeClock
+	rosa  *userHome9Friend
+	// what Sam's mailbox has to hold at the end, each once
+	subjects []string
+	letters  []*userHome9Letter
+	// the messages of his the shop's MX has to take, each once
+	answered    []string
+	letterCount int
+}
+
+// The dial of a device on its own link, as openCasePhone gives it to an app's core.
+func userHome9Dial(link *sidecartest.CaseLink) *connect.ClientStrategySettings {
+	dial := connect.DefaultClientStrategySettings()
+	dial.EnableResilient = false
+	dial.DialContextSettings = &connect.DialContextSettings{
+		DialContext:       link.DialContext,
+		PacketConnFactory: func(ctx context.Context) (net.PacketConn, error) { return link.ListenPacket(ctx, "udp", "") },
+	}
+	return dial
+}
+
+// Gives a device a stand-in for the hardware that proves its mail, and a sender that tries again within seconds.
+func userHome9Prove(core *sidecar.SidecarSettings) {
+	measure := defaultWorldSmokeMailSettings().Prover
+	script := sidecartest.SmtpSendWorldProver(measure.DataProofByteCount)
+	script.Measure = &sidecar.SmtpProverMeasure{
+		DataProofBytes: measure.DataProofByteCount, DataBytesPerSecond: measure.DataBytesPerSecond,
+		MeasureTime: time.Now(), UnitTime: measure.UnitTime, HeadByteCount: measure.HeadByteCount,
+		HeaderRecordByteCount: measure.HeaderRecordByteCount, EnvelopeGroupCount: measure.EnvelopeGroupCount,
+	}
+	core.Connect.SmtpProver = sidecartest.NewFakeSmtpProver(script)
+	sender := core.Connect.SmtpSender
+	sender.OutboxPollInterval, sender.DkimAnswerRetryInterval = time.Second, time.Second
+	sender.RetryFirstTimeout, sender.RetryMaxTimeout = time.Second, 5*time.Second
+}
+
+// Opens the world and Sam's account in it. None of his devices is open yet.
+func newUserHome9(t testing.TB, run *userVariantRun, closing *caseClose, settings *userHome9Settings) *userHome9 {
+	t.Helper()
+	self := &userHome9{run: run, closing: closing, privacy: newUserVariantPrivacy(t), sam: newCasePerson(closing, "sam", nil), links: map[string]*sidecartest.CaseLink{}}
+	for _, name := range []string{userHome9Laptop, userHome9Phone, userHome9Desktop} {
+		link, err := sidecartest.NewCaseLink(closing.Log(), name, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		self.links[name] = link
+	}
+	home := defaultBwHomeSettings(settings.Variant)
+	home.LocalPart, home.WithoutPhone, home.Timeout = "sam", true, settings.Timeout
+	home.Blocks = append(slices.Clone(home.Blocks), WorldBlockSmtpedge)
+	home.Configure = append(home.Configure, func(world *WorldSettings) {
+		world.Dnssec.Sender = defaultWorldInternetSenderSettings()
+		world.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+		world.SidecarYamlLines = append(world.SidecarYamlLines, settings.YamlLines...)
+		// the edge charges a connection once its verifier has let MAIL through, the record after EHLO's
+		world.SmtpFixtureVerifier = func(context.Context) sidecar.SmtpProofVerifier {
+			return sidecartest.NewFakeSmtpProofVerifier(&sidecartest.FakeSmtpProofScript{HoldAfterClientRecords: 3, MailForwardedAtClientRecord: 5})
+		}
+	}, closing.join)
+	home.AdjustCore = func(name string, core *sidecar.SidecarSettings) {
+		if link := self.links[name]; link != nil {
+			core.Connect.ClientStrategySettings = userHome9Dial(link)
+		}
+		if slices.Contains(settings.Proves, name) {
+			userHome9Prove(core)
+		}
+	}
+	home.AdjustMail = func(name string, mail *sidecar.MailSettings) {
+		if name == userHome9Phone {
+			mail.Profile = sidecar.MailHostProfileIos
+		}
+		// who receives, and what a paired device's mail holds, are read again within seconds
+		mail.Remote = sidecar.DefaultMailRemoteSettings()
+		mail.Remote.ListingInterval, mail.Remote.PollInterval = 2*time.Second, 2*time.Second
+		if settings.AdjustMail != nil {
+			settings.AdjustMail(name, mail)
+		}
+	}
+	world := newBwWorld(t, home)
+	self.bwHome = &bwHome{userVariantWorld: world, settings: home}
+	if settings.Senders {
+		hosts, err := world.World.StartDnsHosts(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		self.hosts, self.clock = hosts, sidecartest.NewFakeClock(time.Now())
+		sender := world.World.dnssec.sender
+		self.mta = hosts.NewMta(sender.Source(worldSenderAligned), func(mta *sidecartest.RetryingMtaSettings) {
+			mta.Clock, mta.Name, mta.Dane = self.clock, sender.settings.MtaHost, true
+			// a quarter of an hour apart, so a run of tries stays far inside the days it keeps a message
+			mta.RetryDelays = []time.Duration{15 * time.Minute}
+		})
+	}
+	ctx, cancel := world.World.StepContext(t.Context(), settings.Timeout)
+	userVariantCleanup(t, cancel)
+	self.ctx = ctx
+	self.SignUp(ctx, t)
+	if err := worldAgeNetwork(ctx, self.Network.NetworkId, defaultWorldSmokeMailSettings().SenderNetworkAge); err != nil {
+		t.Fatal(err)
+	}
+	return self
+}
+
+// Opens a device of Sam's, an island of its own until it is joined to a store, and names it in his account.
+func (self *userHome9) open(t testing.TB, name string, hostClass string, receives bool) *bwApp {
+	t.Helper()
+	device := self.openApp(self.ctx, t, name, hostClass, receives)
+	self.name(t, device)
+	return device
+}
+
+// Gives the device its name in Sam's account, where he reads it on every other one.
+func (self *userHome9) name(t testing.TB, device *bwApp) {
+	t.Helper()
+	api, clientId := device.device.GetApi(), device.device.GetClientId()
+	clients := userHomeAnswer(self.ctx, t, "the account's devices", func(callback connect.ApiCallback[*sdk.NetworkClientsResult]) { api.GetNetworkClients(callback) })
+	var deviceId *sdk.Id
+	if clients != nil && clients.Clients != nil {
+		for i := range clients.Clients.Len() {
+			if client := clients.Clients.Get(i); client.ClientId != nil && client.ClientId.String() == clientId.String() {
+				deviceId = client.DeviceId
+			}
+		}
+	}
+	if deviceId == nil {
+		t.Fatalf("Sam's account does not list the %s", device.Name)
+	}
+	named := userHomeAnswer(self.ctx, t, "name the "+device.Name, func(callback connect.ApiCallback[*sdk.DeviceSetNameResult]) {
+		api.DeviceSetName(&sdk.DeviceSetNameArgs{DeviceId: deviceId, DeviceName: device.Name}, callback)
+	})
+	if named != nil && named.Error != nil {
+		t.Fatalf("name the %s: %s", device.Name, named.Error.Message)
+	}
+}
+
+// What an app calls the device a sidecar runs on, which it asks of Sam's account since his islands never tell it.
+func (self *userHome9) nameOf(t testing.TB, on *bwApp, sidecarId string) string {
+	t.Helper()
+	clients := userHomeAnswer(self.ctx, t, "the account's devices", func(callback connect.ApiCallback[*sdk.NetworkClientsResult]) {
+		on.device.GetApi().GetNetworkClients(callback)
+	})
+	if clients == nil || clients.Clients == nil {
+		t.Fatalf("the %s reads no devices of Sam's account", on.Name)
+	}
+	for i := range clients.Clients.Len() {
+		client := clients.Clients.Get(i)
+		if client.SidecarIds == nil {
+			continue
+		}
+		for j := range client.SidecarIds.Len() {
+			if client.SidecarIds.Get(j).String() == sidecarId {
+				return client.DeviceName
+			}
+		}
+	}
+	return ""
+}
+
+// Waits until the device's own island stands, then standOwn.
+func (self *userHome9) standIsland(t testing.TB, device *bwApp) {
+	t.Helper()
+	core := device.app.Core()
+	self.await(self.ctx, t, "the "+device.Name+"'s own island", func() error {
+		if follower := core.ConfigFollower(); core.StorageMode() != sidecar.StorageModeIsland || follower == nil || follower.VerifiedState() == nil {
+			return fmt.Errorf("its storage is %s", core.StorageMode())
+		}
+		return nil
+	})
+	self.standOwn(t, device)
+}
+
+// Lets a device that holds its log do what a person's own device may.
+func (self *userHome9) standOwn(t testing.TB, device *bwApp) {
+	t.Helper()
+	core := device.app.Core()
+	self.await(self.ctx, t, "the "+device.Name+"'s configuration", func() error {
+		if follower := core.ConfigFollower(); follower == nil || follower.VerifiedState() == nil {
+			return fmt.Errorf("its storage is %s", core.StorageMode())
+		}
+		return nil
+	})
+	self.standApp(self.ctx, t, device.userSdkPhone)
+	self.Phone = device.userSdkPhone
+	self.AllowMail(self.ctx, t)
+	device.takeActs(self.ctx, t)
+	device.Mail(self.ctx, t)
+}
+
+// Joins a device to the network's store, which the receiver holds.
+func (self *userHome9) join(t testing.TB, device *bwApp) {
+	t.Helper()
+	self.Receiver.admit(self.ctx, t, device)
+	self.standApp(self.ctx, t, device.userSdkPhone)
+	self.Phone = device.userSdkPhone
+	version := self.Receiver.app.Core().ConfigFollower().Client().Pin().GetVersion()
+	if _, err := device.app.Core().ConfigFollower().Client().WaitFor(self.ctx, version); err != nil {
+		t.Fatalf("the %s follows Sam's policy: %v", device.Name, err)
+	}
+	self.AllowPhoneApprovals(self.ctx, t)
+	device.takeActs(self.ctx, t)
+	device.Mail(self.ctx, t)
+}
+
+// Turns Sam's mail on from a device that then holds it, on its island or as the network's store, and makes him sam@
+// there.
+func (self *userHome9) receiveOn(t testing.TB, device *bwApp) {
+	t.Helper()
+	if self.settings.Variant == userVariantStore {
+		device.becomeStore(self.ctx, t)
+	}
+	self.standOwn(t, device)
+	device.enableMail(self.ctx, t)
+	self.Receiver = device
+	self.Address = device.MakeAddress(self.ctx, t, self.settings.LocalPart)
+	device.awaitServing(self.ctx, t)
+	self.Dns = self.route(t, self.Address)
+}
+
+// What a sender finds in DNS for address, the receiver's key among it.
+func (self *userHome9) route(t testing.TB, address string) *WorldMailDns {
+	t.Helper()
+	key, err := self.Receiver.app.Core().TlsDeviceKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	spki := key.SpkiSha256()
+	_, domain, _ := strings.Cut(address, "@")
+	records, err := self.World.AwaitMailDns(self.ctx, domain, [][]byte{spki[:]}, nil)
+	if err != nil {
+		t.Fatalf("the MX of %s: %v", address, err)
+	}
+	if self.hosts != nil {
+		self.hosts.Internet().Resolver(worldDnsPublicResolver).Flush("_25._tcp.mx." + dns.CanonicalName(domain))
+	}
+	return records
+}
+
+// Lets Sam's mail go out at once, which a new network's waits a day for.
+func (self *userHome9) ageMail(t testing.TB) {
+	t.Helper()
+	if err := worldAgeMailEnable(self.ctx, self.Network.NetworkId, defaultWorldSmokeMailSettings().SenderMailAge); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A message somebody writes to Sam.
+type userHome9Letter struct {
+	Subject string
+	Body    string
+	// a plain word of the body no other message has, "" for none
+	Word string
+	To   string
+	// its place in the shop's queue, 0 for one the shop did not send
+	id int
+}
+
+func (self *userHome9) letter(what string, to string) *userHome9Letter {
+	self.letterCount += 1
+	word := userHome9Words[self.letterCount%len(userHome9Words)]
+	return &userHome9Letter{
+		Subject: self.privacy.Capture.CanaryText(what + "'s subject"), Body: self.privacy.Canary(what) + " with a " + word, Word: word, To: to,
+	}
+}
+
+// What each letter speaks of, a word a person would look for.
+var userHome9Words = []string{"teapot", "lantern", "bicycle", "umbrella", "accordion", "hammock", "telescope", "marmalade", "snowplough", "trampoline"}
+
+func (self *userHome9) keep(letter *userHome9Letter) {
+	self.letters, self.subjects = append(self.letters, letter), append(self.subjects, letter.Subject)
+}
+
+// The shop writes to Sam. Its server has the message until his receiver took it.
+func (self *userHome9) shopWrites(t testing.TB, what string, to string) *userHome9Letter {
+	t.Helper()
+	letter, sender := self.letter(what, to), self.World.dnssec.sender
+	from := sender.Address("orders")
+	message, err := sender.Message(self.ctx, worldSenderAligned, from, to, letter.Subject, sidecar.NewId().String()+"@"+sender.Domain(), letter.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	letter.id = self.mta.Submit(from, []string{to}, message)[0]
+	self.keep(letter)
+	return letter
+}
+
+// Lets the shop's server come to its next try, and make it.
+func (self *userHome9) shopTries() {
+	if next, queued := self.mta.NextTime(); queued {
+		self.clock.Advance(max(0, next.Sub(self.clock.Now())))
+		self.mta.RunDue(self.ctx)
+	}
+}
+
+// Waits until the shop's server has handed a letter over, on its own schedule of retries.
+func (self *userHome9) shopDelivers(t testing.TB, letters ...*userHome9Letter) {
+	t.Helper()
+	self.await(self.ctx, t, "the shop's server to deliver", func() error {
+		self.shopTries()
+		for _, letter := range letters {
+			mail := self.mta.Mail(letter.id)
+			if mail.State == sidecartest.RetryingMtaBounced {
+				t.Fatalf("the shop's server gave a message back after %+v", mail.Attempts)
+			}
+			if mail.State != sidecartest.RetryingMtaDelivered {
+				return fmt.Errorf("a message is %s after %+v", mail.State, mail.Attempts[max(0, len(mail.Attempts)-1):])
+			}
+		}
+		return nil
+	})
+	for _, letter := range letters {
+		mail := self.mta.Mail(letter.id)
+		if last := mail.Attempts[len(mail.Attempts)-1]; !last.Tls || !last.TlsVerified {
+			t.Errorf("Sam's receiver took a message without the key its DNS names: %+v", last)
+		}
+	}
+}
+
+// The shop's server tries while nobody receives: it keeps its message, and no session of its got far enough to give
+// anything away.
+func (self *userHome9) shopKeeps(t testing.TB, letter *userHome9Letter) {
+	t.Helper()
+	before := len(self.mta.Mail(letter.id).Attempts)
+	self.shopTries()
+	mail := self.mta.Mail(letter.id)
+	if mail.State != sidecartest.RetryingMtaQueued || len(mail.Attempts) <= before {
+		t.Fatalf("with the receiver asleep the shop's message is %s after %+v", mail.State, mail.Attempts)
+	}
+	for _, attempt := range mail.Attempts[before:] {
+		if attempt.Tls || attempt.Err == nil {
+			t.Errorf("with the receiver asleep somebody took the shop's session: %+v", attempt)
+		}
+	}
+}
+
+// Rosa's laptop, in a network of her own.
+type userHome9Friend struct {
+	home    *userHome9
+	network *WorldNetwork
+	mail    *sidecar.MailClient
+	address string
+}
+
+func (self *userHome9) openRosa(t testing.TB) {
+	t.Helper()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("Rosa's network: %v", err)
+		}
+	}
+	ctx, smoke := self.ctx, defaultWorldSmokeMailSettings()
+	network, err := self.World.AddNetworkBeforeMove(ctx, "rosa", 1, func(_ string, device *sidecar.SidecarSettings) { userHome9Prove(device) })
+	check(err)
+	rosa := &userHome9Friend{home: self, network: network}
+	laptop := network.Owner()
+	check(worldAgeNetwork(ctx, network.NetworkId, smoke.SenderNetworkAge))
+	_, err = self.World.SaveAclPolicy(ctx, network, laptop, worldAclPolicy(smoke.AclGrants...))
+	check(err)
+	_, err = self.World.InstallDeviceGate(ctx, laptop, sidecar.SidecarActionAliasCreate, sidecar.SidecarActionMail)
+	check(err)
+	settings, err := self.World.deviceMailSettings(laptop.Name, false, smoke.Mail)
+	check(err)
+	settings.Send.ResolverFactory = self.senderResolver
+	_, err = laptop.Sidecar().MailWith(settings)
+	check(err)
+	rosa.mail, err = self.World.StartMail(ctx, laptop, false, smoke.Mail)
+	check(err)
+	_, err = self.World.EnableMail(ctx, laptop, rosa.mail, smoke.Mail)
+	check(err)
+	check(worldAgeMailEnable(ctx, network.NetworkId, smoke.SenderMailAge))
+	alias, err := rosa.mail.CreateAlias(ctx, &sidecar.MailAliasCreateArgs{LocalPart: "rosa"})
+	check(err)
+	if alias == nil || !alias.Known {
+		t.Fatalf("Rosa has no address: %+v", alias)
+	}
+	rosa.address = alias.Address
+	check(self.World.AwaitSockets(ctx, laptop, nil))
+	self.rosa = rosa
+}
+
+// Rosa writes to Sam. The message waits in her own outbox until his receiver took it.
+func (self *userHome9Friend) writes(t testing.TB, what string) (*userHome9Letter, sidecar.Id) {
+	t.Helper()
+	letter := self.home.letter(what, self.home.Address)
+	sent, err := self.mail.Send(self.home.ctx, &sidecar.MailSendArgs{From: self.address, To: []string{letter.To}, Subject: letter.Subject, Text: letter.Body})
+	if err != nil || len(sent.Recipients) != 1 || sent.Recipients[0].Outcome != sidecar.MailSendQueued {
+		t.Fatalf("Rosa's message to Sam: %+v, %v", sent, err)
+	}
+	self.home.keep(letter)
+	return letter, sent.SendId
+}
+
+// Waits until Rosa's own device says outcome of a message.
+func (self *userHome9Friend) awaitOutcome(t testing.TB, sendId sidecar.Id, outcome sidecar.SmtpOutcomeKind) {
+	t.Helper()
+	self.home.await(self.home.ctx, t, fmt.Sprintf("Rosa's message to be %v", outcome), func() error {
+		result, err := self.mail.SendResult(self.home.ctx, sendId)
+		if err != nil {
+			return err
+		}
+		if len(result.Domains) != 1 || result.Domains[0].Outcome != outcome {
+			return fmt.Errorf("it is %+v", result.Domains)
+		}
+		return nil
+	})
+}
+
+// Holds a message of Rosa's to her own device while Sam's receiver is away.
+func (self *userHome9Friend) requireWaits(t testing.TB, sendId sidecar.Id) {
+	t.Helper()
+	result, err := self.mail.SendResult(self.home.ctx, sendId)
+	if err != nil || len(result.Domains) != 1 || (result.Domains[0].Outcome != sidecar.SmtpOutcomeQueued && result.Domains[0].Outcome != sidecar.SmtpOutcomeDeferred) {
+		t.Errorf("Rosa's message to a receiver asleep: %+v, %v", result, err)
+	}
+}
+
+// Pairs two apps as Sam does it: he opens pairing on both, starts it on one, takes it on the other, compares the one
+// number both show, and says on each that it matches.
+func (self *userHome9) pair(t testing.TB, first *bwApp, second *bwApp) {
+	t.Helper()
+	ctx := self.ctx
+	number := func(pairing *sdk.SidecarPairing) string { return strings.Join(strings.Fields(pairing.Number), "") }
+	peerId := func(device *bwApp) *sdk.Id {
+		id, err := sdk.ParseId(device.sidecarId.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	start := func(on *bwApp, with *bwApp) *sdk.SidecarPairing {
+		return userHomeAnswer(ctx, t, "pair the "+on.Name+" with the "+with.Name, func(callback connect.ApiCallback[*sdk.SidecarPairing]) {
+			on.app.Storage().Pairings().Start(peerId(with), callback)
+		})
+	}
+	confirm := func(on *bwApp, pairing *sdk.SidecarPairing) {
+		userVariantResult(ctx, t, "say on the "+on.Name+" that the numbers match", func(callback sdk.SidecarResultCallback) {
+			on.app.Storage().Pairings().Confirm(pairing.PairingId, true, callback)
+		})
+	}
+	for _, device := range []*bwApp{first, second} {
+		userVariantResult(ctx, t, "open pairing on the "+device.Name, func(callback sdk.SidecarResultCallback) { device.app.Storage().Pairings().Open(callback) })
+	}
+	for _, each := range [][2]*bwApp{{first, second}, {second, first}} {
+		self.await(ctx, t, "the "+each[1].Name+" on the "+each[0].Name+"'s list", func() error {
+			listed, err := userHomeTry(ctx, func(callback connect.ApiCallback[*sdk.SidecarDeviceList]) {
+				each[0].app.Storage().Pairings().Candidates(callback)
+			})
+			if err != nil {
+				return err
+			}
+			for i := range listed.Len() {
+				if id := listed.Get(i).SidecarId; id != nil && id.String() == each[1].sidecarId.String() {
+					return nil
+				}
+			}
+			return fmt.Errorf("it lists %d devices and not that one", listed.Len())
+		})
+	}
+	start(first, second)
+	awaitUserHomePairing(ctx, t, second.userSdkPhone, first.sidecarId, sidecar.IslandPairingIncoming, sidecar.IslandPairingConfirming)
+	onSecond := start(second, first)
+	onFirst := awaitUserHomePairing(ctx, t, first.userSdkPhone, second.sidecarId, sidecar.IslandPairingConfirming)
+	if number(onFirst) == "" || number(onFirst) != number(onSecond) {
+		t.Fatalf("the %s shows %q and the %s %q", first.Name, onFirst.Number, second.Name, onSecond.Number)
+	}
+	confirm(second, onSecond)
+	confirm(first, onFirst)
+	awaitUserHomePairing(ctx, t, first.userSdkPhone, second.sidecarId, sidecar.IslandPairingPaired)
+	awaitUserHomePairing(ctx, t, second.userSdkPhone, first.sidecarId, sidecar.IslandPairingPaired)
+}
+
+// Where the app says Sam's mail is, and what its Burner writes for it.
+type userHome9Place struct {
+	Mode               string
+	Copy               string
+	ReceiverId         string `json:"receiver_id"`
+	ReceiverOnline     bool   `json:"receiver_online"`
+	OfflineSinceMillis int64  `json:"offline_since_millis"`
+	Offers             []string
+}
+
+// Reads the place both ways an app does, by itself and in Burner's state, which have to agree.
+func (self *userHome9) place(t testing.TB, device *bwApp) *userHome9Place {
+	t.Helper()
+	place := userHomeAnswer(self.ctx, t, "where the "+device.Name+" says mail is", func(callback connect.ApiCallback[*sdk.SidecarMailPlace]) {
+		device.app.GetMail().GetMailPlace(callback)
+	})
+	state := struct{ Place *userHome9Place }{}
+	text := userMailAnswer(t, &state, device.app.GetMail().Book().State)
+	if place == nil || !place.Ok || state.Place == nil {
+		t.Fatalf("the %s says no place for its mail: %+v %s", device.Name, place, text)
+	}
+	if place.Mode != state.Place.Mode {
+		t.Logf("the %s's place moved from %s to %s between two reads", device.Name, place.Mode, state.Place.Mode)
+	}
+	return state.Place
+}
+
+// The place's line as the screen reads, with the receiver's name where the core knows only its device.
+func (self *userHome9) placeWords(t testing.TB, device *bwApp, place *userHome9Place) string {
+	t.Helper()
+	const unnamed = "another of your devices"
+	if place.ReceiverId == "" || !strings.Contains(place.Copy, unnamed) {
+		return place.Copy
+	}
+	return strings.Replace(place.Copy, unnamed, self.nameOf(t, device, place.ReceiverId), 1)
+}
+
+// Waits until the device's app shows a message, and answers its row.
+func (self *userHome9) row(t testing.TB, device *bwApp, request string, subject string) *sidecar.MailInboxMessage {
+	t.Helper()
+	var row *sidecar.MailInboxMessage
+	self.await(self.ctx, t, "a message on the "+device.Name, func() error {
+		answer := userMailInbox(t, func() (string, error) { return device.app.GetMail().Inbox().List(request) })
+		if !answer.Ok {
+			return errors.New(answer.Code + " " + answer.Message)
+		}
+		at := slices.IndexFunc(answer.Messages, func(message *sidecar.MailInboxMessage) bool { return message.Subject == subject })
+		if at < 0 {
+			return fmt.Errorf("it lists %d others", len(answer.Messages))
+		}
+		row = answer.Messages[at]
+		return nil
+	})
+	return row
+}
+
+const userHome9Inbox = `{"folder":"inbox","limit":50}`
+
+// Sam opens a message on the device and reads it, which the close compares with what was written.
+func (self *userHome9) reads(t testing.TB, device *bwApp, letter *userHome9Letter) *sidecar.MailInboxRead {
+	t.Helper()
+	return self.readsIn(t, device, userHome9Inbox, letter)
+}
+
+func (self *userHome9) readsIn(t testing.TB, device *bwApp, request string, letter *userHome9Letter) *sidecar.MailInboxRead {
+	t.Helper()
+	row := self.row(t, device, request, letter.Subject)
+	answer := userMailInbox(t, func() (string, error) { return device.app.GetMail().Inbox().Read(row.Id) })
+	if !answer.Ok || answer.Read == nil || !strings.Contains(answer.Read.Text, letter.Body) {
+		t.Fatalf("the %s does not open a message: %s %s", device.Name, answer.Code, answer.Message)
+	}
+	self.closing.Screens().Showed(device.Name, letter.Subject, answer.Read.Text)
+	self.closing.Screens().Says(device.Name, letter.Subject, letter.Body)
+	return answer.Read
+}
+
+// Sam finds a message by a word of it on the device: at the receiver, or with kept in what the device read before.
+func (self *userHome9) finds(t testing.TB, device *bwApp, letter *userHome9Letter, kept bool) {
+	t.Helper()
+	self.await(self.ctx, t, "the "+device.Name+"'s search to find a message", func() error {
+		answer := struct {
+			userMailInboxAnswer
+			// the receiver is away, so only what this device kept was searched
+			Kept bool
+		}{}
+		userMailAnswer(t, &answer, func() (string, error) {
+			return device.app.GetMail().Inbox().Search(userMailJson(t, map[string]any{"text": letter.Word, "limit": 10}))
+		})
+		if !answer.Ok {
+			return errors.New(answer.Code + " " + answer.Message)
+		}
+		if len(answer.Messages) != 1 || answer.Messages[0].Subject != letter.Subject || answer.Kept != kept {
+			return fmt.Errorf("it finds %d messages, of what it kept alone: %t", len(answer.Messages), answer.Kept)
+		}
+		return nil
+	})
+}
+
+func (self *userHome9) draft(what string, to ...string) *sdk.SidecarDraft {
+	recipients := sdk.NewStringList()
+	for _, address := range to {
+		recipients.Add(address)
+	}
+	return &sdk.SidecarDraft{From: self.Address, To: recipients, Subject: self.privacy.Capture.CanaryText(what + "'s subject"), Body: self.privacy.Canary(what)}
+}
+
+// One press of Send, whatever the app answers.
+func (self *userHome9) press(t testing.TB, device *bwApp, draft *sdk.SidecarDraft) *sdk.SidecarResult {
+	t.Helper()
+	return sidecarMailResult(self.ctx, t, func(callback sdk.SidecarResultCallback) { device.app.GetMail().Send(draft, callback) })
+}
+
+// Sam presses Send, reads what the app asks him about the message, says yes there and presses Send again. Answers the
+// send's id. A message to somebody he has already said yes to goes at the first press.
+func (self *userHome9) sends(t testing.TB, device *bwApp, draft *sdk.SidecarDraft) string {
+	t.Helper()
+	result := self.press(t, device, draft)
+	if strings.HasPrefix(result.Value, "approval_pending:") {
+		self.sam.approve(self.ctx, t, device.Name, device.app, &casePersonCard{
+			Kind: sdk.SidecarApprovalKindRequest, Action: "mail_send", Reads: []string{draft.To.Get(0)},
+		})
+		self.await(self.ctx, t, "the approved message to go", func() error {
+			if result = self.press(t, device, draft); !result.Ok {
+				return fmt.Errorf("the app answers %+v", result)
+			}
+			return nil
+		})
+	}
+	if !result.Ok || result.Value == "" {
+		t.Fatalf("the %s does not send Sam's message: %+v", device.Name, result)
+	}
+	return result.Value
+}
+
+// Waits until the device's app says a send reached outcome, and answers what it says of the one domain.
+func (self *userHome9) sent(t testing.TB, device *bwApp, sendId string, outcome string) *sdk.SidecarSendDomain {
+	t.Helper()
+	id, err := sdk.ParseId(sendId)
+	if err != nil {
+		t.Fatalf("the send has no id: %v", err)
+	}
+	var domain *sdk.SidecarSendDomain
+	self.await(self.ctx, t, "a message to be "+outcome+" on the "+device.Name, func() error {
+		result, err := userHomeTry(self.ctx, func(callback connect.ApiCallback[*sdk.SidecarSendResult]) {
+			device.app.GetMail().GetSendResult(id, callback)
+		})
+		if err != nil {
+			return err
+		}
+		if !result.Ok || result.Domains.Len() != 1 || result.Domains.Get(0).Outcome != outcome {
+			return fmt.Errorf("the app says %+v", result)
+		}
+		domain = result.Domains.Get(0)
+		return nil
+	})
+	return domain
+}
+
+// Sam answers the shop from the device. The shop's own server takes the answer once, from his address, over TLS.
+func (self *userHome9) answers(t testing.TB, device *bwApp, draft *sdk.SidecarDraft) {
+	t.Helper()
+	sendId := self.sends(t, device, draft)
+	self.sent(t, device, sendId, sdk.SidecarSendOutcomeSent)
+	self.requireTaken(t, draft)
+	self.answered = append(self.answered, draft.Subject)
+}
+
+func (self *userHome9) requireTaken(t testing.TB, draft *sdk.SidecarDraft) {
+	t.Helper()
+	taken := []*sidecartest.MxTransaction{}
+	for _, transaction := range self.World.dnssec.sender.Mx().Transactions() {
+		if strings.Contains(string(transaction.Message), draft.Subject) {
+			taken = append(taken, transaction)
+		}
+	}
+	if len(taken) != 1 {
+		t.Fatalf("the shop's server took Sam's answer %d times", len(taken))
+	}
+	if !taken[0].Secure || !slices.Equal(taken[0].Recipients, []string{"<" + draft.To.Get(0) + ">"}) || !strings.Contains(string(taken[0].Message), draft.Body) {
+		t.Errorf("the shop's server took Sam's answer for %q, TLS %t", taken[0].Recipients, taken[0].Secure)
+	}
+}
+
+// Takes a device off its network, as a closed lid does.
+func (self *userHome9) sleep(t testing.TB, device *bwApp) {
+	t.Helper()
+	if _, err := self.links[device.Name].Down(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Opens the lid again, and waits until the device receives where it did.
+func (self *userHome9) wake(t testing.TB, device *bwApp) {
+	t.Helper()
+	if _, err := self.links[device.Name].Move("wifi"); err != nil {
+		t.Fatal(err)
+	}
+	awaitUserSdkState(self.ctx, t, device.app, sidecar.SidecarStateOnline, "")
+	if device.receives {
+		device.awaitServing(self.ctx, t)
+	}
+}
+
+// Every subject the device's inbox shows, a subject twice for a message that stands twice.
+func (self *userHome9) requireInbox(t testing.TB, device *bwApp) {
+	t.Helper()
+	want := slices.Sorted(slices.Values(self.subjects))
+	self.await(self.ctx, t, "Sam's whole inbox on the "+device.Name, func() error {
+		shown := []string{}
+		for _, message := range slices.Concat(device.Messages(self.ctx, t, "inbox"), device.Messages(self.ctx, t, "spam")) {
+			shown = append(shown, message.Subject)
+		}
+		slices.Sort(shown)
+		if !slices.Equal(shown, want) {
+			return fmt.Errorf("it shows %d messages %q, not the %d written %q", len(shown), shown, len(want), want)
+		}
+		return nil
+	})
+}
+
+// Waits until the device says its mail is where mode has it, and that the receiver is there or away.
+func (self *userHome9) awaitPlace(t testing.TB, device *bwApp, mode string, online bool, words string) *userHome9Place {
+	t.Helper()
+	var place *userHome9Place
+	self.await(self.ctx, t, "the "+device.Name+" to say "+words, func() error {
+		// a screen that shows the inbox asks for it, which is how the device meets a receiver that went away
+		device.app.GetMail().Inbox().List(userHome9Inbox)
+		place = self.place(t, device)
+		if shown := self.placeWords(t, device, place); place.Mode != mode || place.ReceiverOnline != online || !strings.Contains(shown, words) {
+			return fmt.Errorf("it says %q: %+v", shown, *place)
+		}
+		return nil
+	})
+	if words != "" {
+		self.closing.Screens().Showed(device.Name, "Burner's top line", self.placeWords(t, device, place))
+		self.closing.Screens().Says(device.Name, "Burner's top line", words)
+	}
+	return place
+}
+
+// Holds a call of the device's mail to the refusal code, which reads the same wherever the app asks.
+func requireUserHome9Refused(t testing.TB, what string, code string, answered string, message string) {
+	t.Helper()
+	if answered != code {
+		t.Errorf("%s answered %q %s, not %s", what, answered, message, code)
+	}
+}
+
+// On a device whose mail is on a receiver it cannot reach, nothing of Sam's mail shows and nothing is made or sent.
+func (self *userHome9) requireElsewhere(t testing.TB, device *bwApp) {
+	t.Helper()
+	book, inbox := device.app.GetMail().Book(), device.app.GetMail().Inbox()
+	const code = "MAIL_ON_RECEIVER"
+	list := userMailInbox(t, func() (string, error) { return inbox.List(userHome9Inbox) })
+	requireUserHome9Refused(t, "the "+device.Name+"'s inbox", code, list.Code, list.Message)
+	found := userMailInbox(t, func() (string, error) { return inbox.Search(`{"text":"lantern"}`) })
+	requireUserHome9Refused(t, "the "+device.Name+"'s search", code, found.Code, found.Message)
+	made := userMailBook(t, func() (string, error) { return book.CreateCategory(`{"site":"https://kettles.example"}`) })
+	requireUserHome9Refused(t, "a category on the "+device.Name, code, made.Code, made.Message)
+	sent := self.press(t, device, self.draft("an answer from nowhere", self.World.dnssec.sender.Address("orders")))
+	requireUserHome9Refused(t, "a message from the "+device.Name, code, sent.Code, sent.Message)
+	// nor does it take the mail over: the network has one receiver, and the mail is on it
+	enabled := sidecarMailResult(self.ctx, t, device.app.GetMail().EnableNetworkMail)
+	requireUserHome9Refused(t, "listening for mail on the "+device.Name, code, enabled.Code, enabled.Message)
+	if status, err := device.Mail(self.ctx, t).Status(self.ctx); err == nil && (status.Receiver.Listening || status.Receiver.Serving) {
+		t.Errorf("the %s listens for mail beside the receiver: %+v", device.Name, status.Receiver)
+	}
+}
+
+// Sam's phone reads, searches and answers what came while the laptop is on, and makes a category from its password
+// manager's sheet, whose address takes a shop's mail at once.
+func (self *userHome9) liveMail(t testing.TB, phone *bwApp) {
+	t.Helper()
+	first := self.shopWrites(t, "the shop's offer", self.Address)
+	self.shopDelivers(t, first)
+	note, noteId := self.rosa.writes(t, "Rosa's note")
+	self.rosa.awaitOutcome(t, noteId, sidecar.SmtpOutcomeSent)
+
+	read := self.reads(t, phone, first)
+	if read.Trust != string(sidecar.MailTrustUntrusted) || read.TlsLabel == "" {
+		t.Errorf("the shop's message reads as trust %q, label %q", read.Trust, read.TlsLabel)
+	}
+	// another network's mail is internet mail to Sam, whoever carries it
+	read = self.reads(t, phone, note)
+	if read.Trust != string(sidecar.MailTrustUntrusted) || read.TlsLabel == "member-signed" {
+		t.Errorf("Rosa's message reads as trust %q, label %q", read.Trust, read.TlsLabel)
+	}
+	self.finds(t, phone, first, false)
+	self.answers(t, phone, self.draft("Sam's answer", self.World.dnssec.sender.Address("orders")))
+
+	made := userMailBook(t, func() (string, error) {
+		return phone.app.GetMail().Book().CreateCategory(`{"site":"https://kettles.example"}`)
+	})
+	if !made.Ok || made.Address == "" || made.EntryId == "" || made.NoVaultEntry {
+		t.Fatalf("the phone's password sheet made no category: %+v", made)
+	}
+	entry := userMailBook(t, func() (string, error) { return phone.app.GetMail().Book().Entry(made.EntryId) })
+	if !entry.Ok || entry.Entry == nil || entry.Entry.Address != made.Address || entry.Entry.Password == "" {
+		t.Fatalf("the phone's password sheet has no login for its category: %s %s", entry.Code, entry.Message)
+	}
+	self.privacy.Capture.AddSecret("the category's password", []byte(entry.Entry.Password))
+	awaitUserMailCategory(self.ctx, t, phone.app, made.Label, 1)
+	self.route(t, made.Address)
+	receipt := self.shopWrites(t, "the kettle's receipt", made.Address)
+	self.shopDelivers(t, receipt)
+	self.readsIn(t, phone, userMailJson(t, map[string]any{"folder": "inbox", "burner_labels": []string{made.Label}, "limit": 50}), receipt)
+}
+
+// What the case leaves on Sam's devices, read again at the close: each message once on each, and each answer of his
+// once at the shop.
+func (self *userHome9) closes(t testing.TB, devices ...*bwApp) {
+	t.Helper()
+	effects := self.closing.Effects()
+	const received, answered = "message in Sam's mail", "message at the shop"
+	for _, device := range devices {
+		for _, subject := range self.subjects {
+			effects.Did(received, device.Name+" "+subject)
+		}
+	}
+	effects.Read(received, func(ctx context.Context) ([]string, error) {
+		shown := []string{}
+		for _, device := range devices {
+			for _, message := range slices.Concat(device.Messages(ctx, t, "inbox"), device.Messages(ctx, t, "spam")) {
+				shown = append(shown, device.Name+" "+message.Subject)
+			}
+		}
+		return shown, nil
+	})
+	for _, subject := range self.answered {
+		effects.Did(answered, subject)
+	}
+	effects.Read(answered, func(ctx context.Context) ([]string, error) {
+		taken := []string{}
+		for _, transaction := range self.World.dnssec.sender.Mx().Transactions() {
+			at := slices.IndexFunc(self.answered, func(subject string) bool { return strings.Contains(string(transaction.Message), subject) })
+			if at < 0 {
+				taken = append(taken, "a message Sam did not send")
+				continue
+			}
+			taken = append(taken, self.answered[at])
+		}
+		return taken, nil
+	})
+}
+
+// Rosa's network as the close holds it: one device, whose mail to Sam is all it did.
+func (self *userHome9Friend) network9() *caseNetwork {
+	laptop := self.network.Owner()
+	return &caseNetwork{
+		network: self.network.T3Network, client: laptop.Follower().Client(),
+		deviceNames: map[sidecar.Id]string{laptop.Sidecar().Identity().SidecarId: "Rosa's laptop"},
+		statements: []string{
+			"key_register by Rosa's laptop", "repo_create(mailcfg) by Rosa's laptop", "repo_create(vault) by Rosa's laptop",
+			"repo_create(mailbox) by Rosa's laptop",
+		},
+	}
+}
+
+// The laptop's island holds Sam's mail and his phone has an island of its own.
+func runUserHome9Island(t *testing.T, run *userVariantRun) {
+	t.Helper()
+	closing := newCaseClose(t, "HOME-9", nil)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		settings := defaultUserHome9Settings(userVariantIsland)
+		settings.Senders = true
+		home := newUserHome9(t, run, closing, settings)
+		ctx := home.ctx
+		laptop := home.open(t, userHome9Laptop, sdk.SidecarHostClassDesktop, true)
+		home.receiveOn(t, laptop)
+		home.ageMail(t)
+		home.openRosa(t)
+
+		// before he pairs them the phone says where the mail is, and what he can do about it
+		phone := home.open(t, userHome9Phone, sdk.SidecarHostClassIos, false)
+		home.standIsland(t, phone)
+		place := home.awaitPlace(t, phone, sdk.SidecarMailPlaceElsewhere, true, "Mail is on "+userHome9Laptop)
+		if !slices.Equal(place.Offers, []string{"pair", "store_indexer"}) {
+			t.Errorf("the phone offers %q", place.Offers)
+		}
+		home.requireElsewhere(t, phone)
+
+		home.pair(t, phone, laptop)
+		home.awaitPlace(t, phone, sdk.SidecarMailPlacePaired, true, "Live from "+userHome9Laptop)
+		home.liveMail(t, phone)
+
+		// one he has seen in the list and not opened
+		unopened := home.shopWrites(t, "the unopened letter", home.Address)
+		home.shopDelivers(t, unopened)
+		unopenedId := home.row(t, phone, userHome9Inbox, unopened.Subject).Id
+		kept := home.letters[0]
+
+		// the laptop sleeps
+		home.sleep(t, laptop)
+		if place := home.awaitPlace(t, phone, sdk.SidecarMailPlacePaired, false, userHome9Laptop+" is offline"); place.OfflineSinceMillis == 0 {
+			t.Error("the phone does not say since when the laptop is away")
+		}
+		late := home.shopWrites(t, "the late letter", home.Address)
+		lateNote, lateNoteId := home.rosa.writes(t, "Rosa's late note")
+		home.shopKeeps(t, late)
+		home.reads(t, phone, kept)
+		home.finds(t, phone, kept, true)
+		if answer := userMailInbox(t, func() (string, error) { return phone.app.GetMail().Inbox().Read(unopenedId) }); answer.Ok || answer.Code != "EVS_HOLDER_OFFLINE" {
+			t.Errorf("a message the phone never opened, with the laptop asleep: %t %s %s", answer.Ok, answer.Code, answer.Message)
+		}
+		draft := home.draft("Sam's draft", home.World.dnssec.sender.Address("orders"))
+		if result := home.press(t, phone, draft); result.Ok || result.Code != "EVS_HOLDER_OFFLINE" {
+			t.Errorf("Sam's draft with the laptop asleep: %+v", result)
+		}
+		restartBwEdge(t, run, home.World)
+		home.shopKeeps(t, late)
+		home.rosa.requireWaits(t, lateNoteId)
+
+		// it wakes: the senders' own tries deliver, and Sam sends his draft
+		home.wake(t, laptop)
+		home.awaitPlace(t, phone, sdk.SidecarMailPlacePaired, true, "Live from "+userHome9Laptop)
+		home.shopDelivers(t, late)
+		home.rosa.awaitOutcome(t, lateNoteId, sidecar.SmtpOutcomeSent)
+		home.reads(t, phone, late)
+		home.reads(t, phone, lateNote)
+		home.reads(t, phone, unopened)
+		home.answers(t, phone, draft)
+		home.requireInbox(t, phone)
+
+		// the laptop becomes the network's store, which receives where the mail already is, and the phone joins it
+		laptop.becomeStore(ctx, t)
+		laptop.awaitServing(ctx, t)
+		laptop.admit(ctx, t, phone)
+		home.awaitPlace(t, phone, sdk.SidecarMailPlaceStore, false, "")
+		home.route(t, home.Address)
+		stored := home.shopWrites(t, "the letter to the store", home.Address)
+		home.shopDelivers(t, stored)
+		home.reads(t, phone, stored)
+		home.requireInbox(t, phone)
+		home.requireInbox(t, laptop)
+
+		home.privacy.Check(ctx, t)
+		home.closes(t, laptop, phone)
+		closing.expect(&caseNetwork{
+			network: home.Network, client: laptop.app.Core().ConfigFollower().Client(), community: true,
+			deviceNames: map[sidecar.Id]string{laptop.sidecarId: laptop.Name, phone.sidecarId: phone.Name},
+			statements: []string{
+				"key_register by " + laptop.Name, "repo_create(mailcfg) by " + laptop.Name, "repo_create(vault) by " + laptop.Name,
+				"repo_create(mailbox) by " + laptop.Name, "sidecar_admit by " + laptop.Name, "indexer_set by " + laptop.Name,
+				"sidecar_admit by " + laptop.Name, "key_register by " + phone.Name,
+			},
+		}, home.rosa.network9())
+		closing.finish(ctx, t)
+		run.Complete()
+	})
+}
+
+// The laptop holds the network's store, and so receives its mail, and his other devices are joined to it.
+func runUserHome9Store(t *testing.T, run *userVariantRun) {
+	t.Helper()
+	closing := newCaseClose(t, "HOME-9", nil)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		settings := defaultUserHome9Settings(userVariantStore)
+		settings.Senders = true
+		home := newUserHome9(t, run, closing, settings)
+		ctx := home.ctx
+		laptop := home.open(t, userHome9Laptop, sdk.SidecarHostClassDesktop, true)
+		home.receiveOn(t, laptop)
+		home.ageMail(t)
+		home.openRosa(t)
+		phone, desktop := home.open(t, userHome9Phone, sdk.SidecarHostClassIos, false), home.open(t, userHome9Desktop, sdk.SidecarHostClassDesktop, false)
+		for _, device := range []*bwApp{phone, desktop} {
+			home.join(t, device)
+		}
+		home.awaitPlace(t, phone, sdk.SidecarMailPlaceStore, false, "")
+		home.liveMail(t, phone)
+		kept := home.letters[0]
+
+		// the laptop sleeps, and with it the store
+		home.sleep(t, laptop)
+		late := home.shopWrites(t, "the late letter", home.Address)
+		lateNote, lateNoteId := home.rosa.writes(t, "Rosa's late note")
+		home.shopKeeps(t, late)
+		home.reads(t, phone, kept)
+		home.finds(t, phone, kept, false)
+		draft := home.draft("Sam's draft", home.World.dnssec.sender.Address("returns"))
+		if result := home.press(t, phone, draft); result.Ok {
+			t.Errorf("Sam's draft to somebody new went with the laptop asleep: %+v", result)
+		}
+		// a note to himself from another of his devices is a deposit in his mailbox, which waits there for the holder
+		note := home.letter("a note from the desktop", home.Address)
+		home.keep(note)
+		noteDraft := home.draft("", home.Address)
+		noteDraft.Subject, noteDraft.Body = note.Subject, note.Body
+		if result := home.press(t, desktop, noteDraft); !result.Ok {
+			t.Fatalf("the desktop's note with the store asleep: %+v", result)
+		}
+		if waiting, err := desktop.app.Core().EvsClient().QueueWaiting(false); err != nil || len(waiting) != 1 {
+			t.Errorf("the desktop's note is not the one change waiting for the store: %d, %v", len(waiting), err)
+		}
+		restartBwEdge(t, run, home.World)
+		home.shopKeeps(t, late)
+		home.rosa.requireWaits(t, lateNoteId)
+
+		home.wake(t, laptop)
+		home.shopDelivers(t, late)
+		home.rosa.awaitOutcome(t, lateNoteId, sidecar.SmtpOutcomeSent)
+		for _, letter := range []*userHome9Letter{late, lateNote, note} {
+			home.reads(t, phone, letter)
+		}
+		home.answers(t, phone, draft)
+		for _, device := range []*bwApp{phone, laptop, desktop} {
+			home.requireInbox(t, device)
+		}
+
+		home.privacy.Check(ctx, t)
+		home.closes(t, laptop, phone, desktop)
+		closing.expect(&caseNetwork{
+			network: home.Network, client: laptop.app.Core().ConfigFollower().Client(), community: true,
+			deviceNames: map[sidecar.Id]string{laptop.sidecarId: laptop.Name, phone.sidecarId: phone.Name, desktop.sidecarId: desktop.Name},
+			statements: []string{
+				"indexer_set by " + laptop.Name, "key_register by " + laptop.Name, "repo_create(mailcfg) by " + laptop.Name,
+				"repo_create(vault) by " + laptop.Name, "repo_create(mailbox) by " + laptop.Name, "sidecar_admit by " + laptop.Name,
+				"key_register by " + phone.Name, "sidecar_admit by " + laptop.Name, "key_register by " + desktop.Name,
+			},
+		}, home.rosa.network9())
+		closing.finish(ctx, t)
+		run.Complete()
+	})
+}
