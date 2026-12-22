@@ -222,7 +222,7 @@ func TestE2eUserModel7(t *testing.T) {
 			t.Fatal("a renewal token was spent twice")
 		}
 		plans.checkUnnamed(t)
-		plans.checkTokens(t, map[string][]byte{"Dana's record": userPlanRecord(t, ctx, laptop, dana.vault)})
+		plans.checkTokens(t, userPlanRecord(t, ctx, laptop, dana.vault))
 		qualification.complete()
 	})
 }
@@ -373,7 +373,7 @@ func TestE2eUserModel7LostRenewal(t *testing.T) {
 			t.Fatal("a plan's call reached the broker")
 		}
 		runUserPlanAgent(t, ctx, app, phone, chat, userPlanChatGptModel)
-		plans.checkTokens(t, map[string][]byte{"Dana's record": userPlanRecord(t, ctx, phone, dana.vault)})
+		plans.checkTokens(t, userPlanRecord(t, ctx, phone, dana.vault))
 	})
 }
 
@@ -587,23 +587,23 @@ func runUserPlanAgent(t testing.TB, ctx context.Context, app *sdk.Sidecar, devic
 	}
 }
 
-// The text of every live entry in the person's record.
-func userPlanRecord(t testing.TB, ctx context.Context, device *userPlanDevice, vault sidecar.Id) []byte {
+// What the person's record holds, one body for each kind of entry, as device reads it.
+func userPlanRecord(t testing.TB, ctx context.Context, device *userPlanDevice, vault sidecar.Id) map[string][]byte {
 	t.Helper()
 	device.modelCalls(t, ctx, vault)
 	record, err := device.Sidecar().Record()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var text bytes.Buffer
+	bodies := map[string][]byte{}
 	for _, entry := range record.Reader().Entries(vault) {
-		text.Write(entry.Body)
-		text.WriteByte('\n')
+		name := fmt.Sprintf("the record's entries of kind %d", entry.Kind)
+		bodies[name] = append(append(bodies[name], entry.Body...), '\n')
 	}
-	if text.Len() == 0 {
+	if len(bodies) == 0 {
 		t.Fatal("the person's record is empty")
 	}
-	return text.Bytes()
+	return bodies
 }
 
 // A person's chat with one agent in the app on one device.
