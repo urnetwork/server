@@ -29,6 +29,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -100,7 +101,9 @@ func TestE2eUserFile1(t *testing.T) {
 		app, notes := reach.addRepo(ctx, t, "app"), reach.addRepo(ctx, t, "notes")
 		reach.openGit(ctx, t, app, map[string]string{"docs/old.md": "The old page.\n", "src/main.go": "package main\n"})
 		// 120,000 files are more than the writes a world without taskworker's loops allots evs
-		(&dueStack{world: reach.World}).fundWrites(ctx, t)
+		allotment := evsservice.DefaultBudgetLoopSettings()
+		allotment.Budget.DriveByteCount *= settings.NotesDriveCount
+		(&dueStack{world: reach.World}).fundWritesOf(ctx, t, allotment)
 		started := time.Now()
 		fillUserFile1Notes(ctx, t, notes, settings)
 		t.Logf("saved %d notes in %v", settings.NotesFileCount, time.Since(started).Round(time.Millisecond))
@@ -512,9 +515,6 @@ func TestE2eUserFile2(t *testing.T) {
 		awaitPassiveVaultT3(t, ctx, "the second after the last opening", func(context.Context) (bool, error) { return second < time.Now().Unix(), nil })
 		travel := in("travel/report.md")
 		leaveUserFile(t, reach, openUserFile(t, reach, travel))
-		if err := desk.record.Flush(ctx); err != nil {
-			t.Fatal(err)
-		}
 		awaitPassiveVaultT3(t, ctx, "the openings in Dana's history", func(context.Context) (bool, error) {
 			found := findUserFiles(t, desk.app, map[string]any{"query": "report.md"})
 			for _, path := range []string{in("legal/report.md"), travel} {
@@ -908,7 +908,10 @@ func checkUserFile3Harness(ctx context.Context, t testing.TB, reach *userFileRea
 
 	var transcript *protocol.TranscriptBody
 	calls, opened := map[string]*protocol.ToolCallBody{}, []*protocol.ToolCallBody{}
-	awaitPassiveVaultT3(t, ctx, "the session's transcript and tool calls in Dana's vault", func(context.Context) (bool, error) {
+	awaitPassiveVaultT3(t, ctx, "the session's transcript and tool calls in Dana's vault", func(step context.Context) (bool, error) {
+		if err := desk.record.Reader().Sync(step, reach.vaultId); err != nil && churnLoadTransient(err) == "" {
+			return false, err
+		}
 		transcript, opened = nil, nil
 		clear(calls)
 		rows, _ := desk.record.Reader().EntriesOfKinds(reach.vaultId, 0, sidecar.RecordKindTranscript, sidecar.RecordKindToolCall)
@@ -1022,6 +1025,7 @@ func TestE2eUserFile4(t *testing.T) {
 
 		calendar.advanceTo(first.AddDate(0, 0, 7))
 		called := fmt.Sprintf("you called it %q on %s, in %s", "the Q3 budget notes", userFileDay(first), userFile4Session)
+		reach.awaitFoundWhy(ctx, t, "Q3 budget notes", notes.url(userFile4Path), called)
 
 		// 2. Another session, a week later, at her terminal.
 		review := desk.newAgent(ctx, "budget-review", sidecar.AgentToolWorkPlan, "find", sidecar.HarnessToolEvsRead, sidecar.HarnessToolEvsWrite)
@@ -1081,6 +1085,19 @@ func (self *userFileReach) awaitSearched(ctx context.Context, t testing.TB, view
 	})
 }
 
+// The laptop's find of query once it gives url with a reason that holds why: a find answers from the history it has read,
+// and reads what is new for the next.
+func (self *userFileReach) awaitFoundWhy(ctx context.Context, t testing.TB, query, url, why string) *sidecar.FileFindResult {
+	t.Helper()
+	var found *sidecar.FileFindResult
+	awaitPassiveVaultT3(t, ctx, "a find of "+query+" that says "+why, func(context.Context) (bool, error) {
+		found = findUserFiles(t, self.desk.app, map[string]any{"query": query})
+		match := userFoundFile(found, url)
+		return match != nil && strings.Contains(match.Why, why), nil
+	})
+	return found
+}
+
 // A file found both by its name and by what was said of it stands above one found by either alone.
 func checkUserFile4Order(ctx context.Context, t testing.TB, reach *userFileReach, notes *userFileRepo) {
 	t.Helper()
@@ -1094,15 +1111,8 @@ func checkUserFile4Order(ctx context.Context, t testing.TB, reach *userFileReach
 	if turn := desk.prompt(ctx, reader, prompt); turn.call(t, "board").failed {
 		t.Fatalf("read the board's notes: %s", turn.call(t, "board").text)
 	}
-	if err := desk.record.Flush(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var found []string
-	awaitPassiveVaultT3(t, ctx, "a find of all three", func(context.Context) (bool, error) {
-		found = userFoundPaths(findUserFiles(t, desk.app, map[string]any{"query": "budget notes"}))
-		return slices.Contains(found, notes.url(named)) && slices.Contains(found, notes.url(both)) && slices.Contains(found, notes.url(userFile4Path)), nil
-	})
-	if found[0] != notes.url(both) {
+	found := userFoundPaths(reach.awaitFoundWhy(ctx, t, "budget notes", notes.url(both), reader.Name()))
+	if !slices.Contains(found, notes.url(named)) || !slices.Contains(found, notes.url(userFile4Path)) || found[0] != notes.url(both) {
 		t.Errorf("a find of budget notes gave %v, want first the one found by name and by history", found)
 	}
 }
@@ -1123,9 +1133,9 @@ func checkUserFile4Tainted(ctx context.Context, t testing.TB, reach *userFileRea
 	if turn := desk.prompt(ctx, outsider, prompt); turn.call(t, "ledger").failed || !outsider.Run().Tainted() {
 		t.Fatalf("the run that read the page has the ledger as %q, tainted %t", turn.call(t, "ledger").text, outsider.Run().Tainted())
 	}
-	if err := desk.record.Flush(ctx); err != nil {
-		t.Fatal(err)
-	}
+	awaitPassiveVaultT3(t, ctx, "what that run said, in the laptop's history", func(context.Context) (bool, error) {
+		return findUserFiles(t, desk.app, map[string]any{"query": "wages ledger"}).Withheld != 0, nil
+	})
 	finder := desk.newAgent(ctx, "ledger-finder", "find")
 	const plain, include = "Where is the wages ledger?", "Look at what strangers' pages led to as well."
 	find := func(id string, more map[string]any) *computetest.ScriptedToolCall {
