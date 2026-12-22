@@ -211,7 +211,11 @@ func openTierLaptop(ctx context.Context, t testing.TB, device *sidecart3.T3Devic
 	if err := daemon.AddSidecar(device.Sidecar().Identity().NetworkId, device.Sidecar()); err != nil {
 		t.Fatal(err)
 	}
-	for _, method := range sidecar.DaemonComputeMethods(nil) {
+	// The person at the laptop asks, not an agent, so the daemon answers what only a person is shown.
+	backends := &sidecar.DaemonComputeBackends{
+		Personal: func(_ context.Context, call *sidecar.DaemonCall) bool { return call.Agent == nil },
+	}
+	for _, method := range sidecar.DaemonComputeMethods(backends) {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}

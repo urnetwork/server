@@ -116,10 +116,10 @@ func (self *userTierStore) upgrade(previous *computetest.FakeAppleTransaction, t
 
 // A world for a case that also buys from the App Store: the store's reports take the app's own API session, so it has
 // the SDK's TLS ingress. space is set once the world is up.
-func userTierStoreWorld(space **sdk.NetworkSpace) func(t testing.TB) *computeLedgerWorld {
-	return func(t testing.TB) *computeLedgerWorld {
+func userTierStoreWorld(space **sdk.NetworkSpace) newUserTierWorld {
+	return func(t testing.TB, closing *caseClose) *computeLedgerWorld {
 		t.Helper()
-		world, opened := newUserSdkWorld(t, func(settings *WorldSettings) { configureComputeLedgerWorld(settings, "") })
+		world, opened := newUserSdkWorld(t, closing.join, func(settings *WorldSettings) { configureComputeLedgerWorld(settings, "") })
 		*space = opened
 		ledger := attachComputeLedgerWorld(t, world)
 		if err := world.Start(worldBlockComputeLedger); err != nil {
@@ -227,14 +227,16 @@ func (self *userTierStore) race(ctx context.Context, person *userTierPerson, dev
 		}()
 	}
 	close(start)
+	wait, cancel := context.WithTimeout(ctx, userTierStepWait)
+	defer cancel()
 	for range 4 {
 		select {
 		case err := <-ends:
 			if err != nil {
 				t.Fatalf("a report racing the store's notice: %v", err)
 			}
-		case <-ctx.Done():
-			t.Fatalf("wait for the reports and notices: %v", ctx.Err())
+		case <-wait.Done():
+			t.Fatalf("wait for the reports and notices: %v", wait.Err())
 		}
 	}
 	if 1 < credited.Load() {

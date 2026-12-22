@@ -44,12 +44,14 @@ type dueSettings struct {
 	// How long a device's claim on a run lasts. A device that is awake renews it every half minute, which a jump of
 	// the runs' clock leaves no time for, so it outlasts every jump a case makes.
 	SessionClaim time.Duration
-	Instance     string
+	// How soon a phone dials its laptop again after a moving configuration cost it the link, a minute unless set.
+	ProbeInterval time.Duration
+	Instance      string
 }
 
 func defaultDueSettings() *dueSettings {
 	return &dueSettings{Lead: 10 * time.Minute, StepTimeout: 8 * time.Minute, TerminalTimeout: 45 * time.Second,
-		SessionClaim: 24 * time.Hour, Instance: "due"}
+		SessionClaim: 24 * time.Hour, ProbeInterval: 200 * time.Millisecond, Instance: "due"}
 }
 
 // Real time moved forward by the test. A wait for a time fires when the moved
@@ -221,9 +223,10 @@ type dueStack struct {
 	start    time.Time
 	vaultId  sidecar.Id
 	zonePath string
-	// each device's writer and reader of the record in Dana's vault
+	// each device's writer and reader of the record in Dana's vault, the enclave's where the case has one
 	phoneRecord  *sidecar.SidecarRecord
 	laptopRecord *sidecar.SidecarRecord
+	buildRecord  *sidecar.SidecarRecord
 	privacy      *duePrivacy
 	// nil where no scheduler asked for the run
 	qualification *dueQualification
@@ -333,6 +336,7 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 			core.Harness.SetClockForTest(clock)
 			core.Program.SetScheduleClockForTest(clock)
 			core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = settings.SessionClaim, settings.SessionClaim
+			core.Ssh.RemoteHarnessProbeInterval = settings.ProbeInterval
 			if options.Harness != nil {
 				options.Harness(core.Harness)
 			}
@@ -383,10 +387,15 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 				t.Fatal(err)
 			}
 		}
+		var buildRecord *sidecar.SidecarRecord
+		if build != nil {
+			// its Harness claims each run in Dana's vault too
+			buildRecord = prepareUserBotFileRecord(ctx, t, build.Sidecar())
+		}
 		run(t, ctx, &dueStack{settings: settings, world: world, network: network, laptop: laptop, build: build, container: container, phone: phone.app, device: phone, openPhone: openPhone,
 			space: space, model: model,
 			clock: clock, start: start, vaultId: vaultId, zonePath: zonePath,
-			phoneRecord: prepareUserBotFileRecord(ctx, t, core), laptopRecord: prepareUserBotFileRecord(ctx, t, laptop.Sidecar()),
+			phoneRecord: prepareUserBotFileRecord(ctx, t, core), laptopRecord: prepareUserBotFileRecord(ctx, t, laptop.Sidecar()), buildRecord: buildRecord,
 			privacy: privacy, qualification: qualification})
 		for _, call := range model.Calls() {
 			if call.Turn < 0 {
@@ -499,7 +508,20 @@ func (self *dueStack) script(model string) *dueScript {
 // Adds the next answer: its tool calls, or its last words where it has none.
 func (self *dueScript) turn(t testing.TB, text string, calls ...*computetest.ScriptedToolCall) *dueTurn {
 	t.Helper()
-	turn := &dueTurn{index: self.stack.scripted, stall: computetest.NewScriptedStall(0)}
+	return self.held(t, 0, text, calls...)
+}
+
+// The same, held once its first words are out. A laptop starts no later work's answer beside a first pass's that has not
+// begun, as it can't yet tell what sharing its engine costs that one (§35.13).
+func (self *dueScript) begun(t testing.TB, text string, calls ...*computetest.ScriptedToolCall) *dueTurn {
+	t.Helper()
+	return self.held(t, 1, text, calls...)
+}
+
+// Adds an answer held after this many of its pieces.
+func (self *dueScript) held(t testing.TB, pieces int, text string, calls ...*computetest.ScriptedToolCall) *dueTurn {
+	t.Helper()
+	turn := &dueTurn{index: self.stack.scripted, stall: computetest.NewScriptedStall(pieces)}
 	scripted := &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: self.model}, ToolCalls: calls, Stall: turn.stall,
 		Usage: &sidecar.InferUsage{InputTokens: 90, OutputTokens: 12}}
 	if text != "" {

@@ -504,6 +504,8 @@ func (self *userFlSession) close(t testing.TB) {
 		self.input.Close()
 		if waitErr := self.cmd.Wait(); err != nil || reply.Error != "" || waitErr != nil {
 			t.Errorf("leave %s %s: %v, %q, %v\n%s", self.binary, self.sessionId, err, reply.Error, waitErr, self.complaint.String())
+		} else if t.Failed() {
+			t.Logf("%s %s said:\n%s", self.binary, self.sessionId, self.complaint.String())
 		}
 	})
 }

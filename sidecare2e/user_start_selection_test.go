@@ -230,7 +230,8 @@ func runUserStartSelection(t *testing.T, verifyRestartWrite bool, qualification 
 		// The bare project has no default. Both labelled projects select only
 		// their own repo and file, including the version and signing device.
 		userStartSelectionMcpRefusal(ctx, t, native, neutralProject, "several networks: name one of", personalLabel, workLabel)
-		checkUserStartSelectionRepo(ctx, t, native, personalProject, personalRepo.RepoId(), workRepo.RepoId(), path, personalBody, personalSigner, personalWrite)
+		closing.Screens().Showed("Cleo's laptop", "personal note",
+			checkUserStartSelectionRepo(ctx, t, native, personalProject, personalRepo.RepoId(), workRepo.RepoId(), path, personalBody, personalSigner, personalWrite))
 		checkUserStartSelectionRepo(ctx, t, native, workProject, workRepo.RepoId(), personalRepo.RepoId(), path, workBody, workSigner, workWrite)
 		t.Log("the two .ur files selected distinct signed notes, and the unconfigured folder asked which network to use")
 
@@ -310,7 +311,8 @@ func runUserStartSelection(t *testing.T, verifyRestartWrite bool, qualification 
 		const personalUpdateTerm = "personalthimble"
 		const personalUpdate = "Cleo's new personal notes after leaving work " + sharedTerm + " " + personalUpdateTerm + "\n"
 		personalWrite = writeUserStartSelectionRepo(ctx, t, personalRepo, path, personalUpdate)
-		checkUserStartSelectionRepo(ctx, t, native, personalProject, personalRepo.RepoId(), workRepo.RepoId(), path, personalUpdate, personalSigner, personalWrite)
+		closing.Screens().Showed("Cleo's laptop", "personal note after the logout",
+			checkUserStartSelectionRepo(ctx, t, native, personalProject, personalRepo.RepoId(), workRepo.RepoId(), path, personalUpdate, personalSigner, personalWrite))
 		checkUserStartSelectionRepo(ctx, t, native, neutralProject, personalRepo.RepoId(), workRepo.RepoId(), path, personalUpdate, personalSigner, personalWrite)
 		personalSearch.write, personalSearch.text = personalWrite, personalUpdateTerm
 		personalSearch.excludedTexts = append(personalSearch.excludedTexts, personalTerm)
@@ -396,6 +398,8 @@ func runUserStartSelection(t *testing.T, verifyRestartWrite bool, qualification 
 		screens.Says("Cleo's work device", "work notes", workBody)
 		screens.Showed("Cleo's laptop", "work logout", logout)
 		screens.Says("Cleo's laptop", "work logout", "logged out")
+		screens.Says("Cleo's laptop", "personal note", personalTerm)
+		screens.Says("Cleo's laptop", "personal note after the logout", personalUpdateTerm)
 		personalFiles := []*caseRepoFile{{repo: personalRepo, path: path, versions: []*caseFileWrite{
 			{"Cleo's desktop", len(personalBody)}, {"Cleo's desktop", len(personalUpdate)},
 		}}}
@@ -1392,15 +1396,15 @@ func (self userStartSelectionSearch) checkRemote(ctx context.Context, t testing.
 
 // One native project lists the expected repo and independently verifies its
 // file, without listing the other network's equally named repo.
-func checkUserStartSelectionRepo(ctx context.Context, t testing.TB, native *s5NativeUr, cwd string, repoId sidecar.Id, otherRepoId sidecar.Id, path string, content string, signerId sidecar.Id, write *sidecar.EvsWriteResult) {
+func checkUserStartSelectionRepo(ctx context.Context, t testing.TB, native *s5NativeUr, cwd string, repoId sidecar.Id, otherRepoId sidecar.Id, path string, content string, signerId sidecar.Id, write *sidecar.EvsWriteResult) string {
 	t.Helper()
-	checkUserStartSelectionRepoContent(ctx, t, native, cwd, repoId, otherRepoId, path, content, signerId, write, "")
+	return checkUserStartSelectionRepoContent(ctx, t, native, cwd, repoId, otherRepoId, path, content, signerId, write, "")
 }
 
-// Checks the selected signed file and the content representation returned by the daemon.
+// Checks the selected signed file and the content representation returned by the daemon, and answers what it showed.
 func checkUserStartSelectionRepoContent(ctx context.Context, t testing.TB, native *s5NativeUr, cwd string,
 	repoId, otherRepoId sidecar.Id, path, content string, signerId sidecar.Id, write *sidecar.EvsWriteResult, expectedTrust mcp.McpTrust,
-) {
+) string {
 	t.Helper()
 	var listing struct {
 		Repos []struct {
@@ -1437,6 +1441,7 @@ func checkUserStartSelectionRepoContent(ctx context.Context, t testing.TB, nativ
 	if expectedTrust != "" && trust != expectedTrust {
 		t.Fatalf("the selected file's trust was %s, expected %s", trust, expectedTrust)
 	}
+	return read.Content
 }
 
 // Answers a stock CLI prompt on its controlling terminal. The logout command

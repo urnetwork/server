@@ -108,13 +108,13 @@ func runUserTierNeeded(t *testing.T) {
 		if calls := len(world.broker.provider.Calls()); calls != 0 {
 			t.Fatalf("an agent past its budget made %d provider calls", calls)
 		}
-		// her own command shows what ran out: the agent's day, not her credit
+		// her own command shows what ran out: the agent's day, not her credit, by the name she gave it
 		terminal := newUserPay2Cli(t, ctx, executable, mac.core)
 		listed, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, "compute", "budget"))
 		if err != nil {
 			t.Fatalf("ur compute budget: %v\n%s", err, listed)
 		}
-		if row := agent.agentId + "  $5.00 a day, $0.10 left"; !strings.Contains(string(listed), row) {
+		if row := "  $5.00 a day, $0.10 left  dana-researcher"; !strings.Contains(string(listed), row) {
 			t.Fatalf("ur compute budget printed\n%s\nwant %q", listed, row)
 		}
 		world.checkpoint(ctx, userTierNeededBudget, dana)
