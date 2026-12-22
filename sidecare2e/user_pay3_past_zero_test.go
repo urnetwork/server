@@ -38,6 +38,12 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 	runUserToolSearchWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld, search *userToolSearch) {
 		desk, computer, networkId := world.desk, world.network.Owner(), world.network.NetworkId
 		addUserTool2Sites(world.public)
+		// The rules that opened her mail replaced her network's first ones, which let each member search.
+		grants := append(defaultWorldSmokeSettings().Mail.AclGrants, `{ "src": ["autogroup:member"], "dst": ["compute:search"], "allow": ["query"] }`)
+		if _, err := world.SaveAclPolicy(ctx, world.network, computer, worldAclPolicy(grants...)); err != nil {
+			t.Fatalf("grant the members' searches: %v", err)
+		}
+		world.awaitApiProjection(ctx, computer)
 		search.open(ctx, world)
 		requireState := func(state sidecar.ComputeAccountState, balance int64) {
 			t.Helper()
