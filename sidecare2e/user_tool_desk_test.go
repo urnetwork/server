@@ -31,18 +31,86 @@ import (
 const userToolDeskInstance = "tool-desk"
 
 type userToolDesk struct {
+	*userToolStation
+	device *sidecart3.T3Device
+	record *sidecar.SidecarRecord
+	gate   *sidecar.ApprovalGate
+	daemon *sidecar.Daemon
+	cli    *userGatewayCli
+}
+
+// Where agents run for a person: a device's stock Harness over a scripted
+// model, and the app that shows it.
+type userToolStation struct {
 	t       testing.TB
-	device  *sidecart3.T3Device
 	core    *sidecar.Sidecar
-	record  *sidecar.SidecarRecord
-	gate    *sidecar.ApprovalGate
 	harness *sidecar.Harness
 	model   *userToolModel
-	daemon  *sidecar.Daemon
-	cli     *userGatewayCli
 	app     *sdk.Sidecar
 	view    *sdk.SidecarHarness
 	events  *userToolEvents
+}
+
+// The Harness of core with its built-in tools and a local model to script.
+func newUserToolStation(t testing.TB, core *sidecar.Sidecar) *userToolStation {
+	t.Helper()
+	model, err := computetest.NewScriptedModel(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := core.Runs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	self := &userToolStation{t: t, core: core, events: newUserToolEvents(), model: &userToolModel{ScriptedModel: model, runs: runs}}
+	if err := core.SetInferLocalEngine(self.model); err != nil {
+		t.Fatal(err)
+	}
+	if self.harness, err = core.Harness(); err != nil {
+		t.Fatal(err)
+	}
+	return self
+}
+
+// Opens the app's view of the agents and reads its events.
+func (self *userToolStation) show(app *sdk.Sidecar) {
+	self.t.Helper()
+	view, err := app.NewHarness(`{}`)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	self.app, self.view = app, view
+	subscription := view.AddListener(self.events)
+	self.t.Cleanup(subscription.Close)
+}
+
+// Opens a phone's or a tablet's own Harness, in its app's process.
+func openUserToolHandheld(t testing.TB, app *sdk.Sidecar) *userToolStation {
+	t.Helper()
+	self := newUserToolStation(t, app.Core())
+	self.show(app)
+	return self
+}
+
+// Starts an agent in a handheld's app, with tools.
+func (self *userToolStation) openAgent(name string, tools ...string) sidecar.HarnessAgent {
+	self.t.Helper()
+	spec, err := json.Marshal(map[string]any{"name": name, "model": computetest.ScriptedModelDefaultName, "tools": tools})
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	opened, err := self.view.NewAgent(string(spec))
+	if err != nil {
+		self.t.Fatalf("start %s in the app: %v", name, err)
+	}
+	for _, agent := range self.harness.Agents() {
+		if agent.Id().String() == opened {
+			self.t.Cleanup(func() { agent.Close() })
+			return agent
+		}
+	}
+	self.t.Fatalf("the app's %s runs nowhere", name)
+	return nil
 }
 
 // The stock terminal of the run, or one built for it.
@@ -64,26 +132,10 @@ func openUserToolDesk(ctx context.Context, t testing.TB, world *World, device *s
 	methods ...*sidecar.DaemonMethod) *userToolDesk {
 	t.Helper()
 	core := device.Sidecar()
-	self := &userToolDesk{t: t, device: device, core: core, events: newUserToolEvents()}
-	self.record = prepareUserBotFileRecord(ctx, t, core)
-	model, err := computetest.NewScriptedModel(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	runs, err := core.Runs()
-	if err != nil {
-		t.Fatal(err)
-	}
-	self.model = &userToolModel{ScriptedModel: model, runs: runs}
-	if err := core.SetInferLocalEngine(self.model); err != nil {
-		t.Fatal(err)
-	}
-	self.gate, err = world.InstallApprovalGate(ctx, device)
-	if err != nil {
-		t.Fatal(err)
-	}
-	self.harness, err = core.Harness()
-	if err != nil {
+	self := &userToolDesk{device: device, record: prepareUserBotFileRecord(ctx, t, core)}
+	self.userToolStation = newUserToolStation(t, core)
+	var err error
+	if self.gate, err = world.InstallApprovalGate(ctx, device); err != nil {
 		t.Fatal(err)
 	}
 
@@ -149,21 +201,16 @@ func openUserToolDesk(ctx context.Context, t testing.TB, world *World, device *s
 	}
 	settings := sdk.DefaultSidecarSettings()
 	settings.Instance, settings.DaemonSocketDir = userToolDeskInstance, dir
-	self.app, err = sdk.NewSidecarRemote(nil, settings)
+	app, err := sdk.NewSidecarRemote(nil, settings)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(self.app.Close)
-	self.view, err = self.app.NewHarness(`{}`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	subscription := self.view.AddListener(self.events)
-	t.Cleanup(subscription.Close)
+	t.Cleanup(app.Close)
+	self.show(app)
 	return self
 }
 
-// The desk's local model: a script, which first reads the calling run's file
+// A device's local model: a script, which first reads the calling run's file
 // as it stands on disk, so untrusted text that reached a model before its
 // run's durable taint is seen whichever tool brought it.
 type userToolModel struct {
@@ -231,29 +278,33 @@ func (self *userToolModel) check(t testing.TB) {
 // Starts an agent of the desk with tools and opens it in the desktop app.
 func (self *userToolDesk) newAgent(ctx context.Context, name string, tools ...string) sidecar.HarnessAgent {
 	self.t.Helper()
-	agent, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{
-		Name: name, Model: computetest.ScriptedModelDefaultName, Tools: tools,
-	})
+	return self.startAgent(ctx, &sidecar.HarnessAgentSpec{Name: name, Model: computetest.ScriptedModelDefaultName, Tools: tools})
+}
+
+// Starts the agent spec describes and opens it in the desktop app.
+func (self *userToolDesk) startAgent(ctx context.Context, spec *sidecar.HarnessAgentSpec) sidecar.HarnessAgent {
+	self.t.Helper()
+	agent, err := self.harness.NewAgent(ctx, spec)
 	if err != nil {
-		self.t.Fatalf("start %s: %v", name, err)
+		self.t.Fatalf("start %s: %v", spec.Name, err)
 	}
 	self.t.Cleanup(func() { agent.Close() })
-	if id, err := self.view.NewAgent(`{"name":"` + name + `"}`); err != nil || id != agent.Id().String() {
-		self.t.Fatalf("the desktop app did not open the running %s: %v", name, err)
+	if id, err := self.view.NewAgent(`{"name":"` + spec.Name + `"}`); err != nil || id != agent.Id().String() {
+		self.t.Fatalf("the desktop app did not open the running %s: %v", spec.Name, err)
 	}
 	return agent
 }
 
 // The model's next turns, each answering the call its match names.
-func (self *userToolDesk) script(turns ...*computetest.ScriptedTurn) {
+func (self *userToolStation) script(turns ...*computetest.ScriptedTurn) {
 	self.t.Helper()
 	if err := self.model.Script(turns...); err != nil {
 		self.t.Fatal(err)
 	}
 }
 
-// Sends the person's prompt in the desktop app and reads the turn it starts.
-func (self *userToolDesk) prompt(ctx context.Context, agent sidecar.HarnessAgent, text string) *userToolTurn {
+// Sends the person's prompt in the app and reads the turn it starts.
+func (self *userToolStation) prompt(ctx context.Context, agent sidecar.HarnessAgent, text string) *userToolTurn {
 	self.t.Helper()
 	from := self.events.count()
 	if err := self.view.Prompt(agent.Id().String(), text); err != nil {
@@ -314,7 +365,7 @@ func (self *userToolTurn) call(t testing.TB, id string) *userToolCall {
 }
 
 // Reads agent's events from index from until it settles.
-func (self *userToolDesk) awaitTurn(ctx context.Context, agent sidecar.HarnessAgent, from int) *userToolTurn {
+func (self *userToolStation) awaitTurn(ctx context.Context, agent sidecar.HarnessAgent, from int) *userToolTurn {
 	self.t.Helper()
 	turn := &userToolTurn{calls: map[string]*userToolCall{}, next: from}
 	for {
@@ -358,7 +409,7 @@ func (self *userToolDesk) awaitTurn(ctx context.Context, agent sidecar.HarnessAg
 	}
 }
 
-func (self *userToolDesk) parkedCall(event *sidecar.HarnessEvent) *sidecar.HarnessParkedCall {
+func (self *userToolStation) parkedCall(event *sidecar.HarnessEvent) *sidecar.HarnessParkedCall {
 	self.t.Helper()
 	call := event.ParkedCall()
 	if call == nil {

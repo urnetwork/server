@@ -303,37 +303,14 @@ func checkUserTool2Requests(t testing.TB, public *userPublicNet) {
 func checkUserTool2Session(ctx context.Context, t testing.TB, reader *sidecar.SessionReader, vaultId, runId, writerId sidecar.Id, cards map[string][]byte) {
 	t.Helper()
 	awaitPassiveVaultT3(t, ctx, "Dana's phone to read the signed page results", func(step context.Context) (bool, error) {
-		view, err := reader.Open(step, vaultId, runId)
-		if err != nil {
-			if errors.Is(err, sidecar.ErrSessionRunUnknown) || errors.Is(err, sidecar.ErrGkmKeyMissing) || churnLoadTransient(err) != "" {
-				return false, nil
-			}
+		entries, err := readUserToolSession(step, reader, vaultId, runId)
+		if entries == nil {
 			return false, err
 		}
 		observed := map[string]bool{}
 		answered := false
-		for _, node := range view.Nodes {
-			if node.Body == nil {
-				continue
-			}
-			if node.Invalid != nil {
-				return false, node.Invalid
-			}
-			if len(node.Body.GetSameAs()) != 0 {
-				continue
-			}
-			item, err := sidecar.SessionItemRestore(node.Body.GetItem(), node.Body.GetParts(), node.PartBytes)
-			if err != nil {
-				return false, err
-			}
-			var entry sidecar.HarnessPiEntry
-			if err := json.Unmarshal(item, &entry); err != nil {
-				return false, err
-			}
-			message := entry.Message()
-			if message == nil {
-				continue
-			}
+		for _, entry := range entries {
+			node, message := entry.node, entry.message
 			if message.Role() == sidecar.HarnessPiRoleAssistant && message.Text() == userTool2Answer {
 				if node.WriterSidecarId != writerId || node.State != sidecar.RecordEntryLive || !node.Flagged || !node.Untrusted {
 					return false, errors.New("the answer did not keep the signed run's trust state")

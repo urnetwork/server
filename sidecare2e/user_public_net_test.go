@@ -521,6 +521,9 @@ func useUserPublicNetRoots(t testing.TB) {
 	services := []computetest.FakeTlsService{
 		computetest.FakeTlsServiceWeb, computetest.FakeTlsServiceParallel, computetest.FakeTlsServiceCalendar,
 	}
+	for _, issuer := range userToolServiceIssuers() {
+		services = append(services, computetest.FakeTlsServiceOauth(issuer))
+	}
 	roots := []byte{}
 	for _, service := range services {
 		root, err := computetest.FakeTlsRootPem(userPublicNetSeed, service)

@@ -8,12 +8,15 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -128,19 +131,71 @@ func (self *userToolWorld) decide(ctx context.Context, agent sidecar.HarnessAgen
 // pass it: their requests, logs, metrics, objects, Redis and rows.
 func (self *userToolWorld) requirePrivate(t testing.TB, values map[string]string) {
 	t.Helper()
+	self.requirePrivateBut(t, values, nil, func(*sidecartest.PrivacyFinding) bool { return false })
+}
+
+// As requirePrivate, reading tables too, and taking what allowed takes.
+func (self *userToolWorld) requirePrivateBut(t testing.TB, values map[string]string, tables []string, allowed func(*sidecartest.PrivacyFinding) bool) {
+	t.Helper()
 	capture := self.T3().Net().Capture()
 	for name, value := range values {
 		capture.Forbid(name, []byte(value))
 	}
-	stores, err := sidecart3.CaptureStores(self.T3().Net(), nil)
+	settings := sidecart3.DefaultCaptureStoresSettings()
+	settings.ExtraPostgresTables = append(settings.ExtraPostgresTables, tables...)
+	stores, err := sidecart3.CaptureStores(self.T3().Net(), settings)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, finding := range capture.Scan() {
-		t.Errorf("the hosted side held %s in %s as %s", finding.Needle, finding.Class, finding.Form)
+		if !allowed(finding) {
+			t.Errorf("the hosted side held %s in %s as %s: %s", finding.Needle, finding.Class, finding.Form, finding.Source)
+		}
 	}
 	objects, redisKeys, rows := stores.Counts()
 	if objects == 0 || redisKeys == 0 || rows == 0 || len(stores.Errors()) != 0 {
 		t.Fatalf("the privacy scan read %d objects, %d Redis keys and %d rows: %v", objects, redisKeys, rows, stores.Errors())
 	}
+}
+
+// One message of a signed session, with the node that holds it.
+type userToolEntry struct {
+	node    *sidecar.SessionReadNode
+	message *sidecar.HarnessPiMessage
+}
+
+// The messages of a signed session as reader's device reads them now, nil
+// where the session or its key has not reached it.
+func readUserToolSession(ctx context.Context, reader *sidecar.SessionReader, vaultId, runId sidecar.Id) ([]*userToolEntry, error) {
+	view, err := reader.Open(ctx, vaultId, runId)
+	if err != nil {
+		if errors.Is(err, sidecar.ErrSessionRunUnknown) || errors.Is(err, sidecar.ErrGkmKeyMissing) || churnLoadTransient(err) != "" {
+			return nil, nil
+		}
+		return nil, err
+	}
+	entries := []*userToolEntry{}
+	for _, node := range view.Nodes {
+		if node.Body == nil {
+			continue
+		}
+		if node.Invalid != nil {
+			return nil, node.Invalid
+		}
+		if len(node.Body.GetSameAs()) != 0 {
+			continue
+		}
+		item, err := sidecar.SessionItemRestore(node.Body.GetItem(), node.Body.GetParts(), node.PartBytes)
+		if err != nil {
+			return nil, err
+		}
+		var entry sidecar.HarnessPiEntry
+		if err := json.Unmarshal(item, &entry); err != nil {
+			return nil, err
+		}
+		if message := entry.Message(); message != nil {
+			entries = append(entries, &userToolEntry{node: node, message: message})
+		}
+	}
+	return entries, nil
 }
