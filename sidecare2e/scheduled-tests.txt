@@ -116,8 +116,10 @@ user stack hosted sidecare2e TestE2eUserMail4
 user stack hosted sidecare2e TestE2eUserWeb1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserTeam1
 user stack hosted sidecare2e TestE2eUserTeam5
-user stack hosted sidecare2e TestE2eUserStart1
+user stack hosted sidecare2e TestE2eUserStart1 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserStart1 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart1EnrollmentResumesAfterEachCut tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart1RefusesAnotherGenesis tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserRec3
 user stack default sidecare2e TestE2eUserPay1 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserPay1Used

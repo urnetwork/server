@@ -1,7 +1,7 @@
 //go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && !(linux && sidecar_native_s5)
 
-// The store and island variants run stock `ur` devices, which only a Linux build with sidecar_native_s5 has. A row that
-// names one without the tag is a wrong row, so it fails and does not skip.
+// The variant world runs stock `ur` devices, which only a Linux build with sidecar_native_s5 has. A row that names a
+// case of its without the tag is a wrong row, so it fails and does not skip.
 
 package sidecare2e
 
@@ -12,7 +12,7 @@ func failUserVariantAbsent(t *testing.T, run *userVariantRun) {
 	t.Fatalf("%s on %s needs a Linux build with tags=sidecar_native_s5", run.Case, run.Variant)
 }
 
-func runUserStart1Island(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
+func runUserStart1(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
 
 func runUserStart2Store(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
 
