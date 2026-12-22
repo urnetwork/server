@@ -749,6 +749,8 @@ type caseNetwork struct {
 	// every device the network admitted, a revoked one too
 	deviceNames map[sidecar.Id]string
 	files       []*caseRepoFile
+	// a Community network, whose files its own device holds: they draw on no balance
+	ownStore bool
 	// every signed statement of its log, as "<type> by <device>", in the log's order
 	statements []string
 }
@@ -809,7 +811,11 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 				}
 				return keys, nil
 			})
-			ledger.DrawsAtLeast(sidecar.QuotaMeterEvs+" "+name, name, written)
+			if each.ownStore {
+				ledger.MovesNothing(sidecar.QuotaMeterEvs+" "+name, name)
+			} else {
+				ledger.DrawsAtLeast(sidecar.QuotaMeterEvs+" "+name, name, written)
+			}
 		}
 		record := self.authorityRecord(name, each.client, each.deviceNames)
 		for _, statement := range each.statements {

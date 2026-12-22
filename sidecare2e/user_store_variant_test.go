@@ -20,6 +20,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -41,6 +42,7 @@ func runUserStore1Native(t *testing.T, run *userVariantRun) {
 	if err != nil {
 		t.Skip("requires stock git")
 	}
+	closing := newCaseClose(t, "STORE-1", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		onStore := run.Variant == userVariantStore
 		privacy := newUserVariantPrivacy(t)
@@ -49,15 +51,17 @@ func runUserStore1Native(t *testing.T, run *userVariantRun) {
 		world := newUserVariantWorld(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
-		journey := &userStore1Journey{world: world, run: run, git: git, tools: userStore1Tools(t, world.binary),
-			author: privacy.Capture.CanaryText("commit author"), fileName: privacy.Capture.CanaryText("file name") + ".txt", holder: world.Laptop}
+		closing.settings.Privacy.UnshownKindReasons["repo name"] = "git resolves an opaque repo id, and no view the apps bind gives a repo's display name back"
+		journey := &userStore1Journey{world: world, run: run, closing: closing, git: git, tools: userStore1Tools(t, world.binary),
+			author: privacy.Canary("commit author"), fileName: privacy.Canary("file name") + ".txt", holder: world.Laptop}
 		laptop, desktop, fileName := world.Laptop, world.Laptop, journey.fileName
 		var changes userStoreRepoChanges
 		if onStore {
 			journey.holder = world.Nas
 			desktop = world.AddNative(ctx, t, userStore1Desktop)
+			journey.desktopId = desktop.Binding.SidecarId
 			journey.repoId, err = sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
-				world.Phone.app.GetEvs().CreateRepo("general", privacy.Capture.CanaryText("repo name"), false, callback)
+				world.Phone.app.GetEvs().CreateRepo("general", privacy.Canary("repo name"), false, callback)
 			}))
 			if err != nil {
 				t.Fatal(err)
@@ -70,7 +74,7 @@ func runUserStore1Native(t *testing.T, run *userVariantRun) {
 			listen := world.Phone.app.GetEvs().AddRepoChangeListener(journey.repoId, changes)
 			defer listen.Close()
 		} else {
-			journey.repoId = journey.makeRepo(ctx, t, laptop, privacy.Capture.CanaryText("repo name"))
+			journey.repoId = journey.makeRepo(ctx, t, laptop, privacy.Canary("repo name"))
 		}
 		first, second := journey.clone(ctx, t, laptop), journey.clone(ctx, t, desktop)
 
@@ -86,7 +90,7 @@ func runUserStore1Native(t *testing.T, run *userVariantRun) {
 		journey.checkpoint(ctx, t, 0)
 
 		// both commit, and the second push waits for a merge
-		body, message := privacy.Capture.CanaryText("committed file")+"\n", privacy.Capture.CanaryText("commit message")
+		body, message := privacy.Canary("committed file")+"\n", privacy.Canary("commit message")
 		second.commit(ctx, t, "desktop.txt", "notes from the other clone\n", "Add notes")
 		first.commit(ctx, t, fileName, body, message)
 		if committer := first.run(ctx, t, "show", "-s", "--format=%ce"); committer != laptop.Binding.ClientId.String()+"@ur.invalid" {
@@ -100,9 +104,14 @@ func runUserStore1Native(t *testing.T, run *userVariantRun) {
 			if string(file.Data) != body || file.SignerSidecarId == nil || file.SignerSidecarId.String() != laptop.Binding.SidecarId.String() {
 				t.Fatal("the app does not open the file the laptop pushed")
 			}
+			closing.Screens().Showed("phone", "notes", fileName+"\n"+string(file.Data))
+			closing.Screens().Says("phone", "notes", fileName, strings.TrimSpace(body))
 		}
 		if output, err := second.try(ctx, "push", "origin", "HEAD:refs/heads/main"); err == nil || !(strings.Contains(output, "non-fast-forward") || strings.Contains(output, "fetch first")) {
 			t.Fatalf("a push over the other clone's was not refused as no fast-forward: %v\n%s", err, output)
+		} else {
+			closing.Screens().Showed("second clone", "divergent push", output)
+			closing.Screens().SaysError("second clone", "divergent push", "rejected", "git pull")
 		}
 		second.run(ctx, t, "fetch", "origin")
 		second.run(ctx, t, "merge", "--no-ff", "--no-edit", "origin/main")
@@ -111,6 +120,10 @@ func runUserStore1Native(t *testing.T, run *userVariantRun) {
 		journey.checkpoint(ctx, t, 1)
 
 		// a branch and a tag come and go
+		for _, ref := range []string{"refs/heads/draft", "refs/tags/snapshot"} {
+			closing.Effects().Did("ref", ref+" at "+merged)
+			closing.Effects().Undid("ref", ref+" at "+merged)
+		}
 		second.run(ctx, t, "push", "origin", "HEAD:refs/heads/draft", "HEAD:refs/tags/snapshot")
 		if refs := first.run(ctx, t, "ls-remote", "origin", "refs/heads/draft", "refs/tags/snapshot"); refs != merged+"\trefs/heads/draft\n"+merged+"\trefs/tags/snapshot" {
 			t.Fatalf("the other clone does not see the pushed branch and tag: %s", refs)
@@ -125,7 +138,11 @@ func runUserStore1Native(t *testing.T, run *userVariantRun) {
 		second.run(ctx, t, "-c", "committer.email=another@people.example", "commit", "--quiet", "--allow-empty", "-m", "Another committer")
 		if output, err := second.try(ctx, "push", "origin", "HEAD:refs/heads/unregistered"); err == nil || !strings.Contains(output, "history by others goes in with ur evs import") {
 			t.Fatalf("a push by another committer was not refused: %v\n%s", err, output)
+		} else {
+			closing.Screens().Showed("second clone", "refused push", output)
+			closing.Screens().SaysError("second clone", "refused push", "history by others", "ur evs import")
 		}
+		closing.Effects().Refused("commit", second.head(ctx, t))
 		if refs := first.run(ctx, t, "ls-remote", "origin", "refs/heads/unregistered"); refs != "" {
 			t.Fatalf("the refused branch is on the remote: %s", refs)
 		}
@@ -168,23 +185,73 @@ func runUserStore1Native(t *testing.T, run *userVariantRun) {
 			t.Fatalf("api holds a log to %d", tip)
 		}
 		privacy.Check(ctx, t)
+		journey.finish(ctx, t, fresh, body, message)
 		run.Complete()
 	})
 }
 
 type userStore1Journey struct {
-	world  *userVariantWorld
-	run    *userVariantRun
-	git    string
-	tools  string
-	author string
+	world   *userVariantWorld
+	run     *userVariantRun
+	closing *caseClose
+	git     string
+	tools   string
+	author  string
 	// the first pushed file
 	fileName string
 	repoId   *sdk.Id
+	// store alone: the second `ur` device
+	desktopId sidecar.Id
 	// the device that holds the store
 	holder *userVariantNative
 	// commits whose push was acknowledged
 	acknowledged []string
+}
+
+// Hands the close what the journey did, read back through a clone made at its end and, on store, Dana's phone.
+func (self *userStore1Journey) finish(ctx context.Context, t testing.TB, fresh *userStore1Clone, body string, message string) {
+	t.Helper()
+	closing, world := self.closing, self.world
+	closing.Effects().Did("ref", "refs/heads/main at "+fresh.head(ctx, t))
+	closing.Effects().Read("commit", func(ctx context.Context) ([]string, error) {
+		// the merges are git's own, as many as the races made
+		output, err := fresh.try(ctx, "rev-list", "--no-merges", "--all")
+		return strings.Fields(output), err
+	})
+	closing.Effects().Read("ref", func(ctx context.Context) ([]string, error) {
+		output, err := fresh.try(ctx, "ls-remote", "--refs", "origin")
+		refs := []string{}
+		for line := range strings.Lines(output) {
+			if commit, ref, ok := strings.Cut(strings.TrimSpace(line), "\t"); ok {
+				refs = append(refs, ref+" at "+commit)
+			}
+		}
+		return refs, err
+	})
+	closing.Screens().Showed("fresh clone", "log", fresh.run(ctx, t, "log", "--format=%an%n%s", "HEAD"))
+	closing.Screens().Says("fresh clone", "log", self.author, message)
+	closing.Screens().Showed("fresh clone", "notes", self.fileName+"\n"+fresh.run(ctx, t, "show", "HEAD:"+self.fileName))
+	closing.Screens().Says("fresh clone", "notes", self.fileName, strings.TrimSpace(body))
+	if world.Phone == nil {
+		closing.transferLedger(world.Network).MovesNothing(sidecar.QuotaMeterEvs+" "+world.Network.Name, world.Network.Name)
+		closing.leaveOut("an island's log is on its one device, a stock ur, which hands no verified log to another program: START-1 reads an island's",
+			sidecartest.CaseCheckRecord)
+	} else {
+		core := world.Phone.app.Core()
+		closing.expect(&caseNetwork{
+			network: world.Network, client: core.ConfigFollower().Client(), ownStore: true,
+			deviceNames: map[sidecar.Id]string{
+				world.Nas.Binding.SidecarId: "NAS", world.Laptop.Binding.SidecarId: "laptop", core.Identity().SidecarId: "phone",
+				self.desktopId: "desktop",
+			},
+			files: []*caseRepoFile{{repo: core.EvsClient().Repo(sidecar.Id(self.repoId.Bytes())), path: self.fileName,
+				versions: []*caseFileWrite{{"laptop", len("original notes\n")}, {"laptop", len(body)}}}},
+			statements: []string{
+				"sidecar_admit by NAS", "sidecar_admit by NAS", "sidecar_admit by NAS", "repo_create by phone", "repo_grant by phone", "repo_admin by phone",
+			},
+		})
+	}
+	closing.finish(ctx, t)
 }
 
 // A clone in a working folder of a device's.
@@ -253,6 +320,13 @@ func (self *userStore1Journey) clone(ctx context.Context, t testing.TB, native *
 	clone.run(ctx, t, "config", "user.email", "dana@people.example")
 	clone.run(ctx, t, "switch", "--quiet", "-C", "main")
 	return clone
+}
+
+// A commit Dana makes, which must be in the end result once.
+func (self *userStore1Clone) commit(ctx context.Context, t testing.TB, path string, body string, message string) {
+	t.Helper()
+	self.userStartReturnGit.commit(ctx, t, path, body, message)
+	self.journey.closing.Effects().Did("commit", self.head(ctx, t))
 }
 
 func (self *userStore1Clone) head(ctx context.Context, t testing.TB) string {
