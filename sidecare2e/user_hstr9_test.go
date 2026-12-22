@@ -6,6 +6,7 @@ package sidecare2e
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,9 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
+
+// The cases of this family that run on the DUE cases' laptop, whose receipt names the case by its test.
+var userHstrTestName = regexp.MustCompile(`^TestE2eUser(Hstr)([1-9][0-9]*)`)
 
 // The case's models, both in a weak harness. The bench turned step checks on for both, so the meter counts a step once
 // its files pass, and the refusal of later work on for the second alone.
