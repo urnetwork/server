@@ -216,7 +216,12 @@ user stack hosted sidecare2e TestE2eUserStore3 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail6
 user stack hosted sidecare2e TestE2eUserWeb5
 user stack hosted sidecare2e TestE2eUserStart7 tags=sidecar_native_s5
-user stack hosted sidecare2e TestE2eUserMail7
+user stack hosted sidecare2e TestE2eUserMail7 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserMail7 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserMail7WrongPasswords tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserMail7WrongPasswords tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserMail7LargeMailbox tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserMail7LargeMailbox tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserRec4
 user stack store sidecare2e TestE2eUserHome6
 user stack hosted sidecare2e TestE2eUserWeb4
