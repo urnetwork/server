@@ -382,7 +382,8 @@ func TestE2eUserModel7LostRenewal(t *testing.T) {
 		if world.authorizeCount.Load() != 0 || len(world.provider.Calls()) != 0 {
 			t.Fatal("a plan's call reached the broker")
 		}
-		plans.checkTokens(t, map[string][]byte{"Dana's record": userPlanRecord(t, ctx, laptop, dana.vault)})
+		runUserPlanAgent(t, ctx, app, phone, chat, userPlanChatGptModel)
+		plans.checkTokens(t, map[string][]byte{"Dana's record": userPlanRecord(t, ctx, phone, dana.vault)})
 	})
 }
 
@@ -580,6 +581,19 @@ func requireUserPlanSpend(t testing.TB, ctx context.Context, terminal *userGatew
 	line, _, _ := strings.Cut(personal, "\n")
 	if !found || strings.Contains(line, "$") || !strings.Contains(line, fmt.Sprintf("%d calls, %d tokens", want.Calls, want.Tokens)) {
 		t.Fatalf("the spend screen:\n%s", screen)
+	}
+}
+
+// Runs one agent on the device's app, whose run the person's record keeps; a call with no run leaves none.
+func runUserPlanAgent(t testing.TB, ctx context.Context, app *sdk.Sidecar, device *userPlanDevice, api *computetest.FakePlanApi, model string) {
+	t.Helper()
+	const answer = "For the record."
+	if err := api.Script(computetest.FakePlanTurn{Model: "judge", TextDeltas: []string{answer},
+		Usage: computetest.FakeInferenceUsage{InputTokens: 9, OutputTokens: 3}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := newUserPlanChat(t, ctx, app, device, "record-chat", model).exchange(ctx, "Say something for the record.", answer); err != nil {
+		t.Fatal(err)
 	}
 }
 
