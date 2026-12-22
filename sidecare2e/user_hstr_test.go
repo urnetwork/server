@@ -366,7 +366,8 @@ func highlightUserHstr(ctx context.Context, t testing.TB, window *userPar12Conso
 
 // Dana's devices, her terminal, her agents and ur.io name a model's strength and a run's alike, and only as a strong or
 // a weak harness. Neither ur.io's WebAssembly build nor a native app's own screen is in this test: the page Worker's
-// host and the sdk answer here in the JSON those read, and TestE2eUserHstr2Strings reads the words they show.
+// host and the sdk answer here in the JSON those read, and localizations' gen/harness-strength.test.mjs reads the words
+// they show.
 func TestE2eUserHstr2(t *testing.T) {
 	qualification := readUserPlanQualification(t, "HSTR-2", 2, "hosted", "node")
 	closing := newCaseClose(t, "HSTR-2", nil)
