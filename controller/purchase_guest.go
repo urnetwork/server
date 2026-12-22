@@ -24,6 +24,10 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
+// What a guest with something paid is told when the sign-in it adds opens another
+// account (owner, 2026-12-22). The clients show it as it is.
+const paidGuestSignInInUseMessage = "This sign-in already belongs to another account. Use a different one, so you keep what you paid for here."
+
 // Whether the session's network has something paid, by any store or with data, and
 // no sign-in that opens it again. A free trial with a card counts: the card is
 // charged at its end.

@@ -76,6 +76,16 @@ func paidNetworkIdsInTx(ctx context.Context, tx server.PgTx, networkIds []server
 	return paid
 }
 
+// IsPaidGuestNetwork reports whether the network has something paid and nothing that
+// signs back in to it.
+func IsPaidGuestNetwork(ctx context.Context, networkId server.Id) bool {
+	paidGuest := false
+	server.Tx(ctx, func(tx server.PgTx) {
+		paidGuest = paidGuestNetworkIdsInTx(ctx, tx, []server.Id{networkId}, server.NowUtc())[networkId]
+	})
+	return paidGuest
+}
+
 // The networks among networkIds that have something paid and nothing that signs
 // back in to them. Few networks of a batch have anything paid, so the sign-ins are
 // read for those only.
