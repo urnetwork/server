@@ -681,6 +681,11 @@ user stack default sidecare2e TestE2eUserSafe4
 user stack default sidecare2e TestE2eUserOvr1 TestE2eUserOvr1Midnight
 user stack default sidecare2e TestE2eUserThr12
 user stack default sidecare2e TestE2eUserThr13
+user stack default sidecare2e TestE2eUserThr14
+user stack default sidecare2e TestE2eUserThr15
+user stack default sidecare2e TestE2eUserThr16
+user stack default sidecare2e TestE2eUserThr17
+user stack default sidecare2e TestE2eUserThr17Attached
 user stack default sidecare2e TestE2eUserAttach7
 user stack default sidecare2e TestE2eUserAttach8 TestE2eUserAttach8Waits
 user stack default sidecare2e TestE2eUserAttach9
