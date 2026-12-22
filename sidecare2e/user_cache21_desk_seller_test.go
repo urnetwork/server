@@ -54,6 +54,8 @@ type cache21DeskAnswer struct {
 	last   string
 	text   string
 	calls  []*computetest.ScriptedToolCall
+	// Makes the calls from the request, where they depend on what it says.
+	read func(body []byte) ([]*computetest.ScriptedToolCall, error)
 }
 
 // The answer that passes a launched helper's delivery.
@@ -93,7 +95,15 @@ func (self *cache21DeskScript) respond(call *computetest.FakeInferenceCall) *com
 			continue
 		}
 		self.answers = append(self.answers[:i:i], self.answers[i+1:]...)
-		turn := &computetest.FakeInferenceTurn{ToolCalls: answer.calls, Usage: &computetest.FakeInferenceUsage{OutputTokens: 40}}
+		calls := answer.calls
+		if answer.read != nil {
+			var err error
+			if calls, err = answer.read(call.Body); err != nil {
+				self.t.Errorf("the model could not read a request to %s: %v", call.DeclaredModel, err)
+				return nil
+			}
+		}
+		turn := &computetest.FakeInferenceTurn{ToolCalls: calls, Usage: &computetest.FakeInferenceUsage{OutputTokens: 40}}
 		if answer.text != "" {
 			turn.Deltas = []string{answer.text}
 		}
@@ -136,12 +146,14 @@ func cache21DeskAsked(body []byte) []byte {
 type cache21DeskSeller struct {
 	*directComputeWorld
 	models  []*cache21DeskModel
+	device  func(settings *sidecar.SidecarSettings)
 	script  *cache21DeskScript
 	settles *cacheStackSettles
 }
 
-// Runs run over a seller of models.
-func runCache21DeskSellerCase(t *testing.T, models []*cache21DeskModel, run func(ctx context.Context, world *cache21DeskSeller)) {
+// Runs run over a seller of models. device, where it is given, edits each enrolled device's settings before it starts.
+func runCache21DeskSellerCase(t *testing.T, models []*cache21DeskModel, device func(settings *sidecar.SidecarSettings),
+	run func(ctx context.Context, world *cache21DeskSeller)) {
 	t.Helper()
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
@@ -158,7 +170,7 @@ func runCache21DeskSellerCase(t *testing.T, models []*cache21DeskModel, run func
 		ctx, cancel := ledgerWorld.StepContext(t.Context(), cache21DeskSellerTimeout)
 		defer cancel()
 		clock := &directFixtureClock{}
-		world := &cache21DeskSeller{models: models, script: &cache21DeskScript{t: t}, settles: &cacheStackSettles{count: sidecar.NewMonitorValue(0)}}
+		world := &cache21DeskSeller{models: models, device: device, script: &cache21DeskScript{t: t}, settles: &cacheStackSettles{count: sidecar.NewMonitorValue(0)}}
 		world.directComputeWorld = newExtendedDirectComputeWorld(t, ctx, ledgerWorld, clock, world.extend(t, clock))
 		run(ctx, world)
 	})
@@ -214,6 +226,7 @@ func (self *cache21DeskSeller) extend(t testing.TB, clock *directFixtureClock) *
 	engy := computeservice.ComputeProviderIdEngy
 	extension := &directComputeExtension{
 		balanceMicroUsd: cache21DeskSellerBalance,
+		device:          self.device,
 		provider: func(args *computetest.FakeInferenceProviderArgs) {
 			args.Apis, args.Caches, args.Respond = apis, caches, self.script.respond
 			args.Models = []*computetest.FakeInferenceModel{}

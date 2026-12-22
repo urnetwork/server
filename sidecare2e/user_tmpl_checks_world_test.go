@@ -86,6 +86,27 @@ func (self *tmplChecksReports) words() (string, bool) {
 	return strings.Join(words, "\n"), refused
 }
 
+// Waits until build1 reports a run that stopped for a reason in these words, which is where a run's reason ends today:
+// an agents' enclave may write no thread into its sponsor's vault, and the schedule's own record says only "stopped".
+func (self *tmplChecksReports) awaitStopped(ctx context.Context, t testing.TB, reason string) {
+	t.Helper()
+	stopped := func() bool {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		return slices.ContainsFunc(self.notices, func(notice sidecar.ProgramScheduleNotice) bool {
+			return notice.Result.Outcome == sidecar.ProgramScheduleStopped && notice.Err != nil && strings.Contains(notice.Err.Error(), reason)
+		})
+	}
+	for !stopped() {
+		select {
+		case <-self.noticed:
+		case <-ctx.Done():
+			words, _ := self.words()
+			t.Fatalf("no run stopped with %q: %v\n%s", reason, ctx.Err(), words)
+		}
+	}
+}
+
 // Runs body over acme's repositories, given by name with their files.
 func withTmplChecksWorld(t *testing.T, name string, repositories map[string]map[string]string, body func(context.Context, testing.TB, *tmplChecksWorld)) {
 	t.Helper()

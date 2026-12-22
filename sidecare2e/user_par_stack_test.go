@@ -179,9 +179,11 @@ type userParModel struct {
 	asked []string
 }
 
-func newUserParModel(t testing.TB, clock sidecar.Clock) *userParModel {
+// The model every agent of a stack calls, with more models in its manifest where a case names them.
+func newUserParModel(t testing.TB, clock sidecar.Clock, more ...*sidecar.InferManifestModel) *userParModel {
 	t.Helper()
-	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Clock: clock})
+	models := append([]*sidecar.InferManifestModel{computetest.ScriptedManifestModel(computetest.ScriptedModelDefault)}, more...)
+	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Clock: clock, Models: models})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -605,10 +607,17 @@ type userParStack struct {
 // configure changes the laptop's settings before it opens.
 func withUserParStack(t *testing.T, name string, run func(testing.TB, context.Context, *userParStack), configure ...func(*sidecar.SidecarSettings)) {
 	t.Helper()
+	withUserParStackModels(t, name, nil, run, configure...)
+}
+
+// The same with more models on the laptop beside the one every case has.
+func withUserParStackModels(t *testing.T, name string, models []*sidecar.InferManifestModel, run func(testing.TB, context.Context, *userParStack),
+	configure ...func(*sidecar.SidecarSettings)) {
+	t.Helper()
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		clock := newUserParClock()
-		model := newUserParModel(t, clock)
+		model := newUserParModel(t, clock, models...)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 		// the world gives each device it opens its own clock, and the clock moves by minutes, so a device needs api's own
 		// time for its next proof (QD-757)
@@ -748,7 +757,8 @@ func (self *userParStack) openTerminal(ctx context.Context, t testing.TB) {
 	if err := daemon.AddSidecar(self.core.Identity().NetworkId, self.core); err != nil {
 		t.Fatal(err)
 	}
-	for _, method := range append(daemon.HarnessMethods(), sidecar.ProgramDaemonMethods(daemon)...) {
+	// as ur daemon registers them
+	for _, method := range slices.Concat(daemon.HarnessMethods(), sidecar.ProgramDaemonMethods(daemon), sidecar.DaemonFileEditorMethods(daemon.Sidecars)) {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
