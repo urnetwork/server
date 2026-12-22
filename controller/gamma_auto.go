@@ -228,14 +228,18 @@ func gammaPlanCoverEnd(ctx context.Context, intent *model.GammaPaymentIntent, no
 //   - Another Gamma plan was paid at or after it was made: that one paid for
 //     these days, so it is never charged. No window holds a purchase, so this
 //     is what keeps one made before a renewal (or another purchase) was paid
-//     from being charged on top of it.
-//   - Another Gamma plan charge of the network is in flight. It waits, and is
-//     charged only if that one is not paid. One plan charge at a time: the
-//     biller would otherwise put both in one batch.
+//     from being charged on top of it. Not one it was made beside, which was
+//     being charged already: this is then a second purchase, and its days come
+//     after (gammaStartPurchase).
+//   - Another Gamma plan charge of the network, none it was made beside, is in
+//     flight. It waits, and is charged only if that one is not paid. One plan
+//     charge at a time: the biller would otherwise put both in one batch.
 //   - A renewal or a seat upgrade, while a plan purchase of the network is
 //     open: the purchase replaces it. It waits, is voided once the purchase is
 //     paid (gammaCreditIntentInTx), and goes ahead if the purchase expires
 //     unpaid, so a quote never paid does not cost the customer the renewal.
+//   - A purchase whose charge failed, while a second one made beside it is open:
+//     the second goes first, and gets what the deposit holds.
 func gammaPlanHold(ctx context.Context, intent *model.GammaPaymentIntent, now time.Time) string {
 	if !slices.Contains(gammaKnownPlans, intent.Item) {
 		return ""
@@ -244,7 +248,7 @@ func gammaPlanHold(ctx context.Context, intent *model.GammaPaymentIntent, now ti
 		return gammaPlanCoveredMessage
 	}
 	createTime := intent.CreateTime
-	charging, paidSince := model.GetGammaPlanChargeState(ctx, intent.NetworkId, gammaKnownPlans, &intent.IntentId, &createTime)
+	charging, paidSince := model.GetGammaPlanChargeState(ctx, intent.NetworkId, gammaKnownPlans, gammaWithBeside(intent), &createTime)
 	switch {
 	case paidSince:
 		return gammaPlanPaidSinceMessage
@@ -254,7 +258,15 @@ func gammaPlanHold(ctx context.Context, intent *model.GammaPaymentIntent, now ti
 	if intent.Automatic() && model.HasOpenGammaPlanPurchase(ctx, intent.NetworkId, gammaKnownPlans, now) {
 		return gammaPlanReplacedMessage
 	}
+	if !intent.Automatic() && model.HasOpenGammaPurchaseBeside(ctx, intent, now) {
+		return gammaPlanChargingMessage
+	}
 	return ""
+}
+
+// The intent and those it was made beside: none of them holds it.
+func gammaWithBeside(intent *model.GammaPaymentIntent) []server.Id {
+	return append([]server.Id{intent.IntentId}, intent.BesideIntentIds...)
 }
 
 // gammaPlanCovered reports whether a gamma plan intent must not be charged

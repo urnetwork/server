@@ -590,9 +590,10 @@ func TestGiftGammaNewPurchaseVoidsTheOpenOne(t *testing.T) {
 	})
 }
 
-// While an earlier gift's spend is in flight, a new gift purchase is refused
-// with payment_in_progress, storing nothing, and so is the earlier order's
-// cancel. Once it is credited, the cancel answers paid, and the next gift is
+// While an earlier gift's spend is in flight, a gift asked for without an
+// idempotency key, which can't be told from the same one asked for again, is refused
+// with payment_in_progress, storing nothing, and so is the earlier order's cancel
+// (with a key of its own: gamma_second_purchase_db_test.go). Once it is credited, the cancel answers paid, and the next gift is
 // sold. A spend that landed and is not yet credited is in flight too.
 func TestGiftGammaPaymentInProgress(t *testing.T) {
 	skipWithoutProYml(t)

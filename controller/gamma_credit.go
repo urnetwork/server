@@ -183,9 +183,11 @@ func gammaCreditIntentInTx(
 			if 0 < voided {
 				glog.Infof("[gamma]intent %s replaced %d automatic plan charge(s) of network %s\n", intent.IntentId, voided, networkId)
 			}
-			if 0 < inFlight {
+			if 0 < inFlight && intent.Purpose == model.GammaPurposePurchase {
 				// gammaPlanHold charges no plan purchase while another plan
-				// charge is in flight, so this must not happen
+				// charge is in flight, so this must not happen. A claim is paid
+				// already, and may be credited meanwhile: that charge's days
+				// come after its
 				glog.Errorf("[gamma]intent %s was credited while %d automatic plan charge(s) of network %s are in flight\n", intent.IntentId, inFlight, networkId)
 			}
 			// a card, App Store or Google Play plan that renews would charge
