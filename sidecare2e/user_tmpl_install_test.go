@@ -459,7 +459,8 @@ func TestE2eUserTmpl3Verdict(t *testing.T) {
 			t.Fatalf("the kept result fixed %d, left %d after %d attempts with %d tests", review.Fixed, review.Left, review.Attempts, len(tests))
 		}
 
-		run = desk.occur(ctx, t, desk.install(ctx, t, "dead-code", old, "every 1h"), sidecar.ProgramScheduleStopped, nothing, nothing, nothing)
+		// The calendar is hours past the world's own time, at which this schedule is signed: its first run lies past both.
+		run = desk.occur(ctx, t, desk.install(ctx, t, "dead-code", old, "every 6h"), sidecar.ProgramScheduleStopped, nothing, nothing, nothing)
 		desk.says(t, "the sweep's result", run.notice.Err.Error(), "Check failed: deadcode 2\n")
 	})
 }

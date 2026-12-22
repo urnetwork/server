@@ -245,7 +245,13 @@ func runUserPar11Laptop(t *testing.T) {
 		}
 		// the case shows this process's output beside its own failure
 		if core := app.Core(); core != nil && core.ConfigFollower() != nil {
-			t.Logf("the laptop's signed policy is at %+v", core.ConfigFollower().Status())
+			follower := core.ConfigFollower()
+			t.Logf("the laptop's signed policy is at %+v", follower.Status())
+			if client := follower.Client(); client != nil {
+				followCtx, stop := context.WithTimeout(ctx, 10*time.Second)
+				defer stop()
+				t.Logf("one more follow of its log answers %v", client.CatchUp(followCtx))
+			}
 		}
 		pprof.Lookup("goroutine").WriteTo(os.Stderr, 1)
 	}()

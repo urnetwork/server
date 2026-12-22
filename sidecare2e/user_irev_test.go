@@ -288,6 +288,8 @@ func withUserReviewSetup(t *testing.T, computerCount int, setup *userReviewSetup
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 		world, space := newUserSdkWorld(t, append(setup.world(t), func(settings *WorldSettings) {
 			settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockDns}
+			// the calendar moves by hours, so a device needs api's own time for its next proof (QD-757)
+			settings.T3.Sidecar.DateAnswers = true
 		})...)
 		defer world.Close()
 		defer space.Close()

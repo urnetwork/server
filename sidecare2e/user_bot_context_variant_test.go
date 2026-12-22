@@ -69,12 +69,19 @@ func userBot4PublishHistory(ctx context.Context, t testing.TB, core *sidecar.Sid
 	if err != nil {
 		t.Fatal(err)
 	}
+	var caps *sidecar.SessionCapState
+	defer func() {
+		if t.Failed() {
+			t.Logf("the history's caps were %+v", caps)
+		}
+	}()
 	awaitPassiveVaultT3(t, ctx, "the run's history to leave its device", func(ctx context.Context) (bool, error) {
 		sizes, err := storage.Sizes(ctx, &sidecar.SessionSizesFilter{})
 		if err != nil {
 			return false, err
 		}
-		return sizes.Caps != nil && !sizes.Caps.Capped() && sizes.Caps.HeldBodyCount == 0, record.Flush(ctx)
+		caps = sizes.Caps
+		return caps != nil && !caps.Capped() && caps.HeldBodyCount == 0, record.Flush(ctx)
 	})
 }
 
@@ -223,7 +230,9 @@ func runUserBot4Variant(t *testing.T, run *userVariantRun) {
 		userBot4Parent(t, continuedView, sourceRunId, tipId)
 		userBot4Compaction(t, continuedView, bot4ManualSummary)
 		userBot4CallContains(t, calls[0], []string{first, bot4SecondAnswer, bot4ContinuePrompt}, nil)
-		userBot4CallContains(t, calls[len(calls)-1], []string{bot4ManualSummary, bot4ManualPrompt}, []string{first, bot4ContinuePrompt})
+		// the summary takes the place of the model's turns and keeps the person's words (DESIGN-COMPUTE §33.9, Q-INTENT-6)
+		userBot4CallContains(t, calls[len(calls)-1], []string{bot4ManualSummary, bot4ContinuePrompt, bot4ManualPrompt},
+			[]string{firstAnswer, bot4SecondAnswer, bot4ContinueReply})
 
 		fork := desk.take(t, &sidecar.SessionContinueSpec{RunId: sourceRunId, Act: sidecar.SessionContinueActFork, At: earlierId.String(), Model: desk.modelName})
 		defer fork.Close()
@@ -234,12 +243,7 @@ func runUserBot4Variant(t *testing.T, run *userVariantRun) {
 		userBot4Parent(t, forkView, sourceRunId, earlierId)
 		userBot4CallContains(t, forkCalls[0], []string{firstAnswer, bot4ForkPrompt}, []string{bot4SecondPrompt, bot4SecondAnswer})
 
-		found := userBot4Decode[sidecar.SessionSearchResult](t, func() (string, error) {
-			return phone.view.SearchRunsForMember(world.NetworkId().String(), memberId.String(), userBot4Json(t, map[string]string{"query": bot4SecondAnswer}))
-		})
-		if found.Incomplete != nil || len(found.Runs) != 1 || found.Runs[0].RunId != sourceRunId {
-			t.Fatalf("the phone's search did not find the one conversation: %+v", found)
-		}
+		userBot4Search(ctx, t, phone.view, phone.record, world.NetworkId(), memberId, journey.vaultId, sourceRunId, bot4SecondAnswer)
 		if phoneModel.Remaining() != 0 || deskModel != nil && deskModel.Remaining() != 0 {
 			t.Fatal("a turn was not taken by its model")
 		}

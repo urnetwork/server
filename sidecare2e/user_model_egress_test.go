@@ -267,6 +267,7 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 	chat.requireRecorded(t, ctx, place.vault)
 	plans.checkUnnamed(t)
 	if place.withoutPlan {
+		plans.checkSecrets(t, nil, userPlanRecord(t, ctx, laptop, place.vault))
 		t.Skip("not run: the plan's steps, on a store a device holds. A plan's login takes format 2, which a held store " +
 			"refuses until its host's SidecarStorageSettings.Format2 is on; it is off by default and ur daemon offers no way to " +
 			"turn it on. The paid and the local model's steps held")
@@ -278,6 +279,7 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 // One laptop holds two of Dana's networks. Each keeps its own choice.
 func TestE2eUserModel9TwoNetworks(t *testing.T) {
 	requireUserSdkFixture(t)
+	qualification := readUserPlanQualification(t, "MODEL-9", 1, "hosted")
 	executable := buildUserGatewayUr(t)
 	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -305,6 +307,7 @@ func TestE2eUserModel9TwoNetworks(t *testing.T) {
 		for i, device := range devices {
 			setUserModel9AtTerminal(t, ctx, terminal, userModel9Default, "unset", routes[i].choice, network(device))
 		}
+		qualification.at(t, ctx, plans, 0, devices[0])
 		for i, device := range devices {
 			requireUserModel9(t, ctx, map[string]sidecar.ModelEgress{userModel9Default: routes[i].choice}, device)
 			source, turn := userModel9Turn()
@@ -314,5 +317,7 @@ func TestE2eUserModel9TwoNetworks(t *testing.T) {
 			}
 			requireUserModel9Source(t, device.Name+"'s call", source(), routes[i].exits(device))
 		}
+		plans.checkSecrets(t, nil)
+		qualification.complete()
 	})
 }

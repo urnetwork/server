@@ -295,7 +295,8 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		}
 		defer desktopAgent.Close()
 		desktopRunId := desktopAgent.Run().Id()
-		for _, method := range sidecar.HarnessDaemonMethods() {
+		// as ur daemon registers them: it tells the person's call from one a harness made
+		for _, method := range git.daemon.HarnessMethods() {
 			if err := git.daemon.RegisterMethod(method); err != nil {
 				t.Fatal(err)
 			}

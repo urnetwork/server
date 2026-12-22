@@ -46,6 +46,11 @@ const (
 	// the direct reviewer's window, whose quarter holds a child's one tool and the skill, and whose whole costs less
 	// than the reserve
 	botHiringDirectWindow = 2000
+	// the lead's day and run budgets, which its children's calls spend too: more than the worst case of the TEE reviewer's
+	// call, the dearest, after what the direct reviewer's cost
+	botHiringBudgetNanoUsd = 4 * directFixtureReserve
+	// one local model call of a child, the host's queue before it included
+	botHiringTurnTimeout = time.Minute
 )
 
 // The lead and three children complete the private assignment. Dana's phone
@@ -147,7 +152,7 @@ func testUserBotHiring(t *testing.T, verifyRecord bool, schedule *userBotSchedul
 		lead, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{
 			Name: botHiringLead, Model: computetest.ScriptedModelDefaultName,
 			Tools:  []string{botHiringModelsList, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentPrompt, sidecar.HarnessToolAgentWait, sidecar.HarnessToolAgentStop},
-			Budget: &sidecar.HarnessBudget{Id: budgetId, DayNanoUsd: directFixtureReserve, RunNanoUsd: directFixtureReserve},
+			Budget: &sidecar.HarnessBudget{Id: budgetId, DayNanoUsd: botHiringBudgetNanoUsd, RunNanoUsd: botHiringBudgetNanoUsd},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -251,11 +256,7 @@ func testUserBotHiring(t *testing.T, verifyRecord bool, schedule *userBotSchedul
 		idle()
 		trace.requireTool(t, "direct-wait", false, directFixtureAnswer)
 		reader := trace.child(t, harness, lead, botHiringReader)
-		select {
-		case <-childRead.Reached():
-		case <-ctx.Done():
-			t.Fatalf("wait for the reader's first turn: %v", ctx.Err())
-		}
+		awaitBotHiringTurn(ctx, t, childRead, script, trace, "the reader's first turn")
 		if reader.Run().Tainted() || lead.Run().Tainted() || len(web.Requests()) != 0 {
 			t.Fatal("a run was tainted before the reader opened the page")
 		}
@@ -308,11 +309,7 @@ func testUserBotHiring(t *testing.T, verifyRecord bool, schedule *userBotSchedul
 		prompt("Stop the TEE reviewer and recheck the note.")
 		idle()
 		trace.requireTool(t, "tee-stop", false, "stopped")
-		select {
-		case <-childRepeat.Reached():
-		case <-ctx.Done():
-			t.Fatalf("wait for the reader's second prompt: %v", ctx.Err())
-		}
+		awaitBotHiringTurn(ctx, t, childRepeat, script, trace, "the reader's second turn")
 		lead.Close()
 		if _, ok := harness.Agent(lead.Id()); ok || !reader.Running() {
 			t.Fatal("closing the lead should leave the reader's active prompt running")
@@ -533,8 +530,11 @@ func checkBotHiringSignedWait(t testing.TB, record *sidecar.SidecarRecord, view 
 func newBotHiringScript(t testing.TB, read, repeat *computetest.ScriptedStall) *computetest.ScriptedModel {
 	t.Helper()
 	turns := []*computetest.ScriptedTurn{}
-	query := func(text string) *computetest.ScriptedMatch { return &computetest.ScriptedMatch{UserText: text} }
-	after := func(callId string) *computetest.ScriptedMatch { return &computetest.ScriptedMatch{ToolCallId: callId} }
+	// the Harness's own notes may follow a prompt or a result, such as what a budgeted run has left
+	query := func(text string) *computetest.ScriptedMatch { return &computetest.ScriptedMatch{AfterUserText: text} }
+	after := func(callId string) *computetest.ScriptedMatch {
+		return &computetest.ScriptedMatch{AfterToolCallId: callId}
+	}
 	call := func(match *computetest.ScriptedMatch, id, tool, arguments string) {
 		turns = append(turns, &computetest.ScriptedTurn{Match: match,
 			ToolCalls: []*computetest.ScriptedToolCall{{Id: id, Name: tool, Arguments: arguments}}})
@@ -650,6 +650,7 @@ func newBotHiringHarness(t testing.TB, running *sidecar.Sidecar, infer *sidecar.
 			Client: running.AgentsClient, Harness: "bot-two-fixture",
 		})},
 		Acks: infer.Acks, Tools: tools, Network: running.HarnessNetworkForTest(),
+		RunBudgets: running.HarnessRunBudgetsForTest(),
 		Observer: func(agentId sidecar.Id, event *sidecar.HarnessEvent) {
 			sources.Observer(agentId, event)
 			trace.observe(event)
@@ -782,6 +783,27 @@ func (self *botHiringTrace) failures() []string {
 		}
 	}
 	return failures
+}
+
+// Waits until a child's model call reaches stall, and otherwise names each run's error and the last thing said in each
+// call the script had no turn for.
+func awaitBotHiringTurn(ctx context.Context, t testing.TB, stall *computetest.ScriptedStall, script *computetest.ScriptedModel,
+	trace *botHiringTrace, label string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, botHiringTurnTimeout)
+	defer cancel()
+	select {
+	case <-stall.Reached():
+	case <-ctx.Done():
+		refused := []string{}
+		for _, call := range script.Calls() {
+			if call.Err != nil && call.Request != nil && len(call.Request.Messages) != 0 {
+				last := call.Request.Messages[len(call.Request.Messages)-1]
+				refused = append(refused, fmt.Sprintf("%v after %s %.300q", call.Err, last.Role, last.Text()))
+			}
+		}
+		t.Fatalf("wait for %s: %v; the runs' errors: %q; the calls refused: %q", label, ctx.Err(), trace.failures(), refused)
+	}
 }
 
 func (self *botHiringTrace) child(t testing.TB, harness *sidecar.Harness, lead sidecar.HarnessAgent, name string) sidecar.HarnessAgent {
