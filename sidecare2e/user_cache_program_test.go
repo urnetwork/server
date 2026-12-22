@@ -79,11 +79,13 @@ func runUserCache14(t *testing.T) {
 	executable := buildUserGatewayUr(t)
 	settings := defaultCacheStackSettings()
 	settings.HarnessClock = true
+	// runs within the cap may share a head; a day apart they do not
+	settings.BurstCap = 30 * time.Minute
 	settings.PolicyLifetime = 7 * 24 * time.Hour
 	var notes sidecar.Id
 	runCacheStackCase(t, settings, cache14Respond(func() sidecar.Id { return notes }), func(ctx context.Context, world *cacheStackWorld) {
 		t := world.t
-		callers, _ := world.addDana(ctx, "dana-daily-digest", 1)
+		callers, records := world.addDana(ctx, "dana-daily-digest", 1)
 		dana := callers[0]
 		running := dana.device.Sidecar()
 		userDirectDisclosureView(t, ctx, running, 2, 0)
@@ -117,8 +119,17 @@ func runUserCache14(t *testing.T) {
 		if _, err := programs.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
 			t.Fatalf("make the digest from its template: %v", err)
 		}
+		// each version is Dana's once her vault holds it
+		push := func() {
+			t.Helper()
+			if err := records[0].Flush(ctx); err != nil {
+				t.Fatalf("push the digest's version: %v", err)
+			}
+		}
+		push()
 		// a program from a file starts untrusted, until Dana has read its text
 		cli.confirm(t, ctx, fmt.Sprintf("Trust program %s?", program.Id), "program", "trust", program.Id.String())
+		push()
 
 		days := []*cache14Day{}
 		run := func(agenda string, start func(day *cache14Day) (string, error)) {
@@ -178,6 +189,7 @@ func runUserCache14(t *testing.T) {
 		if _, err := programs.Put(ctx, &sidecar.ProgramPutArgs{Program: &updated, Replaces: &version.EntryId, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
 			t.Fatalf("take the template's update: %v", err)
 		}
+		push()
 		run("the finale at three", byTerminal)
 
 		checkCache14Heads(t, days)
@@ -234,6 +246,15 @@ func readCache14Head(t testing.TB, call *computetest.FakeInferenceCall) *cache14
 	return head
 }
 
+// Blocks and their markers, for a failure's message.
+func cache14Blocks(blocks []*cache11Content) string {
+	texts := []string{}
+	for _, block := range blocks {
+		texts = append(texts, fmt.Sprintf("%.400q marked %q", block.Text, block.CacheControl))
+	}
+	return strings.Join(texts, ", ")
+}
+
 // Holds the three days to the case: one head for two days, the day's own words after it, and one rewrite on the third.
 func checkCache14Heads(t testing.TB, days []*cache14Day) {
 	t.Helper()
@@ -246,7 +267,7 @@ func checkCache14Heads(t testing.TB, days []*cache14Day) {
 			text = cache14UpdatedText
 		}
 		if len(head.opening) < 2 || head.opening[0].Text != text || len(head.opening[0].CacheControl) == 0 {
-			t.Fatalf("%s's head does not end with the program's fixed text: %+v", name, head.opening)
+			t.Fatalf("%s's head does not end with the program's fixed text: %s", name, cache14Blocks(head.opening))
 		}
 		brought := ""
 		for _, block := range head.opening[1:] {
@@ -265,13 +286,20 @@ func checkCache14Heads(t testing.TB, days []*cache14Day) {
 		if !strings.Contains(head.tools, `"`+sidecar.HarnessToolEvsRead+`"`) || strings.Contains(head.system, text) || head.system == "" {
 			t.Fatalf("%s's head is not the skill, the program's tool, then its text", name)
 		}
+		// what the run said once it never says otherwise: the first call's blocks open the second's
+		again := readCache14Head(t, day.calls[1])
+		for at, block := range head.opening {
+			if len(again.opening) <= at || again.opening[at].Type != block.Type || again.opening[at].Text != block.Text {
+				t.Fatalf("%s's first message changed at block %d between its two calls:\nfirst  %s\nsecond %s", name, at+1, cache14Blocks(head.opening), cache14Blocks(again.opening))
+			}
+		}
 		// the run writes its head once, and its next call reads it
 		first, second := day.calls[0].Usage, day.calls[1].Usage
 		if first.CachedInputTokens != 0 || first.CacheWriteTokens == 0 || second.CachedInputTokens < first.CacheWriteTokens ||
 			second.CacheWriteTokens >= first.CacheWriteTokens {
 			t.Fatalf("%s did not write its head once and read it: %+v, then %+v", name, first, second)
 		}
-		if again := readCache14Head(t, day.calls[1]); again.salt != head.salt || again.system != head.system || again.tools != head.tools || again.opening[0].Text != text {
+		if again.salt != head.salt || again.system != head.system || again.tools != head.tools {
 			t.Fatalf("%s's two calls sent two heads", name)
 		}
 		heads = append(heads, head)

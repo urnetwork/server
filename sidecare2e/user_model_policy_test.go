@@ -62,6 +62,7 @@ func TestE2eUserModel5(t *testing.T) {
 		t := world.t
 		publishUserPolicyTeeListing(t, ctx, world)
 		team, ana, cleo := newUserModelPolicyTeam(t, ctx, world, userPolicyCi)
+		installUserTeam4SocketKey(ctx, t, team, ana)
 		world.ledger.allowNetwork(sidecar.Id(team.NetworkId))
 		running := cleo.Sidecar()
 		device := installUserModelPolicyRouter(t, ctx, world, cleo, local)
@@ -69,10 +70,11 @@ func TestE2eUserModel5(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cli := newUserModelPolicyCli(t, ctx, executable, running, sidecar.HarnessDaemonMethods()...)
+		cli := newUserModelPolicyCli(t, ctx, executable, running, userCacheRunHarnessMethods(running)...)
 		harness, agent := newUserDirectHarness(t, ctx, running, device.Router, record.Writer())
 		defer harness.Close()
 		surfaces := openUserPolicySurfaces(t, ctx, world, executable, team, ana, cleo, cli, device)
+		defer surfaces.close()
 		listed := userPolicyAvailable(t, ctx, cli, userPolicyLocal, directFixtureModel, userPolicyOtherDirect, userPolicyTee)
 		surfaces.checkListed(t, ctx, listed)
 		surfaces.checkRunner(t, ctx, directFixtureModel, userPolicyOtherDirect, userPolicyTee)
@@ -83,7 +85,7 @@ func TestE2eUserModel5(t *testing.T) {
 		listed = userPolicyAvailable(t, ctx, cli, userPolicyLocal, userPolicyTee)
 		surfaces.checkListed(t, ctx, listed)
 		surfaces.checkRunner(t, ctx, userPolicyTee)
-		surfaces.checkReach(t, ctx, map[string]bool{"dial": true, "listen": false})
+		surfaces.checkAgentRefused(t, ctx, "Your team allows models in a TEE or on your device")
 		assertUserPolicyUnavailable(t, listed, directFixtureModel, userPolicyFloorText)
 		for _, name := range []struct {
 			name      string
@@ -157,7 +159,7 @@ func TestE2eUserModel5(t *testing.T) {
 		surfaces.checkListed(t, ctx, listed)
 		surfaces.checkRefused(t, ctx, directFixtureModel, userPolicyTeeOnlyText)
 		surfaces.checkRunner(t, ctx, directFixtureModel, userPolicyOtherDirect, userPolicyTee)
-		surfaces.checkReach(t, ctx, map[string]bool{"dial": true, "listen": true})
+		surfaces.checkAgentRefused(t, ctx, "TEE only is on")
 		assertUserPolicyUnavailable(t, listed, directFixtureModel, userPolicyTeeOnlyText)
 		assertUserPolicyUnavailable(t, listed, userPolicyTee, userPolicyAllowText)
 		assertUserModelPolicyRefusal(t, ctx, cli, device.Router, directFixtureModel, "", sidecar.ComputeModelRuleTeeOnly, userPolicyTeeOnlyText)
@@ -165,6 +167,7 @@ func TestE2eUserModel5(t *testing.T) {
 		// Relaxing only TEE-only leaves the earlier allow list intact.
 		cli.confirm(t, ctx, "set the models key?", "models", "set", "--tee-only=off")
 		assertUserModelSettings(t, ctx, cli, false, allow)
+		surfaces.checkReach(t, ctx, map[string]bool{"dial": true, "listen": true})
 		if qualification.at(userModel5AfterRelaxTeeOnly) {
 			qualification.checkRecovery(t, ctx, world, cleo, cli, false, allow)
 		}

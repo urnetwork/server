@@ -91,7 +91,7 @@ func TestE2eUserImp17Review(t *testing.T) {
 		// 4. each collision with why
 		const collisions, first, second = "fixtures/collisions", "skills/a-lint/SKILL.md", "skills/b-lint/SKILL.md"
 		desk.reads(ctx, t, collisions, nil,
-			"on  skill  lint  "+first+"  2 skills are named lint: the one in skills/a-lint is on.",
+			"on  skill  lint  "+first,
 			"off  skill  lint  "+second+"  2 skills are named lint: the one in skills/a-lint is on.",
 			"off  skill  sidecar-deploy  skills/sidecar-deploy/SKILL.md  Never placed: it would shadow sidecar's own skills.",
 			"off  skill  review  skills/review/SKILL.md  The image's own review skill keeps this name.")

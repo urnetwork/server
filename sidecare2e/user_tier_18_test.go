@@ -5,8 +5,13 @@ package sidecare2e
 
 import (
 	"bytes"
+	"embed"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/draw"
+	"image/png"
 	"slices"
 	"strings"
 	"testing"
@@ -311,12 +316,18 @@ type tierStill struct {
 // visits at one size draw the same picture.
 func (self *tierSite) requireStill(t testing.TB, width int, height int) {
 	t.Helper()
+	// Beside the stack the callout of the open layer is open. A window under
+	// 1200 px lists the callouts under the stack, where only a press opens one.
+	selected := []string{}
+	if 1200 <= width {
+		selected = append(selected, "route")
+	}
 	pictures := [][]byte{}
 	for range 2 {
 		page := self.open(width, height, true)
 		still := &tierStill{}
 		page.evaluate(`tierPage.still()`, still)
-		if !slices.Equal(still.Selected, []string{"route"}) || still.Scrub != "1000" || still.Moving != 0 || !still.Still || 0 < still.Wide {
+		if !slices.Equal(still.Selected, selected) || still.Scrub != "1000" || still.Moving != 0 || !still.Still || 0 < still.Wide {
 			t.Fatalf("at %d px with reduced motion the stack is %+v", width, *still)
 		}
 		if 1200 <= width && (still.Rings < 4 || still.Beam != "visible" || still.Network != "visible") {
@@ -325,9 +336,66 @@ func (self *tierSite) requireStill(t testing.TB, width int, height int) {
 		pictures = append(pictures, page.draw(`[data-stage-row]`))
 		page.close()
 	}
-	if !bytes.Equal(pictures[0], pictures[1]) {
-		t.Fatalf("two visits at %d px draw the stack differently", width)
+	if differ := tierPicturesDiffer(t, pictures[0], pictures[1], tierPictureStep); differ != "" {
+		t.Fatalf("two visits at %d px draw the stack differently: %s", width, differ)
 	}
+	name := fmt.Sprintf("testdata/tier/stack-%d.png", width)
+	differ := "there is none"
+	if baseline, err := tierBaselines.ReadFile(name); err == nil {
+		differ = tierPicturesDiffer(t, baseline, pictures[0], tierBaselineStep)
+	}
+	if differ != "" {
+		// The log is all a container's run leaves, so the picture goes into it.
+		t.Errorf("at %d px the settled stack is not its baseline %s: %s; drawn: %s", width, name, differ, base64.StdEncoding.EncodeToString(pictures[0]))
+	}
+}
+
+// The settled stack at each size, as someone looked at it and found it right.
+// A change to the stack's drawing replaces them.
+//
+//go:embed testdata/tier
+var tierBaselines embed.FS
+
+const (
+	// The most a channel of one pixel, of 255, may differ between two drawings
+	// of one page: Chromium's rasterizer rounds an edge now one way and now the
+	// other. A part that moved, or was missing, differs by far more.
+	tierPictureStep = 2
+	// The same against a baseline, which another machine may have drawn: the
+	// site's own rule for one pixel, 64 over its channels.
+	tierBaselineStep = 21
+)
+
+// Says how two pictures differ by more than step in a channel, or nothing.
+func tierPicturesDiffer(t testing.TB, first []byte, second []byte, step int) string {
+	t.Helper()
+	if bytes.Equal(first, second) {
+		return ""
+	}
+	pictures := []*image.NRGBA{}
+	for _, data := range [][]byte{first, second} {
+		drawn, err := png.Decode(bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		picture := image.NewNRGBA(drawn.Bounds())
+		draw.Draw(picture, picture.Bounds(), drawn, drawn.Bounds().Min, draw.Src)
+		pictures = append(pictures, picture)
+	}
+	if pictures[0].Rect != pictures[1].Rect {
+		return fmt.Sprintf("%v and %v", pictures[0].Rect, pictures[1].Rect)
+	}
+	changed, most := image.Rectangle{}, 0
+	for i, value := range pictures[0].Pix {
+		if apart := max(int(value), int(pictures[1].Pix[i])) - min(int(value), int(pictures[1].Pix[i])); step < apart {
+			x, y := i%pictures[0].Stride/4, i/pictures[0].Stride
+			changed, most = changed.Union(image.Rect(x, y, x+1, y+1)), max(most, apart)
+		}
+	}
+	if most == 0 {
+		return ""
+	}
+	return fmt.Sprintf("up to %d of 255, within %v of %v", most, changed, pictures[0].Rect)
 }
 
 // Holds the site's own answer to the app's: the plan sheet names and prices are

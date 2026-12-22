@@ -27,14 +27,20 @@ import (
 	"github.com/urnetwork/sidecar/smtpedgeservice"
 
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/quotahost"
 	"github.com/urnetwork/server/sidecarhost"
 )
+
+// The block's quota is one whose cache a reread goes past.
+var _ limitsReloader = (*quotahost.HostQuota)(nil)
 
 // A gate source counting its loads.
 type testGateSource struct {
 	stateLock sync.Mutex
 	loads     map[sidecar.Id]int
 	facts     *smtpedgeservice.SmtpGateFacts
+	// how many of the loads read past every cache
+	rereadCount int
 	// §21.5's state as the source reads it; nil is a read that failed
 	breaker *smtpedgeservice.SmtpBreakerState
 	// signalled, when set, each time a refresh has read the breaker and gone on to Community's limits
@@ -56,15 +62,30 @@ func (self *testGateSource) setBreaker(breaker *smtpedgeservice.SmtpBreakerState
 	self.breaker = breaker
 }
 
-func (self *testGateSource) Facts(ctx context.Context, networkId sidecar.Id) (*smtpedgeservice.SmtpGateFacts, error) {
+func (self *testGateSource) Facts(ctx context.Context, networkId sidecar.Id, reread bool) (*smtpedgeservice.SmtpGateFacts, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.loads[networkId] += 1
+	if reread {
+		self.rereadCount += 1
+	}
 	if self.facts == nil {
 		return nil, errors.New("not there")
 	}
 	kept := *self.facts
 	return &kept, nil
+}
+
+func (self *testGateSource) setFacts(facts *smtpedgeservice.SmtpGateFacts) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.facts = facts
+}
+
+func (self *testGateSource) rereads() int {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.rereadCount
 }
 
 func (self *testGateSource) CommunityLimits(ctx context.Context) (*sidecar.QuotaLimits, error) {
@@ -112,6 +133,64 @@ func TestHostGateLoadsOnAMissAndAnswersFromMemory(t *testing.T) {
 	}
 }
 
+// A reread waits for a load of its own past every cache, however new the facts in memory are, at most one an interval,
+// and is not answered by a refresh, whose limits may be a cache's.
+func TestHostGateRereadsPastItsFacts(t *testing.T) {
+	networkId := sidecar.NewId()
+	clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+	limits := func(tier string) *smtpedgeservice.SmtpGateFacts {
+		return &smtpedgeservice.SmtpGateFacts{Limits: &sidecar.QuotaLimits{Tier: tier}}
+	}
+	source := &testGateSource{loads: map[sidecar.Id]int{}, facts: limits("free")}
+	gate := &hostGate{ctx: t.Context(), source: source, clock: clock, settings: DefaultHostGateSettings(),
+		networkIdFacts: map[sidecar.Id]*hostGateEntry{}, loading: map[sidecar.Id]*hostGateLoad{}}
+	defer gate.wait()
+	requireTier := func(what string, tier string, loadCount int, rereadCount int) {
+		t.Helper()
+		facts, ok := gate.Facts(networkId)
+		if !ok || facts.Limits.Tier != tier || source.loadCount(networkId) != loadCount || source.rereads() != rereadCount {
+			t.Fatalf("%s: %+v, %t after %d loads and %d rereads", what, facts, ok, source.loadCount(networkId), source.rereads())
+		}
+	}
+	const interval = time.Second
+	<-gate.refresh(networkId, clock.Now())
+	if !gate.Reread(t.Context(), networkId, interval) {
+		t.Fatal("a reread of facts just loaded did not end")
+	}
+	requireTier("facts just loaded", "free", 2, 1)
+
+	// the person buys a plan a moment after that refusal, and the next preamble comes within the interval
+	source.setFacts(limits("pro"))
+	clock.Advance(time.Millisecond)
+	ended := make(chan bool, 1)
+	go func() { ended <- gate.Reread(t.Context(), networkId, interval) }()
+	if err := clock.AwaitTimers(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	requireTier("within the interval", "free", 2, 1)
+	clock.Advance(interval)
+	if !<-ended {
+		t.Fatal("the reread did not end after its interval")
+	}
+	requireTier("after the interval", "pro", 3, 2)
+
+	clock.Advance(interval)
+	<-gate.refresh(networkId, clock.Now())
+	if !gate.Reread(t.Context(), networkId, interval) {
+		t.Fatal("a reread after a refresh did not end")
+	}
+	requireTier("after a refresh", "pro", 5, 3)
+
+	clock.Advance(interval)
+	source.setFacts(nil)
+	if !gate.Reread(t.Context(), networkId, interval) {
+		t.Fatal("a load that failed did not end the wait")
+	}
+	if facts, ok := gate.Facts(networkId); ok {
+		t.Fatalf("a failed reread kept %+v", facts)
+	}
+}
+
 // A failed model refresh cannot extend a live alias or an unlifted reviewer clearance indefinitely.
 func TestHostGateForgetsNamesAfterFailedRefresh(t *testing.T) {
 	networkId := sidecar.NewId()
@@ -120,13 +199,13 @@ func TestHostGateForgetsNamesAfterFailedRefresh(t *testing.T) {
 		Aliases: []string{"live-alias"}, ReviewAllowedNames: []string{"cleared"},
 	}}
 	gate := &hostGate{ctx: t.Context(), source: source, clock: clock, settings: DefaultHostGateSettings(),
-		networkIdFacts: map[sidecar.Id]*hostGateEntry{}, loading: map[sidecar.Id]bool{}}
-	gate.load(networkId, clock.Now())
+		networkIdFacts: map[sidecar.Id]*hostGateEntry{}, loading: map[sidecar.Id]*hostGateLoad{}}
+	<-gate.refresh(networkId, clock.Now())
 	if facts, ok := gate.Facts(networkId); !ok || len(facts.Aliases) != 1 || len(facts.ReviewAllowedNames) != 1 {
 		t.Fatalf("initial alias and clearance: %+v, %t", facts, ok)
 	}
 	source.facts = nil
-	gate.load(networkId, clock.Now())
+	<-gate.refresh(networkId, clock.Now())
 	facts, ok := gate.Facts(networkId)
 	gate.wait()
 	if ok || facts != nil {

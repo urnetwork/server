@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -32,8 +33,16 @@ const (
 	userFlCodex  = "codex"
 	// Its value is the session's id. `ur claude` hands the variable on.
 	userFlHarnessEnv = "UR_FL_HARNESS_SESSION"
+	// Set, the harness opens whether or not ur is installed in it, as the vendor's own does, and runs what its files
+	// still name.
+	userFlHarnessBareEnv = "UR_FL_HARNESS_BARE"
 	// The credential of the person's own plan, which only the fake vendor API reads.
 	userFlOwnPlanToken = "own-plan-fixture-token"
+	// Where a recorded Claude Code finds the machine's managed settings, which a
+	// vendor's binary reads from /etc/claude-code. Unset, the machine has none.
+	userFlManagedSettingsEnv = "UR_FL_HARNESS_MANAGED_SETTINGS"
+	// How long the harness waits for a server that isn't ur's to answer.
+	userFlServerTimeout = 10 * time.Second
 )
 
 // The release each recorded harness speaks as, one of §7.12's pinned versions.
@@ -48,7 +57,11 @@ var userFlOwnModels = map[string]string{userFlClaude: "claude-opus-5-5", userFlC
 // One thing the person or the recorded model does in the session.
 type userFlHarnessCall struct {
 	// "prompt" types a turn, "tool" is the model calling one of ur's tools,
-	// "finish" ends the turn and "end" leaves the harness.
+	// "shell" is the model running Text in the harness's own shell tool,
+	// "finish" ends the turn and "end" leaves the harness. "aside" has a
+	// subagent call a tool while the harness goes on, "asked" says whether that
+	// call still waits, and "answer" waits for its answer. BOT-6 adds its own
+	// (user_bot_harness_process_test.go).
 	Op   string         `json:"op"`
 	Text string         `json:"text,omitempty"`
 	Tool string         `json:"tool,omitempty"`
@@ -60,11 +73,20 @@ type userFlHarnessReply struct {
 	Error string `json:"error,omitempty"`
 	// The text a hook put before the model.
 	Context string `json:"context,omitempty"`
+	// The names of the skills the harness has, sorted (user_import_private_test.go).
+	Skills []string `json:"skills,omitempty"`
 	// The task ur's Stop hook handed the session, which starts its next turn.
 	Task string `json:"task,omitempty"`
 	// An MCP tool's whole result, or the server's refusal of the call.
 	Result  json.RawMessage `json:"result,omitempty"`
 	Refusal string          `json:"refusal,omitempty"`
+	// The subagent's call has no answer yet.
+	Waiting bool `json:"waiting,omitempty"`
+	// What decided a shell command's permission prompt: the hook's own answer, or the dialog in the session.
+	Decision string `json:"decision,omitempty"`
+	// What a shell command printed, and how it ended.
+	Output   string `json:"output,omitempty"`
+	ExitCode int    `json:"exit_code,omitempty"`
 	// The model API's answer to the turn.
 	ModelStatus int    `json:"model_status,omitempty"`
 	Answer      string `json:"answer,omitempty"`
@@ -104,14 +126,31 @@ type userFlHarness struct {
 	home       string
 	transcript string
 	hooks      map[string][]string
+	bare       bool
 	relay      *mcpclient.ClientSession
-	apiUrl     string
-	model      string
-	authorize  func(*http.Request) error
-	blocks     []userFlHarnessBlock
-	calls      int
+	// The servers beside ur's, by name, and the ones that answered.
+	servers   map[string]userFlServer
+	others    []*mcpclient.ClientSession
+	apiUrl    string
+	model     string
+	authorize func(*http.Request) error
+	blocks    []userFlHarnessBlock
+	calls     int
 	// Set while the turn came from a Stop hook, as both vendors report it.
 	stopActive bool
+	// The subagent's call, nil while it has none.
+	aside *userFlAside
+	// The shell command at its permission prompt, nil while none is.
+	guarded *userBot6Guarded
+	// What ur's server pushed through its channel, nil where the person started the session without one.
+	pushed chan string
+}
+
+// One stdio server of Claude Code's own settings.
+type userFlServer struct {
+	Command string            `json:"command"`
+	Args    []string          `json:"args"`
+	Env     map[string]string `json:"env"`
 }
 
 // Reads the installed settings, starts the session and serves the test's calls.
@@ -120,7 +159,7 @@ func runUserFlHarness(ctx context.Context, binary, sessionId string, args []stri
 	if err != nil {
 		return err
 	}
-	session := &userFlHarness{binary: binary, sessionId: sessionId, project: project, home: os.Getenv("HOME")}
+	session := &userFlHarness{binary: binary, sessionId: sessionId, project: project, home: os.Getenv("HOME"), bare: os.Getenv(userFlHarnessBareEnv) != ""}
 	session.transcript = userFlTranscriptPath(session.home, binary, sessionId)
 	if err := os.MkdirAll(filepath.Dir(session.transcript), 0o700); err != nil {
 		return err
@@ -138,14 +177,18 @@ func runUserFlHarness(ctx context.Context, binary, sessionId string, args []stri
 	if _, err := session.hook(ctx, "SessionStart", map[string]any{"source": "startup", "model": session.model}); err != nil {
 		return err
 	}
-	relay := exec.CommandContext(ctx, command[0], command[1:]...)
-	relay.Stderr = os.Stderr
-	client := userFlHarnessClients[binary]
-	session.relay, err = mcpclient.NewClient(&client, nil).Connect(ctx, &mcpclient.CommandTransport{Command: relay},
-		&mcpclient.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
-	if err != nil {
-		return fmt.Errorf("the installed relay: %w", err)
+	if 0 < len(command) {
+		relay := exec.CommandContext(ctx, command[0], command[1:]...)
+		relay.Stderr = os.Stderr
+		client := userFlHarnessClients[binary]
+		options, transport := session.channel(args, &mcpclient.CommandTransport{Command: relay})
+		session.relay, err = mcpclient.NewClient(&client, options).Connect(ctx, transport,
+			&mcpclient.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
+		if err != nil {
+			return fmt.Errorf("the installed relay: %w", err)
+		}
 	}
+	session.startServers(ctx)
 	encoder, decoder := json.NewEncoder(os.Stdout), json.NewDecoder(os.Stdin)
 	if err := encoder.Encode(&userFlHarnessReply{}); err != nil {
 		return err
@@ -170,6 +213,28 @@ func runUserFlHarness(ctx context.Context, binary, sessionId string, args []stri
 	}
 }
 
+// Starts the servers beside ur's as the session begins. One that doesn't answer
+// is a failed server in the vendor's list, and the session goes on without it.
+func (self *userFlHarness) startServers(ctx context.Context) {
+	for _, name := range slices.Sorted(maps.Keys(self.servers)) {
+		server := self.servers[name]
+		command := exec.CommandContext(ctx, server.Command, server.Args...)
+		command.Dir, command.Env, command.Stderr = self.project, os.Environ(), os.Stderr
+		for key, value := range server.Env {
+			command.Env = append(command.Env, key+"="+value)
+		}
+		connecting, cancel := context.WithTimeout(ctx, userFlServerTimeout)
+		client := userFlHarnessClients[self.binary]
+		other, err := mcpclient.NewClient(&client, nil).Connect(connecting, &mcpclient.CommandTransport{Command: command}, nil)
+		cancel()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "the server %s failed: %v\n", name, err)
+			continue
+		}
+		self.others = append(self.others, other)
+	}
+}
+
 // The local transcript's path, which the hooks name and the test reads.
 func userFlTranscriptPath(home, binary, sessionId string) string {
 	if binary == userFlCodex {
@@ -178,8 +243,8 @@ func userFlTranscriptPath(home, binary, sessionId string) string {
 	return filepath.Join(home, ".claude", "projects", "recorded", sessionId+".jsonl")
 }
 
-// The person's own plan unless the arguments select ur's gateway settings, as
-// `claude --settings <file>` and `codex --profile ur` do.
+// The person's own plan unless her settings make ur's gateway the default, or the
+// arguments select it, as `claude --settings <file>` and `codex --profile ur` do.
 func (self *userFlHarness) readModelSettings(args []string) error {
 	self.model = userFlOwnModels[self.binary]
 	self.authorize = func(request *http.Request) error {
@@ -188,12 +253,18 @@ func (self *userFlHarness) readModelSettings(args []string) error {
 	}
 	if self.binary == userFlCodex {
 		self.apiUrl = os.Getenv("OPENAI_BASE_URL")
+		// The person's own config first, which names ur's provider where the gateway is Codex's default.
+		tables, err := readUserFlToml(filepath.Join(self.home, ".codex", "config.toml"))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 		if index := slices.Index(args, "--profile"); 0 <= index && index+1 < len(args) {
-			tables, err := readUserFlToml(filepath.Join(self.home, ".codex", args[index+1]+".config.toml"))
-			if err != nil {
+			if tables, err = readUserFlToml(filepath.Join(self.home, ".codex", args[index+1]+".config.toml")); err != nil {
 				return err
 			}
-			provider := "model_providers." + userFlTomlText(tables[""]["model_provider"])
+		}
+		if name := userFlTomlText(tables[""]["model_provider"]); name != "" {
+			provider := "model_providers." + name
 			self.apiUrl, self.model = userFlTomlText(tables[provider]["base_url"]), userFlTomlText(tables[""]["model"])
 			var tokenArgs []string
 			if err := json.Unmarshal([]byte(tables[provider+".auth"]["args"]), &tokenArgs); err != nil {
@@ -204,20 +275,35 @@ func (self *userFlHarness) readModelSettings(args []string) error {
 		}
 	} else {
 		self.apiUrl = os.Getenv("ANTHROPIC_BASE_URL")
+		// Claude Code reads the person's own settings, then the file --settings names over them.
+		paths := []string{filepath.Join(self.home, ".claude", "settings.json")}
 		if index := slices.Index(args, "--settings"); 0 <= index && index+1 < len(args) {
-			var overlay struct {
+			paths = append(paths, args[index+1])
+		}
+		for index, path := range paths {
+			var settings struct {
 				ApiKeyHelper string            `json:"apiKeyHelper"`
 				Env          map[string]string `json:"env"`
 			}
-			data, err := os.ReadFile(args[index+1])
+			data, err := os.ReadFile(path)
+			if index == 0 && errors.Is(err, os.ErrNotExist) {
+				continue
+			}
 			if err == nil {
-				err = json.Unmarshal(data, &overlay)
+				err = json.Unmarshal(data, &settings)
 			}
 			if err != nil {
 				return err
 			}
-			self.apiUrl, self.model = overlay.Env["ANTHROPIC_BASE_URL"], overlay.Env["ANTHROPIC_DEFAULT_OPUS_MODEL"]
-			self.authorize = userFlTokenCommand([]string{"/bin/sh", "-c", overlay.ApiKeyHelper})
+			if address := settings.Env["ANTHROPIC_BASE_URL"]; address != "" {
+				self.apiUrl = address
+			}
+			if model := settings.Env["ANTHROPIC_DEFAULT_OPUS_MODEL"]; model != "" {
+				self.model = model
+			}
+			if settings.ApiKeyHelper != "" {
+				self.authorize = userFlTokenCommand([]string{"/bin/sh", "-c", settings.ApiKeyHelper})
+			}
 		}
 	}
 	if self.apiUrl == "" || self.model == "" {
@@ -246,30 +332,23 @@ func (self *userFlHarness) readInstall() ([]string, error) {
 	if self.binary == userFlCodex {
 		hooksPath = filepath.Join(self.home, ".codex", "hooks.json")
 	}
-	var settings struct {
-		Hooks map[string][]struct {
-			Hooks []struct {
-				Command string `json:"command"`
-			} `json:"hooks"`
-		} `json:"hooks"`
-	}
-	data, err := os.ReadFile(hooksPath)
-	if err == nil {
-		err = json.Unmarshal(data, &settings)
-	}
-	if err != nil {
+	self.hooks = map[string][]string{}
+	if err := self.readHooks(hooksPath); err != nil && !(self.bare && errors.Is(err, os.ErrNotExist)) {
 		return nil, fmt.Errorf("the installed hooks: %w", err)
 	}
-	self.hooks = map[string][]string{}
-	for event, groups := range settings.Hooks {
-		for _, group := range groups {
-			for _, hook := range group.Hooks {
-				self.hooks[event] = append(self.hooks[event], hook.Command)
-			}
+	// A vendor's binary runs the managed hooks alone where they say so, ur's own
+	// in the person's settings left out. No installer puts ur's hooks there yet,
+	// so this one runs both and is no evidence for that switch.
+	if managed := os.Getenv(userFlManagedSettingsEnv); managed != "" && self.binary == userFlClaude {
+		if err := self.readHooks(managed); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("the managed hooks: %w", err)
 		}
 	}
 	if self.binary == userFlCodex {
 		tables, err := readUserFlToml(filepath.Join(self.home, ".codex", "config.toml"))
+		if self.bare && (errors.Is(err, os.ErrNotExist) || err == nil && tables["mcp_servers.ur"] == nil) {
+			return nil, nil
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -280,20 +359,48 @@ func (self *userFlHarness) readInstall() ([]string, error) {
 		return append([]string{userFlTomlText(tables["mcp_servers.ur"]["command"])}, args...), nil
 	}
 	var config struct {
-		McpServers map[string]struct {
-			Command string   `json:"command"`
-			Args    []string `json:"args"`
-		} `json:"mcpServers"`
+		McpServers map[string]userFlServer `json:"mcpServers"`
 	}
-	data, err = os.ReadFile(filepath.Join(self.home, ".claude.json"))
+	data, err := os.ReadFile(filepath.Join(self.home, ".claude.json"))
 	if err == nil {
 		err = json.Unmarshal(data, &config)
 	}
 	server, installed := config.McpServers["ur"]
+	if self.bare && !installed && (err == nil || errors.Is(err, os.ErrNotExist)) {
+		return nil, nil
+	}
 	if err != nil || !installed {
 		return nil, fmt.Errorf("the installed relay is missing: %w", err)
 	}
+	delete(config.McpServers, "ur")
+	self.servers = config.McpServers
 	return append([]string{server.Command}, server.Args...), nil
+}
+
+// Adds the hook commands of one settings file.
+func (self *userFlHarness) readHooks(path string) error {
+	var settings struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Command string `json:"command"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	data, err := os.ReadFile(path)
+	if err == nil {
+		err = json.Unmarshal(data, &settings)
+	}
+	if err != nil {
+		return err
+	}
+	for event, groups := range settings.Hooks {
+		for _, group := range groups {
+			for _, hook := range group.Hooks {
+				self.hooks[event] = append(self.hooks[event], hook.Command)
+			}
+		}
+	}
+	return nil
 }
 
 // The flat tables `ur install` writes: a key, " = " and a value whose strings
@@ -332,6 +439,9 @@ func userFlTomlText(value string) string {
 // vendors run them. The answer is what the hooks printed.
 func (self *userFlHarness) hook(ctx context.Context, event string, fields map[string]any) (string, error) {
 	commands := self.hooks[event]
+	if len(commands) == 0 && self.bare {
+		return "", nil
+	}
 	if len(commands) == 0 {
 		return "", fmt.Errorf("the install put no hook on %s", event)
 	}
@@ -349,9 +459,16 @@ func (self *userFlHarness) hook(ctx context.Context, event string, fields map[st
 	for _, command := range commands {
 		hook := exec.CommandContext(ctx, "/bin/sh", "-c", command)
 		hook.Dir, hook.Stdin = self.project, bytes.NewReader(data)
+		if self.binary == userFlClaude {
+			hook.Env = append(os.Environ(), "CLAUDE_PROJECT_DIR="+self.project)
+		}
 		var complaint bytes.Buffer
 		hook.Stderr = &complaint
+		began := time.Now()
 		printed, err := hook.Output()
+		// a hook fails open, so what it says is all there is of an event ur's daemon did not take
+		fmt.Fprintf(os.Stderr, "%s the %s hook took %s, printed %d bytes and said: %s\n", began.Format("15:04:05.000"), event,
+			time.Since(began).Round(time.Millisecond), len(printed), strings.TrimSpace(complaint.String()))
 		if err != nil {
 			return "", fmt.Errorf("the installed %s hook: %w: %s", event, err, complaint.String())
 		}
@@ -428,6 +545,26 @@ func (self *userFlHarness) serve(ctx context.Context, call *userFlHarnessCall, r
 		return self.ask(ctx, reply)
 	case "tool":
 		return self.tool(ctx, call, reply)
+	case "aside":
+		return self.startAside(ctx, call)
+	case "asked":
+		if self.aside == nil {
+			return errors.New("no subagent called a tool")
+		}
+		reply.Waiting = len(self.aside.answered) == 0
+		return nil
+	case "answer":
+		return self.answerAside(ctx, reply)
+	case "shell":
+		return self.shell(ctx, call, reply)
+	case "guard":
+		return self.guard(ctx, call)
+	case "guarded":
+		return self.answerGuarded(ctx, call, reply)
+	case "limit":
+		return self.limit(ctx)
+	case "pushed":
+		return self.takePushed(ctx, reply)
 	case "finish":
 		printed, err := self.hook(ctx, "Stop", map[string]any{"stop_hook_active": self.stopActive})
 		if err != nil {
@@ -452,9 +589,77 @@ func (self *userFlHarness) serve(ctx context.Context, call *userFlHarnessCall, r
 		return self.ask(ctx, reply)
 	case "end":
 		_, err := self.hook(ctx, "SessionEnd", map[string]any{"reason": "exit"})
-		return errors.Join(err, self.relay.Close())
+		for _, other := range self.others {
+			err = errors.Join(err, other.Close())
+		}
+		if self.relay != nil {
+			err = errors.Join(err, self.relay.Close())
+		}
+		return err
 	}
-	return fmt.Errorf("no call %q", call.Op)
+	return self.serveSkills(ctx, call, reply)
+}
+
+// A subagent's call of one of ur's tools, which the main session does not wait
+// for. The model reads the call and its result once it has its answer.
+type userFlAside struct {
+	call     userFlHarnessBlock
+	fields   map[string]any
+	answered chan *userFlAsideAnswer
+}
+
+type userFlAsideAnswer struct {
+	result *mcpclient.CallToolResult
+	err    error
+}
+
+func (self *userFlHarness) startAside(ctx context.Context, call *userFlHarnessCall) error {
+	if self.aside != nil {
+		return errors.New("the subagent has a call already")
+	}
+	self.calls++
+	callId, name := fmt.Sprintf("call_%s_%d", self.sessionId, self.calls), "mcp__ur__"+call.Tool
+	aside := &userFlAside{call: userFlHarnessBlock{role: "assistant", kind: "call", callId: callId, tool: name, args: call.Args},
+		fields: map[string]any{"tool_name": name, "tool_use_id": callId, "tool_input": call.Args}, answered: make(chan *userFlAsideAnswer, 1)}
+	if printed, err := self.hook(ctx, "PreToolUse", aside.fields); err != nil || printed != "" {
+		return errors.Join(err, fmt.Errorf("the PreToolUse hook held %s: %s", name, printed))
+	}
+	self.aside = aside
+	go func() {
+		result, err := self.relay.CallTool(ctx, &mcpclient.CallToolParams{Name: call.Tool, Arguments: call.Args})
+		aside.answered <- &userFlAsideAnswer{result: result, err: err}
+	}()
+	return nil
+}
+
+func (self *userFlHarness) answerAside(ctx context.Context, reply *userFlHarnessReply) error {
+	aside := self.aside
+	if aside == nil {
+		return errors.New("no subagent called a tool")
+	}
+	self.aside = nil
+	var answer *userFlAsideAnswer
+	select {
+	case answer = <-aside.answered:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	block := userFlHarnessBlock{role: "user", kind: "result", callId: aside.call.callId}
+	if answer.err != nil {
+		reply.Refusal, block.text, block.failed = answer.err.Error(), answer.err.Error(), true
+	} else {
+		result, err := json.Marshal(answer.result)
+		if err != nil {
+			return err
+		}
+		reply.Result, block.text, block.failed = result, string(result), answer.result.IsError
+	}
+	if err := errors.Join(self.keep(aside.call), self.keep(block)); err != nil {
+		return err
+	}
+	aside.fields["tool_response"] = block.text
+	_, err := self.hook(ctx, "PostToolUse", aside.fields)
+	return err
 }
 
 // The recorded model calls one of ur's tools, and reads what came back at its
@@ -482,9 +687,54 @@ func (self *userFlHarness) tool(ctx context.Context, call *userFlHarnessCall, re
 	if err := self.keep(block); err != nil {
 		return err
 	}
-	fields["tool_response"] = block.text
-	if _, err := self.hook(ctx, "PostToolUse", fields); err != nil {
+	// both vendors raise PostToolUse for a call that succeeded, and the install has no hook on a failed one
+	if !block.failed {
+		fields["tool_response"] = block.text
+		if _, err := self.hook(ctx, "PostToolUse", fields); err != nil {
+			return err
+		}
+	}
+	return self.ask(ctx, reply)
+}
+
+// The recorded model runs a command in the harness's shell tool, whose process
+// is the harness's own child. The vendors report a command that failed to no
+// PostToolUse hook: PreToolUse and the transcript hold it.
+func (self *userFlHarness) shell(ctx context.Context, call *userFlHarnessCall, reply *userFlHarnessReply) error {
+	self.calls++
+	callId, args := fmt.Sprintf("call_%s_%d", self.sessionId, self.calls), map[string]any{"command": call.Text}
+	if err := self.keep(userFlHarnessBlock{role: "assistant", kind: "call", callId: callId, tool: "Bash", args: args}); err != nil {
 		return err
+	}
+	fields := map[string]any{"tool_name": "Bash", "tool_use_id": callId, "tool_input": args}
+	if printed, err := self.hook(ctx, "PreToolUse", fields); err != nil || printed != "" {
+		return errors.Join(err, fmt.Errorf("the PreToolUse hook held %q: %s", call.Text, printed))
+	}
+	return self.runShell(ctx, callId, call.Text, fields, reply)
+}
+
+// Runs a command the session was let run, and gives the model what it printed.
+func (self *userFlHarness) runShell(ctx context.Context, callId, text string, fields map[string]any, reply *userFlHarnessReply) error {
+	command := exec.CommandContext(ctx, "/bin/sh", "-c", text)
+	command.Dir = self.project
+	output, err := command.CombinedOutput()
+	var ended *exec.ExitError
+	if err != nil && !errors.As(err, &ended) {
+		return fmt.Errorf("run %q: %w", text, err)
+	}
+	reply.Output, reply.ExitCode = string(output), command.ProcessState.ExitCode()
+	printed := reply.Output
+	if reply.ExitCode != 0 {
+		printed = fmt.Sprintf("Exit code %d\n%s", reply.ExitCode, printed)
+	}
+	if err := self.keep(userFlHarnessBlock{role: "user", kind: "result", callId: callId, text: printed, failed: reply.ExitCode != 0}); err != nil {
+		return err
+	}
+	if reply.ExitCode == 0 {
+		fields["tool_response"] = map[string]any{"stdout": reply.Output, "stderr": "", "interrupted": false}
+		if _, err := self.hook(ctx, "PostToolUse", fields); err != nil {
+			return err
+		}
 	}
 	return self.ask(ctx, reply)
 }

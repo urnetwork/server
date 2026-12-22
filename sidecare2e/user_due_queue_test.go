@@ -7,8 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -175,23 +173,31 @@ func (self *dueDesk) waitingOn(prefix, row string) map[string]sidecar.HarnessWai
 	return causes
 }
 
-// Waits until Dana's phone shows this many of the lead's children in each state.
-func (self *dueDesk) phoneCounts(ctx context.Context, t testing.TB, parent string, want map[string]int) {
+// Waits until Dana's phone lists each of these children below the lead, waiting. A child whose model has yet to answer
+// waits too, so the state alone tells no queued child from one at work.
+func (self *dueDesk) phoneShowsQueued(ctx context.Context, t testing.TB, parent string, queued map[string]sidecar.HarnessWaitCause) {
 	t.Helper()
+	states, shown := map[string]string{}, false
+	defer func() {
+		if !shown {
+			t.Logf("the phone last showed %v", states)
+		}
+	}()
 	awaitPassiveVaultT3(t, ctx, "the queued children on Dana's phone", func(context.Context) (bool, error) {
 		listed := readUserBotAgentsJson[sidecar.AgentList](t, self.phone.Agents().List)
-		states := map[string]int{}
+		waiting := 0
+		clear(states)
 		for _, entry := range listed.Agents {
-			if entry != nil && entry.Parent == parent && entry.State != "" {
-				states[entry.State]++
+			if entry == nil || entry.Parent != parent {
+				continue
+			}
+			states[entry.Name] = entry.State
+			if _, ok := queued[entry.Name]; ok && entry.State == string(sidecar.AgentStateWaiting) {
+				waiting++
 			}
 		}
-		for state, count := range want {
-			if states[state] != count {
-				return false, nil
-			}
-		}
-		return true, nil
+		shown = waiting == len(queued)
+		return shown, nil
 	})
 }
 
@@ -236,22 +242,16 @@ func due13Launches(t testing.TB, model, folder string, names []string) []*comput
 	return calls
 }
 
-// Fills a folder of the workspace with this many files that take a search a while to read, the needle in the last.
-func due13Tree(t testing.TB, workspace, folder string, fileCount int) {
+// Fills a folder of the lead's with this many files that take a search a while to read, the needle in the last.
+func (self *dueDesk) due13Tree(t testing.TB, folder string, fileCount int) {
 	t.Helper()
-	dir := filepath.Join(workspace, folder)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
 	line := strings.Repeat("x", 8*1024-1) + "\n"
 	text := strings.Repeat(line, 128)
 	for i := range fileCount {
 		if i == fileCount-1 {
 			text += due13Needle + "\n"
 		}
-		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%03d.txt", i)), []byte(text), 0600); err != nil {
-			t.Fatal(err)
-		}
+		self.put(t, fmt.Sprintf("%s/%03d.txt", folder, i), text)
 	}
 }
 
@@ -273,13 +273,12 @@ func TestE2eUserDue13(t *testing.T) {
 	extraServed, extraModel := dueNamedModel("due13-extra", nil)
 	meter := newDue13Meter()
 	withDueDesk(t, &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{leadServed, partServed, extraServed}, Configure: meter.install}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+		desk.knows(ctx, t, partModel, extraModel)
 		heard := desk.hearAll(t)
-		due13Tree(t, desk.workspace, "survey", 16)
-		due13Tree(t, desk.workspace, "archive", 48)
-		if err := os.WriteFile(filepath.Join(desk.workspace, "brief.md"), []byte(due13Brief), 0600); err != nil {
-			t.Fatal(err)
-		}
 		leadId, lead := desk.agent(t, due13Lead, leadModel)
+		desk.due13Tree(t, "survey", 16)
+		desk.due13Tree(t, "archive", 64)
+		desk.put(t, "brief.md", due13Brief)
 		role, parts, extras := desk.role(leadModel), desk.role(partModel), desk.role(extraModel)
 		partNames, extraNames := due13Children("part", 1, due13PartCount), due13Children("extra", 1, due13ExtraCount)
 
@@ -302,10 +301,14 @@ func TestE2eUserDue13(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
+		// the search ends and leaves the cores idle again
+		heard.until(ctx, t, "the end of the lead's search", func() bool {
+			return len(heard.matching(t, due13Tool(sidecar.HarnessEventToolExecutionEnd, "survey"))) == 1
+		})
+		meter.set(0)
 		if request := role.request(ctx, t, first); !strings.Contains(dueText(request), due13Needle) {
 			t.Fatalf("the lead's search found\n%s", dueTail(request))
 		}
-		meter.set(0)
 
 		// 31 parts take the places beside the lead's own; the 10 extras ask next, and the last 5 parts after them
 		partTurns := []*dueTurn{}
@@ -340,7 +343,7 @@ func TestE2eUserDue13(t *testing.T) {
 			len(waitingExtras) != due13ExtraCount || len(queued) != len(waitingParts)+len(waitingExtras) {
 			t.Fatalf("%v wait for a place", queued)
 		}
-		desk.phoneCounts(ctx, t, due13Lead, map[string]int{string(sidecar.AgentStateWorking): due13Backstop, string(sidecar.AgentStateWaiting): len(queued)})
+		desk.phoneShowsQueued(ctx, t, due13Lead, queued)
 		desk.interruptStore(t)
 
 		// 2: as parts end, the waiting parts start and no extra does
@@ -375,6 +378,8 @@ func TestE2eUserDue13(t *testing.T) {
 		read := parts.turn(t, "", dueCall(t, "check-read", "read", map[string]string{"path": "brief.md"}))
 		checked := parts.turn(t, "The parts are checked.")
 		done := role.turn(t, "", dueCall(t, "wait-check", "agent_wait", map[string]any{"agent": due13Check}))
+		// the lead stays for the extras still at work, so that each one's end finds it waiting
+		stayed := role.turn(t, "", dueCall(t, "wait-rest", "agent_wait", map[string]any{"agents": extraNames, "mode": "all"}))
 		finished := role.turn(t, "The atlas is written.")
 		launched.stall.Release()
 		parts.request(ctx, t, read)
@@ -389,7 +394,7 @@ func TestE2eUserDue13(t *testing.T) {
 		role.request(ctx, t, done)
 		done.stall.Release()
 		checked.stall.Release()
-		role.request(ctx, t, finished)
+		role.request(ctx, t, stayed)
 		if len(heard.matching(t, due13Tool(sidecar.HarnessEventToolExecutionEnd, "archive"))) != 0 {
 			t.Fatal("the check ended after the later search it was to run before")
 		}
@@ -402,7 +407,7 @@ func TestE2eUserDue13(t *testing.T) {
 		}
 
 		// the cores are idle again: the same search runs whole, asked for once
-		finished.stall.Release()
+		stayed.stall.Release()
 		if answer := dueText(extras.request(ctx, t, archived)); !strings.Contains(answer, due13Needle) {
 			t.Fatalf("the search that ran again found\n%s", answer)
 		}
@@ -413,10 +418,12 @@ func TestE2eUserDue13(t *testing.T) {
 		for _, turn := range extraTurns[2:] {
 			turn.stall.Release()
 		}
-		for name, agent := range desk.named("") {
-			if err := agent.WaitForIdle(ctx); err != nil {
-				t.Fatalf("wait for %s: %v", name, err)
-			}
+		if answer := dueText(role.request(ctx, t, finished)); strings.Count(answer, "This extra is written.") < due13ExtraCount-1 || !strings.Contains(answer, "The archive names the meridian.") {
+			t.Fatalf("the lead did not hear of every extra:\n%s", dueTail(desk.calls(leadModel)[finished.index]))
+		}
+		finished.stall.Release()
+		for _, agent := range desk.named("") {
+			desk.idle(ctx, t, agent)
 		}
 		if open := desk.harness.RunWaits(lead.Run().Id()).Open; len(open) != 0 {
 			t.Fatalf("the lead's run still waits on %+v", open)
@@ -540,11 +547,12 @@ func TestE2eUserDue13Jobs(t *testing.T) {
 	// a weak model may have a later step in hand beside the first pass (§35.8)
 	served, model := dueNamedModel("due13-jobs", nil)
 	served.HarnessStrength, served.Measured, served.MeasuredOn = sidecar.HarnessStrengthWeak, true, "2026-12-14"
+	served.HarnessSettings = &sidecar.HarnessModelSettings{MeasuredOn: "2026-12-14", TypedTools: sidecar.HarnessSwitchOn}
 	meter := newDue13Meter()
 	withDueDesk(t, &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{served}, Configure: meter.install}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		heard := desk.hearAll(t)
-		due13Tree(t, desk.workspace, "archive", 48)
 		id, agent := desk.agent(t, "summary-writer", model)
+		desk.due13Tree(t, "archive", 48)
 		role := desk.role(model)
 		plan := duePlan{Goal: "Write the summary", Ask: "Write the summary, then its appendix.", Done: "The summary is written.",
 			FirstPass: []string{"summary"}, Deadline: "5:00 pm", Estimate: 10,
@@ -560,8 +568,12 @@ func TestE2eUserDue13Jobs(t *testing.T) {
 		}
 		planned := role.turn(t, "", dueCall(t, "plan", "work_plan", plan))
 		searched := role.turn(t, "", searches...)
-		later := role.turn(t, "", dueWrite(t, "write-appendix", appendix, "# Appendix\n"))
-		first := role.turn(t, "", dueWrite(t, "write-summary", summary, "# Summary\n"))
+		// only a job takes one of the places (§34.6)
+		write := func(id, path, content string) *computetest.ScriptedToolCall {
+			return dueCall(t, id, "write", map[string]any{"path": path, "content": content, "background": true})
+		}
+		later := role.turn(t, "", write("write-appendix", appendix, "# Appendix\n"))
+		first := role.turn(t, "", write("write-summary", summary, "# Summary\n"))
 		if err := desk.view.Prompt(id, "Write the summary, then its appendix, in 2 hours. It is for "+desk.privacy.word("DUE-13 summary reader")); err != nil {
 			t.Fatal(err)
 		}
@@ -607,9 +619,7 @@ func TestE2eUserDue13Jobs(t *testing.T) {
 			role.turn(t, "The summary and its appendix are written.")} {
 			turn.stall.Release()
 		}
-		if err := agent.WaitForIdle(ctx); err != nil {
-			t.Fatal(err)
-		}
+		desk.idle(ctx, t, agent)
 		ends := map[string]int{}
 		events, _ := heard.read(t)
 		for i := range events {

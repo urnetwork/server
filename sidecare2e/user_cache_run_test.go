@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +33,8 @@ const (
 	userCache1BatchReminder = "Make the calls that don't depend on each other in one response."
 	userCache1MeterPrefix   = "[sidecar] turn "
 	userCache1Turns         = 14
+	// The turn that finishes the fix, after which the Harness has it graded.
+	userCache1Checked = 8
 )
 
 // The salt's line that heads each remote request, as the request's JSON holds it.
@@ -95,7 +98,7 @@ func TestE2eUserCache1(t *testing.T) {
 		userCache1Workspace(t, workspaces)
 
 		// turns 1 and 2: Dana asks, and the agent looks and asks for what it shows
-		seller.script(t, userCacheTool(t, "look", "ls", map[string]any{"path": "."}),
+		seller.script(t, userCachePlanned(t, userCacheTool(t, "look", "ls", map[string]any{"path": "."}), "Find why the test fails"),
 			userCacheText("Send me what the failing test shows."))
 		userCachePrompt(t, ctx, view, agent, events, "The test in total.sh, total_test.sh or expected.txt fails. Fix it. "+canary)
 
@@ -105,9 +108,12 @@ func TestE2eUserCache1(t *testing.T) {
 		seller.script(t, userCacheTool(t, "read-1", "read", map[string]any{"path": "total.sh"}),
 			userCacheTool(t, "read-2", "read", map[string]any{"path": "total_test.sh"}),
 			userCacheTool(t, "read-3", "read", map[string]any{"path": "expected.txt"}),
-			userCacheTool(t, "fix", "edit", map[string]any{"path": "total.sh", "edits": []any{map[string]any{"oldText": "a - b", "newText": "a + b"}}}),
+			userCachePlanned(t, userCacheTool(t, "fix", "edit", map[string]any{"path": "total.sh", "edits": []any{map[string]any{"oldText": "a - b", "newText": "a + b"}}}),
+				"Fix total.sh and tell the team"),
 			userCacheTool(t, "note", "evs_write", payload),
 			userCacheText("Fixed. The team's note waits for your approval."))
+		// once the note waits, the Harness has the finished fix graded in a conversation of its own
+		seller.passCheck(t, "echo $((a + b))")
 		// the app has no control that attaches a picture, so this prompt goes to the same Harness directly
 		if err := agent.Prompt(ctx, "It prints this. total.sh, total_test.sh and expected.txt are all of it.", [][]byte{picture}); err != nil {
 			t.Fatal(err)
@@ -129,14 +135,28 @@ func TestE2eUserCache1(t *testing.T) {
 		// turns 10 to 14: 33 minutes later the summary it owes, then the last checks
 		clock.Advance(33 * time.Minute)
 		seller.script(t, userCacheTool(t, "check-1", "grep", map[string]any{"pattern": "a \\+ b", "path": "total.sh"}),
-			userCacheTool(t, "summary", "agent_summary", map[string]any{"text": "total.sh adds again, and the team's note says to run check.sh."}),
+			userCachePlanned(t, userCacheTool(t, "summary", "agent_summary", map[string]any{"text": "total.sh adds again, and the team's note says to run check.sh."}),
+				"Check total.sh once more"),
 			userCacheTool(t, "check-2", "read", map[string]any{"path": "total.sh"}),
 			userCacheTool(t, "check-3", "ls", map[string]any{"path": "."}),
 			userCacheText("The test passes now."))
 		userCachePrompt(t, ctx, view, agent, events, "Check it once more.")
 
-		calls := seller.called(agent.Id())
+		calls, prefixes, checks := []*userCacheCall{}, [][]byte{}, []int{}
+		records := seller.cache.Records()
+		for i, call := range seller.called(agent.Id()) {
+			if call.Check {
+				checks = append(checks, i)
+				continue
+			}
+			calls, prefixes = append(calls, call), append(prefixes, records[i].Prefix)
+		}
+		if !slices.Equal(checks, []int{userCache1Checked}) || seller.checks.Remaining() != 0 {
+			seller.trace(t, agent.Id())
+			t.Fatalf("the Harness graded the fix after requests %v, want once after request %d", checks, userCache1Checked)
+		}
 		if len(calls) != userCache1Turns || seller.model.Remaining() != 0 {
+			seller.trace(t, agent.Id())
 			t.Fatalf("the run sent %d requests with %d turns left, want %d and none", len(calls), seller.model.Remaining(), userCache1Turns)
 		}
 		requests := make([]*userCacheBlocks, len(calls))
@@ -154,17 +174,17 @@ func TestE2eUserCache1(t *testing.T) {
 				t.Fatalf("the seller's cache served nothing of request %d", i+1)
 			}
 		}
-		records := seller.cache.Records()
 		for i := 1; i < len(calls); i += 1 {
-			if !bytes.HasPrefix(records[i].Prefix, records[i-1].Prefix) {
+			if !bytes.HasPrefix(prefixes[i], prefixes[i-1]) {
 				t.Fatalf("request %d's bytes do not start with request %d's", i+1, i)
 			}
 		}
 		last := requests[len(requests)-1]
 		body := bytes.Join(last.Blocks[last.Head:], nil)
-		// one meter line for each of the batches of tool calls, and each reminder, all where they were first written
-		if meters := bytes.Count(body, []byte(userCache1MeterPrefix)); meters != 9 {
-			t.Fatalf("the last request holds %d meter lines, want one for each of 9 batches", meters)
+		// one meter line for each batch of tool calls, turns 1, 3 to 7 and 10 to 13, and each reminder, all where they were first
+		// written
+		if meters := bytes.Count(body, []byte(userCache1MeterPrefix)); meters != 10 {
+			t.Fatalf("the last request holds %d meter lines, want one for each of 10 batches", meters)
 		}
 		for name, text := range map[string]string{"batching": userCache1BatchReminder, "summary": sidecar.AgentSummaryReminderText} {
 			if count := bytes.Count(body, []byte(text)); count != 1 {
@@ -279,8 +299,11 @@ func userCache1Approve(t testing.TB, ctx context.Context, dana *userCacheNetwork
 	}
 	approver = approver.ForHost(sidecar.ApprovalHostAppLocal)
 	items, err := approver.Pending(ctx)
-	if err != nil || len(items) != 1 || items[0].Render == nil || !items[0].Render.Whole() || !strings.Contains(items[0].Render.Meaning, path) {
+	if err != nil || len(items) != 1 || items[0].Render == nil {
 		t.Fatalf("Dana's other device shows %d waiting approvals, want the note's: %v", len(items), err)
+	}
+	if shown := items[0].Render.Text(); !items[0].Render.Whole() || !strings.Contains(shown, path) {
+		t.Fatalf("Dana's other device does not show her the whole write of %s:\n%s", path, shown)
 	}
 	if err := approver.Decide(ctx, items[0].ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove},
 		sidecar.SidecarActConfirmed, nil); err != nil {

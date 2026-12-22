@@ -15,6 +15,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -87,9 +88,17 @@ type userTierTransferFront struct {
 	forbid   map[string][]byte
 	// The bytes of a segment upload to let through before its connection drops; 0 drops none.
 	cutAfter int64
-	// What crossed of the upload that was cut, and whose it was.
+	// What crossed of the upload that was cut.
 	cutByteCount int64
-	cutNetwork   server.Id
+	left         map[server.Id]*userTierTransferLeft
+}
+
+// The requests a device left before their end: the most the two sides' bodies may differ by for them, and how many got
+// no reply from evs, which may not have seen them at all.
+type userTierTransferLeft struct {
+	requestByteCount  int64
+	responseByteCount int64
+	unanswered        int
 }
 
 // Puts the front in place of the world's own, over the same running evs.
@@ -99,6 +108,7 @@ func newUserTierTransferFront(t testing.TB, world *World) *userTierTransferFront
 	front := &userTierTransferFront{
 		t: t, lb: &worldLb{block: block}, networks: map[server.Id]*userTierTransferCount{}, requests: map[server.Id]int{},
 		open: map[server.Id]int{}, segments: map[string]int64{}, forbid: map[string][]byte{},
+		left: map[server.Id]*userTierTransferLeft{},
 	}
 	api := world.T3().Api()
 	if err := api.ServeService(block.service, nil); err != nil {
@@ -162,7 +172,7 @@ func (self *userTierTransferFront) ServeHTTP(w http.ResponseWriter, r *http.Requ
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		if self.networks[networkId] == nil {
-			self.networks[networkId] = &userTierTransferCount{}
+			self.networks[networkId], self.left[networkId] = &userTierTransferCount{}, &userTierTransferLeft{}
 		}
 		self.open[networkId]++
 		self.requests[networkId]++
@@ -174,8 +184,9 @@ func (self *userTierTransferFront) ServeHTTP(w http.ResponseWriter, r *http.Requ
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		self.open[networkId]--
+		crossing.endWithLock(r.Context().Err() != nil)
 		if crossing.wasCut {
-			self.cutByteCount, self.cutNetwork = crossing.requestByteCount, networkId
+			self.cutByteCount = crossing.requestByteCount
 		} else if segment != "" && 200 <= crossing.status && crossing.status < 300 {
 			self.segments[segment] = r.ContentLength
 		}
@@ -223,10 +234,36 @@ type userTierTransferCrossing struct {
 	status   int
 	response userTierTransferScan
 	cutAfter int64
+	// The reply's bytes the balancer handed on, and whether the device had closed it by then.
+	responseByteCount int64
+	closed            bool
 
 	// The request body's own goroutine writes these, under the front's lock; the handler reads them too.
 	requestByteCount int64
 	wasCut           bool
+}
+
+// Counts a request that ended before its reply was read whole, its connection dropped or the device gone: the front
+// saw bytes leave that evs may never have read, and evs may have written what reached no one.
+func (self *userTierTransferCrossing) endWithLock(gone bool) {
+	replied := !self.wasCut && self.status != 0 && self.status != http.StatusBadGateway
+	replyByteCount, err := strconv.ParseInt(self.Header().Get("Content-Length"), 10, 64)
+	if whole := replied && err == nil && replyByteCount == self.responseByteCount; whole || !self.wasCut && !self.closed && !gone {
+		return
+	}
+	left := self.front.left[self.network]
+	left.requestByteCount += self.requestByteCount
+	switch {
+	case !replied:
+		// no reply came from evs: these are the balancer's own words for its lost upstream
+		self.front.networks[self.network].responseBody -= self.responseByteCount
+		left.responseByteCount += userTierTransferUnseenByteCount
+		left.unanswered++
+	case err != nil:
+		left.responseByteCount += userTierTransferUnseenByteCount
+	default:
+		left.responseByteCount += max(0, replyByteCount-self.responseByteCount)
+	}
 }
 
 // Whether the device's connection dropped on the way.
@@ -246,13 +283,13 @@ func (self *userTierTransferCrossing) WriteHeader(status int) {
 
 func (self *userTierTransferCrossing) Write(body []byte) (int, error) {
 	n, err := self.ResponseWriter.Write(body)
-	self.response.check(body[:n])
+	self.response.check(body)
 	self.front.stateLock.Lock()
 	defer self.front.stateLock.Unlock()
-	if !self.wasCut {
-		// past the cut this is the balancer's own word for its lost upstream, which evs never wrote
-		self.front.networks[self.network].responseBody += int64(n)
-	}
+	// evs wrote all of it, whether or not the device still took it
+	self.closed = self.closed || err != nil
+	self.responseByteCount += int64(len(body))
+	self.front.networks[self.network].responseBody += int64(len(body))
 	return n, err
 }
 
@@ -317,41 +354,52 @@ func (self *userTierTransferScan) check(chunk []byte) {
 	self.tail = bytes.Clone(window[max(0, len(window)-max(0, longest-1)):])
 }
 
-// Waits until what the devices sent the network's way and what evs metered are the same requests, then returns the
-// meter's count. The bodies agree to the byte, but for the connection that dropped: the front saw bytes leave that evs
-// never read, and evs wrote a refusal that reached no one.
+// Waits until evs metered every request the devices sent the network's way, then returns the meter's count. The bodies
+// agree to the byte, but for the requests a device left before their end.
 func (self *userTierTransferFront) settled(ctx context.Context, meter *userTierTransferMeter, networkId server.Id) userTierTransferCount {
 	self.t.Helper()
-	var front, metered userTierTransferCount
-	awaitPassiveVaultT3(self.t, ctx, "evs's meter to count what the front carried", func(context.Context) (bool, error) {
-		sent, sentRequests, quiet := self.of(networkId)
-		counted, countedRequests := meter.of(networkId)
-		front, metered = sent, counted
-		return quiet && sentRequests == countedRequests, nil
-	})
-	cut, refusal := self.cutOf(networkId), int64(0)
-	if 0 < cut {
-		refusal = userTierTransferRefusalByteCount
+	settleCtx, cancel := context.WithTimeout(ctx, userTierTransferMeterTimeout)
+	defer cancel()
+	tick := time.NewTicker(userTierTransferMeterInterval)
+	defer tick.Stop()
+	for {
+		// read last, so a request that ends meanwhile can only leave the front behind
+		metered, meteredRequests := meter.of(networkId)
+		front, requests, quiet := self.of(networkId)
+		left := self.leftOf(networkId)
+		unread, unseen := front.requestBody-metered.requestBody, metered.responseBody-front.responseBody
+		if quiet && requests-left.unanswered <= meteredRequests && meteredRequests <= requests &&
+			0 <= unread && unread <= left.requestByteCount && 0 <= unseen && unseen <= left.responseByteCount {
+			return metered
+		}
+		select {
+		case <-tick.C:
+		case <-settleCtx.Done():
+			self.t.Fatalf("the front carried %+v in %d requests, evs metered %+v in %d, and the requests a device left account for %+v",
+				front, requests, metered, meteredRequests, left)
+		}
 	}
-	unread, unanswered := front.requestBody-metered.requestBody, metered.responseBody-front.responseBody
-	if unread < 0 || cut < unread || unanswered < 0 || refusal < unanswered {
-		self.t.Fatalf("the front carried %+v, evs metered %+v, with %d bytes on the connection that dropped", front, metered, cut)
-	}
-	return metered
 }
 
-// What crossed of the network's upload that was cut, 0 while none of its was.
-func (self *userTierTransferFront) cutOf(networkId server.Id) int64 {
+// What the network's requests that a device left may make the two sides differ by.
+func (self *userTierTransferFront) leftOf(networkId server.Id) userTierTransferLeft {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if self.cutNetwork != networkId {
-		return 0
+	if left := self.left[networkId]; left != nil {
+		return *left
 	}
-	return self.cutByteCount
+	return userTierTransferLeft{}
 }
 
-// The longest refusal evs writes to a connection that dropped.
-const userTierTransferRefusalByteCount = 64
+// The most evs may have written for a request whose reply never reached the front: a refusal, or a page of a log.
+const userTierTransferUnseenByteCount = 64 << 10
+
+// How long evs may take to meter what the front carried, a watch that waits for news included, and how often it is
+// read.
+const (
+	userTierTransferMeterTimeout  = time.Minute
+	userTierTransferMeterInterval = 50 * time.Millisecond
+)
 
 // How long the usage batches may take to land, one window of evs's producer and its report, and how often it is read.
 const (
@@ -449,9 +497,9 @@ func newUserTierTeamFile(ctx context.Context, t testing.TB, world *World, team *
 func (self *userTierStorageWorld) checkStorageSpend(ctx context.Context, owner *userTierStorageOwner, amount int64) {
 	self.t.Helper()
 	raw, err := owner.phone.app.Compute().Charges("")
-	charges := &sidecar.ComputeCharges{}
-	if err != nil || json.Unmarshal([]byte(raw), charges) != nil || len(charges.Charges) != 1 || charges.NextCursor != "" ||
-		charges.Charges[0].Kind != sidecar.ComputeChargeKindStorage || charges.Charges[0].AmountNanoUsd != amount {
+	view := &sidecar.ComputeChargesView{}
+	if err != nil || json.Unmarshal([]byte(raw), view) != nil || len(view.Charges) != 1 || view.NextCursor != "" || view.Charges[0].Charge == nil ||
+		view.Charges[0].Charge.Kind != sidecar.ComputeChargeKindStorage || view.Charges[0].Charge.AmountNanoUsd != amount {
 		self.t.Fatalf("the app's charges are not the hour's %d nano-USD of storage: %v, %s", amount, err, raw)
 	}
 	raw, err = owner.phone.app.Compute().Spend("")
@@ -459,7 +507,8 @@ func (self *userTierStorageWorld) checkStorageSpend(ctx context.Context, owner *
 	printed, err := owner.cli.command(ctx, owner.cli.executable, "compute", "spend", "--json").CombinedOutput()
 	self.checkStorageSpendView(printed, err, amount)
 	text, err := owner.cli.command(ctx, owner.cli.executable, "compute", "spend").CombinedOutput()
-	if err != nil || strings.Count(string(text), "in all") != 2 || !strings.Contains(string(text), "all        "+sidecar.ComputeMoneyText(amount)+" in all") {
+	shown := sidecar.ComputeMoneyText(amount) + " in all"
+	if err != nil || !strings.Contains(string(text), "all        "+shown) || !strings.Contains(string(text), "storage (storage)  "+shown) {
 		self.t.Fatalf("ur compute spend: %v, %s", err, text)
 	}
 }

@@ -1,0 +1,289 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// IMP-20, over the world of user_import_room_world_test.go: what URnetwork's servers see while Dana has an import. The
+// recorder is the shared close's capture (case_close_test.go), which holds each request and answer of every block and of
+// api, the stores, Redis, the logs and the metrics.
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"maps"
+	"net/netip"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+// An enclave create as the broker was sent it.
+type userImportCreate struct {
+	request *protocol.EnclaveCreateRequest
+	action  *sidecar.StoredCanonicalAction
+}
+
+// Every enclave create the recorder holds, by its enclave. A retry sends the same action again.
+func userImportCreates(t testing.TB, capture *sidecartest.PrivacyCapture) map[sidecar.Id]*userImportCreate {
+	t.Helper()
+	creates := map[sidecar.Id]*userImportCreate{}
+	for _, body := range capture.Bodies(sidecartest.PrivacyClassHandler, worldBlockComputeLedger+" request body") {
+		request := &protocol.EnclaveCreateRequest{}
+		if proto.Unmarshal(body, request) != nil || len(request.Action) == 0 || len(request.Bootstrap) == 0 {
+			continue
+		}
+		action, err := sidecar.ParseStoredCanonicalAction(request.Action)
+		if err != nil || action.Action.GetKind() != uint32(sidecar.SidecarActionEnclaveCreate) {
+			continue
+		}
+		enclaveId, err := sidecar.IdFromBytes(action.Action.GetEnclave().GetEnclaveId())
+		if err != nil {
+			t.Fatalf("a create names the enclave %x: %v", action.Action.GetEnclave().GetEnclaveId(), err)
+		}
+		if known := creates[enclaveId]; known != nil && !bytes.Equal(known.action.Bytes, action.Bytes) {
+			t.Fatalf("the broker was sent two creates of the enclave %s", enclaveId)
+		}
+		creates[enclaveId] = &userImportCreate{request: request, action: action}
+	}
+	return creates
+}
+
+// The create in clear, without what is one enclave's own: its id, bootstrap, approval and sealed detail.
+func (self *userImportCreate) clear() (*protocol.EnclaveCreateRequest, *protocol.CanonicalAction) {
+	request, action := proto.CloneOf(self.request), proto.CloneOf(self.action.Action)
+	request.Bootstrap, request.BootstrapSha256, request.Decisions, request.Action = nil, nil, nil, nil
+	action.SealedDetail, action.Enclave.EnclaveId = nil, nil
+	return request, action
+}
+
+// The routes of the broker's that name each enclave, by the enclave: "GET /v1/enclaves/*/evidence".
+func userImportRoutes(t testing.TB, log []string) map[string]map[string]bool {
+	t.Helper()
+	routes := map[string]map[string]bool{}
+	for _, line := range log {
+		// "compute GET /compute/v1/enclaves/<id> 0"
+		fields := strings.Fields(line)
+		if len(fields) != 4 || fields[0] != worldBlockComputeLedger {
+			continue
+		}
+		target, err := url.Parse(fields[2])
+		if err != nil {
+			t.Fatalf("the recorder's %q: %v", line, err)
+		}
+		_, tail, enclave := strings.Cut(target.Path, "/v1/enclaves/")
+		if !enclave {
+			continue
+		}
+		id, rest, _ := strings.Cut(tail, "/")
+		if routes[id] == nil {
+			routes[id] = map[string]bool{}
+		}
+		routes[id][fields[1]+" /v1/enclaves/*/"+rest] = true
+	}
+	return routes
+}
+
+// Everything Dana's phone reads in the signed history of a run.
+func (self *userImportRoomWorld) historyText(ctx context.Context, t testing.TB, runId sidecar.Id) string {
+	t.Helper()
+	view, err := self.phoneRecord.SessionReader().Open(ctx, self.vaultId, runId)
+	if err != nil {
+		t.Fatalf("open the import's history on the phone: %v", err)
+	}
+	text := &strings.Builder{}
+	for _, node := range view.Nodes {
+		if node.Body != nil {
+			text.Write(node.Body.GetItem())
+			text.WriteByte('\n')
+		}
+	}
+	return text.String()
+}
+
+// IMP-20: through the whole life of an import, URnetwork's servers see an enclave like any other and sealed writes. What it
+// was made from, what Dana types to it and what it answers reach no request, answer, store, log or metric of theirs.
+func TestE2eUserImp20(t *testing.T) {
+	closing := newCaseClose(t, "IMP-20", nil)
+	settings := defaultUserImportRoomWorldSettings()
+	settings.Packs = []string{computetest.FakePackStack, computetest.FakePackDocs, computetest.FakePackInfra}
+	settings.ProviderHourNanoUsd, settings.ChargeInterval = 30_000_000_000, time.Second
+	settings.ConfigureWorld = closing.join
+	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, dana *userImportRoomWorld) {
+		const stack, source, plain = computetest.FakePackStack, "stackpack/stackpack", "build1"
+		const docs, infra = computetest.FakePackDocs, computetest.FakePackInfra
+		const keepsHost = "host:" + computetest.FakePackAddedHost
+		capture := closing.currentCapture()
+		sam := dana.addPerson(ctx, t, "sam")
+		defer sam.phone.close(t)
+		apps := map[string]*sdk.Sidecar{"dana's laptop": dana.desk.app, "dana's phone": dana.phone.app, "sam's laptop": sam.desk.app, "sam's phone": sam.phone.app}
+		features := func(when string, want ...string) {
+			t.Helper()
+			for app, shown := range apps {
+				if featured := userImportPanel(t, shown); !slices.Equal(featured, want) {
+					t.Fatalf("%s, %s features %q, want %q", when, app, featured, want)
+				}
+			}
+		}
+
+		// 3. each device reads the featured list from its release, before it asks any server for one
+		docsPin, infraPin := docs+"@"+dana.head(ctx, t, dana.pack(t, docs).Repo), infra+"@"+dana.head(ctx, t, dana.pack(t, infra).Repo)
+		dana.release(t, "0.4.2-1", &computetest.FakeFeaturedSkill{Pack: dana.pack(t, docs), Commit: strings.TrimPrefix(docsPin, docs+"@")},
+			&computetest.FakeFeaturedSkill{Pack: dana.pack(t, infra), Commit: strings.TrimPrefix(infraPin, infra+"@")})
+		features("with the release", docsPin, infraPin)
+
+		// 1. Get and setup, and a conversation in words of its own
+		dana.public.addSite(computetest.FakePackAddedHost, netip.MustParseAddr("203.0.113.140"), map[string]*computetest.FakeWebPage{"/diff-reader.tgz": {Body: []byte("the diff reader")}})
+		first := dana.head(ctx, t, source)
+		closing.Plant(capture, "import's source", source)
+		closing.Plant(capture, "import's commit", first)
+		closing.Plant(capture, "import's name", stack)
+		room := dana.get(ctx, t, stack, source, "--harness", "claude")
+		dana.takeCards(t, userImportCreateCard)
+		// an agents' enclave of Dana's own, which her import should look like
+		other := dana.launchAgents(ctx, t, plain)
+		dana.takeCards(t, userImportCreateCard)
+		installed := dana.installed(t, stack).Reference
+		shown := dana.desk.mustRun(ctx, "import", "show", stack)
+		closing.Screens().Showed("laptop", "ur import show", shown)
+		closing.Screens().Says("laptop", "ur import show", stack, source, first)
+		talks := func(room *userImportRoom, typed string, answer string) sidecar.Id {
+			t.Helper()
+			room.model.says(answer)
+			runId := dana.says(ctx, t, room, typed)
+			for _, text := range []string{typed, answer} {
+				dana.requireHistory(ctx, t, runId, text)
+			}
+			closing.Screens().Showed("phone", "the import's history", dana.historyText(ctx, t, runId))
+			closing.Screens().Says("phone", "the import's history", typed, answer)
+			return runId
+		}
+		talks(room, "/ship "+capture.CanaryText("command Dana typed"), "Left before the release: "+capture.CanaryText("import's answer"))
+
+		// its running time is charged as any enclave's, by the second and the provider's price
+		meter := newUserImportMeter(t, dana)
+		running, otherRunning := meter.window(ctx, t, room.at()), meter.window(ctx, t, other.at())
+		at := running.RunningFrom.Truncate(time.Second).Add(5 * time.Second)
+		if later := otherRunning.RunningFrom.Truncate(time.Second).Add(5 * time.Second); at.Before(later) {
+			at = later
+		}
+		meter.run(ctx, t, at)
+		meter.requireBills(ctx, t, &userImportBill{enclaveId: room.at().EnclaveId, name: stack, seconds: userImportSeconds(running, at)},
+			&userImportBill{enclaveId: other.at().EnclaveId, name: plain, seconds: userImportSeconds(otherRunning, at)})
+
+		// 3. a delisting comes with the signed policy to every device alike, and no device says which skills it has
+		dana.delist(t, sidecar.ProgramFeaturedDelisting{Name: docs, Commits: []string{strings.TrimPrefix(docsPin, docs+"@")}, Code: "security",
+			Reason: "a security problem in the version you have", Advice: "Remove it.", Date: time.Now().UTC().Format(time.DateOnly)})
+		for _, person := range []*userImportRoomWorld{dana, sam} {
+			person.readPolicy(ctx, t)
+		}
+		features("under the delisting", infraPin)
+
+		// 1. an update, another turn, and the removal
+		commits := dana.push(ctx, t, stack, 0, 2)
+		second := commits[1]
+		closing.Plant(capture, "import's commit", second)
+		change := dana.changes(t, stack, keepsHost)
+		if change.After == nil || change.After.Reference.Fields.Commit != second {
+			t.Fatalf("the update's changes: %+v", change)
+		}
+		if err := dana.update(stack, change, false, keepsHost); err != nil {
+			t.Fatalf("update %s: %v\n%s", stack, err, dana.enclaves.rooms.describe())
+		}
+		dana.takeCards(t, userImportCreateCard)
+		updated := dana.roomNamed(t, dana.installed(t, stack).Reference.Enclave)
+		if updated == room || room.room.state() != "deleted" {
+			t.Fatalf("the update left the import in its first room, which is %s", room.room.state())
+		}
+		closing.Screens().Showed("laptop", "ur import show", dana.desk.mustRun(ctx, "import", "show", stack))
+		closing.Screens().Says("laptop", "ur import show", second)
+		talks(updated, "/review "+capture.CanaryText("command Dana typed"), "The diff reads well: "+capture.CanaryText("import's answer"))
+		raw, err := dana.desk.app.Programs().ReviewPackRemoval(stack)
+		removal := decodeUserImport[sidecar.ProgramImportRemoval](t, "the removal", raw, err)
+		if err := dana.desk.app.Programs().Remove(fmt.Sprintf(`{"input":%q,"reviewed":%q}`, stack, removal.Digest)); err != nil {
+			t.Fatalf("remove %s: %v", stack, err)
+		}
+		dana.takeCards(t, userImportDeleteCard)
+		dana.requireGone(ctx, t, updated)
+		dana.sponsor.change(ctx, other.at(), true)
+
+		// 1. the broker was sent three creates of one shape, provider and price, each kept as the same row
+		creates := userImportCreates(t, capture)
+		rooms := map[string]*userImportRoom{plain: other, "the import": room, "the updated import": updated}
+		if len(creates) != len(rooms) {
+			t.Fatalf("the broker was sent %d creates, want %d", len(creates), len(rooms))
+		}
+		networkId := dana.desk.core.Identity().NetworkId
+		wantRequest, wantAction := creates[other.at().EnclaveId].clear()
+		wantRow := dana.enclaves.record(ctx, networkId, other.at())
+		routes := userImportRoutes(t, capture.RequestLog(""))
+		wantRoutes := routes[other.at().EnclaveId.String()]
+		if wantAction.GetEnclave().GetShape() != enclaveWorldShape || wantAction.GetEnclave().GetProvider() != sidecar.EnclaveProviderCathedral ||
+			wantAction.GetEnclave().GetPricePerHour() != uint64(dana.enclaves.hourNanoUsd()) || wantRow == nil || len(wantRoutes) == 0 {
+			t.Fatalf("the broker's create of %s: %v, row %+v, routes %v", plain, wantAction, wantRow, wantRoutes)
+		}
+		for name, made := range rooms {
+			create := creates[made.at().EnclaveId]
+			if create == nil {
+				t.Fatalf("the broker was sent no create of %s", name)
+			}
+			request, action := create.clear()
+			if !proto.Equal(request, wantRequest) || !proto.Equal(action, wantAction) || len(create.request.Decisions) != 1 || len(create.action.Action.GetSealedDetail()) == 0 {
+				t.Fatalf("the broker was sent %v and %v for %s, and %v and %v for %s", request, action, name, wantRequest, wantAction, plain)
+			}
+			row := dana.enclaves.record(ctx, networkId, made.at())
+			if row == nil || row.ShapeId != wantRow.ShapeId || row.Provider != wantRow.Provider || row.Role != wantRow.Role || row.Egress != wantRow.Egress ||
+				row.PricePerHourNanoUsd != wantRow.PricePerHourNanoUsd || row.SponsorSidecarId != wantRow.SponsorSidecarId {
+				t.Fatalf("the broker holds %+v for %s, and %+v for %s", row, name, wantRow, plain)
+			}
+			for route := range routes[made.at().EnclaveId.String()] {
+				if !wantRoutes[route] {
+					t.Fatalf("%s took the broker's %s, and %s took %v", name, route, plain, slices.Sorted(maps.Keys(wantRoutes)))
+				}
+			}
+		}
+
+		// Also: what kind 19 seals of an import opens on Dana's devices, and not on another person's
+		sealed := creates[room.at().EnclaveId].action
+		for device, core := range map[string]*sidecar.Sidecar{"laptop": dana.desk.core, "phone": dana.phone.app.Core()} {
+			detail, err := core.OpenActionDetail5(sealed)
+			if err != nil || detail.GetName() != stack || !proto.Equal(detail.GetImport(), installed.Fields) {
+				t.Fatalf("Dana's %s opens the import's detail as %v: %v", device, detail, err)
+			}
+			if detail, err = core.OpenActionDetail5(creates[other.at().EnclaveId].action); err != nil || detail.GetName() != plain || detail.GetImport() != nil {
+				t.Fatalf("Dana's %s opens %s's detail as %v: %v", device, plain, detail, err)
+			}
+		}
+		for device, core := range map[string]*sidecar.Sidecar{"laptop": sam.desk.core, "phone": sam.phone.app.Core()} {
+			if detail, err := core.OpenActionDetail5(sealed); err == nil {
+				t.Fatalf("Sam's %s opened Dana's import: %v", device, detail)
+			}
+		}
+
+		// each enclave was made once, whatever was sent again
+		for _, made := range rooms {
+			closing.Effects().Did("enclave", made.at().EnclaveId.String())
+		}
+		closing.Effects().Read("enclave", func(context.Context) ([]string, error) {
+			ids := []string{}
+			for _, made := range dana.everyRoom() {
+				ids = append(ids, made.at().EnclaveId.String())
+			}
+			return ids, nil
+		})
+		closing.leaveOut("the case moves none of the transfer ledger, and requireBills reads its compute charges", sidecartest.CaseCheckMoney)
+		closing.leaveOut("requireRunning reads each enclave's admission in the log against the broker's row", sidecartest.CaseCheckRecord)
+		// 2. and the scan: none of the planted words is in anything a server took, answered, kept, logged or counted
+		closing.finish(ctx, t)
+	})
+	endUserImportPart(t, "IMP-20", "programImportRepository, which pushes an import's branch and opens its pull request, has no implementation, so step 1 opens none; "+
+		"and the broker refuses an agents' enclave its model calls (computeservice/engine.go), so no gateway call of an import is there to compare with another enclave's")
+}

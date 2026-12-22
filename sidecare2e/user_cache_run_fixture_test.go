@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
@@ -37,6 +38,8 @@ const (
 	userCacheOutputNanoUsd = 4_000_000_000
 	// How the Harness's request for a summary begins.
 	userCacheSummaryRequest = "Summarize the conversation above for your own later use:"
+	// What the Harness opens its delivery check with, the call that grades a finished task in a conversation of its own.
+	userCacheCheckRequest = "Grade the result."
 )
 
 // The run's settings a runner gave this case, nil outside the runner.
@@ -169,6 +172,10 @@ type userCacheCall struct {
 	Usage *computetest.FakePrefixCacheUsage
 	// The Harness asks for a summary of the run in this one, beside the run's own turns.
 	Summary bool
+	// The Harness's delivery check of the run's result: a reviewer's call with its own head, and no turn of the run.
+	Check bool
+	// why the call got no answer, nil for one that did
+	Err error
 }
 
 // The seller's instance, one for every device of a case: its cache, its script and each request it read.
@@ -177,6 +184,8 @@ type userCacheSeller struct {
 	model *computetest.ScriptedModel
 	// answers the Harness's summary requests, which it may send while a turn runs
 	summaries *computetest.ScriptedModel
+	// answers its delivery checks
+	checks *computetest.ScriptedModel
 
 	stateLock sync.Mutex
 	calls     []*userCacheCall
@@ -196,7 +205,7 @@ func newUserCacheSeller(t testing.TB, clock sidecar.Clock, edit func(*computetes
 		t.Fatal(err)
 	}
 	seller := &userCacheSeller{cache: cache}
-	for _, model := range []**computetest.ScriptedModel{&seller.model, &seller.summaries} {
+	for _, model := range []**computetest.ScriptedModel{&seller.model, &seller.summaries, &seller.checks} {
 		// attestations are read against the device's own clock
 		if *model, err = computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Clock: sidecar.RealClock{}}); err != nil {
 			t.Fatal(err)
@@ -223,6 +232,22 @@ func (self *userCacheSeller) summarize(t testing.TB, texts ...string) {
 	}
 }
 
+// Adds the answer to the next delivery check: every part of the task done, with quote from its files as the evidence.
+func (self *userCacheSeller) passCheck(t testing.TB, quote string) {
+	t.Helper()
+	rows := []map[string]any{}
+	for _, category := range []string{"delivery", "shape", "faithfulness", "consistency", "usability", "finish"} {
+		rows = append(rows, map[string]any{"category": category, "criterion": "The files read as Dana asked", "met": true, "evidence": quote})
+	}
+	verdict, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := self.checks.Script(userCacheText(string(verdict))); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The requests read so far, in order; agentId's alone where one is given.
 func (self *userCacheSeller) called(agentIds ...sidecar.Id) []*userCacheCall {
 	self.stateLock.Lock()
@@ -234,6 +259,17 @@ func (self *userCacheSeller) called(agentIds ...sidecar.Id) []*userCacheCall {
 		}
 	}
 	return calls
+}
+
+// Logs the end of each request read so far, agentId's alone, for a case whose requests are not the ones it scripted.
+func (self *userCacheSeller) trace(t testing.TB, agentId sidecar.Id) {
+	t.Helper()
+	const shown = 300
+	for i, call := range self.called(agentId) {
+		blocks := userCacheBlocksOf(t, call.Body)
+		last := string(blocks.Blocks[len(blocks.Blocks)-1])
+		t.Logf("request %d: %d blocks, summary %t, check %t, error %v, ends %q", i+1, len(blocks.Blocks), call.Summary, call.Check, call.Err, last[max(0, len(last)-shown):])
+	}
 }
 
 // The path one device reaches the seller by, with the device's own salts and the seller's registered half.
@@ -296,7 +332,8 @@ func (self *userCachePath) Infer(ctx context.Context, call *sidecar.InferCall, e
 	}
 	read := &userCacheCall{Model: call.Name, SaltLine: line, Body: body, Usage: usage}
 	if messages := call.Request.Messages; len(messages) != 0 {
-		read.Summary = strings.HasPrefix(messages[len(messages)-1].Text(), userCacheSummaryRequest)
+		asked := messages[len(messages)-1].Text()
+		read.Summary, read.Check = strings.HasPrefix(asked, userCacheSummaryRequest), strings.HasPrefix(asked, userCacheCheckRequest)
 	}
 	if call.Request.RunId != nil {
 		read.RunId = *call.Request.RunId
@@ -319,11 +356,17 @@ func (self *userCachePath) Infer(ctx context.Context, call *sidecar.InferCall, e
 		ProviderModelId: providerModelId,
 	}})
 	model := self.seller.model
-	if read.Summary {
+	switch {
+	case read.Summary:
 		model = self.seller.summaries
+	case read.Check:
+		model = self.seller.checks
 	}
 	answer, err := self.answer(ctx, model, call, providerModelId, usage)
 	if err != nil {
+		self.seller.stateLock.Lock()
+		read.Err = err
+		self.seller.stateLock.Unlock()
 		return err
 	}
 	end, err := self.half.ReadStream(ctx, &sidecar.InferProviderAnswer{
@@ -426,6 +469,18 @@ func userCacheTool(t testing.TB, id string, name string, arguments any) *compute
 		Usage: &sidecar.InferUsage{InputTokens: 1, OutputTokens: uint64(len(encoded)/4 + 1)}}
 }
 
+// The same turn with the agent's plan ahead of its calls, which the Harness asks of a strong agent before the first
+// write of each prompt (DESIGN-COMPUTE §35.6).
+func userCachePlanned(t testing.TB, turn *computetest.ScriptedTurn, goal string) *computetest.ScriptedTurn {
+	t.Helper()
+	planned := userCacheTool(t, "plan-"+turn.ToolCalls[0].Id, "work_plan", map[string]any{
+		"goal": goal, "done": "The files read as Dana asked.", "first_pass": []string{"write the files"}, "deadline": "Within the hour",
+	})
+	turn.ToolCalls = append(planned.ToolCalls, turn.ToolCalls...)
+	turn.Usage.OutputTokens += planned.Usage.OutputTokens
+	return turn
+}
+
 // A request's prefix as the seller's cache reads it, block by block and each block's bytes as sent: the system message,
 // the tools, then every other message; and how many of the blocks are the head's.
 type userCacheBlocks struct {
@@ -524,13 +579,18 @@ func newUserCacheNetwork(t testing.TB, ctx context.Context, world *directCompute
 	if err := world.VerifyNetwork(ctx, &WorldNetwork{T3Network: account}, true, nil); err != nil {
 		t.Fatal(err)
 	}
-	made := 0
 	network, err := world.addNetworkDevices(ctx, account, count, func(deviceName string, settings *sidecar.SidecarSettings) {
 		world.configureDirectDevice(deviceName, settings)
-		if configure != nil {
-			configure(made, settings)
+		if configure == nil {
+			return
 		}
-		made += 1
+		// the devices enroll at once, in no order, each named after its index
+		index, err := strconv.Atoi(deviceName[strings.LastIndex(deviceName, "-")+1:])
+		if err != nil {
+			t.Errorf("the device %q names no index: %v", deviceName, err)
+			return
+		}
+		configure(index, settings)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -560,11 +620,18 @@ func newUserCacheNetwork(t testing.TB, ctx context.Context, world *directCompute
 // A device's Harness on clock, with the fewest retries the settings allow. The seller keeps every request it reads, so a
 // repeated one fails a case's count.
 func userCacheHarnessSettings(settings *sidecar.SidecarSettings, clock sidecar.Clock) {
-	if settings.Harness == nil {
-		settings.Harness = sidecar.DefaultHarnessSettings()
+	// a copy, since the devices of a world start from the same settings and each has a clock of its own
+	harness := *sidecar.DefaultHarnessSettings()
+	if settings.Harness != nil {
+		harness = *settings.Harness
 	}
+	settings.Harness = &harness
 	settings.Harness.RetryCount = 1
 	settings.Harness.SetClockForTest(clock)
+	// An open run renews its session's lease every 30 seconds of the Harness's clock, which a case moves by minutes at
+	// once: the lease outlasts the case, where one move would lapse it as it does on a device left asleep.
+	settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = 24*time.Hour, 24*time.Hour
+	settings.Harness.SessionClaimRenewAfter = 12 * time.Hour
 }
 
 // The run's events from the Harness, as a person's view of the agent receives them.
@@ -616,8 +683,8 @@ func userCacheEventText(event *sidecar.HarnessEvent) string {
 	return userCacheClip(string(encoded))
 }
 
-// Requires the last of events to be a run that ended as asked, not on an error or a limit; else it names every tool
-// call that failed and what the run last sent.
+// Requires the last of events to be a run that ended as asked, not on an error or a limit; else it names the run's
+// messages in order, every tool call that failed and what the run last sent.
 func userCacheRequireSettled(t testing.TB, name string, events []*sidecar.HarnessEvent) {
 	t.Helper()
 	stop := ""
@@ -626,6 +693,13 @@ func userCacheRequireSettled(t testing.TB, name string, events []*sidecar.Harnes
 	}
 	lines := []string{}
 	for i, event := range events {
+		if event.Type == sidecar.HarnessEventMessageEnd && event.Message() != nil {
+			message, names := event.Message(), []string{}
+			for _, call := range message.ToolCalls() {
+				names = append(names, call.Name)
+			}
+			lines = append(lines, fmt.Sprintf("%s %v %.160q", message.Role(), names, message.Text()))
+		}
 		failed := false
 		if event.Type == sidecar.HarnessEventToolExecutionEnd && event.Decode("isError", &failed) && failed || len(events)-12 <= i {
 			lines = append(lines, userCacheEventText(event))

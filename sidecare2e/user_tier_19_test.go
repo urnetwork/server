@@ -279,12 +279,45 @@ type tierStorageMember struct {
 	mayBuy bool
 }
 
-func openTierStorageMember(ctx context.Context, t testing.TB, member *WorldTeamMember, name string, mayBuy bool) *tierStorageMember {
+func openTierStorageMember(ctx context.Context, t testing.TB, world *userTierStorageWorld, member *WorldTeamMember, name string, mayBuy bool) *tierStorageMember {
 	t.Helper()
 	device := member.Devices()[0]
+	laptop := openTierLaptop(ctx, t, device)
+	// the app counts the days to a deletion by the ledger's days
+	sdk.SetSidecarComputeClockForTest(t, laptop.compute, world.clock)
 	return &tierStorageMember{
-		name: name, email: member.Email, laptop: openTierLaptop(ctx, t, device), mayBuy: mayBuy,
+		name: name, email: member.Email, laptop: laptop, mayBuy: mayBuy,
 		hints: &pay3NoticeDevice{id: connect.Id(device.Sidecar().Identity().ClientId), redis: model.NewSidecarPushRedis(nil)},
+	}
+}
+
+// The Owner and the Billing admin see the network's storage in the app and with ur. A Member's view holds what counts to
+// them alone, and storage counts to the network.
+func (self *tierStorageMember) checkStorageSpend(ctx context.Context, t testing.TB, world *userTierStorageWorld, amount, hours int64) {
+	t.Helper()
+	cli := func(args ...string) string {
+		text, err := self.laptop.ur(ctx, args...)
+		if err != nil {
+			t.Fatalf("%s's ur %v: %v, %s", self.name, args, err, text)
+		}
+		return text
+	}
+	if self.mayBuy {
+		world.checkTierStorageSpend(ctx, self.laptop.compute, cli, amount, hours)
+		return
+	}
+	word, err := self.laptop.compute.Spend(`{"by":"member"}`)
+	for label, view := range map[string]*sidecar.ComputeSpendView{
+		"app":              tierDecode[sidecar.ComputeSpendView](t, self.name+"'s app", word, err),
+		"ur compute spend": tierDecode[sidecar.ComputeSpendView](t, self.name+"'s ur", cli("compute", "spend", "--by=member", "--json"), nil),
+	} {
+		if len(view.Lines) != 0 || view.HeldNanoUsd != 0 || view.AllTotal == nil || view.AllTotal.AmountNanoUsd != 0 || view.AllTotal.Count != 0 {
+			t.Fatalf("%s's %s shows %d lines and %+v of a store that counts to the network", self.name, label, len(view.Lines), view.AllTotal)
+		}
+	}
+	charges, err := self.laptop.compute.Charges(`{}`)
+	if page := tierDecode[sidecar.ComputeChargesView](t, self.name+"'s charges", charges, err); len(page.Charges) != 0 || page.NextCursor != "" {
+		t.Fatalf("%s sees %d of the network's charges", self.name, len(page.Charges))
 	}
 }
 

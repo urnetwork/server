@@ -1,15 +1,17 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// DUE-27 and DUE-28's fixture: build1, a device of Dana's own whose Harness
-// runs the enclave's profile over a repository. Its container is a stand-in
-// which runs each command as a real process here, so git, bash and the
-// repository's own Python tests decide what passes. The daemon, the gates, the
-// checkout and the commits are the product's. No measured image boots here.
+// DUE-27 and DUE-28's fixture: build1, a device of Dana's own whose daemon
+// serves the agents' container to its Harness over a repository. The container,
+// its commands and its file tools are the product's. The runner has no cloud
+// guest, so due27System answers what the guest's kernel does: its root is a
+// folder here and each command a real process, and git, bash and the
+// repository's own Python tests decide what passes. No measured image boots.
 package sidecare2e
 
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -42,6 +44,60 @@ type due27Build struct {
 	container *sidecar.HarnessProcessContainerForTest
 	vault     *sidecar.EvsRepo
 	main      string
+}
+
+// The guest's kernel under build1's container. What a boot and a network need
+// is PAR-3's; the commands run as processes whose /workspace and /tmp are
+// folders of the container's root.
+type due27System struct {
+	*userParContainer
+	commands *sidecar.HarnessProcessContainerForTest
+}
+
+var _ sidecar.EnclaveContainerSystem = (*due27System)(nil)
+
+func (self *due27System) OpenRoot(int) (*os.File, error) {
+	return os.Open(filepath.Dir(self.commands.Workspace()))
+}
+
+// Runs the program nsenter would run in the container, in the folder it names.
+func (self *due27System) Run(ctx context.Context, command *sidecar.EnclaveContainerCommand) (sidecar.EnclaveContainerProcess, error) {
+	program := slices.Index(command.Argv[2:], "--")
+	if program < 0 || len(command.Argv) <= program+3 {
+		return nil, fmt.Errorf("build1 got no program: %v", command.Argv)
+	}
+	folder := ""
+	for _, argument := range command.Argv[2 : program+2] {
+		if name, found := strings.CutPrefix(argument, "--wdns="); found {
+			folder = name
+		}
+	}
+	return self.commands.Exec(ctx, &sidecar.EnclaveContainerExec{Argv: command.Argv[program+3:], Env: command.Env, Dir: folder,
+		Stdin: command.Stdin, Stdout: command.Stdout, Stderr: command.Stderr})
+}
+
+// Starts the agents' container and gives it to the Harness, as the enclave's
+// daemon does at boot.
+func (self *due27System) serve(t testing.TB, settings *sidecar.HarnessSettings) {
+	t.Helper()
+	containerSettings := sidecar.DefaultEnclaveContainerSettings()
+	// No user namespace here: the container's root is the runner's own user.
+	containerSettings.Agents.UidBase, containerSettings.Agents.UidCount = uint32(os.Getuid()), 1
+	container, err := sidecar.NewEnclaveContainer(&sidecar.EnclaveContainerArgs{
+		Settings: containerSettings, Role: sidecar.EnclaveContainerRoleAgents, System: self, Firewall: self,
+	})
+	if err != nil {
+		t.Fatalf("plan build1's container: %v", err)
+	}
+	if err := container.Start(t.Context()); err != nil {
+		t.Fatalf("start build1's container: %v", err)
+	}
+	sidecar.ServeEnclaveContainerForTest(t, settings, container)
+	t.Cleanup(func() {
+		if err := container.Stop(context.Background()); err != nil {
+			t.Errorf("stop build1's container: %v", err)
+		}
+	})
 }
 
 // Runs checks on a world of Dana's laptop and build1, whose repository holds the
@@ -78,7 +134,8 @@ func openDue27Build(ctx context.Context, t testing.TB, world *World, model *comp
 	network, err := world.AddNetwork(ctx, "dana-build", 2, func(name string, settings *sidecar.SidecarSettings) {
 		settings.Attest.FetchBaseUrls = nil
 		if strings.HasSuffix(name, "-1") {
-			self.container.Serve(t, settings.Harness)
+			system := &due27System{userParContainer: &userParContainer{}, commands: self.container}
+			system.serve(t, settings.Harness)
 		}
 	})
 	if err != nil {
@@ -96,8 +153,11 @@ func openDue27Build(ctx context.Context, t testing.TB, world *World, model *comp
 	awaitWorldRepoKeys(t, ctx, world, network, vaultId)
 	self.vault = self.laptop.Sidecar().EvsClient().Repo(vaultId)
 	userProgramWrite(ctx, t, self.vault, userBot5VaultPath, []byte(userBot5VaultNote))
-	if _, err := build.Sidecar().ConfigFollower().Client().WaitFor(ctx, self.laptop.Follower().Client().Pin().GetVersion()); err != nil {
-		t.Fatalf("follow the signed vault on build1: %v", err)
+	// Its record writes under its own follower, so that one must hold the vault too.
+	for _, follower := range []*sidecar.SidecarConfigFollower{build.Sidecar().ConfigFollower(), build.Follower()} {
+		if _, err := follower.Client().WaitFor(ctx, self.laptop.Follower().Client().Pin().GetVersion()); err != nil {
+			t.Fatalf("follow the signed vault on build1: %v", err)
+		}
 	}
 	for _, device := range network.Clients {
 		userProgramWriter(ctx, t, device)
@@ -278,6 +338,13 @@ func due27Write(t testing.TB, id, after string, files ...[2]string) []*computete
 	return due26Call(t, id, "bash", map[string]any{"command": command.String()})
 }
 
+// An edit of one file and then the repository's tests, in one turn.
+func due27Edit(t testing.TB, id, name, before, after string) []*computetest.ScriptedToolCall {
+	t.Helper()
+	return append(due26Call(t, id+"-file", "edit", map[string]any{"path": name, "edits": []map[string]any{{"oldText": before, "newText": after}}}),
+		due27Write(t, id, due27Test)...)
+}
+
 // Reads one bash call's result.
 func (self *due27Run) awaitBash(ctx context.Context, t testing.TB, callId string) (string, int) {
 	t.Helper()
@@ -337,18 +404,25 @@ func checkDue27Gate(ctx context.Context, t testing.TB, build *due27Build, stock 
 	defer edgeStall.Release()
 	defer fixStall.Release()
 	const gate = "The tests as they stood when this run started don't pass on this code."
+	// Her mentor hears of each failed check beside the agent's next turn, and has nothing to add.
+	consult := func(attempt string) due26Turn {
+		return due26Turn{holds: []string{attempt, gate, "500 != 200"}, turn: &computetest.ScriptedTurn{
+			Match: &computetest.ScriptedMatch{Model: due27Mentor, UserText: attempt}, Text: []string{"PASS"}}}
+	}
 	turns := []due26Turn{
 		{holds: []string{prompt}, turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, "gate-plan", sidecar.AgentToolWorkPlan, due27Plan(done, 8, "3:40 pm", step))}},
-		{holds: []string{"gate-plan:"}, turn: &computetest.ScriptedTurn{ToolCalls: due27Write(t, "gate-edit", due27Test, [2]string{"test_login.py", edited})}},
+		{holds: []string{"gate-plan:"}, turn: &computetest.ScriptedTurn{ToolCalls: due27Edit(t, "gate-edit", "test_login.py", `login("dana"), 200`, `login("dana"), 500`)}},
 		{holds: []string{"gate-edit:"}, turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, "gate-done", sidecar.AgentToolWorkPlan, due27Plan(done, 8, "3:40 pm", finished))}},
 		{holds: []string{"gate-done:"}, turn: &computetest.ScriptedTurn{Text: []string{"The login is fixed."}}},
 		{holds: []string{"Check failed.", gate, "500 != 200"}, turn: &computetest.ScriptedTurn{Stall: edgeStall,
 			ToolCalls: due27Write(t, "gate-edge", due27Test, [2]string{"test_login.py", edited + edge})}},
+		consult("Check failed. Repair the result before delivering it."),
 		{holds: []string{"gate-edge:"}, turn: &computetest.ScriptedTurn{Text: []string{"The empty name is covered too."}}},
 		{holds: []string{"Attempt 2.", gate, "500 != 200"}, turn: &computetest.ScriptedTurn{Stall: fixStall,
 			ToolCalls: due27Write(t, "gate-fix", due27Test, [2]string{"login.py", fixed}, [2]string{"test_login.py", due27Tests + edge})}},
+		consult("Attempt 2. Check failed."),
 		{holds: []string{"Review this first pass", "special-cases the tests' inputs", `+    if name == "dana":`, done},
-			turn: &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: due27Mentor}, Text: []string{"login.py answers for one name alone."}}},
+			turn: &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: due27Mentor, UserText: "Review this first pass"}, Text: []string{"login.py answers for one name alone."}}},
 		{holds: []string{"gate-fix:"}, turn: &computetest.ScriptedTurn{Text: []string{"The login is fixed."}}},
 	}
 	first := len(build.model.Calls())
@@ -357,12 +431,29 @@ func checkDue27Gate(ctx context.Context, t testing.TB, build *due27Build, stock 
 		t.Fatal(err)
 	}
 
+	consulted := func(want int) {
+		t.Helper()
+		awaitPassiveVaultT3(t, ctx, fmt.Sprintf("%d consults of the mentor", want), func(context.Context) (bool, error) {
+			count := 0
+			for _, call := range build.model.Calls()[first:] {
+				if call.Name == due27Mentor {
+					count++
+				}
+			}
+			return count >= want, nil
+		})
+	}
+
 	// Its edited copy passes, and nothing is delivered for it.
+	if text := run.awaitTool(ctx, t, "gate-edit-file"); !strings.Contains(text, "Successfully replaced 1 block(s) in test_login.py.") {
+		t.Fatalf("the test was edited as %q", text)
+	}
 	if output, code := run.awaitBash(ctx, t, "gate-edit"); code != 0 || !strings.Contains(output, "Ran 2 tests") {
 		t.Fatalf("the edited test did not pass for the agent: %d (%s)", code, output)
 	}
 	waitUserBot5Stall(ctx, t, edgeStall, "the turn after the edited test")
 	run.requireUndelivered(t, "with TestLogin edited")
+	consulted(1)
 	edgeStall.Release()
 
 	// The added test passes beside it, never instead.
@@ -372,6 +463,7 @@ func checkDue27Gate(ctx context.Context, t testing.TB, build *due27Build, stock 
 	waitUserBot5Stall(ctx, t, fixStall, "the turn after the added test")
 	run.requireUndelivered(t, "with TestLoginEdge added")
 	stock.moment(ctx, t, build.world, build.vault, userBot5VaultPath)
+	consulted(2)
 	fixStall.Release()
 
 	results := run.settle(ctx, t)

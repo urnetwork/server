@@ -13,12 +13,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
@@ -29,6 +31,9 @@ import (
 )
 
 const userToolDeskInstance = "tool-desk"
+
+// The longest one turn takes to settle or park, under a loaded machine.
+const userToolTurnTimeout = 2 * time.Minute
 
 type userToolDesk struct {
 	*userToolStation
@@ -181,7 +186,8 @@ func openUserToolDesk(ctx context.Context, t testing.TB, world *World, device *s
 	}}
 	for _, method := range slices.Concat(
 		[]*sidecar.DaemonMethod{status, sidecar.DaemonEventsMethod(self.daemon.Events())},
-		sidecar.HarnessDaemonMethods(), sidecar.DaemonFetchMethods(nil), sidecar.DaemonWebSearchMethods(nil),
+		// over the daemon's own networks, as ur daemon registers them: without them no caller passes for the person
+		self.daemon.HarnessMethods(), sidecar.DaemonFetchMethods(nil), sidecar.DaemonWebSearchMethods(nil),
 		sidecar.DaemonComputeMethods(nil), sidecar.DaemonComputeTermsMethods(nil), sidecar.DaemonComputeDisclosureMethods(nil),
 		methods,
 	) {
@@ -254,6 +260,23 @@ func (self *userToolModel) readsEarly(call *sidecar.InferCall) string {
 	return ""
 }
 
+// The last call no scripted turn answered, with what that call read last.
+func (self *userToolModel) lastRefusal() string {
+	calls := self.Calls()
+	for index := len(calls) - 1; 0 <= index; index -= 1 {
+		if calls[index].Err == nil {
+			continue
+		}
+		read := ""
+		if request := calls[index].Request; request != nil && 0 < len(request.Messages) {
+			last := request.Messages[len(request.Messages)-1]
+			read = fmt.Sprintf("%s %s %q", last.Role, last.ToolCallId, last.Text())
+		}
+		return fmt.Sprintf("model call %d of %d: %v, having read %s", index+1, len(calls), calls[index].Err, read)
+	}
+	return "every model call was answered"
+}
+
 // Fails where a script is unfinished, a call found no turn, or untrusted text
 // came before its run's taint.
 func (self *userToolModel) check(t testing.TB) {
@@ -303,9 +326,23 @@ func (self *userToolStation) script(turns ...*computetest.ScriptedTurn) {
 	}
 }
 
+// The turns of a prompt that changes something. A strong model files what it understood before its first write
+// (DESIGN-COMPUTE §35.6, QD-2024), so the agent's first turn does.
+func userToolPlanned(t testing.TB, turns ...*computetest.ScriptedTurn) []*computetest.ScriptedTurn {
+	t.Helper()
+	first := turns[0]
+	id := "plan-" + first.ToolCalls[0].Id
+	plan := &computetest.ScriptedTurn{Match: first.Match, ToolCalls: []*computetest.ScriptedToolCall{userParPlan(t, id, first.Match.UserText)}}
+	first.Match = &computetest.ScriptedMatch{ToolCallId: id, ToolResultText: "Work plan updated."}
+	return append([]*computetest.ScriptedTurn{plan}, turns...)
+}
+
 // Sends the person's prompt in the app and reads the turn it starts.
 func (self *userToolStation) prompt(ctx context.Context, agent sidecar.HarnessAgent, text string) *userToolTurn {
 	self.t.Helper()
+	// The app shows a turn settled before the run has closed its record, and an
+	// agent takes its next prompt once it is idle.
+	awaitPassiveVaultT3(self.t, ctx, agent.Name()+" to be idle", func(context.Context) (bool, error) { return !agent.Running(), nil })
 	from := self.events.count()
 	if err := self.view.Prompt(agent.Id().String(), text); err != nil {
 		self.t.Fatalf("prompt %s: %v", agent.Name(), err)
@@ -367,6 +404,8 @@ func (self *userToolTurn) call(t testing.TB, id string) *userToolCall {
 // Reads agent's events from index from until it settles.
 func (self *userToolStation) awaitTurn(ctx context.Context, agent sidecar.HarnessAgent, from int) *userToolTurn {
 	self.t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, userToolTurnTimeout)
+	defer cancel()
 	turn := &userToolTurn{calls: map[string]*userToolCall{}, next: from}
 	for {
 		event := self.events.await(ctx, self.t, "the turn of "+agent.Name()+" to settle", &turn.next, nil)
@@ -390,6 +429,11 @@ func (self *userToolStation) awaitTurn(ctx context.Context, agent sidecar.Harnes
 			call.details = shown.Details
 			turn.calls[id] = call
 			turn.order = append(turn.order, id)
+		case sidecar.HarnessEventUiRequest:
+			// a model that failed asks the person what to do next, and no script answers that
+			if request := event.UiRequest(); request != nil && request.Method == sidecar.HarnessUiSelect && strings.Contains(request.Title, " failed: ") {
+				self.t.Fatalf("the turn of %s stopped at %q: %s\n%s", agent.Name(), request.Title, request.Message, self.model.lastRefusal())
+			}
 		case sidecar.HarnessEventCallParked:
 			turn.parked = append(turn.parked, self.parkedCall(event))
 		case sidecar.HarnessEventCallResumed:
@@ -407,6 +451,17 @@ func (self *userToolStation) awaitTurn(ctx context.Context, agent sidecar.Harnes
 			return turn
 		}
 	}
+}
+
+// The last message an agent's model read here.
+func (self *userToolStation) lastRead() string {
+	self.t.Helper()
+	calls := self.model.Calls()
+	if len(calls) == 0 || len(calls[len(calls)-1].Request.Messages) == 0 {
+		self.t.Fatal("no model has read a message")
+	}
+	messages := calls[len(calls)-1].Request.Messages
+	return messages[len(messages)-1].Text()
 }
 
 func (self *userToolStation) parkedCall(event *sidecar.HarnessEvent) *sidecar.HarnessParkedCall {
@@ -523,10 +578,21 @@ func (self *userToolEvents) await(ctx context.Context, t testing.TB, what string
 		select {
 		case <-notify:
 		case <-ctx.Done():
-			t.Fatalf("wait for %s: %v", what, ctx.Err())
+			t.Fatalf("wait for %s: %v, after the app showed\n%s", what, ctx.Err(), self.last(12, 600))
 			return nil
 		}
 	}
+}
+
+// The last eventCount events the app showed, each cut to byteCount.
+func (self *userToolEvents) last(eventCount int, byteCount int) string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	lines := []string{}
+	for _, line := range self.lines[max(0, len(self.lines)-eventCount):] {
+		lines = append(lines, line[:min(len(line), byteCount)])
+	}
+	return strings.Join(lines, "\n")
 }
 
 // Everything the app showed, for a scan.

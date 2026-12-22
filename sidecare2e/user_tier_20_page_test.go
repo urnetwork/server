@@ -135,7 +135,6 @@ func (self *tierPagePrices) requireCard(t testing.TB, reading *tierPriceReading,
 			multiple := fmt.Sprint(cell.MultipleTenths / 10)
 			if cell.MultipleTenths < 100 {
 				multiple = fmt.Sprintf("%d.%d", cell.MultipleTenths/10, cell.MultipleTenths%10)
-				multiple = strings.TrimSuffix(multiple, ".0")
 			}
 			want := cell.Model + " " + score(cell.ScoreBasisPoints) + " " + prices(cell.InputNanoUsd, cell.OutputNanoUsd) + " Private " + multiple + "× less"
 			if private.Cells[j].Lab != cell.Lab || private.Cells[j].Words != want {

@@ -110,17 +110,21 @@ func (self *tmpl16Runner) run(t testing.TB, ctx context.Context, task, model, in
 	for try, command := range tries {
 		turns := []*computetest.ScriptedTurn{}
 		edit, reply := fmt.Sprintf("edit-%d", try), fmt.Sprintf("reply-%d", try)
-		answer := &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: prompt}, Text: []string{play.answer}}
+		// the Harness's own notes may follow the prompt and a command's result
+		answer := &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, AfterUserText: prompt}, Text: []string{play.answer}}
 		if command != "" {
-			turns = append(turns, &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: prompt},
+			turns = append(turns, &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, AfterUserText: prompt},
 				ToolCalls: userReviewCall(t, edit, "bash", map[string]any{"command": command})})
-			answer.Match = &computetest.ScriptedMatch{Model: model, ToolCallId: edit}
+			answer.Match = &computetest.ScriptedMatch{Model: model, AfterToolCallId: edit}
 			call(edit, before)
 			before = []string{edit}
 		}
 		_, calls := self.userReviewRepository.run(t, ctx, self.build, agent, prompt, append(turns, answer))
 		if !tmpl16Reads(t, calls[0].Request, instructions) {
 			t.Fatalf("%s's run of %s did not read its instructions", model, task)
+		}
+		if command != "" {
+			tmpl16Ran(t, calls[len(calls)-1].Request, edit, command)
 		}
 		call(reply, before)
 		if try == len(tries)-1 {
@@ -140,6 +144,20 @@ func (self *tmpl16Runner) run(t testing.TB, ctx context.Context, task, model, in
 	}
 	self.runs[runId] = true
 	return self.check(t, ctx, task), record, runId
+}
+
+// The model read that its command ended well, so a check of the tree judges what the command did.
+func tmpl16Ran(t testing.TB, request *sidecar.InferRequest, callId, command string) {
+	t.Helper()
+	answer := "no result"
+	for _, message := range request.Messages {
+		if message.ToolCallId == callId {
+			answer = message.Text()
+		}
+	}
+	if !strings.Contains(answer, `"exit_code":0,`) {
+		t.Fatalf("the bench agent's command answered %s:\n%s", answer, command)
+	}
 }
 
 // What the tree's lint prints while it fails, or nothing.
@@ -251,13 +269,16 @@ func tmpl16Cell(row sidecar.ProgramTemplateRow, model string) sidecar.ProgramTem
 		HarnessVersion: sidecar.Version, Serving: "local"}
 }
 
-// The local engine of these cases, with one model of each of three makers.
-func tmplModels(t testing.TB) *computetest.ScriptedModel {
+// The local engine of these cases, with one model of each of three makers, each measured for strength where one is given.
+func tmplModels(t testing.TB, strength sidecar.HarnessStrength) *computetest.ScriptedModel {
 	t.Helper()
 	models := []*sidecar.InferManifestModel{}
 	for _, family := range []string{"qwen", "grok", "gemma"} {
 		model := computetest.ScriptedManifestModel(family)
 		model.Family = family
+		if strength != "" {
+			model.HarnessStrength, model.Measured, model.MeasuredOn = strength, true, "2026-12-14"
+		}
 		models = append(models, model)
 	}
 	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: models})
@@ -275,7 +296,8 @@ func TestE2eUserTmpl16(t *testing.T) {
 	requireUserSdkFixture(t)
 	directory := userReviewRuntimeDirectory(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		model := tmplModels(t)
+		// the bench's cells name the weak harness, so its agents run in it, and need no plan before their first command
+		model := tmplModels(t, sidecar.HarnessStrengthWeak)
 		world := NewWorld(t, DefaultWorldSettings())
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
@@ -304,7 +326,10 @@ func TestE2eUserTmpl16(t *testing.T) {
 		if _, err := build.ConfigFollower().Client().WaitFor(ctx, network.Owner().Follower().Client().Pin().GetVersion()); err != nil {
 			t.Fatal(err)
 		}
-		userProgramWriter(ctx, t, network.Owner())
+		// a session's claim is the device's own signed write, so the build machine needs its writer as much as the laptop
+		for _, device := range network.Clients {
+			userProgramWriter(ctx, t, device)
+		}
 		userProgramHarness(t, laptop, model)
 		if err := build.SetInferLocalEngine(model); err != nil {
 			t.Fatal(err)

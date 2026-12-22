@@ -50,19 +50,23 @@ func TestE2eUserPay7(t *testing.T) {
 		t.Skip("PAY-7 reads and refunds Dana's credit with the `ur` CLI: set " + userPay7CliEnv + " to a built one")
 	}
 	stock := readUserPay7StockRun(t)
-	output, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
-		runUserPayChainStop(ctx, world, stock, executable)
+	closing := newTierClose(t, "PAY-7", true)
+	newWorld := func(t testing.TB) *computeLedgerWorld { return newTierLedgerWorld(t, closing) }
+	output, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
+		runUserPayChainStop(ctx, world, stock, executable, closing)
+		closing.finish(ctx, world.t)
 	})
 	stock.report(t, output, ranChild)
 }
 
 // Reserve all three kinds of work before interrupting the top-up. Paid
 // work already accepted can finish. A fresh admission cannot reach a VM.
-func runUserPayChainStop(ctx context.Context, world *computeLedgerStripeFixture, stock *userPay7StockRun, executable string) {
+func runUserPayChainStop(ctx context.Context, world *computeLedgerStripeFixture, stock *userPay7StockRun, executable string, closing *caseClose) {
 	t := world.t
 	treasury := newUserPay7Treasury(t, world)
 	defer treasury.remove()
 	buyer := world.buyer(ctx, "dana-chain")
+	closing.tierNote(ctx, t, buyer)
 	device := buyer.Owner()
 	identity := device.Sidecar().Identity()
 	id := identity.NetworkId
@@ -73,6 +77,9 @@ func runUserPayChainStop(ctx context.Context, world *computeLedgerStripeFixture,
 	const searchAmount = 2 * computeLedgerCredit
 	intent, lot := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: 10})
 	surfaces := openUserPay7Surfaces(ctx, t, executable, device.Sidecar())
+	// Redis stamps the holds with the real time, which the purchase may have carried past the frozen clock's next
+	// interval: the boundary is the one after both.
+	world.clock.AdvanceTo(time.Now().UTC())
 	world.clock.AdvanceTo(world.clock.Now().Truncate(world.settings.EnclaveInterval).Add(world.settings.EnclaveInterval))
 	enclaves := newPayEnclaves(world.computeLedgerWorld, device, userPayRoomHourly)
 	call, err := world.prepareInference(ctx, device, inference)
@@ -106,6 +113,9 @@ func runUserPayChainStop(ctx context.Context, world *computeLedgerStripeFixture,
 	treasury.watch(ctx, 1)
 	treasury.refuse(ctx, incident)
 
+	// The call ends now by the ledger's clock, which stands at the interval's boundary. The hold's own time is up to a
+	// whole interval behind it, so an outcome of that time would reach the repeat past the settlement's window.
+	call.Outcome.EndTime, call.Outcome.SettleTime = world.clock.Now(), world.clock.Now()
 	if err := world.reportInference(ctx, call, true); err != nil {
 		t.Fatal(err)
 	}

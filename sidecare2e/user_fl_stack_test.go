@@ -12,7 +12,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"net/http"
+	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,7 +28,6 @@ import (
 
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -77,27 +77,21 @@ func readUserFlQualification(t *testing.T, name string, variants []string, check
 	return run
 }
 
-// Reports the store variant as not run. It is a Community network whose NAS is
-// its store indexer (INTEGRATION.md 10.8, item 10), and no world here holds one
-// beside a compute broker and a TEE model.
-func skipUserFlStoreVariant(t *testing.T, name string) {
-	t.Helper()
-	if os.Getenv("SIDECAR_E2E_VARIANT") == "store" {
-		t.Skipf("%s on store: not run, for want of the Community store-holder world (10.8, item 10) with a compute broker and a TEE model", name)
-	}
+// Whether the runner asked for the Community network whose NAS is its store.
+func (self *userFlQualification) onStore() bool {
+	return self != nil && self.variant == "store"
 }
 
-// At the seed's checkpoint of a chaos run, stops EVS under one signed file,
-// sees the retryable refusal that gives no byte, starts EVS again over the
-// same stores and reads the same signed version back.
-func (self *userFlQualification) at(t testing.TB, ctx context.Context, world *World, checkpoint string, device *sidecart3.T3Device, repoId sidecar.Id, path string) {
+// At the seed's checkpoint of a chaos run, takes the store away under one signed
+// file, sees the refusal that gives no byte, brings the store back on what it
+// holds and reads the same signed version again.
+func (self *userFlQualification) at(t testing.TB, ctx context.Context, store userPlanStore, checkpoint string, device *userFlDevice, repoId sidecar.Id, path string) {
 	t.Helper()
 	if self == nil || !self.chaos || self.checkpoint != checkpoint {
 		return
 	}
-	block := world.Block(WorldBlockEvs)
-	if self.faults != 0 || block.RunCount() != 1 {
-		t.Fatalf("%s expected EVS to have had no outage", self.name)
+	if self.faults != 0 {
+		t.Fatalf("%s already took its store away", self.name)
 	}
 	repo := device.Sidecar().EvsClient().Repo(repoId)
 	read := func(version uint64) (*sidecar.EvsFileInfo, string, error) {
@@ -108,31 +102,27 @@ func (self *userFlQualification) at(t testing.TB, ctx context.Context, world *Wo
 			file, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &body)
 			return file, body.String(), err
 		}
-		file, err := repo.ReadVersion(ctx, &sidecar.EvsReadArgs{Path: path, Version: version, Fresh: true}, &body)
+		file, err := repo.ReadVersion(ctx, &sidecar.EvsReadArgs{Path: path, Version: version, Fresh: true, NoWait: true}, &body)
 		return file, body.String(), err
 	}
 	signed, before, err := read(0)
 	if err != nil || signed == nil || signed.Version == 0 || before == "" {
 		t.Fatalf("read the signed file %s: %v", checkpoint, err)
 	}
-	if err := world.Stop(WorldBlockEvs); err != nil {
-		t.Fatalf("stop EVS: %v", err)
-	}
+	store.stop(t)
 	file, body, err := read(signed.Version)
-	refusal, ok := sidecar.EvsErrorOf(err)
-	if file != nil || body != "" || !ok || refusal.Status != http.StatusServiceUnavailable || !refusal.RefusesNothing() {
-		t.Fatalf("a stopped EVS answered other than a retryable 503 with no byte %s: %v", checkpoint, err)
+	if file != nil || body != "" {
+		t.Fatalf("a read with the store away gave %d bytes %s: %v", len(body), checkpoint, err)
 	}
-	if err := world.Start(WorldBlockEvs); err != nil {
-		t.Fatalf("start EVS over the same stores: %v", err)
-	}
+	store.requireAway(t, err)
+	store.start(t, ctx)
 	file, body, err = read(signed.Version)
 	if err != nil || file == nil || file.PushId != signed.PushId || file.CommitVersion != signed.CommitVersion ||
-		file.SignerSidecarId != signed.SignerSidecarId || body != before || block.RunCount() != 2 {
-		t.Fatalf("EVS came back without the same signed file %s: %v", checkpoint, err)
+		file.SignerSidecarId != signed.SignerSidecarId || body != before {
+		t.Fatalf("the store came back without the same signed file %s: %v", checkpoint, err)
 	}
 	self.faults++
-	t.Logf("%s seed %s lost EVS once and read the same signed file back %s", self.name, self.seed, checkpoint)
+	t.Logf("%s seed %s lost its store once and read the same signed file back %s", self.name, self.seed, checkpoint)
 }
 
 // Marks that the case ran to its end.
@@ -158,12 +148,11 @@ func (self *userFlQualification) report(t *testing.T) {
 		self.name, self.variant, self.seed, self.chaos, self.faults)
 }
 
-// A TEE model at Chutes: the enrolled router chooses it and checks the policy,
-// and this path stands for the attested instance, answering from a script.
+// Dana's own agent's model at Chutes: the enrolled router chooses it and checks
+// the policy, and this path stands for the attested instance, so that what the
+// broker is asked for is the harness tasks' alone.
 type userFlTeePath struct {
-	model     *computetest.ScriptedModel
-	stateLock sync.Mutex
-	calls     []string
+	model *computetest.ScriptedModel
 }
 
 func newUserFlTeePath(t testing.TB) *userFlTeePath {
@@ -178,12 +167,9 @@ func newUserFlTeePath(t testing.TB) *userFlTeePath {
 // Runs one call the router let through, its attestation before any token.
 func (self *userFlTeePath) Infer(ctx context.Context, call *sidecar.InferCall, emit sidecar.InferEmit) error {
 	provider := call.Policy.Provider(call.Entry.Provider)
-	if call.Name != userPolicyTee || provider == nil || len(provider.Profiles) != 1 || call.Policy.ProfileRevoked(provider.Profiles[0].Id) {
-		return &sidecar.InferError{Code: sidecar.InferErrorTeeUnverified, Model: call.Name, Message: "the recorded instance serves one model of one profile"}
+	if call.Name != teeWorldModel || provider == nil || len(provider.Profiles) == 0 || call.Policy.ProfileRevoked(provider.Profiles[0].Id) {
+		return &sidecar.InferError{Code: sidecar.InferErrorTeeUnverified, Model: call.Name, Message: "the recorded instance serves one model of a listed profile"}
 	}
-	self.stateLock.Lock()
-	self.calls = append(self.calls, call.Name)
-	self.stateLock.Unlock()
 	profile := provider.Profiles[0]
 	evidence, key := sha256.Sum256([]byte(userTeeEvidence)), sha256.Sum256([]byte(userTeeKeyLabel))
 	attested := false
@@ -202,55 +188,138 @@ func (self *userFlTeePath) Infer(ctx context.Context, call *sidecar.InferCall, e
 	})
 }
 
-// How many calls the TEE model took.
-func (self *userFlTeePath) count() int {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	return len(self.calls)
+// Runs one case over the hosted world: the config log's blocks and the case's
+// own, the compute broker, a direct seller, and Chutes with its attested
+// machines. The signed policy carries the harness disclosures, as a release's.
+func runUserFlWorld(t *testing.T, closing *caseClose, texts []*sidecar.ComputePolicyDisclosure, configure func(*WorldSettings), run func(context.Context, testing.TB, *teeComputeWorld)) {
+	t.Helper()
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		settings := DefaultWorldSettings()
+		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		settings.T3 = sidecart3.DefaultT3WorldSettings()
+		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 60
+		// a device offers its sessions in a versionless file, which only the second format holds (§7.12)
+		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
+		if configure != nil {
+			configure(settings)
+		}
+		configureComputeLedgerWorld(settings, "")
+		closing.join(settings)
+		ledger := attachComputeLedgerWorld(t, NewWorld(t, settings))
+		defer ledger.Close()
+		if err := ledger.Start(worldBlockComputeLedger); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := ledger.StepContext(t.Context(), 5*time.Minute)
+		defer cancel()
+		run(ctx, t, newUserFlComputeWorld(t, ctx, ledger, texts))
+	})
 }
 
-// Lists the TEE model in the broker's signed catalog as one that calls tools,
-// as every tier of a coding harness needs.
-func publishUserFlTeeModel(t testing.TB, ctx context.Context, world *directComputeWorld) {
+// The broker, the direct seller and Chutes' machines beside a running ledger.
+func newUserFlComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedgerWorld, texts []*sidecar.ComputePolicyDisclosure) *teeComputeWorld {
 	t.Helper()
-	db, err := world.env.Db()
+	settings := defaultTeeComputeWorldSettings()
+	// a coding harness's tier takes only a model that calls tools
+	settings.CatalogModel = func(row *protocol.InferCatalogModel) { row.Tools = true }
+	settings.ContextWindow, settings.MaxOutput = 200_000, 8192
+	settings.Direct = &directComputeExtension{policy: func(policy *sidecar.ComputePolicy) {
+		policy.Disclosures = append(policy.Disclosures, texts...)
+	}}
+	world := newTeeComputeWorld(t, ctx, ledger, settings)
+	t.Cleanup(func() {
+		if t.Failed() {
+			world.logCalls()
+		}
+	})
+	return world
+}
+
+// An access policy with this compute block. Nothing in these worlds proves
+// where a machine or the network is, which only an Owner may accept (QD-2143).
+func userFlPolicy(t testing.TB, compute map[string]any, rest map[string]any) []byte {
+	t.Helper()
+	document, block := maps.Clone(rest), maps.Clone(compute)
+	block["anonymous_eu"] = true
+	document["compute"] = block
+	source, err := json.Marshal(document)
 	if err != nil {
 		t.Fatal(err)
 	}
-	gate, _ := computeservice.ComputeProviderGateOf(computeservice.ComputeProviderIdChutes)
-	if _, err := computeservice.NewComputeProviderStore(db, world.settings.Providers).RecordGate(ctx, computeservice.ComputeProviderIdChutes,
-		&computeservice.ComputeProviderGateResult{Gate: gate, Passed: true, By: "private fixture operator", Evidence: "scripted local provider"},
-		world.clock.Now()); err != nil {
-		t.Fatalf("record the private deployment's provider gate: %v", err)
+	return source
+}
+
+// Checks that no harness task made the broker prepare, authorize or relay a
+// call, and that no seller was sent one.
+func requireUserFlBrokerIdle(t testing.TB, world *teeComputeWorld) {
+	t.Helper()
+	requireUserDirectCalls(t, world.directComputeWorld, 0)
+	if prepared, sealed, calls := len(world.faults.PreparedCounts()), len(world.faults.Envelopes()), len(world.chutes.Calls()); prepared+sealed+calls != 0 {
+		t.Fatalf("the broker prepared %d TEE calls and relayed %d, and Chutes took %d", prepared, sealed, calls)
 	}
-	store := computeservice.NewComputeCatalogStore(db, world.settings.Broker)
-	versions, err := store.Newest(ctx, 1)
-	if err != nil || len(versions) != 1 {
-		t.Fatalf("read the broker's catalog: %v", err)
+}
+
+// One of a person's devices, however it was enrolled: a device of the world, or
+// an app the SDK opened.
+type userFlDevice struct {
+	Name     string
+	MemberId sidecar.Id
+	core     *sidecar.Sidecar
+	settings *sidecar.SidecarSettings
+	// The world's device, nil for the SDK's app, which binds its own record and
+	// its own search as every app does.
+	t3 *sidecart3.T3Device
+}
+
+// See T3Device.
+func (self *userFlDevice) Sidecar() *sidecar.Sidecar {
+	return self.core
+}
+
+// The newest version of the network's configuration this device has verified.
+func (self *userFlDevice) configVersion() uint64 {
+	return self.core.ConfigFollower().Client().Pin().GetVersion()
+}
+
+// The world's devices with their EVS clients open.
+func userFlDevicesOf(t testing.TB, devices ...*sidecart3.T3Device) []*userFlDevice {
+	t.Helper()
+	opened := []*userFlDevice{}
+	for _, device := range devices {
+		if _, err := device.EvsClient(); err != nil {
+			t.Fatalf("open %s's EVS client: %v", device.Name, err)
+		}
+		opened = append(opened, &userFlDevice{Name: device.Name, MemberId: device.MemberId, core: device.Sidecar(), settings: device.Settings, t3: device})
 	}
-	version := versions[0]
-	version.Version += 1
-	version.PublishedTime = world.clock.Now()
-	version.Answer.Version, version.Answer.PublishedMs = version.Version, version.PublishedTime.UnixMilli()
-	provider := world.policy.Policy.Provider("chutes")
-	version.Answer.Models = append(version.Answer.Models, &protocol.InferCatalogModel{
-		Provider: "chutes", Model: "testmodel", ProviderModelId: provider.ProviderModelId("testmodel"),
-		Kind: protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_TEE, Label: string(provider.Label),
-		Efforts: []string{"off"}, DefaultEffort: "off", ContextWindow: 200_000, MaxOutput: 8192, Modalities: []string{"text"}, Tools: true,
-		InputNanoUsdPerMillion: 1_000_000_000, OutputNanoUsdPerMillion: 1_000_000_000,
+	return opened
+}
+
+// Waits until the device holds the repo's key.
+func (self *userFlDevice) awaitKey(t testing.TB, ctx context.Context, repoId sidecar.Id) {
+	t.Helper()
+	settings := defaultWorldKeysSettings()
+	if self.t3 != nil {
+		if _, err := worldKeysAwaitGeneration(ctx, self.t3, repoId, 1, settings); err != nil {
+			t.Fatalf("wait for %s's key to %s: %v", self.Name, repoId, err)
+		}
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, settings.GenerationTimeout)
+	defer cancel()
+	ref := sidecar.RecordStreamRefName(self.core.Identity().SidecarId)
+	awaitUserHelp(t, ctx, self.Name+"'s key to "+repoId.String(), func() bool {
+		// the name of a ref in the repo is sealed, so deriving it opens the key's delivery
+		_, err := self.core.EvsClient().Repo(repoId).RefIdOf(ctx, ref)
+		if err != nil && !errors.Is(err, sidecar.ErrGkmUnavailable) && !errors.Is(err, sidecar.ErrGkmKeyMissing) {
+			t.Fatalf("open %s's key to %s: %v", self.Name, repoId, err)
+		}
+		return err == nil && self.core.GkmHeldKey(repoId, 1) != nil
 	})
-	if err := store.Publish(ctx, version); err != nil {
-		t.Fatal(err)
-	}
-	if err := world.Restart(worldBlockComputeLedger); err != nil {
-		t.Fatal(err)
-	}
-	world.awaitBroker(ctx)
 }
 
 // One member's devices and what the person set up on them.
 type userFlMember struct {
-	devices []*sidecart3.T3Device
+	devices []*userFlDevice
 	infers  []*sidecar.EnrolledDirectInferTest
 	vaultId sidecar.Id
 	records []*sidecar.SidecarRecord
@@ -258,15 +327,11 @@ type userFlMember struct {
 
 // Gives the devices the member's vault and its keys, a record bound to it, the
 // member's own agent and the verified policy. The first device creates what
-// the rest then join.
-func setUpUserFlMember(t testing.TB, ctx context.Context, world *directComputeWorld, texts []*sidecar.ComputePolicyDisclosure, tee sidecar.InferRemotePath, devices ...*sidecart3.T3Device) *userFlMember {
+// the rest then join. A nil recorded leaves the devices the product's own path
+// to Chutes' machines.
+func setUpUserFlMember(t testing.TB, ctx context.Context, world *teeComputeWorld, recorded *userFlTeePath, devices ...*userFlDevice) *userFlMember {
 	t.Helper()
 	member := &userFlMember{devices: devices}
-	for _, device := range devices {
-		if _, err := device.EvsClient(); err != nil {
-			t.Fatalf("open %s's EVS client: %v", device.Name, err)
-		}
-	}
 	first := devices[0]
 	vault, err := first.Sidecar().EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
 		Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &first.MemberId, Confirmed: true,
@@ -277,32 +342,67 @@ func setUpUserFlMember(t testing.TB, ctx context.Context, world *directComputeWo
 	member.vaultId = vault.RepoId()
 	awaitUserFlKeys(t, ctx, devices, member.vaultId)
 	for _, device := range devices {
+		awaitUserHelp(t, ctx, device.Name+"'s signed file format", device.Sidecar().EvsClient().Format2Admitted)
 		member.records = append(member.records, bindUserFlRecord(t, device))
 	}
-	me, err := userBotAgentsClient(t, first).RegisterMe(ctx, nil)
+	agents, err := first.Sidecar().AgentsClient()
+	if err != nil {
+		t.Fatalf("open the member's agents: %v", err)
+	}
+	me, err := agents.RegisterMe(ctx, nil)
 	if err != nil {
 		t.Fatalf("register the member's own agent: %v", err)
 	}
 	awaitUserFlKeys(t, ctx, devices, me.AgentsRepoId, me.InboxRepoId)
-	member.infers = attachUserFlPolicy(t, ctx, world, texts, tee, devices...)
+	member.infers = attachUserFlPolicy(t, ctx, world, recorded, devices...)
 	return member
 }
 
+// What FL-4 and FL-5 run on, whichever store the network keeps.
+type userFlPlace struct {
+	world     *teeComputeWorld
+	store     userPlanStore
+	networkId sidecar.Id
+	// The person whose harness runs, the laptop first.
+	member *userFlMember
+	// Makes a repo of the network that the member's devices read, and answers
+	// once each of them holds its key.
+	share   func(t testing.TB, ctx context.Context) sidecar.Id
+	closing *caseClose
+	// What the network's compute balance came to before the first call.
+	openingNanoUsd int64
+}
+
+// Puts the network's compute balance where its gateway calls draw from.
+func (self *userFlPlace) fund(t testing.TB, ctx context.Context) {
+	t.Helper()
+	self.world.ledger.allowNetwork(self.networkId)
+	self.world.paidLot(ctx, self.networkId, self.world.teeSettings.FundingNanoUsd)
+	client, err := self.member.devices[0].Sidecar().ComputeClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	balance, err := client.Balance(ctx)
+	if err != nil || balance.BalanceNanoUsd < self.world.teeSettings.FundingNanoUsd {
+		t.Fatalf("the network's balance before its first call: %+v, %v", balance, err)
+	}
+	self.openingNanoUsd = balance.BalanceNanoUsd
+}
+
 // Waits until each device holds each repo's key.
-func awaitUserFlKeys(t testing.TB, ctx context.Context, devices []*sidecart3.T3Device, repoIds ...sidecar.Id) {
+func awaitUserFlKeys(t testing.TB, ctx context.Context, devices []*userFlDevice, repoIds ...sidecar.Id) {
 	t.Helper()
 	for _, repoId := range repoIds {
 		for _, device := range devices {
-			if _, err := worldKeysAwaitGeneration(ctx, device, repoId, 1, defaultWorldKeysSettings()); err != nil {
-				t.Fatalf("wait for %s's key to %s: %v", device.Name, repoId, err)
-			}
+			device.awaitKey(t, ctx, repoId)
 		}
 	}
 }
 
 // Dana's phone and laptop. The phone is the device that founded her network.
 type userFlStack struct {
-	world  *directComputeWorld
+	world  *teeComputeWorld
+	store  userPlanStore
 	member *userFlMember
 	phone  *userFlPhone
 	laptop *userFlLaptop
@@ -312,7 +412,7 @@ type userFlStack struct {
 
 // Runs one case over Dana's two devices. The laptop has ur installed in Claude
 // Code and in Codex, and no session open yet.
-func runUserFlStack(t *testing.T, run func(testing.TB, context.Context, *userFlStack)) {
+func runUserFlStack(t *testing.T, closing *caseClose, run func(testing.TB, context.Context, *userFlStack)) {
 	t.Helper()
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
@@ -323,8 +423,7 @@ func runUserFlStack(t *testing.T, run func(testing.TB, context.Context, *userFlS
 		t.Fatal(err)
 	}
 	sidecar.UseInferReleaseManifestForTest(t, local.Manifest())
-	runSafetyDisclosureWorld(t, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
-		publishUserFlTeeModel(t, ctx, world)
+	runUserFlWorld(t, closing, texts, nil, func(ctx context.Context, t testing.TB, world *teeComputeWorld) {
 		network := world.addNetwork(ctx, "dana", 1, world.configureDirectDevice)
 		laptops, err := network.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{Name: "dana-laptop", Count: 1, Settings: world.configureDirectDevice})
 		if err != nil {
@@ -335,9 +434,10 @@ func runUserFlStack(t *testing.T, run func(testing.TB, context.Context, *userFlS
 		}
 		network.Clients = append(network.Clients, laptops...)
 		tee := newUserFlTeePath(t)
-		phone, laptop := network.Owner(), laptops[0]
-		stack := &userFlStack{world: world, tee: tee, local: local,
-			member: setUpUserFlMember(t, ctx, world, texts, tee, phone, laptop)}
+		devices := userFlDevicesOf(t, network.Owner(), laptops[0])
+		phone, laptop := devices[0], devices[1]
+		stack := &userFlStack{world: world, tee: tee, local: local, store: &userPlanHostedStore{world: world.World},
+			member: setUpUserFlMember(t, ctx, world, tee, devices...)}
 		if err := phone.Sidecar().SetInferLocalEngine(local); err != nil {
 			t.Fatal(err)
 		}
@@ -345,6 +445,7 @@ func runUserFlStack(t *testing.T, run func(testing.TB, context.Context, *userFlS
 		stack.phone = newUserFlPhone(t, ctx, executable, phone)
 		stack.laptop.install(t, ctx, userFlClaude)
 		stack.laptop.install(t, ctx, userFlCodex)
+		stack.member.closeRuns(closing)
 		run(t, ctx, stack)
 	})
 }
@@ -352,11 +453,14 @@ func runUserFlStack(t *testing.T, run func(testing.TB, context.Context, *userFlS
 // A team whose Owner is Ana, with one tagged CI runner's tag.
 type userFlTeam struct {
 	*WorldTeam
-	ana    *sidecart3.T3Device
-	anaCli *userGatewayCli
+	compute *teeComputeWorld
+	ana     *userFlDevice
+	anaCli  *userGatewayCli
+	// What a case changes in a joining member's device, by its name, nil for nothing.
+	configure func(name string, settings *sidecar.SidecarSettings)
 }
 
-func newUserFlTeam(t testing.TB, ctx context.Context, world *directComputeWorld, executable string) *userFlTeam {
+func newUserFlTeam(t testing.TB, ctx context.Context, world *teeComputeWorld, executable string) *userFlTeam {
 	t.Helper()
 	settings := DefaultWorldTeamSettings()
 	settings.Name = "acme"
@@ -367,19 +471,19 @@ func newUserFlTeam(t testing.TB, ctx context.Context, world *directComputeWorld,
 	if err != nil {
 		t.Fatal(err)
 	}
-	ana := team.Owner.Devices()[0]
-	return &userFlTeam{WorldTeam: team, ana: ana,
+	ana := userFlDevicesOf(t, team.Owner.Devices()[0])[0]
+	return &userFlTeam{WorldTeam: team, compute: world, ana: ana,
 		anaCli: newUserModelPolicyCli(t, ctx, executable, ana.Sidecar(), userFlAclMethods()...)}
 }
 
 // Bob joins by Ana's invite and enrolls each device under its own name.
-func (self *userFlTeam) join(t testing.TB, ctx context.Context, world *directComputeWorld, name string, deviceNames ...string) []*sidecart3.T3Device {
+func (self *userFlTeam) join(t testing.TB, ctx context.Context, world *teeComputeWorld, name string, deviceNames ...string) []*userFlDevice {
 	t.Helper()
 	person, err := world.NewPerson(ctx, name)
 	if err != nil {
 		t.Fatal(err)
 	}
-	invite, err := self.Invite(ctx, self.Owner, self.ana, person.Email, bridge.MemberRole_MEMBER_ROLE_MEMBER)
+	invite, err := self.Invite(ctx, self.Owner, self.ana.t3, person.Email, bridge.MemberRole_MEMBER_ROLE_MEMBER)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,13 +491,19 @@ func (self *userFlTeam) join(t testing.TB, ctx context.Context, world *directCom
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := self.AdmitMember(ctx, self.ana, member); err != nil {
+	if _, err := self.AdmitMember(ctx, self.ana.t3, member); err != nil {
 		t.Fatal(err)
+	}
+	configure := func(name string, settings *sidecar.SidecarSettings) {
+		world.configureDirectDevice(name, settings)
+		if self.configure != nil {
+			self.configure(name, settings)
+		}
 	}
 	devices := []*sidecart3.T3Device{}
 	for _, deviceName := range deviceNames {
 		enrolled, err := self.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{Name: deviceName, Count: 1, Root: member.Root, MemberId: member.MemberId,
-			Settings: world.configureDirectDevice})
+			Settings: configure})
 		if err != nil {
 			t.Fatalf("enroll %s: %v", deviceName, err)
 		}
@@ -403,34 +513,39 @@ func (self *userFlTeam) join(t testing.TB, ctx context.Context, world *directCom
 		devices = append(devices, enrolled...)
 	}
 	world.awaitApiProjection(ctx, devices[0])
-	return devices
+	return userFlDevicesOf(t, devices...)
 }
 
-// Ana pushes the compute policy from her terminal, over the one preview, and
-// each named device then holds it.
-func (self *userFlTeam) push(t testing.TB, ctx context.Context, floor string, providers []string, devices ...*sidecart3.T3Device) {
+// Ana pushes the compute policy from her terminal, and each named device and
+// the broker then hold it.
+func (self *userFlTeam) push(t testing.TB, ctx context.Context, floor string, providers []string, devices ...*userFlDevice) {
 	t.Helper()
-	document, err := json.Marshal(map[string]any{
-		"tagOwners": map[string]any{"tag:ci": []string{"autogroup:admin"}},
-		"compute":   map[string]any{"assurance_floor": floor, "providers": providers},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(self.anaCli.home, "acme-policy.json")
+	version := pushUserFlPolicy(t, ctx, self.anaCli, self.ana, floor, providers, devices...)
+	self.compute.awaitCallerAt(ctx, sidecar.Id(self.NetworkId), version)
+}
+
+// Saves an Owner's compute policy from the terminal of one of the Owner's
+// devices, over the one preview, waits until each named device holds it, and
+// answers its position.
+func pushUserFlPolicy(t testing.TB, ctx context.Context, cli *userGatewayCli, owner *userFlDevice, floor string, providers []string, devices ...*userFlDevice) uint64 {
+	t.Helper()
+	document := userFlPolicy(t, map[string]any{"assurance_floor": floor, "providers": providers},
+		map[string]any{"tagOwners": map[string]any{"tag:ci": []string{"autogroup:admin"}}})
+	path := filepath.Join(cli.home, "policy.json")
 	if err := os.WriteFile(path, document, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ended := self.anaCli.converse(ctx, []userFlAnswer{{question: "sign and save this policy as the network's?", reply: "y"}}, "acl", "push", path)
+	ended := cli.converse(ctx, []userFlAnswer{{question: "sign and save this policy as the network's?", reply: "y"}}, "acl", "push", path)
 	if ended.err != nil || !strings.Contains(ended.output, "the policy is saved") {
 		t.Fatalf("ur acl push of a floor of %s and %v: %v\n%s", floor, providers, ended.err, ended.output)
 	}
-	version := self.ana.Follower().Client().Pin().GetVersion()
+	version := owner.configVersion()
 	for _, device := range devices {
-		if _, err := device.Follower().Client().WaitFor(ctx, version); err != nil {
+		if _, err := device.Sidecar().ConfigFollower().Client().WaitFor(ctx, version); err != nil {
 			t.Fatalf("%s follows the saved policy: %v", device.Name, err)
 		}
 	}
+	return version
 }
 
 // ur's access policy commands as the daemon serves them (cli/cmd_acl.go),
@@ -487,13 +602,12 @@ func userFlAclMethods() []*sidecar.DaemonMethod {
 
 // Every run card's origin, as the member's sealed record on this device tells
 // it (§7.12). The run's task, prompt and result are never in it.
-func (self *userFlMember) attachedOrigins(t testing.TB, ctx context.Context, reader *sidecar.SidecarRecord) []*protocol.AttachedRun {
-	t.Helper()
+func (self *userFlMember) attachedOrigins(ctx context.Context, reader *sidecar.SidecarRecord) ([]*protocol.AttachedRun, error) {
 	if err := reader.Reader().Sync(ctx, self.vaultId); err != nil {
-		t.Fatalf("read the member's record: %v", err)
+		return nil, fmt.Errorf("read the member's record: %w", err)
 	}
 	if _, err := reader.Reader().FetchBodies(ctx, self.vaultId, nil); err != nil {
-		t.Fatalf("open the member's record: %v", err)
+		return nil, fmt.Errorf("open the member's record: %w", err)
 	}
 	origins := []*protocol.AttachedRun{}
 	for _, entry := range reader.Reader().Entries(self.vaultId) {
@@ -502,14 +616,32 @@ func (self *userFlMember) attachedOrigins(t testing.TB, ctx context.Context, rea
 		}
 		body := &protocol.ContextBody{}
 		if err := proto.Unmarshal(entry.Body, body); err != nil {
-			t.Fatalf("a context entry does not read: %v", err)
+			return nil, fmt.Errorf("a context entry does not read: %w", err)
 		}
 		if body.GetRun() != nil {
 			origins = append(origins, body.GetRun())
 		}
 	}
-	return origins
+	return origins, nil
 }
+
+// Has the close count the runs the first device reads in the second's record:
+// each task a session took, once, and none that was refused.
+func (self *userFlMember) closeRuns(closing *caseClose) {
+	closing.Effects().Read(userFlRunEffect, func(ctx context.Context) ([]string, error) {
+		if err := self.records[1].Flush(ctx); err != nil {
+			return nil, fmt.Errorf("upload the laptop's record: %w", err)
+		}
+		origins, err := self.attachedOrigins(ctx, self.records[0])
+		runs := []string{}
+		for _, origin := range origins {
+			runs = append(runs, sidecar.AgentThreadId(origin.GetThreadId()).String())
+		}
+		return runs, err
+	})
+}
+
+const userFlRunEffect = "task in a session"
 
 // Checks that the phone reads exactly these runs from the laptop's signed
 // record, each sent by the person on that phone and by no agent.
@@ -519,8 +651,12 @@ func (self *userFlMember) checkOrigins(t testing.TB, ctx context.Context, runs .
 	if err := self.records[1].Flush(ctx); err != nil {
 		t.Fatalf("upload the laptop's record: %v", err)
 	}
+	origins, err := self.attachedOrigins(ctx, self.records[0])
+	if err != nil {
+		t.Fatal(err)
+	}
 	got := []string{}
-	for _, origin := range self.attachedOrigins(t, ctx, self.records[0]) {
+	for _, origin := range origins {
 		threadId := sidecar.AgentThreadId(origin.GetThreadId())
 		got = append(got, threadId.String())
 		if !slices.Equal(origin.GetSidecarId(), phone.Sidecar().Identity().SidecarId.Bytes()) ||
@@ -534,26 +670,42 @@ func (self *userFlMember) checkOrigins(t testing.TB, ctx context.Context, runs .
 	}
 }
 
-// Scans the hosted stores, the wire the world captured and the services'
-// presented credentials for the canaries this case planted.
-func checkUserFlPrivacy(t testing.TB, world *World, capture *sidecartest.PrivacyCapture) {
+// The shared close of a case whose tasks go to coding sessions (10.3).
+func newUserFlRunClose(t *testing.T, caseId string) *caseClose {
 	t.Helper()
-	stores, err := sidecart3.CaptureStores(world.T3().Net(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, finding := range capture.Scan() {
-		t.Errorf("the case exposed %s in %s as %s", finding.Needle, finding.Class, finding.Form)
-	}
-	objects, keys, rows := stores.Counts()
-	if objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
-		t.Fatalf("the privacy scan read %d objects, %d Redis keys and %d rows: %v", objects, keys, rows, stores.Errors())
+	closing := newCaseClose(t, caseId, nil)
+	closing.settings.Privacy.UnshownKindReasons[userFlRefusedKind] = "no session and no card shows a refused task, and the terminal it was typed at prints no argument back"
+	closing.leaveOut("a session's vendor plan pays for its tasks; the case reads that the broker, Chutes and every seller were asked for nothing", sidecartest.CaseCheckMoney)
+	closing.leaveOut("the case checks each run's signed origin in the member's sealed record, and that no refused run is there (checkOrigins)", sidecartest.CaseCheckRecord)
+	return closing
+}
+
+// As newUserFlRunClose, of a case whose sessions call ur's tools.
+func newUserFlToolClose(t *testing.T, caseId string) *caseClose {
+	t.Helper()
+	closing := newCaseClose(t, caseId, nil)
+	closing.leaveOut("the case checks one charge at the listed price for each gateway call, and the balance less exactly those (checkUserFlTeeCalls)", sidecartest.CaseCheckMoney)
+	closing.leaveOut("the case checks each session's tool calls and model calls in the member's sealed record, once each and in order (checkSessions)",
+		sidecartest.CaseCheckRecord, sidecartest.CaseCheckOnce)
+	return closing
+}
+
+const userFlRefusedKind = "a refused task"
+
+// Gives the close what the session's transcript shows, which must say each of
+// says.
+func (self *userFlSession) show(t testing.TB, closing *caseClose, says ...string) {
+	t.Helper()
+	what := self.binary + " session " + self.sessionId
+	closing.Screens().Showed("laptop", what, self.transcript(t))
+	if 0 < len(says) {
+		closing.Screens().Says("laptop", what, says...)
 	}
 }
 
 // The member's models settings as the vault holds them, the file a chaos run
 // reads through its outage.
-func userFlModelsFile(t testing.TB, ctx context.Context, device *sidecart3.T3Device) (sidecar.Id, string) {
+func userFlModelsFile(t testing.TB, ctx context.Context, device *userFlDevice) (sidecar.Id, string) {
 	t.Helper()
 	config, err := device.Sidecar().MemberHarnessConfig()
 	if err != nil {
@@ -567,9 +719,12 @@ func userFlModelsFile(t testing.TB, ctx context.Context, device *sidecart3.T3Dev
 }
 
 // Every thread in the member's agent repos, as this device verifies them.
-func userFlThreads(t testing.TB, ctx context.Context, device *sidecart3.T3Device) []*sidecar.AgentThreadRead {
+func userFlThreads(t testing.TB, ctx context.Context, device *userFlDevice) []*sidecar.AgentThreadRead {
 	t.Helper()
-	client := userBotAgentsClient(t, device)
+	client, err := device.Sidecar().AgentsClient()
+	if err != nil {
+		t.Fatalf("open %s's agents: %v", device.Name, err)
+	}
 	listed, err := client.List(ctx, &sidecar.AgentListArgs{IncludeRetired: true})
 	if err != nil {
 		t.Fatalf("list the member's agents: %v", err)
@@ -601,7 +756,7 @@ func userFlThreads(t testing.TB, ctx context.Context, device *sidecart3.T3Device
 }
 
 // How many of the threads carry a task for a harness.
-func userFlRunThreads(t testing.TB, ctx context.Context, device *sidecart3.T3Device) int {
+func userFlRunThreads(t testing.TB, ctx context.Context, device *userFlDevice) int {
 	t.Helper()
 	count := 0
 	for _, thread := range userFlThreads(t, ctx, device) {
@@ -691,7 +846,7 @@ func userFlOfferOf(t testing.TB, offers []userFlOffer, sessionId string) userFlO
 
 // Checks that a refused task's thread holds the request and one refusal that
 // names the rule, with only the notes in between that a waiting task gets.
-func checkUserFlRefusedThread(t testing.TB, ctx context.Context, device *sidecart3.T3Device, run, why string, between ...string) {
+func checkUserFlRefusedThread(t testing.TB, ctx context.Context, device *userFlDevice, run, why string, between ...string) {
 	t.Helper()
 	for _, thread := range userFlThreads(t, ctx, device) {
 		if thread.Thread.String() != run {
@@ -716,8 +871,11 @@ func checkUserFlRefusedThread(t testing.TB, ctx context.Context, device *sidecar
 
 // Checks one command's refusal at the asking device: the reason and what to do
 // about it on the screen, no disclosure and no task to confirm before it.
-func checkUserFlRunRefused(t testing.TB, ended *userFlTerminal, why, next string) {
+func checkUserFlRunRefused(t testing.TB, closing *caseClose, ended *userFlTerminal, why, next string) {
 	t.Helper()
+	what := "ur run refused: " + why
+	closing.Screens().Showed("phone", what, ended.output)
+	closing.Screens().SaysError("phone", what, why, next)
 	var exit *exec.ExitError
 	if !errors.As(ended.err, &exit) || !strings.Contains(ended.output, "model_refused") || !strings.Contains(ended.output, why) ||
 		!strings.Contains(ended.output, next) || strings.Contains(ended.output, "[y/N]") {
@@ -830,7 +988,7 @@ func (self *userFlStack) askAgent(t testing.TB, ctx context.Context, prompt stri
 	}
 	defer harness.Close()
 	sources.Bind(harness)
-	agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: "dana-helper", Model: userPolicyTee, Tools: []string{"harness_run", sidecar.AgentToolSend}})
+	agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: "dana-helper", Model: teeWorldModel, Tools: []string{"harness_run", sidecar.AgentToolSend}})
 	if err != nil {
 		t.Fatalf("start Dana's agent on the TEE model: %v", err)
 	}

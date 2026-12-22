@@ -30,6 +30,9 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	covered("connect-1", "the Redis contract-hole projection (existing)",
 		`contract-hole:v2:\{(`+caseRedisId+`:`+caseRedisId+`\}:(count|members|closed|publication|oversized)|refresh\}:ready)`)
 	covered("connect-1", "the Redis contract_create_request record for retries", `contract_create_request:\{`+caseRedisId+`\}:`+caseRedisId)
+	covered("compute-1", "{cmpd_<k_p>} (direct calls in flight",
+		`\{cmpd_`+caseRedisHash+`\}:(n:[0-9]+|h:[0-9]+|q|r:[0-9a-f]{32}:[0-9a-f]{32})`)
+	covered("compute-1", "{cmpp_<k_p>} (direct calls pending", `\{cmpp_`+caseRedisHash+`\}:(f|p|d:[0-9]{8}:[cro])`)
 	covered("api-13", "Redis network_tier_versioned:<network_id>", `network_tier_versioned:`+caseRedisId)
 	covered("api-13", "the connected_sidecar sorted set", `\{sq_`+caseRedisId+`\}connected_sidecar`)
 	covered("api-13", "the verified flag", `\{sq_`+caseRedisId+`\}verified`)
@@ -46,6 +49,8 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	earlier("model/network_client_resident_model.go: a client's resident", `ncr_`+caseRedisId)
 	earlier("model/subscription_model.go: a network's plan and balances",
 		`pro_versioned:`+caseRedisId+`|\{account_balance_`+caseRedisId+`\}(np|npbc)`)
+	earlier("controller/subscription_details_controller.go: a network's subscriptions as the stores last said, and how often a "+
+		"change dropped them", `subscription_details(_generation)?:`+caseRedisId)
 	earlier("model/peer_model.go and model/provider_intent_model.go: a network's connected peers",
 		`\{np_`+caseRedisId+`\}(connected|connected_provider|connected_proxy|disconnected|eid|meta|(mr|mv|p):.*|pi|pi_exempt|pi_expire|pi_present)`)
 	earlier("session: a network's sessions and their revocations",

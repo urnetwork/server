@@ -56,6 +56,7 @@ type userGateDesk struct {
 	app           *sdk.Sidecar
 	writer        *sidecar.SidecarRecord
 	reader        *sidecar.RecordReader
+	sessions      *sidecar.SessionReader
 
 	directory, stateDirectory string
 	settings                  *sidecar.SidecarSettings
@@ -88,7 +89,6 @@ func publishUserGateCatalog(t testing.TB, ctx context.Context, world *directComp
 		t.Fatalf("fixture catalog: %v", err)
 	}
 	version := versions[0]
-	worst := int64(0)
 	for _, model := range version.Answer.Models {
 		model.Tools = true
 		if model.Kind != protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_DIRECT {
@@ -98,13 +98,18 @@ func publishUserGateCatalog(t testing.TB, ctx context.Context, world *directComp
 		if model.Model == directFixtureOther {
 			model.ContextWindow = userGateLongWindow
 		}
-		worst = max(worst, (model.ContextWindow*model.InputNanoUsdPerMillion+model.MaxOutput*model.OutputNanoUsdPerMillion)/1_000_000)
-	}
-	for _, exposure := range version.Exposures {
-		exposure.WorstCaseNanoUsd = worst
 	}
 	for _, change := range changes {
 		change(version.Answer)
+	}
+	worst := int64(0)
+	for _, model := range version.Answer.Models {
+		if model.Kind == protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_DIRECT {
+			worst = max(worst, (model.ContextWindow*model.InputNanoUsdPerMillion+model.MaxOutput*model.OutputNanoUsdPerMillion)/1_000_000)
+		}
+	}
+	for _, exposure := range version.Exposures {
+		exposure.WorstCaseNanoUsd = worst
 	}
 	version.Version++
 	version.PublishedTime = world.clock.Now()
@@ -135,9 +140,13 @@ func newUserGateDesk(t testing.TB, ctx context.Context, world *directComputeWorl
 			t.Fatal(err)
 		}
 		if index == 0 {
+			// the daemon's record loop reads its stream's head at its start, before any call
+			if err := record.PrepareDirectWrites(ctx); err != nil {
+				t.Fatal(err)
+			}
 			desk.writer = record
 		} else {
-			desk.reader = record.Reader()
+			desk.reader, desk.sessions = record.Reader(), record.SessionReader()
 		}
 	}
 	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Turns: nil})
@@ -261,6 +270,13 @@ func (self *userGateDesk) startDaemon() {
 		StateDirectory: self.stateDirectory, Executable: func() (string, error) { return self.cli.executable, nil }, Ingest: self.settings.Ingest,
 	}).Check))
 	gateway.SetRunBinder(server.Binder().GatewayRunBinder())
+	catalog := mcp.NewDaemonMcpCatalog(server, nil)
+	catalog.Install(server)
+	mcp.InstallMcpCatalogPlaceholders(catalog, server)
+	// what the installed MCP configuration's ur mcp relays to
+	if err := daemon.RegisterMode(sidecar.DaemonModeMcp, server.Serve); err != nil {
+		self.t.Fatal(err)
+	}
 	methods := slices.Concat(gateway.DaemonMethods(), fronts.DaemonMethods(), gateway.RunnerDaemonMethods(), server.DaemonMethods(),
 		sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: self.ctx}), sidecar.DaemonComputeDisclosureMethods(nil),
 		sidecar.DaemonComputeMethods(nil), sidecar.DaemonComputeTermsMethods(nil), sidecar.DaemonPlanMethods(), sidecar.DaemonWebSearchMethods(nil))
@@ -275,6 +291,12 @@ func (self *userGateDesk) startDaemon() {
 	done := make(chan error, 1)
 	go func() { done <- daemon.Run() }()
 	self.daemon, self.gateway, self.daemonDone = daemon, gateway, done
+	if self.app != nil {
+		// the app's session ended with the daemon before: a read on it may find that out, and the next one dials anew
+		if _, err := self.app.Compute().Balance(); err != nil {
+			self.balance()
+		}
+	}
 }
 
 // Stops the daemon as a planned restart does: the gateway's calls in flight end first, new ones refused meanwhile.
@@ -343,6 +365,25 @@ func (self *userGateDesk) grant(harness string) *sidecar.GatewayGrantView {
 		self.t.Fatalf("%s has no grant: %+v", harness, status.Grants)
 	}
 	return found
+}
+
+// Dana's view of the disclosure id, which she has acknowledged.
+func (self *userGateDesk) disclosure(id string) *sidecar.ComputeDisclosureView {
+	self.t.Helper()
+	list, err := self.laptop.device.Sidecar().ComputeDisclosures(self.ctx, "en")
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	for _, view := range list.Disclosures {
+		if view.Id == id {
+			if view.Acknowledged != view.Version || !view.Covered {
+				self.t.Fatalf("the acknowledged disclosure reads %+v", view)
+			}
+			return view
+		}
+	}
+	self.t.Fatalf("no disclosure %s", id)
+	return nil
 }
 
 // One question a command asks at the terminal and what Dana types.
@@ -633,7 +674,9 @@ func (self *userGateHarnessReply) refusal(t testing.TB) *userGateRefusal {
 func (self *userGateHarnessReply) refused(t testing.TB, status int, code string) *userGateRefusal {
 	t.Helper()
 	refusal := self.refusal(t)
-	if refusal.Code != code && refusal.Type != code || status != 0 && refusal.Status != status {
+	// Messages has no code of its own, so its message starts with it
+	named := refusal.Code == code || refusal.Type == code || strings.HasPrefix(refusal.Message, code+": ")
+	if !named || status != 0 && refusal.Status != status {
 		t.Fatalf("the call was refused as %+v, want HTTP %d %s", refusal, status, code)
 	}
 	return refusal
@@ -739,18 +782,44 @@ func (self *userGateDesk) recordedEntries(call *userGateRecordedCall) [3]*sideca
 	return [3]*sidecar.RecordReadEntry{call.entry, input.entry, nodes[string(context.GetOutputNodeIds()[0])].entry}
 }
 
-// The whole text of a recorded call's context, from the session's start to its last input.
+// The whole text of a recorded call's context as the phone reads it, from the session's start to its last input, with
+// every part that stands apart from its item put back.
 func (self *userGateDesk) recordedContext(call *userGateRecordedCall) string {
 	self.t.Helper()
-	nodes := self.recordedNodes()
+	view, err := self.sessions.Open(self.ctx, self.laptop.vaultId, self.recordedRun(call.body.GetRequestId()))
+	if err != nil {
+		self.t.Fatalf("the phone does not open the session of %s: %v", call.body.GetRequestId(), err)
+	}
+	nodes := map[string]*sidecar.SessionReadNode{}
+	for _, node := range view.Nodes {
+		if id, ok := node.NodeId(); ok {
+			nodes[string(id.Bytes())] = node
+		}
+	}
 	texts := []string{}
 	for id := string(call.body.GetContext().GetInputNodeId()); id != ""; {
 		node := nodes[id]
-		if node == nil {
-			self.t.Fatalf("the recorded context of %s breaks after %d entries", call.body.GetRequestId(), len(texts))
+		if node == nil || node.Invalid != nil {
+			self.t.Fatalf("the recorded context of %s breaks after %d entries: %+v", call.body.GetRequestId(), len(texts), node)
 		}
-		texts = append(texts, string(node.body.GetItem()))
-		id = string(node.body.GetParentNodeId())
+		held := node
+		if same := node.Body.GetSameAs(); len(same) != 0 {
+			held = nodes[string(same)]
+		}
+		if held == nil || held.Body == nil {
+			self.t.Fatalf("the recorded context of %s names an item the phone does not hold", call.body.GetRequestId())
+		}
+		for _, part := range held.Body.GetParts() {
+			if _, ok := held.PartBytes[part.GetPointer()]; !ok {
+				self.t.Fatalf("the recorded context of %s lacks its part %s of %d bytes", call.body.GetRequestId(), part.GetPointer(), part.GetSize())
+			}
+		}
+		item, err := sidecar.SessionItemRestore(held.Body.GetItem(), held.Body.GetParts(), held.PartBytes)
+		if err != nil {
+			self.t.Fatalf("the recorded context of %s does not go back together: %v", call.body.GetRequestId(), err)
+		}
+		texts = append(texts, string(item))
+		id = string(node.Body.GetParentNodeId())
 	}
 	slices.Reverse(texts)
 	return strings.Join(texts, "\n")
@@ -851,6 +920,10 @@ func (self *userGateDesk) spend(by string) *sidecar.ComputeSpendView {
 // Checks that the ledger settled exactly want calls since the desk opened, each one charge, holding nothing after.
 func (self *userGateDesk) checkLedger(want int, spentNanoUsd int64) []*sidecar.ComputeChargeRow {
 	self.t.Helper()
+	// a settlement the broker could not answer at once, as over its restart, is sent again within the minute
+	if err := self.router.Settlements.AwaitKept(self.ctx, 0); err != nil {
+		self.t.Fatalf("%d of the laptop's calls have not settled: %v", len(self.router.Settlements.Kept()), err)
+	}
 	self.world.book(self.ctx, self.laptop.device.Sidecar().Identity().NetworkId, want-self.bookedCount)
 	self.bookedCount = want
 	balance := self.balance()

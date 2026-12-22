@@ -138,8 +138,8 @@ func TestE2eUserPay2MockStoreReversals(t *testing.T) {
 			store.targetReference, store.targetLot = buyPack(store)
 			buyPack(store)
 		}
-		if consumed := play.ConsumeCount(); consumed != 2 {
-			t.Fatalf("Play consumed %d purchases, want two", consumed)
+		if acknowledged, consumed := play.AcknowledgeCount(), play.ConsumeCount(); acknowledged != 2 || consumed != 0 {
+			t.Fatalf("Play took %d acknowledgements and %d consumes of two plans", acknowledged, consumed)
 		}
 
 		readBalance := func(want int64) *sidecar.ComputeBalance {

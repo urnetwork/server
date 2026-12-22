@@ -67,8 +67,11 @@ const (
 func TestE2eUserPay6(t *testing.T) {
 	stock := readUserPay6StockRun(t)
 	requireUserHomeDowngradePrivateNetwork(t)
-	child, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newUserPay6World, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	closing := newTierClose(t, "PAY-6", true)
+	newWorld := func(t testing.TB) *computeLedgerWorld { return newUserPay6ClosedWorld(t, closing) }
+	child, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		runUserPay6Plans(ctx, world, stock)
+		closing.finish(ctx, world.t)
 		if stock != nil {
 			stock.evidence.EvsTotal = world.Block(WorldBlockEvs).RunCount()
 		}
@@ -88,7 +91,14 @@ func TestE2eUserPay6(t *testing.T) {
 // allowance a few contracts spend.
 func newUserPay6World(t testing.TB) *computeLedgerWorld {
 	t.Helper()
+	return newUserPay6ClosedWorld(t, nil)
+}
+
+// The same world, heard by closing unless it is nil.
+func newUserPay6ClosedWorld(t testing.TB, closing *caseClose) *computeLedgerWorld {
+	t.Helper()
 	settings := DefaultWorldSettings()
+	settings.CaseClose = closing
 	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 	configureComputeLedgerWorld(settings, "")
 	settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
@@ -101,7 +111,7 @@ func newUserPay6World(t testing.TB) *computeLedgerWorld {
 	return world
 }
 
-// Two whole contracts and a short third.
+// Community's transfer allowance, more than any one contract.
 func userPay6FreeTransfer() model.ByteCount {
 	return 2*controller.MaxContractTransferByteCount + controller.MaxContractTransferByteCount/2
 }
@@ -113,7 +123,8 @@ func runUserPay6Plans(ctx context.Context, world *computeLedgerStripeFixture, co
 	defer model.Testing_SetSidecarLimits(model.NetworkTierPro, map[string]int64{
 		"sidecar_clients": userPay6ProDevices, "config_bases_per_min": 6000,
 	})()
-	defer worldInstallTeamData(int64(4 * controller.MaxContractTransferByteCount))()
+	// a contract takes at most an eighth of what is left (§20.6), so Pro's allowance holds the largest one twice over
+	defer worldInstallTeamData(int64(16 * controller.MaxContractTransferByteCount))()
 	teamSettings := DefaultWorldTeamSettings()
 	teamSettings.Name = "ana-plan"
 	teamSettings.SidecarLimits["config_bases_per_min"] = 6000
@@ -127,6 +138,9 @@ func runUserPay6Plans(ctx context.Context, world *computeLedgerStripeFixture, co
 	checkUserPay6TwoMarkets(ctx, world)
 	world.t.Log("PAY-6 Ana buys the monthly Team plan through the private Stripe Checkout")
 	team := buyUserPay6Team(ctx, world, teamSettings)
+	if closing := world.World.settings.CaseClose; closing != nil {
+		closing.tierNote(ctx, world.t, team.WorldNetwork)
+	}
 	companion.stage("stripe invoice replay")
 	world.t.Log("PAY-6 the production Team seat meter follows active membership")
 	checkUserPay6TeamSeats(ctx, world.t, team)
@@ -139,7 +153,7 @@ func runUserPay6Plans(ctx context.Context, world *computeLedgerStripeFixture, co
 func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFixture, companion *userPay6Companion) {
 	t := world.t
 	t.Helper()
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	signingStore := world.markets.AppStore
 	appSettings := computetest.DefaultFakeStoresSettings().AppStore
@@ -189,9 +203,7 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 			requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierFree, userPay6FreeDevices, userPay6NoHostedStorage)
 		}
 		requireUserHomeDowngradeExit(ctx, t, sam.NetworkId, model.NetworkTierPro)
-		if byteCount := requestUserPay6Contract(ctx, t, world.World, laptop, phone); byteCount != 0 {
-			t.Fatalf("the refunded plan still granted a contract of %d bytes", byteCount)
-		}
+		requireUserPay6TransferEnd(ctx, t, world.World, laptop, phone)
 	}
 
 	requireUserPay6Limits(ctx, t, world.World, laptop, model.NetworkTierFree, userPay6FreeDevices, userPay6NoHostedStorage)
@@ -203,18 +215,21 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 	reader := userHomeDowngradeRepo(t, phone, repoId)
 	requireUserPay6DeviceRefusal(ctx, t, sam, userPay6FreeDevices)
 	provideUserPay6(ctx, t, world.World, phone)
+	// Each contract takes an eighth of what is left, down to the smallest contract, and the transfer is refused once less
+	// than that is left (§20.6). evs meters what it carried on the same allowance, a batch at a time.
+	metered := userPay6MeteredTransfer(ctx, t, sam)
 	spent := model.ByteCount(0)
 	for {
 		byteCount := requestUserPay6Contract(ctx, t, world.World, laptop, phone)
 		if byteCount == 0 {
 			break
 		}
-		if spent += byteCount; userPay6FreeTransfer() < spent {
-			t.Fatalf("Community's contracts hold %d bytes of its %d", spent, userPay6FreeTransfer())
+		if spent += byteCount; userPay6FreeTransfer() < metered+spent {
+			t.Fatalf("Community's contracts hold %d bytes beside %d metered, of its %d", spent, metered, userPay6FreeTransfer())
 		}
 	}
-	if spent != userPay6FreeTransfer() {
-		t.Fatalf("Community refused a transfer at %d bytes, want %d", spent, userPay6FreeTransfer())
+	if left := userPay6FreeTransfer() - userPay6MeteredTransfer(ctx, t, sam) - spent; controller.MinContractTransferByteCount <= left {
+		t.Fatalf("Community refused a transfer with %d bytes left, enough for a contract of %d", left, controller.MinContractTransferByteCount)
 	}
 	t.Log("PAY-6 Community refused another device and a transfer")
 	companion.stage(userPay6CommunityRefusal)
@@ -400,6 +415,46 @@ func requestUserPay6Contract(ctx context.Context, t testing.TB, world *World, fr
 	return model.ByteCount(stored.TransferByteCount)
 }
 
+// Requires that a plan which has just ended grants from no contract asked for once api's cached balances have aged out
+// (§20.6), which is as long as one may still be granted from them.
+func requireUserPay6TransferEnd(ctx context.Context, t testing.TB, world *World, from, to *sidecart3.T3Device) {
+	t.Helper()
+	bound := time.Now().Add(model.DefaultRelayedReservationSettings().DrawOrderCacheTtl)
+	retry := time.NewTicker(250 * time.Millisecond)
+	defer retry.Stop()
+	for {
+		late := bound.Before(time.Now())
+		byteCount := requestUserPay6Contract(ctx, t, world, from, to)
+		if byteCount == 0 {
+			return
+		}
+		if late {
+			t.Fatalf("the refunded plan still granted a contract of %d bytes past its cached balance", byteCount)
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-retry.C:
+		}
+	}
+}
+
+// The bytes the services have debited network's transfer allowance.
+func userPay6MeteredTransfer(ctx context.Context, t testing.TB, network *WorldNetwork) model.ByteCount {
+	t.Helper()
+	state, err := caseTransferLedger(ctx, []*sidecart3.T3Network{network.T3Network})
+	if err != nil {
+		t.Fatalf("read the services' debits: %v", err)
+	}
+	metered := int64(0)
+	for _, line := range state.Lines {
+		if line.Account == network.Name {
+			metered -= line.Amount
+		}
+	}
+	return model.ByteCount(metered)
+}
+
 func callUserPay6Control(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device, message proto.Message) []*connectprotocol.Frame {
 	t.Helper()
 	frame, err := connect.ToFrame(message, connect.DefaultProtocolVersion)
@@ -467,15 +522,31 @@ func requireUserPay6StorageRefusal(ctx context.Context, t testing.TB, writer, re
 	assertUserHomeUpgradeAbsent(ctx, t, reader, path)
 }
 
-// Reads the actual tier's enforced caps with the enrolled device credential.
+// Reads the actual tier's enforced caps with the enrolled device credential. The tier and its device cap change with the
+// plan. Where the plan stores is in a snapshot that api keeps for a few seconds (§20.7), so a read that starts after a
+// whole snapshot's life must have it.
 func requireUserPay6Limits(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device, tier model.NetworkTier, devices, storage int64) {
 	t.Helper()
-	status, body, err := world.T3().Api().Call(ctx, http.MethodGet, "/sidecar/limits", device.Bearer(), nil)
-	limits := &sidecar.QuotaLimits{}
-	if err != nil || status != http.StatusOK || json.Unmarshal(body, limits) != nil || !limits.Enforced || limits.Tier != string(tier) ||
-		limits.Limits["sidecar_clients"] != devices || limits.Limits["storage"] != storage {
-		t.Fatalf("read %s plan limits (HTTP %d, tier %q, enforced %t, devices %d, storage %d, %v)", tier, status, limits.Tier,
-			limits.Enforced, limits.Limits["sidecar_clients"], limits.Limits["storage"], err)
+	snapshotTtl := model.GetNetworkDowngradeGraceSettings().SnapshotTtl
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for begin := time.Now(); ; {
+		fresh := snapshotTtl <= time.Since(begin)
+		status, body, err := world.T3().Api().Call(ctx, http.MethodGet, "/sidecar/limits", device.Bearer(), nil)
+		limits := &sidecar.QuotaLimits{}
+		if err != nil || status != http.StatusOK || json.Unmarshal(body, limits) != nil || !limits.Enforced || limits.Tier != string(tier) ||
+			limits.Limits["sidecar_clients"] != devices || fresh && limits.Limits["storage"] != storage {
+			t.Fatalf("read %s plan limits (HTTP %d, tier %q, enforced %t, devices %d, storage %d, a snapshot's life after the plan %t, %v)", tier, status,
+				limits.Tier, limits.Enforced, limits.Limits["sidecar_clients"], limits.Limits["storage"], fresh, err)
+		}
+		if limits.Limits["storage"] == storage {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("read %s plan limits: %v", tier, ctx.Err())
+		case <-ticker.C:
+		}
 	}
 }
 

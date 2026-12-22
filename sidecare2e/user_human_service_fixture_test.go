@@ -364,19 +364,23 @@ func (self *userHumanOverlay) Dial(ctx context.Context, address netip.AddrPort) 
 // Dana's network as each human-only case finds it: an admitted phone whose presence key is registered, and her own
 // registry connected on the laptop and usable on the phone.
 type userHumanWorld struct {
-	world     *World
-	space     *sdk.NetworkSpace
-	network   *WorldNetwork
-	owner     *sidecart3.T3Device
-	vaultId   sidecar.Id
-	phone     *userSdkPhone
-	person    *userHumanAuthenticator
-	issuer    *computetest.FakeOauthIssuer
-	registry  *userHumanRegistry
-	privacy   *sidecartest.PrivacyCapture
-	record    *sidecar.SidecarRecord
-	reader    *sidecar.SidecarRecord
-	model     *computetest.ScriptedModel
+	world    *World
+	space    *sdk.NetworkSpace
+	network  *WorldNetwork
+	owner    *sidecart3.T3Device
+	vaultId  sidecar.Id
+	phone    *userSdkPhone
+	person   *userHumanAuthenticator
+	issuer   *computetest.FakeOauthIssuer
+	registry *userHumanRegistry
+	privacy  *sidecartest.PrivacyCapture
+	record   *sidecar.SidecarRecord
+	reader   *sidecar.SidecarRecord
+	model    *computetest.ScriptedModel
+	// the name her agents run it under: the phone's own model, or a provider's
+	modelName string
+	// the compute service, where a provider runs the model; nil where the phone does
+	compute   *directComputeWorld
 	harness   *sdk.SidecarHarness
 	agents    []*userHumanAgent
 	workspace string
@@ -394,6 +398,17 @@ func runUserHuman(t *testing.T, run func(ctx context.Context, t testing.TB, dana
 // Runs one case whose phone opens over core settings adjust changed, as its clock.
 func runUserHumanWith(t *testing.T, adjust func(*sidecar.SidecarSettings), run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
 	t.Helper()
+	runUserHumanWorld(t, false, adjust, run)
+}
+
+// Runs one case whose agents use a model a provider runs, which Dana's network lists through its compute service.
+func runUserHumanProvider(t *testing.T, run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
+	t.Helper()
+	runUserHumanWorld(t, true, func(*sidecar.SidecarSettings) {}, run)
+}
+
+func runUserHumanWorld(t *testing.T, provider bool, adjust func(*sidecar.SidecarSettings), run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
+	t.Helper()
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		empty, err := computetest.NewScriptedModel(nil)
@@ -401,19 +416,31 @@ func runUserHumanWith(t *testing.T, adjust func(*sidecar.SidecarSettings), run f
 			t.Fatal(err)
 		}
 		sidecar.UseInferReleaseManifestForTest(t, empty.Manifest())
-		world, space := newUserSdkWorld(t)
+		configure := []func(*WorldSettings){}
+		if provider {
+			configure = append(configure, func(settings *WorldSettings) { configureComputeLedgerWorld(settings, "") })
+		}
+		world, space := newUserSdkWorld(t, configure...)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
 		defer cancel()
 		dana := &userHumanWorld{world: world, space: space, privacy: world.T3().Net().Capture(), person: newUserHumanAuthenticator(t)}
+		if provider {
+			dana.openCompute(ctx, t)
+		}
 		captureUserRecordEvs(t, world, dana.privacy, sidecartest.NewPrivacyCapture())
 		dana.network = userStoreNetwork(ctx, t, world, 1)
 		dana.owner = dana.network.Owner()
 		root := dana.phoneRoot()
 		dana.phone = openUserSdkPhoneWithApp(ctx, t, space, root, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 			t.Helper()
-			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, dana.person, phone.settings, adjust)
+			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, dana.person, phone.settings, func(settings *sidecar.SidecarSettings) {
+				if dana.compute != nil {
+					dana.compute.configureDirectDevice("dana's phone", settings)
+				}
+				adjust(settings)
+			})
 			if err != nil {
 				t.Fatalf("open Dana's app with her phone's authenticator: %v", err)
 			}
@@ -519,6 +546,10 @@ func (self *userHumanWorld) connectRegistry(ctx context.Context, t testing.TB) {
 	signed, err := policies.Sign(policies.NewPolicy(1), computetest.FakePolicySignerPolicy)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if self.compute != nil {
+		// the service and the devices read one policy
+		policies, signed = self.compute.fakePolicy, self.compute.policy
 	}
 	for _, core := range []*sidecar.Sidecar{laptop, phone} {
 		device, err := policies.NewDevice(&computetest.FakePolicyDeviceArgs{Clock: sidecar.RealClock{}, Release: signed})
@@ -780,7 +811,11 @@ func (self *userHumanWorld) openHarness(t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := self.phone.app.Core().SetInferLocalEngine(model); err != nil {
+	self.modelName = computetest.ScriptedModelDefaultName
+	if self.compute != nil {
+		self.modelName = userPolicyTee
+		self.installProvider(t, model)
+	} else if err := self.phone.app.Core().SetInferLocalEngine(model); err != nil {
 		t.Fatal(err)
 	}
 	self.workspace = t.TempDir()
@@ -815,7 +850,7 @@ func (self *userHumanWorld) newAgent(ctx context.Context, t testing.TB, name str
 	if err != nil {
 		t.Fatal(err)
 	}
-	opened.agentId, err = self.harness.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q,"tools":%s}`, name, computetest.ScriptedModelDefaultName, names))
+	opened.agentId, err = self.harness.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q,"tools":%s}`, name, self.modelName, names))
 	if err != nil {
 		t.Fatalf("open Dana's agent: %v", err)
 	}

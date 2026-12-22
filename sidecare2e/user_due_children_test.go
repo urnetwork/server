@@ -5,8 +5,6 @@ package sidecare2e
 
 import (
 	"context"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -137,6 +135,7 @@ func TestE2eUserDue11(t *testing.T) {
 	docs, tests, examples, fixtures := due11Children()
 	leadModel, models := due11Models(t, docs, tests, examples, fixtures)
 	withDueDesk(t, &dueOptions{Hour: 15, Models: models}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+		desk.knows(ctx, t, docs.model, tests.model, examples.model, fixtures.model)
 		leadId, lead := desk.agent(t, due11Lead, leadModel)
 		role := desk.role(leadModel)
 		for _, child := range []*due11Child{docs, tests, examples, fixtures} {
@@ -174,9 +173,7 @@ func TestE2eUserDue11(t *testing.T) {
 			if child == tests {
 				turn = testsPlanned
 			}
-			if meter := dueMeter(t, child.role.request(ctx, t, turn)); !strings.Contains(meter, "0 of 35 min") {
-				t.Fatalf("%s starts on %q", child.name, meter)
-			}
+			child.role.request(ctx, t, turn)
 			dueWantDue(t, child.name, child.open(ctx, t, desk), at(45), sidecar.HarnessDeadlineParent)
 		}
 
@@ -187,6 +184,9 @@ func TestE2eUserDue11(t *testing.T) {
 		testsPlanned.stall.Release()
 		fixtures.role.request(ctx, t, fixturesPlanned)
 		dueWantDue(t, fixtures.name, fixtures.open(ctx, t, desk), testsClock.WrapAt, sidecar.HarnessDeadlineParent)
+		if meter := dueMeter(t, tests.role.request(ctx, t, testsWaited)); !strings.Contains(meter, "0 of 35 min") {
+			t.Fatalf("%s starts on %q", tests.name, meter)
+		}
 		if !testsClock.WrapAt.Before(testsClock.Due) || !testsClock.Due.Before(clock.Due) {
 			t.Fatalf("the windows end at %s, %s and %s", testsClock.WrapAt, testsClock.Due, clock.Due)
 		}
@@ -198,9 +198,7 @@ func TestE2eUserDue11(t *testing.T) {
 		waited := role.turn(t, "", dueCall(t, "wait", "agent_wait", map[string]any{"agents": []string{docs.name, tests.name, examples.name}, "mode": "all",
 			"timeout_ms": (25 * time.Minute).Milliseconds()}))
 		again.stall.Release()
-		if meter := dueMeter(t, examples.role.request(ctx, t, examplesPlanned)); !strings.Contains(meter, "0 of 15 min") {
-			t.Fatalf("%s starts on %q", examples.name, meter)
-		}
+		examples.role.request(ctx, t, examplesPlanned)
 		dueWantDue(t, examples.name, examples.open(ctx, t, desk), at(35), sidecar.HarnessDeadlineSpec)
 		if refused := dueText(role.request(ctx, t, waited)); !strings.Contains(refused, "a child must finish before its parent wraps up") {
 			t.Fatalf("a child past the lead's window was launched:\n%s", refused)
@@ -209,8 +207,11 @@ func TestE2eUserDue11(t *testing.T) {
 		// its meter counts down to 3:45, and the laptop's terminal says the same
 		docsDelivered := docs.role.turn(t, "", docs.deliver(t)...)
 		docsPlanned.stall.Release()
-		if meter := dueMeter(t, docs.role.request(ctx, t, docsDelivered)); !strings.Contains(meter, "10 of 35 min · first pass 0 of 1") {
+		if meter := dueMeter(t, docs.role.request(ctx, t, docsDelivered)); !strings.Contains(meter, "10 of 35 min · first pass") {
 			t.Fatalf("%s reads %q at 3:20", docs.name, meter)
+		}
+		if card := desk.card(t, docs.id); !slices.Equal(card.FirstPass, []string{"write"}) || card.Clock.FirstCount != 1 {
+			t.Fatalf("%s's own first pass is %v", docs.name, card.FirstPass)
 		}
 		if shown := desk.ur(ctx, t, "harness", "deadline", docs.name); !strings.Contains(shown, "due 3:45 pm") {
 			t.Fatalf("ur harness deadline shows\n%s", shown)
@@ -220,7 +221,6 @@ func TestE2eUserDue11(t *testing.T) {
 		desk.interruptStore(t)
 
 		// the children deliver on time
-		tests.role.request(ctx, t, testsWaited)
 		testsWaited.stall.Release()
 		fixturesDelivered := fixtures.role.turn(t, "", fixtures.deliver(t)...)
 		fixturesDone := fixtures.role.turn(t, "The fixture is written.")
@@ -228,25 +228,29 @@ func TestE2eUserDue11(t *testing.T) {
 		testsDone := tests.role.turn(t, "The checks are written.")
 		docsDone := docs.role.turn(t, "The docs are written.")
 		examplesDone := examples.role.turn(t, "The examples are written.")
-		for _, turn := range []*dueTurn{fixturesPlanned, fixturesDelivered, fixturesDone, testsDelivered, testsDone, docsDelivered, docsDone, examplesPlanned, examplesDone} {
-			turn.stall.Release()
-		}
-		for _, child := range []*due11Child{fixtures, examples, docs, tests} {
-			if err := child.agent.WaitForIdle(ctx); err != nil {
-				t.Fatalf("wait for %s: %v", child.name, err)
-			}
-			ready := desk.card(t, child.id).Clock
-			if ready.FirstReady.IsZero() || !ready.FirstReady.Before(ready.Due) || ready.FirstChecked != 1 {
-				t.Fatalf("%s delivered %d of its first pass at %s, due %s", child.name, ready.FirstChecked, ready.FirstReady, ready.Due)
-			}
-			desk.workspaceHolds(t, child.path, child.text)
-		}
-
-		// the lead merges in its own window and delivers by 3:50
 		merging := role.turn(t, "", dueCall(t, "merging", "work_plan", plan.with(map[string]string{"docs": "done", "tests": "done", "examples": "done", "merge": "doing"})))
 		merged := role.turn(t, "", dueWrite(t, "merge", due11Guide, guide),
 			dueCall(t, "merged", "work_plan", plan.with(map[string]string{"docs": "done", "tests": "done", "examples": "done", "merge": "done"})))
 		delivered := role.turn(t, "The guide is written.")
+		for _, turn := range []*dueTurn{fixturesPlanned, fixturesDelivered, fixturesDone, testsDelivered, testsDone, docsDelivered, docsDone, examplesPlanned, examplesDone} {
+			turn.stall.Release()
+		}
+		for _, child := range []*due11Child{fixtures, examples, docs, tests} {
+			desk.idle(ctx, t, child.agent)
+			ready := desk.card(t, child.id).Clock
+			if ready.FirstReady.IsZero() || !ready.FirstReady.Before(ready.Due) || ready.FirstChecked != 1 {
+				t.Fatalf("%s delivered %d of its first pass at %s, due %s", child.name, ready.FirstChecked, ready.FirstReady, ready.Due)
+			}
+			if card := desk.card(t, child.id); !slices.Equal(card.FirstPass, []string{"write"}) {
+				t.Fatalf("%s's own first pass is %v", child.name, card.FirstPass)
+			}
+			desk.workspaceHolds(t, child.path, child.text)
+		}
+		if meter := dueMeter(t, examples.role.request(ctx, t, examplesDone)); !strings.Contains(meter, "0 of 15 min") {
+			t.Fatalf("%s worked on %q", examples.name, meter)
+		}
+
+		// the lead merges in its own window and delivers by 3:50
 		answers := dueText(role.request(ctx, t, merging))
 		for _, child := range []*due11Child{docs, tests, examples} {
 			if !strings.Contains(answers, "are written.") || !strings.Contains(answers, child.name) {
@@ -262,9 +266,7 @@ func TestE2eUserDue11(t *testing.T) {
 			t.Fatalf("the lead reads %q in its window", meter)
 		}
 		delivered.stall.Release()
-		if err := lead.WaitForIdle(ctx); err != nil {
-			t.Fatal(err)
-		}
+		desk.idle(ctx, t, lead)
 		ready := desk.card(t, leadId).Clock
 		if ready.FirstChecked != 4 || !ready.FirstReady.After(ready.WrapAt) || !ready.FirstReady.Before(ready.Due) {
 			t.Fatalf("the lead delivered %d of 4 at %s, due %s", ready.FirstChecked, ready.FirstReady, ready.Due)
@@ -305,15 +307,6 @@ func (self *dueDesk) phoneShows(ctx context.Context, t testing.TB, parents map[s
 	})
 }
 
-// Fails unless the laptop's workspace file holds exactly text.
-func (self *dueDesk) workspaceHolds(t testing.TB, path, text string) {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join(self.workspace, path))
-	if err != nil || string(data) != text {
-		t.Fatalf("the workspace's %s reads %q: %v", path, data, err)
-	}
-}
-
 // The last deadline an agent's signed record keeps.
 func (self *dueDesk) recordedDeadline(ctx context.Context, t testing.TB, agent sidecar.HarnessAgent) sidecar.HarnessDeadline {
 	t.Helper()
@@ -332,6 +325,7 @@ func TestE2eUserDue11Replan(t *testing.T) {
 	shortServed, shortModel := dueNamedModel("due11-short", measured)
 	longServed, longModel := dueNamedModel("due11-long", measured)
 	withDueDesk(t, &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{leadServed, shortServed, longServed}}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+		desk.knows(ctx, t, shortModel, longModel)
 		leadId, lead := desk.agent(t, due11Lead, leadModel)
 		role := desk.role(leadModel)
 		child := func(name, model string) *due11Child {
@@ -362,6 +356,7 @@ func TestE2eUserDue11Replan(t *testing.T) {
 		role.request(ctx, t, launched)
 		launched.stall.Release()
 		role.request(ctx, t, waited)
+		waited.stall.Release()
 		short.role.request(ctx, t, drafted)
 		dueWantDue(t, short.name, short.open(ctx, t, desk), at(20), sidecar.HarnessDeadlineSpec)
 
@@ -376,20 +371,17 @@ func TestE2eUserDue11Replan(t *testing.T) {
 		if card := desk.card(t, short.id); card.Fit.Fits || card.Fit.EstimateMinutes != 15 {
 			t.Fatalf("%s's draft fits as %+v", short.name, card.Fit)
 		}
-		said.stall.Release()
-		short.role.request(ctx, t, told)
-		desk.phoneShowsBlocked(ctx, t, short.name, why)
-		told.stall.Release()
-		if err := short.agent.WaitForIdle(ctx); err != nil {
-			t.Fatal(err)
-		}
-
-		// the lead counts the examples whole, sees its own first pass run past the deadline and cuts the tour
 		grown := plan
 		grown.Steps = slices.Clone(plan.Steps)
 		grown.Steps[0].Estimate = 15
 		counted := role.turn(t, "", dueCall(t, "counted", "work_plan", grown))
-		waited.stall.Release()
+		said.stall.Release()
+		short.role.request(ctx, t, told)
+		desk.phoneShowsBlocked(ctx, t, short.name, why)
+		told.stall.Release()
+		desk.idle(ctx, t, short.agent)
+
+		// the lead counts the examples whole, sees its own first pass run past the deadline and cuts the tour
 		if heard := dueText(role.request(ctx, t, counted)); !strings.Contains(heard, why) {
 			t.Fatalf("the lead never hears why the examples are missing:\n%s", heard)
 		}
@@ -430,24 +422,20 @@ func TestE2eUserDue11Replan(t *testing.T) {
 		if card := desk.card(t, long.id); !card.Fit.Fits {
 			t.Fatalf("%s's plan fits as %+v", long.name, card.Fit)
 		}
-		done.stall.Release()
-		if err := long.agent.WaitForIdle(ctx); err != nil {
-			t.Fatal(err)
-		}
-
-		// the lead delivers in time, the tour left for later with its reason
 		merged := role.turn(t, "", dueWrite(t, "merge", due11Guide, due11GuideText))
 		finished := role.turn(t, "", dueCall(t, "merged", "work_plan", cut.with(map[string]string{"examples": "done", "merge": "done"}).noted(notes)))
 		delivered := role.turn(t, "The guide is written, without its tour.")
+		done.stall.Release()
+		desk.idle(ctx, t, long.agent)
+
+		// the lead delivers in time, the tour left for later with its reason
 		if heard := dueText(role.request(ctx, t, merged)); !strings.Contains(heard, "The examples are written.") {
 			t.Fatalf("the lead merges without the examples:\n%s", heard)
 		}
 		for _, turn := range []*dueTurn{merged, finished, delivered} {
 			turn.stall.Release()
 		}
-		if err := lead.WaitForIdle(ctx); err != nil {
-			t.Fatal(err)
-		}
+		desk.idle(ctx, t, lead)
 		card := desk.card(t, leadId)
 		if ready := card.Clock; ready.FirstReady.IsZero() || ready.FirstChecked != 2 || !ready.FirstReady.Before(ready.Due) ||
 			len(card.Later) != 1 || card.Later[0].Text != "Write the tour" || card.Later[0].Why != cutWhy {

@@ -188,7 +188,10 @@ func (self *userReviewDesk) approveSchedule(ctx context.Context, t testing.TB, i
 	named := 0
 	for _, line := range approval.Lines() {
 		if strings.Contains(line, "Independent review") {
-			named++
+			// a later version's card also repeats the change on its "Widens" line
+			if strings.HasPrefix(line, "Independent review") {
+				named++
+			}
 			if !strings.Contains(shown.Text, line) {
 				t.Fatalf("the phone did not show %q:\n%s", line, shown.Text)
 			}
@@ -388,7 +391,8 @@ func runUserReviewSwitches(t testing.TB, ctx context.Context, stack *userBot7Sta
 	run := func(program sidecar.Id, reviewed bool) {
 		t.Helper()
 		start := script(reviewed)
-		raw := desk.confirm(t, ctx, "Run program "+program.String(), "y", "program", "run", program.String(), "--json")
+		// typing the command is the person's act, so nothing asks her again
+		raw := desk.run(t, ctx, "program", "run", program.String(), "--json")
 		result := userReviewJson[sidecar.ProgramRunResult](t, raw, nil)
 		agent, ok := harness.Agent(result.Agent)
 		if !ok || result.Program != program {

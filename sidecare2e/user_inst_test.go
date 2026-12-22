@@ -142,7 +142,7 @@ func TestE2eUserInst5(t *testing.T) {
 		// step 1: each harness found with its own command
 		output, complaints, status := job.Script(ctx, t, "install")
 		if output != "claude: ur install claude\ncodex: ur install codex\n" || status != 1 ||
-			!strings.HasPrefix(complaints, "ur: No terminal for the checklist: name the harnesses, or use --all --yes.") {
+			complaints != "ur install: No terminal for the checklist: name the harnesses, or use --all --yes.\n" {
 			t.Fatalf("ur install with no terminal exited %d and said %q, %q", status, output, complaints)
 		}
 		job.CheckNothingWritten(t, before)
@@ -385,7 +385,7 @@ func TestE2eUserInst3(t *testing.T) {
 func TestE2eUserInst6(t *testing.T) {
 	runInst1(t, "INST-6", &computetest.FakeHomeArgs{Harnesses: inst1Harnesses(inst1Claude, inst1Codex, inst1Grok)}, nativeInst1Ur(t), func(ctx context.Context, t testing.TB, world *inst1World) {
 		laptop := world.Laptop
-		whole := "{\n  \"version\": 1,\n  \"hooks\": {\n    \"stop\": [\n      {\n        \"command\": \"/opt/chime/done\"\n      }\n    ],\n    \"beforeSubmitPrompt\": [\n      {\n        \"timeout\": 5,\n        \"command\": \"/opt/chime/start\"\n      }\n    ]\n  }\n}\n"
+		whole := "{\n  \"version\": 1,\n  \"hooks\": {\n    \"stop\": [\n      {\n        \"command\": \"/bin/true done\"\n      }\n    ],\n    \"beforeSubmitPrompt\": [\n      {\n        \"timeout\": 5,\n        \"command\": \"/bin/true start\"\n      }\n    ]\n  }\n}\n"
 		cut := strings.Join(strings.Split(whole, "\n")[:11], "\n") + "\n        \"comm"
 		laptop.Write(t, ".cursor/hooks.json", cut)
 
@@ -404,7 +404,7 @@ func TestE2eUserInst6(t *testing.T) {
 		// step 2: both are set up, grok is named with its fix
 		terminal.Answer("y")
 		result := terminal.Exit(1)
-		if !strings.HasSuffix(result, "2 of 3 set up.\nur: grok failed: "+said+". Fix it, then ur install grok, or run ur doctor.\n") {
+		if !strings.HasSuffix(result, "2 of 3 set up.\nur install: grok failed: "+said+". Fix it, then ur install grok, or run ur doctor.\n") {
 			t.Fatalf("the result reads %q", result)
 		}
 		laptop.CheckSealed(t, inst1Claude, inst1Codex)
@@ -428,7 +428,7 @@ func TestE2eUserInst6(t *testing.T) {
 		}
 		terminal.Interrupt()
 		terminal.Hold(false)
-		if words := terminal.Exit(130); !strings.HasSuffix(words, "ur: interrupted: 1 of 2 set up: claude\n") || strings.Contains(words, "codex set up") {
+		if words := terminal.Exit(130); !strings.HasSuffix(words, "ur install: interrupted: 1 of 2 set up: claude\n") || strings.Contains(words, "codex set up") {
 			t.Fatalf("the interrupted install said %q", words)
 		}
 		laptop.CheckSealed(t, inst1Claude)
@@ -439,17 +439,13 @@ func TestE2eUserInst6(t *testing.T) {
 			}
 		}
 
-		// step 3: codex's hooks are a link into a folder ur may not write, so its write fails after claude's and its own
-		// first file
+		// step 3: the folder codex reads its skills from may not be written, so its write fails after claude's and after its
+		// own settings and hooks
 		laptop.Uninstall(ctx, t, inst1Claude)
-		laptop.Write(t, "dotfiles/codex/hooks.json", "{}\n")
-		if err := os.Remove(laptop.Path(".codex/hooks.json")); err != nil && !os.IsNotExist(err) {
+		locked := laptop.Path(".agents/skills")
+		if err := os.MkdirAll(locked, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(laptop.Path("dotfiles/codex/hooks.json"), laptop.Path(".codex/hooks.json")); err != nil {
-			t.Fatal(err)
-		}
-		locked := laptop.Path("dotfiles/codex")
 		if err := os.Chmod(locked, 0o555); err != nil {
 			t.Fatal(err)
 		}
@@ -458,7 +454,7 @@ func TestE2eUserInst6(t *testing.T) {
 		terminal.Await("[y/N] ")
 		terminal.Answer("y")
 		result = terminal.Exit(1)
-		if !strings.Contains(result, "claude set up, sealed ") || strings.Contains(result, "codex set up") || !strings.Contains(result, "1 of 2 set up.\nur: codex failed: ") ||
+		if !strings.Contains(result, "claude set up, sealed ") || strings.Contains(result, "codex set up") || !strings.Contains(result, "1 of 2 set up.\nur install: codex failed: ") ||
 			!strings.HasSuffix(result, ". Fix it, then ur install codex, or run ur doctor.\n") {
 			t.Fatalf("the result of a failed write reads %q", result)
 		}
@@ -469,15 +465,12 @@ func TestE2eUserInst6(t *testing.T) {
 			t.Fatalf("codex does not keep what was written before the failure: %s", held)
 		}
 		disturbed := world.Disturb(t)
+		laptop.Session(ctx, t, inst1Codex, &inst1Script{Trust: true})
 		session := func(name string, harness string, changed bool) {
 			t.Helper()
 			script := world.NewScript(name)
-			if changed {
-				// Codex reads its hooks through the link, which holds none
-				script = world.NewSilentScript(name)
-			}
 			laptop.Session(ctx, t, name, script)
-			if run := world.AwaitSession(ctx, t, harness, script, !changed); slices.Contains(run.Gaps, inst1GapConfigChanged) != changed {
+			if run := world.AwaitRun(ctx, t, harness, script); slices.Contains(run.Gaps, inst1GapConfigChanged) != changed {
 				t.Errorf("%s's run reads as a changed config %t, not %t: %+v", harness, !changed, changed, run)
 			}
 		}
@@ -489,7 +482,6 @@ func TestE2eUserInst6(t *testing.T) {
 		laptop.Install(ctx, t, inst1Codex)
 		laptop.CheckSealed(t, inst1Claude, inst1Codex)
 		laptop.CheckConfig(ctx, t, inst1Codex, false)
-		laptop.Session(ctx, t, inst1Codex, &inst1Script{Trust: true})
 		session(inst1Codex, inst1Codex, false)
 
 		// step 4
@@ -497,7 +489,7 @@ func TestE2eUserInst6(t *testing.T) {
 		laptop.Install(ctx, t, inst1Grok)
 		laptop.CheckSealed(t, inst1Claude, inst1Codex, inst1Grok)
 		laptop.CheckConfig(ctx, t, inst1Grok, false)
-		if held := laptop.Read(t, ".cursor/hooks.json"); !strings.Contains(held, "/opt/chime/done") || !strings.Contains(held, "/opt/chime/start") || !strings.Contains(held, " hook grok") {
+		if held := laptop.Read(t, ".cursor/hooks.json"); !strings.Contains(held, "/bin/true done") || !strings.Contains(held, "/bin/true start") || !strings.Contains(held, " hook grok") {
 			t.Fatalf("grok's hooks do not hold ur's beside Dana's: %s", held)
 		}
 		session(inst1Window, inst1Grok, false)

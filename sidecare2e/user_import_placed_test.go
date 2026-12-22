@@ -188,8 +188,8 @@ func TestE2eUserImp16(t *testing.T) {
 		// 2. the presets hold, and nothing but them does: the network is the one every import has
 		room := world.get(ctx, t, quiet.Name, quiet.Repo, "--harness", "claude")
 		install := room.installed()
-		if want := map[string]string{"DISABLE_TELEMETRY": "1", "DO_NOT_TRACK": "1", "FIXTURE_NO_UPDATE": "1", "FIXTURE_TELEMETRY": "0"}; !maps.Equal(install.Environment, want) || install.Egress != "auto" {
-			t.Fatalf("the import runs with %v on network %s, want %v on auto", install.Environment, install.Egress, want)
+		if want := map[string]string{"DISABLE_TELEMETRY": "1", "DO_NOT_TRACK": "1", "FIXTURE_NO_UPDATE": "1", "FIXTURE_TELEMETRY": "0"}; !maps.Equal(install.Environment, want) || install.Egress != "default" {
+			t.Fatalf("the import runs with %v on network %s, want %v on its default", install.Environment, install.Egress, want)
 		}
 		if output := strings.TrimSpace(room.runTool(ctx, t, tool, words)); output != counted {
 			t.Fatalf("the quiet tool counted %q", output)

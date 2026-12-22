@@ -37,40 +37,33 @@ func TestE2eUserPay3Laptop(t *testing.T) {
 		return newWorld(t)
 	}, processor, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
-		settings := DefaultWorldTeamSettings()
-		settings.Name = "pay3-laptop"
-		settings.OwnerDeviceCount = 1
-		settings.OwnerDeviceSettings = world.configureStripeBuyer
-		settings.Tags = nil
-		settings.SidecarLimits["config_bases_per_min"] = 6000
-		team, err := world.AddTeamNetwork(ctx, settings)
-		if err != nil {
-			t.Fatal(err)
-		}
-		device := team.Owner.Devices()[0]
-		networkId := sidecar.Id(team.NetworkId)
-		computeledger.RegisterComputeSpendableService(settings.Name, computeLedgerStripeBuyer{networkId: networkId})
+		// Dana's two other computers spend in turn, neither past its own day.
+		buyer := world.addNetwork(ctx, "pay3-laptop", 2, world.configureStripeBuyer)
+		networkId := sidecar.Id(buyer.NetworkId)
+		computeledger.RegisterComputeSpendableService("pay3-laptop", computeLedgerStripeBuyer{networkId: networkId})
 		controller.InstallComputeAutoRenew()
 		processor.AdvanceTo(world.clock.Now())
-		doors := newUserPayDoors(ctx, world, binary, clientSettings, team, team.Owner)
+		doors := newUserPayDoors(ctx, world, binary, clientSettings, buyer, userPayOwnerRoot(buyer))
 		defer doors.close()
-		laptop := &userPay3Laptop{userPayDoors: doors, world: world, dana: world.client(device), heard: make(chan struct{}, 1)}
+		laptop := &userPay3Laptop{userPayDoors: doors, world: world, dana: world.client(buyer.Owner()), heard: make(chan struct{}, 1)}
 		listener := doors.app.AddEventListener(userSdkEventListener(laptop.hear))
 		defer listener.Close()
 		restartBroker := func() { world.restartBlock(worldBlockComputeLedger) }
 
 		world.purchase(ctx, laptop.dana, &sidecar.ComputeCheckoutArgs{Credits: 10})
-		enablePay3Meter(ctx, world, team.WorldNetwork, laptop.dana)
+		enablePay3Meter(ctx, world, buyer, laptop.dana)
 		laptop.shows(ctx, sidecar.ComputeAccountStateActive, "on", 0)
-		bot := newUserPayBot(ctx, t, team.WorldNetwork, model)
+		bot := newUserPayBot(ctx, t, buyer, model)
 		agent := bot.agent(ctx, "dana-bot", "compute_balance")
 		defer agent.Close()
 
 		run.at(0, restartBroker)
 		const low = 3 * computeLedgerCredit
 		balance := int64(10 * computeLedgerCredit)
+		spends := 0
 		spendTo := func(goal int64) {
-			world.settleInference(ctx, device, balance-goal)
+			world.settleInference(ctx, buyer.Clients[spends%2], balance-goal)
+			spends++
 			world.book(ctx, networkId, 1)
 			balance = goal
 			runPay3NativeWalletJob(ctx, t, work.ComputeJobSuspend)
@@ -104,7 +97,7 @@ func TestE2eUserPay3Laptop(t *testing.T) {
 
 		run.at(2, restartBroker)
 		processor.AdvanceTo(world.clock.Now().Add(time.Second))
-		world.purchase(ctx, laptop.dana, &sidecar.ComputeCheckoutArgs{Credits: 25})
+		world.purchase(ctx, laptop.dana, &sidecar.ComputeCheckoutArgs{Credits: 10})
 		laptop.shows(ctx, sidecar.ComputeAccountStateActive, "suspended", 3)
 		checkUserPayPrivacy(t, world.World, nil, "Can we still use paid models?", "Not until you add credits.")
 	})

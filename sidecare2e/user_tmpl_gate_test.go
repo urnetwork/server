@@ -6,9 +6,13 @@ package sidecare2e
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"maps"
+	"os"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -25,8 +29,11 @@ on:
 jobs:
   changes:
     runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
     steps:
       - uses: dorny/paths-filter@v3
+        id: filter
         with:
           filters: 'code: [pipeline/**, tests/**]'
   unit-tests:
@@ -49,19 +56,18 @@ jobs:
       - run: cargo nextest run --locked
 `
 
-// A job behind a path filter: skipped, as the forge reports it, where the change names none of its paths.
-func tmpl11Filtered(script computetest.FakeGitCiScript, prefixes ...string) computetest.FakeGitCiScript {
+// The pipeline's path filter, whose output says whether the change names any of its paths: the forge skips by it the job
+// whose if reads it.
+func tmpl11Filter(prefixes ...string) computetest.FakeGitCiScript {
 	return func(ctx context.Context, job *computetest.FakeGitCiJob) (*computetest.FakeGitCiResult, error) {
 		changed, err := job.Changed(ctx)
 		if err != nil {
 			return nil, err
 		}
-		if !slices.ContainsFunc(changed, func(path string) bool {
+		code := slices.ContainsFunc(changed, func(path string) bool {
 			return slices.ContainsFunc(prefixes, func(prefix string) bool { return strings.HasPrefix(path, prefix) })
-		}) {
-			return &computetest.FakeGitCiResult{Conclusion: computetest.FakeGitCiSkipped}, nil
-		}
-		return script(ctx, job)
+		})
+		return &computetest.FakeGitCiResult{Outputs: map[string]string{"code": strconv.FormatBool(code)}}, nil
 	}
 }
 
@@ -99,7 +105,7 @@ func (self *tmplCiWorld) takes(ctx context.Context, pull *computetest.FakeGitPul
 // fails for a job a path filter skipped and for a test that passed on nextest's retry, naming each, and the fast loop
 // shows against its budget.
 func TestE2eUserTmpl11Gate(t *testing.T) {
-	runTmplCi(t, func(ctx context.Context, t testing.TB, world *tmplCiWorld) {
+	runTmplCi(t, "TMPL-11 gate", func(ctx context.Context, t testing.TB, world *tmplCiWorld) {
 		shell := world.shell()
 		pipeline := world.addRepository(ctx, "pipeline", map[string]string{
 			".github/workflows/ci.yml": tmpl11Pipeline,
@@ -109,8 +115,8 @@ func TestE2eUserTmpl11Gate(t *testing.T) {
 			"pipeline/encode.py":       "def encode(words):\n    return \"\\n\".join(words)\n\n\ndef decode(text):\n    return text.split(\"\\n\")\n",
 			"tests/test_encode.py":     "from pipeline.encode import decode, encode\n\n\ndef test_round_trip():\n    assert decode(encode([\"a\", \"b\"])) == [\"a\", \"b\"]\n",
 		}, nil)
-		world.git.ScriptCi(pipeline, "changes", computetest.FakeGitCiAnswer(&computetest.FakeGitCiResult{}))
-		world.git.ScriptCi(pipeline, "unit-tests", tmpl11Filtered(shell, "pipeline/", "tests/"))
+		world.git.ScriptCi(pipeline, "changes", tmpl11Filter("pipeline/", "tests/"))
+		world.git.ScriptCi(pipeline, "unit-tests", shell)
 		world.git.ScriptCi(pipeline, "ur-checks", shell)
 		world.git.ScriptCi(pipeline, "ur-gate", shell)
 
@@ -227,9 +233,135 @@ func TestE2eUserTmpl11Gate(t *testing.T) {
 	})
 }
 
-// TMPL-11 whole. Steps 3 and 4 and the weekly run's two Holds lines need parts the product does not have.
+// The engine's test that waits on a timer, whose line says how it does.
+func tmpl11Timer(name, line string) string {
+	return "#[test]\nfn " + name + "() {" + line + "\n    std::thread::sleep(std::time::Duration::from_millis(5));\n}\n"
+}
+
+// What the worker measures of a finished attempt: both of its jobs, five shuffled runs of each test the attempt was
+// asked about or added, and one run with no cache. withoutCold leaves that last one out.
+func tmpl11Evidence(withoutCold bool) func(context.Context, *tmplWeeklyWorker) (sidecar.ProgramTemplateFinishEvidence, error) {
+	return func(ctx context.Context, worker *tmplWeeklyWorker) (sidecar.ProgramTemplateFinishEvidence, error) {
+		ci := &sidecar.ProgramTemplateCiEvidence{Weekly: true, FastLimit: 10 * time.Minute, Required: []string{"test", "ur-checks"},
+			Conclusions: map[string]string{}, ChangedTests: map[string][5]bool{}}
+		evidence := sidecar.ProgramTemplateFinishEvidence{Ci: ci}
+		for job, words := range map[string][]string{"test": {"cargo", "nextest", "run", "--locked"}, "ur-checks": {"cargo", "nextest", "run", "--profile", "ci", "--locked"}} {
+			_, exit, err := worker.tool(ctx, worker.candidate, "cargo-nextest", nil, words...)
+			if err != nil {
+				return evidence, err
+			}
+			ci.Conclusions[job] = map[bool]string{true: "success", false: "failure"}[exit == 0]
+		}
+		before, err := worker.tests(ctx, worker.base, nil)
+		if err != nil {
+			return evidence, err
+		}
+		for i := range 5 {
+			began := time.Now()
+			results, err := worker.tests(ctx, worker.candidate, map[string]string{"UR_RUN": strconv.Itoa(i + 1)})
+			if err != nil {
+				return evidence, err
+			}
+			ci.FastDurations = append(ci.FastDurations, time.Since(began))
+			for name, passed := range results {
+				if stood, ok := before[name]; !ok || !stood {
+					runs := ci.ChangedTests[name]
+					runs[i] = passed
+					ci.ChangedTests[name] = runs
+				}
+			}
+		}
+		if !withoutCold {
+			cold, err := worker.tests(ctx, worker.candidate, map[string]string{"UR_COLD": "1"})
+			if err != nil {
+				return evidence, err
+			}
+			ci.ColdRun = !slices.Contains(slices.Collect(maps.Values(cold)), false)
+		}
+		// the workflow holds nextest to the lockfile and each action to a commit
+		workflow := worker.candidate[".github/workflows/ci.yml"]
+		uses := regexp.MustCompile(`uses: \S+@(\S*)`).FindAllStringSubmatch(workflow, -1)
+		ci.WorkflowLint = 0 < len(uses) && !slices.ContainsFunc(uses, func(use []string) bool { return !regexp.MustCompile(`^[0-9a-f]{40}$`).MatchString(use[1]) })
+		ci.Frozen = !slices.ContainsFunc(strings.Split(workflow, "\n"), func(line string) bool {
+			return strings.Contains(line, "cargo nextest run") && !strings.Contains(line, "--locked")
+		})
+		ci.PinsVerified = 0 < len(worker.run.tools)
+		for key, file := range worker.run.tools {
+			artifact, err := os.ReadFile(file)
+			if err != nil {
+				return evidence, err
+			}
+			ci.PinsVerified = ci.PinsVerified && sidecar.ProgramSha256(sha256.Sum256(artifact)) == worker.run.host.pins[key]
+		}
+		return evidence, nil
+	}
+}
+
+// TMPL-11's weekly run, as far as it goes in private: Monday finds the engine's test that passes on a retry, refuses to
+// have it deleted, does not trust a new version until it passed five shuffled runs, and finishes only after a run with
+// no cache. Nothing is pushed.
+func TestE2eUserTmpl11Weekly(t *testing.T) {
+	qualification := qualifyUserReview(t, "TMPL-11 weekly", 2)
+	const repository = "acme/engine"
+	files := map[string]string{
+		".github/workflows/ci.yml": strings.ReplaceAll(tmpl11Engine, "checkout@v4", "checkout@11bd71901bbe5b1630ceea73d27597364c9af683"),
+		".config/nextest.toml":     "[profile.default]\nretries = 2\n",
+		"Cargo.toml":               "[package]\nname = \"engine\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+		"Cargo.lock":               "version = 4\n",
+		"src/lib.rs":               "#[test]\nfn parses() {\n    assert_eq!(1 + 1, 2);\n}\n",
+	}
+	withTmplWeeklyWorld(t, "dana-gate-weekly", map[string]map[string]string{"engine": files}, func(ctx context.Context, t testing.TB, world *tmplWeeklyWorld) {
+		installed, _ := world.install(ctx, t, "ci-gate", repository)
+		world.merged(ctx, t, repository, "Fire on time", map[string]string{"src/timer.rs": tmpl11Timer("fires_on_time", " // fails its first 1 tries")})
+		qualification.checkpoint(t, world.World)
+
+		job := world.work(repository, &tmplWeeklyJob{measure: tmpl11Evidence(false), fix: func(attempt int, tree map[string]string) {
+			switch attempt {
+			case 1:
+				delete(tree, "src/timer.rs")
+			case 2:
+				tree["src/timer.rs"] = tmpl11Timer("fires_on_time", " // fails run 4 of 5")
+			case 3:
+				tree["src/timer.rs"] = tmpl11Timer("fires_on_time", "")
+			}
+		}})
+		world.monday(ctx, t, []string{repository}, 1)
+		world.awaitOutcome(ctx, t, installed.Program, sidecar.ProgramScheduleCompleted)
+		requireTmplTold(t, job, []string{"cargo-nextest engine/fires_on_time"},
+			"Refused: your change removes the test engine/fires_on_time. Restore it and fix the finding, or leave it and say why.",
+			"test engine/fires_on_time failed the five shuffled runs")
+		review, changed := world.keptOf(ctx, t, repository, 0)
+		if review.Attempts != 3 || review.Fixed != 1 || review.Left != 0 || !maps.Equal(changed, map[string]string{"src/timer.rs": tmpl11Timer("fires_on_time", "")}) {
+			t.Fatalf("Monday kept %d attempts, %d fixed, %d left and %q", review.Attempts, review.Fixed, review.Left, changed)
+		}
+		if shown := world.laptop.run(t, ctx, "program", "checks", "ci-gate"); !strings.Contains(shown, "Rust/cargo-nextest  findings  1 fixed, 0 left") {
+			t.Fatalf("ur program checks shows:\n%s", shown)
+		}
+		// Dana takes the timer's fix to main herself
+		world.commit(ctx, t, repository, "Take Monday's timer", changed)
+		qualification.checkpoint(t, world.World)
+
+		// next week's flaky test: a version that needs a warm cache, and one nobody ran without a cache, are not done
+		world.merged(ctx, t, repository, "Tick", map[string]string{"src/clock.rs": tmpl11Timer("ticks", " // fails its first 2 tries")})
+		job = world.work(repository, &tmplWeeklyJob{fix: func(attempt int, tree map[string]string) {
+			tree["src/clock.rs"] = tmpl11Timer("ticks", map[int]string{1: " // needs a warm cache"}[attempt])
+		}, measure: func(ctx context.Context, worker *tmplWeeklyWorker) (sidecar.ProgramTemplateFinishEvidence, error) {
+			return tmpl11Evidence(worker.attempt == 2)(ctx, worker)
+		}})
+		world.monday(ctx, t, []string{repository}, 2)
+		requireTmplTold(t, job, []string{"cargo-nextest engine/ticks"}, "missing frozen workflow or cold run evidence", "missing frozen workflow or cold run evidence")
+		if review, changed = world.keptOf(ctx, t, repository, 1); review.Attempts != 3 || review.Fixed != 1 || !maps.Equal(changed, map[string]string{"src/clock.rs": tmpl11Timer("ticks", "")}) {
+			t.Fatalf("the second Monday kept %d attempts, %d fixed and %q", review.Attempts, review.Fixed, changed)
+		}
+		checkUserReviewPrivate(t, world.World, map[string]string{"test": "fires_on_time", "repository": repository})
+		qualification.finish(t)
+	})
+}
+
+// TMPL-11 whole. Steps 3 and 4 need parts the product does not have.
 func TestE2eUserTmpl11(t *testing.T) {
-	t.Skip("not run: TestE2eUserTmpl11Gate holds steps 1 and 2, the empty suite and the Also. Missing in the product: " +
-		"the enclave's worker and host of a template's schedule (sidecar.ProgramTemplateProvider has no implementation, and only cmd_daemon.go calls HostLocalProgramSchedules), " +
-		"so no weekly run; the pull request a run's kept review becomes, with step 3's quarantine; and step 4's count of lost and newly skipped tests in CI with Dana's approval of the reason")
+	t.Skip("not run: TestE2eUserTmpl11Gate holds steps 1 and 2, the empty suite and the Also, and TestE2eUserTmpl11Weekly the weekly run's five shuffled runs, its run with no cache and that no test is deleted. " +
+		"Missing in the product: an implementation of sidecar.ProgramTemplateProvider, so no shipped build installs or runs a template; " +
+		"the \"Changes checks:\" pull request of step 3, since a finished run's result is kept in private and nothing makes a quarantine, an owner or an expiry of it; " +
+		"and step 4's count of lost and newly skipped tests in CI, with Dana's approval of the reason")
 }

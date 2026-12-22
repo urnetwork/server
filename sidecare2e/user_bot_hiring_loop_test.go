@@ -45,6 +45,7 @@ func TestE2eUserBot2ChildLoop(t *testing.T) {
 		network, err := world.AddNetwork(ctx, "dana-child-loop", 1, func(_ string, settings *sidecar.SidecarSettings) {
 			settings.Skill.MaxWakesPerSender = userBot3TalkWakes
 			settings.Skill.WatchPassMinInterval = 50 * time.Millisecond
+			settings.Skill.StatusMinInterval = time.Second
 		})
 		if err != nil {
 			world.FailProgress(t, "enroll Dana's desktop", err, nil)

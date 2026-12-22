@@ -143,7 +143,7 @@ func (self *World) InstallApprovalGate(ctx context.Context, device *sidecart3.T3
 		return nil, fmt.Errorf("%s gates its actions by a follower that stands", device.Name)
 	}
 	client := follower.Client()
-	gate, remove, err := device.Sidecar().InstallApprovalGate(&sidecar.ApprovalGateSources{
+	sources := &sidecar.ApprovalGateSources{
 		Grants: follower.AclEngine(),
 		States: func() (sidecar.ApprovalStates, error) {
 			if follower.Client() != client || client.Fork() != nil {
@@ -151,7 +151,15 @@ func (self *World) InstallApprovalGate(ctx context.Context, device *sidecart3.T3
 			}
 			return sidecar.NewConfigApprovalStates(client.State(), false, follower.AclLocal())
 		},
-	})
+	}
+	if self.settings.AutoApprovals {
+		approver, err := device.Sidecar().SafetyAutoApprover()
+		if err != nil {
+			return nil, fmt.Errorf("%s's classifier: %w", device.Name, err)
+		}
+		sources.Auto = approver
+	}
+	gate, remove, err := device.Sidecar().InstallApprovalGate(sources)
 	if err != nil {
 		return nil, fmt.Errorf("%s's approval gate: %w", device.Name, err)
 	}

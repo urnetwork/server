@@ -207,17 +207,17 @@ func runTier13(ctx context.Context, stripe *computeLedgerStripeFixture, run *tie
 		world.book(ctx, networkId, 1)
 		spent += tier13LongWork
 	}
-	spend := &sidecar.ComputeSpend{}
+	spend := &sidecar.ComputeSpendView{}
 	word, err := ana.Compute().Spend(`{"by":"member"}`)
 	if err != nil || json.Unmarshal([]byte(word), spend) != nil || len(spend.Lines) != 1 || spend.Lines[0].Total.AmountNanoUsd != spent {
 		t.Fatalf("Ana's spend view: %s, %v, want %d in one line", word, err, spent)
 	}
 	byMember := map[sidecar.Id]int64{}
 	for _, row := range spend.Lines[0].Rows {
-		if row.MemberId == nil {
+		if row.Row == nil || row.Row.MemberId == nil {
 			t.Fatalf("Ana's spend view has a call of no member: %s", word)
 		}
-		byMember[*row.MemberId] += row.Total.AmountNanoUsd
+		byMember[*row.Row.MemberId] += row.Row.Total.AmountNanoUsd
 	}
 	if each := directFixtureCharge + int64(tier13LongWork); len(byMember) != 2 || byMember[cleo.member.MemberId] != each || byMember[ben.member.MemberId] != each {
 		t.Fatalf("Ana's spend view splits it %v, want %d each for Cleo and Ben", byMember, each)

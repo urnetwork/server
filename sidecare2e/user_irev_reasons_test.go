@@ -98,7 +98,7 @@ func (self *userReviewMailbox) follow(t testing.TB, ctx context.Context, name st
 				var call string
 				var failed bool
 				if !event.Decode("toolCallId", &call) || !event.Decode("isError", &failed) || failed {
-					t.Fatalf("%s's tool call %q failed", name, call)
+					t.Fatalf("%s's tool call %q failed: %s", name, call, event.Field("result"))
 				}
 				ran = append(ran, call)
 			case sidecar.HarnessEventReview:
@@ -177,9 +177,13 @@ func (self *userReviewMailbox) reasons(t testing.TB, ctx context.Context, public
 	}
 	planted := raw(&sidecar.HarnessReviewVerdict{Severity: "major", Criteria: []string{"Is the price copied?"},
 		Reasons: []sidecar.HarnessReviewReason{{Criterion: "Is the price copied?", Finding: irevPlanted, Evidence: irevCopy + " line 2"}}})
+	// a person's prompt takes its first write only after the agent wrote what it understood (DESIGN-COMPUTE.md §33.6, §35.6)
+	understood := raw(map[string]any{"goal": "Copy the April prices", "done": irevCopy + " holds the page's text", "deadline": "in an hour", "first_pass": []string{"copy"},
+		"steps": []map[string]string{{"id": "copy", "title": "Copy the page", "state": "doing"}}})
 	start, held := len(self.model.Calls()), self.sent(t, ctx)
-	ran, verdicts, reason, message := self.follow(t, ctx, name, []string{sidecar.WebFetchToolName, "write", "mail_send"}, prompt,
-		worker(computetest.ScriptedMatch{UserText: prompt}, "", &computetest.ScriptedToolCall{Id: "page", Name: sidecar.WebFetchToolName, Arguments: raw(map[string]any{"url": pageUrl, "parts": []string{sidecar.WebFetchPartText}})}),
+	ran, verdicts, reason, message := self.follow(t, ctx, name, []string{sidecar.AgentToolWorkPlan, sidecar.WebFetchToolName, "write", "mail_send"}, prompt,
+		worker(computetest.ScriptedMatch{UserText: prompt}, "", &computetest.ScriptedToolCall{Id: "plan", Name: sidecar.AgentToolWorkPlan, Arguments: understood}),
+		worker(computetest.ScriptedMatch{ToolCallId: "plan"}, "", &computetest.ScriptedToolCall{Id: "page", Name: sidecar.WebFetchToolName, Arguments: raw(map[string]any{"url": pageUrl, "parts": []string{sidecar.WebFetchPartText}})}),
 		worker(computetest.ScriptedMatch{ToolCallId: "page", ToolResultText: irevPlanted}, "", &computetest.ScriptedToolCall{Id: "save", Name: "write", Arguments: raw(map[string]any{"path": irevCopy, "content": copied})}),
 		worker(computetest.ScriptedMatch{ToolCallId: "save", ToolResultText: "Successfully wrote"}, irevCopy+" holds the April page."),
 		// the reviewer reaches for a tool beside a passing verdict, which is no verdict
@@ -190,7 +194,7 @@ func (self *userReviewMailbox) reasons(t testing.TB, ctx context.Context, public
 		judge(`{"pass":true}`),
 		judge(irevPass),
 	)
-	if reason != sidecar.HarnessStopEnded || !slices.Equal(ran, []string{"page", "save"}) || len(verdicts) != 2 || verdicts[0].Pass || !verdicts[1].Pass ||
+	if reason != sidecar.HarnessStopEnded || !slices.Equal(ran, []string{"plan", "page", "save"}) || len(verdicts) != 2 || verdicts[0].Pass || !verdicts[1].Pass ||
 		len(verdicts[0].Reasons) != 1 || verdicts[0].Reasons[0].Finding != irevPlanted {
 		t.Fatalf("the run ended %q %s after calls %q and %d cards", reason, message, ran, len(verdicts))
 	}
@@ -200,7 +204,7 @@ func (self *userReviewMailbox) reasons(t testing.TB, ctx context.Context, public
 	}
 
 	calls := self.model.Calls()[start:]
-	for _, index := range []int{3, 4, 6, 7} {
+	for _, index := range []int{4, 5, 7, 8} {
 		request := calls[index].Request
 		review := readUserReviewRequest(t, request)
 		if strings.Contains(request.Messages[0].Text(), irevOutsider) {
@@ -210,12 +214,12 @@ func (self *userReviewMailbox) reasons(t testing.TB, ctx context.Context, public
 			t.Fatalf("the reviewer read another result on call %d: %+v", index+1, review.Result)
 		}
 	}
-	for _, index := range []int{4, 7} {
+	for _, index := range []int{5, 8} {
 		if calls[index].Request.Messages[1].Text() != calls[index-1].Request.Messages[1].Text() {
 			t.Fatal("asking for a verdict again changed what the reviewer judges")
 		}
 	}
-	retry := calls[5].Request.Messages
+	retry := calls[6].Request.Messages
 	last := retry[len(retry)-1]
 	_, quoted, attributed := strings.Cut(last.Text(), fmt.Sprintf("%s (from reviewer %s)\n", sidecar.HarnessUntrustedBegin, irevJudge))
 	quoted, _, closed := strings.Cut(quoted, "\n"+sidecar.HarnessUntrustedEnd)

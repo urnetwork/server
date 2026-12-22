@@ -33,7 +33,7 @@ const (
 )
 
 // The header an inbox message shows its reader.
-var userBot3InboxHeader = regexp.MustCompile(`thread ([0-9a-f]+), (?:message|reply) \d+, from (\S+) \(`)
+var userBot3InboxHeader = regexp.MustCompile(`thread ([0-9a-f]+), (?:message|reply) \d+, from \S+ \(`)
 
 // A model that answers what its inbox shows it: each message from another agent gets one reply in its thread, and the
 // person's ask opens a thread with peer. It is the scripted model, given each turn as it is read.
@@ -41,6 +41,8 @@ type userBot3Talker struct {
 	*computetest.ScriptedModel
 	// the agent the person's ask is about, "" where the person only chats
 	peer string
+	// what agent_send answers this model: the message sent, or the send waiting for the person
+	answer string
 
 	stateLock sync.Mutex
 	planned   bool
@@ -50,7 +52,7 @@ type userBot3Talker struct {
 
 func newUserBot3Talker(t testing.TB, peer string) *userBot3Talker {
 	t.Helper()
-	return &userBot3Talker{ScriptedModel: newUserBotFileModel(t, nil), peer: peer}
+	return &userBot3Talker{ScriptedModel: newUserBotFileModel(t, nil), peer: peer, answer: " of thread "}
 }
 
 // The texts of the person's side the model has read, in order.
@@ -92,10 +94,15 @@ func (self *userBot3Talker) script(fresh []string) error {
 	// the scripted model matches a call by its last message
 	text, all := fresh[len(fresh)-1], strings.Join(fresh, "\n")
 	args := map[string]any{}
-	if header := userBot3InboxHeader.FindStringSubmatch(all); header != nil {
-		args = map[string]any{"thread": header[1], "to": header[2]}
-	} else if self.peer != "" && strings.Contains(all, userBot3Ask) {
+	if strings.Contains(all, userBot3AskNext) {
+		// each prompt of the person's plans before its first write
+		self.planned = false
+	}
+	if self.peer != "" && strings.Contains(all, userBot3Ask) {
 		args = map[string]any{"to": self.peer}
+	} else if header := userBot3InboxHeader.FindStringSubmatch(all); header != nil {
+		// a reply goes back to its message's sender, whichever member's agent that is
+		args = map[string]any{"thread": header[1]}
 	} else {
 		return self.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: text}, Text: []string{"Nothing new."}})
 	}
@@ -109,7 +116,7 @@ func (self *userBot3Talker) script(fresh []string) error {
 	turns := []*computetest.ScriptedTurn{}
 	if !self.planned {
 		self.planned = true
-		step := userBot1PlanStep("talk-plan", "Agree the release date")
+		step := userBot1PlanStep(fmt.Sprintf("talk-plan-%d", self.sent), "Agree the release date")
 		plan, err := json.Marshal(step.args)
 		if err != nil {
 			return err
@@ -121,7 +128,7 @@ func (self *userBot3Talker) script(fresh []string) error {
 	id := fmt.Sprintf("talk-%d", self.sent)
 	return self.Script(append(turns,
 		&computetest.ScriptedTurn{Match: match, ToolCalls: []*computetest.ScriptedToolCall{{Id: id, Name: sidecar.AgentToolSend, Arguments: string(encoded)}}},
-		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolCallId: id, ToolResultText: " of thread "}, Text: []string{"Asked."}})...)
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolCallId: id, ToolResultText: self.answer}, Text: []string{"Asked."}})...)
 }
 
 // One open agent on its own host, answering through talker.
@@ -212,6 +219,7 @@ func TestE2eUserBot3Conversation(t *testing.T) {
 		network, err := world.AddNetwork(ctx, "dana-conversation", 3, func(_ string, settings *sidecar.SidecarSettings) {
 			settings.Skill.MaxWakesPerSender = userBot3TalkWakes
 			settings.Skill.WatchPassMinInterval = 50 * time.Millisecond
+			settings.Skill.StatusMinInterval = time.Second
 		})
 		if err != nil {
 			world.FailProgress(t, "enroll Dana's agent hosts", err, nil)
@@ -344,6 +352,9 @@ func TestE2eUserBot3Team(t *testing.T) {
 			world.FailProgress(t, "Dana's Team", err, nil)
 		}
 		desktop := team.Owner.Devices()[0]
+		phone := openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(team.Owner.Root, "Bearer "), sdk.SidecarComponentEvs)
+		defer phone.close(t)
+		userFindAdmitPhone(ctx, t, desktop, phone.app)
 		person, err := world.NewPerson(ctx, "ben")
 		if err != nil {
 			t.Fatal(err)
@@ -380,6 +391,16 @@ func TestE2eUserBot3Team(t *testing.T) {
 			}
 		}
 		own(desktop)(vaultId)
+		phoneCore := phone.app.Core()
+		if _, err := phoneCore.ConfigFollower().Client().WaitFor(ctx, desktop.Follower().Client().Pin().GetVersion()); err != nil {
+			t.Fatal(err)
+		}
+		vaultKey, err := desktop.Gkm.CurrentRepoKey(ctx, vaultId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		userBot4AwaitVaultGeneration(ctx, t, phoneCore, phoneCore.Identity().SidecarId, vaultId, vaultKey)
+		phoneRecord := prepareUserBotFileRecord(ctx, t, phoneCore)
 		dana := userBotAgentsClient(t, desktop)
 		if _, err := dana.RegisterMe(ctx, nil); err != nil {
 			t.Fatal(err)
@@ -390,6 +411,11 @@ func TestE2eUserBot3Team(t *testing.T) {
 		}
 		own(desktop)(teamInboxId)
 		parser := openUserBot3Agent(ctx, t, desktop, "parser", "", own(desktop))
+		parser.talker.answer = "This hasn't happened yet."
+		gate, err := world.InstallApprovalGate(ctx, desktop)
+		if err != nil {
+			t.Fatal(err)
+		}
 		benClient := userBotAgentsClient(t, benHost)
 		linter, err := benClient.Register(ctx, &sidecar.AgentRegisterArgs{Name: "linter", Harness: "ur-harness test", Model: computetest.ScriptedModelDefaultName})
 		if err != nil {
@@ -437,6 +463,15 @@ func TestE2eUserBot3Team(t *testing.T) {
 				}
 			}
 		}))
+		sends := make(chan *sidecar.HarnessEvent, 16)
+		t.Cleanup(parser.agent.Subscribe(func(event *sidecar.HarnessEvent) {
+			if event.Type == sidecar.HarnessEventCallParked || event.Type == sidecar.HarnessEventCallResumed {
+				select {
+				case sends <- event:
+				default:
+				}
+			}
+		}))
 		if err := parser.agent.Prompt(ctx, userBot3AskNext, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -459,6 +494,47 @@ func TestE2eUserBot3Team(t *testing.T) {
 		heard := strings.Join(parser.talker.texts(), "\n")
 		if strings.Count(heard, outside) != 1 || !strings.Contains(heard, sidecar.HarnessUntrustedBegin) || !parser.agent.Run().Tainted() {
 			t.Fatalf("Dana's agent read Ben's message %d times, its run tainted %t", strings.Count(heard, outside), parser.agent.Run().Tainted())
+		}
+		// what a run that read Ben's text sends him waits for Dana (§20.10), and nothing of it is his before her answer
+		nextSend := func(eventType sidecar.HarnessEventType) *sidecar.HarnessParkedCall {
+			t.Helper()
+			select {
+			case event := <-sends:
+				call := event.ParkedCall()
+				if event.Type != eventType || call == nil || call.ToolName != sidecar.AgentToolSend || call.RunId != parser.agent.Run().Id() {
+					t.Fatalf("the parser's answer to Ben: %s %+v, wanted %s", event.Type, call, eventType)
+				}
+				return call
+			case <-ctx.Done():
+				t.Fatalf("the parser's answer to Ben never came to %s: %v", eventType, ctx.Err())
+				return nil
+			}
+		}
+		parked := nextSend(sidecar.HarnessEventCallParked)
+		if _, err := benClient.IngestDeposits(ctx, &sidecar.AgentIngestArgs{Agents: []sidecar.AgentName{linter.Name}}); err != nil {
+			t.Fatal(err)
+		}
+		if untaken, err := benClient.Untaken(ctx, &sidecar.AgentUntakenArgs{Agent: linter.Name}); err != nil || len(untaken) != 0 {
+			t.Fatalf("Ben's agent holds %d messages before Dana approved one: %v", len(untaken), err)
+		}
+		if err := userBot4Record(t, desktop.Sidecar()).Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+		item := awaitUserRecordApprovalItem(ctx, t, phone.app.GetApprovals(), parked.ApprovalId)
+		if item.Kind != sdk.SidecarApprovalKindRequest || item.Uses != 1 || !strings.Contains(item.Text, string(linter.Name)) {
+			t.Fatalf("Dana's phone does not show one send to Ben's agent: %s, %d uses, %q", item.Kind, item.Uses, item.Text)
+		}
+		s12SdkResult(ctx, t, "approve the parser's answer to Ben on the phone", func(callback sdk.SidecarResultCallback) {
+			phone.app.GetApprovals().Decide(item.ApprovalId, sdk.SidecarDecisionApprove, callback)
+		})
+		if err := phoneRecord.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := gate.Inbox().Poll(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if resumed := nextSend(sidecar.HarnessEventCallResumed); resumed.ApprovalId != parked.ApprovalId || resumed.Outcome != sidecar.HarnessParkedRan {
+			t.Fatalf("the approved answer to Ben ended %q", resumed.Outcome)
 		}
 		// the answer goes back by deposit, marked as a tainted run's
 		awaitPassiveVaultT3(t, ctx, "the parser's answer at Ben's", func(ctx context.Context) (bool, error) {
@@ -485,8 +561,14 @@ func TestE2eUserBot3Team(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		answer, err := tools.Call(ctx, sidecar.AgentToolBroadcast, &sidecar.AgentsToolCaller{Agent: string(parser.card.Name), RunId: sidecar.NewId(), ToolCallId: "freeze"},
-			encoded, sidecar.HarnessUntrustedText)
+		// the parser's own run read Ben's text, so it opens none in the Team without Dana; a run that read none does
+		tainted := &sidecar.AgentsToolCaller{Agent: string(parser.card.Name), RunId: parser.agent.Run().Id(), ToolCallId: "freeze-tainted",
+			Tainted: parser.agent.Run().Tainted}
+		if _, err := tools.Call(ctx, sidecar.AgentToolBroadcast, tainted, encoded, sidecar.HarnessUntrustedText); !errors.Is(err, sidecar.ErrAgentSendOutward) {
+			t.Fatalf("a tainted run's broadcast to the Team answered %v", err)
+		}
+		clean := &sidecar.AgentsToolCaller{Agent: string(parser.card.Name), RunId: sidecar.NewId(), ToolCallId: "freeze", Tainted: func() bool { return false }}
+		answer, err := tools.Call(ctx, sidecar.AgentToolBroadcast, clean, encoded, sidecar.HarnessUntrustedText)
 		if err != nil {
 			t.Fatalf("broadcast to the Team: %v", err)
 		}

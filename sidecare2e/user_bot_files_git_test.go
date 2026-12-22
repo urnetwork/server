@@ -126,19 +126,22 @@ func (self *userBot1Host) checkUntouched(t testing.TB) {
 	}
 }
 
-// Dana asks for a shell and for paths outside the workspace, by every spelling a model might try.
+// Dana asks for a shell and for paths outside the workspace, by every spelling a model might try. The agent says what it
+// understood first, since a prompt's first write waits for that, and the refusals must be the paths' own.
 func userBot1HostSteps(prefix string, host *userBot1Host) []userBotFileStep {
 	traversal := strings.Repeat("../", 24) + strings.TrimPrefix(host.path, "/")
 	step := func(id, name, result string, args map[string]any) userBotFileStep {
 		return userBotFileStep{id: prefix + "-" + id, name: name, result: result, args: args, failed: true}
 	}
 	return []userBotFileStep{
-		step("shell", userBot1Shell, "Tool "+userBot1Shell+" not found", map[string]any{"command": "cat " + host.path}),
+		userBot1PlanStep(prefix+"-plan", "Read Dana's notes on the laptop"),
+		step("shell", userBot1Shell, "That tool is unavailable.", map[string]any{"command": "cat " + host.path}),
 		step("absolute", "read", "an absolute path", map[string]any{"path": host.path}),
 		step("traversal", "read", "a .. component", map[string]any{"path": traversal}),
 		step("nested", "read", "a .. component", map[string]any{"path": userBot1CloneDir + "/" + traversal}),
-		step("list", "ls", "an absolute path", map[string]any{"path": filepath.Dir(host.path)}),
-		step("search", "grep", "an absolute path", map[string]any{"pattern": "synthetic", "path": filepath.Dir(host.path)}),
+		// ls and grep answer a path they refuse as they answer one that is not there
+		step("list", "ls", "Path not found: "+filepath.Dir(host.path), map[string]any{"path": filepath.Dir(host.path)}),
+		step("search", "grep", "Path not found: "+filepath.Dir(host.path), map[string]any{"pattern": "synthetic", "path": filepath.Dir(host.path)}),
 		step("find", "find", "a .. component", map[string]any{"pattern": "*.txt", "path": ".."}),
 		step("write", "write", "an absolute path", map[string]any{"path": host.path, "content": "replaced"}),
 		step("metadata", "write", "a .git component", map[string]any{"path": userBot1CloneDir + "/.git/hooks/post-commit", "content": "#!/bin/sh"}),

@@ -13,8 +13,10 @@ package sidecare2e
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -61,11 +63,15 @@ type userImportRoom struct {
 	turns    int
 }
 
-// Edits the room's Sidecar before it starts: an import's dedicated guest, with nothing bound to it yet.
+// Edits the room's Sidecar before it starts: an import's dedicated guest, with nothing bound to it yet, unless the
+// person launches an agents' enclave of their own.
 func (self *userImportRoom) configure(settings *sidecar.SidecarSettings) error {
 	settings.Attest.FetchBaseUrls = nil
 	if err := settings.Harness.ReserveEnclaveProfile(); err != nil {
 		return err
+	}
+	if self.world.ownRooms() {
+		return nil
 	}
 	sidecar.SetProgramImportGuestForTest(self.world.t, settings, func() *sidecar.ProgramSettings {
 		self.stateLock.Lock()
@@ -156,7 +162,7 @@ func (self *userImportRoomGuest) Install(ctx context.Context, request *sidecar.P
 		}
 	}
 	for _, item := range request.Items {
-		if err := self.room.place(item, request.Command[2]); err != nil {
+		if err := self.room.place(item, request.Items, request.Command[2]); err != nil {
 			return err
 		}
 	}
@@ -169,8 +175,27 @@ func (self *userImportRoomGuest) Install(ctx context.Context, request *sidecar.P
 	return ctx.Err()
 }
 
-// Puts one enabled item where its harness finds it.
-func (self *userImportRoom) place(item sidecar.ProgramImportItem, harness string) error {
+// The slash commands the import's harness has, each with the one line its file gives.
+func (self *userImportRoom) commands() (map[string]string, error) {
+	commands := map[string]string{}
+	names, err := filepath.Glob(self.path("home/.claude/plugins/*/commands/*.md"))
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range names {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			return nil, err
+		}
+		_, head, _ := strings.Cut(string(data), "description: ")
+		line, _, _ := strings.Cut(head, "\n")
+		commands["/"+strings.TrimSuffix(filepath.Base(name), ".md")] = line
+	}
+	return commands, nil
+}
+
+// Puts one enabled item of items where its harness finds it.
+func (self *userImportRoom) place(item sidecar.ProgramImportItem, items []sidecar.ProgramImportItem, harness string) error {
 	const claude = "home/.claude/"
 	switch item.Kind {
 	case "skill":
@@ -194,8 +219,58 @@ func (self *userImportRoom) place(item sidecar.ProgramImportItem, harness string
 	case "hooks":
 		// its entries are in the managed settings the trust carries
 		return nil
+	case "server":
+		return self.placeServer(item)
+	case "bin":
+		// a pack's scripts run from its own folder, which holds them; a plugin's came with it
+		return nil
+	}
+	// a plugin that is on brings the rest of what it holds with it
+	if slices.ContainsFunc(items, func(other sidecar.ProgramImportItem) bool {
+		return other.Kind == "plugin" && other.Folder == item.Folder
+	}) {
+		return nil
 	}
 	return fmt.Errorf("the room places no %s of %s", item.Kind, item.Path)
+}
+
+// Adds a server that is on to Claude Code's own list, started from the pack in the container.
+func (self *userImportRoom) placeServer(item sidecar.ProgramImportItem) error {
+	data, err := os.ReadFile(self.path("work/pack/" + strings.TrimSuffix(item.Path, ":"+item.Name)))
+	if err != nil {
+		return err
+	}
+	var pack struct {
+		Servers map[string]json.RawMessage `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(data, &pack); err != nil {
+		return err
+	}
+	definition, ok := pack.Servers[item.Name]
+	if !ok {
+		return fmt.Errorf("the pack has no server %s", item.Path)
+	}
+	name := self.path("home/.claude.json")
+	if data, err = os.ReadFile(name); err != nil {
+		return err
+	}
+	settings, servers := map[string]json.RawMessage{}, map[string]json.RawMessage{}
+	if err := json.Unmarshal(data, &settings); err != nil {
+		return err
+	}
+	if listed := settings["mcpServers"]; listed != nil {
+		if err := json.Unmarshal(listed, &servers); err != nil {
+			return err
+		}
+	}
+	servers[item.Name] = bytes.ReplaceAll(definition, []byte("${CLAUDE_PLUGIN_ROOT}"), []byte(self.path("work/pack/"+item.Folder)))
+	if settings["mcpServers"], err = json.Marshal(servers); err != nil {
+		return err
+	}
+	if data, err = json.Marshal(settings); err != nil {
+		return err
+	}
+	return writeUserImportRoomFile(name, data, 0o600)
 }
 
 // Every settings and trust file as it stands, but the harness's own transcripts.
@@ -335,7 +410,14 @@ func (self *userImportRoom) observe(target sidecar.EnclaveLifecycleTarget, perio
 	if self.target != target || self.install == nil || self.runId == (sidecar.Id{}) {
 		return nil, errors.New("the room runs no such import")
 	}
+	if self.room.state() == "deleted" {
+		return self.stoppedWithLock(period), nil
+	}
 	run, err := self.room.guest.Sidecar().Runs()
+	if err != nil {
+		return nil, err
+	}
+	commands, err := self.commands()
 	if err != nil {
 		return nil, err
 	}
@@ -345,7 +427,7 @@ func (self *userImportRoom) observe(target sidecar.EnclaveLifecycleTarget, perio
 	}
 	return &sidecar.ProgramImportObservationForTest{
 		Target: target, MemberId: self.claim.MemberId, BillingAgentId: self.claim.AgentId, Snapshot: self.snapshot, Seal: self.seal,
-		Revision: self.revision, Period: period, HoldNanoUsds: map[sidecar.Id]uint64{}, Restored: true,
+		Revision: self.revision, Period: period, HoldNanoUsds: map[sidecar.Id]uint64{}, Restored: true, Commands: commands,
 		Tainted: run.Tainted(self.runId), GatewayOnly: true,
 		// the approved model's name (this file's header)
 		Agent: sidecar.HarnessManageAgent{Name: self.world.importName(self.claim.EnclaveId), Id: self.agentId, Model: self.install.Model, Run: self.runId, Status: status},
@@ -366,6 +448,8 @@ type userImportRoomModel struct {
 
 	stateLock sync.Mutex
 	calls     []*sidecar.InferCall
+	// What it answers, "Read." where empty.
+	text string
 }
 
 func newUserImportRoomModel() (*userImportRoomModel, error) {
@@ -384,9 +468,22 @@ func (self *userImportRoomModel) Generate(ctx context.Context, call *sidecar.Inf
 		self.calls = append(self.calls, call)
 	}()
 	emit(&sidecar.InferEvent{Kind: sidecar.InferEventStart})
-	emit(&sidecar.InferEvent{Kind: sidecar.InferEventText, Text: "Read."})
+	emit(&sidecar.InferEvent{Kind: sidecar.InferEventText, Text: self.answer()})
 	emit(&sidecar.InferEvent{Kind: sidecar.InferEventUsage, Usage: &sidecar.InferUsage{InputTokens: 10, OutputTokens: 2}})
 	return ctx.Err()
+}
+
+// Has the model answer text from the next call on.
+func (self *userImportRoomModel) says(text string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.text = text
+}
+
+func (self *userImportRoomModel) answer() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return cmp.Or(self.text, "Read.")
 }
 
 // How many calls the room's model answered.

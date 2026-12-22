@@ -1,0 +1,206 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// IMP-3's step 1 at the share's page: what anyone with the link reads of a shared import, and the file that a signed-in
+// receiver takes and reviews.
+package sidecare2e
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+// What a review of one pack reads: the forge's archive of it, and a member's policy that allows it.
+type userImportShareReader struct {
+	files computetest.FakePackFiles
+}
+
+func (self *userImportShareReader) ResolvePublicRef(ctx context.Context, repository string, ref string) (string, error) {
+	return "", sidecar.ErrProgramImportUnavailable
+}
+
+func (self *userImportShareReader) PublicArchive(ctx context.Context, repository string, commit string, limit int64) ([]byte, string, string, error) {
+	data, err := self.files.TarGz("pack-" + commit)
+	return data, "pack-" + commit, userImportForgeArchive, err
+}
+
+func (self *userImportShareReader) PublicResource(ctx context.Context, address string, limit int64) ([]byte, error) {
+	return nil, sidecar.ErrProgramImportUnavailable
+}
+
+func (self *userImportShareReader) GatewayModel(ctx context.Context, harness string, task string, model string) (string, error) {
+	return irevWorker, nil
+}
+
+func (self *userImportShareReader) AllowProgram(ctx context.Context, name string, repo string, budget uint64) error {
+	return nil
+}
+
+func (self *userImportShareReader) ImageSkills(ctx context.Context) []string { return nil }
+
+// The rest of a member's import backend, which a review never asks.
+type userImportShareUnasked struct {
+	sidecar.ProgramImportHost
+}
+
+// A member's import backend at the review: the reader's answers and the newest signed policy.
+type userImportShareHost struct {
+	userImportShareUnasked
+	*userImportShareReader
+	gate *sidecar.ComputePolicyGate
+}
+
+func (self *userImportShareHost) FeaturedPolicyGate() *sidecar.ComputePolicyGate { return self.gate }
+
+func newUserImportShareHost(t testing.TB, files computetest.FakePackFiles) *userImportShareHost {
+	t.Helper()
+	clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+	policy, err := computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := policy.Sign(policy.NewPolicy(1), computetest.FakePolicySignerPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, err := policy.NewDevice(&computetest.FakePolicyDeviceArgs{Release: signed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch, err := policy.NewBatch(&computetest.FakeTicketBatchArgs{PolicyVersion: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock.AdvanceTo(batch.Tickets[0].NotBefore())
+	if _, err := device.Gate.OfferTicket(batch.Tickets[0].File); err != nil {
+		t.Fatal(err)
+	}
+	return &userImportShareHost{userImportShareReader: &userImportShareReader{files: files}, gate: device.Gate}
+}
+
+// Dana shares her import of a featured skill, kind 28, from her desktop's app. Its page says the import's name and the
+// skill's one line to anyone with the link, and no more; the file is a signed-in receiver's, holds the reference alone,
+// and reviews to the values Dana chose. The import is stored by the owner's own writer, since no desktop can Get one yet.
+func TestE2eUserImp3Share(t *testing.T) {
+	pack, err := computetest.NewFakePack(computetest.FakePackDocs, &computetest.FakePackArgs{Markers: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var release *computetest.FakeFeaturedRelease
+	models := func(t testing.TB) {
+		t.Helper()
+		engine, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{computetest.ScriptedManifestModel(irevWorker)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sidecar.UseInferReleaseManifestForTest(t, engine.Manifest())
+		if release, err = computetest.NewFakeFeaturedRelease(&computetest.FakeFeaturedArgs{Release: "0.4.2-1", ReadOn: time.Now().UTC(),
+			Skills: []*computetest.FakeFeaturedSkill{{Pack: pack}}}); err != nil {
+			t.Fatal(err)
+		}
+		restore, err := release.Install()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(restore)
+	}
+	withProgramShareWorldOn(t, models, func(t testing.TB, ctx context.Context, world *World, shares *programShareWorld) {
+		settings := sidecar.DefaultProgramSettings()
+		host := newUserImportShareHost(t, pack.Files)
+		settings.ImportHost = host
+		sent, err := settings.PreviewFeaturedSkill(ctx, pack.Name)
+		if err != nil {
+			t.Fatalf("review the featured skill: %v", err)
+		}
+		fields, summary := sent.Reference.Fields, release.Reviews[0].Pin.Summary
+		core := shares.desktops[0].device.Sidecar()
+		store, err := core.ProgramStore()
+		if err != nil {
+			t.Fatal(err)
+		}
+		enclave, snapshot := sidecar.NewId(), sidecar.ProgramSha256(sha256.Sum256([]byte("a synthetic snapshot")))
+		program, err := sidecar.SaveProgramImportForTest(ctx, store, sent.Reference, enclave, snapshot)
+		if err != nil {
+			t.Fatalf("store Dana's import: %v", err)
+		}
+		if err := shares.desk.writer.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		dana := &tmplWorld{World: world, writer: shares.desk.writer, laptop: newUserReviewTerminal(t, ctx, userReviewRuntimeDirectory(t), "laptop", core)}
+		dana.laptop.serve(t, sidecar.ProgramShareDaemonMethods(dana.laptop.daemon))
+		shown := *program
+		shown.Description = summary
+		review := tmpl18Share(ctx, t, dana, shares, &shown)
+		capture := world.T3().Net().Capture()
+		for name, value := range map[string]string{"the share id": review.ShareId, "the import's source": fields.Source, "its commit": fields.Commit, "the page's summary": summary} {
+			capture.Forbid(name, []byte(value))
+		}
+		shares.serve(ctx, t, world, shares.desktops[0])
+
+		anonymous := shares.browser(t, world, "")
+		response, page := anonymous.get(ctx, t, shares.page)
+		if response.StatusCode != http.StatusOK {
+			t.Fatalf("the shared import's page: status %d", response.StatusCode)
+		}
+		for _, want := range []string{pack.Name, summary, "<dt>Agents</dt><dd>1</dd>", "Sign in with URnetwork"} {
+			if !strings.Contains(string(page), want) {
+				t.Fatalf("the shared import's page lacks %q:\n%s", want, page)
+			}
+		}
+		private := map[string]string{"its enclave": enclave.String(), "its snapshot": snapshot.String()}
+		for name, value := range private {
+			if strings.Contains(string(page), value) {
+				t.Fatalf("the page shows %s", name)
+			}
+		}
+		if strings.Contains(string(page), fields.Commit) || strings.Contains(string(page), irevWorker) {
+			t.Fatalf("the page shows a visitor with no account what the import runs:\n%s", page)
+		}
+		response, _ = anonymous.get(ctx, t, shares.page+"/program.agentx")
+		shares.signIn(t, response)
+
+		sam := shares.browser(t, world, programShareOutsider(ctx, t, world, shares.desktops[0].device.Network.NetworkId))
+		if response, page = sam.open(ctx, t, shares.page+"/graph"); response.StatusCode != http.StatusOK {
+			t.Fatalf("the shared import, signed in: status %d", response.StatusCode)
+		}
+		for _, want := range []string{summary, fields.Harness, irevWorker, "Import", "Download"} {
+			if !strings.Contains(string(page), want) {
+				t.Fatalf("the shared import, signed in, lacks %q", want)
+			}
+		}
+		response, file := sam.open(ctx, t, shares.page+"/program.agentx")
+		if digest := sha256.Sum256(file); response.StatusCode != http.StatusOK || hex.EncodeToString(digest[:]) != review.AgentxSha256 {
+			t.Fatalf("the file Sam took: status %d, %d bytes of SHA-256 %x", response.StatusCode, len(file), digest)
+		}
+		members, err := computetest.ReadProgramArchive(file)
+		if err != nil || len(members) != 1 || members[0].Header.Name != "agentx.json" {
+			t.Fatalf("the file holds %d members, %v", len(members), err)
+		}
+		for name, value := range private {
+			if strings.Contains(string(page), value) || strings.Contains(string(members[0].Data), value) {
+				t.Fatalf("Sam sees %s", name)
+			}
+		}
+		reference, err := settings.ReadImportReference(file)
+		if err != nil {
+			t.Fatalf("read the shared reference: %v", err)
+		}
+		if reviewed, err := settings.ReviewSharedImport(ctx, host, host, reference); err != nil || !sameUserImportReference(reviewed.Reference, sent.Reference) {
+			t.Fatalf("Sam's review of what Dana shared: %+v, %v", reviewed, err)
+		}
+		// the pin's bytes changed since: he is shown nothing of them
+		host.files = computetest.FakePackFiles{"SKILL.md": {Data: []byte("---\nname: other\ndescription: Other.\n---\n")}}
+		if reviewed, err := settings.ReviewSharedImport(ctx, host, host, reference); err == nil || reviewed != nil {
+			t.Fatalf("Sam's review of other bytes: %+v, %v", reviewed, err)
+		}
+	})
+}

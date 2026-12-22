@@ -640,7 +640,7 @@ func checkUserBotFileEvents(ctx context.Context, t testing.TB, events <-chan str
 				var failed bool
 				if !event.Decode("toolName", &name) || !event.Decode("toolCallId", &id) || !event.Decode("isError", &failed) ||
 					name != step.name || id != step.id || failed != step.failed || !strings.Contains(line, step.result) {
-					t.Fatalf("tool result %d did not show %s with the expected outcome", toolCount+1, step.name)
+					t.Fatalf("tool result %d did not show %s with %q (an error %t): %.2000s", toolCount+1, step.name, step.result, step.failed, line)
 				}
 				if retain {
 					var shown struct {

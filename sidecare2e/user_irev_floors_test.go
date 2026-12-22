@@ -149,6 +149,8 @@ func runUserReviewFloors(t *testing.T, directory string, qualification *userRevi
 		core := dana.device.Sidecar()
 		path := &userReviewTeeChecks{core: core, first: backend(first, worker(), worker()), second: backend(newUserModelTeePath(t, ctx, world.clock), worker(), judge)}
 		userReviewDevice(t, ctx, world, core, companies, path)
+		// a session's claim and journal are the device's own signed writes
+		prepareUserBotFileRecord(ctx, t, core)
 		desk := newUserReviewTerminal(t, ctx, directory, "dana", core)
 
 		// the plan's model is one she can pick, and its company's line is in her disclosures

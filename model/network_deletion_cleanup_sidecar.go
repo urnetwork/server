@@ -92,6 +92,8 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "mail_network", linked: server.SidecarMg7Linked, end: deletedNetworkSidecarGone},
 	{table: "mail_direct_mx", linked: server.SidecarMg7Linked, end: deletedNetworkSidecarGone},
 	{table: "mail_dns_check", linked: server.SidecarMailDnsLinked, end: deletedNetworkSidecarGone},
+	// a check's history cascades with its check, after a live hold has copied it (QD-2243)
+	{table: "mail_dns_observation", linked: server.SidecarMailObservationLinked, end: deletedNetworkSidecarGone},
 	{table: "smtp_dmarc_source", linked: server.SidecarMailDnsLinked, end: deletedNetworkSidecarGone},
 	{table: "network_dns_zone", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarGone},
 	{table: "network_dns_record", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarGone},
@@ -165,6 +167,9 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	// scheduled) deletes an incarnation 90 days after its removal, and its events with it. The deletion does not yet
 	// retire a deleted network's enclaves (ENC-M14-24), so until it does their rows wait for that removal
 	{table: "compute_enclave", linked: server.SidecarMgC3Linked, end: deletedNetworkSidecarRetained},
+	// which of them is the network's MCP enclave (DESIGN-MCP.md §51.7): its broker removes the row with the enclave,
+	// so it waits for the same removal
+	{table: "compute_mcp_enclave", linked: server.SidecarMgC3Linked, end: deletedNetworkSidecarRetained},
 	// a reserve 400 days (compute-4 as entry 23 of DESIGN-SECOND-PASS.md amends it, §48.17): an enclave's months and a
 	// network's storage retention, each with what it drew and returned; the closure returns what an open one has yet to
 	// pay for to the balance it refunds from (§9.12), and the reserve's prune at 400 days is its tracks' to build
@@ -224,6 +229,14 @@ var deletedNetworkHeldTables = map[string]bool{
 // column of each but compute_auto_renew's store_ref (sidecarmodel.ComputeDeleteNetworkTables): none holds a
 // credential, and an ACME account's key is never the server's (cert-1).
 func deletedNetworkSidecarHoldTables() []*holdDeletionTable {
+	customHostColumns := []string{
+		"host", "root", "network_id", "owner", "state", "caa_mode", "effective_caa_chain_ok", "map_version",
+		"ready_time", "create_time",
+	}
+	if server.SidecarMailPolicyLinked() {
+		// the reserved policy host's MX names and departure (QD-2239)
+		customHostColumns = append(customHostColumns, "mail_policy_mx", "mail_policy_departure")
+	}
 	tables := []*holdDeletionTable{
 		{
 			table:     "mail_dns_check",
@@ -234,6 +247,12 @@ func deletedNetworkSidecarHoldTables() []*holdDeletionTable {
 				"grace_until", "cache_seconds", "depart_time", "repair_kind", "repair_pass",
 			},
 			linked: server.SidecarMailDnsLinked,
+		},
+		{
+			table:     "mail_dns_observation",
+			keyColumn: "network_id",
+			columns:   []string{"network_id", "domain", "owner", "rrtype", "checked_at", "result"},
+			linked:    server.SidecarMailObservationLinked,
 		},
 		{
 			table:     "smtp_dmarc_source",
@@ -253,11 +272,8 @@ func deletedNetworkSidecarHoldTables() []*holdDeletionTable {
 		{
 			table:     "network_dns_custom_host",
 			keyColumn: "network_id",
-			columns: []string{
-				"host", "root", "network_id", "owner", "state", "caa_mode", "effective_caa_chain_ok", "map_version",
-				"ready_time", "create_time",
-			},
-			linked: server.SidecarMg5Linked,
+			columns:   customHostColumns,
+			linked:    server.SidecarMg5Linked,
 		},
 		{
 			table:     "network_tls_account",

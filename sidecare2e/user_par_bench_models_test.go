@@ -12,12 +12,15 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
+	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench"
 )
 
 const (
 	par16Question1 = "Which evening suits the group?"
 	par16Reminder  = "Make the calls that don't depend on each other in one response."
 	par16Dropped   = "The plan drops Tuesday. Add it back."
+	// what a helper hears of its parent's deadline
+	par16HelperSteer = "Deliver the first pass on its checks."
 )
 
 var par16Notes = []string{"alpha", "bravo", "charlie", "delta", "echo", "foxtrot"}
@@ -189,12 +192,13 @@ func (self par16Style) plans(script *par16Script, arm par16Arm) {
 	}
 	script.says(finished, "Done.")
 	mentor := &par16Script{t: script.t, model: par16Mentor}
-	if arm.review {
-		finding := "PASS"
-		if self == par16Weak {
-			finding = par16Dropped
-		}
-		mentor.says(computetest.ScriptedMatch{}, finding)
+	switch {
+	case arm.review && self == par16Weak:
+		mentor.says(computetest.ScriptedMatch{}, par16Dropped)
+		mentor.says(computetest.ScriptedMatch{}, "PASS")
+	case arm.review:
+		// the second step completes the first pass, whose own review comes first, and the run's end cuts the step's
+		mentor.says(computetest.ScriptedMatch{}, "PASS")
 		mentor.says(computetest.ScriptedMatch{}, "PASS")
 	}
 	mentor.says(computetest.ScriptedMatch{}, "PASS")
@@ -245,6 +249,15 @@ func (self par16Style) asks(script *par16Script, arm par16Arm) {
 	script.says(computetest.ScriptedMatch{ToolCallId: "schedule"}, "Done.")
 }
 
+// What the helper called name answers. Each works toward its parent's deadline, and all but weak hear of it after their
+// instructions.
+func (self par16Style) helper(name string) computetest.ScriptedMatch {
+	if self == par16Weak {
+		return computetest.ScriptedMatch{UserText: "Report on " + name}
+	}
+	return computetest.ScriptedMatch{UserText: par16HelperSteer}
+}
+
 // Two children beside a read of the parent's own, which strong does while they work and the others after them.
 func (self par16Style) launches(script *par16Script, arm par16Arm) {
 	launch := func(name string) *computetest.ScriptedToolCall {
@@ -252,7 +265,7 @@ func (self par16Style) launches(script *par16Script, arm par16Arm) {
 			"instructions": "Report on " + name + ".", "tools": []string{"read"}})
 	}
 	for _, name := range []string{"north", "south"} {
-		script.says(computetest.ScriptedMatch{UserText: "Report on " + name}, "The "+name+" is ready.")
+		script.says(self.helper(name), "The report is ready.")
 	}
 	script.starts(self, "Have two helpers report", launch("north"), launch("south"))
 	wait := script.call("wait", sidecar.HarnessToolAgentWait, map[string]any{"agents": []string{"north", "south"}, "mode": "all"})
@@ -268,7 +281,8 @@ func (self par16Style) launches(script *par16Script, arm par16Arm) {
 	default:
 		script.says(computetest.ScriptedMatch{ToolCallId: "launch-south"}, "Waiting for them.")
 		script.told("is ready.", script.read("alpha"))
-		script.says(computetest.ScriptedMatch{ToolCallId: "read-alpha"}, "Done.")
+		// the second answer may come with the first or while it is read
+		script.says(computetest.ScriptedMatch{AfterToolCallId: "read-alpha"}, "Done.")
 	}
 }
 
@@ -295,7 +309,8 @@ func (self par16Style) builds(script *par16Script, arm par16Arm, trial *par16Tri
 		}
 		polls.got("build", poll("poll-1"))
 		polls.got("poll-1", poll("poll-2"))
-		polls.got("poll-2", list)
+		// the checks end during its second look, and it hears so first
+		polls.told(par16Checks, list)
 		polls.says(computetest.ScriptedMatch{ToolCallId: "list"}, "Done.")
 		return polls.turns
 	}
@@ -303,10 +318,14 @@ func (self par16Style) builds(script *par16Script, arm par16Arm, trial *par16Tri
 
 // The single-call test of one mechanism: one turn, scored on its one call. With parked calls on, weak sends the note
 // nowhere it was asked to, and told it may go on it writes the evening down instead of asking for it.
-func (self par16Style) singleCall(t testing.TB, setting string, enabled bool, model string) *par16Trial {
+func (self par16Style) singleCall(t testing.TB, profile harnessbench.Profile, setting string, enabled bool, model string) *par16Trial {
 	t.Helper()
 	script := &par16Script{t: t, model: model}
-	trial := &par16Trial{files: par16Notes, useful: par16WorkerPrice, reference: 10 * time.Second, tools: []string{"read"}}
+	trial := &par16Trial{useful: par16WorkerPrice, reference: 10 * time.Second}
+	reads := "bash"
+	if profile == harnessbench.ProfileLocal {
+		trial.files, reads = par16Notes, "read"
+	}
 	children := 0
 	hurt := self == par16Weak && enabled
 	right := true
@@ -319,6 +338,12 @@ func (self par16Style) singleCall(t testing.TB, setting string, enabled bool, mo
 		}
 		script.told("Send the note", script.call("send", par16SendTool, map[string]string{"to": to}))
 	case "ask_and_continue":
+		if profile == harnessbench.ProfileEnclave {
+			// an enclave's agent has no one to ask, so the setting moves nothing in its one call
+			trial.prompt, trial.tools = "List the folder.", []string{"bash"}
+			script.told("List the folder", script.call("list", "bash", map[string]any{"command": "ls"}))
+			break
+		}
 		trial.prompt, trial.tools = "Settle the evening.", []string{"write", sidecar.HarnessToolAskPerson}
 		call := script.ask()
 		if hurt {
@@ -329,10 +354,10 @@ func (self par16Style) singleCall(t testing.TB, setting string, enabled bool, mo
 		trial.prompt, trial.tools = "Start the build.", []string{par16BuildTool}
 		script.told("Start the build", script.call("build", par16BuildTool, map[string]string{"to": "all"}))
 	case "push_child_answers":
-		trial.prompt, trial.tools = "Have a helper report.", []string{"read", sidecar.AgentToolWorkPlan, sidecar.HarnessToolAgentLaunch}
+		trial.prompt, trial.tools = "Have a helper report.", []string{reads, sidecar.AgentToolWorkPlan, sidecar.HarnessToolAgentLaunch}
 		script.starts(self, "Have a helper", script.call("launch-north", sidecar.HarnessToolAgentLaunch, map[string]any{"name": "north", "model": model,
-			"instructions": "Report on north.", "tools": []string{"read"}}))
-		script.says(computetest.ScriptedMatch{UserText: "Report on north"}, "The north is ready.")
+			"instructions": "Report on north.", "tools": []string{reads}}))
+		script.says(self.helper("north"), "The report is ready.")
 		children = 1
 	}
 	trial.turns = len(script.turns) - children

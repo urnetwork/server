@@ -66,7 +66,7 @@ func (self *userReviewCompanies) install(t testing.TB, world *directComputeWorld
 	lines := []map[string]any{}
 	for _, id := range []string{sidecar.PlanIdGrok, sidecar.PlanIdChatGpt} {
 		name, family := "Grok", "grok"
-		signin := map[string]any{"kind": "device_code", "client_id": self.code.DeviceClientId(), "scopes": []string{"openid", "offline_access", "fixture_plan"}, "referrer": "urnetwork-test"}
+		signin := map[string]any{"kind": "device_code", "client_id": self.code.DeviceClientId(), "scopes": []string{"openid", "profile", "email", "offline_access", "fixture_plan"}, "referrer": "urnetwork-test"}
 		renewal := map[string]any{"kind": "strict", "grace_seconds": 0}
 		if id == sidecar.PlanIdChatGpt {
 			name, family = "ChatGPT", "gpt"
@@ -132,7 +132,8 @@ func publishUserReviewFamilies(t testing.TB, ctx context.Context, world *directC
 		version.Answer.Models = append(version.Answer.Models, &protocol.InferCatalogModel{
 			Provider: provider.Id, Model: row.Model, ProviderModelId: row.ProviderModelId,
 			Kind: protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_TEE, Label: string(provider.Label),
-			Efforts: []string{"off"}, DefaultEffort: "off", ContextWindow: 65536, MaxOutput: 4096, Tools: true, Modalities: []string{"text"},
+			ServingCodeUnmeasured: provider.Label == sidecar.ComputeLabelAp,
+			Efforts:               []string{"off"}, DefaultEffort: "off", ContextWindow: 65536, MaxOutput: 4096, Tools: true, Modalities: []string{"text"},
 			InputNanoUsdPerMillion: 2_125_000_000, OutputNanoUsdPerMillion: 2_621_093_750,
 		})
 	}
@@ -349,7 +350,13 @@ func runUserReviewFamilies(t *testing.T, directory string, qualification *userRe
 			seen[model.Name] = true
 		}
 		if len(seen) != 6 || best == "" {
-			t.Fatalf("eligible fixture models %d", len(seen))
+			var rows []string
+			for _, row := range view.Picker.Rows {
+				if row != nil && row.Worker != nil {
+					rows = append(rows, fmt.Sprintf("%s (%s %q %q %q)", row.Id, row.Worker.Kind, row.Disabled, row.Worker.Unavailable, row.Tag.Status))
+				}
+			}
+			t.Fatalf("the member can choose from %d of the 6 fixture models: %s; remote models: %q", len(seen), strings.Join(rows, ", "), view.RemoteUnavailable)
 		}
 		inspect := func(want, choice string, same bool) {
 			t.Helper()

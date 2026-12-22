@@ -288,7 +288,29 @@ func newUserPlanWorld(t testing.TB, ctx context.Context, world *directComputeWor
 	for _, country := range []string{"us", "ca", "ca", "us"} {
 		self.providers = append(self.providers, self.newExit(country+"-provider", country))
 	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			self.logCompanies(t)
+		}
+	})
 	return self
+}
+
+// What each company was asked and which credentials it took, for a failure. It names a token's login and turn, never the
+// token.
+func (self *userPlanWorld) logCompanies(t testing.TB) {
+	t.Helper()
+	const clock = "15:04:05.000"
+	for _, api := range []*computetest.FakePlanApi{self.companies.chat, self.companies.grok} {
+		for _, request := range api.Requests() {
+			t.Logf("%s %s %s%s from %s", request.At.Format(clock), request.Method, request.Host, request.Path, request.Peer.Addr())
+		}
+	}
+	for _, issuer := range []*computetest.FakePlanIssuer{self.companies.browser, self.companies.code} {
+		for _, shown := range issuer.Oauth().Presentations() {
+			t.Logf("%s %s took the %s of login %s, turn %d: %t %s", shown.At.Format(clock), shown.Endpoint, shown.Kind, shown.GrantId, shown.Generation, shown.Accepted, shown.Error)
+		}
+	}
 }
 
 // An exit with a source address of its own.
@@ -305,6 +327,12 @@ func (self *userPlanWorld) configure(name string, settings *sidecar.SidecarSetti
 	self.configureDirectDevice(name, settings)
 	settings.Plan.SignInOn = true
 	settings.Oauth.Seal.SyncInterval = 2 * time.Second
+	// A list read before a device is online is read again within a case's waits, not a minute later.
+	settings.Infer.RemoteCatalogFailureRetryInterval = time.Second
+	// The models a host recommends are real ones, which no container runs: the scripted one stands in for them.
+	settings.Infer.LocalDefaults = []*sidecar.InferLocalDefault{
+		{Name: userPolicyLocal, DeviceClasses: []sidecar.InferDeviceClass{sidecar.InferDeviceClassDesktop}},
+	}
 }
 
 // One enrolled device with its own address and its own verified policy.
@@ -346,6 +374,8 @@ func (self *userPlanWorld) installCore(t testing.TB, ctx context.Context, name s
 	infer, err := sidecar.NewEnrolledDirectInferForTest(&sidecar.EnrolledDirectInferTestArgs{
 		Device: core, Policy: policy.Gate, PolicyStore: policy.Store, BrokerHttp: self.apiClient(),
 		ProviderRoots: self.provider.RootCAs(), Marks: directFixtureMarks{device: core},
+		// as a device's own daemon does, or every paid call's hold would stay open
+		SettleAtBroker: true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -481,8 +511,12 @@ func (self *userPlanDevice) terminal(t testing.TB, ctx context.Context, executab
 // The device's app: the SDK over its own daemon.
 func (self *userPlanDevice) app(t testing.TB, ctx context.Context) *sdk.Sidecar {
 	t.Helper()
+	// The daemon knows its network, so it can tell the person's own act from a harness's.
+	hosted := func() []sidecar.DaemonNetwork {
+		return []sidecar.DaemonNetwork{{NetworkId: self.Sidecar().Identity().NetworkId, Sidecar: self.Sidecar()}}
+	}
 	return net6SdkApp(t, ctx, self.Sidecar(), slices.Concat(userPlanMethods(ctx),
-		sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), sidecar.HarnessDaemonMethods()))
+		sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), sidecar.HarnessDaemonMethods(hosted)))
 }
 
 // Signs a changed policy and has every device verify it, as a publish does.
@@ -664,6 +698,15 @@ func userPlanShown(t testing.TB, pattern *regexp.Regexp, shown string) string {
 	return match[1]
 }
 
+// A person's plans as a failure prints them.
+func userPlanText(views []*sidecar.PlanView) string {
+	encoded, err := json.Marshal(views)
+	if err != nil {
+		return err.Error()
+	}
+	return string(encoded)
+}
+
 // The person's logins as ur plan ls lists them.
 func (self *userGatewayCli) planList(t testing.TB, ctx context.Context) []*sidecar.PlanView {
 	t.Helper()
@@ -804,7 +847,7 @@ func (self *userPlanWorld) tokens() [][]byte {
 }
 
 // No credential of either company is in a store, a block's log or a device's log, nor in extra.
-func (self *userPlanWorld) checkTokens(t testing.TB, extra map[string][]byte) {
+func (self *userPlanWorld) checkTokens(t testing.TB, extras ...map[string][]byte) {
 	t.Helper()
 	tokens := self.tokens()
 	if len(tokens) < 2 {
@@ -822,13 +865,19 @@ func (self *userPlanWorld) checkTokens(t testing.TB, extra map[string][]byte) {
 	for _, device := range self.devices {
 		capture.Add(sidecartest.PrivacyClassLog, "the log of "+device.Name, []byte(strings.Join(self.SidecarLogLines(device.Name), "\n")))
 	}
-	for name, body := range extra {
-		capture.Add(sidecartest.PrivacyClassLog, name, body)
+	for _, extra := range extras {
+		for name, body := range extra {
+			capture.Add(sidecartest.PrivacyClassLog, name, body)
+		}
 	}
 	for _, view := range []*sidecartest.PrivacyCapture{capture, self.serviceLog} {
 		for _, finding := range view.Scan() {
-			if !userRecordApprovalMxFleetKey(finding) {
-				t.Errorf("a plan credential or secret is in %s (%s) as %s", finding.Source, finding.Class, finding.Form)
+			// a run's cache salt heads the system text its requests carry, which the person's own record keeps
+			// (DESIGN-COMPUTE 6.6)
+			salt := finding.Needle == "cache_salt" && finding.Form == "hex" &&
+				(finding.Source == userPlanContextSource || strings.HasPrefix(finding.Source, userPlanRecordSource))
+			if !salt && !userRecordApprovalMxFleetKey(finding) {
+				t.Errorf("a plan credential or secret is where it may not be: %s", finding)
 			}
 		}
 	}

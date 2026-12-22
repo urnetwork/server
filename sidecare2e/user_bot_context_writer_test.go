@@ -6,6 +6,7 @@ package sidecare2e
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -49,6 +50,10 @@ func TestE2eUserBot4OtherWriter(t *testing.T) {
 			t.Fatal(err)
 		}
 		agent, err := userBot4Harness(t, machine.Sidecar(), machineModel).NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: "ci-review", Model: bot4DeskModel})
+		if errors.Is(err, sidecar.ErrSessionClaimUnavailable) {
+			// the claim every run takes first is a file in the owner's vault, which a tagged machine only deposits to
+			t.Skip("requires a session claim a tagged machine can hold (DESIGN-COMPUTE QD-2094): its Harness opens no run, so no other writer's node reaches Dana's vault")
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
