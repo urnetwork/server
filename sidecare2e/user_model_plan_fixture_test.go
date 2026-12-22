@@ -462,11 +462,18 @@ func (self *userPlanWorld) newTeam(t testing.TB, ctx context.Context, name strin
 // Invites and admits a member with count devices, whose vault every device reads.
 func (self *userPlanWorld) enroll(t testing.TB, ctx context.Context, team *WorldTeam, name string, count int, local sidecar.InferLocalEngine) *userPlanPerson {
 	t.Helper()
-	owner := team.Owner.Devices()[0]
 	person, err := self.NewPerson(ctx, name)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return self.join(t, ctx, team, person, name, count, local)
+}
+
+// Invites person and admits them as a new membership with count new devices, called name. A person whose earlier
+// membership ended joins again as anyone does.
+func (self *userPlanWorld) join(t testing.TB, ctx context.Context, team *WorldTeam, person *WorldPerson, name string, count int, local sidecar.InferLocalEngine) *userPlanPerson {
+	t.Helper()
+	owner := team.Owner.Devices()[0]
 	invite, err := team.Invite(ctx, team.Owner, owner, person.Email, bridge.MemberRole_MEMBER_ROLE_MEMBER)
 	if err != nil {
 		t.Fatal(err)
