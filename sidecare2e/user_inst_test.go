@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -153,6 +154,9 @@ func TestE2eUserInst5(t *testing.T) {
 			if status != 1 || !strings.Contains(complaints, "--yes") || !strings.Contains(output, "+++ b"+job.Path(".codex/hooks.json")) {
 				t.Fatalf("ur %v exited %d and said %q, %q", arguments, status, output, complaints)
 			}
+			if arguments[1] == "--all" {
+				checkInst1Preview(t, output, inst1Claude, inst1Codex)
+			}
 			job.CheckNothingWritten(t, before)
 		}
 
@@ -217,7 +221,7 @@ func TestE2eUserInst3(t *testing.T) {
 		preview := terminal.Shown(question)
 		checkInst1Preview(t, preview, inst1Claude, inst1Codex)
 		claudePart, codexPart, _ := strings.Cut(preview, " (codex) · ")
-		skills := 0
+		skills, sizes := 0, map[string]string{}
 		for name, part := range map[string]string{inst1Claude: claudePart, inst1Codex: codexPart} {
 			for _, file := range harnessFiles[name] {
 				if strings.Count(part, "+++ b"+laptop.Path(file)+"\n") != 1 || strings.Count(preview, "+++ b"+laptop.Path(file)+"\n") != 1 {
@@ -230,7 +234,7 @@ func TestE2eUserInst3(t *testing.T) {
 			}
 			skills += len(named)
 			for _, line := range named {
-				if line[2] == "0" || line[3] != "new" {
+				if sizes[line[1]] = line[2]; line[3] != "new" {
 					t.Errorf("the preview's skill line is %q", line[0])
 				}
 				if strings.Contains(preview, "+++ b"+line[1]+"\n") {
@@ -284,8 +288,12 @@ func TestE2eUserInst3(t *testing.T) {
 			if slices.Contains(harnessFiles[inst1Claude], name) || slices.Contains(harnessFiles[inst1Codex], name) {
 				continue
 			}
-			if text := "+" + strings.ReplaceAll(strings.TrimSuffix(laptop.Read(t, name), "\n"), "\n", "\n+") + "\n"; !strings.Contains(whole, text) {
+			skill := laptop.Read(t, name)
+			if text := "+" + strings.ReplaceAll(strings.TrimSuffix(skill, "\n"), "\n", "\n+") + "\n"; !strings.Contains(whole, text) {
 				t.Errorf("--diff did not print %s whole", name)
+			}
+			if size := strconv.Itoa(len(skill)); sizes[laptop.Path(name)] != size {
+				t.Errorf("the preview gave %s %q bytes, and it has %s", name, sizes[laptop.Path(name)], size)
 			}
 		}
 		if written := laptop.Read(t, ".codex/config.toml"); strings.Count(written, own) != 1 {
@@ -295,7 +303,6 @@ func TestE2eUserInst3(t *testing.T) {
 		// step 4: until Dana trusts the hooks Codex runs none and nothing is recorded, then both record
 		disturbed := world.Disturb(t)
 		untrusted := world.NewSilentScript(inst1Codex)
-		untrusted.Tool = ""
 		if report := laptop.Session(ctx, t, inst1Codex, untrusted); len(report.Hooks) != 0 || len(report.Skipped) == 0 {
 			t.Fatalf("Codex ran hooks nobody trusted: %+v", report)
 		}

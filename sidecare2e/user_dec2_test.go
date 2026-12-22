@@ -296,6 +296,10 @@ func TestE2eUserDec2OnlyCopy(t *testing.T) {
 		capture := closing.currentCapture()
 		for name, repoId := range repoIds {
 			closing.Plant(capture, name+"'s note", notes[name])
+			closing.Screens().Reads("phone", name+"'s note", func(ctx context.Context) (string, error) {
+				return string(userFindRead(ctx, t, phone.app.GetEvs(), repoId, userDecNotePath, 0).Data), nil
+			})
+			closing.Screens().Says("phone", name+"'s note", notes[name])
 			files = append(files, &caseRepoFile{
 				repo: core.EvsClient().Repo(sidecar.Id(repoId.Bytes())), path: userDecNotePath, versions: []*caseFileWrite{{"phone", len(notes[name])}},
 			})

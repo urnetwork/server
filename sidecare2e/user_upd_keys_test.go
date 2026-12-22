@@ -18,6 +18,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// What ur says of sums whose keys no statement leads to.
 const upd7Unreached = "signed by release keys this ur can't reach from its own"
 
 // How ur names the one signature of key statement 3 that is broken.
@@ -122,7 +123,7 @@ func TestE2eUserUpd7(t *testing.T) {
 		// 1. both statements whole: 2, then 3, then the sums under pair 3
 		announce(3)
 		requests, steps := len(kit.Site.Requests()), len(on.RootSteps())
-		screen := on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{updQuestion(updRelease2, updRelease5), "y"})
+		screen := on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(updRelease2, updRelease5), Typed: "y"})
 		tb.Logf("ur update with both statements:\n%s", screen)
 		preview := updPreviewOf(tb, screen, updRelease2, updRelease5)
 		updSays(tb, "the preview", preview.Text, "signed by both release keys")

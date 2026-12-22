@@ -312,14 +312,14 @@ func TestE2eUserPick2(t *testing.T) {
 			t.Errorf("ur models lists %d tags and no baseline:\n%s", tagged, listed)
 		}
 		detail := cli.planRun(t, ctx, "models", "show", userPickGemma26b, "--task="+string(sidecar.PickerFiles))
-		for _, want := range []string{"Free: no charge, electricity only", "Projected · ", "Source " + userPickSource + " · prices " + userPickPriceDate,
+		for _, want := range []string{"Free: no charge, electricity only", "Projected · ", userPickPrices + " · Source " + userPickSource,
 			"Finishes 72% of files and data, against 91% for " + userPickBaselineName + " alone"} {
 			if !strings.Contains(detail, want) {
 				t.Errorf("ur models show does not say %q:\n%s", want, detail)
 			}
 		}
 		closing.Screens().Showed(desktop.name, "ur models", listed+detail)
-		closing.Screens().Says(desktop.name, "ur models", "projected", userPickSource, userPickPriceDate)
+		closing.Screens().Says(desktop.name, "ur models", "projected", userPickSource, userPickPrices)
 
 		// Step 4: one tap on Most private's row, and the next run of that type starts there.
 		qwen := phone.picker(t, sidecar.PickerFiles, false).Entry(userPickQwen)
@@ -801,19 +801,22 @@ const (
 	userPickTeamFloor  = "Your team allows models in a TEE or on your device"
 	userPickTeeOnly    = "TEE only is on"
 	userPickSignInGrok = "Sign in to Grok to use it"
-	// what the terminal asks before it saves a choice of models
+	// what the terminal asks before it saves a choice of models, and before a pick, which it names the task type of
 	userPickSetPrompt = "set the models key?"
+	userPickAsks      = "Pick this for "
 )
 
 // Holds a picker to a privacy floor on every type: only the device's models and verified hardware are listed and
 // recommended, what the floor takes out is greyed with reason under Show all, and no pair shows better privacy than its
-// weaker member.
-func (self *userPickSeat) checkFloor(t testing.TB, rule sidecar.ComputeModelRule, reason string) {
+// weaker member. Returns the views it read, without Show all.
+func (self *userPickSeat) checkFloor(t testing.TB, rule sidecar.ComputeModelRule, reason string) []*sidecar.InferPicker {
 	t.Helper()
+	views := []*sidecar.InferPicker{}
 	groups := []string{userPickOnDevice, userPickInTee, userPickPlans, userPickSeen}
 	for _, task := range sidecar.PickerTasks() {
 		where := self.name + "'s " + task.Label()
 		view, all := self.picker(t, task, false), self.picker(t, task, true)
+		views = append(views, view)
 		for _, row := range view.Rows {
 			if row.Group != userPickOnDevice && row.Group != userPickInTee {
 				t.Errorf("%s lists %s under %s", where, row.Id, row.Group)
@@ -854,6 +857,7 @@ func (self *userPickSeat) checkFloor(t testing.TB, rule sidecar.ComputeModelRule
 			t.Errorf("%s greys nothing under Show all", where)
 		}
 	}
+	return views
 }
 
 // Asks the device's router for each of ids, which it must refuse by rule.
@@ -868,12 +872,11 @@ func (self *userPickSeat) checkRefused(t testing.TB, ctx context.Context, rule s
 	}
 }
 
-// Has every model the device's picker recommends, on any type, answer a call: none is one the router would refuse.
-func (self *userPickSeat) askRecommended(t testing.TB, ctx context.Context) {
+// Has every model the device's views recommend answer a call: none is one the router would refuse.
+func (self *userPickSeat) askRecommended(t testing.TB, ctx context.Context, views []*sidecar.InferPicker) {
 	t.Helper()
 	asked := map[string]bool{}
-	for _, task := range sidecar.PickerTasks() {
-		view := self.picker(t, task, false)
+	for _, view := range views {
 		for _, id := range view.Recommendations {
 			for _, member := range []*sidecar.InferModelsEntry{view.Entry(id).Worker, view.Entry(id).Mentor} {
 				if member == nil || asked[member.Name] {
@@ -920,6 +923,7 @@ func (self *userPickSeat) answeredCalls(t testing.TB, ctx context.Context, vault
 // does. Both narrow what the picker lists and what it recommends alike.
 func TestE2eUserPick6(t *testing.T) {
 	const (
+		asks      = userPickAsks + "Files and data?"
 		mentored  = userPickQwen + userPickMentor + userPickSol
 		inTee     = userPickQwen + userPickMentor + userPickQwenBig
 		disclosed = "ChatGPT receives the synthetic task, answer and evidence."
@@ -955,12 +959,12 @@ func TestE2eUserPick6(t *testing.T) {
 		cli.confirm(t, ctx, userPickSetPrompt, "models", "set", "--tee-only=on")
 		for _, seat := range []*userPickSeat{desktop, phone} {
 			seat.awaitSettings(t, ctx, "TEE only on", func(settings *sidecar.InferModelsSettings) bool { return settings.TeeOnly })
-			seat.checkFloor(t, sidecar.ComputeModelRuleTeeOnly, userPickTeeOnly)
+			views := seat.checkFloor(t, sidecar.ComputeModelRuleTeeOnly, userPickTeeOnly)
 			if view := seat.picker(t, sidecar.PickerFiles, false); view.Entry(mentored) != nil || view.Entry(inTee) == nil || view.Entry(inTee).Group != userPickInTee {
 				t.Errorf("under TEE only %s lists %v on Files and data", seat.name, userPickIds(view.Rows))
 			}
 			seat.checkRefused(t, ctx, sidecar.ComputeModelRuleTeeOnly, hidden...)
-			seat.askRecommended(t, ctx)
+			seat.askRecommended(t, ctx, views)
 		}
 
 		// Step 2: what each device then leads with. Neither says "Most private" of the row that already is Best.
@@ -1005,14 +1009,14 @@ func TestE2eUserPick6(t *testing.T) {
 		}
 		unchanged("with the disclosure unread")
 		pick := []string{"models", "set", "--task=" + string(sidecar.PickerFiles), "--pick=" + mentored}
-		asked, _ := cli.planConverse(t, ctx, []userPlanStep{{prompt: userPickSetPrompt, answer: "n"}}, pick...)
-		if strings.Count(asked, userPickSetPrompt) != 1 || !strings.Contains(asked, "OpenAI sees what it reviews") || !strings.Contains(strings.Join(strings.Fields(asked), " "), disclosed) {
+		asked, _ := cli.planConverse(t, ctx, []userPlanStep{{prompt: asks, answer: "n"}}, pick...)
+		if strings.Count(asked, asks) != 1 || !strings.Contains(asked, "OpenAI sees what it reviews") || !strings.Contains(strings.Join(strings.Fields(asked), " "), disclosed) {
 			t.Errorf("the terminal asks:\n%s", asked)
 		}
 		closing.Screens().Showed(desktop.name, "ur models set", asked)
 		closing.Screens().Says(desktop.name, "ur models set", "OpenAI sees what it reviews")
 		unchanged("after Dana's no")
-		cli.confirm(t, ctx, userPickSetPrompt, pick...)
+		cli.confirm(t, ctx, asks, pick...)
 		for _, seat := range []*userPickSeat{desktop, phone} {
 			seat.awaitSettings(t, ctx, "the pair", func(settings *sidecar.InferModelsSettings) bool {
 				return !settings.TeeOnly && settings.Picks[string(sidecar.PickerFiles)] == mentored
@@ -1027,9 +1031,9 @@ func TestE2eUserPick6(t *testing.T) {
 		}
 		for _, seat := range members {
 			seat.awaitRows(t, ctx, userPickQwen, userPickQwenBig)
-			seat.checkFloor(t, sidecar.ComputeModelRuleFloor, userPickTeamFloor)
+			views := seat.checkFloor(t, sidecar.ComputeModelRuleFloor, userPickTeamFloor)
 			seat.checkRefused(t, ctx, sidecar.ComputeModelRuleFloor, hidden...)
-			seat.askRecommended(t, ctx)
+			seat.askRecommended(t, ctx, views)
 		}
 		all := members[0].picker(t, sidecar.PickerFiles, true)
 		members[0].show(t, "Files and data under Show all", all)
@@ -1327,8 +1331,8 @@ func TestE2eUserPick7(t *testing.T) {
 	})
 }
 
-// Runs the command in a shell that is a run's harness, on a terminal somebody would answer at, which must refuse it
-// without a question. No tool ur offers a harness changes a pick either.
+// Runs the command in a shell that is a run's harness, whose terminal answers yes to what it asks, and is refused all the
+// same. No tool ur offers a harness changes a pick either.
 func (self *userPickSeat) checkHarnessCannotPick(t testing.TB, ctx context.Context, cli *userGatewayCli, args []string) {
 	t.Helper()
 	runs, err := self.device.Sidecar().Runs()
@@ -1346,8 +1350,8 @@ func (self *userPickSeat) checkHarnessCannotPick(t testing.TB, ctx context.Conte
 		if err := runs.SetProcess(ctx, runId, process.Identity); err != nil {
 			t.Fatal(err)
 		}
-	}, userHumanPrompt{prompt: "ready", answer: "go"})
-	if err != nil || !strings.Contains(shown, "ur ended ") || strings.Contains(shown, "ur ended 0") || strings.Contains(shown, userPickSetPrompt) {
+	}, userHumanPrompt{prompt: "ready", answer: "go"}, userHumanPrompt{prompt: userPickAsks + "Chat? [y/N] ", answer: "y"})
+	if err != nil || !strings.Contains(shown, "ur ended ") || strings.Contains(shown, "ur ended 0") || !strings.Contains(shown, "never under a harness process") {
 		t.Errorf("under a harness ur %v: %v\n%s", args, err, shown)
 	}
 	session, _, _, closeMcp := userCalendarMcp(ctx, t, self.device.T3Device)

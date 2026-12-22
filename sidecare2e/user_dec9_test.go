@@ -126,6 +126,32 @@ func (self *userPlanWorld) publishDisclosure(t testing.TB, ctx context.Context, 
 	}
 }
 
+// Ana, the Owner, saves the rule her terminal said the Team lacks: the document a Team starts with, which lets nobody
+// create an enclave (DESIGN-COMPUTE §16.5), with that rule more.
+func allowUserDec9Enclaves(t testing.TB, ctx context.Context, plans *userPlanWorld, team *WorldTeam, laptop *userPlanDevice) {
+	t.Helper()
+	state, features := laptop.T3Device.Follower().Client().State(), sidecar.AuthFeature(0)
+	for _, feature := range []sidecar.AuthFeature{sidecar.AuthFeatureAgentRepos, sidecar.AuthFeatureComputePolicy, sidecar.AuthFeatureListeners} {
+		if state.AuthFeatureOn(feature) {
+			features |= feature
+		}
+	}
+	const opening = `"grants": [`
+	start := string(sidecar.AclTeamStartDocumentFor(features))
+	if strings.Count(start, opening) != 1 {
+		t.Fatalf("a Team's starting document has no one place for its rules:\n%s", start)
+	}
+	pin, err := team.SaveAclPolicy(ctx, laptop.T3Device, strings.Replace(start, opening,
+		opening+`{"src": ["autogroup:member"], "dst": ["compute:enclave"], "allow": ["create"]},`, 1))
+	if err != nil {
+		t.Fatalf("let the Team create enclaves: %v", err)
+	}
+	if _, err := laptop.T3Device.Follower().Client().WaitFor(ctx, pin.GetVersion()); err != nil {
+		t.Fatal(err)
+	}
+	plans.awaitApiProjection(ctx, laptop.T3Device)
+}
+
 // Admits the network's mail indexer in a Cathedral room, which is no device of a member's, and designates it.
 func addUserDec9Indexer(t testing.TB, ctx context.Context, plans *userPlanWorld, team *WorldTeam, owner *userPlanDevice) (*userPlanDevice, sidecar.Id) {
 	t.Helper()
@@ -249,6 +275,13 @@ func TestE2eUserDec9(t *testing.T) {
 		app := net6SdkApp(t, ctx, laptop.Sidecar(), methods())
 		create := []string{"enclave", "create", userDec9Cellar, "--shape=" + userPlanEnclaveShape, "--provider=" + sidecar.EnclaveProviderCathedral, "--no-reserve-month"}
 
+		// The Team starts with no rule for enclaves. Her terminal says which it lacks, and she saves it.
+		if shown, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, create...)); err == nil ||
+			!strings.Contains(string(shown), "no rule of it lets this device create an enclave (compute:enclave)") {
+			t.Errorf("a Team with no rule for enclaves is told %v:\n%s", err, shown)
+		}
+		allowUserDec9Enclaves(t, ctx, plans, team, laptop)
+
 		// The older text promised a checked TEE. No room is offered under it, on either of Ana's screens.
 		spec, err := json.Marshal(&sidecar.EnclaveLaunchSpec{Name: userDec9Cellar, Shape: userPlanEnclaveShape, Provider: sidecar.EnclaveProviderCathedral})
 		if err != nil {
@@ -257,11 +290,11 @@ func TestE2eUserDec9(t *testing.T) {
 		older := sidecar.ComputePolicyDisclosure{Id: sidecar.EnclaveCathedralDisclosureId, Version: 1, GraceDays: 14,
 			Locales: []*sidecar.ComputePolicyDisclosureText{userTeePublishedText(t, sidecar.EnclaveCathedralDisclosureId)}}
 		plans.publishDisclosure(t, ctx, older)
-		if plan, err := app.Enclaves().LaunchPlan(string(spec)); err == nil {
-			t.Errorf("the app offers a Cathedral room under the text of a checked TEE: %s", plan)
+		if plan, err := app.Enclaves().LaunchPlan(string(spec)); err == nil || !strings.Contains(err.Error(), string(sidecar.ComputeDisclosureCodeRequired)) {
+			t.Errorf("the app offers a Cathedral room under the text of a checked TEE: %s, %v", plan, err)
 		}
-		if shown, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, create...)); err == nil {
-			t.Errorf("the terminal offers a Cathedral room under the text of a checked TEE:\n%s", shown)
+		if shown, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, create...)); err == nil || !strings.Contains(string(shown), string(sidecar.ComputeDisclosureCodeRequired)) {
+			t.Errorf("the terminal offers a Cathedral room under the text of a checked TEE: %v\n%s", err, shown)
 		}
 		offered := userDec9Text(t)
 		plans.publishDisclosure(t, ctx, *offered)
