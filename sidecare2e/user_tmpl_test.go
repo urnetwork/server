@@ -110,11 +110,12 @@ func (self *tmpl16Runner) run(t testing.TB, ctx context.Context, task, model, in
 	for try, command := range tries {
 		turns := []*computetest.ScriptedTurn{}
 		edit, reply := fmt.Sprintf("edit-%d", try), fmt.Sprintf("reply-%d", try)
-		answer := &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: prompt}, Text: []string{play.answer}}
+		// the Harness's own notes may follow the prompt and a command's result
+		answer := &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, AfterUserText: prompt}, Text: []string{play.answer}}
 		if command != "" {
-			turns = append(turns, &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: prompt},
+			turns = append(turns, &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, AfterUserText: prompt},
 				ToolCalls: userReviewCall(t, edit, "bash", map[string]any{"command": command})})
-			answer.Match = &computetest.ScriptedMatch{Model: model, ToolCallId: edit}
+			answer.Match = &computetest.ScriptedMatch{Model: model, AfterToolCallId: edit}
 			call(edit, before)
 			before = []string{edit}
 		}
@@ -268,13 +269,16 @@ func tmpl16Cell(row sidecar.ProgramTemplateRow, model string) sidecar.ProgramTem
 		HarnessVersion: sidecar.Version, Serving: "local"}
 }
 
-// The local engine of these cases, with one model of each of three makers.
-func tmplModels(t testing.TB) *computetest.ScriptedModel {
+// The local engine of these cases, with one model of each of three makers, each measured for strength where one is given.
+func tmplModels(t testing.TB, strength sidecar.HarnessStrength) *computetest.ScriptedModel {
 	t.Helper()
 	models := []*sidecar.InferManifestModel{}
 	for _, family := range []string{"qwen", "grok", "gemma"} {
 		model := computetest.ScriptedManifestModel(family)
 		model.Family = family
+		if strength != "" {
+			model.HarnessStrength, model.Measured, model.MeasuredOn = strength, true, "2026-12-14"
+		}
 		models = append(models, model)
 	}
 	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: models})
@@ -292,7 +296,8 @@ func TestE2eUserTmpl16(t *testing.T) {
 	requireUserSdkFixture(t)
 	directory := userReviewRuntimeDirectory(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		model := tmplModels(t)
+		// the bench's cells name the weak harness, so its agents run in it, and need no plan before their first command
+		model := tmplModels(t, sidecar.HarnessStrengthWeak)
 		world := NewWorld(t, DefaultWorldSettings())
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)

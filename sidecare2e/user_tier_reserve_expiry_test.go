@@ -443,7 +443,52 @@ func TestE2eUserTier30(t *testing.T) {
 		world.requireExpires("Sam's block", samDate, balance)
 		world.endPaygo(ctx, sam)
 
-		// step 3: a year on, with an enclave's month reserved beside the storage
+		// step 3: a year on. Every network keeps what its store's reserve holds, and nothing else
+		type otherCredits struct {
+			who     string
+			network server.Id
+			client  *sidecar.ComputeClient
+			// what has lapsed of the network's lots once its balance of the eve does
+			lapsedTo int64
+		}
+		others := []*otherCredits{
+			{who: "Lee", network: lee.NetworkId, client: world.client(lee.Owner())},
+			{who: "Dana", network: dana.NetworkId, client: world.client(dana.Owner())},
+			{who: "acme", network: acme.NetworkId, client: world.client(benLaptop)},
+		}
+		readEve := func(other *otherCredits) {
+			t.Helper()
+			eve := readTierReserveBalance(ctx, t, other.client)
+			lapsed, _ := world.lots(ctx, other.network)
+			other.lapsedTo = lapsed + eve.BalanceNanoUsd
+			if eve.BalanceNanoUsd <= 0 {
+				t.Fatalf("a minute before the date %s holds no free credit: %+v", other.who, eve)
+			}
+		}
+		requireLapsed := func(other *otherCredits) {
+			t.Helper()
+			balance, kept := readTierReserveBalance(ctx, t, other.client), int64(0)
+			if balance.StorageReserve != nil {
+				kept = balance.StorageReserve.AmountNanoUsd
+			}
+			if lapsed, remaining := world.lots(ctx, other.network); balance.BalanceNanoUsd != 0 || lapsed != other.lapsedTo || remaining != kept {
+				t.Fatalf("%s's credits, a year past their last, are %+v with %d lapsed and %d left, want %d lapsed and the %d of its store's reserve left",
+					other.who, balance, lapsed, remaining, other.lapsedTo, kept)
+			}
+		}
+
+		// Lee added nothing since her plan's first month, so hers go first
+		world.moveTo(leeDate.Add(-time.Minute))
+		if notice := world.runExpiry(ctx)[lee.NetworkId.String()+"@bringyour.com"]; !strings.HasSuffix(notice.subject, " expires on "+leeDate.Format("January 2, 2006")) {
+			t.Fatalf("Lee's last notice is %+v, want one naming %s", notice, leeDate)
+		}
+		readEve(others[0])
+		world.moveTo(leeDate)
+		world.runExpiry(ctx)
+		requireLapsed(others[0])
+		world.requireExpires("the others' credits", samDate, tierReserveAppBalance(t, phone.app))
+
+		// the rest's come together, Sam's with an enclave's month reserved beside the storage
 		const indexerHourNanoUsd, indexerMonthNanoUsd = 6_000_000, 720 * 6_000_000
 		world.moveTo(samDate.Add(-3 * time.Hour))
 		enclaves := newPayEnclaves(world.computeLedgerWorld, laptop, indexerHourNanoUsd)
@@ -468,25 +513,8 @@ func TestE2eUserTier30(t *testing.T) {
 			t.Fatalf("a minute before the date Sam holds %+v with %d and %d reserved", eve, storageLeft, monthLeft)
 		}
 
-		type otherCredits struct {
-			who      string
-			network  server.Id
-			client   *sidecar.ComputeClient
-			eve      *sidecar.ComputeBalance
-			lapsedTo int64
-		}
-		others := []*otherCredits{
-			{who: "Dana", network: dana.NetworkId, client: world.client(dana.Owner())},
-			{who: "Lee", network: lee.NetworkId, client: world.client(lee.Owner())},
-			{who: "acme", network: acme.NetworkId, client: world.client(benLaptop)},
-		}
-		for _, other := range others {
-			other.eve = readTierReserveBalance(ctx, t, other.client)
-			lapsed, _ := world.lots(ctx, other.network)
-			other.lapsedTo = lapsed + other.eve.BalanceNanoUsd
-			if other.eve.BalanceNanoUsd <= 0 {
-				t.Fatalf("a minute before the date %s holds no free credit: %+v", other.who, other.eve)
-			}
+		for _, other := range others[1:] {
+			readEve(other)
 		}
 
 		// at the date every free credit lapses and both reserves stay
@@ -499,34 +527,29 @@ func TestE2eUserTier30(t *testing.T) {
 			lapsed-lapsedBefore != eve.BalanceNanoUsd || remaining != storageLeft+monthLeft {
 			t.Fatalf("the date left %+v with %d and %d reserved, %d lapsed and %d in the lots, from %+v", after, storageAfter, monthAfter, lapsed-lapsedBefore, remaining, eve)
 		}
-		for _, other := range others {
-			balance, kept := readTierReserveBalance(ctx, t, other.client), int64(0)
-			if balance.StorageReserve != nil {
-				kept = balance.StorageReserve.AmountNanoUsd
-			}
-			if lapsed, remaining := world.lots(ctx, other.network); balance.BalanceNanoUsd != 0 || lapsed != other.lapsedTo || remaining != kept {
-				t.Fatalf("%s's credits, a year past their last, are %+v with %d lapsed and %d left, want %d lapsed and the %d of its store's reserve left",
-					other.who, balance, lapsed, remaining, other.lapsedTo, kept)
-			}
+		for _, other := range others[1:] {
+			requireLapsed(other)
 		}
 
 		// the reserves draw on: the enclave's hour from its month, the storage hour from its own
+		drawnBefore := hour.drawn
 		hour = world.nextHour(ctx, sam.NetworkId)
 		enclaves.meter(ctx)
 		world.runLedgerJob(ctx, work.ComputeJobSettle, work.ComputeSettleJobArgs(computemodel.ComputeOpShard(world.settings, sidecar.Id(sam.NetworkId))))
 		charge := world.settings.StorageNanoUsd(stored, world.settings.StorageChargeInterval)
 		drawn := tierReserveAppBalance(t, phone.app)
 		storageAfter, monthAfter = reserved(drawn)
-		if hour.drawn != charge || storageAfter != storageLeft-charge || monthLeft <= monthAfter || drawn.BalanceNanoUsd != 0 || drawn.StorageReserve.Funded {
-			t.Fatalf("the hour past the date left %+v with %d and %d reserved, want %d drawn from the storage's", drawn, storageAfter, monthAfter, charge)
+		if hour.drawn-drawnBefore != charge || storageAfter != storageLeft-charge || monthLeft <= monthAfter || drawn.BalanceNanoUsd != 0 || drawn.StorageReserve.Funded {
+			t.Fatalf("the hour past the date left %+v with %d and %d reserved from %d and %d, %d drawn, want %d drawn from the storage's",
+				drawn, storageAfter, monthAfter, storageLeft, monthLeft, hour.drawn-drawnBefore, charge)
 		}
 
-		// what the reserve cannot cover goes read-only, and is deleted no sooner than 30 days after the suspension
+		// what the reserve cannot cover goes read-only, and is deleted no sooner than 30 days after the date
 		world.moveTo(world.clock.Now().Add(world.settings.GraceMaxAge))
 		world.runLedgerJob(ctx, work.ComputeJobSuspend, nil)
 		suspended := tierReserveAppBalance(t, phone.app)
 		if suspended.State != sidecar.ComputeAccountStateSuspended || suspended.StorageDeleteTime == nil ||
-			suspended.StorageDeleteTime.Before(world.clock.Now().Add(world.settings.StorageSuspendDeleteAfter-time.Hour)) {
+			suspended.StorageDeleteTime.Before(samDate.Add(world.settings.StorageSuspendDeleteAfter)) {
 			t.Fatalf("Sam's store did not take the out-of-credit path: %+v, deleted %v", suspended, suspended.StorageDeleteTime)
 		}
 		if refusal, err := worldStorageOverLimit(ctx, sam.NetworkId); err != nil || refusal == nil || refusal.LimitKey != "compute_balance" {

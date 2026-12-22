@@ -9,9 +9,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net"
-	"slices"
 	"testing"
 
 	"github.com/urnetwork/sdk"
@@ -99,24 +97,14 @@ func registerUserParKey(ctx context.Context, t testing.TB, app *sdk.SidecarHarne
 	}
 }
 
-// Opens the laptop from the phone's list once that shows it live, and so every run the laptop has open.
+// Opens the laptop on the phone, and so shows every run the laptop has open, those opened since included. The phone first
+// reads the configuration the laptop stands at, since it opens nothing on one that moves meanwhile.
 func (self *userParPhone) follow(t testing.TB) {
 	t.Helper()
-	awaitPassiveVaultT3(t, self.ctx, "the laptop's Harness in the phone's list", func(context.Context) (bool, error) {
-		encoded, err := self.view.Harnesses(`{"live":true}`)
-		if errors.Is(err, sidecar.ErrMemberTeamScopeRefused) {
-			// the phone drops a list it read while it follows the network's configuration, and shows the next one
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		list := &sidecar.RemoteHarnessList{}
-		if err := json.Unmarshal([]byte(encoded), list); err != nil {
-			return false, err
-		}
-		return slices.ContainsFunc(list.Harnesses, func(row *sidecar.RemoteHarnessListEntry) bool { return row.Id == self.laptop && row.Live }), nil
-	})
+	version := self.desk.laptop.core.ConfigFollower().Client().Pin().GetVersion()
+	if _, err := self.app.Core().ConfigFollower().Client().WaitFor(self.ctx, version); err != nil {
+		t.Fatalf("read the network's configuration on the phone: %v", err)
+	}
 	if err := self.view.Manage(self.laptop); err != nil {
 		t.Fatalf("open the laptop's Harness from the phone: %v", err)
 	}

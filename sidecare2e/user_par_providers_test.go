@@ -760,6 +760,20 @@ func (self *parSellers) passFirstToken(ctx context.Context, t testing.TB, agent 
 func parSellerMeasured(ctx context.Context, t testing.TB, sellers *parSellers, agent, unhedged sidecar.HarnessAgent) {
 	t.Helper()
 	before := sellers.counts()
+	defer func() {
+		if t.Failed() {
+			sizes := []int{}
+			for _, call := range sellers.engy.Calls() {
+				sizes = append(sizes, len(call.Body))
+			}
+			t.Logf("the requests engy took, in bytes: %v", sizes)
+		}
+	}()
+	// a device measures each prompt size on its own, so the readings are shared out and no conversation grows long
+	readers := []sidecar.HarnessAgent{unhedged}
+	for i := range 4 {
+		readers = append(readers, sellers.open(t, fmt.Sprintf("readings-%d", i+2), `,"tools":["read"],"hedge":"off"`))
+	}
 	// no one attends this one, so its slow calls are timed and never sent twice
 	alone, err := sellers.harness(t).NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: "slow-readings", Model: parEngyModel, Tools: []string{"read"}})
 	if err != nil {
@@ -769,9 +783,10 @@ func parSellerMeasured(ctx context.Context, t testing.TB, sellers *parSellers, a
 		answer := fmt.Sprintf("Reading %d is in.", i+1)
 		turn := parSellerTurn(answer, 200)
 		if i%12 != 0 {
+			reader := readers[i%len(readers)]
 			sellers.engy.Script(turn)
-			sellers.prompt(t, unhedged, fmt.Sprintf("Take reading %d.", i+1))
-			sellers.answered(ctx, t, unhedged, answer, parEngyModel)
+			sellers.prompt(t, reader, fmt.Sprintf("Take reading %d.", i+1))
+			sellers.answered(ctx, t, reader, answer, parEngyModel)
 			continue
 		}
 		// every twelfth is slow, five in all, so the p95 is one of them
@@ -785,10 +800,12 @@ func parSellerMeasured(ctx context.Context, t testing.TB, sellers *parSellers, a
 		stall.Release()
 		userBot4Idle(ctx, t, alone)
 	}
-	// neither agent sends a call twice, so all fifty went to engy alone though SayGM is named
+	// none of these agents sends a call twice, so all fifty went to engy alone though SayGM is named
 	sellers.checkCalls(t, "fifty short calls", before, 50, 0)
-	if waits := sellers.hedgeWaits(unhedged); len(waits) != 0 {
-		t.Fatal("an agent whose hedge is off waited to send one")
+	for _, reader := range readers {
+		if waits := sellers.hedgeWaits(reader); len(waits) != 0 {
+			t.Fatal("an agent whose hedge is off waited to send one")
+		}
 	}
 
 	before = sellers.counts()

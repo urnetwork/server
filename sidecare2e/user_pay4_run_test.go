@@ -719,7 +719,7 @@ func TestE2eUserPay4Bot(t *testing.T) {
 		bot := &userPay4Bot{t: t, model: model, lead: lead, events: leadEvents}
 		agentId := devices.billingAgent(ctx, lead)
 
-		if text := bot.ask(ctx, "How much may you spend?", "balance-before", sidecar.HarnessToolComputeBalance, "{}"); !strings.Contains(text, "Your budget for the day: $5.00, $5.00 left.") ||
+		if text := bot.askPlanned(ctx, "How much may you spend?", "balance-before", sidecar.HarnessToolComputeBalance, "{}"); !strings.Contains(text, "Your budget for the day: $5.00, $5.00 left.") ||
 			strings.Contains(text, "$200") {
 			t.Fatalf("the Bot reads its budget as:\n%s", text)
 		}
@@ -762,7 +762,7 @@ func TestE2eUserPay4Bot(t *testing.T) {
 			return `{"name":"` + name + `","model":"` + userPay4AgentModel + `","instructions":"Count the first shelf.","tools":["` +
 				sidecar.HarnessToolAgentWait + `"]` + budget + `}`
 		}
-		if text := bot.hire(ctx, "Hire a counter.", "launch", launch("dana-counter", "")); !strings.Contains(text, "launched") {
+		if text := bot.askPlanned(ctx, "Hire a counter.", "launch", sidecar.HarnessToolAgentLaunch, launch("dana-counter", "")); !strings.Contains(text, "launched") {
 			t.Fatalf("the Bot's child did not start:\n%s", text)
 		}
 		if text := bot.told(ctx, "Child answer", func() {
@@ -791,7 +791,7 @@ func TestE2eUserPay4Bot(t *testing.T) {
 			!strings.Contains(message, string(sidecar.InferErrorInsufficientQuota)) || !strings.Contains(message, "run") {
 			t.Fatalf("the child stopped with %s and %q, not its parent's run budget", stop, message)
 		}
-		if text := bot.hire(ctx, "Hire another.", "launch-over", launch("dana-second", `,"budget":{"run":0.2}`)); !strings.Contains(text, sidecar.HarnessLaunchBudgetLimit) {
+		if text := bot.askPlanned(ctx, "Hire another.", "launch-over", sidecar.HarnessToolAgentLaunch, launch("dana-second", `,"budget":{"run":0.2}`)); !strings.Contains(text, sidecar.HarnessLaunchBudgetLimit) {
 			t.Fatalf("a second child took more than its parent has left:\n%s", text)
 		}
 		if calls := len(devices.provider.Calls()); calls != 1 || model.Remaining() != 0 {
@@ -838,16 +838,16 @@ func (self *userPay4Bot) ask(ctx context.Context, prompt, callId, tool, argument
 	return self.answered(ctx, prompt, callId)
 }
 
-// Asks the Bot prompt, for which it writes its plan and then hires. Returns what the launch told the model.
-func (self *userPay4Bot) hire(ctx context.Context, prompt, callId, arguments string) string {
+// Asks the Bot prompt, for which it writes its plan and then calls tool. Returns what the tool told the model.
+func (self *userPay4Bot) askPlanned(ctx context.Context, prompt, callId, tool, arguments string) string {
 	self.t.Helper()
 	const plan = `{"goal":"Count the shelves","done":"The count is in","deadline":"in an hour","first_pass":["count"],` +
-		`"steps":[{"id":"count","title":"Hire a counter","state":"doing"}]}`
+		`"steps":[{"id":"count","title":"Count the shelves","state":"doing"}]}`
 	self.script(
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: prompt},
 			ToolCalls: []*computetest.ScriptedToolCall{{Id: "plan-" + callId, Name: sidecar.AgentToolWorkPlan, Arguments: plan}}},
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolCallId: "plan-" + callId},
-			ToolCalls: []*computetest.ScriptedToolCall{{Id: callId, Name: sidecar.HarnessToolAgentLaunch, Arguments: arguments}}},
+			ToolCalls: []*computetest.ScriptedToolCall{{Id: callId, Name: tool, Arguments: arguments}}},
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolCallId: callId}, Text: []string{"Done."}},
 	)
 	return self.answered(ctx, prompt, callId)

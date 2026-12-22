@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -107,14 +108,14 @@ func TestE2eUserTool3ReadOnlyCalendar(t *testing.T) {
 			}
 		}
 		// the app offers Sam both events to add by hand
-		for _, start := range []string{days.text(3, 10, 0), days.text(4, 10, 0)} {
+		for _, start := range []time.Time{days.at(3, 10, 0), days.at(4, 10, 0)} {
 			var card struct {
-				State  string `json:"state"`
-				Reason string `json:"reason"`
-				Start  string `json:"start"`
+				State  string    `json:"state"`
+				Reason string    `json:"reason"`
+				Start  time.Time `json:"start"`
 			}
 			offered := desk.events.await(ctx, t, "an event offered to Sam", &from, func(event *sidecar.HarnessEvent) bool { return event.Type == "calendar_event" })
-			if !offered.Decode("card", &card) || card.State != "proposed" || card.Reason != string(sidecar.CalendarCodeReadOnlyLink) || card.Start != start {
+			if !offered.Decode("card", &card) || card.State != "proposed" || card.Reason != string(sidecar.CalendarCodeReadOnlyLink) || !card.Start.Equal(start) {
 				t.Fatalf("the app's card reads %+v, want the event of %s", card, start)
 			}
 		}
@@ -260,7 +261,7 @@ func TestE2eUserTool3TwoDevicesApprove(t *testing.T) {
 			events := map[int]string{3: "0,2", 2: "0"}[len(titles)]
 			terminal := startUserToolTerminal(t, laptop.cli.command(ctx, laptop.cli.executable, "approve", parked.ApprovalId.String(), "--events="+events))
 			before := terminal.expect("approve it? [y/N] ")
-			sam.services.show(before)
+			sam.approver(before)
 			if !strings.Contains(before, titles[0]) || !strings.Contains(before, titles[len(titles)-1]) ||
 				!strings.Contains(before, "The approval writes events "+strings.ReplaceAll(events, ",", ", ")+" alone; the rest are answered declined.") {
 				t.Fatalf("ur approve --events=%s showed\n%s", events, before)
@@ -556,8 +557,11 @@ func TestE2eUserTool3AnotherHarness(t *testing.T) {
 				t.Fatalf("the phone showed the letter's order as %+v", cards)
 			}
 		})
-		if reply := call(sidecar.CalendarToolDelete, remove); !reply.IsError {
-			t.Fatalf("a removal Sam declined answered %s", answered[len(answered)-1])
+		if reply, err := session.CallTool(ctx, &mcpclient.CallToolParams{Name: sidecar.CalendarToolDelete, Arguments: remove}); err == nil ||
+			!strings.Contains(err.Error(), "declined: the person declined this write") {
+			t.Fatalf("a removal Sam declined answered %+v, %v", reply, err)
+		} else {
+			answered = append(answered, err.Error())
 		}
 		events := sam.events()
 		if writes := sam.services.calendar.Writes(); len(writes) != 2 || len(events) != 2 || events["Costume fitting"] == nil || events[standing.Title] == nil {
