@@ -2864,7 +2864,7 @@ func TestE2eUserDue18(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		agentId := app.launch(ctx, t, build1, "dana-checkout", prompt, "bash", sidecar.HarnessToolJobWait, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait)
+		agentId := app.launch(ctx, t, build1, "dana-checkout", prompt, sidecar.AgentToolWorkPlan, "bash", sidecar.HarnessToolJobWait, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait)
 		agent := build1.agent(t, agentId)
 
 		// A link never measured runs alone until its first sample. The shard is
