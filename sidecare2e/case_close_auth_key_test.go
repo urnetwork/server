@@ -13,7 +13,9 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +24,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/sidecart3"
 )
 
 // One of api's auth keys as its row holds it, which has the secret's digest and never the secret.
@@ -113,18 +116,50 @@ func caseAnsweredAuthKey(answer *model.CreateAuthKeyResult, keys map[server.Id]*
 	return key, keyId, ""
 }
 
-// Holds the keys in the answers api keeps to those that admit nobody, and scans the rest of each answer as every other
-// row is: what a key's own field holds is judged here, and the same key in any other field is a finding.
-func (self *caseClose) readKeptAuthKeys(ctx context.Context) (*sidecartest.CaseReading, error) {
-	answers, keys, err := caseKeptAnswers(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("the answers of admin commands: %w", err)
+// Lets capture's scan pass the keys that stand where api keeps its answers, which readCaseAuthKeys then judges.
+func expectCaseAuthKeys(capture *sidecartest.PrivacyCapture) error {
+	return errors.Join(
+		capture.ExpectCredential("auth_key", sidecartest.PrivacyClassPostgres, "postgres admin_token_use"),
+		capture.ExpectCredential("enclave_auth_key", sidecartest.PrivacyClassPostgres, "postgres admin_token_use"),
+	)
+}
+
+// Holds a case that runs no shared close, and scans its world itself, to the rule: call it before the scan. A case with
+// one is held to it as it closes.
+func requireCaseAuthKeys(ctx context.Context, t testing.TB, capture *sidecartest.PrivacyCapture) {
+	t.Helper()
+	if closing := caseCloseRunning.Load(); closing != nil && closing.currentCapture() == capture {
+		return
 	}
+	if err := expectCaseAuthKeys(capture); err != nil {
+		t.Fatal(err)
+	}
+	reading, err := readCaseAuthKeys(ctx, capture, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, finding := range reading.Findings() {
+		t.Errorf("privacy: %s", finding)
+	}
+}
+
+func (self *caseClose) readKeptAuthKeys(ctx context.Context) (*sidecartest.CaseReading, error) {
 	unspent := func() []*caseUnspentAuthKeys {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		return append([]*caseUnspentAuthKeys{}, self.unspentAuthKeys...)
 	}()
+	return readCaseAuthKeys(ctx, self.currentCapture(), unspent)
+}
+
+// Holds the keys in the answers api keeps to those that admit nobody, but for as many as unspent says, and scans the
+// rest of each answer as every other row is: what a key's own field holds is judged here, and the same key in any other
+// field is a finding.
+func readCaseAuthKeys(ctx context.Context, capture *sidecartest.PrivacyCapture, unspent []*caseUnspentAuthKeys) (*sidecartest.CaseReading, error) {
+	answers, keys, err := caseKeptAnswers(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("the answers of admin commands: %w", err)
+	}
 	reading := sidecartest.NewCaseReading()
 	// a case in which nobody signed in by a command keeps no answer, which is no fault: both tables were read
 	reading.Looked("tables of auth keys and answers", 2)
@@ -164,7 +199,7 @@ func (self *caseClose) readKeptAuthKeys(ctx context.Context) (*sidecartest.CaseR
 			reading.Findf("%s", line)
 		}
 	}
-	for _, finding := range self.currentCapture().FindIn(rests) {
+	for _, finding := range capture.FindIn(rests) {
 		reading.Findf("%s", finding)
 	}
 	if 0 < keptCount {
@@ -229,4 +264,49 @@ func plantCaseAuthKeys(ctx context.Context, t testing.TB, capture *sidecartest.P
 		"secret auth_key in CC3/postgres the rest of answer ",
 		"secret auth_key in CC3/redis redis case_planted:auth_key",
 	}
+}
+
+// The rule holds a case with no shared close too: an answer of each kind it refuses is named, and one of each kind it
+// passes is not, by the rule or by the scan that follows it.
+func TestE2eCaseAuthKeysAreHeldWithNoSharedClose(t *testing.T) {
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		world := NewWorld(t, func() *WorldSettings {
+			settings := DefaultWorldSettings()
+			settings.NetworkCount = 0
+			return settings
+		}())
+		defer world.Close()
+		ctx, cancel := world.StepContext(t.Context(), time.Minute)
+		defer cancel()
+		capture := world.T3().Net().Capture()
+		if _, err := sidecart3.CaptureStores(world.T3().Net(), nil); err != nil {
+			t.Fatal(err)
+		}
+		// a spent key and one whose time is over
+		plantCaseAuthKey(ctx, t, capture, server.NewId(), 1, time.Hour, nil)
+		plantCaseAuthKey(ctx, t, capture, server.NewId(), 0, -time.Minute, nil)
+		requireCaseAuthKeys(ctx, t, capture)
+		if findings := capture.Scan(); len(findings) != 0 {
+			t.Errorf("keys that admit nobody, where api keeps its answers: %v", findings)
+		}
+		says := plantCaseAuthKeys(ctx, t, capture, server.NewId())
+		reading, err := readCaseAuthKeys(ctx, capture, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := reading.Findings()
+		for _, finding := range capture.Scan() {
+			found = append(found, finding.String())
+		}
+		for _, want := range says {
+			if !slices.ContainsFunc(found, func(finding string) bool { return strings.Contains(finding, want) }) {
+				t.Errorf("nothing says %q of %q", want, found)
+			}
+		}
+		for _, finding := range found {
+			if !slices.ContainsFunc(says, func(want string) bool { return strings.Contains(finding, want) }) {
+				t.Errorf("a finding that nobody planted: %s", finding)
+			}
+		}
+	})
 }
