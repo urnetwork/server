@@ -283,7 +283,7 @@ func userImportRoomPeer(conn net.Conn) (sidecar.EnclaveContainerPeer, error) {
 
 // Makes the container's directories and programs.
 func (self *userImportRoom) prepare(executable string) error {
-	root, err := os.MkdirTemp("", "ur-room-")
+	root, err := self.world.newDirectory("ur-room-")
 	if err != nil {
 		return err
 	}
@@ -361,7 +361,7 @@ func (self *userImportRoom) serve(ctx context.Context, binding *sidecar.EnclaveS
 	read func(context.Context) (*sidecar.EnclaveDaemonSponsorSettings, error)) (_ *sidecar.EnclaveDaemonService, returnErr error) {
 	core, settings := self.room.guest.Sidecar(), self.room.guest.Settings
 	networkId := core.Identity().NetworkId
-	guest, err := os.MkdirTemp("", "ur-guest-")
+	guest, err := self.world.newDirectory("ur-guest-")
 	if err != nil {
 		return nil, err
 	}
