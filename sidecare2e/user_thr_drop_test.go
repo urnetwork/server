@@ -390,7 +390,8 @@ func (self *thr12Home) dropFromThePhone(ctx context.Context, t testing.TB) {
 // and the shared file stays as it was.
 func thr12DropCall(ctx context.Context, t testing.TB, desk *dueDesk) {
 	t.Helper()
-	const path, before = "plan.md", "Ship on Monday.\n"
+	// what every agent of the shared repo reads, so an agent's change to it needs his yes
+	const path, before = "AGENTS.md", "Ship on Monday.\n"
 	repoId, err := desk.network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
 	if err != nil {
 		t.Fatal(err)
@@ -408,7 +409,9 @@ func thr12DropCall(ctx context.Context, t testing.TB, desk *dueDesk) {
 	run.role.request(ctx, t, move)
 	reply := run.role.turn(t, "The new date waits for your yes.")
 	move.stall.Release()
-	run.role.request(ctx, t, reply)
+	if answer := dueAnswer(t, run.role.request(ctx, t, reply), "move"); !strings.Contains(answer, "This hasn't happened yet.") {
+		t.Fatalf("the change to %s, which needs Sam's yes, was answered %s", path, answer)
+	}
 	reply.stall.Release()
 	parked := desk.events.await(ctx, t, "the call that waits for Sam", func(event *sidecar.HarnessEvent) bool {
 		return event.Type == sidecar.HarnessEventCallParked && event.Agent == run.id
