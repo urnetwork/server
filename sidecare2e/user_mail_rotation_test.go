@@ -137,12 +137,13 @@ func runUserMail3Rotation(ctx context.Context, t testing.TB, closing *caseClose,
 	// Two categories, each its own correspondent's.
 	open := func(site, name string) *userMail3Category {
 		t.Helper()
-		made := makeUserMailCategory(ctx, t, sam, "phone", phone.app, site, name)
+		made := makeUserMailCategory(ctx, t, sam, "Sam's phone", phone.app, site, name)
 		closing.Plant(capture, "the "+name+" address", made.Address)
+		closing.Screens().Showed("Sam's phone", "the "+name+" category", made.Address)
 		awaitBurner(made.Label)
 		return &userMail3Category{made: made, route: home.route(ctx, t, home.laptop.Sidecar(), made.Label+"."+home.domain)}
 	}
-	notebook, garden := open(userMail3NotebookSite, "notebook-shop"), open(userMail3GardenSite, "garden-seeds")
+	notebook, garden := open(userMail3NotebookSite, "notebookshop"), open(userMail3GardenSite, "gardenseeds")
 	for _, category := range []*userMail3Category{notebook, garden} {
 		checkBurnerDnsRecords(ctx, t, zone.Root, home.network, category.route.Domain, false)
 	}
@@ -160,11 +161,11 @@ func runUserMail3Rotation(ctx context.Context, t testing.TB, closing *caseClose,
 
 	// He rotates the first address on the phone. Both receive, in one inbox that says which address each came to.
 	before := time.Now()
-	rotated := approveUserMailBook(ctx, t, sam, "phone", phone.app, "notebook-shop", func() (string, error) {
+	rotated := approveUserMailBook(ctx, t, sam, "Sam's phone", phone.app, "notebookshop", func() (string, error) {
 		return book.RotateAddress(userMailJson(t, map[string]string{"address": notebook.made.Address}))
 	})
 	if rotated.PreviousAddress != notebook.made.Address || rotated.Label == notebook.made.Label || rotated.Label == garden.made.Label ||
-		rotated.Address != "notebook-shop@"+rotated.Label+"."+home.domain {
+		rotated.Address != "notebookshop@"+rotated.Label+"."+home.domain {
 		t.Fatalf("the rotated address is %+v", rotated)
 	}
 	closing.Plant(capture, "the rotated address", rotated.Address)

@@ -189,7 +189,7 @@ func (self *cache21DeskSeller) model(part string) *cache21DeskModel {
 // A model with two efforts as a route a run takes.
 func (self *cache21DeskSeller) route(model *cache21DeskModel) *cache21DeskRoute {
 	return &cache21DeskRoute{api: model.api, part: model.part, low: model.name("low"), high: model.name("high"),
-		cache: self.provider.CacheOf(model.api), remaining: self.script.remaining, script: func(answers ...*cache21DeskAnswer) error {
+		recorded: sidecar.RecordModelCallRouteDirect, inputPrice: model.inputPrice, cache: self.provider.CacheOf(model.api), remaining: self.script.remaining, script: func(answers ...*cache21DeskAnswer) error {
 			self.script.add(answers...)
 			return nil
 		}}
@@ -217,6 +217,7 @@ func (self *cache21DeskSeller) extend(t testing.TB, clock *directFixtureClock) *
 			// Messages reports every token.
 			settings.StepTokenCount = 1
 		}
+		settings.InstructionsUncached = model.api == sidecar.InferApiResponses
 		cache, err := computetest.NewFakePrefixCache(settings, clock)
 		if err != nil {
 			t.Fatal(err)
