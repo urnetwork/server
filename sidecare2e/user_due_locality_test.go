@@ -68,6 +68,7 @@ func TestE2eUserDue24(t *testing.T) {
 		}
 		dana := newDueHostView(t, "laptop", laptop.openDesk(ctx, t, "due24-laptop").app)
 		dana.registerKey(t)
+		dana.skipReview(t)
 		dana.manage(t, build1)
 		app := newDueHostView(t, "build1", build1.openDesk(ctx, t, "due24").app)
 		app.registerKey(t)

@@ -935,8 +935,15 @@ func approveUserRecordAction(ctx context.Context, t testing.TB, approvals *sdk.S
 	if verdict == sdk.SidecarDecisionDeny {
 		expected = sidecar.ApprovalStatusDenied
 	}
-	if err != nil || status.State != expected {
+	if err != nil {
 		t.Fatalf("the requester did not keep the phone's %s decision: %v", verdict, err)
+	}
+	// an agent's waiting call takes its one use as soon as the approval reaches it, which can be before this reads it:
+	// the state is then uncertain while the call runs and spent after, and no use is taken but on a kept approval. What
+	// became of the call is the caller's to hold.
+	used := expected == sidecar.ApprovalStatusApproved && status.Uses == 1 && status.UsedCount == 1
+	if status.State != expected && !used {
+		t.Fatalf("the requester keeps the phone's %s decision as %s, %d of %d used", verdict, status.State, status.UsedCount, status.Uses)
 	}
 }
 

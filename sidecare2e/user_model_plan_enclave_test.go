@@ -18,6 +18,7 @@ import (
 
 const (
 	userPlanEnclaveImage = "enclave-fixture-1"
+	userPlanEnclaveShape = "cpu-1"
 	userPlanEnclaveLife  = 24 * time.Hour
 	userPlanIdentityAlg  = "mldsa65-ed25519"
 )
@@ -32,6 +33,12 @@ func (userPlanEnclaveRoute) EnclaveEgressRoute() (*sidecar.WebFetchEnclaveRoute,
 
 // Enrolls an agents' enclave named name for person, sponsored by their first device, and starts its model relay.
 func (self *userPlanWorld) addEnclave(t testing.TB, ctx context.Context, team *WorldTeam, person *userPlanPerson, name string) *userPlanDevice {
+	t.Helper()
+	return self.addEnclaveAt(t, ctx, team, person, name, sidecar.EnclaveProviderReference)
+}
+
+// See addEnclave: the enclave runs at provider.
+func (self *userPlanWorld) addEnclaveAt(t testing.TB, ctx context.Context, team *WorldTeam, person *userPlanPerson, name, provider string) *userPlanDevice {
 	t.Helper()
 	sponsor := person.devices[0]
 	if !sponsor.T3Device.Follower().Client().State().AuthFeatureOn(sidecar.AuthFeatureEnclaves) {
@@ -58,29 +65,9 @@ func (self *userPlanWorld) addEnclave(t testing.TB, ctx context.Context, team *W
 		t.Fatal(err)
 	}
 
-	bootstrap, err := sidecar.NewEnclaveBootstrap(&sidecar.EnclaveBootstrapArgs{
-		EnclaveId: enclaveId, Incarnation: 1, NetworkId: identity.NetworkId, SidecarId: sponsor.Sidecar().Identity().SidecarId,
-		Role: protocol.EnclaveRole_ENCLAVE_ROLE_AGENTS, ImageVersion: userPlanEnclaveImage,
-		PayloadRootSha256: bytes.Repeat([]byte{0x5a}, 32), BrokerUrl: "https://compute.example",
-	}, sidecar.DefaultEnclaveFormatSettings())
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := sponsor.Sidecar().EnclaveSettingsStore()
-	if err != nil {
-		t.Fatal(err)
-	}
-	read, err := store.Read(ctx, enclaveId)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Write(ctx, read, &sidecar.EnclaveSettingsFile{
-		Version: 1, EnclaveId: enclaveId, Name: name, Role: "agents", Provider: sidecar.EnclaveProviderReference, Egress: "direct",
-		Incarnations: []*sidecar.EnclaveProvisionState{{Incarnation: 1, Step: sidecar.EnclaveStepRunning, Tries: 1,
-			SidecarId: &identity.SidecarId, Bootstrap: bootstrap, StepMs: time.Now().UnixMilli()}},
-	}); err != nil {
-		t.Fatalf("list the enclave in the person's vault: %v", err)
-	}
+	saveUserPlanEnclave(t, ctx, sponsor, identity.SidecarId, &sidecar.EnclaveSettingsFile{
+		EnclaveId: enclaveId, Name: name, Role: "agents", Provider: provider, Egress: "direct",
+	})
 
 	// The measured daemon installs its egress before anything that asks for a route.
 	remove, err := device.Sidecar().InstallWebFetchEnclaveEgress(userPlanEnclaveRoute{})
@@ -96,4 +83,36 @@ func (self *userPlanWorld) addEnclave(t testing.TB, ctx context.Context, team *W
 		t.Fatalf("start the enclave's model relay: %v", err)
 	}
 	return installed
+}
+
+// Lists an enclave in its sponsor's vault, as a launch does once its incarnation, sidecarId, runs.
+func saveUserPlanEnclave(t testing.TB, ctx context.Context, sponsor *userPlanDevice, sidecarId sidecar.Id, file *sidecar.EnclaveSettingsFile) {
+	t.Helper()
+	role := protocol.EnclaveRole_ENCLAVE_ROLE_AGENTS
+	if file.Role == "indexer" {
+		role = protocol.EnclaveRole_ENCLAVE_ROLE_INDEXER
+	}
+	identity := sponsor.Sidecar().Identity()
+	bootstrap, err := sidecar.NewEnclaveBootstrap(&sidecar.EnclaveBootstrapArgs{
+		EnclaveId: file.EnclaveId, Incarnation: 1, NetworkId: identity.NetworkId, SidecarId: identity.SidecarId,
+		Role: role, ImageVersion: userPlanEnclaveImage,
+		PayloadRootSha256: bytes.Repeat([]byte{0x5a}, 32), BrokerUrl: "https://compute.example",
+	}, sidecar.DefaultEnclaveFormatSettings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := sponsor.Sidecar().EnclaveSettingsStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := store.Read(ctx, file.EnclaveId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file.Version, file.Shape = 1, userPlanEnclaveShape
+	file.Incarnations = []*sidecar.EnclaveProvisionState{{Incarnation: 1, Step: sidecar.EnclaveStepRunning, Tries: 1,
+		SidecarId: &sidecarId, Bootstrap: bootstrap, StepMs: time.Now().UnixMilli()}}
+	if _, err := store.Write(ctx, read, file); err != nil {
+		t.Fatalf("list the enclave in the person's vault: %v", err)
+	}
 }

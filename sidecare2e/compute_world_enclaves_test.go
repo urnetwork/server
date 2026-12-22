@@ -480,8 +480,8 @@ type enclaveRooms struct {
 	rooms     map[string]*enclaveRoom
 	// The idempotency key each room was made under.
 	created []*enclaveRoom
-	// The next rooms to be made whose guests answer with another room's identity.
-	impostors int
+	// The next rooms to be made whose guests answer with another room's identity, and then those whose guests never boot.
+	impostors, silent int
 }
 
 type enclaveRoom struct {
@@ -491,6 +491,7 @@ type enclaveRoom struct {
 	body      []byte
 	enclaveId string
 	impostor  bool
+	silent    bool
 	guest     *sidecart3.T3Sidecar
 	// The guest's side of its evidence, once it booted.
 	booted *sidecar.EnclaveGuest
@@ -579,6 +580,13 @@ func (self *enclaveRooms) impersonate(count int) {
 	self.impostors = count
 }
 
+// Makes the next count rooms run and never boot their guests.
+func (self *enclaveRooms) silence(count int) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.silent = count
+}
+
 // Makes one room under its idempotency key and boots its guest from the environment the broker gave it.
 func (self *enclaveRooms) create(request *http.Request) (*enclaveRoom, error) {
 	body, err := io.ReadAll(request.Body)
@@ -612,7 +620,11 @@ func (self *enclaveRooms) create(request *http.Request) (*enclaveRoom, error) {
 		}
 		room := &enclaveRoom{
 			id: fmt.Sprintf("room-%d", len(self.created)+1), key: key, body: body, status: "running",
-			enclaveId: asked.EnvVars[sidecar.EnclaveLaunchEnclaveIdVariable], impostor: 0 < self.impostors, done: make(chan struct{}),
+			enclaveId: asked.EnvVars[sidecar.EnclaveLaunchEnclaveIdVariable], impostor: 0 < self.impostors,
+			silent: self.impostors == 0 && 0 < self.silent, done: make(chan struct{}),
+		}
+		if room.silent {
+			self.silent -= 1
 		}
 		self.impostors = max(self.impostors-1, 0)
 		return room, true
@@ -644,6 +656,10 @@ func (self *enclaveRooms) create(request *http.Request) (*enclaveRoom, error) {
 	}()
 	go func() {
 		defer close(room.done)
+		if room.silent {
+			<-ctx.Done()
+			return
+		}
 		room.bootErr = room.boot(ctx, environ)
 	}()
 	return room, nil

@@ -30,6 +30,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
+	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -72,6 +73,10 @@ type userImportRoomWorldSettings struct {
 	Measured *userTeeEnclaves
 	// Lets the person's own devices run commands in the rooms over SSH.
 	Commands bool
+	// Answers a person's enclave provision source in place of their own, which imports nothing then. Nil for their own.
+	Source func(*userImportRoomSource) sidecar.EnclaveProvisionSource
+	// Adjusts the broker's enclave settings before it starts.
+	Broker func(*computeservice.EnclaveOrchestratorSettings)
 }
 
 type userImportRoomWorld struct {
@@ -125,6 +130,7 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 	self := &userImportRoomWorld{settings: settings, markers: filepath.Join(t.TempDir(), "markers"),
 		rooms: map[*enclaveRoom]*userImportRoom{}, names: map[sidecar.Id]string{}}
 	openUserFlHarnessPaths(t)
+	logToolFailures(t)
 	self.newGitHost(t)
 	tool := defaultUserToolWorldSettings()
 	tool.Name, tool.Timeout = settings.Name, settings.Timeout
@@ -149,6 +155,25 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 		if err := self.git.Err(); err != nil {
 			t.Errorf("the git host was asked for what it doesn't serve: %v", err)
 		}
+	})
+}
+
+// Logs why each tool call of the process failed, until the test ends: the harness that made the call is not told.
+func logToolFailures(t testing.TB) {
+	var lock sync.Mutex
+	ended := false
+	mcp.SetTestToolFailed(func(name string, err error) {
+		lock.Lock()
+		defer lock.Unlock()
+		if !ended {
+			t.Logf("%s failed: %v", name, err)
+		}
+	})
+	t.Cleanup(func() {
+		mcp.SetTestToolFailed(nil)
+		lock.Lock()
+		defer lock.Unlock()
+		ended = true
 	})
 }
 
@@ -216,6 +241,9 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 	}
 	broker := computeservice.DefaultEnclaveOrchestratorSettings()
 	broker.ReviewInterval = time.Second
+	if self.settings.Broker != nil {
+		self.settings.Broker(broker)
+	}
 	self.enclaves = attachComputeEnclaveWorld(t, world, origin, broker)
 	self.enclaves.extension = self.roomExtension(world)
 	if price := self.settings.ProviderHourNanoUsd; 0 < price {
@@ -366,7 +394,11 @@ func (self *userImportRoomWorld) roomExtension(world *computeLedgerWorld) *encla
 		},
 		source: func(sponsor *enclaveSponsor) sidecar.EnclaveProvisionSource {
 			person := self.personOf(sponsor.device)
-			return sidecar.NewProgramImportSourceForTest(world.t, &userImportRoomSource{enclaveSponsor: sponsor, world: person}, person)
+			source := &userImportRoomSource{enclaveSponsor: sponsor, world: person}
+			if self.settings.Source != nil {
+				return self.settings.Source(source)
+			}
+			return sidecar.NewProgramImportSourceForTest(world.t, source, person)
 		},
 	}
 }
@@ -522,6 +554,13 @@ func (self *userImportRoomWorld) readsNotice(t testing.TB, id string) {
 // Launches an agents' enclave of the person's own from the desk, approved on the phone, and answers its running room.
 func (self *userImportRoomWorld) launchAgents(ctx context.Context, t testing.TB, name string) *userImportRoom {
 	t.Helper()
+	var target sidecar.EnclaveLifecycleTarget
+	self.makeOwn(func() { target = self.sponsor.mustLaunch(ctx, self.sponsor.newSpec(name)) })
+	return self.ownRoom(ctx, t, name, target)
+}
+
+// Has the rooms made while run runs be the person's own agents' enclaves.
+func (self *userImportRoomWorld) makeOwn(run func()) {
 	set := func(own bool) {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
@@ -529,7 +568,12 @@ func (self *userImportRoomWorld) launchAgents(ctx context.Context, t testing.TB,
 	}
 	set(true)
 	defer set(false)
-	target := self.sponsor.mustLaunch(ctx, self.sponsor.newSpec(name))
+	run()
+}
+
+// The room of the person's own running enclave, once it serves.
+func (self *userImportRoomWorld) ownRoom(ctx context.Context, t testing.TB, name string, target sidecar.EnclaveLifecycleTarget) *userImportRoom {
+	t.Helper()
 	room := self.roomAt(target)
 	if room == nil {
 		t.Fatalf("%s has no room", name)
