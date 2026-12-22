@@ -304,3 +304,58 @@ func TestComputeStorageReservePaysTheHoursThenReturnsTheRest(t *testing.T) {
 		}
 	})
 }
+
+// The hour that spends the balance to nothing takes its shortfall from the reserve, so the reserve ends within the last
+// hour before the deletion: that hour is charged what is left, the next one nothing, and the balance never goes below
+// zero (TIER-25).
+func TestComputeStorageHourOfASuspendedStoreChargesNoMoreThanItHolds(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		acme := newComputeT3Ledger(t3)
+		settings := acme.settings
+		settings.StorageRetentionTime = 2 * settings.StorageChargeInterval
+		bytes := 200 * computeT3Gb
+		hour := controller.ComputeStorageHourNanoUsd(settings, bytes)
+		acme.credit(model.ComputeLotKindSubscription, computeT3Usd(15), time.Now().Add(-72*time.Hour), nil)
+		acme.rebuildFromLedger()
+		acme.hosted(bytes, model.ComputeTierStateActive)
+		hours := computeT3StorageHours(5)
+
+		acme.storageHour(hours[0], bytes)
+		// leaves the balance a third of the next hour
+		acme.settledRow(model.ComputeChargeKindInference, acme.balance().BalanceNanoUsd-hour/3, time.Now().Add(-time.Minute).Truncate(time.Minute))
+		acme.book()
+		held := acme.storageReserve().AmountNanoUsd + hour/3
+		check := func(at int, charged int64) {
+			t.Helper()
+			held -= charged
+			if reserve, balance := acme.storageReserve(), acme.balance(); reserve.AmountNanoUsd != held || balance.BalanceNanoUsd != 0 {
+				t.Fatalf("hour %d: the reserve holds %d and the balance %d, want %d and 0", at, reserve.AmountNanoUsd, balance.BalanceNanoUsd, held)
+			}
+		}
+		acme.storageHour(hours[1], bytes)
+		check(1, hour)
+		if change, err := controller.ComputeSuspendEvaluate(t3.env, t3.ctx, settings, acme.networkId); err != nil || change.To != model.ComputeAccountStateSuspended {
+			t.Fatalf("the spent account: %+v, %v", change, err)
+		}
+		acme.storageHour(hours[2], bytes)
+		check(2, hour)
+		if held <= 0 || hour <= held {
+			t.Fatalf("the reserve holds %d before the last hour of %d", held, hour)
+		}
+		acme.storageHour(hours[3], bytes)
+		check(3, held)
+		answer, err := controller.ComputeWriteStorageHour(t3.env, t3.ctx, settings, &controller.ComputeStorageHourRequest{
+			NetworkId: acme.networkId, StoredByteCount: bytes, At: hours[4],
+		})
+		if err != nil || answer.Written {
+			t.Errorf("an hour with nothing left to pay it: %+v, %v", answer, err)
+		}
+		if owed := t3.queryInt(`SELECT count(*) FROM compute_lot WHERE network_id = $1 AND remaining_nano_usd < 0`, acme.networkId); owed != 0 {
+			t.Errorf("%d lots below zero", owed)
+		}
+		if absorbed := t3.queryInt(`SELECT coalesce(sum(absorbed_nano_usd), 0)::bigint FROM compute_charge WHERE network_id = $1`, acme.networkId); absorbed != 0 {
+			t.Errorf("absorbed %d", absorbed)
+		}
+	})
+}
