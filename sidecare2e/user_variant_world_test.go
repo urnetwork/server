@@ -20,6 +20,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -197,6 +198,11 @@ func newUserVariantBase(t testing.TB, settings *userVariantSettings) *userVarian
 	worldSettings.T3 = sidecart3.DefaultT3WorldSettings()
 	worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 	worldSettings.CaseClose = caseCloseRunning.Load()
+	// one root for the networks' names, the one the devices' host table names, as production has: a zone answered under
+	// another leaves each device a second row of its own network, and a start with no network then knows no address
+	worldSettings.Hosts.DnsRoot = client.UserRoot + "."
+	worldSettings.Hosts.TlsEdgeRoot, worldSettings.Hosts.MxRouteRoot = client.UserRoot, client.UserRoot
+	worldSettings.Hosts.MxPlatformRoot, worldSettings.Hosts.SmtpRoot = client.UserRoot, client.UserRoot
 	for _, configure := range settings.Configure {
 		configure(worldSettings)
 	}
@@ -222,6 +228,8 @@ func newUserVariantBase(t testing.TB, settings *userVariantSettings) *userVarian
 	strategy := connect.DefaultClientStrategySettings()
 	strategy.EnableResilient = false
 	space := sdk.NewNetworkSpaceWithUrls(t.Context(), client.ApiUrl, client.PlatformUrl, strategy)
+	// as an app's space has one: a phone's VPN component keeps its posture there
+	sdk.SetNetworkSpaceStorageForTest(t, space, t.TempDir())
 	userVariantCleanup(t, space.Close)
 	return &userVariantWorld{World: world, Space: space, Settings: settings, Ingress: ingress, Now: time.Now, binary: binary, mailbox: newUserStart1SignupMailbox(t)}
 }
@@ -347,11 +355,17 @@ func (self *userVariantWorld) previewAdmission(ctx context.Context, t testing.TB
 	return approving, userVariantNumber(t, approving.Await("[y/N] "))
 }
 
+// One group of a safety number, which stands by itself: a page's address on the same screen can have a port of five
+// digits.
+var userVariantNumberGroup = regexp.MustCompile(`(?:^|\s)([0-9]{5})\b`)
+
 // The 60 digits a screen shows in their twelve groups.
 func userVariantNumber(t testing.TB, screen string) string {
 	t.Helper()
-	groups := regexp.MustCompile(`\b[0-9]{5}\b`).FindAllString(screen, -1)
-	number := strings.Join(groups, "")
+	number, groups := "", userVariantNumberGroup.FindAllStringSubmatch(screen, -1)
+	for _, group := range groups {
+		number += group[1]
+	}
 	if len(groups) != 12 || !strings.Contains(strings.ReplaceAll(screen, "\r", ""), sidecar.FormatSafetyNumber(number)) {
 		t.Fatalf("the screen shows no safety number: %q", screen)
 	}
@@ -739,7 +753,7 @@ func (self *userVariantNative) recentLog() string {
 // The device's control socket, as its own `ur` command dials it.
 func (self *userVariantNative) dial(ctx context.Context) (*sidecar.DaemonClient, error) {
 	return sidecar.DialDaemon(ctx, filepath.Join(self.dir, "ur", "s5.sock"), &sidecar.DaemonHello{
-		UrLocal: 1, Version: sidecar.Version, Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()), Cwd: self.dir,
+		UrLocal: 1, Version: cmp.Or(self.version, sidecar.Version), Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()), Cwd: self.dir,
 	})
 }
 
