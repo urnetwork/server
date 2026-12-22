@@ -11,8 +11,26 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
+// The rest of the package's tests run with the budget for tests: a database
+// slower than the default ends Quality early, and their results with it.
+func init() {
+	Testing_SetProviderQualityValidationTimeout(testingProviderQualityValidationTimeout)
+}
+
+// The tests of this file run with the default budget.
+func useDefaultQualityBudget(t testing.TB) {
+	t.Helper()
+	t.Cleanup(Testing_SetProviderQualityValidationTimeout(0))
+}
+
+func TestProviderQualityValidationTimeoutDefault(t *testing.T) {
+	useDefaultQualityBudget(t)
+	connect.AssertEqual(t, providerQualityValidationTimeout(), 250*time.Millisecond)
+}
+
 func qualityBudgetFixture(t testing.TB) (server.Id, map[server.Id]bool) {
 	t.Helper()
+	useDefaultQualityBudget(t)
 	enableSubscriberQualityPolicy(t)
 	nativeTestEnableReader(t)
 	previous := providerSubscriberNegativeCache
@@ -206,6 +224,7 @@ func TestFindProviders2QualityUnavailablePreservesOnlineAndStrictPolicy(t *testi
 // still return only members whose current facts were validated.
 func TestFindProviders2ForcedQualitySparsePoolValidatesInFullBatches(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		useDefaultQualityBudget(t)
 		enableSubscriberQualityPolicy(t)
 		previous := providerSubscriberNegativeCache
 		providerSubscriberNegativeCache = newSubscriberNegativeCache(subscriberNegativeCapacity, time.Now)
