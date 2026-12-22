@@ -135,6 +135,8 @@ func runUserPick(t *testing.T, closing *caseClose, run func(ctx context.Context,
 		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 60
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		configureComputeLedgerWorld(settings, "")
+		// a device whose clock a case moves on reads api's time from its answers, as from any http server's
+		settings.T3.Sidecar.DateAnswers = true
 		closing.join(settings)
 		ledger := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		defer ledger.Close()

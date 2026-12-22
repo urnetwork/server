@@ -28,13 +28,14 @@ const (
 type par15RoomEdge struct {
 	stateLock sync.Mutex
 	listing   string
+	routed    bool
 }
 
-// See sidecar.EnclaveEgressTun: as the shipped daemon's, it opens no way out.
+// See sidecar.EnclaveEgressTun.
 func (self *par15RoomEdge) SetDefaultEgress(_ context.Context, on bool) error {
-	if on {
-		return sidecar.ErrEnclaveEgressNotApplied
-	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.routed = on
 	return nil
 }
 
@@ -60,6 +61,12 @@ func (self *par15RoomEdge) List(context.Context, string, string) (string, error)
 // the room with: the room takes no run's command while what it applied is not what its settings say.
 func (self *par15RoomEdge) install(ctx context.Context, t testing.TB, core *sidecar.Sidecar) {
 	t.Helper()
+	self.installMode(ctx, t, core, sidecar.EnclaveEgressNone)
+}
+
+// Applies one egress mode by the daemon's own plan.
+func (self *par15RoomEdge) installMode(ctx context.Context, t testing.TB, core *sidecar.Sidecar, mode sidecar.EnclaveEgressMode) {
+	t.Helper()
 	firewall := sidecar.NewEnclaveHostFirewall(&sidecar.EnclaveHostFirewallArgs{System: self})
 	if err := firewall.Install(ctx, &sidecar.EnclaveFirewallPlan{TunInterface: "ur-ur", Mode: sidecar.EnclaveEgressNone}); err != nil {
 		t.Fatal(err)
@@ -68,7 +75,7 @@ func (self *par15RoomEdge) install(ctx context.Context, t testing.TB, core *side
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := plan.Apply(ctx, &sidecar.EnclaveEgressState{Mode: sidecar.EnclaveEgressNone}); err != nil {
+	if err := plan.Apply(ctx, &sidecar.EnclaveEgressState{Mode: mode}); err != nil {
 		t.Fatal(err)
 	}
 	remove, err := core.InstallWebFetchEnclaveEgress(plan)
