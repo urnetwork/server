@@ -7,6 +7,12 @@
 // BlockAtRegistration for every permitted validator's and every bound
 // fleet's UID, and the applied Weights rows of the permitted validators.
 //
+// At the same block it then reads the UID of every hotkey a network authorized
+// for its Top 200 claim (sn_fleet_auto.go), by hotkey: the claim makes its
+// device list once the hotkey holds a UID, and nothing on chain names that UID
+// until the list is bound. That read has its own budget and its failure leaves
+// the census as it is.
+//
 // The archive is not loaded beyond that: the reader skips without any RPC
 // until a tempo has nearly passed since its last census, then checks only the
 // finalized head and SubnetEpochIndex (about a kilobyte) until the index
@@ -42,6 +48,9 @@ const (
 	snIncentiveCensusBudget = 100_000
 	// the finalized head and SubnetEpochIndex check
 	snIncentiveIndexBudget = 8_000
+	// the response bytes the authorized hotkeys' UIDs may read: about 4 for one
+	// that holds none and 30 for one that does
+	snIncentiveHotkeyBudget = 64_000
 	// the most permitted validators whose rows are read
 	snIncentiveMaxValidatorRows = 64
 	// a failed census is not attempted again sooner
@@ -221,13 +230,28 @@ func snReadIncentive(ctx context.Context, cfg *StConfig, source snNativeSource, 
 			}
 		}
 	}
+	hotkeys := model.GetSnFleetAutoHotkeys(ctx, deploymentKey)
 	var census *stmetagraph.Census
 	err = source.nativeRead(ctx, func(ctx context.Context, rpc stmetagraph.Rpc) error {
 		value, err := state.reader.ReadCensus(ctx, rpc, genesis, netuid, stmetagraph.CensusOptions{
 			IdentityUids: identityUids, FirstRowUids: firstRowUids, MaxValidatorRows: snIncentiveMaxValidatorRows, MaxResponseBytes: snIncentiveCensusBudget,
 		})
 		census = value
-		return err
+		if err != nil {
+			return err
+		}
+		identities, hotkeyBytes, err := state.reader.ReadHotkeyIdentities(ctx, rpc, census.Checkpoint, netuid, hotkeys, snIncentiveHotkeyBudget)
+		snIncentiveResponseBytes.WithLabelValues("hotkeys").Add(float64(hotkeyBytes))
+		if err != nil {
+			// the claim waits for the next census. The board doesn't
+			glog.Infof("[sn]the authorized hotkeys' UIDs can't be read: %s\n", err)
+			snFleetAutoHotkeyReadErrors.WithLabelValues(stmetagraph.ErrorReason(err)).Inc()
+			return nil
+		}
+		for uid, identity := range identities {
+			census.Identities[uid] = identity
+		}
+		return nil
 	})
 	if err != nil {
 		state.lastFailedAt = now

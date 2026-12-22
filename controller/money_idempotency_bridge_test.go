@@ -271,13 +271,17 @@ func MoneyIdempotencyTestPaidStripeCheckout(t testing.TB, networkId server.Id, s
 }
 
 // Runs run in the fleet environment of sn_fleet_auto_db_test.go, its owner's
-// payout consent given: a network the app prompts to claim, with a funded
-// top-up key and a chain that says a top-up is owed. owner is the owner's
+// payout consent and hotkey authorization given: a network the app prompts to
+// claim, with a device that could fill the spot, a funded top-up key and a
+// chain that says a top-up is owed. owner is the owner's
 // credential, and relays counts the transfers queued.
 func MoneyIdempotencyTestFleetTopUp(t *testing.T, run func(t testing.TB, ctx context.Context, owner string, relays func() int)) {
 	snWalletProviderScopeRun(t, func(t testing.TB) {
 		env := newTestingFleetAuto(t)
 		env.consent()
+		env.authorize([32]byte{0xb1})
+		env.device(env.f.provider, 1, 1)
+		env.check(env.f.provider, &SnFleetDeviceArgs{})
 		run(t, env.ctx(), "Bearer "+env.f.owner.Testing_Sign(), func() int {
 			return len(env.relayRows())
 		})
