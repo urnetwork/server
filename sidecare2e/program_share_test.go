@@ -37,6 +37,7 @@ import (
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -755,5 +756,15 @@ func TestProgramShareServedFromEitherOfTwoDesktops(t *testing.T) {
 			}
 		}
 		shares.awaitWithdrawn(ctx, t)
+
+		// The servers carried every visit, so their requests, answers and stores are what the scan reads.
+		stores, err := sidecart3.CaptureStores(world.T3().Net(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if capture.ItemCount(sidecartest.PrivacyClassHandler) == 0 {
+			t.Fatal("the capture saw no request to a server")
+		}
+		prog1Private(t, capture, stores)
 	})
 }
