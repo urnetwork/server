@@ -294,6 +294,36 @@ func userFlDevicesOf(t testing.TB, devices ...*sidecart3.T3Device) []*userFlDevi
 	return opened
 }
 
+// Names devices in the network's configuration from its Owner's device, as they
+// call them, and waits until each of them reads its own name there. A session's
+// offer and a task's card say where they run by it.
+func nameUserFlDevices(t testing.TB, ctx context.Context, owner *userFlDevice, names []string, devices ...*userFlDevice) {
+	t.Helper()
+	pin, err := owner.Sidecar().ConfigFollower().Client().ConfirmedWriter().SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
+		table, err := head.Names()
+		if err != nil {
+			return nil, err
+		}
+		for i, device := range devices {
+			table.Names = append(table.Names, &protocol.ConfigName{SidecarId: device.Sidecar().Identity().SidecarId.Bytes(), Name: names[i]})
+		}
+		encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(table)
+		if err != nil {
+			return nil, err
+		}
+		return head.WithFile(sidecar.ConfigHeadNamesPath, encoded)
+	})
+	if err != nil {
+		t.Fatalf("name the devices %v: %v", names, err)
+	}
+	for i, device := range devices {
+		if _, err := device.Sidecar().ConfigFollower().Client().WaitFor(ctx, pin.GetVersion()); err != nil {
+			t.Fatalf("%s follows the devices' names: %v", device.Name, err)
+		}
+		device.Name = names[i]
+	}
+}
+
 // Waits until the device holds the repo's key.
 func (self *userFlDevice) awaitKey(t testing.TB, ctx context.Context, repoId sidecar.Id) {
 	t.Helper()
@@ -308,9 +338,10 @@ func (self *userFlDevice) awaitKey(t testing.TB, ctx context.Context, repoId sid
 	defer cancel()
 	ref := sidecar.RecordStreamRefName(self.core.Identity().SidecarId)
 	awaitUserHelp(t, ctx, self.Name+"'s key to "+repoId.String(), func() bool {
-		// the name of a ref in the repo is sealed, so deriving it opens the key's delivery
+		// the name of a ref in the repo is sealed, so deriving it opens the key's delivery. The repo itself is
+		// new to this device until it has read the log to the entry another device made it with.
 		_, err := self.core.EvsClient().Repo(repoId).RefIdOf(ctx, ref)
-		if err != nil && !errors.Is(err, sidecar.ErrGkmUnavailable) && !errors.Is(err, sidecar.ErrGkmKeyMissing) {
+		if err != nil && !errors.Is(err, sidecar.ErrGkmUnavailable) && !errors.Is(err, sidecar.ErrGkmKeyMissing) && !errors.Is(err, sidecar.ErrGkmNoRepo) {
 			t.Fatalf("open %s's key to %s: %v", self.Name, repoId, err)
 		}
 		return err == nil && self.core.GkmHeldKey(repoId, 1) != nil
@@ -342,7 +373,11 @@ func setUpUserFlMember(t testing.TB, ctx context.Context, world *teeComputeWorld
 	member.vaultId = vault.RepoId()
 	awaitUserFlKeys(t, ctx, devices, member.vaultId)
 	for _, device := range devices {
-		awaitUserHelp(t, ctx, device.Name+"'s signed file format", device.Sidecar().EvsClient().Format2Admitted)
+		if device.t3 != nil {
+			// a device offers its open sessions in a versionless file. A device's own store admits none by default
+			// (SidecarStorageSettings.Format2), and no case there sends a task to a session.
+			awaitUserHelp(t, ctx, device.Name+"'s signed file format", device.Sidecar().EvsClient().Format2Admitted)
+		}
 		member.records = append(member.records, bindUserFlRecord(t, device))
 	}
 	agents, err := first.Sidecar().AgentsClient()
@@ -436,6 +471,7 @@ func runUserFlStack(t *testing.T, closing *caseClose, run func(testing.TB, conte
 		tee := newUserFlTeePath(t)
 		devices := userFlDevicesOf(t, network.Owner(), laptops[0])
 		phone, laptop := devices[0], devices[1]
+		nameUserFlDevices(t, ctx, phone, []string{"dana-phone", "dana-laptop"}, devices...)
 		stack := &userFlStack{world: world, tee: tee, local: local, store: &userPlanHostedStore{world: world.World},
 			member: setUpUserFlMember(t, ctx, world, tee, devices...)}
 		if err := phone.Sidecar().SetInferLocalEngine(local); err != nil {
@@ -512,8 +548,10 @@ func (self *userFlTeam) join(t testing.TB, ctx context.Context, world *teeComput
 		}
 		devices = append(devices, enrolled...)
 	}
+	opened := userFlDevicesOf(t, devices...)
+	nameUserFlDevices(t, ctx, self.ana, deviceNames, opened...)
 	world.awaitApiProjection(ctx, devices[0])
-	return userFlDevicesOf(t, devices...)
+	return opened
 }
 
 // Ana pushes the compute policy from her terminal, and each named device and
@@ -898,6 +936,7 @@ func (self *userFlPhone) runInSession(t testing.TB, ctx context.Context, session
 		known[card.Id] = true
 	}
 	session.prompt(t, "Look at the build output.")
+	self.awaitBusy(t, ctx, session.sessionId)
 	terminal := self.cli.converseAside(ctx, answers, userFlRunArgs(model, task)...)
 	run := ""
 	awaitUserHelp(t, ctx, "the phone's terminal opens a run", func() bool {
@@ -928,7 +967,7 @@ func (self *userFlPhone) runInSession(t testing.TB, ctx context.Context, session
 // Follows a waiting run through the busy session's next two turns.
 func (self *userFlPhone) followInSession(t testing.TB, ctx context.Context, session *userFlSession, run, task string) userFlCard {
 	t.Helper()
-	self.await(t, ctx, run, "queued")
+	self.awaitQueued(t, ctx, run)
 	if handed := session.finish(t); !strings.Contains(handed, task) {
 		t.Fatalf("the session's next turn is not the task: %q", handed)
 	}
@@ -998,10 +1037,17 @@ func (self *userFlStack) askAgent(t testing.TB, ctx context.Context, prompt stri
 	if err := agent.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if remaining := self.tee.model.Remaining(); remaining != 0 {
-		t.Fatalf("the agent's run ended %d turns early", remaining)
-	}
 	stateLock.Lock()
 	defer stateLock.Unlock()
+	if remaining := self.tee.model.Remaining(); remaining != 0 {
+		for callId, end := range ends {
+			t.Logf("the agent's call %s ended with %s", callId, end.Field("result"))
+		}
+		for _, call := range self.tee.model.Calls() {
+			last := call.Request.Messages[len(call.Request.Messages)-1]
+			t.Logf("the model took turn %d (%v) after %s", call.Turn, call.Err, last.Text())
+		}
+		t.Fatalf("the agent's run ended %d turns early", remaining)
+	}
 	return ends
 }

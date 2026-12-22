@@ -350,7 +350,7 @@ func (self *tierStorageMember) checkCliWarning(ctx context.Context, t testing.TB
 }
 
 // Delivers the account mail and returns who got a deletion warning of days, checking what each says.
-func tierDeliverWarnings(ctx context.Context, t testing.TB, mailbox *pay3BillingMailbox, days int64) []string {
+func tierDeliverWarnings(ctx context.Context, t testing.TB, mailbox *pay3BillingMailbox, days int64, deleteTime time.Time) []string {
 	t.Helper()
 	mailSession := session.Testing_CreateClientSession(ctx, nil)
 	defer mailSession.Cancel()
@@ -358,16 +358,17 @@ func tierDeliverWarnings(ctx context.Context, t testing.TB, mailbox *pay3Billing
 	if _, err := controller.DeliverAccountMessages(&controller.DeliverAccountMessagesArgs{}, mailSession); err != nil {
 		t.Fatalf("deliver the account mail: %v", err)
 	}
-	recipients, unit := []string{}, " days"
+	recipients, lead := []string{}, fmt.Sprintf("in %d days", days)
 	if days == 1 {
-		unit = " day"
+		lead = "tomorrow"
 	}
+	when := fmt.Sprintf("deleted %s, on %s", lead, deleteTime.UTC().Format("January 2, 2006"))
 	for _, message := range mailbox.messages[sent:] {
 		if message.kind != computeledger.ComputeNoticeStorageDelete {
 			continue
 		}
-		if !strings.Contains(message.body, "read-only") || !strings.Contains(message.body, "migration wizard") || !strings.Contains(message.body, strconv.FormatInt(days, 10)+unit) {
-			t.Fatalf("the warning %d days ahead reads %q", days, message.body)
+		if !strings.Contains(message.body, "read-only") || !strings.Contains(message.body, "migration wizard") || !strings.Contains(message.body, when) {
+			t.Fatalf("the warning %d days ahead does not say %q: %q", days, when, message.body)
 		}
 		recipients = append(recipients, message.recipient)
 	}

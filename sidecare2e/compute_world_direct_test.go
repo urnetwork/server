@@ -7,6 +7,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -103,6 +104,9 @@ type directComputeWorld struct {
 	engine         *computeservice.ComputeEngine
 	serviceLog     *sidecartest.PrivacyCapture
 	authorizeCount atomic.Int64
+	// the broker's answers to the authorizations it refused, which authorizeCount counts too
+	authorizeRefusalLock sync.Mutex
+	authorizeRefusals    []string
 	// What a case adds to the broker from its next start on, such as the enclave routes it serves.
 	edits     []func(host *sidecar.ServiceHost, deps *computeservice.ComputeEngineDeps, test *computeservice.ComputeEngineTestDeps)
 	extension *directComputeExtension
@@ -425,6 +429,15 @@ func (self *directComputeWorld) runDirectCompute(ctx context.Context, listeners 
 	mux.HandleFunc("/", func(writer http.ResponseWriter, request *http.Request) {
 		if request.Method == http.MethodPost && request.URL.Path == "/v1/infer/authorize" {
 			self.authorizeCount.Add(1)
+			answer := &directAuthorizeAnswer{ResponseWriter: writer}
+			defer func() {
+				if answer.status != 0 && answer.status != http.StatusOK {
+					self.authorizeRefusalLock.Lock()
+					defer self.authorizeRefusalLock.Unlock()
+					self.authorizeRefusals = append(self.authorizeRefusals, fmt.Sprintf("%d %s", answer.status, answer.body.String()))
+				}
+			}()
+			writer = answer
 		}
 		engine.Handler().ServeHTTP(writer, request)
 	})
@@ -437,6 +450,39 @@ func (self *directComputeWorld) runDirectCompute(ctx context.Context, listeners 
 		return err
 	}
 	return nil
+}
+
+// One answer to an authorization as the broker writes it: its status, and a refusal's words.
+type directAuthorizeAnswer struct {
+	http.ResponseWriter
+	status int
+	body   bytes.Buffer
+}
+
+func (self *directAuthorizeAnswer) WriteHeader(status int) {
+	if self.status == 0 {
+		self.status = status
+	}
+	self.ResponseWriter.WriteHeader(status)
+}
+
+func (self *directAuthorizeAnswer) Write(data []byte) (int, error) {
+	if self.status == 0 {
+		self.status = http.StatusOK
+	}
+	if self.status != http.StatusOK {
+		self.body.Write(data)
+	}
+	return self.ResponseWriter.Write(data)
+}
+
+func (self *directAuthorizeAnswer) Unwrap() http.ResponseWriter { return self.ResponseWriter }
+
+// The answers to the authorizations the broker refused so far, each its status and its words.
+func (self *directComputeWorld) refusedAuthorizations() []string {
+	self.authorizeRefusalLock.Lock()
+	defer self.authorizeRefusalLock.Unlock()
+	return slices.Clone(self.authorizeRefusals)
 }
 
 // The policy in force as the broker's verifier reads it: the catalog lists a TEE model only under a signature that was

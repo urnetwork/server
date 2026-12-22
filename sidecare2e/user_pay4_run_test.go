@@ -755,9 +755,12 @@ func TestE2eUserPay4Bot(t *testing.T) {
 			t.Fatalf("after Dana's yes the Bot reads its budget as:\n%s", text)
 		}
 
-		// A child on the paid model spends the lead's run.
-		settlement := devices.settleInOrder()
-		devices.provider.Script(userPay4AgentTurn("Nine boxes."))
+		// A child on the paid model spends the lead's run. A launched child is unattended, so Dana turns its review off.
+		turnOffUserBotReview(ctx, t, core)
+		settlement := devices.laptop.settleOnDevice(t, ctx, devices.directComputeWorld)
+		counted := userPay4AgentTurn("Nine boxes.")
+		counted.Stall = computetest.NewScriptedStall(1)
+		devices.provider.Script(counted)
 		launch := func(name, budget string) string {
 			return `{"name":"` + name + `","model":"` + userPay4AgentModel + `","instructions":"Count the first shelf.","tools":["` +
 				sidecar.HarnessToolAgentWait + `"]` + budget + `}`
@@ -766,11 +769,18 @@ func TestE2eUserPay4Bot(t *testing.T) {
 			t.Fatalf("the Bot's child did not start:\n%s", text)
 		}
 		if text := bot.told(ctx, "Child answer", func() {
-			devices.settleNext(ctx, settlement, userPay4AgentReserve, func() {
-				run.at(1, func() { devices.restartBroker(ctx) })
-			})
+			select {
+			case <-counted.Stall.Reached():
+			case <-ctx.Done():
+				t.Fatalf("the child's call was never served: %v", ctx.Err())
+			}
+			run.at(1, func() { devices.restartBroker(ctx) })
+			counted.Stall.Release()
 		}); !strings.Contains(text, "Nine boxes.") {
 			t.Fatalf("the child did not finish:\n%s", text)
+		}
+		if err := settlement.AwaitKept(ctx, 0); err != nil {
+			t.Fatalf("the laptop did not settle the child's call: %v", err)
 		}
 		children := harness.Agents()
 		index := slices.IndexFunc(children, func(agent sidecar.HarnessAgent) bool { return agent.Name() == "dana-counter" })
@@ -780,11 +790,11 @@ func TestE2eUserPay4Bot(t *testing.T) {
 		child := children[index]
 		events, unsubscribeChild := userPay4Events(ctx, child)
 		defer unsubscribeChild()
-		if text := bot.told(ctx, "Child answer", func() {
-			if err := child.Prompt(ctx, "Count the second shelf.", nil); err != nil {
-				t.Fatalf("ask the child for another count: %v", err)
-			}
-		}); !strings.Contains(text, `"`+sidecar.HarnessStopError+`"`) {
+		// A child that stopped has no answer to bring, so the Bot asks after it.
+		if err := child.Prompt(ctx, "Count the second shelf.", nil); err != nil {
+			t.Fatalf("ask the child for another count: %v", err)
+		}
+		if text := bot.ask(ctx, "How did the second shelf go?", "second-shelf", sidecar.HarnessToolAgentWait, `{"agent":"dana-counter"}`); !strings.Contains(text, `"stop_reason":"`+sidecar.HarnessStopError+`"`) {
 			t.Fatalf("the child spent past its parent's run:\n%s", text)
 		}
 		if _, stop, message := awaitUserPay4End(t, ctx, events); stop != sidecar.HarnessStopError ||
@@ -815,10 +825,13 @@ type userPay4Bot struct {
 	events <-chan *sidecar.HarnessEvent
 }
 
-// agent's events, in order, until ctx ends.
+// agent's own events, in order, until ctx ends. A subscriber to an agent hears those of its children too.
 func userPay4Events(ctx context.Context, agent sidecar.HarnessAgent) (events <-chan *sidecar.HarnessEvent, unsubscribe func()) {
 	kept := make(chan *sidecar.HarnessEvent, 1024)
 	return kept, agent.Subscribe(func(event *sidecar.HarnessEvent) {
+		if event.Agent != agent.Id().String() {
+			return
+		}
 		select {
 		case kept <- event:
 		case <-ctx.Done():

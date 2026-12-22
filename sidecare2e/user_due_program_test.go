@@ -147,13 +147,14 @@ func (self *dueStack) openMail(ctx context.Context, t testing.TB) (mail *sidecar
 	return mail, alias("customer"), alias("support")
 }
 
-// Saves a program of one agent in Dana's vault, trusted by her.
+// Saves a program of one agent in Dana's vault, trusted by her. Its manifest turns off the independent review every
+// program starts with (§49.10), which IREV's tests watch.
 func (self *dueDesk) saveProgram(ctx context.Context, t testing.TB, model string, program *sidecar.Program, tools ...string) sidecar.Id {
 	t.Helper()
 	core := self.laptop.Sidecar()
 	program.Id, program.Kind, program.Entry, program.Trusted = sidecar.NewId(), sidecar.ProgramKindPrompt, program.Name, true
 	program.Agents = []sidecar.ProgramAgent{{Role: "Writer", Spec: sidecar.HarnessAgentSpec{Name: program.Name, Profile: sidecar.HarnessProfileLocal,
-		Model: model, Instructions: program.Description, Tools: tools}}}
+		Model: model, Instructions: program.Description, Tools: tools, Reviewer: &sidecar.HarnessReviewer{Model: "auto"}}}}
 	store, err := core.ProgramStore()
 	if err != nil {
 		t.Fatal(err)
@@ -271,7 +272,7 @@ func TestE2eUserDue12(t *testing.T) {
 		// 1: "daily 07:00, due 07:30", approved on the phone
 		shown := desk.urYes(ctx, t, "program", "schedule", digestId.String(), "daily 07:00 due 07:30", "--zone="+time.Local.String(),
 			"--run-nano-usd=1000000", "--month-nano-usd=100000000")
-		if !strings.Contains(shown, "Scheduled program "+digestId.String()) || !strings.Contains(shown, "07:30") {
+		if !strings.Contains(shown, "Scheduled program "+digestId.String()) || !strings.Contains(shown, "07:30") || !strings.Contains(shown, "Tools: read, work_plan, write") {
 			t.Fatalf("ur program schedule printed\n%s", shown)
 		}
 		plan := due12Plan()
@@ -298,7 +299,7 @@ func TestE2eUserDue12(t *testing.T) {
 		}
 		desk.clock.advanceTo(t, clock.WrapAt.Add(20*time.Second))
 		more.stall.Release()
-		if refused := dueText(role.request(ctx, t, wrote)); !strings.Contains(refused, "finish the step in hand and deliver what works now") {
+		if refused := dueAnswer(t, role.request(ctx, t, wrote), "more"); !strings.Contains(refused, "finish the step in hand and deliver what works now") {
 			t.Fatalf("a new step was started at 7:27:\n%s", refused)
 		}
 		desk.clock.advanceTo(t, clock.WrapAt.Add(2*time.Minute))
@@ -393,9 +394,9 @@ func TestE2eUserDue12(t *testing.T) {
 		desk.idle(ctx, t, worker)
 		desk.interruptStore(t)
 
-		// a changed window holds from the next run
-		if shown := desk.urYes(ctx, t, "program", "schedule", digestId.String(), "daily 07:00 due 07:20", "--zone="+time.Local.String(),
-			"--run-nano-usd=1000000", "--month-nano-usd=100000000"); !strings.Contains(shown, "Scheduled program "+digestId.String()) {
+		// a changed window holds from the next run, and keeps the rest of what she approved
+		if shown := desk.urYes(ctx, t, "program", "schedule", digestId.String(), "daily 07:00 due 07:20", "--zone="+time.Local.String()); !strings.Contains(shown, "Scheduled program "+digestId.String()) ||
+			!strings.Contains(shown, "Tools: read, work_plan, write") || !strings.Contains(shown, "Up to 1000000 nano-USD per run and 100000000 per month.") {
 			t.Fatalf("ur program schedule printed\n%s", shown)
 		}
 		next := role.due12Short(t)
