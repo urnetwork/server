@@ -33,9 +33,9 @@ const (
 // Dana sets ur up for Claude Code on her laptop, declines the plugin beside it,
 // then reads and accepts it by itself. A task from her phone and one an agent
 // asked for each leave one entry in her own record, which says who asked and
-// nothing of what. The team's record, as its Admin reads it, says neither. She
-// edits a plugin file, which taints her next session, and the uninstall names
-// the file it leaves.
+// nothing of what. The team's half of it, as its Admin reads it, says neither.
+// She edits a plugin file, which taints her next session, and the uninstall
+// names the file it leaves.
 func TestE2eUserAttach9(t *testing.T) {
 	withUserAttachDesk(t, &userAttachDeskSettings{CaseId: "ATTACH-9"}, func(ctx context.Context, t testing.TB, desk *userAttachDesk) {
 		ledger := openUserAttach9Ledger(ctx, t, desk)
@@ -270,7 +270,8 @@ func userAttach9Runs(ctx context.Context, t testing.TB, desk *userAttachDesk) []
 
 // 2. Dana's phone reads one entry for each task in her own record. It names the
 // thread, the device, the member, the agent if one asked, and the taint. The
-// team's half of the same entry, as Ben reads it, holds none of it.
+// team's half of the same entry, as Ben reads it, holds none of it, and no other
+// entry there tells of a task but the approval of the agent's.
 func userAttach9Disclosed(ctx context.Context, t testing.TB, desk *userAttachDesk, ledger *userAttach9Ledger, tasks []*userAttach9Task) {
 	t.Helper()
 	if err := desk.dana.records[1].Flush(ctx); err != nil {
@@ -357,8 +358,14 @@ func userAttach9Disclosed(ctx context.Context, t testing.TB, desk *userAttachDes
 			t.Errorf("the team's record says of the task in %s: %v", private[entryId].thread, body)
 		}
 	}
+	// An approval stands whole in the team's record, since an approver reads what
+	// it is for (RECORD.md 4.2), so these four kinds may name the agent's task.
+	approvals := []sidecar.RecordKind{sidecar.RecordKindApproval, sidecar.RecordKindApprovalDecision, sidecar.RecordKindApprovalCancel, sidecar.RecordKindApprovalUse}
 	for _, entry := range ledger.ben.Reader().Entries(ledger.repoId) {
 		for _, task := range tasks {
+			if task.agent != "" && slices.Contains(approvals, entry.Kind()) {
+				continue
+			}
 			if bytes.Contains(entry.Body, task.thread[:]) || bytes.Contains(entry.Body, []byte(task.thread.String())) || bytes.Contains(entry.Body, []byte(task.text)) {
 				t.Errorf("the team's %s entry tells of a task", entry.Kind())
 			}

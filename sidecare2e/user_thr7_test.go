@@ -43,7 +43,7 @@ type thr7Work struct {
 }
 
 func TestE2eUserThr7(t *testing.T) {
-	runThrDesk(t, "THR-7", "dana", []string{"marc"}, func(ctx context.Context, t testing.TB, desk *thrDesk) {
+	runThrCase(t, "THR-7", "dana", []string{"marc"}, func(ctx context.Context, t testing.TB, desk *thrDesk) {
 		work := openThr7Work(ctx, t, desk)
 		work.fastForward(ctx, t)
 		work.mergePull(ctx, t)
@@ -53,9 +53,7 @@ func TestE2eUserThr7(t *testing.T) {
 		work.mergeUnpushed(ctx, t)
 		work.wait(ctx, t)
 		desk.host.checkOnlyReads("dana")
-		private := desk.host.secrets()
-		private["a thread's title"], private["a branch"], private["a repository's folder"] = thr7Private, "porch-light", work.app
-		desk.requirePrivate(t, private)
+		desk.closes(ctx, t, 1, map[string]string{"a thread's title": thr7Private, "a branch": "porch-light", "a repository's folder": work.app})
 	})
 }
 
