@@ -524,11 +524,26 @@ func userWebDnsReadRecords(t testing.TB, ctx context.Context, world *World, keys
 	}
 }
 
-// Checks the RFC 9824 denial independently of the signing edge by verifying the two
-// authority RRsets and requiring a single-name proof. A wildcard may answer another type.
+// The TTL of a zone's own mail policy records, its wildcard's TXT among them (§15.9.1).
+const userWebDnsPolicyTtl = 3600
+
+// What the zone answers at a name nobody set (§15.9.1's set): the wildcard's TXT, signed, which says of every such name
+// alike that it sends no mail, and for a type the wildcard does not hold the compact denial. So nothing a person wrote
+// or asked for there is answered.
 func userWebDnsCheckDenial(t testing.TB, ctx context.Context, world *World, keys *dnsCertsZoneKeys, name string, settings *WorldDnsSettings) {
 	t.Helper()
-	answer, err := world.DnsQuery(ctx, name, dns.TypeTXT, settings)
+	userWebDnsReadRecords(t, ctx, world, keys, []dns.RR{&dns.TXT{
+		Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: userWebDnsPolicyTtl},
+		Txt: []string{"v=spf1 -all"},
+	}}, settings)
+	userWebDnsCheckNoData(t, ctx, world, keys, name, dns.TypeSRV, settings)
+}
+
+// Checks the RFC 9824 denial of rrType at name independently of the signing edge by verifying the two
+// authority RRsets and requiring a single-name proof. A wildcard may answer another type.
+func userWebDnsCheckNoData(t testing.TB, ctx context.Context, world *World, keys *dnsCertsZoneKeys, name string, rrType uint16, settings *WorldDnsSettings) {
+	t.Helper()
+	answer, err := world.DnsQuery(ctx, name, rrType, settings)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -549,7 +564,7 @@ func userWebDnsCheckDenial(t testing.TB, ctx context.Context, world *World, keys
 		}
 	}
 	if nsec == nil || nsec.Hdr.Name != name || nsec.NextDomain != "\\000."+name ||
-		slices.Contains(nsec.TypeBitMap, dns.TypeTXT) || slices.Contains(nsec.TypeBitMap, dns.TypeCNAME) {
+		slices.Contains(nsec.TypeBitMap, rrType) || slices.Contains(nsec.TypeBitMap, dns.TypeCNAME) {
 		t.Fatalf("the denial for %s was not a single-name proof: %v", name, nsec)
 	}
 	for _, rr := range answer.Ns {

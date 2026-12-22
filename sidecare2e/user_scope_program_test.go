@@ -51,7 +51,8 @@ const (
 	scope10CleoPhone = "Cleo's phone"
 )
 
-// One person's own computer: its app and its terminal, the vault it writes and the models that answer it.
+// One person's own device: its app, the vault it writes and the models that answer it. A computer has a terminal beside
+// the app; on a phone every act is the app's.
 type scope10Desk struct {
 	name     string
 	terminal *userReviewTerminal
@@ -146,7 +147,7 @@ func (self *scope10Desk) begin(ctx context.Context, t testing.TB) sidecar.Id {
 		t.Fatalf("%s starts with %d programs", self.name, len(versions))
 	}
 	opened, err := json.Marshal(map[string]any{"name": scope10Lead, "model": irevWorker,
-		"tools": []string{"read", sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait}})
+		"tools": []string{"read", sidecar.AgentToolWorkPlan, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,12 +172,13 @@ func (self *scope10Desk) begin(ctx context.Context, t testing.TB) sidecar.Id {
 	}
 	stall := computetest.NewScriptedStall(0)
 	defer stall.Release()
-	first := call(&computetest.ScriptedMatch{AfterUserText: scope10Name}, "launch-doors", sidecar.HarnessToolAgentLaunch, helper(scope10Doors, scope10DoorsTask))
-	first.Stall = stall
+	// the Harness holds a prompt's first launch until the plan says what was understood
+	first := &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: irevWorker, AfterUserText: scope10Name}, ToolCalls: userReviewPlan(t, "plan-stage", scope10Name), Stall: stall}
 	// a helper answers unattended, so this device's default review reads its answer once
 	reviewed := func() *computetest.ScriptedTurn { return say(&computetest.ScriptedMatch{Model: irevJudge}, irevPass) }
 	turns := []*computetest.ScriptedTurn{
 		first,
+		call(&computetest.ScriptedMatch{AfterToolCallId: "plan-stage"}, "launch-doors", sidecar.HarnessToolAgentLaunch, helper(scope10Doors, scope10DoorsTask)),
 		call(&computetest.ScriptedMatch{AfterToolCallId: "launch-doors"}, "launch-sound", sidecar.HarnessToolAgentLaunch, helper(scope10Sound, scope10SoundTask)),
 		call(&computetest.ScriptedMatch{AfterToolCallId: "launch-sound"}, "wait-doors", sidecar.HarnessToolAgentWait, map[string]any{"agent": scope10Doors}),
 		call(&computetest.ScriptedMatch{AfterToolCallId: "wait-doors"}, "wait-sound", sidecar.HarnessToolAgentWait, map[string]any{"agent": scope10Sound}),
@@ -298,11 +300,11 @@ func (self *scope10Desk) export(ctx context.Context, t testing.TB, id sidecar.Id
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkScope10History(t, data)
+	checkScope10History(t, data, scope10LeadAnswer, scope10DoorsAnswer, scope10SoundAnswer)
 }
 
 // The file carries the run's history, with each agent's own words.
-func checkScope10History(t testing.TB, data []byte) {
+func checkScope10History(t testing.TB, data []byte, answers ...string) {
 	t.Helper()
 	members, err := computetest.ReadProgramArchive(data)
 	if err != nil {
@@ -321,7 +323,7 @@ func checkScope10History(t testing.TB, data []byte) {
 			words.WriteString(entry.Text + "\n")
 		}
 	}
-	for _, answer := range []string{scope10LeadAnswer, scope10DoorsAnswer, scope10SoundAnswer} {
+	for _, answer := range answers {
 		if !strings.Contains(words.String(), answer) {
 			t.Fatalf("the file's history lacks %q:\n%s", answer, words.String())
 		}
@@ -357,7 +359,17 @@ func (self *scope10Desk) importFile(ctx context.Context, t testing.TB, path stri
 		t.Fatal(err)
 	}
 	agentCount := len(harness.Agents())
-	id := tmpl18Imported(t, self.terminal.confirm(t, ctx, "untrusted, stay in the file and are not imported", "y", "program", "import", path))
+	var id sidecar.Id
+	if self.onPhone() {
+		raw, err := programs.Import(sheet.ReviewId, "")
+		result := userReviewJson[sidecar.ProgramImportResult](t, raw, err)
+		if result.Trusted || result.Source != source || result.Name != scope10Name {
+			t.Fatalf("the app's import answered %+v", result)
+		}
+		id = result.ProgramId
+	} else {
+		id = tmpl18Imported(t, self.terminal.confirm(t, ctx, "untrusted, stay in the file and are not imported", "y", "program", "import", path))
+	}
 	after := self.kinds(ctx, t)
 	for kind := range after {
 		want := before[kind]
@@ -400,7 +412,8 @@ func (self *scope10Desk) importFile(ctx context.Context, t testing.TB, path stri
 var scope10RunKinds = []sidecar.RecordKind{sidecar.RecordKindProgram, sidecar.RecordKindProgramSchedule, sidecar.RecordKindSessionEntry, sidecar.RecordKindSessionBlob,
 	sidecar.RecordKindTranscript, sidecar.RecordKindToolCall, sidecar.RecordKindModelCall, sidecar.RecordKindBlob, sidecar.RecordKindRun}
 
-// Cleo reads each agent's instructions as Dana wrote them, and trusts the program at her terminal.
+// Cleo reads each agent's instructions as Dana wrote them, and trusts the program at her terminal, or in the app of a
+// phone.
 func (self *scope10Desk) trust(ctx context.Context, t testing.TB, id sidecar.Id) {
 	t.Helper()
 	raw, err := self.terminal.app.Programs().ReviewTrust(id.String())
@@ -411,12 +424,22 @@ func (self *scope10Desk) trust(ctx context.Context, t testing.TB, id sidecar.Id)
 		t.Fatalf("the instructions Cleo reads: %+v", reading.Agents)
 	}
 	sayUserReview(self.name, "the program's instructions", reading.Agents[0].Instructions+"\n"+reading.Agents[1].Instructions, scope10LeadInstructions, scope10SoundInstruction)
-	if output := self.terminal.confirm(t, ctx, scope10LeadInstructions, "y", "program", "trust", id.String()); !strings.Contains(output, "is trusted") {
+	if self.onPhone() {
+		if err := self.terminal.app.Programs().TrustVersion(id.String(), reading.Version.String()); err != nil {
+			t.Fatalf("trust the program in the app: %v", err)
+		}
+	} else if output := self.terminal.confirm(t, ctx, scope10LeadInstructions, "y", "program", "trust", id.String()); !strings.Contains(output, "is trusted") {
 		t.Fatalf("ur program trust answered: %s", output)
 	}
 	trusted := self.version(ctx, t, id)
 	if !trusted.Program.Trusted {
 		t.Fatal("the program Cleo trusted is untrusted")
+	}
+	if self.onPhone() {
+		if page := self.page(t, id); !page.Program.Trusted || page.Description != scope10Description || len(page.Runs) != 0 {
+			t.Fatalf("the page of the trusted program: %+v", page)
+		}
+		return
 	}
 	output := self.terminal.run(t, ctx, "program", "show", id.String())
 	sayUserReview(self.name, "ur program show", output, scope10Description, "Runs\n  none")
@@ -469,6 +492,11 @@ func (self *scope10Desk) page(t testing.TB, id sidecar.Id) *sidecar.ProgramPage 
 	t.Helper()
 	raw, err := self.terminal.app.Programs().Show(id.String())
 	return userReviewJson[sidecar.ProgramPage](t, raw, err)
+}
+
+// Whether the person has no terminal here.
+func (self *scope10Desk) onPhone() bool {
+	return self.terminal.terminal == nil
 }
 
 // The running agent of this name.
@@ -602,7 +630,7 @@ func TestE2eUserScope10Share(t *testing.T) {
 		if digest := sha256.Sum256(file); response.StatusCode != http.StatusOK || hex.EncodeToString(digest[:]) != review.AgentxSha256 || int64(len(file)) != review.AgentxByteCount {
 			t.Fatalf("the file Cleo took: status %d, %d bytes of SHA-256 %x, want the %d approved", response.StatusCode, len(file), digest, review.AgentxByteCount)
 		}
-		checkScope10History(t, file)
+		checkScope10History(t, file, scope10LeadAnswer, scope10DoorsAnswer, scope10SoundAnswer)
 		path := filepath.Join(t.TempDir(), "stage.agentx")
 		if err := os.WriteFile(path, file, 0o600); err != nil {
 			t.Fatal(err)

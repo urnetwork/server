@@ -102,6 +102,44 @@ func TestE2eUserWeb1Interruptions(t *testing.T) {
 	})
 }
 
+// On Community a name on the web needs an account whose address Dana proved: until she enters the code ur.io mails her,
+// her own yes publishes nothing and orders no certificate.
+func TestE2eUserWeb1Unverified(t *testing.T) {
+	settings := defaultUserWeb1Settings()
+	settings.Unverified = true
+	runUserWebWorld(t, newUserVariantRun(t, "WEB-1", userVariantStore), settings, func(ctx context.Context, t testing.TB, world *userWeb1World) {
+		app := newUserWeb1App(t, "Dana's laptop", world.privacy.Canary("app-page"), world.run.Seed, 1024)
+		asking := world.ask(ctx, t, world.Laptop, userWeb1RefuseHost, app.target(), sidecar.TlsPublishAudienceMembers, "--expires=1h")
+		world.approves(ctx, t, userWeb1RefuseHost, sidecar.TlsPublishAudienceMembers)
+		screen := world.publishesNothing(ctx, t, asking, userWeb1RefuseHost)
+		if record, err := world.certificate(ctx, world.Laptop.Name, world.Laptop.Binding.SidecarId); err == nil {
+			t.Fatalf("an account nobody verified has a certificate that is %s: %s", record.State, screen)
+		}
+
+		account := &userTierPlanMail{world: world.World, root: "Bearer " + world.owner(ctx, t)}
+		account.verifyAccount(ctx, t, world.unverifiedAddress)
+		if err := s5Wait(ctx, func() error {
+			if verified, loaded := world.stack.apiCertsAbuse.Verified(connect.Id(world.NetworkId())); !loaded || !verified {
+				return errors.New("the certificate API has not heard that the account is verified")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		site := world.publish(ctx, t, world.Laptop, userWeb1AppHost, app.target(), sidecar.TlsPublishAudienceMembers)
+		member := world.browser(t, "a member")
+		member.signIn(ctx, t, site, world.member, "/")
+		if world.run.Chaos {
+			if err := world.World.Restart(WorldBlockTlsedge); err != nil {
+				t.Fatal(err)
+			}
+			world.run.AddFaults(1)
+		}
+		member.opens(ctx, t, site, app, "/")
+		world.unpublish(ctx, t, site)
+	})
+}
+
 // Dana's desktop publishes the name her laptop serves, with her yes and a certificate of its own. Visitors reach both,
 // and when the desktop ends its publish the streams on the laptop go on and every visitor finds the laptop.
 //
@@ -377,7 +415,7 @@ func TestE2eUserWeb1CtAlarm(t *testing.T) {
 			watch := *settings.Tls
 			watch.CtWatchInterval, watch.CtWatchJitter = 2*time.Second, 500*time.Millisecond
 			// the laptop itself joined the network a moment ago, which on its first day is a warning of its own
-			watch.CtIdentityPinMinAge = 0
+			watch.CtIdentityPinMinAge = time.Nanosecond
 			settings.Tls = &watch
 		})
 		if err != nil {

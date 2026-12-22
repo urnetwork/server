@@ -113,7 +113,6 @@ func thr1StaysOpen(ctx context.Context, t testing.TB, desk *due6Desk, question s
 	laptop, phone := desk.reviewer(), desk.phone.reviewer()
 	run := desk.agent(t, "release", due6ModelName("thr-strong"))
 	run.seed(t, "BUILD.md", "The release build takes ten minutes.\n")
-	desk.phone.open(ctx, t, run)
 	console := openUserPar12Console(ctx, t, run.name, desk.terminal.command(ctx, desk.terminal.executable, "harness", "--agent", run.name, "--model", run.model))
 	asks := desk.script(t, run.model, &due6Turn{calls: due6Calls(thr1Ask(t, "ask", question))})
 	reads := desk.script(t, run.model, &due6Turn{calls: due6Calls(due6Read("read", "BUILD.md"))})
@@ -122,6 +121,8 @@ func thr1StaysOpen(ctx context.Context, t testing.TB, desk *due6Desk, question s
 		defer answer.stall.Release()
 	}
 	console.paste(ctx, t, "Fix the release build. Ask me which branch.")
+	asks.reached(ctx, t, "the agent Dana asked")
+	desk.phone.open(ctx, t, run)
 	asks.stall.Release()
 	reads.reached(ctx, t, "the agent that asked")
 	if news := reads.news(t); !strings.Contains(news, userParGoOn) {
@@ -250,12 +251,15 @@ func thr1Dropped(ctx context.Context, t testing.TB, desk *due6Desk, question str
 	t.Helper()
 	phone := desk.phone.reviewer()
 	run := desk.agent(t, "notes", due6ModelName("thr-strong"))
-	desk.phone.open(ctx, t, run)
-	desk.script(t, run.model, &due6Turn{calls: due6Calls(thr1Ask(t, "ask-notes", question))}).stall.Release()
+	asks := desk.script(t, run.model, &due6Turn{calls: due6Calls(thr1Ask(t, "ask-notes", question))})
+	defer asks.stall.Release()
 	desk.script(t, run.model, &due6Turn{text: "I wrote the notes for release-2.4 until you say otherwise."}).stall.Release()
 	if err := run.prompt("Write the release notes. Ask me which branch."); err != nil {
 		t.Fatal(err)
 	}
+	asks.reached(ctx, t, "the agent that writes the notes")
+	desk.phone.open(ctx, t, run)
+	asks.stall.Release()
 	// this run ends on its own, with its card still open
 	if left := run.leftOpen(ctx, t, 1); len(left) != 1 || left[0].Title != question || left[0].Default != thr1Newer {
 		t.Fatalf("the run lists %d open threads: %+v", len(left), left)
@@ -661,6 +665,8 @@ func thr3Checked(ctx context.Context, t testing.TB, desk *due6Desk, dana *thrRev
 	const answer = "Yes. Each retry repeats a read and writes nothing."
 	goesOn := desk.script(t, run.model, &due6Turn{text: answer})
 	defer goesOn.stall.Release()
+	// the rename is still not committed, which this end's check asks about too
+	desk.script(t, run.model, &due6Turn{text: answer}).stall.Release()
 	choice, since := &sidecar.ThreadChoice{Verb: sidecar.ThreadFinish, Id: row.Id}, desk.clock.Now()
 	shown := dana.preview(t, choice)
 	if shown.Need != "" || !slices.Contains(shown.Lines, thr3Retry) {
@@ -871,6 +877,14 @@ func TestE2eUserThr5(t *testing.T) {
 	settings.Phone, settings.Approvals = true, true
 	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
 		desk.clock.moveTo(desk.start)
+		// the independent reviewer a launched agent has unless its person says otherwise is IREV's to test, and its call
+		// would take the answer scripted for the agent that launched it
+		if shown := desk.ur(ctx, t, "y", "harness", "reviewer", "none"); !strings.Contains(shown, "Turn off independent review for unattended runs?") {
+			t.Fatalf("ur harness reviewer none asked\n%s", shown)
+		}
+		if chosen, err := desk.core.HarnessReviewers(ctx); err != nil || chosen.Default.On {
+			t.Fatalf("independent review stayed on: %+v, %v", chosen, err)
+		}
 		thr5Leftovers(ctx, t, desk)
 		thr5Withdrawn(ctx, t, desk)
 		thr5Nothing(ctx, t, desk)

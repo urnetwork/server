@@ -38,7 +38,13 @@ type programWorld struct {
 // Runs body on a programs world of its own.
 func withProgramWorld(t *testing.T, body func(testing.TB, context.Context, *programWorld)) {
 	t.Helper()
-	withUserReviewMailbox(t, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
+	withProgramWorldOf(t, nil, body)
+}
+
+// The same world with what one case adds to it.
+func withProgramWorldOf(t *testing.T, setup *userReviewSetup, body func(testing.TB, context.Context, *programWorld)) {
+	t.Helper()
+	withUserReviewSetup(t, 1, setup, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
 		mail.host(ctx, t, func(desk *userReviewDesk) {
 			world := &programWorld{userReviewDesk: desk, core: mail.mailbox.Reader.Sidecar(), events: make(chan *sidecar.HarnessEvent, 1024)}
 			defer desk.harness.Subscribe(func(event *sidecar.HarnessEvent) {
@@ -58,8 +64,14 @@ func withProgramWorld(t *testing.T, body func(testing.TB, context.Context, *prog
 // A program of one agent on this device, saved to the member's vault as the person's own.
 func (self *programWorld) save(ctx context.Context, t testing.TB, name string, tools []string, instructions string) (*sidecar.Program, *sidecar.RecordEntryRef) {
 	t.Helper()
+	return self.saveFor(ctx, t, irevWorker, name, tools, instructions)
+}
+
+// The same, its agent on model.
+func (self *programWorld) saveFor(ctx context.Context, t testing.TB, model, name string, tools []string, instructions string) (*sidecar.Program, *sidecar.RecordEntryRef) {
+	t.Helper()
 	program := &sidecar.Program{Id: sidecar.NewId(), Kind: sidecar.ProgramKindPrompt, Name: name, Description: "A synthetic program", Entry: name, Trusted: true,
-		Agents: []sidecar.ProgramAgent{{Role: "Writer", Spec: sidecar.HarnessAgentSpec{Name: name, Profile: sidecar.HarnessProfileLocal, Model: irevWorker,
+		Agents: []sidecar.ProgramAgent{{Role: "Writer", Spec: sidecar.HarnessAgentSpec{Name: name, Profile: sidecar.HarnessProfileLocal, Model: model,
 			Instructions: instructions, Tools: tools, Reviewer: &sidecar.HarnessReviewer{Model: "auto"}, SingleAttempt: true}}}}
 	return program, self.put(ctx, t, program, nil)
 }
@@ -330,6 +342,18 @@ func (self *programWorld) requirePaused(ctx context.Context, t testing.TB, parke
 		if !strings.Contains(shown.Text, word) {
 			t.Fatalf("the phone's notice does not name %q: %s", word, shown.Text)
 		}
+	}
+}
+
+// The pause limit passes with nobody's decision, which ends the parked call unrun.
+func (self *programWorld) expirePause(ctx context.Context, t testing.TB, parked *sidecar.HarnessParkedCall) {
+	t.Helper()
+	self.calendar.expire(ctx, t, parked.Expires)
+	resumed := self.await(ctx, t, "the pause limit to end the parked call", func(event *sidecar.HarnessEvent) bool {
+		return event.Type == sidecar.HarnessEventCallResumed
+	})
+	if call := resumed.ParkedCall(); call == nil || call.Id != parked.Id || call.Outcome != sidecar.HarnessParkedExpired {
+		t.Fatalf("the pause limit ended the parked call as %+v; %s", call, self.standing())
 	}
 }
 

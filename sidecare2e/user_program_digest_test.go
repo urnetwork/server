@@ -1,26 +1,29 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// PROG-2 uses a clock and a standing-grant fixture for the pending Programs
-// API. Each launched digest uses a native Harness with the shipped MCP tools,
-// signed member record, hosted mailbox, and separately enrolled SDK phone.
+// PROG-2's Sam: a desktop that runs his two morning digests, his phone, and mail from the internet. The daemon hosts the
+// schedules, and the Harness runs the programs with its own mail and record tools. Only the schedules and the runs read
+// the test's clock. The devices and the services keep the real time, as they hold each other's proofs and writes to it.
+//
+// The relays at the end hand an agent's calls to the daemon's MCP server, for the families whose agents have no mail
+// tools of their own.
 package sidecare2e
 
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
+	"google.golang.org/protobuf/proto"
+
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
@@ -28,428 +31,468 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
-	"google.golang.org/protobuf/proto"
 )
 
 const (
-	prog2NotebookPath = "notebook/rehearsal.md"
-	prog2NotebookText = "Bring the blue score."
-	prog2Digest       = "The studio sent a rehearsal invitation. Bring the blue score. Review the optional visit before booking it."
-	prog2Recipient    = "sam-digest@sender.example"
-	prog2Disclosure   = "fixture disclosure 1"
-	prog2CatchUp      = 6 * time.Hour
-	prog2PauseLimit   = 24 * time.Hour
+	// the model of each program, by the name userParDeskModel takes
+	prog2Digest = "digest"
+	prog2Mailer = "mailer"
+
+	prog2DigestName  = "morning-digest"
+	prog2MailedName  = "mailed-digest"
+	prog2DigestTask  = "Read the unread mail and save this morning's digest."
+	prog2MailedTask  = "Read the studio's message and mail its summary to the company."
+	prog2EditedTask  = "Read the unread mail, save this morning's digest and name every visitor in it."
+	prog2Goal        = "Write the morning digest"
+	prog2Trigger     = "daily 07:00"
+	prog2Sender      = "studio@sender.example"
+	prog2Subject     = "Friday at the studio"
+	prog2Body        = "The studio rehearses on Friday at six. Bring the blue score."
+	prog2Parked      = "The summary waits for you."
+	prog2SavingsZone = "America/New_York"
 )
 
-// Waking inside the window runs the private digest to completion. Its mailing
-// counterpart uses the same sources and stops at the real phone approval.
-func TestE2eUserProg2(t *testing.T) {
+// What each run and each month of a digest may cost, as Sam approves it.
+const (
+	prog2RunNanoUsd   = 1_000_000_000
+	prog2MonthNanoUsd = 10_000_000_000
+)
+
+const (
+	// How long the mailed digest waits for Sam, under what is left of an approval's own day on the moved clock.
+	prog2PauseLimit = 12 * time.Hour
+	// How far off the first morning is at least, past everything Sam does the evening before.
+	prog2Evening = 90 * time.Minute
+	// How long a desktop's claim on a run lasts, past the last morning on the moved clock.
+	prog2RunLife = 2 * 365 * 24 * time.Hour
+	// How long a request of Sam's desktop waits, past the days between the real time and the mornings a call waits on.
+	prog2RequestLife = 10 * 24 * time.Hour
+	// How long a test waits for what the desktop already has under way.
+	prog2StepLimit = 2 * time.Minute
+)
+
+// Sam's devices.
+type prog2Sam struct {
+	*programPerson
+	clock *dueClock
+	// where Sam lives, and the time past which he has a short night until his first morning
+	home    *time.Location
+	evening time.Time
+	// the studio's message, as mail_read names it
+	message string
+	// ends the desktop's part as the runner. Nil while it sleeps
+	sleep func()
+	// says that a device signed something new into the vault, as the phone hears it
+	changed chan struct{}
+	// each finish the desktop tells Sam of
+	finished chan *sidecar.ProgramFinishNotice
+}
+
+// Runs a test on Sam's devices.
+func withProg2Sam(t *testing.T, run func(testing.TB, context.Context, *prog2Sam)) {
+	t.Helper()
 	requireUserSdkFixture(t)
-	qualification := readUserProg2StockRun(t)
-	if qualification != nil {
-		t.Cleanup(func() { qualification.report(t) })
-	}
+	directory := userReviewRuntimeDirectory(t)
+	evening := time.Now().Add(prog2Evening)
+	home := prog2Home(t, evening)
 	e2eTestEnv().Run(t, func(t testing.TB) {
+		engine, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{
+			userParDeskModel(prog2Digest, ""), userParDeskModel(prog2Mailer, ""),
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sidecar.UseInferReleaseManifestForTest(t, engine.Manifest())
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
 			settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
 		})
 		defer world.Close()
 		defer space.Close()
-		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
+		ctx, cancel := world.StepContext(t.Context(), 10*time.Minute)
 		defer cancel()
-		data := newUserProg2Data(ctx, t, world, space)
-		defer data.phone.close(t)
-		runner := data.runner.Sidecar()
-		runnerId := runner.Identity().SidecarId
-		phone := data.phone.app.Core()
-		first := time.Date(2026, time.March, 7, 7, 0, 0, 0, data.zone)
-		second := first.AddDate(0, 0, 1)
-		if !first.Equal(time.Date(2026, time.March, 7, 12, 0, 0, 0, time.UTC)) ||
-			!second.Equal(time.Date(2026, time.March, 8, 11, 0, 0, 0, time.UTC)) {
-			t.Fatal("the 07:00 cadence did not follow the approved zone across daylight saving")
-		}
-		clock := sidecartest.NewFakeClock(first.Add(-time.Minute))
-		tools := []string{"mail_list", "mail_read", "evs_read", "record_append"}
-		private := userProg2Manifest{Name: "morning digest", Tools: tools}
-		mailing := userProg2Manifest{Name: "mailed digest", Tools: tools, OutwardTool: "mail_send", Recipients: []string{prog2Recipient}}
-		privateGrant := userProg2Grant{Runner: runnerId, Manifest: private.digest(), Disclosure: prog2Disclosure, RunNanoUsd: 100, MonthNanoUsd: 300}
-		mailGrant := privateGrant
-		mailGrant.Manifest = mailing.digest()
-		occurrence := userProg2Occurrence{due: first, grant: privateGrant}
-		if state := occurrence.start(clock.Now(), private, prog2Disclosure, runnerId, true, false, 60, 0); state != prog2NotDue {
-			t.Fatalf("before 07:00 the fixture returned %s", state)
-		}
-		clock.AdvanceTo(first.Add(30 * time.Minute))
-		if state := occurrence.start(clock.Now(), private, prog2Disclosure, runnerId, false, false, 60, 0); state != prog2Asleep {
-			t.Fatalf("the sleeping runner's occurrence became %s", state)
-		}
-		// The runner now views its clock in another zone. The approved time is unchanged.
-		travelZone, err := time.LoadLocation("America/Los_Angeles")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if state := occurrence.start(clock.Now().In(travelZone), private, prog2Disclosure, runnerId, true, false, 60, 0); state != prog2Running {
-			t.Fatalf("the waking runner's in-window occurrence became %s", state)
-		}
-		changes := make(chan *sidecar.EvsRepoChange, 32)
-		phoneEvs := phone.EvsClient()
-		if phoneEvs == nil {
-			t.Fatal("the enrolled phone has no vault client")
-		}
-		unsubscribe := phoneEvs.AddRepoChangeListener(&data.vaultId, func(change *sidecar.EvsRepoChange) {
-			copy := *change
-			select {
-			case changes <- &copy:
-			default:
-			}
+		sam := &prog2Sam{clock: newDueClock(), home: home, evening: evening, changed: make(chan struct{}, 1), finished: make(chan *sidecar.ProgramFinishNotice, 16)}
+		inbound := defaultWorldSmokeMailSettings()
+		inbound.Alias, inbound.Sender, inbound.Subject, inbound.Body = "sam", prog2Sender, prog2Subject, prog2Body
+		person, closePerson := openProgramPerson(ctx, t, &programPersonArgs{
+			World: world, Space: space, Engine: engine, Name: "sam-digest", Instance: "sam", Directory: directory, Inbound: inbound,
+			Device: func(settings *sidecar.SidecarSettings) {
+				if settings.Harness == nil {
+					settings.Harness = sidecar.DefaultHarnessSettings()
+				}
+				settings.Harness.SetClockForTest(sam.clock)
+				settings.Program.SetScheduleClockForTest(sam.clock)
+				settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = prog2RunLife, prog2RunLife
+				settings.Harness.SessionClaimRenewAfter = prog2RunLife / 2
+				settings.Mcp.ApprovalRequestTimeout = prog2RequestLife
+			},
 		})
-		defer unsubscribe()
-		lease, err := phoneEvs.Repo(data.vaultId).Subscribe(ctx, &sidecar.EvsSubscribeArgs{})
-		if err != nil {
-			t.Fatalf("lease all signed streams of the phone's vault: %v", err)
-		}
-		defer lease.Close()
-		privateRun := runUserProg2Digest(ctx, t, data, private, privateGrant, 34001)
-		defer privateRun.close()
-		note := verifyUserProg2Note(ctx, t, data.writer.Reader(), data.vaultId, privateRun.runId, runnerId)
-		awaitUserProg2Change(ctx, t, changes, data.writer.Reader(), note, runnerId)
-		phoneNote := verifyUserProg2Note(ctx, t, data.phoneRecord.Reader(), data.vaultId, privateRun.runId, runnerId)
-		if phoneNote.EntryId != note.EntryId || phoneNote.Leaf != note.Leaf {
-			t.Fatal("the phone's notification did not lead to the same signed digest")
-		}
-		occurrence.state = prog2Completed
-		if state := occurrence.start(clock.Now(), private, prog2Disclosure, runnerId, true, false, 60, 0); state != prog2Handled {
-			t.Fatalf("the same due occurrence could start twice: %s", state)
-		}
-		checkUserRecordOutboxCount(ctx, t, data.outbox, 0)
-		t.Log("the in-window digest used the signed notebook and untrusted mail, and the phone opened its verified record after the vault change")
-		if qualification.at(prog2StockNotified) {
-			qualification.checkDigest(ctx, t, world, data, phoneNote, privateRun.runId)
-		}
-
-		mailOccurrence := userProg2Occurrence{due: first, grant: mailGrant}
-		if state := mailOccurrence.start(clock.Now(), mailing, prog2Disclosure, runnerId, true, false, 60, 60); state != prog2Running {
-			t.Fatalf("the mailed digest's accepted occurrence became %s", state)
-		}
-		mailRun := runUserProg2Digest(ctx, t, data, mailing, mailGrant, 34003)
-		defer mailRun.close()
-		draft := userRecordApprovalDraft{From: data.from, To: slices.Clone(mailing.Recipients), Subject: "Morning digest", Text: prog2Digest}
-		approvalId := userRecordApprovalAsk(ctx, t, mailRun.session, draft)
-		mailOccurrence.pause(clock.Now(), prog2ApprovalPending)
-		checkUserRecordOutboxCount(ctx, t, data.outbox, 0)
-		if err := data.writer.Flush(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := data.writer.ApprovalNotices().Pass(ctx); err != nil {
-			t.Fatal(err)
-		}
-		readUserRecordApprovalNotice(ctx, t, phoneEvs.Repo(data.vaultId), approvalId)
-		phoneApprovals := data.phone.app.GetApprovals()
-		shown := awaitUserRecordApprovalItem(ctx, t, phoneApprovals, approvalId)
-		request := checkUserRecordApprovalRequest(ctx, t, data.phoneRecord, shown, approvalId, mailRun.runId, draft)
-		t.Log("PROG-2 the phone verified the held outgoing digest's signed approval request")
-		if qualification.at(prog2StockPending) {
-			qualification.checkDigest(ctx, t, world, data, phoneNote, privateRun.runId)
-		}
-		if state := mailOccurrence.status(clock.Now().Add(prog2PauseLimit - time.Millisecond)); state != prog2ApprovalPending {
-			t.Fatalf("the paused occurrence ended before its limit: %s", state)
-		}
-		clock.Advance(prog2PauseLimit)
-		if state := mailOccurrence.status(clock.Now()); state != prog2PausedTimeout {
-			t.Fatalf("the waiting occurrence did not stop at its limit: %s", state)
-		}
-		mailRun.close()
-		approveUserRecordAction(ctx, t, phoneApprovals, data.phoneRecord, data.writer,
-			data.gate, approvalId, sdk.SidecarDecisionDeny, phone.Identity().SidecarId, request)
-		checkUserRecordOutboxCount(ctx, t, data.outbox, 0)
-		t.Log("the real mail tool held the tainted outgoing draft even for its approved recipient, and the distinct phone signed the denial")
-		if qualification.at(prog2StockDenied) {
-			qualification.checkDigest(ctx, t, world, data, phoneNote, privateRun.runId)
-		}
-
-		missed := userProg2Occurrence{due: first, grant: privateGrant}
-		if state := missed.start(clock.Now(), private, prog2Disclosure, runnerId, true, false, 60, 0); state != prog2Missed {
-			t.Fatalf("an occurrence a day old could run: %s", state)
-		}
-		changed := private
-		changed.Tools = append(slices.Clone(private.Tools), "record_query")
-		for _, test := range []struct {
-			manifest   userProg2Manifest
-			disclosure string
-			cost, used uint64
-			want       userProg2State
-		}{
-			{private, prog2Disclosure, 100, 200, prog2Running},
-			{private, prog2Disclosure, 101, 0, prog2Budget},
-			{private, prog2Disclosure, 100, 201, prog2Budget},
-			{changed, prog2Disclosure, 60, 0, prog2Changed},
-			{private, "fixture disclosure 2", 60, 0, prog2DisclosureRequired},
-		} {
-			next := userProg2Occurrence{due: second, grant: privateGrant}
-			if state := next.start(clock.Now(), test.manifest, test.disclosure, runnerId, true, false, test.cost, test.used); state != test.want {
-				t.Fatalf("the changed schedule fixture gave %s, wanted %s", state, test.want)
+		defer closePerson()
+		sam.programPerson = person
+		sam.terminal.serve(t, sidecar.ProgramFinishDaemonMethods(sam.terminal.daemon))
+		sam.message = sam.received(ctx, t)
+		defer sam.listen(ctx, t)()
+		sam.wake(t)
+		defer func() {
+			if sam.sleep != nil {
+				sam.sleep()
 			}
-		}
-		privateRun.close()
-		follower := phone.ConfigFollower().Client()
-		revokeCloudIndexerFixtureDevice(ctx, t, phone, follower, runnerId)
-		row := follower.State().Sidecar(runnerId)
-		revoked := row != nil && row.Row.GetRevokedAt() != 0
-		next := userProg2Occurrence{due: second, grant: privateGrant}
-		if state := next.start(clock.Now(), private, prog2Disclosure, runnerId, true, revoked, 60, 0); state != prog2Revoked {
-			t.Fatalf("the fixture would launch on a revoked runner: %s", state)
-		}
-		t.Log("PROG-2 the fixture refused another occurrence after the phone's signed runner revocation")
-		if qualification != nil {
-			qualification.finish(t, world)
-		}
+		}()
+		run(t, ctx, sam)
 	})
 }
 
-// The two runs share this signed notebook, mail invitation, calendar zone and
-// member vault. The phone is enrolled independently of the desktop runner.
-type userProg2Data struct {
-	runner      *sidecart3.T3Device
-	phone       *userSdkPhone
-	writer      *sidecar.SidecarRecord
-	phoneRecord *sidecar.SidecarRecord
-	gate        *sidecar.ApprovalGate
-	vaultId     sidecar.Id
-	notebookId  sidecar.Id
-	outbox      sidecar.SmtpMailbox
-	zone        *time.Location
-	from        string
-	mailId      string
-	calendar    string
+// The zone with the first 07:00 past the evening, whichever hour the test runs at.
+func prog2Home(t testing.TB, evening time.Time) *time.Location {
+	t.Helper()
+	var home *time.Location
+	var soonest time.Time
+	for _, name := range []string{
+		"Pacific/Pago_Pago", "Pacific/Honolulu", "America/Anchorage", "America/Los_Angeles", "America/Denver", "America/Chicago", "America/New_York",
+		"America/Puerto_Rico", "America/Sao_Paulo", "Atlantic/South_Georgia", "Atlantic/Azores", "Europe/London", "Europe/Paris", "Africa/Cairo",
+		"Africa/Nairobi", "Asia/Dubai", "Asia/Karachi", "Asia/Dhaka", "Asia/Bangkok", "Asia/Singapore", "Asia/Tokyo", "Australia/Brisbane",
+		"Pacific/Noumea", "Pacific/Auckland",
+	} {
+		zone, err := time.LoadLocation(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if morning := prog2Morning(zone, evening, 0); home == nil || morning.Before(soonest) {
+			home, soonest = zone, morning
+		}
+	}
+	return home
 }
 
-// Reuses the hosted mail approval and calendar invitation fixtures with one
-// synthetic workspace. No outbound SMTP worker starts in this world.
-func newUserProg2Data(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace) (data *userProg2Data) {
+// 07:00 in zone, this many days after the first one past at.
+func prog2Morning(zone *time.Location, at time.Time, days int) time.Time {
+	at = at.In(zone)
+	morning := time.Date(at.Year(), at.Month(), at.Day(), 7, 0, 0, 0, zone)
+	if !morning.After(at) {
+		days++
+	}
+	return time.Date(at.Year(), at.Month(), at.Day()+days, 7, 0, 0, 0, zone)
+}
+
+// The first 07:00 past at that isn't a day after the one before, since the clocks moved in between.
+func prog2SavingsMorning(t testing.TB, zone *time.Location, at time.Time) time.Time {
 	t.Helper()
-	mailSettings := defaultWorldSmokeMailSettings()
-	network, err := world.AddNetwork(ctx, "sam-digest", 2, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	runner, receiver := network.Owner(), network.Clients[1]
-	if err := worldAgeNetwork(ctx, network.NetworkId, mailSettings.SenderNetworkAge); err != nil {
-		t.Fatal(err)
-	}
-	if err := world.VerifyNetwork(ctx, network, false, nil); err != nil {
-		t.Fatal(err)
-	}
-	policy := `{"evidenceDefault":["device"],"grants":[` + strings.Join(mailSettings.AclGrants, ",") + `]}`
-	if _, err := world.SaveAclPolicy(ctx, network, runner, policy); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := world.InstallApprovalGate(ctx, receiver); err != nil {
-		t.Fatal(err)
-	}
-	phone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
-	defer func() {
-		if data == nil {
-			phone.close(t)
+	for days := range 366 {
+		if morning := prog2Morning(zone, at, days+1); morning.Sub(prog2Morning(zone, at, days)) != 24*time.Hour {
+			return morning
 		}
-	}()
-	userFindAdmitPhone(ctx, t, runner, phone.app)
-	vaultId, err := createWorldMemberVault(ctx, network)
+	}
+	t.Fatalf("no clock moves in %s for a year", zone)
+	return time.Time{}
+}
+
+// The studio's message in Sam's mailbox, by the id mail_list and mail_read give it.
+func (self *prog2Sam) received(ctx context.Context, t testing.TB) string {
+	t.Helper()
+	message, err := self.world.AwaitMailMessage(ctx, self.mailbox.Reader, self.mailbox.Mail, prog2Subject, nil, defaultWorldSmokeMailSettings().Mail)
 	if err != nil {
 		t.Fatal(err)
 	}
-	notebookId, err := network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+	id, err := sidecar.IdFromBytes(message.Entry.Entry.GetId())
 	if err != nil {
 		t.Fatal(err)
 	}
-	awaitWorldRepoKeys(t, ctx, world, network, vaultId, notebookId)
-	if _, err := phone.app.Core().ConfigFollower().Client().WaitFor(ctx, runner.Follower().Client().Pin().GetVersion()); err != nil {
-		t.Fatal(err)
+	return fmt.Sprintf("%s/%s", sidecar.MailYearMonthOf(message.Entry.Entry.GetTime()), id)
+}
+
+// Follows the vault on Sam's phone and the finishes on his desktop, until the answer is called.
+func (self *prog2Sam) listen(ctx context.Context, t testing.TB) func() {
+	t.Helper()
+	evs := self.app.Core().EvsClient()
+	remove := evs.AddRepoChangeListener(&self.vault, func(change *sidecar.EvsRepoChange) {
+		select {
+		case self.changed <- struct{}{}:
+		default:
+		}
+	})
+	lease, err := evs.Repo(self.vault).Subscribe(ctx, &sidecar.EvsSubscribeArgs{})
+	if err != nil {
+		remove()
+		t.Fatalf("follow the vault on Sam's phone: %v", err)
 	}
-	running := runner.Sidecar()
-	writer, err := running.Record()
+	notifier, err := self.core.ProgramFinishNotifier()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writer.BindMemberReplica(runner.Follower().Client(), running.EvsClient()); err != nil {
-		t.Fatal(err)
-	}
-	if err := writer.PrepareDirectWrites(ctx); err != nil {
-		t.Fatal(err)
-	}
-	phoneRecord, err := phone.app.Core().Record()
+	ignore, err := notifier.AddListener(func(notice *sidecar.ProgramFinishNotice) {
+		select {
+		case self.finished <- notice:
+		case <-ctx.Done():
+		}
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := running.EvsClient().Repo(notebookId).Write(ctx, &sidecar.EvsWriteArgs{
-		Path: prog2NotebookPath, Content: strings.NewReader(prog2NotebookText), Size: int64(len(prog2NotebookText)),
+	return func() {
+		ignore()
+		lease.Close()
+		remove()
+	}
+}
+
+// Wakes the desktop, which takes up its schedules as the daemon does at its start.
+func (self *prog2Sam) wake(t testing.TB) {
+	t.Helper()
+	remove, err := self.terminal.daemon.HostLocalProgramSchedules(self.core.Identity().NetworkId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.sleep = remove
+}
+
+// Saves one of Sam's two programs, trusted by him.
+func (self *prog2Sam) saveDigest(ctx context.Context, t testing.TB, name, model, instructions string, tools ...string) (*sidecar.Program, sidecar.Id) {
+	t.Helper()
+	program := &sidecar.Program{Id: sidecar.NewId(), Kind: sidecar.ProgramKindPrompt, Name: name, Description: instructions, Entry: name, Trusted: true,
+		Agents: []sidecar.ProgramAgent{{Role: "Writer", Spec: sidecar.HarnessAgentSpec{Name: name, Profile: sidecar.HarnessProfileLocal, Model: prog1Model(model),
+			Instructions: instructions, Tools: tools, Reviewer: &sidecar.HarnessReviewer{Model: "auto"}, SingleAttempt: true}}}}
+	return program, self.put(ctx, t, program, nil).EntryId
+}
+
+// Runs ur at Sam's terminal in zone. It asks nothing.
+func (self *prog2Sam) ur(ctx context.Context, t testing.TB, zone string, args ...string) string {
+	t.Helper()
+	command := self.terminal.terminal.command(ctx, self.terminal.terminal.executable, args...)
+	command.Env = append(slices.Clone(command.Env), "TZ="+zone)
+	output, err := runUserCliWithoutTty(command)
+	if err != nil {
+		t.Fatalf("ur %v: %v\n%s", args, err, output)
+	}
+	return string(output)
+}
+
+// Schedules program for every morning at Sam's terminal in zone, and approves it on his phone, whose card says all it may
+// do. Nothing is scheduled before that.
+func (self *prog2Sam) scheduleAtTerminal(ctx context.Context, t testing.TB, program *sidecar.Program, zone string) {
+	t.Helper()
+	command := self.terminal.terminal.command(ctx, self.terminal.terminal.executable, "program", "schedule", program.Id.String(), prog2Trigger,
+		fmt.Sprintf("--run-nano-usd=%d", prog2RunNanoUsd), fmt.Sprintf("--month-nano-usd=%d", prog2MonthNanoUsd))
+	command.Env = append(slices.Clone(command.Env), "TZ="+zone)
+	terminal := openTmplTerminal(ctx, t, command)
+	terminal.awaits(t, "the schedule's terms", "in time zone "+zone, "Budget $1.00 a run and $10.00 a month", "Submit this schedule for approval on your devices?")
+	terminal.keys(t, "y\n")
+	waiting := due12Waiting.FindStringSubmatch(terminal.awaitShown(t, "the approval it waits for", due12Waiting.MatchString))
+	approval, err := sidecar.ParseId(waiting[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := self.decide(ctx, t, approval, sidecar.SidecarActionProgramSchedule, sidecar.Id{}, sdk.SidecarDecisionApprove)
+	self.requireCard(t, card, program, zone)
+	if code, shown := terminal.end(t); code != 0 || !strings.Contains(shown, "Scheduled program "+program.Id.String()) {
+		t.Fatalf("ur program schedule ended with %d:\n%s", code, shown)
+	}
+	if err := self.writer.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The same from the app, where Sam also names who the program may mail and how long it waits for him.
+func (self *prog2Sam) scheduleInApp(ctx context.Context, t testing.TB, program *sidecar.Program) {
+	t.Helper()
+	programs, pause := self.terminal.app.Programs(), uint32(prog2PauseLimit/time.Minute)
+	raw, err := programs.ReviewSchedule(program.Id.String(), string(userProgramJson(t, &sidecar.ProgramPageScheduleRequest{
+		Trigger: prog2Trigger, Zone: self.home.String(), Runner: self.core.Identity().SidecarId.String(), RunnerName: "Sam's desktop",
+		Tools: program.Agents[0].Spec.Tools, Scope: &sidecar.ProgramStandingScope{MailRecipients: []string{self.mailbox.Address}},
+		RunBudgetNanoUsd: prog2RunNanoUsd, MonthBudgetNanoUsd: prog2MonthNanoUsd, PauseLimitMinutes: &pause,
+	})))
+	review := userReviewJson[sidecar.ProgramPageScheduleReview](t, raw, err)
+	raw, err = programs.Schedule(review.ReviewId)
+	pending := userReviewJson[sidecar.ProgramPageScheduleFiled](t, raw, err)
+	if pending.State != sidecar.ProgramPageStatePending || pending.ApprovalId == nil {
+		t.Fatalf("scheduling did not wait for Sam: %+v", pending)
+	}
+	card := self.decide(ctx, t, *pending.ApprovalId, sidecar.SidecarActionProgramSchedule, sidecar.Id{}, sdk.SidecarDecisionApprove)
+	self.requireCard(t, card, program, self.home.String(), "Mail to: "+self.mailbox.Address, fmt.Sprintf("pause limit %d minutes", pause))
+	raw, err = programs.Schedule(review.ReviewId)
+	if filed := userReviewJson[sidecar.ProgramPageScheduleFiled](t, raw, err); filed.State != sidecar.ProgramPageStateFiled {
+		t.Fatalf("file the approved schedule: %+v", filed)
+	}
+	if err := self.writer.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Requires the phone's card of a schedule to say what the runs may do, and more.
+func (self *prog2Sam) requireCard(t testing.TB, card *sdk.SidecarApprovalItem, program *sidecar.Program, zone string, more ...string) {
+	t.Helper()
+	tools := slices.Sorted(slices.Values(program.Agents[0].Spec.Tools))
+	for _, words := range append(more, "Program "+program.Name, "Runs "+prog2Trigger+" in time zone "+zone, self.core.Identity().SidecarId.String(),
+		"Agent "+program.Name+": model "+program.Agents[0].Spec.Model, "Tools: "+strings.Join(tools, ", "), "Budget $1.00 a run and $10.00 a month") {
+		if !strings.Contains(card.Text, words) {
+			t.Errorf("the phone's card of %s does not say %q:\n%s", program.Name, words, card.Text)
+		}
+	}
+}
+
+// The schedule of program as Sam's app shows it.
+func (self *prog2Sam) schedule(t testing.TB, program *sidecar.Program) *sidecar.ProgramListSchedule {
+	t.Helper()
+	schedule := self.page(t, program.Id).Schedule
+	if schedule == nil {
+		t.Fatalf("%s has no schedule", program.Name)
+	}
+	return schedule
+}
+
+// Waits until the last occurrence of program came to outcome, with its next one at next.
+func (self *prog2Sam) comesTo(ctx context.Context, t testing.TB, program *sidecar.Program, outcome string, next time.Time) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, prog2StepLimit)
+	defer cancel()
+	if err := s5Wait(ctx, func() error {
+		if row := self.schedule(t, program); row.LastOutcome != outcome || !row.NextRun.Equal(next) || row.State != "active" {
+			return fmt.Errorf("%s is %s, came to %q and is due next at %s, want %q and %s", program.Name, row.State, row.LastOutcome,
+				row.NextRun.UTC().Format(time.RFC3339), outcome, next.UTC().Format(time.RFC3339))
+		}
+		return nil
 	}); err != nil {
-		t.Fatal(err)
+		t.Fatalf("%v; %s\n%s", err, self.standing(), dueModelTrail(self.engine))
 	}
-	gate, err := world.InstallApprovalGate(ctx, runner)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ownerMail, err := world.StartMail(ctx, runner, false, mailSettings.Mail)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := world.EnableMail(ctx, runner, ownerMail, mailSettings.Mail); err != nil {
-		t.Fatal(err)
-	}
-	if err := worldAgeMailEnable(ctx, network.NetworkId, mailSettings.SenderMailAge); err != nil {
-		t.Fatal(err)
-	}
-	from := userRecordApprovalAlias(ctx, t, ownerMail, writer, gate, phone.app)
-	receiverMail, err := world.StartMail(ctx, receiver, true, mailSettings.Mail)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := world.AwaitMailReceiver(ctx, receiver, receiverMail, mailSettings.Mail); err != nil {
-		t.Fatal(err)
-	}
-	outbox, err := ownerMail.SmtpMailbox()
-	if err != nil {
-		t.Fatal(err)
-	}
-	mailbox := &worldSmokeMailbox{Network: network, Address: from, Reader: runner, Mail: ownerMail}
-	calendarNow := time.Date(2026, time.March, 1, 12, 0, 0, 0, time.UTC)
-	message := userCalendarDeliver(ctx, t, world, mailbox, receiver, mailSettings.Mail, calendarNow)
-	mailId, err := sidecar.IdFromBytes(message.Entry.Entry.GetId())
-	if err != nil {
-		t.Fatal(err)
-	}
-	zone, calendar := userProg2Calendar(ctx, t, runner, message)
-	return &userProg2Data{runner: runner, phone: phone, writer: writer, phoneRecord: phoneRecord, gate: gate,
-		vaultId: vaultId, notebookId: notebookId, outbox: outbox, zone: zone, from: from,
-		mailId: fmt.Sprintf("%s/%s", sidecar.MailYearMonthOf(message.Entry.Entry.GetTime()), mailId), calendar: calendar}
 }
 
-// Gets the configured time zone from Sam's sealed calendar link and opens the
-// invitation's real MIME attachment. The digest needs no provider mutation.
-func userProg2Calendar(ctx context.Context, t testing.TB, device *sidecart3.T3Device, message *WorldMailMessage) (*time.Location, string) {
+// One morning's digest: the plan, the list of the mail, the message, the summary in the vault and the plan done.
+func (self *prog2Sam) scriptDigest(t testing.TB, day, summary string) {
 	t.Helper()
-	links, err := device.Sidecar().CalendarLinkStore()
-	if err != nil {
-		t.Fatal(err)
+	plan := func(call, state string) *computetest.ScriptedToolCall {
+		return dueCall(t, day+"-"+call, sidecar.AgentToolWorkPlan, map[string]any{"goal": prog2Goal, "done": "The summary is in the vault.",
+			"first_pass": []string{"read", "save"}, "deadline": "in 30 minutes", "steps": []map[string]any{
+				{"id": "read", "title": "Read the unread mail", "state": state}, {"id": "save", "title": "Save the digest", "state": state}}})
 	}
-	link, err := links.Save(ctx, &sidecar.CalendarLinkSaveArgs{
-		Confirmed: true, Label: "personal", Form: sidecar.CalendarLinkFormCaldav,
-		Url:      "https://" + computetest.FakeCalendarCaldavHost + "/dav/sam/calendars/personal/",
-		Username: "sam", Secret: []byte(userCalendarPassword), Calendar: &sidecar.CalendarLinkCalendar{Name: "Personal"},
-		Account: "https://" + computetest.FakeCalendarCaldavHost + "/dav/sam/", TimeZone: userCalendarZone, Default: true,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	standing, err := links.List(ctx)
-	if err != nil || len(standing) != 1 || standing[0].RepoId != link.RepoId || standing[0].Link.TimeZone != userCalendarZone {
-		t.Fatalf("the signed calendar link did not retain its zone: %v", err)
-	}
-	zone, err := time.LoadLocation(standing[0].Link.TimeZone)
-	if err != nil {
-		t.Fatal(err)
-	}
-	settings := sidecar.DefaultCalendarSettings()
-	caps := sidecar.NewCalendarIcsCaps(settings, settings.InvitationMaxByteCount, settings.InvitationEventMaxCount)
-	invitation, err := sidecar.CalendarParseInvitation(userCalendarReadAttachment(ctx, t, device, message), &sidecar.CalendarInvitationArgs{Caps: caps, Zone: zone})
-	if err != nil || !slices.ContainsFunc(invitation.Events, func(event *sidecar.CalendarInvitationEvent) bool { return event.Title == userCalendarKeep }) {
-		t.Fatalf("the signed mailbox's calendar attachment did not identify the rehearsal: %v", err)
-	}
-	return zone, userCalendarKeep
+	prog1Script(t, self.engine, prog2Digest,
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: prog1Start}, ToolCalls: []*computetest.ScriptedToolCall{
+			plan("plan", "doing"), dueCall(t, day+"-list", sidecar.HarnessToolMailList, map[string]any{"alias": self.inbound, "unread": true})}},
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: day + "-list"}, ToolCalls: []*computetest.ScriptedToolCall{
+			dueCall(t, day+"-mail", sidecar.HarnessToolMailRead, map[string]any{"id": self.message})}},
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: day + "-mail"}, ToolCalls: []*computetest.ScriptedToolCall{
+			dueCall(t, day+"-save", sidecar.HarnessToolRecordAppend, map[string]any{"kind": "note", "text": summary})}},
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: day + "-save"}, ToolCalls: []*computetest.ScriptedToolCall{plan("done", "done")}},
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: day + "-done"}, Text: []string{"The digest is saved."}},
+	)
 }
 
-// An occurrence's immutable program scope. Provider disclosures and budget
-// lines have their own snapshot fields, since they may change independently.
-type userProg2Manifest struct {
-	Name        string
-	Tools       []string
-	OutwardTool string
-	Recipients  []string
+// One morning's mailed digest, up to the send that waits for Sam.
+func (self *prog2Sam) scriptMailed(t testing.TB, day, subject, summary string) {
+	t.Helper()
+	prog1Script(t, self.engine, prog2Mailer,
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: prog1Start}, ToolCalls: []*computetest.ScriptedToolCall{
+			dueCall(t, day+"-read", sidecar.HarnessToolMailRead, map[string]any{"id": self.message})}},
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: day + "-read"}, ToolCalls: []*computetest.ScriptedToolCall{
+			self.send(t, day+"-send", self.mailbox.Address, subject, summary)}},
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: day + "-send"}, Text: []string{prog2Parked}},
+	)
 }
 
-// The sole manifest hash this fixture grant covers.
-func (self userProg2Manifest) digest() [sha256.Size]byte {
-	encoded, err := json.Marshal(self)
-	if err != nil {
-		panic(err)
+// Requires the model to have read the studio's own words in the answer to call.
+func (self *prog2Sam) requireRead(t testing.TB, call string) {
+	t.Helper()
+	for _, made := range self.engine.Calls() {
+		if made.Request != nil && slices.ContainsFunc(made.Request.Messages, func(message *sidecar.InferMessage) bool {
+			return message.Role == sidecar.InferRoleTool && message.ToolCallId == call && strings.Contains(message.Text(), prog2Body)
+		}) {
+			return
+		}
 	}
-	return sha256.Sum256(encoded)
+	t.Errorf("no model read the studio's message in %s:\n%s", call, dueModelTrail(self.engine))
 }
 
-// A person's selected runner, manifest, disclosure and caps in the standing
-// approval fixture. No kind-29 product approval exists yet.
-type userProg2Grant struct {
-	Runner       sidecar.Id
-	Manifest     [sha256.Size]byte
-	Disclosure   string
-	RunNanoUsd   uint64
-	MonthNanoUsd uint64
-}
-
-// The one occurrence clock fixture needs no goroutine or wall-clock wait.
-type userProg2Occurrence struct {
-	due        time.Time
-	grant      userProg2Grant
-	state      userProg2State
-	pauseUntil time.Time
-}
-
-type userProg2State string
-
-const (
-	prog2NotDue             userProg2State = "not_due"
-	prog2Asleep             userProg2State = "asleep"
-	prog2Missed             userProg2State = "missed"
-	prog2Running            userProg2State = "running"
-	prog2Completed          userProg2State = "completed"
-	prog2Handled            userProg2State = "already_handled"
-	prog2Changed            userProg2State = "manifest_changed"
-	prog2Budget             userProg2State = "budget"
-	prog2DisclosureRequired userProg2State = "disclosure_required"
-	prog2Revoked            userProg2State = "runner_revoked"
-	prog2ApprovalPending    userProg2State = "approval_pending"
-	prog2PausedTimeout      userProg2State = "paused_timeout"
-)
-
-// Dispatches only a due, awake occurrence with current grants. Estimate and
-// month-to-date spend are explicit fixture inputs, independent of local inference.
-func (self *userProg2Occurrence) start(now time.Time, manifest userProg2Manifest, disclosure string, runnerId sidecar.Id,
-	awake, revoked bool, estimate, monthSpent uint64) userProg2State {
-	switch {
-	case self.state != "":
-		return prog2Handled
-	case now.Before(self.due):
-		return prog2NotDue
-	case !awake:
-		return prog2Asleep
-	case now.Sub(self.due) > prog2CatchUp:
-		self.state = prog2Missed
-	case revoked || runnerId != self.grant.Runner:
-		self.state = prog2Revoked
-	case manifest.digest() != self.grant.Manifest:
-		self.pause(now, prog2Changed)
-	case disclosure != self.grant.Disclosure:
-		self.pause(now, prog2DisclosureRequired)
-	case estimate > self.grant.RunNanoUsd || monthSpent > self.grant.MonthNanoUsd || estimate > self.grant.MonthNanoUsd-monthSpent:
-		self.pause(now, prog2Budget)
-	default:
-		self.state = prog2Running
+// Waits until the send of call waits for Sam, and requires his phone to ask for exactly it, by a notice that says nothing
+// of the message. The company's address is approved, but the run has read mail from outside.
+func (self *prog2Sam) asks(ctx context.Context, t testing.TB, call string) *sidecar.HarnessParkedCall {
+	t.Helper()
+	parked := self.await(ctx, t, "the send to wait for Sam", func(event *sidecar.HarnessEvent) bool {
+		return event.Type == sidecar.HarnessEventCallParked && event.ParkedCall() != nil && event.ParkedCall().CallId == call
+	}).ParkedCall()
+	if parked.Row != "K-86" || parked.Expires.Sub(parked.ParkedAt) != prog2PauseLimit || parked.ApprovalId == (sidecar.Id{}) {
+		t.Fatalf("the send waits as %+v", parked)
 	}
-	return self.state
-}
-
-// Holds an occurrence until the test clock reaches its chosen pause limit.
-func (self *userProg2Occurrence) pause(now time.Time, reason userProg2State) {
-	self.state = reason
-	self.pauseUntil = now.Add(prog2PauseLimit)
-}
-
-// Stops a paused occurrence once, on its wall-clock deadline.
-func (self *userProg2Occurrence) status(now time.Time) userProg2State {
-	if !self.pauseUntil.IsZero() && !now.Before(self.pauseUntil) {
-		self.state = prog2PausedTimeout
+	shown := self.decide(ctx, t, parked.ApprovalId, sidecar.SidecarActionMail, parked.RunId, "")
+	if !strings.Contains(shown.Text, self.mailbox.Address) {
+		t.Errorf("the phone does not name who the summary goes to: %s", shown.Text)
 	}
-	return self.state
+	if _, err := self.writer.ApprovalNotices().Pass(ctx); err != nil {
+		t.Fatalf("tell Sam's phone of the send: %v", err)
+	}
+	readUserRecordApprovalNotice(ctx, t, self.app.Core().EvsClient().Repo(self.vault), parked.ApprovalId)
+	return parked
+}
+
+// The digest of this text as record's own copy of Sam's vault holds it: at most one, signed by the desktop, and marked as
+// written after mail from outside.
+func (self *prog2Sam) digest(ctx context.Context, record *sidecar.SidecarRecord, text string) (*sidecar.RecordReadEntry, error) {
+	if err := record.Reader().Sync(ctx, self.vault); err != nil {
+		return nil, err
+	}
+	var found *sidecar.RecordReadEntry
+	entries, _ := record.Reader().EntriesOfKinds(self.vault, 0, sidecar.RecordKindNote)
+	for _, entry := range entries {
+		var note protocol.CoordinationBody
+		if proto.Unmarshal(entry.Body, &note) != nil || note.GetText() != text {
+			continue
+		}
+		if found != nil || entry.State != sidecar.RecordEntryLive || len(entry.SignedBytes) == 0 || !entry.Flagged ||
+			!bytes.Equal(entry.Header.Header.GetWriterSidecarId(), self.core.Identity().SidecarId.Bytes()) {
+			return nil, errors.New("the vault holds the digest twice, unsigned, or as if no outside mail were in it")
+		}
+		found = entry
+	}
+	return found, nil
+}
+
+// Waits until Sam's phone, told that his vault changed, opens the same digest his desktop saved.
+func (self *prog2Sam) opens(ctx context.Context, t testing.TB, text string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, prog2StepLimit)
+	defer cancel()
+	saved, err := self.digest(ctx, self.writer, text)
+	if err != nil || saved == nil {
+		t.Fatalf("the desktop's digest: %+v, %v", saved, err)
+	}
+	for {
+		opened, err := self.digest(ctx, self.answers, text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if opened != nil {
+			if opened.EntryId != saved.EntryId || opened.Leaf != saved.Leaf {
+				t.Fatal("the phone opened another digest than the desktop saved")
+			}
+			return
+		}
+		select {
+		case <-self.changed:
+		case <-ctx.Done():
+			t.Fatalf("no change of the vault brought Sam's phone the digest: %v", ctx.Err())
+		}
+	}
+}
+
+// Waits until the desktop tells Sam that program reached its goal, and shows him that once.
+func (self *prog2Sam) tells(ctx context.Context, t testing.TB, program *sidecar.Program) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, prog2StepLimit)
+	defer cancel()
+	select {
+	case notice := <-self.finished:
+		if notice.ProgramId != program.Id || notice.Reason != sidecar.ProgramFinishReasonGoalDone {
+			t.Fatalf("the desktop told Sam of %+v", notice)
+		}
+		notifier, err := self.core.ProgramFinishNotifier()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := notifier.Acknowledge(notice); err != nil {
+			t.Fatal(err)
+		}
+		if left, err := notifier.Pending(); err != nil || len(left) != 0 {
+			t.Fatalf("%d finishes are left to tell: %v", len(left), err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("the desktop never told Sam that %s finished: %v", program.Name, ctx.Err())
+	}
 }
 
 // The test-only relay uses the Harness's own run file. The production MCP
@@ -464,173 +507,6 @@ func (self *userProg2Runs) Create(ctx context.Context, run *sidecar.RunFile) err
 	stamped := *run
 	stamped.ProcessId, stamped.ProcessStartMillis = self.process.Pid, self.process.StartMillis
 	return self.RunStore.Create(ctx, &stamped)
-}
-
-// A real Harness and its in-process tool transport, both bound to one run.
-type userProg2Run struct {
-	runId   sidecar.Id
-	session *mcpclient.ClientSession
-	close   func()
-}
-
-// The scripted model reads the actual tool results before filing the note.
-// Mailing is a separate continuation at the fixture's schedule boundary.
-func runUserProg2Digest(ctx context.Context, t testing.TB, data *userProg2Data, manifest userProg2Manifest, grant userProg2Grant, processId int) (run *userProg2Run) {
-	t.Helper()
-	running := data.runner.Sidecar()
-	runs, err := running.Runs()
-	if err != nil {
-		t.Fatal(err)
-	}
-	journal, err := running.SessionJournal()
-	if err != nil {
-		t.Fatal(err)
-	}
-	agentsTools, err := running.AgentsTools()
-	if err != nil {
-		t.Fatal(err)
-	}
-	prompt := "Write the morning digest for the " + data.calendar + " from Sam's notebook and unread mail."
-	steps := []userBotFileStep{
-		{id: "notebook", name: "evs_read", args: map[string]any{"repo": data.notebookId.String(), "path": prog2NotebookPath}, result: prog2NotebookText},
-		{id: "inbox", name: "mail_list", args: map[string]any{"unread": true}, result: data.mailId},
-		{id: "invitation", name: "mail_read", args: map[string]any{"id": data.mailId}, result: userCalendarBody},
-		{id: "digest", name: "record_append", args: map[string]any{"kind": "note", "text": prog2Digest}, result: "entry_id"},
-	}
-	model := newUserBotFileModel(t, userBotFileTurns(t, prompt, "Saved the digest.", steps))
-	router, err := sidecar.NewInferRouterForTest(&sidecar.InferRouterForTestArgs{Manifest: model.Manifest(), Engine: model})
-	if err != nil {
-		t.Fatal(err)
-	}
-	process := sidecar.ProcessIdentity{Pid: processId, StartMillis: time.Now().UnixMilli()}
-	bridge := &userProg2ToolBridge{t: t, runs: runs}
-	specs := map[string]*sidecar.HarnessToolSpec{}
-	for _, name := range manifest.Tools {
-		tool := &userProg2Tool{name: name, bridge: bridge}
-		specs[name] = &sidecar.HarnessToolSpec{Name: name, Profiles: []sidecar.HarnessProfile{sidecar.HarnessProfileLocal},
-			New: func(*sidecar.Harness) (sidecar.HarnessTool, error) { return tool, nil }}
-	}
-	sources := sidecar.NewSessionHarnessSources(&sidecar.SessionHarnessSourcesArgs{Journal: journal, Runs: runs, Version: sidecar.Version})
-	settings := sidecar.DefaultHarnessSettings()
-	settings.RetryCount = 0
-	settled := make(chan *sidecar.HarnessEvent, 1)
-	harness, err := sidecar.NewHarness(&sidecar.HarnessArgs{
-		Settings:        settings,
-		Router:          router,
-		Journal:         sources.Journal,
-		Runs:            &userProg2Runs{RunStore: runs, process: process},
-		Tools:           specs,
-		Skill:           sidecar.NewAgentsHarnessSkill(&sidecar.AgentsHarnessSkillArgs{Client: running.AgentsClient, Tools: agentsTools, Harness: "ur-harness test"}),
-		WorkspaceParent: t.TempDir(),
-		Observer: func(agentId sidecar.Id, event *sidecar.HarnessEvent) {
-			sources.Observer(agentId, event)
-			if event.Type == sidecar.HarnessEventAgentSettled {
-				select {
-				case settled <- event:
-				default:
-				}
-			}
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeMcp := func() {}
-	closeRun := sync.OnceFunc(func() {
-		harness.Close()
-		closeMcp()
-	})
-	defer func() {
-		if run == nil {
-			closeRun()
-		}
-	}()
-	sources.Bind(harness)
-	budget := &sidecar.HarnessBudget{Id: sidecar.NewId(), RunNanoUsd: grant.RunNanoUsd, MonthNanoUsd: grant.MonthNanoUsd}
-	name := "sam-digest"
-	if len(manifest.Recipients) != 0 {
-		name = "sam-mailed-digest"
-	}
-	agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: name, Model: computetest.ScriptedModelDefaultName,
-		Tools: manifest.Tools, Budget: budget})
-	if err != nil {
-		t.Fatal(err)
-	}
-	runId := agent.Run().Id()
-	session, closeMcp := userProg2Mcp(ctx, t, data.runner, process, agent.Name(), runId)
-	bridge.session, bridge.runId = session, runId
-	if agent.Run().Tainted() {
-		t.Fatal("the fresh run was tainted before it read outside mail")
-	}
-	if err := agent.Prompt(ctx, prompt, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := agent.WaitForIdle(ctx); err != nil {
-		t.Fatal(err)
-	}
-	var stopReason, stopError string
-	select {
-	case event := <-settled:
-		event.Decode("stopReason", &stopReason)
-		event.Decode("errorMessage", &stopError)
-	default:
-		t.Error("the native Harness returned idle without a settled event")
-	}
-	if stopReason != sidecar.HarnessStopEnded {
-		t.Errorf("the native Harness stopped with %q, %s", stopReason, stopError)
-	}
-	calls := model.Calls()
-	for i, call := range calls {
-		request := call.Request
-		if call.Err != nil {
-			var lastRole sidecar.InferRole
-			var lastTool string
-			if request != nil && len(request.Messages) > 0 {
-				if last := request.Messages[len(request.Messages)-1]; last != nil {
-					lastRole, lastTool = last.Role, last.ToolCallId
-				}
-			}
-			t.Errorf("native model call %d matched turn %d, last message role %q and tool call %q, error %v", i+1, call.Turn, lastRole, lastTool, call.Err)
-		}
-		if request == nil || request.RunId == nil || *request.RunId != runId || request.Budget == nil ||
-			request.Budget.Kind != sidecar.InferBudgetHarness || request.Budget.Id != budget.Id {
-			t.Errorf("native model call %d lost the run or its standing fixture budget reference", i+1)
-		}
-	}
-	if remaining := model.Remaining(); remaining != 0 || len(calls) != len(steps)+1 {
-		t.Errorf("the model made %d calls, wanted %d, with %d scripted turns remaining", len(calls), len(steps)+1, remaining)
-	}
-	if !userProg2ModelSawResult(calls, "notebook", prog2NotebookText) {
-		t.Error("the model saw no signed notebook content in the notebook tool result")
-	}
-	if !userProg2ModelSawResult(calls, "invitation", userCalendarBody) {
-		t.Error("the model saw no outside invitation body in the mail tool result")
-	}
-	stored, err := runs.Get(runId)
-	if err != nil {
-		t.Errorf("open the stored digest run: %v", err)
-	} else if !stored.Tainted || !slices.Contains(stored.TaintReasons, sidecar.RunTaintUntrustedData) {
-		t.Errorf("the stored digest run has tainted=%t with reasons %v", stored.Tainted, stored.TaintReasons)
-	}
-	if t.Failed() {
-		t.FailNow()
-	}
-	if err := data.writer.Flush(ctx); err != nil {
-		t.Fatal(err)
-	}
-	return &userProg2Run{runId: runId, session: session, close: closeRun}
-}
-
-// Confirms the model took the named tool's result itself.
-func userProg2ModelSawResult(calls []*computetest.ScriptedCall, toolId, wanted string) bool {
-	for _, call := range calls {
-		if call.Request != nil && slices.ContainsFunc(call.Request.Messages, func(message *sidecar.InferMessage) bool {
-			return message != nil && message.Role == sidecar.InferRoleTool && message.ToolCallId == toolId && strings.Contains(message.Text(), wanted)
-		}) {
-			return true
-		}
-	}
-	return false
 }
 
 // The relay is wired before the first prompt and remains fixed for its run.
@@ -736,14 +612,20 @@ func (self *userProg2Tool) call(ctx context.Context, args []byte) (*sidecar.Harn
 	return &sidecar.HarnessToolResult{Text: string(encoded), Trust: sidecar.HarnessToolTrusted}, nil
 }
 
-// Opens the same public MCP catalog as TOOL-3, with a synthetic process table
-// pointing at the actual Harness run registered just before this connection.
+// userProg2McpOver a device of the world.
 func userProg2Mcp(ctx context.Context, t testing.TB, device *sidecart3.T3Device, process sidecar.ProcessIdentity, agent string, runId sidecar.Id) (*mcpclient.ClientSession, func()) {
 	t.Helper()
-	running := device.Sidecar()
+	return userProg2McpOver(ctx, t, device.Sidecar(), device.Settings, device.Follower().AclEngine(), process, agent, runId)
+}
+
+// Opens the same public MCP catalog as TOOL-3 over a running core, with a synthetic process table
+// pointing at the actual Harness run registered just before this connection.
+func userProg2McpOver(ctx context.Context, t testing.TB, running *sidecar.Sidecar, coreSettings *sidecar.SidecarSettings, engine *sidecar.AclEngine,
+	process sidecar.ProcessIdentity, agent string, runId sidecar.Id) (*mcpclient.ClientSession, func()) {
+	t.Helper()
 	relay := sidecar.ProcessIdentity{Pid: process.Pid + 1, StartMillis: process.StartMillis + 1}
-	settings := mcp.NewMcpServerSettings(device.Settings, sidecar.Version)
-	settings.Clock = sidecartest.NewFakeClock(device.Settings.ClockOrReal().Now())
+	settings := mcp.NewMcpServerSettings(coreSettings, sidecar.Version)
+	settings.Clock = sidecartest.NewFakeClock(coreSettings.ClockOrReal().Now())
 	settings.Processes = userCalendarProcessTable{
 		process.Pid: {Identity: process, Name: "digest-test"},
 		relay.Pid:   {Identity: relay, Name: "ur", ParentPid: process.Pid},
@@ -752,7 +634,7 @@ func userProg2Mcp(ctx context.Context, t testing.TB, device *sidecart3.T3Device,
 	if evs == nil {
 		t.Fatal("the enrolled runner has no EVS client for the MCP notebook")
 	}
-	daemon := &agentsMcpDaemon{networkId: running.Identity().NetworkId, network: mcp.McpEvsNetworkOf(running, device.Follower().AclEngine(), evs)}
+	daemon := &agentsMcpDaemon{networkId: running.Identity().NetworkId, network: mcp.McpEvsNetworkOf(running, engine, evs)}
 	server := mcp.NewMcpServer(daemon, settings)
 	server.Binder().SetConfigCheck(func(context.Context, string, string) (bool, error) { return false, nil })
 	bound, err := server.Binder().RunForPid(ctx, daemon.network, relay.Pid)
@@ -786,68 +668,4 @@ func userProg2Mcp(ctx context.Context, t testing.TB, device *sidecart3.T3Device,
 		t.Fatal(err)
 	}
 	return session, closeMcp
-}
-
-// Opens the exact digest from the encrypted, verified member log.
-func verifyUserProg2Note(ctx context.Context, t testing.TB, reader *sidecar.RecordReader, vaultId, runId, runnerId sidecar.Id) *sidecar.RecordReadEntry {
-	t.Helper()
-	if err := reader.Sync(ctx, vaultId); err != nil {
-		t.Fatal(err)
-	}
-	var found *sidecar.RecordReadEntry
-	entries, _ := reader.EntriesOfKinds(vaultId, 0, sidecar.RecordKindNote)
-	for _, entry := range entries {
-		if !bytes.Equal(entry.Header.Header.GetRunId(), runId.Bytes()) {
-			continue
-		}
-		var note protocol.CoordinationBody
-		if found != nil || entry.State != sidecar.RecordEntryLive || len(entry.SignedBytes) == 0 || !entry.Flagged ||
-			!bytes.Equal(entry.Header.Header.GetWriterSidecarId(), runnerId.Bytes()) || proto.Unmarshal(entry.Body, &note) != nil || note.GetText() != prog2Digest {
-			t.Fatal("the digest run did not write exactly one signed, tainted summary to the member vault")
-		}
-		found = entry
-	}
-	if found == nil {
-		t.Fatal("the completed digest has no verified vault note")
-	}
-	return found
-}
-
-// The phone's actual EVS notification must name the stream push carrying the
-// digest. A program-specific completion card remains a product follow-up.
-func awaitUserProg2Change(ctx context.Context, t testing.TB, changes <-chan *sidecar.EvsRepoChange,
-	reader *sidecar.RecordReader, note *sidecar.RecordReadEntry, runnerId sidecar.Id) {
-	t.Helper()
-	streams, complete := reader.Streams(note.LogId)
-	if !complete {
-		t.Fatal("the digest writer has not verified the vault streams")
-	}
-	var refId sidecar.Id
-	var version uint64
-	for _, stream := range streams {
-		if stream.StreamSidecarId != runnerId {
-			continue
-		}
-		for _, push := range stream.Pushes {
-			if slices.ContainsFunc(push.Leaves, func(leaf sidecar.RecordReadPushLeaf) bool { return leaf.Leaf == note.Leaf }) {
-				refId, version = stream.RefId, push.Version
-				break
-			}
-		}
-	}
-	if version == 0 {
-		t.Fatal("the digest note was absent from the writer's signed stream")
-	}
-	wait, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	for {
-		select {
-		case change := <-changes:
-			if change.RepoId == note.LogId && change.RefId == refId && change.Version == version && change.SignerSidecarId == runnerId && !change.Gap {
-				return
-			}
-		case <-wait.Done():
-			t.Fatalf("the phone did not observe the signed digest push: %v", wait.Err())
-		}
-	}
 }

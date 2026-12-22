@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/session"
@@ -77,14 +78,35 @@ func newUserScrub16Dana(ctx context.Context, t testing.TB, desk *userParDesk) *u
 		desk.unreadable.Forbid(label, []byte(value))
 	}
 	dana.app = serveUserScrub(ctx, t, desk.laptop, sidecar.DaemonRgMethod())
-	desk.laptop.core.BindMemberSearch(ctx, desk.laptop.device.EvsClient)
+	// what ur daemon binds as it starts: the index each write brings, and the search over it
+	core, client := desk.laptop.core, desk.laptop.core.EvsClient()
+	if err := core.BindSearchWrites(client); err != nil {
+		t.Fatalf("index what the laptop writes: %v", err)
+	}
+	core.BindMemberSearch(ctx, desk.laptop.device.EvsClient)
+	core.SetSearchConditions(true, true, false)
+	core.SetSearchForeground(true)
 	dana.repoId = desk.repo(ctx, t, map[string]string{userScrub16Path: userScrub16Text + "\n"})
-	client := desk.laptop.core.EvsClient()
+	dana.sync(ctx, t)
+	awaitPassiveVaultT3(t, ctx, "the shared repo's index", func(context.Context) (bool, error) {
+		status, err := core.GetSearchStatus(&dana.repoId)
+		return status != nil && status.IndexOn && status.Uncovered == 0 && len(status.Excluded) == 0, err
+	})
 	dana.remote = desk.laptop.core.EvsRepoRemotes(client, map[sidecar.Id]protocol.RepoKind{dana.repoId: protocol.RepoKind_REPO_KIND_GENERAL})[dana.repoId].Url
 	if dana.remote == "" {
 		t.Fatal("the shared repo has no address")
 	}
 	return dana
+}
+
+// Has the laptop fetch what its search holds of every repo now.
+func (self *userScrub16Dana) sync(ctx context.Context, t testing.TB) {
+	t.Helper()
+	window, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	if err := self.desk.laptop.core.RunSearchBackgroundSync(window); err != nil {
+		t.Fatalf("sync the laptop's search: %v", err)
+	}
 }
 
 // Serves a person's redaction list, and more, over the machine's daemon, and opens her app there: every caller here is
@@ -217,7 +239,7 @@ func (self *userScrub16Dana) testThread(ctx context.Context, t testing.TB) {
 // The one question Dana's app lists for the door, by the words beside the redacted one, and the whole answer.
 func (self *userScrub16Dana) thread(t testing.TB) (*sidecar.ThreadReviewRow, string) {
 	t.Helper()
-	raw, err := self.desk.laptop.app.Threads().List()
+	raw, err := self.app.Threads().List()
 	review := userReviewJson[sidecar.ThreadReview](t, raw, err)
 	rows := []*sidecar.ThreadReviewRow{}
 	for _, group := range review.Groups {
@@ -246,6 +268,19 @@ func (self *userScrub16Dana) look(ctx context.Context, t testing.TB) *userScrub1
 	if err := laptop.writer.Reader().Sync(ctx, self.desk.vaultId); err != nil {
 		t.Fatalf("read the vault on the laptop: %v", err)
 	}
+	self.sync(ctx, t)
+	stream := string(sidecar.RecordStreamRefName(laptop.core.Identity().SidecarId))
+	// no redaction hides this word, so the look starts once the laptop's own search finds it
+	awaitPassiveVaultWithinT3(t, ctx, time.Minute, "Dana's history in the laptop's search", func(ctx context.Context) (bool, error) {
+		tools, err := laptop.core.SearchTools()
+		if err != nil {
+			return false, err
+		}
+		found, err := tools.Search(ctx, &sidecar.SearchToolEnv{Session: sidecar.NewId()}, &sidecar.SearchToolArgs{
+			Query: userScrub16Beside, Repos: []string{self.desk.vaultId.String()}, Ref: stream,
+		})
+		return err == nil && found.Status.Complete && 0 < len(found.Hits), err
+	})
 	self.lookCount++
 	name := fmt.Sprintf("dana-looks-%d", self.lookCount)
 	agent := laptop.open(ctx, t, name, userParDeskModelName(userBot12Cheap))
@@ -254,7 +289,7 @@ func (self *userScrub16Dana) look(ctx context.Context, t testing.TB) *userScrub1
 	for index, word := range words {
 		calls = append(calls, userBot9Call(t, fmt.Sprintf("%s-find-%d", name, index), sidecar.HarnessToolSearch, map[string]any{
 			"query": word, "scope": "repo", "repos": []string{self.desk.vaultId.String()},
-			"ref": string(sidecar.RecordStreamRefName(laptop.core.Identity().SidecarId)), "verify": "local", "wait_ms": 3000,
+			"ref": stream, "verify": "local", "wait_ms": 3000,
 		}))
 	}
 	rg := userBot9Call(t, name+"-rg", sidecar.HarnessToolRg, map[string]any{"args": []string{"-H", userScrub16Word, self.remote}})

@@ -68,23 +68,27 @@ func TestE2eUserScope12(t *testing.T) {
 		ctx, cancel := world.World.StepContext(t.Context(), 6*time.Minute)
 		defer cancel()
 
-		// 1. Ana makes acme, Ben is its Admin, and Sam, who has a phone, adds a desktop.
+		// 1. Ana makes acme, Ben is its Admin, and Sam, whose phone joined by his invitation, adds a desktop from it.
 		team, sam, ben, side := inst9Acme(ctx, t, &inst7World{userVariantWorld: world})
 		ana := team.Owner.Devices()[0]
 		benComputer := userScope12Computer(t, team, ben)
 		phone := openUserSdkPhoneWithRoot(ctx, t, world.Space, strings.TrimPrefix(sam.Root, "Bearer "), sdk.SidecarComponentEvs)
 		t.Cleanup(func() { phone.close(t) })
 		phoneIdentity := phone.app.Core().Identity()
-		approveUserStartSelectionDevice(ctx, t, ana, &sidecar.SidecarIdentityBinding{
-			SidecarId: phoneIdentity.SidecarId, IdentityPublicKey: phoneIdentity.IdentityPublicKey,
-		}, sam.MemberId)
+		if _, err := team.FileStatement(ctx, ana, bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
+			NetworkId: team.NetworkId.Bytes(), SidecarId: phoneIdentity.SidecarId.Bytes(), IdentityPublicKey: phoneIdentity.IdentityPublicKey,
+			IdentityAlg: model.SidecarIdentityAlgDouble, MemberId: sam.MemberId.Bytes(),
+			Capabilities: uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED),
+		}); err != nil {
+			t.Fatalf("admit Sam's invited phone: %v", err)
+		}
 		if _, err := phone.app.Core().ConfigFollower().WaitStanding(ctx); err != nil {
 			t.Fatalf("Sam's phone does not stand: %v", err)
 		}
 		desktop := side.openNative(ctx, t, "desktop")
-		bens := *side
-		bens.Phone = ben
-		bens.FileStatement(ctx, t, bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
+		sams := *side
+		sams.Phone = phone
+		sams.FileStatement(ctx, t, bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
 			NetworkId: team.NetworkId.Bytes(), SidecarId: desktop.Binding.SidecarId.Bytes(), IdentityPublicKey: desktop.Binding.IdentityPublicKey,
 			IdentityAlg: model.SidecarIdentityAlgDouble, MemberId: sam.MemberId.Bytes(),
 		})
@@ -199,7 +203,7 @@ func TestE2eUserScope12(t *testing.T) {
 			statements: []string{
 				"repo_create(directory) by " + userScope12Ana, "member_admit by " + userScope12Ana, "sidecar_admit by " + userScope12Ana,
 				"admin_set by " + userScope12Ana, "sidecar_admit by " + userScope12Ben, "member_admit by " + userScope12Ana,
-				"sidecar_admit by " + userScope12Ana, "sidecar_admit by " + userScope12Phone,
+				"sidecar_admit by " + userScope12Ana, "sidecar_admit by " + userScope12Sam,
 				"repo_create by " + userScope12Ana, "repo_grant by " + userScope12Ana,
 				"repo_create(vault) by " + userScope12Sam, "repo_create(vault) by " + userScope12Ben,
 			},

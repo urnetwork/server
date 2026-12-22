@@ -19,6 +19,7 @@ const (
 	userMail2LibraryHost = "reading-room.example"
 	userMail2LibrarySite = "https://" + userMail2LibraryHost + "/join"
 	userMail2LibraryCode = "417736"
+	userMail2GardenSite  = "https://garden-seeds.example/join"
 )
 
 // MAIL-2 on a phone that keeps its own store. It is offline when Dana signs up, so she makes the category, its label
@@ -49,9 +50,10 @@ func TestE2eUserMail2Offline(t *testing.T) {
 		variant.AllowMail(ctx, t)
 		home.address = makeUserStart1Address(ctx, t, phone.app, "dana")
 		_, home.domain, _ = strings.Cut(home.address, "@")
-		awaitUserMailReceiver(ctx, t, phone.app)
+		// the address above brings its own gate, and the receiver opens only behind the phone's
 		_, ungate := gateUserDecPhone(ctx, t, core)
 		defer ungate()
+		awaitUserMailReceiver(ctx, t, phone.app)
 		dana := newCasePerson(closing, "dana", nil)
 		book, inbox := phone.app.GetMail().Book(), phone.app.GetMail().Inbox()
 		capture := variant.World.T3().Net().Capture()
@@ -59,8 +61,8 @@ func TestE2eUserMail2Offline(t *testing.T) {
 
 		// The train has no signal. api answers the phone nothing from here to the end of the sign-up.
 		variant.Ingress.SetOffline(userVariantPhone, true)
-		made := makeUserMailCategory(ctx, t, dana, "phone", phone.app, userMail2LibrarySite, "reading-room")
-		if made.Address != "reading-room@"+made.Label+"."+home.domain || made.EntryId == "" || made.NoVaultEntry {
+		made := makeUserMailCategory(ctx, t, dana, "Dana's phone", phone.app, userMail2LibrarySite, "readingroom")
+		if made.Address != "readingroom@"+made.Label+"."+home.domain || made.EntryId == "" || made.NoVaultEntry {
 			t.Fatalf("the category made offline is %+v", made)
 		}
 		closing.Plant(capture, "the category's address", made.Address)
@@ -71,6 +73,7 @@ func TestE2eUserMail2Offline(t *testing.T) {
 			t.Fatalf("the phone drew no password offline: %+v", drawn)
 		}
 		closing.Plant(capture, "a site's password", drawn.Password)
+		closing.Screens().Showed("Dana's phone", "a drawn password", drawn.Password)
 		saved := userMailBook(t, func() (string, error) {
 			return book.PutEntry(userMailJson(t, map[string]any{"entry_id": made.EntryId, "username": made.Address, "password": drawn.Password}))
 		})
@@ -81,6 +84,8 @@ func TestE2eUserMail2Offline(t *testing.T) {
 		if category.CurrentAddress != made.Address || category.State != "live" || !category.Sites[0].HasPassword {
 			t.Errorf("the phone shows the category made offline as %+v", category)
 		}
+		closing.Screens().Showed("Dana's phone", "the category", userMailJson(t, category))
+		closing.Screens().Says("Dana's phone", "the category", made.Address, `"state":"live"`)
 
 		// she had no signal: the phone asked api for its limits, and was answered nothing
 		if calls := variant.Ingress.Calls(userVariantPhone, "api", ""); !slices.ContainsFunc(calls, func(call userVariantCall) bool { return call.Fault == "offline" }) {
@@ -228,6 +233,9 @@ func TestE2eUserMail2Paired(t *testing.T) {
 		}
 		if login, err := home.mail.FillCredential(ctx, &sidecar.MailFillSelection{EntryId: kept.EntryId, Origin: "https://" + userMail2ShopHost}); err != nil || login.Password != password {
 			t.Fatalf("the NAS does not fill its own login: %v", err)
+		} else {
+			closing.Screens().Showed("Sam's NAS", "the login it fills", login.Username+" "+login.Password)
+			closing.Screens().Says("Sam's NAS", "the login it fills", kept.Address)
 		}
 		labels := func() []string {
 			t.Helper()
@@ -310,11 +318,20 @@ func TestE2eUserMail2Paired(t *testing.T) {
 
 		pairUserMailIslands(ctx, t, phone, nas)
 		withholds("paired", notConsented)
-		made := makeUserMailCategory(ctx, t, sam, "phone", phone, userMail2BinderSite, "binder-shop")
-		if made.Address != "binder-shop@"+made.Label+"."+home.domain {
+		// Sam is asked for a category, thinks again and cancels: no address is made for it, now or later.
+		canceled := userMailBook(t, func() (string, error) {
+			return book.CreateCategory(userMailJson(t, map[string]string{"site": userMail2GardenSite}))
+		})
+		if canceled.Ok || canceled.ApprovalId == "" || canceled.Address != "" {
+			t.Fatalf("the category Sam then cancels answered %+v", canceled)
+		}
+		sam.decline(ctx, t, "Sam's phone", phone, &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "alias_create", Reads: []string{"gardenseeds"}})
+		made := makeUserMailCategory(ctx, t, sam, "Sam's phone", phone, userMail2BinderSite, "bindershop")
+		if made.Address != "bindershop@"+made.Label+"."+home.domain {
 			t.Fatalf("the paired phone's category is %+v", made)
 		}
 		closing.Plant(capture, "the category's address", made.Address)
+		// the NAS holds this one and its own, and none for what Sam canceled
 		want := []string{kept.Label, made.Label}
 		slices.Sort(want)
 		if got := labels(); !slices.Equal(got, want) {
@@ -333,6 +350,8 @@ func TestE2eUserMail2Paired(t *testing.T) {
 		if !codes.Ok || len(codes.Codes) != 1 || codes.Codes[0].Code != userMail2LibraryCode {
 			t.Errorf("the paired phone's code chips are %s", userMailJson(t, codes))
 		}
+		closing.Screens().Showed("Sam's phone", "the message with the code", userMailJson(t, row))
+		closing.Screens().Says("Sam's phone", "the message with the code", made.Address, userMail2LibraryCode)
 
 		// With the NAS off, no fill, no code of its and no address made in its place.
 		store.stopKeeper(ctx, t)
