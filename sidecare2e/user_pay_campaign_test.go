@@ -26,7 +26,7 @@ const (
 	userPayRoomDebit   = userPayRoomSeconds * userPayRoomHourly / 3600
 )
 
-func runUserPayCampaign(ctx context.Context, world *computeLedgerStripeFixture) {
+func runUserPayCampaign(ctx context.Context, run *userPayRun, world *computeLedgerStripeFixture) {
 	t := world.t
 	settings := DefaultWorldTeamSettings()
 	settings.Name = "dana-pay-campaign"
@@ -90,6 +90,7 @@ func runUserPayCampaign(ctx context.Context, world *computeLedgerStripeFixture) 
 	if results[1].redemption.LotId != promo.LotId {
 		t.Fatal("the retry created a second promotion lot")
 	}
+	run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 	_, err = limited.Redeem(ctx, other.Code)
 	requireComputeRefusal(t, err, http.StatusForbidden, sidecar.ComputeRefusalMayNotBuy)
 	_, err = reader.Redeem(ctx, other.Code)
