@@ -88,6 +88,13 @@ func TestE2eUserCache12(t *testing.T) {
 	runUserCache12(t)
 }
 
+// Dana's agent takes three attempts at a task over a long head, and another of hers asks two children over a short one.
+// The first of each set warms a head worth it and the rest read it from the same instance, or go at the bound where the
+// instance stays silent.
+func TestE2eUserCache13(t *testing.T) {
+	runUserCache13(t)
+}
+
 // Dana's daily digest runs on three days, its template updated before the last. Two days send one head, the date and the
 // day's inputs after it, and the update changes it from the program's fixed text on.
 func TestE2eUserCache14(t *testing.T) {
@@ -102,7 +109,7 @@ func TestE2eUserCache15(t *testing.T) {
 
 // Release two followers on the first actual delta, bounded by the lower
 // of measured p95 and 30 seconds. The cache measures the wire requests.
-func TestE2eUserCache13(t *testing.T) {
+func TestCacheFanOutBound(t *testing.T) {
 	for _, scenario := range []struct {
 		tokens  int
 		p95     time.Duration

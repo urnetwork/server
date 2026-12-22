@@ -84,7 +84,9 @@ type directComputeWorld struct {
 	engine         *computeservice.ComputeEngine
 	serviceLog     *sidecartest.PrivacyCapture
 	authorizeCount atomic.Int64
-	extension      *directComputeExtension
+	// What a case adds to the broker from its next start on, such as the enclave routes it serves.
+	edits     []func(host *sidecarhost.ServiceHost, deps *computeservice.ComputeEngineDeps, test *computeservice.ComputeEngineTestDeps)
+	extension *directComputeExtension
 }
 
 // What a case adds to the direct world before its broker starts. A nil member adds nothing.
@@ -292,6 +294,9 @@ func (self *directComputeWorld) runDirectCompute(ctx context.Context, listeners 
 		if testDeps.Adapters, err = self.extension.adapters(self.provider); err != nil {
 			return err
 		}
+	}
+	for _, edit := range self.edits {
+		edit(host, deps, testDeps)
 	}
 	if err := computeservice.SetComputeEngineTestDeps(deps, testDeps); err != nil {
 		return err

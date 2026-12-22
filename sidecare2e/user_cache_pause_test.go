@@ -4,7 +4,7 @@
 // or for an hour at a higher write price, and stop for her, for a build and for her approval. The case moves one clock,
 // which the provider's cache, the broker, the router and the Harness all read, and holds each pause to what the provider
 // received and billed: a longer lifetime where the run's own gaps pay for it, a renewal where the policy's prior does,
-// and otherwise one rewrite.
+// and otherwise one rewrite. A model inside verified hardware, whose cache takes neither, is asked for neither.
 package sidecare2e
 
 import (
@@ -177,10 +177,34 @@ type cache15Model struct {
 	slow chan *computetest.ScriptedStall
 }
 
+// A Chat Completions request's last message as a Messages request carries it: a tool's answer is a block of the user's.
+func cache15ChatMessage(body []byte) *cache15Message {
+	request := &cache11ChatBody{}
+	if json.Unmarshal(body, request) != nil || len(request.Messages) == 0 {
+		return nil
+	}
+	last := request.Messages[len(request.Messages)-1]
+	if last.Role != "tool" {
+		return &cache15Message{Role: last.Role, Content: last.Content}
+	}
+	content, err := json.Marshal([]map[string]any{{"type": "tool_result", "tool_use_id": last.ToolCallId, "content": last.Content}})
+	if err != nil {
+		return nil
+	}
+	return &cache15Message{Role: "user", Content: content}
+}
+
 // What the model says next, by the last message of the request alone.
 func (self *cache15Model) respond(call *computetest.FakeInferenceCall) *computetest.FakeInferenceTurn {
 	request := &cache15Request{}
-	if json.Unmarshal(call.Body, request) != nil || len(request.Messages) == 0 {
+	if call.Api == sidecar.InferApiChatCompletions {
+		if message := cache15ChatMessage(call.Body); message != nil {
+			request.Messages = append(request.Messages, *message)
+		}
+	} else if json.Unmarshal(call.Body, request) != nil {
+		return nil
+	}
+	if len(request.Messages) == 0 {
 		return nil
 	}
 	last := request.Messages[len(request.Messages)-1]
@@ -276,20 +300,21 @@ type cache15Case struct {
 func runUserCache15(t *testing.T) {
 	stock := readCacheStackRun(t, "CACHE-15")
 	settings := defaultCacheStackSettings()
-	settings.CacheLonger = true
+	settings.Tee = true
 	settings.Priors = []sidecar.ComputePolicyCachePrior{{TaskType: "code", Observations: cache15PriorCount, WaitReturns: cache15PriorReturns}}
 	settings.PolicyLifetime = 48 * time.Hour
 	model := &cache15Model{slow: make(chan *computetest.ScriptedStall, 1)}
 	runCacheStackCase(t, settings, model.respond, func(ctx context.Context, world *cacheStackWorld) {
 		callers, records := world.addDana(ctx, "dana-cache-pauses", 2)
 		fixture := newCache15Case(ctx, world, stock, model, callers, records)
+		fixture.checkTee(ctx)
 		fixture.checkApprovals(ctx, callers[1], records[1])
 		fixture.checkBuilds(ctx)
 		fixture.checkGaps(ctx)
 		networkId := fixture.dana.device.Sidecar().Identity().NetworkId
 		calls := world.provider.Calls()
 		world.settles.await(world.t, ctx, len(calls))
-		world.book(ctx, networkId, len(calls))
+		world.book(ctx, networkId, world.callCount())
 		world.heldDirect(ctx, fixture.dana, 0)
 		world.checkDirectLog(map[string]string{"the skill's text": "Name the scene, the hall and the hour", "a prompt": "Note scene", "the running order": "Scene two opens in the north hall"})
 		stock.completed = true
@@ -360,8 +385,13 @@ func newCache15Case(ctx context.Context, world *cacheStackWorld, stock *cacheSta
 // A new agent of Dana's, whose tasks are code. Its waits have no history of their own.
 func (self *cache15Case) agent(ctx context.Context, name string) *cache15Agent {
 	self.t.Helper()
+	return self.agentOn(ctx, name, cacheStackMarkedModel)
+}
+
+func (self *cache15Case) agentOn(ctx context.Context, name string, model string) *cache15Agent {
+	self.t.Helper()
 	agent, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{
-		Name: name, Task: "code", Model: cacheStackMarkedModel, Tools: []string{cache15BuildTool, cache15PublishTool, sidecar.HarnessToolJobWait},
+		Name: name, Task: "code", Model: model, Tools: []string{cache15BuildTool, cache15PublishTool, sidecar.HarnessToolJobWait},
 	})
 	if err != nil {
 		self.t.Fatal(err)
@@ -495,6 +525,65 @@ func (self *cache15Case) idle(ctx context.Context, agent *cache15Agent) {
 	}
 }
 
+// A run inside verified hardware waits 25 minutes on a build and is left for 11 to 38 minutes twice. Its instances keep
+// a prefix as long as they choose and take no word on it, so nothing goes out while it waits and no request asks for a
+// lifetime.
+func (self *cache15Case) checkTee(ctx context.Context) {
+	t, chutes := self.t, self.world.tee.chutes
+	t.Helper()
+	const minutes, turnCount = 25, 3
+	agent := self.agentOn(ctx, "sealed-build", teeWorldModel)
+	waits := cache15Waits(agent)
+	started := self.clock.Now()
+	self.prompt(ctx, agent, fmt.Sprintf("Start the %d-minute build and wait for it.", minutes))
+	self.takeTime(ctx, time.Minute)
+	select {
+	case <-waits:
+	case <-ctx.Done():
+		t.Fatalf("the run inside verified hardware never waited on its build: %v", ctx.Err())
+	}
+	for end := started.Add(minutes*time.Minute - 2*cache15Slack); end.After(self.clock.Now()); {
+		self.clock.Advance(min(cache15Step, end.Sub(self.clock.Now())))
+	}
+	if held, _ := self.clock.between(self.clock.Now(), self.clock.Now().Add(cache15PingAfter)); len(chutes.Calls()) != 2 || len(held) != 1 {
+		t.Fatalf("inside verified hardware the wait made %d calls and holds %d timers, want the 2 before it and the build's", len(chutes.Calls()), len(held))
+	}
+	self.clock.AdvanceTo(started.Add(minutes*time.Minute + 2*cache15Slack))
+	self.idle(ctx, agent)
+	for index, gap := range []time.Duration{11 * time.Minute, 38 * time.Minute} {
+		self.clock.Advance(gap)
+		self.prompt(ctx, agent, fmt.Sprintf("Note scene %d.", index+1))
+		self.idle(ctx, agent)
+	}
+	calls := chutes.Calls()
+	if len(calls) != turnCount+2 || len(self.world.provider.Calls()) != 0 {
+		t.Fatalf("the run inside verified hardware made %d calls, want %d", len(calls), turnCount+2)
+	}
+	for index, call := range calls {
+		if call.Err != nil {
+			t.Fatalf("call %d inside verified hardware: %v", index+1, call.Err)
+		}
+		for _, word := range []string{"cache_control", "ephemeral", "ttl", "breakpoint", "prompt_cache", "retention"} {
+			if bytes.Contains(call.Body, []byte(word)) {
+				t.Fatalf("call %d inside verified hardware asks its cache for %q", index+1, word)
+			}
+		}
+	}
+	agent.Close()
+}
+
+// The start of each wait agent shows on a tool call.
+func cache15Waits(agent *cache15Agent) <-chan *sidecar.HarnessWaitRecord {
+	waits := make(chan *sidecar.HarnessWaitRecord, 64)
+	agent.Subscribe(func(event *sidecar.HarnessEvent) {
+		record := &sidecar.HarnessWaitRecord{}
+		if event.Type == sidecar.HarnessEventWait && event.Decode("wait", record) && record.Row == "K-24" && record.Phase == sidecar.HarnessWaitPhaseStart {
+			waits <- record
+		}
+	})
+	return waits
+}
+
 // An agent asks to publish and its run ends with the call parked. Dana is away with no history of such waits, so the
 // head is renewed by the policy's prior: at most eleven times, and one rewrite once she comes back an hour later; and
 // where she answers in six, one renewal and no rewrite.
@@ -600,13 +689,7 @@ func (self *cache15Case) checkBuilds(ctx context.Context) {
 		name := fmt.Sprintf("the %d-minute build", scenario.minutes)
 		count := len(self.world.provider.Calls())
 		agent := self.agent(ctx, fmt.Sprintf("build-%d", scenario.minutes))
-		waits := make(chan *sidecar.HarnessWaitRecord, 64)
-		unsubscribe := agent.Subscribe(func(event *sidecar.HarnessEvent) {
-			record := &sidecar.HarnessWaitRecord{}
-			if event.Type == sidecar.HarnessEventWait && event.Decode("wait", record) && record.Row == "K-24" && record.Phase == sidecar.HarnessWaitPhaseStart {
-				waits <- record
-			}
-		})
+		waits := cache15Waits(agent)
 		started := self.clock.Now()
 		self.prompt(ctx, agent, fmt.Sprintf("Start the %d-minute build and wait for it.", scenario.minutes))
 		// the answer that begins the wait takes a minute, so a renewal timed from its end would come too late
@@ -620,7 +703,7 @@ func (self *cache15Case) checkBuilds(ctx context.Context) {
 		if self.stock.chaos && scenario.pings > 0 {
 			before := int(self.stock.seed % uint64(scenario.pings))
 			self.renewals(ctx, name, before)
-			self.world.cutBroker(ctx, self.dana, fmt.Sprintf("renewal %d of %s", before+1, name))
+			cutCacheBroker(ctx, self.world.directComputeWorld, self.world.callCount, self.dana, fmt.Sprintf("renewal %d of %s", before+1, name))
 			self.stock.faults++
 			self.renewals(ctx, name, scenario.pings-before)
 		} else {
@@ -633,7 +716,6 @@ func (self *cache15Case) checkBuilds(ctx context.Context) {
 		count = len(asked) + scenario.pings + 1
 		self.world.settles.await(t, ctx, count)
 		self.idle(ctx, agent)
-		unsubscribe()
 		calls := self.calls(ctx, count)
 		resumed, pings := calls[count-1], calls[len(asked):count-1]
 		if !bytes.Contains(resumed.Body, []byte("The programme built.")) {
