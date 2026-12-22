@@ -251,9 +251,17 @@ func TestAppleTierCreditedOnceByReportOrNotification(t *testing.T) {
 		if err != nil || result.Status != VerifyPurchaseStatusCredited {
 			tb.Fatalf("the report: %+v %v", result, err)
 		}
+		// the app that reported it shows its plan at once, with auto-renew left to the notification
+		if tier := store.tier(reported); tier == nil || tier.Tier != sidecarmodel.ComputeTierLevelMini || tier.MarketRef != "2000000000000001" ||
+			tier.State != sidecarmodel.ComputeTierStateActive || store.plan(reported).On {
+			tb.Fatalf("after the report the tier is %+v, auto-renew %+v", tier, store.plan(reported))
+		}
 		processed, err := apple.Notification(store.ctx, testAppleNotification("SUBSCRIBED", "INITIAL_BUY", reportFirst))
 		if err != nil || processed {
 			tb.Fatalf("the notification after the report: %t %v", processed, err)
+		}
+		if tier := store.tier(reported); tier == nil || tier.State != sidecarmodel.ComputeTierStateActive || !store.plan(reported).On {
+			tb.Fatalf("after the notification the tier is %+v, auto-renew %+v", tier, store.plan(reported))
 		}
 		notified := store.network()
 		notificationFirst := (&testAppleTransaction{transactionId: "2000000000000002", productId: testComputePro, networkId: &notified, purchase: server.NowUtc()}).claims()
@@ -573,6 +581,16 @@ func TestAppleTierGrantsProAndProGrantsNoCompute(t *testing.T) {
 			tb.Fatal("the refunded tier left Pro on")
 		}
 	})
+}
+
+// The network's compute tier, nil for none.
+func (self *testComputeStoreEnv) tier(networkId server.Id) *sidecarmodel.ComputeTier {
+	self.t.Helper()
+	tier, err := sidecarmodel.ComputeTierGet(self.env, self.ctx, networkId)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	return tier
 }
 
 // The network's monthly plan, as GET api/compute/auto-renew shows it.

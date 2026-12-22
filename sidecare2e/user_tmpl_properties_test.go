@@ -1,0 +1,97 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// TMPL-13: property tests and fuzzing, reproduced before they're fixed.
+package sidecare2e
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+// TMPL-13's Also and the budget in its Holds: the template takes the repository's own property library in each language,
+// Kotest's in Kotlin and never jqwik, runs each inside a time the check names, and commits none of what a run leaves.
+func TestE2eUserTmpl13Install(t *testing.T) {
+	runTmplCi(t, func(ctx context.Context, t testing.TB, world *tmplCiWorld) {
+		for _, row := range []struct {
+			name     string
+			tool     string
+			command  string
+			files    map[string]string
+			modes    map[string]string
+			broken   map[string]string
+			unbroken map[string]string
+		}{
+			{name: "pipeline", tool: "Hypothesis", command: "uv run --locked pytest --junitxml=tests.xml",
+				files: map[string]string{"pyproject.toml": "[project]\nname = \"pipeline\"\nversion = \"1\"\n", "uv.lock": "version = 1\n",
+					"pipeline/encode.py":   "def encode(words):\n    return \",\".join(words)\n\n\ndef decode(text):\n    return text.split(\",\")\n",
+					"tests/test_encode.py": "from pipeline.encode import decode, encode\n\n\ndef test_round_trip():\n    assert decode(encode([\"a\", \"b\"])) == [\"a\", \"b\"]\n"},
+				// the round trip a property finds, as the regression its fix would commit
+				broken:   map[string]string{"tests/test_comma.py": "from pipeline.encode import decode, encode\n\n\ndef test_comma():\n    assert decode(encode([\"a,b\"])) == [\"a,b\"]\n"},
+				unbroken: map[string]string{"tests/test_empty.py": "from pipeline.encode import encode\n\n\ndef test_empty():\n    assert encode([]) == \"\"\n"}},
+			{name: "schedule", tool: "Kotest", command: "./gradlew test", modes: map[string]string{"gradlew": "100755"},
+				files: map[string]string{"build.gradle.kts": "plugins { kotlin(\"jvm\") }\n", "gradlew": "#!/bin/sh\nexec gradle \"$@\"\n",
+					"src/Slot.kt": "fun open(hour: Int) = hour > 8\n", "test/SlotTest.kt": "class SlotTest : FunSpec({\n    test(\"opens\") { open(9) shouldBe true }\n})\n"}},
+		} {
+			repository := world.addRepository(ctx, row.name, row.files, row.modes)
+			world.git.ScriptCi(repository, "checks", world.shell())
+			preview := world.desk.run(t, ctx, "program", "new", "--template=properties", "--repo="+repository, "--dry-run")
+			if strings.Contains(strings.ToLower(preview), "jqwik") || !strings.Contains(preview, row.tool+" ") {
+				t.Fatalf("the preview for %s:\n%s", repository, preview)
+			}
+			result := world.install(ctx, "properties", repository)
+			ran := world.enclave.commands("properties")
+			if result.Findings != 0 || len(ran) == 0 || ran[len(ran)-1] != row.command {
+				t.Fatalf("the first run on %s: %+v, %v", repository, result, ran)
+			}
+			world.merge(ctx, repository, result.Branch)
+			files, err := world.git.Files(ctx, repository, "main")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for path, content := range files {
+				if _, own := row.files[path]; !own && !strings.HasPrefix(path, ".ur/properties/") && path != ".github/workflows/ur-properties.yml" {
+					t.Fatalf("the install put %s in %s", path, repository)
+				}
+				if strings.Contains(strings.ToLower(content), "jqwik") {
+					t.Fatalf("%s in %s names jqwik", path, repository)
+				}
+			}
+			if row.broken == nil {
+				continue
+			}
+			// a property's failing input holds the pull request, since a property that fails is a bug
+			for branch, change := range map[string]map[string]string{"comma": row.broken, "empty": row.unbroken} {
+				pull, jobs := world.change(ctx, repository, branch, change)
+				want := map[bool]string{true: computetest.FakeGitCiFailure, false: computetest.FakeGitCiSuccess}[branch == "comma"]
+				if jobs["checks"] == nil || jobs["checks"].Conclusion != want {
+					t.Fatalf("%s on %s ended %+v", branch, repository, jobs["checks"])
+				}
+				if err := world.git.ClosePull(repository, pull.Number, "cleo"); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if unbounded := world.enclave.unbounded(); len(unbounded) != 0 {
+			t.Fatalf("%v ran with no end", unbounded)
+		}
+		// nothing takes a check's place for a language the template has no library for
+		swift := world.addRepository(ctx, "app", map[string]string{"Package.swift": "// swift-tools-version: 6.2\n"}, nil)
+		raw, err := world.desk.app.Programs().Preview(`{"template":"properties","repository":"` + swift + `"}`)
+		if preview := userReviewJson[sidecar.ProgramTemplatePreview](t, raw, err); preview.CanInstall || !slices.Equal(preview.Unsupported, []string{"Swift"}) {
+			t.Fatalf("the preview for Swift: %+v", preview)
+		}
+	})
+}
+
+// TMPL-13 whole. Its three steps are the weekly run's.
+func TestE2eUserTmpl13(t *testing.T) {
+	t.Skip("not run: TestE2eUserTmpl13Install holds the Also and that no check runs without its time. Missing in the product: " +
+		"the enclave's worker and host of a template's schedule (sidecar.ProgramTemplateProvider has no implementation, and only cmd_daemon.go calls HostLocalProgramSchedules); " +
+		"any fuzz command, since no row of properties.json runs go test -fuzz and templateFuzzBudget has no caller outside its test; " +
+		"the pull request a run's kept review becomes; and the thread a flaky crash or a quiet target is filed in")
+}
