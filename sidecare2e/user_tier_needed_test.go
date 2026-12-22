@@ -205,8 +205,14 @@ func runUserTierNeeded(t *testing.T) {
 
 		// what an agent reads: whether the network can pay, never what a plan costs or that there is one
 		mac.requireNoPlanForAgents(ctx, t)
+		// Dana picks the model on her Mac herself, since the one it runs here is no device's recommended model
 		choice = refuse()
-		remote.answer(ctx, t, choice, sidecar.HarnessFailureLocal)
+		remote.answer(ctx, t, choice, sidecar.HarnessFailureAnotherModel)
+		models := remote.next(ctx, t, sidecar.HarnessEventUiRequest, sidecar.HarnessEventAgentSettled).UiRequest()
+		if models == nil || !slices.Contains(models.Options, localName) {
+			t.Fatalf("Bot offers the other models %+v, want %s among them", models, localName)
+		}
+		remote.answer(ctx, t, models, localName)
 		if reason, message := remote.settled(ctx, t); reason != sidecar.HarnessStopEnded {
 			t.Fatalf("Bot went on with the local model and ended %q: %s", reason, message)
 		}
@@ -220,7 +226,6 @@ func runUserTierNeeded(t *testing.T) {
 
 		// the next day's first refusal is raised again
 		mac.clock.advanceTo(time.Now().Add(24*time.Hour + time.Minute))
-		world.broker.clock.Advance(24*time.Hour + time.Minute)
 		if err := remote.agent.SetModel(directFixtureModel); err != nil {
 			t.Fatal(err)
 		}

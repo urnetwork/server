@@ -92,6 +92,13 @@ func (self *dueClock) nowWithLock() time.Time {
 	return self.base.Add(time.Since(self.base) + self.offset)
 }
 
+// The moved reading of a real time.
+func (self *dueClock) moved(at time.Time) time.Time {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return at.Add(self.offset)
+}
+
 // See sidecar.ClockAt.
 func (self *dueClock) AfterAt(at time.Time) <-chan time.Time {
 	fired := make(chan time.Time, 1)
@@ -359,6 +366,9 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 			core.Harness.SetClockForTest(clock)
 			core.Program.SetScheduleClockForTest(clock)
 			core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = settings.SessionClaim, settings.SessionClaim
+			// a device that can't renew its claim gives the run up at once (QD-2094), so no renewal falls due while a case has
+			// the record's store down
+			core.Harness.SessionClaimRenewAfter = settings.SessionClaim / 2
 			core.Ssh.RemoteHarnessProbeInterval = settings.ProbeInterval
 			if options.Harness != nil {
 				options.Harness(core.Harness)
