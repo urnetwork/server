@@ -243,6 +243,16 @@ func newComputeBudgetApproval(ctx context.Context, world *computeLedgerWorld, ne
 }
 
 func (self *computeBudgetApproval) approve(ctx context.Context, args *sidecar.ComputeBudgetRaiseArgs, rowsBefore int) (*sidecar.StoredCanonicalAction, sidecar.Id) {
+	self.world.t.Helper()
+	approvalId := self.file(ctx, args, rowsBefore)
+	if args.GrantId != nil {
+		self.requireGrant(ctx, approvalId, *args.GrantId)
+	}
+	return self.decide(ctx, approvalId, args.Summary), approvalId
+}
+
+// Files the raise, which reaches no broker before a person's yes.
+func (self *computeBudgetApproval) file(ctx context.Context, args *sidecar.ComputeBudgetRaiseArgs, rowsBefore int) sidecar.Id {
 	t := self.world.t
 	t.Helper()
 	pending, err := self.world.client(self.requester).RaiseBudget(ctx, args)
@@ -251,6 +261,13 @@ func (self *computeBudgetApproval) approve(ctx context.Context, args *sidecar.Co
 	}
 	approvalId := *pending.ApprovalId
 	requireComputeBudgetRaiseCount(ctx, t, self.world.env, self.networkId, rowsBefore)
+	return approvalId
+}
+
+// The second device's own view of the request, its action and its card.
+func (self *computeBudgetApproval) review(ctx context.Context, approvalId sidecar.Id) (*sidecar.StoredApprovalRequest, *sidecar.SidecarRequestItem) {
+	t := self.world.t
+	t.Helper()
 	if err := self.records[0].Flush(ctx); err != nil {
 		t.Fatalf("publish the approval request: %v", err)
 	}
@@ -270,22 +287,46 @@ func (self *computeBudgetApproval) approve(ctx context.Context, args *sidecar.Co
 		t.Fatal(err)
 	}
 	index := slices.IndexFunc(items, func(item *sidecar.SidecarRequestItem) bool { return item.ApprovalId == approvalId })
-	if index < 0 || items[index].Render == nil || items[index].Render.Summary != args.Summary ||
-		!slices.Contains(items[index].Decisions, sidecar.SidecarDecisionApprove) {
+	if index < 0 || items[index].Render == nil {
+		t.Fatal("the second device did not render the budget raise")
+	}
+	return stored, items[index]
+}
+
+func (self *computeBudgetApproval) requireGrant(ctx context.Context, approvalId, grantId sidecar.Id) {
+	t := self.world.t
+	t.Helper()
+	stored, item := self.review(ctx, approvalId)
+	detail, err := self.approver.Sidecar().OpenActionDetail5(stored.Action)
+	if err != nil || !bytes.Equal(detail.GetGrantId(), grantId.Bytes()) || !strings.Contains(item.Render.Text(), sidecar.EvsKeyId(grantId)) {
+		t.Fatal("the second device did not open and show the private grant ID")
+	}
+}
+
+// The person's yes on the second device to the raise it shows with summary.
+func (self *computeBudgetApproval) decide(ctx context.Context, approvalId sidecar.Id, summary string) *sidecar.StoredCanonicalAction {
+	self.world.t.Helper()
+	return self.answer(ctx, approvalId, summary, sidecar.SidecarDecisionApprove)
+}
+
+func (self *computeBudgetApproval) answer(ctx context.Context, approvalId sidecar.Id, summary, decision string) *sidecar.StoredCanonicalAction {
+	t := self.world.t
+	t.Helper()
+	stored, item := self.review(ctx, approvalId)
+	if item.Render.Summary != summary || !slices.Contains(item.Decisions, decision) {
 		t.Fatal("the second device did not render the private summary for approval")
 	}
-	if args.GrantId != nil {
-		detail, err := self.approver.Sidecar().OpenActionDetail5(stored.Action)
-		if err != nil || !bytes.Equal(detail.GetGrantId(), args.GrantId.Bytes()) ||
-			!strings.Contains(items[index].Render.Text(), sidecar.EvsKeyId(*args.GrantId)) {
-			t.Fatal("the second device did not open and show the private grant ID")
-		}
+	if err := self.approvals.Decide(ctx, approvalId, &sidecar.SidecarRequestDecision{Decision: decision}, sidecar.SidecarActConfirmed, nil); err != nil {
+		t.Fatalf("second device %s budget raise: %v", decision, err)
 	}
-	if err := self.approvals.Decide(ctx, approvalId, &sidecar.SidecarRequestDecision{
-		Decision: sidecar.SidecarDecisionApprove,
-	}, sidecar.SidecarActConfirmed, nil); err != nil {
-		t.Fatalf("second device approve budget raise: %v", err)
-	}
+	self.deliver(ctx)
+	return stored.Action
+}
+
+// Carries what the person signed on the second device to the requester's gate.
+func (self *computeBudgetApproval) deliver(ctx context.Context) {
+	t := self.world.t
+	t.Helper()
 	if err := self.records[1].Flush(ctx); err != nil {
 		t.Fatalf("publish the second device's decision: %v", err)
 	}
@@ -293,7 +334,6 @@ func (self *computeBudgetApproval) approve(ctx context.Context, args *sidecar.Co
 		t.Fatal(err)
 	}
 	self.world.clock.AdvanceTo(time.Now().UTC().Truncate(time.Millisecond))
-	return stored.Action, approvalId
 }
 
 func (self *computeBudgetApproval) run(ctx context.Context, stored *sidecar.StoredCanonicalAction) (*sidecar.SidecarOutcome, error) {

@@ -7,6 +7,7 @@ package sidecare2e
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -80,7 +81,7 @@ func TestProgramScheduledSendAfterAPageWaits(t *testing.T) {
 			select {
 			case <-stall.Reached():
 			case <-ctx.Done():
-				t.Fatalf("wait for the scheduled run to start: %v", ctx.Err())
+				t.Fatalf("wait for the scheduled run to start: %v; %s", ctx.Err(), world.standing())
 			}
 			// the page is in the run's own cache, since no exit of this private world reaches a public site
 			world.keepPage(t, name, programPage(t, pageUrl, "Hall hours", "The hall opens at noon.", world.calendar.Now()))
@@ -180,8 +181,17 @@ func TestProgramScheduledRunWaitsAfterTheProgramChanges(t *testing.T) {
 		world.awaitSettled(ctx, t, sidecar.HarnessStopEnded)
 		world.outcome(ctx, t, schedule, sidecar.ProgramScheduleCompleted)
 		calls := world.model.Calls()
-		if len(calls) != callCount+1 || !strings.Contains(calls[callCount].Request.Messages[0].Text(), "mail it to everyone") {
-			t.Fatalf("the approved run made %d model calls or used the old instructions", len(calls)-callCount)
+		if len(calls) != callCount+1 {
+			t.Fatalf("the approved run made %d model calls", len(calls)-callCount)
+		}
+		if messages := calls[callCount].Request.Messages; !slices.ContainsFunc(messages, func(message *sidecar.InferMessage) bool {
+			return strings.Contains(message.Text(), program.Agents[0].Spec.Instructions)
+		}) {
+			shown := []string{}
+			for _, message := range messages {
+				shown = append(shown, message.Text())
+			}
+			t.Fatalf("the approved run read none of the program's new instructions: %q", shown)
 		}
 	})
 }
