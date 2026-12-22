@@ -38,11 +38,13 @@ Unqualified variants appear as `not run` in the nightly and full receipts. The s
 
 ## A domain at an outside DNS host
 
-`World.StartDnsHosts` puts a DNS internet around a running world for cases about mail records and a Team's own domain. It stands up a signed registry, one DNS host with Domain Connect and one without, relays in front of the world's name servers, and three validating resolvers. Production's reader, signer, routes, job and monitor run unchanged and reach it by its public addresses. [World fixture](world_dns_hosts_test.go) and [its own checks](world_dns_hosts_check_test.go)
+`World.StartDnsHosts` puts a DNS internet around a running world for cases about mail records and a Team's own domain. It stands up a signed registry, one DNS host with Domain Connect and one without, relays in front of the world's name servers, and four validating resolvers: the two the check asks, a public one, and the one the world's devices use. Production's reader, signer, routes, job and monitor run unchanged and reach it by its public addresses. [World fixture](world_dns_hosts_test.go) and [its own checks](world_dns_hosts_check_test.go)
 
 - `AddVerifiedDomain` registers a Team's domain at a host and verifies it through DNS.
 - `Internet().Host(name)` adds and removes records as the customer would, opens a Domain Connect apply link, and logs every query and apply.
-- `Internet().Resolver(name)` and `Internet().Relay(name)` take faults: a stale or forged answer, a lost query, a server that lags the other. A fault counts where it acted, so a case can require that it did.
+- `Internet().Resolver(name)` and `Internet().Relay(name)` take faults: a stale or forged answer, a lost query, a server that lags the other. A fault counts where it acted and the log marks each old answer, so a case can require that it did.
+- The devices' questions are in the log of `Resolver("devices")`, and a device's own check of its selector is in the relays' logs. `world.dnssec.As(name)` gives a device a resolver that logs its questions under that name.
+- `NewReceiver` judges mail as an outside mail server's owner would, under RFC 7489 or RFC 9989, and gives the rows of its aggregate report. `NewMta` is an outside sender that retries for days.
 - `RunCheck` runs one whole pass of the mail records job at a given time. `RunMonitor` runs the monitor's shared check and its log check, and pages the fake rota at `Pager`.
 - `NewMta` makes a sending mail server that caches an MTA-STS policy and retries for days on its clock. `NewReceiver` makes a receiver that judges DMARC by RFC 7489 or RFC 9989.
 

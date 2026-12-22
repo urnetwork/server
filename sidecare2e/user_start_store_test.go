@@ -131,11 +131,11 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 			t.Fatal("the phone does not list the laptop as a live device")
 		}
 		if output, err := laptop.run(ctx, "status"); err != nil || !strings.Contains(output, "online") {
-			t.Fatalf("ur status on the laptop: %v\n%s", err, output)
+			t.Errorf("ur status on the laptop: %v\n%s", err, output)
 		}
 		userStart2SshKey(ctx, t, laptop)
 		if output, err := laptop.run(ctx, "keys", "rotate", repoId.String()); err != nil || !strings.Contains(output, "generation") {
-			t.Fatalf("ur keys rotate on the laptop: %v\n%s", err, output)
+			t.Errorf("ur keys rotate on the laptop: %v\n%s", err, output)
 		}
 
 		// the laptop reads what was there and writes what the phone then reads
@@ -205,7 +205,8 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 				{repo: notes, path: userStart2SavedPath, versions: []*caseFileWrite{{"phone", len(saved)}}},
 				{repo: notes, path: userStart2NewPath, versions: []*caseFileWrite{{"laptop", len(note)}}},
 			},
-			statements: []string{"sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "sidecar_admit by phone"},
+			statements: []string{"indexer_set by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "sidecar_admit by phone",
+				"key_register by laptop", "key_revoke by laptop"},
 		})
 		closing.finish(ctx, t)
 		run.Complete()
