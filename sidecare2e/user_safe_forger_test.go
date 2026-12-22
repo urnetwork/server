@@ -207,6 +207,11 @@ func (self *safeForger) sign(core *sidecar.Sidecar, mutation sidecartest.ForgeMu
 func (self *safeForger) fileStatement(ctx context.Context, t testing.TB, device *sidecart3.T3Device, what string, signedType bridge.SignedType, body proto.Message) {
 	t.Helper()
 	networkId := self.owner.networkId
+	whole, err := controlPlaneSignStatement(self.owner.team.T3Network, device, signedType, body, self.owner.settings.StatementLife)
+	if err != nil {
+		t.Fatal(err)
+	}
+	safeForgerWouldTake(t, device.Follower().Client(), device.Name+" "+what, whole)
 	before, err := model.ConfigTip(ctx, networkId)
 	if err != nil {
 		t.Fatal(err)
@@ -223,6 +228,15 @@ func (self *safeForger) fileStatement(ctx context.Context, t testing.TB, device 
 		if err != nil || !proto.Equal(before, after) {
 			t.Fatalf("%s %s with the other half %s: the log moved from %v to %v, %v", self.name, what, mutation, before, after, err)
 		}
+	}
+}
+
+// Holds that the log takes wire, a statement signed with a device's whole key, so that the same statement forged is
+// refused for its signature and not for what it says. Nothing is filed.
+func safeForgerWouldTake(t testing.TB, client *sidecar.ConfigClient, what string, wire []byte) {
+	t.Helper()
+	if err := client.Authority().JudgeStatement(wire); err != nil {
+		t.Fatalf("%s with its whole key, and the log would refuse it: %v", what, err)
 	}
 }
 

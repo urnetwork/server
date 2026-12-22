@@ -109,7 +109,7 @@ func runUserSafe3Community(t *testing.T, run *safeQualification) {
 			}
 			forger.fileAtStore(ctx, t, phone, "admits a device", bridge.SignedType_SIGNED_SIDECAR_ADMIT, forger.admission(world.Network.MemberId()))
 			forger.fileAtStore(ctx, t, phone, "revokes a device", bridge.SignedType_SIGNED_SIDECAR_REVOKE, &bridge.SidecarRevoke{
-				SidecarId: revoked.Bytes(), Reason: bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_COMPROMISE,
+				SidecarId: revoked.Bytes(), Reason: bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST,
 			})
 			forger.publishReaderKey(ctx, t, phone, "Dana's phone")
 			forger.push(ctx, t, phone, &safeForgerHeldKeys{core: phone}, repoId, newest, phone.EvsClient().Repo(repoId))
@@ -165,6 +165,15 @@ func (self *safeForger) fileAtStore(ctx context.Context, t testing.TB, core *sid
 		t.Fatal(err)
 	}
 	before := proto.Clone(config.Pin()).(*bridge.AuthPin)
+	signed, err := core.Sign(purpose, signedType, safeStatementBody(t, sidecar.Id(self.owner.networkId), before, self.owner.settings.StatementLife, body), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole, err := proto.MarshalOptions{Deterministic: true}.Marshal(signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	safeForgerWouldTake(t, config, "the device "+what, whole)
 	for _, mutation := range safeForgerMutations {
 		bodyBytes := safeStatementBody(t, sidecar.Id(self.owner.networkId), before, self.owner.settings.StatementLife, body)
 		signed, err := self.sign(core, mutation)(purpose, signedType, bodyBytes, nil)

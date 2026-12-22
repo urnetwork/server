@@ -1232,11 +1232,12 @@ func TestE2eUserSafe3(t *testing.T) {
 		work("the forgers came")
 
 		run.pass(t, world, 0)
-		// steps 1 and 2: each forger tries every act a key signs, and acme works on after each
+		// steps 1 and 2: each forger tries every act a key signs, and acme works on after each. The log's statements are
+		// her phone's: her laptop's would also lack her passkey, and be refused for that whoever signed them
 		for _, forger := range forgers.forgers {
-			forger.fileStatement(ctx, t, ana, "admits a device", bridge.SignedType_SIGNED_SIDECAR_ADMIT, forger.admission(team.Owner.MemberId))
-			forger.fileStatement(ctx, t, ana, "revokes a device", bridge.SignedType_SIGNED_SIDECAR_REVOKE, &bridge.SidecarRevoke{
-				SidecarId: benTablet.Sidecar().Identity().SidecarId.Bytes(), Reason: bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_COMPROMISE,
+			forger.fileStatement(ctx, t, anaPhone, "admits a device", bridge.SignedType_SIGNED_SIDECAR_ADMIT, forger.admission(team.Owner.MemberId))
+			forger.fileStatement(ctx, t, anaPhone, "revokes a device", bridge.SignedType_SIGNED_SIDECAR_REVOKE, &bridge.SidecarRevoke{
+				SidecarId: benTablet.Sidecar().Identity().SidecarId.Bytes(), Reason: bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST,
 			})
 			forger.publishReaderKey(ctx, t, cleo.Sidecar(), cleo.Name)
 			forger.push(ctx, t, ben.Sidecar(), ben.Gkm, repoId, newest, files[ana])
@@ -1311,7 +1312,7 @@ func TestE2eUserSafe3(t *testing.T) {
 		for i, forger := range forgers.forgers {
 			victim := victims[i]
 			intruder := forger.admission(team.Owner.MemberId)
-			wire := forger.statement(t, ana, bridge.SignedType_SIGNED_SIDECAR_ADMIT, intruder, sidecartest.ForgeHalfFromAnotherBody)
+			wire := forger.statement(t, anaPhone, bridge.SignedType_SIGNED_SIDECAR_ADMIT, intruder, sidecartest.ForgeHalfFromAnotherBody)
 			intruderId, err := sidecar.IdFromBytes(intruder.SidecarId)
 			if err != nil {
 				t.Fatal(err)
@@ -1336,7 +1337,7 @@ func TestE2eUserSafe3(t *testing.T) {
 				}
 			})
 			gkmFront.serve(forger.serveReaderKey(t, cleo, forged))
-			if _, err := team.RevokeDevice(ctx, ana, victim, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_COMPROMISE); err != nil {
+			if _, err := team.RevokeDevice(ctx, anaPhone, victim, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST); err != nil {
 				world.FailProgress(t, "ana takes out "+victim.Name, err, nil)
 			}
 			rotated, err := ana.Gkm.EnsureWritable(ctx, repoId)
