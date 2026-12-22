@@ -377,8 +377,8 @@ func refuseUserBot8Ledger(ctx context.Context, t testing.TB, sam *userBot8Sam, n
 
 // The run that never finishes. The ledger takes the context past its threshold. The Harness prepares a summary beside
 // the task's first turns and puts it in the ledger's place between two of them. Five turns without a plan bring a
-// reminder and the sixth the last. The summary that falls due at turn 40 is asked for
-// twice, and then the Harness writes one. The hundredth turn is the last.
+// reminder and the sixth the last. The summary that falls due at turn 40 is asked for twice, and then the Harness writes
+// one. The hundredth turn is the last.
 func workUserBot8Notes(ctx context.Context, t testing.TB, sam *userBot8Sam, agent sidecar.HarnessAgent, summary userBot8SummaryFixture) userBot8PromptResult {
 	t.Helper()
 	skill := sidecar.DefaultSkillSettings()

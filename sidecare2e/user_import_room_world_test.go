@@ -59,6 +59,8 @@ type userImportRoomWorldSettings struct {
 	ApprovalTimeout time.Duration
 	// Turns on the person's mail.
 	Mail bool
+	// Signs the person in to a ChatGPT plan at their desk.
+	Plan bool
 	// Lets the desk's classifier decide what its gate gives it.
 	Auto bool
 }
@@ -68,6 +70,7 @@ type userImportRoomWorld struct {
 	t        testing.TB
 	settings *userImportRoomWorldSettings
 	compute  *directComputeWorld
+	plan     *cache21DeskPlan
 	enclaves *computeEnclaveWorld
 	sponsor  *enclaveSponsor
 	tee      *userModelTeePath
@@ -152,6 +155,9 @@ func (self *userImportRoomWorld) openImports(ctx context.Context, t testing.TB) 
 		if err := self.desk.daemon.RegisterMethod(method); err != nil {
 			t.Fatalf("answer %s at the desk: %v", method.Name, err)
 		}
+	}
+	if self.settings.Plan {
+		self.addPlan(t)
 	}
 	self.chooseModels(ctx, t)
 	networkId := self.desk.core.Identity().NetworkId
@@ -392,6 +398,9 @@ func (self *userImportRoomWorld) chooseModels(ctx context.Context, t testing.TB)
 		}
 		if err := errors.Join(infer.InstallOnDevice(), infer.InstallBroker()); err != nil {
 			t.Fatal(err)
+		}
+		if self.plan != nil && core == self.desk.core {
+			self.plan.connect(ctx, t, &directComputeCaller{device: self.desk.device, EnrolledDirectInferTest: infer})
 		}
 	}
 	if err := self.desk.core.SetInferLocalEngine(self.desk.model); err != nil {

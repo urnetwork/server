@@ -208,11 +208,13 @@ user stack default sidecare2e TestE2eUserTier17
 user stack default sidecare2e TestE2eUserTier20
 user stack default sidecare2e TestE2eUserTier28
 user stack default sidecare2e TestE2eUserTier29
+user stack default sidecare2e TestE2eUserTier30
 user stack node sidecare2e TestE2eUserTier18
 user stack default sidecare2e TestE2eUserTier20Page
 user stack default sidecare2e TestE2eUserTier21
 user stack default sidecare2e TestE2eUserTier22
 user stack default sidecare2e TestE2eUserTier22Downgrade
+user stack default sidecare2e TestE2eUserTier22Mail
 user stack default sidecare2e TestE2eUserTier22Routes
 user stack default sidecare2e TestE2eUserTier23
 user stack default sidecare2e TestE2eUserTier24
@@ -235,11 +237,13 @@ user stack default sidecare2e TestE2eUserDue1
 user stack default sidecare2e TestE2eUserDue1Phone
 user stack default sidecare2e TestE2eUserDue2
 user stack default sidecare2e TestE2eUserDue2Cap
+user stack default sidecare2e TestE2eUserDue3
 user stack default sidecare2e TestE2eUserDue3Weak
 user stack default sidecare2e TestE2eUserDue4
 user stack default sidecare2e TestE2eUserDue4Alone
 user stack default sidecare2e TestE2eUserDue4FinalReview
 user stack default sidecare2e TestE2eUserDue5
+user stack default sidecare2e TestE2eUserDue5Offered
 user stack default sidecare2e TestE2eUserDue6
 user stack default sidecare2e TestE2eUserDue6Behind
 user stack default sidecare2e TestE2eUserDue7
@@ -261,6 +265,9 @@ user stack default sidecare2e TestE2eUserDue15History
 user stack default sidecare2e TestE2eUserDue16
 user stack default sidecare2e TestE2eUserDue17
 user stack default sidecare2e TestE2eUserDue18
+user stack default sidecare2e TestE2eUserDue26
+user stack default sidecare2e TestE2eUserDue28
+user stack default sidecare2e TestE2eUserDue30
 user stack default sidecare2e TestE2eUserCache11
 user stack default sidecare2e TestE2eUserCache12
 user stack default sidecare2e TestE2eUserCache13
@@ -300,6 +307,8 @@ user stack hosted sidecare2e TestE2eUserFl6
 user stack default sidecare2e TestE2eUserFl7
 user stack default sidecare2e TestE2eUserFl8
 user stack hosted sidecare2e TestE2eUserFl9
+user stack default sidecare2e TestE2eUserCache16
+user stack default sidecare2e TestE2eUserCache17
 user stack default sidecare2e TestE2eUserCache18
 user stack default sidecare2e TestE2eUserCache19
 user stack default sidecare2e TestE2eUserCache20
@@ -379,3 +388,5 @@ user stack default sidecare2e TestE2eUserPar13BusySession
 user stack default sidecare2e TestE2eUserInst8 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst12 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst13 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst9 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst10 tags=sidecar_native_s5

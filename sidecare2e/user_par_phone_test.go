@@ -19,16 +19,24 @@ import (
 // See the file header.
 type userParPhone struct {
 	*userSdkPhone
-	ctx    context.Context
-	desk   *userParDesk
-	view   *sdk.SidecarHarness
+	ctx  context.Context
+	desk *userParDesk
+	view *sdk.SidecarHarness
+	// the person's other device, whose runs the phone shows, and its name on the phone
+	host   *userParMachine
 	laptop string
 }
 
 // Enrolls the phone, admits it from the laptop, and opens the laptop's Harness on it.
 func (self *userParDesk) openPhone(ctx context.Context, t testing.TB) *userParPhone {
 	t.Helper()
-	phone := &userParPhone{ctx: ctx, desk: self, laptop: "device:" + self.laptop.core.Identity().SidecarId.String()}
+	return self.openPhoneTo(ctx, t, self.laptop)
+}
+
+// Enrolls the phone, admits it from the laptop, and opens host's Harness on it, the laptop's or the enclave's.
+func (self *userParDesk) openPhoneTo(ctx context.Context, t testing.TB, host *userParMachine) *userParPhone {
+	t.Helper()
+	phone := &userParPhone{ctx: ctx, desk: self, host: host, laptop: "device:" + host.core.Identity().SidecarId.String()}
 	phone.userSdkPhone = openUserSdkPhone(ctx, t, self.space, self.network.NetworkId, self.network.OwnerUserId, sdk.SidecarComponentEvs)
 	userFindAdmitPhone(ctx, t, self.laptop.device, phone.app)
 	view, err := phone.app.NewHarness(`{}`)
@@ -36,12 +44,12 @@ func (self *userParDesk) openPhone(ctx context.Context, t testing.TB) *userParPh
 		t.Fatalf("open the Harness on the phone: %v", err)
 	}
 	phone.view = view
-	cores := []*sidecar.Sidecar{self.laptop.core, phone.app.Core()}
-	for index, app := range []*sdk.SidecarHarness{self.laptop.view, phone.view} {
+	cores := []*sidecar.Sidecar{host.core, phone.app.Core()}
+	for index, app := range []*sdk.SidecarHarness{host.view, phone.view} {
 		registerUserParKey(ctx, t, app, cores[index], cores)
 	}
 	phoneId, networkId := cores[1].Identity().SidecarId, cores[0].Identity().NetworkId
-	endpoint, err := self.laptop.core.NewSshDeviceEndpoint(func(ctx context.Context, _ net.Conn) (sidecar.Id, sidecar.AclSubject, error) {
+	endpoint, err := host.core.NewSshDeviceEndpoint(func(ctx context.Context, _ net.Conn) (sidecar.Id, sidecar.AclSubject, error) {
 		return networkId, sidecar.AclSidecarSubject(phoneId), ctx.Err()
 	})
 	if err != nil {
@@ -105,7 +113,7 @@ func registerUserParKey(ctx context.Context, t testing.TB, app *sdk.SidecarHarne
 // reads the configuration the laptop stands at, since it opens nothing on one that moves meanwhile.
 func (self *userParPhone) follow(t testing.TB) {
 	t.Helper()
-	version := self.desk.laptop.core.ConfigFollower().Client().Pin().GetVersion()
+	version := self.host.core.ConfigFollower().Client().Pin().GetVersion()
 	if _, err := self.app.Core().ConfigFollower().Client().WaitFor(self.ctx, version); err != nil {
 		t.Fatalf("read the network's configuration on the phone: %v", err)
 	}

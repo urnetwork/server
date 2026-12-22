@@ -253,7 +253,8 @@ func TestProgramImportAsksUntilTrusted(t *testing.T) {
 		if world.delivered(ctx, t, world.mailbox.Address, "Doors, untrusted") != 0 {
 			t.Fatal("an untrusted program mailed without the person")
 		}
-		world.turns(t, programResumedTurn("The note stays unsent."))
+		// the answer to a denial starts a turn of its own, which sends nothing, so the review reads the answer itself
+		world.turns(t, programResumedTurn("The note stays unsent."), reviewed())
 		world.decide(ctx, t, parked.ApprovalId, sidecar.SidecarActionMail, parked.RunId, sdk.SidecarDecisionDeny)
 		denied := world.await(ctx, t, "the denied send to end", func(event *sidecar.HarnessEvent) bool { return event.Type == sidecar.HarnessEventCallResumed })
 		if call := denied.ParkedCall(); call == nil || call.Id != parked.Id || call.Outcome != sidecar.HarnessParkedDenied {
