@@ -282,9 +282,7 @@ func withDue6Desk(t *testing.T, settings *due6Settings, run func(testing.TB, con
 		}
 		desk.harness.SetHost(userBotFileWorkspace(desk.folder))
 		if settings.Approvals {
-			if _, err := world.SaveAclPolicy(ctx, network, owner, `{"evidenceDefault":["device"]}`); err != nil {
-				t.Fatalf("let the person approve on a device: %v", err)
-			}
+			// no policy document: only the implicit one lets a person's phone attach to their laptop (QD-1417)
 			if desk.gate, err = world.InstallApprovalGate(ctx, owner); err != nil {
 				t.Fatal(err)
 			}
