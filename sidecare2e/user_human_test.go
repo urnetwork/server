@@ -614,6 +614,8 @@ func TestE2eUserHuman6OwnShell(t *testing.T) {
 			t.Fatal(err)
 		}
 		log := filepath.Join(directory, "npm.log")
+		// ur holds a hook to its own bound and says when the daemon missed it; how fast this host starts ur is no part of the case
+		fixture.harness.startAllowance = userHumanWait
 		session := fixture.open(ctx, t, "npm", prompt, false)
 		defer session.end()
 		tool := map[string]any{"tool_name": "Bash", "tool_use_id": "toolu_npm_publish", "tool_input": map[string]any{"command": command}}
