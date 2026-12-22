@@ -1042,7 +1042,9 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 	}
 	ledger := self.transferLedger(t3Networks...)
 	for _, each := range networks {
-		account, name := each.network.Name, each.network.Name
+		// what the ledger names: a network pays once, however many stores its devices keep
+		account := each.network.Name
+		name := account
 		if each.store != "" {
 			name += " " + each.store
 		}
@@ -1097,16 +1099,19 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 		}
 		if each.community {
 			self.keepsItsOwnStore(each.network, slices.Collect(maps.Keys(each.deviceNames)), repoIds...)
-			ledger.MovesNothing(sidecar.QuotaMeterEvs+" "+name, account)
+			stores := slices.DeleteFunc(slices.Clone(networks), func(other *caseNetwork) bool { return other.network != each.network })
+			if stores[0] == each {
+				ledger.MovesNothing(sidecar.QuotaMeterEvs+" "+account, account)
+				// a device alone on its island has nobody to reach, so a relay carries nothing for it
+				if slices.ContainsFunc(stores, func(store *caseNetwork) bool { return 1 < len(store.deviceNames) || store.reached }) {
+					ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+account, account, self.settings.RelayMostByteCount)
+				}
+			}
 			// its mail still passes the mail edges, which meter every network
 			for _, meter := range []string{sidecar.QuotaMeterMx, sidecar.QuotaMeterSmtp} {
 				if least := each.draws[meter]; 0 < least {
-					ledger.DrawsAtLeast(meter+" "+name, account, least)
+					ledger.DrawsAtLeast(meter+" "+account, account, least)
 				}
-			}
-			// a device alone on its island has nobody to reach, so a relay carries nothing for it
-			if 1 < len(each.deviceNames) || each.reached {
-				ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+name, account, self.settings.RelayMostByteCount)
 			}
 		} else {
 			draws := map[string]int64{}
@@ -1115,7 +1120,7 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 				draws[sidecar.QuotaMeterEvs] += written
 			}
 			for meter, least := range draws {
-				ledger.DrawsAtLeast(meter+" "+name, account, least)
+				ledger.DrawsAtLeast(meter+" "+account, account, least)
 			}
 			if each.carried {
 				func() {
@@ -1123,7 +1128,7 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 					defer self.stateLock.Unlock()
 					self.carriedNetworks = append(self.carriedNetworks, each.network)
 				}()
-				ledger.DrawsAtLeast("exits "+name, account, 1)
+				ledger.DrawsAtLeast("exits "+account, account, 1)
 			}
 		}
 		record := self.authorityRecord(name, each.client, each.deviceNames)
