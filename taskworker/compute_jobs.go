@@ -27,7 +27,7 @@ package taskworker
 // What the jobs run on that sidecar/work cannot reach is installed for them (work.InstallComputeJobDeps): the
 // settings, the model mirror's store over the process's blob store, where vault configures one, compute_storage's
 // sample of the hosted store (compute_storage_sample.go), where this binary links MG2 and MG-C1, and a log. Web
-// search's three runs are installed beside them (compute_search.go).
+// search's three runs are installed beside them (compute_search.go), and the enclave meter's (compute_enclave_meter.go).
 
 import (
 	"context"
@@ -123,6 +123,7 @@ func startComputeJobsFromProcess(ctx context.Context, lifetime *sync.WaitGroup) 
 	deps.StorageSampler = newComputeStorageSampler()
 	installComputeTeeRecoveryRun(deps, runtime.linked)
 	removeDeps := work.InstallComputeJobDeps(deps)
+	removeEnclaveMeter := installComputeEnclaveMeter(runtime.settings.Ledger, runtime.linked)
 	removeSearch, err := installComputeSearchRuns(&computeSearchJobArgs{}, runtime.linked)
 	if err != nil {
 		glog.Errorf("[computejobs]web search's jobs are not installed, so their runs wait: %v\n", err)
@@ -138,6 +139,7 @@ func startComputeJobsFromProcess(ctx context.Context, lifetime *sync.WaitGroup) 
 		<-ctx.Done()
 		removeDeps()
 		removeSearch()
+		removeEnclaveMeter()
 	})
 	registerComputeJobsOnce.Do(runtime.register)
 	runtime.start(ctx, lifetime)
