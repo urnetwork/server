@@ -30,7 +30,7 @@ func TestE2eUserPar1Scheduled(t *testing.T) {
 		versions := desk.versions(ctx, t, repoId, setupPath, rulesPath, serversPath)
 		remove, err := desk.laptop.git.daemon.HostLocalProgramSchedules(desk.laptop.core.Identity().NetworkId)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("host the laptop's schedules: %v", err)
 		}
 		defer remove()
 		desk.laptop.harness.SetHost(userBotFileWorkspace(t.TempDir()))
@@ -115,17 +115,17 @@ func (self *userParDesk) schedule(ctx context.Context, t testing.TB, model strin
 		}}}}
 	store, err := core.ProgramStore()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("open the laptop's programs: %v", err)
 	}
 	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
 		t.Fatalf("keep the program: %v", err)
 	}
 	if err := self.laptop.writer.Flush(ctx); err != nil {
-		t.Fatal(err)
+		t.Fatalf("send the program: %v", err)
 	}
 	sheet, err := core.ProgramSchedules()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("open the laptop's schedules: %v", err)
 	}
 	pause := uint32(userParPauseLimit / time.Minute)
 	target := self.calendar.Now().UTC().Add(90 * time.Second).Truncate(time.Minute)
