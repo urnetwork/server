@@ -242,6 +242,19 @@ type userTierEnclaves struct {
 	created sidecar.Id
 }
 
+// The block serves the enclaves' routes where this build has their tables.
+func userTierGroupLinked(group computeservice.ComputeMigrationGroup) bool {
+	switch group {
+	case computeservice.ComputeMigrationGroupC1:
+		return server.SidecarMgC1Linked()
+	case computeservice.ComputeMigrationGroupC2:
+		return server.SidecarMgC2Linked()
+	case computeservice.ComputeMigrationGroupC3:
+		return server.SidecarMgC3Linked()
+	}
+	return false
+}
+
 func (self *userTierSheets) openEnclaves(ctx context.Context, person *userTierPerson) *userTierEnclaves {
 	t := self.t
 	t.Helper()
@@ -252,19 +265,7 @@ func (self *userTierSheets) openEnclaves(ctx context.Context, person *userTierPe
 		t.Fatal(err)
 	}
 	self.broker.edits = append(self.broker.edits, func(_ *sidecar.ServiceHost, deps *computeservice.ComputeEngineDeps, test *computeservice.ComputeEngineTestDeps) {
-		test.Enclaves = broker
-		// the block serves the enclaves' routes where this build has their tables
-		deps.GroupLinked = func(group computeservice.ComputeMigrationGroup) bool {
-			switch group {
-			case computeservice.ComputeMigrationGroupC1:
-				return server.SidecarMgC1Linked()
-			case computeservice.ComputeMigrationGroupC2:
-				return server.SidecarMgC2Linked()
-			case computeservice.ComputeMigrationGroupC3:
-				return server.SidecarMgC3Linked()
-			}
-			return false
-		}
+		test.Enclaves, deps.GroupLinked = broker, userTierGroupLinked
 	})
 	if err := self.Restart(worldBlockComputeLedger); err != nil {
 		t.Fatal(err)

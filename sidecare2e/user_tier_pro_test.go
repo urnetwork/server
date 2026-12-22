@@ -620,6 +620,7 @@ func TestE2eUserTier8(t *testing.T) {
 		requireGrants("Sam's network", sam.Owner(), sidecar.ComputeMarketAppStore, mini.grantNanoUsd, 2)
 		requireGrants("Mia's network", mia.Owner(), sidecar.ComputeMarketGooglePlay, pro.grantNanoUsd, last)
 		requireGrants("acme", anasDevice, sidecar.ComputeMarketStripe, mini.grantNanoUsd, 2)
+		checkUserPayPrivacy(t, world.World, nil)
 	})
 }
 
