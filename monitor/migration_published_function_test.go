@@ -1,13 +1,13 @@
 // Exercises optional function lookup against actual published PostgreSQL
 // schemas, including functions absent before publication or after schema drift.
-package server_test
+package monitor
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/urnetwork/server"
 )
 
@@ -34,7 +34,7 @@ func TestPublishedMigrationMonitorCompetitionFunctionArtifacts(t *testing.T) {
 						artifact.present = false
 					}
 				}
-				if got := artifacts[artifact.version-589]; got != fmt.Sprint(artifact.present) {
+				if got := artifacts[artifact.version-589]; got != publishedMigrationMonitorPresence(artifact.present) {
 					t.Fatalf("version %d artifact v%d presence = %q, want %t", version, artifact.version, got, artifact.present)
 				}
 			}
@@ -123,7 +123,7 @@ func TestPublishedMigrationMonitorCompetitionFunctionArtifacts(t *testing.T) {
 			} {
 				t.Logf("version %d schema fault: %s", version, fault.name)
 				server.MaintenanceDb(ctx, func(conn server.PgConn) {
-					tx, err := conn.Begin(ctx)
+					tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 					if err != nil {
 						t.Fatal(err)
 					}
