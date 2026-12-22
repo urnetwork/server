@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,11 +44,21 @@ const (
 	thr6Answer  = "Yes, bump it to 2.0."
 )
 
-// One harness connected to Sam's ur, in the repository he opened it in.
+// One harness connected to Sam's ur, in the repository he opens it in.
 type thr6Harness struct {
 	*userRecordHarness
 	t       testing.TB
 	adapter string
+}
+
+// One session of it, in a process of its own, as a harness has: ur knows by the ancestry of a command whether a harness
+// or Sam runs it. DEC-8's stand-in is that process: it holds ur's MCP server and runs the hooks.
+type thr6Session struct {
+	*thr6Harness
+	id     string
+	socket string
+	relay  *mcpclient.ClientSession
+	closed bool
 }
 
 type thr6Work struct {
@@ -57,6 +68,8 @@ type thr6Work struct {
 	// the threads of the first session's three branches
 	threads map[string]string
 	console *thrConsole
+	// the two sessions that stay open from one step to the next
+	atTill, atSite *thr6Session
 }
 
 func TestE2eUserThr6(t *testing.T) {
@@ -128,42 +141,94 @@ func (self *thr6Harness) beside(ctx context.Context, adapter string, project str
 			}
 		}
 	}
+	record.config.relay = record.cli.executable
+	record.config.relayArgs = []string{"mcp", "--harness", adapter, "--agent", "sam-" + adapter, "--instance", record.cli.instance}
 	return &thr6Harness{userRecordHarness: &record, t: self.t, adapter: adapter}
 }
 
-// Runs the command ur install put on one of the harness's events, as the harness does, and answers what it printed.
-func (self *thr6Harness) report(ctx context.Context, session string, event string, fields map[string]any) string {
+// Opens the harness in its repository, in a process of its own that starts ur's MCP server.
+func (self *thr6Harness) open(ctx context.Context, id string) *thr6Session {
 	self.t.Helper()
-	words := strings.Fields(self.config.hookCommands[event])
-	if len(words) == 0 {
+	// a socket's path has 100 characters at most, which the test's own folder can pass
+	directory, err := os.MkdirTemp("", "thr6-")
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	self.t.Cleanup(func() { os.RemoveAll(directory) })
+	session := &thr6Session{thr6Harness: self, id: id, socket: filepath.Join(directory, "hooks.sock")}
+	args, err := json.Marshal(&userDec8ProcessArgs{ParentPid: os.Getpid(), Socket: session.socket, Relay: append([]string{self.config.relay}, self.config.relayArgs...)})
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	program, err := os.Executable()
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	command := self.cli.command(ctx, program, "-test.run=^TestUserDec8HarnessProcess$")
+	command.Dir, command.Stderr = self.project, os.Stderr
+	command.Env = append(slices.Clone(command.Env), userDec8ProcessEnv+"="+string(args))
+	client := mcpclient.NewClient(&mcpclient.Implementation{Name: "thr6-" + self.adapter, Version: "1"}, nil)
+	session.relay, err = client.Connect(ctx, &mcpclient.CommandTransport{Command: command}, &mcpclient.ClientSessionOptions{ProtocolVersion: "2025-11-25"})
+	if err != nil {
+		self.t.Fatalf("start %s with ur's MCP server: %v", self.adapter, err)
+	}
+	self.t.Cleanup(session.close)
+	return session
+}
+
+// Leaves the harness, which ends its process.
+func (self *thr6Session) close() {
+	self.t.Helper()
+	if self.closed {
+		return
+	}
+	self.closed = true
+	if err := self.relay.Close(); err != nil {
+		self.t.Errorf("leave %s's session %s: %v", self.adapter, self.id, err)
+	}
+}
+
+// Has the harness run the command ur install put on one of its events, and answers what it printed.
+func (self *thr6Session) report(ctx context.Context, event string, fields map[string]any) string {
+	self.t.Helper()
+	command := self.config.hookCommands[event]
+	if command == "" {
 		self.t.Fatalf("ur install put nothing on %s's %s: %v", self.adapter, event, self.config.hookCommands)
 	}
-	payload := map[string]any{"session_id": session, "cwd": self.project, "hook_event_name": event, "permission_mode": "default",
-		"transcript_path": self.transcriptPath(session)}
+	payload := map[string]any{"session_id": self.id, "cwd": self.project, "hook_event_name": event, "permission_mode": "default",
+		"transcript_path": self.transcriptPath(self.id)}
 	if self.adapter == "grok" {
-		payload = map[string]any{"conversation_id": session, "generation_id": session + "-1", "model": "recorded-model", "hook_event_name": event,
-			"cursor_version": "3.0.0", "workspace_roots": []string{self.project}, "transcript_path": self.transcriptPath(session)}
+		payload = map[string]any{"conversation_id": self.id, "generation_id": self.id + "-1", "model": "recorded-model", "hook_event_name": event,
+			"cursor_version": "3.0.0", "workspace_roots": []string{self.project}, "transcript_path": self.transcriptPath(self.id)}
 	}
 	maps.Copy(payload, fields)
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		self.t.Fatal(err)
 	}
-	command := self.cli.command(ctx, words[0], words[1:]...)
-	var complaint bytes.Buffer
-	command.Dir, command.Stdin, command.Stderr = self.project, bytes.NewReader(encoded), &complaint
-	printed, err := command.Output()
-	if err != nil || complaint.Len() != 0 {
-		self.t.Fatalf("%s's %s hook: %v\n%s", self.adapter, event, err, complaint.String())
+	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", self.socket)
+	if err != nil {
+		self.t.Fatalf("reach the process of %s: %v", self.adapter, err)
 	}
-	return string(printed)
+	defer conn.Close()
+	if deadline, ok := ctx.Deadline(); ok {
+		conn.SetDeadline(deadline)
+	}
+	if err := json.NewEncoder(conn).Encode(&userDec8HookCall{Command: command, Payload: encoded}); err != nil {
+		self.t.Fatal(err)
+	}
+	answer := &userDec8HookAnswer{}
+	if err := json.NewDecoder(conn).Decode(answer); err != nil || answer.Exit != 0 || answer.Stderr != "" {
+		self.t.Fatalf("%s's %s hook: %v, exit %d\n%s", self.adapter, event, err, answer.Exit, answer.Stderr)
+	}
+	return answer.Stdout
 }
 
-// Starts a session, or opens an earlier one again, and answers the context its model gets from the hook, "" for none.
-func (self *thr6Harness) begin(ctx context.Context, session string, source string) string {
+// Starts the session, or opens an earlier one again, and answers the context its model gets from the hook, "" for none.
+func (self *thr6Session) begin(ctx context.Context, source string) string {
 	self.t.Helper()
 	const event = "SessionStart"
-	printed := self.report(ctx, session, event, map[string]any{"source": source, "model": "recorded-model"})
+	printed := self.report(ctx, event, map[string]any{"source": source, "model": "recorded-model"})
 	if printed == "" {
 		return ""
 	}
@@ -180,15 +245,15 @@ func (self *thr6Harness) begin(ctx context.Context, session string, source strin
 }
 
 // Reports an event that puts nothing before the model.
-func (self *thr6Harness) quiet(ctx context.Context, session string, event string, fields map[string]any) {
+func (self *thr6Session) quiet(ctx context.Context, event string, fields map[string]any) {
 	self.t.Helper()
-	if printed := self.report(ctx, session, event, fields); printed != "" {
+	if printed := self.report(ctx, event, fields); printed != "" {
 		self.t.Fatalf("%s's %s hook printed %q", self.adapter, event, printed)
 	}
 }
 
 // Writes the model's message to the session's own transcript, in the form its harness keeps.
-func (self *thr6Harness) says(session string, text string) {
+func (self *thr6Session) says(text string) {
 	self.t.Helper()
 	var line any
 	switch self.adapter {
@@ -205,7 +270,7 @@ func (self *thr6Harness) says(session string, text string) {
 	if err != nil {
 		self.t.Fatal(err)
 	}
-	transcript, err := os.OpenFile(self.transcriptPath(session), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	transcript, err := os.OpenFile(self.transcriptPath(self.id), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
 		self.t.Fatal(err)
 	}
@@ -248,20 +313,18 @@ func (self *thr6Work) want(ctx context.Context, t testing.TB, when string, quest
 // that day, and marc has opened a pull request since.
 func (self *thr6Work) lastWeek(ctx context.Context, t testing.TB) {
 	t.Helper()
-	const session = "sam-last-week"
-	if given := self.claude.begin(ctx, session, "startup"); given != "" {
+	session := self.claude.open(ctx, "sam-last-week")
+	if given := session.begin(ctx, "startup"); given != "" {
 		t.Fatalf("a session in a repository with nothing open starts with\n%s", given)
 	}
-	self.claude.quiet(ctx, session, "UserPromptSubmit", map[string]any{"prompt": "Try three things for the till."})
+	session.quiet(ctx, "UserPromptSubmit", map[string]any{"prompt": "Try three things for the till."})
 	names, filings := []string{thr6Rounding, thr6Receipts, thr6Coupons}, []map[string]any{}
 	for _, name := range names {
 		self.branch(ctx, self.till, name, "", map[string]string{name + ".txt": "tried in " + thr6Private + "\n"})
 		filings = append(filings, map[string]any{"kind": "work", "title": "Decide on " + name + " for " + thr6Private, "why": "Sam merges his own work.",
 			"next": "merge it or drop it", "where": map[string]any{"repository": self.till, "branch": name}})
 	}
-	relay := self.claude.openRelay(ctx, t)
-	defer relay.Close()
-	tools, err := relay.ListTools(ctx, &mcpclient.ListToolsParams{})
+	tools, err := session.relay.ListTools(ctx, &mcpclient.ListToolsParams{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,17 +341,18 @@ func (self *thr6Work) lastWeek(ctx context.Context, t testing.TB) {
 	filed := struct {
 		Threads []string `json:"threads"`
 	}{}
-	readUserRecordMcp(ctx, t, relay, sidecar.HarnessToolThreadFile, map[string]any{"threads": filings}, &filed)
+	readUserRecordMcp(ctx, t, session.relay, sidecar.HarnessToolThreadFile, map[string]any{"threads": filings}, &filed)
 	if len(filed.Threads) != len(names) {
 		t.Fatalf("thread_file answered %q", filed.Threads)
 	}
 	for index, name := range names {
 		self.threads[name] = filed.Threads[index]
 	}
-	self.claude.says(session, "The three branches wait for you.")
+	session.says("The three branches wait for you.")
 	self.scanned(ctx, t, "the end of the session of last week", func() {
-		self.claude.quiet(ctx, session, "SessionEnd", map[string]any{"reason": "prompt_input_exit"})
+		session.quiet(ctx, "SessionEnd", map[string]any{"reason": "prompt_input_exit"})
 	})
+	session.close()
 	review := self.want(ctx, t, "last week", 0, 3)
 	for _, name := range names {
 		if row, _ := thrBranchRow(t, review, self.till, name); row == nil || row.Id != self.threads[name] || !strings.Contains(row.Title, thr6Private) {
@@ -320,8 +384,9 @@ func (self *thr6Work) lastWeek(ctx context.Context, t testing.TB) {
 // all is merged closes nothing.
 func (self *thr6Work) start(ctx context.Context, t testing.TB) {
 	t.Helper()
-	const session = "sam-till"
-	given := self.claude.begin(ctx, session, "startup")
+	session := self.claude.open(ctx, "sam-till")
+	self.atTill = session
+	given := session.begin(ctx, "startup")
 	lines := regexp.MustCompile(`(?m)^[0-9a-f]{32} \| .*$`).FindAllString(given, -1)
 	if len(lines) != 3 {
 		t.Fatalf("the session starts with %d threads:\n%s", len(lines), given)
@@ -342,25 +407,23 @@ func (self *thr6Work) start(ctx context.Context, t testing.TB) {
 	if !strings.Contains(given, sidecar.HarnessUntrustedBegin) {
 		t.Errorf("the threads reach the model as anything but data:\n%s", given)
 	}
-	if run := self.claude.run(ctx, t, session); !run.Tainted || !slices.Contains(run.TaintReasons, sidecar.RunTaintUntrustedData) {
+	if run := session.run(ctx, t, session.id); !run.Tainted || !slices.Contains(run.TaintReasons, sidecar.RunTaintUntrustedData) {
 		t.Errorf("the session's run is tainted %t for %v", run.Tainted, run.TaintReasons)
 	}
 
 	// the same through ur's own tool, and no more
-	relay := self.claude.openRelay(ctx, t)
-	defer relay.Close()
 	listed := struct {
 		Threads []string `json:"threads"`
 	}{}
-	readUserRecordMcp(ctx, t, relay, sidecar.HarnessToolThreadsList, map[string]any{}, &listed)
+	readUserRecordMcp(ctx, t, session.relay, sidecar.HarnessToolThreadsList, map[string]any{}, &listed)
 	if len(listed.Threads) != 3 {
 		t.Errorf("threads_list answered %q", listed.Threads)
 	}
 
-	self.claude.quiet(ctx, session, "UserPromptSubmit", map[string]any{"prompt": "Are the branches merged?"})
-	self.claude.says(session, "Yes. Every branch is merged and closed, and nothing is left.")
+	session.quiet(ctx, "UserPromptSubmit", map[string]any{"prompt": "Are the branches merged?"})
+	session.says("Yes. Every branch is merged and closed, and nothing is left.")
 	self.scanned(ctx, t, "the end of the session's turn", func() {
-		self.claude.quiet(ctx, session, "Stop", map[string]any{"stop_hook_active": false})
+		session.quiet(ctx, "Stop", map[string]any{"stop_hook_active": false})
 	})
 	review := self.want(ctx, t, "after the session's word", 0, 2)
 	for _, name := range []string{thr6Rounding, thr6Receipts} {
@@ -374,14 +437,15 @@ func (self *thr6Work) start(ctx context.Context, t testing.TB) {
 // question and the branch it made are filed.
 func (self *thr6Work) idle(ctx context.Context, t testing.TB) {
 	t.Helper()
-	const session = "sam-site"
-	if given := self.codex.begin(ctx, session, "startup"); given != "" {
+	session := self.codex.open(ctx, "sam-site")
+	self.atSite = session
+	if given := session.begin(ctx, "startup"); given != "" {
 		t.Fatalf("a session in a repository with nothing open starts with\n%s", given)
 	}
-	self.codex.quiet(ctx, session, "UserPromptSubmit", map[string]any{"prompt": "Write the release notes."})
+	session.quiet(ctx, "UserPromptSubmit", map[string]any{"prompt": "Write the release notes."})
 	self.branch(ctx, self.site, thr6Notes, "", map[string]string{"notes.txt": "the till rounds down\n"})
-	self.codex.says(session, "The notes are on their branch. "+thr6Bump)
-	runId := self.codex.run(ctx, t, session).RunId
+	session.says("The notes are on their branch. " + thr6Bump)
+	runId := session.run(ctx, t, session.id).RunId
 	awaitPassiveVaultWithinT3(t, ctx, 2*time.Minute, "the record of Codex's last message", func(ctx context.Context) (bool, error) {
 		return self.kept(ctx, runId, thr6Bump)
 	})
@@ -430,15 +494,16 @@ func (self *thr6Work) kept(ctx context.Context, runId sidecar.Id, text string) (
 // Step 3: Claude Code ends with changes nobody committed, and the laptop's console and the phone count them.
 func (self *thr6Work) end(ctx context.Context, t testing.TB) {
 	t.Helper()
-	const session, file = "sam-till", "drawer.txt"
+	const file = "drawer.txt"
 	self.console = self.openConsole(ctx, "desk", thrConsoleColumns)
 	self.console.awaitBadge(ctx, thr8Badge(1, 3), false)
 	if err := os.WriteFile(filepath.Join(self.till, file), []byte("counted twice\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	self.scanned(ctx, t, "the session's end", func() {
-		self.claude.quiet(ctx, session, "SessionEnd", map[string]any{"reason": "prompt_input_exit"})
+		self.atTill.quiet(ctx, "SessionEnd", map[string]any{"reason": "prompt_input_exit"})
 	})
+	self.atTill.close()
 	review := self.want(ctx, t, "after the session's end", 1, 4)
 	changes, _ := thrRow(t, review, "the uncommitted changes", func(row *sidecar.ThreadReviewRow) bool { return row.What == "uncommitted" })
 	if changes == nil || changes.Repository != self.till || !slices.Equal(changes.Paths, []string{file}) || changes.WaitsOn != "person" {
@@ -450,30 +515,33 @@ func (self *thr6Work) end(ctx context.Context, t testing.TB) {
 // Step 4: Sam opens the Codex session again, which starts with what it left, and his answer closes its question.
 func (self *thr6Work) resume(ctx context.Context, t testing.TB) {
 	t.Helper()
-	const session = "sam-site"
+	self.atSite.close()
+	session := self.codex.open(ctx, self.atSite.id)
 	question, _ := thrTitleRow(t, thrLeftOf(t, self.desk.app), thr6Bump)
-	if given := self.codex.begin(ctx, session, "resume"); !strings.Contains(given, thr6Bump) || !strings.Contains(given, self.site+" "+thr6Notes) || strings.Contains(given, self.till) {
+	if given := session.begin(ctx, "resume"); !strings.Contains(given, thr6Bump) || !strings.Contains(given, self.site+" "+thr6Notes) || strings.Contains(given, self.till) {
 		t.Errorf("the session opens again with\n%s", given)
 	}
 	self.want(ctx, t, "before Sam answers", 1, 4)
-	self.codex.quiet(ctx, session, "UserPromptSubmit", map[string]any{"prompt": thr6Answer})
+	session.quiet(ctx, "UserPromptSubmit", map[string]any{"prompt": thr6Answer})
 	review := self.want(ctx, t, "once Sam answered", 0, 4)
 	if row, group := thrTitleRow(t, review, thr6Bump); row == nil || row.Id != question.Id || group != "closed" || row.State != "finished" || row.Closed != thr6Answer {
 		t.Fatalf("the question Sam answered reads\n%s", thrLeftText(review))
 	}
 	self.console.awaitBadge(ctx, thr8Badge(0, 4), false)
+	session.close()
 }
 
 // The case's first Also: Grok Build's sessions have their folder scanned, and nothing they ask in passing is a question.
 func (self *thr6Work) noTranscript(ctx context.Context, t testing.TB) {
 	t.Helper()
-	const session = "sam-poster"
-	self.grok.quiet(ctx, session, "beforeSubmitPrompt", map[string]any{"prompt": "Pick the poster's colors.", "attachments": []any{}})
+	session := self.grok.open(ctx, "sam-poster")
+	session.quiet(ctx, "beforeSubmitPrompt", map[string]any{"prompt": "Pick the poster's colors.", "attachments": []any{}})
 	self.branch(ctx, self.poster, thr6Poster, "", map[string]string{"poster.txt": "plum on cream\n"})
-	self.grok.says(session, "The colors are on their branch. "+thr6Print)
+	session.says("The colors are on their branch. " + thr6Print)
 	self.scanned(ctx, t, "the end of Grok Build's turn", func() {
-		self.grok.quiet(ctx, session, "stop", map[string]any{"status": "completed", "loop_count": 0})
+		session.quiet(ctx, "stop", map[string]any{"status": "completed", "loop_count": 0})
 	})
+	session.close()
 	review := self.want(ctx, t, "after Grok Build's turn", 0, 5)
 	if row, _ := thrBranchRow(t, review, self.poster, thr6Poster); row == nil {
 		t.Fatalf("the branch of Grok Build's session is missing\n%s", thrLeftText(review))
@@ -483,14 +551,15 @@ func (self *thr6Work) noTranscript(ctx context.Context, t testing.TB) {
 // The case's second Also: a session that ends before it was idle for an hour is checked at its end.
 func (self *thr6Work) endsAsking(ctx context.Context, t testing.TB) {
 	t.Helper()
-	const session = "sam-hours"
-	self.codex.begin(ctx, session, "startup")
-	self.codex.quiet(ctx, session, "UserPromptSubmit", map[string]any{"prompt": "When do we open?"})
-	self.codex.says(session, "You open at eight. "+thr6Hours)
+	session := self.codex.open(ctx, "sam-hours")
+	session.begin(ctx, "startup")
+	session.quiet(ctx, "UserPromptSubmit", map[string]any{"prompt": "When do we open?"})
+	session.says("You open at eight. " + thr6Hours)
 	before := self.clock.Now()
 	self.scanned(ctx, t, "the end of Codex's session", func() {
-		self.codex.quiet(ctx, session, "SessionEnd", map[string]any{"reason": "exit"})
+		session.quiet(ctx, "SessionEnd", map[string]any{"reason": "exit"})
 	})
+	session.close()
 	review := self.want(ctx, t, "after Codex's session", 1, 5)
 	if row, group := thrTitleRow(t, review, thr6Hours); row == nil || group != "waiting" || !strings.HasPrefix(row.Source, "Codex on ") {
 		t.Fatalf("the question Codex ended with reads\n%s", thrLeftText(review))

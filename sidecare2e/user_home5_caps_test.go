@@ -128,6 +128,26 @@ func (self *userHome5Journey) awaitFull(ctx context.Context, t testing.TB, full 
 	return status
 }
 
+// Waits until the phone reaches the store again, whose holder was away: reach answers nil then. On a failure the log
+// says what the phone was last told and what the holder's daemon did.
+func (self *userHome5Journey) awaitReached(ctx context.Context, t testing.TB, what string, reach func(ctx context.Context) error) {
+	t.Helper()
+	var last error
+	defer func() {
+		if !t.Failed() {
+			return
+		}
+		t.Logf("the phone was last told: %v", last)
+		if self.world.Nas != nil {
+			t.Log(self.world.Nas.recentLogs())
+		}
+	}()
+	awaitPassiveVaultWithinT3(t, ctx, userHome5RedialLimit, what, func(ctx context.Context) (bool, error) {
+		last = reach(ctx)
+		return last == nil, nil
+	})
+}
+
 // Bytes no other content of the case holds.
 func userHome5Content(seed uint64, name string) []byte {
 	content := make([]byte, userHome5FileByteCount)
@@ -202,7 +222,9 @@ func (self *userHome5Journey) requireLanded(ctx context.Context, t testing.TB, r
 		t.Fatalf("%s's history is %+v, %v, not %d versions", name, history, err, len(versions))
 	}
 	for index, content := range versions {
-		if file := userFindRead(ctx, t, self.world.Phone.app.GetEvs(), repoId, name, int64(index)+1); !bytes.Equal(file.Data, content) {
+		// the history lists the newest first, and a path's first version is numbered by the push that made it
+		version := history.Versions[len(versions)-1-index].Version
+		if file := userFindRead(ctx, t, self.world.Phone.app.GetEvs(), repoId, name, int64(version)); !bytes.Equal(file.Data, content) {
 			t.Fatalf("version %d of %s is not what the phone saved", index+1, name)
 		}
 	}
@@ -324,9 +346,13 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 
 		// a cap one more file reaches; the laptop has none of its own to set, since the store is the NAS's
 		before, _ := userHome5NasStatus(ctx, t, nas)
-		if words, err := laptop.run(ctx, "storage", "status"); err != nil || !strings.Contains(words, "On nas, your store indexer.") || strings.Contains(words, "Storage full") {
-			t.Fatalf("the laptop's storage before the cap: %v\n%s", err, words)
-		}
+		awaitPassiveVaultWithinT3(t, ctx, userHome5FullLimit, "the laptop to say its store is on the NAS", func(ctx context.Context) (bool, error) {
+			words, err := laptop.run(ctx, "storage", "status")
+			if err == nil && strings.Contains(words, "Storage full") {
+				t.Fatalf("the laptop's storage before the cap: %s", words)
+			}
+			return err == nil && strings.Contains(words, "On nas, your store indexer."), nil
+		})
 		capUserHome5Nas(ctx, t, nas, fmt.Sprintf("%dB", before.StoreBytes+userHome5RoomByteCount), "capped at ")
 		journey.saved(ctx, t, photos, "last.bin")
 		journey.requireFull(ctx, t, sidecar.QuotaLimitKeyStoreCap, "kept.bin", "removed.bin")
@@ -415,9 +441,15 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 		if _, err := repo.Write(ctx, &sidecar.EvsWriteArgs{Path: "last.bin", Remove: true}); err != nil {
 			t.Fatalf("remove a photo behind the one that waits: %v", err)
 		}
-		awaitPassiveVaultWithinT3(t, ctx, userHome5RedialLimit, "the removal to land past the waiting photo", func(ctx context.Context) (bool, error) {
+		journey.awaitReached(ctx, t, "the removal to land past the waiting photo", func(ctx context.Context) error {
 			_, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: "last.bin", Fresh: true, NoWait: true}, io.Discard)
-			return errors.Is(err, sidecar.ErrEvsPathAbsent) && app.Core().EvsClient().QueueCount() == 1, nil
+			if !errors.Is(err, sidecar.ErrEvsPathAbsent) {
+				return fmt.Errorf("last.bin reads: %v", err)
+			}
+			if count := app.Core().EvsClient().QueueCount(); count != 1 {
+				return fmt.Errorf("%d changes wait", count)
+			}
+			return nil
 		})
 		if queue, err := app.Core().EvsClient().QueueStatus(); err != nil || queue.Count != 1 || queue.Refused != 0 || queue.Conflicts != 0 {
 			t.Fatalf("the photo that waits for room is %+v, %v", queue, err)
@@ -456,9 +488,9 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 		if state, _ := userHome5NasStatus(ctx, t, nas); state.Full {
 			t.Fatalf("the NAS with room again shows %+v", state)
 		}
-		awaitPassiveVaultWithinT3(t, ctx, userHome5RedialLimit, "the phone to reach the NAS again", func(ctx context.Context) (bool, error) {
+		journey.awaitReached(ctx, t, "the phone to reach the NAS again", func(ctx context.Context) error {
 			_, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: "kept.bin", Fresh: true, NoWait: true}, io.Discard)
-			return err == nil, nil
+			return err
 		})
 		journey.saved(ctx, t, photos, "with-room.bin")
 		for _, name := range []string{"old.bin", "kept.bin", "waiting.bin", "with-room.bin"} {

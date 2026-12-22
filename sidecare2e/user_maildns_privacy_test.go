@@ -730,8 +730,17 @@ func (self *maildnsPrivate) checkDnsHost(t testing.TB) {
 			t.Errorf("the check never asked the DNS host for %s%s: %v", name, maildnsManagedAcme, asked)
 		}
 	}
-	if applies := host.Applies(); len(applies) != 1 || applies[0].Domain != maildnsManagedAcme || !slices.Equal(applies[0].Groups, []string{"managed"}) {
+	if applies := host.Applies(); len(applies) != 1 || applies[0].Domain != dns.Fqdn(maildnsManagedAcme) || !slices.Equal(applies[0].Groups, []string{"managed"}) {
 		t.Errorf("the DNS host applied %+v, not Manage for me's record alone", applies)
+	}
+	// what the template and Domain Connect's own protocol name, and nothing more of Sam's network
+	known := []string{"domain", "host", "groupId", "key", "sig", "redirect_uri", "state", "providerName", "serviceName", "net", "acme", "tok"}
+	for _, apply := range host.Applies() {
+		for name := range apply.Parameters {
+			if !slices.Contains(known, name) {
+				t.Errorf("the apply told the DNS host %s", name)
+			}
+		}
 	}
 	for _, request := range host.Requests() {
 		for name, values := range request.Parameters {

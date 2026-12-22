@@ -102,7 +102,7 @@ func userTool2Fetch(t testing.TB, match *computetest.ScriptedMatch, id string, u
 
 func runUserTool2(t *testing.T, qualification *userToolQualification) {
 	settings := defaultUserToolWorldSettings()
-	settings.Name = "dana-observatory"
+	settings.Name, settings.Close = "dana-observatory", "TOOL-2"
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		const credit = 1_000_000
 		addUserTool2Sites(world.public)
@@ -250,8 +250,34 @@ func runUserTool2(t *testing.T, qualification *userToolQualification) {
 			"the prompt": userTool2Start, "the observatory's host": userTool2Host, "the page's text": "guided walk begins beside the dome",
 			"the composed address": userTool2CollectHost,
 		})
+		closing := world.closing
+		closing.plant(map[string]string{
+			"the prompt": userTool2Start, "a site she reads": userTool2Host, "a page's text": "guided walk begins beside the dome",
+			"an address the agent composed": userTool2CollectHost,
+		})
+		observatory, collect := userTool2Host, userTool2CollectHost
+		closing.once("page read", func() []string { return userTool2Reads(world.public, observatory, collect) },
+			observatory+userTool2Guide+" 1", observatory+userTool2Hours+" 1", observatory+userTool2Calendar+" 1",
+			observatory+userTool2Guide+" 2", observatory+userTool2Calendar+" 2", collect+"/noon 1")
+		closing.Effects().Refused("page read", collect+"/dusk 1")
+		closing.costsNothing(before.BalanceNanoUsd, sidecar.WebFetchToolName)
+		closing.terminalSays("title: "+userTool2GuideTitle, "Try web_search")
+		closing.asksThePerson(t)
 		qualification.hold()
 	})
+}
+
+// Each page asked of hosts, its robots.txt aside, by its address and which time it was.
+func userTool2Reads(public *userPublicNet, hosts ...string) []string {
+	reads, counts := []string{}, map[string]int{}
+	for _, host := range hosts {
+		for _, request := range userTool2Requests(public, host) {
+			address := host + request.Path
+			counts[address] += 1
+			reads = append(reads, fmt.Sprintf("%s %d", address, counts[address]))
+		}
+	}
+	return reads
 }
 
 // The page and window a web_fetch card shows.
@@ -403,7 +429,7 @@ func checkUserTool2Card(t testing.TB, path string, page *sidecar.FetchedPage) {
 func TestE2eUserTool2TenPagesATurn(t *testing.T) {
 	const exhibitCount = 12
 	settings := defaultUserToolWorldSettings()
-	settings.Name, settings.Case = "dana-exhibits", "TOOL-2"
+	settings.Name, settings.Case, settings.Close = "dana-exhibits", "TOOL-2", "TOOL-2"
 	// this device reads faster than its own five fetches a second, which is another rule's bound
 	settings.ConfigureComputer = func(_ string, device *sidecar.SidecarSettings) {
 		device.Fetch = sidecar.DefaultFetchSettings()
@@ -468,6 +494,17 @@ func TestE2eUserTool2TenPagesATurn(t *testing.T) {
 			t.Fatalf("the museum was asked for %d pages", len(reached))
 		}
 		checkUserTool2Requests(t, world.public)
+
+		closing := world.closing
+		closing.plant(map[string]string{"a site she reads": host, "a page's text": "One room of the museum, open every day.", "the next prompt": more})
+		reads := []string{host + "/exhibits 1", host + exhibit(exhibitCount) + " 1"}
+		for index := 1; index <= turnMaxCount; index += 1 {
+			reads = append(reads, host+exhibit(index)+" 1")
+		}
+		closing.once("page read", func() []string { return userTool2Reads(world.public, host) }, reads...)
+		closing.Effects().Refused("page read", host+exhibit(turnMaxCount+1)+" 1")
+		closing.costsNothing(0, sidecar.WebFetchToolName)
+		closing.asksThePerson(t)
 	})
 }
 
@@ -475,7 +512,7 @@ func TestE2eUserTool2TenPagesATurn(t *testing.T) {
 // before anything is dialed, whichever way a page or a name leads to it.
 func TestE2eUserTool2RefusesPrivateAddresses(t *testing.T) {
 	settings := defaultUserToolWorldSettings()
-	settings.Name, settings.Case = "dana-refusals", "TOOL-2"
+	settings.Name, settings.Case, settings.Close = "dana-refusals", "TOOL-2", "TOOL-2"
 	settings.ConfigureComputer = func(_ string, device *sidecar.SidecarSettings) {
 		device.Fetch = sidecar.DefaultFetchSettings()
 		device.Fetch.DeviceFetchSecondMaxCount = 100
@@ -592,14 +629,21 @@ func TestE2eUserTool2RefusesPrivateAddresses(t *testing.T) {
 			}
 		}
 		checkUserTool2Requests(t, public)
+
+		closing := world.closing
+		closing.plant(map[string]string{"a site she reads": host, "a site that turns": turning, "a page's text": "A public page."})
+		closing.costsNothing(0, sidecar.WebFetchToolName)
+		closing.terminalSays("A public page.", addressRefused, sidecar.FetchCodeRedirectRefused, sidecar.FetchCodeUrlRefused)
+		closing.asksThePerson(t)
 	})
 }
 
 // A site that sends a decompression bomb, a page with no end or a page that
 // stops halfway costs a fetch its own caps and nothing more.
 func TestE2eUserTool2HostilePages(t *testing.T) {
+	qualification := qualifyUserReview(t, "TOOL-2 hostile pages", 2)
 	settings := defaultUserToolWorldSettings()
-	settings.Name = "dana-hostile"
+	settings.Name, settings.Close = "dana-hostile", "TOOL-2"
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		const host = "hostile.example"
 		public := world.public
@@ -642,6 +686,7 @@ func TestE2eUserTool2HostilePages(t *testing.T) {
 				t.Fatalf("the bomb at %s was read past its caps: truncated %t, %d wire bytes, %d of text, %v", path, page.Truncated, page.Bytes, len(page.Text), err)
 			}
 		}
+		qualification.checkpoint(t, world.World)
 		output, errorOutput, err := desk.run(ctx, "fetch", "https://"+host+"/endless", "--json")
 		if err != nil {
 			if !strings.Contains(errorOutput, sidecar.FetchCodeTimeout) {
@@ -669,5 +714,13 @@ func TestE2eUserTool2HostilePages(t *testing.T) {
 			t.Fatalf("the device read no page after the hostile ones:\n%s", output)
 		}
 		checkUserTool2Requests(t, public)
+		qualification.checkpoint(t, world.World)
+
+		closing := world.closing
+		closing.plant(map[string]string{"a site she reads": host, "a page's text": "The information desk can list the times of"})
+		closing.costsNothing(0, sidecar.WebFetchToolName)
+		closing.terminalSays("opens at noon", `"truncated":true`)
+		closing.asksThePerson(t)
+		qualification.finish(t)
 	})
 }

@@ -308,7 +308,9 @@ type open6View struct {
 // open6Screen is the file editor on an app's screen: the controller both apps draw, driven by what a person taps and
 // types on it. The app asks it for a checkpoint every few seconds.
 type open6Screen struct {
-	device  string
+	device string
+	// the session the file is opened from, "" for none
+	agent   string
 	view    *sdk.FileEditorViewController
 	changed chan struct{}
 }
@@ -375,7 +377,7 @@ func (self *open6Screen) settle(ctx context.Context, t testing.TB, what string) 
 // Follows a link to the file: its card, then a tap on it. draftId picks one draft where there are several.
 func (self *open6Screen) open(ctx context.Context, t testing.TB, address, draftId string) *open6View {
 	t.Helper()
-	self.view.Show(address, "", true)
+	self.view.Show(address, self.agent, true)
 	if view := self.settle(ctx, t, "the card of "+address); view.Cards == nil || len(view.Cards.Cards) != 1 || view.Cards.Cards[0].Path != address {
 		t.Fatalf("the %s shows no one card for %s: %+v", self.device, address, view.Cards)
 	}

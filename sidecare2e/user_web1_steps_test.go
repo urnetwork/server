@@ -507,27 +507,42 @@ func (self *userWeb1World) checkReceipts(ctx context.Context, t testing.TB) {
 		if err := record.Reader().Sync(ctx, self.vaultId); err != nil {
 			return err
 		}
-		entries, _ := record.Reader().EntriesOfKinds(self.vaultId, 0, sidecar.RecordKindReach)
-		// one publish's receipts share its grant, and are written at its end
-		grants, peers, byteCounts, names := []string{}, map[string]map[string]bool{}, map[string]uint64{}, map[string]string{}
-		for _, entry := range entries {
+		reaches := func(entry *sidecar.RecordReadEntry) bool { return entry.Kind() == sidecar.RecordKindReach }
+		if _, err := record.Reader().FetchBodies(ctx, self.vaultId, reaches); err != nil {
+			return err
+		}
+		// one publish's receipts share its grant, and are written at its end; what a connection carried past that end
+		// comes in a receipt of its own, which counts no stream again
+		grants, names := []string{}, map[string]string{}
+		peers := map[string]map[string]*protocol.ReachReceipt{}
+		for _, entry := range record.Reader().Entries(self.vaultId) {
+			if !reaches(entry) {
+				continue
+			}
+			if entry.State != sidecar.RecordEntryLive || entry.BodyInvalid || len(entry.Body) == 0 {
+				return fmt.Errorf("a receipt's body is not read yet: %v, invalid %t, %d bytes", entry.State, entry.BodyInvalid, len(entry.Body))
+			}
 			receipt := &protocol.ReachReceipt{}
 			if err := proto.Unmarshal(entry.Body, receipt); err != nil {
 				t.Fatal(err)
 			}
 			grant := string(receipt.GetGrantId())
-			if len(receipt.GetPeers()) != 1 || len(receipt.GetPeers()[0]) != 16 || receipt.GetStreamCount() == 0 || receipt.GetByteCount() == 0 ||
+			if len(receipt.GetPeers()) != 1 || len(receipt.GetPeers()[0]) != 16 || receipt.GetStreamCount() == 0 && receipt.GetByteCount() == 0 ||
 				receipt.GetKind() != uint32(sidecar.RecordReachKindPublish) || string(receipt.GetOwner()) != string(self.Laptop.Binding.SidecarId.Bytes()) {
 				t.Fatalf("a receipt does not say one visitor of the laptop's: %+v", receipt)
 			}
 			if peers[grant] == nil {
-				grants, peers[grant], names[grant] = append(grants, grant), map[string]bool{}, receipt.GetServerName()
+				grants, peers[grant], names[grant] = append(grants, grant), map[string]*protocol.ReachReceipt{}, receipt.GetServerName()
 			}
 			if names[grant] != receipt.GetServerName() {
 				t.Fatalf("one publish has receipts for %s and %s", names[grant], receipt.GetServerName())
 			}
-			peers[grant][string(receipt.GetPeers()[0])] = true
-			byteCounts[grant] += receipt.GetByteCount()
+			peer := string(receipt.GetPeers()[0])
+			if peers[grant][peer] == nil {
+				peers[grant][peer] = &protocol.ReachReceipt{}
+			}
+			peers[grant][peer].StreamCount += receipt.GetStreamCount()
+			peers[grant][peer].ByteCount += receipt.GetByteCount()
 		}
 		if len(grants) < len(self.visited) {
 			return fmt.Errorf("the record holds the receipts of %d publishes, not of %d", len(grants), len(self.visited))
@@ -537,9 +552,19 @@ func (self *userWeb1World) checkReceipts(ctx context.Context, t testing.TB) {
 		}
 		for index, visited := range self.visited {
 			grant := grants[index]
-			if names[grant] != visited.serverName || len(peers[grant]) != visited.peerCount || byteCounts[grant] < visited.byteCount {
-				t.Fatalf("publish %d's receipts are for %s with %d visitors and %d bytes, and %d visitors took at least %d bytes at %s",
-					index+1, names[grant], len(peers[grant]), byteCounts[grant], visited.peerCount, visited.byteCount, visited.serverName)
+			if names[grant] != visited.serverName || len(peers[grant]) != visited.peerCount {
+				t.Fatalf("publish %d's receipts are for %s with %d visitors, and %d visited %s",
+					index+1, names[grant], len(peers[grant]), visited.peerCount, visited.serverName)
+			}
+			byteCount := uint64(0)
+			for _, visitor := range peers[grant] {
+				if visitor.GetStreamCount() == 0 || visitor.GetByteCount() == 0 {
+					return fmt.Errorf("publish %d's receipts give a visitor %d streams and %d bytes", index+1, visitor.GetStreamCount(), visitor.GetByteCount())
+				}
+				byteCount += visitor.GetByteCount()
+			}
+			if byteCount < visited.byteCount {
+				return fmt.Errorf("publish %d's receipts say %d bytes, and its visitors took at least %d", index+1, byteCount, visited.byteCount)
 			}
 		}
 		return nil

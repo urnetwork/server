@@ -322,7 +322,7 @@ func runUserCache15(t *testing.T) {
 		}
 		// the clock moves by minutes at once, and an open run's session would lapse as on a device left asleep
 		harness.SessionClaimDuration, harness.SessionClaimMaxDuration, harness.SessionClaimRenewAfter = 24*time.Hour, 24*time.Hour, 12*time.Hour
-		harness.RetryCount = 0
+		harness.RetryCount = 1
 		device.ModelsKey.InstructionsMaxByteCount, device.ModelsKey.ConfigMaxByteCount = 1<<20, 2<<20
 	}
 	model := &cache15Model{t: t, slow: make(chan *computetest.ScriptedStall, 1)}
@@ -380,15 +380,16 @@ func (self *cache15Case) agent(ctx context.Context, name string) *cache15Agent {
 	return self.agentOn(ctx, name, cacheStackMarkedModel, sidecar.PickerBuild)
 }
 
+// The device starts the agent and the app opens it by name: an agent the app starts through the daemon has no commands,
+// which run only in a container's agents.
 func (self *cache15Case) agentOn(ctx context.Context, name string, model string, task sidecar.PickerTask) *cache15Agent {
 	self.t.Helper()
-	// the app opens an agent beside a container by its name, and starts none there
 	agent, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: name, Task: string(task), Model: model,
 		// a slow answer would have the call sent again elsewhere (K-5)
 		Hedge: sidecar.HarnessHedgeOff,
 		Tools: []string{cache15Bash, sidecar.HarnessToolEvsWrite, sidecar.HarnessToolJobWait, sidecar.AgentToolWorkPlan}})
 	if err != nil {
-		self.t.Fatal(err)
+		self.t.Fatalf("start %s: %v", name, err)
 	}
 	if id, err := self.view.NewAgent(fmt.Sprintf(`{"name":%q}`, name)); err != nil || id != agent.Id().String() {
 		self.t.Fatalf("the app did not open %s: %q, %v", name, id, err)

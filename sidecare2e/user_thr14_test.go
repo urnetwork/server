@@ -6,7 +6,6 @@
 package sidecare2e
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -267,35 +266,22 @@ func (self *thr14Work) attach(ctx context.Context, t testing.TB) {
 	const session, event = "thr-14-attached", "SessionStart"
 	harness := newUserRecordHarness(ctx, t, self.desk.terminal.executable, self.till.dir, git, self.desk.laptop)
 	harness.install(ctx, t)
-	payload, err := json.Marshal(map[string]any{"session_id": session, "cwd": self.till.dir, "hook_event_name": event, "permission_mode": "default",
-		"transcript_path": harness.transcriptPath(session), "source": "startup", "model": "recorded-model"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	words := strings.Fields(harness.config.hookCommands[event])
-	if len(words) == 0 {
-		t.Fatalf("the install put no hook on %s", event)
-	}
-	command := harness.cli.command(ctx, words[0], words[1:]...)
-	var complaint bytes.Buffer
-	command.Dir, command.Stdin, command.Stderr = self.till.dir, bytes.NewReader(payload), &complaint
-	printed, err := command.Output()
-	if err != nil || complaint.Len() != 0 {
-		t.Fatalf("the %s hook: %v\n%s", event, err, complaint.String())
-	}
+	attached := openThrFolderSession(ctx, t, harness, session, self.till.dir)
+	printed := attached.hook(ctx, t, event, map[string]any{"source": "startup", "model": "recorded-model"})
 	answer := struct {
 		Output struct {
 			Event   string `json:"hookEventName"`
 			Context string `json:"additionalContext"`
 		} `json:"hookSpecificOutput"`
 	}{}
-	if err := json.Unmarshal(printed, &answer); err != nil || answer.Output.Event != event {
+	if err := json.Unmarshal([]byte(printed), &answer); err != nil || answer.Output.Event != event {
 		t.Fatalf("the %s hook printed %q: %v", event, printed, err)
 	}
 	self.checkContext(t, "the attached session", answer.Output.Context)
 	if run := harness.run(ctx, t, session); !run.Tainted || !slices.Contains(run.TaintReasons, sidecar.RunTaintUntrustedData) {
 		t.Errorf("the attached session's run is tainted %t for %v", run.Tainted, run.TaintReasons)
 	}
+	attached.close(t)
 	self.check(t, "after the attached session's start")
 }
 
