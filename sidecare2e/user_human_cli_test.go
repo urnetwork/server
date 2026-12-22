@@ -136,6 +136,8 @@ func newUserHumanCli(ctx context.Context, t testing.TB, executable string, lapto
 // Dana saves a registry password at her laptop's terminal. Nothing echoes it, a harness's shell is refused before it
 // is asked anything, and the saved value fills a call on her phone after one confirmation.
 func TestE2eUserHuman4SecretsAdd(t *testing.T) {
+	stock := readUserHumanStock(t, "HUMAN-4")
+	t.Cleanup(func() { stock.report(t) })
 	executable := buildUserGatewayUr(t)
 	runUserHuman(t, func(ctx context.Context, t testing.TB, dana *userHumanWorld) {
 		const name = "deploy registry"
@@ -207,6 +209,12 @@ func TestE2eUserHuman4SecretsAdd(t *testing.T) {
 		if field := asked.Fields.Get(0); asked.Fields.Len() != 1 || *field != (sdk.SidecarHumanInputField{Label: name, Saved: true}) {
 			t.Fatalf("the saved secret's confirmation: %+v", field)
 		}
+		stock.outage(ctx, t, dana, func() {
+			if still := dialog.await(ctx, t); still.Version != asked.Version {
+				t.Fatalf("the waiting confirmation moved without Dana: %+v", still)
+			}
+			dana.registry.requireTaken(t)
+		})
 		dialog.submit(t, asked, userHumanUse{}, "")
 		if outcome := agent.awaitResumed(ctx, t, "push"); outcome != sidecar.HarnessParkedRan {
 			t.Fatalf("the confirmed push ended %q", outcome)
@@ -214,5 +222,6 @@ func TestE2eUserHuman4SecretsAdd(t *testing.T) {
 		agent.awaitCalls(ctx, t, 3)
 		dana.registry.requireTaken(t, userHumanTaken{host: userHumanRegistryHost, value: password})
 		dana.captureAgent(t, agent)
+		stock.pass()
 	})
 }
