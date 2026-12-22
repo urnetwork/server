@@ -242,6 +242,12 @@ user stack hosted sidecare2e TestE2eUserWeb4
 user stack default sidecare2e TestE2eUserHelp1
 user stack hosted sidecare2e TestE2eUserStart6 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail8
+user stack hosted sidecare2e TestE2eUserMaildns18
+user stack hosted sidecare2e TestE2eUserMaildns19
+user stack hosted sidecare2e TestE2eUserMaildns20
+user stack hosted sidecare2e TestE2eUserMaildns21
+user stack hosted sidecare2e TestE2eUserMaildns22
+user stack hosted sidecare2e TestE2eUserMaildns23
 user stack hosted sidecare2e TestE2eUserLife1
 user stack hosted sidecare2e TestE2eUserLife3
 user stack node sidecare2e TestE2eUserSite2
