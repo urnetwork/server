@@ -814,6 +814,10 @@ func TestE2eUserGate4(t *testing.T) {
 		publishUserGateCatalog(t, ctx, world)
 		desk := newUserGateDesk(t, ctx, world, executable, "dana-plan", nil)
 		laptop := desk.laptop.device.Sidecar()
+		// the login's file is versionless, which the laptop writes once core answered that its network takes them
+		awaitPassiveVaultT3(t, ctx, "the laptop's format-2 admission", func(context.Context) (bool, error) {
+			return laptop.EvsClient().Format2Admitted(), nil
+		})
 		companies.connect(t, ctx, desk.router, laptop)
 
 		// no install turns the plan on, though the plan stands on this device
