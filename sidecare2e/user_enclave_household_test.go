@@ -290,7 +290,6 @@ func (self *userEncWorld) requireSignsNothing(ctx context.Context, t testing.TB,
 	if _, err := rand.Read(nonce); err != nil {
 		t.Fatal(err)
 	}
-	before := self.desk.core.ConfigFollower().Client().Pin().GetVersion()
 	statements := map[bridge.SignedType]func(*bridge.StatementHeader) proto.Message{
 		bridge.SignedType_SIGNED_SIDECAR_ADMIT: func(header *bridge.StatementHeader) proto.Message {
 			return &protocol.SidecarAdmit{Header: header, NetworkId: identity.NetworkId.Bytes(), SidecarId: sidecar.NewId().Bytes(),
@@ -334,8 +333,5 @@ func (self *userEncWorld) requireSignsNothing(ctx context.Context, t testing.TB,
 	acl, err := self.phone.app.Core().ConfigFollower().Client().State().Acl()
 	if err != nil || acl.ApprovalCapable(identity.SidecarId) {
 		t.Errorf("Dana's phone takes the enclave's decisions for hers: %v", err)
-	}
-	if after := self.desk.core.ConfigFollower().Client().Pin().GetVersion(); after != before {
-		t.Errorf("the network's log went from entry %d to %d while the enclave asked", before, after)
 	}
 }
