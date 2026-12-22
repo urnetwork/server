@@ -572,3 +572,4 @@ user stack default sidecare2e TestE2eUserDec16
 user stack default sidecare2e TestE2eUserMerge13
 user stack default sidecare2e TestE2eUserMerge17
 user stack default sidecare2e TestE2eUserMerge14
+user stack default sidecare2e TestE2eUserMerge15
