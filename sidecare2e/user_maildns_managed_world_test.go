@@ -392,6 +392,14 @@ func (self *maildnsManagedCard) actions() []string {
 	return slices.DeleteFunc(self.lines(), func(action string) bool { return strings.HasPrefix(action, "check.") })
 }
 
+// The newest action of the domain's history, or "" where the card shows none.
+func (self *maildnsManagedCard) newest() string {
+	if actions := self.actions(); 0 < len(actions) {
+		return actions[0]
+	}
+	return ""
+}
+
 // Every line of the domain's history, newest first.
 func (self *maildnsManagedCard) lines() []string {
 	lines := []string{}
@@ -419,10 +427,7 @@ func (self *maildnsManagedCard) want(t testing.TB, what string, management strin
 	if row != nil {
 		got = row.Type + " " + row.State + " " + row.Reason
 	}
-	newest := ""
-	if actions := self.actions(); 0 < len(actions) {
-		newest = actions[0]
-	}
+	newest := self.newest()
 	if self.Management != management || self.Stage != stage || self.Hold != hold || strings.TrimSpace(got) != record || newest != action {
 		t.Fatalf("%s: want management %q, stage %q, hold %q, _dmarc %q and history %q first: %s", what, management, stage, hold, record, action, self)
 	}
@@ -754,19 +759,20 @@ func (self *maildnsManaged) policyWriteCount(ctx context.Context, t testing.TB) 
 }
 
 // Reads domain's policy again and again as a receiver of its mail that keeps no answer. stop ends it, and holds that
-// the domain always had a record, at least as strict as floor.
+// the domain always had a record, at least as strict as floor. The read underway at stop is finished first, so even the
+// shortest watch holds one.
 func (self *maildnsManaged) watchPolicy(ctx context.Context, t testing.TB, domain string, floor string) (stop func()) {
 	t.Helper()
-	watchCtx, cancel := context.WithCancel(ctx)
+	stopping := make(chan struct{})
 	ended := make(chan struct{})
 	readCount := 0
 	faults := []string{}
 	go func() {
 		defer close(ended)
 		for {
-			found, err := self.receiver.Discover(watchCtx, domain)
+			found, err := self.receiver.Discover(ctx, domain)
 			switch {
-			case watchCtx.Err() != nil:
+			case ctx.Err() != nil:
 				return
 			case err != nil:
 				faults = append(faults, err.Error())
@@ -775,7 +781,9 @@ func (self *maildnsManaged) watchPolicy(ctx context.Context, t testing.TB, domai
 			}
 			readCount++
 			select {
-			case <-watchCtx.Done():
+			case <-ctx.Done():
+				return
+			case <-stopping:
 				return
 			case <-time.After(self.settings.WatchInterval):
 			}
@@ -783,7 +791,7 @@ func (self *maildnsManaged) watchPolicy(ctx context.Context, t testing.TB, domai
 	}()
 	return func() {
 		t.Helper()
-		cancel()
+		close(stopping)
 		<-ended
 		if readCount == 0 || len(faults) != 0 {
 			t.Fatalf("%s was not always at %s or stricter: %d of %d reads: %v", domain, floor, len(faults), readCount, faults)
