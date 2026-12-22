@@ -187,13 +187,6 @@ func TestE2eUserPar15(t *testing.T) {
 	}
 }
 
-// PAR-15 step 4's ssh_exec that works on a laptop with no ssh of its own.
-func TestE2eUserPar15Enclave(t *testing.T) {
-	t.Skip("PAR-15 step 4's ssh_exec needs an enclave guest that takes a laptop's commands: InstallCommands (sidecar's ssh_command_linux.go) " +
-		"takes only a container systemd-nspawn runs in a build with ur_enclave, and each SSH session needs a quote the laptop's compute policy admits, " +
-		"while the enclaves world's rooms (compute_world_enclaves_test.go) run no container, quote nothing and let nobody in over SSH")
-}
-
 // PAR-16. The bench times each model's work and waits on real runs, turns off for each what hurts it, and Dana's next run
 // takes the settings from the signed policy.
 func TestE2eUserPar16(t *testing.T) {
