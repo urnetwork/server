@@ -531,7 +531,7 @@ func (self *userDay3MailSchedule) requireModelMail(t testing.TB, review *userDay
 				Spam bool   `json:"spam"`
 			} `json:"data"`
 		}
-		outer, opened := strings.CutPrefix(message.Text(), sidecar.HarnessUntrustedBegin+" (from tool mail_read)\n")
+		outer, opened := strings.CutPrefix(userDay3ToolResult(t, review, message), sidecar.HarnessUntrustedBegin+" (from tool mail_read)\n")
 		outer, ended := strings.CutSuffix(outer, "\n"+sidecar.HarnessUntrustedEnd)
 		if !opened || !ended {
 			t.Fatalf("day %d's model result omitted the outer tool fence", review.day)
@@ -557,6 +557,18 @@ func (self *userDay3MailSchedule) requireModelMail(t testing.TB, review *userDay
 	t.Fatalf("day %d's model reached its next turn without the mail tool result", review.day)
 }
 
+// A tool's result as the model read it, without the one line the Harness ends a turn's last result with: what the turn
+// cost and how much of the context it fills. Nothing else may follow the result.
+func userDay3ToolResult(t testing.TB, review *userDay3Review, message *sidecar.InferMessage) string {
+	t.Helper()
+	text := message.Text()
+	end := strings.LastIndex(text, "\n")
+	if end == -1 || !strings.HasPrefix(text[end+1:], "[sidecar] turn ") {
+		t.Fatalf("day %d's %s result does not end with the Harness's line on its turn", review.day, message.ToolCallId)
+	}
+	return text[:end]
+}
+
 // The final model call must see the actual unspooled receipt in the member's vault.
 func (self *userDay3MailSchedule) modelReviewReceipt(t testing.TB, review *userDay3Review, messages []*sidecar.InferMessage) sidecar.Id {
 	t.Helper()
@@ -572,7 +584,7 @@ func (self *userDay3MailSchedule) modelReviewReceipt(t testing.TB, review *userD
 				Spooled bool   `json:"spooled"`
 			} `json:"data"`
 		}
-		if err := json.Unmarshal([]byte(message.Text()), &result); err != nil || result.Trust != mcp.McpTrustOwn ||
+		if err := json.Unmarshal([]byte(userDay3ToolResult(t, review, message)), &result); err != nil || result.Trust != mcp.McpTrustOwn ||
 			result.Data.LogId != hex.EncodeToString(self.vaultId.Bytes()) || result.Data.Spooled {
 			t.Fatalf("day %d's model did not receive an issued note receipt in its own vault", review.day)
 		}
