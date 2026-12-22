@@ -77,7 +77,7 @@ func DefaultSafeDeskSettings() *SafeDeskSettings {
 type safeDeskArgs struct {
 	// The case whose shared close ends the desk's test (newSafeClose), empty for none.
 	Case string
-	// Why that close leaves its privacy check out, empty for safeCloseSameDesk.
+	// Why that close leaves the privacy scan out, for a test that watches the desk itself; empty for safeCloseSameDesk.
 	Privacy string
 	// The network's name.
 	Name string
