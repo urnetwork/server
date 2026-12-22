@@ -79,7 +79,9 @@ type site6SearchHit struct {
 
 // What a search of the page has found so far.
 type site6Search struct {
-	Hits []*site6SearchHit `json:"hits"`
+	SearchId string            `json:"search_id"`
+	Hits     []*site6SearchHit `json:"hits"`
+	Done     bool              `json:"done"`
 }
 
 // What the page's search keeps and may fetch.
@@ -281,6 +283,11 @@ func (self *site6Sam) makeAddress(ctx context.Context, t testing.TB) {
 			t.Fatalf("the laptop names no request in %q: %v", said, err)
 		}
 		app := self.world.Phone.app
+		defer func() {
+			if t.Failed() {
+				self.logRequest(t)
+			}
+		}()
 		awaitUserStart1Approval(ctx, t, app, approvalId)
 		userVariantResult(ctx, t, "approve the address", func(callback sdk.SidecarResultCallback) {
 			app.GetApprovals().Decide(id, sdk.SidecarDecisionApprove, callback)
@@ -316,6 +323,24 @@ func (self *site6Sam) makeAddress(ctx context.Context, t testing.TB) {
 	if self.route, err = self.world.World.AwaitMailDns(ctx, domain, [][]byte{key}, nil); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Says, for a request the phone never listed, what the phone may decide and read, and what the laptop's daemon logged.
+func (self *site6Sam) logRequest(t testing.TB) {
+	t.Helper()
+	core := self.world.Phone.app.Core()
+	state := core.ConfigFollower().Client().State()
+	acl, err := state.Acl()
+	if err != nil {
+		t.Logf("the phone's policy: %v", err)
+		return
+	}
+	auth, phoneId := sidecar.NewRecordAuthView(state), core.Identity().SidecarId
+	memberId, member := auth.Member(phoneId)
+	vaultId, vault := auth.Vault(memberId)
+	t.Logf("the phone is a member's %t, consented %t, approval-capable %t; Sam has a vault %t, which the phone reads %t",
+		member, acl.ConsentedFor(phoneId, memberId), acl.ApprovalCapable(phoneId), vault, vault && auth.Reads(vaultId, phoneId))
+	t.Logf("the laptop's daemon:\n%s", self.world.Laptop.recentLogs())
 }
 
 // The site mails Sam's address, through the network's MX.
@@ -546,12 +571,22 @@ func (self *site6Sam) requireLetter(ctx context.Context, t testing.TB, tab strin
 func (self *site6Sam) requireSearch(ctx context.Context, t testing.TB, tab string, subject string) {
 	t.Helper()
 	var last *sitePageReply
+	// a search goes on until its last page, and one that ends without the letter is asked again
+	searchId := ""
 	if err := self.page.await(ctx, func() bool {
-		last = self.page.Call(ctx, t, tab, "search", map[string]any{"query": subject})
+		if searchId == "" {
+			last = self.page.Call(ctx, t, tab, "search", map[string]any{"query": subject})
+		} else {
+			last = self.page.Call(ctx, t, tab, "searchMore", searchId)
+		}
+		searchId = ""
 		view := struct{ Search *site6Search }{}
 		last.into(t, &view)
 		if !last.Ok || view.Search == nil {
 			return false
+		}
+		if !view.Search.Done {
+			searchId = view.Search.SearchId
 		}
 		for _, hit := range view.Search.Hits {
 			if hit.RepoId != self.mailbox.String() {

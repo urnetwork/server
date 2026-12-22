@@ -26,6 +26,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/monitor"
 	"github.com/urnetwork/server/pager"
 )
 
@@ -524,14 +525,14 @@ func TestE2eWorldRetryingMta(t *testing.T) {
 func TestWorldDnsAlarmsPage(t *testing.T) {
 	world := &World{t: t}
 	hosts := &WorldDnsHosts{world: world, settings: DefaultWorldDnsHostsSettings(), clock: sidecar.RealClock{}}
-	hosts.startMonitor()
+	hosts.startPager()
 	defer func() {
 		for _, undo := range slices.Backward(world.closes) {
 			undo()
 		}
 	}()
-	// the shared names are read by TestE2eWorldDnsHosts
-	hosts.signals = hosts.signals[1:]
+	// the shared names need a world's dns API, and TestE2eWorldDnsHosts reads them
+	hosts.signals = []monitor.Signal{monitor.NewLogErrorsSignal()}
 	now := time.Now()
 	run := func(alarms ...WorldDnsAlarm) int {
 		t.Helper()

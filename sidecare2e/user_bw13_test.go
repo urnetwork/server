@@ -18,6 +18,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -309,8 +310,11 @@ func TestE2eUserBw13(t *testing.T) {
 	const month = 30 * 24 * time.Hour
 	var clock *sidecartest.CaseClock
 	runBwCase(t, "BW-13", func(settings *bwHomeSettings) {
+		// her laptop sends her answer to Robin
+		bw9Sends(settings, &atomic.Bool{}).ready.Store(true)
 		clock = moveBw13Mail(settings, 200*24*time.Hour)
-		settings.Blocks = append(slices.Clone(settings.Blocks), WorldBlockSmtpedge)
+		// two months of mail, near a hundred messages, which both her devices file
+		settings.Timeout, settings.Mail.Timeout = 9*time.Minute, 4*time.Minute
 	}, func(ctx context.Context, t testing.TB, bw *bwCase) {
 		phone, laptop, screens := bw.Handset, bw.Receiver, bw.closing.Screens()
 		inbox := newUserBw13Inbox(t, bw)

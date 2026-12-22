@@ -133,6 +133,21 @@ func userDecSaveHead(ctx context.Context, device *sidecart3.T3Device, edit func(
 	return writer.SaveHead(ctx, edit)
 }
 
+// Saves one file of the team's config head, or removes it for nil, and answers the position every device has followed.
+func saveUserDecFile(ctx context.Context, t testing.TB, team *WorldTeam, device *sidecart3.T3Device, path string, content []byte) uint64 {
+	t.Helper()
+	pin, err := userDecSaveHead(ctx, device, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
+		return head.WithFile(path, content)
+	})
+	if err != nil {
+		t.Fatalf("save the config's %s: %v", path, err)
+	}
+	if err := team.Sync(ctx, pin.GetVersion()); err != nil {
+		t.Fatal(err)
+	}
+	return pin.GetVersion()
+}
+
 // head with implicit_tag_owners on and sealed over the inventory the seal names, signed by device: what a device that
 // skips the review would write. sealed nil keeps the settings' own seal.
 func userDecFlaggedHead(device *sidecart3.T3Device, head *sidecar.ConfigHead, sealed []byte) (*sidecar.ConfigHead, error) {
@@ -268,13 +283,7 @@ func TestE2eUserDec5(t *testing.T) {
 		laptop := team.Owner.Devices()[0]
 		networkId := sidecar.Id(team.NetworkId)
 		// a Team starts under a document, and the direct admission is for a network whose Owner keeps none
-		if pin, err := userDecSaveHead(ctx, laptop, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
-			return head.WithFile(sidecar.ConfigHeadPolicyPath, nil)
-		}); err != nil {
-			t.Fatalf("take the Team's starting document away: %v", err)
-		} else if err := team.Sync(ctx, pin.GetVersion()); err != nil {
-			t.Fatal(err)
-		}
+		saveUserDecFile(ctx, t, team, laptop, sidecar.ConfigHeadPolicyPath, nil)
 		if acl, err := laptop.Follower().Client().State().Acl(); err != nil || acl.HasDocument() {
 			t.Fatalf("the network still has a policy document: %v", err)
 		}
@@ -318,18 +327,9 @@ func TestE2eUserDec5(t *testing.T) {
 		}
 		tagId, otherId := sidecar.NewId(), sidecar.NewId()
 		inventory := userDecTags(t, &protocol.ConfigAtomName{Name: "server", AtomId: tagId.Bytes()})
-		saveTags := func(tags []byte) *bridge.AuthPin {
+		saveTags := func(tags []byte) {
 			t.Helper()
-			pin, err := userDecSaveHead(ctx, laptop, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
-				return head.WithFile(sidecar.ConfigHeadTagsPath, tags)
-			})
-			if err != nil {
-				t.Fatalf("save the network's tags: %v", err)
-			}
-			if err := team.Sync(ctx, pin.GetVersion()); err != nil {
-				t.Fatal(err)
-			}
-			return pin
+			saveUserDecFile(ctx, t, team, laptop, sidecar.ConfigHeadTagsPath, tags)
 		}
 		saveTags(inventory)
 		servers, err := team.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{

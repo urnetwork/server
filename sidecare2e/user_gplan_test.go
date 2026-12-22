@@ -114,7 +114,9 @@ func (self *userGplanLaptop) checkUntouched(t testing.TB) {
 	}
 
 	// each would have shown: the agy this process finds, and a look into its settings
-	if output, err := exec.CommandContext(t.Context(), "agy", "--version").CombinedOutput(); err != nil {
+	version := exec.CommandContext(t.Context(), "agy", "--version")
+	version.Env = append(os.Environ(), "HOME="+self.antigravity.Home())
+	if output, err := version.CombinedOutput(); err != nil {
 		t.Fatalf("agy --version: %v\n%s", err, output)
 	}
 	if starts, err := self.antigravity.Starts(); err != nil || len(starts) != 1 {

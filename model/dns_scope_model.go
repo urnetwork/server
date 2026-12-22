@@ -66,8 +66,8 @@ var dnsScopeLabelSource atomic.Pointer[DnsScopeLabelSource]
 
 // Both the administrative API and the standalone DNS block resolve scopes from verified rows.
 // The first request for a network queues its load and cannot spend an unknown scope's authority.
-// A Community network whose log is in a local store has no Team scope here, which is known and not a load to
-// wait for: its listen facts would otherwise never be read, and no receiver or tls/ name of its could register.
+// A Community network that keeps its log in a local store has no log here to load, and no Team scope: its labels are
+// known to be none, so its listen facts stand and its own receiver and tls/ names can listen (D-ACL-26, D-TLS-16).
 func DnsScopeLabelSourceOf(cache *sidecar.AclGateCache) DnsScopeLabelSource {
 	return func(ctx context.Context, networkId server.Id) ([]string, bool) {
 		if cache == nil {
@@ -76,7 +76,7 @@ func DnsScopeLabelSourceOf(cache *sidecar.AclGateCache) DnsScopeLabelSource {
 		id := sidecar.Id(networkId)
 		snapshot, status := cache.State(id)
 		if status == sidecar.AclGateLocalStore {
-			return nil, true
+			return []string{}, true
 		}
 		if status != sidecar.AclGateLoaded || snapshot == nil || snapshot.Config == nil {
 			cache.Changed(id)
