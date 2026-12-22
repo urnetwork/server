@@ -42,8 +42,13 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// Dana's approved draft survives a relay crash after the effect, before its reply.
 func TestE2eUserRec2(t *testing.T) {
+	runUserRec2(t, newUserVariantRun(t, "REC-2", userVariantHosted, userVariantStore, userVariantIsland))
+}
+
+// Dana's approved draft survives a relay crash after the effect, before its reply. Her run is tainted by mail that
+// really came from outside, which her own `ur` cannot take within REC-2's five minutes.
+func TestE2eUserRec2HostedRelayCrash(t *testing.T) {
 	stock := readUserRecordApprovalStock(t)
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })

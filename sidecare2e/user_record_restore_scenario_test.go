@@ -48,9 +48,17 @@ const (
 	rec3LinkAfter         = "target-b.txt"
 )
 
+// REC-3: Dana has a harness put back what it did to her files, with the `ur`
+// she installed (user_record_undo_test.go).
+func TestE2eUserRec3(t *testing.T) {
+	runUserRec3(t, newUserVariantRun(t, "REC-3", userVariantHosted))
+}
+
 // Dana previews ordinary edits, saves her own changes during apply, and later
 // decides a shell restore and a tainted run's separate restore on her phone.
-func TestE2eUserRec3(t *testing.T) {
+// The apply is held before its first move and both storage services are
+// stopped, which only a daemon inside the test allows.
+func TestE2eUserRec3HostedInterruptions(t *testing.T) {
 	stock := readUserRec3Schedule(t)
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })

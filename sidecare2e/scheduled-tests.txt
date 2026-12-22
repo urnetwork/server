@@ -114,7 +114,6 @@ user stack default sidecare2e TestE2eUserGate4
 user stack hosted sidecare2e TestE2eUserMail1
 user stack hosted sidecare2e TestE2eUserStart2
 user stack store sidecare2e TestE2eUserStart2 tags=sidecar_native_s5
-user stack hosted sidecare2e TestE2eUserRec2
 user stack hosted sidecare2e TestE2eUserMail4
 user stack hosted sidecare2e TestE2eUserWeb1 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserWeb1 tags=sidecar_native_s5
@@ -130,7 +129,6 @@ user stack hosted sidecare2e TestE2eUserStart1 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserStart1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart1EnrollmentResumesAfterEachCut tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart1RefusesAnotherGenesis tags=sidecar_native_s5
-user stack hosted sidecare2e TestE2eUserRec3
 user stack default sidecare2e TestE2eUserPay1 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserPay1Renewal
 user stack default sidecare2e TestE2eUserPay1Used
@@ -174,6 +172,14 @@ user stack fake-engine sidecare2e TestE2eUserModel1SecondPhone
 user stack hosted sidecare2e TestE2eUserRec1 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserRec1 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserRec1 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserRec1HostedModelCalls
+user stack hosted sidecare2e TestE2eUserRec2 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserRec2 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserRec2 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserRec2HostedRelayCrash
+user stack hosted sidecare2e TestE2eUserRec2HostedMailApproval
+user stack hosted sidecare2e TestE2eUserRec3 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserRec3HostedInterruptions
 user stack hosted sidecare2e TestE2eUserBot4
 user stack hosted sidecare2e TestE2eUserBot4Shared
 user stack hosted sidecare2e TestE2eUserBot4Terminal
@@ -257,7 +263,10 @@ user stack hosted sidecare2e TestE2eUserMail7WrongPasswords tags=sidecar_native_
 user stack store sidecare2e TestE2eUserMail7WrongPasswords tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail7LargeMailbox tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserMail7LargeMailbox tags=sidecar_native_s5
-user stack hosted sidecare2e TestE2eUserRec4
+user stack hosted sidecare2e TestE2eUserRec4 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserRec4 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserRec4HostedDirect
+user stack hosted sidecare2e TestE2eUserRec4HostedRecorded
 user stack store sidecare2e TestE2eUserHome5 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome5 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome6 tags=sidecar_native_s5
