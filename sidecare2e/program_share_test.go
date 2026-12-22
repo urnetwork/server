@@ -80,8 +80,9 @@ func withProgramShareWorld(t *testing.T, body func(testing.TB, context.Context, 
 }
 
 // The same world with the release manifest models installs. A device reads the manifest once, as its router starts, so
-// it is there before the first device.
-func withProgramShareWorldOn(t *testing.T, models func(testing.TB), body func(testing.TB, context.Context, *World, *programShareWorld)) {
+// it is there before the first device. Each of configure changes the world's settings before it starts, as a case's
+// close does to join it.
+func withProgramShareWorldOn(t *testing.T, models func(testing.TB), body func(testing.TB, context.Context, *World, *programShareWorld), configure ...func(*WorldSettings)) {
 	t.Helper()
 	requireUserSdkFixture(t)
 	// a front's issuer client reads the process's system roots once, so the fixture's authority needs a process of its own
@@ -93,6 +94,9 @@ func withProgramShareWorldOn(t *testing.T, models func(testing.TB), body func(te
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
 			t.Setenv("SSL_CERT_FILE", os.Getenv(connect.ExtraRootCAFileEnv))
 			configureUserDay1Release(settings)
+			for _, change := range configure {
+				change(settings)
+			}
 		})
 		defer world.Close()
 		defer space.Close()
