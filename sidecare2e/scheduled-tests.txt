@@ -213,6 +213,7 @@ user stack default sidecare2e TestE2eUserTier20Page
 user stack default sidecare2e TestE2eUserTier21
 user stack default sidecare2e TestE2eUserTier22
 user stack default sidecare2e TestE2eUserTier22Downgrade
+user stack default sidecare2e TestE2eUserTier22Mail
 user stack default sidecare2e TestE2eUserTier22Routes
 user stack default sidecare2e TestE2eUserTier23
 user stack default sidecare2e TestE2eUserTier24
