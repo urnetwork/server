@@ -37,8 +37,13 @@ import (
 func newUserMailWorld(t testing.TB) *World {
 	t.Helper()
 	settings := DefaultWorldSettings()
-	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
+	settings.Blocks = userMailWorldBlocks()
 	return NewWorld(t, settings)
+}
+
+// The blocks a mail journey passes through.
+func userMailWorldBlocks() []string {
+	return []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
 }
 
 func openUserMailInbox(ctx context.Context, t testing.TB, world *World, name, subject, body string) *worldSmokeMailbox {

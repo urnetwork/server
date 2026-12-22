@@ -54,6 +54,7 @@ func TestE2eUserStart3(t *testing.T) {
 }
 
 func runUserStart3TaggedRunner(t *testing.T, oauthRun bool, qualification *userStart3Qualification) {
+	closing := newCaseClose(t, "START-3", nil)
 	requireUserSdkFixture(t)
 	binary := os.Getenv("UR_START3_CLI")
 	if binary == "" {
@@ -68,6 +69,7 @@ func runUserStart3TaggedRunner(t *testing.T, oauthRun bool, qualification *userS
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		worldSettings.KeyResyncInterval = time.Second
 		worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
+		closing.join(worldSettings)
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
@@ -243,14 +245,54 @@ func runUserStart3TaggedRunner(t *testing.T, oauthRun bool, qualification *userS
 			t.Fatal("the private HTTPS proxy did not carry enrollment and close")
 		}
 		qualification.checkOutput(ctx, t, world, userStart3AfterClose, owner, project, outputPath, result, firstOutput, identity.SidecarId)
+		names := map[sidecar.Id]string{owner.Sidecar().Identity().SidecarId: "Ana's laptop", identity.SidecarId: "first runner"}
+		files := []*caseRepoFile{
+			{repo: project, path: inputPath, versions: []*caseFileWrite{{"Ana's laptop", len(input)}}},
+			{repo: private, path: inputPath, versions: []*caseFileWrite{{"Ana's laptop", len(input)}}},
+			{repo: project, path: outputPath, versions: []*caseFileWrite{{"first runner", len(result)}}},
+		}
 		if oauthRun {
 			key := mintUserCiOauthKey(ctx, t, team, owner.Settings.AuthUrl, transport, tagId)
-			runUserCiOauthJob(ctx, t, team, binary, transport, enrollAnchor, tagId, key, project, private,
+			secondId, secondPath := runUserCiOauthJob(ctx, t, team, binary, transport, enrollAnchor, tagId, key, project, private,
 				outputPath, result, written, before, identity, leaseReplies, qualification)
+			names[secondId] = "second runner"
+			files = append(files, &caseRepoFile{repo: project, path: secondPath, versions: []*caseFileWrite{{"second runner", 1}}})
 		}
 		if qualification != nil {
 			qualification.finish(t, world)
 		}
+
+		capture := world.T3().Net().Capture()
+		closing.Plant(capture, "build input", input)
+		closing.Screens().Reads("Ana's laptop", "build result", func(ctx context.Context) (string, error) {
+			var content bytes.Buffer
+			_, err := project.ReadHead(ctx, &sidecar.EvsReadArgs{Path: outputPath, Fresh: true}, &content)
+			return content.String(), err
+		})
+		closing.Screens().Says("Ana's laptop", "build result", result)
+		closing.Screens().Showed("runner", "key in the environment", envOutput)
+		closing.Screens().SaysError("runner", "key in the environment", "environment", "--token-file")
+		closing.Effects().Refused("lease", "spent key")
+		closing.Effects().Read("lease", func(ctx context.Context) ([]string, error) {
+			active, err := worldNetworkActiveClientIds(ctx, team.NetworkId)
+			if err != nil {
+				return nil, err
+			}
+			keys := []string{}
+			for id := range active {
+				if !before[id] {
+					keys = append(keys, id.String())
+				}
+			}
+			return keys, nil
+		})
+		closing.expect(&caseNetwork{
+			network: team.T3Network, client: owner.Follower().Client(), deviceNames: names, files: files,
+			statements: slices.Concat([]string{
+				"repo_create by Ana's laptop", "repo_create by Ana's laptop", "repo_grant by Ana's laptop",
+			}, slices.Repeat([]string{"sidecar_admit by Ana's laptop"}, len(names)-1)),
+		})
+		closing.finish(ctx, t)
 	})
 }
 
@@ -480,7 +522,7 @@ func runUserCiOauthJob(
 	firstIdentity *sidecar.SidecarIdentity,
 	replies <-chan userCiLeaseReply,
 	qualification *userStart3Qualification,
-) {
+) (sidecar.Id, string) {
 	t.Helper()
 	owner := team.Owner.Devices()[0]
 	runner := startUserCiRunner(ctx, t, binary, owner.Settings, transport, anchor)
@@ -550,6 +592,7 @@ func runUserCiOauthJob(
 		t.Fatalf("after the lease reap the Owner could not verify the signed second build result: %v", err)
 	}
 	qualification.checkOutput(ctx, t, team.world, userStart3AfterReap, owner, project, secondPath, secondResult, second, identity.SidecarId)
+	return identity.SidecarId, secondPath
 }
 
 // Runs the hosted worker at its normal boundaries using the job's actual stored activity time.

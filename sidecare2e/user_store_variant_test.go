@@ -1,0 +1,438 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+
+package sidecare2e
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
+)
+
+const (
+	userStore1Desktop = "desktop"
+	// how many clones push at once
+	userStore1CloneCount = 8
+	// the file whose push loses its network half way
+	userStore1CutFileByteCount = 6 << 20
+	// how long a push may take to reach the other device's app
+	userStore1HintLimit = 2 * time.Second
+)
+
+// STORE-1 on Community, every device a stock `ur` with stock git: on store Dana's laptop and desktop clone the repo her
+// phone made, over her NAS; on island her laptop makes the repo itself and keeps two clones. With chaos the device that
+// holds the store goes away once more, at a point the seed picks.
+func runUserStore1Native(t *testing.T, run *userVariantRun) {
+	t.Helper()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("requires stock git")
+	}
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		onStore := run.Variant == userVariantStore
+		privacy := newUserVariantPrivacy(t)
+		settings := DefaultUserVariantSettings(run.Variant)
+		settings.Phone, settings.Laptop = onStore, true
+		world := newUserVariantWorld(t, settings)
+		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
+		defer cancel()
+		journey := &userStore1Journey{world: world, run: run, git: git, tools: userStore1Tools(t, world.binary),
+			author: privacy.Capture.CanaryText("commit author"), fileName: privacy.Capture.CanaryText("file name") + ".txt", holder: world.Laptop}
+		laptop, desktop, fileName := world.Laptop, world.Laptop, journey.fileName
+		var changes userStoreRepoChanges
+		if onStore {
+			journey.holder = world.Nas
+			desktop = world.AddNative(ctx, t, userStore1Desktop)
+			journey.repoId, err = sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
+				world.Phone.app.GetEvs().CreateRepo("general", privacy.Capture.CanaryText("repo name"), false, callback)
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			world.Grant(ctx, t, journey.repoId, world.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+			world.FileStatement(ctx, t, bridge.SignedType_SIGNED_REPO_ADMIN, &protocol.RepoAdmin{
+				RepoId: journey.repoId.Bytes(), SidecarId: desktop.Binding.SidecarId.Bytes(), Change: protocol.RepoAdminChange_REPO_ADMIN_CHANGE_ADD,
+			})
+			changes = make(userStoreRepoChanges, 256)
+			listen := world.Phone.app.GetEvs().AddRepoChangeListener(journey.repoId, changes)
+			defer listen.Close()
+		} else {
+			journey.repoId = journey.makeRepo(ctx, t, laptop, privacy.Capture.CanaryText("repo name"))
+		}
+		first, second := journey.clone(ctx, t, laptop), journey.clone(ctx, t, desktop)
+
+		// the first push, and on store the notice that shows the phone's subscription stands
+		first.commit(ctx, t, fileName, "original notes\n", "Start the notes")
+		initial := first.head(ctx, t)
+		first.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
+		journey.awaitNotice(ctx, t, changes, nil)
+		second.run(ctx, t, "pull", "--ff-only", "origin", "main")
+		if head := second.head(ctx, t); head != initial {
+			t.Fatalf("the other clone pulled %s, want %s", head, initial)
+		}
+		journey.checkpoint(ctx, t, 0)
+
+		// both commit, and the second push waits for a merge
+		body, message := privacy.Capture.CanaryText("committed file")+"\n", privacy.Capture.CanaryText("commit message")
+		second.commit(ctx, t, "desktop.txt", "notes from the other clone\n", "Add notes")
+		first.commit(ctx, t, fileName, body, message)
+		if committer := first.run(ctx, t, "show", "-s", "--format=%ce"); committer != laptop.Binding.ClientId.String()+"@ur.invalid" {
+			t.Fatalf("the laptop's commit has the committer %s", committer)
+		}
+		first.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
+		pushed := time.Now()
+		journey.awaitNotice(ctx, t, changes, &pushed)
+		if onStore {
+			file := userFindRead(ctx, t, world.Phone.app.GetEvs(), journey.repoId, fileName, 0)
+			if string(file.Data) != body || file.SignerSidecarId == nil || file.SignerSidecarId.String() != laptop.Binding.SidecarId.String() {
+				t.Fatal("the app does not open the file the laptop pushed")
+			}
+		}
+		if output, err := second.try(ctx, "push", "origin", "HEAD:refs/heads/main"); err == nil || !(strings.Contains(output, "non-fast-forward") || strings.Contains(output, "fetch first")) {
+			t.Fatalf("a push over the other clone's was not refused as no fast-forward: %v\n%s", err, output)
+		}
+		second.run(ctx, t, "fetch", "origin")
+		second.run(ctx, t, "merge", "--no-ff", "--no-edit", "origin/main")
+		merged := second.head(ctx, t)
+		second.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
+		journey.checkpoint(ctx, t, 1)
+
+		// a branch and a tag come and go
+		second.run(ctx, t, "push", "origin", "HEAD:refs/heads/draft", "HEAD:refs/tags/snapshot")
+		if refs := first.run(ctx, t, "ls-remote", "origin", "refs/heads/draft", "refs/tags/snapshot"); refs != merged+"\trefs/heads/draft\n"+merged+"\trefs/tags/snapshot" {
+			t.Fatalf("the other clone does not see the pushed branch and tag: %s", refs)
+		}
+		second.run(ctx, t, "push", "origin", ":refs/heads/draft", ":refs/tags/snapshot")
+		if refs := first.run(ctx, t, "ls-remote", "origin", "refs/heads/draft", "refs/tags/snapshot"); refs != "" {
+			t.Fatalf("the other clone still sees the deleted branch and tag: %s", refs)
+		}
+
+		// history by another committer goes in by import alone
+		second.run(ctx, t, "switch", "--quiet", "-c", "unregistered")
+		second.run(ctx, t, "-c", "committer.email=another@people.example", "commit", "--quiet", "--allow-empty", "-m", "Another committer")
+		if output, err := second.try(ctx, "push", "origin", "HEAD:refs/heads/unregistered"); err == nil || !strings.Contains(output, "history by others goes in with ur evs import") {
+			t.Fatalf("a push by another committer was not refused: %v\n%s", err, output)
+		}
+		if refs := first.run(ctx, t, "ls-remote", "origin", "refs/heads/unregistered"); refs != "" {
+			t.Fatalf("the refused branch is on the remote: %s", refs)
+		}
+		second.run(ctx, t, "switch", "--quiet", "main")
+
+		// the store's device restarts around a push, then the network goes away in the middle of another
+		journey.pushAcrossRestart(ctx, t, second)
+		if onStore {
+			journey.pushAcrossCut(ctx, t, second, userStore1Desktop)
+		} else {
+			// one device that holds its own store needs no network at all
+			world.Ingress.SetOffline(userVariantLaptop, true)
+			second.commit(ctx, t, "offline.txt", "written with no network\n", "Write with no network")
+			second.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
+			world.Ingress.SetOffline(userVariantLaptop, false)
+		}
+		first.run(ctx, t, "pull", "--ff-only", "origin", "main")
+
+		// eight clones push at once, each merging what came before its own
+		journey.pushTogether(ctx, t, laptop, desktop)
+		journey.checkpoint(ctx, t, 2)
+		fresh := journey.clone(ctx, t, laptop)
+		for _, clone := range []*userStore1Clone{first, second} {
+			clone.run(ctx, t, "pull", "--ff-only", "origin", "main")
+		}
+		for _, clone := range []*userStore1Clone{first, second, fresh} {
+			if head := clone.head(ctx, t); head != fresh.head(ctx, t) {
+				t.Fatalf("two clones end on %s and %s", head, fresh.head(ctx, t))
+			}
+			for _, commit := range append([]string{initial, merged}, journey.acknowledged...) {
+				clone.run(ctx, t, "merge-base", "--is-ancestor", commit, "HEAD")
+			}
+			clone.run(ctx, t, "fsck", "--strict")
+		}
+
+		if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
+			t.Fatalf("a Community network's repo went to the hosted services: %+v", calls)
+		}
+		if tip := world.HostedTip(ctx, t); tip != 0 {
+			t.Fatalf("api holds a log to %d", tip)
+		}
+		privacy.Check(ctx, t)
+		run.Complete()
+	})
+}
+
+type userStore1Journey struct {
+	world  *userVariantWorld
+	run    *userVariantRun
+	git    string
+	tools  string
+	author string
+	// the first pushed file
+	fileName string
+	repoId   *sdk.Id
+	// the device that holds the store
+	holder *userVariantNative
+	// commits whose push was acknowledged
+	acknowledged []string
+}
+
+// A clone in a working folder of a device's.
+type userStore1Clone struct {
+	*userStartReturnGit
+	journey *userStore1Journey
+	native  *userVariantNative
+}
+
+// `ur` and git's remote helper as a package installs them.
+func userStore1Tools(t testing.TB, binary string) string {
+	t.Helper()
+	tools := t.TempDir()
+	for _, name := range []string{"ur", "git-remote-ur", "git-credential-ur"} {
+		if err := os.Symlink(binary, filepath.Join(tools, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return tools
+}
+
+var userStore1Mounted = regexp.MustCompile(`repo ([0-9a-f-]{36}) is mounted for `)
+
+// `ur mount add` in a new folder, which makes the repo after Dana's yes.
+func (self *userStore1Journey) makeRepo(ctx context.Context, t testing.TB, native *userVariantNative, name string) *sdk.Id {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), name)
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	clone := &userStore1Clone{journey: self, native: native, userStartReturnGit: self.gitIn(native, dir)}
+	clone.run(ctx, t, "init", "--quiet", "-b", "main")
+	terminal := native.Terminal(ctx, t, "mount", "add", dir)
+	if screen := terminal.Await("[y/N] "); !strings.Contains(screen, dir) {
+		t.Fatalf("ur mount add asks about another folder: %q", screen)
+	}
+	terminal.Answer("yes")
+	words := terminal.Finish()
+	mounted := userStore1Mounted.FindStringSubmatch(words)
+	if mounted == nil {
+		t.Fatalf("ur mount add names no repo: %q", words)
+	}
+	repoId, err := sdk.ParseId(mounted[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return repoId
+}
+
+func (self *userStore1Journey) gitIn(native *userVariantNative, dir string) *userStartReturnGit {
+	return &userStartReturnGit{binary: self.git, dir: dir,
+		env: append(append([]string(nil), native.env...), "PATH="+self.tools+string(os.PathListSeparator)+os.Getenv("PATH"))}
+}
+
+// `git clone ur://…` on a device, then `ur mount add` for its committer.
+func (self *userStore1Journey) clone(ctx context.Context, t testing.TB, native *userVariantNative) *userStore1Clone {
+	t.Helper()
+	parent := t.TempDir()
+	url := "ur://" + self.world.NetworkId().String() + "/id:" + self.repoId.String()
+	self.gitIn(native, parent).run(ctx, t, "clone", "--quiet", url, "notes")
+	clone := &userStore1Clone{journey: self, native: native, userStartReturnGit: self.gitIn(native, filepath.Join(parent, "notes"))}
+	if output, err := native.run(ctx, "mount", "add", clone.dir, "--repo="+self.repoId.String()); err != nil {
+		t.Fatalf("ur mount add on the %s: %v\n%s", native.Name, err, output)
+	}
+	clone.run(ctx, t, "config", "user.name", self.author)
+	clone.run(ctx, t, "config", "user.email", "dana@people.example")
+	clone.run(ctx, t, "switch", "--quiet", "-C", "main")
+	return clone
+}
+
+func (self *userStore1Clone) head(ctx context.Context, t testing.TB) string {
+	t.Helper()
+	return self.run(ctx, t, "rev-parse", "HEAD")
+}
+
+// A git command a person sees fail.
+func (self *userStore1Clone) try(ctx context.Context, args ...string) (string, error) {
+	command := exec.CommandContext(ctx, self.binary, args...)
+	command.Dir = self.dir
+	command.Env = append(append([]string(nil), self.env...), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0")
+	output, err := command.CombinedOutput()
+	return string(output), err
+}
+
+// On store, the notice of a push in the phone's app, within the limit of pushed where it is given.
+func (self *userStore1Journey) awaitNotice(ctx context.Context, t testing.TB, changes userStoreRepoChanges, pushed *time.Time) {
+	t.Helper()
+	if changes == nil {
+		return
+	}
+	for {
+		select {
+		case notice := <-changes:
+			change := notice.change
+			if change.RepoId == nil || change.RepoId.String() != self.repoId.String() || change.Gap || change.SignerSidecarId == nil {
+				continue
+			}
+			if pushed != nil {
+				if change.SignerSidecarId.String() != self.world.Laptop.Binding.SidecarId.String() {
+					continue
+				}
+				if late := notice.at.Sub(*pushed); userStore1HintLimit < late {
+					t.Fatalf("the app learned of the push after %v", late)
+				}
+			}
+			return
+		case <-ctx.Done():
+			t.Fatalf("the app learned of no push: %v", ctx.Err())
+		}
+	}
+}
+
+// Takes the device that holds the store away, and answers what brings it back.
+func (self *userStore1Journey) stopHolder(ctx context.Context, t testing.TB) func() {
+	t.Helper()
+	self.holder.Stop()
+	return func() {
+		self.holder.Start(ctx, t)
+		self.holder.AwaitStorage(ctx, t, self.world.mode())
+	}
+}
+
+// A push while the device that holds the store is off: git says it did not land, or that its outcome is pending, and
+// once the store is back the same push lands.
+func (self *userStore1Journey) pushAcrossRestart(ctx context.Context, t testing.TB, clone *userStore1Clone) {
+	t.Helper()
+	clone.commit(ctx, t, "restart.txt", "saved across a restart\n", "Save across a restart")
+	restore := self.stopHolder(ctx, t)
+	output, err := clone.try(ctx, "push", "origin", "HEAD:refs/heads/main")
+	if err == nil && !strings.Contains(output, "pending") {
+		t.Fatalf("git took a push with no store to land in:\n%s", output)
+	}
+	restore()
+	self.landAgain(ctx, t, clone)
+}
+
+// A push of a large file whose device loses its network half way through it and gets it back.
+func (self *userStore1Journey) pushAcrossCut(ctx context.Context, t testing.TB, clone *userStore1Clone, device string) {
+	t.Helper()
+	// bytes no compression shrinks, the same for one seed
+	body := make([]byte, userStore1CutFileByteCount)
+	if _, err := rand.NewChaCha8([32]byte{byte(self.run.Seed)}).Read(body); err != nil {
+		t.Fatal(err)
+	}
+	clone.commit(ctx, t, "large.bin", string(body), "Add a large file")
+	cut := self.world.Ingress.CutAfter(device, userStore1CutFileByteCount/2)
+	pushed := make(chan error, 1)
+	go func() {
+		_, err := clone.try(ctx, "push", "origin", "HEAD:refs/heads/main")
+		pushed <- err
+	}()
+	select {
+	case <-cut:
+	case err := <-pushed:
+		t.Fatalf("the push ended before its network did: %v", err)
+	case <-ctx.Done():
+		t.Fatalf("the push sent less than half its file: %v", ctx.Err())
+	}
+	self.world.Ingress.SetOffline(device, false)
+	// it resumes by itself, or git says it did not land
+	<-pushed
+	self.landAgain(ctx, t, clone)
+}
+
+// What Dana does once her devices are back: the same push again, which lands or says nothing is left to push.
+func (self *userStore1Journey) landAgain(ctx context.Context, t testing.TB, clone *userStore1Clone) {
+	t.Helper()
+	userRecoveryWait(ctx, t, "the push after its store came back", func() (bool, error) {
+		_, err := clone.try(ctx, "push", "origin", "HEAD:refs/heads/main")
+		return err == nil, nil
+	})
+	self.acknowledged = append(self.acknowledged, clone.head(ctx, t))
+}
+
+// Eight clones commit and push at the same moment. One whose push lost the race merges and pushes again, as git tells
+// a person to, and every commit is in the end result.
+func (self *userStore1Journey) pushTogether(ctx context.Context, t testing.TB, natives ...*userVariantNative) {
+	t.Helper()
+	clones := []*userStore1Clone{}
+	for i := range userStore1CloneCount {
+		clone := self.clone(ctx, t, natives[i%len(natives)])
+		clone.commit(ctx, t, fmt.Sprintf("clone-%d.txt", i), fmt.Sprintf("notes of clone %d\n", i), fmt.Sprintf("Clone %d", i))
+		self.acknowledged = append(self.acknowledged, clone.head(ctx, t))
+		clones = append(clones, clone)
+	}
+	start, results := make(chan struct{}), make(chan error, len(clones))
+	for _, clone := range clones {
+		go func() {
+			<-start
+			results <- clone.land(ctx)
+		}()
+	}
+	close(start)
+	for range clones {
+		if err := <-results; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Pushes main, merging what others landed first.
+func (self *userStore1Clone) land(ctx context.Context) error {
+	for {
+		output, err := self.try(ctx, "push", "origin", "HEAD:refs/heads/main")
+		if err == nil {
+			return nil
+		}
+		// another refusal than the race's is a failure
+		if !strings.Contains(output, "non-fast-forward") && !strings.Contains(output, "fetch first") && !strings.Contains(output, "pending") {
+			return fmt.Errorf("a clone's push was refused: %w\n%s", err, output)
+		}
+		for _, arguments := range [][]string{{"fetch", "origin"}, {"merge", "--no-edit", "origin/main"}} {
+			if output, err := self.try(ctx, arguments...); err != nil {
+				return fmt.Errorf("git %s: %w\n%s", arguments[0], err, output)
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return errors.Join(err, errors.New("a clone's push never landed"))
+		}
+	}
+}
+
+// With chaos, at the point the seed picks: the holder goes away, nothing reads the store meanwhile, and it comes back
+// with every acknowledged commit.
+func (self *userStore1Journey) checkpoint(ctx context.Context, t testing.TB, at uint64) {
+	t.Helper()
+	if !self.run.Chaos || self.run.Seed%3 != at {
+		return
+	}
+	read := func() error {
+		readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if self.world.Phone == nil {
+			_, err := self.holder.run(readCtx, "evs", "ls", self.repoId.String())
+			return err
+		}
+		repo := self.world.Phone.app.Core().EvsClient().Repo(sidecar.Id(self.repoId.Bytes()))
+		_, err := repo.ReadHead(readCtx, &sidecar.EvsReadArgs{Path: self.fileName, Fresh: true}, io.Discard)
+		return err
+	}
+	if err := read(); err != nil {
+		t.Fatalf("the repo does not read before its store goes away: %v", err)
+	}
+	restore := self.stopHolder(ctx, t)
+	if read() == nil {
+		t.Fatal("the repo reads while the device that holds its store is off")
+	}
+	restore()
+	self.run.AddFaults(1)
+	t.Logf("STORE-1 lost the device that holds the store at point %d of seed %d and had it back", at, self.run.Seed)
+}
