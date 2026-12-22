@@ -1,0 +1,2 @@
+127.0.0.1 localhost api.s12.localhost auth.s12.localhost evs.s12.localhost gkm.s12.localhost sockets.s12.localhost dns.s12.localhost compute.s12.localhost connect.s12.localhost mcp.s12.localhost jmap.s12.localhost smtp.s12.localhost support.s12.localhost ur.s12.localhost
+::1 localhost

@@ -105,10 +105,7 @@ func TestE2eUserLife3(t *testing.T) {
 	if !server.SidecarMg0Linked() || !server.SidecarMg5Linked() {
 		t.Skip("requires the pending identity and legal tables")
 	}
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("the LIFE-3 fixture requires a private namespace with only loopback up")
-	}
+	requireLoopbackOnly(t, "the LIFE-3 fixture")
 	qualification := readUserLife3Qualification(t)
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
