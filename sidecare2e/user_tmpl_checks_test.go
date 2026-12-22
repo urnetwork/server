@@ -83,7 +83,7 @@ func tmplChecksConclusions(jobs map[string]*computetest.FakeGitCiJobRun) map[str
 }
 
 // TMPL-6, the part the product can do. Guardrails notes what Cleo's change adds, on its lines, and holds nothing. Only once Dana requires ur-gate at
-// her host does a red one keep a change from merging. Mutation testing notes until the team drops its exception.
+// her host does a red one keep a change from merging. Mutation testing notes until the team writes the line that makes it hold.
 func TestE2eUserTmpl6Notes(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-6 notes", 3)
 	withTmplChecksWorld(t, "dana-gate", map[string]map[string]string{"web": tmplChecksWeb()}, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
@@ -334,7 +334,7 @@ func tmplChecksPipeline() map[string]string {
 }
 
 // TMPL-8, the part the product can do. The agent gets the goal, the reasons and what done is, in few plain words, then Ruff's own finding for each
-// failed attempt, three at most, with what is left of its budget. Without uv nothing is attempted.
+// failed attempt, three at most, with what is left of its budget. Without uv nothing is attempted, and the run says why it stopped.
 func TestE2eUserTmpl8Attempts(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-8 attempts", 3)
 	withTmplChecksWorld(t, "dana-agent", map[string]map[string]string{"pipeline": tmplChecksPipeline(), "lab": tmplChecksPipeline()}, func(ctx context.Context, t testing.TB, world *tmplChecksWorld) {
