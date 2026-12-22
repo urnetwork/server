@@ -1799,7 +1799,8 @@ func TestE2eUserTier21(t *testing.T) {
 		balance := dana.balance()
 		balance.hour(ctx)
 		world.checkStorageSpend(ctx, dana, world.hourPrice(balance.heldByteCount))
-		t.Logf("dana's transfer balance paid %d bytes for a push of %+v and a fetch of %+v", danaPaid, pushed, fetched)
+		t.Logf("dana's transfer balance paid %d bytes for a push of %+v and a fetch of %+v, with %+v left before their end",
+			danaPaid, pushed, fetched, front.leftOf(danaId))
 	})
 	qualification.report(t)
 }
