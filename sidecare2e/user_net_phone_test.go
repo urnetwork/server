@@ -7,7 +7,6 @@ package sidecare2e
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
