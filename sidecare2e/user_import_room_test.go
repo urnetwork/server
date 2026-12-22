@@ -178,11 +178,15 @@ func (self *userImportRoomGuest) Install(ctx context.Context, request *sidecar.P
 // The slash commands the import's harness has, each with the one line its file gives.
 func (self *userImportRoom) commands() (map[string]string, error) {
 	commands := map[string]string{}
-	names, err := filepath.Glob(self.path("home/.claude/plugins/*/commands/*.md"))
+	installed, err := filepath.Glob(self.path("home/.claude/plugins/*/commands/*.md"))
 	if err != nil {
 		return nil, err
 	}
-	for _, name := range names {
+	own, err := filepath.Glob(self.path("home/.claude/commands/*.md"))
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range append(installed, own...) {
 		data, err := os.ReadFile(name)
 		if err != nil {
 			return nil, err
@@ -230,6 +234,14 @@ func (self *userImportRoom) place(item sidecar.ProgramImportItem, items []sideca
 		return other.Kind == "plugin" && other.Folder == item.Folder
 	}) {
 		return nil
+	}
+	if item.Kind == "commands" && harness == "claude" {
+		// a plugin that is off leaves its commands to be placed one by one, as the person's own
+		data, err := os.ReadFile(self.path("work/pack/" + item.Path))
+		if err != nil {
+			return err
+		}
+		return writeUserImportRoomFile(self.path(claude+"commands/"+item.Name), data, 0o600)
 	}
 	return fmt.Errorf("the room places no %s of %s", item.Kind, item.Path)
 }

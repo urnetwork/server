@@ -311,14 +311,17 @@ func (self *userParDesk) enrollOwn(ctx context.Context, t testing.TB, args *user
 	}
 }
 
+// Has a device's claims on its runs outlast the case. A run whose claim is not renewed in time ends at once (QD-2094), and
+// neither a day's jump of the calendar nor an outage, for which the hosted store drains most of a minute, leaves time to.
+func (self *userParDeskSettings) holdSessions(settings *sidecar.SidecarSettings) {
+	settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = self.SessionClaim, self.SessionClaim
+	settings.Harness.SessionClaimRenewAfter = self.SessionClaim / 2
+}
+
 // The settings of the person's device of that name. The devices enroll side by side, and the laptop's name is the first.
 func (self *userParDesk) policy(args *userParDeskArgs, settings *sidecar.SidecarSettings, name string) {
 	settings.UserRoot = userStoreLabelRoot
-	// A run whose claim is not renewed in time ends at once (QD-2094), and neither a day's jump of the calendar nor a store
-	// that drains for most of a minute before it stops leaves time to renew one.
-	claim := self.settings.SessionClaim
-	settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = claim, claim
-	settings.Harness.SessionClaimRenewAfter = claim / 2
+	self.settings.holdSessions(settings)
 	if self.calendar != nil && strings.HasSuffix(name, "-0") {
 		// the Harness's own: the servers hold the device's signed writes and tokens to the real one
 		settings.Harness.SetClockForTest(self.calendar)

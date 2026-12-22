@@ -68,12 +68,13 @@ func TestE2eUserPay3Laptop(t *testing.T) {
 			balance = goal
 			runPay3NativeWalletJob(ctx, t, work.ComputeJobSuspend)
 		}
-		for block := 1; block <= 3; block++ {
+		// A block leaves $8. That is a day's use after $7 spent, and no longer after $12 (§9.9), so the account stays low.
+		for block, after := range []sidecar.ComputeAccountState{sidecar.ComputeAccountStateActive, sidecar.ComputeAccountStateLow, sidecar.ComputeAccountStateLow} {
 			spendTo(low)
-			laptop.shows(ctx, sidecar.ComputeAccountStateLow, "on", block-1)
+			laptop.shows(ctx, sidecar.ComputeAccountStateLow, "on", block)
 			runPayMockTopupWorker(ctx, world, "charged")
 			balance += pay3Block
-			laptop.shows(ctx, sidecar.ComputeAccountStateActive, "on", block)
+			laptop.shows(ctx, after, "on", block+1)
 		}
 		spendTo(low)
 		runPayMockTopupWorker(ctx, world, "limited")
@@ -97,8 +98,9 @@ func TestE2eUserPay3Laptop(t *testing.T) {
 
 		run.at(2, restartBroker)
 		processor.AdvanceTo(world.clock.Now().Add(time.Second))
+		// $10 opens remote work again, and is less than the $25 the day has used.
 		world.purchase(ctx, laptop.dana, &sidecar.ComputeCheckoutArgs{Credits: 10})
-		laptop.shows(ctx, sidecar.ComputeAccountStateActive, "suspended", 3)
+		laptop.shows(ctx, sidecar.ComputeAccountStateLow, "suspended", 3)
 		checkUserPayPrivacy(t, world.World, nil, "Can we still use paid models?", "Not until you add credits.")
 	})
 	run.qualify(t, childOutput, ranChild)

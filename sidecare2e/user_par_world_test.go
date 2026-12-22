@@ -10,9 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"runtime/pprof"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -225,22 +223,22 @@ func openParPhoneView(ctx context.Context, t testing.TB, stack *parStack) *parPh
 	if err != nil {
 		t.Fatalf("serve the laptop's Harness to the phone: %v", err)
 	}
-	phone.UseDeviceSshDialForTest(t, func(_ context.Context, _, deviceId sidecar.Id) (net.Conn, error) {
+	phone.UseDeviceSshDialForTest(t, func(dialCtx context.Context, _, deviceId sidecar.Id) (net.Conn, error) {
 		if "device:"+deviceId.String() != result.laptop {
 			return nil, sidecar.ErrRemoteHarnessUnavailable
 		}
-		caller, host := net.Pipe()
+		// both ends of an SSH handshake write first, which a net.Pipe never finishes
+		caller, host, err := userBot5Stream(dialCtx)
+		if err != nil {
+			return nil, err
+		}
 		go endpoint.Serve(ctx, host)
 		return caller, nil
 	})
-	// a laptop that does not answer shows here what everything in this process waits on
-	slow := time.AfterFunc(15*time.Second, func() {
-		stacks := &strings.Builder{}
-		if err := pprof.Lookup("goroutine").WriteTo(stacks, 1); err == nil {
-			t.Logf("the laptop has not answered the phone, whose process waits on:\n%s", stacks)
-		}
-	})
-	defer slow.Stop()
+	// the phone opens nothing on a configuration that moves meanwhile, so it first reads the one the laptop stands at
+	if _, err := phone.ConfigFollower().Client().WaitFor(ctx, desk.ConfigFollower().Client().Pin().GetVersion()); err != nil {
+		t.Fatalf("read the network's configuration on the phone: %v", err)
+	}
 	if err := view.Manage(result.laptop); err != nil {
 		t.Fatalf("open the laptop's Harness from the phone: %v", err)
 	}

@@ -315,7 +315,11 @@ func (self *cache21DeskTurn) misses(agent sidecar.HarnessAgent) []string {
 	labels := []string{}
 	for _, event := range self.of(agent, sidecar.HarnessEventUsage) {
 		if miss := event.CacheMiss(); miss != nil {
-			labels = append(labels, miss.Text())
+			label := miss.Text()
+			if miss.Part != "" {
+				label += " in " + string(miss.Part)
+			}
+			labels = append(labels, label)
 		}
 	}
 	return labels

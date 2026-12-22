@@ -154,6 +154,8 @@ func (self *cache21Desk) settled(ctx context.Context, agent sidecar.HarnessAgent
 				if err := json.Unmarshal([]byte(line), &end); err != nil || end.StopReason != sidecar.HarnessStopEnded {
 					self.t.Fatalf("%s did not finish its turn: %s", agent.Name(), line)
 				}
+				// the run says it settled a moment before it takes the next prompt
+				userCacheAwaitIdle(self.t, ctx, agent)
 				return turn
 			}
 		case <-ctx.Done():
