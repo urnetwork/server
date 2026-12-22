@@ -99,10 +99,7 @@ func newMerge17World(t testing.TB) *ItBridgeWorld {
 	settings.World = DefaultWorldSettings()
 	settings.World.NetworkCount = 0
 	settings.World.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
-	features := "[" + strings.Join(sidecar.AuthFeaturesImplemented().Names(), ", ") + "]"
-	settings.World.SidecarYamlLines = append(settings.World.SidecarYamlLines,
-		"  format2: {enabled: true, percent: 100, purge: observe, drop: observe}",
-		fmt.Sprintf("  auth_features: {api: %s, evs: %s, gkm: %s, mxedge: %s, compute: %s}", features, features, features, features, features))
+	settings.World.SidecarYamlLines = append(settings.World.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 	settings.World.T3 = sidecart3.DefaultT3WorldSettings()
 	settings.World.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 	settings.DeviceSettings = func(_ string, sidecarSettings *sidecar.SidecarSettings) {
