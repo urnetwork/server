@@ -36,6 +36,9 @@ TestE2eUserStart2	host-table	store5
 TestE2eUserStore1	host-table	store5
 TestE2eUserSafe3	host-table	store5
 TestE2eUserFl4	host-table	store5
+TestE2eUserBot1	host-table	store5
+TestE2eUserBot3	host-table	store5
+TestE2eUserBot4	host-table	store5
 TestE2eUserFl5	host-table	store5
 TestE2eUserInst1	host-table	store5
 TestE2eUserInst2	host-table	store5
