@@ -134,8 +134,9 @@ func TestConnectPlacementDashboardShowsTheMover(t *testing.T) {
 			targets: []testTarget{
 				{Expr: perMinute("carrier", "urnetwork_connect_drain_refusals_total"), LegendFormat: "refused {{carrier}}"},
 				{Expr: perMinute("capable", "urnetwork_connect_drain_moves_sent_total"), LegendFormat: "drain moves capable={{capable}}"},
+				{Expr: "sum by (block) (urnetwork_connect_drain_migrations_per_second" + selector + " and on (host, block, instance) (urnetwork_connect_drain_residents_remaining" + selector + " > 0)) * 60", LegendFormat: "drain pace {{block}}"},
 			},
-			descriptionParts: []string{"h1, quic", "exchange", "sibling", "capable=true", "legacy migrate", "stuck draining", "No-data"},
+			descriptionParts: []string{"h1, quic", "exchange", "sibling", "capable=true", "legacy migrate", "DrainMigratePerSecond", "stuck draining", "No-data"},
 		},
 	})
 
@@ -182,6 +183,7 @@ func TestConnectPlacementDashboardShowsTheMover(t *testing.T) {
 		"urnetwork_connect_move_target_breaker_open",
 		"urnetwork_connect_drain_refusals_total",
 		"urnetwork_connect_drain_moves_sent_total",
+		"urnetwork_connect_drain_migrations_per_second",
 	}
 	registered := registeredApplicationMetrics(t)
 	for _, metric := range moverMetrics {

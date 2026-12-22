@@ -1215,6 +1215,10 @@ func stripeSetSubscriptionCancelAtPeriodEnd(
 				"",
 			), nil
 		}
+		model.RecordAccountChange(ctx, networkId, model.AccountChangeTrail{
+			Change:    model.AccountChangeSubscriptionCanceled,
+			SubjectId: canceled.Id,
+		})
 		clearSubscriptionDetailsCached(ctx, networkId)
 		now := server.NowUtc()
 		glog.Infof("[sub]stripe subscription %s for %s: past due, cancelled now (%s)\n", canceled.Id, networkId, canceled.Status)
@@ -1235,6 +1239,14 @@ func stripeSetSubscriptionCancelAtPeriodEnd(
 			), nil
 		}
 		sub = updated
+		change := model.AccountChangeSubscriptionResumed
+		if cancelAtPeriodEnd {
+			change = model.AccountChangeSubscriptionCanceled
+		}
+		model.RecordAccountChange(ctx, networkId, model.AccountChangeTrail{
+			Change:    change,
+			SubjectId: sub.Id,
+		})
 	}
 	clearSubscriptionDetailsCached(ctx, networkId)
 

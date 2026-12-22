@@ -426,3 +426,142 @@ func TestNetworkTopLevelClientLimitInTx(t *testing.T) {
 		})
 	})
 }
+
+// Owner approval 2026-12-21 ("go ahead"): a hosted proxy that the concurrent
+// client limit holds off says so in the proxies list. A free user's extension
+// proxy, created while the network had room, is refused at activation once two
+// devices are connected (pro.yml counts a hosted proxy), and its health check
+// saw only a proxy that does not answer: the popup said it was waiting for a
+// provider. The list now marks the proxy with the refusal client creation
+// gives at the limit, so the extension can say the device limit is reached.
+// Nothing changes who is refused or when.
+func TestNetworkProxiesMarkTheProxiesTheClientLimitHoldsOff(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		defer Testing_SetEnforceConcurrentClients(true)()
+		// a free network may hold two connected top-level clients, and Pro three
+		defer Testing_SetConcurrentClientsLimit(2, 3)()
+		defer Testing_ClearNetworkClientLimitCache()
+		defer Testing_SetProxyClientCreatesPerMinute(0, 0)()
+		defer Testing_SetProxyClientLimits(0, 0)()
+
+		network := newDataCapTestNetworkWithoutEmbed(ctx, "proxy-client-limit")
+		proxyClientId := func(result *AuthNetworkClientResult) server.Id {
+			if result.Error != nil || result.ClientId == nil {
+				t.Fatalf("proxy create = %+v", result.Error)
+			}
+			return *result.ClientId
+		}
+		// both created while the network has room
+		connectedProxy := proxyClientId(testAuthProxyClient(t, network.rootSession))
+		heldProxy := proxyClientId(testAuthProxyClient(t, network.rootSession))
+		devices := []server.Id{}
+		for range 2 {
+			result := provisionTopLevel(t, network)
+			connect.AssertEqual(t, result.Error, (*AuthNetworkClientError)(nil))
+			devices = append(devices, *result.ClientId)
+		}
+
+		proxyLimits := func() map[server.Id]*AuthNetworkClientError {
+			result, err := GetNetworkProxies(network.rootSession)
+			connect.AssertEqual(t, err, nil)
+			limits := map[server.Id]*AuthNetworkClientError{}
+			for _, client := range result.Clients {
+				limits[client.ClientId] = client.ClientLimit
+			}
+			connect.AssertEqual(t, len(limits), 2)
+			return limits
+		}
+
+		// room: no proxy is held
+		for clientId, limit := range proxyLimits() {
+			if limit != nil {
+				t.Fatalf("proxy %s with room = %+v, want no client limit", clientId, limit)
+			}
+		}
+
+		// one proxy and one device connected fill the free limit
+		AddNetworkProxyPeer(ctx, network.networkId, connectedProxy, time.Minute)
+		registerTestPeer(t, ctx, network.networkId, devices[0])
+		// the gap: the other proxy is refused when it goes active
+		connect.AssertEqual(t, CanConnectNetworkPeer(ctx, heldProxy, false), false)
+		connect.AssertEqual(t, CanConnectNetworkPeer(ctx, connectedProxy, false), true)
+		limits := proxyLimits()
+		connect.AssertEqual(t, limits[connectedProxy], (*AuthNetworkClientError)(nil))
+		held := limits[heldProxy]
+		if held == nil {
+			t.Fatal("the proxy the free limit holds off is not marked")
+		}
+		connect.AssertEqual(t, held.ClientLimitExceeded, true)
+		connect.AssertEqual(t, held.UpgradeRequired, true)
+		connect.AssertEqual(t, held.Message, networkConcurrentClientLimitRefusal(ctx, network.networkId).Message)
+
+		// dark, nothing is held and nothing is marked
+		func() {
+			defer Testing_SetEnforceConcurrentClients(false)()
+			connect.AssertEqual(t, CanConnectNetworkPeer(ctx, heldProxy, false), true)
+			for clientId, limit := range proxyLimits() {
+				if limit != nil {
+					t.Fatalf("proxy %s while enforcement is dark = %+v, want no client limit", clientId, limit)
+				}
+			}
+		}()
+
+		// Pro has room for a third: nothing is held
+		balanceTime := server.NowUtc()
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.Raise(AddProTransferBalanceInTx(tx, ctx, network.networkId, ByteCount(1024*1024), balanceTime, balanceTime.Add(time.Hour)))
+		})
+		connect.AssertEqual(t, IsProFresh(ctx, &network.networkId), true)
+		connect.AssertEqual(t, CanConnectNetworkPeer(ctx, heldProxy, false), true)
+		for clientId, limit := range proxyLimits() {
+			if limit != nil {
+				t.Fatalf("proxy %s with Pro's room = %+v, want no client limit", clientId, limit)
+			}
+		}
+
+		// Pro at the Pro limit: held, and no upgrade lifts it
+		registerTestPeer(t, ctx, network.networkId, devices[1])
+		connect.AssertEqual(t, CanConnectNetworkPeer(ctx, heldProxy, false), false)
+		limits = proxyLimits()
+		connect.AssertEqual(t, limits[connectedProxy], (*AuthNetworkClientError)(nil))
+		held = limits[heldProxy]
+		if held == nil {
+			t.Fatal("the proxy the Pro limit holds off is not marked")
+		}
+		connect.AssertEqual(t, held.ClientLimitExceeded, true)
+		connect.AssertEqual(t, held.UpgradeRequired, false)
+	})
+}
+
+// networkPeersConnected reads each client as isNetworkPeerConnected does,
+// across more than one batch.
+func TestNetworkPeersConnectedMatchesEachClient(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		networkId := server.NewId()
+		clientIds := []server.Id{}
+		want := map[server.Id]bool{}
+		for i := range networkPeersConnectedBatch + 3 {
+			clientId := server.NewId()
+			clientIds = append(clientIds, clientId)
+			switch i % 4 {
+			case 0:
+				AddNetworkProxyPeer(ctx, networkId, clientId, time.Minute)
+				want[clientId] = true
+			case 1:
+				// expired: not connected
+				AddNetworkProxyPeer(ctx, networkId, clientId, -time.Minute)
+			}
+		}
+		got := networkPeersConnected(ctx, networkId, clientIds)
+		for _, clientId := range clientIds {
+			connect.AssertEqual(t, got[clientId], want[clientId])
+			connect.AssertEqual(t, got[clientId], isNetworkPeerConnected(ctx, networkId, clientId))
+		}
+		connect.AssertEqual(t, len(networkPeersConnected(ctx, networkId, nil)), 0)
+	})
+}

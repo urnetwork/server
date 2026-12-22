@@ -22,6 +22,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -102,6 +104,43 @@ func drainPaceTestPeakSecondCount(startTime time.Time, frames []drainPaceTestFra
 		maxCount = max(maxCount, secondCounts[second])
 	}
 	return maxCount
+}
+
+// A rollout predicts a block's drain from the pace its processes publish
+// (drain_migrations_per_second), so the published pace is the one the drain
+// keeps: a large process's broadcast schedules that many migrations a second.
+// An exchange whose drain keeps no pace publishes 0.
+func TestDrainPublishesThePaceItKeeps(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		settings := DefaultExchangeSettings()
+		exchange := &Exchange{ctx: ctx, settings: settings}
+		startTime := time.Now()
+
+		exchange.publishDrainPace()
+
+		pace := testutil.ToFloat64(drainMigrationsPerSecondGauge)
+		window, frames := drainPaceTestBroadcast(t, exchange, drainPaceTestResidents(drainPaceTestThirtyThousandResidentCount))
+		if perSecond := float64(len(frames)) / window.Seconds(); pace <= 0 || perSecond < pace-1 || pace+1 < perSecond {
+			t.Fatalf("the drain moves %.1f clients a second and publishes %.0f", perSecond, pace)
+		}
+		if maxCount := drainPaceTestPeakSecondCount(startTime, frames); pace+1 < float64(maxCount) {
+			t.Fatalf("the drain moves %d clients in one second and publishes %.0f a second", maxCount, pace)
+		}
+
+		settings.EnableDrainCoordination = false
+		exchange.publishDrainPace()
+		if pace := testutil.ToFloat64(drainMigrationsPerSecondGauge); pace != 0 {
+			t.Fatalf("a drain without the migrate broadcast publishes %.0f migrations a second", pace)
+		}
+		settings.EnableDrainCoordination = true
+		settings.DrainMigratePerSecond = 0
+		exchange.publishDrainPace()
+		if pace := testutil.ToFloat64(drainMigrationsPerSecondGauge); pace != 0 {
+			t.Fatalf("a drain without a target rate publishes %.0f migrations a second", pace)
+		}
+	})
 }
 
 // The root cause of 2026-12-21: a process of 30k residents is moved no faster

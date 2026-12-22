@@ -544,6 +544,11 @@ func StripePaymentSheet(
 		glog.Errorf("[stripe]payment sheet: subscription %s has no intent to confirm\n", sub.ID)
 		return stripePaymentSheetError(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage), nil
 	}
+	model.RecordAccountChange(clientSession.Ctx, networkId, model.AccountChangeTrail{
+		Change:    model.AccountChangeStripePurchaseStarted,
+		SubjectId: sub.ID,
+		New:       plan,
+	})
 	glog.Infof(
 		"[stripe]payment sheet: subscription %s for network %s plan %s tier %s (%s) offer=%t winback=%t\n",
 		sub.ID, networkId, plan, tier.Tier.Name, tier.Source, result.OfferApplied, result.WinbackOfferApplied,

@@ -69,6 +69,11 @@ func (o *NetworkOnboarding) Exited() bool {
 	return o.ExitedAt != nil
 }
 
+// Mailed is whether the row records an email sent by any step.
+func (o *NetworkOnboarding) Mailed() bool {
+	return o.E1SentAt != nil || o.E2SentAt != nil || o.E3SentAt != nil || o.E4SentAt != nil || o.E5SentAt != nil
+}
+
 // NetworkOnboardingEmail is one campaign email as Brevo accepted it.
 type NetworkOnboardingEmail struct {
 	MessageId         string
@@ -125,6 +130,24 @@ func CreateNetworkOnboardingInTx(tx server.PgTx, ctx context.Context, row *Netwo
 		row.ExitReason,
 		row.ExitedAt,
 		row.Distribution,
+	))
+	return 0 < tag.RowsAffected()
+}
+
+// AssignNetworkOnboardingInTx records the experiment and variant a running row
+// takes after its enrollment, while it has none. False when it has one or has
+// exited meanwhile.
+func AssignNetworkOnboardingInTx(tx server.PgTx, ctx context.Context, networkId server.Id, experimentId string, variant string) (assigned bool) {
+	tag := server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			UPDATE network_onboarding
+			SET experiment_id = $2, email_variant = $3
+			WHERE network_id = $1 AND experiment_id = '' AND exited_at IS NULL
+		`,
+		networkId,
+		experimentId,
+		variant,
 	))
 	return 0 < tag.RowsAffected()
 }

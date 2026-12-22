@@ -2240,6 +2240,13 @@ func AuthCodeCreate(
 	// 	return
 	// }
 
+	// the code signs in as the network (AuthCodeLogin), with none of an agent
+	// key's caps: a key the network handed an agent never gets one
+	// (agent_key_model.go)
+	if agentKeySession(clientSession) {
+		return nil, errAgentKeyCreatesNoAuthCode
+	}
+
 	roles, principal, message := validateClientIdentityArgs(codeCreate.Roles, codeCreate.Principal, clientSession)
 	if message != "" {
 		codeCreateResult = &AuthCodeCreateResult{

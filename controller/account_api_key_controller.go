@@ -50,6 +50,10 @@ type DeleteApiKeyArgs struct {
 
 func DeleteApiKey(deleteApiKey *DeleteApiKeyArgs, session *session.ClientSession) (*DeleteApiKeyResult, error) {
 	err := model.DeleteApiKey(deleteApiKey.Id, session)
+	if model.ApiKeyManagementRefused(err) {
+		// an agent key may delete no other key: 403, as its revoke answers
+		return nil, err
+	}
 	if err != nil {
 		// a server-side failure (of the delete statement), not client input: an
 		// unknown or missing id deletes nothing and is no error

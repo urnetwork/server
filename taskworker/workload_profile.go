@@ -166,6 +166,8 @@ func subnetOperatorTasks() []subnetOperatorTask {
 		// disconnect leaves (owner decision 65)
 		{target: task.NewTaskTarget(work.SweepClosedConnectionDependents), schedule: work.ScheduleSweepClosedConnectionDependents},
 		{target: task.NewTaskTarget(model.RemoveNetworkClientsTask)},
+		// the subnet operator's api makes agent keys too
+		{target: task.NewTaskTarget(model.RemoveEndedAgentKeyClients), schedule: model.ScheduleAgentKeyEnds},
 		{target: model.NewLegacyProviderTotalsTaskTarget()},
 		// armed by work.ScheduleSettlementAccountingTasks, as in production
 		{target: model.NewLegacyProviderTotalsDrainTaskTarget()},

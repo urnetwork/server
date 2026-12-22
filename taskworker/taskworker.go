@@ -161,6 +161,9 @@ func initTaskSchedule(ctx context.Context) {
 		// the durable idempotency records past their expiry
 		// (model/http_idempotency_record_retention.go)
 		work.ScheduleRemoveExpiredHttpIdempotencyRecords(clientSession, tx)
+		// the clients of the agent keys that ended, or will, that no
+		// transaction scheduled (model/agent_key_end.go)
+		model.ScheduleAgentKeyEnds(clientSession, tx)
 		work.ScheduleSweepOrphanNetworkClientData(clientSession, tx)
 		// the location, latency and speed rows of closed connections, every
 		// 30 s (owner decision 65; model/network_client_connection_dependents_sweep.go)
@@ -592,6 +595,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		task.NewTaskTargetWithPost(
 			model.RemoveNetworkClientsTask,
 			model.RemoveNetworkClientsTaskPost,
+		),
+		task.NewTaskTargetWithPost(
+			model.RemoveEndedAgentKeyClients,
+			model.RemoveEndedAgentKeyClientsPost,
 		),
 		task.NewTaskTargetWithPost(
 			work.SweepOrphanContractData,

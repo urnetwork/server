@@ -160,12 +160,15 @@ func serveRouteAccess(handler http.Handler, method string, path string, authoriz
 	return w
 }
 
-// setNetworkRefusesClientAdmin replaces the Embed decision for one test.
+// setNetworkRefusesClientAdmin replaces the decision for one test with one by
+// the token's network alone, the Embed decision.
 func setNetworkRefusesClientAdmin(t *testing.T, refuses func(ctx context.Context, networkId server.Id) bool) {
-	previous := networkRefusesClientAdmin
-	networkRefusesClientAdmin = refuses
+	previous := clientCredentialRefusesAdmin
+	clientCredentialRefusesAdmin = func(ctx context.Context, byJwt *session.ByJwt) bool {
+		return refuses(ctx, byJwt.NetworkId)
+	}
 	t.Cleanup(func() {
-		networkRefusesClientAdmin = previous
+		clientCredentialRefusesAdmin = previous
 	})
 }
 
@@ -475,6 +478,10 @@ func TestSpecDocumentsTheClientTokenRefusal(t *testing.T) {
 			continue
 		}
 		ref, _ := asMap(asMap(operation["responses"])["403"])["$ref"].(string)
+		// a route a client token may call may refuse an agent key
+		if want == "" && ref == "#/components/responses/AgentKeyRefused" {
+			continue
+		}
 		if ref != want {
 			t.Errorf("%s (access %d): the spec's 403 is %q, want %q", routeAccessKey(route), access, ref, want)
 		}

@@ -617,11 +617,15 @@ func SetGammaAccountSettings(ctx context.Context, networkId server.Id, settings 
 			networkId,
 			now,
 		))
-		server.RaisePgResult(tx.Exec(
+		var autoRenew, autoTopup bool
+		var topupItem *string
+		var monthlyLimit *int64
+		server.Raise(tx.QueryRow(
 			ctx,
-			`/* gamma-account-settings-lock */ SELECT 1 FROM gamma_account WHERE network_id = $1 FOR UPDATE`,
+			`/* gamma-account-settings-lock */ SELECT auto_renew, auto_topup, topup_item, monthly_limit FROM gamma_account WHERE network_id = $1 FOR UPDATE`,
 			networkId,
-		))
+		).Scan(&autoRenew, &autoTopup, &topupItem, &monthlyLimit))
+		recordGammaAccountChangesInTx(ctx, tx, networkId, settings, autoRenew, autoTopup, topupItem, monthlyLimit)
 		if settings.AutoRenew != nil {
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE gamma_account SET auto_renew = $2, update_time = $3 WHERE network_id = $1`, networkId, *settings.AutoRenew, now))
 		}
@@ -642,6 +646,48 @@ func SetGammaAccountSettings(ctx context.Context, networkId server.Id, settings 
 		inFlight = getGammaSwitchedOffChargesInFlight(ctx, tx, networkId)
 	}, server.TxReadCommitted)
 	return
+}
+
+// Records each setting the change moves, from what the account's row, locked,
+// holds before it.
+func recordGammaAccountChangesInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	networkId server.Id,
+	settings *GammaAccountSettings,
+	autoRenew bool,
+	autoTopup bool,
+	topupItem *string,
+	monthlyLimit *int64,
+) {
+	record := func(change AccountChange, previous string, value string) {
+		if previous != value {
+			recordAccountChangeInTx(ctx, tx, networkId, AccountChangeTrail{Change: change, Previous: previous, New: value})
+		}
+	}
+	if settings.AutoRenew != nil {
+		record(AccountChangeGammaAutoRenew, accountChangeSwitch(autoRenew), accountChangeSwitch(*settings.AutoRenew))
+	}
+	if settings.AutoTopup != nil {
+		record(AccountChangeGammaAutoTopup, accountChangeSwitch(autoTopup), accountChangeSwitch(*settings.AutoTopup))
+	}
+	if settings.TopupItem != nil {
+		previous := ""
+		if topupItem != nil {
+			previous = *topupItem
+		}
+		record(AccountChangeGammaTopupItem, previous, *settings.TopupItem)
+	}
+	if settings.MonthlyLimit != nil {
+		// in the units the row keeps; "none" without a limit
+		limit := func(units *int64) string {
+			if units == nil || *units <= 0 {
+				return "none"
+			}
+			return strconv.FormatInt(*units, 10)
+		}
+		record(AccountChangeGammaMonthlyLimit, limit(monthlyLimit), limit(settings.MonthlyLimit))
+	}
 }
 
 // RecordGammaAccountPaymentInTx notes, in a credit's transaction, that the
@@ -1185,7 +1231,16 @@ func CreateGammaPaymentIntentInTx(tx server.PgTx, ctx context.Context, intent *G
 		nullIfEmptyString(intent.PriceTierEvidenceJson),
 		nullIfFalse(intent.Reusable),
 	))
-	return tag.RowsAffected() == 1
+	if tag.RowsAffected() != 1 {
+		return false
+	}
+	// an automatic charge is a task's, and makes no record
+	recordAccountChangeInTx(ctx, tx, intent.NetworkId, AccountChangeTrail{
+		Change:    AccountChangeGammaPurchaseStarted,
+		SubjectId: intent.IntentId.String(),
+		New:       intent.Item,
+	})
+	return true
 }
 
 // GetGammaPaymentIntent is an intent, or nil.

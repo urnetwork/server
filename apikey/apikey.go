@@ -18,6 +18,10 @@ type NetworkByApiKey struct {
 	// the key's own id: an agent key's caps, revoke and usage are its
 	// (model/agent_key_model.go)
 	ApiKeyId server.Id
+	// an agent key: the key has a policy row (account_api_key_policy), with
+	// caps or without. It signs in only on the routes that take an agent key
+	// (session.AgentKeyRoute; api/route_authz.go agentKeyRoutes).
+	Agent bool
 }
 
 // The network the key stands for, or nil for a key that does not exist, is
@@ -36,7 +40,8 @@ func GetNetworkByApiKey(apiKey string, ctx context.Context) *NetworkByApiKey {
 					network.network_id,
 					network.admin_user_id,
 					network.network_name,
-					account_api_key.api_key_id
+					account_api_key.api_key_id,
+					account_api_key_policy.api_key_id IS NOT NULL
 				FROM account_api_key
 				JOIN network ON network.network_id = account_api_key.network_id
 				LEFT JOIN account_api_key_policy ON
@@ -57,6 +62,7 @@ func GetNetworkByApiKey(apiKey string, ctx context.Context) *NetworkByApiKey {
 					&r.UserId,
 					&r.NetworkName,
 					&r.ApiKeyId,
+					&r.Agent,
 				), err)
 				result = &r
 			}

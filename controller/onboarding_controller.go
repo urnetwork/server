@@ -7,6 +7,7 @@ import (
 	"math"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -738,14 +739,30 @@ func normalizeClientEvent(clientEvent *ClientEvent, now time.Time) (*model.Onboa
 	}, nil
 }
 
+// The platforms whose apps open the card form the desktop card test assigns
+// (model.ExperimentSurfacePurchaseDesktopCard). Another platform's card
+// purchase did not get the arm it would be stamped with, so it carries none.
+var purchaseDesktopCardPlatforms = []string{"windows", "linux"}
+
 // clientEventAssignment picks the experiment an event is an exposure of: an
 // offer.screen.shown event and an offer.screen.eligible decision name their
 // surface; the other offer.* events belong to the in-app offer experiment;
-// the apps' reengage.* events belong to the in-app reminder test; everything
-// else carries no experiment.
+// the apps' reengage.* events belong to the in-app reminder test; a Windows
+// or Linux card purchase's purchase.* events belong to the desktop card form
+// test; everything else carries no experiment.
 func clientEventAssignment(assignments map[string]*model.ExperimentAssignment, event *model.OnboardingEvent) *model.ExperimentAssignment {
 	if strings.HasPrefix(event.Name, "reengage.") {
 		return assignments[model.ExperimentSurfaceReengageReminder]
+	}
+	if strings.HasPrefix(event.Name, "purchase.") {
+		// the start and the end of one attempt carry the same arm, so the
+		// test reads each start's outcome from the events; a coin's purchase
+		// is not a card form's
+		store, _ := event.Props["store"].(string)
+		if store == model.OnboardingStoreStripe && slices.Contains(purchaseDesktopCardPlatforms, event.Platform) {
+			return assignments[model.ExperimentSurfacePurchaseDesktopCard]
+		}
+		return nil
 	}
 	if !strings.HasPrefix(event.Name, "offer.") {
 		return nil

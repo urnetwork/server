@@ -88,6 +88,7 @@ cases passed the final run.
 | --- | --- | --- |
 | [ApplyLegacyNetEscrowMirror](../model/subscription_net_escrow_task.go) | Committed debit survives cache failure and lost acknowledgement. | [TestAsyncDebitCommittedBatchSurvivesRedisFailureAndLostAck](../model/subscription_transfer_debit_test.go) |
 | [ApplyLegacyProviderTotals](../model/subscription_provider_totals.go) | Provider totals and their durable applied marker survive lost acknowledgement. | [TestAccountBalanceOwnerLostReplyRetainsExactProviderReplay](../model/account_balance_ownership_test.go) |
+| [RemoveEndedAgentKeyClients](../model/agent_key_end.go) | A revoked, deleted or expired agent key's clients are removed, and no other client; a key whose expiry moved is run again when it expires. | [TestEndedAgentKeysClientsAreRemoved](../model/agent_key_end_db_test.go); [TestDeletedAgentKeysClientTokensStop](../api/agent_key_end_db_test.go) |
 | [RemoveNetworkClientsTask](../model/network_client_model.go) | Network scope, batched real-worker lifecycle and idempotent replay. | [TestRemoveNetworkClientsTaskLifecycleThroughRealWorker](../model/network_client_model_test.go); [TestRemoveNetworkClientsTaskIsIdempotentOnRetry](../model/network_client_model_test.go) |
 
 ### task

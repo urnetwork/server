@@ -92,6 +92,8 @@ func x402AgentTestBuy(tb testing.TB, bearer string, skuId string, amount string)
 	r.RemoteAddr = "192.0.2.61:4500"
 	r.Header.Set("Authorization", "Bearer "+bearer)
 	r.Header.Set(X402V1PaymentHeader, payment)
+	// the api's router marks the route as one that takes an agent key
+	r = r.WithContext(session.WithAgentKeyRoute(r.Context()))
 	w := httptest.NewRecorder()
 	X402PurchaseHandler(w, r)
 	return w
@@ -177,6 +179,15 @@ func TestX402AgentSkusOnTheDatabase(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		callsBefore := facilitator.calls.Load()
 		w = x402AgentTestBuy(t, key.ApiKey, model.TeamX402SkuMonth, "10000000")
+		connect.AssertEqual(t, w.Code, http.StatusForbidden)
+		connect.AssertEqual(t, facilitator.calls.Load(), callsBefore)
+		// so does the cap for the token of a client the key opened
+		agentSession := session.Testing_CreateClientSession(ctx, session.NewByJwt(networkId, userId, "x402agentteam", false, false))
+		agentSession.ApiKeyAuthenticated = true
+		agentSession.ApiKeyId = &key.Id
+		client, err := model.AuthNetworkClient(&model.AuthNetworkClientArgs{Description: "agent", DeviceSpec: "agent"}, agentSession)
+		connect.AssertEqual(t, err, nil)
+		w = x402AgentTestBuy(t, *client.ByClientJwt, model.TeamX402SkuMonth, "10000000")
 		connect.AssertEqual(t, w.Code, http.StatusForbidden)
 		connect.AssertEqual(t, facilitator.calls.Load(), callsBefore)
 		keyTransaction := facilitator.nextTransaction("d9")
@@ -329,6 +340,21 @@ func TestX402PurchaseWithoutAnAccountMakesOneAgentNetwork(t *testing.T) {
 		connect.AssertEqual(t, strings.HasPrefix(answer.ApiKey, "urn_"), true)
 		connect.AssertNotEqual(t, answer.Seedphrase, "")
 		networkId := answer.CreatedNetwork.NetworkId
+		// the buyer is told that its key administers nothing and that the
+		// seedphrase does, by a sign-in that works
+		for _, told := range []string{"The key opens clients and proxies", "cannot administer the network", "sign in with the seedphrase: POST /auth/login"} {
+			if !strings.Contains(answer.NextStep, told) {
+				t.Errorf("the buyer is not told %q: %q", told, answer.NextStep)
+			}
+		}
+		login, err := AuthLogin(model.AuthLoginArgs{Seedphrase: &answer.Seedphrase}, session.Testing_CreateClientSession(ctx, nil))
+		connect.AssertEqual(t, err, nil)
+		if login.Network == nil || login.Network.ByJwt == "" {
+			t.Fatalf("the seedphrase does not sign in: %+v", login)
+		}
+		byJwt, err := session.ParseByJwt(ctx, login.Network.ByJwt)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, byJwt.NetworkId, networkId)
 		agent := model.GetNetworkAgent(ctx, networkId)
 		connect.AssertEqual(t, agent.AgentOnly(), true)
 		connect.AssertEqual(t, agent.PaidSignup, true)

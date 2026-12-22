@@ -137,6 +137,14 @@ type frontLbStatus struct {
 	Front   string `json:"front"`
 }
 
+// The lb status json for a request that isn't an operator's
+// (route_http_operator.go): enough for a health check, and for warpctl's lb
+// version samples to know a front that has no lb version.
+type frontLbPublicStatus struct {
+	Status string `json:"status"`
+	Front  string `json:"front"`
+}
+
 // The lb_alt front of one connect process. It owns the name matcher, the two
 // long-lived TLS configs, the upstream pools, the body store and the limit
 // state, which is keyed by (interface name, normalized client IP), so one
@@ -177,8 +185,10 @@ type Front struct {
 	// the connect connections by source address (LBALTOPT2 R16)
 	concentration *frontConcentration
 	interfaces    map[string]*frontInterface
-	lbStatusBody  []byte
-	gzipWriters   sync.Pool
+	// the lb status for an operator, and for everyone else
+	lbStatusBody       []byte
+	lbPublicStatusBody []byte
+	gzipWriters        sync.Pool
 	// requests the access log has considered, for its sampling
 	accessLogCount atomic.Uint64
 
@@ -251,6 +261,9 @@ func NewFront(ctx context.Context, routeTable *RouteTable, revision string, cert
 		bodyStore.close()
 		return nil, err
 	}
+	if len(routeTable.Lb.StatusTokenSha256) == 0 {
+		glog.Warningf("[front]the hidden lb routes take no operator status token: the lb prefix alone opens them\n")
+	}
 	front.metrics.certificateExpiry.WithLabelValues().Set(float64(certificateStore.EarliestExpiry().Unix()))
 	front.metrics.setEch(settings.Tls.Ech)
 	return front, nil
@@ -308,33 +321,41 @@ func newFront(ctx context.Context, routeTable *RouteTable, revision string, depe
 	if err != nil {
 		return nil, fmt.Errorf("lbalt front: status: %w", err)
 	}
+	lbPublicStatusBody, err := json.Marshal(&frontLbPublicStatus{
+		Status: "ok",
+		Front:  "lbalt",
+	})
+	if err != nil {
+		return nil, fmt.Errorf("lbalt front: status: %w", err)
+	}
 
 	frontCtx, cancel := context.WithCancel(ctx)
 	front := &Front{
-		ctx:               frontCtx,
-		cancel:            cancel,
-		revision:          revision,
-		settings:          settings,
-		names:             dependencies.names,
-		tlsConfig:         dependencies.tlsConfig,
-		quicTlsConfig:     dependencies.quicTlsConfig,
-		connectHandler:    connectHandler,
-		serviceForwarders: dependencies.serviceForwarders,
-		bodyStore:         dependencies.bodyStore,
-		metrics:           dependencies.metrics,
-		accessLog:         dependencies.accessLog,
-		clock:             dependencies.now,
-		routes:            routes,
-		ech:               settings.Tls.Ech,
-		requestMetrics:    newFrontRequestMetricsTable(dependencies.metrics, routes),
-		tlsRequestMetrics: newFrontTlsRequestMetricsTable(dependencies.metrics, routes, settings.Tls.VersionCountPaths),
-		tls12Paths:        tls12Paths,
-		limits:            newFrontLimits(frontCtx, settings.Limit, dependencies.now),
-		concentration:     newFrontConcentration(dependencies.metrics),
-		interfaces:        map[string]*frontInterface{},
-		lbStatusBody:      append(lbStatusBody, '\n'),
-		hijackedConns:     map[*responseHijackedConn]bool{},
-		cutDone:           make(chan struct{}),
+		ctx:                frontCtx,
+		cancel:             cancel,
+		revision:           revision,
+		settings:           settings,
+		names:              dependencies.names,
+		tlsConfig:          dependencies.tlsConfig,
+		quicTlsConfig:      dependencies.quicTlsConfig,
+		connectHandler:     connectHandler,
+		serviceForwarders:  dependencies.serviceForwarders,
+		bodyStore:          dependencies.bodyStore,
+		metrics:            dependencies.metrics,
+		accessLog:          dependencies.accessLog,
+		clock:              dependencies.now,
+		routes:             routes,
+		ech:                settings.Tls.Ech,
+		requestMetrics:     newFrontRequestMetricsTable(dependencies.metrics, routes),
+		tlsRequestMetrics:  newFrontTlsRequestMetricsTable(dependencies.metrics, routes, settings.Tls.VersionCountPaths),
+		tls12Paths:         tls12Paths,
+		limits:             newFrontLimits(frontCtx, settings.Limit, dependencies.now),
+		concentration:      newFrontConcentration(dependencies.metrics),
+		interfaces:         map[string]*frontInterface{},
+		lbStatusBody:       append(lbStatusBody, '\n'),
+		lbPublicStatusBody: append(lbPublicStatusBody, '\n'),
+		hijackedConns:      map[*responseHijackedConn]bool{},
+		cutDone:            make(chan struct{}),
 	}
 	if settings.Tls.Ech != nil {
 		front.echConfigListHeader = settings.Tls.Ech.EncodedConfigList()

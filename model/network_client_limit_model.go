@@ -7,6 +7,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/urnetwork/glog"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
 )
@@ -396,6 +398,46 @@ func networkConcurrentClientLimitRefusal(ctx context.Context, networkId server.I
 		return nil
 	}
 	return concurrentClientLimitRefusal(override, isPro, Pro().MaxConcurrentClients(true), connectedCount)
+}
+
+// addProxyClientLimitToClientList marks each listed hosted proxy that the
+// connection-activation gate refuses now (CanConnectNetworkPeer): the
+// network's connected top-level clients fill its limit, and the proxy is not
+// one of them. Its device is then closed with the client limit close when it
+// goes active, holds off for at least 15 minutes (connect
+// transport_client_limit.go), and its traffic waits; the extension's health
+// check sees only a proxy that does not answer, and showed the wait for a
+// provider. Each such proxy carries the refusal client creation gives at the
+// limit (networkConcurrentClientLimitRefusal), so a client says what the
+// apps say for a held device: Get Pro when upgrade_required, otherwise free a
+// slot. Nothing changes who is refused or when. A network with room, with its
+// peers off, or with enforcement dark marks none, and only a network at its
+// limit reads which proxies are connected. Read best effort: a list that
+// cannot reach it still lists the proxies, with no marks.
+func addProxyClientLimitToClientList(ctx context.Context, networkId server.Id, result *NetworkClientsResult) {
+	err := server.HandleError(func() {
+		refusal := networkConcurrentClientLimitRefusal(ctx, networkId)
+		if refusal == nil || len(result.Clients) == 0 {
+			return
+		}
+		clientIds := make([]server.Id, 0, len(result.Clients))
+		for _, client := range result.Clients {
+			clientIds = append(clientIds, client.ClientId)
+		}
+		connected := networkPeersConnected(ctx, networkId, clientIds)
+		for _, client := range result.Clients {
+			if !connected[client.ClientId] {
+				clientRefusal := *refusal
+				client.ClientLimit = &clientRefusal
+			}
+		}
+	})
+	if err != nil {
+		glog.Infof("[nc][%s]proxy client limit unread, listed without it: %v\n", networkId, err)
+		for _, client := range result.Clients {
+			client.ClientLimit = nil
+		}
+	}
 }
 
 // ClientLimitUpgradeClaim is the client_limit_upgrade claim of a client token

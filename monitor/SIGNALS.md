@@ -44408,8 +44408,8 @@ blocks from the active blocks of `block_service`, which must number
 that fails its strict decode, such as an unknown key or a wrong type, is
 invalid rather than off, so a typo cannot disarm the probe. One enrollment
 serves an interface on nginx or on the front, so it keeps working through a
-rollback (D18). The enrollment and its route prefix form the `lbalt_status`
-settings-freshness category (§1.6).
+rollback (D18). The enrollment, its route prefix and its status token form the
+`lbalt_status` settings-freshness category (§1.6).
 
 Each enrolled family expands into its lb route, the port-80 `<prefix>/status`
 with the lb name as Host, and one block route per block,
@@ -44417,7 +44417,12 @@ with the lb name as Host, and one block route per block,
 name as SNI and Host, which the lb forwards to that block's private
 `/status`. Port 443 carries that route only for an `lb_exposed` service, the
 default, so a `block_service` set `lb_exposed: false` answers 404 there
-(`http-status`). Every attempt is one fresh TCP connection to the pinned interface
+(`http-status`). A front whose route file lists operator status tokens answers
+that route only to a request with one, and any other as an unknown path, so a
+block request carries the first services.yml `lb_status_tokens` entry in
+`X-UR-Status-Token`; the plain HTTP lb route never does. A 404 on every block
+route at once, with the lb route healthy, means the monitor's services.yml
+lacks the token the fronts list. Every attempt is one fresh TCP connection to the pinned interface
 address in its family. The lb name is never resolved; no proxy, keepalive or
 compression is used; no redirect is followed; the response header and body
 are bounded.
