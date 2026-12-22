@@ -410,7 +410,8 @@ func TestE2eUserTier30(t *testing.T) {
 		}
 		world.requireExpires("Sam's crypto top-up", samDate, paid)
 
-		world.moveTo(subscribed.ExpiresDate.Add(time.Hour))
+		// the App Store dates in milliseconds, as the database keeps a time
+		world.moveTo(subscribed.ExpiresDate.Truncate(time.Millisecond).Add(time.Hour))
 		if _, err := apple.Renew(subscribed.OriginalTransactionId); err != nil {
 			t.Fatal(err)
 		}
