@@ -45,7 +45,7 @@ func runThrDesk(t *testing.T, caseId string, login string, others []string, run 
 	t.Helper()
 	clock := newDueClock()
 	settings := defaultUserToolWorldSettings()
-	settings.Name, settings.Case, settings.Timeout = login+"-left-open", caseId, 14*time.Minute
+	settings.Name, settings.Case, settings.Timeout = login+"-left-open", caseId, 9*time.Minute
 	settings.DeskMethods = func(*sidecart3.T3Device) []*sidecar.DaemonMethod { return sidecar.DaemonConnectionMethods() }
 	settings.ConfigureComputer = func(_ string, device *sidecar.SidecarSettings) { device.Harness.SetClockForTest(clock) }
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
