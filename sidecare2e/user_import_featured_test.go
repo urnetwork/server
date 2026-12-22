@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -576,7 +577,7 @@ func TestE2eUserImp23(t *testing.T) {
 	refused := release.candidate(ctx, closed)
 	refused.Diff, refused.Licences = &sidecar.ProgramFeaturedDiff{ProgramFeaturedReader: person, From: fixed.Commit}, map[string]string{}
 	for _, folder := range pin.Folders {
-		refused.Licences[folder.Path] = "Fixture Source-Available License 1.0"
+		refused.Licences[folder.Path] = "other: Fixture Source-Available License 1.0"
 	}
 	imp23Want(t, "a source-available licence", imp23Refusals(release.build(ctx, fourth, next.Json, refused)), "stackpack/stackpack: "+sidecar.ProgramFeaturedGateLicence)
 
@@ -613,4 +614,87 @@ func imp23Ranks(ctx context.Context, t *testing.T, release *imp23Release, last [
 	imp23Want(t, "far more installs", rank(300, 290000, 900, 200), "stackpack", "docskills", "readerpack")
 	imp23Want(t, "more stars", rank(900, 200, 300, 290000), "stackpack", "readerpack", "docskills")
 	imp23Want(t, "as many stars", rank(500, 400, 500, 300), "stackpack", "readerpack", "docskills")
+}
+
+// The featured list in the ur a computer runs, as its release's build put it there.
+func imp23Carried(t *testing.T, on *computetest.FakeReleaseComputer, lists ...[]byte) int {
+	t.Helper()
+	program, err := on.ReadFile("/usr/local/bin/ur")
+	if err != nil {
+		t.Fatal(err)
+	}
+	carried := -1
+	for i, list := range lists {
+		if bytes.Contains(program, list) {
+			if 0 <= carried {
+				t.Fatalf("the installed ur carries lists %d and %d", carried, i)
+			}
+			carried = i
+		}
+	}
+	return carried
+}
+
+// IMP-23's Also: the list is part of the release its manifest signs, so a computer moves to a new one only with a release
+// whose signatures verify. Broken in any one way, the next release leaves the installed ur, and its list, as they were.
+func TestE2eUserImp23Signature(t *testing.T) {
+	run := newUserVariantRun(t, "IMP-23", "default")
+	kit := newReleaseKit(t, 47)
+	ctx := t.Context()
+	release := newImp23Release(t)
+	stackpack := release.put(ctx, computetest.FakePackStack, imp23FirstDays, imp23PinnedDays)
+	first := release.candidate(ctx, stackpack)
+	release.install([]byte("[]"))
+	lists := [][]byte{release.build(ctx, releaseKitFirst, nil, first).Json}
+	release.clock.Advance(24 * time.Hour)
+	next := release.candidate(ctx, release.push(ctx, stackpack, stackpack.Pack.Upstream[0].Message, stackpack.Pack.Upstream[0].Files))
+	next.Diff = &sidecar.ProgramFeaturedDiff{ProgramFeaturedReader: *next.Owner, From: stackpack.Commit}
+	lists = append(lists, release.build(ctx, releaseKitSecond, lists[0], next).Json)
+	for i, list := range lists {
+		if len(release.entries(list)) != 1 {
+			t.Fatalf("list %d is %s", i, list)
+		}
+	}
+
+	// a release of ur whose build carries lists[index]
+	carrying := func(version string, index int, fault computetest.FakeReleaseBreak) *computetest.FakeRelease {
+		t.Helper()
+		return kit.release(t, version, func(args *computetest.FakeReleaseArgs) {
+			args.Break = fault
+			program, err := kit.Ur.Program(&computetest.FakeReleaseUrArgs{Version: version, Pair: args.Pair,
+				Featured: &computetest.FakeFeaturedRelease{Json: lists[index], Identities: release.identities}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			packed, err := computetest.NewFakeReleasePackage(ctx, &computetest.FakeReleasePackageArgs{
+				Form: computetest.FakeReleaseTarGz, Version: version, Goos: "linux", Goarch: runtime.GOARCH, Program: program})
+			if err != nil {
+				t.Fatal(err)
+			}
+			args.Files[computetest.FakeReleaseArtifactName(version, computetest.FakeReleaseTarGz, "linux", runtime.GOARCH)] = packed
+		})
+	}
+	on := kit.computer(t, computetest.FakeInstallByScript, nil)
+	if _, err := on.Install(ctx, kit.promote(t, carrying(releaseKitFirst, 0, ""))); err != nil {
+		t.Fatal(err)
+	}
+	if carried := imp23Carried(t, on, lists...); carried != 0 {
+		t.Fatalf("the first release's ur carries list %d", carried)
+	}
+	for _, fault := range computetest.FakeReleaseBreaks() {
+		kit.promote(t, carrying(releaseKitSecond, 1, fault))
+		result, err := on.Ur(ctx, "update", "--yes")
+		if err != nil || result.Exit == 0 || result.Exit == 2 {
+			t.Fatalf("%s: got %+v and %v, want a refusal", fault, result, err)
+		}
+		if carried := imp23Carried(t, on, lists...); carried != 0 {
+			t.Fatalf("%s: the installed ur carries list %d", fault, carried)
+		}
+	}
+	kit.promote(t, carrying(releaseKitSecond, 1, ""))
+	releaseKitUr(t, on, 0, "update", "--yes")
+	if carried := imp23Carried(t, on, lists...); carried != 1 {
+		t.Fatalf("the second release's ur carries list %d", carried)
+	}
+	run.Complete()
 }
