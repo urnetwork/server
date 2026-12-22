@@ -116,6 +116,12 @@ type userEnc5Adjust func(name string, settings *sidecar.SidecarSettings)
 // one whose content is still in the hosted store (AddNetworkBeforeMove).
 func newUserEnc5Sam(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, name string, before bool, adjust userEnc5Adjust) *userEnc5Sam {
 	t.Helper()
+	return newUserEnc5SamWith(ctx, t, world, space, name, 1, before, adjust)
+}
+
+// As newUserEnc5Sam, with that many computers of his, his laptop the first.
+func newUserEnc5SamWith(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, name string, computerCount int, before bool, adjust userEnc5Adjust) *userEnc5Sam {
+	t.Helper()
 	sam := &userEnc5Sam{
 		world: world, space: space, clock: &userEnc5Clock{}, creates: map[string]*userEnc5Create{},
 		gcp: sidecartest.NewFakeGcp(&sidecartest.FakeGcpArgs{
@@ -127,7 +133,7 @@ func newUserEnc5Sam(ctx context.Context, t testing.TB, world *World, space *sdk.
 	if before {
 		add = world.AddNetworkBeforeMove
 	}
-	network, err := add(ctx, name, 1, func(name string, settings *sidecar.SidecarSettings) {
+	network, err := add(ctx, name, computerCount, func(name string, settings *sidecar.SidecarSettings) {
 		sam.configure(settings)
 		if adjust != nil {
 			adjust(name, settings)
@@ -256,13 +262,19 @@ func (self *userEnc5Device) reopen(ctx context.Context, t testing.TB, held func(
 // Sam's laptop, the network owner's device, its daemon serving the cloud methods as ur's does.
 func (self *userEnc5Sam) openLaptop(ctx context.Context, t testing.TB) *userEnc5Device {
 	t.Helper()
+	return self.openComputer(ctx, t, self.network.Owner(), "laptop")
+}
+
+// The computer device is, its daemon and the app on it, called name.
+func (self *userEnc5Sam) openComputer(ctx context.Context, t testing.TB, computer *sidecart3.T3Device, name string) *userEnc5Device {
+	t.Helper()
 	directory, err := os.MkdirTemp("", "enc5-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(directory) })
-	const instance = "sam-laptop"
-	core := self.network.Owner().Sidecar()
+	instance := "sam-" + name
+	core := computer.Sidecar()
 	socket := filepath.Join(directory, sidecar.DaemonAppGroupSocketName(instance))
 	daemon, err := sidecar.NewDaemon(ctx, &sidecar.DaemonSettings{
 		Instance: instance, StateDirectory: directory, Version: sidecar.Version, SocketPath: socket,
@@ -276,7 +288,7 @@ func (self *userEnc5Sam) openLaptop(ctx context.Context, t testing.TB) *userEnc5
 	t.Cleanup(func() {
 		daemon.Close()
 		if err := <-done; err != nil {
-			t.Errorf("close the laptop's daemon: %v", err)
+			t.Errorf("close the %s's daemon: %v", name, err)
 		}
 	})
 	if err := daemon.AddSidecar(core.Identity().NetworkId, core); err != nil {
@@ -300,7 +312,7 @@ func (self *userEnc5Sam) openLaptop(ctx context.Context, t testing.TB) *userEnc5
 	}
 	t.Cleanup(app.Close)
 	device := &userEnc5Device{
-		sam: self, name: "laptop", app: app, core: core, socket: socket, browser: &userEnc5Browser{sam: self},
+		sam: self, name: name, app: app, core: core, socket: socket, browser: &userEnc5Browser{sam: self},
 		approvals: sdk.NewSidecarApprovalsForTest(t, core),
 	}
 	app.SetConnectHost(device.browser)
