@@ -220,6 +220,8 @@ user stack default sidecare2e TestE2eUserTier24
 user stack default sidecare2e TestE2eUserTier19
 user stack default sidecare2e TestE2eUserTier19Team
 user stack default sidecare2e TestE2eUserTier19Local tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserTier2
+user stack default sidecare2e TestE2eUserTier3
 user stack default sidecare2e TestE2eUserTier5
 user stack default sidecare2e TestE2eUserTier11
 user stack default sidecare2e TestE2eUserTier13
