@@ -262,10 +262,6 @@ func runUserStoreRetention(t *testing.T, withMcpPreview bool, qualification *use
 		}
 		screens.Says("peer", "drop done", "done", fmt.Sprint(segmentBytes))
 		screens.Says("peer", "drop cancelled", "cancelled: 0 bytes")
-		statements := map[string]int{
-			"sidecar_admit by first device": 2, "repo_create by admin": 1, "repo_create by first device": 1,
-			"repo_grant by first device": 2, "repo_admin by first device": 1,
-		}
 		written := &caseFileWrite{"first device", 128 * 1024}
 		closing.expect(&caseNetwork{
 			network: network.T3Network, client: owner.Follower().Client(),
@@ -276,7 +272,11 @@ func runUserStoreRetention(t *testing.T, withMcpPreview bool, qualification *use
 				{repo: peerRepo, path: retained[0].path, versions: []*caseFileWrite{written, written}},
 				{repo: peerRepo, path: outside.path, versions: []*caseFileWrite{written}},
 			},
-			statementCounts: statements,
+			// the last two are the repo whose keys the case erases
+			statements: []string{
+				"sidecar_admit by first device", "sidecar_admit by first device", "repo_create by admin", "repo_grant by first device",
+				"repo_admin by first device", "repo_create by first device", "repo_grant by first device",
+			},
 		})
 		closing.finish(ctx, t)
 	})

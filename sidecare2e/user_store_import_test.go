@@ -205,8 +205,10 @@ func TestE2eUserStore3HostedImport(t *testing.T) {
 			deviceNames: map[sidecar.Id]string{
 				ownerId: "laptop", network.Clients[1].Sidecar().Identity().SidecarId: "second clone", phone.app.Core().Identity().SidecarId: "phone",
 			},
-			files:           []*caseRepoFile{{repo: readerRepo, path: userStoreImportArchive, versions: []*caseFileWrite{imported}}},
-			statementCounts: map[string]int{"sidecar_admit by laptop": 2, "repo_create by phone": 1, "repo_grant by laptop": 1, "repo_admin by laptop": 1},
+			files: []*caseRepoFile{{repo: readerRepo, path: userStoreImportArchive, versions: []*caseFileWrite{imported}}},
+			statements: []string{
+				"sidecar_admit by laptop", "sidecar_admit by laptop", "repo_create by phone", "repo_grant by laptop", "repo_admin by laptop",
+			},
 		})
 		closing.finish(ctx, t)
 	})

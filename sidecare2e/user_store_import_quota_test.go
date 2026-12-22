@@ -329,8 +329,9 @@ func TestE2eUserStore3(t *testing.T) {
 				{repo: companionFiles, path: "fills-cap.txt", versions: []*caseFileWrite{{"phone", len("Dana's budget\n") * 1800}}},
 				{repo: companionFiles, path: "capacity-restored.txt", versions: []*caseFileWrite{{"phone", int(fileBytes)}}},
 			},
-			statementCounts: map[string]int{
-				"sidecar_admit by first device": 3, "repo_create by phone": 2, "repo_grant by first device": 2, "repo_admin by first device": 1,
+			statements: []string{
+				"sidecar_admit by first device", "sidecar_admit by first device", "repo_create by phone", "repo_grant by first device",
+				"repo_create by phone", "repo_grant by first device", "repo_admin by first device", "sidecar_admit by first device",
 			},
 		})
 		closing.finish(ctx, t)

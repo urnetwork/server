@@ -279,8 +279,10 @@ func runUserStart2HostedSdkApproval(t *testing.T, verifySignedJoin bool, qualifi
 			deviceNames: map[sidecar.Id]string{
 				owner.Identity().SidecarId: "desktop", phoneIdentity.SidecarId: "phone", laptopIdentity.SidecarId: "laptop",
 			},
-			files:           []*caseRepoFile{{repo: writeRepo, path: path, versions: []*caseFileWrite{{"laptop", len(body)}}}},
-			statementCounts: map[string]int{"sidecar_admit by desktop": 1, "sidecar_admit by phone": 1, "repo_create by desktop": 1, "repo_grant by desktop": 1},
+			files: []*caseRepoFile{{repo: writeRepo, path: path, versions: []*caseFileWrite{{"laptop", len(body)}}}},
+			statements: []string{
+				"sidecar_admit by desktop", "repo_create by desktop", "repo_grant by desktop", "sidecar_admit by phone",
+			},
 		}
 		if verifySignedJoin {
 			savedRepo := writer.Repo(repoId)
@@ -291,8 +293,7 @@ func runUserStart2HostedSdkApproval(t *testing.T, verifySignedJoin bool, qualifi
 				return content.String(), err
 			})
 			home.files = append(home.files, &caseRepoFile{repo: savedRepo, path: savedPath, versions: []*caseFileWrite{{"desktop", len(savedBody)}}})
-			home.statementCounts["repo_create by laptop"] = 1
-			home.statementCounts["repo_grant by desktop"] += 1
+			home.statements = append(home.statements, "repo_create by laptop", "repo_grant by desktop")
 		}
 		closing.expect(home)
 		closing.finish(ctx, t)

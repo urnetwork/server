@@ -9,11 +9,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
@@ -188,6 +190,57 @@ func TestE2eCaseClockSendsTheGraceNoticesOnTheirDays(t *testing.T) {
 		}
 		if passes := clock.PassCount("downgrade grace pass"); passes < 89*24 || 90*24 < passes {
 			t.Errorf("the hourly pass ran %d times over 90 days", passes)
+		}
+	})
+}
+
+// A device on the world's clock signs its files at the clock's time, as far ahead of real time as a step inside a
+// proof's age takes it.
+func TestE2eCaseClockRunsTheDevices(t *testing.T) {
+	const step = 30 * time.Second
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		clock := newCaseWorldClock(t, nil)
+		settings := DefaultWorldSettings()
+		settings.NetworkCount = 0
+		clock.runDevices(settings)
+		world := NewWorld(t, settings)
+		defer world.Close()
+		ctx, cancel := world.StepContext(t.Context(), 2*time.Minute)
+		defer cancel()
+		network, err := world.AddNetwork(ctx, "dana", 1, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := worldVerifyNetwork(ctx, network.NetworkId, true, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		repoId, err := network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+		if err != nil {
+			t.Fatal(err)
+		}
+		evs, err := network.Owner().EvsClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		repo := evs.Repo(repoId)
+		write := func(body string) time.Time {
+			t.Helper()
+			if _, err := repo.Write(ctx, &sidecar.EvsWriteArgs{Path: "note.txt", Content: strings.NewReader(body), Size: int64(len(body))}); err != nil {
+				t.Fatal(err)
+			}
+			history, err := repo.History(ctx, &sidecar.EvsReadArgs{Path: "note.txt", Fresh: true})
+			if err != nil || len(history.Versions) == 0 {
+				t.Fatalf("the note's history: %+v, %v", history, err)
+			}
+			return history.Versions[0].Time
+		}
+		if signed := write("before the step"); time.Now().Add(step / 2).Before(signed) {
+			t.Fatalf("a file written before the step is signed at %s", signed)
+		}
+		clock.advanceTo(clock.Now().Add(step))
+		began := clock.Now().Truncate(time.Millisecond)
+		if signed := write("after the step"); signed.Before(began) || clock.Now().Before(signed) || signed.Before(time.Now().Add(step/2)) {
+			t.Fatalf("a file written between %s and %s on the world's clock is signed at %s", began, clock.Now(), signed)
 		}
 	})
 }

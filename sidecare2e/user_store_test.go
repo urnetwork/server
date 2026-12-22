@@ -567,7 +567,9 @@ func TestE2eUserStore2(t *testing.T) {
 				{repo: files, path: shared, versions: []*caseFileWrite{{"laptop", len(original)}, {winningDevice, len(winning.body)}, {"desktop", len(original)}}},
 				{repo: files, path: keptPath, versions: []*caseFileWrite{{losingDevice, len(losing.body)}}},
 			},
-			statementCounts: map[string]int{"sidecar_admit by first device": 2, "repo_create by laptop": 1, "repo_grant by first device": 1},
+			statements: []string{
+				"sidecar_admit by first device", "sidecar_admit by first device", "repo_create by laptop", "repo_grant by first device",
+			},
 		})
 		closing.finish(ctx, t)
 		if stock != nil {

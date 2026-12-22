@@ -288,9 +288,9 @@ func runUserStart3TaggedRunner(t *testing.T, oauthRun bool, qualification *userS
 		})
 		closing.expect(&caseNetwork{
 			network: team.T3Network, client: owner.Follower().Client(), deviceNames: names, files: files,
-			statementCounts: map[string]int{
-				"sidecar_admit by Ana's laptop": len(names) - 1, "repo_create by Ana's laptop": 2, "repo_grant by Ana's laptop": 1,
-			},
+			statements: slices.Concat([]string{
+				"repo_create by Ana's laptop", "repo_create by Ana's laptop", "repo_grant by Ana's laptop",
+			}, slices.Repeat([]string{"sidecar_admit by Ana's laptop"}, len(names)-1)),
 		})
 		closing.finish(ctx, t)
 	})

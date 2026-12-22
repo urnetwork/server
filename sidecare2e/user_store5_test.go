@@ -251,9 +251,10 @@ func TestE2eUserStore5(t *testing.T) {
 		closing.expect(&caseNetwork{
 			network: network.T3Network, client: network.Owner().Follower().Client(), deviceNames: names,
 			files: []*caseRepoFile{{repo: phoneRepo, path: seedName, versions: []*caseFileWrite{{"laptop", written}}}},
-			statementCounts: map[string]int{
-				"sidecar_admit by laptop": len(names) - 1, "sidecar_revoke by laptop": 1, "repo_create by phone": 1, "repo_grant by laptop": 1,
-			},
+			// everyone but the exporter joined before the first write, and the exporter once the lost device was out
+			statements: slices.Concat(slices.Repeat([]string{"sidecar_admit by laptop"}, len(names)-2), []string{
+				"repo_create by phone", "repo_grant by laptop", "sidecar_revoke by laptop", "sidecar_admit by laptop",
+			}),
 		})
 		closing.finish(ctx, t)
 		qualification.finish(check)

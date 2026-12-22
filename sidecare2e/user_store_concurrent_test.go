@@ -230,8 +230,11 @@ func TestE2eUserStore1ConcurrentClones(t *testing.T) {
 				network.Clients[0].Sidecar().Identity().SidecarId: "first writer", network.Clients[1].Sidecar().Identity().SidecarId: "second writer",
 				network.Clients[2].Sidecar().Identity().SidecarId: "reader", phone.app.Core().Identity().SidecarId: "phone",
 			},
-			files:           []*caseRepoFile{{repo: phoneFiles, path: seedPath, versions: []*caseFileWrite{{"first writer", written}}}},
-			statementCounts: map[string]int{"sidecar_admit by first writer": 3, "repo_create by phone": 1, "repo_grant by first writer": 1},
+			files: []*caseRepoFile{{repo: phoneFiles, path: seedPath, versions: []*caseFileWrite{{"first writer", written}}}},
+			statements: []string{
+				"sidecar_admit by first writer", "sidecar_admit by first writer", "sidecar_admit by first writer",
+				"repo_create by phone", "repo_grant by first writer",
+			},
 		})
 		closing.finish(ctx, t)
 	})

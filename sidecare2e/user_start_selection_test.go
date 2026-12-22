@@ -407,8 +407,8 @@ func runUserStartSelection(t *testing.T, verifyRestartWrite bool, qualification 
 			network: personal.T3Network, client: personal.Owner().Follower().Client(),
 			deviceNames: map[sidecar.Id]string{personalSigner: "Cleo's desktop", personalBinding.SidecarId: "Cleo's laptop"},
 			files:       personalFiles,
-			statementCounts: map[string]int{
-				"sidecar_admit by Cleo's desktop": 1, "repo_create by Cleo's desktop": 1, "repo_grant by Cleo's desktop": 1,
+			statements: []string{
+				"repo_create by Cleo's desktop", "repo_grant by Cleo's desktop", "sidecar_admit by Cleo's desktop",
 			},
 		}, &caseNetwork{
 			network: work.T3Network, client: workConfig,
@@ -416,9 +416,9 @@ func runUserStartSelection(t *testing.T, verifyRestartWrite bool, qualification 
 				workSigner: "Ana's laptop", workReaderCore.Identity().SidecarId: "Cleo's work device", workBinding.SidecarId: "Cleo's laptop",
 			},
 			files: workFiles,
-			statementCounts: map[string]int{
-				"member_admit by Ana's laptop": 1, "sidecar_admit by Ana's laptop": 1, "sidecar_admit by Cleo's work device": 1,
-				"sidecar_revoke by Cleo's laptop": 1, "repo_create by Ana's laptop": 1, "repo_grant by Ana's laptop": 1,
+			statements: []string{
+				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop", "repo_create by Ana's laptop", "repo_grant by Ana's laptop",
+				"sidecar_admit by Cleo's work device", "sidecar_revoke by Cleo's laptop",
 			},
 		})
 		closing.finish(ctx, t)

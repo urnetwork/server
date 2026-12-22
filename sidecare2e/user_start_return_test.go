@@ -363,9 +363,9 @@ func runUserStartReturn(t *testing.T, verifyPeerEdits bool, stock *userStart6Qua
 				otherDevices[0].Sidecar().Identity().SidecarId: "Cleo's other device",
 			},
 			files: []*caseRepoFile{{repo: repo, path: firstPath, versions: []*caseFileWrite{{"Cleo's laptop", written}}}},
-			statementCounts: map[string]int{
-				"member_admit by Ana's laptop": 1, "sidecar_admit by Ana's laptop": 1, "sidecar_admit by Cleo's other device": 1,
-				"repo_create by Ana's laptop": 1, "repo_grant by Ana's laptop": 1,
+			statements: []string{
+				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop", "repo_create by Ana's laptop", "repo_grant by Ana's laptop",
+				"sidecar_admit by Cleo's other device",
 			},
 		})
 		closing.finish(ctx, t)

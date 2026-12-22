@@ -740,8 +740,8 @@ type caseNetwork struct {
 	// every device the network admitted, a revoked one too
 	deviceNames map[sidecar.Id]string
 	files       []*caseRepoFile
-	// each signed statement of its log, as "<type> by <device>", with how many it holds
-	statementCounts map[string]int
+	// every signed statement of its log, as "<type> by <device>", in the log's order
+	statements []string
 }
 
 // One path a case wrote, by a device that still reads it at the close, with every version the case made, oldest first.
@@ -803,11 +803,9 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 			ledger.DrawsAtLeast(sidecar.QuotaMeterEvs+" "+name, name, written)
 		}
 		record := self.authorityRecord(name, each.client, each.deviceNames)
-		for statement, count := range each.statementCounts {
+		for _, statement := range each.statements {
 			kind, signer, _ := strings.Cut(statement, " ")
-			for range count {
-				record.Holds(kind, signer)
-			}
+			record.Holds(kind, signer)
 		}
 	}
 }

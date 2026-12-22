@@ -3,6 +3,7 @@
 package sidecare2e
 
 import (
+	"errors"
 	"os/exec"
 	"strings"
 	"testing"
@@ -31,4 +32,34 @@ func (self *casePerson) says(t testing.TB, device string, command *exec.Cmd, tex
 	}
 	self.log.Add(self.name, call, device, err)
 	return string(output), err
+}
+
+// A person at a terminal reads what a command is about to do and answers it there: yes lets it act, no stops it, and
+// the close hears both prompts and both outputs.
+func TestE2eCasePersonAnswersAtATerminal(t *testing.T) {
+	closing := newCaseClose(t, "HARNESS-5", nil)
+	dana := newCasePerson(closing, "dana", nil)
+	const about = "this removes the phone lost-phone"
+	const script = `printf '%s\nRemove it? ' "$1" >/dev/tty
+read -r answer </dev/tty
+if [ "$answer" = y ]; then echo "removed lost-phone"; else echo "nothing changed"; exit 3; fi`
+	ask := func() *exec.Cmd { return exec.Command("/bin/sh", "-c", script, "remove", about) }
+
+	output, err := dana.says(t, "laptop", ask(), about, "Remove it?", "y")
+	if err != nil || output != "removed lost-phone\n" {
+		t.Fatalf("the command she approved said %q: %v", output, err)
+	}
+	closing.Screens().Says("laptop", "prompt", about)
+	closing.Screens().Says("laptop", "terminal", "removed lost-phone")
+	var exit *exec.ExitError
+	output, err = dana.says(t, "laptop", ask(), about, "Remove it?", "n")
+	if !errors.As(err, &exit) || exit.ExitCode() != 3 || output != "nothing changed\n" {
+		t.Fatalf("the command she declined said %q: %v", output, err)
+	}
+	closing.Screens().Says("laptop", "terminal", "nothing changed")
+	closing.leaveOut("the piece's own test runs no world", sidecartest.CaseCheckPrivacy, sidecartest.CaseCheckMetadata,
+		sidecartest.CaseCheckOnce, sidecartest.CaseCheckMoney, sidecartest.CaseCheckRecord)
+	closing.TurnOn(sidecartest.CaseCheckScreen, sidecartest.CaseCheckSurprises, sidecartest.CaseCheckLeftovers,
+		sidecartest.CaseCheckBounds, sidecartest.CaseCheckReplay)
+	closing.CheckWorld(t.Context())
 }
