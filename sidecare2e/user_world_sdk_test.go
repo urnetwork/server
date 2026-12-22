@@ -60,8 +60,9 @@ func enrollUserSdkPhone(ctx context.Context, t testing.TB, phone *userSdkPhone) 
 	awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
 }
 
-// Signs a phone in to root's account: its parent client, and the device the app runs on it.
-func signInUserSdkDevice(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, root string) *sdk.DeviceLocal {
+// Signs a phone in to root's account: its parent client, and the device the app runs on it, its settings changed by
+// each of adjust.
+func signInUserSdkDevice(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, root string, adjust ...func(testing.TB, *sdk.DeviceLocalSettings)) *sdk.DeviceLocal {
 	t.Helper()
 	phoneApi := space.GetApi()
 	previous := phoneApi.GetByJwt()
@@ -79,6 +80,11 @@ func signInUserSdkDevice(ctx context.Context, t testing.TB, space *sdk.NetworkSp
 	deviceSettings.AllowProvider = false
 	deviceSettings.ProvideExtenderEnabled = false
 	deviceSettings.EnableRpc = false
+	for _, each := range adjust {
+		if each != nil {
+			each(t, deviceSettings)
+		}
+	}
 	device, err := sdk.NewDeviceLocal(space, parent.ByClientJwt, "Dana's phone", "synthetic phone", "user-e2e", sdk.NewId(), deviceSettings)
 	if err != nil {
 		t.Fatalf("open the SDK phone: %v", err)
@@ -90,7 +96,13 @@ func signInUserSdkDevice(ctx context.Context, t testing.TB, space *sdk.NetworkSp
 func newUserSdkPhone(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, root string,
 	openApp func(testing.TB, *userSdkPhone) *sdk.Sidecar, components ...string) *userSdkPhone {
 	t.Helper()
-	device := signInUserSdkDevice(ctx, t, space, root)
+	return newUserSdkPhoneOn(ctx, t, space, signInUserSdkDevice(ctx, t, space, root), openApp, components...)
+}
+
+// newUserSdkPhone on a device signed in already.
+func newUserSdkPhoneOn(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, device *sdk.DeviceLocal,
+	openApp func(testing.TB, *userSdkPhone) *sdk.Sidecar, components ...string) *userSdkPhone {
+	t.Helper()
 	settings := sdk.DefaultSidecarSettings()
 	settings.HostClass = sdk.SidecarHostClassIos
 	settings.StateDir = t.TempDir()
