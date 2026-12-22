@@ -20,8 +20,8 @@ import (
 
 const (
 	cache19CallCount        = 30
-	cache19MessageByteCount = 4000
-	cache19AnswerByteCount  = 400
+	cache19MessageByteCount = 120
+	cache19AnswerByteCount  = 4280
 	cache19SummaryByteCount = 1200
 	// The seller keeps a prefix this long after the call that wrote it.
 	cache19Lifetime = 10 * time.Minute

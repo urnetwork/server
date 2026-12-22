@@ -210,12 +210,16 @@ func (self *userTierStorageWorld) runDown(ctx context.Context, owner *userTierSt
 		jobs.run(ctx)
 		if count := jobs.tasks.RunCount(evsservice.EvsShredTaskName); count != shreds {
 			shreds = count
-			if counted := self.count(ctx, networkId); counted < held && !shredded {
-				if now := self.clock.Now(); now.Before(repoDeletedAt.Add(7 * 24 * time.Hour)) {
+			counted, now := self.count(ctx, networkId), self.clock.Now()
+			self.t.Logf("shred %d, %s after the repo's deletion: the store counts %d bytes, %d before", count, now.Sub(repoDeletedAt), counted, held)
+			if held < counted {
+				self.t.Fatalf("a shred left the store counting %d bytes, more than the %d before it", counted, held)
+			}
+			if counted < held {
+				if now.Before(repoDeletedAt.Add(7 * 24 * time.Hour)) {
 					self.t.Fatalf("the deleted repo's bytes left the store after %s", now.Sub(repoDeletedAt))
 				}
-				shredded = true
-				held = counted
+				shredded, held = true, counted
 			}
 		}
 		if deletedAt := self.storageDeletedAt(ctx, networkId); deletedAt != nil {
@@ -235,8 +239,8 @@ func (self *userTierStorageWorld) runDown(ctx context.Context, owner *userTierSt
 			self.t.Fatal(err)
 		}
 		if reserve == nil || balance.BalanceNanoUsd < 0 || balance.BalanceNanoUsd+reserve.AmountNanoUsd != total || reserve.DrawnNanoUsd != drawn {
-			self.t.Fatalf("hour %d after the suspension, %d days after the repo's deletion: the balance is %d nano-USD and the reserve %+v; want %d in all with %d drawn",
-				hour+1, int(self.clock.Now().Sub(repoDeletedAt)/(24*time.Hour)), balance.BalanceNanoUsd, reserve, total, drawn)
+			self.t.Fatalf("hour %d after the suspension, %s after the repo's deletion: the balance is %d nano-USD and the reserve %+v for %d bytes; want %d in all with %d drawn for %d bytes",
+				hour+1, self.clock.Now().Sub(repoDeletedAt), balance.BalanceNanoUsd, reserve, self.stored(ctx, networkId), total, drawn, held)
 		}
 		runPay3NativeWalletJob(ctx, self.t, work.ComputeJobSuspend)
 		state, err := computeledger.ComputeAccountStateOf(self.env, ctx, operator.Id(networkId))

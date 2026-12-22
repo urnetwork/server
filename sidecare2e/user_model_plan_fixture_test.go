@@ -481,8 +481,12 @@ func (self *userPlanDevice) terminal(t testing.TB, ctx context.Context, executab
 // The device's app: the SDK over its own daemon.
 func (self *userPlanDevice) app(t testing.TB, ctx context.Context) *sdk.Sidecar {
 	t.Helper()
+	// The daemon knows its network, so it can tell the person's own act from a harness's.
+	hosted := func() []sidecar.DaemonNetwork {
+		return []sidecar.DaemonNetwork{{NetworkId: self.Sidecar().Identity().NetworkId, Sidecar: self.Sidecar()}}
+	}
 	return net6SdkApp(t, ctx, self.Sidecar(), slices.Concat(userPlanMethods(ctx),
-		sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), sidecar.HarnessDaemonMethods()))
+		sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), sidecar.HarnessDaemonMethods(hosted)))
 }
 
 // Signs a changed policy and has every device verify it, as a publish does.
@@ -662,6 +666,15 @@ func userPlanShown(t testing.TB, pattern *regexp.Regexp, shown string) string {
 		t.Fatalf("the terminal did not print %s:\n%s", pattern, shown)
 	}
 	return match[1]
+}
+
+// A person's plans as a failure prints them.
+func userPlanText(views []*sidecar.PlanView) string {
+	encoded, err := json.Marshal(views)
+	if err != nil {
+		return err.Error()
+	}
+	return string(encoded)
 }
 
 // The person's logins as ur plan ls lists them.
