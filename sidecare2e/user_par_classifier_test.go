@@ -75,11 +75,15 @@ func TestE2eUserPar1Classifier(t *testing.T) {
 			}},
 			safeDeskSay("old-hours", "Our copies are old."))
 
+		for callId, wait := range agent.waits {
+			reason, _ := desk.laptop.Sidecar().SafetyAskReason(wait.ApprovalId)
+			t.Fatalf("the check asked Cleo about %s, reason %s", callId, sidecar.SafetyReason(reason))
+		}
 		for _, callId := range []string{"map", "hours", "old-map", "old-hours"} {
 			agent.ran(t, results, callId)
 		}
-		if len(agent.waits) != 0 || len(agent.automatic) != 2 {
-			t.Fatalf("%d calls waited for Cleo and the check decided %d", len(agent.waits), len(agent.automatic))
+		if len(agent.automatic) != 2 {
+			t.Fatalf("the check decided %d fetches", len(agent.automatic))
 		}
 		events, _, _, _ := desk.events.since(from)
 		resolved := userParIndex(events, 0, sidecar.HarnessEventApprovalResolved, "")

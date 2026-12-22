@@ -11,6 +11,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -376,12 +378,40 @@ func (self *userBot5Device) watch(ctx context.Context, t testing.TB, agentId str
 	self.awaitState(ctx, t, sidecar.HarnessAttachAttached)
 }
 
-// The agents the desktop lists to this device, read live over the link.
+// The agents the desktop lists to this device, read live over the link. Dana's other app has registered a key too, so it
+// is listed beside the desktop, and runs no endpoint that could answer.
 func (self *userBot5Device) agents(t testing.TB) []sidecar.HarnessManageAgent {
 	t.Helper()
 	list := userBot4Decode[sidecar.RemoteHarnessList](t, func() (string, error) { return self.view.Harnesses(`{"live":true}`) })
-	if len(list.Harnesses) != 1 || list.Harnesses[0].Id != self.harness || !list.Harnesses[0].Live {
-		t.Fatalf("the device does not list the desktop alone, live: %s", userBot4Json(t, list))
+	at := slices.IndexFunc(list.Harnesses, func(entry *sidecar.RemoteHarnessListEntry) bool { return entry.Id == self.harness })
+	if at < 0 || !list.Harnesses[at].Live || slices.ContainsFunc(list.Harnesses, func(entry *sidecar.RemoteHarnessListEntry) bool {
+		return entry.Id != self.harness && (entry.Live || 0 < len(entry.Agents))
+	}) {
+		t.Fatalf("the device does not list the desktop alone as live: %s; %s", userBot4Json(t, list), self.reach(list))
 	}
-	return list.Harnesses[0].Agents
+	return list.Harnesses[at].Agents
+}
+
+// What the attach rule reads in this device's own verified config, for a list that is wrong.
+func (self *userBot5Device) reach(list *sidecar.RemoteHarnessList) string {
+	state := self.core.ConfigFollower().Client().State()
+	acl, err := state.Acl()
+	if err != nil {
+		return err.Error()
+	}
+	now := time.UnixMilli(max(state.TimeMs(), time.Now().UnixMilli()))
+	facts := []string{fmt.Sprintf("version %d, document %t, enclaves %t", state.Pin().GetVersion(), acl.HasDocument(), state.AuthFeatureOn(sidecar.AuthFeatureEnclaves))}
+	describe := func(id sidecar.Id) {
+		row := state.SidecarRow(id)
+		facts = append(facts, fmt.Sprintf("%s capabilities %d, ephemeral %t, revoked %d, admitted %d, consented %t, attach %t", id, row.GetCapabilities(),
+			row.GetEphemeral(), row.GetRevokedAt(), row.GetAdmittedTimeMs()-now.UnixMilli(), acl.Consented(id),
+			acl.AllowsDeviceHarnessAttach(sidecar.AclSidecarSubject(self.id), sidecar.AclSidecarSubject(id), "agent", now)))
+	}
+	describe(self.id)
+	for _, entry := range list.Harnesses {
+		if id, err := sidecar.ParseId(strings.TrimPrefix(entry.Id, "device:")); err == nil {
+			describe(id)
+		}
+	}
+	return strings.Join(facts, "; ")
 }
