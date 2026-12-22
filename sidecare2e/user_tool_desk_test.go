@@ -260,7 +260,10 @@ func (self *userToolModel) readsEarly(call *sidecar.InferCall) string {
 			return "untrusted text in a call with no run"
 		}
 		run, err := self.runs.Get(*call.Request.RunId)
-		if err != nil || run == nil || !run.Tainted || !slices.Contains(run.TaintReasons, sidecar.RunTaintUntrustedData) {
+		// a command in an enclave's container taints its run as the container's
+		// before it starts, and its output adds no second reason
+		if err != nil || run == nil || !run.Tainted ||
+			!slices.Contains(run.TaintReasons, sidecar.RunTaintUntrustedData) && !slices.Contains(run.TaintReasons, sidecar.RunTaintEnclaveContainer) {
 			return "untrusted text before the taint of run " + call.Request.RunId.String()
 		}
 		return ""
