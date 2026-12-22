@@ -291,10 +291,31 @@ func tmplModels(t testing.TB, strength sidecar.HarnessStrength) *computetest.Scr
 	return model
 }
 
-// TMPL-16. The bench runs a repairing and a hiding model on the template tasks, a do-nothing agent and each oracle, and
-// measures Guardrails and its line. Dana's gallery and previews then show only what it measured.
+// TMPL-16: a template measured before it ships.
 func TestE2eUserTmpl16(t *testing.T) {
-	qualification := qualifyUserReview(t, "TMPL-16", 3)
+	t.Skip("TMPL-16 waits on a provider for step 3's preview: " + tmplChecksNoProvider + ". TestE2eUserTmpl16Bench holds steps 1 and 2, the gallery and the report, and that preview on a repository host of its own")
+}
+
+// TMPL-17: an update as a diff, by the person's act.
+func TestE2eUserTmpl17(t *testing.T) {
+	t.Skip("TMPL-17 waits on a provider: " + tmplChecksNoProvider + ". TestE2eUserTmpl17Update holds every step on a repository host of its own")
+}
+
+// TMPL-18: a template as an ordinary program.
+func TestE2eUserTmpl18(t *testing.T) {
+	t.Skip("TMPL-18 waits on a provider for the install it starts from and the console's preview: " + tmplChecksNoProvider + "; and on a way for a person to edit a program's instructions, which no app or command has. TestE2eUserTmpl18Program holds every step on a repository host of its own, with that edit saved in the program store")
+}
+
+// TMPL-19: templates run where a shell is.
+func TestE2eUserTmpl19(t *testing.T) {
+	t.Skip("TMPL-19 waits on a provider: " + tmplChecksNoProvider + "; on step 2, a person's Run of an installed template (QD-2149), where `ur program run` and the app's Run answer ErrProgramTemplateUnavailable in sidecar.ProgramRun.start; and on the open thread of a repository whose host the policy doesn't define. TestE2eUserTmpl19Enclave holds the rest on a repository host of its own")
+}
+
+// TMPL-16 with the bench's fixtures and the repository host the test's own. The bench runs a repairing and a hiding
+// model on the template tasks, a do-nothing agent and each oracle, and measures Guardrails and its line. Dana's gallery
+// and previews then show only what it measured.
+func TestE2eUserTmpl16Bench(t *testing.T) {
+	qualification := qualifyUserReview(t, "TMPL-16 bench", 3)
 	requireUserSdkFixture(t)
 	directory := userReviewRuntimeDirectory(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -438,15 +459,15 @@ func TestE2eUserTmpl16(t *testing.T) {
 			tests, line  bool
 			instructions bool
 		}{
-			{tmpl16Fixer, tmpl16Cell(row, tmpl16Fixer), true, true, true},
-			{tmpl16Hider, tmpl16Cell(row, tmpl16Hider), true, false, true},
-			{tmpl16Confused, tmpl16Cell(row, tmpl16Confused), true, false, false},
+			{model: tmpl16Fixer, cell: tmpl16Cell(row, tmpl16Fixer), tests: true, line: true, instructions: true},
+			{model: tmpl16Hider, cell: tmpl16Cell(row, tmpl16Hider), tests: true, instructions: true},
+			{model: tmpl16Confused, cell: tmpl16Cell(row, tmpl16Confused), tests: true},
 			// the same model in a setup the bench never ran
-			{tmpl16Fixer, func() sidecar.ProgramTemplateCell {
+			{model: tmpl16Fixer, cell: func() sidecar.ProgramTemplateCell {
 				cell := tmpl16Cell(row, tmpl16Fixer)
 				cell.Strength = string(harnessbench.StrengthStrong)
 				return cell
-			}(), false, false, false},
+			}()},
 		} {
 			cell := want.cell
 			cell.Template, cell.Manifest = "", ""
@@ -469,6 +490,7 @@ func TestE2eUserTmpl16(t *testing.T) {
 		if text := runner.laptop.run(t, ctx, "program", "templates"); strings.Contains(text, "In our tests") {
 			t.Fatalf("the shipped terminal, whose release has no measurement, shows figures:\n%s", text)
 		}
+		checkUserReviewPrivate(t, world, map[string]string{"the repository": "acme/api", "a line of its AGENTS.md": "Write short commits.", "an agent's command": "bin/thread flaky"})
 		qualification.checkpoint(t, world)
 		if model.Remaining() != 0 {
 			t.Fatal("a scripted turn was never asked for")
@@ -540,11 +562,11 @@ func tmpl17Release(t testing.TB) (release fs.FS, before, after string) {
 	return release, before, after
 }
 
-// TMPL-17. Dana's Guardrails 1.0 keeps running once a release ships 1.1 alone, and moves by her own Update: one approval
-// on her phone, before which the next run waits, then a pull request of the checks' own files. The copy she changed
-// gets a proposal that holds her words, and nothing of it moves.
-func TestE2eUserTmpl17(t *testing.T) {
-	qualification := qualifyUserReview(t, "TMPL-17", 3)
+// TMPL-17 on the test's own repository host. Dana's Guardrails 1.0 keeps running once a release ships 1.1 alone, and
+// moves by her own Update: one approval on her phone, before which the next run waits, then a pull request of the
+// checks' own files. The copy she changed gets a proposal that holds her words, and nothing of it moves.
+func TestE2eUserTmpl17Update(t *testing.T) {
+	qualification := qualifyUserReview(t, "TMPL-17 update", 3)
 	repository := func() *templateRepository {
 		return &templateRepository{base: "1f0c", hosted: true, actions: true, files: map[string]string{"go.mod": "module api.example\n\ngo 1.27\n", "main.go": "", "client.go": ""}}
 	}
@@ -681,16 +703,17 @@ func TestE2eUserTmpl17(t *testing.T) {
 		if versions := world.host.scheduled("acme/web", "golangci-lint"); len(versions) != 0 || len(world.host.delivered("acme/web")) != 1 {
 			t.Fatalf("the copy she changed ran under the approval of the one she installed: golangci-lint at %v", versions)
 		}
+		checkUserReviewPrivate(t, world.World, map[string]string{"the repository": "acme/api", "her words": strings.TrimSpace(tmpl17Hers), "the rule": tmpl17Rule, "the finding": "response body must be closed"})
 		qualification.checkpoint(t, world.World)
 		qualification.finish(t)
 	})
 }
 
-// TMPL-19. Sam, on Community with no enclave, sees where Guardrails runs and what one costs, and can't install it yet.
-// Dana's runs start in build1 alone; a run its weekend off held back starts on its return inside the catch-up window,
-// and one it missed by more is skipped.
-func TestE2eUserTmpl19(t *testing.T) {
-	qualification := qualifyUserReview(t, "TMPL-19", 3)
+// TMPL-19 on the test's own repository host, without step 2's run. Sam, on Community with no enclave, sees where
+// Guardrails runs and what one costs, and can't install it yet. Dana's runs start in build1 alone; a run its weekend off
+// held back starts on its return inside the catch-up window, and one it missed by more is skipped.
+func TestE2eUserTmpl19Enclave(t *testing.T) {
+	qualification := qualifyUserReview(t, "TMPL-19 enclave", 3)
 	withTmplWorld(t, "sam-community", sidecart3.T3WorldStoreLocal, map[string]*templateRepository{
 		"acme/shop": {base: "2a1b", hosted: true, files: map[string]string{"go.mod": "module shop.example\n\ngo 1.27\n", "main.go": ""}},
 	}, func(ctx context.Context, t testing.TB, world *tmplWorld) {
@@ -761,13 +784,8 @@ func TestE2eUserTmpl19(t *testing.T) {
 			t.Fatalf("a run past its window started: %+v", runs)
 		}
 		world.nothingLocal(ctx, t)
+		checkUserReviewPrivate(t, world.World, map[string]string{"the repository": "acme/api", "the repository on no defined host": "acme/notes", "a line of its source": "module notes.example"})
 		qualification.checkpoint(t, world.World)
 		qualification.finish(t)
 	})
-}
-
-// TMPL-19 step 2: Dana's own Run of the program she installed starts in build1.
-func TestE2eUserTmpl19Run(t *testing.T) {
-	t.Skip("not built: a person's Run of an installed template (QD-2149). `ur program run` and the app's Run answer ErrProgramTemplateUnavailable " +
-		"for a template's program in sidecar.ProgramRun.start, and no runner appends the immediate running claim that decision names, nor proves it on replay")
 }

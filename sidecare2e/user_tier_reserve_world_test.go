@@ -4,7 +4,9 @@
 // stores: what TIER-26 to TIER-29 share. A GB is a megabyte of sealed bytes here (tierReserveGb), in the ledger's settings
 // and in the uploading devices', so a case's 30 GB is 30 MB on the private stores and every credit figure is the case's
 // own. taskworker's EVS jobs and the ledger's hourly jobs run through their shipped entry points, hour by hour, on a
-// clock the test moves; the devices, the services and their tokens keep wall time.
+// clock the test moves; the devices, the services and their tokens keep wall time. Prices are worked out here from the
+// design's figures (user_tier_storage_test.go), never by the ledger's own arithmetic. A chaos run loses the stored count
+// for one hour of the case, which its seed picks.
 
 package sidecare2e
 
@@ -17,7 +19,6 @@ import (
 	"maps"
 	"math/rand/v2"
 	"net/http"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,13 +30,13 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
-	computeledger "github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/gkmservice"
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"github.com/urnetwork/sidecar/work"
 
 	"github.com/urnetwork/server"
@@ -59,8 +60,18 @@ const (
 	tierReserve40Gb = int64(38_900_000)
 )
 
+// What a file of the case is to the person who wrote it, the kinds of its canaries: only a stored one opens again.
+const (
+	tierReserveStored  = "stored file"
+	tierReserveDeleted = "deleted file"
+	tierReserveRefused = "refused file"
+)
+
 type tierReserveArgs struct {
-	seed uint64
+	closing       *caseClose
+	qualification *tierQualification
+	// how many storage hours the case runs at least, of which a chaos run loses one's count
+	hours uint64
 	// the file format's gate as sidecar.yml writes it
 	format2 string
 	// the bytes the ledger counts as a GB, zero for its own
@@ -74,20 +85,30 @@ type tierReserveArgs struct {
 // The world of a storage case.
 type tierReserveWorld struct {
 	*computeLedgerWorld
-	space *sdk.NetworkSpace
-	seed  uint64
-	jobs  *tierReserveEvsJobs
+	space         *sdk.NetworkSpace
+	closing       *caseClose
+	qualification *tierQualification
+	seed          uint64
+	jobs          *tierReserveEvsJobs
 	// writes made, which seed each one's content
 	writeCount uint64
-	// what no store, service or log may hold: each upload's path and the text its content starts with
-	privacy *sidecartest.PrivacyCapture
+	// the count the hourly charge reads, the hours run so far, and the one whose count a chaos run loses
+	storedCount *computetest.FakeStoredCount
+	hourCount   uint64
+	outageHour  uint64
 }
 
 // Opens the SDK's world with the compute routes mounted, and the ledger's jobs on the case's price. Its caller closes
 // it, or releases it where something else closes the ledger's world.
 func newTierReserveWorld(t testing.TB, args *tierReserveArgs) *tierReserveWorld {
 	t.Helper()
+	seed := args.qualification.contentSeed(t)
+	maps.Copy(args.closing.settings.Privacy.UnshownKindReasons, map[string]string{
+		tierReserveDeleted: "the case ends every store's copy of it, so no device opens it again",
+		tierReserveRefused: "no store took it, so no device but its writer's has it",
+	})
 	shared, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+		args.closing.join(settings)
 		settings.SidecarYamlLines = slices.DeleteFunc(settings.SidecarYamlLines, func(line string) bool {
 			return strings.HasPrefix(line, "  format2:")
 		})
@@ -100,14 +121,17 @@ func newTierReserveWorld(t testing.TB, args *tierReserveArgs) *tierReserveWorld 
 		}
 		configureComputeLedgerWorld(settings, "")
 	})
-	world := &tierReserveWorld{computeLedgerWorld: attachComputeLedgerWorld(t, shared), space: space, seed: args.seed}
-	world.privacy = shared.T3().Net().Capture()
+	world := &tierReserveWorld{
+		computeLedgerWorld: attachComputeLedgerWorld(t, shared), space: space, closing: args.closing, qualification: args.qualification,
+		seed: seed, outageHour: seed % args.hours,
+	}
+	world.storedCount = computetest.RecordStoredCount(userTierStorageSampler{}, world.clock)
 	if args.gbByteCount != 0 {
 		world.settings.StorageGbByteCount = args.gbByteCount
 	}
 	jobSettings := work.DefaultComputeJobSettings()
 	jobSettings.Ledger = world.settings
-	world.closes = append(world.closes, work.InstallComputeJobDeps(&work.ComputeJobDeps{Settings: jobSettings, StorageSampler: tierReserveSampler{}}))
+	world.closes = append(world.closes, work.InstallComputeJobDeps(&work.ComputeJobDeps{Settings: jobSettings, StorageSampler: world.storedCount}))
 	jobs, err := newTierReserveEvsJobs(t.Context(), t, shared)
 	if err != nil {
 		world.Close()
@@ -135,30 +159,6 @@ func tierReserveDevice(_ string, settings *sidecar.SidecarSettings) {
 		settings.Compute = sidecar.DefaultComputeClientSettings()
 	}
 	settings.Compute.StoragePrice.GbByteCount = tierReserveGb
-}
-
-// taskworker's sample of the hosted store, over the same model read.
-type tierReserveSampler struct{}
-
-func (tierReserveSampler) StorageSample(ctx context.Context, after *operator.Id, limit int) (samples []*computeledger.ComputeStorageSample, returnErr error) {
-	server.HandleError(func() {
-		var serverAfter *server.Id
-		if after != nil {
-			id := server.Id(*after)
-			serverAfter = &id
-		}
-		page, err := model.NetworkStorageChargeSampleNetworks(ctx, serverAfter, limit)
-		if err != nil {
-			returnErr = err
-			return
-		}
-		for _, sample := range page {
-			samples = append(samples, &computeledger.ComputeStorageSample{NetworkId: operator.Id(sample.NetworkId), StoredByteCount: sample.StoredByteCount})
-		}
-	}, func(err error) {
-		returnErr = err
-	})
-	return
 }
 
 // What networkId's account and storage reserve hold in PostgreSQL after an hour.
@@ -234,12 +234,32 @@ func (self *tierReserveWorld) nextHour(ctx context.Context, networkId server.Id)
 	at := self.clock.Now().Truncate(time.Hour).Add(time.Hour)
 	self.jobs.runTo(ctx, at)
 	self.clock.AdvanceTo(at.Add(time.Minute))
+	if self.qualification.chaos && self.hourCount == self.outageHour {
+		self.loseCount(ctx, networkId)
+	}
+	self.hourCount += 1
 	shard := work.ComputeSettleJobArgs(computemodel.ComputeOpShard(self.settings, operator.Id(networkId)))
 	for range 2 {
 		self.runLedgerJob(ctx, work.ComputeJobStorage, nil)
 		self.runLedgerJob(ctx, work.ComputeJobSettle, shard)
 	}
 	return self.storageHour(ctx, networkId)
+}
+
+// The hour's first run finds the stored count down: it answers the failure for the queue to retry, and moves no credit
+// and no reserve, as an empty count would. What the case then holds of the hour is the retry's.
+func (self *tierReserveWorld) loseCount(ctx context.Context, networkId server.Id) {
+	self.t.Helper()
+	before := self.storageHour(ctx, networkId)
+	if err := self.storedCount.Arm(computetest.FakeStoredCountFaultDown, 1); err != nil {
+		self.t.Fatal(err)
+	}
+	_, err := work.RegisteredJob(work.ComputeJobStorage).Run(ctx, nil)
+	after := self.storageHour(ctx, networkId)
+	if !errors.Is(err, computetest.ErrFakeStoredCountDown) || self.storedCount.Acted(computetest.FakeStoredCountFaultDown) != 1 || after != before {
+		self.t.Fatalf("hour %d with the stored count down answered %v and moved %+v to %+v", self.hourCount, err, before, after)
+	}
+	self.qualification.faults += 1
 }
 
 // Starts EVS's jobs and lets the first night count what is stored: the closing job asks for the count once its retry
@@ -297,22 +317,41 @@ func tierReserveByteCount(segments map[string]int64) int64 {
 	return sum
 }
 
-// What ur prints before an upload of gb, at the price of the bytes the store then took: the padding of an upload's
-// segments moves the credits a little from one seed to the next.
+// What ur prints before an upload of gb (§48.11), for the bytes the store then took: the padding of an upload's segments
+// moves the credits a little from one seed to the next.
 func (self *tierReserveWorld) estimate(gb int64, added map[string]int64) string {
 	self.t.Helper()
-	price := sidecar.DefaultComputeStoragePrice()
-	price.GbByteCount = tierReserveGb
-	text := price.EstimateText(price.Estimate(tierReserveByteCount(added)))
-	if !strings.HasPrefix(text, fmt.Sprintf("This adds about %d GB: ", gb)) {
-		self.t.Fatalf("the upload stored %d bytes, not the case's %d GB", tierReserveByteCount(added), gb)
+	stored := tierReserveByteCount(added)
+	if (stored+tierReserveGb/2)/tierReserveGb != gb {
+		self.t.Fatalf("the upload stored %d bytes, not the case's %d GB", stored, gb)
 	}
-	return text
+	return fmt.Sprintf("This adds about %d GB: %s credits set aside for retention, and %s credits a month to store", gb,
+		tierReserveCredits(userTierStorageNanoUsd(stored, tierReserveGb, userTierStorageReserveHours)),
+		tierReserveCredits(userTierStorageNanoUsd(stored, tierReserveGb, userTierStorageMonthHours)))
 }
 
-// The reserve a count of held bytes needs (§48.11): 0.05 credits a GB-month for 720 of 730 hours.
+// Credits as the storage screens say them: to the cent, with no zero at the end.
+func tierReserveCredits(nanoUsd int64) string {
+	const cent = computeLedgerCredit / 100
+	return strconv.FormatFloat(float64((nanoUsd+cent/2)/cent)/100, 'f', -1, 64)
+}
+
+// The storage line of ur compute status after an hour, whose credits are whole to the nano-USD.
+func tierReserveStatusLine(hour tierReserveHour) string {
+	credits := func(nanoUsd int64) string {
+		return strings.TrimSuffix(strings.TrimRight(fmt.Sprintf("%d.%09d", nanoUsd/computeLedgerCredit, nanoUsd%computeLedgerCredit), "0"), ".")
+	}
+	return fmt.Sprintf("Storage reserve  %s of %s credits for %d bytes\n", credits(hour.amount), credits(hour.target), hour.heldBytes)
+}
+
+// The reserve a count of held bytes needs (§48.11): 0.05 credits a GB-month for 720 of its 730 hours.
 func (self *tierReserveWorld) storageTarget(byteCount int64) int64 {
-	return self.settings.StorageRetentionTargetNanoUsd(byteCount)
+	return userTierStorageNanoUsd(byteCount, self.settings.StorageGbByteCount, userTierStorageReserveHours)
+}
+
+// What one hour of byteCount costs.
+func (self *tierReserveWorld) storageCharge(byteCount int64) int64 {
+	return userTierStorageNanoUsd(byteCount, self.settings.StorageGbByteCount, 1)
 }
 
 // Waits until the usage batches of every committed push have reached the network's stored count.
@@ -339,14 +378,14 @@ func (self *tierReserveWorld) awaitStored(ctx context.Context, networkId server.
 	return stored
 }
 
-// Uploads size bytes nothing compresses, from the case's seed.
-func (self *tierReserveWorld) upload(ctx context.Context, repo *sidecar.EvsRepo, path string, size int64, versioning string) ([]byte, *sidecar.EvsWriteResult, error) {
-	body := self.content(size)
+// Uploads size bytes of a file of kind, which nothing compresses, from the case's seed.
+func (self *tierReserveWorld) upload(ctx context.Context, repo *sidecar.EvsRepo, kind, path string, size int64, versioning string) ([]byte, *sidecar.EvsWriteResult, error) {
+	body := self.content(kind, size)
 	written, err := repo.Write(ctx, &sidecar.EvsWriteArgs{Path: path, Content: bytes.NewReader(body), Size: size, Versioning: versioning})
 	return body, written, err
 }
 
-func (self *tierReserveWorld) content(size int64) []byte {
+func (self *tierReserveWorld) content(kind string, size int64) []byte {
 	self.writeCount += 1
 	var seed [32]byte
 	copy(seed[:], fmt.Appendf(nil, "%d/%d", self.seed, self.writeCount))
@@ -355,21 +394,65 @@ func (self *tierReserveWorld) content(size int64) []byte {
 	if _, err := rand.NewChaCha8(seed).Read(body); err != nil {
 		self.t.Fatal(err)
 	}
-	copy(body, self.privacy.CanaryText("uploaded content"))
+	copy(body, self.closing.currentCapture().CanaryText(kind))
 	return body
 }
 
 // A path no service may read.
-func (self *tierReserveWorld) path(folder string) string {
-	return folder + "/" + self.privacy.CanaryText("uploaded path") + ".bin"
+func (self *tierReserveWorld) path(kind, folder string) string {
+	return folder + "/" + self.closing.currentCapture().CanaryText(kind) + ".bin"
 }
 
-// Nothing a server stored, carried or logged holds a path or a content of the case.
-func (self *tierReserveWorld) requirePrivate() {
+// Holds the file a device opened at path to what was stored there.
+func (self *tierReserveWorld) opened(device, path string, body, want []byte) {
 	self.t.Helper()
-	for _, finding := range self.privacy.Scan() {
-		self.t.Errorf("privacy: %v", finding)
+	if !bytes.Equal(body, want) {
+		self.t.Fatalf("%s opened %d bytes of a stored file, not the %d stored", device, len(body), len(want))
 	}
+	// a file starts with its canary
+	const headByteCount = 256
+	screens := self.closing.Screens()
+	screens.Showed(device, "a stored file's path", path)
+	screens.Showed(device, "a stored file", string(body[:min(len(body), headByteCount)]))
+	screens.Says(device, "a stored file", string(want[:min(len(want), headByteCount)]))
+}
+
+// device showed text as what, which says every part of parts.
+func (self *tierReserveWorld) showed(device, what, text string, parts ...string) {
+	self.closing.Screens().Showed(device, what, text)
+	self.closing.Screens().Says(device, what, parts...)
+}
+
+// device's app reads the storage reserve at the close as hour, the case's last, left it.
+func (self *tierReserveWorld) reserveShown(device string, app *sdk.Sidecar, hour tierReserveHour) {
+	const what = "the storage reserve"
+	screens := self.closing.Screens()
+	screens.Reads(device, what, func(context.Context) (string, error) { return app.Compute().Balance() })
+	screens.Says(device, what, fmt.Sprintf(`"amount_nano_usd":%d,`, hour.amount), fmt.Sprintf(`"held_bytes":%d,`, hour.heldBytes))
+}
+
+// A network's devices by the names its close reports them under.
+func tierReserveDevices(named map[string]*sidecar.Sidecar) map[sidecar.Id]string {
+	names := map[sidecar.Id]string{}
+	for name, device := range named {
+		names[device.Identity().SidecarId] = name
+	}
+	return names
+}
+
+// One version of a file that device wrote.
+func tierReserveFile(repo *sidecar.EvsRepo, path, device string, body []byte) *caseRepoFile {
+	return &caseRepoFile{repo: repo, path: path, versions: []*caseFileWrite{{deviceName: device, byteCount: len(body)}}}
+}
+
+// Opens a stored file on a device.
+func (self *tierReserveWorld) open(ctx context.Context, device string, repo *sidecar.EvsRepo, path string, want []byte) {
+	self.t.Helper()
+	var body bytes.Buffer
+	if _, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &body); err != nil {
+		self.t.Fatalf("%s can no longer open a stored file: %v", device, err)
+	}
+	self.opened(device, path, body.Bytes(), want)
 }
 
 // taskworker's EVS jobs over the world's stores: the nightly pass with its count and orphan collection, the hourly
@@ -610,7 +693,7 @@ func tierReserveAppStorageCharges(t testing.TB, app *sdk.Sidecar) []*sidecar.Com
 }
 
 // A device whose power fails between its upload and its push: every segment reaches EVS and the push never does.
-func (self *tierReserveWorld) uploadWithoutPush(parent context.Context, repo *sidecar.EvsRepo, path string, size int64) {
+func (self *tierReserveWorld) uploadWithoutPush(parent context.Context, repo *sidecar.EvsRepo, kind, path string, size int64) {
 	self.t.Helper()
 	ctx, powerFails := context.WithCancel(parent)
 	defer powerFails()
@@ -640,7 +723,7 @@ func (self *tierReserveWorld) uploadWithoutPush(parent context.Context, repo *si
 		lb.ServeHTTP(w, r)
 	}))
 	defer serve(lb)
-	if _, written, err := self.upload(ctx, repo, path, size, ""); err == nil {
+	if _, written, err := self.upload(ctx, repo, kind, path, size, ""); err == nil {
 		self.t.Fatalf("the interrupted upload committed: %+v", written)
 	}
 	select {
@@ -650,35 +733,17 @@ func (self *tierReserveWorld) uploadWithoutPush(parent context.Context, repo *si
 	}
 }
 
-// Reads a scheduled run of a case, nil outside the runner.
-type tierReserveQualification struct {
-	id    string
-	seed  uint64
-	chaos bool
-}
-
-func readTierReserveQualification(t *testing.T, id string) *tierReserveQualification {
+// The seed of the case's contents and faults: the runner's, or 1 for a run nobody scheduled.
+func (self *tierQualification) contentSeed(t testing.TB) uint64 {
 	t.Helper()
-	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
-	variant, variantSet := os.LookupEnv("SIDECAR_E2E_VARIANT")
-	chaos, chaosSet := os.LookupEnv("SIDECAR_E2E_CHAOS")
-	if !legSet && !variantSet && !chaosSet {
-		return &tierReserveQualification{seed: 1}
+	if self.seed == "" {
+		return 1
 	}
-	seedText := os.Getenv(worldBurstSeedEnv)
-	seed, err := strconv.ParseUint(seedText, 10, 64)
-	if leg != "stack" || variant != "default" || chaos != "0" || err != nil || strconv.FormatUint(seed, 10) != seedText {
-		t.Fatalf("%s runs on the stack in its default variant, without chaos, from a canonical decimal seed", id)
+	seed, err := strconv.ParseUint(self.seed, 10, 64)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return &tierReserveQualification{id: id, seed: seed}
-}
-
-func (self *tierReserveQualification) report(t *testing.T) {
-	t.Helper()
-	if self.id == "" || t.Failed() || t.Skipped() {
-		return
-	}
-	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":"default","seed":"%d","chaos":false,"faults":0}`, self.id, self.seed)
+	return seed
 }
 
 // The device's repo client.

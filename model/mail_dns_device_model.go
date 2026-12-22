@@ -13,6 +13,19 @@ import (
 	"github.com/urnetwork/server"
 )
 
+// A device posted its key again for a record the check found missing or wrong: the record reads propagating, fixed by
+// the device, until the next check. The failure's clock stands, so that check still ends the fault it began.
+func mailDnsDeviceFixInTx(ctx context.Context, tx server.PgTx, networkId server.Id, owner string, rrtype uint16) {
+	if !server.SidecarMailDnsLinked() {
+		return
+	}
+	server.RaisePgResult(tx.Exec(ctx, `
+		UPDATE mail_dns_check SET state = 'propagating', reason = 'waiting_for_dns', fixed_by = 'device', fixed_time = $4
+		WHERE network_id = $1 AND owner = $2 AND rrtype = $3 AND kind <> 'custom'
+			AND state IN ('missing', 'wrong') AND depart_time IS NULL
+	`, networkId, dns.CanonicalName(owner), dns.TypeToString[rrtype], server.NowUtc()))
+}
+
 // A single domain prompt can name only one current holder. Retain every
 // published value so a partial set or an old observation cannot match.
 type mailDnsHolder struct {

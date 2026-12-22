@@ -124,6 +124,13 @@ func TestE2eUserPay7Harness(t *testing.T) {
 		defer harness.UiBroker().AttachPerson(agent.Run().Id())()
 		events := make(chan *sidecar.HarnessEvent, 256)
 		defer agent.Subscribe(func(event *sidecar.HarnessEvent) { events <- event })()
+		closing := world.World.settings.CaseClose
+		closing.settings.Privacy.UnshownKindReasons["prompt"] = "it stays in Dana's own session, which this case does not print"
+		ask := func(prompt string) {
+			t.Helper()
+			closing.Plant(closing.currentCapture(), "prompt", prompt)
+			promptUserDirectHarness(t, ctx, agent, prompt)
+		}
 		requireEnded := func(what string) {
 			t.Helper()
 			settled := awaitUserDirectEvent(t, ctx, events, sidecar.HarnessEventAgentSettled)
@@ -154,7 +161,7 @@ func TestE2eUserPay7Harness(t *testing.T) {
 		streaming := directFixtureTurn()
 		streaming.Stall = stall
 		world.provider.Script(streaming)
-		promptUserDirectHarness(t, ctx, agent, "Start the paid answer the stop will find streaming.")
+		ask("Start the paid answer the stop will find streaming.")
 		select {
 		case <-stall.Reached():
 		case <-ctx.Done():
@@ -173,7 +180,7 @@ func TestE2eUserPay7Harness(t *testing.T) {
 
 		asked := world.authorizeCount.Load()
 		signed := world.signer.sign.Load()
-		promptUserDirectHarness(t, ctx, agent, "Ask the paid model again while payments are stopped.")
+		ask("Ask the paid model again while payments are stopped.")
 		refused := awaitUserDirectEvent(t, ctx, events, sidecar.HarnessEventUiRequest).UiRequest()
 		if refused == nil || refused.Method != sidecar.HarnessUiSelect || !strings.Contains(refused.Title, string(sidecar.InferErrorPaused)) {
 			t.Fatalf("the Harness did not tell Dana that paid models are paused: %+v", refused)
@@ -197,7 +204,7 @@ func TestE2eUserPay7Harness(t *testing.T) {
 		if err := agent.SetModel("grok-judge-off"); err != nil {
 			t.Fatalf("switch to the plan the refusal names: %v", err)
 		}
-		promptUserDirectHarness(t, ctx, agent, "Ask Dana's own plan instead.")
+		ask("Ask Dana's own plan instead.")
 		requireEnded("the plan's answer under the stop")
 		if companies.grok.Remaining() != 0 || userReviewRequests(t, companies.grok) != 1 {
 			t.Fatalf("Dana's plan answered %d requests", userReviewRequests(t, companies.grok))
@@ -218,7 +225,7 @@ func TestE2eUserPay7Harness(t *testing.T) {
 			t.Fatal(err)
 		}
 		world.provider.Script(directFixtureTurn())
-		promptUserDirectHarness(t, ctx, agent, "Ask the paid model once payments are back.")
+		ask("Ask the paid model once payments are back.")
 		requireEnded("the paid answer after the clear")
 		checkUserDirectCharge(t, ctx, world, caller, world.keptDirectCall(caller, 2))
 		requireWallet(directFixtureFunding - 2*directFixtureCharge)
@@ -226,11 +233,20 @@ func TestE2eUserPay7Harness(t *testing.T) {
 	qualification.finish(t)
 }
 
-// The direct compute world with evs taking versionless files, which a plan's sign-in is kept in.
+// The direct compute world with evs taking versionless files, which a plan's sign-in is kept in, ended in the shared
+// close.
 func runUserPay7Compute(t *testing.T, run func(context.Context, *directComputeWorld)) {
 	t.Helper()
+	runUserPlanCompute(t, "PAY-7", run)
+}
+
+// The same world for another case, whose close names it.
+func runUserPlanCompute(t *testing.T, caseId string, run func(context.Context, *directComputeWorld)) {
+	t.Helper()
+	closing := newTierClose(t, caseId, false)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
+		closing.join(settings)
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		configureComputeLedgerWorld(settings, "")
@@ -241,7 +257,9 @@ func runUserPay7Compute(t *testing.T, run func(context.Context, *directComputeWo
 		}
 		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
+		closing.tierNote(ctx, t, world.addNetwork(ctx, "dana-note", 1, nil))
 		run(ctx, newDirectComputeWorld(t, ctx, world))
+		closing.finish(ctx, t)
 	})
 }
 

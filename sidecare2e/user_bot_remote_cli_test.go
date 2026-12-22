@@ -90,6 +90,7 @@ func typeUserBot5Cli(ctx context.Context, t testing.TB, laptop *s5NativeUr, line
 // The laptop's Harness answers its person at her terminal, and nobody else: the same lines from a script are refused.
 // Its list names her desk.
 func TestE2eUserBot5Terminal(t *testing.T) {
+	reportUserCase(t, "BOT-5", "node")
 	binary := os.Getenv(nativePublicTlsBinaryEnv)
 	if binary == "" {
 		t.Skip("set " + nativePublicTlsBinaryEnv + " to the private fixture's ur binary")
