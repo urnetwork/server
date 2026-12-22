@@ -416,6 +416,18 @@ func (self *userPolicySurfaces) checkReach(t testing.TB, ctx context.Context, wa
 	}
 }
 
+// Cleo's agent was started outside ur, so while a rule keeps it from the remote
+// models its tools read nothing either, and it is told the rule and what to run.
+func (self *userPolicySurfaces) checkAgentRefused(t testing.TB, ctx context.Context, rule string) {
+	t.Helper()
+	reply, err := self.agent.CallTool(ctx, &mcpclient.CallToolParams{
+		Name: "acl_check", Arguments: map[string]any{"action": "dial", "resource": userPolicySocket},
+	})
+	if err == nil || !strings.Contains(err.Error(), string(sidecar.InferErrorModelRefused)+": "+rule) || !strings.Contains(err.Error(), "Start it with ur claude") {
+		t.Fatalf("Cleo's agent under %q: %+v, %v", rule, reply, err)
+	}
+}
+
 // Engy answered and was signed for count calls. A request the broker refused
 // is neither.
 func requireUserPolicyUnsent(t testing.TB, world *directComputeWorld, count int) {

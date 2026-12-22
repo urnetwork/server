@@ -133,7 +133,8 @@ func TestE2eUserModel3Phone(t *testing.T) {
 		// The provider serves its costlier model past what her budget has left.
 		world.ledger.setBudget(identity.NetworkId, &computemodel.ComputeBudgetLine{
 			SubjectId: identity.SidecarId, Budget: computemodel.ComputeBudgetDevice, Period: computemodel.ComputeBudgetPeriodDay,
-			CapNanoUsd: spent + userOverrunLeft,
+			// the answers before were charged a day ago, and this is a new day's budget
+			CapNanoUsd: userOverrunLeft,
 		})
 		costlier := directFixtureTurn()
 		costlier.ServedModel = directFixtureOther
