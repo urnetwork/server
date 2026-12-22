@@ -529,12 +529,12 @@ func newPar16Host(t testing.TB, ctx context.Context, style par16Style, profile h
 // release's.
 func newPar16HostIn(t testing.TB, ctx context.Context, style par16Style, profile harnessbench.Profile, container sidecar.HarnessContainer, on, off *sidecar.InferManifestModel, tools ...*sidecar.HarnessToolSpec) *par16Host {
 	t.Helper()
-	return newPar16HostWith(t, ctx, style, profile, container, nil, on, off, tools...)
+	return newPar16HostWith(t, ctx, style, profile, container, func(*par16Host, *sidecar.HarnessArgs) {}, on, off, tools...)
 }
 
-// The same with what configure changes of the Harness's arguments before it is built, where it isn't nil.
+// The same, with what a bench of its own adds to its Harness before that opens.
 func newPar16HostWith(t testing.TB, ctx context.Context, style par16Style, profile harnessbench.Profile, container sidecar.HarnessContainer,
-	configure func(host *par16Host, args *sidecar.HarnessArgs), on, off *sidecar.InferManifestModel, tools ...*sidecar.HarnessToolSpec) *par16Host {
+	adjust func(*par16Host, *sidecar.HarnessArgs), on, off *sidecar.InferManifestModel, tools ...*sidecar.HarnessToolSpec) *par16Host {
 	t.Helper()
 	clock := sidecar.RealClock{}
 	host := &par16Host{t: t, style: style, profile: profile, parent: t.TempDir(), events: make(chan *sidecar.HarnessEvent, 4096), running: map[string]time.Time{}}
@@ -650,9 +650,7 @@ func newPar16HostWith(t testing.TB, ctx context.Context, style par16Style, profi
 	if profile == harnessbench.ProfileEnclave {
 		args.Container = container
 	}
-	if configure != nil {
-		configure(host, args)
-	}
+	adjust(host, args)
 	if host.harness, err = sidecar.NewHarness(args); err != nil {
 		t.Fatal(err)
 	}

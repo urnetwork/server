@@ -845,6 +845,11 @@ user stack default sidecare2e TestE2eUserThr6
 user stack default sidecare2e TestE2eUserThr7
 user stack default sidecare2e TestE2eUserThr8
 user stack default sidecare2e TestE2eUserThr9
+user stack default sidecare2e TestE2eUserThr14
+user stack default sidecare2e TestE2eUserThr15
+user stack default sidecare2e TestE2eUserThr16
+user stack default sidecare2e TestE2eUserThr17
+user stack default sidecare2e TestE2eUserThr17Attached
 user stack default sidecare2e TestE2eUserAttach7
 user stack default sidecare2e TestE2eUserAttach8 TestE2eUserAttach8Waits
 user stack default sidecare2e TestE2eUserAttach9
