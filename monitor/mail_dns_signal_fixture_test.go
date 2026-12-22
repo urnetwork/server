@@ -96,7 +96,7 @@ func TestSharedMailDnsSignalPages(t *testing.T) {
 	check(err)
 	t.Cleanup(model.Testing_SetMailDnsNetwork(&model.MailDnsNetwork{Dial: internet.Network().Dialer("monitor"), Roots: x509.NewCertPool()}))
 
-	signal := Testing_NewSharedMailDnsSignal(func() *dnsservice.DnsSettings { return settings })
+	signal := Testing_NewSharedMailDnsSignal(func() *dnsservice.DnsSettings { return settings }, nil, nil)
 	notifier := NewPagerAlertNotifier(harness.settings())
 	t.Cleanup(func() { closePager(t, notifier) })
 	signalSettings := syntheticSettings(&syntheticSource{})

@@ -15,6 +15,7 @@ import (
 func TestAuthEmailChangeSaysWhatBecameOfOtherSessions(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
+		defer session.Testing_SetSessionCreationEnabled(true)()
 		_, restore := model.Testing_InMemoryNetworkNameSearch(ctx)
 		defer restore()
 		owner := newLastOwnerRoutePerson(t, ctx, "email-owner")

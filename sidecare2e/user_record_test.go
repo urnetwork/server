@@ -47,8 +47,15 @@ const (
 	userRecordRecallPrompt    = "What did the rehearsal run record?"
 )
 
-// Dana's phone verifies the initial run, its recall and its later closures.
+// REC-1 on each variant (user_record_sessions_test.go).
 func TestE2eUserRec1(t *testing.T) {
+	runUserRec1(t, newUserVariantRun(t, "REC-1", userVariantHosted, userVariantStore, userVariantIsland))
+}
+
+// REC-1's lifecycle with what a stock `ur` leaves off, the model calls Claude Code exports (Ingest.ModelCalls, off until
+// that capture is released), and with evs cut at each point a chaos run draws. Dana's phone verifies the initial run,
+// its recall and its later closures.
+func TestE2eUserRec1HostedModelCalls(t *testing.T) {
 	stock := readUserRecordStockRun(t)
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })
