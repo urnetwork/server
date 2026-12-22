@@ -136,6 +136,7 @@ func newUserHome9(t testing.TB, run *userVariantRun, closing *caseClose, setting
 		// who receives, and what a paired device's mail holds, are read again within seconds
 		mail.Remote = sidecar.DefaultMailRemoteSettings()
 		mail.Remote.ListingInterval, mail.Remote.PollInterval = 2*time.Second, 2*time.Second
+		mail.Remote.CallTimeout = 10 * time.Second
 		if settings.AdjustMail != nil {
 			settings.AdjustMail(name, mail)
 		}
@@ -728,6 +729,18 @@ func (self *userHome9) requireTaken(t testing.TB, draft *sdk.SidecarDraft) {
 	}
 }
 
+// Has a paired device hear of the last change and show its inbox after it, as its open inbox does within a poll, so
+// that what it keeps is the inbox as it stands.
+func (self *userHome9) settles(t testing.TB, device *bwApp) {
+	t.Helper()
+	if result := sidecarMailResult(self.ctx, t, device.app.GetMail().Inbox().Wake); !result.Ok {
+		t.Fatalf("the %s does not hear of its mail's changes: %+v", device.Name, result)
+	}
+	if answer := userMailInbox(t, func() (string, error) { return device.app.GetMail().Inbox().List(userHome9Inbox) }); !answer.Ok {
+		t.Fatalf("the %s's inbox: %s %s", device.Name, answer.Code, answer.Message)
+	}
+}
+
 // Takes a device off its network, as a closed lid does.
 func (self *userHome9) sleep(t testing.TB, device *bwApp) {
 	t.Helper()
@@ -973,6 +986,7 @@ func runUserHome9Island(t *testing.T, run *userVariantRun) {
 		unopened := home.shopWrites(t, "the unopened letter", home.Address)
 		home.shopDelivers(t, unopened)
 		unopenedId := home.row(t, phone, userHome9Inbox, unopened.Subject).Id
+		home.settles(t, phone)
 		kept := home.letters[0]
 
 		// the laptop sleeps

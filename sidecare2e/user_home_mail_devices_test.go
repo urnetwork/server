@@ -317,6 +317,7 @@ func TestE2eUserHome9Wake(t *testing.T) {
 		home.requireInbox(t, phone)
 
 		// with the laptop asleep the count it kept still shows, and a wake makes no notice of it
+		home.settles(t, phone)
 		home.sleep(t, laptop)
 		home.awaitPlace(t, phone, sdk.SidecarMailPlacePaired, false, userHome9Laptop+" is offline")
 		if state, result := home.woken(t, phone); state != nil || result.Code != "EVS_HOLDER_OFFLINE" {
