@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -70,6 +71,9 @@ type userImportRoomWorld struct {
 	// The name the Get under way was given, and each import's by its enclave.
 	importing string
 	names     map[sidecar.Id]string
+	// What the room image ships and the release read of each pack (user_import_placed_test.go).
+	imageSkills map[string]string
+	switches    []sidecar.ProgramImportSwitchesForTest
 	// Each card an import's Get, update or removal put on the phone, until takeCards.
 	asked []*sdk.SidecarApprovalItem
 	// Dana's two devices' verified policy.
@@ -199,7 +203,7 @@ func (self *userImportRoomWorld) roomExtension(world *computeLedgerWorld) *encla
 		client:     world.apiClient,
 		configure: func(room *enclaveRoom, settings *sidecar.SidecarSettings) {
 			made := &userImportRoom{world: self, room: room, served: make(chan struct{})}
-			if err := errors.Join(made.prepare(self.executable), made.configure(settings)); err != nil {
+			if err := errors.Join(made.prepare(self.executable), made.placeImageSkills(), made.configure(settings)); err != nil {
 				world.t.Errorf("prepare %s: %v", room.id, err)
 			}
 			self.stateLock.Lock()
@@ -461,7 +465,10 @@ func (self *userImportRoomSource) Decide(ctx context.Context, canonical []byte) 
 var _ sidecar.ProgramImportRoomsForTest = (*userImportRoomWorld)(nil)
 
 func (self *userImportRoomWorld) ImportImage() *sidecar.ProgramImportImageForTest {
-	return &sidecar.ProgramImportImageForTest{Root: sidecar.ProgramSha256(self.enclaves.image.PayloadRootSha256)}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return &sidecar.ProgramImportImageForTest{Root: sidecar.ProgramSha256(self.enclaves.image.PayloadRootSha256),
+		Skills: slices.Sorted(maps.Keys(self.imageSkills)), Switches: slices.Clone(self.switches)}
 }
 
 func (self *userImportRoomWorld) ReserveImport(ctx context.Context, claim sidecar.ProgramImportClaimForTest) (sidecar.ProgramImportLeaseForTest, error) {
