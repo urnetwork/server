@@ -30,6 +30,8 @@ import (
 type userEncSource struct {
 	*userImportRoomSource
 	egress *sidecar.EnclaveEgress
+	// Take the egress acts' lookups off the desk's gate, which reserves no use of an act without one.
+	unregister []func()
 
 	stateLock sync.Mutex
 	// The network's exits by the names Dana gives them.
@@ -62,7 +64,8 @@ func newUserEncSource(source *userImportRoomSource) (*userEncSource, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &userEncSource{userImportRoomSource: source, egress: egress, exits: map[string]sidecar.Id{}}, nil
+	return &userEncSource{userImportRoomSource: source, egress: egress, exits: map[string]sidecar.Id{},
+		unregister: []func(){filer.Register(), egress.Register()}}, nil
 }
 
 func (self *userEncSource) DeviceEgress() *sidecar.EnclaveEgress { return self.egress }
@@ -166,6 +169,9 @@ func runUserEncWorld(t *testing.T, settings *userImportRoomWorldSettings, run fu
 			t.Fatalf("the desk's enclave egress: %v", err)
 		}
 		sources[source.device.Sidecar()] = made
+		for _, unregister := range made.unregister {
+			t.Cleanup(unregister)
+		}
 		return made
 	}
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
