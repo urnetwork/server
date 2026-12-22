@@ -44,6 +44,10 @@ func runUserFind4(t *testing.T, run *userVariantRun) {
 		journey.changeGit(ctx, t)
 		journey.changeWorktree(ctx, t)
 		journey.changeWhileAway(ctx, t)
+		search := []string{"-n", userFindLaunch}
+		journey.docs.searchOn(ctx, t, world.phone, nil, nil, search)
+		older := userFindRipgrep(ctx, t, journey.docs.checkout(ctx, t), journey.docs.url, search...)
+		world.loseStore(ctx, t, journey.docs, func() { journey.docs.searchAway(ctx, t, older, search...) })
 		journey.changeLargeAndBinary(ctx, t)
 		if run.Variant == userVariantStore {
 			journey.searchWithoutHolder(ctx, t)
@@ -293,47 +297,17 @@ func (self *userFind4Journey) changeWhileAway(ctx context.Context, t testing.TB)
 	docs.files[userFindTodayPath], docs.versions[userFindTodayPath] = today, written.Version
 
 	for _, repo := range []*userFindRepo{docs, code} {
-		call := userFindRg(append(slices.Clone(search), repo.url)...)
-		call.mayFail = true
-		shown := self.phone.ask(ctx, t, call)[0]
-		text, notices := userFindRgText(shown)
-		if self.run.Variant == userVariantHosted {
-			// Only Community answers from a device's own copies (DESIGN §11.11, owner decision 816). Hosted must say it
-			// could not search rather than print the older lines as the head's, or nothing.
-			if !shown.failed && !strings.HasSuffix(text, "exit 2\n") || strings.Contains(text, userFindNoMatch) || strings.Contains(text, repo.url+"/") {
-				t.Fatalf("the offline phone's rg over %s answered %q", repo.url, shown.text)
-			}
-			continue
-		}
-		if text != older[repo] {
-			t.Fatalf("the offline phone's rg printed %q, wanted its last head's %q", text, older[repo])
-		}
-		if len(notices) != 1 || !strings.HasPrefix(notices[0], "[sidecar] searched "+repo.url+" as of ") || !strings.HasSuffix(notices[0], ": this device can't reach its store.") {
-			t.Fatalf("the offline phone does not say how old its answer is: %q", notices)
-		}
+		repo.searchAway(ctx, t, older[repo], search...)
 	}
 
 	self.Ingress.SetOffline(userVariantPhone, false)
-	self.awaitOnline(ctx, t)
+	self.awaitOnline(ctx, t, self.docs)
 	for _, repo := range []*userFindRepo{docs, code} {
 		if notices := repo.searchOn(ctx, t, self.phone, nil, nil, search); len(notices) != 0 {
 			t.Fatalf("the phone back online still says %q", notices)
 		}
 	}
 	self.checkTerminal(ctx, t, docs, search)
-}
-
-// Waits until both apps reach the store again.
-func (self *userFind4Journey) awaitOnline(ctx context.Context, t testing.TB) {
-	t.Helper()
-	for _, agent := range []*userFindAgent{self.phone, self.desk} {
-		if err := s5Wait(ctx, func() error {
-			_, err := agent.core.EvsClient().Repo(self.docs.id).List(ctx, &sidecar.EvsReadArgs{Fresh: true, NoWait: true})
-			return err
-		}); err != nil {
-			t.Fatalf("the %s's app does not reach the store again: %v", agent.name, err)
-		}
-	}
 }
 
 // `ur rg` in the laptop's terminal prints what ripgrep does over the repo's head.
@@ -388,7 +362,7 @@ func (self *userFind4Journey) searchWithoutHolder(ctx context.Context, t testing
 		t.Fatalf("with the NAS away the phone's search found %q", found.paths)
 	}
 	self.Nas.Start(ctx, t)
-	self.awaitOnline(ctx, t)
+	self.awaitOnline(ctx, t, self.docs)
 	back := "The NAS is back for the " + userFindLaunch + ".\n"
 	docs.write(ctx, t, "notes/back.md", back)
 	docs.searchOn(ctx, t, self.phone, nil, nil, []string{"-n", userFindLaunch})

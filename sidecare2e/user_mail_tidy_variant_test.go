@@ -97,6 +97,12 @@ func runUserMail6(t *testing.T) {
 	home := &userMail6Home{Leaving: &userMail6Leaving{}}
 	home.bwCase = newBwCase(t, "MAIL-6")
 	home.inHome(t, func(settings *bwHomeSettings) {
+		// the build lists the scripted model, which the laptop runs once addEvent starts Sam's assistant
+		scripted, err := computetest.NewScriptedModel(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sidecar.UseInferReleaseManifestForTest(t, scripted.Manifest())
 		home.Privacy = newUserVariantPrivacy(t)
 		// before anything in the process reads the system's roots
 		home.Outside = newWorldOutside(t, nil)
@@ -152,6 +158,13 @@ func (self *userMail6Home) allowOutside(ctx context.Context, t testing.TB) {
 	route := fmt.Sprintf(`{"enabled": true, "egress": "exits", "exit": %q}`, worldOutsideExit)
 	policy := strings.Replace(implicit, grants, fmt.Sprintf(`{ "tagOwners": {%q: ["autogroup:admin"]}, "compute": {"fetch": %s, "calendar": %s}, "grants": [`,
 		worldOutsideExit, route, route)+strings.Join(defaultWorldSmokeMailSettings().AclGrants, ", ")+",", 1)
+	if self.run.Variant != userVariantHosted {
+		// a device just opened reads its network's log first, and until then has no policy to start from
+		userRecoveryWait(ctx, t, "the receiver to read the network's settings", func() (bool, error) {
+			_, err := self.Receiver.app.Core().PlanAclPolicy(ctx, []byte(policy))
+			return err == nil, err
+		})
+	}
 	// on Community the device that holds the log saves the policy, which the variant world knows as its phone
 	phone := self.Phone
 	self.Phone = self.Receiver.userSdkPhone
@@ -434,12 +447,26 @@ func (self *userMail6Home) leaveCategoryAlone(ctx context.Context, t testing.TB)
 	if message.BurnerLabel != made.Label || message.Spam {
 		t.Errorf("the category's mail stands at %q as spam %t", message.BurnerLabel, message.Spam)
 	}
-	before := len(self.Leaving.taken())
+	// what the phone asks Sam. The addresses he made stand there still: his tap for those is this world's
+	// (bwOwnActs), which files no decision
+	asked := func() []string {
+		items, pending := []string{}, self.Handset.app.GetApprovals().GetPending()
+		for i := 0; pending != nil && i < pending.Len(); i++ {
+			item := pending.Get(i)
+			items = append(items, item.Kind+" "+item.ApprovalId.String())
+			if item.Action == "mail_unsubscribe" {
+				t.Errorf("a request to leave a list waits for Sam: %s", item.Text)
+			}
+		}
+		slices.Sort(items)
+		return items
+	}
+	before, waiting := len(self.Leaving.taken()), asked()
 	if refused := self.tapUnsubscribe(t, message); refused.Ok || refused.Code != "MAIL_UNSUBSCRIBE_SCOPE" {
 		t.Errorf("Unsubscribe on a category's mail answered %+v (%s %s)", refused.Unsubscribe, refused.Code, refused.Message)
 	}
-	if pending := self.Handset.app.GetApprovals().GetPending(); pending != nil && pending.Len() != 0 {
-		t.Errorf("the refused tap left %d requests for Sam", pending.Len())
+	if after := asked(); !slices.Equal(after, waiting) {
+		t.Errorf("the refused tap left the phone asking Sam %v, not %v", after, waiting)
 	}
 	if after := len(self.Leaving.taken()); after != before {
 		t.Errorf("the refused tap sent %d requests", after-before)
@@ -454,6 +481,8 @@ func (self *userMail6Home) addEvent(ctx context.Context, t testing.TB, invitatio
 	prize := self.message(ctx, t, self.Handset, "spam", userMail6Prize)
 	prepareUserBotFileRecord(ctx, t, self.Handset.app.Core())
 	record := prepareUserBotFileRecord(ctx, t, self.Receiver.app.Core())
+	// Sam's own addresses are made, so the laptop's gate stands with no tap of this world's before it, as an agent needs
+	self.Receiver.app.Core().InstallGate(self.Receiver.stock)
 	station := openUserToolHandheld(t, self.Receiver.app)
 	for _, name := range station.harness.Tools().Names(sidecar.HarnessProfileLocal) {
 		for _, word := range []string{"spam", "unsubscribe", "verdict"} {

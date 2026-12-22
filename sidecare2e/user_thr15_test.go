@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -56,7 +57,13 @@ func openThr15Repo(ctx context.Context, t testing.TB, desk *dueDesk) *thr15Repo 
 		t.Fatal(err)
 	}
 	awaitWorldRepoKeys(t, ctx, desk.world, desk.network, repoId)
-	git := newUserStoreGitDevice(ctx, t, desk.laptop, gitBinary, filepath.Dir(desk.terminal.executable))
+	programs := t.TempDir()
+	for _, name := range []string{"ur", "git-remote-ur"} {
+		if err := os.Symlink(desk.terminal.executable, filepath.Join(programs, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git := newUserStoreGitDevice(ctx, t, desk.laptop, gitBinary, programs)
 	remote, err := sidecar.ParseGitRemoteUrl("ur://" + git.label + "/id:" + bound.String())
 	if err != nil {
 		t.Fatal(err)
@@ -288,7 +295,9 @@ func TestE2eUserThr15(t *testing.T) {
 	}
 	evening := served[4]
 	evening.HarnessStrength, evening.Measured, evening.MeasuredOn = sidecar.HarnessStrengthWeak, true, "2026-12-14"
-	withDueDesk(t, &dueOptions{Hour: 1, Models: served, StepWait: 90 * time.Second}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	// her git remote names her network by its label
+	labels := func(settings *sidecar.SidecarSettings) { settings.UserRoot = userStoreLabelRoot }
+	withDueDesk(t, &dueOptions{Hour: 1, Models: served, StepWait: 90 * time.Second, Configure: labels}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		var err error
 		if desk.gate, err = desk.world.InstallApprovalGate(ctx, desk.laptop); err != nil {
 			t.Fatal(err)

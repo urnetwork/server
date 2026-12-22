@@ -88,6 +88,9 @@ func (self *thrFolderHost) connect(ctx context.Context, t testing.TB, stack *due
 		t.Fatal(err)
 	}
 	t.Cleanup(remove)
+	if notice := safetyRouteView(t, stack.phone, sidecar.ServiceCustomDisclosure); !notice.Asks || notice.Summary == "" {
+		t.Fatalf("the phone's notice for a service of Dana's own: %+v", notice)
+	}
 	if err := stack.phone.AckDisclosure(sidecar.ServiceCustomDisclosure); err != nil {
 		t.Fatalf("acknowledge what a connected service of Dana's own reads: %v", err)
 	}

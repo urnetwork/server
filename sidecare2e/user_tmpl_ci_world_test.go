@@ -28,9 +28,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/urnetwork/server"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -88,36 +86,11 @@ func runTmplCi(t *testing.T, name string, private map[string]string, body func(c
 		world := newTmplCiWorld(ctx, enclaves, directory)
 		qualification.checkpoint(enclaves.t, enclaves.World)
 		body(ctx, enclaves.t, world)
-		tmplCiSpentAuthKeys(enclaves.t, enclaves.World)
 		checkUserReviewPrivate(enclaves.t, enclaves.World, private)
 		qualification.finish(enclaves.t)
 	})
 	if !ran && !t.Failed() {
 		qualification.ranInChild()
-	}
-}
-
-// Lets the closing scan pass the auth key an incarnation enrolled by where api keeps the answer of the admin token's use
-// that minted it, so that a retry gets the same one (DESIGN §7.8): in that one table, and only once the key admits
-// nobody, its use spent or its time over.
-func tmplCiSpentAuthKeys(t testing.TB, world *World) {
-	t.Helper()
-	for _, kind := range []string{"auth_key", "enclave_auth_key"} {
-		if err := world.T3().Net().Capture().ExpectCredential(kind, sidecartest.PrivacyClassPostgres, "postgres admin_token_use"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	kept, live := 0, 0
-	server.Db(t.Context(), func(conn server.PgConn) {
-		server.Raise(conn.QueryRow(t.Context(), `
-			SELECT count(*), count(*) FILTER (WHERE auth_key.use_count < auth_key.max_uses AND $1 < auth_key.expire_time)
-			FROM admin_token_use
-			INNER JOIN network_auth_key AS auth_key
-				ON auth_key.auth_key_id::text = convert_from(admin_token_use.result, 'UTF8')::json->>'auth_key_id'
-		`, server.NowUtc()).Scan(&kept, &live))
-	})
-	if kept == 0 || live != 0 {
-		t.Errorf("api keeps the answers of %d auth keys, %d of which still admit a device", kept, live)
 	}
 }
 

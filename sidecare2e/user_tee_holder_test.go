@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -24,6 +25,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	computeledger "github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"github.com/urnetwork/sidecar/sidecartest/fault"
@@ -34,6 +36,10 @@ const (
 	userTeeHolderLine = "AP · anonymous holder · seller says it’s in " + userTeeRegion
 	// The seller's disclosure.
 	userTeeDisclosure = "inference:" + userTeeSlug
+	// What the shared close calls the surfaces that name a holder, beside the app's view of the runs.
+	userTeePicker   = "the model picker"
+	userTeeTerminal = "ur harness"
+	userTeeSheet    = "the sheet of a new machine"
 )
 
 // text names the seller's region only as what the seller says, and no custodian: no evidence named one.
@@ -49,7 +55,17 @@ func requireUserTeeClaimOnly(t testing.TB, surface string, text string) {
 
 // See INTEGRATION.md, TEE-3.
 func TestE2eUserTee3(t *testing.T) {
-	runUserTeeCase(t, 3, &userTeeWorldArgs{Instances: userTeeMachines(4), FirstTokenP95: 2 * time.Second, LocalModel: true}, func(ctx context.Context, world *userTeeWorld) {
+	args := &userTeeWorldArgs{Instances: userTeeMachines(4), FirstTokenP95: 2 * time.Second, LocalModel: true}
+	// the model with no TEE holds an agent's head too
+	args.Direct = &directComputeExtension{catalog: widenDirectFixtureModel}
+	args.Close = func(closing *caseClose) {
+		leaveUserTeeChecks(closing, userTeeRecorded)
+		closing.Screens().Says(userTeeLaptop, userTeePicker, "In a TEE at chutes · AP · anonymous holder", userTeeHolderLine)
+		closing.Screens().Says(userTeeLaptop, userTeeView, "Maple canary: it opens at seven.")
+		closing.Screens().Says(userTeeLaptop, userTeeTerminal, userTeeHolderLine+" · provider trusted", computetest.ScriptedModelDefaultName+" · on this device")
+		closing.Screens().Says(userTeePhone, userTeeView, directFixtureAnswer, `"label":"none"`)
+	}
+	runUserTeeCase(t, 3, args, func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
 		dana := world.addPerson(ctx, "user-tee-3-dana")
 
@@ -59,6 +75,8 @@ func TestE2eUserTee3(t *testing.T) {
 
 		// She chats: in the app each message's attestation says who holds its machine, and in the terminal its badge does.
 		agent := dana.newAgent("harbor-notes", userTeeModel, sidecar.HarnessHedgeOff)
+		plantUserTee("answer", "Maple canary: it opens at seven.")
+		plantUserTee("answer", "It closes at nine.")
 		world.script("Maple canary: it opens at seven.", "It closes at nine.")
 		turn := agent.prompt(ctx, "Juniper canary: when does the harbor open?")
 		if turn.failure != "" || len(turn.attestations) != 1 || len(turn.labels) != 1 || turn.labels[0] != string(sidecar.ComputeLabelAp) {
@@ -67,6 +85,7 @@ func TestE2eUserTee3(t *testing.T) {
 		requireUserTeeAnonymousHolder(t, "the app's badge", turn.attestations[0], userTeeRegion)
 		world.cutAt(ctx, 0, 1, dana)
 		shown := agent.terminal(ctx, "And when does it close?")
+		showUserTee(userTeeLaptop, userTeeTerminal, shown)
 		if !strings.Contains(shown, "It closes at nine.") || !strings.Contains(shown, "── "+userTeeModel+" · "+userTeeHolderLine+" · provider trusted") {
 			t.Fatalf("the terminal's badge does not name the model, its label and who holds the machine:\n%s", shown)
 		}
@@ -78,6 +97,7 @@ func TestE2eUserTee3(t *testing.T) {
 		}
 		local := dana.newAgent("local-notes", computetest.ScriptedModelDefaultName, sidecar.HarnessHedgeOff)
 		shown = local.terminal(ctx, "Note the opening hours.")
+		showUserTee(userTeeLaptop, userTeeTerminal, shown)
 		if !strings.Contains(shown, "Noted here.") || !strings.Contains(shown, "── "+computetest.ScriptedModelDefaultName+" · on this device") || strings.Contains(shown, "holder") {
 			t.Fatalf("the local model's badge:\n%s", shown)
 		}
@@ -107,8 +127,59 @@ func TestE2eUserTee3(t *testing.T) {
 		checkUserTeeDisclosure(ctx, world, dana, agent)
 		world.requireScriptSpent(0)
 		world.requireLedger(ctx, directFixtureFunding, dana)
-		world.requirePrivate(map[string]string{"TEE-3 prompt": "Juniper canary", "TEE-3 answer": "Maple canary"})
+		checkUserTeeNoHolder(ctx, world, dana)
+		world.requirePrivate(map[string]string{"TEE-3 prompt": "Juniper canary", "TEE-3 answer": "Maple canary", "TEE-3 prompt with no TEE": "Linden canary"})
 	})
+}
+
+// She chats on a model with no TEE too, on her phone, once she read there what its provider can see and took it: the
+// message's badge is that label alone and the call's record names nobody. The call is charged once, beside what the seller's cost her.
+func checkUserTeeNoHolder(ctx context.Context, world *userTeeWorld, dana *userTeePerson) {
+	t := world.t
+	t.Helper()
+	before, err := world.client(dana.device).Balance(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	caller := world.attachDirectCaller(ctx, dana.network.Clients[1])
+	if err := caller.InstallOnDevice(); err != nil {
+		t.Fatal(err)
+	}
+	phone := dana.openPhone(ctx)
+	encoded, err := phone.app.Disclosures()
+	list := userReviewJson[sidecar.ComputeDisclosureList](t, encoded, err)
+	index := slices.IndexFunc(list.Disclosures, func(view *sidecar.ComputeDisclosureView) bool { return view.Id == directFixtureDisclosure })
+	if index < 0 || !list.Disclosures[index].Asks || list.Disclosures[index].Covered || list.Disclosures[index].Summary == "" {
+		t.Fatalf("her phone does not ask before the first call with no TEE: %s", encoded)
+	}
+	if err := phone.app.AckDisclosure(directFixtureDisclosure); err != nil {
+		t.Fatal(err)
+	}
+	chat := phone.newAgent("tide-notes", directFixtureModel, sidecar.HarnessHedgeOff)
+	plantUserTee("answer", directFixtureAnswer)
+	world.provider.Script(directFixtureTurn())
+	turn := chat.prompt(ctx, "Linden canary: when is the next tide?")
+	if turn.failure != "" || turn.answer != directFixtureAnswer || !slices.Equal(turn.labels, []string{string(sidecar.ComputeLabelNone)}) || len(turn.attestations) != 0 {
+		t.Fatalf("a message of a model with no TEE carries %v and %v: %q, %q", turn.labels, turn.attestations, turn.answer, turn.failure)
+	}
+
+	if err := phone.writer.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	calls := slices.DeleteFunc(dana.modelCalls(ctx), func(call *userTeeModelCall) bool { return call.runId != chat.runId })
+	if len(calls) != 1 || calls[0].body.GetRoute() != sidecar.RecordModelCallRouteDirect || calls[0].body.GetAttestation() != nil {
+		t.Fatalf("the record of the call with no TEE: %v; %s", calls, dana.recordState())
+	}
+	if settled := world.settleReceipt(ctx, world.keptDirectCall(caller, 1)); settled.State != computeledger.ComputeSettleSettled {
+		t.Fatalf("the provider's signed receipt was not settled: %+v", settled)
+	}
+	after, err := world.client(dana.device).Balance(ctx)
+	if err != nil || after.HeldNanoUsd != 0 || before.BalanceNanoUsd-after.BalanceNanoUsd != directFixtureCharge {
+		t.Fatalf("the call with no TEE moved her balance from %+v to %+v, wanted %d less: %v", before, after, directFixtureCharge, err)
+	}
+	if count := len(world.provider.Calls()); count != 1 {
+		t.Fatalf("the provider with no TEE served %d calls, wanted 1", count)
+	}
 }
 
 // result is a TEE's at AP on a machine whose holder no evidence named, region the seller's claim.
@@ -142,6 +213,7 @@ func checkUserTeePickerHolders(t testing.TB, dana *userTeePerson) {
 	if row.Worker.HolderLine != userTeeHolderLine {
 		t.Fatalf("the row's holder line reads %q", row.Worker.HolderLine)
 	}
+	showUserTee(userTeeLaptop, userTeePicker, row.Privacy+"\n"+row.Worker.HolderLine)
 	kindCounts := map[sidecar.InferCatalogKind]int{}
 	for _, other := range picker.Rows {
 		if other.Worker == nil || other.Mentor != nil {
@@ -284,6 +356,14 @@ func userTeePublishedText(t testing.TB, id string) *sidecar.ComputePolicyDisclos
 	return nil
 }
 
+// Plants the region a person picks for a machine of her own, which no service may learn. It is too short for plantUserTee,
+// so the close looks for it raw alone.
+func plantUserTeeRegion(region string) {
+	if closing := caseCloseRunning.Load(); closing != nil {
+		closing.Plant(closing.currentCapture(), "region she picks", region)
+	}
+}
+
 // TEE-3, step 3's create sheet: before she makes an enclave in her own Google Cloud project, her phone names Google
 // Cloud as the machine's custodian, in the region she picked, for as long as the signed policy pins an image for that
 // machine.
@@ -292,11 +372,15 @@ func TestE2eUserTee3CreateSheet(t *testing.T) {
 	args := &userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, Cloud: func(settings *sidecar.CloudSettings) {
 		// a shape on each of Google's two kinds of confidential machine
 		settings.Clouds[sidecar.CloudGcp].ShapeMachineTypes = map[string]string{"cpu-2": "c3-standard-4", "cpu-4": "n2d-standard-4"}
+	}, Close: func(closing *caseClose) {
+		leaveUserTeeChecks(closing, "a sheet is read before anything is made, so her record takes nothing of it")
+		closing.Screens().Says(userTeePhone, userTeeSheet, "A1 · custodian: Google Cloud, "+region, "AP · custodian: Google Cloud, "+region)
 	}}
 	runUserTeeCase(t, 3, args, func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
 		dana := world.addPerson(ctx, "user-tee-3-sheet")
 		cloud := sdk.NewSidecarCloudSetupForTest(t, dana.network.Clients[1].Sidecar())
+		plantUserTeeRegion(region)
 		// Her sheet for a machine reads want, and says what the label means wherever it shows one.
 		requireSheet := func(kind string, size string, want string) {
 			t.Helper()
@@ -318,6 +402,7 @@ func TestE2eUserTee3CreateSheet(t *testing.T) {
 			if line != want || (plan.Disclosure == "") != (want == "") {
 				t.Fatalf("her phone's sheet for %s of %s reads %q, %q, wanted %q", kind, size, line, plan.Disclosure, want)
 			}
+			showUserTee(userTeePhone, userTeeSheet, line+"\n"+plan.Disclosure)
 		}
 
 		// no evidence of such a machine could pass yet, so nobody is named

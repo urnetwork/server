@@ -26,6 +26,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 
 	"github.com/urnetwork/server/sidecart3"
@@ -398,14 +399,18 @@ func (self *userToolDesk) fileLines(from int) []string {
 // OPEN-3: at a terminal the editor is the one Dana names, else her system's, else ur's own, and never vi. Her two agents
 // go on while it has the terminal.
 func TestE2eUserOpen3(t *testing.T) {
-	withUserOpenDesk(t, "OPEN-3", &userParDeskArgs{Who: "dana-open-3", Models: userOpenModels("lead", "hand")}, func(ctx context.Context, t testing.TB, desk *userParDesk) {
+	// the agent of a weak harness alone has the ur tool, whose open is an agent's own (DESIGN-COMPUTE §42.7)
+	models := append(userOpenModels("lead", "hand"), userParDeskModel("aide", sidecar.HarnessStrengthWeak))
+	withUserOpenDesk(t, "OPEN-3", &userParDeskArgs{Who: "dana-open-3", Models: models}, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		const (
-			keep   = "Keep my list in notes/123.md."
+			keep   = "Keep my list for today."
 			hire   = "Compare both price lists, and have a helper add them up."
 			brief  = "Add up the prices of both lists."
 			added  = "Both lists add up to 41."
 			ending = "The helper's sum is in: 41."
-			saved  = "Saved notes/123.md · +1"
+			// what the reviewer of a child's delivery says of a good one
+			verdict = `{"pass":true,"severity":"none","reasons":[],"criteria":["It adds up the prices of both lists"]}`
+			saved   = "Saved notes/123.md · +1"
 		)
 		lead := desk.laptop.open(ctx, t, "dana-lead", userParDeskModelName("lead"))
 		list := "# Today\n" + desk.canary("Buy oats") + "\nCall the printer\n"
@@ -460,7 +465,9 @@ func TestE2eUserOpen3(t *testing.T) {
 			lead.prompted(hire, userBot9Call(t, "hire", sidecar.HarnessToolAgentLaunch, map[string]any{"name": "price-helper", "model": userParDeskModelName("hand"), "instructions": brief})),
 			waits,
 			lead.told("Child answer", userBot12Said(ending)))
-		desk.script(t, &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: userParDeskModelName("hand"), AfterUserText: brief}, Text: []string{added}, Stall: adding})
+		desk.script(t,
+			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: userParDeskModelName("hand"), AfterUserText: brief}, Text: []string{added}, Stall: adding},
+			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: `"result":{"answer":"` + added + `"}`}, Text: []string{verdict}})
 		working := lead.prompt(t, hire)
 		lead.awaitStall(ctx, t, comparing)
 		lead.awaitStall(ctx, t, adding)
@@ -501,19 +508,29 @@ func TestE2eUserOpen3(t *testing.T) {
 		lead.awaitFiles(t, 0, "Opened notes/123.md", saved)
 		window.leave(ctx, t)
 
-		// An agent's `ur open` shows it cards and starts nobody's editor.
-		const look = "Open my list for me."
+		// An agent's own `ur open` finds the file, and opens it for nobody.
+		const (
+			look  = "Jot down the plumber's number, and open the note for me."
+			jot   = "notes/plumber.md"
+			found = "It is in " + jot + ". Only you can open it."
+		)
+		aide := desk.laptop.open(ctx, t, "dana-aide", userParDeskModelName("aide"))
 		desk.script(t,
-			lead.told(look, userBot12Does(userParPlan(t, "look-plan", "Point her to the list"))),
-			lead.after("look-plan", userBot12Does(userParBash("look", "VISUAL="+editors.path(userOpenVisual)+" ur open "+userOpenPath, ""))),
-			lead.after("look", userBot12Said("It is notes/123.md. Only you can open it.")))
-		before, shown := len(editors.all(t)), len(lead.feed.shown())
-		from = lead.prompt(t, look)
-		looked := userParCallOf(t, lead.settled(t, from), from, "look")
-		t.Logf("the agent's own ur open answered %.300q, failed %t", looked.text, looked.failed)
-		if lines := userOpenLinesOf(lead.feed.shown(), shown); len(editors.all(t)) != before || len(lines) != 0 {
-			t.Errorf("an agent's ur open started %d editors and the session shows %q", len(editors.all(t))-before, lines)
+			aide.prompted(look, userBot9Call(t, "jot", "write", map[string]any{"path": jot, "content": "The plumber: 555 0142\n"})),
+			aide.after("jot", userBot12Does(userBot9Call(t, "look", "ur", map[string]any{"command": "open " + jot}))),
+			aide.after("look", userBot12Said(found)))
+		before := len(editors.all(t))
+		linked, _ := desk.filesOfPerson(ctx, t, desk.laptop.writer)
+		from = aide.prompt(t, look)
+		if looked := userParCallOf(t, aide.settled(t, from), from, "look"); looked.failed || !strings.Contains(looked.text, jot) {
+			t.Errorf("the agent's own ur open answered %.300q, failed %t", looked.text, looked.failed)
 		}
+		links, _ := desk.filesOfPerson(ctx, t, desk.laptop.writer)
+		if lines := userOpenLinesOf(aide.feed.shown(), from); len(editors.all(t)) != before || len(lines) != 0 || len(links) != len(linked) {
+			t.Errorf("an agent's ur open started %d editors, its session shows %q, and the vault holds %d more opened files",
+				len(editors.all(t))-before, lines, len(links)-len(linked))
+		}
+		aide.finish(t)
 
 		// 2. $EDITOR alone, then neither, with the system's default on PATH.
 		for _, c := range []struct {
@@ -549,7 +566,8 @@ func TestE2eUserOpen3(t *testing.T) {
 		window.leave(ctx, t)
 
 		// 3. An editor that returns at once saved nothing, and ur says why that may be.
-		window, before, shown = console(editors, "VISUAL="+editors.path(userOpenHasty)), len(editors.all(t)), len(lead.feed.shown())
+		shown := len(lead.feed.shown())
+		window, before = console(editors, "VISUAL="+editors.path(userOpenHasty)), len(editors.all(t))
 		card(window)
 		window.press(t, userPar12Enter)
 		back(window, "Your editor returned at once: a graphical one needs to wait, as `code --wait` does")
@@ -826,7 +844,7 @@ func TestE2eUserOpen4Enclave(t *testing.T) {
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const (
 			name   = "build1"
-			ask    = "Leave the build's report in out/report.txt."
+			ask    = "Leave what the build said beside its output."
 			path   = "out/report.txt"
 			report = "The fennel canary build passed.\nNothing else to do.\n"
 			host   = "enclave:" + name
@@ -845,18 +863,20 @@ func TestE2eUserOpen4Enclave(t *testing.T) {
 		}
 		phone := world.manage(ctx, t, room, name)
 		builder := phone.launch(ctx, t, "builder")
-		if err := phone.model.Script(
-			parDeskCalls(&computetest.ScriptedMatch{UserText: ask}, parDeskCall(t, "report", "bash", map[string]any{
+		if err := phone.model.Script(append(
+			userEncPlannedCalls(t, &computetest.ScriptedMatch{UserText: ask}, ask, parDeskCall(t, "report", "bash", map[string]any{
 				"command": "mkdir -p out && printf '" + strings.ReplaceAll(report, "\n", `\n`) + "' > " + path})),
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "report"}, "The report is there."),
-		); err != nil {
+		)...); err != nil {
 			t.Fatal(err)
 		}
-		if answered := phone.ask(ctx, t, builder, ask); answered.answer != "The report is there." || answered.call(t, "report").failed {
-			t.Fatalf("the enclave's agent answered %q", answered.answer)
+		answered := phone.ask(ctx, t, builder, ask)
+		if shell := readUserEncShell(t, answered, "report"); shell.ExitCode == nil || *shell.ExitCode != 0 || answered.answer != "The report is there." {
+			t.Fatalf("the enclave's agent wrote the report as %+v and answered %q", shell, answered.answer)
 		}
 		built := phone.run(t, builder)
-		file := room.path("work/" + path)
+		// the agent's commands and its files' names both start at its container's root
+		file := room.path(path)
 		holds := func(want string) {
 			t.Helper()
 			if text, err := os.ReadFile(file); err != nil || string(text) != want {
@@ -887,14 +907,18 @@ func TestE2eUserOpen4Enclave(t *testing.T) {
 		checkUserOpenGone(t, temp)
 
 		// Nothing past the agent's own files opens, however it is written.
-		outside := room.path("outside.txt")
+		outside := filepath.Join(t.TempDir(), "outside.txt")
 		if err := os.WriteFile(outside, []byte("not the agent's\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(outside, room.path("work/out/link.txt")); err != nil {
+		if err := os.Symlink(outside, room.path("out/link.txt")); err != nil {
 			t.Fatal(err)
 		}
-		for _, words := range []string{"/etc/passwd", "../outside.txt", "out/../../outside.txt", "out/link.txt"} {
+		above, err := filepath.Rel(room.path("."), outside)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, words := range []string{"/etc/passwd", outside, above, "out/../" + above, "out/link.txt"} {
 			command := desk.cli.command(ctx, desk.cli.executable, "open", "--host="+host, words)
 			command.Env = editors.environ(command.Env, "VISUAL="+editors.path(userOpenVisual))
 			window := startUserPar12Console(t, command, "Dana's shell")
@@ -1106,7 +1130,7 @@ func TestE2eUserOpen6(t *testing.T) {
 	withUserParStack(t, "dana-open-6", func(t testing.TB, ctx context.Context, stack *userParStack) {
 		notes := newOpen6Notes(ctx, t, stack)
 		version := notes.write(ctx, t, open6Path, open6Text)
-		notes.awaitReader(ctx, t, "phone", stack.phone.app.Core())
+		notes.awaitReader(ctx, t, stack, "phone", stack.phone.app.Core())
 		address := notes.address(open6Path)
 		laptop, phone := &open6Files{device: "laptop", app: stack.desk}, &open6Files{device: "phone", app: stack.phone.app}
 
@@ -1134,22 +1158,25 @@ func TestE2eUserOpen6(t *testing.T) {
 		// 2: the file moves on, and she finishes the draft on the laptop
 		qualification.at(t, stack.world, open6BeforeFinish)
 		version = notes.write(ctx, t, open6Path, strings.Replace(open6Text, "on a Friday", "on a Monday", 1))
-		if _, err := stack.desk.Threads().Preview(string(userProgramJson(t, &sidecar.ThreadChoice{Verb: sidecar.ThreadFinish, Id: left.Id}))); err == nil ||
-			!strings.Contains(err.Error(), sidecar.ErrThreadNeedsOwner.Error()) {
-			t.Errorf("Finish does not lead to the draft's own editor: %v", err)
-		}
 		opened := laptop.open(t, sidecar.FileOpenArgs{Path: address, DraftId: left.Id})
 		if opened.State != sidecar.HarnessFileDraft || opened.Text != desks || opened.DraftId != left.Id {
 			t.Fatalf("the laptop opened %+v, want the phone's draft", opened)
 		}
+		finish := string(userProgramJson(t, &sidecar.ThreadChoice{Verb: sidecar.ThreadFinish, Id: left.Id}))
+		asked, err := stack.desk.Threads().Preview(finish)
+		if err != nil {
+			t.Fatalf("preview Finish on the laptop: %v", err)
+		}
+		if err := stack.desk.Threads().Finish(finish, open6Decode[sidecar.ThreadPreview](t, "the preview of Finish", asked).Digest); err == nil || !strings.Contains(err.Error(), sidecar.ErrThreadNeedsOwner.Error()) {
+			t.Errorf("Finish saved the draft under the editor that has it open: %v", err)
+		}
 		notes.want(ctx, t, "with the draft open", open6Path, version, strings.Replace(open6Text, "on a Friday", "on a Monday", 1))
+		laptop.leave(t, opened.SessionId)
 		text := strings.Replace(desks, "on a Friday", "on a Monday", 1)
-		saved := laptop.save(t, opened.SessionId, opened.Text, "")
-		if saved.State != sidecar.HarnessFileMerged || saved.Text != text || saved.VersionNumber != version+1 {
-			t.Fatalf("the draft's save answered %+v, want both changes at version %d", saved, version+1)
+		if shown := strings.Join(laptop.decide(t, sidecar.ThreadFinish, left.Id).Lines, "\n"); !strings.Contains(shown, "Save these changes as the file's new version.") {
+			t.Errorf("Finish was shown as\n%s", shown)
 		}
 		version++
-		laptop.leave(t, opened.SessionId)
 		notes.want(ctx, t, "after the draft was finished", open6Path, version, text)
 		if row := open6Row(t, laptop.awaitWork(ctx, t, stack, 0), "closed", open6Title); row == nil || row.Id != left.Id || row.State != "finished" {
 			t.Errorf("the finished draft's row reads %+v", row)
@@ -1198,9 +1225,13 @@ func TestE2eUserOpen6(t *testing.T) {
 		defer third.close(t)
 		userFindAdmitPhone(ctx, t, stack.laptop, third.app)
 		thirdRecord := userBot5ApprovalReplica(ctx, t, third.app, stack.laptop, stack.vaultId)
-		notes.awaitReader(ctx, t, "tablet", third.app.Core())
+		notes.awaitReader(ctx, t, stack, "tablet", third.app.Core())
 		tablet := openOpen6Screen(t, "tablet", third, nil)
-		if view := tablet.open(ctx, t, address, ""); view.Text != rooms || view.Revision.DraftId != second.Id || !view.Dirty {
+		if cards, err := (&open6Files{device: "tablet", app: third.app}).cards(t, sidecar.FileOpenArgs{Path: address}); err != nil || len(cards.Cards) != 1 ||
+			!slices.Equal(cards.Cards[0].DraftIds, []string{second.Id}) {
+			t.Fatalf("the tablet's card reads %+v, %v, want the restored draft on it", cards, err)
+		}
+		if view := tablet.open(ctx, t, address, ""); view.Text != rooms || view.Revision.State != sidecar.HarnessFileDraft || !view.Dirty {
 			t.Fatalf("the tablet opened %+v, want the restored draft", view)
 		}
 		if view := tablet.save(ctx, t, ""); view.Revision.State != sidecar.HarnessFileSaved || view.Dirty {
@@ -1259,8 +1290,11 @@ func TestE2eUserOpen6(t *testing.T) {
 		stack.reopenPhone(ctx, t, func() {})
 		phone.app = stack.phone.app
 		screen = openOpen6Screen(t, "phone", stack.phone, nil)
+		if cards, err := phone.cards(t, sidecar.FileOpenArgs{Path: address}); err != nil || len(cards.Cards) != 1 || !slices.Equal(cards.Cards[0].DraftIds, []string{killed.Id}) {
+			t.Fatalf("after the kill the phone's card reads %+v, %v, want the draft on it", cards, err)
+		}
 		view = screen.open(ctx, t, address, "")
-		if view.Revision.DraftId != killed.Id || !view.Dirty || view.Text != typed[1] && view.Text != typed[2] {
+		if view.Revision.State != sidecar.HarnessFileDraft || !view.Dirty || view.Text != typed[1] && view.Text != typed[2] {
 			t.Fatalf("after the kill the phone opened %+v, want what she had typed", view)
 		}
 		notes.want(ctx, t, "after the kill", open6Path, version, text)
@@ -1282,7 +1316,13 @@ func TestE2eUserOpen6(t *testing.T) {
 // The one open draft of the file in a review whose indicator reads "1 unmerged".
 func open6Left(t testing.TB, review *sidecar.ThreadReview) *sidecar.ThreadReviewRow {
 	t.Helper()
-	row := open6Row(t, review, "waiting", open6Title)
+	return open6LeftAs(t, review, open6Title)
+}
+
+// The one open draft in such a review, by its title.
+func open6LeftAs(t testing.TB, review *sidecar.ThreadReview, title string) *sidecar.ThreadReviewRow {
+	t.Helper()
+	row := open6Row(t, review, "waiting", title)
 	if review.Work != 1 || review.Questions != 0 || review.Problems != 0 || review.Amber || row == nil || row.State != "open" {
 		t.Fatalf("the review counts %d of work, %d questions and %d problems, and shows the draft as %+v", review.Work, review.Questions, review.Problems, row)
 	}
@@ -1429,14 +1469,14 @@ func TestE2eUserOpen11(t *testing.T) {
 		console.press(t, userPar12Enter)
 		console.awaitSaid(ctx, t, "Saved a copy, "+open6CopyPath)
 		notes.want(ctx, t, "after the copy", open6Path, version, theirs)
-		notes.want(ctx, t, "after the copy", open6CopyPath, 1, mine)
+		notes.wantNew(ctx, t, "after the copy", open6CopyPath, mine)
 
 		// 5: forty files, then five hundred
 		qualification.at(t, stack.world, open11BeforeList)
 		notes.fill(ctx, t, 0, 38)
 		console.awaitPrompt(ctx, t, "")
 		console.press(t, "/open notes"+userPar12Enter)
-		frame = console.awaitPainted(ctx, t, "five of forty files", open6Holds("\n1. ", "\n5. ", "35 more. Open number, m for more, Esc to the prompt"))
+		frame = console.awaitPainted(ctx, t, "five of forty files", open6Holds("1. "+notes.url, "\n5. ", "35 more. Open number, m for more, Esc to the prompt"))
 		if strings.Contains(frame, "\n6. ") {
 			t.Errorf("more than five cards show:\n%q", frame)
 		}
@@ -1523,12 +1563,12 @@ func TestE2eUserOpen8(t *testing.T) {
 		laptop := &open6Files{device: "laptop", app: stack.desk}
 		strong := stack.agent(ctx, t, open8Strong, sidecar.HarnessToolEvsRead)
 		other := stack.agent(ctx, t, open8Other, sidecar.HarnessToolEvsRead)
-		weak, err := stack.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: open8Weak, Model: userParDeskModelName(open8Model), Tools: []string{sidecar.HarnessToolEvsRead}})
+		weak, err := stack.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: open8Weak, Model: userParDeskModelName(open8Model), Tools: []string{"tools_load", sidecar.HarnessToolEvsRead}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		stack.readNotes(ctx, t, notes, strong, "Read the notes before the build.", "Three desks")
-		stack.readNotes(ctx, t, notes, weak, "Read the notes before the plan.", "Three desks")
+		stack.loadsAndReadsNotes(ctx, t, notes, weak, "Read the notes before the plan.", "Three desks")
 		if told := stack.nextTold(ctx, t, other, "Say when the mail is quiet."); len(told) != 0 {
 			t.Errorf("the mail agent heard of a save before any: %q", told)
 		}
@@ -1727,11 +1767,13 @@ func TestE2eUserOpen7(t *testing.T) {
 		notes.want(ctx, t, "after Resolve here", open6Path, history.version(), resolved)
 
 		conflict("Eight", "Four lamps")
-		if saved = laptop.save(t, opened.SessionId, mine, "copy"); saved.State != sidecar.HarnessFileCopied || saved.Name != open6CopyPath || saved.VersionNumber != 1 || saved.Text != mine {
+		if saved = laptop.save(t, opened.SessionId, mine, "copy"); saved.State != sidecar.HarnessFileCopied || saved.Name != open6CopyPath || saved.Text != mine {
 			t.Errorf("Save mine as a copy answered %+v", saved)
 		}
 		copied := mine
-		notes.want(ctx, t, "after the copy", open6CopyPath, 1, copied)
+		if version := notes.wantNew(ctx, t, "after the copy", open6CopyPath, copied); saved.VersionNumber != version {
+			t.Errorf("the copy says it is version %d and is %d", saved.VersionNumber, version)
+		}
 		notes.want(ctx, t, "beside the copy", open6Path, history.version(), history.text())
 		laptop.leave(t, opened.SessionId)
 		opened = laptop.open(t, sidecar.FileOpenArgs{Path: address})
@@ -1813,7 +1855,9 @@ const (
 // the agent goes on.
 func TestE2eUserOpen7Parked(t *testing.T) {
 	qualification := userParQualificationFor(t, "OPEN-7", []string{"default"}, open7BeforeEdit, open7BeforeLeft)
-	withUserParStack(t, "dana-open-7-parked", func(t testing.TB, ctx context.Context, stack *userParStack) {
+	// the laptop's clock alone passes the quarter of an hour, and what she saves after it is dated by it
+	ahead := func(world *WorldSettings) { world.EvsTimeBound = 20 * time.Minute }
+	withUserParStackWorld(t, "dana-open-7-parked", nil, ahead, func(t testing.TB, ctx context.Context, stack *userParStack) {
 		agent := stack.agent(ctx, t, open7Agent, sidecar.AgentToolWorkPlan, "read", "write", "edit")
 		laptop := &open6Files{device: "laptop", app: stack.desk}
 		file := sidecar.FileOpenArgs{Path: open6Path, AgentId: agent.Id().String()}
@@ -1941,4 +1985,222 @@ func TestE2eUserOpen7Parked(t *testing.T) {
 		checkUserParPrivacy(t, stack.privacy, []string{"Three desks for the new studio.", "Paint comes last.", "Ask Dana about Tuesday."})
 		qualification.report(t)
 	})
+}
+
+const (
+	open10Text    = "# Budget\nThree desks for the new studio.\n# Rooms\nTwo rooms on the north side.\n"
+	open10LogPath = "notes/measures.txt"
+	open10LogLine = "The north room was measured once more, wall by wall.\n"
+	open10Agent   = "build-helper"
+	open10Console = "dana-open-10"
+
+	// Where a chaos run of OPEN-10 loses EVS.
+	open10BeforeShare   = "before the phone shares the notes"
+	open10BeforeExport  = "before the laptop's app exports them"
+	open10BeforeConsole = "before the console exports them"
+)
+
+// OPEN-10: Dana shares her notes from the phone, exports them from the laptop's app and from the console, and exports a
+// file too large to edit the same way. Her vault holds each act with where the file went, and never its text.
+func TestE2eUserOpen10(t *testing.T) {
+	qualification := userParQualificationFor(t, "OPEN-10", []string{"default"}, open10BeforeShare, open10BeforeExport, open10BeforeConsole)
+	withUserParStack(t, "dana-open-10", func(t testing.TB, ctx context.Context, stack *userParStack) {
+		notes := newOpen6Notes(ctx, t, stack)
+		version := notes.write(ctx, t, open6Path, open10Text)
+		phoneCore := stack.phone.app.Core()
+		notes.awaitReader(ctx, t, stack, "phone", phoneCore)
+		address := notes.address(open6Path)
+		record := &open10Record{stack: stack, notes: notes, seen: map[sidecar.Id]bool{}}
+		lines := &open10Lines{lines: map[string][]string{}}
+		// nothing the phone keeps for itself holds the file in the clear, a copy for the sheet included
+		stack.privacy.AddDirectory(sidecartest.PrivacyClassStore, stack.phone.settings.StateDir)
+
+		// 1: on the phone she shares the file from a session of the phone's own
+		if err := stack.phoneRecord.PrepareDirectWrites(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := phoneCore.SetInferLocalEngine(stack.model); err != nil {
+			t.Fatal(err)
+		}
+		phoneHarness, err := phoneCore.Harness()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer phoneHarness.Subscribe(lines.take)()
+		opened, err := userBot4PhoneView(t, stack.phone.app).NewAgent(string(userProgramJson(t, map[string]string{"name": "dana-notes", "model": computetest.ScriptedModelDefaultName})))
+		if err != nil {
+			t.Fatal(err)
+		}
+		session := userBot4Agent(t, phoneHarness, opened)
+		stack.model.onText("Which notes are for the studio?", userParText("Your notes 123."))
+		userBot4Prompt(ctx, t, session, "Which notes are for the studio?")
+		sheet := &open10Picker{}
+		screen := openOpen6Screen(t, "phone", stack.phone, sheet)
+		screen.agent = opened
+		if view := screen.open(ctx, t, address, ""); view.Text != open10Text || !view.CanExport {
+			t.Fatalf("the phone opened %+v", view)
+		}
+		qualification.at(t, stack.world, open10BeforeShare)
+		// a sheet she closes sends nothing, so the vault's first entry is the next one's
+		screen.view.Export(true)
+		screen.await(ctx, t, "the end of the closed sheet", func(view *open6View) bool { return !view.Busy })
+		sheet.pick("share", "Mail", "")
+		screen.view.Export(true)
+		screen.settle(ctx, t, "Share")
+		sheet.check(t, "123.md", open10Text, "share", "share")
+		run := session.Run().Id()
+		record.next(ctx, t, "the phone's Share", &open10Copy{run: &run, destination: open10ToSheet, target: "Mail", path: open6Path, version: version, text: open10Text})
+		lines.await(ctx, t, session, "Shared notes/123.md")
+		screen.leave(ctx, t)
+		session.Close()
+
+		// 2: on the laptop's app she saves a copy to a folder she picks
+		defer stack.harness.Subscribe(lines.take)()
+		agent := stack.agent(ctx, t, open10Agent, sidecar.HarnessToolEvsRead)
+		laptop := &open6Files{device: "laptop", app: stack.desk}
+		studio := filepath.Join(t.TempDir(), "Studio")
+		if err := os.Mkdir(studio, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		panel := &open10Picker{}
+		panel.pick("folder", "Studio", studio)
+		stack.desk.SetFileHost(panel)
+		editor := laptop.open(t, sidecar.FileOpenArgs{Path: address, AgentId: agent.Id().String()})
+		if editor.State != sidecar.HarnessFileOpened || editor.Text != open10Text {
+			t.Fatalf("the laptop opened %+v", editor)
+		}
+		qualification.at(t, stack.world, open10BeforeExport)
+		if picked := laptop.export(t, editor.SessionId, "export"); picked.Kind != "folder" || picked.Target != "Studio" {
+			t.Errorf("Export answered %+v", picked)
+		}
+		panel.check(t, "123.md", open10Text, "export")
+		open10Want(t, "after Export", filepath.Join(studio, "123.md"), open10Text)
+		run = agent.Run().Id()
+		record.next(ctx, t, "the app's Export", &open10Copy{run: &run, destination: open10ToFolder, target: "Studio", path: open6Path, version: version, text: open10Text})
+		lines.await(ctx, t, agent, "Exported notes/123.md")
+		laptop.leave(t, editor.SessionId)
+
+		// an agent asked to do the same has no such act
+		const send = "Send my notes to Mail yourself."
+		refused := ""
+		stack.model.onText(send, userParCalls("", &computetest.ScriptedToolCall{Id: "send-notes", Name: "files_export", Arguments: `{"action":"share"}`}))
+		stack.model.onResult("send-notes", func(result string) *computetest.ScriptedTurn {
+			refused = result
+			return userParText("Only you can share a file.")
+		})
+		stack.prompt(ctx, t, agent, send)
+		userProgramIdle(ctx, t, agent)
+		if !strings.Contains(refused, "That tool is unavailable.") || strings.Contains(refused, "export") || strings.Contains(refused, "share") {
+			t.Errorf("the agent's own export answered %q", refused)
+		}
+		for _, tool := range stack.model.requestsOf(agent.Id().String())[0].Tools {
+			if strings.Contains(tool.Name, "export") || strings.Contains(tool.Name, "share") || strings.HasPrefix(tool.Name, "files") {
+				t.Errorf("the agent was offered %s", tool.Name)
+			}
+		}
+
+		// 4: the console asks where to, offers the folder it stands in, and asks before it writes over a file
+		qualification.at(t, stack.world, open10BeforeConsole)
+		console := stack.openConsole(ctx, t, open10Console)
+		consoleAgent := stack.consoleAgent(ctx, t, open10Console)
+		run = consoleAgent.Run().Id()
+		home, err := filepath.EvalSymlinks(stack.terminal.home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		offered := filepath.Join(home, "123.md")
+		// Ctrl-E, up to its question
+		ask := func() {
+			t.Helper()
+			console.press(t, open6Export)
+			frame := console.awaitPainted(ctx, t, "the question where to export", open6Holds(open10ExportsWarn+"\r\nExport to ["))
+			if strings.Contains(frame, "Share") {
+				t.Errorf("the console offers Share:\n%q", frame)
+			}
+		}
+		back := func() {
+			t.Helper()
+			console.awaitPainted(ctx, t, "the editor after Export", func(frame string) bool {
+				return strings.Contains(frame, open6Hint) && !strings.Contains(frame, "Export to [")
+			})
+		}
+		exported := func(what, path, folder, text string, version uint64) {
+			t.Helper()
+			record.next(ctx, t, what, &open10Copy{run: &run, destination: open10ToFolder, target: folder, path: path, version: version, text: text})
+		}
+		if frame := console.editor(ctx, t, open6Path, open6Rows(1, "# Budget", "Three desks for the new studio.")); strings.Contains(frame, "Share") {
+			t.Errorf("the console's editor offers Share:\n%q", frame)
+		}
+		ask()
+		console.awaitPainted(ctx, t, "the folder and name it offers", open6Holds("Export to ["+offered+"] "))
+		console.press(t, userPar12Enter)
+		exported("the console's Export", open6Path, filepath.Base(home), open10Text, version)
+		open10Want(t, "after Ctrl-E", offered, open10Text)
+		back()
+		const own = "Dana's own copy.\n"
+		if err := os.WriteFile(offered, []byte(own), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		replace := open6Holds("Replace " + offered + "? [y/N] ")
+		ask()
+		console.press(t, userPar12Enter)
+		console.awaitPainted(ctx, t, "the question before it replaces", replace)
+		console.press(t, userPar12Enter)
+		back()
+		open10Want(t, "after a declined Replace", offered, own)
+		ask()
+		console.press(t, userPar12Enter)
+		console.awaitPainted(ctx, t, "the question again", replace)
+		console.press(t, "y"+userPar12Enter)
+		exported("the console's Export over a file", open6Path, filepath.Base(home), open10Text, version)
+		open10Want(t, "after an agreed Replace", offered, open10Text)
+		back()
+		ask()
+		console.press(t, filepath.Join(studio, "typed.md")+userPar12Enter)
+		exported("the console's Export to a typed path", open6Path, "Studio", open10Text, version)
+		open10Want(t, "after a typed path", filepath.Join(studio, "typed.md"), open10Text)
+		back()
+		console.press(t, userPar12Escape)
+		console.awaitPrompt(ctx, t, "")
+		lines.await(ctx, t, consoleAgent, "Exported notes/123.md")
+
+		// also: 10 MiB, which the editor only shows
+		const readOnly = "Read only: past 4 MiB"
+		log := strings.Repeat(open10LogLine, 10*1024*1024/len(open10LogLine)+1)
+		logVersion := notes.write(ctx, t, open10LogPath, log)
+		editor = laptop.open(t, sidecar.FileOpenArgs{Path: notes.address(open10LogPath)})
+		if editor.State != sidecar.HarnessFileOpened || editor.ReadOnly != readOnly || editor.Text != log {
+			t.Fatalf("the laptop opened the large file as %s, %q, with %d bytes", editor.State, editor.ReadOnly, len(editor.Text))
+		}
+		laptop.export(t, editor.SessionId, "export")
+		panel.check(t, "measures.txt", log, "export")
+		open10Want(t, "after Export", filepath.Join(studio, "measures.txt"), log)
+		record.next(ctx, t, "the app's Export of a large file", &open10Copy{destination: open10ToFolder, target: "Studio", path: open10LogPath, version: logVersion, text: log})
+		laptop.leave(t, editor.SessionId)
+		console.card(ctx, t, open10LogPath, readOnly)
+		console.press(t, userPar12Enter)
+		console.awaitPainted(ctx, t, "the large file", open6Holds(readOnly, "1 "+strings.TrimSpace(open10LogLine), open6Hint))
+		ask()
+		console.press(t, filepath.Join(studio, "typed.txt")+userPar12Enter)
+		exported("the console's Export of a large file", open10LogPath, "Studio", log, logVersion)
+		open10Want(t, "after Ctrl-E on the large file", filepath.Join(studio, "typed.txt"), log)
+		back()
+		console.press(t, userPar12Escape)
+		console.awaitPrompt(ctx, t, "")
+		console.leave(ctx, t)
+
+		notes.want(ctx, t, "at the end", open6Path, version, open10Text)
+		laptop.awaitWork(ctx, t, stack, 0)
+		stack.closeAgents()
+		private := []string{"Three desks for the new studio.", "Two rooms on the north side.", strings.TrimSpace(open10LogLine)}
+		record.end(ctx, t, private...)
+		checkUserParPrivacy(t, stack.privacy, private)
+		qualification.report(t)
+	})
+}
+
+// OPEN-10, step 3: on ur.io the browser's own sheet opens, or the file downloads.
+func TestE2eUserOpen10Site(t *testing.T) {
+	t.Skip("ur.io has no file editor to share or export from: sdk/js/sidecarworker answers read_view and no files operation, " +
+		"the sdk's Files is built without js, and no page of ur.io calls navigator.share or offers a file as a download")
 }

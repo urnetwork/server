@@ -30,7 +30,7 @@ const userDocRecorded = "/recorded"
 
 // A computer whose recorded harnesses run on it: this test binary, lent to it under each one's name. Sam has an account
 // there too.
-func (self *userOffWorld) NewRecorded(ctx context.Context, t testing.TB, name string, harnesses ...string) *userOffComputer {
+func (self *userDocWorld) NewRecorded(ctx context.Context, t testing.TB, name string, harnesses ...string) *userOffComputer {
 	t.Helper()
 	executable, err := os.Executable()
 	if err != nil {
@@ -172,6 +172,9 @@ func (self *userOffComputer) AllowUr(t testing.TB) int {
 
 const userDocRule = "mcp__ur__evs_repos"
 
+// The prompt of a session whose hooks nobody trusted.
+const userDocUntold = "a prompt no hook told"
+
 // As much of the daemon's own log as a failure shows.
 const userDocLogTail = 4096
 
@@ -206,7 +209,7 @@ func (self *userOffComputer) AwaitToolsSeen(ctx context.Context, t testing.TB, h
 		}
 		return nil
 	}); err != nil {
-		words, _ := self.ReadFile("/run/user/1000/units/ur@default.service.log")
+		words, _ := self.ReadFile(userDocUnits + "/ur@default.service.log")
 		t.Fatalf("%s: the record of the %s session: %v\nits daemon says\n%s", self.Name, harness, err, words[max(0, len(words)-userDocLogTail):])
 	}
 }
@@ -220,11 +223,12 @@ const (
 // rule of Dana's allows ur's tools. One approval writes ur's own entries and the skill back as ur install does; the rule
 // is hers, and taints Claude Code's runs until she takes it out.
 func TestE2eUserInst22(t *testing.T) {
-	runUserDoc(t, &userDocCase{Name: "INST-22", Host: 122, Variants: []string{"default"}, Act: func(ctx context.Context, t testing.TB, world *userOffWorld, privacy *userVariantPrivacy) {
+	unshown := map[string]string{userDocUntold: "no hook told ur of it, so the record has the session's call and not its prompt"}
+	runUserDoc(t, &userDocCase{Name: "INST-22", Host: 122, Variants: []string{"default"}, Unshown: unshown, Act: func(ctx context.Context, t testing.TB, world *userDocWorld, privacy *userVariantPrivacy) {
 		on := world.NewRecorded(ctx, t, "laptop", "claude", "codex")
 		world.Enroll(ctx, t, on, "claude", "codex")
 		record := world.Record(ctx, t, on)
-		address := on.PushRepo(ctx, t, "notes", "plan.txt", privacy.Canary("a file of the repo")+"\n")
+		address := world.Push(ctx, t, on, privacy.Canary("a file of the repo")+"\n")
 		healthy, seals := userDocHarnessFiles(t, on), userDocSeals(t, on)
 		requireUserDocFails(t, on, on.DoctorIdle(ctx, t, 0))
 
@@ -269,12 +273,16 @@ func TestE2eUserInst22(t *testing.T) {
 		requireUserDocFails(t, on, on.DoctorIdle(ctx, t, 1), rule)
 
 		// Also: a Codex session whose hooks nobody trusted yet calls ur's tools, and doctor says where to trust them.
-		silent := userDocScript(privacy, "a prompt no hook told")
+		silent := userDocScript(privacy, userDocUntold)
 		silent.Tool = "evs_write"
-		silent.Args = map[string]any{"repo": path.Base(strings.Replace(address, "id:", "", 1)), "path": "from-codex.md", "content": privacy.Canary("what Codex wrote"), "base_version": 0}
+		written := privacy.Canary("what Codex wrote")
+		silent.Args = map[string]any{"repo": path.Base(strings.Replace(address, "id:", "", 1)), "path": "from-codex.md", "content": written, "base_version": 0}
 		if report := on.Session(ctx, t, "codex", silent); len(report.Hooks) != 0 || len(report.Skipped) == 0 {
 			t.Errorf("an untrusted Codex ran hooks: %+v", report)
 		}
+		world.Wrote(t, on, address, "from-codex.md", written)
+		// a session no hook named is one run all the same, by its one call
+		world.closing.Effects().Did(inst7RunEffect, "ur/"+silent.Tool)
 		// a run no hook ends is over when the daemon stops
 		on.Do(ctx, t, 0, "systemctl", "--user", "restart", "ur@default.service")
 		on.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
@@ -285,12 +293,14 @@ func TestE2eUserInst22(t *testing.T) {
 		on.Session(ctx, t, "codex", &inst1Script{Trust: true})
 		script := userDocScript(privacy, "a prompt to Codex")
 		on.Session(ctx, t, "codex", script)
+		world.Ran(script)
 		if run := record.AwaitRun(ctx, t, "codex", script); slices.Contains(run.Gaps, inst1GapConfigChanged) {
 			t.Errorf("the restored Codex's run is tainted: %+v", run)
 		}
 		requireUserDocFails(t, on, on.DoctorIdle(ctx, t, 1), rule)
 		script = userDocScript(privacy, "a prompt to Claude Code")
 		on.Session(ctx, t, "claude", script)
+		world.Ran(script)
 		if run := record.AwaitRun(ctx, t, "claude", script); !slices.Contains(run.Gaps, inst1GapConfigChanged) {
 			t.Errorf("Claude Code's run under Dana's rule is not tainted: %+v", run)
 		}
@@ -303,6 +313,7 @@ func TestE2eUserInst22(t *testing.T) {
 		}
 		script = userDocScript(privacy, "a later prompt to Claude Code")
 		on.Session(ctx, t, "claude", script)
+		world.Ran(script)
 		if run := record.AwaitRun(ctx, t, "claude", script); slices.Contains(run.Gaps, inst1GapConfigChanged) {
 			t.Errorf("Claude Code's run without the rule is tainted: %+v", run)
 		}
@@ -312,9 +323,11 @@ func TestE2eUserInst22(t *testing.T) {
 // INST-22's Team: acme begins to require fail-closed hooks after Sam set Codex up on his desktop. ur doctor fails the
 // fail-open entries and, with the daemon up, writes the fail-closed form ur install would.
 func TestE2eUserInst22Team(t *testing.T) {
-	runUserDoc(t, &userDocCase{Name: "INST-22-team", Host: 132, Variants: []string{"default"}, Act: func(ctx context.Context, t testing.TB, world *userOffWorld, privacy *userVariantPrivacy) {
+	const prompt = "a prompt under acme's rule"
+	unshown := map[string]string{prompt: "it is in Sam's own vault, which he has no second device to read with"}
+	runUserDoc(t, &userDocCase{Name: "INST-22-team", Host: 132, Variants: []string{"default"}, Unshown: unshown, Act: func(ctx context.Context, t testing.TB, world *userDocWorld, privacy *userVariantPrivacy) {
 		team, sam, ben, side := inst9Acme(ctx, t, &inst7World{userVariantWorld: world.userVariantWorld})
-		acme := &userOffWorld{userVariantWorld: side, kit: world.kit, release: world.release, t: world.t}
+		acme := &userDocWorld{userOffWorld: &userOffWorld{userVariantWorld: side, kit: world.kit, release: world.release, t: world.t}, closing: world.closing}
 		on := acme.NewRecorded(ctx, t, "desktop", "codex")
 		on.SignIn(ctx, t)
 		bens := *side
@@ -324,6 +337,20 @@ func TestE2eUserInst22Team(t *testing.T) {
 			IdentityAlg: model.SidecarIdentityAlgDouble, MemberId: sam.MemberId.Bytes(),
 		})
 		on.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+		names := map[sidecar.Id]string{ben.app.Core().Identity().SidecarId: "Ben's phone", on.Binding.SidecarId: "Sam's desktop"}
+		for _, member := range team.Members() {
+			for _, device := range member.Devices() {
+				names[device.Sidecar().Identity().SidecarId] = map[bool]string{true: "acme's first device", false: "Ben's computer"}[member == team.Owner]
+			}
+		}
+		world.others = append(world.others, &caseNetwork{network: side.Network, client: ben.app.Core().ConfigFollower().Client(), deviceNames: names,
+			// acme's settings are a file its first device writes, sealed, so the case knows no size of it
+			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
+			statements: []string{
+				"repo_create(directory) by acme's first device", "member_admit by acme's first device", "sidecar_admit by acme's first device",
+				"admin_set by acme's first device", "sidecar_admit by Ben's computer", "member_admit by acme's first device", "sidecar_admit by Ben's phone",
+			}})
+		userDocListed(ctx, t, world.closing, "Ben's phone", ben.app, on.Binding.SidecarId)
 		on.Do(ctx, t, 0, "ur", "install", "--yes", "codex")
 		requireUserDocFails(t, on, on.DoctorIdle(ctx, t, 0))
 		hooks := on.Home() + "/.codex/hooks.json"
@@ -364,7 +391,7 @@ func TestE2eUserInst22Team(t *testing.T) {
 		}
 		// the hooks run with the daemon up, and stop the session without it
 		on.Session(ctx, t, "codex", &inst1Script{Trust: true})
-		on.Session(ctx, t, "codex", userDocScript(privacy, "a prompt under acme's rule"))
+		on.Session(ctx, t, "codex", userDocScript(privacy, prompt))
 	}})
 }
 
@@ -372,7 +399,7 @@ func TestE2eUserInst22Team(t *testing.T) {
 // --yes mends Codex's entries, and the exit status says whether anything is still wrong, which a note never does.
 func TestE2eUserInst25(t *testing.T) {
 	stamp := &computetest.FakeReleaseUrArgs{Harnesses: []string{"claude", "codex", "grok", "gemini"}}
-	runUserDoc(t, &userDocCase{Name: "INST-25", Host: 125, Variants: []string{"default"}, Stamp: stamp, Act: func(ctx context.Context, t testing.TB, world *userOffWorld, _ *userVariantPrivacy) {
+	runUserDoc(t, &userDocCase{Name: "INST-25", Host: 125, Variants: []string{"default"}, Stamp: stamp, Act: func(ctx context.Context, t testing.TB, world *userDocWorld, _ *userVariantPrivacy) {
 		on := world.SetUp(ctx, t, "build machine", computetest.FakeInstallByScript, "claude", "codex")
 		if err := on.Harness.Install(&computetest.FakeHomeHarness{Name: "gemini", Form: computetest.FakeHomeNpm, Version: "0.9.0", Configured: true}); err != nil {
 			t.Fatal(err)
@@ -385,6 +412,7 @@ func TestE2eUserInst25(t *testing.T) {
 		report := func(exit int, args ...string) string {
 			screen := on.Do(ctx, t, exit, append([]string{"ur", "doctor"}, args...)...)
 			t.Logf("ur doctor %q: exit %d\n%s", args, exit, screen)
+			userDocShowed(on, userDocScreen, screen)
 			return screen
 		}
 		var dry, silent string
