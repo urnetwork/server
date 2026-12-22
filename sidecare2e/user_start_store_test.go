@@ -178,8 +178,7 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 		// its name on both devices, and its private name on the laptop
 		world.NameDevice(ctx, t, laptop.Binding.SidecarId, "dana-laptop")
 		requireUserStart2Name(ctx, t, world, laptop, "dana-laptop")
-		t.Log("not run: the phone resolves dana-laptop's private name, since its VPN component's forwarder is handed no name zone " +
-			"(sdk/device_sidecar_forward.go) and its setup message carries no label")
+		requireUserStart2PhoneName(ctx, t, world, laptop, "dana-laptop", echo)
 
 		// the second machine still has nothing, and the services hold no log, content or key of this network
 		requireUserStart2Nothing(ctx, t, world, second, repoId)
@@ -211,7 +210,7 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 				{repo: files.Repo(sidecar.Id(journey.repoId.Bytes())), path: userStart2NewPath, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(note)}}},
 			},
 			statements: []string{"indexer_set by nas", "sidecar_admit by nas", "repo_create by phone", "sidecar_admit by phone",
-				"key_register by laptop", "key_revoke by laptop", "repo_create by laptop"},
+				"key_register by laptop", "key_revoke by laptop", "repo_create by laptop", "bridge_address by laptop", "bridge_map by laptop"},
 		})
 		closing.finish(ctx, t)
 		run.Complete()
