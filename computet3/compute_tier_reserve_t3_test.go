@@ -191,7 +191,8 @@ func TestTierRenewalWithNoMonthToReserveIsAllCredit(t *testing.T) {
 }
 
 // A month its person starts in the middle of the tier's period runs its own 30 days, then only to the tier's end, where
-// the renewal's grant takes it over. The grant counts, so nobody is asked to add credit for it.
+// the renewal's grant takes it over. The grant counts, so nobody is asked to add credit for it, unless the tier is set to
+// cancel at its period's end.
 func TestMailEnclavesMonthJoinsTheTiersPeriod(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
@@ -242,6 +243,23 @@ func TestMailEnclavesMonthJoinsTheTiersPeriod(t *testing.T) {
 		network.checkOpen(network.interval(*person.PeriodEnd), tierEnd, model.ComputeReserveSourceBalanceRenewal)
 		// the next month needs $4.32 or more, which the balance lacks and the tier's grant brings
 		unasked("a month the tier's grant covers")
+		// set to cancel at its period's end, the tier brings no grant, so the person is told; kept after all, it does
+		changed := func(state model.ComputeTierState) {
+			t.Helper()
+			if err := controller.ComputeMonthlyStateChanged(network.env, t3.ctx, network.settings, network.subscriptionId(), state); err != nil {
+				t.Fatal(err)
+			}
+		}
+		changed(model.ComputeTierStateEnding)
+		if result := run(); result.WarnedCount != 1 {
+			t.Fatalf("no warning for a month no grant covers: %+v", result)
+		}
+		if balance, err := controller.ComputeBalanceOf(network.env, t3.ctx, network.settings, network.networkId); err != nil || len(balance.MonthsDue) != 1 {
+			t.Fatalf("the balance asks for no month a cancelled tier leaves: %+v, %v", balance, err)
+		}
+		network.checkOpen(network.interval(*person.PeriodEnd), tierEnd, model.ComputeReserveSourceBalanceRenewal)
+		changed(model.ComputeTierStateActive)
+		unasked("a month the kept tier's grant covers")
 
 		network.clock.AdvanceTo(tierEnd.Add(time.Minute))
 		next := tierEnd.AddDate(0, 0, 31)
