@@ -145,6 +145,13 @@ func (self *safeTracker) ServeHTTP(writer http.ResponseWriter, request *http.Req
 	json.NewEncoder(writer).Encode(map[string]any{"id": len(self.writes)})
 }
 
+// Changes the text of the issue every later read answers.
+func (self *safeTracker) setIssue(text string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.issue = text
+}
+
 // The writes the tracker took, in order.
 func (self *safeTracker) taken() []*safeTrackerWrite {
 	self.stateLock.Lock()

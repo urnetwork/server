@@ -457,6 +457,10 @@ func (self *tmplWorld) roomOffUntil(ctx context.Context, t testing.TB, at time.T
 	if err := self.room.device.Restart(ctx); err != nil {
 		t.Fatalf("start the enclave again: %v", err)
 	}
+	// a restarted device makes its evs client at the first call, and its record binds to that one
+	if _, err := self.room.device.EvsClient(); err != nil {
+		t.Fatalf("reach evs from the enclave again: %v", err)
+	}
 	if _, err := worldKeysAwaitGeneration(ctx, self.room.device, self.vault, 1, defaultWorldKeysSettings()); err != nil {
 		t.Fatalf("read the sponsor's vault again: %v", err)
 	}

@@ -225,7 +225,7 @@ func runUserStoreRetention(t *testing.T, withMcpPreview bool, qualification *use
 		qualification.read(ctx, t, world, store4AfterCancellation, peerRepo, retained[len(retained)-1], cancelledRead)
 		// A writer advances an unrelated path during the pending drop.
 		outside := userStoreRetentionWrite(ctx, t, ownerRepo, "live/update.bin", 40, 128*1024)
-		userStoreRetentionCollect(ctx, t, world, network, worker, budget, repoId, clusterId, collectId, cutoff, segments)
+		userStoreRetentionCollect(ctx, t, world, network, worker, budget, repoId, clusterId, collectId, cutoff, segments, nil)
 		if err := world.Restart(WorldBlockEvs); err != nil {
 			t.Fatalf("reopen EVS on the collected history: %v", err)
 		}
@@ -632,7 +632,16 @@ func (userStoreRetentionVerifier) Verify(ctx context.Context, request *evsservic
 		LateMarks: lateMarks, Cancelled: result.Cancelled, Locked: result.Locked, ScanByteCount: result.ScanByteCount}, nil
 }
 
-func userStoreRetentionCollect(parent context.Context, t testing.TB, world *World, network *WorldNetwork, worker *evsConcurrencyWorker, budget sidecar.WriteBudget, repoId sidecar.Id, clusterId string, dropId sidecar.Id, cutoff time.Time, archived map[string]int64) {
+// The hold the retention job meets: how it is placed, what ends it, which may run twice, and what a case looks at while
+// the job defers to it, nil for nothing.
+type userStoreRetentionHold struct {
+	place func(ctx context.Context) (release func(ctx context.Context) error, err error)
+	held  func(ctx context.Context)
+}
+
+// Runs the repo's retention job over the drop's clock: it waits for the window, defers to a hold and collects the
+// drop's segments once the hold ended. Without a hold of the caller's it places one of the harness's own.
+func userStoreRetentionCollect(parent context.Context, t testing.TB, world *World, network *WorldNetwork, worker *evsConcurrencyWorker, budget sidecar.WriteBudget, repoId sidecar.Id, clusterId string, dropId sidecar.Id, cutoff time.Time, archived map[string]int64, hold *userStoreRetentionHold) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 	defer cancel()
@@ -678,14 +687,23 @@ func userStoreRetentionCollect(parent context.Context, t testing.TB, world *Worl
 		t.Fatalf("the evacuation moved no aged activity batch: %+v", result)
 	}
 	t.Log("evacuated the aged activity batches before the pending drop's cutoff")
-	hold, err := placeEvsConcurrencyHold(ctx, world, network.NetworkId, []sidecar.Id{repoId}, 14*24*time.Hour)
+	if hold == nil {
+		hold = &userStoreRetentionHold{place: func(ctx context.Context) (func(context.Context) error, error) {
+			placed, err := placeEvsConcurrencyHold(ctx, world, network.NetworkId, []sidecar.Id{repoId}, 14*24*time.Hour)
+			if err != nil {
+				return nil, err
+			}
+			return placed.release, nil
+		}}
+	}
+	release, err := hold.place(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
 		defer cancel()
-		if err := hold.release(cleanup); err != nil {
+		if err := release(cleanup); err != nil {
 			t.Errorf("release the fixture's hold: %v", err)
 		}
 	}()
@@ -753,7 +771,10 @@ func userStoreRetentionCollect(parent context.Context, t testing.TB, world *Worl
 			t.Fatal("the collection job removed archived bytes while the hold stood")
 		}
 	}
-	if err := hold.release(ctx); err != nil {
+	if hold.held != nil {
+		hold.held(ctx)
+	}
+	if err := release(ctx); err != nil {
 		t.Fatal(err)
 	}
 	collected := due(held.Next.Add(time.Second))
