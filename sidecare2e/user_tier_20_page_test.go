@@ -1,4 +1,4 @@
-//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // TIER-20's words that only ur.io/products has: the price list's raw columns,
 // the local row's contexts and the comparison card with its footnote.

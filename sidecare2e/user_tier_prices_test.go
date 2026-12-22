@@ -1,4 +1,4 @@
-//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // TIER-20's world: a stand-in for Chutes that lists the design's 16 private
 // models of 2026-12-16, Cathedral's own adapter with its guide's rooms, the

@@ -1,4 +1,4 @@
-//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // ur.io/products in a headless Chromium, for TIER-18 and TIER-20: the site as
 // `vite build` leaves it, whose live read of the plans and prices reaches the

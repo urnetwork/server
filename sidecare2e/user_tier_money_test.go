@@ -1,4 +1,4 @@
-//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // The money world of TIER-16, TIER-17, TIER-19 and TIER-20: the compute block
 // and the API's compute mounts behind the SDK's TLS ingress, Stripe's private
