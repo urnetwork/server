@@ -79,6 +79,8 @@ type userMail8Team struct {
 	// Ana's own mailbox.
 	mailboxId sidecar.Id
 	subjects  []string
+	// each letter as its sender wrote it, which every try sends alike
+	written map[*bwDelivery][]byte
 }
 
 func runUserMail8(t *testing.T) {
@@ -96,7 +98,7 @@ func runUserMail8(t *testing.T) {
 					settings.Tls.SelfSignedLifetime = front.CertificateLifetime
 				},
 			},
-			front: front, internet: newUserMail8Internet(),
+			front: front, internet: newUserMail8Internet(), written: map[*bwDelivery][]byte{},
 		}
 		self.settings.Configure = append(self.settings.Configure, closing.join, bwZones(userMail8Direct, userMail8Strict), func(settings *WorldSettings) {
 			settings.DirectMxDial = self.internet.Dial
@@ -378,9 +380,13 @@ func (self *userMail8Team) dial(ctx context.Context, found *WorldMailDns, addres
 // that did, or why none did, which leaves the letter in the queue.
 func (self *userMail8Team) send(ctx context.Context, t testing.TB, domain string, delivery *bwDelivery) (netip.Addr, error) {
 	t.Helper()
-	message, err := delivery.Message.Bytes(ctx)
-	if err != nil {
-		t.Fatalf("write %q: %v", delivery.Message.Subject, err)
+	message := self.written[delivery]
+	if message == nil {
+		var err error
+		if message, err = delivery.Message.Bytes(ctx); err != nil {
+			t.Fatalf("write %q: %v", delivery.Message.Subject, err)
+		}
+		self.written[delivery] = message
 	}
 	found := self.lookUp(ctx, t, domain)
 	errs := []error{}
@@ -453,9 +459,13 @@ func (self *userMail8Team) nameServers(ctx context.Context, t testing.TB) {
 	})
 	self.awaitMxAddresses(ctx, t, self.front.Addresses...)
 	self.requireNoRoute(ctx, t)
-	if words, err := self.Laptop.run(ctx, "mail", "status"); err != nil || !strings.Contains(words, "direct MX") {
-		t.Errorf("ur mail status does not say the MX is the Team's own: %v\n%s", err, words)
-	}
+	awaitBw(ctx, t, self.settings.Mail.Timeout, "ur mail status on Ana's laptop to name the direct MX", func() error {
+		words, err := self.Laptop.run(ctx, "mail", "status")
+		if err == nil && !strings.Contains(words, "direct MX") {
+			err = errors.New("it says " + words)
+		}
+		return err
+	})
 	self.publishDomain(ctx, t, userMail8Direct, "mx."+userMail8Direct, self.front.Addresses...)
 	self.awaitTaken(ctx, t, userMail8Direct, self.address(userMail8Direct))
 }
@@ -511,15 +521,21 @@ func (self *userMail8Team) awaitMxAddresses(ctx context.Context, t testing.TB, a
 	}
 }
 
-// Holds the routers to knowing no way to the Team: its own name is gone from them and its server's name never was there.
+// Waits until the routers know no way to the Team: its own name goes from them once a server of its counts, and its
+// servers' name never was there.
 func (self *userMail8Team) requireNoRoute(ctx context.Context, t testing.TB) {
 	t.Helper()
 	root := self.World.HostsSettings().DnsRoot
-	for _, host := range []string{self.Dns.MxHost, "mx." + userMail8Direct} {
-		if route, err := model.GetMailRoute(ctx, model.MailRouteName(root, host)); err != nil || route != nil {
-			t.Errorf("the routers route %s: %+v, %v", host, route, err)
-		}
+	if route, err := model.GetMailRoute(ctx, model.MailRouteName(root, "mx."+userMail8Direct)); err != nil || route != nil {
+		t.Errorf("the routers route mx.%s: %+v, %v", userMail8Direct, route, err)
 	}
+	awaitBw(ctx, t, self.settings.Mail.Timeout, "the end of the routers' way to "+self.Dns.MxHost, func() error {
+		route, err := model.GetMailRoute(ctx, model.MailRouteName(root, self.Dns.MxHost))
+		if err == nil && route != nil {
+			err = errors.New("they still have it")
+		}
+		return err
+	})
 }
 
 // Mail for Ana's domain goes to her first server and to no edge.
