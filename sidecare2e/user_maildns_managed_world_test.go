@@ -599,6 +599,7 @@ func (self *maildnsManaged) elapse(ctx context.Context, t testing.TB, duration t
 		for table, columns := range map[string][]string{
 			"network_domain":       {"verify_time", "dmarc_since", "mail_poll_until", "mail_delegation_time"},
 			"network_dns_zone":     {"mail_records_due", "mail_records_request", "mail_records_backfilled", "mail_policy_change"},
+			"network_dns_record":   {"create_time"},
 			"mail_dns_check":       {"first_fail_time", "last_check_time", "last_pass_time", "fixed_time", "grace_until", "depart_time", "repair_pass"},
 			"mail_dns_observation": {"checked_at"},
 			"smtp_dmarc_daily":     {"arrival_time"},
