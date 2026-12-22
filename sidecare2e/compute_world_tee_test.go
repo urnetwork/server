@@ -1,0 +1,315 @@
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// CTEST-M15-01's world: the direct world with a TEE provider beside the direct one. The device's TEE path, evidence
+// tunnel, verifier and nonce record, and the broker's TEE routes, tunnel, collateral cache, holds and settlement, are
+// the product's own. Outside URnetwork stand FakeTeeEvidence (the CPU vendors and NRAS), FakeTeeService (Chutes, and a
+// second TEE provider the policy pins but the broker of this pin does not admit) and FakeTeeAuthority (what a deployment
+// supplies at the provider's gate).
+//
+// The callers reach the broker through a TLS front of its own, since an evidence tunnel upgrades its connection. The
+// front is where FakeBrokerFaults makes the broker lie; it is honest until a test sets a fault.
+
+package sidecare2e
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/url"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
+	computemodel "github.com/urnetwork/sidecar/model"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+// What a case may change of the world before it starts.
+type teeComputeWorldSettings struct {
+	// The instances Chutes lists for the world's model. None names a GPU: this pin's verifier passes no profile that
+	// does (QD-2142).
+	Instances []*computetest.FakeTeeInstanceArgs
+	// Its window, and its prices at the provider and in the catalog alike.
+	ContextWindow                 int64
+	MaxOutput                     int64
+	InputMicroUsdPerMillion       int64
+	OutputMicroUsdPerMillion      int64
+	CachedInputMicroUsdPerMillion int64
+	// URnetwork's prepaid balance at the provider.
+	AccountMicroUsd int64
+	// Each network's paid balance.
+	FundingNanoUsd int64
+	// Nil takes the stand-in's own.
+	Service *computetest.FakeTeeServiceSettings
+	Timeout time.Duration
+}
+
+func defaultTeeComputeWorldSettings() *teeComputeWorldSettings {
+	return &teeComputeWorldSettings{
+		Instances:     []*computetest.FakeTeeInstanceArgs{{Region: "Finland"}, {LoadHintMilli: 250}, {}},
+		ContextWindow: 16384, MaxOutput: 1024,
+		InputMicroUsdPerMillion: 1_000_000, OutputMicroUsdPerMillion: 2_000_000, CachedInputMicroUsdPerMillion: 100_000,
+		AccountMicroUsd: 10_000_000, FundingNanoUsd: 10_000_000_000,
+		Timeout: 5 * time.Minute,
+	}
+}
+
+const (
+	teeWorldModelPart = "sealed-model"
+	teeWorldModel     = "chutes-" + teeWorldModelPart + "-off"
+	teeWorldModelId   = "11111111-2222-4333-8444-555555555555"
+	teeWorldSecondId  = "66666666-7777-4888-8999-aaaaaaaaaaaa"
+	teeWorldAccountId = "fixture-tee-account"
+	teeWorldUnitId    = "fixture-micro-usd"
+)
+
+// The world and its TEE stand-ins.
+type teeComputeWorld struct {
+	*directComputeWorld
+	ledgerWorld *computeLedgerWorld
+	teeSettings *teeComputeWorldSettings
+	evidence    *computetest.FakeTeeEvidence
+	chutes      *computetest.FakeTeeService
+	second      *computetest.FakeTeeService
+	net         *computetest.FakeEvidenceNet
+	authority   *computetest.FakeTeeAuthority
+	faults      *computetest.FakeBrokerFaults
+	front       *computetest.FakeBrokerFront
+	// the signed policy as the broker verified it, which every broker run reads
+	verified atomic.Pointer[sidecar.ComputePolicy]
+}
+
+// Starts the stand-ins, then the direct world with them.
+func newTeeComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedgerWorld, settings *teeComputeWorldSettings) *teeComputeWorld {
+	t.Helper()
+	clock := &directFixtureClock{}
+	world := &teeComputeWorld{ledgerWorld: ledger, teeSettings: settings}
+	nras, err := url.Parse(sidecar.DefaultAttestSettings().NrasUrl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidenceSettings := computetest.DefaultFakeTeeEvidenceSettings()
+	// the broker's tunnel opens NRAS at its one fixed authority
+	evidenceSettings.NrasHost = nras.Hostname()
+	if world.evidence, err = computetest.NewFakeTeeEvidence(&computetest.FakeTeeEvidenceArgs{Seed: t.Name(), Clock: clock, Settings: evidenceSettings}); err != nil {
+		t.Fatal(err)
+	}
+	ledger.closes = append(ledger.closes, world.evidence.Close)
+	serve := func(kind computetest.FakeInferenceProviderKind, slug string, modelId string, instances []*computetest.FakeTeeInstanceArgs) (*computetest.FakeInferenceProvider, *computetest.FakeTeeService) {
+		provider, err := computetest.NewFakeInferenceProvider(&computetest.FakeInferenceProviderArgs{
+			Kind: kind, Seed: t.Name(), Clock: clock, Host: "api." + slug + ".example",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ledger.closes = append(ledger.closes, provider.Close)
+		service, err := provider.ServeTee(&computetest.FakeTeeServeArgs{
+			Settings: settings.Service, Tee: world.evidence, Slug: slug,
+			Models: []*computetest.FakeTeeModel{{
+				Model: &computetest.FakeInferenceModel{
+					ModelId: modelId, CanonicalModel: teeWorldModelPart, ContextWindow: settings.ContextWindow, MaxOutput: settings.MaxOutput,
+					InputMicroUsdPerMillion: settings.InputMicroUsdPerMillion, OutputMicroUsdPerMillion: settings.OutputMicroUsdPerMillion,
+					CachedInputMicroUsdPerMillion: settings.CachedInputMicroUsdPerMillion,
+				},
+				Instances: instances,
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return provider, service
+	}
+	first, chutes := serve(computetest.FakeInferenceProviderChutes, "chutes", teeWorldModelId, settings.Instances)
+	other, second := serve(computetest.FakeInferenceProviderTee, "ptest", teeWorldSecondId, []*computetest.FakeTeeInstanceArgs{{}, {}})
+	world.chutes, world.second = chutes, second
+	if world.authority, err = computetest.NewFakeTeeAuthority(&computetest.FakeTeeAuthorityArgs{
+		Service: chutes, AccountId: teeWorldAccountId, UnitId: teeWorldUnitId,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	world.directComputeWorld = newExtendedDirectComputeWorld(t, ctx, ledger, clock, &directComputeExtension{
+		settings: world.configureBroker,
+		policy: func(policy *sidecar.ComputePolicy) {
+			world.evidence.ApplyPolicy(policy)
+			world.evidence.ApplyGpuPolicy(policy)
+			chutes.ApplyPolicy(policy)
+			second.ApplyPolicy(policy)
+		},
+		models: func(ctx context.Context, direct *directComputeWorld) []*protocol.InferCatalogModel {
+			// the direct provider's hosts are known only now, before the first broker that reaches providers starts
+			world.net = computetest.NewFakeEvidenceNet(world.evidence, direct.provider, first, other)
+			return world.openProvider(ctx, direct)
+		},
+		deps: world.addBrokerDeps,
+		caller: func(args *sidecar.EnrolledDirectInferTestArgs) {
+			args.BrokerHttp = world.front.HttpClient()
+			args.Tee = &sidecar.EnrolledTeeInferTestArgs{EvidenceRoots: world.net.RootCAs(), Settings: world.evidence.AttestSettings()}
+		},
+	})
+	origin, err := url.Parse(ledger.origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if world.faults, err = computetest.NewFakeBrokerFaults(&computetest.FakeBrokerFaultsArgs{
+		Seed: t.Name(), PlainUrl: "https://" + chutes.PlainHost() + "/v1/chat/completions", PlainHttp: world.net.HttpClient(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if world.front, err = world.faults.Serve(origin.Hostname(), http.HandlerFunc(world.serveBlock)); err != nil {
+		t.Fatal(err)
+	}
+	ledger.closes = append(ledger.closes, world.front.Close)
+	return world
+}
+
+// The lb in front of the compute block, for a request that reached the front from the world's one client address.
+func (self *teeComputeWorld) serveBlock(writer http.ResponseWriter, request *http.Request) {
+	request.RemoteAddr = self.t3.Api().Settings().RemoteAddr
+	(&worldLb{block: self.Block(worldBlockComputeLedger)}).ServeHTTP(writer, request)
+}
+
+// Enables Chutes' adapter, and points the collateral cache at the stand-in vendors.
+func (self *teeComputeWorld) configureBroker(settings *computeservice.ComputeEngineSettings) {
+	settings.Providers.ProviderEnvironments[computeservice.ComputeProviderIdChutes] = []string{settings.Providers.Environment}
+	settings.Providers.Chutes = computeservice.DefaultComputeChutesProviderSettings()
+	settings.Providers.Chutes.UsdcFallback = true
+	settings.Providers.Chutes.Tee.InvocationIdHeader = self.chutes.Settings().InvocationIdHeader
+	settings.Collateral = computeservice.DefaultComputeCollateralSettings()
+	settings.Collateral.Attest = self.evidence.AttestSettings()
+}
+
+// Passes the provider's gate, reads URnetwork's balance there, and gives the model's catalog row.
+func (self *teeComputeWorld) openProvider(ctx context.Context, direct *directComputeWorld) []*protocol.InferCatalogModel {
+	t := direct.t
+	t.Helper()
+	verifier, err := direct.fakePolicy.Verifier(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified, err := verifier.Verify(direct.policy.Document, direct.policy.Signature, direct.clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.verified.Store(verified)
+	db, err := direct.env.Db()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate, _ := computeservice.ComputeProviderGateOf(computeservice.ComputeProviderIdChutes)
+	if _, err := computeservice.NewComputeProviderStore(db, direct.settings.Providers).RecordGate(ctx, computeservice.ComputeProviderIdChutes,
+		&computeservice.ComputeProviderGateResult{Gate: gate, Passed: true, By: "fixture operator", Evidence: "FakeTeeAuthority"}, direct.clock.Now()); err != nil {
+		t.Fatal(err)
+	}
+	self.readAccount(ctx, direct, self.teeSettings.AccountMicroUsd)
+	line := verified.Provider(self.chutes.Slug())
+	return []*protocol.InferCatalogModel{{
+		Provider: self.chutes.Slug(), Model: teeWorldModelPart, ProviderModelId: teeWorldModelId,
+		Kind: protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_TEE, Label: string(line.Label), ServingCodeUnmeasured: true,
+		Efforts: []string{"off"}, DefaultEffort: "off", Modalities: []string{"text"},
+		ContextWindow: self.teeSettings.ContextWindow, MaxOutput: self.teeSettings.MaxOutput,
+		InputNanoUsdPerMillion:       1000 * self.teeSettings.InputMicroUsdPerMillion,
+		OutputNanoUsdPerMillion:      1000 * self.teeSettings.OutputMicroUsdPerMillion,
+		CachedInputNanoUsdPerMillion: 1000 * self.teeSettings.CachedInputMicroUsdPerMillion,
+	}}
+}
+
+// Records a read of URnetwork's balance at the provider, as the hourly job does.
+func (self *teeComputeWorld) readAccount(ctx context.Context, direct *directComputeWorld, microUsd int64) {
+	direct.t.Helper()
+	account := computemodel.ComputeUsdcAccountRef{
+		Provider: int16(computeservice.ComputeProviderCodeChutes), AccountId: teeWorldAccountId, UnitId: teeWorldUnitId,
+	}
+	if err := computemodel.ComputeUsdcObserveBalance(direct.env, ctx, account, computemodel.ComputeUsdcBalance{Units: microUsd, ReadTime: direct.clock.Now()}, nil); err != nil {
+		direct.t.Fatal(err)
+	}
+}
+
+// The TEE installation and its reach, over the direct fixture's dependencies.
+func (self *teeComputeWorld) addBrokerDeps(deps *computeservice.ComputeEngineDeps) {
+	deps.Policy = self.verified.Load
+	deps.ProviderHttpClient = self.net.HttpClient()
+	deps.CollateralHttpClient = self.net.HttpClient()
+	deps.TunnelDialer = self.net
+	account := computeservice.DefaultComputeChutesUsdcSettings()
+	account.AccountId, account.UnitId = teeWorldAccountId, teeWorldUnitId
+	deps.Tee = &computeservice.ComputeTeeInstallation{Account: account, Authority: self.authority, Ledger: self.ledgerWorld.settings}
+	directFile := deps.SecretFile
+	deps.SecretFile = func(name string) ([]byte, error) {
+		contents, err := directFile(name)
+		if err == nil && name == computeservice.ComputeProvidersSecretFileName {
+			contents = fmt.Appendf(contents, "chutes:\n  api_key: %s\n", self.chutes.ApiKey())
+		}
+		return contents, err
+	}
+}
+
+// Enrolls a member's devices, funded, each with the TEE path beside the direct one.
+func (self *teeComputeWorld) addTeeCallers(ctx context.Context, name string, count int) []*directComputeCaller {
+	self.t.Helper()
+	return self.addCallersWithFunding(ctx, name, count, self.teeSettings.FundingNanoUsd)
+}
+
+// One plain question to the world's TEE model.
+func teeWorldRequest(prompt string) *sidecar.InferRequest {
+	return &sidecar.InferRequest{
+		Model: teeWorldModel,
+		Messages: []*sidecar.InferMessage{{
+			Role: sidecar.InferRoleUser, Parts: []*sidecar.InferPart{{Kind: sidecar.InferPartText, Text: prompt}},
+		}},
+	}
+}
+
+// Settles every operation bound so far, as the broker's recovery does for a call whose device left before its charge.
+func (self *teeComputeWorld) recoverCharges(ctx context.Context) {
+	self.t.Helper()
+	for _, lookup := range self.authority.Bound() {
+		if err := self.engine.RecoverTeeCharge(ctx, lookup.OpKey); err != nil {
+			self.t.Fatalf("recover the charge of operation %s: %v", lookup.OpKey, err)
+		}
+	}
+}
+
+// Whether nothing of a call left the device but the evidence read and the prepare: no sealed request reached the broker,
+// no provider took a call on any route, and nothing is held.
+func (self *teeComputeWorld) requireNothingSent(ctx context.Context, caller *directComputeCaller, sealedCount int, what string) {
+	self.t.Helper()
+	if len(self.faults.Envelopes()) != sealedCount || len(self.chutes.Calls()) != sealedCount || len(self.second.Calls()) != 0 ||
+		len(self.chutes.PlainRequests()) != 0 || len(self.second.PlainRequests()) != 0 || len(self.provider.Calls()) != 0 || self.authorizeCount.Load() != 0 {
+		self.t.Fatalf("%s: %d sealed requests, want %d; %d calls at the provider, %d outside its TEE, %d at the direct provider", what,
+			len(self.faults.Envelopes()), sealedCount, len(self.chutes.Calls()), len(self.chutes.PlainRequests()), len(self.provider.Calls()))
+	}
+	self.heldDirect(ctx, caller, 0)
+}
+
+// Binds the member replica of each caller's record, and gives the first's record and the last's reader.
+func (self *teeComputeWorld) bindRecords(callers []*directComputeCaller) (*sidecar.SidecarRecord, *sidecar.RecordReader) {
+	self.t.Helper()
+	records := make([]*sidecar.SidecarRecord, 0, len(callers))
+	for _, caller := range callers {
+		running := caller.device.Sidecar()
+		record, err := running.Record()
+		if err == nil {
+			err = record.BindMemberReplica(caller.device.Follower().Client(), running.EvsClient())
+		}
+		if err != nil {
+			self.t.Fatal(err)
+		}
+		records = append(records, record)
+	}
+	return records[0], records[len(records)-1].Reader()
+}
+
+// Runs one case in a TEE world of its own.
+func runTeeComputeCase(t *testing.T, settings *teeComputeWorldSettings, run func(context.Context, *teeComputeWorld)) {
+	t.Helper()
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		ledger := newComputeLedgerWorld(t)
+		defer ledger.Close()
+		ctx, cancel := ledger.StepContext(t.Context(), settings.Timeout)
+		defer cancel()
+		run(ctx, newTeeComputeWorld(t, ctx, ledger, settings))
+	})
+}
