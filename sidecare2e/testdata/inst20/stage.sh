@@ -1,5 +1,6 @@
 #!/bin/sh
-# Stages INST-20's site, which the test is given as UR_INST20_SITE:
+# Stages INST-20's site, which the test is given as UR_INST20_SITE, and SITE-1's, UR_SITE1_SITE, with the landing page
+# and Sign in with Apple's window too (STAGE_PAGES="index.astro auth/apple/start.astro"):
 #
 #   stage.sh STAGE MMM_CHECKOUT SDK_CHECKOUT PACKAGES
 #
@@ -30,6 +31,10 @@ cd -- "$work/mmm/ur.io/astro"
 mv src/pages "$work/pages"
 mkdir src/pages
 cp "$work/pages/[...install].astro" "$work/pages/[...app].astro" "$work/pages/404.astro" src/pages/
+for page in ${STAGE_PAGES:-}; do
+    mkdir -p "src/pages/$(dirname -- "$page")"
+    cp "$work/pages/$page" "src/pages/$page"
+done
 cp "$recipe/build.mjs" .
 export ASTRO_TELEMETRY_DISABLED=1 npm_config_offline=true TMPDIR="$work/tmp" HOME="$work/tmp"
 export PUBLIC_BUILD_ENV=main PUBLIC_SITE_URL=https://ur.io PUBLIC_WALLETCONNECT_PROJECT_ID=0000000000000000000000000000test
@@ -39,4 +44,4 @@ ${STAGE_NODE:-node} scripts/csp.mjs nginx "$stage/site/dist" "$stage/site/ur-io-
 cp "$work/mmm/mmm/nginx/nginx.conf.j2" "$work/mmm/mmm/nginx/mime.types" "$stage/site/"
 mkdir "$stage/site/node_modules"
 cp -RL node_modules/playwright node_modules/playwright-core "$stage/site/node_modules/"
-printf 'INST-20 site staged in %s\n' "$stage/site"
+printf 'ur.io staged in %s\n' "$stage/site"

@@ -1420,22 +1420,28 @@ func TestE2eUserFl9(t *testing.T) {
 		models := map[string]string{userFlClaude: "opus 5.5", userFlCodex: userFlCodexModel}
 		phone.app.SetDisclosureLocale("en")
 
-		// Her phone's Settings and each terminal of hers list one state of one text.
+		// Her phone's Settings and its terminal list one state of one text, and her laptop's terminal follows.
 		listed := func(id string, state string) *sidecar.ComputeDisclosureView {
 			t.Helper()
 			view := safetyRouteView(t, phone.app, id)
-			for _, cli := range []*userGatewayCli{phone.cli, laptop.cli} {
+			lists := func(cli *userGatewayCli) (bool, string) {
+				t.Helper()
 				stdout, stderr, err := runUserFlScript(ctx, cli, "disclosures")
 				if err != nil {
 					t.Fatalf("ur disclosures: %v\n%s", err, stderr)
 				}
 				lines := strings.Split(stdout, "\n")
 				at := slices.IndexFunc(lines, func(line string) bool { return strings.HasPrefix(line, id+"  ") })
-				if at < 0 || !strings.HasPrefix(lines[at], fmt.Sprintf("%s  version %d  ", id, view.Version)) || !strings.HasSuffix(lines[at], "  "+state) ||
-					lines[at+1] != "    "+view.Summary {
-					t.Fatalf("ur disclosures does not list %s version %d as %q over its summary:\n%s", id, view.Version, state, stdout)
-				}
+				return 0 <= at && strings.HasPrefix(lines[at], fmt.Sprintf("%s  version %d  ", id, view.Version)) &&
+					strings.HasSuffix(lines[at], "  "+state) && lines[at+1] == "    "+view.Summary, stdout
 			}
+			if held, stdout := lists(phone.cli); !held {
+				t.Fatalf("the phone's ur disclosures does not list %s version %d as %q over its summary:\n%s", id, view.Version, state, stdout)
+			}
+			awaitUserHelp(t, ctx, "the laptop's ur disclosures lists "+id+" as "+state, func() bool {
+				held, _ := lists(laptop.cli)
+				return held
+			})
 			return view
 		}
 
@@ -1532,7 +1538,7 @@ func TestE2eUserFl9(t *testing.T) {
 				notice.English().Exposed[i] = strings.ReplaceAll(fact, "as it is by default on Free, Plus and Pro", now)
 			}
 		}, phone.device, laptop.device)
-		changed := listed("harness:codex", "not acknowledged")
+		changed := listed("harness:codex", fmt.Sprintf("acknowledged at version %d only  changed", codexView.Version))
 		if changed.Covered || changed.GraceDays != 0 || changed.Version != codexView.Version+1 || !strings.Contains(changed.TerminalText(), now) {
 			t.Fatalf("the new default did not require immediate review: %+v", changed)
 		}

@@ -355,6 +355,15 @@ func (self *tierPriceWorld) read(ctx context.Context, laptop *tierLaptop) *tierP
 	return reading
 }
 
+// Every private model of the list by the name ur prints.
+func (self *tierPriceReading) names() []string {
+	names := []string{}
+	for _, listed := range self.list.Models {
+		names = append(names, listed.Provider+"/"+listed.Model)
+	}
+	return names
+}
+
 // The line of ur's list that starts with prefix.
 func (self *tierPriceReading) line(t testing.TB, prefix string) (int, string) {
 	t.Helper()

@@ -19,6 +19,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/session"
 )
 
 // The status and code a route's refusal carries.
@@ -75,6 +76,52 @@ func TestConfigLogRoutesServeABoundFirstDevice(t *testing.T) {
 		later, err := NetworkConfigProjection(&NetworkConfigProjectionArgs{After: 1}, clientSession)
 		if err != nil || len(later.Entries) != 1 || later.Genesis != nil {
 			t.Errorf("a read after 1: %v", err)
+		}
+	})
+}
+
+// The network's first device may be an app's sidecar, a child of the phone's own client (START-1): it publishes base 1.
+// A child of a tagged or an ephemeral client is as short-lived as its parent and does not.
+func TestConfigLogBaseOneComesFromAnAppsSidecar(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		networkId, root := newAdminRefusedClaimNetwork(t, ctx, "config-log-app", session.ByJwt{})
+		userId := root.ByJwt.UserId
+		device, deviceSession := mintAdminRefusedClaimClient(t, ctx, root, &model.AuthNetworkClientArgs{Description: "phone", DeviceSpec: "synthetic"})
+		_, childSession := mintAdminRefusedClaimClient(t, ctx, deviceSession, &model.AuthNetworkClientArgs{
+			SourceClientId: device.ClientId, Description: "sidecar", DeviceSpec: "synthetic", AdminRefused: true, StrictExp: true,
+		})
+		keys := newSidecarBindTestKeys(t)
+		if _, err := SidecarBind(&SidecarBindArgs{Binding: keys.bind(t, childSession, 1)}, childSession); err != nil {
+			t.Fatal(err)
+		}
+		world := sidecartest.NewConfigLogSuiteWorldFor(ctx, nil, sidecar.Id(networkId), sidecar.Id(userId), sidecar.Id(keys.sidecarId))
+		installTestConfigLogSequencer(t, world.Clock())
+		signedHeader, rows, signedGenesis, configPushes := world.BaseOne()
+		publish := func() (*NetworkConfigPinResult, error) {
+			return NetworkConfigProjectionPublish(&NetworkConfigProjectionPublishArgs{SignedHeader: signedHeader, Rows: rows, Genesis: signedGenesis, ConfigPushes: configPushes}, childSession)
+		}
+
+		for _, mark := range []string{"tagged", "ephemeral"} {
+			setMark := func(marked bool) {
+				server.Tx(ctx, func(tx server.PgTx) {
+					server.RaisePgResult(tx.Exec(ctx, `
+						INSERT INTO network_client_owner (client_id, owner_user_id, `+mark+`) VALUES ($1, $2, $3)
+						ON CONFLICT (client_id) DO UPDATE SET `+mark+` = $3
+					`, *device.ClientId, userId, marked))
+				})
+			}
+			setMark(true)
+			if _, err := publish(); err == nil {
+				t.Fatalf("a child of a client that is %s published base 1", mark)
+			} else if status, code := configLogRefusal(err); status != http.StatusForbidden || code != "config_unadmitted" {
+				t.Errorf("a child of a client that is %s: %v", mark, err)
+			}
+			setMark(false)
+		}
+		base, err := publish()
+		if err != nil || base.N != 1 {
+			t.Fatalf("the app's base 1: %v %+v", err, base)
 		}
 	})
 }
