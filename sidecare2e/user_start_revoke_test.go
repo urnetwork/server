@@ -43,6 +43,7 @@ func TestE2eUserHostedRevokesLostPhone(t *testing.T) {
 // The same enrolled devices and signed vault back both revocation entry points.
 func runUserHostedRevoke(t *testing.T, laptopApp bool) {
 	t.Helper()
+	closing := newCaseClose(t, "START-4", nil)
 	var qualification *userStart4Qualification
 	if laptopApp {
 		qualification = newUserStart4Qualification(t)
@@ -57,6 +58,7 @@ func runUserHostedRevoke(t *testing.T, laptopApp bool) {
 	}
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+			closing.join(settings)
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
 			if laptopApp {
 				settings.Blocks = append(settings.Blocks, WorldBlockSockets)
@@ -118,7 +120,8 @@ func runUserHostedRevoke(t *testing.T, laptopApp bool) {
 		}
 		repo := writer.Repo(repoId)
 		const path = "notes.txt"
-		before := strings.Repeat("Shared notes before Dana removed the lost phone\n", 2048)
+		const beforeLine = "Shared notes before Dana removed the lost phone"
+		before := strings.Repeat(beforeLine+"\n", 2048)
 		fixture := &evsFileModeRepo{writer: laptop, repo: repo}
 		initial := fixture.write(t, ctx, path, before)
 		phoneFiles := phone.app.GetEvs()
@@ -212,7 +215,8 @@ func runUserHostedRevoke(t *testing.T, laptopApp bool) {
 			sockets.checkRevocation(ctx, t, confirmedAt.Add(90*time.Second), revokedAt)
 			approval.checkRevocation(ctx, t, observer.app.Core().ConfigFollower().Client(), network.NetworkId)
 		}
-		after := strings.Repeat("Dana's new private notes after removing the phone\n", 2048)
+		const afterLine = "Dana's new private notes after removing the phone"
+		after := strings.Repeat(afterLine+"\n", 2048)
 		latest := fixture.write(t, ctx, path, after)
 		key, err := worldKeysAwaitGeneration(ctx, laptop, repoId, oldKey.Generation()+1, defaultWorldKeysSettings())
 		if err != nil || key.Cause() != sidecar.GkmCauseRemove || key.GroupId() != oldKey.GroupId() || key.Auth().GetVersion() < revokedAt ||
@@ -335,12 +339,37 @@ func runUserHostedRevoke(t *testing.T, laptopApp bool) {
 			t.Fatal("the reopened profile recovered a standing admission")
 		}
 		assertUserRevokeFilesHeld(ctx, t, phone.app.GetEvs(), sdkRepo, path)
-		checkUserRevokeFile(t, readUserRevokeFile(ctx, t, witness, sdkRepo, path), latest, survivor.SidecarId, after)
+		last := readUserRevokeFile(ctx, t, witness, sdkRepo, path)
+		checkUserRevokeFile(t, last, latest, survivor.SidecarId, after)
+		closing.Screens().Showed("observer", "note", string(last.Data))
+		closing.Screens().Says("observer", "note", afterLine)
 		qualification.checkFile(ctx, t, world, userStart4AfterProfileReopen, observer.app.Core(), repoId, oldRef,
 			path, after, latest, survivor.SidecarId, lost.SidecarId)
 		if qualification != nil {
 			qualification.finish(t, world)
 		}
+
+		capture := world.T3().Net().Capture()
+		closing.Plant(capture, "note before the loss", beforeLine)
+		closing.Plant(capture, "note after the loss", afterLine)
+		closing.Screens().Showed("laptop", "revocation the person declined", cancelled)
+		closing.Screens().Says("laptop", "revocation the person declined", lost.SidecarId.String(), "nothing changed")
+		closing.Screens().Reads("observer", "devices", func(ctx context.Context) (string, error) {
+			return casePersonDevices(observer.app)()
+		})
+		closing.Screens().Says("observer", "devices", casePersonDeviceLine(lost.SidecarId.String(), sdk.SidecarDeviceRevoked, false),
+			casePersonDeviceLine(survivor.SidecarId.String(), sdk.SidecarDeviceLive, false))
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: config,
+			deviceNames: map[sidecar.Id]string{
+				survivor.SidecarId: "laptop", lost.SidecarId: "lost phone", observer.app.Core().Identity().SidecarId: "observer",
+			},
+			files: []*caseRepoFile{{repo: repo, path: path, versions: []*caseFileWrite{{"laptop", len(before)}, {"laptop", len(after)}}}},
+			statements: []string{
+				"sidecar_admit by laptop", "sidecar_admit by laptop", "repo_create by laptop", "repo_grant by laptop", "sidecar_revoke by laptop",
+			},
+		})
+		closing.finish(ctx, t)
 	})
 }
 
