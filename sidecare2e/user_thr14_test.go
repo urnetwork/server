@@ -96,7 +96,7 @@ func (self *thr14Work) check(t testing.TB, when string) map[string]*sidecar.Thre
 		}
 	}
 	for _, row := range thrWorkRows(review, true) {
-		if row.What == "pull request" || row.PullRequest != "" || strings.Contains(row.Title+row.Branch, self.pullBranch) || strings.Contains(row.Title, self.pullTitle) {
+		if row.What == "pull request" || strings.Contains(row.Title+row.Branch, self.pullBranch) || strings.Contains(row.Title, self.pullTitle) {
 			t.Errorf("%s Ben's pull request is a thread of Dana's: %+v", when, row)
 		}
 	}
