@@ -167,6 +167,11 @@ user stack hosted sidecare2e TestE2eUserWeb2 tags=sidecar_native_s5
 user stack recorded-harnesses sidecare2e TestE2eUserBot6
 user stack default sidecare2e TestE2eUserBot12
 user stack default sidecare2e TestE2eUserBot13
+user stack default sidecare2e TestE2eUserBot14
+user stack default sidecare2e TestE2eUserBot14Night
+user stack default sidecare2e TestE2eUserBot14Team
+user stack default sidecare2e TestE2eUserBot14Target
+user stack default sidecare2e TestE2eUserBot14Enclave
 user stack hosted sidecare2e TestE2eUserLife4
 user stack fake-provider sidecare2e TestE2eUserEnc1
 user stack default sidecare2e TestE2eUserEnc7
