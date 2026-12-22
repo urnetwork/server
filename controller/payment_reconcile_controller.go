@@ -3397,11 +3397,6 @@ func reconcileSolana(run *paymentReconcileRun, since time.Time) (bool, error) {
 		if !renewal.EndTime.After(run.now) {
 			continue
 		}
-		// only re-verify well past finality, so a fresh credit is never judged
-		// missing while the index catches up
-		if renewal.StartTime.After(run.now.Add(-paymentReconcileSolanaFinalityGrace)) {
-			continue
-		}
 		// past the retention window: unlinked, or about to be
 		if renewal.StartTime.Before(linkedSince) {
 			continue
@@ -3411,6 +3406,16 @@ func reconcileSolana(run *paymentReconcileRun, since time.Time) (bool, error) {
 		}
 		intentNetworkId, signature, ok := model.GetSolanaPaymentIntentCompletionInConn(run.connOwner, ctx, renewal.TransactionId)
 		if !ok || intentNetworkId != renewal.NetworkId {
+			continue
+		}
+		// the payment's own time: a term that waits for paid days starts later
+		creditTime := model.GetRenewalCreditTimeInConn(run.connOwner, ctx, store, renewal)
+		if creditTime.Before(linkedSince) {
+			continue
+		}
+		// only re-verify well past finality, so a fresh credit is never judged
+		// missing while the index catches up
+		if creditTime.After(run.now.Add(-paymentReconcileSolanaFinalityGrace)) {
 			continue
 		}
 		run.examine(store)
