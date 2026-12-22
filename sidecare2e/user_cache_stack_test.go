@@ -1,0 +1,356 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// The world of CACHE-11, 12 and 15 (INTEGRATION.md's CACHE family): the direct fixture's broker, ledger and enrolled
+// devices, with a provider whose models speak Messages and Responses, keep a prompt cache and charge for its writes.
+// No seller this build registers speaks either API: they come with DESIGN-SECOND-PASS.md entry 20's frontier routes.
+// So the provider's two halves are stand-ins (infer_provider_form_testhooks.go and computeservice's
+// provider_form_testhooks.go), and the gateway, router, salts, request writers, authorization, settlement, ledger and
+// record around them are the release's.
+package sidecare2e
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+const (
+	cacheStackMarkedPart      = "cache-marked"
+	cacheStackMarkedModel     = "engy-" + cacheStackMarkedPart + "-off"
+	cacheStackBreakpointPart  = "cache-breakpoints"
+	cacheStackBreakpointModel = "engy-" + cacheStackBreakpointPart + "-off"
+)
+
+// The provider's prices, windows and money of one case. Prices are in micro-USD per million tokens, and the catalog
+// lists the same ones in nano-USD.
+type cacheStackSettings struct {
+	InputPrice     int64
+	ReadPrice      int64
+	WritePrice     int64
+	LongWritePrice int64
+	OutputPrice    int64
+	ContextWindow  int64
+	MaxOutput      int64
+	// What the network is given to spend, and the spending hotkey's balance at the provider.
+	FundingNanoUsd     int64
+	ProviderMicroUsd   int64
+	Lifetime           time.Duration
+	LongLifetime       time.Duration
+	BreakpointLifetime time.Duration
+	StepTimeout        time.Duration
+	// Whether the router buys a longer lifetime or a renewal where it pays, as the release's does by Dana's setting.
+	CacheLonger bool
+	// Whether her devices' own Harness waits on the case's clock (cacheStackClock).
+	HarnessClock bool
+	// The signed policy's cache priors, and how long past its signing it stands; 0 leaves the fixture's.
+	Priors         []sidecar.ComputePolicyCachePrior
+	PolicyLifetime time.Duration
+}
+
+// CACHE-12's and CACHE-15's prices: a write at 1.25 and 2 times the input's, a read at 0.1.
+func defaultCacheStackSettings() *cacheStackSettings {
+	return &cacheStackSettings{
+		InputPrice: 1_000_000, ReadPrice: 100_000, WritePrice: 1_250_000, LongWritePrice: 2_000_000, OutputPrice: 5_000_000,
+		ContextWindow: 64_000, MaxOutput: 4_000,
+		FundingNanoUsd: 50 * directFixtureFunding, ProviderMicroUsd: 100_000_000,
+		Lifetime: 5 * time.Minute, LongLifetime: time.Hour, BreakpointLifetime: 30 * time.Minute,
+		StepTimeout: 8 * time.Minute,
+	}
+}
+
+// Counts the settlements the broker answered. A served call's settlement is sent before its answer ends, and is on the
+// ledger once this has counted it.
+type cacheStackSettles struct {
+	next  http.RoundTripper
+	count *sidecar.MonitorValue[int]
+}
+
+func (self *cacheStackSettles) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := self.next.RoundTrip(request)
+	if err == nil && request.URL.Path == "/v1/infer/settle" && response.StatusCode == http.StatusOK {
+		self.count.Update(func(count int) int { return count + 1 })
+	}
+	return response, err
+}
+
+// Waits for the broker to have answered count settlements.
+func (self *cacheStackSettles) await(t testing.TB, ctx context.Context, count int) {
+	t.Helper()
+	for {
+		settled, changed := self.count.Get()
+		if count <= settled {
+			return
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			t.Fatalf("the broker answered %d settlements, want %d: %v", settled, count, ctx.Err())
+		}
+	}
+}
+
+// One case's world: its direct world and the settlements its callers sent.
+type cacheStackWorld struct {
+	*directComputeWorld
+	settings *cacheStackSettings
+	settles  *cacheStackSettles
+	// The world's clock as a Harness waits on it. Moving it moves the broker's, the router's and the provider's too.
+	harnessClock *cacheStackClock
+}
+
+// Runs run over a world whose provider answers by respond.
+func runCacheStackCase(t *testing.T, settings *cacheStackSettings, respond func(call *computetest.FakeInferenceCall) *computetest.FakeInferenceTurn,
+	run func(ctx context.Context, world *cacheStackWorld)) {
+	t.Helper()
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		ledgerWorld := newComputeLedgerWorld(t)
+		defer ledgerWorld.Close()
+		ctx, cancel := ledgerWorld.StepContext(t.Context(), settings.StepTimeout)
+		defer cancel()
+		clock := &directFixtureClock{}
+		world := &cacheStackWorld{settings: settings, settles: &cacheStackSettles{count: sidecar.NewMonitorValue(0)}, harnessClock: newCacheStackClock(clock)}
+		world.directComputeWorld = newExtendedDirectComputeWorld(t, ctx, ledgerWorld, clock, world.options(t, clock, respond))
+		run(ctx, world)
+	})
+}
+
+// The world's changes to the direct fixture.
+func (self *cacheStackWorld) options(t testing.TB, clock *directFixtureClock,
+	respond func(call *computetest.FakeInferenceCall) *computetest.FakeInferenceTurn) *directComputeExtension {
+	t.Helper()
+	settings := self.settings
+	apis := map[string]sidecar.InferApiForm{cacheStackMarkedPart: sidecar.InferApiMessages, cacheStackBreakpointPart: sidecar.InferApiResponses}
+	marked := computetest.DefaultFakePrefixCacheSettings(computetest.FakePrefixCacheMessages)
+	marked.Lifetime, marked.LongLifetime = settings.Lifetime, settings.LongLifetime
+	breakpoints := computetest.DefaultFakePrefixCacheSettings(computetest.FakePrefixCacheResponses)
+	breakpoints.Explicit, breakpoints.Lifetime = true, settings.BreakpointLifetime
+	caches := map[sidecar.InferApiForm]*computetest.FakePrefixCache{}
+	for api, cacheSettings := range map[sidecar.InferApiForm]*computetest.FakePrefixCacheSettings{
+		sidecar.InferApiMessages: marked, sidecar.InferApiResponses: breakpoints,
+	} {
+		cache, err := computetest.NewFakePrefixCache(cacheSettings, clock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		caches[api] = cache
+	}
+	return &directComputeExtension{
+		balanceMicroUsd: settings.ProviderMicroUsd,
+		policy: func(policy *sidecar.ComputePolicy) {
+			if 0 < len(settings.Priors) {
+				policy.Cache = &sidecar.ComputePolicyCache{Priors: settings.Priors}
+			}
+			if 0 < settings.PolicyLifetime {
+				policy.NotAfterMs = clock.Now().Add(settings.PolicyLifetime).UnixMilli()
+			}
+		},
+		device: func(device *sidecar.SidecarSettings) {
+			if settings.HarnessClock {
+				device.Harness.SetClockForTest(self.harnessClock)
+			}
+		},
+		provider: func(args *computetest.FakeInferenceProviderArgs) {
+			args.Apis = []sidecar.InferApiForm{sidecar.InferApiMessages, sidecar.InferApiResponses}
+			args.Caches, args.Respond = caches, respond
+			args.Models = []*computetest.FakeInferenceModel{}
+			for _, part := range []string{cacheStackMarkedPart, cacheStackBreakpointPart} {
+				model := &computetest.FakeInferenceModel{
+					ModelId: part, ContextWindow: settings.ContextWindow, MaxOutput: settings.MaxOutput,
+					InputMicroUsdPerMillion: settings.InputPrice, CachedInputMicroUsdPerMillion: settings.ReadPrice,
+					OutputMicroUsdPerMillion: settings.OutputPrice, CacheWriteMicroUsdPerMillion: settings.WritePrice, ZeroRetention: true,
+				}
+				if part == cacheStackMarkedPart {
+					model.CacheLongWriteMicroUsdPerMillion = settings.LongWritePrice
+				}
+				args.Models = append(args.Models, model)
+			}
+		},
+		catalog: func(model *protocol.InferCatalogModel) {
+			model.ContextWindow, model.MaxOutput, model.Tools = settings.ContextWindow, settings.MaxOutput, true
+			model.InputNanoUsdPerMillion, model.OutputNanoUsdPerMillion = settings.InputPrice*1000, settings.OutputPrice*1000
+			model.CachedInputNanoUsdPerMillion = settings.ReadPrice * 1000
+			model.Cache = &protocol.InferCatalogCache{
+				Mode: protocol.InferCatalogCacheMode_INFER_CATALOG_CACHE_MODE_MARKED, MinPrefixTokens: 1024, StepTokens: 1,
+				Lifetimes:     []*protocol.InferCatalogCacheLifetime{{Seconds: int64(settings.Lifetime.Seconds()), WriteNanoUsdPerMillion: settings.WritePrice * 1000}},
+				ReportsCached: true, BillsCached: true, ReadRenews: true,
+			}
+			switch model.Model {
+			case cacheStackMarkedPart:
+				model.Cache.Lifetimes = append(model.Cache.Lifetimes, &protocol.InferCatalogCacheLifetime{
+					Seconds: int64(settings.LongLifetime.Seconds()), WriteNanoUsdPerMillion: settings.LongWritePrice * 1000,
+				})
+			case cacheStackBreakpointPart:
+				model.Cache.StepTokens, model.Cache.ReadRenews = 128, false
+				model.Cache.Lifetimes[0].Seconds = int64(settings.BreakpointLifetime.Seconds())
+				model.Cache.RoutingKey = protocol.InferCatalogCacheRoutingKey_INFER_CATALOG_CACHE_ROUTING_KEY_PROMPT_CACHE_KEY
+			}
+		},
+		adapters: func(provider *computetest.FakeInferenceProvider) (map[computeservice.ComputeProviderId]computeservice.ComputeProviderConstructor, error) {
+			constructor, err := computeservice.ComputeFormProviderForTest(&computeservice.ComputeFormProviderTestArgs{Apis: apis, ReceiptKey: provider.ReceiptKey()})
+			if err != nil {
+				return nil, err
+			}
+			return map[computeservice.ComputeProviderId]computeservice.ComputeProviderConstructor{computeservice.ComputeProviderIdEngy: constructor}, nil
+		},
+		caller: func(args *sidecar.EnrolledDirectInferTestArgs) {
+			half, err := sidecar.NewInferFormHalfForTest(&sidecar.InferFormHalfForTestArgs{
+				Provider: string(computeservice.ComputeProviderIdEngy), Apis: apis, ReceiptKey: self.provider.ReceiptKey(), Clock: clock,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			args.Halves = map[string]sidecar.InferProviderHalf{string(computeservice.ComputeProviderIdEngy): half}
+			// the release's keeper settles each call at the broker
+			args.Settlement, args.SettleAtBroker, args.Clock, args.CacheLonger = nil, true, clock, settings.CacheLonger
+			broker := *args.BrokerHttp
+			self.settles.next = broker.Transport
+			if self.settles.next == nil {
+				self.settles.next = http.DefaultTransport
+			}
+			broker.Transport = self.settles
+			args.BrokerHttp = &broker
+		},
+	}
+}
+
+// Enrolls dana's devices, the first the one she works on, each with its record bound to her member vault. The first
+// device's router is installed on it, and the provider's disclosure is published and not yet acknowledged.
+func (self *cacheStackWorld) addDana(ctx context.Context, name string, count int) ([]*directComputeCaller, []*sidecar.SidecarRecord) {
+	self.t.Helper()
+	callers := self.addCallersWithFunding(ctx, name, count, self.settings.FundingNanoUsd)
+	records := []*sidecar.SidecarRecord{}
+	for _, caller := range callers {
+		running := caller.device.Sidecar()
+		record, err := running.Record()
+		if err == nil {
+			err = record.BindMemberReplica(caller.device.Follower().Client(), running.EvsClient())
+		}
+		if err != nil {
+			self.t.Fatalf("bind the record on %s: %v", caller.device.Name, err)
+		}
+		records = append(records, record)
+	}
+	if err := callers[0].InstallOnDevice(); err != nil {
+		self.t.Fatal(err)
+	}
+	publishUserDirectDisclosure(self.t, ctx, self.directComputeWorld, callers[0], 2)
+	return callers, records
+}
+
+// The broker stops ahead of at, between two of dana's calls, and comes back on its stores. It answers her device nothing
+// while it is down. The charges a case reads afterwards show whether a call was lost or charged twice.
+func (self *cacheStackWorld) cutBroker(ctx context.Context, dana *directComputeCaller, at string) {
+	t := self.t
+	t.Helper()
+	generation, before := self.Block(worldBlockComputeLedger).RunCount(), len(self.provider.Calls())
+	if err := self.Stop(worldBlockComputeLedger); err != nil {
+		t.Fatal(err)
+	}
+	if err := dana.Broker.Get(ctx, "/v1/catalog", &protocol.InferCatalogAnswer{}, 1<<20); err == nil {
+		t.Fatal("the broker answered while it was stopped")
+	}
+	if err := self.Start(worldBlockComputeLedger); err != nil {
+		t.Fatal(err)
+	}
+	self.awaitBroker(ctx)
+	self.awaitCaller(ctx, dana.device)
+	if self.Block(worldBlockComputeLedger).RunCount() != generation+1 || len(self.provider.Calls()) != before {
+		t.Fatal("the broker did not come back once, with no call made while it was down")
+	}
+	t.Logf("the broker was down ahead of %s and came back on its stores", at)
+}
+
+// Dana's app on her desktop, over the daemon her terminal uses.
+func openCacheStackApp(t testing.TB, ctx context.Context, cli *userGatewayCli) *sdk.Sidecar {
+	t.Helper()
+	for _, entry := range cli.env {
+		if directory, ok := strings.CutPrefix(entry, "XDG_RUNTIME_DIR="); ok {
+			t.Setenv("XDG_RUNTIME_DIR", directory)
+		}
+	}
+	settings := sdk.DefaultSidecarSettings()
+	settings.Instance = cli.instance
+	app, err := sdk.NewSidecarRemote(nil, settings)
+	if err != nil {
+		t.Fatalf("open the app on Dana's daemon: %v", err)
+	}
+	t.Cleanup(func() { closeUserStartSelectionRemote(t, app) })
+	if err := s5Wait(ctx, func() error {
+		if app.GetSidecarId() == nil {
+			return errors.New("the app has not read the daemon's device")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return app
+}
+
+// One scheduled run of a CACHE case (10.9): its seed, whether it cuts a service, and the cuts it verified.
+type cacheStackRun struct {
+	name      string
+	seed      uint64
+	chaos     bool
+	faults    int
+	completed bool
+}
+
+// The scheduled run the environment names, or a plain run at the default seed.
+func readCacheStackRun(t testing.TB, name string) *cacheStackRun {
+	t.Helper()
+	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
+	variant, variantSet := os.LookupEnv("SIDECAR_E2E_VARIANT")
+	chaos, chaosSet := os.LookupEnv("SIDECAR_E2E_CHAOS")
+	if !legSet && !variantSet && !chaosSet {
+		return &cacheStackRun{name: name, seed: 42}
+	}
+	seedText := os.Getenv(worldBurstSeedEnv)
+	seed, err := strconv.ParseUint(seedText, 10, 64)
+	if leg != "stack" || variant != "default" || (chaos != "0" && chaos != "1") || err != nil || strconv.FormatUint(seed, 10) != seedText {
+		t.Fatalf("%s requires the default stack variant, a canonical decimal seed and an explicit chaos mode", name)
+	}
+	return &cacheStackRun{name: name, seed: seed, chaos: chaos == "1"}
+}
+
+// Prints the qualification line of a run that finished, with exactly one verified cut where chaos asked for it.
+func (self *cacheStackRun) report(t testing.TB) {
+	t.Helper()
+	if t.Failed() || t.Skipped() {
+		return
+	}
+	wantFaults := 0
+	if self.chaos {
+		wantFaults = 1
+	}
+	if !self.completed || self.faults != wantFaults {
+		t.Fatalf("%s completed=%t and verified %d cuts, want %d", self.name, self.completed, self.faults, wantFaults)
+	}
+	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":"default","seed":%q,"chaos":%t,"faults":%d}`,
+		self.name, strconv.FormatUint(self.seed, 10), self.chaos, self.faults)
+}
+
+// The broker's log holds none of a call's content, each under the name a finding is reported by.
+func (self *cacheStackWorld) checkDirectLog(forbidden map[string]string) {
+	self.t.Helper()
+	if self.serviceLog.ItemCount(sidecartest.PrivacyClassLog) == 0 {
+		self.t.Fatal("the broker produced no captured log lines")
+	}
+	for name, value := range forbidden {
+		self.serviceLog.Forbid(name, []byte(value))
+	}
+	if findings := self.serviceLog.Scan(); len(findings) != 0 {
+		self.t.Fatalf("the broker's log holds a call's content: %v", findings)
+	}
+}
