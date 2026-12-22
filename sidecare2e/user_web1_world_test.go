@@ -71,6 +71,8 @@ type userWeb1Settings struct {
 	Certs *dnsCertsSettings
 	// hosted alone: Dana's Team pays, which a document's standing publish takes (§8.5).
 	Pro bool
+	// store alone: Dana never proved the address she signed up with.
+	Unverified bool
 	// The edge holds the issuer's charge keys, so a site's visitors can pay for their own data.
 	VisitorsPay bool
 	// What her phone's app runs beside evs.
@@ -112,6 +114,8 @@ type userWeb1World struct {
 	issuing *mergeTlsWorld
 	// hosted alone: Dana's Team
 	team *WorldTeam
+	// the address of an Unverified world's account
+	unverifiedAddress string
 	// The signed-in account of each person, as ur.io holds it.
 	member, stranger string
 	visitorCount     int
@@ -236,6 +240,9 @@ func (self *userWeb1World) openNetwork(ctx context.Context, t testing.TB) {
 	self.stranger = userWebAccountSession(ctx, t, sam.UserId, sam.PersonalNetworkId)
 	if self.run.Variant != userVariantHosted {
 		self.SignUp(ctx, t)
+		if self.settings.Unverified {
+			self.unverifiedAddress = unverifyUserTierPlanAccount(ctx, t, &WorldNetwork{T3Network: self.Network})
+		}
 		self.age(ctx, t)
 		self.OpenNas(ctx, t)
 		self.member = self.Credential
