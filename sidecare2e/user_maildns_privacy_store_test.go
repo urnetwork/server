@@ -38,7 +38,7 @@ func (self *maildnsPrivate) openStore(t testing.TB) context.Context {
 	userVariantCleanup(t, cancel)
 	self.openWorld(t, home.World)
 	home.SignUp(ctx, t)
-	self.network, self.networkId, self.root = &WorldNetwork{T3Network: home.Network}, home.Network.NetworkId, home.Network.Root
+	self.network, self.networkId, self.root = &WorldNetwork{T3Network: home.Network}, home.Network.NetworkId, "Bearer "+home.Credential
 	home.OpenNas(ctx, t)
 	core := home.AddPhone(ctx, t).app.Core()
 	hostClass = sdk.SidecarHostClassIos
@@ -47,7 +47,7 @@ func (self *maildnsPrivate) openStore(t testing.TB) context.Context {
 	home.AllowMail(ctx, t)
 	self.closing.keepsItsOwnStore(home.Network, []sidecar.Id{home.Nas.Binding.SidecarId, core.Identity().SidecarId, home.Phone.app.Core().Identity().SidecarId})
 
-	self.laptop = &sidecart3.T3Device{Name: maildnsPrivateLaptop}
+	self.laptop = &sidecart3.T3Device{T3Sidecar: &sidecart3.T3Sidecar{Name: maildnsPrivateLaptop}}
 	self.openLaptop(ctx, t, core, func(settings *sidecar.MailSettings) (*sidecar.MailClient, error) {
 		if _, err := core.MailWith(settings); err != nil {
 			return nil, err
