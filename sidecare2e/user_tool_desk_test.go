@@ -1,0 +1,547 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// The desk a TOOL case works at: one enrolled computer of Dana's, whose
+// terminal and desktop app reach it through one daemon as they do on a
+// person's computer. Behind the daemon stand the computer's stock Harness with
+// its built-in tools, its local inference router over a scripted model, its
+// signed record and the approval gate the desktop daemon installs. Dana's
+// phone, a device of its own, decides what the computer asks.
+
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+const userToolDeskInstance = "tool-desk"
+
+type userToolDesk struct {
+	*userToolStation
+	device *sidecart3.T3Device
+	record *sidecar.SidecarRecord
+	gate   *sidecar.ApprovalGate
+	daemon *sidecar.Daemon
+	cli    *userGatewayCli
+}
+
+// Where agents run for a person: a device's stock Harness over a scripted
+// model, and the app that shows it.
+type userToolStation struct {
+	t       testing.TB
+	core    *sidecar.Sidecar
+	harness *sidecar.Harness
+	model   *userToolModel
+	app     *sdk.Sidecar
+	view    *sdk.SidecarHarness
+	events  *userToolEvents
+}
+
+// The Harness of core with its built-in tools and a local model to script.
+func newUserToolStation(t testing.TB, core *sidecar.Sidecar) *userToolStation {
+	t.Helper()
+	model, err := computetest.NewScriptedModel(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, err := core.Runs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	self := &userToolStation{t: t, core: core, events: newUserToolEvents(), model: &userToolModel{ScriptedModel: model, runs: runs}}
+	if err := core.SetInferLocalEngine(self.model); err != nil {
+		t.Fatal(err)
+	}
+	if self.harness, err = core.Harness(); err != nil {
+		t.Fatal(err)
+	}
+	return self
+}
+
+// Opens the app's view of the agents and reads its events.
+func (self *userToolStation) show(app *sdk.Sidecar) {
+	self.t.Helper()
+	view, err := app.NewHarness(`{}`)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	self.app, self.view = app, view
+	subscription := view.AddListener(self.events)
+	self.t.Cleanup(subscription.Close)
+}
+
+// Opens a phone's or a tablet's own Harness, in its app's process.
+func openUserToolHandheld(t testing.TB, app *sdk.Sidecar) *userToolStation {
+	t.Helper()
+	self := newUserToolStation(t, app.Core())
+	self.show(app)
+	return self
+}
+
+// Starts an agent in a handheld's app, with tools.
+func (self *userToolStation) openAgent(name string, tools ...string) sidecar.HarnessAgent {
+	self.t.Helper()
+	spec, err := json.Marshal(map[string]any{"name": name, "model": computetest.ScriptedModelDefaultName, "tools": tools})
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	opened, err := self.view.NewAgent(string(spec))
+	if err != nil {
+		self.t.Fatalf("start %s in the app: %v", name, err)
+	}
+	for _, agent := range self.harness.Agents() {
+		if agent.Id().String() == opened {
+			self.t.Cleanup(func() { agent.Close() })
+			return agent
+		}
+	}
+	self.t.Fatalf("the app's %s runs nowhere", name)
+	return nil
+}
+
+// The stock terminal of the run, or one built for it.
+func userToolDeskExecutable(t *testing.T) string {
+	t.Helper()
+	executable := os.Getenv("UR_START3_CLI")
+	if executable == "" {
+		return buildUserGatewayUr(t)
+	}
+	if !filepath.IsAbs(executable) {
+		t.Fatal("UR_START3_CLI must be an absolute path")
+	}
+	return executable
+}
+
+// Opens device's desk. The device can already open its member's vault. A
+// method in methods stands beside the ones every desk answers.
+func openUserToolDesk(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device, executable string,
+	methods ...*sidecar.DaemonMethod) *userToolDesk {
+	t.Helper()
+	core := device.Sidecar()
+	self := &userToolDesk{device: device, record: prepareUserBotFileRecord(ctx, t, core)}
+	self.userToolStation = newUserToolStation(t, core)
+	var err error
+	if self.gate, err = world.InstallApprovalGate(ctx, device); err != nil {
+		t.Fatal(err)
+	}
+
+	dir, err := os.MkdirTemp("", "ur-desk-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	home, stateRoot, workspace := filepath.Join(dir, "home"), filepath.Join(dir, "state"), filepath.Join(dir, "work")
+	state := filepath.Join(stateRoot, "ur", userToolDeskInstance)
+	for _, path := range []string{home, state, workspace} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	self.harness.SetHost(userBotFileWorkspace(workspace))
+	self.daemon, err = sidecar.NewDaemon(ctx, &sidecar.DaemonSettings{
+		Instance: userToolDeskInstance, Home: home, StateDirectory: state, Version: sidecar.Version,
+		SocketPath: filepath.Join(dir, "ur", userToolDeskInstance+".sock"),
+		Local:      sidecar.DefaultSidecarSettings().LocalSettings,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- self.daemon.Run() }()
+	t.Cleanup(func() {
+		self.daemon.Close()
+		if err := <-done; err != nil {
+			t.Errorf("close the desk's daemon: %v", err)
+		}
+	})
+	identity := core.Identity()
+	if err := self.daemon.AddSidecar(identity.NetworkId, core); err != nil {
+		t.Fatal(err)
+	}
+	status := &sidecar.DaemonMethod{Name: "status", Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
+		status := core.Status()
+		return map[string]any{"networks": []map[string]any{{
+			"network_id": identity.NetworkId, "sidecar_id": identity.SidecarId,
+			"state": status.State, "reason": status.Reason, "generation": status.Generation,
+		}}}, nil
+	}}
+	for _, method := range slices.Concat(
+		[]*sidecar.DaemonMethod{status, sidecar.DaemonEventsMethod(self.daemon.Events())},
+		sidecar.HarnessDaemonMethods(), sidecar.DaemonFetchMethods(nil), sidecar.DaemonWebSearchMethods(nil),
+		sidecar.DaemonComputeMethods(nil), sidecar.DaemonComputeTermsMethods(nil), sidecar.DaemonComputeDisclosureMethods(nil),
+		methods,
+	) {
+		if err := self.daemon.RegisterMethod(method); err != nil {
+			t.Fatalf("answer %s at the desk: %v", method.Name, err)
+		}
+	}
+	self.cli = &userGatewayCli{executable: executable, home: home, instance: userToolDeskInstance, env: []string{
+		"HOME=" + home, "XDG_RUNTIME_DIR=" + dir, "XDG_STATE_HOME=" + stateRoot, "XDG_CONFIG_HOME=" + filepath.Join(dir, "config"),
+		"UR_INSTANCE=" + userToolDeskInstance, "PATH=" + filepath.Dir(executable), "TERM=dumb",
+	}}
+
+	// a sandboxed app finds the daemon's socket in its own directory, under its own name
+	if err := os.Symlink(filepath.Join("ur", userToolDeskInstance+".sock"),
+		filepath.Join(dir, sidecar.DaemonAppGroupSocketName(userToolDeskInstance))); err != nil {
+		t.Fatal(err)
+	}
+	settings := sdk.DefaultSidecarSettings()
+	settings.Instance, settings.DaemonSocketDir = userToolDeskInstance, dir
+	app, err := sdk.NewSidecarRemote(nil, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(app.Close)
+	self.show(app)
+	return self
+}
+
+// A device's local model: a script, which first reads the calling run's file
+// as it stands on disk, so untrusted text that reached a model before its
+// run's durable taint is seen whichever tool brought it.
+type userToolModel struct {
+	*computetest.ScriptedModel
+	runs *sidecar.RunStore
+
+	stateLock sync.Mutex
+	untainted []string
+}
+
+// See sidecar.InferLocalEngine.
+func (self *userToolModel) Generate(ctx context.Context, call *sidecar.InferCall, emit sidecar.InferEmit) error {
+	if early := self.readsEarly(call); early != "" {
+		func() {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			self.untainted = append(self.untainted, early)
+		}()
+	}
+	return self.ScriptedModel.Generate(ctx, call, emit)
+}
+
+// What call reads that its run's file does not say, empty for nothing.
+func (self *userToolModel) readsEarly(call *sidecar.InferCall) string {
+	if call == nil || call.Request == nil {
+		return ""
+	}
+	for _, message := range call.Request.Messages {
+		if message == nil || !strings.Contains(message.Text(), sidecar.HarnessUntrustedBegin) {
+			continue
+		}
+		if call.Request.RunId == nil {
+			return "untrusted text in a call with no run"
+		}
+		run, err := self.runs.Get(*call.Request.RunId)
+		if err != nil || run == nil || !run.Tainted || !slices.Contains(run.TaintReasons, sidecar.RunTaintUntrustedData) {
+			return "untrusted text before the taint of run " + call.Request.RunId.String()
+		}
+		return ""
+	}
+	return ""
+}
+
+// Fails where a script is unfinished, a call found no turn, or untrusted text
+// came before its run's taint.
+func (self *userToolModel) check(t testing.TB) {
+	t.Helper()
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		if len(self.untainted) != 0 {
+			t.Fatalf("the model read %v", self.untainted)
+		}
+	}()
+	if remaining := self.Remaining(); remaining != 0 {
+		t.Fatalf("%d scripted turns were never asked for", remaining)
+	}
+	for index, call := range self.Calls() {
+		if call.Err != nil {
+			t.Fatalf("model call %d of %d failed: %v", index+1, len(self.Calls()), call.Err)
+		}
+	}
+}
+
+// Starts an agent of the desk with tools and opens it in the desktop app.
+func (self *userToolDesk) newAgent(ctx context.Context, name string, tools ...string) sidecar.HarnessAgent {
+	self.t.Helper()
+	return self.startAgent(ctx, &sidecar.HarnessAgentSpec{Name: name, Model: computetest.ScriptedModelDefaultName, Tools: tools})
+}
+
+// Starts the agent spec describes and opens it in the desktop app.
+func (self *userToolDesk) startAgent(ctx context.Context, spec *sidecar.HarnessAgentSpec) sidecar.HarnessAgent {
+	self.t.Helper()
+	agent, err := self.harness.NewAgent(ctx, spec)
+	if err != nil {
+		self.t.Fatalf("start %s: %v", spec.Name, err)
+	}
+	self.t.Cleanup(func() { agent.Close() })
+	if id, err := self.view.NewAgent(`{"name":"` + spec.Name + `"}`); err != nil || id != agent.Id().String() {
+		self.t.Fatalf("the desktop app did not open the running %s: %v", spec.Name, err)
+	}
+	return agent
+}
+
+// The model's next turns, each answering the call its match names.
+func (self *userToolStation) script(turns ...*computetest.ScriptedTurn) {
+	self.t.Helper()
+	if err := self.model.Script(turns...); err != nil {
+		self.t.Fatal(err)
+	}
+}
+
+// Sends the person's prompt in the app and reads the turn it starts.
+func (self *userToolStation) prompt(ctx context.Context, agent sidecar.HarnessAgent, text string) *userToolTurn {
+	self.t.Helper()
+	from := self.events.count()
+	if err := self.view.Prompt(agent.Id().String(), text); err != nil {
+		self.t.Fatalf("prompt %s: %v", agent.Name(), err)
+	}
+	return self.awaitTurn(ctx, agent, from)
+}
+
+// Runs one terminal command to its end and returns what it printed.
+func (self *userToolDesk) run(ctx context.Context, args ...string) (string, string, error) {
+	command := self.cli.command(ctx, self.cli.executable, args...)
+	var output, errorOutput bytes.Buffer
+	command.Stdout, command.Stderr = &output, &errorOutput
+	err := command.Run()
+	return output.String(), errorOutput.String(), err
+}
+
+// Runs one terminal command that must succeed.
+func (self *userToolDesk) mustRun(ctx context.Context, args ...string) string {
+	self.t.Helper()
+	output, errorOutput, err := self.run(ctx, args...)
+	if err != nil {
+		self.t.Fatalf("ur %s: %v\n%s%s", strings.Join(args, " "), err, output, errorOutput)
+	}
+	return output
+}
+
+// What the person saw of one turn, from their prompt or a woken agent to its
+// settling.
+type userToolTurn struct {
+	// by the call's id
+	calls  map[string]*userToolCall
+	order  []string
+	parked []*sidecar.HarnessParkedCall
+	ended  []*sidecar.HarnessParkedCall
+	answer string
+	stop   string
+	detail string
+	// the count of events read, where the next turn starts
+	next int
+}
+
+// One tool call as the app showed it.
+type userToolCall struct {
+	name    string
+	text    string
+	failed  bool
+	details json.RawMessage
+}
+
+func (self *userToolTurn) call(t testing.TB, id string) *userToolCall {
+	t.Helper()
+	call := self.calls[id]
+	if call == nil {
+		t.Fatalf("the turn showed no result for %s, only %v (it ended %q %s)", id, self.order, self.stop, self.detail)
+	}
+	return call
+}
+
+// Reads agent's events from index from until it settles.
+func (self *userToolStation) awaitTurn(ctx context.Context, agent sidecar.HarnessAgent, from int) *userToolTurn {
+	self.t.Helper()
+	turn := &userToolTurn{calls: map[string]*userToolCall{}, next: from}
+	for {
+		event := self.events.await(ctx, self.t, "the turn of "+agent.Name()+" to settle", &turn.next, nil)
+		switch event.Type {
+		case sidecar.HarnessEventToolExecutionEnd:
+			var id string
+			var shown struct {
+				Content []*sidecar.HarnessPiBlock
+				Details json.RawMessage
+			}
+			call := &userToolCall{}
+			if !event.Decode("toolCallId", &id) || !event.Decode("toolName", &call.name) || !event.Decode("isError", &call.failed) ||
+				!event.Decode("result", &shown) {
+				self.t.Fatal("the app showed a tool result it could not read")
+			}
+			for _, block := range shown.Content {
+				if block != nil && block.Type() == sidecar.HarnessPiBlockText {
+					call.text += block.Text()
+				}
+			}
+			call.details = shown.Details
+			turn.calls[id] = call
+			turn.order = append(turn.order, id)
+		case sidecar.HarnessEventCallParked:
+			turn.parked = append(turn.parked, self.parkedCall(event))
+		case sidecar.HarnessEventCallResumed:
+			turn.ended = append(turn.ended, self.parkedCall(event))
+		case sidecar.HarnessEventMessageEnd:
+			if message := event.Message(); message != nil && message.Role() == sidecar.HarnessPiRoleAssistant && message.Text() != "" {
+				turn.answer = message.Text()
+			}
+		case sidecar.HarnessEventAgentSettled:
+			event.Decode("stopReason", &turn.stop)
+			event.Decode("errorMessage", &turn.detail)
+			if turn.stop != sidecar.HarnessStopEnded {
+				self.t.Fatalf("the turn of %s ended with %q (%s) after %v", agent.Name(), turn.stop, turn.detail, turn.order)
+			}
+			return turn
+		}
+	}
+}
+
+func (self *userToolStation) parkedCall(event *sidecar.HarnessEvent) *sidecar.HarnessParkedCall {
+	self.t.Helper()
+	call := event.ParkedCall()
+	if call == nil {
+		self.t.Fatal("the app showed a parked call it could not read")
+	}
+	return call
+}
+
+// What an agent asked, as the phone opened it from the signed record.
+type userToolAsked struct {
+	request *protocol.ApprovalRequest
+	action  *protocol.CanonicalAction
+}
+
+// Opens on the phone what the desk's run asked: the request as the phone shows
+// it, and as it stands signed in the record.
+func (self *userToolDesk) openOnPhone(ctx context.Context, phone *sdk.Sidecar, phoneRecord *sidecar.SidecarRecord,
+	approvalId, runId sidecar.Id) (*sdk.SidecarApprovalItem, *sidecar.StoredApprovalRequest) {
+	self.t.Helper()
+	if err := self.record.Flush(ctx); err != nil {
+		self.t.Fatalf("publish the desk's request: %v", err)
+	}
+	shown := awaitUserRecordApprovalItem(ctx, self.t, phone.GetApprovals(), approvalId)
+	pending, err := phoneRecord.Approvals().Pending(ctx)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	for _, row := range pending {
+		if row.Request != nil && row.Request.ApprovalId() == approvalId && row.Refused == nil && bytes.Equal(row.Request.Request.GetRunId(), runId.Bytes()) {
+			return shown, row.Request
+		}
+	}
+	self.t.Fatal("the phone did not open the signed request it showed")
+	return nil, nil
+}
+
+// Decides on the phone what the desk's agent asked, from the request the phone
+// shows, and returns the turn the agent took once told. check reads the item
+// before Dana decides.
+func (self *userToolDesk) decideOnPhone(ctx context.Context, agent sidecar.HarnessAgent, phone *sdk.Sidecar, phoneRecord *sidecar.SidecarRecord,
+	parked *sidecar.HarnessParkedCall, verdict string, check func(*sdk.SidecarApprovalItem, *userToolAsked)) *userToolTurn {
+	self.t.Helper()
+	shown, request := self.openOnPhone(ctx, phone, phoneRecord, parked.ApprovalId, parked.RunId)
+	check(shown, &userToolAsked{request: request.Request, action: request.Action.Action})
+	from := self.events.count()
+	approveUserRecordAction(ctx, self.t, phone.GetApprovals(), phoneRecord, self.record, self.gate, parked.ApprovalId, verdict,
+		phone.Core().Identity().SidecarId, request)
+	turn := self.awaitTurn(ctx, agent, from)
+	if len(turn.ended) != 1 || turn.ended[0].Id != parked.Id {
+		self.t.Fatalf("the decided call did not end once: %+v", turn.ended)
+	}
+	return turn
+}
+
+// Every event the desktop app read of the desk's Harness, in order. Safe for
+// concurrent use.
+type userToolEvents struct {
+	monitor *connect.Monitor
+
+	stateLock sync.Mutex
+	events    []*sidecar.HarnessEvent
+	lines     []string
+}
+
+func newUserToolEvents() *userToolEvents {
+	return &userToolEvents{monitor: connect.NewMonitor()}
+}
+
+// See sdk.SidecarHarnessListener.
+func (self *userToolEvents) OnEvent(line string) {
+	event := &sidecar.HarnessEvent{}
+	if err := json.Unmarshal([]byte(line), event); err != nil {
+		return
+	}
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.events = append(self.events, event)
+		self.lines = append(self.lines, line)
+	}()
+	self.monitor.NotifyAll()
+}
+
+func (self *userToolEvents) count() int {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return len(self.events)
+}
+
+// The next event at or past next that match takes, every one where match is
+// nil, with next moved past it.
+func (self *userToolEvents) await(ctx context.Context, t testing.TB, what string, next *int, match func(*sidecar.HarnessEvent) bool) *sidecar.HarnessEvent {
+	t.Helper()
+	for {
+		notify := self.monitor.NotifyChannel()
+		event := func() *sidecar.HarnessEvent {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			for *next < len(self.events) {
+				event := self.events[*next]
+				*next += 1
+				if match == nil || match(event) {
+					return event
+				}
+			}
+			return nil
+		}()
+		if event != nil {
+			return event
+		}
+		select {
+		case <-notify:
+		case <-ctx.Done():
+			t.Fatalf("wait for %s: %v", what, ctx.Err())
+			return nil
+		}
+	}
+}
+
+// Everything the app showed, for a scan.
+func (self *userToolEvents) shown() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return strings.Join(self.lines, "\n")
+}
+
+// One call of a tool as the model writes it.
+func userToolScriptedCall(t testing.TB, id string, name string, args any) *computetest.ScriptedToolCall {
+	t.Helper()
+	encoded, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &computetest.ScriptedToolCall{Id: id, Name: name, Arguments: string(encoded)}
+}

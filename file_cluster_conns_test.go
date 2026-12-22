@@ -22,6 +22,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -282,6 +283,54 @@ func (self *fileClusterHeldHost) requestPaths() []string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return slices.Clone(self.paths)
+}
+
+// Every connection the host took has ended, or an error at the limit: a client's close reaches the host's own side a
+// moment later.
+func (self *fileClusterHeldHost) awaitNoneOpen(limit time.Duration) error {
+	deadline := time.Now().Add(limit)
+	for {
+		openCount := func() int {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			return self.openCount
+		}()
+		if openCount == 0 {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("%d connections still open after %s", openCount, limit)
+		}
+		<-time.After(time.Millisecond)
+	}
+}
+
+// Close ends the connections a host's clients keep idle, the capped client's and the paced one's, so an instance that
+// is done holds nothing open at its store.
+func TestFileClustersCloseEndsIdleConnections(t *testing.T) {
+	host := newFileClusterHeldHostOver(t, newFakeS3(1, "build-1"))
+	settings := DefaultFileClusterSettings()
+	settings.NoChecks = true
+	endpoint := strings.TrimPrefix(host.server.URL, "http://")
+	clusters, err := newFileClusters(t.Context(), fileClusterTestConfigs(endpoint), settings, newFileClusterBaseTransport(settings), func() *SidecarConfig { return &SidecarConfig{} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(clusters.Close)
+	cluster := clusters.clusterIdClusters["meta-1"]
+	if _, err := cluster.Head(t.Context(), "none/object"); !errors.Is(err, sidecar.ErrBlobNotFound) {
+		t.Fatalf("a HEAD of an object the store does not hold: %v", err)
+	}
+	if _, err := cluster.Get(t.Context(), "none/object"); !errors.Is(err, sidecar.ErrBlobNotFound) {
+		t.Fatalf("a GET of an object the store does not hold: %v", err)
+	}
+	if takenCount, _ := host.counts(); takenCount != 2 {
+		t.Fatalf("the host took %d connections, not the capped client's one and the paced one's", takenCount)
+	}
+	clusters.Close()
+	if err := host.awaitNoneOpen(10 * time.Second); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Eight HEADs through both clusters of one FileClusters, which name one host, under a cap of three: three reach the
@@ -684,6 +733,57 @@ func TestFileClusterRequestWhoseDeadlinePassesInTheCappedWaitIsNotSent(t *testin
 	}
 	if takenCount, _ := host.counts(); takenCount != 1 {
 		t.Errorf("the host took %d connections under a cap of 1", takenCount)
+	}
+}
+
+// With the cap at one and a HEAD holding the host's one connection, a create of an immutable key whose deadline
+// passes as it waits comes back as never sent and reads nothing back: the read would wait in the queue that kept the
+// create. The host hears of neither, stays unmarked, and the same create lands once a connection is free.
+func TestFileClusterImmutableCreateUnsentAtTheCapReadsNothingBack(t *testing.T) {
+	store := newFakeS3(1, "build-1")
+	host := newFileClusterHeldHostOver(t, store)
+	clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+	settings := fileClusterHeldSettings(1, clock)
+	clusters := newFileClustersOnHost(t, host.server.URL, settings, settings)
+	cluster := clusters.clusterIdClusters["meta-1"]
+	fileClusterTestPoolsChecked(cluster)
+
+	first := make(chan error, 1)
+	go func() {
+		_, err := cluster.Head(t.Context(), "held/first")
+		first <- err
+	}()
+	<-host.arrived
+	key := "log/repo-1/ref-1/0.e"
+	late := make(chan error, 1)
+	go func() {
+		_, err := sidecar.PutImmutable(t.Context(), cluster, key, []byte("a page"), nil)
+		late <- err
+	}()
+	// the create's deadline, set as it starts to wait
+	if err := clock.AwaitTimers(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(settings.RequestTimeout)
+	err := <-late
+	var unknown *sidecar.BlobUnknownError
+	if !errors.Is(err, sidecar.ErrBlobUnsent) || !errors.As(err, &unknown) {
+		t.Fatalf("a create whose deadline passed in the wait: %v", err)
+	}
+	host.release <- struct{}{}
+	if err := <-first; err != nil {
+		t.Fatalf("the request that held the connection: %v", err)
+	}
+	if paths := host.requestPaths(); len(paths) != 1 {
+		t.Errorf("the host was sent %q, want the held request alone", paths)
+	}
+	if cluster.picker.hosts[0].failedAtNanos.Load() != 0 {
+		t.Error("a wait for a capped connection marked a healthy host failed")
+	}
+
+	fileClusterTestPoolsChecked(cluster)
+	if _, err := sidecar.PutImmutable(t.Context(), cluster, key, []byte("a page"), nil); err != nil {
+		t.Fatalf("the same create with a connection free: %v", err)
 	}
 }
 

@@ -1,0 +1,225 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// The world a TOOL case runs in: the hosted services with the compute ledger,
+// the public internet beyond volunteers' exits, and one person with a desk and
+// a phone.
+
+package sidecare2e
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+type userToolWorldSettings struct {
+	// The person's network name.
+	Name string
+	// The person's enrolled computers. The desk is the first.
+	ComputerCount int
+	// Turns on the network's mail, which a computer behind the desk's receives and
+	// the phone reads.
+	Mail    bool
+	Timeout time.Duration
+	// Nil takes one exit.
+	Public *userPublicNetSettings
+	// Adjusts the hosted services before they start.
+	ConfigureWorld func(*WorldSettings)
+	// Adjusts each computer before it enrolls, after the ledger's own.
+	ConfigureComputer func(name string, settings *sidecar.SidecarSettings)
+	// Starts the compute block. Nil starts the ledger's own.
+	StartCompute func(ctx context.Context, t testing.TB, world *computeLedgerWorld, public *userPublicNet)
+	// The components the phone's app runs.
+	PhoneComponents []string
+	// What the desk's daemon answers beyond every desk's methods.
+	DeskMethods func(device *sidecart3.T3Device) []*sidecar.DaemonMethod
+}
+
+func defaultUserToolWorldSettings() *userToolWorldSettings {
+	return &userToolWorldSettings{
+		Name:            "dana-tool",
+		ComputerCount:   1,
+		Timeout:         5 * time.Minute,
+		PhoneComponents: []string{sdk.SidecarComponentEvs},
+	}
+}
+
+type userToolWorld struct {
+	*computeLedgerWorld
+	space       *sdk.NetworkSpace
+	public      *userPublicNet
+	network     *WorldNetwork
+	vaultId     sidecar.Id
+	desk        *userToolDesk
+	phone       *userSdkPhone
+	phoneRecord *sidecar.SidecarRecord
+	// nil where the case turned on none
+	mail *userToolMail
+}
+
+// Runs a case in its world, which closes behind it.
+func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ctx context.Context, t testing.TB, world *userToolWorld)) {
+	t.Helper()
+	requireUserSdkFixture(t)
+	executable := userToolDeskExecutable(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		manifest, err := computetest.NewScriptedModel(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sidecar.UseInferReleaseManifestForTest(t, manifest.Manifest())
+		self := &userToolWorld{public: newUserPublicNet(t, settings.Public)}
+		configure := []func(*WorldSettings){self.public.configureWorld, func(world *WorldSettings) { configureComputeLedgerWorld(world, "") }}
+		computerCount, phoneComponents := settings.ComputerCount, settings.PhoneComponents
+		if settings.Mail {
+			computerCount = max(2, computerCount)
+			phoneComponents = append(slices.Clone(phoneComponents), sdk.SidecarComponentMail)
+			configure = append(configure, func(world *WorldSettings) {
+				world.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
+			})
+		}
+		if settings.ConfigureWorld != nil {
+			configure = append(configure, settings.ConfigureWorld)
+		}
+		base, space := newUserSdkWorld(t, configure...)
+		defer base.Close()
+		defer space.Close()
+		self.space = space
+		self.computeLedgerWorld = attachComputeLedgerWorld(t, base)
+		ctx, cancel := base.StepContext(t.Context(), settings.Timeout)
+		defer cancel()
+		self.public.start(ctx, base)
+		defer self.public.close()
+		if settings.StartCompute != nil {
+			settings.StartCompute(ctx, t, self.computeLedgerWorld, self.public)
+		} else if err := base.Start(worldBlockComputeLedger); err != nil {
+			t.Fatal(err)
+		}
+
+		self.network = self.addNetwork(ctx, settings.Name, computerCount, func(name string, device *sidecar.SidecarSettings) {
+			self.configureDevice(name, device)
+			device.Attest.FetchBaseUrls = nil
+			if settings.ConfigureComputer != nil {
+				settings.ConfigureComputer(name, device)
+			}
+		})
+		computer := self.network.Owner()
+		if settings.Mail {
+			self.mail = openUserToolMail(ctx, t, self.computeLedgerWorld, self.network)
+		}
+		self.phone = openUserSdkPhone(ctx, t, space, self.network.NetworkId, self.network.OwnerUserId, phoneComponents...)
+		defer self.phone.close(t)
+		userFindAdmitPhone(ctx, t, computer, self.phone.app)
+		if self.vaultId, err = createWorldMemberVault(ctx, self.network); err != nil {
+			t.Fatalf("create the member's vault: %v", err)
+		}
+		awaitWorldRepoKeys(t, ctx, base, self.network, self.vaultId)
+		phoneCore := self.phone.app.Core()
+		if _, err := phoneCore.ConfigFollower().Client().WaitFor(ctx, computer.Follower().Client().Pin().GetVersion()); err != nil {
+			t.Fatalf("follow the vault on the phone: %v", err)
+		}
+		self.phoneRecord = prepareUserBotFileRecord(ctx, t, phoneCore)
+		if self.mail != nil {
+			self.mail.phone = self.phone.app
+			awaitUserMailShopSdkMail(t, ctx, phoneCore)
+		}
+		for _, core := range []*sidecar.Sidecar{computer.Sidecar(), phoneCore} {
+			self.public.awaitPolicy(ctx, core)
+		}
+		methods := []*sidecar.DaemonMethod{}
+		if settings.DeskMethods != nil {
+			methods = settings.DeskMethods(computer)
+		}
+		self.desk = openUserToolDesk(ctx, t, base, computer, executable, methods...)
+		run(ctx, t, self)
+		self.desk.model.check(t)
+	})
+}
+
+// Decides on the phone what the desk's agent asked.
+func (self *userToolWorld) decide(ctx context.Context, agent sidecar.HarnessAgent, parked *sidecar.HarnessParkedCall, verdict string,
+	check func(*sdk.SidecarApprovalItem, *userToolAsked)) *userToolTurn {
+	return self.desk.decideOnPhone(ctx, agent, self.phone.app, self.phoneRecord, parked, verdict, check)
+}
+
+// Fails where a private value stands anywhere the hosted services keep or
+// pass it: their requests, logs, metrics, objects, Redis and rows.
+func (self *userToolWorld) requirePrivate(t testing.TB, values map[string]string) {
+	t.Helper()
+	self.requirePrivateBut(t, values, nil, func(*sidecartest.PrivacyFinding) bool { return false })
+}
+
+// As requirePrivate, reading tables too, and taking what allowed takes.
+func (self *userToolWorld) requirePrivateBut(t testing.TB, values map[string]string, tables []string, allowed func(*sidecartest.PrivacyFinding) bool) {
+	t.Helper()
+	capture := self.T3().Net().Capture()
+	for name, value := range values {
+		capture.Forbid(name, []byte(value))
+	}
+	settings := sidecart3.DefaultCaptureStoresSettings()
+	settings.ExtraPostgresTables = append(settings.ExtraPostgresTables, tables...)
+	stores, err := sidecart3.CaptureStores(self.T3().Net(), settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, finding := range capture.Scan() {
+		if !allowed(finding) {
+			t.Errorf("the hosted side held %s in %s as %s: %s", finding.Needle, finding.Class, finding.Form, finding.Source)
+		}
+	}
+	objects, redisKeys, rows := stores.Counts()
+	if objects == 0 || redisKeys == 0 || rows == 0 || len(stores.Errors()) != 0 {
+		t.Fatalf("the privacy scan read %d objects, %d Redis keys and %d rows: %v", objects, redisKeys, rows, stores.Errors())
+	}
+}
+
+// One message of a signed session, with the node that holds it.
+type userToolEntry struct {
+	node    *sidecar.SessionReadNode
+	message *sidecar.HarnessPiMessage
+}
+
+// The messages of a signed session as reader's device reads them now, nil
+// where the session or its key has not reached it.
+func readUserToolSession(ctx context.Context, reader *sidecar.SessionReader, vaultId, runId sidecar.Id) ([]*userToolEntry, error) {
+	view, err := reader.Open(ctx, vaultId, runId)
+	if err != nil {
+		if errors.Is(err, sidecar.ErrSessionRunUnknown) || errors.Is(err, sidecar.ErrGkmKeyMissing) || churnLoadTransient(err) != "" {
+			return nil, nil
+		}
+		return nil, err
+	}
+	entries := []*userToolEntry{}
+	for _, node := range view.Nodes {
+		if node.Body == nil {
+			continue
+		}
+		if node.Invalid != nil {
+			return nil, node.Invalid
+		}
+		if len(node.Body.GetSameAs()) != 0 {
+			continue
+		}
+		item, err := sidecar.SessionItemRestore(node.Body.GetItem(), node.Body.GetParts(), node.PartBytes)
+		if err != nil {
+			return nil, err
+		}
+		var entry sidecar.HarnessPiEntry
+		if err := json.Unmarshal(item, &entry); err != nil {
+			return nil, err
+		}
+		if message := entry.Message(); message != nil {
+			entries = append(entries, &userToolEntry{node: node, message: message})
+		}
+	}
+	return entries, nil
+}

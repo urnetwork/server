@@ -40,6 +40,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/miekg/dns"
@@ -57,7 +58,7 @@ const dnsSettingsResourceName = "dns.yml"
 // dns.yml as this process reads it, for what the model writes and judges by: the
 // file's when the process has it and it loads, else DefaultDnsSettings, whose
 // TTLs, caps and windows are the values dns.yml is held to. Read once a process.
-var dnsZoneSettings = sync.OnceValue(func() *dnsservice.DnsSettings {
+var dnsZoneSettingsOnce = sync.OnceValue(func() *dnsservice.DnsSettings {
 	resource, err := server.Config.SimpleResource(dnsSettingsResourceName)
 	if err != nil {
 		return dnsservice.DefaultDnsSettings()
@@ -74,6 +75,26 @@ var dnsZoneSettings = sync.OnceValue(func() *dnsservice.DnsSettings {
 	}
 	return settings
 })
+
+// The settings a test serves in place of dns.yml's.
+var dnsZoneSettingsOverride atomic.Pointer[dnsservice.DnsSettings]
+
+// See dnsZoneSettingsOnce.
+var dnsZoneSettings = func() *dnsservice.DnsSettings {
+	if settings := dnsZoneSettingsOverride.Load(); settings != nil {
+		return settings
+	}
+	return dnsZoneSettingsOnce()
+}
+
+// Reads settings in place of dns.yml's, which a process reads once. Answers what
+// puts the previous ones back.
+func Testing_SetDnsZoneSettings(settings *dnsservice.DnsSettings) (restore func()) {
+	previous := dnsZoneSettingsOverride.Swap(settings)
+	return func() {
+		dnsZoneSettingsOverride.Store(previous)
+	}
+}
 
 // The TTLs a zone's system set is written with: dnsZoneSettings'.
 func dnsZoneTtl() *dnsservice.DnsTtlSettings {
