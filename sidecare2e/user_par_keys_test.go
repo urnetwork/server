@@ -284,7 +284,6 @@ func testUserParKeysEnclave(ctx context.Context, t testing.TB, desk *userParDesk
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: copyPrompt},
 			ToolCalls: []*computetest.ScriptedToolCall{read("read-notes", "notes.md"), userParBash("copy", "cat notes.md > copy.md", ""), read("read-copy", "copy.md")}},
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, ToolCallId: "read-copy"}, Text: []string{copyAnswer}})
-	desk.leaves(t, agent, ".", "copy.md")
 	cat := container.hold(t, "cat notes.md")
 	from = agent.prompt(t, copyPrompt)
 	cat.await(ctx, t)

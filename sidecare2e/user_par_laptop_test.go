@@ -952,7 +952,8 @@ func (self *userParDesk) planned(t testing.TB, turns ...*computetest.ScriptedTur
 }
 
 // Scripts what agent answers when the strong harness asks it to account for the changes it didn't commit (§36.10), once
-// for its run: it files them as the person's to commit, at repository, a path of its workspace.
+// for its run: it files them as the person's to commit, at repository, a path of its workspace. An enclave's agent isn't
+// asked: the check reads the repositories on its Harness's own host, and these are in the agents' container.
 func (self *userParDesk) leaves(t testing.TB, agent *userParAgent, repository string, paths ...string) {
 	t.Helper()
 	filed := fmt.Sprintf("filed-%d", self.turnCount)
