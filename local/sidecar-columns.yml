@@ -52,6 +52,8 @@ tables:
       create_time: api-5
       identity_alg: api-5
       identity_public_key: api-5
+      invite_id: api-5
+      invite_join_mac: api-5
       network_id: api-5
       revoke_time: api-5
       sidecar_id: api-5

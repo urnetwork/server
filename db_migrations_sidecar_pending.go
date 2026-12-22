@@ -56,6 +56,7 @@ func sidecarPendingMigrations() []any {
 		sidecarFeedbackTriageMigrations(),
 		sidecarMailPolicyMigrations(),
 		sidecarMailObservationMigrations(),
+		sidecarInviteJoinMigrations(),
 	)
 }
 
@@ -2561,5 +2562,19 @@ func sidecarMailObservationMigrations() []any {
             CREATE INDEX mail_dns_observation_age ON mail_dns_observation (checked_at)
         `),
 		newCodeMigration(sidecarMailObservationMigrationId, func(ctx context.Context) {}),
+	}
+}
+
+// §7.5's join of a new member's first device (QD-072): the invite it joins by and its join's MAC, posted with its first
+// binding and answered beside it, so the device that issued the invite can check it. Null for every other device.
+func sidecarInviteJoinMigrations() []any {
+	return []any{
+		newSqlMigration(`
+			SET LOCAL lock_timeout = '2s';
+			ALTER TABLE sidecar_identity
+				ADD COLUMN invite_id uuid NULL,
+				ADD COLUMN invite_join_mac bytea NULL
+		`),
+		newCodeMigration(sidecarInviteJoinMigrationId, func(ctx context.Context) {}),
 	}
 }
