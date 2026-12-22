@@ -34,7 +34,7 @@ func TestE2eUserCache22(t *testing.T) {
 	executable := cache21DeskUr(t)
 	priced := &cache21DeskModel{part: "cache-responses", api: sidecar.InferApiResponses, efforts: []string{"low", "high"},
 		inputPrice: 1_000_000, readPrice: 100_000, outputPrice: 5_000_000}
-	runCache21DeskSellerCase(t, []*cache21DeskModel{priced}, func(ctx context.Context, world *cache21DeskSeller) {
+	runCache21DeskSellerCase(t, []*cache21DeskModel{priced}, nil, func(ctx context.Context, world *cache21DeskSeller) {
 		t := world.t
 		plan := newCache21DeskPlan(t, world.directComputeWorld)
 		desk, caller := world.desk(ctx, executable, "dana-responses")
@@ -167,7 +167,7 @@ func TestE2eUserCache21(t *testing.T) {
 	}
 	models := []*cache21DeskModel{model("cache-messages", sidecar.InferApiMessages), model("cache-responses", sidecar.InferApiResponses),
 		model("cache-chat", sidecar.InferApiChatCompletions)}
-	runCache21DeskSellerCase(t, models, func(ctx context.Context, world *cache21DeskSeller) {
+	runCache21DeskSellerCase(t, models, nil, func(ctx context.Context, world *cache21DeskSeller) {
 		t := world.t
 		plan := newCache21DeskPlan(t, world.directComputeWorld)
 		desk, caller := world.desk(ctx, executable, "dana-settings")
