@@ -6,8 +6,6 @@ package controller
 
 import (
 	"context"
-	"crypto/ed25519"
-	"encoding/hex"
 	"testing"
 
 	"github.com/urnetwork/connect"
@@ -31,7 +29,7 @@ func newExtenderConfigRefusalSession(t testing.TB) *session.ClientSession {
 
 func TestExtenderActivateHidesAnUnusableConfiguration(t *testing.T) {
 	installUnusableExtenderConfig(t)
-	result, err := ExtenderActivate(&ExtenderActivateArgs{PublicKeyHex: hex.EncodeToString(make([]byte, ed25519.PublicKeySize)), Carriers: []string{connect.ExtenderCarrierTcp}}, newExtenderConfigRefusalSession(t))
+	result, err := ExtenderActivate(&ExtenderActivateArgs{PublicKeyHex: newTestExtenderPublicKeyHex(t), Carriers: []string{connect.ExtenderCarrierTcp}}, newExtenderConfigRefusalSession(t))
 	if err != nil || result == nil || result.Activated || result.Error != "the extender root key is not readable" {
 		t.Fatalf("unusable configuration was not refused with its message alone: %+v %v", result, err)
 	}

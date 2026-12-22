@@ -67,7 +67,7 @@ func TestExtenderConfigAllowedHosts(t *testing.T) {
 // cannot tell a typo from a key it is supposed to trust, so it must never see
 // one.
 func TestExtenderConfigRootPublicKeysDropsWhatIsNotAKey(t *testing.T) {
-	goodKeyHex := hex.EncodeToString(make([]byte, ed25519.PublicKeySize))
+	goodKeyHex := newTestExtenderPublicKeyHex(t)
 	config := &ExtenderConfig{
 		RootPublicKeysHex: []string{
 			goodKeyHex,
@@ -75,6 +75,8 @@ func TestExtenderConfigRootPublicKeysDropsWhatIsNotAKey(t *testing.T) {
 			"   ",
 			"not-hex",
 			hex.EncodeToString(make([]byte, 16)),
+			// of small order, under which anyone can sign
+			hex.EncodeToString(make([]byte, ed25519.PublicKeySize)),
 		},
 	}
 	rootPublicKeys := config.RootPublicKeys()
@@ -267,10 +269,8 @@ func TestExtenderConfigProbeServerNameIsRandomUnderTheNetworkHost(t *testing.T) 
 // learns what to trust, and it travels on the platform's pinned tls, so it is
 // safe even when the request itself went through an untrusted extender (B4).
 func TestHelloServesTheConfiguredExtenderRootKeys(t *testing.T) {
-	firstKeyHex := hex.EncodeToString(make([]byte, ed25519.PublicKeySize))
-	secondKey := make([]byte, ed25519.PublicKeySize)
-	secondKey[0] = 1
-	secondKeyHex := hex.EncodeToString(secondKey)
+	firstKeyHex := newTestExtenderPublicKeyHex(t)
+	secondKeyHex := newTestExtenderPublicKeyHex(t)
 
 	installTestExtenderConfigYaml(t, strings.Join([]string{
 		"root_public_keys_hex:",

@@ -217,7 +217,7 @@ func TestExtenderActivateSpendsItsBudgetsOnlyAtTheProbe(t *testing.T) {
 
 		unreadableSession := session.Testing_CreateClientSession(ctx, clientSession.ByJwt)
 		unreadableSession.ClientAddress = "not-an-address.example:54321"
-		requireRefused("an unreadable caller", activate(fixture.activateArgs(), unreadableSession), "not readable")
+		requireRefused("an unreadable caller", activate(fixture.activateArgs(), unreadableSession), "the caller address is not readable")
 
 		// an operator with no root key cannot sign what it would probe for
 		installTestExtenderConfigYaml(t, strings.Join([]string{
