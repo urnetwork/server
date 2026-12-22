@@ -226,6 +226,25 @@ func (self *userTeeWorld) addBeside(text *sidecar.ComputePolicyDisclosureText) *
 	return other
 }
 
+// Lists the seller's model as a build does, in place of the row that stands: the hour takes a seller's claims off a row
+// no build could have made.
+func (self *userTeeWorld) relistAsBuilt(ctx context.Context) {
+	self.t.Helper()
+	self.editCatalog(ctx, func(answer *protocol.InferCatalogAnswer) {
+		answer.Models = slices.DeleteFunc(answer.Models, func(model *protocol.InferCatalogModel) bool { return model.GetProvider() == userTeeSlug })
+	})
+	self.relistOffers(ctx, []*userTeeOffer{{part: userTeeModelPart, region: userTeeRegion, model: self.seller.model}})
+}
+
+// Plants what the case's person writes and what she is answered: the shared close looks for each in everything the
+// platform kept, and for each on a screen of hers.
+func plantUserTeepWords(prompt string, answer string) {
+	if closing := caseCloseRunning.Load(); closing != nil {
+		closing.Plant(closing.currentCapture(), "prompt", prompt)
+		closing.Plant(closing.currentCapture(), "answer", answer)
+	}
+}
+
 // The notices an app or ur's JSON lists, by id.
 func userTeepNotices(t testing.TB, encoded string, err error) map[string]*sidecar.ComputeDisclosureView {
 	t.Helper()
@@ -265,14 +284,19 @@ func userTeepEntry(listing *sidecar.InferModelsListing, name string) *sidecar.In
 // Waits until ur's list says what ready asks of name's entry, once her device's catalog is past its age: it lists what
 // it holds and reads the next one beside.
 func (self *userTeePerson) awaitEntry(ctx context.Context, name string, what string, ready func(*sidecar.InferModelsEntry) bool) *sidecar.InferModelsEntry {
-	self.world.t.Helper()
+	t := self.world.t
+	t.Helper()
+	var entry *sidecar.InferModelsEntry
 	for {
-		entry := userTeepEntry(self.urListing(ctx), name)
-		if ready(entry) {
-			return entry
-		}
+		output, err := runUserCliWithoutTty(self.cli.command(ctx, self.cli.executable, "models", "--json"))
 		if ctx.Err() != nil {
-			self.world.t.Fatalf("ur models never showed %s %s: %+v", name, what, entry)
+			t.Fatalf("ur models never showed %s %s, at last %+v", name, what, entry)
+		}
+		if err != nil {
+			t.Fatalf("%s runs ur models: %v\n%s", self.name, err, output)
+		}
+		if entry = userTeepEntry(userReviewJson[sidecar.InferModelsListing](t, string(output), nil), name); ready(entry) {
+			return entry
 		}
 	}
 }

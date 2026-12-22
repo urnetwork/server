@@ -110,6 +110,15 @@ func (self *userHstr9Run) finishTwo(ctx context.Context, t testing.TB) *sidecar.
 	return self.script.request(ctx, t, self.early)
 }
 
+// Fails unless the card says two of the first pass's four steps were checked and about four minutes are left of it. A
+// step is checked as its turn ends, so the meter shows it from the next turn on.
+func (self *userHstr9Run) wantTwoChecked(t testing.TB) {
+	t.Helper()
+	if clock := self.deadline(t); clock.FirstChecked != 2 || clock.FirstCount != 4 || clock.RemainingMinutes != 4 || clock.BehindMinutes != 0 {
+		t.Fatalf("at minute 3 the card shows %d of %d steps, %d min left and %d min behind", clock.FirstChecked, clock.FirstCount, clock.RemainingMinutes, clock.BehindMinutes)
+	}
+}
+
 // Moves the clock to this long after Sam's request.
 func (self *userHstr9Run) to(t testing.TB, after time.Duration) {
 	t.Helper()
@@ -147,7 +156,8 @@ func testUserHstr9Default(ctx context.Context, t testing.TB, stack *dueStack, de
 
 	// 1: minute 3, two steps of the first pass open. The later step starts as the agent chose.
 	run.to(t, 3*time.Minute)
-	dueWantMeter(t, run.finishTwo(ctx, t), "3 of 20 min · first pass 2 of 4 · about 4 min for it")
+	run.finishTwo(ctx, t)
+	run.wantTwoChecked(t)
 	look := script.turn(t, "", dueCall(t, "look", "read", map[string]string{"path": dueLoginPath}))
 	run.early.stall.Release()
 	script.request(ctx, t, look)
@@ -180,16 +190,13 @@ func testUserHstr9Default(ctx context.Context, t testing.TB, stack *dueStack, de
 	run.workspaceHolds(t, userHstr9TokenPath, userHstr9TokenText)
 	run.wantSteps(t, "past the first pass's time", map[string]sidecar.AgentWorkState{"3": sidecar.AgentWorkDoing, "5": sidecar.AgentWorkDoing, "6": sidecar.AgentWorkTodo})
 
-	// 3: minute 11, the checks pass and the first pass is delivered, and step 6 starts.
-	run.to(t, 11*time.Minute)
-	report := script.turn(t, "The right password signs in again.")
-	rest.stall.Release()
-	script.request(ctx, t, report)
+	// 3: minute 11, the last steps are done, their checks pass and the first pass is delivered. Step 6 starts.
 	if clock := run.deadline(t); !clock.FirstReady.IsZero() {
-		t.Fatalf("the first pass was ready at %s, before its report was checked", clock.FirstReady)
+		t.Fatalf("the first pass was ready at %s, before its last steps", clock.FirstReady)
 	}
+	run.to(t, 11*time.Minute)
 	after := script.turn(t, "", dueCall(t, "after", "work_plan", run.beside.with(map[string]string{"3": "done", "4": "done", "6": "doing"})))
-	report.stall.Release()
+	rest.stall.Release()
 	script.request(ctx, t, after)
 	if result := run.firstPass(ctx, t); result.Checks != "passed" {
 		t.Fatalf("the first pass was delivered with its checks %q", result.Checks)
@@ -220,7 +227,8 @@ func testUserHstr9Stern(ctx context.Context, t testing.TB, stack *dueStack, desk
 	t.Helper()
 	run, closeRun := openUserHstr9Run(ctx, t, stack, desktop, "sam-stern", userHstr9Stern)
 	run.to(t, 3*time.Minute)
-	dueWantMeter(t, run.finishTwo(ctx, t), "3 of 20 min · first pass 2 of 4 · about 4 min for it")
+	run.finishTwo(ctx, t)
+	run.wantTwoChecked(t)
 	last := run.script.turn(t, "I will finish the first pass.")
 	run.early.stall.Release()
 	if refused := dueAnswer(t, run.script.request(ctx, t, last), "early"); !strings.Contains(refused, "finish the first pass first: steps 3 and 4 are open") {
