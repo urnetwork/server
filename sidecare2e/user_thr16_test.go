@@ -34,7 +34,7 @@ import (
 const (
 	thr16Refused  = "choose one folder below the disk root, other than the home folder"
 	thr16Person   = "no harness process among its ancestors"
-	thr16Terminal = "nothing changed: this needs a terminal"
+	thr16Terminal = "this needs a terminal"
 	thr16Asks     = "Watch this folder for open work?"
 )
 
@@ -283,6 +283,11 @@ func (self *thr16Work) enclaveRun(ctx context.Context, t testing.TB, model strin
 		t.Fatal(err)
 	}
 	harness.SetHost(userBotFileWorkspace(t.TempDir()))
+	// her repository's tests pass, so the run's own checks have nothing to send its agent back for
+	if err := os.WriteFile(filepath.Join(desk.container.Workspace(), dueBuildLogin), []byte(dueBuildFixed), 0600); err != nil {
+		t.Fatal(err)
+	}
+	desk.container.git(ctx, t, "commit", "--quiet", "--all", "--message", "Compare the passwords the right way round")
 	agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: "totals", Model: model, Tools: []string{"bash", sidecar.HarnessToolThreadFile}})
 	if err != nil {
 		t.Fatalf("open an agent in Dana's enclave: %v", err)
