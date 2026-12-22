@@ -29,6 +29,9 @@ import (
 
 const (
 	due29MeasuredOn = "2026-12-20"
+	// The serving release every model of the bench is pinned to.
+	due29Provider     = "scripted"
+	due29ModelVersion = "scripted-1"
 	due29Later      = "Work on just this agreed later item"
 
 	// What every model call uses, and the list price of a token each way.
@@ -596,7 +599,7 @@ func due29Raw(event *sidecar.HarnessEvent) []byte {
 // Calibrates the model, runs its deadline tasks and decides its settings.
 func (self *due29Bench) measure(ctx context.Context) (*due29Measured, error) {
 	started := time.Now()
-	pins := harnessbench.Provenance{HarnessVersion: sidecar.Version, Model: self.model.name, ModelVersion: "scripted-1", FixtureVersion: "due-29",
+	pins := harnessbench.Provenance{Serving: harnessbench.ServingPin{Provider: due29Provider}, HarnessVersion: sidecar.Version, Model: self.model.name, ModelVersion: due29ModelVersion, FixtureVersion: "due-29",
 		Milestone: harnessbench.MilestoneM11, Billing: harnessbench.BillingPlan}
 	calibration, err := harnessbench.CalibrateModel(ctx, pins, harnessbench.StrengthStrong, []string{"off"}, self.calibrate)
 	if err != nil {

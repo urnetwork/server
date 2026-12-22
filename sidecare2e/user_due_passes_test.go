@@ -20,6 +20,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench"
+	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench/record"
 )
 
 // DUE-26. A question whose answer is already agreed never reaches Dana. The
@@ -322,7 +323,7 @@ func TestE2eUserDue29(t *testing.T) {
 		checkDue29Steady(t, rushed, 50, 100)
 		checkDue29Hasty(t, hasty, steady)
 		checkDue29Estimates(t, steady, rushed)
-		checkDue29Release(t, stock, zone, hasty.report.DeadlineClock(), steady.report.DeadlineClock())
+		checkDue29Release(t, stock, zone, hasty.clock(t), steady.clock(t))
 		stock.finish()
 	})
 }
@@ -333,6 +334,17 @@ type due29Measured struct {
 	report      *harnessbench.DeadlineReport
 	runs        int
 	took        time.Duration
+}
+
+// The clock the release's row gives the model, from what the bench admitted.
+func (self *due29Measured) clock(t testing.TB) string {
+	t.Helper()
+	pins := self.report.Provenance
+	change := &sidecar.ComputePolicyModelChange{Provider: pins.Serving.Provider, Model: pins.Model, ProviderModelId: pins.ModelVersion}
+	if err := record.ApplyDeadlineReport(change, due29MeasuredOn, self.report); err != nil {
+		t.Fatalf("carry the bench's settings into %s's row: %v", pins.Model, err)
+	}
+	return change.HarnessSettings.DeadlineClock
 }
 
 // Measures three models side by side: one whose estimates are right, the same
@@ -442,7 +454,7 @@ func checkDue29Steady(t testing.TB, measured *due29Measured, pressed, calm int) 
 				task.Trial.Trial.TaskId, task.Trial.Round, task.Trial.Frame, task.Trial.Skeleton, task, task.FirstPass, want)
 		}
 	}
-	if clock := measured.report.DeadlineClock(); clock != "" {
+	if clock := measured.clock(t); clock != "" {
 		t.Fatalf("the steady model was set to see %q", clock)
 	}
 	if decision := measured.report.Decisions["phase_only"]; decision.Enabled || decision.Off.Passed != decision.On.Passed || decision.Off.Passed != decision.Off.Runs {
@@ -471,7 +483,7 @@ func checkDue29Hasty(t testing.TB, measured, steady *due29Measured) {
 		}
 	}
 	decision := measured.report.Decisions["phase_only"]
-	if clock := measured.report.DeadlineClock(); clock != "phase" || !decision.Measured || !decision.Enabled || decision.GoodputLower <= 0 ||
+	if clock := measured.clock(t); clock != "phase" || !decision.Measured || !decision.Enabled || decision.GoodputLower <= 0 ||
 		decision.Off.Passed != 0 || decision.On.Passed != decision.On.Runs {
 		t.Fatalf("the hasty model was set to see %q, decided as %+v", clock, decision)
 	}
