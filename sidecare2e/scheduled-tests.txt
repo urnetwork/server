@@ -612,6 +612,12 @@ user stack hosted sidecare2e TestE2eUserPick7 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserPick8 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserPick9 tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserPick10 tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserPick15 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick16 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick17 tags=sidecar_testhooks
+user stack node sidecare2e TestE2eUserPick17 tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserPick17Enclave tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick18 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserSafe1Limits
 user stack default sidecare2e TestE2eUserSafe1InputChanged
 user stack default sidecare2e TestE2eUserSafe1Race

@@ -239,7 +239,8 @@ func openUserModelPage(ctx context.Context, t testing.TB, running *sidecar.Sidec
 	if err != nil {
 		t.Fatal(err)
 	}
-	if page.host, err = sidecar.NewHarnessPageHost(&sidecar.HarnessPageHostArgs{Harness: harness, Port: page, Continue: running.SessionContinue}); err != nil {
+	if page.host, err = sidecar.NewHarnessPageHost(&sidecar.HarnessPageHostArgs{Harness: harness, Port: page, Continue: running.SessionContinue,
+		Picker: running.InferTaskPicker, SetPick: running.SetInferTaskPick}); err != nil {
 		t.Fatal(err)
 	}
 	return page
