@@ -275,7 +275,8 @@ func TestE2eUserImp4Phases(t *testing.T) {
 		changed := world.desk.cli.converse(ctx, []userFlAnswer{{question: "Import stack-link into its own enclave?", reply: "y"}},
 			"import", stack.Repo, "--name", "stack-link", "--harness", "claude", "--on", "setup")
 		world.whileCardWaits(nil)
-		world.takeCards(t, userImportAction)
+		// this world's provider ends a failed Get's room by the enclave page's own removal, which asks
+		world.takeCards(t, userImportAction, userImportDeleteCard)
 		if changed.err == nil || !strings.Contains(changed.output, "The files at this commit changed since you reviewed them.") {
 			t.Errorf("a changed tree ended with %v\n%s", changed.err, changed.output)
 		}
