@@ -482,6 +482,7 @@ user stack default sidecare2e TestE2eUserPar5
 user stack default sidecare2e TestE2eUserPar5HolderAway tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserPar6
 user stack default sidecare2e TestE2eUserPar6Spread
+user stack default sidecare2e TestE2eUserPar7
 user stack default sidecare2e TestE2eUserPar8
 user stack default sidecare2e TestE2eUserPar9
 user stack default sidecare2e TestE2eUserPar9Instance
