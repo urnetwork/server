@@ -35,6 +35,8 @@ const (
 	userTool1Site    = "lanterns.example"
 	userTool1Answer  = "The lanterns are lit at a quarter past nine."
 	userTool1Credits = 25
+	// what the desk's two agents paid for, six searches, and the harness's one
+	userTool1AgentCharges = 7
 )
 
 // The results the gateway serves for one search.
@@ -194,7 +196,7 @@ func runUserTool1(t *testing.T, qualification *userToolQualification) {
 		networkId := world.network.NetworkId
 		search.admit(ctx, computer)
 		search.fund(ctx, networkId, userTool1Credits)
-		session, runs, mcpRunId, closeMcp := userCalendarMcp(ctx, t, computer)
+		session, runs, mcpRunId, closeMcp := userCalendarMcpSession(ctx, t, computer, true)
 		defer closeMcp()
 		searchMcp := func() (*mcpclient.CallToolResult, error) {
 			return session.CallTool(ctx, &mcpclient.CallToolParams{Name: sidecar.WebSearchToolName, Arguments: map[string]any{
@@ -380,10 +382,13 @@ func runUserTool1(t *testing.T, qualification *userToolQualification) {
 		reader := world.phoneRecord.SessionReader()
 		qualification.interruptRead(ctx, t, world.World, reader, world.vaultId, runId)
 		checkUserTool1Session(ctx, t, desk, reader, world.vaultId, runId, []string{"agent", "retried", "reasked"})
+		// Her desk finds a search in its record behind every charge. The two that
+		// failed once paid kept no stub, so it can only leave those undisputed.
 		if check, err := desk.core.WebSearchChargeCheck(); err != nil {
 			t.Fatal(err)
-		} else if result, err := check.Check(ctx); err != nil || len(result.Disputed) != 0 || result.Failed != 0 || result.Truncated {
-			t.Fatalf("the desk's own check of its charges: %+v, %v", result, err)
+		} else if result, err := check.Check(ctx); err != nil || result.ChargesRead != userTool1AgentCharges || len(result.Disputed) != 0 ||
+			result.Failed != 0 || 2 < result.Unverified || result.Truncated {
+			t.Errorf("the desk's own check of its charges: %+v, %v", result, err)
 		}
 		search.requirePrivate(ctx, world, map[string]string{
 			"the objective": userTool1Objective, "the query": userTool1Query, "a result": userTool1Excerpt, "a result's site": userTool1Site,
