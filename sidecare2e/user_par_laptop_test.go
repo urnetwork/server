@@ -343,7 +343,7 @@ func newUserParMachine(ctx context.Context, t testing.TB, desk *userParDesk, dev
 func (self *userParMachine) serve(ctx context.Context, t testing.TB, gitBinary, executable string) {
 	t.Helper()
 	self.git = newUserStoreGitDevice(ctx, t, self.device, gitBinary, filepath.Dir(executable))
-	for _, method := range sidecar.HarnessDaemonMethods() {
+	for _, method := range self.git.daemon.HarnessMethods() {
 		if err := self.git.daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
