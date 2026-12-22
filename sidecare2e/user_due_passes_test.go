@@ -94,12 +94,19 @@ func checkDue26Questions(ctx context.Context, t testing.TB, home *due26Home, sto
 			map[string]any{"path": "note.json", "content": `{"release":"2.5"}`})}},
 		{holds: append(after("write", ""), "The person answered", "2.5"), turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, id("finish"), sidecar.AgentToolWorkPlan, plan("done"))}},
 		{holds: after("finish", ""), turn: &computetest.ScriptedTurn{Text: []string{due26Ready}}},
-		// The agreed later work needs Dana twice, and she is away for both.
-		{holds: []string{"Work on just this agreed later item"}, turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, id("announce"), sidecar.HarnessToolEvsWrite, map[string]any{
-			"repo": home.shared.RepoId().String(), "path": due26Path, "content": announcement, "base_version": home.seed.PathVersion})}},
-		{holds: after("announce", ""), turn: &computetest.ScriptedTurn{ToolCalls: due26Ask(t, id("where"), "Where", "Where else should the date go?", "The team list", "The website")}},
-		{holds: after("where", ""), turn: &computetest.ScriptedTurn{Text: []string{"The date waits for Dana."}}},
 	}
+	// The agreed later work needs Dana twice, and she is away for both. A weak
+	// harness's agent writes the shared file with the ur command.
+	announce := due26Call(t, id("announce"), sidecar.HarnessToolEvsWrite, map[string]any{
+		"repo": home.shared.RepoId().String(), "path": due26Path, "content": announcement, "base_version": home.seed.PathVersion})
+	if strength == sidecar.HarnessStrengthWeak {
+		announce = due26Call(t, id("announce"), "ur", map[string]any{"stdin": announcement,
+			"command": fmt.Sprintf("evs write %s --repo %s --base-version %d", due26Path, home.shared.RepoId(), home.seed.PathVersion)})
+	}
+	turns = append(turns,
+		due26Turn{holds: []string{"Work on just this agreed later item"}, turn: &computetest.ScriptedTurn{ToolCalls: announce}},
+		due26Turn{holds: after("announce", ""), turn: &computetest.ScriptedTurn{ToolCalls: due26Ask(t, id("where"), "Where", "Where else should the date go?", "The team list", "The website")}},
+		due26Turn{holds: after("where", ""), turn: &computetest.ScriptedTurn{Text: []string{"The date waits for Dana."}}})
 	first := len(home.model.Calls())
 	scriptDue26(t, home.model, modelName, turns...)
 
@@ -217,9 +224,9 @@ func checkDue26Questions(ctx context.Context, t testing.TB, home *due26Home, sto
 		t.Fatal(err)
 	}
 	approvals := home.phone.app.GetApprovals()
-	item := awaitUserRecordApprovalItem(ctx, t, approvals, parked.ApprovalId)
-	if item.Channel != "device" || item.Uses != 1 || !strings.Contains(item.Text, due26Path) {
-		t.Fatalf("her phone shows another approval: %q", item.Text)
+	approval := awaitUserRecordApprovalItem(ctx, t, approvals, parked.ApprovalId)
+	if approval.Channel != "device" || approval.Uses != 1 || !strings.Contains(approval.Text, due26Path) {
+		t.Fatalf("her phone shows another approval: %q", approval.Text)
 	}
 	requireUserProg3ApprovalRequest(ctx, t, home.phoneRecord, parked.ApprovalId, run.agent, home.shared.RepoId(), due26Path,
 		home.seed.PathVersion, sha256.Sum256([]byte(announcement)))
@@ -246,7 +253,7 @@ func checkDue26Questions(ctx context.Context, t testing.TB, home *due26Home, sto
 	}
 	unchanged("at the deadline")
 	s12SdkResult(ctx, t, "approve too late from the phone", func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(item.ApprovalId, sdk.SidecarDecisionApprove, callback)
+		approvals.Decide(approval.ApprovalId, sdk.SidecarDecisionApprove, callback)
 	})
 	if err := home.phoneRecord.Flush(ctx); err != nil {
 		t.Fatal(err)
@@ -736,8 +743,55 @@ func openDue30Run(ctx context.Context, t testing.TB, core *sidecar.Sidecar, view
 	t.Cleanup(func() { agent.Close() })
 	events, stop := watchUserBotFileEvents(ctx, view)
 	t.Cleanup(stop)
+	// What each tool answered explains a call that came when none should.
+	logDue26Answers(t, harness, name)
+	t.Cleanup(func() {
+		if t.Failed() {
+			calls, _ := engine.seen()
+			for index, call := range calls {
+				t.Logf("call %d, %s, was asked: %s", index+1, call.key, call.asked)
+			}
+		}
+	})
 	return &due30Run{harness: harness, engine: engine, host: host, agent: agent,
 		events: &due26Run{agent: agent, id: id, run: agent.Run().Id().String(), events: events}}
+}
+
+// Logs what a device's tools answered once the test has failed.
+func logDue26Answers(t testing.TB, harness *sidecar.Harness, name string) {
+	t.Helper()
+	answers := &due26Answers{}
+	t.Cleanup(harness.Subscribe(answers.note))
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the tools of %s answered: %s", name, answers.text())
+		}
+	})
+}
+
+// The end of every tool call on a device, for a failure's log. Safe for concurrent use.
+type due26Answers struct {
+	stateLock sync.Mutex
+	lines     []string
+}
+
+// Keeps one tool's answer.
+func (self *due26Answers) note(event *sidecar.HarnessEvent) {
+	if event.Type != sidecar.HarnessEventToolExecutionEnd {
+		return
+	}
+	var id string
+	event.Decode("toolCallId", &id)
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.lines = append(self.lines, fmt.Sprintf("%s %.400s", id, event.Field("result")))
+}
+
+// Everything kept so far.
+func (self *due26Answers) text() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return strings.Join(self.lines, "\n")
 }
 
 // Waits until the device's own report shows what is wanted.
@@ -881,12 +935,13 @@ func checkDue30Desktop(ctx context.Context, t testing.TB, desk *due26Desk, engin
 	}
 
 	// The first pass's next call goes straight in beside the two still running.
+	// What it waits for is the first draft, which is done once it is reviewed.
 	waited := run.harness.RunWaits(run.agent.Run().Id()).ByCause[sidecar.HarnessWaitHost]
 	engine.release(beside + "/draft")
-	calls = engine.await(ctx, t, "the first pass's next call", func(calls []due30Call) bool { return len(calls) == 7 })
-	if calls[6].key != "main/write" || !calls[4].end.IsZero() || !calls[5].end.IsZero() ||
+	calls = engine.await(ctx, t, "the first pass's next call", func(calls []due30Call) bool { return len(calls) == 8 })
+	if calls[6].key != beside+"/review" || calls[7].key != "main/write" || !calls[4].end.IsZero() || !calls[5].end.IsZero() ||
 		run.harness.RunWaits(run.agent.Run().Id()).ByCause[sidecar.HarnessWaitHost] != waited {
-		t.Fatalf("the first pass's next call waited behind later work: %s", calls[6].key)
+		t.Fatalf("the first pass's next call waited behind later work: %s, then %s", calls[6].key, calls[7].key)
 	}
 	for _, name := range waiting {
 		engine.release(name + "/draft")
@@ -909,20 +964,30 @@ func checkDue30Phone(ctx context.Context, t testing.TB, core *sidecar.Sidecar, v
 	outage()
 	engine.release("main/wait")
 	run.finish(ctx, t)
+	// Every draft and its review go after the first pass's three calls. Its next
+	// one waits for them all, so nothing later is left to run after it.
 	calls, _ := engine.seen()
-	later := 0
+	var keys []string
+	drafts, reviews, last := 0, 0, 3+2*len(engine.later)
 	for i, call := range calls {
+		keys = append(keys, call.key)
 		if call.sharing != 1 {
 			t.Errorf("%s shared the phone's engine with %d others", call.key, call.sharing-1)
 		}
-		if strings.HasSuffix(call.key, "/draft") {
-			later++
-			if i < 3 || i > 5 {
-				t.Errorf("%s was call %d, not one of the three after the first pass's", call.key, i+1)
-			}
+		later := true
+		switch _, piece, _ := strings.Cut(call.key, "/"); piece {
+		case "draft":
+			drafts++
+		case "review":
+			reviews++
+		default:
+			later = false
+		}
+		if later != (3 <= i && i < last) {
+			t.Errorf("%s was the phone's call %d", call.key, i+1)
 		}
 	}
-	if later != len(engine.later) {
-		t.Errorf("the phone ran %d of the three later calls", later)
+	if drafts != len(engine.later) || reviews != drafts {
+		t.Errorf("the phone ran %d later drafts and %d reviews: %v", drafts, reviews, keys)
 	}
 }

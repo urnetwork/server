@@ -109,6 +109,7 @@ func runUserStart1IslandPhone(t *testing.T, run *userVariantRun, cut bool) {
 			return row != nil && bytes.Equal(row.GetKeySha256(), keyHash) && bytes.Equal(row.GetSigner(), original.SidecarId.Bytes()), nil
 		})
 
+		world.AllowMail(ctx, t)
 		address := makeUserStart1Address(ctx, t, phone.app, "dana")
 		pushToken := "fixture-wake-" + sidecar.NewId().String()
 		s12SdkResult(ctx, t, "register a push token", func(callback sdk.SidecarResultCallback) {

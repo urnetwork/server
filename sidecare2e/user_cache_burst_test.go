@@ -5,6 +5,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -141,10 +143,15 @@ func (self *userCache9Program) run(ctx context.Context, t testing.TB) sidecar.Ha
 	})
 }
 
-// Runs it from a terminal, answering ur's question.
+// Runs it from a terminal. ur asks only where a harness runs it.
 func (self *userCache9Program) runFromTerminal(ctx context.Context, t testing.TB) sidecar.HarnessAgent {
 	t.Helper()
-	return self.started(ctx, t, func() { self.cli.confirm(t, ctx, "Run program", "program", "run", self.id.String()) })
+	return self.started(ctx, t, func() {
+		output, err := runUserCliWithoutTty(self.cli.command(ctx, self.cli.executable, "program", "run", self.id.String()))
+		if err != nil || !bytes.Contains(output, []byte("Started program "+self.id.String())) {
+			t.Fatalf("ur program run: %v\n%s", err, output)
+		}
+	})
 }
 
 // The suite on a direct model whose cache lasts as long as the policy's cap.
@@ -154,17 +161,24 @@ func TestE2eUserCache9Direct(t *testing.T) {
 	model := &userCacheFormsModel{id: "fixture-responses", family: "synthetic-r", api: sidecar.InferApiResponses,
 		cache: userCacheFormsMarked(map[time.Duration]int64{userCache9Cap: 125, 12 * time.Hour: 250})}
 	model.cache.RoutingKey = protocol.InferCatalogCacheRoutingKey_INFER_CATALOG_CACHE_ROUTING_KEY_PROMPT_CACHE_KEY
-	launched := false
+	// the turns the run that launches a child still has before its answer: it launches, then waits
+	var launching atomic.Int64
 	respond := func(call *computetest.FakeInferenceCall) *computetest.FakeInferenceTurn {
 		answer := &computetest.FakeInferenceTurn{Deltas: []string{"4"}, Usage: &computetest.FakeInferenceUsage{OutputTokens: 16}}
-		if launched {
-			launched = false
-			answer.Deltas = nil
-			answer.ToolCalls = []*computetest.ScriptedToolCall{
-				{Id: "launch-1", Name: sidecar.HarnessToolAgentLaunch, Arguments: fmt.Sprintf(`{"name":"left-grader","model":%q,"instructions":%q}`, model.name(), userCache9Brief)},
-				{Id: "wait-1", Name: sidecar.HarnessToolAgentWait, Arguments: `{"agent":"left-grader"}`},
-			}
+		if userCacheIsReview(call.Body) {
+			answer.Deltas = []string{irevPass}
+			return answer
 		}
+		isChild := bytes.Contains(call.Body, []byte(userCache9Brief)) && !bytes.Contains(call.Body, []byte("launch-1"))
+		if isChild || launching.Load() == 0 {
+			return answer
+		}
+		launch := &computetest.ScriptedToolCall{Id: "launch-1", Name: sidecar.HarnessToolAgentLaunch,
+			Arguments: fmt.Sprintf(`{"name":"left-grader","model":%q,"instructions":%q}`, model.name(), userCache9Brief)}
+		if launching.Add(-1) == 0 {
+			launch = &computetest.ScriptedToolCall{Id: "wait-1", Name: sidecar.HarnessToolAgentWait, Arguments: `{"agent":"left-grader"}`}
+		}
+		answer.Deltas, answer.ToolCalls = nil, []*computetest.ScriptedToolCall{launch}
 		return answer
 	}
 	options := userCacheFormsOptions([]*userCacheFormsModel{model}, respond)
@@ -211,7 +225,9 @@ func TestE2eUserCache9Direct(t *testing.T) {
 			if 0 < run {
 				world.clock.Advance(30 * time.Second)
 			}
-			launched = run == userCache9Parent
+			if run == userCache9Parent {
+				launching.Store(2)
+			}
 			if run == 1 {
 				suite.runFromTerminal(ctx, t)
 			} else {
@@ -221,9 +237,11 @@ func TestE2eUserCache9Direct(t *testing.T) {
 		// within the 30 minutes after the sixth run's last call, and after the first's
 		world.clock.Advance(userCache9Late)
 		suite.run(ctx, t)
-		calls := world.provider.Calls()
-		if len(calls) != userCache9Runs+1+2 || len(world.provider.Refusals()) != 0 {
-			t.Fatalf("seven runs made %d calls and the seller refused %d", len(calls), len(world.provider.Refusals()))
+		made := world.provider.Calls()
+		calls := slices.DeleteFunc(slices.Clone(made), func(call *computetest.FakeInferenceCall) bool { return userCacheIsReview(call.Body) })
+		// seven runs, and in the third the wait, the answer, the child's own call and its delivery's review
+		if len(calls) != userCache9Runs+1+3 || len(made) != len(calls)+1 || len(world.provider.Refusals()) != 0 {
+			t.Fatalf("seven runs made %d calls and %d reviews, and the seller refused %d", len(calls), len(made)-len(calls), len(world.provider.Refusals()))
 		}
 		link, first := read(calls[0])
 		for index, call := range calls[1:] {
@@ -246,10 +264,10 @@ func TestE2eUserCache9Direct(t *testing.T) {
 		world.clock.Advance(24 * time.Hour)
 		suite.runFromTerminal(ctx, t)
 		last := world.provider.Calls()
-		if len(last) != len(calls)+1 {
-			t.Fatalf("the next day's run made %d calls", len(last)-len(calls))
+		if len(last) != len(made)+1 {
+			t.Fatalf("the next day's run made %d calls", len(last)-len(made))
 		}
-		if own, _ := read(last[len(calls)]); own.salt == link.salt || own.key == link.key || last[len(calls)].Usage.CachedInputTokens != 0 {
+		if own, _ := read(last[len(made)]); own.salt == link.salt || own.key == link.key || last[len(made)].Usage.CachedInputTokens != 0 {
 			t.Fatal("the next day's run is linked to the day before's")
 		}
 		requireUserDirectCalls(t, world, len(last))

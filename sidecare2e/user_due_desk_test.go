@@ -134,6 +134,8 @@ func withDueDesk(t *testing.T, options *dueOptions, run func(testing.TB, context
 		}
 		// a laptop that is awake renews its claim on a run every half minute, which a jump of the runs' clock leaves no time for
 		core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = 48*time.Hour, 48*time.Hour
+		// nor for the calls that keep what it measured of a model from growing old
+		core.Harness.Hosts.PeakHistory = 48 * time.Hour
 		if configure != nil {
 			configure(core)
 		}
@@ -142,8 +144,31 @@ func withDueDesk(t *testing.T, options *dueOptions, run func(testing.TB, context
 		if options.Mail != nil {
 			options.Mail(t, ctx, stack)
 		}
-		run(t, ctx, stack.openDesk(ctx, t, executable))
+		desk := stack.openDesk(ctx, t, executable)
+		// the independent reviewer that programs and launched agents have unless their person says otherwise is IREV's to
+		// test (§49.10). Its calls would take the answers scripted for the agents here
+		if shown := desk.urYes(ctx, t, "harness", "reviewer", "none"); !strings.Contains(shown, "Turn off independent review for unattended runs?") {
+			t.Fatalf("ur harness reviewer none asked\n%s", shown)
+		}
+		if chosen, err := desk.laptop.Sidecar().HarnessReviewers(ctx); err != nil || chosen.Default.On {
+			t.Fatalf("independent review stayed on: %+v, %v", chosen, err)
+		}
+		run(t, ctx, desk)
+		stack.wantPlayed(t)
 	})
+}
+
+// Fails where an agent asked its model for more than the case expects, or for less.
+func (self *dueStack) wantPlayed(t testing.TB) {
+	t.Helper()
+	for i, call := range self.model.Calls() {
+		if call.Turn < 0 {
+			t.Errorf("call %d, to %s, had no answer in the script: %v\n%s", i+1, call.Name, call.Err, dueTail(call.Request))
+		}
+	}
+	if left := self.model.Remaining(); left != 0 {
+		t.Errorf("%d scripted answers were never asked for", left)
+	}
 }
 
 // Starts the laptop's daemon, the app on it and the terminal beside it.
@@ -256,6 +281,16 @@ func (self *dueStack) tails() string {
 	return text.String()
 }
 
+// Waits until an agent has nothing left to do, which with every answer given takes moments.
+func (self *dueStack) idle(ctx context.Context, t testing.TB, agent sidecar.HarnessAgent) {
+	t.Helper()
+	window, cancel := context.WithTimeout(ctx, 2*self.settings.TerminalTimeout)
+	defer cancel()
+	if err := agent.WaitForIdle(window); err != nil {
+		t.Fatalf("wait for %s: %v\n%s", agent.Name(), err, self.tails())
+	}
+}
+
 // Adds the role's next answer, held until the test releases it.
 func (self *dueRole) turn(t testing.TB, text string, calls ...*computetest.ScriptedToolCall) *dueTurn {
 	t.Helper()
@@ -292,7 +327,13 @@ func (self *dueDesk) ur(ctx context.Context, t testing.TB, args ...string) strin
 	t.Helper()
 	window, cancel := context.WithTimeout(ctx, self.settings.TerminalTimeout)
 	defer cancel()
-	command := self.terminal.command(window, self.terminal.executable, args...)
+	return dueTyped(window, t, self.terminal, args...)
+}
+
+// Runs ur in a terminal of its own and returns what it printed.
+func dueTyped(ctx context.Context, t testing.TB, cli *userGatewayCli, args ...string) string {
+	t.Helper()
+	command := cli.command(ctx, cli.executable, args...)
 	terminal, err := pty.Start(command)
 	if err != nil {
 		t.Fatalf("open a terminal for ur %v: %v", args, err)
@@ -352,9 +393,7 @@ func (self *dueDesk) knows(ctx context.Context, t testing.TB, models ...string) 
 		}
 		role.request(ctx, t, turn)
 		turn.stall.Release()
-		if err := agent.WaitForIdle(ctx); err != nil {
-			t.Fatal(err)
-		}
+		self.idle(ctx, t, agent)
 		agent.Close()
 	}
 }

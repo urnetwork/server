@@ -23,6 +23,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -75,7 +76,9 @@ func runInst1(t *testing.T, name string, home *computetest.FakeHomeArgs, binary 
 	// the close's findings withhold the qualification
 	qualification := newUserVariantRun(t, name, "default")
 	closing := newCaseClose(t, name, nil)
-	e2eTestEnv().Run(t, func(t testing.TB) {
+	e2eTestEnv().Run(t, func(outer testing.TB) {
+		t := &inst1Scope{TB: outer}
+		defer t.close()
 		world := newInst1World(t.Context(), t, qualification, closing, home, binary)
 		ctx, cancel := world.World.StepContext(t.Context(), world.Settings.CaseTimeout)
 		defer cancel()
@@ -83,6 +86,41 @@ func runInst1(t *testing.T, name string, home *computetest.FakeHomeArgs, binary 
 		world.Finish(ctx, t)
 	})
 	qualification.Complete()
+}
+
+// A case's test whose cleanups run before the environment takes its stores away, newest first: the world closes in one,
+// and the shared close reads the ledger and the leases then. The test's own cleanups run after the stores are gone.
+type inst1Scope struct {
+	testing.TB
+
+	stateLock sync.Mutex
+	cleanups  []func()
+}
+
+func (self *inst1Scope) Cleanup(cleanup func()) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.cleanups = append(self.cleanups, cleanup)
+}
+
+// Runs every cleanup, those after one that ends the test too.
+func (self *inst1Scope) close() {
+	cleanup := func() func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		last := len(self.cleanups) - 1
+		if last < 0 {
+			return nil
+		}
+		cleanup := self.cleanups[last]
+		self.cleanups = self.cleanups[:last]
+		return cleanup
+	}()
+	if cleanup == nil {
+		return
+	}
+	defer self.close()
+	cleanup()
 }
 
 // The stock `ur` of this tree.
@@ -597,44 +635,36 @@ func (self *inst1World) runs(ctx context.Context) ([]*inst1Run, error) {
 	return runs, nil
 }
 
-// The one run of a session once the phone reads it whole: its harness, its prompt and its call, each once.
+// The one run of a session once the phone reads it whole: its harness, its prompt and its call, each once. The call only
+// reads, so the hook alone tells of it: ur's server records by itself a call that writes (RECORD.md section 6.3).
 func (self *inst1World) AwaitRun(ctx context.Context, t testing.TB, harness string, script *inst1Script) *inst1Run {
 	t.Helper()
-	return self.AwaitSession(ctx, t, harness, script, true)
-}
-
-// AwaitRun for a session whose hooks may not have run: without them its run is the only one no earlier session had, and
-// it holds the call that reached ur's server alone.
-func (self *inst1World) AwaitSession(ctx context.Context, t testing.TB, harness string, script *inst1Script, hooked bool) *inst1Run {
-	t.Helper()
-	prompts, sources := []string{script.Prompt}, []string{sidecar.RecordCoverageSourceHooks, sidecar.RecordCoverageSourceMcp}
-	if !hooked {
-		prompts, sources = nil, []string{sidecar.RecordCoverageSourceMcp}
-	}
 	waitCtx, cancel := context.WithTimeout(ctx, self.Settings.ArriveTimeout)
 	defer cancel()
 	var found *inst1Run
-	if err := s5Wait(waitCtx, func() error {
+	var last error
+	if err := s5Wait(waitCtx, func() (err error) {
 		runs, err := self.runs(waitCtx)
+		if waitCtx.Err() != nil {
+			// the read the deadline cut short says less than the one before it
+			return last
+		}
+		defer func() { last = err }()
 		if err != nil {
 			return err
 		}
 		runs = slices.DeleteFunc(runs, func(run *inst1Run) bool {
-			if !hooked {
-				return slices.ContainsFunc(self.sessions, func(session *inst1Run) bool { return session.RunId == run.RunId })
-			}
 			return !slices.Contains(run.SessionIds, script.SessionId) && !slices.Contains(run.Prompts, script.Prompt)
 		})
 		if len(runs) != 1 {
 			return fmt.Errorf("the session has %d runs", len(runs))
 		}
 		found = runs[0]
-		if !slices.Equal(found.Harness, []string{harness}) || !slices.Equal(found.Prompts, prompts) || !slices.Equal(found.Tools, []string{script.Tool}) {
+		if !slices.Equal(found.Harness, []string{harness}) || !slices.Equal(found.Prompts, []string{script.Prompt}) || !slices.Equal(found.Tools, []string{"ur/" + script.Tool}) {
 			return fmt.Errorf("the phone reads %+v", found)
 		}
 		// Grok Build tells no hook its session ended, so its coverage waits for the run to fall idle
-		slices.Sort(found.Sources)
-		if harness != inst1Grok && (!slices.Equal(found.Covered, []string{harness}) || !slices.Equal(found.Sources, sources)) {
+		if harness != inst1Grok && (!slices.Equal(found.Covered, []string{harness}) || !slices.Contains(found.Sources, sidecar.RecordCoverageSourceHooks)) {
 			return fmt.Errorf("the phone reads the coverage of %+v", found)
 		}
 		return nil
@@ -861,10 +891,11 @@ func (self *inst1Terminal) Exit(status int) string {
 	return strings.ReplaceAll(words, "\r\n", "\n")
 }
 
-// Await's text with a terminal's line ends made plain.
+// Await's text as Dana reads it: a line's end is plain, and leaving the checklist's screen puts her back at the start
+// of a line.
 func (self *inst1Terminal) Shown(text string) string {
 	self.t.Helper()
-	return strings.ReplaceAll(self.Await(text), "\r\n", "\n")
+	return strings.NewReplacer("\r\n", "\n", "\x1b[?1049l", "\n").Replace(self.Await(text))
 }
 
 // Runs `ur install names...` with Dana's yes, and answers all it showed.

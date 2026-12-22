@@ -35,6 +35,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	computeledger "github.com/urnetwork/sidecar/controller"
@@ -46,6 +47,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/computehost"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
@@ -74,20 +76,31 @@ func inComputeTlsChild(t *testing.T) bool {
 	if os.Getenv(computeBudgetChildEnv) == strconv.Itoa(os.Getppid()) {
 		return true
 	}
-	timeout := defaultE2eHostsSettings().CaseTimeout
+	timeout := computeTlsChildTimeout(t)
 	ctx, cancel := context.WithTimeout(t.Context(), timeout)
 	defer cancel()
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := exec.CommandContext(ctx, executable, "-test.run=^"+t.Name()+"$", "-test.timeout="+timeout.String())
+	// the child ends by its own deadline, and only a stuck one by this process's
+	command := exec.CommandContext(ctx, executable, "-test.run=^"+t.Name()+"$", "-test.timeout="+(timeout-10*time.Second).String())
 	command.Env = append(os.Environ(), computeBudgetChildEnv+"="+strconv.Itoa(os.Getpid()),
 		"BY_LOG_LOGTOSTDERR=false", "BY_LOG_STDERRTHRESHOLD=FATAL")
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("the test's own process: %v\n%s", err, output)
 	}
 	return false
+}
+
+// A case's time, ending enough before this process's own deadline that a case that waits for ever still says where: its
+// output is read only once its process ended.
+func computeTlsChildTimeout(t *testing.T) time.Duration {
+	timeout := defaultE2eHostsSettings().CaseTimeout
+	if deadline, ok := t.Deadline(); ok {
+		timeout = min(timeout, time.Until(deadline)-15*time.Second)
+	}
+	return max(timeout, time.Second)
 }
 
 // Runs body over an enclave world in a process of its own. configure, or nil, changes the broker's enclave settings.
@@ -97,6 +110,8 @@ func runComputeEnclaveTest(t *testing.T, configure func(*computeservice.EnclaveO
 		return
 	}
 	tlsConfig := computeBudgetTLS(t)
+	// the world's blocks drain before this process may end
+	timeout := max(computeTlsChildTimeout(t)-30*time.Second, 30*time.Second)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		listener, port := listenForComputeBudget(t)
 		defer listener.Close()
@@ -110,7 +125,7 @@ func runComputeEnclaveTest(t *testing.T, configure func(*computeservice.EnclaveO
 		defer world.Close()
 		https := startComputeBudgetTLS(listener, tlsConfig, &worldLb{block: world.Block(worldBlockComputeLedger)})
 		defer https.Close()
-		ctx, cancel := world.StepContext(t.Context(), world.HostsSettings().CaseTimeout)
+		ctx, cancel := world.StepContext(t.Context(), timeout)
 		defer cancel()
 		body(ctx, world)
 	})
@@ -134,6 +149,8 @@ type computeEnclaveWorld struct {
 	brokerLock sync.Mutex
 	// The current broker's copy of every network's configuration.
 	callers *sidecar.AclGateCache
+	// The current broker's copy of every network's abuse standing.
+	standings *model.NetworkAbuseGate
 }
 
 // What a case changes of its rooms and its sponsors. A nil member changes nothing.
@@ -268,16 +285,18 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 		return err
 	}
 	defer closeCache()
+	standings := model.NewAbuseGate(ctx, nil, nil)
+	defer standings.Close()
 	func() {
 		self.brokerLock.Lock()
 		defer self.brokerLock.Unlock()
-		self.callers = cache
+		self.callers, self.standings = cache, standings
 	}()
 	settings := computehost.DefaultHostSettings()
 	settings.Compute.Providers = self.providers
 	return computehost.RunHost(ctx, settings, &computehost.HostDeps{
 		AuthState: computeservice.NewComputeAuthState(cache, self.revocations(), sidecar.RealClock{}),
-		Clusters:  self.clusters(), Env: self.env,
+		Clusters:  self.clusters(), Env: self.env, Abuse: standings,
 		SecretFile: func(name string) ([]byte, error) {
 			if name != "compute-providers.yml" {
 				return nil, fmt.Errorf("the enclave world did not supply %s", name)
@@ -920,11 +939,12 @@ func (self *computeEnclaveWorld) addSponsor(ctx context.Context, name string) (l
 	network := self.addNetwork(ctx, name, 2, self.configureEnclaveDevice)
 	self.paidLot(ctx, sidecar.Id(network.NetworkId), 20*computeLedgerCredit)
 	self.brokerLock.Lock()
-	callers := self.callers
+	callers, standings := self.callers, self.standings
 	self.brokerLock.Unlock()
 	if callers != nil {
 		// a world attached to another compute world's broker waits for its callers itself
 		self.awaitProjection(ctx, "broker", callers, network.Clients[len(network.Clients)-1])
+		self.awaitStanding(ctx, standings, sidecar.Id(network.NetworkId))
 	}
 	approval := newComputeBudgetApproval(ctx, self.computeLedgerWorld, network)
 	phoneGate, err := self.InstallApprovalGate(ctx, approval.approver)
@@ -934,6 +954,25 @@ func (self *computeEnclaveWorld) addSponsor(ctx context.Context, name string) (l
 	laptop = self.newSponsor(ctx, approval.requester, approval.approver, approval.records[0], approval.records[1], approval.gate)
 	phone = self.newSponsor(ctx, approval.approver, approval.requester, approval.records[1], approval.records[0], phoneGate)
 	return laptop, phone
+}
+
+// Waits for the broker to hold a network's abuse standing. It answers a network it has not loaded yet with a 503 and
+// loads it, so the first launch would be left for the keeper to ask for again.
+func (self *computeEnclaveWorld) awaitStanding(ctx context.Context, standings *model.NetworkAbuseGate, networkId sidecar.Id) {
+	self.t.Helper()
+	interval := time.NewTicker(100 * time.Millisecond)
+	defer interval.Stop()
+	for {
+		standing, loaded := standings.Standing(connect.Id(networkId))
+		if loaded && standing.Known() && standing != sidecar.AbuseStandingSuspended {
+			return
+		}
+		select {
+		case <-interval.C:
+		case <-ctx.Done():
+			self.t.Fatalf("the broker never loaded the network's standing, last %q (loaded %t): %v", standing, loaded, ctx.Err())
+		}
+	}
 }
 
 func (self *computeEnclaveWorld) newSponsor(ctx context.Context, device, approver *sidecart3.T3Device, record, approves *sidecar.SidecarRecord, gate *sidecar.ApprovalGate) *enclaveSponsor {
@@ -1039,11 +1078,36 @@ func (self *enclaveSponsor) newSpec(name string) sidecar.EnclaveLaunchSpec {
 func (self *enclaveSponsor) mustLaunch(ctx context.Context, spec sidecar.EnclaveLaunchSpec) sidecar.EnclaveLifecycleTarget {
 	t := self.world.t
 	t.Helper()
-	review, err := self.launch(ctx, spec)
+	launchCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	// the device waits out a joining time for a guest that ended, whose reason it cannot know
+	go self.world.rooms.watchBoots(launchCtx, len(self.world.rooms.all()), cancel)
+	review, err := self.launch(launchCtx, spec)
 	if err != nil {
-		t.Fatalf("launch %s: %v\n%s", spec.Name, err, self.world.rooms.describe())
+		t.Fatalf("launch %s: %v (%v)\n%s", spec.Name, err, context.Cause(launchCtx), self.world.rooms.describe())
 	}
 	return self.requireRunning(ctx, review.EnclaveId, review.Incarnation)
+}
+
+// Ends a launch once the guest of a room made after the first before has ended.
+func (self *enclaveRooms) watchBoots(ctx context.Context, before int, end context.CancelCauseFunc) {
+	interval := time.NewTicker(200 * time.Millisecond)
+	defer interval.Stop()
+	for {
+		for _, room := range self.all()[before:] {
+			select {
+			case <-room.done:
+				end(fmt.Errorf("%s's guest ended: %w", room.id, room.bootErr))
+				return
+			default:
+			}
+		}
+		select {
+		case <-interval.C:
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 // What each room's guest came to, for a failure.

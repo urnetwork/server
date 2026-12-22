@@ -76,11 +76,15 @@ func (self *due6Desk) reachFrom(ctx context.Context, t testing.TB, phone *userSd
 		stop()
 		sessions.Wait()
 	})
-	core.UseDeviceSshDialForTest(t, func(_ context.Context, network, device sidecar.Id) (net.Conn, error) {
+	core.UseDeviceSshDialForTest(t, func(ctx context.Context, network, device sidecar.Id) (net.Conn, error) {
 		if network != networkId || device != laptopId {
 			return nil, fmt.Errorf("the overlay has no device %s", device)
 		}
-		near, far := net.Pipe()
+		// both ends of an SSH handshake write first, which a net.Pipe never finishes
+		near, far, err := userBot5Stream(ctx)
+		if err != nil {
+			return nil, err
+		}
 		sessions.Go(func() {
 			// the phone reads its own end's error, so this side's adds nothing
 			_ = endpoint.Serve(serveCtx, far)

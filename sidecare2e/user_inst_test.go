@@ -439,17 +439,13 @@ func TestE2eUserInst6(t *testing.T) {
 			}
 		}
 
-		// step 3: codex's hooks are a link into a folder ur may not write, so its write fails after claude's and its own
-		// first file
+		// step 3: the folder codex reads its skills from may not be written, so its write fails after claude's and after its
+		// own settings and hooks
 		laptop.Uninstall(ctx, t, inst1Claude)
-		laptop.Write(t, "dotfiles/codex/hooks.json", "{}\n")
-		if err := os.Remove(laptop.Path(".codex/hooks.json")); err != nil && !os.IsNotExist(err) {
+		locked := laptop.Path(".agents/skills")
+		if err := os.MkdirAll(locked, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.Symlink(laptop.Path("dotfiles/codex/hooks.json"), laptop.Path(".codex/hooks.json")); err != nil {
-			t.Fatal(err)
-		}
-		locked := laptop.Path("dotfiles/codex")
 		if err := os.Chmod(locked, 0o555); err != nil {
 			t.Fatal(err)
 		}
@@ -469,15 +465,12 @@ func TestE2eUserInst6(t *testing.T) {
 			t.Fatalf("codex does not keep what was written before the failure: %s", held)
 		}
 		disturbed := world.Disturb(t)
+		laptop.Session(ctx, t, inst1Codex, &inst1Script{Trust: true})
 		session := func(name string, harness string, changed bool) {
 			t.Helper()
 			script := world.NewScript(name)
-			if changed {
-				// Codex reads its hooks through the link, which holds none
-				script = world.NewSilentScript(name)
-			}
 			laptop.Session(ctx, t, name, script)
-			if run := world.AwaitSession(ctx, t, harness, script, !changed); slices.Contains(run.Gaps, inst1GapConfigChanged) != changed {
+			if run := world.AwaitRun(ctx, t, harness, script); slices.Contains(run.Gaps, inst1GapConfigChanged) != changed {
 				t.Errorf("%s's run reads as a changed config %t, not %t: %+v", harness, !changed, changed, run)
 			}
 		}
@@ -489,7 +482,6 @@ func TestE2eUserInst6(t *testing.T) {
 		laptop.Install(ctx, t, inst1Codex)
 		laptop.CheckSealed(t, inst1Claude, inst1Codex)
 		laptop.CheckConfig(ctx, t, inst1Codex, false)
-		laptop.Session(ctx, t, inst1Codex, &inst1Script{Trust: true})
 		session(inst1Codex, inst1Codex, false)
 
 		// step 4

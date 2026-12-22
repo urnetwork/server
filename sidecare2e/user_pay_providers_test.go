@@ -57,7 +57,7 @@ func TestE2eUserPay5(t *testing.T) {
 	if stock != nil {
 		requireUserSdkFixture(t)
 	}
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	runPayClosedCompute(t, newTierClose(t, "PAY-5", false), func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		ledger := world.computeLedgerWorld
 		if stock != nil {

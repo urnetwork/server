@@ -161,7 +161,7 @@ func runDueHostWorld(t *testing.T, settings *dueHostWorldSettings, run func(test
 		}
 		awaitWorldRepoKeys(t, ctx, world, network, repoIds...)
 		for i, host := range settings.Hosts {
-			self.hosts[host.Name] = self.openHost(ctx, t, host.Name, network.Clients[i], hosts[host.Name], models[host.Name])
+			self.hosts[host.Name] = self.openHost(ctx, t, host.Name, fmt.Sprintf("%s-%d", settings.Name, i), network.Clients[i], hosts[host.Name], models[host.Name])
 		}
 		run(t, ctx, self)
 	})
@@ -200,7 +200,7 @@ func (self *dueHostWorld) minute(at time.Time, minute int) {
 }
 
 // The device's real Harness over its enrolled Sidecar, vault and model.
-func (self *dueHostWorld) openHost(ctx context.Context, t testing.TB, name string, device *sidecart3.T3Device,
+func (self *dueHostWorld) openHost(ctx context.Context, t testing.TB, name, logName string, device *sidecart3.T3Device,
 	host *dueHost, model *computetest.ScriptedModel) *dueHostDevice {
 	t.Helper()
 	core := device.Sidecar()
@@ -215,6 +215,12 @@ func (self *dueHostWorld) openHost(ctx context.Context, t testing.TB, name strin
 	if err := core.SetInferLocalEngine(model); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the last model calls on the %s:\n%s", name, dueModelTrail(model))
+			t.Logf("the last log lines of the %s:\n%s", name, dueLogTrail(self.world.SidecarLogLines(logName)))
+		}
+	})
 	harness, err := core.Harness()
 	if err != nil {
 		t.Fatal(err)
@@ -385,6 +391,33 @@ func (self *dueHostView) trail() string {
 	}
 	slices.Reverse(lines)
 	return strings.Join(lines, "\n")
+}
+
+// The last lines a host logged, which say why it refused another device.
+func dueLogTrail(lines []string) string {
+	const count, width = 40, 400
+	var kept []string
+	for _, line := range lines[max(0, len(lines)-count):] {
+		kept = append(kept, line[:min(len(line), width)])
+	}
+	return strings.Join(kept, "\n")
+}
+
+// The last calls a host's model took, one line each: the turn it answered with,
+// or why it had none, and the end of the last message it was shown.
+func dueModelTrail(model *computetest.ScriptedModel) string {
+	const count, width = 12, 400
+	calls := model.Calls()
+	var lines []string
+	for i := max(0, len(calls)-count); i < len(calls); i++ {
+		role, text := "", ""
+		if messages := calls[i].Request.Messages; len(messages) > 0 && messages[len(messages)-1] != nil {
+			last := messages[len(messages)-1]
+			role, text = string(last.Role), last.Text()
+		}
+		lines = append(lines, fmt.Sprintf("call %d took turn %d (%v), last message from %s: %q", i, calls[i].Turn, calls[i].Err, role, text[max(0, len(text)-width):]))
+	}
+	return strings.Join(append(lines, fmt.Sprintf("%d calls, %d turns left", len(calls), model.Remaining())), "\n")
 }
 
 // Keep one delivered event and wake whoever waits.
@@ -687,6 +720,10 @@ func (self *dueHostWorld) openPhone(ctx context.Context, t testing.TB) (*userSdk
 	if _, err := core.ConfigFollower().Client().WaitFor(ctx, owner.Follower().Client().Pin().GetVersion()); err != nil {
 		t.Fatalf("follow Dana's signed network on her phone: %v", err)
 	}
+	// The laptop hands an admitted phone the vault's key a moment later.
+	awaitPassiveVaultT3(t, ctx, "the key of Dana's vault on her phone", func(context.Context) (bool, error) {
+		return core.GkmRepoKeyHeld(self.vaultId), nil
+	})
 	view := newDueHostView(t, "phone", phone.app)
 	view.record = prepareUserBotFileRecord(ctx, t, core)
 	view.registerKey(t)
@@ -763,4 +800,24 @@ func (self *dueHostWorld) sample(ctx context.Context, t testing.TB, host *dueHos
 		self.clock.Advance(sidecar.DefaultHarnessSettings().Hosts.SampleInterval)
 		host.host.awaitMeasure(ctx, t, count)
 	}
+}
+
+// Launch an agent on a host this surface manages, as its person does. A host
+// says only that it refused, so a failure adds what the host itself met.
+func (self *dueHostView) launch(ctx context.Context, t testing.TB, host *dueHostDevice, spec map[string]any) string {
+	t.Helper()
+	encoded, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentId, err := self.view.Launch("device:"+host.id().String(), string(encoded))
+	if err != nil {
+		local := &sidecar.HarnessAgentSpec{}
+		if invalid := json.Unmarshal(encoded, local); invalid != nil {
+			t.Fatal(invalid)
+		}
+		_, reason := host.harness.NewAgent(ctx, local)
+		t.Fatalf("launch an agent on the %s: %v; the same agent started on it answers: %v", host.name, err, reason)
+	}
+	return agentId
 }

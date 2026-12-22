@@ -147,6 +147,13 @@ func (self *inst7Gateway) requireHome(t testing.TB, what string, kept ...string)
 		}) {
 			continue
 		}
+		// ur made these folders for its skills, and leaves them, emptied: a file still in one is named by its own path
+		if there && content == "directory" && slices.ContainsFunc([]string{".agents", ".claude/skills"}, func(own string) bool {
+			own = filepath.Join(self.laptop.cli.home, own)
+			return path == own || strings.HasPrefix(path, own+"/")
+		}) {
+			continue
+		}
 		t.Errorf("%s left %s as %q, want %q", what, path, content, self.home[path])
 	}
 }
@@ -227,11 +234,12 @@ func (self *inst7Gateway) requirePrivate(t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if objects, keys, rows := stores.Counts(); objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
-		t.Fatalf("the scan read %d objects, %d keys and %d rows, errors %v", objects, keys, rows, stores.Errors())
-	}
 	if findings := self.T3().Net().Capture().Scan(); len(findings) != 0 {
 		t.Fatalf("a server holds what Dana asked: %v", findings)
+	}
+	// what that scan read
+	if objects, keys, rows := stores.Counts(); objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
+		t.Fatalf("the scan read %d objects, %d keys and %d rows, errors %v", objects, keys, rows, stores.Errors())
 	}
 	self.checkDirectLog(map[string]string{"what Dana asked": self.question, "what her model answered": inst7Answer})
 }
@@ -512,7 +520,8 @@ func TestE2eUserInst11(t *testing.T) {
 		if err := os.WriteFile(edited, []byte(strings.TrimPrefix(installed[edited], "file:")), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		laptop.install(t, ctx, userFlClaude, "--gateway", "--default")
+		world.converse(t, ctx, []userFlAnswer{{question: "write these changes to claude's files and record its config seal?", reply: "y"}},
+			"install", userFlClaude, "--gateway", "--default")
 		if len(laptop.cli.status(t, ctx).Grants.Grants) != 1 {
 			t.Fatal("installing again made no grant")
 		}

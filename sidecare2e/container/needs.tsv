@@ -37,6 +37,11 @@ TestE2eUserInst5	host-table	store5
 TestE2eUserInst6	host-table	store5
 TestE2eUserInst1	release-ur	store5
 TestE2eUserInst4	release-ur	store5
+TestE2eUserInst14	release-ur	store5
+TestE2eUserInst15	release-ur	store5
+TestE2eUserInst16	release-ur	store5
+TestE2eUserInst17	release-ur	store5
+TestE2eUserInst18	release-ur	store5
 TestE2eUserInst14	host-table	store5
 TestE2eUserInst16	host-table	store5
 TestE2eUserInst18	host-table	store5
@@ -46,3 +51,5 @@ TestE2eUserTier21StoreIndexer	host-table	store5
 TestE2eUserInst15	host-table	store5
 TestE2eUserInst17	host-table	store5
 TestE2eUserTier19Local	host-table	store5
+TestE2eUserBot4Terminal	host-table	web1-browser
+TestE2eUserBot5Terminal	host-table	web1-browser

@@ -10,6 +10,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -864,11 +865,12 @@ func TestE2eUserTier18(t *testing.T) {
 			plans.requirePlans(t)
 		}
 		if qualification.chaos {
-			site.dropNext()
+			site.setDown(true)
 			page := site.open(1280, 900, true)
 			requirePlans(page)
 			page.close()
-			if answered, dropped := site.feedReads(); answered != 0 || dropped != 1 {
+			site.setDown(false)
+			if answered, dropped := site.feedReads(); answered != 0 || dropped == 0 {
 				t.Fatalf("the page read its plans %d times after %d drops", answered, dropped)
 			}
 			qualification.faults++
@@ -935,14 +937,15 @@ func TestE2eUserTier20Page(t *testing.T) {
 		site := openTierSite(t, world.apiOrigin(), world.T3().Api().Transport())
 		if qualification.chaos {
 			// A page whose live read is lost shows the build's own list, whole.
-			site.dropNext()
+			site.setDown(true)
 			page := site.open(1280, 900, true)
 			if kept := page.prices(t, false, ""); len(kept.Models) == 0 || kept.Local == nil || kept.Frontier == nil {
 				t.Fatalf("without its live read the page lists %d models", len(kept.Models))
 			}
 			page.close()
-			if _, dropped := site.feedReads(); dropped != 1 {
-				t.Fatalf("%d of the page's reads were dropped", dropped)
+			site.setDown(false)
+			if answered, dropped := site.feedReads(); answered != 0 || dropped == 0 {
+				t.Fatalf("the page read the price list %d times after %d drops", answered, dropped)
 			}
 			qualification.faults++
 		}
@@ -1096,10 +1099,12 @@ func TestE2eUserTier19(t *testing.T) {
 		if warning := world.appStorageWarning(dana.phone.app); warning == nil || warning.DaysLeft != 10 {
 			t.Fatalf("on day 20 the app says %+v, want 10 days", warning)
 		}
-		world.tierTopUp(ctx, networkId, "tier-19-day-20", 10*computeLedgerCredit)
+		// Enough for the 30 days set aside anew and the days after.
+		const topUp = 20 * computeLedgerCredit
+		world.tierTopUp(ctx, networkId, "tier-19-day-20", topUp)
 		runPay3NativeWalletJob(ctx, t, work.ComputeJobSuspend)
 		shown = world.appBalance(dana.phone.app)
-		if shown.State != sidecar.ComputeAccountStateActive || shown.BalanceNanoUsd != 10*computeLedgerCredit || shown.StorageDeleteTime != nil ||
+		if shown.State != sidecar.ComputeAccountStateActive || shown.BalanceNanoUsd != topUp || shown.StorageDeleteTime != nil ||
 			world.appStorageWarning(dana.phone.app) != nil {
 			t.Fatalf("after the top-up the app shows %+v", shown)
 		}
@@ -1168,9 +1173,9 @@ func TestE2eUserTier19Team(t *testing.T) {
 			world.awaitApiProjection(ctx, member.Devices()[0])
 		}
 		people := []*tierStorageMember{
-			openTierStorageMember(ctx, t, team.Owner, "Ana", true),
-			openTierStorageMember(ctx, t, dee, "Dee", true),
-			openTierStorageMember(ctx, t, ben, "Ben", false),
+			openTierStorageMember(ctx, t, world, team.Owner, "Ana", true),
+			openTierStorageMember(ctx, t, world, dee, "Dee", true),
+			openTierStorageMember(ctx, t, world, ben, "Ben", false),
 		}
 		billing := []string{team.Owner.Email, dee.Email}
 		slices.Sort(billing)
@@ -1201,13 +1206,17 @@ func TestE2eUserTier19Team(t *testing.T) {
 				t.Fatalf("%s is warned while acme pays: %+v", person.name, warning)
 			}
 		}
-		world.settleInference(ctx, ana.laptop, bought-hour-reserve)
+		if left := world.appBalance(people[0].laptop.app); left.BalanceNanoUsd != bought-hour-reserve || left.AvailableNanoUsd != left.BalanceNanoUsd {
+			t.Fatalf("after the hour acme's balance is %+v with the reserve %+v, want %d", left, left.StorageReserve, bought-hour-reserve)
+		}
+		ana.call(ctx, bought-hour-reserve)
 		world.book(ctx, sidecar.Id(networkId), 1)
 		runPay3NativeWalletJob(ctx, t, work.ComputeJobSuspend)
 		suspendedAt := world.clock.Now()
-		deleteTime := world.appBalance(people[0].laptop.app).StorageDeleteTime
-		if deleteTime == nil || deleteTime.Sub(suspendedAt).Round(time.Minute) != 30*24*time.Hour {
-			t.Fatalf("acme's store, suspended %s, is due for deletion %v", suspendedAt, deleteTime)
+		spent := world.appBalance(people[0].laptop.app)
+		deleteTime := spent.StorageDeleteTime
+		if spent.State != sidecar.ComputeAccountStateSuspended || deleteTime == nil || deleteTime.Sub(suspendedAt).Round(time.Minute) != 30*24*time.Hour {
+			t.Fatalf("acme's store, suspended %s, is due for deletion %v: %+v with the reserve %+v", suspendedAt, deleteTime, spent, spent.StorageReserve)
 		}
 		ana.checkReadOnly(ctx, repoId, library[0])
 		if early := tierDeliverWarnings(ctx, t, mailbox, 30); len(early) != 0 {
@@ -1410,33 +1419,36 @@ func checkUserTier23Community(ctx context.Context, t testing.TB, world *userTier
 	if err != nil {
 		t.Fatal(err)
 	}
-	account, err := world.T3().AddNetworkOf(ctx, &sidecart3.T3NetworkOf{
+	network, err := world.T3().AddNetworkOf(ctx, &sidecart3.T3NetworkOf{
 		Name: person.Name, NetworkId: person.PersonalNetworkId, OwnerUserId: person.UserId,
 		OwnerMemberId: sidecar.Id(person.UserId), Root: person.PersonalRoot,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	network, err := world.addNetworkDevices(ctx, account, 1, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if tier := model.NetworkTierOfFresh(ctx, network.NetworkId); tier != model.NetworkTierFree {
 		t.Fatalf("Sam's network is on %s, not Community", tier)
 	}
-	world.awaitApiProjection(ctx, network.Owner())
+	// his laptop, online and unlocked, whose store is its own island as HOME-1's is
+	laptop, _ := openUserHome1Desktop(ctx, t, world.space, strings.TrimPrefix(person.PersonalRoot, "Bearer "), "Sam's passphrase")
+	defer laptop.close(t)
 	credits := 5 * computemodel.ComputeCreditNanoUsd
 	world.credit(ctx, network.NetworkId, computemodel.ComputeLotKindPurchase, credits)
-	island := userHome1Files(t, network.Owner().Sidecar().LocalStore())
+	island := userHome1Files(t, laptop.app.Core().LocalStore())
 	const text = "Sam's rehearsal notes, kept at home\n"
 	if err := writeUserHome1File(island, "notes.txt", strings.NewReader(text)); err != nil {
 		t.Fatal(err)
 	}
 	world.count(ctx, network.NetworkId)
 	world.hour(ctx)
-	balance, err := world.client(network.Owner()).Balance(ctx)
-	if err != nil || balance.StorageReserve != nil || balance.BalanceNanoUsd != credits || balance.AvailableNanoUsd != credits {
-		t.Fatalf("the Community network's balance is %+v, %v", balance, err)
+	// whatever the hour asked of his network's shard is on the ledger before it is read
+	world.bookNetworks(ctx, sidecar.Id(network.NetworkId))
+	// his account's own read: a laptop that filed nothing with the hosted service has no token of its own for it
+	status, body, err := world.T3().Api().Call(ctx, http.MethodGet, "/compute/balance", person.PersonalRoot, nil)
+	balance := &sidecar.ComputeBalance{}
+	if err != nil || status != http.StatusOK || json.Unmarshal(body, balance) != nil ||
+		balance.StorageReserve != nil || balance.BalanceNanoUsd != credits || balance.AvailableNanoUsd != credits {
+		t.Fatalf("Sam's account shows the balance %s (HTTP %d, %v)", body, status, err)
 	}
 	if reserve := world.reserve(ctx, network.NetworkId); reserve != nil {
 		t.Fatalf("the hosted store set %+v aside for files on Sam's island", reserve)

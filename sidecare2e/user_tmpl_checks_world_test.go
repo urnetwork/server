@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,6 +32,9 @@ import (
 
 // How long build1's admission stands, past the weeks a case moves through.
 const tmplChecksRunnerLife = 60 * 24 * time.Hour
+
+// How long a case waits for the runs of one due time, past the minute a schedule leaves before it reads again.
+const tmplChecksRunWait = 150 * time.Second
 
 type tmplChecksWorld struct {
 	*World
@@ -48,6 +53,36 @@ type tmplChecksWorld struct {
 	changes int
 	// The repositories whose suite's tools were released.
 	suites map[string]bool
+	// What build1's schedules came to, or why one was refused, which no view says.
+	reports tmplChecksReports
+}
+
+type tmplChecksReports struct {
+	stateLock sync.Mutex
+	notices   []sidecar.ProgramScheduleNotice
+	noticed   chan struct{}
+}
+
+func (self *tmplChecksReports) add(notice sidecar.ProgramScheduleNotice) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.notices = append(self.notices, notice)
+	select {
+	case self.noticed <- struct{}{}:
+	default:
+	}
+}
+
+// The reports as words, and whether one of them is a schedule refused before it came due.
+func (self *tmplChecksReports) words() (string, bool) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	words, refused := []string{}, false
+	for _, notice := range self.notices {
+		words = append(words, fmt.Sprintf("%s: %s due %s, next %s, %v", notice.ScheduleId, notice.Result.Outcome, notice.Result.Due.UTC(), notice.Result.Next.UTC(), notice.Err))
+		refused = refused || notice.ScheduleId != (sidecar.Id{}) && notice.Result.Outcome == "" && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused)
+	}
+	return strings.Join(words, "\n"), refused
 }
 
 // Runs body over acme's repositories, given by name with their files.
@@ -67,7 +102,8 @@ func withTmplChecksWorld(t *testing.T, name string, repositories map[string]map[
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
-		self := &tmplChecksWorld{World: world, model: engine, calendar: &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}, suites: map[string]bool{}}
+		self := &tmplChecksWorld{World: world, model: engine, calendar: &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}, suites: map[string]bool{},
+			reports: tmplChecksReports{noticed: make(chan struct{}, 1)}}
 		self.addRepositories(ctx, t, repositories)
 		if self.network, err = world.AddNetwork(ctx, name, 2, self.configure); err != nil {
 			t.Fatal(err)
@@ -98,9 +134,14 @@ func withTmplChecksWorld(t *testing.T, name string, repositories map[string]map[
 	})
 }
 
+// The schedules and their runs alone move: the world gives each device the servers' time, which its signed writes and
+// proofs are held to.
 func (self *tmplChecksWorld) configure(_ string, settings *sidecar.SidecarSettings) {
 	settings.Attest.FetchBaseUrls = nil
-	settings.Clock = self.calendar
+	settings.Harness.SetClockForTest(self.calendar)
+	settings.Program.SetScheduleClockForTest(self.calendar)
+	// a run's claim is renewed every half minute, which a week's jump leaves no time for
+	settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = tmplChecksRunnerLife, tmplChecksRunnerLife
 }
 
 // Makes acme's repositories, with Dana its owner and Cleo a colleague who may push branches, and a CI runner that has
@@ -180,7 +221,7 @@ func (self *tmplChecksWorld) addRunner(ctx context.Context, t testing.TB) {
 	userProgramWriter(ctx, t, self.room)
 	userProgramHarness(t, core, self.model)
 	self.host.installOn(ctx, t, core)
-	stop, err := core.HostEnclavePrograms(ctx, enclaveId)
+	stop, err := core.HostReportedEnclaveProgramsForTest(ctx, enclaveId, self.reports.add)
 	if err != nil {
 		t.Fatalf("host the enclave's schedules: %v", err)
 	}
@@ -505,8 +546,28 @@ func (self *tmplChecksWorld) runDue(ctx context.Context, t testing.TB, trigger s
 	if !ok {
 		t.Fatalf("%q is never due", trigger)
 	}
+	// build1 waits for that time, or says why it never will
+	for {
+		pending, added := self.calendar.long.WatchTimers()
+		if slices.ContainsFunc(pending, due.Equal) {
+			break
+		}
+		words, refused := self.reports.words()
+		if refused {
+			t.Fatalf("%s gave up a schedule before %s:\n%s", tmplChecksRunner, due.UTC(), words)
+		}
+		select {
+		case <-added:
+		case <-self.reports.noticed:
+		case <-ctx.Done():
+			t.Fatalf("%s waits for %v, not for %s: %v\n%s", tmplChecksRunner, pending, due.UTC(), ctx.Err(), words)
+		}
+	}
 	self.calendar.expire(ctx, t, due)
-	self.host.awaitEnded(ctx, count)
+	self.host.awaitEnded(ctx, count, func() string {
+		words, _ := self.reports.words()
+		return words
+	})
 }
 
 // The schedule as Dana's app shows it, once its last run came to outcome.

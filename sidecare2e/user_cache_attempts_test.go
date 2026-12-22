@@ -432,7 +432,8 @@ func cache13WorldSettings(t testing.TB, base *directFixtureClock, clock *cacheSt
 		if err := device.Harness.SetContainerForTest(&cache13Container{directory: workspace}); err != nil {
 			t.Fatal(err)
 		}
-		device.ModelsKey.InstructionsMaxByteCount = 1 << 20
+		// the 60,000-token head is her standing instructions, which the config file holds
+		device.ModelsKey.InstructionsMaxByteCount, device.ModelsKey.ConfigMaxByteCount = 1<<20, 2<<20
 	}}
 	return settings
 }

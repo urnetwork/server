@@ -820,3 +820,18 @@ func newUserToolSearchPki(t testing.TB) *userToolSearchPki {
 	self.brokerCertificate, self.brokerKey = issue(3, "compute.example", x509.ExtKeyUsageClientAuth)
 	return self
 }
+
+// The Owner's document over the rules her network began with: a saved document
+// replaces them whole, so it carries them, each member's searches among them,
+// beside a cap of dayMax searches a day.
+func userToolSearchCap(t testing.TB, dayMax int64) string {
+	t.Helper()
+	const grants = `"grants": [`
+	source := string(sidecar.AclImplicitPolicySource())
+	if strings.Count(source, grants) != 1 {
+		t.Fatalf("a network's first rules are written otherwise: %s", source)
+	}
+	return strings.Replace(source, grants, fmt.Sprintf(
+		`"compute": {"search": {"enabled": true, "modes": ["fast"], "day_max": %d}}, `, dayMax)+grants+
+		` { "src": ["autogroup:member"], "dst": ["compute:search"], "allow": ["query"] },`, 1)
+}

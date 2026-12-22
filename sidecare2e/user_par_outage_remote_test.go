@@ -194,7 +194,7 @@ func runPar15Remote(t *testing.T) {
 			t.Fatal(err)
 		}
 		agent, workspace := desk.agent(t, map[string]any{"name": par15Desktop, "model": par17Worker, "tools": []string{sidecar.AgentToolSend}})
-		shown, closeShown := desk.watch(ctx, agent)
+		shown, closeShown := desk.watch(t, ctx, agent)
 		defer closeShown()
 
 		view, err := laptop.Sidecar().OpenHarnessManagement(ctx, "device:"+desktopId.String())

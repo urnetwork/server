@@ -404,7 +404,7 @@ sending_addresses:
 		networkId: networkId,
 		member:    func(sidecarId sidecar.Id) bool { return sidecarId == self.sidecarId },
 	}
-	self.gate.load(networkId, clock.Now())
+	<-self.gate.refresh(networkId, clock.Now())
 	self.gate.loadBreaker()
 	if facts, ok := self.gate.Facts(networkId); !ok || facts.Label != label {
 		t.Fatalf("the gate loaded %+v, %t", facts, ok)

@@ -76,23 +76,10 @@ func requireHarnessRunHidden(ctx context.Context, t testing.TB, other *mcpclient
 	}
 }
 
-// Binds the device's record to its member's log and vault, where an approval and a Harness session are kept.
-func bindHarnessRunRecord(t testing.TB, device *sidecart3.T3Device) *sidecar.SidecarRecord {
-	t.Helper()
-	running := device.Sidecar()
-	record, err := running.Record()
-	if err == nil {
-		err = record.BindMemberReplica(device.Follower().Client(), running.EvsClient())
-	}
-	if err != nil {
-		t.Fatalf("bind %s's record: %v", device.Name, err)
-	}
-	return record
-}
-
 // The person reads the task and where it goes on their phone, and approves it.
-func approveHarnessRun(ctx context.Context, t testing.TB, phone *sidecart3.T3Device, phoneRecord *sidecar.SidecarRecord, approvalId string, shows ...string) {
+func approveHarnessRun(ctx context.Context, t testing.TB, phone *sidecart3.T3Device, approvalId string, shows ...string) {
 	t.Helper()
+	record := userProgramWriter(ctx, t, phone)
 	approver, err := phone.Sidecar().ApprovalApprover()
 	if err != nil {
 		t.Fatal(err)
@@ -117,8 +104,25 @@ func approveHarnessRun(ctx context.Context, t testing.TB, phone *sidecart3.T3Dev
 		sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatalf("approve the run on the phone: %v", err)
 	}
-	if err := phoneRecord.Flush(ctx); err != nil {
+	if err := record.Flush(ctx); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The open session's own turn ends, as its hook says, and it can take a run.
+func idleHarnessRunSession(ctx context.Context, t testing.TB, session *userPar12Session) {
+	t.Helper()
+	relay := session.relay
+	if err := session.host.Observe(ctx, relay, &sidecar.AttachedHarnessHook{
+		NetworkId: relay.NetworkId, Process: relay.Process, Binary: relay.Binary, Version: relay.Version, Session: session.name, Idle: true,
+		RecordStart: func(_ context.Context, origin sidecar.AttachedTaskOrigin) error {
+			session.stateLock.Lock()
+			defer session.stateLock.Unlock()
+			session.recorded = append(session.recorded, origin)
+			return nil
+		},
+	}); err != nil {
+		t.Fatalf("end the %s session's turn: %v", relay.Binary, err)
 	}
 }
 
@@ -133,7 +137,10 @@ func TestE2eHarnessRunToolsReachBothHarnesses(t *testing.T) {
 		laptop := desk.device
 		networks := desk.world.Networks()
 		phone := networks[slices.IndexFunc(networks, func(network *WorldNetwork) bool { return slices.Contains(network.Clients, laptop) })].Clients[1]
-		laptopRecord, phoneRecord := bindHarnessRunRecord(t, laptop), bindHarnessRunRecord(t, phone)
+		laptopRecord, err := laptop.Sidecar().Record()
+		if err != nil {
+			t.Fatal(err)
+		}
 		gate, err := desk.world.InstallApprovalGate(ctx, laptop)
 		if err != nil {
 			t.Fatal(err)
@@ -183,7 +190,7 @@ func TestE2eHarnessRunToolsReachBothHarnesses(t *testing.T) {
 		if err := laptopRecord.Flush(ctx); err != nil {
 			t.Fatal(err)
 		}
-		approveHarnessRun(ctx, t, phone, phoneRecord, asked.Data.ApprovalId, task, claude.model, "notes")
+		approveHarnessRun(ctx, t, phone, asked.Data.ApprovalId, task, claude.model, "notes")
 		var run string
 		awaitPassiveVaultT3(t, ctx, "the approved run", func(ctx context.Context) (bool, error) {
 			if err := gate.Inbox().Poll(ctx); err != nil {
@@ -206,6 +213,7 @@ func TestE2eHarnessRunToolsReachBothHarnesses(t *testing.T) {
 			t.Fatalf("the run behind the busy turn reads %+v", waits.Data)
 		}
 		requireHarnessRunHidden(ctx, t, gemini, run)
+		idleHarnessRunSession(ctx, t, claude)
 		delivery, err := desk.host.Next(ctx, claude.relay, claude.name, "hook", true)
 		if err != nil || delivery == nil {
 			t.Fatalf("the idle session took no run: %v", err)

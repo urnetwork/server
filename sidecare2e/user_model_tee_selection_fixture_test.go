@@ -52,7 +52,7 @@ func TestE2eUserModel4ScriptedTeeSelection(t *testing.T) {
 		fixture.checkRecord(t, entries[0], &runId)
 
 		withdrawUserModelTeePolicy(t, fixture.world, fixture.policy, fixture.clock)
-		fixture.requireCliRefusal(t, ctx, userPolicyTee, sidecar.InferErrorModelRefused, "lists no TEE provider")
+		fixture.requireCliRefusal(t, ctx, userPolicyTee, sidecar.InferErrorModelRefused, userModel4Unlisted)
 		checkUserModel4EvidenceTrace(t, path, 1, computeservice.ErrComputeNotOffered, nil)
 		after := fixture.readCalls(t, ctx)
 		if len(after) != 1 || after[0].Leaf != entries[0].Leaf || !bytes.Equal(after[0].SignedBytes, entries[0].SignedBytes) ||

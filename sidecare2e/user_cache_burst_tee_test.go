@@ -148,6 +148,16 @@ func TestE2eUserCache9(t *testing.T) {
 			policy.Cache = &sidecar.ComputePolicyCache{BurstSeconds: uint32(userCache9Cap / time.Second)}
 		})
 		dana := world.addPerson(ctx, "dana-cache-suite")
+		// a program's versions and its schedule's approval are written straight to the record
+		for _, device := range dana.network.Clients {
+			record, err := device.Sidecar().Record()
+			if err == nil {
+				err = record.PrepareDirectWrites(ctx)
+			}
+			if err != nil {
+				t.Fatalf("prepare %s's record: %v", device.Name, err)
+			}
+		}
 		dana.cli.registerUserCache9(t, slices.Concat(sidecar.ProgramDaemonMethods(dana.cli.daemon), sidecar.ProgramScheduleDaemonMethods(dana.cli.daemon))...)
 		say := func(text string) { world.answer(&computetest.FakeTeeTurn{Text: text}) }
 		save := func(name string) *userCache9Program {
@@ -178,11 +188,15 @@ func TestE2eUserCache9(t *testing.T) {
 				world.seller.clock.Advance(time.Minute)
 			}
 			if run == userCache9Parent {
+				world.answerReview()
 				world.answer(&computetest.FakeTeeTurn{ToolCalls: []*computetest.FakeTeeToolCall{
 					{Id: "launch-1", Name: sidecar.HarnessToolAgentLaunch, Arguments: fmt.Sprintf(`{"name":"left-grader","model":%q,"instructions":%q}`, userTeeModel, userCache9Brief)},
+				}})
+				// the child and the run that waits for it call at once, and only the run's request holds its launch
+				world.answer(&computetest.FakeTeeTurn{Match: "launch-1", ToolCalls: []*computetest.FakeTeeToolCall{
 					{Id: "wait-1", Name: sidecar.HarnessToolAgentWait, Arguments: `{"agent":"left-grader"}`},
 				}})
-				say("3")
+				world.answer(&computetest.FakeTeeTurn{Match: userCache9Brief, Text: "3"})
 			}
 			if run == userCache9Runs-1 {
 				// the kept machine turns slow in the suite's last call, so a new draw takes the other
@@ -206,9 +220,9 @@ func TestE2eUserCache9(t *testing.T) {
 				}
 			}
 		}
-		calls := world.seller.service.Calls()[earlier:]
-		// two in the first run, three with the child's in the third
-		if len(calls) != userCache9Runs+3 || world.seller.service.Remaining() != 0 {
+		calls := world.callsBesideReviews(earlier, 1)
+		// two in the first run, four with the child's in the third
+		if len(calls) != userCache9Runs+4 || world.seller.service.Remaining() != 0 {
 			t.Fatalf("the suite made %d calls and left %d answers", len(calls), world.seller.service.Remaining())
 		}
 		first := readUserCache7Request(t, calls[0].Body)

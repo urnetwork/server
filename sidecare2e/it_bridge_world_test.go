@@ -632,7 +632,7 @@ func (self *ItBridgeWorld) build(ctx context.Context) error {
 		deviceCount += 1
 	}
 	addNetwork := self.world.AddNetwork
-	if self.world.settings.T3.NetworkStore == sidecart3.T3WorldStoreLocal {
+	if self.world.T3().Settings().NetworkStore == sidecart3.T3WorldStoreLocal {
 		// these devices hold no store of their own
 		addNetwork = self.world.AddNetworkBeforeMove
 	}

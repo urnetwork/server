@@ -580,7 +580,7 @@ func (self *cache15Case) checkTee(ctx context.Context) {
 		if call.Err != nil {
 			t.Fatalf("call %d inside verified hardware: %v", index+1, call.Err)
 		}
-		for _, word := range []string{"cache_control", "ephemeral", "ttl", "breakpoint", "prompt_cache", "retention"} {
+		for _, word := range []string{"cache_control", "ephemeral", `"ttl"`, "breakpoint", "prompt_cache", "retention"} {
 			if bytes.Contains(call.Body, []byte(word)) {
 				t.Fatalf("call %d inside verified hardware asks its cache for %q", index+1, word)
 			}

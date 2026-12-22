@@ -22,8 +22,16 @@ const parPlanModelAtEngy = "engy-judge-off"
 func withParSubscriptions(t *testing.T, run func(ctx context.Context, plans *userPlanWorld)) {
 	t.Helper()
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		ledger := newComputeLedgerWorld(t)
+		// the network keeps a plan's login only in the newer format of its encrypted store
+		settings := DefaultWorldSettings()
+		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
+		configureComputeLedgerWorld(settings, "")
+		ledger := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		defer ledger.Close()
+		if err := ledger.Start(worldBlockComputeLedger); err != nil {
+			t.Fatalf("start compute: %v", err)
+		}
 		ctx, cancel := ledger.StepContext(t.Context(), 4*time.Minute)
 		defer cancel()
 		world := newExtendedDirectComputeWorld(t, ctx, ledger, &directFixtureClock{}, &directComputeExtension{

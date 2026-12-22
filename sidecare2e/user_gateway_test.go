@@ -475,8 +475,10 @@ func TestE2eUserGate1LongSession(t *testing.T) {
 		}
 		response := codex.call(&userGateHarnessOrder{Path: "/v1/responses", BodyFile: path}).response(t)
 		calls := desk.local.Calls()
-		if len(calls) != 1 || len(calls[0].Request.Messages) != 3 || calls[0].Request.Messages[0].Text() != history.String() {
-			t.Fatal("the local model did not see the whole session")
+		// Codex's instructions, the notes, the answer to them and the question
+		if len(calls) != 1 || len(calls[0].Request.Messages) != 4 || calls[0].Request.Messages[1].Text() != history.String() ||
+			calls[0].Request.Messages[3].Text() != prompt {
+			t.Fatalf("the local model did not see the whole session in its %d calls", len(calls))
 		}
 		if text := desk.recordedContext(desk.recordedCall(response.id)); !strings.Contains(text, prompt) {
 			t.Fatal("the long session's record lacks its last question")

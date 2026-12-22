@@ -325,7 +325,7 @@ def main():
     elif TOOL == "StrykerJS":
         # a default no test asks for: its mutant lives
         found, lived = {}, 0
-        for name, number, match in matches([(name, lines) for name, lines in sources(".ts") if not name.endswith(".test.ts")], r"(\?\? \d+|return )"):
+        for name, number, match in matches([(name, lines) for name, lines in sources(".ts") if not name.endswith(".test.ts")], r"(\?\? \d+|return (?!.*\?\? \d))"):
             alive = match[1].startswith("??")
             lived += alive
             found.setdefault(name, {"language": "typescript", "mutants": []})["mutants"].append(

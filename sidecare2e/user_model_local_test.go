@@ -32,8 +32,8 @@ import (
 // Downloads a recommended local model, interrupts it twice, and runs the
 // downloaded model through the SDK Harness with no remote request or charge, in
 // grace, in suspension and past every budget. A run starts only under a vault
-// claim (QD-1759, QD-2094), so the member's vault exists before the chat, and
-// TestE2eUserModel1ExistingVaultOffline holds what the phone does offline.
+// claim (QD-1759, QD-2094), so the member's vault exists before the chat.
+// TestE2eUserModel1ExistingVaultOffline has the chat that goes on offline.
 func TestE2eUserModel1(t *testing.T) {
 	qualification := readUserModel1Qualification(t)
 	if qualification != nil {

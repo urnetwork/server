@@ -52,6 +52,12 @@ func runUserImportDesk(t *testing.T, settings *userImportWorldSettings, run func
 				t.Logf("the resolvers were asked for %q; the exits dialed %+v", world.public.asked(), world.public.siteDials())
 			}
 		}()
+		// the phone asks the same provider its price, and makes no room of its own
+		remove, err := world.phone.app.Core().InstallEnclaveLaunchHost(userImportQuotes(enclaveWorldHourNanoUsd))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(remove)
 		run(ctx, t, &userImportDesk{userImportWorld: world, provider: installUserImportProvider(ctx, t, world.desk)})
 	})
 }

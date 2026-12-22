@@ -20,6 +20,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -74,6 +75,60 @@ func (self *userPlanWorld) providersIn(country string) []*userPlanExit {
 	return slices.DeleteFunc(slices.Clone(self.providers), func(exit *userPlanExit) bool { return exit.country != country })
 }
 
+// What a paid model of MODEL-9's catalog takes and answers.
+const userModel9Window, userModel9Output = 16 * 1024, 500
+
+// Publishes a catalog whose paid models have room for an agent's instructions, which the fixture's own window has not:
+// before any device enrolls, since a device keeps the catalog it read.
+func (self *userPlanWorld) widenModel9(t testing.TB, ctx context.Context) {
+	t.Helper()
+	db, err := self.env.Db()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := computeservice.NewComputeCatalogStore(db, self.settings.Broker)
+	versions, err := store.Newest(ctx, 1)
+	if err != nil || len(versions) != 1 {
+		t.Fatalf("read the broker's catalog: %v", err)
+	}
+	version := versions[0]
+	for _, model := range version.Answer.Models {
+		model.ContextWindow, model.MaxOutput, model.Tools = userModel9Window, userModel9Output, true
+	}
+	for _, exposure := range version.Exposures {
+		// the costlier model's price in nanodollars a token, for all it may take and answer
+		exposure.WorstCaseNanoUsd = max(exposure.WorstCaseNanoUsd, 2*1000*(userModel9Window+userModel9Output))
+	}
+	version.Version++
+	version.PublishedTime = self.clock.Now()
+	version.ExposureTime = version.PublishedTime
+	version.Answer.Version, version.Answer.PublishedMs = version.Version, version.PublishedTime.UnixMilli()
+	if err := store.Publish(ctx, version); err != nil {
+		t.Fatal(err)
+	}
+	if err := self.Restart(worldBlockComputeLedger); err != nil {
+		t.Fatal(err)
+	}
+	self.awaitBroker(ctx)
+}
+
+// Waits until each device lists the paid model as MODEL-9's catalog has it, which is where a person picks it.
+func awaitUserModel9Listed(t testing.TB, ctx context.Context, devices ...*userPlanDevice) {
+	t.Helper()
+	for _, device := range devices {
+		userRecoveryWait(ctx, t, "the paid model in "+device.Name+"'s list", func() (bool, error) {
+			listing, err := device.Sidecar().InferModels(ctx, nil, nil)
+			if err != nil {
+				return false, err
+			}
+			listed := slices.ContainsFunc(listing.Entries, func(entry *sidecar.InferModelsEntry) bool {
+				return entry.Name == directFixtureModel && entry.ContextWindow == userModel9Window
+			})
+			return listed, fmt.Errorf("it lists %d models, and of the rest it says %q", len(listing.Entries), listing.RemoteUnavailable)
+		})
+	}
+}
+
 // Dana reads what the paid provider receives and accepts it at her terminal.
 func acknowledgeUserModel9(t testing.TB, ctx context.Context, terminal *userGatewayCli) {
 	t.Helper()
@@ -85,14 +140,30 @@ func acknowledgeUserModel9(t testing.TB, ctx context.Context, terminal *userGate
 	}
 }
 
-// Sets one choice in the app.
-func setUserModel9OnPhone(t testing.TB, app *sdk.Sidecar, provider string, choice sidecar.ModelEgress) {
+// Dana's network cannot keep a plan's login: her terminal says so, and the company is asked for nothing.
+func requireUserModel9NoPlan(t testing.TB, ctx context.Context, plans *userPlanWorld, terminal *userGatewayCli) {
+	t.Helper()
+	asked := len(plans.companies.browser.Requests()) + len(plans.companies.chat.Requests())
+	transcript, err := terminal.planConverse(t, ctx, []userPlanStep{
+		{prompt: fmt.Sprintf("type %q to acknowledge it", sidecar.HarnessDisclosureAcknowledgment), answer: sidecar.HarnessDisclosureAcknowledgment},
+		{prompt: "Connect your chatgpt plan?", answer: "y"},
+	}, "plan", "connect", "chatgpt")
+	if err == nil || !strings.Contains(transcript, sidecar.ErrPlanSigninUnkept.Error()) {
+		t.Fatalf("ur plan connect on a store that cannot keep the login: %v\n%s", err, transcript)
+	}
+	if now := len(plans.companies.browser.Requests()) + len(plans.companies.chat.Requests()); now != asked {
+		t.Fatalf("%d requests reached the company for a login the network cannot keep", now-asked)
+	}
+}
+
+// Sets one choice in the phone's app, whose core runs inside it. An app that drives a daemon names its paired network.
+func setUserModel9OnPhone(t testing.TB, models *sdk.SidecarModels, provider string, choice sidecar.ModelEgress) {
 	t.Helper()
 	change, err := json.Marshal(map[string]any{"egress": map[string]string{"provider": provider, "choice": string(choice)}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := app.Models().SetSettings(string(change)); err != nil {
+	if err := models.SetSettings(string(change)); err != nil {
 		t.Fatalf("set %s to %s on the phone: %v", provider, choice, err)
 	}
 }
@@ -193,8 +264,8 @@ func (self *userModel9Calls) sent(t testing.TB) int {
 	return len(companies.browser.Requests()) + len(companies.chat.Requests()) + len(self.plans.provider.Calls()) + len(self.plans.provider.Refusals())
 }
 
-// Asks the plan and the paid provider once from each device. Each call leaves by its route and by nothing else, and a
-// plan keeps one exit under auto.
+// Asks the plan, where there is one, and the paid provider once from each device. Each call leaves by its route and by
+// nothing else, and a plan keeps one exit under auto.
 func (self *userModel9Calls) ask(t testing.TB, ctx context.Context, when string, plan, direct userModel9Route) {
 	t.Helper()
 	const planAnswer = "Forty-two."
@@ -202,10 +273,13 @@ func (self *userModel9Calls) ask(t testing.TB, ctx context.Context, when string,
 	kept := map[*userPlanExit]bool{}
 	for _, device := range []*userPlanDevice{self.laptop, self.phone} {
 		for _, paid := range []bool{false, true} {
+			if !paid && self.plan == nil {
+				continue
+			}
 			model, answer, route, provider := userPlanChatGptModel, planAnswer, plan, sidecar.PlanIdChatGpt
 			var paidSource func() netip.Addr
 			if paid {
-				model, answer, route, provider = directFixtureModel, directFixtureAnswer, direct, "engy"
+				model, answer, route, provider = directFixtureModel, directFixtureAnswer, direct, userModel9Paid
 				source, turn := userModel9Turn()
 				paidSource = source
 				self.plans.provider.Script(turn)
@@ -258,7 +332,7 @@ func (self *userModel9Calls) requireRecorded(t testing.TB, ctx context.Context, 
 	userRecoveryWait(ctx, t, "both devices' calls in Dana's record", func() (bool, error) {
 		held, local := map[string]int{}, 0
 		for _, call := range self.laptop.modelCalls(t, ctx, vault) {
-			if call.Provider != sidecar.PlanIdChatGpt && call.Provider != "engy" {
+			if call.Provider != sidecar.PlanIdChatGpt && call.Provider != userModel9Paid {
 				local++
 				if call.Exit != "" {
 					return false, fmt.Errorf("a local call's exit is %q", call.Exit)

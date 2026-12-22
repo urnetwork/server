@@ -383,10 +383,11 @@ type userFlSession struct {
 	decoder   *json.Decoder
 	complaint bytes.Buffer
 	closeOnce sync.Once
-	// Its model calls and ur tools so far, for what the vendor, the TEE model
-	// and the record each have to hold.
-	asks  int
-	tools []string
+	// Its model calls so far, the ur tools it called and those that answered, for
+	// what the vendor, the TEE model and the record each have to hold.
+	asks     int
+	tools    []string
+	answered []string
 }
 
 // Starts a harness as the person types its command, in the project folder.
@@ -459,7 +460,19 @@ func (self *userFlSession) tool(t testing.TB, name string, args map[string]any) 
 	t.Helper()
 	self.asks++
 	self.tools = append(self.tools, name)
-	return self.call(t, &userFlHarnessCall{Op: "tool", Tool: name, Args: args})
+	reply := self.call(t, &userFlHarnessCall{Op: "tool", Tool: name, Args: args})
+	var result struct {
+		IsError bool `json:"isError"`
+	}
+	if reply.Refusal == "" {
+		if err := json.Unmarshal(reply.Result, &result); err != nil {
+			t.Fatalf("read the answer of %s: %v", name, err)
+		}
+		if !result.IsError {
+			self.answered = append(self.answered, name)
+		}
+	}
+	return reply
 }
 
 // The recorded model runs a command in the harness's own shell.

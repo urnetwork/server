@@ -77,7 +77,7 @@ func TestE2eUserTee3(t *testing.T) {
 		// Step 2: her other device reads the same in the record.
 		calls := dana.modelCalls(ctx)
 		if len(calls) != 3 {
-			t.Fatalf("the record holds %d calls, wanted the seller's two and the local one", len(calls))
+			t.Fatalf("the record holds %d calls, wanted the seller's two and the local one: %s", len(calls), dana.recordState())
 		}
 		sellerCount := 0
 		for _, call := range calls {

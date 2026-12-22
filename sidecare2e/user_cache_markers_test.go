@@ -50,7 +50,7 @@ func userCache10KindOf(body []byte) userCache10Kind {
 	switch {
 	case bytes.Contains(body, []byte(userCache10Classify)):
 		return userCache10Classifier
-	case bytes.Contains(body, []byte("Independently judge the delivery.")):
+	case userCacheIsReview(body):
 		return userCache10Review
 	case bytes.Contains(body, []byte("Summarize the conversation above for your own later use:")):
 		return userCache10Compaction
@@ -196,7 +196,7 @@ func TestE2eUserCache10(t *testing.T) {
 				}
 				continue
 			}
-			checkUserCache10Run(t, model, kinds[userCache10Turn], kinds[userCache10Compaction][0])
+			checkUserCache10Run(t, model, kinds[userCache10Turn], kinds[userCache10Compaction][0], world.provider.CacheOf(model.api).Records())
 			for _, call := range append(kinds[userCache10Review], kinds[userCache10Classifier]...) {
 				checkUserCache10OneShot(t, model, call)
 			}
@@ -265,8 +265,13 @@ func requireUserCache10Mode(t testing.TB, model *userCacheFormsModel, request *u
 // Requires each of a run's requests to be marked at the end of its head, after the summary once there is one, at its
 // tail, and at the request before's tail where a turn added more blocks than a marker looks back; the lifetimes fall
 // along them, and the seller's cache serves what the request before wrote.
-func checkUserCache10Run(t testing.TB, model *userCacheFormsModel, turns []*computetest.FakeInferenceCall, compaction *computetest.FakeInferenceCall) {
+func checkUserCache10Run(t testing.TB, model *userCacheFormsModel, turns []*computetest.FakeInferenceCall, compaction *computetest.FakeInferenceCall, records []*computetest.FakePrefixCacheRecord) {
 	t.Helper()
+	defer func() {
+		if t.Failed() {
+			traceUserCache10Run(t, model, turns, records)
+		}
+	}()
 	var before *userCacheFormsRequest
 	longHeads, fourth := 0, 0
 	for i, call := range turns {
@@ -339,6 +344,30 @@ func checkUserCache10Run(t testing.TB, model *userCacheFormsModel, turns []*comp
 	requireUserCache10Mode(t, model, fork)
 	if !slices.Equal(fork.blocks[:len(last.blocks)], last.blocks) || !slices.Equal(fork.marked(), []int{fork.head, len(fork.blocks) - 1}) {
 		t.Fatalf("%s's summary call is marked at %v of %d blocks, after a request of %d", model.id, fork.marked(), len(fork.blocks), len(last.blocks))
+	}
+}
+
+// Logs what the seller's cache saw of a run's first turns: when each came, what it read and wrote, its markers, and how
+// much of the request before it starts with.
+func traceUserCache10Run(t testing.TB, model *userCacheFormsModel, turns []*computetest.FakeInferenceCall, records []*computetest.FakePrefixCacheRecord) {
+	t.Helper()
+	var before *computetest.FakePrefixCacheRecord
+	for index, call := range turns {
+		at := slices.IndexFunc(records, func(record *computetest.FakePrefixCacheRecord) bool { return bytes.Equal(record.Body, call.Body) })
+		if at < 0 {
+			t.Logf("%s's turn %d is not in the cache's records", model.id, index+1)
+			continue
+		}
+		record, same := records[at], 0
+		if before != nil {
+			for same < min(len(before.Prefix), len(record.Prefix)) && before.Prefix[same] == record.Prefix[same] {
+				same++
+			}
+			t.Logf("%s after the turn before, the same for %d of its %d bytes", record.At.Sub(before.At), same, len(before.Prefix))
+		}
+		request := readUserCacheFormsRequest(t, model.api, call.Body)
+		t.Logf("%s's turn %d: %+v, %d blocks, the head's last %d, marked %v", model.id, index+1, *record.Usage, len(request.blocks), request.head, request.marks)
+		before = record
 	}
 }
 

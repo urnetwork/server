@@ -342,8 +342,11 @@ func (self *programShareWorld) serve(ctx context.Context, t testing.TB, world *W
 }
 
 // Ends desktop's share server, as its daemon stopping does.
-func (self *programShareWorld) stop(desktop *programShareDesktop) {
-	desktop.server.Close()
+func (self *programShareWorld) stop(t testing.TB, desktop *programShareDesktop) {
+	t.Helper()
+	if !desktop.device.Sidecar().StopProgramSharesForTest(desktop.server) {
+		t.Fatalf("%s served no shares", desktop.device.Name)
+	}
 	desktop.server = nil
 }
 
@@ -631,7 +634,7 @@ func TestProgramShareServedFromEitherOfTwoDesktops(t *testing.T) {
 		visitor := shares.browser(t, world, programShareOutsider(ctx, t, world, first.device.Network.NetworkId))
 		shares.checkSignedIn(ctx, t, visitor, review)
 		for _, row := range []struct{ off, on *programShareDesktop }{{off: first, on: second}, {off: second, on: first}} {
-			shares.stop(row.off)
+			shares.stop(t, row.off)
 			visitor.reconnect()
 			anonymous.reconnect()
 			if desktop := shares.checkPublic(ctx, t, anonymous); desktop != row.on {
