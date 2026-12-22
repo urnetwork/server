@@ -587,6 +587,9 @@ func caseDaemonErrorLines(log []byte) []string {
 	return lines
 }
 
+// The routes of api's that a device's order for a certificate carries its service token to.
+var caseCertRoutes = regexp.MustCompile(`^(GET|POST) /tls/(certs|cert-order|cert-register|custom-(claim|progress|account|challenge))[/?\n]`)
+
 // Takes the world's capture and stores as the close's sources, before its blocks start (NewWorld).
 func (self *caseClose) watch(t testing.TB, world *World) {
 	t.Helper()
@@ -622,6 +625,10 @@ func (self *caseClose) watch(t testing.TB, world *World) {
 		if err := capture.ExpectCredential(each[0], sidecartest.PrivacyClassHandler, each[1]); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// api checks a service token on its certificate routes alone (server/api, DESIGN §13.15)
+	if err := capture.ExpectCredentialAt("service_token", sidecartest.PrivacyClassHandler, "api request head", caseCertRoutes); err != nil {
+		t.Fatal(err)
 	}
 	// a key a service keeps for itself, in the one Redis key its design gives it: a listener's lease key, which its
 	// listener is answered (D-SOCK-23), and the edges' daily keys (mx-1, tls-2)
