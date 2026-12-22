@@ -715,7 +715,9 @@ func (self *par16Host) run(ctx context.Context, request harnessbench.ParallelReq
 	}
 	answer, polled := "", time.Duration(0)
 	var asked, jobbed time.Time
-	guessed, idle := false, false
+	guessed := false
+	// the run's agents at work, and whether its entry agent has settled
+	busy, idle := map[string]bool{}, false
 	for settled := false; !settled; {
 		select {
 		case event := <-self.events:
@@ -751,14 +753,13 @@ func (self *par16Host) run(ctx context.Context, request harnessbench.ParallelReq
 				}
 				self.steps = append(self.steps, &par16Step{agent: agent.Id().String(), start: jobbed, end: time.Now()})
 				self.stateLock.Unlock()
-			case sidecar.HarnessEventAgentStart, sidecar.HarnessEventAgentSettled:
-				if event.Agent == agent.Id().String() {
-					idle = event.Type == sidecar.HarnessEventAgentSettled
-				}
-			}
-			// a single call's helper takes its turn after the run that launched it ended
-			if event.Agent != agent.Id().String() || event.Type == sidecar.HarnessEventAgentSettled {
-				settled = idle && self.model.Remaining() == 0
+			case sidecar.HarnessEventAgentStart:
+				busy[event.Agent] = true
+			case sidecar.HarnessEventAgentSettled:
+				delete(busy, event.Agent)
+				idle = idle || event.Agent == agent.Id().String()
+				// a single call's helper takes its turn after the run that launched it ended
+				settled = idle && len(busy) == 0 && self.model.Remaining() == 0
 			}
 		case <-limit.C:
 			calls := []string{}
