@@ -106,10 +106,6 @@ type directComputeWorld struct {
 	// What a case adds to the broker from its next start on, such as the enclave routes it serves.
 	edits     []func(host *sidecar.ServiceHost, deps *computeservice.ComputeEngineDeps, test *computeservice.ComputeEngineTestDeps)
 	extension *directComputeExtension
-	// Until when a provider the signed policy pins as TEE passes its production gate. The next broker start installs
-	// it. With none, the broker answers no TEE row, as a deployment without the payment authorities answers.
-	teeGate      computeservice.ComputeCatalogTeeEligibility
-	brokerPolicy directBrokerPolicy
 }
 
 // What a case adds to the direct world before its broker starts. A nil member adds nothing.
@@ -366,7 +362,7 @@ func (self *directComputeWorld) runDirectCompute(ctx context.Context, listeners 
 	deps := &computeservice.ComputeEngineDeps{
 		AuthState: computeservice.NewComputeAuthState(cache, self.revocations(), sidecar.RealClock{}),
 		Env:       self.env, RegionLookup: directFixtureRegion{address: self.region},
-		Policy:             self.verifiedPolicy,
+		Policy:             func() *sidecar.ComputePolicy { return self.policy.Policy },
 		ProviderHttpClient: self.providerHttpClient(), HotkeySigner: self.signer, DirectLedger: self.ledger,
 		Log: self.serviceLog.Logger("compute"),
 		SecretFile: func(name string) ([]byte, error) {
@@ -405,9 +401,6 @@ func (self *directComputeWorld) runDirectCompute(ctx context.Context, listeners 
 		return err
 	}
 	defer engine.Close()
-	if self.teeGate != nil {
-		engine.SetCatalogTeeEligibility(self.teeGate)
-	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status", func(writer http.ResponseWriter, _ *http.Request) {
 		writer.Header().Set("Content-Type", "application/json")

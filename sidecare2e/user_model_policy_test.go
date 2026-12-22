@@ -427,17 +427,29 @@ func publishUserPolicyTeeListing(t testing.TB, ctx context.Context, world *direc
 	if err := store.Publish(ctx, version); err != nil {
 		t.Fatal(err)
 	}
-	// A production policy's TEE rows are answered only while their provider's gate passes.
-	world.teeGate = func(_ context.Context, policy *sidecar.ComputePolicy, pinned *sidecar.ComputePolicyProvider) time.Time {
-		if pinned.Id != provider.Id {
-			return time.Time{}
-		}
-		return policy.NotAfter()
+	// A broker answers a TEE row only by a policy it verified, and only while
+	// the row's provider passes its production gate.
+	verifier, err := world.fakePolicy.Verifier(false)
+	if err != nil {
+		t.Fatal(err)
 	}
+	verified, err := verifier.Verify(world.policy.Document, world.policy.Signature, world.clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	world.edits = append(world.edits, func(_ *sidecar.ServiceHost, deps *computeservice.ComputeEngineDeps, _ *computeservice.ComputeEngineTestDeps) {
+		deps.Policy = func() *sidecar.ComputePolicy { return verified }
+	})
 	if err := world.Restart(worldBlockComputeLedger); err != nil {
 		t.Fatal(err)
 	}
 	world.awaitBroker(ctx)
+	world.engine.SetCatalogTeeEligibility(func(_ context.Context, policy *sidecar.ComputePolicy, pinned *sidecar.ComputePolicyProvider) time.Time {
+		if pinned.Id != provider.Id {
+			return time.Time{}
+		}
+		return policy.NotAfter()
+	})
 }
 
 func installUserModelPolicyRouter(t testing.TB, ctx context.Context, world *directComputeWorld, cleo *sidecart3.T3Device, local *computetest.ScriptedModel) *sidecar.EnrolledDirectInferTest {
