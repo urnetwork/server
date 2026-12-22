@@ -309,7 +309,7 @@ func verifyStripeCheckoutSession(
 	switch checkoutSession.Status {
 	case "open":
 		// the customer has not finished the checkout
-		return &VerifyStorePurchaseResult{Status: VerifyPurchaseStatusPending, checkoutOpen: true}, nil
+		return verifyStatusResult(VerifyPurchaseStatusPending), nil
 	case "complete":
 	case "expired":
 		if refusal := stripeCheckoutClosedRefusal(clientSession.Ctx, sessionId); refusal != nil {

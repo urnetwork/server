@@ -651,7 +651,7 @@ func stripeSubscriptionBlocksNewPurchase(sub *stripe.Subscription) bool {
 // Stripe window, and, when it has a Stripe customer, the customer's live Stripe
 // subscriptions, which cover a payment made before its webhook landed. A web
 // checkout paid before its webhook landed is credited first
-// (stripeProCheckoutRefusal). A Stripe error does not block the purchase.
+// (stripeCreditPaidProCheckouts). A Stripe error does not block the purchase.
 // stripe.Key must be set.
 //
 // A plan paid with Gamma refuses only while it renews (gammaAccountRenews),
@@ -665,9 +665,7 @@ func stripeSubscriptionBlocksNewPurchase(sub *stripe.Subscription) bool {
 func stripeNewSubscriptionRefusal(clientSession *session.ClientSession, customerId string) string {
 	ctx := clientSession.Ctx
 	networkId := clientSession.ByJwt.NetworkId
-	if refusal := stripeProCheckoutRefusal(clientSession); refusal != "" {
-		return refusal
-	}
+	stripeCreditPaidProCheckouts(clientSession)
 	markets := model.GetActiveSubscriptionRenewalMarkets(ctx, networkId, model.SubscriptionTypeSupporter)
 	gammaRenews := slices.Contains(markets, model.SubscriptionMarketGamma) &&
 		gammaAccountRenews(model.GetGammaAccount(ctx, networkId))
