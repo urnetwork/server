@@ -326,10 +326,12 @@ func runUserReviewCompute(t *testing.T, run func(context.Context, *directCompute
 // Dana meets it on her desktop. She opens her agent in the app, a Qwen worker
 // with a Grok mentor, and reads each reviewer sheet in the terminal before
 // she answers it.
-func runUserReviewFamilies(t *testing.T, directory string, qualification *userReviewQualification) {
+func runUserReviewFamilies(t *testing.T, closing *caseClose, directory string, qualification *userReviewQualification) {
 	t.Helper()
 	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
+		tees := map[string]string{"qwen": userPolicyTee, "gemma": "chutes-gemma-off", "kimi": "chutes-kimi-off", "glm": "chutes-glm-off"}
+		useUserReviewStrengths(t, "tee", tees)
 		companies := newUserReviewCompanies(t, world)
 		companies.install(t, world, true)
 		path := installBotHiringTee(t, ctx, world)
@@ -350,8 +352,6 @@ func runUserReviewFamilies(t *testing.T, directory string, qualification *userRe
 			t.Fatalf("picker: %v", err)
 		}
 		seen := map[string]bool{}
-		best := ""
-		score := -1.0
 		for _, row := range view.Picker.Rows {
 			if row == nil || row.Worker == nil || row.Mentor != nil || row.WholeTask || row.Disabled != "" || row.Worker.Unavailable != "" || row.Tag.Disabled || row.Tag.Task != sidecar.PickerChat {
 				continue
@@ -366,11 +366,6 @@ func runUserReviewFamilies(t *testing.T, directory string, qualification *userRe
 				if !model.Signed || model.Kind != sidecar.InferCatalogKindTee || model.Label != sidecar.ComputeLabelAp {
 					t.Fatal("TEE row lost its signed label")
 				}
-				if model.Name != userPolicyTee {
-					if value := row.Tag.Worker.Success; value > score || value == score && model.Name < best {
-						best, score = model.Name, value
-					}
-				}
 			default:
 				if strings.Contains(model.Name, "withdrawn") {
 					t.Fatal("private hidden model available")
@@ -379,7 +374,7 @@ func runUserReviewFamilies(t *testing.T, directory string, qualification *userRe
 			}
 			seen[model.Name] = true
 		}
-		if len(seen) != 6 || best == "" {
+		if len(seen) != 6 {
 			var rows []string
 			for _, row := range view.Picker.Rows {
 				if row != nil && row.Worker != nil {
@@ -397,28 +392,33 @@ func runUserReviewFamilies(t *testing.T, directory string, qualification *userRe
 			}
 			body := &sidecar.ProgramStandingApproval{Agents: []*sidecar.ProgramStandingAgent{{Name: spec.Name, Model: userPolicyTee, Label: string(sidecar.ComputeLabelAp), Reviewer: card}}}
 			text := strings.Join(body.Lines(), "\n")
-			if !strings.Contains(text, want) || strings.Contains(text, "Same family as the worker: no other is allowed here") != (same && choice == "auto") {
+			if !strings.Contains(text, want) || strings.Contains(text, irevSameFamily) != (same && choice == "auto") {
 				t.Fatal("missing selection or Auto fallback on approval")
 			}
 		}
+		checkUserReviewStrengths(t, view.Picker, sidecar.PickerChat, tees)
+		best := tees["glm"]
 		inspect(best, "auto", false)
+		program.Agents[0].Spec.Task = string(sidecar.PickerHardBug)
+		inspect(tees["kimi"], "auto", false)
+		program.Agents[0].Spec.Task = ""
 		program.Agents[0].Spec.Reviewer = &sidecar.HarnessReviewer{On: true, Model: userPolicyTee}
 		inspect(userPolicyTee, "named", true)
 		program.Agents[0].Spec.Reviewer = nil
 
 		desk := newUserReviewTerminal(t, ctx, directory, "families", core)
-		const name, held = "inventory", irevTeeCost
+		const name, held = "april-inventory", irevTeeCost
 		if _, err := desk.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q,"mentor":%q,"mentor_label_acknowledged":true}`, name, userPolicyTee, mentor)); err != nil {
 			t.Fatalf("open Dana's agent with its mentor: %v", err)
 		}
 		everything := append([]string{mentor, "chatgpt-judge-off", userPolicyTee}, irevTeeOthers...)
 		desk.models(t, ctx, everything, nil)
 		qualification.checkpoint(t, world.World)
-		desk.reviewer(t, ctx, name, "auto", best, "", held, "n")
+		sheets := desk.reviewer(t, ctx, name, "auto", best, "", held, "n")
 		if _, chosen := desk.reviewers(t).Agents[name]; chosen {
 			t.Fatal("a declined sheet changed the reviewer")
 		}
-		desk.reviewer(t, ctx, name, "auto", best, "", held, "y")
+		sheets += desk.reviewer(t, ctx, name, "auto", best, "", held, "y")
 		if choice := desk.reviewers(t).Agents[name]; !choice.On || choice.Model != "auto" {
 			t.Fatalf("the reviewer Dana turned on is not Auto: %+v", choice)
 		}
@@ -430,17 +430,20 @@ func runUserReviewFamilies(t *testing.T, directory string, qualification *userRe
 		inspect(userPolicyTee, "auto", true)
 		desk.models(t, ctx, allow, everything)
 		qualification.checkpoint(t, world.World)
-		desk.reviewer(t, ctx, name, "auto", userPolicyTee, "Same family as the worker: no other is allowed here. ", held, "y")
+		sheets += desk.reviewer(t, ctx, name, "auto", userPolicyTee, irevSameFamily+". ", held, "y")
 		program.Agents[0].Spec.Reviewer = &sidecar.HarnessReviewer{On: true, Model: userPolicyTee}
 		inspect(userPolicyTee, "named", true)
-		desk.reviewer(t, ctx, name, userPolicyTee, "", "", held, "y")
+		sheets += desk.reviewer(t, ctx, name, userPolicyTee, "", "", held, "y")
 		if choice := desk.reviewers(t).Agents[name]; !choice.On || choice.Model != userPolicyTee {
 			t.Fatalf("the reviewer Dana named was not kept: %+v", choice)
 		}
 		if path.invokes.Load() != 0 || userReviewRequests(t, companies.chat) != 0 || userReviewRequests(t, companies.grok) != 0 {
 			t.Fatal("a setup quote invoked a model")
 		}
-	})
+		sayUserReview(irevDesktop, irevSheets, sheets, name, best, irevSameFamily)
+		closing.Plant(closing.currentCapture(), "an agent's name", name)
+		closing.finish(ctx, t)
+	}, closing.join)
 }
 
 // Admit the worker once on each run. The second run has the extra
