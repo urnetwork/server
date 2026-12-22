@@ -3,6 +3,7 @@
 package sidecare2e
 
 import (
+	"context"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/pager"
 )
 
 // The DNS hosts' own check (world_dns_hosts_test.go): a Team verifies a domain at a host with Domain Connect, api's
@@ -285,5 +287,23 @@ func TestWorldDnsAlarmsPage(t *testing.T) {
 	}
 	if count := run(); count != 1 || len(hosts.Pager().OpenKeys()) != 0 {
 		t.Fatalf("a quiet log left %v open after %d pages", hosts.Pager().OpenKeys(), count)
+	}
+
+	// a shared clock a month back pages at the hour it passes, and the second person when the first is silent
+	clock := sidecartest.NewCaseClock(nil, nil).Skewed("dns", -30*24*time.Hour)
+	if err := clock.Every("monitor", time.Hour, func(ctx context.Context, at time.Time) error {
+		_, err := hosts.RunMonitor(ctx, at)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	hosts.alarms = append(hosts.alarms, WorldDnsAlarm{At: clock.Now(), Reason: "repair_breaker", Page: true})
+	if err := clock.Advance(t.Context(), 29*24*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	notifications := hosts.Pager().Notifications()
+	if len(notifications) != 3 || time.Since(notifications[1].Time) < 29*24*time.Hour || notifications[2].Person != pager.FakeSecondPerson ||
+		notifications[2].Time.Sub(notifications[1].Time) != hosts.settings.PagerEscalateAfter || len(hosts.Pager().OpenKeys()) != 0 {
+		t.Fatalf("the month's pages are %+v", notifications)
 	}
 }

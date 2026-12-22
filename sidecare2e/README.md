@@ -44,7 +44,7 @@ Unqualified variants appear as `not run` in the nightly and full receipts. The s
 - `RunCheck` runs one whole pass of the mail records job at a given time. `RunMonitor` runs the monitor's shared check and its log check, and pages the fake rota at `Pager`.
 - `NewMta` makes a sending mail server that caches an MTA-STS policy and retries for days on its clock. `NewReceiver` makes a receiver that judges DMARC by RFC 7489 or RFC 9989.
 
-The API reads real time and ignores a check dated in the future. A case that moves days starts its fake clock that many days back and ends near the present.
+The API reads real time and ignores a check dated in the future. A case that moves days takes one clock that many days back, `clock.Skewed("dns", -30*24*time.Hour)` of the world clock in [Time](#time), and gives it to the hosts, `RunOn` and the MTA, so that it ends near the present.
 
 ## The shared close
 
