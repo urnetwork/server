@@ -729,8 +729,14 @@ func (self *controlPlaneCase) chaosSave(ctx context.Context, chaos *controlPlane
 		chaos.disarm()
 	}
 	if saveErr != nil {
-		// not acknowledged: the person saves again, previewing at the head as it now stands
-		if _, err := self.world.SaveAclPolicy(ctx, network, device, source); err != nil {
+		// not acknowledged: the person saves again, previewing at the head as it now stands. The first save's own base
+		// may reach the device between that preview and its save, which refuses the save and asks for one more preview.
+		// No other save of the network is under way, so the head moves that way once.
+		_, err := self.world.SaveAclPolicy(ctx, network, device, source)
+		if errors.Is(err, sidecar.ErrAclSaveStale) {
+			_, err = self.world.SaveAclPolicy(ctx, network, device, source)
+		}
+		if err != nil {
 			t.Errorf("%s's save again after the chaos (kind %d, first answered %v): %v", device.Name, kind, saveErr, err)
 		}
 	}
