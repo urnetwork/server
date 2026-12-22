@@ -293,7 +293,7 @@ func TestSecondGammaPurchaseEndsWhenTheFirstHangs(t *testing.T) {
 		requireEnded := func(what string, purchase *gammaSecondTestPurchase) {
 			t.Helper()
 			status := f.requireStatus(what, purchase, "expired")
-			if status.Error == nil || status.Error.Code != controller.GammaErrorCodePaymentInProgress || status.Error.Message == "" {
+			if status.Error == nil || status.Error.Code != controller.GiftErrorCodePaymentInProgress || status.Error.Message == "" {
 				t.Fatalf("%s says %+v, want payment_in_progress", what, status.Error)
 			}
 			if !status.ExpiresAt.Before(purchase.ExpiresAt) {
