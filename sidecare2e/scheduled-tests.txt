@@ -691,6 +691,11 @@ user stack default sidecare2e TestE2eUserOvr1 TestE2eUserOvr1Midnight
 user stack default sidecare2e TestE2eUserAttach7
 user stack default sidecare2e TestE2eUserAttach8 TestE2eUserAttach8Waits
 user stack default sidecare2e TestE2eUserAttach9
+user stack default sidecare2e TestE2eUserHstr6 TestE2eUserHstr6LongRun
+user stack default sidecare2e TestE2eUserHstr7 TestE2eUserHstr7Later
+user stack default sidecare2e TestE2eUserHstr8
+user stack default sidecare2e TestE2eUserHstr9
+user stack default sidecare2e TestE2eUserHstr10 TestE2eUserHstr10Limits
 user stack default sidecare2e TestE2eUserAttach10
 user stack default sidecare2e TestE2eUserAttach11
 user stack default sidecare2e TestE2eUserAttach12
@@ -702,7 +707,8 @@ user stack default sidecare2e TestE2eUserHimp7
 user stack default sidecare2e TestE2eUserHimp8
 user stack default sidecare2e TestE2eUserHimp9
 user stack default sidecare2e TestE2eUserHimp10
-user stack default sidecare2e TestE2eUserScope6 TestE2eUserScope6Uninstall tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserScope6 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserScope6Uninstall tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserScope7
 user stack default sidecare2e TestE2eUserScope8
 user stack default sidecare2e TestE2eUserNotice9 tags=sidecar_native_s5
