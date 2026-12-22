@@ -51,6 +51,7 @@ const (
 	sidecarMailPolicyMigrationId              = "sidecar_mail_dns_policy"
 	sidecarMailObservationMigrationId         = "sidecar_mail_dns_observation"
 	sidecarAbuseFlaggerAttributionMigrationId = "sidecar_abuse_flagger_attribution"
+	sidecarTeamSeatMigrationId                = "sidecar_team_seat"
 )
 
 // RegisteredMigrationCount counts the release migrations, including promoted
@@ -84,6 +85,7 @@ var (
 	sidecarMailPolicyLinked              = sidecarGroupLinked(sidecarMailPolicyMigrationId)
 	sidecarMailObservationLinked         = sidecarGroupLinked(sidecarMailObservationMigrationId)
 	sidecarAbuseFlaggerAttributionLinked = sidecarGroupLinked(sidecarAbuseFlaggerAttributionMigrationId)
+	sidecarTeamSeatLinked                = sidecarGroupLinked(sidecarTeamSeatMigrationId)
 )
 
 // Whether this binary links MG0, §7's P0: network_client_owner, and the altered
@@ -151,6 +153,18 @@ func SidecarMailDnsMigrationVersion() int {
 // Whether this binary links the action-level trusted flagger attribution and its count index.
 func SidecarAbuseFlaggerAttributionLinked() bool {
 	return sidecarAbuseFlaggerAttributionLinked()
+}
+
+// Whether this binary links the bought seats of a Team (§20.9; owner decision 929): the further seats Stripe bills, the
+// orders that buy them and the joins that wait for one. Nothing may read or write them while it is false, and a Team's
+// joins then ask for no seat.
+func SidecarTeamSeatLinked() bool {
+	return SidecarMg6Linked() && sidecarTeamSeatLinked()
+}
+
+// The seat marker follows the group's tables and columns, or zero in an unlinked binary.
+func SidecarTeamSeatMigrationVersion() int {
+	return CodeMigrationVersion(sidecarTeamSeatMigrationId)
 }
 
 // Whether this binary links MG6: §7's Team tables, §8's network_acl_share, §17's

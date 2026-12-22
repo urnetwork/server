@@ -292,11 +292,15 @@ func (self *ProSidecarAbuse) Limit(limitKey string) int64 {
 
 // The team: block (DESIGN.md 20.4, 20.9). Team's tier itself is TierFor(NetworkTierTeam).
 type ProTeamConfig struct {
-	// The subscription in USD a month: the base, which covers IncludedSeats billable seats,
-	// and each seat past them. Zero is no price, which no purchase path will sell.
+	// The subscription in USD a month: the base, which covers IncludedSeats seats, and each
+	// seat bought past them (§20.4's price_usd seats and seat; owner decision 929). Zero is no
+	// price, which no purchase path will sell.
 	PriceBaseUsd float64
 	PriceSeatUsd float64
-	// Billable seats in the base. Auditor and Billing admin never count.
+	// The same in USD a year, seats_year and seat_year. No purchase path sells a year yet.
+	PriceBaseYearUsd float64
+	PriceSeatYearUsd float64
+	// Seats in the base. Auditor and Billing admin take none.
 	IncludedSeats int64
 	// Storage is metered above Sidecar's `storage` and refused above this.
 	StorageOverageMax ByteCount
@@ -347,10 +351,22 @@ type proSidecarTierYaml struct {
 	Sidecar map[string]any `yaml:"sidecar"`
 }
 
-// {base, seat}, unlike proPriceYaml's {monthly, yearly}.
+// §20.4's {seats, seats_year, seat, seat_year}, unlike proPriceYaml's {monthly, yearly}: the included seats together,
+// then a seat. base is the name seats had before owner decision 922, read where seats is absent.
 type proTeamPriceYaml struct {
-	Base any `yaml:"base"`
-	Seat any `yaml:"seat"`
+	Seats     any `yaml:"seats"`
+	SeatsYear any `yaml:"seats_year"`
+	Base      any `yaml:"base"`
+	Seat      any `yaml:"seat"`
+	SeatYear  any `yaml:"seat_year"`
+}
+
+// The included seats' month under either name.
+func (self *proTeamPriceYaml) month() (name string, yamlValue any) {
+	if self.Seats != nil {
+		return "price_usd.seats", self.Seats
+	}
+	return "price_usd.base", self.Base
 }
 
 type proTeamOverageYaml struct {
@@ -527,8 +543,10 @@ func parseProSidecarConfig(proYml []byte, c *ProConfig) {
 	c.Free.Sidecar = parseTier("free.sidecar", y.Free.Sidecar)
 	c.Pro.Sidecar = parseTier("pro.sidecar", y.Pro.Sidecar)
 	c.Team = ProTeamConfig{
-		PriceBaseUsd:              parseProTeamPriceUsd("price_usd.base", y.Team.PriceUsd.Base),
+		PriceBaseUsd:              parseProTeamPriceUsd(y.Team.PriceUsd.month()),
 		PriceSeatUsd:              parseProTeamPriceUsd("price_usd.seat", y.Team.PriceUsd.Seat),
+		PriceBaseYearUsd:          parseProTeamPriceUsd("price_usd.seats_year", y.Team.PriceUsd.SeatsYear),
+		PriceSeatYearUsd:          parseProTeamPriceUsd("price_usd.seat_year", y.Team.PriceUsd.SeatYear),
 		IncludedSeats:             parseProTeamAmount("included_seats", proSidecarKindCount, y.Team.IncludedSeats),
 		StorageOverageMax:         parseProTeamAmount("storage_overage_max", proSidecarKindBytes, y.Team.StorageOverageMax),
 		CreditLine:                parseProTeamAmount("credit_line", proSidecarKindBytes, y.Team.CreditLine),

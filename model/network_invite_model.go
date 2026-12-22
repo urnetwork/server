@@ -24,7 +24,10 @@ package model
 //	         config repo and mirrored from it, never set from a request
 //	         (TEAM-M6-03), so the invite's role is answered for the device that
 //	         admits the person's first device, which signs it. The invite is
-//	         spent in the same transaction, and owes an admin event
+//	         spent in the same transaction, and owes an admin event. A join
+//	         that finds every bought seat taken waits: the membership is
+//	         pending, reaching nothing, until an Owner or a Billing admin adds
+//	         a seat or one frees (team_seat_model.go; §20.9)
 //	switch   POST /auth/network-switch {network_id} (network_invite_controller.go)
 //
 // A refusal never repeats the bearer or the invite's email. A device's join is
@@ -171,9 +174,13 @@ type CreateNetworkMemberInviteError struct {
 type CreateNetworkMemberInviteResult struct {
 	InviteId *server.Id `json:"invite_id,omitempty"`
 	// ur-invite-<invite_id>-<secret>, which this answer alone holds
-	InviteBearer string                          `json:"invite_bearer,omitempty"`
-	ExpireTime   *time.Time                      `json:"expire_time,omitempty"`
-	Error        *CreateNetworkMemberInviteError `json:"error,omitempty"`
+	InviteBearer string     `json:"invite_bearer,omitempty"`
+	ExpireTime   *time.Time `json:"expire_time,omitempty"`
+	// every seat the team bought is taken, so the person will wait for one
+	// more, which a member of one of approver_roles adds at ur.io (§20.9)
+	SeatsFull     bool                            `json:"seats_full,omitempty"`
+	ApproverRoles []NetworkMemberRole             `json:"approver_roles,omitempty"`
+	Error         *CreateNetworkMemberInviteError `json:"error,omitempty"`
 }
 
 // Never the bearer.
@@ -248,6 +255,7 @@ func (self *networkInvites) create(args *CreateNetworkMemberInviteArgs, clientSe
 	var refusedErr error
 	server.Tx(ctx, func(tx server.PgTx) {
 		answer, refusedErr = nil, nil
+		created.SeatsFull, created.ApproverRoles = false, nil
 		// Hold the authenticated membership through the write so removal and
 		// role changes serialize with it.
 		result, err := tx.Query(ctx, `
@@ -301,6 +309,13 @@ func (self *networkInvites) create(args *CreateNetworkMemberInviteArgs, clientSe
 			string(args.Role),
 			expireTime,
 		))
+		if server.SidecarTeamSeatLinked() {
+			// whom the waiting join is shown to (team_seat_model.go)
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_invite SET inviter_user_id = $2 WHERE invite_id = $1`, inviteId, byJwt.UserId))
+			if TeamSeatRole(args.Role) && !GetTeamSeatsWithQuery(ctx, tx, byJwt.NetworkId, now).Open() {
+				created.SeatsFull, created.ApproverRoles = true, TeamSeatApproverRoles()
+			}
+		}
 		event := NewSessionAdminEvent(clientSession, AdminEventActionMemberInviteCreate, AdminEventTargetMemberInvite, &inviteId)
 		AddAdminEventInTx(ctx, tx, event)
 		oweSecurityNetworkAuthorityNoticeInTx(ctx, tx, byJwt.NetworkId, &SecurityNetworkAuthorityChange{
@@ -341,8 +356,13 @@ type AcceptNetworkMemberInviteResult struct {
 	// the role the invite names, which the device that admits the member's
 	// first device signs; the membership holds member until the config repo
 	// gives it
-	InvitedRole NetworkMemberRole               `json:"invited_role,omitempty"`
-	Error       *AcceptNetworkMemberInviteError `json:"error,omitempty"`
+	InvitedRole NetworkMemberRole `json:"invited_role,omitempty"`
+	// every seat the team bought is taken: the membership is pending and
+	// reaches nothing until a member of one of approver_roles adds a seat, or
+	// one frees (§20.9)
+	WaitingForSeat bool                            `json:"waiting_for_seat,omitempty"`
+	ApproverRoles  []NetworkMemberRole             `json:"approver_roles,omitempty"`
+	Error          *AcceptNetworkMemberInviteError `json:"error,omitempty"`
 }
 
 // POST /network/member-invite-accept (see the file header).
@@ -426,22 +446,29 @@ func (self *networkInvites) accept(args *AcceptNetworkMemberInviteArgs, clientSe
 			return
 		}
 		email := invite.email
+		// a seat for the role the invite names, held to the commit
+		seated := teamSeatOpenInTx(ctx, tx, invite.networkId, invite.role, now)
 		member, err := AddNetworkMemberInTx(ctx, tx, &AddNetworkMemberArgs{
 			NetworkId: invite.networkId,
 			UserId:    byJwt.UserId,
 			Email:     &email,
 			Role:      NetworkMemberRoleMember,
+			Pending:   !seated,
 		})
 		if errors.Is(err, ErrNetworkMemberExists) {
 			// a first IdP sign-in left the person pending, and this invite is
 			// the admission it waits for (§7.6)
-			member, err = admitPendingNetworkMemberInTx(ctx, tx, invite.networkId, byJwt.UserId, email), nil
+			member, err = admitPendingNetworkMemberInTx(ctx, tx, invite.networkId, byJwt.UserId, email, seated), nil
 			if member == nil {
 				answer = &AcceptNetworkMemberInviteResult{Error: &AcceptNetworkMemberInviteError{Message: networkInviteAlreadyMemberMessage}}
 				return
 			}
 		}
 		server.Raise(err)
+		setInvitedRoleInTx(ctx, tx, invite.networkId, member.MemberId, invite.role)
+		if !seated {
+			addTeamSeatWaitInTx(ctx, tx, invite.networkId, member.MemberId, true, networkInviterInTx(ctx, tx, inviteId), now)
+		}
 		// spent: one membership per invite
 		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_invite WHERE invite_id = $1`, inviteId))
 
@@ -467,11 +494,20 @@ func (self *networkInvites) accept(args *AcceptNetworkMemberInviteArgs, clientSe
 			MemberId:    &memberId,
 			InvitedRole: invite.role,
 		}
+		if !seated {
+			answer.WaitingForSeat, answer.ApproverRoles = true, TeamSeatApproverRoles()
+		}
 	})
 	if answerErr != nil {
 		return nil, answerErr
 	}
 	return answer, nil
+}
+
+// The user who made the invite, nil for one made before the server kept it.
+func networkInviterInTx(ctx context.Context, tx server.PgTx, inviteId server.Id) (inviterUserId *server.Id) {
+	server.Raise(tx.QueryRow(ctx, `SELECT inviter_user_id FROM network_invite WHERE invite_id = $1`, inviteId).Scan(&inviterUserId))
+	return
 }
 
 // Whether one of the user's verified sign-in emails is email, already

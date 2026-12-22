@@ -658,6 +658,7 @@ tables:
     group: MG6
     columns:
       email: api-3
+      invited_role: api-3
       member_id: api-3
       network_id: api-3
       pending: api-3
@@ -670,6 +671,7 @@ tables:
       email: api-3
       expire_time: api-3
       invite_id: api-3
+      inviter_user_id: api-3
       network_id: api-3
       role: api-3
       token_sha256: api-3
@@ -779,6 +781,41 @@ tables:
       network_id: api-13
       start_time: api-13
       subscription_id: api-13
+  team_seat_subscription:
+    group: MG6
+    columns:
+      item_id: api-13
+      network_id: api-13
+      period_end_time: api-13
+      renew_seat_count: api-13
+      seat_count: api-13
+      subscription_id: api-13
+      update_time: api-13
+  team_seat_order:
+    group: MG6
+    columns:
+      amount_cents: api-13
+      approve_user_id: api-13
+      create_time: api-13
+      from_seat_count: api-13
+      network_id: api-13
+      order_id: api-13
+      paid_seat_count: api-13
+      period_end_time: api-13
+      proration_time: api-13
+      quote_user_id: api-13
+      state: api-13
+      subscription_id: api-13
+      to_seat_count: api-13
+      update_time: api-13
+  team_seat_wait:
+    group: MG6
+    columns:
+      admitted: api-3
+      create_time: api-3
+      inviter_user_id: api-3
+      member_id: api-3
+      network_id: api-3
   mail_network:
     group: MG7
     columns:

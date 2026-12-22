@@ -150,6 +150,20 @@ func TestSidecarGroupsEndTheMigrations(t *testing.T) {
 	if got := SidecarMailObservationMigrationVersion(); got != head+offset {
 		t.Fatalf("mail observation marker at %d, want %d", got, head+offset)
 	}
+	for _, migration := range sidecarTeamSeatMigrations() {
+		identity, err := migrationIdentity(migration)
+		if err != nil {
+			t.Fatal(err)
+		}
+		linked, err := MigrationIdentity(head + offset)
+		if err != nil || linked != identity {
+			t.Fatalf("migration %d does not match the team seat follow-up: %v", head+offset, err)
+		}
+		offset++
+	}
+	if got := SidecarTeamSeatMigrationVersion(); got != head+offset {
+		t.Fatalf("team seat marker at %d, want %d", got, head+offset)
+	}
 	if offset != len(pending) {
 		t.Fatalf("the groups hold %d migrations and the pending tail %d", offset, len(pending))
 	}
@@ -159,7 +173,7 @@ func TestSidecarGroupsEndTheMigrations(t *testing.T) {
 		SidecarMgC1Linked, SidecarMgC2Linked, SidecarMgC3Linked,
 		SidecarAbuseFlaggerAttributionLinked,
 		SidecarMailDnsLinked, SidecarMailPolicyLinked, SidecarMailObservationLinked,
-		SidecarMgF1Linked,
+		SidecarMgF1Linked, SidecarTeamSeatLinked,
 	} {
 		if !linked() {
 			t.Fatal("a build with the tag does not report every group linked")
@@ -199,6 +213,9 @@ func TestSidecarGroupsAreAdditive(t *testing.T) {
 		t.Error(finding)
 	}
 	for _, finding := range sidecarGroupFindings("mail observation", sidecarMailObservationMigrations()) {
+		t.Error(finding)
+	}
+	for _, finding := range sidecarGroupFindings("team seat", sidecarTeamSeatMigrations()) {
 		t.Error(finding)
 	}
 	for _, finding := range sidecarGroupFindings("MG-F1", sidecarMgF1Migrations()) {

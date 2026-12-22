@@ -297,6 +297,12 @@ func removeNetworkTeamSubscriptionsInTx(ctx context.Context, tx server.PgTx, net
 		`DELETE FROM team_subscription WHERE network_id = $1`,
 		networkId,
 	))
+	if !server.SidecarTeamSeatLinked() {
+		return
+	}
+	for _, table := range []string{"team_seat_subscription", "team_seat_order", "team_seat_wait"} {
+		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM `+table+` WHERE network_id = $1`, networkId))
+	}
 }
 
 // Whether the period that starts at periodStart has its team grant, live or ended.
@@ -543,6 +549,8 @@ func EndTeamSubscriptionInTx(
 	}
 	endedBalanceIds = endTeamBalancesInTx(ctx, tx, networkId, balanceIds, now)
 	ended = EndTeamSubscriptionRowInTx(ctx, tx, networkId, subscriptionId, now)
+	// its further seats stay paid to the period's end, as the grant does, and none renews
+	endTeamSeatSubscriptionInTx(ctx, tx, networkId, subscriptionId, now)
 	glog.Infof("[quota][team]%s subscription ended, balances ended: %d\n", networkId, len(endedBalanceIds))
 	return
 }

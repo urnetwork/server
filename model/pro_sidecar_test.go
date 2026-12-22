@@ -557,6 +557,24 @@ sidecar_abuse: {evs_closure_bytes_floor: 4mib}
 	connect.AssertEqual(t, 4*Mib, c.TierFor(NetworkTierTeam).Sidecar.Limit("evs_closure_bytes_floor"))
 }
 
+// §20.4's Team prices as owner decision 922 has them, and the older name of the included seats' month beside them.
+func TestProTeamSeatPricesParse(t *testing.T) {
+	c := parseProSidecarYml("team: {price_usd: {seats: 10, seats_year: 80, seat: 10, seat_year: 80}, included_seats: 3}")
+	connect.AssertEqual(t, 10.0, c.Team.PriceBaseUsd)
+	connect.AssertEqual(t, 80.0, c.Team.PriceBaseYearUsd)
+	connect.AssertEqual(t, 10.0, c.Team.PriceSeatUsd)
+	connect.AssertEqual(t, 80.0, c.Team.PriceSeatYearUsd)
+	connect.AssertEqual(t, int64(3), c.Team.IncludedSeats)
+
+	c = parseProSidecarYml("team: {price_usd: {base: 100, seat: 20}}")
+	connect.AssertEqual(t, 100.0, c.Team.PriceBaseUsd)
+	connect.AssertEqual(t, 0.0, c.Team.PriceBaseYearUsd)
+
+	// a value that is no price is none, and never falls back to the older name
+	c = parseProSidecarYml("team: {price_usd: {seats: free, base: 100}}")
+	connect.AssertEqual(t, 0.0, c.Team.PriceBaseUsd)
+}
+
 // Owner decision 146: an unusable value, a low floor or a row cannot take erasure's allowance
 // below one full re-key.
 func TestProSidecarClosureFloor(t *testing.T) {
