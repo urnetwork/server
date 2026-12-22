@@ -864,8 +864,10 @@ func (self *userPlanWorld) checkTokens(t testing.TB, extras ...map[string][]byte
 	}
 	for _, view := range []*sidecartest.PrivacyCapture{capture, self.serviceLog} {
 		for _, finding := range view.Scan() {
-			// the person's own record keeps a run's system text with its cache salt (DESIGN-COMPUTE 6.6)
-			salt := finding.Needle == "cache_salt" && finding.Form == "hex" && strings.HasPrefix(finding.Source, userPlanRecordSource)
+			// a run's cache salt heads the system text its requests carry, which the person's own record keeps
+			// (DESIGN-COMPUTE 6.6)
+			salt := finding.Needle == "cache_salt" && finding.Form == "hex" &&
+				(finding.Source == userPlanContextSource || strings.HasPrefix(finding.Source, userPlanRecordSource))
 			if !salt && !userRecordApprovalMxFleetKey(finding) {
 				t.Errorf("a plan credential or secret is where it may not be: %s", finding)
 			}

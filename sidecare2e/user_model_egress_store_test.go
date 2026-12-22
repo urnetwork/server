@@ -107,6 +107,8 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 		laptop, server, phone := devices[0], devices[1], devices[2]
 		runUserModel9(t, ctx, executable, qualification, &userModel9Place{
 			plans: plans, networkId: networkId, vault: vault, laptop: laptop, phone: phone, server: server,
+			// The NAS runs the stock ur daemon, which takes a login's format 2 once that is a host's default.
+			withoutPlan: !sidecar.DefaultSidecarSettings().Storage.Format2,
 			limit: func(egress sidecar.AclComputeModelEgress) {
 				t.Helper()
 				source := []byte(plans.exitPolicy(t, egress, server, laptop, phone))
