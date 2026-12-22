@@ -161,7 +161,7 @@ func runDueHostWorld(t *testing.T, settings *dueHostWorldSettings, run func(test
 		}
 		awaitWorldRepoKeys(t, ctx, world, network, repoIds...)
 		for i, host := range settings.Hosts {
-			self.hosts[host.Name] = self.openHost(ctx, t, host.Name, network.Clients[i], hosts[host.Name], models[host.Name])
+			self.hosts[host.Name] = self.openHost(ctx, t, host.Name, fmt.Sprintf("%s-%d", settings.Name, i), network.Clients[i], hosts[host.Name], models[host.Name])
 		}
 		run(t, ctx, self)
 	})
@@ -200,7 +200,7 @@ func (self *dueHostWorld) minute(at time.Time, minute int) {
 }
 
 // The device's real Harness over its enrolled Sidecar, vault and model.
-func (self *dueHostWorld) openHost(ctx context.Context, t testing.TB, name string, device *sidecart3.T3Device,
+func (self *dueHostWorld) openHost(ctx context.Context, t testing.TB, name, logName string, device *sidecart3.T3Device,
 	host *dueHost, model *computetest.ScriptedModel) *dueHostDevice {
 	t.Helper()
 	core := device.Sidecar()
@@ -218,6 +218,7 @@ func (self *dueHostWorld) openHost(ctx context.Context, t testing.TB, name strin
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the last model calls on the %s:\n%s", name, dueModelTrail(model))
+			t.Logf("the last log lines of the %s:\n%s", name, dueLogTrail(self.world.SidecarLogLines(logName)))
 		}
 	})
 	harness, err := core.Harness()
@@ -390,6 +391,16 @@ func (self *dueHostView) trail() string {
 	}
 	slices.Reverse(lines)
 	return strings.Join(lines, "\n")
+}
+
+// The last lines a host logged, which say why it refused another device.
+func dueLogTrail(lines []string) string {
+	const count, width = 40, 400
+	var kept []string
+	for _, line := range lines[max(0, len(lines)-count):] {
+		kept = append(kept, line[:min(len(line), width)])
+	}
+	return strings.Join(kept, "\n")
 }
 
 // The last calls a host's model took, one line each: the turn it answered with,
@@ -709,6 +720,10 @@ func (self *dueHostWorld) openPhone(ctx context.Context, t testing.TB) (*userSdk
 	if _, err := core.ConfigFollower().Client().WaitFor(ctx, owner.Follower().Client().Pin().GetVersion()); err != nil {
 		t.Fatalf("follow Dana's signed network on her phone: %v", err)
 	}
+	// The laptop hands an admitted phone the vault's key a moment later.
+	awaitPassiveVaultT3(t, ctx, "the key of Dana's vault on her phone", func(context.Context) (bool, error) {
+		return core.GkmRepoKeyHeld(self.vaultId), nil
+	})
 	view := newDueHostView(t, "phone", phone.app)
 	view.record = prepareUserBotFileRecord(ctx, t, core)
 	view.registerKey(t)

@@ -22,6 +22,8 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	operator "github.com/urnetwork/operator-core"
+
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	computemodel "github.com/urnetwork/sidecar/model"
@@ -40,7 +42,7 @@ type teeComputeWorldSettings struct {
 	InputMicroUsdPerMillion       int64
 	OutputMicroUsdPerMillion      int64
 	CachedInputMicroUsdPerMillion int64
-	// URnetwork's prepaid balance at the provider.
+	// URnetwork's balance at the provider.
 	AccountMicroUsd int64
 	// Each network's paid balance.
 	FundingNanoUsd int64
@@ -60,6 +62,9 @@ type teeComputeWorldSettings struct {
 	// The clock the providers, the policy, the broker and the callers' paths read; nil takes one of the world's own,
 	// which the callers' TEE paths don't read.
 	Clock *directFixtureClock
+	// Pays Chutes in gamma (CO-97): the broker signs each request of it by btauth/1 under a spending hotkey of Chutes'
+	// own, whose balance there is AccountMicroUsd, and holds no API key. False takes the prepaid fallback.
+	Gamma bool
 	// The case's own changes to the direct half, each made after the TEE world's. The catalog's models stay the world's.
 	Direct  *directComputeExtension
 	Timeout time.Duration
@@ -98,6 +103,13 @@ type teeComputeWorld struct {
 	authority   *computetest.FakeTeeAuthority
 	faults      *computetest.FakeBrokerFaults
 	front       *computetest.FakeBrokerFront
+	// URnetwork's account at Chutes and its unit, and, paid in gamma, the provider that holds the balance, the hotkey
+	// that spends it and the treasury's line for both
+	accountId string
+	unitId    string
+	seller    *computetest.FakeInferenceProvider
+	payer     *computetest.FakeBtauthSigner
+	treasury  *computeservice.GammaTreasuryConfig
 	// the signed policy as the broker verified it, which every broker run reads
 	verified atomic.Pointer[sidecar.ComputePolicy]
 }
@@ -111,6 +123,12 @@ func newTeeComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedger
 	}
 	world := &teeComputeWorld{ledgerWorld: ledger, teeSettings: settings}
 	nras, err := url.Parse(sidecar.DefaultAttestSettings().NrasUrl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// where Chutes' adapter reads its gamma service, whatever host the policy pins: a stand-in answers it on this
+	// world's own network
+	gammaOrigin, err := url.Parse(sidecar.DefaultAttestSettings().ChutesEvidenceUrl)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,8 +153,12 @@ func newTeeComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedger
 			t.Fatal(err)
 		}
 		ledger.closes = append(ledger.closes, provider.Close)
+		gammaHost := ""
+		if settings.Gamma && kind == computetest.FakeInferenceProviderChutes {
+			gammaHost = gammaOrigin.Hostname()
+		}
 		service, err := provider.ServeTee(&computetest.FakeTeeServeArgs{
-			Settings: settings.Service, Tee: world.evidence, Slug: slug, Cache: cache,
+			Settings: settings.Service, Tee: world.evidence, Slug: slug, Cache: cache, GammaHost: gammaHost,
 			Models: []*computetest.FakeTeeModel{{
 				Model: &computetest.FakeInferenceModel{
 					ModelId: modelId, CanonicalModel: teeWorldModelPart, ContextWindow: settings.ContextWindow, MaxOutput: settings.MaxOutput,
@@ -154,9 +176,13 @@ func newTeeComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedger
 	first, chutes := serve(computetest.FakeInferenceProviderChutes, "chutes", teeWorldModelId, settings.Instances, cache)
 	other, second := serve(computetest.FakeInferenceProviderTee, "ptest", teeWorldSecondId, []*computetest.FakeTeeInstanceArgs{{}, {}}, nil)
 	world.cache = cache
-	world.chutes, world.second = chutes, second
+	world.chutes, world.second, world.seller = chutes, second, first
+	world.accountId, world.unitId = teeWorldAccountId, teeWorldUnitId
+	if settings.Gamma {
+		world.openGamma(t)
+	}
 	if world.authority, err = computetest.NewFakeTeeAuthority(&computetest.FakeTeeAuthorityArgs{
-		Service: chutes, AccountId: teeWorldAccountId, UnitId: teeWorldUnitId,
+		Service: chutes, AccountId: world.accountId, UnitId: world.unitId,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -237,11 +263,53 @@ func (self *teeComputeWorld) serveBlock(writer http.ResponseWriter, request *htt
 	(&worldLb{block: self.Block(worldBlockComputeLedger)}).ServeHTTP(writer, request)
 }
 
+// Gives URnetwork a spending hotkey of Chutes' own, trusted and funded there, and the treasury's line for it.
+func (self *teeComputeWorld) openGamma(t testing.TB) {
+	t.Helper()
+	self.payer = computetest.NewFakeBtauthSigner(t.Name(), "chutes spending hotkey")
+	self.accountId, self.unitId = self.payer.Hotkey(), computeservice.ComputeChutesGammaUnit
+	self.seller.Trust(self.payer)
+	self.seller.SetBalance(self.payer.Hotkey(), self.teeSettings.AccountMicroUsd)
+	treasury, err := computeservice.ParseGammaTreasuryConfig(fmt.Appendf(nil, `mint_coldkey: %s
+providers:
+  chutes:
+    method: gamma
+    netuid: 64
+    service_hotkey: %s
+    api_key_hotkey: %s
+    floor_usd: 200
+`, computetest.NewFakeBtauthSigner(t.Name(), "mint coldkey").Hotkey(), self.seller.ReceiverHotkey(), self.payer.Hotkey()), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.treasury = treasury
+}
+
+// The broker's spending hotkeys, Chutes' beside the direct world's.
+type teeWorldHotkeys struct {
+	computeservice.ComputeHotkeySigner
+	payer *computetest.FakeBtauthSigner
+}
+
+func (self *teeWorldHotkeys) Hotkey(provider computeservice.ComputeProviderId) (*computeservice.ComputeHotkey, error) {
+	if provider != computeservice.ComputeProviderIdChutes {
+		return self.ComputeHotkeySigner.Hotkey(provider)
+	}
+	return &computeservice.ComputeHotkey{Ss58: self.payer.Hotkey(), PublicKey: self.payer.PublicKey(), Scheme: self.payer.Scheme()}, nil
+}
+
+func (self *teeWorldHotkeys) SignBtauth(ctx context.Context, provider computeservice.ComputeProviderId, message []byte) ([]byte, error) {
+	if provider != computeservice.ComputeProviderIdChutes {
+		return self.ComputeHotkeySigner.SignBtauth(ctx, provider, message)
+	}
+	return self.payer.SignMessage(message)
+}
+
 // Enables Chutes' adapter, and points the collateral cache at the stand-in vendors.
 func (self *teeComputeWorld) configureBroker(settings *computeservice.ComputeEngineSettings) {
 	settings.Providers.ProviderEnvironments[computeservice.ComputeProviderIdChutes] = []string{settings.Providers.Environment}
 	settings.Providers.Chutes = computeservice.DefaultComputeChutesProviderSettings()
-	settings.Providers.Chutes.UsdcFallback = true
+	settings.Providers.Chutes.Gamma, settings.Providers.Chutes.UsdcFallback = self.treasury, self.treasury == nil
 	settings.Providers.Chutes.Tee.InvocationIdHeader = self.chutes.Settings().InvocationIdHeader
 	settings.Collateral = computeservice.DefaultComputeCollateralSettings()
 	settings.Collateral.Attest = self.evidence.AttestSettings()
@@ -269,7 +337,9 @@ func (self *teeComputeWorld) openProvider(ctx context.Context, direct *directCom
 		&computeservice.ComputeProviderGateResult{Gate: gate, Passed: true, By: "fixture operator", Evidence: "FakeTeeAuthority"}, direct.clock.Now()); err != nil {
 		t.Fatal(err)
 	}
-	self.readAccount(ctx, direct, self.teeSettings.AccountMicroUsd)
+	if self.payer == nil {
+		self.readAccount(ctx, direct, self.teeSettings.AccountMicroUsd)
+	}
 	line := verified.Provider(self.chutes.Slug())
 	row := &protocol.InferCatalogModel{
 		Provider: self.chutes.Slug(), Model: teeWorldModelPart, ProviderModelId: teeWorldModelId,
@@ -292,15 +362,75 @@ func (self *teeComputeWorld) openProvider(ctx context.Context, direct *directCom
 	return models
 }
 
-// Records a read of URnetwork's balance at the provider, as the hourly job does.
+// Records a read of URnetwork's prepaid balance at the provider. The block reads one of gamma itself (awaitAccountRead).
 func (self *teeComputeWorld) readAccount(ctx context.Context, direct *directComputeWorld, microUsd int64) {
 	direct.t.Helper()
 	account := computemodel.ComputeUsdcAccountRef{
-		Provider: int16(computeservice.ComputeProviderCodeChutes), AccountId: teeWorldAccountId, UnitId: teeWorldUnitId,
+		Provider: int16(computeservice.ComputeProviderCodeChutes), AccountId: self.accountId, UnitId: self.unitId,
 	}
 	if err := computemodel.ComputeUsdcObserveBalance(direct.env, ctx, account, computemodel.ComputeUsdcBalance{Units: microUsd, ReadTime: direct.clock.Now()}, nil); err != nil {
 		direct.t.Fatal(err)
 	}
+}
+
+// URnetwork's account at the provider as the broker keeps it, in the account's units.
+type teeWorldAccount struct {
+	balanceUnits int64
+	// zero where no balance was read
+	readTime         time.Time
+	heldUnits        int64
+	unreflectedUnits int64
+}
+
+func (self *teeComputeWorld) account(ctx context.Context) (*teeWorldAccount, error) {
+	db, err := self.env.Db()
+	if err != nil {
+		return nil, err
+	}
+	account := &teeWorldAccount{}
+	err = db.Db(ctx, func(conn operator.DbConn) error {
+		rows, err := conn.Query(ctx, `
+			SELECT coalesce(balance_units, 0), balance_read_time, held_units, unreflected_units
+			FROM compute_usdc_account WHERE account_id = $1 AND unit_id = $2`, self.accountId, self.unitId)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var readTime *time.Time
+			if err := rows.Scan(&account.balanceUnits, &readTime, &account.heldUnits, &account.unreflectedUnits); err != nil {
+				return err
+			}
+			if readTime != nil {
+				account.readTime = *readTime
+			}
+		}
+		return rows.Err()
+	})
+	return account, err
+}
+
+// Starts the compute block again, as a deploy does, which reads the account's balance before its first hour, and waits
+// for that read and for the callers' projections.
+func (self *teeComputeWorld) restartAndRead(ctx context.Context, callers ...*directComputeCaller) {
+	self.t.Helper()
+	from := self.clock.Now()
+	self.restartBlock(worldBlockComputeLedger)
+	self.awaitBroker(ctx)
+	self.awaitAccountRead(ctx, from)
+	for _, caller := range callers {
+		self.awaitCaller(ctx, caller.device)
+	}
+}
+
+// Waits until the block read the account's balance at from or later.
+func (self *teeComputeWorld) awaitAccountRead(ctx context.Context, from time.Time) {
+	self.t.Helper()
+	awaitPassiveVaultT3(self.t, ctx, "the block's read of its balance at the provider", func(ctx context.Context) (bool, error) {
+		account, err := self.account(ctx)
+		// the store keeps microseconds
+		return err == nil && !account.readTime.IsZero() && !account.readTime.Before(from.Truncate(time.Microsecond)), err
+	})
 }
 
 // The TEE installation and its reach, over the direct fixture's dependencies.
@@ -310,8 +440,17 @@ func (self *teeComputeWorld) addBrokerDeps(deps *computeservice.ComputeEngineDep
 	deps.CollateralHttpClient = self.net.HttpClient()
 	deps.TunnelDialer = self.net
 	account := computeservice.DefaultComputeChutesUsdcSettings()
-	account.AccountId, account.UnitId = teeWorldAccountId, teeWorldUnitId
+	account.AccountId, account.UnitId = self.accountId, self.unitId
 	deps.Tee = &computeservice.ComputeTeeInstallation{Account: account, Authority: self.authority, Ledger: self.ledgerWorld.settings}
+	if self.payer != nil {
+		deps.HotkeySigner = &teeWorldHotkeys{ComputeHotkeySigner: deps.HotkeySigner, payer: self.payer}
+		// the charges and the providers' ledger, which the block's hourly read of the balance needs
+		deps.GroupLinked = func(group computeservice.ComputeMigrationGroup) bool {
+			return group == computeservice.ComputeMigrationGroupC1 || group == computeservice.ComputeMigrationGroupC2
+		}
+		// and no API key, so nothing can fall back to one
+		return
+	}
 	directFile := deps.SecretFile
 	deps.SecretFile = func(name string) ([]byte, error) {
 		contents, err := directFile(name)
@@ -374,7 +513,8 @@ func (self *teeComputeWorld) requireNothingSent(ctx context.Context, caller *dir
 	self.heldDirect(ctx, caller, 0)
 }
 
-// Binds the member replica of each caller's record, and gives the first's record and the last's reader.
+// Binds the member replica of each caller's record, and gives the first's record and the last's reader. The first's
+// record reads its vault's head before any run: a run whose first entries wait in the spool records no model call at all.
 func (self *teeComputeWorld) bindRecords(callers []*directComputeCaller) (*sidecar.SidecarRecord, *sidecar.RecordReader) {
 	self.t.Helper()
 	records := make([]*sidecar.SidecarRecord, 0, len(callers))
@@ -388,6 +528,9 @@ func (self *teeComputeWorld) bindRecords(callers []*directComputeCaller) (*sidec
 			self.t.Fatal(err)
 		}
 		records = append(records, record)
+	}
+	if err := records[0].PrepareDirectWrites(self.t.Context()); err != nil {
+		self.t.Fatal(err)
 	}
 	return records[0], records[len(records)-1].Reader()
 }

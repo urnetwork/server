@@ -218,12 +218,27 @@ func (self *parStack) openDesktop(ctx context.Context, t testing.TB, gitBinary, 
 	})
 }
 
-// Dana's choice that no run of hers is read by a reviewer before its answer is delivered. Launched children and program
-// runs are by default, by another turn of the model they run on, and that belongs to the IREV cases.
+// Dana's choice that no reviewer reads what a launched child delivers. By default one does, in another call of the model
+// the child runs on, and that belongs to the IREV cases.
 func (self *parStack) turnReviewOff(ctx context.Context, t testing.TB) {
 	t.Helper()
-	terminal := self.openTerminal(ctx, t, "harness", "reviewer", "none", "--default")
-	terminal.await(ctx, t, "Turn off independent review for unattended runs?")
+	self.answerTerminal(ctx, t, "Turn off independent review for unattended runs?", "harness", "reviewer", "none", "--default")
+}
+
+// The same choice for one program, whose runs follow the program's own.
+func (self *parStack) turnProgramReviewOff(ctx context.Context, t testing.TB, programId string) {
+	t.Helper()
+	// a program whose newest version is still to be published takes no other
+	userBot4Flush(ctx, t, self.laptopRecord)
+	self.answerTerminal(ctx, t, "Turn off independent review for program", "harness", "reviewer", "none", "--program="+programId)
+	userBot4Flush(ctx, t, self.laptopRecord)
+}
+
+// Dana's yes to the question a command asks.
+func (self *parStack) answerTerminal(ctx context.Context, t testing.TB, question string, args ...string) {
+	t.Helper()
+	terminal := self.openTerminal(ctx, t, args...)
+	terminal.await(ctx, t, question)
 	terminal.send(t, "y")
 	terminal.finish(ctx, t)
 }

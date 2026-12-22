@@ -410,7 +410,7 @@ func TestDeletedNetworkOwedRowsGoInTheDeletion(t *testing.T) {
 
 		owed := deletedNetworkSidecarTableNames(deletedNetworkSidecarOwed)
 		slices.Sort(owed)
-		connect.AssertEqual(t, owed, []string{"compute_paygo", "compute_tier"})
+		connect.AssertEqual(t, owed, []string{"compute_paygo", "compute_paygo_setup", "compute_paygo_usage", "compute_tier"})
 		retained := deletedNetworkSidecarTableNames(deletedNetworkSidecarRetained)
 		for _, table := range []string{"compute_account", "compute_charge_total", "compute_charge_pruned"} {
 			if !slices.Contains(retained, table) {

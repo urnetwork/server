@@ -207,8 +207,11 @@ func TestE2eUserDue11(t *testing.T) {
 		// its meter counts down to 3:45, and the laptop's terminal says the same
 		docsDelivered := docs.role.turn(t, "", docs.deliver(t)...)
 		docsPlanned.stall.Release()
-		if meter := dueMeter(t, docs.role.request(ctx, t, docsDelivered)); !strings.Contains(meter, "10 of 35 min · first pass 0 of 1") {
+		if meter := dueMeter(t, docs.role.request(ctx, t, docsDelivered)); !strings.Contains(meter, "10 of 35 min · first pass") {
 			t.Fatalf("%s reads %q at 3:20", docs.name, meter)
+		}
+		if card := desk.card(t, docs.id); !slices.Equal(card.FirstPass, []string{"write"}) || card.Clock.FirstCount != 1 {
+			t.Fatalf("%s's own first pass is %v", docs.name, card.FirstPass)
 		}
 		if shown := desk.ur(ctx, t, "harness", "deadline", docs.name); !strings.Contains(shown, "due 3:45 pm") {
 			t.Fatalf("ur harness deadline shows\n%s", shown)
@@ -233,12 +236,13 @@ func TestE2eUserDue11(t *testing.T) {
 			turn.stall.Release()
 		}
 		for _, child := range []*due11Child{fixtures, examples, docs, tests} {
-			if err := child.agent.WaitForIdle(ctx); err != nil {
-				t.Fatalf("wait for %s: %v", child.name, err)
-			}
+			desk.idle(ctx, t, child.agent)
 			ready := desk.card(t, child.id).Clock
 			if ready.FirstReady.IsZero() || !ready.FirstReady.Before(ready.Due) || ready.FirstChecked != 1 {
 				t.Fatalf("%s delivered %d of its first pass at %s, due %s", child.name, ready.FirstChecked, ready.FirstReady, ready.Due)
+			}
+			if card := desk.card(t, child.id); !slices.Equal(card.FirstPass, []string{"write"}) {
+				t.Fatalf("%s's own first pass is %v", child.name, card.FirstPass)
 			}
 			desk.workspaceHolds(t, child.path, child.text)
 		}
@@ -262,9 +266,7 @@ func TestE2eUserDue11(t *testing.T) {
 			t.Fatalf("the lead reads %q in its window", meter)
 		}
 		delivered.stall.Release()
-		if err := lead.WaitForIdle(ctx); err != nil {
-			t.Fatal(err)
-		}
+		desk.idle(ctx, t, lead)
 		ready := desk.card(t, leadId).Clock
 		if ready.FirstChecked != 4 || !ready.FirstReady.After(ready.WrapAt) || !ready.FirstReady.Before(ready.Due) {
 			t.Fatalf("the lead delivered %d of 4 at %s, due %s", ready.FirstChecked, ready.FirstReady, ready.Due)
@@ -377,9 +379,7 @@ func TestE2eUserDue11Replan(t *testing.T) {
 		short.role.request(ctx, t, told)
 		desk.phoneShowsBlocked(ctx, t, short.name, why)
 		told.stall.Release()
-		if err := short.agent.WaitForIdle(ctx); err != nil {
-			t.Fatal(err)
-		}
+		desk.idle(ctx, t, short.agent)
 
 		// the lead counts the examples whole, sees its own first pass run past the deadline and cuts the tour
 		if heard := dueText(role.request(ctx, t, counted)); !strings.Contains(heard, why) {
@@ -426,9 +426,7 @@ func TestE2eUserDue11Replan(t *testing.T) {
 		finished := role.turn(t, "", dueCall(t, "merged", "work_plan", cut.with(map[string]string{"examples": "done", "merge": "done"}).noted(notes)))
 		delivered := role.turn(t, "The guide is written, without its tour.")
 		done.stall.Release()
-		if err := long.agent.WaitForIdle(ctx); err != nil {
-			t.Fatal(err)
-		}
+		desk.idle(ctx, t, long.agent)
 
 		// the lead delivers in time, the tour left for later with its reason
 		if heard := dueText(role.request(ctx, t, merged)); !strings.Contains(heard, "The examples are written.") {
@@ -437,9 +435,7 @@ func TestE2eUserDue11Replan(t *testing.T) {
 		for _, turn := range []*dueTurn{merged, finished, delivered} {
 			turn.stall.Release()
 		}
-		if err := lead.WaitForIdle(ctx); err != nil {
-			t.Fatal(err)
-		}
+		desk.idle(ctx, t, lead)
 		card := desk.card(t, leadId)
 		if ready := card.Clock; ready.FirstReady.IsZero() || ready.FirstChecked != 2 || !ready.FirstReady.Before(ready.Due) ||
 			len(card.Later) != 1 || card.Later[0].Text != "Write the tour" || card.Later[0].Why != cutWhy {

@@ -325,7 +325,7 @@ func userOffRemovals(on *userOffComputer, plan string) []string {
 			continue
 		}
 		if _, skills, found := strings.Cut(line, "Remove ur's skills for "); found {
-			_, skills, _ = strings.Cut(skills, " ")
+			_, skills, _ = strings.Cut(skills, " in ")
 			folder, names, _ := strings.Cut(skills, ":")
 			for _, name := range strings.Fields(names) {
 				paths = append(paths, folder+"/"+name+"/SKILL.md")

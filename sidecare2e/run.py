@@ -73,7 +73,7 @@ def test_selection(mode, users):
     selection = {}
     qualified = {}
     rows = set()
-    cadences = {}
+    scheduled = {}
     for line_number, line in enumerate(SCHEDULED_TESTS.read_text(encoding="utf-8").splitlines(), 1):
         fields = line.partition("#")[0].split()
         if not fields:
@@ -86,13 +86,17 @@ def test_selection(mode, users):
         rows.add(tuple(fields))
         cadence, leg, variant, package, *tests = fields
         extra_tags = ()
+        # The suite's own tests that hold a fault or a hook exist only in the build that user phases get.
+        hooked = cadence != "user" and package == "sidecare2e" and tests[-1] == "tags=sidecar_testhooks"
+        if hooked:
+            tests.pop()
         if cadence == "user" and tests[-1].startswith("tags="):
             extra_tags = tuple(tests.pop().removeprefix("tags=").split(","))
             if (len(tests) != 1 or len(extra_tags) != len(set(extra_tags)) or
                     any(not re.fullmatch(r"sidecar_[a-z][a-z0-9_]*", tag) or tag in USER_BUILD_TAGS
                         for tag in extra_tags)):
                 raise ValueError(f"invalid user build tags at row {line_number}")
-        if (leg != "stack" or not re.fullmatch(r"[a-z0-9_]+(?:/[a-z0-9_]+)*", package) or
+        if (leg != "stack" or not tests or not re.fullmatch(r"[a-z0-9_]+(?:/[a-z0-9_]+)*", package) or
                 any(not re.fullmatch(r"Test[A-Z0-9][A-Za-z0-9_]*", name) for name in tests)):
             raise ValueError(f"invalid test inventory row {line_number}")
         if cadence == "user":
@@ -107,13 +111,15 @@ def test_selection(mode, users):
         if cadence not in {"nightly", "full"} or variant != "-" or any(name.startswith("TestE2eUser") for name in tests):
             raise ValueError(f"invalid test inventory row {line_number}")
         for test in tests:
-            # A merge also keeps the older version of a row that has since gained tests.
-            if cadences.setdefault((package, test), cadence) != cadence:
+            # A merge also keeps the older version of a row that has since gained tests, or the test hooks they need.
+            earlier_cadence, earlier_hooked = scheduled.get((package, test), (cadence, False))
+            if earlier_cadence != cadence:
                 raise ValueError(f"{package} {test} is listed as both nightly and full")
-            names = selection.setdefault(package, []) if mode in ("full", cadence) else [test]
-            if test not in names:
-                names.append(test)
-    if mode != "smoke" and ("sidecare2e" not in selection or len(selection) < 2):
+            scheduled[(package, test)] = (cadence, hooked or earlier_hooked)
+    for (package, test), (cadence, hooked) in scheduled.items():
+        if mode in ("full", cadence):
+            selection.setdefault((package, hooked), []).append(test)
+    if mode != "smoke" and (("sidecare2e", False) not in selection or len(selection) < 2):
         raise ValueError("the inventory requires E2E and Server package tests")
     return selection, qualified
 
@@ -290,13 +296,17 @@ def package_phase(go, module, package, tests, tags, minutes, log_prefix):
 
 def package_plan(mode, go, module, selection, seed):
     plan = []
-    for package, tests in selection.items():
+    for (package, hooked), tests in selection.items():
         tags = "sidecar_pending"
         minutes = 10
+        prefix = package.replace("/", ".")
         if package == "sidecare2e":
             tags += ",sidecar_e2e,sidecar_localstack"
             minutes = 30 if mode == "nightly" else 120
-        phase = package_phase(go, module, package, tests, tags, minutes, package.replace("/", "."))
+        if hooked:
+            tags = ",".join((*USER_BUILD_TAGS, NATIVE_BUILD_TAG))
+            prefix += ".testhooks"
+        phase = package_phase(go, module, package, tests, tags, minutes, prefix)
         phase["environment"] = {"SIDECAR_E2E_SEED": str(seed)}
         plan.append(phase)
     return plan

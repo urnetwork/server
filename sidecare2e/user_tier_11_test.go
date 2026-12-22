@@ -173,13 +173,15 @@ func runTier11(ctx context.Context, world *computeLedgerStripeFixture, run *tier
 			}
 		}
 	}
+	// The interval the start opened counts against the balance until the account's next version, though the month pays for it
+	// (compute_enclave_reserve.go's "hold"), and a call for the whole balance is told to retry, so the meter runs once first.
+	runEnclave(world.clock.Now().Add(tier11MeterStep))
 	sam.spend(ctx, sam.balance().AvailableNanoUsd)
 
 	// (1) the plan renews: the enclave's month takes the plan's own 31 days, first
 	_, firstEnd := sam.period()
 	runEnclave(firstEnd.Add(-time.Minute))
-	before := sam.balance()
-	left := before.Reserves[0].LeftNanoUsd
+	before := sam.funds(world.clock.Now())
 	advance(firstEnd.Add(time.Minute))
 	sam.autoRenew(ctx)
 	sam.renew(ctx)
@@ -188,15 +190,17 @@ func runTier11(ctx context.Context, world *computeLedgerStripeFixture, run *tier
 		t.Fatalf("the renewed period runs from %s to %s, want 31 days from %s", periodStart, periodEnd, firstEnd)
 	}
 	month := sam.month(enclaveId)
-	available := sam.balance().AvailableNanoUsd
-	t.Logf("the 31-day period reserves %s and leaves %s, %s of it from the month before",
-		sidecar.ComputeMoneyText(month.AmountNanoUsd), sidecar.ComputeMoneyText(available), sidecar.ComputeMoneyText(before.AvailableNanoUsd+left))
-
-	// all but the day or two the first month had left is this month's: $9.38 less the 31 days, $4.92
-	monthLeft := available - before.AvailableNanoUsd - left
-	if month.AmountNanoUsd < 744*tier11Hour || 744*tier11Hour+tier11Hour/6 < month.AmountNanoUsd || monthLeft != grant-month.AmountNanoUsd {
-		t.Fatalf("the renewal set %d aside and left %d of its grant, want 31 days at cpu-1's price, $4.46, and $4.92", month.AmountNanoUsd, monthLeft)
+	if start := time.UnixMilli(month.PeriodStartMs).UTC(); start.Before(firstEnd.Add(-world.settings.EnclaveInterval)) || start.After(firstEnd.Add(time.Minute)) {
+		t.Fatalf("the mail enclave's month starts at %s, want the interval running at the renewal, %s", start, firstEnd)
 	}
+	// once the interval the period turned in is booked, all that came in is this month's grant
+	runEnclave(world.clock.Now().Add(world.settings.EnclaveInterval))
+	renewed := sam.funds(world.clock.Now())
+	renewed.requireGranted(t, before, grant, world.settings.EnclaveInterval)
+	available := renewed.available
+	t.Logf("the 31-day period reserves %s of the %s grant and leaves %s of it; %s is available, with %s from the month before",
+		sidecar.ComputeMoneyText(month.AmountNanoUsd), sidecar.ComputeMoneyText(grant), sidecar.ComputeMoneyText(grant-month.AmountNanoUsd),
+		sidecar.ComputeMoneyText(available), sidecar.ComputeMoneyText(before.total()))
 
 	// (3) Dana's plan renews the same day: with no mail enclave the whole grant is credit
 	dana.renew(ctx)
@@ -213,17 +217,22 @@ func runTier11(ctx context.Context, world *computeLedgerStripeFixture, run *tier
 		t.Fatalf("after $2 and a day's running: %d available, %d drawn, want %d and the running time from the month", now.AvailableNanoUsd, now.Reserves[0].DrawnNanoUsd, available-spent)
 	}
 	runEnclave(periodEnd.Add(-time.Minute))
-	before = sam.balance()
-	left = before.Reserves[0].LeftNanoUsd
-	if before.AvailableNanoUsd != available-spent {
-		t.Fatalf("%d available before the second renewal, want the unspent %d", before.AvailableNanoUsd, available-spent)
+	before = sam.funds(world.clock.Now())
+	if before.balance != available-spent {
+		t.Fatalf("a balance of %d before the second renewal, want the unspent %d", before.balance, available-spent)
 	}
 	advance(periodEnd.Add(time.Minute))
 	sam.autoRenew(ctx)
 	sam.renew(ctx)
 	month = sam.month(enclaveId)
-	if now, want := sam.balance().AvailableNanoUsd, before.AvailableNanoUsd+left+grant-month.AmountNanoUsd; now != want {
-		t.Fatalf("%d available after the second renewal, want the unspent %d and the new month's rest, %d", now, before.AvailableNanoUsd, want)
+	runEnclave(world.clock.Now().Add(world.settings.EnclaveInterval))
+	renewed = sam.funds(world.clock.Now())
+	renewed.requireGranted(t, before, grant, world.settings.EnclaveInterval)
+	// The unspent carries over whole, but for the interval the period turned in: the ending month pays its part of it and
+	// the balance the rest.
+	interval := tier11Hour * int64(world.settings.EnclaveInterval) / int64(time.Hour)
+	if want := available - spent + grant - month.AmountNanoUsd; want < renewed.available || renewed.available <= want-interval {
+		t.Fatalf("%d available after the second renewal, want the unspent %d and the new month's rest, %d", renewed.available, available-spent, want)
 	}
 	run.checkpoint(t, world.World, worldBlockComputeLedger, 1, 2)
 
@@ -236,6 +245,43 @@ func runTier11(ctx context.Context, world *computeLedgerStripeFixture, run *tier
 	dana.renew(ctx)
 	if balance := dana.balance(); balance.AvailableNanoUsd != (months+1)*grant+raised || len(balance.Reserves) != 0 {
 		t.Fatalf("Dana has %d available after the raised grant, want %d", balance.AvailableNanoUsd, (months+1)*grant+raised)
+	}
+}
+
+// What the balance page says a person has at a time their enclave's meter has just been booked.
+type tier11Funds struct {
+	at time.Time
+	// the balance with the open holds left out, and with them counted
+	balance   int64
+	available int64
+	// what the mail enclave's month has left
+	left int64
+}
+
+func (self *tier11Person) funds(at time.Time) *tier11Funds {
+	self.t.Helper()
+	page := self.balance()
+	if len(page.Reserves) != 1 {
+		self.t.Fatalf("the balance page lists %d months, want the mail enclave's", len(page.Reserves))
+	}
+	return &tier11Funds{at: at, balance: page.BalanceNanoUsd, available: page.AvailableNanoUsd, left: page.Reserves[0].LeftNanoUsd}
+}
+
+// Every credit the person has, spendable or set aside.
+func (self *tier11Funds) total() int64 {
+	return self.balance + self.left
+}
+
+// Between before and now the person got grant and paid for the mail enclave's finished intervals, to the nano-USD.
+func (self *tier11Funds) requireGranted(t testing.TB, before *tier11Funds, grant int64, interval time.Duration) {
+	t.Helper()
+	intervals := int64(self.at.Truncate(interval).Sub(before.at.Truncate(interval)) / interval)
+	ran := intervals * tier11Hour * int64(interval) / int64(time.Hour)
+	if want := before.total() + grant - ran; self.total() != want {
+		t.Fatalf("the renewal left %d in all, %d of it set aside, want %d: %d before, the grant of %d and %d intervals' %d", self.total(), self.left, want, before.total(), grant, intervals, ran)
+	}
+	if self.available != self.balance {
+		t.Fatalf("%d of the balance of %d is available, want all of it with the enclave's interval on its month", self.available, self.balance)
 	}
 }
 
