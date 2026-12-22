@@ -212,13 +212,14 @@ func TestE2eUserModel3Phone(t *testing.T) {
 			t.Fatalf("the agent's view of the balance: %s, %v", encoded, err)
 		}
 
-		owner := phone.network.Owner()
+		// The API takes one of the network's config bases a minute, so this may wait out the last one's.
 		if err := phone.app.Compute().AnswerOverrun("engy", "stop"); err != nil {
 			t.Fatalf("Dana's answer in the app: %v", err)
 		}
 		if status := engy(overruns()); status.State != "stopped" || status.Open {
 			t.Fatalf("the phone's provider after Dana stopped it: %+v", status)
 		}
+		owner := phone.network.Owner()
 		if err := owner.Follower().Client().CatchUp(ctx); err != nil {
 			t.Fatal(err)
 		}
