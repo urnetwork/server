@@ -187,6 +187,9 @@ type userTeeWorldArgs struct {
 	// Whether a machine's first token takes its time on the wall clock, for runs that overlap: the shared clock, moved
 	// for one, would slow the others.
 	FirstTokenWaits bool
+	// Whether her devices' runs, schedules and model calls read the clock too, for a case that moves it between them. A
+	// device's signed writes and tokens keep the platform's time.
+	SharedClock bool
 	// Whether each person's laptop also runs a small model of its own.
 	LocalModel bool
 	// The machines of userTeeMentor; none where the seller serves no such model.
@@ -1030,6 +1033,11 @@ func (self *userTeeWorld) configureTeeDevice(name string, settings *sidecar.Side
 	// the model's signed first-token time decides every hedge: a loopback seller's own times would hedge each call a busy
 	// test machine delays
 	settings.Harness.HedgeSampleCount = math.MaxInt32
+	if self.args.SharedClock {
+		settings.Infer.SetClockForTest(self.seller.clock)
+		settings.Harness.SetClockForTest(self.seller.clock)
+		settings.Program.SetScheduleClockForTest(self.seller.clock)
+	}
 	if self.args.Harness != nil {
 		self.args.Harness(settings.Harness)
 	}
