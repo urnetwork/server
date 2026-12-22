@@ -600,12 +600,20 @@ func (self *userFlPhone) awaitOffers(t testing.TB, ctx context.Context, sessionI
 	return offers
 }
 
-// The real texts of the two harness disclosures, as the policy carries them.
+// The authored texts of the two harness disclosures, as the policy carries them.
 func userFlHarnessDisclosures(t *testing.T) []*sidecar.ComputePolicyDisclosure {
 	t.Helper()
+	data, err := os.ReadFile(filepath.Join(safetyDisclosureModule(t), "testdata", "disclosure", "disclosures.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var authored []*sidecar.ComputePolicyDisclosure
+	if err := json.Unmarshal(data, &authored); err != nil {
+		t.Fatalf("read the authored disclosures: %v", err)
+	}
 	texts := []*sidecar.ComputePolicyDisclosure{}
-	for _, disclosure := range readSafetySettingsDisclosureFixture(t) {
-		if disclosure.Id == "harness:"+userFlClaude || disclosure.Id == "harness:"+userFlCodex {
+	for _, disclosure := range authored {
+		if disclosure != nil && (disclosure.Id == "harness:"+userFlClaude || disclosure.Id == "harness:"+userFlCodex) {
 			texts = append(texts, disclosure)
 		}
 	}
