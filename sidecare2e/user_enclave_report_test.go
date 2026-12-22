@@ -16,6 +16,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -33,8 +34,9 @@ const (
 func TestE2eUserEnc2HostedReport(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := newUserVariantRun(t, "ENC-2", "default")
+	closing := newCaseClose(t, "ENC-2", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
@@ -180,6 +182,29 @@ func TestE2eUserEnc2HostedReport(t *testing.T) {
 		}
 		userBot4CallContains(t, calls[0], []string{enc2Prompt}, nil)
 		userBot4CallContains(t, calls[1], []string{enc2Report}, nil)
+
+		// both devices showed the thread's two messages, each once
+		for _, device := range []string{"desktop", "phone"} {
+			userEncShowed(closing, device, "the build thread", enc2Prompt+"\n"+enc2Report, map[string]string{"request": enc2Prompt, "report": enc2Report})
+		}
+		closing.Effects().Did("message", opened.Id)
+		closing.Effects().Did("message", reportId)
+		closing.Effects().Read("message", func(ctx context.Context) ([]string, error) {
+			inbox, err := person.PersonInbox(ctx, &sidecar.AgentPersonInboxArgs{Thread: opened.Thread})
+			if err != nil {
+				return nil, err
+			}
+			ids := []string{}
+			for _, thread := range inbox.Threads {
+				for _, message := range thread.Messages {
+					ids = append(ids, message.Id)
+				}
+			}
+			return ids, nil
+		})
+		closing.leaveOut("the thread is two messages of a few bytes, and the model is the worker's own", sidecartest.CaseCheckMoney)
+		closing.leaveOut("the desktop reads the agents' cards and the run's signed entries itself", sidecartest.CaseCheckRecord)
+		closing.finish(ctx, t)
 		qualification.Complete()
 		t.Log("Dana's desktop and phone verified the same signed build report, and the desktop rebuilt the worker's original context")
 	})
