@@ -232,6 +232,13 @@ class UserQualificationTest(unittest.TestCase):
             missing += [f"{package} {name}" for name in phase["required"] if name not in held[(package, frozenset(tags))]]
         self.assertEqual([], missing)
 
+    def test_every_smoke_case_has_its_row(self):
+        """Merges lost FIND-1's hosted row once, and the smoke then only said `not run`."""
+        users = user_inventory(USER_TESTS)
+        qualified = select_tests("smoke", users)[1]
+        self.assertEqual([], [f"{user.name} {user.smoke}" for user in users.values()
+                              if user.smoke != "-" and (user.name, user.smoke) not in qualified])
+
     def test_the_build_without_test_hooks_asks_for_none(self):
         """A lane builds the suite with the hooks alone, so one call in a file both builds share stops every scheduled run."""
         shared = [path for path in USER_TESTS.parent.glob("*_test.go")
