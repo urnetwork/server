@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -118,6 +119,39 @@ func merge13Versions(ctx context.Context, t testing.TB, writer *sidecar.SidecarR
 	return versions
 }
 
+// The tool calls that came back as errors on Dana's laptop, whichever agent made them.
+type merge13Failures struct {
+	stateLock sync.Mutex
+	texts     []string
+}
+
+// Keeps event where it ends a tool call with an error.
+func (self *merge13Failures) take(event *sidecar.HarnessEvent) {
+	var failed bool
+	if event.Type != sidecar.HarnessEventToolExecutionEnd || !event.Decode("isError", &failed) || !failed {
+		return
+	}
+	var call string
+	var result struct {
+		Content []*sidecar.HarnessPiBlock `json:"content"`
+	}
+	event.Decode("toolCallId", &call)
+	event.Decode("result", &result)
+	for _, block := range result.Content {
+		call += ": " + block.Text()
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.texts = append(self.texts, call)
+}
+
+// The errors so far, each its call's id and its text.
+func (self *merge13Failures) all() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.texts)
+}
+
 // Step 1. Dana types one prompt in `ur harness`, whose agent launches two helpers, and stars the program. Her list and
 // the program's page show the three agents in one run, each run's signed root names the program on her other desktop, and
 // the vault holds the version her prompt started and the one her star wrote. Answers the program's id.
@@ -137,10 +171,19 @@ func merge13Launched(ctx context.Context, t testing.TB, dana *tmplWorld, shares 
 	})...); err != nil {
 		t.Fatal(err)
 	}
+	harness, err := dana.laptop.core.Harness()
+	if err != nil {
+		t.Fatal(err)
+	}
+	failures := &merge13Failures{}
+	defer harness.Subscribe(failures.take)()
 	agent := dana.laptop.open(t, merge13Entry, tmplModel)
 	dana.laptop.prompt(t, ctx, agent.Name(), merge13Prompt)
 	if turn := dana.laptop.turn(t, ctx, agent); turn.message != "" || agent.Run().Tainted() {
 		t.Fatalf("Dana's prompt ended %q: %s", turn.reason, turn.message)
+	}
+	if refused := failures.all(); len(refused) != 0 {
+		t.Fatalf("Dana's agents were refused: %q", refused)
 	}
 	dana.pushed(ctx, t)
 
@@ -180,10 +223,6 @@ func merge13Launched(ctx context.Context, t testing.TB, dana *tmplWorld, shares 
 	}
 
 	// every run's root names the program where another of Dana's devices reads it
-	harness, err := dana.laptop.core.Harness()
-	if err != nil {
-		t.Fatal(err)
-	}
 	other, err := shares.desktops[1].device.Sidecar().Record()
 	if err != nil {
 		t.Fatal(err)
