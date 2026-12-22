@@ -173,13 +173,18 @@ func testUserHstr8Weak(ctx context.Context, t testing.TB, desk *userHstr8Desk, q
 	// a weak agent starts without the two tools that wait, and loads them itself
 	loaded := userHstr8Turn(&computetest.ScriptedToolCall{Id: "hstr8-load", Name: "tools_load",
 		Arguments: due23Args(t, map[string]any{"names": []string{sidecar.HarnessToolJobWait, sidecar.HarnessToolAgentWait}})})
+	noted := userHstr8Turn(due21Command(t, "hstr8-notes", "cd notes && make notes", false))
 	const docsPrompt = "Write the handler's docs from its own sources."
 	plan.state("done", "1")
 	plan.state("doing", "3", "4")
-	chosen := userHstr8Turn(userHstr8Report(t, "hstr8-chosen", plan), command("hstr8-config", "cd config && make check"),
+	// a launch runs behind its own agent's writes, a job's too (K-19), so the child comes before the check
+	chosen := userHstr8Turn(userHstr8Report(t, "hstr8-chosen", plan),
 		&computetest.ScriptedToolCall{Id: "hstr8-docs", Name: sidecar.HarnessToolAgentLaunch, Arguments: due23Args(t, map[string]any{
 			"name": "hstr8-docs-writer", "model": userHstr8Weak, "instructions": docsPrompt, "tools": []string{sidecar.AgentToolWorkPlan, "bash"},
-			"paths": []string{"docs"}, "workspace": "shared"})})
+			"paths": []string{"docs"}, "workspace": "shared"})}, command("hstr8-config", "cd config && make check"))
+	// it waits for its child first and has no answer by then
+	const patience = 2 * time.Minute
+	early := &dueCapacityTurn{name: sidecar.HarnessToolAgentWait, args: fmt.Sprintf(`{"agent":"hstr8-docs-writer","timeout_ms":%d}`, patience.Milliseconds())}
 	plan.state("doing", "2")
 	second := userHstr8Turn(userHstr8Report(t, "hstr8-second", plan), command("hstr8-handler", "cd handler && make build"))
 	configWait := userHstr8JobWait(t, model, "hstr8-config")
@@ -193,7 +198,7 @@ func testUserHstr8Weak(ctx context.Context, t testing.TB, desk *userHstr8Desk, q
 	tooLate := userHstr8Turn(userHstr8Report(t, "hstr8-too-late", &extended))
 	end := &dueCapacityTurn{text: "The handler is built, its configuration holds and its docs are written."}
 	prompt := "Release the handler in 30 minutes. " + desk.private("HSTR-8 prompt")
-	scriptDueCapacityTurns(t, model, "hstr8", prompt, []*dueCapacityTurn{planned, loaded, chosen, second, configWait, docsWait, handlerWait, soak, tooLate, end})
+	scriptDueCapacityTurns(t, model, "hstr8", prompt, []*dueCapacityTurn{planned, loaded, noted, chosen, early, second, configWait, docsWait, handlerWait, soak, tooLate, end})
 	// the child's page is one command, whose end it hears of
 	docs := userHstr8Turn(due21Command(t, "hstr8-docs-page", "cd docs && make docs", false))
 	docsEnd := &dueCapacityTurn{text: "The docs are written."}
@@ -215,15 +220,23 @@ func testUserHstr8Weak(ctx context.Context, t testing.TB, desk *userHstr8Desk, q
 
 	// 1: step 3 starts before step 2, and the docs child beside it, though it is later work. The first program is measured
 	// alone, so what comes after it is admitted by what it took.
-	desk.pass(ctx, t, chosen, "its first starts")
 	begun := func(gate string) func(*dueShellState) bool {
 		return func(state *dueShellState) bool { return state.Begun[gate] == 1 }
 	}
+	desk.pass(ctx, t, noted, "the release's notes")
+	shell.await(ctx, t, "the release's notes", begun("notes"))
+	world.sample(ctx, t, desk.build1)
+	shell.release(t, "notes", 1)
+	desk.pass(ctx, t, chosen, "its first starts")
 	shell.await(ctx, t, "the configuration's check", begun("config"))
 	world.sample(ctx, t, desk.build1)
+	// a later child's model call joins no call of the first pass, and has the engine while the agent waits
+	desk.pass(ctx, t, early, "its first wait for its child")
 	docs.await(ctx, t, "the child's first command")
+	world.clock.Advance(patience)
+	world.sample(ctx, t, desk.build1)
 	second.await(ctx, t, "its second step")
-	desk.wantStarted(t, "once the agent chose its first steps,", "check")
+	desk.wantStarted(t, "once the agent chose its first steps,", "notes", "check")
 	desk.wantSteps(t, agentId, "once the agent chose its first steps,", map[string]sidecar.AgentWorkState{
 		"1": sidecar.AgentWorkDone, "2": sidecar.AgentWorkTodo, "3": sidecar.AgentWorkDoing, "4": sidecar.AgentWorkDoing, "5": sidecar.AgentWorkTodo})
 	qualification.dropLinks(t, world, desk.build1, func() { app.manage(t, desk.build1) })
@@ -239,19 +252,19 @@ func testUserHstr8Weak(ctx context.Context, t testing.TB, desk *userHstr8Desk, q
 	app.awaitWhere(ctx, t, "step 2 waiting for build1", func(event *sidecar.HarnessEvent) bool {
 		return userHstr8HostWait(event, desk.build1, "hstr8-handler")
 	}, 1)
-	desk.wantStarted(t, "with every core taken", "check")
+	desk.wantStarted(t, "with every core taken", "notes", "check")
 	desk.others(ctx, t, 0)
 	shell.await(ctx, t, "the handler's build", begun("handler"))
 	desk.pass(ctx, t, configWait, "the wait for its check")
 	world.sample(ctx, t, desk.build1)
-	desk.wantStarted(t, "with one core freed", "check", "build")
+	desk.wantStarted(t, "with one core freed", "notes", "check", "build")
 	// the check ends and leaves its cores. A model call of the first pass has the engine to itself, so the child goes on once
 	// the agent waits for it.
 	shell.release(t, "config", 1)
 	desk.pass(ctx, t, docsWait, "the wait for its child")
 	world.sample(ctx, t, desk.build1)
 	shell.await(ctx, t, "the docs once cores were free", begun("docs"))
-	desk.wantStarted(t, "once cores were free", "check", "build", "docs")
+	desk.wantStarted(t, "once cores were free", "notes", "check", "build", "docs")
 	shell.release(t, "docs", 1)
 	desk.pass(ctx, t, docsEnd, "the child's last words")
 	handlerWait.await(ctx, t, "the wait for its build")
@@ -290,7 +303,7 @@ func testUserHstr8Weak(ctx context.Context, t testing.TB, desk *userHstr8Desk, q
 	if err := agent.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	desk.wantStarted(t, "in the whole run", "check", "build", "docs", "soak")
+	desk.wantStarted(t, "in the whole run", "notes", "check", "build", "docs", "soak")
 	if card := app.card(t, agentId); !card.Clock.Due.Equal(clock.Due) {
 		t.Fatalf("the deadline moved from %s to %s", clock.Due, card.Clock.Due)
 	}
@@ -497,8 +510,8 @@ func measureUserHstr8Helpers(t *testing.T) *harnessbench.HelperReport {
 // The enclave's programs. Each says it began, holds its cores until the test lets it end, and prints one line.
 func userHstr8Shell(t *testing.T) *dueHostShell {
 	t.Helper()
-	shell := newDueHostShell(t, "config", "handler", "docs", "soak")
-	for directory, target := range map[string]string{"config": "check", "handler": "build", "docs": "docs", "soak": "soak"} {
+	shell := newDueHostShell(t, "notes", "config", "handler", "docs", "soak")
+	for directory, target := range map[string]string{"notes": "notes", "config": "check", "handler": "build", "docs": "docs", "soak": "soak"} {
 		shell.file(t, directory+"/Makefile", fmt.Sprintf("%s:\n\t@../bin/work %s %s\n\t@echo 'The %s is done.'\n.PHONY: %s\n", target, directory, directory, target, target), 0o644)
 	}
 	return shell
@@ -535,14 +548,15 @@ func openUserHstr8App(ctx context.Context, t testing.TB, world *dueHostWorld, la
 	return app
 }
 
-// Fails unless the harnesses Dana's signed-in app can reach come to hold host's, live.
+// Fails unless the harnesses Dana's signed-in app can reach come to hold host's, which her laptop may attach to.
 func userHstr8Rows(ctx context.Context, t testing.TB, app *sdk.Sidecar, laptop, host *dueHostDevice) {
 	t.Helper()
 	shown := ""
 	defer func() {
 		if t.Failed() {
 			own, err := laptop.device.Sidecar().RemoteHarnessList(ctx)
-			t.Logf("Dana's app last answered %s; the laptop's own list is %+v, %v", shown, own, err)
+			text, _ := json.Marshal(own)
+			t.Logf("Dana's app last answered %s; the laptop's own list is %s, %v", shown, text, err)
 		}
 	}()
 	awaitPassiveVaultT3(t, ctx, "build1 in the harnesses Dana's app lists", func(context.Context) (bool, error) {
@@ -557,7 +571,7 @@ func userHstr8Rows(ctx context.Context, t testing.TB, app *sdk.Sidecar, laptop, 
 			return false, err
 		}
 		return slices.ContainsFunc(list.Harnesses, func(entry *sidecar.RemoteHarnessListEntry) bool {
-			return entry.Id == "device:"+host.id().String() && entry.Live
+			return entry.Id == "device:"+host.id().String() && entry.Kind == "device" && entry.Reach == "allowed"
 		}), nil
 	})
 }

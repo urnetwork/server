@@ -37,7 +37,7 @@ func TestE2eUserHelp1Runner(t *testing.T) {
 		manifest := model.Manifest()
 		manifest.Support = true
 		sidecar.UseInferReleaseManifestForTest(t, manifest)
-		support := openWorldSupport(ctx, t, world.World, help1Host)
+		support := openWorldSupport(ctx, t, world.World, help1RunnerHost)
 		sidecar.UseSupportServiceClientForTest(t, support.HttpClient())
 
 		settings := DefaultWorldTeamSettings()
@@ -85,7 +85,7 @@ func TestE2eUserHelp1Runner(t *testing.T) {
 			t.Fatal(err)
 		}
 		policy := release.NewPolicy(1)
-		help1Policy(t, policy, 1, help1Provider)
+		help1Policy(t, policy, help1RunnerHost, 1, help1Provider)
 		signed, err := release.Sign(policy, computetest.FakePolicySignerPolicy)
 		if err != nil {
 			t.Fatal(err)

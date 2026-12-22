@@ -623,12 +623,13 @@ func newPar16HostWith(t testing.TB, ctx context.Context, style par16Style, profi
 	if err != nil {
 		t.Fatal(err)
 	}
+	var args *sidecar.HarnessArgs
 	sources := sidecar.NewSessionHarnessSources(&sidecar.SessionHarnessSourcesArgs{Journal: journal, Writer: host.writer.Writer(), Redactor: redactor, Runs: runs,
-		Version: "bench", Clock: clock, Catalog: router.Catalog})
+		Version: "bench", Clock: clock, Catalog: func(ctx context.Context) (*sidecar.InferCatalog, error) { return args.Router.Catalog(ctx) }})
 	// a weak agent starts with the small typed set, which holds what the bench's tasks ask for
 	harnessSettings := sidecar.DefaultHarnessSettings()
 	harnessSettings.SmallToolNames = append(harnessSettings.SmallToolNames, par16SendTool, par16BuildTool, sidecar.HarnessToolAgentWait)
-	args := &sidecar.HarnessArgs{
+	args = &sidecar.HarnessArgs{
 		Settings: harnessSettings, Router: router, Journal: sources.Journal, Runs: runs, Skill: par16Skill{}, Clock: clock,
 		Gate: host.person, Approvals: host.person, WorkspaceParent: host.parent,
 		Tools: sidecar.HarnessToolSpecsForTest(append(tools,

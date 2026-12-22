@@ -22,7 +22,7 @@ import (
 func TestE2eUserEnc3Held(t *testing.T) {
 	qualification := newUserVariantRun(t, "ENC-3", "default")
 	settings := newUserEncSettings("dana-enc3-held")
-	settings.Measured = newUserTeeEnclaves(t)
+	settings.Measured, settings.SignsAgents = newUserTeeEnclaves(t), true
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const (
 			name    = "studio"

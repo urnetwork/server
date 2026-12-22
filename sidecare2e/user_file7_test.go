@@ -9,22 +9,27 @@ import (
 	"context"
 	"encoding/json"
 	"math/rand/v2"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// A value in a GitHub token's form that no one was ever given, the index'th of the case.
+// A value in the form GitHub's tokens had before their ghp prefix, which no one was ever given, the index'th of the case.
+// A token of today's form never reaches the history: the laptop's scanner knows it and seals the words without it. This
+// one has only its forty digits, so it stays until Dana says what it is.
 func userFile7Token(index uint64) string {
-	const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+	const digits = "0123456789abcdef"
 	random := rand.New(rand.NewPCG(7, index))
-	token := []byte("ghp" + "_")
-	for range 36 {
-		token = append(token, letters[random.IntN(len(letters))])
+	token := make([]byte, 40)
+	for at := range token {
+		token[at] = digits[random.IntN(len(digits))]
 	}
 	return string(token)
 }
@@ -43,13 +48,16 @@ func TestE2eUserFile7(t *testing.T) {
 		closing.Plant(capture, toolKind, toolToken)
 		closing.settings.Privacy.UnshownKindReasons[toolKind] = "the laptop's own agent reads it, and Dana redacts it before any view is asked for it"
 
+		// her list belongs to one network, so she redacts in the app she signed in to
+		signedIn := openUserScrubApp(ctx, t, reach.space.GetApi(), session.NewByJwt(reach.network.NetworkId, reach.network.OwnerUserId, "dana-redacts", false, false).Testing_Sign(),
+			desk.core, filepath.Dir(desk.cli.home), desk.cli.instance)
 		ops, app := reach.addRepo(ctx, t, "ops"), reach.addRepo(ctx, t, "app")
 		named, linked := "exports/backup-"+token+".txt", "logs/"+token+".log"
 		ops.save(ctx, t, "keys/ghp-backup.txt", "Kept in the safe.\n")
 		ops.save(ctx, t, named, "An export.\n")
 		app.save(ctx, t, "notes/plan.md", "The plan.\n")
 		app.save(ctx, t, linked, "A build log.\n")
-		app.save(ctx, t, "config/owl.txt", "api = "+toolToken+"\n")
+		app.save(ctx, t, "config/owl.txt", "owl = "+toolToken+"\n")
 
 		agent := desk.newAgent(ctx, "dana-keys", sidecar.HarnessToolEvsRead)
 		prompt := "Rotate " + token + " before the heron launch. It is in " + ops.url("keys/ghp-backup.txt") + " and the plan is " + app.url("notes/plan.md") +
@@ -70,7 +78,14 @@ func TestE2eUserFile7(t *testing.T) {
 			return matches
 		}
 		const words = "rotate heron launch"
-		awaitPassiveVaultT3(t, ctx, "the three files Dana named by what she said", func(context.Context) (bool, error) { return len(history(words)) == 3, nil })
+		led := []string{"nothing yet"}
+		awaitPassiveVaultT3(t, ctx, "the three files Dana named by what she said", func(context.Context) (bool, error) {
+			if now := userFoundPaths(&sidecar.FileFindResult{Files: history(words)}); !slices.Equal(now, led) {
+				led = now
+				t.Logf("what Dana said leads to %v", led)
+			}
+			return len(led) == 3, nil
+		})
 
 		// 2. Her terminal names both repos before she confirms: the one a link led to, and the one no history mentions.
 		warnings := []string{"Also in a file's name in " + app.remote + ". The name will stay the same.", "Also in a file's name in " + ops.remote + ". The name will stay the same."}
@@ -117,7 +132,7 @@ func TestE2eUserFile7(t *testing.T) {
 
 		// the files keep their names until Dana renames one
 		for repo, path := range map[*userFileRepo]string{ops: named, app: linked} {
-			if _, err := repo.repo.ReadVersion(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &bytes.Buffer{}); err != nil {
+			if _, err := repo.repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &bytes.Buffer{}); err != nil {
 				t.Errorf("the redaction took a file from %s: %v", repo.remote, err)
 			}
 		}
@@ -125,7 +140,7 @@ func TestE2eUserFile7(t *testing.T) {
 		if _, err := ops.repo.Write(ctx, &sidecar.EvsWriteArgs{Path: named, Remove: true}); err != nil {
 			t.Fatal(err)
 		}
-		if preview := previewUserFileRedaction(t, reach, token); !slices.Equal(preview.FileRepositories, []string{app.remote}) {
+		if preview := previewUserFileRedaction(t, reach, signedIn, token); !slices.Equal(preview.FileRepositories, []string{app.remote}) {
 			t.Errorf("after Dana renamed the export her app still names %v", preview.FileRepositories)
 		}
 
@@ -141,11 +156,11 @@ func TestE2eUserFile7(t *testing.T) {
 			t.Fatal(err)
 		}
 		awaitPassiveVaultT3(t, ctx, "the owl settings by what Dana said", func(context.Context) (bool, error) { return len(history("read owl settings")) == 1, nil })
-		preview := previewUserFileRedaction(t, reach, toolToken)
+		preview := previewUserFileRedaction(t, reach, signedIn, toolToken)
 		if preview.PlaceCount == 0 || !preview.PlacesCounted || len(preview.FileRepositories) != 0 {
 			t.Errorf("the app counts the tool's token in %d places, files %v", preview.PlaceCount, preview.FileRepositories)
 		}
-		if _, err := desk.app.Redactions().Redact([]byte(toolToken)); err != nil {
+		if _, err := signedIn.Redactions().Redact([]byte(toolToken)); err != nil {
 			t.Fatalf("redact the tool's token in the app: %v", err)
 		}
 		if found := findUserFiles(t, desk.app, map[string]any{"query": toolToken}); len(found.Files) != 0 {
@@ -154,16 +169,16 @@ func TestE2eUserFile7(t *testing.T) {
 		if left := history("read owl settings"); len(left) != 1 || left[0].Path != app.url("config/owl.txt") {
 			t.Errorf("redacting the tool's token changed what the turn leads to: %v", left)
 		}
-		if after := previewUserFileRedaction(t, reach, toolToken); after.Listed != sidecar.RedactionStateRedact {
+		if after := previewUserFileRedaction(t, reach, signedIn, toolToken); after.Listed != sidecar.RedactionStateRedact {
 			t.Errorf("the tool's token stands on Dana's list as %q", after.Listed)
 		}
 	})
 }
 
 // What the laptop's app says before it redacts value.
-func previewUserFileRedaction(t testing.TB, reach *userFileReach, value string) *sidecar.RedactionPreview {
+func previewUserFileRedaction(t testing.TB, reach *userFileReach, app *sdk.Sidecar, value string) *sidecar.RedactionPreview {
 	t.Helper()
-	shown, err := reach.desk.app.Redactions().Preview([]byte(value))
+	shown, err := app.Redactions().Preview([]byte(value))
 	if err != nil {
 		t.Fatalf("preview a redaction in the app: %v", err)
 	}

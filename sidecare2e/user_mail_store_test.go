@@ -104,7 +104,7 @@ func (self *userMailStore) openHome(ctx context.Context, t testing.TB) {
 	self.home = home
 	home.network, home.root = &WorldNetwork{T3Network: self.Network}, self.Credential
 	home.components = []string{sdk.SidecarComponentSockets}
-	home.admit = self.joinPhone
+	home.admit, home.searches = self.joinPhone, true
 	home.kept = func(_ context.Context, t testing.TB, closing *caseClose) {
 		t.Helper()
 		closing.keepsItsOwnStore(self.Network, self.sidecarIds)
@@ -238,8 +238,11 @@ func (self *userMailStore) startKeeper(ctx context.Context, t testing.TB) {
 	s12SdkResult(ctx, t, "unlock the NAS", func(callback sdk.SidecarResultCallback) { self.keeper.app.Unlock("", callback) })
 	awaitUserSdkState(ctx, t, self.keeper.app, sidecar.SidecarStateOnline, "")
 	awaitUserMailStorage(ctx, t, self.keeper.app, self.mode())
-	awaitUserMailReceiver(ctx, t, self.keeper.app)
 	self.wrapKeeper(t)
+	if _, err := self.World.InstallDeviceGate(ctx, self.home.laptop, self.setting.home.passes()...); err != nil {
+		t.Fatal(err)
+	}
+	awaitUserMailReceiver(ctx, t, self.keeper.app)
 }
 
 // MAIL-1 on Community. Every kind of sender's message lands on the NAS and is read on the phone. With the NAS off no
@@ -247,11 +250,11 @@ func (self *userMailStore) startKeeper(ctx context.Context, t testing.TB) {
 // again. What Sam then does with it on the phone shows on the NAS.
 func runUserMail1Store(t *testing.T) {
 	requireUserSdkFixture(t)
-	listings := writeUserMail1Listings(t)
 	var names *userMail1Names
 	runUserMailStore(t, &userMailStoreCase{
 		name: "MAIL-1", variant: userVariantStore, points: 6, blocks: []string{WorldBlockMxedge, WorldBlockSockets},
-		configure: func(settings *WorldSettings) { settings.MailListingDirectory = listings },
+		// within the case, whose close then finds the directory gone
+		configure: func(settings *WorldSettings) { settings.MailListingDirectory = writeUserMail1Listings(t) },
 		home: &userMailHomeSettings{Receives: true, Mail: func(world *World, mail *WorldMailSettings) {
 			names = &userMail1Names{base: world.dnssec, names: map[string]int{}}
 			mail.ReceiverDoh = names
@@ -329,11 +332,12 @@ func runUserMail2Store(t *testing.T) {
 	if err != nil {
 		t.Skip("requires stock git")
 	}
-	executable := buildUserGatewayUr(t)
+	// called within the case, whose close then finds the program gone
+	build := func() string { return buildUserGatewayUr(t) }
 	runUserMailStore(t, &userMailStoreCase{
 		name: "MAIL-2", variant: userVariantStore, points: 4, blocks: []string{WorldBlockMxedge, WorldBlockSockets}, home: &userMailHomeSettings{Receives: true},
 	}, func(ctx context.Context, t testing.TB, closing *caseClose, cut *userMailCut, store *userMailStore) {
-		runUserMail2Category(ctx, t, closing, cut, store.home, executable, git)
+		runUserMail2Category(ctx, t, closing, cut, store.home, build(), git)
 	})
 }
 

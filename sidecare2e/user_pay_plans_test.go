@@ -818,29 +818,49 @@ func requireUserPay6SeatMeter(ctx context.Context, t testing.TB, networkId serve
 // FakeStripe's one-time Checkout does not serve. The webhook goes through
 // the public verifier and the API's normal Team subscription writer.
 func payUserPay6TeamInvoice(ctx context.Context, world *computeLedgerStripeFixture, networkId server.Id, root string) {
+	world.t.Helper()
+	payUserPay6TeamInvoiceFrom(ctx, world, networkId, func() (*controller.TeamCheckoutResult, error) {
+		status, body, err := world.T3().Api().Call(ctx, http.MethodPost, "/network/team-checkout", root, &controller.TeamCheckoutArgs{})
+		result := &controller.TeamCheckoutResult{}
+		if err != nil {
+			return nil, err
+		}
+		if status != http.StatusOK {
+			return nil, fmt.Errorf("the Checkout route answered HTTP %d", status)
+		}
+		return result, json.Unmarshal(body, result)
+	})
+}
+
+// The same first invoice, for the Checkout that checkout starts.
+func payUserPay6TeamInvoiceFrom(ctx context.Context, world *computeLedgerStripeFixture, networkId server.Id,
+	checkout func() (*controller.TeamCheckoutResult, error),
+) {
 	t := world.t
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
-	checkout := make(chan url.Values, 1)
+	forms := make(chan url.Values, 1)
 	invoices := make(chan map[string]any, 1)
-	private := startUserPay6TeamStripe(world, networkId, checkout, invoices)
+	private := startUserPay6TeamStripe(world, networkId, forms, invoices)
 	defer private.Close()
 	defer installUserPay6Stripe(t, private)()
 	started := server.NowUtc().Truncate(time.Second)
-	status, body, err := world.T3().Api().Call(ctx, http.MethodPost, "/network/team-checkout", root, &controller.TeamCheckoutArgs{})
-	result := &controller.TeamCheckoutResult{}
-	if err != nil || status != http.StatusOK || json.Unmarshal(body, result) != nil || result.Error != nil || result.UiMode != "hosted" ||
+	result, err := checkout()
+	if err != nil {
+		t.Fatalf("start the hosted Team Checkout: %v", err)
+	}
+	if result.Error != nil || result.UiMode != "hosted" ||
 		result.SessionId != userPay6StripeSession || result.CheckoutUrl != "https://checkout.stripe.example/c/"+userPay6StripeSession {
 		code := ""
 		if result.Error != nil {
 			code = result.Error.Code
 		}
-		t.Fatalf("start the hosted Team Checkout (HTTP %d, code %q, %v)", status, code, err)
+		t.Fatalf("start the hosted Team Checkout (code %q)", code)
 	}
 	var form url.Values
 	select {
-	case form = <-checkout:
+	case form = <-forms:
 	case <-ctx.Done():
 		t.Fatalf("read the Stripe Checkout request (%v)", ctx.Err())
 	}

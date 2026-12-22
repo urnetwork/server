@@ -59,20 +59,40 @@ type maildnsFix struct {
 	smoke   *worldSmokeMailSettings
 	// the time of the newest check
 	lastCheck time.Time
+	// What an opened network's laptop needs before its mail starts, and a change to that mail's settings; nil for neither.
+	prepare func(ctx context.Context, t testing.TB, opened *maildnsFixNetwork)
+	mail    func(settings *sidecar.MailSettings)
 }
 
 // Opens run's variant of the world with blocks beside evs, gkm, sockets, dns and dnsedge. hostsSettings nil takes the
 // DNS hosts' defaults.
 func newMaildnsFix(t testing.TB, run *userVariantRun, closing *caseClose, hostsSettings *WorldDnsHostsSettings, blocks ...string) *maildnsFix {
 	t.Helper()
-	world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+	world, space := newMaildnsFixWorld(t, run, closing, nil, append([]string{WorldBlockDns, WorldBlockDnsedge}, blocks...)...)
+	opened := false
+	defer func() {
+		if !opened {
+			world.Close()
+		}
+	}()
+	fix := newMaildnsFixOn(t, run, closing, world, space, hostsSettings)
+	opened = true
+	return fix
+}
+
+// The world alone, with blocks beside evs, gkm and sockets. adjust, where not nil, changes its settings.
+func newMaildnsFixWorld(t testing.TB, run *userVariantRun, closing *caseClose, adjust func(settings *WorldSettings), blocks ...string) (*World, *sdk.NetworkSpace) {
+	t.Helper()
+	return newUserSdkWorld(t, func(settings *WorldSettings) {
 		settings.NetworkCount = 0
-		settings.Blocks = append([]string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockDns, WorldBlockDnsedge}, blocks...)
+		settings.Blocks = append([]string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets}, blocks...)
 		if run.Variant == "store" {
 			settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
 		}
 		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		settings.Dnssec.Sender = defaultWorldInternetSenderSettings()
+		// the check reads each mx host's A and AAAA
+		settings.LbIpv6Router = true
 		// dns.yml with a report host, customers' mail domains, and the lb's address sending with its PTR
 		settings.AdjustDns = func(dnsSettings *dnsservice.DnsSettings) {
 			for _, records := range dnsSettings.RootRecords {
@@ -95,10 +115,17 @@ func newMaildnsFix(t testing.TB, run *userVariantRun, closing *caseClose, hostsS
 		device := *cmp.Or(settings.T3.Sidecar, sidecart3.DefaultT3SidecarSettings())
 		device.MaxLogLevel = 2
 		settings.T3.Sidecar = &device
+		if adjust != nil {
+			adjust(settings)
+		}
 	}, closing.join)
+}
+
+// Stands the DNS hosts around world, whose dns blocks run.
+func newMaildnsFixOn(t testing.TB, run *userVariantRun, closing *caseClose, world *World, space *sdk.NetworkSpace, hostsSettings *WorldDnsHostsSettings) *maildnsFix {
+	t.Helper()
 	hosts, err := world.StartDnsHosts(hostsSettings)
 	if err != nil {
-		world.Close()
 		t.Fatal(err)
 	}
 	return &maildnsFix{
@@ -138,7 +165,20 @@ func (self *maildnsFix) check(ctx context.Context, t testing.TB, at time.Time, n
 	if err := self.hosts.RunCheck(ctx, at); err != nil {
 		t.Fatalf("the check at %v: %v", at, err)
 	}
-	return self.hosts.Alarms()[before:]
+	alarms := self.hosts.Alarms()[before:]
+	if len(alarms) != 0 {
+		t.Logf("the check at %v raised %+v over %s", at, alarms, maildnsFixFaults(ctx, t))
+	}
+	return alarms
+}
+
+// Every record the last checks did not find as it should be, for a step's failure to name.
+func maildnsFixFaults(ctx context.Context, t testing.TB) string {
+	t.Helper()
+	return maildnsFixRead[string](ctx, t, `
+		SELECT coalesce(string_agg(format('%s %s %s (%s): have %s, want %s', owner, rrtype, state, reason, left(have, 80), left(want, 80)), '; ' ORDER BY owner, rrtype), 'no record')
+		FROM (SELECT * FROM mail_dns_check WHERE state NOT IN ('ok', 'by_design', 'note') ORDER BY owner, rrtype LIMIT 12) AS faults
+	`)
 }
 
 // The check after the last one, step later but never after now.
@@ -173,19 +213,11 @@ func (self *maildnsFix) due(ctx context.Context, t testing.TB, at time.Time, net
 func (self *maildnsFix) failRepair(ctx context.Context, t testing.TB, at time.Time, networkIds ...server.Id) []WorldDnsAlarm {
 	t.Helper()
 	at = self.due(ctx, t, at, networkIds...)
-	hosts, root := self.hosts, self.world.dnssec.root
-	before := len(hosts.Alarms())
-	job := model.NewMailDnsJob(model.NewMailDnsReader(root))
-	log := job.Alarm
-	job.Alarm = func(reason string, page bool) {
-		log(reason, page)
-		hosts.stateLock.Lock()
-		defer hosts.stateLock.Unlock()
-		hosts.alarms = append(hosts.alarms, WorldDnsAlarm{At: at, Reason: reason, Page: page})
-	}
+	before := len(self.hosts.Alarms())
+	job := self.hosts.checkJob(at)
 	var pass *model.MailDnsPass
 	for refused := 0; refused < 2; {
-		next, err := job.Run(ctx, root, pass, at)
+		next, err := job.Run(ctx, self.world.dnssec.root, pass, at)
 		if err != nil {
 			if next == nil || !next.Repair {
 				t.Fatalf("the check at %v failed before its repairs: %v", at, err)
@@ -196,7 +228,7 @@ func (self *maildnsFix) failRepair(ctx context.Context, t testing.TB, at time.Ti
 		}
 		pass = next
 	}
-	return hosts.Alarms()[before:]
+	return self.hosts.Alarms()[before:]
 }
 
 // The first pass, which takes every zone into the job, then a check of networkIds.
@@ -259,6 +291,9 @@ func (self *maildnsFix) open(ctx context.Context, t testing.TB, name string, rec
 	opened.root = "Bearer " + root
 	_, err = world.SaveAclPolicy(ctx, network, opened.laptop, worldAclPolicy(self.smoke.AclGrants...))
 	check(err)
+	if self.prepare != nil {
+		self.prepare(ctx, t, opened)
+	}
 	self.startLaptop(ctx, t, opened, receive)
 	_, err = world.EnableMail(ctx, opened.laptop, opened.client, self.smoke.Mail)
 	check(err)
@@ -314,6 +349,18 @@ func (self *maildnsFix) startLaptop(ctx context.Context, t testing.TB, opened *m
 	resolver := world.dnssec.As(laptop.Name)
 	settings.Send.ResolverFactory = func() (*sidecar.MailSenderResolver, error) {
 		return &sidecar.MailSenderResolver{Doh: resolver, Anchors: anchors, DialAuthority: resolver.DialAuthority}, nil
+	}
+	// a receiver looks for its own record at the same name servers, and at each of its passes until they answer
+	receiverDoh := settings.Receive.ResolverFactory
+	settings.Receive.ResolverFactory = func() (*sidecar.MailReceiverResolver, error) {
+		receiver, err := receiverDoh()
+		if err == nil {
+			receiver.DialAuthority = resolver.DialAuthority
+		}
+		return receiver, err
+	}
+	if self.mail != nil {
+		self.mail(settings)
 	}
 	if _, err := laptop.Sidecar().MailWith(settings); err != nil {
 		t.Fatalf("%s's mail settings: %v", laptop.Name, err)
@@ -455,12 +502,18 @@ func (self *maildnsFix) askNs(ctx context.Context, address string, name string) 
 	return answer, err
 }
 
-// Waits until both name servers serve want at name, "" for nothing at all, and empties the resolvers' caches of it.
+// What the zone's wildcard answers at every name that holds no TXT of its own.
+const maildnsFixWildcardTxt = "v=spf1 -all"
+
+// Waits until both name servers serve want at name, "" for no record of its own, and empties the resolvers' caches of it.
 func (self *maildnsFix) awaitServed(ctx context.Context, t testing.TB, name string, want string) {
 	t.Helper()
 	userRecoveryWait(ctx, t, "both name servers' "+name, func() (bool, error) {
 		answers := self.served(ctx, t, name)
 		for ns, texts := range answers {
+			if want == "" && !strings.HasPrefix(name, "*.") && slices.Equal(texts, []string{maildnsFixWildcardTxt}) {
+				continue
+			}
 			if want == "" && len(texts) != 0 || want != "" && !slices.Equal(texts, []string{want}) {
 				return false, fmt.Errorf("%s serves %q", ns, texts)
 			}
