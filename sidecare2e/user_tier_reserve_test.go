@@ -167,7 +167,7 @@ func TestE2eUserTier26(t *testing.T) {
 			}
 			for _, bytes := range retained {
 				elapsed := hour.at.Sub(bytes.acted)
-				if bytes.gone != 0 && bytes.uncounted == 0 && tierReserveByteCount(bytes.segments) <= before.heldBytes+arrived-hour.heldBytes {
+				if bytes.gone != 0 && bytes.uncounted == 0 && tierReserveByteCount(bytes.segments)-tierReserveRecordByteCount <= before.heldBytes+arrived-hour.heldBytes {
 					bytes.uncounted = elapsed
 					t.Logf("%s left the count at %s: %d bytes to %d, %d nano-USD of the reserve to %d",
 						bytes.what, elapsed.Truncate(time.Minute), before.heldBytes, hour.heldBytes, before.amount, hour.amount)
