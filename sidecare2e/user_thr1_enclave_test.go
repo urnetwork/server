@@ -42,6 +42,10 @@ func TestE2eUserThr1Enclave(t *testing.T) {
 		app := world.phone.app
 		relay := &userTeeRelay{ctx: ctx, binding: room.binding, phoneId: app.Core().Identity().SidecarId, enclave: core.Identity().SidecarId}
 		app.Core().UseEnclaveSshDialForTest(t, relay.dial)
+		// her laptop knows her enclaves too, as ur's daemon does (cli/bridge_device_ssh.go)
+		desk := world.desk.core
+		deskRelay := &userTeeRelay{ctx: ctx, binding: room.binding, phoneId: desk.Identity().SidecarId, enclave: core.Identity().SidecarId}
+		desk.UseEnclaveSshDialForTest(t, deskRelay.dial)
 		phone := newUserBot5Device(ctx, t, app, sidecar.Id{})
 		phone.harness = "enclave:" + name
 		if err := phone.view.Manage(phone.harness); err != nil {
