@@ -67,7 +67,9 @@ const (
 	enclaveWorldDisclosure  = "enclave:cathedral"
 	// The shape's 0.02 dollars an hour with the price list's 1.20 markup.
 	enclaveWorldHourNanoUsd = int64(24_000_000)
-	enclaveWorldTun         = "ur0"
+	// How long a start may take, its guest's enrollment and first keys included.
+	enclaveWorldStartTimeout = 3 * time.Minute
+	enclaveWorldTun          = "ur0"
 	// Longer than a room takes to boot here on a busy machine, and shorter than the product's own ten minutes.
 	enclaveWorldLaunchWait = 3 * time.Minute
 )
@@ -415,14 +417,26 @@ func (self *enclaveWorldAuthority) AuthorizeEnclave(ctx context.Context, caller 
 	return ctx.Err()
 }
 
+// The one shape at the world's price, under the egress its sponsor approved, or a started enclave's own.
 func (self *enclaveWorldAuthority) EnclaveOffer(ctx context.Context, caller *computeservice.ComputeCaller, check computeservice.EnclaveBrokerCheck) (*computeservice.EnclaveBrokerOffer, error) {
 	template := self.world.cathedral.Templates[0]
+	egress := sidecar.EnclaveEgressAuto
+	if action, err := sidecar.ParseStoredCanonicalAction(check.Launch.GetAction()); err == nil {
+		switch bridge.BridgeEgressMode(action.Action.GetEgressMode()) {
+		case bridge.BridgeEgressMode_BRIDGE_EGRESS_MODE_EXITS:
+			egress = sidecar.EnclaveEgressExits
+		case bridge.BridgeEgressMode_BRIDGE_EGRESS_MODE_NONE:
+			egress = sidecar.EnclaveEgressNone
+		}
+	} else if check.Current != nil {
+		egress = check.Current.Egress
+	}
 	return &computeservice.EnclaveBrokerOffer{
 		Shape: &computeservice.ComputeProviderShape{
 			ShapeId: template.ShapeId, Label: sidecar.ComputeLabelNone, VcpuCount: template.VcpuCount, MemoryByteCount: template.MemoryByteCount,
 			DiskByteCount: template.DiskGib * 1024 * 1024 * 1024, HourNanoGamma: template.HourNanoUsd,
 		},
-		PricePerHourNanoUsd: self.world.hourNanoUsd(), Tier: "pro", Egress: sidecar.EnclaveEgressAuto,
+		PricePerHourNanoUsd: self.world.hourNanoUsd(), Tier: "pro", Egress: egress,
 	}, ctx.Err()
 }
 

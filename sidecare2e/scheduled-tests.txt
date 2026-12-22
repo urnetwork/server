@@ -405,9 +405,22 @@ user stack default sidecare2e TestE2eUserPar2Timeout
 user stack default sidecare2e TestE2eUserPar3
 user stack default sidecare2e TestE2eUserPar4
 user stack default sidecare2e TestE2eUserPar5
+user stack default sidecare2e TestE2eUserPar6Spread
+user stack default sidecare2e TestE2eUserPar8
+user stack default sidecare2e TestE2eUserPar9
+user stack default sidecare2e TestE2eUserPar9Instance
+user stack default sidecare2e TestE2eUserPar9Plan
+user stack default sidecare2e TestE2eUserPar10
+user stack hosted sidecare2e TestE2eUserPar11StoreRead
+user stack default sidecare2e TestE2eUserPar12Sdk
 user stack default sidecare2e TestE2eUserPar12BusySession
+user stack default sidecare2e TestE2eUserPar13
 user stack default sidecare2e TestE2eUserPar13NoWaits
 user stack default sidecare2e TestE2eUserPar13BusySession
+user stack default sidecare2e TestE2eUserUpd1 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserUpd2 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserUpd3 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserUpd4 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst8 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst12 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst13 tags=sidecar_native_s5
@@ -418,3 +431,8 @@ user stack default sidecare2e TestE2eUserSafe1InputChanged
 user stack default sidecare2e TestE2eUserSafe1Race
 user stack default sidecare2e TestE2eUserSafe2
 user stack default sidecare2e TestE2eUserSafe4BenchLabels
+user stack default sidecare2e TestE2eUserHuman6OwnShell
+user stack default sidecare2e TestE2eUserHuman7Presence
+user stack default sidecare2e TestE2eUserHuman8
+user stack default sidecare2e TestE2eUserHuman9Unattended
+user stack default sidecare2e TestE2eUserHuman10Service
