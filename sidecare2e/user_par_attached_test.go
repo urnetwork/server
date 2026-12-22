@@ -342,6 +342,21 @@ func (self *userPar12Desk) open(ctx context.Context, t testing.TB, pid int, harn
 	}
 }
 
+// A session's claim is renewed at the store every 30 s, and one that finds it
+// away ends the session (QD-2094). A run that adds an outage, which lasts as
+// long as EVS takes to drain, holds the claim past it: what is judged there is
+// the queue. Every other run keeps the defaults.
+func userPar12Outage(settings *sidecar.SidecarSettings) {
+	if os.Getenv("SIDECAR_E2E_CHAOS") != "1" {
+		return
+	}
+	if settings.Harness == nil {
+		settings.Harness = sidecar.DefaultHarnessSettings()
+	}
+	settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = userParClaim, userParClaim
+	settings.Harness.SessionClaimRenewAfter = userParClaim / 2
+}
+
 func withUserPar12Desk(t *testing.T, name string, run func(context.Context, testing.TB, *userPar12Desk)) {
 	t.Helper()
 	requireUserSdkFixture(t)
@@ -350,7 +365,7 @@ func withUserPar12Desk(t *testing.T, name string, run func(context.Context, test
 	// no commit of any ledger: a recording proves nothing about the live path
 	sidecar.OpenAttachedReleaseForTest(t, strings.Repeat("f", 40), sidecar.AttachedReleasePathForTest{Binary: "claude", Version: "2.1.334", Path: "hook"},
 		sidecar.AttachedReleasePathForTest{Binary: "copilot", Version: "1.0.118", Path: "hook"})
-	runSafetyDisclosureWorld(t, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
+	runExtendedSafetyDisclosureWorld(t, &directComputeExtension{device: userPar12Outage}, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
 		network, vaultId := addSafetyDisclosurePair(ctx, t, world, name)
 		laptop, phone := network.Owner(), network.Clients[1]
 		policies := []*computetest.FakePolicyDevice{}
