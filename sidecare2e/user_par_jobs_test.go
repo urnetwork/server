@@ -185,6 +185,7 @@ func (self *userParBuilder) testSlowTests(t testing.TB) {
 	defer first.Release()
 	defer second.Release()
 	defer third.Release()
+	base := self.desk.versions(self.ctx, t, self.repoId, "README.md")["README.md"]
 	started := self.desk.script(t, self.prompted(prompt, userParBash("tests", command, `,"timeout_s":1800`)))
 	from := self.prompt(t, prompt)
 	gate.await(self.ctx, t)
@@ -192,7 +193,7 @@ func (self *userParBuilder) testSlowTests(t testing.TB) {
 	gate.print(t, head+"\n")
 	readme := self.desk.canary("build1 checks the parser, and its tests run") + "\n"
 	edited := self.desk.script(t, self.after("tests", &computetest.ScriptedTurn{Stall: first,
-		ToolCalls: []*computetest.ScriptedToolCall{userParEvsWrite("readme", self.repoId, "README.md", readme, 1)}}))
+		ToolCalls: []*computetest.ScriptedToolCall{userParEvsWrite("readme", self.repoId, "README.md", readme, base)}}))
 	job := self.awaitJob(t, from, "tests", "the tests to become a job", userParJobStarted)
 	if job.Why != "foreground_limit" || job.Status != "running" || job.ElapsedMs < userParForegroundLimit.Milliseconds() || !strings.Contains(job.Output, head) {
 		t.Fatalf("the tests became a job as %+v", job)
@@ -215,7 +216,7 @@ func (self *userParBuilder) testSlowTests(t testing.TB) {
 		self.after("final", &computetest.ScriptedTurn{Text: []string{"One test fails, and the README says how to run them."}}))
 	first.Release()
 	self.awaitStall(self.ctx, t, second)
-	if file := self.desk.read(self.ctx, t, self.repoId, "README.md"); file.body != readme || file.info.Version != 2 {
+	if file := self.desk.read(self.ctx, t, self.repoId, "README.md"); file.body != readme || file.info.Version != base+1 {
 		t.Fatalf("the README stood at version %d while the tests ran", file.info.Version)
 	}
 
