@@ -61,12 +61,18 @@ func TestE2eUserEnc5Resume(t *testing.T) {
 			}
 			return site
 		}
-		// kills the app while the create is held at site, and opens it again
-		kill := func(site string) {
+		reach := func(create *userEnc5Create, site string) {
 			t.Helper()
-			if err := barriers.AwaitHeld(ctx, site, ""); err != nil {
-				t.Fatalf("the create did not reach %s: %v", site, err)
+			live, cancel := create.live(ctx)
+			defer cancel()
+			if err := barriers.AwaitHeld(live, site, ""); err != nil {
+				t.Fatalf("the create did not reach %s: %v, %v", site, err, context.Cause(live))
 			}
+		}
+		// kills the app while the create is held at site, and opens it again
+		kill := func(create *userEnc5Create, site string) {
+			t.Helper()
+			reach(create, site)
 			phone.reopen(ctx, t, func() {
 				if err := barriers.Release(site); err != nil {
 					t.Fatal(err)
@@ -79,7 +85,7 @@ func TestE2eUserEnc5Resume(t *testing.T) {
 		site := hold(sidecar.CloudStepInvite)
 		create := phone.create(ctx, t, plan.PlanId)
 		stackId := userEnc5Id(t, create.stack)
-		kill(site)
+		kill(create, site)
 		phone.refuseCreate(ctx, t, plan.PlanId, sidecar.CloudCodeInvalid)
 
 		// the laptop reads the record and cannot take the create over
@@ -104,9 +110,7 @@ func TestE2eUserEnc5Resume(t *testing.T) {
 			case sidecar.CloudStepDesignate:
 				phone.approve(ctx, t, vm)
 			}
-			if err := barriers.AwaitHeld(ctx, site, ""); err != nil {
-				t.Fatalf("the create did not reach %s: %v", site, err)
-			}
+			reach(resumed, site)
 			if first := resumed.next(ctx, t); first.State != "creating" {
 				t.Fatalf("the resumed create stands at %+v before %s", first, step)
 			}
@@ -116,7 +120,7 @@ func TestE2eUserEnc5Resume(t *testing.T) {
 					t.Fatalf("a second resume answered %+v", watching)
 				}
 			}
-			kill(site)
+			kill(resumed, site)
 		}
 		phone.resume(create.stack).running(ctx, t)
 		userEnc5Await(ctx, t, "the VM sees that Sam admitted it", func() bool { return vm.device.Sidecar().Admitted() })
@@ -152,6 +156,8 @@ func TestE2eUserEnc5ConsoleKill(t *testing.T) {
 		create := phone.create(ctx, t, phone.plan(ctx, t, userEnc5Spec(sidecar.CloudAws)).PlanId)
 		select {
 		case <-stands:
+		case <-create.over.Done():
+			t.Fatal(context.Cause(create.over))
 		case <-ctx.Done():
 			t.Fatalf("the console never made the stack: %v", ctx.Err())
 		}
