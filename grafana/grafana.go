@@ -60,6 +60,12 @@ type PublicDashboard struct {
 	Unlisted bool
 }
 
+// DefaultDashboard returns the json LoadDefaults uploads from the named file of
+// dashboards, such as inference.json
+func DefaultDashboard(name string) ([]byte, error) {
+	return dashboardsFs.ReadFile("dashboards/" + name)
+}
+
 // LoadDefaults upserts the default dashboards into the grafana
 // at grafanaUrl, in the urnetwork folder, and reconciles public dashboard
 // sharing from the "public" tag.

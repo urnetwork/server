@@ -88,8 +88,9 @@ var (
 	feedbackUnknownField    = regexp.MustCompile(`unknown field "([^"]+)"`)
 )
 
-// FB section 5's kinds, a hint triage may change.
-var feedbackKinds = []string{"bug", "feature", "question", "praise", "security", "other"}
+// FB section 5's kinds, a hint triage may change; then an agent's private rating and its answer to an item's one fix
+// check, which are kept and read as any item is and never published (DESIGN-MCP.md §51.24, change item 55).
+var feedbackKinds = []string{"bug", "feature", "question", "praise", "security", "other", sidecar.SupportKindReview, sidecar.SupportKindFixCheck}
 
 // FB section 10.3's enumerations.
 var (
@@ -420,6 +421,22 @@ func feedbackEntryOfPath(request *http.Request) (int64, bool) {
 	return entryId, err == nil
 }
 
+// Whether a review rates from 1 to 5, and nothing else rates (§51.24).
+func feedbackRatingFits(body *sidecar.SupportBody) bool {
+	if body.Kind == sidecar.SupportKindReview {
+		return sidecar.SupportRatingMin <= body.Rating && body.Rating <= sidecar.SupportRatingMax
+	}
+	return body.Rating == 0
+}
+
+// Whether a fix check says yes or no, and nothing else says either (§51.24).
+func feedbackWorkedFits(body *sidecar.SupportBody) bool {
+	if body.Kind == sidecar.SupportKindFixCheck {
+		return body.Worked == sidecar.SupportWorkedYes || body.Worked == sidecar.SupportWorkedNo
+	}
+	return body.Worked == ""
+}
+
 // The message a post carries, checked: what a refusal says, or the message the store files. entry is the item a
 // follow-up continues, "" for a new one.
 func (self *FeedbackService) parseMessage(caller *FeedbackCaller, request *http.Request, data []byte, entry string) (*feedbackMessage, *feedbackInvalid) {
@@ -451,6 +468,13 @@ func (self *FeedbackService) parseMessage(caller *FeedbackCaller, request *http.
 		return nil, &feedbackInvalid{Code: "tier_mismatch", Field: "tier"}
 	case body.Kind != "" && !slices.Contains(feedbackKinds, body.Kind):
 		return nil, &feedbackInvalid{Code: "invalid_kind", Field: "kind"}
+	case body.Kind == sidecar.SupportKindFixCheck && entry == "":
+		// it answers the item it continues
+		return nil, &feedbackInvalid{Code: "entry_required", Field: "entry"}
+	case !feedbackRatingFits(body):
+		return nil, &feedbackInvalid{Code: "invalid_rating", Field: "rating"}
+	case !feedbackWorkedFits(body):
+		return nil, &feedbackInvalid{Code: "invalid_worked", Field: "worked"}
 	case body.Text == "" || self.settings.TextMaxByteCount < len(body.Text) || !utf8.ValidString(body.Text):
 		return nil, &feedbackInvalid{Code: "invalid_text", Field: "text"}
 	case body.Sender == nil:
