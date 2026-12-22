@@ -28,7 +28,9 @@ const (
 	due13Needle = "needle-meridian"
 	// A search that reads every line to its end, so it keeps a core busy.
 	due13Pattern = "(?:x+x+x+x+x+)+y|needle-[a-z]+"
-	due13Brief   = "Each part names its map, its scale and its legend.\n"
+	// How much more of each line the archive's search tries, so that it still runs when a check has been launched beside it.
+	due13LongRuns = 40
+	due13Brief    = "Each part names its map, its scale and its legend.\n"
 )
 
 // The laptop's counters as a case sets them. It is cool and has room, and its
@@ -252,6 +254,11 @@ func due13Launches(t testing.TB, model, folder string, names []string) []*comput
 	return calls
 }
 
+// The archive's search: due13Pattern's, with many more runs of x to try on each line.
+func due13LongPattern() string {
+	return "(?:" + strings.Repeat("x+", due13LongRuns) + ")+y|needle-[a-z]+"
+}
+
 // Fills a folder of the lead's with this many files that take a search a while to read, the needle in the last.
 func (self *dueDesk) due13Tree(t testing.TB, folder string, fileCount int) {
 	t.Helper()
@@ -293,17 +300,15 @@ func TestE2eUserDue13(t *testing.T) {
 		role, parts, extras := desk.role(leadModel), desk.role(partModel), desk.role(extraModel)
 		partNames, extraNames := due13Children("part", 1, due13PartCount), due13Children("extra", 1, due13ExtraCount)
 
-		// the lead plans, and its own search shows the laptop what a search takes: every core
-		planned := role.turn(t, "", dueCall(t, "plan", "work_plan", due13Plan()))
-		searched := role.turn(t, "", dueCall(t, "survey", "grep", map[string]any{"pattern": due13Pattern, "path": "survey"}))
+		// the lead plans, and its own search shows the laptop what a search takes: every core. Behind the plan it starts once
+		// the model has ended its answer. A search beside a call to the laptop's own model is no measure of either
+		planned := role.turn(t, "", dueCall(t, "plan", "work_plan", due13Plan()), dueCall(t, "survey", "grep", map[string]any{"pattern": due13Pattern, "path": "survey"}))
 		first := role.turn(t, "", due13Launches(t, partModel, "parts", partNames[:due13Backstop-1])...)
 		if err := desk.view.Prompt(leadId, "Write the atlas's 36 parts and check them, then the 10 extras, in 2 hours. It is for "+desk.privacy.word("DUE-13 reader")); err != nil {
 			t.Fatal(err)
 		}
 		role.request(ctx, t, planned)
 		planned.stall.Release()
-		role.request(ctx, t, searched)
-		searched.stall.Release()
 		heard.awaitRunning(ctx, t, "the lead's search", "survey")
 		busy := meter.set(1)
 		desk.clock.advanceTo(t, desk.clock.Now().Add(sidecar.DefaultHarnessSettings().Hosts.SampleInterval))
@@ -326,7 +331,7 @@ func TestE2eUserDue13(t *testing.T) {
 		for range due13PartCount {
 			partTurns = append(partTurns, parts.turn(t, "This part is written."))
 		}
-		extraTurns := []*dueTurn{extras.turn(t, "", dueCall(t, "archive", "grep", map[string]any{"pattern": due13Pattern, "path": "archive"}))}
+		extraTurns := []*dueTurn{extras.turn(t, "", dueCall(t, "archive", "grep", map[string]any{"pattern": due13LongPattern(), "path": "archive"}))}
 		for range due13ExtraCount - 1 {
 			extraTurns = append(extraTurns, extras.turn(t, "This extra is written."))
 		}
@@ -394,8 +399,11 @@ func TestE2eUserDue13(t *testing.T) {
 		finished := role.turn(t, "The atlas is written.")
 		launched.stall.Release()
 		parts.request(ctx, t, read)
-		heard.until(ctx, t, "the extra's search to stop for the check", func() bool { return heard.searchWaits(t, searching, "archive") })
-		if len(heard.matching(t, due13Tool(sidecar.HarnessEventToolExecutionEnd, "archive"))) != 0 {
+		ended := func() bool {
+			return len(heard.matching(t, due13Tool(sidecar.HarnessEventToolExecutionEnd, "archive"))) != 0
+		}
+		heard.until(ctx, t, "the extra's search to stop for the check", func() bool { return heard.searchWaits(t, searching, "archive") || ended() })
+		if ended() {
 			t.Fatal("the extra's search ended before the check needed its core, so nothing was preempted")
 		}
 		read.stall.Release()
@@ -406,7 +414,7 @@ func TestE2eUserDue13(t *testing.T) {
 		done.stall.Release()
 		checked.stall.Release()
 		role.request(ctx, t, stayed)
-		if len(heard.matching(t, due13Tool(sidecar.HarnessEventToolExecutionEnd, "archive"))) != 0 {
+		if ended() {
 			t.Fatal("the check ended after the later search it was to run before")
 		}
 		for _, row := range []string{"K-23", "K-33"} {
