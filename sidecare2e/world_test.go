@@ -210,9 +210,6 @@ type WorldSettings struct {
 	// The storage format evs's block runs as, which evs.yml names (QD-854): format 2, production's from M10's release;
 	// format 1 runs a rollback's block, its guard refusing format-2 pushes.
 	EvsInstanceFormat uint32
-	// Records what evs's block tells its operator: each request's transfer, each usage batch and each over-limit list it
-	// reads (sidecart3.NewEvsUsageRecorder), and fails those calls where a test arms it. nil: nothing recorded.
-	EvsUsage *sidecart3.EvsUsageRecorder
 	// How far a push's time may stand from evs's clock (evsservice.EvsSettings.PushTimeBound and SealTimeBound). 0
 	// keeps evs's own. A scenario that moves its devices' calendar by hours, while the services stay on real time,
 	// gives the longest it moves.
