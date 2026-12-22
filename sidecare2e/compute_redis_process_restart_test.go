@@ -1,4 +1,4 @@
-//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_redis_restart_diagnostics
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack
 
 package sidecare2e
 

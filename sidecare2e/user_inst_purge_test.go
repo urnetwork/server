@@ -4,15 +4,23 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/hex"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
+
+// The file the person pushes to the repo on their laptop.
+const userOffFile = "plan.txt"
 
 // ur's two questions before a purge, and the size it prints with each.
 const (
@@ -22,7 +30,9 @@ const (
 
 var (
 	userOffLossSize = regexp.MustCompile(`Delete the 1 store\(s\) this device holds, ([0-9.]+ (?:bytes|[KMG]iB)) of the network's data, for good\?`)
-	userOffPlanSize = regexp.MustCompile(`(?m)^Data: (\S+) \([0-9.]+[KMG]\), (kept unless deletion is approved|deleted after this device signs out)\.$`)
+	// The command ur offers to keep a store elsewhere before it deletes it.
+	userOffOffer    = regexp.MustCompile(`To keep it, first run: (ur storage (?:migrate|export <dir>) --network=[0-9a-f-]{36})\n`)
+	userOffExported = regexp.MustCompile(`exported ([0-9]+) objects, .+, into (\S+)`)
 )
 
 // `ur approve device` on the device that holds the network's store, up to its question: the number and the yes.
@@ -36,15 +46,80 @@ func (self *userOffComputer) Approve(ctx context.Context, t testing.TB, sidecarI
 	}
 }
 
-// Makes a repo of a folder of the person's, which then is in the store the computer holds and nowhere else.
-func (self *userOffComputer) MakeRepo(ctx context.Context, t testing.TB, name string) {
+// Holds that a file the person pushed comes back from the store the computer holds, in a clone at a folder of its own.
+func (self *userOffComputer) RequirePushed(ctx context.Context, t testing.TB, address string, folder string, text string) {
 	t.Helper()
-	folder := self.Home() + "/" + name
-	self.Do(ctx, t, 0, "git", "init", "--quiet", "--initial-branch=main", folder)
-	screen := self.At(ctx, t, 0, []string{"ur", "mount", "add", folder}, userOffAnswer{"[y/N] ", "yes"})
-	if !strings.Contains(screen, " is mounted for "+folder) {
-		t.Fatalf("%s: ur mount add made no repo of %s:\n%s", self.Name, folder, screen)
+	clone := self.Home() + "/" + folder
+	self.Do(ctx, t, 0, "git", "clone", "--quiet", address, clone)
+	data, err := self.ReadFile(clone + "/" + userOffFile)
+	if err != nil || string(data) != text+"\n" {
+		t.Fatalf("%s: the store gives back another %s: %v\n%s", self.Name, userOffFile, err, data)
 	}
+	self.Showed(userOffFile, string(data), text)
+}
+
+// The command on a screen that ur offers to keep the store with, as the person would type it.
+func userOffOffered(t testing.TB, on *userOffComputer, screen string) []string {
+	t.Helper()
+	offer := userOffOffer.FindStringSubmatch(screen)
+	if offer == nil {
+		t.Fatalf("%s: ur offers no command to keep the store:\n%s", on.Name, screen)
+	}
+	return strings.Fields(offer[1])
+}
+
+// Keeps the store in a folder of the person's by the command ur offered, and has ur check the copy: it is whole, with
+// every object, the network's config repo and the person's own repo. Answers the copy's folder.
+func (self *userOffComputer) Export(ctx context.Context, t testing.TB, offered []string, repoId sidecar.Id) string {
+	t.Helper()
+	at := slices.Index(offered, "<dir>")
+	if at < 0 {
+		t.Fatalf("%s: ur offers %q and no export", self.Name, offered)
+	}
+	folder := self.Home() + "/backup"
+	said := self.Do(ctx, t, 0, slices.Replace(slices.Clone(offered), at, at+1, folder)...)
+	exported := userOffExported.FindStringSubmatch(said)
+	if exported == nil || !strings.HasPrefix(exported[2], folder+"/") {
+		t.Fatalf("%s: ur does not say what it exported and where:\n%s", self.Name, said)
+	}
+	self.Showed("ur storage export", said, "exported ")
+	terminal := self.Open(ctx, t, "ur", "storage", "import", folder)
+	self.Expect(ctx, t, terminal, userOffNoQuestion)
+	self.Type(t, terminal, "yes")
+	// ur checks an export and then turns it down: this release takes none back in (DEC-2), so how it ends is not held
+	self.Expect(ctx, t, terminal, "checked whole: "+exported[2]+", network "+self.World.NetworkId().String()+", 2 repos, "+exported[1]+" objects")
+	if _, err := terminal.Wait(ctx); err != nil {
+		t.Fatalf("%s: %v", self.Name, err)
+	}
+	kinds := map[sidecar.Id]protocol.RepoKind{}
+	for name, file := range userOffFiles(t, self, exported[2], nil) {
+		key, isRepo := strings.CutPrefix(name, exported[2]+"/"+sidecar.EvsRepoObjectKeyPrefix)
+		if !isRepo || strings.HasPrefix(file, "d") {
+			continue
+		}
+		raw, err := hex.DecodeString(key)
+		if err != nil {
+			t.Fatalf("%s: %s names no repo: %v", self.Name, name, err)
+		}
+		id, err := sidecar.IdFromBytes(raw)
+		if err != nil {
+			t.Fatalf("%s: %s names no repo: %v", self.Name, name, err)
+		}
+		data, err := self.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		repo, err := sidecar.ParseEvsRepoObject(id, data)
+		if err != nil {
+			t.Fatalf("%s: %s is no repo's object: %v", self.Name, name, err)
+		}
+		kinds[id] = repo.GetKind()
+	}
+	configs := slices.DeleteFunc(slices.Collect(maps.Values(kinds)), func(kind protocol.RepoKind) bool { return kind != protocol.RepoKind_REPO_KIND_CONFIG })
+	if kinds[repoId] != protocol.RepoKind_REPO_KIND_GENERAL || len(configs) != 1 || len(kinds) != 2 {
+		t.Fatalf("%s: the export holds the repos %v, not the network's config repo and %s", self.Name, kinds, repoId)
+	}
+	return exported[2]
 }
 
 // Joins the computer to the store holder holds, a terminal open on each. Its own island stays on it until it moves.
@@ -152,6 +227,7 @@ func (self *userOffComputer) Purge(ctx context.Context, t testing.TB, args strin
 		t.Errorf("%s: the summary does not say the data went after the sign-out:\n%s", self.Name, screen)
 	}
 	requireUserOffGone(ctx, t, self)
+	self.Showed("uninstall.sh --purge", screen, holds, self.State()+", after this device signed out")
 }
 
 // Waits until Dana's list of the account's devices has the computer no more.
@@ -169,14 +245,17 @@ func (self *userOffComputer) AwaitUnlisted(ctx context.Context, t testing.TB) {
 	}
 }
 
-// Sam takes ur off his laptop twice, once keeping its data and once not, and tries it on the desktop that holds the
-// network's store. No flag deletes a store: the laptop's goes by two typed answers, and the desktop's not at all.
+// Sam takes ur off his laptop again and again, keeping its data until he says otherwise, and tries it on the desktop
+// that holds the network's store. No flag deletes a store: the laptop's goes by two typed answers, and the desktop's not
+// at all. What ur offers him to keep the laptop's is run as it stands there.
 //
 // store: the laptop had an island with a repo of Sam's and then joined the desktop's store, so its own island is still on
-// it alone and the phone, which uses that store too, lists it. island: the laptop's island is the store in use, whose
-// export ur offers; each island keeps its own log, so the account's device list is where the phone sees the laptop go.
+// it alone and the phone, which uses that store too, lists it. ur offers its move, which Sam declines. island: the
+// laptop's island is the store in use, whose export ur offers and Sam makes; each island keeps its own log, so the
+// account's device list is where the phone sees the laptop go.
 func TestE2eUserInst17(t *testing.T) {
 	run := newUserVariantRun(t, "INST-17", userVariantStore, userVariantIsland)
+	closing := newCaseClose(t, "INST-17", nil)
 	kit := newReleaseKit(t, 117)
 	release := kit.promote(t, kit.release(t, releaseKitFirst, nil))
 	e2eTestEnv().Run(t, func(tb testing.TB) {
@@ -196,33 +275,52 @@ func TestE2eUserInst17(t *testing.T) {
 			on.Do(ctx, tb, 0, "ur", "install", "--yes", "claude")
 			return on
 		}
-		remove, keep := userOffAnswer{userOffRemoveQuestion, "y"}, userOffAnswer{userOffDataQuestion, ""}
+		remove, keep := userOffAnswer{Asked: userOffRemoveQuestion, Typed: "y"}, userOffAnswer{Asked: userOffDataQuestion, Typed: ""}
+		text := privacy.Canary("a file on the laptop")
 
 		if run.Variant == userVariantStore {
 			desktop := island("desktop")
-			desktop.At(ctx, tb, 0, []string{"ur", "indexer", "add", "--store"}, userOffAnswer{"[y/N] ", "yes"})
+			desktop.At(ctx, tb, 0, []string{"ur", "indexer", "add", "--store"}, userOffAnswer{Asked: userOffNoQuestion, Typed: "yes"})
 			desktop.AwaitStorage(ctx, tb, sidecar.StorageModeNetwork)
+			world.Signed(desktop, "indexer_set by desktop")
 			phone := world.NewPhone(ctx, tb)
 			enrollUserSdkPhone(ctx, tb, phone)
 			joinUserVariantApp(ctx, tb, phone, desktop.Binding.SidecarId, func(sidecarId string) (string, func()) { return desktop.Approve(ctx, tb, sidecarId) })
 			world.StandPhone(ctx, tb)
+			world.statements = append(world.statements, "sidecar_admit by desktop")
+			world.WriteNote(ctx, tb, privacy)
 			laptop := island("laptop")
-			laptop.MakeRepo(ctx, tb, "notes")
+			address := laptop.PushRepo(ctx, tb, "notes", userOffFile, text+"\n")
+			laptop.RequirePushed(ctx, tb, address, "again", text)
 			laptop.Join(ctx, tb, desktop)
-			laptop.RequireLive(tb)
+			world.Signed(laptop, "sidecar_admit by desktop")
+			laptop.AwaitShown(ctx, tb, sdk.SidecarDeviceLive)
 
-			// Enter keeps the data
+			// Enter keeps the data, and so does a run with no terminal
 			before := userOffFiles(tb, laptop, laptop.State(), nil)
-			screen := laptop.At(ctx, tb, 0, []string{"/bin/sh", "-c", userOffUninstall}, remove, keep)
+			laptop.OffKept(ctx, tb, before, laptop.At(ctx, tb, 0, []string{"/bin/sh", "-c", userOffUninstall}, remove, keep))
+			laptop.AwaitShown(ctx, tb, sdk.SidecarDeviceLive)
+			laptop.Reinstall(ctx, tb, sidecar.StorageModeNetwork)
+			laptop.OffKept(ctx, tb, before, laptop.Do(ctx, tb, 0, "/bin/sh", "-c", userOffUninstall+" -s -- --yes"))
+
+			// a no to the loss keeps it whatever the flags, and what ur offers there names what would move, and where from
+			laptop.Reinstall(ctx, tb, sidecar.StorageModeNetwork)
+			screen := laptop.At(ctx, tb, 0, []string{"/bin/sh", "-c", userOffUninstall + " -s -- --purge"}, remove, userOffAnswer{Asked: userOffLossQuestion, Typed: "n"})
+			laptop.OffKept(ctx, tb, before, screen)
+			laptop.Reinstall(ctx, tb, sidecar.StorageModeNetwork)
+			moving := laptop.At(ctx, tb, 0, userOffOffered(tb, laptop, screen), userOffAnswer{Asked: userOffNoQuestion, Typed: "no"})
+			tb.Logf("%s: ur storage migrate\n%s", laptop.Name, moving)
+			for _, words := range []string{"what moves (", "Nothing is freed until the destination has checked every object. [y/N] ", "stopped; ur storage migrate goes on from here"} {
+				if !strings.Contains(moving, words) {
+					tb.Errorf("%s: ur storage migrate does not say %q:\n%s", laptop.Name, words, moving)
+				}
+			}
 			requireUserOffKept(tb, laptop, before)
-			requireUserOffKeptNamed(tb, laptop, screen)
-			requireUserOffGone(ctx, tb, laptop)
-			laptop.RequireLive(tb)
 
 			// --purge: the island it held before it joined is still on it alone, and is named; then the phone lists it revoked
-			laptop.Reinstall(ctx, tb, sidecar.StorageModeNetwork)
 			laptop.Purge(ctx, tb, " -s -- --purge", "this device still holds the store it used before", "ur storage migrate", remove)
-			awaitUserOffRevoked(ctx, tb, world.Phone.app, laptop.Binding.SidecarId)
+			world.Signed(laptop, "sidecar_revoke by laptop")
+			laptop.AwaitShown(ctx, tb, sdk.SidecarDeviceRevoked)
 			laptop.AwaitUnlisted(ctx, tb)
 
 			requireUserOffStoreAsks(ctx, tb, desktop)
@@ -231,55 +329,75 @@ func TestE2eUserInst17(t *testing.T) {
 			}
 		} else {
 			world.OpenPhone(ctx, tb)
+			world.WriteNote(ctx, tb, privacy)
 			laptop := island("laptop")
-			laptop.MakeRepo(ctx, tb, "notes")
+			address := laptop.PushRepo(ctx, tb, "notes", userOffFile, text+"\n")
+			_, id, _ := strings.Cut(address, "/id:")
+			repoId, err := sidecar.ParseId(id)
+			if err != nil {
+				tb.Fatal(err)
+			}
 			laptop.AwaitListed(ctx, tb, true)
+			laptops := []sidecar.Id{laptop.Binding.SidecarId}
 			before := userOffFiles(tb, laptop, laptop.State(), nil)
-			screen := laptop.At(ctx, tb, 0, []string{"/bin/sh", "-c", userOffUninstall}, remove, keep)
-			requireUserOffKept(tb, laptop, before)
-			requireUserOffKeptNamed(tb, laptop, screen)
-			requireUserOffGone(ctx, tb, laptop)
+			laptop.OffKept(ctx, tb, before, laptop.At(ctx, tb, 0, []string{"/bin/sh", "-c", userOffUninstall}, remove, keep))
 
 			// with no terminal the data stays too
 			laptop.Reinstall(ctx, tb, sidecar.StorageModeIsland)
-			screen = laptop.Do(ctx, tb, 0, "/bin/sh", "-c", userOffUninstall+" -s -- --yes")
-			requireUserOffKept(tb, laptop, before)
-			requireUserOffKeptNamed(tb, laptop, screen)
-			requireUserOffGone(ctx, tb, laptop)
+			laptop.OffKept(ctx, tb, before, laptop.Do(ctx, tb, 0, "/bin/sh", "-c", userOffUninstall+" -s -- --yes"))
 
 			// and --purge deletes nothing where nobody can confirm it: the instance stays whole
 			laptop.Reinstall(ctx, tb, sidecar.StorageModeIsland)
-			screen = laptop.Do(ctx, tb, 1, "/bin/sh", "-c", userOffUninstall+" -s -- --yes --purge")
+			screen := laptop.Do(ctx, tb, 1, "/bin/sh", "-c", userOffUninstall+" -s -- --yes --purge")
 			requireUserOffWhole(ctx, tb, laptop, screen)
 			requireUserOffKept(tb, laptop, before)
 			laptop.AwaitListed(ctx, tb, true)
 
-			// a no to the loss keeps the data, whatever the flags
+			// a no to the loss keeps the data, whatever the flags, and Sam's file is in it
 			laptop.Reinstall(ctx, tb, sidecar.StorageModeIsland)
-			screen = laptop.At(ctx, tb, 0, []string{"/bin/sh", "-c", userOffUninstall + " -s -- --purge"}, remove, userOffAnswer{userOffLossQuestion, "n"})
-			requireUserOffKept(tb, laptop, before)
-			requireUserOffKeptNamed(tb, laptop, screen)
-			requireUserOffGone(ctx, tb, laptop)
+			screen = laptop.At(ctx, tb, 0, []string{"/bin/sh", "-c", userOffUninstall + " -s -- --purge"}, remove, userOffAnswer{Asked: userOffLossQuestion, Typed: "n"})
+			laptop.OffKept(ctx, tb, before, screen)
+			laptop.Reinstall(ctx, tb, sidecar.StorageModeIsland)
+			laptop.RequirePushed(ctx, tb, address, "again", text)
 
-			laptop.Reinstall(ctx, tb, sidecar.StorageModeIsland)
+			// the copy he makes by the command ur offers outlives the store
+			backup := laptop.Export(ctx, tb, userOffOffered(tb, laptop, screen), repoId)
+			copied := userOffFiles(tb, laptop, backup, nil)
 			laptop.Purge(ctx, tb, " -s -- --purge", "this device holds its island", "ur storage export <dir>", remove)
 			laptop.AwaitUnlisted(ctx, tb)
+			if changes := userOffChanges(copied, userOffFiles(tb, laptop, backup, nil)); len(copied) < 2 || len(changes) != 0 {
+				tb.Errorf("%s: of the export's %d files and folders the purge changed %q", laptop.Name, len(copied), changes)
+			}
 
 			// a y to the data question is as --purge
 			if result, err := laptop.Install(ctx, release); err != nil {
 				tb.Fatalf("install ur again: %v\n%+v", err, result)
 			}
 			laptop.SignIn(ctx, tb)
+			laptops = append(laptops, laptop.Binding.SidecarId)
 			laptop.AwaitStorage(ctx, tb, sidecar.StorageModeIsland)
-			laptop.Purge(ctx, tb, "", "this device holds its island", "ur storage export <dir>", remove, userOffAnswer{userOffDataQuestion, "y"})
+			laptop.Purge(ctx, tb, "", "this device holds its island", "ur storage export <dir>", remove, userOffAnswer{Asked: userOffDataQuestion, Typed: "y"})
 			laptop.AwaitUnlisted(ctx, tb)
+
+			// the services hold nothing of the laptop's islands, as of the phone's
+			closing.keepsItsOwnStore(world.Network, laptops, repoId)
 		}
 		if tb.Failed() {
 			tb.FailNow()
 		}
-		privacy.Check(ctx, tb)
+		world.Finish(ctx, tb, privacy)
 		run.Complete()
 	})
+}
+
+// Holds how an uninstall that keeps the data ended, which said screen: the data is kept and named with its size, and
+// nothing else of ur's is left.
+func (self *userOffComputer) OffKept(ctx context.Context, t testing.TB, before map[string]string, screen string) {
+	t.Helper()
+	requireUserOffKept(t, self, before)
+	requireUserOffKeptNamed(t, self, screen)
+	requireUserOffGone(ctx, t, self)
+	self.Showed("uninstall.sh", screen, "Kept:", self.State()+" (")
 }
 
 // Holds that an instance ur refused to take away is as it was, its unit's daemon running, and that the summary names it
@@ -318,5 +436,6 @@ func requireUserOffStoreAsks(ctx context.Context, t testing.TB, desktop *userOff
 	requireUserOffWhole(ctx, t, desktop, screen)
 	requireUserOffKept(t, desktop, before)
 	desktop.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
-	desktop.RequireLive(t)
+	desktop.AwaitShown(ctx, t, sdk.SidecarDeviceLive)
+	desktop.Showed("uninstall.sh --purge", screen, "'s store indexer", "ur storage migrate", "Instance default, whole: ")
 }
