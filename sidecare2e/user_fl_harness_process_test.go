@@ -55,7 +55,9 @@ var userFlOwnModels = map[string]string{userFlClaude: "claude-opus-5-5", userFlC
 type userFlHarnessCall struct {
 	// "prompt" types a turn, "tool" is the model calling one of ur's tools,
 	// "skills" lists the skills the harness has, "skill" types the one Text
-	// names, "finish" ends the turn and "end" leaves the harness.
+	// names, "finish" ends the turn and "end" leaves the harness. "aside" has a
+	// subagent call a tool while the harness goes on, "asked" says whether that
+	// call still waits, and "answer" waits for its answer.
 	Op   string         `json:"op"`
 	Text string         `json:"text,omitempty"`
 	Tool string         `json:"tool,omitempty"`
@@ -74,6 +76,8 @@ type userFlHarnessReply struct {
 	Refusal string          `json:"refusal,omitempty"`
 	// The names of the skills the harness has, sorted.
 	Skills []string `json:"skills,omitempty"`
+	// The subagent's call has no answer yet.
+	Waiting bool `json:"waiting,omitempty"`
 	// The model API's answer to the turn.
 	ModelStatus int    `json:"model_status,omitempty"`
 	Answer      string `json:"answer,omitempty"`
@@ -124,6 +128,8 @@ type userFlHarness struct {
 	calls     int
 	// Set while the turn came from a Stop hook, as both vendors report it.
 	stopActive bool
+	// The subagent's call, nil while it has none.
+	aside *userFlAside
 }
 
 // One stdio server of Claude Code's own settings.
@@ -508,6 +514,16 @@ func (self *userFlHarness) serve(ctx context.Context, call *userFlHarnessCall, r
 			return err
 		}
 		return self.ask(ctx, reply)
+	case "aside":
+		return self.startAside(ctx, call)
+	case "asked":
+		if self.aside == nil {
+			return errors.New("no subagent called a tool")
+		}
+		reply.Waiting = len(self.aside.answered) == 0
+		return nil
+	case "answer":
+		return self.answerAside(ctx, reply)
 	case "finish":
 		printed, err := self.hook(ctx, "Stop", map[string]any{"stop_hook_active": self.stopActive})
 		if err != nil {
@@ -546,6 +562,68 @@ func (self *userFlHarness) skills() string {
 		return filepath.Join(self.home, ".agents", "skills")
 	}
 	return filepath.Join(self.home, ".claude", "skills")
+}
+
+// A subagent's call of one of ur's tools, which the main session does not wait
+// for. The model reads the call and its result once it has its answer.
+type userFlAside struct {
+	call     userFlHarnessBlock
+	fields   map[string]any
+	answered chan *userFlAsideAnswer
+}
+
+type userFlAsideAnswer struct {
+	result *mcpclient.CallToolResult
+	err    error
+}
+
+func (self *userFlHarness) startAside(ctx context.Context, call *userFlHarnessCall) error {
+	if self.aside != nil {
+		return errors.New("the subagent has a call already")
+	}
+	self.calls++
+	callId, name := fmt.Sprintf("call_%s_%d", self.sessionId, self.calls), "mcp__ur__"+call.Tool
+	aside := &userFlAside{call: userFlHarnessBlock{role: "assistant", kind: "call", callId: callId, tool: name, args: call.Args},
+		fields: map[string]any{"tool_name": name, "tool_use_id": callId, "tool_input": call.Args}, answered: make(chan *userFlAsideAnswer, 1)}
+	if printed, err := self.hook(ctx, "PreToolUse", aside.fields); err != nil || printed != "" {
+		return errors.Join(err, fmt.Errorf("the PreToolUse hook held %s: %s", name, printed))
+	}
+	self.aside = aside
+	go func() {
+		result, err := self.relay.CallTool(ctx, &mcpclient.CallToolParams{Name: call.Tool, Arguments: call.Args})
+		aside.answered <- &userFlAsideAnswer{result: result, err: err}
+	}()
+	return nil
+}
+
+func (self *userFlHarness) answerAside(ctx context.Context, reply *userFlHarnessReply) error {
+	aside := self.aside
+	if aside == nil {
+		return errors.New("no subagent called a tool")
+	}
+	self.aside = nil
+	var answer *userFlAsideAnswer
+	select {
+	case answer = <-aside.answered:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	block := userFlHarnessBlock{role: "user", kind: "result", callId: aside.call.callId}
+	if answer.err != nil {
+		reply.Refusal, block.text, block.failed = answer.err.Error(), answer.err.Error(), true
+	} else {
+		result, err := json.Marshal(answer.result)
+		if err != nil {
+			return err
+		}
+		reply.Result, block.text, block.failed = result, string(result), answer.result.IsError
+	}
+	if err := errors.Join(self.keep(aside.call), self.keep(block)); err != nil {
+		return err
+	}
+	aside.fields["tool_response"] = block.text
+	_, err := self.hook(ctx, "PostToolUse", aside.fields)
+	return err
 }
 
 // The recorded model calls one of ur's tools, and reads what came back at its

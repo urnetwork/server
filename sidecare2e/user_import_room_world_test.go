@@ -55,6 +55,8 @@ type userImportRoomWorldSettings struct {
 	ApprovalTimeout time.Duration
 	// Turns on the person's mail.
 	Mail bool
+	// Lets the desk's classifier decide what its gate gives it.
+	Auto bool
 }
 
 type userImportRoomWorld struct {
@@ -107,6 +109,7 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 	tool.Name, tool.Timeout = settings.Name, settings.Timeout
 	tool.StartCompute = self.startCompute
 	tool.Mail = settings.Mail
+	tool.ConfigureWorld = func(world *WorldSettings) { world.AutoApprovals = settings.Auto }
 	tool.ConfigureComputer = self.configureComputer
 	runUserToolWorld(t, tool, func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		self.userToolWorld, self.t, self.executable = world, t, world.desk.cli.executable
@@ -142,6 +145,16 @@ func (self *userImportRoomWorld) openImports(ctx context.Context, t testing.TB) 
 	self.chooseModels(ctx, t)
 	self.enclaves.paidLot(ctx, self.desk.core.Identity().NetworkId, 20*computeLedgerCredit)
 	self.sponsor = self.enclaves.newSponsor(ctx, self.desk.device, nil, self.desk.record, self.phoneRecord, self.desk.gate)
+	// the phone lists its person's enclaves; no room serves the Harness's channel, so one that is dialed does not answer
+	remove, err := self.phone.app.Core().InstallSshRoster(refuseUserImportRoomDial, refuseUserImportRoomDial, nil)
+	if err != nil {
+		t.Fatalf("open the phone's harness list: %v", err)
+	}
+	t.Cleanup(remove)
+}
+
+func refuseUserImportRoomDial(context.Context, sidecar.Id, sidecar.Id) (net.Conn, error) {
+	return nil, errors.New("no room serves the Harness's channel here")
 }
 
 // The broker with its enclave routes, over the direct fixture's catalog, whose one TEE model the review picks.
