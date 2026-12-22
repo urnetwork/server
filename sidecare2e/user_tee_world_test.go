@@ -808,7 +808,7 @@ func (self *userTeeWorld) runBroker(ctx context.Context, listeners *worldBlockLi
 	}}
 	defer sellerClient.CloseIdleConnections()
 	host := sidecarhost.NewServiceHost(ctx, &sidecarhost.ServiceHostOptions{
-		Blobs: self.clusters(), Clock: sidecar.RealClock{}, ServiceTokens: self.t3.ServiceTokens(), Abuse: self.ledger,
+		Blobs: self.clusters(), Clock: self.clock, ServiceTokens: self.t3.ServiceTokens(), Abuse: self.ledger,
 	})
 	engine, err := computeservice.NewComputeEngine(ctx, host, self.settings, &computeservice.ComputeEngineDeps{
 		AuthState: computeservice.NewComputeAuthState(cache, self.revocations(), sidecar.RealClock{}),
@@ -930,9 +930,10 @@ func (self *userTeeWorld) scriptTurn(turn *computetest.FakeTeeTurn) {
 	}
 }
 
-// Brings the ledger to rest: each hold a refused or canceled call left is released by the broker's recovery, from the
-// seller's word that it served nothing. Then what the people, funded alike, paid between them is what the seller's
-// records price, once each.
+// Brings the ledger to rest at a case's end: each hold a refused or canceled call left is released by the broker's
+// recovery, from the seller's word that it served nothing. The recovery leaves a call alone until ten minutes after its
+// grant lapsed, so where money is held the broker's clock passes that once. Then what the people, funded alike, paid
+// between them is what the seller's records price, once each.
 func (self *userTeeWorld) requireLedger(ctx context.Context, funded int64, people ...*userTeePerson) {
 	self.t.Helper()
 	paid := int64(0)
@@ -941,6 +942,7 @@ func (self *userTeeWorld) requireLedger(ctx context.Context, funded int64, peopl
 	}
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
+	lapsed := false
 	for {
 		if err := self.engine.RecoverTeeCharges(ctx); err != nil {
 			self.t.Logf("the broker's recovery left a call open: %v", err)
@@ -956,6 +958,10 @@ func (self *userTeeWorld) requireLedger(ctx context.Context, funded int64, peopl
 		}
 		if held == 0 && spent == paid {
 			return
+		}
+		if held != 0 && !lapsed {
+			self.clock.Advance(time.Hour)
+			lapsed = true
 		}
 		select {
 		case <-tick.C:
@@ -1170,8 +1176,16 @@ func (self *userTeePerson) open(ctx context.Context) {
 	hosted := func() []sidecar.DaemonNetwork {
 		return []sidecar.DaemonNetwork{{NetworkId: identity.NetworkId, Sidecar: self.running}}
 	}
+	// what the app reads the network it shows from
+	status := &sidecar.DaemonMethod{Name: "status", Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
+		status := self.running.Status()
+		return map[string]any{"networks": []map[string]any{{
+			"network_id": identity.NetworkId, "sidecar_id": identity.SidecarId,
+			"state": status.State, "reason": status.Reason, "generation": status.Generation,
+		}}}, nil
+	}}
 	self.cli = newUserModelPolicyCli(world.t, ctx, executable, self.running,
-		append(sidecar.HarnessDaemonMethods(hosted), sidecar.DaemonComputeDisclosureMethods(nil)...)...)
+		slices.Concat([]*sidecar.DaemonMethod{status}, sidecar.HarnessDaemonMethods(hosted), sidecar.DaemonComputeDisclosureMethods(nil))...)
 	for _, line := range self.cli.env {
 		if directory, ok := strings.CutPrefix(line, "XDG_RUNTIME_DIR="); ok {
 			world.t.Setenv("XDG_RUNTIME_DIR", directory)
