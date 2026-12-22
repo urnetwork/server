@@ -579,7 +579,12 @@ func userBot3ToolResult(t testing.TB, call *computetest.ScriptedCall, toolCallId
 	if last == nil || last.Role != sidecar.InferRoleTool || last.ToolCallId != toolCallId {
 		t.Fatalf("the local model did not receive the result of %s", toolCallId)
 	}
-	return last.Text()
+	// the turn's meter follows the tool's own result, on a line of its own
+	result, meter, found := strings.Cut(last.Text(), "\n[sidecar] turn ")
+	if !found || strings.Contains(meter, "\n") {
+		t.Fatalf("the result of %s did not end in the turn's meter line: %.2000s", toolCallId, last.Text())
+	}
+	return result
 }
 
 // The reviewer reads one scoped result through the normal record tool. The
