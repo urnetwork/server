@@ -716,8 +716,8 @@ func TestE2eUserPick15(t *testing.T) {
 			if strings.Contains(strings.ToLower(shown+output), "audit") {
 				t.Errorf("ur models show %s speaks of an audit:\n%s", id, shown)
 			}
-			closing.Screens().Showed(desktop.name, "ur models show", shown)
-			closing.Screens().Says(desktop.name, "ur models show", "Source "+bench+" · prices "+userPickPriceDate)
+			closing.Screens().Showed(desktop.name, "ur models show "+id, shown)
+			closing.Screens().Says(desktop.name, "ur models show "+id, "Measured Dec 20 · 8 tasks, 3 rounds each", "Prices of Dec 8 · Source "+bench)
 		}
 
 		// Step 4: once the changed task is committed again, in a set of its own beside the first, and rerun, its type has what
