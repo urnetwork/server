@@ -509,6 +509,7 @@ user stack default sidecare2e TestE2eUserDue11Replan
 user stack default sidecare2e TestE2eUserDue12
 user stack default sidecare2e TestE2eUserDue13
 user stack default sidecare2e TestE2eUserDue13Jobs
+user stack default sidecare2e TestE2eUserDue13Quick
 user stack default sidecare2e TestE2eUserDue14
 user stack default sidecare2e TestE2eUserDue15
 user stack default sidecare2e TestE2eUserDue15Plan
