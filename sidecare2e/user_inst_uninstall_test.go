@@ -370,6 +370,7 @@ func TestE2eUserInst14(t *testing.T) {
 				tb.Fatalf("install ur on the %s: %v\n%+v", on.Name, err, result)
 			}
 			world.Enroll(ctx, tb, on, "claude")
+			on.AwaitKeys(ctx, tb)
 			// a tool of another vendor's of the same name, first in this person's own folder
 			const other = "#!/bin/sh\necho 'ur, a tool of another vendor'\n"
 			vendor := on.Home() + "/bin/ur"
@@ -582,6 +583,7 @@ func TestE2eUserInst16(t *testing.T) {
 
 		for _, test := range userOffLinux {
 			on := world.SetUp(ctx, tb, test.name, test.method, "claude")
+			on.AwaitKeys(ctx, tb)
 			// a harness ur is not in yet, for ur install's preview
 			for _, harness := range computetest.FakeHomeHarnesses() {
 				if harness.Name == "codex" {

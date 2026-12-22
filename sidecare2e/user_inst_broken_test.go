@@ -139,6 +139,7 @@ func TestE2eUserInst18(t *testing.T) {
 		} {
 			command := userOffUninstall + test.flags
 			on := world.SetUp(ctx, tb, test.name, computetest.FakeInstallByScript, "claude", "codex")
+			on.AwaitKeys(ctx, tb)
 			on.OpenGateway(ctx, tb, "codex")
 			units, listening := on.Home()+"/.config/systemd/user", "/run/user/1000/units/ur@default.socket.listening"
 			launcher := on.State() + "/native-host/ur-native-host"

@@ -28,6 +28,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computer"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -334,6 +335,36 @@ func (self *userOffComputer) AwaitStorage(ctx context.Context, t testing.TB, mod
 		t.Fatalf("the %s: %v\n%s", self.Name, err, self.World.recentCalls(self.Name))
 	}
 	return reply
+}
+
+// Waits until the computer reads each repo the network lets it read, as `ur evs ls` shows one. The devices that hold a
+// repo's key give it to a new one after its admission, and the daemon keeps each in its keychain as it comes.
+func (self *userOffComputer) AwaitKeys(ctx context.Context, t testing.TB) {
+	t.Helper()
+	state := self.World.Phone.app.Core().ConfigFollower().VerifiedState()
+	acl, err := state.Acl()
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := 0
+	for _, repoId := range acl.RepoIds() {
+		// the configuration's own key the daemon has, since that stands (AwaitStorage)
+		if acl.Repo(repoId).GetKind() == protocol.RepoKind_REPO_KIND_CONFIG || !slices.Contains(state.RepoReaders(repoId), self.Binding.SidecarId) {
+			continue
+		}
+		var listing struct {
+			Lines []string `json:"lines"`
+		}
+		if err := s5Wait(ctx, func() error {
+			return self.call(ctx, "evs.ls", map[string]string{"repo_id": repoId.String()}, &listing)
+		}); err != nil {
+			t.Fatalf("%s: it does not read the repo %s: %v\n%s", self.Name, repoId, err, self.World.recentCalls(self.Name))
+		}
+		read += 1
+	}
+	if read == 0 {
+		t.Fatalf("%s: the phone's state lets it read no repo", self.Name)
+	}
 }
 
 var userOffLoginPrompt = regexp.MustCompile(`open:\n\n  (\S+)\n\nand enter the code:\n\n  ([A-Z]{4}-[A-Z]{4})\n\nApprove only if the page shows this code:\n\n  (\S+)\n`)
