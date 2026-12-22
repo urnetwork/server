@@ -84,6 +84,17 @@ func residentMoveScratchTestFamilies(candidate ResidentMoveCandidate) map[uint8]
 	return families
 }
 
+// The allocations of one run: the fewest of 100 runs. The count is the whole
+// process's, and a goroutine an earlier test left running only adds to it (66
+// for the 65 below in a full run of the package).
+func residentMoveScratchTestAllocs(run func()) float64 {
+	fewest := testing.AllocsPerRun(1, run)
+	for range 99 {
+		fewest = min(fewest, testing.AllocsPerRun(1, run))
+	}
+	return fewest
+}
+
 // After its first tick, the mover's snapshot allocates only the mover's own
 // candidates: one per resident and their list. Before, each tick also
 // allocated a list of the residents, the snapshot's candidates and each
@@ -103,7 +114,7 @@ func TestExchangeMoveCandidatesReuseTheSnapshotStorage(t *testing.T) {
 	if candidates := dependencies.MoveCandidates(); len(candidates) != residentCount {
 		t.Fatalf("the first snapshot has %d candidates, want %d", len(candidates), residentCount)
 	}
-	allocations := testing.AllocsPerRun(20, func() {
+	allocations := residentMoveScratchTestAllocs(func() {
 		if candidates := dependencies.MoveCandidates(); len(candidates) != residentCount {
 			t.Fatalf("a snapshot has %d candidates, want %d", len(candidates), residentCount)
 		}
@@ -116,7 +127,7 @@ func TestExchangeMoveCandidatesReuseTheSnapshotStorage(t *testing.T) {
 	// the residents
 	var scratch ResidentMoveCandidateScratch
 	fixture.exchange.ResidentMoveCandidatesInto(&scratch)
-	if allocations := testing.AllocsPerRun(20, func() {
+	if allocations := residentMoveScratchTestAllocs(func() {
 		fixture.exchange.ResidentMoveCandidatesInto(&scratch)
 	}); allocations != 0 {
 		t.Fatalf("a snapshot into its own storage allocated %v times, want 0", allocations)
