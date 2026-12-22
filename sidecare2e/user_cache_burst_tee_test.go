@@ -142,7 +142,7 @@ func (self *userCache9Program) awaitScheduled(ctx context.Context, t testing.TB,
 func TestE2eUserCache9(t *testing.T) {
 	requireUserSdkFixture(t)
 	stock := readUserCacheStockRun(t, "CACHE-9")
-	runUserCacheTeeCase(t, &userTeeWorldArgs{Instances: userTeeMachines(2), CacheLifetime: userCache9Resident, RoutingKey: true}, func(ctx context.Context, world *userCacheTeeWorld) {
+	runUserCacheTeeCase(t, &userTeeWorldArgs{Instances: userTeeMachines(2), CacheLifetime: userCache9Resident, RoutingKey: true, FirstTokenP95: userCacheTeeSlow / 2, SharedClock: true}, func(ctx context.Context, world *userCacheTeeWorld) {
 		t := world.t
 		world.publishPolicy(func(policy *sidecar.ComputePolicy) {
 			policy.Cache = &sidecar.ComputePolicyCache{BurstSeconds: uint32(userCache9Cap / time.Second)}
@@ -160,22 +160,7 @@ func TestE2eUserCache9(t *testing.T) {
 		}
 		dana.cli.registerUserCache9(t, slices.Concat(sidecar.ProgramDaemonMethods(dana.cli.daemon), sidecar.ProgramScheduleDaemonMethods(dana.cli.daemon))...)
 		say := func(text string) { world.answer(&computetest.FakeTeeTurn{Text: text}) }
-		save := func(name string) *userCache9Program {
-			return saveUserCache9Program(ctx, t, dana.running, dana.writer, dana.app, dana.cli, name, userTeeModel)
-		}
-
-		// the device compares two machines by the first token each gave it, so both have answered it once
-		warm, answered := save("warm-up"), map[string]bool{}
-		for draw := 0; len(answered) < 2; draw++ {
-			if draw == userCache8Draws {
-				t.Fatalf("%d runs with no burst to join all went to %v", draw, answered)
-			}
-			say("4")
-			warm.run(ctx, t)
-			answered[world.last().InstanceId] = true
-		}
-
-		suite := save("harbour-suite")
+		suite := saveUserCache9Program(ctx, t, dana.running, dana.writer, dana.app, dana.cli, "harbour-suite", userTeeModel)
 		began := world.seller.clock.Now()
 		due := began.Add(userCache9Due).Truncate(time.Minute)
 		suite.scheduleDaily(ctx, t, dana, due)
@@ -199,7 +184,8 @@ func TestE2eUserCache9(t *testing.T) {
 				world.answer(&computetest.FakeTeeTurn{Match: userCache9Brief, Text: "3"})
 			}
 			if run == userCache9Runs-1 {
-				// the kept machine turns slow in the suite's last call, so a new draw takes the other
+				// the kept machine turns slow in the suite's last call. The device compares two machines by the first
+				// token each last gave it, or the model's signed figure, so a new draw takes the other
 				world.slow[world.last().InstanceId] = userCacheTeeSlow
 			}
 			say("4")
@@ -275,9 +261,9 @@ func TestE2eUserCache9(t *testing.T) {
 		// beyond the measured window; the machine it draws turns slower than the suite's as it answers, so the next day's
 		// draw takes another than it did
 		world.seller.clock.Advance(userCache9Late)
-		for machine := range answered {
-			if machine != calls[0].InstanceId {
-				world.slow[machine] = 2 * userCacheTeeSlow
+		for _, machine := range world.args.Instances {
+			if machine.Id != calls[0].InstanceId {
+				world.slow[machine.Id] = 2 * userCacheTeeSlow
 			}
 		}
 		seventh, seventhLink := alone("the seventh run", calls[0].InstanceId, func() { suite.run(ctx, t) }, link)

@@ -414,10 +414,8 @@ func TestE2eUserDue13(t *testing.T) {
 			t.Fatalf("the lead did not hear of every extra:\n%s", dueTail(desk.calls(leadModel)[finished.index]))
 		}
 		finished.stall.Release()
-		for name, agent := range desk.named("") {
-			if err := agent.WaitForIdle(ctx); err != nil {
-				t.Fatalf("wait for %s: %v", name, err)
-			}
+		for _, agent := range desk.named("") {
+			desk.idle(ctx, t, agent)
 		}
 		if open := desk.harness.RunWaits(lead.Run().Id()).Open; len(open) != 0 {
 			t.Fatalf("the lead's run still waits on %+v", open)
@@ -609,9 +607,7 @@ func TestE2eUserDue13Jobs(t *testing.T) {
 			role.turn(t, "The summary and its appendix are written.")} {
 			turn.stall.Release()
 		}
-		if err := agent.WaitForIdle(ctx); err != nil {
-			t.Fatal(err)
-		}
+		desk.idle(ctx, t, agent)
 		ends := map[string]int{}
 		events, _ := heard.read(t)
 		for i := range events {

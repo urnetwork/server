@@ -123,12 +123,12 @@ func TestE2eUserModel4(t *testing.T) {
 		world.requireNothingSent(ctx, dana.caller, sent, "the answered chats")
 		dana.checkRecord(ctx, sent, faulty)
 
-		// The relay swaps the machines' keys in the middle of a chat.
-		if err := world.faults.Set(computetest.FakeBrokerFaultSwapKeys); err != nil {
+		// In the middle of a chat the relay gives each machine's key as one it holds itself, so no draw meets an honest one.
+		if err := world.faults.Set(computetest.FakeBrokerFaultForgeKeys); err != nil {
 			t.Fatal(err)
 		}
 		dana.refused(ctx, chat, sent, "the relay swapped the keys", string(sidecar.InferErrorTeeUnverified))
-		if world.faults.Count(computetest.FakeBrokerFaultSwapKeys) == 0 {
+		if world.faults.Count(computetest.FakeBrokerFaultForgeKeys) == 0 {
 			t.Fatal("the relay never swapped a key")
 		}
 		if err := world.faults.Set(); err != nil {
@@ -286,10 +286,6 @@ func runUserModel4Case(t *testing.T, settings *teeComputeWorldSettings, run func
 		callers := world.addTeeCallers(ctx, "dana-verified-model", 2)
 		dana := &userModel4Person{world: world, caller: callers[0], usages: map[uint64]*computetest.FakeInferenceUsage{}}
 		dana.record, dana.reader = world.bindRecords(callers)
-		// as the daemon's record loop does at its start: a call records only beside a sealed answer, not a spooled one
-		if err := dana.record.PrepareDirectWrites(ctx); err != nil {
-			t.Fatalf("prepare Dana's signed vault stream: %v", err)
-		}
 		if err := dana.caller.InstallOnDevice(); err != nil {
 			t.Fatal(err)
 		}

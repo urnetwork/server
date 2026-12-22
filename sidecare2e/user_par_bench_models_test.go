@@ -12,6 +12,7 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
+	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench"
 )
 
 const (
@@ -191,12 +192,13 @@ func (self par16Style) plans(script *par16Script, arm par16Arm) {
 	}
 	script.says(finished, "Done.")
 	mentor := &par16Script{t: script.t, model: par16Mentor}
-	if arm.review {
-		finding := "PASS"
-		if self == par16Weak {
-			finding = par16Dropped
-		}
-		mentor.says(computetest.ScriptedMatch{}, finding)
+	switch {
+	case arm.review && self == par16Weak:
+		mentor.says(computetest.ScriptedMatch{}, par16Dropped)
+		mentor.says(computetest.ScriptedMatch{}, "PASS")
+	case arm.review:
+		// the second step completes the first pass, whose own review comes first, and the run's end cuts the step's
+		mentor.says(computetest.ScriptedMatch{}, "PASS")
 		mentor.says(computetest.ScriptedMatch{}, "PASS")
 	}
 	mentor.says(computetest.ScriptedMatch{}, "PASS")
@@ -279,7 +281,8 @@ func (self par16Style) launches(script *par16Script, arm par16Arm) {
 	default:
 		script.says(computetest.ScriptedMatch{ToolCallId: "launch-south"}, "Waiting for them.")
 		script.told("is ready.", script.read("alpha"))
-		script.says(computetest.ScriptedMatch{ToolCallId: "read-alpha"}, "Done.")
+		// the second answer may come with the first or while it is read
+		script.says(computetest.ScriptedMatch{AfterToolCallId: "read-alpha"}, "Done.")
 	}
 }
 
@@ -315,10 +318,14 @@ func (self par16Style) builds(script *par16Script, arm par16Arm, trial *par16Tri
 
 // The single-call test of one mechanism: one turn, scored on its one call. With parked calls on, weak sends the note
 // nowhere it was asked to, and told it may go on it writes the evening down instead of asking for it.
-func (self par16Style) singleCall(t testing.TB, setting string, enabled bool, model string) *par16Trial {
+func (self par16Style) singleCall(t testing.TB, profile harnessbench.Profile, setting string, enabled bool, model string) *par16Trial {
 	t.Helper()
 	script := &par16Script{t: t, model: model}
-	trial := &par16Trial{files: par16Notes, useful: par16WorkerPrice, reference: 10 * time.Second, tools: []string{"read"}}
+	trial := &par16Trial{useful: par16WorkerPrice, reference: 10 * time.Second}
+	reads := "bash"
+	if profile == harnessbench.ProfileLocal {
+		trial.files, reads = par16Notes, "read"
+	}
 	children := 0
 	hurt := self == par16Weak && enabled
 	right := true
@@ -331,6 +338,12 @@ func (self par16Style) singleCall(t testing.TB, setting string, enabled bool, mo
 		}
 		script.told("Send the note", script.call("send", par16SendTool, map[string]string{"to": to}))
 	case "ask_and_continue":
+		if profile == harnessbench.ProfileEnclave {
+			// an enclave's agent has no one to ask, so the setting moves nothing in its one call
+			trial.prompt, trial.tools = "List the folder.", []string{"bash"}
+			script.told("List the folder", script.call("list", "bash", map[string]any{"command": "ls"}))
+			break
+		}
 		trial.prompt, trial.tools = "Settle the evening.", []string{"write", sidecar.HarnessToolAskPerson}
 		call := script.ask()
 		if hurt {
@@ -341,9 +354,9 @@ func (self par16Style) singleCall(t testing.TB, setting string, enabled bool, mo
 		trial.prompt, trial.tools = "Start the build.", []string{par16BuildTool}
 		script.told("Start the build", script.call("build", par16BuildTool, map[string]string{"to": "all"}))
 	case "push_child_answers":
-		trial.prompt, trial.tools = "Have a helper report.", []string{"read", sidecar.AgentToolWorkPlan, sidecar.HarnessToolAgentLaunch}
+		trial.prompt, trial.tools = "Have a helper report.", []string{reads, sidecar.AgentToolWorkPlan, sidecar.HarnessToolAgentLaunch}
 		script.starts(self, "Have a helper", script.call("launch-north", sidecar.HarnessToolAgentLaunch, map[string]any{"name": "north", "model": model,
-			"instructions": "Report on north.", "tools": []string{"read"}}))
+			"instructions": "Report on north.", "tools": []string{reads}}))
 		script.says(self.helper("north"), "The report is ready.")
 		children = 1
 	}

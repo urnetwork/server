@@ -579,7 +579,7 @@ func installUserRecordHarness(ctx, lifetime context.Context, t testing.TB, execu
 	if err := json.Unmarshal([]byte(want[hookPath].bytes), &hooks); err != nil {
 		t.Fatalf("decode the installed %s hooks: %v", label, err)
 	}
-	argv := []string{"mcp", "--agent", label, "--instance", harness.cli.instance}
+	argv := []string{"mcp", "--harness", adapter, "--agent", label, "--instance", harness.cli.instance}
 	harness.config = userRecordInstalledConfig{relay: executable, relayArgs: argv, hookCommands: map[string]string{}}
 	checkUserRecordHarnessRelay(t, adapter, label, executable, argv, want[relayPath].bytes, hooks.Permissions.Ask)
 	for _, event := range []string{"SessionStart", "UserPromptSubmit", "PermissionRequest", "PreToolUse", "PostToolUse", "SessionEnd"} {
