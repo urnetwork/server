@@ -294,6 +294,36 @@ func userFlDevicesOf(t testing.TB, devices ...*sidecart3.T3Device) []*userFlDevi
 	return opened
 }
 
+// Names devices in the network's configuration from its Owner's device, as they
+// call them, and waits until each of them reads its own name there. A session's
+// offer and a task's card say where they run by it.
+func nameUserFlDevices(t testing.TB, ctx context.Context, owner *userFlDevice, names []string, devices ...*userFlDevice) {
+	t.Helper()
+	pin, err := owner.Sidecar().ConfigFollower().Client().ConfirmedWriter().SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
+		table, err := head.Names()
+		if err != nil {
+			return nil, err
+		}
+		for i, device := range devices {
+			table.Names = append(table.Names, &protocol.ConfigName{SidecarId: device.Sidecar().Identity().SidecarId.Bytes(), Name: names[i]})
+		}
+		encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(table)
+		if err != nil {
+			return nil, err
+		}
+		return head.WithFile(sidecar.ConfigHeadNamesPath, encoded)
+	})
+	if err != nil {
+		t.Fatalf("name the devices %v: %v", names, err)
+	}
+	for i, device := range devices {
+		if _, err := device.Sidecar().ConfigFollower().Client().WaitFor(ctx, pin.GetVersion()); err != nil {
+			t.Fatalf("%s follows the devices' names: %v", device.Name, err)
+		}
+		device.Name = names[i]
+	}
+}
+
 // Waits until the device holds the repo's key.
 func (self *userFlDevice) awaitKey(t testing.TB, ctx context.Context, repoId sidecar.Id) {
 	t.Helper()
@@ -437,6 +467,7 @@ func runUserFlStack(t *testing.T, closing *caseClose, run func(testing.TB, conte
 		tee := newUserFlTeePath(t)
 		devices := userFlDevicesOf(t, network.Owner(), laptops[0])
 		phone, laptop := devices[0], devices[1]
+		nameUserFlDevices(t, ctx, phone, []string{"dana-phone", "dana-laptop"}, devices...)
 		stack := &userFlStack{world: world, tee: tee, local: local, store: &userPlanHostedStore{world: world.World},
 			member: setUpUserFlMember(t, ctx, world, tee, devices...)}
 		if err := phone.Sidecar().SetInferLocalEngine(local); err != nil {
@@ -505,8 +536,10 @@ func (self *userFlTeam) join(t testing.TB, ctx context.Context, world *teeComput
 		}
 		devices = append(devices, enrolled...)
 	}
+	opened := userFlDevicesOf(t, devices...)
+	nameUserFlDevices(t, ctx, self.ana, deviceNames, opened...)
 	world.awaitApiProjection(ctx, devices[0])
-	return userFlDevicesOf(t, devices...)
+	return opened
 }
 
 // Ana pushes the compute policy from her terminal, and each named device and
@@ -921,7 +954,7 @@ func (self *userFlPhone) runInSession(t testing.TB, ctx context.Context, session
 // Follows a waiting run through the busy session's next two turns.
 func (self *userFlPhone) followInSession(t testing.TB, ctx context.Context, session *userFlSession, run, task string) userFlCard {
 	t.Helper()
-	self.await(t, ctx, run, "queued")
+	self.awaitQueued(t, ctx, run)
 	if handed := session.finish(t); !strings.Contains(handed, task) {
 		t.Fatalf("the session's next turn is not the task: %q", handed)
 	}
