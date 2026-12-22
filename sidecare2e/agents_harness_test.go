@@ -58,8 +58,15 @@ func newAgentsHarness(ctx context.Context, device *sidecart3.T3Device, workspace
 	if err != nil {
 		return nil, err
 	}
+	// A person's prompt takes its first write only once the agent wrote down what it understood (DESIGN-COMPUTE.md §33.6
+	// and §35.6), so the model plans its one step first, as every model is told to.
+	const plan = `{"goal":"Report the test result","done":"The reply is on the thread","deadline":"in an hour","first_pass":["reply"],` +
+		`"steps":[{"id":"reply","title":"Send the reply","state":"doing"}]}`
 	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Turns: []*computetest.ScriptedTurn{
 		{Match: &computetest.ScriptedMatch{UserText: "Report the test result"}, ToolCalls: []*computetest.ScriptedToolCall{
+			{Id: "plan", Name: sidecar.AgentToolWorkPlan, Arguments: plan},
+		}},
+		{Match: &computetest.ScriptedMatch{ToolCallId: "plan"}, ToolCalls: []*computetest.ScriptedToolCall{
 			{Id: "reply", Name: sidecar.AgentToolSend, Arguments: string(arguments)},
 		}},
 		{Match: &computetest.ScriptedMatch{ToolCallId: "reply"}, Text: []string{"Report sent."}},
@@ -95,7 +102,7 @@ func newAgentsHarness(ctx context.Context, device *sidecart3.T3Device, workspace
 	}
 	sources.Bind(harness)
 	agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{
-		Name: "builder", Model: computetest.ScriptedModelDefaultName, Tools: []string{sidecar.AgentToolSend},
+		Name: "builder", Model: computetest.ScriptedModelDefaultName, Tools: []string{sidecar.AgentToolWorkPlan, sidecar.AgentToolSend},
 	})
 	if err != nil {
 		harness.Close()
