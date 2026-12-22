@@ -206,8 +206,6 @@ func TestE2eUserSafe1Mcp(t *testing.T) {
 		if refused := desk.outside.refusedDials(); len(refused) != 0 {
 			t.Errorf("the desk dialed %q", refused)
 		}
-		if pending := desk.pending(ctx, t); len(pending) != 0 {
-			t.Errorf("%d approvals are left waiting", len(pending))
-		}
+		desk.checkNothingWaits(ctx, t)
 	})
 }

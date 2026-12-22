@@ -22,6 +22,7 @@ import (
 // third signs itself out. The survivor's next EVS wake reaches the FCM cap,
 // and its app can fetch the newer signed report on ordinary reopen.
 func TestE2eUserLife7HostedRetiredPhones(t *testing.T) {
+	reportUserCase(t, "LIFE-7", "default")
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {

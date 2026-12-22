@@ -45,6 +45,7 @@ func TestE2eUserCache4(t *testing.T) {
 	days := &directFixtureClock{}
 	settings := defaultCacheStackSettings()
 	settings.Tee = true
+	settings.OpeningTokens = 3
 	settings.StepTimeout = 8 * time.Minute
 	settings.Device = func(world *cacheStackWorld, device *sidecar.SidecarSettings) {
 		userCacheHarnessSettings(device, world.harnessClock)

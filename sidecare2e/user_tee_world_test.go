@@ -217,6 +217,12 @@ type userTeeWorldArgs struct {
 	GateTime time.Time
 	// Changes the broker's settings before it starts with the seller; nil for the world's.
 	Broker func(*computeservice.ComputeEngineSettings)
+	// Changes what a deployment gives the broker, at each of its starts; nil for the world's.
+	Deps func(*userTeeWorld, *computeservice.ComputeEngineDeps)
+	// Whether the seller waits for its gate: no result is recorded and nothing lists it.
+	Ungated bool
+	// Where the seller's gamma service answers; empty for a seller with none.
+	GammaHost string
 	// What the CPU vendor signs; nil for the fake's defaults.
 	Evidence *computetest.FakeTeeEvidenceSettings
 	// The model of the GPUs its machines name; empty for the fake's own.
@@ -300,7 +306,7 @@ func newUserTeeSeller(t testing.TB, args *userTeeWorldArgs) *userTeeSeller {
 		self.mentor = &mentor
 		served = append(served, &computetest.FakeTeeModel{Model: self.mentor, Instances: args.Mentor})
 	}
-	if self.service, err = self.provider.ServeTee(&computetest.FakeTeeServeArgs{Tee: self.evidence, Cache: self.cache, Models: served, GpuModel: args.GpuModel}); err != nil {
+	if self.service, err = self.provider.ServeTee(&computetest.FakeTeeServeArgs{Tee: self.evidence, Cache: self.cache, Models: served, GpuModel: args.GpuModel, GammaHost: args.GammaHost}); err != nil {
 		t.Fatal(err)
 	}
 	self.net = computetest.NewFakeEvidenceNet(self.evidence, self.provider)
@@ -711,7 +717,9 @@ func newUserTeeWorld(ctx context.Context, t testing.TB, ledger *computeLedgerWor
 		authority: &userTeeAuthority{service: seller.service, models: seller.models(), until: time.Now().UTC().Add(24 * time.Hour).Truncate(time.Millisecond)},
 	}
 	self.publishPolicy(nil)
-	self.listSeller(ctx)
+	if !args.Ungated {
+		self.listSeller(ctx)
+	}
 	account := computemodel.ComputeUsdcAccountRef{Provider: int16(computeservice.ComputeProviderCodeChutes), AccountId: userTeeAccount, UnitId: userTeeUnit}
 	if err := computemodel.ComputeUsdcObserveBalance(self.env, ctx, account, computemodel.ComputeUsdcBalance{Units: 1_000_000_000_000, ReadTime: time.Now().UTC()}, nil); err != nil {
 		t.Fatal(err)
@@ -884,12 +892,12 @@ func (self *userTeeWorld) runBroker(ctx context.Context, listeners *worldBlockLi
 	host := sidecarhost.NewServiceHost(ctx, &sidecarhost.ServiceHostOptions{
 		Blobs: self.clusters(), Clock: self.clock, ServiceTokens: self.t3.ServiceTokens(), Abuse: self.ledger,
 	})
-	engine, err := computeservice.NewComputeEngine(ctx, host, self.settings, &computeservice.ComputeEngineDeps{
+	deps := &computeservice.ComputeEngineDeps{
 		AuthState: computeservice.NewComputeAuthState(cache, self.revocations(), sidecar.RealClock{}),
 		Env:       self.env, RegionLookup: directFixtureRegion{address: self.region},
 		Policy: self.verified.Load,
 		ProviderHttpClient: &http.Client{Transport: userTeeRoundTripper(func(request *http.Request) (*http.Response, error) {
-			if request.URL.Host == self.seller.service.ApiHost() {
+			if host := request.URL.Host; host == self.seller.service.ApiHost() || host == self.seller.service.GammaHost() {
 				return sellerClient.Transport.RoundTrip(request)
 			}
 			return directClient.Transport.RoundTrip(request)
@@ -907,7 +915,11 @@ func (self *userTeeWorld) runBroker(ctx context.Context, listeners *worldBlockLi
 			}
 			return nil, fmt.Errorf("the TEE world has no %s file", name)
 		},
-	})
+	}
+	if self.args.Deps != nil {
+		self.args.Deps(self, deps)
+	}
+	engine, err := computeservice.NewComputeEngine(ctx, host, self.settings, deps)
 	if err != nil {
 		return err
 	}
@@ -1527,9 +1539,19 @@ func (self *userTeeAgent) awaitRefusal(ctx context.Context, after int, code side
 	return turn
 }
 
+// Plants what a person will write or read as a canary of the running close, if there is one: no service may hold it, and
+// her app must have shown it. Plant it before it is sent: the close may scan the frames between devices as they pass. A
+// text under 16 bytes can stand in ciphertext by chance, so it is not planted.
+func plantUserTee(kind string, text string) {
+	if closing := caseCloseRunning.Load(); closing != nil && 16 <= len(text) {
+		closing.Plant(closing.currentCapture(), kind, text)
+	}
+}
+
 // Sends text from the app: the answer is where its events begin.
 func (self *userTeeAgent) send(text string) int {
 	self.person.world.t.Helper()
+	plantUserTee("prompt", text)
 	after := self.person.events.count(self.id)
 	if err := self.person.view.Prompt(self.id, text); err != nil {
 		self.person.world.t.Fatalf("%s prompts %s: %v", self.person.name, self.agent.Name(), err)
@@ -1595,6 +1617,10 @@ func (self *userTeeEvents) OnEvent(line string) {
 	}
 	if closing := caseCloseRunning.Load(); closing != nil {
 		closing.Screens().Showed(self.device, userTeeView, line)
+		// a message is shown as its text, not as the event's JSON has it
+		if message := event.Message(); message != nil {
+			closing.Screens().Showed(self.device, userTeeView, message.Text())
+		}
 	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()

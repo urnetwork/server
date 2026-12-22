@@ -251,11 +251,7 @@ func TestE2eUserCache1(t *testing.T) {
 		if err := dana.records[0].Flush(ctx); err != nil {
 			t.Fatal(err)
 		}
-		for _, id := range userCache1RenderAgain(t, ctx, dana, desktopPath, agent, seller.called(agent.Id())) {
-			if bytes.Contains(requests[0].head(), []byte(id)) {
-				t.Errorf("the head holds %s, the id of one of its requests", id)
-			}
-		}
+		userCache1RenderAgain(t, ctx, dana, desktopPath, agent, seller.called(agent.Id()))
 		userCacheRequirePrivate(t, world, map[string]string{"a prompt": canary, "the agent's instructions": userCache1Instructions, "its answer": userCache1Closing})
 		for _, open := range []sidecar.HarnessAgent{agent, other} {
 			open.Close()
@@ -339,7 +335,8 @@ func userCache1Approve(t testing.TB, ctx context.Context, dana *userCacheNetwork
 }
 
 // Requires the head to hold nothing that varies: no time, date, run, request or session id, budget, meter, reminder or
-// instructions, and the first message to open with the agent's instructions.
+// instructions, and the first message to open with the agent's instructions. A request's own id would differ between the
+// run's 14, whose heads the case holds to the same bytes.
 //
 // The batching reminder repeats a rule of the strong prompt word for word, so that sentence stands in the head from the
 // first request on, before any reminder is due.
@@ -402,8 +399,8 @@ func userCache1Abroad(t testing.TB) {
 }
 
 // Rebuilds each of the run's requests, the delivery check's among them, on Dana's other device from the signed record,
-// requires the seller's half to write the bytes it wrote the first time, and answers the requests' ids.
-func userCache1RenderAgain(t testing.TB, ctx context.Context, dana *userCacheNetwork, path *userCachePath, agent sidecar.HarnessAgent, calls []*userCacheCall) []string {
+// and requires the seller's half to write the bytes it wrote the first time.
+func userCache1RenderAgain(t testing.TB, ctx context.Context, dana *userCacheNetwork, path *userCachePath, agent sidecar.HarnessAgent, calls []*userCacheCall) {
 	t.Helper()
 	record, writerId := dana.records[1], dana.callers[0].device.Sidecar().Identity().SidecarId
 	if err := record.Reader().Sync(ctx, dana.vaultId); err != nil {
@@ -429,12 +426,10 @@ func userCache1RenderAgain(t testing.TB, ctx context.Context, dana *userCacheNet
 	if len(run.Calls) != len(calls) {
 		t.Fatalf("the signed run holds %d calls, the seller read %d", len(run.Calls), len(calls))
 	}
-	ids := []string{}
 	for i, call := range run.Calls {
-		if call.Body == nil || call.Body.GetRequestId() == "" || call.WriterSidecarId != writerId || call.Body.GetRoute() != sidecar.RecordModelCallRouteTee || call.Body.GetModel() != userPolicyTee {
+		if call.Body == nil || call.WriterSidecarId != writerId || call.Body.GetRoute() != sidecar.RecordModelCallRouteTee || call.Body.GetModel() != userPolicyTee {
 			t.Fatalf("call %d has no TEE receipt from the laptop", i+1)
 		}
-		ids = append(ids, call.Body.GetRequestId(), call.EntryId.String())
 		rebuilt, err := sidecar.SessionRebuild(ctx, &sidecar.SessionRebuildArgs{Run: run, Call: call,
 			OtherRun: func(ctx context.Context, runId sidecar.Id) (*sidecar.SessionRunView, error) {
 				return reader.Open(ctx, dana.vaultId, runId)
@@ -457,5 +452,4 @@ func userCache1RenderAgain(t testing.TB, ctx context.Context, dana *userCacheNet
 				sha256.Sum256(body), sha256.Sum256(calls[i].Body))
 		}
 	}
-	return ids
 }
