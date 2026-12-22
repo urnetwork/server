@@ -22,9 +22,9 @@ import (
 )
 
 // MERGE-10: Dana's network keeps its publishes where the issuer reads them, so no address her visitors are sent with
-// says otherwise what they pay; Sam's and Bea's Community networks keep their logs at home, and their fronts say it. The issuer then
-// changes the key it signs a visitor's consent with, and every consent goes on binding as long as its key is listed
-// and it has not run out, and nothing else the issuer signs ever binds.
+// says otherwise what they pay; Sam's and Bea's Community networks keep their logs at home, and their fronts say it.
+// The issuer then changes the key it signs a visitor's consent with, and every consent goes on binding as long as its
+// key is listed and it has not run out, and nothing else the issuer signs ever binds.
 func TestE2eUserMerge10(t *testing.T) {
 	runMergeTls(t, "MERGE-10", 3, nil, func(ctx context.Context, t testing.TB, world *mergeTlsWorld) {
 		dana := world.owner(ctx, t, "dana",
@@ -130,8 +130,8 @@ func merge10Stored(ctx context.Context, t testing.TB, world *mergeTlsWorld, tips
 	}
 }
 
-// Publishes host from a Community network of name's, as they let their desktop from their phone, and answers the site with
-// its owner's account. Community publishes one name, and none without such a yes.
+// Publishes host from a Community network of name's, as they let their desktop from their phone, and answers the site
+// with its owner's account. Community publishes one name, and none without such a yes.
 func merge10CommunitySite(ctx context.Context, t testing.TB, world *mergeTlsWorld, name string, publish *sidecar.TlsPublishSettings) (*mergeTlsSite, *mergeTlsVisitor) {
 	t.Helper()
 	settings := world.T3().Settings()

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sdk"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
@@ -91,6 +92,8 @@ type userTierTransferFront struct {
 	// What crossed of the upload that was cut.
 	cutByteCount int64
 	left         map[server.Id]*userTierTransferLeft
+	// The request bytes that crossed and evs did not count, as the network last settled.
+	unread map[server.Id]int64
 }
 
 // The requests a device left before their end: the most the two sides' bodies may differ by for them, and how many got
@@ -108,7 +111,7 @@ func newUserTierTransferFront(t testing.TB, world *World) *userTierTransferFront
 	front := &userTierTransferFront{
 		t: t, lb: &worldLb{block: block}, networks: map[server.Id]*userTierTransferCount{}, requests: map[server.Id]int{},
 		open: map[server.Id]int{}, segments: map[string]int64{}, forbid: map[string][]byte{},
-		left: map[server.Id]*userTierTransferLeft{},
+		left: map[server.Id]*userTierTransferLeft{}, unread: map[server.Id]int64{},
 	}
 	api := world.T3().Api()
 	if err := api.ServeService(block.service, nil); err != nil {
@@ -370,6 +373,9 @@ func (self *userTierTransferFront) settled(ctx context.Context, meter *userTierT
 		unread, unseen := front.requestBody-metered.requestBody, metered.responseBody-front.responseBody
 		if quiet && requests-left.unanswered <= meteredRequests && meteredRequests <= requests &&
 			0 <= unread && unread <= left.requestByteCount && 0 <= unseen && unseen <= left.responseByteCount {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			self.unread[networkId] = unread
 			return metered
 		}
 		select {
@@ -379,6 +385,14 @@ func (self *userTierTransferFront) settled(ctx context.Context, meter *userTierT
 				front, requests, metered, meteredRequests, left)
 		}
 	}
+}
+
+// The bytes of the network's requests that crossed the front and evs had not counted when settled last returned: of
+// uploads whose connection dropped with their end still on its way.
+func (self *userTierTransferFront) unreadOf(networkId server.Id) int64 {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.unread[networkId]
 }
 
 // What the network's requests that a device left may make the two sides differ by.
@@ -464,19 +478,20 @@ type userTierTeamFile struct {
 	repoId sidecar.Id
 	path   string
 	body   []byte
-	member *sidecart3.T3Device
+	// the member's
+	phone *userSdkPhone
 }
 
-// The Owner invites a member, whose laptop joins, and shares a repo holding one file with them.
-func newUserTierTeamFile(ctx context.Context, t testing.TB, world *World, team *WorldTeam, byteCount int) *userTierTeamFile {
+// The Owner invites a member, whose laptop joins and admits their phone, and shares a repo holding one file with them.
+func newUserTierTeamFile(ctx context.Context, t testing.TB, world *userTierStorageWorld, team *WorldTeam, byteCount int) *userTierTeamFile {
 	t.Helper()
 	owner := team.Owner.Devices()[0]
-	member, laptop := addUserTeam5Member(ctx, t, world, team, owner, "cleo")
+	member, laptop := addUserTeam5Member(ctx, t, world.World, team, owner, "cleo")
 	repo, err := team.CreateRepo(ctx, owner, protocol.RepoKind_REPO_KIND_GENERAL)
 	if err != nil {
 		t.Fatalf("create the team's repo: %v", err)
 	}
-	file := &userTierTeamFile{repoId: repo.RepoId(), path: "reports/quarter.bin", body: make([]byte, byteCount), member: laptop}
+	file := &userTierTeamFile{repoId: repo.RepoId(), path: "reports/quarter.bin", body: make([]byte, byteCount)}
 	if _, err := rand.NewChaCha8([32]byte{21, 0xff}).Read(file.body); err != nil {
 		t.Fatal(err)
 	}
@@ -489,6 +504,19 @@ func newUserTierTeamFile(ctx context.Context, t testing.TB, world *World, team *
 	if _, err := worldKeysAwaitGeneration(ctx, laptop, file.repoId, 1, defaultWorldKeysSettings()); err != nil {
 		t.Fatalf("the member's laptop receives the repo's key: %v", err)
 	}
+	file.phone = openUserSdkPhoneWithRoot(ctx, t, world.space, strings.TrimPrefix(member.Root, "Bearer "), sdk.SidecarComponentEvs)
+	received := false
+	defer func() {
+		if !received {
+			file.phone.close(t)
+		}
+	}()
+	userFindAdmitPhone(ctx, t, laptop, file.phone.app)
+	userStoreCatchUp(ctx, t, file.phone)
+	awaitPassiveVaultT3(t, ctx, "the team repo's key on the member's phone", func(context.Context) (bool, error) {
+		return file.phone.app.Core().GkmHeldKey(file.repoId, 1) != nil, nil
+	})
+	received = true
 	return file
 }
 

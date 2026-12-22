@@ -82,9 +82,22 @@ const open8Person = 4
 // Fails unless the change goes from one text to the other, as the record holds them, with the later one in its blob.
 func (self *open8Change) check(t testing.TB, before, after string, redacted bool) {
 	t.Helper()
-	from, to := sha256.Sum256([]byte(before)), sha256.Sum256([]byte(after))
-	if !bytes.Equal(self.path.GetBeforeSha256(), from[:]) || !bytes.Equal(self.path.GetAfterSha256(), to[:]) {
-		t.Errorf("the person's change goes from %x to %x, want %x to %x", self.path.GetBeforeSha256(), self.path.GetAfterSha256(), from, to)
+	from := sha256.Sum256([]byte(before))
+	self.checkFrom(t, from[:], after, redacted)
+}
+
+// The same for a save that made the file, which has nothing before it.
+func (self *open8Change) checkCreated(t testing.TB, after string) {
+	t.Helper()
+	self.checkFrom(t, nil, after, false)
+}
+
+// Fails unless the change goes from the hash before to the text after, held whole in its blob.
+func (self *open8Change) checkFrom(t testing.TB, before []byte, after string, redacted bool) {
+	t.Helper()
+	to := sha256.Sum256([]byte(after))
+	if !bytes.Equal(self.path.GetBeforeSha256(), before) || !bytes.Equal(self.path.GetAfterSha256(), to[:]) {
+		t.Errorf("the person's change goes from %x to %x, want %x to %x", self.path.GetBeforeSha256(), self.path.GetAfterSha256(), before, to)
 	}
 	if self.blob == nil || string(self.blob.GetContent()) != after || !bytes.Equal(self.blob.GetSha256(), to[:]) || self.blob.GetRedacted() != redacted {
 		t.Errorf("the person's change names the blob %+v, want %q", self.blob, after)
@@ -167,4 +180,90 @@ func open8Told(request *sidecar.InferRequest) []string {
 func open8Notice(path string, version uint64, counts, after string) *regexp.Regexp {
 	return regexp.MustCompile(`^` + regexp.QuoteMeta(open8Line+path+" at ") + `\d\d:\d\d` +
 		regexp.QuoteMeta(" (version "+strconv.FormatUint(version, 10)+"): "+counts+" lines. Don't undo it unless they ask.\n"+after) + `$`)
+}
+
+// The line about a save of a file on a disk, which has no version, with the one line OPEN-7 types into it.
+var open7DiskNotice = regexp.MustCompile(`^` + regexp.QuoteMeta(open8Line+open6Path+" at ") + `\d\d:\d\d` + regexp.QuoteMeta(": +1 −0 lines. Don't undo it unless they ask.\n+Paint comes last.\n") + `$`)
+
+// open7History is what a file owes at the end of a case: each of its versions, with its text and who wrote it.
+type open7History struct {
+	first uint64
+	texts []string
+	// "you" for Dana in her editor, the agent's name, or "" for a write outside both
+	writers []string
+}
+
+// Adds the next version.
+func (self *open7History) add(version uint64, writer, text string) {
+	if len(self.texts) == 0 {
+		self.first = version
+	}
+	self.texts, self.writers = append(self.texts, text), append(self.writers, writer)
+}
+
+// The newest version's number.
+func (self *open7History) version() uint64 { return self.first + uint64(len(self.texts)) - 1 }
+
+// The newest version's text.
+func (self *open7History) text() string { return self.texts[len(self.texts)-1] }
+
+// Fails unless a save answered with the newest version, in state.
+func (self *open7History) wantSaved(t testing.TB, saved *sidecar.FileEditorResult, state string) {
+	t.Helper()
+	if saved.State != state || saved.VersionNumber != self.version() || saved.Text != self.text() {
+		t.Errorf("the save answered %+v, want version %d %s with %q", saved, self.version(), state, self.text())
+	}
+}
+
+// Fails unless the repo serves every version with its own text and its own writer, and the record holds each of Dana's
+// saves as hers.
+func (self *open7History) check(ctx context.Context, t testing.TB, stack *userParStack, notes *open6Notes) {
+	t.Helper()
+	saves := []int{}
+	for i, text := range self.texts {
+		version := self.first + uint64(i)
+		var data bytes.Buffer
+		info, err := notes.repo.ReadVersion(ctx, &sidecar.EvsReadArgs{Path: open6Path, Version: version, Provenance: true}, &data)
+		if err != nil || info.Version != version || data.String() != text {
+			t.Errorf("version %d of %s reads %q, want %q: %v", version, open6Path, data.String(), text, err)
+			continue
+		}
+		byAgent := info.Provenance != nil && info.Provenance.AgentId != nil
+		if byAgent != (self.writers[i] == open7Agent) {
+			t.Errorf("version %d of %s was written by %+v, want %q", version, open6Path, info.Provenance, self.writers[i])
+		}
+		if self.writers[i] == "you" {
+			saves = append(saves, i)
+		}
+	}
+	changes := stack.personChanges(ctx, t, open6Path, len(saves))
+	for i, at := range saves[:min(len(saves), len(changes))] {
+		changes[i].check(t, self.texts[at-1], self.texts[at], false)
+	}
+}
+
+// Has the agent write the notes over the version that stands, in a run of its own.
+func (self *userParStack) agentWrite(ctx context.Context, t testing.TB, notes *open6Notes, agent sidecar.HarnessAgent, base uint64, text string) {
+	t.Helper()
+	callId := "write-" + strconv.FormatUint(base, 10)
+	prompt := "Bring the notes up from version " + strconv.FormatUint(base, 10) + "."
+	self.model.onWork(t, "plan-"+callId, prompt, userParCalls("", userParEvsWrite(callId, notes.repo.RepoId(), open6Path, text, base)))
+	self.model.onResult(callId, func(string) *computetest.ScriptedTurn { return userParText("The notes are written.") })
+	self.prompt(ctx, t, agent, prompt)
+	userProgramIdle(ctx, t, agent)
+	notes.want(ctx, t, "after "+agent.Name()+"'s write", open6Path, base+1, text)
+}
+
+// The text with what stands before ending on its line replaced.
+func open7Line(t testing.TB, text, ending, start string) string {
+	t.Helper()
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		if strings.HasSuffix(line, ending) {
+			lines[i] = start + ending
+			return strings.Join(lines, "\n")
+		}
+	}
+	t.Fatalf("no line of %q ends in %q", text, ending)
+	return ""
 }
