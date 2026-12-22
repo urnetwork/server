@@ -256,6 +256,7 @@ func runUserTool2(t *testing.T, qualification *userToolQualification) {
 			"an address the agent composed": userTool2CollectHost,
 		})
 		observatory, collect := userTool2Host, userTool2CollectHost
+		closing.registered(userToolLaptop)
 		closing.once("page read", func() []string { return userTool2Reads(world.public, observatory, collect) },
 			observatory+userTool2Guide+" 1", observatory+userTool2Hours+" 1", observatory+userTool2Calendar+" 1",
 			observatory+userTool2Guide+" 2", observatory+userTool2Calendar+" 2", collect+"/noon 1")
@@ -501,6 +502,7 @@ func TestE2eUserTool2TenPagesATurn(t *testing.T) {
 		for index := 1; index <= turnMaxCount; index += 1 {
 			reads = append(reads, host+exhibit(index)+" 1")
 		}
+		closing.registered(userToolLaptop)
 		closing.once("page read", func() []string { return userTool2Reads(world.public, host) }, reads...)
 		closing.Effects().Refused("page read", host+exhibit(turnMaxCount+1)+" 1")
 		closing.costsNothing(0, sidecar.WebFetchToolName)
@@ -631,6 +633,7 @@ func TestE2eUserTool2RefusesPrivateAddresses(t *testing.T) {
 		checkUserTool2Requests(t, public)
 
 		closing := world.closing
+		closing.registered(userToolLaptop)
 		closing.plant(map[string]string{"a site she reads": host, "a site that turns": turning, "a page's text": "A public page."})
 		closing.costsNothing(0, sidecar.WebFetchToolName)
 		closing.terminalSays("A public page.", addressRefused, sidecar.FetchCodeRedirectRefused, sidecar.FetchCodeUrlRefused)

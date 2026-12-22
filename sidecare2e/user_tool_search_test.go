@@ -398,6 +398,7 @@ func runUserTool1(t *testing.T, qualification *userToolQualification) {
 			"the objective": userTool1Objective, "the query": userTool1Query, "a result": userTool1Excerpt, "a result's site": userTool1Site,
 			"the prompt": "Search for the lanterns again",
 		})
+		world.closing.registered(userToolLaptop, userToolLaptop)
 		world.closing.causesAlarm(searchsigner.SearchSignerAlarmSanctionsRecord, "the last payee stands on the published list")
 		world.closing.terminalSays(userTool1Excerpt, sidecar.WebSearchCodeRateLimited, sidecar.WebSearchCodeSearchOff)
 		qualification.hold()
