@@ -153,3 +153,7 @@ TestE2eUserNotice9	host-table	store5
 TestE2eUserScrub15	host-table	store5
 TestE2eUserHome5	host-table	store5
 TestE2eUserHome6	host-table	store5
+TestE2eUserBw9	host-table	store5
+TestE2eUserBw10	host-table	store5
+TestE2eUserBw11	host-table	store5
+TestE2eUserBw12	host-table	store5
