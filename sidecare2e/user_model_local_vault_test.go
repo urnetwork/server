@@ -4,32 +4,35 @@ package sidecare2e
 
 import (
 	"context"
-	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// MODEL-1 with the network gone. A run starts only under a vault claim the
-// phone has just verified, and every answer waits for its delivery review
-// (QD-1759, QD-2094). An unreachable vault answers neither, so the turn ends at
-// once and says why. It loads nothing, sends nothing and charges nothing, and
-// the same chat answers when the vault is back.
+// MODEL-1 with the vault and the models' host out of reach. A turn never waits for the store (R-HARN-13,
+// D-PAR-10), so Sam's open chat reads his note with its tool and answers
+// offline, from the model on his phone and his settings as last read. Its calls
+// wait on the phone and reach his vault, sealed and whole, once it is back. A
+// new chat needs its claim in the vault first (QD-1759, QD-2094), so none
+// starts offline, and the app says so.
 func TestE2eUserModel1ExistingVaultOffline(t *testing.T) {
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 		defer cancel()
 		world, space := newUserSdkWorld(t)
 		defer world.Close()
 		defer space.Close()
+		privacy := sidecartest.NewPrivacyCapture()
 		mirror := newUserModelMirror(ctx, t, world)
-		gateUserModelStorage(t, world, mirror, sidecartest.NewPrivacyCapture())
+		gateUserModelStorage(t, world, mirror, privacy)
 		network, err := world.AddNetwork(ctx, "sam-local-existing-vault", 1, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -45,23 +48,12 @@ func TestE2eUserModel1ExistingVaultOffline(t *testing.T) {
 		if err := phone.Core().ConfigFollower().Client().CatchUp(ctx); err != nil {
 			t.Fatal(err)
 		}
-		modelConfig, err := phone.Core().MemberHarnessConfig()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if read, err := modelConfig.Read(ctx); err != nil || read == nil || read.Source != sidecar.MemberHarnessConfigSourceMissing || read.VaultId != vaultId {
-			t.Fatalf("the phone did not read its existing vault's default policy: %+v, %v", read, err)
-		}
 
-		const prompt = "Can you chat offline?"
-		const answer = "I can now that the vault is back."
-		host := &userInterruptedEngine{userLocalModelHost: &userLocalModelHost{index: mirror.index, memory: 8 * 1024 * 1024 * 1024}}
-		host.reply = func(call int32, request *sidecar.InferRequest, emit func(*sidecar.InferEvent)) error {
-			if call != 1 || !userBot8HasText(request, sidecar.InferRoleUser, prompt) {
-				return errors.New("the engine received an unscripted call")
-			}
-			emit(&sidecar.InferEvent{Kind: sidecar.InferEventText, Text: answer})
-			return nil
+		host := &userLocalModelHost{
+			index: mirror.index, memory: 8 * 1024 * 1024 * 1024,
+			prompt: "Read my workspace note offline " + privacy.CanaryText("offline prompt"),
+			note:   "Private workspace notes " + privacy.CanaryText("offline tool result"),
+			second: "Can you still answer this? " + privacy.CanaryText("prompt after the outage"),
 		}
 		phone.SetLocalInferenceHost(host)
 		available := mirror.index.ChunkCount()
@@ -70,57 +62,104 @@ func TestE2eUserModel1ExistingVaultOffline(t *testing.T) {
 			t.Fatal("the SDK did not install the verified local model")
 		}
 		userModelRecommendation(t, phone, sidecar.InferPullFileWhole, mirror.index.ByteCount())
-		chat := openUserModelPhoneChat(ctx, t, phone, "sam-existing-vault", userLocalModel)
-		defer func() {
-			if err := chat.view.Close(chat.agent); err != nil {
-				t.Errorf("close the local Harness agent: %v", err)
-			}
-		}()
 
-		mirror.offline.Store(true)
-		defer mirror.offline.Store(false)
-		offlineCtx, stop := context.WithTimeout(ctx, 30*time.Second)
-		defer stop()
-		before := mirror.offlineStorageRequests.Load()
-		if read, err := phone.Core().ModelsKey(offlineCtx); read != nil ||
-			!sidecar.IsEvsRefusal(err, protocol.EvsRefusalCode_EVS_REFUSAL_UNAVAILABLE) || mirror.offlineStorageRequests.Load() <= before {
-			t.Fatalf("the phone's offline policy read did not reach the gated vault: %+v, %v", read, err)
-		} else {
-			t.Logf("the installed model's policy could not reach the vault: %v", err)
-		}
-		router, err := phone.Core().InferRouter()
+		workspace := t.TempDir()
+		view, err := phone.NewHarness(fmt.Sprintf(`{"workspace_directory":%q,"mobile":true}`, workspace))
 		if err != nil {
 			t.Fatal(err)
 		}
-		var refusal *sidecar.InferError
-		err = router.Check(offlineCtx, &sidecar.InferRequest{Model: userLocalModel})
-		if !errors.As(err, &refusal) || refusal.Code != sidecar.InferErrorModelRefused ||
-			refusal.Reason != string(sidecar.ComputeModelRuleAllow) || refusal.Model != userLocalModel {
-			t.Fatalf("the route did not refuse this model's unreadable allow policy: %v", err)
+		spec := func(name string) string {
+			return fmt.Sprintf(`{"name":%q,"model":%q,"tools":["read"]}`, name, userLocalModel)
 		}
-		if err := chat.view.Prompt(chat.agent, prompt); err != nil {
+		agentId, err := view.NewAgent(spec("sam-existing-vault"))
+		if err != nil {
 			t.Fatal(err)
 		}
-		settled := chat.await(offlineCtx, t, sidecar.HarnessEventAgentSettled)
-		if settled.StopReason != sidecar.HarnessStopCheckFailed || !strings.Contains(settled.ErrorMessage, "the delivery reviewer is unavailable") {
-			t.Fatalf("the offline turn did not say why it stopped: %s", settled.line)
+		entries, err := os.ReadDir(workspace)
+		if err != nil || len(entries) != 1 || !entries[0].IsDir() {
+			t.Fatalf("the app did not create one private workspace: %v", err)
 		}
-		if host.loads.Load() != 0 || host.calls.Load() != 0 || mirror.inferenceRequests.Load() != 0 {
-			t.Fatalf("the refused turn made %d model loads, %d engine calls and %d remote requests", host.loads.Load(), host.calls.Load(), mirror.inferenceRequests.Load())
+		if err := os.WriteFile(filepath.Join(workspace, entries[0].Name(), "note.txt"), []byte(host.note), 0600); err != nil {
+			t.Fatal(err)
+		}
+		harness, err := phone.Core().Harness()
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := sidecar.ParseId(agentId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		agent, ok := harness.Agent(id)
+		if !ok {
+			t.Fatal("the SDK did not open its core run")
+		}
+		runId := agent.Run().Id()
+		events := make(chan string, 128)
+		listener := view.AddListener(userModelHarnessListener(func(event string) {
+			select {
+			case events <- event:
+			case <-ctx.Done():
+			}
+		}))
+		defer listener.Close()
+		turn := func(prompt string, text string, tool bool) {
+			t.Helper()
+			if err := view.Prompt(agentId, prompt); err != nil {
+				t.Fatal(err)
+			}
+			turnCtx, stop := context.WithTimeout(ctx, 30*time.Second)
+			defer stop()
+			awaitUserModelTurn(turnCtx, t, events, text, host, tool)
+			// The app reports the answer before the run's own journal is written.
+			if err := agent.WaitForIdle(ctx); err != nil {
+				t.Fatal(err)
+			}
 		}
 
+		mirror.offline.Store(true)
+		defer mirror.offline.Store(false)
+		turn(host.prompt, "I read the workspace note.", true)
+		if host.loads.Load() != 1 || host.calls.Load() != 2 || mirror.offlineStorageRequests.Load() == 0 {
+			t.Fatalf("the offline turn made %d model loads and %d engine calls, and %d reads met the outage",
+				host.loads.Load(), host.calls.Load(), mirror.offlineStorageRequests.Load())
+		}
+		t.Log("the open chat read its note and answered with the phone offline")
+
 		mirror.offline.Store(false)
-		if err := chat.view.Prompt(chat.agent, prompt); err != nil {
-			t.Fatal(err)
-		}
-		for !strings.Contains(chat.await(ctx, t, sidecar.HarnessEventMessageEnd).line, answer) {
-		}
-		if settled := chat.await(ctx, t, sidecar.HarnessEventAgentSettled); settled.StopReason != sidecar.HarnessStopEnded {
-			t.Fatalf("the chat after the vault came back: %s", settled.line)
-		}
-		if host.loads.Load() != 1 || host.calls.Load() != 1 || mirror.inferenceRequests.Load() != 0 {
-			t.Fatalf("the phone back online made %d model loads, %d engine calls and %d remote requests", host.loads.Load(), host.calls.Load(), mirror.inferenceRequests.Load())
+		turn(host.second, "I can still answer.", false)
+		if host.loads.Load() != 1 || host.calls.Load() != 3 || mirror.inferenceRequests.Load() != 0 {
+			t.Fatalf("the chat made %d model loads, %d engine calls and %d remote requests", host.loads.Load(), host.calls.Load(), mirror.inferenceRequests.Load())
 		}
 		checkUserModelSpend(t, phone)
+		runs, err := phone.Core().Runs()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved, err := runs.Get(runId); err != nil || saved == nil || len(saved.Gaps) != 0 {
+			t.Fatalf("the chat's record on the phone: %+v, %v", saved, err)
+		}
+		record, err := phone.Core().Record()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := record.Flush(ctx); err != nil {
+			t.Fatalf("land the offline turn in the member's vault: %v", err)
+		}
+		verifyUserModelVault(ctx, t, world, network, vaultId, runId, phone.Core().Identity().SidecarId, host, nil)
+
+		if err := view.Close(agentId); err != nil {
+			t.Fatalf("close the local Harness agent: %v", err)
+		}
+		mirror.offline.Store(true)
+		if _, err := view.NewAgent(spec("sam-new-offline")); err == nil || !strings.Contains(err.Error(), sidecar.ErrSessionClaimUnavailable.Error()) {
+			t.Fatalf("a new chat offline, whose claim the vault can't hold yet: %v", err)
+		}
+		if host.calls.Load() != 3 || mirror.inferenceRequests.Load() != 0 {
+			t.Fatalf("the refused chat made an engine call or a remote request: %d, %d", host.calls.Load(), mirror.inferenceRequests.Load())
+		}
+		for _, finding := range privacy.Scan() {
+			t.Errorf("a service exposed %s as %s in %s", finding.Needle, finding.Form, finding.Class)
+		}
 	})
 }

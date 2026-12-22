@@ -108,13 +108,13 @@ func runUserTierNeeded(t *testing.T) {
 		if calls := len(world.broker.provider.Calls()); calls != 0 {
 			t.Fatalf("an agent past its budget made %d provider calls", calls)
 		}
-		// her own command shows what ran out: the agent's day, not her credit
+		// her own command shows what ran out: the agent's day, not her credit, by the name she gave it
 		terminal := newUserPay2Cli(t, ctx, executable, mac.core)
 		listed, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, "compute", "budget"))
 		if err != nil {
 			t.Fatalf("ur compute budget: %v\n%s", err, listed)
 		}
-		if row := agent.agentId + "  $5.00 a day, $0.10 left"; !strings.Contains(string(listed), row) {
+		if row := "  $5.00 a day, $0.10 left  dana-researcher"; !strings.Contains(string(listed), row) {
 			t.Fatalf("ur compute budget printed\n%s\nwant %q", listed, row)
 		}
 		world.checkpoint(ctx, userTierNeededBudget, dana)
@@ -339,54 +339,38 @@ func requireNoPlanText(t testing.TB, reader, text string) {
 
 // A harness that reaches the model through ur's gateway.
 type userTierGateway struct {
-	cli    *userGatewayCli
-	script string
-	count  int
+	cli   *userGatewayCli
+	count int
 }
-
-// Sends one Responses request as Codex does, with the key and address its environment holds, and prints the answer.
-const userTierGatewayScript = `import json, os, sys, urllib.error, urllib.request
-model, prompt = sys.argv[1], sys.argv[2]
-body = {"model": model, "store": False, "stream": True, "input": [
-    {"type": "message", "role": "user", "content": [{"type": "input_text", "text": prompt}]}]}
-call = urllib.request.Request(os.environ["UR_GATEWAY_BASE_URL"].removesuffix("/v1") + "/v1/responses",
-    data=json.dumps(body).encode(), method="POST", headers={
-        "Authorization": "Bearer " + os.environ["UR_GATEWAY_KEY"], "Content-Type": "application/json",
-        "Accept": "text/event-stream", "Session-Id": sys.argv[3]})
-try:
-    answer = urllib.request.urlopen(call, timeout=60)
-    status, text = answer.status, answer.read()
-except urllib.error.HTTPError as refused:
-    status, text = refused.code, refused.read()
-json.dump({"status": status, "body": text.decode()}, sys.stdout)
-`
 
 func (self *userTierSheets) openGateway(ctx context.Context, executable string, device *userTierDevice) *userTierGateway {
 	t := self.t
 	t.Helper()
 	cli := newUserGatewayCli(t, ctx, executable, device.core, device.caller.Router)
-	script := filepath.Join(cli.home, "harness.py")
-	if err := os.WriteFile(script, []byte(userTierGatewayScript), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return &userTierGateway{cli: cli, script: script}
+	return &userTierGateway{cli: cli}
 }
 
-// One prompt under ur gateway run: the status and the whole body the harness was given.
+// One prompt under ur gateway run, sent as Codex sends its Responses requests: the status and the whole body the
+// harness was given.
 func (self *userTierGateway) ask(ctx context.Context, t testing.TB, model, prompt string) (int, string) {
 	t.Helper()
 	self.count += 1
-	cmd := self.cli.command(ctx, self.cli.executable, "gateway", "run", "codex", "--", "/usr/bin/env", "python3", self.script,
-		model, prompt, fmt.Sprintf("dana-gateway-%d", self.count))
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	output, err := cmd.Output()
-	var answer struct {
-		Status int    `json:"status"`
-		Body   string `json:"body"`
+	request, err := json.Marshal(map[string]any{
+		"path": "/v1/responses",
+		"headers": map[string]string{
+			"Content-Type": "application/json", "Accept": "text/event-stream", "Session-Id": fmt.Sprintf("dana-gateway-%d", self.count),
+		},
+		"body": map[string]any{"model": model, "store": false, "stream": true, "input": []any{
+			map[string]any{"type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": prompt}}},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err != nil || json.Unmarshal(output, &answer) != nil {
-		t.Fatalf("ur gateway run codex: %v\n%s\n%s", err, output, stderr.String())
+	path := filepath.Join(self.cli.home, fmt.Sprintf("request-%d.json", self.count))
+	if err := os.WriteFile(path, request, 0o600); err != nil {
+		t.Fatal(err)
 	}
+	answer := self.cli.runTier14Harness(t, ctx, "codex", path)
 	return answer.Status, answer.Body
 }

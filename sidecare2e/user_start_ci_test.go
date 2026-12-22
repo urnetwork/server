@@ -271,7 +271,7 @@ func runUserStart3TaggedRunner(t *testing.T, oauthRun bool, qualification *userS
 		})
 		closing.Screens().Says("Ana's laptop", "build result", result)
 		closing.Screens().Showed("runner", "key in the environment", envOutput)
-		closing.Screens().SaysError("runner", "key in the environment", "environment", "--token-file")
+		closing.Screens().SaysError("runner", "key in the environment", "an auth key is in the environment", "takes a key from a file")
 		closing.Effects().Refused("lease", "spent key")
 		closing.Effects().Read("lease", func(ctx context.Context) ([]string, error) {
 			active, err := worldNetworkActiveClientIds(ctx, team.NetworkId)
@@ -289,7 +289,7 @@ func runUserStart3TaggedRunner(t *testing.T, oauthRun bool, qualification *userS
 		closing.expect(&caseNetwork{
 			network: team.T3Network, client: owner.Follower().Client(), deviceNames: names, files: files,
 			statements: slices.Concat([]string{
-				"repo_create by Ana's laptop", "repo_create by Ana's laptop", "repo_grant by Ana's laptop",
+				"repo_create(directory) by Ana's laptop", "repo_create by Ana's laptop", "repo_create by Ana's laptop", "repo_grant by Ana's laptop",
 			}, slices.Repeat([]string{"sidecar_admit by Ana's laptop"}, len(names)-1)),
 		})
 		closing.finish(ctx, t)

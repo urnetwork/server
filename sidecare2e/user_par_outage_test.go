@@ -12,8 +12,10 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
+	"os/exec"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,6 +41,8 @@ const (
 	par15CalendarHost   = computetest.FakeCalendarCaldavHost
 	par15Enclave        = "build1"
 	par15NotesPath      = "suppliers.md"
+	par15OrdersPath     = "last-order.md"
+	par15OrdersCommit   = "Keep the last order"
 	par15Password       = "synthetic-par-15-app-password"
 	par15Prompt         = "Compare the two suppliers for the spring order. Read our notes, look up the prices, and check the delivery dates in my calendar."
 	par15NotesFact      = "Northfield asks 40 for a crate."
@@ -277,6 +281,8 @@ func (self *par15Outside) sign(t testing.TB, world *directComputeWorld, version 
 	policy := world.fakePolicy.NewPolicy(version)
 	policy.Direct.Providers = []*sidecar.ComputePolicyDirect{world.provider.PolicyDirect()}
 	policy.Search, policy.Services = self.line, self.services
+	// a run that used her Google connection goes on only with a model listed for such data (§25.10)
+	policy.Direct.LimitedUse = []string{strings.TrimSuffix(userPolicyTee, "-off")}
 	for _, id := range moved {
 		disclosure := policy.Disclosure(id)
 		if disclosure == nil || len(disclosure.Locales) == 0 {
@@ -435,6 +441,25 @@ func (self *par15Laptop) note(t testing.TB, ctx context.Context, text string) {
 	}
 }
 
+// Shares a git repo that Dana's other device pushed with stock git, and gives its address on the laptop.
+func (self *par15Laptop) orders(t testing.TB, ctx context.Context, world *directComputeWorld, git *userStoreGitDevice, text string) string {
+	t.Helper()
+	repoId, err := self.network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitWorldRepoKeys(t, ctx, world.World, self.network, repoId)
+	git.run("clone", "--quiet", "ur://"+git.label+"/id:"+repoId.String(), git.cloneDir)
+	git.mount(repoId, "Dana")
+	git.commit(par15OrdersPath, text, par15OrdersCommit)
+	git.git("push", "origin", "HEAD:refs/heads/main")
+	remote := self.core.EvsRepoRemotes(self.core.EvsClient(), map[sidecar.Id]protocol.RepoKind{repoId: protocol.RepoKind_REPO_KIND_GENERAL})[repoId].Url
+	if remote == "" {
+		t.Fatal("the shared git repo has no address")
+	}
+	return remote
+}
+
 // Signs in to Google as Dana does, then takes its API away.
 func (self *par15Laptop) connectGoogle(t testing.TB, ctx context.Context, outside *par15Outside) {
 	t.Helper()
@@ -561,7 +586,11 @@ func par15Holds(t testing.TB, results map[string]*par15Result, want map[string]p
 // tools it was built with work on a laptop that has none of them installed.
 func runPar15Attended(t *testing.T, stock *parDeskStock) {
 	t.Helper()
-	executable := parDeskExecutable(t)
+	gitBinary, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("Dana's other device needs the test image's git: %v", err)
+	}
+	executable, binDir := parExecutable(t)
 	// a connection and a calendar link are versionless records
 	runUserPay7Compute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -578,6 +607,7 @@ func runPar15Attended(t *testing.T, stock *parDeskStock) {
 		parDeskExplain(t, model)
 		dana := newPar15Laptop(t, ctx, world, outside, executable, &parTeeModels{clock: world.clock, model: model})
 		dana.note(t, ctx, "# Suppliers\n\n"+par15NotesFact+" "+canary+"\n")
+		orders := dana.orders(t, ctx, world, newUserStoreGitDevice(ctx, t, dana.phone, gitBinary, binDir), "# Last order\n\n"+par15NotesFact+" "+canary+"\n")
 		dana.connectGoogle(t, ctx, outside)
 		dana.linkCalendar(t, ctx, outside, delivery)
 		// nothing the agent uses is installed here
@@ -602,12 +632,11 @@ func runPar15Attended(t *testing.T, stock *parDeskStock) {
 					"start": delivery.Add(-time.Hour).Format(time.RFC3339), "end": delivery.Add(2 * time.Hour).Format(time.RFC3339)})),
 			parDeskCalls(after("calendar"),
 				call("remote", "ssh_exec", map[string]string{"host": par15Enclave, "command": "make check"}),
-				call("clone", sidecar.HarnessToolGit, map[string]any{"args": []string{"clone", dana.remote, "suppliers"}})),
+				call("clone", sidecar.HarnessToolGit, map[string]any{"args": []string{"clone", orders, "orders"}})),
 			parDeskCalls(after("clone"),
-				call("local-rg", sidecar.HarnessToolRg, map[string]any{"args": []string{"-n", "crate", "suppliers"}}),
-				call("log", sidecar.HarnessToolGit, map[string]any{"args": []string{"-C", "suppliers", "log", "--oneline"}})),
+				call("local-rg", sidecar.HarnessToolRg, map[string]any{"args": []string{"-n", "crate", "orders"}}),
+				call("log", sidecar.HarnessToolGit, map[string]any{"args": []string{"-C", "orders", "log", "--oneline"}})),
 			parDeskText(after("log"), par15Answer),
-			parDeskText(&computetest.ScriptedMatch{Model: userPolicyTee, UserText: "First pass ready"}, par15Answer),
 		}
 		gates := []*computetest.ScriptedStall{}
 		for _, turn := range turns[2:5] {
@@ -620,7 +649,7 @@ func runPar15Attended(t *testing.T, stock *parDeskStock) {
 		}
 		agent, workspace := dana.agent(t, map[string]any{"name": par15Lead, "model": userPolicyTee, "tools": []string{sidecar.AgentToolWorkPlan,
 			sidecar.WebSearchToolName, sidecar.HarnessToolRg, "evs_read", sidecar.ServiceToolCall, sidecar.CalendarToolList, "ssh_exec", sidecar.HarnessToolGit}})
-		events, closeEvents := dana.watch(ctx, agent)
+		events, closeEvents := dana.watch(t, ctx, agent)
 		defer closeEvents()
 		if err := dana.view.Prompt(agent.Id().String(), par15Prompt); err != nil {
 			t.Fatal(err)
@@ -655,7 +684,7 @@ func runPar15Attended(t *testing.T, stock *parDeskStock) {
 			"remote":     {tool: "ssh_exec", failed: true, text: `enclave "` + par15Enclave + `"`},
 			"clone":      {tool: sidecar.HarnessToolGit},
 			"local-rg":   {tool: sidecar.HarnessToolRg, text: par15NotesFact},
-			"log":        {tool: sidecar.HarnessToolGit},
+			"log":        {tool: sidecar.HarnessToolGit, text: par15OrdersCommit},
 		})
 		if text := results["search"].text; !strings.Contains(text, "unavailable") || !strings.Contains(text, "503") {
 			t.Fatalf("the failed search reads %q", text)
@@ -754,7 +783,7 @@ func runPar15Scheduled(t *testing.T) {
 
 		call := func(id, name string, args any) *computetest.ScriptedToolCall { return parDeskCall(t, id, name, args) }
 		changes := computetest.NewScriptedStall(0)
-		later := parDeskCalls(&computetest.ScriptedMatch{Model: userPolicyTee, UserText: `"stop_reason":"ended"`},
+		later := parDeskCalls(&computetest.ScriptedMatch{Model: userPolicyTee, AfterToolCallId: "first"},
 			call("search", sidecar.WebSearchToolName, map[string]any{"objective": "Current crate prices", "queries": []string{"crate price"}}),
 			call("notes", "evs_read", map[string]string{"repo": dana.repoId.String(), "path": par15NotesPath}),
 			call("more", sidecar.HarnessToolAgentPrompt, map[string]string{"agent": par15Helper, "text": "Now the dates after May."}))
@@ -762,40 +791,47 @@ func runPar15Scheduled(t *testing.T) {
 		if err := model.Script(
 			parDeskCalls(&computetest.ScriptedMatch{Model: userPolicyTee}, call("launch", sidecar.HarnessToolAgentLaunch, map[string]string{
 				"name": par15Helper, "model": directFixtureModel, "instructions": "List the delivery dates up to May."})),
-			parDeskCalls(&computetest.ScriptedMatch{Model: userPolicyTee, ToolCallId: "launch"},
+			parDeskCalls(&computetest.ScriptedMatch{Model: userPolicyTee, AfterToolCallId: "launch"},
 				call("first", sidecar.HarnessToolAgentWait, map[string]string{"agent": par15Helper})),
 			later,
-			parDeskCalls(&computetest.ScriptedMatch{Model: userPolicyTee, ToolCallId: "more"},
+			parDeskCalls(&computetest.ScriptedMatch{Model: userPolicyTee, AfterToolCallId: "more"},
 				call("second", sidecar.HarnessToolAgentWait, map[string]string{"agent": par15Helper})),
-			parDeskText(&computetest.ScriptedMatch{Model: userPolicyTee, UserText: "disclosure " + directFixtureDisclosure + " version 2"}, par15ScheduleAnswer),
+			parDeskText(&computetest.ScriptedMatch{Model: userPolicyTee, AfterToolCallId: "second"}, par15ScheduleAnswer),
 		); err != nil {
 			t.Fatal(err)
 		}
 		world.provider.Script(directFixtureTurn())
-		lines, closeView := watchUserBotFileEvents(ctx, dana.view)
-		defer closeView()
+		shown, names := &parDeskEvents{ctx: ctx, lines: &parDeskLines{changed: make(chan struct{}, 1)}}, &par15Names{}
+		// the desktop app shows an agent's events once it opened the agent, and here a schedule opens them
+		defer dana.harness.Subscribe(func(event *sidecar.HarnessEvent) {
+			names.see(dana.harness, event.Agent)
+			line, err := json.Marshal(event)
+			if err != nil {
+				t.Errorf("write a %s event: %v", event.Type, err)
+				return
+			}
+			shown.lines.add(string(line))
+		})()
 		scheduleId := dana.schedule(t, ctx)
 		outside.publish(t, ctx, world, dana, 2, par15Search)
 
-		early := []string{}
-		for reached := false; !reached; {
-			select {
-			case <-changes.Reached():
-				reached = true
-			case line := <-lines:
-				early = append(early, line)
-			case <-ctx.Done():
-				rows, err := dana.core.ProgramSchedules()
-				if err != nil {
-					t.Fatal(err)
-				}
-				listed, err := rows.List(context.WithoutCancel(ctx))
-				t.Fatalf("the lead's turn after the first dates never came, with %d of its turns left, schedules %+v (%v) and events %.4000q", model.Remaining(), listed, err, early)
+		t.Cleanup(func() {
+			if !t.Failed() {
+				return
 			}
-		}
+			t.Logf("the scheduled run showed %s", shown.tail(t))
+			if sheet, err := dana.core.ProgramSchedules(); err == nil {
+				rows, err := sheet.List(context.WithoutCancel(ctx))
+				for _, row := range rows {
+					t.Logf("its schedule reads %+v", row)
+				}
+				t.Logf("the schedules were read with %v", err)
+			}
+		})
+		parDeskAwait(t, ctx, "the lead's turn after the first dates", changes.Reached())
 		outside.publish(t, ctx, world, dana, 3, par15Search, directFixtureDisclosure)
 		changes.Release()
-		stops, seen := par15Stops(t, ctx, early, lines, dana.harness, 3)
+		stops, seen := par15Stops(t, shown, names, 3)
 		if want := []string{par15Helper + " " + sidecar.HarnessStopEnded, par15Helper + " " + sidecar.HarnessStopDisclosureRequired, par15Lead + " " + sidecar.HarnessStopEnded}; !slices.Equal(stops.reasons, want) {
 			t.Fatalf("the run's agents stopped as %v, want %v", stops.reasons, want)
 		}
@@ -895,42 +931,50 @@ type par15StopList struct {
 	messages []string
 }
 
-// Reads the run's events, those of early first, until its agents have stopped count times.
-func par15Stops(t testing.TB, ctx context.Context, early []string, lines <-chan string, harness *sidecar.Harness, count int) (*par15StopList, []*sidecar.HarnessEvent) {
+// The names of a run's agents, kept past their closing.
+type par15Names struct {
+	stateLock sync.Mutex
+	names     map[string]string
+}
+
+// Learns the names of the agents open now, if id is not known yet.
+func (self *par15Names) see(harness *sidecar.Harness, id string) {
+	if id == "" || self.of(id) != "" {
+		return
+	}
+	agents := harness.Agents()
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.names == nil {
+		self.names = map[string]string{}
+	}
+	for _, agent := range agents {
+		self.names[agent.Id().String()] = agent.Name()
+	}
+}
+
+func (self *par15Names) of(id string) string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.names[id]
+}
+
+// Reads the run's events until its agents have stopped count times.
+func par15Stops(t testing.TB, shown *parDeskEvents, names *par15Names, count int) (*par15StopList, []*sidecar.HarnessEvent) {
 	t.Helper()
-	stops, seen, names := &par15StopList{}, []*sidecar.HarnessEvent{}, map[string]string{}
-	take := func(line string) {
-		event := &sidecar.HarnessEvent{}
-		if err := json.Unmarshal([]byte(line), event); err != nil {
-			t.Fatal(err)
-		}
-		seen = append(seen, event)
-		if event.Agent != "" && names[event.Agent] == "" {
-			for _, agent := range harness.Agents() {
-				names[agent.Id().String()] = agent.Name()
-			}
-		}
+	stops := &par15StopList{}
+	shown.until(t, fmt.Sprintf("the scheduled run's %d stops", count), func(event *sidecar.HarnessEvent) bool {
 		if event.Type != sidecar.HarnessEventAgentSettled {
-			return
+			return false
 		}
 		var reason, message string
 		event.Decode("stopReason", &reason)
 		event.Decode("errorMessage", &message)
-		stops.reasons = append(stops.reasons, names[event.Agent]+" "+reason)
+		stops.reasons = append(stops.reasons, names.of(event.Agent)+" "+reason)
 		stops.messages = append(stops.messages, message)
-	}
-	for _, line := range early {
-		take(line)
-	}
-	for len(stops.reasons) < count {
-		select {
-		case line := <-lines:
-			take(line)
-		case <-ctx.Done():
-			t.Fatalf("wait for the scheduled run's %d stops: %v, after %v %v", count, ctx.Err(), stops.reasons, stops.messages)
-		}
-	}
-	return stops, seen
+		return len(stops.reasons) == count
+	})
+	return stops, shown.seen
 }
 
 // The occurrence is recorded as completed, neither paused nor stopped.

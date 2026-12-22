@@ -23,6 +23,10 @@ import (
 // How long a scheduled program waits for a person before it stops, the least the schedule sheet takes.
 const programWorldPauseLimit = time.Hour
 
+// Longer than any one step of these tests takes: a schedule falls due within 90 seconds of its approval. Under the
+// test's own time, so a step that never comes says what the schedules and the model did instead.
+const programWorldStepLimit = 4 * time.Minute
+
 // The desktop, the phone and what the desktop's Harness says.
 type programWorld struct {
 	*userReviewDesk
@@ -109,14 +113,16 @@ func (self *programWorld) start(ctx context.Context, t testing.TB, program sidec
 	return result
 }
 
-// The worker model's next turns, each priced alike.
+// The model's next turns, each priced alike, the worker's unless a turn names another model.
 func (self *programWorld) turns(t testing.TB, turns ...*computetest.ScriptedTurn) {
 	t.Helper()
 	for _, turn := range turns {
 		if turn.Match == nil {
 			turn.Match = &computetest.ScriptedMatch{}
 		}
-		turn.Match.Model = irevWorker
+		if turn.Match.Model == "" {
+			turn.Match.Model = irevWorker
+		}
 		turn.Usage = &sidecar.InferUsage{InputTokens: 60, OutputTokens: 12}
 	}
 	if err := self.model.Script(turns...); err != nil {
@@ -153,6 +159,8 @@ func (self *programWorld) delivered(ctx context.Context, t testing.TB, address, 
 // The next event match takes; the ones before it are dropped.
 func (self *programWorld) await(ctx context.Context, t testing.TB, label string, match func(*sidecar.HarnessEvent) bool) *sidecar.HarnessEvent {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, programWorldStepLimit)
+	defer cancel()
 	seen := []string{}
 	for {
 		select {
@@ -160,9 +168,12 @@ func (self *programWorld) await(ctx context.Context, t testing.TB, label string,
 			if match(event) {
 				return event
 			}
-			seen = append(seen, string(event.Type))
+			var stop, message string
+			event.Decode("stopReason", &stop)
+			event.Decode("errorMessage", &message)
+			seen = append(seen, strings.TrimSpace(string(event.Type)+" "+stop+" "+message))
 		case <-ctx.Done():
-			t.Fatalf("wait for %s after %v: %v; %s", label, seen, ctx.Err(), self.standing())
+			t.Fatalf("wait for %s after %q: %v; %s", label, seen, ctx.Err(), self.standing())
 		}
 	}
 }
@@ -192,7 +203,15 @@ func (self *programWorld) standing() string {
 // The next call the desktop's Harness parks, which must be callId's.
 func (self *programWorld) awaitParked(ctx context.Context, t testing.TB, callId string) *sidecar.HarnessParkedCall {
 	t.Helper()
-	event := self.await(ctx, t, "the call to park", func(event *sidecar.HarnessEvent) bool { return event.Type == sidecar.HarnessEventCallParked })
+	event := self.await(ctx, t, "the call to park", func(event *sidecar.HarnessEvent) bool {
+		return event.Type == sidecar.HarnessEventCallParked || event.Type == sidecar.HarnessEventAgentSettled
+	})
+	if event.Type == sidecar.HarnessEventAgentSettled {
+		var stop, message string
+		event.Decode("stopReason", &stop)
+		event.Decode("errorMessage", &message)
+		t.Fatalf("the agent settled for %q %q before call %s parked; %s", stop, message, callId, self.standing())
+	}
 	parked := event.ParkedCall()
 	if parked == nil || parked.CallId != callId || parked.ApprovalId == (sidecar.Id{}) {
 		t.Fatalf("parked %+v, want call %s", parked, callId)

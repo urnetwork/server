@@ -44,6 +44,8 @@ SUITE = "./sidecare2e"
 SIDECAR_SKIPPED = re.compile(r"\.go$|^(design|research_notes|handoff|third_party|native|skills)/|^[^/]*\.md$")
 AUTHORITIES = {"{{ env:BRINGYOUR_POSTGRES_HOSTNAME }}:5432": "127.0.0.1:55432",
                "{{ env:BRINGYOUR_REDIS_HOSTNAME }}:6379": "127.0.0.1:56379"}
+# The container's own Postgres, which no other process reaches and which ends with it.
+STORE_ADMIN, STORE_ADMIN_PASSWORD = "postgres", "private-fixture"
 FIXTURE_ENVIRONMENT = {
     "WARP_TEST_ENV_USE_PORTABLE_RESOURCES": "1",
     "WARP_TEST_ENV_ALLOW_UNMANAGED_PORTABLE_SERVICES": "1",
@@ -52,6 +54,8 @@ FIXTURE_ENVIRONMENT = {
     "WARP_TEST_ENV_PORTABLE_REDIS_AUTHORITY": "127.0.0.1:56379",
     "BRINGYOUR_POSTGRES_HOSTNAME": "127.0.0.1",
     "BRINGYOUR_REDIS_HOSTNAME": "127.0.0.1",
+    # Its administrator, who makes the read-only role that a monitor signs in with.
+    "STMONITOR_TEST_ADMIN_URL": f"postgres://{STORE_ADMIN}:{STORE_ADMIN_PASSWORD}@127.0.0.1:55432/postgres?sslmode=disable",
     "UR_S12_PUBLIC_SDK": "1",
     "SIDECAR_CHROMIUM": "/usr/bin/chromium-headless-shell",
     "SIDECAR_CHROMIUM_NO_SANDBOX": "1",
@@ -66,6 +70,9 @@ STOP_SECONDS = 60
 # What a site's index.html and its pages load. Its videos, documents and other languages would only fill the worker's memory.
 SITE_PARTS = ("index.html", "favicon.svg", "assets", "fonts", "images")
 SITE_BUNDLE, SITE_ENVIRONMENT = "site.tar", "UR_SITE_BUNDLE"
+# The folder of ur.io's scripts beside the server checkout, and those a release's test runs.
+RELEASE_SCRIPTS = SERVER.parent / "mmm/ur.io/astro/public/app"
+RELEASE_SCRIPT_NAMES = ("install.sh", "uninstall.sh", "uninstall.ps1")
 
 
 class Settings(argparse.Namespace):
@@ -214,11 +221,17 @@ class Build:
             return self.compiled[name]
         source_words = [*(["-overlay", str(overlay)] if overlay else []), *(["-modfile", str(modfile)] if modfile else [])]
         command = [self.go, words[0], *source_words, *words[1:-1], "-o", str(self.folder / name), words[-1]]
-        return self.make(name, command, directory, target)
+        built = self.make(name, command, directory, target)
+        for source in json.loads(overlay.read_text())["Replace"].values() if overlay else []:
+            # Go passes over an overlay that names no file of the build.
+            if Path(source).read_bytes() not in (self.folder / name).read_bytes():
+                raise ValueError(f"{name} was built without {source}")
+        return built
 
     def make(self, name, command, directory, target):
         """Runs the command that writes a named file of the build."""
-        environment = {**os.environ, "GOWORK": "off", "GOFLAGS": self.go_flags, **target}
+        # Go takes a folder's name from PWD, and an overlay replaces nothing under a checkout's other name.
+        environment = {**os.environ, "PWD": str(directory), "GOWORK": "off", "GOFLAGS": self.go_flags, **target}
         done = subprocess.run(command, cwd=directory, env=environment, text=True, check=False,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         if done.returncode:
@@ -273,6 +286,12 @@ class Build:
         if table:
             command += ["-replace", f"api_hosts_v1.json={HOST_TABLES / table / 'api_hosts_v1.json'}"]
         return self.make(name, command, sidecar, {})
+
+    def release_scripts(self):
+        """ur.io's scripts, served beside the release's `ur`, where a test that installs or removes one reads them."""
+        found = {name: RELEASE_SCRIPTS / name for name in RELEASE_SCRIPT_NAMES if (RELEASE_SCRIPTS / name).is_file()}
+        self.files.update(found)
+        return set(found)
 
     def overlay(self, table):
         """Puts one of the suite's host tables in the place of Sidecar's."""
@@ -349,7 +368,7 @@ class Build:
             if need == "release-ur":
                 built = self.release_command_line(value)
                 self.manifest["inputs"].setdefault(name, {})["UR_E2E_RELEASE_UR"] = built
-                names.add(built["file"])
+                names |= {built["file"]} | self.release_scripts()
                 continue
             if need == "variable":
                 variable, _, text = value.partition("=")
@@ -436,7 +455,7 @@ def write_sources(path, campaign):
     paths, module = campaign["paths"], campaign["module"]
     resources = SERVER / "local/testdata"
     database = resources / "vault/local/pg.yml"
-    stores = {"POSTGRES_USER": "postgres", "POSTGRES_PASSWORD": "private-fixture", "POSTGRES_DB": "postgres",
+    stores = {"POSTGRES_USER": STORE_ADMIN, "POSTGRES_PASSWORD": STORE_ADMIN_PASSWORD, "POSTGRES_DB": "postgres",
               "APP_DB_USER": yaml_scalar(database, "user"), "APP_DB_PASSWORD": yaml_scalar(database, "password"),
               "APP_DB_NAME": yaml_scalar(database, "db"), "MINIO_ROOT_USER": "sidecar-local-test",
               "MINIO_ROOT_PASSWORD": local_stack_password(paths["sidecar"])}

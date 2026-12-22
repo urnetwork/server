@@ -531,7 +531,6 @@ func (self *userParBuilder) testBehind(t testing.TB) {
 		self.after("generate", &computetest.ScriptedTurn{ToolCalls: []*computetest.ScriptedToolCall{
 			userParJobCall("note", "edit", fmt.Sprintf(`{"path":"README.md","edits":[{"oldText":%q,"newText":%q}]}`, "build1 checks the parser", "build1 checks the parser. "+strings.TrimSpace(note)))}}),
 		self.next(&computetest.ScriptedTurn{Stall: stall, Text: []string{"The note is in."}}))
-	self.desk.leaves(t, self.userParAgent, ".", "README.md")
 	from := self.prompt(t, prompt)
 	gate.await(self.ctx, t)
 	events := self.feed.await(t, "the edit to wait for the job", func(events []*sidecar.HarnessEvent) bool {

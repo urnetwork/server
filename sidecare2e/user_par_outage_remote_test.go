@@ -88,8 +88,15 @@ func (self *par15Way) setAway(away bool) {
 // Registers each device's SSH key as its person does and has every device follow the config that holds them all.
 func par15RegisterSsh(t testing.TB, ctx context.Context, cores ...*sidecar.Sidecar) {
 	t.Helper()
+	// a key isn't registered under a configuration that moves meanwhile, so each device first follows what the others changed
 	version := uint64(0)
 	for _, core := range cores {
+		version = max(version, core.ConfigFollower().Client().Pin().GetVersion())
+	}
+	for _, core := range cores {
+		if _, err := core.ConfigFollower().Client().WaitFor(ctx, version); err != nil {
+			t.Fatal(err)
+		}
 		keys, err := core.SshDeviceKeys()
 		if err != nil {
 			t.Fatal(err)
@@ -194,7 +201,7 @@ func runPar15Remote(t *testing.T) {
 			t.Fatal(err)
 		}
 		agent, workspace := desk.agent(t, map[string]any{"name": par15Desktop, "model": par17Worker, "tools": []string{sidecar.AgentToolSend}})
-		shown, closeShown := desk.watch(ctx, agent)
+		shown, closeShown := desk.watch(t, ctx, agent)
 		defer closeShown()
 
 		view, err := laptop.Sidecar().OpenHarnessManagement(ctx, "device:"+desktopId.String())

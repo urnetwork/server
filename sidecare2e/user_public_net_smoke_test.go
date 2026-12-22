@@ -3,12 +3,11 @@
 package sidecare2e
 
 import (
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/urnetwork/sidecar"
 )
 
 // A device's page leaves through a volunteer's exit that the world's own
@@ -30,6 +29,8 @@ func TestE2eUserPublicNetCarriesAPage(t *testing.T) {
 			t.Fatal(err)
 		}
 		public.awaitPolicy(ctx, network.Owner().Sidecar())
+		// the fixture's site also names an IPv6 documentation address, which connect's rule judges non-public
+		public.setAnswer("site.example", netip.MustParseAddr("203.0.113.10"))
 		page, err := network.Owner().Sidecar().FetchPage(ctx, "https://site.example/corpus/docs.html")
 		if err != nil {
 			t.Fatalf("fetch through the exit: %v (exits dialed %+v)", err, public.exitDials())
@@ -45,7 +46,7 @@ func TestE2eUserPublicNetCarriesAPage(t *testing.T) {
 			t.Fatal("the site was not reached through the exit")
 		}
 		for _, dial := range dials {
-			if dial.ExitClientId != sidecar.Id(public.exits[0].clientId) || !dial.Served {
+			if !public.isExit(dial.ExitClientId) || !dial.Served {
 				t.Fatalf("a dial left another way: %+v", dial)
 			}
 		}

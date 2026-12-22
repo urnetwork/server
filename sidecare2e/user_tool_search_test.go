@@ -196,38 +196,31 @@ func runUserTool1(t *testing.T, qualification *userToolQualification) {
 		search.fund(ctx, networkId, userTool1Credits)
 		session, runs, mcpRunId, closeMcp := userCalendarMcp(ctx, t, computer)
 		defer closeMcp()
-		searchMcp := func() *mcpclient.CallToolResult {
-			t.Helper()
-			reply, err := session.CallTool(ctx, &mcpclient.CallToolParams{Name: sidecar.WebSearchToolName, Arguments: map[string]any{
+		searchMcp := func() (*mcpclient.CallToolResult, error) {
+			return session.CallTool(ctx, &mcpclient.CallToolParams{Name: sidecar.WebSearchToolName, Arguments: map[string]any{
 				"objective": userTool1Objective, "queries": []string{userTool1Query},
 			}})
-			if err != nil || reply == nil {
-				t.Fatalf("search through MCP: %v", err)
-			}
-			return reply
 		}
 
 		// Nobody has read the disclosure. A harness and a script are told whose
 		// act is missing, and nothing leaves the desk.
-		if reply, _ := json.Marshal(searchMcp()); !bytes.Contains(reply, []byte("disclosure_required")) ||
-			!bytes.Contains(reply, []byte("ur disclosures ack "+userToolSearchDisclosure)) {
-			t.Fatalf("a harness should be sent to Dana for the disclosure: %s", reply)
+		if reply, err := searchMcp(); err == nil || !strings.Contains(err.Error(), "disclosure_required") ||
+			!strings.Contains(err.Error(), "ur disclosures ack "+userToolSearchDisclosure) {
+			t.Fatalf("a harness should be sent to Dana for the disclosure: %+v, %v", reply, err)
 		}
 		userTool1RefusedTerminal(ctx, t, desk, "ur disclosures ack "+userToolSearchDisclosure)
 		if len(parallel.Requests()) != 0 || len(search.wire.authorizations()) != 0 {
 			t.Fatal("a search left the desk before Dana read the disclosure")
 		}
 
-		// The app's first search shows her the disclosure. The clause is still
-		// not accepted, so the broker pays for nothing.
+		// The app's first search shows her the disclosure and waits for her. The
+		// clause is still not accepted, so the broker pays for nothing.
 		agent := desk.newAgent(ctx, "lantern-reader", sidecar.WebSearchToolName)
 		runId := agent.Run().Id()
 		prompt := "When are the harbor lanterns lit?"
-		desk.script(userTool1Turns(t, "first", prompt, sidecar.WebSearchCodeSearchOff, "Search is not on for this network yet.")...)
-		from := desk.events.count()
-		if err := desk.view.Prompt(agent.Id().String(), prompt); err != nil {
-			t.Fatal(err)
-		}
+		desk.script(append(userTool1Turns(t, "first", prompt, "This hasn't happened yet", "I asked to search."),
+			userTool3Told("first", "Search is not on for this network yet."))...)
+		from := desk.send(ctx, agent, prompt)
 		next := from
 		asked := desk.events.await(ctx, t, "the app to show the disclosure", &next, func(event *sidecar.HarnessEvent) bool {
 			return event.Type == sidecar.HarnessEventUiRequest
@@ -237,15 +230,22 @@ func runUserTool1(t *testing.T, qualification *userToolQualification) {
 			view.Covered || !view.Asks || len(view.Exposed) == 0 || len(view.Private) == 0 {
 			t.Fatalf("the app asked %+v over the disclosure %+v", asked, view)
 		}
-		if len(parallel.Requests()) != 0 {
+		waiting := desk.awaitTurn(ctx, agent, from)
+		if len(waiting.parked) != 1 || waiting.answer != "I asked to search." {
+			t.Fatalf("the first search did not wait for Dana: %d calls wait, and the agent said %q", len(waiting.parked), waiting.answer)
+		}
+		if len(parallel.Requests()) != 0 || len(search.wire.authorizations()) != 0 {
 			t.Fatal("the query left before Dana answered")
 		}
 		if err := desk.app.AckDisclosure(userToolSearchDisclosure); err != nil {
 			t.Fatalf("acknowledge the disclosure in the app: %v", err)
 		}
-		turn := desk.awaitTurn(ctx, agent, from)
-		if !turn.call(t, "first").failed || len(parallel.Settlements()) != 0 {
-			t.Fatalf("a search ran before the clause was accepted: %s", turn.call(t, "first").text)
+		turn := desk.awaitTurn(ctx, agent, waiting.next)
+		if len(turn.ended) != 1 || turn.ended[0].Id != waiting.parked[0].Id {
+			t.Fatalf("the acknowledged search did not end once: %+v", turn.ended)
+		}
+		if told := desk.lastRead(); !strings.Contains(told, sidecar.WebSearchCodeSearchOff) || len(parallel.Settlements()) != 0 {
+			t.Fatalf("a search ran before the clause was accepted: %s", told)
 		}
 		if exchanges := search.wire.authorizations(); len(exchanges) != 1 || !bytes.Contains(exchanges[0].answer, []byte(computeservice.ComputeSearchOffReasonClause)) {
 			t.Fatalf("the broker did not name the clause in %d answers", len(exchanges))
@@ -282,7 +282,10 @@ func runUserTool1(t *testing.T, qualification *userToolQualification) {
 			t.Fatal("the harness's run was tainted before it read a result")
 		}
 		parallel.Script(userTool1Results())
-		reply := searchMcp()
+		reply, err := searchMcp()
+		if err != nil || reply == nil {
+			t.Fatalf("search through MCP: %v", err)
+		}
 		var answered struct {
 			Text         string `json:"text"`
 			Results      int    `json:"results"`
@@ -334,7 +337,7 @@ func runUserTool1(t *testing.T, qualification *userToolQualification) {
 		savePolicy := func(dayMax int64) {
 			t.Helper()
 			if _, err := world.SaveAclPolicy(ctx, world.network, computer,
-				fmt.Sprintf(`{"compute":{"search":{"enabled":true,"modes":["fast"],"day_max":%d}}}`, dayMax)); err != nil {
+				userToolSearchCap(t, dayMax)); err != nil {
 				t.Fatalf("cap the network's searches: %v", err)
 			}
 			search.awaitCaller(ctx, computer)

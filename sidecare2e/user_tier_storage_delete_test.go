@@ -11,8 +11,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
-	"strconv"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -179,7 +180,7 @@ func (self *userTierStorageWorld) setPlan(ctx context.Context, networkId server.
 
 // How a suspended store ended.
 type userTierStorageEnd struct {
-	// The last suspension and the deletion it led to, on the ledger's clock.
+	// The last suspension and when the last of its files were gone, on the ledger's clock.
 	suspendedAt time.Time
 	deletedAt   time.Time
 	// The days each warning mail of that suspension gave.
@@ -188,13 +189,14 @@ type userTierStorageEnd struct {
 
 // Passes the hours from a suspension until the store is deleted, running the worker's deletions as they come due and
 // checking every hour: the charge is the counted bytes' price and all of it comes from the reserve, the balance never
-// falls below zero, and balance and reserve together lose exactly the charge. deletedRepoId's bytes must stay counted
-// until its 7 days end and leave the count then.
+// falls below zero, and balance and reserve together lose exactly the charge. The repo deleted at repoDeletedAt stays
+// counted until its 7 days end and leaves the count then. The store is deleted once each of repoIds is shredded.
 //
 // The shred can return part of the reserve to the balance, which lifts the suspension for as long as that lasts
-// (§9.9: a balance above zero). The 30 days then start again at the next suspension, still paid ahead.
+// (§9.9: a balance above zero). The 30 days then start again at the next suspension, still paid ahead. Once that
+// suspension's first warning is out the worker misses missedHourCount hours, which nobody is charged for.
 func (self *userTierStorageWorld) runDown(ctx context.Context, owner *userTierStorageOwner, jobs *userTierStorageJobs, mailbox *pay3BillingMailbox,
-	deletedRepoId sidecar.Id, reserveNanoUsd int64, repoDeletedAt time.Time,
+	repoIds []sidecar.Id, reserveNanoUsd int64, repoDeletedAt time.Time, missedHourCount int,
 ) *userTierStorageEnd {
 	self.t.Helper()
 	networkId := owner.network.NetworkId
@@ -203,7 +205,7 @@ func (self *userTierStorageWorld) runDown(ctx context.Context, owner *userTierSt
 	end := &userTierStorageEnd{suspendedAt: self.clock.Now()}
 	total, held := reserveNanoUsd, self.stored(ctx, networkId)
 	drawn := self.reserve(ctx, networkId).DrawnNanoUsd
-	shredded, shreds, suspended := false, 0, true
+	shredded, shreds, suspended, missed := false, 0, true, 0
 	// Twice the design's 30 days and the repo's 7: a store still there then is never deleted.
 	for hour := range 24 * 74 {
 		self.clock.AdvanceTo(self.clock.Now().Truncate(time.Hour).Add(time.Hour))
@@ -221,16 +223,32 @@ func (self *userTierStorageWorld) runDown(ctx context.Context, owner *userTierSt
 				}
 				shredded, held = true, counted
 			}
-		}
-		if deletedAt := self.storageDeletedAt(ctx, networkId); deletedAt != nil {
-			end.deletedAt = *deletedAt
-			if !shredded || end.deletedAt.Sub(end.suspendedAt) < 30*24*time.Hour {
-				self.t.Fatalf("the store was deleted %s after its suspension", end.deletedAt.Sub(end.suspendedAt))
+			// The files are gone here. The job's own mark follows a look later, and never where the reserve's return
+			// ended the suspension first.
+			if !slices.ContainsFunc(repoIds, func(repoId sidecar.Id) bool {
+				return jobs.repo(ctx, networkId, repoId).GetState() != protocol.EvsRepoState_EVS_REPO_SHREDDED
+			}) {
+				end.deletedAt = now
+				if !suspended || end.deletedAt.Sub(end.suspendedAt) < 30*24*time.Hour {
+					self.t.Fatalf("the store was deleted %s after its suspension", end.deletedAt.Sub(end.suspendedAt))
+				}
+				return end
 			}
-			return end
+		}
+		if missed < missedHourCount && shredded && slices.Contains(end.warnedDays, 14) {
+			missed += 1
+			continue
 		}
 		self.bookHour(ctx, networkId)
 		charge := self.hourPrice(held)
+		if suspended && total < charge {
+			// The hour that ended the balance took its shortfall from the reserve, so the last hour takes what is left.
+			self.t.Logf("hour %d, %s after the suspension: charged the %d nano-USD left of %d", hour+1, self.clock.Now().Sub(end.suspendedAt), total, charge)
+			if self.clock.Now().Before(end.suspendedAt.Add(30*24*time.Hour - time.Hour)) {
+				self.t.Fatalf("the reserve ran out %s before the store may be deleted", end.suspendedAt.Add(30*24*time.Hour).Sub(self.clock.Now()))
+			}
+			charge = total
+		}
 		total -= charge
 		drawn += charge
 		reserve := self.reserve(ctx, networkId)
@@ -265,7 +283,11 @@ func (self *userTierStorageWorld) runDown(ctx context.Context, owner *userTierSt
 				continue
 			}
 			days := int((end.suspendedAt.Add(30*24*time.Hour).Sub(self.clock.Now()) + 24*time.Hour - 1) / (24 * time.Hour))
-			if !strings.Contains(message.body, "read-only") || !strings.Contains(message.body, "migration wizard") || !strings.Contains(message.body, strconv.Itoa(days)+" day") {
+			lead := fmt.Sprintf("deleted in %d days", days)
+			if days == 1 {
+				lead = "deleted tomorrow"
+			}
+			if !strings.Contains(message.body, "read-only") || !strings.Contains(message.body, "migration wizard") || !strings.Contains(message.body, lead) {
 				self.t.Fatalf("the warning %d days ahead reads %q", days, message.body)
 			}
 			end.warnedDays = append(end.warnedDays, days)

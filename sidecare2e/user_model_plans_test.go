@@ -133,30 +133,20 @@ func TestE2eUserModel7(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// The token lapses and all four call at once. One device renews while the rest wait for it.
+		// The token lapses and all four call at once: each is refused before any of them can renew. One does.
 		called, renewed := len(userPlanCalls(t, chat)), userPlanRenewals(issuer)
 		answer(4)
 		plans.lapsed(func() {
-			stop := issuer.Oauth().StopAfterApplying(&computetest.FakeOauthStopMatch{GrantType: "refresh_token"})
-			defer stop.Release()
-			done := make(chan error, 1)
-			go func() { done <- askAll() }()
-			select {
-			case <-stop.Reached():
-			case err := <-done:
-				t.Fatalf("the devices ended with no renewal: %v", err)
-			case <-ctx.Done():
-				t.Fatal(ctx.Err())
+			if err := chat.RefuseTogether(4); err != nil {
+				t.Fatal(err)
 			}
-			userRecoveryWait(ctx, t, "every device's refused call", func() (bool, error) {
-				refused := len(userPlanCalls(t, chat)) - called
-				return refused >= 4, fmt.Errorf("%d devices were refused", refused)
-			})
-			stop.Release()
-			if err := <-done; err != nil {
+			if err := askAll(); err != nil {
 				t.Fatalf("a device did not take the shared renewal: %v", err)
 			}
 		})
+		if count := len(userPlanCalls(t, chat)) - called; count != 8 {
+			t.Fatalf("four devices made %d calls as the token lapsed, not one refused and one answered each", count)
+		}
 		if count := userPlanRenewals(issuer) - renewed; count != 1 || len(issuer.Oauth().RepeatedPresentations()) != 0 {
 			t.Fatalf("%d renewals served the four devices, with %d tokens spent twice", count, len(issuer.Oauth().RepeatedPresentations()))
 		}
@@ -220,7 +210,7 @@ func TestE2eUserModel7(t *testing.T) {
 		qualification.at(t, ctx, plans, 2, laptop)
 
 		// The spend screen counts calls and tokens with no amount, and no balance moved.
-		requireUserPlanSpend(t, ctx, terminal, laptop, dana.vault)
+		requireUserPlanSpend(t, ctx, terminal, dana.vault, laptop, phone)
 		unmoved, err := world.client(laptop.T3Device).Balance(ctx)
 		if err != nil || unmoved.BalanceNanoUsd != funded.BalanceNanoUsd || unmoved.HeldNanoUsd != funded.HeldNanoUsd || unmoved.Version != funded.Version {
 			t.Fatalf("the plan moved the compute balance from %+v to %+v: %v", funded, unmoved, err)
@@ -232,7 +222,7 @@ func TestE2eUserModel7(t *testing.T) {
 			t.Fatal("a renewal token was spent twice")
 		}
 		plans.checkUnnamed(t)
-		plans.checkTokens(t, map[string][]byte{"Dana's record": userPlanRecord(t, ctx, laptop, dana.vault)})
+		plans.checkTokens(t, userPlanRecord(t, ctx, laptop, dana.vault))
 		qualification.complete()
 	})
 }
@@ -383,7 +373,7 @@ func TestE2eUserModel7LostRenewal(t *testing.T) {
 			t.Fatal("a plan's call reached the broker")
 		}
 		runUserPlanAgent(t, ctx, app, phone, chat, userPlanChatGptModel)
-		plans.checkTokens(t, map[string][]byte{"Dana's record": userPlanRecord(t, ctx, phone, dana.vault)})
+		plans.checkTokens(t, userPlanRecord(t, ctx, phone, dana.vault))
 	})
 }
 
@@ -551,11 +541,30 @@ func requireUserPlanSources(t testing.TB, api *computetest.FakePlanApi, skip int
 	}
 }
 
-// ur compute spend shows the plan's calls and tokens as the record holds them, and no amount for them.
-func requireUserPlanSpend(t testing.TB, ctx context.Context, terminal *userGatewayCli, device *userPlanDevice, vault sidecar.Id) {
+// ur compute spend on device shows the plan's calls and tokens of all the person's devices, as the record holds them, and no
+// amount for them.
+func requireUserPlanSpend(t testing.TB, ctx context.Context, terminal *userGatewayCli, vault sidecar.Id, device *userPlanDevice, others ...*userPlanDevice) {
 	t.Helper()
+	for _, other := range others {
+		other.modelCalls(t, ctx, vault)
+	}
+	calls := device.modelCalls(t, ctx, vault)
+	record, err := device.Sidecar().Record()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writers := map[string]bool{}
+	entries, _ := record.Reader().EntriesOfKinds(vault, 0, sidecar.RecordKindModelCall)
+	for _, entry := range entries {
+		writers[string(entry.Header.Header.GetWriterSidecarId())] = true
+	}
+	for _, one := range append(others, device) {
+		if !writers[string(one.Sidecar().Identity().SidecarId.Bytes())] {
+			t.Fatalf("%s reads no model call of %s", device.Name, one.Name)
+		}
+	}
 	want := sidecar.PlanUsageCount{}
-	for _, call := range device.modelCalls(t, ctx, vault) {
+	for _, call := range calls {
 		if call.Route == sidecar.RecordModelCallRoutePlan {
 			want.Calls++
 			want.Tokens += call.InputTokens + call.OutputTokens
@@ -597,23 +606,26 @@ func runUserPlanAgent(t testing.TB, ctx context.Context, app *sdk.Sidecar, devic
 	}
 }
 
-// The text of every live entry in the person's record.
-func userPlanRecord(t testing.TB, ctx context.Context, device *userPlanDevice, vault sidecar.Id) []byte {
+// How a scan names the person's record: its entries of one kind, whose number follows.
+const userPlanRecordSource = "the record's entries of kind "
+
+// What the person's record holds, one body for each kind of entry, as device reads it.
+func userPlanRecord(t testing.TB, ctx context.Context, device *userPlanDevice, vault sidecar.Id) map[string][]byte {
 	t.Helper()
 	device.modelCalls(t, ctx, vault)
 	record, err := device.Sidecar().Record()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var text bytes.Buffer
+	bodies := map[string][]byte{}
 	for _, entry := range record.Reader().Entries(vault) {
-		text.Write(entry.Body)
-		text.WriteByte('\n')
+		name := fmt.Sprintf("%s%d", userPlanRecordSource, entry.Kind)
+		bodies[name] = append(append(bodies[name], entry.Body...), '\n')
 	}
-	if text.Len() == 0 {
+	if len(bodies) == 0 {
 		t.Fatal("the person's record is empty")
 	}
-	return text.Bytes()
+	return bodies
 }
 
 // A person's chat with one agent in the app on one device.
@@ -677,10 +689,11 @@ func (self *userPlanChat) settled(ctx context.Context, answer string) error {
 		case sidecar.HarnessEventUiRequest, sidecar.HarnessEventApprovalPending:
 			return fmt.Errorf("%s asked something with %s: %s", self.name, event.Type, userPlanQuestion(event))
 		case sidecar.HarnessEventAgentSettled:
-			reason := ""
+			reason, message := "", ""
 			event.Decode("stopReason", &reason)
+			event.Decode("errorMessage", &message)
 			if reason != sidecar.HarnessStopEnded || shown != answer {
-				return fmt.Errorf("%s ended %q with %q, want %q", self.name, reason, shown, answer)
+				return fmt.Errorf("%s ended %q (%s) with %q, want %q", self.name, reason, message, shown, answer)
 			}
 			return nil
 		}

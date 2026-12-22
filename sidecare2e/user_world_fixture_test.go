@@ -12,6 +12,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
 	"io"
@@ -21,6 +22,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -57,6 +59,11 @@ func newUserSdkWorld(t testing.TB, configure ...func(*WorldSettings)) (*World, *
 			http.NotFound(w, r)
 			return
 		}
+		// the answer may start before the last of the body has gone on, as at the lb. Otherwise this server closes the
+		// body then, and the call it is still being sent on breaks off
+		if err := http.NewResponseController(w).EnableFullDuplex(); err != nil {
+			t.Errorf("answer while the request is read: %v", err)
+		}
 		request := r.Clone(r.Context())
 		request.RequestURI = ""
 		if 0 < r.ContentLength {
@@ -84,7 +91,8 @@ func newUserSdkWorld(t testing.TB, configure ...func(*WorldSettings)) (*World, *
 	}))
 	t.Cleanup(ingress.Close)
 	domain := fmt.Sprintf("%s:%d", host, ingress.Listener.Addr().(*net.TCPAddr).Port)
-	certificate, root := s12SdkCertificate(t, allowed)
+	authority, authorityKey := userSdkWorldAuthority(t)
+	certificate, root := signS12SdkCertificate(t, allowed, authority, authorityKey)
 	t.Setenv(connect.ExtraRootCAFileEnv, root)
 
 	settings := DefaultWorldSettings()
@@ -144,18 +152,35 @@ func s12SdkResult(ctx context.Context, t testing.TB, phase string, call func(sdk
 
 func s12SdkCertificate(t testing.TB, hosts map[string]bool) (tls.Certificate, string) {
 	t.Helper()
-	rootKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	root, rootKey, err := newS12SdkAuthority(pkix.Name{}, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
-	leafKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	return signS12SdkCertificate(t, hosts, root, rootKey)
+}
+
+func newS12SdkAuthority(subject pkix.Name, lifetime time.Duration) (*x509.Certificate, *ecdsa.PrivateKey, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
-		t.Fatal(err)
+		return nil, nil, err
 	}
 	now := time.Now()
-	root := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
+	root := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: subject, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(lifetime),
 		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
-	rootDer, err := x509.CreateCertificate(rand.Reader, root, root, &rootKey.PublicKey, rootKey)
+	der, err := x509.CreateCertificate(rand.Reader, root, root, &key.PublicKey, key)
+	if err != nil {
+		return nil, nil, err
+	}
+	if root, err = x509.ParseCertificate(der); err != nil {
+		return nil, nil, err
+	}
+	return root, key, nil
+}
+
+// A certificate of root's for hosts, and a file that holds root.
+func signS12SdkCertificate(t testing.TB, hosts map[string]bool, root *x509.Certificate, rootKey *ecdsa.PrivateKey) (tls.Certificate, string) {
+	t.Helper()
+	leafKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,10 +194,31 @@ func s12SdkCertificate(t testing.TB, hosts map[string]bool) (tls.Certificate, st
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "ca.pem")
-	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDer}), 0600); err != nil {
+	if err := os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw}), 0600); err != nil {
 		t.Fatal(err)
 	}
-	return tls.Certificate{Certificate: [][]byte{leafDer, rootDer}, PrivateKey: leafKey}, path
+	return tls.Certificate{Certificate: [][]byte{leafDer, root.Raw}, PrivateKey: leafKey}, path
+}
+
+var userSdkWorldRoot struct {
+	once sync.Once
+	root *x509.Certificate
+	key  *ecdsa.PrivateKey
+	err  error
+}
+
+// The authority of every SDK world's ingress, one a process: a device's broker
+// client trusts the system's roots alone, and Go reads those once a process.
+func userSdkWorldAuthority(t testing.TB) (*x509.Certificate, *ecdsa.PrivateKey) {
+	t.Helper()
+	userSdkWorldRoot.once.Do(func() {
+		userSdkWorldRoot.root, userSdkWorldRoot.key, userSdkWorldRoot.err = newS12SdkAuthority(
+			pkix.Name{CommonName: "user sdk world ingress root"}, 24*time.Hour)
+	})
+	if userSdkWorldRoot.err != nil {
+		t.Fatal(userSdkWorldRoot.err)
+	}
+	return userSdkWorldRoot.root, userSdkWorldRoot.key
 }
 
 func awaitPassiveVaultT3(t testing.TB, parent context.Context, what string, check func(context.Context) (bool, error)) {

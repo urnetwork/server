@@ -99,7 +99,11 @@ func TestE2eUserBot4Shared(t *testing.T) {
 		if err != nil || joined != agentId {
 			t.Fatalf("join the desktop's conversation from the phone: %q, %v", joined, err)
 		}
-		device.watch(ctx, t, agentId)
+		// the conversation went on before this view, and its earlier turns are in the vault: it watches from the next event
+		if err := device.view.Watch(device.harness, "{}"); err != nil {
+			t.Fatalf("watch the desktop's conversation: %v", err)
+		}
+		device.awaitState(ctx, t, sidecar.HarnessAttachAttached)
 
 		if err := device.view.Prompt(agentId, bot4SharedPhonePrompt); err != nil {
 			t.Fatalf("prompt the shared conversation from the phone: %v", err)

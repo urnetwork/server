@@ -236,7 +236,16 @@ func runUserPayEnclaveKeeper(t *testing.T) {
 		checkIndexer()
 		const paid = computeLedgerCredit / 100
 		before := wallet().BalanceNanoUsd
-		world.settleInference(ctx, device, paid)
+		call, err := world.prepareInference(ctx, device, paid)
+		if err != nil {
+			t.Fatalf("the paid call after recovery: %v", err)
+		}
+		// Redis stamped the hold with the real time. The call ends by the ledger's clock, days ahead of it, so that its
+		// repeat is inside the settlement window.
+		call.Outcome.EndTime, call.Outcome.SettleTime = world.clock.Now(), world.clock.Now()
+		if err := world.reportInference(ctx, call, true); err != nil {
+			t.Fatal(err)
+		}
 		world.book(ctx, network, 1)
 		if wallet().BalanceNanoUsd != before-paid {
 			t.Fatal("paid inference failed after recovery")

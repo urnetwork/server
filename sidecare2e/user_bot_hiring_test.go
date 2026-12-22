@@ -43,6 +43,12 @@ const (
 	botHiringHeardAnswer     = "The field reader found Thursday."
 	botHiringAfterCharge     = "after the direct child's charge"
 	botHiringAfterCombined   = "after the combined answer"
+	// the direct reviewer's window, whose quarter holds a child's one tool and the skill, and whose whole costs less
+	// than the reserve
+	botHiringDirectWindow = 2000
+	// the lead's day and run budgets, which its children's calls spend too: more than the worst case of the TEE reviewer's
+	// call, the dearest, after what the direct reviewer's cost
+	botHiringBudgetNanoUsd = 4 * directFixtureReserve
 )
 
 // The lead and three children complete the private assignment. Dana's phone
@@ -67,8 +73,25 @@ func testUserBotHiring(t *testing.T, verifyRecord bool, schedule *userBotSchedul
 	defer childRepeat.Release()
 	script := newBotHiringScript(t, childRead, childRepeat)
 	sidecar.UseInferReleaseManifestForTest(t, script.Manifest())
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
-		t := world.t
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		ledgerWorld := newComputeLedgerWorld(t)
+		defer ledgerWorld.Close()
+		ctx, cancel := ledgerWorld.StepContext(t.Context(), 5*time.Minute)
+		defer cancel()
+		world := newExtendedDirectComputeWorld(t, ctx, ledgerWorld, &directFixtureClock{}, &directComputeExtension{
+			provider: func(args *computetest.FakeInferenceProviderArgs) {
+				for _, model := range args.Models {
+					if model.ModelId == directFixtureModelPart {
+						model.ContextWindow = botHiringDirectWindow
+					}
+				}
+			},
+			catalog: func(model *protocol.InferCatalogModel) {
+				if model.Model == directFixtureModelPart {
+					model.ContextWindow = botHiringDirectWindow
+				}
+			},
+		})
 		teePath := installBotHiringTee(t, ctx, world)
 		callers := world.addCallers(ctx, "dana-bot-hiring", 2)
 		laptop, phone := callers[0], callers[1]
@@ -127,7 +150,7 @@ func testUserBotHiring(t *testing.T, verifyRecord bool, schedule *userBotSchedul
 		lead, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{
 			Name: botHiringLead, Model: computetest.ScriptedModelDefaultName,
 			Tools:  []string{botHiringModelsList, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentPrompt, sidecar.HarnessToolAgentWait, sidecar.HarnessToolAgentStop},
-			Budget: &sidecar.HarnessBudget{Id: budgetId, DayNanoUsd: directFixtureReserve, RunNanoUsd: directFixtureReserve},
+			Budget: &sidecar.HarnessBudget{Id: budgetId, DayNanoUsd: botHiringBudgetNanoUsd, RunNanoUsd: botHiringBudgetNanoUsd},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -630,6 +653,7 @@ func newBotHiringHarness(t testing.TB, running *sidecar.Sidecar, infer *sidecar.
 			Client: running.AgentsClient, Harness: "bot-two-fixture",
 		})},
 		Acks: infer.Acks, Tools: tools, Network: running.HarnessNetworkForTest(),
+		RunBudgets: running.HarnessRunBudgetsForTest(),
 		Observer: func(agentId sidecar.Id, event *sidecar.HarnessEvent) {
 			sources.Observer(agentId, event)
 			trace.observe(event)
@@ -708,7 +732,8 @@ func (self *botHiringTrace) observe(event *sidecar.HarnessEvent) {
 		case self.uiEvents <- event:
 		default:
 		}
-	case sidecar.HarnessEventToolExecutionEnd, sidecar.HarnessEventAgentSpawned, sidecar.HarnessEventMessageEnd, sidecar.HarnessEventCallResumed:
+	case sidecar.HarnessEventToolExecutionEnd, sidecar.HarnessEventAgentSpawned, sidecar.HarnessEventMessageEnd, sidecar.HarnessEventCallResumed,
+		sidecar.HarnessEventAgentSettled:
 		self.stateLock.Lock()
 		self.events = append(self.events, event)
 		self.stateLock.Unlock()
@@ -735,12 +760,32 @@ func (self *botHiringTrace) requireTool(t testing.TB, id string, failed bool, te
 		}
 		for _, value := range text {
 			if !strings.Contains(result, value) {
-				t.Fatalf("tool %s produced %s, want %q", id, result, value)
+				t.Fatalf("tool %s produced %s, want %q; the runs' errors: %q", id, result, value, self.failures())
 			}
 		}
 		return
 	}
 	t.Fatalf("the Harness emitted no completed tool call %q", id)
+}
+
+// What each failed model turn and each run that ended in an error said, by agent.
+func (self *botHiringTrace) failures() []string {
+	failures := []string{}
+	for _, event := range self.snapshot() {
+		var said string
+		switch event.Type {
+		case sidecar.HarnessEventMessageEnd:
+			if message := event.Message(); message != nil {
+				said = string(message.Field("errorMessage"))
+			}
+		case sidecar.HarnessEventAgentSettled:
+			said = string(event.Field("errorMessage"))
+		}
+		if said != "" {
+			failures = append(failures, event.Agent+": "+said)
+		}
+	}
+	return failures
 }
 
 func (self *botHiringTrace) child(t testing.TB, harness *sidecar.Harness, lead sidecar.HarnessAgent, name string) sidecar.HarnessAgent {

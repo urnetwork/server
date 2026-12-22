@@ -44,6 +44,7 @@ const (
 // clear the stop. A transfer from the payer that no search made then stops everything by itself.
 func TestE2eUserPay7Search(t *testing.T) {
 	requireLoopbackOnly(t, "the PAY-7 search payer")
+	qualification := readTierQualification(t, "PAY-7", "default", 1)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		payer := newUserPay7Payer(ctx, world)
@@ -120,6 +121,9 @@ func TestE2eUserPay7Search(t *testing.T) {
 
 		clearUserPayIncident(ctx, t, stop, incident)
 		payer.awaitStopped(ctx, false)
+		if qualification.chaos {
+			world.restartPayBroker(ctx, caller, qualification)
+		}
 		if _, err := search.Search(ctx, userPay7Query()); err != nil {
 			t.Fatalf("Dana's search after two operators cleared the stop: %v", err)
 		}
@@ -146,6 +150,7 @@ func TestE2eUserPay7Search(t *testing.T) {
 		}
 		requirePaused("after the strange transfer", automatic, 3)
 	})
+	qualification.finish(t)
 }
 
 func userPay7Query() *sidecar.WebSearchQuery {

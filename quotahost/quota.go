@@ -32,7 +32,8 @@ import (
 //	             refresh runs in the background, so a §21 tightening reaches a host within LimitsTtl and
 //	             one load. A network with nothing cached waits for its first load, which runs off the
 //	             caller's goroutine, only for as long as the caller's ctx allows: an inline caller passes a
-//	             short one and takes the error (I-12; TLS reading 11's Community caps meanwhile)
+//	             short one and takes the error (I-12; TLS reading 11's Community caps meanwhile).
+//	             ReloadLimits waits for a load of its own instead, for a refusal that outlasts LimitsTtl
 //	OverLimit    a fresh read each call; when it fails the last list answers, marked stale, and a Quota
 //	             that never read one answers the error, so an engine's readiness decides (Ready)
 //	CountRate    model.QuotaRateCounter under the network's cached limits, on the caller's clock
@@ -98,6 +99,8 @@ type quotaLimitsEntry struct {
 	askTime  time.Time
 	// closed when the load in flight ends; nil when none is
 	loading chan struct{}
+	// how many loads have started
+	loadCount int
 	// the last load's error and when it failed: no load is tried again for LimitsTtl after a failure,
 	// so a source that is down sees one load a network a period, not one a call
 	err      error
@@ -225,6 +228,52 @@ func (self *HostQuota) Limits(ctx context.Context, networkId connect.Id) (*sidec
 	return nil, errors.New("quotahost: the network's limits did not load")
 }
 
+// As Limits, but from a load that began after the call, for which it waits as long as ctx allows: what a host reads
+// before it acts on a network's limits for longer than LimitsTtl. A load that fails answers its error, as every call
+// does for LimitsTtl after one.
+func (self *HostQuota) ReloadLimits(ctx context.Context, networkId connect.Id) (*sidecar.QuotaLimits, error) {
+	if networkId == (connect.Id{}) {
+		return nil, errors.New("quotahost: a zero network id")
+	}
+	id := server.Id(networkId)
+	// the first load to begin after the call
+	load := 0
+	for {
+		limits, loading, err := func() (*sidecar.QuotaLimits, chan struct{}, error) {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			now := self.clock.Now()
+			entry, ok := self.networkLimits[id]
+			if !ok {
+				entry = &quotaLimitsEntry{}
+				self.networkLimits[id] = entry
+			}
+			entry.askTime = now
+			if load == 0 {
+				load = entry.loadCount + 1
+			}
+			switch {
+			case entry.loading != nil:
+				return nil, entry.loading, nil
+			case load <= entry.loadCount && entry.err == nil:
+				return cloneQuotaLimits(entry.limits), nil, nil
+			case load <= entry.loadCount || !entry.mayLoad(now, self.settings.LimitsTtl):
+				return nil, nil, entry.err
+			default:
+				return nil, self.startLimitsLoadWithLock(id, entry), nil
+			}
+		}()
+		if loading == nil {
+			return limits, err
+		}
+		select {
+		case <-loading:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
 // Starts one load of the network's limits unless one is in flight, answering its channel. Under the
 // Quota's stateLock.
 func (self *HostQuota) startLimitsLoadWithLock(networkId server.Id, entry *quotaLimitsEntry) chan struct{} {
@@ -233,6 +282,7 @@ func (self *HostQuota) startLimitsLoadWithLock(networkId server.Id, entry *quota
 	}
 	loading := make(chan struct{})
 	entry.loading = loading
+	entry.loadCount += 1
 	self.limitsLoadGroup.Add(1)
 	go func() {
 		defer self.limitsLoadGroup.Done()

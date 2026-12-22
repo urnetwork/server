@@ -19,6 +19,7 @@ import (
 // See the file header.
 type userParPhone struct {
 	*userSdkPhone
+	ctx    context.Context
 	desk   *userParDesk
 	view   *sdk.SidecarHarness
 	laptop string
@@ -27,7 +28,7 @@ type userParPhone struct {
 // Enrolls the phone, admits it from the laptop, and opens the laptop's Harness on it.
 func (self *userParDesk) openPhone(ctx context.Context, t testing.TB) *userParPhone {
 	t.Helper()
-	phone := &userParPhone{desk: self, laptop: "device:" + self.laptop.core.Identity().SidecarId.String()}
+	phone := &userParPhone{ctx: ctx, desk: self, laptop: "device:" + self.laptop.core.Identity().SidecarId.String()}
 	phone.userSdkPhone = openUserSdkPhone(ctx, t, self.space, self.network.NetworkId, self.network.OwnerUserId, sdk.SidecarComponentEvs)
 	userFindAdmitPhone(ctx, t, self.laptop.device, phone.app)
 	view, err := phone.app.NewHarness(`{}`)
@@ -46,11 +47,15 @@ func (self *userParDesk) openPhone(ctx context.Context, t testing.TB) *userParPh
 	if err != nil {
 		t.Fatalf("serve the laptop's Harness to the phone: %v", err)
 	}
-	phone.app.Core().UseDeviceSshDialForTest(t, func(_ context.Context, _, deviceId sidecar.Id) (net.Conn, error) {
+	phone.app.Core().UseDeviceSshDialForTest(t, func(dialCtx context.Context, _, deviceId sidecar.Id) (net.Conn, error) {
 		if "device:"+deviceId.String() != phone.laptop {
 			return nil, sidecar.ErrRemoteHarnessUnavailable
 		}
-		caller, host := net.Pipe()
+		// both ends of an SSH handshake write first, which a net.Pipe never finishes
+		caller, host, err := userBot5Stream(dialCtx)
+		if err != nil {
+			return nil, err
+		}
 		go endpoint.Serve(ctx, host)
 		return caller, nil
 	})
@@ -96,9 +101,14 @@ func registerUserParKey(ctx context.Context, t testing.TB, app *sdk.SidecarHarne
 	}
 }
 
-// Shows every run the laptop has open, those opened since included.
+// Opens the laptop on the phone, and so shows every run the laptop has open, those opened since included. The phone first
+// reads the configuration the laptop stands at, since it opens nothing on one that moves meanwhile.
 func (self *userParPhone) follow(t testing.TB) {
 	t.Helper()
+	version := self.desk.laptop.core.ConfigFollower().Client().Pin().GetVersion()
+	if _, err := self.app.Core().ConfigFollower().Client().WaitFor(self.ctx, version); err != nil {
+		t.Fatalf("read the network's configuration on the phone: %v", err)
+	}
 	if err := self.view.Manage(self.laptop); err != nil {
 		t.Fatalf("open the laptop's Harness from the phone: %v", err)
 	}

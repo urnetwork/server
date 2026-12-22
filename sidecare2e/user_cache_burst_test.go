@@ -97,7 +97,8 @@ func saveUserCache9Program(ctx context.Context, t testing.TB, running *sidecar.S
 		Agents: []sidecar.ProgramAgent{{Role: "Grader", Spec: sidecar.HarnessAgentSpec{
 			Name: name, Profile: sidecar.HarnessProfileLocal, Model: model, Instructions: userCache9Case,
 			Tools: []string{"read", "ls", sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait},
-			// each run's calls are the program's alone
+			// each run's calls are the program's alone, on the one machine it drew
+			Hedge:    sidecar.HarnessHedgeOff,
 			Reviewer: &sidecar.HarnessReviewer{Model: "auto", On: false},
 		}}}, Trusted: true}
 	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
@@ -143,10 +144,15 @@ func (self *userCache9Program) run(ctx context.Context, t testing.TB) sidecar.Ha
 	})
 }
 
-// Runs it from a terminal, answering ur's question.
+// Runs it from a terminal. ur asks only where a harness runs it.
 func (self *userCache9Program) runFromTerminal(ctx context.Context, t testing.TB) sidecar.HarnessAgent {
 	t.Helper()
-	return self.started(ctx, t, func() { self.cli.confirm(t, ctx, "Run program", "program", "run", self.id.String()) })
+	return self.started(ctx, t, func() {
+		output, err := runUserCliWithoutTty(self.cli.command(ctx, self.cli.executable, "program", "run", self.id.String()))
+		if err != nil || !bytes.Contains(output, []byte("Started program "+self.id.String())) {
+			t.Fatalf("ur program run: %v\n%s", err, output)
+		}
+	})
 }
 
 // The suite on a direct model whose cache lasts as long as the policy's cap.
@@ -160,12 +166,16 @@ func TestE2eUserCache9Direct(t *testing.T) {
 	var launching atomic.Int64
 	respond := func(call *computetest.FakeInferenceCall) *computetest.FakeInferenceTurn {
 		answer := &computetest.FakeInferenceTurn{Deltas: []string{"4"}, Usage: &computetest.FakeInferenceUsage{OutputTokens: 16}}
+		if userCacheIsReview(call.Body) {
+			answer.Deltas = []string{irevPass}
+			return answer
+		}
 		isChild := bytes.Contains(call.Body, []byte(userCache9Brief)) && !bytes.Contains(call.Body, []byte("launch-1"))
 		if isChild || launching.Load() == 0 {
 			return answer
 		}
 		launch := &computetest.ScriptedToolCall{Id: "launch-1", Name: sidecar.HarnessToolAgentLaunch,
-			Arguments: fmt.Sprintf(`{"name":"left-grader","model":%q,"instructions":%q}`, model.name(), userCache9Brief)}
+			Arguments: fmt.Sprintf(`{"name":"left-grader","model":%q,"instructions":%q,"tools":["read","ls"]}`, model.name(), userCache9Brief)}
 		if launching.Add(-1) == 0 {
 			launch = &computetest.ScriptedToolCall{Id: "wait-1", Name: sidecar.HarnessToolAgentWait, Arguments: `{"agent":"left-grader"}`}
 		}
@@ -178,14 +188,14 @@ func TestE2eUserCache9Direct(t *testing.T) {
 		family(policy)
 		policy.Cache = &sidecar.ComputePolicyCache{BurstSeconds: uint32(userCache9Cap / time.Second)}
 	}
-	// the device's clock is the provider's, so an hour on one is an hour on the other
+	// her runs' clock is the provider's, so an hour on one is an hour on the other
 	var clock sidecar.Clock
 	provider := options.provider
 	options.provider = func(args *computetest.FakeInferenceProviderArgs) {
 		clock = args.Clock
 		provider(args)
 	}
-	options.device = func(settings *sidecar.SidecarSettings) { settings.Clock = clock }
+	options.device = func(settings *sidecar.SidecarSettings) { settings.Harness.SetClockForTest(clock) }
 	runUserCacheFormsCase(t, options, time.Time{}, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		dana := newUserCacheFormsDevice(t, ctx, world, "dana-cache-direct-suite")
@@ -228,10 +238,11 @@ func TestE2eUserCache9Direct(t *testing.T) {
 		// within the 30 minutes after the sixth run's last call, and after the first's
 		world.clock.Advance(userCache9Late)
 		suite.run(ctx, t)
-		calls := world.provider.Calls()
-		// seven runs, and in the third the wait, the answer and the child's own call
-		if len(calls) != userCache9Runs+1+3 || len(world.provider.Refusals()) != 0 {
-			t.Fatalf("seven runs made %d calls and the seller refused %d", len(calls), len(world.provider.Refusals()))
+		made := world.provider.Calls()
+		calls := slices.DeleteFunc(slices.Clone(made), func(call *computetest.FakeInferenceCall) bool { return userCacheIsReview(call.Body) })
+		// seven runs, and in the third the wait, the answer, the child's own call and its delivery's review
+		if len(calls) != userCache9Runs+1+3 || len(made) != len(calls)+1 || len(world.provider.Refusals()) != 0 {
+			t.Fatalf("seven runs made %d calls and %d reviews, and the seller refused %d", len(calls), len(made)-len(calls), len(world.provider.Refusals()))
 		}
 		link, first := read(calls[0])
 		for index, call := range calls[1:] {
@@ -254,10 +265,10 @@ func TestE2eUserCache9Direct(t *testing.T) {
 		world.clock.Advance(24 * time.Hour)
 		suite.runFromTerminal(ctx, t)
 		last := world.provider.Calls()
-		if len(last) != len(calls)+1 {
-			t.Fatalf("the next day's run made %d calls", len(last)-len(calls))
+		if len(last) != len(made)+1 {
+			t.Fatalf("the next day's run made %d calls", len(last)-len(made))
 		}
-		if own, _ := read(last[len(calls)]); own.salt == link.salt || own.key == link.key || last[len(calls)].Usage.CachedInputTokens != 0 {
+		if own, _ := read(last[len(made)]); own.salt == link.salt || own.key == link.key || last[len(made)].Usage.CachedInputTokens != 0 {
 			t.Fatal("the next day's run is linked to the day before's")
 		}
 		requireUserDirectCalls(t, world, len(last))

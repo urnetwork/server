@@ -29,6 +29,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -57,7 +58,7 @@ type userVariantSettings struct {
 	// Which of Dana's devices the world opens. An island opens the phone alone by default.
 	Phone  bool
 	Laptop bool
-	// The components of the phone's app, and how it opens, nil for openUserSdkApp.
+	// The components of the phone's app, sockets always among them on Community, and how it opens, nil for openUserSdkApp.
 	PhoneComponents []string
 	OpenApp         func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar
 	// The world's blocks and further changes to its settings, the origins and the network's store aside.
@@ -66,6 +67,9 @@ type userVariantSettings struct {
 	Ingress   *userVariantIngressSettings
 	// The network's compute plan on hosted.
 	PlanDuration time.Duration
+	// The data a new account has on Community, which its devices relay to each other with. pro.yml's free.data grants it,
+	// and the container has no pro.yml.
+	FreeDataByteCount model.ByteCount
 	// How long opening every device may take, and one answer on a terminal.
 	OpenTimeout     time.Duration
 	TerminalTimeout time.Duration
@@ -77,17 +81,18 @@ type userVariantSettings struct {
 
 func DefaultUserVariantSettings(variant string) *userVariantSettings {
 	return &userVariantSettings{
-		Variant:         variant,
-		Phone:           true,
-		Laptop:          variant != userVariantIsland,
-		PhoneComponents: []string{sdk.SidecarComponentEvs},
-		Blocks:          []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets},
-		Ingress:         DefaultUserVariantIngressSettings(),
-		PlanDuration:    30 * 24 * time.Hour,
-		OpenTimeout:     4 * time.Minute,
-		TerminalTimeout: 90 * time.Second,
-		Pass:            "Dana's synthetic device pass",
-		StatementLife:   5 * time.Minute,
+		Variant:           variant,
+		Phone:             true,
+		Laptop:            variant != userVariantIsland,
+		PhoneComponents:   []string{sdk.SidecarComponentEvs},
+		Blocks:            []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets},
+		Ingress:           DefaultUserVariantIngressSettings(),
+		PlanDuration:      30 * 24 * time.Hour,
+		FreeDataByteCount: 1024 * 1024 * 1024,
+		OpenTimeout:       4 * time.Minute,
+		TerminalTimeout:   90 * time.Second,
+		Pass:              "Dana's synthetic device pass",
+		StatementLife:     5 * time.Minute,
 	}
 }
 
@@ -221,6 +226,10 @@ func (self *userVariantWorld) SignUp(ctx context.Context, t testing.TB) {
 		t.Fatalf("a new account started on %s", tier)
 	}
 	if self.Settings.Variant != userVariantHosted {
+		now := server.NowUtc()
+		if err := model.AddBasicTransferBalance(ctx, self.Network.NetworkId, self.Settings.FreeDataByteCount, now, now.Add(self.Settings.PlanDuration)); err != nil {
+			t.Fatalf("give Dana's account its free data: %v", err)
+		}
 		return
 	}
 	if err := sidecart3.GrantComputePlan(ctx, self.Network.NetworkId, self.Settings.PlanDuration); err != nil {
@@ -370,7 +379,12 @@ func (self *userVariantWorld) newApp(ctx context.Context, t testing.TB) *userSdk
 	if openApp == nil {
 		openApp = openUserSdkApp
 	}
-	phone := newUserSdkPhone(ctx, t, self.Space, self.Credential, openApp, self.Settings.PhoneComponents...)
+	components := slices.Clone(self.Settings.PhoneComponents)
+	if self.Settings.Variant != userVariantHosted && !slices.Contains(components, sdk.SidecarComponentSockets) {
+		// the shipped app always runs sockets, through which it finds and reaches a store on another device
+		components = append(components, sdk.SidecarComponentSockets)
+	}
+	phone := newUserSdkPhone(ctx, t, self.Space, self.Credential, openApp, components...)
 	t.Cleanup(func() { phone.close(t) })
 	return phone
 }
@@ -421,12 +435,19 @@ func (self *userVariantWorld) JoinApp(ctx context.Context, t testing.TB, phone *
 func joinUserVariantApp(ctx context.Context, t testing.TB, phone *userSdkPhone, holderId sidecar.Id, preview func(sidecarId string) (string, func())) {
 	t.Helper()
 	core := phone.app.Core()
-	core.RefreshStoreJoin()
-	status, err := core.WaitStoreJoin(ctx, func(status *sidecar.StorageJoinStatus) bool {
-		candidate := status.Candidate(holderId)
-		return candidate != nil && candidate.SafetyNumber != ""
-	})
-	if err != nil {
+	// each coming back to the app lists again, as `ur storage join` does: a store just made is not in the first lists
+	var status *sidecar.StorageJoinStatus
+	if err := s5Wait(ctx, func() error {
+		core.RefreshStoreJoin()
+		listCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		listed, err := core.WaitStoreJoin(listCtx, func(status *sidecar.StorageJoinStatus) bool {
+			candidate := status.Candidate(holderId)
+			return candidate != nil && candidate.SafetyNumber != ""
+		})
+		status = listed
+		return err
+	}); err != nil {
 		t.Fatalf("the phone found no store to join: %v (%+v)", err, status)
 	}
 	number, approve := preview(core.Identity().SidecarId.String())
@@ -537,19 +558,65 @@ func (self *userVariantNative) ServiceCalls(t testing.TB) []string {
 	return strings.Split(strings.TrimSpace(string(kept)), "\n")
 }
 
-// Starts the device's daemon on its profile, at first or again after Stop, and opens its keychain.
+// Starts the device's daemon on its profile, at first or again after Stop, and opens its keychain. ctx bounds the start
+// alone: the daemon runs until Stop or the test's end, whichever step opened it.
 func (self *userVariantNative) Start(ctx context.Context, t testing.TB) {
 	t.Helper()
-	self.s5NativeUr = startUserStartSelectionDaemon(ctx, t, self.profile)
+	self.s5NativeUr = startUserStartSelectionDaemon(context.WithoutCancel(ctx), t, self.profile)
 	if err := self.waitReady(ctx); err != nil {
 		t.Fatalf("the %s's daemon did not start: %v", self.Name, err)
 	}
 	runUserStartSelectionTerminal(ctx, t, self.s5NativeUr, self.dir, "unlock", "pass: ", self.world.Settings.Pass)
 }
 
-// Stops the daemon, as a person quitting it or shutting the device down does. Its disk stays.
+// Stops the daemon, as a person quitting it or shutting the device down does. Its disk stays. A `ur` command or a git
+// push on the device after it starts a daemon again by itself (§5.9), which EndSpawned ends.
 func (self *userVariantNative) Stop() {
 	self.close()
+}
+
+// Ends the daemon a `ur` command or a git push on this device started by itself, and waits for it. False for none.
+func (self *userVariantNative) EndSpawned(ctx context.Context, t testing.TB) bool {
+	t.Helper()
+	entries, err := filepath.Glob("/proc/[0-9]*/exe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := false
+	for _, entry := range entries {
+		directory := filepath.Dir(entry)
+		target, err := os.Readlink(entry)
+		if err != nil || target != self.binary {
+			continue
+		}
+		command, commandErr := os.ReadFile(filepath.Join(directory, "cmdline"))
+		environ, environErr := os.ReadFile(filepath.Join(directory, "environ"))
+		if commandErr != nil || environErr != nil {
+			continue // it ended meanwhile
+		}
+		if !slices.Contains(strings.Split(string(command), "\x00"), "--auto-spawned") ||
+			!slices.Contains(strings.Split(string(environ), "\x00"), "XDG_STATE_HOME="+self.dir) {
+			continue
+		}
+		pid, err := strconv.Atoi(filepath.Base(directory))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Kill(pid, syscall.SIGINT); err != nil && !errors.Is(err, syscall.ESRCH) {
+			t.Fatal(err)
+		}
+		ended = true
+		if err := s5Wait(ctx, func() error {
+			// one that has ended keeps its number until its parent asks, with no program behind it
+			if _, err := os.Readlink(entry); err == nil {
+				return fmt.Errorf("the %s's own daemon %d still runs", self.Name, pid)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return ended
 }
 
 // Waits until the device's configuration stands and `ur storage status` shows mode.
@@ -586,6 +653,36 @@ func (self *userVariantNative) AwaitStorage(ctx context.Context, t testing.TB, m
 	}
 }
 
+// Waits until the device has followed its network's log to version.
+func (self *userVariantNative) AwaitConfig(ctx context.Context, t testing.TB, version uint64) {
+	t.Helper()
+	if err := s5Wait(ctx, func() error {
+		networks, err := readUserStartSelectionNetworks(ctx, self.s5NativeUr)
+		if err != nil {
+			return err
+		}
+		if len(networks) != 1 || networks[0].Config != string(sidecar.SidecarConfigFollowerStanding) || networks[0].ConfigPin < version {
+			return fmt.Errorf("the configuration is not at %d: %+v", version, networks)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the %s: %v\n%s", self.Name, err, self.recentLog())
+	}
+}
+
+// recentLog of this device and of the store's, with their last calls to the services.
+func (self *userVariantNative) recentLogs() string {
+	devices := []*userVariantNative{self}
+	if nas := self.world.Nas; nas != nil && nas != self {
+		devices = append(devices, nas)
+	}
+	lines := []string{}
+	for _, device := range devices {
+		lines = append(lines, "the "+device.Name+"'s daemon:", device.recentLog(), device.world.recentCalls(device.Name))
+	}
+	return strings.Join(lines, "\n")
+}
+
 // The last lines its daemon logged, for a failure's message.
 func (self *userVariantNative) recentLog() string {
 	kept, err := os.ReadFile(self.profile.log)
@@ -616,6 +713,7 @@ func (self *userVariantWorld) recentCalls(device string) string {
 // A command of a device's stock `ur` on a terminal a person reads and types at.
 type userVariantTerminal struct {
 	t       testing.TB
+	native  *userVariantNative
 	name    string
 	ctx     context.Context
 	command *exec.Cmd
@@ -640,7 +738,7 @@ func (self *userVariantNative) Terminal(ctx context.Context, t testing.TB, argum
 		cancel()
 		t.Fatalf("run ur %s on the %s: %v", strings.Join(arguments, " "), self.Name, err)
 	}
-	terminal := &userVariantTerminal{t: t, name: fmt.Sprintf("ur %s on the %s", strings.Join(arguments, " "), self.Name), ctx: callCtx,
+	terminal := &userVariantTerminal{t: t, native: self, name: fmt.Sprintf("ur %s on the %s", strings.Join(arguments, " "), self.Name), ctx: callCtx,
 		command: command, file: file, done: make(chan struct{}), changed: make(chan struct{}, 1)}
 	go terminal.read()
 	t.Cleanup(func() {
@@ -695,10 +793,10 @@ func (self *userVariantTerminal) Await(text string) string {
 		case <-self.changed:
 		case <-self.done:
 			if !strings.Contains(self.screen()[self.seen:], text) {
-				self.t.Fatalf("%s ended before it showed %q: %v\n%s", self.name, text, self.waitErr, self.screen())
+				self.t.Fatalf("%s ended before it showed %q: %v\n%s\n%s", self.name, text, self.waitErr, self.screen(), self.native.recentLogs())
 			}
 		case <-self.ctx.Done():
-			self.t.Fatalf("%s did not show %q: %v\n%s", self.name, text, self.ctx.Err(), self.screen())
+			self.t.Fatalf("%s did not show %q: %v\n%s\n%s", self.name, text, self.ctx.Err(), self.screen(), self.native.recentLogs())
 		}
 	}
 }
@@ -716,9 +814,31 @@ func (self *userVariantTerminal) Finish() string {
 	self.t.Helper()
 	words, err := self.End()
 	if err != nil {
-		self.t.Fatalf("%s: %v\n%s", self.name, err, self.screen())
+		self.t.Fatalf("%s: %v\n%s\n%s", self.name, err, self.screen(), self.native.recentLogs())
 	}
 	return words
+}
+
+// Finish of a command that may ask some of offers on its way, each with a [y/N] the person answers no. Which are asked
+// depends on what the device knows by then: a login on Community offers the recovery code's binding once the device's
+// own island stands (D-CORE-25). Any other question is left standing, and fails by the command's own limit.
+func (self *userVariantTerminal) FinishDeclining(offers ...string) string {
+	self.t.Helper()
+	declined := 0
+	for {
+		screen := self.screen()
+		shown := screen[min(self.seen+declined, len(screen)):]
+		if slices.ContainsFunc(offers, func(offer string) bool { return strings.HasSuffix(shown, offer+" [y/N] ") }) {
+			declined += len(shown)
+			self.Answer("no")
+			continue
+		}
+		select {
+		case <-self.changed:
+		case <-self.done:
+			return self.Finish()
+		}
+	}
 }
 
 // Waits for the command to end, whichever way.
@@ -732,7 +852,107 @@ func (self *userVariantTerminal) End() (string, error) {
 func newUserVariantMailWorld(t testing.TB, settings *userVariantSettings) *userVariantWorld {
 	t.Helper()
 	settings.Blocks = userMailWorldBlocks()
-	return newUserVariantWorld(t, settings)
+	world := newUserVariantWorld(t, settings)
+	ctx, cancel := world.World.StepContext(t.Context(), settings.OpenTimeout)
+	defer cancel()
+	world.AllowMail(ctx, t)
+	return world
+}
+
+// Dana's written policy: what a network without one allows, and that her devices take and send mail at any address. A
+// network's own policy has to say the second, whatever its plan, before a device may make an address (D-ACL-12).
+func (self *userVariantWorld) AllowMail(ctx context.Context, t testing.TB) {
+	t.Helper()
+	const grants = `{ "grants": [`
+	implicit := string(sidecar.AclImplicitPolicySource())
+	if strings.Count(implicit, grants) != 1 {
+		t.Fatal("the starting policy has another shape")
+	}
+	if self.Settings.Variant != userVariantHosted {
+		implicit = userVariantCommunityPolicy(t, implicit)
+	}
+	policy := []byte(strings.Replace(implicit, grants, grants+strings.Join(defaultWorldSmokeMailSettings().AclGrants, ", ")+",", 1))
+	version := self.savePolicy(ctx, t, policy)
+	if self.Phone != nil && self.Phone.app.Core().StorageMode() == self.mode() {
+		if _, err := self.Phone.app.Core().ConfigFollower().Client().WaitFor(ctx, version); err != nil {
+			t.Fatalf("the phone follows Dana's policy: %v", err)
+		}
+	}
+	for _, native := range []*userVariantNative{self.Nas, self.Laptop} {
+		if native != nil && (self.Settings.Variant != userVariantIsland || native == self.policyDevice()) {
+			native.AwaitConfig(ctx, t, version)
+		}
+	}
+}
+
+// The starting policy as a Community document may say it: its first grant names every action but publish, which a
+// standing rule takes on Pro and Team alone, and no rule names another network (acl_network_shares is 0).
+func userVariantCommunityPolicy(t testing.TB, implicit string) string {
+	t.Helper()
+	const everything = `"dst": ["*"], "allow": ["*"] }`
+	shares := regexp.MustCompile(`(?s)\{ "src": \["network:\*"\].*?\},[^\n]*\n`)
+	if strings.Count(implicit, everything) != 1 || len(shares.FindAllString(implicit, -1)) != 1 {
+		t.Fatal("the starting policy has another shape")
+	}
+	named := `"dst": ["*"], "allow": ["dial", "listen", "route", "read", "write", "admin", "deposit", "send"] }`
+	return shares.ReplaceAllString(strings.Replace(implicit, everything, named, 1), "")
+}
+
+// The `ur` device Dana saves a policy on: the one that holds the store, or an island that is a laptop's. Nil on hosted,
+// whose first device is Owner, and where the phone is the island.
+func (self *userVariantWorld) policyDevice() *userVariantNative {
+	switch {
+	case self.Settings.Variant == userVariantHosted:
+		return nil
+	case self.Nas != nil:
+		return self.Nas
+	case self.Phone == nil:
+		return self.Laptop
+	}
+	return nil
+}
+
+// Saves Dana's policy as the network's and answers the log's position it is in force from: with `ur acl push` and her
+// yes on the terminal of the device that holds the log, on hosted by the network's first device, and on a phone's own
+// island by the phone.
+func (self *userVariantWorld) savePolicy(ctx context.Context, t testing.TB, policy []byte) uint64 {
+	t.Helper()
+	if native := self.policyDevice(); native != nil {
+		path := filepath.Join(native.dir, "policy.hujson")
+		if err := os.WriteFile(path, policy, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		pushing := native.Terminal(ctx, t, "acl", "push", path)
+		pushing.Await("[y/N] ")
+		pushing.Answer("yes")
+		words := pushing.Finish()
+		saved := regexp.MustCompile(`in force from the base at ([0-9]+)`).FindStringSubmatch(words)
+		if saved == nil {
+			t.Fatalf("ur acl push on the %s saved no policy: %q", native.Name, words)
+		}
+		version, err := strconv.ParseUint(saved[1], 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return version
+	}
+	if self.Settings.Variant == userVariantHosted {
+		pin, err := self.World.SaveAclPolicy(ctx, &WorldNetwork{T3Network: self.Network}, self.Owner, string(policy))
+		if err != nil {
+			t.Fatalf("save Dana's policy: %v", err)
+		}
+		return pin.GetVersion()
+	}
+	core := self.Phone.app.Core()
+	plan, err := core.PlanAclPolicy(ctx, policy)
+	if err != nil {
+		t.Fatalf("preview Dana's policy: %v", err)
+	}
+	pin, err := core.SaveAclPolicy(ctx, policy, plan.Digest, sidecar.SidecarActConfirmed)
+	if err != nil {
+		t.Fatalf("save Dana's policy: %v", err)
+	}
+	return pin.GetVersion()
 }
 
 // The recovery world of a variant: every device open, and newUserRecoveryWorld's movable calendar under api's log. An

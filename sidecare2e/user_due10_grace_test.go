@@ -6,7 +6,7 @@ package sidecare2e
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -264,18 +264,17 @@ func due10RunsUnattended(ctx context.Context, t testing.TB, desk *due6Desk) {
 	}
 	defer remove()
 	tools := []string{"read", "write", sidecar.AgentToolWorkPlan}
+	// Dana turned the program's reviewer off, so only its own checks decide what is delivered
 	program := &sidecar.Program{Id: sidecar.NewId(), Kind: sidecar.ProgramKindPrompt, Name: "party", Description: "Plan the house party", Entry: "party",
 		Agents: []sidecar.ProgramAgent{{Role: "Planner", Spec: sidecar.HarnessAgentSpec{Name: "party", Profile: sidecar.HarnessProfileLocal,
-			Model: due6ModelName("due-strong"), Instructions: "Plan the house party.", Tools: tools, SingleAttempt: true}}}, Trusted: true, Favorite: true}
+			Model: due6ModelName("due-strong"), Instructions: "Plan the house party.", Tools: tools, SingleAttempt: true,
+			Reviewer: &sidecar.HarnessReviewer{Model: "auto", On: false}}}}, Trusted: true, Favorite: true}
 	target, scheduleId := desk.schedule(ctx, t, program, tools, 40*time.Minute)
 
 	run := &due6Run{desk: desk, name: "party", model: due6ModelName("due-strong"), changed: make(chan struct{})}
 	started := make(chan string, 1)
-	listener := desk.view.AddListener(userModelHarnessListener(func(line string) {
-		event := &sidecar.HarnessEvent{}
-		if json.Unmarshal([]byte(line), event) != nil || event.Agent == "" {
-			return
-		}
+	// no app or terminal of Dana's opens the run, so the laptop's own Harness tells of it
+	defer desk.harness.Subscribe(func(event *sidecar.HarnessEvent) {
 		if event.Type == sidecar.HarnessEventAgentStart {
 			select {
 			case started <- event.Agent:
@@ -283,8 +282,7 @@ func due10RunsUnattended(ctx context.Context, t testing.TB, desk *due6Desk) {
 			}
 		}
 		run.observe(event)
-	}))
-	defer listener.Close()
+	})()
 	before := desk.folders(t)
 	run.prompt = func(string) error {
 		desk.clock.moveTo(target)
@@ -308,9 +306,10 @@ func due10RunsUnattended(ctx context.Context, t testing.TB, desk *due6Desk) {
 			}
 			run.workspace = made[0]
 		}, calls: due6Calls(due6Write(t, "music", "music.json", `{"music":["cello"]}`))},
-		&due6Turn{at: 43*time.Minute + 5*time.Second, sees: []string{due6OverdueSteer}, calls: due6Calls(plan.call(t, "three", "music=done", "lights=doing"))},
-		// the grace ends with the lights still open
-		&due6Turn{at: 50*time.Minute + 5*time.Second, clock: "Overdue 3 min · first pass 2 of 4 · about 7 min for it · 27 min behind", calls: due6Calls(due6Write(t, "lights", "lights.json", `{"lights":12}`))}))
+		&due6Turn{at: 43*time.Minute + 5*time.Second, clock: "Overdue 0 min · first pass 2 of 4 · about 7 min for it · 24 min behind", sees: []string{due6OverdueSteer}, calls: due6Calls(plan.call(t, "three", "music=done", "lights=doing"))},
+		// a program's run goes on in a fresh context after each finished step (§31.11), told what is left; the grace ends
+		// with the lights still open
+		&due6Turn{at: 50*time.Minute + 5*time.Second, sees: []string{`{"step":"lights","state":"doing"}`, due6WrapReminder}, calls: due6Calls(due6Write(t, "lights", "lights.json", `{"lights":12}`))}))
 	desk.scheduleEnded(ctx, t, scheduleId)
 	if err := desk.record.Flush(ctx); err != nil {
 		t.Fatal(err)
@@ -335,9 +334,14 @@ func (self *due6Desk) schedule(ctx context.Context, t testing.TB, program *sidec
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
-		t.Fatalf("save the program: %v", err)
-	}
+	awaitPassiveVaultT3(t, ctx, "the saved program", func(ctx context.Context) (bool, error) {
+		_, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true})
+		if errors.Is(err, sidecar.ErrProgramJournalUnavailable) {
+			// the run before it wrote its last entry while this version was signed, and nothing was saved: its writer saves it again
+			return false, nil
+		}
+		return err == nil, err
+	})
 	if err := self.record.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -376,6 +380,10 @@ func (self *due6Desk) scheduleEnded(ctx context.Context, t testing.TB, scheduleI
 	}
 	awaitPassiveVaultT3(t, ctx, "the scheduled run's outcome", func(ctx context.Context) (bool, error) {
 		rows, err := sheet.List(ctx)
+		if errors.Is(err, sidecar.ErrProgramStandingHistoryUnproved) {
+			// a list read while the vault syncs proves nothing yet, and the next look reads it again
+			return false, nil
+		}
 		if err != nil {
 			return false, err
 		}

@@ -45,6 +45,13 @@ import (
 
 const tierReserveGb = int64(1_000_000)
 
+// More than the count moves by a case's few push records, which it holds beside the segments: a push adds one of a few
+// KiB and evacuation packs them again.
+const tierReserveRecordByteCount = int64(64 << 10)
+
+// How long evs gathers what a network stored and deleted before it reports it: short, so a case reads the count soon.
+const tierReserveUsageWindow = 2 * time.Second
+
 // The contents whose sealed segments are the case's GB: padding adds about 2.7 percent.
 const (
 	tierReserve10Gb = int64(9_730_000)
@@ -60,6 +67,8 @@ type tierReserveArgs struct {
 	gbByteCount int64
 	// more lines of sidecar.yml
 	yaml []string
+	// evs's own purge deletes, as on a store whose build passed the settle cases
+	purges bool
 }
 
 // The world of a storage case.
@@ -85,6 +94,10 @@ func newTierReserveWorld(t testing.TB, args *tierReserveArgs) *tierReserveWorld 
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, args.format2,
 			"  file_clusters:", "    seg-1:", "      hdd_capacity_ops: 1000")
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, args.yaml...)
+		settings.EvsUsageWindow = tierReserveUsageWindow
+		if args.purges {
+			settings.EvsStore = func(store sidecar.BlobStore) sidecar.BlobStore { return userStoreRetentionBlobs{store} }
+		}
 		configureComputeLedgerWorld(settings, "")
 	})
 	world := &tierReserveWorld{computeLedgerWorld: attachComputeLedgerWorld(t, shared), space: space, seed: args.seed}
@@ -311,8 +324,7 @@ func (self *tierReserveWorld) awaitStored(ctx context.Context, networkId server.
 	}
 	defer nightly.close()
 	stored, counted := int64(0), int64(0)
-	// EVS reports what it stores and deletes once a minute
-	if err := controlPlaneAwait(ctx, 2*time.Minute, 200*time.Millisecond, func() (bool, error) {
+	if err := controlPlaneAwait(ctx, time.Minute, 200*time.Millisecond, func() (bool, error) {
 		var err error
 		if stored, err = worldNetworkStoredByteCount(ctx, networkId); err != nil {
 			return false, err
