@@ -1,6 +1,6 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// DUE: work by a deadline in two passes (DESIGN-COMPUTE.md §35).
+// DUE: a run keeps to the person's time (INTEGRATION.md's DUE family).
 package sidecare2e
 
 import (
@@ -25,264 +25,6 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
-
-// The login bug of DUE-1 to DUE-4, its fix and the test and note beside it.
-const (
-	dueLoginPath   = "auth/login.go"
-	dueLoginBroken = "package auth\n\n// Reports whether the password matches.\nfunc Login(password, want string) bool {\n\treturn password != want\n}\n"
-	dueLoginFixed  = "package auth\n\n// Reports whether the password matches.\nfunc Login(password, want string) bool {\n\treturn password == want\n}\n"
-	dueTestPath    = "auth/login_empty_test.go"
-	dueTestText    = "package auth\n\nimport \"testing\"\n\nfunc TestLoginEmpty(t *testing.T) {\n\tif Login(\"\", \"synthetic\") {\n\t\tt.Fatal(\"an empty password signed in\")\n\t}\n}\n"
-	dueNotePath    = "CHANGELOG.md"
-	dueNoteText    = "# Changes\n\n- Signing in checks the password again.\n"
-	dueSessionPath = "auth/session.go"
-	dueSessionText = "package auth\n\n// A signed-in person's session.\ntype Session struct {\n\tName string\n}\n"
-	dueDocsPath    = "docs/login.md"
-	dueDocsText    = "# Signing in\n\nEnter the password you chose.\n"
-)
-
-// The five steps of the login fix: three in the first pass and two later.
-func dueLoginPlan(deadline string) duePlan {
-	return duePlan{
-		Goal: "Fix the login bug", Ask: "Fix the login bug.", Done: "The right password signs in and the login checks pass.",
-		FirstPass: []string{"fix", "test", "changelog"}, Deadline: deadline, Estimate: 9,
-		Later: []dueLater{
-			{Text: "Refactor the auth package", Why: "Shorter code for the next change.", Kind: "do"},
-			{Text: "Document signing in", Why: "New people ask how it works.", Kind: "do"},
-		},
-		Steps: []dueStep{
-			{Id: "fix", Title: "Fix the comparison", State: "doing", Pass: 1, Estimate: 3, Makes: []string{dueLoginPath}},
-			{Id: "test", Title: "Test an empty password", State: "todo", Pass: 1, Estimate: 3, After: []string{"fix"}, Makes: []string{dueTestPath}},
-			{Id: "changelog", Title: "Note the fix", State: "todo", Pass: 1, Estimate: 3, After: []string{"test"}, Makes: []string{dueNotePath}},
-			{Id: "refactor", Title: "Refactor the auth package", State: "todo", Pass: "later", Estimate: 4, Makes: []string{dueSessionPath}},
-			{Id: "docs", Title: "Document signing in", State: "todo", Pass: "later", Estimate: 3, Makes: []string{dueDocsPath}},
-		},
-	}
-}
-
-// An agent Dana opened in an app of hers, with its private workspace.
-type dueAgent struct {
-	stack     *dueStack
-	view      *sdk.SidecarHarness
-	id        string
-	agent     sidecar.HarnessAgent
-	workspace string
-	events    *dueEvents
-}
-
-// Everything the app's listener received, in order.
-type dueEvents struct {
-	stateLock sync.Mutex
-	received  []*sidecar.HarnessEvent
-	failure   error
-	changed   chan struct{}
-}
-
-// See sdk.SidecarHarnessListener.
-func (self *dueEvents) OnEvent(line string) {
-	event := &sidecar.HarnessEvent{}
-	err := json.Unmarshal([]byte(line), event)
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	if err != nil {
-		self.failure = errors.Join(self.failure, err)
-	} else {
-		self.received = append(self.received, event)
-	}
-	close(self.changed)
-	self.changed = make(chan struct{})
-}
-
-// The events so far, and a channel closed at the next one.
-func (self *dueEvents) read() ([]*sidecar.HarnessEvent, <-chan struct{}, error) {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	return slices.Clone(self.received), self.changed, self.failure
-}
-
-// What Dana chooses for an agent she opens.
-type dueChoice struct {
-	Name   string   `json:"name"`
-	Model  string   `json:"model"`
-	Mentor string   `json:"mentor,omitempty"`
-	Tools  []string `json:"tools"`
-	// the check a repository's own daemon configures, which no app chooses
-	Test string `json:"-"`
-}
-
-// Opens a named agent on the phone and puts the broken login code in its workspace.
-func (self *dueStack) openPhoneAgent(ctx context.Context, t testing.TB, name, model string, tools ...string) (*dueAgent, func()) {
-	t.Helper()
-	return self.openPhoneChoice(ctx, t, &dueChoice{Name: name, Model: model, Tools: tools})
-}
-
-// The same with everything Dana chooses for it.
-func (self *dueStack) openPhoneChoice(ctx context.Context, t testing.TB, choice *dueChoice) (*dueAgent, func()) {
-	t.Helper()
-	parent := t.TempDir()
-	view, err := self.phone.NewHarness(fmt.Sprintf(`{"workspace_directory":%q,"mobile":true}`, parent))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return self.openAgent(ctx, t, view, self.phone.Core(), parent, choice)
-}
-
-// Opens a named agent through an app's view of core's Harness, whose workspaces are made in parent.
-func (self *dueStack) openAgent(ctx context.Context, t testing.TB, view *sdk.SidecarHarness, core *sidecar.Sidecar, parent string,
-	choice *dueChoice) (*dueAgent, func()) {
-	t.Helper()
-	spec, err := json.Marshal(choice)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if choice.Test != "" {
-		harness, err := core.Harness()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: choice.Name, Model: choice.Model, Mentor: choice.Mentor, Tools: choice.Tools, Test: choice.Test}); err != nil {
-			t.Fatal(err)
-		}
-		spec = []byte(`{"name":"` + choice.Name + `"}`)
-	}
-	id, err := view.NewAgent(string(spec))
-	if err != nil {
-		t.Fatal(err)
-	}
-	opened := &dueAgent{stack: self, view: view, id: id, agent: userBotFileAgent(t, core, id)}
-	opened.workspace = checkUserBotFileWorkspace(t, parent, true)
-	for path, text := range map[string]string{dueLoginPath: dueLoginBroken, dueNotePath: "# Changes\n"} {
-		file := filepath.Join(opened.workspace, path)
-		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(file, []byte(text), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	opened.events = &dueEvents{changed: make(chan struct{})}
-	subscription := view.AddListener(opened.events)
-	return opened, func() {
-		subscription.Close()
-		if err := view.Close(id); err != nil {
-			t.Errorf("close Dana's agent: %v", err)
-		}
-		checkUserBotFileWorkspace(t, parent, false)
-	}
-}
-
-// Waits for the first event of the run so far or still to come that found accepts, and returns it with its place.
-func (self *dueAgent) await(ctx context.Context, t testing.TB, what string, found func(*sidecar.HarnessEvent) bool) (*sidecar.HarnessEvent, int) {
-	t.Helper()
-	for at := 0; ; {
-		received, changed, err := self.events.read()
-		if err != nil {
-			t.Fatal(err)
-		}
-		for ; at < len(received); at++ {
-			if found(received[at]) {
-				return received[at], at
-			}
-		}
-		select {
-		case <-changed:
-		case <-ctx.Done():
-			t.Fatalf("wait for %s: %v", what, ctx.Err())
-		}
-	}
-}
-
-// The plan's steps on the run's card, by id.
-func (self *dueAgent) steps(t testing.TB) map[string]sidecar.HarnessCardStep {
-	t.Helper()
-	steps := map[string]sidecar.HarnessCardStep{}
-	for _, step := range self.card(t).Steps {
-		steps[step.Id] = step
-	}
-	return steps
-}
-
-// The run's clock as the phone's card reads it.
-func (self *dueAgent) deadline(t testing.TB) sidecar.HarnessDeadline {
-	t.Helper()
-	raw, err := self.view.Deadline(self.id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var reading sidecar.HarnessDeadline
-	if err := json.Unmarshal([]byte(raw), &reading); err != nil {
-		t.Fatal(err)
-	}
-	return reading
-}
-
-// The run's private card as the phone shows it.
-func (self *dueAgent) card(t testing.TB) sidecar.HarnessRunCard {
-	t.Helper()
-	raw, err := self.view.RunCard(self.id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var card sidecar.HarnessRunCard
-	if err := json.Unmarshal([]byte(raw), &card); err != nil {
-		t.Fatal(err)
-	}
-	return card
-}
-
-// Dana's own act on the run's deadline, bound to the revision on her card.
-func (self *dueAgent) change(t testing.TB, change map[string]any) sidecar.HarnessDeadline {
-	t.Helper()
-	shown := self.deadline(t)
-	change["revision"] = shown.Revision
-	data, err := json.Marshal(change)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := self.view.ChangeDeadline(self.id, shown.Run.String(), string(data))
-	if err != nil {
-		t.Fatalf("change the deadline: %v", err)
-	}
-	var next sidecar.HarnessDeadline
-	if err := json.Unmarshal([]byte(raw), &next); err != nil {
-		t.Fatal(err)
-	}
-	return next
-}
-
-// Changes the deadline defaults in Settings › Agents, as app shows them, and returns the new ones.
-func dueChangeDefaults(t testing.TB, app *sdk.Sidecar, change func(*sidecar.HarnessDeadlineDefaults)) sidecar.HarnessDeadlineDefaults {
-	t.Helper()
-	preferences := app.HarnessPreferences()
-	raw, err := preferences.Instructions()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var shown sidecar.HarnessInstructions
-	if err := json.Unmarshal([]byte(raw), &shown); err != nil || shown.Deadline == nil {
-		t.Fatalf("Settings shows no deadline defaults: %v", err)
-	}
-	before, err := json.Marshal(shown.Deadline)
-	if err != nil {
-		t.Fatal(err)
-	}
-	changed := *shown.Deadline
-	change(&changed)
-	next, err := json.Marshal(changed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := preferences.SetDeadlineDefaults(shown.VaultId.String(), string(before), string(next), true); err != nil {
-		t.Fatalf("change the defaults in Settings: %v", err)
-	}
-	return changed
-}
-
-// Whether event is a deadline event with this due time and source.
-func dueDeadlineEvent(event *sidecar.HarnessEvent, due time.Time, source string) bool {
-	var reading sidecar.HarnessDeadline
-	return event.Type == sidecar.HarnessEventDeadline && event.Decode("deadline", &reading) && reading.Due.Equal(due) && reading.Source == source
-}
 
 // DUE-1. A time in the request is the run's deadline, kept from her request to the stop.
 func TestE2eUserDue1(t *testing.T) {
@@ -1604,6 +1346,240 @@ func TestE2eUserDue5Offered(t *testing.T) {
 			t.Fatalf("the run ended in %s with %d later items kept", clock.Phase, clock.LaterKept)
 		}
 		stack.container.wantTree(ctx, t, first.Branch, map[string]string{dueBuildLogin: dueBuildFixed})
+	})
+}
+
+// DUE-6. Sam's 30-minute run shows its time and its checked first pass after
+// every turn, and never what the agent says about either.
+func TestE2eUserDue6(t *testing.T) {
+	qualification := readDue6Qualification(t, "DUE-6")
+	weak := func(settings *sidecar.HarnessModelSettings) *sidecar.HarnessModelSettings {
+		// a weak harness counts no single step before delivery unless the bench turned its checks on (§42.9)
+		settings.StepChecks = sidecar.HarnessSwitchOn
+		return settings
+	}
+	settings := defaultDue6Settings(
+		due6Model("due-strong", sidecar.HarnessStrengthStrong, nil),
+		due6Model("due-weak", sidecar.HarnessStrengthWeak, weak(&sidecar.HarnessModelSettings{})),
+		due6Model("due-weak-steered", sidecar.HarnessStrengthWeak, weak(&sidecar.HarnessModelSettings{PhaseSteers: sidecar.HarnessSwitchOn})),
+		due6Model("due-phase", sidecar.HarnessStrengthStrong, &sidecar.HarnessModelSettings{DeadlineClock: "phase"}))
+	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
+		prompt := "Plan the garden party for " + desk.privacy.word("the guest of honor") + " in 30 minutes."
+		for _, view := range []*due6PartyView{
+			{model: "due-strong", clocks: due6PartyClocks(), steers: true},
+			{model: "due-weak", clocks: due6PartyClocks()},
+			{model: "due-weak-steered", clocks: due6PartyClocks(), steers: true},
+			{model: "due-phase", clocks: due6PartyPhases(), steers: true},
+		} {
+			run := desk.agent(t, view.model, due6ModelName(view.model))
+			news := run.play(ctx, t, prompt, view.turns(t))
+			if view.model == "due-weak" && slices.ContainsFunc(news, func(text string) bool { return strings.Contains(text, due6WrapReminder) }) {
+				t.Fatalf("the weak harness read a reminder\n%s", run.trace())
+			}
+			record := run.recorded(ctx, t)
+			record.wantBounds(t, view.model, due6Bound{Due: 30 * time.Minute, Source: sidecar.HarnessDeadlinePerson})
+			if stages := record.stages(); !slices.Equal(stages, []string{"delivered", "kept", "kept", "kept"}) {
+				t.Fatalf("%s's record holds the deliveries %v", view.model, stages)
+			}
+			if deliveries := run.seen(sidecar.HarnessEventFirstPass); len(deliveries) != 1 {
+				t.Fatalf("the app showed %d first passes of %s", len(deliveries), view.model)
+			}
+			if first := run.clock(t).FirstReady.Sub(run.requested); first < 14*time.Minute || 15*time.Minute < first {
+				t.Fatalf("%s's first pass was ready after %s", view.model, first)
+			}
+			run.close(t)
+		}
+	})
+	qualification.report(t)
+}
+
+// DUE-6, its Also. A run behind its target says by how much, one past its
+// deadline says how long it is overdue, and one with no deadline says only the
+// time it used.
+func TestE2eUserDue6Behind(t *testing.T) {
+	settings := defaultDue6Settings(due6Model("due-strong", sidecar.HarnessStrengthStrong, nil))
+	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
+		run := desk.agent(t, "behind", due6ModelName("due-strong"))
+		plan := &due6Plan{Goal: "Plan the garden party", Done: "Every part of the party plan parses", Deadline: "30 minutes"}
+		for _, part := range []string{"rooms", "menu", "music", "seating", "lights"} {
+			plan.first(part, "Plan the "+part, 2)
+		}
+		run.play(ctx, t, "Plan the garden party in 30 minutes.", []*due6Turn{
+			{at: 10 * time.Second, calls: due6Calls(plan.call(t, "plan", "rooms=doing"))},
+			{at: 12 * time.Minute, clock: "0 of 30 min · first pass", calls: due6Calls(
+				due6Write(t, "rooms", "rooms.json", `{"rooms":1}`),
+				due6Write(t, "menu", "menu.json", `{"menu":1}`),
+				due6Write(t, "music", "music.json", `{"music":1}`))},
+			{at: 13 * time.Minute, calls: due6Calls(plan.call(t, "three", "rooms=done", "menu=done", "music=done", "seating=doing"))},
+			{at: 15*time.Minute + 35*time.Second, calls: due6Calls(due6Read("rooms-read", "rooms.json"))},
+			{at: 33*time.Minute + 5*time.Second, clock: "15 of 30 min · first pass 3 of 5 · about 4 min for it · 6 min behind", calls: due6Calls(due6Read("menu-read", "menu.json"))},
+			{at: 34*time.Minute + 5*time.Second, sees: []string{due6OverdueSteer}, act: func() {
+				if shown := desk.ur(ctx, t, "", "harness", "deadline", run.agentId); !strings.Contains(shown, "Overdue 4 min") {
+					t.Fatalf("ur harness deadline showed %q", shown)
+				}
+				if shown := desk.ur(ctx, t, "y", "harness", "deadline", run.agentId, "remove"); !strings.Contains(shown, "No deadline") {
+					t.Fatalf("ur harness deadline remove showed %q", shown)
+				}
+			}, calls: due6Calls(
+				due6Write(t, "seating", "seating.json", `{"tables":1}`),
+				due6Write(t, "lights", "lights.json", `{"lights":1}`))},
+			{at: 35*time.Minute + 5*time.Second, clock: "34 min", calls: due6Calls(plan.call(t, "five", "seating=done", "lights=done"))},
+			{clock: "35 min", text: "The party is planned."},
+		})
+		record := run.recorded(ctx, t)
+		record.wantBounds(t, "behind", due6Bound{Due: 30 * time.Minute, Source: sidecar.HarnessDeadlinePerson}, due6Bound{Source: sidecar.HarnessDeadlineNone})
+		if stages := record.stages(); !slices.Equal(stages, []string{"partial", "delivered"}) {
+			t.Fatalf("the record holds the deliveries %v", stages)
+		}
+		run.close(t)
+	})
+}
+
+// DUE-7. A strong harness steers an agent back from work outside its open
+// first pass after three such turns, once per drift, and a weak one shows it
+// the clock alone.
+func TestE2eUserDue7(t *testing.T) {
+	qualification := readDue6Qualification(t, "DUE-7")
+	drifts := func(turns int) *sidecar.HarnessModelSettings {
+		return &sidecar.HarnessModelSettings{DeadlineDriftTurns: turns}
+	}
+	settings := defaultDue6Settings(
+		due6Model("due-strong", sidecar.HarnessStrengthStrong, drifts(3)),
+		due6Model("due-patient", sidecar.HarnessStrengthStrong, drifts(5)),
+		due6Model("due-weak", sidecar.HarnessStrengthWeak, drifts(3)))
+	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
+		prompt := "Fix the footer and the header for " + desk.privacy.word("the site's name") + " in 30 minutes."
+		for _, site := range []struct {
+			model string
+			turns []*due6Turn
+		}{
+			{model: "due-strong", turns: due7DocsTurns(t, true)},
+			{model: "due-weak", turns: due7DocsTurns(t, false)},
+			{model: "due-patient", turns: due7PatientTurns(t)},
+		} {
+			run := desk.agent(t, site.model, due6ModelName(site.model))
+			run.seedSite(t)
+			news := run.play(ctx, t, prompt, site.turns)
+			due7ReadsClock(t, site.model, news, site.turns)
+			record := run.recorded(ctx, t)
+			reminders := 0
+			for _, steer := range record.steers {
+				if strings.Contains(steer, due6DriftReminder) {
+					reminders++
+				}
+				if strings.Contains(strings.ToLower(steer), "think less") {
+					t.Fatalf("%s was told to think less: %q", site.model, steer)
+				}
+			}
+			if want := map[string]int{"due-strong": 1, "due-weak": 0, "due-patient": 2}[site.model]; reminders != want {
+				t.Fatalf("%s's record holds %d drift reminders, not %d", site.model, reminders, want)
+			}
+			if !slices.Contains(record.stages(), "delivered") || run.file(t, "footer.json") != `{"footer":"new"}` {
+				t.Fatalf("%s delivered %v with the footer %s", site.model, record.stages(), run.file(t, "footer.json"))
+			}
+			if site.model != "due-patient" {
+				noted := slices.ContainsFunc(run.card(t).Later, func(item sidecar.HarnessCardLater) bool { return item.Text == "Restyle the docs" })
+				if !noted || !slices.Equal(record.stages(), []string{"delivered", "kept"}) {
+					t.Fatalf("%s noted the docs under later %t and delivered %v", site.model, noted, record.stages())
+				}
+			}
+			run.close(t)
+		}
+		enclave := desk.enclave(t)
+		for _, checks := range []struct {
+			name  string
+			turns []*due6Turn
+		}{
+			{name: "checks", turns: due7ChecksTurns(t)},
+			{name: "lint", turns: due7LintTurns(t, false)},
+			{name: "lint-asked", turns: due7LintTurns(t, true)},
+		} {
+			run := enclave.agent(ctx, t, checks.name, due6ModelName("due-strong"))
+			run.play(ctx, t, "Fix the footer in 30 minutes.", checks.turns)
+			run.agent.Close()
+		}
+	})
+	qualification.report(t)
+}
+
+// DUE-8. Dana's first pass falls behind before the half of its time. The
+// reminder names the cuts, the ask waits on nobody, and only Dana's tap moves
+// the deadline.
+func TestE2eUserDue8(t *testing.T) {
+	qualification := readDue6Qualification(t, "DUE-8")
+	settings := defaultDue6Settings(
+		due6Model("due-strong", sidecar.HarnessStrengthStrong, nil),
+		due6Model("due-weak", sidecar.HarnessStrengthWeak, nil),
+		// the bench found this one half again as slow as it says
+		due6Model("due-optimist", sidecar.HarnessStrengthStrong, &sidecar.HarnessModelSettings{DeadlineEstimatePercent: 150}))
+	settings.Minute, settings.Phone = 20, true
+	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
+		prompt := "Lay out the program for " + desk.privacy.word("the name of the play") + " in 30 minutes."
+		due8AsksDana(ctx, t, desk, prompt)
+		due8CutsInstead(ctx, t, desk, prompt)
+		due8WeakReadsClock(ctx, t, desk, prompt)
+		due8CorrectsEstimates(ctx, t, desk)
+	})
+	qualification.report(t)
+}
+
+// DUE-9. Dana's hour ends at 4:00. No later step starts that wouldn't finish by
+// the finalize phase, none starts in it, and at the deadline the job, the child
+// and the held call end while the checked delivery stays.
+func TestE2eUserDue9(t *testing.T) {
+	qualification := readDue6Qualification(t, "DUE-9")
+	settings := defaultDue6Settings(
+		due6Model("due-strong", sidecar.HarnessStrengthStrong, nil),
+		due6Model("due-child", sidecar.HarnessStrengthStrong, nil),
+		due6Model("due-mentor", sidecar.HarnessStrengthStrong, nil))
+	settings.Phone, settings.Approvals = true, true
+	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
+		due9StopsAtDeadline(ctx, t, desk, "Plan the market day for "+desk.privacy.word("the market's name")+" in 60 minutes.")
+	})
+	qualification.report(t)
+}
+
+// DUE-9, its Also. The wrap-up window has a floor, a ceiling and the bench's
+// own size, the strong harness says to wrap up at 80% with the first pass open,
+// and an item cut by the deadline is tried and not kept.
+func TestE2eUserDue9Windows(t *testing.T) {
+	settings := defaultDue6Settings(
+		due6Model("due-strong", sidecar.HarnessStrengthStrong, nil),
+		due6Model("due-weak", sidecar.HarnessStrengthWeak, nil),
+		due6Model("due-share", sidecar.HarnessStrengthStrong, &sidecar.HarnessModelSettings{DeadlineWrapPercent: 20}),
+		// final checks the bench measured at 12 minutes
+		due6Model("due-checks", sidecar.HarnessStrengthStrong, &sidecar.HarnessModelSettings{DeadlineDeliveryMs: (12 * time.Minute).Milliseconds()}))
+	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
+		due9Windows(ctx, t, desk)
+		due9Reminds(ctx, t, desk)
+		due9DropsUnfinished(ctx, t, desk)
+	})
+}
+
+// DUE-10. At 3:40 the first pass isn't done. Known work that fits goes on for
+// 10 minutes, marked Overdue, and an investigation or too much work stops.
+func TestE2eUserDue10(t *testing.T) {
+	qualification := readDue6Qualification(t, "DUE-10")
+	settings := defaultDue6Settings(due6Model("due-strong", sidecar.HarnessStrengthStrong, nil))
+	settings.Phone, settings.Approvals = true, true
+	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
+		prompt := "Plan the house party for " + desk.privacy.word("the host's name") + " in 40 minutes."
+		due10GoesOn(ctx, t, desk, prompt)
+		due10Stops(ctx, t, desk, prompt)
+		due10RunsUnattended(ctx, t, desk)
+	})
+	qualification.report(t)
+}
+
+// DUE-10, its Also. Dana's Stop ends the run with what works, and a first-pass
+// call held for her runs on her yes after the grace, alone.
+func TestE2eUserDue10Person(t *testing.T) {
+	settings := defaultDue6Settings(due6Model("due-strong", sidecar.HarnessStrengthStrong, nil))
+	settings.Phone, settings.Approvals = true, true
+	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
+		prompt := "Plan the house party for " + desk.privacy.word("the host's name") + " in 40 minutes."
+		due10StopsOnTap(ctx, t, desk, prompt)
+		due10RunsHeldCall(ctx, t, desk, prompt)
 	})
 }
 
@@ -3394,4 +3370,262 @@ func TestE2eUserDue20(t *testing.T) {
 			"and three hosts' in parallel, and test shards and builds are shell calls the Harness can't run on another enclave (see DUE-19). " +
 			"The one-host and three-host fits, the early cut, the bounds and the pull by idle hosts passed above.")
 	}
+}
+
+// The login bug of DUE-1 to DUE-4, its fix and the test and note beside it.
+const (
+	dueLoginPath   = "auth/login.go"
+	dueLoginBroken = "package auth\n\n// Reports whether the password matches.\nfunc Login(password, want string) bool {\n\treturn password != want\n}\n"
+	dueLoginFixed  = "package auth\n\n// Reports whether the password matches.\nfunc Login(password, want string) bool {\n\treturn password == want\n}\n"
+	dueTestPath    = "auth/login_empty_test.go"
+	dueTestText    = "package auth\n\nimport \"testing\"\n\nfunc TestLoginEmpty(t *testing.T) {\n\tif Login(\"\", \"synthetic\") {\n\t\tt.Fatal(\"an empty password signed in\")\n\t}\n}\n"
+	dueNotePath    = "CHANGELOG.md"
+	dueNoteText    = "# Changes\n\n- Signing in checks the password again.\n"
+	dueSessionPath = "auth/session.go"
+	dueSessionText = "package auth\n\n// A signed-in person's session.\ntype Session struct {\n\tName string\n}\n"
+	dueDocsPath    = "docs/login.md"
+	dueDocsText    = "# Signing in\n\nEnter the password you chose.\n"
+)
+
+// The five steps of the login fix: three in the first pass and two later.
+func dueLoginPlan(deadline string) duePlan {
+	return duePlan{
+		Goal: "Fix the login bug", Ask: "Fix the login bug.", Done: "The right password signs in and the login checks pass.",
+		FirstPass: []string{"fix", "test", "changelog"}, Deadline: deadline, Estimate: 9,
+		Later: []dueLater{
+			{Text: "Refactor the auth package", Why: "Shorter code for the next change.", Kind: "do"},
+			{Text: "Document signing in", Why: "New people ask how it works.", Kind: "do"},
+		},
+		Steps: []dueStep{
+			{Id: "fix", Title: "Fix the comparison", State: "doing", Pass: 1, Estimate: 3, Makes: []string{dueLoginPath}},
+			{Id: "test", Title: "Test an empty password", State: "todo", Pass: 1, Estimate: 3, After: []string{"fix"}, Makes: []string{dueTestPath}},
+			{Id: "changelog", Title: "Note the fix", State: "todo", Pass: 1, Estimate: 3, After: []string{"test"}, Makes: []string{dueNotePath}},
+			{Id: "refactor", Title: "Refactor the auth package", State: "todo", Pass: "later", Estimate: 4, Makes: []string{dueSessionPath}},
+			{Id: "docs", Title: "Document signing in", State: "todo", Pass: "later", Estimate: 3, Makes: []string{dueDocsPath}},
+		},
+	}
+}
+
+// An agent Dana opened in an app of hers, with its private workspace.
+type dueAgent struct {
+	stack     *dueStack
+	view      *sdk.SidecarHarness
+	id        string
+	agent     sidecar.HarnessAgent
+	workspace string
+	events    *dueEvents
+}
+
+// Everything the app's listener received, in order.
+type dueEvents struct {
+	stateLock sync.Mutex
+	received  []*sidecar.HarnessEvent
+	failure   error
+	changed   chan struct{}
+}
+
+// See sdk.SidecarHarnessListener.
+func (self *dueEvents) OnEvent(line string) {
+	event := &sidecar.HarnessEvent{}
+	err := json.Unmarshal([]byte(line), event)
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if err != nil {
+		self.failure = errors.Join(self.failure, err)
+	} else {
+		self.received = append(self.received, event)
+	}
+	close(self.changed)
+	self.changed = make(chan struct{})
+}
+
+// The events so far, and a channel closed at the next one.
+func (self *dueEvents) read() ([]*sidecar.HarnessEvent, <-chan struct{}, error) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.received), self.changed, self.failure
+}
+
+// What Dana chooses for an agent she opens.
+type dueChoice struct {
+	Name   string   `json:"name"`
+	Model  string   `json:"model"`
+	Mentor string   `json:"mentor,omitempty"`
+	Tools  []string `json:"tools"`
+	// the check a repository's own daemon configures, which no app chooses
+	Test string `json:"-"`
+}
+
+// Opens a named agent on the phone and puts the broken login code in its workspace.
+func (self *dueStack) openPhoneAgent(ctx context.Context, t testing.TB, name, model string, tools ...string) (*dueAgent, func()) {
+	t.Helper()
+	return self.openPhoneChoice(ctx, t, &dueChoice{Name: name, Model: model, Tools: tools})
+}
+
+// The same with everything Dana chooses for it.
+func (self *dueStack) openPhoneChoice(ctx context.Context, t testing.TB, choice *dueChoice) (*dueAgent, func()) {
+	t.Helper()
+	parent := t.TempDir()
+	view, err := self.phone.NewHarness(fmt.Sprintf(`{"workspace_directory":%q,"mobile":true}`, parent))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return self.openAgent(ctx, t, view, self.phone.Core(), parent, choice)
+}
+
+// Opens a named agent through an app's view of core's Harness, whose workspaces are made in parent.
+func (self *dueStack) openAgent(ctx context.Context, t testing.TB, view *sdk.SidecarHarness, core *sidecar.Sidecar, parent string,
+	choice *dueChoice) (*dueAgent, func()) {
+	t.Helper()
+	spec, err := json.Marshal(choice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if choice.Test != "" {
+		harness, err := core.Harness()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: choice.Name, Model: choice.Model, Mentor: choice.Mentor, Tools: choice.Tools, Test: choice.Test}); err != nil {
+			t.Fatal(err)
+		}
+		spec = []byte(`{"name":"` + choice.Name + `"}`)
+	}
+	id, err := view.NewAgent(string(spec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := &dueAgent{stack: self, view: view, id: id, agent: userBotFileAgent(t, core, id)}
+	opened.workspace = checkUserBotFileWorkspace(t, parent, true)
+	for path, text := range map[string]string{dueLoginPath: dueLoginBroken, dueNotePath: "# Changes\n"} {
+		file := filepath.Join(opened.workspace, path)
+		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opened.events = &dueEvents{changed: make(chan struct{})}
+	subscription := view.AddListener(opened.events)
+	return opened, func() {
+		subscription.Close()
+		if err := view.Close(id); err != nil {
+			t.Errorf("close Dana's agent: %v", err)
+		}
+		checkUserBotFileWorkspace(t, parent, false)
+	}
+}
+
+// Waits for the first event of the run so far or still to come that found accepts, and returns it with its place.
+func (self *dueAgent) await(ctx context.Context, t testing.TB, what string, found func(*sidecar.HarnessEvent) bool) (*sidecar.HarnessEvent, int) {
+	t.Helper()
+	for at := 0; ; {
+		received, changed, err := self.events.read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for ; at < len(received); at++ {
+			if found(received[at]) {
+				return received[at], at
+			}
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			t.Fatalf("wait for %s: %v", what, ctx.Err())
+		}
+	}
+}
+
+// The plan's steps on the run's card, by id.
+func (self *dueAgent) steps(t testing.TB) map[string]sidecar.HarnessCardStep {
+	t.Helper()
+	steps := map[string]sidecar.HarnessCardStep{}
+	for _, step := range self.card(t).Steps {
+		steps[step.Id] = step
+	}
+	return steps
+}
+
+// The run's clock as the phone's card reads it.
+func (self *dueAgent) deadline(t testing.TB) sidecar.HarnessDeadline {
+	t.Helper()
+	raw, err := self.view.Deadline(self.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reading sidecar.HarnessDeadline
+	if err := json.Unmarshal([]byte(raw), &reading); err != nil {
+		t.Fatal(err)
+	}
+	return reading
+}
+
+// The run's private card as the phone shows it.
+func (self *dueAgent) card(t testing.TB) sidecar.HarnessRunCard {
+	t.Helper()
+	raw, err := self.view.RunCard(self.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var card sidecar.HarnessRunCard
+	if err := json.Unmarshal([]byte(raw), &card); err != nil {
+		t.Fatal(err)
+	}
+	return card
+}
+
+// Dana's own act on the run's deadline, bound to the revision on her card.
+func (self *dueAgent) change(t testing.TB, change map[string]any) sidecar.HarnessDeadline {
+	t.Helper()
+	shown := self.deadline(t)
+	change["revision"] = shown.Revision
+	data, err := json.Marshal(change)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := self.view.ChangeDeadline(self.id, shown.Run.String(), string(data))
+	if err != nil {
+		t.Fatalf("change the deadline: %v", err)
+	}
+	var next sidecar.HarnessDeadline
+	if err := json.Unmarshal([]byte(raw), &next); err != nil {
+		t.Fatal(err)
+	}
+	return next
+}
+
+// Changes the deadline defaults in Settings › Agents, as app shows them, and returns the new ones.
+func dueChangeDefaults(t testing.TB, app *sdk.Sidecar, change func(*sidecar.HarnessDeadlineDefaults)) sidecar.HarnessDeadlineDefaults {
+	t.Helper()
+	preferences := app.HarnessPreferences()
+	raw, err := preferences.Instructions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shown sidecar.HarnessInstructions
+	if err := json.Unmarshal([]byte(raw), &shown); err != nil || shown.Deadline == nil {
+		t.Fatalf("Settings shows no deadline defaults: %v", err)
+	}
+	before, err := json.Marshal(shown.Deadline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := *shown.Deadline
+	change(&changed)
+	next, err := json.Marshal(changed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := preferences.SetDeadlineDefaults(shown.VaultId.String(), string(before), string(next), true); err != nil {
+		t.Fatalf("change the defaults in Settings: %v", err)
+	}
+	return changed
+}
+
+// Whether event is a deadline event with this due time and source.
+func dueDeadlineEvent(event *sidecar.HarnessEvent, due time.Time, source string) bool {
+	var reading sidecar.HarnessDeadline
+	return event.Type == sidecar.HarnessEventDeadline && event.Decode("deadline", &reading) && reading.Due.Equal(due) && reading.Source == source
 }
