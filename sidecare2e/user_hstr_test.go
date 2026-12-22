@@ -1108,6 +1108,12 @@ func (self *userHstrDana) checkEfforts(ctx context.Context, t testing.TB, run *u
 	defer func() {
 		if !read {
 			t.Logf("the phone read the calls %q of %s; it holds %v, and the laptop %v", kept, run.name, self.held(ctx, self.phoneRecord, run), self.held(ctx, self.desk.record, run))
+			// a device's log goes to the privacy capture alone, so why the laptop dropped a call shows only here
+			for _, line := range self.T3().Net().Capture().Bodies(sidecartest.PrivacyClassLog, "sidecar "+self.desk.device.Name) {
+				if bytes.Contains(line, []byte("did not record")) {
+					t.Logf("the laptop logged %.300s", line)
+				}
+			}
 		}
 	}()
 	awaitPassiveVaultT3(t, ctx, "both calls of "+run.name+" in the person's record", func(ctx context.Context) (bool, error) {
