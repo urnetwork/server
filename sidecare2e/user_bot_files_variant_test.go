@@ -349,7 +349,9 @@ func runUserBot1Variant(t *testing.T, run *userVariantRun) {
 		} else {
 			journey.moveTip(ctx, t, mover)
 		}
-		mover.turn(ctx, t, "Push it now.", "I merged both changes and pushed them.", userBot1MergeSteps("desk", userBot1MergedText, userBot1MergeCommit))
+		// this prompt's first write, the merge, comes after a plan of its own (DESIGN-COMPUTE §33.6)
+		mover.turn(ctx, t, "Push it now.", "I merged both changes and pushed them.", append([]userBotFileStep{userBot1PlanStep("push-plan", "Push the rehearsal's change")},
+			userBot1MergeSteps("desk", userBot1MergedText, userBot1MergeCommit)...))
 		mover.refuseHost(ctx, t, "desk-host")
 		mover.end(ctx, t, world.Phone.app.Core(), journey.read(ctx, t, world.Phone.app.Core(), userBot1MergedText, mover))
 		subjects := []string{userBot1InitialCommit, userBot1SpellCommit, userBot1PersonCommit, userBot1MoveCommit, userBot1MergeCommit}
