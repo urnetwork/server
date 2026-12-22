@@ -237,6 +237,9 @@ type WorldSettings struct {
 	// Records what evs's block tells its operator: each request's transfer, each usage batch and each over-limit list it
 	// reads (sidecart3.NewEvsUsageRecorder), and fails those calls where a test arms it. nil: nothing recorded.
 	EvsUsage *sidecart3.EvsUsageRecorder
+	// How long evs's block gathers usage before it reports it (sidecar.QuotaUsageBatcherSettings.WindowTimeout), for a
+	// case that reads the ledger after each of many writes. 0: production's.
+	EvsUsageWindow time.Duration
 	// An opt-in bounded mxedge receiver wake hold with its native identity resolver.
 	MailWakeHold time.Duration
 	// Supplies the router's own dialer for a startup Find while the receiver is absent.

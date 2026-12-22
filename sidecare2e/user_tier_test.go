@@ -1506,10 +1506,11 @@ func TestE2eUserTier24(t *testing.T) {
 			t.Fatalf("the drop can be cancelled for %s, not 7 days", window)
 		}
 		for day := range 7 {
-			world.clock.AdvanceTo(world.clock.Now().Add(23 * time.Hour))
+			// the ledger's clock runs ahead of the drops' own, so each day is counted back from the window's end
+			world.clock.AdvanceTo(cutoff.Add(-time.Duration(6-day)*24*time.Hour - 90*time.Minute))
 			retention.evacuate(ctx, studioId)
 			for _, repoId := range []sidecar.Id{studioId, clientId} {
-				if early := retention.runDrops(ctx, repoId); early.Ended || len(early.Moved) != 0 && world.clock.Now().Before(cutoff) {
+				if early := retention.runDrops(ctx, repoId); early.Ended || len(early.Moved) != 0 {
 					t.Fatalf("day %d of the window: the drop job already moved %+v", day+1, early)
 				}
 			}
@@ -1614,8 +1615,8 @@ func TestE2eUserTier25(t *testing.T) {
 		// 1. acme deletes the 50 GB repo, whose bytes stay held, and spends the balance to nothing.
 		deletedAt := jobs.deleteRepo(ctx, acme, campaignId)
 		held := balance.heldByteCount
-		if after := world.count(ctx, networkId); after < held {
-			t.Fatalf("the deleted repo's bytes left the store at once: %d of %d", after, held)
+		if after := world.count(ctx, networkId); after < held || held+int64(world.storage.FileByteCount) < after {
+			t.Fatalf("the store counts %d bytes once the repo was deleted, %d before: its bytes stay held, and are counted once", after, held)
 		}
 		acme.call(ctx, balance.nanoUsd)
 		world.book(ctx, sidecar.Id(networkId), 1)
