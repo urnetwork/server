@@ -151,6 +151,14 @@ func publishUserCacheListing(t testing.TB, ctx context.Context, world *directCom
 	world.awaitBroker(ctx)
 }
 
+// The Harness's daemon methods over the one network running hosts, so the daemon can tell the person's own act from a
+// harness's.
+func userCacheHarnessMethods(running *sidecar.Sidecar) []*sidecar.DaemonMethod {
+	return sidecar.HarnessDaemonMethods(func() []sidecar.DaemonNetwork {
+		return []sidecar.DaemonNetwork{{NetworkId: running.Identity().NetworkId, Sidecar: running}}
+	})
+}
+
 // One request as the seller's instance read it, and what it answered with.
 type userCacheCall struct {
 	RunId, AgentId sidecar.Id
