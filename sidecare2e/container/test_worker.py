@@ -10,6 +10,7 @@ import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import worker  # noqa: E402
@@ -56,6 +57,23 @@ class DriverTest(unittest.TestCase):
                     for file in ("api_hosts_v1.json", "hosts"):
                         self.assertTrue((worker.SERVER / "sidecare2e/testdata" / value / file).is_file())
 
+    def test_a_site_reaches_the_worker_only_where_it_was_built(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory).resolve()
+            self.assertIsNone(worker.build_site(folder, folder / "absent"))
+            site, tools = folder / "site-source", folder / "tools"
+            (site / "node_modules").mkdir(parents=True)
+            tools.mkdir()
+            # Stands in for npx: the folder after --outDir gets a page, and a video no case needs.
+            npx = tools / "npx"
+            npx.write_text('#!/bin/sh\nmkdir -p "$5/assets" "$5/videos"\necho page >"$5/index.html"\n'
+                           'echo script >"$5/assets/a.js"\necho film >"$5/videos/v"\n', encoding="utf-8")
+            npx.chmod(0o755)
+            with mock.patch.dict(os.environ, {"PATH": f"{tools}:{os.environ['PATH']}"}):
+                bundle = worker.build_site(folder, site)
+            with tarfile.open(bundle) as archive:
+                self.assertEqual({"index.html", "assets", "assets/a.js"}, set(archive.getnames()))
+
     def test_the_workers_input_holds_private_authorities_and_no_go_source(self):
         with tempfile.TemporaryDirectory() as directory:
             sidecar = Path(directory).resolve() / "sidecar"
@@ -75,6 +93,13 @@ class DriverTest(unittest.TestCase):
             worker.write_input(stream, settings, campaign, "2/3", {})
             stream.seek(0)
             with tarfile.open(fileobj=stream) as archive:
+                self.assertNotIn(worker.SITE_ENVIRONMENT, archive.extractfile("work/fixture-env.sh").read().decode())
+            site = Path(directory) / worker.SITE_BUNDLE
+            site.write_bytes(b"synthetic")
+            stream = io.BytesIO()
+            worker.write_input(stream, settings, campaign, "2/3", {worker.SITE_BUNDLE: site})
+            stream.seek(0)
+            with tarfile.open(fileobj=stream) as archive:
                 names = archive.getnames()
 
                 def text(name):
@@ -88,6 +113,8 @@ class DriverTest(unittest.TestCase):
                 self.assertEqual(f"sidecar\t{'a' * 40}\tmodified\n", text("work/src/pins.tsv"))
                 self.assertIn("'nightly' '/work/fixture-env.sh' '/receipts/runs' '--test' 'START-2' '--shard' '2/3' '--seed' '7'",
                               text("work/run.sh"))
+                self.assertIn(f"export {worker.SITE_ENVIRONMENT}='/binaries/{worker.SITE_BUNDLE}'", text("work/fixture-env.sh"))
+                self.assertIn(f"binaries/{worker.SITE_BUNDLE}", names)
                 self.assertEqual(0o700, archive.getmember("work/portable").mode)
                 for name in ("pg.yml", "pg_maintenance.yml"):
                     self.assertIn('authority: "127.0.0.1:55432"', text(f"work/portable/vault/local/{name}"))
@@ -128,6 +155,16 @@ class BuildTest(unittest.TestCase):
         for one in phases:
             self.build.add(one)
         return phases
+
+    def test_a_site_is_built_once_for_the_shards_that_open_it(self):
+        self.build.needs |= {name: [("site", "mmm/site", "")] for name in ("TestE2eUserTier18", "TestE2eUserTier20Page")}
+        bundle = self.folder / worker.SITE_BUNDLE
+        with mock.patch.object(worker, "build_site", return_value=bundle) as built:
+            plain, first, second = self.phases("TestE2eUserStart2", "TestE2eUserTier18", "TestE2eUserTier20Page")
+        self.assertEqual(1, built.call_count)
+        for one in (first, second):
+            self.assertEqual(bundle, self.build.shard_files([one])[worker.SITE_BUNDLE])
+        self.assertNotIn(worker.SITE_BUNDLE, self.build.shard_files([plain]))
 
     def test_each_shard_gets_only_what_its_phases_run(self):
         plain, other, table, module, binary = self.phases(

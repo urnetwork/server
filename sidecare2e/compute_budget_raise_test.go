@@ -348,11 +348,7 @@ func computeBudgetTLS(t testing.TB) *tls.Config {
 	t.Helper()
 	// The native client owns its TLS transport. This child trusts only the
 	// synthetic broker certificate and resolves the fixture through loopback.
-	// URnetwork's own hosts serve RSA or P-384 chains, never P-256.
-	certificate, err := sidecartest.NewMxCertificate(computeBudgetHost, true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	certificate := newComputeBudgetCertificate(t)
 	t.Setenv("GODEBUG", strings.TrimPrefix(os.Getenv("GODEBUG")+",x509usefallbackroots=1", ","))
 	roots := x509.NewCertPool()
 	roots.AddCert(certificate.Leaf)

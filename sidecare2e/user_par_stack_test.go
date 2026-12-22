@@ -1,0 +1,793 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// What PAR-11 to PAR-14 share: Dana's laptop and phone in the private hosted
+// world, a laptop clock the case can move, a model scripted by what a call asks
+// rather than by the order agents happen to call in, and a record of every wait
+// event the Harness emits.
+package sidecare2e
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+const (
+	userParChecklistPath   = "AGENTS.md"
+	userParChecklistBefore = "# Release\n"
+	userParChecklistAfter  = "# Release\nRun the staging checklist first.\n"
+)
+
+// userParClock is the laptop's clock: the machine's own time plus what the case
+// moved it by, so the platform's connections go on as usual while a person's
+// four minutes pass at once. A move fires every timer it passes, as a laptop
+// that slept through them does.
+type userParClock struct {
+	stateLock sync.Mutex
+	offset    time.Duration
+	// the time a held clock reads, zero while it runs
+	held   time.Time
+	timers map[*userParTimer]bool
+}
+
+// One timer still to fire: its time on the case's clock and the machine's timer
+// set for it.
+type userParTimer struct {
+	at   time.Time
+	call func()
+	real *time.Timer
+}
+
+func newUserParClock() *userParClock {
+	return &userParClock{timers: map[*userParTimer]bool{}}
+}
+
+func (self *userParClock) nowWithLock() time.Time {
+	if !self.held.IsZero() {
+		return self.held
+	}
+	return time.Now().Add(self.offset)
+}
+
+func (self *userParClock) Now() time.Time {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.nowWithLock()
+}
+
+func (self *userParClock) After(timeout time.Duration) <-chan time.Time {
+	return self.AfterAt(self.Now().Add(timeout))
+}
+
+func (self *userParClock) AfterFunc(timeout time.Duration, call func()) func() bool {
+	return self.AfterFuncAt(self.Now().Add(timeout), call)
+}
+
+func (self *userParClock) AfterAt(at time.Time) <-chan time.Time {
+	fired := make(chan time.Time, 1)
+	self.AfterFuncAt(at, func() { fired <- self.Now() })
+	return fired
+}
+
+func (self *userParClock) AfterFuncAt(at time.Time, call func()) func() bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	timer := &userParTimer{at: at, call: call}
+	self.timers[timer] = true
+	timer.real = time.AfterFunc(max(0, at.Sub(self.nowWithLock())), func() { self.fire(timer) })
+	return func() bool {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		if !self.timers[timer] {
+			return false
+		}
+		delete(self.timers, timer)
+		timer.real.Stop()
+		return true
+	}
+}
+
+// Runs a timer once, whichever of its own time and a move of the clock reached
+// it first.
+func (self *userParClock) fire(timer *userParTimer) {
+	self.stateLock.Lock()
+	armed := self.timers[timer]
+	delete(self.timers, timer)
+	self.stateLock.Unlock()
+	if armed {
+		timer.call()
+	}
+}
+
+// Moves the clock on, firing each timer the move passes in the order of its time.
+func (self *userParClock) Advance(duration time.Duration) {
+	self.stateLock.Lock()
+	self.offset += duration
+	if !self.held.IsZero() {
+		self.held = self.held.Add(duration)
+	}
+	now := self.nowWithLock()
+	var due []*userParTimer
+	for timer := range self.timers {
+		if timer.at.After(now) {
+			timer.real.Reset(timer.at.Sub(now))
+			continue
+		}
+		timer.real.Stop()
+		due = append(due, timer)
+	}
+	self.stateLock.Unlock()
+	slices.SortFunc(due, func(a, b *userParTimer) int { return a.at.Compare(b.at) })
+	for _, timer := range due {
+		self.fire(timer)
+	}
+}
+
+// Holds the time still until the answer is called: what runs meanwhile takes no
+// time at all. Timers go on by the machine's.
+func (self *userParClock) Hold() (resume func()) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.held = self.nowWithLock()
+	return sync.OnceFunc(func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.offset = time.Until(self.held)
+		self.held = time.Time{}
+	})
+}
+
+// userParRule is one answer of the model: the calls it is for, by what they ask,
+// and the turn it plays for one.
+type userParRule struct {
+	match func(call *sidecar.InferCall) bool
+	turn  func(call *sidecar.InferCall) *computetest.ScriptedTurn
+	// how many calls it still answers, negative for any number
+	count int
+}
+
+// userParModel answers each call by the first rule that takes it. Two agents of
+// one run call in no fixed order, and a pushed result can resume either, so a
+// script played in order would be a race.
+type userParModel struct {
+	*computetest.ScriptedModel
+	clock sidecar.Clock
+
+	stateLock sync.Mutex
+	rules     []*userParRule
+	calls     []*computetest.ScriptedCall
+}
+
+func newUserParModel(t testing.TB, clock sidecar.Clock) *userParModel {
+	t.Helper()
+	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &userParModel{ScriptedModel: model, clock: clock}
+}
+
+// Adds a rule before the ones a call falls through to.
+func (self *userParModel) rule(count int, match func(*sidecar.InferCall) bool, turn func(*sidecar.InferCall) *computetest.ScriptedTurn) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.rules = append(self.rules, &userParRule{match: match, turn: turn, count: count})
+}
+
+// One answer to the person's or another run's message that holds text.
+func (self *userParModel) onText(text string, turn *computetest.ScriptedTurn) {
+	self.rule(1, func(call *sidecar.InferCall) bool {
+		last := userParLast(call)
+		return last != nil && last.Role == sidecar.InferRoleUser && strings.Contains(last.Text(), text)
+	}, func(*sidecar.InferCall) *computetest.ScriptedTurn { return turn })
+}
+
+// One answer to the results of a batch that holds callId, made from that result.
+func (self *userParModel) onResult(callId string, turn func(result string) *computetest.ScriptedTurn) {
+	self.rule(1, func(call *sidecar.InferCall) bool {
+		_, held := userParResult(call, callId)
+		return held
+	}, func(call *sidecar.InferCall) *computetest.ScriptedTurn {
+		result, _ := userParResult(call, callId)
+		return turn(result)
+	})
+}
+
+// The call's last message.
+func userParLast(call *sidecar.InferCall) *sidecar.InferMessage {
+	for i := len(call.Request.Messages) - 1; 0 <= i; i-- {
+		if message := call.Request.Messages[i]; message != nil {
+			return message
+		}
+	}
+	return nil
+}
+
+// The result of callId among the tool results the call ends with.
+func userParResult(call *sidecar.InferCall, callId string) (string, bool) {
+	for i := len(call.Request.Messages) - 1; 0 <= i; i-- {
+		message := call.Request.Messages[i]
+		if message == nil {
+			continue
+		}
+		if message.Role != sidecar.InferRoleTool {
+			return "", false
+		}
+		if message.ToolCallId == callId {
+			return message.Text(), true
+		}
+	}
+	return "", false
+}
+
+// Plays the first rule's turn, or a plain acknowledgment where a later result
+// resumed an agent the case asks nothing more of.
+func (self *userParModel) Generate(ctx context.Context, call *sidecar.InferCall, emit sidecar.InferEmit) error {
+	turn := func() *computetest.ScriptedTurn {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		for _, rule := range self.rules {
+			if rule.count != 0 && rule.match(call) {
+				rule.count--
+				return rule.turn(call)
+			}
+		}
+		return userParText("Noted.")
+	}()
+	player, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Clock: self.clock, Turns: []*computetest.ScriptedTurn{turn}})
+	if err != nil {
+		return err
+	}
+	err = player.Generate(ctx, call, emit)
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.calls = append(self.calls, player.Calls()...)
+	return err
+}
+
+// The calls answered so far, in the order they ended.
+func (self *userParModel) answered() []*computetest.ScriptedCall {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.calls)
+}
+
+// The first line of each message a person sent, once each, the ones long enough
+// that only they could match.
+func (self *userParModel) said() []string {
+	texts := map[string]bool{}
+	for _, call := range self.answered() {
+		for _, message := range call.Request.Messages {
+			line, _, _ := strings.Cut(strings.TrimSpace(message.Text()), "\n")
+			if message.Role == sidecar.InferRoleUser && userParPrivateMinByteCount <= len(line) {
+				texts[line] = true
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(texts))
+}
+
+// A turn of text alone.
+func userParText(text string) *computetest.ScriptedTurn {
+	return &computetest.ScriptedTurn{Text: []string{text}, Usage: &sidecar.InferUsage{InputTokens: 11, OutputTokens: 5}}
+}
+
+// A turn that makes calls, with text before them where there is any.
+func userParCalls(text string, calls ...*computetest.ScriptedToolCall) *computetest.ScriptedTurn {
+	turn := &computetest.ScriptedTurn{ToolCalls: calls, Usage: &sidecar.InferUsage{InputTokens: 13, OutputTokens: 7}}
+	if text != "" {
+		turn.Text = []string{text}
+	}
+	return turn
+}
+
+// userParWaits is every wait event a Harness emitted, in order.
+type userParWaits struct {
+	stateLock sync.Mutex
+	records   []*sidecar.HarnessWaitRecord
+	changed   chan struct{}
+}
+
+func newUserParWaits() *userParWaits {
+	return &userParWaits{changed: make(chan struct{})}
+}
+
+// Keeps a wait event and wakes whoever awaits one.
+func (self *userParWaits) take(event *sidecar.HarnessEvent) {
+	record := event.Wait()
+	if record == nil {
+		return
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.records = append(self.records, record)
+	close(self.changed)
+	self.changed = make(chan struct{})
+}
+
+func (self *userParWaits) all() []*sidecar.HarnessWaitRecord {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.records)
+}
+
+// The first wait event that holds, waiting for it.
+func (self *userParWaits) await(ctx context.Context, t testing.TB, what string, holds func(*sidecar.HarnessWaitRecord) bool) *sidecar.HarnessWaitRecord {
+	t.Helper()
+	for {
+		self.stateLock.Lock()
+		changed := self.changed
+		for _, record := range self.records {
+			if holds(record) {
+				self.stateLock.Unlock()
+				return record
+			}
+		}
+		self.stateLock.Unlock()
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			seen := []string{}
+			for _, record := range self.all() {
+				seen = append(seen, record.Row+" "+record.Phase)
+			}
+			t.Fatalf("no wait event for %s: %v; seen %v", what, ctx.Err(), seen)
+		}
+	}
+}
+
+// The start of a wait of row by the call callId, or by any where it is empty.
+func (self *userParWaits) start(ctx context.Context, t testing.TB, row, callId string) *sidecar.HarnessWaitRecord {
+	t.Helper()
+	return self.await(ctx, t, row+"'s start", func(record *sidecar.HarnessWaitRecord) bool {
+		return record.Phase == sidecar.HarnessWaitPhaseStart && record.Row == row && (callId == "" || record.CallId == callId)
+	})
+}
+
+// The end of the wait start opened.
+func (self *userParWaits) end(ctx context.Context, t testing.TB, start *sidecar.HarnessWaitRecord) *sidecar.HarnessWaitRecord {
+	t.Helper()
+	return self.await(ctx, t, start.Row+"'s end", func(record *sidecar.HarnessWaitRecord) bool {
+		return record.Phase == sidecar.HarnessWaitPhaseEnd && record.Id == start.Id
+	})
+}
+
+// Time waited by cause over the runs, as their ended wait events say, and how
+// many of them there are.
+func (self *userParWaits) byCause(runIds ...sidecar.Id) (map[sidecar.HarnessWaitCause]int64, map[sidecar.HarnessWaitCause]int64) {
+	waitedMs, counts := map[sidecar.HarnessWaitCause]int64{}, map[sidecar.HarnessWaitCause]int64{}
+	for _, record := range self.all() {
+		if record.Phase == sidecar.HarnessWaitPhaseEnd && slices.Contains(runIds, record.RunId) {
+			waitedMs[record.Cause] += record.DurationMs
+			counts[record.Cause]++
+		}
+	}
+	return waitedMs, counts
+}
+
+// Every wait that started ended, once, under the same row, cause and holds, and
+// says how and after how long. The rows waited on are answered.
+func (self *userParWaits) check(t testing.TB) []string {
+	t.Helper()
+	starts := map[uint64]*sidecar.HarnessWaitRecord{}
+	ended := map[uint64]bool{}
+	rows := map[string]bool{}
+	for _, record := range self.all() {
+		rows[record.Row] = true
+		if record.Phase == sidecar.HarnessWaitPhaseStart {
+			if starts[record.Id] != nil || record.Ended != "" || record.On == "" || record.Started.IsZero() || record.RunId == (sidecar.Id{}) {
+				t.Errorf("a wait of %s started without naming itself: %+v", record.Row, record)
+			}
+			starts[record.Id] = record
+			continue
+		}
+		start := starts[record.Id]
+		if start == nil || ended[record.Id] {
+			t.Errorf("a wait of %s ended without one start: %+v", record.Row, record)
+			continue
+		}
+		ended[record.Id] = true
+		if record.Row != start.Row || record.Cause != start.Cause || record.On != start.On || record.Holds != start.Holds ||
+			record.RunId != start.RunId || record.CallId != start.CallId || !record.Started.Equal(start.Started) ||
+			!record.Deadline.Equal(start.Deadline) || record.Default != start.Default || record.DurationMs < 0 {
+			t.Errorf("a wait of %s ended as another: %+v after %+v", record.Row, record, start)
+		}
+		switch record.Ended {
+		case sidecar.HarnessWaitDone, sidecar.HarnessWaitCanceled:
+		case sidecar.HarnessWaitDeadline:
+			if record.Default == "" {
+				t.Errorf("%s reached its deadline with no default", record.Row)
+			}
+		default:
+			t.Errorf("%s ended as %q", record.Row, record.Ended)
+		}
+	}
+	for id, start := range starts {
+		if !ended[id] {
+			t.Errorf("%s on %q started and never ended", start.Row, start.On)
+		}
+	}
+	return slices.Sorted(maps.Keys(rows))
+}
+
+// The shortest text the privacy check looks for.
+const userParPrivateMinByteCount = 20
+
+// Where an Also case's chaos run loses EVS.
+const userParBeforeRun = "before the case's first prompt"
+
+// userParQualification is a scheduled run of a case: its variant and seed, and
+// the added fault of a chaos run, one EVS outage at a checkpoint the seed picks.
+type userParQualification struct {
+	caseName   string
+	variant    string
+	seed       string
+	checkpoint string
+	chaos      bool
+	scheduled  bool
+	faults     int
+	reached    map[string]bool
+	// loses the store for a moment and brings it back, nil for the EVS block
+	outage func(t testing.TB)
+}
+
+// The schedule the runner gave, or an unscheduled run of the first variant.
+func userParQualificationFor(t testing.TB, caseName string, variants []string, checkpoints ...string) *userParQualification {
+	t.Helper()
+	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
+	variant, variantSet := os.LookupEnv("SIDECAR_E2E_VARIANT")
+	chaos, chaosSet := os.LookupEnv("SIDECAR_E2E_CHAOS")
+	qualification := &userParQualification{caseName: caseName, variant: variants[0], reached: map[string]bool{}}
+	if !legSet && !variantSet && !chaosSet {
+		return qualification
+	}
+	seedText := os.Getenv(worldBurstSeedEnv)
+	seed, err := strconv.ParseUint(seedText, 10, 64)
+	if leg != "stack" || !slices.Contains(variants, variant) || (chaos != "0" && chaos != "1") ||
+		err != nil || strconv.FormatUint(seed, 10) != seedText {
+		t.Fatalf("%s scheduling requires the stack leg, one of its variants %v, an explicit chaos mode and a canonical decimal seed", caseName, variants)
+	}
+	qualification.scheduled, qualification.variant, qualification.seed, qualification.chaos = true, variant, seedText, chaos == "1"
+	qualification.checkpoint = checkpoints[seed%uint64(len(checkpoints))]
+	return qualification
+}
+
+// At its chosen checkpoint a chaos run stops the store on what it holds and starts
+// it again; the case then goes on as if nothing had happened.
+func (self *userParQualification) at(t testing.TB, world *World, checkpoint string) {
+	t.Helper()
+	self.reached[checkpoint] = true
+	if !self.chaos || checkpoint != self.checkpoint {
+		return
+	}
+	if self.outage != nil {
+		self.outage(t)
+		self.faults++
+		t.Logf("%s lost its store and got it back at %s", self.caseName, checkpoint)
+		return
+	}
+	evs := world.Block(WorldBlockEvs)
+	runCount := evs.RunCount()
+	if err := world.Stop(WorldBlockEvs); err != nil {
+		t.Fatalf("stop the private EVS block: %v", err)
+	}
+	if _, available := evs.Status(); available || evs.RunCount() != runCount {
+		t.Fatal("the private EVS block still answers after its stop")
+	}
+	if err := world.Start(WorldBlockEvs); err != nil {
+		t.Fatalf("restart the private EVS block on its existing stores: %v", err)
+	}
+	if evs.RunCount() != runCount+1 {
+		t.Fatal("the private EVS block did not start exactly one new run")
+	}
+	self.faults++
+	t.Logf("%s lost EVS and got it back at %s", self.caseName, checkpoint)
+}
+
+// Prints the case's qualification line once everything it owes has passed.
+func (self *userParQualification) report(t testing.TB) {
+	t.Helper()
+	if !self.scheduled || t.Failed() || t.Skipped() {
+		return
+	}
+	wantFaults := 0
+	if self.chaos {
+		wantFaults = 1
+	}
+	if !self.reached[self.checkpoint] || self.faults != wantFaults {
+		t.Fatalf("%s reached %v with %d added faults, want %d at %s", self.caseName, slices.Sorted(maps.Keys(self.reached)),
+			self.faults, wantFaults, self.checkpoint)
+	}
+	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":%q,"seed":%q,"chaos":%t,"faults":%d}`,
+		self.caseName, self.variant, self.seed, self.chaos, self.faults)
+}
+
+// userParStack is Dana at work: a laptop whose Harness runs her agents, a phone
+// that approves for them, and the `ur` command over the laptop's own daemon.
+type userParStack struct {
+	world       *World
+	space       *sdk.NetworkSpace
+	team        *WorldTeam
+	laptop      *sidecart3.T3Device
+	core        *sidecar.Sidecar
+	phone       *userSdkPhone
+	phoneRecord *sidecar.SidecarRecord
+	writer      *sidecar.SidecarRecord
+	gate        *sidecar.ApprovalGate
+	harness     *sidecar.Harness
+	model       *userParModel
+	// all the store's front takes and answers
+	privacy *sidecartest.PrivacyCapture
+	clock   *userParClock
+	waits   *userParWaits
+	vaultId sidecar.Id
+	shared  *sidecar.EvsRepo
+	// the shared checklist's version before any agent changed it
+	checklistVersion uint64
+	terminal         *userGatewayCli
+	desk             *sdk.Sidecar
+}
+
+// Opens the stack, runs the case and closes it, the Harness's waits checked last.
+// configure changes the laptop's settings before it opens.
+func withUserParStack(t *testing.T, name string, run func(testing.TB, context.Context, *userParStack), configure ...func(*sidecar.SidecarSettings)) {
+	t.Helper()
+	requireUserSdkFixture(t)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		clock := newUserParClock()
+		model := newUserParModel(t, clock)
+		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
+		world, space := newUserSdkWorld(t)
+		defer world.Close()
+		defer space.Close()
+		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
+		defer cancel()
+
+		settings := DefaultWorldTeamSettings()
+		settings.Name = name
+		settings.OwnerDeviceCount = 1
+		settings.Tags = nil
+		settings.SidecarLimits["config_bases_per_min"] = 6000
+		settings.OwnerDeviceSettings = func(_ string, settings *sidecar.SidecarSettings) {
+			settings.Clock = clock
+			skill := *settings.Skill
+			skill.StatusMinInterval = time.Second
+			settings.Skill = &skill
+			for _, change := range configure {
+				change(settings)
+			}
+		}
+		team, err := world.AddTeamNetwork(ctx, settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stack := &userParStack{world: world, space: space, team: team, laptop: team.Owner.Devices()[0], model: model,
+			clock: clock, waits: newUserParWaits(), privacy: sidecartest.NewPrivacyCapture()}
+		userFindCaptureEvs(t, world, stack.privacy)
+		stack.core = stack.laptop.Sidecar()
+		if _, err := team.SaveAclPolicy(ctx, stack.laptop, `{"evidenceDefault":["device"]}`); err != nil {
+			t.Fatal(err)
+		}
+		stack.phone = openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(team.Owner.Root, "Bearer "), sdk.SidecarComponentEvs)
+		defer stack.phone.close(t)
+		userFindAdmitPhone(ctx, t, stack.laptop, stack.phone.app)
+		registration, err := userBotAgentsClient(t, stack.laptop).RegisterMe(ctx, nil)
+		if err != nil || registration == nil {
+			t.Fatalf("prepare the signed agents repo: %v", err)
+		}
+		if stack.vaultId, err = createWorldMemberVault(ctx, team.WorldNetwork); err != nil {
+			t.Fatal(err)
+		}
+		awaitWorldRepoKeys(t, ctx, world, team.WorldNetwork, registration.AgentsRepoId, stack.vaultId)
+		// the approval replica below opens the vault by this file
+		userProgramWrite(ctx, t, stack.core.EvsClient().Repo(stack.vaultId), userBot5VaultPath, []byte(userBot5VaultNote))
+		stack.writer = userProgramWriter(ctx, t, stack.laptop)
+		if stack.gate, err = world.InstallApprovalGate(ctx, stack.laptop); err != nil {
+			t.Fatal(err)
+		}
+		stack.phoneRecord = userBot5ApprovalReplica(ctx, t, stack.phone.app, stack.laptop, stack.vaultId)
+		if stack.shared, err = team.CreateRepo(ctx, stack.laptop, protocol.RepoKind_REPO_KIND_GENERAL); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := team.Grant(ctx, stack.laptop, stack.shared.RepoId(), team.Owner.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER); err != nil {
+			t.Fatal(err)
+		}
+		stack.checklistVersion = userProgramWrite(ctx, t, stack.shared, userParChecklistPath, []byte(userParChecklistBefore)).PathVersion
+
+		if err := stack.core.SetInferLocalEngine(model); err != nil {
+			t.Fatal(err)
+		}
+		if stack.harness, err = stack.core.Harness(); err != nil {
+			t.Fatal(err)
+		}
+		stack.harness.SetHost(userBotFileWorkspace(t.TempDir()))
+		defer stack.harness.Subscribe(stack.waits.take)()
+		stack.openTerminal(ctx, t)
+		defer stack.desk.Close()
+		run(t, ctx, stack)
+		checkUserParPrivacy(t, stack.privacy, append(model.said(), userBot5VaultNote))
+	})
+}
+
+// Nothing a person or a model wrote passed the store's front in a form anyone
+// could read.
+func checkUserParPrivacy(t testing.TB, privacy *sidecartest.PrivacyCapture, private []string) {
+	t.Helper()
+	if privacy.ItemCount(sidecartest.PrivacyClassHandler) == 0 || len(private) == 0 {
+		t.Fatalf("the privacy check looks for %d texts in %d parts of requests and answers", len(private), privacy.ItemCount(sidecartest.PrivacyClassHandler))
+	}
+	for _, text := range private {
+		privacy.AddSecret(fmt.Sprintf("%.40q", text), []byte(text))
+	}
+	for _, finding := range privacy.Scan() {
+		t.Errorf("the store's front carried %s as %s in %s", finding.Needle, finding.Form, finding.Class)
+	}
+}
+
+// Opens the laptop's daemon socket over its enrolled Sidecar, the `ur` command
+// and the desktop app's SDK on it.
+func (self *userParStack) openTerminal(ctx context.Context, t testing.TB) {
+	t.Helper()
+	executable := os.Getenv("UR_START3_CLI")
+	if !filepath.IsAbs(executable) {
+		t.Fatal("UR_START3_CLI must name the built ur command")
+	}
+	directory, err := os.MkdirTemp("", "ur-par-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(directory) })
+	const instance = "par"
+	home, stateRoot := filepath.Join(directory, "home"), filepath.Join(directory, "state")
+	stateDirectory := filepath.Join(stateRoot, "ur", instance)
+	for _, path := range []string{home, stateDirectory} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	daemon, err := sidecar.NewDaemon(ctx, &sidecar.DaemonSettings{
+		Instance: instance, Home: home, StateDirectory: stateDirectory, Version: sidecar.Version,
+		SocketPath: filepath.Join(directory, "ur", instance+".sock"), Local: sidecar.DefaultSidecarSettings().LocalSettings,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- daemon.Run() }()
+	t.Cleanup(func() {
+		daemon.Close()
+		if err := <-done; err != nil {
+			t.Errorf("close the laptop's daemon: %v", err)
+		}
+	})
+	if err := daemon.AddSidecar(self.core.Identity().NetworkId, self.core); err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range append(sidecar.HarnessDaemonMethods(), sidecar.ProgramDaemonMethods(daemon)...) {
+		if err := daemon.RegisterMethod(method); err != nil {
+			t.Fatal(err)
+		}
+	}
+	self.terminal = &userGatewayCli{executable: executable, home: home, instance: instance, env: []string{
+		"HOME=" + home, "XDG_RUNTIME_DIR=" + directory, "XDG_STATE_HOME=" + stateRoot, "XDG_CONFIG_HOME=" + home,
+		"UR_INSTANCE=" + instance, "PATH=" + filepath.Dir(executable), "TERM=dumb",
+	}}
+	t.Setenv("XDG_RUNTIME_DIR", directory)
+	desktop := sdk.DefaultSidecarSettings()
+	desktop.Instance = instance
+	if self.desk, err = sdk.NewSidecarRemote(nil, desktop); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Runs `ur` with args and answers what it printed.
+func (self *userParStack) ur(ctx context.Context, t testing.TB, args ...string) string {
+	t.Helper()
+	output, err := runUserCliWithoutTty(self.terminal.command(ctx, self.terminal.executable, args...))
+	if err != nil {
+		t.Fatalf("ur %s: %v\n%s", strings.Join(args, " "), err, output)
+	}
+	return string(output)
+}
+
+// The arguments of an evs_write to the shared repo.
+func (self *userParStack) write(t testing.TB, callId, path, content string, version uint64) *computetest.ScriptedToolCall {
+	t.Helper()
+	return &computetest.ScriptedToolCall{Id: callId, Name: sidecar.HarnessToolEvsWrite, Arguments: string(userProgramJson(t, map[string]any{
+		"repo": self.shared.RepoId().String(), "path": path, "content": content, "base_version": version,
+	}))}
+}
+
+// Decides the approval the parked call waits on, on Dana's phone, and lets the
+// laptop read the decision.
+func (self *userParStack) decide(ctx context.Context, t testing.TB, approvalId sidecar.Id, decision string) {
+	t.Helper()
+	if err := self.writer.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	approvals := self.phone.app.GetApprovals()
+	item := awaitUserRecordApprovalItem(ctx, t, approvals, approvalId)
+	s12SdkResult(ctx, t, "decide the pending call on the phone", func(callback sdk.SidecarResultCallback) {
+		approvals.Decide(item.ApprovalId, decision, callback)
+	})
+	if err := self.phoneRecord.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := self.gate.Inbox().Poll(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The call the run has parked, waiting for it.
+func (self *userParStack) parked(ctx context.Context, t testing.TB, runId sidecar.Id, callId string) *sidecar.HarnessParkedCall {
+	t.Helper()
+	var parked *sidecar.HarnessParkedCall
+	awaitPassiveVaultT3(t, ctx, callId+" parked on its approval", func(context.Context) (bool, error) {
+		for _, call := range self.harness.ParkedCalls(runId) {
+			if call.CallId == callId && call.ApprovalId != (sidecar.Id{}) {
+				parked = call
+				return true, nil
+			}
+		}
+		return false, nil
+	})
+	return parked
+}
+
+// Writes a file from the phone, so the laptop holds nothing of it.
+func (self *userParStack) writeFromPhone(ctx context.Context, t testing.TB, path, content string) {
+	t.Helper()
+	repo := self.phone.app.Core().EvsClient().Repo(self.shared.RepoId())
+	awaitPassiveVaultT3(t, ctx, "the phone's write to the shared repo", func(ctx context.Context) (bool, error) {
+		_, err := repo.Write(ctx, &sidecar.EvsWriteArgs{Path: path, Content: strings.NewReader(content), Size: int64(len(content))})
+		if errors.Is(err, sidecar.ErrGkmUnavailable) || errors.Is(err, sidecar.ErrGkmKeyMissing) {
+			return false, nil
+		}
+		return err == nil, err
+	})
+}
+
+// The agent's name in the program list's row, or an error where no program names
+// it yet.
+func userParProgramOf(ctx context.Context, core *sidecar.Sidecar, runId sidecar.Id) (*sidecar.ProgramStatus, error) {
+	list, err := core.ProgramList()
+	if err != nil {
+		return nil, err
+	}
+	view, err := list.Statuses(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, status := range view.Programs {
+		if status.Run != nil && *status.Run == runId {
+			return status, nil
+		}
+	}
+	return nil, fmt.Errorf("no program of %d shows run %s", len(view.Programs), runId)
+}
+
+// Orders Appendix K's row names by number.
+func userParCompareRows(a, b string) int {
+	number := func(row string) int {
+		value, _ := strconv.Atoi(strings.TrimPrefix(row, "K-"))
+		return value
+	}
+	return cmp.Compare(number(a), number(b))
+}

@@ -63,6 +63,9 @@ FIXTURE_ENVIRONMENT = {
     "PATH": "/work/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/postgresql/18/bin",
 }
 STOP_SECONDS = 60
+# What a site's index.html and its pages load. Its videos, documents and other languages would only fill the worker's memory.
+SITE_PARTS = ("index.html", "favicon.svg", "assets", "fonts", "images")
+SITE_BUNDLE, SITE_ENVIRONMENT = "site.tar", "UR_SITE_BUNDLE"
 
 
 class Settings(argparse.Namespace):
@@ -101,11 +104,31 @@ def read_needs(path=CONTAINER / "needs.tsv"):
         if not line.strip() or line.startswith("#"):
             continue
         name, need, value, tags = (line.split("\t") + [""])[:4]
-        if (not re.fullmatch(r"TestE2eUser[A-Za-z0-9]+", name) or need not in ("host-table", "module-test", "test-binary") or
+        if (not re.fullmatch(r"TestE2eUser[A-Za-z0-9]+", name) or need not in ("host-table", "module-test", "test-binary", "site") or
                 (need == "test-binary" and not re.fullmatch(r"UR_[A-Z0-9_]+=[a-z][a-z0-9_/-]*", value))):
             raise ValueError(f"invalid need at row {number}")
         needs.setdefault(name, []).append((need, value, tags))
     return needs
+
+
+def build_site(folder, site):
+    """The web site in the checkout folder site, built as it ships, in one tar of what its pages load. None where this
+    host has no such checkout or its packages are not installed: its cases then report that they did not run."""
+    if not (site / "node_modules").is_dir():
+        say(f"{site} has no node_modules: the cases that open it will not run")
+        return None
+    built = folder / "site"
+    done = subprocess.run(["npx", "--no-install", "vite", "build", "--outDir", str(built), "--emptyOutDir"], cwd=site,
+                          text=True, check=False, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if done.returncode:
+        raise ValueError(f"the site's build failed in {site}\n{done.stdout[-6000:]}")
+    with tarfile.open(folder / SITE_BUNDLE, "w") as archive:
+        for name in SITE_PARTS:
+            if (built / name).exists():
+                archive.add(built / name, name)
+    shutil.rmtree(built)
+    say(f"built {SITE_BUNDLE}")
+    return folder / SITE_BUNDLE
 
 
 def checkouts(go):
@@ -150,6 +173,7 @@ class Build:
         self.hosts = []
         self.phase_files = {}  # phase key: the served names its shard needs
         self.compiled = {}
+        self.site = None  # the web site the cases open, once built or found missing
         (folder / "go.mod.json").write_text(json.dumps(module, indent=2) + "\n")
         self.files["go.mod.json"] = folder / "go.mod.json"
         self.compile("test2json", SERVER, "build", "cmd/test2json")
@@ -230,6 +254,16 @@ class Build:
             self.files["goroot/lib/wasm"] = Path(output([self.go, "env", "GOROOT"]).strip()) / "lib/wasm"
         return {"page.go.txt", "page.wasm", "goroot/lib/wasm"}
 
+    def site_bundle(self, value):
+        """The web site in the folder value beside the server checkout, built on its first use. The suite has one."""
+        if self.site is None:
+            self.site = (value, build_site(self.folder, (SERVER.parent / value).resolve()))
+            if self.site[1]:
+                self.files[SITE_BUNDLE] = self.site[1]
+        if self.site[0] != value:
+            raise ValueError(f"the worker serves one web site, {self.site[0]}, not {value} too")
+        return {SITE_BUNDLE} if self.site[1] else set()
+
     def answer(self, package, import_path, directory, tags, built, table="", ur=None):
         """The manifest's entry for one `go test` command, made on its first use."""
         for entry in self.manifest["tests"]:
@@ -254,6 +288,9 @@ class Build:
         names = {entry["file"]} | ({ur["file"]} if ur else set())
         for name, need, value, need_tags in wanted:
             if need == "host-table":
+                continue
+            if need == "site":
+                names |= self.site_bundle(value)
                 continue
             variable, _, target = value.rpartition("=")
             repository, _, target_path = target.partition("/")
@@ -321,8 +358,9 @@ def write_input(stream, settings, campaign, shard, files):
         archive.add(CONTAINER / "nc", "work/bin/nc", filter=executable)
         add_text(archive, "work/hosts", "".join([(CONTAINER / "hosts").read_text(), *campaign["build"].hosts]))
         add_text(archive, "work/stores.env", "".join(f"{name}={quote(value)}\n" for name, value in stores.items()), 0o600)
+        site = {SITE_ENVIRONMENT: f"/binaries/{SITE_BUNDLE}"} if SITE_BUNDLE in files else {}
         add_text(archive, "work/fixture-env.sh", "".join(f"export {name}={quote(value)}\n"
-                                                        for name, value in FIXTURE_ENVIRONMENT.items()))
+                                                        for name, value in {**FIXTURE_ENVIRONMENT, **site}.items()))
         words = [settings.mode, "/work/fixture-env.sh", "/receipts/runs", *campaign["selection"], "--shard", shard,
                  "--seed", campaign["seed"]]
         add_text(archive, "work/run.sh", "set -u\numask 077\nmkdir -p /work/tmp\ncd /work/src/server\n"

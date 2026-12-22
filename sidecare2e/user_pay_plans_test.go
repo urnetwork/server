@@ -825,7 +825,7 @@ func deliverUserPay6Invoice(ctx context.Context, world *computeLedgerStripeFixtu
 	t := world.t
 	t.Helper()
 	encoded, err := json.Marshal(map[string]any{
-		"id": eventId, "type": "invoice.paid", "created": created.Unix(), "data": map[string]any{"object": invoice},
+		"id": eventId, "object": "event", "type": "invoice.paid", "created": created.Unix(), "data": map[string]any{"object": invoice},
 	})
 	if err != nil {
 		t.Fatal(err)
