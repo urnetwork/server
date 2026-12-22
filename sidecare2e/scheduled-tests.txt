@@ -864,6 +864,11 @@ user stack default sidecare2e TestE2eUserHstr18 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr19 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserThr10
 user stack default sidecare2e TestE2eUserThr11
+user stack default sidecare2e TestE2eUserHstr11
+user stack default sidecare2e TestE2eUserHstr12
+user stack default sidecare2e TestE2eUserHstr13
+user stack default sidecare2e TestE2eUserHstr14
+user stack default sidecare2e TestE2eUserHstr15
 user stack hosted sidecare2e TestE2eUserBw5 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw5 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw6 tags=sidecar_native_s5
