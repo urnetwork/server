@@ -79,10 +79,16 @@ func TestE2eUserPar1Budget(t *testing.T) {
 		if err != nil || len(state.Outcomes) != 1 {
 			t.Fatalf("the laptop holds no one outcome of the raise: %v", err)
 		}
-		agentId, err := sidecar.ParseId(agent.id)
+		// the day's budget is the registered agent's, which outlives the one the laptop has open
+		agents, err := desk.laptop.core.AgentsClient()
 		if err != nil {
 			t.Fatal(err)
 		}
+		card, err := agents.Card(ctx, sidecar.AgentName(agent.Name()))
+		if err != nil {
+			t.Fatalf("read %s's card: %v", agent.Name(), err)
+		}
+		agentId := card.Card.AgentId
 		key := sidecar.ApprovalEffectKey(parked.ApprovalId, request.Action.ActionId(parked.ApprovalId))
 		row := requireComputeBudgetRaiseResult(ctx, t, broker.env, state.Outcomes[0].EffectRef, computemodel.ComputeBudgetRaise{
 			ApprovalId: parked.ApprovalId, EffectKey: computemodel.ComputeBudgetRaiseEffectKeyId(key), NetworkId: networkId, SubjectId: agentId,

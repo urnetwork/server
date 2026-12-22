@@ -198,11 +198,12 @@ func due6PartyClocks() []string {
 	return []string{
 		"0 of 30 min · first pass",
 		"8 of 30 min · first pass 0 of 5 · about 16 min for it",
-		"10 of 30 min · first pass 0 of 5 · about 9 min for it",
+		// a turn's own report counts from the next line on, in the items and the minutes alike
+		"10 of 30 min · first pass 0 of 5 · about 16 min for it",
 		"12 of 30 min · first pass 3 of 5 · about 9 min for it",
-		"12 of 30 min · first pass 3 of 5 · about 5 min for it",
+		"12 of 30 min · first pass 3 of 5 · about 9 min for it",
 		"13 of 30 min · first pass 3 of 5 · about 5 min for it",
-		"14 of 30 min · first pass 4 of 5",
+		"14 of 30 min · first pass 4 of 5 · about 5 min for it",
 		"",
 		"15 of 30 min · later 0 of 5 · first pass ready at 14 min",
 		"",

@@ -157,7 +157,7 @@ func (self *safeDesk) addEnclave(ctx context.Context, t testing.TB, me *sidecar.
 	}
 	admission, err := admitter.Admit(ctx, &sidecar.EnclaveAdmitArgs{
 		Bootstrap: bootstrap, SidecarId: identity.SidecarId, IdentityPublicKey: identity.IdentityPublicKey,
-		ProfileExpiresMs: self.clock.Now().Add(24 * time.Hour).UnixMilli(), Origin: sidecar.SidecarActConfirmed,
+		ProfileExpiresMs: time.Now().Add(24 * time.Hour).UnixMilli(), Origin: sidecar.SidecarActConfirmed,
 	})
 	if err != nil || len(admission.ProposalId) != 0 {
 		t.Fatalf("admit %s: %+v, %v", safeEnclaveName, admission, err)
@@ -177,7 +177,7 @@ func (self *safeDesk) addEnclave(ctx context.Context, t testing.TB, me *sidecar.
 		Version: 1, EnclaveId: enclave.id, Name: safeEnclaveName, Shape: "cpu-4", Role: "agents", Provider: "reference", Label: string(sidecar.ComputeLabelAp),
 		Egress: string(egress), Incarnations: []*sidecar.EnclaveProvisionState{{
 			Incarnation: 1, Step: sidecar.EnclaveStepRunning, Tries: 1, Bootstrap: bootstrap, SidecarId: &identity.SidecarId,
-			StepMs: self.clock.Now().UnixMilli(),
+			StepMs: time.Now().UnixMilli(),
 		}},
 	}); err != nil {
 		t.Fatalf("write %s's settings: %v", safeEnclaveName, err)

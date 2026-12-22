@@ -234,6 +234,61 @@ func TestQuotaLimitsServeTheCacheAndRefreshBehindIt(t *testing.T) {
 	connect.AssertEqual(t, again.Limits["tls_endpoints"], int64(1))
 }
 
+// A reload answers from a load that began after the call, never from the cache or from a load running already, and leaves
+// what it found in the cache. One that fails answers the error, not the limits held.
+func TestQuotaReloadLimitsReadsPastTheCache(t *testing.T) {
+	api := newTestingQuotaApi()
+	quota, clock := newTestingApiQuota(t, api)
+	ctx := t.Context()
+	networkId := connect.NewId()
+	setRecipients := func(count int64) {
+		api.setLimits(server.Id(networkId), &sidecar.QuotaLimits{Tier: string(model.NetworkTierFree), Limits: map[string]int64{"smtp_recipients_per_day": count}})
+	}
+	requireRecipients := func(limits *sidecar.QuotaLimits, err error, count int64, calls int) {
+		t.Helper()
+		if err != nil || limits.Limits["smtp_recipients_per_day"] != count || api.calls() != calls {
+			t.Fatalf("limits %+v, %v after %d loads, want %d after %d", limits, err, api.calls(), count, calls)
+		}
+	}
+	setRecipients(1)
+	limits, err := quota.Limits(ctx, networkId)
+	requireRecipients(limits, err, 1, 1)
+	setRecipients(2)
+	limits, err = quota.ReloadLimits(ctx, networkId)
+	requireRecipients(limits, err, 2, 2)
+	limits, err = quota.Limits(ctx, networkId)
+	requireRecipients(limits, err, 2, 2)
+
+	// the load running now may have read the limits before the call
+	block := make(chan struct{})
+	func() {
+		api.stateLock.Lock()
+		defer api.stateLock.Unlock()
+		api.block = block
+	}()
+	clock.Advance(quota.settings.LimitsTtl)
+	if limits, err = quota.Limits(ctx, networkId); err != nil || limits.Limits["smtp_recipients_per_day"] != 2 {
+		t.Fatalf("limits %+v, %v while a load runs behind them", limits, err)
+	}
+	ended := make(chan error, 1)
+	go func() {
+		_, err := quota.ReloadLimits(ctx, networkId)
+		ended <- err
+	}()
+	close(block)
+	if err := <-ended; err != nil {
+		t.Fatal(err)
+	}
+	if calls := api.calls(); calls != 4 {
+		t.Fatalf("the reload behind a running load left %d loads, want 4", calls)
+	}
+
+	api.setDown(true)
+	if limits, err := quota.ReloadLimits(ctx, networkId); limits != nil || !errors.Is(err, errTestingApiDown) {
+		t.Fatalf("a failed reload answered %+v, %v", limits, err)
+	}
+}
+
 // enforce_sidecar_limits's state rides the cached limits to the host's engines and changes with a refresh, as a
 // tightening does: the source's answer is what Quota.Limits answers (owner decision 520).
 func TestQuotaLimitsCarryEnforced(t *testing.T) {

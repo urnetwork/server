@@ -38,7 +38,7 @@ type userCache8Chat struct {
 func newUserCache8Chat(t testing.TB, ctx context.Context, cli *userGatewayCli) *userCache8Chat {
 	t.Helper()
 	// the runner makes the harness's grant before it starts the harness
-	if output, err := cli.command(ctx, cli.executable, "gateway", "run", userCache8Harness, "--", "true").CombinedOutput(); err != nil {
+	if output, err := cli.command(ctx, cli.executable, "gateway", "run", userCache8Harness, "--", "/bin/true").CombinedOutput(); err != nil {
 		t.Logf("ur gateway run ended as its child did: %v, %s", err, output)
 	}
 	status := cli.status(t, ctx)
@@ -151,17 +151,28 @@ func TestE2eUserCache8(t *testing.T) {
 			}
 			drawn[short()] = true
 		}
-		drew := func(want string) {
+		drew := func(when string, want string) {
+			t.Helper()
+			before, err := sidecar.InferTeeFirstTokensForTest(dana.running)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if got := short(); got != want {
-				t.Fatalf("a call with a short head drew %s, and %s is the faster machine", got, want)
+				for _, sample := range before {
+					t.Logf("the device had %s at %s in band %d, on chip %x", sample.Latency, sample.Target.InstanceId, sample.Band, sample.Target.Chip)
+				}
+				for index, call := range world.seller.service.Calls() {
+					t.Logf("call %d: %s, %d bytes, held %s", index+1, call.InstanceId, len(call.Body), call.Ended.Sub(call.Started))
+				}
+				t.Fatalf("a call with a short head %s drew %s, and %s is the faster machine", when, got, want)
 			}
 		}
 		both()
-		drew(other)
+		drew("while Codex's machine is slow", other)
 		world.slow = map[string]time.Duration{other: 2 * userCacheTeeSlow}
-		drew(other) // the device knows only now that it slowed
+		drew("before the device knows the other slowed", other)
 		both()
-		drew(first)
+		drew("once it knows", first)
 		world.slow = map[string]time.Duration{}
 		for steps["codex"] < userCache8Calls {
 			both()

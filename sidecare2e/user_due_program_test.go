@@ -294,7 +294,8 @@ func TestE2eUserDue12(t *testing.T) {
 		// the time it asked for in its plan moved nothing
 		clock := desk.clockOf(t, agent)
 		due12WantWindow(t, "the 7:00 digest", clock, clockTime(0, 7, 0), 30)
-		if window := clock.Due.Sub(clock.WrapAt); window != 3*time.Minute {
+		// a tenth of the time from its start, which was within moments of 7:00
+		if window := clock.Due.Sub(clock.WrapAt); window > 3*time.Minute || window <= 3*time.Minute-6*time.Second || window != clock.Due.Sub(clock.Requested)/100*10 {
 			t.Fatalf("the digest keeps %s to deliver", window)
 		}
 		desk.clock.advanceTo(t, clock.WrapAt.Add(20*time.Second))

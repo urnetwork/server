@@ -273,7 +273,7 @@ func TestE2eUserTier30(t *testing.T) {
 		defer world.mail.Cancel()
 		apple, appStore := market.markets.AppStore, computetest.DefaultFakeStoresSettings().AppStore
 		productId := sidecar.ComputeStoreProductId(sidecar.ComputeTierMini)
-		defer handlers.Testing_InstallAppleComputeVerifier(apple.RootCertificate(), appStore.BundleId, appStore.AppAppleId, appStore.Environment, productId)()
+		defer handlers.Testing_InstallAppleComputeVerifierAt(marketClock.Now, apple.RootCertificate(), appStore.BundleId, appStore.AppAppleId, appStore.Environment, productId)()
 		apple.Notifications().SetEndpoint(world.apiOrigin()+"/apple/notification", world.apiClient())
 
 		// Sam, Dana and Lee, and acme with its Owner Ana, its Billing admin Fin and its member Ben
@@ -410,7 +410,8 @@ func TestE2eUserTier30(t *testing.T) {
 		}
 		world.requireExpires("Sam's crypto top-up", samDate, paid)
 
-		world.moveTo(subscribed.ExpiresDate.Add(time.Hour))
+		// the App Store dates in milliseconds, as the database keeps a time
+		world.moveTo(subscribed.ExpiresDate.Truncate(time.Millisecond).Add(time.Hour))
 		if _, err := apple.Renew(subscribed.OriginalTransactionId); err != nil {
 			t.Fatal(err)
 		}

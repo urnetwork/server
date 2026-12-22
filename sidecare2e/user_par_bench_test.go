@@ -672,6 +672,8 @@ func (self *par16Host) run(ctx context.Context, request harnessbench.ParallelReq
 			}
 		}
 	}
+	// the trial's person watches the run: a question nobody watches takes its own recommendation at once
+	defer self.harness.UiBroker().AttachPerson(agent.Run().Id())()
 	limit := time.NewTimer(par16TrialLimit)
 	defer limit.Stop()
 	seen := []string{}

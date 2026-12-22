@@ -434,9 +434,14 @@ func awaitUserMailControlSend(ctx context.Context, t testing.TB, world *World, d
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, settings.Timeout)
 	defer cancel()
+	// what the device last answered, which the call the deadline cuts off does not replace
+	last := &sidecar.DaemonMailSendResultReply{}
 	for {
 		reply := &sidecar.DaemonMailSendResultReply{}
 		err := control.Call(ctx, sidecar.DaemonMethodMailSendResult, &sidecar.DaemonMailSendResultParams{SendId: &sendId}, false, reply)
+		if err == nil {
+			last = reply
+		}
 		if err == nil && len(reply.Domains) == 1 {
 			outcome := reply.Domains[0]
 			switch sidecar.SmtpOutcomeKind(outcome.Outcome) {
@@ -452,9 +457,9 @@ func awaitUserMailControlSend(ctx context.Context, t testing.TB, world *World, d
 			lines := slices.DeleteFunc(world.SidecarLogLines(device.Name), func(line string) bool {
 				return !strings.Contains(line, "smtp") && !strings.Contains(line, "mail")
 			})
-			last, _ := json.Marshal(reply)
+			answered, _ := json.Marshal(last)
 			t.Fatalf("the application's send result did not become sent: %s, %v (%v); %s's mail lines:\n%s",
-				last, err, ctx.Err(), device.Name, strings.Join(lines, "\n"))
+				answered, err, ctx.Err(), device.Name, strings.Join(lines, "\n"))
 		case <-time.After(settings.RetryInterval):
 		}
 	}

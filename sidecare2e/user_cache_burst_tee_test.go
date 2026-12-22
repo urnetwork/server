@@ -178,6 +178,7 @@ func TestE2eUserCache9(t *testing.T) {
 				world.seller.clock.Advance(time.Minute)
 			}
 			if run == userCache9Parent {
+				world.answerReview()
 				world.answer(&computetest.FakeTeeTurn{ToolCalls: []*computetest.FakeTeeToolCall{
 					{Id: "launch-1", Name: sidecar.HarnessToolAgentLaunch, Arguments: fmt.Sprintf(`{"name":"left-grader","model":%q,"instructions":%q}`, userTeeModel, userCache9Brief)},
 				}})
@@ -209,7 +210,7 @@ func TestE2eUserCache9(t *testing.T) {
 				}
 			}
 		}
-		calls := world.seller.service.Calls()[earlier:]
+		calls := world.callsBesideReviews(earlier, 1)
 		// two in the first run, four with the child's in the third
 		if len(calls) != userCache9Runs+4 || world.seller.service.Remaining() != 0 {
 			t.Fatalf("the suite made %d calls and left %d answers", len(calls), world.seller.service.Remaining())
