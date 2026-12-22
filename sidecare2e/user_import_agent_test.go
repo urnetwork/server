@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/creack/pty"
+
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
@@ -338,7 +340,7 @@ func TestE2eUserImp7(t *testing.T) {
 		if os.Getuid() == 0 {
 			prompt = "# "
 		}
-		ended := world.desk.cli.converse(ctx, []userFlAnswer{{question: "Connect as agent to", reply: "y"},
+		ended := world.desk.cli.converseSized(ctx, &pty.Winsize{Rows: 40, Cols: 100}, []userFlAnswer{{question: "Connect as agent to", reply: "y"},
 			{until: prompt, reply: "echo tansy-$((40+2)) >tansy; cat tansy"}, {until: prompt, reply: "exit"}}, "enclave", "ssh", computetest.FakePackStack)
 		if ended.err != nil || !strings.Contains(ended.output, "tansy-42") {
 			t.Fatalf("ur enclave ssh %s: %v, relayed %s\n%s", computetest.FakePackStack, ended.err, relay.told(), ended.output)
