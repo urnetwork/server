@@ -218,8 +218,8 @@ func runUserStart1IslandPhone(t *testing.T, run *userVariantRun, cuts []string) 
 			deviceNames: map[sidecar.Id]string{original.SidecarId: "phone"},
 			files: []*caseRepoFile{{repo: phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes())), path: "note.txt",
 				versions: []*caseFileWrite{{"phone", len(note)}}}},
-			statements: []string{"recovery_bind by phone", "key_register by phone", "repo_create(mailcfg) by phone", "repo_create(vault) by phone",
-				"repo_create(mailbox) by phone", "repo_create by phone"},
+			statements: []string{"recovery_bind by phone", "key_register by phone", "repo_create(mailcfg) by phone", "repo_create(mailbox) by phone",
+				"repo_create(vault) by phone", "repo_create by phone"},
 		})
 		closing.finish(ctx, t)
 
