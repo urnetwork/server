@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/proto"
+	"gopkg.in/yaml.v3"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
@@ -358,6 +359,28 @@ func userTeepPublishedDisclosures(t testing.TB) []*sidecar.ComputePolicyDisclosu
 	return disclosures
 }
 
+// Every string value holds, a map's keys among them.
+func userTeepStrings(value any) []string {
+	texts := []string{}
+	switch value := value.(type) {
+	case string:
+		texts = append(texts, value)
+	case []any:
+		for _, item := range value {
+			texts = append(texts, userTeepStrings(item)...)
+		}
+	case map[string]any:
+		for key, item := range value {
+			texts = append(append(texts, key), userTeepStrings(item)...)
+		}
+	case map[any]any:
+		for key, item := range value {
+			texts = append(append(texts, userTeepStrings(key)...), userTeepStrings(item)...)
+		}
+	}
+	return texts
+}
+
 // TEEP-10's scan of the apps' strings, in every locale. They are no part of the server's module: UR_SITE1_FRONTEND_ROOT
 // names the site's checkout and the localizations checkout is beside it, as for TEE-14.
 func TestE2eUserTeep10AppStrings(t *testing.T) {
@@ -387,8 +410,13 @@ func TestE2eUserTeep10AppStrings(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// the whole file, its keys' names and notes to translators too
-		codenames.requireAbsent(filepath.Base(file), string(data))
+		// each line as it stands, a key's name and a note to translators too, and each text whole, which may run over
+		// several. The file as one text would join a locale's last word to the next locale's code.
+		var texts any
+		if err := yaml.Unmarshal(data, &texts); err != nil {
+			t.Fatalf("%s: %v", filepath.Base(file), err)
+		}
+		codenames.requireAbsent(filepath.Base(file), append(userTeepStrings(texts), strings.Split(string(data), "\n")...)...)
 	}
 	t.Logf("%d keys in %d locales hold no codename", len(files), len(release.languages))
 	if qualification != nil {
