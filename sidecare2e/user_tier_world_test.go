@@ -236,6 +236,14 @@ func (self *userTierSheets) open(ctx context.Context, name string, deviceNames .
 		if err == nil {
 			err = record.BindMemberReplica(device.Follower().Client(), core.EvsClient())
 		}
+		if err == nil {
+			// what the device writes goes out by itself, as its daemon sends it: the card an app has answered leaves
+			// its list once the answer is in the vault
+			_, err = core.AddComponent(sidecar.NewRecordComponent(record))
+		}
+		if err == nil {
+			err = record.PrepareDirectWrites(ctx)
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
