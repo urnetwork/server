@@ -29,13 +29,52 @@ const (
 
 const userGatePlanWarning = "Codex will use your ChatGPT plan through URnetwork. OpenAI gives this login to one app, and may block your account for using it in another. URnetwork keeps a full, encrypted copy of these calls in your own vault."
 
-func awaitUserGateStall(t testing.TB, ctx context.Context, stall *computetest.ScriptedStall) {
+func awaitUserGateStall(t testing.TB, ctx context.Context, stall *computetest.ScriptedStall, call *userGateHarnessWait) {
 	t.Helper()
-	select {
-	case <-stall.Reached():
-	case <-ctx.Done():
-		t.Fatalf("wait for a call to reach its company: %v", ctx.Err())
+	awaitUserGateTaken(t, ctx, stall.Reached(), "a call to reach its company", call)
+}
+
+// Waits for taken, failing with the answer of any of calls that ended first.
+func awaitUserGateTaken(t testing.TB, ctx context.Context, taken <-chan struct{}, what string, calls ...*userGateHarnessWait) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, userGateCommandTimeout)
+	defer cancel()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-taken:
+			return
+		case <-ctx.Done():
+			t.Fatalf("wait for %s: %v", what, ctx.Err())
+		case <-tick.C:
+		}
+		for _, call := range calls {
+			if !call.pending() {
+				reply := call.reply()
+				t.Fatalf("wait for %s: %s's call ended first with HTTP %d %s %s", what, call.harness.name, reply.Status, reply.Error, reply.Body)
+			}
+		}
 	}
+}
+
+// Runs a case like runDirectComputeCase, on a world whose networks take format-2 files: a plan's login is kept in one.
+func runUserGatePlanCase(t *testing.T, run func(context.Context, *directComputeWorld)) {
+	t.Helper()
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		settings := DefaultWorldSettings()
+		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
+		configureComputeLedgerWorld(settings, "")
+		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
+		defer world.Close()
+		if err := world.Start(worldBlockComputeLedger); err != nil {
+			t.Fatalf("start compute: %v", err)
+		}
+		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
+		defer cancel()
+		run(ctx, newDirectComputeWorld(t, ctx, world))
+	})
 }
 
 // Turns the switch at Dana's terminal, which shows text before its question.
@@ -105,15 +144,23 @@ func checkUserGatePlanLimit(t testing.TB, desk *userGateDesk, reset time.Time) {
 // Sends one of a harness's requests with its token from the test's own process, as a program Dana pasted it into would.
 func sendUserGatePasted(t testing.TB, ctx context.Context, desk *userGateDesk, token string, order *userGateHarnessOrder) *userGateHarnessReply {
 	t.Helper()
-	process := &userGateHarnessProcess{name: "script", config: &userGateHarnessConfig{baseUrl: "http://" + desk.gatewayAddress()},
-		client: &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}}
-	sent := *order
-	sent.Token = token
-	reply := process.run(ctx, &sent)
+	reply := startUserGatePasted(t, ctx, desk, token, order).reply()
 	if reply.Error != "" {
 		t.Fatalf("the pasted token's call: %s", reply.Error)
 	}
 	return reply
+}
+
+// The same, not waiting for the answer.
+func startUserGatePasted(t testing.TB, ctx context.Context, desk *userGateDesk, token string, order *userGateHarnessOrder) *userGateHarnessWait {
+	t.Helper()
+	process := &userGateHarnessProcess{name: "script", config: &userGateHarnessConfig{baseUrl: "http://" + desk.gatewayAddress()},
+		client: &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}}
+	sent := *order
+	sent.Token = token
+	wait := &userGateHarnessWait{harness: &userGateHarness{t: t, ctx: ctx, name: "the pasted token"}, replies: make(chan *userGateHarnessReply, 1)}
+	go func() { wait.replies <- process.run(ctx, &sent) }()
+	return wait
 }
 
 // The MCP server ur install wrote into Codex's own configuration, as Codex starts it.

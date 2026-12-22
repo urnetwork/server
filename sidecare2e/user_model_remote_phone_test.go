@@ -94,7 +94,7 @@ func TestE2eUserModel3Phone(t *testing.T) {
 		if err := keeper.AwaitKept(ctx, 0); err != nil {
 			t.Fatal(err)
 		}
-		spent += directFixtureCharge
+		spent += userModelPhoneCharge
 		balance(0)
 		calls, _ := phone.keeps.snapshot()
 		world.checkDirectPrivacy(userDirectPrompt, calls[0])
@@ -120,7 +120,7 @@ func TestE2eUserModel3Phone(t *testing.T) {
 		world.awaitProviderEnd(ctx, calls[1].Nonce)
 		prompt(userDirectRetryPrompt)
 		answered(directFixtureAnswer)
-		spent += directFixtureCharge
+		spent += userModelPhoneCharge
 		// The provider charged nothing for the answer she stopped.
 		world.clock.Advance(world.settings.Broker.DirectPendingMaxAge)
 		settleJob(ctx)
@@ -137,7 +137,8 @@ func TestE2eUserModel3Phone(t *testing.T) {
 		})
 		costlier := directFixtureTurn()
 		costlier.ServedModel = directFixtureOther
-		costlier.Usage = &computetest.FakeInferenceUsage{InputTokens: 900, OutputTokens: 450}
+		// userOverrunCharge at the phone world's prices
+		costlier.Usage = &computetest.FakeInferenceUsage{InputTokens: 90_000, OutputTokens: 45_000}
 		world.provider.Script(costlier)
 		prompt("Compare the two remote answers.")
 		served := chat.await(ctx, t, sidecar.HarnessEventUiRequest)

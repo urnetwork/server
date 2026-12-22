@@ -44,7 +44,7 @@ const (
 // nothing more leaves, by this path or another.
 func TestE2eUserModel4(t *testing.T) {
 	qualification := readUserModel4Qualification(t)
-	runUserModel4Case(t, 10, func(ctx context.Context, world *teeComputeWorld, dana *userModel4Person) {
+	runUserModel4Case(t, userModel4Settings(10), func(ctx context.Context, world *teeComputeWorld, dana *userModel4Person) {
 		t := world.t
 		machines := world.chutes.Instances(teeWorldModelId)
 		faulty := map[string]string{}
@@ -81,6 +81,8 @@ func TestE2eUserModel4(t *testing.T) {
 		salts := map[string]bool{teeCallSaltLine(t, world.chutes.Calls()[0].Body): true}
 		var chat *userModelPhoneChat
 		for number := range userModel4Runs {
+			// Dana's chats are minutes apart. A device opens at most 20 evidence tunnels a minute.
+			world.clock.Advance(time.Minute)
 			chat = dana.chat(ctx, fmt.Sprintf("dana-draft-%02d", number))
 			salt := ""
 			for range userModel4Turns {
@@ -180,13 +182,16 @@ func TestE2eUserModel4(t *testing.T) {
 // The seller bills more than the most the call could take. Dana pays none of
 // it past her hold, however often the broker settles it.
 func TestE2eUserModel4PastTheHold(t *testing.T) {
-	runUserModel4Case(t, 3, func(ctx context.Context, world *teeComputeWorld, dana *userModel4Person) {
+	settings := userModel4Settings(3)
+	// An answer past the hold still fits the model's window, so the chat does not compact and ask again.
+	settings.OutputMicroUsdPerMillion = 20 * settings.InputMicroUsdPerMillion
+	runUserModel4Case(t, settings, func(ctx context.Context, world *teeComputeWorld, dana *userModel4Person) {
 		t := world.t
 		funding := world.teeSettings.FundingNanoUsd
 		hold := 1000*world.teeSettings.ContextWindow*world.teeSettings.InputMicroUsdPerMillion/1_000_000 +
 			1000*world.teeSettings.MaxOutput*world.teeSettings.OutputMicroUsdPerMillion/1_000_000
-		past := &computetest.FakeInferenceUsage{InputTokens: 256, OutputTokens: uint64(200 * world.teeSettings.MaxOutput)}
-		if int64(past.OutputTokens)*2000 <= hold {
+		past := &computetest.FakeInferenceUsage{InputTokens: 256, OutputTokens: uint64(10 * world.teeSettings.MaxOutput)}
+		if int64(past.OutputTokens)*world.teeSettings.OutputMicroUsdPerMillion/1000 <= hold {
 			t.Fatalf("a bill of %d output tokens is not past the hold of %d", past.OutputTokens, hold)
 		}
 		if err := world.chutes.Script(&computetest.FakeTeeTurn{Text: userModel4Answer, Usage: past, RecordedUsage: past}); err != nil {
@@ -231,17 +236,23 @@ type userModel4Person struct {
 	usages       map[uint64]*computetest.FakeInferenceUsage
 }
 
-// Runs a case with count machines behind a model the app's own agent fits.
-func runUserModel4Case(t *testing.T, count int, run func(context.Context, *teeComputeWorld, *userModel4Person)) {
-	t.Helper()
-	requireUserSdkFixture(t)
-	executable := buildUserGatewayUr(t)
+// Count machines behind a model the app's own agent fits, on one clock with
+// Dana's device.
+func userModel4Settings(count int) *teeComputeWorldSettings {
 	settings := defaultTeeComputeWorldSettings()
+	settings.Clock = &directFixtureClock{}
 	settings.ContextWindow = 128 * 1024
 	settings.Instances = nil
 	for range count {
 		settings.Instances = append(settings.Instances, &computetest.FakeTeeInstanceArgs{})
 	}
+	return settings
+}
+
+func runUserModel4Case(t *testing.T, settings *teeComputeWorldSettings, run func(context.Context, *teeComputeWorld, *userModel4Person)) {
+	t.Helper()
+	requireUserSdkFixture(t)
+	executable := buildUserGatewayUr(t)
 	runTeeComputeCase(t, settings, func(ctx context.Context, world *teeComputeWorld) {
 		t := world.t
 		publishUserPolicyCatalog(t, ctx, world.directComputeWorld, func(answer *protocol.InferCatalogAnswer) {

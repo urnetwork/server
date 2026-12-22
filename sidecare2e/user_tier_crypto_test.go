@@ -542,9 +542,8 @@ func TestE2eUserTier6(t *testing.T) {
 		// His first day takes $100 more, which a card's new-account limit of $100 a
 		// day would not: the same $105 by card is refused.
 		buy(sam, tierRailZcash, 20)
-		word, err = android.BuyCredits(105, "card")
-		if code := tierRailRefusal(t, "$105 by card on the first day", word, err); code != "daily_limit" {
-			t.Fatalf("$105 by card on the first day: %s", code)
+		if word, err = android.BuyCredits(105, "card"); word != "" || err == nil || err.Error() != "compute refused: daily_limit" {
+			t.Fatalf("$105 by card on the first day answered %q, %v", word, err)
 		}
 		if held := balance(sam); held.BalanceNanoUsd != 125*computeLedgerCredit {
 			t.Fatalf("Sam's first day: %+v", held)
