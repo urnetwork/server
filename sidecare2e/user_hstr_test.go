@@ -1176,7 +1176,7 @@ const (
 
 	userHstr5Cost     = 40_000_000
 	userHstr5Useful   = 20_000_000
-	userHstr5Pack     = `{"workflow":"Read the file before you answer."}`
+	userHstr5Pack     = `{"effort":"low","workflow":"Read the file before you answer.","examples":["Read the file.","Say what it holds."]}`
 	userHstr5Shipped  = "after the bench's settings"
 	userHstr5Settings = "settings measured " + userHstrDay + ": "
 )
@@ -1313,6 +1313,9 @@ func TestE2eUserHstr5(t *testing.T) {
 	// 2. The pack solves one more run of the held-out tasks, a point, and costs a fifth more on each: it is not admitted.
 	work := &userHstr5Work{passes: userHstr5All, percent: 100}
 	taught := bench.calibrate(t, userHstr5Taught, levels, map[string]*userHstr5Work{"low": work, "medium": {passes: userHstr5All, percent: 140}, "high": {passes: userHstr5All, percent: 180}})
+	if taught.Effort != "low" {
+		t.Fatalf("the third model keeps %s: %+v", taught.Effort, taught.Efforts)
+	}
 	missed := func(round int) *userHstr5Work {
 		return &userHstr5Work{passes: func(task int) bool { return round != 1 || task != 1 }, percent: 100}
 	}
