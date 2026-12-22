@@ -46,7 +46,9 @@ func TestE2eUserHelp1Triage(t *testing.T) {
 		nextAgent    = "The export still ends empty in the build."
 	)
 	run := newSafeQualification(t, "HELP-1", "default", 1)
+	t.Cleanup(func() { run.report(t) })
 	withHelp1Desk(t, &help1DeskArgs{Name: "sam-triage", StepTimeout: 6 * time.Minute}, func(t testing.TB, ctx context.Context, desk *help1Desk) {
+		privacy := watchSafePrivacy(t, desk.world, help1Token(), userHelpPersonText, agentText, heldText, nextText, nextAgent)
 		phone, support := desk.phone.app, desk.support
 		desk.accept(ctx, t, 1, help1Provider)
 		builder := desk.agent(t, "builder")
@@ -166,6 +168,6 @@ func TestE2eUserHelp1Triage(t *testing.T) {
 		if err := support.Party().Check(); err != nil {
 			t.Fatal(err)
 		}
+		privacy.check(t)
 	})
-	run.report(t)
 }

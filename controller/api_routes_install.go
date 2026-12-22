@@ -23,6 +23,8 @@ package controller
 //	                 gate while sidecar.yml's acl_contract_gate is on and the exchange's scopes
 //	                 (installApiAuthorization, installApiProjection); it covers connect's authorization
 //	device grant     ur-cli's device authorizations in Redis (oauth.InstallDeviceAuthorizationStore; QD-830)
+//	compute policy   the newest verified compute policy, which the tiers' price list names private models by, while
+//	                 sidecar.yml's compute gate is enabled (InstallComputePolicy); taskworker runs on it as well
 //	certs            §13.15's /tls routes while sidecar.yml's certs switch is on (InstallTlsCerts; QD-846)
 //
 // Each part that needs a file the process does not hold stays uninstalled, as its own install says, and the routes
@@ -73,6 +75,7 @@ func ApiRoutesInstallParts(host *sidecar.ServiceHost, deps *ApiRoutesInstallDeps
 		{Name: InstallPartDeviceAuthorizationStore, Install: func(context.Context) func() {
 			return oauth.InstallDeviceAuthorizationStore()
 		}},
+		ComputePolicyInstallPart(),
 		{Name: InstallPartTlsCerts, Install: InstallTlsCerts},
 	})
 }
