@@ -126,6 +126,9 @@ type userPar11Input struct {
 	// where each service's host is found, by name, where that is not the resolver's
 	// to say
 	Hosts map[string]string
+	// another device holds the store, and the person starts work once the app shows
+	// that it is reached
+	AwaitHolder bool
 }
 
 // One line of what the laptop tells the case, beside its socket: that it is up,
@@ -258,6 +261,16 @@ func runUserPar11Laptop(t *testing.T) {
 	}()
 	userBot4AwaitReopened(startCtx, t, app, input.LaptopId)
 	core := app.Core()
+	if input.AwaitHolder {
+		if err := s5Wait(startCtx, func() error {
+			if status := core.StorageStatus(); !status.HolderReachable {
+				return fmt.Errorf("the app shows its store as %+v", status)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := core.SetInferLocalEngine(model); err != nil {
 		t.Fatal(err)
 	}

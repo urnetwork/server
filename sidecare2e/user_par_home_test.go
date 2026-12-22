@@ -61,7 +61,7 @@ func runUserPar11Home(t *testing.T, qualification *userParQualification) {
 
 		rig := newUserPar11Rig(ctx, t, home.World, laptop, home.Phone, vaultId)
 		relay := newUserPar11Relay(t, home.Ingress.address)
-		rig.link, rig.input.Hosts = relay, map[string]string{}
+		rig.link, rig.input.Hosts, rig.input.AwaitHolder = relay, map[string]string{}, true
 		for host, service := range home.Ingress.services {
 			// signing in and the network's policy are no part of the store
 			rig.input.Hosts[host] = userPar11HomeAddress
