@@ -211,6 +211,7 @@ user stack default sidecare2e TestE2eUserBot9
 user stack default sidecare2e TestE2eUserBot9CutAnswers
 user stack default sidecare2e TestE2eUserBot9DeferredTools
 user stack default sidecare2e TestE2eUserBot9Weak
+user stack default sidecare2e TestE2eUserBot10
 user stack default sidecare2e TestE2eUserBot10Calendar
 user stack default sidecare2e TestE2eUserBot10Laptop
 user stack hosted sidecare2e TestE2eUserBot11
