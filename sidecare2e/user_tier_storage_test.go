@@ -434,7 +434,9 @@ func newUserTierStorageOwner(ctx context.Context, t testing.TB, world *userTierS
 	world.credit(ctx, network.NetworkId, computemodel.ComputeLotKindPurchase, world.storage.PurchaseNanoUsd)
 	return &userTierStorageOwner{
 		t: t, world: world, network: network, laptop: laptop, phone: phone,
-		cli:     newUserPay2Cli(t, ctx, binary, laptop.Sidecar()),
+		cli: newUserPay2CliOf(t, ctx, binary, laptop.Sidecar(), &sidecar.DaemonComputeBackends{
+			Personal: func(context.Context, *sidecar.DaemonCall) bool { return true },
+		}),
 		credits: world.storage.GrantNanoUsd + world.storage.PurchaseNanoUsd,
 	}
 }
