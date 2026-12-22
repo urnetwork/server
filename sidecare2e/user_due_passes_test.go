@@ -736,8 +736,41 @@ func openDue30Run(ctx context.Context, t testing.TB, core *sidecar.Sidecar, view
 	t.Cleanup(func() { agent.Close() })
 	events, stop := watchUserBotFileEvents(ctx, view)
 	t.Cleanup(stop)
+	// What each tool answered explains a call that came when none should.
+	answers := &due30Answers{}
+	t.Cleanup(harness.Subscribe(answers.note))
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the tools of %s answered: %s", name, answers.text())
+		}
+	})
 	return &due30Run{harness: harness, engine: engine, host: host, agent: agent,
 		events: &due26Run{agent: agent, id: id, run: agent.Run().Id().String(), events: events}}
+}
+
+// The end of every tool call on a device, for a failure's log. Safe for concurrent use.
+type due30Answers struct {
+	stateLock sync.Mutex
+	lines     []string
+}
+
+// Keeps one tool's answer.
+func (self *due30Answers) note(event *sidecar.HarnessEvent) {
+	if event.Type != sidecar.HarnessEventToolExecutionEnd {
+		return
+	}
+	var id string
+	event.Decode("toolCallId", &id)
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.lines = append(self.lines, fmt.Sprintf("%s %.400s", id, event.Field("result")))
+}
+
+// Everything kept so far.
+func (self *due30Answers) text() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return strings.Join(self.lines, "\n")
 }
 
 // Waits until the device's own report shows what is wanted.

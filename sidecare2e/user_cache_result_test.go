@@ -119,11 +119,11 @@ exit 1
 			t.Fatal(err)
 		}
 		desk := newCache21Desk(ctx, t, world, executable, vaultId, builder, laptop)
-		agent := desk.agent(&sidecar.HarnessAgentSpec{Name: "dana-tests", Model: computetest.ScriptedModelDefaultName,
+		agent := desk.enclaveAgent(ctx, &sidecar.HarnessAgentSpec{Name: "dana-tests", Model: computetest.ScriptedModelDefaultName,
 			Tools: []string{"bash", sidecar.HarnessToolResultRead}})
 		turn := desk.prompt(ctx, agent, userCache23Prompt)
 		if answer := turn.answer(agent); answer != userCache23Answer {
-			t.Fatalf("the app showed the answer %q", answer)
+			t.Fatalf("the app showed the answer %q after\n%s", answer, turn.results())
 		}
 		if tools := turn.of(agent, sidecar.HarnessEventToolExecutionEnd); len(tools) != 2 || commands.runs != 1 {
 			t.Fatalf("the app showed %d tool results over %d commands", len(tools), commands.runs)

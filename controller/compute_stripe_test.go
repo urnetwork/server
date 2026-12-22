@@ -458,6 +458,21 @@ func (self *testComputeStripeEnv) alarms(kind string) float64 {
 	return self.metrics.Value("urnetwork_compute_alarms_total", kind)
 }
 
+// A checkout's expiry is CheckoutExpireTime past the ledger's time, not the process's: a ledger 40 days on still hands
+// out a session open for the hour (TIER-30).
+func TestComputeCheckoutExpiresByTheLedgersClock(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		compute := newTestComputeStripeEnv(tb)
+		compute.clock.Advance(40 * 24 * time.Hour)
+		networkId, memberId := compute.network()
+		session := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, Credits: 20})
+		want := compute.clock.Now().Add(compute.instance.settings.CheckoutExpireTime).Truncate(time.Second)
+		if !session.ExpireTime.Equal(want) {
+			tb.Fatalf("the session expires %v, want %v", session.ExpireTime, want)
+		}
+	})
+}
+
 // A payer at its new-account day's $100 is refused a $25 pack at capture: the intent is cancelled uncaptured, the card
 // it saved for threshold top-up is detached, and no lot is credited; another card's pack in the same network is
 // captured and credited.
