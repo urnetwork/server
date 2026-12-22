@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -177,14 +178,16 @@ func (self *due27Run) settle(ctx context.Context, t testing.TB) []sidecar.Harnes
 	self.await(ctx, t, "the settled run", func(event *sidecar.HarnessEvent) bool { return event.Type == sidecar.HarnessEventAgentSettled })
 	results := due27Results(self.seen)
 	self.away.take(t, self.link, self.agent)
-	if away := due27Results(self.away.events); !slices.Equal(away, results) {
+	if away := due27Results(self.away.events); !slices.EqualFunc(away, results, due27SameResult) {
 		t.Fatalf("the laptop showed %+v, build1 %+v", away, results)
 	}
-	if card := self.card(t); !slices.Equal(card.Results, results) {
+	if card := self.card(t); !slices.EqualFunc(card.Results, results, due27SameResult) {
 		t.Fatalf("the card holds %+v, the events %+v", card.Results, results)
 	}
 	return results
 }
+
+func due27SameResult(a, b sidecar.HarnessPassResult) bool { return reflect.DeepEqual(a, b) }
 
 // The first pass and later items the events carry, in order.
 func due27Results(events []*sidecar.HarnessEvent) []sidecar.HarnessPassResult {
