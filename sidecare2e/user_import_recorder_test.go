@@ -120,7 +120,7 @@ func TestE2eUserImp20(t *testing.T) {
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, dana *userImportRoomWorld) {
 		const stack, source, plain = computetest.FakePackStack, "stackpack/stackpack", "build1"
 		const docs, infra = computetest.FakePackDocs, computetest.FakePackInfra
-		const keepsHost = "host:" + computetest.FakePackAddedHost
+		const keepsSetup, keepsHost = "setup", "host:" + computetest.FakePackAddedHost
 		capture := closing.currentCapture()
 		sam := dana.addPerson(ctx, t, "sam")
 		defer sam.phone.close(t)
@@ -146,7 +146,8 @@ func TestE2eUserImp20(t *testing.T) {
 		closing.Plant(capture, "import's source", source)
 		closing.Plant(capture, "import's commit", first)
 		closing.Plant(capture, "import's name", stack)
-		room := dana.get(ctx, t, stack, source, "--harness", "claude")
+		// she turns the pack's setup script on, which is off until a person does, and keeps it on the update that changes it
+		room := dana.get(ctx, t, stack, source, "--harness", "claude", "--on", keepsSetup)
 		dana.takeCards(t, userImportCreateCard)
 		// an agents' enclave of Dana's own, which her import should look like
 		other := dana.launchAgents(ctx, t, plain)
@@ -191,11 +192,11 @@ func TestE2eUserImp20(t *testing.T) {
 		commits := dana.push(ctx, t, stack, 0, 2)
 		second := commits[1]
 		closing.Plant(capture, "import's commit", second)
-		change := dana.changes(t, stack, keepsHost)
+		change := dana.changes(t, stack, keepsSetup, keepsHost)
 		if change.After == nil || change.After.Reference.Fields.Commit != second {
 			t.Fatalf("the update's changes: %+v", change)
 		}
-		if err := dana.update(stack, change, false, keepsHost); err != nil {
+		if err := dana.update(stack, change, false, keepsSetup, keepsHost); err != nil {
 			t.Fatalf("update %s: %v\n%s", stack, err, dana.enclaves.rooms.describe())
 		}
 		dana.takeCards(t, userImportCreateCard)

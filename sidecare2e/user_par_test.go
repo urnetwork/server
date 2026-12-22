@@ -242,14 +242,16 @@ func userParBash(id, command, more string) *computetest.ScriptedToolCall {
 func TestE2eUserPar6(t *testing.T) {
 	run := parStockRunFor(t, "PAR-6")
 	settings := defaultParStackSettings()
+	// forty children beside four other runs
+	settings.Timeout = 8 * time.Minute
 	clock := newParClock()
-	settings.Clock = clock
+	settings.Laptop = parHarnessClock(clock)
 	withParStack(t, settings, func(t testing.TB, ctx context.Context, stack *parStack) {
 		parChildrenAnswer(ctx, t, stack, run)
 		run.checkpoint(ctx, t, stack, func() { parBackstop(ctx, t, stack) })
 		parChildrenDepth(ctx, t, stack)
 		parChildrenTrust(ctx, t, stack)
-		// the ten minutes come last: past them the laptop's clock runs ahead of the services'
+		// the ten minutes come last: past them the Harness's clock runs ahead of the laptop's
 		parWaitSets(ctx, t, stack, clock)
 		stack.engine.check(t)
 		stack.checkPrivacy(t)

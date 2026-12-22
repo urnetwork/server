@@ -195,8 +195,14 @@ func TestE2eUserCache1(t *testing.T) {
 				t.Errorf("the last request holds the %s reminder %d times, want once", name, count)
 			}
 		}
-		if at := requests[5].index(userCache1BatchReminder); at < 0 || last.index(userCache1BatchReminder) != at {
-			t.Error("the batching reminder did not follow the third read, or moved after it was sent")
+		// the batching reminder ends turn 6's request, after the third read, and the summary's first goes with turn 11's
+		at := len(requests[5].Blocks) - 1
+		if !bytes.Contains(requests[5].Blocks[at], []byte(userCache1BatchReminder)) || !bytes.Equal(last.Blocks[at], requests[5].Blocks[at]) {
+			t.Errorf("the batching reminder did not follow the third read, or moved after it was sent: %s", userCacheClip(string(requests[5].Blocks[at])))
+		}
+		if before, at := requests[9].index(sidecar.AgentSummaryReminderText), requests[10].index(sidecar.AgentSummaryReminderText); before != -1 ||
+			at < 0 || !bytes.Equal(last.Blocks[at], requests[10].Blocks[at]) {
+			t.Errorf("the summary's reminder is block %d of turn 10's request and %d of turn 11's, or moved after it was sent", before, at)
 		}
 		// the picture sent at turn 3 is the same bytes at turn 14
 		encoded := base64.StdEncoding.EncodeToString(picture)
@@ -323,6 +329,9 @@ func userCache1Approve(t testing.TB, ctx context.Context, dana *userCacheNetwork
 
 // Requires the head to hold nothing that varies: no time, date, run, request or session id, budget, meter, reminder or
 // instructions, and the first message to open with the agent's instructions.
+//
+// The batching reminder repeats a rule of the strong prompt word for word, so that sentence stands in the head from the
+// first request on, before any reminder is due.
 func userCache1RequireHead(t testing.TB, request *userCacheBlocks, core *sidecar.Sidecar, agent sidecar.HarnessAgent, clock sidecar.Clock) {
 	t.Helper()
 	head := request.head()
@@ -330,7 +339,7 @@ func userCache1RequireHead(t testing.TB, request *userCacheBlocks, core *sidecar
 	varying := map[string]string{
 		"run id": agent.Run().Id().String(), "agent id": agent.Id().String(), "network id": identity.NetworkId.String(),
 		"sidecar id": identity.SidecarId.String(), "client id": identity.ClientId.String(), "agent's name": userCache1Agent,
-		"meter": userCache1MeterPrefix, "batching reminder": userCache1BatchReminder, "summary reminder": sidecar.AgentSummaryReminderText,
+		"meter": userCache1MeterPrefix, "summary reminder": sidecar.AgentSummaryReminderText,
 		"instructions": userCache1Instructions, "date": now.UTC().Format(time.DateOnly), "local date": now.Local().Format(time.DateOnly),
 		"long date": now.UTC().Format("January 2, 2006"),
 	}

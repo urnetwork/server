@@ -336,6 +336,9 @@ func TestComputeEnclaveMonthOnTheSponsorRoutes(t *testing.T) {
 		if replay.ReturnedNanoUsd != 0 {
 			t3.t.Fatalf("replayed release: %+v", replay)
 		}
+		if t3.queryInt(`SELECT count(*) FROM compute_enclave WHERE enclave_id = $1 AND month_off`, enclaveId) != 1 {
+			t3.t.Fatal("the person's off is not kept with the enclave")
+		}
 		final := &handler.ComputeReserveListAnswer{}
 		call(http.MethodGet, nil, http.StatusOK, final)
 		if len(final.Reserves) != 1 || final.Reserves[0].Open || final.Reserves[0].ReturnedNanoUsd != off.ReturnedNanoUsd {

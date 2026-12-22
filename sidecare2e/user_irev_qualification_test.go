@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -94,6 +95,8 @@ func (self *userReviewQualification) report(t *testing.T) {
 	if !self.completed {
 		t.Fatalf("%s ended before its last check", self.name)
 	}
+	// A further test names itself after its case, as in "TMPL-7 refused", and the runner knows the case.
+	name, _, _ := strings.Cut(self.name, " ")
 	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":"default","seed":%q,"chaos":%t,"faults":%d}`,
-		self.name, self.seed, self.chaos, self.faults)
+		name, self.seed, self.chaos, self.faults)
 }

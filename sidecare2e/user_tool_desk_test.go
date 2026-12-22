@@ -590,14 +590,19 @@ func (self *userToolEvents) await(ctx context.Context, t testing.TB, what string
 	}
 }
 
-// The last eventCount events the app showed, each cut to byteCount.
+// The last eventCount events the app showed, each cut to byteCount. The hosts' load, which comes every few seconds of
+// a run that waits, would hide what the run waits for.
 func (self *userToolEvents) last(eventCount int, byteCount int) string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
+	hosts := `{"type":"` + string(sidecar.HarnessEventHosts) + `"`
 	lines := []string{}
-	for _, line := range self.lines[max(0, len(self.lines)-eventCount):] {
-		lines = append(lines, line[:min(len(line), byteCount)])
+	for _, line := range self.lines {
+		if !strings.HasPrefix(line, hosts) {
+			lines = append(lines, line[:min(len(line), byteCount)])
+		}
 	}
+	lines = lines[max(0, len(lines)-eventCount):]
 	return strings.Join(lines, "\n")
 }
 

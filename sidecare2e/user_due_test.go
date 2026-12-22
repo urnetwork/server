@@ -800,7 +800,11 @@ func TestE2eUserDue3Weak(t *testing.T) {
 		}
 		stop(agent, last)
 		view := stack.recorded(ctx, t, stack.phoneRecord, stack.laptopRecord, agent.agent)
-		dueWantPasses(t, view, stack.phone.Core().Identity().SidecarId, "delivered")
+		// the later item she stopped is told of beside the first pass, never as part of it
+		results := dueWantPasses(t, view, stack.phone.Core().Identity().SidecarId, "delivered", "tried, not kept")
+		if stopped := results[1]; stopped.Checks != "failed" || stopped.Detail != "The item stopped before the checks could finish." {
+			t.Fatalf("the later item open at the stop came to %+v", stopped)
+		}
 		closeAgent()
 
 		agent, closeAgent, script, next = begin("stern-order", dueWeakStern, plan, started)
@@ -1528,6 +1532,7 @@ func TestE2eUserDue6(t *testing.T) {
 // deadline says how long it is overdue, and one with no deadline says only the
 // time it used.
 func TestE2eUserDue6Behind(t *testing.T) {
+	reportUserCase(t, "DUE-6", "default")
 	settings := defaultDue6Settings(due6Model("due-strong", sidecar.HarnessStrengthStrong, nil))
 	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
 		run := desk.agent(t, "behind", due6ModelName("due-strong"))
@@ -1677,6 +1682,7 @@ func TestE2eUserDue9(t *testing.T) {
 // own size, the strong harness says to wrap up at 80% with the first pass open,
 // and an item cut by the deadline is tried and not kept.
 func TestE2eUserDue9Windows(t *testing.T) {
+	reportUserCase(t, "DUE-9", "default")
 	settings := defaultDue6Settings(
 		due6Model("due-strong", sidecar.HarnessStrengthStrong, nil),
 		due6Model("due-weak", sidecar.HarnessStrengthWeak, nil),
@@ -1694,6 +1700,7 @@ func TestE2eUserDue9Windows(t *testing.T) {
 // has open in Claude. At the deadline the session is told to stop the one it
 // works on, and the one that waits there never starts.
 func TestE2eUserDue9Attached(t *testing.T) {
+	reportUserCase(t, "DUE-9", "default")
 	withDue9AttachedDesk(t, func(t testing.TB, ctx context.Context, desk *due6Desk, dana *userPar12Runs, claude *userPar12Session) {
 		due9StopsAttached(ctx, t, desk, dana, claude)
 	})
@@ -1717,6 +1724,7 @@ func TestE2eUserDue10(t *testing.T) {
 // DUE-10, its Also. Dana's Stop ends the run with what works, and a first-pass
 // call held for her runs on her yes after the grace, alone.
 func TestE2eUserDue10Person(t *testing.T) {
+	reportUserCase(t, "DUE-10", "default")
 	settings := defaultDue6Settings(due6Model("due-strong", sidecar.HarnessStrengthStrong, nil))
 	settings.Phone, settings.Approvals = true, true
 	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
@@ -2136,13 +2144,25 @@ func TestE2eUserDue16(t *testing.T) {
 		}
 
 		// Step 2: as each step ends, what is left for the rest is measured again.
+		// Dana's screen shows it at once. The agent reads it with its next turn,
+		// since a report counts only once its own answer is on the record.
+		readings := app.eventsOf(sidecar.HarnessEventDeadline)
+		for turn, minutes := range map[int]int{firstReport: 275, formReport: 155, sessionReport: 48} {
+			minute := turns[turn].minute
+			if !slices.ContainsFunc(readings, func(event *sidecar.HarnessEvent) bool {
+				var reading sidecar.HarnessDeadline
+				var observed time.Time
+				return event.Decode("deadline", &reading) && event.Decode("observed", &observed) && reading.RemainingMinutes == minutes &&
+					int(observed.Sub(clock.Requested)/time.Minute) == minute
+			}) {
+				t.Errorf("at minute %d Dana's screen did not show %d min left for the first pass", minute, minutes)
+			}
+		}
 		for turn, meter := range map[int]string{
-			firstReport:    "30 of 600 min · first pass 1 of 6 · about 275 min for it",
-			formReport:     "130 of 600 min · first pass 2 of 5 · about 155 min for it",
+			overrun:        "121 of 600 min · first pass 1 of 6 · about 275 min for it",
 			quarter:        "150 of 600 min · first pass 2 of 5 · about 155 min for it",
 			sessionOverrun: "222 of 600 min · first pass 2 of 5 · about 155 min for it",
-			sessionReport:  "310 of 600 min · first pass 3 of 4 · about 48 min for it",
-			threeQuarters:  "450 of 600 min",
+			threeQuarters:  "450 of 600 min · first pass 3 of 4 · about 48 min for it",
 			extension:      "460 of 720 min",
 			movedQuarter:   "540 of 720 min",
 		} {
@@ -2579,7 +2599,10 @@ func TestE2eUserDue17(t *testing.T) {
 				t.Errorf("the %s was not read again after its first status", host.name)
 			}
 		}
-		world.clock.Advance(sidecar.DefaultHarnessSettings().Hosts.WriteInterval)
+		// Go to the last of the next writes and no further. A write has one
+		// sample interval, which a jump past it would take away.
+		nextWrite := slices.MaxFunc(slices.Collect(maps.Values(kept)), time.Time.Compare).Add(sidecar.DefaultHarnessSettings().Hosts.WriteInterval)
+		world.clock.AdvanceTo(nextWrite)
 		for _, host := range all {
 			status := world.awaitHostStatus(ctx, t, laptop, host, kept[host].Add(time.Nanosecond))
 			if since := status.At.Sub(kept[host]); since < sidecar.DefaultHarnessSettings().Hosts.WriteInterval || status.Load != loads[host] {
@@ -2725,7 +2748,8 @@ func dueJobIds(t testing.TB, model *computetest.ScriptedModel, count int) []stri
 			Job    string `json:"job"`
 			Status string `json:"status"`
 		}
-		if err := json.Unmarshal([]byte(messages[i].Text()), &view); err != nil || view.Job == "" || view.Status != "queued" && view.Status != "running" {
+		// The last result carries the turn's meter after its own answer.
+		if err := json.NewDecoder(strings.NewReader(messages[i].Text())).Decode(&view); err != nil || view.Job == "" || view.Status != "queued" && view.Status != "running" {
 			t.Fatalf("a background command answered %s, %v", messages[i].Text(), err)
 		}
 		ids = append(ids, view.Job)

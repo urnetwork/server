@@ -129,12 +129,15 @@ func runUserTierCredits(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := readUserTierSheetQualification(t, "TIER-5",
 		userTierCreditsBought, userTierCreditsRefused, userTierCreditsLimited, userTierCreditsCapped)
-	top := t
-	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	top, closing := t, newTierClose(t, "TIER-5", true)
+	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, func(t testing.TB) *computeLedgerWorld {
+		return newTierLedgerWorld(t, closing)
+	}, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		executable := buildUserGatewayUr(top)
 		publishEnclaveFixtureCatalog(ctx, world)
 		team, cleoDevice := addUserTierTeam(ctx, world, "acme-tier5")
+		closing.tierNote(ctx, t, team.WorldNetwork)
 		danaDevice := team.Owner.Devices()[0]
 		samDevice := world.buyer(ctx, "sam-tier5").Owner()
 		for _, device := range []*sidecart3.T3Device{danaDevice, samDevice} {
@@ -299,6 +302,7 @@ func runUserTierCredits(t *testing.T) {
 			t.Fatalf("Sam's purchases moved acme's balance to %+v", after)
 		}
 		qualification.checkpoint(ctx, world.computeLedgerWorld, userTierCreditsCapped, sam, nil)
+		closing.finish(ctx, t)
 	})
 	qualification.report(t, childOutput, ranChild)
 }
