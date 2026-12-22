@@ -177,6 +177,7 @@ func (self *maildnsManaged) judgeForgery(ctx context.Context, t testing.TB, mana
 		t.Helper()
 		report, err := feed.Dmarc(ctx, &sidecartest.DmarcReportArgs{
 			Recipient: recipient, ReportId: "maildns-19-forgery", Begin: self.today.AddDate(0, 0, -1), Records: receiver.ReportRecords(recipient),
+			Text: maildnsManagedReportText,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -186,6 +187,7 @@ func (self *maildnsManaged) judgeForgery(ctx context.Context, t testing.TB, mana
 	if err := feed.Send(ctx, aggregate(self.reportAddress)); err != nil {
 		t.Fatalf("the aggregate to the Team's token: %v", err)
 	}
+	self.reportCount++
 	sender := self.world.dnssec.sender
 	mta := self.hosts.NewMta(sender.Source(worldSenderAligned), nil)
 	ids := mta.Submit(sender.Address("noreply-dmarc"), []string{maildnsManagedAcmeReports}, aggregate(maildnsManagedAcmeReports).Raw)
@@ -664,6 +666,10 @@ func TestE2eUserMaildns22(t *testing.T) {
 		stop = acme.watchPolicy(ctx, t, maildnsManagedAcme, "reject")
 		for day := range 2 {
 			acme.elapse(ctx, t, maildnsManagedDay)
+			// the CNAME still names the managed record, so the receivers go on reporting to it
+			acme.report(ctx, t, maildnsManagedAcme, []int{1}, 2, func(int, int) []*sidecartest.SmtpFixtureDmarcRecord {
+				return []*sidecartest.SmtpFixtureDmarcRecord{maildnsManagedSigned(maildnsManagedAcme, 50)}
+			})
 			acme.check(ctx, t)
 			for domain := range hostNames {
 				if text := acme.managedPolicy(ctx, t, domain); text != managed[domain] {
