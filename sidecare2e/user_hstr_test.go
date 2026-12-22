@@ -1418,7 +1418,7 @@ func TestE2eUserHstr5(t *testing.T) {
 		t.Fatalf("the pack that gains %.1f points: %q, %+v", gain, pack.Content, pack.Decision)
 	}
 
-	// 3. Parse gates solve a third more of the second model's held-out tasks for the same cost.
+	// 3. Parse gates solve twice as many of the second model's held-out tasks for the same cost.
 	half := func(int) *userHstr5Work {
 		return &userHstr5Work{passes: func(task int) bool { return task%2 == 0 }, percent: 100}
 	}
