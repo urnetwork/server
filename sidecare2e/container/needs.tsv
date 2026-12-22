@@ -7,6 +7,7 @@
 # source: a Go file, as <repository>/<path>, that the case reads. Every other tracked file but Go code is there already.
 # variable: NAME=value, for a setting of the worker's own programs or stores.
 TestE2eUserStore3	host-table	store5
+TestE2eUserStore3Drops	host-table	store5
 TestE2eUserStore5	host-table	store5
 TestE2eUserUpd1	release-ur	store5
 TestE2eUserUpd1	host-table	store5
@@ -63,6 +64,12 @@ TestE2eUserStart2RefusesASwappedKey	host-table	store5
 TestE2eUserStart2RefusesForgedKeys	host-table	store5
 TestE2eUserStart2SelfAdmitOffNeedsAnAdmin	host-table	store5
 TestE2eUserStore1	host-table	store5
+TestE2eUserStore1Native	host-table	store5
+TestE2eUserStore1OtherHead	host-table	store5
+TestE2eUserStore2	host-table	store5
+TestE2eUserStore2Folder	host-table	store5
+TestE2eUserStore4Laptops	host-table	store5
+TestE2eUserStore4Erasure	host-table	store5
 TestE2eUserSafe3	host-table	store5
 TestE2eUserMaildns18	host-table	store5
 TestE2eUserFl4	host-table	store5

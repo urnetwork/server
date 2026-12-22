@@ -108,6 +108,8 @@ user stack store sidecare2e TestE2eUserFind1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserFind1Corpus
 user stack hosted sidecare2e TestE2eUserNet1
 user stack hosted sidecare2e TestE2eUserStore1
+user stack hosted sidecare2e TestE2eUserStore1Native tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStore1OtherHead tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStore1 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserStore1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBot1
@@ -300,6 +302,8 @@ user stack default sidecare2e TestE2eUserModel4PastTheHold
 user stack hosted sidecare2e TestE2eUserMail5 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserMail5 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore3 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStore3Drops tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserMail6
 user stack hosted sidecare2e TestE2eUserMail6 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserMail6 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserWeb5
@@ -346,6 +350,9 @@ user stack node sidecare2e TestE2eUserSite2
 user stack hosted sidecare2e TestE2eUserNet2 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet2Offices
 user stack hosted sidecare2e TestE2eUserStore2
+user stack hosted sidecare2e TestE2eUserStore2Folder tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserStore2 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserNet3
 user stack hosted sidecare2e TestE2eUserNet3 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserNet3 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet3Database
@@ -381,6 +388,8 @@ user stack hosted sidecare2e TestE2eUserRec7 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet4 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet4Traffic
 user stack hosted sidecare2e TestE2eUserStore4
+user stack hosted sidecare2e TestE2eUserStore4Laptops tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserStore4Erasure tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserPay4
 user stack default sidecare2e TestE2eUserPay4Bot
 user stack default sidecare2e TestE2eUserPay4Laptop tags=sidecar_native_s5
@@ -398,6 +407,7 @@ user stack default sidecare2e TestE2eUserPay7Harness
 user stack default sidecare2e TestE2eUserPay7RedisLost
 user stack default sidecare2e TestE2eUserPay7Search
 user stack hosted sidecare2e TestE2eUserStore5 tags=sidecar_native_s5,sidecar_page_console
+user stack store sidecare2e TestE2eUserStore5 tags=sidecar_native_s5
 user stack fixture sidecare2e TestE2eUserNet5
 user stack hosted sidecare2e TestE2eUserNet6 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserNet6 tags=sidecar_native_s5
