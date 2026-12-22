@@ -78,7 +78,7 @@ func openTierRail(t testing.TB) *tierRail {
 		tierRailMonero:  map[string]any{"enabled": true, "network": "stagenet", "plans": []string{model.SolanaPlanYearly}},
 		tierRailZcash:   map[string]any{"enabled": true, "network": "testnet", "plans": []string{model.SolanaPlanYearly}},
 		tierRailUsdc:    map[string]any{"enabled": true, "plans": []string{model.SolanaPlanYearly}},
-		tierRailBitcoin: map[string]any{"enabled": true, "address_pool_target": 2},
+		tierRailBitcoin: map[string]any{"enabled": true, "plans": []string{model.SolanaPlanYearly}, "address_pool_target": 2},
 	}
 	self.restores = append(self.restores,
 		self.monero.Close, self.zcash.Close, self.bitcoin.Close, self.rates.Close,
@@ -551,11 +551,7 @@ func TestE2eUserTier6(t *testing.T) {
 		}
 
 		// The next day takes $1,500 in fifteen invoices, and not a step more.
-		nextDay := func() {
-			now := world.clock.Now().UTC()
-			world.advance(now.Truncate(24 * time.Hour).Add(25 * time.Hour).Sub(now))
-		}
-		nextDay()
+		world.nextDay()
 		assets := []string{tierRailZcash, tierRailMonero, tierRailUsdc}
 		for index := range 15 {
 			if index%8 == 0 {
@@ -592,7 +588,7 @@ func TestE2eUserTier6(t *testing.T) {
 		if held := balance(sam); held.BalanceNanoUsd != 1_625*computeLedgerCredit || world.stripe.RequestCount("POST /v1/refunds") != 0 {
 			t.Fatalf("the refused refund moved money: %+v", held)
 		}
-		nextDay()
+		world.nextDay()
 		word, err = android.BuyCredits(5, "crypto:"+tierRailMonero)
 		if next := tierDeskDecode[sidecar.ComputeInvoice](t, "the next day's invoice", word, err); next.Quantity != 1 {
 			t.Fatalf("the next day's invoice: %+v", next)
