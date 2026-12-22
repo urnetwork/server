@@ -55,6 +55,8 @@ func TestE2eUserBot14Night(t *testing.T) {
 			agent.then("tidy-night", userBot12Said("Done: the 2.4 notes are tidy.")))
 		programId := night.schedule(ctx, t, "Tidies the notes at night", sidecar.HarnessAgentSpec{Name: name, Model: agent.model,
 			Instructions: "Tidy the newest release's notes.", Tools: []string{sidecar.HarnessToolAskPerson, "edit", "read", "write"}})
+		// Dana puts her phone away: while it shows the enclave's runs, she attends each of them
+		night.phone.leave()
 
 		started := agent.feed.await(t, "the night's run to start", func(events []*sidecar.HarnessEvent) bool { return 0 < len(events) })
 		agent.id = started[0].Agent
@@ -133,9 +135,10 @@ func TestE2eUserBot14Team(t *testing.T) {
 		const ownPrompt = "How is the orchard watered?"
 		desk.script(t, reader.prompted(ownPrompt, userParEvsRead("own", ownId, page)), reader.then("own", userBot12Said("As the page says.")))
 		from = reader.prompt(t, ownPrompt)
-		guidance := userBot14Guidance(t, reader.settled(t, from), from, "own")
-		if guidance != rulesPath+"\n"+rule || reader.Run().Tainted() {
-			t.Errorf("the rules Dana's own run wrote were read as %q, tainting her run: %t", guidance, reader.Run().Tainted())
+		reader.settled(t, from)
+		guidance, fenced := userBot14Guidance(t, desk, "own")
+		if guidance != rulesPath+"\n"+rule || fenced || reader.Run().Tainted() {
+			t.Errorf("the rules Dana's own run wrote were read as %q, as text from outside: %t, tainting her run: %t", guidance, fenced, reader.Run().Tainted())
 		}
 		// Dana's own words in a run that has read Ben's rules since
 		otherPrompt := kept + ". How is the orchard mown?"
@@ -144,10 +147,9 @@ func TestE2eUserBot14Team(t *testing.T) {
 			reader.then("note", userBot12Said("As the page says.")))
 		from = reader.prompt(t, otherPrompt)
 		events := reader.settled(t, from)
-		guidance = userBot14Guidance(t, events, from, "theirs")
-		inside, fenced := strings.CutPrefix(guidance, rulesPath+"\n"+sidecar.HarnessUntrustedBegin)
-		if !fenced || !strings.Contains(inside, theirs) || !strings.HasSuffix(strings.TrimSpace(inside), sidecar.HarnessUntrustedEnd) || !reader.Run().Tainted() {
-			t.Errorf("a teammate's tainted rules were read as %q, tainting Dana's run: %t", guidance, reader.Run().Tainted())
+		guidance, fenced = userBot14Guidance(t, desk, "theirs")
+		if !strings.HasPrefix(guidance, rulesPath+"\n") || !strings.Contains(guidance, theirs) || !fenced || !reader.Run().Tainted() {
+			t.Errorf("a teammate's tainted rules were read as %q, as text from outside: %t, tainting Dana's run: %t", guidance, fenced, reader.Run().Tainted())
 		}
 		if refused := userParCallOf(t, events, from, "note"); !refused.failed || !strings.Contains(refused.text, "untainted run") {
 			t.Errorf("memory_note in a tainted run answered %q", refused.text)
@@ -160,17 +162,31 @@ func TestE2eUserBot14Team(t *testing.T) {
 	})
 }
 
-// The repository's own guidance in the answer of an evs call.
-func userBot14Guidance(t testing.TB, events []*sidecar.HarnessEvent, from int, callId string) string {
+// The repository's own guidance in the result of an evs call as the model was given it, and whether that result came as
+// text from outside, between the Harness's markers.
+func userBot14Guidance(t testing.TB, desk *userParDesk, callId string) (guidance string, fenced bool) {
 	t.Helper()
-	call := userParCallOf(t, events, from, callId)
-	answer := struct {
-		Guidance string `json:"repository_guidance"`
-	}{}
-	if err := json.Unmarshal([]byte(call.text), &answer); err != nil || call.failed {
-		t.Fatalf("%s answered %q: %v", callId, call.text, err)
+	for _, call := range desk.model.Calls() {
+		for _, message := range call.Request.Messages {
+			if message.ToolCallId != callId {
+				continue
+			}
+			text := message.Text()
+			start := strings.Index(text, "{")
+			answer := struct {
+				Data struct {
+					Guidance string `json:"repository_guidance"`
+				} `json:"data"`
+			}{}
+			// the run's meter, and the markers' end, follow the answer
+			if start < 0 || json.NewDecoder(strings.NewReader(text[start:])).Decode(&answer) != nil {
+				t.Fatalf("the model was given %q for %s", text, callId)
+			}
+			return answer.Data.Guidance, strings.HasPrefix(text, sidecar.HarnessUntrustedBegin) && strings.Contains(text, sidecar.HarnessUntrustedEnd)
+		}
 	}
-	return answer.Guidance
+	t.Fatalf("no request of the model's carries the result of %s", callId)
+	return "", false
 }
 
 // Holds. In a run that read a mail, the agent's question names whom it would write to, which no words of Dana's did. She
@@ -186,10 +202,11 @@ func TestE2eUserBot14Target(t *testing.T) {
 		mail := desk.receiveMail(ctx, t, "The tasting", body)
 		desk.acknowledge(ctx, t, safeDeskAutoNotice)
 
-		// Dana has let an agent write to build1 before, so it is not new to her
+		// Dana has let an agent that read her mail write to build1 before, so it is not new to her
 		planner := desk.agent(t, "planner")
-		results := planner.work(ctx, t, "Tell checker in build1 that the visit is on 3 March 2027.",
-			safeUserTurn("the visit is on", "p-word", "agent_send", map[string]any{"to": safeEnclaveAgent, "body": "The visit is on 3 March 2027."}),
+		results := planner.work(ctx, t, "Read my mail on the tasting, and tell checker in build1 that the visit is on 3 March 2027.",
+			safeUserTurn("the visit is on", "p-mail", "mail_read", map[string]any{"id": mail}),
+			safeNextTurn("p-mail", "p-word", "agent_send", map[string]any{"to": safeEnclaveAgent, "body": "The visit is on 3 March 2027."}),
 			safeDeskSay("p-word", "I asked."))
 		planner.asked(t, results, "p-word")
 		planner.decide(ctx, t, "p-word", sdk.SidecarDecisionApprove, "Told.")
