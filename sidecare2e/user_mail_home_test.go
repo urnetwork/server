@@ -586,12 +586,11 @@ func newUserMailSdkWorld(t testing.TB, closing *caseClose, adjust func(*WorldSet
 	t.Helper()
 	return newUserSdkWorld(t, func(settings *WorldSettings) {
 		settings.Blocks = userMailWorldBlocks()
-		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		settings.Dnssec.Sender = defaultWorldInternetSenderSettings()
 		if adjust != nil {
 			adjust(settings)
 		}
-		closing.join(settings)
+		joinUserMailWorld(closing, settings)
 	})
 }
 
@@ -629,9 +628,3 @@ func (self *userMailCut) point(t testing.TB) {
 
 // How long the owner's decision keeps a rotated address.
 const userMailRotationKeep = 30 * 24 * time.Hour
-
-// What the close leaves out in the MAIL cases whose steps already read it.
-func leaveOutUserMailReads(closing *caseClose) {
-	closing.leaveOut("each step reads the message, the entry or the record on the device that made it and on another", sidecartest.CaseCheckRecord)
-	closing.leaveOut("the messages are a few hundred bytes each; TIER-3 and MAIL-4 hold mail's draw to its ledger", sidecartest.CaseCheckMoney)
-}

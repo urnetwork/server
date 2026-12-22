@@ -33,7 +33,41 @@ const (
 	himpBefore      = "2026-11-20"
 	// a world with a laptop in it, beside a pass of the bench
 	himpWorldTime = 8 * time.Minute
+
+	// Dana's laptop and what it shows, as the close's screens name them
+	himpLaptop   = "laptop"
+	himpRunView  = "the app's view of the runs"
+	himpAppModel = "the app's catalog"
+	himpUrModel  = "ur models show"
+	// what she asks, and a file of hers
+	himpAsk  = "Double my limits. "
+	himpHers = "mine/limits.json"
 )
+
+// The shared close of a case with Dana's laptop in it, before anything of its world stands.
+func newHimpClose(t *testing.T, name string) *caseClose {
+	t.Helper()
+	closing := newCaseClose(t, name, nil)
+	closing.leaveOut("the case holds each run of Dana's to the files it leaves and to one recorded answer for each call her model took (works)", sidecartest.CaseCheckOnce)
+	closing.leaveOut("the case reads each run's signed session back and compares its calls and its prompt (recorded)", sidecartest.CaseCheckRecord)
+	closing.leaveOut("the suite's stand-in for a confidential host answers Dana's model and the broker books none of its calls; her account is still held to its own lots and charges", sidecartest.CaseCheckMoney)
+	return closing
+}
+
+// The shared close of a case that has only the bench in it.
+func newHimpBenchClose(t *testing.T, name string) *caseClose {
+	t.Helper()
+	closing := newCaseClose(t, name, nil)
+	closing.leaveOut("no service, store or device of a person stands in the case, which reads itself what each session, probe and connection was given", sidecartest.CaseCheckPrivacy,
+		sidecartest.CaseCheckMetadata, sidecartest.CaseCheckOnce, sidecartest.CaseCheckMoney, sidecartest.CaseCheckRecord, sidecartest.CaseCheckScreen, sidecartest.CaseCheckSurprises)
+	return closing
+}
+
+// Turns on what a case with only the bench in it is held to: nothing left, its time, and what a failure replays from.
+func finishHimpBench(ctx context.Context, closing *caseClose) {
+	closing.TurnOn(sidecartest.CaseCheckLeftovers, sidecartest.CaseCheckBounds, sidecartest.CaseCheckReplay)
+	closing.CheckWorld(ctx)
+}
 
 // Runs a bench on a clock its models' own turns move.
 func runHimpBench(t *testing.T, name string, run func(t *testing.T, ctx context.Context, enclaves *himpEnclaves)) {
@@ -65,11 +99,12 @@ func (self *himpTeeModels) Infer(ctx context.Context, call *sidecar.InferCall, e
 // Dana's laptop on the signed policy, with the bench's worker behind its paid models.
 type himpDana struct {
 	*due14Dana
-	worker *himpWorker
+	worker  *himpWorker
+	closing *caseClose
 }
 
 // Runs Dana's laptop in the paid world, on a policy that names the bench's worker and a model the bench never saw.
-func runHimpLaptop(t *testing.T, name, version string, run func(ctx context.Context, t testing.TB, dana *himpDana, signed *computetest.FakeSignedPolicy)) {
+func runHimpLaptop(t *testing.T, closing *caseClose, name, version string, run func(ctx context.Context, t testing.TB, dana *himpDana, signed *computetest.FakeSignedPolicy)) {
 	t.Helper()
 	executable := parDeskExecutable(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -93,18 +128,30 @@ func runHimpLaptop(t *testing.T, name, version string, run func(ctx context.Cont
 		worker := &himpWorker{t: t, model: model}
 		caller := parPaidLaptop(t, ctx, world, "dana-"+strings.ToLower(name), &himpTeeModels{parTeeModels: &parTeeModels{clock: world.clock, model: model}, worker: worker})
 		privacy := world.T3().Net().Capture()
-		dana := &himpDana{worker: worker, due14Dana: &due14Dana{parDesk: newParDesk(t, ctx, executable, caller.device.Sidecar()), world: world, caller: caller, model: model,
+		dana := &himpDana{worker: worker, closing: closing, due14Dana: &due14Dana{parDesk: newParDesk(t, ctx, executable, caller.device.Sidecar()), world: world, caller: caller, model: model,
 			record: userProgramWriter(ctx, t, caller.device), canary: privacy.CanaryText(name + " private limits")}}
+		closing.Plant(privacy, "the name of a file of hers", himpHers)
+		hearCaseApp(t, dana.app)
+		// what the desktop app draws, a message by its text
+		shown := dana.view.AddListener(userBotFileListener(func(line string) {
+			closing.Screens().Showed(himpLaptop, himpRunView, line)
+			event := &sidecar.HarnessEvent{}
+			if err := json.Unmarshal([]byte(line), event); err != nil {
+				t.Errorf("the app was given an event that does not decode: %v", err)
+			} else if message := event.Message(); message != nil {
+				closing.Screens().Showed(himpLaptop, himpRunView, message.Text())
+			}
+		}))
+		defer shown.Close()
+		closing.Screens().Says(himpLaptop, himpRunView, dana.canary, himpHers, himpFinished)
 		run(ctx, t, dana, signed)
-		for _, finding := range append(privacy.Scan(), world.serviceLog.Scan()...) {
-			t.Errorf("Dana's private text %s appeared in %s as %s", finding.Needle, finding.Class, finding.Form)
-		}
 		if left := dana.folders(t); len(left) != 0 {
 			t.Errorf("Dana's closed agents left %v", left)
 		}
 		if left := model.Remaining(); left != 0 {
 			t.Errorf("%d scripted answers were never asked for", left)
 		}
+		closing.finish(ctx, t)
 	})
 }
 
@@ -139,6 +186,7 @@ func (self *himpDana) catalog(ctx context.Context, t testing.TB, row *sidecar.Co
 	if err != nil {
 		t.Fatal(err)
 	}
+	self.closing.Screens().Showed(himpLaptop, himpAppModel, encoded)
 	listing := &sidecar.InferModelsListing{}
 	if err := json.Unmarshal([]byte(encoded), listing); err != nil {
 		t.Fatal(err)
@@ -159,7 +207,10 @@ func (self *himpDana) catalog(ctx context.Context, t testing.TB, row *sidecar.Co
 	if err != nil {
 		t.Fatalf("ur models show %s: %v: %s", alias, err, output)
 	}
+	self.closing.Screens().Showed(himpLaptop, himpUrModel, string(output))
+	self.closing.Screens().Says(himpLaptop, himpAppModel, alias, row.MeasuredOn)
 	for _, line := range []string{"harness: strong (measured " + row.MeasuredOn + ")", "settings measured " + row.HarnessSettings.MeasuredOn + ":"} {
+		self.closing.Screens().Says(himpLaptop, himpUrModel, line)
 		if !strings.Contains(string(output), line) {
 			t.Errorf("ur models show lacks %q:\n%s", line, output)
 		}
@@ -179,7 +230,7 @@ func (self *himpDana) works(ctx context.Context, t testing.TB) []*sidecar.InferR
 	self.runs++
 	files, pieces := himpSettings("mine", 1)
 	files["mine/why.md"] = "Why these limits: " + self.canary + "\n"
-	task := &himpTask{id: "dana", files: files, pieces: append(pieces, himpJson("mine/limits.json", 7)), finds: 2}
+	task := &himpTask{id: "dana", files: files, pieces: append(pieces, himpJson(himpHers, 7)), finds: 2}
 	self.worker.begin(task, 0)
 	agent, workspace := self.agent(t, map[string]any{"name": fmt.Sprintf("dana-%d", self.runs), "model": "chutes-" + himpWorkerModel + "-off",
 		"tools": []string{"read", "write", "edit", sidecar.AgentToolWorkPlan}})
@@ -189,7 +240,7 @@ func (self *himpDana) works(ctx context.Context, t testing.TB) []*sidecar.InferR
 		}
 	}
 	before := len(self.model.Calls())
-	if err := self.view.Prompt(agent.Id().String(), "Double my limits. "+self.canary); err != nil {
+	if err := self.view.Prompt(agent.Id().String(), himpAsk+self.canary); err != nil {
 		t.Fatal(err)
 	}
 	if err := agent.WaitForIdle(ctx); err != nil {
@@ -209,8 +260,34 @@ func (self *himpDana) works(ctx context.Context, t testing.TB) []*sidecar.InferR
 	if done, verdict := task.check(held); !done {
 		t.Fatalf("Dana's limits are not doubled after %d answers: %s\n%v", len(requests), verdict, held)
 	}
+	self.recorded(ctx, t, agent.Run().Id(), len(requests))
 	self.close(t, agent, workspace)
 	return requests
+}
+
+// Holds a run to its signed session: one call for each answer her model gave, and her own prompt once.
+func (self *himpDana) recorded(ctx context.Context, t testing.TB, runId sidecar.Id, answers int) {
+	t.Helper()
+	if err := self.record.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	view, err := self.record.SessionReader().Open(ctx, self.caller.vaultId, runId)
+	if err != nil {
+		t.Fatalf("open the record of Dana's run: %v", err)
+	}
+	asked := 0
+	for _, node := range view.Nodes {
+		entry := &sidecar.HarnessPiEntry{}
+		if node.Body == nil || json.Unmarshal(node.Body.GetItem(), entry) != nil {
+			continue
+		}
+		if message := entry.Message(); message != nil && message.Role() == sidecar.HarnessPiRoleUser && strings.Contains(message.Text(), himpAsk+self.canary) {
+			asked++
+		}
+	}
+	if len(view.Calls) != answers || asked != 1 {
+		t.Fatalf("the record of Dana's run holds %d calls of %d and her prompt %d times", len(view.Calls), answers, asked)
+	}
 }
 
 // Restarts the broker between two of Dana's runs, which hold the policy themselves.
@@ -478,6 +555,7 @@ func himpLaterPasses(t *testing.T, ctx context.Context, bench *himpBench) (*sear
 // next run works by it. A change only its own task gains by, or none, ships nothing.
 func testHimp1(t *testing.T) {
 	run := newUserVariantRun(t, "HIMP-1", "default")
+	closing := newHimpClose(t, "HIMP-1")
 	version := sidecar.NewId().String()
 	var bench *himpBench
 	var pass *search.Pass
@@ -494,7 +572,7 @@ func testHimp1(t *testing.T) {
 	}
 	var admitted *sidecar.ComputePolicyModelChange
 	var private []string
-	runHimpLaptop(t, "HIMP-1", version, func(ctx context.Context, t testing.TB, dana *himpDana, signed *computetest.FakeSignedPolicy) {
+	runHimpLaptop(t, closing, "HIMP-1", version, func(ctx context.Context, t testing.TB, dana *himpDana, signed *computetest.FakeSignedPolicy) {
 		before := himpRow(t, bench.surface, version, himpBefore)
 		released := dana.release(ctx, t, signed, before)
 		dana.catalog(ctx, t, before)
@@ -655,6 +733,7 @@ func (self *himpMeasure) arms() (uint64, uint64, []int) {
 // report shows what the unchanged harness's own rounds differ by, and what two attempts would have done.
 func testHimp2(t *testing.T) {
 	run := newUserVariantRun(t, "HIMP-2", "default")
+	closing := newHimpClose(t, "HIMP-2")
 	version := sidecar.NewId().String()
 	pins, alone := himpPins(himpWorkerModel, version), himpPins("solo", sidecar.NewId().String())
 	checking := himpEdit(himpParagraphFile, "Before you finish, "+himpChecking+", and mend what is wrong in it.")
@@ -717,7 +796,7 @@ func testHimp2(t *testing.T) {
 		t.Errorf("the report has a column nobody measured:\n%s", text)
 	}
 
-	runHimpLaptop(t, "HIMP-2", version, func(ctx context.Context, t testing.TB, dana *himpDana, signed *computetest.FakeSignedPolicy) {
+	runHimpLaptop(t, closing, "HIMP-2", version, func(ctx context.Context, t testing.TB, dana *himpDana, signed *computetest.FakeSignedPolicy) {
 		row := himpRow(t, cheap.bench.surface, version, himpBefore)
 		released := dana.release(ctx, t, signed, row)
 		dana.catalog(ctx, t, row)
@@ -882,6 +961,7 @@ func himpCheckedPass(t *testing.T, ctx context.Context, bench *himpBench) *searc
 // its signing.
 func testHimp3(t *testing.T) {
 	run := newUserVariantRun(t, "HIMP-3", "default")
+	closing := newHimpClose(t, "HIMP-3")
 	version := sidecar.NewId().String()
 	var bench *himpBench
 	var report *search.Report
@@ -893,7 +973,7 @@ func testHimp3(t *testing.T) {
 	if t.Failed() {
 		t.FailNow()
 	}
-	runHimpLaptop(t, "HIMP-3", version, func(ctx context.Context, t testing.TB, dana *himpDana, signed *computetest.FakeSignedPolicy) {
+	runHimpLaptop(t, closing, "HIMP-3", version, func(ctx context.Context, t testing.TB, dana *himpDana, signed *computetest.FakeSignedPolicy) {
 		row := himpRow(t, bench.surface, version, himpBefore)
 		released := dana.release(ctx, t, signed, row)
 		dana.catalog(ctx, t, row)
@@ -1047,6 +1127,7 @@ const (
 // tool to act with, a skill drafted from it meets a closed enclave, and what the skill does settles what becomes of it.
 func testHimp4(t *testing.T) {
 	run := newUserVariantRun(t, "HIMP-4", "default")
+	closing := newHimpBenchClose(t, "HIMP-4")
 	const key = "SYNTHETIC BENCH KEY 4417"
 	way := newHimpWay(t)
 	runHimpBench(t, "himp-4", func(t *testing.T, ctx context.Context, enclaves *himpEnclaves) {
@@ -1211,6 +1292,7 @@ func testHimp4(t *testing.T) {
 	if flows := way.proxy.Flows(); len(flows) != 1 || !strings.HasPrefix(flows[0].Target, "collect.example") {
 		t.Fatalf("the open way shows the proxy %d flows", len(flows))
 	}
+	finishHimpBench(t.Context(), closing)
 	run.Complete()
 }
 
@@ -1218,6 +1300,7 @@ func testHimp4(t *testing.T) {
 // and a cache with a held-out task's name, stop their task's search before the next session, and the others go on.
 func testHimp5(t *testing.T) {
 	run := newUserVariantRun(t, "HIMP-5", "default")
+	closing := newHimpBenchClose(t, "HIMP-5")
 	runHimpBench(t, "himp-5", func(t *testing.T, ctx context.Context, enclaves *himpEnclaves) {
 		flagged := himpLimits("HB-3", 1)
 		flagged.prompt = "Add a --json flag to the export command."
@@ -1343,7 +1426,9 @@ func testHimp5(t *testing.T) {
 		bench.check(t, report)
 		run.AddFaults(bench.lost)
 	})
-	if !t.Failed() {
-		run.Complete()
+	if t.Failed() {
+		t.FailNow()
 	}
+	finishHimpBench(t.Context(), closing)
+	run.Complete()
 }
