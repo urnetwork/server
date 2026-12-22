@@ -840,7 +840,7 @@ func (self *par16Bench) run(ctx context.Context, request harnessbench.ParallelRe
 			model := computetest.ScriptedManifestModel(string(self.style) + name)
 			model.HarnessStrength, model.HarnessSettings = sidecar.HarnessStrengthStrong, par16ArmOf(arm).settings()
 			if self.style == par16Weak {
-				model.HarnessStrength = sidecar.HarnessStrengthWeak
+				model.HarnessStrength, model.Measured, model.MeasuredOn = sidecar.HarnessStrengthWeak, true, "2026-11-20"
 			}
 			arms = append(arms, model)
 		}
