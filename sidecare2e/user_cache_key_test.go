@@ -88,11 +88,11 @@ type userCache8Codex struct {
 	counts map[string]int
 }
 
-// Installs the gateway for Codex on model from a terminal.
+// Installs the gateway for Codex on model from a terminal, acknowledging what it asks to.
 func installUserCache8Codex(t testing.TB, ctx context.Context, cli *userGatewayCli, model string) {
 	t.Helper()
 	cli.confirm(t, ctx, "set the models key?", "models", "set", "--harness=codex", "--tier=model", model)
-	cli.confirm(t, ctx, "write these changes", "install", "codex", "--gateway")
+	(&userGateDesk{t: t, ctx: ctx, cli: cli}).installGateway("codex")
 }
 
 func startUserCache8Codex(t testing.TB, ctx context.Context, cli *userGatewayCli, transcript *conformance.Transcript, session string) *userCache8Codex {

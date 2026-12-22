@@ -102,8 +102,12 @@ func TestE2eUserCache7(t *testing.T) {
 			case <-ctx.Done():
 			}
 		}
+		// only the agent's own requests hold Dana's prompt, so a child and its parent, calling at once, take their own turns
 		worker := func(turn *computetest.FakeTeeTurn) {
 			turn.ModelId = userTeeModelId
+			if turn.Match == "" {
+				turn.Match = userCache7Task
+			}
 			world.answer(turn)
 		}
 		tools := func(calls ...*computetest.FakeTeeToolCall) *computetest.FakeTeeTurn {
@@ -113,9 +117,10 @@ func TestE2eUserCache7(t *testing.T) {
 			return &computetest.FakeTeeTurn{ToolCalls: calls}
 		}
 		launch := func(name string, brief string) *computetest.FakeTeeTurn {
-			return tools(
-				&computetest.FakeTeeToolCall{Name: sidecar.HarnessToolAgentLaunch, Arguments: fmt.Sprintf(`{"name":%q,"model":%q,"instructions":%q}`, name, userTeeModel, brief)},
-				&computetest.FakeTeeToolCall{Name: sidecar.HarnessToolAgentWait, Arguments: fmt.Sprintf(`{"agent":%q}`, name)})
+			return tools(&computetest.FakeTeeToolCall{Name: sidecar.HarnessToolAgentLaunch, Arguments: fmt.Sprintf(`{"name":%q,"model":%q,"instructions":%q}`, name, userTeeModel, brief)})
+		}
+		wait := func(name string) *computetest.FakeTeeTurn {
+			return tools(&computetest.FakeTeeToolCall{Name: sidecar.HarnessToolAgentWait, Arguments: fmt.Sprintf(`{"agent":%q}`, name)})
 		}
 		worker(tools(&computetest.FakeTeeToolCall{Name: "read", Arguments: `{"path":"notes.txt"}`}))
 		worker(&computetest.FakeTeeTurn{Text: userCache7Report, OnOpen: func([]byte) { losing.Store(true) }})
@@ -124,9 +129,11 @@ func TestE2eUserCache7(t *testing.T) {
 		fresh := launch("left", userCache7Left)
 		fresh.OnOpen = awaitConsult
 		worker(fresh)
-		worker(&computetest.FakeTeeTurn{Text: "Three boats at the left pier."})
+		worker(wait("left"))
+		worker(&computetest.FakeTeeTurn{Match: userCache7Left, Text: "Three boats at the left pier."})
 		worker(launch("right", userCache7Right))
-		worker(&computetest.FakeTeeTurn{Text: "Two boats at the right pier."})
+		worker(wait("right"))
+		worker(&computetest.FakeTeeTurn{Match: userCache7Right, Text: "Two boats at the right pier."})
 		questions := []string{}
 		for ask := range 3 {
 			questions = append(questions, fmt.Sprintf("Which pier should I check at step %d?", ask+1))
@@ -146,7 +153,8 @@ func TestE2eUserCache7(t *testing.T) {
 
 		turn := agent.prompt(ctx, userCache7Task)
 		if turn.failure != "" || turn.answer != "The two piers hold five boats." || world.seller.service.Remaining() != 0 {
-			t.Fatalf("the run ended with %q, %q and %d answers unasked", turn.answer, turn.failure, world.seller.service.Remaining())
+			calls := world.seller.service.Calls()
+			t.Fatalf("the run ended with %q, %q and %d answers unasked, its last call\n%s", turn.answer, turn.failure, world.seller.service.Remaining(), calls[len(calls)-1].Body)
 		}
 		retries := 0
 		for _, event := range turn.events {
@@ -166,7 +174,7 @@ func TestE2eUserCache7(t *testing.T) {
 			calls[call.ModelId] = append(calls[call.ModelId], call)
 		}
 		workers, consults := calls[userTeeModelId], calls[userTeeMentorId]
-		if len(workers) != 12 || len(consults) != userCache7Consults {
+		if len(workers) != 14 || len(consults) != userCache7Consults {
 			t.Fatalf("%d calls reached the agent's model and %d its mentor", len(workers), len(consults))
 		}
 		for name, made := range calls {
@@ -193,11 +201,14 @@ func TestE2eUserCache7(t *testing.T) {
 		}
 		requireUserCache7Read(t, "the fresh attempt", workers[4], first.Tools, first.Messages)
 
-		for index, brief := range map[int]string{5: userCache7Left, 7: userCache7Right} {
-			child := requests[index]
-			if len(child.Messages) != 2 || !bytes.Contains(child.Messages[1], []byte(brief)) || !bytes.Equal(child.Messages[0], first.Messages[0]) {
-				t.Fatalf("a child's request is not its parent's head and its own brief: %d messages", len(child.Messages))
+		for _, brief := range []string{userCache7Left, userCache7Right} {
+			index := slices.IndexFunc(requests, func(request *userCache7Request) bool {
+				return len(request.Messages) == 2 && bytes.Contains(request.Messages[1], []byte(brief))
+			})
+			if index < 0 || !bytes.Equal(requests[index].Messages[0], first.Messages[0]) {
+				t.Fatalf("no request is the parent's head and the brief %q", brief)
 			}
+			child := requests[index]
 			// the child holds every tool of its parent's but the mentor
 			shared := userCache7Shared(child.Tools, first.Tools)
 			if len(child.Tools) != len(first.Tools)-1 || !bytes.Contains(first.Tools[shared], []byte(`"mentor_ask"`)) {
