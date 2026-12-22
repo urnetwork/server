@@ -105,9 +105,11 @@ func (self *tierReserveLaptop) terminal(args ...string) string {
 	return string(output)
 }
 
-// Counts the segments and pushes that reach EVS from here on. first, where set, holds the first one until it answers.
-func (self *tierReserveWorld) countWrites(first func()) *atomic.Int64 {
+// Counts the segments and pushes for one repo that reach EVS from here on: a device also writes in the background. first,
+// where set, holds the first one until it answers.
+func (self *tierReserveWorld) countWrites(repoId sidecar.Id, first func()) *atomic.Int64 {
 	self.t.Helper()
+	repoPath := "/evs/v1/repos/" + sidecar.EvsKeyId(repoId) + "/"
 	block := self.Block(WorldBlockEvs)
 	lb := &worldLb{block: block}
 	api := self.T3().Api()
@@ -116,7 +118,8 @@ func (self *tierReserveWorld) countWrites(first func()) *atomic.Int64 {
 		self.t.Fatal(err)
 	}
 	if err := api.ServeService(block.service, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if (r.Method == http.MethodPut && strings.Contains(r.URL.Path, "/segments/")) || (r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/push")) {
+		action, ok := strings.CutPrefix(r.URL.Path, repoPath)
+		if ok && ((r.Method == http.MethodPut && strings.HasPrefix(action, "segments/")) || (r.Method == http.MethodPost && action == "push")) {
 			if writes.Add(1) == 1 && first != nil {
 				first()
 			}

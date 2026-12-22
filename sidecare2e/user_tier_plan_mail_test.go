@@ -68,6 +68,10 @@ func newUserTierPlanMailWorld(t testing.TB) (*World, *sdk.NetworkSpace, *WorldDn
 		settings.Dnssec.Sender = defaultWorldInternetSenderSettings()
 		// the switch dns.yml turns on with custom domains' mail: the edge answers their delegated selectors
 		settings.AdjustDns = func(settings *dnsservice.DnsSettings) { settings.Delegated.Enabled = true }
+		// the edge charges a connection once its verifier has let MAIL through, the record after EHLO's
+		settings.SmtpFixtureVerifier = func(context.Context) sidecar.SmtpProofVerifier {
+			return sidecartest.NewFakeSmtpProofVerifier(&sidecartest.FakeSmtpProofScript{HoldAfterClientRecords: 3, MailForwardedAtClientRecord: 5})
+		}
 		// a send that does not go prints why each of its attempts was held, which the sender logs at level 2
 		settings.DumpLogLineCount = 200000
 		device := *cmp.Or(settings.T3.Sidecar, sidecart3.DefaultT3SidecarSettings())

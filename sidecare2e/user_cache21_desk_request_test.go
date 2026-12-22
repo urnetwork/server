@@ -14,6 +14,8 @@ import (
 
 // A model as a run reaches it: its API, its names at two efforts, its provider's cache and that provider's script.
 type cache21DeskRoute struct {
+	// Dana's own plan. Only her choice puts an agent on it, so a run there launches no helper on it (QD-2035).
+	personal  bool
 	api       sidecar.InferApiForm
 	part      string
 	low, high string

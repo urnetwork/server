@@ -34,8 +34,10 @@ func init() {
 				return newWorld(t)
 			},
 			open: func(ctx context.Context, world *computeLedgerStripeFixture, team *WorldTeam) userPay1Doors {
+				// the plan sheet shows prices beside the plans
+				world.publishTierCatalog(ctx)
 				return &userPay1Laptop{
-					userPayDoors: newUserPayDoors(ctx, world, binary, clientSettings, team, team.Owner),
+					userPayDoors: newUserPayDoors(ctx, world, binary, clientSettings, team.WorldNetwork, team.Owner.Root),
 					world:        world, team: team, model: model,
 				}
 			},

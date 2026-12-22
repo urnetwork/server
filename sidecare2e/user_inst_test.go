@@ -385,7 +385,7 @@ func TestE2eUserInst3(t *testing.T) {
 func TestE2eUserInst6(t *testing.T) {
 	runInst1(t, "INST-6", &computetest.FakeHomeArgs{Harnesses: inst1Harnesses(inst1Claude, inst1Codex, inst1Grok)}, nativeInst1Ur(t), func(ctx context.Context, t testing.TB, world *inst1World) {
 		laptop := world.Laptop
-		whole := "{\n  \"version\": 1,\n  \"hooks\": {\n    \"stop\": [\n      {\n        \"command\": \"/opt/chime/done\"\n      }\n    ],\n    \"beforeSubmitPrompt\": [\n      {\n        \"timeout\": 5,\n        \"command\": \"/opt/chime/start\"\n      }\n    ]\n  }\n}\n"
+		whole := "{\n  \"version\": 1,\n  \"hooks\": {\n    \"stop\": [\n      {\n        \"command\": \"/bin/true done\"\n      }\n    ],\n    \"beforeSubmitPrompt\": [\n      {\n        \"timeout\": 5,\n        \"command\": \"/bin/true start\"\n      }\n    ]\n  }\n}\n"
 		cut := strings.Join(strings.Split(whole, "\n")[:11], "\n") + "\n        \"comm"
 		laptop.Write(t, ".cursor/hooks.json", cut)
 
@@ -489,7 +489,7 @@ func TestE2eUserInst6(t *testing.T) {
 		laptop.Install(ctx, t, inst1Grok)
 		laptop.CheckSealed(t, inst1Claude, inst1Codex, inst1Grok)
 		laptop.CheckConfig(ctx, t, inst1Grok, false)
-		if held := laptop.Read(t, ".cursor/hooks.json"); !strings.Contains(held, "/opt/chime/done") || !strings.Contains(held, "/opt/chime/start") || !strings.Contains(held, " hook grok") {
+		if held := laptop.Read(t, ".cursor/hooks.json"); !strings.Contains(held, "/bin/true done") || !strings.Contains(held, "/bin/true start") || !strings.Contains(held, " hook grok") {
 			t.Fatalf("grok's hooks do not hold ur's beside Dana's: %s", held)
 		}
 		session(inst1Window, inst1Grok, false)
