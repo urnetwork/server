@@ -16,6 +16,7 @@ import (
 // TestE2eUserPay2TermsConsent exercises a team's compute terms through the
 // mounted API with enrolled devices and a private synthetic publication.
 func TestE2eUserPay2TermsConsent(t *testing.T) {
+	run := readUserPayRun(t, "PAY-2", 1)
 	requireLoopbackOnly(t, "the PAY-2 consent fixture")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		first := computemodel.ComputeTermsClauseText{
@@ -52,6 +53,7 @@ func TestE2eUserPay2TermsConsent(t *testing.T) {
 			t.Fatalf("enroll the team's tagged runner: %v", err)
 		}
 		world.awaitApiProjection(ctx, runners[0])
+		run.at(0, func() { world.restartBlock(WorldBlockEvs) })
 
 		owner := world.client(dana)
 		member := world.client(cleo.Devices()[0])
@@ -112,6 +114,7 @@ func TestE2eUserPay2TermsConsent(t *testing.T) {
 		requireUserPay2TermsAcceptance(t, "Cleo", read("Cleo", member, false, revised), adminReceipt, true)
 		t.Log("PAY-2 records Owner and Admin acceptance with version, member and time and refuses the member and tagged runner")
 	})
+	run.qualify(t, nil, false)
 }
 
 func requireUserPay2TermsAcceptance(t testing.TB, label string, view *sidecar.ComputeTerms, want *sidecar.ComputeTermsAcceptance, current bool) {
