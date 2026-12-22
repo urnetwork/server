@@ -1,14 +1,12 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // TEEP-1 to TEEP-11 (Sidecar INTEGRATION.md 11.3.30; DESIGN-COMPUTE §4.7, §5.3-5.6, §6.6, §6.7, §9.7, §10.10): TEE
-// inference at launch, which gates version 0. Each entry point reports its case not run against what it waits on,
-// never a weaker run.
+// inference at launch, which gates version 0. This file holds the entry points. An entry that skips reports its case
+// not run against what it waits on, never a weaker run; the others run in user_teep_<what>_test.go.
 //
 // The guarded Chutes route and the router's synthetic TDX evidence run together in
 // sidecar's TestTeeRouterThroughGuardedBrokerToChutes. TestComputeTeeInstalledHost
 // in server/computet3 exercises the shared stores, including lost billing replies.
-// These narrower fixtures do not exercise the local stack's second-provider and
-// release-policy cases. Keep each missing stack leg explicit.
 package sidecare2e
 
 import "testing"
@@ -56,37 +54,35 @@ func TestE2eUserTeep5(t *testing.T) {
 
 // Paying the provider directly, checked request by request.
 func TestE2eUserTeep6(t *testing.T) {
-	t.Skip("TEEP-6 waits on " + userTeepBrokerWait + "; the stack installation of the direct-USD store and compute_direct_topup " +
-		"(teep-direct-usd-topup-job); a fake provider account; Chutes' USDC fallback on NewFakeBase after K-112")
+	runUserTeep6(t)
 }
 
 // The disclosure: shown, never asked, and honest about the audit.
 func TestE2eUserTeep7(t *testing.T) {
-	t.Skip("TEEP-7 waits on " + userTeepBrokerWait + " for step 2 (a child agent and a gateway call reach the " +
-		"TEE model); steps 1, 3 and 4 and the Chutes Also, through the signed policy's disclosures, are not written yet")
+	runUserTeep7(t)
 }
 
 // The 90-day recheck: a changed fact, a failed rule.
 func TestE2eUserTeep8(t *testing.T) {
-	t.Skip("TEEP-8 waits on " + userTeepFakeWait + " and a catalog read of the provider's TEE models (Chutes' " +
-		"is refused) for step 3 and the catalog's leaving and return; steps 1 and 2 are not written yet")
+	runUserTeep8(t)
+}
+
+// TEEP-8's Also: a model with too few machines.
+func TestE2eUserTeep8FewInstances(t *testing.T) {
+	t.Skip(userTeepFewInstancesWait)
 }
 
 // A TEE request never reaches a route outside the TEE.
 func TestE2eUserTeep9(t *testing.T) {
-	t.Skip("TEEP-9 waits on " + userTeepBrokerWait + "; " + userTeepFakeWait + " beside its plain route; a " +
-		"route-rewrite fault at the broker; TEE rows in the broker's catalog, which no adapter's catalog read gives")
+	runUserTeep9(t)
 }
 
 // No codename reaches a person.
 func TestE2eUserTeep10(t *testing.T) {
-	t.Skip("TEEP-10 waits on the release corpus scan through the library policy builder with test keys, not " +
-		"written yet, and on " + userTeepBrokerWait + " for ur infer's TEE error strings past the router's refusal")
+	runUserTeep10(t)
 }
 
-// Chutes joins after its gamma gate. TestComputeTeeGammaHost and its short-balance case exercise
-// the installed host on private stores. The local stack also needs a catalog source and both gate fixtures.
+// Chutes joins after its gate, paid in gamma.
 func TestE2eUserTeep11(t *testing.T) {
-	t.Skip("TEEP-11 waits on " + userTeepBrokerWait + ", a Chutes catalog read, " + userTeepFakeWait +
-		", FakeGammaChain and the verified E2E test spend. K-112 applies only to the USDC fallback")
+	runUserTeep11(t)
 }
