@@ -41,21 +41,27 @@ type userModelTeePath struct {
 	provider *computetest.FakeScriptedEnclaveProvider
 	clock    sidecar.Clock
 	invokes  atomic.Int32
+	// what it serves beside userPolicyTee
+	names []string
 }
 
 // Sets up one fixture instance that can serve two requests and then has no evidence.
 func newUserModelTeePath(t testing.TB, ctx context.Context, clock sidecar.Clock) *userModelTeePath {
 	t.Helper()
+	return newUserModelTeePathOf(t, ctx, clock, 2)
+}
+
+// The same for requestCount requests.
+func newUserModelTeePathOf(t testing.TB, ctx context.Context, clock sidecar.Clock, requestCount int) *userModelTeePath {
+	t.Helper()
 	match := computetest.FakeEnclaveVmMatch{Incarnation: 1, ShapeId: "fixture", ImageVersion: "fixture-v1"}
 	proof := &computeservice.ComputeEvidence{Scheme: userTeeScheme, Document: []byte(userTeeEvidence)}
+	steps := slices.Repeat([]computetest.FakeEnclaveVmStep{{Operation: computetest.FakeEnclaveEvidence, Evidence: proof}}, requestCount)
+	steps = append(steps, computetest.FakeEnclaveVmStep{Operation: computetest.FakeEnclaveEvidence, Err: computeservice.ErrComputeNotOffered})
 	provider := computetest.NewFakeScriptedEnclaveProvider(computetest.FakeScriptedEnclaveProviderArgs{
 		Clock: clock, Scripts: []computetest.FakeEnclaveVmScript{{Match: match,
-			Vm: &computeservice.ComputeVm{VmId: userTeeInstance, State: computeservice.ComputeVmRunning},
-			Steps: []computetest.FakeEnclaveVmStep{
-				{Operation: computetest.FakeEnclaveEvidence, Evidence: proof},
-				{Operation: computetest.FakeEnclaveEvidence, Evidence: proof},
-				{Operation: computetest.FakeEnclaveEvidence, Err: computeservice.ErrComputeNotOffered},
-			},
+			Vm:    &computeservice.ComputeVm{VmId: userTeeInstance, State: computeservice.ComputeVmRunning},
+			Steps: steps,
 		}},
 	})
 	if _, err := provider.CreateVm(ctx, &computeservice.ComputeVmSpec{Incarnation: match.Incarnation, ShapeId: match.ShapeId, ImageVersion: match.ImageVersion}); err != nil {
@@ -71,7 +77,7 @@ func (self *userModelTeePath) Infer(ctx context.Context, call *sidecar.InferCall
 		return &sidecar.InferError{Code: sidecar.InferErrorTeeUnverified, Model: call.Name, Message: "the fixture instance did not supply its evidence"}
 	}
 	provider := call.Policy.Provider(call.Entry.Provider)
-	if call.Name != userPolicyTee || provider == nil || len(provider.Profiles) != 1 || call.Policy.ProfileRevoked(provider.Profiles[0].Id) {
+	if call.Name != userPolicyTee && !slices.Contains(self.names, call.Name) || provider == nil || len(provider.Profiles) != 1 || call.Policy.ProfileRevoked(provider.Profiles[0].Id) {
 		return refuse()
 	}
 	evidence, err := self.provider.VmEvidence(ctx, userTeeInstance, nil)
@@ -196,13 +202,17 @@ func checkUserModelTeeAttestation(t testing.TB, surface string, attestation, exp
 
 // Offers a normally signed replacement policy and its current ticket. The
 // provider's removal is visible even if the unsigned catalog still lists it.
-func withdrawUserModelTeePolicy(t testing.TB, world *directComputeWorld, device *computetest.FakePolicyDevice, clock sidecar.Clock) {
+func withdrawUserModelTeePolicy(t testing.TB, world *directComputeWorld, device *computetest.FakePolicyDevice, clock sidecar.Clock,
+	version uint64, edit func(policy *sidecar.ComputePolicy)) {
 	t.Helper()
-	policy := world.fakePolicy.NewPolicy(2)
+	policy := world.fakePolicy.NewPolicy(version)
 	policy.Direct.Providers = []*sidecar.ComputePolicyDirect{world.provider.PolicyDirect()}
 	policy.Providers = slices.DeleteFunc(policy.Providers, func(provider *sidecar.ComputePolicyProvider) bool {
 		return provider.Id == userTeeProvider
 	})
+	if edit != nil {
+		edit(policy)
+	}
 	signed, err := world.fakePolicy.Sign(policy, computetest.FakePolicySignerPolicy)
 	if err != nil {
 		t.Fatal(err)
@@ -222,6 +232,7 @@ func withdrawUserModelTeePolicy(t testing.TB, world *directComputeWorld, device 
 // QD-1653 gives each independent run its own salt. The same member's
 // devices have separate keepers, even when given the same run id.
 func TestE2eUserModel4MemberCacheSalt(t *testing.T) {
+	reportUserCase(t, "MODEL-4", "default")
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
