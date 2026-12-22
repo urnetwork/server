@@ -303,7 +303,6 @@ user stack hosted sidecare2e TestE2eUserMail5 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserMail5 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore3 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore3Drops tags=sidecar_native_s5
-user stack hosted sidecare2e TestE2eUserMail6
 user stack hosted sidecare2e TestE2eUserMail6 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserMail6 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserWeb5
@@ -344,7 +343,6 @@ user stack store sidecare2e TestE2eUserStart6OtherHardware tags=sidecar_native_s
 user stack hosted sidecare2e TestE2eUserStart6QueuedEdit tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart6Removed tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStart6Removed tags=sidecar_native_s5
-user stack hosted sidecare2e TestE2eUserMail8
 user stack hosted sidecare2e TestE2eUserMail8 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMaildns7 tags=sidecar_testhooks
 user stack store sidecare2e TestE2eUserMaildns7 tags=sidecar_testhooks
@@ -374,7 +372,6 @@ user stack hosted sidecare2e TestE2eUserNet2Offices
 user stack hosted sidecare2e TestE2eUserStore2
 user stack hosted sidecare2e TestE2eUserStore2Folder tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStore2 tags=sidecar_native_s5
-user stack hosted sidecare2e TestE2eUserNet3
 user stack hosted sidecare2e TestE2eUserNet3 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserNet3 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet3Database
@@ -413,7 +410,6 @@ user stack hosted sidecare2e TestE2eUserRec7 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserProg2Disclosure
 user stack hosted sidecare2e TestE2eUserProg3 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserProg3 tags=sidecar_native_s5
-user stack hosted sidecare2e TestE2eUserRec7
 user stack hosted sidecare2e TestE2eUserNet4 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet4Traffic
 user stack hosted sidecare2e TestE2eUserStore4
