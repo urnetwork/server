@@ -128,6 +128,26 @@ type computeEnclaveWorld struct {
 	signed    *computetest.FakeSignedPolicy
 	tickets   sidecar.ComputePolicySource
 	image     sidecar.EnclaveRoomImage
+	// What a case's rooms and sponsors do otherwise. Nil changes nothing.
+	extension *enclaveWorldExtension
+}
+
+// What a case changes of its rooms and its sponsors. A nil member changes nothing.
+type enclaveWorldExtension struct {
+	// Edits a room's Sidecar before it starts.
+	configure func(room *enclaveRoom, settings *sidecar.SidecarSettings)
+	// What a room's guest reaches the broker with, in place of a transport on the process's roots.
+	client func() *http.Client
+	// Runs once a room's Sidecar is enrolled, before its daemon joins.
+	enrolled func(ctx context.Context, room *enclaveRoom, enclaveId sidecar.Id) error
+	// Starts a room's agents' role, in place of a service that only stays up, and takes over its cards after.
+	startHarness func(ctx context.Context, room *enclaveRoom, binding *sidecar.EnclaveSshBinding, address netip.Addr,
+		read func(context.Context) (*sidecar.EnclaveDaemonSponsorSettings, error)) (*sidecar.EnclaveDaemonService, error)
+	takeOverCards func(ctx context.Context, room *enclaveRoom, binding *sidecar.EnclaveSshBinding) error
+	// The provision source a sponsor's device installs, over the world's own.
+	source func(sponsor *enclaveSponsor) sidecar.EnclaveProvisionSource
+	// The sponsors' devices hold the world's policy already, with their models' own gate over it.
+	policyHeld bool
 }
 
 func newComputeEnclaveWorld(t testing.TB, port string, broker *computeservice.EnclaveOrchestratorSettings) *computeEnclaveWorld {
@@ -136,11 +156,7 @@ func newComputeEnclaveWorld(t testing.TB, port string, broker *computeservice.En
 	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 	domain := net.JoinHostPort(computeBudgetDomain, port)
 	configureComputeLedgerWorld(settings, domain)
-	self := &computeEnclaveWorld{
-		computeLedgerWorld: attachComputeLedgerWorld(t, NewWorld(t, settings)),
-		apiOrigin:          "https://api." + domain,
-		broker:             broker,
-	}
+	self := attachComputeEnclaveWorld(t, attachComputeLedgerWorld(t, NewWorld(t, settings)), "https://api."+domain, broker)
 	ready := false
 	defer func() {
 		if !ready {
@@ -153,16 +169,6 @@ func newComputeEnclaveWorld(t testing.TB, port string, broker *computeservice.En
 	self.providers.ProviderEnvironments = map[computeservice.ComputeProviderId][]string{
 		computeservice.ComputeProviderIdCathedral: {enclaveWorldEnvironment},
 	}
-	self.cathedral = computeservice.DefaultCathedralEnclaveProviderSettings()
-	self.cathedral.ApiBaseUrl = "https://" + enclaveWorldApiHost
-	self.cathedral.DedicatedHotel, self.cathedral.ChipId = enclaveWorldHotel, enclaveWorldChip
-	self.cathedral.RoomImages[enclaveWorldImage] = "registry.example/ur-enclave@sha256:" + strings.Repeat("4a", 32)
-	self.image = sidecar.EnclaveRoomImage{Version: enclaveWorldImage, ProfileExpiresMs: time.Now().Add(30 * 24 * time.Hour).UnixMilli()}
-	rand.Read(self.image.PayloadRootSha256[:])
-
-	self.rooms = &enclaveRooms{world: self, rooms: map[string]*enclaveRoom{}}
-	self.closes = append(self.closes, self.rooms.close)
-	self.authority = &enclaveWorldAuthority{world: self, starts: map[[32]byte]bool{}, members: map[sidecar.Id]sidecar.Id{}}
 	self.signPolicy()
 	self.admitProvider()
 	self.Block(worldBlockComputeLedger).run = self.runBroker
@@ -170,6 +176,22 @@ func newComputeEnclaveWorld(t testing.TB, port string, broker *computeservice.En
 		t.Fatalf("start the enclave broker: %v", err)
 	}
 	ready = true
+	return self
+}
+
+// Cathedral's rooms and the broker's authorities over a ledger world. Its broker, policy and providers are the caller's.
+func attachComputeEnclaveWorld(t testing.TB, world *computeLedgerWorld, apiOrigin string, broker *computeservice.EnclaveOrchestratorSettings) *computeEnclaveWorld {
+	t.Helper()
+	self := &computeEnclaveWorld{computeLedgerWorld: world, apiOrigin: apiOrigin, broker: broker}
+	self.cathedral = computeservice.DefaultCathedralEnclaveProviderSettings()
+	self.cathedral.ApiBaseUrl = "https://" + enclaveWorldApiHost
+	self.cathedral.DedicatedHotel, self.cathedral.ChipId = enclaveWorldHotel, enclaveWorldChip
+	self.cathedral.RoomImages[enclaveWorldImage] = "registry.example/ur-enclave@sha256:" + strings.Repeat("4a", 32)
+	self.image = sidecar.EnclaveRoomImage{Version: enclaveWorldImage, ProfileExpiresMs: time.Now().Add(30 * 24 * time.Hour).UnixMilli()}
+	rand.Read(self.image.PayloadRootSha256[:])
+	self.rooms = &enclaveRooms{world: self, rooms: map[string]*enclaveRoom{}}
+	self.closes = append(self.closes, self.rooms.close)
+	self.authority = &enclaveWorldAuthority{world: self, starts: map[[32]byte]bool{}, members: map[sidecar.Id]sidecar.Id{}}
 	return self
 }
 
@@ -249,12 +271,17 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 			return []byte("cathedral:\n  api_key: " + enclaveWorldApiKey + "\n"), nil
 		},
 		ProviderHttpClient: &http.Client{Transport: self.rooms},
-		Enclaves: &computeservice.ComputeEnclaveInstallation{
-			Authority: self.authority, Attribution: self.authority.attribution, Cathedral: self.cathedral,
-			AuthorizeDeployment: self.authority.deployment, Settings: self.broker,
-		},
-		ServiceTokens: self.t3.ServiceTokens(), StatusListener: listeners.status, WarpStatus: &router.WarpStatusState{},
+		Enclaves:           self.installation(),
+		ServiceTokens:      self.t3.ServiceTokens(), StatusListener: listeners.status, WarpStatus: &router.WarpStatusState{},
 	}, 0)
+}
+
+// What the broker's host installs for its enclave routes.
+func (self *computeEnclaveWorld) installation() *computeservice.ComputeEnclaveInstallation {
+	return &computeservice.ComputeEnclaveInstallation{
+		Authority: self.authority, Attribution: self.authority.attribution, Cathedral: self.cathedral,
+		AuthorizeDeployment: self.authority.deployment, Settings: self.broker,
+	}
 }
 
 // Points a device or a guest at the broker, polling a launch often enough for a test.
@@ -399,7 +426,8 @@ type enclaveRooms struct {
 }
 
 type enclaveRoom struct {
-	id, key string
+	extension *enclaveWorldExtension
+	id, key   string
 	// The create's body as the provider read it.
 	body      []byte
 	enclaveId string
@@ -531,6 +559,10 @@ func (self *enclaveRooms) create(request *http.Request) (*enclaveRoom, error) {
 	t3 := self.world.T3()
 	settings := sidecar.DefaultSidecarSettings()
 	self.world.configureEnclaveDevice(room.id, settings)
+	if extension := self.world.extension; extension != nil && extension.configure != nil {
+		extension.configure(room, settings)
+	}
+	room.extension = self.world.extension
 	if room.guest, err = sidecart3.StartT3Sidecar(t3.Context(), t3.Net(), room.id, t3.Api(), t3.Exchange(), settings); err != nil {
 		return nil, err
 	}
@@ -594,6 +626,9 @@ func (self *enclaveRoom) boot(ctx context.Context, environ []string) error {
 	transport := &http.Transport{ForceAttemptHTTP2: true}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport}
+	if self.extension != nil && self.extension.client != nil {
+		client = self.extension.client()
+	}
 	var guest *sidecar.EnclaveGuest
 	guest, err := sidecar.NewEnclaveGuest(&sidecar.EnclaveGuestArgs{
 		Settings: settings,
@@ -629,6 +664,11 @@ func (self *enclaveRoom) join(ctx context.Context, guest *sidecar.EnclaveGuest, 
 	enclaveId, err := sidecar.IdFromBytes(joined.Bootstrap.GetEnclaveId())
 	if err != nil {
 		return err
+	}
+	if self.extension != nil && self.extension.enrolled != nil {
+		if err := self.extension.enrolled(ctx, self, enclaveId); err != nil {
+			return err
+		}
 	}
 	lifecycle, err := running.EnclaveIncarnationLifecycle(joined.Bootstrap, client)
 	if err != nil {
@@ -690,11 +730,19 @@ func (self *enclaveRoom) join(ctx context.Context, guest *sidecar.EnclaveGuest, 
 				}}, nil
 			},
 			StartHarness: func(ctx context.Context, address netip.Addr, read func(context.Context) (*sidecar.EnclaveDaemonSponsorSettings, error)) (*sidecar.EnclaveDaemonService, error) {
+				if self.extension != nil && self.extension.startHarness != nil {
+					return self.extension.startHarness(ctx, self, binding, address, read)
+				}
 				done := make(chan struct{})
 				return &sidecar.EnclaveDaemonService{Done: done, Close: sync.OnceFunc(func() { close(done) })}, nil
 			},
-			// no earlier incarnation left a card
-			TakeOverCards: func(ctx context.Context) error { return ctx.Err() },
+			TakeOverCards: func(ctx context.Context) error {
+				if self.extension != nil && self.extension.takeOverCards != nil {
+					return self.extension.takeOverCards(ctx, self, binding)
+				}
+				// no earlier incarnation left a card
+				return ctx.Err()
+			},
 		},
 	})
 	if err != nil {
@@ -856,25 +904,25 @@ func (self *computeEnclaveWorld) addSponsor(ctx context.Context, name string) (l
 
 func (self *computeEnclaveWorld) newSponsor(ctx context.Context, device, approver *sidecart3.T3Device, record, approves *sidecar.SidecarRecord, gate *sidecar.ApprovalGate) *enclaveSponsor {
 	self.t.Helper()
-	policy, err := self.policy.NewDevice(&computetest.FakePolicyDeviceArgs{Release: self.signed, Sources: []sidecar.ComputePolicySource{self.tickets}})
-	if err != nil {
-		self.t.Fatal(err)
-	}
-	if err := policy.Fetcher.Fetch(ctx); err != nil {
-		self.t.Fatal(err)
-	}
 	core := device.Sidecar()
 	self.authority.enroll(device)
-	if err := sidecar.InstallComputePolicyForTest(core, policy.Store, policy.Gate); err != nil {
-		self.t.Fatal(err)
-	}
-	registry, err := sidecar.NewComputeDisclosureRegistry(&sidecar.ComputeDisclosureRegistryArgs{Source: policy.Store})
-	if err != nil {
-		self.t.Fatal(err)
-	}
-	result := &enclaveSponsor{
-		world: self, device: device, approver: approver, record: record, approves: approves, gate: gate, policy: policy,
-		lines: enclaveFixtureDisclosureLines{registry: registry},
+	result := &enclaveSponsor{world: self, device: device, approver: approver, record: record, approves: approves, gate: gate}
+	if self.extension == nil || !self.extension.policyHeld {
+		policy, err := self.policy.NewDevice(&computetest.FakePolicyDeviceArgs{Release: self.signed, Sources: []sidecar.ComputePolicySource{self.tickets}})
+		if err != nil {
+			self.t.Fatal(err)
+		}
+		if err := policy.Fetcher.Fetch(ctx); err != nil {
+			self.t.Fatal(err)
+		}
+		if err := sidecar.InstallComputePolicyForTest(core, policy.Store, policy.Gate); err != nil {
+			self.t.Fatal(err)
+		}
+		registry, err := sidecar.NewComputeDisclosureRegistry(&sidecar.ComputeDisclosureRegistryArgs{Source: policy.Store})
+		if err != nil {
+			self.t.Fatal(err)
+		}
+		result.policy, result.lines = policy, enclaveFixtureDisclosureLines{registry: registry}
 	}
 	rpc := &net6Rpc{dispatcher: make(chan *sidecar.Subprotocol, 1)}
 	remove, err := core.AddComponent(rpc)
@@ -891,10 +939,14 @@ func (self *computeEnclaveWorld) newSponsor(ctx context.Context, device, approve
 	if err != nil {
 		self.t.Fatal(err)
 	}
-	uninstall, err := core.InstallEnclaveProvisioner(result, &sidecar.EnclaveLifecycle{
+	source := sidecar.EnclaveProvisionSource(result)
+	if self.extension != nil && self.extension.source != nil {
+		source = self.extension.source(result)
+	}
+	uninstall, err := core.InstallEnclaveProvisioner(source, &sidecar.EnclaveLifecycle{
 		Sidecar: core, Store: store,
 		Keeper:        &sidecar.EnclaveKeeper{Store: store, Clock: sidecar.RealClock{}, Observe: result.observe},
-		DecideRemoval: result.Decide, Status: result.status, Revoke: result.revoke, Retire: result.retire,
+		DecideRemoval: source.Decide, Status: result.status, Revoke: result.revoke, Retire: result.retire,
 	})
 	if err != nil {
 		self.t.Fatalf("install the enclave provisioner: %v", err)

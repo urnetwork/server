@@ -87,8 +87,9 @@ type userTierTransferFront struct {
 	forbid   map[string][]byte
 	// The bytes of a segment upload to let through before its connection drops; 0 drops none.
 	cutAfter int64
-	// What crossed of the upload that was cut.
+	// What crossed of the upload that was cut, and whose it was.
 	cutByteCount int64
+	cutNetwork   server.Id
 }
 
 // Puts the front in place of the world's own, over the same running evs.
@@ -174,7 +175,7 @@ func (self *userTierTransferFront) ServeHTTP(w http.ResponseWriter, r *http.Requ
 		defer self.stateLock.Unlock()
 		self.open[networkId]--
 		if crossing.wasCut {
-			self.cutByteCount = crossing.requestByteCount
+			self.cutByteCount, self.cutNetwork = crossing.requestByteCount, networkId
 		} else if segment != "" && 200 <= crossing.status && crossing.status < 300 {
 			self.segments[segment] = r.ContentLength
 		}
@@ -188,7 +189,7 @@ func (self *userTierTransferFront) ServeHTTP(w http.ResponseWriter, r *http.Requ
 		r.Body = &userTierTransferBody{ReadCloser: r.Body, crossing: crossing, scan: userTierTransferScan{front: self, name: r.Method + " " + r.URL.Path + " body"}}
 	}
 	self.lb.ServeHTTP(crossing, r)
-	if crossing.wasCut {
+	if crossing.dropped() {
 		// the device sees its connection end, with no answer
 		panic(http.ErrAbortHandler)
 	}
@@ -223,9 +224,16 @@ type userTierTransferCrossing struct {
 	response userTierTransferScan
 	cutAfter int64
 
-	// The request body's own goroutine writes these; the handler reads them once the proxy has returned.
+	// The request body's own goroutine writes these, under the front's lock; the handler reads them too.
 	requestByteCount int64
 	wasCut           bool
+}
+
+// Whether the device's connection dropped on the way.
+func (self *userTierTransferCrossing) dropped() bool {
+	self.front.stateLock.Lock()
+	defer self.front.stateLock.Unlock()
+	return self.wasCut
 }
 
 func (self *userTierTransferCrossing) WriteHeader(status int) {
@@ -241,7 +249,10 @@ func (self *userTierTransferCrossing) Write(body []byte) (int, error) {
 	self.response.check(body[:n])
 	self.front.stateLock.Lock()
 	defer self.front.stateLock.Unlock()
-	self.front.networks[self.network].responseBody += int64(n)
+	if !self.wasCut {
+		// past the cut this is the balancer's own word for its lost upstream, which evs never wrote
+		self.front.networks[self.network].responseBody += int64(n)
+	}
 	return n, err
 }
 
@@ -267,6 +278,8 @@ func (self *userTierTransferBody) Read(body []byte) (int, error) {
 	if 0 < crossing.cutAfter {
 		left := crossing.cutAfter - crossing.requestByteCount
 		if left <= 0 {
+			crossing.front.stateLock.Lock()
+			defer crossing.front.stateLock.Unlock()
 			crossing.wasCut = true
 			return 0, io.ErrUnexpectedEOF
 		}
@@ -275,9 +288,9 @@ func (self *userTierTransferBody) Read(body []byte) (int, error) {
 	n, err := self.ReadCloser.Read(body)
 	if 0 < n {
 		self.scan.check(body[:n])
-		crossing.requestByteCount += int64(n)
 		crossing.front.stateLock.Lock()
 		defer crossing.front.stateLock.Unlock()
+		crossing.requestByteCount += int64(n)
 		crossing.front.networks[crossing.network].requestBody += int64(n)
 	}
 	return n, err
@@ -305,8 +318,8 @@ func (self *userTierTransferScan) check(chunk []byte) {
 }
 
 // Waits until what the devices sent the network's way and what evs metered are the same requests, then returns the
-// meter's count. Response bodies agree to the byte. Request bodies do too, but for what a cut connection still carried
-// when it dropped, which the front saw leave and evs never read.
+// meter's count. The bodies agree to the byte, but for the connection that dropped: the front saw bytes leave that evs
+// never read, and evs wrote a refusal that reached no one.
 func (self *userTierTransferFront) settled(ctx context.Context, meter *userTierTransferMeter, networkId server.Id) userTierTransferCount {
 	self.t.Helper()
 	var front, metered userTierTransferCount
@@ -316,12 +329,29 @@ func (self *userTierTransferFront) settled(ctx context.Context, meter *userTierT
 		front, metered = sent, counted
 		return quiet && sentRequests == countedRequests, nil
 	})
-	unread := front.requestBody - metered.requestBody
-	if front.responseBody != metered.responseBody || unread < 0 || self.cut() < unread {
-		self.t.Fatalf("the front carried %+v, evs metered %+v, with %d bytes on the connection that dropped", front, metered, self.cut())
+	cut, refusal := self.cutOf(networkId), int64(0)
+	if 0 < cut {
+		refusal = userTierTransferRefusalByteCount
+	}
+	unread, unanswered := front.requestBody-metered.requestBody, metered.responseBody-front.responseBody
+	if unread < 0 || cut < unread || unanswered < 0 || refusal < unanswered {
+		self.t.Fatalf("the front carried %+v, evs metered %+v, with %d bytes on the connection that dropped", front, metered, cut)
 	}
 	return metered
 }
+
+// What crossed of the network's upload that was cut, 0 while none of its was.
+func (self *userTierTransferFront) cutOf(networkId server.Id) int64 {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.cutNetwork != networkId {
+		return 0
+	}
+	return self.cutByteCount
+}
+
+// The longest refusal evs writes to a connection that dropped.
+const userTierTransferRefusalByteCount = 64
 
 // How long the usage batches may take to land, one window of evs's producer and its report, and how often it is read.
 const (

@@ -680,7 +680,7 @@ func (self *userParStack) openTerminal(ctx context.Context, t testing.TB) {
 	if err := daemon.AddSidecar(self.core.Identity().NetworkId, self.core); err != nil {
 		t.Fatal(err)
 	}
-	for _, method := range append(sidecar.HarnessDaemonMethods(), sidecar.ProgramDaemonMethods(daemon)...) {
+	for _, method := range append(daemon.HarnessMethods(), sidecar.ProgramDaemonMethods(daemon)...) {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}

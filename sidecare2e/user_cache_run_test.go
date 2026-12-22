@@ -121,6 +121,7 @@ func TestE2eUserCache1(t *testing.T) {
 		userCache1Approve(t, ctx, dana, gate, sharedPath)
 		events.until(t, ctx, sidecar.HarnessEventCallResumed)
 		userCacheRequireSettled(t, "the approved note", events.until(t, ctx, sidecar.HarnessEventAgentSettled))
+		userCacheAwaitIdle(t, ctx, agent)
 		if written, _, err := userProgramRead(ctx, shared, sharedPath); err != nil || string(written) != sharedAfter {
 			t.Fatalf("the approved note reads %q, %v", written, err)
 		}

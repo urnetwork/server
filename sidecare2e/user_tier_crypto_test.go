@@ -607,7 +607,7 @@ func TestE2eUserTier6(t *testing.T) {
 		if len(ivoLots) != 1 || ivoLots[0].AmountNanoUsd != 25*computeLedgerCredit || balance(ivo).BalanceNanoUsd != 25*computeLedgerCredit {
 			t.Fatalf("Ivo's Bitcoin: %+v, %+v", ivoLots, balance(ivo))
 		}
-		world.settleInference(ctx, ivo.Owner(), 4*computeLedgerCredit)
+		world.spendCall(ctx, ivo.Owner(), 4*computeLedgerCredit)
 		world.book(ctx, sidecar.Id(ivo.NetworkId), 1)
 		bitcoinIntentId := tierRailIntentOf(ctx, t, send[3])
 		lotId, rows := rail.audit(ctx, bitcoinIntentId)
