@@ -218,7 +218,7 @@ func TestE2eUserDue15(t *testing.T) {
 			t.Fatalf("the mentor triages without the design:\n%s", shown)
 		}
 		advised.stall.Release()
-		if advice := dueText(role.request(ctx, t, drafted)); !strings.Contains(advice, "[Mentor "+mentorName+"]") || !strings.Contains(advice, "smallest") {
+		if advice := dueText(role.request(ctx, t, drafted)); !strings.Contains(advice, "[Mentor "+mentorName+"]") || !strings.Contains(advice, "Mobile page") {
 			t.Fatalf("the mentor's triage did not reach the agent:\n%s", advice)
 		}
 
