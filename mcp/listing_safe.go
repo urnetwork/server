@@ -25,6 +25,7 @@ import (
 
 	"github.com/urnetwork/glog"
 
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/oauth"
 )
 
@@ -98,9 +99,14 @@ func listingSafeFetchShortResult(upgrade *upgradeRequired) (*mcpsdk.CallToolResu
 	if message == "" {
 		message = MsgFetchUpgradeRequired
 	}
+	nextStep := "Reuse an existing signed_proxy_id, or ask the network's owner to add balance or a plan for it at https://ur.io, then call again."
+	if upgrade.reason == model.ReasonProxyProRequired {
+		message, nextStep = proRequiredAnswer(true)
+	}
 	out := &FetchResult{
 		Resources: []*FetchResourceEntry{},
-		NextStep:  "Reuse an existing signed_proxy_id, or ask the network's owner to add balance or a plan for it at https://ur.io, then call again.",
+		Reason:    upgrade.reason,
+		NextStep:  nextStep,
 	}
 	return withStructuredOutput(&mcpsdk.CallToolResult{
 		IsError: true,

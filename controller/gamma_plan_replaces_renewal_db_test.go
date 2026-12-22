@@ -9,10 +9,11 @@ package controller
 // before a purchase was paid made the purchase charge again on top of it, and
 // two plan purchases opened together were both charged. Now a plan purchase
 // replaces the waiting automatic plan charge (held while the purchase is
-// open, voided once it is paid), a plan purchase is refused while another
-// Gamma plan charge is being made, and a plan intent opened before another
-// Gamma plan was paid is never charged. Against the test database and the
-// simulated chain.
+// open, voided once it is paid), a plan bought while another Gamma plan charge is
+// being made waits for it and adds its days after
+// (gamma_second_purchase_db_test.go), and a plan intent opened before another
+// Gamma plan's charge began, or was paid, is never charged. Against the test
+// database and the simulated chain.
 
 import (
 	"context"
@@ -87,7 +88,7 @@ func TestGammaPlanPurchaseReplacesThePendingRenewal(t *testing.T) {
 		ctx := f.ctx
 		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "gammareplacerenewal")
 		f.run()
-		hotkey, renewal, _ := gammaReplaceTestPendingRenewal(t, f, networkId, clientSession)
+		hotkey, renewal, termEnd := gammaReplaceTestPendingRenewal(t, f, networkId, clientSession)
 
 		yearly := gammaDbIntent(t, clientSession, &CreateGammaPaymentIntentArgs{Plan: model.SolanaPlanYearly})
 		if yearly.Error != nil {
@@ -112,6 +113,8 @@ func TestGammaPlanPurchaseReplacesThePendingRenewal(t *testing.T) {
 		}
 		renewals := cryptoDbRenewals(t, ctx, networkId, model.SubscriptionMarketGamma)
 		connect.AssertEqual(t, renewals.count, 2)
+		// the year starts where the month's paid days end
+		connect.AssertEqual(t, renewals.startTime, termEnd)
 		connect.AssertEqual(t, renewals.endTime.Sub(renewals.startTime), SubscriptionYearDuration+manualPaymentGracePeriod)
 		connect.AssertEqual(t, model.GetGammaAccount(ctx, networkId).RenewPlan, model.SolanaPlanYearly)
 
@@ -171,11 +174,11 @@ func TestGammaPendingRenewalWaitsForAnOpenPlanPurchaseAndRenewsIfItExpires(t *te
 	})
 }
 
-// A renewal already being charged cannot be voided safely: its spend may
-// land. A plan bought then is refused with already_subscribed, and nothing is
-// started; once the renewal is paid, a plan can be bought again (an upgrade
-// starts at once, as before).
-func TestGammaPlanPurchaseRefusedWhileARenewalIsBeingCharged(t *testing.T) {
+// A renewal already being charged cannot be voided: its spend may land. A plan
+// bought then is taken, with no key as well: it is another purchase than the renewal.
+// It waits, is charged right after the renewal, and starts where the renewed month
+// ends. A data pack bought meanwhile is charged too.
+func TestGammaPlanPurchaseIsChargedAfterTheRenewalBeingCharged(t *testing.T) {
 	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
@@ -193,47 +196,41 @@ func TestGammaPlanPurchaseRefusedWhileARenewalIsBeingCharged(t *testing.T) {
 		connect.AssertEqual(t, gammaReplaceTestCharges(t, ctx, renewal.IntentId), 1)
 
 		f.now = f.now.Add(time.Minute)
-		for _, plan := range []string{model.SolanaPlanYearly, model.SolanaPlanMonthly} {
-			refused := gammaDbIntent(t, clientSession, &CreateGammaPaymentIntentArgs{Plan: plan})
-			if refused.Error == nil || refused.Error.Code != PurchaseErrorCodeAlreadySubscribed || refused.Error.Message == "" {
-				t.Fatalf("a Gamma %s plan was started while the renewal is being charged: %+v", plan, refused)
-			}
+		yearly := gammaDbIntent(t, clientSession, &CreateGammaPaymentIntentArgs{Plan: model.SolanaPlanYearly})
+		if yearly.Error != nil {
+			t.Fatalf("a Gamma plan was refused while the renewal is being charged: %+v", yearly.Error)
 		}
-		connect.AssertEqual(t, gammaDbCount(t, ctx, `SELECT COUNT(*) FROM gamma_payment_intent WHERE network_id = $1 AND purpose = 'purchase' AND create_time > $2`, networkId, termEnd.Add(-time.Hour)), 0)
-		// a data pack is not Pro, and is sold
-		data := gammaDbIntent(t, clientSession, &CreateGammaPaymentIntentArgs{ItemId: StripeItemData1Tib})
-		if data.Error != nil {
-			t.Fatalf("a data pack was refused beside a renewal being charged: %+v", data.Error)
-		}
+		again := gammaDbIntent(t, clientSession, &CreateGammaPaymentIntentArgs{Plan: model.SolanaPlanYearly})
+		connect.AssertEqual(t, again.IntentId, yearly.IntentId)
+		connect.AssertEqual(t, gammaDbStatus(t, clientSession, yearly).Status, gammaStatusConfirming)
+		f.run()
+		connect.AssertEqual(t, gammaReplaceTestCharges(t, ctx, server.RequireParseId(yearly.IntentId)), 0)
 
 		f.sim.mine()
 		f.run()
 		connect.AssertEqual(t, model.GetGammaPaymentIntent(ctx, renewal.IntentId).CreditedAt != nil, true)
-		// the data pack went out once the renewal's batch was done
-		f.sim.mine()
-		f.run()
-		connect.AssertEqual(t, gammaDbStatus(t, clientSession, data).Status, gammaStatusPaid)
-
-		// the upgrade, once the renewal is paid
-		f.now = f.now.Add(time.Minute)
-		yearly := gammaDbIntent(t, clientSession, &CreateGammaPaymentIntentArgs{Plan: model.SolanaPlanYearly})
-		if yearly.Error != nil {
-			t.Fatalf("the upgrade was refused once the renewal was paid: %+v", yearly.Error)
-		}
-		f.run()
 		references := gammaReplaceTestSubmittedReferences(f)
 		if len(references) != 1 || references[0] != yearly.Reference {
-			t.Fatalf("spent %v; want the upgrade %s", references, yearly.Reference)
+			t.Fatalf("spent %v once the renewal was paid; want the yearly plan %s", references, yearly.Reference)
+		}
+		// a data pack is not Pro, and waits for nothing
+		data := gammaDbIntent(t, clientSession, &CreateGammaPaymentIntentArgs{ItemId: StripeItemData1Tib})
+		if data.Error != nil {
+			t.Fatalf("a data pack was refused beside a plan being charged: %+v", data.Error)
 		}
 		f.sim.mine()
 		f.run()
 		connect.AssertEqual(t, gammaDbStatus(t, clientSession, yearly).Status, gammaStatusPaid)
+		connect.AssertEqual(t, cryptoDbRenewals(t, ctx, networkId, model.SubscriptionMarketGamma).startTime, termEnd.Add(30*24*time.Hour))
+		f.sim.mine()
+		f.run()
+		connect.AssertEqual(t, gammaDbStatus(t, clientSession, data).Status, gammaStatusPaid)
 		connect.AssertEqual(t, f.sim.deposit(hotkey).balance, gammaDeletedTestDepositBalance-2*gammaDeletedTestMonthlyPriceGam-gammaReplaceTestYearlyPriceGam-3_000_000_000)
 	})
 }
 
-// A plan purchase that got past the refusal as the renewal's charge was being
-// recorded (the API and the biller run apart) waits while the renewal is
+// A plan purchase recorded as the renewal's charge was (the API and the biller run
+// apart), so not known to be made beside it, waits while the renewal is
 // charged, and once the renewal is paid it is never charged: the renewal
 // paid for those days.
 func TestGammaPlanPurchaseIsNotChargedOnceARenewalIsPaidAfterIt(t *testing.T) {
@@ -341,8 +338,8 @@ func TestGammaPlanPurchaseReplacesAPendingSeatUpgrade(t *testing.T) {
 
 // Two plans opened together from one deposit, the monthly first: once the
 // deposit can pay both, only the first is charged, the yearly waits while it
-// is, and once it is paid the yearly is never charged. Asking again for the
-// purchase being charged hands it back; another plan is refused meanwhile.
+// is, and once it is paid the yearly is never charged. Asking again for either
+// hands it back.
 func TestGammaSecondPlanPurchaseIsNotChargedBesideTheFirst(t *testing.T) {
 	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -367,9 +364,9 @@ func TestGammaSecondPlanPurchaseIsNotChargedBesideTheFirst(t *testing.T) {
 		again := gammaDbIntent(t, clientSession, &CreateGammaPaymentIntentArgs{Plan: model.SolanaPlanMonthly})
 		connect.AssertEqual(t, again.Error == nil, true)
 		connect.AssertEqual(t, again.IntentId, monthly.IntentId)
-		refused := gammaDbIntent(t, clientSession, &CreateGammaPaymentIntentArgs{Plan: model.SolanaPlanYearly})
-		if refused.Error == nil || refused.Error.Code != PurchaseErrorCodeAlreadySubscribed {
-			t.Fatalf("another plan was handed out while the first is being charged: %+v", refused)
+		again = gammaDbIntent(t, clientSession, &CreateGammaPaymentIntentArgs{Plan: model.SolanaPlanYearly})
+		if again.Error != nil || again.IntentId != yearly.IntentId {
+			t.Fatalf("the other plan asked for again while the first is being charged: %+v (%+v)", again, again.Error)
 		}
 
 		f.now = f.now.Add(time.Minute)

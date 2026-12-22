@@ -46,11 +46,11 @@ var (
 	}, []string{"reason"})
 	snFleetAutoTopUps = prometheus.NewCounter(prometheus.CounterOpts{
 		Namespace: "urnetwork", Subsystem: "sn_fleet_auto", Name: "top_ups_total",
-		Help: "Top-ups queued, at most one per network.",
+		Help: "Top-ups queued: one per network, and up to two more in place of ones that paid nothing.",
 	})
 	snFleetRelaySettled = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "urnetwork", Subsystem: "sn_fleet_auto", Name: "relay_settled_total",
-		Help: "Relayed transactions settled, by kind (bind, revoke, top_up) and status (done, failed).",
+		Help: "Relayed transactions settled, by kind (bind, revoke, top_up, cleanup) and status (done, failed).",
 	}, []string{"kind", "status"})
 	snFleetRelayOpen = prometheus.NewGauge(prometheus.GaugeOpts{
 		Namespace: "urnetwork", Subsystem: "sn_fleet_auto", Name: "relay_open",
@@ -79,7 +79,7 @@ var (
 	}, []string{"reason"})
 	snIncentiveResponseBytes = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "urnetwork", Subsystem: "sn_incentive", Name: "response_bytes_total",
-		Help: "Archive response bytes the incentive reader read, by phase: index (finalized head and SubnetEpochIndex checks), census (one per tempo, bounded at 100 kB). Runtime metadata, fetched once per runtime per process, is not counted.",
+		Help: "Archive response bytes the incentive reader read, by phase: index (finalized head and SubnetEpochIndex checks), census (one per tempo, bounded at 100 kB), hotkeys (the UIDs of the hotkeys authorized for a Top 200 claim, once per tempo). Runtime metadata, fetched once per runtime per process, is not counted.",
 	}, []string{"phase"})
 	snIncentiveAgeSeconds = prometheus.NewGauge(prometheus.GaugeOpts{
 		Namespace: "urnetwork", Subsystem: "sn_incentive", Name: "age_seconds",
@@ -148,7 +148,7 @@ func init() {
 	for _, reason := range stmetagraph.Reasons {
 		snIncentiveReadErrors.WithLabelValues(reason)
 	}
-	for _, phase := range []string{"index", "census"} {
+	for _, phase := range []string{"index", "census", "hotkeys"} {
 		snIncentiveResponseBytes.WithLabelValues(phase)
 	}
 	for _, reason := range model.SnIncentiveStaleReasons {

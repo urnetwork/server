@@ -413,6 +413,7 @@ func createZeroEscrowContractInTx(
 	streamId := bindContractStreamAtInsert(ctx, contractId)
 	var expirationTime time.Time
 	var completedAt *time.Time
+	var extenders *contractExtenderEndpoints
 	server.BatchInTx(ctx, tx, func(batch server.PgBatch) {
 		batch.Queue(
 			zeroEscrowContractInsertSql,
@@ -428,9 +429,10 @@ func createZeroEscrowContractInTx(
 			streamId,
 			contractUsageOriginInsertArg(ctx, sourceNetworkId, destinationNetworkId, companionContractId),
 		).QueryRow(func(row pgx.Row) error { return row.Scan(&expirationTime) })
-		completedAt = queueContractExtenderPublication(batch, contractId, sourceId, destinationId, shardDeadline)
+		extenders, completedAt = queueContractExtenderPublication(batch, contractId, sourceId, destinationId, shardDeadline)
 	})
 	requireContractPublicationDeadline(shardDeadline, completedAt)
+	extenders.insertInTx(ctx, tx, contractId)
 	server.AddTxCommitCount(tx, &contractOpenedCounter, 1)
 	providerWorkRetainReservationInTx(ctx, tx, contractId)
 	contractHoleEventInTx(ctx, tx, contractId, sourceId, destinationId, "create", expirationTime)

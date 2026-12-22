@@ -812,20 +812,121 @@ func getGammaProCoverEnd(ctx context.Context, query server.PgCanQuery, networkId
 // renewal, a seat upgrade) are charged one at a time, and none is charged for
 // days another one paid for (the owner, 2026-11-11). A purchase ignores the
 // network's own gamma windows, so that a plan can be upgraded; these rules
-// keep a purchase and the plan charges around it from both being charged.
+// keep a purchase and the plan charges around it from both being charged. A
+// purchase made while another plan was already being charged is a second one: it
+// waits for that one, and its days come after (the owner, 2026-12-22).
 
-// GetGammaPlanChargeState says, for a gamma plan intent of the network (nil
-// excludeIntentId: one not made yet), whether another of the network's plan
-// intents is being charged: its charge is pending, in a batch or not yet, or
-// spent and not yet credited (a batch can carry it to the chain, so it is in
-// flight); and, with since, whether another was credited at or after since.
-// A plan intent made before another plan was paid is never charged after it:
-// the other one paid for those days.
+// The charge of an intent (tables gamma_payment_intent other and gamma_charge) is
+// being made: pending, in a batch or not yet, or spent and not yet credited.
+const gammaIntentChargingSql = `(
+	other.credited_at IS NULL
+	AND other.voided_at IS NULL
+	AND gamma_charge.state IN ('pending', 'spent')
+)`
+
+// ListChargingGammaPlanIntents are the network's intents of a plan (an item in
+// plans) that are being charged (GetGammaPlanChargeState), oldest first.
+func ListChargingGammaPlanIntents(ctx context.Context, networkId server.Id, plans []string) (intents []*GammaPaymentIntent) {
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`SELECT `+gammaPaymentIntentColumns+`
+			FROM gamma_payment_intent
+			WHERE network_id = $1
+			  AND item = ANY($2)
+			  AND EXISTS (
+				SELECT 1
+				FROM gamma_payment_intent other
+				INNER JOIN gamma_charge ON gamma_charge.intent_id = other.intent_id
+				WHERE other.intent_id = gamma_payment_intent.intent_id
+				  AND `+gammaIntentChargingSql+`
+			  )
+			ORDER BY create_time, intent_id`,
+			networkId,
+			plans,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				intents = append(intents, scanGammaPaymentIntent(result))
+			}
+		})
+	})
+	return
+}
+
+// EndGammaPurchaseWaits gives every purchase whose wait is over its full lifetime:
+// none of the intents it was made beside is being charged now, whether they were
+// paid or failed. From then on it is charged like any other. A gift among them that
+// was not paid is voided: the newer one replaces it, as it does a gift nothing is
+// charging (VoidOpenGammaGiftIntentsInTx). One whose wait ends within margin is left
+// to expire: its status, read at another clock, may say already that nothing was
+// taken for it.
+func EndGammaPurchaseWaits(ctx context.Context, now time.Time, margin time.Duration) (intentIds []server.Id) {
+	const waitOverSql = `
+		after_wait_expires_at IS NOT NULL
+		AND credited_at IS NULL
+		AND voided_at IS NULL
+		AND $1 < expires_at
+		AND NOT EXISTS (
+			SELECT 1
+			FROM gamma_payment_intent other
+			INNER JOIN gamma_charge ON gamma_charge.intent_id = other.intent_id
+			WHERE other.intent_id = ANY(gamma_payment_intent.beside_intent_ids)
+			  AND ` + gammaIntentChargingSql + `
+		)
+	`
+	waited := []*GammaPaymentIntent{}
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`SELECT `+gammaPaymentIntentColumns+` FROM gamma_payment_intent WHERE `+waitOverSql+` ORDER BY create_time, intent_id`,
+			now.Add(margin),
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				waited = append(waited, scanGammaPaymentIntent(result))
+			}
+		})
+	})
+	for _, intent := range waited {
+		ended := false
+		server.Tx(ctx, func(tx server.PgTx) {
+			if intent.Item == GammaGiftItem {
+				lockGammaGiftPurchasesInTx(tx, ctx, intent.NetworkId)
+			}
+			tag := server.RaisePgResult(tx.Exec(
+				ctx,
+				`
+					UPDATE gamma_payment_intent
+					SET expires_at = after_wait_expires_at, after_wait_expires_at = NULL
+					WHERE intent_id = $2 AND `+waitOverSql,
+				now.Add(margin),
+				intent.IntentId,
+			))
+			ended = tag.RowsAffected() == 1
+			if ended && intent.Item == GammaGiftItem {
+				voidGammaGiftsNotInFlightInTx(tx, ctx, intent.NetworkId, intent.BesideIntentIds, now)
+			}
+		}, server.TxReadCommitted)
+		if ended {
+			intentIds = append(intentIds, intent.IntentId)
+		}
+	}
+	return
+}
+
+// GetGammaPlanChargeState says, for a gamma plan intent of the network, whether
+// another of the network's plan intents is being charged: its charge is pending, in
+// a batch or not yet, or spent and not yet credited (a batch can carry it to the
+// chain, so it is in flight); and, with since, whether another was credited at or
+// after since. A plan intent made before another plan was paid is never charged
+// after it: the other one paid for those days. excludeIntentIds are the intent
+// itself, and those it was made beside (WaitBeside), which it does come after.
 func GetGammaPlanChargeState(
 	ctx context.Context,
 	networkId server.Id,
 	plans []string,
-	excludeIntentId *server.Id,
+	excludeIntentIds []server.Id,
 	since *time.Time,
 ) (charging bool, paidSince bool) {
 	server.Db(ctx, func(conn server.PgConn) {
@@ -839,23 +940,21 @@ func GetGammaPlanChargeState(
 						INNER JOIN gamma_charge ON gamma_charge.intent_id = other.intent_id
 						WHERE other.network_id = $1
 						  AND other.item = ANY($2)
-						  AND ($3::uuid IS NULL OR other.intent_id <> $3::uuid)
-						  AND other.credited_at IS NULL
-						  AND other.voided_at IS NULL
-						  AND gamma_charge.state IN ('pending', 'spent')
+						  AND other.intent_id <> ALL(COALESCE($3::uuid[], '{}'))
+						  AND `+gammaIntentChargingSql+`
 					),
 					$4::timestamp IS NOT NULL AND EXISTS (
 						SELECT 1
 						FROM gamma_payment_intent other
 						WHERE other.network_id = $1
 						  AND other.item = ANY($2)
-						  AND ($3::uuid IS NULL OR other.intent_id <> $3::uuid)
+						  AND other.intent_id <> ALL(COALESCE($3::uuid[], '{}'))
 						  AND $4::timestamp <= other.credited_at
 					)
 			`,
 			networkId,
 			plans,
-			excludeIntentId,
+			excludeIntentIds,
 			since,
 		).Scan(&charging, &paidSince))
 	})
@@ -884,6 +983,32 @@ func HasOpenGammaPlanPurchase(ctx context.Context, networkId server.Id, plans []
 			`,
 			networkId,
 			plans,
+			now,
+		).Scan(&open))
+	})
+	return
+}
+
+// HasOpenGammaPurchaseBeside reports whether a purchase the customer made while the
+// intent was being charged is still open. Once that charge has failed, the later
+// purchase goes first.
+func HasOpenGammaPurchaseBeside(ctx context.Context, intent *GammaPaymentIntent, now time.Time) (open bool) {
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(
+			ctx,
+			`
+				SELECT EXISTS (
+					SELECT 1
+					FROM gamma_payment_intent
+					WHERE network_id = $1
+					  AND $2 = ANY(beside_intent_ids)
+					  AND credited_at IS NULL
+					  AND voided_at IS NULL
+					  AND $3 < expires_at
+				)
+			`,
+			intent.NetworkId,
+			intent.IntentId,
 			now,
 		).Scan(&open))
 	})
@@ -1107,6 +1232,46 @@ type GammaPaymentIntent struct {
 	// a purchase for the account holds its purchase's reuse slot while it is
 	// open (purchase_reuse_schema.go): written on insert, never read back
 	Reusable bool
+	// a purchase made while others of the account were being charged: those
+	// (WaitBeside)
+	BesideIntentIds []server.Id
+	// set while it waits for them: the lifetime it gets once their charges are
+	// done. ExpiresAt is then the end of the wait
+	AfterWaitExpiresAt *time.Time
+}
+
+// WaitBeside makes a new purchase wait for the intents, which are being charged now:
+// it is charged right after them, and never when they take longer than limit. None
+// makes it wait for nothing.
+func (self *GammaPaymentIntent) WaitBeside(intentIds []server.Id, limit time.Duration) {
+	if self.AfterWaitExpiresAt != nil {
+		self.ExpiresAt = *self.AfterWaitExpiresAt
+	}
+	self.BesideIntentIds = intentIds
+	self.AfterWaitExpiresAt = nil
+	if len(intentIds) == 0 {
+		return
+	}
+	expiresAt := self.ExpiresAt
+	self.AfterWaitExpiresAt = &expiresAt
+	if waitEnd := self.CreateTime.Add(limit); waitEnd.Before(expiresAt) {
+		self.ExpiresAt = waitEnd
+	}
+}
+
+// Waiting reports whether the purchase waits for others that are being charged, or
+// expired waiting for them.
+func (self *GammaPaymentIntent) Waiting() bool {
+	return self.AfterWaitExpiresAt != nil
+}
+
+// PayableUntil is until when the purchase can be paid: while it waits, with the
+// lifetime it gets after; once its wait took too long, when that was.
+func (self *GammaPaymentIntent) PayableUntil(now time.Time) time.Time {
+	if self.AfterWaitExpiresAt != nil && now.Before(self.ExpiresAt) {
+		return *self.AfterWaitExpiresAt
+	}
+	return self.ExpiresAt
 }
 
 // AmountGamma is the price in gamma units: one gamma is one dollar.
@@ -1135,7 +1300,7 @@ const gammaPaymentIntentColumns = `
 	offer_applied, price_usd_nano_cents, regular_price_usd_nano_cents,
 	price_tier_evidence::text, email, term_start_time, create_time,
 	expires_at, credited_at, balance_id, balance_code_id,
-	credit_failure_count, voided_at
+	credit_failure_count, voided_at, beside_intent_ids, after_wait_expires_at
 `
 
 func scanGammaPaymentIntent(result pgx.Rows) *GammaPaymentIntent {
@@ -1166,6 +1331,8 @@ func scanGammaPaymentIntent(result pgx.Rows) *GammaPaymentIntent {
 		&intent.BalanceCodeId,
 		&intent.CreditFailureCount,
 		&intent.VoidedAt,
+		&intent.BesideIntentIds,
+		&intent.AfterWaitExpiresAt,
 	))
 	if tier != nil {
 		intent.Tier = *tier
@@ -1205,9 +1372,9 @@ func CreateGammaPaymentIntentInTx(tx server.PgTx, ctx context.Context, intent *G
 				period_key, reference, delivery, item, tier, offer_applied,
 				price_usd_nano_cents, regular_price_usd_nano_cents, email,
 				term_start_time, create_time, expires_at, price_tier_evidence,
-				reusable
+				reusable, beside_intent_ids, after_wait_expires_at
 			)
-			SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, $19
+			SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18::jsonb, $19, $20::uuid[], $21
 			WHERE EXISTS (SELECT 1 FROM network WHERE network.network_id = $3)
 			ON CONFLICT DO NOTHING
 		`,
@@ -1230,6 +1397,8 @@ func CreateGammaPaymentIntentInTx(tx server.PgTx, ctx context.Context, intent *G
 		intent.ExpiresAt,
 		nullIfEmptyString(intent.PriceTierEvidenceJson),
 		nullIfFalse(intent.Reusable),
+		intent.BesideIntentIds,
+		intent.AfterWaitExpiresAt,
 	))
 	if tag.RowsAffected() != 1 {
 		return false
@@ -1480,7 +1649,8 @@ func GammaPaymentIntentHoldsStatusToken(ctx context.Context, intentId server.Id,
 
 // ListChargeableGammaPaymentIntents are the open intents with no charge yet
 // whose network still exists, oldest first: what the biller may charge next.
-// An automatic intent whose switch the account turned off is not among them.
+// Neither an automatic intent whose switch the account turned off nor a purchase
+// that waits for another (WaitBeside) is among them.
 func ListChargeableGammaPaymentIntents(ctx context.Context, now time.Time, limit int) (intents []*GammaPaymentIntent) {
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
@@ -1488,6 +1658,7 @@ func ListChargeableGammaPaymentIntents(ctx context.Context, now time.Time, limit
 			`SELECT `+gammaPaymentIntentColumns+`
 			FROM gamma_payment_intent
 			WHERE credited_at IS NULL AND voided_at IS NULL AND $1 < expires_at
+			  AND after_wait_expires_at IS NULL
 			  AND NOT EXISTS (
 				SELECT 1 FROM gamma_charge WHERE gamma_charge.intent_id = gamma_payment_intent.intent_id
 			  )
@@ -1664,7 +1835,8 @@ func scanGammaCharge(result pgx.Rows) *GammaCharge {
 
 // CreateGammaCharge records an intent's charge, with the intent's own
 // reference, before anything is signed. created = false when the intent
-// already has its charge, is no longer open, or its network no longer exists.
+// already has its charge, is no longer open or waits for another purchase, or its
+// network no longer exists.
 func CreateGammaCharge(ctx context.Context, intent *GammaPaymentIntent, now time.Time) (created bool) {
 	server.Tx(ctx, func(tx server.PgTx) {
 		// the intent is share-locked, so a void (VoidOpenGammaGiftIntentsInTx,
@@ -1680,6 +1852,7 @@ func CreateGammaCharge(ctx context.Context, intent *GammaPaymentIntent, now time
 				SELECT reference, intent_id, hotkey, price_usd_nano_cents, 'pending', $2
 				FROM gamma_payment_intent
 				WHERE intent_id = $1 AND credited_at IS NULL AND voided_at IS NULL AND $2 < expires_at
+				  AND after_wait_expires_at IS NULL
 				  AND `+gammaNetworkLiveSql("gamma_payment_intent")+`
 				FOR SHARE OF gamma_payment_intent
 				ON CONFLICT DO NOTHING

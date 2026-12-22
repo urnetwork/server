@@ -73,8 +73,9 @@ type extenderAddressCacheSnapshot struct {
 	// extender active, and a deletion does until its cleanup runs
 	// (network_extender_account_deletion.go). Unlike above, a /64 of several
 	// extenders is here: a rate limit needs only that the address is an
-	// extender's, not whose
-	knownPrefixes map[netip.Prefix]bool
+	// extender's. Each with the network that runs the extender, the one of the
+	// lowest id where several share the address
+	knownPrefixes map[netip.Prefix]server.Id
 	loadTime      time.Time
 }
 
@@ -199,7 +200,7 @@ func (self *extenderAddressCacheState) current(generation *extenderAddressCacheG
 func (self *extenderAddressCacheState) publish(
 	generation *extenderAddressCacheGeneration,
 	addrExtenderIds map[netip.Addr]server.Id,
-	knownPrefixes map[netip.Prefix]bool,
+	knownPrefixes map[netip.Prefix]server.Id,
 ) bool {
 	self.publishLock.Lock()
 	defer self.publishLock.Unlock()
@@ -261,7 +262,8 @@ func KnownExtenderAddress(ip netip.Addr) bool {
 	if extenderAddressCacheStaleAfter <= time.Since(snapshot.loadTime) {
 		snapshot = activeExtenderAddressCacheSnapshot()
 	}
-	return snapshot.knownExtender(ip, server.NowUtc())
+	_, known := snapshot.knownExtender(ip, server.NowUtc())
+	return known
 }
 
 // KnownExtenderAddressLoaded is KnownExtenderAddress for a caller that may wait
@@ -269,14 +271,23 @@ func KnownExtenderAddress(ip netip.Addr) bool {
 // so would never load the directory otherwise. False while another caller holds
 // that load.
 func KnownExtenderAddressLoaded(ip netip.Addr) bool {
+	_, known := knownExtenderOwnerLoaded(ip)
+	return known
+}
+
+// The network that runs the known extender at ip, and whether there is one
+// (KnownExtenderAddressLoaded). For a limit on what one owner's extenders do
+// together.
+func knownExtenderOwnerLoaded(ip netip.Addr) (ownerNetworkId server.Id, known bool) {
 	return activeExtenderAddressCacheSnapshot().knownExtender(ip, server.NowUtc())
 }
 
-func (self *extenderAddressCacheSnapshot) knownExtender(ip netip.Addr, now time.Time) bool {
+func (self *extenderAddressCacheSnapshot) knownExtender(ip netip.Addr, now time.Time) (ownerNetworkId server.Id, known bool) {
 	if self == nil || !ip.IsValid() || knownExtenderSnapshotMaxAge < now.Sub(self.loadTime) {
-		return false
+		return
 	}
-	return self.knownPrefixes[knownExtenderPrefix(ip)]
+	ownerNetworkId, known = self.knownPrefixes[knownExtenderPrefix(ip)]
+	return
 }
 
 // The cached address set, loading it on first use and starting one background
@@ -323,7 +334,7 @@ func loadExtenderAddressCache(
 	ctx := generation.ctx
 
 	addrExtenderIds := map[netip.Addr]server.Id{}
-	knownPrefixes := map[netip.Prefix]bool{}
+	knownPrefixes := map[netip.Prefix]server.Id{}
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
@@ -331,6 +342,7 @@ func loadExtenderAddressCache(
 			SELECT
 				network_extender_address.ip,
 				network_extender_address.extender_id,
+				network_extender.network_id,
 				$1 <= GREATEST(network_extender_address.activate_time, network_extender_address.last_probe_success_time) AND
 				network_extender.revoke_time IS NULL AND
 				network.network_id IS NOT NULL AND
@@ -351,11 +363,15 @@ func loadExtenderAddressCache(
 			for result.Next() {
 				var ip netip.Addr
 				var extenderId server.Id
+				var networkId server.Id
 				var known bool
-				server.Raise(result.Scan(&ip, &extenderId, &known))
+				server.Raise(result.Scan(&ip, &extenderId, &networkId, &known))
 				addrExtenderIds[ip.Unmap()] = extenderId
 				if known {
-					knownPrefixes[knownExtenderPrefix(ip)] = true
+					prefix := knownExtenderPrefix(ip)
+					if ownerNetworkId, found := knownPrefixes[prefix]; !found || networkId.Less(ownerNetworkId) {
+						knownPrefixes[prefix] = networkId
+					}
 				}
 			}
 		})
@@ -378,14 +394,24 @@ func Testing_RefreshExtenderAddressCache() {
 }
 
 // Testing_SetKnownExtenderAddresses publishes a snapshot, loaded now, in which
-// ips alone are known extenders' (KnownExtenderAddress) and none has an
-// extender id, without a database, until the returned restore is called. No
-// load runs meanwhile, however late the test's clock says it is.
+// ips alone are known extenders' (KnownExtenderAddress), each of an owner of its
+// own, and none has an extender id, without a database, until the returned
+// restore is called. No load runs meanwhile, however late the test's clock says
+// it is.
 func Testing_SetKnownExtenderAddresses(ips ...netip.Addr) (restore func()) {
-	state := currentExtenderAddressCache
-	knownPrefixes := map[netip.Prefix]bool{}
+	ownerNetworkIds := map[netip.Addr]server.Id{}
 	for _, ip := range ips {
-		knownPrefixes[knownExtenderPrefix(ip)] = true
+		ownerNetworkIds[ip] = server.NewId()
+	}
+	return testing_setKnownExtenderOwners(ownerNetworkIds)
+}
+
+// Testing_SetKnownExtenderAddresses with the network that runs each extender.
+func testing_setKnownExtenderOwners(ownerNetworkIds map[netip.Addr]server.Id) (restore func()) {
+	state := currentExtenderAddressCache
+	knownPrefixes := map[netip.Prefix]server.Id{}
+	for ip, ownerNetworkId := range ownerNetworkIds {
+		knownPrefixes[knownExtenderPrefix(ip)] = ownerNetworkId
 	}
 	generation, claimed := state.startLoad()
 	previous := state.snapshot.Swap(&extenderAddressCacheSnapshot{

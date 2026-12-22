@@ -351,6 +351,10 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/admin/reengagement/results", handlers.AdminReengagementResults),
 		router.NewRoute("POST", "/subscription/stripe/payment-sheet", handlers.StripePaymentSheet),
 		router.NewRoute("GET", "/subscription/stripe/prices", handlers.StripePrices),
+		// the monthly card plan changes to yearly: the exact amount, then the
+		// charge
+		router.NewRoute("POST", "/subscription/stripe/plan-change/preview", handlers.StripePlanChangePreview),
+		router.NewRoute("POST", "/subscription/stripe/plan-change", handlers.StripePlanChange),
 		// the "Manage subscription" screen: every store billing the network with
 		// its paid-through date and auto-renew state; cancel/resume act on
 		// Stripe, the other stores are cancelled on the store itself

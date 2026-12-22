@@ -206,10 +206,18 @@ type SubscriptionBalanceResult struct {
 	 * or seedphrase sign-in): a legacy guest network. Read from the live auth
 	 * tables on every call, so it is right after a token refresh (which signs
 	 * every jwt without the guest_mode claim) and turns false the moment a
-	 * login method is added with AddAuth. A client must not sell a plan to a
-	 * guest network, because nothing can sign back in to it.
+	 * login method is added with AddAuth.
 	 */
 	Guest bool `json:"guest"`
+	// GuestCanPay - with Guest: every purchase takes a guest's payment, and the
+	// client asks for a sign-in after it (purchase_guest.go). A server without
+	// this field still refuses it.
+	GuestCanPay bool `json:"guest_can_pay,omitempty"`
+	// PaidWithoutSignIn - the network has something paid, and nothing that signs
+	// back in to it: no wallet, seedphrase, SSO or confirmed email or phone. The
+	// client asks for a sign-in right after the payment and at every start, until
+	// this is gone. An added email or phone counts once its code was entered.
+	PaidWithoutSignIn bool `json:"paid_without_sign_in,omitempty"`
 
 	// ----- the onboarding plan fields (onboarding_controller.go DecoratePlan) -----
 	// PriceTier is the caller's regional price tier (display estimate unless the
@@ -252,6 +260,21 @@ type SubscriptionBalanceResult struct {
 	// (crypto_other_plan.go). Omitted when there is nothing to say, and never
 	// there before the credit.
 	CryptoOtherPlan *CryptoOtherPlan `json:"crypto_other_plan,omitempty"`
+	// CardOtherPlan is the same for a card plan: another plan that renewed when
+	// its first payment was credited.
+	CardOtherPlan *CryptoOtherPlan `json:"card_other_plan,omitempty"`
+	// GammaOtherPlan is the same for a plan paid with gamma.
+	GammaOtherPlan *CryptoOtherPlan `json:"gamma_other_plan,omitempty"`
+	// PaidTimeEnd is when a plan bought now by card, with a coin or with gamma
+	// starts, while Pro already paid for pushes it back; absent otherwise. A free
+	// trial, a free grant and a grace push nothing back.
+	PaidTimeEnd *time.Time `json:"paid_time_end,omitempty"`
+	// StoreOverlapAdded - an App Store or Google Play plan starts when it is
+	// bought, and the days of it that were paid for already are added after
+	// everything the network has paid for (model/store_overlap_model.go). Set by
+	// every server that does this, for every network, so an app can offer the
+	// store's plan beside running Pro.
+	StoreOverlapAdded bool `json:"store_overlap_added"`
 
 	// ----- failed renewals (subscription_stripe_dunning.go) -----
 	// PaymentPastDue is set while a store retries a payment that did not go
@@ -334,6 +357,8 @@ func SubscriptionBalance(session *session.ClientSession) (*SubscriptionBalanceRe
 		})
 	}
 
+	guest := isGuestNetwork(session, model.HasAnyAuthMethod)
+
 	return &SubscriptionBalanceResult{
 		PlanLabel:              model.PlanLabel(isPro, founder),
 		Founder:                founder,
@@ -344,7 +369,10 @@ func SubscriptionBalance(session *session.ClientSession) (*SubscriptionBalanceRe
 		Subscriptions:          subscriptions,
 		ActiveTransferBalances: transferBalanceSummary.ActiveTransferBalances,
 		UpdateTime:             server.NowUtc(),
-		Guest:                  isGuestNetwork(session, model.HasAnyAuthMethod),
+		StoreOverlapAdded:      true,
+		Guest:                  guest,
+		GuestCanPay:            guest,
+		PaidWithoutSignIn:      paidWithoutSignIn(session, markets, transferBalanceSummary.ActiveTransferBalances),
 		PaymentPastDue:         paymentPastDueForNetwork(session.Ctx, session.ByJwt.NetworkId, stripeDunningNow(), stripeDunningSettingsFunc()),
 	}, nil
 }
@@ -392,8 +420,6 @@ func isGuestNetwork(
 // the code and fall back to `Message`, which every refusal still carries, so a
 // client older than a code reads the refusal as before.
 const (
-	// the network has no login method; add one (AddAuth) before buying
-	PurchaseErrorCodeGuestSignInRequired = "guest_sign_in_required"
 	// the network already has an active Pro subscription; nothing was charged
 	PurchaseErrorCodeAlreadySubscribed = "already_subscribed"
 	// the plan cannot be sold now: no price or product is configured for it
@@ -459,34 +485,9 @@ const (
 	PurchaseErrorCodeSandboxPurchase = "sandbox_purchase"
 )
 
-const purchaseGuestSignInRequiredMessage = "Add a sign-in to your account before buying a plan."
-
 // The message of a payment that could not be started. The cause is logged, not
 // sent: it can carry Stripe's or the database's own words.
 const purchaseStartFailedMessage = "Could not start the payment. Please try again."
-
-// The auth-method lookup, model.HasAnyAuthMethod. Replaceable only by hermetic
-// tests, which answer the lookup without a database. Production never mutates
-// it.
-var purchaseHasAnyAuthMethod = model.HasAnyAuthMethod
-
-// Reports whether the session's network must not start a checkout or a
-// payment intent: a legacy guest network has no login method, so nothing could
-// sign back in to the plan it bought. Current apps convert a guest in place
-// before checkout; this covers the builds from before that.
-//
-// Only the server-created checkouts and intents call this. A store-verified
-// purchase (verify-play-purchase, verify-apple-transaction) and every webhook
-// still credit a guest network: the store has already taken the money.
-func refuseGuestPurchase(session *session.ClientSession) bool {
-	if !isGuestNetwork(session, purchaseHasAnyAuthMethod) {
-		return false
-	}
-	if glog.V(1) {
-		glog.Infof("[sub]refused a purchase for guest network %s\n", session.ByJwt.NetworkId)
-	}
-	return true
-}
 
 type CoinbaseWebhookArgs struct {
 	Event *CoinbaseEvent `json:"event"`
@@ -1323,7 +1324,7 @@ func playWebhook(
 				}
 				networkId = boundNetworkId
 			}
-			cryptoOtherPlanRenewalChanged(clientSession.Ctx, networkId, model.SubscriptionMarketGoogle, playSubscriptionRenews(sub))
+			otherPlanRenewalChanged(clientSession.Ctx, networkId, model.SubscriptionMarketGoogle, "", playSubscriptionRenews(sub))
 
 			minExpiryTime := sub.LineItems[0].RequireExpiryTime()
 			for _, item := range sub.LineItems[1:] {
@@ -1933,8 +1934,10 @@ func playCreditWindowInTx(
 	// this one is added: for the credit, and for the sales notice
 	testPurchase := sub.testPurchase()
 	credit := playCreditNew
+	var earlierExpiries []time.Time
 	if !testPurchase {
-		earlierExpiries, err := playEarlierCreditExpiriesInTx(
+		var err error
+		earlierExpiries, err = playEarlierCreditExpiriesInTx(
 			tx,
 			clientSession.Ctx,
 			playSubscriptionRenewal.NetworkId,
@@ -2000,6 +2003,15 @@ func playCreditWindowInTx(
 		}
 		if err := model.AddSubscriptionRenewalInTx(tx, clientSession.Ctx, renewal); err != nil {
 			return playWindowCovered, false, err
+		}
+		if !testPurchase && credit != playCreditTrial {
+			// the days of the charged period that were paid for already in another
+			// way are added after them (model/store_overlap_model.go)
+			periodStartTime := startTime
+			if 0 < len(earlierExpiries) {
+				periodStartTime = server.MaxTime(startTime, earlierExpiries[len(earlierExpiries)-1])
+			}
+			model.GiveBackStoreOverlapInTx(tx, clientSession.Ctx, renewal.NetworkId, model.SubscriptionMarketGoogle, periodStartTime, paidEndTime, server.NowUtc())
 		}
 		// the regional price tier and the welcome offer, from the
 		// store's region code and offer tag
@@ -3946,14 +3958,6 @@ func CreateSolanaPaymentIntent(
 	intent *SolanaPaymentIntentArgs,
 	clientSession *session.ClientSession,
 ) (*SolanaPaymentIntentResult, error) {
-	if refuseGuestPurchase(clientSession) {
-		return &SolanaPaymentIntentResult{
-			Error: &SolanaPaymentIntentError{
-				Code:    PurchaseErrorCodeGuestSignInRequired,
-				Message: purchaseGuestSignInRequiredMessage,
-			},
-		}, nil
-	}
 	// the per-network budget shared with POST /pay/crypto/intent (decision
 	// 13: this endpoint had no limit)
 	if !allowNetworkIntent(clientSession.ByJwt.NetworkId) {

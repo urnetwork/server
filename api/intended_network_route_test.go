@@ -30,6 +30,8 @@ var intendedNetworkReportedRoutes = []string{
 	"POST /subscription/stripe/payment-sheet",
 	"POST /stripe/payment-intent",
 	"POST /subscription/cancel",
+	"POST /subscription/stripe/plan-change",
+	"POST /subscription/stripe/plan-change/preview",
 	"POST /subscription/resume",
 	"POST /stripe/customer-portal",
 	// USDC/Solana payment intents, balance codes, store and x402 purchases
