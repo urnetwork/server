@@ -773,9 +773,17 @@ func runPar15Scheduled(t *testing.T) {
 			t.Fatal(err)
 		}
 		world.provider.Script(directFixtureTurn())
-		lines, closeView := watchUserBotFileEvents(ctx, dana.view)
-		defer closeView()
-		shown := &parDeskEvents{ctx: ctx, lines: keepParDeskLines(ctx, lines)}
+		shown, names := &parDeskEvents{ctx: ctx, lines: &parDeskLines{changed: make(chan struct{}, 1)}}, &par15Names{}
+		// the desktop app shows an agent's events once it opened the agent, and here a schedule opens them
+		defer dana.harness.Subscribe(func(event *sidecar.HarnessEvent) {
+			names.see(dana.harness, event.Agent)
+			line, err := json.Marshal(event)
+			if err != nil {
+				t.Errorf("write a %s event: %v", event.Type, err)
+				return
+			}
+			shown.lines.add(string(line))
+		})()
 		scheduleId := dana.schedule(t, ctx)
 		outside.publish(t, ctx, world, dana, 2, par15Search)
 
@@ -795,7 +803,7 @@ func runPar15Scheduled(t *testing.T) {
 		parDeskAwait(t, ctx, "the lead's turn after the first dates", changes.Reached())
 		outside.publish(t, ctx, world, dana, 3, par15Search, directFixtureDisclosure)
 		changes.Release()
-		stops, seen := par15Stops(t, shown, dana.harness, 3)
+		stops, seen := par15Stops(t, shown, names, 3)
 		if want := []string{par15Helper + " " + sidecar.HarnessStopEnded, par15Helper + " " + sidecar.HarnessStopDisclosureRequired, par15Lead + " " + sidecar.HarnessStopEnded}; !slices.Equal(stops.reasons, want) {
 			t.Fatalf("the run's agents stopped as %v, want %v", stops.reasons, want)
 		}
@@ -895,23 +903,46 @@ type par15StopList struct {
 	messages []string
 }
 
+// The names of a run's agents, kept past their closing.
+type par15Names struct {
+	stateLock sync.Mutex
+	names     map[string]string
+}
+
+// Learns the names of the agents open now, if id is not known yet.
+func (self *par15Names) see(harness *sidecar.Harness, id string) {
+	if id == "" || self.of(id) != "" {
+		return
+	}
+	agents := harness.Agents()
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.names == nil {
+		self.names = map[string]string{}
+	}
+	for _, agent := range agents {
+		self.names[agent.Id().String()] = agent.Name()
+	}
+}
+
+func (self *par15Names) of(id string) string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.names[id]
+}
+
 // Reads the run's events until its agents have stopped count times.
-func par15Stops(t testing.TB, shown *parDeskEvents, harness *sidecar.Harness, count int) (*par15StopList, []*sidecar.HarnessEvent) {
+func par15Stops(t testing.TB, shown *parDeskEvents, names *par15Names, count int) (*par15StopList, []*sidecar.HarnessEvent) {
 	t.Helper()
-	stops, names := &par15StopList{}, map[string]string{}
+	stops := &par15StopList{}
 	shown.until(t, fmt.Sprintf("the scheduled run's %d stops", count), func(event *sidecar.HarnessEvent) bool {
-		if event.Agent != "" && names[event.Agent] == "" {
-			for _, agent := range harness.Agents() {
-				names[agent.Id().String()] = agent.Name()
-			}
-		}
 		if event.Type != sidecar.HarnessEventAgentSettled {
 			return false
 		}
 		var reason, message string
 		event.Decode("stopReason", &reason)
 		event.Decode("errorMessage", &message)
-		stops.reasons = append(stops.reasons, names[event.Agent]+" "+reason)
+		stops.reasons = append(stops.reasons, names.of(event.Agent)+" "+reason)
 		stops.messages = append(stops.messages, message)
 		return len(stops.reasons) == count
 	})
