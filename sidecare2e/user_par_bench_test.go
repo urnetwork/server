@@ -524,6 +524,13 @@ func newPar16Host(t testing.TB, ctx context.Context, style par16Style, profile h
 // The same with the container its enclave agents work in.
 func newPar16HostIn(t testing.TB, ctx context.Context, style par16Style, profile harnessbench.Profile, container sidecar.HarnessContainer, on, off *sidecar.InferManifestModel) *par16Host {
 	t.Helper()
+	return newPar16HostWith(t, ctx, style, profile, container, nil, on, off)
+}
+
+// The same with what configure changes of the Harness's arguments before it is built, where it isn't nil.
+func newPar16HostWith(t testing.TB, ctx context.Context, style par16Style, profile harnessbench.Profile, container sidecar.HarnessContainer,
+	configure func(host *par16Host, args *sidecar.HarnessArgs), on, off *sidecar.InferManifestModel) *par16Host {
+	t.Helper()
 	clock := sidecar.RealClock{}
 	host := &par16Host{t: t, style: style, profile: profile, parent: t.TempDir(), events: make(chan *sidecar.HarnessEvent, 4096), running: map[string]time.Time{}}
 	host.person = &par16Person{host: host, callbacks: map[int]sidecar.ApprovalUpdateFunction{}, statuses: map[sidecar.Id]*sidecar.ApprovalStatus{}, runs: map[sidecar.Id]sidecar.Id{}}
@@ -611,12 +618,13 @@ func newPar16HostIn(t testing.TB, ctx context.Context, style par16Style, profile
 	if err != nil {
 		t.Fatal(err)
 	}
+	var args *sidecar.HarnessArgs
 	sources := sidecar.NewSessionHarnessSources(&sidecar.SessionHarnessSourcesArgs{Journal: journal, Writer: host.writer.Writer(), Redactor: redactor, Runs: runs,
-		Version: "bench", Clock: clock, Catalog: router.Catalog})
+		Version: "bench", Clock: clock, Catalog: func(ctx context.Context) (*sidecar.InferCatalog, error) { return args.Router.Catalog(ctx) }})
 	// a weak agent starts with the small typed set, which holds what the bench's tasks ask for
 	harnessSettings := sidecar.DefaultHarnessSettings()
 	harnessSettings.SmallToolNames = append(harnessSettings.SmallToolNames, par16SendTool, par16BuildTool, sidecar.HarnessToolAgentWait)
-	args := &sidecar.HarnessArgs{
+	args = &sidecar.HarnessArgs{
 		Settings: harnessSettings, Router: router, Journal: sources.Journal, Runs: runs, Skill: par16Skill{}, Clock: clock,
 		Gate: host.person, Approvals: host.person, WorkspaceParent: host.parent,
 		Tools: sidecar.HarnessToolSpecsForTest(
@@ -636,6 +644,9 @@ func newPar16HostIn(t testing.TB, ctx context.Context, style par16Style, profile
 	}
 	if profile == harnessbench.ProfileEnclave {
 		args.Container = container
+	}
+	if configure != nil {
+		configure(host, args)
 	}
 	if host.harness, err = sidecar.NewHarness(args); err != nil {
 		t.Fatal(err)
