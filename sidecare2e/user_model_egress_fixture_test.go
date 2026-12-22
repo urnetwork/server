@@ -79,7 +79,7 @@ func (self *userPlanWorld) providersIn(country string) []*userPlanExit {
 // Dana reads what the paid provider receives and accepts it at her terminal.
 func acknowledgeUserModel9(t testing.TB, ctx context.Context, terminal *userGatewayCli) {
 	t.Helper()
-	transcript, err := terminal.converse(t, ctx, []userPlanStep{{
+	transcript, err := terminal.planConverse(t, ctx, []userPlanStep{{
 		prompt: fmt.Sprintf("type %q to acknowledge it", sidecar.HarnessDisclosureAcknowledgment), answer: sidecar.HarnessDisclosureAcknowledgment,
 	}}, "disclosures", "ack", directFixtureDisclosure)
 	if err != nil {
@@ -107,7 +107,7 @@ func setUserModel9AtTerminal(t testing.TB, ctx context.Context, terminal *userGa
 		args = append(args, "--provider="+provider)
 	}
 	preview := fmt.Sprintf("egress %s: %s -> %s", provider, from, choice)
-	transcript, err := terminal.converse(t, ctx, []userPlanStep{{prompt: "set the models key?", answer: "y", act: func(shown string) {
+	transcript, err := terminal.planConverse(t, ctx, []userPlanStep{{prompt: "set the models key?", answer: "y", act: func(shown string) {
 		if !strings.Contains(shown, preview) {
 			t.Errorf("the terminal asked without showing %q:\n%s", preview, shown)
 		}

@@ -538,7 +538,7 @@ type userPlanStep struct {
 }
 
 // Runs ur at a terminal and takes each step in turn. The transcript is what the person saw.
-func (self *userGatewayCli) converse(t testing.TB, ctx context.Context, steps []userPlanStep, args ...string) (string, error) {
+func (self *userGatewayCli) planConverse(t testing.TB, ctx context.Context, steps []userPlanStep, args ...string) (string, error) {
 	t.Helper()
 	cmd := self.command(ctx, self.executable, args...)
 	terminal, err := pty.Start(cmd)
@@ -595,7 +595,7 @@ func (self *userGatewayCli) converse(t testing.TB, ctx context.Context, steps []
 }
 
 // Runs ur with no terminal and answers what it printed.
-func (self *userGatewayCli) run(t testing.TB, ctx context.Context, args ...string) string {
+func (self *userGatewayCli) planRun(t testing.TB, ctx context.Context, args ...string) string {
 	t.Helper()
 	output, err := runUserCliWithoutTty(self.command(ctx, self.executable, args...))
 	if err != nil {
@@ -620,10 +620,10 @@ func userPlanShown(t testing.TB, pattern *regexp.Regexp, shown string) string {
 }
 
 // The person's logins as ur plan ls lists them.
-func (self *userGatewayCli) plans(t testing.TB, ctx context.Context) []*sidecar.PlanView {
+func (self *userGatewayCli) planList(t testing.TB, ctx context.Context) []*sidecar.PlanView {
 	t.Helper()
 	views := []*sidecar.PlanView{}
-	output := self.run(t, ctx, "plan", "ls", "--json")
+	output := self.planRun(t, ctx, "plan", "ls", "--json")
 	if err := json.Unmarshal([]byte(output), &views); err != nil {
 		t.Fatalf("ur plan ls: %v\n%s", err, output)
 	}
