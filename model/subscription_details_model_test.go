@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
+
 	"github.com/urnetwork/server"
 )
 
@@ -63,5 +65,16 @@ func TestGetLastSubscriptionRenewal(t *testing.T) {
 		if last := GetLastSubscriptionRenewal(ctx, networkId, SubscriptionTypeSupporter, SubscriptionMarketGoogle); last != nil {
 			t.Fatalf("google never billed the network: %+v", last)
 		}
+
+		// a card plan that waits for the App Store's days to end is open, not active
+		renewal(SubscriptionMarketStripe, 20, 50, "in_waiting")
+		handles := func(renewals []*ActiveSubscriptionRenewal) (handles []string) {
+			for _, renewal := range renewals {
+				handles = append(handles, renewal.TransactionId)
+			}
+			return
+		}
+		connect.AssertEqual(t, handles(GetActiveSubscriptionRenewals(ctx, networkId, SubscriptionTypeSupporter)), []string{"2000000555"})
+		connect.AssertEqual(t, handles(GetOpenSubscriptionRenewals(ctx, networkId, SubscriptionTypeSupporter, now)), []string{"2000000555", "in_waiting"})
 	})
 }

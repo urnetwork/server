@@ -577,6 +577,16 @@ func testConnect(
 
 	clientSettingsA := connect.DefaultClientSettings()
 	hermeticWebRtc(clientSettingsA)
+	// Under Required a client sends its identity proof again, at widening
+	// gaps, until its establishment window (TlsTimeout) ends. A send sequence
+	// that idles out inside a gap makes the next proof open a new sequence,
+	// which starts a handshake and a proof window of its own, so the control
+	// messages of a slow run never settle. Production's idle timeouts are
+	// longer than the window, so Required idles past it here too.
+	sendSequenceIdleTimeout := sequenceIdleTimeout
+	if config.enableEncryption && !config.allowFallback {
+		sendSequenceIdleTimeout = max(sequenceIdleTimeout, clientSettingsA.EncryptionSettings.TlsTimeout)
+	}
 	clientSettingsA.SendBufferSettings.SequenceBufferSize = 0
 	clientSettingsA.SendBufferSettings.AckBufferSize = 0
 	clientSettingsA.SendBufferSettings.AckTimeout = sequenceStateTimeout
@@ -596,7 +606,7 @@ func testConnect(
 	// set this low enough to test new contracts in the transfer
 	clientSettingsA.SendBufferSettings.ContractFillFraction = standardContractFillFraction
 	clientSettingsA.ContractManagerSettings.StandardContractTransferByteCount = standardContractTransferByteCount
-	clientSettingsA.SendBufferSettings.IdleTimeout = sequenceIdleTimeout
+	clientSettingsA.SendBufferSettings.IdleTimeout = sendSequenceIdleTimeout
 	clientSettingsA.ReceiveBufferSettings.IdleTimeout = sequenceStateTimeout
 	clientSettingsA.ForwardBufferSettings.IdleTimeout = sequenceIdleTimeout
 	clientSettingsA.ControlPingTimeout = 30 * time.Second
@@ -657,7 +667,7 @@ func testConnect(
 	// set this low enough to test new contracts in the transfer
 	clientSettingsB.SendBufferSettings.ContractFillFraction = standardContractFillFraction
 	clientSettingsB.ContractManagerSettings.StandardContractTransferByteCount = standardContractTransferByteCount
-	clientSettingsB.SendBufferSettings.IdleTimeout = sequenceIdleTimeout
+	clientSettingsB.SendBufferSettings.IdleTimeout = sendSequenceIdleTimeout
 	clientSettingsB.ReceiveBufferSettings.IdleTimeout = sequenceStateTimeout
 	clientSettingsB.ForwardBufferSettings.IdleTimeout = sequenceIdleTimeout
 	clientSettingsB.ControlPingTimeout = 30 * time.Second

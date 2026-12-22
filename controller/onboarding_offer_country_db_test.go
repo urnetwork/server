@@ -32,6 +32,7 @@ var welcomeOfferInAppSurfaces = []string{
 	model.OnboardingOfferSurfaceFinalScreen,
 	model.OnboardingOfferSurfaceAccount,
 	model.OnboardingOfferSurfaceOutOfData,
+	model.OnboardingOfferSurfaceExtension,
 }
 
 // Gives the network the sign-up row an app sign-up from `country` keeps: the

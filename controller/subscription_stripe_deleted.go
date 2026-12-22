@@ -156,7 +156,7 @@ func stripeEndDeletedSubscriptionUnpaidWindows(object json.RawMessage, clientSes
 	}
 
 	reason := stripeSubscriptionDeletedReasonPeriod
-	if 0 < sub.TrialEnd {
+	if 0 < sub.TrialEnd && stripePaidAheadInvoice(sub.Metadata, sub.TrialEnd) == "" {
 		reason = stripeSubscriptionDeletedReasonTrial
 	}
 	details := map[string]any{

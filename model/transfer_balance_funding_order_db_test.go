@@ -354,7 +354,7 @@ func TestSettlementChargesEscrowsInFundingOrder(t *testing.T) {
 		settlementOrder := func(contractId server.Id) (order []server.Id, charged map[server.Id]ByteCount) {
 			escrows := []contractSettlementEscrow{}
 			server.Db(ctx, func(conn server.PgConn) {
-				result, err := conn.Query(ctx, settlementEscrowReadSql, contractId)
+				result, err := conn.Query(ctx, renderContractIdDays(settlementEscrowReadSql, contractId), contractId)
 				server.WithPgResult(result, err, func() {
 					for result.Next() {
 						var escrow contractSettlementEscrow

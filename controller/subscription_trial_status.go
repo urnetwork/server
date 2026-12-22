@@ -79,10 +79,10 @@ func stripeAmountPrice(amount int64, currency string) *SubscriptionPrice {
 }
 
 // stripeSubscriptionTrial is a trialing subscription's free trial, nil for
-// none: its end, and the price of the first period, with the welcome offer's
-// discount when the subscription was started with it.
+// none (days paid ahead are none): its end, and the price of the first period,
+// with the welcome offer's discount when the subscription was started with it.
 func stripeSubscriptionTrial(sub *stripeCustomerSubscription, now time.Time) *SubscriptionTrial {
-	if sub.Status != "trialing" || sub.TrialEnd <= 0 {
+	if sub.Status != "trialing" || sub.TrialEnd <= 0 || stripePaidAheadInvoice(sub.Metadata, sub.TrialEnd) != "" {
 		return nil
 	}
 	end := time.Unix(sub.TrialEnd, 0).UTC()

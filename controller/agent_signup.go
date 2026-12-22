@@ -123,24 +123,24 @@ func prepareAgentPaidSignup(networkCreate *model.NetworkCreateArgs, clientSessio
 	agentPayment := networkCreate.AgentPayment
 	sku := X402SkuById(agentPayment.SkuId)
 	if sku == nil {
+		if agentPayment.SkuId == X402SkuProMonth {
+			// owner 2026-12-18: "agents don't buy UR pro. They buy teams with x402"
+			return nil, errors.New("400 " + x402NotSoldMessage())
+		}
 		return nil, fmt.Errorf("400 Unknown x402 sku: %s.", agentPayment.SkuId)
-	}
-	// owner 2026-12-18: "agents don't buy UR pro. They buy teams with x402"
-	if sku.Pro || sku.Kind == X402SkuKindPro {
-		return nil, errors.New("400 Agents buy a Team month, data packs or compute credit over x402, not UR Pro.")
 	}
 	if sku.Kind == X402SkuKindTeamSeat {
 		return nil, errors.New("400 A further seat needs a Team month: buy team_1month at sign-up.")
 	}
 	if agentPayment.Payment == "" {
-		terms, err := X402TermsFor(agentSignupResource, sku.SkuId, fmt.Sprintf("payment required for %s", sku.SkuId))
+		terms, err := X402TermsFor(agentSignupResource, sku.SkuId, x402WithHostedProxyNote(fmt.Sprintf("payment required for %s", sku.SkuId), sku))
 		if err != nil {
 			return nil, err
 		}
 		return nil, &agentSignupRefusal{
 			status: http.StatusPaymentRequired,
 			body: &agentSignupPaymentBody{
-				Error:           fmt.Sprintf("Pay for %s and send the payment as agent_payment.payment.", sku.SkuId),
+				Error:           x402WithHostedProxyNote(fmt.Sprintf("Pay for %s and send the payment as agent_payment.payment.", sku.SkuId), sku),
 				Reason:          "payment_required",
 				SkuId:           sku.SkuId,
 				X402:            terms.V1,

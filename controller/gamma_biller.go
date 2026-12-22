@@ -947,12 +947,18 @@ func (self *gammaBiller) observe() {
 
 // ----- charging -----
 
-// charge re-arms the skipped charges whose deposit changed, records a charge
-// for each intent its deposit can pay, and signs and submits one spend: the
-// oldest charge the deposit and the chain take now.
+// charge ends the wait of the purchases whose turn it is, re-arms the skipped
+// charges whose deposit changed, records a charge for each intent its deposit can
+// pay, and signs and submits one spend: the oldest charge the deposit and the chain
+// take now.
 func (self *gammaBiller) charge() (charged int) {
 	ctx := self.ctx
 	settings := self.settings
+	// whatever became of the charges they waited for, and also while another
+	// account's spend is live, which must not use up their time
+	for _, intentId := range model.EndGammaPurchaseWaits(ctx, self.now, gammaBesideWaitMargin) {
+		glog.Infof("[gamma]intent %s waits no longer: the charge it was made beside is done\n", intentId)
+	}
 	if model.GetLiveGammaSpendBatch(ctx) != nil {
 		return 0
 	}

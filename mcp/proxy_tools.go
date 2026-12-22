@@ -67,6 +67,15 @@ type ProxyCreateResult struct {
 	NextStep  string `json:"next_step"`
 }
 
+// proxy_create's structured output when a plan rule a client tells apart
+// refused the create.
+type ProxyCreateRefusal struct {
+	// as auth-client's error.reason names it (model.ReasonProxyProRequired)
+	Reason   string `json:"reason"`
+	Message  string `json:"message"`
+	NextStep string `json:"next_step"`
+}
+
 // proxy_release's arguments (the catalog's input schema).
 type ProxyReleaseArgs struct {
 	ProxyId string `json:"proxy_id"`
@@ -179,7 +188,7 @@ func proxyCreateTool(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.
 	}
 	if authClientResult.Error != nil {
 		// the plan's client limit and the like, which the caller can act on
-		return fetchErrorResult(authClientResult.Error.Message), nil
+		return proxyCreateRefusedResult(authClientResult.Error, listingSafeContext(ctx)), nil
 	}
 	if authClientResult.ProxyConfigResult == nil {
 		return fetchErrorResult(MsgProxyCreateError), nil
@@ -195,7 +204,28 @@ func proxyCreateTool(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.
 			"Anyone holding these urls or auth_token can use the proxy, so keep them out of logs and shared text. " +
 			"Call proxy_release with proxy_id when you are done.",
 	}
+	if endStep := hostedProxyEndStep(authClientResult.Plan, listingSafeContext(ctx)); endStep != "" {
+		out.NextStep += " " + endStep
+	}
 	return structuredToolResult(fmt.Sprintf("Created a proxy at %s", locationName), out)
+}
+
+// The answer to a refused create: the refusal's words for an agent, and for a
+// network whose plan has no hosted proxies the reason and how it gets them.
+func proxyCreateRefusedResult(refusal *model.AuthNetworkClientError, listingSafe bool) *mcpsdk.CallToolResult {
+	if refusal.Reason != model.ReasonProxyProRequired {
+		return fetchErrorResult(refusal.AgentMessage())
+	}
+	message, nextStep := proRequiredAnswer(listingSafe)
+	result := fetchErrorResult(message)
+	out := &ProxyCreateRefusal{
+		Reason:   refusal.Reason,
+		Message:  message,
+		NextStep: nextStep,
+	}
+	result.Content = append(result.Content, &mcpsdk.TextContent{Text: out.NextStep})
+	result.StructuredContent = out
+	return result
 }
 
 func proxyReleaseTool(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {

@@ -23189,24 +23189,30 @@ establish:
   Checkout charged another amount or currency before more gift sessions are
   made. Never fulfil an order from the record alone, and never make or edit
   codes by hand. §2.21 reads only Stripe's records and never pages it.
-- `payment-second-subscription` (WARN): a new card subscription was credited
-  while another recurring subscription (Stripe, the App Store, Google Play, or
-  a Gamma plan that renews) covered the same account, so the customer pays for
-  the same days twice. A checkout is refused in that state, but only when it is
-  made, so two checkouts opened before either was paid can both be paid. The
+- `payment-second-subscription` (WARN): the free trial of a new card
+  subscription started while another card subscription covered the same account,
+  so the customer will pay two card plans that renew. A checkout is refused in
+  that state, but only when it is made, so two checkouts opened before either
+  was finished can both be. A second one that is paid is no reason, and neither
+  is another store's plan: the paid days start after the others, and the other
+  plan's renewal is turned off. The
   credit of the second one's first invoice records it once per invoice, as a
   `payment_reconciliation_event` with store `stripe`, action
   `second_subscription` and the invoice as evidence; its details carry the new
   subscription and the market of the other one. A renewal, a plan switch and a
-  plan paid once (a coin, a gift, a manual grant) record nothing. The payment
+  plan paid once (a coin, a gift, a manual grant) record nothing. One that was
+  canceled at once, with days left, is counted as the other one too: read at
+  Stripe whether it still bills, and if not, nothing is left to do. The payment
   stays credited, and nothing is refunded or canceled by itself: bring each one
   to the owner, who decides with the customer which subscription stays and
   whether the other's unused payment goes back. The 24-hour count can persist
   after that, and aging out is not proof of disposition.
-- `payment-other-renewal-left-on` (WARN): a crypto plan was credited beside a
-  plan that renews, and for an hour the server could not read that plan's store
-  or turn its renewal off, so the customer may be charged again. The credit's
-  task records it once per network, day and store, as a `payment_reconciliation_event`
+- `payment-other-renewal-left-on` (WARN): a plan was credited beside a plan
+  that renews, and for an hour the server could not read that plan's store or
+  turn its renewal off; or a card plan starts after days already paid for, and
+  for an hour its next charge could not be moved to the end of its own period.
+  The customer may be charged again, or too early. The credit's task records it
+  once per network, day and store, as a `payment_reconciliation_event`
   with action `other_renewal_left_on`, and goes on trying at least hourly. An
   App Store plan that only the customer can cancel records nothing. Read the
   task's log lines for the store's answer (a revoked key, a missing permission,

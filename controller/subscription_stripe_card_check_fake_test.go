@@ -96,6 +96,8 @@ type stripeCardCheckFake struct {
 	expiredSessions []string
 	// the subscription cancels, as "<id> <form>"
 	cancelForms []string
+	// the events delivered, by id, as GET /v1/events/{id} answers them
+	events map[string]map[string]any
 }
 
 // An answer of the fake: its status and body.
@@ -121,6 +123,7 @@ func newStripeCardCheckFake(t testing.TB) *stripeCardCheckFake {
 
 		authorizationAnswerSequences: map[string][]string{},
 		inFlightIntentKeys:           map[string]bool{},
+		events:                       map[string]map[string]any{},
 	}
 	testServer := httptest.NewServer(http.HandlerFunc(fake.serve))
 
@@ -420,6 +423,18 @@ func (self *stripeCardCheckFake) addOpenCheckout(sessionId string, mode string, 
 	}
 }
 
+// An event Stripe delivers, which it also answers when it is read again.
+func (self *stripeCardCheckFake) addEvent(eventId string, eventType string, object map[string]any) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.events[eventId] = map[string]any{
+		"id":     eventId,
+		"object": "event",
+		"type":   eventType,
+		"data":   map[string]any{"object": object},
+	}
+}
+
 // The checkout sessions expired so far, and the subscription cancels.
 func (self *stripeCardCheckFake) expired() []string {
 	self.stateLock.Lock()
@@ -480,6 +495,7 @@ var (
 	stripeCardCheckFakeCustomerPath      = regexp.MustCompile(`^/v1/customers/([A-Za-z0-9_]+)$`)
 	stripeCardCheckFakeSearchStatus      = regexp.MustCompile(`status:'([a-z_]+)'`)
 	stripeCardCheckFakeIntentCancelPath  = regexp.MustCompile(`^/v1/payment_intents/([A-Za-z0-9_]+)/cancel$`)
+	stripeCardCheckFakeEventPath         = regexp.MustCompile(`^/v1/events/([A-Za-z0-9_]+)$`)
 	stripeCardCheckFakeSessionExpirePath = regexp.MustCompile(`^/v1/checkout/sessions/([A-Za-z0-9_]+)/expire$`)
 )
 
@@ -663,6 +679,14 @@ func (self *stripeCardCheckFake) serve(w http.ResponseWriter, r *http.Request) {
 		if self.afterSearch != nil {
 			self.afterSearch()
 		}
+
+	case r.Method == http.MethodGet && stripeCardCheckFakeEventPath.MatchString(r.URL.Path):
+		event, ok := self.events[stripeCardCheckFakeEventPath.FindStringSubmatch(r.URL.Path)[1]]
+		if !ok {
+			notFound()
+			return
+		}
+		answer(event)
 
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/subscriptions":
 		customerId := r.Form.Get("customer")

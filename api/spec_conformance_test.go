@@ -228,6 +228,8 @@ func registry() []specEndpoint {
 		{"POST", "/stripe/customer-portal", rt(controller.StripeCreateCustomerPortalArgs{}), rt(controller.StripeCreateCustomerPortalResult{})},
 		{method: "POST", path: "/stripe/create-checkout-session", argType: rt(controller.StripeCreateCheckoutSessionArgs{}), resultType: rt(controller.StripeCreateCheckoutSessionResult{})},
 		{method: "POST", path: "/subscription/stripe/payment-sheet", argType: rt(controller.StripePaymentSheetArgs{}), resultType: rt(controller.StripePaymentSheetResult{})},
+		{method: "POST", path: "/subscription/stripe/plan-change/preview", argType: rt(controller.StripePlanChangePreviewArgs{}), resultType: rt(controller.StripePlanChangePreviewResult{})},
+		{method: "POST", path: "/subscription/stripe/plan-change", argType: rt(controller.StripePlanChangeArgs{}), resultType: rt(controller.StripePlanChangeResult{})},
 		{method: "POST", path: "/subscription/cancel", argType: rt(controller.SubscriptionCancelArgs{}), resultType: rt(controller.SubscriptionCancelResult{})},
 		{method: "POST", path: "/subscription/resume", argType: rt(controller.SubscriptionCancelArgs{}), resultType: rt(controller.SubscriptionCancelResult{})},
 		// the re-engagement results page: its row's JSON names are the

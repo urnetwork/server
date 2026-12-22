@@ -1,13 +1,16 @@
 package controller
 
-// A coin plan paid while another plan renews (owner, 2026-12-22): the payment is
-// always taken and credited, then the server turns the other plan's renewal off
-// where it can, and the balance says what became of it, for a banner in every
-// app (SubscriptionBalanceResult.CryptoOtherPlan).
+// A plan paid with a coin, with gamma or by card while another plan renews
+// (owner, 2026-12-22): the payment is always taken and credited, then the server
+// turns the other plan's renewal off where it can, and the balance says what
+// became of it, for a banner in every app (SubscriptionBalanceResult's
+// CryptoOtherPlan, CardOtherPlan and GammaOtherPlan, by what was paid).
 //
-// The credit of a coin plan schedules TurnOffOtherRenewals in its own
-// transaction, so nothing here runs for an invoice nobody paid, and nothing here
-// can undo a credit. The task asks each store of the network, and turns off:
+// The credit schedules TurnOffOtherRenewals (a coin) or TurnOffRenewalsBesidePlan
+// (gamma, a card) in its own transaction, so nothing here runs for an invoice nobody
+// paid, and nothing here can undo a credit. The task asks each store of the
+// network for its other plans (two card plans can both be paid, too:
+// cardPlansBesideBought), and turns off:
 //
 //   - Stripe: a paid plan or a free trial ends with its period
 //     (cancel_at_period_end). One whose payment failed is canceled at once, as
@@ -24,9 +27,9 @@ package controller
 // asked about.
 //
 // A plan that still renews, in the App Store or after a failed attempt, is asked
-// about again until it no longer renews. A plan the customer turns back on is
-// theirs: it is not turned off a second time for the same payment. What a check
-// learned travels in its successor's arguments.
+// about again until it no longer renews. A plan the customer turns back on, or
+// buys after the payment, is theirs: it is not turned off for that payment. What
+// a check learned travels in its successor's arguments.
 
 import (
 	"context"
@@ -34,6 +37,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/urnetwork/glog"
@@ -67,8 +71,9 @@ const otherRenewalReportAfter = 1 * time.Hour
 // The page of ur.io where a card plan is managed.
 const stripeManageSubscriptionUrl = "https://ur.io/app/subscription"
 
-// CryptoOtherPlan is the network's other plan that renewed when a coin plan was
-// credited (SubscriptionBalanceResult.CryptoOtherPlan).
+// CryptoOtherPlan is the network's other plan that renewed when a plan was
+// credited (SubscriptionBalanceResult's CryptoOtherPlan, CardOtherPlan and
+// GammaOtherPlan).
 type CryptoOtherPlan struct {
 	// stripe | apple | google | gamma
 	Store string `json:"store"`
@@ -77,7 +82,7 @@ type CryptoOtherPlan struct {
 	// true: the server turned its renewal off for this payment. false: it still
 	// renews, and the customer has to cancel it at ManageUrl
 	RenewalOff bool `json:"renewal_off"`
-	// when the coin payment was credited; the same for every answer about it
+	// when the payment was credited; the same for every answer about it
 	CreditTime time.Time `json:"credit_time"`
 	// when the other plan's paid time or trial ends, and its next charge while
 	// it renews
@@ -102,6 +107,10 @@ type otherPlan struct {
 	// the last attempt to turn it off failed
 	Failing bool `json:"failing,omitempty"`
 
+	// a card plan's: the end of the last window that was credited from it and is
+	// not over, zero for none, and whether Stripe is retrying its renewal
+	creditedEnd time.Time
+	retrying    bool
 	// what the store says now
 	renews bool
 	// turns the renewal off; nil when only the customer can
@@ -110,14 +119,18 @@ type otherPlan struct {
 
 type TurnOffOtherRenewalsArgs struct {
 	NetworkId server.Id `json:"network_id"`
-	// when the coin plan was credited
+	// when the plan was credited
 	CreditTime time.Time `json:"credit_time"`
 	// what the check before this one learned
 	Plans []*otherPlan `json:"plans,omitempty"`
+	// the stores the checks before this one have read. A plan of theirs that is
+	// not in Plans was bought, or turned on again, after the credit
+	ReadStores []string `json:"read_stores,omitempty"`
 }
 
 type TurnOffOtherRenewalsResult struct {
-	Plans []*otherPlan `json:"plans,omitempty"`
+	Plans      []*otherPlan `json:"plans,omitempty"`
+	ReadStores []string     `json:"read_stores,omitempty"`
 	// a plan still renews, or a store could not be asked: check again after this
 	// long; 0 for done
 	Again time.Duration `json:"again,omitempty"`
@@ -144,11 +157,54 @@ func scheduleTurnOffOtherRenewalsAt(tx server.PgTx, clientSession *session.Clien
 	)
 }
 
+// TurnOffRenewalsBesidePlanArgs are TurnOffOtherRenewals' for a plan of a store
+// that renews itself.
+type TurnOffRenewalsBesidePlanArgs struct {
+	TurnOffOtherRenewalsArgs
+	// the store the plan was bought in, whose own renewal stays on
+	BoughtStore string `json:"bought_store"`
+}
+
+// scheduleTurnOffRenewalsBesidePlanInTx is scheduleTurnOffOtherRenewalsInTx for
+// a plan of boughtStore. It is a task of its own because a worker of the version
+// before it would turn off the plan just bought.
+func scheduleTurnOffRenewalsBesidePlanInTx(tx server.PgTx, clientSession *session.ClientSession, networkId server.Id, boughtStore string, creditTime time.Time) {
+	scheduleTurnOffRenewalsBesidePlanAt(tx, clientSession, &TurnOffRenewalsBesidePlanArgs{
+		TurnOffOtherRenewalsArgs: TurnOffOtherRenewalsArgs{
+			NetworkId:  networkId,
+			CreditTime: creditTime.UTC().Truncate(time.Microsecond),
+		},
+		BoughtStore: boughtStore,
+	}, server.NowUtc())
+}
+
+func scheduleTurnOffRenewalsBesidePlanAt(tx server.PgTx, clientSession *session.ClientSession, args *TurnOffRenewalsBesidePlanArgs, runAt time.Time) {
+	task.ScheduleTaskInTx(
+		tx,
+		TurnOffRenewalsBesidePlan,
+		args,
+		clientSession,
+		task.RunOnce("turn_off_renewals_beside_plan", args.NetworkId, args.BoughtStore, args.CreditTime.UnixMicro()),
+		task.RunAt(runAt),
+		task.MaxTime(5*time.Minute),
+	)
+}
+
 // TurnOffOtherRenewals turns off the renewal of the network's other plans after a
 // coin plan was credited, and publishes the banner's data. Safe to run again: a
 // plan that doesn't renew is left alone.
 func TurnOffOtherRenewals(args *TurnOffOtherRenewalsArgs, clientSession *session.ClientSession) (*TurnOffOtherRenewalsResult, error) {
-	ctx := clientSession.Ctx
+	return turnOffOtherRenewals(clientSession.Ctx, args, "")
+}
+
+// TurnOffRenewalsBesidePlan is TurnOffOtherRenewals after a plan of
+// args.BoughtStore was credited.
+func TurnOffRenewalsBesidePlan(args *TurnOffRenewalsBesidePlanArgs, clientSession *session.ClientSession) (*TurnOffOtherRenewalsResult, error) {
+	return turnOffOtherRenewals(clientSession.Ctx, &args.TurnOffOtherRenewalsArgs, args.BoughtStore)
+}
+
+// boughtStore is "" for a coin plan.
+func turnOffOtherRenewals(ctx context.Context, args *TurnOffOtherRenewalsArgs, boughtStore string) (*TurnOffOtherRenewalsResult, error) {
 	networkId := args.NetworkId
 	now := server.NowUtc()
 	age := now.Sub(args.CreditTime)
@@ -157,9 +213,14 @@ func TurnOffOtherRenewals(args *TurnOffOtherRenewalsArgs, clientSession *session
 	for _, plan := range args.Plans {
 		known[plan.Store+" "+plan.PlanId] = plan
 	}
-	found, unread := readOtherPlans(ctx, networkId)
+	found, read, unread := readOtherPlans(ctx, networkId, boughtStore)
 
-	result := &TurnOffOtherRenewalsResult{}
+	result := &TurnOffOtherRenewalsResult{ReadStores: slices.Clone(args.ReadStores)}
+	for _, store := range read {
+		if !slices.Contains(result.ReadStores, store) {
+			result.ReadStores = append(result.ReadStores, store)
+		}
+	}
 	left := false
 	failedStores := map[string]bool{}
 	for _, plan := range found {
@@ -168,7 +229,7 @@ func TurnOffOtherRenewals(args *TurnOffOtherRenewalsArgs, clientSession *session
 		case before != nil && before.RenewalOff:
 			if plan.renews && !before.Resumed {
 				before.Resumed = true
-				cryptoOtherPlanRenewalChanged(ctx, networkId, plan.Store, true)
+				otherPlanRenewalChanged(ctx, networkId, plan.Store, plan.PlanId, true)
 			}
 			result.Plans = append(result.Plans, before)
 			continue
@@ -180,6 +241,9 @@ func TurnOffOtherRenewals(args *TurnOffOtherRenewalsArgs, clientSession *session
 			if before == nil {
 				cryptoPayOtherRenewals.WithLabelValues(plan.Store, "left_to_customer").Inc()
 			}
+		case before == nil && slices.Contains(args.ReadStores, plan.Store):
+			// bought, or turned on again, since the payment
+			continue
 		default:
 			turnOffCtx, cancel := context.WithTimeout(ctx, subscriptionStoreLookupTimeout)
 			err := plan.turnOff(turnOffCtx)
@@ -190,7 +254,7 @@ func TurnOffOtherRenewals(args *TurnOffOtherRenewalsArgs, clientSession *session
 				plan.Failing = true
 				failedStores[plan.Store] = true
 			} else {
-				glog.Infof("[cryptopay]turned off the %s renewal of network %s after its coin payment\n", plan.Store, networkId)
+				glog.Infof("[cryptopay]turned off the %s renewal of network %s after a payment for another plan\n", plan.Store, networkId)
 				cryptoPayOtherRenewals.WithLabelValues(plan.Store, "turned_off").Inc()
 				plan.RenewalOff = true
 			}
@@ -209,25 +273,16 @@ func TurnOffOtherRenewals(args *TurnOffOtherRenewalsArgs, clientSession *session
 		}
 	}
 
-	publishCryptoOtherPlan(ctx, networkId, cryptoOtherPlanToShow(result.Plans, args.CreditTime, age))
+	publishOtherPlan(ctx, networkId, boughtStore, otherPlanToShow(result.Plans, args.CreditTime, age))
 
 	if otherRenewalReportAfter <= age {
 		for store := range failedStores {
-			_, err := model.AddPaymentReconciliationEventOnce(ctx, &model.PaymentReconciliationEvent{
-				RunId:     server.NewId(),
-				Store:     store,
-				NetworkId: &networkId,
-				Action:    model.PaymentReconcileActionOtherRenewalLeftOn,
-				// the day only: an invoice that is unlinked keeps no more
-				Evidence: fmt.Sprintf("%s/%s", networkId, args.CreditTime.Format(time.DateOnly)),
-			})
-			// the next check records it
-			server.Raise(err)
+			reportRenewalLeftOn(ctx, networkId, store, args.CreditTime)
 		}
 	}
 
-	// a coin plan that is over, or whose payment left the chain, ends the checks
-	if (left || 0 < len(failedStores)) && cryptoTermForNetwork(ctx, networkId, now) != nil {
+	// a plan that is over, or whose payment left the chain, ends the checks
+	if (left || 0 < len(failedStores)) && boughtPlanRuns(ctx, networkId, boughtStore, now) {
 		longest := otherRenewalCheckMax
 		if 0 < len(failedStores) {
 			longest = otherRenewalRetryMax
@@ -235,6 +290,21 @@ func TurnOffOtherRenewals(args *TurnOffOtherRenewalsArgs, clientSession *session
 		result.Again = min(max(age/4, otherRenewalCheckMin), longest)
 	}
 	return result, nil
+}
+
+// reportRenewalLeftOn records for an operator, once per day and store, that the
+// store may charge for days another payment pays for. It raises when it can't:
+// the task runs again.
+func reportRenewalLeftOn(ctx context.Context, networkId server.Id, store string, creditTime time.Time) {
+	_, err := model.AddPaymentReconciliationEventOnce(ctx, &model.PaymentReconciliationEvent{
+		RunId:     server.NewId(),
+		Store:     store,
+		NetworkId: &networkId,
+		Action:    model.PaymentReconcileActionOtherRenewalLeftOn,
+		// the day only: an invoice that is unlinked keeps no more
+		Evidence: fmt.Sprintf("%s/%s", networkId, creditTime.UTC().Format(time.DateOnly)),
+	})
+	server.Raise(err)
 }
 
 // TurnOffOtherRenewalsPost schedules the next check.
@@ -245,13 +315,46 @@ func TurnOffOtherRenewalsPost(
 	tx server.PgTx,
 ) error {
 	if 0 < result.Again {
-		scheduleTurnOffOtherRenewalsAt(tx, clientSession, &TurnOffOtherRenewalsArgs{
-			NetworkId:  args.NetworkId,
-			CreditTime: args.CreditTime,
-			Plans:      result.Plans,
+		scheduleTurnOffOtherRenewalsAt(tx, clientSession, args.next(result), server.NowUtc().Add(result.Again))
+	}
+	return nil
+}
+
+// TurnOffRenewalsBesidePlanPost schedules the next check.
+func TurnOffRenewalsBesidePlanPost(
+	args *TurnOffRenewalsBesidePlanArgs,
+	result *TurnOffOtherRenewalsResult,
+	clientSession *session.ClientSession,
+	tx server.PgTx,
+) error {
+	if 0 < result.Again {
+		scheduleTurnOffRenewalsBesidePlanAt(tx, clientSession, &TurnOffRenewalsBesidePlanArgs{
+			TurnOffOtherRenewalsArgs: *args.next(result),
+			BoughtStore:              args.BoughtStore,
 		}, server.NowUtc().Add(result.Again))
 	}
 	return nil
+}
+
+// The arguments of the check after the one that had self and answered result.
+func (self *TurnOffOtherRenewalsArgs) next(result *TurnOffOtherRenewalsResult) *TurnOffOtherRenewalsArgs {
+	return &TurnOffOtherRenewalsArgs{
+		NetworkId:  self.NetworkId,
+		CreditTime: self.CreditTime,
+		Plans:      result.Plans,
+		ReadStores: result.ReadStores,
+	}
+}
+
+// Whether a plan the network bought in the store runs at now, or waits for its
+// start; "" for a coin plan.
+func boughtPlanRuns(ctx context.Context, networkId server.Id, boughtStore string, now time.Time) bool {
+	markets := []string{boughtStore}
+	if boughtStore == "" {
+		markets = model.SubscriptionOneTimeCryptoMarkets
+	}
+	_, _, _, ok := model.GetLatestOneTimeSubscriptionRenewal(ctx, networkId, markets, now)
+	return ok
 }
 
 func containsOtherPlan(plans []*otherPlan, plan *otherPlan) bool {
@@ -266,7 +369,7 @@ func containsOtherPlan(plans []*otherPlan, plan *otherPlan) bool {
 // The plan the banner names: one that still renews before one that was turned
 // off, the one that charges next first. nil for none. A failed attempt is
 // retried for a while before the customer is asked to cancel.
-func cryptoOtherPlanToShow(plans []*otherPlan, creditTime time.Time, age time.Duration) *CryptoOtherPlan {
+func otherPlanToShow(plans []*otherPlan, creditTime time.Time, age time.Duration) *publishedOtherPlan {
 	var show *otherPlan
 	for _, plan := range plans {
 		if plan.Resumed || !plan.RenewalOff && plan.Failing && age < otherRenewalAskAfter {
@@ -281,24 +384,29 @@ func cryptoOtherPlanToShow(plans []*otherPlan, creditTime time.Time, age time.Du
 	if show == nil {
 		return nil
 	}
-	return &CryptoOtherPlan{
-		Store:      show.Store,
-		Trial:      show.Trial,
-		RenewalOff: show.RenewalOff,
-		CreditTime: creditTime,
-		EndTime:    show.EndTime,
-		ManageUrl:  show.ManageUrl,
+	return &publishedOtherPlan{
+		CryptoOtherPlan: CryptoOtherPlan{
+			Store:      show.Store,
+			Trial:      show.Trial,
+			RenewalOff: show.RenewalOff,
+			CreditTime: creditTime,
+			EndTime:    show.EndTime,
+			ManageUrl:  show.ManageUrl,
+		},
+		PlanId: show.PlanId,
 	}
 }
 
 // ----- the stores -----
 
 // readOtherPlans asks every store that has a recurring Pro plan of the network on
-// file. A store that can't be asked is in unread, by its name.
-func readOtherPlans(ctx context.Context, networkId server.Id) (plans []*otherPlan, unread map[string]error) {
+// file, one that waits for its start included. The plan bought in boughtStore is
+// left out. The stores that answered are in read, one that can't be asked is in
+// unread, by their names.
+func readOtherPlans(ctx context.Context, networkId server.Id, boughtStore string) (plans []*otherPlan, read []string, unread map[string]error) {
 	unread = map[string]error{}
 	renewals := map[model.SubscriptionMarket][]*model.ActiveSubscriptionRenewal{}
-	for _, renewal := range model.GetActiveSubscriptionRenewals(ctx, networkId, model.SubscriptionTypeSupporter) {
+	for _, renewal := range model.GetOpenSubscriptionRenewals(ctx, networkId, model.SubscriptionTypeSupporter, server.NowUtc()) {
 		renewals[renewal.Market] = append(renewals[renewal.Market], renewal)
 	}
 	for _, market := range []model.SubscriptionMarket{model.SubscriptionMarketStripe, model.SubscriptionMarketGoogle, model.SubscriptionMarketApple} {
@@ -316,9 +424,18 @@ func readOtherPlans(ctx context.Context, networkId server.Id) (plans []*otherPla
 		{model.SubscriptionMarketGamma, gammaOtherPlans},
 		{model.SubscriptionMarketApple, appleOtherPlans},
 	} {
+		if store.name == boughtStore && boughtStore != model.SubscriptionMarketStripe {
+			// the account has one plan there
+			continue
+		}
 		storePlans, err := store.read(ctx, networkId, renewals[store.name])
+		if store.name == boughtStore {
+			storePlans = cardPlansBesideBought(storePlans)
+		}
 		if err != nil {
 			unread[store.name] = err
+		} else {
+			read = append(read, store.name)
 		}
 		for _, plan := range storePlans {
 			plan.Store = store.name
@@ -327,7 +444,24 @@ func readOtherPlans(ctx context.Context, networkId server.Id) (plans []*otherPla
 			}
 		}
 	}
-	return plans, unread
+	return plans, read, unread
+}
+
+// cardPlansBesideBought is the card plans to turn off after another one was
+// credited. The one credited last goes on: its days start after all the others, so
+// its window ends last and its next charge comes after every paid day. Two that were
+// paid together agree on it, whichever check runs first. One that is not credited
+// yet is left to its own credit, unless it is an old one whose renewal failed.
+func cardPlansBesideBought(plans []*otherPlan) []*otherPlan {
+	var bought *otherPlan
+	for _, plan := range plans {
+		if !plan.creditedEnd.IsZero() && (bought == nil || bought.creditedEnd.Before(plan.creditedEnd)) {
+			bought = plan
+		}
+	}
+	return slices.DeleteFunc(plans, func(plan *otherPlan) bool {
+		return bought == nil || plan.PlanId == bought.PlanId || plan.creditedEnd.IsZero() && !plan.retrying
+	})
 }
 
 // The network's Pro subscriptions at Stripe: those of its customer, and those
@@ -344,6 +478,7 @@ func stripeOtherPlans(ctx context.Context, networkId server.Id, renewals []*mode
 		}
 		subs = append(subs, customerSubs...)
 	}
+	creditedEnds := map[string]time.Time{}
 	for _, renewal := range renewals {
 		if renewal.TransactionId == "" {
 			continue
@@ -359,6 +494,9 @@ func stripeOtherPlans(ctx context.Context, networkId server.Id, renewals []*mode
 			continue
 		}
 		subs = append(subs, sub)
+		if creditedEnds[sub.Id].Before(renewal.EndTime) && server.NowUtc().Before(renewal.EndTime) {
+			creditedEnds[sub.Id] = renewal.EndTime
+		}
 	}
 
 	plans := []*otherPlan{}
@@ -368,12 +506,14 @@ func stripeOtherPlans(ctx context.Context, networkId server.Id, renewals []*mode
 		}
 		plan := &otherPlan{
 			PlanId:    sub.Id,
-			Trial:     sub.Status == "trialing",
+			Trial:     sub.Status == "trialing" && stripePaidAheadInvoice(sub.Metadata, sub.TrialEnd) == "",
 			ManageUrl: stripeManageSubscriptionUrl,
 			renews:    stripeSubscriptionRenews(sub),
 			turnOff: func(ctx context.Context) error {
 				return stripeTurnOffRenewal(ctx, networkId, sub)
 			},
+			creditedEnd: creditedEnds[sub.Id],
+			retrying:    sub.Status == stripeSubscriptionStatusPastDue,
 		}
 		if end := sub.periodEnd(); end != nil {
 			plan.EndTime = *end
@@ -546,16 +686,32 @@ func appleOtherPlans(ctx context.Context, networkId server.Id, renewals []*model
 
 // ----- the balance's answer -----
 
-func cryptoOtherPlanKey(networkId server.Id) string {
-	return fmt.Sprintf("crypto_other_plan:%s", networkId)
+// What is stored for the balance's answer.
+type publishedOtherPlan struct {
+	CryptoOtherPlan
+	// otherPlan.PlanId, not part of the answer; "" from a version without it
+	PlanId string `json:"plan_id,omitempty"`
 }
 
-// publishCryptoOtherPlan sets what the balance says. nil takes back a plan that
+// What was paid for has an answer of its own: the apps name it. boughtStore is ""
+// for a coin plan.
+func otherPlanKey(networkId server.Id, boughtStore string) string {
+	switch boughtStore {
+	case model.SubscriptionMarketStripe:
+		return fmt.Sprintf("card_other_plan:%s", networkId)
+	case model.SubscriptionMarketGamma:
+		return fmt.Sprintf("gamma_other_plan:%s", networkId)
+	default:
+		return fmt.Sprintf("crypto_other_plan:%s", networkId)
+	}
+}
+
+// publishOtherPlan sets what the balance says. nil takes back a plan that
 // renewed, and leaves an earlier "turned off" to its own end.
-func publishCryptoOtherPlan(ctx context.Context, networkId server.Id, plan *CryptoOtherPlan) {
+func publishOtherPlan(ctx context.Context, networkId server.Id, boughtStore string, plan *publishedOtherPlan) {
 	if plan == nil {
-		if published := getCryptoOtherPlan(ctx, networkId); published != nil && !published.RenewalOff {
-			clearCryptoOtherPlan(ctx, networkId)
+		if published := getOtherPlan(ctx, networkId, boughtStore); published != nil && !published.RenewalOff {
+			clearOtherPlan(ctx, networkId, boughtStore)
 		}
 		return
 	}
@@ -563,31 +719,51 @@ func publishCryptoOtherPlan(ctx context.Context, networkId server.Id, plan *Cryp
 	if plan.RenewalOff {
 		ttl = plan.CreditTime.Add(cryptoOtherPlanTurnedOffTtl).Sub(server.NowUtc())
 		if ttl <= 0 {
-			clearCryptoOtherPlan(ctx, networkId)
+			clearOtherPlan(ctx, networkId, boughtStore)
 			return
 		}
 	}
 	value, err := json.Marshal(plan)
 	server.Raise(err)
 	server.Redis(ctx, func(r server.RedisClient) {
-		server.Raise(r.Set(ctx, cryptoOtherPlanKey(networkId), value, ttl).Err())
+		server.Raise(r.Set(ctx, otherPlanKey(networkId, boughtStore), value, ttl).Err())
 	})
 }
 
-func clearCryptoOtherPlan(ctx context.Context, networkId server.Id) {
+func clearOtherPlan(ctx context.Context, networkId server.Id, boughtStore string) {
 	server.Redis(ctx, func(r server.RedisClient) {
-		r.Del(ctx, cryptoOtherPlanKey(networkId))
+		r.Del(ctx, otherPlanKey(networkId, boughtStore))
 	})
 }
 
-// getCryptoOtherPlan is what the balance says now, nil for nothing.
-func getCryptoOtherPlan(ctx context.Context, networkId server.Id) (plan *CryptoOtherPlan) {
+// shownOtherPlan is getOtherPlan while the plan that was paid runs or waits.
+func shownOtherPlan(ctx context.Context, networkId server.Id, boughtStore string, now time.Time) *CryptoOtherPlan {
+	plan := getOtherPlan(ctx, networkId, boughtStore)
+	if plan == nil || !boughtPlanRuns(ctx, networkId, boughtStore, now) || boughtCardPlanFails(ctx, networkId, boughtStore, plan) {
+		return nil
+	}
+	return &plan.CryptoOtherPlan
+}
+
+// Whether a payment of the card plan that goes on fails while the banner names
+// another card plan. The balance then says only that (payment_past_due): apps hide
+// a failed payment for as long as another card plan is named.
+func boughtCardPlanFails(ctx context.Context, networkId server.Id, boughtStore string, plan *publishedOtherPlan) bool {
+	if boughtStore != model.SubscriptionMarketStripe || plan.Store != boughtStore {
+		return false
+	}
+	failure := model.GetOpenStripeInvoicePaymentFailure(ctx, networkId, stripeDunningNow().Add(-stripeDunningSettingsFunc().PastDueNoticeMaxAge))
+	return failure != nil && failure.SubscriptionId != plan.PlanId
+}
+
+// getOtherPlan is what was published, nil for nothing.
+func getOtherPlan(ctx context.Context, networkId server.Id, boughtStore string) (plan *publishedOtherPlan) {
 	server.Redis(ctx, func(r server.RedisClient) {
-		value, err := r.Get(ctx, cryptoOtherPlanKey(networkId)).Bytes()
+		value, err := r.Get(ctx, otherPlanKey(networkId, boughtStore)).Bytes()
 		if err != nil {
 			return
 		}
-		published := &CryptoOtherPlan{}
+		published := &publishedOtherPlan{}
 		if json.Unmarshal(value, published) == nil {
 			plan = published
 		}
@@ -595,19 +771,28 @@ func getCryptoOtherPlan(ctx context.Context, networkId server.Id) (plan *CryptoO
 	return
 }
 
-// cryptoOtherPlanRenewalChanged takes the banner back at once when a store, or
-// the customer's own switch, says what it no longer says: a plan the customer
-// had to cancel is canceled, or one that was turned off renews again.
-func cryptoOtherPlanRenewalChanged(ctx context.Context, networkId server.Id, store string, renews bool) {
-	if plan := getCryptoOtherPlan(ctx, networkId); plan != nil && plan.Store == store && plan.RenewalOff == renews {
-		clearCryptoOtherPlan(ctx, networkId)
+// otherPlanRenewalChanged takes the banner back at once when a store, or the
+// customer's own switch, says what it no longer says: a plan the customer had to
+// cancel is canceled, or one that was turned off renews again. planId is
+// otherPlan.PlanId, for a card plan: another one of the network says nothing about
+// the banner's. "" for a store with one plan.
+func otherPlanRenewalChanged(ctx context.Context, networkId server.Id, store string, planId string, renews bool) {
+	for _, boughtStore := range []string{"", model.SubscriptionMarketStripe, model.SubscriptionMarketGamma} {
+		plan := getOtherPlan(ctx, networkId, boughtStore)
+		if plan == nil || plan.Store != store || plan.RenewalOff != renews {
+			continue
+		}
+		if planId != "" && plan.PlanId != "" && plan.PlanId != planId {
+			continue
+		}
+		clearOtherPlan(ctx, networkId, boughtStore)
 	}
 }
 
-// cryptoOtherPlanStripeUpdated is cryptoOtherPlanRenewalChanged for Stripe's
+// otherPlanStripeUpdated is otherPlanRenewalChanged for Stripe's
 // customer.subscription.updated: the billing portal changes a card plan without
 // this server.
-func cryptoOtherPlanStripeUpdated(object json.RawMessage, clientSession *session.ClientSession) {
+func otherPlanStripeUpdated(object json.RawMessage, clientSession *session.ClientSession) {
 	sub := &stripeCustomerSubscription{}
 	if err := json.Unmarshal(object, sub); err != nil {
 		glog.Warningf("[stripe]could not parse an updated subscription: %s\n", err)
@@ -618,5 +803,5 @@ func cryptoOtherPlanStripeUpdated(object json.RawMessage, clientSession *session
 		// another product's subscription in the account
 		return
 	}
-	cryptoOtherPlanRenewalChanged(clientSession.Ctx, networkId, model.SubscriptionMarketStripe, stripeSubscriptionRenews(sub))
+	otherPlanRenewalChanged(clientSession.Ctx, networkId, model.SubscriptionMarketStripe, sub.Id, stripeSubscriptionRenews(sub))
 }

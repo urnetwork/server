@@ -666,7 +666,7 @@ func buildOnboardingResultsRows(config *model.OnboardingConfig, cohort []*model.
 				if _, exposed := f.FirstEventAt[event]; !exposed || e.Status == model.ExperimentStatusDraft {
 					continue
 				}
-			} else if !experimentCoversCohort(e, row.CreatedAt) {
+			} else if !experimentCoversCohort(e, row.CreatedAt) || resultsOutsideInAppOffer(e.Surface, f) {
 				continue
 			}
 			// the program-wide holdout counts the networks the mail can

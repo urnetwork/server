@@ -265,6 +265,7 @@ func TestX402PurchaseWithoutAnAccountIsQuoted402(t *testing.T) {
 	// never the Pro month, and no seat, without an account
 	w = purchase(x402AgentRoutePrefix+X402SkuProMonth, "")
 	connect.AssertEqual(t, w.Code, http.StatusBadRequest)
+	connect.AssertEqual(t, strings.Contains(w.Body.String(), "a Team month, data packs and compute credit"), true)
 	w = purchase("/x402/purchase", `{"sku_id":"team_seat_1month"}`)
 	connect.AssertEqual(t, w.Code, http.StatusBadRequest)
 }

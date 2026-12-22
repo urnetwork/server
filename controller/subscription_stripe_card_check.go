@@ -197,13 +197,14 @@ func stripeCardCheckFlow(sub *stripe.Subscription) string {
 	return stripeCardCheckFlowCheckout
 }
 
-// stripeSubscriptionInTrial reports whether the subscription is in its trial,
-// so its card has not been charged yet.
+// stripeSubscriptionInTrial reports whether the subscription is in its free
+// trial, so its card has not been charged yet.
 func stripeSubscriptionInTrial(sub *stripe.Subscription, now time.Time) bool {
 	return sub != nil &&
 		sub.Status == stripe.SubscriptionStatusTrialing &&
 		0 < sub.TrialEnd &&
-		now.Before(time.Unix(sub.TrialEnd, 0))
+		now.Before(time.Unix(sub.TrialEnd, 0)) &&
+		stripePaidAheadInvoice(sub.Metadata, sub.TrialEnd) == ""
 }
 
 // The HTTP status of a Stripe api error; 0 for any other error.
@@ -454,6 +455,9 @@ const (
 // The billing reason of a subscription's first invoice: a trial's $0 invoice
 // that starts it.
 const stripeInvoiceBillingReasonSubscriptionCreate = "subscription_create"
+
+// The invoice of a change to a subscription: another plan, or a moved charge.
+const stripeInvoiceBillingReasonSubscriptionUpdate = "subscription_update"
 
 // stripeInvoiceTrialCardGate decides whether an invoice of sub may be credited
 // now. Only a $0 invoice is gated: a paid one charged its card. Nothing is

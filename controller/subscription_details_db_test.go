@@ -9,6 +9,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -590,39 +591,47 @@ func TestSubscriptionDetailsDbLeavesAnEndedStripeSubscriptionUnlisted(t *testing
 // A network that bought through web checkout has no Stripe customer on file. With
 // its renewal failing past its last window, nothing but that window leads to the
 // subscription Stripe is still retrying, and a new purchase would bill beside it.
+// A subscription that is over is no reason to refuse one, whether its last window
+// still runs, is in its grace, or ended. Before, a canceled plan refused a new one
+// until its grace was over.
 func TestStripePurchaseGuardSeesARetriedRenewalWithNoCustomer(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		now := server.NowUtc()
 		cases := []struct {
 			status string
+			// when the last window ends
+			end    time.Duration
 			blocks bool
 		}{
-			{status: "past_due", blocks: true},
-			{status: "active", blocks: true},
-			{status: "canceled", blocks: false},
-			{status: "unpaid", blocks: false},
+			{status: "past_due", end: -5 * 24 * time.Hour, blocks: true},
+			{status: "active", end: -5 * 24 * time.Hour, blocks: true},
+			{status: "canceled", end: -5 * 24 * time.Hour, blocks: false},
+			{status: "unpaid", end: -5 * 24 * time.Hour, blocks: false},
+			{status: "active", end: 20 * 24 * time.Hour, blocks: true},
+			{status: "canceled", end: 20 * 24 * time.Hour, blocks: false},
 		}
 		env := newStripeSubscriptionTestEnv(t)
-		for _, c := range cases {
+		for i, c := range cases {
+			name := fmt.Sprintf("%s%d", c.status, i)
 			networkId := server.NewId()
 			userId := server.NewId()
 			clientId := server.NewId()
-			model.Testing_CreateNetwork(ctx, networkId, "guardretry"+c.status, userId)
+			model.Testing_CreateNetwork(ctx, networkId, "guardretry"+name, userId)
 			clientSession := session.Testing_CreateClientSession(ctx, &session.ByJwt{
 				NetworkId: networkId,
 				ClientId:  &clientId,
 				UserId:    userId,
 			})
-			subscriptionId := "sub_guardretry_" + c.status
-			invoiceId := "in_guardretry_" + c.status
-			env.addSubscription("cus_guardretry_"+c.status, subscriptionId, c.status, false, now.Add(360*24*time.Hour).Truncate(time.Second), "year")
+			subscriptionId := "sub_guardretry_" + name
+			invoiceId := "in_guardretry_" + name
+			env.addSubscription("cus_guardretry_"+name, subscriptionId, c.status, false, now.Add(360*24*time.Hour).Truncate(time.Second), "year")
 			env.invoiceSubscription[invoiceId] = subscriptionId
 			if err := model.AddSubscriptionRenewal(ctx, &model.SubscriptionRenewal{
 				NetworkId:          networkId,
 				SubscriptionType:   model.SubscriptionTypeSupporter,
 				StartTime:          now.Add(-370 * 24 * time.Hour),
-				EndTime:            now.Add(-5 * 24 * time.Hour),
+				EndTime:            now.Add(c.end),
 				NetRevenue:         model.UsdToNanoCents(40),
 				SubscriptionMarket: model.SubscriptionMarketStripe,
 				TransactionId:      invoiceId,
@@ -630,7 +639,7 @@ func TestStripePurchaseGuardSeesARetriedRenewalWithNoCustomer(t *testing.T) {
 				t.Fatal(err)
 			}
 			if blocks := stripeNewSubscriptionRefusal(clientSession, "") != ""; blocks != c.blocks {
-				t.Errorf("last window's subscription %s: blocks = %t, want %t", c.status, blocks, c.blocks)
+				t.Errorf("last window's subscription %s, ending in %s: blocks = %t, want %t", c.status, c.end, blocks, c.blocks)
 			}
 		}
 	})
