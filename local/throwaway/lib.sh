@@ -1,6 +1,6 @@
 # Shared helpers of the throwaway test services. Sourced by up.sh, down.sh and
-# the server's test-env.sh, so it sets no shell option and names everything
-# throwaway_*. Bash 3.2 compatible (macOS).
+# the server's test-env.sh and test.sh, so it sets no shell option and names
+# everything throwaway_*. Bash 3.2 compatible (macOS).
 #
 # A pair is one PostgreSQL container with its volume and one Redis container.
 # up.sh writes a random owner token to the pair's directory and puts it on each
@@ -74,6 +74,24 @@ throwaway_read_endpoint() {
         return 1
     fi
     THROWAWAY_ENDPOINT="${BASH_REMATCH[1]}"
+}
+
+# Sets THROWAWAY_ADMIN_URL to the pair's PostgreSQL as its administrator, who
+# creates roles and databases. The password in it is the one up.sh left in the
+# directory's private postgres.env: export the URL to the one command that needs
+# it, and put it on no command line.
+throwaway_read_admin_url() {
+    local directory="$1"
+    local password
+    THROWAWAY_ADMIN_URL=""
+    throwaway_read_owner "$directory" || return $?
+    password="$(sed -n 's/^POSTGRES_PASSWORD=//p' "$directory/postgres.env")" || return 1
+    if [[ ! "$password" =~ ^[0-9a-f]{32}$ ]]; then
+        throwaway_error "'$directory/postgres.env' holds no administrator password"
+        return 1
+    fi
+    throwaway_read_endpoint "$THROWAWAY_OWNER" postgres 5432 || return $?
+    THROWAWAY_ADMIN_URL="postgres://postgres:$password@$THROWAWAY_ENDPOINT/postgres?sslmode=disable"
 }
 
 # Removes the owner's containers and volume, then what up.sh wrote to the
