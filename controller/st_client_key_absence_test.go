@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/rpc"
@@ -411,7 +412,16 @@ func TestStClientKeyAbsenceOtherKeylessClients(t *testing.T) {
 			tb.Fatal("the network was not removed")
 		}
 
-		decision := test.advance(1000)
+		// a deleted network's clients keep their keys until its cleanup runs,
+		// and until then both reads still answer with them
+		test.requireKey(test.observe(test.advance(1000), steady, gone.parent), gone.parent, 21)
+		settings := model.DefaultDeletedNetworkCleanupSettings()
+		settings.RunBudget = 10 * time.Minute
+		if cleanup := model.RemoveDeletedNetworkData(tb.Context(), &model.DeletedNetwork{NetworkId: gone.networkId, UserIds: []server.Id{gone.userId}}, server.NowUtc(), settings); cleanup.NetworkExists || cleanup.More {
+			tb.Fatalf("the network's cleanup did not finish: %+v", cleanup)
+		}
+
+		decision := test.advance(1100)
 		members := test.observe(decision, steady, deleted, other.parent, other.child, gone.parent, unsigned, unknown)
 		test.requireKey(members, steady, 0x21)
 		test.requireKey(members, other.parent, 21)
