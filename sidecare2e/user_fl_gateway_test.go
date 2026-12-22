@@ -91,21 +91,22 @@ type userFlMail struct {
 	repoId sidecar.Id
 	id     string
 	read   *userFlToolCall
+	// Whose words ur says they are: a sender's outside the network come fenced.
+	trust mcp.McpTrust
 }
 
-func newUserFlMail(t testing.TB, message *WorldMailMessage) *userFlMail {
+func newUserFlMail(t testing.TB, repoId sidecar.Id, entry *protocol.IndexEntry, trust mcp.McpTrust) *userFlMail {
 	t.Helper()
-	entry := message.Entry.Entry
 	messageId, err := sidecar.IdFromBytes(entry.GetId())
 	if err != nil {
 		t.Fatal(err)
 	}
 	id := sidecar.MailYearMonthOf(entry.GetTime()).String() + "/" + messageId.String()
-	return &userFlMail{repoId: message.Read.RepoId, id: id, read: &userFlToolCall{name: "mail_read", args: map[string]any{"id": id}}}
+	return &userFlMail{repoId: repoId, id: id, trust: trust, read: &userFlToolCall{name: "mail_read", args: map[string]any{"id": id}}}
 }
 
-// Checks that the session read this message, fenced as another's words, and
-// returns its text inside the fence.
+// Checks that the session read this message, an outside sender's words inside
+// the fence, and returns its text.
 func (self *userFlMail) text(t testing.TB, session *userFlSession) string {
 	t.Helper()
 	var read struct {
@@ -119,8 +120,9 @@ func (self *userFlMail) text(t testing.TB, session *userFlSession) string {
 	session.toolAnswer(t, self.read, &read)
 	text, began := strings.CutPrefix(read.Data.Text, mcp.McpUntrustedBegin+"\n")
 	text, ended := strings.CutSuffix(text, "\n"+mcp.McpUntrustedEnd)
-	if read.Trust != mcp.McpTrustUntrusted || read.Data.Id != self.id || read.Data.Repo != self.repoId.String() || !began || !ended {
-		t.Fatalf("mail_read did not give the fenced message %s: trust %s, message %s", self.id, read.Trust, read.Data.Id)
+	fenced := self.trust == mcp.McpTrustUntrusted
+	if read.Trust != self.trust || read.Data.Id != self.id || read.Data.Repo != self.repoId.String() || began != fenced || ended != fenced {
+		t.Fatalf("mail_read did not give the message %s as %s: trust %s, message %s", self.id, self.trust, read.Trust, read.Data.Id)
 	}
 	return strings.TrimSpace(text)
 }
@@ -302,9 +304,12 @@ func checkUserFlTeeCalls(t testing.TB, ctx context.Context, world *teeComputeWor
 	}
 	requireUserDirectCalls(t, world.directComputeWorld, 0)
 
-	device := session.laptop.device
-	world.book(ctx, device.Sidecar().Identity().NetworkId, session.asks)
-	client := world.client(device)
+	running := session.laptop.device.Sidecar()
+	world.book(ctx, running.Identity().NetworkId, session.asks)
+	client, err := running.ComputeClient()
+	if err != nil {
+		t.Fatal(err)
+	}
 	balance, err := client.Balance(ctx)
 	if err != nil || balance.HeldNanoUsd != 0 {
 		t.Fatalf("the network's balance after the gateway's calls: %+v, %v", balance, err)
