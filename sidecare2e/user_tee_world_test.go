@@ -1516,8 +1516,9 @@ func (self *userTeeAgent) awaitRefusal(ctx context.Context, after int, code side
 	return turn
 }
 
-// Plants what a person wrote or read as a canary of the running close, if there is one: no service may hold it, and her
-// app must have shown it. A text under 16 bytes can stand in ciphertext by chance, so it is not planted.
+// Plants what a person will write or read as a canary of the running close, if there is one: no service may hold it, and
+// her app must have shown it. Plant it before it is sent: the close may scan the frames between devices as they pass. A
+// text under 16 bytes can stand in ciphertext by chance, so it is not planted.
 func plantUserTee(kind string, text string) {
 	if closing := caseCloseRunning.Load(); closing != nil && 16 <= len(text) {
 		closing.Plant(closing.currentCapture(), kind, text)
@@ -1558,7 +1559,6 @@ func (self *userTeeAgent) await(ctx context.Context, after int) *userTeeTurn {
 		case sidecar.HarnessEventMessageEnd:
 			if message := event.Message(); message != nil && message.Role() == sidecar.HarnessPiRoleAssistant {
 				turn.answer = message.Text()
-				plantUserTee("answer", turn.answer)
 			}
 		case sidecar.HarnessEventAgentSettled:
 			event.Decode("errorMessage", &turn.failure)

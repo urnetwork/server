@@ -503,6 +503,7 @@ func TestE2eUserTee6(t *testing.T) {
 		arguments := map[string]any{"name": name, "shape": userTeeOfferShape, "provider": userTeeOfferProvider, "reserve_month": false}
 		world.scriptPlan("start the survey's enclave")
 		world.scriptTool("enclave_create", arguments)
+		plantUserTee("answer", "It was not created.")
 		world.script("It was not created.")
 		early := dana.newAgent("survey", userTeeModel, sidecar.HarnessHedgeOff).prompt(ctx, "Start an enclave for the survey.")
 		if answers := strings.Join(early.toolAnswers(), "\n"); early.failure != "" || !strings.Contains(answers, "enclave_create: ") || !strings.Contains(answers, userTeeOfferDisclosure) {
@@ -571,6 +572,7 @@ func TestE2eUserTee6(t *testing.T) {
 		// nothing happened yet, and her answer is what it hears next.
 		world.scriptPlan("start the survey's enclave")
 		world.scriptTool("enclave_create", arguments)
+		plantUserTee("answer", "It waits for her.")
 		world.script("It waits for her.")
 		agent := dana.newAgent("survey-again", userTeeModel, sidecar.HarnessHedgeOff)
 		asked := agent.prompt(ctx, "Start the enclave for the survey now.")
@@ -587,6 +589,7 @@ func TestE2eUserTee6(t *testing.T) {
 			t.Fatal(err)
 		}
 		requireCard(offers.card(ctx, parked.ApprovalId), name)
+		plantUserTee("answer", "She declined it.")
 		world.script("She declined it.")
 		after := dana.events.count(agent.id)
 		offers.answer(ctx, parked.ApprovalId, sidecar.SidecarDecisionDeny)
@@ -795,6 +798,10 @@ func TestE2eUserTee6OwnCloudRow(t *testing.T) {
 		}
 		requireNoRow("with no cloud connected")
 
+		// whose account it is, and where the machine stands, is between her phone and AWS
+		closing := caseCloseRunning.Load()
+		closing.Plant(closing.currentCapture(), "her cloud account", clouds.aws.Account())
+		closing.Plant(closing.currentCapture(), "her machine's region", userEnc5AwsRegion)
 		create := phone.create(ctx, t, phone.plan(ctx, t, userEnc5Spec(sidecar.CloudAws)).PlanId)
 		phone.approve(ctx, t, clouds.boot(ctx, t, sidecar.CloudAws, create.stack, ""))
 		resource := create.running(ctx, t)
@@ -802,12 +809,8 @@ func TestE2eUserTee6OwnCloudRow(t *testing.T) {
 		if err != nil || resource.Account != clouds.aws.Account() {
 			t.Fatalf("her phone shows the machine as %s, %v, in %s", shown, err, clouds.aws.Account())
 		}
-		// Whose account it is, and where, is between her phone and AWS. The invite the machine enrolled by is api's own to
-		// mint and to take.
-		closing := caseCloseRunning.Load()
+		// The invite the machine enrolled by is api's own to mint and to take.
 		closing.Screens().Showed(userTeePhone, userTeeOfferOwn, string(shown))
-		closing.Plant(closing.currentCapture(), "her cloud account", resource.Account)
-		closing.Plant(closing.currentCapture(), "her machine's region", userEnc5AwsRegion)
 		for _, body := range []string{"api response body", "api request body"} {
 			if err := closing.currentCapture().ExpectCredential("cloud_invite", sidecartest.PrivacyClassHandler, body); err != nil {
 				t.Fatal(err)
