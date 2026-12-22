@@ -59,8 +59,8 @@ func TestE2eUserGplan4(t *testing.T) {
 
 // GPLAN-5 runs the plan in Sam's agents' enclave.
 func TestE2eUserGplan5(t *testing.T) {
-	t.Skip("GPLAN-5 " + userGplanLinkMissing + ". Its enclave also requires the plan's own container: no production type implements " +
-		"sidecar.GooglePlanRuntime's InstallPlanContainer and DeletePlanContainer (46.12)")
+	t.Skip("GPLAN-5 " + userGplanLinkMissing + ". Its enclave also requires the plan's own container: the only production " +
+		"sidecar.GooglePlanRuntime is the desktop's, which refuses InstallPlanContainer and DeletePlanContainer (46.12)")
 }
 
 // The laptop's Antigravity, where a shell finds it, and the Google it would call.
