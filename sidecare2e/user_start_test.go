@@ -26,17 +26,30 @@ func TestE2eUserStart1(t *testing.T) {
 	runUserStart1(t, newUserVariantRun(t, "START-1", userVariantHosted, userVariantIsland))
 }
 
+// START-2 as Dana lives it: on hosted her phone is the network's first device (user_start_laptop_test.go), and on store
+// her NAS holds the network (user_start_store_test.go).
+func TestE2eUserStart2(t *testing.T) {
+	run := newUserVariantRun(t, "START-2", userVariantHosted, userVariantStore)
+	if run.Variant == userVariantStore {
+		runUserStart2Store(t, run)
+		return
+	}
+	runUserStart2Hosted(t, run)
+}
+
 // The only signup substitute is delivery of the live verification message.
 type userStart1SignupMailbox struct {
 	networkName string
 	address     string
-	codes       chan string
+	// what Dana signs in with again on another device
+	password string
+	codes    chan string
 }
 
 func newUserStart1SignupMailbox(t testing.TB) *userStart1SignupMailbox {
 	t.Helper()
 	name := "dana" + strings.ReplaceAll(server.NewId().String(), "-", "")[:12]
-	mailbox := &userStart1SignupMailbox{networkName: name, address: name + "@signup.example", codes: make(chan string, 1)}
+	mailbox := &userStart1SignupMailbox{networkName: name, address: name + "@signup.example", password: "Da3!" + rand.Text(), codes: make(chan string, 1)}
 	previous := controller.GetAWSMessageSender()
 	controller.SetMessageSender(mailbox)
 	t.Cleanup(func() { controller.SetMessageSender(previous) })
@@ -65,7 +78,7 @@ func signUpUserStart1(ctx context.Context, t testing.TB, world *World, space *sd
 	signupCallback, signupResults := connect.NewBlockingApiCallback[*sdk.NetworkCreateResult](ctx)
 	api.NetworkCreate(&sdk.NetworkCreateArgs{
 		UserName: "Dana", NetworkName: mailbox.networkName, UserAuth: mailbox.address,
-		Password: "Da3!" + rand.Text(), Terms: true, VerifyOtpNumeric: true, ProductUpdatesOptOut: true,
+		Password: mailbox.password, Terms: true, VerifyOtpNumeric: true, ProductUpdatesOptOut: true,
 	}, signupCallback)
 	var signup *sdk.NetworkCreateResult
 	select {

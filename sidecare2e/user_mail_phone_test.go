@@ -15,7 +15,9 @@ import (
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/mxedgeservice"
 	"github.com/urnetwork/sidecar/pushservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
@@ -29,9 +31,9 @@ func TestE2eUserMail1Phone(t *testing.T) {
 	if err != nil {
 		t.Skip("requires stock git")
 	}
-	executable := buildUserGatewayUr(t)
 	qualification := newUserVariantRun(t, "MAIL-1", string(userVariantHosted))
 	closing := newCaseClose(t, "MAIL-1", nil)
+	executable := buildUserGatewayUr(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserMailSdkWorld(t, closing, func(settings *WorldSettings) {
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
@@ -39,7 +41,7 @@ func TestE2eUserMail1Phone(t *testing.T) {
 		})
 		defer world.Close()
 		defer space.Close()
-		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
+		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
 		cut := &userMailCut{run: qualification, world: world, points: 3, blocks: []string{WorldBlockMxedge, WorldBlockEvs, WorldBlockSockets}}
 
@@ -51,6 +53,9 @@ func TestE2eUserMail1Phone(t *testing.T) {
 			sdk.SidecarComponentEvs, sdk.SidecarComponentSockets, sdk.SidecarComponentMail)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, laptop, phone.app)
+		// a receiver opens only behind an approval gate, which no app installs yet
+		_, ungate := gateUserDecPhone(ctx, t, phone.app.Core())
+		defer func() { ungate() }()
 		awaitUserMailReceiver(ctx, t, phone.app)
 		coverage := awaitUserMailApp(ctx, t, phone.app).GetReceiverCoverage()
 		if coverage != sdk.SidecarReceiverCoverageForegroundOnly {
@@ -67,7 +72,7 @@ func TestE2eUserMail1Phone(t *testing.T) {
 
 		route := home.route(ctx, t, phone.app.Core(), home.domain)
 		identity := phone.app.Core().Identity()
-		vendor := sidecartest.NewFakeWakeVendor(sdk.SidecarPushPlatformApns, world.T3().Host().ClockOrReal())
+		vendor := newCaseWakeVendor(world, sdk.SidecarPushPlatformApns)
 		token := "fixture-mail1-apns-" + sidecar.NewId().String()
 		s12SdkResult(ctx, t, "register the phone for wakes", func(callback sdk.SidecarResultCallback) {
 			phone.app.SetPushToken(sdk.SidecarPushPlatformApns, token, callback)
@@ -80,9 +85,11 @@ func TestE2eUserMail1Phone(t *testing.T) {
 		cut.point(t)
 
 		// Every device sleeps: the app is away, and the laptop's mail only ever read.
+		ungate()
 		if err := phone.app.CloseAndWait(ctx); err != nil {
 			t.Fatal(err)
 		}
+		awaitUserMailListenerLapsed(ctx, t, world, home, route)
 		wakes := startUserMailWakeSender(ctx, t, world, vendor)
 		defer wakes.Close()
 
@@ -90,7 +97,7 @@ func TestE2eUserMail1Phone(t *testing.T) {
 		capture := world.T3().Net().Capture()
 		const subject = "Your table is ready"
 		body := "Table nine is ready now. " + capture.CanaryText("a message to a sleeping phone")
-		from := sender.Address("host-" + capture.CanaryText("a sender's address")[:20])
+		from := sender.Address("host-" + capture.CanaryText("a sender's address"))
 		closing.Plant(capture, "the sender's address", from)
 		message, err := sender.Message(ctx, worldSenderAligned, from, home.address, subject, "table@"+sender.Domain(), body)
 		if err != nil {
@@ -124,6 +131,7 @@ func TestE2eUserMail1Phone(t *testing.T) {
 		phone.app = openPhone(t, phone)
 		s12SdkResult(ctx, t, "open Sam's app after the wake", func(callback sdk.SidecarResultCallback) { phone.app.Unlock("", callback) })
 		awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
+		_, ungate = gateUserDecPhone(ctx, t, phone.app.Core())
 		if err := <-attempt; err != nil {
 			if !offlineMailStartTlsRefused(err) {
 				t.Fatalf("the held session failed past STARTTLS: %v", err)
@@ -154,72 +162,26 @@ func TestE2eUserMail1Phone(t *testing.T) {
 		session, _ := openUserRecordApprovalRelay(ctx, t, harness)
 		defer session.Close()
 		cut.point(t)
-		// The laptop's own inbox, as its app lists it, and the agent's list, which reads every folder but the trash.
-		onLaptop := func(folder sidecar.MailFolder) (*sidecar.MailInboxMessage, error) {
-			page, err := laptopMail.ListSelected(ctx, nil, &sidecar.MailListArgs{Folder: folder, Limit: mailSettings.ListEntryCount})
-			if err != nil {
-				return nil, err
-			}
-			for _, message := range page.Messages {
-				if message.Id == row.Id {
-					return message, nil
-				}
-			}
-			return nil, nil
-		}
 		type agentRow struct {
 			Id, Subject   string
 			Seen, Flagged bool
 			TlsLabel      string `json:"tls_label"`
 		}
-		for _, step := range []struct {
-			act               string
-			from, to          sidecar.MailFolder
-			fromName, toName  string
-			forAgent          bool
-			archived, trashed bool
-		}{
-			{act: `"seen":true,"flagged":true`, to: sidecar.MailFolderInbox, toName: "inbox", forAgent: true},
-			{act: `"archive":true`, from: sidecar.MailFolderInbox, fromName: "inbox", to: sidecar.MailFolderArchive, toName: "archive", forAgent: true, archived: true},
-			{act: `"trash":true`, from: sidecar.MailFolderArchive, fromName: "archive", to: sidecar.MailFolderTrash, toName: "trash", trashed: true},
-		} {
-			moved := step.archived || step.trashed
-			act := `{"ids":["` + row.Id + `"],` + step.act + `}`
-			if answer := userMailInbox(t, func() (string, error) { return inbox.Flag(act) }); !answer.Ok {
-				t.Fatalf("the phone's %s answered %+v", act, answer)
-			}
-			shown := awaitUserMailRow(ctx, t, inbox, `{"folder":"`+step.toName+`"}`, subject)
-			if !shown.Seen || !shown.Flagged || step.archived && !shown.Archived || shown.Trash != step.trashed {
-				t.Errorf("after %s the phone shows %+v", act, shown)
-			}
-			if moved {
-				if left := userMailSubjects(t, inbox, `{"folder":"`+step.fromName+`"}`); len(left) != 0 {
-					t.Errorf("after %s the phone still shows %q in %s", act, left, step.fromName)
-				}
-			}
-			awaitPassiveVaultT3(t, ctx, "the laptop to agree with "+act, func(ctx context.Context) (bool, error) {
-				there, err := onLaptop(step.to)
-				if err != nil || there == nil || !there.Seen || !there.Flagged {
-					return false, nil
-				}
-				if !moved {
-					return true, nil
-				}
-				left, err := onLaptop(step.from)
-				return err == nil && left == nil, nil
-			})
+		for _, move := range userMailMoves() {
+			moveUserMailRow(ctx, t, inbox, laptopMail, row, move, mailSettings)
+			// the agent's list reads every folder but the trash
 			var listed struct{ Messages []agentRow }
 			readUserRecordMcp(ctx, t, session, "mail_list", map[string]any{}, &listed)
 			switch {
-			case !step.forAgent && len(listed.Messages) != 0:
+			case move.trashed && len(listed.Messages) != 0:
 				t.Errorf("the agent still lists what Sam threw away: %+v", listed.Messages)
-			case step.forAgent && (len(listed.Messages) != 1 || !listed.Messages[0].Seen || !listed.Messages[0].Flagged ||
+			case !move.trashed && (len(listed.Messages) != 1 || !listed.Messages[0].Seen || !listed.Messages[0].Flagged ||
 				!strings.Contains(listed.Messages[0].Subject, subject) || listed.Messages[0].TlsLabel != "opportunistic"):
-				t.Errorf("after %s the agent lists %+v", act, listed.Messages)
-			case step.forAgent && !moved:
+				t.Errorf("after %s the agent lists %+v", move.act, listed.Messages)
+			case !move.trashed && !move.archived:
 				userRecordApprovalReadMail(ctx, t, session, subject, body)
 			}
-			if step.archived {
+			if move.archived {
 				cut.point(t)
 			}
 		}
@@ -247,6 +209,80 @@ func TestE2eUserMail1Phone(t *testing.T) {
 		closing.leaveOut("the message is a few hundred bytes; TIER-3 and MAIL-4 hold mail's draw to its ledger", sidecartest.CaseCheckMoney)
 		closing.finish(ctx, t)
 		qualification.Complete()
+	})
+}
+
+// Waits until sockets lists no receiver at the route: a closed app's lease outlives it (§9.5), and until that ends the MX
+// offers the sender's session to an app that is gone rather than holding it for the one it wakes.
+func awaitUserMailListenerLapsed(ctx context.Context, t testing.TB, world *World, home *userMailHome, dns *WorldMailDns) {
+	t.Helper()
+	route, err := model.GetMailRoute(ctx, model.MailRouteName(world.HostsSettings().DnsRoot, dns.MxHost))
+	if err != nil || route == nil || route.NetworkId != home.network.NetworkId {
+		t.Fatalf("Sam's projected mail route: %+v, %v", route, err)
+	}
+	name := (&mxedgeservice.MailRoute{Host: route.Host}).SocketName()
+	store := model.NewSocketStore(nil, nil)
+	awaitPassiveVaultWithinT3(t, ctx, time.Minute, "the closed app's receiver to leave the listeners", func(ctx context.Context) (bool, error) {
+		listeners, err := store.ListListeners(ctx, connect.Id(route.NetworkId), []byte(name))
+		return err == nil && len(listeners) == 0, err
+	})
+}
+
+// One thing Sam does with a message on his phone, and the folders it leaves and lands in.
+type userMailMove struct {
+	act               string
+	from, to          sidecar.MailFolder
+	fromName, toName  string
+	archived, trashed bool
+}
+
+func userMailMoves() []*userMailMove {
+	return []*userMailMove{
+		{act: `"seen":true,"flagged":true`, to: sidecar.MailFolderInbox, toName: "inbox"},
+		{act: `"archive":true`, from: sidecar.MailFolderInbox, fromName: "inbox", to: sidecar.MailFolderArchive, toName: "archive", archived: true},
+		{act: `"trash":true`, from: sidecar.MailFolderArchive, fromName: "archive", to: sidecar.MailFolderTrash, toName: "trash", trashed: true},
+	}
+}
+
+// Sam makes move of row's message on the phone, whose inbox shows it, and the laptop's own inbox agrees.
+func moveUserMailRow(ctx context.Context, t testing.TB, inbox *sdk.SidecarMailInbox, laptop *sidecar.MailClient, row *sidecar.MailInboxMessage, move *userMailMove, settings *WorldMailSettings) {
+	t.Helper()
+	moved := move.archived || move.trashed
+	act := `{"ids":["` + row.Id + `"],` + move.act + `}`
+	if answer := userMailInbox(t, func() (string, error) { return inbox.Flag(act) }); !answer.Ok {
+		t.Fatalf("the phone's %s answered %+v", act, answer)
+	}
+	shown := awaitUserMailRow(ctx, t, inbox, `{"folder":"`+move.toName+`"}`, row.Subject)
+	if !shown.Seen || !shown.Flagged || move.archived && !shown.Archived || shown.Trash != move.trashed {
+		t.Errorf("after %s the phone shows %+v", act, shown)
+	}
+	if moved {
+		if left := userMailSubjects(t, inbox, `{"folder":"`+move.fromName+`"}`); slices.Contains(left, row.Subject) {
+			t.Errorf("after %s the phone still shows %q in %s", act, left, move.fromName)
+		}
+	}
+	onLaptop := func(ctx context.Context, folder sidecar.MailFolder) (*sidecar.MailInboxMessage, error) {
+		page, err := laptop.ListSelected(ctx, nil, &sidecar.MailListArgs{Folder: folder, Limit: settings.ListEntryCount})
+		if err != nil {
+			return nil, err
+		}
+		for _, message := range page.Messages {
+			if message.Id == row.Id {
+				return message, nil
+			}
+		}
+		return nil, nil
+	}
+	awaitPassiveVaultT3(t, ctx, "the laptop to agree with "+act, func(ctx context.Context) (bool, error) {
+		there, err := onLaptop(ctx, move.to)
+		if err != nil || there == nil || !there.Seen || !there.Flagged {
+			return false, nil
+		}
+		if !moved {
+			return true, nil
+		}
+		left, err := onLaptop(ctx, move.from)
+		return err == nil && left == nil, nil
 	})
 }
 

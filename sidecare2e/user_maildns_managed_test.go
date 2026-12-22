@@ -11,6 +11,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -134,10 +135,10 @@ func TestE2eUserMaildns19(t *testing.T) {
 				t.Fatalf("a Member's %v is answered %+v", request, refused)
 			}
 		}
-		if roles, want := acme.cleo.memberRoles(t), map[string]string{
-			acme.ana.member.MemberId.String(): "owner", acme.ben.member.MemberId.String(): "admin", acme.cleo.member.MemberId.String(): "member",
-		}; fmt.Sprint(roles) != fmt.Sprint(want) {
-			t.Fatalf("Cleo's app names the Team's people as %v, not %v", roles, want)
+		if roles, want := acme.cleo.adminRoles(ctx, t), map[string]string{
+			acme.ana.member.MemberId.String(): "owner", acme.ben.member.MemberId.String(): "admin",
+		}; !maps.Equal(roles, want) {
+			t.Fatalf("Cleo's device knows %v as who can change this, not %v", roles, want)
 		}
 		acme.ana.wantCard(ctx, t, maildnsManagedAcme).want(t, "after the Member's try", "managed", "quarantine", "waiting_for_reports", "CNAME ok", "reports.quarantine")
 	})
@@ -176,6 +177,7 @@ func (self *maildnsManaged) judgeForgery(ctx context.Context, t testing.TB, mana
 		t.Helper()
 		report, err := feed.Dmarc(ctx, &sidecartest.DmarcReportArgs{
 			Recipient: recipient, ReportId: "maildns-19-forgery", Begin: self.today.AddDate(0, 0, -1), Records: receiver.ReportRecords(recipient),
+			Text: maildnsManagedReportText,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -185,6 +187,7 @@ func (self *maildnsManaged) judgeForgery(ctx context.Context, t testing.TB, mana
 	if err := feed.Send(ctx, aggregate(self.reportAddress)); err != nil {
 		t.Fatalf("the aggregate to the Team's token: %v", err)
 	}
+	self.reportCount++
 	sender := self.world.dnssec.sender
 	mta := self.hosts.NewMta(sender.Source(worldSenderAligned), nil)
 	ids := mta.Submit(sender.Address("noreply-dmarc"), []string{maildnsManagedAcmeReports}, aggregate(maildnsManagedAcmeReports).Raw)
@@ -209,26 +212,18 @@ func (self *maildnsManaged) authorityQueryCount(name string) int {
 	return count
 }
 
-// The Team's people and their roles as the person's app lists them, which is who can change a domain.
-func (self *maildnsManagedPerson) memberRoles(t testing.TB) map[string]string {
+// The members who can change a domain, by their id and role, as the person's own device reads them from the network's
+// signed configuration. A Member's app can read them nowhere else: the Team's list of people is its admins' alone.
+func (self *maildnsManagedPerson) adminRoles(ctx context.Context, t testing.TB) map[string]string {
 	t.Helper()
-	reply, err := self.phone.app.Team().Members(`{}`)
+	client, err := self.phone.app.Core().ConfigFollower().WaitStanding(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	page := struct {
-		Ok      bool `json:"ok"`
-		Members []struct {
-			MemberId string `json:"member_id"`
-			Role     string `json:"role"`
-		} `json:"members"`
-	}{}
-	if err := json.Unmarshal([]byte(reply), &page); err != nil || !page.Ok {
-		t.Fatalf("%s's app reads the Team's people as %s: %v", self.name, reply, err)
-	}
+	state := client.State()
 	roles := map[string]string{}
-	for _, member := range page.Members {
-		roles[member.MemberId] = member.Role
+	for _, memberId := range state.AdminMemberIds() {
+		roles[memberId.String()] = strings.ToLower(strings.TrimPrefix(state.Member(memberId).GetRole().String(), "MEMBER_ROLE_"))
 	}
 	return roles
 }
@@ -242,7 +237,7 @@ func TestE2eUserMaildns20(t *testing.T) {
 		acme.addDomain(ctx, t, maildnsManagedAcme, WorldDnsHostConnect, "v=DMARC1; p=reject; rua=mailto:"+maildnsManagedAcmeReports)
 		started := acme.manage(ctx, t, acme.ana, maildnsManagedLabs, WorldDnsHostPlain, "none")
 		strictest := acme.manage(ctx, t, acme.ana, maildnsManagedAcme, WorldDnsHostConnect, "reject")
-		version := acme.zoneVersion(ctx, t)
+		writeCount := acme.policyWriteCount(ctx, t)
 
 		// the reports of both domains for the days that passed, every source aligned
 		clean := func(reporterCount int) {
@@ -254,13 +249,13 @@ func TestE2eUserMaildns20(t *testing.T) {
 				})
 			}
 		}
-		// What holds after a check: the zone at version, so nothing else was written, the domain that started at reject as
+		// What holds after a check: no policy written past writeCount, the domain that started at reject as
 		// it was, with kept as its reports, and nobody asked.
 		quiet := func(what string, hold string, kept string) {
 			t.Helper()
 			acme.wantUnasked(ctx, t, what)
-			if now := acme.zoneVersion(ctx, t); now != version {
-				t.Fatalf("%s: the zone is at version %d, not %d", what, now, version)
+			if now := acme.policyWriteCount(ctx, t); now != writeCount {
+				t.Fatalf("%s: policies were written %d times, not %d", what, now, writeCount)
 			}
 			card := acme.ana.wantCard(ctx, t, maildnsManagedAcme)
 			if card.Management != "managed" || card.Stage != "reject" || card.Hold != hold || card.dmarc().State != "ok" {
@@ -277,7 +272,7 @@ func TestE2eUserMaildns20(t *testing.T) {
 		stepped := func(what string, policy string) {
 			t.Helper()
 			acme.awaitManagedPolicy(ctx, t, maildnsManagedLabs, policy)
-			version++
+			writeCount++
 			if found := acme.discover(ctx, t, maildnsManagedLabs); found.Policy != policy {
 				t.Fatalf("%s: a receiver finds %+v", what, found)
 			}
@@ -372,7 +367,7 @@ func TestE2eUserMaildns21(t *testing.T) {
 		acme.manage(ctx, t, acme.ana, fewDomain, WorldDnsHostPlain, "none")
 		acme.manage(ctx, t, acme.ana, smallDomain, WorldDnsHostPlain, "none")
 		grid := newMaildnsManagedGrid(ctx, t, acme)
-		version := acme.zoneVersion(ctx, t)
+		writeCount := acme.policyWriteCount(ctx, t)
 
 		from := func(domain string, address string, count int, result string) *sidecartest.SmtpFixtureDmarcRecord {
 			return sidecartest.DmarcRecordOf(domain, address, "news", count, result)
@@ -430,8 +425,8 @@ func TestE2eUserMaildns21(t *testing.T) {
 			acme.awaitManagedPolicy(ctx, t, domain, "quarantine")
 			acme.ana.wantCard(ctx, t, domain).want(t, "a month of small failures", "managed", "quarantine", "", "CNAME ok", "step.quarantine")
 		}
-		if now := acme.zoneVersion(ctx, t); now != version+2 || acme.managedPolicy(ctx, t, maildnsManagedAcme) != started {
-			t.Fatalf("the hold wrote: version %d to %d, record %q to %q", version, now, started, acme.managedPolicy(ctx, t, maildnsManagedAcme))
+		if now := acme.policyWriteCount(ctx, t); now != writeCount+2 || acme.managedPolicy(ctx, t, maildnsManagedAcme) != started {
+			t.Fatalf("the hold wrote: %d policies, then %d, record %q to %q", writeCount, now, started, acme.managedPolicy(ctx, t, maildnsManagedAcme))
 		}
 		acme.outage(ctx, t, maildnsManagedAcme)
 
@@ -448,7 +443,7 @@ func TestE2eUserMaildns21(t *testing.T) {
 		acme.ana.wantCard(ctx, t, maildnsManagedAcme).want(t, "a clean month", "managed", "reject", "", "CNAME ok", "step.reject")
 
 		// 3. A new source fails after the step.
-		version = acme.zoneVersion(ctx, t)
+		writeCount = acme.policyWriteCount(ctx, t)
 		acme.elapse(ctx, t, 10*maildnsManagedDay)
 		acme.report(ctx, t, maildnsManagedAcme, acme.takeDays(), 3, func(day int, reporter int) []*sidecartest.SmtpFixtureDmarcRecord {
 			records := month(maildnsManagedAcme, "pass")(day, reporter)
@@ -459,7 +454,7 @@ func TestE2eUserMaildns21(t *testing.T) {
 		})
 		acme.check(ctx, t)
 		held("a new source fails", "unsigned 120 2001:db8:bad::/48", "reject")
-		if now := acme.managedPolicy(ctx, t, maildnsManagedAcme); now != rejecting || acme.zoneVersion(ctx, t) != version {
+		if now := acme.managedPolicy(ctx, t, maildnsManagedAcme); now != rejecting || acme.policyWriteCount(ctx, t) != writeCount {
 			t.Fatalf("a failing source moved the policy from %q to %q", rejecting, now)
 		}
 
@@ -629,7 +624,7 @@ func TestE2eUserMaildns22(t *testing.T) {
 		for domain, host := range hostNames {
 			managed[domain] = acme.manage(ctx, t, acme.ana, domain, host, "reject")
 		}
-		version := acme.zoneVersion(ctx, t)
+		writeCount := acme.policyWriteCount(ctx, t)
 		// replaces domain's CNAME with text at its host, as a person does: one record out, the other in
 		replace := func(domain string, text string) {
 			t.Helper()
@@ -671,18 +666,22 @@ func TestE2eUserMaildns22(t *testing.T) {
 		stop = acme.watchPolicy(ctx, t, maildnsManagedAcme, "reject")
 		for day := range 2 {
 			acme.elapse(ctx, t, maildnsManagedDay)
+			// the CNAME still names the managed record, so the receivers go on reporting to it
+			acme.report(ctx, t, maildnsManagedAcme, []int{1}, 2, func(int, int) []*sidecartest.SmtpFixtureDmarcRecord {
+				return []*sidecartest.SmtpFixtureDmarcRecord{maildnsManagedSigned(maildnsManagedAcme, 50)}
+			})
 			acme.check(ctx, t)
 			for domain := range hostNames {
 				if text := acme.managedPolicy(ctx, t, domain); text != managed[domain] {
 					t.Fatalf("%d days after Stop managing, %s's managed record went from %q to %q", day+1, domain, managed[domain], text)
 				}
-				if card := acme.ana.wantCard(ctx, t, domain); card.Management != "leaving" || card.Stage != "reject" || card.actions()[0] != "leave.reject" {
+				if card := acme.ana.wantCard(ctx, t, domain); card.Management != "leaving" || card.Stage != "reject" || card.newest() != "leave.reject" {
 					t.Fatalf("%d days after Stop managing: %s", day+1, card)
 				}
 			}
 		}
-		if now := acme.zoneVersion(ctx, t); now != version {
-			t.Fatalf("leaving wrote the zone from version %d to %d", version, now)
+		if now := acme.policyWriteCount(ctx, t); now != writeCount {
+			t.Fatalf("leaving wrote a policy: %d, then %d", writeCount, now)
 		}
 		stop()
 
@@ -715,7 +714,7 @@ func TestE2eUserMaildns22(t *testing.T) {
 		acme.ana.wantCard(ctx, t, maildnsManagedLabs).want(t, "a day later", "", "", "", "TXT wrong dmarc_weakened", "stop.reject")
 
 		// From here on the policies are the Team's own.
-		version = acme.zoneVersion(ctx, t)
+		writeCount = acme.policyWriteCount(ctx, t)
 		for range 3 {
 			acme.elapse(ctx, t, 15*maildnsManagedDay)
 			acme.check(ctx, t)
@@ -728,8 +727,8 @@ func TestE2eUserMaildns22(t *testing.T) {
 			}
 		}
 		stop()
-		if now := acme.zoneVersion(ctx, t); now != version {
-			t.Fatalf("after leaving, the zone went from version %d to %d", version, now)
+		if now := acme.policyWriteCount(ctx, t); now != writeCount {
+			t.Fatalf("after leaving, the policies written went from %d to %d", writeCount, now)
 		}
 		if found := acme.discover(ctx, t, maildnsManagedLabs); found.Policy != "none" {
 			t.Fatalf("Ana's own p=none reads %+v", found)
@@ -758,14 +757,14 @@ func TestE2eUserMaildns23(t *testing.T) {
 			maildnsManagedLabs: acme.manage(ctx, t, acme.ben, maildnsManagedLabs, WorldDnsHostPlain, "none"),
 			shopDomain:         acme.manage(ctx, t, acme.ben, shopDomain, WorldDnsHostPlain, "reject"),
 		}
-		version := acme.zoneVersion(ctx, t)
+		writeCount := acme.policyWriteCount(ctx, t)
 		unchanged := func(what string, domain string) {
 			t.Helper()
 			if text := acme.managedPolicy(ctx, t, domain); text != managed[domain] {
 				t.Fatalf("%s: %s's managed record went from %q to %q", what, domain, managed[domain], text)
 			}
-			if now := acme.zoneVersion(ctx, t); now != version {
-				t.Fatalf("%s: the zone went from version %d to %d", what, version, now)
+			if now := acme.policyWriteCount(ctx, t); now != writeCount {
+				t.Fatalf("%s: the policies written went from %d to %d", what, writeCount, now)
 			}
 		}
 		// The checks after a change at domain's host: while a resolver may still hold the old record, once it can't, and an
@@ -822,7 +821,7 @@ func TestE2eUserMaildns23(t *testing.T) {
 		})
 		acme.check(ctx, t)
 		managed[maildnsManagedAcme] = acme.awaitManagedPolicy(ctx, t, maildnsManagedAcme, "reject")
-		version++
+		writeCount++
 		acme.ben.wantCard(ctx, t, maildnsManagedAcme).want(t, "thirty days from the choice", "managed", "reject", "", "CNAME ok", "step.reject")
 
 		// 3. Someone points the other domain at another DMARC service.
@@ -837,7 +836,7 @@ func TestE2eUserMaildns23(t *testing.T) {
 			t.Fatal(err)
 		}
 		fails("another service's CNAME", maildnsManagedLabs, "none")
-		if card := acme.ben.wantCard(ctx, t, maildnsManagedLabs); card.Management != "leaving" || card.Stage != "none" || card.Hold != "cache" || card.actions()[0] != "changed.none" {
+		if card := acme.ben.wantCard(ctx, t, maildnsManagedLabs); card.Management != "leaving" || card.Stage != "none" || card.Hold != "cache" || card.newest() != "changed.none" {
 			t.Fatalf("another service's CNAME didn't end Manage for me: %s", card)
 		}
 		acme.elapse(ctx, t, 23*time.Hour)
@@ -846,8 +845,8 @@ func TestE2eUserMaildns23(t *testing.T) {
 		acme.elapse(ctx, t, time.Hour)
 		acme.checkNow(ctx, t, acme.ben)
 		acme.awaitManagedPolicy(ctx, t, maildnsManagedLabs, "")
-		version++
-		if card := acme.ben.wantCard(ctx, t, maildnsManagedLabs); card.Management != "" || card.Stage != "" || card.actions()[0] != "stop.none" {
+		writeCount++
+		if card := acme.ben.wantCard(ctx, t, maildnsManagedLabs); card.Management != "" || card.Stage != "" || card.newest() != "stop.none" {
 			t.Fatalf("a day later: %s", card)
 		}
 
@@ -858,7 +857,7 @@ func TestE2eUserMaildns23(t *testing.T) {
 		fails("the CNAME is gone again", maildnsManagedAcme, "reject")
 		acme.ben.wantCard(ctx, t, maildnsManagedAcme).want(t, "gone again", "managed", "reject", "removed", "CNAME missing no_record", "removed.reject")
 		acme.ana.removeDomain(t, shopDomain)
-		version = acme.zoneVersion(ctx, t)
+		writeCount = acme.policyWriteCount(ctx, t)
 		acme.elapse(ctx, t, 45*maildnsManagedDay)
 		acme.check(ctx, t)
 		for _, domain := range []string{maildnsManagedAcme, shopDomain} {
@@ -890,8 +889,10 @@ func TestE2eUserMaildns23(t *testing.T) {
 		for _, domain := range []string{maildnsManagedAcme, shopDomain} {
 			acme.awaitManagedPolicy(ctx, t, domain, "")
 		}
-		if card := acme.ben.wantCard(ctx, t, maildnsManagedAcme); card.Management != "" || card.actions()[0] != "stop.reject" {
-			t.Fatalf("ninety days on: %s", card)
+		// The line of the end belongs to the Team's own TXT record, which the check after it is the first to read.
+		acme.checkNow(ctx, t, acme.ben)
+		if card := acme.ben.wantCard(ctx, t, maildnsManagedAcme); card.Management != "" || card.newest() != "stop.reject" {
+			t.Fatalf("ninety days on: %s, and the Team's admin events say %v", card, acme.ana.mailEvents(t))
 		}
 	})
 }

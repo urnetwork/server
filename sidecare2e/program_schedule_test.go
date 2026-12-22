@@ -51,7 +51,7 @@ func TestProgramScheduledActionOutsideItsApprovalPauses(t *testing.T) {
 			t.Fatalf("the run ended as %q before its pause limit", row.LastOutcome)
 		}
 
-		world.calendar.expire(ctx, t, parked.Expires)
+		world.expirePause(ctx, t, parked)
 		world.outcome(ctx, t, schedule, sidecar.ProgramSchedulePausedTimeout)
 		if world.delivered(ctx, t, outside, "Weekly note, again") != 0 || len(world.model.Calls()) != callCount+2 || world.model.Remaining() != 0 {
 			t.Fatal("the held message went out, or the expiry started new work")
@@ -110,7 +110,7 @@ func TestProgramScheduledSendAfterAPageWaits(t *testing.T) {
 
 		parked, schedule, subject = run("hours-unanswered")
 		callCount := len(world.model.Calls())
-		world.calendar.expire(ctx, t, parked.Expires)
+		world.expirePause(ctx, t, parked)
 		world.outcome(ctx, t, schedule, sidecar.ProgramSchedulePausedTimeout)
 		if world.delivered(ctx, t, world.mailbox.Address, subject) != 0 || len(world.model.Calls()) != callCount {
 			t.Fatal("the unanswered message went out, or the expiry started new work")

@@ -6,6 +6,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -46,6 +47,9 @@ type userFlSupportRoute struct {
 	// the notice's lists, nil for the fixture's own
 	exposed []string
 	private []string
+	// the host the policy names, the fixture's own where empty; hostless names none, the notice standing without one
+	host     string
+	hostless bool
 }
 
 // The release's signed compute policy, as every device here installs it.
@@ -83,7 +87,7 @@ func (self *userFlSupportPolicy) publish(t testing.TB, route *userFlSupportRoute
 	t.Helper()
 	self.version++
 	policy := self.release.NewPolicy(self.version)
-	line := &sidecar.SupportPolicyLine{Host: userHelpHost, Subprocessors: []*sidecar.SupportSubprocessor{}}
+	line := &sidecar.SupportPolicyLine{Host: cmp.Or(route.host, userHelpHost), Subprocessors: []*sidecar.SupportSubprocessor{}}
 	if route.company != "" {
 		line.Subprocessors = append(line.Subprocessors, &sidecar.SupportSubprocessor{Name: route.company, Purpose: "test triage", Retention: "none"})
 	}
@@ -92,6 +96,9 @@ func (self *userFlSupportPolicy) publish(t testing.TB, route *userFlSupportRoute
 		t.Fatal(err)
 	}
 	policy.Support = support
+	if route.hostless {
+		policy.Support = nil
+	}
 	notice := policy.Disclosure(sidecar.SupportDisclosureId)
 	if self.notice == nil {
 		self.notice = notice
@@ -532,15 +539,25 @@ func (self *userFlSupporter) installPhonePolicy(t testing.TB, ctx context.Contex
 
 // Tells the case's close what support must hold of this person's, and what her
 // phone showed of it: stayed left no copy there.
-func (self *userFlSupporter) account(t testing.TB, closing *caseClose, who string, stayed []*userFlSupportAsk) {
+func (self *userFlSupporter) account(t testing.TB, ctx context.Context, closing *caseClose, who string, stayed []*userFlSupportAsk) {
 	t.Helper()
 	const card, conversation = "approval card", "support conversation"
 	effects, screens := closing.Effects(), closing.Screens()
 	effect, phone := "message of "+who+" at support", who+" phone"
-	shown, err := self.phone.app.Support().Conversation("")
-	if err != nil {
-		t.Fatalf("read %s conversation: %v", who, err)
-	}
+	shown := ""
+	awaitUserHelp(t, ctx, who+" phone to show each message support holds", func() bool {
+		_ = self.phone.client.Wake(ctx)
+		var err error
+		if shown, err = self.phone.app.Support().Conversation(""); err != nil {
+			t.Fatalf("read %s conversation: %v", who, err)
+		}
+		for _, text := range self.texts {
+			if !strings.Contains(shown, text) {
+				return false
+			}
+		}
+		return true
+	})
 	screens.Showed(phone, conversation, shown)
 	for ref, text := range self.texts {
 		effects.Did(effect, ref)

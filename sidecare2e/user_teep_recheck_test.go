@@ -14,7 +14,6 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
-	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -25,11 +24,13 @@ func runUserTeep8(t *testing.T) {
 	// how the device refuses machines whose measurements no reviewed profile names
 	const unmatched = "verified 0 of 3 independently listed TEE instances, need 2 (measurement)"
 	const image = "rolled"
+	const prompt, answer = "Juniper canary: file the harbor's lease.", "Maple canary: filed."
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	args := userTeepArgs(&userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, GateTime: now.Add(-interval)},
-		"Maple canary: filed.", "Filed too.", "Filed as well.", unmatched, "The lease is renewed.", "Filed again.")
+		answer, "Filed too.", "Filed as well.", unmatched, "The lease is renewed.", "Filed again.")
 	runUserTeeCaseOf(t, "TEEP-8", args, func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
+		plantUserTeepWords(prompt, answer)
 		service := world.seller.service
 		text := userTeePublishedText(t, userTeeDisclosure)
 		ptest := world.addBeside(text)
@@ -43,6 +44,7 @@ func runUserTeep8(t *testing.T) {
 			})
 		}
 		clock := sidecartest.NewFakeClock(now)
+		world.relistAsBuilt(ctx)
 		world.installPrices(clock, map[string]string{userTeeModelId: userTeeRegion})
 		hour := func() []string {
 			clock.Advance(time.Hour)
@@ -70,7 +72,7 @@ func runUserTeep8(t *testing.T) {
 		}
 		notices, policy := dana.ur(ctx, "disclosures", "--json"), world.verified.Load().Version
 		agent := dana.newAgent("harbor", userTeeModel, sidecar.HarnessHedgeOff)
-		agent.requireServed(ctx, "Juniper canary: file the harbor's lease.", "Maple canary: filed.", userTeeRegion)
+		agent.requireServed(ctx, prompt, answer, userTeeRegion)
 		if row := check(true, "a synthetic check", ""); row.Status != computeservice.ComputeProviderStatusGated || row.RecheckDue(interval).Before(now.Add(interval)) {
 			t.Fatalf("the passed recheck left %+v, the next due %s", row, row.RecheckDue(interval))
 		}
@@ -139,17 +141,12 @@ func runUserTeep8(t *testing.T) {
 			t.Fatalf("the call under way ended with %q, %q", turn.answer, turn.failure)
 		}
 		agent.requireRefused(ctx, "File it now?", sidecar.InferErrorModelRefused, "the model does not resolve in the catalog")
-		dana.requireInferRefused(ctx, userTeeModel, sidecar.InferErrorModelRefused, "the model does not resolve in the catalog")
+		dana.requireInferRefused(ctx, userTeeModel, sidecar.InferErrorModelRefused, userTeepUnlistedInfer)
 		world.requireUntaken(ptest)
 		world.cutAt(ctx, 1, 3, dana)
 		world.reached("the failed recheck")
 
 		// Step 4: a review of the new image puts its profile in the next policy, in place of the old one's.
-		relist := func() {
-			world.editCatalog(ctx, func(answer *protocol.InferCatalogAnswer) {
-				answer.Models = append(answer.Models, world.listedModel(world.seller.model, userTeeRegion))
-			})
-		}
 		changes := &sidecar.ComputePolicyChangeSet{Remove: &sidecar.ComputePolicyRemovals{}}
 		pinned := world.verified.Load().Provider(userTeeSlug)
 		for _, profile := range pinned.Profiles {
@@ -165,7 +162,7 @@ func runUserTeep8(t *testing.T) {
 		if row := check(true, "a synthetic check of the new image", ""); row.Status != computeservice.ComputeProviderStatusGated {
 			t.Fatalf("the recheck of the reviewed image left %+v", row)
 		}
-		relist()
+		world.relistAsBuilt(ctx)
 		if back := hour(); !slices.Equal(back, before) {
 			t.Fatalf("the hour after the new profile lists %v, wanted %v", back, before)
 		}

@@ -1,0 +1,64 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+package sidecare2e
+
+import (
+	"testing"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/sidecar/smtpedgeservice"
+)
+
+// MAIL-4's complaint. Someone Dana wrote to marks her message as spam, and that provider's feedback loop reports it to
+// the address her mail names. The report is about that message, opens for her network alone, and one report takes
+// nothing from her: the phone keeps saying that the message arrived, it is not sent again, and her next one goes out.
+// Her mail and the loop operator are LIFE-2's, which holds what many reports do.
+func TestE2eUserMail4Complaint(t *testing.T) {
+	requireUserSdkFixture(t)
+	run := newUserVariantRun(t, "MAIL-4", userVariantHosted)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		mail := newLife2ReportWorld(t)
+		ctx, world, settings := mail.ctx, mail.world, mail.settings.Mail
+		dana, neighbor, route := mail.networks[0], mail.networks[1], mail.routes[0]
+		capture := world.T3().Net().Capture()
+
+		phone := openUserSdkPhone(ctx, t, mail.space, dana.NetworkId, dana.OwnerUserId, sdk.SidecarComponentEvs, sdk.SidecarComponentMail)
+		userVariantCleanup(t, func() { phone.close(t) })
+		userFindAdmitPhone(ctx, t, dana.Owner(), phone.app)
+		awaitUserMailShopSdkMail(t, ctx, phone.app.Core())
+		phoneMail := awaitUserMailApp(ctx, t, phone.app)
+		isSent := func(domain *sdk.SidecarSendDomain) bool { return domain.Outcome == sdk.SidecarSendOutcomeSent }
+
+		sent := life2Send(ctx, t, world, settings, dana, "rehearsal", capture.CanaryText("the rehearsal's time"))
+		life2AwaitShown(ctx, t, phoneMail, settings.Mail, sent.sendId, isSent)
+		// her neighbor writes from the same sending address, so the report is not hers by its address alone
+		life2Send(ctx, t, world, settings, neighbor, "neighbor", capture.CanaryText("the neighbor's mail"))
+		if page := life2ReadReports(ctx, t, world, mail.settings, route, mail.since); len(page.Complaints) != 0 {
+			t.Fatalf("Dana has %d complaints before anyone complained", len(page.Complaints))
+		}
+
+		report := life2Feedback(ctx, t, world, sent, smtpedgeservice.SmtpComplaintTypeAbuse, true)
+		mail.deliver(t, route, report, smtpedgeservice.SmtpReportOutcomeComplaint)
+		life1Cut(t, run, world, WorldBlockSmtpedge)
+		if page := life2ReadReports(ctx, t, world, mail.settings, route, mail.since); len(page.Complaints) != 1 {
+			t.Fatalf("Dana reads %d complaints of one", len(page.Complaints))
+		}
+		life2CheckSeals(ctx, t, world, mail.settings, route, mail.routes[1], mail.since, map[*life2SentMail][]byte{sent: report})
+		mail.requireUntouched(t, 1, "the complaint about Dana's message")
+
+		if status := life2Status(ctx, t, world, dana); len(status.Halts) != 0 {
+			t.Errorf("one complaint halted Dana's mail: %+v", status.Halts[0])
+		}
+		life2AwaitShown(ctx, t, phoneMail, settings.Mail, sent.sendId, isSent)
+		next := life2Send(ctx, t, world, settings, dana, "encore", capture.CanaryText("the encore"))
+		life2AwaitShown(ctx, t, phoneMail, settings.Mail, next.sendId, isSent)
+		messages, err := mailMxMessages(world)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(messages) != 3 {
+			t.Errorf("the recipients' server took %d messages of three", len(messages))
+		}
+		run.Complete()
+	})
+}

@@ -44,6 +44,8 @@ const (
 	userTeepCallCost = int64(14_000)
 	// The rail's lead time.
 	userTeepRailLead = 48 * time.Hour
+	// What her device says of a call the provider's account cannot cover.
+	userTeepShort = "the broker refused: capacity"
 )
 
 // The usage of a call that costs userTeepCallCost.
@@ -80,23 +82,24 @@ func (self *userTeePerson) requireInferPriced(ctx context.Context, answer string
 	}
 }
 
-// ur infer ends in capacity, the broker having refused the sealed call before any machine was sent it.
-func (self *userTeePerson) requireInferShort(ctx context.Context, what string) {
+// ur infer ends in capacity for the reason why, and no machine opens the sealed call: the broker had refused it, or the
+// provider's door had.
+func (self *userTeePerson) requireInferShort(ctx context.Context, what string, why string) {
 	world := self.world
 	world.t.Helper()
 	calls := len(world.seller.service.Calls())
 	output, err := runUserCliWithoutTty(self.cli.command(ctx, self.cli.executable, "infer", "--model="+userTeeModel, "File the harbor's lease."))
-	if err == nil || !strings.Contains(string(output), string(sidecar.InferErrorCapacity)+": the broker refused: capacity") {
-		world.t.Fatalf("%s: ur infer printed %q, %v", what, output, err)
+	if err == nil || !bytes.Contains(output, []byte(sidecar.InferErrorCapacity)) || !bytes.Contains(output, []byte(why)) {
+		world.t.Fatalf("%s: ur infer printed %q, %v, wanted %q", what, output, err, why)
 	}
 	if next := len(world.seller.service.Calls()); next != calls {
 		world.t.Fatalf("%s: a refused call reached a machine", what)
 	}
 }
 
-// Sends text and requires the broker's capacity refusal, which the agent waits out until the time the broker gave: where
-// its events begin, and how long it waits on her devices' clock.
-func (self *userTeeAgent) requireWaiting(ctx context.Context, text string) (int, time.Duration) {
+// Sends text and requires a refusal for capacity that says why and when to ask again, most from now at the latest: the
+// agent waits until then. Where its events begin, and how long it waits on her devices' clock.
+func (self *userTeeAgent) requireWaiting(ctx context.Context, text string, why string, most time.Duration) (int, time.Duration) {
 	t := self.person.world.t
 	t.Helper()
 	after := self.send(text)
@@ -105,13 +108,13 @@ func (self *userTeeAgent) requireWaiting(ctx context.Context, text string) (int,
 	if event.Type != sidecar.HarnessEventAutoRetryStart {
 		t.Fatalf("%s settled where it had to wait: %q", self.agent.Name(), self.await(ctx, after).failure)
 	}
-	delayMs, why := int64(0), ""
+	delayMs, failure := int64(0), ""
 	event.Decode("delayMs", &delayMs)
-	event.Decode("errorMessage", &why)
+	event.Decode("errorMessage", &failure)
 	wait := time.Duration(delayMs) * time.Millisecond
-	// the broker gives thirty seconds, of which her device's next steps take a moment
-	if wait <= 20*time.Second || 30*time.Second < wait || !strings.Contains(why, string(sidecar.InferErrorCapacity)) {
-		t.Fatalf("%s waits %s for %q", self.agent.Name(), wait, why)
+	// the time given is counted from the refusal, of which her device's next steps take a moment
+	if wait <= most/2 || most < wait || !strings.Contains(failure, string(sidecar.InferErrorCapacity)) || !strings.Contains(failure, why) {
+		t.Fatalf("%s waits %s for %q, wanted at most %s for %q", self.agent.Name(), wait, failure, most, why)
 	}
 	return after, wait
 }
@@ -153,6 +156,8 @@ type userTeepDesk struct {
 	pages     *userTeepPages
 	// The operation of each call the provider has billed, by the provider's own id of it.
 	billedOpKeys map[string]sidecar.Id
+	// The calls paid another way, which this account is never billed for, by the same id.
+	elsewhere map[string]bool
 }
 
 // The path's settings: the account at the provider, over a rail that takes two days.
@@ -284,7 +289,7 @@ func (self *userTeepDesk) bill(ctx context.Context) {
 	}
 	bound := self.authority.Bound()
 	for _, record := range self.world.seller.service.Records().All() {
-		if _, ok := self.billedOpKeys[record.ProviderRequestId]; ok {
+		if _, ok := self.billedOpKeys[record.ProviderRequestId]; ok || self.elsewhere[record.ProviderRequestId] {
 			continue
 		}
 		index := slices.IndexFunc(bound, func(lookup computeservice.ComputeTeeLookup) bool {
@@ -297,7 +302,10 @@ func (self *userTeepDesk) bill(ctx context.Context) {
 		requestIds := []operator.Id{}
 		if err := db.Db(ctx, func(conn operator.DbConn) error {
 			requestIds = requestIds[:0]
-			rows, err := conn.Query(ctx, `SELECT subject_ref FROM compute_op WHERE op_key = $1`, operator.Id(opKey))
+			// booking moves an operation's row to the charge of the same id
+			rows, err := conn.Query(ctx, `
+				SELECT subject_ref FROM compute_op WHERE op_key = $1
+				UNION SELECT subject_ref FROM compute_charge WHERE charge_id = $1`, operator.Id(opKey))
 			if err != nil {
 				return err
 			}
@@ -557,6 +565,7 @@ func runUserTeep6(t *testing.T) {
 	}
 	runUserTeeCaseOf(t, "TEEP-6", args, func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
+		plantUserTeepWords(prompt, answer)
 		service := world.seller.service
 		dana := world.addPerson(ctx, "user-teep-6-dana")
 		quote, err := authority.Quote(ctx, userTeeModelId, 0)
@@ -650,14 +659,14 @@ func runUserTeep6(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatalf("no machine opened the running call: %v", ctx.Err())
 		}
-		dana.requireInferShort(ctx, "with one call's hold on the account")
+		dana.requireInferShort(ctx, "with one call's hold on the account", userTeepShort)
 		stall.Release()
 		if turn := agent.await(ctx, running); turn.failure != "" || turn.answer != "It is long." {
 			t.Fatalf("the running call ended with %q, %q", turn.answer, turn.failure)
 		}
-		dana.requireInferShort(ctx, "with less than a hold on the account")
+		dana.requireInferShort(ctx, "with less than a hold on the account", userTeepShort)
 		waiting := dana.newAgent("lease", userTeeModel, sidecar.HarnessHedgeOff)
-		after, wait := waiting.requireWaiting(ctx, "File the harbor's lease.")
+		after, wait := waiting.requireWaiting(ctx, "File the harbor's lease.", userTeepShort, 30*time.Second)
 		desk.clock.Advance(24 * time.Hour)
 		desk.requireCredited(ctx, payment)
 		desk.requireQuiet(ctx, "with the late transfer credited")

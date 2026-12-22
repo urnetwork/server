@@ -921,8 +921,14 @@ func userBot4Search(ctx context.Context, t testing.TB, view *sdk.SidecarHarness,
 	t.Helper()
 	search := func() *sidecar.SessionSearchIncomplete {
 		t.Helper()
-		found := userBot4Decode[sidecar.SessionSearchResult](t, func() (string, error) {
-			return view.SearchRunsForMember(networkId.String(), memberId.String(), userBot4Json(t, map[string]string{"query": phrase}))
+		var found *sidecar.SessionSearchResult
+		// a search during a sync answers at once that the history is unavailable, and the phone may still be taking in what
+		// the desktop just wrote
+		awaitPassiveVaultT3(t, ctx, "the phone to finish reading the vault", func(context.Context) (bool, error) {
+			found = userBot4Decode[sidecar.SessionSearchResult](t, func() (string, error) {
+				return view.SearchRunsForMember(networkId.String(), memberId.String(), userBot4Json(t, map[string]string{"query": phrase}))
+			})
+			return found.Incomplete == nil || !found.Incomplete.HistoryUnavailable || found.Incomplete.StoppedEarly, nil
 		})
 		runIds := []sidecar.Id{}
 		for _, run := range found.Runs {

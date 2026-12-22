@@ -263,22 +263,23 @@ func runUserTeep2(t *testing.T) {
 		// Steps 1 and 2: each machine fails in its own way, and her call is refused naming each check. The last passes
 		// every check there is, and the seller's own list does not name it.
 		failing := []*userTeepMachine{
-			{id: "measurement", cpu: computetest.FakeTeeFaultMeasurement, check: sidecar.AttestTeeCheckMeasurement},
-			{id: "out-of-date", cpu: computetest.FakeTeeFaultTcbStale, check: sidecar.AttestTeeCheckTcb},
-			{id: "unnamed-advisory", cpu: computetest.FakeTeeFaultSwHardening, check: sidecar.AttestTeeCheckTcb},
-			{id: "debug", cpu: computetest.FakeTeeFaultDebug, check: sidecar.AttestTeeCheckDebug},
-			{id: "unbound-key", wrapper: computetest.FakeInstanceFaultKey, check: sidecar.AttestTeeCheckBinding},
-			{id: "other-nonce", wrapper: computetest.FakeInstanceFaultReplay, check: sidecar.AttestCheckBody},
-			{id: "gpu-cc-off", gpus: 1, gpu: computetest.FakeGpuFaultCcOff, check: sidecar.AttestCheckGpu},
-			{id: "gpu-devtools", gpus: 1, gpu: computetest.FakeGpuFaultDevTools, check: sidecar.AttestCheckGpu},
+			{id: "measurement", cpu: computetest.FakeTeeFaultMeasurement, checks: []string{sidecar.AttestTeeCheckMeasurement}},
+			{id: "out-of-date", cpu: computetest.FakeTeeFaultTcbStale, checks: []string{sidecar.AttestTeeCheckTcb}},
+			{id: "unnamed-advisory", cpu: computetest.FakeTeeFaultSwHardening, checks: []string{sidecar.AttestTeeCheckTcb}},
+			{id: "debug", cpu: computetest.FakeTeeFaultDebug, checks: []string{sidecar.AttestTeeCheckDebug}},
+			{id: "unbound-key", wrapper: computetest.FakeInstanceFaultKey, checks: []string{sidecar.AttestTeeCheckBinding}},
+			// the quote's report data names the nonce too, so a machine that answers another fails to bind its key as well
+			{id: "other-nonce", wrapper: computetest.FakeInstanceFaultReplay, checks: []string{sidecar.AttestCheckBody, sidecar.AttestTeeCheckBinding}},
+			{id: "gpu-cc-off", gpus: 1, gpu: computetest.FakeGpuFaultCcOff, checks: []string{sidecar.AttestCheckGpu}},
+			{id: "gpu-devtools", gpus: 1, gpu: computetest.FakeGpuFaultDevTools, checks: []string{sidecar.AttestCheckGpu}},
 			// Also: the vendor's collateral past the policy's age, and under its evaluation number.
-			{id: "old-collateral", cpu: computetest.FakeTeeFaultCollateralAged, check: sidecar.AttestTeeCheckCollateral},
-			{id: "low-evaluation", cpu: computetest.FakeTeeFaultTcbEvaluationLow, check: sidecar.AttestTeeCheckCollateral},
+			{id: "old-collateral", cpu: computetest.FakeTeeFaultCollateralAged, checks: []string{sidecar.AttestTeeCheckCollateral}},
+			{id: "low-evaluation", cpu: computetest.FakeTeeFaultTcbEvaluationLow, checks: []string{sidecar.AttestTeeCheckCollateral}},
 		}
 		unlisted := &userTeepMachine{id: "unlisted", wrapper: computetest.FakeInstanceFaultUnlisted}
 		checks := []string{}
 		for _, machine := range failing {
-			checks = append(checks, machine.check)
+			checks = append(checks, machine.checks...)
 		}
 		world.listTeepMachines(append(slices.Clone(failing), unlisted)...)
 		refused := []sidecar.Id{dana.requireTeepRefused(ctx, "every-machine-fails", 0, len(failing), checks...)}
@@ -291,14 +292,14 @@ func runUserTeep2(t *testing.T) {
 
 		// Each failure where the machine beside it fails by another check alone, so neither hides the other.
 		for _, machine := range failing {
-			beside := &userTeepMachine{id: "beside-" + machine.id, cpu: computetest.FakeTeeFaultDebug, check: sidecar.AttestTeeCheckDebug}
-			if machine.check == beside.check {
-				beside.cpu, beside.check = computetest.FakeTeeFaultMeasurement, sidecar.AttestTeeCheckMeasurement
+			beside := &userTeepMachine{id: "beside-" + machine.id, cpu: computetest.FakeTeeFaultDebug, checks: []string{sidecar.AttestTeeCheckDebug}}
+			if slices.Contains(machine.checks, sidecar.AttestTeeCheckDebug) {
+				beside.cpu, beside.checks = computetest.FakeTeeFaultMeasurement, []string{sidecar.AttestTeeCheckMeasurement}
 			}
 			alone := *machine
 			alone.id = "one-" + machine.id
 			world.listTeepMachines(&alone, beside)
-			refused = append(refused, dana.requireTeepRefused(ctx, alone.id, 0, 2, alone.check, beside.check))
+			refused = append(refused, dana.requireTeepRefused(ctx, alone.id, 0, 2, append(slices.Clone(alone.checks), beside.checks...)...))
 		}
 		// NVIDIA's verdict is under a key no policy pins, on a machine whose GPU is sound.
 		asked := len(world.seller.evidence.NrasCalls())
@@ -324,7 +325,7 @@ func runUserTeep2(t *testing.T) {
 			few[slices.Index(few, machine)] = &copied
 		}
 		world.listTeepMachines(few...)
-		refused = append(refused, dana.requireTeepRefused(ctx, "one-of-three", 1, len(few), few[1].check, few[2].check))
+		refused = append(refused, dana.requireTeepRefused(ctx, "one-of-three", 1, len(few), append(slices.Clone(few[1].checks), few[2].checks...)...))
 
 		// Step 3: one of two passes, and every call goes to it.
 		world.listTeepMachines(&userTeepMachine{id: "sound"}, &userTeepMachine{id: "beside-sound", cpu: computetest.FakeTeeFaultDebug})
@@ -650,8 +651,8 @@ func runUserTeep5(t *testing.T) {
 		leaveUserTeeChecks(closing, userTeeRecorded)
 		closing.Screens().Says(userTeeLaptop, userTeeView, "Maple canary: two coils.", "the provider's answer sealed no usage")
 		closing.Screens().Says(userTeeLaptop, userTeepStatus, "charge_mismatch on "+userTeeModel, "disputed: the charge is held for review")
-		if err := closing.Surprises().Expect("the seller bills over what its machine sealed, or the broker reports twice the charge: ten a day are held and one is only shown",
-			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventChargeMismatch)+`\b`, 11, 11); err != nil {
+		if err := closing.Surprises().Expect("the seller bills over what its machine sealed, or the broker reports twice the charge: ten a day are held and one is only shown, and her laptop raises each and its app shows it",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventChargeMismatch)+`\b`, 22, 22); err != nil {
 			t.Fatal(err)
 		}
 	}}, func(ctx context.Context, world *userTeeWorld) {
@@ -831,7 +832,7 @@ func runUserTeep5(t *testing.T) {
 		}
 		world.reached("the stopped call")
 
-		// Also: an answer with no usage inside is no answer her device can check, so it takes none of it.
+		// Also: her device can check no charge against an answer with no usage inside, so the turn fails.
 		if err := service.Script(&computetest.FakeTeeTurn{Text: "Osprey canary: unmetered.", UsageNone: true, RecordedUsage: sealed}); err != nil {
 			t.Fatal(err)
 		}

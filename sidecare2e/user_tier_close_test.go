@@ -1,6 +1,6 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// The shared close (INTEGRATION.md 10.3) of TIER-16 to TIER-20. A tier case reads each charge, lot, invoice, plan and
+// The shared close (INTEGRATION.md 10.3) of TIER-16 to TIER-25. A tier case reads each charge, lot, invoice, plan and
 // screen in the step that moves it, so that a wrong one names its step. The close judges what no step looks at: a
 // private note and the network's keys in all that the services take, keep and log, the rows of metadata_list.yml, the
 // alarms and errors nobody caused, what the case leaves behind, its bound and its replay.
@@ -29,10 +29,23 @@ func newTierClose(t *testing.T, caseId string, stripeFixture bool) *caseClose {
 	if closing == nil {
 		return nil
 	}
-	closing.leaveOut("the case counts every charge, lot, block and invoice in the step that makes it", sidecartest.CaseCheckOnce, sidecartest.CaseCheckMoney)
-	closing.leaveOut("the case's people act on their plans and their money, which no signed log records", sidecartest.CaseCheckRecord)
-	closing.leaveOut("the case reads the app, ur and ur.io in the step that changes them", sidecartest.CaseCheckScreen)
+	closing.leaveOutTierSteps()
 	return closing
+}
+
+// As newTierClose, for a case whose certificates come from the local ACME server.
+func newTierCertsClose(t *testing.T, caseId string) *caseClose {
+	t.Helper()
+	closing := newCaseCloseFor(t, t, caseId, defaultPebbleCaseCloseSettings(caseId))
+	closing.leaveOutTierSteps()
+	return closing
+}
+
+// Leaves out the four checks a tier case makes itself, each in the step that changes what it reads.
+func (self *caseClose) leaveOutTierSteps() {
+	self.leaveOut("the case counts every charge, lot, block and invoice in the step that makes it", sidecartest.CaseCheckOnce, sidecartest.CaseCheckMoney)
+	self.leaveOut("the case's people act on their plans and their money, which no signed log records", sidecartest.CaseCheckRecord)
+	self.leaveOut("the case reads the app, ur and ur.io in the step that changes them", sidecartest.CaseCheckScreen)
 }
 
 // As newTierClose, with nothing left out: the case also tells its close what its networks hold at the end (expect). Each

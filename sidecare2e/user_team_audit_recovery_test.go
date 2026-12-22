@@ -19,7 +19,7 @@ import (
 
 func TestE2eUserTeam8HostedAuditRecovery(t *testing.T) {
 	requireLoopbackOnly(t, "the hosted audit recovery fixture")
-	runUserTeam8HostedAudit(t, true, true)
+	runUserTeam8HostedAudit(t, true, true, nil)
 }
 
 // Finds Ana's filed checkpoint among the entries Gil has already opened and verified.

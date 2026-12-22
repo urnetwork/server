@@ -65,9 +65,7 @@ func openUserMail7Home(t testing.TB, run *userVariantRun, closing *caseClose, pr
 	ctx, cancel := home.World.StepContext(t.Context(), 2*time.Minute)
 	defer cancel()
 	home.Address = makeUserStart1Address(ctx, t, home.Phone.app, "dana")
-	if words, err := home.Laptop.run(ctx, "mail", "enable"); err != nil || !strings.Contains(words, "mail is on for the network") {
-		t.Fatalf("ur mail enable on the laptop: %v\n%s", err, words)
-	}
+	enableUserMailOnLaptop(ctx, t, home.Laptop)
 	return home
 }
 
@@ -590,6 +588,24 @@ func (self *userMail7Home) submit(ctx context.Context, t testing.TB, app string,
 // A message as app writes it.
 func (self *userMail7Home) message(app string, from string, to string, subject string, body string) []byte {
 	return worldMailMessageBytes(from, to, subject, strings.ToLower(strings.ReplaceAll(subject+" "+app, " ", "-"))+"@laptop.example", body)
+}
+
+// Turns the network's mail on at the terminal of a laptop that just joined it, with its person's yes. The laptop answers
+// that it has nothing to work on until it has read the network's settings and keys, so its person types the command
+// again.
+func enableUserMailOnLaptop(ctx context.Context, t testing.TB, laptop *userVariantNative) {
+	t.Helper()
+	userRecoveryWait(ctx, t, "ur mail enable on a laptop that just joined", func() (bool, error) {
+		terminal := laptop.Terminal(ctx, t, "mail", "enable")
+		terminal.Await("Turn mail on for your network?")
+		terminal.Await("[y/N] ")
+		terminal.Answer("yes")
+		words, err := terminal.End()
+		if err != nil && !strings.Contains(words, "nothing to work on yet") || err == nil && !strings.Contains(words, "mail is on for the network") {
+			t.Fatalf("ur mail enable: %v\n%s", err, words)
+		}
+		return err == nil, err
+	})
 }
 
 // The code of an SMTP refusal, 0 for none.
