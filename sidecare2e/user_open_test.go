@@ -1637,3 +1637,308 @@ func TestE2eUserOpen8(t *testing.T) {
 		qualification.report(t)
 	})
 }
+
+const (
+	open7Agent = "build-helper"
+	open7Text  = "# Budget\nThree desks for the new studio.\nOne lamp in each room.\n# Rooms\nTwo rooms on the north side.\n# Dates\nThe studio opens on a Friday.\n"
+
+	// Where a chaos run of OPEN-7 loses EVS.
+	open7BeforeMerge    = "before the merge"
+	open7BeforeConflict = "before the conflicts"
+	open7BeforeWait     = "before the agent's write waits"
+)
+
+// OPEN-7: Dana and an agent change one file at once. Changes with a line of their own between them merge at her Save,
+// neighbouring ones are hers to choose about, and a write of the agent's waits while she has unsaved changes. Each
+// version stays in the file's history with who wrote it.
+func TestE2eUserOpen7(t *testing.T) {
+	qualification := userParQualificationFor(t, "OPEN-7", []string{"default"}, open7BeforeMerge, open7BeforeConflict, open7BeforeWait)
+	withUserParStack(t, "dana-open-7", func(t testing.TB, ctx context.Context, stack *userParStack) {
+		notes := newOpen6Notes(ctx, t, stack)
+		address := notes.address(open6Path)
+		laptop := &open6Files{device: "laptop", app: stack.desk}
+		agent := stack.agent(ctx, t, open7Agent, sidecar.AgentToolWorkPlan, sidecar.HarnessToolEvsRead, sidecar.HarnessToolEvsWrite)
+		history := &open7History{}
+		history.add(notes.write(ctx, t, open6Path, open7Text), "", open7Text)
+		agentWrites := func(text string) {
+			t.Helper()
+			stack.agentWrite(ctx, t, notes, agent, history.version(), text)
+			history.add(history.version()+1, open7Agent, text)
+		}
+
+		// 1: her change of the first section and the agent's of the third
+		qualification.at(t, stack.world, open7BeforeMerge)
+		opened := laptop.open(t, sidecar.FileOpenArgs{Path: address})
+		if opened.Text != open7Text || opened.State != sidecar.HarnessFileOpened {
+			t.Fatalf("the laptop opened %+v", opened)
+		}
+		agentWrites(strings.Replace(open7Text, "on a Friday", "on a Monday", 1))
+		_, signed := notes.head(ctx, t, open6Path)
+		saved := laptop.save(t, opened.SessionId, strings.Replace(open7Text, "Three desks", "Four desks", 1), "")
+		history.add(history.version()+1, "you", strings.Replace(history.text(), "Three desks", "Four desks", 1))
+		history.wantSaved(t, saved, sidecar.HarnessFileMerged)
+		merged := "Merged with build-helper's change of " + signed.Time.Local().Format("15:04") + " · Saved notes/123.md · version 3 · +1 −1"
+		if line := saved.File().Line(); line != merged {
+			t.Errorf("the merge reads %q, want %q", line, merged)
+		}
+		notes.want(ctx, t, "after the merge", open6Path, history.version(), history.text())
+		// the next save starts from the merge: nothing is merged twice
+		saved = laptop.save(t, opened.SessionId, strings.Replace(saved.Text, "Four desks", "Five desks", 1), "")
+		history.add(history.version()+1, "you", strings.Replace(history.text(), "Four desks", "Five desks", 1))
+		history.wantSaved(t, saved, sidecar.HarnessFileSaved)
+		notes.want(ctx, t, "after the save that follows a merge", open6Path, history.version(), history.text())
+
+		// 2: neighbouring lines, once for each choice
+		qualification.at(t, stack.world, open7BeforeConflict)
+		var mine string
+		conflict := func(desks, lamps string) *sidecar.FileEditorResult {
+			t.Helper()
+			mine = open7Line(t, history.text(), " desks for the new studio.", desks)
+			agentWrites(open7Line(t, history.text(), " in each room.", lamps))
+			shown := laptop.save(t, opened.SessionId, mine, "")
+			if shown.State != sidecar.HarnessFileConflict || shown.Writer != open7Agent || shown.File().Line() != "notes/123.md changed while you edited" ||
+				!open6Holds("<<<<<<< Mine\n", desks+" desks for the new studio.\n", "=======\n", lamps+" in each room.\n", ">>>>>>> Theirs\n")(shown.Text) {
+				t.Fatalf("neighbouring changes answered %+v", shown)
+			}
+			notes.want(ctx, t, "before a choice", open6Path, history.version(), history.text())
+			if _, err := stack.desk.Files().Save(opened.SessionId, mine, ""); err == nil {
+				t.Error("Save went on with no choice made")
+			}
+			return shown
+		}
+
+		conflict("Six", "Two lamps")
+		saved = laptop.save(t, opened.SessionId, mine, "mine")
+		history.add(history.version()+1, "you", mine)
+		history.wantSaved(t, saved, sidecar.HarnessFileSaved)
+		notes.want(ctx, t, "after Keep mine", open6Path, history.version(), mine)
+
+		shown := conflict("Seven", "Three lamps")
+		resolved := open7Line(t, mine, " in each room.", "Three lamps")
+		for _, left := range []string{shown.Text, strings.Replace(shown.Text, ">>>>>>> Theirs\n", "", 1), "<<<<<<< Mine\n" + resolved, resolved + ">>>>>>> Theirs\n"} {
+			if _, err := stack.desk.Files().Save(opened.SessionId, left, "resolve"); err == nil || !strings.Contains(err.Error(), sidecar.ErrFileConflictChoice.Error()) {
+				t.Errorf("Resolve here saved with a marker left: %v\n%s", err, left)
+			}
+		}
+		notes.want(ctx, t, "with a marker left", open6Path, history.version(), history.text())
+		saved = laptop.save(t, opened.SessionId, resolved, "resolve")
+		history.add(history.version()+1, "you", resolved)
+		history.wantSaved(t, saved, sidecar.HarnessFileSaved)
+		notes.want(ctx, t, "after Resolve here", open6Path, history.version(), resolved)
+
+		conflict("Eight", "Four lamps")
+		if saved = laptop.save(t, opened.SessionId, mine, "copy"); saved.State != sidecar.HarnessFileCopied || saved.Name != open6CopyPath || saved.VersionNumber != 1 || saved.Text != mine {
+			t.Errorf("Save mine as a copy answered %+v", saved)
+		}
+		copied := mine
+		notes.want(ctx, t, "after the copy", open6CopyPath, 1, copied)
+		notes.want(ctx, t, "beside the copy", open6Path, history.version(), history.text())
+		laptop.leave(t, opened.SessionId)
+		opened = laptop.open(t, sidecar.FileOpenArgs{Path: address})
+
+		conflict("Nine", "Five lamps")
+		if saved = laptop.save(t, opened.SessionId, mine, "theirs"); saved.State != "draft_kept" || saved.Text != history.text() || saved.File().Line() != "Draft of notes/123.md, not saved" {
+			t.Errorf("Take theirs answered %+v", saved)
+		}
+		notes.want(ctx, t, "after Take theirs", open6Path, history.version(), history.text())
+		laptop.leave(t, opened.SessionId)
+		draft := open6Left(t, laptop.awaitWork(ctx, t, stack, 1))
+		if edited, held := stack.heldDraft(ctx, t, draft.Id); held == nil || edited != mine {
+			t.Errorf("Take theirs kept %q as the draft, want %q", edited, mine)
+		}
+		laptop.decide(t, sidecar.ThreadDrop, draft.Id)
+		laptop.awaitWork(ctx, t, stack, 0)
+
+		// 3: the agent writes while she has unsaved changes
+		qualification.at(t, stack.world, open7BeforeWait)
+		opened = laptop.open(t, sidecar.FileOpenArgs{Path: address})
+		mine = open7Line(t, history.text(), " desks for the new studio.", "Ten")
+		laptop.draft(t, opened.SessionId, mine)
+		const waited = "[sidecar] Your call hold-notes (evs_write, which waited on the person is editing notes/123.md): "
+		opens := strings.Replace(history.text(), "on a Monday", "on a Tuesday", 1)
+		both := strings.Replace(mine, "on a Monday", "on a Tuesday", 1)
+		prompt := "The studio opens on a Tuesday now."
+		stack.model.onWork(t, "plan-hold", prompt, userParCalls("", userParEvsWrite("hold-notes", notes.repo.RepoId(), open6Path, opens, history.version())))
+		stack.model.onResult("hold-notes", func(string) *computetest.ScriptedTurn { return userParText("The notes wait for Dana.") })
+		stack.model.onText(waited+"the editor released the file, but the write was refused: ",
+			userParCalls("", userParEvsWrite("write-again", notes.repo.RepoId(), open6Path, both, history.version()+1)))
+		stack.prompt(ctx, t, agent, prompt)
+		wait := stack.waits.start(ctx, t, "K-102", "hold-notes")
+		if held := wait.Deadline.Sub(wait.Started); wait.On != "the person is editing notes/123.md" || wait.Cause != sidecar.HarnessWaitPerson || held < 14*time.Minute || 15*time.Minute < held {
+			t.Errorf("the agent's write waits as %+v", wait)
+		}
+		if status := laptop.status(t, opened.SessionId); status.Waiter != open7Agent || status.State != "draft" {
+			t.Errorf("the editor says %+v while the agent waits", status)
+		}
+		notes.want(ctx, t, "while the agent waits", open6Path, history.version(), history.text())
+		saved = laptop.save(t, opened.SessionId, mine, "")
+		history.add(history.version()+1, "you", mine)
+		history.wantSaved(t, saved, sidecar.HarnessFileSaved)
+		if end := stack.waits.end(ctx, t, wait); end.Ended != sidecar.HarnessWaitDone {
+			t.Errorf("the save ended the agent's wait as %s", end.Ended)
+		}
+		awaitPassiveVaultT3(t, ctx, "the agent's write on Dana's version", func(ctx context.Context) (bool, error) {
+			_, signed, err := userProgramRead(ctx, notes.repo, open6Path)
+			return err == nil && history.version() < signed.Version, err
+		})
+		userProgramIdle(ctx, t, agent)
+		history.add(history.version()+1, open7Agent, both)
+		notes.want(ctx, t, "after the agent's second try", open6Path, history.version(), both)
+		if status := laptop.status(t, opened.SessionId); status.Waiter != "" || status.State != "changed" {
+			t.Errorf("the editor says %+v once the agent wrote", status)
+		}
+		laptop.leave(t, opened.SessionId)
+
+		history.check(ctx, t, stack, notes)
+		stack.personChanges(ctx, t, open6CopyPath, 1)[0].checkCreated(t, copied)
+		laptop.awaitWork(ctx, t, stack, 0)
+		stack.closeAgents()
+
+		checkUserParPrivacy(t, stack.privacy, []string{"Three desks for the new studio.", "Eight desks for the new studio.", "Five lamps in each room.", "The studio opens on a Tuesday."})
+		qualification.report(t)
+	})
+}
+
+const (
+	open7ParkedText = "# Budget\nThree desks for the new studio.\n# Dates\nThe studio opens on a Friday.\n"
+	open7Waiting    = "build-helper wants to change this file · Ctrl-S Save now"
+
+	// Where a chaos run of OPEN-7's waits loses EVS.
+	open7BeforeEdit = "before the first edit waits"
+	open7BeforeLeft = "before Dana leaves her editor open"
+)
+
+// OPEN-7, steps 3 and Also: Dana edits a file of build-helper's own workspace in its console. The agent's edit of that
+// file waits until she saves and is then checked against her text; after a quarter of an hour it fails as a message, and
+// the agent goes on.
+func TestE2eUserOpen7Parked(t *testing.T) {
+	qualification := userParQualificationFor(t, "OPEN-7", []string{"default"}, open7BeforeEdit, open7BeforeLeft)
+	withUserParStack(t, "dana-open-7-parked", func(t testing.TB, ctx context.Context, stack *userParStack) {
+		agent := stack.agent(ctx, t, open7Agent, sidecar.AgentToolWorkPlan, "read", "write", "edit")
+		laptop := &open6Files{device: "laptop", app: stack.desk}
+		file := sidecar.FileOpenArgs{Path: open6Path, AgentId: agent.Id().String()}
+		call := func(id, tool string, args map[string]any) *computetest.ScriptedToolCall {
+			return &computetest.ScriptedToolCall{Id: id, Name: tool, Arguments: string(userProgramJson(t, args))}
+		}
+		edit := func(id, from, to string) *computetest.ScriptedToolCall {
+			return call(id, "edit", map[string]any{"path": open6Path, "edits": []map[string]string{{"oldText": from, "newText": to}}})
+		}
+		// what the workspace holds, by its card
+		want := func(when, text string) {
+			t.Helper()
+			cards, err := laptop.cards(t, file)
+			if err != nil || len(cards.Cards) != 1 || cards.Cards[0].Preview != strings.TrimSuffix(text, "\n") {
+				t.Errorf("%s, the workspace's file reads %+v, want %q: %v", when, cards, text, err)
+			}
+		}
+		// Has the agent make a call that waits for Dana's editor.
+		wait := func(id, prompt string, held *computetest.ScriptedToolCall) *sidecar.HarnessWaitRecord {
+			t.Helper()
+			stack.model.onWork(t, "plan-"+id, prompt, userParCalls("", held))
+			stack.model.onResult(id, func(string) *computetest.ScriptedTurn { return userParText("It waits for Dana.") })
+			stack.prompt(ctx, t, agent, prompt)
+			return stack.waits.start(ctx, t, "K-102", id)
+		}
+		// the end of the call as the agent hears it, after which it says what it does next
+		heard := func(id, outcome string, turn *computetest.ScriptedTurn) <-chan struct{} {
+			reached := make(chan struct{})
+			stack.model.rule(1, func(call *sidecar.InferCall) bool {
+				return slices.ContainsFunc(userParAsked(call), func(message *sidecar.InferMessage) bool {
+					return strings.Contains(message.Text(), "[sidecar] Your call "+id+" (edit, which waited on the person is editing notes/123.md): "+outcome)
+				})
+			}, func(*sidecar.InferCall) *computetest.ScriptedTurn {
+				close(reached)
+				return turn
+			})
+			return reached
+		}
+		await := func(what string, reached <-chan struct{}) {
+			t.Helper()
+			select {
+			case <-reached:
+			case <-ctx.Done():
+				t.Fatalf("build-helper never heard that %s: %v", what, ctx.Err())
+			}
+			userProgramIdle(ctx, t, agent)
+		}
+
+		stack.model.onWork(t, "plan-first", "Start the notes.", userParCalls("", call("first-notes", "write", map[string]any{"path": open6Path, "content": open7ParkedText})))
+		stack.model.onResult("first-notes", func(string) *computetest.ScriptedTurn { return userParText("The notes are there.") })
+		stack.prompt(ctx, t, agent, "Start the notes.")
+		userProgramIdle(ctx, t, agent)
+		want("after the agent wrote it", open7ParkedText)
+		console := stack.openConsole(ctx, t, open7Agent)
+
+		// 3: she types, the agent's edit waits, and it holds against the text she saves
+		qualification.at(t, stack.world, open7BeforeEdit)
+		console.editor(ctx, t, open6Path, open6Rows(1, "# Budget", "Three desks for the new studio."))
+		console.press(t, "Paint comes last."+userPar12Enter)
+		console.awaitPainted(ctx, t, "the line she typed", open6Holds(open6Rows(1, "Paint comes last.", "# Budget"), open6Unsaved))
+		laptop.awaitWork(ctx, t, stack, 1)
+		first := wait("edit-dates", "Move the opening to Monday.", edit("edit-dates", "on a Friday", "on a Monday"))
+		ran := heard("edit-dates", "the editor released the file and the checked write ran: Successfully replaced 1 block(s)", userParText("The opening is on Monday."))
+		console.awaitPainted(ctx, t, "who waits", open6Holds(open6Rows(1, "Paint comes last.", "# Budget"), open6Unsaved, open7Waiting))
+		want("while the edit waits", open7ParkedText)
+		console.press(t, open6Save)
+		console.awaitSaid(ctx, t, "Saved notes/123.md · +1")
+		if end := stack.waits.end(ctx, t, first); end.Ended != sidecar.HarnessWaitDone {
+			t.Errorf("the save ended the edit's wait as %s", end.Ended)
+		}
+		await("its edit ran", ran)
+		text := "Paint comes last.\n" + strings.Replace(open7ParkedText, "on a Friday", "on a Monday", 1)
+		want("after the save and the edit", text)
+		requests := stack.model.requestsOf(agent.Id().String())
+		if told := open8Told(requests[len(requests)-1]); len(told) != 1 || !open7DiskNotice.MatchString(told[0]) {
+			t.Errorf("build-helper was told of the save as %q", told)
+		}
+
+		// the same with a line she changes under it
+		console.editor(ctx, t, open6Path, open6Rows(1, "Paint comes last.", "# Budget"))
+		console.press(t, userPar12Down+userPar12Down+"Only ")
+		console.awaitPainted(ctx, t, "the line she changed", open6Holds(open6Rows(1, "Paint comes last.", "# Budget", "Only Three desks for the new studio."), open6Unsaved))
+		laptop.awaitWork(ctx, t, stack, 1)
+		second := wait("edit-desks", "Make it four desks.", edit("edit-desks", "# Budget\nThree desks", "# Budget\nFour desks"))
+		refused := heard("edit-desks", "the editor released the file, but the write was refused: Could not find the exact text in notes/123.md.", userParText("I leave the desks as Dana has them."))
+		console.awaitPainted(ctx, t, "who waits again", open6Holds("Only Three desks", open7Waiting))
+		console.press(t, open6Save)
+		console.awaitSaid(ctx, t, "Saved notes/123.md · +1 −1")
+		if end := stack.waits.end(ctx, t, second); end.Ended != sidecar.HarnessWaitDone {
+			t.Errorf("the second save ended the edit's wait as %s", end.Ended)
+		}
+		await("its edit was refused", refused)
+		text = strings.Replace(text, "Three desks", "Only Three desks", 1)
+		want("after the refused edit", text)
+
+		// also: she leaves the editor open past the quarter of an hour
+		qualification.at(t, stack.world, open7BeforeLeft)
+		console.editor(ctx, t, open6Path, open6Rows(1, "Paint comes last."))
+		console.press(t, "Late: ")
+		console.awaitPainted(ctx, t, "her last edit", open6Holds(open6Rows(1, "Late: Paint comes last."), open6Unsaved))
+		laptop.awaitWork(ctx, t, stack, 1)
+		third := wait("edit-late", "Move the opening to Tuesday.", edit("edit-late", "on a Monday", "on a Tuesday"))
+		if held := third.Deadline.Sub(third.Started); held < 14*time.Minute || 15*time.Minute < held {
+			t.Errorf("the edit waits %s", held)
+		}
+		expired := heard("edit-late", "in_use: the person is editing notes/123.md", userParCalls("", call("note-late", "write", map[string]any{"path": "notes/later.md", "content": "Ask Dana about Tuesday.\n"})))
+		stack.model.onResult("note-late", func(string) *computetest.ScriptedTurn { return userParText("I ask Dana later.") })
+		stack.runOut(ctx, t, third)
+		await("its edit ran out", expired)
+		want("after the edit ran out", text)
+		later, err := laptop.cards(t, sidecar.FileOpenArgs{Path: "notes/later.md", AgentId: file.AgentId})
+		if err != nil || len(later.Cards) != 1 || later.Cards[0].Preview != "Ask Dana about Tuesday." {
+			t.Errorf("build-helper did not go on: %+v, %v", later, err)
+		}
+		console.awaitPainted(ctx, t, "the editor with nobody waiting", func(frame string) bool {
+			return open6Holds("Late: Paint comes last.", open6Unsaved, open6Hint)(frame) && !strings.Contains(frame, open7Waiting)
+		})
+		console.press(t, open6Save)
+		console.awaitSaid(ctx, t, "Saved notes/123.md · +1 −1")
+		want("at the end", "Late: "+text)
+		laptop.awaitWork(ctx, t, stack, 0)
+		console.leave(ctx, t)
+		stack.closeAgents()
+
+		checkUserParPrivacy(t, stack.privacy, []string{"Three desks for the new studio.", "Paint comes last.", "Ask Dana about Tuesday."})
+		qualification.report(t)
+	})
+}
