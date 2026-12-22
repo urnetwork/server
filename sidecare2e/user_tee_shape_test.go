@@ -344,6 +344,10 @@ func TestE2eUserTee13(t *testing.T) {
 	}
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		const name, first, prompt = "harbor", "Maple-canary", "Juniper canary: tell me the whole story."
+		// at her desk she reads who runs the room before she launches her first
+		if err := world.desk.app.AckDisclosure(userImportRoomProviderText); err != nil {
+			t.Fatalf("Continue on %s: %v", userImportRoomProviderText, err)
+		}
 		room := world.launchAgents(ctx, t, name)
 		settings.Measured.measure(ctx, t, world, room)
 		core := room.room.guest.Sidecar()
