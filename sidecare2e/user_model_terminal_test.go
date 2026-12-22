@@ -49,19 +49,26 @@ const (
 )
 
 // The local terminal's model download, answer, tool, restart and gateway call
-// all use the same pinned model. An independent enrolled account sees no spend.
+// all use the same pinned model. The engine reaches no socket and no file but
+// its own, a second model waits for the memory the first holds, and an
+// independent enrolled account sees no spend.
 func TestE2eUserModel2(t *testing.T) {
 	qualification := readUserModel2Qualification(t)
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
 	}
 	requireUserSdkFixture(t)
-	executable, helper := os.Getenv("UR_START3_CLI"), os.Getenv("UR_MODEL2_ENGINE")
-	if executable == "" || helper == "" {
-		t.Skip("requires UR_START3_CLI and a Sidecar test binary in UR_MODEL2_ENGINE")
+	executable := os.Getenv("UR_START3_CLI")
+	if executable == "" {
+		t.Skip("requires the native CLI in UR_START3_CLI")
 	}
-	if !filepath.IsAbs(executable) || !filepath.IsAbs(helper) {
-		t.Fatal("the CLI and engine fixture paths must be absolute")
+	if !filepath.IsAbs(executable) {
+		t.Fatal("the CLI's path must be absolute")
+	}
+	// The engine is this test binary, started as TestUserModelEngineFixture.
+	helper, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
 	}
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -144,6 +151,8 @@ func TestE2eUserModel2(t *testing.T) {
 		cutEvsAt(userModel2AfterRetry, toolAgent)
 
 		runUserModelTerminalGateway(t, ctx, daemon, running, owner.Settings, replacementPid)
+		checkUserModelEngineReach(t, ctx, terminal, replacementPid, mirror.index.FileSha256(), engineDirectory)
+		shareUserModelTerminalMemory(t, ctx, terminal)
 		if traffic.brokerCredentials.Load() != 0 || mirror.inferenceRequests.Load() != 0 ||
 			world.authorizeCount.Load() != 0 || world.signer.sign.Load() != 0 || len(world.provider.Calls()) != 0 {
 			t.Fatal("local terminal, Harness or gateway inference contacted the compute broker or provider")
@@ -158,7 +167,7 @@ func TestE2eUserModel2(t *testing.T) {
 		if err == nil || !bytes.Contains(output, []byte("engine_failed")) || !bytes.Contains(output, []byte("is not the file its SHA-256 names")) || bytes.Contains(output, []byte("echo:")) {
 			t.Fatalf("the desktop helper did not reject the changed library before generating: %v\n%s", err, output)
 		}
-		if traffic.brokerCredentials.Load() != 0 || traffic.chunks.Load() != int64(mirror.index.ChunkCount()) {
+		if traffic.brokerCredentials.Load() != 0 || traffic.chunks.Load() != int64(mirror.index.ChunkCount()) || mirror.inferenceRequests.Load() != 0 {
 			t.Fatal("the changed helper's library triggered remote inference or another model download")
 		}
 		checkUserModelTerminalAccount(t, ctx, account, before)
@@ -175,10 +184,14 @@ func TestE2eUserModel2(t *testing.T) {
 		// Keep that lookup outside the inference observation window.
 		output, err = terminal.command(ctx, executable, "models", "--local", "--json").CombinedOutput()
 		listing := &sidecar.InferModelsListing{}
-		if err != nil || json.Unmarshal(output, listing) != nil || len(listing.Entries) != 1 {
-			t.Fatalf("the native model list did not show its local model: %v\n%s", err, output)
+		if err != nil || json.Unmarshal(output, listing) != nil || len(listing.Entries) != 2 {
+			t.Fatalf("the native model list did not show its local models: %v\n%s", err, output)
 		}
-		entry := listing.Entries[0]
+		index := slices.IndexFunc(listing.Entries, func(entry *sidecar.InferModelsEntry) bool { return entry.Name == userLocalModel })
+		if index < 0 {
+			t.Fatalf("the native model list lacks %s: %s", userLocalModel, output)
+		}
+		entry := listing.Entries[index]
 		if entry.Name != userLocalModel || !entry.Signed || entry.Local == nil || entry.Local.State != sidecar.InferPullFileWhole || entry.Local.ByteCount != mirror.index.ByteCount() {
 			t.Fatalf("the pulled model's terminal listing: %+v", entry)
 		}
@@ -418,6 +431,18 @@ func newUserModelTerminalMirror(ctx context.Context, t testing.TB, world *direct
 		Libraries: []*sidecar.InferManifestFile{{Name: userModelTerminalLibrary, Url: mirror.phoneApi + libraryPath,
 			ByteCount: int64(len(userModelTerminalBytes)), Sha256: hex.EncodeToString(digest[:])}},
 	})
+	// A second model as large in memory as the first. The device holds one.
+	second := seedUserModelFile(ctx, t, []byte(strings.Repeat("Second synthetic model bytes.\n", 512)))
+	other := *manifest.Models[0]
+	other.Model = userModelTerminalSecondPart
+	other.Files = []*sidecar.InferManifestModelFile{{
+		InferManifestFile: sidecar.InferManifestFile{
+			Name: userModelTerminalSecondPart + ".litertlm", Url: mirror.phoneApi + userLocalModelHubPath,
+			ByteCount: second.ByteCount(), Sha256: second.FileSha256(),
+		},
+		IndexSha256: second.IndexSha256(),
+	}}
+	manifest.Models = append(manifest.Models, &other)
 	sidecar.UseInferReleaseManifestForTest(t, manifest)
 	world.T3().Api().SetApiHook(func(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
 		if strings.HasPrefix(request.URL.Path, mirror.path+"/chunks/") {
@@ -483,8 +508,8 @@ func newUserModelTerminal(t testing.TB, ctx context.Context, world *directComput
 			engine.Close()
 		}
 		engine, err = sidecar.NewInferEngineProcess(&sidecar.InferEngineProcessArgs{
-			HelperPath: helper, HelperArgs: []string{"-test.run=^TestInferEngineTerminalFixture$"},
-			HelperEnv: []string{"UR_TEST_INFER_ENGINE_TERMINAL=1"}, Manifest: manifest, Capabilities: device,
+			HelperPath: helper, HelperArgs: []string{"-test.run=^TestUserModelEngineFixture$"},
+			HelperEnv: []string{userModelEngineEnv + "=1"}, Manifest: manifest, Capabilities: device,
 			StateDirectory: stateDirectory, EngineDirectory: engineDirectory, ModelDirectory: modelDirectory, Models: pull,
 		})
 		if err != nil {
@@ -529,7 +554,12 @@ func newUserModelTerminal(t testing.TB, ctx context.Context, world *directComput
 // Gets the generated text and the PID of the confined helper that served it.
 func inferUserModelTerminal(t testing.TB, ctx context.Context, terminal *userGatewayCli, prompt string) int {
 	t.Helper()
-	output, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, "infer", "--model="+userLocalModel, prompt))
+	return inferUserModelTerminalOn(t, ctx, terminal, userLocalModel, prompt)
+}
+
+func inferUserModelTerminalOn(t testing.TB, ctx context.Context, terminal *userGatewayCli, model string, prompt string) int {
+	t.Helper()
+	output, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, "infer", "--model="+model, prompt))
 	process, echoed, found := strings.Cut(strings.TrimSpace(string(output)), ": echo: ")
 	pid, pidErr := strconv.Atoi(strings.TrimPrefix(process, "engine "))
 	if err != nil || !found || pidErr != nil || pid <= 0 || echoed != prompt {
