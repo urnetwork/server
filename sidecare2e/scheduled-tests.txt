@@ -366,7 +366,6 @@ user stack hosted sidecare2e TestE2eUserMaildns23
 user stack hosted sidecare2e TestE2eUserLife1
 user stack hosted sidecare2e TestE2eUserLife3
 user stack store sidecare2e TestE2eUserLife3 tags=sidecar_native_s5
-user stack node sidecare2e TestE2eUserSite2
 user stack hosted sidecare2e TestE2eUserNet2 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet2Offices
 user stack hosted sidecare2e TestE2eUserStore2
@@ -950,6 +949,7 @@ user stack default sidecare2e TestE2eUserHimp7Report
 user stack default sidecare2e TestE2eUserHimp8
 user stack default sidecare2e TestE2eUserHimp9
 user stack default sidecare2e TestE2eUserHimp10
+user stack default sidecare2e TestE2eUserScope6 TestE2eUserScope6Uninstall
 user stack default sidecare2e TestE2eUserScope6 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserScope6Uninstall tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserScope7

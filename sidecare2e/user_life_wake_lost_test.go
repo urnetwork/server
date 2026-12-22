@@ -149,7 +149,12 @@ func TestE2eUserLife7TwoNetworks(t *testing.T) {
 			network.phone.rest(ctx, t)
 		}
 		bodies := map[*life7Network]string{home: "The stove is mended.", work: "The workshop starts at nine."}
-		files, done := map[*life7Network]*sidecar.EvsFileInfo{}, make(chan func(), len(networks))
+		type written struct {
+			network *life7Network
+			file    *sidecar.EvsFileInfo
+			err     error
+		}
+		files, done := map[*life7Network]*sidecar.EvsFileInfo{}, make(chan written, len(networks))
 		for _, network := range networks {
 			evs, err := network.network.Owner().EvsClient()
 			if err != nil {
@@ -157,16 +162,15 @@ func TestE2eUserLife7TwoNetworks(t *testing.T) {
 			}
 			go func() {
 				file, err := life7Write(ctx, evs.Repo(network.repoId), bodies[network])
-				done <- func() {
-					if err != nil {
-						t.Fatalf("write %s's report: %v", network.name, err)
-					}
-					files[network] = file
-				}
+				done <- written{network: network, file: file, err: err}
 			}()
 		}
 		for range networks {
-			(<-done)()
+			report := <-done
+			if report.err != nil {
+				t.Fatalf("write %s's report: %v", report.network.name, report.err)
+			}
+			files[report.network] = report.file
 		}
 		for _, network := range networks {
 			network.phone.wantReport(ctx, t, network.repoId, files[network], pushservice.WakeSettledSent, 1)
