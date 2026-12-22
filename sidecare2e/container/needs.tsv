@@ -21,7 +21,14 @@ TestE2eUserSite3	module-test	sidecar/sidecartest/computetest	sidecar_testhooks
 TestE2eUserModel2	test-binary	UR_MODEL2_ENGINE=sidecar
 TestE2eUserWeb1	host-table	web1-browser
 TestE2eUserWeb2	host-table	web1-browser
-TestE2eUserStart6	host-table	web1-browser
+TestE2eUserStart5Thief	host-table	store5
+TestE2eUserStart6	release-ur	store5
+TestE2eUserStart6	host-table	store5
+TestE2eUserStart6OtherHardware	release-ur	store5
+TestE2eUserStart6OtherHardware	host-table	store5
+TestE2eUserStart6Removed	release-ur	store5
+TestE2eUserStart6Removed	host-table	store5
+TestE2eUserStart6QueuedEdit	host-table	web1-browser
 TestE2eUserStart7	host-table	web1-browser
 TestE2eUserPay1	host-table	web1-browser
 TestE2eUserPay2MockCampaignSdkCli	host-table	web1-browser
