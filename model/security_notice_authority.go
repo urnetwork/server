@@ -59,6 +59,10 @@ const (
 	SecurityNetworkAuthorityOauthClient = "oauth_client"
 	// a team was issued a SCIM bearer, which replaced any earlier one (QD-828)
 	SecurityNetworkAuthorityScimToken = "scim_token"
+	// a team signs in only through its IdP from now on, or no longer only
+	// through it (§7.6)
+	SecurityNetworkAuthoritySsoRequired = "sso_required"
+	SecurityNetworkAuthoritySsoOptional = "sso_optional"
 )
 
 // One change of a network's authority.

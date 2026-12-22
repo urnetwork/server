@@ -172,7 +172,10 @@ func (self *userTeeWorld) installPrices(clock sidecar.Clock, regions map[string]
 	}
 	job, err := computeservice.NewComputeProviderPricesJob(&computeservice.ComputeProviderPricesJobArgs{
 		Registry: registry, Db: db, Policy: self.verified.Load, Clock: clock, Log: self.serviceLog.Logger("compute_provider_prices"),
-		TeeEligibility: func(_ context.Context, policy *sidecar.ComputePolicy, _ *sidecar.ComputePolicyProvider) time.Time {
+		TeeEligibility: func(ctx context.Context, policy *sidecar.ComputePolicy, provider *sidecar.ComputePolicyProvider) time.Time {
+			if self.gateUntil != nil {
+				return self.gateUntil(ctx, policy, provider)
+			}
 			return policy.NotAfter()
 		},
 	})

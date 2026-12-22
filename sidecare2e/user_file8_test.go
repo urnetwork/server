@@ -81,7 +81,7 @@ func TestE2eUserFile8(t *testing.T) {
 		reach.public.addSite(userFile8PageHost, netip.MustParseAddr("203.0.113.88"), map[string]*computetest.FakeWebPage{
 			"/policy": userTool2Page("<!doctype html><html lang=\"en\"><head><title>Retries</title></head><body><main><p>" + userFile8PageText + "</p></main></body></html>")})
 		scraper := desk.startAgent(ctx, &sidecar.HarnessAgentSpec{Name: "dana-scraper", Model: userParDeskModelName(userFile8Strong),
-			Tools: []string{sidecar.WebFetchToolName, sidecar.HarnessToolEvsWrite}})
+			Tools: []string{sidecar.AgentToolWorkPlan, sidecar.WebFetchToolName, sidecar.HarnessToolEvsWrite}})
 		scrape := "Save what " + userFile8PageUrl + " says to the app repo."
 		desk.script(userToolPlanned(t,
 			userFileStep(&computetest.ScriptedMatch{UserText: scrape}, userToolScriptedCall(t, "fetch", sidecar.WebFetchToolName, map[string]any{"url": userFile8PageUrl, "parts": []string{sidecar.WebFetchPartText}})),

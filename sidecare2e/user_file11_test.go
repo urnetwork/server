@@ -142,7 +142,7 @@ func checkUserFile11Index(ctx context.Context, t testing.TB, repo *sidecar.EvsRe
 	}
 	names, zeroTail, cameWithLast := 0, 0, false
 	for path, plaintext := range files {
-		info, err := repo.ReadVersion(ctx, &sidecar.EvsReadArgs{Path: path}, &bytes.Buffer{})
+		info, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path}, &bytes.Buffer{})
 		if err != nil {
 			t.Fatalf("read the save index file %s came with: %v", path, err)
 		}
@@ -159,4 +159,10 @@ func checkUserFile11Index(ctx context.Context, t testing.TB, repo *sidecar.EvsRe
 		t.Errorf("after save %d the index holds %d names, and its newest file came with the save: %t", count, names, cameWithLast)
 	}
 	return zeroTail
+}
+
+// Step 3's last clause and the Also: the turn's words and links reach the store in the vault's index files too, in the
+// run card's companion push, padded as every index file is.
+func TestE2eUserFile11InTheCompanionPush(t *testing.T) {
+	t.Skip("no device writes its vault's index files yet: sidecar's newIndexCompanion (evs_index_companion.go), which folds a run's card and its turns and pushes them beside the record, has no caller outside its unit tests")
 }

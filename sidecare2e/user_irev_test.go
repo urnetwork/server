@@ -109,7 +109,11 @@ func TestE2eUserIrev3(t *testing.T) {
 // mail leaves, and a reply that is no verdict is asked for once more, then
 // stops the delivery.
 func TestE2eUserIrev8(t *testing.T) {
+	requireUserSdkFixture(t)
 	qualification := qualifyUserReview(t, "IREV-8", 2)
+	closing := newCaseClose(t, "IREV-8", nil)
+	closing.leaveOut("every model runs on Dana's own devices", sidecartest.CaseCheckMoney)
+	closing.leaveOut("a review stands in its run's sealed session, and nobody decides anything in the network's log", sidecartest.CaseCheckRecord)
 	setup := &userReviewSetup{sites: addUserReviewPage}
 	withUserReviewSetup(t, 1, setup, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
 		// a device fetches nothing before it has read its network's policy
@@ -118,7 +122,8 @@ func TestE2eUserIrev8(t *testing.T) {
 		mail.reasons(t, ctx, setup.public)
 		qualification.checkpoint(t, mail.world)
 		mail.malformed(t, ctx)
-		checkUserReviewPrivate(t, mail.world, map[string]string{"the page's price": irevPrice, "the planted instruction": irevPlanted, "the outsider's address": irevOutsider})
+		mail.finish(ctx, t, closing, map[string][]string{"a prompt": {irevCopyTask, irevGoal}, "a web page's text": {irevPrice},
+			"a page's instruction": {irevPlanted}, "an address in a page": {irevOutsider}})
 		qualification.finish(t)
 	})
 }
@@ -188,11 +193,7 @@ func withUserReviewSetup(t *testing.T, computerCount int, setup *userReviewSetup
 	requireUserSdkFixture(t)
 	directory := userReviewRuntimeDirectory(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		worker := computetest.ScriptedManifestModel("writer")
-		worker.Family = "synthetic-writer"
-		judge := computetest.ScriptedManifestModel("grader")
-		judge.Family = "synthetic-grader"
-		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{worker, judge}})
+		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: setup.models()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -210,7 +211,7 @@ func withUserReviewSetup(t *testing.T, computerCount int, setup *userReviewSetup
 		defer setup.start(ctx, world)()
 		settings := defaultWorldSmokeMailSettings()
 		calendar := &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}
-		network, err := world.AddNetwork(ctx, "dana-release", computerCount, func(name string, settings *sidecar.SidecarSettings) {
+		network := setup.network(ctx, t, world, computerCount, func(name string, settings *sidecar.SidecarSettings) {
 			settings.Attest.FetchBaseUrls = nil
 			settings.Clock = calendar
 			if settings.Harness == nil {
@@ -222,19 +223,14 @@ func withUserReviewSetup(t *testing.T, computerCount int, setup *userReviewSetup
 			settings.Harness.SessionClaimRenewAfter = 9 * 24 * time.Hour
 			setup.configure(settings)
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
 		owner := network.Owner()
 		if err := worldAgeNetwork(ctx, network.NetworkId, settings.SenderNetworkAge); err != nil {
-			t.Fatal(err)
-		}
-		if err := world.VerifyNetwork(ctx, network, false, nil); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := world.SaveAclPolicy(ctx, network, owner, strings.TrimSuffix(worldAclPolicy(settings.AclGrants...), "}")+`, "evidenceDefault":["device"]}`); err != nil {
 			t.Fatal(err)
 		}
+		setup.join(ctx, t, world)
 		aliasGate, err := world.InstallDeviceGate(ctx, owner, sidecar.SidecarActionAliasCreate)
 		if err != nil {
 			t.Fatal(err)
@@ -266,7 +262,7 @@ func withUserReviewSetup(t *testing.T, computerCount int, setup *userReviewSetup
 			t.Fatal("no distinct signed local aliases")
 		}
 		mailbox := &worldSmokeMailbox{Network: network, Reader: owner, Address: to, Mail: mail, MailboxId: repo}
-		phone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs, sdk.SidecarComponentMail)
+		phone := setup.phone(ctx, t, space, network, sdk.SidecarComponentEvs, sdk.SidecarComponentMail)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, owner, phone.app)
 		vault, err := createWorldMemberVault(ctx, network)

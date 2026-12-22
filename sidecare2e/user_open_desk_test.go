@@ -298,7 +298,8 @@ func (self *userOpenScreen) card(ctx context.Context, t testing.TB, words, agent
 func (self *userOpenScreen) awaitCard(ctx context.Context, t testing.TB, words, agentId string, record *sidecar.SidecarRecord, vaultId sidecar.Id,
 	done func(card *sidecar.FileCard) bool) *sidecar.FileCard {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(ctx, self.settings.ShownTimeout)
+	// each ask has its own time, so that a failure tells what the last one was answered
+	limit, cancel := context.WithTimeout(ctx, self.settings.ShownTimeout)
 	defer cancel()
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
@@ -312,12 +313,12 @@ func (self *userOpenScreen) awaitCard(ctx context.Context, t testing.TB, words, 
 		}
 		select {
 		case <-tick.C:
-		case <-ctx.Done():
+		case <-limit.Done():
 			cards := ""
 			if shown.Cards != nil {
 				cards = userOpenCards(shown.Cards.Cards)
 			}
-			t.Fatalf("/open %s never showed its card: %v; the screen shows %s%s", words, ctx.Err(), shown, cards)
+			t.Fatalf("/open %s never showed its card: %v; the screen shows %s%s", words, limit.Err(), shown, cards)
 		}
 	}
 }

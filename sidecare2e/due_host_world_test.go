@@ -260,6 +260,8 @@ func (self *dueHostDevice) agent(t testing.TB, agentId string) sidecar.HarnessAg
 type dueHostDesk struct {
 	app *sdk.Sidecar
 	cli *userGatewayCli
+	// The host's daemon, for a case that serves more from it.
+	daemon *sidecar.Daemon
 }
 
 // Start the daemon `ur daemon` runs for this device, then open both surfaces.
@@ -312,7 +314,7 @@ func (self *dueHostDevice) openDesk(ctx context.Context, t testing.TB, instance 
 		t.Fatal(err)
 	}
 	t.Cleanup(app.Close)
-	return &dueHostDesk{app: app, cli: &userGatewayCli{executable: executable, home: directory, instance: instance, env: []string{
+	return &dueHostDesk{app: app, daemon: daemon, cli: &userGatewayCli{executable: executable, home: directory, instance: instance, env: []string{
 		"HOME=" + directory, "XDG_RUNTIME_DIR=" + directory, "XDG_STATE_HOME=" + filepath.Join(directory, "state"),
 		"XDG_CONFIG_HOME=" + directory, "UR_INSTANCE=" + instance, "TERM=dumb",
 	}}}

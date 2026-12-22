@@ -148,6 +148,7 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/dnsservice"
+	"github.com/urnetwork/sidecar/mxedgeservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
@@ -249,6 +250,11 @@ type WorldSettings struct {
 	// Wraps the store evs's block serves from, for a case that needs its purge to delete: the private MinIO names no
 	// build that passed the settle cases, which the purge waits for (§19.6). nil leaves the world's.
 	EvsStore func(store sidecar.BlobStore) sidecar.BlobStore
+	// TCP to a Team's own direct MX as the internet reaches it, for a case that stands in for the internet: mxedge's
+	// router then runs its prober (mxedgehost.RouterDeps.DirectMxStore), paced by DirectMx where a case names one. nil
+	// runs none, since no device of a world has a public address.
+	DirectMxDial func(ctx context.Context, address netip.AddrPort) (net.Conn, error)
+	DirectMx     *mxedgeservice.MxDirectMxSettings
 	// An opt-in bounded mxedge receiver wake hold with its native identity resolver.
 	MailWakeHold time.Duration
 	// A local mirror of the listing feeds that mxedge's router refuses senders by. Empty reads no feed.
@@ -281,6 +287,10 @@ type WorldSettings struct {
 	LbIpv6Name        string
 	LbIpv6Address     netip.Addr
 	LbIpv6ProbeSource netip.AddrPort
+	// Puts the IPv6 interface on §19.5's router list as well, since production's routers have both families: mx hosts
+	// answer its address as their AAAA, its TCP 25 reaches mxedge's router, and the mail records check of StartDnsHosts
+	// reads it as the routers' own, in place of a zero WorldDnsHostsSettings.RouterIpv6. Off, an mx host has no AAAA.
+	LbIpv6Router bool
 	// mxedge-platform's own lb interface, the report host's (W4: an lb stream port maps to one service), whose TCP 25 the
 	// lb hands the platform listener behind its PROXY header: a documentation address, none of the others, and off the
 	// dns API's inventory, as the report host's address is dns.yml's and no edge row's. A zero address leaves it out.
@@ -545,6 +555,7 @@ func NewWorld(t testing.TB, settings *WorldSettings) *World {
 	sidecarSettings.LogTee = self.keepSidecarLogLine
 	if settings.CaseClose != nil {
 		settings.CaseClose.listen(sidecarSettings)
+		exchangeSettings.WrapConnect = settings.CaseClose.wrapExchange
 	}
 	t3Settings.Sidecar = sidecarSettings
 	t3, err := sidecart3.NewT3World(t, t3Settings)

@@ -703,6 +703,13 @@ func (self *userEnc7Desk) testCard(ctx context.Context, t testing.TB) {
 func (self *userEnc7Desk) signedInApp(ctx context.Context, t testing.TB) *sdk.Sidecar {
 	t.Helper()
 	desk := self.desk
+	// what the app asks a daemon as it opens: whose device it runs, how that device enrolled and what happens on it
+	daemon := desk.laptop.git.daemon
+	for _, method := range []*sidecar.DaemonMethod{safeDeskStatusMethod(desk.laptop.core), sidecar.DaemonSidecarEnrollmentMethod(), sidecar.DaemonEventsMethod(daemon.Events())} {
+		if err := daemon.RegisterMethod(method); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// the installed app looks for the daemon of the default instance
 	home := desk.laptop.cli.home
 	instance := sdk.DefaultSidecarSettings().Instance

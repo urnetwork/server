@@ -74,6 +74,13 @@ func newUserTierPlanStack(t testing.TB, closing *caseClose) (*dnsCertsStack, *sd
 		hosts.CaseTimeout = settings.CaseTimeout
 		world.Hosts = &hosts
 	})
+	// each key in the head of a request to the server that checks it: a device's order at api's certs routes carries its
+	// service token, and the edge and the certs worker each their own key at the dns API
+	for kind, source := range map[string]string{"service_token": "api request head", "dns_internal_credential": WorldBlockDns + " request head"} {
+		if err := world.T3().Net().Capture().ExpectCredential(kind, sidecartest.PrivacyClassHandler, source); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return startDnsCertsOnWorld(t, settings, world), space
 }
 
@@ -402,16 +409,15 @@ func (self *userTierPlanSite) checkMailRecords(ctx context.Context, t testing.TB
 	if err := self.hosts.RunCheck(ctx, time.Now()); err != nil {
 		t.Fatal(err)
 	}
+	// a record that Sam forgot is his to add, and nothing of the network's own zone is at fault
+	if findings := worldDnsFindings(self.hosts); len(findings) != 0 {
+		t.Fatalf("the check of Sam's domain found %q", findings)
+	}
 	records := read("the mail records", func(callback sdk.SidecarMailRecordsCallback) { app.GetMailRecords(false, callback) })
 	states := map[string]string{}
 	for index := range records.Domains.Len() {
 		domain := records.Domains.Get(index)
 		if domain.Domain != userTierPlanDomain {
-			for recordIndex := range domain.Records.Len() {
-				if record := domain.Records.Get(recordIndex); record.State != "ok" {
-					t.Logf("the check read our own %s %s as %s, %s", record.Type, record.Owner, record.State, record.Reason)
-				}
-			}
 			continue
 		}
 		if domain.Kind != "custom" || domain.Checked == 0 {

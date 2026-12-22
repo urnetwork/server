@@ -6,10 +6,15 @@
 package sidecare2e
 
 import (
+	"archive/tar"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -115,10 +120,10 @@ func runUserCache14(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		program := cache14Program()
-		if _, err := programs.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
-			t.Fatalf("make the digest from its template: %v", err)
-		}
+		// Dana takes the template from the file it is published in
+		file := filepath.Join(cli.home, "daily-digest.agentx")
+		writeCache14File(t, file)
+		cli.confirm(t, ctx, "Import this program? It stays untrusted until you trust it.", "program", "import", file)
 		// each version is Dana's once her vault holds it
 		push := func() {
 			t.Helper()
@@ -127,6 +132,12 @@ func runUserCache14(t *testing.T) {
 			}
 		}
 		push()
+		imported, err := programs.List(ctx)
+		if err != nil || len(imported) != 1 || imported[0].Program.Name != "Daily digest" || imported[0].Program.Trusted ||
+			imported[0].Program.Agents[0].Spec.Instructions != cache14Text {
+			t.Fatalf("Dana's programs after the import: %+v, %v", imported, err)
+		}
+		program := imported[0].Program
 		// a program from a file starts untrusted, until Dana has read its text
 		cli.confirm(t, ctx, fmt.Sprintf("Trust program %s?", program.Id), "program", "trust", program.Id.String())
 		push()
@@ -183,6 +194,8 @@ func runUserCache14(t *testing.T) {
 		if err != nil || !version.Program.Trusted {
 			t.Fatalf("the digest Dana trusted: %+v, %v", version, err)
 		}
+		// no file updates a program Dana holds, and only the release's own templates offer one theirs, which ends in this
+		// write of a next version
 		updated := *version.Program
 		updated.Agents = slices.Clone(updated.Agents)
 		updated.Agents[0].Spec.Instructions = cache14UpdatedText
@@ -205,19 +218,51 @@ func runUserCache14(t *testing.T) {
 	stock.report(t)
 }
 
-// The digest as its template makes it: one agent, its fixed text and its one tool, and the two things each day brings.
-func cache14Program() *sidecar.Program {
-	return &sidecar.Program{
-		Id: sidecar.NewId(), Kind: sidecar.ProgramKindImported, Name: "Daily digest", Description: "The day's rehearsals, read from the notes.",
-		Entry: "digest",
-		Agents: []sidecar.ProgramAgent{{Role: "Writes the digest", Spec: sidecar.HarnessAgentSpec{
-			Name: "digest", Task: "chat", Model: cacheStackMarkedModel, Profile: sidecar.HarnessProfileLocal,
-			Tools: []string{sidecar.HarnessToolEvsRead}, Instructions: cache14Text, Reviewer: &sidecar.HarnessReviewer{On: false, Model: "auto"},
-		}}},
-		Inputs: []sidecar.ProgramInput{
+// Writes the digest's template to path, as its author publishes it: one agent, its fixed text and its one tool, and the
+// two things each day brings.
+func writeCache14File(t testing.TB, path string) {
+	t.Helper()
+	spec, err := json.Marshal(map[string]any{
+		"model": cacheStackMarkedModel, "profile": sidecar.HarnessProfileLocal, "tools": []string{sidecar.HarnessToolEvsRead}, "budget": nil,
+		"role": "Writes the digest", "task": sidecar.PickerChat, "reviewer": sidecar.HarnessReviewer{On: false, Model: "auto"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	members, hashes := []*computetest.ProgramArchiveMember{nil}, map[string]string{}
+	member := func(name string, data []byte) *computetest.ProgramArchiveMember {
+		return &computetest.ProgramArchiveMember{Data: data,
+			Header: &tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: 0o600, Size: int64(len(data)), Format: tar.FormatPAX}}
+	}
+	for _, file := range []struct {
+		name string
+		data []byte
+	}{
+		{name: "agents/digest.json", data: spec},
+		{name: "agents/digest.md", data: []byte(cache14Text)},
+		{name: "graph.json", data: []byte(`{"nodes":["digest"],"edges":[]}`)},
+	} {
+		digest := sha256.Sum256(file.data)
+		members, hashes[file.name] = append(members, member(file.name, file.data)), hex.EncodeToString(digest[:])
+	}
+	manifest, err := json.Marshal(map[string]any{
+		"format": 1, "id": sidecar.NewId(), "kind": sidecar.ProgramKindPrompt, "name": "Daily digest", "description": "The day's rehearsals, read from the notes.",
+		"created": time.Now().UTC(), "source": "", "entry": "digest", "files": hashes,
+		"inputs": []sidecar.ProgramInput{
 			{Name: "date", Kind: sidecar.ProgramInputDate, Prompt: "The day to write about"},
 			{Name: "agenda", Kind: sidecar.ProgramInputText, Prompt: "What the day holds"},
 		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	members[0] = member("agentx.json", manifest)
+	data, err := computetest.WriteProgramArchive(members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 
