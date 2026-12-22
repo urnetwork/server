@@ -618,4 +618,5 @@ user stack default sidecare2e TestE2eUserHstr16 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr17 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr17Parity tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr17WebSearch tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserHstr18 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr19 tags=sidecar_testhooks
