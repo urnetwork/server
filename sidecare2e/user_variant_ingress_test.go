@@ -156,7 +156,7 @@ func newUserVariantIngress(t testing.TB, client *sidecar.SidecarSettings, settin
 	server.Config.ConnState = self.track
 	server.TLS = &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12}
 	server.StartTLS()
-	t.Cleanup(func() {
+	userVariantCleanup(t, func() {
 		self.closeConns(func(string) bool { return true })
 		server.Close()
 	})
@@ -379,8 +379,12 @@ func (self *userVariantIngress) ServeHTTP(writer http.ResponseWriter, request *h
 		platform.ServeHTTP(writer, request)
 		return
 	}
-	forwarded := request.Clone(request.Context())
-	forwarded.RequestURI = ""
+	forwarded, err := caseIngressRequest(writer, request)
+	if err != nil {
+		call.Status = http.StatusInternalServerError
+		http.Error(writer, "the front cannot answer while it reads the request", call.Status)
+		return
+	}
 	forwarded.URL.Scheme, forwarded.URL.Host = "https", strings.TrimSuffix(request.Host, ":443")
 	reply, err := api.RoundTrip(forwarded)
 	if err != nil {
@@ -446,6 +450,17 @@ func (self *userVariantIngress) proxyFor(t testing.TB, device string) string {
 		client.Close()
 		<-done
 	}))
-	t.Cleanup(proxy.Close)
+	userVariantCleanup(t, proxy.Close)
 	return proxy.URL
+}
+
+// Ends a piece of the world once the case's callback is over and before its database and Redis go, the newest first:
+// the devices, then the world, whose blocks settle their last usage and whose close reads the leases and ledgers.
+func userVariantCleanup(t testing.TB, end func()) {
+	t.Helper()
+	if environment, ok := t.(interface{ BeforeTeardown(end func()) }); ok {
+		environment.BeforeTeardown(end)
+		return
+	}
+	t.Cleanup(end)
 }

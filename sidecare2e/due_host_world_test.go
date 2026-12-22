@@ -46,8 +46,9 @@ type dueHostWorldSettings struct {
 	Timeout time.Duration
 	// Each host's scripted model's window in tokens, zero for its default.
 	ContextWindow int64
-	// Whether the network keeps its agents repo, which an agent launched on
-	// another host is checked against.
+	// Whether the network keeps its agents repo and its agents sign what they
+	// record, which an agent launched on another host is checked against. The
+	// shipped default signs nothing until M6's rollout, and refuses that launch.
 	Agents bool
 	// Adjusts one host's Sidecar before it starts.
 	Configure func(host string, settings *sidecar.SidecarSettings)
@@ -141,6 +142,9 @@ func runDueHostWorld(t *testing.T, settings *dueHostWorldSettings, run func(test
 			sidecarSettings.Harness.SessionClaimDuration, sidecarSettings.Harness.SessionClaimMaxDuration = dueClaimTerm, dueClaimTerm
 			sidecarSettings.Harness.SessionClaimRenewAfter = dueClaimTerm / 2
 			hosts[names[name]].install(sidecarSettings)
+			if settings.Agents {
+				sidecarSettings.AgentSubkeys.SignRecordEntries = true
+			}
 			if settings.Configure != nil {
 				settings.Configure(names[name], sidecarSettings)
 			}

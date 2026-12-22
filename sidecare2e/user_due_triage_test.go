@@ -59,25 +59,28 @@ func (self due15Plan) with(states map[string]string) due15Plan {
 // The same plan with these steps cut to later, each for its reason.
 func (self due15Plan) cut(reasons map[string]string) due15Plan {
 	self.FirstPass = slices.DeleteFunc(slices.Clone(self.FirstPass), func(id string) bool { return reasons[id] != "" })
-	self.Later = slices.Clone(self.Later)
-	return self.revise(func(step *due15Step) {
+	later := slices.Clone(self.Later)
+	plan := self.revise(func(step *due15Step) {
 		if why := reasons[step.Id]; why != "" {
-			self.Later = append(self.Later, dueLater{Text: step.Title, Why: why, Kind: "do"})
+			later = append(later, dueLater{Text: step.Title, Why: why, Kind: "offer"})
 			step.Pass, step.Note = "later", why
 		}
 		step.After = slices.DeleteFunc(slices.Clone(step.After), func(id string) bool { return reasons[id] != "" })
 	})
+	plan.Later = later
+	return plan
 }
 
-// The design's 14 features: seven in the draft's first pass, seven later.
+// The design's 14 features: seven in the draft's first pass, seven later. The later ones are offers, the next plan's,
+// since a run with time left starts by itself what its plan promises after the first pass.
 var due15Later = []dueLater{
-	{Text: "Audit log", Why: "No one reads it on the first day.", Kind: "do"},
-	{Text: "Webhooks", Why: "No partner listens yet.", Kind: "do"},
-	{Text: "Offline mode", Why: "The first users are online.", Kind: "do"},
-	{Text: "Translations", Why: "The first users share a language.", Kind: "do"},
-	{Text: "Admin page", Why: "The terminal does it for now.", Kind: "do"},
-	{Text: "Weekly report", Why: "There is no week of data yet.", Kind: "do"},
-	{Text: "Mobile page", Why: "The first users sit at a desk.", Kind: "do"},
+	{Text: "Audit log", Why: "No one reads it on the first day.", Kind: "offer"},
+	{Text: "Webhooks", Why: "No partner listens yet.", Kind: "offer"},
+	{Text: "Offline mode", Why: "The first users are online.", Kind: "offer"},
+	{Text: "Translations", Why: "The first users share a language.", Kind: "offer"},
+	{Text: "Admin page", Why: "The terminal does it for now.", Kind: "offer"},
+	{Text: "Weekly report", Why: "There is no week of data yet.", Kind: "offer"},
+	{Text: "Mobile page", Why: "The first users sit at a desk.", Kind: "offer"},
 }
 
 // Where each step's result goes.
@@ -280,12 +283,10 @@ func TestE2eUserDue15(t *testing.T) {
 		told = dueText(role.request(ctx, t, refit))
 		if !strings.Contains(told, "Your person moved steps back into the first pass. Keep them there. Step ids follow.\n[\"imports\"]") ||
 			strings.Count(told, "Cut the first pass to what fits") != 2 {
-			t.Fatalf("her move did not reach the agent:\n%s", dueTail(role.stack.calls(leadName)[refit.index]))
+			t.Fatalf("her move did not reach the agent:\n%s", dueTail(role.stack.heard(t, refit)))
 		}
 		// the whole day, and her eight steps in it
-		if meter = dueMeter(t, role.stack.calls(leadName)[refit.index]); !strings.Contains(meter, "0 of 1440 min · first pass 0 of 8") {
-			t.Fatalf("after her move the agent's clock reads %q", meter)
-		}
+		desk.wantCount(t, role.stack.heard(t, refit), card.Clock.Requested, 1440, " · first pass 0 of 8")
 		stored := role.turn(t, "", due15Write(t, "store"), dueCall(t, "stored", "work_plan", second.with(map[string]string{"route": "done", "store": "done"})))
 		refit.stall.Release()
 		role.request(ctx, t, stored)
@@ -304,7 +305,7 @@ func TestE2eUserDue15(t *testing.T) {
 		for _, child := range children {
 			plans[child] = child.role.turn(t, "", dueCall(t, child.name+"-plan", "work_plan", child.plan("doing")))
 		}
-		waiting := role.turn(t, "", dueCall(t, "design-again", "read", map[string]string{"path": "docs/design.md"}))
+		waiting := role.turn(t, "I'll wait for both parts.")
 		desk.clock.advanceTo(t, at(130))
 		stored.stall.Release()
 		role.request(ctx, t, waiting)
@@ -327,10 +328,17 @@ func TestE2eUserDue15(t *testing.T) {
 			}
 		}
 		desk.clock.advanceTo(t, at(250))
+		// the lead waits for both, as it must before they can end: a child's last words are no first-pass work, and wait
+		// for the engine while a first-pass call on it has not answered (K-97)
+		done = map[string]string{"route": "done", "store": "done", "accounts": "done", "search": "done", "export": "doing"}
+		exporting := role.turn(t, "", dueCall(t, "exporting", "work_plan", second.with(done)))
+		waiting.release(dueCall(t, "wait-parts", "agent_wait", map[string]any{"agents": []string{accounts.agent.Name(), search.agent.Name()}, "mode": "all"}))
 		for _, child := range children {
 			for _, turn := range deliveries[child] {
 				turn.stall.Release()
 			}
+		}
+		for _, child := range children {
 			desk.idle(ctx, t, child.agent)
 			if ready := desk.card(t, child.id).Clock; ready.FirstReady.IsZero() || ready.FirstChecked != 1 {
 				t.Fatalf("%s landed unchecked: %+v", child.name, ready)
@@ -339,9 +347,6 @@ func TestE2eUserDue15(t *testing.T) {
 		}
 
 		// the rest lands step by step, and at 7:00 pm the first pass is one checked, reviewed result
-		done = map[string]string{"route": "done", "store": "done", "accounts": "done", "search": "done", "export": "doing"}
-		exporting := role.turn(t, "", dueCall(t, "exporting", "work_plan", second.with(done)))
-		waiting.stall.Release()
 		answers := dueText(role.request(ctx, t, exporting))
 		for _, child := range children {
 			if !strings.Contains(answers, child.name+" is built.") {
@@ -389,8 +394,9 @@ func TestE2eUserDue15(t *testing.T) {
 				t.Fatalf("%s is left for later with no reason", item.Text)
 			}
 		}
-		if want := []string{"Audit log", "Webhooks", "Offline mode", "Translations", "Admin page", "Weekly report", "Mobile page", "Themes", "Sharing", "Billing"}; !slices.Equal(next, want) {
-			t.Fatalf("the next plan is %v", next)
+		if want := []string{"Audit log", "Webhooks", "Offline mode", "Translations", "Admin page", "Weekly report", "Mobile page", "Themes", "Sharing", "Billing"}; !slices.Equal(next, want) ||
+			card.Clock.LaterCount != len(want) || card.Clock.LaterKept != 0 {
+			t.Errorf("the next plan is %v, %d of %d kept", next, card.Clock.LaterKept, card.Clock.LaterCount)
 		}
 
 		// nothing waited on Dana, and no request showed the agent the time held back

@@ -219,7 +219,11 @@ type templateDelivery struct {
 
 // What each reader takes for a tool that found nothing.
 var templateCleanReports = map[string]string{
-	"golangci": `{"Issues":[]}`, "test2json": `{"Action":"pass","Package":"api.example","Test":"TestApi"}`, "paths": "", "json-lines": "", "json": "[]",
+	"golangci": `{"Issues":[]}`, "paths": "", "json-lines": "", "json": "[]",
+	"test2json": `{"Action":"run","Package":"api.example","Test":"TestApi"}
+{"Action":"pass","Package":"api.example","Test":"TestApi"}
+{"Action":"pass","Package":"api.example"}
+`,
 }
 
 // What a deployment would know of its repositories and of the enclave that runs their checks. One host serves every
@@ -523,6 +527,19 @@ func (self *templateHost) ran(repository, tool string) (runs []sidecar.ProgramTe
 		}
 	}
 	return runs, versions
+}
+
+// The version of tool at each of its checks by a scheduled run of a repository, whether or not the run ended well.
+func (self *templateHost) scheduled(repository, tool string) []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	versions := []string{}
+	for _, check := range self.checks {
+		if check.repository == repository && check.tool == tool && check.run != (sidecar.Id{}) {
+			versions = append(versions, check.version)
+		}
+	}
+	return versions
 }
 
 // Installs the host on a device, under a signed policy of its own. The device launches no enclave here.

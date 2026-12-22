@@ -181,7 +181,7 @@ func (self *dueDesk) phoneShowsQueued(ctx context.Context, t testing.TB, parent 
 	// each child's status is a push of its own, and 46 come at once
 	window, cancel := context.WithTimeout(ctx, 2*self.settings.TerminalTimeout)
 	defer cancel()
-	tick := time.NewTicker(200 * time.Millisecond)
+	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	for began := time.Now(); ; {
 		listed := readUserBotAgentsJson[sidecar.AgentList](t, self.phone.Agents().List)
@@ -196,13 +196,13 @@ func (self *dueDesk) phoneShowsQueued(ctx context.Context, t testing.TB, parent 
 			}
 		}
 		if waiting == len(queued) {
-			t.Logf("the phone showed the %d queued children after %s", waiting, time.Since(began).Round(time.Second))
+			t.Logf("the phone showed the %d queued children after %s, with status writes refused: %v", waiting, time.Since(began).Round(time.Second), self.refusals.list())
 			return
 		}
 		select {
 		case <-tick.C:
 		case <-window.Done():
-			t.Fatalf("the phone shows %d of %d queued children: %v", waiting, len(queued), states)
+			t.Fatalf("the phone shows %d of %d queued children: %v, with status writes refused: %v", waiting, len(queued), states, self.refusals.list())
 		}
 	}
 }
@@ -278,7 +278,8 @@ func TestE2eUserDue13(t *testing.T) {
 	partServed, partModel := dueNamedModel("due13-part", nil)
 	extraServed, extraModel := dueNamedModel("due13-extra", nil)
 	meter := newDue13Meter()
-	withDueDesk(t, &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{leadServed, partServed, extraServed}, Configure: meter.install}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+	// 31 agents open in one step, each with writes of its own to her network's record
+	withDueDesk(t, &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{leadServed, partServed, extraServed}, Configure: meter.install, StepWait: 2 * time.Minute}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		desk.knows(ctx, t, partModel, extraModel)
 		heard := desk.hearAll(t)
 		leadId, lead := desk.agent(t, due13Lead, leadModel)
@@ -332,7 +333,7 @@ func TestE2eUserDue13(t *testing.T) {
 		role.request(ctx, t, rest)
 		rest.stall.Release()
 		if answer := dueText(role.request(ctx, t, waited)); strings.Count(answer, `"launched"`) != due13PartCount+due13ExtraCount {
-			t.Fatalf("the lead launched %d children:\n%s", strings.Count(answer, `"launched"`), dueTail(desk.calls(leadModel)[waited.index]))
+			t.Fatalf("the lead launched %d children:\n%s", strings.Count(answer, `"launched"`), dueTail(desk.heard(t, waited)))
 		}
 		heard.until(ctx, t, "15 children waiting for a place", func() bool { return len(desk.waitingOn("", "K-33")) == 15 })
 
@@ -425,7 +426,7 @@ func TestE2eUserDue13(t *testing.T) {
 			turn.stall.Release()
 		}
 		if answer := dueText(role.request(ctx, t, finished)); strings.Count(answer, "This extra is written.") < due13ExtraCount-1 || !strings.Contains(answer, "The archive names the meridian.") {
-			t.Fatalf("the lead did not hear of every extra:\n%s", dueTail(desk.calls(leadModel)[finished.index]))
+			t.Fatalf("the lead did not hear of every extra:\n%s", dueTail(desk.heard(t, finished)))
 		}
 		finished.stall.Release()
 		for _, agent := range desk.named("") {

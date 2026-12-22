@@ -222,6 +222,16 @@ func newUserFlLaptop(t testing.TB, ctx context.Context, executable string, devic
 		t.Fatal(err)
 	}
 	settings := mcp.NewMcpServerSettings(device.settings, sidecar.Version)
+	warned := &userFlDaemonLog{Logger: settings.Log}
+	if warned.Logger == nil {
+		warned.Logger = sidecar.NewNoopLogger()
+	}
+	settings.Log = warned
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the laptop's daemon warned:\n%s", strings.Join(warned.lines(), "\n"))
+		}
+	})
 	server := mcp.NewMcpServer(mcp.DaemonOf(daemon), settings)
 	if err := daemon.RegisterMode(sidecar.DaemonModeMcp, server.Serve); err != nil {
 		t.Fatal(err)
@@ -423,6 +433,28 @@ func (self *userFlLaptop) openAt(t testing.TB, ctx context.Context, path, binary
 	t.Cleanup(func() { session.close(t) })
 	session.read(t, "start")
 	return session
+}
+
+// The daemon's log, whose warnings are kept so that a failure explains itself.
+type userFlDaemonLog struct {
+	sidecar.Logger
+	stateLock sync.Mutex
+	warnings  []string
+}
+
+// See sidecar.Logger.
+func (self *userFlDaemonLog) Warningf(format string, args ...any) {
+	self.Logger.Warningf(format, args...)
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.warnings = append(self.warnings, time.Now().Format("15:04:05.000 ")+fmt.Sprintf(format, args...))
+}
+
+// Every warning so far.
+func (self *userFlDaemonLog) lines() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.warnings)
 }
 
 // The session's next answer. A dead harness reports what it printed.
@@ -732,17 +764,23 @@ func attachUserFlPolicy(t testing.TB, ctx context.Context, world *teeComputeWorl
 	return infers
 }
 
-// Binds a device's record to the member's vault, which a session's claim and
-// every sealed entry need.
-func bindUserFlRecord(t testing.TB, device *userFlDevice) *sidecar.SidecarRecord {
+// Binds a device's record to the member's vault and runs it as the device's
+// daemon does. Until the record has read its own stream's head every entry
+// waits in the spool, and a session takes no task whose entry is not sealed.
+func bindUserFlRecord(t testing.TB, ctx context.Context, device *userFlDevice) *sidecar.SidecarRecord {
 	t.Helper()
 	running := device.Sidecar()
 	record, err := running.Record()
 	if err == nil && device.t3 != nil {
-		err = record.BindMemberReplica(device.t3.Follower().Client(), running.EvsClient())
+		if err = record.BindMemberReplica(device.t3.Follower().Client(), running.EvsClient()); err == nil {
+			_, err = running.AddComponent(sidecar.NewRecordComponent(record))
+		}
+	}
+	if err == nil {
+		err = record.PrepareDirectWrites(ctx)
 	}
 	if err != nil {
-		t.Fatalf("bind %s's record: %v", device.Name, err)
+		t.Fatalf("run %s's record: %v", device.Name, err)
 	}
 	return record
 }

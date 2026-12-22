@@ -33,6 +33,8 @@ const (
 	// §48.13), while a plan's month of credit is the average month's 730 hours
 	userTierEnclaveHour  = 6_000_000
 	userTierEnclaveMonth = 30 * 24 * userTierEnclaveHour
+	// the ten minutes held ahead while the machine runs (§9.7)
+	userTierEnclaveInterval = userTierEnclaveHour / 6
 )
 
 // Paid web search: the gateway and chain beyond URnetwork, and the policy line and price it is offered at. The case

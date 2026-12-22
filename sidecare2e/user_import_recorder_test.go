@@ -120,7 +120,7 @@ func TestE2eUserImp20(t *testing.T) {
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, dana *userImportRoomWorld) {
 		const stack, source, plain = computetest.FakePackStack, "stackpack/stackpack", "build1"
 		const docs, infra = computetest.FakePackDocs, computetest.FakePackInfra
-		const keepsHost = "host:" + computetest.FakePackAddedHost
+		const keepsSetup, keepsHost = "setup", "host:" + computetest.FakePackAddedHost
 		capture := closing.currentCapture()
 		sam := dana.addPerson(ctx, t, "sam")
 		defer sam.phone.close(t)
@@ -146,7 +146,8 @@ func TestE2eUserImp20(t *testing.T) {
 		closing.Plant(capture, "import's source", source)
 		closing.Plant(capture, "import's commit", first)
 		closing.Plant(capture, "import's name", stack)
-		room := dana.get(ctx, t, stack, source, "--harness", "claude")
+		// she turns the pack's setup script on, which is off until a person does, and keeps it on the update that changes it
+		room := dana.get(ctx, t, stack, source, "--harness", "claude", "--on", keepsSetup)
 		dana.takeCards(t, userImportCreateCard)
 		// an agents' enclave of Dana's own, which her import should look like
 		other := dana.launchAgents(ctx, t, plain)
@@ -191,11 +192,11 @@ func TestE2eUserImp20(t *testing.T) {
 		commits := dana.push(ctx, t, stack, 0, 2)
 		second := commits[1]
 		closing.Plant(capture, "import's commit", second)
-		change := dana.changes(t, stack, keepsHost)
+		change := dana.changes(t, stack, keepsSetup, keepsHost)
 		if change.After == nil || change.After.Reference.Fields.Commit != second {
 			t.Fatalf("the update's changes: %+v", change)
 		}
-		if err := dana.update(stack, change, false, keepsHost); err != nil {
+		if err := dana.update(stack, change, false, keepsSetup, keepsHost); err != nil {
 			t.Fatalf("update %s: %v\n%s", stack, err, dana.enclaves.rooms.describe())
 		}
 		dana.takeCards(t, userImportCreateCard)
@@ -237,16 +238,16 @@ func TestE2eUserImp20(t *testing.T) {
 			}
 			request, action := create.clear()
 			if !proto.Equal(request, wantRequest) || !proto.Equal(action, wantAction) || len(create.request.Decisions) != 1 || len(create.action.Action.GetSealedDetail()) == 0 {
-				t.Fatalf("the broker was sent %v and %v for %s, and %v and %v for %s", request, action, name, wantRequest, wantAction, plain)
+				t.Errorf("the broker was sent %v and %v for %s, and %v and %v for %s", request, action, name, wantRequest, wantAction, plain)
 			}
 			row := dana.enclaves.record(ctx, networkId, made.at())
 			if row == nil || row.ShapeId != wantRow.ShapeId || row.Provider != wantRow.Provider || row.Role != wantRow.Role || row.Egress != wantRow.Egress ||
 				row.PricePerHourNanoUsd != wantRow.PricePerHourNanoUsd || row.SponsorSidecarId != wantRow.SponsorSidecarId {
-				t.Fatalf("the broker holds %+v for %s, and %+v for %s", row, name, wantRow, plain)
+				t.Errorf("the broker holds %+v for %s, and %+v for %s", row, name, wantRow, plain)
 			}
 			for route := range routes[made.at().EnclaveId.String()] {
 				if !wantRoutes[route] {
-					t.Fatalf("%s took the broker's %s, and %s took %v", name, route, plain, slices.Sorted(maps.Keys(wantRoutes)))
+					t.Errorf("%s took the broker's %s, and %s took %v", name, route, plain, slices.Sorted(maps.Keys(wantRoutes)))
 				}
 			}
 		}
@@ -256,15 +257,15 @@ func TestE2eUserImp20(t *testing.T) {
 		for device, core := range map[string]*sidecar.Sidecar{"laptop": dana.desk.core, "phone": dana.phone.app.Core()} {
 			detail, err := core.OpenActionDetail5(sealed)
 			if err != nil || detail.GetName() != stack || !proto.Equal(detail.GetImport(), installed.Fields) {
-				t.Fatalf("Dana's %s opens the import's detail as %v: %v", device, detail, err)
+				t.Errorf("Dana's %s opens the import's detail as %v: %v", device, detail, err)
 			}
 			if detail, err = core.OpenActionDetail5(creates[other.at().EnclaveId].action); err != nil || detail.GetName() != plain || detail.GetImport() != nil {
-				t.Fatalf("Dana's %s opens %s's detail as %v: %v", device, plain, detail, err)
+				t.Errorf("Dana's %s opens %s's detail as %v: %v", device, plain, detail, err)
 			}
 		}
 		for device, core := range map[string]*sidecar.Sidecar{"laptop": sam.desk.core, "phone": sam.phone.app.Core()} {
 			if detail, err := core.OpenActionDetail5(sealed); err == nil {
-				t.Fatalf("Sam's %s opened Dana's import: %v", device, detail)
+				t.Errorf("Sam's %s opened Dana's import: %v", device, detail)
 			}
 		}
 

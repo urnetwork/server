@@ -27,6 +27,8 @@ import (
 const (
 	userTierPlanNotePath   = "notes.txt"
 	userTierPlanNoteBefore = "Initial notes\n"
+	// How long a crowded host may take to start ur.
+	userTierPlanHarnessStart = time.Minute
 )
 
 // TIER-22's connected harness: a Claude Code session works on Sam's Community network as on his Pro one, and goes on
@@ -108,6 +110,9 @@ func newUserTierPlanHarness(ctx context.Context, t testing.TB, network *userVari
 	device := sidecar.DefaultSidecarSettings()
 	device.LocalSettings.FirstPort = 0
 	harness := newUserRecordHarnessOn(ctx, t, executable, project, git, laptop, device)
+	// ur holds each hook to its own bound and says when the daemon missed it, which fails the hook here; how fast this
+	// host starts ur is no part of the case
+	harness.startAllowance = userTierPlanHarnessStart
 	harness.install(ctx, t)
 	return &userTierPlanHarness{
 		userVariantWorld: network, privacy: privacy, laptop: laptop, writer: writer, reader: record.Reader(), vaultId: vaultId,

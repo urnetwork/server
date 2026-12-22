@@ -41,6 +41,7 @@ type userImportRoom struct {
 	system *userImportRoomSystem
 	// Set before served closes.
 	container *sidecar.EnclaveContainer
+	binding   *sidecar.EnclaveSshBinding
 	served    chan struct{}
 	model     *userImportRoomModel
 

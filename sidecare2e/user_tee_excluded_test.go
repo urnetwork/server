@@ -201,7 +201,6 @@ func (self *userTeeWorld) hourlyPrices(ctx context.Context) []string {
 // and reads the next one beside.
 func (self *userTeePerson) awaitListed(ctx context.Context, name string, listed bool) {
 	self.world.t.Helper()
-	self.world.seller.clock.Advance(sidecar.DefaultInferSettings().RemoteCatalogMaxAge)
 	for {
 		listing := &sidecar.InferModelsListing{}
 		if err := json.Unmarshal([]byte(self.ur(ctx, "models", "--json")), listing); err != nil {
@@ -230,6 +229,8 @@ func TestE2eUserTee12(t *testing.T) {
 			// a gate's result and a new catalog are read at the next question, not within half a minute of it
 			settings.Providers.StatusMaxAge, settings.Broker.CatalogCacheMaxAge = 0, 0
 		},
+		// her device's copy of the catalog ages by the wall clock, in ten minutes as shipped
+		Infer: func(settings *sidecar.InferSettings) { settings.RemoteCatalogMaxAge = time.Second },
 	}, func(ctx context.Context, world *userTeeWorld) {
 		const sanctions = "a paid host is excluded by the sanctions rule"
 		const concern = "a paid host is excluded by the country-of-concern rule"
@@ -298,8 +299,12 @@ func TestE2eUserTee12(t *testing.T) {
 		if row, err = check(false, "", now); err != nil || row.Status != computeservice.ComputeProviderStatusOut || len(row.History) != 3 {
 			world.t.Fatalf("the failed check left %+v, %v", row, err)
 		}
-		// her device still lists it, and the broker takes no new work for it
-		agent.requireRefused(ctx, "File one more.", sidecar.InferErrorCapacity, "")
+		// her device still lists it and seals her prompt, and the broker takes no new work for it
+		calls, requests := world.sentCounts()
+		agent.awaitRefusal(ctx, agent.send("File one more."), sidecar.InferErrorCapacity, "")
+		if nextCalls, nextRequests := world.sentCounts(); nextCalls != calls || requests+1 < nextRequests {
+			world.t.Fatalf("a seller out of the catalog got %d calls, and the broker %d sealed requests", nextCalls-calls, nextRequests-requests)
+		}
 		clock.Advance(time.Hour)
 		out := world.hourlyPrices(ctx)
 		if slices.ContainsFunc(out, func(name string) bool { return strings.HasPrefix(name, userTeeSlug+"-") }) || len(out) == 0 {
@@ -324,7 +329,7 @@ func TestE2eUserTee12(t *testing.T) {
 		dana.requireUnavailable(ctx, concern, excluded[2].name())
 		world.cutAt(ctx, 2, 3, dana)
 
-		world.requireScriptSpent()
+		world.requireScriptSpent(0)
 		for _, call := range world.seller.service.Calls() {
 			if slices.ContainsFunc(excluded, func(offer *userTeeOffer) bool { return offer.model.ModelId == call.ModelId }) {
 				world.t.Fatalf("a machine in an excluded place opened a call of %s", call.ModelId)
