@@ -834,6 +834,8 @@ type bwCase struct {
 	statements []string
 	files      []*caseRepoFile
 	draws      map[string]int64
+	// whether her devices went out through volunteers' exits (caseNetwork.carried)
+	carried bool
 }
 
 // Runs steps in a home of its own on the variant the environment names, then closes the case. Everything it opened is
@@ -945,7 +947,7 @@ func (self *bwCase) close(ctx context.Context, t testing.TB) {
 	}
 	self.closing.expect(&caseNetwork{
 		network: self.Network, client: self.Receiver.app.Core().ConfigFollower().Client(), deviceNames: deviceNames,
-		files: self.files, draws: self.draws, community: self.settings.Variant == userVariantStore,
+		files: self.files, draws: self.draws, community: self.settings.Variant == userVariantStore, carried: self.carried,
 		statements: append(statements, self.statements...),
 	})
 	self.closing.finish(ctx, t)
