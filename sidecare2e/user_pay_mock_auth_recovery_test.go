@@ -25,7 +25,8 @@ import (
 // An attended payment with a card that requires authentication cannot
 // authorize a later charge. Check notices and manual recovery on both devices.
 func TestE2eUserPay3MockAuthenticationRecovery(t *testing.T) {
-	runComputeLedgerStripeTest(t, nil, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	run := readUserPayRun(t, "PAY-3", 1)
+	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		buyer := world.addNetwork(ctx, "pay3-mock-auth-recovery", 2, world.configureStripeBuyer)
 		device := buyer.Owner()
@@ -126,6 +127,7 @@ func TestE2eUserPay3MockAuthenticationRecovery(t *testing.T) {
 
 		// Separate the manual checkout and original lot timestamps for the fixture's statement lookup.
 		world.clock.Advance(time.Second)
+		run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 		manualIntent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: credits})
 		if manualIntent == initialIntent {
 			t.Fatal("manual checkout must capture a separate payment intent")
@@ -148,14 +150,16 @@ func TestE2eUserPay3MockAuthenticationRecovery(t *testing.T) {
 			watch.requireNoEvent(t)
 		}
 	})
+	run.qualify(t, childOutput, ranChild)
 	t.Log("two enrolled devices observed one event per wallet state change and one low-balance email across replay")
 }
 
 // A temporary invoice failure stops the meter. An uncollectible invoice
 // also reverses just its unpaid block. Chargeback suspension requires review.
 func TestE2eUserPay3MockInvoiceSuspension(t *testing.T) {
+	run := readUserPayRun(t, "PAY-3", 1)
 	clock := sidecartest.NewFakeClock(time.Now().UTC().Truncate(time.Second))
-	runComputeLedgerStripeWithClock(t, nil, newComputeLedgerWorld, clock, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	childOutput, ranChild := runComputeLedgerStripeWithClock(t, nil, newComputeLedgerWorld, clock, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		buyer := world.buyer(ctx, "pay3-mock-invoice")
 		device := buyer.Owner()
@@ -169,6 +173,7 @@ func TestE2eUserPay3MockInvoiceSuspension(t *testing.T) {
 		const remainder = initial*computeLedgerCredit - spend
 		clock.AdvanceTo(world.clock.Now())
 		intent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: initial})
+		run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 		enablePay3Meter(ctx, world, buyer, client)
 		world.settleInference(ctx, device, spend)
 		world.book(ctx, networkId, 1)
@@ -226,6 +231,7 @@ func TestE2eUserPay3MockInvoiceSuspension(t *testing.T) {
 		}
 		world.checkCharge(intent, initial*computeLedgerCredit, 0)
 	})
+	run.qualify(t, childOutput, ranChild)
 }
 
 // Observe push hints and independently delivered wallet events.

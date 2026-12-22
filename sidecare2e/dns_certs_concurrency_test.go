@@ -81,8 +81,8 @@
 //     pass installs it a visitor through tlsedge is shown it;
 //   - each restart came under a renewal's request: the worker's under a challenge write, the API's under the next
 //     write, the edge's under a ready read;
-//   - no challenge of certs' is left: each network's _acme-challenge.<label>.<root> answers no TXT, and its newest
-//     journal row deletes it.
+//   - no challenge of certs' is left: each network's _acme-challenge.<label>.<root> answers no TXT but its zone's *,
+//     the null SPF, and its newest journal row deletes it.
 //
 // The delegated phase (dns_certs_concurrency_desktop_test.go; TLS-M6-05, QD-1165, DESIGN-DETAILS 17.2.6 to 17.2.9): the
 // first CustomDomainCount networks each verify a custom domain and map its www host to their tls/ name's owner, a
@@ -942,7 +942,8 @@ func dnsCertsStateAt(commits []*dnsCertsCommit, serial uint64) *dnsCertsCommit {
 	return state
 }
 
-// Every read was of a state the journal had at a serial between the two SOA reads around it (see the file header).
+// Every read was of a state the journal had at a serial between the two SOA reads around it (see the file header); a set
+// before its first commit reads as its zone's * answers it.
 func dnsCertsCheckReads(t testing.TB, readers []*dnsCertsReader, history map[dnsCertsSetKey][]*dnsCertsCommit) {
 	t.Helper()
 	for _, reader := range readers {
@@ -956,9 +957,10 @@ func dnsCertsCheckReads(t testing.TB, readers []*dnsCertsReader, history map[dns
 			}
 			newestBefore := dnsCertsStateAt(commits, read.Before)
 			switch {
-			case len(read.Values) == 0 && newestBefore.Serial != 0:
-				t.Errorf("%s read %s empty between serials %d and %d, after its commit at %d", read.Reader, read.Set, read.Before, read.After, newestBefore.Serial)
-			case len(read.Values) == 0:
+			case served < 0 && slices.Equal(read.Values, dnsCertsUnwrittenValues(read.Set)):
+				if newestBefore.Serial != 0 {
+					t.Errorf("%s read %s as its zone's *, %v, between serials %d and %d, after its commit at %d", read.Reader, read.Set, read.Values, read.Before, read.After, newestBefore.Serial)
+				}
 			case served < 0:
 				t.Errorf("%s read %s as %v between serials %d and %d, which no commit holds", read.Reader, read.Set, read.Values, read.Before, read.After)
 			case read.After < commits[served].Serial:
@@ -1485,7 +1487,8 @@ func dnsCertsRenewalsPhase(t testing.TB, stack *dnsCertsStack, settings *dnsCert
 }
 
 // Once every order has ended, no challenge of certs' is left: each network's _acme-challenge.<label>.<root> answers no
-// TXT at the edge, and its newest journal row deletes it (certsservice's solver cleans each order's values up).
+// TXT at the edge but its zone's *, and its newest journal row deletes it (certsservice's solver cleans each order's
+// values up).
 func dnsCertsCheckChallengesGone(t testing.TB, ctx context.Context, world *World, settings *dnsCertsSettings, networks []*dnsCertsNetwork, records *dnsCertsRecords) {
 	t.Helper()
 	rows, err := dnsCertsJournal(ctx, records.Root, records.StartSerial, settings.JournalPageCount)
@@ -1512,7 +1515,7 @@ func dnsCertsCheckChallengesGone(t testing.TB, ctx context.Context, world *World
 		}
 		set := dnsCertsSetKey{Owner: owner, Type: dns.TypeTXT}
 		if answer, err := world.AwaitDnsAnswer(ctx, owner, dns.TypeTXT, func(answer *dns.Msg) bool {
-			return answer.Rcode == dns.RcodeSuccess && len(dnsCertsAnswerValues(answer, set)) == 0
+			return answer.Rcode == dns.RcodeSuccess && slices.Equal(dnsCertsAnswerValues(answer, set), dnsCertsUnwrittenValues(set))
 		}, settings.Dns); err != nil {
 			t.Errorf("the edge still answers %s's challenge: %v: %v", network.Name, err, answer)
 		}

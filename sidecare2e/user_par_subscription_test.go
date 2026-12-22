@@ -1,0 +1,75 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// PAR-9 on Dana's own subscription: its models have one provider. Neither side of the alternates list takes one, though
+// engy and her other plan list the same model, and a refused call asks her what to do instead of going to either.
+package sidecare2e
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+// Engy's entry of the model both plans list.
+const parPlanModelAtEngy = "engy-judge-off"
+
+// Runs the case over the two plan companies and engy, each of which lists the model.
+func withParSubscriptions(t *testing.T, run func(ctx context.Context, plans *userPlanWorld)) {
+	t.Helper()
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		ledger := newComputeLedgerWorld(t)
+		defer ledger.Close()
+		ctx, cancel := ledger.StepContext(t.Context(), 4*time.Minute)
+		defer cancel()
+		world := newExtendedDirectComputeWorld(t, ctx, ledger, &directFixtureClock{}, &directComputeExtension{
+			provider: func(args *computetest.FakeInferenceProviderArgs) {
+				args.Models = append(args.Models, &computetest.FakeInferenceModel{ModelId: "judge", ContextWindow: parSellerWindow, MaxOutput: parSellerOutput,
+					InputMicroUsdPerMillion: 1_000_000, OutputMicroUsdPerMillion: 1_000_000, ZeroRetention: true})
+			},
+		})
+		run(ctx, newUserPlanWorld(t, ctx, world))
+	})
+}
+
+func parPlanAlone(ctx context.Context, plans *userPlanWorld, executable string) {
+	t := plans.t
+	t.Helper()
+	dana := plans.enrollAlone(t, ctx, "dana-one-provider", 1, nil)
+	laptop, chat := dana.devices[0], plans.companies.chat
+	terminal := laptop.terminal(t, ctx, executable)
+	connectUserPlanChatGpt(t, ctx, plans, terminal, plans.companies.name, "connect")
+	awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, laptop)
+	models := terminal.planRun(t, ctx, "models")
+	for _, name := range []string{userPlanChatGptModel, parPlanModelAtEngy} {
+		if !strings.Contains(models, name) {
+			t.Fatalf("ur models does not list %s:\n%s", name, models)
+		}
+	}
+	for _, pair := range [][2]string{{userPlanChatGptModel, parPlanModelAtEngy}, {parPlanModelAtEngy, userPlanChatGptModel}} {
+		shown, err := terminal.planConverse(t, ctx, []userPlanStep{{prompt: "set the models key?", answer: "y"}},
+			"models", "set", "--alternate="+pair[0]+"="+pair[1])
+		if err == nil || !strings.Contains(shown, "must be another provider of "+pair[0]) {
+			t.Fatalf("naming %s as an alternate of %s ended %v:\n%s", pair[1], pair[0], err, shown)
+		}
+	}
+
+	app := laptop.app(t, ctx)
+	agent := newUserPlanChat(t, ctx, app, laptop, "one-provider", userPlanChatGptModel)
+	called := len(userPlanCalls(t, chat))
+	if err := chat.Script(computetest.FakePlanTurn{Model: "judge", Status: 429, ResetAt: time.Now().Add(time.Hour)}); err != nil {
+		t.Fatal(err)
+	}
+	question := agent.limit(t, ctx, "Count the boxes.")
+	if slices.Contains(question.Options, sidecar.HarnessFailureAnotherProvider) || !slices.Contains(question.Options, sidecar.PlanLimitWait) {
+		t.Fatalf("Dana is offered %q for a plan with one provider", question.Options)
+	}
+	if calls := len(userPlanCalls(t, chat)) - called; calls != 1 || len(plans.provider.Calls()) != 0 || plans.authorizeCount.Load() != 0 {
+		t.Fatalf("the refused call reached the company %d times, engy %d and the broker %d, want the company once alone",
+			calls, len(plans.provider.Calls()), plans.authorizeCount.Load())
+	}
+}
