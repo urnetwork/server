@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -122,8 +123,6 @@ func runUserCache14(t *testing.T) {
 		if err != nil {
 			t.Fatalf("open the agents in Dana's app: %v", err)
 		}
-		// no file may choose who reviews its agents' work, so Dana does
-		turnOffCacheReviews(t, view)
 
 		programs, err := running.ProgramStore()
 		if err != nil {
@@ -147,6 +146,13 @@ func runUserCache14(t *testing.T) {
 			t.Fatalf("Dana's programs after the import: %+v, %v", imported, err)
 		}
 		program := imported[0].Program
+		// no file may choose who reviews its agents' work, so Dana does, on the program's card
+		turnOffCache14Review(t, view, program)
+		push()
+		if reviewed, err := programs.Get(ctx, program.Id); err != nil || reviewed.Program.Trusted || reviewed.Program.Agents[0].Spec.Reviewer == nil ||
+			reviewed.Program.Agents[0].Spec.Reviewer.On {
+			t.Fatalf("the digest after Dana turned its review off: %+v, %v", reviewed, err)
+		}
 		// a program from a file starts untrusted, until Dana has read its text
 		cli.confirm(t, ctx, fmt.Sprintf("Trust program %s?", program.Id), "program", "trust", program.Id.String())
 		push()
@@ -225,6 +231,20 @@ func runUserCache14(t *testing.T) {
 		stock.completed = true
 	})
 	stock.report(t)
+}
+
+// Dana turns off independent review on program's card (§49.10), whose call would come on top of the two of each day. Her
+// switch for the agents nobody watches leaves a program's own alone.
+func turnOffCache14Review(t testing.TB, view *sdk.SidecarHarness, program *sidecar.Program) {
+	t.Helper()
+	preview := &sidecar.HarnessReviewerPreview{}
+	if read, err := view.ReviewerPreview("", program.Id.String(), "none"); err != nil || json.Unmarshal([]byte(read), preview) != nil ||
+		preview.Choice.On || preview.Summary != fmt.Sprintf("Turn off independent review for program %q?", program.Name) {
+		t.Fatalf("the app shows another review switch on the program's card: %s, %v", read, err)
+	}
+	if err := view.SetReviewer("", program.Id.String(), "none", preview.Quote, true); err != nil {
+		t.Fatalf("turn off the program's review in the app: %v", err)
+	}
 }
 
 // Writes the digest's template to path, as its author publishes it: one agent, its fixed text and its one tool, and the
