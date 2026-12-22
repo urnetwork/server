@@ -40,7 +40,7 @@ func TestE2eUserDec10Island(t *testing.T) {
 			if offered := browserTerminal.planRun(t, ctx, "models"); strings.Contains(offered, userPlanChatGptModel) {
 				t.Errorf("the page's island is offered ChatGPT %s:\n%s", when, offered)
 			}
-			requireUserDec10Stopped(t, ctx, plans, when, userPlanChatGptModel, browser)
+			requireUserDec10Stopped(t, ctx, plans, when, sidecar.PlanIdChatGpt, browser)
 			requireUserDec10Refused(t, ctx, plans, page)
 		}
 		unavailable("with no copy of it")
@@ -54,7 +54,7 @@ func TestE2eUserDec10Island(t *testing.T) {
 		qualification.at(t, ctx, plans, 0, browser)
 
 		plans.turnUserDec10Plan(t, ctx, sidecar.PlanIdGrok, false)
-		requireUserDec10Stopped(t, ctx, plans, "with the plan off", userPlanGrokModel, browser)
+		requireUserDec10Stopped(t, ctx, plans, "with the plan off", sidecar.PlanIdGrok, browser)
 		plans.turnUserDec10Plan(t, ctx, sidecar.PlanIdGrok, true)
 		requireUserDec10Answers(t, ctx, plans, "with the plan on again", sidecar.PlanIdGrok, browser)
 		unavailable("once Grok works there")
