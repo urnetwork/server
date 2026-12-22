@@ -433,6 +433,8 @@ func (self *help1Desk) openEnclave(ctx context.Context, t testing.TB, files map[
 	self.policies = append(self.policies, policy)
 	guest := &WorldNetwork{T3Network: self.network.T3Network, Clients: []*sidecart3.T3Device{device}}
 	awaitWorldRepoKeys(t, ctx, self.world, guest, self.vaultId)
+	// no measured boot starts this enclave's daemon, whose reader is what tells it Sam's switches
+	sidecar.ReadSupportSponsorForTest(t, core, enclave.id)
 	record := bindUserMailApprovalRecord(ctx, t, device, self.vaultId)
 	gate, err := self.world.InstallApprovalGate(ctx, device)
 	if err != nil {
