@@ -190,7 +190,7 @@ func TestE2eUserTee7(t *testing.T) {
 		on.requireServed(ctx, "Close the count.", "Closed.", userTeeRegion)
 		requireUserTeeUntaken(world.t, others...)
 
-		world.requireScriptSpent()
+		world.requireScriptSpent(0)
 		calls := dana.modelCalls(ctx)
 		if len(calls) != 6 {
 			world.t.Fatalf("the record holds %d model calls, wanted 6: %s", len(calls), dana.recordState())
@@ -242,7 +242,7 @@ func TestE2eUserTee8(t *testing.T) {
 		failing.requireServed(ctx, "Price them again.", "Forty still.", userTeeRegion)
 		requireUserTeeUntaken(world.t, qtest)
 
-		world.requireScriptSpent()
+		world.requireScriptSpent(0)
 		for _, call := range dana.modelCalls(ctx) {
 			if call.body.GetProvider() != userTeeSlug {
 				world.t.Fatalf("a recorded call names seller %q", call.body.GetProvider())

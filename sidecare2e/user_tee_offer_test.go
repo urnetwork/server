@@ -517,7 +517,7 @@ func TestE2eUserTee6(t *testing.T) {
 		}
 		offers.requireNothingCreated(ctx, "after her agent's request", 1)
 
-		world.requireScriptSpent()
+		world.requireScriptSpent(0)
 		world.requireLedger(ctx, directFixtureFunding, dana)
 		world.requirePrivate(map[string]string{"the enclave's name": name})
 	})

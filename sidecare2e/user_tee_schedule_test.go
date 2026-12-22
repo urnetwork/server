@@ -115,7 +115,7 @@ func TestE2eUserTee9(t *testing.T) {
 		}
 		world.reached("the scheduled run")
 		world.cutAt(ctx, 1, 2, dana)
-		world.requireScriptSpent()
+		world.requireScriptSpent(0)
 
 		// The run's call names its tier, and nothing tells her she saved by waiting.
 		calls := dana.modelCalls(ctx)
