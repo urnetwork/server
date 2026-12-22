@@ -33,6 +33,7 @@ func runUserPayEnclaveKeeper(t *testing.T) {
 		t := world.t
 		buyer := world.buyer(ctx, "pay3-keeper")
 		device := buyer.Owner()
+		createUserPayVault(ctx, world.World, buyer)
 		owner := device.Sidecar().Identity()
 		client := world.client(device)
 		network := owner.NetworkId
@@ -380,7 +381,7 @@ func (self *payEnclaves) keeperDevice(ctx context.Context, client *sidecar.Compu
 	id := original.Ref.EnclaveId
 	first, err := store.Read(ctx, id)
 	if err != nil || first == nil || first.File != nil {
-		t.Fatal("unexpected earlier settings")
+		t.Fatalf("unexpected earlier settings: %+v, %v", first, err)
 	}
 	target := sidecar.EnclaveLifecycleTarget{EnclaveId: id, Incarnation: original.Ref.Incarnation, SidecarId: sidecar.NewId()}
 	owner := sponsor.Identity().SidecarId
