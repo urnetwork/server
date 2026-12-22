@@ -67,11 +67,18 @@ func (self *notice6World) addAccount(ctx context.Context, t testing.TB, name str
 	if err != nil {
 		t.Fatal(err)
 	}
+	// the device keeps its log in the hosted store, as one from before the free tier's move does, and no plan stays
+	if err := worldNameHostedStore(ctx, person.PersonalNetworkId, true); err != nil {
+		t.Fatal(err)
+	}
 	devices, err := network.AddSidecars(ctx, 1, self.configureDevice)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := network.Bootstrap(ctx, devices[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := worldNameHostedStore(ctx, person.PersonalNetworkId, false); err != nil {
 		t.Fatal(err)
 	}
 	self.awaitApiProjection(ctx, devices[0])

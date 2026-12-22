@@ -31,6 +31,12 @@ func TestE2eUserFind1(t *testing.T) {
 	runUserFind1(t, newUserVariantRun(t, "FIND-1", userVariantHosted, userVariantStore))
 }
 
+// FIND-1 in a team: a phone parked for Dana's consent, and a vault Ben shares with it. Only a Team keeps its records on
+// the hosted store, so it runs there alone.
+func TestE2eUserFind1Team(t *testing.T) {
+	runUserFind1Team(t, newUserVariantRun(t, "FIND-1", userVariantHosted))
+}
+
 // FIND-1's results held to the shared corpus oracle, version by version, through a dropped cache, the store's outage
 // and the repo's index going off, from an enrolled app on hosted.
 func TestE2eUserFind1Corpus(t *testing.T) {

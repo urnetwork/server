@@ -877,6 +877,14 @@ func TestE2eUserThr5(t *testing.T) {
 	settings.Phone, settings.Approvals = true, true
 	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
 		desk.clock.moveTo(desk.start)
+		// the independent reviewer a launched agent has unless its person says otherwise is IREV's to test, and its call
+		// would take the answer scripted for the agent that launched it
+		if shown := desk.ur(ctx, t, "y", "harness", "reviewer", "none"); !strings.Contains(shown, "Turn off independent review for unattended runs?") {
+			t.Fatalf("ur harness reviewer none asked\n%s", shown)
+		}
+		if chosen, err := desk.core.HarnessReviewers(ctx); err != nil || chosen.Default.On {
+			t.Fatalf("independent review stayed on: %+v, %v", chosen, err)
+		}
 		thr5Leftovers(ctx, t, desk)
 		thr5Withdrawn(ctx, t, desk)
 		thr5Nothing(ctx, t, desk)

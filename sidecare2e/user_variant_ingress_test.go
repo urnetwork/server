@@ -42,8 +42,10 @@ type userVariantCall struct {
 	Device string
 	// api, auth, evs, gkm, sockets, dns or platform, "" for an origin the front does not serve
 	Service string
-	Method  string
-	Path    string
+	// the host and port an origin the front does not serve was asked for, "" for a service's
+	Origin string
+	Method string
+	Path   string
 	// 0 for a call that got no answer
 	Status int
 	// how the front itself ended it: "origin", "offline", "status" or "lost"
@@ -411,7 +413,7 @@ func (self *userVariantIngress) ServeHTTP(writer http.ResponseWriter, request *h
 		call.Device = self.deviceWithLock(request.RemoteAddr)
 		switch {
 		case call.Service == "":
-			call.Fault = "origin"
+			call.Fault, call.Origin = "origin", request.Host
 		case self.offline[call.Device]:
 			call.Fault = "offline"
 		default:
@@ -493,7 +495,7 @@ func (self *userVariantIngress) proxyFor(t testing.TB, device string) string {
 		offline, reached := self.offline[device], self.authorities[request.Host]
 		self.stateLock.Unlock()
 		if request.Method != http.MethodConnect || !reached {
-			self.keep(&userVariantCall{Device: device, Method: request.Method, Path: request.URL.Path, Status: http.StatusForbidden, Fault: "origin"})
+			self.keep(&userVariantCall{Device: device, Origin: request.Host, Method: request.Method, Path: request.URL.Path, Status: http.StatusForbidden, Fault: "origin"})
 			http.Error(writer, errUserVariantOrigin.Error(), http.StatusForbidden)
 			return
 		}

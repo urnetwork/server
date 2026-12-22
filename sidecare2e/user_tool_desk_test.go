@@ -42,6 +42,11 @@ type userToolDesk struct {
 	gate   *sidecar.ApprovalGate
 	daemon *sidecar.Daemon
 	cli    *userGatewayCli
+	// For the shared close of a case in the TOOL world: what a command printed, what the phone showed of a request, and
+	// each request the person decided there. Nil where the case makes none.
+	printed func(text string)
+	carded  func(text string)
+	decided func(approvalId sidecar.Id)
 }
 
 // Where agents run for a person: a device's stock Harness over a scripted
@@ -224,6 +229,9 @@ func openUserToolDesk(ctx context.Context, t testing.TB, world *World, device *s
 	return self
 }
 
+// How the Harness opens the summary an agent writes of its own turns with context_edit, which taints no run.
+const userToolOwnSummary = sidecar.HarnessUntrustedBegin + " (from agent context summary)\n"
+
 // A device's local model: a script, which first reads the calling run's file
 // as it stands on disk, so untrusted text that reached a model before its
 // run's durable taint is seen whichever tool brought it.
@@ -253,18 +261,24 @@ func (self *userToolModel) readsEarly(call *sidecar.InferCall) string {
 		return ""
 	}
 	for _, message := range call.Request.Messages {
-		if message == nil || !strings.Contains(message.Text(), sidecar.HarnessUntrustedBegin) {
+		if message == nil {
 			continue
 		}
+		// an agent's summary of its own finished turns stands between the markers too, and brings nothing from outside
+		_, fenced, found := strings.Cut(strings.ReplaceAll(message.Text(), userToolOwnSummary, ""), sidecar.HarnessUntrustedBegin)
+		if !found {
+			continue
+		}
+		sender, _, _ := strings.Cut(fenced, "\n")
 		if call.Request.RunId == nil {
-			return "untrusted text in a call with no run"
+			return "untrusted text" + sender + " in a call with no run"
 		}
 		run, err := self.runs.Get(*call.Request.RunId)
 		// a command in an enclave's container taints its run as the container's
 		// before it starts, and its output adds no second reason
 		if err != nil || run == nil || !run.Tainted ||
 			!slices.Contains(run.TaintReasons, sidecar.RunTaintUntrustedData) && !slices.Contains(run.TaintReasons, sidecar.RunTaintEnclaveContainer) {
-			return "untrusted text before the taint of run " + call.Request.RunId.String()
+			return "untrusted text" + sender + " before the taint of run " + call.Request.RunId.String()
 		}
 		return ""
 	}
@@ -373,6 +387,10 @@ func (self *userToolDesk) run(ctx context.Context, args ...string) (string, stri
 	var output, errorOutput bytes.Buffer
 	command.Stdout, command.Stderr = &output, &errorOutput
 	err := command.Run()
+	if self.printed != nil {
+		// a terminal shows what was typed, too
+		self.printed("$ ur " + strings.Join(args, " ") + "\n" + output.String() + errorOutput.String())
+	}
 	return output.String(), errorOutput.String(), err
 }
 
@@ -506,6 +524,9 @@ func (self *userToolDesk) openOnPhone(ctx context.Context, phone *sdk.Sidecar, p
 		self.t.Fatalf("publish the desk's request: %v", err)
 	}
 	shown := awaitUserRecordApprovalItem(ctx, self.t, phone.GetApprovals(), approvalId)
+	if self.carded != nil {
+		self.carded(shown.Text)
+	}
 	pending, err := phoneRecord.Approvals().Pending(ctx)
 	if err != nil {
 		self.t.Fatal(err)
@@ -530,6 +551,9 @@ func (self *userToolDesk) decideOnPhone(ctx context.Context, agent sidecar.Harne
 	from := self.events.count()
 	approveUserRecordAction(ctx, self.t, phone.GetApprovals(), phoneRecord, self.record, self.gate, parked.ApprovalId, verdict,
 		phone.Core().Identity().SidecarId, request)
+	if self.decided != nil {
+		self.decided(parked.ApprovalId)
+	}
 	turn := self.awaitTurn(ctx, agent, from)
 	if len(turn.ended) != 1 || turn.ended[0].Id != parked.Id {
 		self.t.Fatalf("the decided call did not end once: %+v", turn.ended)

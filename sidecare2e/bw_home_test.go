@@ -402,7 +402,7 @@ func (self *bwApp) AwaitMessages(ctx context.Context, t testing.TB, inbox int, s
 		folder sidecar.MailFolder
 		want   int
 	}{{folder: sidecar.MailFolderInbox, want: inbox}, {folder: sidecar.MailFolderSpam, want: spam}} {
-		self.home.await(ctx, t, fmt.Sprintf("the %s's %s", self.Name, folder.folder), func() error {
+		self.home.await(ctx, t, fmt.Sprintf("the %s's mail folder %d", self.Name, folder.folder), func() error {
 			entries, err := listBwMessages(ctx, mail, folder.folder)
 			if err == nil && len(entries) != folder.want {
 				err = fmt.Errorf("it holds %d messages, not %d", len(entries), folder.want)
@@ -700,11 +700,17 @@ type bwRecord struct {
 	State    string     `json:"state"`
 }
 
-// Who signed the network's one block set into its log.
-func (self *bwApp) SecretSigner(t testing.TB) sidecar.Id {
+// One repo the network's log makes.
+type bwRepoCreate struct {
+	Kind   protocol.RepoKind
+	Signer sidecar.Id
+}
+
+// The repos the network's log makes, in its order.
+func (self *bwApp) repoCreates(t testing.TB) []*bwRepoCreate {
 	t.Helper()
 	client := self.app.Core().ConfigFollower().Client()
-	signers := []sidecar.Id{}
+	creates := []*bwRepoCreate{}
 	for _, read := range client.BridgeEntries(1, client.Pin().GetVersion()) {
 		entry, signed, create := &bridge.AuthEntry{}, &bridge.Signed{}, &protocol.RepoCreate{}
 		if err := proto.Unmarshal(read.EntryBytes, entry); err != nil {
@@ -722,12 +728,22 @@ func (self *bwApp) SecretSigner(t testing.TB) sidecar.Id {
 		if err := proto.Unmarshal(signed.GetBody(), create); err != nil {
 			t.Fatalf("entry %d's repo: %v", read.N, err)
 		}
-		if create.GetKind() == protocol.RepoKind_REPO_KIND_SECRET {
-			signer, err := sidecar.IdFromBytes(signed.GetSignerId())
-			if err != nil {
-				t.Fatal(err)
-			}
-			signers = append(signers, signer)
+		signer, err := sidecar.IdFromBytes(signed.GetSignerId())
+		if err != nil {
+			t.Fatal(err)
+		}
+		creates = append(creates, &bwRepoCreate{Kind: create.GetKind(), Signer: signer})
+	}
+	return creates
+}
+
+// Who signed the network's one block set into its log.
+func (self *bwApp) SecretSigner(t testing.TB) sidecar.Id {
+	t.Helper()
+	signers := []sidecar.Id{}
+	for _, create := range self.repoCreates(t) {
+		if create.Kind == protocol.RepoKind_REPO_KIND_SECRET {
+			signers = append(signers, create.Signer)
 		}
 	}
 	if len(signers) != 1 {
@@ -896,7 +912,18 @@ func (self *bwCase) close(ctx context.Context, t testing.TB) {
 	} else {
 		statements = append(statements, "indexer_set by laptop")
 	}
-	statements = append(statements, "key_register by laptop", "repo_create(mailcfg) by laptop", "repo_create(vault) by laptop", "repo_create(mailbox) by laptop")
+	statements = append(statements, "key_register by laptop", "repo_create(mailcfg) by laptop")
+	// the laptop makes her vault and her mailbox side by side, so either may come first in the log
+	mailRepos := []string{"repo_create(vault) by laptop", "repo_create(mailbox) by laptop"}
+	for _, create := range self.Receiver.repoCreates(t) {
+		if create.Kind == protocol.RepoKind_REPO_KIND_MAILBOX {
+			slices.Reverse(mailRepos)
+		}
+		if create.Kind == protocol.RepoKind_REPO_KIND_MAILBOX || create.Kind == protocol.RepoKind_REPO_KIND_VAULT {
+			break
+		}
+	}
+	statements = append(statements, mailRepos...)
 	if self.Handset != nil {
 		deviceNames[self.Handset.sidecarId] = "phone"
 		admits := "laptop"
@@ -904,6 +931,10 @@ func (self *bwCase) close(ctx context.Context, t testing.TB) {
 			admits = "first device"
 		}
 		statements = append(statements, "sidecar_admit by "+admits, "key_register by phone")
+	}
+	if self.settings.Variant == userVariantHosted && 0 < self.draws[sidecar.QuotaMeterMx] && self.draws[sidecar.QuotaMeterEvs] == 0 {
+		// a hosted mailbox keeps what the MX took on evs
+		self.draws[sidecar.QuotaMeterEvs] = 1
 	}
 	self.closing.expect(&caseNetwork{
 		network: self.Network, client: self.Receiver.app.Core().ConfigFollower().Client(), deviceNames: deviceNames,

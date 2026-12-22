@@ -470,6 +470,8 @@ func (self *userStore4Laptops) arrangeClose(ctx context.Context, t testing.TB) {
 			self.phone.app.Core().Identity().SidecarId: "phone",
 		},
 		statements: []string{
+			// Cleo joins, which makes the directory, and her first device; then the two laptops
+			"repo_create(directory) by " + userStore1Owner, "member_admit by " + userStore1Owner, "sidecar_admit by " + userStore1Owner,
 			"sidecar_admit by " + userStore1Owner, "sidecar_admit by cleo's first device", "repo_create by " + userStore1Owner, "repo_grant by " + userStore1Owner,
 			"repo_grant by " + userStore1Owner, "sidecar_admit by " + userStore1Owner, "repo_admin by " + userStore1Owner, "repo_admin by " + userStore1Owner,
 		},

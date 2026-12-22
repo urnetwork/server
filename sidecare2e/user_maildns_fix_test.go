@@ -91,6 +91,8 @@ func newMaildnsFixWorld(t testing.TB, run *userVariantRun, closing *caseClose, a
 		}
 		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		settings.Dnssec.Sender = defaultWorldInternetSenderSettings()
+		// the check reads each mx host's A and AAAA
+		settings.LbIpv6Router = true
 		// dns.yml with a report host, customers' mail domains, and the lb's address sending with its PTR
 		settings.AdjustDns = func(dnsSettings *dnsservice.DnsSettings) {
 			for _, records := range dnsSettings.RootRecords {
@@ -163,7 +165,20 @@ func (self *maildnsFix) check(ctx context.Context, t testing.TB, at time.Time, n
 	if err := self.hosts.RunCheck(ctx, at); err != nil {
 		t.Fatalf("the check at %v: %v", at, err)
 	}
-	return self.hosts.Alarms()[before:]
+	alarms := self.hosts.Alarms()[before:]
+	if len(alarms) != 0 {
+		t.Logf("the check at %v raised %+v over %s", at, alarms, maildnsFixFaults(ctx, t))
+	}
+	return alarms
+}
+
+// Every record the last checks did not find as it should be, for a step's failure to name.
+func maildnsFixFaults(ctx context.Context, t testing.TB) string {
+	t.Helper()
+	return maildnsFixRead[string](ctx, t, `
+		SELECT coalesce(string_agg(format('%s %s %s (%s): have %s, want %s', owner, rrtype, state, reason, left(have, 80), left(want, 80)), '; ' ORDER BY owner, rrtype), 'no record')
+		FROM (SELECT * FROM mail_dns_check WHERE state NOT IN ('ok', 'by_design', 'note') ORDER BY owner, rrtype LIMIT 12) AS faults
+	`)
 }
 
 // The check after the last one, step later but never after now.

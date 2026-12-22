@@ -384,6 +384,11 @@ func (self *thr17Host) run(ctx context.Context, prompt string, prepare func(fold
 		}
 		spec.Tools, spec.Test = []string{"bash", sidecar.AgentToolWorkPlan, sidecar.HarnessToolThreadFile}, "test -s /workspace/"+thr17AskFiles[0]
 	}
+	// ur keeps the folder of a closed agent whose branch it could not save
+	kept, err := os.ReadDir(self.parent)
+	if err != nil {
+		return nil, err
+	}
 	agent, err := self.harness.NewAgent(ctx, spec)
 	if err != nil {
 		return nil, err
@@ -391,8 +396,14 @@ func (self *thr17Host) run(ctx context.Context, prompt string, prepare func(fold
 	run.agent = agent
 	if self.shared == "" {
 		entries, err := os.ReadDir(self.parent)
-		if err != nil || len(entries) != 1 {
-			return nil, fmt.Errorf("an agent opened on %d folders: %w", len(entries), err)
+		if err != nil {
+			return nil, err
+		}
+		entries = slices.DeleteFunc(entries, func(entry os.DirEntry) bool {
+			return slices.ContainsFunc(kept, func(before os.DirEntry) bool { return before.Name() == entry.Name() })
+		})
+		if len(entries) != 1 {
+			return nil, fmt.Errorf("opening an agent made %d folders, not one", len(entries))
 		}
 		run.folder = filepath.Join(self.parent, entries[0].Name())
 	}
@@ -1111,6 +1122,9 @@ func TestE2eUserThr17Attached(t *testing.T) {
 		}
 		slices.Sort(addresses)
 		threads := func(ctx context.Context) (map[string][]*sidecar.Thread, error) {
+			if err := desk.laptopRecord.Flush(ctx); err != nil {
+				return nil, err
+			}
 			store, err := sidecar.NewThreadStore(desk.laptopRecord, nil, desk.clock)
 			if err != nil {
 				return nil, err
