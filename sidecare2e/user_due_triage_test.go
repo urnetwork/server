@@ -103,7 +103,7 @@ func due15Draft(accounts, search string) due15Plan {
 			step("route", "Answer one request", 60), step("store", "Store one record", 70, "route"),
 			child(step("accounts", "Accounts", 100, "store"), accounts), child(step("search", "Search", 100, "store"), search),
 			step("export", "Export", 100, "accounts", "search"), step("billing", "Billing", 150, "export"),
-			step("imports", "Imports", 150, "billing"), step("themes", "Themes", 150, "imports"), step("sharing", "Sharing", 150, "themes"),
+			step("imports", "Imports", 180, "billing"), step("themes", "Themes", 150, "imports"), step("sharing", "Sharing", 120, "themes"),
 			step("whole", "Check the whole service", 70, "export", "billing", "imports", "themes", "sharing"),
 			step("webhooks", "Webhooks", 60, "store"),
 		}}
@@ -254,8 +254,9 @@ func TestE2eUserDue15(t *testing.T) {
 		if _, err := desk.view.MovePlanStep(leadId, shown.Clock.Run.String(), int64(shown.Clock.Revision), int64(shown.WorkRevision), "imports", "", true); err != nil {
 			t.Fatalf("move Imports back: %v", err)
 		}
-		if card = desk.card(t, leadId); card.Fit.Fits || !slices.Contains(card.FirstPass, "imports") {
-			t.Fatalf("after her move the first pass is %v and fits %t", card.FirstPass, card.Fit.Fits)
+		// its longest path of 660 minutes is corrected to 792 and stretched to 1320, with 1296 left before her review
+		if card = desk.card(t, leadId); card.Fit.Fits || card.Fit.EstimateMinutes != 792 || !slices.Contains(card.FirstPass, "imports") {
+			t.Fatalf("after her move the first pass is %v and its fit %+v", card.FirstPass, card.Fit)
 		}
 		desk.interruptStore(t)
 		second := fitted
