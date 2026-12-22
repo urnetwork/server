@@ -252,6 +252,41 @@ func TestExcludedConnectionRateLimitDoesNotTouchRedis(t *testing.T) {
 	disconnect()
 }
 
+// A known extender is counted apart only when it is neither excluded nor left
+// at the ordinary limits: an excluded address keeps its exemption and is never
+// asked about, and a fan-out of one, or no lookup, changes nothing.
+func TestConnectionRateLimitKnowsAnExtenderByItsSettings(t *testing.T) {
+	extenderAddr := netip.MustParseAddr("192.0.2.10")
+	for _, c := range []struct {
+		what     string
+		client   *RateLimitClient
+		fanOut   int
+		noLookup bool
+		want     bool
+	}{
+		{what: "a known extender", client: &RateLimitClient{clientAddr: extenderAddr}, fanOut: 20, want: true},
+		{what: "another address", client: &RateLimitClient{clientAddr: netip.MustParseAddr("192.0.2.11")}, fanOut: 20},
+		{what: "an excluded extender", client: &RateLimitClient{clientAddr: extenderAddr, excluded: true}, fanOut: 20},
+		{what: "a fan-out of one", client: &RateLimitClient{clientAddr: extenderAddr}, fanOut: 1},
+		{what: "a fan-out of zero", client: &RateLimitClient{clientAddr: extenderAddr}},
+		{what: "no lookup", client: &RateLimitClient{clientAddr: extenderAddr}, fanOut: 20, noLookup: true},
+	} {
+		settings := DefaultConnectionRateLimitSettings()
+		settings.ExtenderLimitFanOut = c.fanOut
+		if !c.noLookup {
+			settings.KnownExtender = func(addr netip.Addr) bool {
+				if c.client.excluded {
+					t.Errorf("%s: asked about an excluded address", c.what)
+				}
+				return addr == extenderAddr
+			}
+		}
+		if got := newConnectionRateLimit(context.Background(), c.client, NewId(), settings).Extender(); got != c.want {
+			t.Errorf("%s: counted as an extender %t, want %t", c.what, got, c.want)
+		}
+	}
+}
+
 // Database-backed ip limits share the same no-storage exclusion contract.
 // These calls run without a test database so any accidental query fails the
 // test instead of being hidden by an empty result.

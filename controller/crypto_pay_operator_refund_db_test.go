@@ -161,8 +161,7 @@ func TestCryptoOperatorRefundPastTheUnlink(t *testing.T) {
 		refund, err := CryptoOperatorRefund(clientSession, first.IntentId, cryptoRefundTestPayout)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, refund.EndedNetworkIds, []server.Id{networkId})
-		// exactly the first year ended; the second runs to its own end, and
-		// keeps the network Pro
+		// exactly the first year ended; the second, which waited for it, is whole
 		firstEnd, count := cryptoRefundTestRenewalEnd(t, ctx, model.SubscriptionMarketMonero, firstPointer)
 		connect.AssertEqual(t, count, 1)
 		connect.AssertEqual(t, firstEnd.Before(beforeRefund.Truncate(time.Microsecond)), false)
@@ -170,6 +169,11 @@ func TestCryptoOperatorRefundPastTheUnlink(t *testing.T) {
 		keptEnd, count := cryptoRefundTestRenewalEnd(t, ctx, model.SubscriptionMarketMonero, secondPointer)
 		connect.AssertEqual(t, count, 1)
 		connect.AssertEqual(t, keptEnd, secondEnd)
+		// the hourly task starts the second year now, though its invoice no longer
+		// knows the network
+		moved, err := RebaseQueuedGiftYears(&RebaseQueuedGiftYearsArgs{}, clientSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, moved.NetworkCount, 1)
 		connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), true)
 		// recorded once, past the unlink: the refund's day, its event naming no
 		// network, its window marked under its pointer
