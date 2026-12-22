@@ -189,11 +189,11 @@ func TestE2eUserBw8(t *testing.T) {
 	const claimTimeout = 10 * time.Minute
 	clocks := newBw8Clocks()
 	var public *userPublicNet
-	runBwCase(t, "BW-8", func(settings *bwHomeSettings) {
+	runBwCase(t, "BW-8", adjustBw5Home("BW-8", func(settings *bwHomeSettings) {
 		public = newUserPublicNet(t, nil)
 		settings.Configure = append(settings.Configure, public.configureWorld)
 		settings.AdjustMail = clocks.adjust
-	}, func(ctx context.Context, t testing.TB, bw *bwCase) {
+	}), func(ctx context.Context, t testing.TB, bw *bwCase) {
 		phone, laptop := bw.Handset, bw.Receiver
 		dana := newCasePerson(bw.closing, "dana", nil)
 		public.start(ctx, bw.World)
@@ -478,7 +478,7 @@ func (self *bw8CountedSession) DialPinned(ctx context.Context, host string, port
 func TestE2eUserBw8BadServers(t *testing.T) {
 	const answerByteCount, readByteCount = 100 << 20, 64 << 10
 	clocks := newBw8Clocks()
-	runBwCase(t, "BW-8", func(settings *bwHomeSettings) {
+	runBwCase(t, "BW-8", adjustBw5Home("BW-8", func(settings *bwHomeSettings) {
 		settings.AdjustMail = func(name string, mail *sidecar.MailSettings) {
 			clocks.adjust(name, mail)
 			if mail.Inbox == nil {
@@ -487,7 +487,7 @@ func TestE2eUserBw8BadServers(t *testing.T) {
 			mail.Inbox.Unsubscribe = sidecar.DefaultMailUnsubscribeSettings()
 			mail.Inbox.Unsubscribe.Timeout = 3 * time.Second
 		}
-	}, func(ctx context.Context, t testing.TB, bw *bwCase) {
+	}), func(ctx context.Context, t testing.TB, bw *bwCase) {
 		phone := bw.Handset
 		silent := newBw8List(bw.Domains.Get(t, "harbor.example"), "Harbor tide tables", "tides", 1)
 		endless := newBw8List(bw.Domains.Get(t, "orchard.example"), "Orchard letters", "letters", 2)

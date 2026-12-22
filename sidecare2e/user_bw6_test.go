@@ -215,7 +215,7 @@ func TestE2eUserBw6(t *testing.T) {
 		bw.Chaos(t)
 	}
 	if bw6OnStore() {
-		runBwCase(t, "BW-6", nil, func(ctx context.Context, t testing.TB, bw *bwCase) {
+		runBwCase(t, "BW-6", adjustBw5Home("BW-6", nil), func(ctx context.Context, t testing.TB, bw *bwCase) {
 			steps(ctx, t, bw, nil)
 			bw.statements = append(bw.statements, userBwSecretBy(t, bw))
 		}, domainName)
@@ -390,7 +390,7 @@ func checkBw6Team(ctx context.Context, t testing.TB, team *bw6Team, indexer *bw6
 // the oldest blocks she could give up.
 func TestE2eUserBw6Limits(t *testing.T) {
 	const domainName, senderMaxCount = "harbor.example", 5000
-	runBwCase(t, "BW-6", nil, func(ctx context.Context, t testing.TB, bw *bwCase) {
+	runBwCase(t, "BW-6", adjustBw5Home("BW-6", nil), func(ctx context.Context, t testing.TB, bw *bwCase) {
 		phone, laptop := bw.Handset, bw.Receiver
 		domain := bw.Domains.Get(t, domainName)
 		subjects := []string{"One sender more", "One sender too many"}

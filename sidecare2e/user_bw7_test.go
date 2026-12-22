@@ -172,13 +172,13 @@ func bw7TakenUnderOldSet(ctx context.Context, t testing.TB, bw *bwCase, receiver
 // it alone, nothing is shared, and there is nobody an admin could retire.
 func TestE2eUserBw7(t *testing.T) {
 	if bw6OnStore() {
-		runBwCase(t, "BW-7", func(settings *bwHomeSettings) {
+		runBwCase(t, "BW-7", adjustBw5Home("BW-7", func(settings *bwHomeSettings) {
 			settings.AdjustMail = func(name string, mail *sidecar.MailSettings) {
 				if name == "laptop" {
 					mail.CheckInterval = bw7PassInterval
 				}
 			}
-		}, func(ctx context.Context, t testing.TB, bw *bwCase) {
+		}), func(ctx context.Context, t testing.TB, bw *bwCase) {
 			laptop := bw.Receiver
 			if coverage := bw.Handset.app.GetMail().GetReceiverCoverage(); coverage != sdk.SidecarReceiverCoverageIndexer {
 				t.Errorf("Dana's phone reads her receiver's coverage as %q", coverage)

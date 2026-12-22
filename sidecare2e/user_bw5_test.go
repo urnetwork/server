@@ -49,7 +49,7 @@ func TestE2eUserBw5(t *testing.T) {
 	mailboxes := sidecar.MailPublicInboxDomainForTest()
 	publicLocals := []string{"prize.desk", "winner.office", "lucky.draw", "claims.team"}
 	parcelLocals := []string{"promo", "extra", "flash"}
-	runBwCase(t, "BW-5", nil, func(ctx context.Context, t testing.TB, bw *bwCase) {
+	runBwCase(t, "BW-5", adjustBw5Home("BW-5", nil), func(ctx context.Context, t testing.TB, bw *bwCase) {
 		phone, to := bw.Handset, bw.Address
 		domain := func(name string) *bwDomain { return bw.Domains.Get(t, name) }
 		_, home, _ := strings.Cut(to, "@")
