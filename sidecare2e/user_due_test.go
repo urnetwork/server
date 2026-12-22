@@ -19,7 +19,6 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
 // The login bug of DUE-1 to DUE-4, its fix and the test and note beside it.
