@@ -333,8 +333,11 @@ func (self *hstr19Dana) counts(ctx context.Context, t testing.TB, name string, a
 	}
 	strong := arm.strength == harnessbench.StrengthStrong
 	first := calls[0].Request
-	if lists := slices.ContainsFunc(first.Tools, func(tool *sidecar.InferTool) bool { return tool.Name == "ur" }); lists == strong || hstr19Strong(first) != strong {
-		t.Fatalf("%s runs in the other harness: ur listed %t, the strong prompt %t", name, lists, hstr19Strong(first))
+	weak := slices.ContainsFunc(first.Messages, func(message *sidecar.InferMessage) bool {
+		return message.Role == sidecar.InferRoleSystem && strings.Contains(message.Text(), userBot7WeakLead)
+	})
+	if weak == strong || hstr19Strong(first) != strong {
+		t.Fatalf("%s runs in the other harness: the weak prompt %t, the strong prompt %t", name, weak, hstr19Strong(first))
 	}
 	told := ""
 	for _, message := range calls[len(calls)-1].Request.Messages {
