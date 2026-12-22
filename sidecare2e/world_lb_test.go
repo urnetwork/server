@@ -7,9 +7,9 @@
 // PROXY v1 header the lb writes, naming its source. The dns API lists both as its lb inventory, so the dns edge's
 // probes (§12.6, §13.4) reach the world's own tlsedge through each family and mxedge through the router, the edge
 // answers a published name's A and AAAA (§12.7's * edge records) from the interfaces whose probes pass, and a visitor
-// to a published name reaches tlsedge the same way (world_sockets_test.go). mxedge-platform's own interface, WorldSettings.PlatformLbAddress, carries its TCP 25 alone
-// (W4), which reaches the platform listener's direct listener, and is in no inventory, as the report host's address is
-// dns.yml's.
+// to a published name reaches tlsedge the same way (world_sockets_test.go). mxedge-platform's own interface,
+// WorldSettings.PlatformLbAddress, carries its TCP 25 alone (W4), which reaches the platform listener's direct
+// listener, and is in no inventory, as the report host's address is dns.yml's.
 
 package sidecare2e
 
