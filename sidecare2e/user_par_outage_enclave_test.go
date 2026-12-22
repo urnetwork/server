@@ -58,6 +58,12 @@ func (self *par15RoomEdge) List(context.Context, string, string) (string, error)
 // command while it can't say what a command could reach.
 func (self *par15RoomEdge) install(ctx context.Context, t testing.TB, core *sidecar.Sidecar) {
 	t.Helper()
+	self.installMode(ctx, t, core, sidecar.EnclaveEgressAuto)
+}
+
+// Applies one egress mode by the daemon's own plan.
+func (self *par15RoomEdge) installMode(ctx context.Context, t testing.TB, core *sidecar.Sidecar, mode sidecar.EnclaveEgressMode) {
+	t.Helper()
 	firewall := sidecar.NewEnclaveHostFirewall(&sidecar.EnclaveHostFirewallArgs{System: self})
 	if err := firewall.Install(ctx, &sidecar.EnclaveFirewallPlan{TunInterface: "ur-ur", Mode: sidecar.EnclaveEgressNone}); err != nil {
 		t.Fatal(err)
@@ -66,7 +72,7 @@ func (self *par15RoomEdge) install(ctx context.Context, t testing.TB, core *side
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := plan.Apply(ctx, &sidecar.EnclaveEgressState{Mode: sidecar.EnclaveEgressAuto}); err != nil {
+	if err := plan.Apply(ctx, &sidecar.EnclaveEgressState{Mode: mode}); err != nil {
 		t.Fatal(err)
 	}
 	remove, err := core.InstallWebFetchEnclaveEgress(plan)
