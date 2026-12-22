@@ -13,6 +13,7 @@ import (
 	"time"
 )
 
+// What the environment scheduled, and what the journey has done of it.
 type userBotSchedule struct {
 	caseName    string
 	variant     string

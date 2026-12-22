@@ -73,6 +73,7 @@ func registerUserBot3Laptop(ctx context.Context, t testing.TB, session *mcpclien
 	return true
 }
 
+// BOT-3 against a store of Dana's own.
 type userBot3VariantJourney struct {
 	world *userVariantWorld
 	run   *userVariantRun
@@ -117,6 +118,8 @@ func (self *userBot3VariantJourney) checkpoint(ctx context.Context, t testing.TB
 	self.run.AddFaults(1)
 }
 
+// BOT-3 on store: the parser runs in Dana's desktop app, the other agent is an external harness over the stock ur of her
+// laptop, and the threads and cards are kept on her NAS.
 func runUserBot3Variant(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	requireUserSdkFixture(t)
