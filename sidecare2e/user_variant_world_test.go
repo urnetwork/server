@@ -29,6 +29,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -66,6 +67,9 @@ type userVariantSettings struct {
 	Ingress   *userVariantIngressSettings
 	// The network's compute plan on hosted.
 	PlanDuration time.Duration
+	// The data a new account has on Community, which its devices relay to each other with. pro.yml's free.data grants it,
+	// and the container has no pro.yml.
+	FreeDataByteCount model.ByteCount
 	// How long opening every device may take, and one answer on a terminal.
 	OpenTimeout     time.Duration
 	TerminalTimeout time.Duration
@@ -77,17 +81,18 @@ type userVariantSettings struct {
 
 func DefaultUserVariantSettings(variant string) *userVariantSettings {
 	return &userVariantSettings{
-		Variant:         variant,
-		Phone:           true,
-		Laptop:          variant != userVariantIsland,
-		PhoneComponents: []string{sdk.SidecarComponentEvs},
-		Blocks:          []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets},
-		Ingress:         DefaultUserVariantIngressSettings(),
-		PlanDuration:    30 * 24 * time.Hour,
-		OpenTimeout:     4 * time.Minute,
-		TerminalTimeout: 90 * time.Second,
-		Pass:            "Dana's synthetic device pass",
-		StatementLife:   5 * time.Minute,
+		Variant:           variant,
+		Phone:             true,
+		Laptop:            variant != userVariantIsland,
+		PhoneComponents:   []string{sdk.SidecarComponentEvs},
+		Blocks:            []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets},
+		Ingress:           DefaultUserVariantIngressSettings(),
+		PlanDuration:      30 * 24 * time.Hour,
+		FreeDataByteCount: 1024 * 1024 * 1024,
+		OpenTimeout:       4 * time.Minute,
+		TerminalTimeout:   90 * time.Second,
+		Pass:              "Dana's synthetic device pass",
+		StatementLife:     5 * time.Minute,
 	}
 }
 
@@ -221,6 +226,10 @@ func (self *userVariantWorld) SignUp(ctx context.Context, t testing.TB) {
 		t.Fatalf("a new account started on %s", tier)
 	}
 	if self.Settings.Variant != userVariantHosted {
+		now := server.NowUtc()
+		if err := model.AddBasicTransferBalance(ctx, self.Network.NetworkId, self.Settings.FreeDataByteCount, now, now.Add(self.Settings.PlanDuration)); err != nil {
+			t.Fatalf("give Dana's account its free data: %v", err)
+		}
 		return
 	}
 	if err := sidecart3.GrantComputePlan(ctx, self.Network.NetworkId, self.Settings.PlanDuration); err != nil {
@@ -598,6 +607,36 @@ func (self *userVariantNative) AwaitStorage(ctx context.Context, t testing.TB, m
 	}
 }
 
+// Waits until the device has followed its network's log to version.
+func (self *userVariantNative) AwaitConfig(ctx context.Context, t testing.TB, version uint64) {
+	t.Helper()
+	if err := s5Wait(ctx, func() error {
+		networks, err := readUserStartSelectionNetworks(ctx, self.s5NativeUr)
+		if err != nil {
+			return err
+		}
+		if len(networks) != 1 || networks[0].Config != string(sidecar.SidecarConfigFollowerStanding) || networks[0].ConfigPin < version {
+			return fmt.Errorf("the configuration is not at %d: %+v", version, networks)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the %s: %v\n%s", self.Name, err, self.recentLog())
+	}
+}
+
+// recentLog of this device and of the store's, with their last calls to the services.
+func (self *userVariantNative) recentLogs() string {
+	devices := []*userVariantNative{self}
+	if nas := self.world.Nas; nas != nil && nas != self {
+		devices = append(devices, nas)
+	}
+	lines := []string{}
+	for _, device := range devices {
+		lines = append(lines, "the "+device.Name+"'s daemon:", device.recentLog(), device.world.recentCalls(device.Name))
+	}
+	return strings.Join(lines, "\n")
+}
+
 // The last lines its daemon logged, for a failure's message.
 func (self *userVariantNative) recentLog() string {
 	kept, err := os.ReadFile(self.profile.log)
@@ -628,6 +667,7 @@ func (self *userVariantWorld) recentCalls(device string) string {
 // A command of a device's stock `ur` on a terminal a person reads and types at.
 type userVariantTerminal struct {
 	t       testing.TB
+	native  *userVariantNative
 	name    string
 	ctx     context.Context
 	command *exec.Cmd
@@ -652,7 +692,7 @@ func (self *userVariantNative) Terminal(ctx context.Context, t testing.TB, argum
 		cancel()
 		t.Fatalf("run ur %s on the %s: %v", strings.Join(arguments, " "), self.Name, err)
 	}
-	terminal := &userVariantTerminal{t: t, name: fmt.Sprintf("ur %s on the %s", strings.Join(arguments, " "), self.Name), ctx: callCtx,
+	terminal := &userVariantTerminal{t: t, native: self, name: fmt.Sprintf("ur %s on the %s", strings.Join(arguments, " "), self.Name), ctx: callCtx,
 		command: command, file: file, done: make(chan struct{}), changed: make(chan struct{}, 1)}
 	go terminal.read()
 	t.Cleanup(func() {
@@ -707,10 +747,10 @@ func (self *userVariantTerminal) Await(text string) string {
 		case <-self.changed:
 		case <-self.done:
 			if !strings.Contains(self.screen()[self.seen:], text) {
-				self.t.Fatalf("%s ended before it showed %q: %v\n%s", self.name, text, self.waitErr, self.screen())
+				self.t.Fatalf("%s ended before it showed %q: %v\n%s\n%s", self.name, text, self.waitErr, self.screen(), self.native.recentLogs())
 			}
 		case <-self.ctx.Done():
-			self.t.Fatalf("%s did not show %q: %v\n%s", self.name, text, self.ctx.Err(), self.screen())
+			self.t.Fatalf("%s did not show %q: %v\n%s\n%s", self.name, text, self.ctx.Err(), self.screen(), self.native.recentLogs())
 		}
 	}
 }
@@ -728,7 +768,7 @@ func (self *userVariantTerminal) Finish() string {
 	self.t.Helper()
 	words, err := self.End()
 	if err != nil {
-		self.t.Fatalf("%s: %v\n%s", self.name, err, self.screen())
+		self.t.Fatalf("%s: %v\n%s\n%s", self.name, err, self.screen(), self.native.recentLogs())
 	}
 	return words
 }
@@ -761,6 +801,64 @@ func (self *userVariantWorld) AllowMail(ctx context.Context, t testing.TB) {
 		t.Fatal("the starting policy has another shape")
 	}
 	policy := []byte(strings.Replace(implicit, grants, grants+strings.Join(defaultWorldSmokeMailSettings().AclGrants, ", ")+",", 1))
+	version := self.savePolicy(ctx, t, policy)
+	if self.Phone != nil && self.Phone.app.Core().StorageMode() == self.mode() {
+		if _, err := self.Phone.app.Core().ConfigFollower().Client().WaitFor(ctx, version); err != nil {
+			t.Fatalf("the phone follows Dana's policy: %v", err)
+		}
+	}
+	for _, native := range []*userVariantNative{self.Nas, self.Laptop} {
+		if native != nil && (self.Settings.Variant != userVariantIsland || native == self.policyDevice()) {
+			native.AwaitConfig(ctx, t, version)
+		}
+	}
+}
+
+// The `ur` device Dana saves a policy on: the one that holds the store, or an island that is a laptop's. Nil on hosted,
+// whose first device is Owner, and where the phone is the island.
+func (self *userVariantWorld) policyDevice() *userVariantNative {
+	switch {
+	case self.Settings.Variant == userVariantHosted:
+		return nil
+	case self.Nas != nil:
+		return self.Nas
+	case self.Phone == nil:
+		return self.Laptop
+	}
+	return nil
+}
+
+// Saves Dana's policy as the network's and answers the log's position it is in force from: with `ur acl push` and her
+// yes on the terminal of the device that holds the log, on hosted by the network's first device, and on a phone's own
+// island by the phone.
+func (self *userVariantWorld) savePolicy(ctx context.Context, t testing.TB, policy []byte) uint64 {
+	t.Helper()
+	if native := self.policyDevice(); native != nil {
+		path := filepath.Join(native.dir, "policy.hujson")
+		if err := os.WriteFile(path, policy, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		pushing := native.Terminal(ctx, t, "acl", "push", path)
+		pushing.Await("[y/N] ")
+		pushing.Answer("yes")
+		words := pushing.Finish()
+		saved := regexp.MustCompile(`in force from the base at ([0-9]+)`).FindStringSubmatch(words)
+		if saved == nil {
+			t.Fatalf("ur acl push on the %s saved no policy: %q", native.Name, words)
+		}
+		version, err := strconv.ParseUint(saved[1], 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return version
+	}
+	if self.Settings.Variant == userVariantHosted {
+		pin, err := self.World.SaveAclPolicy(ctx, &WorldNetwork{T3Network: self.Network}, self.Owner, string(policy))
+		if err != nil {
+			t.Fatalf("save Dana's policy: %v", err)
+		}
+		return pin.GetVersion()
+	}
 	core := self.Phone.app.Core()
 	plan, err := core.PlanAclPolicy(ctx, policy)
 	if err != nil {
@@ -770,9 +868,7 @@ func (self *userVariantWorld) AllowMail(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatalf("save Dana's policy: %v", err)
 	}
-	if _, err := core.ConfigFollower().Client().WaitFor(ctx, pin.GetVersion()); err != nil {
-		t.Fatalf("follow Dana's policy: %v", err)
-	}
+	return pin.GetVersion()
 }
 
 // The recovery world of a variant: every device open, and newUserRecoveryWorld's movable calendar under api's log. An

@@ -110,7 +110,7 @@ world := newUserVariantWorld(t, DefaultUserVariantSettings(variant)) // or newUs
 
 Every device reaches the services through `Ingress`, at the origins of the host table built into it. `Calls` lists what a device asked, `AddFault` answers or loses the calls it matches and counts each, `SetOffline` cuts a device, and `CutAfter` cuts it in the middle of a transfer. On `store` and `island` a case ends by showing that evs and gkm were asked nothing and that `HostedTip` is 0. Its `closing.expect` sets `community`: its files draw on no balance, and the stores hold nothing of it.
 
-A network with no policy of its own lets no device make a mail address. The mail world saves one that does, from the phone. In a world of another kind `AllowMail` does the same.
+A network with no policy of its own lets no device make a mail address. The mail world saves one that does, on the device that writes the network's config. In a world of another kind `AllowMail` does the same.
 
 On `store` and `island` the world turns on Community's rules at api (`model.NetworkLogLocalSettings.CommunityLocal`). They are off by default and no block's config turns them on yet, so a pass here says how Community works with that switch on. The container has no systemd session, so each `ur` device finds a stand-in `systemctl` and `loginctl` first on its PATH: `ServiceCalls` lists what it was asked, and it refuses a call it was not scripted for. It starts nothing. Each daemon's own output is in `daemon.log` under its directory.
 
