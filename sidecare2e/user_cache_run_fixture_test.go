@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
@@ -426,6 +427,18 @@ func userCacheTool(t testing.TB, id string, name string, arguments any) *compute
 		Usage: &sidecar.InferUsage{InputTokens: 1, OutputTokens: uint64(len(encoded)/4 + 1)}}
 }
 
+// The same turn with the agent's plan ahead of its calls, which the Harness asks of a strong agent before the first
+// write of each prompt (DESIGN-COMPUTE §35.6).
+func userCachePlanned(t testing.TB, turn *computetest.ScriptedTurn, goal string) *computetest.ScriptedTurn {
+	t.Helper()
+	planned := userCacheTool(t, "plan-"+turn.ToolCalls[0].Id, "work_plan", map[string]any{
+		"goal": goal, "done": "The files read as Dana asked.", "first_pass": []string{"write the files"}, "deadline": "Within the hour",
+	})
+	turn.ToolCalls = append(planned.ToolCalls, turn.ToolCalls...)
+	turn.Usage.OutputTokens += planned.Usage.OutputTokens
+	return turn
+}
+
 // A request's prefix as the seller's cache reads it, block by block and each block's bytes as sent: the system message,
 // the tools, then every other message; and how many of the blocks are the head's.
 type userCacheBlocks struct {
@@ -565,6 +578,10 @@ func userCacheHarnessSettings(settings *sidecar.SidecarSettings, clock sidecar.C
 	}
 	settings.Harness.RetryCount = 1
 	settings.Harness.SetClockForTest(clock)
+	// An open run renews its session's lease every 30 seconds of the Harness's clock, which a case moves by minutes at
+	// once: the lease outlasts the case, where one move would lapse it as it does on a device left asleep.
+	settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = 24*time.Hour, 24*time.Hour
+	settings.Harness.SessionClaimRenewAfter = 12 * time.Hour
 }
 
 // The run's events from the Harness, as a person's view of the agent receives them.
@@ -616,8 +633,8 @@ func userCacheEventText(event *sidecar.HarnessEvent) string {
 	return userCacheClip(string(encoded))
 }
 
-// Requires the last of events to be a run that ended as asked, not on an error or a limit; else it names every tool
-// call that failed and what the run last sent.
+// Requires the last of events to be a run that ended as asked, not on an error or a limit; else it names the run's
+// messages in order, every tool call that failed and what the run last sent.
 func userCacheRequireSettled(t testing.TB, name string, events []*sidecar.HarnessEvent) {
 	t.Helper()
 	stop := ""
@@ -626,6 +643,13 @@ func userCacheRequireSettled(t testing.TB, name string, events []*sidecar.Harnes
 	}
 	lines := []string{}
 	for i, event := range events {
+		if event.Type == sidecar.HarnessEventMessageEnd && event.Message() != nil {
+			message, names := event.Message(), []string{}
+			for _, call := range message.ToolCalls() {
+				names = append(names, call.Name)
+			}
+			lines = append(lines, fmt.Sprintf("%s %v %.160q", message.Role(), names, message.Text()))
+		}
 		failed := false
 		if event.Type == sidecar.HarnessEventToolExecutionEnd && event.Decode("isError", &failed) && failed || len(events)-12 <= i {
 			lines = append(lines, userCacheEventText(event))

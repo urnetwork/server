@@ -261,6 +261,61 @@ func TestTlsCustomAccountIsAnAdminDesktops(t *testing.T) {
 	})
 }
 
+// A domain's first strong-mode host waits, pending, for a CAA set that names the account, so an admin's device that
+// may publish its owner makes the account while it waits. Nothing else of the account opens to it before the host is
+// active.
+func TestTlsCustomAccountComesBeforeAPendingHostsPin(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		world := newTestTlsCustomWorld(t, ctx)
+		domain := "first" + world.domain
+		testDnsNetworkDomain(t, ctx, world.networkId, domain, true)
+		desktop := newTestTlsCustomDevice(t)
+		thumbprint := sha256.Sum256([]byte("account key 1"))
+		create := func(caller *TlsCustomCaller) (*sidecar.TlsCustomAccount, error) {
+			return world.store.AccountOp(ctx, caller, &sidecar.TlsCustomAccountArgs{
+				Domain:        domain,
+				Op:            sidecar.TlsCustomAccountCreate,
+				AccountUri:    "https://ca.example/acme/acct/2",
+				KeyThumbprint: thumbprint[:],
+				KeyRepoId:     sidecar.NewId(),
+			})
+		}
+		refused := func(name string, err error) {
+			t.Helper()
+			if testTlsCustomRefused(t, err).Refusal.Reason != sidecar.TlsCustomRefusalOrderer {
+				t.Errorf("%s: %v", name, err)
+			}
+		}
+		_, err := create(world.caller(desktop, true))
+		refused("no host", err)
+		host := "www." + domain
+		if answer, err := world.add(ctx, &sidecar.DnsCustomHostAddRequest{Host: host, Owner: "shop." + world.apex}); err != nil ||
+			answer.CustomHost.State != sidecar.DnsCustomHostStatePending {
+			t.Fatalf("add the strong host: %+v, %v", answer, err)
+		}
+		_, err = create(world.caller(desktop, false))
+		refused("no admin", err)
+		ungranted := world.caller(desktop, true)
+		ungranted.PublishGranted = func(string) bool { return false }
+		_, err = create(ungranted)
+		refused("no grant", err)
+		account, err := create(world.caller(desktop, true))
+		if err != nil || account.KeySeq != 1 || account.Domain != domain {
+			t.Fatalf("the account of a pending host's domain: %+v, %v", account, err)
+		}
+		claim := &sidecar.TlsCustomClaimArgs{Domain: domain, Purpose: sidecar.TlsCustomPurposeRollover, KeySeq: account.KeySeq}
+		_, err = world.store.Claim(ctx, world.caller(desktop, true), claim)
+		refused("a claim before the host is active", err)
+		if _, err := DnsCustomHostResultApply(ctx, &DnsCustomHostResult{Host: host, Pass: true}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := world.store.Claim(ctx, world.caller(desktop, true), claim); err != nil {
+			t.Fatalf("a claim once the host is active: %v", err)
+		}
+	})
+}
+
 func TestTlsCustomQueueOrderRefusesAndSupersedes(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()

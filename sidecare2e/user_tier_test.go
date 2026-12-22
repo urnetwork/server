@@ -1553,8 +1553,11 @@ func TestE2eUserTier24(t *testing.T) {
 			t.Fatalf("the app says the drops freed %d and %d bytes, want three files and one", render.FreedBytes, master.FreedBytes)
 		}
 		status := dana.checkBalance(ctx, balance.nanoUsd)
-		if strings.Contains(strings.ToLower(status), "hold") || strings.Contains(strings.ToLower(status), "preserv") {
-			t.Fatalf("ur compute status tells Dana of the hold:\n%s", status)
+		for line := range strings.Lines(strings.ToLower(status)) {
+			// the holds on the balance's own line are those of unsettled calls
+			if !strings.HasPrefix(line, "balance ") && strings.Contains(line, "hold") || strings.Contains(line, "preserv") {
+				t.Fatalf("ur compute status tells Dana of the hold:\n%s", status)
+			}
 		}
 		// What came back came back as credits: no lot was refunded, and the hours alone drew them.
 		if refunded := world.sum(ctx, `SELECT coalesce(sum(refunded_nano_usd), 0)::bigint FROM compute_lot WHERE network_id = $1`, networkId); refunded != 0 {
@@ -1796,7 +1799,8 @@ func TestE2eUserTier21(t *testing.T) {
 		balance := dana.balance()
 		balance.hour(ctx)
 		world.checkStorageSpend(ctx, dana, world.hourPrice(balance.heldByteCount))
-		t.Logf("dana's transfer balance paid %d bytes for a push of %+v and a fetch of %+v", danaPaid, pushed, fetched)
+		t.Logf("dana's transfer balance paid %d bytes for a push of %+v and a fetch of %+v, with %+v left before their end",
+			danaPaid, pushed, fetched, front.leftOf(danaId))
 	})
 	qualification.report(t)
 }

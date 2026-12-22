@@ -94,7 +94,7 @@ func TestE2eUserCache19(t *testing.T) {
 			self.T3().Net().Capture().Forbid("a cache label's "+word, []byte(word))
 		}
 		var load atomic.Bool
-		answer := self.answerRun(ctx, cache19AnswerByteCount, cache19SummaryByteCount)
+		answer := self.answerRun(cache19AnswerByteCount, cache19SummaryByteCount)
 		self.answer = func(request *cacheTeeRequest, turn *computetest.FakeTeeTurn) {
 			if !request.summary() && load.CompareAndSwap(true, false) {
 				turn.ToolCalls = []*computetest.FakeTeeToolCall{{
