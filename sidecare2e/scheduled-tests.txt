@@ -156,6 +156,10 @@ user stack default sidecare2e TestE2eUserPay3NativeWallet tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserPay3PastZero
 user stack default sidecare2e TestE2eUserPay3Sealed
 user stack default sidecare2e TestE2eUserPay3TeamNotices
+user stack default sidecare2e TestE2eUserNotice11
+user stack default sidecare2e TestE2eUserNotice12
+user stack default sidecare2e TestE2eUserNotice13
+user stack default sidecare2e TestE2eUserNotice14
 user stack default sidecare2e TestE2eUserPay3WalletAcrossBrokerProcesses
 user stack default sidecare2e TestE2eUserPay3WalletEnclaveListenerFixture
 user stack default sidecare2e TestE2eUserPay3WalletGrace
