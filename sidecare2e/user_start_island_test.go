@@ -44,16 +44,13 @@ func runUserStart1IslandPhone(t *testing.T, run *userVariantRun, cut bool) {
 		settings.PhoneComponents = []string{sdk.SidecarComponentEvs, sdk.SidecarComponentMail}
 		settings.Configure = append(settings.Configure, func(settings *WorldSettings) {
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
-		})
+		}, closing.join)
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
 		world.SignUp(ctx, t)
 		networkId := world.Network.NetworkId
 		requireUserEnrollmentCount(ctx, t, networkId, userEnrollmentCount{})
-		closing.Effects().Read("enrollment", func(ctx context.Context) ([]string, error) {
-			return caseEnrolledSidecars(ctx, networkId)
-		})
 
 		phone := world.NewPhone(ctx, t)
 		faults := []*userVariantFaultRun{}
@@ -86,7 +83,6 @@ func runUserStart1IslandPhone(t *testing.T, run *userVariantRun, cut bool) {
 		world.StandPhone(ctx, t)
 		core := phone.app.Core()
 		original := core.Identity()
-		closing.Effects().Did("enrollment", original.SidecarId.String())
 		binding := requireUserStart1IslandGenesis(ctx, t, world, phone)
 		token := requireUserStart1Token(ctx, t, world, phone, binding)
 
@@ -120,10 +116,9 @@ func runUserStart1IslandPhone(t *testing.T, run *userVariantRun, cut bool) {
 		})
 		requireUserStart1Push(ctx, t, binding.ClientId, pushToken)
 
-		note := privacy.Canary("Dana's note")
-		closing.settings.Privacy.UnshownKindReasons["repo name"] = "no view the apps bind gives a repo's display name back"
+		note := privacy.Capture.CanaryText("Dana's note")
 		repoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
-			phone.app.GetEvs().CreateRepo("general", privacy.Canary("repo name"), false, callback)
+			phone.app.GetEvs().CreateRepo("general", privacy.Capture.CanaryText("repo name"), false, callback)
 		}))
 		if err != nil {
 			t.Fatal(err)
@@ -138,11 +133,9 @@ func runUserStart1IslandPhone(t *testing.T, run *userVariantRun, cut bool) {
 				!bytes.Equal(identity.IdentityPublicKey, original.IdentityPublicKey) {
 				t.Fatal("the reopened app has another identity")
 			}
-			file := userFindRead(ctx, t, phone.app.GetEvs(), repoId, "note.txt", 0)
-			if string(file.Data) != note {
+			if file := userFindRead(ctx, t, phone.app.GetEvs(), repoId, "note.txt", 0); string(file.Data) != note {
 				t.Fatal("the reopened app lost Dana's note")
 			}
-			closing.Screens().Showed("phone", "note", string(file.Data))
 			userRecoveryWait(ctx, t, "Dana's address in the reopened app", func() (bool, error) {
 				return userStart1HoldsAddress(phone.app, address), nil
 			})
@@ -159,6 +152,8 @@ func runUserStart1IslandPhone(t *testing.T, run *userVariantRun, cut bool) {
 		userRecoveryWait(ctx, t, "the app's enrolled core with no network", func() (bool, error) { return phone.app.Core() != nil && phone.app.Core().Identity() != nil, nil })
 		world.StandPhone(ctx, t)
 		kept(t)
+		closing.Screens().Showed("phone", "state with no network", phone.app.GetState())
+		closing.Screens().Says("phone", "state with no network", string(sidecar.SidecarStateOffline))
 		if state := phone.app.GetState(); state == string(sidecar.SidecarStateOnline) || state == string(sidecar.SidecarStateUnenrolled) {
 			t.Fatalf("with no network the app says %q", state)
 		}
@@ -184,13 +179,29 @@ func runUserStart1IslandPhone(t *testing.T, run *userVariantRun, cut bool) {
 		}
 		privacy.Check(ctx, t)
 
-		// the close reads her network through its one device, so before that device loses its key
+		// read while the phone still holds her key: all that follows is the phone without it
+		capture := world.World.T3().Net().Capture()
+		closing.Plant(capture, "note", note)
+		closing.plantRecoveryCode([]string{string(words)})
+		closing.Screens().Reads("phone", "note", func(ctx context.Context) (string, error) {
+			var content strings.Builder
+			_, err := phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes())).ReadHead(ctx, &sidecar.EvsReadArgs{Path: "note.txt", Fresh: true}, &content)
+			return content.String(), err
+		})
 		closing.Screens().Says("phone", "note", note)
+		closing.Screens().Reads("phone", "addresses", func(ctx context.Context) (string, error) {
+			if !userStart1HoldsAddress(phone.app, address) {
+				return "", nil
+			}
+			return address, nil
+		})
+		closing.Screens().Says("phone", "addresses", address)
 		closing.expect(&caseNetwork{
-			network: world.Network, client: phone.app.Core().ConfigFollower().Client(), ownStore: true,
+			network: world.Network, client: phone.app.Core().ConfigFollower().Client(), community: true,
 			deviceNames: map[sidecar.Id]string{original.SidecarId: "phone"},
-			files:       []*caseRepoFile{{repo: phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes())), path: "note.txt", versions: []*caseFileWrite{{"phone", len(note)}}}},
-			statements:  []string{"recovery_bind by phone", "repo_create by phone"},
+			files: []*caseRepoFile{{repo: phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes())), path: "note.txt",
+				versions: []*caseFileWrite{{"phone", len(note)}}}},
+			statements: []string{"recovery_bind by phone", "repo_create(mailcfg) by phone", "repo_create(mailbox) by phone", "repo_create by phone"},
 		})
 		closing.finish(ctx, t)
 

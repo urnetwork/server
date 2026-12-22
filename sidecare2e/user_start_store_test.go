@@ -39,6 +39,7 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Laptop = false // she adds it below
+		settings.Configure = append(settings.Configure, closing.join)
 		world := newUserVariantBase(t, settings)
 		defer installSite1DeviceGrant(t)()
 		ctx, cancel := world.World.StepContext(t.Context(), 7*time.Minute)
@@ -49,10 +50,9 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 		phoneId := phone.app.Core().Identity().SidecarId
 
 		// a note from before the laptop, in a repo every device of Dana's may write
-		saved := privacy.Canary("Dana's saved note")
-		closing.settings.Privacy.UnshownKindReasons["repo name"] = "no view the apps bind gives a repo's display name back"
+		saved := privacy.Capture.CanaryText("Dana's saved note")
 		repoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
-			phone.app.GetEvs().CreateRepo("general", privacy.Canary("repo name"), false, callback)
+			phone.app.GetEvs().CreateRepo("general", privacy.Capture.CanaryText("repo name"), false, callback)
 		}))
 		if err != nil {
 			t.Fatal(err)
@@ -66,12 +66,9 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 		logins := sidecartest.NewPrivacyCapture()
 		tokens := keepUserStart2Tokens(t, world, logins)
 		laptop := world.NewNative(ctx, t, userVariantLaptop)
-		words := world.LoginNative(ctx, t, laptop)
-		if !strings.Contains(words, "enrolled: generation 1") {
+		if words := world.LoginNative(ctx, t, laptop); !strings.Contains(words, "enrolled: generation 1") {
 			t.Fatalf("the login does not say the laptop is enrolled: %q", words)
 		}
-		closing.Screens().Showed("laptop", "login", words)
-		closing.Screens().Says("laptop", "login", "enrolled: generation 1")
 		second := world.NewNative(ctx, t, "second laptop")
 		world.LoginNative(ctx, t, second)
 		if second.Binding.SidecarId == laptop.Binding.SidecarId || second.Binding.ClientId == laptop.Binding.ClientId {
@@ -102,17 +99,20 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 		}
 		decideUserStart2(ctx, t, world, stranger, sdk.SidecarDecisionDeny)
 		secondJoining.Answer("no")
-		if words = secondJoining.Finish(); !strings.Contains(words, "declined") {
+		words := secondJoining.Finish()
+		if !strings.Contains(words, "declined") {
 			t.Fatalf("the refused machine does not keep its own storage: %q", words)
 		}
+		closing.Effects().Refused("admission to "+world.Network.Name, "second laptop")
 		closing.Screens().Showed("second laptop", "join", words)
 		closing.Screens().Says("second laptop", "join", "declined")
-		closing.Effects().Refused("admission to "+world.Network.Name, "second laptop")
 
 		request := openUserStart2Request(t, world, laptop.Binding.SidecarId, laptop.Binding.IdentityPublicKey)
 		if request.SafetyNumber != number {
 			t.Fatalf("the phone shows %s and the laptop %s", request.SafetyNumber, number)
 		}
+		closing.Screens().Showed("phone", "request", request.SafetyNumber)
+		closing.Screens().Says("phone", "request", number)
 		decideUserStart2(ctx, t, world, request, sdk.SidecarDecisionApprove)
 		joining.Answer("yes")
 		joining.Finish()
@@ -137,7 +137,7 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 		}
 
 		// the laptop reads what was there and writes what the phone then reads
-		note := privacy.Canary("Dana's laptop note")
+		note := privacy.Capture.CanaryText("Dana's laptop note")
 		userRecoveryWait(ctx, t, "the saved note on the laptop", func() (bool, error) {
 			var read struct {
 				Content  string `json:"content"`
@@ -169,7 +169,6 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 		if string(file.Data) != note || file.Version != 1 || file.SignerSidecarId == nil || file.SignerSidecarId.String() != laptop.Binding.SidecarId.String() {
 			t.Fatal("the phone does not read the note the laptop signed")
 		}
-		closing.Screens().Showed("phone", "laptop's note", string(file.Data))
 
 		// its name, and the private name both devices show for it
 		world.NameDevice(ctx, t, laptop.Binding.SidecarId, "dana-laptop")
@@ -184,24 +183,29 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 			t.Fatalf("api holds a log to %d, so a server could forge into it", tip)
 		}
 		privacy.Check(ctx, t)
-		closing.Screens().Says("laptop", "saved note", saved)
-		closing.Screens().Says("phone", "laptop's note", note)
-		repo := phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes()))
-		closing.expect(&caseNetwork{
-			network: world.Network, client: phone.app.Core().ConfigFollower().Client(), ownStore: true,
-			deviceNames: map[sidecar.Id]string{world.Nas.Binding.SidecarId: "NAS", phoneId: "phone", laptop.Binding.SidecarId: "laptop"},
-			files: []*caseRepoFile{
-				{repo: repo, path: userStart2SavedPath, versions: []*caseFileWrite{{"phone", len(saved)}}},
-				{repo: repo, path: userStart2NewPath, versions: []*caseFileWrite{{"laptop", len(note)}}},
-			},
-			statements: []string{"sidecar_admit by NAS", "repo_create by phone", "repo_grant by phone", "sidecar_admit by phone"},
-		})
-		closing.finish(ctx, t)
 		addUserStart2Traces(t, logins, laptop, second)
 		logins.Add(sidecartest.PrivacyClassLog, "process log", privacy.logged.Bytes())
 		for _, finding := range logins.Scan() {
 			t.Errorf("a login's token left its process: %s", finding)
 		}
+
+		capture := world.World.T3().Net().Capture()
+		closing.Plant(capture, "saved note", saved)
+		closing.Plant(capture, "new note", note)
+		closing.Screens().Says("laptop", "saved note", saved)
+		closing.Screens().Showed("phone", "new note", string(file.Data))
+		closing.Screens().Says("phone", "new note", note)
+		notes := phone.app.Core().EvsClient().Repo(sidecar.Id(repoId.Bytes()))
+		closing.expect(&caseNetwork{
+			network: world.Network, client: phone.app.Core().ConfigFollower().Client(), community: true,
+			deviceNames: map[sidecar.Id]string{world.Nas.Binding.SidecarId: "nas", phoneId: "phone", laptop.Binding.SidecarId: "laptop"},
+			files: []*caseRepoFile{
+				{repo: notes, path: userStart2SavedPath, versions: []*caseFileWrite{{"phone", len(saved)}}},
+				{repo: notes, path: userStart2NewPath, versions: []*caseFileWrite{{"laptop", len(note)}}},
+			},
+			statements: []string{"sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "sidecar_admit by phone"},
+		})
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }
