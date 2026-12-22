@@ -142,7 +142,7 @@ func TestE2eUserInst5(t *testing.T) {
 		// step 1: each harness found with its own command
 		output, complaints, status := job.Script(ctx, t, "install")
 		if output != "claude: ur install claude\ncodex: ur install codex\n" || status != 1 ||
-			!strings.HasPrefix(complaints, "ur: No terminal for the checklist: name the harnesses, or use --all --yes.") {
+			complaints != "ur install: No terminal for the checklist: name the harnesses, or use --all --yes.\n" {
 			t.Fatalf("ur install with no terminal exited %d and said %q, %q", status, output, complaints)
 		}
 		job.CheckNothingWritten(t, before)
@@ -404,7 +404,7 @@ func TestE2eUserInst6(t *testing.T) {
 		// step 2: both are set up, grok is named with its fix
 		terminal.Answer("y")
 		result := terminal.Exit(1)
-		if !strings.HasSuffix(result, "2 of 3 set up.\nur: grok failed: "+said+". Fix it, then ur install grok, or run ur doctor.\n") {
+		if !strings.HasSuffix(result, "2 of 3 set up.\nur install: grok failed: "+said+". Fix it, then ur install grok, or run ur doctor.\n") {
 			t.Fatalf("the result reads %q", result)
 		}
 		laptop.CheckSealed(t, inst1Claude, inst1Codex)
@@ -428,7 +428,7 @@ func TestE2eUserInst6(t *testing.T) {
 		}
 		terminal.Interrupt()
 		terminal.Hold(false)
-		if words := terminal.Exit(130); !strings.HasSuffix(words, "ur: interrupted: 1 of 2 set up: claude\n") || strings.Contains(words, "codex set up") {
+		if words := terminal.Exit(130); !strings.HasSuffix(words, "ur install: interrupted: 1 of 2 set up: claude\n") || strings.Contains(words, "codex set up") {
 			t.Fatalf("the interrupted install said %q", words)
 		}
 		laptop.CheckSealed(t, inst1Claude)
@@ -458,7 +458,7 @@ func TestE2eUserInst6(t *testing.T) {
 		terminal.Await("[y/N] ")
 		terminal.Answer("y")
 		result = terminal.Exit(1)
-		if !strings.Contains(result, "claude set up, sealed ") || strings.Contains(result, "codex set up") || !strings.Contains(result, "1 of 2 set up.\nur: codex failed: ") ||
+		if !strings.Contains(result, "claude set up, sealed ") || strings.Contains(result, "codex set up") || !strings.Contains(result, "1 of 2 set up.\nur install: codex failed: ") ||
 			!strings.HasSuffix(result, ". Fix it, then ur install codex, or run ur doctor.\n") {
 			t.Fatalf("the result of a failed write reads %q", result)
 		}
