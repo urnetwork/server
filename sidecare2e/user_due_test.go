@@ -2822,6 +2822,7 @@ func TestE2eUserDue18(t *testing.T) {
 	const cores, shardCount, targetCount, helperCount = 32, 200, 64, 500
 	qualification := readDueCapacityQualification(t, "DUE-18")
 	shell := newDueHostShell(t, "link", "tests", "build", "suite", "tools")
+	shell.lateBegins, shell.quiet = true, time.Minute
 	build := defaultDueHostSettings("build1")
 	build.Physical, build.Logical = cores, cores
 	build.Memory, build.Available = 256*gib, 240*gib
@@ -3208,6 +3209,20 @@ type dueScouts struct {
 // answer any step, so the test sees which one was given it.
 func (self *dueHostView) openScouts(ctx context.Context, t testing.TB, host *dueHostDevice, name string, hosts []*dueHostDevice, steps ...dueCapacityStep) *dueScouts {
 	t.Helper()
+	return self.openScoutsAsked(ctx, t, host, name, "Read the pages with "+name+".", hosts, steps...)
+}
+
+// As openScouts, with a deadline of Dana's in her prompt. Without one a run
+// gets twice its estimate, and a plan of short steps would miss that on a slow
+// machine before it starts.
+func (self *dueHostView) openScoutsWithin(ctx context.Context, t testing.TB, host *dueHostDevice, name, deadline string, hosts []*dueHostDevice, steps ...dueCapacityStep) *dueScouts {
+	t.Helper()
+	return self.openScoutsAsked(ctx, t, host, name, "Read the pages with "+name+" in "+deadline+".", hosts, steps...)
+}
+
+// The agent of openScouts, asked with prompt.
+func (self *dueHostView) openScoutsAsked(ctx context.Context, t testing.TB, host *dueHostDevice, name, prompt string, hosts []*dueHostDevice, steps ...dueCapacityStep) *dueScouts {
+	t.Helper()
 	agentId, err := self.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q}`, name, computetest.ScriptedModelDefaultName))
 	if err != nil {
 		t.Fatal(err)
@@ -3217,9 +3232,6 @@ func (self *dueHostView) openScouts(ctx context.Context, t testing.TB, host *due
 	scouts.plan = &dueCapacityTurn{name: sidecar.AgentToolWorkPlan, args: plan.json(t)}
 	scouts.started = &dueCapacityTurn{name: "write", args: `{"path":"pages.json","content":"{}\n"}`}
 	scouts.end = &dueCapacityTurn{text: "Every page is complete."}
-	// Dana names the deadline. Without one a run gets twice its estimate, and a
-	// plan of short steps would miss that on a slow machine before it starts.
-	prompt := "Read the pages with " + name + " in 2 hours."
 	scriptDueCapacityTurns(t, host.model, name, prompt, []*dueCapacityTurn{scouts.plan, scouts.started})
 	// The answers come back as messages of the run, after the write's result.
 	scouts.end.stall = computetest.NewScriptedStall(0)
@@ -3602,9 +3614,9 @@ func TestE2eUserDue20(t *testing.T) {
 		// build3 has less room than build2. No run reads it yet. The steps are
 		// short, so none waits for build1 first (DUE-19).
 		build3.host.set(func(sample *sidecar.HarnessHostSample) { sample.Load = .3 })
-		scouts := app.openScouts(ctx, t, build1, "pull-pages", all, dueScoutStep("one", 1), dueScoutStep("two", 1))
+		scouts := app.openScoutsWithin(ctx, t, build1, "pull-pages", "2 hours", all, dueScoutStep("one", 1), dueScoutStep("two", 1))
 		// A second agent's step is ready once the first one's are at work.
-		later := app.openScouts(ctx, t, build1, "later-pages", all, dueScoutStep("three", 1))
+		later := app.openScoutsWithin(ctx, t, build1, "later-pages", "2 hours", all, dueScoutStep("three", 1))
 		run := later.agent.Run().Id()
 		qualification.refuseLink(ctx, t, world, build2, func(refused time.Time) {
 			app.awaitHosts(ctx, t, run, "build2 again after a failed read", func(_ *dueHostDevice, sample *sidecar.HarnessHostSample) bool {
