@@ -748,7 +748,8 @@ func (self *userParStack) openTerminal(ctx context.Context, t testing.TB) {
 	if err := daemon.AddSidecar(self.core.Identity().NetworkId, self.core); err != nil {
 		t.Fatal(err)
 	}
-	for _, method := range append(daemon.HarnessMethods(), sidecar.ProgramDaemonMethods(daemon)...) {
+	// as ur daemon registers them
+	for _, method := range slices.Concat(daemon.HarnessMethods(), sidecar.ProgramDaemonMethods(daemon), sidecar.DaemonFileEditorMethods(daemon.Sidecars)) {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
