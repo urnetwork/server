@@ -134,8 +134,11 @@ func TestE2eUserTee9(t *testing.T) {
 		program.awaitScheduled(ctx, t, dana.running)
 		// by the seller's own clock: not before its hour, not held for the cheaper one from 08:00, and done by the deadline
 		served := world.seller.service.Calls()
-		if len(served) != 1 || served[0].Started.Before(due) || !served[0].Started.Before(due.Add(time.Hour)) || served[0].Ended.After(due.Add(window)) {
-			t.Fatalf("the run of %s due by %s made %d calls, the first from %s to %s", due, due.Add(window), len(served), served[0].Started, served[0].Ended)
+		if len(served) != 1 {
+			t.Fatalf("the scheduled run made %d calls, wanted 1", len(served))
+		}
+		if served[0].Started.Before(due) || !served[0].Started.Before(due.Add(time.Hour)) || served[0].Ended.After(due.Add(window)) {
+			t.Fatalf("the run of %s due by %s was served from %s to %s", due, due.Add(window), served[0].Started, served[0].Ended)
 		}
 		world.reached("the scheduled run")
 		world.cutAt(ctx, 1, 2, dana)

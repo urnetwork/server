@@ -191,13 +191,19 @@ func (self *userPick14Ingress) since(t testing.TB) []userPick14Request {
 // last request that a device's start owes by itself. What is asked after that, a person's act asked for.
 func (self *userPick14Ingress) settle(t testing.TB, ctx context.Context) {
 	t.Helper()
-	quiet, asked := sidecar.DefaultEvsSettings().SubscribeRereadDelay+2*time.Second, time.Now()
+	quiet, begun := sidecar.DefaultEvsSettings().SubscribeRereadDelay+2*time.Second, time.Now()
+	asked := begun
+	lately := []string{}
 	userRecoveryWait(ctx, t, "the devices to ask nothing more", func() (bool, error) {
 		if requests := self.since(t); len(requests) != 0 {
 			asked = time.Now()
-			return false, fmt.Errorf("they asked for %v", requests)
+			lately = append(lately, fmt.Sprintf("%.1f s in: %v", asked.Sub(begun).Seconds(), requests))
+			lately = lately[max(0, len(lately)-12):]
 		}
-		return quiet <= time.Since(asked), nil
+		if quiet <= time.Since(asked) {
+			return true, nil
+		}
+		return false, fmt.Errorf("they last asked for\n%s", strings.Join(lately, "\n"))
 	})
 }
 

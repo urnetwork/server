@@ -63,7 +63,7 @@ func TestE2eUserDec14(t *testing.T) {
 		// the refusals first, before the many runs' records stand in line before theirs
 		checkUserDec14Refusals(ctx, world, dana, gateway, machines)
 		world.reached("the refusals")
-		runs := &userTeeRuns{person: dana, gateway: gateway, seen: map[sidecar.Id]bool{}}
+		runs := &userTeeRuns{person: dana, gateway: gateway, atOnce: userTeeCodexCount, seen: map[sidecar.Id]bool{}}
 		for _, pair := range dana.pairs() {
 			runs.seen[pair.RunId] = true
 		}
