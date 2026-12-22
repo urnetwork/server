@@ -429,10 +429,16 @@ func userHelpDisclosure(t testing.TB, device *sidecart3.T3Device, registry *side
 	if err != nil {
 		t.Fatal(err)
 	}
+	return userHelpCoreDisclosure(t, device.Sidecar(), evs, device.Follower(), registry)
+}
+
+// The same on any device's core, by its own vault client and follower.
+func userHelpCoreDisclosure(t testing.TB, core *sidecar.Sidecar, evs *sidecar.EvsClient, follower *sidecar.SidecarConfigFollower, registry *sidecar.ComputeDisclosureRegistry) (*sidecar.ComputeDisclosureAcks, *sidecar.ComputeDisclosureCheck) {
+	t.Helper()
 	store, err := sidecar.NewMemberHarnessConfig(&sidecar.MemberHarnessConfigArgs{
-		Self: func() (sidecar.Id, error) { return device.Sidecar().Identity().SidecarId, nil },
+		Self: func() (sidecar.Id, error) { return core.Identity().SidecarId, nil },
 		Authority: func() (sidecar.MemberHarnessConfigAuthority, error) {
-			return sidecar.NewMemberHarnessConfigAuthority(device.Follower().VerifiedState())
+			return sidecar.NewMemberHarnessConfigAuthority(follower.VerifiedState())
 		},
 		Vault: func(id sidecar.Id) sidecar.MemberHarnessConfigVault { return evs.Repo(id) },
 	})
@@ -513,9 +519,10 @@ func openUserHelpClient(t testing.TB, ctx context.Context, core *sidecar.Sidecar
 // The release's default Support client does not expose its private HTTPS
 // transport. These app handlers forward to the enabled test Client.
 func openUserHelpApp(t testing.TB, ctx context.Context, core *sidecar.Sidecar, client *sidecar.SupportClient, registry *sidecar.ComputeDisclosureRegistry,
-	acks *sidecar.ComputeDisclosureAcks, check *sidecar.ComputeDisclosureCheck) *sdk.Sidecar {
+	acks *sidecar.ComputeDisclosureAcks, check *sidecar.ComputeDisclosureCheck, extra ...*sidecar.DaemonMethod) *sdk.Sidecar {
 	t.Helper()
-	methods := append(sidecar.DaemonApprovalsAppMethods(), sidecar.DaemonComputeDisclosureMethods(&sidecar.DaemonComputeDisclosureBackends{
+	methods := append(extra, sidecar.DaemonApprovalsAppMethods()...)
+	methods = append(methods, sidecar.DaemonComputeDisclosureMethods(&sidecar.DaemonComputeDisclosureBackends{
 		List: func(ctx context.Context, _ *sidecar.Sidecar, locale string) (*sidecar.ComputeDisclosureList, error) {
 			list, err := registry.List(locale)
 			if err != nil {
