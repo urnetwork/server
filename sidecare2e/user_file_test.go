@@ -707,7 +707,7 @@ func TestE2eUserFile3(t *testing.T) {
 		desk := reach.desk
 		app, notes := reach.addRepo(ctx, t, "app"), reach.addRepo(ctx, t, "notes")
 		reach.openGit(ctx, t, app, map[string]string{"docs/setup.md": "Set it up.\n", "finance/budget.md": "The budget.\n", "README.md": "The app.\n",
-			"lib/README.md": "The library.\n", "old.txt": "Old words.\n", "tmp.log": "A log.\n"})
+			"lib/README.md": "The library.\n", "old.txt": "Old words.\n", "archive/older.txt": "Older words.\n", "tmp.log": "A log.\n"})
 		notes.save(ctx, t, "plan.md", "The plan.\n")
 		agent := desk.newAgent(ctx, "dana-docs", userBot1Tools()...)
 		const open, done = "Open the app repo.", "The steps are in docs/install.md."
