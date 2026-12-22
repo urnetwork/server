@@ -46,10 +46,7 @@ const pay3BrokerProcessParent = "SIDECAR_E2E_PAY3_BROKER_PROCESS_PARENT"
 // The wallet worker, Stripe and ledger fixture exercise the account edges in
 // the parent. Metered inference uses the existing synthetic ledger report.
 func TestE2eUserPay3WalletAcrossBrokerProcesses(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&(net.FlagLoopback|net.FlagUp) != net.FlagLoopback|net.FlagUp {
-		t.Fatalf("the broker process fixture requires a namespace with only loopback up: %v", err)
-	}
+	requireLoopbackOnly(t, "the broker process fixture")
 	if parent := os.Getenv(pay3BrokerProcessParent); parent != "" {
 		if parent != strconv.Itoa(os.Getppid()) {
 			t.Fatal("the compute child's original supervisor has exited")
