@@ -341,18 +341,19 @@ func TestE2eUserUpd3(t *testing.T) {
 	pair := kit.pair(t, 1)
 	const day = 24 * time.Hour
 	now := time.Now().UTC().Truncate(time.Second)
-	// the computer's clock starts two days back, when 0.4.5's statement still holds; the statements the case only serves
-	// have no archive of their own
+	// the computer's clock starts a day before 0.4.5's statement expires, which was signed more than 90 days ago, so a
+	// clock 90 days back is behind and not yet before the signing; the statements the case only serves have no archive
+	// of their own
 	signed := func(at time.Duration, until time.Duration) func(args *computetest.FakeReleaseArgs) {
 		return func(args *computetest.FakeReleaseArgs) { args.Signed, args.Expires = now.Add(at), now.Add(until) }
 	}
 	served := func(version string) *computetest.FakeReleaseProgram {
 		return computetest.FakeReleaseStub(&computetest.FakeReleaseStubArgs{Version: version})
 	}
-	first := kit.promote(t, updMake(t, kit, pair, updRelease3, nil, signed(-63*day, -3*time.Hour)))
-	oldest := updMake(t, kit, pair, updRelease2, served(updRelease2), signed(-64*day, day))
-	older := updMake(t, kit, pair, updRelease4, served(updRelease4), signed(-62*day, -day-time.Hour))
-	newest := updMake(t, kit, pair, updRelease5, nil, signed(-61*day, -day))
+	first := kit.promote(t, updMake(t, kit, pair, updRelease3, nil, signed(-103*day, -40*day-3*time.Hour)))
+	oldest := updMake(t, kit, pair, updRelease2, served(updRelease2), signed(-104*day, -39*day))
+	older := updMake(t, kit, pair, updRelease4, served(updRelease4), signed(-102*day, -41*day-time.Hour))
+	newest := updMake(t, kit, pair, updRelease5, nil, signed(-101*day, -41*day))
 	e2eTestEnv().Run(t, func(tb testing.TB) {
 		privacy := newUserVariantPrivacy(tb)
 		world := newUserOffWorld(t, tb, kit, first, DefaultUserVariantSettings(userVariantHosted))
@@ -361,7 +362,7 @@ func TestE2eUserUpd3(t *testing.T) {
 		world.SignUp(ctx, tb)
 		world.OpenDevices(ctx, tb)
 		privacy.Capture.AddSecret("the keychains' pass", []byte(world.Settings.Pass))
-		on := world.LayOut(tb, "debian", computetest.FakeInstallByScript, &computer.Args{Others: []string{"sam"}, ClockOffset: -2 * day, ClockMoves: true})
+		on := world.LayOut(tb, "debian", computetest.FakeInstallByScript, &computer.Args{Others: []string{"sam"}, ClockOffset: -42 * day, ClockMoves: true})
 		updInstall(ctx, tb, on, computer.SudoFree)
 		on.Do(ctx, tb, 0, "ur", "install-daemon")
 		clock := func(offset time.Duration) {
