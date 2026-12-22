@@ -108,12 +108,14 @@ func parChildrenAnswer(ctx context.Context, t testing.TB, stack *parStack, run *
 			map[string]any{"label": "2.3", "description": "The version users run now."},
 		}}}})))
 	apiReads, apiReadHeld := parHeld(parCalls(parCall(t, "read-inbox", sidecar.AgentToolInbox, map[string]any{})))
-	api := stack.engine.script(t, apiTask, apiAsks, apiReads, parSays(apiAnswer))
+	apiEnds, apiEndHeld := parHeld(parSays(apiAnswer))
+	api := stack.engine.script(t, apiTask, apiAsks, apiReads, apiEnds)
 	changelogSends, changelogHeld := parHeld(parCalls(parCall(t, "send-note", sidecar.AgentToolSend,
 		map[string]any{"to": "api-docs", "subject": "The renamed call", "body": note})))
 	changelog := stack.engine.script(t, changelogTask, parPlans(t, "Write the changelog"), changelogSends, parSays(changelogAnswer))
 	defer apiHeld.Release()
 	defer apiReadHeld.Release()
+	defer apiEndHeld.Release()
 	defer changelogHeld.Release()
 
 	agent := stack.newAgent(t, "release")
@@ -159,8 +161,11 @@ func parChildrenAnswer(ctx context.Context, t testing.TB, stack *parStack, run *
 	if len(api.Calls()) != 2 {
 		t.Fatal("api-docs went on before its held request")
 	}
+	// reading the inbox needs the store, and ending does not
+	apiReadHeld.Release()
+	awaitParStall(ctx, t, apiEndHeld, "api-docs' request after its inbox")
 	run.checkpoint(ctx, t, stack, func() {
-		apiReadHeld.Release()
+		apiEndHeld.Release()
 		stack.events.await(ctx, t, "the lead's answer to the api docs", leadId, 1, parSaid("The whole release is documented."))
 	})
 	if err := agent.WaitForIdle(ctx); err != nil {
@@ -411,7 +416,7 @@ func parWaitSets(ctx context.Context, t testing.TB, stack *parStack, clock *parC
 }
 
 // Step 6: forty children launch at once, those past the backstop queue as waits on an agent, and none is refused.
-func parBackstop(ctx context.Context, t testing.TB, stack *parStack) {
+func parBackstop(ctx context.Context, t testing.TB, stack *parStack, run *parStockRun) {
 	t.Helper()
 	const count, backstop = 40, 32
 	ask := stack.canary("PAR-6 fan-out prompt")
@@ -473,13 +478,15 @@ func parBackstop(ctx context.Context, t testing.TB, stack *parStack) {
 		return entry.Parent == "reader" && entry.State == string(sidecar.AgentStateWaiting)
 	})
 	// each child that ends lets exactly one waiting child start
-	for index, i := range atWork[:count-backstop] {
-		holds[i].Release()
-		awaitPassiveVaultT3(t, ctx, "a waiting child's start", func(context.Context) (bool, error) {
-			_, left := working()
-			return len(left) == count-backstop-index-1, nil
-		})
-	}
+	run.checkpoint(ctx, t, stack, func() {
+		for index, i := range atWork[:count-backstop] {
+			holds[i].Release()
+			awaitPassiveVaultT3(t, ctx, "a waiting child's start", func(context.Context) (bool, error) {
+				_, left := working()
+				return len(left) == count-backstop-index-1, nil
+			})
+		}
+	})
 	for _, hold := range holds {
 		hold.Release()
 	}
