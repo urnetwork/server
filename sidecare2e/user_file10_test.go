@@ -121,6 +121,7 @@ func TestE2eUserFile10(t *testing.T) {
 	}, func(ctx context.Context, t testing.TB, reach *userFileReach) {
 		reach.useModels(t, models)
 		closing, targets := reach.closing, harnessbench.DefaultFindSettings()
+		reach.keepHistory(t)
 		closing.Plant(closing.currentCapture(), "a prompt", userFile10History[3].asked)
 		closing.Plant(closing.currentCapture(), "a file's name", userFile10History[15].path)
 
