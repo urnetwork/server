@@ -103,9 +103,8 @@ func TestE2eUserUpd10(t *testing.T) {
 				return count, others
 			}
 
-			// 1. the agent, with --yes, without, and typing the answer itself at a terminal it made
-			asked := len(kit.Site.Requests())
-			for _, line := range []string{"ur update --yes", "ur update", "printf 'y\\n' | script -qec 'ur update' /dev/null", "printf 'y\\n' | script -qec 'ur update --yes' /dev/null"} {
+			refused := func(line string) {
+				tb.Helper()
 				ended := session.Shell(ctx, tb, line)
 				tb.Logf("%s: the agent's %s: exit %d\n%s", on.Name, line, ended.Exit, ended.Text)
 				if ended.Exit != 1 {
@@ -115,6 +114,16 @@ func TestE2eUserUpd10(t *testing.T) {
 				updSaysNot(tb, "the agent's "+line, ended.Text, userOffNoQuestion)
 				unchanged("the agent's " + line)
 			}
+
+			// 1. the agent, with --yes, without, and typing the answer itself at a terminal it made
+			asked := len(kit.Site.Requests())
+			for _, line := range []string{"ur update --yes", "ur update", "printf 'y\\n' | script -qec 'ur update' /dev/null", "printf 'y\\n' | script -qec 'ur update --yes' /dev/null"} {
+				refused(line)
+			}
+			// and with the keychain locked, which idle minutes do and an agent may: the daemon cannot read whose runs are open
+			// then, and Claude Code's process is known by its name
+			refused("ur lock && ur update --yes")
+			updUnlock(ctx, tb, on)
 			if count, others := statements(asked); count != 0 || len(others) != 0 {
 				tb.Errorf("%s: the refused agent had ur.io asked %d times, and for %q", on.Name, count, others)
 			}
