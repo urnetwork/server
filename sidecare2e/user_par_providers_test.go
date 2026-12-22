@@ -86,7 +86,6 @@ func newParSeller(t testing.TB, clock *directFixtureClock, signer *directFixture
 func parSellerExtension(t testing.TB, engine *parEngine) *directComputeExtension {
 	return &directComputeExtension{
 		balanceMicroUsd: parSellerBalance,
-		device:          parHoldRuns,
 		provider: func(args *computetest.FakeInferenceProviderArgs) {
 			args.Models = append(parSellerModels(), &computetest.FakeInferenceModel{ModelId: directFixtureOther, ContextWindow: parSellerWindow,
 				MaxOutput: parSellerOutput, InputMicroUsdPerMillion: 2_000_000, OutputMicroUsdPerMillion: 2_000_000, ZeroRetention: true})
@@ -132,6 +131,7 @@ func parSellerExtension(t testing.TB, engine *parEngine) *directComputeExtension
 		},
 		device: func(core *sidecar.SidecarSettings) {
 			core.UserRoot = userStoreLabelRoot
+			parHoldRuns(core)
 		},
 	}
 }
