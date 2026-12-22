@@ -669,6 +669,64 @@ func (self *worldSmtpMxResolver) LookupAddresses(ctx context.Context, host strin
 	return self.pick(host).LookupAddresses(ctx, host)
 }
 
+// What smtpedge's resolver reads of domain's mail now, for a send that did not go: the MX and each host's TLSA as it
+// validates them, and under them the signed answers they rest on, down each name from the root.
+func (self *worldDnssec) DescribeMx(ctx context.Context, domain string) string {
+	resolver, err := newWorldSmtpMxResolver(self, nil)
+	if err != nil {
+		return err.Error()
+	}
+	lines := []string{}
+	asked := map[string]bool{}
+	ask := func(name string, qType uint16) {
+		name = dns.CanonicalName(dns.Fqdn(name))
+		question := dns.TypeToString[qType] + " " + name
+		if asked[question] {
+			return
+		}
+		asked[question] = true
+		packed, usable := self.ForwardDnssec(ctx, dnsmessage.Type(qType), name)
+		answer := &dns.Msg{}
+		if !usable || answer.Unpack(packed) != nil {
+			lines = append(lines, "  "+question+": no answer")
+			return
+		}
+		lines = append(lines, fmt.Sprintf("  %s: %s, %d answers", question, dns.RcodeToString[answer.Rcode], len(answer.Answer)))
+		for _, record := range slices.Concat(answer.Answer, answer.Ns) {
+			if signature, ok := record.(*dns.RRSIG); ok {
+				lines = append(lines, fmt.Sprintf("    %s signed by %s, algorithm %d, key %d, %d labels", dns.TypeToString[signature.TypeCovered], signature.SignerName, signature.Algorithm, signature.KeyTag, signature.Labels))
+			} else {
+				lines = append(lines, "    "+strings.ReplaceAll(record.String(), "\t", " "))
+			}
+		}
+	}
+	path := func(name string) {
+		labels := dns.SplitDomainName(name)
+		ask(".", dns.TypeDNSKEY)
+		for index := len(labels) - 1; 0 <= index; index -= 1 {
+			ask(strings.Join(labels[index:], "."), dns.TypeDS)
+		}
+		ask(self.root, dns.TypeDNSKEY)
+	}
+	mx, err := resolver.LookupMx(ctx, domain)
+	if err != nil {
+		lines = append(lines, fmt.Sprintf("%s's MX: %v", domain, err))
+	} else {
+		lines = append(lines, fmt.Sprintf("%s's MX: secure %t, a chain of %d bytes, %d hosts", domain, mx.Secure, len(mx.Chain), len(mx.Hosts)))
+		for _, host := range mx.Hosts {
+			if tlsa, err := resolver.LookupTlsa(ctx, host.Host); err != nil {
+				lines = append(lines, fmt.Sprintf("%s's TLSA: %v", host.Host, err))
+			} else {
+				lines = append(lines, fmt.Sprintf("%s's TLSA: secure %t, a chain of %d bytes, %d records", host.Host, tlsa.Secure, len(tlsa.Chain), len(tlsa.Records)))
+			}
+			ask("_25._tcp."+host.Host, dns.TypeTLSA)
+		}
+	}
+	ask(domain, dns.TypeMX)
+	path(domain)
+	return strings.Join(lines, "\n")
+}
+
 // smtpedge's dialer (runSmtpedge): the internet sender's MX address to its MX, any other the MX world's.
 type worldSmtpMxDialer struct {
 	sender  *worldInternetSender
