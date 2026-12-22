@@ -1190,6 +1190,10 @@ func newUserGatewayCli(t testing.TB, ctx context.Context, executable string, run
 				if err := json.Unmarshal(call.Params, &args); err != nil {
 					return nil, err
 				}
+				// a device that runs this router itself lists it under its own policy
+				if own, err := running.InferRouter(); err == nil && own == router {
+					return running.InferModels(ctx, &args.InferModelsFilter, nil)
+				}
 				catalog, err := router.Catalog(ctx)
 				if err != nil {
 					return nil, err
@@ -1201,7 +1205,7 @@ func newUserGatewayCli(t testing.TB, ctx context.Context, executable string, run
 			t.Fatal(err)
 		}
 	}
-	for _, method := range append(gateway.DaemonMethods(), sidecar.DaemonComputeDisclosureMethods(nil)...) {
+	for _, method := range slices.Concat(gateway.DaemonMethods(), gateway.RunnerDaemonMethods(), sidecar.DaemonComputeDisclosureMethods(nil), sidecar.DaemonComputeMethods(nil)) {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}

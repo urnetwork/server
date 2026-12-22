@@ -33,6 +33,16 @@ func newUserVariantPrivacy(t testing.TB) *userVariantPrivacy {
 	return &userVariantPrivacy{Capture: sidecartest.NewPrivacyCapture(), logged: keepUserVariantLog(t)}
 }
 
+// New text of Dana's that no server may hold. Where the case makes the shared close, that looks for it too, in the
+// traffic beside the stores, and wants a device to have shown it. Call it once the world stands.
+func (self *userVariantPrivacy) Canary(kind string) string {
+	text := self.Capture.CanaryText(kind)
+	if closing := caseCloseRunning.Load(); closing != nil {
+		closing.Plant(closing.currentCapture(), kind, text)
+	}
+	return text
+}
+
 // Looks for each value the capture was told of in the stores and the log, and fails the case for each one it finds.
 func (self *userVariantPrivacy) Check(ctx context.Context, t testing.TB) {
 	t.Helper()

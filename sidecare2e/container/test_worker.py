@@ -10,6 +10,7 @@ import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import worker  # noqa: E402
@@ -55,6 +56,23 @@ class DriverTest(unittest.TestCase):
                 if need == "host-table":
                     for file in ("api_hosts_v1.json", "hosts"):
                         self.assertTrue((worker.SERVER / "sidecare2e/testdata" / value / file).is_file())
+
+    def test_a_site_reaches_the_worker_only_where_it_was_built(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory).resolve()
+            self.assertIsNone(worker.build_site(folder, folder / "absent"))
+            site, tools = folder / "site-source", folder / "tools"
+            (site / "node_modules").mkdir(parents=True)
+            tools.mkdir()
+            # Stands in for npx: the folder after --outDir gets a page, and a video no case needs.
+            npx = tools / "npx"
+            npx.write_text('#!/bin/sh\nmkdir -p "$5/assets" "$5/videos"\necho page >"$5/index.html"\n'
+                           'echo script >"$5/assets/a.js"\necho film >"$5/videos/v"\n', encoding="utf-8")
+            npx.chmod(0o755)
+            with mock.patch.dict(os.environ, {"PATH": f"{tools}:{os.environ['PATH']}"}):
+                bundle = worker.build_site(folder, site)
+            with tarfile.open(bundle) as archive:
+                self.assertEqual({"index.html", "assets", "assets/a.js"}, set(archive.getnames()))
 
     def test_every_shard_gets_the_campaigns_own_sources_with_private_authorities(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -110,14 +128,15 @@ class BuildTest(unittest.TestCase):
         go.write_text("#!/bin/bash\nif [[ $1 == version ]]; then echo go version go1.27.5 any/any; exit; fi\n"
                       "if [[ $1 == env ]]; then echo /goroot; exit; fi\n"
                       "if [[ $1 == mod ]]; then cat go.mod.json; exit; fi\necho \"$@\" >> \"${0%/go}/commands\"\n"
-                      "while [[ $1 != -o ]]; do shift; done\necho \"$PWD $3\" > \"$2\"\n", encoding="utf-8")
+                      "while [[ $1 != -o && $1 != -output ]]; do shift; done\necho \"$PWD $3\" > \"$2\"\n", encoding="utf-8")
         go.chmod(0o755)
         sidecar = self.folder / "sidecar"
         (sidecar / "cli").mkdir(parents=True)
         (sidecar / "sidecartest").mkdir()
         (self.folder / "binaries").mkdir()
         needs = {"TestE2eUserStore5": [("host-table", "store5", "")], "TestE2eUserSite2": [("module-test", "sidecar/sidecartest", "a")],
-                 "TestE2eUserModel2": [("test-binary", "UR_ENGINE=sidecar", "")]}
+                 "TestE2eUserModel2": [("test-binary", "UR_ENGINE=sidecar", "")],
+                 "TestE2eUserInst4": [("host-table", "store5", ""), ("release-ur", "store5", "")]}
         nested = self.folder / "sdk/js"
         nested.mkdir(parents=True)
         (nested / "go.sum").write_text("example.test/only-js v1.0.0 h1:a=\n", encoding="utf-8")
@@ -133,6 +152,26 @@ class BuildTest(unittest.TestCase):
         for one in phases:
             self.build.add(one)
         return phases
+
+    def test_a_site_is_built_once_for_the_shards_that_open_it(self):
+        self.build.needs |= {name: [("site", "mmm/site", "")] for name in ("TestE2eUserTier18", "TestE2eUserTier20Page")}
+        bundle = self.folder / worker.SITE_BUNDLE
+        bundle.write_bytes(b"synthetic")
+        with mock.patch.object(worker, "build_site", return_value=bundle) as built:
+            plain, first, second = self.phases("TestE2eUserStart2", "TestE2eUserTier18", "TestE2eUserTier20Page")
+        self.assertEqual(1, built.call_count)
+        for one in (first, second):
+            self.assertEqual(bundle, self.build.shard_files([one])[worker.SITE_BUNDLE])
+            given = self.build.manifest["inputs"][one["required"][0]][worker.SITE_ENVIRONMENT]
+            self.assertEqual({"file": worker.SITE_BUNDLE, "sha256": worker.sha256(bundle)}, given)
+        self.assertNotIn(worker.SITE_BUNDLE, self.build.shard_files([plain]))
+
+    def test_a_site_this_host_cannot_build_names_nothing_to_its_case(self):
+        self.build.needs["TestE2eUserTier18"] = [("site", "mmm/site", "")]
+        with mock.patch.object(worker, "build_site", return_value=None):
+            one, = self.phases("TestE2eUserTier18")
+        self.assertNotIn(worker.SITE_BUNDLE, self.build.shard_files([one]))
+        self.assertNotIn("TestE2eUserTier18", self.build.manifest["inputs"])
 
     def test_each_shard_gets_only_what_its_phases_run(self):
         plain, other, table, module, binary = self.phases(
@@ -160,6 +199,15 @@ class BuildTest(unittest.TestCase):
         self.assertEqual([str(self.folder / "sidecar/api_hosts_v1.json")], list(overlay["Replace"]))
         self.assertEqual(2, sum("-overlay" in command for command in commands))
         self.assertEqual(1, len(self.build.hosts))
+
+    def test_a_release_ur_is_built_by_sidecar_and_named_to_its_test(self):
+        ordinary, release = self.phases("TestE2eUserStore5", "TestE2eUserInst4")
+        self.assertEqual("release-ur-store5", self.build.manifest["inputs"]["TestE2eUserInst4"]["UR_E2E_RELEASE_UR"]["file"])
+        self.assertEqual({"release-ur-store5"}, set(self.build.shard_files([release])) - set(self.build.shard_files([ordinary])))
+        commands = (self.folder / "commands").read_text(encoding="utf-8").splitlines()
+        [command] = [command for command in commands if command.startswith("run ")]
+        self.assertIn(f"-replace api_hosts_v1.json={worker.HOST_TABLES}/store5/api_hosts_v1.json", command)
+        self.assertIn("-goos linux -goarch arm64", command)
 
     def test_a_tag_that_reaches_a_nested_module_adds_it_and_what_it_requires(self):
         self.phases("TestE2eUserStart2")

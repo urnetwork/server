@@ -539,10 +539,11 @@ func TestE2eUserTier7(t *testing.T) {
 		}
 
 		// Dana takes Compute Mini on Stripe's page, then moves the same one
-		// subscription up in place.
+		// subscription up in place, a plan a day: a new account's card pays at
+		// most $100 of them in one.
 		subscriptionId := ""
 		for index, plan := range plans {
-			world.advance(step)
+			world.nextDay()
 			if index == 0 && world.qualification.chaos {
 				// The processor's answer to the first checkout is lost. Dana tries
 				// again, and it is still one subscription and one grant.

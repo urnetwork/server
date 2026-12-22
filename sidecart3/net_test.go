@@ -13,6 +13,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -462,6 +464,54 @@ func TestT3AFailedAttemptIsNotRetried(t *testing.T) {
 	})
 }
 
+// Which rows TestT3Rows takes, as i/n: every nth from the ith, so n runs with i from 1 to n hold each row once. A
+// machine with other work on it takes hours over all of them in one process. Unset takes them all, as sidecar-t3.sh does.
+const t3RowsPartEnv = "SIDECAR_T3_ROWS_PART"
+
+// The registrations of part, t3RowsPartEnv's form.
+func t3RowsPart(registrations []*fault.Registration, part string) ([]*fault.Registration, error) {
+	if part == "" {
+		return registrations, nil
+	}
+	indexText, countText, _ := strings.Cut(part, "/")
+	index, indexErr := strconv.Atoi(indexText)
+	count, countErr := strconv.Atoi(countText)
+	if indexErr != nil || countErr != nil || index < 1 || count < index || len(registrations) < count {
+		return nil, fmt.Errorf("%s=%q is no part i/n of %d rows", t3RowsPartEnv, part, len(registrations))
+	}
+	taken := []*fault.Registration{}
+	for i := index - 1; i < len(registrations); i += count {
+		taken = append(taken, registrations[i])
+	}
+	return taken, nil
+}
+
+// Every row is in exactly one part, and what is no part takes none.
+func TestT3RowsPartsHoldEachRowOnce(t *testing.T) {
+	registrations := fault.Registered()
+	const count = 7
+	seen := map[*fault.Registration]int{}
+	for index := range count {
+		part, err := t3RowsPart(registrations, fmt.Sprintf("%d/%d", index+1, count))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, registration := range part {
+			seen[registration] += 1
+		}
+	}
+	for _, registration := range registrations {
+		if seen[registration] != 1 {
+			t.Errorf("%s is in %d parts", registration, seen[registration])
+		}
+	}
+	for _, part := range []string{"0/7", "8/7", "1", "a/b", "1/0", "1/100000"} {
+		if taken, err := t3RowsPart(registrations, part); err == nil {
+			t.Errorf("%q took %d rows", part, len(taken))
+		}
+	}
+}
+
 // Every FS row registered on T3, under §22.8's rules with the nightly seeds (sidecar-t3.sh's rows).
 func TestT3Rows(t *testing.T) {
 	registrations := []*fault.Registration{}
@@ -474,6 +524,10 @@ func TestT3Rows(t *testing.T) {
 	}
 	if len(registrations) == 0 {
 		t.Fatal("no FS row registered on T3")
+	}
+	registrations, err := t3RowsPart(registrations, os.Getenv(t3RowsPartEnv))
+	if err != nil {
+		t.Fatal(err)
 	}
 	// a row's clients run on server's exchange, which needs the schema
 	testEnvWithSchema().Run(t, func(tb testing.TB) {

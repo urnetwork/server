@@ -417,14 +417,14 @@ func tmplInstallOutput(check sidecar.ProgramTemplateCheck, tree map[string]strin
 			events.Write(encode(map[string]string{"Action": "pass", "Package": name}))
 		}
 		return events.Bytes(), 0
-	case "junit":
+	case "junit", "nextest":
 		name := map[string]string{"pytest": "test_report", "cargo-nextest": "counts"}[check.Tool]
 		return fmt.Appendf(nil, `<testsuites><testsuite name="all" tests="1"><testcase classname="acme" name=%q></testcase></testsuite></testsuites>`, name), 0
 	case "vitest":
 		return []byte(`{"testResults":[{"name":"web/list.test.ts","assertionResults":[{"fullName":"lists users","status":"passed","retryCount":0}]}]}`), 0
 	}
 	return []byte(map[string]string{"biome": `{"diagnostics":[]}`, "violations": `{"summary":{"violations":[]}}`, "pyright": `{"generalDiagnostics":[]}`,
-		"json": `[]`, "eslint": `[]`, "cargo": `{"reason":"build-finished","success":true}`}[check.Reader]), 0
+		"json": `[]`, "eslint": `[]`, "cargo": `{"reason":"build-finished","success":true}`, "cargo-deny": `{"type":"summary","fields":{}}`, "import-linter": "Contracts: 1 kept, 0 broken.\n"}[check.Reader]), 0
 }
 
 // errcheck over the tree, as its .golangci.yml sets it, with golangci-lint's own display caps unless the command

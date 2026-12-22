@@ -573,6 +573,7 @@ func TestE2eUserPar13BusySession(t *testing.T) {
 		copilot, closeCopilot := desk.open(ctx, t, 74, userPar12Copilot)
 		defer closeCopilot()
 		userProgramWriter(ctx, t, desk.device)
+		defer model.explain(t)
 		if err := desk.laptop.SetInferLocalEngine(model); err != nil {
 			t.Fatal(err)
 		}
