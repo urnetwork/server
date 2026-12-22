@@ -130,7 +130,7 @@ func (self *cache16World) enroll(ctx context.Context, executable string) {
 	self.harness.SetHost(userBotFileWorkspace(t.TempDir()))
 	self.canary = self.serviceLog.CanaryText("a cache-longer message")
 	self.T3().Net().Capture().Forbid("a cache-longer message", []byte(self.canary))
-	methods := append(sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), sidecar.HarnessDaemonMethods()...)
+	methods := sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx})
 	self.desk = newCacheDesk(t, ctx, executable, running, append(methods, sidecar.DaemonComputeDisclosureMethods(nil)...)...)
 	if self.view, err = self.desk.app.NewHarness("{}"); err != nil {
 		t.Fatal(err)

@@ -114,7 +114,8 @@ func (self *userParDesk) join(ctx context.Context, t testing.TB, team *WorldTeam
 	return member, devices
 }
 
-// A repo of the Team's that Ben made and the desk's person may write, with files at their first version.
+// A repo of the Team's that Ben made and the desk's person may write, with files at the first version she wrote. Were
+// AGENTS.md another member's, its words would taint every run that touched the repo.
 func (self *userParTeam) repo(ctx context.Context, t testing.TB, desk *userParDesk, pathTexts map[string]string) sidecar.Id {
 	t.Helper()
 	repo, err := self.team.CreateRepo(ctx, self.admin, protocol.RepoKind_REPO_KIND_GENERAL)
@@ -132,7 +133,11 @@ func (self *userParTeam) repo(ctx context.Context, t testing.TB, desk *userParDe
 		}
 	}
 	for path, text := range pathTexts {
-		self.write(ctx, t, repo.RepoId(), path, text, 0)
+		if _, err := desk.laptop.core.EvsClient().Repo(repo.RepoId()).Write(ctx, &sidecar.EvsWriteArgs{
+			Path: path, Content: strings.NewReader(text), Size: int64(len(text)),
+		}); err != nil {
+			t.Fatalf("write the first %s: %v", path, err)
+		}
 	}
 	return repo.RepoId()
 }

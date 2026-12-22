@@ -67,8 +67,11 @@ const (
 func TestE2eUserPay6(t *testing.T) {
 	stock := readUserPay6StockRun(t)
 	requireUserHomeDowngradePrivateNetwork(t)
-	child, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newUserPay6World, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	closing := newTierClose(t, "PAY-6", true)
+	newWorld := func(t testing.TB) *computeLedgerWorld { return newUserPay6ClosedWorld(t, closing) }
+	child, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		runUserPay6Plans(ctx, world, stock)
+		closing.finish(ctx, world.t)
 		if stock != nil {
 			stock.evidence.EvsTotal = world.Block(WorldBlockEvs).RunCount()
 		}
@@ -88,7 +91,14 @@ func TestE2eUserPay6(t *testing.T) {
 // allowance a few contracts spend.
 func newUserPay6World(t testing.TB) *computeLedgerWorld {
 	t.Helper()
+	return newUserPay6ClosedWorld(t, nil)
+}
+
+// The same world, heard by closing unless it is nil.
+func newUserPay6ClosedWorld(t testing.TB, closing *caseClose) *computeLedgerWorld {
+	t.Helper()
 	settings := DefaultWorldSettings()
+	settings.CaseClose = closing
 	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 	configureComputeLedgerWorld(settings, "")
 	settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
@@ -127,6 +137,9 @@ func runUserPay6Plans(ctx context.Context, world *computeLedgerStripeFixture, co
 	checkUserPay6TwoMarkets(ctx, world)
 	world.t.Log("PAY-6 Ana buys the monthly Team plan through the private Stripe Checkout")
 	team := buyUserPay6Team(ctx, world, teamSettings)
+	if closing := world.World.settings.CaseClose; closing != nil {
+		closing.tierNote(ctx, world.t, team.WorldNetwork)
+	}
 	companion.stage("stripe invoice replay")
 	world.t.Log("PAY-6 the production Team seat meter follows active membership")
 	checkUserPay6TeamSeats(ctx, world.t, team)
@@ -139,7 +152,7 @@ func runUserPay6Plans(ctx context.Context, world *computeLedgerStripeFixture, co
 func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFixture, companion *userPay6Companion) {
 	t := world.t
 	t.Helper()
-	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	signingStore := world.markets.AppStore
 	appSettings := computetest.DefaultFakeStoresSettings().AppStore
@@ -467,15 +480,31 @@ func requireUserPay6StorageRefusal(ctx context.Context, t testing.TB, writer, re
 	assertUserHomeUpgradeAbsent(ctx, t, reader, path)
 }
 
-// Reads the actual tier's enforced caps with the enrolled device credential.
+// Reads the actual tier's enforced caps with the enrolled device credential. The tier and its device cap change with the
+// plan. Where the plan stores is in a snapshot that api keeps for a few seconds (§20.7), so a read that starts after a
+// whole snapshot's life must have it.
 func requireUserPay6Limits(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device, tier model.NetworkTier, devices, storage int64) {
 	t.Helper()
-	status, body, err := world.T3().Api().Call(ctx, http.MethodGet, "/sidecar/limits", device.Bearer(), nil)
-	limits := &sidecar.QuotaLimits{}
-	if err != nil || status != http.StatusOK || json.Unmarshal(body, limits) != nil || !limits.Enforced || limits.Tier != string(tier) ||
-		limits.Limits["sidecar_clients"] != devices || limits.Limits["storage"] != storage {
-		t.Fatalf("read %s plan limits (HTTP %d, tier %q, enforced %t, devices %d, storage %d, %v)", tier, status, limits.Tier,
-			limits.Enforced, limits.Limits["sidecar_clients"], limits.Limits["storage"], err)
+	snapshotTtl := model.GetNetworkDowngradeGraceSettings().SnapshotTtl
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for begin := time.Now(); ; {
+		fresh := snapshotTtl <= time.Since(begin)
+		status, body, err := world.T3().Api().Call(ctx, http.MethodGet, "/sidecar/limits", device.Bearer(), nil)
+		limits := &sidecar.QuotaLimits{}
+		if err != nil || status != http.StatusOK || json.Unmarshal(body, limits) != nil || !limits.Enforced || limits.Tier != string(tier) ||
+			limits.Limits["sidecar_clients"] != devices || fresh && limits.Limits["storage"] != storage {
+			t.Fatalf("read %s plan limits (HTTP %d, tier %q, enforced %t, devices %d, storage %d, a snapshot's life after the plan %t, %v)", tier, status,
+				limits.Tier, limits.Enforced, limits.Limits["sidecar_clients"], limits.Limits["storage"], fresh, err)
+		}
+		if limits.Limits["storage"] == storage {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("read %s plan limits: %v", tier, ctx.Err())
+		case <-ticker.C:
+		}
 	}
 }
 

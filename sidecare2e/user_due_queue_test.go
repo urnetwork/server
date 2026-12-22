@@ -7,8 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -236,22 +234,16 @@ func due13Launches(t testing.TB, model, folder string, names []string) []*comput
 	return calls
 }
 
-// Fills a folder of the workspace with this many files that take a search a while to read, the needle in the last.
-func due13Tree(t testing.TB, workspace, folder string, fileCount int) {
+// Fills a folder of the lead's with this many files that take a search a while to read, the needle in the last.
+func (self *dueDesk) due13Tree(t testing.TB, folder string, fileCount int) {
 	t.Helper()
-	dir := filepath.Join(workspace, folder)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
 	line := strings.Repeat("x", 8*1024-1) + "\n"
 	text := strings.Repeat(line, 128)
 	for i := range fileCount {
 		if i == fileCount-1 {
 			text += due13Needle + "\n"
 		}
-		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%03d.txt", i)), []byte(text), 0600); err != nil {
-			t.Fatal(err)
-		}
+		self.put(t, fmt.Sprintf("%s/%03d.txt", folder, i), text)
 	}
 }
 
@@ -273,13 +265,12 @@ func TestE2eUserDue13(t *testing.T) {
 	extraServed, extraModel := dueNamedModel("due13-extra", nil)
 	meter := newDue13Meter()
 	withDueDesk(t, &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{leadServed, partServed, extraServed}, Configure: meter.install}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
+		desk.knows(ctx, t, partModel, extraModel)
 		heard := desk.hearAll(t)
-		due13Tree(t, desk.workspace, "survey", 16)
-		due13Tree(t, desk.workspace, "archive", 48)
-		if err := os.WriteFile(filepath.Join(desk.workspace, "brief.md"), []byte(due13Brief), 0600); err != nil {
-			t.Fatal(err)
-		}
 		leadId, lead := desk.agent(t, due13Lead, leadModel)
+		desk.due13Tree(t, "survey", 16)
+		desk.due13Tree(t, "archive", 64)
+		desk.put(t, "brief.md", due13Brief)
 		role, parts, extras := desk.role(leadModel), desk.role(partModel), desk.role(extraModel)
 		partNames, extraNames := due13Children("part", 1, due13PartCount), due13Children("extra", 1, due13ExtraCount)
 
@@ -302,10 +293,14 @@ func TestE2eUserDue13(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
 		}
+		// the search ends and leaves the cores idle again
+		heard.until(ctx, t, "the end of the lead's search", func() bool {
+			return len(heard.matching(t, due13Tool(sidecar.HarnessEventToolExecutionEnd, "survey"))) == 1
+		})
+		meter.set(0)
 		if request := role.request(ctx, t, first); !strings.Contains(dueText(request), due13Needle) {
 			t.Fatalf("the lead's search found\n%s", dueTail(request))
 		}
-		meter.set(0)
 
 		// 31 parts take the places beside the lead's own; the 10 extras ask next, and the last 5 parts after them
 		partTurns := []*dueTurn{}
@@ -540,11 +535,12 @@ func TestE2eUserDue13Jobs(t *testing.T) {
 	// a weak model may have a later step in hand beside the first pass (§35.8)
 	served, model := dueNamedModel("due13-jobs", nil)
 	served.HarnessStrength, served.Measured, served.MeasuredOn = sidecar.HarnessStrengthWeak, true, "2026-12-14"
+	served.HarnessSettings = &sidecar.HarnessModelSettings{MeasuredOn: "2026-12-14", TypedTools: sidecar.HarnessSwitchOn}
 	meter := newDue13Meter()
 	withDueDesk(t, &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{served}, Configure: meter.install}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		heard := desk.hearAll(t)
-		due13Tree(t, desk.workspace, "archive", 48)
 		id, agent := desk.agent(t, "summary-writer", model)
+		desk.due13Tree(t, "archive", 48)
 		role := desk.role(model)
 		plan := duePlan{Goal: "Write the summary", Ask: "Write the summary, then its appendix.", Done: "The summary is written.",
 			FirstPass: []string{"summary"}, Deadline: "5:00 pm", Estimate: 10,

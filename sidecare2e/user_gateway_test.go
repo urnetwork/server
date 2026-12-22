@@ -66,7 +66,7 @@ func TestE2eUserGate1(t *testing.T) {
 		desk.cli.confirm(t, ctx, "write these changes", "install", "codex")
 		personal := readUserGateFiles(t, desk.cli.home)
 		transcript := desk.installGateway("codex")
-		view := userDirectDisclosureView(t, ctx, desk.laptop.device.Sidecar(), 1, 1)
+		view := desk.disclosure(directFixtureDisclosure)
 		if !strings.Contains(transcript, strings.TrimSpace(view.TerminalText())) || !strings.Contains(transcript, "codex --profile ur") {
 			t.Fatalf("the install asked without the provider's whole disclosure or named no way to start: %s", transcript)
 		}
@@ -283,7 +283,7 @@ func (self *userGateDay) resumeCut(ctx context.Context, t testing.TB) {
 	self.desk.world.provider.Script(turn)
 	order := &userGateHarnessOrder{Path: "/v1/responses", Body: (&userGateResponse{model: directFixtureModel, prompt: userGateCutPrompt}).body(t)}
 	cut := self.codex.start(order)
-	awaitUserGateStall(t, ctx, stall)
+	awaitUserGateStall(t, ctx, stall, cut)
 	cut.cancel()
 	resumed := self.codex.start(order)
 	stall.Release()
@@ -475,8 +475,10 @@ func TestE2eUserGate1LongSession(t *testing.T) {
 		}
 		response := codex.call(&userGateHarnessOrder{Path: "/v1/responses", BodyFile: path}).response(t)
 		calls := desk.local.Calls()
-		if len(calls) != 1 || len(calls[0].Request.Messages) != 3 || calls[0].Request.Messages[0].Text() != history.String() {
-			t.Fatal("the local model did not see the whole session")
+		// Codex's instructions, the notes, the answer to them and the question
+		if len(calls) != 1 || len(calls[0].Request.Messages) != 4 || calls[0].Request.Messages[1].Text() != history.String() ||
+			calls[0].Request.Messages[3].Text() != prompt {
+			t.Fatalf("the local model did not see the whole session in its %d calls", len(calls))
 		}
 		if text := desk.recordedContext(desk.recordedCall(response.id)); !strings.Contains(text, prompt) {
 			t.Fatal("the long session's record lacks its last question")
@@ -516,7 +518,7 @@ func TestE2eUserGate1PlannedRestart(t *testing.T) {
 			return &userGateHarnessOrder{Path: "/v1/responses", Body: (&userGateResponse{model: directFixtureModel, prompt: prompt}).body(t)}
 		}
 		running := codex.start(order(userGateCutPrompt))
-		awaitUserGateStall(t, ctx, stall)
+		awaitUserGateStall(t, ctx, stall, running)
 		// new calls are told to come back while the old one still runs
 		stopped := desk.drainDaemon(codex)
 		const later = "After the restart."
@@ -619,7 +621,7 @@ func TestE2eUserGate3(t *testing.T) {
 		signUserGatePolicy(t, world, func(policy *sidecar.ComputePolicy) {
 			policy.Direct.LimitedUse = []string{strings.TrimSuffix(userGateLongModel, "-off")}
 		})
-		publishUserGateCatalog(t, ctx, world)
+		publishUserGateCatalog(t, ctx, world, narrowUserGateWindows)
 		desk := newUserGateDesk(t, ctx, world, executable, "dana-sessions", nil)
 		desk.setModels("codex", directFixtureModel, "model")
 		desk.setModels("claude", directFixtureModel, "opus", "sonnet", "haiku")
@@ -640,14 +642,14 @@ func TestE2eUserGate3(t *testing.T) {
 		for _, name := range []string{"codex one", "codex two"} {
 			codex := open(name, "codex", "codex", "--profile", "ur")
 			sessions = append(sessions, &userGateSession{name: name, harness: "codex",
-				start: func(prompt string) func() *userGateHarnessReply { return codex.start(codexOrder(prompt)).reply },
+				start: func(prompt string) *userGateHarnessWait { return codex.start(codexOrder(prompt)) },
 				read:  func(reply *userGateHarnessReply) *userGateResponseAnswer { return reply.response(t) }})
 		}
 		for _, name := range []string{"claude one", "claude two"} {
 			claude := open(name, "claude", "ur", "claude")
 			sessions = append(sessions, &userGateSession{name: name, harness: "claude",
-				start: func(prompt string) func() *userGateHarnessReply {
-					return claude.start((&userGateMessage{model: directFixtureModel, prompt: prompt}).order(t)).reply
+				start: func(prompt string) *userGateHarnessWait {
+					return claude.start((&userGateMessage{model: directFixtureModel, prompt: prompt}).order(t))
 				},
 				read: func(reply *userGateHarnessReply) *userGateResponseAnswer {
 					message := reply.message(t)
@@ -660,11 +662,8 @@ func TestE2eUserGate3(t *testing.T) {
 			t.Fatal("ur gateway token printed more than a token at the terminal")
 		}
 		sessions = append(sessions, &userGateSession{name: "pasted", harness: "codex",
-			start: func(prompt string) func() *userGateHarnessReply {
-				replies := make(chan *userGateHarnessReply, 1)
-				order := codexOrder(prompt)
-				go func() { replies <- sendUserGatePasted(t, ctx, desk, pasted, order) }()
-				return func() *userGateHarnessReply { return <-replies }
+			start: func(prompt string) *userGateHarnessWait {
+				return startUserGatePasted(t, ctx, desk, pasted, codexOrder(prompt))
 			},
 			read: func(reply *userGateHarnessReply) *userGateResponseAnswer { return reply.response(t) }})
 		grants, err := desk.ur("gateway", "grants")
@@ -674,11 +673,12 @@ func TestE2eUserGate3(t *testing.T) {
 
 		// five identical requests at once; meanwhile Dana starts OpenCode, whose grant is made under the open streams
 		burst := newUserGateBurst(t, desk, userGateBurstPrompt, 6)
-		waits := map[string]func() *userGateHarnessReply{}
+		defer burst.release()
+		waits := map[string]*userGateHarnessWait{}
 		for _, session := range sessions {
 			waits[session.name] = session.start(userGateBurstPrompt)
 		}
-		burst.awaitTaken(ctx, 5)
+		burst.awaitTaken(ctx, slices.Collect(maps.Values(waits))...)
 		config, err := desk.ur("gateway", "config", "opencode", "--model="+directFixtureModel)
 		if err != nil || !strings.Contains(config, "ur gateway run opencode -- opencode") || !strings.Contains(config, directFixtureModel) ||
 			!strings.Contains(config, sidecar.GatewayRunBaseUrlVariable) || strings.Contains(config, sidecar.GatewayTokenPrefix) {
@@ -686,20 +686,21 @@ func TestE2eUserGate3(t *testing.T) {
 		}
 		opencode := open("opencode", "opencode", "ur", "gateway", "run", "opencode", "--", "opencode")
 		chat := &userGateSession{name: "opencode", harness: "opencode",
-			start: func(prompt string) func() *userGateHarnessReply {
-				return opencode.start(userGateChatOrder(t, directFixtureModel, prompt)).reply
+			start: func(prompt string) *userGateHarnessWait {
+				return opencode.start(userGateChatOrder(t, directFixtureModel, prompt))
 			},
 			read: func(reply *userGateHarnessReply) *userGateResponseAnswer { return reply.chat(t) }}
 		sessions = append(sessions, chat)
 		waits[chat.name] = chat.start(userGateBurstPrompt)
-		burst.awaitTaken(ctx, 6)
+		burst.awaitTaken(ctx, slices.Collect(maps.Values(waits))...)
 
 		// Codex one loses its stream and asks again: it joins its own call and no other's
-		cut := harnesses["codex one"].start(codexOrder(userGateNextPrompt))
 		burstCut := newUserGateBurst(t, desk, userGateNextPrompt, 1)
-		burstCut.awaitTaken(ctx, 1)
+		defer burstCut.release()
+		cut := harnesses["codex one"].start(codexOrder(userGateNextPrompt))
+		burstCut.awaitTaken(ctx, cut)
 		cut.cancel()
-		joined := harnesses["codex one"].start(codexOrder(userGateNextPrompt)).reply
+		joined := harnesses["codex one"].start(codexOrder(userGateNextPrompt))
 
 		// the broker restarts and Claude Code's grant is revoked while all seven streams are open
 		if err := world.Restart(worldBlockComputeLedger); err != nil {
@@ -729,23 +730,26 @@ func TestE2eUserGate3(t *testing.T) {
 		burst.release()
 		burstCut.release()
 		for _, session := range sessions {
-			session.answers = append(session.answers, session.read(waits[session.name]()))
+			session.answers, session.restartCount = append(session.answers, session.read(waits[session.name].reply())), 1
 		}
-		sessions[0].answers = append(sessions[0].answers, joined().response(t))
+		sessions[0].answers, sessions[0].restartCount = append(sessions[0].answers, joined.reply().response(t)), 2
 		callCount := 7
 		desk.awaitProviderCalls(callCount)
 
 		// the daemon restarts during the next burst; every session goes on with the token it holds
 		live := slices.DeleteFunc(slices.Clone(sessions), func(session *userGateSession) bool { return session.harness == "claude" })
 		again := newUserGateBurst(t, desk, userGateBurstPrompt, len(live))
+		defer again.release()
+		running := []*userGateHarnessWait{}
 		for _, session := range live {
 			waits[session.name] = session.start(userGateBurstPrompt)
+			running = append(running, waits[session.name])
 		}
-		again.awaitTaken(ctx, len(live))
+		again.awaitTaken(ctx, running...)
 		stopped := desk.drainDaemon(harnesses["codex two"])
 		again.release()
 		for _, session := range live {
-			session.answers = append(session.answers, session.read(waits[session.name]()))
+			session.answers = append(session.answers, session.read(waits[session.name].reply()))
 		}
 		<-stopped
 		desk.stopDaemon()
@@ -754,7 +758,7 @@ func TestE2eUserGate3(t *testing.T) {
 		after := newUserGateBurst(t, desk, userGateNextPrompt, len(live))
 		after.release()
 		for _, session := range live {
-			session.answers = append(session.answers, session.read(session.start(userGateNextPrompt)()))
+			session.answers = append(session.answers, session.read(session.start(userGateNextPrompt).reply()))
 		}
 		callCount += len(live)
 		desk.awaitProviderCalls(callCount)
@@ -765,7 +769,7 @@ func TestE2eUserGate3(t *testing.T) {
 
 		// the hour ends: a harness renews its token by its own command, the pasted one is over
 		desk.tokenClock.Advance(61 * time.Minute)
-		if reply := sessions[4].start("After the hour.")(); reply.Status != http.StatusUnauthorized {
+		if reply := sessions[4].start("After the hour.").reply(); reply.Status != http.StatusUnauthorized {
 			t.Fatalf("the pasted token outlived its hour: HTTP %d %s", reply.Status, reply.Body)
 		}
 		if reply := harnesses["codex two"].call(codexOrder("After the hour.")); !reply.Refreshed {
@@ -776,7 +780,7 @@ func TestE2eUserGate3(t *testing.T) {
 		}
 		fresh := newUserGateBurst(t, desk, "After the hour.", 1)
 		fresh.release()
-		sessions[0].answers = append(sessions[0].answers, sessions[0].read(sessions[0].start("After the hour.")()))
+		sessions[0].answers = append(sessions[0].answers, sessions[0].read(sessions[0].start("After the hour.").reply()))
 		callCount++
 		desk.awaitProviderCalls(callCount)
 
@@ -794,7 +798,7 @@ func TestE2eUserGate4(t *testing.T) {
 	started := time.Now()
 	t.Cleanup(func() { reportUserGate(t, "GATE-4", "default", started) })
 	executable := buildUserGatewayUr(t)
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	runUserGatePlanCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		companies := newUserReviewCompanies(t, world)
 		companies.install(t, world, false)
@@ -901,10 +905,10 @@ func TestE2eUserGate4(t *testing.T) {
 		defer second.Release()
 		script(answer(first))
 		one := codex.start(ask("The first long call."))
-		awaitUserGateStall(t, ctx, first)
+		awaitUserGateStall(t, ctx, first, one)
 		script(answer(second))
 		two := codex.start(ask("The second long call."))
-		awaitUserGateStall(t, ctx, second)
+		awaitUserGateStall(t, ctx, second, two)
 		busy := codex.call(ask("A third at once.")).refusal(t)
 		if !strings.Contains(busy.Message, "maximum number of plan calls") {
 			t.Fatalf("a third call at once was refused as %+v", busy)

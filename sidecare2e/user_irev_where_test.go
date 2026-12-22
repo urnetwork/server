@@ -188,7 +188,10 @@ func (self *userReviewDesk) approveSchedule(ctx context.Context, t testing.TB, i
 	named := 0
 	for _, line := range approval.Lines() {
 		if strings.Contains(line, "Independent review") {
-			named++
+			// a later version's card also repeats the change on its "Widens" line
+			if strings.HasPrefix(line, "Independent review") {
+				named++
+			}
 			if !strings.Contains(shown.Text, line) {
 				t.Fatalf("the phone did not show %q:\n%s", line, shown.Text)
 			}

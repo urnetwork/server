@@ -86,7 +86,7 @@ func TestE2eUserImp18(t *testing.T) {
 		cards := desk.featuredCards(ctx, t)
 		labels := userImportLabels(cards)
 		const question = "Write these changes to 2 harnesses' files and import 2 featured skills? [y/N] "
-		// the picks: every harness, and the first two of the featured three
+		// the picks: the two harnesses she runs, and the first two of the featured three
 		const picks = 2
 		picked := []*sidecar.ProgramPackReview{}
 		for _, card := range cards[:picks] {
@@ -116,7 +116,10 @@ func TestE2eUserImp18(t *testing.T) {
 					t.Fatalf("ur %s opens with %+v", command, featured)
 				}
 			}
-			if len(harnesses) != 2 || !harnesses[0].focused || !strings.HasPrefix(harnesses[0].label, "claude") || !strings.HasPrefix(harnesses[1].label, "codex") {
+			// her home also keeps the settings of a harness that is gone, which only she can pick
+			if len(harnesses) != 3 || !harnesses[0].focused || !harnesses[0].checked || !strings.HasPrefix(harnesses[0].label, "claude ") ||
+				!harnesses[1].checked || !strings.HasPrefix(harnesses[1].label, "codex ") ||
+				harnesses[2].checked || !strings.Contains(harnesses[2].label, " · config only: ") {
 				t.Fatalf("ur %s finds the harnesses %+v", command, harnesses)
 			}
 			if !slices.Equal(shown, labels) {
@@ -156,7 +159,7 @@ func TestE2eUserImp18(t *testing.T) {
 				press(userImportKeySpace, func(rows []userImportRow) { rows[at].checked = !rows[at].checked })
 			}
 			for {
-				if !rows[at].checked && at < first+picks {
+				if first <= at && at < first+picks {
 					space()
 				}
 				if at == len(rows)-1 {

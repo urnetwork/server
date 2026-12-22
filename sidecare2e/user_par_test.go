@@ -146,6 +146,7 @@ func TestE2eUserPar5(t *testing.T) {
 		readme := desk.canary("build1 checks the parser") + "\n"
 		repoId := desk.build.source(ctx, t, map[string]string{
 			"README.md": readme, "go.mod": "module example.com/build1\n\ngo 1.27\n", "main.go": "package main\n\nfunc main() {}\n",
+			".gitignore": "*.log\n*.txt\n",
 		})
 		desk.build.clone(ctx, t, repoId, container.root)
 		agent := desk.build.open(ctx, t, "dana-builder", userParDeskModelName(model))
