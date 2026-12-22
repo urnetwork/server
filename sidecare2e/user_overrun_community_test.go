@@ -16,7 +16,6 @@ import (
 	"github.com/urnetwork/server/computehost"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
-	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // Sam's network over the two sellers.
@@ -34,9 +33,10 @@ func runUserOvrSam(t *testing.T, name string, run func(ctx context.Context, sam 
 	t.Helper()
 	reportUserCase(t, name, "default")
 	requireUserSdkFixture(t)
+	closing := newCaseClose(t, name, nil)
 	executable, _ := parExecutable(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world := &userOvrWorld{local: newParEngine(t, []*sidecar.InferManifestModel{parModel("par", 200*1024)}), settings: defaultUserOvrSettings(), executable: executable}
+		world := &userOvrWorld{local: newParEngine(t, []*sidecar.InferManifestModel{parModel("par", 200*1024)}), settings: userOvrClosedSettings(), executable: executable, closing: closing}
 		// what each app opened with, the laptop's first
 		hostClass, opened := sdk.SidecarHostClassDesktop, []*sidecar.InferSettings{}
 		settings := DefaultUserVariantSettings(userVariantStore)
@@ -55,11 +55,6 @@ func runUserOvrSam(t *testing.T, name string, run func(ctx context.Context, sam 
 			return app
 		}
 		home := newUserVariantBase(t, settings)
-		// the NAS serves its network's store, and the socket service keeps such a listener's lease key in the lease itself
-		// (DESIGN D-SOCK-23)
-		if err := home.World.T3().Net().Capture().ExpectCredential("socket_ticket_lease_key", sidecartest.PrivacyClassRedis, "redis {sg_"); err != nil {
-			t.Fatal(err)
-		}
 		// two devices enroll and join by a terminal before the case begins
 		ctx, cancel := home.World.StepContext(t.Context(), settings.OpenTimeout+world.settings.Timeout)
 		defer cancel()
@@ -130,14 +125,19 @@ func (self *userOvrSam) checkQuestion(ctx context.Context, label, state string, 
 	}
 }
 
-// URnetwork's services hold none of texts, and no object of Sam's at all: his NAS has the network's store.
-func (self *userOvrSam) checkPrivacy(texts ...string) {
+// How a case on Sam's network ends. URnetwork's services hold none of what was said, and no object of Sam's at all: his
+// NAS has the network's store.
+func (self *userOvrSam) came(ctx context.Context, said []string, came *userOvrCame) {
 	t := self.t
 	t.Helper()
-	stores := scanUserPayPrivacy(t, self.World, self.serviceLog, texts...)
+	stores := scanUserPayPrivacy(t, self.World, self.serviceLog, said...)
 	if objects, keys, rows := stores.Counts(); objects != 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
 		t.Errorf("the scan read %d objects, %d Redis keys and %d rows, with errors %v, want no object of Sam's", objects, keys, rows, stores.Errors())
 	}
+	came.network, came.client, came.community = self.home.Network, self.phone.caller.core.ConfigFollower().Client(), true
+	came.desks, came.phones = []*userOvrDesk{self.laptop}, []*userOvrPhone{self.phone}
+	came.others = map[sidecar.Id]string{self.home.Nas.Binding.SidecarId: "nas"}
+	self.userOvrWorld.came(ctx, said, came)
 }
 
 // Waits until every device of Sam's reads the policy his phone last saved, which stops the direct calls of providers.
@@ -197,7 +197,7 @@ func TestE2eUserOvr3Community(t *testing.T) {
 		sam.phone.answer(ctx, "saygm", "keep")
 		sam.checkWakes(ctx, 2)
 		sam.checkQuestion(ctx, "after Sam's answer", "kept", false, 1)
-		sam.checkPrivacy(task)
+		sam.came(ctx, []string{task}, &userOvrCame{saygm: "kept", engy: "in use", costs: userOvrOverrunCosts(1)})
 	})
 }
 
@@ -236,6 +236,8 @@ func TestE2eUserOvr4Community(t *testing.T) {
 		sam.checkQuestion(ctx, "after Use again", "in_use", false, 1)
 		const back, backAnswer = "Run the tests again.", "Thirteen tests pass."
 		laptop.serves(ctx, tester, userOvrSaygmFlash, back, backAnswer)
-		sam.checkPrivacy(task, refused, carry, carried, back, backAnswer)
+		sam.came(ctx, []string{task, refused, carry, carried, back, backAnswer}, &userOvrCame{saygm: "in use", engy: "in use",
+			costs: append(userOvrOverrunCosts(1), userOvrCost{model: "saygm-" + userOvrFlash, amount: userOvrSmallCharge, count: 1},
+				userOvrCost{model: "engy-" + userOvrFlash, amount: userOvrSmallCharge, count: 1})})
 	})
 }

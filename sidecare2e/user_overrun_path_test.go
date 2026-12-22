@@ -30,6 +30,8 @@ type userOvrOthers struct {
 	room     *computeservice.EnclaveRecord
 	// what the enclave's first interval holds while it runs
 	held int64
+	// what they were charged
+	costs []userOvrCost
 }
 
 // Opens Cleo's agents and starts Ana's enclave, at the start of one of its intervals.
@@ -89,7 +91,16 @@ func (self *userOvrOthers) goOn(ctx context.Context) int64 {
 		balance, err := world.client(self.team.ana.caller.device).Balance(ctx)
 		return err == nil && balance.HeldNanoUsd == 0, err
 	})
-	return userPayRoomDebit + (inputTokens*prices.InputMicroUsdPerMillion+outputTokens*prices.OutputMicroUsdPerMillion)/1_000 + userPay7SearchPrice + userOvrSmallCharge
+	self.costs = []userOvrCost{
+		{kind: computemodel.ComputeChargeKindEnclaveRun, amount: userPayRoomDebit, count: 1},
+		{model: userOvrTeeCharged, amount: (inputTokens*prices.InputMicroUsdPerMillion + outputTokens*prices.OutputMicroUsdPerMillion) / 1_000, count: 1},
+		{kind: computemodel.ComputeChargeKindWebSearch, amount: userPay7SearchPrice, count: 1}, {model: "engy-" + userOvrFlash, amount: userOvrSmallCharge, count: 1},
+	}
+	spent := int64(0)
+	for _, cost := range self.costs {
+		spent += cost.amount
+	}
+	return spent
 }
 
 // Names another provider's model for the calls the person's own model can't take.
