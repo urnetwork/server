@@ -10,8 +10,16 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -20,6 +28,9 @@ const (
 	userTierUpgradeRetry  = "an upgrade during the store's billing retry"
 	userTierUpgradeStripe = "Compute Pro to Compute Ultra on Stripe"
 	userTierUpgradeBack   = "Compute Pro again at the renewal"
+
+	// what the network's config calls the phone that bought its plan
+	userTierUpgradeIphone = "danas-iphone"
 
 	// how long ago the plans of the case were bought, and the one whose month is nearly over
 	userTierUpgradeAgo      = 10 * 24 * time.Hour
@@ -49,8 +60,14 @@ func runUserTierUpgrade(t *testing.T) {
 		dana := world.open(ctx, "dana-tier2", "Dana's iPhone", "Dana's Android phone")
 		iphone, android := dana.devices[0], dana.devices[1]
 		world.endFixturePro(ctx, dana.networkId())
+		dana.nameDevices(ctx, t, userTierUpgradeIphone, "danas-android")
 		mini := store.subscribe(dana, sidecar.ComputeTierMini, userTierUpgradeAgo)
 		store.reportTwice(dana, iphone, mini, "credited")
+		// the network's own credential names no device: her Android phone can say only which store
+		if line := readUserTiers(t, android.app).Period.StoreChangeLine(); line != "Change Compute Mini in the App Store" {
+			t.Fatalf("before the iPhone's own report the Android phone says %q", line)
+		}
+		store.reportFrom(iphone, mini)
 		plans := world.requireStorePeriod(iphone, sidecar.ComputeTierMini, "active", mini)
 		miniGrant := userTierGrant(plans, sidecar.ComputeTierMini)
 		if balance := readUserTierBalance(t, iphone.app); miniGrant < 5*computeLedgerCredit || balance.BalanceNanoUsd != miniGrant {
@@ -83,15 +100,20 @@ func runUserTierUpgrade(t *testing.T) {
 		if plans.Plans[2].ComputeCredits != 5 || plans.Plans[3].ComputeCredits != 15 {
 			t.Fatalf("the sheet compares %+v with %+v", plans.Plans[2], plans.Plans[3])
 		}
-		// the Android phone sells nothing: the plan is the App Store's, and every way to buy says so
+		// the Android phone sells nothing: the plan is the App Store's on the iPhone that bought it, and every way to buy
+		// says so
 		world.requireStorePeriod(android, sidecar.ComputeTierMini, "active", mini)
+		const where = "Change Compute Mini in the App Store on " + userTierUpgradeIphone
+		if line := readUserTiers(t, android.app).Period.StoreChangeLine(); line != where {
+			t.Fatalf("the Android phone says %q, want %q", line, where)
+		}
 		sessions := world.stripe.RequestCount(userTierCheckoutRoute)
 		if url, err := android.app.Compute().Subscribe(sidecar.ComputeTierPro.String()); err == nil || !strings.Contains(err.Error(), "manage_in_store") {
 			t.Fatalf("the Android phone was sold Compute Pro at %q, %v", url, err)
 		}
 		terminal := newUserPay2Cli(t, ctx, executable, android.core)
 		output, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, "compute", "plan", "pro"))
-		if err != nil || !strings.Contains(string(output), "Change your subscription in the App Store.") {
+		if err != nil || !strings.Contains(string(output), where+".") {
 			t.Fatalf("ur compute plan pro on an App Store plan: %v\n%s", err, output)
 		}
 		if opened := world.stripe.RequestCount(userTierCheckoutRoute) - sessions; opened != 0 {
@@ -105,7 +127,9 @@ func runUserTierUpgrade(t *testing.T) {
 		upgraded := userTierUpgradeGrant(plans, sidecar.ComputeTierMini, sidecar.ComputeTierPro,
 			mini.PurchaseDate.UnixMilli(), mini.ExpiresDate.UnixMilli(), pro.PurchaseDate.UnixMilli())
 		for _, device := range dana.devices {
-			world.requireStorePeriod(device, sidecar.ComputeTierPro, "active", pro)
+			if plans := world.requireStorePeriod(device, sidecar.ComputeTierPro, "active", pro); plans.Period.StoreDevice != userTierUpgradeIphone {
+				t.Fatalf("%s says the upgraded plan is changed on %q", device.name, plans.Period.StoreDevice)
+			}
 			if balance := readUserTierBalance(t, device.app); balance.BalanceNanoUsd != upgraded {
 				t.Fatalf("%s shows %+v after the upgrade, want %d", device.name, balance, upgraded)
 			}
@@ -239,6 +263,52 @@ func runUserTierUpgrade(t *testing.T) {
 		}
 		world.checkpoint(ctx, userTierUpgradeBack, sam)
 	})
+}
+
+// The app reports a purchase it already reported, now with its own device's credential, as an app whose device runs does.
+func (self *userTierStore) reportFrom(device *userTierDevice, transaction *computetest.FakeAppleTransaction) {
+	t := self.world.t
+	t.Helper()
+	network, api := device.person.network, self.space.GetApi()
+	previous := api.GetByJwt()
+	defer api.SetByJwt(previous)
+	clientId := server.Id(device.core.Identity().ClientId)
+	client := model.GetNetworkClient(t.Context(), clientId)
+	if client == nil || client.NetworkId != network.NetworkId {
+		t.Fatalf("%s's client is %+v", device.name, client)
+	}
+	owner := session.NewByJwt(network.NetworkId, network.OwnerUserId, network.Name, false, false)
+	api.SetByJwt(owner.Client(client.DeviceId, clientId).Testing_Sign())
+	report, err := self.report(device, transaction)
+	if err != nil || report.Status != controller.VerifyPurchaseStatusAlreadyCredited || report.Finalize != sdk.SidecarComputeFinalizeFinish {
+		t.Fatalf("%s's own report was answered %+v, %v", device.name, report, err)
+	}
+}
+
+// The person names the network's devices, in their order, in the config each of them follows.
+func (self *userTierPerson) nameDevices(ctx context.Context, t testing.TB, names ...string) {
+	t.Helper()
+	table := &protocol.ConfigNameTable{}
+	for index, device := range self.devices {
+		table.Names = append(table.Names, &protocol.ConfigName{SidecarId: device.core.Identity().SidecarId.Bytes(), Name: names[index]})
+	}
+	encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pin, err := saveWorldBase(ctx, self.devices[0].world.settings.RateLimitWaitTimeout, func(ctx context.Context) (*bridge.AuthPin, error) {
+		return self.network.Owner().Follower().Client().ConfirmedWriter().SaveHead(ctx, func(head *sidecar.ConfigHead) (*sidecar.ConfigHead, error) {
+			return head.WithFile(sidecar.ConfigHeadNamesPath, encoded)
+		})
+	})
+	if err != nil {
+		t.Fatalf("name the devices: %v", err)
+	}
+	for _, device := range self.devices {
+		if _, err := device.device.Follower().Client().WaitFor(ctx, pin.GetVersion()); err != nil {
+			t.Fatalf("%s's config names: %v", device.name, err)
+		}
+	}
 }
 
 // The app's plan is the App Store's, for the transaction's own period.

@@ -1337,6 +1337,7 @@ tables:
       period_end: compute-6
       period_start: compute-6
       state: compute-6
+      store_sidecar_id: compute-6
       tier: compute-6
       update_time: compute-6
   compute_reserve:
