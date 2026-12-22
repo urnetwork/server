@@ -65,7 +65,8 @@ class DriverTest(unittest.TestCase):
             (sidecar / "engine.go").write_text("package sidecar\n", encoding="utf-8")
             subprocess.run(["git", "init", "--quiet", str(sidecar)], check=True)
             stream = io.BytesIO()
-            campaign = {"paths": {"server": worker.SERVER, "sidecar": sidecar}, "build": SimpleNamespace(hosts=["127.0.0.1 table.example\n"], manifest={"tests": []}),
+            build = SimpleNamespace(hosts=["127.0.0.1 table.example\n"], manifest={"tests": [{"directory": "server/evshost"}]})
+            campaign = {"paths": {"server": worker.SERVER, "sidecar": sidecar}, "build": build,
                         "module": {"Replace": [{"New": {"Path": "../sidecar"}}, {"New": {"Path": "./third_party/pgx"}}]},
                         "revisions": {"sidecar": ("a" * 40, "modified")}, "plan": [phase("TestE2eUserStart2")],
                         "selection": ["--test", "START-2"], "seed": "7"}
@@ -82,6 +83,7 @@ class DriverTest(unittest.TestCase):
                 self.assertFalse([name for name in names if name.endswith(".go")])
                 self.assertIn("work/src/server/sidecare2e/run.py", names)
                 self.assertIn("work/src/server/third_party/pgx", names)
+                self.assertTrue(archive.getmember("work/src/server/evshost").isdir())
                 self.assertIn("127.0.0.1 table.example", text("work/hosts"))
                 self.assertEqual(f"sidecar\t{'a' * 40}\tmodified\n", text("work/src/pins.tsv"))
                 self.assertIn("'nightly' '/work/fixture-env.sh' '/receipts/runs' '--test' 'START-2' '--shard' '2/3' '--seed' '7'",

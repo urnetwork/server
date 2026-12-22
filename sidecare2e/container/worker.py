@@ -291,6 +291,12 @@ def add_text(archive, name, text, mode=0o644):
     add_bytes(archive, name, text.encode(), mode)
 
 
+def add_folder(archive, name, mode=0o755):
+    entry = tarfile.TarInfo(name)
+    entry.type, entry.mode = tarfile.DIRTYPE, mode
+    archive.addfile(entry)
+
+
 def write_input(stream, settings, campaign, shard, files):
     """The worker's whole input: its scripts, private fixture resources, sources without Go code, and binaries."""
     paths, module = campaign["paths"], campaign["module"]
@@ -322,9 +328,7 @@ def write_input(stream, settings, campaign, shard, files):
         add_text(archive, "work/run.sh", "set -u\numask 077\nmkdir -p /work/tmp\ncd /work/src/server\n"
                  f"exec bash ./sidecar-e2e.sh {' '.join(map(quote, words))}\n")
 
-        portable = tarfile.TarInfo("work/portable")
-        portable.type, portable.mode = tarfile.DIRTYPE, 0o700
-        archive.addfile(portable)
+        add_folder(archive, "work/portable", 0o700)
         # The checked-in synthetic resources, on this worker's stores. The maintenance role connects as the owner does.
         fixtures = {name: (resources / name).read_bytes() for name in listed_files(resources, ".")}
         fixtures["vault/local/pg_maintenance.yml"] = fixtures["vault/local/pg.yml"]
@@ -337,9 +341,10 @@ def write_input(stream, settings, campaign, shard, files):
                                                       for name, (revision, state) in campaign["revisions"].items()))
         for replacement in module.get("Replace") or []:
             if not replacement["New"].get("Version"):
-                folder = tarfile.TarInfo("work/src/" + os.path.normpath(f"server/{replacement['New']['Path']}"))
-                folder.type, folder.mode = tarfile.DIRTYPE, 0o755
-                archive.addfile(folder)
+                add_folder(archive, "work/src/" + os.path.normpath(f"server/{replacement['New']['Path']}"))
+        # A test runs in its package's folder, which has no other file here when the package is only Go code.
+        for directory in sorted({entry["directory"] for entry in campaign["build"].manifest["tests"]}):
+            add_folder(archive, f"work/src/{directory}")
         packages = sorted({phase["command"][-1].removeprefix("./") for phase in campaign["plan"] if "command" in phase})
         for name in listed_files(SERVER, "sidecar-e2e.sh", "test-env.sh", "go.mod", "local", "sidecare2e", *packages):
             if not name.endswith(".go"):
