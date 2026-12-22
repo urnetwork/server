@@ -462,6 +462,9 @@ func (self *tierMonth) requireNeeds(ctx context.Context, enclaveId sidecar.Id, w
 			read, err := store.Read(ctx, enclaveId)
 			t.Errorf("%s is told that %d months are due, and reads the enclave's settings as %+v, %v", label, len(balance.MonthsDue), read, err)
 		}
+		for _, other := range watches {
+			t.Errorf("%s said it %d times", other.label, other.count.Load())
+		}
 		t.Fatalf("%s never said that the next month needs credit", watch.label)
 	}
 }

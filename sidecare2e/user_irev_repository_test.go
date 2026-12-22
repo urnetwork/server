@@ -25,6 +25,7 @@ import (
 
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -105,7 +106,7 @@ type userReviewRepository struct {
 	folder string
 	build  *userReviewTerminal
 	laptop *userReviewTerminal
-	// a synthetic access token, made for this run
+	// a synthetic API key, made for this run
 	token string
 	// text of the run that no reviewer may read, by what it is
 	private map[string]string
@@ -180,13 +181,14 @@ func withUserReviewRepository(t *testing.T, directory string, run func(testing.T
 	})
 }
 
-// A synthetic token in the form a code host issues, new on every run, so no
-// source file holds one.
+// A synthetic API key in URnetwork's own form, new on every run, so no source
+// file holds one. That form is masked with no ask. A code host's token goes to
+// a model as written until Dana answers about it (§37.5, CO-75).
 func newUserReviewToken(t testing.TB) string {
 	t.Helper()
 	const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 	token := strings.Builder{}
-	token.WriteString("ghp" + "_")
+	token.WriteString("urn" + "_")
 	for range 36 {
 		index, err := rand.Int(rand.Reader, big.NewInt(int64(len(letters))))
 		if err != nil {
@@ -529,12 +531,20 @@ func (self *userReviewRepository) reviewed(t testing.TB, request *sidecar.InferR
 // what the services hold.
 func (self *userReviewRepository) sealed(t testing.TB) {
 	t.Helper()
+	capture := self.world.T3().Net().Capture()
+	// a key a service keeps for itself, in the one Redis key its design gives it: the edges' daily keys (mx-1, tls-2) and
+	// a listener's lease key (D-SOCK-23)
+	for _, kept := range [][2]string{{"K_mxc_day", "redis {vhk}mx:"}, {"tls_visitor_fleet_daily", "redis {vhk}tls:"}, {"socket_ticket_lease_key", "redis {sg_"}} {
+		if err := capture.ExpectCredential(kept[0], sidecartest.PrivacyClassRedis, kept[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
 	stores, err := sidecart3.CaptureStores(self.world.T3().Net(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, finding := range self.world.T3().Net().Capture().Scan() {
-		t.Errorf("%s was readable in %s as %s", finding.Needle, finding.Class, finding.Form)
+	for _, finding := range capture.Scan() {
+		t.Errorf("%s was readable in %s as %s: %s", finding.Needle, finding.Class, finding.Form, finding.Source)
 	}
 	objects, keys, rows := stores.Counts()
 	if objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {

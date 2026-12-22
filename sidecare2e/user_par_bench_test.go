@@ -302,6 +302,10 @@ func (self *par16Tool) Schema() []byte {
 	return []byte(`{"type":"object","properties":{"to":{"type":"string"}},"required":["to"],"additionalProperties":false}`)
 }
 func (self *par16Tool) Mode() string { return sidecar.HarnessToolParallel }
+
+// It touches nothing another call of its response holds.
+func (self *par16Tool) Keys([]byte) []sidecar.HarnessToolKey { return []sidecar.HarnessToolKey{} }
+
 func (self *par16Tool) Tier() string {
 	if self.name == par16SendTool {
 		return sidecar.HarnessToolTierOutward
@@ -712,6 +716,8 @@ func (self *par16Host) run(ctx context.Context, request harnessbench.ParallelReq
 	answer, polled := "", time.Duration(0)
 	var asked, jobbed time.Time
 	guessed := false
+	// the run's agents at work, and whether its entry agent has settled
+	busy, idle := map[string]bool{}, false
 	for settled := false; !settled; {
 		select {
 		case event := <-self.events:
@@ -747,8 +753,13 @@ func (self *par16Host) run(ctx context.Context, request harnessbench.ParallelReq
 				}
 				self.steps = append(self.steps, &par16Step{agent: agent.Id().String(), start: jobbed, end: time.Now()})
 				self.stateLock.Unlock()
+			case sidecar.HarnessEventAgentStart:
+				busy[event.Agent] = true
 			case sidecar.HarnessEventAgentSettled:
-				settled = event.Agent == agent.Id().String() && self.model.Remaining() == 0
+				delete(busy, event.Agent)
+				idle = idle || event.Agent == agent.Id().String()
+				// a single call's helper takes its turn after the run that launched it ended
+				settled = idle && len(busy) == 0 && self.model.Remaining() == 0
 			}
 		case <-limit.C:
 			calls := []string{}

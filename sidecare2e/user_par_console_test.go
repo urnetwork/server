@@ -155,6 +155,12 @@ func (self *userPar12Console) paint(output string) {
 	self.changed = make(chan struct{})
 }
 
+func (self *userPar12Console) painted() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.frame
+}
+
 // Waits until the screen shows what holds asks for.
 func (self *userPar12Console) await(ctx context.Context, t testing.TB, what string, holds func(*userPar12Screen) bool) *userPar12Screen {
 	t.Helper()
@@ -170,7 +176,7 @@ func (self *userPar12Console) await(ctx context.Context, t testing.TB, what stri
 		select {
 		case <-changed:
 		case <-self.drained:
-			t.Fatalf("%s's window closed before it showed %s:\n%s", self.agent, what, screen)
+			t.Fatalf("%s's window closed before it showed %s:\n%s\nlast painted %q", self.agent, what, screen, self.painted())
 		case <-ctx.Done():
 			t.Fatalf("%s's window never showed %s: %v\n%s", self.agent, what, ctx.Err(), screen)
 		}
@@ -399,7 +405,8 @@ type userPar12State struct {
 func (self *userParStack) heldStates(ctx context.Context, t testing.TB, link *userPar11Link, events *userPar12Events) []*userPar12State {
 	t.Helper()
 	agentOf := func(console *userPar12Console) string { return self.consoleAgent(ctx, t, console.agent).Id().String() }
-	// a guide the laptop doesn't hold, read while the store can't be reached
+	// a guide the laptop doesn't hold, read while the store can't answer for the shared repo; a new session's claim is
+	// written to Sam's vault, which it still answers for (QD-2094)
 	read := func(prompt string, background bool) (*computetest.ScriptedToolCall, func()) {
 		callId := "read-" + sidecar.NewId().String()
 		path := "guides/" + callId + ".md"
@@ -427,7 +434,7 @@ func (self *userParStack) heldStates(ctx context.Context, t testing.TB, link *us
 		}},
 		{name: "tool", hold: func(console *userPar12Console, prompt string) *userPar12Hold {
 			call, release := read(prompt, false)
-			link.set(true, 0)
+			link.refuse(self.shared.RepoId())
 			self.model.onText(prompt, userParCalls("", call))
 			return &userPar12Hold{release: release, held: func() { self.waits.start(ctx, t, "K-28", call.Id) }}
 		}},
@@ -468,7 +475,7 @@ func (self *userParStack) heldStates(ctx context.Context, t testing.TB, link *us
 		}},
 		{name: "job", hold: func(console *userPar12Console, prompt string) *userPar12Hold {
 			call, release := read(prompt, true)
-			link.set(true, 0)
+			link.refuse(self.shared.RepoId())
 			waitId := "await-" + call.Id
 			self.model.onText(prompt, userParCalls("", call))
 			self.model.onResult(call.Id, func(result string) *computetest.ScriptedTurn {
@@ -724,10 +731,11 @@ func (self *userParStack) actBeside(ctx context.Context, t testing.TB, view *sdk
 	}
 }
 
-// The turn that asks for a plan's review.
+// The turn that asks for a plan's review. One session reports several, each a
+// call of its own: a report made again under one id is answered as the first was.
 func userPar12Plan(t testing.TB, title string) *computetest.ScriptedTurn {
 	t.Helper()
-	return userParCalls("", &computetest.ScriptedToolCall{Name: sidecar.AgentToolWorkPlan, Arguments: string(userProgramJson(t, map[string]any{
+	return userParCalls("", &computetest.ScriptedToolCall{Id: "plan-" + sidecar.NewId().String(), Name: sidecar.AgentToolWorkPlan, Arguments: string(userProgramJson(t, map[string]any{
 		"goal": title, "done": "Report saved", "deadline": "in an hour", "first_pass": []string{"files"},
 		"steps": []map[string]any{{"id": "files", "title": title, "state": "doing"}},
 	}))})

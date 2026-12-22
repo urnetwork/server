@@ -47,6 +47,7 @@ func TestE2eUserCache22(t *testing.T) {
 			shown += charged
 			stock.at(ctx, desk, runId, uint64(i), 2)
 		}
+		plan.checkAnswered(t)
 		world.checkCharges(ctx, caller, shown)
 		checkCache21DeskPrivacy(t, world.World)
 		stock.finish(t)
@@ -61,7 +62,7 @@ func runUserCache22Route(ctx context.Context, t testing.TB, desk *cache21Desk, r
 	cached, charged := uint64(0), uint64(0)
 	for i := range userCache22Prompts {
 		path, answer := fmt.Sprintf("note-%d.txt", i+1), fmt.Sprintf("Note %d is saved.", i+1)
-		prompt := fmt.Sprintf("Save note %d in %s.", i+1, path)
+		prompt := fmt.Sprintf("Save note %d.", i+1)
 		if err := route.script(
 			&cache21DeskAnswer{part: route.part, last: prompt, calls: cache21DeskPlanned(t, fmt.Sprint(i+1), "Save the note",
 				cache21DeskCall(t, fmt.Sprintf("call-write-%d", i+1), "write", map[string]string{"path": path, "content": fmt.Sprintf("Note %d. %s", i+1, canary)}))},
@@ -174,6 +175,7 @@ func TestE2eUserCache21(t *testing.T) {
 			shown += charged
 			stock.at(ctx, desk, runId, uint64(i), uint64(len(routes)))
 		}
+		plan.checkAnswered(t)
 		world.checkCharges(ctx, caller, shown)
 		checkCache21DeskPrivacy(t, world.World)
 		stock.finish(t)
@@ -215,26 +217,31 @@ func runUserCache21Route(ctx context.Context, t testing.TB, desk *cache21Desk, r
 	prompt("Read the plan back, twice.", "Both readings agree.", []string{},
 		&cache21DeskAnswer{part: route.part, last: "Read the plan back, twice.", calls: reading("call-first", `{"limit": 2, "path": %q}`)},
 		&cache21DeskAnswer{part: route.part, last: "call-first", calls: reading("call-second", `{"path": %q, "limit": 2}`)})
-	// A helper on the same model may only read. It tries to write all the same.
-	helped := prompt("Have a helper count the lines.", "The plan has two lines.", []string{},
-		&cache21DeskAnswer{part: route.part, last: "Have a helper count the lines.", calls: cache21DeskPlanned(t, "launch", "Have a helper count the lines",
-			cache21DeskCall(t, "call-launch", sidecar.HarnessToolAgentLaunch, map[string]any{
-				"name": name + "-helper", "model": route.low, "instructions": userCache21Helper, "tools": []string{"read"},
-			}))},
-		&cache21DeskAnswer{part: route.part, last: "call-launch", calls: []*computetest.ScriptedToolCall{
-			cache21DeskCall(t, "call-wait", sidecar.HarnessToolAgentWait, map[string]string{"agent": name + "-helper"})}},
-		&cache21DeskAnswer{part: route.part, last: userCache21Helper, calls: []*computetest.ScriptedToolCall{
-			cache21DeskCall(t, "call-overwrite", "write", map[string]string{"path": userCache21Plan, "content": "Nothing."})}},
-		&cache21DeskAnswer{part: route.part, last: "call-overwrite", text: "Two lines."})
-	refused := 0
-	for _, event := range helped.events {
-		var failed bool
-		if event.Type == sidecar.HarnessEventToolExecutionEnd && event.Agent != agent.Id().String() && event.Decode("isError", &failed) && failed {
-			refused += 1
+	calls, raised := 7, 5
+	if !route.personal {
+		calls, raised = 10, 8
+		// A helper on the same model may only read. It tries to write all the same.
+		helped := prompt("Have a helper count the lines.", "The plan has two lines.", []string{},
+			&cache21DeskAnswer{part: route.part, last: "Have a helper count the lines.", calls: cache21DeskPlanned(t, "launch", "Have a helper count the lines",
+				cache21DeskCall(t, "call-launch", sidecar.HarnessToolAgentLaunch, map[string]any{
+					"name": name + "-helper", "model": route.low, "instructions": userCache21Helper, "tools": []string{"read"},
+				}))},
+			&cache21DeskAnswer{part: route.part, last: "call-launch", calls: []*computetest.ScriptedToolCall{
+				cache21DeskCall(t, "call-wait", sidecar.HarnessToolAgentWait, map[string]string{"agent": name + "-helper"})}},
+			&cache21DeskAnswer{part: route.part, last: userCache21Helper, calls: []*computetest.ScriptedToolCall{
+				cache21DeskCall(t, "call-overwrite", "write", map[string]string{"path": userCache21Plan, "content": "Nothing."})}},
+			&cache21DeskAnswer{part: route.part, last: "call-overwrite", text: "Two lines."},
+			cache21DeskReview())
+		refused := 0
+		for _, event := range helped.events {
+			var failed bool
+			if event.Type == sidecar.HarnessEventToolExecutionEnd && event.Agent != agent.Id().String() && event.Decode("isError", &failed) && failed {
+				refused += 1
+			}
 		}
-	}
-	if refused != 1 {
-		t.Fatalf("%s: %d of the helper's one write were refused", route.api, refused)
+		if refused != 1 {
+			t.Fatalf("%s: %d of the helper's one write were refused", route.api, refused)
+		}
 	}
 	// Dana raises the effort for the rest of the run.
 	if err := desk.view.SetModel(agent.Id().String(), route.high); err != nil {
@@ -249,16 +256,18 @@ func runUserCache21Route(ctx context.Context, t testing.TB, desk *cache21Desk, r
 
 	own, helper := []*cache21DeskRequest{}, []*cache21DeskRequest{}
 	for _, request := range cache21DeskRequests(t, route.cache.Records()[first:]) {
-		if bytes.Contains(request.record.Body, []byte("Save the plan.")) {
+		switch {
+		case userCacheIsReview(request.record.Body):
+			// a call of its own, with no head of the run's
+		case bytes.Contains(request.record.Body, []byte("Save the plan.")):
 			own = append(own, request)
-		} else {
+		default:
 			helper = append(helper, request)
 		}
 	}
-	if len(own) != 10 || len(helper) != 2 {
+	if helped := map[bool]int{false: 2}[route.personal]; len(own) != calls || len(helper) != helped {
 		t.Fatalf("%s: Dana's run made %d calls and its helper %d", route.api, len(own), len(helper))
 	}
-	const raised = 8
 	settings := route.cache.Settings()
 	for i, request := range own {
 		// Every setting is the first request's, the effort of Chat Completions apart.
@@ -296,7 +305,9 @@ func runUserCache21Route(ctx context.Context, t testing.TB, desk *cache21Desk, r
 			t.Fatalf("%s: request %d read %d tokens of the %d before it", route.api, i+1, request.record.Usage.ReadTokenCount, whole)
 		}
 	}
-	checkUserCache21Helper(t, route, own[0], helper[0])
+	if !route.personal {
+		checkUserCache21Helper(t, route, own[0], helper[0])
+	}
 	// Both readings' input maps went back as the same bytes.
 	readings := own[len(own)-1].arguments(t)
 	if one := readings["call-first"]; one == "" || one != readings["call-second"] {

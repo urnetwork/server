@@ -123,7 +123,10 @@ func TestE2eUserModel4(t *testing.T) {
 		world.requireNothingSent(ctx, dana.caller, sent, "the answered chats")
 		dana.checkRecord(ctx, sent, faulty)
 
-		// In the middle of a chat the relay gives each machine's key as one it holds itself, so no draw meets an honest one.
+		// In the middle of a chat the relay gives each machine's key as one it holds itself, so no draw meets an honest
+		// one. The chat's next call was admitted ahead, as its last answer ended, on a key no relay can change any more
+		// (D-CACHE-21), so Dana comes back once that admission's one-use nonces have expired.
+		world.clock.Advance(world.chutes.Settings().NonceLifetime)
 		if err := world.faults.Set(computetest.FakeBrokerFaultForgeKeys); err != nil {
 			t.Fatal(err)
 		}
@@ -162,7 +165,7 @@ func TestE2eUserModel4(t *testing.T) {
 		// The policy's freshness ticket lapses with no newer one, then a new
 		// policy no longer names the seller, though the catalog still does.
 		world.clock.Advance(15 * 24 * time.Hour)
-		dana.refused(ctx, chat, sent, "the policy's ticket lapsed", userModel4Unlisted)
+		dana.refused(ctx, chat, sent, "the policy's ticket lapsed", "freshness ticket lapsed")
 		withdrawUserModelTeePolicy(t, world.directComputeWorld, dana.caller.policyDevice, world.clock)
 		dana.refused(ctx, chat, sent, "the seller is withdrawn", userModel4Unlisted)
 		dana.refusedInTerminal(ctx, sent, userModel4Unlisted)
@@ -317,7 +320,7 @@ func (self *userModel4Person) chat(ctx context.Context, name string) *userModelP
 	if err != nil {
 		t.Fatal(err)
 	}
-	return listenUserModelPhoneChat(ctx, t, view, name, teeWorldModel)
+	return listenUserModelPhoneChat(ctx, t, self.caller.device.Sidecar(), view, name, teeWorldModel)
 }
 
 // Scripts one turn whose usage no other turn of the case has.

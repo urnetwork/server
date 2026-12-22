@@ -126,7 +126,7 @@ func (self *cache21DeskPlan) connect(ctx context.Context, t testing.TB, caller *
 
 // The plan as a route a run takes.
 func (self *cache21DeskPlan) route() *cache21DeskRoute {
-	return &cache21DeskRoute{api: sidecar.InferApiResponses, part: cache21DeskPlanModel, low: cache21DeskPlanLow, high: cache21DeskPlanHigh,
+	return &cache21DeskRoute{personal: true, api: sidecar.InferApiResponses, part: cache21DeskPlanModel, low: cache21DeskPlanLow, high: cache21DeskPlanHigh,
 		cache: self.cache, remaining: self.api.Remaining, script: func(answers ...*cache21DeskAnswer) error {
 			turns := []computetest.FakePlanTurn{}
 			for _, answer := range answers {
@@ -141,6 +141,21 @@ func (self *cache21DeskPlan) route() *cache21DeskRoute {
 			}
 			return self.api.Script(turns...)
 		}}
+}
+
+// Every request the plan's API received was answered from the script: one it has no answer for is refused before the
+// cache reads it, and a run may go on without.
+func (self *cache21DeskPlan) checkAnswered(t testing.TB) {
+	t.Helper()
+	asked := 0
+	for _, request := range self.api.Requests() {
+		if request.Method == http.MethodPost && request.Path == "/v1/responses" {
+			asked += 1
+		}
+	}
+	if answered := len(self.cache.Records()); asked != answered {
+		t.Fatalf("the plan's API was asked %d times and answered %d", asked, answered)
+	}
 }
 
 // The body of each model request the plan's API received, in order, and what its cache read of it.

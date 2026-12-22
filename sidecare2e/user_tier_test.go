@@ -1059,7 +1059,8 @@ func TestE2eUserTier19(t *testing.T) {
 		if got := tierFineCredits(24 * hour); got != "0.19726" {
 			t.Fatalf("a day of 120 GB is %s credits, want 0.19726", got)
 		}
-		world.checkTierStorageSpend(ctx, dana.phone.app.Compute(), dana.tierCli(ctx), 24*hour, 24)
+		// Every hour cost what the store held then, which the network's own upkeep may have grown by a few bytes.
+		world.checkTierStorageSpend(ctx, dana.phone.app.Compute(), dana.tierCli(ctx), balance.chargedNanoUsd, 24)
 
 		// Dana adds 50 GB, and the next hour charges for them.
 		reels = append(reels, world.write(ctx, dana.laptop, dana.repoId, "more-reels", 2, 5)...)
@@ -1069,7 +1070,7 @@ func TestE2eUserTier19(t *testing.T) {
 			t.Fatalf("an hour of 170 GB is %s credits, want 0.01164", got)
 		}
 		dana.checkBalance(ctx, balance.nanoUsd)
-		world.checkTierStorageSpend(ctx, dana.phone.app.Compute(), dana.tierCli(ctx), 24*hour+grown, 25)
+		world.checkTierStorageSpend(ctx, dana.phone.app.Compute(), dana.tierCli(ctx), balance.chargedNanoUsd, 25)
 
 		// 3. Dana spends the rest on models. The laptop's whole daily budget is there for one call: no hour of storage
 		// drew it.
@@ -1219,7 +1220,7 @@ func TestE2eUserTier19Team(t *testing.T) {
 			t.Fatalf("acme's store, suspended %s, is due for deletion %v: %+v with the reserve %+v", suspendedAt, deleteTime, spent, spent.StorageReserve)
 		}
 		ana.checkReadOnly(ctx, repoId, library[0])
-		if early := tierDeliverWarnings(ctx, t, mailbox, 30); len(early) != 0 {
+		if early := tierDeliverWarnings(ctx, t, mailbox, 30, *deleteTime); len(early) != 0 {
 			t.Fatalf("the suspension itself warned %v of a deletion", early)
 		}
 
@@ -1236,7 +1237,7 @@ func TestE2eUserTier19Team(t *testing.T) {
 				break
 			}
 			left := (int64(deleteTime.Sub(now)) + int64(24*time.Hour) - 1) / int64(24*time.Hour)
-			if recipients := tierDeliverWarnings(ctx, t, mailbox, left); len(recipients) != 0 {
+			if recipients := tierDeliverWarnings(ctx, t, mailbox, left, *deleteTime); len(recipients) != 0 {
 				if !slices.Equal(recipients, billing) {
 					t.Fatalf("the warning %d days ahead went to %v, want %v", left, recipients, billing)
 				}
@@ -1640,6 +1641,8 @@ func runUserTier25(t *testing.T, missedHourCount int) {
 		defer acme.phone.close(t)
 		networkId := acme.network.NetworkId
 		world.setPlan(ctx, networkId, computemodel.ComputeTierLevelMini)
+		// The worker starts on the hour, so its looks for a store to delete fall with the hourly charges.
+		world.clock.AdvanceTo(world.clock.Now().Truncate(time.Hour).Add(time.Hour))
 		jobs := newUserTierStorageJobs(ctx, t, world)
 		defer jobs.close()
 
@@ -1679,7 +1682,7 @@ func runUserTier25(t *testing.T, missedHourCount int) {
 		acme.checkReadOnly(ctx, libraryId, library[0])
 
 		// 3. Hour by hour until the store is deleted.
-		end := world.runDown(ctx, acme, jobs, mailbox, campaignId, balance.reserveNanoUsd, deletedAt, missedHourCount)
+		end := world.runDown(ctx, acme, jobs, mailbox, balance.reserveNanoUsd, deletedAt, missedHourCount)
 		qualification.outage(t, world)
 		for _, repoId := range []sidecar.Id{libraryId, campaignId} {
 			if object := jobs.repo(ctx, networkId, repoId); object.GetState() != protocol.EvsRepoState_EVS_REPO_SHREDDED {

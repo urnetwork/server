@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -62,28 +63,24 @@ func (self *userHumanStock) outage(ctx context.Context, t testing.TB, dana *user
 		act()
 		return
 	}
-	read := func() *sidecar.EvsError {
-		t.Helper()
+	read := func() error {
 		_, err := dana.phone.app.Core().EvsClient().Repo(dana.vaultId).ReadHead(ctx,
 			&sidecar.EvsReadArgs{Path: "human/no-such-file", Fresh: true}, io.Discard)
-		refusal, ok := sidecar.EvsErrorOf(err)
-		if !ok {
-			t.Fatalf("the phone's read of a file its vault does not hold: %v", err)
-		}
-		return refusal
+		return err
 	}
 	if err := dana.world.Stop(WorldBlockEvs); err != nil {
 		t.Fatal(err)
 	}
-	if refusal := read(); refusal.Status != http.StatusServiceUnavailable || !refusal.RefusesNothing() {
-		t.Fatalf("the phone read %d from a stopped EVS", refusal.Status)
+	away := read()
+	if refusal, ok := sidecar.EvsErrorOf(away); !ok || refusal.Status != http.StatusServiceUnavailable || !refusal.RefusesNothing() {
+		t.Fatalf("the phone's read from a stopped EVS: %v", away)
 	}
 	act()
 	if err := dana.world.Start(WorldBlockEvs); err != nil {
 		t.Fatal(err)
 	}
-	if refusal := read(); refusal.Status != http.StatusNotFound {
-		t.Fatalf("the phone read %d from the EVS that came back", refusal.Status)
+	if back := read(); !errors.Is(back, sidecar.ErrEvsPathAbsent) {
+		t.Fatalf("the phone's read of a file its vault does not hold, from the EVS that came back: %v", back)
 	}
 	self.faults += 1
 }

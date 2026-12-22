@@ -1,8 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// BOT-7 probes the enrolled SDK catalog and native profile for the lean route.
-// Its hosted control exercises the signed workspace and taint paths available
-// before the lean catalog, tools and approval journey ship.
+// A control of BOT-7: the signed workspace and taint paths alone, on the phone's
+// own Harness. TestE2eUserBot7 is the journey.
 package sidecare2e
 
 import (
@@ -22,52 +21,6 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
-
-// The exact designer selector requires capabilities on the real stack. The
-// hosted control has its own selector and cannot qualify this journey.
-func TestE2eUserBot7(t *testing.T) {
-	withUserBot7Stack(t, func(t testing.TB, _ context.Context, stack *userBot7Stack) {
-		catalogJson, err := stack.app.Models().Catalog()
-		if err != nil {
-			t.Fatalf("open Dana's enrolled SDK model catalog: %v", err)
-		}
-		type modelEntry struct {
-			Name   string `json:"name"`
-			Mode   string `json:"mode"`
-			Signed bool   `json:"signed"`
-			Tools  bool   `json:"tools"`
-		}
-		var catalog struct {
-			Entries []modelEntry `json:"entries"`
-		}
-		if err := json.Unmarshal([]byte(catalogJson), &catalog); err != nil {
-			t.Fatalf("read the model catalog's wire format: %v", err)
-		}
-		modelIndex := slices.IndexFunc(catalog.Entries, func(entry modelEntry) bool { return entry.Name == computetest.ScriptedModelDefaultName })
-		if modelIndex < 0 || !catalog.Entries[modelIndex].Signed || !catalog.Entries[modelIndex].Tools {
-			t.Fatal("the SDK did not list the fixture model with its signed-source and tool metadata")
-		}
-		native, err := stack.app.Core().Harness()
-		if err != nil {
-			t.Fatal(err)
-		}
-		tools := native.Tools().Names(sidecar.HarnessProfileLocal)
-		if !slices.Contains(tools, "read") || !slices.Contains(tools, "edit") || slices.Contains(tools, "bash") {
-			t.Fatal("the enrolled device did not expose the ordinary local file profile")
-		}
-		mode := catalog.Entries[modelIndex].Mode
-		hasLoader := slices.Contains(tools, "tools_load")
-		hasContextEditor := slices.Contains(tools, "context_edit")
-		if mode == "" && !hasLoader && !hasContextEditor {
-			missing := []string{"a signed lean model in the SDK catalog", "tools_load", "context_edit"}
-			if !slices.Contains(tools, "web_fetch") {
-				missing = append(missing, "native web_fetch and its composed-URL approval")
-			}
-			t.Skipf("BOT-7 private stack is missing %s", strings.Join(missing, ", "))
-		}
-		t.Fatalf("BOT-7 mode APIs are visible (mode=%q, tools_load=%t, context_edit=%t). Supply the signed lean test policy and run the full long-run, meter, context editing, and phone approval assertions", mode, hasLoader, hasContextEditor)
-	})
-}
 
 // Dana uses the real SDK and native file tools. A separate enrolled identity
 // reads the signed run through EVS, including the fixture changelog's taint.
@@ -293,7 +246,7 @@ func checkUserBot7WorkspaceEvents(ctx context.Context, t testing.TB, events <-ch
 				}
 				if !event.Decode("toolCallId", &id) || !event.Decode("toolName", &name) || !event.Decode("isError", &failed) || failed ||
 					!event.Decode("result", &result) || len(result.Content) != 1 || result.Content[0] == nil || result.Content[0].Type() != sidecar.HarnessPiBlockText {
-					t.Fatal("the SDK did not deliver a successful typed workspace result")
+					t.Fatalf("the SDK did not deliver a successful typed workspace result: %s", line)
 				}
 				wantName := "read"
 				if id == "rename-note" {

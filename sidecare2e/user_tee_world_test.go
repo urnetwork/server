@@ -11,8 +11,8 @@
 //
 // The seller is called chutes here, not ptest: the broker's TEE adapter is that seller's alone.
 //
-// The device, the seller and the vendor share a clock a test moves. The broker keeps real time, as the platform's
-// tokens do.
+// Each device's TEE path, the seller and the vendor share a clock a test moves. The rest of a device keeps real time, as
+// the broker does, since the platform judges a device's proofs at real time.
 package sidecare2e
 
 import (
@@ -33,6 +33,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
@@ -78,7 +79,7 @@ const (
 	userTeeMentorId   = "5f0f4a52-7d5c-4a53-9a5b-6d1f0c9e2a12"
 )
 
-// The clock the device, the seller and the vendor share: real time and what a test added. Advance fires every timer it
+// The clock a device's TEE path, the seller and the vendor share: real time and what a test added. Advance fires every timer it
 // passes, in order. Safe for concurrent use.
 type userTeeClock struct {
 	stateLock sync.Mutex
@@ -202,6 +203,14 @@ type userTeeWorldArgs struct {
 	Mail bool
 	// The region the seller claims for its model; empty for userTeeRegion.
 	Region string
+	// When the seller's own gate passed; zero for the world's start.
+	GateTime time.Time
+	// Changes the broker's settings before it starts with the seller; nil for the world's.
+	Broker func(*computeservice.ComputeEngineSettings)
+	// What the CPU vendor signs; nil for the fake's defaults.
+	Evidence *computetest.FakeTeeEvidenceSettings
+	// The model of the GPUs its machines name; empty for the fake's own.
+	GpuModel string
 }
 
 // Count plain machines in the region the seller claims, each on a chip of its own.
@@ -250,7 +259,7 @@ func newUserTeeSeller(t testing.TB, args *userTeeWorldArgs) *userTeeSeller {
 		sellerClock.stepMax = 0
 	}
 	var err error
-	if self.evidence, err = computetest.NewFakeTeeEvidence(&computetest.FakeTeeEvidenceArgs{Seed: userTeeSeed, Clock: clock}); err != nil {
+	if self.evidence, err = computetest.NewFakeTeeEvidence(&computetest.FakeTeeEvidenceArgs{Seed: userTeeSeed, Settings: args.Evidence, Clock: clock}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(self.evidence.Close)
@@ -278,7 +287,7 @@ func newUserTeeSeller(t testing.TB, args *userTeeWorldArgs) *userTeeSeller {
 		self.mentor = &mentor
 		served = append(served, &computetest.FakeTeeModel{Model: self.mentor, Instances: args.Mentor})
 	}
-	if self.service, err = self.provider.ServeTee(&computetest.FakeTeeServeArgs{Tee: self.evidence, Cache: self.cache, Models: served}); err != nil {
+	if self.service, err = self.provider.ServeTee(&computetest.FakeTeeServeArgs{Tee: self.evidence, Cache: self.cache, Models: served, GpuModel: args.GpuModel}); err != nil {
 		t.Fatal(err)
 	}
 	self.net = computetest.NewFakeEvidenceNet(self.evidence, self.provider)
@@ -342,6 +351,7 @@ type userTeeIngress struct {
 	capture   *sidecartest.PrivacyCapture
 	stateLock sync.Mutex
 	narrow    func(*protocol.InferPrepareAnswer)
+	relist    func(*protocol.InferCatalogAnswer)
 	lose      func() bool
 }
 
@@ -378,6 +388,13 @@ func (self *userTeeIngress) setNarrow(narrow func(*protocol.InferPrepareAnswer))
 	self.narrow = narrow
 }
 
+// Edits every catalog the broker answers from here on, as a broker that lists what it likes; nil passes them unread.
+func (self *userTeeIngress) setRelist(relist func(*protocol.InferCatalogAnswer)) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.relist = relist
+}
+
 // Asks lose of every relayed answer from here on; where it says so the device's connection drops and the answer is lost
 // on its way.
 func (self *userTeeIngress) setLose(lose func() bool) {
@@ -408,7 +425,7 @@ func (self *userTeeIngress) ServeHTTP(writer http.ResponseWriter, request *http.
 	}
 	lb := &worldLb{block: self.block}
 	self.stateLock.Lock()
-	narrow, lose := self.narrow, self.lose
+	narrow, relist, lose := self.narrow, self.relist, self.lose
 	self.stateLock.Unlock()
 	if lose != nil && request.URL.Path == "/v1/infer" {
 		recorder := httptest.NewRecorder()
@@ -423,17 +440,21 @@ func (self *userTeeIngress) ServeHTTP(writer http.ResponseWriter, request *http.
 		writer.Write(recorder.Body.Bytes())
 		return
 	}
-	if narrow == nil || request.URL.Path != "/v1/infer/prepare" {
+	var edit func([]byte) []byte
+	switch {
+	case narrow != nil && request.URL.Path == "/v1/infer/prepare":
+		edit = func(body []byte) []byte { return userTeeEdited(body, &protocol.InferPrepareAnswer{}, narrow) }
+	case relist != nil && request.URL.Path == "/v1/catalog":
+		edit = func(body []byte) []byte { return userTeeEdited(body, &protocol.InferCatalogAnswer{}, relist) }
+	default:
 		lb.ServeHTTP(writer, forwarded)
 		return
 	}
 	recorder := httptest.NewRecorder()
 	lb.ServeHTTP(recorder, forwarded)
 	body := recorder.Body.Bytes()
-	answer := &protocol.InferPrepareAnswer{}
-	if recorder.Code == http.StatusOK && proto.Unmarshal(body, answer) == nil {
-		narrow(answer)
-		body, _ = proto.Marshal(answer)
+	if recorder.Code == http.StatusOK {
+		body = edit(body)
 	}
 	for name, values := range recorder.Header() {
 		if name != "Content-Length" {
@@ -442,6 +463,19 @@ func (self *userTeeIngress) ServeHTTP(writer http.ResponseWriter, request *http.
 	}
 	writer.WriteHeader(recorder.Code)
 	writer.Write(body)
+}
+
+// body with edit made to the message it encodes, as it is where it encodes none.
+func userTeeEdited[M proto.Message](body []byte, message M, edit func(M)) []byte {
+	if proto.Unmarshal(body, message) != nil {
+		return body
+	}
+	edit(message)
+	edited, err := proto.Marshal(message)
+	if err != nil {
+		return body
+	}
+	return edited
 }
 
 // The seller's billing contract, which a deployment supplies: one account, and every answer read from the seller's own
@@ -551,6 +585,8 @@ type userTeeWorld struct {
 	verified atomic.Pointer[sidecar.ComputePolicy]
 	// How many times the broker was cut and came back (cut).
 	faults int
+	// When the case began, its world's start included.
+	started time.Time
 }
 
 // Runs one TEE case in its own world and prints its qualification line where the scheduled runner asked for one.
@@ -559,6 +595,7 @@ func runUserTeeCase(t *testing.T, number int, args *userTeeWorldArgs, run func(c
 	requireUserSdkFixture(t)
 	qualification := readUserTeeQualification(t, number)
 	e2eTestEnv().Run(t, func(t testing.TB) {
+		started := time.Now()
 		seller := newUserTeeSeller(t, args)
 		var local *computetest.ScriptedModel
 		if args.LocalModel {
@@ -576,7 +613,7 @@ func runUserTeeCase(t *testing.T, number int, args *userTeeWorldArgs, run func(c
 		ctx, cancel := ledger.StepContext(t.Context(), 285*time.Second)
 		defer cancel()
 		world := newUserTeeWorld(ctx, t, ledger, seller, ingress, args)
-		world.local = local
+		world.local, world.started = local, started
 		run(ctx, world)
 		qualification.finish(t, world)
 	})
@@ -627,6 +664,9 @@ func newUserTeeWorld(ctx context.Context, t testing.TB, ledger *computeLedgerWor
 	self.settings.Tunnel.OpenMaxCount = 1_000_000
 	self.settings.Collateral = computeservice.DefaultComputeCollateralSettings()
 	self.settings.Collateral.Attest = seller.evidence.AttestSettings()
+	if args.Broker != nil {
+		args.Broker(self.settings)
+	}
 	self.Block(worldBlockComputeLedger).run = self.runBroker
 	if err := self.Start(worldBlockComputeLedger); err != nil {
 		t.Fatal(err)
@@ -687,8 +727,30 @@ func (self *userTeeWorld) listSeller(ctx context.Context) {
 	}
 	providerId := computeservice.ComputeProviderIdChutes
 	gate, _ := computeservice.ComputeProviderGateOf(providerId)
+	gateTime := self.args.GateTime
+	if gateTime.IsZero() {
+		gateTime = time.Now().UTC()
+	}
 	if _, err := computeservice.NewComputeProviderStore(db, self.settings.Providers).RecordGate(ctx, providerId,
-		&computeservice.ComputeProviderGateResult{Gate: gate, Passed: true, By: "fixture operator", Evidence: "a synthetic seller"}, time.Now().UTC()); err != nil {
+		&computeservice.ComputeProviderGateResult{Gate: gate, Passed: true, By: "fixture operator", Evidence: "a synthetic seller"}, gateTime); err != nil {
+		self.t.Fatal(err)
+	}
+	region := self.args.Region
+	if region == "" {
+		region = userTeeRegion
+	}
+	self.editCatalog(ctx, func(answer *protocol.InferCatalogAnswer) {
+		for _, model := range self.seller.models() {
+			answer.Models = append(answer.Models, self.listedModel(model, region))
+		}
+	})
+}
+
+// Publishes the broker's newest catalog again, with edit made to it, as its next version.
+func (self *userTeeWorld) editCatalog(ctx context.Context, edit func(*protocol.InferCatalogAnswer)) {
+	self.t.Helper()
+	db, err := self.env.Db()
+	if err != nil {
 		self.t.Fatal(err)
 	}
 	store := computeservice.NewComputeCatalogStore(db, self.settings.Broker)
@@ -696,18 +758,12 @@ func (self *userTeeWorld) listSeller(ctx context.Context) {
 	if err != nil || len(versions) != 1 {
 		self.t.Fatalf("read the broker's catalog: %v", err)
 	}
-	region := self.args.Region
-	if region == "" {
-		region = userTeeRegion
-	}
 	version := versions[0]
 	version.Version += 1
 	version.PublishedTime = time.Now().UTC()
 	version.Answer.Version = version.Version
 	version.Answer.PublishedMs = version.PublishedTime.UnixMilli()
-	for _, model := range self.seller.models() {
-		version.Answer.Models = append(version.Answer.Models, self.listedModel(model, region))
-	}
+	edit(version.Answer)
 	if err := store.Publish(ctx, version); err != nil {
 		self.t.Fatal(err)
 	}
@@ -752,7 +808,7 @@ func (self *userTeeWorld) runBroker(ctx context.Context, listeners *worldBlockLi
 	}}
 	defer sellerClient.CloseIdleConnections()
 	host := sidecarhost.NewServiceHost(ctx, &sidecarhost.ServiceHostOptions{
-		Blobs: self.clusters(), Clock: sidecar.RealClock{}, ServiceTokens: self.t3.ServiceTokens(), Abuse: self.ledger,
+		Blobs: self.clusters(), Clock: self.clock, ServiceTokens: self.t3.ServiceTokens(), Abuse: self.ledger,
 	})
 	engine, err := computeservice.NewComputeEngine(ctx, host, self.settings, &computeservice.ComputeEngineDeps{
 		AuthState: computeservice.NewComputeAuthState(cache, self.revocations(), sidecar.RealClock{}),
@@ -825,6 +881,12 @@ func (self *userTeeWorld) cut(ctx context.Context, people ...*userTeePerson) {
 	self.faults += 1
 }
 
+// Logs how far into the case what was reached: a scheduled case has five minutes in all.
+func (self *userTeeWorld) reached(what string) {
+	self.t.Helper()
+	self.t.Logf("reached %s after %s", what, time.Since(self.started).Round(time.Second))
+}
+
 // Scripts one plain answer for each text, in the order the seller's machines open calls.
 func (self *userTeeWorld) script(texts ...string) {
 	self.t.Helper()
@@ -870,7 +932,8 @@ func (self *userTeeWorld) scriptTurn(turn *computetest.FakeTeeTurn) {
 
 // Brings the ledger to rest: each hold a refused or canceled call left is released by the broker's recovery, from the
 // seller's word that it served nothing. Then what the people, funded alike, paid between them is what the seller's
-// records price, once each.
+// records price, once each. The recovery leaves a call alone until ten minutes after its grant lapsed, so a case with
+// such calls first moves the broker's clock past that.
 func (self *userTeeWorld) requireLedger(ctx context.Context, funded int64, people ...*userTeePerson) {
 	self.t.Helper()
 	paid := int64(0)
@@ -1044,10 +1107,9 @@ func (self *userTeePerson) runRecords(ctx context.Context) {
 	}
 }
 
-// A device as directComputeWorld configures it, on the seller's clock, trusting the stand-in seller's evidence.
+// A device as directComputeWorld configures it, trusting the stand-in seller's evidence.
 func (self *userTeeWorld) configureTeeDevice(name string, settings *sidecar.SidecarSettings) {
 	self.configureDirectDevice(name, settings)
-	settings.Clock = self.seller.clock
 	settings.Attest = self.seller.evidence.AttestSettings()
 	settings.Attest.FetchBaseUrls = nil
 	settings.Harness.RetryBase = time.Millisecond
@@ -1083,6 +1145,9 @@ func (self *userTeePerson) open(ctx context.Context) {
 		if err := sidecar.InstallComputePolicyForTest(device.Sidecar(), policy.Store, policy.Gate); err != nil {
 			world.t.Fatal(err)
 		}
+		if err := sidecar.SetInferTeeClockForTest(device.Sidecar(), world.seller.clock); err != nil {
+			world.t.Fatal(err)
+		}
 		self.policies = append(self.policies, policy)
 	}
 	world.paidLot(ctx, identity.NetworkId, directFixtureFunding)
@@ -1106,8 +1171,16 @@ func (self *userTeePerson) open(ctx context.Context) {
 	hosted := func() []sidecar.DaemonNetwork {
 		return []sidecar.DaemonNetwork{{NetworkId: identity.NetworkId, Sidecar: self.running}}
 	}
+	// what the app reads the network it shows from
+	status := &sidecar.DaemonMethod{Name: "status", Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
+		status := self.running.Status()
+		return map[string]any{"networks": []map[string]any{{
+			"network_id": identity.NetworkId, "sidecar_id": identity.SidecarId,
+			"state": status.State, "reason": status.Reason, "generation": status.Generation,
+		}}}, nil
+	}}
 	self.cli = newUserModelPolicyCli(world.t, ctx, executable, self.running,
-		append(sidecar.HarnessDaemonMethods(hosted), sidecar.DaemonComputeDisclosureMethods(nil)...)...)
+		slices.Concat([]*sidecar.DaemonMethod{status}, sidecar.HarnessDaemonMethods(hosted), sidecar.DaemonComputeDisclosureMethods(nil))...)
 	for _, line := range self.cli.env {
 		if directory, ok := strings.CutPrefix(line, "XDG_RUNTIME_DIR="); ok {
 			world.t.Setenv("XDG_RUNTIME_DIR", directory)
@@ -1157,7 +1230,7 @@ func (self *userTeePerson) newAgent(name string, model string, hedge sidecar.Har
 	before := self.workspaces()
 	id, err := self.view.NewAgent(string(spec))
 	if err != nil {
-		self.world.t.Fatalf("%s starts an agent on %s: %v", self.name, model, err)
+		self.world.t.Fatalf("%s starts an agent on %s: %v; the process stands at\n%s", self.name, model, err, userTeeStacks())
 	}
 	agentId, err := sidecar.ParseId(id)
 	if err != nil {
@@ -1191,6 +1264,19 @@ func (self *userTeePerson) workspaces() []string {
 	return names
 }
 
+// Turns off in the app the independent review that an agent another agent launches has by default (DESIGN-COMPUTE.md
+// §49.10). The seller's one model cannot review its own work, and without a reviewer such an agent stops before its first
+// call.
+func (self *userTeePerson) turnReviewsOff() {
+	t := self.world.t
+	t.Helper()
+	raw, err := self.view.ReviewerPreview("", "", "none")
+	preview := userReviewJson[sidecar.HarnessReviewerPreview](t, raw, err)
+	if err := self.view.SetReviewer("", "", "none", preview.Quote, true); err != nil {
+		t.Fatalf("%s turns the default review off: %v", self.name, err)
+	}
+}
+
 // The pair the run keeps for the seller's model, false where it keeps none.
 func (self *userTeePerson) pair(runId sidecar.Id) (*sidecar.InferTeePairForTest, bool) {
 	self.world.t.Helper()
@@ -1211,16 +1297,14 @@ func (self *userTeePerson) pairs() []*sidecar.InferTeePairForTest {
 	return pairs
 }
 
-// Each accepted call the person's other device reads in her record, oldest first.
+// Each accepted call the person's other device reads in her record, oldest first. A call's body travels in its entry, so
+// the bodies of her sessions, which no case here opens on that device, are not fetched.
 func (self *userTeePerson) modelCalls(ctx context.Context) []*userTeeModelCall {
 	self.world.t.Helper()
 	if err := self.writer.Flush(ctx); err != nil {
 		self.world.t.Fatal(err)
 	}
 	if err := self.reader.Sync(ctx, self.vaultId); err != nil {
-		self.world.t.Fatal(err)
-	}
-	if _, err := self.reader.FetchBodies(ctx, self.vaultId, nil); err != nil {
 		self.world.t.Fatal(err)
 	}
 	entries, _ := self.reader.EntriesOfKinds(self.vaultId, 0, sidecar.RecordKindModelCall)
@@ -1467,9 +1551,56 @@ func (self *userTeeEvents) until(ctx context.Context, agent string, after int, t
 				}
 				seen = append(seen, text)
 			}
-			self.t.Fatalf("the app never saw %v: %v after %v", types, ctx.Err(), slices.Compact(seen))
+			self.t.Fatalf("the app never saw %v: %v after %v; its agents settled with %q; the process stands at\n%s", types, ctx.Err(),
+				slices.Compact(seen), self.settlements(), userTeeStacks())
 		}
 	}
+}
+
+// How each prompt of every agent ended, by agent: a stop reason, and its error where it had one.
+func (self *userTeeEvents) settlements() map[string][]string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	ends := map[string][]string{}
+	for agent, events := range self.agents {
+		for _, event := range events {
+			if event.Type != sidecar.HarnessEventAgentSettled {
+				continue
+			}
+			reason, failure := "", ""
+			event.Decode("stopReason", &reason)
+			event.Decode("errorMessage", &failure)
+			ends[agent] = append(ends[agent], strings.TrimSpace(reason+" "+failure))
+		}
+	}
+	return ends
+}
+
+// Where the process's goroutines stand in the sidecar, each stack once after how many share it: what a wait that ran out
+// was waiting for. Function names and lines, no content.
+func userTeeStacks() string {
+	var profile bytes.Buffer
+	if err := pprof.Lookup("goroutine").WriteTo(&profile, 1); err != nil {
+		return err.Error()
+	}
+	stacks := []string{}
+	for stack := range strings.SplitSeq(profile.String(), "\n\n") {
+		lines := strings.Split(strings.TrimSpace(stack), "\n")
+		calls := []string{}
+		for _, line := range lines {
+			fields := strings.Fields(line)
+			if len(fields) < 4 || !strings.HasPrefix(fields[2], "github.com/urnetwork/sidecar") {
+				continue
+			}
+			function, _, _ := strings.Cut(filepath.Base(fields[2]), "+0x")
+			calls = append(calls, function+" "+filepath.Base(fields[3]))
+		}
+		if 0 < len(calls) {
+			count, _, _ := strings.Cut(lines[0], " @")
+			stacks = append(stacks, count+" at "+strings.Join(calls, " < "))
+		}
+	}
+	return strings.Join(stacks, "\n")
 }
 
 // What the scheduled runner asked of this process; nil for a run by hand.

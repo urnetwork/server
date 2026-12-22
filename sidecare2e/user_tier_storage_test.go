@@ -646,6 +646,8 @@ type userTierStorageBalance struct {
 	// The bytes the last hour charged for, and what the first hour cost, which had no reserve to draw.
 	heldByteCount int64
 	firstNanoUsd  int64
+	// What the hours so far cost together.
+	chargedNanoUsd int64
 }
 
 // Follows owner's balance from what it holds now, before the store's first hour.
@@ -667,6 +669,7 @@ func (self *userTierStorageBalance) hour(ctx context.Context) {
 	}
 	self.nanoUsd -= charge + target - self.reserveNanoUsd
 	self.drawnNanoUsd += min(charge, self.reserveNanoUsd)
+	self.chargedNanoUsd += charge
 	self.reserveNanoUsd = target
 	owner.checkReserve(ctx, self.heldByteCount, target, self.drawnNanoUsd)
 	if balance := owner.world.appBalance(owner.phone.app); balance.BalanceNanoUsd != self.nanoUsd || balance.AvailableNanoUsd != self.nanoUsd {

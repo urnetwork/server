@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -31,6 +32,9 @@ const (
 	userCache23Lines  = 15
 	userCache23Answer = "Check 3217 failed: the rehearsal is on Monday, and the plan says Tuesday."
 	userCache23Window = 200_000
+	// The most of a result a turn holds: an eighth of the model's working budget, itself within its window, at four
+	// bytes a token (DESIGN-COMPUTE §31.5).
+	userCache23Cap = userCache23Window / 8 * 4
 )
 
 // The notice a cut result ends with, as the model reads it.
@@ -163,8 +167,8 @@ exit 1
 		if from, to := read.from, read.to; from <= 1 || userCache23From < from || to < userCache23From+userCache23Lines {
 			t.Fatalf("the lines that failed are not among those left out, %d to %d", from, to)
 		}
-		if strings.Contains(result, canary) || len(whole) < 4*60_000 || len(whole) < 3*len(result) || len(head)+len(tail) < len(result)*9/10 {
-			t.Fatalf("the turn holds %d bytes of a result of %d", len(result), len(whole))
+		if strings.Contains(result, canary) || len(whole) < 4*60_000 || userCache23Cap < len(head)+len(tail) || len(head)+len(tail) < len(result)*9/10 {
+			t.Fatalf("the turn holds %d bytes, %d of them of a result of %d", len(result), len(head)+len(tail), len(whole))
 		}
 		// What result_read returned follows it, the lines asked for and no others.
 		part := calls[2].Request.Messages[len(calls[2].Request.Messages)-1].Text()
@@ -276,7 +280,8 @@ func (self *userCache23Model) Generate(ctx context.Context, call *sidecar.InferC
 // The place the agent's commands run: one directory, as this test's user.
 type userCache23Container struct {
 	directory string
-	runs      int
+	// how often the tests ran, the Harness's own commands apart
+	runs int
 }
 
 // Puts a script of the project's in the container.
@@ -299,7 +304,10 @@ func (self *userCache23Container) Exec(ctx context.Context, spec *sidecar.Enclav
 	if err := command.Start(); err != nil {
 		return nil, err
 	}
-	self.runs += 1
+	// bash reads each command with -n first and runs nothing of it
+	if !slices.Contains(spec.Argv, "-n") && slices.ContainsFunc(spec.Argv, func(argument string) bool { return strings.Contains(argument, "run-tests") }) {
+		self.runs += 1
+	}
 	return &userCache23Process{command: command}, nil
 }
 

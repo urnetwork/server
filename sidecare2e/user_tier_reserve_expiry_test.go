@@ -532,25 +532,28 @@ func TestE2eUserTier30(t *testing.T) {
 		}
 
 		// the reserves draw on: the enclave's hour from its month, the storage hour from its own
+		drawnBefore := hour.drawn
 		hour = world.nextHour(ctx, sam.NetworkId)
 		enclaves.meter(ctx)
 		world.runLedgerJob(ctx, work.ComputeJobSettle, work.ComputeSettleJobArgs(computemodel.ComputeOpShard(world.settings, sidecar.Id(sam.NetworkId))))
 		charge := world.settings.StorageNanoUsd(stored, world.settings.StorageChargeInterval)
 		drawn := tierReserveAppBalance(t, phone.app)
 		storageAfter, monthAfter = reserved(drawn)
-		if hour.drawn != charge || storageAfter != storageLeft-charge || monthLeft <= monthAfter || drawn.BalanceNanoUsd != 0 || drawn.StorageReserve.Funded {
-			t.Fatalf("the hour past the date left %+v with %d and %d reserved, want %d drawn from the storage's", drawn, storageAfter, monthAfter, charge)
+		if hour.drawn-drawnBefore != charge || storageAfter != storageLeft-charge || monthLeft <= monthAfter || drawn.BalanceNanoUsd != 0 || drawn.StorageReserve.Funded {
+			t.Fatalf("the hour past the date left %+v with %d and %d reserved from %d and %d, %d drawn, want %d drawn from the storage's",
+				drawn, storageAfter, monthAfter, storageLeft, monthLeft, hour.drawn-drawnBefore, charge)
 		}
 
-		// what the reserve cannot cover goes read-only, and is deleted no sooner than 30 days after the suspension
+		// what the reserve cannot cover goes read-only, and is deleted no sooner than 30 days after the date
 		world.moveTo(world.clock.Now().Add(world.settings.GraceMaxAge))
 		world.runLedgerJob(ctx, work.ComputeJobSuspend, nil)
 		suspended := tierReserveAppBalance(t, phone.app)
 		if suspended.State != sidecar.ComputeAccountStateSuspended || suspended.StorageDeleteTime == nil ||
-			suspended.StorageDeleteTime.Before(world.clock.Now().Add(world.settings.StorageSuspendDeleteAfter-time.Hour)) {
+			suspended.StorageDeleteTime.Before(samDate.Add(world.settings.StorageSuspendDeleteAfter)) {
 			t.Fatalf("Sam's store did not take the out-of-credit path: %+v, deleted %v", suspended, suspended.StorageDeleteTime)
 		}
-		if refusal, err := worldStorageOverLimit(ctx, sam.NetworkId); err != nil || refusal == nil || refusal.LimitKey != "compute_balance" {
+		// a suspended store is listed at what it holds, with a payment lifting it (§48.11)
+		if refusal, err := worldStorageOverLimit(ctx, sam.NetworkId); err != nil || refusal == nil || refusal.LimitKey != "storage" || refusal.Limit != refusal.Used || !refusal.Upgrade {
 			t.Fatalf("EVS's over-limit list holds %+v for Sam, %v", refusal, err)
 		}
 		if err := world.Stop(WorldBlockEvs); err != nil {
