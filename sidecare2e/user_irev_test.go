@@ -819,7 +819,6 @@ func TestE2eUserIrev7(t *testing.T) {
 // Dana's own switches move it, and each one moves only what it names.
 func TestE2eUserIrev10(t *testing.T) {
 	qualification := qualifyUserReview(t, "IREV-10", 3)
-	directory := userReviewRuntimeDirectory(t)
 	host := newUserReviewTemplateHost()
 	withUserReviewSetup(t, 1, &userReviewSetup{device: host.configure}, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
 		runUserReviewSetups(t, ctx, mail, host, qualification)
@@ -832,6 +831,8 @@ func TestE2eUserIrev10(t *testing.T) {
 	helper := computetest.ScriptedManifestModel("helper")
 	helper.Family = "synthetic-helper"
 	helper.HarnessStrength, helper.Measured = sidecar.HarnessStrengthWeak, true
+	// taken after the mailbox's own, since the last one taken is where the app looks for its daemon
+	directory := userReviewRuntimeDirectory(t)
 	withUserBotLocalModels(t, []*sidecar.InferManifestModel{worker, judge, helper}, func(t testing.TB, ctx context.Context, stack *userBot7Stack) {
 		runUserReviewSwitches(t, ctx, stack, directory, qualification)
 		qualification.finish(t)
