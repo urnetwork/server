@@ -259,7 +259,7 @@ func runUserBot8Phone(t *testing.T, closing *caseClose, schedule *userBotSchedul
 		// Sam's desktop reads each run in his record: strong from its start, each result with the line that ended it.
 		writerId := sam.phone.Core().Identity().SidecarId
 		for agent, result := range map[sidecar.HarnessAgent]userBot8PromptResult{sorted.agent: sorted.result, long: worked, planned: plan} {
-			checkUserBot8Record(ctx, t, &userBot8Recorded{reader: desktopRecord.SessionReader(), vaultId: vaultId, writerId: writerId, runId: agent.Run().Id(),
+			checkUserBot8Record(ctx, t, &userBot8Recorded{device: "desktop", screen: "the record of " + agent.Name(), closing: closing, reader: desktopRecord.SessionReader(), vaultId: vaultId, writerId: writerId, runId: agent.Run().Id(),
 				strength: sidecar.HarnessStrengthStrong, meters: result.meters})
 		}
 		if mirror.inferenceRequests.Load() != 0 {
@@ -357,7 +357,9 @@ func sortUserBot8Notes(ctx context.Context, t testing.TB, sam *userBot8Sam, note
 		index, err := os.ReadFile(filepath.Join(folder, "index.txt"))
 		return strings.Split(strings.TrimSpace(string(index)), "\n"), err
 	})
-	sam.closing.Screens().Showed("phone", "sorting the notes", strings.Join(result.lines, "\n"))
+	const screen = "sorting the notes"
+	sam.closing.Screens().Showed("phone", screen, strings.Join(result.lines, "\n"))
+	sam.closing.Screens().Says("phone", screen, bot8SortedAnswer, "[sidecar] turn 1 of 100 | ", " | local, no charge | ")
 	return &userBot8Sorted{agent: agent, result: result}
 }
 
@@ -443,7 +445,9 @@ func workUserBot8Notes(ctx context.Context, t testing.TB, sam *userBot8Sam, agen
 	if skill.SummaryReminderCount != 2 || !slices.Equal(summaryTurns, []int{userBot8SummaryTurn + 1, userBot8SummaryTurn + 2}) {
 		t.Errorf("the model was reminded of its summary at the turns %v", summaryTurns)
 	}
-	sam.closing.Screens().Showed("phone", "the long run", strings.Join(slices.Concat(first.lines, result.lines), "\n"))
+	const screen = "the long run"
+	sam.closing.Screens().Showed("phone", screen, strings.Join(slices.Concat(first.lines, result.lines), "\n"))
+	sam.closing.Screens().Says("phone", screen, "[sidecar] turn 100 of 100 | ", sidecar.HarnessStopMaxTurns)
 	return result
 }
 
@@ -473,11 +477,18 @@ func planUserBot8Notes(ctx context.Context, t testing.TB, sam *userBot8Sam) (sid
 	if !slices.Equal(planTurns, []int{reminded}) || result.toolNames[reminded-1] != sidecar.AgentToolWorkPlan {
 		t.Errorf("the agent that kept a plan was reminded of one at the turns %v", planTurns)
 	}
+	const screen = "the run that kept a plan"
+	sam.closing.Screens().Showed("phone", screen, strings.Join(result.lines, "\n"))
+	sam.closing.Screens().Says("phone", screen, "[sidecar] turn 40 of 40 | ", sidecar.HarnessStopMaxTurns)
 	return agent, result
 }
 
 // One run's signed session as another device of the person's reads it.
 type userBot8Recorded struct {
+	// the other device, what it shows the run as, and the close that keeps what it shows
+	device   string
+	screen   string
+	closing  *caseClose
 	reader   *sidecar.SessionReader
 	vaultId  sidecar.Id
 	writerId sidecar.Id
@@ -530,6 +541,8 @@ func checkUserBot8Record(ctx context.Context, t testing.TB, want *userBot8Record
 	if strengths := userBot7Strengths(entries); len(strengths) == 0 || slices.ContainsFunc(strengths, func(strength string) bool { return strength != string(want.strength) }) {
 		t.Errorf("the record says the run was %v, want %s", strengths, want.strength)
 	}
+	want.closing.Screens().Showed(want.device, want.screen, userBot7Transcript(entries))
+	want.closing.Screens().Says(want.device, want.screen, "harness: "+string(want.strength), shown[0], shown[len(shown)-1])
 	return entries
 }
 
@@ -621,7 +634,9 @@ func runUserBot8Laptop(t *testing.T, closing *caseClose, schedule *userBotSchedu
 			t.Errorf("an address Dana refused was looked up or reached: %+v", reached)
 		}
 		checkUserBot7Money(ctx, t, dana, opening, account)
-		closing.Screens().Showed("laptop", "the app's view of the runs", dana.desk.events.shown())
+		const screen = "the app's view of the runs"
+		closing.Screens().Showed("laptop", screen, dana.desk.events.shown())
+		closing.Screens().Says("laptop", screen, "[sidecar] turn 1 of 100 | ", "[sidecar] turn 1 of 1,000 | ", "I asked to open tomorrow's page.", "It is written.")
 		closing.finish(ctx, t)
 		schedule.finish(t)
 	})
@@ -826,7 +841,7 @@ func openUserBot8Page(ctx context.Context, t testing.TB, dana *userBot7Dana, nam
 	shown := run.prompt(ctx, t, dana, prompt)
 	dana.closing.Effects().Did(userBot8PageEffect, name)
 	run.script.then(&userBot7Step{reads: []string{"Your call " + name + "-next"}, text: "I left tomorrow's page alone."})
-	told := dana.decide(ctx, agent, userBot7Parked(t, shown, name+"-next"), sdk.SidecarDecisionDeny, checkUserBot7Asked(t, next))
+	told := dana.decide(ctx, agent, userBot7Parked(t, shown, name+"-next"), sdk.SidecarDecisionDeny, checkUserBot7Asked(t, dana, next))
 	if told.ended[0].Outcome != sidecar.HarnessParkedDenied {
 		t.Errorf("%s's denied address came to %s", name, told.ended[0].Outcome)
 	}
@@ -846,7 +861,7 @@ func checkUserBot8Page(ctx context.Context, t testing.TB, dana *userBot7Dana, ru
 	if err := dana.desk.record.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
-	entries := checkUserBot8Record(ctx, t, &userBot8Recorded{reader: dana.phoneRecord.SessionReader(), vaultId: dana.vaultId,
+	entries := checkUserBot8Record(ctx, t, &userBot8Recorded{device: "phone", screen: "the record of " + run.agent.Name(), closing: dana.closing, reader: dana.phoneRecord.SessionReader(), vaultId: dana.vaultId,
 		writerId: dana.desk.core.Identity().SidecarId, runId: run.agent.Run().Id(), strength: strength, meters: run.meters})
 	index := slices.IndexFunc(entries, func(each *userBot7Entry) bool {
 		message := each.entry.Message()
