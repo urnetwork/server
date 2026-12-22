@@ -72,7 +72,7 @@ func TestE2eUserCache3(t *testing.T) {
 		}
 		workspaces := t.TempDir()
 		harness.SetHost(userBotFileWorkspace(workspaces))
-		app := net6SdkApp(t, ctx, core, sidecar.HarnessDaemonMethods())
+		app := net6SdkApp(t, ctx, core, userCacheRunHarnessMethods(core))
 		view, err := app.NewHarness("{}")
 		if err != nil {
 			t.Fatal(err)
@@ -375,7 +375,7 @@ func TestE2eUserCache3Redaction(t *testing.T) {
 			t.Fatal(err)
 		}
 		harness.SetHost(userBotFileWorkspace(t.TempDir()))
-		methods := append(sidecar.HarnessDaemonMethods(), sidecar.RedactionsDaemonMethods(func(ctx context.Context, call *sidecar.DaemonCall) bool {
+		methods := append(userCacheRunHarnessMethods(core), sidecar.RedactionsDaemonMethods(func(ctx context.Context, call *sidecar.DaemonCall) bool {
 			return core.HarnessAncestor(ctx, int(call.Hello.PeerPid))
 		})...)
 		app := net6SdkApp(t, ctx, core, methods)

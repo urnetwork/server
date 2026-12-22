@@ -1,0 +1,104 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// CACHE-7's Messages half: an API that caches a request's tools first, where a child of fewer tools still lists its
+// parent's, and the Harness refuses the ones it doesn't hold.
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+// Dana's second agent, on a model that speaks Messages, whose child holds half its tools and calls one it doesn't.
+func TestE2eUserCache7Messages(t *testing.T) {
+	requireUserSdkFixture(t)
+	stock := readUserCacheStockRun(t, "CACHE-7")
+	const (
+		task  = "Have a helper read the fixture tide log, then tell me its total."
+		brief = "Read tide.txt and give its total."
+	)
+	model := &userCacheFormsModel{id: "fixture-messages", family: "synthetic-m", api: sidecar.InferApiMessages,
+		cache: userCacheFormsMarked(map[time.Duration]int64{5 * time.Minute: 125, time.Hour: 200})}
+	parentTools := []string{"read", "ls", "grep", "find", "write", "edit", sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait}
+	childTools := []string{"find", "grep", "ls", "read"}
+	held, err := json.Marshal(childTools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var parentTurns, childTurns atomic.Int64
+	respond := func(call *computetest.FakeInferenceCall) *computetest.FakeInferenceTurn {
+		answer := &computetest.FakeInferenceTurn{Usage: &computetest.FakeInferenceUsage{OutputTokens: 16}}
+		// a child is told its brief and nothing of its parent's conversation
+		isParent := bytes.Contains(call.Body, []byte(task))
+		switch {
+		case isParent && parentTurns.Add(1) == 1:
+			answer.ToolCalls = []*computetest.ScriptedToolCall{
+				{Id: "launch-1", Name: sidecar.HarnessToolAgentLaunch, Arguments: fmt.Sprintf(`{"name":"helper","model":%q,"instructions":%q,"tools":%s}`, model.name(), brief, held)},
+				{Id: "wait-1", Name: sidecar.HarnessToolAgentWait, Arguments: `{"agent":"helper"}`},
+			}
+		case !isParent && childTurns.Add(1) == 1:
+			answer.ToolCalls = []*computetest.ScriptedToolCall{{Id: "write-1", Name: "write", Arguments: `{"path":"outside.txt","content":"not the helper's to write"}`}}
+		default:
+			answer.Deltas = []string{"The tide log adds up to 42."}
+		}
+		return answer
+	}
+	runUserCacheFormsCase(t, userCacheFormsOptions([]*userCacheFormsModel{model}, respond), time.Time{}, func(ctx context.Context, world *directComputeWorld) {
+		t := world.t
+		dana := newUserCacheFormsDevice(t, ctx, world, "dana-cache-messages")
+		agent := dana.newAgent(t, "dana-tides", model, parentTools, map[string]string{"tide.txt": "The fixture tide log: 20 and 22.\n"})
+		if reason, _ := dana.deliver(t, ctx, agent, task); reason != sidecar.HarnessStopEnded {
+			t.Fatalf("the run ended as %q", reason)
+		}
+		calls := world.provider.Calls()
+		if len(calls) != 4 || len(world.provider.Refusals()) != 0 {
+			t.Fatalf("%d calls reached the seller and it refused %d", len(calls), len(world.provider.Refusals()))
+		}
+		requests := make([]*userCacheFormsRequest, len(calls))
+		for index, call := range calls {
+			requests[index] = readUserCacheFormsRequest(t, model.api, call.Body)
+			if !bytes.Equal(requests[index].members["tools"], requests[0].members["tools"]) {
+				t.Fatalf("call %d lists other tools than the parent's first", index+1)
+			}
+		}
+		listed := []struct{ Name string }{}
+		if err := json.Unmarshal(requests[0].members["tools"], &listed); err != nil || len(listed) != len(parentTools) {
+			t.Fatalf("the parent lists %v, %v", listed, err)
+		}
+
+		// the parent asks, its child asks twice, the parent answers
+		parent, child, refused := requests[0], requests[1], requests[2]
+		if child.head != parent.head || !slices.Equal(child.blocks[:child.head+1], parent.blocks[:parent.head+1]) || !strings.Contains(child.blocks[child.head+1], brief) {
+			t.Fatal("the child's request is not its parent's head and its own brief")
+		}
+		shared := len(parent.members["tools"])
+		for _, block := range parent.blocks[:parent.head+1] {
+			shared += len(block)
+		}
+		if read, want := calls[1].Usage.CachedInputTokens, uint64(shared/userCacheFormsTokenBytes); read < want*95/100 || want < 1024 {
+			t.Fatalf("the child read %d tokens of the %d in its parent's head", read, want)
+		}
+		if answer := refused.blocks[len(refused.blocks)-1]; !strings.Contains(answer, "That tool is unavailable") || strings.Contains(answer, `\"write\"`) {
+			t.Fatalf("the child's call outside its tools was answered %s", answer)
+		}
+		if _, err := os.Stat(filepath.Join(dana.workspace, "outside.txt")); !os.IsNotExist(err) {
+			t.Fatalf("the child's refused call wrote its file: %v", err)
+		}
+		requireUserDirectCalls(t, world, len(calls))
+		agent.Close()
+		stock.finish()
+	})
+	stock.report(t)
+}

@@ -158,6 +158,19 @@ type siteBrowser struct {
 // to the fixture, and Chromium's proxy refuses all other destinations.
 func newSiteBrowser(t *testing.T) *siteBrowser {
 	t.Helper()
+	routes := &siteBrowserRoutes{requestCounts: map[string]int{}}
+	server := httptest.NewTLSServer(routes)
+	t.Cleanup(server.Close)
+	routes.port = strings.TrimPrefix(server.URL, "https://127.0.0.1")
+	browser := startSiteBrowser(t, server, siteBrowserTimeout, sitePageHost+routes.port, siteKeyHost+routes.port, siteApiHost+routes.port)
+	browser.routes = routes
+	return browser
+}
+
+// Starts Chromium against one listener, which answers for each of the
+// authorities and nothing else does. The timeout bounds the browser's life.
+func startSiteBrowser(t testing.TB, server *httptest.Server, timeout time.Duration, authorities ...string) *siteBrowser {
+	t.Helper()
 	browserPath := os.Getenv("SIDECAR_CHROMIUM")
 	if browserPath == "" {
 		for _, name := range []string{"chromium", "chromium-browser", "google-chrome"} {
@@ -170,21 +183,16 @@ func newSiteBrowser(t *testing.T) *siteBrowser {
 	if browserPath == "" {
 		t.Skip("headless Chromium is unavailable; set SIDECAR_CHROMIUM to its executable")
 	}
-	routes := &siteBrowserRoutes{requestCounts: map[string]int{}}
-	server := httptest.NewTLSServer(routes)
-	t.Cleanup(server.Close)
-	routes.port = strings.TrimPrefix(server.URL, "https://127.0.0.1")
-	hosts := []string{sitePageHost, siteKeyHost, siteApiHost}
-	allowedHosts := make(map[string]bool, len(hosts))
-	for _, host := range hosts {
-		allowedHosts[host+routes.port] = true
+	allowedHosts := make(map[string]bool, len(authorities))
+	for _, authority := range authorities {
+		allowedHosts[authority] = true
 	}
 	proxy := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		if request.Method != http.MethodConnect || !allowedHosts[request.Host] {
 			http.Error(response, "outside the Chromium fixture", http.StatusForbidden)
 			return
 		}
-		upstream, err := net.DialTimeout("tcp", server.Listener.Addr().String(), siteBrowserTimeout)
+		upstream, err := net.DialTimeout("tcp", server.Listener.Addr().String(), timeout)
 		if err != nil {
 			http.Error(response, "fixture listener unavailable", http.StatusBadGateway)
 			return
@@ -195,7 +203,7 @@ func newSiteBrowser(t *testing.T) *siteBrowser {
 			return
 		}
 		defer client.Close()
-		deadline := time.Now().Add(siteBrowserTimeout)
+		deadline := time.Now().Add(timeout)
 		_ = client.SetDeadline(deadline)
 		_ = upstream.SetDeadline(deadline)
 		if _, err := buffered.WriteString("HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
@@ -229,7 +237,7 @@ func newSiteBrowser(t *testing.T) *siteBrowser {
 	if os.Getenv("SIDECAR_CHROMIUM_NO_SANDBOX") == "1" {
 		args = append([]string{"--no-sandbox"}, args...)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), siteBrowserTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	t.Cleanup(cancel)
 	browserCommand, driverCommand, err := os.Pipe()
 	if err != nil {
@@ -261,7 +269,7 @@ func newSiteBrowser(t *testing.T) *siteBrowser {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	browser := &siteBrowser{command: driverCommand, response: bufio.NewReader(driverResponse), routes: routes}
+	browser := &siteBrowser{command: driverCommand, response: bufio.NewReader(driverResponse)}
 	t.Cleanup(func() {
 		// Let Chromium stop its renderers and flush its profile before
 		// removing the directory. The command context bounds a failed exit.
@@ -279,7 +287,7 @@ func newSiteBrowser(t *testing.T) *siteBrowser {
 }
 
 // Sends a DevTools command and ignores events while waiting for its answer.
-func (self *siteBrowser) call(t *testing.T, sessionId string, method string, params any, result any) {
+func (self *siteBrowser) call(t testing.TB, sessionId string, method string, params any, result any) {
 	t.Helper()
 	self.nextId++
 	command := struct {

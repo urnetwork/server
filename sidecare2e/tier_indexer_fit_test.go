@@ -35,12 +35,12 @@ import (
 
 // The release workload with five years of mail and the full burst.
 func TestE2eTier12(t *testing.T) {
-	runTierIndexer(t, 5*365, 100, 24)
+	runTierIndexer(t, 5*365, 100, 24, nil)
 }
 
 // A short archive with the same five distinct mailbox grants and full burst.
 func TestE2eTierIndexerPath(t *testing.T) {
-	runTierIndexer(t, 2, 100, 1)
+	runTierIndexer(t, 2, 100, 1, nil)
 }
 
 // A received message and its deadline on the wall clock.
@@ -50,8 +50,12 @@ type tierIndexerMessage struct {
 	delivered time.Time
 }
 
-// Each run owns its private stores, fixture clock and device identities.
-func runTierIndexer(t *testing.T, days, burst, hours int) {
+// Each run owns its private stores, fixture clock and device identities. between runs after the burst is searchable (0)
+// and after the last hourly message is (1).
+func runTierIndexer(t *testing.T, days, burst, hours int, between func(t testing.TB, world *World, checkpoint int)) {
+	if between == nil {
+		between = func(testing.TB, *World, int) {}
+	}
 	previous := runtime.GOMAXPROCS(1)
 	defer runtime.GOMAXPROCS(previous)
 	// T3 keeps even the signed cache in process memory. The runtime gets a
@@ -132,6 +136,7 @@ func runTierIndexer(t *testing.T, days, burst, hours int) {
 		defer closePhone()
 		messages := sendTierBurst(ctx, t, world, mail, settings, burst)
 		late := waitTierSearch(ctx, t, mail, messages)
+		between(t, world, 0)
 		// The sender's clock supplies a day of hourly traffic. Service readiness,
 		// SMTP latency and all search deadlines are measured on the wall clock.
 		if advance := time.Since(clock.Now()); advance > 0 {
@@ -147,6 +152,7 @@ func runTierIndexer(t *testing.T, days, burst, hours int) {
 			messages = append(messages, message)
 			t.Logf("hour %d searchable, longest %v", hour+1, late)
 		}
+		between(t, world, 1)
 		requireTierRemote(ctx, t, phone, mail.Receiver, messages[0])
 		current, err := provider.VmStatus(ctx, vm.VmId)
 		if err != nil || current.State != computeservice.ComputeVmRunning {
@@ -681,6 +687,16 @@ func tierSearchSubject(hit sidecar.SearchHit) string {
 	return ""
 }
 
+// What the indexer itself holds of the mailboxes a search left out.
+func tierArchiveStatus(receiver *sidecart3.T3Device, excluded []sidecar.SearchExclusion) string {
+	holding := []string{}
+	for _, repo := range excluded {
+		status, err := receiver.Sidecar().GetSearchStatus(&repo.RepoId)
+		holding = append(holding, fmt.Sprintf("%s: %+v %v", repo.RepoId, status, err))
+	}
+	return strings.Join(holding, "; ")
+}
+
 // The requesting device must receive its result from the signed indexer.
 func requireTierRemote(ctx context.Context, t testing.TB, phone *sidecar.Sidecar, receiver *sidecart3.T3Device, message *tierIndexerMessage) {
 	t.Helper()
@@ -703,7 +719,7 @@ func requireTierRemote(ctx context.Context, t testing.TB, phone *sidecar.Sidecar
 	for {
 		page, progress, done, err := stream.Next()
 		if err != nil || progress.TooBroad || progress.FallbackReason != "" {
-			t.Fatalf("search more failed: %v, %+v", err, progress)
+			t.Fatalf("search more failed: %v, %+v, the indexer holding %s", err, progress, tierArchiveStatus(receiver, progress.Excluded))
 		}
 		hits = append(hits, page...)
 		if done {

@@ -131,6 +131,8 @@ func startComputeJobsFromProcess(ctx context.Context, lifetime *sync.WaitGroup) 
 	controller.InstallComputeAutoRenew()
 	controller.InstallComputeNotices()
 	controller.InstallComputeEnclaveWallet()
+	// compute_credit_expiry's terms time, from the file the balance route shows a date by
+	controller.InstallComputeCreditTerms()
 	lifetime.Go(func() {
 		<-ctx.Done()
 		removeDeps()

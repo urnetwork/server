@@ -1201,7 +1201,7 @@ func newUserGatewayCli(t testing.TB, ctx context.Context, executable string, run
 			t.Fatal(err)
 		}
 	}
-	for _, method := range append(gateway.DaemonMethods(), sidecar.DaemonComputeDisclosureMethods(nil)...) {
+	for _, method := range slices.Concat(gateway.DaemonMethods(), gateway.RunnerDaemonMethods(), sidecar.DaemonComputeDisclosureMethods(nil), sidecar.DaemonComputeMethods(nil)) {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
