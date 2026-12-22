@@ -180,6 +180,10 @@ TestE2eUserMail3	host-table	store5
 TestE2eUserMail2Offline	host-table	store5
 TestE2eUserMail2Paired	host-table	store5
 TestE2eUserHome9	host-table	store5
+TestE2eUserHome9TwoReceivers	host-table	store5
+TestE2eUserHome9Wake	host-table	store5
+TestE2eUserHome9PhoneReceives	host-table	store5
+TestE2eUserHome9IndexerAway	host-table	store5
 TestE2eUserHome10	host-table	store5
 TestE2eUserHome11	host-table	store5
 TestE2eUserWeb4	host-table	store5
