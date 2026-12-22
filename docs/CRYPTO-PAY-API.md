@@ -234,9 +234,9 @@ Refusals, in the order they are checked:
 | `guest_sign_in_required` | plans only: the network has no sign-in method |
 | `offer_unavailable` | `yearly_onboarding` while the welcome offer is not redeemable |
 | `rate_limited` | more than 10 intents a minute for this network (shared with `/solana/payment-intent`) |
-| `already_subscribed` | plans only: another Pro plan of the network renews (a card, App Store or Google Play subscription, or a plan paid with Gamma), so both would be paid for the same days. Nothing is made, and an open invoice is not returned again. A free trial that isn't canceled renews. The message says where to cancel. Not refused beside a plan that charges nothing again: a plan or a trial canceled for the end of its period, its renewal failed and being retried, Gamma with its renewal off, a coin plan, a gift, a manual grant. Data packs and gifts are never refused for it |
+| `already_subscribed` | plans only: another paid Pro plan of the network renews (a card, App Store or Google Play subscription, or a plan paid with Gamma), so both would be paid for the same days. Nothing is made, and an open invoice is not returned again. The message says to cancel that plan first. Not refused beside a free trial, or beside a plan that charges nothing again: one canceled for the end of its period, its renewal failed and being retried, Gamma with its renewal off, a coin plan, a gift, a manual grant. Data packs and gifts are never refused for it |
 | `asset_unavailable` | the coin cannot be quoted now: fewer than two fresh rates, rates more than 3% apart, the scanner or its source lagging (such a coin is in `unavailable_assets`, not `assets`), the address pool empty, too many open invoices |
-| `start_failed` | a database failure, or (plans only) the store of the network's running plan could not say whether it renews; a retry may work |
+| `start_failed` | a database failure, or (plans only) the store of the network's paid plan could not say whether it renews; a retry may work |
 
 An open invoice of this network for the same asset, item and delivery (not credited, not expired, nothing in
 review) is returned again, with the same address and quote and a new `status_token` (every token handed out stays

@@ -13,15 +13,15 @@ package controller
 // It asks whether the plan RENEWS, not whether one runs. Nothing charges the
 // network again, and a coin plan is allowed, beside:
 //
-//   - a plan or a free trial canceled for the end of its period
+//   - a plan canceled for the end of its period
 //   - a plan whose renewal failed and is being retried: the payment failed
 //     notice offers to pay with crypto (PaymentPastDue)
 //   - a plan its store has no subscription for
 //   - a plan paid with Gamma whose automatic renewal is off
 //   - a coin plan, a gift year, a manual grant, an agent's x402 month
 //
-// A free trial that isn't canceled renews: its first charge comes when it ends
-// (oneTimePlanTrialRenews).
+// A free trial may buy too, canceled or not (owner, 2026-12-22): the coin plan
+// starts at its payment, since a trial pays for no day.
 //
 // A payment that arrives anyway, for an amount given out before the other plan
 // began, is credited. Its term starts where the Pro the network has paid for
@@ -31,6 +31,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 
 	"github.com/urnetwork/glog"
 
@@ -38,27 +39,9 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
-// The messages of a refusal, by the plan that renews: each says where to cancel
-// it. A canceled plan runs to the end of its period.
-const (
-	oneTimePlanCardRenewsMessage       = "Your Pro plan renews by itself on your card, so no new payment was made. To pay with crypto instead, cancel that plan first, then try again. You keep Pro until its current period ends."
-	oneTimePlanCardTrialMessage        = "Your free trial becomes a paid plan by itself when it ends, so no new payment was made. To pay with crypto instead, cancel the trial first, then try again."
-	oneTimePlanAppStoreRenewsMessage   = "Your Pro plan from the App Store renews by itself, so no new payment was made. To pay with crypto instead, cancel it in your App Store subscriptions first, then try again. You keep Pro until its current period ends."
-	oneTimePlanGooglePlayRenewsMessage = "Your Pro plan from Google Play renews by itself, so no new payment was made. To pay with crypto instead, cancel it in your Google Play subscriptions first, then try again. You keep Pro until its current period ends."
-)
-
-// shown when the store of a running plan can't be asked: the plan may be
-// canceled already, so it doesn't say that it renews
-const oneTimePlanUnknownMessage = "We couldn't check whether your Pro plan renews by itself, so no new payment was made. Please try again in a few minutes."
-
-// shown when the only thing in the way is the plan paid with Gamma
-const oneTimePlanGammaRenewsMessage = "Your Pro plan paid with Gamma renews from your Gamma deposit, so no new payment was made. To pay another way instead, turn its renewal off with POST /pay/gamma/settings and auto_renew false (see " + gammaManageUrl + "), then try again."
-
-// oneTimePlanTrialRenews is whether a free trial that isn't canceled stops a
-// plan paid once, in every store: the store charges for the plan when the trial
-// ends, for days the other plan pays for too. This is the one place that
-// decides it.
-const oneTimePlanTrialRenews = true
+// The message of a refusal, whoever sold the plan that renews. A canceled plan
+// runs to the end of its period.
+const oneTimePlanRenewsMessage = "Your Pro plan renews by itself, so no new payment was made. To pay with crypto instead, cancel that plan first, then try again. You keep Pro until its current period ends."
 
 // oneTimePlanRefused is why a plan paid once is not sold now: the error code and
 // message of the answer.
@@ -67,17 +50,14 @@ type oneTimePlanRefused struct {
 	Message string
 }
 
-func oneTimePlanRenews(message string) *oneTimePlanRefused {
-	return &oneTimePlanRefused{Code: PurchaseErrorCodeAlreadySubscribed, Message: message}
-}
-
 // oneTimePlanRefusal is why the network can't buy a plan paid once now, or nil
-// when it may: another plan of it renews (already_subscribed), or the store of
-// its running plan can't be asked (start_failed). A store that can't be asked
-// about a network no window covers stops nothing.
+// when it may: another paid plan of it renews (already_subscribed), or the store
+// of its paid plan can't be asked, so nothing says it renews (start_failed). A
+// store that can't be asked about a trial, or about a network no window covers,
+// stops nothing.
 func oneTimePlanRefusal(ctx context.Context, networkId server.Id) *oneTimePlanRefused {
-	stripeCovers := false
-	gammaRenews := false
+	renews := &oneTimePlanRefused{Code: PurchaseErrorCodeAlreadySubscribed, Message: oneTimePlanRenewsMessage}
+	stripePays := false
 	unknown := false
 	seen := map[model.SubscriptionMarket]bool{}
 	for _, renewal := range model.GetActiveSubscriptionRenewals(ctx, networkId, model.SubscriptionTypeSupporter) {
@@ -88,38 +68,34 @@ func oneTimePlanRefusal(ctx context.Context, networkId server.Id) *oneTimePlanRe
 		seen[renewal.Market] = true
 		switch renewal.Market {
 		case model.SubscriptionMarketApple, model.SubscriptionMarketGoogle:
-			renews, err := appStorePlanRenews(ctx, renewal)
+			storeRenews, err := appStorePlanRenews(ctx, renewal)
 			if err != nil {
 				glog.Infof("[cryptopay]could not read whether the %s plan of network %s renews: %v\n", renewal.Market, networkId, err)
-				unknown = true
-			} else if renews && renewal.Market == model.SubscriptionMarketApple {
-				return oneTimePlanRenews(oneTimePlanAppStoreRenewsMessage)
-			} else if renews {
-				return oneTimePlanRenews(oneTimePlanGooglePlayRenewsMessage)
+				unknown = unknown || 0 < renewal.NetRevenue
+			} else if storeRenews {
+				return renews
 			}
 		case model.SubscriptionMarketStripe:
-			stripeCovers = true
+			stripePays = 0 < renewal.NetRevenue
 		case model.SubscriptionMarketGamma:
-			gammaRenews = gammaAccountRenews(model.GetGammaAccount(ctx, networkId))
+			if gammaAccountRenews(model.GetGammaAccount(ctx, networkId)) {
+				return renews
+			}
 		}
 	}
-	sub, unanswered := stripeRenewingSubscription(ctx, networkId)
-	if sub != nil && sub.Status == "trialing" {
-		return oneTimePlanRenews(oneTimePlanCardTrialMessage)
-	} else if sub != nil {
-		return oneTimePlanRenews(oneTimePlanCardRenewsMessage)
+	stripeRenews, unanswered := stripePlanRenews(ctx, networkId)
+	if stripeRenews {
+		return renews
 	}
-	if gammaRenews {
-		return oneTimePlanRenews(oneTimePlanGammaRenewsMessage)
-	}
-	if unknown || stripeCovers && unanswered {
-		return &oneTimePlanRefused{Code: PurchaseErrorCodeStartFailed, Message: oneTimePlanUnknownMessage}
+	if unknown || stripePays && unanswered {
+		return &oneTimePlanRefused{Code: PurchaseErrorCodeStartFailed, Message: purchaseStartFailedMessage}
 	}
 	return nil
 }
 
 // Whether the App Store or Google Play subscription of a running window renews,
-// from the store. An App Store transaction Apple doesn't know renews nothing.
+// from the store. A free trial doesn't count, and an App Store transaction Apple
+// doesn't know renews nothing.
 func appStorePlanRenews(ctx context.Context, renewal *model.ActiveSubscriptionRenewal) (bool, error) {
 	state, err := lookupSubscriptionStoreState(ctx, renewal.Market, renewal, "", &subscriptionStoreLookups)
 	if renewal.Market == model.SubscriptionMarketApple && appleTransactionIdNotFound(err) {
@@ -131,21 +107,21 @@ func appStorePlanRenews(ctx context.Context, renewal *model.ActiveSubscriptionRe
 	if state == nil {
 		return false, errors.New("the store named no state")
 	}
-	if state.Retrying || state.Trial != nil && !oneTimePlanTrialRenews {
+	if state.Retrying || state.Trial != nil {
 		return false, nil
 	}
 	return state.AutoRenew == nil || *state.AutoRenew, nil
 }
 
-// The Stripe subscription of the network that renews, nil for none: one of its
+// Whether a paid Stripe subscription of the network renews: one of its
 // customer's, which covers a payment made before its webhook landed, or the one
 // behind its last Stripe window, since a web checkout makes a customer of its
 // own. Asks Stripe only when the network has either. unanswered: a read failed,
 // so none found doesn't mean none renews.
-func stripeRenewingSubscription(ctx context.Context, networkId server.Id) (renewing *stripeCustomerSubscription, unanswered bool) {
+func stripePlanRenews(ctx context.Context, networkId server.Id) (renews bool, unanswered bool) {
 	if paymentPastDueForNetwork(ctx, networkId, stripeDunningNow(), stripeDunningSettingsFunc()) != nil {
 		// the payment failed notice offers to pay with crypto
-		return nil, false
+		return false, false
 	}
 	lookupCtx, cancel := context.WithTimeout(ctx, subscriptionStoreLookupTimeout)
 	defer cancel()
@@ -156,10 +132,8 @@ func stripeRenewingSubscription(ctx context.Context, networkId server.Id) (renew
 			glog.Infof("[cryptopay]could not list the Stripe subscriptions of network %s: %s\n", networkId, err)
 			unanswered = true
 		}
-		for _, sub := range subs {
-			if stripeSubscriptionRenews(sub) {
-				return sub, false
-			}
+		if slices.ContainsFunc(subs, stripeSubscriptionRenews) {
+			return true, false
 		}
 	}
 	renewal := model.GetLastSubscriptionRenewal(ctx, networkId, model.SubscriptionTypeSupporter, model.SubscriptionMarketStripe)
@@ -167,17 +141,17 @@ func stripeRenewingSubscription(ctx context.Context, networkId server.Id) (renew
 		sub, err := stripeSubscriptionFromInvoice(lookupCtx, renewal.TransactionId)
 		if stripeInvoiceBillsNoSubscription(err) {
 			// paid once, or gone at Stripe: nothing to charge again
-			return nil, unanswered
+			return false, unanswered
 		}
 		if err != nil {
 			glog.Infof("[cryptopay]could not read the last Stripe window's subscription of network %s: %s\n", networkId, err)
-			return nil, true
+			return false, true
 		}
 		if stripeSubscriptionRenews(sub) {
-			return sub, false
+			return true, false
 		}
 	}
-	return nil, unanswered
+	return false, unanswered
 }
 
 // Whether the error of stripeSubscriptionFromInvoice is Stripe's answer that no
@@ -188,30 +162,13 @@ func stripeInvoiceBillsNoSubscription(err error) bool {
 		errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusNotFound
 }
 
-// Whether Stripe charges the subscription again at the end of its period: live,
-// not canceled for that end, and not failing. A payment sheet the customer
-// left, or one whose card was refused, never charges
-// (stripeSubscriptionBlocksNewPurchase).
+// Whether Stripe charges the paid subscription again at the end of its period:
+// live, not canceled for that end, not failing, and not a free trial.
 func stripeSubscriptionRenews(sub *stripeCustomerSubscription) bool {
-	switch sub.Status {
-	case "active":
-	case "trialing":
-		if !oneTimePlanTrialRenews {
-			return false
-		}
-	default:
+	if sub.Status != "active" || sub.CancelAtPeriodEnd {
 		return false
 	}
-	if sub.CancelAtPeriodEnd {
-		return false
-	}
-	if periodEnd := sub.periodEnd(); sub.CancelAt != 0 && periodEnd != nil && sub.CancelAt <= periodEnd.Unix() {
-		// canceled for a date, within the period already paid for
-		return false
-	}
-	if sub.Metadata[stripeMetadataPaymentSheet] == stripePaymentSheetPending &&
-		(stripeIdFromRaw(sub.DefaultPaymentMethod) == "" || stripeCardCheckRefusedStamp(sub.Metadata[stripeMetadataCardCheck])) {
-		return false
-	}
-	return true
+	// canceled for a date, within the period already paid for
+	periodEnd := sub.periodEnd()
+	return sub.CancelAt == 0 || periodEnd == nil || periodEnd.Unix() < sub.CancelAt
 }

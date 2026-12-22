@@ -19,6 +19,8 @@ type ActiveSubscriptionRenewal struct {
 	EndTime       time.Time
 	PurchaseToken string
 	TransactionId string
+	// what the window's payment brought in, 0 for a free trial
+	NetRevenue NanoCents
 }
 
 // GetActiveSubscriptionRenewals returns every renewal row currently billing the
@@ -44,7 +46,8 @@ func GetActiveSubscriptionRenewals(
 				start_time,
 				end_time,
 				COALESCE(purchase_token, ''),
-				COALESCE(transaction_id, '')
+				COALESCE(transaction_id, ''),
+				net_revenue_nano_cents
 			FROM subscription_renewal
 			WHERE
 				network_id = $1
@@ -66,6 +69,7 @@ func GetActiveSubscriptionRenewals(
 					&renewal.EndTime,
 					&renewal.PurchaseToken,
 					&renewal.TransactionId,
+					&renewal.NetRevenue,
 				))
 				renewals = append(renewals, renewal)
 			}

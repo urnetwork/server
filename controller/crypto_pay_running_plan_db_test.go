@@ -234,10 +234,9 @@ func runningPlanMarkerCount(t testing.TB, ctx context.Context, networkId server.
 
 // A coin plan is refused beside each plan that renews, on the invoice route and
 // on the older USDC quote, with nothing written and no address or amount in the
-// answer. The message names the store to cancel at, and a store that can't be
-// asked is answered with a retry, not as a plan that renews. A data pack and a
-// gift year still sell. Before, each was sold, and the customer paid
-// for the same days twice.
+// answer. A store that can't be asked is answered with a retry, not as a plan that
+// renews. A data pack and a gift year still sell. Before, each was sold, and the
+// customer paid for the same days twice.
 func TestCoinPlanIsRefusedWhileAnotherPlanRenews(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -260,51 +259,49 @@ func TestCoinPlanIsRefusedWhileAnotherPlanRenews(t *testing.T) {
 			message string
 			plan    func(networkId server.Id)
 		}{
-			{"a card plan of a web checkout, which has no customer on file", PurchaseErrorCodeAlreadySubscribed, oneTimePlanCardRenewsMessage, func(networkId server.Id) {
+			{"a card plan of a web checkout, which has no customer on file", PurchaseErrorCodeAlreadySubscribed, oneTimePlanRenewsMessage, func(networkId server.Id) {
 				invoiceId := window(networkId, model.SubscriptionMarketStripe, paid)
 				fakeStripe.setInvoice(invoiceId, runningPlanSub("cus_checkout", "active", nil))
 			}},
-			{"a card trial", PurchaseErrorCodeAlreadySubscribed, oneTimePlanCardTrialMessage, func(networkId server.Id) {
-				invoiceId := window(networkId, model.SubscriptionMarketStripe, 0)
-				fakeStripe.setInvoice(invoiceId, runningPlanSub("cus_trial", "trialing", nil))
-			}},
-			{"a card plan paid before its webhook landed", PurchaseErrorCodeAlreadySubscribed, oneTimePlanCardRenewsMessage, func(networkId server.Id) {
+			{"a card plan paid before its webhook landed", PurchaseErrorCodeAlreadySubscribed, oneTimePlanRenewsMessage, func(networkId server.Id) {
 				customerId := "cus_" + networkId.String()
 				connect.AssertEqual(t, model.CreateStripeCustomerForNetwork(ctx, networkId, customerId), nil)
 				fakeStripe.setCustomer(customerId, runningPlanSub(customerId, "active", nil))
 			}},
-			{"a card plan Stripe can't be asked about", PurchaseErrorCodeStartFailed, oneTimePlanUnknownMessage, func(networkId server.Id) {
+			{"a card plan Stripe can't be asked about", PurchaseErrorCodeStartFailed, purchaseStartFailedMessage, func(networkId server.Id) {
 				// an invoice the synthetic Stripe does not have
 				window(networkId, model.SubscriptionMarketStripe, paid)
 			}},
-			{"an App Store plan", PurchaseErrorCodeAlreadySubscribed, oneTimePlanAppStoreRenewsMessage, func(networkId server.Id) {
+			{"an App Store plan", PurchaseErrorCodeAlreadySubscribed, oneTimePlanRenewsMessage, func(networkId server.Id) {
 				states[window(networkId, model.SubscriptionMarketApple, paid)] = &subscriptionStoreState{Active: true, AutoRenew: &yes}
 			}},
-			{"an App Store trial", PurchaseErrorCodeAlreadySubscribed, oneTimePlanAppStoreRenewsMessage, func(networkId server.Id) {
-				states[window(networkId, model.SubscriptionMarketApple, 0)] = &subscriptionStoreState{Active: true, AutoRenew: &yes, Trial: &SubscriptionTrial{EndTime: paidEnd}}
-			}},
-			{"an App Store plan whose renewal the store left out", PurchaseErrorCodeAlreadySubscribed, oneTimePlanAppStoreRenewsMessage, func(networkId server.Id) {
+			{"an App Store plan whose renewal the store left out", PurchaseErrorCodeAlreadySubscribed, oneTimePlanRenewsMessage, func(networkId server.Id) {
 				states[window(networkId, model.SubscriptionMarketApple, paid)] = &subscriptionStoreState{Active: true}
 			}},
-			{"an App Store plan the store can't be asked about", PurchaseErrorCodeStartFailed, oneTimePlanUnknownMessage, func(networkId server.Id) {
+			{"an App Store plan the store can't be asked about", PurchaseErrorCodeStartFailed, purchaseStartFailedMessage, func(networkId server.Id) {
 				window(networkId, model.SubscriptionMarketApple, paid)
 			}},
-			{"a card plan to be canceled for a date after its period", PurchaseErrorCodeAlreadySubscribed, oneTimePlanCardRenewsMessage, func(networkId server.Id) {
+			{"a card plan to be canceled for a date after its period", PurchaseErrorCodeAlreadySubscribed, oneTimePlanRenewsMessage, func(networkId server.Id) {
 				fakeStripe.setInvoice(window(networkId, model.SubscriptionMarketStripe, paid), runningPlanSub("cus_later", "active", map[string]any{
 					"cancel_at": paidEnd.Add(runningPlanTestDay).Unix(), "current_period_end": paidEnd.Unix(),
 				}))
 			}},
-			{"a card plan that renews beside an App Store plan that can't be asked about", PurchaseErrorCodeAlreadySubscribed, oneTimePlanCardRenewsMessage, func(networkId server.Id) {
+			{"a card plan that renews beside an App Store plan that can't be asked about", PurchaseErrorCodeAlreadySubscribed, oneTimePlanRenewsMessage, func(networkId server.Id) {
 				window(networkId, model.SubscriptionMarketApple, paid)
 				fakeStripe.setInvoice(window(networkId, model.SubscriptionMarketStripe, paid), runningPlanSub("cus_beside", "active", nil))
 			}},
-			{"a Google Play plan the store can't be asked about", PurchaseErrorCodeStartFailed, oneTimePlanUnknownMessage, func(networkId server.Id) {
+			{"a Google Play plan the store can't be asked about", PurchaseErrorCodeStartFailed, purchaseStartFailedMessage, func(networkId server.Id) {
 				window(networkId, model.SubscriptionMarketGoogle, paid)
 			}},
-			{"a Google Play plan", PurchaseErrorCodeAlreadySubscribed, oneTimePlanGooglePlayRenewsMessage, func(networkId server.Id) {
+			{"a Google Play plan", PurchaseErrorCodeAlreadySubscribed, oneTimePlanRenewsMessage, func(networkId server.Id) {
 				states[window(networkId, model.SubscriptionMarketGoogle, paid)] = &subscriptionStoreState{Active: true, AutoRenew: &yes}
 			}},
-			{"a plan paid with Gamma", PurchaseErrorCodeAlreadySubscribed, oneTimePlanGammaRenewsMessage, func(networkId server.Id) {
+			{"a card plan that renews beside a trial of another card plan", PurchaseErrorCodeAlreadySubscribed, oneTimePlanRenewsMessage, func(networkId server.Id) {
+				customerId := "cus_" + networkId.String()
+				connect.AssertEqual(t, model.CreateStripeCustomerForNetwork(ctx, networkId, customerId), nil)
+				fakeStripe.setCustomer(customerId, runningPlanSub(customerId, "trialing", nil), runningPlanSub(customerId, "active", nil))
+			}},
+			{"a plan paid with Gamma", PurchaseErrorCodeAlreadySubscribed, oneTimePlanRenewsMessage, func(networkId server.Id) {
 				window(networkId, model.SubscriptionMarketGamma, paid)
 				server.Tx(ctx, func(tx server.PgTx) {
 					model.RecordGammaAccountPaymentInTx(tx, ctx, networkId, gammaTestColdkey, model.SolanaPlanYearly, model.PriceTierStandard, now)
@@ -350,8 +347,8 @@ func TestCoinPlanIsRefusedWhileAnotherPlanRenews(t *testing.T) {
 	})
 }
 
-// A coin plan sells beside every plan that charges nothing again, and to a
-// network with none.
+// A coin plan sells beside every plan that charges nothing again, beside a free
+// trial, and to a network with none.
 func TestCoinPlanSellsBesideAPlanThatDoesNotRenew(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -364,6 +361,9 @@ func TestCoinPlanSellsBesideAPlanThatDoesNotRenew(t *testing.T) {
 		start, paidEnd := now.Add(-10*runningPlanTestDay), now.Add(20*runningPlanTestDay)
 		window := func(networkId server.Id, market string) string {
 			return runningPlanWindow(t, ctx, networkId, market, start, paidEnd, manualPaymentGracePeriod, model.UsdToNanoCents(5))
+		}
+		trialWindow := func(networkId server.Id, market string) string {
+			return runningPlanWindow(t, ctx, networkId, market, start, paidEnd, manualPaymentGracePeriod, 0)
 		}
 		customer := func(networkId server.Id, subs ...map[string]any) {
 			customerId := "cus_" + networkId.String()
@@ -379,8 +379,23 @@ func TestCoinPlanSellsBesideAPlanThatDoesNotRenew(t *testing.T) {
 			{"a card plan canceled for its period end", func(networkId server.Id) {
 				fakeStripe.setInvoice(window(networkId, model.SubscriptionMarketStripe), runningPlanSub("cus_canceling", "active", map[string]any{"cancel_at_period_end": true}))
 			}},
+			{"a card trial", func(networkId server.Id) {
+				fakeStripe.setInvoice(trialWindow(networkId, model.SubscriptionMarketStripe), runningPlanSub("cus_trial", "trialing", nil))
+			}},
+			{"a card trial Stripe can't be asked about", func(networkId server.Id) {
+				trialWindow(networkId, model.SubscriptionMarketStripe)
+			}},
+			{"an App Store trial", func(networkId server.Id) {
+				states[trialWindow(networkId, model.SubscriptionMarketApple)] = &subscriptionStoreState{Active: true, AutoRenew: &yes, Trial: &SubscriptionTrial{EndTime: paidEnd}}
+			}},
+			{"a Google Play trial", func(networkId server.Id) {
+				states[trialWindow(networkId, model.SubscriptionMarketGoogle)] = &subscriptionStoreState{Active: true, AutoRenew: &yes, Trial: &SubscriptionTrial{EndTime: paidEnd}}
+			}},
+			{"a Google Play trial the store can't be asked about", func(networkId server.Id) {
+				trialWindow(networkId, model.SubscriptionMarketGoogle)
+			}},
 			{"a free trial canceled for its end", func(networkId server.Id) {
-				fakeStripe.setInvoice(window(networkId, model.SubscriptionMarketStripe), runningPlanSub("cus_trialcanceled", "trialing", map[string]any{"cancel_at_period_end": true}))
+				fakeStripe.setInvoice(trialWindow(networkId, model.SubscriptionMarketStripe), runningPlanSub("cus_trialcanceled", "trialing", map[string]any{"cancel_at_period_end": true}))
 			}},
 			{"a card plan canceled for the date its period ends", func(networkId server.Id) {
 				fakeStripe.setInvoice(window(networkId, model.SubscriptionMarketStripe), runningPlanSub("cus_dated", "active", map[string]any{
