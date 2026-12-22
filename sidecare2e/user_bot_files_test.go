@@ -258,7 +258,8 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		const stalePrompt, staleAnswer = "Apply my earlier Monday draft as it was.", "The old draft was refused."
 		const desktopCommit = "Move Dana's rehearsal to Tuesday"
 		desktopSteps := userBotFileSteps(repoId, int64(phoneWrite.Version), "rehearsal is on Monday", desktopText, desktopCommit)
-		staleSteps := []userBotFileStep{{id: "stale-write", name: sidecar.HarnessToolEvsWrite, failed: true,
+		// each prompt's first write comes after its own plan (DESIGN-COMPUTE §33.6)
+		staleSteps := []userBotFileStep{userBot1PlanStep("stale-plan", "Restore the older draft"), {id: "stale-write", name: sidecar.HarnessToolEvsWrite, failed: true,
 			args: userBotFileWriteArgs(repoId, firstVersion.Version, initial, "Restore the older draft"), result: "the path moved past base_version"}}
 		desktopTurns := userBotFileTurns(t, desktopPrompt, desktopAnswer, desktopSteps)
 		desktopHostSteps := userBot1HostSteps("desktop-host", host)
