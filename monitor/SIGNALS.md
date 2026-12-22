@@ -41478,7 +41478,15 @@ Use these aggregate, identity-free metrics:
   safely to the current slot-full state.
 - `urnetwork_proxy_device_memory_tracked_used_bytes` is live budget-accounted
   use, not RSS; allocator/runtime and bounded NAT endpoint memory remain outside
-  that tracked sum.
+  that tracked sum. It is the devices' own memory plus, once a process, what
+  they share. Each device's own total has the process's pools and its network
+  space's extender directory in it, and a process without the shared metric
+  below still sums the pools once per device.
+- `urnetwork_proxy_device_memory_tracked_shared_bytes` is that shared part:
+  what the process's message, send-item, decoded-Pack and QUIC pools hold free,
+  and what the extender directory of each network space with a device holds.
+  It is zero with no device installed. Tracked use less it is the devices' own
+  memory, the part their targets cover.
 
 The private-budget owner also supplies six fixed, unlabeled attribution gauges:
 
@@ -42472,6 +42480,10 @@ attribution metrics on exact `env`, `host`, `block`, and `instance` labels:
 - `go_memstats_stack_inuse_bytes`
 - `go_memstats_last_gc_time_seconds`
 
+Read `urnetwork_proxy_device_memory_tracked_shared_bytes` with them when the
+process reports it. The hosted devices' tracked use has the message pools in it
+once, so without the shared part the pools would be subtracted twice.
+
 Join a fifteenth capability family without making it part of the memory-owner
 sum: `urnetwork_proxy_lifecycle_join_enabled`. WARN
 `proxy-lifecycle-join-unverified` immediately when the newest fresh process
@@ -42522,7 +42534,8 @@ following hold on a newest identity:
 - the allocated object count is at least 20 million; and
 - at least 2 GiB remains after conservatively subtracting returned message-pool
   buffers, tracked DeviceLocal ownership, and a 48 KiB allowance for every
-  registered WireGuard peer.
+  registered WireGuard peer. The devices' own memory is subtracted in full, and
+  the more of what they share and what the message pools hold, once.
 
 The peer allowance deliberately rounds above the measured RSS slope and is
 subtracted from `HeapAlloc`, even though it includes peer stacks and other RSS
@@ -42884,8 +42897,8 @@ control. No production inventory omission or false recovery is asserted.
 Select
 the newest generation from every current instantaneous cohort before checking
 target completeness. This query has no RSS dependency, prior-time cohort or
-range-rate series; its four required families and optional retired-budget
-family all carry source-timestamp companions. WARN
+range-rate series; its four required families and the optional retired-budget
+and shared-use families all carry source-timestamp companions. WARN
 `proxy-process-generation-unobservable` immediately when any current candidate
 lacks a start value or fresh source timestamp, its start is nonpositive,
 future-dated or later than its source timestamp, or distinct instances share
@@ -42907,11 +42920,15 @@ optional rollout evidence. A fresh positive value on the newest process
 generation means that process still enforces the retired shared admission gate,
 even if the private target arithmetic happens to be correct. Historical
 series from an older generation must not implicate the replacement.
+Query `urnetwork_proxy_device_memory_tracked_shared_bytes` as optional too: it
+is the part of the tracked use that the process's devices share and no target
+covers, so target pressure compares tracked use less it. A process that does
+not report it is compared on its whole tracked use.
 
 WARN `proxy-device-target-mismatch` if the target identity is inconsistent or
 non-integral. WARN `proxy-device-target-unobservable` if a current expected
 slot or metric is missing or stale. WARN `proxy-device-target-pressure` if
-tracked use exceeds the summed target, but do **not** infer host OOM or an
+the devices' own tracked use exceeds the summed target, but do **not** infer host OOM or an
 individual offending device from that alone. WARN
 `proxy-device-shared-admission` for the fresh positive retired gate metric;
 verify and complete the Proxy rollout rather than raising the old ceiling.
@@ -42919,8 +42936,8 @@ Query/decode failures remain
 generic `cannot-observe`. Cross-check direct host RSS, MemAvailable, swap,
 OOM, UDP loss, rollout overlap, and ordinary Proxy acceptance under §14.7
 before changing placement or hardware. A low tracked-use ratio is not spare
-physical capacity because runtime, WireGuard, pools, and other process memory
-are outside that sum.
+physical capacity because runtime, WireGuard, and other process memory are
+outside that sum, and the pools are in it once and in no target.
 
 The former `proxy-device-admission` probe and its three process-wide admission
 metrics are retired with the shared gate. Historical refusals are useful
@@ -42929,7 +42946,8 @@ SIGNALS.md §14.7d (`proxy-device-target`) maps to
 `signal_proxy_device_target.go` and `signal_proxy_device_target_test.go`.
 Synthetic cases cover healthy multiple devices, missing target bytes, stale
 visibility, newest-generation selection during rollout, a live retired shared
-gate, and over-target tracked use without production identities. Public
+gate, over-target tracked use, and shared use above the targets, without
+production identities. Public
 generation controls additionally cover partial and invalid start/source
 clocks, equal starts in both response orders, independent complete positives,
 expected-slot coverage and valid replacements without RSS.

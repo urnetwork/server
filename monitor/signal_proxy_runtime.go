@@ -82,6 +82,7 @@ var proxyRuntimeMetricNames = []string{
 	"urnetwork_proxy_wg_peers",
 	"urnetwork_proxy_devices_live",
 	"urnetwork_proxy_device_memory_tracked_used_bytes",
+	"urnetwork_proxy_device_memory_tracked_shared_bytes",
 	"urnetwork_message_pool_retained_bytes",
 	"go_memstats_next_gc_bytes",
 	"go_gc_gogc_percent",
@@ -106,14 +107,18 @@ type proxyRuntimeMetrics struct {
 	peers          float64
 	devices        float64
 	deviceTracked  float64
-	poolRetained   float64
-	nextGC         float64
-	gogc           float64
-	stack          float64
-	lastGC         float64
-	lifecycleJoin  float64
-	availableMask  uint16
-	startRepeated  bool
+	// the part of deviceTracked the hosted devices share, the process's pools
+	// and their spaces' extender directories; zero from a process that does
+	// not report it
+	deviceShared  float64
+	poolRetained  float64
+	nextGC        float64
+	gogc          float64
+	stack         float64
+	lastGC        float64
+	lifecycleJoin float64
+	availableMask uint16
+	startRepeated bool
 }
 
 func proxyRuntimeQuery(environment string) string {
@@ -237,6 +242,8 @@ func (proxyRuntimeProbe) check(ctx context.Context, env *probeEnv) ([]finding, e
 		case "urnetwork_proxy_device_memory_tracked_used_bytes":
 			process.deviceTracked = value
 			process.availableMask |= proxyRuntimeMetricDeviceTracked
+		case "urnetwork_proxy_device_memory_tracked_shared_bytes":
+			process.deviceShared = value
 		case "urnetwork_message_pool_retained_bytes":
 			process.poolRetained = value
 			process.availableMask |= proxyRuntimeMetricPoolRetained
@@ -279,7 +286,7 @@ func (proxyRuntimeProbe) check(ctx context.Context, env *probeEnv) ([]finding, e
 		}
 		if process.availableMask&proxyRuntimeMetricAttributionAll == proxyRuntimeMetricAttributionAll {
 			peerAllowance := process.peers * proxyRuntimePeerAllowancePerPeer
-			knownAllowance := process.poolRetained + process.deviceTracked + peerAllowance
+			knownAllowance := proxyRuntimeOwnedBytes(process) + peerAllowance
 			residual := max(0, process.heap-knownAllowance)
 			if process.heap >= proxyRuntimeHeapWarnBytes &&
 				process.objects >= proxyRuntimeObjectWarnCount &&
@@ -347,7 +354,7 @@ func (proxyRuntimeProbe) check(ctx context.Context, env *probeEnv) ([]finding, e
 				"%d of %d newest fresh proxy identities retain a multi-gigabyte Go heap not explained by tracked owners or the production-shaped WireGuard peer allowance",
 				len(high), len(current),
 			),
-			mechanism: "HeapAlloc and heap-object count prove process-owned allocated Go objects rather than filesystem cache or shared image pages. NextGC, GOGC, stack roots, and the last collection time distinguish a reachable post-collection floor from a temporary pre-GC allocation wave. Returned message buffers and tracked DeviceLocal bytes are subtracted directly. The remaining allowance charges 48 KiB per registered WireGuard peer—above the measured 44.6 KiB marginal RSS of endpoint-seeded, server-initiated handshaking peers—so a residual above 2 GiB cannot be attributed to the known peer lifecycle by that control. Legacy Proxy startup also called the process-global server warmup, eagerly constructing API-only SearchLocal indexes and their per-alias rune histograms before the first metrics sample. An independent teardown defect treated cancellation as lifecycle completion: retired manager, NetworkSpace, DeviceLocal, provider, and RPC ownership graphs could overlap replacements during churn or drain. That overlap can amplify RSS and slow close, but it cannot explain the legacy 22-second startup sample with zero hosted devices. The Go VCS revision and modified state identify whether those source paths can still be present; the separately reported WARP_VERSION is only the config-generation boundary.",
+			mechanism: "HeapAlloc and heap-object count prove process-owned allocated Go objects rather than filesystem cache or shared image pages. NextGC, GOGC, stack roots, and the last collection time distinguish a reachable post-collection floor from a temporary pre-GC allocation wave. Returned message buffers and tracked DeviceLocal bytes are subtracted directly, and what the two share is subtracted once. The remaining allowance charges 48 KiB per registered WireGuard peer—above the measured 44.6 KiB marginal RSS of endpoint-seeded, server-initiated handshaking peers—so a residual above 2 GiB cannot be attributed to the known peer lifecycle by that control. Legacy Proxy startup also called the process-global server warmup, eagerly constructing API-only SearchLocal indexes and their per-alias rune histograms before the first metrics sample. An independent teardown defect treated cancellation as lifecycle completion: retired manager, NetworkSpace, DeviceLocal, provider, and RPC ownership graphs could overlap replacements during churn or drain. That overlap can amplify RSS and slow close, but it cannot explain the legacy 22-second startup sample with zero hosted devices. The Go VCS revision and modified state identify whether those source paths can still be present; the separately reported WARP_VERSION is only the config-generation boundary.",
 			baseline:  "For each newest proxy identity, HeapAlloc is below 3 GiB or heap objects are below 20 million, or less than 2 GiB remains after returned-pool bytes, tracked DeviceLocal bytes, and a conservative 48 KiB-per-peer allowance.",
 			observed: fmt.Sprintf(
 				"current_proxy_identities=%d high_live_set_identities=%d heap_limit_bytes=%.0f object_limit=%.0f residual_limit_bytes=%.0f peer_allowance_bytes_per_peer=%.0f high=%s metrics_gateway=%s",
@@ -418,6 +425,15 @@ func proxyRuntimeMissingMetrics(mask uint16) []string {
 	return missing
 }
 
+// The bytes the pool and device gauges account for, each counted once: the
+// devices' own memory, and the more of what they share and what the message
+// pools hold, since what they share has the message pools in it. A process
+// that does not report the shared part has it as zero, which leaves the sum of
+// the two gauges.
+func proxyRuntimeOwnedBytes(process *proxyRuntimeMetrics) float64 {
+	return max(0, process.deviceTracked-process.deviceShared) + max(process.poolRetained, process.deviceShared)
+}
+
 func proxyRuntimeObservation(process *proxyRuntimeMetrics, peerAllowance, residual float64) string {
 	sourceRevision := process.sourceRevision
 	if sourceRevision == "" {
@@ -428,7 +444,7 @@ func proxyRuntimeObservation(process *proxyRuntimeMetrics, peerAllowance, residu
 		sourceModified = "unknown"
 	}
 	return fmt.Sprintf(
-		"%s(config_version=%q source_revision=%q source_modified=%s image_digest=%q heap_bytes=%.0f heap_objects=%.0f rss_bytes=%.0f goroutines=%.0f wg_peers=%.0f devices_live=%.0f pool_retained_bytes=%.0f device_tracked_bytes=%.0f peer_allowance_bytes=%.0f residual_bytes=%.0f next_gc_bytes=%.0f gogc_percent=%.0f stack_inuse_bytes=%.0f last_gc_time=%.0f start_time=%.0f)",
+		"%s(config_version=%q source_revision=%q source_modified=%s image_digest=%q heap_bytes=%.0f heap_objects=%.0f rss_bytes=%.0f goroutines=%.0f wg_peers=%.0f devices_live=%.0f pool_retained_bytes=%.0f device_tracked_bytes=%.0f device_shared_bytes=%.0f peer_allowance_bytes=%.0f residual_bytes=%.0f next_gc_bytes=%.0f gogc_percent=%.0f stack_inuse_bytes=%.0f last_gc_time=%.0f start_time=%.0f)",
 		proxyRuntimeLabel(process),
 		process.configVersion,
 		sourceRevision,
@@ -442,6 +458,7 @@ func proxyRuntimeObservation(process *proxyRuntimeMetrics, peerAllowance, residu
 		process.devices,
 		process.poolRetained,
 		process.deviceTracked,
+		process.deviceShared,
 		peerAllowance,
 		residual,
 		process.nextGC,
