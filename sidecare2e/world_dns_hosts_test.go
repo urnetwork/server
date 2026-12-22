@@ -12,8 +12,13 @@
 //	           "plainhost" without
 //	relays     what answers at ns1's and ns2's glue addresses: the world's real dns edge, behind a stand-in that
 //	           can fail, forge, drop or hold still
-//	resolvers  "site" and "outside", dns.yml's mail_validators, and "public", which verifies a domain's TXT for
-//	           api, answers a customer's names to the world's devices and smtpedge, and serves the test
+//	resolvers  "site" and "outside", dns.yml's mail_validators; "public", which verifies a domain's TXT for api and
+//	           serves outside senders, receivers and the test; and "devices", the public DoH the world's devices and
+//	           smtpedge ask, for the world's root and customers' domains alike, which keeps no answer, so a device
+//	           sees a record as soon as it is served. Its log names each asker by worldDnssec.As's label
+//
+// A device's own check of a selector goes to ns1 and ns2 (worldDnssec.DialAuthority), so it is in the relays' logs
+// under the same label and in no resolver's.
 //
 // Production's reader, signer, routes, job and monitor run unchanged: only where a connection leads is the test's
 // (model.Testing_SetMailDnsNetwork). A mail host's address reaches the world's lb, as a sender's connection does.
@@ -69,6 +74,7 @@ const (
 	worldDnsSiteResolver    = "site"
 	worldDnsOutsideResolver = "outside"
 	worldDnsPublicResolver  = "public"
+	worldDnsDeviceResolver  = "devices"
 )
 
 // The name of the TXT records that hold the key Domain Connect requests are signed with.
@@ -95,7 +101,8 @@ type WorldDnsHostsSettings struct {
 	SigningKeyWithheld bool
 	// where the check's connections to a mail host come from, as the lb's PROXY header names it
 	CheckSource netip.AddrPort
-	// what the check trusts for a mail or policy host's certificate; nil trusts none
+	// What the check, and the MTAs of NewMta, trust for a mail or policy host's certificate; nil trusts none, so
+	// a policy host's own check reads broken. A case whose receivers order at Pebble gives Pebble's roots.
 	CheckRoots *x509.CertPool
 	// the most steps of one pass
 	CheckStepMaxCount int
@@ -190,6 +197,7 @@ func (self *WorldDnsHosts) start() error {
 		return err
 	}
 	self.internet = internet
+	internet.Resolver(worldDnsDeviceResolver).Adjust(func(settings *sidecartest.FakeValidatingResolverSettings) { settings.KeepNothing = true })
 	self.world.closes = append(self.world.closes, internet.Close)
 	if err := errors.Join(self.delegateSender(), self.addPlatformNames(internetSettings.RootServers)); err != nil {
 		return err
@@ -251,6 +259,7 @@ func (self *WorldDnsHosts) internetSettings() (*sidecartest.FakeDnsInternetSetti
 	dnssec := self.world.dnssec
 	settings := *self.settings.Internet
 	settings.Clock = self.settings.Clock
+	settings.ResolverNames = append(slices.Clone(settings.ResolverNames), worldDnsDeviceResolver)
 	settings.RegistryZones = nil
 	settings.RegistryZoneKeys = map[string]*sidecartest.FakeDnsZoneKey{}
 	for name, zone := range dnssec.zones {
@@ -269,15 +278,16 @@ func (self *WorldDnsHosts) internetSettings() (*sidecartest.FakeDnsInternetSetti
 	settings.RootServers = nil
 	glue := self.dnsSettings.RootRecords[dnssec.root].Glue
 	for _, name := range slices.Sorted(maps.Keys(glue)) {
-		if len(glue[name]) != 1 {
-			return nil, fmt.Errorf("%s has %d glue addresses, and a relay stands at one", name, len(glue[name]))
-		}
-		address, err := netip.ParseAddr(glue[name][0])
-		if err != nil {
-			return nil, err
+		addresses := []netip.Addr{}
+		for _, text := range glue[name] {
+			address, err := netip.ParseAddr(text)
+			if err != nil {
+				return nil, err
+			}
+			addresses = append(addresses, address)
 		}
 		settings.RootServers = append(settings.RootServers, sidecartest.FakeDnsInternetServer{
-			Name: name, Address: address, Authority: sidecartest.FakeDnsAuthorityFunc(self.askEdge),
+			Name: name, Addresses: addresses, Authority: sidecartest.FakeDnsAuthorityFunc(self.askEdge),
 		})
 	}
 
@@ -397,7 +407,9 @@ func (self *WorldDnsHosts) addPlatformNames(rootServers []sidecartest.FakeDnsInt
 	}
 	servers := []sidecartest.FakeDnsHostServer{}
 	for _, server := range rootServers {
-		servers = append(servers, sidecartest.FakeDnsHostServer{Name: server.Name + "." + root, Address: server.Address})
+		for _, address := range server.Addresses {
+			servers = append(servers, sidecartest.FakeDnsHostServer{Name: server.Name + "." + root, Address: address})
+		}
 	}
 	for _, zone := range self.dnsSettings.Reverse.Zones {
 		errs = append(errs, self.internet.Registry().DelegateTo(zone.Zone, servers, nil))
@@ -471,7 +483,8 @@ func (self *WorldDnsHosts) NewMta(source netip.AddrPort, adjust func(settings *s
 }
 
 // A receiver of the world's mail that judges DMARC by standard, through the public resolver: what an outside MX's
-// owner would decide of a message the MX world took.
+// owner would decide of a message the MX world took (sidecartest.DmarcMailOf its transaction). Its ReportRecords are
+// what openWorldMailReports' feed sends to a policy's rua.
 func (self *WorldDnsHosts) NewReceiver(standard sidecartest.DmarcStandard, adjust func(settings *sidecartest.DmarcReceiverSettings)) *sidecartest.DmarcReceiver {
 	settings := sidecartest.DefaultDmarcReceiverSettings(standard)
 	settings.Clock = self.clock
