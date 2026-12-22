@@ -1,0 +1,268 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// The stock schedule, the laptop's clock and the phone's view of the laptop that PAR-6 to PAR-10 share.
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
+)
+
+// The checkpoints of a scheduled run, one of which chaos cuts EVS at.
+const parCheckpointCount = 2
+
+// One scheduled run of a PAR case, which reports its qualification once the case and its fixture have ended.
+type parStockRun struct {
+	caseName  string
+	seed      uint64
+	chaos     bool
+	reached   int
+	cuts      int
+	completed bool
+}
+
+// The schedule the runner asked for, nil where the case runs alone.
+func parStockRunFor(t *testing.T, caseName string) *parStockRun {
+	t.Helper()
+	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
+	chaos, chaosSet := os.LookupEnv("SIDECAR_E2E_CHAOS")
+	if !legSet && !chaosSet {
+		return nil
+	}
+	seedText := os.Getenv(worldBurstSeedEnv)
+	seed, err := strconv.ParseUint(seedText, 10, 64)
+	if leg != "stack" || os.Getenv("SIDECAR_E2E_VARIANT") != "default" ||
+		(chaos != "0" && chaos != "1") || err != nil || strconv.FormatUint(seed, 10) != seedText {
+		t.Fatalf("the %s schedule requires the default stack variant, a canonical decimal seed and an explicit chaos mode", caseName)
+	}
+	run := &parStockRun{caseName: caseName, seed: seed, chaos: chaos == "1"}
+	t.Cleanup(func() { run.report(t) })
+	return run
+}
+
+// Prints the case's qualification, once, for a case that finished with the cuts its schedule asked for.
+func (self *parStockRun) report(t testing.TB) {
+	t.Helper()
+	if t.Failed() || t.Skipped() {
+		return
+	}
+	wantCuts := 0
+	if self.chaos {
+		wantCuts = 1
+	}
+	if !self.completed || self.reached != parCheckpointCount || self.cuts != wantCuts {
+		t.Fatalf("%s completed=%t, reached %d checkpoints and verified %d EVS cuts, want %d and %d",
+			self.caseName, self.completed, self.reached, self.cuts, parCheckpointCount, wantCuts)
+	}
+	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":"default","seed":%q,"chaos":%t,"faults":%d}`,
+		self.caseName, strconv.FormatUint(self.seed, 10), self.chaos, self.cuts)
+}
+
+// Passes one checkpoint of the case. On the checkpoint the seed picks under chaos, EVS stops, a device of hers sees
+// its retryable refusal, during runs, and EVS starts again before the case goes on.
+func (self *parStockRun) checkpoint(ctx context.Context, t testing.TB, stack *parStack, during func()) {
+	t.Helper()
+	index := 0
+	if self != nil {
+		index = self.reached
+		self.reached++
+	}
+	if self == nil || !self.chaos || self.seed%parCheckpointCount != uint64(index) {
+		during()
+		return
+	}
+	block := stack.world.Block(WorldBlockEvs)
+	runs := block.RunCount()
+	if err := stack.world.Stop(WorldBlockEvs); err != nil {
+		t.Fatalf("stop %s's EVS block: %v", self.caseName, err)
+	}
+	window, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	var body bytes.Buffer
+	device := stack.laptop.Sidecar()
+	if stack.phone != nil {
+		device = stack.phone.app.Core()
+	}
+	_, err := device.EvsClient().Repo(stack.vaultId).ReadHead(window, &sidecar.EvsReadArgs{Path: "absent", Fresh: true}, &body)
+	refusal, ok := sidecar.EvsErrorOf(err)
+	if !ok || refusal.Status != http.StatusServiceUnavailable || !refusal.RefusesNothing() || body.Len() != 0 {
+		t.Fatalf("Dana's device did not see EVS's retryable refusal at checkpoint %d: %v", index, err)
+	}
+	during()
+	if _, available := block.Status(); available || block.RunCount() != runs {
+		t.Fatal("the EVS block did not stay stopped through the checkpoint")
+	}
+	if err := stack.world.Start(WorldBlockEvs); err != nil {
+		t.Fatalf("restart %s's EVS block: %v", self.caseName, err)
+	}
+	if block.RunCount() != runs+1 {
+		t.Fatal("the EVS block did not start exactly once")
+	}
+	self.cuts++
+}
+
+// The laptop's clock: real time, plus what the case has advanced it by, so ten minutes of waiting pass in a step
+// while signed requests stay close to the services' time until then.
+type parClock struct {
+	stateLock sync.Mutex
+	offset    time.Duration
+	timers    map[*parClockTimer]bool
+}
+
+// One call set on the clock.
+type parClockTimer struct {
+	due  time.Time
+	call func()
+	stop func() bool
+}
+
+var _ sidecar.Clock = (*parClock)(nil)
+
+func newParClock() *parClock {
+	return &parClock{timers: map[*parClockTimer]bool{}}
+}
+
+func (self *parClock) Now() time.Time {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.nowWithLock()
+}
+
+func (self *parClock) nowWithLock() time.Time {
+	return sidecar.RealClock{}.Now().Add(self.offset)
+}
+
+func (self *parClock) After(timeout time.Duration) <-chan time.Time {
+	fired := make(chan time.Time, 1)
+	self.AfterFunc(timeout, func() { fired <- self.Now() })
+	return fired
+}
+
+func (self *parClock) AfterFunc(timeout time.Duration, call func()) (stop func() bool) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	timer := &parClockTimer{due: self.nowWithLock().Add(timeout), call: call}
+	self.timers[timer] = true
+	self.armWithLock(timer)
+	return func() bool {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		pending := self.timers[timer]
+		delete(self.timers, timer)
+		timer.stop()
+		return pending
+	}
+}
+
+// Sets the real timer that brings a call due at the clock's present offset.
+func (self *parClock) armWithLock(timer *parClockTimer) {
+	timer.stop = sidecar.RealClock{}.AfterFunc(max(0, timer.due.Sub(self.nowWithLock())), func() {
+		self.stateLock.Lock()
+		pending := self.timers[timer]
+		if pending && self.nowWithLock().Before(timer.due) {
+			// an older arming of a timer the clock has since moved
+			self.stateLock.Unlock()
+			return
+		}
+		delete(self.timers, timer)
+		self.stateLock.Unlock()
+		if pending {
+			timer.call()
+		}
+	})
+}
+
+// Moves the clock on by step, and with it every call set on it.
+func (self *parClock) advance(step time.Duration) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.offset += step
+	for timer := range self.timers {
+		timer.stop()
+		self.armWithLock(timer)
+	}
+}
+
+// The phone's view of the laptop's Harness. The stack has no device-to-device transport, so the attachment is
+// BOT-5's: the shipped origin check admits the phone's own signed identity against the laptop's signed log, and the
+// laptop's daemon, never this view, decides what each call means.
+type parPhoneView struct {
+	client  *sidecar.DaemonClient
+	network string
+}
+
+func openParPhoneView(ctx context.Context, t testing.TB, stack *parStack) *parPhoneView {
+	t.Helper()
+	header, err := userBot5AttachHeader(&userBot5Daemon{desktop: stack.laptop}, stack.phone.app.Core())
+	if err != nil || header.SidecarId != stack.phone.app.Core().Identity().SidecarId {
+		t.Fatalf("the laptop did not admit Dana's phone to its Harness: %v", err)
+	}
+	client, err := sidecar.DialDaemon(ctx, filepath.Join(filepath.Dir(stack.git.cloneDir), "ur", "store.sock"), &sidecar.DaemonHello{
+		Version: sidecar.Version, Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()),
+	})
+	if err != nil {
+		t.Fatalf("open the laptop's Harness from the phone: %v", err)
+	}
+	t.Cleanup(func() { client.Close() })
+	return &parPhoneView{client: client, network: stack.laptop.Sidecar().Identity().NetworkId.String()}
+}
+
+// The questions that wait on an agent, as the phone's card shows them.
+func (self *parPhoneView) questions(ctx context.Context, t testing.TB, agentId sidecar.Id) []*sidecar.HarnessQuestionRequest {
+	t.Helper()
+	reply := &sidecar.HarnessEventsReply{}
+	if err := self.client.Call(ctx, sidecar.HarnessDaemonMethodEvents,
+		&sidecar.HarnessEventsParams{Network: self.network, Agent: agentId.String()}, true, reply); err != nil {
+		t.Fatalf("read the questions waiting on the laptop: %v", err)
+	}
+	return reply.Questions
+}
+
+// Dana's choice on her phone.
+func (self *parPhoneView) answer(ctx context.Context, t testing.TB, question *sidecar.HarnessQuestionRequest, choice int) {
+	t.Helper()
+	if err := self.client.Call(ctx, sidecar.HarnessDaemonMethodRespondQuestion, &sidecar.HarnessRespondQuestionParams{
+		Network: self.network, Agent: question.AgentId.String(), Run: question.RunId,
+		Response: &sidecar.HarnessQuestionResponse{Id: question.Id, Answers: []sidecar.HarnessQuestionAnswer{{Question: 0, Choices: []int{choice}}}},
+	}, true, new(json.RawMessage)); err != nil {
+		t.Fatalf("answer the child's question on the phone: %v", err)
+	}
+}
+
+// Every private text of the case stayed out of what the services stored, carried and logged.
+func (self *parStack) checkPrivacy(t testing.TB) {
+	t.Helper()
+	stores, err := sidecart3.CaptureStores(self.world.T3().Net(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, capture := range []*sidecartest.PrivacyCapture{self.privacy, self.authorization} {
+		for _, finding := range capture.Scan() {
+			t.Errorf("private text %s appeared in %s as %s", finding.Needle, finding.Class, finding.Form)
+		}
+	}
+	objects, keys, rows := stores.Counts()
+	if objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 ||
+		self.authorization.ItemCount(sidecartest.PrivacyClassHandler) == 0 {
+		t.Fatalf("check the captured stores: %d objects, %d Redis keys, %d PostgreSQL rows, errors %v", objects, keys, rows, stores.Errors())
+	}
+}
+
+// A private text of the case, which only Dana's devices may hold in the clear.
+func (self *parStack) canary(label string) string {
+	text := self.privacy.CanaryText(label)
+	self.authorization.Forbid(label, []byte(text))
+	return text
+}

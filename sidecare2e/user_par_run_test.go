@@ -1,0 +1,512 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// The devices, terminal and models that PAR-6 to PAR-10 share: Dana's laptop runs the native daemon and Harness on a
+// hosted network, her desktop app and the real ur command reach that daemon, and her phone is an SDK device of its own
+// that reads the signed record and answers the laptop's questions.
+package sidecare2e
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+// What one case asks of the shared fixture.
+type parStackSettings struct {
+	// The time the whole case may take.
+	Timeout time.Duration
+	// The local models beside the default scripted one; nil serves parModel alone.
+	Models []*sidecar.InferManifestModel
+	// Changes the laptop's core settings before it enrolls.
+	Laptop func(settings *sidecar.SidecarSettings)
+}
+
+// The time a case takes here is that of enrollment and signed writes, so four minutes stays inside 10.3's five.
+func defaultParStackSettings() *parStackSettings {
+	return &parStackSettings{Timeout: 4 * time.Minute, Models: []*sidecar.InferManifestModel{parModel("par", 200*1024)}}
+}
+
+// A scripted local model whose window holds a whole profile's tools.
+func parModel(name string, window int64) *sidecar.InferManifestModel {
+	model := computetest.ScriptedManifestModel(name)
+	model.ContextWindow = window
+	return model
+}
+
+// The canonical name of the shared model at its one effort.
+const parModelName = "local-par-off"
+
+// One case's devices and surfaces.
+type parStack struct {
+	world   *World
+	network *WorldNetwork
+	laptop  *sidecart3.T3Device
+	phone   *userSdkPhone
+	vaultId sidecar.Id
+	// the directory the laptop's agents work in
+	workspace string
+
+	engine   *parEngine
+	git      *userStoreGitDevice
+	terminal *userGatewayCli
+	// the desktop app over the laptop's daemon, and its Harness view
+	desktop *sdk.Sidecar
+	view    *sdk.SidecarHarness
+	events  *parEvents
+
+	laptopRecord *sidecar.SidecarRecord
+	phoneRecord  *sidecar.SidecarRecord
+
+	// what the laptop's daemon serves beside the methods every case has
+	methods []*sidecar.DaemonMethod
+	// holds the laptop's requests of one repo where a case needs a call to stay at work
+	gate *parEvsGate
+
+	privacy       *sidecartest.PrivacyCapture
+	authorization *sidecartest.PrivacyCapture
+}
+
+// Runs one case on its own world, with the qualification's fault schedule where one was asked for.
+func withParStack(t *testing.T, settings *parStackSettings, run func(t testing.TB, ctx context.Context, stack *parStack)) {
+	t.Helper()
+	requireUserSdkFixture(t)
+	gitBinary, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("requires stock git")
+	}
+	executable, binDir := parExecutable(t)
+	if settings == nil {
+		settings = defaultParStackSettings()
+	}
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		engine := newParEngine(t, settings.Models)
+		sidecar.UseInferReleaseManifestForTest(t, engine.device.Manifest())
+		world, space := newUserSdkWorld(t)
+		defer world.Close()
+		defer space.Close()
+		ctx, cancel := world.StepContext(t.Context(), settings.Timeout)
+		defer cancel()
+		network, err := world.AddNetwork(ctx, "dana", 1, func(_ string, core *sidecar.SidecarSettings) {
+			core.UserRoot = userStoreLabelRoot
+			core.Attest.FetchBaseUrls = nil
+			if settings.Laptop != nil {
+				settings.Laptop(core)
+			}
+		})
+		if err != nil {
+			world.FailProgress(t, "open Dana's network", err, nil)
+		}
+		if err := worldVerifyNetwork(ctx, network.NetworkId, true, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
+			t.Fatalf("prepare Dana's hosted plan: %v", err)
+		}
+		laptop := network.Owner()
+		phone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
+		defer phone.close(t)
+		userFindAdmitPhone(ctx, t, laptop, phone.app)
+		vaultId, err := createWorldMemberVault(ctx, network)
+		if err != nil {
+			t.Fatal(err)
+		}
+		awaitWorldRepoKeys(t, ctx, world, network, vaultId)
+		stack := &parStack{world: world, network: network, laptop: laptop, phone: phone, vaultId: vaultId, engine: engine, gate: &parEvsGate{},
+			privacy: world.T3().Net().Capture(), authorization: sidecartest.NewPrivacyCapture()}
+		captureGatedUserRecordEvs(t, world, stack.privacy, stack.authorization, stack.gate.pass)
+		if _, err := phone.app.Core().ConfigFollower().Client().WaitFor(ctx, laptop.Follower().Client().Pin().GetVersion()); err != nil {
+			t.Fatalf("follow the signed member vault on the phone: %v", err)
+		}
+		stack.phoneRecord = prepareUserBotFileRecord(ctx, t, phone.app.Core())
+		stack.laptopRecord = prepareUserBotFileRecord(ctx, t, laptop.Sidecar())
+		if err := laptop.Sidecar().SetInferLocalEngine(engine); err != nil {
+			t.Fatal(err)
+		}
+		stack.workspace = t.TempDir()
+		stack.harness(t).SetHost(userBotFileWorkspace(stack.workspace))
+		stack.openDesktop(ctx, t, gitBinary, executable, binDir)
+		run(t, ctx, stack)
+	})
+}
+
+// The ur command under test and a directory of its own on the PATH, with git's remote helper beside it.
+func parExecutable(t *testing.T) (executable, binDir string) {
+	t.Helper()
+	executable = os.Getenv("UR_START3_CLI")
+	if executable == "" {
+		executable = buildUserGatewayUr(t)
+	} else {
+		if !filepath.IsAbs(executable) {
+			t.Fatal("the supplied ur CLI path must be absolute")
+		}
+		link := filepath.Join(t.TempDir(), "ur")
+		if err := os.Symlink(executable, link); err != nil {
+			t.Fatal(err)
+		}
+		executable = link
+	}
+	binDir = filepath.Dir(executable)
+	if err := os.Symlink(executable, filepath.Join(binDir, "git-remote-ur")); err != nil {
+		t.Fatal(err)
+	}
+	return executable, binDir
+}
+
+// Starts the laptop's daemon with the methods the terminal and the desktop app call, and opens the app's view.
+func (self *parStack) openDesktop(ctx context.Context, t testing.TB, gitBinary, executable, binDir string) {
+	t.Helper()
+	self.git = newUserStoreGitDevice(ctx, t, self.laptop, gitBinary, binDir)
+	methods := append(self.git.daemon.HarnessMethods(), sidecar.DaemonAgentsMethods(&sidecar.DaemonAgentsBackends{
+		UnderHarness: func(ctx context.Context, call *sidecar.DaemonCall) bool {
+			return call.Hello == nil || call.Hello.PeerPid <= 0 || call.Sidecar == nil || call.Sidecar.HarnessAncestor(ctx, int(call.Hello.PeerPid))
+		},
+	})...)
+	methods = append(methods, sidecar.ProgramDaemonMethods(self.git.daemon)...)
+	methods = append(methods, sidecar.DaemonGitMethods(&sidecar.DaemonGitBackends{
+		Network: func(call *sidecar.DaemonCall, name string) (sidecar.DaemonGitNetwork, error) {
+			networkId, err := self.git.daemon.ResolveNetwork(call.Hello, name)
+			if err != nil {
+				return nil, err
+			}
+			hosted, ok := self.git.daemon.SidecarForNetwork(networkId)
+			if !ok || hosted == nil {
+				return nil, fmt.Errorf("network %s is not hosted by this daemon", networkId)
+			}
+			return hosted, nil
+		},
+	})...)
+	for _, method := range append(methods, self.methods...) {
+		if err := self.git.daemon.RegisterMethod(method); err != nil {
+			t.Fatal(err)
+		}
+	}
+	home := filepath.Dir(self.git.cloneDir)
+	t.Setenv("XDG_RUNTIME_DIR", home)
+	self.terminal = &userGatewayCli{executable: executable, home: home, instance: "store",
+		env: append(slices.Clone(self.git.environment), "HOME="+home, "TERM=dumb")}
+	settings := sdk.DefaultSidecarSettings()
+	settings.Instance = self.terminal.instance
+	desktop, err := sdk.NewSidecarRemote(nil, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(desktop.Close)
+	view, err := desktop.NewHarness(`{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.desktop, self.view = desktop, view
+	self.events = watchParEvents(t, view)
+	t.Cleanup(func() {
+		if t.Failed() {
+			self.engine.report(t)
+			self.events.report(t)
+		}
+	})
+}
+
+// Opens an agent of the laptop's Harness from the desktop app, as Dana does.
+func (self *parStack) newAgent(t testing.TB, name string) sidecar.HarnessAgent {
+	t.Helper()
+	agentId, err := self.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q}`, name, parModelName))
+	if err != nil {
+		t.Fatalf("open %s in the desktop app: %v", name, err)
+	}
+	return userBotFileAgent(t, self.laptop.Sidecar(), agentId)
+}
+
+// The laptop's native Harness.
+func (self *parStack) harness(t testing.TB) *sidecar.Harness {
+	t.Helper()
+	harness, err := self.laptop.Sidecar().Harness()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return harness
+}
+
+// The open agent of the laptop's Harness registered under name.
+func (self *parStack) child(t testing.TB, name string) sidecar.HarnessAgent {
+	t.Helper()
+	for _, agent := range self.harness(t).Agents() {
+		if agent.Name() == name {
+			return agent
+		}
+	}
+	t.Fatalf("the laptop's Harness has no agent named %s", name)
+	return nil
+}
+
+// One local engine whose calls each agent answers from a script of its own, so children at work at once take their
+// turns in their own order whatever the schedule. An agent is known by its marker, which its prompt holds.
+type parEngine struct {
+	models []*sidecar.InferManifestModel
+	device *computetest.ScriptedModel
+
+	stateLock     sync.Mutex
+	markerScripts map[string]*computetest.ScriptedModel
+	// how many of an agent's last turns may stay unplayed
+	markerSpares map[string]int
+	unknown      []string
+}
+
+var _ sidecar.InferLocalEngine = (*parEngine)(nil)
+
+func newParEngine(t testing.TB, models []*sidecar.InferManifestModel) *parEngine {
+	t.Helper()
+	device, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: models})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &parEngine{models: models, device: device, markerScripts: map[string]*computetest.ScriptedModel{}, markerSpares: map[string]int{}}
+}
+
+// Adds turns to the script of the agent whose prompt holds marker.
+func (self *parEngine) script(t testing.TB, marker string, turns ...*computetest.ScriptedTurn) *computetest.ScriptedModel {
+	t.Helper()
+	self.stateLock.Lock()
+	model := self.markerScripts[marker]
+	self.stateLock.Unlock()
+	if model == nil {
+		var err error
+		model, err = computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: self.models})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := model.Script(turns...); err != nil {
+		t.Fatalf("script %s: %v", marker, err)
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.markerScripts[marker] = model
+	return model
+}
+
+// Adds count turns an agent may take or leave: messages that reach it together share one request, and those that come
+// apart each have their own.
+func (self *parEngine) spare(t testing.TB, marker string, count int) {
+	t.Helper()
+	turns := []*computetest.ScriptedTurn{}
+	for range count {
+		turns = append(turns, parSays("Noted."))
+	}
+	self.script(t, marker, turns...)
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.markerSpares[marker] += count
+}
+
+// The device the engine reports, the scripted one.
+func (self *parEngine) Capabilities(ctx context.Context) (*sidecar.InferDeviceCapabilities, error) {
+	return self.device.Capabilities(ctx)
+}
+
+// Plays the call's own agent's next turn; a call of no scripted agent is refused and kept for the final check.
+func (self *parEngine) Generate(ctx context.Context, call *sidecar.InferCall, emit sidecar.InferEmit) error {
+	text := parPersonText(call.Request)
+	summary := parAsksSummary(call.Request)
+	self.stateLock.Lock()
+	var model *computetest.ScriptedModel
+	for marker, script := range self.markerScripts {
+		if strings.Contains(text, marker) {
+			if model = script; summary {
+				model = self.markerScripts[parSummaryOf(marker)]
+			}
+			break
+		}
+	}
+	if model == nil {
+		self.unknown = append(self.unknown, text)
+	}
+	self.stateLock.Unlock()
+	if model == nil {
+		return &sidecar.InferError{Code: sidecar.InferErrorEngineFailed, Message: "no scripted agent made this call"}
+	}
+	return model.Generate(ctx, call, emit)
+}
+
+// Every scripted turn but the spare ones was played and no agent called unscripted.
+func (self *parEngine) check(t testing.TB) {
+	t.Helper()
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	for _, text := range self.unknown {
+		t.Errorf("an unscripted agent called the model: %.200q", text)
+	}
+	for marker, model := range self.markerScripts {
+		if remaining := model.Remaining(); self.markerSpares[marker] < remaining {
+			t.Errorf("%s left %d scripted turns, at most %d of them spare", marker, remaining, self.markerSpares[marker])
+		}
+		for index, call := range model.Calls() {
+			if call.Turn < 0 {
+				t.Errorf("%s call %d took no scripted turn: %v", marker, index+1, call.Err)
+			}
+		}
+	}
+}
+
+// What each scripted agent asked for and has left, for a failed case's log.
+func (self *parEngine) report(t testing.TB) {
+	t.Helper()
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	for marker, model := range self.markerScripts {
+		t.Logf("%s made %d requests and has %d scripted turns left", marker, len(model.Calls()), model.Remaining())
+	}
+	for _, text := range self.unknown {
+		t.Logf("an unscripted agent called the model: %.200q", text)
+	}
+}
+
+// The script that answers the summary calls of marker's agent, which hold the agent's own prompt.
+func parSummaryOf(marker string) string {
+	return "the summary of " + marker
+}
+
+// Whether a request asks for a summary of the agent's context rather than its next turn.
+func parAsksSummary(request *sidecar.InferRequest) bool {
+	if request == nil || len(request.Messages) == 0 {
+		return false
+	}
+	last := request.Messages[len(request.Messages)-1]
+	return last != nil && strings.Contains(last.Text(), "Summarize the conversation above for your own later use")
+}
+
+// The text a request carries as the person's: the prompts, among them an agent's marker, and what reached the agent
+// between turns.
+func parPersonText(request *sidecar.InferRequest) string {
+	if request == nil {
+		return ""
+	}
+	texts := []string{}
+	for _, message := range request.Messages {
+		if message != nil && message.Role == sidecar.InferRoleUser {
+			texts = append(texts, message.Text())
+		}
+	}
+	return strings.Join(texts, "\n")
+}
+
+// One scripted tool call.
+func parCall(t testing.TB, id, name string, args any) *computetest.ScriptedToolCall {
+	t.Helper()
+	encoded, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &computetest.ScriptedToolCall{Id: id, Name: name, Arguments: string(encoded)}
+}
+
+// A turn that calls tools.
+func parCalls(calls ...*computetest.ScriptedToolCall) *computetest.ScriptedTurn {
+	return &computetest.ScriptedTurn{ToolCalls: calls}
+}
+
+// A turn that answers with text.
+func parSays(text string) *computetest.ScriptedTurn {
+	return &computetest.ScriptedTurn{Text: []string{text}}
+}
+
+// A turn held until the test releases it.
+func parHeld(turn *computetest.ScriptedTurn) (*computetest.ScriptedTurn, *computetest.ScriptedStall) {
+	stall := computetest.NewScriptedStall(0)
+	turn.Stall = stall
+	return turn, stall
+}
+
+// Waits for a scripted turn to be in flight at the model.
+func awaitParStall(ctx context.Context, t testing.TB, stall *computetest.ScriptedStall, label string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	select {
+	case <-stall.Reached():
+	case <-ctx.Done():
+		t.Fatalf("%s did not reach the model: %v", label, ctx.Err())
+	}
+}
+
+// Every event the desktop app showed, in the order it showed them.
+type parEvents struct {
+	stateLock sync.Mutex
+	events    []*sidecar.HarnessEvent
+	changed   chan struct{}
+}
+
+func watchParEvents(t testing.TB, view *sdk.SidecarHarness) *parEvents {
+	t.Helper()
+	events := &parEvents{changed: make(chan struct{})}
+	subscription := view.AddListener(userBotFileListener(func(line string) {
+		event := &sidecar.HarnessEvent{}
+		if err := json.Unmarshal([]byte(line), event); err != nil {
+			return
+		}
+		events.stateLock.Lock()
+		defer events.stateLock.Unlock()
+		events.events = append(events.events, event)
+		close(events.changed)
+		events.changed = make(chan struct{})
+	}))
+	t.Cleanup(subscription.Close)
+	return events
+}
+
+// The events of one agent that pass, oldest first.
+func (self *parEvents) of(agentId sidecar.Id, pass func(event *sidecar.HarnessEvent) bool) []*sidecar.HarnessEvent {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.ofWithLock(agentId, pass)
+}
+
+func (self *parEvents) ofWithLock(agentId sidecar.Id, pass func(event *sidecar.HarnessEvent) bool) []*sidecar.HarnessEvent {
+	found := []*sidecar.HarnessEvent{}
+	for _, event := range self.events {
+		if event.Agent == agentId.String() && pass(event) {
+			found = append(found, event)
+		}
+	}
+	return found
+}
+
+// The last events of a failed case, by agent.
+func (self *parEvents) report(t testing.TB) {
+	t.Helper()
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	for _, event := range self.events[max(0, len(self.events)-60):] {
+		encoded, _ := event.Json()
+		t.Logf("event %.300s", encoded)
+	}
+}
+
+// Waits until count events of agentId pass.
+func (self *parEvents) await(ctx context.Context, t testing.TB, label string, agentId sidecar.Id, count int, pass func(event *sidecar.HarnessEvent) bool) []*sidecar.HarnessEvent {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	for {
+		self.stateLock.Lock()
+		found, changed := self.ofWithLock(agentId, pass), self.changed
+		self.stateLock.Unlock()
+		if count <= len(found) {
+			return found
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			t.Fatalf("the desktop app showed %d of %d events of %s: %v", len(found), count, label, ctx.Err())
+		}
+	}
+}
