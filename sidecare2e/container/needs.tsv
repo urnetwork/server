@@ -27,13 +27,12 @@ TestE2eUserStart1	host-table	store5
 TestE2eUserStart2	host-table	store5
 TestE2eUserStore1	host-table	store5
 TestE2eUserInst1	host-table	store5
-TestE2eUserInst1LaterRelease	host-table	store5
 TestE2eUserInst2	host-table	store5
 TestE2eUserInst3	host-table	store5
 TestE2eUserInst4	host-table	store5
 TestE2eUserInst5	host-table	store5
 TestE2eUserInst6	host-table	store5
-TestE2eUserInst1LaterRelease	release-ur	store5
+TestE2eUserInst1	release-ur	store5
 TestE2eUserInst4	release-ur	store5
 TestE2eUserInst14	host-table	store5
 TestE2eUserInst16	host-table	store5
