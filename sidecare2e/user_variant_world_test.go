@@ -193,6 +193,9 @@ func newUserVariantBase(t testing.TB, settings *userVariantSettings) *userVarian
 	worldSettings.T3.Sidecar.ServiceOriginFormat = "https://%s." + apiHost
 	if settings.Variant != userVariantHosted {
 		worldSettings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
+		// Community's rules at api, which are off by default and which no block's config turns on: without them the
+		// exchange looks for this network's log at api and gives its devices no token. Restored once the world closed.
+		t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
 	}
 	world := NewWorld(t, worldSettings)
 	t.Cleanup(world.Close)

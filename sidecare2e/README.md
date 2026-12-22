@@ -110,6 +110,8 @@ world := newUserVariantWorld(t, DefaultUserVariantSettings(variant)) // or newUs
 
 Every device reaches the services through `Ingress`, at the origins of the host table built into it. `Calls` lists what a device asked, `AddFault` answers or loses the calls it matches and counts each, `SetOffline` cuts a device, and `CutAfter` cuts it in the middle of a transfer. On `store` and `island` a case ends by showing that evs and gkm were asked nothing and that `HostedTip` is 0. Its `closing.expect` sets `community`: its files draw on no balance, and the stores hold nothing of it.
 
+On `store` and `island` the world turns on Community's rules at api (`model.NetworkLogLocalSettings.CommunityLocal`). They are off by default and no block's config turns them on yet, so a pass here says how Community works with that switch on. The container has no systemd session, so each `ur` device finds a stand-in `systemctl` and `loginctl` first on its PATH: `ServiceCalls` lists what it was asked, and it refuses a call it was not scripted for. It starts nothing. Each daemon's own output is in `daemon.log` under its directory.
+
 `newUserVariantRun` reads the seed and chaos of a scheduled row and logs its receipt at `Complete`. `newUserVariantPrivacy` looks through every row, key and log line for its canaries and secrets; its `Canary` hands the text to the close too, which reads the traffic and wants a device to have shown it. A row needs `tags=sidecar_native_s5`, and its test a `host-table` row in `container/needs.tsv`: the binaries carry the host table of `testdata/store5`, whose names the hosts file has on loopback. By hand, `e2e run --host-table store5` does the same.
 
 ## Redis process restart
