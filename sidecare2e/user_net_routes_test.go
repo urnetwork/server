@@ -33,10 +33,7 @@ import (
 // Both replicas serve one LAN after approval. Withdrawal keeps an established
 // stream on the primary, and revoking that device closes its connections.
 func TestE2eUserNet2(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatalf("the hosted route fixture needs an isolated, up loopback interface: %v", err)
-	}
+	requireLoopbackOnly(t, "the hosted route fixture")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		run := readUserNet2StockRun(t)
 		sharedPrefix := netip.MustParsePrefix("192.0.2.0/24")
