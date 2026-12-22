@@ -368,6 +368,7 @@ func measureDue29(t testing.TB) (steady, rushed, hasty *due29Measured) {
 		{name: "bench-hasty", hasty: true, pressed: 100, calm: 100},
 	}
 	measured, failures := make([]*due29Measured, len(models)), make([]error, len(models))
+	arms := make([]due29Arms, len(models))
 	var wait sync.WaitGroup
 	for index, model := range models {
 		device, err := net.AddSidecar(fmt.Sprintf("bench-%d", index+1), nil)
@@ -390,15 +391,24 @@ func measureDue29(t testing.TB) (steady, rushed, hasty *due29Measured) {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
-			measured[index], failures[index] = bench.measure(ctx)
+			// The rushed model does the steady one's work, and no arm of a
+			// comparison carries an estimate, so it needs none of its own.
+			if measured[index], failures[index] = bench.measure(ctx); failures[index] == nil && index != 1 {
+				arms[index], failures[index] = bench.compare(ctx, measured[index].report)
+			}
 		}()
 	}
 	wait.Wait()
+	// Its report, with half the estimates, is decided on the steady one's arms.
+	arms[1] = arms[0]
 	for index, err := range failures {
+		if err == nil {
+			err = measured[index].decide(ctx, arms[index])
+		}
 		if err != nil {
 			t.Fatalf("measure %s: %v", models[index].name, err)
 		}
-		t.Logf("%s took %d runs in %s", models[index].name, measured[index].runs, measured[index].took.Round(time.Second))
+		t.Logf("%s's deadline tasks took %d runs in %s", models[index].name, measured[index].runs, measured[index].took.Round(time.Second))
 	}
 	return measured[0], measured[1], measured[2]
 }
