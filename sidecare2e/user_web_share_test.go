@@ -629,6 +629,12 @@ type userShareDaemon struct {
 // Hosts the enrolled device until the caller closes the daemon, before the World closes it.
 func startUserShareDaemon(ctx context.Context, t testing.TB, device *sidecart3.T3Device, labelRoot string, clock sidecar.Clock, terminal bool) (*userShareDaemon, func()) {
 	t.Helper()
+	return startUserShareDaemonOver(ctx, t, device.Sidecar(), labelRoot, clock, terminal)
+}
+
+// startUserShareDaemon over an open core, an app's or a device's.
+func startUserShareDaemonOver(ctx context.Context, t testing.TB, core *sidecar.Sidecar, labelRoot string, clock sidecar.Clock, terminal bool) (*userShareDaemon, func()) {
+	t.Helper()
 	// Keep the Unix socket path below the platform's limit even for a long test name.
 	tempRoot := ""
 	if terminal {
@@ -677,7 +683,7 @@ func startUserShareDaemon(ctx context.Context, t testing.TB, device *sidecart3.T
 			t.Fatal(err)
 		}
 	}
-	if err := daemon.AddSidecar(device.Sidecar().Identity().NetworkId, device.Sidecar()); err != nil {
+	if err := daemon.AddSidecar(core.Identity().NetworkId, core); err != nil {
 		closeDaemon()
 		t.Fatal(err)
 	}
