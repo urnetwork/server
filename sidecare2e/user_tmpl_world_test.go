@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -74,14 +75,14 @@ func (self *tmplEnclave) report(notice sidecar.ProgramScheduleNotice) {
 	}
 }
 
-// Its reports so far as words, and whether one of them is a schedule it gave up.
+// Its reports so far as words, and whether one of them is a schedule it gave up. One that only waits for a read is not.
 func (self *tmplEnclave) reported() (string, bool) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	words, refused := []string{}, false
 	for _, notice := range self.notices {
 		words = append(words, fmt.Sprintf("%s: %s due %s, next %s, %v", notice.ScheduleId, notice.Result.Outcome, notice.Result.Due.UTC(), notice.Result.Next.UTC(), notice.Err))
-		refused = refused || notice.Err != nil && notice.ScheduleId != (sidecar.Id{})
+		refused = refused || notice.ScheduleId != (sidecar.Id{}) && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused)
 	}
 	return strings.Join(words, "\n"), refused
 }
