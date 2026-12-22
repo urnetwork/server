@@ -484,7 +484,8 @@ func (self *userImportRoom) openSession(ctx context.Context, binary string) (*us
 	session := &userImportRoomSession{id: "import-" + sidecar.NewId().String(), binary: binary, input: input,
 		encoder: json.NewEncoder(input), decoder: json.NewDecoder(output), output: &userParSyncBuffer{}}
 	session.process, err = self.container.Exec(ctx, &sidecar.EnclaveContainerExec{
-		User: "root", Argv: args, Env: append(slices.Clone(self.env), userFlHarnessEnv+"="+session.id), Dir: "/work",
+		User: "root", Argv: args, Dir: "/work", Env: append(slices.Clone(self.env), userFlHarnessEnv+"="+session.id,
+			userFlManagedSettingsEnv+"="+self.path("etc/claude-code/managed-settings.json")),
 		Stdin: stdin, Stdout: stdout, Stderr: session.output,
 	})
 	stdin.Close()

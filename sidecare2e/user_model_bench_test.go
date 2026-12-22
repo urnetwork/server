@@ -255,7 +255,7 @@ func TestE2eUserModel10(t *testing.T) {
 		laptop := dana.devices[0]
 		world.paidLot(ctx, laptop.Sidecar().Identity().NetworkId, directFixtureFunding)
 		terminal := laptop.terminal(t, ctx, executable)
-		listed := terminal.planRun(t, ctx, "models")
+		listed := terminal.planRun(t, ctx, "models", "--provider=engy")
 		for model, want := range map[string]string{
 			userModel10Strong: "harness: weak (measured " + userModel10Day + ")",
 			userModel10Near:   "harness: strong (not yet measured)",
@@ -375,7 +375,7 @@ func (self *directComputeWorld) publishUserModel10(t testing.TB, ctx context.Con
 			Provider: direct.Slug, Model: model.Model, ProviderModelId: model.ProviderModelId,
 			Kind: protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_DIRECT, Label: string(sidecar.ComputeLabelNone),
 			Efforts: []string{"off"}, DefaultEffort: "off", ContextWindow: userModel10Window, MaxOutput: userModel10MaxOut,
-			InputNanoUsdPerMillion: price, OutputNanoUsdPerMillion: price, Modalities: []string{"text"},
+			InputNanoUsdPerMillion: price, OutputNanoUsdPerMillion: price, Tools: true, Modalities: []string{"text"},
 			Host: direct.ApiHost, ReceiverHotkey: direct.ReceiverHotkey, Targets: targets,
 		})
 	}

@@ -7,6 +7,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -20,20 +21,69 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// What a call of the import's came to.
-type userImportRoomAnswer struct {
-	reply *userFlHarnessReply
-	err   error
+// Has a subagent of the import's call an MCP tool, which the import does not wait for.
+func (self *userImportRoom) tool(ctx context.Context, t testing.TB, tool string, args map[string]any) {
+	t.Helper()
+	if _, err := self.turn(ctx, &userFlHarnessCall{Op: "aside", Tool: tool, Args: args}); err != nil {
+		t.Fatalf("the import calls %s: %v", tool, err)
+	}
 }
 
-// Has the import call an MCP tool and leaves it to its answer, since a call that waits for Dana holds its harness.
-func (self *userImportRoom) tool(ctx context.Context, tool string, args map[string]any) <-chan *userImportRoomAnswer {
-	answered := make(chan *userImportRoomAnswer, 1)
-	go func() {
-		reply, err := self.turn(ctx, &userFlHarnessCall{Op: "tool", Tool: tool, Args: args})
-		answered <- &userImportRoomAnswer{reply: reply, err: err}
-	}()
-	return answered
+// Fails unless the subagent's call still waits and the import takes a turn meanwhile.
+func (self *userImportRoom) requireWaits(ctx context.Context, t testing.TB) {
+	t.Helper()
+	asked, answered := self.model.count(), 0
+	for _, op := range []string{"asked", "prompt", "asked"} {
+		reply, err := self.turn(ctx, &userFlHarnessCall{Op: op, Text: "Meanwhile, read the README."})
+		if err != nil {
+			t.Fatalf("a turn beside the waiting call: %v", err)
+		}
+		if op == "asked" && !reply.Waiting {
+			answered++
+		}
+	}
+	if answered != 0 {
+		t.Fatal("the import's call did not wait for Dana")
+	}
+	if self.model.count() == asked {
+		t.Fatal("the import's other turn never reached its model")
+	}
+}
+
+func (self *userImportRoom) awaitAnswer(ctx context.Context, t testing.TB) (reply *userFlHarnessReply, failed bool) {
+	t.Helper()
+	reply, err := self.turn(ctx, &userFlHarnessCall{Op: "answer"})
+	if err != nil {
+		t.Fatalf("the import's call: %v", err)
+	}
+	if reply.Refusal != "" {
+		return reply, true
+	}
+	var result struct {
+		IsError bool `json:"isError"`
+	}
+	if err := json.Unmarshal(reply.Result, &result); err != nil {
+		t.Fatalf("the import's call answered %s: %v", reply.Result, err)
+	}
+	return reply, result.IsError
+}
+
+func (self *userImportRoom) requireAnswered(ctx context.Context, t testing.TB) *userFlHarnessReply {
+	t.Helper()
+	reply, failed := self.awaitAnswer(ctx, t)
+	if failed {
+		t.Fatalf("the import's call was refused: %s%s", reply.Refusal, reply.Result)
+	}
+	return reply
+}
+
+// Fails unless the import is told its call did not run for want of Dana's yes.
+func (self *userImportRoom) requireRefused(ctx context.Context, t testing.TB) {
+	t.Helper()
+	const says = "the import cannot make this call without its current personal authorization"
+	if reply, failed := self.awaitAnswer(ctx, t); !failed || !strings.Contains(reply.Refusal+string(reply.Result), says) {
+		t.Fatalf("the import's call was not refused for want of Dana's yes: %s%s", reply.Refusal, reply.Result)
+	}
 }
 
 // Fails where a file of the container's keeps a gateway token, or an environment gives its harness another credential.
@@ -58,45 +108,6 @@ func (self *userImportRoom) requireNoCredential(t testing.TB) {
 		if name, _, _ := strings.Cut(entry, "="); strings.HasSuffix(name, "_KEY") || strings.HasSuffix(name, "_TOKEN") {
 			t.Errorf("the container's environment has %s", name)
 		}
-	}
-}
-
-func requireImportWaits(t testing.TB, answered <-chan *userImportRoomAnswer) {
-	t.Helper()
-	select {
-	case answer := <-answered:
-		t.Fatalf("the import's call did not wait for Dana: %+v, %v", answer.reply, answer.err)
-	default:
-	}
-}
-
-func awaitImportAnswer(ctx context.Context, t testing.TB, answered <-chan *userImportRoomAnswer) *userFlHarnessReply {
-	t.Helper()
-	select {
-	case answer := <-answered:
-		if answer.err != nil {
-			t.Fatalf("the import's call: %v", answer.err)
-		}
-		return answer.reply
-	case <-ctx.Done():
-		t.Fatalf("the import's call had no answer: %v", ctx.Err())
-		return nil
-	}
-}
-
-func requireImportAnswered(ctx context.Context, t testing.TB, answered <-chan *userImportRoomAnswer) *userFlHarnessReply {
-	t.Helper()
-	reply := awaitImportAnswer(ctx, t, answered)
-	if reply.Refusal != "" || len(reply.Result) == 0 {
-		t.Fatalf("the import's call was refused: %+v", reply)
-	}
-	return reply
-}
-
-func requireImportRefused(ctx context.Context, t testing.TB, answered <-chan *userImportRoomAnswer) {
-	t.Helper()
-	if reply := awaitImportAnswer(ctx, t, answered); reply.Refusal == "" {
-		t.Fatalf("the import's call ran: %+v", reply)
 	}
 }
 
@@ -163,6 +174,44 @@ func (self *userImportRoomWorld) registerAgents(ctx context.Context, t testing.T
 		awaitWorldRepoKeys(t, ctx, self.World, self.network, registration.Card.AgentRepo)
 	}
 	return client
+}
+
+// The name the import's room registered its agent under in Dana's agents repo, once her desk reads it.
+func (self *userImportRoomWorld) importAgent(ctx context.Context, t testing.TB, client *sidecar.AgentsClient, room *userImportRoom) sidecar.AgentName {
+	t.Helper()
+	writer := room.room.guest.Sidecar().Identity().SidecarId
+	var name sidecar.AgentName
+	awaitPassiveVaultT3(t, ctx, "the import's agent to be in Dana's agents repo", func(ctx context.Context) (bool, error) {
+		read, err := client.ReadAgents(ctx, nil)
+		if err != nil {
+			return false, err
+		}
+		for _, agent := range read.Agents {
+			if agent.Card != nil && agent.Card.AgentCardRead != nil && agent.Card.Card != nil && agent.Card.WriterSidecarId == writer {
+				name = agent.Card.Card.Name
+				return true, nil
+			}
+		}
+		return false, nil
+	})
+	return name
+}
+
+// Sends to an agent from one of the desk's own.
+func (self *userImportRoomWorld) sendFromDesk(ctx context.Context, t testing.TB, client *sidecar.AgentsClient, from string, to sidecar.AgentName, body string) {
+	t.Helper()
+	repoId, err := client.AgentRepo(ctx, to)
+	if err != nil {
+		t.Fatalf("find %s's inbox: %v", to, err)
+	}
+	awaitWorldRepoKeys(t, ctx, self.World, self.network, repoId)
+	tools, err := self.desk.core.AgentsTools()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tools.Send(ctx, &sidecar.AgentsToolCaller{Agent: from, NameFixed: true, Tainted: func() bool { return false }}, &sidecar.AgentSendToolArgs{To: string(to), Body: body}); err != nil {
+		t.Fatalf("%s writes to %s: %v", from, to, err)
+	}
 }
 
 func requireNoMessages(ctx context.Context, t testing.TB, client *sidecar.AgentsClient, names ...string) {

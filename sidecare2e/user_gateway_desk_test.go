@@ -88,7 +88,6 @@ func publishUserGateCatalog(t testing.TB, ctx context.Context, world *directComp
 		t.Fatalf("fixture catalog: %v", err)
 	}
 	version := versions[0]
-	worst := int64(0)
 	for _, model := range version.Answer.Models {
 		model.Tools = true
 		if model.Kind != protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_DIRECT {
@@ -98,13 +97,18 @@ func publishUserGateCatalog(t testing.TB, ctx context.Context, world *directComp
 		if model.Model == directFixtureOther {
 			model.ContextWindow = userGateLongWindow
 		}
-		worst = max(worst, (model.ContextWindow*model.InputNanoUsdPerMillion+model.MaxOutput*model.OutputNanoUsdPerMillion)/1_000_000)
-	}
-	for _, exposure := range version.Exposures {
-		exposure.WorstCaseNanoUsd = worst
 	}
 	for _, change := range changes {
 		change(version.Answer)
+	}
+	worst := int64(0)
+	for _, model := range version.Answer.Models {
+		if model.Kind == protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_DIRECT {
+			worst = max(worst, (model.ContextWindow*model.InputNanoUsdPerMillion+model.MaxOutput*model.OutputNanoUsdPerMillion)/1_000_000)
+		}
+	}
+	for _, exposure := range version.Exposures {
+		exposure.WorstCaseNanoUsd = worst
 	}
 	version.Version++
 	version.PublishedTime = world.clock.Now()
@@ -135,6 +139,10 @@ func newUserGateDesk(t testing.TB, ctx context.Context, world *directComputeWorl
 			t.Fatal(err)
 		}
 		if index == 0 {
+			// the daemon's record loop reads its stream's head at its start, before any call
+			if err := record.PrepareDirectWrites(ctx); err != nil {
+				t.Fatal(err)
+			}
 			desk.writer = record
 		} else {
 			desk.reader = record.Reader()
@@ -261,6 +269,13 @@ func (self *userGateDesk) startDaemon() {
 		StateDirectory: self.stateDirectory, Executable: func() (string, error) { return self.cli.executable, nil }, Ingest: self.settings.Ingest,
 	}).Check))
 	gateway.SetRunBinder(server.Binder().GatewayRunBinder())
+	catalog := mcp.NewDaemonMcpCatalog(server, nil)
+	catalog.Install(server)
+	mcp.InstallMcpCatalogPlaceholders(catalog, server)
+	// what the installed MCP configuration's ur mcp relays to
+	if err := daemon.RegisterMode(sidecar.DaemonModeMcp, server.Serve); err != nil {
+		self.t.Fatal(err)
+	}
 	methods := slices.Concat(gateway.DaemonMethods(), fronts.DaemonMethods(), gateway.RunnerDaemonMethods(), server.DaemonMethods(),
 		sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: self.ctx}), sidecar.DaemonComputeDisclosureMethods(nil),
 		sidecar.DaemonComputeMethods(nil), sidecar.DaemonComputeTermsMethods(nil), sidecar.DaemonPlanMethods(), sidecar.DaemonWebSearchMethods(nil))
@@ -275,6 +290,12 @@ func (self *userGateDesk) startDaemon() {
 	done := make(chan error, 1)
 	go func() { done <- daemon.Run() }()
 	self.daemon, self.gateway, self.daemonDone = daemon, gateway, done
+	if self.app != nil {
+		// the app's session ended with the daemon before: a read on it may find that out, and the next one dials anew
+		if _, err := self.app.Compute().Balance(); err != nil {
+			self.balance()
+		}
+	}
 }
 
 // Stops the daemon as a planned restart does: the gateway's calls in flight end first, new ones refused meanwhile.
@@ -343,6 +364,25 @@ func (self *userGateDesk) grant(harness string) *sidecar.GatewayGrantView {
 		self.t.Fatalf("%s has no grant: %+v", harness, status.Grants)
 	}
 	return found
+}
+
+// Dana's view of the disclosure id, which she has acknowledged.
+func (self *userGateDesk) disclosure(id string) *sidecar.ComputeDisclosureView {
+	self.t.Helper()
+	list, err := self.laptop.device.Sidecar().ComputeDisclosures(self.ctx, "en")
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	for _, view := range list.Disclosures {
+		if view.Id == id {
+			if view.Acknowledged != view.Version || !view.Covered {
+				self.t.Fatalf("the acknowledged disclosure reads %+v", view)
+			}
+			return view
+		}
+	}
+	self.t.Fatalf("no disclosure %s", id)
+	return nil
 }
 
 // One question a command asks at the terminal and what Dana types.
@@ -633,7 +673,9 @@ func (self *userGateHarnessReply) refusal(t testing.TB) *userGateRefusal {
 func (self *userGateHarnessReply) refused(t testing.TB, status int, code string) *userGateRefusal {
 	t.Helper()
 	refusal := self.refusal(t)
-	if refusal.Code != code && refusal.Type != code || status != 0 && refusal.Status != status {
+	// Messages has no code of its own, so its message starts with it
+	named := refusal.Code == code || refusal.Type == code || strings.HasPrefix(refusal.Message, code+": ")
+	if !named || status != 0 && refusal.Status != status {
 		t.Fatalf("the call was refused as %+v, want HTTP %d %s", refusal, status, code)
 	}
 	return refusal
@@ -851,6 +893,10 @@ func (self *userGateDesk) spend(by string) *sidecar.ComputeSpendView {
 // Checks that the ledger settled exactly want calls since the desk opened, each one charge, holding nothing after.
 func (self *userGateDesk) checkLedger(want int, spentNanoUsd int64) []*sidecar.ComputeChargeRow {
 	self.t.Helper()
+	// a settlement the broker could not answer at once, as over its restart, is sent again within the minute
+	if err := self.router.Settlements.AwaitKept(self.ctx, 0); err != nil {
+		self.t.Fatalf("%d of the laptop's calls have not settled: %v", len(self.router.Settlements.Kept()), err)
+	}
 	self.world.book(self.ctx, self.laptop.device.Sidecar().Identity().NetworkId, want-self.bookedCount)
 	self.bookedCount = want
 	balance := self.balance()

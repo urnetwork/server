@@ -106,6 +106,8 @@ func newUserTierPlanSite(ctx context.Context, t testing.TB, stack *dnsCertsStack
 	if err := world.VerifyNetwork(ctx, network, pro, settings.Tls); err != nil {
 		t.Fatal(err)
 	}
+	// api installs this at its start: without it every network counts as on probation, which has one endpoint
+	world.T3().OnClose(itBridgeInstallAbuseStanding(world.T3().Context()))
 	policy := strings.TrimSuffix(worldAclPolicy(defaultWorldSmokeMailSettings().AclGrants...), "}") +
 		fmt.Sprintf(`, "requests": [{"src": ["autogroup:member"], "dst": ["dns:%s", "sock:tls/443/%s"], "allow": ["publish", "listen"], `+
 			`"maxExpiry": "%dd", "approver": ["autogroup:self"], "evidence": ["device"]}]}`, userTierPlanLabel, userTierPlanLabel, userTierPlanPublish/(24*time.Hour))
@@ -200,8 +202,8 @@ func copyUserTierPlanRecords(t testing.TB, ctx context.Context, world *World, ho
 }
 
 // Publishes a host for each of labels under sam.example in strong mode, all at the one name his network publishes: the
-// CAA set naming Sam's own ACME account first, then the hosts, which stay unmapped until certs read that set at the
-// domain's name servers.
+// hosts first, which wait unmapped, then Sam's own ACME account and the CAA set that names it, which certs read at the
+// domain's name servers before they map the hosts.
 func (self *userTierPlanSite) publish(ctx context.Context, t testing.TB, labels ...string) []*userTeamDomainSite {
 	t.Helper()
 	stack, world := self.stack, self.stack.World
@@ -211,10 +213,11 @@ func (self *userTierPlanSite) publish(ctx context.Context, t testing.TB, labels 
 		t.Fatalf("Sam's console does not show his verified domain and its challenge target: %+v", console.CustomDomains)
 	}
 	publisher := certifyUserTeamDomainPublisher(t, ctx, stack, self.network, self.laptop)
-	orderer, account := newUserTeamDomainOrderer(t, ctx, stack, publisher, self.network.MemberId(), userTierPlanDomain)
-
-	self.addRecord(t, "@", "CAA", `0 issue "`+userTierPlanIssuer+"; accounturi="+account.AccountUri+`"`)
-	resolver := self.caaResolver(t)
+	// The stack's worker reads no CAA set for any name, and would refuse a host that waits. It stands aside until the
+	// case's own check has run.
+	if err := stack.Worker.Stop(); err != nil {
+		t.Fatal(err)
+	}
 	ownerName := dns.CanonicalName(userTierPlanLabel + "." + console.Apex())
 	hosts := []string{}
 	for _, label := range labels {
@@ -224,16 +227,21 @@ func (self *userTierPlanSite) publish(ctx context.Context, t testing.TB, labels 
 		for _, address := range dnsCertsLbAddresses(world, dns.TypeA) {
 			self.addRecord(t, label, "A", address.String())
 		}
-		walk, err := sidecar.TlsCaaWalk(ctx, resolver, host, []string{dns.CanonicalName(console.Root)}, nil)
-		if err != nil || walk.EffectiveOwner != userTierPlanDomain || !walk.AuthorizesAccount(userTierPlanIssuer, account.AccountUri) ||
-			walk.AuthorizesAccount(userTierPlanIssuer, account.AccountUri+"0") {
-			t.Fatalf("the CAA set in force does not name Sam's ACME account alone: %+v, %v", walk, err)
-		}
 		added := userTeamDomainCall[sidecar.DnsCustomHostAnswer](t, ctx, world, http.MethodPost, "/network/dns/custom-host-add", self.root,
 			&sidecar.DnsCustomHostAddRequest{Host: host, Owner: ownerName, Mode: sidecar.DnsCustomHostModeStrong})
 		if added := added.CustomHost; added == nil || added.CaaMode != sidecar.DnsCustomHostModeStrong || added.State != sidecar.DnsCustomHostStatePending ||
 			added.EffectiveCaaChainOk || added.Ready {
 			t.Fatalf("the strong host %s did not wait for its CAA check: %+v", host, added)
+		}
+	}
+	orderer, account := newUserTeamDomainOrderer(t, ctx, stack, publisher, self.network.MemberId(), userTierPlanDomain)
+	self.addRecord(t, "@", "CAA", `0 issue "`+userTierPlanIssuer+"; accounturi="+account.AccountUri+`"`)
+	resolver := self.caaResolver(t)
+	for _, host := range hosts {
+		walk, err := sidecar.TlsCaaWalk(ctx, resolver, host, []string{dns.CanonicalName(console.Root)}, nil)
+		if err != nil || walk.EffectiveOwner != userTierPlanDomain || !walk.AuthorizesAccount(userTierPlanIssuer, account.AccountUri) ||
+			walk.AuthorizesAccount(userTierPlanIssuer, account.AccountUri+"0") {
+			t.Fatalf("the CAA set in force does not name Sam's ACME account alone: %+v, %v", walk, err)
 		}
 	}
 	result := self.checkCaa(ctx, t, resolver)
@@ -283,13 +291,10 @@ func (self *userTierPlanSite) caaResolver(t testing.TB) *server.CertsCaaResolver
 }
 
 // One run of certs' CAA checks as the taskworker makes it, its probe's ten minutes passed on a clock of its own. The
-// stack's worker, which installs a resolver that finds no CAA, stands aside for the run.
+// stack's worker is stopped, and starts again after it.
 func (self *userTierPlanSite) checkCaa(ctx context.Context, t testing.TB, resolver *server.CertsCaaResolver) *work.TlsCaaChecksResult {
 	t.Helper()
 	stack := self.stack
-	if err := stack.Worker.Stop(); err != nil {
-		t.Fatal(err)
-	}
 	clock := sidecartest.NewFakeClock(time.Now().UTC())
 	install := work.NewTlsCertChainsInstall(&work.TlsCertChainsInstallDeps{
 		SwitchOn: func() bool { return true },

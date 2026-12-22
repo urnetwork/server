@@ -33,6 +33,7 @@ func runUserPayEnclaveKeeper(t *testing.T) {
 		t := world.t
 		buyer := world.buyer(ctx, "pay3-keeper")
 		device := buyer.Owner()
+		createUserPayVault(ctx, world.World, buyer)
 		owner := device.Sidecar().Identity()
 		client := world.client(device)
 		network := owner.NetworkId
@@ -123,7 +124,8 @@ func runUserPayEnclaveKeeper(t *testing.T) {
 			}
 			runPayMockTopupWorker(ctx, world, outcome)
 			requirePay3Meter(ctx, world, client, "on", want)
-			if cycle != 4 {
+			// the third block uses up the cap, whatever the balance is
+			if cycle < 3 {
 				runPayMockTopupWorker(ctx, world, "above")
 			} else {
 				runPayMockTopupWorker(ctx, world, "limited")
@@ -379,7 +381,7 @@ func (self *payEnclaves) keeperDevice(ctx context.Context, client *sidecar.Compu
 	id := original.Ref.EnclaveId
 	first, err := store.Read(ctx, id)
 	if err != nil || first == nil || first.File != nil {
-		t.Fatal("unexpected earlier settings")
+		t.Fatalf("unexpected earlier settings: %+v, %v", first, err)
 	}
 	target := sidecar.EnclaveLifecycleTarget{EnclaveId: id, Incarnation: original.Ref.Incarnation, SidecarId: sidecar.NewId()}
 	owner := sponsor.Identity().SidecarId

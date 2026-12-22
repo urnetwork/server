@@ -47,6 +47,7 @@ func TestE2eUserPay3WalletGrace(t *testing.T) {
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 		buyer := world.buyer(ctx, "pay3-wallet-grace")
 		device := buyer.Owner()
+		createUserPayVault(ctx, world.World, buyer)
 		networkId := device.Sidecar().Identity().NetworkId
 		client := world.client(device)
 

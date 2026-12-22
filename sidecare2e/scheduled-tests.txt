@@ -3,6 +3,7 @@
 # Qualified user variants use cadence user, leg stack, the named variant, and package sidecare2e.
 nightly stack - sidecare2e TestE2eEveryHostRunsInOneProcessAndStopsClean
 nightly stack - sidecare2e TestE2eWorldSmokeUnderTheContractGate
+nightly stack - sidecare2e TestE2eWorldRecordsEvsUsage
 nightly stack - sidecare2e TestE2eOutsidePartiesTeam TestE2eOutsidePartiesSupport
 nightly stack - sidecare2e TestE2eWorldGitHost TestE2eWorldGitHostConnection
 nightly stack - sidecare2e TestE2eControlPlaneConcurrencyQuota
@@ -129,6 +130,7 @@ user stack fake-engine sidecare2e TestE2eUserModel2
 user stack hosted sidecare2e TestE2eUserHome4
 user stack island sidecare2e TestE2eUserHome1
 user stack default sidecare2e TestE2eUserModel3
+user stack default sidecare2e TestE2eUserModel3Browser
 user stack default sidecare2e TestE2eUserModel3Overruns
 user stack default sidecare2e TestE2eUserModel3Phone
 user stack default sidecare2e TestE2eUserModel4
@@ -173,7 +175,13 @@ user stack default sidecare2e TestE2eUserPay4Run
 user stack default sidecare2e TestE2eUserPay4Sealed
 user stack default sidecare2e TestE2eUserPay5
 user stack default sidecare2e TestE2eUserPay6
+user stack default sidecare2e TestE2eUserPay6Names
+user stack default sidecare2e TestE2eUserPay6Sends
 user stack default sidecare2e TestE2eUserPay7
+user stack default sidecare2e TestE2eUserPay7BrokerStop
+user stack default sidecare2e TestE2eUserPay7Harness
+user stack default sidecare2e TestE2eUserPay7RedisLost
+user stack default sidecare2e TestE2eUserPay7Search
 user stack hosted sidecare2e TestE2eUserStore5 tags=sidecar_native_s5,sidecar_page_console
 user stack fixture sidecare2e TestE2eUserNet5
 user stack default sidecare2e TestE2eUserModel6
@@ -192,8 +200,11 @@ user stack default sidecare2e TestE2eUserTier19
 user stack default sidecare2e TestE2eUserTier19Team
 user stack default sidecare2e TestE2eUserTier19Local tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserTier5
+user stack default sidecare2e TestE2eUserCache7
 user stack default sidecare2e TestE2eUserCache7Messages
+user stack default sidecare2e TestE2eUserCache8
 user stack default sidecare2e TestE2eUserCache8Direct
+user stack default sidecare2e TestE2eUserCache9
 user stack default sidecare2e TestE2eUserCache9Direct
 user stack default sidecare2e TestE2eUserCache10
 user stack default sidecare2e TestE2eUserCache10Gemini
@@ -231,7 +242,9 @@ user stack hosted sidecare2e TestE2eUserFl1
 user stack hosted sidecare2e TestE2eUserFl2
 user stack hosted sidecare2e TestE2eUserFl3
 user stack hosted sidecare2e TestE2eUserFl4
+user stack store sidecare2e TestE2eUserFl4 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserFl5
+user stack store sidecare2e TestE2eUserFl5 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserIrev1
 user stack default sidecare2e TestE2eUserIrev2
 user stack default sidecare2e TestE2eUserIrev3
@@ -242,6 +255,7 @@ user stack default sidecare2e TestE2eUserTmpl16
 user stack default sidecare2e TestE2eUserTmpl17
 user stack default sidecare2e TestE2eUserTmpl18
 user stack default sidecare2e TestE2eUserTmpl19
+user stack default sidecare2e TestE2eUserIrev11
 user stack default sidecare2e TestE2eUserCache6
 user stack default sidecare2e TestE2eUserFl7
 user stack default sidecare2e TestE2eUserFl8
@@ -259,3 +273,20 @@ user stack default sidecare2e TestE2eUserTmpl9
 user stack default sidecare2e TestE2eUserTmpl9Marks
 user stack default sidecare2e TestE2eUserTmpl10
 user stack default sidecare2e TestE2eUserTmpl10Guardrails
+user stack default sidecare2e TestE2eUserTmpl7Refused
+user stack default sidecare2e TestE2eUserTmpl9Update
+user stack default sidecare2e TestE2eUserCache3Redaction
+user stack default sidecare2e TestE2eUserCache5
+user stack default sidecare2e TestE2eUserTmpl11
+user stack default sidecare2e TestE2eUserTmpl11Gate
+user stack default sidecare2e TestE2eUserTmpl11Weekly
+user stack default sidecare2e TestE2eUserTmpl12
+user stack default sidecare2e TestE2eUserTmpl12Notes
+user stack default sidecare2e TestE2eUserTmpl12Weekly
+user stack default sidecare2e TestE2eUserTmpl13
+user stack default sidecare2e TestE2eUserTmpl13Install
+user stack default sidecare2e TestE2eUserTmpl13Weekly
+user stack default sidecare2e TestE2eUserTmpl14
+user stack default sidecare2e TestE2eUserTmpl14Finders
+user stack default sidecare2e TestE2eUserTmpl14Weekly
+user stack default sidecare2e TestE2eUserTmpl15

@@ -136,6 +136,7 @@ func withParStack(t *testing.T, settings *parStackSettings, run func(t testing.T
 		stack.workspace = t.TempDir()
 		stack.harness(t).SetHost(userBotFileWorkspace(stack.workspace))
 		stack.openDesktop(ctx, t, gitBinary, executable, binDir)
+		stack.turnReviewOff(ctx, t)
 		run(t, ctx, stack)
 	})
 }
@@ -211,9 +212,38 @@ func (self *parStack) openDesktop(ctx context.Context, t testing.TB, gitBinary, 
 	t.Cleanup(func() {
 		if t.Failed() {
 			self.engine.report(t)
+			self.reportWaits(t)
 			self.events.report(t)
 		}
 	})
+}
+
+// Dana's choice that no run of hers is read by a reviewer before its answer is delivered. Launched children and program
+// runs are by default, by another turn of the model they run on, and that belongs to the IREV cases.
+func (self *parStack) turnReviewOff(ctx context.Context, t testing.TB) {
+	t.Helper()
+	terminal := self.openTerminal(ctx, t, "harness", "reviewer", "none", "--default")
+	terminal.await(ctx, t, "Turn off independent review for unattended runs?")
+	terminal.send(t, "y")
+	terminal.finish(ctx, t)
+}
+
+// What each run of the laptop still waits for, where a case failed. The app shows only the agents it opened.
+func (self *parStack) reportWaits(t testing.TB) {
+	t.Helper()
+	harness, err := self.laptop.Sidecar().Harness()
+	if err != nil {
+		t.Logf("the laptop's Harness: %v", err)
+		return
+	}
+	for _, agent := range harness.Agents() {
+		if agent.Run() == nil {
+			continue
+		}
+		for _, record := range harness.RunWaits(agent.Run().Id()).Open {
+			t.Logf("%s waits: %s %s on %s, %s", agent.Name(), record.Row, record.Phase, record.On, record.Cause)
+		}
+	}
 }
 
 // Opens an agent of the laptop's Harness from the desktop app, as Dana does.

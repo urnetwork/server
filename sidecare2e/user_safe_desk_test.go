@@ -163,6 +163,8 @@ func withSafeDesk(t *testing.T, args *safeDeskArgs, run func(t testing.TB, ctx c
 			if args.Mail {
 				worldSettings.Blocks = append(worldSettings.Blocks, WorldBlockMxedge, WorldBlockDnsedge)
 			}
+			// a whole household's statements, made in seconds
+			worldSettings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 			if args.World != nil {
 				args.World(worldSettings)
 			}

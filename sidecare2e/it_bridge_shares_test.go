@@ -563,11 +563,11 @@ func (self *itBridgeShare) Probe(ctx context.Context, phase string, inForce bool
 						errs = append(errs, fmt.Errorf("%s: %s never reached %s at its alias %s over %s in %d tries while the share was in force, last %s: %s; "+
 							"%s's client provides %v, and a share link's contracts settle FriendsAndFamily only to a client providing it "+
 							"(controller's resolveNonCompanionProvideMode), which a host holds while it serves the share (Subprotocol.HoldProvideMode); "+
-							"%s's links asked %d share links; %s's newest lines about them:\n%s\n%s's newest lines of its links:\n%s",
+							"%s's links asked %d share links; %s's lines about them:\n%s\n%s's lines of its links:\n%s",
 							self.name, client.name, shareTarget.target.name, shareTarget.alias, ipProtocol, tryCount, last.Address, last.Err,
 							host.name, itBridgeProvideModes(ctx, clientId), client.name, client.shareLinkCount(),
-							host.name, strings.Join(itBridgeNewestNaming(self.x.world.SidecarLogLines(host.t3.Name), linkIds), "\n"),
-							client.name, strings.Join(itBridgeNewestNaming(linkLines, linkIds), "\n")))
+							host.name, strings.Join(itBridgeLinesNaming(self.x.world.SidecarLogLines(host.t3.Name), linkIds), "\n"),
+							client.name, strings.Join(itBridgeLinesNaming(linkLines, linkIds), "\n")))
 					}
 				})
 			}
@@ -577,12 +577,21 @@ func (self *itBridgeShare) Probe(ctx context.Context, phase string, inForce bool
 	return errs
 }
 
-// The newest of lines that name one of ids, blank ones and the rest dropped.
-func itBridgeNewestNaming(lines []string, ids []string) []string {
-	kept := slices.DeleteFunc(lines, func(line string) bool {
-		return !slices.ContainsFunc(ids, func(id string) bool { return strings.Contains(line, id) })
+// The lines that name one of ids, the first and the newest of them with what lies between counted: a link that never
+// carried a packet shows why where it opened, and what it did last at the end. The route and frame arrival lines, one or
+// more for each frame, are left out, and so are blank ones.
+func itBridgeLinesNaming(lines []string, ids []string) []string {
+	const firstCount, newestCount = 200, 40
+	kept := slices.DeleteFunc(slices.Clone(lines), func(line string) bool {
+		line = strings.TrimSpace(line)
+		return slices.ContainsFunc([]string{"[mrr]", "[mrw]", "[cr] "}, func(prefix string) bool { return strings.HasPrefix(line, prefix) }) ||
+			!slices.ContainsFunc(ids, func(id string) bool { return strings.Contains(line, id) })
 	})
-	return kept[max(0, len(kept)-160):]
+	if len(kept) <= firstCount+newestCount {
+		return kept
+	}
+	between := fmt.Sprintf("... %d lines between ...", len(kept)-firstCount-newestCount)
+	return slices.Concat(kept[:firstCount], []string{between}, kept[len(kept)-newestCount:])
 }
 
 // The current wire's window client lines and ids, none without one.
