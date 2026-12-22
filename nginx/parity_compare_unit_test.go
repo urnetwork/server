@@ -6,9 +6,13 @@ package nginx_test
 // misses, and a difference no entry names is left unaccepted, so the harness
 // fails on it. Its recording upstreams (parity_upstream_test.go): a scenario
 // meets each request's attempts as that request's own. Its timeout cases
-// (parity_corpus_test.go): each straddles the timeout it is for.
+// (parity_corpus_test.go): each straddles the timeout it is for. Its front
+// (newParityFront): it takes the TLS versions nginx does on every name.
 
 import (
+	"crypto/tls"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1168,7 +1172,7 @@ func TestParityStreamRequestScenarioRecordsTheBodyAsSent(t *testing.T) {
 // exchange waits past it.
 func TestParityTimeoutCasesStraddleTheirTimeouts(t *testing.T) {
 	settings := defaultParityHarnessSettings()
-	frontSettings := nginx.DefaultFrontSettings()
+	frontSettings := nginx.PublicFrontSettings()
 
 	clientHeaderTimeout := frontSettings.Http.ClientHeaderTimeout
 	if !(settings.HeaderPause < clientHeaderTimeout && clientHeaderTimeout < settings.HeaderStall) {
@@ -1245,4 +1249,122 @@ func TestParseParityDfAvailable(t *testing.T) {
 	if _, err := parseParityDfAvailable("Filesystem 1-byte-blocks Used Available Capacity Mounted on\n"); err == nil {
 		t.Error("df output with no filesystem line parsed")
 	}
+}
+
+// The harness's front takes a client of TLS 1.2 at most on exactly the names
+// the fixture's nginx config allows it on, and one of TLS 1.3 on every name.
+// connect's front had settings of its own once, which the harness didn't: it
+// kept TLS 1.2 on the api's names, as nginx does, and the harness's front
+// refused it.
+func TestParityFrontTakesTheTlsVersionsNginxDoes(t *testing.T) {
+	nginxConfig, err := os.ReadFile(filepath.Join(parityFixtureDir, parityNginxConfigName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nameTakesTls12, err := parityNginxNamesTakingTls12(string(nginxConfig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !nameTakesTls12[parityApiName] || nameTakesTls12[parityConnectName] {
+		t.Fatalf("the fixture's names by whether nginx takes TLS 1.2 on them: %v", nameTakesTls12)
+	}
+
+	rootDir := t.TempDir()
+	if err := writeParityCertificates(nginxConfig, rootDir, defaultParityHarnessSettings()); err != nil {
+		t.Fatal(err)
+	}
+	routeTable, revision, err := nginx.LoadRouteTable(filepath.Join(parityFixtureDir, parityRouteFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	front, err := newParityFront(t.Context(), routeTable, revision, filepath.Join(rootDir, parityVaultDir), http.NotFoundHandler())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer front.Close()
+
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", front.TlsConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				conn.(*tls.Conn).Handshake()
+			}()
+		}
+	}()
+
+	for name, takesTls12 := range nameTakesTls12 {
+		serverName := strings.Replace(name, "*", "child", 1)
+		for _, version := range []uint16{tls.VersionTLS12, tls.VersionTLS13} {
+			takes := version == tls.VersionTLS13 || takesTls12
+			conn, err := tls.DialWithDialer(&net.Dialer{Timeout: 30 * time.Second}, "tcp", listener.Addr().String(), &tls.Config{
+				ServerName: serverName,
+				MaxVersion: version,
+				// self-signed; the versions are what is compared
+				InsecureSkipVerify: true,
+			})
+			if err == nil {
+				conn.Close()
+			} else if takes || !strings.Contains(err.Error(), "protocol version not supported") {
+				t.Errorf("%s: the front refused %s: %v", name, tls.VersionName(version), err)
+				continue
+			}
+			if (err == nil) != takes {
+				t.Errorf("%s: the front took %s, which nginx refuses there", name, tls.VersionName(version))
+			}
+		}
+	}
+}
+
+// The names of an nginx config's TLS server blocks, and whether nginx takes
+// TLS 1.2 on each: by the block's own ssl_protocols, or else the http
+// block's.
+func parityNginxNamesTakingTls12(nginxConfig string) (map[string]bool, error) {
+	nameTakesTls12 := map[string]bool{}
+	takesTls12 := false
+	var names []string
+	inServer, serverListensTls, serverTakesTls12 := false, false, false
+	serverIndent := ""
+	for line := range strings.SplitSeq(nginxConfig, "\n") {
+		directive := strings.TrimSpace(line)
+		indent := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
+		fields := strings.Fields(strings.TrimSuffix(directive, ";"))
+		if len(fields) == 0 {
+			continue
+		}
+		switch {
+		case directive == "server {":
+			inServer, serverListensTls, serverTakesTls12 = true, false, takesTls12
+			serverIndent, names = indent, nil
+		case inServer && directive == "}" && indent == serverIndent:
+			inServer = false
+			if serverListensTls {
+				for _, name := range names {
+					nameTakesTls12[name] = serverTakesTls12
+				}
+			}
+		case inServer && fields[0] == "listen":
+			serverListensTls = serverListensTls || slices.Contains(fields, "ssl")
+		case inServer && fields[0] == "server_name":
+			names = append(names, fields[1:]...)
+		case fields[0] == "ssl_protocols":
+			if inServer {
+				serverTakesTls12 = slices.Contains(fields, "TLSv1.2")
+			} else {
+				takesTls12 = slices.Contains(fields, "TLSv1.2")
+			}
+		}
+	}
+	if inServer || len(nameTakesTls12) == 0 {
+		return nil, errors.New("the nginx config's TLS server blocks could not be read")
+	}
+	return nameTakesTls12, nil
 }
