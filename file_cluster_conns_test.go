@@ -22,6 +22,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -282,6 +283,54 @@ func (self *fileClusterHeldHost) requestPaths() []string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return slices.Clone(self.paths)
+}
+
+// Every connection the host took has ended, or an error at the limit: a client's close reaches the host's own side a
+// moment later.
+func (self *fileClusterHeldHost) awaitNoneOpen(limit time.Duration) error {
+	deadline := time.Now().Add(limit)
+	for {
+		openCount := func() int {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			return self.openCount
+		}()
+		if openCount == 0 {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("%d connections still open after %s", openCount, limit)
+		}
+		<-time.After(time.Millisecond)
+	}
+}
+
+// Close ends the connections a host's clients keep idle, the capped client's and the paced one's, so an instance that
+// is done holds nothing open at its store.
+func TestFileClustersCloseEndsIdleConnections(t *testing.T) {
+	host := newFileClusterHeldHostOver(t, newFakeS3(1, "build-1"))
+	settings := DefaultFileClusterSettings()
+	settings.NoChecks = true
+	endpoint := strings.TrimPrefix(host.server.URL, "http://")
+	clusters, err := newFileClusters(t.Context(), fileClusterTestConfigs(endpoint), settings, newFileClusterBaseTransport(settings), func() *SidecarConfig { return &SidecarConfig{} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(clusters.Close)
+	cluster := clusters.clusterIdClusters["meta-1"]
+	if _, err := cluster.Head(t.Context(), "none/object"); !errors.Is(err, sidecar.ErrBlobNotFound) {
+		t.Fatalf("a HEAD of an object the store does not hold: %v", err)
+	}
+	if _, err := cluster.Get(t.Context(), "none/object"); !errors.Is(err, sidecar.ErrBlobNotFound) {
+		t.Fatalf("a GET of an object the store does not hold: %v", err)
+	}
+	if takenCount, _ := host.counts(); takenCount != 2 {
+		t.Fatalf("the host took %d connections, not the capped client's one and the paced one's", takenCount)
+	}
+	clusters.Close()
+	if err := host.awaitNoneOpen(10 * time.Second); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Eight HEADs through both clusters of one FileClusters, which name one host, under a cap of three: three reach the

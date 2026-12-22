@@ -124,7 +124,8 @@ type T3WorldSettings struct {
 	// FakeServiceGates): evs and gkm.
 	GatedServices []string
 	// sidecar.yml as the world puts it for the process while it runs, given each network's id as preview_networks
-	// lists it, quoted: T3WorldPreviewSidecarYaml, preview_networks alone. A world of hosts adds each service's gate.
+	// lists it, quoted: T3WorldPreviewSidecarYaml, preview_networks and the auth features of this build. A world of
+	// hosts adds each service's gate.
 	SidecarYaml func(previewNetworkIds []string) string
 	// pro.yml's sidecar limits the world's api and hosts run under for its life (§20.4), which the test stack's
 	// pro.yml does not carry. nil leaves the process's pro.yml as it is, where every sidecar limit reads zero.
@@ -215,9 +216,16 @@ func DefaultT3WorldSettings() *T3WorldSettings {
 	}
 }
 
-// sidecar.yml with preview_networks alone: the networks a world admits to enrollment (D-TRUST-3).
+// sidecar.yml with the networks a world admits to enrollment (D-TRUST-3) and what its log-reading services implement.
 func T3WorldPreviewSidecarYaml(previewNetworkIds []string) string {
-	return fmt.Sprintf("sidecar:\n  preview_networks: [%s]\n", strings.Join(previewNetworkIds, ", "))
+	return fmt.Sprintf("sidecar:\n  preview_networks: [%s]\n%s\n", strings.Join(previewNetworkIds, ", "), T3WorldAuthFeaturesYaml())
+}
+
+// sidecar.yml's auth_features line for a world whose services are the same build as its devices: every log-reading
+// service names every feature the build implements, or api refuses the base a new device signs (DESIGN-COMPUTE §16.6).
+func T3WorldAuthFeaturesYaml() string {
+	features := "[" + strings.Join(sidecar.AuthFeaturesImplemented().Names(), ", ") + "]"
+	return fmt.Sprintf("  auth_features: {api: %s, evs: %s, gkm: %s, mxedge: %s, compute: %s}", features, features, features, features, features)
 }
 
 // Where the networks a world makes keep their content.
@@ -462,6 +470,8 @@ func newT3World(t testing.TB, settings *T3WorldSettings, net *sidecartest.Net) (
 			os.Unsetenv("WARP_DOMAIN")
 		}
 	})
+	// api refuses every keyed request while its vault holds no pepper (router's idempotency.yml), a sign-up among them
+	self.closes = append(self.closes, server.Vault.PushSimpleResource("idempotency.yml", []byte("idempotency_pepper: "+rand.Text()+"\n")))
 
 	if net != nil {
 		self.net = net

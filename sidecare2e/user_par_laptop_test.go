@@ -1,0 +1,956 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// The desk of PAR-1 to PAR-5: one person's enrolled laptop with its daemon, its app over the daemon, the real ur CLI
+// and stock Git, an agent on a scripted model, and a second enrolled device that reads what the laptop signed. A case
+// may add build1, the person's enclave (user_par_enclave_test.go). The scripted model stands in for the model's maker,
+// and nothing of the product is replaced. The feed keeps a run's events as the app got them, so a case asserts on the
+// order the person saw.
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"math/rand/v2"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+// The bounds of one desk case.
+type userParDeskSettings struct {
+	// The whole journey, past the world's start.
+	CaseTimeout time.Duration
+	// One wait on an event the person should see.
+	ShownTimeout time.Duration
+	// One read of the store while its block is down.
+	OutageTimeout time.Duration
+}
+
+func defaultUserParDeskSettings() *userParDeskSettings {
+	return &userParDeskSettings{
+		CaseTimeout:   6 * time.Minute,
+		ShownTimeout:  60 * time.Second,
+		OutageTimeout: 20 * time.Second,
+	}
+}
+
+// One scheduled run of a PAR case: its seed, which also picks the case's free choices, and its one added outage.
+type userParStock struct {
+	name      string
+	seed      uint64
+	scheduled bool
+	chaos     bool
+	cuts      int
+	completed bool
+}
+
+// Reads the schedule's leg, variant, seed and mode. A run outside the schedule takes seed 0 and adds no outage.
+func readUserParStock(t testing.TB, name string) *userParStock {
+	t.Helper()
+	stock := &userParStock{name: name}
+	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
+	chaos, chaosSet := os.LookupEnv("SIDECAR_E2E_CHAOS")
+	if !legSet && !chaosSet {
+		return stock
+	}
+	seedText := os.Getenv(worldBurstSeedEnv)
+	seed, err := strconv.ParseUint(seedText, 10, 64)
+	if leg != "stack" || os.Getenv("SIDECAR_E2E_VARIANT") != "default" || (chaos != "0" && chaos != "1") ||
+		err != nil || strconv.FormatUint(seed, 10) != seedText {
+		t.Fatalf("the %s schedule requires the default stack variant, a canonical decimal seed and an explicit chaos mode", name)
+	}
+	stock.seed, stock.scheduled, stock.chaos = seed, true, chaos == "1"
+	return stock
+}
+
+// The case's free choices, the same for the same seed.
+func (self *userParStock) rand() *rand.Rand {
+	return rand.New(rand.NewPCG(self.seed, 0x504152))
+}
+
+// Reports the run after the fixture closed.
+func (self *userParStock) report(t testing.TB) {
+	t.Helper()
+	if !self.scheduled || t.Failed() || t.Skipped() {
+		return
+	}
+	wantCuts := 0
+	if self.chaos {
+		wantCuts = 1
+	}
+	if !self.completed || self.cuts != wantCuts {
+		t.Fatalf("%s completed=%t with %d store outages, want %d", self.name, self.completed, self.cuts, wantCuts)
+	}
+	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":"default","seed":%q,"chaos":%t,"faults":%d}`,
+		self.name, strconv.FormatUint(self.seed, 10), self.chaos, self.cuts)
+}
+
+// What one case needs of its desk.
+type userParDeskArgs struct {
+	// The person, whose network carries the name.
+	Who    string
+	Models []*sidecar.InferManifestModel
+	// Adjusts each device's settings, as a test policy would; nil keeps the defaults.
+	Device func(settings *sidecar.SidecarSettings)
+	// Adjusts the world, such as its clock; nil keeps the defaults.
+	World func(settings *WorldSettings)
+	// The person's enclave, admitted beside the laptop; nil for a case without one.
+	Build *userParContainer
+	// Whether the person is a Member of the Team acme (user_par_team_test.go), in place of a network of their own.
+	Team bool
+	// Whether the laptop's long waits run on the case's calendar, for one that reaches a deadline of hours.
+	Calendar bool
+	// Whether the world runs the broker, for a case that spends or raises a budget.
+	Compute bool
+}
+
+// One computer of the person's: its Sidecar and daemon, and the app and the CLI over that daemon.
+type userParMachine struct {
+	desk    *userParDesk
+	device  *sidecart3.T3Device
+	core    *sidecar.Sidecar
+	harness *sidecar.Harness
+	git     *userStoreGitDevice
+	cli     *userGatewayCli
+	app     *sdk.Sidecar
+	view    *sdk.SidecarHarness
+	writer  *sidecar.SidecarRecord
+	// The enclave's container, whose root its agents work in; nil on the laptop, whose agents each get a directory.
+	container *userParContainer
+}
+
+// See the file header. The laptop is the network's owner device.
+type userParDesk struct {
+	settings   *userParDeskSettings
+	stock      *userParStock
+	random     *rand.Rand
+	world      *World
+	space      *sdk.NetworkSpace
+	network    *WorldNetwork
+	laptop     *userParMachine
+	build      *userParMachine
+	witness    *sidecart3.T3Device
+	team       *userParTeam
+	calendar   *userReviewCalendar
+	compute    *computeLedgerWorld
+	reader     *sidecar.SidecarRecord
+	store      *userParStore
+	model      *computetest.ScriptedModel
+	turnCount  int
+	vaultId    sidecar.Id
+	stores     *sidecartest.PrivacyCapture
+	unreadable *sidecartest.PrivacyCapture
+}
+
+// A local model of one maker the desk's agents run on, in the harness the bench measured for it.
+func userParDeskModel(name string, strength sidecar.HarnessStrength) *sidecar.InferManifestModel {
+	model := computetest.ScriptedManifestModel(name)
+	model.Family = "synthetic-" + name
+	// room for the profile's whole tool set, so an agent opened from the app has what a person's agent has
+	model.ContextWindow = 200 * 1024
+	if strength == sidecar.HarnessStrengthWeak {
+		model.HarnessStrength, model.Measured, model.MeasuredOn = strength, true, "2026-12-14"
+	}
+	return model
+}
+
+// The name the catalog gives userParDeskModel's model.
+func userParDeskModelName(name string) string {
+	return "local-" + name + "-off"
+}
+
+// Runs one case at a fresh desk, checks its privacy, and reports it.
+func withUserParDesk(t *testing.T, name string, args *userParDeskArgs, run func(ctx context.Context, t testing.TB, desk *userParDesk)) {
+	t.Helper()
+	requireUserSdkFixture(t)
+	gitBinary, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("requires stock git")
+	}
+	executable := userParExecutable(t)
+	stock := readUserParStock(t, name)
+	t.Cleanup(func() { stock.report(t) })
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: args.Models})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
+		configure := []func(*WorldSettings){}
+		if args.World != nil {
+			configure = append(configure, args.World)
+		}
+		if args.Compute {
+			configure = append(configure, func(settings *WorldSettings) {
+				configureComputeLedgerWorld(settings, "")
+				// the broker's client trusts the system's roots alone
+				t.Setenv("SSL_CERT_FILE", os.Getenv(connect.ExtraRootCAFileEnv))
+			})
+		}
+		world, space := newUserSdkWorld(t, configure...)
+		defer world.Close()
+		defer space.Close()
+		settings := defaultUserParDeskSettings()
+		ctx, cancel := world.StepContext(t.Context(), settings.CaseTimeout)
+		defer cancel()
+		desk := &userParDesk{settings: settings, stock: stock, random: stock.rand(), world: world, space: space, model: model}
+		if args.Calendar {
+			desk.calendar = &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}
+		}
+		if args.Compute {
+			desk.compute = attachComputeLedgerWorld(t, world)
+			if err := world.Start(worldBlockComputeLedger); err != nil {
+				t.Fatalf("start the broker: %v", err)
+			}
+		}
+		desk.enroll(ctx, t, args)
+		if desk.team != nil {
+			defer desk.team.phone.close(t)
+		}
+		desk.laptop.serve(ctx, t, gitBinary, executable)
+		defer desk.laptop.app.Close()
+		if desk.build != nil {
+			desk.build.serve(ctx, t, gitBinary, executable)
+			defer desk.build.app.Close()
+		}
+		run(ctx, t, desk)
+		if remaining := model.Remaining(); remaining != 0 {
+			t.Fatalf("the script kept %d turns no request took", remaining)
+		}
+		desk.checkPrivate(t)
+		stock.completed = true
+	})
+}
+
+// The real ur, linked where Git finds its remote helper beside it.
+func userParExecutable(t *testing.T) string {
+	t.Helper()
+	executable := os.Getenv("UR_START3_CLI")
+	if executable == "" {
+		executable = buildUserGatewayUr(t)
+	} else {
+		if !filepath.IsAbs(executable) {
+			t.Fatal("the supplied ur CLI path must be absolute")
+		}
+		link := filepath.Join(t.TempDir(), "ur")
+		if err := os.Symlink(executable, link); err != nil {
+			t.Fatal(err)
+		}
+		executable = link
+	}
+	if err := os.Symlink(executable, filepath.Join(filepath.Dir(executable), "git-remote-ur")); err != nil {
+		t.Fatal(err)
+	}
+	return executable
+}
+
+// Enrolls the person's devices with their vault and records, and puts the case's front before the store.
+func (self *userParDesk) enroll(ctx context.Context, t testing.TB, args *userParDeskArgs) {
+	t.Helper()
+	if args.Team {
+		self.enrollTeam(ctx, t, args)
+	} else {
+		self.enrollOwn(ctx, t, args)
+	}
+	self.reader = prepareUserBotFileRecord(ctx, t, self.witness.Sidecar())
+	self.stores, self.unreadable = self.world.T3().Net().Capture(), sidecartest.NewPrivacyCapture()
+	self.store = newUserParStore(self)
+	captureUserRecordEvs(t, self.world, self.stores, self.unreadable, self.store.wrap)
+}
+
+// Enrolls the laptop, the witness and the enclave where the case has one, on a network of the person's own.
+func (self *userParDesk) enrollOwn(ctx context.Context, t testing.TB, args *userParDeskArgs) {
+	t.Helper()
+	count, made := 2, 0
+	if args.Build != nil {
+		count = 3
+	}
+	// the devices are made in order: the laptop, the witness, then the enclave
+	network, err := self.world.AddNetwork(ctx, args.Who, count, func(_ string, settings *sidecar.SidecarSettings) {
+		self.policy(args, settings, made)
+		if made == 2 {
+			args.Build.serve(t, settings)
+		}
+		made++
+	})
+	if err != nil {
+		t.Fatalf("enroll %s's devices: %v", args.Who, err)
+	}
+	if err := worldVerifyNetwork(ctx, network.NetworkId, true, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
+		t.Fatalf("verify %s's network: %v", args.Who, err)
+	}
+	self.network, self.witness = network, network.Clients[1]
+	vaultId, err := createWorldMemberVault(ctx, network)
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.vaultId = vaultId
+	awaitWorldRepoKeys(t, ctx, self.world, network, vaultId)
+	self.laptop = newUserParMachine(ctx, t, self, network.Clients[0], nil)
+	if args.Build != nil {
+		self.build = newUserParMachine(ctx, t, self, network.Clients[2], args.Build)
+	}
+}
+
+// The settings of the person's device made after count others, the laptop first.
+func (self *userParDesk) policy(args *userParDeskArgs, settings *sidecar.SidecarSettings, count int) {
+	settings.UserRoot = userStoreLabelRoot
+	if self.calendar != nil && count == 0 {
+		settings.Clock = self.calendar
+	}
+	if self.compute != nil {
+		self.compute.configureDevice("", settings)
+	}
+	if args.Device != nil {
+		args.Device(settings)
+	}
+}
+
+// A device's record and its Harness on the case's model.
+func newUserParMachine(ctx context.Context, t testing.TB, desk *userParDesk, device *sidecart3.T3Device, container *userParContainer) *userParMachine {
+	t.Helper()
+	machine := &userParMachine{desk: desk, device: device, core: device.Sidecar(), container: container}
+	machine.writer = prepareUserBotFileRecord(ctx, t, machine.core)
+	if err := machine.core.SetInferLocalEngine(desk.model); err != nil {
+		t.Fatal(err)
+	}
+	harness, err := machine.core.Harness()
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine.harness = harness
+	return machine
+}
+
+// Starts the machine's daemon with Git and the Harness, and opens the app and the CLI over it.
+func (self *userParMachine) serve(ctx context.Context, t testing.TB, gitBinary, executable string) {
+	t.Helper()
+	self.git = newUserStoreGitDevice(ctx, t, self.device, gitBinary, filepath.Dir(executable))
+	for _, method := range sidecar.HarnessDaemonMethods() {
+		if err := self.git.daemon.RegisterMethod(method); err != nil {
+			t.Fatal(err)
+		}
+	}
+	home := filepath.Dir(self.git.cloneDir)
+	self.cli = &userGatewayCli{executable: executable, home: home, instance: "store",
+		env: append(slices.Clone(self.git.environment), "HOME="+home, "TERM=dumb")}
+	// a sandboxed app finds the daemon's socket in its own directory, under its own name
+	if err := os.Symlink(filepath.Join("ur", self.cli.instance+".sock"), filepath.Join(home, sidecar.DaemonAppGroupSocketName(self.cli.instance))); err != nil {
+		t.Fatal(err)
+	}
+	settings := sdk.DefaultSidecarSettings()
+	settings.Instance, settings.DaemonSocketDir = self.cli.instance, home
+	app, err := sdk.NewSidecarRemote(nil, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.app = app
+	if self.view, err = app.NewHarness(`{}`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Marks text the stores and services must never hold in the clear.
+func (self *userParDesk) canary(text string) string {
+	marked := self.stores.CanaryText(text)
+	self.unreadable.Forbid(text, []byte(marked))
+	return marked
+}
+
+// Nothing the person or the agent wrote left the laptop in the clear.
+func (self *userParDesk) checkPrivate(t testing.TB) {
+	t.Helper()
+	stores, err := sidecart3.CaptureStores(self.world.T3().Net(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, capture := range []*sidecartest.PrivacyCapture{self.stores, self.unreadable} {
+		for _, finding := range capture.Scan() {
+			t.Errorf("private text %s appeared in %s as %s", finding.Needle, finding.Class, finding.Form)
+		}
+	}
+	objects, keys, rows := stores.Counts()
+	if objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 ||
+		self.unreadable.ItemCount(sidecartest.PrivacyClassHandler) == 0 {
+		t.Fatalf("the privacy capture read %d objects, %d Redis keys and %d rows, errors %v", objects, keys, rows, stores.Errors())
+	}
+}
+
+// A shared repo of the person's with files at their first version.
+func (self *userParDesk) repo(ctx context.Context, t testing.TB, pathTexts map[string]string) sidecar.Id {
+	t.Helper()
+	repoId, err := self.network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitWorldRepoKeys(t, ctx, self.world, self.network, repoId)
+	repo := self.laptop.core.EvsClient().Repo(repoId)
+	paths := []string{}
+	for path := range pathTexts {
+		paths = append(paths, path)
+	}
+	slices.Sort(paths)
+	for _, path := range paths {
+		if _, err := repo.Write(ctx, &sidecar.EvsWriteArgs{
+			Path: path, Content: strings.NewReader(pathTexts[path]), Size: int64(len(pathTexts[path])),
+		}); err != nil {
+			t.Fatalf("seed %s: %v", path, err)
+		}
+	}
+	return repoId
+}
+
+// One file of a repo as the witness device reads it from the store.
+type userParFile struct {
+	info *sidecar.EvsFileInfo
+	body string
+}
+
+// Reads path at its head on the witness, or its absence as a nil info.
+func (self *userParDesk) read(ctx context.Context, t testing.TB, repoId sidecar.Id, path string) userParFile {
+	t.Helper()
+	var body bytes.Buffer
+	info, err := self.witness.Sidecar().EvsClient().Repo(repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true, Provenance: true}, &body)
+	if refusal, ok := sidecar.EvsErrorOf(err); ok && refusal.Status == http.StatusNotFound {
+		return userParFile{}
+	}
+	if err != nil || info == nil {
+		t.Fatalf("the second device could not read %s: %v", path, err)
+	}
+	return userParFile{info: info, body: body.String()}
+}
+
+// The version each of paths stands at, which an agent that read it gives as base_version. A new file takes the repo's own
+// next version, so a repo's files start at different ones.
+func (self *userParDesk) versions(ctx context.Context, t testing.TB, repoId sidecar.Id, paths ...string) map[string]uint64 {
+	t.Helper()
+	versions := map[string]uint64{}
+	for _, path := range paths {
+		file := self.read(ctx, t, repoId, path)
+		if file.info == nil {
+			t.Fatalf("the repo holds no %s", path)
+		}
+		versions[path] = file.info.Version
+	}
+	return versions
+}
+
+// Under chaos, takes the store down once at a point the case picked, and proves the same signed file after it is back.
+func (self *userParDesk) outage(ctx context.Context, t testing.TB, repoId sidecar.Id, path string) {
+	t.Helper()
+	if !self.stock.chaos || self.stock.cuts != 0 {
+		return
+	}
+	before := self.read(ctx, t, repoId, path)
+	if before.info == nil {
+		t.Fatalf("the outage needs %s", path)
+	}
+	block := self.world.Block(WorldBlockEvs)
+	runCount := block.RunCount()
+	if err := self.world.Stop(WorldBlockEvs); err != nil {
+		t.Fatal(err)
+	}
+	outageCtx, cancel := context.WithTimeout(ctx, self.settings.OutageTimeout)
+	var body bytes.Buffer
+	_, err := self.witness.Sidecar().EvsClient().Repo(repoId).ReadHead(outageCtx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &body)
+	cancel()
+	refusal, ok := sidecar.EvsErrorOf(err)
+	if !ok || refusal.Status != http.StatusServiceUnavailable || body.Len() != 0 {
+		t.Fatalf("a read with the store down returned %d bytes and %v", body.Len(), err)
+	}
+	if err := self.world.Start(WorldBlockEvs); err != nil {
+		t.Fatal(err)
+	}
+	after := self.read(ctx, t, repoId, path)
+	if block.RunCount() != runCount+1 || after.info == nil || after.body != before.body || after.info.PushId != before.info.PushId ||
+		after.info.Version != before.info.Version {
+		t.Fatalf("%s changed across the store's outage", path)
+	}
+	self.stock.cuts++
+}
+
+// One agent the person opened from the app, its workspace and what the app shows of it.
+type userParAgent struct {
+	sidecar.HarnessAgent
+	machine   *userParMachine
+	id        string
+	model     string
+	parent    string
+	workspace string
+	feed      *userParFeed
+	closeFeed func()
+}
+
+// Opens an agent from the app over the machine's daemon, with the app's listener on its run.
+func (self *userParMachine) open(ctx context.Context, t testing.TB, name, model string) *userParAgent {
+	t.Helper()
+	agent := &userParAgent{machine: self, model: model}
+	if self.container == nil {
+		agent.parent = t.TempDir()
+		self.harness.SetHost(userBotFileWorkspace(agent.parent))
+	}
+	id, err := self.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q}`, name, model))
+	if err != nil {
+		t.Fatalf("open %s from the app: %v", name, err)
+	}
+	agent.id, agent.HarnessAgent = id, userBotFileAgent(t, self.core, id)
+	if self.container == nil {
+		agent.workspace = checkUserBotFileWorkspace(t, agent.parent, true)
+	} else {
+		agent.workspace = self.container.root
+	}
+	agent.feed = newUserParFeed(ctx, self.desk.settings, id)
+	agent.closeFeed = sync.OnceFunc(self.view.AddListener(agent.feed).Close)
+	return agent
+}
+
+// Closes the agent from the app and checks its own workspace went with it.
+func (self *userParAgent) finish(t testing.TB) {
+	t.Helper()
+	if err := self.machine.view.Close(self.id); err != nil {
+		t.Fatalf("close %s from the app: %v", self.Name(), err)
+	}
+	self.closeFeed()
+	if self.machine.container == nil {
+		checkUserBotFileWorkspace(t, self.parent, false)
+	}
+}
+
+// Sends the person's prompt from the app and answers where in the feed its turn begins.
+func (self *userParAgent) prompt(t testing.TB, text string) int {
+	t.Helper()
+	from := len(self.feed.shown())
+	if err := self.machine.view.Prompt(self.id, text); err != nil {
+		t.Fatalf("prompt %s from the app: %v", self.Name(), err)
+	}
+	return from
+}
+
+// Waits until the run's turn, begun at from, settled, and answers every event so far.
+func (self *userParAgent) settled(t testing.TB, from int) []*sidecar.HarnessEvent {
+	t.Helper()
+	events := self.feed.await(t, self.Name()+"'s turn to settle", func(events []*sidecar.HarnessEvent) bool {
+		return 0 <= userParIndex(events, from, sidecar.HarnessEventAgentSettled, "")
+	})
+	settled := userParIndex(events, from, sidecar.HarnessEventAgentSettled, "")
+	var reason string
+	if !events[settled].Decode("stopReason", &reason) || reason != sidecar.HarnessStopEnded {
+		t.Fatalf("%s settled as %q", self.Name(), reason)
+	}
+	return events
+}
+
+// The run as the app shows it: each event once, in the order it came. Safe for concurrent use.
+type userParFeed struct {
+	ctx      context.Context
+	settings *userParDeskSettings
+	// The one agent whose events it keeps; empty keeps every agent's.
+	agentId string
+	monitor *connect.Monitor
+
+	stateLock sync.Mutex
+	events    []*sidecar.HarnessEvent
+	fault     error
+}
+
+func newUserParFeed(ctx context.Context, settings *userParDeskSettings, agentId string) *userParFeed {
+	return &userParFeed{ctx: ctx, settings: settings, agentId: agentId, monitor: connect.NewMonitor()}
+}
+
+// Takes one event from the app's listener.
+func (self *userParFeed) OnEvent(line string) {
+	event := &sidecar.HarnessEvent{}
+	err := json.Unmarshal([]byte(line), event)
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		if err != nil {
+			self.fault = err
+		} else if self.agentId == "" || event.Agent == self.agentId {
+			self.events = append(self.events, event)
+		}
+	}()
+	self.monitor.NotifyAll()
+}
+
+// Everything shown so far.
+func (self *userParFeed) shown() []*sidecar.HarnessEvent {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.events)
+}
+
+// Waits, within the bound of one shown event, until done holds for what the app has shown.
+func (self *userParFeed) await(t testing.TB, what string, done func(events []*sidecar.HarnessEvent) bool) []*sidecar.HarnessEvent {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(self.ctx, self.settings.ShownTimeout)
+	defer cancel()
+	for {
+		changed := self.monitor.NotifyChannel()
+		events, fault := func() ([]*sidecar.HarnessEvent, error) {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			return slices.Clone(self.events), self.fault
+		}()
+		if fault != nil {
+			t.Fatalf("the app got an event that does not read: %v", fault)
+		}
+		if done(events) {
+			return events
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			t.Fatalf("wait for %s: %v; the app showed\n%s", what, ctx.Err(), userParShown(events))
+		}
+	}
+}
+
+// The feed in one line per event, for a failure.
+func userParShown(events []*sidecar.HarnessEvent) string {
+	lines := strings.Builder{}
+	for index, event := range events {
+		if event.Type == sidecar.HarnessEventMessageUpdate {
+			continue
+		}
+		fmt.Fprintf(&lines, "%4d %s", index, event.Type)
+		for _, name := range []string{"toolCallId", "toolName", "isError", "stopReason", "wait", "parked", "question", "answer", "job", "message"} {
+			if value := event.Field(name); len(value) != 0 {
+				fmt.Fprintf(&lines, " %s=%.300s", name, value)
+			}
+		}
+		lines.WriteByte('\n')
+	}
+	return lines.String()
+}
+
+// Where the first event of eventType stands from from on, for callId where it names one, or -1.
+func userParIndex(events []*sidecar.HarnessEvent, from int, eventType sidecar.HarnessEventType, callId string) int {
+	for index := from; index < len(events); index++ {
+		if events[index].Type != eventType {
+			continue
+		}
+		var id string
+		if callId == "" || events[index].Decode("toolCallId", &id) && id == callId {
+			return index
+		}
+	}
+	return -1
+}
+
+// Where the response that made callId ended, or -1.
+func userParResponseEnd(events []*sidecar.HarnessEvent, from int, callId string) int {
+	for index := from; index < len(events); index++ {
+		if events[index].Type != sidecar.HarnessEventMessageEnd {
+			continue
+		}
+		message := events[index].Message()
+		if message != nil && message.Role() == sidecar.HarnessPiRoleAssistant &&
+			slices.ContainsFunc(message.ToolCalls(), func(call *sidecar.HarnessPiToolCall) bool { return call.Id == callId }) {
+			return index
+		}
+	}
+	return -1
+}
+
+// One call as the app showed it.
+type userParCall struct {
+	start  int
+	end    int
+	text   string
+	failed bool
+}
+
+// The one start and end the app showed for callId from from on.
+func userParCallOf(t testing.TB, events []*sidecar.HarnessEvent, from int, callId string) userParCall {
+	t.Helper()
+	start := userParIndex(events, from, sidecar.HarnessEventToolExecutionStart, callId)
+	end := userParIndex(events, from, sidecar.HarnessEventToolExecutionEnd, callId)
+	if start < 0 || end < start || 0 <= userParIndex(events, start+1, sidecar.HarnessEventToolExecutionStart, callId) ||
+		0 <= userParIndex(events, end+1, sidecar.HarnessEventToolExecutionEnd, callId) {
+		t.Fatalf("the app did not show one start and one end of %s\n%s", callId, userParShown(events))
+	}
+	call := userParCall{start: start, end: end}
+	var result struct {
+		Content []*sidecar.HarnessPiBlock `json:"content"`
+	}
+	if !events[end].Decode("isError", &call.failed) || !events[end].Decode("result", &result) || len(result.Content) != 1 ||
+		result.Content[0] == nil || result.Content[0].Type() != sidecar.HarnessPiBlockText {
+		t.Fatalf("the app did not show the result of %s", callId)
+	}
+	call.text = result.Content[0].Text()
+	return call
+}
+
+// One wait of a run as the app showed it, its end nil while it is open.
+type userParWait struct {
+	start *sidecar.HarnessWaitRecord
+	end   *sidecar.HarnessWaitRecord
+}
+
+// Every wait the app showed from from on, in the order they began.
+func userParWaitsOf(events []*sidecar.HarnessEvent, from int) []*userParWait {
+	waits, byId := []*userParWait{}, map[uint64]*userParWait{}
+	for _, event := range events[from:] {
+		record := event.Wait()
+		switch {
+		case record == nil:
+		case record.Phase == sidecar.HarnessWaitPhaseStart:
+			wait := &userParWait{start: record}
+			waits, byId[record.Id] = append(waits, wait), wait
+		case byId[record.Id] != nil:
+			byId[record.Id].end = record
+		}
+	}
+	return waits
+}
+
+// The wait of callId for a key that onId holds, or nil.
+func userParWaitOn(events []*sidecar.HarnessEvent, from int, callId, onId string) *userParWait {
+	for _, wait := range userParWaitsOf(events, from) {
+		if wait.start.Cause == sidecar.HarnessWaitKey && wait.start.CallId == callId && strings.HasPrefix(wait.start.On, "call "+onId+" touching ") {
+			return wait
+		}
+	}
+	return nil
+}
+
+// The calls of one response start in call order, and each has one start and one end.
+func checkUserParOrder(t testing.TB, events []*sidecar.HarnessEvent, from int, callIds ...string) {
+	t.Helper()
+	previous := from - 1
+	for _, id := range callIds {
+		call := userParCallOf(t, events, from, id)
+		if call.start <= previous {
+			t.Fatalf("%s started out of call order\n%s", id, userParShown(events))
+		}
+		previous = call.start
+	}
+}
+
+// The tool results a request carries after its last assistant message, in the order the model reads them.
+func userParResults(t testing.TB, call *computetest.ScriptedCall, wantIds ...string) []*sidecar.InferMessage {
+	t.Helper()
+	if call.Err != nil || call.Request == nil {
+		t.Fatalf("the model did not complete a scripted request: %v", call.Err)
+	}
+	messages := call.Request.Messages
+	last := len(messages) - 1
+	for 0 <= last && messages[last].Role != sidecar.InferRoleAssistant {
+		last--
+	}
+	results, ids := []*sidecar.InferMessage{}, []string{}
+	for _, message := range messages[last+1:] {
+		if message.Role == sidecar.InferRoleTool {
+			results, ids = append(results, message), append(ids, message.ToolCallId)
+		}
+	}
+	if !slices.Equal(ids, wantIds) {
+		t.Fatalf("the next request carried the results of %v, want %v", ids, wantIds)
+	}
+	return results
+}
+
+// The witness opens the signed run once the machine's record is out, and rebuilds every request the model got.
+func (self *userParMachine) record(ctx context.Context, t testing.TB, runId sidecar.Id, model string) *sidecar.SessionRunView {
+	t.Helper()
+	userBot4Flush(ctx, t, self.writer)
+	wantCount := 0
+	for _, call := range self.desk.model.Calls() {
+		if call.Request.RunId != nil && *call.Request.RunId == runId {
+			wantCount++
+		}
+	}
+	view, rebuilt := userBot4Rebuild(ctx, t, self.desk.reader, self.desk.vaultId, runId, self.core.Identity().SidecarId, model, wantCount)
+	if len(rebuilt) != wantCount {
+		t.Fatalf("the second device rebuilt %d requests, want %d", len(rebuilt), wantCount)
+	}
+	return view
+}
+
+// A run's messages as the witness reads them from the signed record.
+type userParRecord struct {
+	// How often each call is asked, answered and received.
+	callCounts    map[string]int
+	answerCounts  map[string]int
+	receiptCounts map[string]int
+	// Each call's answer, and what came between turns, in order.
+	results map[string]string
+	told    []string
+}
+
+// Reads view's messages, with the tool receipts of its calls.
+func (self *userParDesk) recorded(ctx context.Context, t testing.TB, runId sidecar.Id, view *sidecar.SessionRunView) *userParRecord {
+	t.Helper()
+	record := &userParRecord{callCounts: map[string]int{}, answerCounts: map[string]int{}, receiptCounts: map[string]int{}, results: map[string]string{}}
+	for _, node := range view.Nodes {
+		if node.Body == nil || node.Body.GetType() != uint32(sidecar.SessionNodeMessage) {
+			continue
+		}
+		message := userBotFileSignedMessage(t, node)
+		switch message.Role() {
+		case sidecar.HarnessPiRoleAssistant:
+			for _, call := range message.ToolCalls() {
+				record.callCounts[call.Id]++
+			}
+		case sidecar.HarnessPiRoleToolResult:
+			record.answerCounts[message.ToolCallId()]++
+			record.results[message.ToolCallId()] = message.Text()
+		case sidecar.HarnessPiRoleUser:
+			record.told = append(record.told, message.Text())
+		}
+	}
+	if err := self.reader.Reader().Sync(ctx, self.vaultId); err != nil {
+		t.Fatal(err)
+	}
+	receipts, _ := self.reader.Reader().EntriesOfKinds(self.vaultId, 0, sidecar.RecordKindToolCall)
+	for id := range record.callCounts {
+		actionId, err := sidecar.RecordToolActionId(runId, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, receipt := range receipts {
+			if receipt.State == sidecar.RecordEntryLive && bytes.Equal(receipt.Header.Header.GetActionId(), actionId[:]) {
+				record.receiptCounts[id]++
+			}
+		}
+	}
+	return record
+}
+
+// Each of callIds is one call, with one answer and one receipt.
+func (self *userParRecord) checkCalls(t testing.TB, callIds ...string) {
+	t.Helper()
+	for _, id := range callIds {
+		if self.callCounts[id] != 1 || self.answerCounts[id] != 1 || self.receiptCounts[id] != 1 {
+			t.Fatalf("the record holds %s as %d calls with %d answers and %d receipts", id, self.callCounts[id], self.answerCounts[id], self.receiptCounts[id])
+		}
+	}
+}
+
+// Text in the pieces a stream brings it in, cut where the seed has it.
+func (self *userParDesk) pieces(text string) []string {
+	deltas := []string{}
+	for 0 < len(text) {
+		size := min(len(text), 128+self.random.IntN(512))
+		deltas, text = append(deltas, text[:size]), text[size:]
+	}
+	return deltas
+}
+
+// A stretch of the desk's script, by the place of its first turn.
+type userParScript struct {
+	desk  *userParDesk
+	first int
+}
+
+// Adds turns to the script, each with a local model's usage where it names none.
+func (self *userParDesk) script(t testing.TB, turns ...*computetest.ScriptedTurn) *userParScript {
+	t.Helper()
+	for index, turn := range turns {
+		if turn.Usage == nil {
+			turn.Usage = &sidecar.InferUsage{InputTokens: uint64(index + 31), OutputTokens: uint64(index + 11)}
+		}
+	}
+	script := &userParScript{desk: self, first: self.turnCount}
+	if err := self.model.Script(turns...); err != nil {
+		t.Fatal(err)
+	}
+	self.turnCount += len(turns)
+	return script
+}
+
+// The one request the stretch's index-th turn answered.
+func (self *userParScript) request(t testing.TB, index int) *computetest.ScriptedCall {
+	t.Helper()
+	calls := slices.DeleteFunc(self.desk.model.Calls(), func(call *computetest.ScriptedCall) bool { return call.Turn != self.first+index })
+	if len(calls) != 1 {
+		t.Fatalf("turn %d answered %d requests", index+1, len(calls))
+	}
+	return calls[0]
+}
+
+// A turn that answers the person's prompt with calls.
+func (self *userParAgent) prompted(prompt string, calls ...*computetest.ScriptedToolCall) *computetest.ScriptedTurn {
+	return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: self.model, UserText: prompt}, ToolCalls: calls}
+}
+
+// turn as the answer to the results that end with callId's.
+func (self *userParAgent) after(callId string, turn *computetest.ScriptedTurn) *computetest.ScriptedTurn {
+	turn.Match = &computetest.ScriptedMatch{Model: self.model, ToolCallId: callId}
+	return turn
+}
+
+// turn as the answer to a message between turns that carries text.
+func (self *userParAgent) told(text string, turn *computetest.ScriptedTurn) *computetest.ScriptedTurn {
+	turn.Match = &computetest.ScriptedMatch{Model: self.model, UserText: text}
+	return turn
+}
+
+// turn as the answer to whichever request comes next.
+func (self *userParAgent) next(turn *computetest.ScriptedTurn) *computetest.ScriptedTurn {
+	turn.Match = &computetest.ScriptedMatch{Model: self.model}
+	return turn
+}
+
+// Waits until the model got the request the stalled turn answers.
+func (self *userParAgent) awaitStall(ctx context.Context, t testing.TB, stall *computetest.ScriptedStall) {
+	t.Helper()
+	select {
+	case <-stall.Reached():
+	case <-ctx.Done():
+		t.Fatalf("wait for the next request to reach the model: %v\n%s", ctx.Err(), userParShown(self.feed.shown()))
+	}
+}
+
+// Waits until what the app lists of the run satisfies done.
+func (self *userParAgent) awaitActivity(ctx context.Context, t testing.TB, what string, done func(run *sidecar.HarnessRunActivity) bool) {
+	t.Helper()
+	awaitPassiveVaultT3(t, ctx, what, func(context.Context) (bool, error) {
+		listed, err := self.machine.view.Agents()
+		if err != nil {
+			return false, err
+		}
+		var rows []struct {
+			Agent       string                      `json:"agent"`
+			RunActivity *sidecar.HarnessRunActivity `json:"run_activity"`
+		}
+		if err := json.Unmarshal([]byte(listed), &rows); err != nil {
+			return false, err
+		}
+		for _, row := range rows {
+			if row.Agent == self.id {
+				return row.RunActivity != nil && done(row.RunActivity), nil
+			}
+		}
+		return false, fmt.Errorf("the app does not list %s", self.Name())
+	})
+}
+
+// The messages between turns a request carries that hold text, oldest first.
+func userParHeard(call *computetest.ScriptedCall, text string) []string {
+	heard := []string{}
+	for _, message := range call.Request.Messages {
+		if message.Role == sidecar.InferRoleUser && strings.Contains(message.Text(), text) {
+			heard = append(heard, message.Text())
+		}
+	}
+	return heard
+}
