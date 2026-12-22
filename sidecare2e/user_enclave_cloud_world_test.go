@@ -99,6 +99,8 @@ type userEnc5Sam struct {
 	gcp     *sidecartest.FakeGcp
 	aws     *sidecartest.FakeAws
 	clock   *userEnc5Clock
+	// the network is a Community one whose content is still in the hosted store (AddNetworkBeforeMove)
+	before bool
 	// the scheduled run, whose chaos adds an outage; nil for none
 	stock *userParStock
 
@@ -119,7 +121,7 @@ type userEnc5Adjust func(name string, settings *sidecar.SidecarSettings)
 func newUserEnc5Sam(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, name string, before bool, adjust userEnc5Adjust) *userEnc5Sam {
 	t.Helper()
 	sam := &userEnc5Sam{
-		world: world, space: space, clock: &userEnc5Clock{}, creates: map[string]*userEnc5Create{},
+		world: world, space: space, clock: &userEnc5Clock{}, before: before, creates: map[string]*userEnc5Create{},
 		gcp: sidecartest.NewFakeGcp(&sidecartest.FakeGcpArgs{
 			Project: userEnc5Project, ProjectNumber: userEnc5ProjectNumber, OauthClientId: userEnc5OauthClient, Clock: sidecar.RealClock{},
 		}),
@@ -821,10 +823,21 @@ func (self *userEnc5Sam) boot(ctx context.Context, t testing.TB, cloud string, s
 		t.Fatal(err)
 	}
 	t.Cleanup(device.Close)
+	if self.before {
+		// a VM joins the store that a plan names, as the network's first device did (AddNetworkBeforeMove)
+		if err := worldNameHostedStore(ctx, self.network.NetworkId, true); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := device.EnrollOnline(ctx, credential); err != nil {
 		t.Fatalf("the VM's enrollment with its invite: %v", err)
 	}
 	userEnc5Follow(ctx, t, device)
+	if self.before {
+		if err := worldNameHostedStore(ctx, self.network.NetworkId, false); err != nil {
+			t.Fatal(err)
+		}
+	}
 	identity := device.Sidecar().Identity()
 	safety, err := device.Sidecar().SafetyNumber()
 	if identity == nil || err != nil || safety == "" {
