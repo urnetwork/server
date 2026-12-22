@@ -547,16 +547,21 @@ func checkUserReviewDelivery(t testing.TB, call *computetest.ScriptedCall, relea
 	}
 }
 
-// What the attempt after a failed review starts from: the task, the evidence
-// and the reviewer's reasons as marked data, and none of the first attempt.
-func checkUserReviewRetry(t testing.TB, first, retry *computetest.ScriptedCall, release *userReviewRelease) {
-	t.Helper()
-	var task string
-	for _, message := range first.Request.Messages {
+// The last message a call's request has from its user.
+func userReviewAsked(call *computetest.ScriptedCall) string {
+	asked := ""
+	for _, message := range call.Request.Messages {
 		if message.Role == sidecar.InferRoleUser {
-			task = message.Text()
+			asked = message.Text()
 		}
 	}
+	return asked
+}
+
+// What the attempt after a failed review starts from: the task, the evidence
+// and the reviewer's reasons as marked data, and none of the first attempt.
+func checkUserReviewRetry(t testing.TB, task string, retry *computetest.ScriptedCall, release *userReviewRelease) {
+	t.Helper()
 	var text strings.Builder
 	for _, message := range retry.Request.Messages {
 		if message.Role == sidecar.InferRoleAssistant || message.Role == sidecar.InferRoleTool {
@@ -746,12 +751,13 @@ func (self *userReviewDesk) judge(ctx context.Context, t testing.TB, release *us
 					}
 				}
 				if 1 < len(release.attempts) {
-					// only a run's first request is sure to end with its task: the clock may add a line to a later one
-					first := calls[0]
-					if delivery.schedule == (sidecar.Id{}) {
-						first = self.model.Calls()[start-1]
+					// A schedule's first request ends with what it was asked. One that keeps a clock of its own ends with
+					// the clock's line, so its task is the one it was launched with.
+					asked := irevProgramTask
+					if delivery.schedule != (sidecar.Id{}) {
+						asked = userReviewAsked(calls[0])
 					}
-					checkUserReviewRetry(t, first, calls[3], release)
+					checkUserReviewRetry(t, asked, calls[3], release)
 				}
 				checkUserReviewRunMeter(t, delivery.meter, len(release.attempts))
 				if !release.passes() {

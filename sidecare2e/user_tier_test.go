@@ -1220,7 +1220,7 @@ func TestE2eUserTier19Team(t *testing.T) {
 			t.Fatalf("acme's store, suspended %s, is due for deletion %v: %+v with the reserve %+v", suspendedAt, deleteTime, spent, spent.StorageReserve)
 		}
 		ana.checkReadOnly(ctx, repoId, library[0])
-		if early := tierDeliverWarnings(ctx, t, mailbox, 30); len(early) != 0 {
+		if early := tierDeliverWarnings(ctx, t, mailbox, 30, *deleteTime); len(early) != 0 {
 			t.Fatalf("the suspension itself warned %v of a deletion", early)
 		}
 
@@ -1237,7 +1237,7 @@ func TestE2eUserTier19Team(t *testing.T) {
 				break
 			}
 			left := (int64(deleteTime.Sub(now)) + int64(24*time.Hour) - 1) / int64(24*time.Hour)
-			if recipients := tierDeliverWarnings(ctx, t, mailbox, left); len(recipients) != 0 {
+			if recipients := tierDeliverWarnings(ctx, t, mailbox, left, *deleteTime); len(recipients) != 0 {
 				if !slices.Equal(recipients, billing) {
 					t.Fatalf("the warning %d days ahead went to %v, want %v", left, recipients, billing)
 				}

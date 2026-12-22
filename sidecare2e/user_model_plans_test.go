@@ -277,6 +277,7 @@ func TestE2eUserModel7Enclave(t *testing.T) {
 // app does. Then the signed policy turns the plan off, and no device calls the company until it is on again.
 func TestE2eUserModel7LostRenewal(t *testing.T) {
 	requireUserSdkFixture(t)
+	qualification := readUserPlanQualification(t, "MODEL-7", 1, "default")
 	executable := buildUserGatewayUr(t)
 	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -344,6 +345,7 @@ func TestE2eUserModel7LostRenewal(t *testing.T) {
 			}
 		}
 		answerAll("after the new sign-in")
+		qualification.at(t, ctx, plans, 0, laptop)
 
 		// The policy turns the plan off. Its models leave the list and nothing reaches the company.
 		requests := len(chat.Requests()) + len(issuer.Requests())
@@ -374,6 +376,7 @@ func TestE2eUserModel7LostRenewal(t *testing.T) {
 		}
 		runUserPlanAgent(t, ctx, app, phone, chat, userPlanChatGptModel)
 		plans.checkTokens(t, userPlanRecord(t, ctx, phone, dana.vault))
+		qualification.complete()
 	})
 }
 
@@ -381,6 +384,7 @@ func TestE2eUserModel7LostRenewal(t *testing.T) {
 // more, and the company hears nothing.
 func TestE2eUserModel7Leave(t *testing.T) {
 	requireUserSdkFixture(t)
+	qualification := readUserPlanQualification(t, "MODEL-7", 1, "default")
 	executable := buildUserGatewayUr(t)
 	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -405,6 +409,7 @@ func TestE2eUserModel7Leave(t *testing.T) {
 			t.Fatalf("the company's logins: %+v", grants)
 		}
 		shared := userPlanLogin(t, ctx, cleo.devices[1], sidecar.PlanIdChatGpt)
+		qualification.at(t, ctx, plans, 0, cleo.devices[0])
 
 		// No app or command starts a member's own Leave yet, so the device's core runs the act its screen will.
 		leave, err := dana.devices[0].Sidecar().ConnectionLeave()
@@ -448,6 +453,9 @@ func TestE2eUserModel7Leave(t *testing.T) {
 		if grants[1].Ended || len(issuer.Requests())+len(chat.Requests()) != requests {
 			t.Fatalf("Cleo's removal told the company something: %+v, %d requests", grants[1], len(issuer.Requests())+len(chat.Requests())-requests)
 		}
+		plans.checkUnnamed(t)
+		plans.checkTokens(t)
+		qualification.complete()
 	})
 }
 

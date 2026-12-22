@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
@@ -238,6 +239,16 @@ func runUserPar11Laptop(t *testing.T) {
 	defer app.Close()
 	startCtx, stop := context.WithTimeout(ctx, 60*time.Second)
 	defer stop()
+	defer func() {
+		if startCtx.Err() == nil || !t.Failed() {
+			return
+		}
+		// the case shows this process's output beside its own failure
+		if core := app.Core(); core != nil && core.ConfigFollower() != nil {
+			t.Logf("the laptop's signed policy is at %+v", core.ConfigFollower().Status())
+		}
+		pprof.Lookup("goroutine").WriteTo(os.Stderr, 1)
+	}()
 	userBot4AwaitReopened(startCtx, t, app, input.LaptopId)
 	core := app.Core()
 	if err := core.SetInferLocalEngine(model); err != nil {

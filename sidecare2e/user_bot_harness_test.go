@@ -259,7 +259,7 @@ func (self userBotHarnessScenario) install(ctx context.Context, t testing.TB, ha
 	if err := os.WriteFile(configPath, []byte(personal), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	harness.cli.confirm(t, ctx, "write these changes", "install-harness", self.harness, "--agent=dana-retry-codex")
+	harness.cli.confirm(t, ctx, "write these changes", "install", self.harness, "--agent=dana-retry-codex")
 	config, err := os.ReadFile(configPath)
 	if err != nil || !bytes.HasPrefix(config, []byte(personal)) ||
 		!bytes.Contains(config, []byte("[mcp_servers.ur]\n")) ||
