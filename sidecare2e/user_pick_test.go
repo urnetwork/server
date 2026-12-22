@@ -1,7 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// PICK-1 to PICK-5: the model picker as a person's app and terminal show it, on devices that differ in what they fit, and
-// the runs that take what the person picked there. The world is user_pick_fixture_test.go's.
+// PICK-1 to PICK-10: the model picker as a person's app and terminal show it, on devices that differ in what they fit, and
+// the runs that take what the person picked there. The world is user_pick_fixture_test.go's, and the bench whose counts
+// replace a projection user_pick_bench_test.go's.
 package sidecare2e
 
 import (
@@ -12,9 +13,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench"
 )
 
 const (
@@ -786,6 +789,1037 @@ func TestE2eUserPick5(t *testing.T) {
 		qualification.at(t, ctx, world.userPlanWorld, 1, phone.device)
 
 		world.checkCalls(t, ctx, closing, laptop.device, cleo.vault, userPickLuna+" plan")
+		unspent()
+		world.checkUnnamed(t)
+		world.checkTokens(t)
+		closing.finish(ctx, t)
+		qualification.complete()
+	})
+}
+
+const (
+	userPickTeamFloor  = "Your team allows models in a TEE or on your device"
+	userPickTeeOnly    = "TEE only is on"
+	userPickSignInGrok = "Sign in to Grok to use it"
+	// what the terminal asks before it saves a choice of models
+	userPickSetPrompt = "set the models key?"
+)
+
+// Holds a picker to a privacy floor on every type: only the device's models and verified hardware are listed and
+// recommended, what the floor takes out is greyed with reason under Show all, and no pair shows better privacy than its
+// weaker member.
+func (self *userPickSeat) checkFloor(t testing.TB, rule sidecar.ComputeModelRule, reason string) {
+	t.Helper()
+	groups := []string{userPickOnDevice, userPickInTee, userPickPlans, userPickSeen}
+	for _, task := range sidecar.PickerTasks() {
+		where := self.name + "'s " + task.Label()
+		view, all := self.picker(t, task, false), self.picker(t, task, true)
+		for _, row := range view.Rows {
+			if row.Group != userPickOnDevice && row.Group != userPickInTee {
+				t.Errorf("%s lists %s under %s", where, row.Id, row.Group)
+			}
+		}
+		for _, id := range view.Recommendations {
+			row := view.Entry(id)
+			for _, member := range []*sidecar.InferModelsEntry{row.Worker, row.Mentor} {
+				if member != nil && (member.RefusedBy != "" || member.Unavailable != "" || member.Kind != sidecar.InferCatalogKindLocal && member.Kind != sidecar.InferCatalogKindTee) {
+					t.Errorf("%s recommends %s, whose %s is refused: %q", where, id, member.Name, member.Unavailable)
+				}
+			}
+		}
+		greyed := 0
+		for _, row := range all.Rows {
+			if row.Mentor != nil {
+				worker, mentor := all.Entry(row.Worker.Name), all.Entry(row.Mentor.Name)
+				if worker == nil || mentor == nil {
+					t.Errorf("%s lists %s and not its members", where, row.Id)
+				} else if weaker := max(slices.Index(groups, worker.Group), slices.Index(groups, mentor.Group)); slices.Index(groups, row.Group) != weaker {
+					t.Errorf("%s has %s under %s, and its members under %s and %s", where, row.Id, row.Group, worker.Group, mentor.Group)
+				}
+			}
+			if row.Group != userPickPlans && row.Group != userPickSeen {
+				continue
+			}
+			greyed++
+			refused := row.Worker
+			if refused.RefusedBy == "" && row.Mentor != nil {
+				refused = row.Mentor
+			}
+			// a device that can't hold the pair's own model says that first
+			if fits := row.Worker.RefusedBy != "" || row.Worker.Unavailable == ""; view.Entry(row.Id) != nil || refused.RefusedBy != rule || fits && row.Disabled != reason {
+				t.Errorf("%s has %s under Show all as %q, refused by %q, want %q by %q", where, row.Id, row.Disabled, refused.RefusedBy, reason, rule)
+			}
+		}
+		if greyed == 0 {
+			t.Errorf("%s greys nothing under Show all", where)
+		}
+	}
+}
+
+// Asks the device's router for each of ids, which it must refuse by rule.
+func (self *userPickSeat) checkRefused(t testing.TB, ctx context.Context, rule sidecar.ComputeModelRule, ids ...string) {
+	t.Helper()
+	for _, id := range ids {
+		_, err := self.device.ask(ctx, id, "Is anyone there?")
+		var refused *sidecar.InferError
+		if !errors.As(err, &refused) || refused.Reason != string(rule) {
+			t.Errorf("%s's router answers %s with %v, want it refused by %s", self.name, id, err, rule)
+		}
+	}
+}
+
+// Has every model the device's picker recommends, on any type, answer a call: none is one the router would refuse.
+func (self *userPickSeat) askRecommended(t testing.TB, ctx context.Context) {
+	t.Helper()
+	asked := map[string]bool{}
+	for _, task := range sidecar.PickerTasks() {
+		view := self.picker(t, task, false)
+		for _, id := range view.Recommendations {
+			for _, member := range []*sidecar.InferModelsEntry{view.Entry(id).Worker, view.Entry(id).Mentor} {
+				if member == nil || asked[member.Name] {
+					continue
+				}
+				asked[member.Name] = true
+				if member.Kind == sidecar.InferCatalogKindLocal {
+					self.answerLocal(t, member.Name, "Here.")
+				} else {
+					self.world.answer(t, member.Name, "Here.")
+				}
+				if text, err := self.device.ask(ctx, member.Name, "Is anyone there?"); err != nil || text != "Here." {
+					t.Errorf("%s recommends %s, which answers %q: %v", self.name, member.Name, text, err)
+				}
+			}
+		}
+	}
+	if len(asked) == 0 {
+		t.Errorf("%s recommends nothing", self.name)
+	}
+}
+
+// Waits until the device's app has done to its settings what another device of the person's saved.
+func (self *userPickSeat) awaitSettings(t testing.TB, ctx context.Context, what string, holds func(settings *sidecar.InferModelsSettings) bool) {
+	t.Helper()
+	awaitUserHelp(t, ctx, self.name+"'s settings with "+what, func() bool {
+		return holds(readUserBotAgentsJson[sidecar.InferModelsSettings](t, func() (string, error) { return self.app.Models().Settings() }))
+	})
+}
+
+// The answered calls in the person's record, as this device reads them: each model and its route.
+func (self *userPickSeat) answeredCalls(t testing.TB, ctx context.Context, vault sidecar.Id) []string {
+	t.Helper()
+	calls := []string{}
+	for _, call := range self.device.modelCalls(t, ctx, vault) {
+		if 0 < call.GetOutputTokens() {
+			calls = append(calls, call.GetModel()+" "+call.GetRoute())
+		}
+	}
+	return calls
+}
+
+// Dana lets no model see her work but in verified hardware, and Ana's team lets none of its members choose one that
+// does. Both narrow what the picker lists and what it recommends alike.
+func TestE2eUserPick6(t *testing.T) {
+	const (
+		mentored  = userPickQwen + userPickMentor + userPickSol
+		inTee     = userPickQwen + userPickMentor + userPickQwenBig
+		disclosed = "ChatGPT receives the synthetic task, answer and evidence."
+	)
+	qualification := readUserPlanQualification(t, "PICK-6", 2, "hosted")
+	closing := newCaseClose(t, "PICK-6", nil)
+	closing.leaveOut(userPickUnspent, sidecartest.CaseCheckMoney)
+	closing.leaveOut(userPickRecorded, sidecartest.CaseCheckRecord)
+	runUserPick(t, closing, func(ctx context.Context, t testing.TB, world *userPickWorld) {
+		acme := world.newTeam(t, ctx, "acme")
+		saveUserModelPolicy(t, ctx, acme, acme.Owner.Devices()[0], sidecar.ComputeLabelAp, userTeeProvider, sidecar.PlanIdChatGpt)
+		bo := world.enroll(t, ctx, acme, "bo-floor", 2, nil)
+		dana := world.enrollAlone(t, ctx, "dana-floor", 2, nil)
+		desktop := world.seat(t, ctx, closing, "dana's desktop", dana.devices[0], userPickDesktop)
+		phone := world.seat(t, ctx, closing, "dana's phone", dana.devices[1], userPickPhone)
+		unspent := world.watchBalance(t, ctx, desktop.device)
+		if err := desktop.connectChatGpt(t, ctx); err != nil {
+			t.Fatalf("sign in to ChatGPT on the desktop: %v", err)
+		}
+		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, desktop.device, phone.device)
+		hidden := []string{userPickLuna, userPickSol, userPickAstra, userPickEngy}
+		for _, seat := range []*userPickSeat{desktop, phone} {
+			seat.awaitRows(t, ctx, append([]string{userPickQwen, userPickQwenBig}, hidden...)...)
+			if view := seat.picker(t, sidecar.PickerFiles, false); view.Entry(mentored) == nil || view.Entry(inTee) == nil || view.Entry(mentored).Group != userPickPlans ||
+				view.Entry(inTee).Group != userPickInTee {
+				t.Errorf("%s lists %v on Files and data", seat.name, userPickIds(view.Rows))
+			}
+		}
+		qualification.at(t, ctx, world.userPlanWorld, 0, desktop.device)
+
+		// Step 1: TEE only, turned on at the desktop's terminal, holds on both devices.
+		cli := desktop.terminal(t, ctx)
+		cli.confirm(t, ctx, userPickSetPrompt, "models", "set", "--tee-only=on")
+		for _, seat := range []*userPickSeat{desktop, phone} {
+			seat.awaitSettings(t, ctx, "TEE only on", func(settings *sidecar.InferModelsSettings) bool { return settings.TeeOnly })
+			seat.checkFloor(t, sidecar.ComputeModelRuleTeeOnly, userPickTeeOnly)
+			if view := seat.picker(t, sidecar.PickerFiles, false); view.Entry(mentored) != nil || view.Entry(inTee) == nil || view.Entry(inTee).Group != userPickInTee {
+				t.Errorf("under TEE only %s lists %v on Files and data", seat.name, userPickIds(view.Rows))
+			}
+			seat.checkRefused(t, ctx, sidecar.ComputeModelRuleTeeOnly, hidden...)
+			seat.askRecommended(t, ctx)
+		}
+
+		// Step 2: what each device then leads with. Neither says "Most private" of the row that already is Best.
+		files := phone.picker(t, sidecar.PickerFiles, false)
+		checkUserPickCards(t, "the phone's Files and data", files, userPickCard{id: userPickQwen, tag: "20×" + userPickProjected, why: userPickBestWhy})
+		if row := files.Rows[0]; row.Id != userPickGemmaE2b || row.Group != userPickOnDevice || row.Price != userPickLocalPrice || row.Tag.Display != "" || row.Tag.Status != userPickNoTag {
+			t.Errorf("the phone's own model shows %+v", row)
+		}
+		phone.show(t, "Files and data under TEE only", files)
+		closing.Screens().Says(phone.name, "Files and data under TEE only", userPickLocalPrice, userPickNoTag, "20×"+userPickProjected)
+		files = desktop.picker(t, sidecar.PickerFiles, false)
+		checkUserPickCards(t, "the desktop's Files and data", files,
+			userPickCard{id: userPickGemma26b, tag: "35×" + userPickProjected, why: userPickBestWhy + " · Local · free"})
+		if row := files.Entry(userPickGemma26b); row == nil || row.Price != userPickLocalPrice || !row.Own {
+			t.Errorf("the desktop's own model shows %+v", row)
+		}
+		if err := phone.pick(sidecar.PickerFiles, phone.picker(t, sidecar.PickerFiles, false).Entry(userPickQwen)); err != nil {
+			t.Fatalf("pick %s on the phone: %v", userPickQwen, err)
+		}
+		world.answer(t, userPickQwen, "Forty-two boxes.")
+		phone.exchange(t, ctx, phone.agent(t, ctx, "phone-files", sidecar.PickerFiles, ""), userPickQuestion, "How many boxes does the cellar note name?", "Forty-two boxes.")
+		phone.flush(t, ctx)
+
+		// Step 3: TEE only off, and the pair whose mentor is OpenAI's. Its row names what OpenAI sees, and nothing is saved
+		// before Dana has read OpenAI's line and said yes, once.
+		if err := desktop.app.Models().SetSettings(`{"tee_only":false}`); err != nil {
+			t.Fatalf("turn TEE only off: %v", err)
+		}
+		row := desktop.picker(t, sidecar.PickerFiles, false).Entry(mentored)
+		if row == nil || !row.Acknowledge || !strings.Contains(row.Privacy, "OpenAI sees what it reviews") || row.Mentor.DisclosureId != sidecar.PlanDisclosureId(sidecar.PlanIdChatGpt) ||
+			!strings.Contains(row.Mentor.DisclosureLine, disclosed) {
+			t.Fatalf("the pair to pick: %+v", row)
+		}
+		unchanged := func(when string) {
+			t.Helper()
+			if picks := desktop.picks(t); len(picks) != 1 || picks[string(sidecar.PickerFiles)] != userPickQwen {
+				t.Errorf("%s the picks are %v", when, picks)
+			}
+		}
+		if err := desktop.app.Models().SetPick(string(sidecar.PickerFiles), mentored, false); err == nil || !strings.Contains(err.Error(), "review the mentor's disclosure") {
+			t.Errorf("the app set a mentor nobody was shown: %v", err)
+		}
+		unchanged("with the disclosure unread")
+		pick := []string{"models", "set", "--task=" + string(sidecar.PickerFiles), "--pick=" + mentored}
+		asked, _ := cli.planConverse(t, ctx, []userPlanStep{{prompt: userPickSetPrompt, answer: "n"}}, pick...)
+		if strings.Count(asked, userPickSetPrompt) != 1 || !strings.Contains(asked, "OpenAI sees what it reviews") || !strings.Contains(strings.Join(strings.Fields(asked), " "), disclosed) {
+			t.Errorf("the terminal asks:\n%s", asked)
+		}
+		closing.Screens().Showed(desktop.name, "ur models set", asked)
+		closing.Screens().Says(desktop.name, "ur models set", "OpenAI sees what it reviews")
+		unchanged("after Dana's no")
+		cli.confirm(t, ctx, userPickSetPrompt, pick...)
+		for _, seat := range []*userPickSeat{desktop, phone} {
+			seat.awaitSettings(t, ctx, "the pair", func(settings *sidecar.InferModelsSettings) bool {
+				return !settings.TeeOnly && settings.Picks[string(sidecar.PickerFiles)] == mentored
+			})
+		}
+		qualification.at(t, ctx, world.userPlanWorld, 1, desktop.device)
+
+		// Step 4: in acme no member's device lists a plan or a seller that sees the work.
+		members := []*userPickSeat{
+			world.seat(t, ctx, closing, "bo's phone", bo.devices[0], userPickPhone),
+			world.seat(t, ctx, closing, "bo's laptop", bo.devices[1], userPickLaptop),
+		}
+		for _, seat := range members {
+			seat.awaitRows(t, ctx, userPickQwen, userPickQwenBig)
+			seat.checkFloor(t, sidecar.ComputeModelRuleFloor, userPickTeamFloor)
+			seat.checkRefused(t, ctx, sidecar.ComputeModelRuleFloor, hidden...)
+			seat.askRecommended(t, ctx)
+		}
+		all := members[0].picker(t, sidecar.PickerFiles, true)
+		members[0].show(t, "Files and data under Show all", all)
+		closing.Screens().Says(members[0].name, "Files and data under Show all", userPickTeamFloor)
+
+		// Also: no TEE provider is past its gate, so the members keep their own models and read why there is no other.
+		policy := *world.policy.Policy
+		policy.Version++
+		providers := []*sidecar.ComputePolicyProvider{}
+		for _, provider := range policy.Providers {
+			gated := *provider
+			gated.Models = []*sidecar.ComputePolicyModel{}
+			providers = append(providers, &gated)
+		}
+		policy.Providers = providers
+		publishUserPlanPolicy(t, world.directComputeWorld, &policy)
+		for index, seat := range members {
+			if err := seat.device.policy.Fetcher.Fetch(ctx); err != nil {
+				t.Fatalf("%s verifies the policy: %v", seat.name, err)
+			}
+			awaitUserHelp(t, ctx, seat.name+"'s picker without a TEE model", func() bool {
+				return seat.picker(t, sidecar.PickerFiles, false).Entry(userPickQwen) == nil
+			})
+			view := seat.picker(t, sidecar.PickerFiles, false)
+			if own := userPickGroup(view, userPickOnDevice); len(own) == 0 || len(own) != len(view.Rows) || view.RemoteUnavailable == "" {
+				t.Errorf("%s lists %v and says %q", seat.name, userPickIds(view.Rows), view.RemoteUnavailable)
+			}
+			if index == 0 {
+				listed := seat.terminal(t, ctx).planRun(t, ctx, "models", "--task="+string(sidecar.PickerFiles))
+				if !strings.Contains(listed, "no remote model: "+view.RemoteUnavailable) {
+					t.Errorf("ur models does not say why there is no remote model:\n%s", listed)
+				}
+				closing.Screens().Showed(seat.name, "ur models", listed)
+				closing.Screens().Says(seat.name, "ur models", "no remote model: ", userPickLocalPrice)
+			}
+		}
+
+		world.checkCalls(t, ctx, closing, desktop.device, dana.vault, userPickQwen+" tee")
+		unspent()
+		world.checkUnnamed(t)
+		world.checkTokens(t)
+		closing.finish(ctx, t)
+		qualification.complete()
+	})
+}
+
+// Keeps a program of the person's on this desktop, without a schedule, and opens the desktop's app over its daemon.
+func (self *userPickSeat) keepProgram(t testing.TB, ctx context.Context, cli *userGatewayCli, name string, task sidecar.PickerTask, model string) *userPickProgram {
+	t.Helper()
+	store, err := self.device.Sidecar().ProgramStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	program := &userPickProgram{id: sidecar.NewId(), name: name, app: openUserCache9App(t, cli)}
+	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Source: sidecar.RecordSourceApprover, Confirmed: true, Program: &sidecar.Program{
+		Id: program.id, Kind: sidecar.ProgramKindPrompt, Name: name, Description: "Runs the night's tests", Entry: name, Trusted: true,
+		Agents: []sidecar.ProgramAgent{{Role: "Tester", Spec: sidecar.HarnessAgentSpec{
+			Name: name, Profile: sidecar.HarnessProfileLocal, Model: model, Task: string(task), Instructions: "Say which of last night's tests failed.",
+			// turns off the independent review every program starts with (§49.10), which IREV's cases read
+			Tools: []string{"read"}, Reviewer: &sidecar.HarnessReviewer{Model: "auto"}, Hedge: sidecar.HarnessHedgeOff,
+		}}},
+	}}); err != nil {
+		t.Fatalf("keep %s: %v", name, err)
+	}
+	self.flush(t, ctx)
+	return program
+}
+
+// Opens ur harness on a terminal where no run can start before a model is picked, checks that it says so and lists
+// each of texts, and leaves it with Escape, which starts nothing.
+func (self *userPickSeat) declinePick(t testing.TB, ctx context.Context, cli *userGatewayCli, texts []string, args ...string) {
+	t.Helper()
+	terminal := openTmplTerminal(ctx, t, cli.command(ctx, cli.executable, append([]string{"harness"}, args...)...))
+	shown := terminal.awaits(t, "the picker before the run", append([]string{sidecar.ErrInferPickRequired.Error()}, texts...)...)
+	self.closing.Screens().Showed(self.name, "ur harness before a pick", shown)
+	self.closing.Screens().Says(self.name, "ur harness before a pick", sidecar.ErrInferPickRequired.Error())
+	terminal.keys(t, userParKeyEscape)
+	terminal.end(t)
+}
+
+// The device's open agents.
+func (self *userPickSeat) agents(t testing.TB) []string {
+	t.Helper()
+	harness, err := self.device.Sidecar().Harness()
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{}
+	for _, agent := range harness.Agents() {
+		names = append(names, agent.Name())
+	}
+	return names
+}
+
+// What a person picks for a type holds on every device of theirs, a program keeps its own, and a run with neither takes
+// the free model the device fits or asks. Nothing but the person writes a pick.
+func TestE2eUserPick7(t *testing.T) {
+	const (
+		nightly = "nightly-tests"
+		backed  = userPickQwen + userPickFallback + userPickGrokBig
+		hard    = string(sidecar.PickerHardBug)
+	)
+	tiny := userPickPhone
+	tiny.MemoryByteCount = 4 * userPickGib
+	qualification := readUserPlanQualification(t, "PICK-7", 2, "hosted")
+	closing := newCaseClose(t, "PICK-7", nil)
+	closing.leaveOut(userPickUnspent, sidecartest.CaseCheckMoney)
+	closing.leaveOut(userPickRecorded, sidecartest.CaseCheckRecord)
+	runUserPick(t, closing, func(ctx context.Context, t testing.TB, world *userPickWorld) {
+		dana := world.enrollAlone(t, ctx, "dana-sticky", 2, nil)
+		desktop := world.seat(t, ctx, closing, "dana's desktop", dana.devices[0], userPickDesktop)
+		phone := world.seat(t, ctx, closing, "dana's phone", dana.devices[1], userPickPhone)
+		unspent := world.watchBalance(t, ctx, desktop.device)
+		if err := desktop.connectGrok(t, ctx); err != nil {
+			t.Fatalf("sign in to Grok on the desktop: %v", err)
+		}
+		awaitUserPlan(t, ctx, sidecar.PlanIdGrok, sidecar.ConnectionStateActive, desktop.device, phone.device)
+		for _, seat := range []*userPickSeat{desktop, phone} {
+			seat.awaitRows(t, ctx, userPickQwen, userPickQwenBig, userPickGrok, userPickGrokBig)
+		}
+		qualification.at(t, ctx, world.userPlanWorld, 0, desktop.device)
+
+		// Holds: what a type recommends is no run's model before Dana picks it.
+		if view := phone.picker(t, sidecar.PickerHardBug, false); view.Pick != "" || len(view.Recommendations) == 0 || view.Entry(view.Recommendations[0]).Local {
+			t.Errorf("before a pick the phone's Hard bugs has %q picked and recommends %v", view.Pick, view.Recommendations)
+		}
+		phone.answerLocal(t, userPickGemmaE2b, "The lock is taken twice.")
+		phone.exchange(t, ctx, phone.agent(t, ctx, "phone-unpicked", sidecar.PickerHardBug, ""), "the bug Dana describes", "Why does the cellar door jam?", "The lock is taken twice.")
+		phone.checkRunning(t, "phone-unpicked", sidecar.PickerHardBug, userPickGemmaE2b)
+
+		// Step 1: a pick on the desktop is the phone's too.
+		row := desktop.picker(t, sidecar.PickerHardBug, false).Entry(backed)
+		if row == nil || row.Name != userPickQwen+" with "+userPickGrokBig+" as backup" {
+			t.Fatalf("the pair to pick for Hard bugs: %+v", row)
+		}
+		if err := desktop.pick(sidecar.PickerHardBug, row); err != nil {
+			t.Fatalf("pick %s: %v", backed, err)
+		}
+		picked := func(settings *sidecar.InferModelsSettings) bool {
+			return maps.Equal(settings.Picks, map[string]string{hard: backed})
+		}
+		phone.awaitSettings(t, ctx, "the desktop's pick", picked)
+		for _, task := range sidecar.PickerTasks() {
+			want := map[sidecar.PickerTask]string{sidecar.PickerHardBug: backed}[task]
+			if view := phone.picker(t, task, false); view.Pick != want || want != "" && view.Entry(want) == nil {
+				t.Errorf("the phone's %s has %q picked, want %q", task.Label(), view.Pick, want)
+			}
+		}
+		world.answer(t, userPickQwen, "Release it first.")
+		phone.exchange(t, ctx, phone.agent(t, ctx, "phone-bug", sidecar.PickerHardBug, ""), "the bug Dana describes again", "And the fix?", "Release it first.")
+		phone.checkRunning(t, "phone-bug", sidecar.PickerHardBug, userPickQwen)
+		phone.flush(t, ctx)
+
+		// Step 2: the program's own model, set in its settings, is what its runs take.
+		desktop.workspace(t)
+		cli := desktop.consoleTerminal(t, ctx)
+		program := desktop.keepProgram(t, ctx, cli, nightly, sidecar.PickerHardBug, userPickQwen)
+		before := program.page(t).Pick
+		if before == nil || before.Id != userPickQwen {
+			t.Fatalf("the settings of %s show %+v", nightly, before)
+		}
+		if err := program.app.Programs().SetPick(program.id.String(), before.Version.String(), hard, userPickQwenBig, true); err != nil {
+			t.Fatalf("set the model of %s: %v", nightly, err)
+		}
+		if after := program.page(t).Pick; after == nil || after.Id != userPickQwenBig || after.Task != hard {
+			t.Errorf("the settings of %s show %+v", nightly, after)
+		}
+		held := world.answerHeld(t, userPickQwenBig, "No test failed.")
+		defer held.Release()
+		if _, err := program.app.Programs().Run(program.id.String(), "{}"); err != nil {
+			t.Fatalf("run %s: %v", nightly, err)
+		}
+		select {
+		case <-held.Reached():
+		case <-ctx.Done():
+			t.Fatalf("%s made no call: %v", nightly, ctx.Err())
+		}
+		desktop.checkRunning(t, nightly, sidecar.PickerHardBug, userPickQwenBig)
+		held.Release()
+		userRecoveryWait(ctx, t, "the end of "+nightly, func() (bool, error) {
+			runs := program.page(t).Runs
+			return len(runs) == 1 && !runs[0].Running, errors.New("the run goes on")
+		})
+		if picks := desktop.picks(t); !maps.Equal(picks, map[string]string{hard: backed}) {
+			t.Errorf("the program's model changed Dana's picks to %v", picks)
+		}
+		desktop.flush(t, ctx)
+		plans := len(world.companies.chat.Requests()) + userPlanGrokRequests(world.userPlanWorld)
+
+		// Step 3: Sam has picked nothing. His phone's own model answers, and a phone that fits none asks first.
+		sam := world.enrollAlone(t, ctx, "sam-first", 2, nil)
+		first := world.seat(t, ctx, closing, "sam's phone", sam.devices[0], userPickPhone)
+		small := world.seat(t, ctx, closing, "sam's small phone", sam.devices[1], tiny)
+		first.awaitRows(t, ctx, userPickGemmaE2b, userPickQwen)
+		first.answerLocal(t, userPickGemmaE2b, "Hello, Sam.")
+		remote := len(world.chutes.Calls())
+		chat := first.agent(t, ctx, "first-chat", "", "")
+		if warnings := first.exchange(t, ctx, chat, "Sam's first words", "Hello.", "Hello, Sam."); len(warnings) != 0 {
+			t.Errorf("Sam's first chat warned %q", warnings)
+		}
+		first.checkRunning(t, "first-chat", sidecar.PickerChat, userPickGemmaE2b)
+		first.flush(t, ctx)
+		small.awaitRows(t, ctx, userPickQwen, userPickQwenBig)
+		if _, err := small.newAgent(t, ctx, "small-chat", "", ""); !errors.Is(err, sidecar.ErrInferPickRequired) {
+			t.Errorf("a phone that fits no model opened a chat: %v", err)
+		}
+		small.declinePick(t, ctx, small.consoleTerminal(t, ctx), []string{userPickQwen})
+		if open := small.agents(t); len(open) != 0 {
+			t.Errorf("before a pick the small phone runs %v", open)
+		}
+		if calls := len(world.chutes.Calls()); calls != remote {
+			t.Errorf("Sam's phones called Chutes %d times before a pick", calls-remote)
+		}
+		if err := small.pick(sidecar.PickerChat, small.picker(t, "", false).Entry(userPickQwen)); err != nil {
+			t.Fatalf("pick %s on the small phone: %v", userPickQwen, err)
+		}
+		world.answer(t, userPickQwen, "Hello again.")
+		small.exchange(t, ctx, small.agent(t, ctx, "small-chat", "", ""), "Sam's words on the small phone", "Hello.", "Hello again.")
+		small.checkRunning(t, "small-chat", sidecar.PickerChat, userPickQwen)
+		small.flush(t, ctx)
+		if calls, want := first.answeredCalls(t, ctx, sam.vault), []string{userPickGemmaE2b + " local", userPickQwen + " tee"}; !slices.Equal(calls, want) {
+			t.Errorf("Sam's record holds %v, want %v", calls, want)
+		}
+
+		// Holds: no process of a harness, no command without the person's terminal and no tool writes a pick.
+		chosen := []string{"models", "set", "--task=" + string(sidecar.PickerChat), "--pick=" + userPickQwenBig}
+		if output, err := runUserCliWithoutTty(cli.command(ctx, cli.executable, chosen...)); err == nil || !strings.Contains(string(output), "needs a terminal") {
+			t.Errorf("without a terminal ur %v answered %v:\n%s", chosen, err, output)
+		}
+		desktop.checkHarnessCannotPick(t, ctx, cli, chosen)
+		if picks := desktop.picks(t); !maps.Equal(picks, map[string]string{hard: backed}) {
+			t.Errorf("Dana's picks became %v", picks)
+		}
+
+		// Step 4: Dana signs out of Grok, whose model backs her pick up. The next run asks before it calls anything.
+		if err := desktop.app.Plans().Disconnect(sidecar.PlanIdGrok); err != nil {
+			t.Fatalf("sign out of Grok: %v", err)
+		}
+		calls := len(world.chutes.Calls())
+		for _, seat := range []*userPickSeat{desktop, phone} {
+			awaitUserHelp(t, ctx, seat.name+"'s picker without Grok", func() bool {
+				row := seat.picker(t, sidecar.PickerHardBug, false).Entry(backed)
+				return row != nil && row.Disabled == userPickSignInGrok && row.Connect == sidecar.PlanIdGrok
+			})
+			if _, err := seat.newAgent(t, ctx, "after-grok", sidecar.PickerHardBug, ""); !errors.Is(err, sidecar.ErrInferPickRequired) {
+				t.Errorf("%s ran Hard bugs without what Dana picked: %v", seat.name, err)
+			}
+		}
+		desktop.show(t, "Hard bugs without Grok", desktop.picker(t, sidecar.PickerHardBug, false))
+		closing.Screens().Says(desktop.name, "Hard bugs without Grok", userPickSignInGrok, userPickLocalPrice, "per token · $0.03 in / $1.25 out per M")
+		desktop.declinePick(t, ctx, cli, []string{userPickSignInGrok, userPickLocalPrice, "per token · $0.03 in / $1.25 out per M"}, "--task="+hard)
+		if after := len(world.chutes.Calls()); after != calls {
+			t.Errorf("Hard bugs made %d calls while Dana's pick was out of reach", after-calls)
+		}
+		if asked := len(world.companies.chat.Requests()) + userPlanGrokRequests(world.userPlanWorld); asked != plans {
+			t.Errorf("the plans took %d requests of runs on other models", asked-plans)
+		}
+		qualification.at(t, ctx, world.userPlanWorld, 1, desktop.device)
+
+		// Also: Settings › Models lists the picks, and one yes puts each type's Best in their place.
+		reviewed := map[string]string{}
+		for _, task := range sidecar.PickerTasks() {
+			reviewed[string(task)] = ""
+			if view := desktop.picker(t, task, false); len(view.Recommendations) != 0 {
+				reviewed[string(task)] = view.Recommendations[0]
+			}
+		}
+		encoded, err := json.Marshal(reviewed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := desktop.app.Models().ResetPicks(string(encoded), false); !errors.Is(err, sidecar.ErrHarnessPersonOnly) {
+			t.Errorf("the picks were reset without a yes: %v", err)
+		}
+		if picks := desktop.picks(t); !maps.Equal(picks, map[string]string{hard: backed}) {
+			t.Errorf("before Dana's yes the picks are %v", picks)
+		}
+		if err := desktop.app.Models().ResetPicks(string(encoded), true); err != nil {
+			t.Fatalf("reset the picks: %v", err)
+		}
+		maps.DeleteFunc(reviewed, func(_ string, id string) bool { return id == "" })
+		if reviewed[hard] != userPickQwen || len(reviewed) != len(sidecar.PickerTasks()) {
+			t.Errorf("Best for each type is %v", reviewed)
+		}
+		for _, seat := range []*userPickSeat{desktop, phone} {
+			seat.awaitSettings(t, ctx, "each type's Best", func(settings *sidecar.InferModelsSettings) bool { return maps.Equal(settings.Picks, reviewed) })
+		}
+
+		world.checkCalls(t, ctx, closing, phone.device, dana.vault, userPickGemmaE2b+" local", userPickQwen+" tee", userPickQwenBig+" tee")
+		unspent()
+		world.checkUnnamed(t)
+		world.checkTokens(t)
+		closing.finish(ctx, t)
+		qualification.complete()
+	})
+}
+
+// Runs the command in a shell that is a run's harness, on a terminal somebody would answer at, which must refuse it
+// without a question. No tool ur offers a harness changes a pick either.
+func (self *userPickSeat) checkHarnessCannotPick(t testing.TB, ctx context.Context, cli *userGatewayCli, args []string) {
+	t.Helper()
+	runs, err := self.device.Sidecar().Runs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shell := cli.command(ctx, "/bin/sh", "-c", `echo ready; read go; "$0" "$@"; echo "ur ended $?"`)
+	shell.Args = append(append(shell.Args, cli.executable), args...)
+	runId := newUserSafeRun(ctx, t, runs)
+	shown, err := userHumanTerminalWith(t, shell, func() {
+		process, err := sidecar.SystemProcessTable().Process(shell.Process.Pid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := runs.SetProcess(ctx, runId, process.Identity); err != nil {
+			t.Fatal(err)
+		}
+	}, userHumanPrompt{prompt: "ready", answer: "go"})
+	if err != nil || !strings.Contains(shown, "ur ended ") || strings.Contains(shown, "ur ended 0") || strings.Contains(shown, userPickSetPrompt) {
+		t.Errorf("under a harness ur %v: %v\n%s", args, err, shown)
+	}
+	session, _, _, closeMcp := userCalendarMcp(ctx, t, self.device.T3Device)
+	defer closeMcp()
+	tools, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tools.Tools) == 0 {
+		t.Error("the server offers no tool at all")
+	}
+	for _, tool := range tools.Tools {
+		if strings.Contains(tool.Name, "pick") || strings.Contains(tool.Name, "models_set") {
+			t.Errorf("a harness is offered %s: %s", tool.Name, tool.Description)
+		}
+	}
+}
+
+// Waits until the device shows want as the tag of a combination on task, and answers its row.
+func (self *userPickSeat) awaitTag(t testing.TB, ctx context.Context, task sidecar.PickerTask, id, want string) *sidecar.InferPickerRow {
+	t.Helper()
+	userRecoveryWait(ctx, t, self.name+"'s "+want+" on "+id, func() (bool, error) {
+		row := self.picker(t, task, false).Entry(id)
+		if row == nil {
+			return false, errors.New("the picker lacks the row")
+		}
+		return row.Tag.Display == want, errors.New("the row shows " + row.Tag.Display)
+	})
+	return self.picker(t, task, false).Entry(id)
+}
+
+// Holds every row of a type but the measured ones to the release's own projections.
+func (self *userPickSeat) checkProjected(t testing.TB, task sidecar.PickerTask, measured ...string) {
+	t.Helper()
+	view := self.picker(t, task, false)
+	view.Rows = slices.DeleteFunc(view.Rows, func(row *sidecar.InferPickerRow) bool { return slices.Contains(measured, row.Id) })
+	view.Recommendations = slices.DeleteFunc(view.Recommendations, func(id string) bool { return slices.Contains(measured, id) })
+	checkUserPickRows(t, self.name+"'s "+task.Label(), view)
+}
+
+// The bench measures a setup on private tasks, and what it counted replaces the release's projection on every device, on
+// the types it measured alone.
+func TestE2eUserPick8(t *testing.T) {
+	const (
+		day, nextDay = "2026-12-20", "2026-12-21"
+		measured     = "Measured Dec 20 · 8 tasks, 3 rounds each"
+		again        = "Measured Dec 21 · 8 tasks, 3 rounds each"
+	)
+	qualification := readUserPlanQualification(t, "PICK-8", 2, "default")
+	// Chutes' model after the change, as the next release names it.
+	changed := userPickRelease()
+	for index := range changed.Models {
+		if changed.Models[index].Id == userPickQwen {
+			changed.Models[index].Quantization = "int4"
+		}
+	}
+	var published, remeasured *harnessbench.TagPublication
+	var tagged *sidecar.PickerComparison
+	// Steps 1 and 2: 24 runs of each cell, each checked against its record as it is kept (checkCell).
+	runUserPickBench(t, "tags-2026-12", func(t testing.TB, ctx context.Context, bench *userPickBench) {
+		files := userPickArm{task: sidecar.PickerFiles, combination: userPickQwen, quantization: "fp8", date: day, passes: 20,
+			spent: userPickBenchSpent(1), takes: 435_900 * time.Millisecond}
+		bench.measure(ctx, userPickArm{task: sidecar.PickerFiles, combination: userPickBaseline, date: day, passes: 22, spent: userPickBenchSpent(1), takes: 4 * time.Minute})
+		bench.measure(ctx, files)
+		// Holds: a type whose baseline has no measurement yet
+		bench.measure(ctx, userPickArm{task: sidecar.PickerOps, combination: userPickQwen, quantization: "fp8", date: day, passes: 16,
+			spent: userPickBenchSpent(1), takes: 4 * time.Minute})
+		published = bench.publication(t)
+		tagged = bench.compared(t, published, sidecar.PickerFiles, userPickQwen)
+		bench.release = changed
+		bench.resume(t)
+		files.quantization, files.date, files.passes, files.takes = "int4", nextDay, 21, 454_600*time.Millisecond
+		bench.measure(ctx, files)
+		remeasured = bench.publication(t)
+	})
+	closing := newCaseClose(t, "PICK-8", nil)
+	closing.leaveOut(userPickUnspent, sidecartest.CaseCheckMoney)
+	closing.leaveOut(userPickRecorded, sidecartest.CaseCheckRecord)
+	runUserPick(t, closing, func(ctx context.Context, t testing.TB, world *userPickWorld) {
+		dana := world.enrollAlone(t, ctx, "dana-measured", 2, nil)
+		desktop := world.seat(t, ctx, closing, "dana's desktop", dana.devices[0], userPickDesktop)
+		phone := world.seat(t, ctx, closing, "dana's phone", dana.devices[1], userPickPhone)
+		seats := []*userPickSeat{desktop, phone}
+		unspent := world.watchBalance(t, ctx, desktop.device)
+		for _, seat := range seats {
+			seat.awaitRows(t, ctx, userPickQwen, userPickQwenBig)
+			for _, task := range sidecar.PickerTasks() {
+				seat.checkProjected(t, task)
+			}
+		}
+		qualification.at(t, ctx, world.userPlanWorld, 0, desktop.device)
+
+		// Step 3: the next policy brings the counts, and each device works out the same tag from them.
+		world.publishTags(t, ctx, published.Results, desktop.device, phone.device)
+		for _, seat := range seats {
+			row := seat.awaitTag(t, ctx, sidecar.PickerFiles, userPickQwen, "17×")
+			if row.Tag != tagged.Current || row.Tag.Projected || row.Tag.Stale || row.Tag.Evidence != measured || row.Tag.Measured != day {
+				t.Errorf("%s shows %+v, and the bench published %+v", seat.name, row.Tag, tagged.Current)
+			}
+			listing := readUserBotAgentsJson[sidecar.InferModelsListing](t, func() (string, error) { return seat.app.Models().Catalog() })
+			if !slices.ContainsFunc(listing.Entries, func(entry *sidecar.InferModelsEntry) bool { return entry.Name == userPickQwen && entry.Signed }) {
+				t.Errorf("%s's catalog lacks the measured model", seat.name)
+			}
+		}
+		if tagged.Projection.Display != "20×"+userPickProjected {
+			t.Errorf("the bench published the projection %+v beside its measurement", tagged.Projection)
+		}
+		cli := desktop.terminal(t, ctx)
+		listed := cli.planRun(t, ctx, "models", "--task="+string(sidecar.PickerFiles))
+		shown := false
+		for line := range strings.SplitSeq(listed, "\n") {
+			if strings.Contains(line, userPickQwen+" ·") && strings.Contains(line, "17×") {
+				shown = true
+				if strings.Contains(line, "projected") {
+					t.Errorf("ur models calls a measured tag projected: %q", line)
+				}
+			}
+		}
+		detail := cli.planRun(t, ctx, "models", "show", userPickQwen, "--task="+string(sidecar.PickerFiles))
+		if !shown || !strings.Contains(detail, measured) || strings.Contains(detail, "Projected · ") {
+			t.Errorf("ur models shows the measured tag as:\n%s\n%s", listed, detail)
+		}
+		closing.Screens().Showed(desktop.name, "ur models", listed+detail)
+		closing.Screens().Says(desktop.name, "ur models", "17×", measured)
+
+		// Step 4 and Holds: every other row keeps its projection, on Operations too, whose baseline nobody has measured.
+		for _, seat := range seats {
+			for _, task := range sidecar.PickerTasks() {
+				if task == sidecar.PickerFiles {
+					seat.checkProjected(t, task, userPickQwen)
+				} else {
+					seat.checkProjected(t, task)
+				}
+			}
+		}
+
+		// The measured row is one Dana can pick and run as any other.
+		if err := phone.pick(sidecar.PickerFiles, phone.picker(t, sidecar.PickerFiles, false).Entry(userPickQwen)); err != nil {
+			t.Fatalf("pick the measured model: %v", err)
+		}
+		world.answer(t, userPickQwen, "Forty-two boxes.")
+		phone.exchange(t, ctx, phone.agent(t, ctx, "phone-files", sidecar.PickerFiles, ""), userPickQuestion, "How many boxes does the cellar note name?", "Forty-two boxes.")
+		qualification.at(t, ctx, world.userPlanWorld, 1, desktop.device)
+
+		// Also: Chutes serves the model another way. What was measured stays, and says since when it doubts it, until the
+		// bench has measured the model as it is now.
+		sidecar.UseInferReleaseProjectionsForTest(t, changed)
+		for _, seat := range seats {
+			userRecoveryWait(ctx, t, seat.name+"'s mark on what was measured", func() (bool, error) {
+				return seat.picker(t, sidecar.PickerFiles, false).Entry(userPickQwen).Tag.Stale, errors.New("no mark yet")
+			})
+			if tag := seat.picker(t, sidecar.PickerFiles, false).Entry(userPickQwen).Tag; tag.Display != "17×" || tag.Projected ||
+				tag.Evidence != measured+" · measured before Chutes changed this model's serving; measuring again" {
+				t.Errorf("%s shows the changed model as %+v", seat.name, tag)
+			}
+		}
+		world.publishTags(t, ctx, remeasured.Results, desktop.device, phone.device)
+		for _, seat := range seats {
+			if tag := seat.awaitTag(t, ctx, sidecar.PickerFiles, userPickQwen, "18×").Tag; tag.Stale || tag.Evidence != again {
+				t.Errorf("%s shows the model measured again as %+v", seat.name, tag)
+			}
+		}
+
+		world.checkCalls(t, ctx, closing, desktop.device, dana.vault, userPickQwen+" tee")
+		unspent()
+		world.checkUnnamed(t)
+		world.checkTokens(t)
+		closing.finish(ctx, t)
+		qualification.complete()
+	})
+}
+
+// A measurement below its projection is shown as it came out, below 1× and below the gate too, and no later release
+// brings the projection back.
+func TestE2eUserPick9(t *testing.T) {
+	const (
+		day  = "2026-12-20"
+		weak = "Not recommended for quick fixes"
+	)
+	qualification := readUserPlanQualification(t, "PICK-9", 2, "default")
+	next := userPickRelease()
+	for index := range next.Projections {
+		projection := &next.Projections[index]
+		if projection.Task == sidecar.PickerFiles && projection.Combination == userPickGemma26b {
+			// less electricity for the same work: 38× in place of 35×
+			for _, band := range []*sidecar.PickerEstimate{&projection.Low, &projection.Central, &projection.High} {
+				band.Counts.Worker.ActiveMs = band.Counts.Worker.ActiveMs * 355 / 385
+				band.Counts.Useful.ActiveMs = min(band.Counts.Useful.ActiveMs, band.Counts.Worker.ActiveMs)
+			}
+		}
+	}
+	type cell struct {
+		task       sidecar.PickerTask
+		id         string
+		projection string
+		current    string
+	}
+	cells := []cell{
+		{task: sidecar.PickerFiles, id: userPickGemma26b, projection: "35×" + userPickProjected, current: "12×"},
+		{task: sidecar.PickerFiles, id: userPickQwenBig, projection: "8.5×" + userPickProjected, current: "13×"},
+		{task: sidecar.PickerHardBug, id: userPickQwen, projection: "4.0×" + userPickProjected, current: "0.80×"},
+		{task: sidecar.PickerQuickFix, id: userPickLuna, projection: "34×" + userPickProjected, current: ""},
+	}
+	var published, later *harnessbench.TagPublication
+	compared := map[cell]*sidecar.PickerComparison{}
+	runUserPickBench(t, "tags-2026-12", func(t testing.TB, ctx context.Context, bench *userPickBench) {
+		for _, arm := range []userPickArm{
+			{task: sidecar.PickerFiles, combination: userPickBaseline, passes: 22, spent: userPickBenchSpent(1), takes: 4 * time.Minute},
+			{task: sidecar.PickerFiles, combination: userPickGemma26b, passes: 17, spent: userPickBenchSpent(1), takes: 869_900 * time.Millisecond},
+			{task: sidecar.PickerFiles, combination: userPickQwenBig, passes: 22, spent: userPickBenchSpent(1), takes: 135_800 * time.Millisecond},
+			{task: sidecar.PickerHardBug, combination: userPickBaseline, passes: 17, spent: userPickBenchSpent(1), takes: 4 * time.Minute},
+			{task: sidecar.PickerHardBug, combination: userPickQwen, passes: 11, spent: userPickBenchSpent(5), takes: 16 * time.Minute},
+			{task: sidecar.PickerQuickFix, combination: userPickBaseline, passes: 23, spent: userPickBenchSpent(1), takes: 4 * time.Minute},
+			{task: sidecar.PickerQuickFix, combination: userPickLuna, passes: 10, spent: userPickBenchSpent(3), takes: 552_700 * time.Millisecond},
+		} {
+			arm.date = day
+			bench.measure(ctx, arm)
+		}
+		published = bench.publication(t)
+		for _, each := range cells {
+			compared[each] = bench.compared(t, published, each.task, each.id)
+		}
+		bench.release = next
+		later = bench.publication(t)
+		if row := bench.compared(t, later, sidecar.PickerFiles, userPickGemma26b); row.Projection.Display != "38×"+userPickProjected || row.Current.Display != "12×" {
+			t.Errorf("the next release projects %q and has %q measured", row.Projection.Display, row.Current.Display)
+		}
+	})
+	closing := newCaseClose(t, "PICK-9", nil)
+	closing.leaveOut(userPickUnspent, sidecartest.CaseCheckMoney)
+	closing.leaveOut(userPickRecorded, sidecartest.CaseCheckRecord)
+	runUserPick(t, closing, func(ctx context.Context, t testing.TB, world *userPickWorld) {
+		dana := world.enrollAlone(t, ctx, "dana-worse", 2, nil)
+		desktop := world.seat(t, ctx, closing, "dana's desktop", dana.devices[0], userPickDesktop)
+		phone := world.seat(t, ctx, closing, "dana's phone", dana.devices[1], userPickPhone)
+		unspent := world.watchBalance(t, ctx, desktop.device)
+		if err := desktop.connectChatGpt(t, ctx); err != nil {
+			t.Fatalf("sign in to ChatGPT on the desktop: %v", err)
+		}
+		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, desktop.device, phone.device)
+		for _, seat := range []*userPickSeat{desktop, phone} {
+			seat.awaitRows(t, ctx, userPickQwen, userPickQwenBig, userPickLuna, userPickSol)
+		}
+		qualification.at(t, ctx, world.userPlanWorld, 0, desktop.device)
+		pair := userPickGemma26b + userPickMentor + userPickLuna
+		card := func(tag, rank string) userPickCard {
+			return userPickCard{id: userPickGemma26b, tag: tag, why: "Most private · Local · free · stays on this device · " + rank + " for Files and data · Best 36×" + userPickProjected}
+		}
+		best := userPickCard{id: pair, tag: "36×" + userPickProjected, why: userPickBestWhy}
+		checkUserPickCards(t, "Files and data before the bench", desktop.picker(t, sidecar.PickerFiles, false), best, card("35×"+userPickProjected, "2nd"))
+
+		// Holds: every measurement the bench published is on each device, as it came out and never rounded up, and the
+		// published report has the projection it replaced beside it.
+		world.publishTags(t, ctx, published.Results, desktop.device, phone.device)
+		desktop.awaitTag(t, ctx, sidecar.PickerFiles, userPickGemma26b, "12×")
+		phone.awaitTag(t, ctx, sidecar.PickerFiles, userPickQwenBig, "13×")
+		for _, each := range cells {
+			report := compared[each]
+			if report.Projection.Display != each.projection || report.Current.Display != each.current || report.Current.Measured != day {
+				t.Errorf("the report has %s on %s as %+v", each.id, each.task, report)
+			}
+			for _, seat := range []*userPickSeat{desktop, phone} {
+				if seat == phone && each.id == userPickGemma26b {
+					// her phone can't fit it
+					continue
+				}
+				row := seat.picker(t, each.task, false).Entry(each.id)
+				if row == nil || row.Tag != report.Current || row.Tag.Projected {
+					t.Errorf("%s has %s on %s as %+v, and the bench published %+v", seat.name, each.id, each.task, row, report.Current)
+				} else if each.current != "" && userPickShown(row.Tag.Ratio) != each.current {
+					t.Errorf("%s shows %s of %f", seat.name, row.Tag.Display, row.Tag.Ratio)
+				}
+			}
+		}
+
+		// Step 1: Gemma 4 26B falls behind the fifteen rows above 12×, and is still what keeps the work at home. Also:
+		// Qwen3.5 397B, measured above its projection, is one of them.
+		files := desktop.picker(t, sidecar.PickerFiles, false)
+		checkUserPickCards(t, "Files and data after the bench", files, best, card("12×", "16th"))
+		if row := files.Entry(userPickGemma26b); row == nil || row.Price != userPickLocalPrice || row.Tag.Projected {
+			t.Errorf("the desktop's own model shows %+v", row)
+		}
+		desktop.show(t, "Files and data", files)
+		closing.Screens().Says(desktop.name, "Files and data", userPickLocalPrice, "12×", "13×", "36×"+userPickProjected)
+
+		// Step 2: Qwen3.8 27B does less on Hard bugs than the baseline alone. It says so, and nothing recommends it.
+		for _, seat := range []*userPickSeat{desktop, phone} {
+			view := seat.picker(t, sidecar.PickerHardBug, false)
+			checkUserPickCards(t, seat.name+"'s Hard bugs", view,
+				userPickCard{id: userPickQwenBig, tag: "2.6×" + userPickProjected, why: userPickBestWhy},
+				userPickCard{id: userPickSol, tag: "2.2×" + userPickProjected, why: "On your plans · On your ChatGPT plan"})
+			if row := view.Entry(userPickQwen); row == nil || row.Tag.Display != "0.80×" || row.Why != "" || row.Disabled != "" {
+				t.Errorf("%s's Hard bugs has Qwen3.8 27B as %+v", seat.name, row)
+			}
+		}
+
+		// Step 3: GPT-6 Luna finishes too few quick fixes for a number, and its detail keeps what was measured.
+		for _, seat := range []*userPickSeat{desktop, phone} {
+			view := seat.picker(t, sidecar.PickerQuickFix, false)
+			if row := view.Entry(userPickLuna); row == nil || row.Tag.Display != "" || row.Tag.Status != weak || row.Rank != 0 || row.Why != "" || slices.Contains(view.Recommendations, userPickLuna) {
+				t.Errorf("%s's Quick fixes has GPT-6 Luna as %+v", seat.name, row)
+			}
+		}
+		cli := desktop.terminal(t, ctx)
+		detail := cli.planRun(t, ctx, "models", "show", userPickLuna, "--task="+string(sidecar.PickerQuickFix))
+		closing.Screens().Showed(desktop.name, "Luna's detail", detail)
+		closing.Screens().Says(desktop.name, "Luna's detail", weak, "Measured 2.1× · finishes 42% against 96% · Dec 20 · 8 tasks, 3 rounds each")
+		listed := cli.planRun(t, ctx, "models", "--task="+string(sidecar.PickerHardBug))
+		closing.Screens().Showed(desktop.name, "ur models", listed)
+		closing.Screens().Says(desktop.name, "ur models", "0.80×")
+		qualification.at(t, ctx, world.userPlanWorld, 1, desktop.device)
+
+		// Step 4: the next release projects more of Gemma 4 26B, and the row keeps what was measured.
+		sidecar.UseInferReleaseProjectionsForTest(t, next)
+		world.publishTags(t, ctx, later.Results, desktop.device, phone.device)
+		files = desktop.picker(t, sidecar.PickerFiles, false)
+		checkUserPickCards(t, "Files and data under the next release", files, best, card("12×", "16th"))
+		if tag := files.Entry(userPickGemma26b).Tag; tag.Projected || tag.Stale || tag.Measured != day {
+			t.Errorf("under the next release the row shows %+v", tag)
+		}
+
+		// The measured row runs as before.
+		if err := desktop.pick(sidecar.PickerFiles, files.Entry(userPickGemma26b)); err != nil {
+			t.Fatalf("pick the measured model: %v", err)
+		}
+		desktop.answerLocal(t, userPickGemma26b, "Forty-two boxes.")
+		desktop.exchange(t, ctx, desktop.agent(t, ctx, "desk-files", sidecar.PickerFiles, ""), userPickQuestion, "How many boxes does the cellar note name?", "Forty-two boxes.")
+		desktop.flush(t, ctx)
+		world.checkCalls(t, ctx, closing, phone.device, dana.vault, userPickGemma26b+" local")
+		unspent()
+		world.checkUnnamed(t)
+		world.checkTokens(t)
+		closing.finish(ctx, t)
+		qualification.complete()
+	})
+}
+
+// A tap on a tag says in one line what the multiple is made of, in the row's own numbers and the same words wherever it
+// is read.
+func TestE2eUserPick10(t *testing.T) {
+	const (
+		plan = " On your ChatGPT plan, no charge per task within its limits."
+		pair = userPickGemma26b + userPickMentor + userPickLuna
+	)
+	lines := []struct {
+		task     sidecar.PickerTask
+		id       string
+		tag      string
+		detail   string
+		evidence string
+	}{
+		{task: sidecar.PickerFiles, id: userPickQwen, tag: "20×" + userPickProjected,
+			detail: "Mostly price: about 1/17 the cost per finished task; finishes fewer, 83% against 91%, and takes about twice as long."},
+		{task: sidecar.PickerQuickFix, id: userPickLuna, tag: "34×" + userPickProjected, detail: "Mostly price: about 1/25 the cost per finished task, similar success." + plan},
+		{task: sidecar.PickerFiles, id: userPickGemma26b, tag: "35×" + userPickProjected,
+			detail: "Free: no charge, electricity only; finishes fewer, 72% against 91%, and takes about 4 times as long."},
+		{task: sidecar.PickerFiles, id: pair, tag: "36×" + userPickProjected, detail: "Mostly price: the worker local and free, about 1/158 the cost per finished task; " +
+			"finishes fewer, 72% against 91%, and takes about 4 times as long." + plan},
+		// Also: what was measured of GPT-6.2 Astra wastes less than the baseline does by more than its price
+		{task: sidecar.PickerResearch, id: userPickAstra, tag: "2.1×", detail: "More done for what it spends; finishes more, 83% against 71%." + plan,
+			evidence: "Measured Dec 20 · 8 tasks, 3 rounds each"},
+	}
+	qualification := readUserPlanQualification(t, "PICK-10", 2, "hosted")
+	var published *harnessbench.TagPublication
+	runUserPickBench(t, "tags-2026-12", func(t testing.TB, ctx context.Context, bench *userPickBench) {
+		bench.measure(ctx, userPickArm{task: sidecar.PickerResearch, combination: userPickBaseline, date: "2026-12-20", passes: 17,
+			spent: userPickBenchSpent(1), takes: 4 * time.Minute})
+		bench.measure(ctx, userPickArm{task: sidecar.PickerResearch, combination: userPickAstra, date: "2026-12-20", passes: 20,
+			spent: sidecar.PickerClasses{Fresh: 36_000, Read: 24_000, Output: 6_000}, takes: 4 * time.Minute})
+		published = bench.publication(t)
+	})
+	closing := newCaseClose(t, "PICK-10", nil)
+	closing.leaveOut(userPickUnspent, sidecartest.CaseCheckMoney)
+	closing.leaveOut(userPickRecorded, sidecartest.CaseCheckRecord)
+	runUserPick(t, closing, func(ctx context.Context, t testing.TB, world *userPickWorld) {
+		dana := world.enrollAlone(t, ctx, "dana-detail", 1, nil)
+		desktop := world.seat(t, ctx, closing, "dana's desktop", dana.devices[0], userPickDesktop)
+		unspent := world.watchBalance(t, ctx, desktop.device)
+		if err := desktop.connectChatGpt(t, ctx); err != nil {
+			t.Fatalf("sign in to ChatGPT on the desktop: %v", err)
+		}
+		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, desktop.device)
+		desktop.awaitRows(t, ctx, userPickGemma26b, userPickQwen, userPickLuna, userPickAstra)
+		world.publishTags(t, ctx, published.Results, desktop.device)
+		desktop.awaitTag(t, ctx, sidecar.PickerResearch, userPickAstra, lines[len(lines)-1].tag)
+		qualification.at(t, ctx, world.userPlanWorld, 0, desktop.device)
+
+		// Steps 1 to 3 and Also: the app's detail line, and the same words at her terminal in either language.
+		cli := desktop.consoleTerminal(t, ctx)
+		for _, line := range lines {
+			row := desktop.picker(t, line.task, false).Entry(line.id)
+			if row == nil || row.Tag.Display != line.tag || row.Tag.Detail != line.detail || row.Tag.Evidence != line.evidence {
+				t.Errorf("%s on %s shows %+v,\nwant %q\nand %q", line.id, line.task, row, line.detail, line.evidence)
+			}
+			for _, locale := range []string{"C.UTF-8", "de_DE.UTF-8"} {
+				command := cli.command(ctx, cli.executable, "models", "show", line.id, "--task="+string(line.task))
+				command.Env = append(slices.Clone(command.Env), "LANG="+locale, "LC_ALL="+locale)
+				shown, err := runUserCliWithoutTty(command)
+				if printed := strings.Split(string(shown), "\n"); err != nil || !slices.Contains(printed, line.detail) ||
+					line.evidence != "" && !slices.Contains(printed, line.evidence) {
+					t.Errorf("ur models show %s in %s: %v\n%s", line.id, locale, err, shown)
+				}
+				closing.Screens().Showed(desktop.name, "ur models show", string(shown))
+			}
+			closing.Screens().Says(desktop.name, "ur models show", line.detail)
+		}
+
+		// Holds: no row of any type says one of these words, or names a product but the plan it runs on.
+		words := []string{"better", "faster", "up to", "verified", "guaranteed"}
+		products := []string{"ChatGPT", "GPT", "Grok", "Opus", "Claude", "Gemma", "Qwen", "Luna", "Astra", "engy", "Chutes"}
+		own := map[string]string{sidecar.PlanIdChatGpt: plan, sidecar.PlanIdGrok: strings.Replace(plan, "ChatGPT", "Grok", 1)}
+		for _, task := range sidecar.PickerTasks() {
+			for _, row := range desktop.picker(t, task, true).Rows {
+				if (row.Tag.Display != "") != (row.Tag.Detail != "" && !strings.HasPrefix(row.Tag.Status, "Not recommended")) {
+					t.Errorf("%s on %s shows %q with the detail %q", row.Id, task, row.Tag.Display, row.Tag.Detail)
+				}
+				said := row.Tag.Detail
+				for _, member := range []*sidecar.InferModelsEntry{row.Worker, row.Mentor} {
+					if member != nil && own[member.Provider] != "" {
+						said = strings.TrimSuffix(said, own[member.Provider])
+					}
+				}
+				for _, word := range words {
+					if strings.Contains(strings.ToLower(said+row.Tag.Evidence), word) {
+						t.Errorf("%s on %s says %q: %s", row.Id, task, word, said)
+					}
+				}
+				for _, product := range products {
+					if strings.Contains(said, product) {
+						t.Errorf("%s on %s names %s: %s", row.Id, task, product, said)
+					}
+				}
+			}
+		}
+
+		// Step 4: the console says the highlighted row's line under the list as the highlight moves.
+		view := desktop.picker(t, sidecar.PickerFiles, false)
+		order := []*sidecar.InferPickerRow{}
+		for _, id := range view.Recommendations {
+			order = append(order, view.Entry(id))
+		}
+		order = append(order, view.Rows...)
+		last := slices.IndexFunc(order, func(row *sidecar.InferPickerRow) bool { return row.Id == userPickQwen })
+		if last < 0 {
+			t.Fatalf("Files and data lists %v", userPickIds(view.Rows))
+		}
+		window := openUserPar12Console(ctx, t, "desk-detail", cli.command(ctx, cli.executable, "harness", "--agent", "desk-detail", "--task="+string(sidecar.PickerFiles)))
+		window.open(ctx, t, "Model")
+		for index, row := range order[:last+1] {
+			if index != 0 {
+				window.press(t, userPar12Down)
+			}
+			foot := row.Tag.Detail
+			screen := window.await(ctx, t, "the detail of "+row.Id, func(screen *userPar12Screen) bool {
+				shown, highlighted := []string{}, false
+				for _, at := range slices.Sorted(maps.Keys(screen.rows)) {
+					highlighted = highlighted || strings.HasPrefix(screen.rows[at], "› ") && strings.Contains(screen.rows[at], row.Name)
+					shown = append(shown, strings.TrimSpace(screen.rows[at]))
+				}
+				return highlighted && strings.Contains(strings.Join(shown, " "), foot)
+			})
+			closing.Screens().Showed(desktop.name, "the console's picker", screen.String())
+		}
+		window.press(t, userPar12Escape)
+		window.await(ctx, t, "the prompt again", func(screen *userPar12Screen) bool { return screen.prompt() == "> " })
+		desktop.answerLocal(t, userPickGemma26b, "Forty-two boxes.")
+		desktop.typed(t, ctx, window, "How many boxes does the cellar note name?", "Forty-two boxes.")
+		window.leave(ctx, t)
+		desktop.flush(t, ctx)
+		qualification.at(t, ctx, world.userPlanWorld, 1, desktop.device)
+
+		world.checkCalls(t, ctx, closing, desktop.device, dana.vault, userPickGemma26b+" local")
 		unspent()
 		world.checkUnnamed(t)
 		world.checkTokens(t)

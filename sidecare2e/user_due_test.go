@@ -2859,6 +2859,7 @@ func TestE2eUserDue18(t *testing.T) {
 		desk := laptop.openDesk(ctx, t, "due18")
 		app := newDueHostView(t, "laptop", desk.app)
 		app.registerKey(t)
+		app.skipReview(t)
 		world.links.join(t, laptop.device.Sidecar())
 		world.links.join(t, build1.device.Sidecar())
 		app.manage(t, build1)
@@ -3328,6 +3329,7 @@ func TestE2eUserDue19(t *testing.T) {
 		}
 		app := newDueHostView(t, "build1", build1.openDesk(ctx, t, "due19").app)
 		app.registerKey(t)
+		app.skipReview(t)
 		app.openSessions(ctx, t, build2)
 		both := []*dueHostDevice{build1, build2}
 		load := func(host *dueHostDevice, load float64) {
@@ -3441,6 +3443,7 @@ func TestE2eUserDue20(t *testing.T) {
 		}
 		app := newDueHostView(t, "build1", build1.openDesk(ctx, t, "due20").app)
 		app.registerKey(t)
+		app.skipReview(t)
 
 		design := func() *dueCapacityPlan {
 			plan := &dueCapacityPlan{Goal: "A working crawl", Done: "Every shard is written", FirstPass: []string{"The crawl runs"}, Deadline: "100 minutes",

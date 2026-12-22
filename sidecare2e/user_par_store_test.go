@@ -352,6 +352,8 @@ type userPar11Laptop struct {
 	stalled   bool
 	ended     bool
 	events    []*sidecar.HarnessEvent
+	// when each event came
+	times []time.Time
 }
 
 // Starts the laptop and its desktop app over its daemon's socket.
@@ -407,6 +409,7 @@ func (self *userPar11Laptop) read(reader *os.File) {
 			self.ready, self.stalled = self.ready || line.Ready, self.stalled || line.Stalled
 			if line.Event != nil {
 				self.events = append(self.events, line.Event)
+				self.times = append(self.times, time.Now())
 			}
 		}
 		self.ended = err != nil
@@ -483,6 +486,33 @@ func (self *userPar11Laptop) finished(ctx context.Context, t testing.TB, agentId
 		})
 	})
 	return self.of(agentId)
+}
+
+// The agent's longest pause between two events, each of a second or more shown.
+func (self *userPar11Laptop) pace(t testing.TB, agentId string) (longest time.Duration) {
+	t.Helper()
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	pauses := []string{}
+	var first, last time.Time
+	var before sidecar.HarnessEventType
+	for i, event := range self.events {
+		if event.Agent != agentId {
+			continue
+		}
+		at := self.times[i]
+		if first.IsZero() {
+			first, last = at, at
+		}
+		pause := at.Sub(last)
+		if time.Second <= pause {
+			pauses = append(pauses, fmt.Sprintf("%v at %v from %s to %s", pause, last.Sub(first), before, event.Type))
+		}
+		longest = max(longest, pause)
+		last, before = at, event.Type
+	}
+	t.Logf("%s took %v, its longest pause %v: %q", agentId, last.Sub(first), longest, pauses)
+	return longest
 }
 
 // Lets the stalled answer go on.
@@ -756,6 +786,10 @@ type userPar11Reading struct {
 func readUserPar11Run(ctx context.Context, t testing.TB, rig *userPar11Rig, runId sidecar.Id) *userPar11Reading {
 	t.Helper()
 	view, err := rig.record.SessionReader().Open(ctx, rig.vaultId, runId)
+	if errors.Is(err, sidecar.ErrSessionRunUnknown) {
+		// nothing of it has landed yet
+		return &userPar11Reading{view: &sidecar.SessionRunView{LogId: rig.vaultId, RunId: runId}}
+	}
 	if err != nil {
 		t.Fatalf("read the run on the phone: %v", err)
 	}
@@ -812,9 +846,15 @@ func awaitUserPar11Run(ctx context.Context, t testing.TB, rig *userPar11Rig, run
 		t.Fatalf("the run has %d model calls, want %d", len(calls), len(callIds)+1)
 	}
 	for turn, callId := range callIds {
-		last := calls[turn+1].Request.Messages[len(calls[turn+1].Request.Messages)-1]
-		if last.ToolCallId != callId {
-			t.Errorf("model call %d answers %q, want the result of %s", turn+2, last.ToolCallId, callId)
+		messages := calls[turn+1].Request.Messages
+		// the Harness may add a note of its own after the result
+		last := len(messages) - 1
+		for 0 < last && messages[last].ToolCallId == "" {
+			t.Logf("model call %d ends with a note: %.200q", turn+2, messages[last].Text())
+			last -= 1
+		}
+		if messages[last].ToolCallId != callId {
+			t.Errorf("model call %d answers %q, want the result of %s", turn+2, messages[last].ToolCallId, callId)
 		}
 	}
 	return reading

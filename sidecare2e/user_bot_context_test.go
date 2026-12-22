@@ -433,6 +433,7 @@ const (
 	bot4BeforeExport   = "compacted desktop run before export"
 )
 
+// A scheduled hosted run of BOT-4: its mode, and the checkpoint its seed chose.
 type userBot4Qualification struct {
 	seed       string
 	checkpoint string
@@ -442,6 +443,7 @@ type userBot4Qualification struct {
 	completed  bool
 }
 
+// The schedule the environment names, nil where it names none.
 func userBot4QualificationFor(t testing.TB) *userBot4Qualification {
 	t.Helper()
 	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
@@ -532,6 +534,7 @@ func (qualification *userBot4Qualification) checkVaultAt(ctx context.Context, t 
 	qualification.read = true
 }
 
+// Ends the journey: the chosen read happened, and only its outage started evs again.
 func (qualification *userBot4Qualification) finish(t testing.TB, world *World) {
 	t.Helper()
 	if qualification == nil {
@@ -550,6 +553,7 @@ func (qualification *userBot4Qualification) finish(t testing.TB, world *World) {
 	qualification.completed = true
 }
 
+// Prints the line the runner takes as proof, after the fixture is cleaned up.
 func (qualification *userBot4Qualification) report(t testing.TB) {
 	t.Helper()
 	if t.Failed() || t.Skipped() {

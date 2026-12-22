@@ -299,6 +299,7 @@ func TestE2eUserDue21(t *testing.T) {
 		// the other two, so its Harness counts all three.
 		app := newDueHostView(t, "laptop", laptop.openDesk(ctx, t, "due21-laptop").app)
 		app.registerKey(t)
+		app.skipReview(t)
 		app.manage(t, build1)
 		desk := build1.openDesk(ctx, t, "due21")
 		seat := newDueHostView(t, "build1", desk.app)

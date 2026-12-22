@@ -416,6 +416,9 @@ user stack default sidecare2e TestE2eUserDec4
 user stack default sidecare2e TestE2eUserDec5
 user stack default sidecare2e TestE2eUserDec6
 user stack default sidecare2e TestE2eUserDec7
+user stack default sidecare2e TestE2eUserDec8
+user stack default sidecare2e TestE2eUserDec9
+user stack default sidecare2e TestE2eUserDec11
 user stack default sidecare2e TestE2eUserTee6
 user stack default sidecare2e TestE2eUserTee6CloudRegions
 user stack default sidecare2e TestE2eUserTee7
@@ -472,7 +475,6 @@ user stack headless sidecare2e TestE2eUserInst20
 user stack hosted sidecare2e TestE2eUserTmpl1Gallery
 user stack default sidecare2e TestE2eUserInst7
 user stack default sidecare2e TestE2eUserInst11
-user stack default sidecare2e TestE2eUserInst8Download
 user stack default sidecare2e TestE2eUserPar1
 user stack default sidecare2e TestE2eUserPar1Budget
 user stack default sidecare2e TestE2eUserPar1Classifier
@@ -515,7 +517,7 @@ user stack default sidecare2e TestE2eUserPar15Enclave
 user stack default sidecare2e TestE2eUserPar15Image
 user stack default sidecare2e TestE2eUserPar16
 user stack default sidecare2e TestE2eUserPar17
-user stack store sidecare2e TestE2eUserPar15StoreAway tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserPar15StoreAway tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst8 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst12 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst13 tags=sidecar_native_s5
@@ -526,6 +528,11 @@ user stack hosted sidecare2e TestE2eUserPick2 tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserPick3 tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserPick4 tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserPick5 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick6 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick7 tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserPick8 tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserPick9 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick10 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserSafe1Limits
 user stack default sidecare2e TestE2eUserSafe1InputChanged
 user stack default sidecare2e TestE2eUserSafe1Race
@@ -539,3 +546,7 @@ user stack default sidecare2e TestE2eUserHuman10Service
 user stack default sidecare2e TestE2eUserTier10 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserSafe3 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserSafe3 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserDec15
+user stack default sidecare2e TestE2eUserDec12
+user stack default sidecare2e TestE2eUserDec13
+user stack default sidecare2e TestE2eUserDec14

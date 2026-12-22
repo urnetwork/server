@@ -428,6 +428,11 @@ func (self *par16Host) infer(ctx context.Context, request *sidecar.InferRequest,
 	if err != nil {
 		return nil, err
 	}
+	return par16Timed(ctx, events, take, func() { self.step(&par16Step{agent: agent, start: start, end: time.Now()}) }), nil
+}
+
+// The same events, with take gone by between the stream's start and its first word, and done called then.
+func par16Timed(ctx context.Context, events <-chan *sidecar.InferEvent, take time.Duration, done func()) <-chan *sidecar.InferEvent {
 	timed := make(chan *sidecar.InferEvent)
 	go func() {
 		defer close(timed)
@@ -439,7 +444,7 @@ func (self *par16Host) infer(ctx context.Context, request *sidecar.InferRequest,
 					// a call cut meanwhile gives no answer
 					event = &sidecar.InferEvent{Kind: sidecar.InferEventError, Error: &sidecar.InferError{Code: sidecar.InferErrorCanceled, Message: err.Error()}}
 				} else {
-					self.step(&par16Step{agent: agent, start: start, end: time.Now()})
+					done()
 				}
 			}
 			timed <- event
@@ -450,7 +455,7 @@ func (self *par16Host) infer(ctx context.Context, request *sidecar.InferRequest,
 		for range events {
 		}
 	}()
-	return timed, nil
+	return timed
 }
 
 func (self *par16Host) step(step *par16Step) {
