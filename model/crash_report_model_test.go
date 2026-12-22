@@ -117,6 +117,70 @@ func TestNormalizeCrashReportKeepsOnlyTheAllowList(t *testing.T) {
 	}
 }
 
+// The root cause for empty reports in the store: a report was checked for its
+// id, platform, source and kind only, so one that says nothing of what happened
+// was stored. It is refused, also when what it did say is no value of its kind.
+func TestNormalizeCrashReportRefusesOneThatSaysNothing(t *testing.T) {
+	for name, change := range map[string]func(r *CrashReport){
+		"nothing else": func(r *CrashReport) {},
+		"a hang":       func(r *CrashReport) { r.Kind = CrashReportKindHang },
+		"the app, os and device alone": func(r *CrashReport) {
+			r.Day, r.AppVersion, r.AppBuild, r.BundleId = "2026-12-07", "2026.12.8", "1119217940", "network.ur"
+			r.OsVersion, r.DeviceType, r.Architecture = "iPhone OS 26.2 (23C55)", "iPhone14,5", "arm64e"
+		},
+		"stacks without a frame": func(r *CrashReport) {
+			r.CallStacks = []*CrashReportCallStack{nil, {ThreadAttributed: true}, {Frames: []*CrashReportFrame{nil}}}
+		},
+		"frames of no binary": func(r *CrashReport) {
+			r.CallStacks = []*CrashReportCallStack{{ThreadAttributed: true, Frames: []*CrashReportFrame{
+				{Offset: 1, SampleCount: 1, SubFrames: []*CrashReportFrame{{Offset: 2}}},
+			}}}
+		},
+		"values that are not of their kind": func(r *CrashReport) {
+			exceptionType, signal := -1, 1<<20
+			r.ExceptionType, r.Signal, r.ExceptionCode = &exceptionType, &signal, "0x1234567890"
+			r.ExceptionName, r.ExceptionClass = "jane@example.com", strings.Repeat("x", 100)
+			r.TerminationReason, r.HangDuration = "/Users/jane", "/Users/jane"
+			r.CallStacks = []*CrashReportCallStack{{Frames: []*CrashReportFrame{{BinaryName: "/Users/jane", BinaryUuid: "not-a-uuid", Offset: 1}}}}
+		},
+	} {
+		report := &CrashReport{ReportId: crashReportTestId, Platform: "ios", Source: CrashReportSourceMetricKit, Kind: CrashReportKindCrash}
+		change(report)
+		if normal, err := NormalizeCrashReport(report, DefaultCrashReportSettings()); err == nil {
+			t.Errorf("%s: a report that says nothing was taken: %+v", name, normal)
+		}
+	}
+}
+
+// Any one fact of what happened is enough: a real report is never refused for
+// what its system left out.
+func TestNormalizeCrashReportTakesOneFact(t *testing.T) {
+	zero := 0
+	for name, change := range map[string]func(r *CrashReport){
+		"exception type":     func(r *CrashReport) { r.ExceptionType = &zero },
+		"exception code":     func(r *CrashReport) { r.ExceptionCode = "0x0" },
+		"signal":             func(r *CrashReport) { r.Signal = &zero },
+		"exception name":     func(r *CrashReport) { r.ExceptionName = "NSInvalidArgumentException" },
+		"exception class":    func(r *CrashReport) { r.ExceptionClass = "NSException" },
+		"termination reason": func(r *CrashReport) { r.TerminationReason = "Namespace SIGNAL, Code 11" },
+		"hang duration":      func(r *CrashReport) { r.Kind, r.HangDuration = CrashReportKindHang, "1 sec" },
+		"a frame's binary": func(r *CrashReport) {
+			r.CallStacks = []*CrashReportCallStack{{Frames: []*CrashReportFrame{{BinaryName: "URnetwork", Offset: 1}}}}
+		},
+		"a sub frame's uuid": func(r *CrashReport) {
+			r.CallStacks = []*CrashReportCallStack{{Frames: []*CrashReportFrame{
+				{Offset: 1, SubFrames: []*CrashReportFrame{{BinaryUuid: "3983C40F-EE4F-3AC1-B771-E83A79D9521E", Offset: 2}}},
+			}}}
+		},
+	} {
+		report := &CrashReport{ReportId: crashReportTestId, Platform: "ios", Source: CrashReportSourceMetricKit, Kind: CrashReportKindCrash}
+		change(report)
+		if _, err := NormalizeCrashReport(report, DefaultCrashReportSettings()); err != nil {
+			t.Errorf("%s: a report with this one fact was refused: %s", name, err)
+		}
+	}
+}
+
 // A report is stored once under its day, platform and id, as the stored
 // object carries only the report and the day; the list reads the keys, and
 // the get reads one by its id.

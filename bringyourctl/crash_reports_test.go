@@ -57,11 +57,12 @@ func TestCrashReportsCommandOutput(t *testing.T) {
 	defer func() { loadCrashReportStoreForCtl, crashReportsNow = previousStore, previousNow }()
 
 	settings := model.DefaultCrashReportSettings()
+	signal := 11
 	ids := []string{"00000000000000000000000000000001", "00000000000000000000000000000002"}
 	for i, id := range ids {
 		report, err := model.NormalizeCrashReport(&model.CrashReport{
 			ReportId: id, Platform: "ios", Source: model.CrashReportSourceMetricKit, Kind: model.CrashReportKindCrash,
-			AppVersion: "2026.12.8",
+			AppVersion: "2026.12.8", Signal: &signal,
 		}, settings)
 		if err != nil {
 			t.Fatal(err)
