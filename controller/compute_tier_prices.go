@@ -42,15 +42,6 @@ func InstallComputeTierPolicy(policy *ComputeTierPolicy) func() {
 	}
 }
 
-// The providers this deployment enables, a new copy each call. A pending test puts its own in place.
-var computeTierProviderSettings = func() *computeservice.ComputeProviderSettings {
-	settings := computeservice.DefaultComputeProviderSettings()
-	if name, err := server.Env(); err == nil {
-		settings.Environment = name
-	}
-	return settings
-}
-
 // The local model's release data in place of this release's. nil: this release's. A pending test puts its own in place.
 var computeTierLocalRelease atomic.Pointer[[]byte]
 
