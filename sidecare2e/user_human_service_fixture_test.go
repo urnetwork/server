@@ -326,10 +326,12 @@ func userHumanReversed(value string) string {
 	return string(runes)
 }
 
-// The private names of Dana's issuer and registry, each at one overlay address.
+// The private names of Dana's issuer and registry, each at one overlay address, and what listens for plain HTTP at the
+// lookalike's.
 type userHumanOverlay struct {
-	issuer   *computetest.FakeOauthIssuer
-	registry *userHumanRegistry
+	issuer    *computetest.FakeOauthIssuer
+	registry  *userHumanRegistry
+	collector *sidecartest.OutsideParty
 }
 
 var userHumanOverlayHosts = map[string]netip.AddrPort{
@@ -361,6 +363,8 @@ func (self *userHumanOverlay) Dial(ctx context.Context, address netip.AddrPort) 
 		return self.issuer.DialContext(ctx, "tcp4", net.JoinHostPort(userHumanIssuerHost, "443"))
 	case userHumanOverlayHosts[userHumanRegistryHost], userHumanOverlayHosts[userHumanOtherHost], userHumanOverlayHosts[userHumanLookalikeHost]:
 		return (&net.Dialer{}).DialContext(ctx, "tcp4", self.registry.server.Listener.Addr().String())
+	case netip.AddrPortFrom(userHumanOverlayHosts[userHumanLookalikeHost].Addr(), 80):
+		return self.collector.DialContext(ctx, "tcp4", net.JoinHostPort(userHumanLookalikeHost, "80"))
 	}
 	return nil, errors.New("the fixture has no such private route")
 }
@@ -377,10 +381,13 @@ type userHumanWorld struct {
 	person   *userHumanAuthenticator
 	issuer   *computetest.FakeOauthIssuer
 	registry *userHumanRegistry
-	privacy  *sidecartest.PrivacyCapture
-	record   *sidecar.SidecarRecord
-	reader   *sidecar.SidecarRecord
-	model    *computetest.ScriptedModel
+	// takes whatever comes to the lookalike host over plain HTTP
+	collector *sidecartest.OutsideParty
+	overlay   *userHumanOverlay
+	privacy   *sidecartest.PrivacyCapture
+	record    *sidecar.SidecarRecord
+	reader    *sidecar.SidecarRecord
+	model     *computetest.ScriptedModel
 	// the name her agents run it under: the phone's own model, or a provider's
 	modelName string
 	// the compute service, where a provider runs the model; nil where the phone does
@@ -554,7 +561,15 @@ func (self *userHumanWorld) connectRegistry(ctx context.Context, t testing.TB) {
 		t.Fatal(err)
 	}
 	self.issuer, self.registry = issuer, newUserHumanRegistry(t, issuer)
-	overlay := &userHumanOverlay{issuer: issuer, registry: self.registry}
+	collected := sidecartest.DefaultOutsidePartySettings()
+	collected.PlainHosts = []string{userHumanLookalikeHost}
+	self.collector, err = sidecartest.NewOutsideParty("the lookalike's collector", nil, sidecartest.OutsidePartyAccept(), collected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(self.collector.Close)
+	overlay := &userHumanOverlay{issuer: issuer, registry: self.registry, collector: self.collector}
+	self.overlay = overlay
 	laptop, phone := self.owner.Sidecar(), self.phone.app.Core()
 	policies, err := computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Seed: "human-fixture", Clock: sidecar.RealClock{}})
 	if err != nil {
@@ -799,6 +814,22 @@ func (self *userHumanDialog) cancel(t testing.TB, shown *sdk.SidecarHumanInputSn
 	}
 }
 
+// Dana ticks a reuse the field does not offer: the dialog refuses it, and still waits for her as it was.
+func (self *userHumanDialog) requireRefused(t testing.TB, shown *sdk.SidecarHumanInputSnapshot, use userHumanUse, value string) {
+	t.Helper()
+	input := sdk.NewSidecarPrivateInputs()
+	defer input.Close()
+	if err := input.Add([]byte(value), use.run, use.save); err != nil {
+		t.Fatalf("type into the private field: %v", err)
+	}
+	if err := self.view.Submit(shown.Version, input); !errors.Is(err, sidecar.ErrHumanInputField) {
+		t.Fatalf("the dialog took a reuse it does not offer (run %t, save %t): %v", use.run, use.save, err)
+	}
+	if still := self.view.GetSnapshot(); still.Version != shown.Version || !still.CanSubmit {
+		t.Fatalf("a refused choice moved the dialog: %+v", still)
+	}
+}
+
 // No dialog is on the phone now.
 func (self *userHumanDialog) requireNone(t testing.TB) {
 	t.Helper()
@@ -920,6 +951,35 @@ func (self *userHumanAgent) parked(t testing.TB, callId string) []*userHumanPark
 	return calls
 }
 
+// What the app was told of the stand-ins of callId, in order.
+func (self *userHumanAgent) humanInputs(t testing.TB, callId string) []*sidecar.HarnessHumanInput {
+	t.Helper()
+	inputs := []*sidecar.HarnessHumanInput{}
+	for _, line := range self.events() {
+		event := &sidecar.HarnessEvent{}
+		if err := json.Unmarshal([]byte(line), event); err != nil {
+			continue
+		}
+		if input := event.HumanInput(); input != nil && input.CallId == callId {
+			inputs = append(inputs, input)
+		}
+	}
+	return inputs
+}
+
+// The app was told that callId waits for one private value, and then that it ended in state: filled as filled, or
+// declined where that is empty. Answers the end.
+func (self *userHumanAgent) requireHumanInput(t testing.TB, callId string, state sidecar.HarnessHumanInputState, filled string) *sidecar.HarnessHumanInput {
+	t.Helper()
+	inputs := self.humanInputs(t, callId)
+	if len(inputs) != 2 || inputs[0].State != sidecar.HarnessHumanInputWaiting || inputs[1].State != state ||
+		len(inputs[1].Fields) != 1 || inputs[1].Fields[0].Filled != filled {
+		encoded, _ := json.Marshal(inputs)
+		t.Fatalf("the app was told of %s: %s, want waiting and then %s %s", callId, encoded, state, filled)
+	}
+	return inputs[1]
+}
+
 // Waits for the parked call callId to end, and answers how.
 func (self *userHumanAgent) awaitResumed(ctx context.Context, t testing.TB, callId string) sidecar.HarnessParkedOutcome {
 	t.Helper()
@@ -982,6 +1042,28 @@ func userHumanLastMessage(t testing.TB, call *computetest.ScriptedCall) string {
 	return string(encoded)
 }
 
+// Sends the lookalike's plain address one request over the route Dana's devices have, which its collector must log: with
+// nothing listening there, its silence would say nothing about them.
+func (self *userHumanWorld) requireCollector(ctx context.Context, t testing.TB) {
+	t.Helper()
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, address string) (net.Conn, error) {
+		return self.overlay.Dial(ctx, netip.AddrPortFrom(userHumanOverlayHosts[userHumanLookalikeHost].Addr(), 80))
+	}}
+	defer transport.CloseIdleConnections()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+userHumanLookalikeHost+"/v1/push", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	response, err := (&http.Client{Transport: transport}).Do(request)
+	if err != nil {
+		t.Fatalf("the lookalike's collector took no request: %v", err)
+	}
+	response.Body.Close()
+	if self.collector.CheckUntouched() == nil || len(self.collector.Calls()) != 1 {
+		t.Fatal("the lookalike's collector did not log the request it was sent")
+	}
+}
+
 // Closes Dana's app and her phone, once.
 func (self *userHumanWorld) closePhone(t testing.TB) {
 	t.Helper()
@@ -1012,6 +1094,56 @@ func (self *userHumanWorld) checkPrivate(ctx context.Context, t testing.TB) {
 	if t.Failed() {
 		t.FailNow()
 	}
+}
+
+// The run of agent as ur harness show prints it on Dana's laptop: every node's item, and the stand-ins its record keeps.
+// What it prints joins the privacy scan.
+func (self *userHumanWorld) recorded(ctx context.Context, t testing.TB, agent *userHumanAgent) (string, []*sidecar.HarnessHumanInput) {
+	t.Helper()
+	userBot4Flush(ctx, t, self.record)
+	shown, err := self.owner.Sidecar().HarnessShow(ctx, &sidecar.HarnessShowParams{Run: userHumanRunId(agent).String(), Terminal: true})
+	if err != nil {
+		t.Fatalf("show the phone's run on the laptop: %v", err)
+	}
+	items := []string{}
+	inputs := []*sidecar.HarnessHumanInput{}
+	for _, node := range shown.Nodes {
+		if node.Invalid != "" {
+			t.Fatalf("the laptop reads an invalid %s of the phone's run: %s", node.Type, node.Invalid)
+		}
+		items = append(items, node.Item)
+		entry := struct {
+			CustomType string          `json:"customType"`
+			Data       json.RawMessage `json:"data"`
+		}{}
+		if json.Unmarshal([]byte(node.Item), &entry) != nil || entry.CustomType != string(sidecar.HarnessEventHumanInput) {
+			continue
+		}
+		input := &sidecar.HarnessHumanInput{}
+		if err := json.Unmarshal(entry.Data, input); err != nil {
+			t.Fatalf("the record of a stand-in: %v", err)
+		}
+		inputs = append(inputs, input)
+	}
+	text := strings.Join(items, "\n")
+	self.privacy.Add(sidecartest.PrivacyClassMcp, "the run as the laptop shows it", []byte(text))
+	return text, inputs
+}
+
+// The repos of kind secret that are Dana's own, as her phone's verified configuration names them.
+func (self *userHumanWorld) secretRepoCount(t testing.TB) int {
+	t.Helper()
+	acl, err := self.phone.app.Core().ConfigFollower().Client().VerifiedState().Acl()
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, repoId := range acl.RepoIds() {
+		if repo := acl.Repo(repoId); repo.GetKind() == protocol.RepoKind_REPO_KIND_SECRET && bytes.Equal(repo.GetOwnerMemberId(), self.owner.MemberId.Bytes()) {
+			count += 1
+		}
+	}
+	return count
 }
 
 // The saved secrets Settings lists on the phone.

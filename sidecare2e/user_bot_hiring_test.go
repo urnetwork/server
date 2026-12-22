@@ -65,6 +65,7 @@ func TestE2eUserBot2(t *testing.T) {
 // and paid balance. The web tool, TEE path and direct settlement bridge are
 // private fixtures at the corresponding unshipped boundaries.
 func TestE2eUserBot2HostedHiring(t *testing.T) {
+	reportUserCase(t, "BOT-2", "default")
 	testUserBotHiring(t, false, nil)
 }
 
