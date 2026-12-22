@@ -29,6 +29,7 @@ const (
 	due12Notes   = "notes.md"
 	due12Page    = "digest.md"
 	due12Answers = "answers.md"
+	due12Thanks  = "thanks.md"
 )
 
 // What the approval line of ur names.
@@ -323,7 +324,8 @@ func TestE2eUserDue12(t *testing.T) {
 		// 2: the open-ended support program, whose run has no deadline of its own
 		supportId := desk.saveProgram(ctx, t, supportModel, &sidecar.Program{Name: due12Support, Description: "Answer the support mail.", ItemDeadline: 2 * time.Hour,
 			DeclaredWork: &sidecar.AgentWorkPlan{Goal: "Answer support mail", OpenEnded: true, Steps: []sidecar.AgentWorkStep{
-				{Id: "answer", Title: "Answer each mail", State: sidecar.AgentWorkDoing, Pass: sidecar.AgentWorkFirstPass, Estimate: 15, Makes: []string{due12Answers}}}}},
+				{Id: "answer", Title: "Answer each mail", State: sidecar.AgentWorkDoing, Pass: sidecar.AgentWorkFirstPass, Estimate: 15, Makes: []string{due12Answers}},
+				{Id: "thanks", Title: "Thank each customer", State: sidecar.AgentWorkTodo, Pass: sidecar.AgentWorkLater, Estimate: 5, Makes: []string{due12Thanks}}}}},
 			"mail_list", "mail_read", "write", "work_plan", "work_items")
 		helper := desk.role(supportModel)
 		desk.clock.advanceTo(t, clockTime(0, 8, 50))
@@ -334,8 +336,13 @@ func TestE2eUserDue12(t *testing.T) {
 			}
 			return dueCall(t, id, "work_items", map[string]any{"step": "answer", "items": rows})
 		}
-		opened := helper.turn(t, "", dueCall(t, "open", "work_plan", map[string]any{"goal": "Answer support mail", "open_ended": true, "done": "Each answer is written.",
-			"first_pass": []string{"answer"}, "steps": []dueStep{{Id: "answer", Title: "Answer each mail", State: "doing", Pass: 1, Estimate: 15, Makes: []string{due12Answers}}}}))
+		// the support agent's plan, with its later step in this state
+		work := func(id, thanks string) *computetest.ScriptedToolCall {
+			return dueCall(t, id, "work_plan", map[string]any{"goal": "Answer support mail", "open_ended": true, "done": "Each answer is written.",
+				"first_pass": []string{"answer"}, "steps": []dueStep{{Id: "answer", Title: "Answer each mail", State: "doing", Pass: 1, Estimate: 15, Makes: []string{due12Answers}},
+					{Id: "thanks", Title: "Thank each customer", State: thanks, Pass: "later", Estimate: 5, Makes: []string{due12Thanks}}}})
+		}
+		opened := helper.turn(t, "", work("open", "todo"))
 		listed := helper.turn(t, "", dueCall(t, "list-1", "mail_list", map[string]any{"unread": true}))
 		if shown := desk.urYes(ctx, t, "program", "run", supportId.String()); !strings.Contains(shown, "Started program "+supportId.String()) {
 			t.Fatalf("ur program run printed\n%s", shown)
@@ -358,39 +365,61 @@ func TestE2eUserDue12(t *testing.T) {
 		noted.release(items("item-1", firstId, "doing"))
 		helper.request(ctx, t, relisted)
 
-		// the 9:40 mail is due at 11:40
+		// the 9:40 mail is due at 11:40, and so is one that came with it
 		desk.clock.advanceTo(t, clockTime(0, 9, 40))
 		desk.arrives(ctx, t, mail, customer, support, "The spare key", "Where is the spare key kept?")
-		added := helper.turn(t, "I'll take the spare key too.")
+		desk.arrives(ctx, t, mail, customer, support, "The bins", "Which day are the bins emptied?")
+		added := helper.turn(t, "I'll take the spare key and the bins too.")
 		both := helper.turn(t, "", dueWrite(t, "answer-1", due12Answers, "The new gate code is on its way.\n"))
 		relisted.stall.Release()
 		secondId := helper.listedMail(ctx, t, added, "The spare key")
-		added.release(items("item-2", firstId, "doing", secondId, "doing"))
+		thirdId := helper.listedMail(ctx, t, added, "The bins")
+		added.release(items("item-2", firstId, "doing", secondId, "doing", thirdId, "doing"))
 		helper.request(ctx, t, both)
 		// half a minute past, since what is left is rounded up to whole minutes
 		desk.clock.advanceTo(t, clockTime(0, 9, 50).Add(30*time.Second))
-		desk.wantItems(t, supportId, map[string]string{firstId: "70 min left · due 11:00 am", secondId: "110 min left · due 11:40 am"})
+		desk.wantItems(t, supportId, map[string]string{firstId: "70 min left · due 11:00 am", secondId: "110 min left · due 11:40 am", thirdId: "110 min left · due 11:40 am"})
 
 		// the first is answered on time, and the second runs over with work that fits its half hour of grace
-		answered := helper.turn(t, "", items("item-3", firstId, "done", secondId, "doing"))
+		answered := helper.turn(t, "", items("item-3", firstId, "done", secondId, "doing", thirdId, "doing"))
 		desk.clock.advanceTo(t, clockTime(0, 10, 30))
 		both.stall.Release()
 		helper.request(ctx, t, answered)
-		over := helper.turn(t, "", dueWrite(t, "answer-2", due12Answers, "The spare key is at the desk of "+desk.privacy.word("DUE-12 answer")+".\n"))
+		// past the deadline only the first pass goes on: the answer is written, and the later step is not started
+		answer := "The spare key is at the desk of " + desk.privacy.word("DUE-12 answer") + ".\n"
+		over := helper.turn(t, "", work("thank", "doing"), dueWrite(t, "answer-2", due12Answers, answer))
 		answered.stall.Release()
 		helper.request(ctx, t, over)
 		desk.clock.advanceTo(t, clockTime(0, 11, 44).Add(30*time.Second))
 		desk.wantItems(t, supportId, map[string]string{firstId: "Delivered 10:30 am · due 11:00 am", secondId: "Overdue 5 min · due 11:40 am"})
 		desk.clock.advanceTo(t, clockTime(0, 11, 45).Add(30*time.Second))
-		late := helper.turn(t, "", items("item-4", firstId, "done", secondId, "done"))
+		late := helper.turn(t, "", items("item-4", firstId, "done", secondId, "done", thirdId, "doing"))
 		over.stall.Release()
-		if meter := dueMeter(t, helper.request(ctx, t, late)); !strings.Contains(meter, "Overdue 5 min · first pass 0 of 1") {
+		request := helper.request(ctx, t, late)
+		if meter := dueMeter(t, request); !strings.Contains(meter, "Overdue 5 min · first pass 0 of 1") {
 			t.Fatalf("the support agent reads %q past the item's deadline", meter)
 		}
-		closing := helper.turn(t, "Both mails are answered.")
+		if refused := dueAnswer(t, request, "thank"); !strings.Contains(refused, "finish the first pass first: step answer is open") {
+			t.Fatalf("a later step was started while a mail was overdue:\n%s", refused)
+		}
+		desk.workspaceHolds(t, due12Answers, answer)
+
+		// the bins' half hour of grace ends at 12:10, and with it the work on them
+		tried := helper.turn(t, "", dueWrite(t, "answer-3", due12Answers, "The bins are emptied on Monday.\n"))
 		late.stall.Release()
-		helper.request(ctx, t, closing)
+		helper.request(ctx, t, tried)
 		desk.wantItems(t, supportId, map[string]string{firstId: "Delivered 10:30 am · due 11:00 am", secondId: "Delivered 11:45 am · due 11:40 am"})
+		desk.clock.advanceTo(t, clockTime(0, 12, 10).Add(30*time.Second))
+		desk.wantItems(t, supportId, map[string]string{secondId: "Delivered 11:45 am · due 11:40 am", thirdId: "Stopped · due 11:40 am"})
+		dropped := helper.turn(t, "", items("item-5", firstId, "done", secondId, "done", thirdId, "blocked"))
+		tried.stall.Release()
+		if refused := dueAnswer(t, helper.request(ctx, t, dropped), "answer-3"); !strings.Contains(refused, "the item deadline has passed") {
+			t.Fatalf("a mail was worked on past its grace:\n%s", refused)
+		}
+		desk.workspaceHolds(t, due12Answers, answer)
+		closing := helper.turn(t, "Two mails are answered, and the bins are for tomorrow.")
+		dropped.stall.Release()
+		helper.request(ctx, t, closing)
 		if clock := desk.clockOf(t, worker); !clock.Due.IsZero() {
 			t.Fatalf("an open-ended run came to be due %s", clock.Due)
 		}

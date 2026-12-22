@@ -337,13 +337,14 @@ func TestE2eUserDue14(t *testing.T) {
 		dana.measures(ctx, t, string(due14Drifting))
 		dana.works(ctx, t, string(due14Drifting), due14Want{minutes: 15, drift: 2})
 
-		// nothing of Dana's runs is in what the bench read or wrote, nor at any service
+		// nothing of Dana's runs is in the release the bench's results came in, nor at any service, which is the way there.
+		// The benches ended before her first run, so their own reports could not tell
 		encoded, err := json.Marshal(world.policy.Policy)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(fmt.Sprintf("%+v\n%+v\n%s", *steady, *drifting, encoded), dana.canary) {
-			t.Error("Dana's report reached the bench's")
+		if strings.Contains(string(encoded), dana.canary) {
+			t.Error("Dana's report reached the bench's release")
 		}
 		for _, finding := range append(privacy.Scan(), world.serviceLog.Scan()...) {
 			t.Errorf("Dana's private text %s appeared in %s as %s", finding.Needle, finding.Class, finding.Form)
