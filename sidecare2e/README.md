@@ -34,6 +34,62 @@ At the end of the selected assertions, log one `SIDECAR_E2E_QUALIFICATION ` line
 
 Unqualified variants appear as `not run` in the nightly and full receipts. The scheduled phases determine the exit status of those runs. Smoke and explicit user selections require every selected phase to pass. An unqualified variant or skipped test in one of these selections returns a nonzero status. A skipped test is `not run`, with the test's own reason among its problems. `--leg live` reports the planned live legs as `not run` until a dedicated live runner can execute them. The private stack runner uses its own fixture. A case can be replayed using the command and `SIDECAR_E2E_LEG`, `SIDECAR_E2E_VARIANT`, `SIDECAR_E2E_SEED`, and `SIDECAR_E2E_CHAOS` values in `plan.json`, inside the private test environment.
 
+## A domain at an outside DNS host
+
+`World.StartDnsHosts` puts a DNS internet around a running world for cases about mail records and a Team's own domain. It stands up a signed registry, one DNS host with Domain Connect and one without, relays in front of the world's name servers, and three validating resolvers. Production's reader, signer, routes, job and monitor run unchanged and reach it by its public addresses. [World fixture](world_dns_hosts_test.go) and [its own checks](world_dns_hosts_check_test.go)
+
+- `AddVerifiedDomain` registers a Team's domain at a host and verifies it through DNS.
+- `Internet().Host(name)` adds and removes records as the customer would, opens a Domain Connect apply link, and logs every query and apply.
+- `Internet().Resolver(name)` and `Internet().Relay(name)` take faults: a stale or forged answer, a lost query, a server that lags the other. A fault counts where it acted, so a case can require that it did.
+- `RunCheck` runs one whole pass of the mail records job at a given time. `RunMonitor` runs the monitor's shared check and its log check, and pages the fake rota at `Pager`.
+- `NewMta` makes a sending mail server that caches an MTA-STS policy and retries for days on its clock. `NewReceiver` makes a receiver that judges DMARC by RFC 7489 or RFC 9989.
+
+The API reads real time and ignores a check dated in the future. A case that moves days takes one clock that many days back, `clock.Skewed("dns", -30*24*time.Hour)` of the world clock in [Time](#time), and gives it to the hosts, `RunOn` and the MTA, so that it ends near the present.
+
+## The shared close
+
+A user case ends in the ten checks of Sidecar's `INTEGRATION.md` 10.3. `case_close_test.go` runs them on a `World`, over `sidecartest.CaseClose`, which holds what does not need a server. START-1, START-2 and STORE-1 are the models.
+
+```go
+closing := newCaseClose(t, "STORE-1", nil)             // first, before the environment, the world and any t.TempDir
+world, space := newUserSdkWorld(t, closing.join)       // or settings.CaseClose = closing before NewWorld
+closing.Effects().Did("file version", caseFileVersion(path, 1, "laptop")) // beside the step that did it
+closing.Screens().Showed("phone", "notes", text)       // what a device showed, and Says for the words it must hold
+closing.leaveOut("why", sidecartest.CaseCheckMoney)    // a check the case has nothing for, by name
+closing.finish(ctx, t)                                 // last, while the devices are still open
+```
+
+`finish` turns on every check that is not left out, so a check is either read or named with its reason in the receipt. A check that is on and was given nothing to look at fails. The test logs one `SIDECAR_E2E_CLOSE` line with each check's state, what it looked at and what it found. Register a qualification's `t.Cleanup` before `newCaseClose`: the close's own findings then withhold it. A test that has already failed keeps its own message, and the close's findings are logged beside it.
+
+| Check | Read from | What the case says |
+| --- | --- | --- |
+| `privacy` | Every canary of the world's capture, in all encodings, over the blocks' and api's traffic, the stores, Redis, pushes, metrics and logs | `capture.CanaryText(kind)` for text it makes, `closing.Plant(capture, kind, text)` for its own words. A canary no device showed fails; `UnshownKindReasons` names one that no surface can show |
+| `metadata` | The object layouts and Redis key families against `metadata_list.yml` | A family no row names by its key goes in `defaultCaseRedisFamilies` (`case_close_redis_test.go`) with the row that covers it in words, the platform file that had it before Sidecar, or the open question. The static schema half runs on the Mac, `TestSchemaGuard` in `sidecartest` |
+| `once` | The sources it names with `Effects().Read` | `Did`, `Refused` and `Undid` for each effect by its key |
+| `money` | `closing.transferLedger(networks...)`, or a ledger of its own | One line a cause: `Moves`, `MovesNothing`, `DrawsAtLeast` |
+| `record` | `closing.authorityRecord(name, client, names)`, each statement's chain and signature worked out again | `Holds(kind, "by "+device)` for every statement, in the log's order |
+| `screen` | What the devices showed | `Showed` or `Reads`, then `Says`, or `SaysError` for the words and the next step |
+| `surprises` | Every device's error lines and events, an sdk app's once its opener has called `hearCaseApp`, the services' error lines, and the alarm metrics | `Surprises().Expect(reason, kind, pattern, min, max)` for one the case causes. One that never comes fails too |
+| `leftovers` | Processes, listeners, goroutines, files under the temp folder, and the socket leases that still run in Redis, once everything has closed | `SharedGoroutines` or `SharedPathReasons` with a reason, `Leftovers().Gone(what, read)` for more |
+| `bounds` | The case's time against its priority's bound in `user-tests.tsv`: five minutes for P0 and for a name that is not in it, ten for the others, or `settings.Close.Bound`. At the bound it dumps the blocks, devices and goroutines | Nothing |
+| `replay` | The seed, variant, chaos, tips, and the SHA-256 of the `ur` build and of this binary, which holds the fixtures | `closing.Replay(name, value)` for more |
+
+A case on whole networks says most of this with one `closing.expect(&caseNetwork{...})` for each: its devices, the files each wrote with their versions, and its log's statements in order. It takes a client and a repo of a device that is still open and admitted at the close. `caseRecoverySigner` is the signer where a recovery code signed.
+
+`TestE2eCaseCloseFindsEachPlantedFault` plants one fault of each kind in a world and reads each back.
+
+### People
+
+`newCasePerson(closing, "dana", nil)` acts only through a device's own surface. `approve` and `decline` take the app and what the person reads on the card, find the one card that says it, and answer with the id on the card. They take no approval id, request or core, so a test cannot approve in a person's place. A card that lacks the words, or two that both hold them, is not answered. `sees` waits for a view to say its words, `says` answers a command's prompt at a terminal. Each goes into the case's screens. A test may still deliver a joining device's request with `OpenAdmission` where no post reaches the phone, never `DecideApproval`.
+
+### Devices
+
+`openCasePhone` enrolls an sdk phone over a link of its own (`sidecartest.CaseLink`, Wi-Fi or cellular). `sleep` tells the app it is in the background, waits until it has paused and takes its network. `wake` gives it a network and waits until it is online. `wakeWindow` is a push's few seconds, and `move` changes the network, ending every connection of the first. A move that ended none fails, since the case would prove nothing. `newCaseComputer` stops and continues a daemon's process, only one its case started.
+
+### Time
+
+`newCaseWorldClock(t, closing)` is one clock for a world: real time and an offset, so 72 hours or 30 days pass by the step while TLS and tokens keep real time. `runSequencer` gives it to the authorization log and its recovery windows, `runGraceWorker` runs the downgrade grace pass at each of its hours, and `Every` adds another worker. `advanceTo` runs each pass at its own time on the way. `runDevices` gives it to the devices, whose proofs api judges at real time, so a device's clock can be stepped by less than a minute. `Skewed` is one part whose clock is wrong. Postgres' `now()` does not move: a case that needs a row in the past writes it there.
+
 ## Redis process restart
 
 `TestE2eComputeLedgerAfterRedisProcessRestart` needs the extra tag `sidecar_redis_restart_diagnostics` and a namespace with only loopback up. It starts a second `redis-server` on loopback port 56401 for the ledger, stops that process once PostgreSQL holds both outstanding states, sees a fresh connection refused, and starts another. The new process must have its own process and run ids and hold no key, and the coordinator Redis on 56379 must stay the same process throughout.
