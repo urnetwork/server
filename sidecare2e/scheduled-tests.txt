@@ -119,8 +119,10 @@ user stack fake-engine sidecare2e TestE2eUserModel1Interruptions
 user stack fake-engine sidecare2e TestE2eUserModel1SecondPhone
 user stack hosted sidecare2e TestE2eUserRec1
 user stack hosted sidecare2e TestE2eUserBot4
+user stack store sidecare2e TestE2eUserBot4 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserBot4 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBot3
+user stack node sidecare2e TestE2eUserBot5
 user stack hosted sidecare2e TestE2eUserMail2
 user stack hosted sidecare2e TestE2eUserTeam2
 user stack hosted sidecare2e TestE2eUserTeam3
