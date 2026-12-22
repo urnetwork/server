@@ -23189,6 +23189,20 @@ establish:
   Checkout charged another amount or currency before more gift sessions are
   made. Never fulfil an order from the record alone, and never make or edit
   codes by hand. §2.21 reads only Stripe's records and never pages it.
+- `payment-second-subscription` (WARN): a new card subscription was credited
+  while another recurring subscription (Stripe, the App Store, Google Play, or
+  a Gamma plan that renews) covered the same account, so the customer pays for
+  the same days twice. A checkout is refused in that state, but only when it is
+  made, so two checkouts opened before either was paid can both be paid. The
+  credit of the second one's first invoice records it once per invoice, as a
+  `payment_reconciliation_event` with store `stripe`, action
+  `second_subscription` and the invoice as evidence; its details carry the new
+  subscription and the market of the other one. A renewal, a plan switch and a
+  plan paid once (a coin, a gift, a manual grant) record nothing. The payment
+  stays credited, and nothing is refunded or canceled by itself: bring each one
+  to the owner, who decides with the customer which subscription stays and
+  whether the other's unused payment goes back. The 24-hour count can persist
+  after that, and aging out is not proof of disposition.
 - `payment-balance-code-undelivered` (PAGE, from the §1.5 log tail): a paid
   fulfillment durably created a balance code, automatic redemption failed,
   and no email recovery channel exists. Preserve the code and provider ledger;

@@ -112,6 +112,8 @@ WITH active_supporter AS (
            extract(epoch FROM now() - max(event.event_time))::bigint AS newest_age
     FROM payment_reconciliation_event event
     WHERE (event.action = 'refund_unmatched'
+           -- a card subscription credited beside another one that bills
+           OR event.action = 'second_subscription'
            OR (event.action = 'credit_unfulfillable' AND event.store IN ('apple', 'google', 'stripe'))
            -- a gift order's Checkout payment that did not match its order's
            -- total in usd; no other gift record
@@ -394,6 +396,18 @@ func paymentFailureFinding(kind, target string, count, oldestAge, newestAge int6
 		common.mechanism = "The processor withdrew or disputed funds, but the webhook could not find the idempotency ledger or purchase record that names what entitlement/data should be clawed back. Guessing would affect the wrong account."
 		common.action = "Correlate the processor object with the immutable Stripe invoice/data-pack ledger using privileged tooling, repair the missing identity link, and apply the normal idempotent clawback. Do not guess from email or manually edit balances."
 		common.verify = "Each unmatched event has an authorized resolution, future refunds resolve through immutable IDs, and the 24-hour aggregate returns to zero without duplicate clawback."
+	case "second_subscription":
+		if target != "stripe" {
+			return finding{}, fmt.Errorf("payment failures returned an unknown second-subscription store")
+		}
+		common.tier = tierWarn
+		common.class = "payment-second-subscription"
+		common.symptom = fmt.Sprintf("%d new card subscription(s) were credited beside another one that bills the same account, in 24 hours", count)
+		common.mechanism = "The customer pays for the same days twice. A checkout is refused while another subscription bills the account, but only when it is made, so two checkouts opened before either was paid can both be paid. The credit of the second one's first invoice finds the first (controller stripeRecordSecondSubscriptionInTx), credits the payment and records this."
+		common.context = "The durable event (payment_reconciliation_event, store=stripe, action=second_subscription, evidence=the new subscription's first invoice) carries the new subscription and the market of the other one. Written once per invoice; a renewal or a plan switch writes none. The count is distinct invoices."
+		common.baseline = "An account is billed by one recurring subscription at a time."
+		common.action = "Bring each one to the owner, who decides with the customer which subscription stays: the other is canceled where it was bought, and its unused payment is refunded only on the owner's go. Nothing is refunded or canceled by itself. If they come in number, check that the checkout's refusal (stripeNewSubscriptionRefusal) still runs."
+		common.verify = "Each account has one subscription that renews, with the second payment refunded or kept by a documented decision. The 24-hour count can remain until its window expires; aging out does not prove disposition."
 	case "credit_unfulfillable":
 		if target == "gift" {
 			// the gift store's only credit_unfulfillable record: a gift order's

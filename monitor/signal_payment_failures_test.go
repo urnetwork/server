@@ -34,6 +34,7 @@ func TestPaymentFailuresClassifiesEveryDurableProblemWithoutIdentifiers(t *testi
 			{"entitlement_missing", "apple", "1", "7200", "7200"},
 			{"orphan_renewal", "google", "2", "5400", "1200"},
 			{"refund_unmatched", "stripe", "3", "3600", "60"},
+			{"second_subscription", "stripe", "1", "1200", "1200"},
 			{"solana_unfulfilled", "no_intent", "4", "1800", "120"},
 			{"solana_unfulfilled", "underpaid", "1", "600", "600"},
 		}, nil
@@ -49,6 +50,7 @@ func TestPaymentFailuresClassifiesEveryDurableProblemWithoutIdentifiers(t *testi
 		"payment-solana-unfulfilled",
 		"payment-credit-unfulfillable",
 		"payment-gift-mismatch",
+		"payment-second-subscription",
 	} {
 		alert := requireAlertClass(t, alerts, class)
 		for _, forbidden := range []string{
@@ -62,6 +64,9 @@ func TestPaymentFailuresClassifiesEveryDurableProblemWithoutIdentifiers(t *testi
 	}
 	if mismatch := requireAlertClass(t, alerts, "payment-gift-mismatch"); mismatch.Severity != SeverityWarn {
 		t.Fatalf("gift mismatch severity = %s, want warn", mismatch.Severity)
+	}
+	if second := requireAlertClass(t, alerts, "payment-second-subscription"); second.Severity != SeverityWarn {
+		t.Fatalf("second subscription severity = %s, want warn", second.Severity)
 	}
 	if entitlement := requireAlertClass(t, alerts, "payment-entitlement-missing"); entitlement.Severity != SeverityPage {
 		t.Fatalf("entitlement severity = %s, want page", entitlement.Severity)
