@@ -800,7 +800,11 @@ func TestE2eUserDue3Weak(t *testing.T) {
 		}
 		stop(agent, last)
 		view := stack.recorded(ctx, t, stack.phoneRecord, stack.laptopRecord, agent.agent)
-		dueWantPasses(t, view, stack.phone.Core().Identity().SidecarId, "delivered")
+		// the later item she stopped is told of beside the first pass, never as part of it
+		results := dueWantPasses(t, view, stack.phone.Core().Identity().SidecarId, "delivered", "tried, not kept")
+		if stopped := results[1]; stopped.Checks != "failed" || stopped.Detail != "The item stopped before the checks could finish." {
+			t.Fatalf("the later item open at the stop came to %+v", stopped)
+		}
 		closeAgent()
 
 		agent, closeAgent, script, next = begin("stern-order", dueWeakStern, plan, started)
