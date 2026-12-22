@@ -10,6 +10,8 @@ instructions). The upstream MIT license and source headers are preserved.
 The changes:
 
 - `pgconn/pgconn.go`: the slow write timer is armed anew for each write.
+- `pgconn/internal/bgreader/bgreader.go`: the background reader keeps no
+  deadline error.
 - `pgxpool/pool.go`: a checkout's ping outlives a caller that stops.
 - `pgxpool/conn.go` and `pgxpool/pool.go`: `Conn.ReleaseWithIdleReturn`
   reports a synchronous return to the open pool (server commit 139726e29; it
@@ -38,6 +40,27 @@ write timer already active" bug is raised, as `Reset` left it.
 
 The constructors keep the timer's function in `slowWriteTimerFunc`. Nothing
 else changes: the background reader, its start and stop, and the 15ms delay.
+
+## The background reader at a deadline
+
+The slow write timer's background reader reads until pgconn stops it after the
+flush, and a stop lets a read in progress finish. When the reply arrives while
+the flushing goroutine is still waiting to run, as on a loaded host, the
+reader has taken the whole reply and has started another read before it is
+stopped. That read stays open, on a connection with nothing left to receive.
+
+If the caller's context ends then, before its query is closed (while it goes
+through its rows, for example), pgconn's context watcher sets a past deadline
+on the socket, and closing the query clears it. The query has its whole reply
+and succeeds, so the connection goes back to the pool. Upstream keeps the open
+read's deadline error for the next `Read`, so the next query on the
+connection, of another caller, fails with `timeout: ... i/o timeout` after its
+statement was written. The server module cannot replay that statement, and api
+answered the request with a 500.
+
+With the change, a deadline that ends a background read stops the reader and
+is not kept. `Read` then reads the socket itself: a deadline that is still set
+ends that read at once with the same error, and one that was cleared does not.
 
 ## The checkout ping
 
@@ -94,8 +117,13 @@ Run in this directory, with no database:
   - a caller stopped before the ping sends none and keeps the connection;
   - without a `PingTimeout` the ping still follows the caller.
 
-The server module's `db_checkout_ping_test.go` covers the same change through
-the server's pool configuration.
+- `go test ./pgconn/internal/bgreader/ -run '^TestUrnetwork'`
+  (`pgconn/internal/bgreader/urnetwork_deadline_test.go`), on an in-memory
+  socket: a deadline that ended a background read fails only a read made while
+  it is set.
+
+The server module's `db_checkout_ping_test.go` and `db_stale_deadline_test.go`
+cover the same changes through the server's pool configuration.
 
 The upstream suite needs a PostgreSQL server (`PGX_TEST_DATABASE`).
 

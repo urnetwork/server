@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +17,16 @@ import (
 
 	"github.com/urnetwork/server/model"
 )
+
+// What the job logs when its breaker stops a repair: the record's place in a network's zone with its type, and how many
+// networks need it. No other name matches, so no customer's owner reaches a page.
+var mailDnsBreakerRe = func() *regexp.Regexp {
+	kinds := model.MailDnsRepairKinds()
+	for index, kind := range kinds {
+		kinds[index] = regexp.QuoteMeta(kind)
+	}
+	return regexp.MustCompile(`\[maildns\] repair_breaker (` + strings.Join(kinds, "|") + `) [1-9][0-9]{0,8}`)
+}()
 
 // The DNS canary ticks every minute. Only fresh hourly observations count
 // toward §19.8's two failures, even if the same record occurs in two sets.

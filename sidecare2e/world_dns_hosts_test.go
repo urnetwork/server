@@ -370,8 +370,9 @@ func (self *WorldDnsHosts) delegateSender() error {
 	if !delegated {
 		return nil
 	}
+	// the server's address, for the zones whose delegation carries no glue; one under example. has written it already
 	address := self.settings.SenderServer.Address
-	if err := self.internet.Registry().AddRecord("example.", self.settings.SenderServer.Name, "A", address.String()); err != nil {
+	if err := self.internet.Registry().ReplaceRecord("example.", self.settings.SenderServer.Name, "A", address.String()); err != nil {
 		return err
 	}
 	self.internet.Network().Add(netip.AddrPortFrom(address, worldDnsPort), "", sidecartest.FakeDnsAuthorityFunc(
@@ -409,8 +410,14 @@ func (self *WorldDnsHosts) addPlatformNames(rootServers []sidecartest.FakeDnsInt
 	if reportMx := self.dnsSettings.RootRecords[root].ReportMx; reportMx != "" {
 		errs = append(errs, add("*._report._dmarc."+reportMx, "TXT", "v=DMARC1"))
 	}
+	names := map[string]bool{}
 	for _, sender := range self.dnsSettings.SendingAddresses {
-		errs = append(errs, add(sender.Name, "A", sender.Address.String()), add(sender.Name, "TXT", "v=spf1 a -all"))
+		errs = append(errs, add(sender.Name, "A", sender.Address.String()))
+		if !names[sender.Name] {
+			// several addresses may share a name, whose SPF is one record
+			names[sender.Name] = true
+			errs = append(errs, add(sender.Name, "TXT", "v=spf1 a -all"))
+		}
 	}
 	servers := []sidecartest.FakeDnsHostServer{}
 	for _, server := range rootServers {
