@@ -649,6 +649,35 @@ func (self *worldDnssec) exchange(ctx context.Context, name string, qType uint16
 	return answer, nil
 }
 
+// See sidecar.MailAuthorityDial: a sending device's connection to ns1 or ns2 at the glue its zone answers, which reaches
+// the world's dns edge, so a selector signs once the edge serves it. Any other endpoint is refused: the world has no
+// other name server.
+func (self *worldDnssec) DialAuthority(ctx context.Context, network string, endpoint string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	glued := false
+	for _, addresses := range self.world.HostsSettings().DnsNsGlue {
+		glued = glued || slices.Contains(addresses, host)
+	}
+	if !glued || port != "53" {
+		return nil, fmt.Errorf("%s is no name server of the world's root", endpoint)
+	}
+	edge := self.world.Block(WorldBlockDnsedge)
+	if edge == nil {
+		return nil, errors.New("the world runs no dns edge")
+	}
+	address := edge.UdpAddress()
+	if network == "tcp" {
+		address = edge.DirectAddress(worldDnsPort)
+	}
+	if address == "" {
+		return nil, errors.New("the dns edge is stopped")
+	}
+	return (&net.Dialer{}).DialContext(ctx, network, address)
+}
+
 // smtpedge's resolver (the file's header): names under the world's root, in the sender's zones and in the customers'
 // zones of attached DNS hosts validated through the world's DNSSEC from its anchor, every other name the MX world's.
 type worldSmtpMxResolver struct {

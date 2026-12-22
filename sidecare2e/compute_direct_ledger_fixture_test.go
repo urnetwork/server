@@ -158,22 +158,30 @@ func (self *directFixtureLedger) mismatchCount(networkId sidecar.Id) int {
 
 // Captures each attempt the device hands to settlement and mismatch reporting.
 type directFixtureEvents struct {
+	// The device's own settlement keeper, for a case that settles as the app does. Nil only records.
+	settlement sidecar.InferDirectSettlement
+
 	stateLock sync.Mutex
 	calls     []*sidecar.InferDirectCall
 	reports   []*sidecar.InferDirectReceiptReport
 	handOff   func(ctx context.Context, call *sidecar.InferDirectCall)
 }
 
-// The test delivers the captured call later, so there is no synchronous charge.
+// Without the device's keeper the test delivers the captured call later, so there is no synchronous charge.
 func (self *directFixtureEvents) Keep(ctx context.Context, call *sidecar.InferDirectCall) *sidecar.InferDirectCharge {
-	self.stateLock.Lock()
-	self.calls = append(self.calls, call)
-	handOff := self.handOff
-	self.stateLock.Unlock()
+	settlement, handOff := func() (sidecar.InferDirectSettlement, func(context.Context, *sidecar.InferDirectCall)) {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.calls = append(self.calls, call)
+		return self.settlement, self.handOff
+	}()
 	if handOff != nil {
 		handOff(ctx, call)
 	}
-	return nil
+	if settlement == nil {
+		return nil
+	}
+	return settlement.Keep(ctx, call)
 }
 
 // Runs handOff on each later call before the answer's end reaches its caller.

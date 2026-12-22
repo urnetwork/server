@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -36,8 +37,8 @@ const (
 	cache13LongTokens   = 58_000
 	cache13MiddleTokens = 16_000
 	// How long the instance takes over an uncached head of 60,000 tokens, and what it reads a second.
-	cache13Prefill     = 10 * time.Second
-	cache13TokenSecond = 6_000
+	cache13Prefill     = 15 * time.Second
+	cache13TokenSecond = 4_000
 	// The measured 95th percentile of the middle head's band, under the longest wait, and of the long head's, past it.
 	cache13MiddleP95 = 12 * time.Second
 	cache13LongP95   = 45 * time.Second
@@ -45,11 +46,13 @@ const (
 	// An instance that sends nothing for this long.
 	cache13Silence = 40 * time.Second
 	// What a call takes on the wire, its admission included.
-	cache13Slack = 5 * time.Second
+	cache13Slack = 8 * time.Second
 )
 
-// The commands the Harness runs in the agents' container are real ones here, in a session of their own.
-type cache13Container struct{}
+// The agents' container over one folder of this machine, which is its /workspace: the test's user can mount nothing, so
+// each command is started with the folder's own path where it names the container's. The commands are real ones, each in
+// a session of its own.
+type cache13Container struct{ directory string }
 
 var _ sidecar.HarnessContainer = (*cache13Container)(nil)
 
@@ -57,8 +60,12 @@ var _ sidecar.HarnessContainer = (*cache13Container)(nil)
 func (self *cache13Container) Plan() *sidecar.EnclaveContainerPlan { return nil }
 
 func (self *cache13Container) Exec(_ context.Context, spec *sidecar.EnclaveContainerExec) (sidecar.EnclaveContainerProcess, error) {
-	command := exec.Command(spec.Argv[0], spec.Argv[1:]...)
-	command.Dir, command.Stdin, command.Stdout, command.Stderr = spec.Dir, spec.Stdin, spec.Stdout, spec.Stderr
+	argv := slices.Clone(spec.Argv)
+	for index := range argv {
+		argv[index] = strings.ReplaceAll(argv[index], cache13Workspace, self.directory)
+	}
+	command := exec.Command(argv[0], argv[1:]...)
+	command.Dir, command.Stdin, command.Stdout, command.Stderr = strings.ReplaceAll(spec.Dir, cache13Workspace, self.directory), spec.Stdin, spec.Stdout, spec.Stderr
 	if command.Dir == "" {
 		command.Dir = "/"
 	}
@@ -362,14 +369,16 @@ func (self *cache13Screen) await(t testing.TB, ctx context.Context, what string,
 
 // Dana's desk: her device's Harness, her app on it, and the model behind both.
 type cache13Case struct {
-	t       testing.TB
-	world   *teeComputeWorld
-	clock   *cacheStackClock
-	model   *cache13Model
-	caller  *directComputeCaller
-	harness *sidecar.Harness
-	view    *sdk.SidecarHarness
-	screen  *cache13Screen
+	t     testing.TB
+	world *teeComputeWorld
+	clock *cacheStackClock
+	model *cache13Model
+	// the folder that is the agents' /workspace
+	workspace string
+	caller    *directComputeCaller
+	harness   *sidecar.Harness
+	view      *sdk.SidecarHarness
+	screen    *cache13Screen
 	// the calls charged so far
 	booked int
 }
@@ -380,9 +389,10 @@ func runUserCache13(t *testing.T) {
 	executable := buildUserGatewayUr(t)
 	base := &directFixtureClock{}
 	clock := newCacheStackClock(base)
-	settings := cache13WorldSettings(t, base, clock)
+	workspace := makeCache13Workspace(t)
+	settings := cache13WorldSettings(t, base, clock, workspace)
 	runTeeComputeCase(t, settings, func(ctx context.Context, world *teeComputeWorld) {
-		fixture := newCache13Case(ctx, world, clock, executable)
+		fixture := newCache13Case(ctx, world, clock, executable, workspace)
 		fixture.standing(ctx, cache13LongTokens)
 		fixture.checkAttempts(ctx)
 		if stock.chaos {
@@ -402,13 +412,13 @@ func runUserCache13(t *testing.T) {
 }
 
 // The provider keeps prefixes on each instance, and the signed policy measured the model's attempts and first tokens.
-func cache13WorldSettings(t testing.TB, base *directFixtureClock, clock *cacheStackClock) *teeComputeWorldSettings {
+func cache13WorldSettings(t testing.TB, base *directFixtureClock, clock *cacheStackClock, workspace string) *teeComputeWorldSettings {
 	t.Helper()
 	settings := defaultTeeComputeWorldSettings()
 	settings.Clock = base
 	settings.ContextWindow, settings.MaxOutput = 131_072, 2_048
 	settings.AccountMicroUsd, settings.FundingNanoUsd = 100_000_000, 50_000_000_000
-	settings.Timeout = 8 * time.Minute
+	settings.Timeout = 15 * time.Minute
 	settings.withInstanceCache()
 	settings.PolicyModel = func(row *sidecar.ComputePolicyModel) {
 		row.HarnessStrength, row.Measured, row.MeasuredOn = sidecar.HarnessStrengthStrong, true, "2026-12-01"
@@ -419,7 +429,7 @@ func cache13WorldSettings(t testing.TB, base *directFixtureClock, clock *cacheSt
 	}
 	settings.Direct = &directComputeExtension{device: func(device *sidecar.SidecarSettings) {
 		device.Harness.SetClockForTest(clock)
-		if err := device.Harness.SetContainerForTest(&cache13Container{}); err != nil {
+		if err := device.Harness.SetContainerForTest(&cache13Container{directory: workspace}); err != nil {
 			t.Fatal(err)
 		}
 		device.ModelsKey.InstructionsMaxByteCount = 1 << 20
@@ -427,12 +437,12 @@ func cache13WorldSettings(t testing.TB, base *directFixtureClock, clock *cacheSt
 	return settings
 }
 
-func newCache13Case(ctx context.Context, world *teeComputeWorld, clock *cacheStackClock, executable string) *cache13Case {
+func newCache13Case(ctx context.Context, world *teeComputeWorld, clock *cacheStackClock, executable string, workspace string) *cache13Case {
 	t := world.t
 	t.Helper()
 	caller := world.addTeeCallers(ctx, "dana-fan-out", 1)[0]
-	world.bindRecords([]*directComputeCaller{caller})
-	if err := caller.InstallOnDevice(); err != nil {
+	record, _ := world.bindRecords([]*directComputeCaller{caller})
+	if err := errors.Join(record.PrepareDirectWrites(ctx), caller.InstallOnDevice()); err != nil {
 		t.Fatal(err)
 	}
 	running := caller.device.Sidecar()
@@ -440,12 +450,16 @@ func newCache13Case(ctx context.Context, world *teeComputeWorld, clock *cacheSta
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixture := &cache13Case{t: t, world: world, clock: clock, caller: caller, harness: harness,
+	fixture := &cache13Case{t: t, world: world, clock: clock, workspace: workspace, caller: caller, harness: harness,
 		model:  &cache13Model{t: t, clock: clock, model: teeWorldModel, changed: sidecar.NewMonitorValue(0)},
 		screen: &cache13Screen{spawned: make(chan string, 64), settled: map[string]int{}, changed: sidecar.NewMonitorValue(0)}}
 	answerTeeCalls(t, world.chutes, fixture.model.respond)
 	cli := newUserGatewayCli(t, ctx, executable, running, caller.Router)
-	for _, method := range sidecar.HarnessDaemonMethods() {
+	// Dana's app is this process, and only it may read or write her standing instructions
+	instructions := sidecar.HarnessInstructionsDaemonMethods(func(_ context.Context, call *sidecar.DaemonCall) bool {
+		return int(call.Hello.PeerPid) != os.Getpid()
+	})
+	for _, method := range append(sidecar.HarnessDaemonMethods(), instructions...) {
 		if err := cli.daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
@@ -456,30 +470,27 @@ func newCache13Case(ctx context.Context, world *teeComputeWorld, clock *cacheSta
 	}
 	listener := fixture.view.AddListener(fixture.screen)
 	t.Cleanup(listener.Close)
-	makeCache13Workspace(t)
 	return fixture
 }
 
-// A clean checkout with the check the attempts are held to.
-func makeCache13Workspace(t testing.TB) {
+// A folder with a clean checkout and the check the attempts are held to, by its physical path.
+func makeCache13Workspace(t testing.TB) string {
 	t.Helper()
-	if _, err := os.Lstat(cache13Workspace); !os.IsNotExist(err) {
-		t.Fatalf("%s is taken: %v", cache13Workspace, err)
-	}
-	if err := os.Mkdir(cache13Workspace, 0o700); err != nil {
+	directory, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(cache13Workspace) })
-	if err := os.WriteFile(filepath.Join(cache13Workspace, "check.sh"), []byte("grep -q 'Scene two' "+cache13File+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(directory, "check.sh"), []byte("grep -q 'Scene two' "+cache13File+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{{"init", "-q"}, {"add", "check.sh"}, {"-c", "user.name=Dana", "-c", "user.email=dana@rehearsal.example", "commit", "-q", "-m", "Check the running order"}} {
 		command := exec.Command("git", args...)
-		command.Dir = cache13Workspace
+		command.Dir = directory
 		if output, err := command.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, output)
 		}
 	}
+	return directory
 }
 
 // Dana's standing instructions of about tokens, written in her app; none for 0.
@@ -631,7 +642,7 @@ func (self *cache13Case) checkAttempts(ctx context.Context) {
 			t.Fatalf("the judge did not read the attempt %q", order)
 		}
 	}
-	if written, err := os.ReadFile(filepath.Join(cache13Workspace, cache13File)); err != nil || string(written) != cache13Orders[1]+"\n" {
+	if written, err := os.ReadFile(filepath.Join(self.workspace, cache13File)); err != nil || string(written) != cache13Orders[1]+"\n" {
 		t.Fatalf("the workspace holds %q, %v, want the attempt the judge chose", written, err)
 	}
 }

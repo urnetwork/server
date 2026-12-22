@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"sync"
@@ -57,34 +58,9 @@ func (self *due6Desk) reachFrom(ctx context.Context, t testing.TB, phone *userSd
 	if reach.view, err = phone.app.NewHarness(fmt.Sprintf(`{"workspace_directory":%q,"mobile":true}`, t.TempDir())); err != nil {
 		t.Fatal(err)
 	}
-	for _, each := range []struct {
-		name string
-		view *sdk.SidecarHarness
-	}{{name: "laptop", view: self.view}, {name: "phone", view: reach.view}} {
-		raw, err := each.view.PreviewRemoteKey()
-		if err != nil {
-			t.Fatalf("preview the %s's SSH key: %v", each.name, err)
-		}
-		var preview struct {
-			Reference string `json:"reference"`
-		}
-		if err := json.Unmarshal([]byte(raw), &preview); err != nil {
-			t.Fatal(err)
-		}
-		if err := each.view.RegisterRemoteKey(preview.Reference, true); err != nil {
-			t.Fatalf("register the %s's SSH key: %v", each.name, err)
-		}
-	}
-	for _, device := range []*sidecar.Sidecar{core, self.core} {
-		if err := device.ConfigFollower().Client().CatchUp(ctx); err != nil {
-			t.Fatal(err)
-		}
-	}
-	newest := max(core.ConfigFollower().Client().Pin().GetVersion(), self.core.ConfigFollower().Client().Pin().GetVersion())
-	for _, device := range []*sidecar.Sidecar{core, self.core} {
-		if _, err := device.ConfigFollower().Client().WaitFor(ctx, newest); err != nil {
-			t.Fatalf("follow both devices' SSH keys: %v", err)
-		}
+	cores := []*sidecar.Sidecar{self.core, core}
+	for i, view := range []*sdk.SidecarHarness{self.view, reach.view} {
+		registerUserParKey(ctx, t, view, cores[i], cores)
 	}
 	reach.record = prepareUserBotFileRecord(ctx, t, core)
 	networkId, phoneId, laptopId := core.Identity().NetworkId, core.Identity().SidecarId, self.core.Identity().SidecarId
@@ -117,8 +93,19 @@ func (self *due6Desk) reachFrom(ctx context.Context, t testing.TB, phone *userSd
 // Opens the laptop's runs on the phone, this one among them.
 func (self *due6Phone) open(ctx context.Context, t testing.TB, run *due6Run) {
 	t.Helper()
+	refused, opened := 0, false
+	defer func() {
+		if !opened {
+			t.Logf("the phone's list was refused %d times with %q", refused, sidecar.ErrMemberTeamScopeRefused)
+		}
+	}()
 	awaitPassiveVaultT3(t, ctx, "the laptop's Harness on the phone", func(context.Context) (bool, error) {
 		raw, err := self.view.Harnesses(`{"live":true}`)
+		if errors.Is(err, sidecar.ErrMemberTeamScopeRefused) {
+			// a list read while the signed configuration moves is discarded, and the person refreshes it
+			refused++
+			return false, nil
+		}
 		if err != nil {
 			return false, err
 		}
@@ -133,6 +120,7 @@ func (self *due6Phone) open(ctx context.Context, t testing.TB, run *due6Run) {
 		}
 		return false, nil
 	})
+	opened = true
 	if err := self.view.Manage(self.laptop); err != nil {
 		t.Fatalf("open the laptop's Harness on the phone: %v", err)
 	}

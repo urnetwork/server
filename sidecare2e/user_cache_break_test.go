@@ -29,7 +29,6 @@ const (
 	userCache3Budget = 100_000
 	// The turns the long run compacts at, clears at and merges its summaries at, the last also its last.
 	userCache3First   = 22
-	userCache3Unused  = 34
 	userCache3Cleared = 39
 	userCache3Second  = 41
 	userCache3Merged  = 45
@@ -72,7 +71,7 @@ func TestE2eUserCache3(t *testing.T) {
 		}
 		workspaces := t.TempDir()
 		harness.SetHost(userBotFileWorkspace(workspaces))
-		app := net6SdkApp(t, ctx, core, sidecar.HarnessDaemonMethods())
+		app := net6SdkApp(t, ctx, core, userCacheRunHarnessMethods(core))
 		view, err := app.NewHarness("{}")
 		if err != nil {
 			t.Fatal(err)
@@ -92,6 +91,7 @@ func TestE2eUserCache3(t *testing.T) {
 		for range 19 {
 			turns = append(turns, long.write(t, size))
 		}
+		userCachePlanned(t, turns[0], "Write the notes down")
 		long.prompt(t, ctx, "Write them down as you go.", append(turns, long.answer(part(8)))...)
 		long.awaitSummary(t, ctx)
 
@@ -101,21 +101,22 @@ func TestE2eUserCache3(t *testing.T) {
 			long.prompt(t, ctx, fmt.Sprintf("Which shelf is note %d on?", question+1), userCacheText(fmt.Sprintf("Shelf %d.", 7*(question+1))))
 		}
 
-		// turn 34 starts past four fifths, where clearing that read would free only a tenth: nothing is cleared, and the
-		// run has a summary made
-		seller.summarize(t, "A summary the run never needs: "+userCache3Text("unused", part(1)))
-		filled := (part(82)-long.contextTokens(t))/2 - userCache3Overhead
-		long.prompt(t, ctx, "Write the comparison.", long.write(t, filled), long.write(t, filled), userCacheText("Written."))
-		long.awaitSummary(t, ctx)
+		// up to turn 37 a clearing would free only that read, a tenth of the budget, and nothing is cleared. The run stays
+		// under four fifths meanwhile, where it would have its next summary made and then start after that one
+		filled := (part(62)-long.contextTokens(t))/2 - userCache3Overhead
+		long.prompt(t, ctx, "Write the comparison.", userCachePlanned(t, long.write(t, filled), "Write the comparison"), long.write(t, filled), userCacheText("Written."))
 
-		// at turn 38 a clearing would free a quarter, so the run drops that summary. Turn 39 passes the budget and clears
+		// from turn 38 a clearing would free a quarter. That turn's answer takes the context past the budget, and turn 39
+		// clears
+		long.closing = part(102) - long.contextTokens(t) - part(15)
 		long.prompt(t, ctx, "Check it against the other two sources.",
-			long.read(t, part(7.5)), long.read(t, part(7.5)), long.smallReads(t), long.answer(part(5)))
+			long.read(t, part(7.5)), long.read(t, part(7.5)), long.smallReads(t), long.answer(long.closing))
 
 		// turn 40 has the second summary made, and turn 41 starts after it
 		second := "The second notes are collected: " + userCache3Text("summary two", part(23))
 		seller.summarize(t, second)
-		long.prompt(t, ctx, "Write what you found.", long.write(t, part(95)-(long.contextTokens(t)-part(26))), long.answer(part(8)))
+		long.prompt(t, ctx, "Write what you found.",
+			userCachePlanned(t, long.write(t, part(95)-(long.contextTokens(t)-part(26))), "Write the findings"), long.answer(part(8)))
 		long.awaitSummary(t, ctx)
 		long.prompt(t, ctx, "Is that all of it?", userCacheText("There is a list to write."))
 
@@ -123,7 +124,7 @@ func TestE2eUserCache3(t *testing.T) {
 		merged := "All the notes are collected: " + userCache3Text("summary three", part(5))
 		seller.summarize(t, merged)
 		filled = (part(95)-long.contextTokens(t))/2 - userCache3Overhead
-		long.prompt(t, ctx, "Write the whole list out.", long.write(t, filled), long.write(t, filled), long.answer(part(8)))
+		long.prompt(t, ctx, "Write the whole list out.", userCachePlanned(t, long.write(t, filled), "Write the whole list"), long.write(t, filled), long.answer(part(8)))
 		long.awaitSummary(t, ctx)
 		long.prompt(t, ctx, "Then close it.", userCacheText("Closed."))
 
@@ -147,8 +148,8 @@ func userCache3RequireBreaks(t testing.TB, long *userCache3Run, first string, se
 		}
 		calls, requests = append(calls, call), append(requests, blocks)
 	}
-	if len(requests) != userCache3Turns || len(forks) != 4 {
-		t.Fatalf("the run took %d turns and %d summary calls, want %d and 4", len(requests), len(forks), userCache3Turns)
+	if len(requests) != userCache3Turns || len(forks) != 3 {
+		t.Fatalf("the run took %d turns and %d summary calls, want %d and 3", len(requests), len(forks), userCache3Turns)
 	}
 	breaks := []int{}
 	for i := 1; i < len(requests); i += 1 {
@@ -165,7 +166,7 @@ func userCache3RequireBreaks(t testing.TB, long *userCache3Run, first string, se
 	}
 	// a summary call is the run's own request at that turn with one new message, so the seller's cache serves at least
 	// what the turn before sent
-	for i, turn := range []int{0, userCache3Unused, userCache3Second - 1, userCache3Merged - 1} {
+	for i, turn := range []int{0, userCache3Second - 1, userCache3Merged - 1} {
 		if i == 0 {
 			turn = 1 + slices.IndexFunc(requests, func(request *userCacheBlocks) bool { return len(request.Blocks)+1 == len(summaries[i].Blocks) })
 		}
@@ -197,7 +198,7 @@ func userCache3RequireBreaks(t testing.TB, long *userCache3Run, first string, se
 			t.Fatalf("turn %d has %d cleared results before a clearing frees a quarter of the budget", turn, stubs)
 		case turn == userCache3Cleared:
 			// the last answer joined the conversation after the request before
-			freed := long.tokensOf(requests[i-1]) + userCache3Budget*5/100 - long.tokensOf(request)
+			freed := long.tokensOf(requests[i-1]) + long.closing - long.tokensOf(request)
 			if stubs != 3 || freed < userCache3Budget/4 {
 				t.Fatalf("the clearing at turn %d cleared %d results and freed %d tokens, want the 3 large ones and a quarter of %d", turn, stubs, freed, userCache3Budget)
 			}
@@ -268,6 +269,8 @@ type userCache3Run struct {
 	events    *userCacheEvents
 	workspace string
 	files     int
+	// the size of the answer before the clearing, in tokens
+	closing int
 	// each turn's cache miss label
 	labels []string
 }
@@ -375,10 +378,9 @@ func TestE2eUserCache3Redaction(t *testing.T) {
 			t.Fatal(err)
 		}
 		harness.SetHost(userBotFileWorkspace(t.TempDir()))
-		methods := append(sidecar.HarnessDaemonMethods(), sidecar.RedactionsDaemonMethods(func(ctx context.Context, call *sidecar.DaemonCall) bool {
-			return core.HarnessAncestor(ctx, int(call.Hello.PeerPid))
-		})...)
-		app := net6SdkApp(t, ctx, core, methods)
+		app := net6SdkApp(t, ctx, core, userCacheRunHarnessMethods(core))
+		// Privacy > Redactions, as an app shows it over the core it runs
+		redactions := sdk.NewSidecarRedactionsForTest(t, core)
 		view, err := app.NewHarness("{}")
 		if err != nil {
 			t.Fatal(err)
@@ -395,7 +397,7 @@ func TestE2eUserCache3Redaction(t *testing.T) {
 				text = "This is the deploy token, " + token + ", for the fixture's mirror."
 			}
 			if turn == userCache3ConfirmedTurn+1 {
-				userCache3Confirm(t, app.Redactions().List, app.Redactions().Decide)
+				userCache3Confirm(t, redactions.List, redactions.Decide)
 			}
 			seller.script(t, userCacheText(fmt.Sprintf("Noted, %d.", turn)))
 			labels = append(labels, userCacheMissOf(t, userCachePrompt(t, ctx, view, agent, events, text)))

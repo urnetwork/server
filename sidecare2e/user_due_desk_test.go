@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -113,17 +114,17 @@ type dueDesk struct {
 	view         *sdk.SidecarHarness
 	events       *dueDeskEvents
 	terminal     *userGatewayCli
-	workspace    string
+	// where each agent has a folder of its own, which its children may share
+	workspace string
 }
 
-// Runs a case at Dana's laptop. Its clock may stand days from the services' own.
+// Runs a case at Dana's laptop.
 func withDueDesk(t *testing.T, options *dueOptions, run func(testing.TB, context.Context, *dueDesk)) {
 	t.Helper()
 	executable := os.Getenv("UR_START3_CLI")
 	if executable == "" {
 		t.Skip("requires the real ur in UR_START3_CLI")
 	}
-	options.Calendar = 48 * time.Hour
 	// her phone shows a change of an agent's state within a second or two
 	configure := options.Configure
 	options.Configure = func(core *sidecar.SidecarSettings) {
@@ -131,8 +132,8 @@ func withDueDesk(t *testing.T, options *dueOptions, run func(testing.TB, context
 		if core.Harness == nil {
 			core.Harness = sidecar.DefaultHarnessSettings()
 		}
-		// a laptop that is awake renews its claim on a run every half minute, which a jump of its clock leaves no time for
-		core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = options.Calendar, options.Calendar
+		// a laptop that is awake renews its claim on a run every half minute, which a jump of the runs' clock leaves no time for
+		core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = 48*time.Hour, 48*time.Hour
 		if configure != nil {
 			configure(core)
 		}
@@ -338,6 +339,69 @@ func (self *dueDesk) paired(t testing.TB, name, model, mentor string) (string, s
 	return id, agent
 }
 
+// Has the laptop run these models once each. It has then seen what a call to
+// one takes, and lets calls to several run side by side.
+func (self *dueDesk) knows(ctx context.Context, t testing.TB, models ...string) {
+	t.Helper()
+	for i, model := range models {
+		id, agent := self.agent(t, fmt.Sprintf("greeting-%d", i+1), model)
+		role := self.role(model)
+		turn := role.turn(t, "Hello.")
+		if err := self.view.Prompt(id, "Say hello."); err != nil {
+			t.Fatal(err)
+		}
+		role.request(ctx, t, turn)
+		turn.stall.Release()
+		if err := agent.WaitForIdle(ctx); err != nil {
+			t.Fatal(err)
+		}
+		agent.Close()
+	}
+}
+
+// Puts a file of Dana's in the folder of the laptop's only agent.
+func (self *dueDesk) put(t testing.TB, path, text string) {
+	t.Helper()
+	folders, err := os.ReadDir(self.workspace)
+	if err != nil || len(folders) != 1 {
+		t.Fatalf("the laptop's agents have %d folders: %v", len(folders), err)
+	}
+	path = filepath.Join(self.workspace, folders[0].Name(), filepath.FromSlash(path))
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// What the file at path reads in each agent's folder that has one.
+func (self *dueDesk) files(t testing.TB, path string) []string {
+	t.Helper()
+	folders, err := os.ReadDir(self.workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	texts := []string{}
+	for _, folder := range folders {
+		data, err := os.ReadFile(filepath.Join(self.workspace, folder.Name(), filepath.FromSlash(path)))
+		if err == nil {
+			texts = append(texts, string(data))
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+	}
+	return texts
+}
+
+// Fails unless an agent's folder on the laptop holds this file with exactly text.
+func (self *dueDesk) workspaceHolds(t testing.TB, path, text string) {
+	t.Helper()
+	if texts := self.files(t, path); !slices.Contains(texts, text) {
+		t.Fatalf("the agents' folders hold %s as %q", path, texts)
+	}
+}
+
 // The private run card of an agent as the laptop's app shows it.
 func (self *dueDesk) card(t testing.TB, id string) sidecar.HarnessRunCard {
 	t.Helper()
@@ -416,7 +480,10 @@ func dueNamedModel(name string, settings *sidecar.HarnessModelSettings) (*sideca
 	if settings != nil {
 		model.HarnessStrength, model.Measured = sidecar.HarnessStrengthStrong, true
 		model.MeasuredOn = settings.MeasuredOn
-		model.HarnessSettings = settings
+		// a manifest refuses a row that decides nothing beside its date
+		if *settings != (sidecar.HarnessModelSettings{MeasuredOn: settings.MeasuredOn}) {
+			model.HarnessSettings = settings
+		}
 	}
 	return model, fmt.Sprintf("local-%s-off", name)
 }

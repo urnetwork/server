@@ -19,7 +19,7 @@ Each run creates a private timestamped log directory. `plan.json` records the Go
 
 ## User scenarios
 
-The user-case inventory records the cases planned in Sidecar's `INTEGRATION.md` and selects one stack variant for each of the 12 smoke cases. Register a user variant in `scheduled-tests.txt` after the Go test or its fixture consumes the selected run settings and the variant passes the first milestone it exercises. A user row contains `user stack <variant> sidecare2e <exact Go test name>`. A case may have further tests of its own, for an "Also" case that needs another world. Name such a test after its case's, as `TestE2eUserStart2LostPhone`, and give it a row on one of the case's variants. It runs with the case and carries the case's ID in its receipt. A row for one exact test can append `tags=sidecar_tag[,sidecar_other_tag]` to add build tags to that test and variant. [Planned user cases](user-tests.tsv)
+The user-case inventory records the cases planned in Sidecar's `INTEGRATION.md` and selects one stack variant for each of the 12 smoke cases. Register a user variant in `scheduled-tests.txt` after the Go test or its fixture consumes the selected run settings and the variant passes the first milestone it exercises. A user row contains `user stack <variant> sidecare2e <exact Go test name>`. A case may have further tests of its own, for an "Also" case that needs another world. Name such a test after its case's, as `TestE2eUserStart2LostPhone`, and give it a row on one of the case's variants. It runs with the case and carries the case's ID in its receipt. A row for one exact test can append `tags=sidecar_tag[,sidecar_other_tag]` to add build tags to that test and variant. Every user phase is built with `sidecar_native_s5` already. [Planned user cases](user-tests.tsv)
 
 At the end of the selected assertions, log one `SIDECAR_E2E_QUALIFICATION ` line from the top-level test, followed by a JSON object. Use `case`, `leg`, `variant` and `seed` strings for the case and the world that ran. Use a `chaos` boolean and a `faults` integer that counts only additional faults fired by the chaos scheduler. The full cadence requires at least one additional fault and the ordinary cadence requires zero. Both cadences still exercise the faults prescribed by the case. Obtain the settings from the world and scheduler that ran the assertions. The runner requires this receipt after all subtests finish and checks that each subtest starts and finishes within its parent test. It saves the verified fields and fault count under `qualification` in `results.jsonl`. Scheduled package phases also receive the recorded seed through `SIDECAR_E2E_SEED`.
 
@@ -63,18 +63,18 @@ closing.finish(ctx, t)                                 // last, while the device
 
 | Check | Read from | What the case says |
 | --- | --- | --- |
-| `privacy` | Every canary of the world's capture, in all encodings, over the blocks' and api's traffic, the stores, Redis, pushes, metrics and logs | `capture.CanaryText(kind)` for text it makes, `closing.Plant(capture, kind, text)` for its own words. A canary no device showed fails; `UnshownKindReasons` names one that no surface can show |
+| `privacy` | Every canary of the world's capture, in all encodings, over the blocks' and api's traffic, the stores, Redis, pushes, metrics and logs | `capture.CanaryText(kind)` for text it makes, `closing.Plant(capture, kind, text)` for its own words. A canary no device showed fails; `UnshownKindReasons` names one that no surface can show. A key a service keeps for itself may stand in the one place its design gives it, by `capture.ExpectCredential` |
 | `metadata` | The object layouts and Redis key families against `metadata_list.yml` | A family no row names by its key goes in `defaultCaseRedisFamilies` (`case_close_redis_test.go`) with the row that covers it in words, the platform file that had it before Sidecar, or the open question. The static schema half runs on the Mac, `TestSchemaGuard` in `sidecartest` |
 | `once` | The sources it names with `Effects().Read` | `Did`, `Refused` and `Undid` for each effect by its key |
 | `money` | `closing.transferLedger(networks...)`, read once the blocks have stopped and settled what they held on a lease, or a ledger of its own | One line a cause: `Moves`, `MovesNothing`, `DrawsAtLeast` |
 | `record` | `closing.authorityRecord(name, client, names)`, each statement's chain and signature worked out again | `Holds(kind, "by "+device)` for every statement, in the log's order |
 | `screen` | What the devices showed | `Showed` or `Reads`, then `Says`, or `SaysError` for the words and the next step |
 | `surprises` | Every device's error lines and events, an sdk app's once its opener has called `hearCaseApp`, the services' error lines, and the alarm metrics | `Surprises().Expect(reason, kind, pattern, min, max)` for one the case causes. One that never comes fails too |
-| `leftovers` | Processes, listeners, goroutines, files under the temp folder, and the socket leases that still run in Redis, once everything has closed | `SharedGoroutines` or `SharedPathReasons` with a reason, `Leftovers().Gone(what, read)` for more |
+| `leftovers` | Processes, listeners, goroutines, files under the temp folder, and the socket leases in Redis that run on for longer than a stopped device's would, once everything has closed. A device that stops says nothing, and its lease lapses in 45 s | `SharedGoroutines` (a worker the process starts once, by its function and the state it rests in) or `SharedPathReasons` with a reason, `Leftovers().Gone(what, read)` for more |
 | `bounds` | The case's time against its priority's bound in `user-tests.tsv`: five minutes for P0 and for a name that is not in it, ten for the others, or `settings.Close.Bound`. At the bound it dumps the blocks, devices and goroutines | Nothing |
 | `replay` | The seed, variant, chaos, tips, and the SHA-256 of the `ur` build and of this binary, which holds the fixtures | `closing.Replay(name, value)` for more |
 
-A case on whole networks says most of this with one `closing.expect(&caseNetwork{...})` for each: its devices, the files each wrote with their versions, and its log's statements in order. It takes a client and a repo of a device that is still open and admitted at the close. `caseRecoverySigner` is the signer where a recovery code signed.
+A case on whole networks says most of this with one `closing.expect(&caseNetwork{...})` for each: its devices, the files each wrote with their versions, what else it drew (`draws`, mail on `mx`), and its log's statements in order. A network that keeps its own store says `community`: it must then draw nothing, and no object, log, repo or key of it may be in a hosted store. `expect` takes a client and a repo of a device that is still open and admitted at the close. `caseRecoverySigner` is the signer where a recovery code signed.
 
 `TestE2eCaseCloseFindsEachPlantedFault` plants one fault of each kind in a world and reads each back.
 
@@ -96,9 +96,8 @@ A case on whole networks says most of this with one `closing.expect(&caseNetwork
 
 ```go
 variant := userVariantOfEnv(t, userVariantHosted, userVariantStore, userVariantIsland) // the variants the case serves
-settings := DefaultUserVariantSettings(variant)
-settings.Configure = append(settings.Configure, closing.join) // the shared close
-world := newUserVariantWorld(t, settings)                     // or newUserVariantMailWorld, newUserVariantRecoveryWorld
+closing := newCaseClose(t, "STORE-1", nil)                    // first; the world joins the running close by itself
+world := newUserVariantWorld(t, DefaultUserVariantSettings(variant)) // or newUserVariantMailWorld, newUserVariantRecoveryWorld
 ```
 
 | Variant | The network | Who holds its store |
@@ -109,9 +108,11 @@ world := newUserVariantWorld(t, settings)                     // or newUserVaria
 
 `Phone` is an sdk app, `Laptop` and `Nas` are stock `ur` processes. `run`, `Terminal`, `Stop`, `Start` and `AwaitStorage` drive a `ur` device. `newUserVariantBase` stops before the sign-up, for a case that watches it: `SignUp`, `OpenDevices`, `NewPhone` with `StandPhone`, `NewNative` with `LoginNative`, `AddNative`, `AddPhone`, and `OpenNasIsland` with `DesignateNas` make each later step. `Grant`, `FileStatement`, `SaveHead` and `NameDevice` write to the network's log from the phone wherever that log is.
 
-Every device reaches the services through `Ingress`, at the origins of the host table built into it. `Calls` lists what a device asked, `AddFault` answers or loses the calls it matches and counts each, `SetOffline` cuts a device, and `CutAfter` cuts it in the middle of a transfer. On `store` and `island` a case ends by showing that evs and gkm were asked nothing and that `HostedTip` is 0.
+Every device reaches the services through `Ingress`, at the origins of the host table built into it. `Calls` lists what a device asked, `AddFault` answers or loses the calls it matches and counts each, `SetOffline` cuts a device, and `CutAfter` cuts it in the middle of a transfer. On `store` and `island` a case ends by showing that evs and gkm were asked nothing and that `HostedTip` is 0. Its `closing.expect` sets `community`: its files draw on no balance, and the stores hold nothing of it.
 
-`newUserVariantRun` reads the seed and chaos of a scheduled row and logs its receipt at `Complete`. `newUserVariantPrivacy` plants canaries and looks for them where the services and the logs could show them. A row needs `tags=sidecar_native_s5`, and its test a `host-table` row in `container/needs.tsv`: the binaries carry the host table of `testdata/store5`, whose names the hosts file has on loopback.
+On `store` and `island` the world turns on Community's rules at api (`model.NetworkLogLocalSettings.CommunityLocal`). They are off by default and no block's config turns them on yet, so a pass here says how Community works with that switch on. The container has no systemd session, so each `ur` device finds a stand-in `systemctl` and `loginctl` first on its PATH: `ServiceCalls` lists what it was asked, and it refuses a call it was not scripted for. It starts nothing. Each daemon's own output is in `daemon.log` under its directory.
+
+`newUserVariantRun` reads the seed and chaos of a scheduled row and logs its receipt at `Complete`. `newUserVariantPrivacy` looks through every row, key and log line for its canaries and secrets; its `Canary` hands the text to the close too, which reads the traffic and wants a device to have shown it. A row needs `tags=sidecar_native_s5`, and its test a `host-table` row in `container/needs.tsv`: the binaries carry the host table of `testdata/store5`, whose names the hosts file has on loopback. By hand, `e2e run --host-table store5` does the same.
 
 ## Redis process restart
 
