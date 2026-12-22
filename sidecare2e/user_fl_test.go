@@ -502,11 +502,12 @@ const (
 // nothing, and one started with `ur claude` everything, since only its model
 // calls go through the gateway to a model in a TEE.
 func TestE2eUserFl4(t *testing.T) {
-	qualification := readUserFlQualification(t, "FL-4", []string{"hosted", "store"}, userFl4Refused, userFl4Gateway)
+	skipUserFlStoreVariant(t, "FL-4")
+	qualification := readUserFlQualification(t, "FL-4", []string{"hosted"}, userFl4Refused, userFl4Gateway)
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
 	texts := userFlHarnessDisclosures(t)
-	runUserFlGatewayWorld(t, userFlVariant(t), func(ctx context.Context, t testing.TB, world *directComputeWorld) {
+	runUserFlGatewayWorld(t, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
 		publishUserFlTeeModel(t, ctx, world)
 		capture := world.T3().Net().Capture()
 		fileText := "Harpsichord rehearsal in the east hall " + capture.CanaryText("a file's text")
@@ -627,11 +628,12 @@ const (
 // plan, whatever his own setting, and gives them to the same Codex once its
 // model calls go through the gateway.
 func TestE2eUserFl5(t *testing.T) {
-	qualification := readUserFlQualification(t, "FL-5", []string{"hosted", "store"}, userFl5Floor, userFl5Gateway)
+	skipUserFlStoreVariant(t, "FL-5")
+	qualification := readUserFlQualification(t, "FL-5", []string{"hosted"}, userFl5Floor, userFl5Gateway)
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
 	texts := userFlHarnessDisclosures(t)
-	runUserFlGatewayWorld(t, userFlVariant(t), func(ctx context.Context, t testing.TB, world *directComputeWorld) {
+	runUserFlGatewayWorld(t, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
 		publishUserFlTeeModel(t, ctx, world)
 		capture := world.T3().Net().Capture()
 		report := "The quarterly plan moves to the north office " + capture.CanaryText("a team file's text")

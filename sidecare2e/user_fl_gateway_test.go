@@ -29,8 +29,8 @@ const (
 	userFlTeeAnswer     = "Recorded answer from the TEE model."
 )
 
-// Runs one case over a world whose networks store where the variant says.
-func runUserFlGatewayWorld(t *testing.T, store string, run func(context.Context, testing.TB, *directComputeWorld)) {
+// Runs one case over a world with mail, signed formats and the compute broker.
+func runUserFlGatewayWorld(t *testing.T, run func(context.Context, testing.TB, *directComputeWorld)) {
 	t.Helper()
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
@@ -38,9 +38,6 @@ func runUserFlGatewayWorld(t *testing.T, store string, run func(context.Context,
 		settings.Dnssec.Sender = defaultWorldInternetSenderSettings()
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 60
-		if store == "store" {
-			settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
-		}
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		configureComputeLedgerWorld(settings, "")
 		world := attachComputeLedgerWorld(t, NewWorld(t, settings))

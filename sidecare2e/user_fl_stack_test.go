@@ -77,17 +77,13 @@ func readUserFlQualification(t *testing.T, name string, variants []string, check
 	return run
 }
 
-// Where this run's networks store. A run that names no variant is hosted.
-func userFlVariant(t testing.TB) string {
+// Reports the store variant as not run. It is a Community network whose NAS is
+// its store indexer (INTEGRATION.md 10.8, item 10), and no world here holds one
+// beside a compute broker and a TEE model.
+func skipUserFlStoreVariant(t *testing.T, name string) {
 	t.Helper()
-	switch variant := os.Getenv("SIDECAR_E2E_VARIANT"); variant {
-	case "", "hosted":
-		return "hosted"
-	case "store":
-		return variant
-	default:
-		t.Fatalf("no FL case stands on a %q variant", variant)
-		return ""
+	if os.Getenv("SIDECAR_E2E_VARIANT") == "store" {
+		t.Skipf("%s on store: not run, for want of the Community store-holder world (10.8, item 10) with a compute broker and a TEE model", name)
 	}
 }
 

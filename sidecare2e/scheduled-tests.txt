@@ -121,3 +121,8 @@ user stack hosted sidecare2e TestE2eUserStore5 tags=sidecar_native_s5,sidecar_pa
 user stack fixture sidecare2e TestE2eUserNet5
 user stack default sidecare2e TestE2eUserModel6
 user stack hosted sidecare2e TestE2eUserTeam6
+user stack hosted sidecare2e TestE2eUserFl1
+user stack hosted sidecare2e TestE2eUserFl2
+user stack hosted sidecare2e TestE2eUserFl3
+user stack hosted sidecare2e TestE2eUserFl4
+user stack hosted sidecare2e TestE2eUserFl5
