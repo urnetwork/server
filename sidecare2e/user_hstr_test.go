@@ -859,12 +859,14 @@ func TestE2eUserHstr3(t *testing.T) {
 
 		// 3. A run whose own budget is the smaller limit names that budget. One with no budget of its own names the cost stop,
 		// which ends it once it is spent, and goes on where Sam says so.
-		budgeted := start("sam-budgeted", strongModel, sidecar.HarnessStrengthStrong, 1)
+		// It holds each call's worst case, $1.05 here, so it has to be more than that to send any.
+		budgeted := start("sam-budgeted", strongModel, sidecar.HarnessStrengthStrong, 2)
 		budgeted.script.then(&userBot7Step{calls: userHstr3Rereads(t, "budgeted-read", "", 1)[0].calls}, &userBot7Step{after: "budgeted-read-0", text: "The notes are tidy."})
 		meters = sam.limited(ctx, t, budgeted, tidy(budgeted, ""), sidecar.HarnessStopEnded, "")
-		if text := meters[0].Text(); !strings.Contains(text, " | budget left $0.99 (run) | ") || !strings.Contains(text, " | cost stop $3.00") {
-			t.Errorf("a run with $1 to spend shows %q", text)
+		if text := meters[0].Text(); !strings.Contains(text, " | budget left $1.99 (run) | ") || !strings.Contains(text, " | cost stop $3.00") {
+			t.Errorf("a run with $2 to spend shows %q", text)
 		}
+		// No two of its calls are the same, so the loop guard has nothing to stop.
 		costly := start("sam-costly", strongModel, sidecar.HarnessStrengthStrong, 0)
 		after := ""
 		for index := range 4 {
@@ -875,7 +877,7 @@ func TestE2eUserHstr3(t *testing.T) {
 			costly.script.then(&userBot7Step{after: after, output: userHstr3Long, calls: []*computetest.ScriptedToolCall{userBot7Call(t, id, "read", map[string]any{"path": id})}})
 			after = id
 		}
-		costly.script.then(&userBot7Step{after: after, calls: []*computetest.ScriptedToolCall{userBot7Call(t, "costly-more", "read", map[string]any{"path": userHstr3Notes})}},
+		costly.script.then(&userBot7Step{after: after, calls: []*computetest.ScriptedToolCall{userBot7Call(t, "costly-more", "read", map[string]any{"path": userHstr3Notes, "limit": 200})}},
 			&userBot7Step{after: "costly-more", text: "The notes are tidy."})
 		meters = sam.limited(ctx, t, costly, tidy(costly, ""), sidecar.HarnessStopEnded, "", userHstr3AtCost(sidecar.HarnessFailureRetry))
 		sam.checkCostStop(t, costly, meters)
@@ -885,14 +887,14 @@ func TestE2eUserHstr3(t *testing.T) {
 
 		// Its next prompt meets the stop again at its first turn, which ends the run where Sam leaves the question. The one
 		// after goes on with a model of the laptop's, which costs nothing.
-		costly.script.then(&userBot7Step{calls: []*computetest.ScriptedToolCall{userBot7Call(t, "costly-again", "read", map[string]any{"path": userHstr3Notes})}})
+		costly.script.then(&userBot7Step{calls: []*computetest.ScriptedToolCall{userBot7Call(t, "costly-again", "read", map[string]any{"path": userHstr3Notes, "limit": 201})}})
 		meters = sam.limited(ctx, t, costly, tidy(costly, " again"), sidecar.HarnessStopCost, userHstr3CostReason, userHstr3AtCost(""))
 		if text := meters[0].Text(); !strings.Contains(text, " | budget left $0.00 (cost stop) | ") {
 			t.Errorf("a run past its cost stop shows %q", text)
 		}
-		costly.script.then(&userBot7Step{calls: []*computetest.ScriptedToolCall{userBot7Call(t, "costly-last", "read", map[string]any{"path": userHstr3Notes})}})
+		costly.script.then(&userBot7Step{calls: []*computetest.ScriptedToolCall{userBot7Call(t, "costly-last", "read", map[string]any{"path": userHstr3Notes, "limit": 202})}})
 		local := sam.script(t, docs, "sam-costly on the laptop's own model")
-		local.then(&userBot7Step{after: "costly-last", calls: []*computetest.ScriptedToolCall{userBot7Call(t, "local-read", "read", map[string]any{"path": userHstr3Notes})}},
+		local.then(&userBot7Step{after: "costly-last", calls: []*computetest.ScriptedToolCall{userBot7Call(t, "local-read", "read", map[string]any{"path": userHstr3Notes, "limit": 203})}},
 			&userBot7Step{after: "local-read", text: "The notes are tidy."})
 		meters = sam.limited(ctx, t, costly, tidy(costly, " once more"), sidecar.HarnessStopEnded, "",
 			userHstr3AtCost(sidecar.HarnessFailureAnotherModel), &userHstrChoice{reason: "Another model", value: docs})

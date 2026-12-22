@@ -355,7 +355,8 @@ func (self *attach17Bench) pageCommand(ctx context.Context, t testing.TB, page s
 	if err != nil {
 		t.Fatalf("find the toolchain's Node runtime: %v", err)
 	}
-	cmd := exec.CommandContext(ctx, "node", filepath.Join(strings.TrimSpace(string(root)), "lib/wasm/wasm_exec_node.js"), page, path)
+	// V8's optimizer gives up on the largest function of a page's build under Node, and takes the process with it
+	cmd := exec.CommandContext(ctx, "node", "--liftoff-only", filepath.Join(strings.TrimSpace(string(root)), "lib/wasm/wasm_exec_node.js"), page, path)
 	// the runtime hands its program at most a few KiB of environment
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME")}
 	return cmd
@@ -631,7 +632,9 @@ func attach17Selected(t testing.TB, build string, modules []*attach17Module, sid
 		found[module.Path] = module
 	}
 	for path, folder := range attach17Libraries {
-		if module := found[path]; module == nil || module.Replace != sidecarPath+folder || module.ReplaceVersion != "" {
+		// go names a folder's version (devel), or gives it none
+		module := found[path]
+		if module == nil || module.Replace != sidecarPath+folder || module.ReplaceVersion != "" && module.ReplaceVersion != "(devel)" {
 			t.Errorf("%s links %s as %+v, not Sidecar's %s", build, path, module, folder)
 		}
 	}

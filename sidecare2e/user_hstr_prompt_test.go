@@ -334,7 +334,8 @@ func checkHstr15Profile(t *testing.T, profile harnessbench.Profile, audit *harne
 			t.Errorf("the weak agent in %s has no %s to read of", profile, name)
 		}
 	}
-	if !strings.HasPrefix(strong.system, strings.TrimPrefix(hstr15Core, "\n\n")) || strings.Contains(strong.system, prompt) || len(strong.tools) <= len(weak.tools) {
+	// a strong agent's own paragraphs stand around the core, and none of the weak prompt is among them
+	if strings.Count(strong.system, hstr15Core) != 1 || strings.Contains(strong.system, prompt) || len(strong.tools) <= len(weak.tools) {
 		t.Errorf("the strong agent in %s has %d tools and the text\n%s", profile, len(strong.tools), strong.system)
 	}
 	weak.scan(t, fmt.Sprintf("the weak agent in %s", profile))

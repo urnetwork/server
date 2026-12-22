@@ -670,7 +670,13 @@ func (self *userParAgent) prompt(t testing.TB, text string) int {
 // Waits until the run's turn, begun at from, settled, and answers every event so far.
 func (self *userParAgent) settled(t testing.TB, from int) []*sidecar.HarnessEvent {
 	t.Helper()
-	events := self.feed.await(t, self.Name()+"'s turn to settle", func(events []*sidecar.HarnessEvent) bool {
+	return self.settledWithin(t, self.feed.settings.ShownTimeout, from)
+}
+
+// settled, for a turn that waits on what may take limit to come.
+func (self *userParAgent) settledWithin(t testing.TB, limit time.Duration, from int) []*sidecar.HarnessEvent {
+	t.Helper()
+	events := self.feed.awaitWithin(t, limit, self.Name()+"'s turn to settle", func(events []*sidecar.HarnessEvent) bool {
 		return 0 <= userParIndex(events, from, sidecar.HarnessEventAgentSettled, "")
 	})
 	settled := userParIndex(events, from, sidecar.HarnessEventAgentSettled, "")
@@ -724,7 +730,13 @@ func (self *userParFeed) shown() []*sidecar.HarnessEvent {
 // Waits, within the bound of one shown event, until done holds for what the app has shown.
 func (self *userParFeed) await(t testing.TB, what string, done func(events []*sidecar.HarnessEvent) bool) []*sidecar.HarnessEvent {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(self.ctx, self.settings.ShownTimeout)
+	return self.awaitWithin(t, self.settings.ShownTimeout, what, done)
+}
+
+// await, for what may take limit to come.
+func (self *userParFeed) awaitWithin(t testing.TB, limit time.Duration, what string, done func(events []*sidecar.HarnessEvent) bool) []*sidecar.HarnessEvent {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(self.ctx, limit)
 	defer cancel()
 	for {
 		changed := self.monitor.NotifyChannel()

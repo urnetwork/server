@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -203,6 +204,82 @@ func newUserFindWorld(t testing.TB, run *userVariantRun, settings *userFindSetti
 	return ctx, self
 }
 
+// With chaos, Dana's store goes away from both of her apps while check runs, her NAS or every hosted service, and comes
+// back.
+func (self *userFindWorld) loseStore(ctx context.Context, t testing.TB, repo *userFindRepo, check func()) {
+	t.Helper()
+	if !self.run.Chaos {
+		return
+	}
+	if self.Nas != nil {
+		self.Nas.Stop()
+		check()
+		self.Nas.Start(ctx, t)
+	} else {
+		// only a request the cut met shows that it acted
+		cut := func() int {
+			count := 0
+			for _, call := range self.Ingress.Calls(userVariantPhone, "", "") {
+				if call.Fault == "offline" {
+					count += 1
+				}
+			}
+			return count
+		}
+		before := cut()
+		self.Ingress.SetOffline(userVariantPhone, true)
+		check()
+		if err := s5Wait(ctx, func() error {
+			if cut() == before {
+				return errors.New("no app has asked for anything")
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("the hosted services away from Dana's apps: %v", err)
+		}
+		self.Ingress.SetOffline(userVariantPhone, false)
+	}
+	self.awaitOnline(ctx, t, repo)
+	self.run.AddFaults(1)
+}
+
+// Waits until both apps reach the store again.
+func (self *userFindWorld) awaitOnline(ctx context.Context, t testing.TB, repo *userFindRepo) {
+	t.Helper()
+	for _, agent := range []*userFindAgent{self.phone, self.desk} {
+		if err := s5Wait(ctx, func() error {
+			_, err := agent.core.EvsClient().Repo(repo.id).List(ctx, &sidecar.EvsReadArgs{Fresh: true, NoWait: true})
+			return err
+		}); err != nil {
+			t.Fatalf("the %s's app does not reach the store again: %v", agent.name, err)
+		}
+	}
+}
+
+// Runs one rg call on the phone while the repo's store is away from it, older being ripgrep's output over the last head
+// the phone saw.
+func (self *userFindRepo) searchAway(ctx context.Context, t testing.TB, older string, search ...string) {
+	t.Helper()
+	call := userFindRg(append(slices.Clone(search), self.url)...)
+	call.mayFail = true
+	shown := self.world.phone.ask(ctx, t, call)[0]
+	text, notices := userFindRgText(shown)
+	if self.world.run.Variant != userVariantStore {
+		// Only Community answers from a device's own copies (DESIGN §11.11, owner decision 816). Hosted must say it
+		// could not search rather than print the older lines as the head's, or nothing.
+		if !shown.failed && !strings.HasSuffix(text, "exit 2\n") || strings.Contains(text, userFindNoMatch) || strings.Contains(text, self.url+"/") {
+			t.Fatalf("the offline phone's rg over %s answered %q", self.url, shown.text)
+		}
+		return
+	}
+	if text != older {
+		t.Fatalf("the offline phone's rg printed %q, wanted its last head's %q", text, older)
+	}
+	if len(notices) != 1 || !strings.HasPrefix(notices[0], "[sidecar] searched "+self.url+" as of ") || !strings.HasSuffix(notices[0], ": this device can't reach its store.") {
+		t.Fatalf("the offline phone does not say how old its answer is: %q", notices)
+	}
+}
+
 // Opens an agent in app, on a phone where mobile is set.
 func openUserFindAgent(ctx context.Context, t testing.TB, name string, app *sdk.Sidecar, mobile bool) *userFindAgent {
 	t.Helper()
@@ -287,8 +364,17 @@ func userFindGit(args ...string) *userFindCall {
 // The timings in --json's end and summary lines, which no two searches share.
 var userFindJsonTiming = regexp.MustCompile(`"(?:nanos|secs)":[0-9]+|"human":"[0-9.]+s"`)
 
-// A line of rg's output, with a mark in place of each timing where it is one of --json's.
+// The last two lines of --stats.
+var userFindStatsTiming = regexp.MustCompile(`^[0-9]+\.[0-9]{6} seconds`)
+
+// The status line of a -q that found a match, where ripgrep prints nothing at all.
+const userFindQuietMatch = "exit 0 (a match)\n"
+
+// A line of rg's output, with a mark in place of each timing where it is one of --json's or of --stats'.
 func userFindUntimed(line string) string {
+	if userFindStatsTiming.MatchString(line) {
+		return userFindStatsTiming.ReplaceAllString(line, "timing seconds")
+	}
 	if !strings.HasPrefix(line, `{"type":"end",`) && !strings.HasPrefix(line, `{"data":{"elapsed_total":`) {
 		return line
 	}
@@ -324,6 +410,21 @@ func userFindRenamedJson(text string) string {
 		renamed.WriteString(userFindUntimed(line))
 	}
 	return renamed.String()
+}
+
+var userFindStatsPrinted = regexp.MustCompile(`(?m)^([1-9][0-9]*) bytes printed$`)
+
+// The same for --stats, which counts the bytes of the lines above it: each name in them is added longer by its folder's
+// address. A search that prints names or counts alone says 0 bytes.
+func userFindRenamedStats(text string, added int) string {
+	return userFindUntimedText(userFindStatsPrinted.ReplaceAllStringFunc(text, func(line string) string {
+		printed, _, _ := strings.Cut(line, " ")
+		count, err := strconv.Atoi(printed)
+		if err != nil {
+			return line
+		}
+		return fmt.Sprintf("%d bytes printed", count+added)
+	}))
 }
 
 // What ur rg printed, apart from the Harness's own lines and --json's timings.
@@ -471,18 +572,32 @@ func writeUserFindFile(t testing.TB, dir string, path string, content string) {
 // What ripgrep prints for args over dir, as ur rg prints it for a repo at url.
 func userFindRipgrep(ctx context.Context, t testing.TB, dir string, url string, args ...string) string {
 	t.Helper()
+	args = slices.Clone(args)
+	for index, word := range args {
+		// a file a flag names lies in the work tree too
+		args[index] = strings.ReplaceAll(word, url, dir)
+	}
 	command := exec.CommandContext(ctx, "rg", slices.Concat([]string{"--no-config", "--sort", "path"}, args, []string{dir})...)
 	// a glob with a slash counts from the work tree's root
 	command.Dir = dir
 	var output, errorOutput bytes.Buffer
 	command.Stdout, command.Stderr = &output, &errorOutput
 	err := command.Run()
-	text := strings.ReplaceAll(output.String(), dir, url)
+	printedDir, printedUrl := dir, url
+	if index := slices.Index(args, "--path-separator"); 0 <= index {
+		printedDir, printedUrl = strings.ReplaceAll(dir, "/", args[index+1]), strings.ReplaceAll(url, "/", args[index+1])
+	}
+	text := strings.ReplaceAll(output.String(), printedDir, printedUrl)
 	if slices.Contains(args, "--json") {
 		text = userFindRenamedJson(text)
 	}
+	if slices.Contains(args, "--stats") {
+		text = userFindRenamedStats(text, strings.Count(output.String(), printedDir)*(len(printedUrl)-len(printedDir)))
+	}
 	var exit *exec.ExitError
 	switch {
+	case err == nil && slices.Contains(args, "-q"):
+		return text + userFindQuietMatch
 	case err == nil:
 		return text
 	case errors.As(err, &exit) && exit.ExitCode() == 1 && errorOutput.Len() == 0:

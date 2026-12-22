@@ -53,12 +53,12 @@
     {
       "platform": "ios/arm64",
       "version": "v0.0.1",
-      "libraries": []
+      "libraries": null
     },
     {
       "platform": "android/arm64",
       "version": "v0.0.1",
-      "libraries": []
+      "libraries": null
     }
   ],
   "models": [

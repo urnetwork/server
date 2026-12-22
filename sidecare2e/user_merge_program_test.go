@@ -50,7 +50,7 @@ func TestE2eUserMerge13(t *testing.T) {
 	qualification := qualifyUserReview(t, "MERGE-13", 3)
 	ran := false
 	var engine *computetest.ScriptedModel
-	withProgramShareWorldOn(t, func(t testing.TB) { engine = tmplModels(t, "") }, func(t testing.TB, ctx context.Context, world *World, shares *programShareWorld) {
+	withProgramShareWorldOn(t, func(t testing.TB) { engine = merge13Models(t) }, func(t testing.TB, ctx context.Context, world *World, shares *programShareWorld) {
 		ran = true
 		capture := world.T3().Net().Capture()
 		for label, words := range map[string]string{"Dana's prompt": merge13Prompt, "a helper's instructions": merge13Times, "a helper's answer": merge13TimesAnswer, "the agent's answer": merge13Answer} {
@@ -77,6 +77,20 @@ func TestE2eUserMerge13(t *testing.T) {
 	if !ran && !t.Failed() {
 		qualification.ranInChild()
 	}
+}
+
+// The model of every agent here, its window wide enough for the whole tool set: a smaller one is not given agent_launch
+// (§7.4).
+func merge13Models(t testing.TB) *computetest.ScriptedModel {
+	t.Helper()
+	qwen := computetest.ScriptedManifestModel("qwen")
+	qwen.Family, qwen.ContextWindow = "qwen", 256*1024
+	engine, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{qwen}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sidecar.UseInferReleaseManifestForTest(t, engine.Manifest())
+	return engine
 }
 
 // Dana's laptop, the first of the share world's desktops, with her agents repo, its app and its terminal.

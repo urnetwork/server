@@ -128,8 +128,10 @@ func TestE2eUserTmpl18Program(t *testing.T) {
 		if sheet.TemplateOrigin != tmpl18Unchanged || sheet.Trusted || sheet.FileKind != sidecar.ProgramKindTemplate || sheet.Name != program.Name || len(sheet.Agents) != len(program.Agents) {
 			t.Fatalf("Sam's import sheet: %+v", sheet)
 		}
+		sam.shows(tmplLaptop, "the app's import sheet", raw, tmpl18Unchanged)
+		// the question names the template, and the answer after it says the copy is untrusted
 		output := sam.laptop.confirm(t, ctx, tmpl18Unchanged, "y", "program", "import", path)
-		sam.shows(tmplLaptop, "ur program import", output, tmpl18Unchanged, "Imported program ")
+		sam.shows(tmplLaptop, "ur program import", output, "Imported program ", "untrusted")
 		imported := tmpl18Imported(t, output)
 		sam.pushed(ctx, t)
 		row := sam.page(t, imported).Program

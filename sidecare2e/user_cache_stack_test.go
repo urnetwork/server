@@ -57,6 +57,8 @@ type cacheStackSettings struct {
 	HarnessClock bool
 	// Edits each device's settings before it starts, after the world's own changes; nil leaves them.
 	Device func(world *cacheStackWorld, device *sidecar.SidecarSettings)
+	// Edits, after Device, the settings of the first device alone, which is the one she works on; nil leaves them.
+	Laptop func(device *sidecar.SidecarSettings)
 	// Whether the world has a model inside verified hardware beside the provider's two (teeComputeWorld). Its instances
 	// each keep a cache by themselves, for the prices above but a write's, which costs what any input does.
 	Tee bool
@@ -248,6 +250,7 @@ func (self *cacheStackWorld) extend(t testing.TB, clock *directFixtureClock,
 				settings.Device(self, device)
 			}
 		},
+		laptop: settings.Laptop,
 		provider: func(args *computetest.FakeInferenceProviderArgs) {
 			args.Apis = []sidecar.InferApiForm{sidecar.InferApiMessages, sidecar.InferApiResponses}
 			args.Caches, args.Respond = caches, respond
