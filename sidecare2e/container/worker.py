@@ -104,6 +104,7 @@ NEED_VALUES = {
     "test-binary": r"[A-Z][A-Z0-9_]*=[a-z][a-z0-9_/-]*",
     "source": r"[a-z][a-z0-9_/.-]*",
     "site": r"[a-z][a-z0-9_/.-]*",
+    "release-ur": r"[a-z0-9-]+",
     "variable": r"[A-Z][A-Z0-9_]*=.+",
 }
 
@@ -213,6 +214,10 @@ class Build:
             return self.compiled[name]
         source_words = [*(["-overlay", str(overlay)] if overlay else []), *(["-modfile", str(modfile)] if modfile else [])]
         command = [self.go, words[0], *source_words, *words[1:-1], "-o", str(self.folder / name), words[-1]]
+        return self.make(name, command, directory, target)
+
+    def make(self, name, command, directory, target):
+        """Runs the command that writes a named file of the build."""
         environment = {**os.environ, "GOWORK": "off", "GOFLAGS": self.go_flags, **target}
         done = subprocess.run(command, cwd=directory, env=environment, text=True, check=False,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -255,6 +260,19 @@ class Build:
     def command_line(self, table=""):
         return self.compile("-".join(filter(None, ["ur", table])), self.paths["sidecar"] / "cli", "build",
                             f"-ldflags={LINK_FLAGS}", ".", overlay=self.overlay(table))
+
+    def release_command_line(self, table):
+        """The `ur` a test stamps into any release of its own. Sidecar's releaseur builds it for the worker, and itself
+        runs on this host."""
+        name = "-".join(filter(None, ["release-ur", table]))
+        if name in self.compiled:
+            return self.compiled[name]
+        sidecar = self.paths["sidecar"]
+        command = [self.go, "run", "./sidecartest/cmd/releaseur", "-source", str(sidecar), "-output", str(self.folder / name),
+                   "-goos", PLATFORM["GOOS"], "-goarch", PLATFORM["GOARCH"], "-go", self.go]
+        if table:
+            command += ["-replace", f"api_hosts_v1.json={HOST_TABLES / table / 'api_hosts_v1.json'}"]
+        return self.make(name, command, sidecar, {})
 
     def overlay(self, table):
         """Puts one of the suite's host tables in the place of Sidecar's."""
@@ -337,6 +355,11 @@ class Build:
                 if not (checkout / path).is_file():
                     raise ValueError(f"{name} reads {value}, which is not in the checkout")
                 self.sources.add(value)
+                continue
+            if need == "release-ur":
+                built = self.release_command_line(value)
+                self.manifest["inputs"].setdefault(name, {})["UR_E2E_RELEASE_UR"] = built
+                names.add(built["file"])
                 continue
             variable, _, target = value.rpartition("=")
             repository, _, target_path = self.sibling(target)
