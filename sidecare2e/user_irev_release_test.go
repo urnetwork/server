@@ -346,27 +346,51 @@ func (self *userReviewDesk) schedule(ctx context.Context, t testing.TB, name str
 	return program.Id, *filed.ScheduleId
 }
 
-// Read the terminal state from the durable scheduler, never the model.
+// The model calls of a run that went wrong, each with its last message and
+// its error, for the failure's text.
+func userReviewCalls(calls []*computetest.ScriptedCall) string {
+	var text strings.Builder
+	for i, call := range calls {
+		last := ""
+		if call.Request != nil && 0 < len(call.Request.Messages) {
+			last = call.Request.Messages[len(call.Request.Messages)-1].Text()
+		}
+		fmt.Fprintf(&text, "%d %s turn %d error %v last %q\n", i+1, call.Name, call.Turn, call.Err, last)
+	}
+	return text.String()
+}
+
+// The occurrence's end as the durable scheduler has it, never the model;
+// empty while it has none.
+func (self *userReviewDesk) ended(ctx context.Context, schedule sidecar.Id) (string, error) {
+	sheet, err := self.terminal.core.ProgramSchedules()
+	if err != nil {
+		return "", err
+	}
+	rows, err := sheet.List(ctx)
+	if err != nil {
+		return "", err
+	}
+	for _, row := range rows {
+		if row.ScheduleId != nil && *row.ScheduleId == schedule && row.LastOutcome != sidecar.ProgramScheduleRunning {
+			return row.LastOutcome, nil
+		}
+	}
+	return "", nil
+}
+
+// Waits for the occurrence to end with expected.
 func (self *userReviewDesk) outcome(ctx context.Context, t testing.TB, schedule sidecar.Id, expected string) {
 	t.Helper()
-	sheet, err := self.mailbox.Reader.Sidecar().ProgramSchedules()
-	if err != nil {
-		t.Fatal(err)
-	}
 	awaitPassiveVaultT3(t, ctx, "the durable schedule outcome", func(ctx context.Context) (bool, error) {
-		rows, err := sheet.List(ctx)
-		if err != nil {
+		ended, err := self.ended(ctx, schedule)
+		if err != nil || ended == "" {
 			return false, err
 		}
-		for _, row := range rows {
-			if row.ScheduleId != nil && *row.ScheduleId == schedule && row.LastOutcome != "" && row.LastOutcome != sidecar.ProgramScheduleRunning {
-				if row.LastOutcome != expected {
-					return false, fmt.Errorf("terminal result %q, expected %q", row.LastOutcome, expected)
-				}
-				return true, nil
-			}
+		if ended != expected {
+			return false, fmt.Errorf("terminal result %q, expected %q", ended, expected)
 		}
-		return false, nil
+		return true, nil
 	})
 }
 
@@ -604,24 +628,38 @@ func (self *userReviewDesk) deliver(ctx context.Context, t testing.TB, release *
 // or a run nobody scheduled, and checks what the reviewer read each time.
 func (self *userReviewDesk) judge(ctx context.Context, t testing.TB, release *userReviewRelease, delivery *userReviewDelivery, events <-chan *sidecar.HarnessEvent, stall *computetest.ScriptedStall, start int) {
 	t.Helper()
-	select {
-	case <-stall.Reached():
-	case <-ctx.Done():
-		t.Fatalf("wait for first delivery check: %v", ctx.Err())
-	}
-	calls := self.model.Calls()[start:]
-	if len(calls) != 3 || calls[0].Name != irevWorker || calls[1].Name != irevWorker || calls[2].Name != irevJudge {
-		t.Fatal("an earlier step was reviewed")
-	}
-	self.delivered(ctx, t, release, false)
-	stall.Release()
 	goal, task := irevProgramGoal, irevProgramTask
 	if delivery.schedule == (sidecar.Id{}) {
 		goal, task = "", ""
 	}
 	executions, otherWork := 0, false
+	reached := stall.Reached()
+	// A run that is refused, stops early or never starts has no delivery to
+	// wait for. The schedule's minute is at most 85 seconds away.
+	early := time.NewTicker(500 * time.Millisecond)
+	defer early.Stop()
+	overdue := time.Now().Add(150 * time.Second)
 	for {
 		select {
+		case <-reached:
+			reached = nil
+			calls := self.model.Calls()[start:]
+			if len(calls) != 3 || calls[0].Name != irevWorker || calls[1].Name != irevWorker || calls[2].Name != irevJudge {
+				t.Fatalf("an earlier step was reviewed:\n%s", userReviewCalls(calls))
+			}
+			self.delivered(ctx, t, release, false)
+			stall.Release()
+		case <-early.C:
+			if reached == nil || delivery.schedule == (sidecar.Id{}) {
+				continue
+			}
+			ended, err := self.ended(ctx, delivery.schedule)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ended != "" || len(self.model.Calls()) == start && time.Now().After(overdue) {
+				t.Fatalf("the schedule ended %q with no delivery to review, after the calls:\n%s", ended, userReviewCalls(self.model.Calls()[start:]))
+			}
 		case event := <-events:
 			switch event.Type {
 			case sidecar.HarnessEventReview:
@@ -677,7 +715,7 @@ func (self *userReviewDesk) judge(ctx context.Context, t testing.TB, release *us
 					(delivery.parked != nil) == release.passes() || otherWork == release.passes() {
 					t.Fatalf("%s ended %q %q with %d checks and %d calls", release.name, reason, message, len(delivery.cards), executions)
 				}
-				calls = self.model.Calls()[start:]
+				calls := self.model.Calls()[start:]
 				for i, call := range calls {
 					// one review to a draft, and none of any other step
 					if want := i < 2+2*len(release.attempts) && 2 <= i && i%2 == 0; call.Err != nil || call.Name == irevJudge != want {
