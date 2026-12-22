@@ -273,7 +273,8 @@ func TestE2eUserImp10(t *testing.T) {
 		}
 	})
 	endUserImportPart(t, "IMP-10", "programImportRepository, which reads whether a branch is protected and whose it is, has no implementation, "+
-		"so a push to the import's own branch is held too and step 3 cannot pass; and the shipped enclave daemon applies no network settings but none "+
+		"so a push to the import's own branch is held too, and the container's git worker (sidecar/git_container_linux.go) is in the image's build alone, "+
+		"so step 3 cannot run; and the shipped enclave daemon applies no network settings but none "+
 		"(cli/cmd_enclave_daemon.go), so this test applied the import's for it, without which every read of a file is refused")
 }
 
