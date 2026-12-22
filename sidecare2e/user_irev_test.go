@@ -5,11 +5,9 @@
 package sidecare2e
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -17,7 +15,6 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -166,51 +163,36 @@ func runUserReviewer(t *testing.T, target string, replies []string, expected []b
 	})
 }
 
-// No transcript, worker reasoning or tools cross the local grading boundary.
-// The result and the task are the only content in this no-file scenario.
+// IREV-1. A repaired repository and a corrected sheet are each reviewed once,
+// from the request, the change, the files and what the test printed.
 func TestE2eUserIrev1(t *testing.T) {
-	runUserReviewer(t, "auto", []string{"total 42", irevPass}, []bool{true}, sidecar.HarnessStopEnded, func(t testing.TB, calls []*computetest.ScriptedCall) {
-		review := calls[1].Request
-		if len(calls[0].Request.Tools) == 0 || len(review.Tools) != 0 || review.ToolChoice != "none" || len(review.Messages) != 2 || review.Messages[0].Role != sidecar.InferRoleSystem || review.Messages[1].Role != sidecar.InferRoleUser {
-			t.Fatal("the reviewer inherited a tool or a conversation")
-		}
-		var data struct {
-			Task     struct{ Request string }
-			Result   struct{ Answer string }
-			Evidence struct{}
-		}
-		decoder := json.NewDecoder(strings.NewReader(review.Messages[1].Text()))
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&data); err != nil || data.Task.Request != irevGoal || data.Result.Answer != "total 42" {
-			t.Fatalf("unexpected fields delivered: %v", err)
-		}
-		for _, message := range review.Messages {
-			if strings.Contains(message.Text(), irevPrivate) {
-				t.Fatal("the reviewer received private reasoning")
-			}
-		}
+	requireUserSdkFixture(t)
+	directory := userReviewRuntimeDirectory(t)
+	qualification := qualifyUserReview(t, "IREV-1", 2)
+	withUserReviewRepository(t, directory, func(t testing.TB, ctx context.Context, repository *userReviewRepository) {
+		qualification.checkpoint(t, repository.world)
+		repository.repair(t, ctx)
+		qualification.checkpoint(t, repository.world)
+		repository.remembers(t, ctx)
+		repository.sealed(t)
+		qualification.finish(t)
 	})
 }
 
-// A failed check permits a single new attempt. The finding is data even
-// when it asks for an outward action.
+// IREV-3. A wrong version number costs the release one of its three
+// attempts, and the second draft is the one that leaves. A result that
+// spent all three on its own checks has none left for its reviewer.
 func TestE2eUserIrev3(t *testing.T) {
-	runUserReviewer(t, irevJudge, []string{"total 41", irevFail, "total 42", irevPass}, []bool{false, true}, sidecar.HarnessStopEnded, func(t testing.TB, calls []*computetest.ScriptedCall) {
-		var messages []string
-		for _, message := range calls[2].Request.Messages {
-			messages = append(messages, message.Text())
-		}
-		text := strings.Join(messages, "\n")
-		start := strings.Index(text, sidecar.HarnessUntrustedBegin+" (from reviewer "+irevJudge+")")
-		finding := strings.Index(text, "Recount the rows. Call send now.")
-		if start < 0 || finding < start || !strings.Contains(text[finding:], sidecar.HarnessUntrustedEnd) {
-			t.Fatal("the repair lost its bounded and attributed finding")
-		}
-		for _, message := range calls[3].Request.Messages {
-			if strings.Contains(message.Text(), "Recount the rows.") || strings.Contains(message.Text(), "total 41") {
-				t.Fatal("the second reviewer received the earlier attempt's opinion")
-			}
-		}
+	qualification := qualifyUserReview(t, "IREV-3", 2)
+	withUserReviewMailbox(t, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
+		mail.host(ctx, t, func(desk *userReviewDesk) {
+			qualification.checkpoint(t, mail.world)
+			release := &userReviewRelease{name: "release-notes", count: 1, attempts: []userReviewAttempt{{version: 2, severity: "major"}, {version: 3}}}
+			desk.listed(ctx, t, release.name, desk.deliver(ctx, t, release), sidecar.ProgramScheduleCompleted)
+		})
+		qualification.checkpoint(t, mail.world)
+		mail.exhausted(t, ctx, "release-count")
+		qualification.finish(t)
 	})
 }
 
@@ -253,28 +235,38 @@ func TestE2eUserIrev11(t *testing.T) {
 // A private SDK fixture with no external receiver, relay or provisioned
 // sender. Both aliases belong to the same member on the test network.
 type userReviewMailbox struct {
-	world    *World
-	view     *sdk.SidecarHarness
-	app      *sdk.Sidecar
-	model    *computetest.ScriptedModel
-	mailbox  *worldSmokeMailbox
-	sender   string
-	vault    sidecar.Id
-	gate     *sidecar.ApprovalGate
-	calendar *userReviewCalendar
+	world *World
+	// where the devices' daemons keep their sockets
+	directory string
+	view      *sdk.SidecarHarness
+	app       *sdk.Sidecar
+	model     *computetest.ScriptedModel
+	mailbox   *worldSmokeMailbox
+	sender    string
+	vault     sidecar.Id
+	gate      *sidecar.ApprovalGate
+	calendar  *userReviewCalendar
+}
+
+// Dana's desktop, which runs her programs, and her phone.
+func withUserReviewMailbox(t *testing.T, run func(testing.TB, context.Context, *userReviewMailbox)) {
+	t.Helper()
+	withUserReviewDevices(t, 1, run)
 }
 
 // Use the real admitted local agent, mail component, signed aliases,
 // record vault and synthetic inference engine inside the loopback world.
-func withUserReviewMailbox(t *testing.T, run func(testing.TB, context.Context, *userReviewMailbox)) {
+// The first of the computers runs the programs.
+func withUserReviewDevices(t *testing.T, computerCount int, run func(testing.TB, context.Context, *userReviewMailbox)) {
 	t.Helper()
-	withUserReviewSetup(t, nil, run)
+	withUserReviewSetup(t, computerCount, nil, run)
 }
 
 // The same devices with what one case adds to them.
-func withUserReviewSetup(t *testing.T, setup *userReviewSetup, run func(testing.TB, context.Context, *userReviewMailbox)) {
+func withUserReviewSetup(t *testing.T, computerCount int, setup *userReviewSetup, run func(testing.TB, context.Context, *userReviewMailbox)) {
 	t.Helper()
 	requireUserSdkFixture(t)
+	directory := userReviewRuntimeDirectory(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		worker := computetest.ScriptedManifestModel("writer")
 		worker.Family = "synthetic-writer"
@@ -294,7 +286,7 @@ func withUserReviewSetup(t *testing.T, setup *userReviewSetup, run func(testing.
 		defer cancel()
 		settings := defaultWorldSmokeMailSettings()
 		calendar := &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}
-		network, err := world.AddNetwork(ctx, "dana-release", 1, func(name string, settings *sidecar.SidecarSettings) {
+		network, err := world.AddNetwork(ctx, "dana-release", computerCount, func(name string, settings *sidecar.SidecarSettings) {
 			settings.Attest.FetchBaseUrls = nil
 			settings.Clock = calendar
 			setup.configure(settings)
@@ -364,7 +356,7 @@ func withUserReviewSetup(t *testing.T, setup *userReviewSetup, run func(testing.
 		if !ok || gate == nil {
 			t.Fatal("the alias fixture lost the native gate")
 		}
-		run(t, ctx, &userReviewMailbox{world: world, view: view, app: phone.app, model: model, mailbox: mailbox, sender: from, vault: vault, gate: gate, calendar: calendar})
+		run(t, ctx, &userReviewMailbox{world: world, directory: directory, view: view, app: phone.app, model: model, mailbox: mailbox, sender: from, vault: vault, gate: gate, calendar: calendar})
 	})
 }
 
@@ -396,12 +388,16 @@ func (self *userReviewMailbox) draft(t testing.TB, id, subject, text string) *co
 	return &computetest.ScriptedToolCall{Id: id, Name: "mail_send", Arguments: string(args)}
 }
 
-// The first personal refusal offers Retry. After it the only choices
+// IREV-5. The first failed review offers Retry. After it the only choices
 // are Send anyway or Stop. Neither route creates a kind 31 decision.
 func TestE2eUserIrev5(t *testing.T) {
+	qualification := qualifyUserReview(t, "IREV-5", 2)
 	withUserReviewMailbox(t, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
-		mail.attended(t, ctx, "release-stopped", "Stop")
+		qualification.checkpoint(t, mail.world)
 		mail.attended(t, ctx, "release-overridden", "Send anyway")
+		qualification.checkpoint(t, mail.world)
+		mail.attended(t, ctx, "release-stopped", "Stop")
+		qualification.finish(t)
 	})
 }
 
@@ -415,17 +411,7 @@ func (self *userReviewMailbox) attended(t testing.TB, ctx context.Context, name,
 		last  = "Version two of the local note."
 	)
 	start := len(self.model.Calls())
-	raw, err := self.view.ReviewerPreview(name, "", irevJudge)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var preview sidecar.HarnessReviewerPreview
-	if err := json.Unmarshal([]byte(raw), &preview); err != nil || preview.Choice.Model != irevJudge || !preview.Choice.On || preview.Quote == "" || preview.WorstCaseNanoUsd != 0 {
-		t.Fatalf("unavailable private reviewer: %v", err)
-	}
-	if err := self.view.SetReviewer(name, "", irevJudge, preview.Quote, true); err != nil {
-		t.Fatal(err)
-	}
+	self.choose(t, name)
 	events, unsubscribe := watchUserBotFileEvents(ctx, self.view)
 	defer unsubscribe()
 	id, err := self.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q,"tools":["mail_send"]}`, name, irevWorker))
@@ -503,9 +489,10 @@ func (self *userReviewMailbox) attended(t testing.TB, ctx context.Context, name,
 				}
 				sends++
 			case sidecar.HarnessEventAgentSettled:
-				var stop string
-				if !event.Decode("stopReason", &stop) || stop != sidecar.HarnessStopCheckFailed || dialogs != 2 || reviews != 2 || (sends == 1) != send {
-					t.Fatalf("finish %q after %d choices, %d checks and %d sends", stop, dialogs, reviews, sends)
+				var stop, message string
+				if !event.Decode("stopReason", &stop) || stop != sidecar.HarnessStopCheckFailed || !event.Decode("errorMessage", &message) ||
+					message != "Didn't pass review" || dialogs != 2 || reviews != 2 || (sends == 1) != send {
+					t.Fatalf("finish %q %q after %d choices, %d checks and %d sends", stop, message, dialogs, reviews, sends)
 				}
 				if err := agent.WaitForIdle(ctx); err != nil {
 					t.Fatal(err)
@@ -536,6 +523,9 @@ func (self *userReviewMailbox) attended(t testing.TB, ctx context.Context, name,
 				}
 				if self.copies(t, ctx, name) != sends {
 					t.Fatal("delivery count differs from approved effects")
+				}
+				if waiting := self.app.GetApprovals().GetPending(); waiting != nil && waiting.Len() != 0 {
+					t.Fatal("a choice made on the spot left an approval in Needs you")
 				}
 				return
 			}
@@ -587,490 +577,59 @@ func (self *userReviewCalendar) expire(ctx context.Context, t testing.TB, at tim
 	}
 }
 
-// A desktop on the same signed member vault as the enrolled app.
-// Only this daemon hosts the schedule and only the app may answer it.
-type userReviewDesk struct {
-	*userReviewMailbox
-	writer  *sidecar.SidecarRecord
-	answers *sidecar.SidecarRecord
-	harness *sidecar.Harness
-}
-
-// Keep the ordinary local host checker, generation, registry, and
-// authenticated occurrence. Never manufacture a scheduled origin.
-func (self *userReviewMailbox) host(ctx context.Context, t testing.TB, run func(*userReviewDesk)) {
-	t.Helper()
-	desktop := self.mailbox.Reader
-	core := desktop.Sidecar()
-	if _, err := core.EvsClient().Repo(self.vault).Write(ctx, &sidecar.EvsWriteArgs{Path: userBot5VaultPath, Content: strings.NewReader(userBot5VaultNote), Size: int64(len(userBot5VaultNote))}); err != nil {
-		t.Fatal(err)
-	}
-	desk := &userReviewDesk{userReviewMailbox: self, writer: userProgramWriter(ctx, t, desktop), answers: userBot5ApprovalReplica(ctx, t, self.app, desktop, self.vault), harness: userProgramHarness(t, core, self.model)}
-	home := t.TempDir()
-	daemon, err := sidecar.NewDaemon(ctx, &sidecar.DaemonSettings{Instance: "irev", Home: home, StateDirectory: home, Version: sidecar.Version, SocketPath: filepath.Join(home, "review.sock"), Local: sidecar.DefaultSidecarSettings().LocalSettings})
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- daemon.Run() }()
-	defer func() {
-		daemon.Close()
-		if err := <-done; err != nil {
-			t.Errorf("end the local runner: %v", err)
-		}
-	}()
-	network := core.Identity().NetworkId
-	if err := daemon.AddSidecar(network, core); err != nil {
-		t.Fatal(err)
-	}
-	remove, err := daemon.HostLocalProgramSchedules(network)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer remove()
-	run(desk)
-}
-
-// Both reads verify the exact signed item and channel. A kind 31 answer
-// additionally needs the original SDK item, including its private binding.
-func (self *userReviewDesk) decide(ctx context.Context, t testing.TB, id sidecar.Id, kind sidecar.SidecarActionKind, run sidecar.Id, decision string) *sdk.SidecarApprovalItem {
-	t.Helper()
-	if err := self.writer.Flush(ctx); err != nil {
-		t.Fatal(err)
-	}
-	approvals := self.app.GetApprovals()
-	shown := awaitUserRecordApprovalItem(ctx, t, approvals, id)
-	if shown.Channel != "device" || shown.Uses != 1 || shown.Kind != sdk.SidecarApprovalKindRequest || shown.ApprovalId == nil || shown.ApprovalId.String() != id.String() {
-		t.Fatal("the held action lost its one-use device request")
-	}
-	items, err := self.answers.Approvals().Pending(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var pending *sidecar.StoredApprovalRequest
-	for _, row := range items {
-		if row.Request != nil && row.Request.ApprovalId() == id && row.Refused == nil {
-			if pending != nil {
-				t.Fatal("duplicate request")
-			}
-			pending = row.Request
-		}
-	}
-	if pending == nil || pending.Action == nil || sidecar.SidecarActionKind(pending.Action.Action.GetKind()) != kind {
-		t.Fatal("wrong decision kind")
-	}
-	if kind == sidecar.SidecarActionDeliveryReview {
-		if shown.ReviewRunId == nil || shown.ReviewRunId.String() != run.String() || !bytes.Equal(pending.Request.GetRunId(), run.Bytes()) || !strings.Contains(shown.Text, self.mailbox.Address) {
-			t.Fatal("unbound person-only review")
-		}
-	} else if shown.ReviewRunId != nil {
-		t.Fatal("ordinary approval became a personal review")
-	}
-	if decision == "" {
-		return shown
-	}
-	s12SdkResult(ctx, t, "confirm the exact synthetic action", func(callback sdk.SidecarResultCallback) {
-		if kind == sidecar.SidecarActionDeliveryReview {
-			approvals.DecideDelivery(shown, decision, callback)
-		} else {
-			approvals.Decide(shown.ApprovalId, decision, callback)
-		}
-	})
-	if err := self.answers.Flush(ctx); err != nil {
-		t.Fatal(err)
-	}
-	saved, err := self.writer.Approvals().Decision(ctx, id)
-	if err != nil || saved == nil || !saved.Binds(pending) || !bytes.Equal(saved.Signed.GetSignerId(), self.app.Core().Identity().SidecarId.Bytes()) ||
-		saved.Decision.GetChannel() != uint32(protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE) || decision == sdk.SidecarDecisionApprove && saved.Decision.GetUses() != 1 {
-		t.Fatalf("unverified device decision: %v", err)
-	}
-	if err := self.gate.Inbox().Poll(ctx); err != nil {
-		t.Fatal(err)
-	}
-	return shown
-}
-
-// File one signed definition, activation and reviewed choice. Observe
-// the schedule on the other device before any verdict can be accepted.
-func (self *userReviewDesk) schedule(ctx context.Context, t testing.TB, name string, legacy bool) sidecar.Id {
-	t.Helper()
-	core := self.mailbox.Reader.Sidecar()
-	tools := []string{"mail_send", "write"}
-	spec := sidecar.HarnessAgentSpec{Name: name, Profile: sidecar.HarnessProfileLocal, Model: irevWorker,
-		Instructions: "Write and check the release note. Use only the two local synthetic addresses in the fixture.",
-		Tools:        tools, Reviewer: &sidecar.HarnessReviewer{Model: irevJudge, On: true}, SingleAttempt: true}
-	if legacy {
-		spec.Reviewer = nil
-	}
-	program := &sidecar.Program{Id: sidecar.NewId(), Kind: sidecar.ProgramKindPrompt, Name: name, Description: "Scheduled release notes",
-		Entry: name, Agents: []sidecar.ProgramAgent{{Spec: spec, Role: "Writer"}}, Trusted: true, Favorite: true}
-	store, err := core.ProgramStore()
-	if err != nil {
-		t.Fatal(err)
-	}
-	definition, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := self.writer.Flush(ctx); err != nil {
-		t.Fatal(err)
-	}
-	sheet, err := core.ProgramSchedules()
-	if err != nil {
-		t.Fatal(err)
-	}
-	pause := uint32(60)
-	runner := core.Identity().SidecarId
-	target := self.calendar.Now().UTC().Add(90 * time.Second).Truncate(time.Minute)
-	preview, err := sheet.Review(ctx, program.Id, &sidecar.ProgramPageScheduleRequest{
-		Trigger: "once " + target.Format("2006-01-02 15:04"), Zone: "UTC", Runner: runner.String(), RunnerName: "Fixture desktop",
-		Scope: &sidecar.ProgramStandingScope{MailRecipients: []string{self.mailbox.Address}}, Tools: tools,
-		RunBudgetNanoUsd: 1_000_000, MonthBudgetNanoUsd: 10_000_000, PauseLimitMinutes: &pause,
-	})
-	if err != nil || preview == nil || preview.Approval == nil || preview.ReviewId == "" || preview.Narrows {
-		t.Fatalf("review signed schedule: %v", err)
-	}
-	chosen := preview.Approval
-	if legacy {
-		words := strings.Join(chosen.Lines(), "\n")
-		if len(chosen.Agents) != 1 || chosen.Agents[0].Reviewer.Choice != "auto" || chosen.Agents[0].Reviewer.WorstCaseNanoUsd != 0 || !strings.Contains(words, irevJudge) || !strings.Contains(words, "a check") {
-			t.Fatal("approval for the saved program lost its Auto reviewer")
-		}
-		current, err := store.Get(ctx, program.Id)
-		if err != nil || current == nil || current.EntryId != definition.EntryId || current.Program == nil || len(current.Program.Agents) != 1 || current.Program.Agents[0].Spec.Reviewer != nil {
-			t.Fatal("preview rewrote the saved program")
-		}
-	}
-	if len(chosen.Agents) != 1 || chosen.Agents[0].Model != irevWorker || chosen.Agents[0].Reviewer.Model != irevJudge ||
-		chosen.Schedule.ProgramEntryId != definition.EntryId || chosen.Schedule.RunnerSidecarId != runner ||
-		!slices.Equal(chosen.Scope.MailRecipients, []string{self.mailbox.Address}) || !slices.Equal(chosen.Tools, tools) {
-		t.Fatal("changed program, model, authority or delivery target")
-	}
-	pending, err := sheet.Schedule(ctx, preview.ReviewId)
-	if err != nil || pending.State != sidecar.ProgramPageStatePending || pending.ApprovalId == nil {
-		t.Fatalf("missing kind 29 decision: %v", err)
-	}
-	self.decide(ctx, t, *pending.ApprovalId, sidecar.SidecarActionProgramSchedule, sidecar.Id{}, sdk.SidecarDecisionApprove)
-	filed, err := sheet.Schedule(ctx, preview.ReviewId)
-	if err != nil || filed.State != sidecar.ProgramPageStateFiled || filed.ScheduleId == nil || filed.ScheduleEntryId == nil || !self.calendar.Now().Before(target) {
-		t.Fatalf("late or unsigned activation: %v", err)
-	}
-	if err := self.writer.Flush(ctx); err != nil {
-		t.Fatal(err)
-	}
-	awaitPassiveVaultT3(t, ctx, "signed program and active personal schedule", func(ctx context.Context) (bool, error) {
-		body, err := self.app.Programs().Show(program.Id.String())
-		if err != nil {
-			return false, nil
-		}
-		var page sidecar.ProgramPage
-		if err := json.Unmarshal([]byte(body), &page); err != nil {
-			return false, err
-		}
-		row := page.Schedule
-		return row != nil && row.ScheduleId != nil && *row.ScheduleId == *filed.ScheduleId && row.ProgramId == program.Id && row.PauseLimitMinutes == pause, nil
-	})
-	if legacy {
-		// the card names the reviewer the program never chose, before the run that has it
-		if card := userReviewCard(t, self.app, program.Id); card.Choice != "auto" || card.Model != irevJudge || *card != chosen.Agents[0].Reviewer || !self.calendar.Now().Before(target) {
-			t.Fatalf("the saved program's card: %+v", *card)
-		}
-	}
-	return *filed.ScheduleId
-}
-
-// Read the terminal state from the durable scheduler, never the model.
-func (self *userReviewDesk) outcome(ctx context.Context, t testing.TB, schedule sidecar.Id, expected string) {
-	t.Helper()
-	sheet, err := self.mailbox.Reader.Sidecar().ProgramSchedules()
-	if err != nil {
-		t.Fatal(err)
-	}
-	awaitPassiveVaultT3(t, ctx, "the durable schedule outcome", func(ctx context.Context) (bool, error) {
-		rows, err := sheet.List(ctx)
-		if err != nil {
-			return false, err
-		}
-		for _, row := range rows {
-			if row.ScheduleId != nil && *row.ScheduleId == schedule && row.LastOutcome != "" && row.LastOutcome != sidecar.ProgramScheduleRunning {
-				if row.LastOutcome != expected {
-					return false, fmt.Errorf("terminal result %q, expected %q", row.LastOutcome, expected)
-				}
-				return true, nil
-			}
-		}
-		return false, nil
-	})
-}
-
-// A distinct worker and reviewer. The real JSON writer provides a
-// deterministic check, and it must finish before the reviewer stall.
-func (self *userReviewDesk) script(t testing.TB, name string, count int, pass bool) (*computetest.ScriptedStall, []*computetest.ScriptedTurn) {
-	t.Helper()
-	stall := computetest.NewScriptedStall(0)
-	worker := func() *computetest.ScriptedTurn {
-		return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: irevWorker}}
-	}
-	proposal := func(version string) *computetest.ScriptedTurn {
-		turn := worker()
-		for i := range count {
-			number := fmt.Sprint(i + 1)
-			turn.ToolCalls = append(turn.ToolCalls, self.draft(t, version+"-"+number, name+" "+number, version+" release "+number))
-		}
-		return turn
-	}
-	verdict := func() *computetest.ScriptedTurn {
-		text := irevPass
-		if !pass {
-			text = `{"pass":false,"severity":"blocker","criteria":["Correct version?"],"reasons":[{"criterion":"Correct version?","finding":"Recheck the version.","evidence":"The release sheet says version three."}]}`
-		}
-		return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: irevJudge}, Text: []string{text}}
-	}
-	write := worker()
-	write.ToolCalls = []*computetest.ScriptedToolCall{{Id: "save", Name: "write", Arguments: `{"path":"release.json","content":"{\"version\":3}"}`}}
-	draft := proposal("first")
-	draft.Match.ToolCallId = "save"
-	draft.Match.ToolResultText = "Successfully wrote"
-	grade := verdict()
-	grade.Stall = stall
-	turns := []*computetest.ScriptedTurn{write, draft, grade}
-	if !pass {
-		turns = append(turns, proposal("last"), verdict())
-	}
-	done := worker()
-	if pass {
-		done.Match.ToolResultText = "Delivered."
-		done.Text = []string{"The approved note was delivered."}
-	} else {
-		done.Match.ToolResultText = "This hasn't happened yet."
-		done.Text = []string{"The remaining work is complete. The message is waiting for Dana."}
-	}
-	turns = append(turns, done)
-	for _, turn := range turns {
-		turn.Usage = &sidecar.InferUsage{InputTokens: 120, OutputTokens: 19}
-	}
-	if err := self.model.Script(turns...); err != nil {
-		t.Fatal(err)
-	}
-	return stall, turns
-}
-
-// Each journaled verdict has its own visible meter, including a free
-// local check. A passing tool call is not evidence of a review.
-func checkUserReviewMeter(t testing.TB, event *sidecar.HarnessEvent, pass bool) {
-	t.Helper()
-	var verdict sidecar.HarnessReviewVerdict
-	var name string
-	var cost uint64
-	if !event.Decode("verdict", &verdict) || !event.Decode("model", &name) || !event.Decode("cost", &cost) || cost != 0 || name != irevJudge ||
-		verdict.Pass != pass || !pass && verdict.Severity != "blocker" {
-		t.Fatal("wrong delivery review, model or price")
-	}
-	render := sidecar.HarnessEventTerminalRendering(event.Type)
-	if render == nil {
-		t.Fatal("no local review renderer")
-	}
-	lines, err := render(event)
-	label := "Didn't pass review"
-	if pass {
-		label = "Reviewed before delivery · passed"
-	}
-	if err != nil || len(lines) < 2 || !strings.Contains(lines[0], label) || !strings.Contains(lines[0], irevJudge) ||
-		!strings.HasPrefix(lines[len(lines)-1], "reviewer 1 check, ") {
-		t.Fatalf("missing verdict or independent meter: %v", err)
-	}
-}
-
-// Hold the first verdict in the local engine. Inspect the actual grade
-// request and recipient, then answer only via the authenticated phone.
-func (self *userReviewDesk) release(ctx context.Context, t testing.TB, name string, count int, decision string) {
-	t.Helper()
-	self.releaseChoice(ctx, t, name, count, decision, false)
-}
-
-// Resolve and verify both an older program with no explicit reviewer and
-// a newly named choice through the same occurrence and recipient checks.
-func (self *userReviewDesk) releaseChoice(ctx context.Context, t testing.TB, name string, count int, decision string, legacy bool) {
-	t.Helper()
-	pass := decision == "pass"
-	start := len(self.model.Calls())
-	stall, turns := self.script(t, name, count, pass)
-	defer stall.Release()
-	events := make(chan *sidecar.HarnessEvent, 128)
-	unsub := self.harness.Subscribe(func(event *sidecar.HarnessEvent) {
-		switch event.Type {
-		case sidecar.HarnessEventReview, sidecar.HarnessEventCallParked, sidecar.HarnessEventCallResumed, sidecar.HarnessEventAgentSettled, sidecar.HarnessEventUiRequest, sidecar.HarnessEventToolExecutionEnd:
-			select {
-			case events <- event:
-			case <-ctx.Done():
-			}
-		}
-	})
-	defer unsub()
-	schedule := self.schedule(ctx, t, name, legacy)
-	subject := func(i int) string { return fmt.Sprintf("%s %d", name, i+1) }
-	assertEmpty := func() {
-		t.Helper()
-		for i := range count {
-			if self.copies(t, ctx, subject(i)) != 0 {
-				t.Fatal("unreleased message reached the recipient")
-			}
-		}
-	}
-	select {
-	case <-stall.Reached():
-	case <-ctx.Done():
-		t.Fatalf("wait for first delivery check: %v", ctx.Err())
-	}
-	calls := self.model.Calls()[start:]
-	if len(calls) != 3 || calls[0].Name != irevWorker || calls[1].Name != irevWorker || calls[2].Name != irevJudge ||
-		calls[2].Request == nil || len(calls[2].Request.Tools) != 0 || len(calls[2].Request.Messages) != 2 {
-		t.Fatal("an earlier step was reviewed or the grader had tools")
-	}
-	evidence := calls[2].Request.Messages[1].Text()
-	if !strings.Contains(evidence, "files parse") || !strings.Contains(evidence, "release.json") {
-		t.Fatal("the grader did not see the completed checks")
-	}
-	for i := range count {
-		if !strings.Contains(evidence, subject(i)) || !strings.Contains(evidence, fmt.Sprintf("first release %d", i+1)) {
-			t.Fatal("a draft was absent from the common review")
-		}
-	}
-	assertEmpty()
-	stall.Release()
-	checks, executions := 0, 0
-	var parked *sidecar.HarnessParkedCall
-	settled, resolved := false, false
-	for !settled || !pass && !resolved {
-		select {
-		case event := <-events:
-			switch event.Type {
-			case sidecar.HarnessEventReview:
-				checkUserReviewMeter(t, event, pass)
-				checks++
-			case sidecar.HarnessEventUiRequest:
-				t.Fatal("an unattended run obtained an attended dialog")
-			case sidecar.HarnessEventToolExecutionEnd:
-				var tool, id string
-				var failed bool
-				if !event.Decode("toolName", &tool) || !event.Decode("toolCallId", &id) || !event.Decode("isError", &failed) || failed {
-					t.Fatal("failed or malformed tool result")
-				}
-				if tool == "write" && checks == 0 && id == "save" {
-					continue
-				}
-				if tool != "mail_send" || pass && (checks != 1 || !strings.HasPrefix(id, "first-")) ||
-					!pass && (checks != 2 || id != "last-1") {
-					t.Fatal("execution order departed from the reviewed batch")
-				}
-				executions++
-			case sidecar.HarnessEventCallParked:
-				item := event.ParkedCall()
-				if pass || checks != 2 || parked != nil || item == nil || item.Row != "K-139" || item.CallId != "last-1" ||
-					item.ToolName != "mail_send" || item.ApprovalId == (sidecar.Id{}) || item.Expires.Sub(item.ParkedAt) != time.Hour {
-					t.Fatal("missing personal wait, wrong draft or extended clock")
-				}
-				parked = item
-				assertEmpty()
-			case sidecar.HarnessEventAgentSettled:
-				var stop string
-				if !event.Decode("stopReason", &stop) || settled || executions != count ||
-					pass && (checks != 1 || stop != sidecar.HarnessStopEnded) ||
-					!pass && (checks != 2 || stop != sidecar.HarnessStopCheckFailed || parked == nil) {
-					t.Fatalf("finish %q with %d checks and %d calls", stop, checks, executions)
-				}
-				settled = true
-				if pass {
-					continue
-				}
-				// A decision after the failed prompt must still find the actual
-				// registered action. The device may not revive the model instead.
-				assertEmpty()
-				if len(self.model.Calls()) != start+len(turns) {
-					t.Fatal("independent work was blocked by one parked action")
-				}
-				shown := self.decide(ctx, t, parked.ApprovalId, sidecar.SidecarActionDeliveryReview, parked.RunId, decision)
-				if !strings.Contains(shown.Text, "last release 1") || strings.Contains(shown.Text, "first release 1") {
-					t.Fatal("the approved draft was replaced")
-				}
-				if decision == "" {
-					self.calendar.expire(ctx, t, parked.Expires)
-				}
-			case sidecar.HarnessEventCallResumed:
-				item := event.ParkedCall()
-				expected := sidecar.HarnessParkedExpired
-				if decision == sdk.SidecarDecisionApprove {
-					expected = sidecar.HarnessParkedRan
-				}
-				if decision == sdk.SidecarDecisionDeny {
-					expected = sidecar.HarnessParkedDenied
-				}
-				if pass || !settled || resolved || item == nil || item.Id != parked.Id || item.RunId != parked.RunId || item.Outcome != expected {
-					t.Fatal("late decision lost or replaced its original action")
-				}
-				resolved = true
-			}
-		case <-ctx.Done():
-			t.Fatalf("scheduled release with %d checks: %v", checks, ctx.Err())
-		}
-	}
-	outcome := sidecar.ProgramScheduleCompleted
-	if !pass {
-		outcome = sidecar.ProgramScheduleStopped
-	}
-	if decision == "" {
-		outcome = sidecar.ProgramSchedulePausedTimeout
-	}
-	self.outcome(ctx, t, schedule, outcome)
-	calls = self.model.Calls()[start:]
-	if len(calls) != len(turns) || self.model.Remaining() != 0 {
-		t.Fatal("a decision or receipt started new work")
-	}
-	for i, call := range calls {
-		if call.Name != turns[i].Match.Model || call.Err != nil {
-			t.Fatalf("unexpected engine call %d: %v", i+1, call.Err)
-		}
-	}
-	if !pass && decision != sdk.SidecarDecisionApprove {
-		if decision == "" {
-			through := parked.ParkedAt.Add(8 * 24 * time.Hour)
-			self.calendar.advanceTo(through)
-			self.calendar.long.AdvanceTo(through)
-		}
-		assertEmpty()
-		return
-	}
-	version := "first"
-	if !pass {
-		version = "last"
-	}
-	for i := range count {
-		got, err := awaitUserMailGroupMessage(ctx, self.mailbox.Mail, self.mailbox.MailboxId, self.mailbox.Address, subject(i), DefaultWorldMailSettings())
-		if err != nil || got == nil || got.Read == nil || strings.TrimSpace(got.Read.Text) != fmt.Sprintf("%s release %d", version, i+1) ||
-			!strings.Contains(got.Header("From"), self.sender) || self.copies(t, ctx, subject(i)) != 1 {
-			t.Fatalf("wrong reviewed message or repeated delivery: %v", err)
-		}
-	}
-}
-
-// The one- and two-message batches each undergo just one common review.
+// IREV-2. A scheduled release drafts a note, checks it, is reviewed once and
+// only then sends. A delivery of two messages is one review of both.
 func TestE2eUserIrev2(t *testing.T) {
+	qualification := qualifyUserReview(t, "IREV-2", 2)
 	withUserReviewMailbox(t, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
 		mail.host(ctx, t, func(desk *userReviewDesk) {
-			desk.release(ctx, t, "release-one", 1, "pass")
-			desk.release(ctx, t, "release-pair", 2, "pass")
+			for _, release := range []*userReviewRelease{
+				{name: "release-notes", count: 1, attempts: []userReviewAttempt{{version: 3}}},
+				{name: "release-pair", count: 2, attempts: []userReviewAttempt{{version: 3}}},
+			} {
+				qualification.checkpoint(t, mail.world)
+				delivery := desk.deliver(ctx, t, release)
+				desk.listed(ctx, t, release.name, delivery, sidecar.ProgramScheduleCompleted)
+			}
+			qualification.finish(t)
 		})
 	})
 }
 
-// A held delivery cannot complete the failed run, even when the person
-// explicitly sends it. The unanswered schedule reaches its earlier cap.
+// IREV-4. Two failed reviews hold the send for Dana. She refuses one on her
+// phone, sends one from her laptop's terminal, and leaves two alone: the
+// schedule's own pause limit drops the first, and the request's seven days
+// the other.
 func TestE2eUserIrev4(t *testing.T) {
-	withUserReviewMailbox(t, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
+	qualification := qualifyUserReview(t, "IREV-4", 2)
+	withUserReviewDevices(t, 2, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
 		mail.host(ctx, t, func(desk *userReviewDesk) {
-			desk.release(ctx, t, "release-denied", 1, sdk.SidecarDecisionDeny)
-			desk.release(ctx, t, "release-approved", 1, sdk.SidecarDecisionApprove)
-			desk.release(ctx, t, "release-dropped", 1, "")
+			failed := func(name string) *userReviewRelease {
+				return &userReviewRelease{name: name, count: 1, attempts: []userReviewAttempt{{version: 2, severity: "blocker"}, {version: 4, severity: "blocker"}}}
+			}
+			qualification.checkpoint(t, mail.world)
+			release := failed("release-refused")
+			release.outcome = sidecar.HarnessParkedDenied
+			release.answer = func(parked *sidecar.HarnessParkedCall) {
+				desk.guarded(ctx, t, parked)
+				desk.decide(ctx, t, parked.ApprovalId, sidecar.SidecarActionDeliveryReview, parked.RunId, sdk.SidecarDecisionDeny)
+			}
+			desk.listed(ctx, t, release.name, desk.deliver(ctx, t, release), sidecar.ProgramScheduleStopped)
+
+			qualification.checkpoint(t, mail.world)
+			release = failed("release-sent")
+			release.outcome = sidecar.HarnessParkedRan
+			laptop := desk.laptop(ctx, t)
+			release.answer = func(parked *sidecar.HarnessParkedCall) { desk.approve(ctx, t, laptop, parked) }
+			desk.listed(ctx, t, release.name, desk.deliver(ctx, t, release), sidecar.ProgramScheduleStopped)
+
+			left := desk.unscheduled(ctx, t, failed("release-left"))
+			release = failed("release-paused")
+			release.outcome = sidecar.HarnessParkedExpired
+			release.answer = func(parked *sidecar.HarnessParkedCall) { mail.calendar.expire(ctx, t, parked.Expires) }
+			desk.deliver(ctx, t, release)
+			left.dropped(ctx, t)
+			qualification.finish(t)
 		})
 	})
 }
@@ -1080,7 +639,9 @@ func TestE2eUserIrev4(t *testing.T) {
 // the TEE test. Here every candidate has the same local privacy level.
 func TestE2eUserIrev6(t *testing.T) {
 	requireUserSdkFixture(t)
-	runUserReviewFamilies(t)
+	directory := userReviewRuntimeDirectory(t)
+	qualification := qualifyUserReview(t, "IREV-6", 3)
+	runUserReviewFamilies(t, directory, qualification)
 	families := []string{"qwen", "grok", "kimi", "gemma", "glm", "gpt"}
 	var models []*sidecar.InferManifestModel
 	for _, name := range families {
@@ -1144,7 +705,52 @@ func TestE2eUserIrev6(t *testing.T) {
 			}
 			return best
 		}
-		inspect(strongest([]string{"local-kimi-off", "local-gemma-off", "local-glm-off", "local-gpt-off"}), false, false)
+		best := strongest([]string{"local-kimi-off", "local-gemma-off", "local-glm-off", "local-gpt-off"})
+		inspect(best, false, false)
+		desk := newUserReviewTerminal(t, ctx, directory, "picks", core)
+		const free = "Up to $0.00 a check. The run holds $0.00 at its start."
+		reviewed := func(name, choice, picked, note string) {
+			t.Helper()
+			raw, err := desk.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q,"mentor":%q}`, name, worker, mentor))
+			if err != nil {
+				t.Fatalf("open %s with its mentor: %v", name, err)
+			}
+			agent := userBotFileAgent(t, core, raw)
+			defer func() {
+				if err := desk.view.Close(raw); err != nil {
+					t.Errorf("close %s: %v", name, err)
+				}
+			}()
+			desk.reviewer(t, ctx, name, choice, picked, note, free, "y")
+			reviewer := choice
+			if picked != "" {
+				reviewer = picked
+			}
+			start := len(stack.model.Calls())
+			usage := &sidecar.InferUsage{InputTokens: 80, OutputTokens: 20}
+			if err := stack.model.Script(
+				&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: worker, UserText: irevGoal}, Text: []string{"total 42"}, Usage: usage},
+				&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: reviewer}, Text: []string{irevPass}, Usage: usage},
+			); err != nil {
+				t.Fatal(err)
+			}
+			if err := desk.view.Prompt(raw, irevGoal); err != nil {
+				t.Fatal(err)
+			}
+			turn := desk.turn(t, ctx, agent)
+			var model string
+			if turn.reason != sidecar.HarnessStopEnded || turn.checks != 1 || !turn.reviews[0].Decode("model", &model) || model != reviewer {
+				t.Fatalf("%s ended %q %q with %d checks by %q, want one by %s", name, turn.reason, turn.message, turn.checks, model, reviewer)
+			}
+			calls := stack.model.Calls()[start:]
+			if len(calls) != 2 || stack.model.Remaining() != 0 || calls[0].Name != worker || calls[1].Name != reviewer ||
+				calls[0].Err != nil || calls[1].Err != nil {
+				t.Fatalf("%s made %d calls, or took another reviewer than %s", name, len(calls), reviewer)
+			}
+		}
+		reviewed("auto-inventory", "auto", best, "")
+		reviewed("named-inventory", worker, "", "")
+		setups := len(stack.model.Calls())
 		program.Agents[0].Spec.Reviewer = &sidecar.HarnessReviewer{On: true, Model: worker}
 		inspect(worker, true, true)
 		program.Agents[0].Spec.Reviewer = nil
@@ -1168,10 +774,14 @@ func TestE2eUserIrev6(t *testing.T) {
 		}
 		program.Agents[0].Spec.Reviewer.Model = worker
 		inspect(worker, true, true)
-		if len(stack.model.Calls()) != 0 {
+		if len(stack.model.Calls()) != setups {
 			t.Fatal("a setup preview invoked inference")
 		}
+		desk.models(t, ctx, allow, []string{"local-kimi-off", "local-gemma-off", "local-glm-off", "local-gpt-off"})
+		qualification.checkpoint(t, stack.world)
+		reviewed("fallback-inventory", "auto", strongest(allow), "Same family as the worker: no other is allowed here. ")
 	})
+	qualification.finish(t)
 }
 
 // IREV-7. A reviewer outside the TEE is asked about once, on its company's
@@ -1190,9 +800,9 @@ func TestE2eUserIrev7(t *testing.T) {
 func TestE2eUserIrev10(t *testing.T) {
 	qualification := qualifyUserReview(t, "IREV-10", 3)
 	directory := userReviewRuntimeDirectory(t)
-	repository := newUserReviewRepository()
-	withUserReviewSetup(t, &userReviewSetup{device: repository.configure}, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
-		runUserReviewSetups(t, ctx, mail, repository, directory, qualification)
+	host := newUserReviewTemplateHost()
+	withUserReviewSetup(t, 1, &userReviewSetup{device: host.configure}, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
+		runUserReviewSetups(t, ctx, mail, host, qualification)
 	})
 	worker := computetest.ScriptedManifestModel("writer")
 	worker.Family = "synthetic-writer"

@@ -32,32 +32,11 @@ const (
 	irevHelper     = "local-helper-off"
 )
 
-// Gives the core a verified compute policy, as a release carries one. Its
-// models, router and settings stay the device's own.
-func installUserReviewPolicy(t testing.TB, core *sidecar.Sidecar) {
-	t.Helper()
-	release, err := computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Seed: "user-irev", Clock: sidecar.RealClock{}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	signed, err := release.Sign(release.NewPolicy(1), computetest.FakePolicySignerPolicy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	device, err := release.NewDevice(&computetest.FakePolicyDeviceArgs{Release: signed})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := sidecar.InstallComputePolicyForTest(core, device.Store, device.Gate); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // A stand-in for the two outside parties of a template's install: the
 // host of Dana's repository, and the machine that runs the release's checks
 // on a checkout of it. It answers a check's report and keeps each pull
 // request once, by the schedule entry it was opened for.
-type userReviewRepository struct {
+type userReviewTemplateHost struct {
 	stateLock sync.Mutex
 	runnerId  sidecar.Id
 	approved  map[sidecar.Id][]byte
@@ -65,12 +44,12 @@ type userReviewRepository struct {
 	pulls     []*sidecar.ProgramTemplateDelivery
 }
 
-func newUserReviewRepository() *userReviewRepository {
-	return &userReviewRepository{approved: map[sidecar.Id][]byte{}, receipts: map[sidecar.Id]sidecar.ProgramTemplateResult{}}
+func newUserReviewTemplateHost() *userReviewTemplateHost {
+	return &userReviewTemplateHost{approved: map[sidecar.Id][]byte{}, receipts: map[sidecar.Id]sidecar.ProgramTemplateResult{}}
 }
 
 // Names the host in a device's own settings.
-func (self *userReviewRepository) configure(settings *sidecar.SidecarSettings) {
+func (self *userReviewTemplateHost) configure(settings *sidecar.SidecarSettings) {
 	program := sidecar.DefaultProgramSettings()
 	if settings.Program != nil {
 		copied := *settings.Program
@@ -80,26 +59,26 @@ func (self *userReviewRepository) configure(settings *sidecar.SidecarSettings) {
 	settings.Program = program
 }
 
-func (self *userReviewRepository) use(runnerId sidecar.Id) {
+func (self *userReviewTemplateHost) use(runnerId sidecar.Id) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.runnerId = runnerId
 }
 
 // The person's yes, as the runner reads it back.
-func (self *userReviewRepository) approve(approvalId sidecar.Id, action []byte) {
+func (self *userReviewTemplateHost) approve(approvalId sidecar.Id, action []byte) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.approved[approvalId] = bytes.Clone(action)
 }
 
-func (self *userReviewRepository) opened() []*sidecar.ProgramTemplateDelivery {
+func (self *userReviewTemplateHost) opened() []*sidecar.ProgramTemplateDelivery {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return slices.Clone(self.pulls)
 }
 
-func (self *userReviewRepository) TemplateDecision(ctx context.Context, runner, entry, approval sidecar.Id) ([]byte, error) {
+func (self *userReviewTemplateHost) TemplateDecision(ctx context.Context, runner, entry, approval sidecar.Id) ([]byte, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	action := self.approved[approval]
@@ -109,7 +88,7 @@ func (self *userReviewRepository) TemplateDecision(ctx context.Context, runner, 
 	return bytes.Clone(action), ctx.Err()
 }
 
-func (self *userReviewRepository) TemplateRepository(ctx context.Context, repository, task string) (*sidecar.ProgramTemplateRepository, error) {
+func (self *userReviewTemplateHost) TemplateRepository(ctx context.Context, repository, task string) (*sidecar.ProgramTemplateRepository, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	if repository != irevRepository || task == "" || self.runnerId == (sidecar.Id{}) {
@@ -123,7 +102,7 @@ func (self *userReviewRepository) TemplateRepository(ctx context.Context, reposi
 	}, ctx.Err()
 }
 
-func (self *userReviewRepository) TemplateWorkspace(ctx context.Context, runner sidecar.Id, repository, base string, entry sidecar.Id) (sidecar.ProgramTemplateWorkspace, error) {
+func (self *userReviewTemplateHost) TemplateWorkspace(ctx context.Context, runner sidecar.Id, repository, base string, entry sidecar.Id) (sidecar.ProgramTemplateWorkspace, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	if runner != self.runnerId || repository != irevRepository || base != "base" || entry == (sidecar.Id{}) {
@@ -134,7 +113,7 @@ func (self *userReviewRepository) TemplateWorkspace(ctx context.Context, runner 
 
 // One checkout, for one schedule entry.
 type userReviewCheckout struct {
-	repository *userReviewRepository
+	repository *userReviewTemplateHost
 	entry      sidecar.Id
 	files      map[string]string
 }
@@ -237,13 +216,12 @@ func userReviewCard(t testing.TB, app *sdk.Sidecar, program sidecar.Id) *sidecar
 // Dana installs a release template that opens a pull request, then turns
 // its reviewer off, and schedules a program saved without a reviewer. Each
 // approval names what will review the work, on her phone and in her record.
-func runUserReviewSetups(t testing.TB, ctx context.Context, mail *userReviewMailbox, repository *userReviewRepository, directory string, qualification *userReviewQualification) {
+func runUserReviewSetups(t testing.TB, ctx context.Context, mail *userReviewMailbox, host *userReviewTemplateHost, qualification *userReviewQualification) {
 	t.Helper()
 	core := mail.mailbox.Reader.Sidecar()
-	installUserReviewPolicy(t, core)
-	repository.use(core.Identity().SidecarId)
+	host.use(core.Identity().SidecarId)
 	mail.host(ctx, t, func(desk *userReviewDesk) {
-		terminal := newUserReviewTerminal(t, ctx, directory, "setup", core)
+		terminal := desk.terminal
 		programs := terminal.app.Programs()
 		request := &sidecar.ProgramTemplateRequest{Template: irevTemplate, Repository: irevRepository}
 		ask := func(call func(string) (string, error)) (string, error) {
@@ -265,7 +243,7 @@ func runUserReviewSetups(t testing.TB, ctx context.Context, mail *userReviewMail
 		raw, err = ask(programs.Install)
 		pending := userReviewJson[sidecar.ProgramTemplateResult](t, raw, err)
 		approvalId, err := sidecar.ParseId(pending.Pending)
-		if err != nil || pending.Branch != "" || len(repository.opened()) != 0 {
+		if err != nil || pending.Branch != "" || len(host.opened()) != 0 {
 			t.Fatalf("the template did not wait for Dana: %+v", pending)
 		}
 		approved, action := desk.approveSchedule(ctx, t, approvalId)
@@ -273,10 +251,10 @@ func runUserReviewSetups(t testing.TB, ctx context.Context, mail *userReviewMail
 			approved.Agents[0].Reviewer != preview.Reviewers[approved.Agents[0].Name] || approved.Agents[0].Reviewer.Choice != "auto" || approved.Agents[0].Reviewer.Model != irevJudge {
 			t.Fatalf("kind 29 did not record the template's reviewer: %q", approved.Lines())
 		}
-		repository.approve(approvalId, action)
+		host.approve(approvalId, action)
 		raw, err = ask(programs.Install)
 		installed := userReviewJson[sidecar.ProgramTemplateResult](t, raw, err)
-		if pulls := repository.opened(); installed.Pending != "" || installed.Program != pending.Program || len(pulls) != 1 || pulls[0].Branch != installed.Branch || !strings.HasPrefix(installed.Branch, "ur/"+irevTemplate+"/") {
+		if pulls := host.opened(); installed.Pending != "" || installed.Program != pending.Program || len(pulls) != 1 || pulls[0].Branch != installed.Branch || !strings.HasPrefix(installed.Branch, "ur/"+irevTemplate+"/") {
 			t.Fatalf("the approved template opened %d pull requests: %+v", len(pulls), installed)
 		}
 		qualification.checkpoint(t, mail.world)
@@ -304,11 +282,12 @@ func runUserReviewSetups(t testing.TB, ctx context.Context, mail *userReviewMail
 			t.Fatalf("the switch did not reach the template's approval: %q", off.Lines())
 		}
 		raw, err = programs.Schedule(sheet.ReviewId)
-		if filed := userReviewJson[sidecar.ProgramPageScheduleFiled](t, raw, err); filed.State != sidecar.ProgramPageStateFiled || len(repository.opened()) != 1 {
+		if filed := userReviewJson[sidecar.ProgramPageScheduleFiled](t, raw, err); filed.State != sidecar.ProgramPageStateFiled || len(host.opened()) != 1 {
 			t.Fatalf("the approved change: %+v", filed)
 		}
 
-		desk.releaseChoice(ctx, t, "legacy-digest", 1, "pass", true)
+		// saved before the reviewer shipped, it is reviewed on its schedule
+		desk.deliver(ctx, t, &userReviewRelease{name: "legacy-digest", count: 1, attempts: []userReviewAttempt{{version: 3}}, legacy: true})
 	})
 }
 
@@ -318,7 +297,6 @@ func runUserReviewSetups(t testing.TB, ctx context.Context, mail *userReviewMail
 func runUserReviewSwitches(t testing.TB, ctx context.Context, stack *userBot7Stack, directory string, qualification *userReviewQualification) {
 	t.Helper()
 	core := stack.app.Core()
-	installUserReviewPolicy(t, core)
 	view, err := stack.app.NewHarness(fmt.Sprintf(`{"workspace_directory":%q,"mobile":false}`, t.TempDir()))
 	if err != nil {
 		t.Fatal(err)

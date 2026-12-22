@@ -22,6 +22,7 @@ import (
 // One device's app and terminal.
 type userReviewTerminal struct {
 	core     *sidecar.Sidecar
+	daemon   *sidecar.Daemon
 	app      *sdk.Sidecar
 	view     *sdk.SidecarHarness
 	terminal *userGatewayCli
@@ -62,6 +63,8 @@ func newUserReviewTerminal(t testing.TB, ctx context.Context, directory, instanc
 		t.Fatal(err)
 	}
 	for _, methods := range [][]*sidecar.DaemonMethod{
+		{sidecar.DaemonApprovalListMethod(core.PendingApprovals)},
+		userReviewApprovalMethods(core),
 		sidecar.HarnessDaemonMethods(),
 		sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}),
 		sidecar.DaemonComputeMethods(&sidecar.DaemonComputeBackends{Personal: func(context.Context, *sidecar.DaemonCall) bool { return true }}),
@@ -95,7 +98,7 @@ func newUserReviewTerminal(t testing.TB, ctx context.Context, directory, instanc
 	if err != nil {
 		t.Fatal(err)
 	}
-	self := &userReviewTerminal{core: core, app: app, view: view, events: make(chan *sidecar.HarnessEvent, 1024),
+	self := &userReviewTerminal{core: core, daemon: daemon, app: app, view: view, events: make(chan *sidecar.HarnessEvent, 1024),
 		terminal: &userGatewayCli{executable: os.Getenv("UR_START3_CLI"), home: home, instance: instance, env: []string{
 			"HOME=" + home, "XDG_RUNTIME_DIR=" + directory, "XDG_STATE_HOME=" + filepath.Join(home, "state"),
 			"XDG_CONFIG_HOME=" + filepath.Join(home, "config"), "UR_INSTANCE=" + instance, "TERM=dumb",
@@ -113,6 +116,34 @@ func newUserReviewTerminal(t testing.TB, ctx context.Context, directory, instanc
 	}))
 	t.Cleanup(listener.Close)
 	return self
+}
+
+// The requests `ur approve` lists and answers for core. The fixture has no
+// presence key, so a device's own request is refused here.
+func userReviewApprovalMethods(core *sidecar.Sidecar) []*sidecar.DaemonMethod {
+	return sidecar.DaemonApprovalRequestMethods(&sidecar.DaemonApprovalRequests{
+		Pending: func(ctx context.Context) ([]*sidecar.SidecarRequestItem, error) {
+			approver, err := core.ApprovalApprover()
+			if err != nil {
+				return nil, err
+			}
+			return approver.Pending(ctx)
+		},
+		Decide: func(ctx context.Context, approvalId sidecar.Id, decision *sidecar.SidecarRequestDecision) error {
+			approver, err := core.ApprovalApprover()
+			if err != nil {
+				return err
+			}
+			return approver.Decide(ctx, approvalId, decision, sidecar.SidecarActConfirmed, nil)
+		},
+		Cancel: func(ctx context.Context, approvalId sidecar.Id) error {
+			approver, err := core.ApprovalApprover()
+			if err != nil {
+				return err
+			}
+			return approver.Cancel(ctx, approvalId, sidecar.SidecarActConfirmed)
+		},
+	})
 }
 
 // Opens the agent of this name in the app, or starts it on model.

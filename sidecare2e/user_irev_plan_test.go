@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -290,9 +291,13 @@ func runUserReviewCompute(t *testing.T, run func(context.Context, *directCompute
 // Verify the full TEE and plan mix through the device's public picker and
 // the independent program quote. A personal login remains private, even
 // when its maker is known to the delivery reviewer.
-func runUserReviewFamilies(t *testing.T) {
+//
+// Dana meets it on her desktop. She opens her agent in the app, a Qwen worker
+// with a Grok mentor, and reads each reviewer sheet in the terminal before
+// she answers it.
+func runUserReviewFamilies(t *testing.T, directory string, qualification *userReviewQualification) {
 	t.Helper()
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		companies := newUserReviewCompanies(t, world)
 		companies.install(t, world, true)
@@ -363,14 +368,38 @@ func runUserReviewFamilies(t *testing.T) {
 		program.Agents[0].Spec.Reviewer = &sidecar.HarnessReviewer{On: true, Model: userPolicyTee}
 		inspect(userPolicyTee, "named", true)
 		program.Agents[0].Spec.Reviewer = nil
+
+		desk := newUserReviewTerminal(t, ctx, directory, "families", core)
+		const name, held = "inventory", "Up to $0.15 a check. The run holds $0.30 at its start."
+		if _, err := desk.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q,"mentor":%q,"mentor_label_acknowledged":true}`, name, userPolicyTee, mentor)); err != nil {
+			t.Fatalf("open Dana's agent with its mentor: %v", err)
+		}
+		everything := []string{mentor, "chatgpt-judge-off", userPolicyTee, "chutes-gemma-off", "chutes-kimi-off", "chutes-glm-off"}
+		desk.models(t, ctx, everything, nil)
+		qualification.checkpoint(t, world.World)
+		desk.reviewer(t, ctx, name, "auto", best, "", held, "n")
+		if _, chosen := desk.reviewers(t).Agents[name]; chosen {
+			t.Fatal("a declined sheet changed the reviewer")
+		}
+		desk.reviewer(t, ctx, name, "auto", best, "", held, "y")
+		if choice := desk.reviewers(t).Agents[name]; !choice.On || choice.Model != "auto" {
+			t.Fatalf("the reviewer Dana turned on is not Auto: %+v", choice)
+		}
 		saveUserModelPolicy(t, ctx, team, ana, sidecar.ComputeLabelNone, userTeeProvider, sidecar.PlanIdGrok)
 		allow := []string{userPolicyTee, mentor}
 		if _, err := core.InferSetModels(ctx, &sidecar.InferModelsChange{Allow: &allow}); err != nil {
 			t.Fatal(err)
 		}
 		inspect(userPolicyTee, "auto", true)
+		desk.models(t, ctx, allow, everything)
+		qualification.checkpoint(t, world.World)
+		desk.reviewer(t, ctx, name, "auto", userPolicyTee, "Same family as the worker: no other is allowed here. ", held, "y")
 		program.Agents[0].Spec.Reviewer = &sidecar.HarnessReviewer{On: true, Model: userPolicyTee}
 		inspect(userPolicyTee, "named", true)
+		desk.reviewer(t, ctx, name, userPolicyTee, "", "", held, "y")
+		if choice := desk.reviewers(t).Agents[name]; !choice.On || choice.Model != userPolicyTee {
+			t.Fatalf("the reviewer Dana named was not kept: %+v", choice)
+		}
 		if path.invokes.Load() != 0 || userReviewRequests(t, companies.chat) != 0 || userReviewRequests(t, companies.grok) != 0 {
 			t.Fatal("a setup quote invoked a model")
 		}
