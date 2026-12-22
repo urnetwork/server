@@ -129,6 +129,22 @@ func (self *userTeeRelay) dial(_ context.Context, _ sidecar.Id, deviceId sidecar
 	return flow, nil
 }
 
+func (self *userTeeRelay) count() int {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return len(self.flows)
+}
+
+// Ends every flow, as a lost network does, and answers how many there were.
+func (self *userTeeRelay) drop() int {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	for _, flow := range self.flows {
+		flow.Close()
+	}
+	return len(self.flows)
+}
+
 // What each flow carried, for a failure.
 func (self *userTeeRelay) told() string {
 	self.stateLock.Lock()
