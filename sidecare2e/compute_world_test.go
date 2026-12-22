@@ -243,6 +243,28 @@ func (self *computeLedgerWorld) client(device *sidecart3.T3Device) *sidecar.Comp
 	return client
 }
 
+// The device's charges by operation, every page read.
+func (self *computeLedgerWorld) chargesByOperation(ctx context.Context, device *sidecart3.T3Device) map[sidecar.Id]*sidecar.ComputeChargeRow {
+	self.t.Helper()
+	charges := map[sidecar.Id]*sidecar.ComputeChargeRow{}
+	for cursor := ""; ; {
+		page, err := self.client(device).Charges(ctx, cursor)
+		if err != nil {
+			self.t.Fatal(err)
+		}
+		for _, row := range page.Charges {
+			if _, repeated := charges[row.Charge.ChargeId]; repeated {
+				self.t.Fatalf("the operation %s was charged twice", row.Charge.ChargeId)
+			}
+			charges[row.Charge.ChargeId] = row.Charge
+		}
+		if page.NextCursor == "" {
+			return charges
+		}
+		cursor = page.NextCursor
+	}
+}
+
 // Sends a catalog request signed by the device. The broker's device client
 // constructs its own HTTPS transport, so this sends the wire request through
 // T3's existing loopback load balancer using the device's real credentials.
