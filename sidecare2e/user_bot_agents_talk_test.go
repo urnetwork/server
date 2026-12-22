@@ -94,6 +94,10 @@ func (self *userBot3Talker) script(fresh []string) error {
 	// the scripted model matches a call by its last message
 	text, all := fresh[len(fresh)-1], strings.Join(fresh, "\n")
 	args := map[string]any{}
+	if strings.Contains(all, userBot3AskNext) {
+		// each prompt of the person's plans before its first write
+		self.planned = false
+	}
 	if self.peer != "" && strings.Contains(all, userBot3Ask) {
 		args = map[string]any{"to": self.peer}
 	} else if header := userBot3InboxHeader.FindStringSubmatch(all); header != nil {
@@ -112,7 +116,7 @@ func (self *userBot3Talker) script(fresh []string) error {
 	turns := []*computetest.ScriptedTurn{}
 	if !self.planned {
 		self.planned = true
-		step := userBot1PlanStep("talk-plan", "Agree the release date")
+		step := userBot1PlanStep(fmt.Sprintf("talk-plan-%d", self.sent), "Agree the release date")
 		plan, err := json.Marshal(step.args)
 		if err != nil {
 			return err
