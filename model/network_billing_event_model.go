@@ -7,7 +7,7 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
-// POST /network/team-checkout, where it opened a checkout of the team plan (§7.11).
+// POST /network/team-checkout, where it gave a checkout of the team plan (§7.11).
 const AdminEventActionBillingCheckout = "billing.checkout"
 
 // A checkout of the network's plan, by an id of its own that says nothing of the processor's (billingCheckoutId).
@@ -21,8 +21,8 @@ func billingCheckoutId(checkoutSessionId string) server.Id {
 	return server.RequireIdFromBytes(digest[:len(server.Id{})])
 }
 
-// Records that the session's caller opened a checkout of its network's plan. One checkout has one event, however many
-// requests the processor answered with it.
+// Records that the session's caller was given a checkout of its network's plan. One checkout has one event, the first
+// caller's, however many requests are answered with it.
 func AddBillingCheckoutEvent(clientSession *session.ClientSession, checkoutSessionId string) {
 	if !server.SidecarMg1Linked() {
 		return
