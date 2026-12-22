@@ -138,6 +138,13 @@ func runComputeLedgerStripeTestWithWorld(t *testing.T, prepareLogs func(), newWo
 // lets the invoice test close a period without sleeping or changing JWT time.
 func runComputeLedgerStripeWithClock(t *testing.T, prepareLogs func(), newWorld func(testing.TB) *computeLedgerWorld, clock sidecar.Clock, run func(context.Context, *computeLedgerStripeFixture)) (childOutput []byte, ranChild bool) {
 	t.Helper()
+	return runComputeLedgerStripeWithStores(t, prepareLogs, newWorld, clock, computetest.DefaultFakeStoresSettings(), run)
+}
+
+// A case whose stock ur opens Checkout names Stripe's own Checkout page in the
+// stores' settings, the only page the released client accepts. Nothing dials it.
+func runComputeLedgerStripeWithStores(t *testing.T, prepareLogs func(), newWorld func(testing.TB) *computeLedgerWorld, clock sidecar.Clock, stripeSettings *computetest.FakeStoresSettings, run func(context.Context, *computeLedgerStripeFixture)) (childOutput []byte, ranChild bool) {
+	t.Helper()
 	if os.Getenv(computeLedgerStripeChildEnv) != strconv.Itoa(os.Getppid()) {
 		timeout := defaultE2eHostsSettings().CaseTimeout
 		ctx, cancel := context.WithTimeout(t.Context(), timeout)
@@ -160,7 +167,6 @@ func runComputeLedgerStripeWithClock(t *testing.T, prepareLogs func(), newWorld 
 	if prepareLogs != nil {
 		prepareLogs()
 	}
-	stripeSettings := computetest.DefaultFakeStoresSettings()
 	markets, err := computetest.NewFakeStores(&computetest.FakeStoresArgs{
 		Settings: stripeSettings, Seed: t.Name(), Clock: clock, SignatureClock: sidecar.RealClock{},
 	})
@@ -242,9 +248,18 @@ func (self *computeLedgerStripeFixture) configureStripeBuyer(_ string, settings 
 // delivery. The fake processor must record exactly one captured payment.
 func (self *computeLedgerStripeFixture) purchase(ctx context.Context, buyer *sidecar.ComputeClient, pack *sidecar.ComputeCheckoutArgs) (string, *sidecar.ComputeLotRow) {
 	self.t.Helper()
+	return self.purchaseThrough(ctx, buyer, pack.Credits, func() (string, error) {
+		return self.pay(ctx, buyer, pack, "integration-card")
+	})
+}
+
+// Runs pay, which buys credits by card on any front door, and reads the lot it
+// credited as buyer.
+func (self *computeLedgerStripeFixture) purchaseThrough(ctx context.Context, buyer *sidecar.ComputeClient, credits int64, pay func() (string, error)) (string, *sidecar.ComputeLotRow) {
+	self.t.Helper()
 	const captureRoute = "POST /v1/payment_intents/{id}/capture"
 	before := self.stripe.RequestCount(captureRoute)
-	intentId, err := self.pay(ctx, buyer, pack, "integration-card")
+	intentId, err := pay()
 	if err != nil {
 		self.t.Fatalf("create Stripe checkout: %v", err)
 	}
@@ -265,7 +280,7 @@ func (self *computeLedgerStripeFixture) purchase(ctx context.Context, buyer *sid
 			purchased = lot
 		}
 	}
-	if purchased == nil || purchased.AmountNanoUsd != pack.Credits*computeLedgerCredit || purchased.RemainingNanoUsd != purchased.AmountNanoUsd {
+	if purchased == nil || purchased.AmountNanoUsd != credits*computeLedgerCredit || purchased.RemainingNanoUsd != purchased.AmountNanoUsd {
 		self.t.Fatalf("purchase statement: %+v, want the newly credited pack", statement)
 	}
 	return intentId, purchased
@@ -281,7 +296,13 @@ func (self *computeLedgerStripeFixture) pay(ctx context.Context, buyer *sidecar.
 	if !checkout.ExpireTime.After(self.clock.Now()) {
 		return "", errors.New("checkout returned an expired session")
 	}
-	sessionId, ok := strings.CutPrefix(checkout.Url, self.checkoutUrlBase)
+	return self.payCheckoutUrl(ctx, checkout.Url, cardLabel)
+}
+
+// Pays the session a Checkout url opens, as its browser page does, and
+// delivers its signed events.
+func (self *computeLedgerStripeFixture) payCheckoutUrl(ctx context.Context, checkoutUrl, cardLabel string) (string, error) {
+	sessionId, ok := strings.CutPrefix(checkoutUrl, self.checkoutUrlBase)
 	if !ok || sessionId == "" {
 		return "", errors.New("checkout returned no session in the synthetic store")
 	}

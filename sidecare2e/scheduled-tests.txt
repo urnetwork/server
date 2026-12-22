@@ -63,7 +63,30 @@ user stack hosted sidecare2e TestE2eUserTeam1
 user stack hosted sidecare2e TestE2eUserTeam5
 user stack hosted sidecare2e TestE2eUserStart1
 user stack hosted sidecare2e TestE2eUserRec3
-user stack default sidecare2e TestE2eUserPay1
+user stack default sidecare2e TestE2eUserPay1 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserPay2
+user stack default sidecare2e TestE2eUserPay2MockCampaign
+user stack default sidecare2e TestE2eUserPay2MockCampaignSdkCli tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserPay2MockCampaignRefundProvenance
+user stack default sidecare2e TestE2eUserPay2MockRefund
+user stack default sidecare2e TestE2eUserPay2MockRefundDuringSpend
+user stack default sidecare2e TestE2eUserPay2MockStoreReversals
+user stack default sidecare2e TestE2eUserPay2NativeRefundTerms tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserPay2SearchFunding
+user stack default sidecare2e TestE2eUserPay2SpentStoreLot
+user stack default sidecare2e TestE2eUserPay2TermsConsent
+user stack default sidecare2e TestE2eUserPay3
+user stack default sidecare2e TestE2eUserPay3MockAuthenticationRecovery
+user stack default sidecare2e TestE2eUserPay3MockDailyTopupLimit
+user stack default sidecare2e TestE2eUserPay3MockInvoiceSuspension
+user stack default sidecare2e TestE2eUserPay3MockTopup
+user stack default sidecare2e TestE2eUserPay3NativeWallet tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserPay3TeamNotices
+user stack default sidecare2e TestE2eUserPay3WalletAcrossBrokerProcesses
+user stack default sidecare2e TestE2eUserPay3WalletEnclaveListenerFixture
+user stack default sidecare2e TestE2eUserPay3WalletGrace
+user stack default sidecare2e TestE2eUserPay3WalletInferenceAfterBrokerRestart
+user stack default sidecare2e TestE2eUserPay3WalletMailContinuity
 user stack hosted sidecare2e TestE2eUserLife5
 user stack fake-engine sidecare2e TestE2eUserModel1
 user stack hosted sidecare2e TestE2eUserRec1
@@ -116,6 +139,11 @@ user stack hosted sidecare2e TestE2eUserRec7
 user stack hosted sidecare2e TestE2eUserNet4
 user stack hosted sidecare2e TestE2eUserStore4
 user stack default sidecare2e TestE2eUserPay4
+user stack default sidecare2e TestE2eUserPay4Bot
+user stack default sidecare2e TestE2eUserPay4Laptop tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserPay4Midnight
+user stack default sidecare2e TestE2eUserPay4Parallel
+user stack default sidecare2e TestE2eUserPay4Run
 user stack default sidecare2e TestE2eUserPay5
 user stack hosted sidecare2e TestE2eUserStore5 tags=sidecar_native_s5,sidecar_page_console
 user stack fixture sidecare2e TestE2eUserNet5

@@ -1,0 +1,204 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+
+package sidecare2e
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+func init() {
+	newUserPay1Front = func(t *testing.T) *userPay1Front {
+		if os.Getenv(nativePublicTlsBinaryEnv) == "" {
+			return nil
+		}
+		binary, clientSettings, domain := userPayNativeHosts(t, "PAY-1's laptop")
+		stores := computetest.DefaultFakeStoresSettings()
+		// The released client opens Stripe's own Checkout page alone. Nothing dials it.
+		stores.Stripe.CheckoutUrlBase = "https://" + sidecar.DefaultComputeClientSettings().CheckoutHosts[0] + "/c/pay/"
+		var model *computetest.ScriptedModel
+		newWorld := newUserPayDoorsWorld(clientSettings, domain)
+		return &userPay1Front{
+			stores: stores,
+			newWorld: func(t testing.TB) *computeLedgerWorld {
+				model = newUserPayBotModel(t)
+				return newWorld(t)
+			},
+			open: func(ctx context.Context, world *computeLedgerStripeFixture, team *WorldTeam) userPay1Doors {
+				return &userPay1Laptop{
+					userPayDoors: newUserPayDoors(ctx, world, binary, clientSettings, team, team.Owner),
+					world:        world, team: team, model: model,
+				}
+			},
+		}
+	}
+}
+
+// Dana's laptop: the desktop app, ur and an MCP client on the stock daemon, and Dana's Bot.
+type userPay1Laptop struct {
+	*userPayDoors
+	world *computeLedgerStripeFixture
+	team  *WorldTeam
+	model *computetest.ScriptedModel
+}
+
+// Dana reads the tiers in the desktop app, then buys credits by card there.
+func (self *userPay1Laptop) payByCard(ctx context.Context, credits int64) (string, error) {
+	self.t.Helper()
+	compute := self.app.Compute()
+	answer, err := compute.Tiers()
+	tiers := &sidecar.ComputeTiers{}
+	self.appAnswer(answer, err, tiers)
+	if !tiers.MayBuy || !tiers.SalesOpen || tiers.Review(sidecar.ComputeTierMini) == nil {
+		self.t.Fatalf("the desktop app did not offer Dana Compute Mini and credits: %s", answer)
+	}
+	if answer, err := compute.BuyCredits(credits+1, "card"); err == nil {
+		self.t.Fatalf("the desktop app sold credits off the $5 steps: %s", answer)
+	}
+	answer, err = compute.BuyCredits(credits, "card")
+	checkout := &sidecar.ComputeCheckout{}
+	self.appAnswer(answer, err, checkout)
+	return self.world.payCheckoutUrl(ctx, checkout.Url, "integration-card")
+}
+
+// Every front door shows the balance, the spend, the charges and the statements that Dana's own device reads.
+func (self *userPay1Laptop) checkWhereItWent(ctx context.Context, dana *sidecar.ComputeClient, months []string) {
+	t := self.t
+	t.Helper()
+	balance, err := dana.Balance(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appBalance, cliBalance := &sidecar.ComputeBalance{}, &sidecar.ComputeBalance{}
+	answer, err := self.app.Compute().Balance()
+	self.appAnswer(answer, err, appBalance)
+	self.computeJson(ctx, cliBalance, "status")
+	for door, shown := range map[string]*sidecar.ComputeBalance{"the desktop app": appBalance, "ur compute status": cliBalance} {
+		if shown.BalanceNanoUsd != balance.BalanceNanoUsd || shown.AvailableNanoUsd != balance.AvailableNanoUsd ||
+			shown.HeldNanoUsd != balance.HeldNanoUsd || shown.State != balance.State || shown.Version != balance.Version {
+			t.Fatalf("%s shows %+v, and Dana's device reads %+v", door, shown, balance)
+		}
+	}
+	if printed, want := self.compute(ctx, "status"), "balance    "+sidecar.ComputeMoneyText(balance.BalanceNanoUsd)+", holds left out"; !strings.Contains(printed, want) {
+		t.Fatalf("ur compute status does not print %q:\n%s", want, printed)
+	}
+
+	for _, by := range []sidecar.ComputeSpendBy{sidecar.ComputeSpendByNone, sidecar.ComputeSpendByMember} {
+		spend, err := dana.Spend(ctx, by)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, args, mcpArgs := "", []string{"spend"}, map[string]any{}
+		if by != sidecar.ComputeSpendByNone {
+			request, args, mcpArgs = `{"by":"`+string(by)+`"}`, append(args, "--by="+string(by)), map[string]any{"by": string(by)}
+		}
+		appSpend, cliSpend := &sidecar.ComputeSpendView{}, &sidecar.ComputeSpendView{}
+		answer, err := self.app.Compute().Spend(request)
+		self.appAnswer(answer, err, appSpend)
+		self.computeJson(ctx, cliSpend, args...)
+		mcpSpend := &struct {
+			Text string                    `json:"text"`
+			View *sidecar.ComputeSpendView `json:"view"`
+		}{}
+		self.mcp(ctx, "compute_spend", mcpArgs, mcpSpend)
+		self.sameJson("the desktop app's spend", appSpend, spend)
+		self.sameJson("ur compute spend", cliSpend, spend)
+		self.sameJson("MCP compute_spend", mcpSpend.View, spend)
+		printed := self.compute(ctx, args...)
+		for _, line := range spend.Lines {
+			amount := sidecar.ComputeMoneyText(line.Total.AmountNanoUsd)
+			if want := string(line.Service) + " ("; !strings.Contains(printed, want) || !strings.Contains(printed, amount+" in all") {
+				t.Fatalf("ur compute spend does not print %s's %s:\n%s", line.Service, amount, printed)
+			}
+			if !strings.Contains(mcpSpend.Text, "total "+amount) {
+				t.Fatalf("MCP compute_spend's text leaves out %s's %s:\n%s", line.Service, amount, mcpSpend.Text)
+			}
+		}
+	}
+
+	charges, err := dana.Charges(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cliCharges := &sidecar.ComputeChargesView{}
+	self.computeJson(ctx, cliCharges, "charges")
+	self.sameJson("ur compute charges", cliCharges, charges)
+	for _, month := range months {
+		statement, err := dana.Statement(ctx, month)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cliStatement := &sidecar.ComputeStatementView{}
+		self.computeJson(ctx, cliStatement, "statement", "--month="+month)
+		self.sameJson("ur compute statement --month="+month, cliStatement, statement)
+		printed := self.compute(ctx, "statement", "--month="+month)
+		for _, lot := range statement.Lots {
+			if want := "lot " + lot.LotId.String() + "  "; !strings.Contains(printed, want) {
+				t.Fatalf("ur compute statement leaves out lot %s:\n%s", lot.LotId, printed)
+			}
+		}
+		for _, month := range statement.Reserves {
+			if want := sidecar.ComputeMoneyText(month.Reserve.ReturnedNanoUsd) + " returned"; !strings.Contains(printed, "month reserved ") || !strings.Contains(printed, want) {
+				t.Fatalf("ur compute statement leaves out the reserved month's %s:\n%s", want, printed)
+			}
+		}
+	}
+
+	// An MCP client reads its own budget and whether the network can pay, never the balance.
+	mcpBalance := map[string]json.RawMessage{}
+	self.mcp(ctx, "compute_balance", map[string]any{}, &mcpBalance)
+	figures := &sidecar.ComputeBalanceToolAnswer{}
+	if err := json.Unmarshal(mcpBalance["balance"], figures); err != nil || figures.State != balance.State || !figures.CanPay {
+		t.Fatalf("MCP compute_balance answered %s: %v", mcpBalance["balance"], err)
+	}
+	if text := string(mcpBalance["balance"]) + string(mcpBalance["text"]); strings.Contains(text, sidecar.ComputeMoneyText(balance.BalanceNanoUsd)) {
+		t.Fatalf("MCP compute_balance told an agent the network's balance: %s", text)
+	}
+	self.askBot(ctx, dana)
+}
+
+// Dana asks the Bot where the credits went. Its model gets the view Dana's screen shows.
+func (self *userPay1Laptop) askBot(ctx context.Context, dana *sidecar.ComputeClient) {
+	t := self.t
+	t.Helper()
+	bot := newUserPayBot(ctx, t, self.team.WorldNetwork, self.model)
+	agent := bot.agent(ctx, "dana-bot", "compute_spend")
+	defer agent.Close()
+	spend, err := dana.Spend(ctx, sidecar.ComputeSpendByMember)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := bot.ask(ctx, agent, "where did my credits go?", "pay1-spend", "compute_spend", `{"by":"member"}`, "Most of it went to models.")
+	if want := sidecar.ComputeSpendViewModelText(spend); got != want {
+		t.Fatalf("the Bot's model was told:\n%s\nand Dana's screen shows:\n%s", got, want)
+	}
+}
+
+// Fails unless got and want are one JSON value.
+func (self *userPay1Laptop) sameJson(door string, got, want any) {
+	self.t.Helper()
+	values := []any{}
+	for _, value := range []any{got, want} {
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			self.t.Fatal(err)
+		}
+		var decoded any
+		if err := json.Unmarshal(encoded, &decoded); err != nil {
+			self.t.Fatal(err)
+		}
+		values = append(values, decoded)
+	}
+	if !reflect.DeepEqual(values[0], values[1]) {
+		gotJson, _ := json.Marshal(values[0])
+		wantJson, _ := json.Marshal(values[1])
+		self.t.Fatalf("%s differs from what Dana's device reads:\n%s\n%s", door, gotJson, wantJson)
+	}
+}

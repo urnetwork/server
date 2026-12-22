@@ -141,7 +141,7 @@ func TestE2eUserPay4(t *testing.T) {
 
 		callAndSettle(1)
 		requireUserPay4Balance(ctx, ledger, laptop.device, 1)
-		requireDirectInferError(t, callDirect(ctx, laptop, request).err, sidecar.InferErrorInsufficientQuota, sidecar.InferQuotaReasonBudget)
+		requireUserPay4Refusal(t, callDirect(ctx, laptop, request).err, agentLine)
 		requireUserPayBudgetLine(ctx, world, laptop.device, &agentId, lines, agentLine)
 		stock.note(t, userPay4AgentCap)
 		approval := userPayBudgetApprovals(ctx, ledger, laptop.device, phone.device)
@@ -152,7 +152,7 @@ func TestE2eUserPay4(t *testing.T) {
 		if len(route.presentations()) != 0 {
 			t.Fatal("the agent's raise request already reached the broker before an approved spend")
 		}
-		requireDirectInferError(t, callDirect(ctx, laptop, request).err, sidecar.InferErrorInsufficientQuota, sidecar.InferQuotaReasonBudget)
+		requireUserPay4Refusal(t, callDirect(ctx, laptop, request).err, agentLine)
 		stock.note(t, userPay4PhoneApproval)
 		stock.recover(ctx, t, ledger, approval, approvalId, userPay4PhoneApproval, userPay4LedgerPoint{charges: 1})
 		spend := func() *sidecar.SidecarOutcome {
@@ -212,7 +212,7 @@ func TestE2eUserPay4(t *testing.T) {
 		// A second costlier receipt with no answer pauses the provider. Dana keeps it, and the caps still refuse.
 		requireDirectInferError(t, callDirect(ctx, laptop, request).err, sidecar.InferErrorModelRefused, string(sidecar.ComputeModelRuleProviderPaused))
 		keepUserPay4Provider(ctx, ledger, laptop.device, 2)
-		requireDirectInferError(t, callDirect(ctx, laptop, request).err, sidecar.InferErrorInsufficientQuota, sidecar.InferQuotaReasonBudget)
+		requireUserPay4Refusal(t, callDirect(ctx, laptop, request).err, deviceLine)
 		requireUserPayBudgetLine(ctx, world, laptop.device, &agentId, lines, deviceLine)
 		requireUserPayBudgetLine(ctx, world, laptop.device, &agentId, []*computemodel.ComputeBudgetLine{memberLine}, memberLine)
 		if len(world.provider.Calls()) != 2 {
@@ -354,8 +354,16 @@ func userPayBudgetApprovals(ctx context.Context, world *computeLedgerWorld, lapt
 	}
 }
 
-// The ledger names its line even though the pinned direct broker frame keeps
-// only the generic budget refusal. Check the same paid counters independently.
+// The device reads which budget ran out, and for what period.
+func requireUserPay4Refusal(t testing.TB, err error, line *computemodel.ComputeBudgetLine) {
+	t.Helper()
+	refused := requireDirectInferError(t, err, sidecar.InferErrorInsufficientQuota, sidecar.InferQuotaReasonBudget)
+	if refused.Budget != line.Budget || refused.Period != line.Period.String() {
+		t.Fatalf("the refusal names the %s budget for the %s, want the %s's %s", refused.Budget, refused.Period, line.Budget, line.Period)
+	}
+}
+
+// Checks the ledger's own refusal of another call from the same counters.
 func requireUserPayBudgetLine(ctx context.Context, world *directComputeWorld, device *sidecart3.T3Device, agentId *sidecar.Id,
 	lines []*computemodel.ComputeBudgetLine, want *computemodel.ComputeBudgetLine) {
 	t := world.t
