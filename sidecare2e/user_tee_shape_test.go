@@ -554,13 +554,15 @@ func TestE2eUserTee13(t *testing.T) {
 		}
 
 		// Step 1: a long answer, whose model stops before its fifth token until the phone shows the first. So the first is
-		// there no later than the fifth, and the enclave's records go on at their rate through the silence. It can't be asked
-		// for before the second: the Harness keeps an unfinished word until its end, since it could be the start of a
-		// credential (sidecar's harness_scrub.go).
-		story := &userTeeSpoken{tokens: []string{first}, release: make(chan struct{})}
-		for index := range 200 {
-			story.tokens = append(story.tokens, fmt.Sprintf(" word%03d", index))
+		// there no later than the fifth, and the enclave's records go on at their rate through the silence. Each token ends
+		// its word: the Harness keeps text that ends inside a word until the word's end, shaped or not, since it could be
+		// the start of a credential (sidecar's harness_scrub.go), and tokens said at once reach it as one text.
+		const last = "word199"
+		story := &userTeeSpoken{tokens: []string{first + " "}, release: make(chan struct{})}
+		for index := range 199 {
+			story.tokens = append(story.tokens, fmt.Sprintf("word%03d ", index))
 		}
+		story.tokens = append(story.tokens, last)
 		speaker.give(story)
 		from, start := flow.count(), shown()
 		if err := phone.view.Prompt(agentId, prompt); err != nil {
@@ -581,7 +583,7 @@ func TestE2eUserTee13(t *testing.T) {
 			t.Errorf("while the model said nothing the enclave sent a record each %s, wanted %s", median, userTeeShapeInterval)
 		}
 		close(story.release)
-		phone.await(ctx, t, "the whole answer", shows(start, sidecar.HarnessEventMessageEnd, story.tokens[len(story.tokens)-1]))
+		phone.await(ctx, t, "the whole answer", shows(start, sidecar.HarnessEventMessageEnd, last))
 		phone.await(ctx, t, "the story's end", shows(start, sidecar.HarnessEventAgentSettled, ""))
 		long := flow.settled(ctx, t, "the long answer", from)
 		size := requireUserTeeShaped(t, "the long answer", long)
