@@ -87,6 +87,8 @@ type ItBridgeSettings struct {
 	World *WorldSettings
 	// The first network opts the shared World into its real GKM and hosted EVS configuration bootstrap.
 	HostedConfig bool
+	// Adjusts each device's settings past the defaults, by its name in the World, before it starts; nil adjusts none.
+	DeviceSettings func(name string, sidecarSettings *sidecar.SidecarSettings)
 	// Whether the network subscribes to Pro before its bridges start (World.VerifyNetwork), so it runs under §20.4's Pro
 	// column rather than the World's own tier, the Community column: a share's two networks need Pro's
 	// acl_network_shares, which Community leaves off (the sharing network's invite and network:* selector, the accepting
@@ -94,8 +96,6 @@ type ItBridgeSettings struct {
 	// since a sidecar's window clients count against none (§20.8; window-clients-limit, server f8b013543, before which
 	// the case ran on Pro and server closed all but about two of its window clients at the exchange).
 	Pro bool
-	// Changes each device's own settings before it enrolls. nil leaves them.
-	DeviceSettings func(name string, sidecarSettings *sidecar.SidecarSettings)
 	// Each device's bridge.
 	Wire *ItBridgeWireSettings
 	// The concurrent connections the exchange's handler takes from one address (server's
