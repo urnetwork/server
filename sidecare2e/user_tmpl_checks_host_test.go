@@ -117,6 +117,8 @@ type tmplChecksHost struct {
 	witness func(ctx context.Context, run *tmplChecksChecker, base, candidate map[string]string) (map[string]bool, error)
 	// The enclave's last evaluation of a rule. Nil is none.
 	report func(sidecar.ProgramTemplateReadScope) *sidecar.ProgramTemplateReportEvidence
+	// What the drafts of a rule cost with a drafting model. Nil offers no drafts.
+	quote func(model string) (sidecar.ProgramTemplateDraftQuote, error)
 }
 
 func newTmplChecksHost(t testing.TB, git *computetest.FakeGitHost, person *computetest.FakeGitClient) *tmplChecksHost {
@@ -349,6 +351,14 @@ func (self *tmplChecksProvider) ReadTemplateReport(ctx context.Context, scope si
 		return nil, sidecar.ErrProgramTemplateUnavailable
 	}
 	return self.host.report(scope), ctx.Err()
+}
+
+// The price of an eval suite's drafts, which the product asks for by this method's name.
+func (self *tmplChecksProvider) TemplateQuote(ctx context.Context, owner sidecar.ProgramTemplateOwner, revision sidecar.Id, task, model string) (sidecar.ProgramTemplateDraftQuote, error) {
+	if self.host.quote == nil {
+		return sidecar.ProgramTemplateDraftQuote{}, sidecar.ErrProgramTemplateUnavailable
+	}
+	return self.host.quote(model)
 }
 
 // One checkout in the enclave, and the tools it fetched. The product uses it serially.

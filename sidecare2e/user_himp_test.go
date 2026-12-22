@@ -17,12 +17,13 @@ import (
 // in its report (user_himp_search_test.go).
 func TestE2eUserHimp6(t *testing.T) { testHimp6(t) }
 
-// HIMP-7 whole. No part of it is reachable from a person's devices yet. What is built of the drafting phase is checked
-// where it is computed, by sidecar's TestProgramEvalDraft tests.
+// HIMP-7 whole.
 func TestE2eUserHimp7(t *testing.T) {
-	t.Skip("not run. Missing in the product: a provider behind the evals template (ProgramTemplateProvider has no implementation outside tests), so Dana's repository " +
-		"can't install it or turn its drafts on; the miner that makes tasks of merged pull requests; any caller of the drafting phase and the evaluation " +
-		"(NewProgramEvalDraftPlan, Drafts and Compare, and templateEvalPlan's prepare and evaluate, are called by tests alone), so no preview of the drafts' arms and cost, " +
+	t.Skip("not run. TestE2eUserHimp7Report covers turning drafts on and off with their cost, the draw of 9 and 27 tasks, what the drafting model reads, both verdicts and the helping draft's diff, " +
+		"over a stand-in for the enclave's provider and a scripted agent's runs. " +
+		"Missing in the product: a provider behind the evals template (ProgramTemplateProvider has no implementation outside tests); " +
+		"the miner that makes tasks of merged pull requests; any caller of the drafting phase and the evaluation " +
+		"(NewProgramEvalDraftPlan, Drafts and Compare, and templateEvalPlan's prepare and evaluate, are called by tests alone), so no preview of the rule's tasks and arms, " +
 		"no kind 21 raise, no rule-as-written runs for the drafting model to read and no arms in enclaves without a remote; and the writer that puts a helping draft and its report on the template's branch as a pull request")
 }
 
