@@ -34,6 +34,9 @@ func TestE2eUserInst4(t *testing.T) {
 				t.Errorf("the preview does not hold %s: %s", file, preview)
 			}
 		}
+		if !strings.Contains(preview, "--- /dev/null\n+++ b"+laptop.Path(".grok/hooks/ur.json")+"\n") {
+			t.Errorf("the preview does not say the TUI's hooks are a new file: %s", preview)
+		}
 		if !strings.Contains(preview, "\n+[mcp_servers.ur]\n") {
 			t.Errorf("the preview does not hold the TUI's server: %s", preview)
 		}
@@ -58,15 +61,20 @@ func TestE2eUserInst4(t *testing.T) {
 			t.Fatalf("something but ur's server changed in the TUI's settings: %s", held)
 		}
 
-		// step 3: the TUI takes its server from its own file and runs the hooks of all three
+		// step 3: the TUI takes its server from its own file and runs the hooks of all three. Its call writes a note, so the
+		// record tells which run its MCP session is bound to, and its run holds the events of the TUI's own hooks alone
 		disturbed := world.Disturb(t)
 		checkTui := func(laptop *inst1Laptop, folder string) {
 			t.Helper()
-			script := world.NewScript("tui")
+			script := world.NewNoteScript("tui")
+			script.events = []string{}
 			report := laptop.Session(ctx, t, inst1Grok, script)
 			ran := map[string]bool{}
 			for _, hook := range report.Hooks {
 				ran[hook.File] = true
+				if hook.File == filepath.Join(folder, "hooks", "ur.json") && hook.Event != "afterMCPExecution" {
+					script.events = append(script.events, hook.Event)
+				}
 			}
 			if report.Server != filepath.Join(folder, "config.toml") || !ran[filepath.Join(folder, "hooks", "ur.json")] ||
 				!ran[laptop.Path(".claude/settings.json")] || !ran[laptop.Path(".cursor/hooks.json")] {
