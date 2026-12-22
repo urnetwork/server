@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -159,6 +160,15 @@ type syntheticFastNativeIterationReport struct {
 	MeetsMinimum                                  bool                        `json:"meets_minimum"`
 }
 
+// The cpus the throughput minimum was measured with: PERFVAR's own budget, 70%
+// of the logical cpus rounded up (RUN-MAIN.md). One process here is the
+// consumer, every provider, the relay and both ends of the TLS, so with fewer
+// the result is the cpu budget and not the transport: on a 12-cpu host the same
+// code reads 130-160 Mbps with RUN-ALL's 20% budget (3) and 420 with 9.
+func syntheticFastProcs(logicalCpuCount int) int {
+	return (7*logicalCpuCount + 9) / 10
+}
+
 // Three sequential original fixtures each close before the next TestEnv starts.
 // The test harness invokes these internally sampled performance roots once.
 func runSyntheticFastNative(t *testing.T, target int64) {
@@ -166,8 +176,11 @@ func runSyntheticFastNative(t *testing.T, target int64) {
 		t.Skip("full native synthetic Fast fixture requires TestEnv services")
 	}
 	var median syntheticFastMedianReport
+	inheritedProcs := runtime.GOMAXPROCS(syntheticFastProcs(runtime.NumCPU()))
+	defer runtime.GOMAXPROCS(inheritedProcs)
 	defer func() {
 		median.ConsumerTarget = target
+		median.LogicalCpuCount, median.Procs, median.InheritedProcs = runtime.NumCPU(), runtime.GOMAXPROCS(0), inheritedProcs
 		if err := logSyntheticFastReport(t, "synthetic-fast-median", median); err != nil {
 			t.Error(err)
 		}
@@ -275,14 +288,81 @@ func syntheticFastNativeIterationJoinError(report syntheticFastNativeIterationRe
 	if report.OriginHandlersStarted != report.OriginHandlersFinished || originHandlersStarted != workloadStarted {
 		return errors.New("synthetic Fast iteration origin handlers did not join")
 	}
-	usages := append([]*sdk.DeviceLocalMemoryUsage{report.ClientAfterJoin}, report.ProviderAfterJoin...)
-	for _, usage := range usages {
-		if usage == nil || usage.TotalByteCount != 0 || usage.TransferRootUsedByteCount != 0 ||
-			usage.TransferRootReservedByteCount != usage.TransferRootReleasedByteCount || usage.PlatformTransportUsedByteCount != 0 ||
-			usage.PlatformTransportUsedCount != 0 || usage.PlatformTransportPendingH1Count != 0 || usage.PlatformTransportPendingHandoffCount != 0 ||
-			usage.PlatformTransportActiveHandoffCount != 0 || usage.PlatformTransportReservedBytes != usage.PlatformTransportReleasedBytes {
-			return errors.New("synthetic Fast iteration public SDK ownership remained after join")
+	if err := syntheticFastDeviceOwnershipError(report.ClientAfterJoin); err != nil {
+		return fmt.Errorf("client: %w", err)
+	}
+	for index, usage := range report.ProviderAfterJoin {
+		if err := syntheticFastDeviceOwnershipError(usage); err != nil {
+			return fmt.Errorf("provider %d: %w", index, err)
 		}
+	}
+	return nil
+}
+
+// A joined device owns nothing: every live amount it reports but the four pools
+// is zero, and so is its total less the pools, which also holds any part not
+// named here. The pools (message buffers, send items, decoded Packs and
+// quic-go's free lists) are the process's: each device's total counts what
+// they hold free for every device and the test itself, so they are no
+// ownership of this one. The other fields left out own nothing: budgets and
+// capacities, the peak, the lifetime counts, the active handoff's labels and
+// the window's readiness. The error names each amount that remained.
+func syntheticFastDeviceOwnershipError(usage *sdk.DeviceLocalMemoryUsage) error {
+	if usage == nil {
+		return errors.New("synthetic Fast iteration is missing public SDK ownership after join")
+	}
+	processPoolByteCount := usage.MessagePoolRetainedByteCount + usage.SendItemPoolRetainedByteCount +
+		usage.DecodedPackPoolRetainedByteCount + usage.QuicFreeListRetainedByteCount
+	remaining := ""
+	for _, part := range []struct {
+		name  string
+		count int64
+	}{
+		{name: "total less the process pools", count: usage.TotalByteCount - processPoolByteCount},
+		{name: "dns", count: usage.DnsByteCount},
+		{name: "blocker", count: usage.BlockerByteCount},
+		{name: "rpc queues", count: usage.RpcQueueUsedByteCount},
+		{name: "traffic windows", count: usage.TrafficWindowByteCount},
+		{name: "memory sampler", count: usage.MemorySamplerByteCount},
+		{name: "client send", count: usage.ClientSendByteCount},
+		{name: "client receive", count: usage.ClientReceiveByteCount},
+		{name: "client head recovery", count: usage.ClientReceiveHeadRecoveryUsedByteCount},
+		{name: "client head recovery reserved less released", count: usage.ClientReceiveHeadRecoveryReservedByteCount - usage.ClientReceiveHeadRecoveryReleasedByteCount},
+		{name: "pack queue", count: usage.PackQueueUsedByteCount},
+		{name: "provider send", count: usage.ProviderSendByteCount},
+		{name: "provider receive", count: usage.ProviderReceiveByteCount},
+		{name: "provider head recovery", count: usage.ProviderReceiveHeadRecoveryUsedByteCount},
+		{name: "provider head recovery reserved less released", count: usage.ProviderReceiveHeadRecoveryReservedByteCount - usage.ProviderReceiveHeadRecoveryReleasedByteCount},
+		{name: "client transfer", count: usage.ClientTransferUsedByteCount},
+		{name: "provider transfer", count: usage.ProviderTransferUsedByteCount},
+		{name: "nat", count: usage.NatUsedByteCount},
+		{name: "nat reserved less released", count: usage.NatReservedByteCount - usage.NatReleasedByteCount},
+		{name: "peer key pins", count: usage.PeerKeyPinUsedByteCount},
+		{name: "peer key pin count", count: int64(usage.PeerKeyPinCount)},
+		{name: "peer key pins reserved less released", count: usage.PeerKeyPinReservedByteCount - usage.PeerKeyPinReleasedByteCount},
+		{name: "transfer root", count: usage.TransferRootUsedByteCount},
+		{name: "transfer root counted", count: usage.TransferRootCountedByteCount},
+		{name: "transfer root reserved less released", count: usage.TransferRootReservedByteCount - usage.TransferRootReleasedByteCount},
+		{name: "connect ledger", count: usage.DialLedgerUsedByteCount},
+		{name: "connect ledger counted", count: usage.DialLedgerCountedByteCount},
+		{name: "flows' ledger counted", count: usage.FlowLedgerCountedByteCount},
+		{name: "carriers", count: usage.PlatformTransportUsedByteCount},
+		{name: "carrier count", count: int64(usage.PlatformTransportUsedCount)},
+		{name: "pending H1 count", count: int64(usage.PlatformTransportPendingH1Count)},
+		{name: "pending H1", count: usage.PlatformTransportPendingH1Bytes},
+		{name: "pending handoff count", count: int64(usage.PlatformTransportPendingHandoffCount)},
+		{name: "active handoff count", count: int64(usage.PlatformTransportActiveHandoffCount)},
+		{name: "handoff", count: usage.PlatformTransportHandoffByteCount},
+		{name: "handoff carrier count", count: int64(usage.PlatformTransportHandoffCount)},
+		{name: "handoff H1", count: usage.PlatformTransportHandoffH1ByteCount},
+		{name: "carriers reserved less released", count: usage.PlatformTransportReservedBytes - usage.PlatformTransportReleasedBytes},
+	} {
+		if part.count != 0 {
+			remaining += fmt.Sprintf(" %s=%d", part.name, part.count)
+		}
+	}
+	if remaining != "" {
+		return errors.New("synthetic Fast iteration public SDK ownership remained after join:" + remaining)
 	}
 	return nil
 }
