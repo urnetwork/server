@@ -88,6 +88,12 @@ type userImportRoomWorldSettings struct {
 	Guest func(*sidecar.SidecarSettings)
 	// No room of the case enrolls, so api mints none of them an auth key.
 	EnrollsNone bool
+	// The desk and the rooms seal what an agent files under the agent's own subkey, a setting a release leaves off
+	// (AgentSubkeys.SignRecordEntries). Another device starts an agent for a run, and a held version is released, only
+	// where the run's entries prove whose they are.
+	SignsAgents bool
+	// The models the release lists; nil for the scripted one of the shared fixture (userToolWorldSettings.Models).
+	Models []*sidecar.InferManifestModel
 	// Starts the network's indexer in a room launched as one.
 	StartIndexer func(ctx context.Context, room *enclaveRoom, joined *sidecar.EnclaveGuestJoined, address netip.Addr) (*sidecar.EnclaveDaemonIndexer, error)
 	// Answers what the desk fetches its policy and tickets from in place of the world's host. Nil for that host.
@@ -157,7 +163,7 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 	tool := defaultUserToolWorldSettings()
 	tool.Name, tool.Timeout = settings.Name, settings.Timeout
 	tool.StartCompute = self.startCompute
-	tool.Mail, tool.Person = settings.Mail, settings.Person
+	tool.Mail, tool.Person, tool.Models = settings.Mail, settings.Person, settings.Models
 	tool.ConfigureWorld = func(world *WorldSettings) {
 		world.AutoApprovals = settings.Auto
 		if settings.ConfigureWorld != nil {
@@ -230,6 +236,9 @@ func logToolFailures(t testing.TB) {
 
 func (self *userImportRoomWorld) configureComputer(_ string, device *sidecar.SidecarSettings) {
 	device.Enclave.ReadinessPollInterval = 200 * time.Millisecond
+	if self.settings.SignsAgents {
+		device.AgentSubkeys.SignRecordEntries = true
+	}
 	if 0 < self.settings.ApprovalTimeout {
 		device.Mcp.ApprovalRequestTimeout = self.settings.ApprovalTimeout
 	}
@@ -430,6 +439,9 @@ func (self *userImportRoomWorld) roomExtension(world *computeLedgerWorld) *encla
 			made := &userImportRoom{world: self, room: room, served: make(chan struct{})}
 			if err := errors.Join(made.prepare(self.executable), made.placeImageSkills(), made.configure(settings)); err != nil {
 				world.t.Errorf("prepare %s: %v", room.id, err)
+			}
+			if self.settings.SignsAgents {
+				settings.AgentSubkeys.SignRecordEntries = true
 			}
 			if self.settings.Guest != nil {
 				self.settings.Guest(settings)
@@ -680,6 +692,11 @@ func (self *userImportRoomWorld) expectRoomEnds(closing *caseClose, rooms ...*us
 			self.t.Fatalf("the room %s has no identity to know its sessions by", room.room.id)
 		}
 		ids = append(ids, identity.ClientId.String())
+		func() {
+			room.stateLock.Lock()
+			defer room.stateLock.Unlock()
+			room.clientId = identity.ClientId
+		}()
 	}
 	// at most one from each device of each person's
 	gone, mostCount := "("+strings.Join(ids, "|")+")", 2*len(rooms)*(1+len(self.people))
@@ -692,6 +709,36 @@ func (self *userImportRoomWorld) expectRoomEnds(closing *caseClose, rooms ...*us
 		if err := closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, mostCount); err != nil {
 			self.t.Fatal(err)
 		}
+	}
+}
+
+// Accounts for a device that asked an enclave for a session once the enclave had ended, which nobody answers. Only a room
+// that was deleted counts: one that still runs must answer. The test's log has when each was deleted.
+func (self *userImportRoomWorld) expectUnanswered(t testing.TB, closing *caseClose, rooms ...*userImportRoom) {
+	t.Helper()
+	gone := []string{}
+	for _, room := range rooms {
+		deletedAt := func() time.Time {
+			room.room.stateLock.Lock()
+			defer room.room.stateLock.Unlock()
+			return room.room.deletedAt
+		}()
+		room.stateLock.Lock()
+		clientId := room.clientId
+		room.stateLock.Unlock()
+		if deletedAt.IsZero() || clientId == (sidecar.Id{}) {
+			continue
+		}
+		t.Logf("%s, whose client was %s, was deleted at %s", room.room.id, clientId, deletedAt.UTC().Format("15:04:05.000"))
+		gone = append(gone, clientId.String())
+	}
+	if len(gone) == 0 {
+		return
+	}
+	if err := closing.Surprises().Expect("a device asked an enclave that had ended for a session", sidecartest.CaseSurpriseError,
+		`^\[tls\]`+caseRedisId+` client c=false (`+strings.Join(gone, "|")+`) completeHandshake failed: tls handshake timeout after 1m0s$`,
+		0, 2*len(gone)*(1+len(self.people))); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -710,8 +757,9 @@ func (self *userImportRoomWorld) finishClose(ctx context.Context, t testing.TB, 
 	for _, name := range made(rooms) {
 		closing.Effects().Did("enclave", name)
 	}
+	self.expectUnanswered(t, closing, rooms...)
 	closing.Effects().Read("enclave", func(context.Context) ([]string, error) { return made(self.everyRoom()), nil })
-	self.expectKeptAuthKeys(t)
+	self.expectEnrollmentKeys(t)
 	closing.leaveOut("the case moves none of the transfer ledger, and reads its compute charges where it makes any", sidecartest.CaseCheckMoney)
 	closing.leaveOut("each launch reads the enclave's admission in the log against the broker's row", sidecartest.CaseCheckRecord)
 	closing.finish(ctx, t)

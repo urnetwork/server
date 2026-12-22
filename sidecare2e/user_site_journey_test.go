@@ -27,6 +27,7 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -315,28 +316,15 @@ func runSite1Sessions(t testing.TB, run *userVariantRun, closing *caseClose, off
 		t.Errorf("a new browser's first tab opens %+v", hello)
 	}
 	page.SignIn(ctx, t, sam.mailbox.address, sam.mailbox.password)
-	fault := (*userVariantFaultRun)(nil)
-	if run.Chaos {
-		// the browser's log is refused once, or its answer lost, while it waits for Sam's yes
-		lost := userVariantFault{Device: pageSettings.Name, Service: "evs", Count: 1}
-		if run.Seed%2 == 1 {
-			lost.Status = http.StatusServiceUnavailable
-		}
-		fault = sam.Ingress.AddFault(lost)
-	}
+	// the browser's log is refused once, or its answer lost, while it waits for Sam's yes
+	undisturb := disturbSite(t, run, sam, pageSettings.Name, "evs")
 	page.Enroll(ctx, t, "first")
 	admitted := page.ApproveOn(ctx, t, "first", sam.Laptop)
 	browserId, err := sidecar.ParseId(admitted.SidecarId)
 	if err != nil {
 		t.Fatalf("the page's device: %v", err)
 	}
-	if fault != nil {
-		acted := fault.Stop()
-		if acted == 0 {
-			t.Fatal("no call of the browser's met the fault")
-		}
-		run.AddFaults(acted)
-	}
+	undisturb()
 	if hello := page.Open(ctx, t, "second"); hello.State != "relay" {
 		t.Errorf("a second tab opens %+v beside the first", hello)
 	}
@@ -414,35 +402,69 @@ func runSite1Sessions(t testing.TB, run *userVariantRun, closing *caseClose, off
 	}, map[*sidecart3.T3Device]*sidecart3.T3Network{sam.Owner: sam.Network, danas.Owner(): danas.T3Network}, sam.Owner)
 }
 
-// The most a network's devices may draw of the vault's meter while nobody keeps anything in it.
+// The most a network's devices may draw of the store's meter while nobody keeps a file there.
 const siteQuietByteCount = 1 << 20
 
 var errSiteNotShown = errors.New("it is not on the screen")
 
-// The case's end, network by network: each device was admitted once, by the person's yes and nobody else's, and the
-// browser's own sign-out is the last thing Sam's log holds.
+// A chaos run's fault: one call of device's to service is refused, or its answer lost, as the run's seed says. What it
+// answers ends the fault, which must have met a call. A plain run has none.
+func disturbSite(t testing.TB, run *userVariantRun, world *userVariantWorld, device string, service string) func() {
+	t.Helper()
+	if !run.Chaos {
+		return func() {}
+	}
+	lost := userVariantFault{Device: device, Service: service, Count: 1}
+	if run.Seed%2 == 1 {
+		lost.Status = http.StatusServiceUnavailable
+	}
+	fault := world.Ingress.AddFault(lost)
+	return func() {
+		t.Helper()
+		acted := fault.Stop()
+		if acted == 0 {
+			t.Fatalf("no call of the %s's to %s met the fault", device, service)
+		}
+		run.AddFaults(acted)
+	}
+}
+
+// Holds a network at the case's end to one admission of each named device, by the person's yes and nobody else's, and
+// answers its log's record, for what else the person signed there.
+func holdSiteNetwork(closing *caseClose, network *sidecart3.T3Network, config *sidecar.ConfigClient, names map[sidecar.Id]string) *sidecartest.CaseRecord {
+	what, effects := "admission to "+network.Name, closing.Effects()
+	for _, name := range names {
+		effects.Did(what, name)
+	}
+	effects.Read(what, func(ctx context.Context) ([]string, error) {
+		if err := config.CatchUp(ctx); err != nil {
+			return nil, err
+		}
+		keys := []string{}
+		for _, id := range config.State().SidecarIds() {
+			keys = append(keys, cmp.Or(names[id], id.String()))
+		}
+		return keys, nil
+	})
+	return closing.authorityRecord(network.Name, config, names)
+}
+
+// Holds the transfer ledger of networks where nobody keeps a file to what their devices say to each other.
+func holdSiteLedger(closing *caseClose, networks ...*sidecart3.T3Network) {
+	ledger := closing.transferLedger(networks...)
+	for _, network := range networks {
+		ledger.DrawsAtMost(sidecar.QuotaMeterEvs+" "+network.Name, network.Name, siteQuietByteCount)
+		ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+network.Name, network.Name, closing.settings.RelayMostByteCount)
+	}
+}
+
+// The case's end, network by network. The browser's own sign-out is the last thing Sam's log holds.
 func finishSite1(ctx context.Context, t testing.TB, closing *caseClose, named map[*sidecart3.T3Device]map[sidecar.Id]string, networks map[*sidecart3.T3Device]*sidecart3.T3Network, sam *sidecart3.T3Device) {
 	t.Helper()
 	t3Networks := []*sidecart3.T3Network{}
 	for owner, names := range named {
-		network, config := networks[owner], owner.Follower().Client()
-		t3Networks = append(t3Networks, network)
-		what := "admission to " + network.Name
-		effects := closing.Effects()
-		for _, name := range names {
-			effects.Did(what, name)
-		}
-		effects.Read(what, func(ctx context.Context) ([]string, error) {
-			if err := config.CatchUp(ctx); err != nil {
-				return nil, err
-			}
-			keys := []string{}
-			for _, id := range config.State().SidecarIds() {
-				keys = append(keys, cmp.Or(names[id], id.String()))
-			}
-			return keys, nil
-		})
-		record := closing.authorityRecord(network.Name, config, names)
+		t3Networks = append(t3Networks, networks[owner])
+		record := holdSiteNetwork(closing, networks[owner], owner.Follower().Client(), names)
 		record.Holds("sidecar_admit", "by first device")
 		if owner == sam {
 			record.Holds("sidecar_admit", "by first device")
@@ -451,11 +473,6 @@ func finishSite1(ctx context.Context, t testing.TB, closing *caseClose, named ma
 		}
 		record.MayHold("repo_create(vault)", "the first device to need the network's vault makes it, in its own time")
 	}
-	ledger := closing.transferLedger(t3Networks...)
-	for _, network := range t3Networks {
-		// nobody wrote a file or ran an agent: only what their devices say to each other
-		ledger.DrawsAtMost(sidecar.QuotaMeterEvs+" "+network.Name, network.Name, siteQuietByteCount)
-		ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+network.Name, network.Name, closing.settings.RelayMostByteCount)
-	}
+	holdSiteLedger(closing, t3Networks...)
 	closing.finish(ctx, t)
 }

@@ -148,6 +148,14 @@ func newUserEncSettings(name string) *userImportRoomWorldSettings {
 	return settings
 }
 
+// The shared fixture's model with a window that holds every tool of an enclave. An agent of a 32k window that names no
+// tools gets the small set, which has no bash (DESIGN-COMPUTE §7.4).
+func userEncWideModels() []*sidecar.InferManifestModel {
+	model := computetest.ScriptedManifestModel(computetest.ScriptedModelDefault)
+	model.ContextWindow = 256 * 1024
+	return []*sidecar.InferManifestModel{model}
+}
+
 // Runs a case over Dana's enclaves.
 func runUserEncWorld(t *testing.T, settings *userImportRoomWorldSettings, run func(ctx context.Context, t testing.TB, world *userEncWorld)) {
 	t.Helper()
@@ -834,7 +842,11 @@ func (self *userEncPhone) check(t testing.TB) {
 	}
 	for index, call := range self.model.Calls() {
 		if call.Err != nil {
-			t.Errorf("model call %d in the enclave: %v", index+1, call.Err)
+			asked := ""
+			if messages := call.Request.Messages; len(messages) != 0 {
+				asked = messages[len(messages)-1].Text()
+			}
+			t.Errorf("model call %d in the enclave: %v, asked %.500q", index+1, call.Err, asked)
 		}
 	}
 }

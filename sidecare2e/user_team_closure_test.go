@@ -83,11 +83,22 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool, qualifi
 		settings.Tags = nil
 		settings.SidecarLimits["config_bases_per_min"] = 6000
 		defer space.Close()
+		// a deletion asks the same Stripe which subscriptions the network still has
+		restoreStripe, err := controller.Testing_UseLoopbackStripeOrigin(world.stripe.Url())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer restoreStripe()
 		var renewing *userTeam9AppStore
+		var ownerSignIn string
 		if verifyContinuity {
 			settings.Create = func(ctx context.Context, person *WorldPerson, networkName string) (*model.CreateNetworkTeamResult, error) {
 				renewing = openUserTeam9AppStore(ctx, t, world, person)
-				return world.createTeam(ctx, person, networkName, settings.GrantPeriod)
+				created, err := world.createTeam(ctx, person, networkName, settings.GrantPeriod)
+				if err == nil {
+					ownerSignIn = created.ByJwt
+				}
+				return created, err
 			}
 		}
 		team, err := world.AddTeamNetwork(ctx, settings)
@@ -103,8 +114,13 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool, qualifi
 		anaBearer := anaDevice.Bearer()
 		api := world.T3().Api()
 		if verifyContinuity {
-			// the sign-in she had before the Team was made still names her membership of it
-			ana.Root = userTeam9NetworkSwitch(ctx, t, api, team, ana)
+			// the Team is the network she was signed in to, so its making renewed her sign-in as its Owner's
+			claims, err := session.ParseByJwt(ctx, ownerSignIn)
+			if err != nil || claims == nil || claims.NetworkId != team.NetworkId || claims.UserId != ana.UserId ||
+				claims.MemberId == nil || sidecar.Id(*claims.MemberId) != ana.MemberId {
+				t.Fatalf("the Team's making did not answer Ana's sign-in as its Owner: %v", err)
+			}
+			ana.Root = "Bearer " + ownerSignIn
 		}
 
 		benPerson, err := world.NewPerson(ctx, "team-handoff-ben")

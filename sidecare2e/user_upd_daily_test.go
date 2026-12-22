@@ -44,9 +44,9 @@ const (
 	upd8UpdateDay = 5
 )
 
-// Whom a signed-in daemon asks beside URnetwork's services, ur.io and GitHub: the logs of certificates it watches for its
-// network's names (DESIGN.md §13.8, §18.9's list of hosts).
-var upd8Watched = []string{"api.certspotter.com:443", "crt.sh:443"}
+// The hosts of the list this world's ur has that no service here answers for. `ur status` tries each host of its list once,
+// with a handshake that sends nothing after it (DESIGN.md §18.9).
+var upd8Unserved = []string{"api-certspotter-com.store-five.example:10443", "compute.store-five.example:10443", "crt-sh.store-five.example:10443", "ur-io.store-five.example:10443"}
 
 // One of the computer's people, and their daemons.
 type upd8Person struct {
@@ -266,6 +266,7 @@ func TestE2eUserUpd8(t *testing.T) {
 		updSays(tb, "ur status", on.Do(ctx, tb, 0, "ur", "status"), out)
 		updSays(tb, "the other instance's ur status", on.Do(ctx, tb, 0, "ur", "--instance=work", "status"), out)
 		updSays(tb, "sam's ur status", updAs(ctx, tb, on, "sam", 0, "ur", "status"), out)
+		const statusCount = 3
 		// what only a check could have told the computer
 		sent.require(tb, "before the update", updRelease3, computetest.FakeReleaseBinaryVersion(updRelease3))
 
@@ -384,7 +385,7 @@ func TestE2eUserUpd8(t *testing.T) {
 		}
 
 		// URnetwork's services heard of no check, no statement and no download, by the requests they got and in what they
-		// keep, and nobody else was asked anything
+		// keep, and nobody else was asked anything, but whether they are there by each ur status
 		digest := sha256.Sum256(next.Statement)
 		traces := map[string]string{"the statement's name": "latest.json", "a key statement's name": "release-keys-", "the sums' name": "SHA256SUMS", "the update's archive": archive,
 			"the first archive": releaseKitArchive(updRelease2), "the statement's digest": hex.EncodeToString(digest[:]), "the statement's digest as it is": string(digest[:])}
@@ -392,10 +393,17 @@ func TestE2eUserUpd8(t *testing.T) {
 		for kind, trace := range traces {
 			privacy.Capture.Forbid(kind, []byte(trace))
 		}
+		others, want := map[string]int{}, map[string]int{}
 		for _, call := range world.Ingress.Calls("debian", "", "") {
-			if call.Service == "" && !slices.Contains(upd8Watched, call.Origin) {
-				tb.Errorf("her daemon asked for another host: %+v", call)
+			if call.Service == "" {
+				others[call.Origin] += 1
 			}
+		}
+		for _, host := range upd8Unserved {
+			want[host] = statusCount
+		}
+		if !maps.Equal(others, want) {
+			tb.Errorf("the computer asked for the hosts %v beside the services, want %v", others, want)
 		}
 		updSays(tb, "ur status at the end", on.Do(ctx, tb, 0, "ur", "status"), "version:    "+updRelease3+"\n")
 		if err := on.CheckRoot(on.RootSteps()...); err != nil {

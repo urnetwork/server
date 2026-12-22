@@ -146,6 +146,9 @@ func runBwOffice(t *testing.T, caseId string, settings *bwOfficeSettings, steps 
 		office.Domains = serveBwDomains(t, office.World, settings.Sender, settings.Domains...)
 		office.openTeam(ctx, t, settings)
 		steps(ctx, t, office)
+		office.orderMailRepos(ctx, t)
+		// a hosted mailbox keeps what the MX took on evs
+		office.draws[sidecar.QuotaMeterEvs] = max(1, office.draws[sidecar.QuotaMeterEvs])
 		bw.closing.expect(&caseNetwork{
 			network: office.team.T3Network, client: office.client(), deviceNames: office.deviceNames,
 			draws: office.draws, statements: office.statements,
@@ -179,6 +182,23 @@ func (self *bwOffice) openTeam(ctx context.Context, t testing.TB, settings *bwOf
 	if err := worldAgeNetwork(ctx, team.NetworkId, defaultWorldSmokeMailSettings().SenderNetworkAge); err != nil {
 		t.Fatal(err)
 	}
+	openMailbox := func(person *bwInbox) {
+		t.Helper()
+		mail, alias := openUserEnc4Mailbox(ctx, t, world, person.Laptop, strings.ToLower(person.Name), self.mail)
+		person.Mail, person.Address, person.RepoId = mail, alias.Address, alias.MailboxRepoId
+		if person.Evs, err = person.Laptop.EvsClient(); err != nil {
+			t.Fatal(err)
+		}
+		signer := " by " + person.Name + "'s laptop"
+		if person.Member == team.Owner {
+			self.statements = append(self.statements, "repo_create(mailcfg)"+signer)
+		}
+		self.statements = append(self.statements, "repo_create(vault)"+signer, "repo_create(mailbox)"+signer)
+	}
+	// Ana turns the studio's mail on, and then sets who receives it
+	people := []*bwInbox{{Name: "Ana", Member: team.Owner, Laptop: owner}}
+	openMailbox(people[0])
+
 	enroll := func(name string) *bwInbox {
 		member, laptop := enrollUserTeam4Member(ctx, t, world, team, owner, name, bridge.MemberRole_MEMBER_ROLE_MEMBER)
 		title := strings.ToUpper(name[:1]) + name[1:]
@@ -186,7 +206,6 @@ func (self *bwOffice) openTeam(ctx context.Context, t testing.TB, settings *bwOf
 		self.statements = append(self.statements, "member_admit by Ana's laptop", "sidecar_admit by Ana's laptop")
 		return &bwInbox{Name: title, Member: member, Laptop: laptop}
 	}
-	people := []*bwInbox{{Name: "Ana", Member: team.Owner, Laptop: owner}}
 	self.Dana = enroll("dana")
 	if 1 < settings.OtherCount {
 		people = append(people, enroll("ben"))
@@ -216,17 +235,10 @@ func (self *bwOffice) openTeam(ctx context.Context, t testing.TB, settings *bwOf
 		self.statements = append(self.statements, "indexer_set by Ana's laptop")
 	}
 
-	for _, person := range append(slices.Clone(people), self.Dana) {
-		mail, alias := openUserEnc4Mailbox(ctx, t, world, person.Laptop, strings.ToLower(person.Name), self.mail)
-		person.Mail, person.Address, person.RepoId = mail, alias.Address, alias.MailboxRepoId
-		if person.Evs, err = person.Laptop.EvsClient(); err != nil {
-			t.Fatal(err)
-		}
-		signer := " by " + person.Name + "'s laptop"
-		if person.Member == team.Owner {
-			self.statements = append(self.statements, "repo_create(mailcfg)"+signer)
-		}
-		self.statements = append(self.statements, "repo_create(vault)"+signer, "repo_create(mailbox)"+signer)
+	// each of the others turns their own mail on afterward, their mailbox made since the config's newest base: the
+	// indexers owe it its mail from its creation on
+	for _, person := range append(slices.Clone(people[1:]), self.Dana) {
+		openMailbox(person)
 	}
 	if settings.Group {
 		memberIds := []sidecar.Id{}
@@ -284,6 +296,28 @@ func (self *bwOffice) openCommunity(ctx context.Context, t testing.TB, bw *bwCas
 		self.Group = self.openGroup(ctx, t, self.Dana, "household", bw.Network.MemberId())
 	}
 	self.awaitKnown(ctx, t)
+}
+
+// A laptop makes its person's vault and mailbox side by side, so either may come first in the log: the statements say
+// which did.
+func (self *bwOffice) orderMailRepos(ctx context.Context, t testing.TB) {
+	t.Helper()
+	client := self.client()
+	if err := client.CatchUp(ctx); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[sidecar.Id]bool{}
+	for _, create := range bwRepoCreates(t, client) {
+		if create.Kind != protocol.RepoKind_REPO_KIND_MAILBOX && create.Kind != protocol.RepoKind_REPO_KIND_VAULT || seen[create.Signer] {
+			continue
+		}
+		seen[create.Signer] = true
+		name := self.deviceNames[create.Signer]
+		vault := slices.Index(self.statements, "repo_create(vault) by "+name)
+		if create.Kind == protocol.RepoKind_REPO_KIND_MAILBOX && 0 <= vault && vault+1 < len(self.statements) {
+			slices.Reverse(self.statements[vault : vault+2])
+		}
+	}
 }
 
 func (self *bwOffice) named(device *sidecart3.T3Device, name string) {

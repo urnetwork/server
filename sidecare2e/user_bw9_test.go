@@ -486,6 +486,7 @@ func TestE2eUserBw9(t *testing.T) {
 		// The laptop goes off right after Dana's Done and stays off past the reply's time, which is short from here on.
 		prover.ready.Store(false)
 		short.Store(true)
+		bw.restartsBw9(t)
 		phone.Stop(ctx, t)
 		laptop.Stop(ctx, t)
 		laptop.Start(ctx, t)

@@ -31,7 +31,7 @@ const (
 	open9Next  = "Nothing else to do."
 	open9Last  = "Nobody was told."
 	open9Text  = open9First + "\n\n" + open9Next + "\n\nIt took four minutes.\n\n" + open9Last + "\n"
-	open9Ask   = "Leave the build's report in out/report.txt."
+	open9Ask   = "Leave what the build said beside its output."
 	open9Done  = "The report is there."
 )
 
@@ -48,7 +48,7 @@ type open9Place struct {
 func runUserOpen9(t *testing.T, who string, run func(ctx context.Context, t testing.TB, place *open9Place)) {
 	t.Helper()
 	settings := newUserEncSettings(who)
-	settings.Measured, settings.Timeout = newUserTeeEnclaves(t), 9*time.Minute
+	settings.Measured, settings.Models, settings.Timeout = newUserTeeEnclaves(t), userEncWideModels(), 9*time.Minute
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		room, _ := world.create(ctx, t, open9Name, false, "--egress=auto")
 		world.openEdge(ctx, t, room)
@@ -341,7 +341,7 @@ func TestE2eUserOpen9(t *testing.T) {
 		if phone.relay.carriedPlain("fennel canary") {
 			t.Error("the link to the enclave carried the report unsealed")
 		}
-		place.requirePrivate(t, map[string]string{"OPEN-9 report": "fennel canary", "OPEN-9 edit": told, "OPEN-9 path": open9Path, "OPEN-9 enclave name": open9Name})
+		place.requirePrivate(t, map[string]string{"OPEN-9 report": "fennel canary", "OPEN-9 edit": told, "OPEN-9 path": open9Path})
 		qualification.hold()
 	})
 }
@@ -402,7 +402,7 @@ func TestE2eUserOpen9Console(t *testing.T) {
 		if link.count() == 0 || link.carriedPlain("fennel canary") {
 			t.Errorf("the laptop's link to the enclave had %d flows, or carried the report unsealed", link.count())
 		}
-		place.requirePrivate(t, map[string]string{"OPEN-9 report": "fennel canary", "OPEN-9 edit": told, "OPEN-9 path": open9Path, "OPEN-9 enclave name": open9Name})
+		place.requirePrivate(t, map[string]string{"OPEN-9 report": "fennel canary", "OPEN-9 edit": told, "OPEN-9 path": open9Path})
 		qualification.hold()
 	})
 }

@@ -36,6 +36,9 @@ const (
 	userImportRoomUrName = "ur-room"
 )
 
+// Set, the image's `ur gateway token` prints when the token it was given ends, in place of the token.
+const userImportRoomExpiryEnv = "UR_IMPORT_ROOM_TOKEN_EXPIRY"
+
 // The image's ur: the release's own, but for the two commands only the image's build has.
 const userImportRoomUr = `#!/bin/sh
 case "$1" in
@@ -110,6 +113,10 @@ func runUserImportRoomUr(ctx context.Context, args []string) error {
 		}
 		if !strings.HasPrefix(token.Token, sidecar.GatewayTokenPrefix) {
 			return sidecar.ErrEnclaveContainerNoGrant
+		}
+		if os.Getenv(userImportRoomExpiryEnv) != "" {
+			_, err := fmt.Println(token.ExpiresMillis)
+			return err
 		}
 		_, err := fmt.Println(token.Token)
 		return err

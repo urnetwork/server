@@ -147,7 +147,7 @@ func TestE2eUserHstr17(t *testing.T) {
 			t.Error("the token reached the model or the screen")
 		}
 
-		openHstr17Card(ctx, t, room)
+		openHstr17Card(ctx, t, world, room)
 		orderHstr17(ctx, t, self)
 
 		services.requireNoSecret(desk.events.shown())
@@ -157,9 +157,15 @@ func TestE2eUserHstr17(t *testing.T) {
 	})
 }
 
-// Also: ur open shows a file's card in the run, and starts no editor.
-func openHstr17Card(ctx context.Context, t testing.TB, room *hstr16Room) {
+// Also: ur open names the file on a line of its own, whose card Dana's app then shows from the run's own folder, and
+// starts no editor.
+func openHstr17Card(ctx context.Context, t testing.TB, world *userToolWorld, room *hstr16Room) {
 	t.Helper()
+	for _, method := range sidecar.DaemonFileEditorMethods(world.desk.daemon.Sidecars) {
+		if err := world.desk.daemon.RegisterMethod(method); err != nil {
+			t.Fatalf("serve %s: %v", method.Name, err)
+		}
+	}
 	agent := room.start(ctx, hstr16Weak)
 	write, open := hstr16Tool("write", map[string]any{"path": "notes/week.md", "content": hstr17Week}), hstr16Ur("ur open notes/week.md")
 	from, quiet := room.events.count(), holdUserBot1NoProcess(t)
@@ -167,9 +173,12 @@ func openHstr17Card(ctx context.Context, t testing.TB, room *hstr16Room) {
 	if !quiet.release(t) {
 		t.Error("ur open started a program")
 	}
-	card := &sidecar.FileFindResult{}
-	if result := turn.call(t, open.id); result.failed || json.Unmarshal(result.details, card) != nil || len(card.Files) != 1 || card.Files[0].Path != "notes/week.md" || room.card(from, open.id) != "find" {
-		t.Errorf("ur open shows %q with the card %s", result.text, result.details)
+	if result := turn.call(t, open.id); result.failed || !slices.Contains(strings.Split(result.text, "\n"), "notes/week.md") || room.card(from, open.id) != "find" {
+		t.Errorf("ur open shows %q as %s", result.text, room.card(from, open.id))
+	}
+	cards, err := (&open6Files{device: "laptop", app: world.desk.app}).cards(t, sidecar.FileOpenArgs{AgentId: agent.Id().String(), Path: "notes/week.md"})
+	if err != nil || len(cards.Cards) != 1 || cards.Cards[0].Name != "week.md" || cards.Cards[0].Size != uint64(len(hstr17Week)) || !strings.Contains(hstr17Week, strings.TrimSpace(cards.Cards[0].Preview)) || cards.Cards[0].Preview == "" {
+		t.Errorf("the app's card of notes/week.md is %+v, %v", cards, err)
 	}
 }
 

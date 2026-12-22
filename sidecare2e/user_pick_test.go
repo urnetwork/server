@@ -10,10 +10,15 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
@@ -49,6 +54,7 @@ func TestE2eUserPick1(t *testing.T) {
 				settings.Clock = clock
 			}
 		}
+		world.forbid("what a model tells Dana", "Forty-two boxes.")
 		dana := world.enrollAlone(t, ctx, "dana-picker", 2, nil)
 		phone := world.seat(t, ctx, closing, "dana's phone", dana.devices[0], userPickPhone)
 		desktop := world.seat(t, ctx, closing, "dana's desktop", dana.devices[1], userPickDesktop)
@@ -85,6 +91,9 @@ func TestE2eUserPick1(t *testing.T) {
 		if chat.Task != sidecar.PickerChat {
 			t.Errorf("the picker opens on %q", chat.Task)
 		}
+		checkUserPickCards(t, "the desktop's Chat", chat,
+			userPickCard{userPickGemma26b, "64×" + userPickProjected, userPickBestWhy + " · Local · free"},
+			userPickCard{userPickLuna, "51×" + userPickProjected, "On your plans · Uses your ChatGPT plan"})
 
 		// Step 2: the groups in order, and in each the rows by their tag for Chat. Also: engy's model that no projection
 		// and no measurement covers comes last in its group, with no tag, as Gemma 4 E2B does on the desktop.
@@ -170,6 +179,9 @@ func TestE2eUserPick1(t *testing.T) {
 		} else if row := small.Rows[0]; !row.Own || row.Price != userPickLocalPrice || row.Tag.Display != "" || row.Tag.Status != userPickNoTag {
 			t.Errorf("the phone's own model shows %+v", row)
 		}
+		checkUserPickCards(t, "the phone's Chat", small,
+			userPickCard{userPickLuna, "51×" + userPickProjected, userPickBestWhy},
+			userPickCard{userPickQwen, "21×" + userPickProjected, userPickTeeWhy})
 		phone.show(t, "the picker for Chat", small)
 		closing.Screens().Says(phone.name, "the picker for Chat", userPickLocalPrice, userPickNoTag, session)
 
@@ -250,6 +262,7 @@ func TestE2eUserPick2(t *testing.T) {
 	closing.leaveOut(userPickUnspent, sidecartest.CaseCheckMoney)
 	closing.leaveOut(userPickRecorded, sidecartest.CaseCheckRecord)
 	runUserPick(t, closing, func(ctx context.Context, t testing.TB, world *userPickWorld) {
+		world.forbid("what a model tells Dana", "Forty-two boxes.")
 		dana := world.enrollAlone(t, ctx, "dana-pick", 2, nil)
 		phone := world.seat(t, ctx, closing, "dana's phone", dana.devices[0], userPickPhone)
 		desktop := world.seat(t, ctx, closing, "dana's desktop", dana.devices[1], userPickDesktop)
@@ -338,6 +351,29 @@ func TestE2eUserPick2(t *testing.T) {
 		closing.Screens().Showed(desktop.name, "ur models", listed+detail)
 		closing.Screens().Says(desktop.name, "ur models", "projected", userPickSource, userPickPrices)
 
+		// Also: with GPT-6.2 Astra the one tagged model Dana allows, no row outranks it, and still none is recommended.
+		allow := func(models ...string) {
+			t.Helper()
+			change, err := json.Marshal(map[string][]string{"allow": models})
+			if err == nil {
+				err = phone.app.Models().SetSettings(string(change))
+			}
+			if err != nil {
+				t.Fatalf("allow %v: %v", models, err)
+			}
+		}
+		allow("local-*", userPickAstra)
+		alone := phone.picker(t, sidecar.PickerFiles, false)
+		if ids := userPickIds(alone.Rows); !slices.Equal(ids, []string{userPickGemmaE2b, userPickAstra}) {
+			t.Errorf("with GPT-6.2 Astra alone allowed the phone lists %v", ids)
+		} else if row := alone.Entry(userPickAstra); row.Tag.Display != "0.46×"+userPickProjected || row.Rank != 1 || row.Why != "" || row.Disabled != "" {
+			t.Errorf("GPT-6.2 Astra alone reads %+v", row)
+		}
+		checkUserPickCards(t, "the phone's Files and data with GPT-6.2 Astra alone", alone)
+		phone.show(t, "Files and data with GPT-6.2 Astra alone", alone)
+		closing.Screens().Says(phone.name, "Files and data with GPT-6.2 Astra alone", "0.46×"+userPickProjected)
+		allow("*")
+
 		// Step 4: one tap on Most private's row, and the next run of that type starts there.
 		qwen := phone.picker(t, sidecar.PickerFiles, false).Entry(userPickQwen)
 		if err := phone.pick(sidecar.PickerFiles, qwen); err != nil {
@@ -369,6 +405,80 @@ func TestE2eUserPick2(t *testing.T) {
 	})
 }
 
+// PICK-2's page How tags are made (T47) in every language the apps have. Its words are the apps' own and no part of the
+// server's module: UR_SITE1_FRONTEND_ROOT names the site's checkout and the localizations checkout is beside it, as for
+// TEE-14. What the page takes from the sdk, the day of the prices and the link, is TestE2eUserPick2's.
+func TestE2eUserPick2Strings(t *testing.T) {
+	if os.Getenv("SIDECAR_E2E_CHAOS") == "1" {
+		t.Skip("PICK-2's strings are the release's texts, and no service is called that a chaos run could cut: not run")
+	}
+	qualification := readUserPlanQualification(t, "PICK-2", 1, "hosted")
+	frontend := os.Getenv("UR_SITE1_FRONTEND_ROOT")
+	if frontend == "" {
+		t.Skip("the apps' strings need UR_SITE1_FRONTEND_ROOT, a site checkout with the localizations checkout beside it: not run")
+	}
+	locales, _ := teePhrases(t)
+	// one string of the apps, by language
+	words := func(id string) map[string]string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(filepath.Dir(frontend), "localizations", "keys", id+".yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := struct{ Localizations map[string]string }{}
+		if err := yaml.Unmarshal(data, &key); err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		for locale := range locales {
+			if strings.TrimSpace(key.Localizations[locale]) == "" {
+				t.Errorf("%s says nothing in %s", id, locale)
+			}
+		}
+		return key.Localizations
+	}
+	if title := words("picker_method")["en"]; title != "How tags are made" {
+		t.Errorf("the page is headed %q", title)
+	}
+	if chip := words("picker_projected")["en"]; chip != "projected" {
+		t.Errorf("the chip beside a projected tag reads %q", chip)
+	}
+
+	// what N× means and against what, where a projected tag comes from, and how one is measured
+	explanation, settings := words("picker_explanation"), sidecar.DefaultPickerSettings()
+	tasks, rounds := strconv.Itoa(settings.TaskCount), strconv.Itoa(settings.RoundCount)
+	for _, want := range []string{"N× compares finished work for the money and time spent with " + userPickBaselineName + " working alone.",
+		"Projections use published results and release prices.", "Measurements use " + tasks + " tasks run " + rounds + " times each."} {
+		if !strings.Contains(explanation["en"], want) {
+			t.Errorf("the page does not say %q: %q", want, explanation["en"])
+		}
+	}
+	for locale := range locales {
+		for _, want := range []string{"N×", userPickBaselineName, tasks, rounds} {
+			if !strings.Contains(explanation[locale], want) {
+				t.Errorf("the page in %s leaves out %q: %q", locale, want, explanation[locale])
+			}
+		}
+	}
+
+	// the seven types, each by the name the picker gives it and with what it covers, which no two share
+	named := map[string]sidecar.PickerTask{}
+	for _, task := range sidecar.PickerTasks() {
+		names, covers := words("picker_"+string(task)), words("picker_"+string(task)+"_example")
+		if names["en"] != task.Label() {
+			t.Errorf("the page calls %s %q, and the picker %q", task, names["en"], task.Label())
+		}
+		for locale := range locales {
+			for _, text := range []string{names[locale], covers[locale]} {
+				if other, found := named[locale+" "+text]; found {
+					t.Errorf("%s says %q of both %s and %s", locale, text, other, task)
+				}
+				named[locale+" "+text] = task
+			}
+		}
+	}
+	qualification.complete()
+}
+
 // Each type of work has its own tags and its own recommended rows. A session starts on the type last chosen on its
 // device, a program on the type its manifest declares, and --task names one at a terminal. Nothing a person writes
 // changes any of them.
@@ -380,9 +490,9 @@ func TestE2eUserPick3(t *testing.T) {
 	closing.leaveOut(userPickRecorded, sidecartest.CaseCheckRecord)
 	runUserPick(t, closing, func(ctx context.Context, t testing.TB, world *userPickWorld) {
 		// Holds: no server is told the type of a run.
-		for _, task := range []sidecar.PickerTask{sidecar.PickerQuickFix, sidecar.PickerHardBug} {
-			world.T3().Net().Capture().Forbid("the type of Dana's run", []byte(task))
-		}
+		world.forbid("the type of Dana's run", string(sidecar.PickerQuickFix), string(sidecar.PickerHardBug))
+		world.forbid("Dana's program", nightly, userPickNightly)
+		world.forbid("what a model tells Dana", "One test failed last night.", "Pin its seed.", "Then run it ten times.", "The label is right now.", "Try it on its own.", "Three makers agree.")
 		dana := world.enrollAlone(t, ctx, "dana-types", 2, nil)
 		// a schedule's approval is hers to give, on a device of hers
 		world.savePolicy(t, ctx, dana, `{"evidenceDefault":["device"]}`)
@@ -419,7 +529,7 @@ func TestE2eUserPick3(t *testing.T) {
 		hard := desktop.picker(t, sidecar.PickerHardBug, false)
 		checkUserPickCards(t, "Hard bugs", hard,
 			userPickCard{userPickQwen, "4.0×" + userPickProjected, userPickBestWhy},
-			userPickCard{userPickSol, "2.2×" + userPickProjected, "On your plans · On your ChatGPT plan"})
+			userPickCard{userPickSol, "2.2×" + userPickProjected, "On your plans · Uses your ChatGPT plan"})
 		for _, id := range []string{userPickLuna, userPickGemma26b} {
 			if row := hard.Entry(id); row == nil || row.Tag.Display != "" || row.Tag.Status != "Not recommended for hard bugs" || row.Disabled != "" {
 				t.Errorf("Hard bugs has %s as %+v", id, row)
@@ -555,6 +665,7 @@ func TestE2eUserPick4(t *testing.T) {
 	closing.leaveOut(userPickUnspent, sidecartest.CaseCheckMoney)
 	closing.leaveOut(userPickRecorded, sidecartest.CaseCheckRecord)
 	runUserPickOn(t, sidecart3.T3WorldStoreLocal, closing, func(ctx context.Context, t testing.TB, world *userPickWorld) {
+		world.forbid("what a model tells Sam", "The lock is taken twice.", "Release it first.", "I drew a plan.", "The shelves are listed.")
 		sam := world.enrollCommunity(t, ctx, "sam-pick", 2)
 		laptop := world.seat(t, ctx, closing, "sam's laptop", sam.devices[0], userPickLaptop)
 		phone := world.seat(t, ctx, closing, "sam's phone", sam.devices[1], userPickPhone)
@@ -632,8 +743,8 @@ func TestE2eUserPick4(t *testing.T) {
 			userPickCard{userPickGemmaE4b, "13×" + userPickProjected,
 				"Most private · Local · free · stays on this device · 11th for Files and data · Best 33×" + userPickProjected})
 
-		// Holds: the person may name what the picker greys or hides. The greyed model answers a turn of Big builds, and the
-		// hidden pair opens once Sam has read that it can't do them.
+		// Holds: the person may name what the picker greys or hides. The greyed model answers a turn of Big builds, and so
+		// does the hidden pair, whose mentor reads the answer, once Sam has read that it can't do them.
 		laptop.answerLocal(t, userPickGemmaE4b, "I drew a plan.")
 		laptop.workspace(t)
 		named, err := laptop.console(t, ctx, cli, "I drew a plan.", "Build the cellar inventory.",
@@ -641,9 +752,13 @@ func TestE2eUserPick4(t *testing.T) {
 		if err != nil {
 			t.Errorf("ur harness on the greyed model Sam named: %v\n%s", err, named)
 		}
+		laptop.answerLocal(t, userPickGemmaE4b, "The shelves are listed.")
+		world.answer(t, userPickQwenBig, "PASS")
 		hidden, err := cli.planConverse(t, ctx, []userPlanStep{
 			{prompt: "Use this combination for the new run?", answer: "y"},
-			{prompt: "Type to prompt", answer: "/quit"},
+			{prompt: "Type to prompt", answer: "List the cellar's shelves. " + world.T3().Net().Capture().CanaryText("a prompt to the hidden pair"),
+				act: func(string) { laptop.checkRunning(t, "laptop-pair", sidecar.PickerBuild, userPickGemmaE4b) }},
+			{prompt: "The shelves are listed."}, {prompt: "mentor 1 consults", answer: "/quit"},
 		}, "harness", "--agent=laptop-pair", "--task="+string(sidecar.PickerBuild), "--model="+pair)
 		if err != nil || !strings.Contains(hidden, cant) {
 			t.Errorf("ur harness on the hidden pair Sam named: %v\n%s", err, hidden)
@@ -663,7 +778,8 @@ func TestE2eUserPick4(t *testing.T) {
 			t.Errorf("%s on Research after no pass: %+v", userPickQwen, row)
 		}
 
-		world.checkCalls(t, ctx, closing, phone.device, sam.vault, userPickLuna+" plan", userPickLuna+" plan", userPickGemmaE4b+" local")
+		world.checkCalls(t, ctx, closing, phone.device, sam.vault, userPickLuna+" plan", userPickLuna+" plan", userPickGemmaE4b+" local",
+			userPickGemmaE4b+" local", userPickQwenBig+" tee")
 		unspent()
 		world.checkUnnamed(t)
 		world.checkTokens(t)
@@ -688,6 +804,7 @@ func TestE2eUserPick5(t *testing.T) {
 	closing.leaveOut(userPickUnspent, sidecartest.CaseCheckMoney)
 	closing.leaveOut(userPickRecorded, sidecartest.CaseCheckRecord)
 	runUserPick(t, closing, func(ctx context.Context, t testing.TB, world *userPickWorld) {
+		world.forbid("what a model tells Cleo", "Forty-two boxes.")
 		acme := world.newTeam(t, ctx, "acme")
 		saveUserModelPolicy(t, ctx, acme, acme.Owner.Devices()[0], sidecar.ComputeLabelNone, userTeeProvider, sidecar.PlanIdChatGpt)
 		cleo := world.enroll(t, ctx, acme, "cleo-pick", 2, nil)
@@ -765,7 +882,7 @@ func TestE2eUserPick5(t *testing.T) {
 			userPickCard{userPickQwen, "20×" + userPickProjected, userPickTeeWhy})
 		checkUserPickCards(t, "the phone's Operations with the plan", phone.picker(t, sidecar.PickerOps, false),
 			userPickCard{userPickQwen, "9.4×" + userPickProjected, userPickBestWhy},
-			userPickCard{userPickLuna, "6.1×" + userPickProjected, "On your plans · On your ChatGPT plan"})
+			userPickCard{userPickLuna, "6.1×" + userPickProjected, "On your plans · Uses your ChatGPT plan"})
 
 		// Step 4: Show all was for that one look. The terminal keeps it as a switch, which the next open finds off.
 		reachable("the phone's next Files and data", files, userTeeProvider, sidecar.PlanIdChatGpt)
@@ -1694,7 +1811,7 @@ func TestE2eUserPick9(t *testing.T) {
 			view := seat.picker(t, sidecar.PickerHardBug, false)
 			checkUserPickCards(t, seat.name+"'s Hard bugs", view,
 				userPickCard{id: userPickQwenBig, tag: "2.6×" + userPickProjected, why: userPickBestWhy},
-				userPickCard{id: userPickSol, tag: "2.2×" + userPickProjected, why: "On your plans · On your ChatGPT plan"})
+				userPickCard{id: userPickSol, tag: "2.2×" + userPickProjected, why: "On your plans · Uses your ChatGPT plan"})
 			if row := view.Entry(userPickQwen); row == nil || row.Tag.Display != "0.80×" || row.Why != "" || row.Disabled != "" {
 				t.Errorf("%s's Hard bugs has Qwen3.8 27B as %+v", seat.name, row)
 			}

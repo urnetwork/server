@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -148,7 +149,7 @@ func TestTeamCheckoutConcurrentStartsAndPendingLifetime(t *testing.T) {
 	})
 }
 
-// Requires count checkouts in the network's admin log, each its own, all opened by the session's user.
+// Requires count checkouts in the network's admin log, each its own, all given to the session's user.
 func requireTeamCheckoutEvents(t testing.TB, ctx context.Context, clientSession *session.ClientSession, count int) {
 	t.Helper()
 	opened := map[server.Id]bool{}
@@ -232,7 +233,7 @@ func TestTeamCheckoutCreatesAnAnchoredSession(t *testing.T) {
 		connect.AssertEqual(t, result.PublishableKey, "pk_test_team")
 		connect.AssertEqual(t, result.CheckoutUrl, "")
 
-		// storage priced: its item joins the subscription
+		// storage priced: it is drawn from the compute balance, and no item of this subscription sells it
 		priced := testTeamPrices()
 		priced.StorageGibMonthUsd = 0.02
 		restore := model.Testing_SetTeamPrices(priced)
@@ -244,7 +245,14 @@ func TestTeamCheckoutCreatesAnAnchoredSession(t *testing.T) {
 			t.Fatalf("checkout with storage priced refused: %+v", result.Error)
 		}
 		forms := env.postedCheckoutForms()
-		connect.AssertEqual(t, forms[len(forms)-1].Get("line_items[3][price]"), testTeamPriceStorage)
+		form := forms[len(forms)-1]
+		connect.AssertEqual(t, form.Get("line_items[2][price]") != "", true)
+		connect.AssertEqual(t, form.Has("line_items[3][price]"), false)
+		for name, values := range form {
+			if slices.Contains(values, testTeamPriceStorage) {
+				t.Errorf("the checkout sells storage in %s", name)
+			}
+		}
 	})
 }
 

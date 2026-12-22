@@ -12,7 +12,7 @@ type hstr17Command struct {
 var hstr17Commands = []*hstr17Command{
 	{line: "ur rg [options] <pattern> [path]", tool: "rg"},
 	{line: "ur grep [-inF] <pattern> [path]", tool: "grep"},
-	{line: "ur find <pattern> [--path <path>]", tool: "find"},
+	{line: "ur find <glob or words> [--path <path>]", tool: "find"},
 	{line: "ur ls [path]", tool: "ls"},
 	{line: "ur open <path or words>", tool: "find"},
 	{line: "ur search <words>", tool: "search"},

@@ -31,8 +31,10 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
@@ -312,6 +314,9 @@ func net1Holdable(block netip.Prefix, address netip.Addr) bool {
 	return block.Contains(address) && octets[2] < 128 && octets[2] != 0 && octets[3] != 0 && octets[3] != 255
 }
 
+// The address both devices ask for, by its last two octets.
+const net1Chosen = 0x032a
+
 // The server claims an address, and the laptop another. On hosted each may choose one: both ask for the same at once,
 // and the log's first holds it. On Community a device takes the one its id gives, and no other is its to take.
 func claimNet1(ctx context.Context, t testing.TB, world *userVariantWorld, networkId sidecar.Id, devices ...*userVariantNative) map[string]netip.Addr {
@@ -335,7 +340,7 @@ func claimNet1(ctx context.Context, t testing.TB, world *userVariantWorld, netwo
 		return nil
 	}
 	if world.Settings.Variant == userVariantHosted {
-		chosen := net1AddressAt(block, 0x032a)
+		chosen := net1AddressAt(block, net1Chosen)
 		answers := make([]error, len(devices))
 		done := make(chan struct{})
 		for index, native := range devices {
@@ -373,7 +378,7 @@ func claimNet1(ctx context.Context, t testing.TB, world *userVariantWorld, netwo
 	} else {
 		for _, native := range devices {
 			derived := net1Derived(t, networkId, native.Binding.SidecarId, block, 0)
-			if err := claim(native, net1AddressAt(block, 0x032a)); err == nil || !strings.Contains(err.Error(), sidecar.ErrBridgeAddressNotDerived.Error()) {
+			if err := claim(native, net1AddressAt(block, net1Chosen)); err == nil || !strings.Contains(err.Error(), sidecar.ErrBridgeAddressNotDerived.Error()) {
 				t.Fatalf("the %s took an address that is not its id's: %v", native.Name, err)
 			}
 			if err := claim(native, derived); err != nil {
@@ -405,7 +410,7 @@ func TestE2eUserNet1(t *testing.T) {
 	closing := newCaseClose(t, "NET-1", nil)
 	settings := DefaultUserVariantSettings(run.Variant)
 	settings.Phone, settings.Laptop = run.Variant != userVariantIsland, true
-	settings.Configure = append(settings.Configure, closing.join)
+	settings.Configure = append(settings.Configure, closing.join, allowUserNetSaves)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), caseBound("NET-1"))
@@ -441,6 +446,7 @@ func runNet1Shared(ctx context.Context, t testing.TB, world *userVariantWorld, c
 		fault = world.Ingress.AddFault(disturbed)
 	}
 	held := claimNet1(ctx, t, world, networkId, server, laptop)
+	claims := net1Claims(ctx, t, world, held, server, laptop)
 	for _, native := range []*userVariantNative{server, laptop} {
 		listing := awaitUserNetListing(ctx, t, native, []string{
 			"  name       " + held["server"].String() + " server", "  name       " + held["laptop"].String() + " laptop",
@@ -563,10 +569,57 @@ func runNet1Shared(ctx context.Context, t testing.TB, world *userVariantWorld, c
 		}
 		run.AddFaults(acted)
 	}
-	closeNet1(ctx, t, world, closing, server, laptop, tablet)
+	closeNet1(ctx, t, world, closing, claims, server, laptop, tablet)
 }
 
-func closeNet1(ctx context.Context, t testing.TB, world *userVariantWorld, closing *caseClose, server, laptop, tablet *userVariantNative) {
+// Who the network's log says claimed an address, in its order. The log's first claim of an address holds it, so where two
+// devices asked for one the holder's is first, and the other's stands behind it only if it was already on its way.
+func net1Claims(ctx context.Context, t testing.TB, world *userVariantWorld, held map[string]netip.Addr, devices ...*userVariantNative) []string {
+	t.Helper()
+	client := world.Phone.app.Core().ConfigFollower().Client()
+	if err := client.CatchUp(ctx); err != nil {
+		t.Fatal(err)
+	}
+	claims := []string{}
+	for _, each := range client.BridgeEntries(1, client.Pin().GetVersion()) {
+		entry, signed := &bridge.AuthEntry{}, &bridge.Signed{}
+		if err := proto.Unmarshal(each.EntryBytes, entry); err != nil {
+			t.Fatalf("entry %d: %v", each.N, err)
+		}
+		if entry.GetKind() != bridge.AuthEntryKindStatement {
+			continue
+		}
+		if err := proto.Unmarshal(entry.GetBody(), signed); err != nil {
+			t.Fatalf("entry %d's statement: %v", each.N, err)
+		}
+		if bridge.SignedType(signed.GetType()) != bridge.SignedType_SIGNED_BRIDGE_ADDRESS {
+			continue
+		}
+		index := slices.IndexFunc(devices, func(native *userVariantNative) bool {
+			return bytes.Equal(native.Binding.SidecarId.Bytes(), signed.GetSignerId())
+		})
+		if index < 0 {
+			t.Fatalf("entry %d claims an address for another device", each.N)
+		}
+		claims = append(claims, devices[index].Name)
+	}
+	first, second := devices[0].Name, devices[1].Name
+	most := 1
+	if world.Settings.Variant == userVariantHosted {
+		most = 2
+		if block, err := held[second].Prefix(16); err != nil {
+			t.Fatal(err)
+		} else if held[second] == net1AddressAt(block, net1Chosen) {
+			first, second = second, first
+		}
+	}
+	if others := len(claims) - 1; others < 1 || most < others || claims[0] != first || slices.Contains(claims[1:], first) {
+		t.Fatalf("the log's claims are of %v: the %s's is first and the %s's one or at most %d after it", claims, first, second, most)
+	}
+	return claims
+}
+
+func closeNet1(ctx context.Context, t testing.TB, world *userVariantWorld, closing *caseClose, claimed []string, server, laptop, tablet *userVariantNative) {
 	t.Helper()
 	network := &caseNetwork{
 		network: world.Network, client: world.Phone.app.Core().ConfigFollower().Client(),
@@ -575,7 +628,11 @@ func closeNet1(ctx context.Context, t testing.TB, world *userVariantWorld, closi
 			world.Phone.app.Core().Identity().SidecarId: "phone",
 		},
 	}
-	claims := []string{"bridge_address by server", "bridge_address by laptop", "bridge_map by server", "bridge_map by server"}
+	claims := []string{}
+	for _, name := range claimed {
+		claims = append(claims, "bridge_address by "+name)
+	}
+	claims = append(claims, "bridge_map by server", "bridge_map by server")
 	if world.Owner != nil {
 		network.deviceNames[world.Owner.Sidecar().Identity().SidecarId] = "desktop"
 		network.statements = slices.Concat([]string{"sidecar_admit by desktop", "sidecar_admit by desktop", "sidecar_admit by desktop"}, claims,
