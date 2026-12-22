@@ -301,4 +301,3 @@ func requireUserOffStoreAsks(ctx context.Context, t testing.TB, desktop *userOff
 	desktop.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 	desktop.RequireLive(t)
 }
-
