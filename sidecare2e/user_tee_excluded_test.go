@@ -324,7 +324,7 @@ func TestE2eUserTee12(t *testing.T) {
 		dana.requireUnavailable(ctx, concern, excluded[2].name())
 		world.cutAt(ctx, 2, 3, dana)
 
-		world.requireScriptSpent()
+		world.requireScriptSpent(0)
 		for _, call := range world.seller.service.Calls() {
 			if slices.ContainsFunc(excluded, func(offer *userTeeOffer) bool { return offer.model.ModelId == call.ModelId }) {
 				world.t.Fatalf("a machine in an excluded place opened a call of %s", call.ModelId)
