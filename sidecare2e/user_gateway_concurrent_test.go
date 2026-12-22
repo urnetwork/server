@@ -67,7 +67,7 @@ func TestE2eUserGate3ConcurrentLocalSessions(t *testing.T) {
 		}
 		cli := newUserGatewayCli(t, ctx, executable, network.Owner().Sidecar(), router)
 		cli.confirm(t, ctx, "set the models key?", "models", "set", "--harness=codex", "--tier=model", computetest.ScriptedModelDefaultName)
-		cli.confirm(t, ctx, "write these changes", "install-harness", "codex", "--gateway")
+		cli.confirm(t, ctx, "write these changes", "install", "codex", "--gateway")
 		profile := readUserGatewayProfile(t, filepath.Join(cli.home, ".codex", "ur.config.toml"))
 		endpoint, err := url.Parse(profile.baseUrl)
 		if err != nil || endpoint.Scheme != "http" || endpoint.Path != "/v1" || endpoint.User != nil ||
