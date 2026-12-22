@@ -421,7 +421,8 @@ func publishUserPolicyTeeListing(t testing.TB, ctx context.Context, world *direc
 	version.Answer.Models = append(version.Answer.Models, &protocol.InferCatalogModel{
 		Provider: "chutes", Model: "testmodel", ProviderModelId: provider.ProviderModelId("testmodel"),
 		Kind: protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_TEE, Label: string(provider.Label),
-		Efforts: []string{"off"}, DefaultEffort: "off", ContextWindow: 8192, MaxOutput: 512, Modalities: []string{"text"},
+		ServingCodeUnmeasured: provider.Label == sidecar.ComputeLabelAp,
+		Efforts:               []string{"off"}, DefaultEffort: "off", ContextWindow: 8192, MaxOutput: 512, Modalities: []string{"text"},
 		InputNanoUsdPerMillion: 1_000_000_000, OutputNanoUsdPerMillion: 1_000_000_000,
 	})
 	if err := store.Publish(ctx, version); err != nil {

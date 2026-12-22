@@ -346,6 +346,11 @@ class Build:
                     names.add(bundle["file"])
                     self.manifest["inputs"].setdefault(name, {})[SITE_ENVIRONMENT] = bundle
                 continue
+            if need == "release-ur":
+                built = self.release_command_line(value)
+                self.manifest["inputs"].setdefault(name, {})["UR_E2E_RELEASE_UR"] = built
+                names.add(built["file"])
+                continue
             if need == "variable":
                 variable, _, text = value.partition("=")
                 self.manifest["inputs"].setdefault(name, {})[variable] = {"value": text}
@@ -355,11 +360,6 @@ class Build:
                 if not (checkout / path).is_file():
                     raise ValueError(f"{name} reads {value}, which is not in the checkout")
                 self.sources.add(value)
-                continue
-            if need == "release-ur":
-                built = self.release_command_line(value)
-                self.manifest["inputs"].setdefault(name, {})["UR_E2E_RELEASE_UR"] = built
-                names.add(built["file"])
                 continue
             variable, _, target = value.rpartition("=")
             repository, _, target_path = self.sibling(target)

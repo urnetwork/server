@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net/netip"
 	"strings"
 	"testing"
@@ -133,11 +134,24 @@ func TestSharedMailDnsSignalPages(t *testing.T) {
 	}
 	requirePagedPeople(t, harness.sink, pager.FakeFirstPerson)
 	check(urnetwork.ReplaceRecord(root, "_dmarc", "TXT", sharedMailDnsRootPolicy(sets, root)))
+	alerted := []int{}
 	for range 30 {
-		hour()
+		alerted = append(alerted, hour())
 	}
 	if keys := harness.sink.OpenKeys(); len(keys) != 0 {
-		t.Fatalf("still open after the repair: %v", keys)
+		// what the check still reads otherwise than it wants
+		differing := []string{}
+		checkSharedMailDns(t.Context(), root, settings, model.MailDnsReaderFor(root, settings), func(record mailDnsRecord, evidence model.MailDnsEvidence) bool {
+			for _, answer := range append(evidence.Authorities, evidence.Validators[:]...) {
+				if answer.State != "ok" {
+					differing = append(differing, fmt.Sprintf("%+v: %+v", record, evidence))
+					break
+				}
+			}
+			return false
+		})
+		t.Fatalf("still open after the repair: %v, alerts by the hour %v, unvalidated %v\n%s\n%s",
+			keys, alerted, internet.Resolver("site").BogusReasons(), strings.Join(differing, "\n"), harness.logged())
 	}
 	requirePagedPeople(t, harness.sink, pager.FakeFirstPerson)
 }

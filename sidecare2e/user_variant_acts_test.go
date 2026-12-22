@@ -38,15 +38,24 @@ func (self *userVariantWorld) LoginNative(ctx context.Context, t testing.TB, nat
 	if prompt == nil || prompt[1] != oauth.DeviceVerificationUri() {
 		t.Fatalf("%s's login shows no page and codes: %q", native.Name, terminal.screen())
 	}
+	self.ConsentLogin(ctx, t, native.Name, prompt[2], prompt[3])
+	words := terminal.Finish()
+	native.Binding = readUserStartSelectionBinding(ctx, t, native.s5NativeUr, self.Network.NetworkId, native.Name)
+	return words
+}
+
+// Dana's yes in her browser to the login whose terminal shows both codes: the one she types there and the one she matches.
+func (self *userVariantWorld) ConsentLogin(ctx context.Context, t testing.TB, name string, userCode string, shown string) {
+	t.Helper()
 	api, credential := self.World.T3().Api(), "Bearer "+self.Credential
-	request := &oauth.DeviceConsentRequest{UserCode: prompt[2]}
+	request := &oauth.DeviceConsentRequest{UserCode: userCode}
 	var consent oauth.DeviceConsentResult
 	site1LoginCall(t, ctx, api, http.MethodPost, "/oauth/device_consent", credential, request, &consent)
 	var key model.CreateAuthKeyArgs
 	command := consent.AdminCommand
-	if consent.ReauthenticationRequired || command == nil || command.ConsentCode != prompt[3] || command.Path != "/network/auth-keys" ||
+	if consent.ReauthenticationRequired || command == nil || command.ConsentCode != shown || command.Path != "/network/auth-keys" ||
 		json.Unmarshal(command.Body, &key) != nil || key.MaxUses != 1 || key.DurationSeconds != 300 {
-		t.Fatalf("Dana's browser shows another command than %s's: %+v", native.Name, command)
+		t.Fatalf("Dana's browser shows another command than %s's: %+v", name, command)
 	}
 	request.ConsentReceipt, request.Approve = command.Receipt, true
 	var decision struct {
@@ -56,9 +65,6 @@ func (self *userVariantWorld) LoginNative(ctx context.Context, t testing.TB, nat
 	if !decision.Approved {
 		t.Fatal("Dana's consent was not taken")
 	}
-	words := terminal.Finish()
-	native.Binding = readUserStartSelectionBinding(ctx, t, native.s5NativeUr, self.Network.NetworkId, native.Name)
-	return words
 }
 
 // The page, the code Dana types there and the code she matches, as a terminal shows them.

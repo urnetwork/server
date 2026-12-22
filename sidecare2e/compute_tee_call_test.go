@@ -248,10 +248,10 @@ func TestComputeTeeAttestationFailureRefuses(t *testing.T) {
 			setFaults(faults, instances...)
 			refuses("every machine failing its checks")
 		}
-		sound := &computetest.FakeTeeInstanceFaults{Wrapper: []computetest.FakeInstanceFault{computetest.FakeInstanceFaultSignature}}
-		setFaults(sound, instances[0], instances[1])
+		forged := &computetest.FakeTeeInstanceFaults{Wrapper: []computetest.FakeInstanceFault{computetest.FakeInstanceFaultSignature}}
+		setFaults(forged, instances[0], instances[1])
 		refuses("two machines of three failing")
-		setFaults(sound, instances[0])
+		setFaults(forged, instances[0])
 		answers("one machine of three failing", "It is still open.")
 		if last := world.chutes.Calls()[sealedCount-1]; last.InstanceId == instances[0].Id() {
 			t.Fatal("the machine that failed its checks answered")
@@ -260,11 +260,10 @@ func TestComputeTeeAttestationFailureRefuses(t *testing.T) {
 
 		world.net.SetUnreachable(world.chutes.ApiHost(), true)
 		refusedReads := world.net.UnreachableCount(world.chutes.ApiHost())
-		evidenceErr := callDirect(ctx, caller, teeWorldRequest(prompt)).err
-		if evidenceErr == nil || world.net.UnreachableCount(world.chutes.ApiHost()) == refusedReads {
-			t.Fatalf("a call with no evidence to read ended %v", evidenceErr)
+		refuses("no evidence to read")
+		if world.net.UnreachableCount(world.chutes.ApiHost()) == refusedReads {
+			t.Fatal("the device never tried to read the evidence")
 		}
-		world.requireNothingSent(ctx, caller, sealedCount, "no evidence to read")
 		world.net.SetUnreachable(world.chutes.ApiHost(), false)
 
 		// a broker that lies about the machines' keys
