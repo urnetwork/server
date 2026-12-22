@@ -37,16 +37,19 @@ local/source-graph/nightly-lock-check.sh v2026.12.17-1127213230 [lock.yml] [sibl
 The lock defaults to the checked-in one and the siblings directory to the one
 holding `server`.
 
-The service build and SN import checks compile against the locked commits
-wherever the sibling checkouts stand. A checkout that is clean at its locked
-commit is used in place; any other sibling's locked commit is exported from its
-repository, never fetched. Run them alone before landing a server change, so
-that main never needs a sibling API the lock does not pin. The source checks set
-`GOENV=off`, so pass a `GOMODCACHE` or `GOCACHE` set with `go env -w` through
-the environment:
+The service build, every-package and SN import checks compile against the
+locked commits wherever the sibling checkouts stand. A checkout that is clean at
+its locked commit is used in place; any other sibling's locked commit is
+exported from its repository, never fetched. The every-package check covers all
+programs, tests and Linux-only files, and links nothing. Run the three alone on
+the merged tree before every push to server main, whether or not the change
+touches the lock: main must never need a sibling API the lock does not pin. When
+it does, land the sibling first and bump the lock in the same push. The source
+checks set `GOENV=off`, so pass a `GOMODCACHE` or `GOCACHE` set with `go env -w`
+through the environment:
 
 ```sh
-GOWORK=off GOTOOLCHAIN=local go test -mod=readonly ./local/source-graph -run 'TestReleaseSourceGraph(BuildsRuntimeConsumers|ResolvesActualSnServiceImports)$' -count=1
+GOWORK=off GOTOOLCHAIN=local go test -mod=readonly ./local/source-graph -run 'TestReleaseSourceGraph(BuildsRuntimeConsumers|ChecksEveryPackage|ResolvesActualSnServiceImports)$' -count=1
 ```
 
 ## Local integration tests
