@@ -21,14 +21,14 @@ var agentKeySpecOwnAnswerRoutes = map[string]bool{
 	"POST /auth/verify":                         true,
 	"POST /pay/gift/gamma-cancel":               true,
 	"GET /oauth/userinfo":                       true,
-	"GET /.well-known/x402":                     true,
-	"GET /abuse/status":                         true,
+	"GET /\\.well-known/x402":                   true,
 	"GET /verify/stats":                         true,
 	"GET /verify/proofs":                        true,
 	"POST /connect/control":                     true,
 	"POST /sn/head-summary":                     true,
 	"POST /sn/validator-class":                  true,
 	"GET /sn/attempt-artifact":                  true,
+	"HEAD /sn/attempt-artifact":                 true,
 	"POST /sn/attempt-artifact":                 true,
 	"POST /sn/wallet/consent/history":           true,
 	"POST /sn/wallet/network-consent/history":   true,
@@ -63,6 +63,7 @@ func agentKeySpecRefusals(t *testing.T) map[string]bool {
 		}
 	}
 	refusals := map[string]bool{}
+	ownAnswers := map[string]bool{}
 	for _, route := range Routes() {
 		operation := specOperations[route.Method()+" "+normalizePath(route.Pattern())]
 		if operation == nil || !agentKeySpecTakesBearer(spec.root, operation) {
@@ -76,10 +77,16 @@ func agentKeySpecRefusals(t *testing.T) map[string]bool {
 				t.Errorf("%s takes an agent key, and the spec says it refuses one", key)
 			}
 		case agentKeySpecOwnAnswerRoutes[key]:
+			ownAnswers[key] = true
 		case !refs[ref]:
 			t.Errorf("%s refuses an agent key, and the spec's 403 (%q) does not say so", key, ref)
 		default:
 			refusals[key] = true
+		}
+	}
+	for key := range agentKeySpecOwnAnswerRoutes {
+		if !ownAnswers[key] {
+			t.Errorf("agentKeySpecOwnAnswerRoutes names %s, which is no route the spec gives a bearer token", key)
 		}
 	}
 	if len(refusals) == 0 {

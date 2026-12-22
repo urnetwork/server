@@ -20,6 +20,11 @@ import (
 // deleted key's token could open more proxies. Only the revoke removed them.
 func TestDeletedAgentKeysClientTokensStop(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		// a read that signs the client token in: a route that is public, as
+		// find-providers2 is, answers a dead token too
+		tokenStatus := func(self *agentKeyDbFixture, token string) int {
+			return self.serve(http.MethodGet, "/preferences", "Bearer "+token, nil).Code
+		}
 		for _, c := range []struct {
 			name string
 			end  func(self *agentKeyDbFixture)
@@ -47,8 +52,8 @@ func TestDeletedAgentKeysClientTokensStop(t *testing.T) {
 			childClientId, childJwt := self.mintClient(t, "Bearer "+clientJwt, &clientId)
 			ownerClientId, ownerJwt := self.mintClient(t, self.root(), nil)
 			for _, token := range []string{clientJwt, childJwt, ownerJwt} {
-				if w := self.serve(http.MethodPost, "/network/find-providers2", "Bearer "+token, map[string]any{"specs": []any{}, "count": 1}); w.Code != http.StatusOK {
-					t.Fatalf("%s: before the end a client token answers %d %q, want 200", c.name, w.Code, w.Body.String())
+				if status := tokenStatus(self, token); status != http.StatusOK {
+					t.Fatalf("%s: before the end a client token answers %d, want 200", c.name, status)
 				}
 			}
 
@@ -76,15 +81,18 @@ func TestDeletedAgentKeysClientTokensStop(t *testing.T) {
 			}
 			taskWorker.Close()
 			for _, ended := range []struct {
-				name     string
-				clientId server.Id
-				token    string
-			}{{"the client", clientId, clientJwt}, {"its child", childClientId, childJwt}} {
-				self.requireClientActive(t, ended.clientId, false, c.name+": "+ended.name)
-				if w := self.serve(http.MethodPost, "/network/find-providers2", "Bearer "+ended.token, map[string]any{"specs": []any{}, "count": 1}); w.Code != http.StatusUnauthorized {
-					t.Errorf("%s: %s's token answers %d, want 401", c.name, ended.name, w.Code)
+				name  string
+				token string
+			}{{"the client", clientJwt}, {"its child", childJwt}} {
+				if status := tokenStatus(self, ended.token); status != http.StatusUnauthorized {
+					t.Errorf("%s: %s's token answers %d, want 401", c.name, ended.name, status)
 				}
 			}
+			if status := tokenStatus(self, ownerJwt); status != http.StatusOK {
+				t.Errorf("%s: the network's own client's token answers %d, want 200", c.name, status)
+			}
+			self.requireClientActive(t, clientId, false, c.name+": the client")
+			self.requireClientActive(t, childClientId, false, c.name+": its child")
 			self.requireClientActive(t, ownerClientId, true, c.name+": the network's own client")
 			cancel()
 		}
