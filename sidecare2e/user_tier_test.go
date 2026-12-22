@@ -720,7 +720,7 @@ func TestE2eUserTier17(t *testing.T) {
 // call admitted before a raise is charged the price it was shown.
 func TestE2eUserTier20(t *testing.T) {
 	requireUserSdkFixture(t)
-	closing := newTierClose(t, "TIER-20", false)
+	closing := newTierWholeClose(t, "TIER-20", false)
 	qualification := readTierQualification(t, "TIER-20", "default", 1)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ledger := newTierLedgerWorld(t, closing)
@@ -846,7 +846,7 @@ func TestE2eUserTier20(t *testing.T) {
 
 	// A call is charged the prices of the catalog version it was admitted under.
 	// It runs in a world of its own, with a seller that answers.
-	charged := newTierClose(t, "TIER-20", false)
+	charged := newTierWholeClose(t, "TIER-20", false)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ledger := newTierLedgerWorld(t, charged)
 		defer ledger.Close()
@@ -910,7 +910,7 @@ func TestE2eUserTier20(t *testing.T) {
 func TestE2eUserTier18(t *testing.T) {
 	requireUserSdkFixture(t)
 	requireTierSite(t)
-	closing := newTierClose(t, "TIER-18", false)
+	closing := newTierWholeClose(t, "TIER-18", false)
 	qualification := readTierQualification(t, "TIER-18", "node", 1)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ledger := newTierLedgerWorld(t, closing)
@@ -1008,7 +1008,7 @@ func TestE2eUserTier18(t *testing.T) {
 func TestE2eUserTier20Page(t *testing.T) {
 	requireUserSdkFixture(t)
 	requireTierSite(t)
-	closing := newTierClose(t, "TIER-20", false)
+	closing := newTierWholeClose(t, "TIER-20", false)
 	qualification := readTierQualification(t, "TIER-20", "default", 1)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ledger := newTierLedgerWorld(t, closing)
@@ -1110,7 +1110,7 @@ func TestE2eUserTier20Page(t *testing.T) {
 func TestE2eUserTier19(t *testing.T) {
 	requireUserSdkFixture(t)
 	binary := requireUserTierStorageCli(t)
-	closing := newTierClose(t, "TIER-19", false)
+	closing := newTierWholeClose(t, "TIER-19", false)
 	qualification := readUserTierStorageQualification(t, "TIER-19")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := defaultUserTierStorageSettings()
@@ -1265,7 +1265,7 @@ func TestE2eUserTier19(t *testing.T) {
 func TestE2eUserTier19Team(t *testing.T) {
 	requireUserSdkFixture(t)
 	requireUserTierStorageCli(t)
-	closing := newTierClose(t, "TIER-19", false)
+	closing := newTierWholeClose(t, "TIER-19", false)
 	qualification := readUserTierStorageQualification(t, "TIER-19")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		mailbox := &pay3BillingMailbox{}

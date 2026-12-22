@@ -1,11 +1,9 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// The shared close (INTEGRATION.md 10.3) of TIER-16 to TIER-20. A tier case reads each charge, lot, invoice and plan in
-// the step that moves it, so that a wrong one names its step. The close judges what no step looks at: that each device
-// was admitted once and each file landed once, that the network's transfer balance comes to what its meters drew, that
-// its signed log holds what its devices signed and nothing about money, what the app and ur say at the end, a private
-// note and the network's keys in all that the services take, keep and log, the rows of metadata_list.yml, the alarms
-// and errors nobody caused, what the case leaves behind, its bound and its replay.
+// The shared close (INTEGRATION.md 10.3) of TIER-16 to TIER-20. A tier case reads each charge, lot, invoice, plan and
+// screen in the step that moves it, so that a wrong one names its step. The close judges what no step looks at: a
+// private note and the network's keys in all that the services take, keep and log, the rows of metadata_list.yml, the
+// alarms and errors nobody caused, what the case leaves behind, its bound and its replay.
 package sidecare2e
 
 import (
@@ -27,6 +25,21 @@ import (
 // its parent gets nil.
 func newTierClose(t *testing.T, caseId string, stripeFixture bool) *caseClose {
 	t.Helper()
+	closing := newTierWholeClose(t, caseId, stripeFixture)
+	if closing == nil {
+		return nil
+	}
+	closing.leaveOut("the case counts every charge, lot, block and invoice in the step that makes it", sidecartest.CaseCheckOnce, sidecartest.CaseCheckMoney)
+	closing.leaveOut("the case's people act on their plans and their money, which no signed log records", sidecartest.CaseCheckRecord)
+	closing.leaveOut("the case reads the app, ur and ur.io in the step that changes them", sidecartest.CaseCheckScreen)
+	return closing
+}
+
+// As newTierClose, with nothing left out: the case also tells its close what its networks hold at the end (expect). Each
+// device was then admitted once and each file landed once, the transfer balance comes to what the meters drew, the
+// signed log holds what the devices signed and nothing about money, and the app and ur say what the case came to.
+func newTierWholeClose(t *testing.T, caseId string, stripeFixture bool) *caseClose {
+	t.Helper()
 	if stripeFixture && os.Getenv(computeLedgerStripeChildEnv) != strconv.Itoa(os.Getppid()) {
 		return nil
 	}
@@ -35,13 +48,6 @@ func newTierClose(t *testing.T, caseId string, stripeFixture bool) *caseClose {
 		reporter = &tierCloseChildReporter{T: t}
 	}
 	return newCaseCloseFor(t, reporter, caseId, nil)
-}
-
-// For a tier case whose steps alone read what it charged and showed: its close keeps the checks the world feeds.
-func (self *caseClose) tierStepsRead() {
-	self.leaveOut("the case counts every charge, lot, block and invoice in the step that makes it", sidecartest.CaseCheckOnce, sidecartest.CaseCheckMoney)
-	self.leaveOut("the case's people act on their plans and their money, which no signed log records", sidecartest.CaseCheckRecord)
-	self.leaveOut("the case reads the app, ur and ur.io in the step that changes them", sidecartest.CaseCheckScreen)
 }
 
 // The network's devices by name for its close: the owner's first one is the laptop.
