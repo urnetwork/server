@@ -194,6 +194,8 @@ func requireUserDocWrote(t testing.TB, on *userOffComputer, daemons map[int]bool
 // Waits until the computer's daemon has seen a session of the harness that called a tool of ur's.
 func (self *userOffComputer) AwaitToolsSeen(ctx context.Context, t testing.TB, harness string) {
 	t.Helper()
+	ctx, cancel := userOffStep(ctx)
+	defer cancel()
 	if err := s5Wait(ctx, func() error {
 		var activity struct {
 			Sources map[string]struct {
