@@ -96,6 +96,8 @@ func runUserStore1Native(t *testing.T, run *userVariantRun) {
 			journey.holder, journey.desktop = laptop, laptop
 			journey.repoId = journey.makeRepo(ctx, t, laptop, privacy.Capture.CanaryText("repo name"))
 		}
+		journey.awaitRepo(ctx, t, laptop)
+		journey.awaitRepo(ctx, t, desktop)
 		first, second := journey.clone(ctx, t, laptop), journey.clone(ctx, t, desktop)
 
 		// the first push, and the notice that shows the phone's subscription stands
@@ -383,6 +385,18 @@ func (self *userStore1Journey) makeFolder(ctx context.Context, t testing.TB, nat
 	return clone, repoId, words
 }
 
+// Waits until a device knows of the repo made a moment ago on another, as it does by the time a person turns to it.
+func (self *userStore1Journey) awaitRepo(ctx context.Context, t testing.TB, native *userVariantNative) {
+	t.Helper()
+	userRecoveryWait(ctx, t, "Dana's repo on "+native.Name, func() (bool, error) {
+		output, err := native.run(ctx, "evs", "ls", self.repoId.String())
+		if err != nil {
+			err = fmt.Errorf("%w\n%s", err, output)
+		}
+		return err == nil, err
+	})
+}
+
 func (self *userStore1Journey) gitIn(native *userVariantNative, dir string) *userStartReturnGit {
 	return &userStartReturnGit{binary: self.git, dir: dir,
 		env: append(append([]string(nil), native.env...), "PATH="+self.tools+string(os.PathListSeparator)+os.Getenv("PATH"))}
@@ -478,9 +492,32 @@ func (self *userStore1Journey) stopHolder(ctx context.Context, t testing.TB) fun
 	}
 }
 
-// Dana's phone lets her devices read another repo and not write it: the laptop clones it, and its push is refused.
+// What a network without a policy allows, less what it gives Dana's devices on every repo of hers, which would let each
+// of them write any: each repo is then for whom its grants name.
+func userStore1PolicyByGrants(t testing.TB) string {
+	t.Helper()
+	const (
+		everyRepo = `{ "src": ["autogroup:member"], "dst": ["evs:*"], "allow": ["write", "admin"] },`
+		onRepos   = `"route", "read", "write", "admin", "deposit", "send"] }`
+	)
+	policy := userVariantCommunityPolicy(t, string(sidecar.AclImplicitPolicySource()))
+	if strings.Count(policy, everyRepo) != 1 || strings.Count(policy, onRepos) != 1 {
+		t.Fatal("the starting policy has another shape")
+	}
+	return strings.Replace(strings.Replace(policy, everyRepo, "", 1), onRepos, `"route"] }`, 1)
+}
+
+// Dana's policy leaves each repo to its grants, and her phone lets her devices read another repo and not write it: the
+// laptop clones it, and its push is refused.
 func (self *userStore1Journey) pushWithoutTheRight(ctx context.Context, t testing.TB, closing *caseClose) {
 	t.Helper()
+	version := self.world.savePolicy(ctx, t, []byte(userStore1PolicyByGrants(t)))
+	if _, err := self.world.Phone.app.Core().ConfigFollower().Client().WaitFor(ctx, version); err != nil {
+		t.Fatalf("the phone follows Dana's policy: %v", err)
+	}
+	for _, native := range []*userVariantNative{self.world.Laptop, self.desktop} {
+		native.AwaitConfig(ctx, t, version)
+	}
 	repoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a second repo", func(callback sdk.SidecarResultCallback) {
 		self.world.Phone.app.GetEvs().CreateRepo("general", "reference", false, callback)
 	}))
@@ -490,6 +527,7 @@ func (self *userStore1Journey) pushWithoutTheRight(ctx context.Context, t testin
 	self.world.Grant(ctx, t, repoId, self.world.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_READER)
 	reference := *self
 	reference.repoId = repoId
+	reference.awaitRepo(ctx, t, self.world.Laptop)
 	clone := reference.clone(ctx, t, self.world.Laptop)
 	clone.commit(ctx, t, "reference.txt", "written by a reader\n", "Write as a reader")
 	output, err := clone.try(ctx, "push", "origin", "HEAD:refs/heads/main")

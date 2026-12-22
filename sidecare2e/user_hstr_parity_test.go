@@ -5,13 +5,13 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
@@ -115,28 +115,55 @@ func openHstr17(ctx context.Context, t testing.TB, world *userToolWorld, files m
 	return self
 }
 
-// Gives Dana's laptop the search of her own network, as her daemon does, and waits until it finds the one file with
-// text.
-func (self *hstr17World) search(ctx context.Context, t testing.TB, text string) {
+// Gives Dana's laptop the search of her own network, as her daemon does, saves path there with text, whose push then
+// carries its index, and waits until the laptop finds the file by query.
+func (self *hstr17World) search(ctx context.Context, t testing.TB, path, text, query string) {
 	t.Helper()
 	core := self.desk.core
+	writer := core.EvsClient()
+	awaitPassiveVaultT3(t, ctx, "the laptop's format-2 admission", func(context.Context) (bool, error) { return writer.Format2Admitted(), nil })
+	if err := core.BindSearchWrites(writer); err != nil {
+		t.Fatal(err)
+	}
 	core.BindMemberSearch(ctx, self.desk.device.EvsClient)
 	core.SetSearchConditions(true, true, false)
 	core.SetSearchForeground(true)
-	userRecoveryWait(ctx, t, "the laptop's search to find the file", func() (bool, error) {
+	write, err := writer.Repo(self.repoId).Write(ctx, &sidecar.EvsWriteArgs{Path: path, Content: strings.NewReader(text), Size: int64(len(text)), Versioning: sidecar.EvsVersioningOn})
+	if err != nil {
+		t.Fatalf("save %s on the laptop: %v", path, err)
+	}
+	self.versions[path] = write.PathVersion
+
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	look := func() (*sidecar.SearchToolResult, error) {
+		window, end := context.WithTimeout(ctx, 10*time.Second)
+		defer end()
+		if err := core.RunSearchBackgroundSync(window); err != nil {
+			return nil, err
+		}
 		tools, err := core.SearchTools()
-		if errors.Is(err, sidecar.ErrSidecarSearchUnavailable) {
-			return false, nil
-		}
 		if err != nil {
-			return false, err
+			return nil, err
 		}
-		found, err := tools.Search(ctx, &sidecar.SearchToolEnv{Session: sidecar.NewId()}, &sidecar.SearchToolArgs{Query: text, Repos: []string{self.repoId.String()}})
-		if err != nil {
-			return false, err
+		return tools.Search(ctx, &sidecar.SearchToolEnv{Session: sidecar.NewId()}, &sidecar.SearchToolArgs{Query: query, Repos: []string{self.repoId.String()}})
+	}
+	for {
+		found, err := look()
+		if err == nil && found.Status.Complete && slices.ContainsFunc(found.Hits, func(hit *sidecar.SearchToolHit) bool {
+			return hit.Open != nil && hit.Open.Arguments["path"] == path
+		}) {
+			return
 		}
-		return len(found.Hits) == 1 && found.Status.Complete, nil
-	})
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			shown, _ := json.Marshal(found)
+			t.Fatalf("the laptop's search for %q never finds %s: %v, %s", query, path, err, shown)
+		}
+	}
 }
 
 // Every command of ur beside its typed tool, but for the search of the web, which its own case pays for.
@@ -495,8 +522,8 @@ func TestE2eUserHstr17Parity(t *testing.T) {
 		}
 		// so many agents push more to their registry than a ref holds unfolded
 		(&dueStack{world: world.World}).fundWrites(ctx, t)
-		self := openHstr17(ctx, t, world, map[string]string{"app/config.txt": "lantern count: 40\n", hstr17BigPath: orders.String(), "harbor.txt": "The " + hstr17Quay + " at dawn.\n"})
-		self.search(ctx, t, hstr17Quay)
+		self := openHstr17(ctx, t, world, map[string]string{"app/config.txt": "lantern count: 40\n", hstr17BigPath: orders.String()})
+		self.search(ctx, t, "harbor.txt", "The "+hstr17Quay+" at dawn.\n", hstr17Quay)
 		calendar := keepUserTool3(ctx, t, world, self.services)
 		calendar.saveOnPhone(userTool3Label, userCalendarPassword, "Personal")
 		calendar.awaitLink(ctx, world.desk.core, userTool3Label)

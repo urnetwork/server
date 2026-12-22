@@ -194,7 +194,7 @@ func TestE2eUserTier8(t *testing.T) {
 		began := world.clock.Now()
 		plans := tierStoresPlans()
 		mini, pro := plans[0], plans[1]
-		stores := openTierStores(world, "release", tierStoresRelease())
+		stores := openTierStores(world, "release", tierStoresRelease(world))
 		defer stores.install(tierStoresProMonthly, tierStoresProYearly, mini.productId, pro.productId, plans[2].productId)()
 		world.publishCatalog(ctx, 1)
 		worker := session.NewLocalClientSession(ctx, "0.0.0.0:0", nil)

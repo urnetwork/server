@@ -43,6 +43,10 @@ const (
 	merge15MonthBudget = 10_000_000
 )
 
+// Who the covered digest also mails, outside Dana's network. Mail to its members alone is no outward act, so it asks no
+// decision and leaves none.
+const merge15Outsider = "stage.door@playhouse.example"
+
 // The programs world with Ben's computer beside it.
 type merge15Desk struct {
 	*programWorld
@@ -61,6 +65,8 @@ type merge15Digest struct {
 	action   []byte
 	schedule sidecar.Id
 	entry    sidecar.Id
+	// where it may send
+	recipients []string
 	// its run waits here before its first word
 	started *computetest.ScriptedStall
 }
@@ -80,6 +86,7 @@ func (self *merge15Digest) call() string {
 func (self *merge15Desk) digest(ctx context.Context, t testing.TB, name string, recipients []string, calls ...*computetest.ScriptedToolCall) *merge15Digest {
 	t.Helper()
 	digest := &merge15Digest{name: name, model: "local-" + name + "-off", started: computetest.NewScriptedStall(0)}
+	digest.recipients = slices.Sorted(slices.Values(recipients))
 	digest.program, digest.version = self.saveFor(ctx, t, digest.model, name, []string{"mail_send"}, "Send today's "+name+" digest.")
 	if len(calls) == 0 {
 		calls = []*computetest.ScriptedToolCall{self.send(t, digest.call(), self.mailbox.Address, digest.subject(), "Rehearsal starts at seven.")}
@@ -176,6 +183,22 @@ func (self *merge15Desk) entries(ctx context.Context, t testing.TB, kind sidecar
 	})
 }
 
+// What Dana's vault says approval was used for.
+func (self *merge15Desk) uses(ctx context.Context, t testing.TB, approval sidecar.Id) []*protocol.ApprovalUseBody {
+	t.Helper()
+	uses := []*protocol.ApprovalUseBody{}
+	for _, entry := range self.entries(ctx, t, sidecar.RecordKindApprovalUse) {
+		use := &protocol.ApprovalUseBody{}
+		if err := proto.Unmarshal(entry.Body, use); err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Equal(use.GetApprovalId(), approval.Bytes()) {
+			uses = append(uses, use)
+		}
+	}
+	return uses
+}
+
 // The schedule was filed as the one effect of Dana's answer: its version names the action she approved, and the use of
 // her answer keeps the key that action derives.
 func (self *merge15Desk) checkEffect(ctx context.Context, t testing.TB, digest *merge15Digest) {
@@ -196,22 +219,14 @@ func (self *merge15Desk) checkEffect(ctx context.Context, t testing.TB, digest *
 			t.Fatalf("%s's schedule entry %s does not name the action Dana approved", digest.name, entry.EntryId)
 		}
 	}
-	uses := 0
-	for _, entry := range self.entries(ctx, t, sidecar.RecordKindApprovalUse) {
-		use := &protocol.ApprovalUseBody{}
-		if err := proto.Unmarshal(entry.Body, use); err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(use.GetApprovalId(), digest.approval.Bytes()) {
-			continue
-		}
-		uses += 1
+	uses := self.uses(ctx, t, digest.approval)
+	for _, use := range uses {
 		if use.GetState() != merge15UseDone || !bytes.Equal(use.GetEffectKey(), effectKey[:]) || !bytes.Equal(use.GetPayloadSha256(), payload[:]) {
 			t.Fatalf("the use of Dana's answer for %s is %+v", digest.name, use)
 		}
 	}
-	if versions != 1 || uses != 1 {
-		t.Fatalf("Dana's answer for %s made %d first versions and %d uses", digest.name, versions, uses)
+	if versions != 1 || len(uses) != 1 {
+		t.Fatalf("Dana's answer for %s made %d first versions and %d uses", digest.name, versions, len(uses))
 	}
 }
 
@@ -259,8 +274,11 @@ func (self *merge15Desk) checkBasis(ctx context.Context, t testing.TB, digest *m
 			request = stored
 		}
 	}
-	if request == nil || !decision.Binds(request) || !slices.Equal(request.Action.Action.GetRecipients(), []string{self.mailbox.Address}) {
-		t.Fatalf("the decision for %s binds no request to mail %s", digest.name, self.mailbox.Address)
+	if request == nil || !decision.Binds(request) || !slices.Equal(slices.Sorted(slices.Values(request.Action.Action.GetRecipients())), digest.recipients) {
+		t.Fatalf("the decision for %s binds no request to mail %q", digest.name, digest.recipients)
+	}
+	if uses := self.uses(ctx, t, request.ApprovalId()); len(uses) != 1 || uses[0].GetState() != merge15UseDone {
+		t.Fatalf("the decision for %s was used as %+v", digest.name, uses)
 	}
 	roots := 0
 	for _, entry := range self.entries(ctx, t, sidecar.RecordKindSessionEntry) {
@@ -481,6 +499,10 @@ func TestE2eUserMerge15(t *testing.T) {
 	withProgramWorldOf(t, setup, func(t testing.TB, ctx context.Context, world *programWorld) {
 		desk := &merge15Desk{programWorld: world, ben: setup.memberDevice}
 		approved, other := world.mailbox.Address, world.sender
+		// only a verified network may mail anyone outside it
+		if err := world.world.VerifyNetwork(ctx, world.mailbox.Network, false, nil); err != nil {
+			t.Fatal(err)
+		}
 		mismatches := []*merge15Mismatch{
 			{name: "recipient", recipients: []string{approved, other}, change: func(digest *merge15Digest) {
 				desk.narrow(ctx, t, digest, func(request *sidecar.ProgramPageScheduleRequest) {
@@ -523,8 +545,8 @@ func TestE2eUserMerge15(t *testing.T) {
 		// 1. Dana reads and approves each digest. The covered one sends inside its approval on the runner's signed word.
 		qualification.checkpoint(t, world.world)
 		outside := fmt.Sprintf("%s, again", covered)
-		inside := desk.digest(ctx, t, covered, []string{approved},
-			desk.send(t, "inside", approved, "Digest "+covered, "Rehearsal starts at seven."),
+		inside := desk.digest(ctx, t, covered, []string{approved, merge15Outsider},
+			desk.sendTo(t, "inside", []string{approved, merge15Outsider}, "Digest "+covered, "Rehearsal starts at seven."),
 			desk.send(t, "outside", other, outside, "Rehearsal starts at seven."))
 		digests := []*merge15Digest{inside}
 		defer func() {
@@ -545,6 +567,7 @@ func TestE2eUserMerge15(t *testing.T) {
 			desk.checkEffect(ctx, t, digest)
 		}
 		inside.started.Release()
+		desk.awaitTool(ctx, t, "inside", false)
 		parked := desk.awaitParked(ctx, t, "outside")
 		desk.awaitSettled(ctx, t, sidecar.HarnessStopEnded)
 		desk.requirePaused(ctx, t, parked, other)

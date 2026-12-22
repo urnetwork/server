@@ -32,20 +32,16 @@ import (
 // The Auditor verifies a signed record checkpoint and continues the admin audit across pages.
 func TestE2eUserTeam8(t *testing.T) {
 	requireLoopbackOnly(t, "the hosted audit fixture")
-	userTeam8HostedAudit(t, true)
+	runUserTeam8HostedAudit(t, true, false, qualifyUserTeam(t, "TEAM-8", 1, ""))
 }
 
 // Exercises team authorization, audit-chain verification and the delivery cursor.
 func TestE2eUserTeam8HostedAudit(t *testing.T) {
-	userTeam8HostedAudit(t, false)
+	runUserTeam8HostedAudit(t, false, false, nil)
 }
 
-func userTeam8HostedAudit(t *testing.T, verifySignedReadback bool) {
-	t.Helper()
-	runUserTeam8HostedAudit(t, verifySignedReadback, false)
-}
-
-func runUserTeam8HostedAudit(t *testing.T, verifySignedReadback, recoverHosted bool) {
+// qualification, or nil, is the scheduled run's.
+func runUserTeam8HostedAudit(t *testing.T, verifySignedReadback, recoverHosted bool, qualification *userTeamQualification) {
 	t.Helper()
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
@@ -225,6 +221,10 @@ func runUserTeam8HostedAudit(t *testing.T, verifySignedReadback, recoverHosted b
 			}
 			userTeam8CheckAuditPages(ctx, t, api, team.NetworkId, gil.Root, audit.Events)
 		}
+		if qualification != nil {
+			qualification.checkpoint(t, world)
+			checkpoint.verify(ctx, t)
+		}
 		if recoverHosted {
 			userTeam8RecoverHostedAudit(ctx, t, world, gilDevice, checkpoint, func() {
 				userTeam8CheckAuditPages(ctx, t, api, team.NetworkId, gil.Root, audit.Events, secrets...)
@@ -250,6 +250,9 @@ func runUserTeam8HostedAudit(t *testing.T, verifySignedReadback, recoverHosted b
 				call(http.MethodGet, fmt.Sprintf("%s?after=%d", auditRoute, page.Events[0].Seq), gil.Root, nil, http.StatusForbidden, nil)
 			}
 		})
+		if qualification != nil {
+			qualification.finish(t)
+		}
 	})
 }
 

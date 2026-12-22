@@ -46,6 +46,7 @@ Unqualified variants appear as `not run` in the nightly and full receipts. The s
 - The devices' questions are in the log of `Resolver("devices")`, and a device's own check of its selector is in the relays' logs. `world.dnssec.As(name)` gives a device a resolver that logs its questions under that name.
 - `NewReceiver` judges mail as an outside mail server's owner would, under RFC 7489 or RFC 9989, and gives the rows of its aggregate report. `NewMta` is an outside sending server that caches an MTA-STS policy and retries for days on its clock.
 - `RunCheck` runs one whole pass of the mail records job at a given time. `RunMonitor` runs the monitor's shared check and its log check, and pages the fake rota at `Pager`. An answer in a network's own zone that does not validate raises the job's `hosted_dnssec` alarm, which pages as `mail-dns-hosted-bogus`; a world with no DNS fault raises none, and `worldDnsFindings` says so.
+- A case about mail records sets `WorldSettings.LbIpv6Router` before `NewWorld`. The world's routers then have both address families, as production's do, and each mail host answers its AAAA. Without it a mail host has no AAAA.
 - The check judges a mail host's TLSA by its key alone, so a receiver on its own certificate reads `ok`. An MTA-STS row also needs a trusted certificate, so a case about one sets `CheckRoots`. With no receiver online both read `by_design` with the reason `no_receiver`.
 
 The API reads real time and ignores a check dated in the future. A case that moves days takes one clock that many days back, `clock.Skewed("dns", -30*24*time.Hour)` of the world clock in [Time](#time), and gives it to the hosts, `RunOn` and the MTA, so that it ends near the present.
@@ -192,7 +193,7 @@ sidecare2e/life6-stock-private.sh run \
 
 The private fixture owns the stores and their teardown. The test joins each EVS process before starting the next version and reads all acknowledged signed versions from a second enrolled device after each transition. This replay covers one EVS block on format 1, including its rollback.
 
-`TestE2eUserLife6` runs that replay, the activation of format 2 and a rollout of two `ur` releases in one phase. The [container runner](container/README.md) takes its artifacts from the file that `--inputs` names, one line for each variable: `UR_LIFE6_OLDER_BINARY` and `UR_LIFE6_NEWER_BINARY`, two `ur` builds of different Sidecar commits, and the four `UR_LIFE6_EVS_*` settings above.
+`TestE2eUserLife6` runs that replay, the activation of format 2 and a rollout of two `ur` releases in one phase. The [container runner](container/README.md) takes its artifacts from the file that `--inputs` names, one line for each variable: `UR_LIFE6_OLDER_BINARY` and `UR_LIFE6_NEWER_BINARY`, two `ur` builds of different Sidecar commits, and the four `UR_LIFE6_EVS_*` settings above. `TestE2eUserLife6EveryBlock` takes the older server's two, `UR_LIFE6_EVS_OLDER_BINARY` and `UR_LIFE6_EVS_OLDER_SHA256`.
 
 `TestE2eUserLife6FormatTurnOn` takes one more artifact in `UR_LIFE6_BEFORE_FORMAT_BINARY`: an `ur` built from the `before-format` pins, the last commits without the `enclaves` feature, with [store5's host table](testdata/store5/api_hosts_v1.json) over Sidecar's through Go's `-overlay`. Build it from the tree's `sidecar/cli` for Linux with `CGO_ENABLED=0`.
 

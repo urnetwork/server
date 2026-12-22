@@ -62,6 +62,8 @@ type userImportRoom struct {
 	// Changes with the session and with each turn's start and end.
 	revision sidecar.Id
 	turns    int
+	// The enclave's client, noted while it runs: a stopped one's guest has none left.
+	clientId sidecar.Id
 }
 
 // Edits the room's Sidecar before it starts: an import's dedicated guest, with nothing bound to it yet, unless the
