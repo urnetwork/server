@@ -34,7 +34,7 @@ func (userPlanEnclaveRoute) EnclaveEgressRoute() (*sidecar.WebFetchEnclaveRoute,
 func (self *userPlanWorld) addEnclave(t testing.TB, ctx context.Context, team *WorldTeam, person *userPlanPerson, name string) *userPlanDevice {
 	t.Helper()
 	sponsor := person.devices[0]
-	if !sponsor.Follower().Client().State().AuthFeatureOn(sidecar.AuthFeatureEnclaves) {
+	if !sponsor.T3Device.Follower().Client().State().AuthFeatureOn(sidecar.AuthFeatureEnclaves) {
 		t.Fatal("the team's network does not take enclaves")
 	}
 	devices, err := team.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{
