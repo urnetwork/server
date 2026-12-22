@@ -174,7 +174,18 @@ func (self *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 						observation.finish("aborted")
 						panic(http.ErrAbortHandler)
 					}
-					writeHttpError(writer, "Service temporarily unavailable.", http.StatusServiceUnavailable)
+					// a wait that the route gave up says itself when to try
+					// again, such as a name check at a process that still loads
+					// the names (model/network_name_load.go)
+					var retry interface {
+						error
+						RetryAfterSeconds() int
+					}
+					if doneErr, ok := err.(error); ok && errors.As(doneErr, &retry) && DeclaresHttpStatus(retry) {
+						RaiseHttpError(retry, writer)
+					} else {
+						writeHttpError(writer, "Service temporarily unavailable.", http.StatusServiceUnavailable)
+					}
 				}
 				observation.finish("canceled")
 				return

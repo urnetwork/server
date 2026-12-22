@@ -18,7 +18,6 @@ package model
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/urnetwork/server"
@@ -36,12 +35,16 @@ type NetworkNameLoadSettings struct {
 	// The longest one name check waits for the names, well under the api's
 	// write timeout.
 	CheckTimeout time.Duration
+	// When a check that ended without the names is asked to try again. Another
+	// process most likely answers it then.
+	RetryAfter time.Duration
 }
 
 func DefaultNetworkNameLoadSettings() *NetworkNameLoadSettings {
 	return &NetworkNameLoadSettings{
 		StartTimeout: 60 * time.Second,
 		CheckTimeout: 10 * time.Second,
+		RetryAfter:   3 * time.Second,
 	}
 }
 
@@ -59,12 +62,33 @@ func waitForNetworkNames(ctx context.Context, timeout time.Duration) bool {
 	return networkNameSearch().WaitForInitialSync(waitCtx)
 }
 
+// The names did not come within a check's wait. It ends the request as a done
+// error does (server.IsDoneError), and the router answers it with its status,
+// its text and when to try again.
+type networkNamesNotLoadedError struct {
+	retryAfterSeconds int
+}
+
+func (self *networkNamesNotLoadedError) Error() string {
+	return "503 Network names cannot be checked right now. Please try again in a few seconds."
+}
+
+func (self *networkNamesNotLoadedError) RetryAfterSeconds() int {
+	return self.retryAfterSeconds
+}
+
+func (self *networkNamesNotLoadedError) Unwrap() error {
+	return server.DbContextDoneError
+}
+
 // Returns once this process's network name search holds every name. Raises when
-// that takes longer than CheckTimeout or the caller is gone: the api answers a
-// raised done error with 503, and the caller may try again.
+// that takes longer than CheckTimeout or the caller is gone: the caller may try
+// again, and another process may answer it then.
 func awaitNetworkNames(ctx context.Context) {
 	if !waitForNetworkNames(ctx, networkNameLoadSettings.CheckTimeout) {
-		server.Raise(fmt.Errorf("the network names are not loaded: %w", server.DbContextDoneError))
+		server.Raise(&networkNamesNotLoadedError{
+			retryAfterSeconds: int(networkNameLoadSettings.RetryAfter / time.Second),
+		})
 	}
 }
 
@@ -80,6 +104,7 @@ func Testing_FailedNetworkNameLoad(ctx context.Context) (restore func()) {
 	networkNameLoadSettings = &NetworkNameLoadSettings{
 		StartTimeout: 10 * time.Millisecond,
 		CheckTimeout: 10 * time.Millisecond,
+		RetryAfter:   DefaultNetworkNameLoadSettings().RetryAfter,
 	}
 	return func() {
 		networkNameSearch, networkNameLoadSettings = previousNetworkNameSearch, previousSettings

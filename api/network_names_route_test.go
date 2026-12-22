@@ -12,8 +12,9 @@ import (
 )
 
 // Without the database: a process whose load of the network names fails for
-// good. A name check is answered 503, to be tried again, and never that the
-// name is available; the process still serves its other routes.
+// good. A name check is answered 503 with when to try again, in its text and in
+// Retry-After, and never that the name is available; the process still serves
+// its other routes.
 func TestNameChecksAreTriedAgainWhenTheNamesNeverLoad(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -36,6 +37,10 @@ func TestNameChecksAreTriedAgainWhenTheNamesNeverLoad(t *testing.T) {
 		apiRouter.ServeHTTP(w, r)
 		if w.Code != c.status || strings.Contains(w.Body.String(), "available\":") {
 			t.Errorf("%s %s answered %d %q, want %d", c.method, c.path, w.Code, w.Body.String(), c.status)
+		}
+		unavailable := c.status == http.StatusServiceUnavailable
+		if retryAfter := w.Header().Get("Retry-After"); (retryAfter == "3") != unavailable || strings.Contains(w.Body.String(), "try again") != unavailable {
+			t.Errorf("%s %s answered %d with Retry-After %q and %q", c.method, c.path, w.Code, retryAfter, w.Body.String())
 		}
 	}
 }
