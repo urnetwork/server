@@ -2092,7 +2092,7 @@ func TestE2eUserTier5(t *testing.T) {
 func TestE2eUserTier22(t *testing.T) {
 	requireUserSdkFixture(t)
 	binary := requireUserTierStorageCli(t)
-	closing := newTierClose(t, "TIER-22", false)
+	closing := newTierCertsClose(t, "TIER-22")
 	run := readUserTierStorageQualification(t, "TIER-22")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		runUserTier22Domain(t, closing, binary, run)
@@ -2104,7 +2104,7 @@ func TestE2eUserTier22(t *testing.T) {
 // past it is held back.
 func TestE2eUserTier22Downgrade(t *testing.T) {
 	requireUserSdkFixture(t)
-	closing := newTierClose(t, "TIER-22", false)
+	closing := newTierCertsClose(t, "TIER-22")
 	run := readUserTierStorageQualification(t, "TIER-22")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		runUserTier22Downgrade(t, closing, run)

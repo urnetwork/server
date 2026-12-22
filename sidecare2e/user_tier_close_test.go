@@ -29,10 +29,23 @@ func newTierClose(t *testing.T, caseId string, stripeFixture bool) *caseClose {
 	if closing == nil {
 		return nil
 	}
-	closing.leaveOut("the case counts every charge, lot, block and invoice in the step that makes it", sidecartest.CaseCheckOnce, sidecartest.CaseCheckMoney)
-	closing.leaveOut("the case's people act on their plans and their money, which no signed log records", sidecartest.CaseCheckRecord)
-	closing.leaveOut("the case reads the app, ur and ur.io in the step that changes them", sidecartest.CaseCheckScreen)
+	closing.leaveOutTierSteps()
 	return closing
+}
+
+// As newTierClose, for a case whose certificates come from the local ACME server.
+func newTierCertsClose(t *testing.T, caseId string) *caseClose {
+	t.Helper()
+	closing := newCaseCloseFor(t, t, caseId, defaultPebbleCaseCloseSettings(caseId))
+	closing.leaveOutTierSteps()
+	return closing
+}
+
+// Leaves out the four checks a tier case makes itself, each in the step that changes what it reads.
+func (self *caseClose) leaveOutTierSteps() {
+	self.leaveOut("the case counts every charge, lot, block and invoice in the step that makes it", sidecartest.CaseCheckOnce, sidecartest.CaseCheckMoney)
+	self.leaveOut("the case's people act on their plans and their money, which no signed log records", sidecartest.CaseCheckRecord)
+	self.leaveOut("the case reads the app, ur and ur.io in the step that changes them", sidecartest.CaseCheckScreen)
 }
 
 // As newTierClose, with nothing left out: the case also tells its close what its networks hold at the end (expect). Each
