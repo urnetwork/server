@@ -224,7 +224,12 @@ func TestE2eUserImp1Featured(t *testing.T) {
 		// 4: no notice shows again, for this skill or the next, and each asks its one question
 		for index, name := range names[:2] {
 			picker := world.openPicker(ctx, t, lines)
-			picker.press(strings.Repeat("\x1b[B", index) + "\r")
+			// a key pressed before the list is drawn again is dropped, as a hand can't press one that soon
+			for _, next := range names[1 : index+1] {
+				picker.press("\x1b[B")
+				picker.terminal.expect("› " + next + " · ")
+			}
+			picker.press("\r")
 			if before := picker.terminal.expect("Import " + name + " into its own enclave? [y/N]"); strings.Contains(before, "Before importing") {
 				t.Fatalf("%s shows the disclosure again", name)
 			}
@@ -247,8 +252,8 @@ type userImportPicker struct {
 // Opens it and waits for a row of each card printed as lines.
 func (self *userImportWorld) openPicker(ctx context.Context, t testing.TB, lines []string) *userImportPicker {
 	t.Helper()
-	picker := &userImportPicker{t: t, terminal: startUserToolTerminalSized(t, self.desk.cli.command(ctx, self.desk.cli.executable, "import"),
-		&pty.Winsize{Rows: 120, Cols: 240})}
+	cli := self.desk.cli.withKeys()
+	picker := &userImportPicker{t: t, terminal: startUserToolTerminalSized(t, cli.command(ctx, cli.executable, "import"), &pty.Winsize{Rows: 120, Cols: 240})}
 	picker.terminal.expect("Featured skills")
 	for _, line := range lines {
 		words := strings.Split(line, "  ")
