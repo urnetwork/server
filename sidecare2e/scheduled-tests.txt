@@ -346,6 +346,18 @@ user stack store sidecare2e TestE2eUserStart6OtherHardware tags=sidecar_native_s
 user stack hosted sidecare2e TestE2eUserStart6QueuedEdit tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart6Removed tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStart6Removed tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserMail8
+user stack hosted sidecare2e TestE2eUserMaildns1
+user stack store sidecare2e TestE2eUserMaildns1
+user stack hosted sidecare2e TestE2eUserMaildns2
+user stack store sidecare2e TestE2eUserMaildns2
+user stack hosted sidecare2e TestE2eUserMaildns3
+user stack store sidecare2e TestE2eUserMaildns3
+user stack hosted sidecare2e TestE2eUserMaildns4
+user stack store sidecare2e TestE2eUserMaildns4
+user stack hosted sidecare2e TestE2eUserMaildns5
+user stack hosted sidecare2e TestE2eUserMaildns6
+user stack store sidecare2e TestE2eUserMaildns6
 user stack hosted sidecare2e TestE2eUserMail8 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMaildns7 tags=sidecar_testhooks
 user stack store sidecare2e TestE2eUserMaildns7 tags=sidecar_testhooks
