@@ -552,8 +552,9 @@ func TestE2eUserImp5Wake(t *testing.T) {
 		if shown := world.desk.mustRun(ctx, "import", "show", pack.Name); !strings.Contains(shown, "snapshot: "+says) {
 			t.Errorf("ur import show doesn't say why the start failed:\n%s", shown)
 		}
-		if err := world.press(t, pack.Name, "retry"); err == nil {
-			t.Fatal("Retry started the import from the same wrong snapshot")
+		// however long the start takes, the app gets its answer: the refusal, never a call that ran out of time
+		if err := world.press(t, pack.Name, "retry"); err == nil || !strings.Contains(err.Error(), sidecar.ErrProgramImportChanged.Error()) {
+			t.Fatalf("Retry from the same wrong snapshot: %v", err)
 		}
 		world.sponsor.awaitState(ctx, second.at().EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
 		if page := world.installed(t, pack.Name); page.Phase != "failed" {
