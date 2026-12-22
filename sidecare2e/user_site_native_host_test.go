@@ -476,7 +476,7 @@ func runUserSite4(t testing.TB, stock string) {
 
 	// Sam loses the laptop and takes it out on the phone. The extension shows it, and the laptop's vault is shut.
 	cursor = siteExtensionEvents(t, second, "", 0).Cursor
-	revokeUserOff(ctx, t, phone, laptop.Binding.SidecarId)
+	takeSiteDeviceOut(ctx, t, phone, laptop.Binding.SidecarId)
 	userRecoveryWait(ctx, t, "the extension to hear of the revocation", func() (bool, error) {
 		events := siteExtensionEvents(t, second, cursor, time.Second)
 		cursor = events.Cursor
@@ -523,6 +523,36 @@ func runUserSite4(t testing.TB, stock string) {
 	privacy.Capture.Forbid("the shop's password", []byte(shop.password))
 	privacy.Check(ctx, t)
 }
+
+// Sam takes a lost device out in the app, which shows what the removal does before Sam says yes.
+func takeSiteDeviceOut(ctx context.Context, t testing.TB, app *sdk.Sidecar, sidecarId sidecar.Id) {
+	t.Helper()
+	lost, err := sdk.ParseId(sidecarId.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	approvals := app.GetApprovals()
+	plans := make(chan *sdk.SidecarRevokePlan, 1)
+	approvals.PreviewRevokeDevice(lost, sdk.SidecarRevokeLost, 0, 0, siteRevokePlanCallback(func(plan *sdk.SidecarRevokePlan, err error) {
+		if err != nil {
+			plan = &sdk.SidecarRevokePlan{Code: err.Error()}
+		}
+		plans <- plan
+	}))
+	select {
+	case plan := <-plans:
+		if plan == nil || plan.Code != "" || plan.SidecarId == nil || plan.SidecarId.String() != sidecarId.String() {
+			t.Fatalf("the app plans to take out %+v", plan)
+		}
+		userVariantResult(ctx, t, "take the laptop out", func(callback sdk.SidecarResultCallback) { approvals.RevokeDevice(plan.PlanId, nil, callback) })
+	case <-ctx.Done():
+		t.Fatalf("plan the laptop's removal: %v", ctx.Err())
+	}
+}
+
+type siteRevokePlanCallback func(plan *sdk.SidecarRevokePlan, err error)
+
+func (self siteRevokePlanCallback) Result(plan *sdk.SidecarRevokePlan, err error) { self(plan, err) }
 
 // The events past after, waiting up to wait for one.
 func siteExtensionEvents(t testing.TB, profile *siteExtension, after string, wait time.Duration) *sidecar.DaemonEventsReply {
