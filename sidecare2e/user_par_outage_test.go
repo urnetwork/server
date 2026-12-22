@@ -429,6 +429,9 @@ func (self *par15Laptop) note(t testing.TB, ctx context.Context, text string) {
 // Signs in to Google as Dana does, then takes its API away.
 func (self *par15Laptop) connectGoogle(t testing.TB, ctx context.Context, outside *par15Outside) {
 	t.Helper()
+	awaitPassiveVaultT3(t, ctx, "the laptop's format-2 admission", func(context.Context) (bool, error) {
+		return self.core.EvsClient().Format2Admitted(), nil
+	})
 	connector, err := self.core.Connector()
 	if err != nil {
 		t.Fatal(err)
@@ -550,7 +553,8 @@ func par15Holds(t testing.TB, results map[string]*par15Result, want map[string]p
 func runPar15Attended(t *testing.T, stock *parDeskStock) {
 	t.Helper()
 	executable := parDeskExecutable(t)
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	// a connection and a calendar link are versionless records
+	runUserPay7Compute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		outside := newPar15Outside(t, world.clock)
 		privacy := world.T3().Net().Capture()
