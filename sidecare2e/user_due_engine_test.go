@@ -70,10 +70,16 @@ type due30Engine struct {
 }
 
 // Serves the model the bench measured weak, so the agent orders and delegates
-// its own work and the Harness only admits it.
+// its own work and the Harness only admits it. The bench found it better at
+// typed tools than at ur commands, whose agents wait names a single agent.
 func newDue30Engine(t testing.TB, later []string, waitMode string, held ...string) *due30Engine {
 	t.Helper()
-	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: due26Models()})
+	models := due26Models()
+	weak := models[1]
+	weak.HarnessSettings = &sidecar.HarnessModelSettings{MeasuredOn: due29MeasuredOn, TypedTools: sidecar.HarnessSwitchOn}
+	// Room for those tools' schemas.
+	weak.ContextWindow = 256 * 1024
+	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: models})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,8 +256,9 @@ func (self *due30Engine) answer(messages []*sidecar.InferMessage) (key, text str
 	case strings.Contains(last, "Grade the result."):
 		return "main/grade", `[{"criterion":"the login page opens","met":true,"evidence":"` + due30Done + `"}]`, nil
 	case lastCall == "":
-		return "main/plan", "", []*sidecar.InferToolCall{{Id: "plan", Name: sidecar.AgentToolWorkPlan, Arguments: self.plan(false)}}
-	case lastCall == "plan":
+		return "main/plan", "", []*sidecar.InferToolCall{{Id: "plan", Name: sidecar.AgentToolWorkPlan, Arguments: self.plan(false)},
+			call("load", "tools_load", map[string]any{"names": []string{sidecar.HarnessToolAgentWait}})}
+	case lastCall == "load":
 		for _, name := range self.later {
 			tools = append(tools, call("launch-"+name, sidecar.HarnessToolAgentLaunch, map[string]any{"name": name, "model": due30Model,
 				"instructions": due30Draft(name), "tools": []string{"read"}, "paths": []string{name + ".md"}}))
