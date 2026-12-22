@@ -139,6 +139,10 @@ func runUserTeamDomainLifecycle(t *testing.T, journey *userTeam7Journey) {
 			checkUserTeamDomainOwner(t, other)
 		}
 		if journey.ana != nil {
+			// the DNS API checks the bearers of the edge, of the certs worker and of the monitor
+			if err := world.T3().Net().Capture().ExpectCredential("dns_internal_credential", sidecartest.PrivacyClassHandler, WorldBlockDns+" request head"); err != nil {
+				t.Fatal(err)
+			}
 			defer journey.ana.open(ctx, t, team)()
 			journey.ana.add(ctx, t)
 		}
