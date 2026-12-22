@@ -1,0 +1,398 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+
+package sidecare2e
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench"
+)
+
+const (
+	site7Page    = "/cli"
+	site7Install = "/docs/cli-install"
+	// What the install box shows and copies, a command a line.
+	site7Commands = "curl -fsSL https://ur.io/app/install.sh | sh\nur setup"
+	// The pair 40.4 puts highest, and the words whoever approves a number for the page names its models by.
+	site7Pair     = userPickGemma26b + userPickMentor + userPickLuna
+	site7Names    = "Gemma 4 26B on a 48 GiB desktop with GPT-6 Luna on a ChatGPT plan as its mentor"
+	site7Baseline = "Opus 5.5 working alone in sidecar"
+	site7Measure  = ": how much finished work you get for what you spend and how long it takes, against " + site7Baseline + ", for " + site7Names + ", at prices of Dec 8. "
+)
+
+// What testdata/site7/visit.mjs says a page showed.
+type site7Link struct {
+	Href string
+	Text string
+}
+
+// One of the page's nine points, with the note that describes it.
+type site7Point struct {
+	Key, Title, Text, Figure, Basis, Note string
+}
+
+// One name in a group of "Works with", with the note that describes it.
+type site7Name struct {
+	Text, Note string
+}
+
+// One group of "Works with".
+type site7Group struct {
+	Title, Text string
+	Names       []site7Name
+}
+
+// One technical feature.
+type site7Box struct {
+	Title, Text string
+	Links       []site7Link
+}
+
+// A page as its reader has it. A guide has its title and text alone.
+type site7Read struct {
+	Status                       int
+	Path, Lang, Dir, Title, Text string
+	Points                       []site7Point
+	Works                        []site7Group
+	Boxes                        []site7Box
+	Topics                       []site7Link
+	Install                      *site7Shell
+	Honesty                      string
+}
+
+// The install box: what it shows, and what its button put on the clipboard and said.
+type site7Shell struct {
+	Text     string
+	Commands []string
+	Links    []site7Link
+	Copied   string
+	Said     string
+}
+
+// One visitor's reading of the site: the page, what each link of its boxes opened, and the page in each locale.
+type site7Visit struct {
+	Page     *site7Read
+	Followed map[string]*site7Read
+	Locales  map[string]*site7Read
+}
+
+// The visitor opens the page, copies its install box and follows its links, in a browser or with none, as the variant says.
+func visitSite7(t *testing.T, site string, variant string, address string) *site7Visit {
+	t.Helper()
+	recipe, err := filepath.Abs(filepath.Join("testdata", "site7", "visit.mjs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv := []string{recipe, variant, address}
+	if variant == "headless" {
+		argv = append(argv, filepath.Join(site, "node_modules", "playwright", "index.mjs"), site1Input(t, "SIDECAR_CHROMIUM"))
+	}
+	asked, err := json.Marshal(map[string]any{"page": site7Page, "locales": inst20Locales})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+	command := exec.CommandContext(ctx, "node", argv...)
+	command.Stdin = bytes.NewReader(asked)
+	said := &bytes.Buffer{}
+	command.Stderr = said
+	output, err := command.Output()
+	if err != nil {
+		t.Fatalf("the visitor: %v\n%s", err, said)
+	}
+	visit := &site7Visit{}
+	if err := json.Unmarshal(output, visit); err != nil {
+		t.Fatalf("the visitor said %v: %.2000s", err, output)
+	}
+	if page := visit.Page; page == nil || page.Status != http.StatusOK || page.Path != site7Page || page.Install == nil {
+		t.Fatalf("%s opened as %+v", site7Page, page)
+	}
+	return visit
+}
+
+// What the bench publishes before it has measured a pair with a mentor, and once it has measured one, on Files and data:
+// 24 runs of Opus 5.5 alone and 24 of the pair, whose worker takes as long as a desktop's own model does.
+func site7Publications(t *testing.T) (projected *harnessbench.TagPublication, measured *harnessbench.TagPublication) {
+	t.Helper()
+	runUserPickBench(t, "tags-2026-12", func(t testing.TB, ctx context.Context, bench *userPickBench) {
+		projected = bench.publication(t)
+		bench.count(t, ctx,
+			&userPickCount{task: sidecar.PickerFiles, combination: userPickBaseline, date: "2026-12-20", passes: 22, worker: userPickBenchSpent(1), takes: 4 * time.Minute},
+			&userPickCount{task: sidecar.PickerFiles, combination: site7Pair, date: "2026-12-20", passes: 18, worker: userPickBenchSpent(1),
+				mentor: sidecar.PickerClasses{Fresh: 2_000, Output: 290}, takes: 800 * time.Second})
+		measured = bench.publication(t)
+	})
+	return projected, measured
+}
+
+// The rows of a published report, and the one of the pair on Files and data.
+func site7Report(t *testing.T, publication *harnessbench.TagPublication) (*sidecar.PickerReport, *sidecar.PickerTag) {
+	t.Helper()
+	report := &sidecar.PickerReport{}
+	if err := json.Unmarshal(publication.Report, report); err != nil {
+		t.Fatal(err)
+	}
+	for index := range report.Rows {
+		if tag := &report.Rows[index].Current; tag.Task == sidecar.PickerFiles && tag.Combination == site7Pair {
+			return report, tag
+		}
+	}
+	t.Fatalf("the published report has no %s", site7Pair)
+	return nil, nil
+}
+
+// Puts a publication's number into a claim ledger with the site's own program, as a release does, and answers the ledger.
+func writeSite7Ledger(t *testing.T, site string, ledger []byte, publication *harnessbench.TagPublication) []byte {
+	t.Helper()
+	folder := t.TempDir()
+	name := filepath.Join(folder, "ledger.json")
+	for file, data := range map[string][]byte{
+		name: ledger, filepath.Join(folder, "projections.json"): publication.Projections,
+		filepath.Join(folder, "results.json"): publication.Results, filepath.Join(folder, "report.json"): publication.Report,
+	} {
+		site1Write(t, file, data)
+	}
+	output := site1Command(t, t.Context(), "node", filepath.Join(site, "claims", "scripts", "cli-claim-evidence.mjs"), folder, "--ledger", name,
+		"--approval", "SITE-7's fixture", "--name", userPickGemma26b+"=Gemma 4 26B on a 48 GiB desktop", "--name", userPickLuna+"=GPT-6 Luna on a ChatGPT plan")
+	t.Logf("%s", output)
+	return site1Read(t, name)
+}
+
+// Holds the staged site to be the one the bench's files make: it was built with this ledger (testdata/site7/stage.sh).
+func requireSite7Ledger(t *testing.T, name string, want []byte) {
+	t.Helper()
+	built := site1Read(t, filepath.Join("testdata", "site7", name))
+	if !bytes.Equal(built, want) {
+		t.Fatalf("the site was built with testdata/site7/%s, and the bench's files give another one now. Write it, and stage the site again:\n%s", name, want)
+	}
+}
+
+// A figure of value, speed or share: "36×", "10x", "72%", "4 times".
+var site7Figure = regexp.MustCompile(`\d[\d.,]*\s*(?:×|%|[xX]\b|times\b)`)
+
+// Holds the page to the one number the picker shows for tag, and to everything it says beside it.
+func checkSite7Page(t *testing.T, what string, page *site7Read, tag *sidecar.PickerTag, title string, note string) {
+	t.Helper()
+	if page.Title != "Get more from your AI" || page.Lang != "en" || page.Dir != "ltr" {
+		t.Errorf("%s: the headline is %q, in %s, %s", what, page.Title, page.Lang, page.Dir)
+	}
+	titles := []string{title, "Fewer deviations", "Zero lock-in", "Privacy tools", "Instant results", "Full audit trail", "Zero waits", "No work left behind", "Secrets stay secret"}
+	points := map[string]site7Point{}
+	shown := []string{}
+	for _, point := range page.Points {
+		shown, points[point.Key] = append(shown, point.Title), point
+		if point.Key != "value" && (point.Figure != "" || point.Basis != "" || point.Note != "" || site7Figure.MatchString(point.Title+" "+point.Text)) {
+			t.Errorf("%s: %q carries a number: %+v", what, point.Title, point)
+		}
+	}
+	if !slices.Equal(shown, titles) {
+		t.Errorf("%s: the points are %q, want %q", what, shown, titles)
+	}
+	// the number is the picker's own, with what the picker says it is made of
+	basis := "measured"
+	if tag.Projected {
+		basis = "projected"
+	}
+	number, _, _ := strings.Cut(tag.Display, "×")
+	if value := points["value"]; value.Figure != number || value.Basis != basis || value.Note != note+site7Measure+tag.Detail || value.Text != "Pair smaller models with a larger mentor." {
+		t.Errorf("%s: the mentor point is %+v, want %s %s with the note %q", what, value, number, basis, note+site7Measure+tag.Detail)
+	}
+	if !strings.Contains(tag.Detail, "the worker local and free") {
+		t.Errorf("%s: the picker does not call the pair's worker local and free: %q", what, tag.Detail)
+	}
+	for key, words := range map[string][]string{
+		"deviations": {"goal-focused harness"},
+		"lock-in":    {"private inference in verified hardware"},
+		"privacy":    {"file storage", "email", "private models"},
+	} {
+		for _, word := range words {
+			if !strings.Contains(points[key].Text, word) {
+				t.Errorf("%s: the point %q does not say %q: %q", what, points[key].Title, word, points[key].Text)
+			}
+		}
+	}
+
+	// no other number, no "up to", and no claim that sidecar was audited
+	rest := strings.Replace(strings.Replace(page.Text, points["value"].Note, "", 1), title, "", 1)
+	if found := site7Figure.FindAllString(rest, -1); len(found) != 0 {
+		t.Errorf("%s: the page has other numbers: %q", what, found)
+	}
+	if strings.Contains(strings.ToLower(page.Text), "up to") {
+		t.Errorf("%s: the page says \"up to\": %q", what, page.Text)
+	}
+	if !tag.Projected && strings.Contains(strings.ToLower(page.Text), "projected") {
+		t.Errorf("%s: the page still says projected: %q", what, page.Text)
+	}
+	if !strings.Contains(page.Honesty, "haven't been audited yet") {
+		t.Errorf("%s: the page does not say what was not audited: %q", what, page.Honesty)
+	}
+	if said := strings.ToLower(strings.Replace(page.Text, page.Honesty, "", 1)); strings.Contains(said, "audited") {
+		t.Errorf("%s: the page says audited: %q", what, said)
+	}
+
+	// what each name in "Works with" is
+	works := []site7Group{
+		{Title: "Models", Names: []site7Name{{Text: "OpenAI"}, {Text: "Grok"}, {Text: "Antigravity"}, {Text: "Claude", Note: "* API plans only"}}},
+		{Title: "Enclaves", Names: []site7Name{{Text: "AWS"}, {Text: "GCP"}}},
+		{Title: "Private decentralized infrastructure", Names: []site7Name{{Text: "Cathedral · confidential enclaves"},
+			{Text: "engy · decentralized inference Planned after provider approval. The initial offering runs without a TEE."}}},
+	}
+	if len(page.Works) != len(works) {
+		t.Fatalf("%s: Works with has the groups %+v", what, page.Works)
+	}
+	for index, want := range works {
+		if got := page.Works[index]; got.Title != want.Title || !slices.Equal(got.Names, want.Names) {
+			t.Errorf("%s: Works with has %+v, want %+v", what, got, want)
+		}
+	}
+	if !strings.Contains(page.Works[1].Text, "Confidential machines in your own cloud account.") {
+		t.Errorf("%s: the page does not say what AWS and GCP are: %q", what, page.Works[1].Text)
+	}
+}
+
+// Holds every box, topic and the install box to a link that opened its docs page.
+func checkSite7Links(t *testing.T, what string, visit *site7Visit) {
+	t.Helper()
+	opened := func(from string, link site7Link, title string) {
+		t.Helper()
+		guide := visit.Followed[link.Href]
+		if guide == nil || guide.Status != http.StatusOK || guide.Path != link.Href || guide.Title != title {
+			t.Errorf("%s: %s links %q, which opened %+v, want %q", what, from, link.Href, guide, title)
+		}
+	}
+	guides := map[string]string{
+		"Storage": "Storage and sharing", "IP": "Addresses and subnets", "Port forwarding": "Port forwarding", "TLS edge": "TLS edge", "Email": "Email",
+		"Model router": "Check available models", "Console": "Harness console", "Amplifiers": "Harness amplifiers",
+	}
+	boxes := []string{}
+	for _, box := range visit.Page.Boxes {
+		boxes = append(boxes, box.Title)
+		if len(box.Links) != 1 || box.Text == "" {
+			t.Errorf("%s: the box %q has %q and the links %+v", what, box.Title, box.Text, box.Links)
+			continue
+		}
+		opened("the box "+box.Title, box.Links[0], guides[box.Title])
+	}
+	if want := slices.Sorted(maps.Keys(guides)); !slices.Equal(slices.Sorted(slices.Values(boxes)), want) {
+		t.Errorf("%s: the boxes are %q, want %q", what, boxes, want)
+	}
+	if len(visit.Page.Topics) != 9 {
+		t.Errorf("%s: the docs list has %+v", what, visit.Page.Topics)
+	}
+	for _, topic := range visit.Page.Topics {
+		if guide := visit.Followed[topic.Href]; guide == nil || guide.Status != http.StatusOK || guide.Title == "" {
+			t.Errorf("%s: the topic %+v opened %+v", what, topic, guide)
+		}
+	}
+	box := visit.Page.Install
+	if !slices.Equal(box.Commands, []string{site7Commands}) || box.Copied != site7Commands {
+		t.Errorf("%s: the install box shows %q and copied %q", what, box.Commands, box.Copied)
+	}
+	if len(box.Links) != 1 || box.Links[0].Text != "install guide" {
+		t.Fatalf("%s: the install box links %+v", what, box.Links)
+	}
+	opened("the install box", box.Links[0], "Install the CLI")
+	if box.Links[0].Href != site7Install {
+		t.Errorf("%s: the install guide is at %q", what, box.Links[0].Href)
+	}
+}
+
+// SITE-7 (INTEGRATION.md 11): ur.io/cli says how sidecar gets more from a developer's AI, its one number the picker's own
+// for a pair with a mentor, projected until the bench has measured one, and its boxes lead to the docs. What its install
+// box copies sets a computer up.
+func TestE2eUserSite7(t *testing.T) {
+	site := site1Input(t, "UR_SITE7_SITE")
+	requireLoopbackOnly(t, "SITE-7")
+	projections, results := site7Publications(t)
+	_, projected := site7Report(t, projections)
+	report, measured := site7Report(t, results)
+	if projected.Display != "36×"+userPickProjected || measured.Display != "17×" || measured.Projected {
+		t.Fatalf("the bench publishes %q and then %q", projected.Display, measured.Display)
+	}
+	if !slices.ContainsFunc(report.Rows, func(row sidecar.PickerComparison) bool {
+		return strings.Contains(row.Current.Combination, userPickMentor) && row.Current.Projected && row.Current.Recommended && measured.Ratio < row.Current.Ratio
+	}) {
+		t.Fatal("no other pair projects more than the measured one")
+	}
+	// The two sites are what the bench's files make of the ledger the checkout ships, once its guides are published.
+	shipped := site1Read(t, filepath.Join(site, "claims", "src", "config", "cli-claim-ledger.json"))
+	released := bytes.Replace(shipped, []byte(`"guidesPublished": false`), []byte(`"guidesPublished": true`), 1)
+	if bytes.Equal(released, shipped) {
+		t.Fatalf("the shipped ledger publishes the guides before a release:\n%s", shipped)
+	}
+	before := writeSite7Ledger(t, site, released, projections)
+	requireSite7Ledger(t, "ledger-projected.json", before)
+	requireSite7Ledger(t, "ledger-measured.json", writeSite7Ledger(t, site, before, results))
+
+	runUserDoc(t, &userDocCase{Name: "SITE-7", Host: 151, Variants: []string{"node", "headless"}, Act: func(ctx context.Context, tb testing.TB, world *userOffWorld, _ *userVariantPrivacy) {
+		variant := cmp.Or(os.Getenv("SIDECAR_E2E_VARIANT"), "node")
+		copied := ""
+		for index, state := range []struct {
+			what, folder, title, note string
+			tag                       *sidecar.PickerTag
+		}{
+			{"before the bench", site, "36× value on file work, projected", "Projected, not yet measured", projected},
+			{"after the bench", filepath.Join(site, "measured"), "17× value on file work", "Measured Dec 20 on 8 private tasks, 3 rounds each, every result checked", measured},
+		} {
+			address := net.JoinHostPort(world.kit.Address, fmt.Sprint(8080+index))
+			serveInst20Site(t, state.folder, address, nil)
+			visit := visitSite7(t, site, variant, address)
+			checkSite7Page(t, state.what, visit.Page, state.tag, state.title, state.note)
+			checkSite7Links(t, state.what, visit)
+			if variant == "headless" && visit.Page.Install.Said != "Install commands copied." {
+				t.Errorf("%s: the copy button says %q", state.what, visit.Page.Install.Said)
+			}
+			copied = visit.Page.Install.Copied
+
+			// Also: a visitor of any locale gets the same page.
+			if len(visit.Locales) != len(inst20Locales) {
+				t.Errorf("%s: the page opened in %d of %d locales", state.what, len(visit.Locales), len(inst20Locales))
+			}
+			want := *visit.Page
+			want.Install = nil
+			for _, locale := range inst20Locales {
+				got := visit.Locales[locale]
+				if got == nil || got.Install == nil || !slices.Equal(got.Install.Commands, visit.Page.Install.Commands) {
+					t.Errorf("%s: in %s the page shows %+v", state.what, locale, got)
+					continue
+				}
+				got.Install = nil
+				if !reflect.DeepEqual(*got, want) {
+					t.Errorf("%s: in %s the page shows %+v, want %+v", state.what, locale, *got, want)
+				}
+			}
+		}
+		if t.Failed() {
+			return
+		}
+
+		// What the box copied, pasted into a shell on a computer with no ur, installs it, signs it in and sets it up.
+		laptop := world.layOutInst8Computer(tb, "laptop")
+		terminal := laptop.Open(ctx, tb, "sh", "-c", copied)
+		laptop.Expect(ctx, tb, terminal, inst8Intro+inst8StepOne)
+		laptop.browserSignIn(ctx, tb, terminal)
+		laptop.Expect(ctx, tb, terminal, inst8StepTwo)
+		if _, _, rest := laptop.approveChecklist(ctx, tb, terminal); !strings.Contains(rest, "claude set up, sealed ") {
+			tb.Errorf("what the box copies does not end with Claude Code set up:\n%s", rest)
+		}
+		laptop.AwaitStorage(ctx, tb, sidecar.StorageModeHosted)
+	}})
+}

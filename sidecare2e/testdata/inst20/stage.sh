@@ -6,6 +6,7 @@
 # STAGE is a new folder. MMM_CHECKOUT's working files are built, and its Nginx rules copied. SDK_CHECKOUT gives sdk/js.
 # PACKAGES is an mmm checkout whose ur.io/astro and ur.io/react hold node_modules, copied as they are: nothing is
 # downloaded, and Node may be run where only loopback answers (STAGE_NODE="sandbox-exec -f <profile> node", say).
+# STAGE_LEDGER, where it is set, is a file to build with in place of the CLI page's claim ledger.
 #
 # STAGE/site then holds dist (ur.io's pages), nginx.conf.j2, mime.types, ur-io-csp-hashes.conf and the browser driver.
 set -eu
@@ -31,6 +32,7 @@ mv src/pages "$work/pages"
 mkdir src/pages
 cp "$work/pages/[...install].astro" "$work/pages/[...app].astro" "$work/pages/404.astro" src/pages/
 cp "$recipe/build.mjs" .
+[ -z "${STAGE_LEDGER:-}" ] || cp "$STAGE_LEDGER" src/config/cli-claim-ledger.json
 export ASTRO_TELEMETRY_DISABLED=1 npm_config_offline=true TMPDIR="$work/tmp" HOME="$work/tmp"
 export PUBLIC_BUILD_ENV=main PUBLIC_SITE_URL=https://ur.io PUBLIC_WALLETCONNECT_PROJECT_ID=0000000000000000000000000000test
 export URNETWORK_ROOT="$work" URNETWORK_MMM_ROOT="$work/mmm" WARP_VERSION=2026.1.1
