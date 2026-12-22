@@ -287,6 +287,17 @@ func (self *userVariantIngress) sent(device string, byteCount int64) {
 	}
 }
 
+// Lets devices reach hosts of the table through their proxies, or no longer. A host this world runs no service for then
+// answers a TLS handshake, which is all that a check of the hosts asks of it, and no request.
+func (self *userVariantIngress) Reach(reached bool, hosts ...string) {
+	_, port, _ := net.SplitHostPort(self.address)
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	for _, host := range hosts {
+		self.authorities[net.JoinHostPort(host, port)] = reached
+	}
+}
+
 // Puts a fault on the calls it matches.
 func (self *userVariantIngress) AddFault(fault userVariantFault) *userVariantFaultRun {
 	run := &userVariantFaultRun{ingress: self, fault: fault}
@@ -397,9 +408,9 @@ func (self *userVariantIngress) proxyFor(t testing.TB, device string) string {
 	t.Helper()
 	proxy := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		self.stateLock.Lock()
-		offline := self.offline[device]
+		offline, reached := self.offline[device], self.authorities[request.Host]
 		self.stateLock.Unlock()
-		if request.Method != http.MethodConnect || !self.authorities[request.Host] {
+		if request.Method != http.MethodConnect || !reached {
 			self.keep(&userVariantCall{Device: device, Method: request.Method, Path: request.URL.Path, Status: http.StatusForbidden, Fault: "origin"})
 			http.Error(writer, errUserVariantOrigin.Error(), http.StatusForbidden)
 			return

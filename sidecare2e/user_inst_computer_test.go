@@ -10,6 +10,7 @@
 package sidecare2e
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -61,16 +62,31 @@ type userOffComputer struct {
 	Harness *computetest.FakeHome
 	Env     []string
 	Binding *sidecar.SidecarIdentityBinding
+	// The instance of ur its commands and its socket are, or empty for the default one.
+	Instance string
 	// The person's own files of their harnesses before ur was in them, by path.
 	Own map[string]string
 }
 
-// The state folder of the default instance, on a Linux computer or one laid out as a Mac.
+// The instance's name.
+func (self *userOffComputer) instance() string {
+	return cmp.Or(self.Instance, "default")
+}
+
+// A command of ur's for the instance.
+func (self *userOffComputer) urCommand(args ...string) []string {
+	if self.Instance == "" {
+		return append([]string{"ur"}, args...)
+	}
+	return append([]string{"ur", "--instance=" + self.Instance}, args...)
+}
+
+// The instance's state folder, on a Linux computer or one laid out as a Mac.
 func (self *userOffComputer) State() string {
 	if self.Exists("/Users") {
-		return self.Home() + "/Library/Application Support/ur/default"
+		return self.Home() + "/Library/Application Support/ur/" + self.instance()
 	}
-	return self.Home() + "/.local/state/ur/default"
+	return self.Home() + "/.local/state/ur/" + self.instance()
 }
 
 // A computer with the harnesses' own files in the home and ur installed from the promoted release.
@@ -203,7 +219,7 @@ func (self *userOffComputer) dial(ctx context.Context) (*sidecar.DaemonClient, e
 	if self.Exists("/Users") {
 		folder = "/tmp/ur"
 	}
-	return sidecar.DialDaemon(ctx, self.Host(folder+"/default.sock"), &sidecar.DaemonHello{
+	return sidecar.DialDaemon(ctx, self.Host(folder+"/"+self.instance()+".sock"), &sidecar.DaemonHello{
 		UrLocal: 1, Version: computetest.FakeReleaseBinaryVersion(self.World.release.Version), Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()), Cwd: self.Home(),
 	})
 }
@@ -260,7 +276,7 @@ var userOffLoginPrompt = regexp.MustCompile(`open:\n\n  (\S+)\n\nand enter the c
 // with the person's yes in their browser.
 func (self *userOffComputer) SignIn(ctx context.Context, t testing.TB) {
 	t.Helper()
-	self.Do(ctx, t, 0, "ur", "install-daemon")
+	self.Do(ctx, t, 0, self.urCommand("install-daemon")...)
 	if err := s5Wait(ctx, func() error {
 		client, err := self.dial(ctx)
 		if err == nil {
@@ -270,8 +286,20 @@ func (self *userOffComputer) SignIn(ctx context.Context, t testing.TB) {
 	}); err != nil {
 		t.Fatalf("the %s's daemon did not start from its unit: %v", self.Name, err)
 	}
-	self.At(ctx, t, 0, []string{"ur", "unlock"}, userOffAnswer{"pass: ", self.World.Settings.Pass})
-	terminal := self.Open(ctx, t, "ur", "login", "--device")
+	self.Unlock(ctx, t)
+	self.login(ctx, t, self.Open(ctx, t, self.urCommand("login", "--device")...))
+	self.Binding = awaitUserStartSelectionBinding(ctx, t, self.networks, self.World.Network.NetworkId, self.Name)
+}
+
+// Opens the instance's keychain with the person's pass.
+func (self *userOffComputer) Unlock(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.At(ctx, t, 0, self.urCommand("unlock"), userOffAnswer{"pass: ", self.World.Settings.Pass})
+}
+
+// Finishes a sign-in that shows its page and codes at terminal, with the person's yes in their browser. Answers the screen.
+func (self *userOffComputer) login(ctx context.Context, t testing.TB, terminal *computer.Terminal) string {
+	t.Helper()
 	self.Expect(ctx, t, terminal, "Approve only if the page shows this code:\r\n\r\n")
 	self.Expect(ctx, t, terminal, "\r\n")
 	prompt := userOffLoginPrompt.FindStringSubmatch(terminal.Screen())
@@ -279,6 +307,12 @@ func (self *userOffComputer) SignIn(ctx context.Context, t testing.TB) {
 		t.Fatalf("the %s's login shows no page and codes: %q", self.Name, terminal.Screen())
 	}
 	self.World.ConsentLogin(ctx, t, self.Name, prompt[2], prompt[3])
+	return self.finishLogin(ctx, t, terminal)
+}
+
+// What a sign-in that has its consent still asks, up to its end. Answers the screen.
+func (self *userOffComputer) finishLogin(ctx context.Context, t testing.TB, terminal *computer.Terminal) string {
+	t.Helper()
 	// Where they apply ur ends with an offer or two, and the person presses the return key at each. Any other question
 	// hangs up, and the login fails with its screen.
 	go func() {
@@ -291,8 +325,7 @@ func (self *userOffComputer) SignIn(ctx context.Context, t testing.TB) {
 			}
 		}
 	}()
-	self.Finish(ctx, t, terminal, 0)
-	self.Binding = awaitUserStartSelectionBinding(ctx, t, self.networks, self.World.Network.NetworkId, self.Name)
+	return self.Finish(ctx, t, terminal, 0)
 }
 
 // Every program the computer started since from, as the commands a person would type.
