@@ -200,7 +200,7 @@ func (self *World) startMailSender(ctx context.Context, device *sidecart3.T3Devi
 	}
 	clock := sidecar.RealClock{}
 	log := &worldTeeLogger{world: self, names: []string{device.Name, worldMailSenderLogName(device)}, level: settings.LogLevel}
-	var doh sidecar.SmtpDohForwarder = self.dnssec
+	var doh sidecar.SmtpDohForwarder = self.dnssec.As(device.Name)
 	var stsTransport http.RoundTripper = worldNoMtaStsTransport{}
 	var anchors *sidecar.SmtpDnssecAnchors
 	if mx := self.settings.SmtpFixtureMx; mx != nil {
@@ -244,7 +244,7 @@ func (self *World) startMailSender(ctx context.Context, device *sidecart3.T3Devi
 		return nil, fmt.Errorf("%s's p/: %w", device.Name, err)
 	}
 	sender.Dkim = sidecar.NewSmtpDkimKeys(secrets, &worldDkimPublisher{world: self, device: device}, senderSettings, clock, log)
-	sender.Dkim.SetDomainAnswers(&sidecar.SmtpDkimDomainAnswers{Doh: self.dnssec, Root: strings.TrimSuffix(zone.Root, ".")})
+	sender.Dkim.SetDomainAnswers(&sidecar.SmtpDkimDomainAnswers{Doh: self.dnssec.As(device.Name), Root: strings.TrimSuffix(zone.Root, ".")})
 	memberKey := func(sidecarId sidecar.Id) []byte {
 		return worldConsentedMemberKey(device, sidecarId)
 	}

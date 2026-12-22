@@ -25,6 +25,7 @@ import (
 
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -530,12 +531,19 @@ func (self *userReviewRepository) reviewed(t testing.TB, request *sidecar.InferR
 // what the services hold.
 func (self *userReviewRepository) sealed(t testing.TB) {
 	t.Helper()
+	capture := self.world.T3().Net().Capture()
+	// the edges' own daily keys, each in the one Redis key its design gives it (mx-1, tls-2)
+	for _, kept := range [][2]string{{"K_mxc_day", "redis {vhk}mx:"}, {"tls_visitor_fleet_daily", "redis {vhk}tls:"}} {
+		if err := capture.ExpectCredential(kept[0], sidecartest.PrivacyClassRedis, kept[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
 	stores, err := sidecart3.CaptureStores(self.world.T3().Net(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, finding := range self.world.T3().Net().Capture().Scan() {
-		t.Errorf("%s was readable in %s as %s", finding.Needle, finding.Class, finding.Form)
+	for _, finding := range capture.Scan() {
+		t.Errorf("%s was readable in %s as %s: %s", finding.Needle, finding.Class, finding.Form, finding.Source)
 	}
 	objects, keys, rows := stores.Counts()
 	if objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {

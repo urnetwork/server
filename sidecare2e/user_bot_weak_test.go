@@ -86,7 +86,13 @@ func TestE2eUserBot7(t *testing.T) {
 	closing := newCaseClose(t, "BOT-7", nil)
 	closing.leaveOut("the case compares the run's meter, the seller's own usage, Dana's balance and ur compute spend to the nano-USD (checkUserBot7Money)", sidecartest.CaseCheckMoney)
 	closing.leaveOut("the case reads the run's signed session on the phone, call by call and edit by edit (checkUserBot7Record)", sidecartest.CaseCheckRecord)
-	runUserBot7(t, closing, os.Getenv("SIDECAR_E2E_VARIANT") == policyVariant, func(ctx context.Context, t testing.TB, dana *userBot7Dana) {
+	args := &userBot7Args{name: "dana-long-job", closing: closing}
+	if os.Getenv("SIDECAR_E2E_VARIANT") == policyVariant {
+		args.tee = userBot7TeeSettings(func(row *sidecar.ComputePolicyModel) {
+			row.HarnessStrength, row.Measured, row.MeasuredOn = sidecar.HarnessStrengthWeak, true, userBot7Day
+		})
+	}
+	runUserBot7(t, args, func(ctx context.Context, t testing.TB, dana *userBot7Dana) {
 		runUserBot7Job(ctx, t, dana, schedule)
 		closing.finish(ctx, t)
 		schedule.finish(t)
@@ -154,7 +160,10 @@ func runUserBot7Job(ctx context.Context, t testing.TB, dana *userBot7Dana, sched
 	}
 
 	// 1. The catalog, in the app and in the terminal, says the model is measured weak.
-	checkUserBot7Catalog(ctx, t, dana)
+	checkUserBot7Catalog(ctx, t, dana, map[string]*userBot7Listed{
+		dana.model:                         {strength: sidecar.HarnessStrengthWeak, measuredOn: userBot7Day},
+		userParDeskModelName(userBot7Docs): {strength: sidecar.HarnessStrengthStrong},
+	})
 	spec := map[string]any{"name": userBot7Agent, "model": dana.model}
 	budget := uint64(0)
 	if dana.paid() {
@@ -496,8 +505,28 @@ func scriptUserBot7Rest(t testing.TB, dana *userBot7Dana, script *userBot7Script
 	return sidecar.HarnessStopEnded
 }
 
-// The app's catalog and `ur models` both show the model as measured weak on its day, and the child's as strong.
-func checkUserBot7Catalog(ctx context.Context, t testing.TB, dana *userBot7Dana) {
+// What the catalog must say of a model.
+type userBot7Listed struct {
+	strength sidecar.HarnessStrength
+	// the day the bench measured it, empty for one it has not
+	measuredOn string
+	frontier   bool
+}
+
+// How ur models words it.
+func (self *userBot7Listed) line() string {
+	source := "not yet measured"
+	switch {
+	case self.measuredOn != "":
+		source = "measured " + self.measuredOn
+	case self.frontier:
+		source = "frontier-class, not yet measured"
+	}
+	return fmt.Sprintf("harness: %s (%s)", self.strength, source)
+}
+
+// The app's catalog and ur models both show each model as signed, with its strength and where that comes from.
+func checkUserBot7Catalog(ctx context.Context, t testing.TB, dana *userBot7Dana, models map[string]*userBot7Listed) {
 	t.Helper()
 	raw, err := dana.desk.app.Models().Catalog()
 	if err != nil {
@@ -507,28 +536,21 @@ func checkUserBot7Catalog(ctx context.Context, t testing.TB, dana *userBot7Dana)
 	if err := json.Unmarshal([]byte(raw), listing); err != nil {
 		t.Fatal(err)
 	}
-	docs := userParDeskModelName(userBot7Docs)
-	strengths := map[string]sidecar.HarnessStrength{}
-	for _, entry := range listing.Entries {
-		if entry.Name != dana.model && entry.Name != docs {
-			continue
+	for model, want := range models {
+		index := slices.IndexFunc(listing.Entries, func(entry *sidecar.InferModelsEntry) bool { return entry.Name == model })
+		if index == -1 {
+			t.Fatalf("the app's catalog does not list %s: %s", model, raw)
 		}
-		strengths[entry.Name] = entry.HarnessStrength
-		if weak := entry.Name == dana.model; !entry.Signed || !entry.Tools || entry.Measured != weak || weak && entry.MeasuredOn != userBot7Day {
-			t.Fatalf("the app's catalog shows %+v", entry)
+		if entry := listing.Entries[index]; !entry.Signed || !entry.Tools || entry.HarnessStrength != want.strength ||
+			entry.Measured != (want.measuredOn != "") || entry.MeasuredOn != want.measuredOn || entry.Frontier != want.frontier {
+			t.Fatalf("the app's catalog shows %+v, want %+v", entry, want)
 		}
-	}
-	if strengths[dana.model] != sidecar.HarnessStrengthWeak || strengths[docs] != sidecar.HarnessStrengthStrong {
-		t.Fatalf("the app's catalog shows the strengths %v", strengths)
-	}
-	printed := dana.desk.mustRun(ctx, "models")
-	for model, want := range map[string]string{dana.model: "harness: weak (measured " + userBot7Day + ")", docs: "harness: strong (not yet measured)"} {
-		_, entry, found := strings.Cut(printed, model)
-		if lines := strings.SplitN(entry, "\n", 3); !found || len(lines) < 2 || strings.TrimSpace(lines[1]) != want {
-			t.Fatalf("ur models shows %s without %q:\n%s", model, want, printed)
+		printed := dana.desk.mustRun(ctx, "models", "show", model)
+		if !strings.Contains(printed, model) || !slices.ContainsFunc(strings.Split(printed, "\n"), func(line string) bool { return strings.TrimSpace(line) == want.line() }) {
+			t.Fatalf("ur models show %s prints no line %q:\n%s", model, want.line(), printed)
 		}
+		dana.closing.Screens().Showed("laptop", "ur models show "+model, printed)
 	}
-	dana.closing.Screens().Showed("laptop", "ur models", printed)
 }
 
 // The parked call of callId among what the app showed.
@@ -749,32 +771,54 @@ func checkUserBot7Backstops(ctx context.Context, t testing.TB, dana *userBot7Dan
 	t.Helper()
 	reader, _ := dana.open(t, map[string]any{"name": "dana-ledgers", "model": dana.model})
 	script := dana.script(t, dana.model, "dana-ledgers")
-	ledger := func(name string) string {
-		return "Read my " + name + " ledger. " + strings.Repeat("A synthetic visitor signed the "+name+" page of the ledger. ", 1800)
-	}
-	first, second := ledger("first"), ledger("second")
-	script.then(&userBot7Step{reads: []string{"Read my first ledger."}, text: "I read the first ledger."},
-		&userBot7Step{reads: []string{"Read my second ledger."}, check: func(request *sidecar.InferRequest) error {
-			if userBot7Holds(request, "signed the first page") || !userBot7Holds(request, userBot7Compacted) {
-				return errors.New("the first ledger was not summarized")
+	// A summary keeps Dana's own words whole, so only a message as large as the threshold itself gives way to its first
+	// lines.
+	const line, question = "A synthetic visitor signed a page of the workshop's ledger. ", "Copy the ledger's names."
+	threshold := 4 * (userBot7Window - 16*1024)
+	ledger := "Read my ledger. " + strings.Repeat(line, threshold/len(line)+1)
+	script.then(&userBot7Step{reads: []string{"Read my ledger."}, text: "I read the ledger."})
+	dana.prompt(ctx, t, reader, ledger, sidecar.HarnessStopEnded)
+	// The summary is prepared beside the next turns and takes the ledger's place between two of them, and the agent
+	// works on until it has.
+	const turnLimit = 100
+	held, gone := 0, false
+	script.tail = func(index int) *userBot7Step {
+		step := &userBot7Step{}
+		if 1 < index {
+			step.after = fmt.Sprintf("name-%d", index-1)
+		}
+		if gone || turnLimit < index {
+			step.text = "The names are copied."
+			return step
+		}
+		step.calls = []*computetest.ScriptedToolCall{userBot7Call(t, fmt.Sprintf("name-%d", index), "write", map[string]any{"path": fmt.Sprintf("name-%d.md", index), "content": "A visitor.\n"})}
+		step.check = func(request *sidecar.InferRequest) error {
+			if userBot7Holds(request, ledger) {
+				held += 1
+				return nil
+			}
+			gone = true
+			if userBot7Holds(request, strings.Repeat(line, 50)) || !userBot7Holds(request, userBot7Compacted) {
+				return errors.New("the ledger left without its summary")
 			}
 			return nil
-		}, text: "I read the second ledger."})
-	dana.prompt(ctx, t, reader, first, sidecar.HarnessStopEnded)
-	compactions := 0
-	for _, event := range dana.prompt(ctx, t, reader, second, sidecar.HarnessStopEnded) {
+		}
+		return step
+	}
+	before, compactions := dana.summaries(), 0
+	for _, event := range dana.prompt(ctx, t, reader, question, sidecar.HarnessStopEnded) {
 		var reason string
-		if event.Type == sidecar.HarnessEventCompactionEnd && event.Decode("reason", &reason) && reason == sidecar.HarnessCompactionThreshold {
+		if event.Type == sidecar.HarnessEventCompactionEnd && event.Decode("reason", &reason) && reason == sidecar.HarnessCompactionThreshold && event.Field("result") != nil {
 			compactions += 1
 		}
 	}
-	script.requireDone()
-	if compactions != 1 || dana.summaryCount != 1 {
-		t.Fatalf("the app showed %d compactions and the model made %d summaries", compactions, dana.summaryCount)
+	if made := dana.summaries() - before; !gone || held == 0 || compactions != 1 || made != 1 {
+		t.Fatalf("the ledger was in %d requests and then gone %t, the app showed %d compactions and the model made %d summaries", held, gone, compactions, made)
 	}
 
-	looping, _ := dana.open(t, map[string]any{"name": "dana-loop", "model": dana.model})
-	loop := dana.script(t, dana.model, "dana-loop")
+	looping, _ := dana.open(t, map[string]any{"name": "dana-loop", "model": userParDeskModelName(userBot7Loop)})
+	loop := dana.script(t, userParDeskModelName(userBot7Loop), "dana-loop")
+	loop.window = userBot7LoopWindow
 	loop.tail = func(index int) *userBot7Step {
 		step := &userBot7Step{calls: []*computetest.ScriptedToolCall{userBot7Call(t, fmt.Sprintf("n%d", index), "write", map[string]any{"path": fmt.Sprintf("n%d", index), "content": "."})}}
 		if 0 < index {

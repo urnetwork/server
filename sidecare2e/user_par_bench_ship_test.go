@@ -272,6 +272,10 @@ func (self *par16Dana) asks(t testing.TB, ctx context.Context, style string, wai
 	t.Helper()
 	agent, workspace, model := self.notesAgent(t, "dana-"+style+"-asks", style)
 	script := &par16Script{t: t, model: model}
+	script.files = []string{"schedule.md"}
+	for _, note := range par16Notes {
+		script.files = append(script.files, note+".md")
+	}
 	schedule := script.write("schedule", "schedule.md", "Thursday evening.\n")
 	script.starts(par16Style(style), "Prepare the practice schedule.", script.ask())
 	if waits {

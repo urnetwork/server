@@ -1499,19 +1499,19 @@ func (self *enclaveSponsor) status(ctx context.Context, target sidecar.EnclaveLi
 	}, nil
 }
 
-// Revokes the incarnation's sidecar as this device's own act.
+// Revokes the incarnation's sidecar as its sponsor's act. An agents' enclave is admitted by its tag, so it is no device
+// of the member's own (REVOKE_NOT_OWN): the sponsor signs the revocation as for any agent (§11.4).
 func (self *enclaveSponsor) revoke(ctx context.Context, target sidecar.EnclaveLifecycleTarget, effectKey []byte) error {
-	core := self.device.Sidecar()
-	plan, err := core.PreviewDeviceRevoke(ctx, target.SidecarId, "lost", time.Time{}, 0)
+	_, pins, err := self.device.Sidecar().SignAgentAct(ctx, target.SidecarId, sidecar.AgentActRevoke, false, 0, sidecar.SidecarActConfirmed, nil)
 	if err != nil {
 		return err
 	}
-	result, err := core.RevokeDevicePlan(ctx, plan.PlanId, nil, sidecar.SidecarActConfirmed, nil)
-	if err != nil {
-		return err
+	for _, pin := range pins {
+		if _, err := self.device.Follower().Client().WaitFor(ctx, pin.GetVersion()); err != nil {
+			return err
+		}
 	}
-	_, err = self.device.Follower().Client().WaitFor(ctx, result.Entry.GetVersion())
-	return err
+	return nil
 }
 
 // No agent ran on the enclave, so its cards are the settings entry alone.

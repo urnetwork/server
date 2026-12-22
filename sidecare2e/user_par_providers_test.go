@@ -318,8 +318,16 @@ func (self *parSellers) checkCalls(t testing.TB, label string, before parSellerC
 			t.Fatalf("%s: %s refused a request the case never scripted: %+v", label, seller.Host(), refusals[0])
 		}
 	}
-	if authorized := int(self.compute.authorizeCount.Load()); authorized != now.engy+now.saygm {
-		t.Fatalf("%s: the broker authorized %d calls and the sellers took %d", label, authorized, now.engy+now.saygm)
+	refused := self.compute.refusedAuthorizations()
+	if authorized := int(self.compute.authorizeCount.Load()) - len(refused); authorized != now.engy+now.saygm {
+		t.Fatalf("%s: the broker authorized %d calls and the sellers took %d; it refused %q", label, authorized, now.engy+now.saygm, refused)
+	}
+	for _, answer := range refused {
+		// the clock the case moves is the laptop's alone, so the next call's nonce can be ahead of the broker's clock: the
+		// laptop then asks once more with the time the refusal carries, and nothing was authorized
+		if !strings.Contains(answer, `"reason":"nonce"`) {
+			t.Fatalf("%s: the broker refused an authorization: %s", label, answer)
+		}
 	}
 	for _, call := range slices.Concat(self.engy.Calls(), self.saygm.Calls()) {
 		if call.DeclaredModel != directFixtureModelPart {

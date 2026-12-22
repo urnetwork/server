@@ -11,6 +11,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // A nil setup adds nothing.
@@ -71,6 +72,12 @@ func checkUserReviewPrivate(t testing.TB, world *World, values map[string]string
 	capture := world.T3().Net().Capture()
 	for name, value := range values {
 		capture.Forbid(name, []byte(value))
+	}
+	// the keys a service keeps for itself, each in the one Redis key its design gives it, as in the shared close
+	for kind, row := range map[string]string{"socket_ticket_lease_key": "redis {sg_", "K_mxc_day": "redis {vhk}mx:", "tls_visitor_fleet_daily": "redis {vhk}tls:"} {
+		if err := capture.ExpectCredential(kind, sidecartest.PrivacyClassRedis, row); err != nil {
+			t.Fatal(err)
+		}
 	}
 	stores, err := sidecart3.CaptureStores(world.T3().Net(), nil)
 	if err != nil {

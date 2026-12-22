@@ -186,7 +186,7 @@ func (self *userImportMeter) requireBills(ctx context.Context, t testing.TB, bil
 				}
 				if shown++; line.Kind != sidecar.ComputeChargeKindEnclaveRun || row.Name == nil || row.Name.Text != bill.name || row.Row.Total == nil ||
 					row.Row.Total.AmountNanoUsd != amount || row.Row.Total.Count != bill.seconds {
-					t.Fatalf("the app's %s line of %s is %+v, want %d in %d charges", line.Kind, bill.name, row.Row.Total, amount, bill.seconds)
+					t.Fatalf("the app's %s line of %s is %+v named %+v, want %d in %d charges", line.Kind, bill.name, row.Row.Total, row.Name, amount, bill.seconds)
 				}
 			}
 		}

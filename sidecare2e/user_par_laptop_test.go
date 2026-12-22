@@ -9,6 +9,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -57,6 +58,7 @@ func defaultUserParDeskSettings() *userParDeskSettings {
 // One scheduled run of a PAR case: its seed, which also picks the case's free choices, and its one added outage.
 type userParStock struct {
 	name      string
+	variant   string
 	seed      uint64
 	scheduled bool
 	chaos     bool
@@ -67,7 +69,13 @@ type userParStock struct {
 // Reads the schedule's leg, variant, seed and mode. A run outside the schedule takes seed 0 and adds no outage.
 func readUserParStock(t testing.TB, name string) *userParStock {
 	t.Helper()
-	stock := &userParStock{name: name}
+	return readUserParStockOn(t, name, "default")
+}
+
+// The same for a case of another variant.
+func readUserParStockOn(t testing.TB, name, variant string) *userParStock {
+	t.Helper()
+	stock := &userParStock{name: name, variant: variant}
 	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
 	chaos, chaosSet := os.LookupEnv("SIDECAR_E2E_CHAOS")
 	if !legSet && !chaosSet {
@@ -75,9 +83,9 @@ func readUserParStock(t testing.TB, name string) *userParStock {
 	}
 	seedText := os.Getenv(worldBurstSeedEnv)
 	seed, err := strconv.ParseUint(seedText, 10, 64)
-	if leg != "stack" || os.Getenv("SIDECAR_E2E_VARIANT") != "default" || (chaos != "0" && chaos != "1") ||
+	if leg != "stack" || os.Getenv("SIDECAR_E2E_VARIANT") != variant || (chaos != "0" && chaos != "1") ||
 		err != nil || strconv.FormatUint(seed, 10) != seedText {
-		t.Fatalf("the %s schedule requires the default stack variant, a canonical decimal seed and an explicit chaos mode", name)
+		t.Fatalf("the %s schedule requires the %s stack variant, a canonical decimal seed and an explicit chaos mode", name, variant)
 	}
 	stock.seed, stock.scheduled, stock.chaos = seed, true, chaos == "1"
 	return stock
@@ -101,8 +109,8 @@ func (self *userParStock) report(t testing.TB) {
 	if !self.completed || self.cuts != wantCuts {
 		t.Fatalf("%s completed=%t with %d store outages, want %d", self.name, self.completed, self.cuts, wantCuts)
 	}
-	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":"default","seed":%q,"chaos":%t,"faults":%d}`,
-		self.name, strconv.FormatUint(self.seed, 10), self.chaos, self.cuts)
+	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":%q,"seed":%q,"chaos":%t,"faults":%d}`,
+		self.name, self.variant, strconv.FormatUint(self.seed, 10), self.chaos, self.cuts)
 }
 
 // What one case needs of its desk.
@@ -122,6 +130,8 @@ type userParDeskArgs struct {
 	Calendar bool
 	// Whether the world runs the broker, for a case that spends or raises a budget.
 	Compute bool
+	// The variant the case's header names; empty for default.
+	Variant string
 }
 
 // One computer of the person's: its Sidecar and daemon, and the app and the CLI over that daemon.
@@ -188,7 +198,7 @@ func withUserParDesk(t *testing.T, name string, args *userParDeskArgs, run func(
 		t.Skip("requires stock git")
 	}
 	executable := userParExecutable(t)
-	stock := readUserParStock(t, name)
+	stock := readUserParStockOn(t, name, cmp.Or(args.Variant, "default"))
 	t.Cleanup(func() { stock.report(t) })
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: args.Models})
@@ -311,14 +321,17 @@ func (self *userParDesk) enrollOwn(ctx context.Context, t testing.TB, args *user
 	}
 }
 
+// Has a device's claims on its runs outlast the case. A run whose claim is not renewed in time ends at once (QD-2094), and
+// neither a day's jump of the calendar nor an outage, for which the hosted store drains most of a minute, leaves time to.
+func (self *userParDeskSettings) holdSessions(settings *sidecar.SidecarSettings) {
+	settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = self.SessionClaim, self.SessionClaim
+	settings.Harness.SessionClaimRenewAfter = self.SessionClaim / 2
+}
+
 // The settings of the person's device of that name. The devices enroll side by side, and the laptop's name is the first.
 func (self *userParDesk) policy(args *userParDeskArgs, settings *sidecar.SidecarSettings, name string) {
 	settings.UserRoot = userStoreLabelRoot
-	// A run whose claim is not renewed in time ends at once (QD-2094), and neither a day's jump of the calendar nor a store
-	// that drains for most of a minute before it stops leaves time to renew one.
-	claim := self.settings.SessionClaim
-	settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = claim, claim
-	settings.Harness.SessionClaimRenewAfter = claim / 2
+	self.settings.holdSessions(settings)
 	if self.calendar != nil && strings.HasSuffix(name, "-0") {
 		// the Harness's own: the servers hold the device's signed writes and tokens to the real one
 		settings.Harness.SetClockForTest(self.calendar)
@@ -546,13 +559,31 @@ type userParAgent struct {
 // Opens an agent from the app over the machine's daemon, with the app's listener on its run.
 func (self *userParMachine) open(ctx context.Context, t testing.TB, name, model string) *userParAgent {
 	t.Helper()
-	agent := &userParAgent{machine: self, model: model}
+	return self.openSpec(ctx, t, &sidecar.HarnessAgentSpec{Name: name, Model: model})
+}
+
+// The same with the task, or the run's budget, that spec names.
+func (self *userParMachine) openSpec(ctx context.Context, t testing.TB, spec *sidecar.HarnessAgentSpec) *userParAgent {
+	t.Helper()
+	name := spec.Name
+	agent := &userParAgent{machine: self, model: spec.Model}
 	if self.container == nil {
 		agent.parent = t.TempDir()
 		self.harness.SetHost(userBotFileWorkspace(agent.parent))
 	}
 	if self.container == nil {
-		id, err := self.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q}`, name, model))
+		request := map[string]any{"name": name, "model": spec.Model}
+		if spec.Task != "" {
+			request["task"] = spec.Task
+		}
+		if spec.Budget != nil {
+			request["budget"] = map[string]any{"run": float64(spec.Budget.RunNanoUsd) / 1e9}
+		}
+		encoded, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := self.view.NewAgent(string(encoded))
 		if err != nil {
 			t.Fatalf("open %s from the app: %v", name, err)
 		}
@@ -561,7 +592,9 @@ func (self *userParMachine) open(ctx context.Context, t testing.TB, name, model 
 	} else {
 		// an enclave's agents are its own Harness's to start, in the profile no app's request names, and the app then opens
 		// the one that runs by its name
-		opened, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: name, Model: model, Profile: sidecar.HarnessProfileEnclave})
+		enclave := *spec
+		enclave.Profile = sidecar.HarnessProfileEnclave
+		opened, err := self.harness.NewAgent(ctx, &enclave)
 		if err != nil {
 			t.Fatalf("start %s in the enclave: %v", name, err)
 		}
