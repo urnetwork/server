@@ -35,6 +35,7 @@ const (
 
 func runUserFind1(t *testing.T, run *userVariantRun) {
 	t.Helper()
+	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultUserFindSettings()
 		settings.Mail = true

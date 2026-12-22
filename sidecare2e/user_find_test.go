@@ -106,6 +106,11 @@ func TestE2eUserFind1Corpus(t *testing.T) {
 	})
 }
 
+// FIND-3: an agent searches a repository of 5,000 files with rg and with grep, and gets what each program prints.
+func TestE2eUserFind3(t *testing.T) {
+	runUserFind3(t, newUserVariantRun(t, "FIND-3", "default"))
+}
+
 // FIND-4: agents change files on Dana's laptop, and the next search on each of her devices shows every change and
 // nothing a change took away, on a hosted store and on her own NAS.
 func TestE2eUserFind4(t *testing.T) {

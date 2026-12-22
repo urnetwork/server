@@ -83,6 +83,7 @@ type userFindWorld struct {
 	privacy *userVariantPrivacy
 	opened  *userFindOpened
 	git     string
+	vaultId sidecar.Id
 	// the agent in the laptop's app, which holds the text of what it pushes
 	desk *userFindAgent
 	// the agent in the phone's app
@@ -121,6 +122,8 @@ func userFindTools() []string {
 }
 
 type userFindSettings struct {
+	// The stack variant of the devices, the run's own where empty.
+	Variant string
 	// How long the whole case may take once its devices are open.
 	Timeout time.Duration
 	// Dana's network has mail, and she has an address.
@@ -134,7 +137,6 @@ func DefaultUserFindSettings() *userFindSettings {
 // Opens the variant's world with an agent on the laptop and one on the phone.
 func newUserFindWorld(t testing.TB, run *userVariantRun, settings *userFindSettings) (context.Context, *userFindWorld) {
 	t.Helper()
-	requireUserSdkFixture(t)
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("requires stock git")
@@ -144,7 +146,11 @@ func newUserFindWorld(t testing.TB, run *userVariantRun, settings *userFindSetti
 	}
 	self := &userFindWorld{run: run, privacy: newUserVariantPrivacy(t), opened: watchUserFindOpened(t), git: git}
 	sidecar.UseInferReleaseManifestForTest(t, newUserBotFileModel(t, nil).Manifest())
-	variant := DefaultUserVariantSettings(run.Variant)
+	name := settings.Variant
+	if name == "" {
+		name = run.Variant
+	}
+	variant := DefaultUserVariantSettings(name)
 	if settings.Mail {
 		variant.PhoneComponents = append(variant.PhoneComponents, sdk.SidecarComponentMail)
 		self.userVariantWorld = newUserVariantMailWorld(t, variant)
@@ -167,6 +173,7 @@ func newUserFindWorld(t testing.TB, run *userVariantRun, settings *userFindSetti
 	if err != nil {
 		t.Fatalf("make Dana's vault: %v", err)
 	}
+	self.vaultId = vault.RepoId()
 	for _, app := range []*sdk.Sidecar{deskPhone.app, self.Phone.app} {
 		self.awaitKey(ctx, t, app.Core(), vault.RepoId())
 		// Dana has the app open, on Wi-Fi and power
@@ -405,6 +412,8 @@ func writeUserFindFile(t testing.TB, dir string, path string, content string) {
 func userFindRipgrep(ctx context.Context, t testing.TB, dir string, url string, args ...string) string {
 	t.Helper()
 	command := exec.CommandContext(ctx, "rg", slices.Concat([]string{"--no-config", "--sort", "path"}, args, []string{dir})...)
+	// a glob with a slash counts from the work tree's root
+	command.Dir = dir
 	var output, errorOutput bytes.Buffer
 	command.Stdout, command.Stderr = &output, &errorOutput
 	err := command.Run()
@@ -486,12 +495,18 @@ func (self *userFindRepo) searched(t testing.TB, call *userToolCall) *userFindSe
 }
 
 // Waits until the agent's device holds the repo's index through every push it knows of, by the status its app shows.
-// An rg there first tells the device of the head.
 func (self *userFindRepo) awaitIndexed(ctx context.Context, t testing.TB, agent *userFindAgent) {
 	t.Helper()
-	agent.ask(ctx, t, userFindRg("--files", self.url))
+	self.awaitWord(ctx, t, agent, userFindGuideWord)
+}
+
+// Waits until the device's index covers the head and finds word, which files of the repo hold. An rg there first tells
+// the device of the head.
+func (self *userFindRepo) awaitWord(ctx context.Context, t testing.TB, agent *userFindAgent, word string) {
+	t.Helper()
+	agent.ask(ctx, t, userFindRg("--files", "-g", "README*", self.url))
 	if err := s5Wait(ctx, func() error {
-		paths, uncovered, err := self.appSearch(ctx, agent, userFindGuideWord)
+		paths, uncovered, err := self.appSearch(ctx, agent, word)
 		if err != nil {
 			return err
 		}
