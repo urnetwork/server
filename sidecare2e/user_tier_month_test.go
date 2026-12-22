@@ -232,8 +232,6 @@ func TestE2eUserTier9(t *testing.T) {
 
 		// Her agents spend the rest, the last of it in a real model call.
 		direct := home.direct
-		direct.ledger.allowNetwork(home.networkId)
-		home.caller = direct.attachDirectCaller(ctx, home.device)
 		if err := home.caller.acknowledge(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -322,6 +320,7 @@ func TestE2eUserTier9(t *testing.T) {
 			t.Fatalf("ur enclave show printed no %q: %v\n%s", want, err, text)
 		}
 		world.checkCharge(payment, topUp, 0)
+		checkUserPayPrivacy(t, world.World, direct.serviceLog, name, directFixturePrompt, directFixtureAnswer)
 	})
 }
 
@@ -404,6 +403,7 @@ func TestE2eUserTier9EarlyEnds(t *testing.T) {
 			t.Fatal("a removed enclave still shows")
 		}
 		world.checkCharge(payment, topUp, 0)
+		checkUserPayPrivacy(t, world.World, nil, "build-room", "train-room", "scratch-room")
 	})
 }
 
@@ -628,16 +628,18 @@ func TestE2eUserTier10(t *testing.T) {
 				t.Fatalf("device %d was sent %d hints for the month, want one", index, count-before[index])
 			}
 		}
+		// Which enclave it is, a contact reads from what it is for.
 		mail := home.deliverMail(ctx)
-		if len(mail) != 1 || mail[0].kind != computeledger.ComputeNoticeMonthReserveDue ||
-			!strings.Contains(mail[0].subject, "Add credit to renew an enclave reserve on your URnetwork network "+home.serverName(ctx)) ||
-			!strings.Contains(mail[0].body, "needs $4.32 to reserve its next month") || !strings.Contains(mail[0].body, "You have $3.00 available") ||
-			strings.Contains(mail[0].subject+mail[0].body, name) {
+		if len(mail) != 1 || mail[0].kind != computeledger.ComputeNoticeMonthReserveDue {
 			t.Fatalf("the billing contacts' mail on day 27: %+v", mail)
 		}
-		for _, device := range []*sidecart3.T3Device{home.device, home.phone} {
-			world.client(device).Refresh()
+		serverName, body := home.serverName(ctx), strings.Join(strings.Fields(mail[0].body), " ")
+		if !strings.Contains(mail[0].subject, "Add credit to renew an enclave reserve on your URnetwork network "+serverName) ||
+			!strings.Contains(body, "The mail indexer enclave of your URnetwork network "+serverName+" needs $4.32 to reserve its next month") ||
+			!strings.Contains(body, "You have $3.00 available") || strings.Contains(mail[0].subject+body, name) {
+			t.Fatalf("the billing contacts' mail on day 27: %+v", mail)
 		}
+		// Nothing asks the devices to look. Each hears of it by the hint alone.
 		home.requireNeeds(ctx, enclaveId, watches)
 		text, err := home.laptop.ur(ctx, "compute", "status")
 		if want := name + "'s next month needs $4.32."; err != nil || !strings.Contains(text, want) {
@@ -737,5 +739,6 @@ func TestE2eUserTier10(t *testing.T) {
 				t.Fatalf("%s said %d times that a next month needs credit, want once", watch.label, count)
 			}
 		}
+		checkUserPayPrivacy(t, world.World, home.direct.serviceLog, name, "task-room")
 	})
 }

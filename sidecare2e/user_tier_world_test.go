@@ -339,8 +339,8 @@ func openUserTierDeviceApp(ctx context.Context, t testing.TB, core *sidecar.Side
 			// the app is the person's own process, not one an agent started
 			Personal: func(context.Context, *sidecar.DaemonCall) bool { return true },
 		}),
-		sidecar.DaemonInferMethods(nil), daemon.HarnessMethods(), userTierEnclaveMethods(core),
-		[]*sidecar.DaemonMethod{sidecar.DaemonEventsMethod(daemon.Events()), {
+		sidecar.DaemonInferMethods(nil), daemon.HarnessMethods(), userTierEnclaveMethods(core), sidecar.DaemonApprovalsAppMethods(),
+		[]*sidecar.DaemonMethod{sidecar.DaemonEventsMethod(daemon.Events()), sidecar.DaemonApprovalListMethod(core.PendingApprovals), {
 			Name: "status",
 			Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
 				status := core.Status()
@@ -516,6 +516,24 @@ func (self *userTierBot) answer(ctx context.Context, t testing.TB, request *side
 	}
 	if err := self.view.RespondUi(request.Id, string(text)); err != nil {
 		t.Fatalf("answer Bot's choice %q: %v", option, err)
+	}
+}
+
+// The person answers a refusal's open choice to call again, and the run that waited on it goes on to its end.
+func (self *userTierBot) goesOn(ctx context.Context, t testing.TB, choice *sidecar.HarnessUiRequest) {
+	t.Helper()
+	if !slices.Contains(choice.Options, sidecar.HarnessFailureRetry) || !slices.Contains(choice.Options, sidecar.HarnessFailureAddCredit) {
+		t.Fatalf("Bot on %s offers %v for a refused call", self.device.name, choice.Options)
+	}
+	self.answer(ctx, t, choice, sidecar.HarnessFailureRetry)
+	event := self.next(ctx, t, sidecar.HarnessEventUiRequest, sidecar.HarnessEventAgentSettled)
+	if asked := event.UiRequest(); asked != nil {
+		t.Fatalf("Bot on %s asks again: %+v", self.device.name, asked)
+	}
+	reason, message := "", ""
+	event.Decode("errorMessage", &message)
+	if !event.Decode("stopReason", &reason) || reason != sidecar.HarnessStopEnded {
+		t.Fatalf("the call Bot on %s made again ended %q: %s", self.device.name, reason, message)
 	}
 }
 

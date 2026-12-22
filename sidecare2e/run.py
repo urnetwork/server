@@ -209,7 +209,7 @@ def verify_events(log, package, required, qualification=None):
         counts[name] = Counter()
     problems = []
     qualifications = []
-    last_words, errors, details = defaultdict(lambda: deque(maxlen=3)), {}, defaultdict(lambda: deque(maxlen=2))
+    last_words, errors, details = defaultdict(lambda: deque(maxlen=3)), defaultdict(list), defaultdict(lambda: deque(maxlen=2))
     with log.open(encoding="utf-8") as stream:
         for line_number, line in enumerate(stream, 1):
             try:
@@ -225,9 +225,9 @@ def verify_events(log, package, required, qualification=None):
                 words = re.match(r"(?:\s+[^\s:]+\.go:\d+: |(?=panic: ))(?!SIDECAR_E2E_)(.*)", str(event.get("Output", "")))
                 if words:
                     last_words[event.get("Test")].append(words[1])
-                    # Go marks an error as one, but a test inside TestEnv.Run logs its errors like any other line.
+                    # Go marks a failed assertion as an error, among the lines a test's fixtures log as they close.
                     if event.get("OutputType") == "error" or words[1].startswith("panic: "):
-                        errors.setdefault(event.get("Test"), words[1])
+                        errors[event.get("Test")].append(words[1])
                     # A case that runs itself again in a process of its own reports that one's output inside its error.
                     elif event.get("OutputType") == "error-continue":
                         details[event.get("Test")].append(words[1])
@@ -278,7 +278,7 @@ def verify_events(log, package, required, qualification=None):
                 problems.append(f"{label} {action} out of order at line {line_number}")
             counts[name][action] += 1
             if action in {"fail", "skip"} and name in last_words:
-                said = [errors[name], *details[name]] if name in errors else last_words[name]
+                said = [*errors[name][:3], *details[name]] if name in errors else last_words[name]
                 problems.append(f"{name} {'failed' if action == 'fail' else 'skipped'}: {' | '.join(said)}")
 
     expected_parent = set(required)
