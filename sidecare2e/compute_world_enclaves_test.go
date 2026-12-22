@@ -67,7 +67,9 @@ const (
 	enclaveWorldDisclosure  = "enclave:cathedral"
 	// The shape's 0.02 dollars an hour with the price list's 1.20 markup.
 	enclaveWorldHourNanoUsd = int64(24_000_000)
-	enclaveWorldTun         = "ur0"
+	// How long a start may take, its guest's enrollment and first keys included.
+	enclaveWorldStartTimeout = 3 * time.Minute
+	enclaveWorldTun          = "ur0"
 	// Longer than a room takes to boot here on a busy machine, and shorter than the product's own ten minutes.
 	enclaveWorldLaunchWait = 3 * time.Minute
 )
