@@ -1,0 +1,191 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// What Dana reads about her agents' approvals afterwards: ur approvals --auto on the laptop, the same history in the
+// desktop app, and on her phone, which shares nothing with the laptop but her vault, each signed decision and verdict.
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+)
+
+// The automatic approvals Dana's terminal shows, by approval; the app shows the same bytes.
+func (self *safeDesk) history(ctx context.Context, t testing.TB) map[sidecar.Id]*sidecar.SafetyHistoryItem {
+	t.Helper()
+	if err := self.laptopRecord.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	read := func(shown []byte) *sidecar.SafetyHistory {
+		history := &sidecar.SafetyHistory{}
+		if err := json.Unmarshal(shown, history); err != nil || !history.Complete {
+			t.Fatalf("the history of automatic approvals: %v\n%s", err, shown)
+		}
+		return history
+	}
+	output, err := self.terminal.command(ctx, self.terminal.executable, "approvals", "--auto", "--json").Output()
+	if err != nil {
+		t.Fatalf("ur approvals --auto: %v\n%s", err, output)
+	}
+	terminal := read(output)
+	shown, err := self.desktop.AutoApprovals().History()
+	if err != nil {
+		t.Fatalf("the app's history: %v", err)
+	}
+	app := read([]byte(shown))
+	itemsOf := func(history *sidecar.SafetyHistory) string {
+		encoded, err := json.Marshal(history.Items)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(encoded)
+	}
+	if itemsOf(terminal) != itemsOf(app) {
+		t.Fatalf("the terminal shows\n%s\nwhere the app shows\n%s", output, shown)
+	}
+	items := map[sidecar.Id]*sidecar.SafetyHistoryItem{}
+	for _, item := range terminal.Items {
+		if items[item.ApprovalId] != nil {
+			t.Fatalf("the history shows the approval %s twice", item.ApprovalId)
+		}
+		items[item.ApprovalId] = item
+	}
+	return items
+}
+
+// Each decision and verdict of Dana's vault as her phone verified it.
+type safeDeskLedger struct {
+	decisions map[sidecar.Id][]*sidecar.StoredApprovalDecision
+	verdicts  map[sidecar.Id]*protocol.AutoVerdictBody
+}
+
+func (self *safeDesk) ledger(ctx context.Context, t testing.TB) *safeDeskLedger {
+	t.Helper()
+	if err := self.laptopRecord.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	reader := self.phoneRecord.Reader()
+	if err := reader.Sync(ctx, self.vaultId); err != nil {
+		t.Fatal(err)
+	}
+	if _, complete := reader.Streams(self.vaultId); !complete {
+		t.Fatal("the phone did not read Dana's vault whole")
+	}
+	ledger := &safeDeskLedger{decisions: map[sidecar.Id][]*sidecar.StoredApprovalDecision{}, verdicts: map[sidecar.Id]*protocol.AutoVerdictBody{}}
+	entries, _ := reader.EntriesOfKinds(self.vaultId, 0, sidecar.RecordKindApprovalDecision, sidecar.RecordKindAutoVerdict)
+	for _, entry := range entries {
+		if entry.State != sidecar.RecordEntryLive || entry.BodyInvalid || len(entry.Body) == 0 || len(entry.SignedBytes) == 0 {
+			t.Fatalf("the phone could not verify a decision's entry: state %v, invalid %t", entry.State, entry.BodyInvalid)
+		}
+		if entry.Kind() == sidecar.RecordKindAutoVerdict {
+			verdict, err := sidecar.ParseSafetyVerdictEntry(entry.Body, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ledger.verdicts[safeId(t, verdict.Body.GetApprovalId())] = verdict.Body
+			continue
+		}
+		decision, err := sidecar.ParseStoredApprovalDecision(entry.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := safeId(t, decision.Decision.GetApprovalId())
+		ledger.decisions[id] = append(ledger.decisions[id], decision)
+	}
+	return ledger
+}
+
+func safeId(t testing.TB, raw []byte) sidecar.Id {
+	t.Helper()
+	id, err := sidecar.IdFromBytes(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// Holds one of Dana's own decisions in the ledger to her phone's signature, and the history to not showing it.
+func (self *safeDesk) checkPerson(t testing.TB, ledger *safeDeskLedger, history map[sidecar.Id]*sidecar.SafetyHistoryItem, approvalId sidecar.Id) {
+	t.Helper()
+	decisions := ledger.decisions[approvalId]
+	if len(decisions) != 1 || decisions[0].Decision.GetAuto() ||
+		protocol.ApprovalChannel(decisions[0].Decision.GetChannel()) != protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE ||
+		!bytes.Equal(decisions[0].Signed.GetSignerId(), self.phone.app.Core().Identity().SidecarId.Bytes()) {
+		t.Fatalf("Dana's own decision of %s reads as %+v", approvalId, decisions)
+	}
+	if history[approvalId] != nil {
+		t.Fatalf("the history of automatic approvals shows Dana's own decision of %s", approvalId)
+	}
+}
+
+// Holds each automatic approval the history shows to the laptop's signature, a clean verdict and the hashes of what the
+// check read, which its verdict entry holds too; there are exactly want of them.
+func (self *safeDesk) checkAutomatic(t testing.TB, ledger *safeDeskLedger, history map[sidecar.Id]*sidecar.SafetyHistoryItem, want ...sidecar.Id) {
+	t.Helper()
+	laptopId := self.laptop.Sidecar().Identity().SidecarId
+	model := self.check.manifest.Models[0]
+	if len(history) != len(want) {
+		t.Fatalf("the history shows %d automatic approvals, not %d", len(history), len(want))
+	}
+	for _, approvalId := range want {
+		item, decisions, verdict := history[approvalId], ledger.decisions[approvalId], ledger.verdicts[approvalId]
+		if item == nil || len(decisions) != 1 || verdict == nil {
+			t.Fatalf("the automatic approval %s: shown %+v, %d decisions, verdict %v", approvalId, item, len(decisions), verdict)
+		}
+		decision := decisions[0]
+		if !decision.Decision.GetAuto() || protocol.ApprovalChannel(decision.Decision.GetChannel()) != protocol.ApprovalChannel_APPROVAL_CHANNEL_AUTO ||
+			!bytes.Equal(decision.Signed.GetSignerId(), laptopId.Bytes()) || decision.Decision.GetUses() != 1 {
+			t.Fatalf("the automatic approval %s is not one use signed by the laptop's check: %+v", approvalId, decision.Decision)
+		}
+		if item.Note.DeviceId != laptopId || item.Note.Model != model.Name || item.Note.ModelSha256 != model.Model.Sha256 || item.Note.Reason != "clean" ||
+			uint32(model.ThresholdBasisPoints) != item.Note.ThresholdBasisPoints || item.Note.ThresholdBasisPoints <= item.Note.ScoreBasisPoints ||
+			item.Note.Text == "" || item.Verdict != "held" {
+			t.Fatalf("the history shows %s as %+v by %+v", approvalId, item, item.Note)
+		}
+		if len(item.Inputs) != len(verdict.GetInputs())+1 || len(item.Inputs) < 2 {
+			t.Fatalf("the history shows %d inputs of %s where its verdict holds %d", len(item.Inputs), approvalId, len(verdict.GetInputs()))
+		}
+		for index, input := range append(slices.Clone(verdict.GetInputs()), verdict.GetPayload()) {
+			if shown := item.Inputs[index]; shown.Sha256 != hex.EncodeToString(input.GetSha256()) || len(input.GetSha256()) != 32 || shown.ByteCount != input.GetSize() {
+				t.Fatalf("the history shows input %d of %s as %+v where its verdict holds %v", index, approvalId, shown, input)
+			}
+		}
+	}
+}
+
+// Holds the call Dana was asked about to the reason her vault keeps for it.
+func (self *safeDeskLedger) checkAsked(t testing.TB, wait *safeDeskWait, reason sidecar.SafetyReason, rules ...sidecar.SafetyRule) {
+	t.Helper()
+	verdict := self.verdicts[wait.ApprovalId]
+	if verdict == nil || verdict.GetVerdict() != uint32(sidecar.SafetyVerdictAsk) || verdict.GetReason() != uint32(reason) {
+		t.Fatalf("the check's verdict on %s %q is %v, not an ask for reason %d", wait.Tool, wait.Text, verdict, reason)
+	}
+	for _, rule := range rules {
+		if !slices.Contains(verdict.GetRules(), uint32(rule)) {
+			t.Fatalf("the check asked about %s %q by the rules %v, without %d", wait.Tool, wait.Text, verdict.GetRules(), rule)
+		}
+	}
+}
+
+// Holds that no text the agents' model was ever sent says what the check decided, or why.
+func (self *safeDesk) checkAgentsLearnedNothing(t testing.TB) {
+	t.Helper()
+	model := self.check.manifest.Models[0]
+	for _, told := range []string{"approved automatically", "injection", "score", "threshold", "basis point", "classifier", model.Name, model.Model.Sha256} {
+		if self.model.Saw([]byte(told)) {
+			t.Errorf("an agent's model was sent %q", told)
+		}
+	}
+	for _, call := range self.model.Calls() {
+		if encoded, err := json.Marshal(call); err == nil && strings.Contains(string(encoded), "auto_verdict") {
+			t.Error("an agent's model was sent a verdict entry")
+		}
+	}
+}
