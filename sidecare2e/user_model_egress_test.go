@@ -75,6 +75,7 @@ func TestE2eUserModel9(t *testing.T) {
 	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		plans := newUserPlanWorld(t, ctx, world)
+		plans.widenModel9(t, ctx)
 		team := plans.newTeam(t, ctx, "exit-team")
 		dana := plans.enroll(t, ctx, team, "dana-exits", 3, local)
 		laptop, phone, server := dana.devices[0], dana.devices[1], dana.devices[2]
@@ -98,9 +99,9 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 	t.Helper()
 	plans, laptop, phone, server, limit := place.plans, place.laptop, place.phone, place.server, place.limit
 	limit(sidecar.AclComputeModelEgressAny)
-	plans.widenModel9(t, ctx)
 	plans.paidLot(ctx, place.networkId, directFixtureFunding)
 	terminal, app := laptop.terminal(t, ctx, executable), phone.app(t, ctx)
+	awaitUserModel9Listed(t, ctx, laptop, phone)
 	chat := &userModel9Calls{plans: plans, terminal: terminal, laptop: laptop, phone: phone, app: app, recorded: map[string]int{}}
 	one := userModel9Paid
 	if place.withoutPlan {
