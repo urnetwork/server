@@ -269,6 +269,12 @@ type SubscriptionBalanceResult struct {
 	// starts, while Pro already paid for pushes it back; absent otherwise. A free
 	// trial, a free grant and a grace push nothing back.
 	PaidTimeEnd *time.Time `json:"paid_time_end,omitempty"`
+	// StoreOverlapAdded - an App Store or Google Play plan starts when it is
+	// bought, and the days of it that were paid for already are added after
+	// everything the network has paid for (model/store_overlap_model.go). Set by
+	// every server that does this, for every network, so an app can offer the
+	// store's plan beside running Pro.
+	StoreOverlapAdded bool `json:"store_overlap_added"`
 
 	// ----- failed renewals (subscription_stripe_dunning.go) -----
 	// PaymentPastDue is set while a store retries a payment that did not go
@@ -363,6 +369,7 @@ func SubscriptionBalance(session *session.ClientSession) (*SubscriptionBalanceRe
 		Subscriptions:          subscriptions,
 		ActiveTransferBalances: transferBalanceSummary.ActiveTransferBalances,
 		UpdateTime:             server.NowUtc(),
+		StoreOverlapAdded:      true,
 		Guest:                  guest,
 		GuestCanPay:            guest,
 		PaidWithoutSignIn:      paidWithoutSignIn(session, markets, transferBalanceSummary.ActiveTransferBalances),
@@ -1927,8 +1934,10 @@ func playCreditWindowInTx(
 	// this one is added: for the credit, and for the sales notice
 	testPurchase := sub.testPurchase()
 	credit := playCreditNew
+	var earlierExpiries []time.Time
 	if !testPurchase {
-		earlierExpiries, err := playEarlierCreditExpiriesInTx(
+		var err error
+		earlierExpiries, err = playEarlierCreditExpiriesInTx(
 			tx,
 			clientSession.Ctx,
 			playSubscriptionRenewal.NetworkId,
@@ -1994,6 +2003,15 @@ func playCreditWindowInTx(
 		}
 		if err := model.AddSubscriptionRenewalInTx(tx, clientSession.Ctx, renewal); err != nil {
 			return playWindowCovered, false, err
+		}
+		if !testPurchase && credit != playCreditTrial {
+			// the days of the charged period that were paid for already in another
+			// way are added after them (model/store_overlap_model.go)
+			periodStartTime := startTime
+			if 0 < len(earlierExpiries) {
+				periodStartTime = server.MaxTime(startTime, earlierExpiries[len(earlierExpiries)-1])
+			}
+			model.GiveBackStoreOverlapInTx(tx, clientSession.Ctx, renewal.NetworkId, model.SubscriptionMarketGoogle, periodStartTime, paidEndTime, server.NowUtc())
 		}
 		// the regional price tier and the welcome offer, from the
 		// store's region code and offer tag

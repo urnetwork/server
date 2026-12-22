@@ -1783,9 +1783,7 @@ func endReconciledEntitlementInTx(
 		server.Raise(errTransferBalanceOwnershipBusy)
 	}
 	for _, endedNetworkId := range endedNetworkIds {
-		if stackedAfter, ok := makeGoodStackedAfter[endedNetworkId]; ok {
-			slideStackedMakeGoodsInTx(tx, ctx, endedNetworkId, stackedAfter, now)
-		}
+		slideMakeGoodsAfterEndInTx(tx, ctx, endedNetworkId, makeGoodStackedAfter, now)
 	}
 	return endedNetworkIds
 }

@@ -418,9 +418,7 @@ func endGiftRenewalsInTx(tx server.PgTx, ctx context.Context, clawback *giftClaw
 		return a.Cmp(b)
 	})
 	for _, networkId := range slices.Compact(yearNetworkIds) {
-		if stackedAfter, ok := makeGoodStackedAfter[networkId]; ok {
-			slideStackedMakeGoodsInTx(tx, ctx, networkId, stackedAfter, now)
-		}
+		slideMakeGoodsAfterEndInTx(tx, ctx, networkId, makeGoodStackedAfter, now)
 	}
 	return
 }
