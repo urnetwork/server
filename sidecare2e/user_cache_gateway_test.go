@@ -1,7 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// CACHE-11: Claude Code through the gateway to a provider that takes markers and to one that takes explicit
-// breakpoints. ur installs the gateway for Claude Code and starts it; a stand-in executable named claude reads the
+// CACHE-11: Claude Code through the gateway to a provider that takes markers, to one that takes explicit breakpoints and
+// to a model inside verified hardware that caches by itself. ur installs the gateway for Claude Code and starts it; a stand-in executable named claude reads the
 // settings ur hands it and asks their helper for its key, so the gateway binds a living Claude Code process; and the
 // pinned release's recorded request, its conversation grown by eight turns, goes out on that key. What the provider
 // received is compared byte for byte, and Dana's second device reads the record.
@@ -79,7 +79,28 @@ type cache11ResponsesBody struct {
 	PromptCacheKey string            `json:"prompt_cache_key"`
 }
 
-// A tool as either API declares it, its marker beside it.
+// A Chat Completions request as a model inside verified hardware opens it.
+type cache11ChatBody struct {
+	Messages []struct {
+		Role       string          `json:"role"`
+		Content    json.RawMessage `json:"content"`
+		ToolCallId string          `json:"tool_call_id"`
+		ToolCalls  []struct {
+			Id       string `json:"id"`
+			Function struct {
+				Name      string `json:"name"`
+				Arguments string `json:"arguments"`
+			} `json:"function"`
+		} `json:"tool_calls"`
+	} `json:"messages"`
+	Tools []struct {
+		Function json.RawMessage `json:"function"`
+	} `json:"tools"`
+	// Fresh for each call, for the instance to seal its answer to.
+	ResponseKey string `json:"e2e_response_pk"`
+}
+
+// A tool as any of the APIs declares it, its marker beside it.
 type cache11Tool struct {
 	Name         string          `json:"name"`
 	Description  string          `json:"description"`
@@ -186,6 +207,29 @@ func cache11ResponsesBlocks(t testing.TB, body *cache11ResponsesBody) []cache11B
 			t.Fatalf("a %q item in a request", item.Type)
 		}
 		blocks = append(blocks, block)
+	}
+	return blocks
+}
+
+// A Chat Completions request's messages in order, its system message first.
+func cache11ChatBlocks(t testing.TB, body *cache11ChatBody) []cache11Block {
+	t.Helper()
+	blocks := []cache11Block{}
+	for _, message := range body.Messages {
+		contents := []cache11Content{}
+		if string(message.Content) != "null" {
+			contents = cache11Contents(t, message.Content)
+		}
+		for _, content := range contents {
+			place := message.Role + ":" + content.Text
+			if message.Role == "tool" {
+				place = "result:" + message.ToolCallId + ":" + content.Text
+			}
+			blocks = append(blocks, cache11Block{place: place, marker: string(content.CacheControl)})
+		}
+		for _, call := range message.ToolCalls {
+			blocks = append(blocks, cache11Block{place: cache11Call(call.Id, call.Function.Name, []byte(call.Function.Arguments))})
+		}
 	}
 	return blocks
 }
@@ -408,7 +452,9 @@ func runUserCache11(t *testing.T) {
 	transcript := userGate2Transcript(t)
 	executable := buildUserGatewayUr(t)
 	writeCache11Claude(t, executable)
-	runCacheStackCase(t, defaultCacheStackSettings(), cache11Answer(cache11TurnCount), func(ctx context.Context, world *cacheStackWorld) {
+	settings := defaultCacheStackSettings()
+	settings.Tee = true
+	runCacheStackCase(t, settings, cache11Answer(cache11TurnCount), func(ctx context.Context, world *cacheStackWorld) {
 		t := world.t
 		callers, records := world.addDana(ctx, "dana-cache-gateway", 2)
 		running := callers[0].device.Sidecar()
@@ -416,6 +462,7 @@ func runUserCache11(t *testing.T) {
 		upstreams := []*cache11Upstream{
 			{tier: sidecar.HarnessModelsTierOpus, model: cacheStackMarkedModel, api: sidecar.InferApiMessages},
 			{tier: sidecar.HarnessModelsTierSonnet, model: cacheStackBreakpointModel, api: sidecar.InferApiResponses},
+			{tier: sidecar.HarnessModelsTierHaiku, model: teeWorldModel, api: sidecar.InferApiChatCompletions},
 		}
 		for index, upstream := range upstreams {
 			cli.confirm(t, ctx, "set the models key?", "models", "set", "--harness=claude", "--tier="+upstream.tier, upstream.model)
@@ -423,23 +470,29 @@ func runUserCache11(t *testing.T) {
 				Id: fmt.Sprintf("3f6ab3ac-84d2-4f05-a511-00000000001%d", index), Model: upstream.model, TurnCount: cache11TurnCount, Again: true,
 			})
 		}
-		cli.confirm(t, ctx, "set the models key?", "models", "set", "--harness=claude", "--tier="+sidecar.HarnessModelsTierHaiku, cacheStackMarkedModel)
 		installCache11Gateway(t, ctx, world, cli, running)
 
+		salts := map[string]bool{}
 		for index, upstream := range upstreams {
+			directCount := len(world.provider.Calls())
 			runCache11Session(t, ctx, cli, transcript, upstream.session, nil)
-			calls := world.provider.Calls()
-			if want := (index + 1) * len(upstream.session.Requests); len(calls) != want || len(world.provider.Refusals()) != 0 {
-				t.Fatalf("the provider took %d calls and refused %d, want %d and none", len(calls), len(world.provider.Refusals()), want)
+			if upstream.api == sidecar.InferApiChatCompletions {
+				upstream.calls = cache11TeeCalls(t, world)
+			} else {
+				upstream.calls = world.provider.Calls()[directCount:]
 			}
-			upstream.calls = calls[index*len(upstream.session.Requests):]
+			if want := (index + 1) * len(upstream.session.Requests); len(upstream.calls) != len(upstream.session.Requests) || world.callCount() != want ||
+				len(world.provider.Refusals()) != 0 {
+				t.Fatalf("%s took %d calls of %d in all, and the provider refused %d", upstream.model, len(upstream.calls), world.callCount(), len(world.provider.Refusals()))
+			}
 			checkCache11Upstream(t, upstream)
+			salts[upstream.salt] = true
 		}
-		if upstreams[0].salt == upstreams[1].salt {
+		if len(salts) != len(upstreams) {
 			t.Fatal("two sessions share one salt")
 		}
 
-		checkCache11Charges(t, ctx, world, callers[0], len(world.provider.Calls()))
+		checkCache11Charges(t, ctx, world, callers[0], len(world.provider.Calls()), world.callCount())
 		checkCache11Record(t, ctx, world, callers, records, upstreams, stock)
 		checkCache11Privacy(t, world, upstreams)
 
@@ -450,6 +503,24 @@ func runUserCache11(t *testing.T) {
 		stock.completed = true
 	})
 	stock.report(t)
+}
+
+// The calls that reached an instance, as the direct provider's are read. What tells two apart there is the key each
+// asks its answer sealed to.
+func cache11TeeCalls(t testing.TB, world *cacheStackWorld) []*computetest.FakeInferenceCall {
+	t.Helper()
+	calls := []*computetest.FakeInferenceCall{}
+	for index, call := range world.tee.chutes.Calls() {
+		body := &cache11ChatBody{}
+		if err := json.Unmarshal(call.Body, body); err != nil || call.Err != nil || call.Usage == nil {
+			t.Fatalf("call %d at the instance: %v, %v", index+1, call.Err, err)
+		}
+		calls = append(calls, &computetest.FakeInferenceCall{Api: sidecar.InferApiChatCompletions, Body: call.Body, User: body.ResponseKey, Usage: call.Usage, Started: call.Started})
+	}
+	if len(world.tee.chutes.PlainRequests()) != 0 || len(world.tee.second.Calls()) != 0 {
+		t.Fatal("a call left the verified hardware")
+	}
+	return calls
 }
 
 // Dana reads and acknowledges the provider's disclosure, then installs the gateway for Claude Code, whose tiers the
@@ -517,7 +588,8 @@ func checkCache11Upstream(t testing.TB, upstream *cache11Upstream) {
 		harness := cache11HarnessBlocks(t, request.Body)
 		var blocks []cache11Block
 		var sent []byte
-		if upstream.api == sidecar.InferApiMessages {
+		switch upstream.api {
+		case sidecar.InferApiMessages:
 			body := &cache11MessagesBody{}
 			if err := json.Unmarshal(call.Body, body); err != nil {
 				t.Fatal(err)
@@ -527,8 +599,29 @@ func checkCache11Upstream(t testing.TB, upstream *cache11Upstream) {
 			}
 			blocks = cache11MessagesBlocks(t, body)
 			sent = slices.Concat(body.System, body.Tools)
-			checkCache11Tools(t, name, request.Body, body.Tools, true)
-		} else {
+			checkCache11Tools(t, name, request.Body, body.Tools, upstream.api)
+		case sidecar.InferApiChatCompletions:
+			body := &cache11ChatBody{}
+			if err := json.Unmarshal(call.Body, body); err != nil || len(body.Messages) == 0 {
+				t.Fatalf("read %s: %v", name, err)
+			}
+			for _, word := range []string{"cache_control", "ephemeral", "breakpoint", "prompt_cache", "ttl"} {
+				if bytes.Contains(call.Body, []byte(word)) {
+					t.Fatalf("%s holds %q, on a model that caches by itself", name, word)
+				}
+			}
+			blocks = cache11ChatBlocks(t, body)
+			tools := []json.RawMessage{}
+			for _, tool := range body.Tools {
+				tools = append(tools, tool.Function)
+			}
+			declared, err := json.Marshal(tools)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sent = slices.Concat(body.Messages[0].Content, declared)
+			checkCache11Tools(t, name, request.Body, declared, upstream.api)
+		default:
 			body := &cache11ResponsesBody{}
 			if err := json.Unmarshal(call.Body, body); err != nil {
 				t.Fatal(err)
@@ -538,7 +631,7 @@ func checkCache11Upstream(t testing.TB, upstream *cache11Upstream) {
 			}
 			blocks = cache11ResponsesBlocks(t, body)
 			sent = slices.Concat(body.Input[0], body.Tools, []byte(body.PromptCacheKey))
-			checkCache11Tools(t, name, request.Body, body.Tools, false)
+			checkCache11Tools(t, name, request.Body, body.Tools, upstream.api)
 			// the same blocks, each marker as an explicit breakpoint, on the whole result where it was inside one
 			for at := range harness {
 				if harness[at].marker != "" || harness[at].inner != "" {
@@ -560,17 +653,17 @@ func checkCache11Upstream(t testing.TB, upstream *cache11Upstream) {
 			t.Fatalf("%s holds the salt's line %d times", name, bytes.Count(call.Body, []byte(salt)))
 		}
 		blocks[0].place = "system:" + text
-		if !slices.Equal(blocks, harness) {
-			t.Fatalf("%s's blocks and markers changed on the way:\nsent     %.1500q\nreceived %.1500q", name, harness, blocks)
+		if marked := len(slices.DeleteFunc(slices.Clone(harness), func(block cache11Block) bool { return block.marker == "" && block.inner == "" })); marked != 2 ||
+			harness[0].marker == "" || harness[len(harness)-1].marker == "" && harness[len(harness)-1].inner == "" {
+			t.Fatalf("%s marks %d blocks, want the system text and the latest message", name, marked)
 		}
-		marked := 0
-		for _, block := range harness {
-			if block.marker != "" || block.inner != "" {
-				marked++
+		if upstream.api == sidecar.InferApiChatCompletions {
+			for at := range harness {
+				harness[at].marker, harness[at].inner = "", ""
 			}
 		}
-		if marked != 2 || harness[0].marker == "" || harness[len(harness)-1].marker == "" && harness[len(harness)-1].inner == "" {
-			t.Fatalf("%s marks %d blocks, want the system text and the latest message", name, marked)
+		if !slices.Equal(blocks, harness) {
+			t.Fatalf("%s's blocks and markers changed on the way:\nsent     %.1500q\nreceived %.1500q", name, harness, blocks)
 		}
 		if head == nil {
 			head = sent
@@ -581,7 +674,8 @@ func checkCache11Upstream(t testing.TB, upstream *cache11Upstream) {
 			t.Fatalf("%s read %d tokens from the provider's cache", name, call.Usage.CachedInputTokens)
 		}
 	}
-	// the caller value is drawn afresh for each request (§6.6) and is all that tells the two apart
+	// the caller value, and a sealed call's response key, is drawn afresh for each request (§6.6) and is all that tells
+	// the two apart
 	first, again := upstream.calls[cache11TurnCount-1], upstream.calls[cache11TurnCount]
 	if first.User == "" || first.User == again.User {
 		t.Fatalf("two requests on %s share the caller value %q", upstream.model, first.User)
@@ -592,7 +686,7 @@ func checkCache11Upstream(t testing.TB, upstream *cache11Upstream) {
 }
 
 // The harness's tools in their order, the marker on the last dropped: an entry ending there would hold no salt.
-func checkCache11Tools(t testing.TB, name string, harnessBody json.RawMessage, raw json.RawMessage, messages bool) {
+func checkCache11Tools(t testing.TB, name string, harnessBody json.RawMessage, raw json.RawMessage, api sidecar.InferApiForm) {
 	t.Helper()
 	body := &cache11MessagesBody{}
 	if err := json.Unmarshal(harnessBody, body); err != nil {
@@ -610,14 +704,14 @@ func checkCache11Tools(t testing.TB, name string, harnessBody json.RawMessage, r
 	}
 	for index, tool := range received {
 		want, schema := harness[index], tool.InputSchema
-		if !messages {
+		if api != sidecar.InferApiMessages {
 			schema = tool.Parameters
 		}
 		wantSchema, wantErr := sidecar.CanonicalJson(want.InputSchema)
 		gotSchema, gotErr := sidecar.CanonicalJson(schema)
 		deferred := want.DeferLoading != nil && *want.DeferLoading
 		if tool.Name != want.Name || tool.Description != want.Description || wantErr != nil || gotErr != nil || !bytes.Equal(wantSchema, gotSchema) ||
-			messages && deferred != (tool.DeferLoading != nil && *tool.DeferLoading) || !messages && tool.DeferLoading != nil {
+			(api == sidecar.InferApiMessages && deferred) != (tool.DeferLoading != nil && *tool.DeferLoading) {
 			t.Fatalf("%s's tool %d is %s, the harness's is %+v", name, index, raw, want)
 		}
 		if len(tool.CacheControl) != 0 || len(tool.Breakpoint) != 0 {
@@ -626,11 +720,11 @@ func checkCache11Tools(t testing.TB, name string, harnessBody json.RawMessage, r
 	}
 }
 
-// Every call is settled once and nothing is left held.
-func checkCache11Charges(t testing.TB, ctx context.Context, world *cacheStackWorld, caller *directComputeCaller, count int) {
+// Every call is settled once and nothing is left held; the direct provider's are settled by Dana's device.
+func checkCache11Charges(t testing.TB, ctx context.Context, world *cacheStackWorld, caller *directComputeCaller, directCount int, count int) {
 	t.Helper()
-	world.settles.await(t, ctx, count)
-	requireUserDirectCalls(t, world.directComputeWorld, count)
+	world.settles.await(t, ctx, directCount)
+	requireUserDirectCalls(t, world.directComputeWorld, directCount)
 	world.book(ctx, caller.device.Sidecar().Identity().NetworkId, count)
 	world.heldDirect(ctx, caller, 0)
 }
@@ -746,7 +840,7 @@ func cache11RequestBlocks(request *sidecar.InferRequest) []cache11Block {
 	return blocks
 }
 
-// The broker's log names no text, salt or key of a call.
+// The broker's log names no text, salt or key of a call, and a sealed call crossed it as ciphertext alone.
 func checkCache11Privacy(t testing.TB, world *cacheStackWorld, upstreams []*cache11Upstream) {
 	t.Helper()
 	forbidden := map[string]string{"the system text": "Read each of the rehearsal's notes in order", "a tool's result": "The second arrangement held",
@@ -759,4 +853,11 @@ func checkCache11Privacy(t testing.TB, world *cacheStackWorld, upstreams []*cach
 		forbidden["the salt of "+upstream.model], forbidden["the cache key of "+upstream.model] = upstream.salt, key
 	}
 	world.checkDirectLog(forbidden)
+	if envelopes := world.tee.faults.Envelopes(); len(envelopes) != cache11TurnCount+1 || slices.ContainsFunc(envelopes, func(envelope []byte) bool {
+		return slices.ContainsFunc([]string{"rehearsal's notes", "second arrangement", upstreams[len(upstreams)-1].salt}, func(text string) bool {
+			return bytes.Contains(envelope, []byte(text))
+		})
+	}) {
+		t.Fatalf("%d sealed calls crossed the broker, or one crossed it in the clear", len(envelopes))
+	}
 }

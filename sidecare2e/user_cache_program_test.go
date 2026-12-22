@@ -153,7 +153,7 @@ func runUserCache14(t *testing.T) {
 			t.Helper()
 			world.harnessClock.Advance(24 * time.Hour)
 			if stock.chaos && len(days) == 1+int(stock.seed%2) {
-				world.cutBroker(ctx, dana, fmt.Sprintf("day %d", len(days)+1))
+				cutCacheBroker(ctx, world.directComputeWorld, world.callCount, dana, fmt.Sprintf("day %d", len(days)+1))
 				stock.faults++
 			}
 		}
