@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1133,7 +1134,8 @@ func checkUserFlPersonalFloor(t testing.TB, ctx context.Context, world *World, s
 		t.Fatal(err)
 	}
 	laptop, phone := network.Owner(), network.Clients[1]
-	if _, err := world.SaveAclPolicy(ctx, network, laptop, `{"evidenceDefault":["device"]}`); err != nil {
+	// Her policy lets the classifier decide, so under the floor nothing but the floor stops it.
+	if _, err := world.SaveAclPolicy(ctx, network, laptop, `{"evidenceDefault":["device"],"compute":{"approvals":{"auto":true}}}`); err != nil {
 		t.Fatal(err)
 	}
 	route := &userFlSupportRoute{summary: userFlPersonReads, version: 1}
@@ -1143,8 +1145,7 @@ func checkUserFlPersonalFloor(t testing.TB, ctx context.Context, world *World, s
 
 	dana.requireRefused(t, ctx, dana.laptop, "before Dana accepted the notice", sidecar.SupportRefusalDisclosureRequired)
 	dana.acknowledge(t, ctx, userFlPersonReads)
-	sendSafetySupportReport(ctx, t, dana.service, dana.phone, composed)
-	dana.delivered++
+	dana.compose(t, ctx, composed)
 
 	// Without a floor a clean run's message goes by itself, a standing yes
 	// covers one that would ask, and the classifier is asked about a tainted run's.
@@ -1162,17 +1163,7 @@ func checkUserFlPersonalFloor(t testing.TB, ctx context.Context, world *World, s
 		t.Fatalf("the standing yes did not cover a message without a floor: %+v, %v", private, err)
 	}
 	dana.awaitDelivery(t, ctx, private.ClientRef, read, sidecar.SupportTierReleased, sidecar.SupportApprovedPerson)
-	runs, err := laptop.Sidecar().Runs()
-	if err != nil {
-		t.Fatal(err)
-	}
-	taintedRun := newUserSafeRun(ctx, t, runs)
-	if err := runs.Taint(ctx, taintedRun, sidecar.RunTaintUntrustedData); err != nil {
-		t.Fatal(err)
-	}
-	tainted := func(run *sidecar.SupportRun) {
-		run.RunId, run.Tainted, run.TaintReasons = taintedRun, true, []string{string(sidecar.RunTaintUntrustedData)}
-	}
+	tainted := dana.taintedRun(t, ctx)
 	const web = "The step read a page of the web."
 	classified, err := dana.send(t, ctx, dana.laptop, web, tainted)
 	if err != nil || classified.ApprovalId != nil || dana.classifier.asked.Load() != 1 {
@@ -1185,13 +1176,24 @@ func checkUserFlPersonalFloor(t testing.TB, ctx context.Context, world *World, s
 	}
 	awaitUserHelp(t, ctx, "the phone's agent's message", func() bool {
 		_ = dana.phone.client.Wake(ctx)
-		return dana.service.message(fromPhone.ClientRef) != nil
+		return dana.service.Message(fromPhone.ClientRef) != nil
 	})
 	dana.delivered++
 
 	dana.agent = "reviewer"
 	setUserFlTeeOnly(t, ctx, dana, true)
+	// Support's answer to the first approved message is lost after it landed,
+	// so the laptop sends it again and it must not land twice.
+	lost := dana.service.Party().AddFault(sidecartest.OutsidePartyFaultArgs{Kind: sidecartest.OutsidePartyFaultLoseAnswer, Method: http.MethodPost, Count: 1})
 	went := []*userFlSupportAsk{dana.answer(t, ctx, repeated, sdk.SidecarDecisionApprove, harness.send)}
+	awaitUserHelp(t, ctx, "the message whose answer was lost to be sent again", func() bool {
+		_ = sidecar.PassRecordedSupportFloorForTest(dana.laptop.client)
+		return 2 <= dana.service.AttemptCount(went[0].ref)
+	})
+	if lost.ActedCount() != 1 {
+		t.Fatalf("support lost %d answers, want 1", lost.ActedCount())
+	}
+	dana.requireDelivered(t, "after support's answer was lost")
 	// The run whose message the classifier let go before waits for her now.
 	went = append(went, dana.answer(t, ctx, web, sdk.SidecarDecisionApprove, dana.inRun(tainted)))
 	// The same words again are another message, which the first yes does not cover.
@@ -1203,8 +1205,7 @@ func checkUserFlPersonalFloor(t testing.TB, ctx context.Context, world *World, s
 	// This release holds no evidence of its own yet, so the phone's agents stay silent under the floor.
 	dana.requireRefused(t, ctx, dana.phone, "with no evidence of who reads", "")
 	// Dana's composer needs no approval under the floor and still warns of a secret.
-	sendSafetySupportReport(ctx, t, dana.service, dana.phone, composed)
-	dana.delivered++
+	dana.compose(t, ctx, composed)
 	if answer := userHelpPersonSend(t, dana.phone.app, "My note holds "+userHelpSecret); answer.Refusal != sidecar.SupportRefusalSecretWarned {
 		t.Fatalf("the composer did not warn of a secret: %+v", answer)
 	}
@@ -1260,8 +1261,7 @@ func checkUserFlPersonalFloor(t testing.TB, ctx context.Context, world *World, s
 	}
 	dana.acknowledge(t, ctx, userFlTriageReads)
 	dana.requireRefused(t, ctx, dana.laptop, "with evidence of the earlier notice", "")
-	sendSafetySupportReport(ctx, t, dana.service, dana.phone, composed)
-	dana.delivered++
+	dana.compose(t, ctx, composed)
 	dana.requireDelivered(t, "under the new notice")
 	dana.requireRecorded(t, ctx, went, stayed)
 }
@@ -1298,7 +1298,7 @@ func checkUserFlTeamFloor(t testing.TB, ctx context.Context, world *World) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := team.SaveAclPolicy(ctx, owner[0], `{"evidenceDefault":["device"]}`); err != nil {
+	if _, err := team.SaveAclPolicy(ctx, owner[0], `{"evidenceDefault":["device"],"compute":{"approvals":{"auto":true}}}`); err != nil {
 		t.Fatal(err)
 	}
 	policy := newUserFlSupportPolicy(t, "user-fl-team", &userFlSupportRoute{summary: userFlTriageReads, company: userFlTriager, version: 1})
@@ -1312,8 +1312,7 @@ func checkUserFlTeamFloor(t testing.TB, ctx context.Context, world *World) {
 	members := []*userFlSupporter{dana, omar}
 	for _, member := range members {
 		member.acknowledge(t, ctx, userFlTriageReads)
-		sendSafetySupportReport(ctx, t, member.service, member.phone, "The build status needs a correction.")
-		member.delivered++
+		member.compose(t, ctx, "The build status needs a correction.")
 		const first = "The first step completed."
 		result, err := member.send(t, ctx, member.laptop, first)
 		if err != nil || result.ApprovalId != nil {
@@ -1322,13 +1321,13 @@ func checkUserFlTeamFloor(t testing.TB, ctx context.Context, world *World) {
 		member.awaitDelivery(t, ctx, result.ClientRef, first, sidecar.SupportTierAgent, sidecar.SupportApprovedNone)
 	}
 
-	if _, err := team.SaveAclPolicy(ctx, owner[0], `{"evidenceDefault":["device"],"compute":{"assurance_floor":"AP","providers":["*"]}}`); err != nil {
+	if _, err := team.SaveAclPolicy(ctx, owner[0], `{"evidenceDefault":["device"],"compute":{"approvals":{"auto":true},"assurance_floor":"AP","providers":["*"]}}`); err != nil {
 		t.Fatal(err)
 	}
 	asks := []*userFlSupportAsk{}
 	for _, member := range members {
 		member.awaitRule(t, ctx, sidecar.ComputeModelRuleFloor)
-		asks = append(asks, member.ask(t, ctx, "The progress bar was hidden after a restart.", member.inRun()))
+		asks = append(asks, member.ask(t, ctx, "The progress bar was hidden after a restart.", member.inRun(member.taintedRun(t, ctx))))
 	}
 	// Dana's yes is for her own agent. Owning the Team gives her no view of Omar's message.
 	pending, err := dana.phoneRecord.Approvals().Pending(ctx)

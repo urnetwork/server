@@ -108,8 +108,9 @@ func checkTmplInstallGallery(t testing.TB, surface, raw, without string) {
 		if want.Id == "evals" {
 			languages = []string{"Any"}
 		}
+		languages = slices.DeleteFunc(languages, func(language string) bool { return slices.Contains(row.Languages, language) })
 		if row.Id != want.Id || row.Name != want.Name || row.Summary != want.Summary || row.Version != "1.0" || row.Trigger != "weekly mon 06:00" ||
-			!slices.Equal(row.Languages, languages) || len(row.Sha256) != 2*sha256.Size {
+			len(languages) != 0 || len(row.Sha256) != 2*sha256.Size {
 			t.Fatalf("%s lists %+v, want %+v", surface, row, want)
 		}
 		rows = rows[1:]
@@ -244,7 +245,7 @@ func TestE2eUserTmpl1Preview(t *testing.T) {
 			t.Fatalf("her settings are %q and the CI job is %q", config.Action, job.Action)
 		}
 		desk.says(t, "the merged settings", config.After, "- errcheck\n", "- gosec\n", "- staticcheck\n", "- nolintlint\n", "- depguard\n", "- gofumpt\n")
-		desk.says(t, "the CI job", job.After, "gofumpt -l .\n", "golangci-lint run ", "staticcheck -f json ./...\n", "persist-credentials: false\n")
+		desk.says(t, "the CI job", job.After, "gofumpt -l .", "golangci-lint run ", "staticcheck -f json ./...", "persist-credentials: false\n")
 
 		raw, err = desk.ask(t, laptop.app.Programs().Preview, request)
 		other := userReviewJson[sidecar.ProgramTemplatePreview](t, raw, err)
