@@ -184,6 +184,10 @@ func publishUserPay6Host(ctx context.Context, t testing.TB, network *WorldNetwor
 	case outcome.State != sidecar.ApprovalOutcomeDone:
 		return errors.Join(outcome.Err, errors.New("the publish's grant did not activate"))
 	}
+	// the grant is the log's new head, which the laptop must hold for its next save or approval to be judged against
+	if err := network.Owner().Follower().Client().CatchUp(ctx); err != nil {
+		t.Fatalf("Sam's laptop did not follow the grant of %s it filed: %v", host, err)
+	}
 	return nil
 }
 
