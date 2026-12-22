@@ -413,6 +413,10 @@ func TestE2eUserStart5ForkedLog(t *testing.T) {
 			"^"+string(sidecar.SidecarEventHeadAlarm)+"\\b", 0, 1); err != nil {
 			t.Fatal(err)
 		}
+		if err := closing.Surprises().Expect("the phone logs which entry of the other history it refused", sidecartest.CaseSurpriseError,
+			regexp.QuoteMeta("[config]"+network.NetworkId.String())+" run refused at \\d+: a second A_n at a position this log holds$", 0, 2); err != nil {
+			t.Fatal(err)
+		}
 
 		phone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
 		defer phone.close(t)
