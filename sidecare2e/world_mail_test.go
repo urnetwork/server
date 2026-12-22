@@ -114,8 +114,11 @@ func (self *World) StartMail(ctx context.Context, device *sidecart3.T3Device, re
 		if err != nil {
 			return nil, fmt.Errorf("%s's evs client: %w", device.Name, err)
 		}
-		if _, err := running.AddComponent(sidecar.NewEvsComponent(client)); err != nil {
-			return nil, fmt.Errorf("%s's evs component: %w", device.Name, err)
+		// a device with gkm's keys lists the component as it makes the client, which its follower may have asked for since
+		if running.EvsClient() == nil {
+			if _, err := running.AddComponent(sidecar.NewEvsComponent(client)); err != nil {
+				return nil, fmt.Errorf("%s's evs component: %w", device.Name, err)
+			}
 		}
 	}
 	if _, err := running.MailWith(mailSettings); err != nil {
