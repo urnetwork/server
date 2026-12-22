@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -39,7 +40,9 @@ type winbackStripeTestEnv struct {
 	subscriptionForms  []url.Values
 	checkoutForms      []url.Values
 	promotionCodeForms []url.Values
-	unexpected         []string
+	// the Checkout sessions made, by id, as GET answers them
+	checkoutSessions map[string]map[string]any
+	unexpected       []string
 }
 
 func (self *winbackStripeTestEnv) writeJson(w http.ResponseWriter, status int, body any) {
@@ -58,7 +61,10 @@ func (self *winbackStripeTestEnv) form(t testing.TB, r *http.Request) url.Values
 // installWinbackStripeTestEnv stands up the fake Stripe API every call of the
 // two purchase paths reaches, and the configured price ids of both tiers.
 func installWinbackStripeTestEnv(t testing.TB) *winbackStripeTestEnv {
-	env := &winbackStripeTestEnv{promotionCodes: map[string]map[string]any{}}
+	env := &winbackStripeTestEnv{
+		promotionCodes:   map[string]map[string]any{},
+		checkoutSessions: map[string]map[string]any{},
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/subscriptions", func(w http.ResponseWriter, r *http.Request) {
 		env.writeJson(w, http.StatusOK, map[string]any{"object": "list", "url": "/v1/subscriptions", "data": []any{}, "has_more": false})
@@ -95,8 +101,26 @@ func installWinbackStripeTestEnv(t testing.TB) *winbackStripeTestEnv {
 		env.stateLock.Lock()
 		env.checkoutForms = append(env.checkoutForms, form)
 		n := len(env.checkoutForms)
+		id := fmt.Sprintf("cs_winback_%d", n)
+		env.checkoutSessions[id] = map[string]any{
+			"id":                  id,
+			"object":              "checkout.session",
+			"status":              "open",
+			"mode":                form.Get("mode"),
+			"client_reference_id": form.Get("client_reference_id"),
+		}
 		env.stateLock.Unlock()
-		env.writeJson(w, http.StatusOK, map[string]any{"id": fmt.Sprintf("cs_winback_%d", n), "object": "checkout.session", "client_secret": fmt.Sprintf("cs_winback_%d_secret", n)})
+		env.writeJson(w, http.StatusOK, map[string]any{"id": id, "object": "checkout.session", "client_secret": id + "_secret"})
+	})
+	mux.HandleFunc("GET /v1/checkout/sessions/{id}", func(w http.ResponseWriter, r *http.Request) {
+		env.stateLock.Lock()
+		checkoutSession := maps.Clone(env.checkoutSessions[r.PathValue("id")])
+		env.stateLock.Unlock()
+		if checkoutSession == nil {
+			env.writeJson(w, http.StatusNotFound, map[string]any{"error": map[string]any{"type": "invalid_request_error", "code": "resource_missing", "message": "No such checkout session"}})
+			return
+		}
+		env.writeJson(w, http.StatusOK, checkoutSession)
 	})
 	mux.HandleFunc("GET /v1/promotion_codes/{id}", func(w http.ResponseWriter, r *http.Request) {
 		env.stateLock.Lock()
@@ -131,6 +155,8 @@ func installWinbackStripeTestEnv(t testing.TB) *winbackStripeTestEnv {
 	previousToken := stripeApiToken
 	previousPublishableKey := stripePublishableKey
 	previousBackend := stripe.GetBackend(stripe.APIBackend)
+	previousBaseUrl := stripeApiBaseUrl
+	stripeApiBaseUrl = testServer.URL
 	stripeApiToken = func() string { return "sk_test_winback" }
 	stripePublishableKey = func() string { return "pk_test_winback" }
 	stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{
@@ -150,6 +176,7 @@ func installWinbackStripeTestEnv(t testing.TB) *winbackStripeTestEnv {
 	t.Cleanup(func() {
 		stripeApiToken = previousToken
 		stripePublishableKey = previousPublishableKey
+		stripeApiBaseUrl = previousBaseUrl
 		stripe.SetBackend(stripe.APIBackend, previousBackend)
 		for key := range priceIds {
 			stripeTierPriceCache.Delete(key)
@@ -176,6 +203,14 @@ func (self *winbackStripeTestEnv) addPromotionCode(id string, customerId string,
 	self.promotionCodes[id] = promo
 	self.stateLock.Unlock()
 	return promo
+}
+
+// setCheckoutStatus moves a Checkout session on: "complete" once its customer
+// finished it.
+func (self *winbackStripeTestEnv) setCheckoutStatus(id string, status string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.checkoutSessions[id]["status"] = status
 }
 
 func (self *winbackStripeTestEnv) lastSubscriptionForm() url.Values {

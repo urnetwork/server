@@ -3097,6 +3097,10 @@ func StripeCreateCheckoutSession(
 	}
 	// for a burst of the session's declined cards to find
 	purchaseStart.recordOrigin(clientSession.Ctx, checkoutSession.ID)
+	if !isDataPackItem(args.ItemId) {
+		// for the network's next purchase to find, if this one is paid by then
+		stripeRecordProCheckout(clientSession.Ctx, networkId, checkoutSession.ID)
+	}
 
 	glog.Infof(
 		"[stripe]checkout session %s created for network %s item %s (%s)\n",

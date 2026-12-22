@@ -57,6 +57,8 @@ func newStripePurchaseLimitTestApi(t testing.TB) *stripePurchaseLimitTestApi {
 	previousToken := stripeApiToken
 	previousPublishableKey := stripePublishableKey
 	previousBackend := stripe.GetBackend(stripe.APIBackend)
+	previousBaseUrl := stripeApiBaseUrl
+	stripeApiBaseUrl = testServer.URL
 	stripeApiToken = func() string { return "sk_test_purchase_limit" }
 	stripePublishableKey = func() string { return "pk_test_purchase_limit" }
 	stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{
@@ -66,6 +68,7 @@ func newStripePurchaseLimitTestApi(t testing.TB) *stripePurchaseLimitTestApi {
 	t.Cleanup(func() {
 		stripeApiToken = previousToken
 		stripePublishableKey = previousPublishableKey
+		stripeApiBaseUrl = previousBaseUrl
 		stripe.SetBackend(stripe.APIBackend, previousBackend)
 		testServer.Close()
 	})
