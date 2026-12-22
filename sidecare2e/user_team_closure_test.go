@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -46,10 +45,7 @@ func TestE2eUserTeam9HostedHandoffAndClose(t *testing.T) {
 
 func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool) {
 	t.Helper()
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatalf("the Team closure fixture needs an isolated, up loopback interface: %v", err)
-	}
+	requireLoopbackOnly(t, "the Team closure fixture")
 	runComputeLedgerStripeTest(t, nil, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		const closureRefundWindow = 90 * 24 * time.Hour
