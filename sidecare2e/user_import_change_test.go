@@ -512,12 +512,16 @@ func TestE2eUserImp13(t *testing.T) {
 			}
 		}
 
-		// Also: a link to the pulled commit says why it was pulled, and one to another commit has nothing to say
+		// Also: a link to the pulled commit says why it was pulled, and one to another commit has nothing to say. A link names
+		// a branch or a tag (§43.5), so each commit has its version's tag.
 		fixed := dana.push(ctx, t, stack, 0, 1)[0]
-		for commit, warns := range map[string]bool{pinned: true, fixed: false} {
-			if shown := dana.desk.mustRun(ctx, "import", source, "--ref", commit, "--name", "linked", "--harness", "claude", "--dry-run"); !strings.Contains(shown, commit) ||
-				strings.Contains(shown, pulled+" "+delisting.Advice) != warns {
-				t.Fatalf("the review of a link to %s:\n%s", commit, shown)
+		for tag, commit := range map[string]string{"v1": pinned, "v2": fixed} {
+			if err := dana.git.Tag(ctx, source, tag, commit, ""); err != nil {
+				t.Fatalf("tag %s of %s: %v", tag, source, err)
+			}
+			if shown := dana.desk.mustRun(ctx, "import", source, "--ref", tag, "--name", "linked", "--harness", "claude", "--dry-run"); !strings.Contains(shown, commit) ||
+				strings.Contains(shown, pulled+" "+delisting.Advice) != (commit == pinned) {
+				t.Errorf("the review of a link to %s, %s:\n%s", tag, commit, shown)
 			}
 		}
 
