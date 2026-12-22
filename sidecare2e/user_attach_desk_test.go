@@ -45,6 +45,18 @@ type userAttachDesk struct {
 	clock *parClock
 }
 
+// Puts a device's sessions on the case's clock. A step of it ends no claim, nor
+// a check of one that was at the store when the clock moved: a session that
+// cannot check its claim is withdrawn (QD-2166).
+func userAttachClock(core *sidecar.SidecarSettings, clock *parClock) {
+	core.Clock = clock
+	if core.Harness == nil {
+		core.Harness = sidecar.DefaultHarnessSettings()
+	}
+	core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = userAttachClaim, userAttachClaim
+	core.Harness.SessionClaimRenewAfter, core.Harness.SessionClaimTimeout = userAttachClaim/2, userAttachClaim/2
+}
+
 // Runs one case at the desk, and its shared close after it.
 func withUserAttachDesk(t *testing.T, settings *userAttachDeskSettings, run func(context.Context, testing.TB, *userAttachDesk)) {
 	t.Helper()
@@ -63,12 +75,7 @@ func withUserAttachDesk(t *testing.T, settings *userAttachDeskSettings, run func
 		clock := newParClock()
 		team := newUserFlTeam(t, ctx, world, executable)
 		team.configure = func(_ string, core *sidecar.SidecarSettings) {
-			core.Clock = clock
-			if core.Harness == nil {
-				core.Harness = sidecar.DefaultHarnessSettings()
-			}
-			core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = userAttachClaim, userAttachClaim
-			core.Harness.SessionClaimRenewAfter = userAttachClaim / 2
+			userAttachClock(core, clock)
 			if settings.Configure != nil {
 				settings.Configure(core)
 			}
@@ -97,6 +104,14 @@ func withUserAttachDesk(t *testing.T, settings *userAttachDeskSettings, run func
 		closing.finish(ctx, t)
 		schedule.finish(t)
 	})
+}
+
+// Gives the close what Dana's terminal shows of a run, which must say each of
+// says.
+func (self *userAttachDesk) show(ctx context.Context, t testing.TB, what, run string, says ...string) {
+	t.Helper()
+	self.closing.Screens().Showed("phone", what, self.command(t, ctx, nil, says, "show", run))
+	self.closing.Screens().Says("phone", what, says...)
 }
 
 // Opens Claude Code on the laptop. Dana reads and accepts its harness's

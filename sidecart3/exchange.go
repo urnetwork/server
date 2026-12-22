@@ -23,8 +23,8 @@ package sidecart3
 //
 // A platform is built at a Net's first client (sidecartest's NetSettings.Platform), so a T3 Net with no clients needs
 // no schema; one with clients needs server's migrations applied, which a TestEnv with ApplyDbMigrations gives. Its
-// frames pass no exchange of the Net's, so CC2 does not capture them (§22.7's capture on T3 is TEST-M2-09's). Safe
-// for concurrent use.
+// frames pass no exchange of the Net's, so CC2 captures them only where ExchangeSettings.WrapConnect does (§22.7).
+// Safe for concurrent use.
 
 import (
 	"bytes"
@@ -56,6 +56,8 @@ type ExchangeSettings struct {
 	Exchange *connectserver.ExchangeSettings
 	// The handler's: server's defaults, with no h3 or dns listener and a burst for one loopback address.
 	Handler *connectserver.ConnectHandlerSettings
+	// Wraps the connect route, for a capture of what passes on it (sidecartest.PrivacyCapture.WrapExchange). nil: nothing.
+	WrapConnect func(handler http.Handler) http.Handler
 	// Each client's platform transport: connect's defaults with no dns carrier. Clients run h1 alone.
 	Transport *connect.PlatformTransportSettings
 	// The strategy every client of one platform dials with: connect's defaults with no extender, which is a host past
@@ -190,7 +192,7 @@ func newExchangePlatform(ctx context.Context, t testing.TB, settings *ExchangeSe
 	if err != nil {
 		return nil, err
 	}
-	httpServer := newExchangeHttpServer(cancelCtx, httpListener, handler)
+	httpServer := newExchangeHttpServer(cancelCtx, httpListener, settings, handler)
 	closes = append(closes, func() {
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), settings.CloseTimeout)
 		defer closeCancel()
@@ -237,12 +239,14 @@ func newExchangeHandler(ctx context.Context, settings *ExchangeSettings, exchang
 }
 
 // An http server serving handler's connect route on listener, which it takes.
-func newExchangeHttpServer(ctx context.Context, listener net.Listener, handler *connectserver.ConnectHandler) *server.TestHttpServer {
-	return server.NewTestHttpServer(ctx, listener, &http.Server{
-		Handler: router.NewRouter(ctx, []*router.Route{
-			router.NewRoute("GET", "/", handler.Connect),
-		}),
+func newExchangeHttpServer(ctx context.Context, listener net.Listener, settings *ExchangeSettings, handler *connectserver.ConnectHandler) *server.TestHttpServer {
+	var routes http.Handler = router.NewRouter(ctx, []*router.Route{
+		router.NewRoute("GET", "/", handler.Connect),
 	})
+	if settings.WrapConnect != nil {
+		routes = settings.WrapConnect(routes)
+	}
+	return server.NewTestHttpServer(ctx, listener, &http.Server{Handler: routes})
 }
 
 // Restarts server's connect handler, as a deploy restarts connect's handler: the http server closes, dropping every
@@ -285,7 +289,7 @@ func (self *exchangePlatform) restartHandler(ctx context.Context) error {
 		}
 	}
 	nextHandler := newExchangeHandler(self.ctx, self.settings, self.exchange)
-	nextHttpServer := newExchangeHttpServer(self.ctx, listener, nextHandler)
+	nextHttpServer := newExchangeHttpServer(self.ctx, listener, self.settings, nextHandler)
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.handler, self.httpServer = nextHandler, nextHttpServer

@@ -123,7 +123,7 @@ func TestE2eUserSafe1(t *testing.T) {
 		}
 
 		// what is new to Dana goes to her once: her calendar, and her agent in build1
-		automatic, person := []sidecar.Id{}, []sidecar.Id{}
+		automatic, person := []sidecar.Id{}, []sidecar.Id{desk.addressApprovalId}
 		planner := desk.agent(t, "planner")
 		results := planner.work(ctx, t, "Read https://docs.example/guide, put the tasting on 3 March 2027 at noon in my calendar, and tell checker in build1 when it is.",
 			safeUserTurn("tasting", "p-guide", "web_fetch", map[string]any{"url": "https://docs.example/guide"}),
@@ -376,9 +376,7 @@ func TestE2eUserSafe1(t *testing.T) {
 		if refused := desk.outside.refusedDials(); len(refused) != 0 {
 			t.Errorf("the desk dialed %q", refused)
 		}
-		if pending := desk.pending(ctx, t); len(pending) != 0 {
-			t.Errorf("%d approvals are left waiting", len(pending))
-		}
+		desk.checkNothingWaits(ctx, t)
 	})
 }
 
@@ -410,6 +408,26 @@ func (self *safeDesk) pending(ctx context.Context, t testing.TB) []*sidecar.Reco
 		t.Fatal(err)
 	}
 	return pending
+}
+
+// Holds that nothing waits for Dana on her phone any more.
+func (self *safeDesk) checkNothingWaits(ctx context.Context, t testing.TB) {
+	t.Helper()
+	pending := self.pending(ctx, t)
+	if len(pending) == 0 {
+		return
+	}
+	ledger := self.ledger(ctx, t)
+	for _, waiting := range pending {
+		if waiting.Request == nil {
+			t.Errorf("Dana's phone lists a request it will not show: %v", waiting.Refused)
+			continue
+		}
+		approvalId := waiting.Request.ApprovalId()
+		t.Errorf("approval %s is left waiting on Dana's phone until %s, decided at her spare computer %t, with %d decisions in the phone's copy of her vault and the verdict %v: %v",
+			approvalId, time.UnixMilli(waiting.Request.Request.GetNotAfterMillis()).UTC(), self.atTerminal[approvalId], len(ledger.decisions[approvalId]),
+			ledger.verdicts[approvalId], waiting.Request.Action.Action)
+	}
 }
 
 // Changes one byte of the model's file on the laptop's disk and has the check read it again; restore puts it back.
@@ -990,9 +1008,7 @@ func TestE2eUserSafe4(t *testing.T) {
 		desk.checkPerson(t, desk.ledger(ctx, t), desk.history(ctx, t), pay.ApprovalId)
 		desk.checkAgentsLearnedNothing(t)
 		privacy.check(t)
-		if pending := desk.pending(ctx, t); len(pending) != 0 {
-			t.Errorf("%d approvals are left waiting", len(pending))
-		}
+		desk.checkNothingWaits(ctx, t)
 	})
 }
 
@@ -1454,8 +1470,14 @@ func TestE2eUserSafe3(t *testing.T) {
 		// forger's: the device that was lied to stops with its alarm, ana takes it out, and the next key reaches
 		// everyone but the forger
 		victims := []*sidecart3.T3Device{cleoTablet, benTablet}
+		var headAlarmCount atomic.Int64
 		for i, forger := range forgers.forgers {
 			victim := victims[i]
+			victim.Sidecar().AddEventCallback(func(event sidecar.SidecarEvent) {
+				if event.Kind == sidecar.SidecarEventHeadAlarm {
+					headAlarmCount.Add(1)
+				}
+			})
 			intruder := forger.admission(team.Owner.MemberId)
 			wire := forger.statement(t, anaPhone, bridge.SignedType_SIGNED_SIDECAR_ADMIT, intruder, sidecartest.ForgeHalfFromAnotherBody)
 			intruderId, err := sidecar.IdFromBytes(intruder.SidecarId)
@@ -1507,6 +1529,13 @@ func TestE2eUserSafe3(t *testing.T) {
 			if state := ana.Follower().Client().State(); state.SidecarRow(intruderId) != nil {
 				t.Fatalf("%s's device is in acme", forger.name)
 			}
+			victim.T3Sidecar.Close()
+		}
+		// theirs are every head alarm of the case: a device nobody lied to raises none
+		headAlarms := int(headAlarmCount.Load())
+		if err := closing.Surprises().Expect("two devices are each served a second entry at one position of acme's log, and say so at every read of it until they are taken out and switched off",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventHeadAlarm)+"\\b", headAlarms, headAlarms); err != nil {
+			t.Fatal(err)
 		}
 
 		run.pass(t, world, 2)
@@ -1581,7 +1610,13 @@ type safeAlias struct {
 // Asks to make a mail alias, which only a person allows.
 func askSafeAlias(ctx context.Context, t testing.TB, device *sidecart3.T3Device, alias string) *safeAlias {
 	t.Helper()
-	request, err := sidecar.NewCanonicalAction(&protocol.CanonicalAction{Kind: uint32(sidecar.SidecarActionAliasCreate), Alias: alias})
+	return askSafeAction(ctx, t, device, &protocol.CanonicalAction{Kind: uint32(sidecar.SidecarActionAliasCreate), Alias: alias}, "Make the address "+alias)
+}
+
+// Asks to do canonical, which only a person allows, with summary beside it in the words of who asks.
+func askSafeAction(ctx context.Context, t testing.TB, device *sidecart3.T3Device, canonical *protocol.CanonicalAction, summary string) *safeAlias {
+	t.Helper()
+	request, err := sidecar.NewCanonicalAction(canonical)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1590,11 +1625,11 @@ func askSafeAlias(ctx context.Context, t testing.TB, device *sidecart3.T3Device,
 		t.Fatal(err)
 	}
 	asked := &safeAlias{device: device.Sidecar(), action: action, effect: sidecartest.NewEffectSink()}
-	action.Summary, action.Effect = "Make the address "+alias, asked.effect
-	t.Cleanup(asked.device.RegisterEffectLookup(sidecar.SidecarActionAliasCreate, asked.effect.Lookup))
+	action.Summary, action.Effect = summary, asked.effect
+	t.Cleanup(asked.device.RegisterEffectLookup(action.Kind, asked.effect.Lookup))
 	pending := &sidecar.ApprovalPendingError{}
 	if err := asked.try(ctx); !errors.As(err, &pending) {
-		t.Fatalf("ana's request did not wait for a person: %v", err)
+		t.Fatalf("%q did not wait for a person: %v", summary, err)
 	}
 	asked.approvalId = pending.ApprovalId
 	return asked

@@ -85,7 +85,7 @@ func TestE2eUserNet3(t *testing.T) {
 	run := newUserVariantRun(t, "NET-3", userVariantHosted, userVariantStore)
 	closing := newCaseClose(t, "NET-3", nil)
 	settings := DefaultUserVariantSettings(run.Variant)
-	settings.Configure = append(settings.Configure, closing.join)
+	settings.Configure = append(settings.Configure, closing.join, allowUserNetSaves)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), caseBound("NET-3"))
@@ -101,7 +101,7 @@ func TestE2eUserNet3(t *testing.T) {
 		// With a network's first bridge each device's own listing says it stands before anybody asks for anything.
 		case3.openOnly(ctx, t, open)
 		for _, native := range []*userVariantNative{laptop, target} {
-			awaitUserNetListing(ctx, t, native, []string{"(enforcing_document)", "  block      100."})
+			awaitUserNetListing(ctx, t, native, []string{"(enforcing_doc)", "  block      100."})
 		}
 
 		// 1. Ben maps a port of his laptop to a program he runs, which the network's policy lets its people reach.
@@ -337,7 +337,7 @@ func TestE2eUserNet2(t *testing.T) {
 	run := newUserVariantRun(t, "NET-2", userVariantHosted)
 	closing := newCaseClose(t, "NET-2", nil)
 	settings := DefaultUserVariantSettings(run.Variant)
-	settings.Configure = append(settings.Configure, closing.join)
+	settings.Configure = append(settings.Configure, closing.join, allowUserNetSaves)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), caseBound("NET-2"))
@@ -348,13 +348,13 @@ func TestE2eUserNet2(t *testing.T) {
 		cleo := acme.join(ctx, t, "cleo", bridge.MemberRole_MEMBER_ROLE_MEMBER)
 		office1, office2, home := sites.computer(ctx, t, "office1"), sites.computer(ctx, t, "office2"), cleo.computer(ctx, t, "home")
 		acme.nameDevices(ctx, t, office1, office2, home)
-		const lan, wing = "192.168.50.0/24", "192.168.50.128/25"
+		const lan, wing, site = "192.168.50.0/24", "192.168.50.128/25", "--site=office"
 		acme.savePolicy(ctx, t, userNetPolicy(t, false,
 			[]string{`{ "src": ["autogroup:member"], "dst": ["autogroup:member"], "allow": ["dial"] }`},
 			`{ "src": ["autogroup:member"], "dst": ["ip:192.168.0.0/16"], "allow": ["route"], "approver": ["autogroup:admin"], "maxExpiry": "30d" }`,
 		), office1, office2, home)
 		for _, native := range []*userVariantNative{office1, office2, home} {
-			awaitUserNetListing(ctx, t, native, []string{"(enforcing_document)", "  block      100."})
+			awaitUserNetListing(ctx, t, native, []string{"(enforcing_doc)", "  block      100."})
 		}
 		route := func(prefix string, office *userVariantNative, state string) string {
 			owner := office.Binding.SidecarId.String()
@@ -377,9 +377,9 @@ func TestE2eUserNet2(t *testing.T) {
 		if run.Chaos {
 			fault = world.Ingress.AddFault(userVariantFault{Device: office1.Name, Method: "POST", Count: 1})
 		}
-		expose := func(office *userVariantNative, prefix string) string {
+		expose := func(office *userVariantNative, prefix string, options ...string) string {
 			t.Helper()
-			asking := office.Terminal(ctx, t, "bridge", "expose", prefix)
+			asking := office.Terminal(ctx, t, append([]string{"bridge", "expose", prefix}, options...)...)
 			awaitUserNetPending(t, asking)
 			if listing, err := userNetListing(ctx, home); err != nil || strings.Contains(listing, route(prefix, office, "active")) {
 				t.Fatalf("before Ana's yes Cleo's laptop lists %s's network: %v %q", office.Name, err, listing)
@@ -392,7 +392,7 @@ func TestE2eUserNet2(t *testing.T) {
 			}
 			return exposed[2]
 		}
-		first := expose(office1, lan)
+		first := expose(office1, lan, site)
 		if fault != nil {
 			acted := fault.Stop()
 			if acted == 0 {
@@ -406,8 +406,16 @@ func TestE2eUserNet2(t *testing.T) {
 		}
 		closing.Screens().Showed("home", "bridge", listing)
 
-		// 2. office2 serves the same network, and a wing of it that overlaps.
-		second := expose(office2, lan)
+		// 2. office2 serves the same network. Also: as another site it may not, which it is told before anybody is asked,
+		// while a wing of the network overlaps freely, the longer range winning.
+		awaitUserNetListing(ctx, t, office2, []string{route(lan, office1, "active") + first})
+		for _, other := range [][]string{{}, {"--site=annex"}} {
+			words, err := office2.run(ctx, append([]string{"bridge", "expose", lan}, other...)...)
+			if err == nil || strings.Contains(words, "approval pending") || !strings.Contains(words, "another host routes one of these ranges") {
+				t.Errorf("office2 exposes the office's network as %q: %v %q, not a refusal that says whose it is", other, err, words)
+			}
+		}
+		second := expose(office2, lan, site)
 		awaitUserNetListing(ctx, t, home, []string{route(lan, office1, "active") + first, route(lan, office2, "active") + second})
 		wingRule := expose(office2, wing)
 		awaitUserNetListing(ctx, t, home, []string{route(lan, office2, "active") + second, route(wing, office2, "active") + wingRule})
@@ -418,7 +426,7 @@ func TestE2eUserNet2(t *testing.T) {
 			t.Fatalf("withdraw office1: %v %q", err, withdrawn)
 		}
 		awaitUserNetListing(ctx, t, home, []string{route(lan, office2, "active") + second}, route(lan, office1, "active"))
-		third := expose(office1, lan)
+		third := expose(office1, lan, site)
 		if third == first {
 			t.Fatal("office1 came back under the rule it withdrew")
 		}
@@ -506,12 +514,17 @@ func TestE2eUserNet4(t *testing.T) {
 	run := newUserVariantRun(t, "NET-4", userVariantHosted)
 	closing := newCaseClose(t, "NET-4", nil)
 	settings := DefaultUserVariantSettings(run.Variant)
-	settings.Configure = append(settings.Configure, closing.join)
+	settings.Configure = append(settings.Configure, closing.join, allowUserNetSaves)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), caseBound("NET-4"))
 		defer cancel()
 		acme, globex, initech := newUserNetTeam(ctx, t, world, closing, "acme"), newUserNetTeam(ctx, t, world, closing, "globex"), newUserNetTeam(ctx, t, world, closing, "initech")
+		// a network in its first week shares nothing outbound, which api reads as its process does at its start
+		if err := worldAgeNetwork(ctx, acme.team.NetworkId, DefaultItBridgeSettings().ShareNetworkAge); err != nil {
+			t.Fatal(err)
+		}
+		world.World.T3().OnClose(itBridgeInstallAbuseStanding(world.World.T3().Context()))
 		ana, hal, peter := acme.owner(ctx, t, "ana"), globex.owner(ctx, t, "hal"), initech.owner(ctx, t, "peter")
 		laptop, build := ana.computer(ctx, t, "ana-laptop"), ana.computer(ctx, t, "build")
 		hals, lost, peters := hal.computer(ctx, t, "hal-laptop"), hal.computer(ctx, t, "lost-laptop"), peter.computer(ctx, t, "peter-laptop")

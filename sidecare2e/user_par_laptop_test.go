@@ -132,6 +132,8 @@ type userParDeskArgs struct {
 	Calendar bool
 	// Whether the world runs the broker, for a case that spends or raises a budget.
 	Compute bool
+	// Whether the person's machines have room for all the case runs at once, whatever else the test's own host does.
+	Roomy bool
 	// The variant the case's header names; empty for default.
 	Variant string
 }
@@ -339,8 +341,9 @@ func (self *userParDesk) policy(args *userParDeskArgs, settings *sidecar.Sidecar
 		// the Harness's own: the servers hold the device's signed writes and tokens to the real one
 		settings.Harness.SetClockForTest(self.calendar)
 	}
-	// what else runs on the test's host is no load of the person's machine
-	newUserParHost(name).install(settings)
+	if args.Roomy {
+		newUserParHost(name).install(settings)
+	}
 	if self.compute != nil {
 		self.compute.configureDevice("", settings)
 	}
@@ -667,7 +670,13 @@ func (self *userParAgent) prompt(t testing.TB, text string) int {
 // Waits until the run's turn, begun at from, settled, and answers every event so far.
 func (self *userParAgent) settled(t testing.TB, from int) []*sidecar.HarnessEvent {
 	t.Helper()
-	events := self.feed.await(t, self.Name()+"'s turn to settle", func(events []*sidecar.HarnessEvent) bool {
+	return self.settledWithin(t, self.feed.settings.ShownTimeout, from)
+}
+
+// settled, for a turn that waits on what may take limit to come.
+func (self *userParAgent) settledWithin(t testing.TB, limit time.Duration, from int) []*sidecar.HarnessEvent {
+	t.Helper()
+	events := self.feed.awaitWithin(t, limit, self.Name()+"'s turn to settle", func(events []*sidecar.HarnessEvent) bool {
 		return 0 <= userParIndex(events, from, sidecar.HarnessEventAgentSettled, "")
 	})
 	settled := userParIndex(events, from, sidecar.HarnessEventAgentSettled, "")
@@ -721,7 +730,13 @@ func (self *userParFeed) shown() []*sidecar.HarnessEvent {
 // Waits, within the bound of one shown event, until done holds for what the app has shown.
 func (self *userParFeed) await(t testing.TB, what string, done func(events []*sidecar.HarnessEvent) bool) []*sidecar.HarnessEvent {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(self.ctx, self.settings.ShownTimeout)
+	return self.awaitWithin(t, self.settings.ShownTimeout, what, done)
+}
+
+// await, for what may take limit to come.
+func (self *userParFeed) awaitWithin(t testing.TB, limit time.Duration, what string, done func(events []*sidecar.HarnessEvent) bool) []*sidecar.HarnessEvent {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(self.ctx, limit)
 	defer cancel()
 	for {
 		changed := self.monitor.NotifyChannel()

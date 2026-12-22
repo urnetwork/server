@@ -43,6 +43,7 @@ const (
 // See the file's comment.
 func TestE2eUserMerge4(t *testing.T) {
 	reportUserCase(t, "MERGE-4", "default")
+	finish := closeMerge1(t, "MERGE-4")
 
 	// every module file, by its directory below the checkouts' top
 	sources := []*merge4Source{}
@@ -88,6 +89,7 @@ func TestE2eUserMerge4(t *testing.T) {
 	}
 
 	merge4Releases(t)
+	finish()
 }
 
 // Requires every place to take each shared module from the one source the release allows.

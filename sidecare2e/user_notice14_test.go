@@ -2,6 +2,10 @@
 
 // NOTICE-14 (QD-1718, QD-1721): a search keeps its cursor through a sync that changes nothing, loses it to an erasure or
 // a lost read, and waits once, in all, for the syncs of what it reads.
+//
+// Two of QD-1721's three delays happen on real services: the directory's policy as the search opens, and the check of
+// the laptop's hits against the same log. The third, a vault's built index, does not: the index of a record log rides a
+// push of its own (sidecar's IndexCompanion), which no device makes yet, so every vault is scanned.
 
 package sidecare2e
 
@@ -202,7 +206,7 @@ func (self *notice14Phone) whole(ctx context.Context, t testing.TB, repoIds ...s
 	return self.shown(page)
 }
 
-// Pages through the vault one note at a time while a sync that finds nothing new is held: the second page comes while it
+// Pages through the vault one run at a time while a sync that finds nothing new is held: the second page comes while it
 // waits, a search that starts beside it answers whole once it ends, and the last page follows.
 func (self *notice14Phone) pagePastAQuietSync(ctx context.Context, t testing.TB, titles []string) {
 	t.Helper()
@@ -345,53 +349,45 @@ func awaitNotice14[T any](ctx context.Context, t testing.TB, what string, answer
 	}
 }
 
-// Watches for a search that finds one of logs being read and waits for it.
-func (self *notice14Tablet) watchWaits(t testing.TB, logs ...sidecar.Id) {
+// Watches for a search that finds the directory being read and waits for it.
+func (self *notice14Tablet) watchWait(t testing.TB) {
 	t.Helper()
-	for _, logId := range logs {
-		if err := self.world.T3().Net().Barriers().Arm(notice14Site("record.view.wait", logId), "", 0); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-// Lets any search still held at its wait for one of logs go on, for a case that stops early.
-func (self *notice14Tablet) letGo(logs ...sidecar.Id) {
-	barriers := self.world.T3().Net().Barriers()
-	for _, logId := range logs {
-		if site := notice14Site("record.view.wait", logId); slices.Contains(barriers.HeldSites(), site) {
-			_ = barriers.Release(site)
-		}
-	}
-}
-
-// Which of logs, watched by watchWaits, the search came to next, let go on into its wait.
-func (self *notice14Tablet) awaitWait(ctx context.Context, t testing.TB, logs ...sidecar.Id) sidecar.Id {
-	t.Helper()
-	barriers := self.world.T3().Net().Barriers()
-	found := -1
-	awaitPassiveVaultT3(t, ctx, "the search's next wait for a sync", func(context.Context) (bool, error) {
-		found = slices.IndexFunc(logs, func(logId sidecar.Id) bool {
-			return slices.Contains(barriers.HeldSites(), notice14Site("record.view.wait", logId))
-		})
-		return 0 <= found, nil
-	})
-	if err := barriers.Release(notice14Site("record.view.wait", logs[found])); err != nil {
+	if err := self.world.T3().Net().Barriers().Arm(notice14Site("record.view.wait", self.directoryId), "", 0); err != nil {
 		t.Fatal(err)
 	}
-	return logs[found]
 }
 
-// Checks an answer that left nothing out: every note, the folder's card, both logs searched, and the laptop asked.
-func (self *notice14Tablet) checkWhole(t testing.TB, when string, answer *notice14Answer, noteCount int) {
+// Lets a search still held at its wait for the directory go on, for a case that stops early.
+func (self *notice14Tablet) letGo() {
+	barriers := self.world.T3().Net().Barriers()
+	if site := notice14Site("record.view.wait", self.directoryId); slices.Contains(barriers.HeldSites(), site) {
+		_ = barriers.Release(site)
+	}
+}
+
+// Lets the search that watchWait watched for go on into its wait, once it comes to it.
+func (self *notice14Tablet) awaitWait(ctx context.Context, t testing.TB) {
 	t.Helper()
-	if problem := self.gap(answer, noteCount); problem != "" {
+	barriers, site := self.world.T3().Net().Barriers(), notice14Site("record.view.wait", self.directoryId)
+	awaitPassiveVaultT3(t, ctx, "the search's wait for the directory", func(context.Context) (bool, error) {
+		return slices.Contains(barriers.HeldSites(), site), nil
+	})
+	if err := barriers.Release(site); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Checks an answer that left nothing out: every run, the folder's card from a directory read whole, and the laptop's
+// answer for it.
+func (self *notice14Tablet) checkWhole(t testing.TB, when string, answer *notice14Answer, runCount int) {
+	t.Helper()
+	if problem := self.gap(answer, runCount); problem != "" {
 		t.Errorf("%s: %s", when, problem)
 	}
 }
 
 // What keeps an answer from being whole, "" for nothing.
-func (self *notice14Tablet) gap(answer *notice14Answer, noteCount int) string {
+func (self *notice14Tablet) gap(answer *notice14Answer, runCount int) string {
 	if answer.err != nil {
 		return "the search failed: " + answer.err.Error()
 	}
@@ -402,114 +398,117 @@ func (self *notice14Tablet) gap(answer *notice14Answer, noteCount int) string {
 	progress := answer.progress
 	described := fmt.Sprintf("%d hits; coverage %+v, excluded %+v, remote %s by %v, fallback %q",
 		len(answer.hits), progress.Coverage, progress.Excluded, progress.Remote, progress.RemoteBy, progress.FallbackReason)
-	if counts[self.vaultId] != noteCount || counts[self.directoryId] != 1 || len(answer.hits) != noteCount+1 {
-		return fmt.Sprintf("%d notes and %d cards of %s", counts[self.vaultId], counts[self.directoryId], described)
+	if counts[self.vaultId] != runCount || counts[self.directoryId] != 1 || len(answer.hits) != runCount+1 {
+		return fmt.Sprintf("%d runs and %d cards of %s", counts[self.vaultId], counts[self.directoryId], described)
 	}
-	for _, logId := range []sidecar.Id{self.vaultId, self.directoryId} {
-		if !slices.ContainsFunc(progress.Coverage, func(row sidecar.SearchRepoCoverage) bool { return row.RepoId == logId && row.State == "searched" }) ||
-			slices.ContainsFunc(progress.Excluded, func(row sidecar.SearchExclusion) bool { return row.RepoId == logId }) {
-			return "a log was not searched whole: " + described
-		}
+	if !slices.ContainsFunc(progress.Coverage, func(row sidecar.SearchRepoCoverage) bool {
+		return row.RepoId == self.directoryId && row.State == "searched"
+	}) || slices.ContainsFunc(progress.Excluded, func(row sidecar.SearchExclusion) bool { return row.RepoId == self.directoryId }) {
+		return "the directory was not searched whole: " + described
 	}
-	if progress.Remote != sidecar.SearchRemoteStateAnswered || progress.RemoteBy == nil || *progress.RemoteBy != self.laptopId || progress.FallbackReason != "" {
-		return "the laptop did not answer for every log: " + described
+	// the laptop has no index of the vault to answer from, so its answer is for the directory alone
+	if progress.Remote != sidecar.SearchRemoteStatePartial || progress.RemoteBy == nil || *progress.RemoteBy != self.laptopId {
+		return "the laptop did not answer for the directory: " + described
 	}
 	return ""
 }
 
-// Delays the built index, the directory and the check of the laptop's answer, one after another, for no longer than one
+// Delays the directory as the search opens and again as the laptop's hits are checked, for no longer in all than one
 // wait allows: the search answers whole.
-func (self *notice14Tablet) finishWithinTheWait(ctx context.Context, t testing.TB, noteCount int) {
+func (self *notice14Tablet) finishWithinTheWait(ctx context.Context, t testing.TB, runCount int) {
 	t.Helper()
-	logs := []sidecar.Id{self.vaultId, self.directoryId}
-	syncs := map[sidecar.Id]*notice14Sync{
-		self.vaultId:     holdNotice14Sync(ctx, t, self.world, "tablet's vault", self.reader, self.vaultId),
-		self.directoryId: holdNotice14Sync(ctx, t, self.world, "tablet's directory", self.reader, self.directoryId),
+	left := self.budget
+	var held *notice14Sync
+	hold := func(who string) {
+		t.Helper()
+		held = holdNotice14Sync(ctx, t, self.world, who, self.reader, self.directoryId)
+		self.watchWait(t)
 	}
 	defer func() {
-		for _, held := range syncs {
+		if held != nil {
 			held.release()
 		}
-		self.letGo(logs...)
+		self.letGo()
 	}()
-	self.watchWaits(t, logs...)
-	left := self.budget
-	pass := func(share int, logs ...sidecar.Id) sidecar.Id {
+	pass := func(share int) {
 		t.Helper()
-		waited := self.awaitWait(ctx, t, logs...)
+		self.awaitWait(ctx, t)
 		// each wait may take what the ones before it left, and no more
 		self.clock.awaitTimer(ctx, t, self.clock.Now().Add(left))
 		took := self.budget * time.Duration(share) / 100
 		self.clock.Advance(took)
 		left -= took
-		syncs[waited].finish(ctx, t)
-		return waited
+		held.finish(ctx, t)
 	}
+	hold("tablet's directory")
 	opened := self.search(ctx)
-	first := pass(35, logs...)
-	pass(30, slices.DeleteFunc(slices.Clone(logs), func(logId sidecar.Id) bool { return logId == first })...)
-	search := awaitNotice14(ctx, t, "the search after both syncs", opened)
+	pass(50)
+	search := awaitNotice14(ctx, t, "the search after the directory's sync", opened)
 	if search.err != nil {
-		t.Fatalf("the search after both syncs: %v", search.err)
+		t.Fatalf("the search after the directory's sync: %v", search.err)
 	}
-	// the laptop's answer comes while the vault is read once more
-	syncs[self.vaultId] = holdNotice14Sync(ctx, t, self.world, "tablet's vault again", self.reader, self.vaultId)
-	self.watchWaits(t, self.vaultId)
+	// the laptop's answer comes while the directory is read once more
+	hold("tablet's directory again")
 	answered := self.read(ctx, search.stream)
-	pass(25, self.vaultId)
-	self.checkWhole(t, "three delays within one wait", awaitNotice14(ctx, t, "the answer after three delays", answered), noteCount)
+	pass(40)
+	self.checkWhole(t, "two delays within one wait", awaitNotice14(ctx, t, "the answer after two delays", answered), runCount)
 }
 
-// Delays all three for longer than one wait: the first uses it up, and the search answers without waiting again, with
-// both logs named as left out.
-func (self *notice14Tablet) exceedTheWait(ctx context.Context, t testing.TB, noteCount int) {
+// Delays the directory for longer than one wait, from before the search opens to after its answer: the opening uses the
+// wait up, the check of the laptop's hits waits no more, and the answer names the directory as left out.
+func (self *notice14Tablet) exceedTheWait(ctx context.Context, t testing.TB, runCount int) {
 	t.Helper()
-	logs := []sidecar.Id{self.vaultId, self.directoryId}
-	vault := holdNotice14Sync(ctx, t, self.world, "tablet's vault", self.reader, self.vaultId)
-	defer vault.release()
-	directory := holdNotice14Sync(ctx, t, self.world, "tablet's directory", self.reader, self.directoryId)
-	defer directory.release()
-	defer self.letGo(logs...)
-	self.watchWaits(t, logs...)
+	held := holdNotice14Sync(ctx, t, self.world, "tablet's directory", self.reader, self.directoryId)
+	defer held.release()
+	defer self.letGo()
+	self.watchWait(t)
 	opened := self.search(ctx)
-	first := self.awaitWait(ctx, t, logs...)
+	self.awaitWait(ctx, t)
 	started := self.clock.Now()
 	self.clock.awaitTimer(ctx, t, started.Add(self.budget))
 	self.clock.Advance(self.budget)
-	// the clock stands still from here, so a second wait would never end
-	self.awaitWait(ctx, t, slices.DeleteFunc(slices.Clone(logs), func(logId sidecar.Id) bool { return logId == first })...)
 	search := awaitNotice14(ctx, t, "the search past its one wait, with the clock still", opened)
 	if search.err != nil {
 		t.Fatalf("the search past its one wait: %v", search.err)
 	}
-	answer := awaitNotice14(ctx, t, "the answer past the one wait, with the clock still", self.read(ctx, search.stream))
+	// the clock stands still from here, so a second wait would never end
+	self.watchWait(t)
+	answered := self.read(ctx, search.stream)
+	self.awaitWait(ctx, t)
+	answer := awaitNotice14(ctx, t, "the answer past the one wait, with the clock still", answered)
 	if took := self.clock.Now().Sub(started); took != self.budget {
 		t.Errorf("the search took %s of the tablet's time, want one wait of %s", took, self.budget)
 	}
 	if answer.err != nil {
 		t.Errorf("the search past its one wait: %v", answer.err)
 	}
-	for _, logId := range logs {
-		if !slices.ContainsFunc(answer.progress.Excluded, func(row sidecar.SearchExclusion) bool {
-			return row.RepoId == logId && row.Reason == sidecar.SearchExcludedUnbuilt
-		}) {
-			t.Errorf("the search does not say that it left out log %s: excluded %+v", logId, answer.progress.Excluded)
+	if !slices.ContainsFunc(answer.progress.Excluded, func(row sidecar.SearchExclusion) bool {
+		return row.RepoId == self.directoryId && row.Reason == sidecar.SearchExcludedUnbuilt
+	}) {
+		t.Errorf("the search does not say that it left out the directory: excluded %+v", answer.progress.Excluded)
+	}
+	// the laptop's own hits stay unshown too: this device cannot check them against a log it has not read whole
+	runs := 0
+	for _, hit := range answer.hits {
+		if hit.Repo == self.directoryId {
+			t.Errorf("the search shows %s of the directory, which it could not check", hit.Path)
 		}
-		// the laptop's own hits stay unshown too: this device cannot check them against a log it has not read whole
-		if slices.ContainsFunc(answer.hits, func(hit sidecar.SearchHit) bool { return hit.Repo == logId }) {
-			t.Errorf("the search shows a hit of log %s, which it could not check", logId)
+		if hit.Repo == self.vaultId {
+			runs++
 		}
 	}
-	if self.gap(answer, noteCount) == "" {
+	if runs != runCount {
+		t.Errorf("past its one wait the search shows %d runs of the vault, want %d", runs, runCount)
+	}
+	if self.gap(answer, runCount) == "" {
 		t.Error("the search called itself whole past its one wait")
 	}
-	vault.finish(ctx, t)
-	directory.finish(ctx, t)
-	after := awaitNotice14(ctx, t, "the search once both syncs had ended", self.search(ctx))
+	held.finish(ctx, t)
+	after := awaitNotice14(ctx, t, "the search once the sync had ended", self.search(ctx))
 	if after.err != nil {
-		t.Fatalf("the search once both syncs had ended: %v", after.err)
+		t.Fatalf("the search once the sync had ended: %v", after.err)
 	}
-	self.checkWhole(t, "once both syncs had ended", awaitNotice14(ctx, t, "the answer once both syncs had ended", self.read(ctx, after.stream)), noteCount)
+	self.checkWhole(t, "once the sync had ended", awaitNotice14(ctx, t, "the answer once the sync had ended", self.read(ctx, after.stream)), runCount)
 }
 
 // Search waits once and preserves a cursor across unchanged sync.
@@ -558,7 +557,7 @@ func TestE2eUserNotice14(t *testing.T) {
 		core := phone.app.Core()
 		phoneId := core.Identity().SidecarId
 
-		// Her vault holds three notes, a folder a file, and the team's directory that folder's card.
+		// Her vault holds the record of three runs, a folder a file, and the team's directory that folder's card.
 		writer, err := laptop.EvsClient()
 		if err != nil {
 			t.Fatal(err)
@@ -574,13 +573,27 @@ func TestE2eUserNotice14(t *testing.T) {
 		}
 		vaultId := vault.RepoId()
 		laptopRecord, laptopDirectory := userDayTeamRecord(ctx, t, laptop)
-		note := func(text string) *sidecar.RecordEntryRef {
+		// a new writer holds its first entries back until it has looked at what waited from before
+		userRecoveryWait(ctx, t, "the laptop's record to write at once", func() (bool, error) {
+			err := laptopRecord.Flush(ctx)
+			return err == nil, err
+		})
+		laptopRuns, err := laptop.Sidecar().Runs()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// in a team a note is the directory's, and what a vault's search shows is its runs
+		recordRun := func(title string) *sidecar.RecordEntryRef {
 			t.Helper()
+			runId := sidecar.NewId()
+			if err := laptopRuns.Create(ctx, &sidecar.RunFile{RunId: runId, Harness: "codex"}); err != nil {
+				t.Fatalf("begin a run on the laptop: %v", err)
+			}
 			refs, err := laptopRecord.Writer().Append(&sidecar.RecordDraft{
-				Kind: sidecar.RecordKindNote, Source: sidecar.RecordSourceAgent, NoSession: true, Body: &protocol.CoordinationBody{Text: text},
+				Kind: sidecar.RecordKindContext, Source: sidecar.RecordSourceObserved, RunId: &runId, Body: &protocol.ContextBody{Stage: 1, Harness: "codex", Title: title},
 			})
 			if err != nil || len(refs) != 1 || refs[0] == nil || refs[0].LogId != vaultId || refs[0].Spooled {
-				t.Fatalf("file a note in the vault: %+v, %v", refs, err)
+				t.Fatalf("record a run in the vault %s: %d refs, the first %+v, %v", vaultId, len(refs), slices.Concat(refs, []*sidecar.RecordEntryRef{nil})[0], err)
 			}
 			if err := laptopRecord.Land(ctx, refs); err != nil {
 				t.Fatal(err)
@@ -590,7 +603,7 @@ func TestE2eUserNotice14(t *testing.T) {
 		titles := []string{"Marshland survey at the inlet", "Marshland survey by the ferry", "Marshland survey under the bridge"}
 		entries := []*sidecar.RecordEntryRef{}
 		for _, title := range titles {
-			entries = append(entries, note(title))
+			entries = append(entries, recordRun(title))
 		}
 		const folderPath, folderText = "loans/marshland-gauge.txt", "Marshland gauge on loan until Friday"
 		folder, err := team.CreateRepo(ctx, laptop, protocol.RepoKind_REPO_KIND_GENERAL)
@@ -628,7 +641,7 @@ func TestE2eUserNotice14(t *testing.T) {
 			entry, found := view.reader.Entry(vaultId, ref.EntryId)
 			return complete && found && entry != nil && entry.State == state
 		}
-		awaitPassiveVaultT3(t, ctx, "the notes on the phone", func(context.Context) (bool, error) {
+		awaitPassiveVaultT3(t, ctx, "the runs on the phone", func(context.Context) (bool, error) {
 			return !slices.ContainsFunc(entries, func(ref *sidecar.RecordEntryRef) bool { return !holds(sidecar.RecordEntryLive, ref) }), nil
 		})
 		search := phone.app.GetSearch()
@@ -653,12 +666,12 @@ func TestE2eUserNotice14(t *testing.T) {
 				LogId: vaultId, EntryIds: []sidecar.Id{erased.EntryId}, Reason: sidecar.RecordErasureReasonPerson, Confirmed: true,
 			})
 			if err != nil || result == nil || !slices.Equal(result.Erased, []sidecar.Id{erased.EntryId}) {
-				t.Fatalf("erase a note on the laptop: %+v, %v", result, err)
+				t.Fatalf("erase a run on the laptop: %+v, %v", result, err)
 			}
-			closing.Effects().Did("a note erased", erased.EntryId.String())
+			closing.Effects().Did("a run erased", erased.EntryId.String())
 			awaitPassiveVaultT3(t, ctx, "the erasure on the phone", func(context.Context) (bool, error) { return holds(sidecar.RecordEntryErased, erased), nil })
 		}, vaultId)
-		closing.Effects().Read("a note erased", func(ctx context.Context) ([]string, error) {
+		closing.Effects().Read("a run erased", func(ctx context.Context) ([]string, error) {
 			marks, err := vault.ReadErasures(ctx, 0)
 			keys := []string{}
 			for _, mark := range marks {
@@ -712,7 +725,9 @@ func TestE2eUserNotice14(t *testing.T) {
 		awaitPassiveVaultWithinT3(t, ctx, time.Minute, "a whole search on the tablet", func(ctx context.Context) (bool, error) {
 			for _, logId := range []sidecar.Id{asker.vaultId, asker.directoryId} {
 				if err := reader.Sync(ctx, logId); err != nil {
-					problem = "sync the tablet's record: " + err.Error()
+					if ctx.Err() == nil {
+						problem = "sync the tablet's record: " + err.Error()
+					}
 					return false, nil
 				}
 			}
@@ -736,8 +751,8 @@ func TestE2eUserNotice14(t *testing.T) {
 		clock.run()
 
 		capture := world.T3().Net().Capture()
-		closing.Plant(capture, "note", titles[0])
-		closing.Plant(capture, "erased note", titles[2])
+		closing.Plant(capture, "run", titles[0])
+		closing.Plant(capture, "erased run", titles[2])
 		closing.Plant(capture, "file", folderText)
 		closing.Plant(capture, "folder's name", "Marshland instruments")
 		closing.expect(&caseNetwork{

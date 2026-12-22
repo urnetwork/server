@@ -20,6 +20,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
@@ -37,13 +38,41 @@ const (
 func (self *safeDesk) openMailbox(ctx context.Context, t testing.TB) {
 	t.Helper()
 	receivers := &WorldNetwork{T3Network: self.network.T3Network, Clients: self.network.Clients[1:]}
-	self.mailbox = worldSmokeMailInbound(t, self.world, defaultWorldSmokeSettings(), receivers)
+	smoke := defaultWorldSmokeSettings()
+	smoke.Mail.ApproveAlias = self.approveAddress
+	self.mailbox = worldSmokeMailInbound(t, self.world, smoke, receivers)
 	settings := defaultWorldSmokeMailSettings().Mail
 	mail, err := self.world.StartMail(ctx, self.laptop, false, settings)
 	if err != nil {
 		t.Fatal(err)
 	}
 	self.mailbox.Reader, self.mailbox.Mail = self.laptop, mail
+}
+
+// Dana reads on her phone that her spare computer asks for her mail address, and approves it there: the first decision
+// her vault holds.
+func (self *safeDesk) approveAddress(ctx context.Context, t testing.TB, gate *sidecar.ApprovalGate, approvalId sidecar.Id) {
+	t.Helper()
+	if err := self.spareRecord.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := self.phoneRecord.Reader().Sync(ctx, self.vaultId); err != nil {
+		t.Fatal(err)
+	}
+	approvals := self.phone.app.GetApprovals()
+	if shown := awaitUserRecordApprovalItem(ctx, t, approvals, approvalId); !strings.Contains(shown.Text, defaultWorldSmokeMailSettings().Alias) {
+		t.Fatalf("Dana's phone asks for her address with %q", shown.Text)
+	}
+	pending, err := self.phoneRecord.Approvals().Pending(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 1 || pending[0].Request == nil || pending[0].Request.ApprovalId() != approvalId {
+		t.Fatalf("Dana's phone holds %d requests, not her address's alone", len(pending))
+	}
+	approveUserRecordAction(ctx, t, approvals, self.phoneRecord, self.spareRecord, gate, approvalId, sdk.SidecarDecisionApprove,
+		self.phone.app.Core().Identity().SidecarId, pending[0].Request)
+	self.addressApprovalId = approvalId
 }
 
 // Delivers a plain message to Dana's address from the internet; its id as mail_list and mail_read name it.
@@ -133,7 +162,7 @@ type safeEnclave struct {
 func (self *safeDesk) addEnclave(ctx context.Context, t testing.TB, me *sidecar.AgentMeRegistration, egress sidecar.EnclaveEgressMode) *safeEnclave {
 	t.Helper()
 	laptop := self.laptop.Sidecar()
-	devices, err := self.network.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{Name: safeEnclaveName, Count: 1})
+	devices, err := self.network.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{Name: safeEnclaveName, Count: 1, Settings: self.device})
 	if err != nil {
 		t.Fatalf("enroll %s's sidecar: %v", safeEnclaveName, err)
 	}

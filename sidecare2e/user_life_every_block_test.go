@@ -30,6 +30,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // An answer the client was given and could not act on: a wrong one, or a refusal that isn't one of the service's own.
@@ -43,6 +44,9 @@ type life6Work struct {
 	step func(ctx context.Context, index int) error
 
 	stateLock sync.Mutex
+	// when the newest try began, and whether it still runs
+	begunAt time.Time
+	trying  bool
 	// how many pieces were taken, and when the newest one that was had started
 	taken   int
 	takenAt time.Time
@@ -57,6 +61,11 @@ func (self *life6Work) run(ctx context.Context) {
 	defer tick.Stop()
 	for index := 0; ctx.Err() == nil; {
 		startedAt := time.Now()
+		func() {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			self.begunAt, self.trying = startedAt, true
+		}()
 		err := self.step(ctx, index)
 		if ctx.Err() != nil {
 			return
@@ -64,6 +73,7 @@ func (self *life6Work) run(ctx context.Context) {
 		func() {
 			self.stateLock.Lock()
 			defer self.stateLock.Unlock()
+			self.trying = false
 			if err == nil {
 				index += 1
 				self.taken, self.takenAt = self.taken+1, startedAt
@@ -85,11 +95,18 @@ func (self *life6Work) run(ctx context.Context) {
 	}
 }
 
-// How many tries the work has ended, whichever way, and when the newest piece that was taken had started.
-func (self *life6Work) progress() (tries int, takenAt time.Time) {
+// When the newest piece that was taken had begun.
+func (self *life6Work) newestTaken() time.Time {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	return self.taken + self.failed, self.takenAt
+	return self.takenAt
+}
+
+// Whether a try runs now or began after at.
+func (self *life6Work) triedSince(at time.Time) bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.trying || self.begunAt.After(at)
 }
 
 // The published page: its name, the key its visitor pins and what it answers.
@@ -149,6 +166,12 @@ func publishLife6Page(ctx context.Context, t testing.TB, world *World, settings 
 // each network was charged for what it used.
 func TestE2eUserLife6EveryBlock(t *testing.T) {
 	reportUserCase(t, "LIFE-6", "two-versions")
+	closing := newCaseClose(t, "LIFE-6", nil)
+	closing.leaveOut("the case reads each push and each message back once, by its version and its subject", sidecartest.CaseCheckOnce)
+	closing.leaveOut("the case holds each network's debits to its meters itself, to the byte", sidecartest.CaseCheckMoney)
+	closing.leaveOut("the case files no approval and no erasure, and reads its writes back from a second device", sidecartest.CaseCheckRecord)
+	closing.leaveOut("the case has no app: a push, a sender, a visitor, a program and a resolver each read their own answers", sidecartest.CaseCheckScreen)
+	closing.leaveOut("the case stops each service under its callers, and both sides say so in their logs", sidecartest.CaseCheckSurprises)
 	olderPath, olderDigest := os.Getenv("UR_LIFE6_EVS_OLDER_BINARY"), os.Getenv("UR_LIFE6_EVS_OLDER_SHA256")
 	if olderPath == "" || olderDigest == "" {
 		t.Skip("requires the older pinned stock EVS binary and its SHA-256 digest")
@@ -165,6 +188,7 @@ func TestE2eUserLife6EveryBlock(t *testing.T) {
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.Net = sidecart3.DefaultSettings()
 		settings.T3.Net.ObserveFileClusters = func(configs []*server.FileClusterConfig) { clusters = configs }
+		closing.join(settings)
 		world := NewWorld(t, settings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 9*time.Minute)
@@ -368,7 +392,7 @@ func TestE2eUserLife6EveryBlock(t *testing.T) {
 			defer cancel()
 			if err := s5Wait(phaseCtx, func() error {
 				for _, work := range works {
-					if _, takenAt := work.progress(); !takenAt.After(from) {
+					if !work.newestTaken().After(from) {
 						return fmt.Errorf("%s did not go on", work.name)
 					}
 				}
@@ -380,10 +404,6 @@ func TestE2eUserLife6EveryBlock(t *testing.T) {
 		goesOn("before the update", time.Now())
 		for _, block := range world.blocks {
 			name := block.Name()
-			tries := make([]int, len(works))
-			for index, work := range works {
-				tries[index], _ = work.progress()
-			}
 			runs := block.RunCount()
 			if err := world.Stop(name); err != nil {
 				t.Fatalf("stop %s for its update: %v", name, err)
@@ -391,10 +411,12 @@ func TestE2eUserLife6EveryBlock(t *testing.T) {
 			if name == WorldBlockEvs {
 				evs.run = newRelease
 			}
-			// everybody meets the network without it
+			// Everybody meets the network without it. A device's push waits for its service by itself, one begun as it
+			// stopped too, so what counts is a try that is still open or began since, not one that ended.
+			down := time.Now()
 			awaitPassiveVaultT3(t, ctx, "each person's work to be tried while "+name+" is updated", func(context.Context) (bool, error) {
-				for index, work := range works {
-					if now, _ := work.progress(); now < tries[index]+2 {
+				for _, work := range works {
+					if !work.triedSince(down) {
 						return false, nil
 					}
 				}
@@ -468,5 +490,12 @@ func TestE2eUserLife6EveryBlock(t *testing.T) {
 				t.Errorf("%s's balances after the update: %+v, its meters: %s", network.Name, ledger, ledgers.Meters.Describe(network.NetworkId))
 			}
 		}
+
+		capture := closing.currentCapture()
+		for index := range pushed {
+			closing.Plant(capture, "a note", strings.TrimSpace(pushText(index)))
+		}
+		closing.Plant(capture, "a message", strings.TrimSpace(smoke.Mail.Body))
+		closing.finish(ctx, t)
 	})
 }

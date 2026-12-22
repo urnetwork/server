@@ -7,6 +7,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
@@ -34,6 +36,12 @@ const (
 	notice7Password = "password"
 	// where the first Owner's app says what to do before the account can go
 	notice7BenScreen = "Ben's app"
+	// what a first Owner reads on her laptop until she is removed
+	notice7AnaScreen = "Ana's laptop"
+	notice7NotePath  = "rota.txt"
+	notice7Note      = "Ben opens the shop on Monday, Ana on Tuesday."
+	// how long a removed device may take to be refused the note
+	notice7RefusedRead = 10 * time.Second
 )
 
 // The name of a network a removal gives a person left with none.
@@ -498,6 +506,8 @@ func TestE2eUserNotice7(t *testing.T) {
 		team := world.newTeam(ctx, t, "notice-fields", 0)
 		ana, ben := team.ana, team.ben
 		cleo := world.addMember(ctx, t, team, "notice-cleo", 0)
+		// step 2 removes Dov, who joins now: Ana's new password signs out the laptop she admits people on
+		dov := world.addMember(ctx, t, team, "notice-dov", 0)
 		uri, err := world.NewPerson(ctx, "notice-uri")
 		if err != nil {
 			t.Fatal(err)
@@ -619,6 +629,14 @@ func TestE2eUserNotice7(t *testing.T) {
 			}
 			old := world.newTeam(ctx, t, fmt.Sprintf("notice-left-%d", i), benDeviceCount)
 			anaId, anaMember := old.anaDevice.Sidecar().Identity().SidecarId, server.Id(old.ana.MemberId)
+			// a note of the Team's, which her laptop opens while she belongs to it
+			notes, err := old.CreateRepo(ctx, old.anaDevice, protocol.RepoKind_REPO_KIND_GENERAL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeUserLife4File(ctx, t, notes, notice7NotePath, notice7Note, false)
+			readUserLife4File(ctx, t, notes, notice7NotePath, notice7Note)
+			closing.Screens().Showed(notice7AnaScreen, "the Team's note", notice7Note)
 			left, _ := world.signIn(ctx, t, old.ana.Email, notice7Password)
 			leaving := map[string]string{"Ana's session in the Team": left}
 			benNetworks := notice7Networks(ctx, old.ben.UserId)
@@ -646,6 +664,14 @@ func TestE2eUserNotice7(t *testing.T) {
 				t.Errorf("%s left Ana's membership in place", removal.how)
 			}
 			world.requireSessions(ctx, t, "after "+removal.how, false, leaving)
+			func() {
+				reading, cancel := context.WithTimeout(ctx, notice7RefusedRead)
+				defer cancel()
+				var opened bytes.Buffer
+				if _, err := notes.ReadHead(reading, &sidecar.EvsReadArgs{Path: notice7NotePath, Fresh: true}, &opened); err == nil || opened.Len() != 0 {
+					t.Errorf("after %s Ana's laptop still opens the Team's note: %d bytes, %v", removal.how, opened.Len(), err)
+				}
+			}()
 			requireUserLife4Identity(ctx, t, world.api, anaId, old.anaDevice.Bearer(), false)
 			world.requireGivenNetwork(ctx, t, removal.how, old, anaId)
 			if after := notice7Networks(ctx, old.ben.UserId); len(after) != 1 || !maps.Equal(after, benNetworks) {
@@ -656,7 +682,6 @@ func TestE2eUserNotice7(t *testing.T) {
 			}
 		}
 		// a member who has a network keeps it and is given none
-		dov := world.addMember(ctx, t, team, "notice-dov", 0)
 		dovNetworks := notice7Networks(ctx, dov.UserId)
 		if err := team.DenyMember(ctx, ben, dov); err != nil {
 			t.Fatal(err)
@@ -705,6 +730,8 @@ func TestE2eUserNotice7(t *testing.T) {
 			t.Fatalf("the last Owner's deletion answered %+v, %+v", refused, refused.Error)
 		}
 		screens := closing.Screens()
+		screens.Says(notice7AnaScreen, "the Team's note", notice7Note)
+		closing.Plant(world.T3().Net().Capture(), "Team note", notice7Note)
 		screens.Showed(notice7BenScreen, "the refused deletion", refused.Error.Message)
 		screens.SaysError(notice7BenScreen, "the refused deletion", "last Owner", "Make another member Owner")
 		if model.GetNetworkUser(ctx, ben.UserId) == nil || model.IsNetworkDeleted(ctx, ben.PersonalNetworkId) || model.IsNetworkDeleted(ctx, team.NetworkId) {

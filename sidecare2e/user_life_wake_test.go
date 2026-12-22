@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,7 +24,6 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/pushservice"
-	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // Sam's two asleep apps lease the same hosted store and approval notices. The
@@ -229,7 +229,7 @@ func runUserLife7HostedWake(t *testing.T, qualification *userLife7Qualification,
 		oldToken := apple.token
 		apple.setToken(ctx, t, "fixture-life7-apns-replaced-"+sidecar.NewId().String())
 		apple.lease(ctx, t, repoId, "reports")
-		apple.lease(ctx, t, vault, "a")
+		apple.awaitApprovalLease(ctx, t, vault)
 		apple.sleep(ctx, t)
 		t.Log("the same signed store commit woke both vendor registrations and the APNs app verified it")
 
@@ -422,6 +422,29 @@ type userLifeWakePhone struct {
 	platform  string
 	sidecarId sidecar.Id
 	revision  int64
+	// The approvals the app told its listeners of since it opened last.
+	approvals *userLifeApprovalEvents
+}
+
+// The approval_pending events of one opened app.
+type userLifeApprovalEvents struct {
+	stateLock sync.Mutex
+	counts    map[string]int
+}
+
+func (self *userLifeApprovalEvents) SidecarEvent(event *sdk.SidecarEvent) {
+	if event.Kind != string(sidecar.SidecarEventApprovalPending) || event.ApprovalId == nil {
+		return
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.counts[event.ApprovalId.String()] += 1
+}
+
+func (self *userLifeApprovalEvents) count(approvalId sidecar.Id) int {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.counts[approvalId.String()]
 }
 
 func newUserLifeWakePhone(ctx context.Context, t testing.TB, world *World, phone *userSdkPhone, platform string,
@@ -432,7 +455,7 @@ func newUserLifeWakePhone(ctx context.Context, t testing.TB, world *World, phone
 	result := &userLifeWakePhone{
 		userRecordApprovalWake: &userRecordApprovalWake{
 			redis: host.Redis, clientId: connect.Id(identity.ClientId), settled: make(chan *pushservice.WakeSettled, 64),
-			vendor: sidecartest.NewFakeWakeVendor(platform, host.ClockOrReal()),
+			vendor: newCaseWakeVendor(world, platform),
 		},
 		phone: phone, platform: platform, sidecarId: identity.SidecarId,
 	}
@@ -520,6 +543,9 @@ func (self *userLifeWakePhone) open(ctx context.Context, t testing.TB) {
 func (self *userLifeWakePhone) openWithApp(ctx context.Context, t testing.TB, openApp func(testing.TB, *userSdkPhone) *sdk.Sidecar) {
 	t.Helper()
 	self.phone.app = openApp(t, self.phone)
+	self.approvals = &userLifeApprovalEvents{counts: map[string]int{}}
+	listening := self.phone.app.AddEventListener(userSdkEventListener(self.approvals.SidecarEvent))
+	t.Cleanup(listening.Close)
 	s12SdkResult(ctx, t, "reopen the SDK phone", func(callback sdk.SidecarResultCallback) { self.phone.app.Unlock("", callback) })
 	awaitUserSdkState(ctx, t, self.phone.app, sidecar.SidecarStateOnline, "")
 	identity := self.phone.app.Core().Identity()
@@ -587,81 +613,34 @@ func (self *userLifeWakePhone) showApproval(ctx context.Context, t testing.TB, v
 	if reopened.PushId != notice.PushId || reopened.CommitVersion != notice.CommitVersion || reopened.SignerSidecarId != notice.SignerSidecarId {
 		t.Fatal("the reopened app verified a different signed approval notice")
 	}
-	record, err := core.Record()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := record.Reader().Sync(ctx, vault); err != nil {
-		t.Fatal(err)
-	}
-	// The app's OS callback is the missing host seam. The core resync still
-	// reads the actual EVS-backed approvals and raises the SDK event itself.
-	appEvents := make(chan struct{}, 4)
-	sub := self.phone.app.AddEventListener(userSdkEventListener(func(event *sdk.SidecarEvent) {
-		if event.Kind == string(sidecar.SidecarEventApprovalPending) && event.ApprovalId != nil && event.ApprovalId.String() == approvalId.String() {
-			select {
-			case appEvents <- struct{}{}:
-			default:
-			}
-		}
-	}))
-	defer sub.Close()
-	phone, err := core.BindApprovalPhone(&sidecar.ApprovalPhoneArgs{
-		Leaser: &userLifeApprovalLeaser{ctx: ctx, evs: core.EvsClient()},
-		Logs: func() ([]sidecar.ApprovalPhoneLog, error) {
-			return []sidecar.ApprovalPhoneLog{{LogId: vault, Vault: true}}, nil
-		},
+	// The app reads the request itself, tells its listeners once, and lists it.
+	awaitPassiveVaultT3(t, ctx, "the reopened "+self.platform+" app's word of the request", func(context.Context) (bool, error) {
+		return 0 < self.approvals.count(approvalId), nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	resynced, err := phone.Resync(ctx)
-	wanted := []sidecar.ApprovalPhoneLease{{RepoId: vault, Prefix: "a/"}}
-	if err != nil || resynced == nil || !slices.Equal(resynced.Raised, []sidecar.Id{approvalId}) || resynced.NoticesIgnored != 0 ||
-		!slices.Equal(resynced.Leased, wanted) || !slices.Equal(resynced.Due, wanted) {
-		t.Fatalf("the resumed approval view did not raise the verified request: %+v, %v", resynced, err)
-	}
-	select {
-	case <-appEvents:
-	case <-ctx.Done():
-		t.Fatal(ctx.Err())
-	}
-	view := self.phone.app.GetApprovals()
-	item := awaitUserRecordApprovalItem(ctx, t, view, approvalId)
+	item := awaitUserRecordApprovalItem(ctx, t, self.phone.app.GetApprovals(), approvalId)
 	if !strings.Contains(item.Text, alias) || !strings.Contains(item.Text, summary) {
 		t.Fatal("the SDK displayed content other than the filed approval")
 	}
-	if replay, err := phone.Resync(ctx); err != nil || replay == nil || len(replay.Raised) != 0 || !slices.Contains(replay.Pending, approvalId) {
-		t.Fatalf("resync should keep the request pending without raising it again: %+v, %v", replay, err)
+	replay, err := core.ApprovalPhone().Resync(ctx)
+	if err != nil || len(replay.Raised) != 0 || replay.NoticesIgnored != 0 || !slices.Contains(replay.Pending, approvalId) {
+		t.Fatalf("a resync should keep the request pending without raising it again: %+v, %v", replay, err)
+	}
+	if count := self.approvals.count(approvalId); count != 1 {
+		t.Fatalf("the app told of the one request %d times", count)
 	}
 }
 
-// The fixture's app host renews its own approval prefix through real EVS.
-// Existing leases were established before sleep with the same subscription.
-type userLifeApprovalLeaser struct {
-	ctx context.Context
-	evs *sidecar.EvsClient
-}
-
-func (self *userLifeApprovalLeaser) Lease(lease sidecar.ApprovalPhoneLease, notify func(sidecar.ApprovalPhoneLease)) (func(), error) {
-	if lease.EveryRef || lease.Ref != "" || lease.Prefix != "a/" {
-		return nil, errors.New("the hosted fixture only follows the main approval prefix")
-	}
-	sub, err := self.evs.Repo(lease.RepoId).Subscribe(self.ctx, &sidecar.EvsSubscribeArgs{
-		RefName: sidecar.EvsMainRefName, Paths: []string{"a"}, Changes: func(*sidecar.EvsRepoChange) { notify(lease) },
+// Waits until the open app itself leases the approval notices of vault, which evs keeps while the app is closed.
+func (self *userLifeWakePhone) awaitApprovalLease(ctx context.Context, t testing.TB, vault sidecar.Id) {
+	t.Helper()
+	awaitPassiveVaultT3(t, ctx, "the "+self.platform+" app's own lease of its approval notices", func(ctx context.Context) (bool, error) {
+		part := self.phone.app.Core().ApprovalPhone()
+		if part == nil {
+			return false, nil
+		}
+		resynced, err := part.Resync(ctx)
+		return err == nil && resynced.LeasesOwed == 0 && slices.Contains(resynced.Leased, sidecar.ApprovalPhoneLease{RepoId: vault, Prefix: "a/"}), nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	return sub.Close, nil
-}
-
-func (self *userLifeApprovalLeaser) Standing(sidecar.Id) ([]sidecar.ApprovalPhoneLease, error) {
-	return nil, nil
-}
-
-func (self *userLifeApprovalLeaser) Drop(sidecar.ApprovalPhoneLease) error {
-	return errors.New("the fixture owns no orphaned approval lease")
 }
 
 // This scenario files the request for review and leaves the effect pending.

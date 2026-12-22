@@ -43,7 +43,7 @@ import (
 // Cleo's laptop opens two equally named repos by project and signs out of the
 // employer's network from its project while the personal project stays usable.
 func TestE2eUserStart7HostedNativeNetworkSelection(t *testing.T) {
-	runUserStartSelection(t, false, nil)
+	runUserStartSelection(t, userStart7Leaves, nil, nil)
 }
 
 // After the native restart, each network has a separately signed note at the same path.
@@ -52,11 +52,25 @@ func TestE2eUserStart7(t *testing.T) {
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
 	}
-	runUserStartSelection(t, true, qualification)
+	runUserStartSelection(t, userStart7WorksOn, qualification, nil)
 }
 
-// Exercises the one laptop's actual native network selection, desktop search and signed logout.
-func runUserStartSelection(t *testing.T, verifyRestartWrite bool, qualification *userStart7Qualification) {
+// How the laptop's membership of acme ends.
+type userStart7End int
+
+const (
+	// Cleo leaves acme on the laptop.
+	userStart7Leaves userStart7End = iota
+	// The whole case: she has mail and a record in both networks, leaves acme, and works on in her own after a restart.
+	userStart7WorksOn
+	// Another of her devices removes the laptop from acme while its daemon is stopped.
+	userStart7Removed
+)
+
+// Exercises the one laptop's actual native network selection, desktop search and signed logout. cut, nil for none, is
+// the fault of a chaos run that ends in userStart7Removed.
+func runUserStartSelection(t *testing.T, end userStart7End, qualification *userStart7Qualification, cut func(world *World)) {
+	verifyRestartWrite := end == userStart7WorksOn
 	closing := newCaseClose(t, "START-7", nil)
 	binary := os.Getenv(nativePublicTlsBinaryEnv)
 	if binary == "" {
@@ -87,6 +101,9 @@ func runUserStartSelection(t *testing.T, verifyRestartWrite bool, qualification 
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Hosts.DnsRoot = clientSettings.UserRoot + "."
+		// the mail edges take the networks' names under the root the DNS gives them
+		settings.Hosts.TlsEdgeRoot, settings.Hosts.MxRouteRoot = clientSettings.UserRoot, clientSettings.UserRoot
+		settings.Hosts.MxPlatformRoot, settings.Hosts.SmtpRoot = clientSettings.UserRoot, clientSettings.UserRoot
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.Domain = strings.TrimPrefix(apiOrigin.Host, "api.")
 		settings.T3.Sidecar.ApiOrigin = clientSettings.ApiUrl
@@ -94,11 +111,16 @@ func runUserStartSelection(t *testing.T, verifyRestartWrite bool, qualification 
 		settings.T3.Sidecar.ServiceOriginFormat = "https://%s." + settings.T3.Domain
 		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		timeout := 4 * time.Minute
+		if verifyRestartWrite {
+			settings.Blocks = userMailWorldBlocks()
+			timeout = 8 * time.Minute
+		}
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		closing.join(settings)
 		world := NewWorld(t, settings)
 		defer world.Close()
-		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
+		ctx, cancel := world.StepContext(t.Context(), timeout)
 		defer cancel()
 
 		cleo, err := world.NewPerson(ctx, "cleo")
@@ -116,11 +138,19 @@ func runUserStartSelection(t *testing.T, verifyRestartWrite bool, qualification 
 		if err := worldNameHostedStore(ctx, personalNetwork.NetworkId, true); err != nil {
 			t.Fatal(err)
 		}
-		personalDevices, err := personalNetwork.AddSidecars(ctx, 1, nil)
+		personalDeviceCount := 1
+		if verifyRestartWrite {
+			// her mail comes in at a device that is always on
+			personalDeviceCount = 2
+		}
+		personalDevices, err := personalNetwork.AddSidecars(ctx, personalDeviceCount, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if err := personalNetwork.Bootstrap(ctx, personalDevices[0]); err != nil {
+			t.Fatal(err)
+		}
+		if err := personalNetwork.Admit(ctx, personalDevices[1:]); err != nil {
 			t.Fatal(err)
 		}
 		personal := &WorldNetwork{T3Network: personalNetwork, Clients: personalDevices}
@@ -209,7 +239,23 @@ func runUserStartSelection(t *testing.T, verifyRestartWrite bool, qualification 
 		personalProject := userStartSelectionProject(t, home, "personal", personalLabel)
 		workProject := userStartSelectionProject(t, home, "work", workLabel)
 		neutralProject := userStartSelectionProject(t, home, "neutral", "")
+		personalSide := &userStart7Side{
+			name: "her own network", reader: personalDevices[0], networkId: personal.NetworkId, repo: personalRepo, key: personalKey,
+			label: personalLabel, domain: personalLabel + "." + strings.TrimSuffix(clientSettings.UserRoot, "."), project: personalProject,
+			path: path, body: personalBody, note: "The boots order is personalheather.", log: sidecar.RecordProjectionLogVault,
+		}
+		// a note a harness makes at a team goes to the team's directory
+		workSide := &userStart7Side{
+			name: "acme", reader: workDevices[0], networkId: work.NetworkId, repo: workRepo, key: workKey,
+			label: workLabel, domain: workLabel + "." + strings.TrimSuffix(clientSettings.UserRoot, "."), project: workProject,
+			path: path, body: workBody, note: "The review figures are workplaceslate.", log: sidecar.RecordProjectionLogDirectory,
+		}
+		if verifyRestartWrite {
+			openUserStart7Mail(ctx, t, world, personal, work, personalSide, workSide)
+			t.Log("Cleo has one message at her own address and one at acme")
+		}
 		profile := newUserStartSelectionProfile(t, binary, world, clientSettings, home)
+		profile.log = filepath.Join(home, "ur-daemon.log")
 		native := startUserStartSelectionDaemon(ctx, t, profile)
 		defer native.close()
 		if err := native.waitReady(ctx); err != nil {
@@ -227,14 +273,60 @@ func runUserStartSelection(t *testing.T, verifyRestartWrite bool, qualification 
 		approveUserStartSelectionDevice(ctx, t, workDevices[0], workBinding, member.MemberId)
 		awaitUserStartSelectionNetworks(ctx, t, native, personalBinding, workBinding)
 		t.Log("Cleo's native daemon has two independently admitted network identities")
+		personalSide.binding, workSide.binding = personalBinding, workBinding
+		requireUserStart7Apart(t, personalSide, workSide)
 
 		// The bare project has no default. Both labelled projects select only
 		// their own repo and file, including the version and signing device.
 		userStartSelectionMcpRefusal(ctx, t, native, neutralProject, "several networks: name one of", personalLabel, workLabel)
 		closing.Screens().Showed("Cleo's laptop", "personal note",
 			checkUserStartSelectionRepo(ctx, t, native, personalProject, personalRepo.RepoId(), workRepo.RepoId(), path, personalBody, personalSigner, personalWrite))
-		checkUserStartSelectionRepo(ctx, t, native, workProject, workRepo.RepoId(), personalRepo.RepoId(), path, workBody, workSigner, workWrite)
+		closing.Screens().Showed("Cleo's laptop", "work note",
+			checkUserStartSelectionRepo(ctx, t, native, workProject, workRepo.RepoId(), personalRepo.RepoId(), path, workBody, workSigner, workWrite))
+		closing.Screens().Says("Cleo's laptop", "work note", strings.TrimSpace(workBody))
 		t.Log("the two .ur files selected distinct signed notes, and the unconfigured folder asked which network to use")
+		if end == userStart7Removed {
+			away, after := runUserStart7Removed(ctx, t, closing, native, profile, neutralProject, devicePass, personalSide, workSide, func() {
+				if cut != nil {
+					cut(world)
+				}
+			})
+			personalSide.checkLog(ctx, t, workSide)
+			workSide.checkLog(ctx, t, personalSide)
+			capture := world.T3().Net().Capture()
+			closing.Plant(capture, "personal note", personalTerm)
+			closing.Plant(capture, "work notes", workTerm)
+			closing.Screens().Reads("Cleo's work device", "work notes", func(ctx context.Context) (string, error) {
+				var content bytes.Buffer
+				_, err := workReader.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &content)
+				return content.String(), err
+			})
+			closing.Screens().Says("Cleo's work device", "work notes", away)
+			closing.expect(&caseNetwork{
+				network: personal.T3Network, client: personal.Owner().Follower().Client(),
+				deviceNames: map[sidecar.Id]string{personalSigner: "Cleo's desktop", personalBinding.SidecarId: "Cleo's laptop"},
+				files: []*caseRepoFile{
+					{repo: personalRepo, path: path, versions: []*caseFileWrite{{deviceName: "Cleo's desktop", byteCount: len(personalBody)}}},
+					{repo: personalRepo, path: userStart7AfterPath, versions: []*caseFileWrite{{deviceName: "Cleo's laptop", byteCount: len(after)}}},
+				},
+				statements: []string{"repo_create by Cleo's desktop", "repo_grant by Cleo's desktop", "sidecar_admit by Cleo's desktop"},
+			}, &caseNetwork{
+				network: work.T3Network, client: workDevices[0].Follower().Client(),
+				deviceNames: map[sidecar.Id]string{
+					workSigner: "Ana's laptop", workReaderCore.Identity().SidecarId: "Cleo's work device", workBinding.SidecarId: "Cleo's laptop",
+				},
+				files: []*caseRepoFile{{repo: workReader, path: path, versions: []*caseFileWrite{
+					{deviceName: "Ana's laptop", byteCount: len(workBody)}, {deviceName: "Ana's laptop", byteCount: len(away)},
+				}}},
+				statements: []string{
+					"repo_create(directory) by Ana's laptop", "member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
+					"repo_create by Ana's laptop", "repo_grant by Ana's laptop",
+					"sidecar_admit by Cleo's work device", "sidecar_revoke by Cleo's work device",
+				},
+			})
+			closing.finish(ctx, t)
+			return
+		}
 
 		personalSearch := userStartSelectionSearch{networkId: personalBinding.NetworkId, repoId: personalRepo.RepoId(), refId: personalRef, otherRepoId: workRepo.RepoId(),
 			path: path, write: personalWrite, text: sharedTerm, excludedTexts: []string{workTerm}}
@@ -274,6 +366,25 @@ func runUserStartSelection(t *testing.T, verifyRestartWrite bool, qualification 
 		personalSearch.checkRemote(ctx, t, personalApp)
 		workSearch.checkRemote(ctx, t, workApp)
 		t.Log("two desktop views paired to the same daemon searched their own independently admitted networks")
+		if verifyRestartWrite {
+			personalSide.app, workSide.app = personalApp, workApp
+			const asks = "several networks: name one of"
+			for _, tool := range []string{"mail_aliases", "record_query"} {
+				userStartSelectionToolRefusal(ctx, t, native, neutralProject, tool, map[string]any{}, asks, personalLabel, workLabel)
+			}
+			sides := [][2]*userStart7Side{{personalSide, workSide}, {workSide, personalSide}}
+			for _, side := range sides {
+				side[0].readHarness(ctx, t, native, side[1])
+				side[0].record(ctx, t, native)
+				side[0].readApp(ctx, t, closing, side[1])
+			}
+			// only now does each of them know what the other one has
+			for _, side := range sides {
+				side[0].readRecord(ctx, t, closing, native, side[1])
+				side[0].requireShut(t, side[1])
+			}
+			t.Log("the app and the harness showed each network's mail, addresses, files and record, and none of the other's")
+		}
 		qualification.checkNote(ctx, t, world, userStart7BeforeLogout, workReaderCore, workReader, path, workBody, workWrite, workSigner)
 
 		var remainingWorkClientIds map[server.Id]bool
@@ -309,6 +420,13 @@ func runUserStartSelection(t *testing.T, verifyRestartWrite bool, qualification 
 		if page := readUserStartSelectionRemote(ctx, t, workApp, query); page.progress.Code != sdk.SidecarSearchCodeUnavailable || page.hits.Len() != 0 {
 			t.Fatalf("the removed desktop network retained a search result: %s, %d hits", page.progress.Code, page.hits.Len())
 		}
+		if verifyRestartWrite {
+			const gone = "no network of this client goes by that name: one of"
+			for _, tool := range []string{"mail_aliases", "record_query"} {
+				userStartSelectionToolRefusal(ctx, t, native, workProject, tool, map[string]any{}, gone, personalLabel)
+			}
+			workSide.requireGone(t, personalSide)
+		}
 		const personalUpdateTerm = "personalthimble"
 		const personalUpdate = "Cleo's new personal notes after leaving work " + sharedTerm + " " + personalUpdateTerm + "\n"
 		personalWrite = writeUserStartSelectionRepo(ctx, t, personalRepo, path, personalUpdate)
@@ -321,13 +439,19 @@ func runUserStartSelection(t *testing.T, verifyRestartWrite bool, qualification 
 		personalSearch.check(ctx, t, native, personalProject)
 		personalSearch.check(ctx, t, native, neutralProject)
 		personalSearch.checkRemote(ctx, t, personalApp)
+		if verifyRestartWrite {
+			personalSide.body = personalUpdate
+			personalSide.readHarness(ctx, t, native, workSide)
+			personalSide.readRecord(ctx, t, closing, native, workSide)
+			personalSide.readApp(ctx, t, closing, workSide)
+		}
 		t.Log("after work logout, its desktop view refused search and the personal desktop view found the new personal file")
 		t.Log("signed work logout removed only the work device, and both personal entry points verified a new signed personal file")
 
 		closeUserStartSelectionRemote(t, workApp)
 		closeUserStartSelectionRemote(t, personalApp)
 		native.close()
-		const restartedPath = "after-restart.txt"
+		const restartedPath = userStart7AfterPath
 		const workAfterStop = "Acme's notes from a standing work device\n"
 		const personalAfterRestart = "Cleo's notes signed after reopening her personal project\n"
 		var workAfterStopWrite *sidecar.EvsWriteResult
@@ -402,37 +526,58 @@ func runUserStartSelection(t *testing.T, verifyRestartWrite bool, qualification 
 		screens.Says("Cleo's laptop", "personal note", personalTerm)
 		screens.Says("Cleo's laptop", "personal note after the logout", personalUpdateTerm)
 		personalFiles := []*caseRepoFile{{repo: personalRepo, path: path, versions: []*caseFileWrite{
-			{"Cleo's desktop", len(personalBody)}, {"Cleo's desktop", len(personalUpdate)},
+			{deviceName: "Cleo's desktop", byteCount: len(personalBody)}, {deviceName: "Cleo's desktop", byteCount: len(personalUpdate)},
 		}}}
-		workFiles := []*caseRepoFile{{repo: workReader, path: path, versions: []*caseFileWrite{{"Ana's laptop", len(workBody)}}}}
+		workFiles := []*caseRepoFile{{repo: workReader, path: path, versions: []*caseFileWrite{{deviceName: "Ana's laptop", byteCount: len(workBody)}}}}
+		personalNames := map[sidecar.Id]string{personalSigner: "Cleo's desktop", personalBinding.SidecarId: "Cleo's laptop"}
+		personalStatements := []string{"repo_create by Cleo's desktop", "repo_grant by Cleo's desktop", "sidecar_admit by Cleo's desktop"}
+		workStatements := []string{
+			"repo_create(directory) by Ana's laptop", "member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
+			"repo_create by Ana's laptop", "repo_grant by Ana's laptop",
+			"sidecar_admit by Cleo's work device", "sidecar_revoke by Cleo's laptop",
+		}
+		personalDraws := map[string]int64{}
 		if verifyRestartWrite {
 			personalFiles = append(personalFiles, &caseRepoFile{repo: personalRepo, path: restartedPath,
-				versions: []*caseFileWrite{{"Cleo's laptop", len(personalAfterRestart)}}})
+				versions: []*caseFileWrite{{deviceName: "Cleo's laptop", byteCount: len(personalAfterRestart)}}})
 			workFiles = append(workFiles, &caseRepoFile{repo: workReader, path: restartedPath,
-				versions: []*caseFileWrite{{"Ana's laptop", len(workAfterStop)}}})
+				versions: []*caseFileWrite{{deviceName: "Ana's laptop", byteCount: len(workAfterStop)}}})
+			personalSide.checkLog(ctx, t, workSide)
+			workSide.checkLog(ctx, t, personalSide)
+			personalSide.atClose(closing, world)
+			workSide.atClose(closing, world)
+			personalNames[personalDevices[1].Sidecar().Identity().SidecarId] = "Cleo's home server"
+			// the mail was opened before the laptop joined, and the laptop is the first to note something in her own
+			// record, whose vault it files
+			personalStatements = []string{
+				"sidecar_admit by Cleo's desktop", "repo_create by Cleo's desktop", "repo_grant by Cleo's desktop",
+				"repo_create(mailcfg) by Cleo's desktop", "repo_create(mailbox) by Cleo's desktop",
+				"sidecar_admit by Cleo's desktop", "repo_create(vault) by Cleo's laptop",
+			}
+			workStatements = []string{
+				"repo_create(directory) by Ana's laptop", "member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
+				"repo_create by Ana's laptop", "repo_grant by Ana's laptop",
+				"repo_create(mailcfg) by Ana's laptop", "repo_create(mailbox) by Ana's laptop", "repo_create(mailbox) by Cleo's work device",
+				"sidecar_admit by Cleo's work device", "sidecar_revoke by Cleo's laptop",
+			}
+			personalDraws[sidecar.QuotaMeterMx] = int64(len(personalSide.message))
 		}
 		closing.expect(&caseNetwork{
 			network: personal.T3Network, client: personal.Owner().Follower().Client(),
-			deviceNames: map[sidecar.Id]string{personalSigner: "Cleo's desktop", personalBinding.SidecarId: "Cleo's laptop"},
-			files:       personalFiles,
-			statements: []string{
-				"repo_create by Cleo's desktop", "repo_grant by Cleo's desktop", "sidecar_admit by Cleo's desktop",
-			},
+			deviceNames: personalNames, files: personalFiles, draws: personalDraws, statements: personalStatements,
 		}, &caseNetwork{
 			network: work.T3Network, client: workConfig,
 			deviceNames: map[sidecar.Id]string{
 				workSigner: "Ana's laptop", workReaderCore.Identity().SidecarId: "Cleo's work device", workBinding.SidecarId: "Cleo's laptop",
 			},
-			files: workFiles,
-			statements: []string{
-				"repo_create(directory) by Ana's laptop", "member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
-				"repo_create by Ana's laptop", "repo_grant by Ana's laptop",
-				"sidecar_admit by Cleo's work device", "sidecar_revoke by Cleo's laptop",
-			},
+			files: workFiles, statements: workStatements,
 		})
 		closing.finish(ctx, t)
 	})
 }
+
+// The note she writes once the laptop's daemon is up again.
+const userStart7AfterPath = "after-restart.txt"
 
 const (
 	userStart7BeforeLogout = "after pairing and before Work logout"
@@ -779,6 +924,15 @@ func startUserStartSelectionDaemon(ctx context.Context, t testing.TB, profile *s
 	}
 	command := native.command(daemonCtx, arguments...)
 	command.Cancel = func() error { return command.Process.Signal(os.Interrupt) }
+	readLog := func() {}
+	if closing := caseCloseRunning.Load(); closing != nil {
+		// what the daemon logs is looked through at the case's close, whether the case keeps it or not
+		var err error
+		if native.log, readLog, err = closing.hearDaemon(native.log); err != nil {
+			stop()
+			t.Fatal(err)
+		}
+	}
 	if native.log != "" {
 		kept, err := os.OpenFile(native.log, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 		if err != nil {
@@ -793,8 +947,10 @@ func startUserStartSelectionDaemon(ctx context.Context, t testing.TB, profile *s
 		stop()
 		t.Fatal(err)
 	}
+	native.process = command.Process
 	go func() {
 		native.err = command.Wait()
+		readLog()
 		close(native.done)
 	}()
 	return native
@@ -1142,6 +1298,20 @@ func (self userStartSelectionSearch) reportRunningIndex(ctx context.Context, t t
 	t.Logf("the daemon's status for the selected signed index: %s, %v", result, err)
 }
 
+// Ends a daemon that no longer answers, and logs what it had logged and what each of its goroutines waited for.
+func logUserStartSelectionHang(t testing.TB, native *s5NativeUr) {
+	t.Helper()
+	if err := native.process.Signal(syscall.SIGQUIT); err != nil {
+		t.Logf("the daemon has ended: %v", err)
+	}
+	select {
+	case <-native.done:
+	case <-time.After(10 * time.Second):
+	}
+	data, err := os.ReadFile(native.log)
+	t.Logf("the daemon's log, %v:\n%s", err, data)
+}
+
 // Compares a project's user and agent search on the same running daemon.
 func (self userStartSelectionSearch) check(ctx context.Context, t testing.TB, native *s5NativeUr, cwd string) {
 	t.Helper()
@@ -1164,6 +1334,7 @@ func (self userStartSelectionSearch) check(ctx context.Context, t testing.TB, na
 		stop()
 		if err != nil {
 			self.reportRunningIndex(ctx, t, native)
+			logUserStartSelectionHang(t, native)
 			t.Fatalf("search the project's network through the daemon control socket: %v", err)
 		}
 		self.checkResult(t, &result, count)

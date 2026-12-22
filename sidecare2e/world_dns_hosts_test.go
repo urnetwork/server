@@ -100,12 +100,16 @@ type WorldDnsHostsSettings struct {
 	SigningKeyTxtByteCount int
 	// api without the key, so it offers records to copy at every host
 	SigningKeyWithheld bool
-	// where the check's connections to a mail host come from, as the lb's PROXY header names it
-	CheckSource netip.AddrPort
+	// where the check's connections to a mail host's IPv4 and IPv6 addresses come from, as the lb's PROXY header names it
+	CheckSource     netip.AddrPort
+	CheckSourceIpv6 netip.AddrPort
 	// What the check, and the MTAs of NewMta, trust for a mail or policy host's certificate; nil trusts none, so
 	// an MTA-STS row reads broken while a TLSA row, judged by its key alone, can read ok. A case whose receivers
 	// order at Pebble gives Pebble's roots.
 	CheckRoots *x509.CertPool
+	// The routers' IPv6 address beside the lb's IPv4, as the check reads the platform's own addresses: a strict-mode MX
+	// host's records name both, and none are known while either is. The zero value has no IPv6.
+	RouterIpv6 netip.Addr
 	// the most steps of one pass
 	CheckStepMaxCount int
 	// how long the first person has before the second is paged
@@ -128,6 +132,7 @@ func DefaultWorldDnsHostsSettings() *WorldDnsHostsSettings {
 		// a 2048-bit key takes two records
 		SigningKeyTxtByteCount: 200,
 		CheckSource:            netip.MustParseAddrPort("203.0.113.200:40053"),
+		CheckSourceIpv6:        netip.MustParseAddrPort("[2001:db8:c8::c8]:40053"),
 		CheckStepMaxCount:      64,
 		PagerEscalateAfter:     30 * time.Minute,
 		PagerFlushTimeout:      30 * time.Second,
@@ -170,6 +175,12 @@ func (self *World) StartDnsHosts(settings *WorldDnsHostsSettings) (*WorldDnsHost
 	}
 	if self.dnssec.attached.internet.Load() != nil {
 		return nil, errors.New("the world's DNS hosts are started twice")
+	}
+	if self.settings.LbIpv6Router && !settings.RouterIpv6.IsValid() {
+		// the check reads the routers the edges answer from
+		copied := *settings
+		copied.RouterIpv6 = self.settings.LbIpv6Address
+		settings = &copied
 	}
 	dnsSettings, err := self.dnsSettings()
 	if err != nil {
@@ -217,7 +228,7 @@ func (self *WorldDnsHosts) start() error {
 	}
 	self.world.closes = append(self.world.closes,
 		model.Testing_SetDnsZoneSettings(self.dnsSettings),
-		model.Testing_SetMailDnsNetwork(&model.MailDnsNetwork{Dial: self.dialer("urnetwork", self.settings.CheckSource), Roots: roots}),
+		model.Testing_SetMailDnsNetwork(&model.MailDnsNetwork{Dial: self.checkDialer(), Roots: roots}),
 	)
 	connectHost, err := self.connectHost()
 	if err != nil {
@@ -233,8 +244,8 @@ func (self *WorldDnsHosts) start() error {
 	return nil
 }
 
-// The rota's service, the watcher's pager sender and the two signals RunMonitor runs, until the world closes.
-func (self *WorldDnsHosts) startMonitor() {
+// The rota's service and the watcher's pager sender, until the world closes.
+func (self *WorldDnsHosts) startPager() {
 	now := func() time.Time {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
@@ -253,8 +264,15 @@ func (self *WorldDnsHosts) startMonitor() {
 		defer cancel()
 		self.notifier.Close(ctx)
 	})
+}
+
+// The rota and the two signals RunMonitor runs, until the world closes.
+func (self *WorldDnsHosts) startMonitor() {
+	self.startPager()
 	self.signals = []monitor.Signal{
-		monitor.Testing_NewSharedMailDnsSignal(func() *dnsservice.DnsSettings { return self.dnsSettings }),
+		monitor.Testing_NewSharedMailDnsSignal(func() *dnsservice.DnsSettings { return self.dnsSettings }, &monitor.DnsCanarySettings{
+			Source: dnsservice.DnsCanarySourceSite, ApiUrl: self.world.T3().Api().ServiceOrigin("dns"), Bearer: self.world.credentials.dnsMonitorBearer,
+		}, self.world.apiClient()),
 		monitor.NewLogErrorsSignal(),
 	}
 }
@@ -450,16 +468,32 @@ func (self *WorldDnsHosts) dialer(from string, source netip.AddrPort) func(ctx c
 	}
 }
 
+// The check's dial function, each connection from the source of its target's family.
+func (self *WorldDnsHosts) checkDialer() func(ctx context.Context, network string, address string) (net.Conn, error) {
+	ipv4, ipv6 := self.dialer("urnetwork", self.settings.CheckSource), self.dialer("urnetwork", self.settings.CheckSourceIpv6)
+	return func(ctx context.Context, network string, address string) (net.Conn, error) {
+		if target, err := netip.ParseAddrPort(address); err == nil && !target.Addr().Unmap().Is4() {
+			return ipv6(ctx, network, address)
+		}
+		return ipv4(ctx, network, address)
+	}
+}
+
 // A mail server on the internet at source, which finds the world by the public resolver and reaches its mail hosts
 // and policy hosts through the lb: MAILDNS-16's sender with a cached policy, and HOME-9's, which retries to a burner
-// whose receiver sleeps. adjust sets its clock, its schedule and whether it checks TLSA; nil keeps the defaults, on
-// the hosts' clock.
+// whose receiver sleeps. It reaches hosts of source's family alone. adjust sets its clock, its schedule and whether it
+// checks TLSA; nil keeps the defaults, on the hosts' clock.
 func (self *WorldDnsHosts) NewMta(source netip.AddrPort, adjust func(settings *sidecartest.RetryingMtaSettings)) *sidecartest.RetryingMta {
 	dial := self.dialer("mta", source)
 	resolver := self.internet.Resolver(worldDnsPublicResolver)
 	settings := sidecartest.DefaultRetryingMtaSettings()
 	settings.Clock = self.clock
 	settings.Resolve = resolver.Resolve
+	addressType := dns.TypeA
+	if !source.Addr().Unmap().Is4() {
+		addressType = dns.TypeAAAA
+	}
+	settings.AddressTypes = []uint16{addressType}
 	settings.Dial = func(ctx context.Context, mxHost string, address netip.AddrPort) (net.Conn, error) {
 		return dial(ctx, "tcp", address.String())
 	}
@@ -476,13 +510,16 @@ func (self *WorldDnsHosts) NewMta(source netip.AddrPort, adjust func(settings *s
 			if err != nil {
 				return nil, err
 			}
-			reply, err := resolver.Resolve(ctx, host, dns.TypeA)
+			reply, err := resolver.Resolve(ctx, host, addressType)
 			if err != nil {
 				return nil, err
 			}
 			for _, rr := range reply.Answer {
-				if a, ok := rr.(*dns.A); ok {
-					return dial(ctx, network, net.JoinHostPort(a.A.String(), port))
+				switch record := rr.(type) {
+				case *dns.A:
+					return dial(ctx, network, net.JoinHostPort(record.A.String(), port))
+				case *dns.AAAA:
+					return dial(ctx, network, net.JoinHostPort(record.AAAA.String(), port))
 				}
 			}
 			return nil, fmt.Errorf("%s has no address", host)
@@ -623,13 +660,11 @@ func (self *WorldDnsHosts) AddVerifiedDomain(ctx context.Context, credential str
 	return nil
 }
 
-// One whole pass of production's mail records job at now, each step from the last as the taskworker chains them: the
-// networks whose checks are due, then the repairs.
-func (self *WorldDnsHosts) RunCheck(ctx context.Context, now time.Time) error {
-	root := self.world.dnssec.root
-	job := model.NewMailDnsJob(model.NewMailDnsReader(root))
+// Production's mail records job against the world's zones and routers, its alarms kept as raised at now.
+func (self *WorldDnsHosts) checkJob(now time.Time) *model.MailDnsJob {
+	job := model.NewMailDnsJob(model.NewMailDnsReader(self.world.dnssec.root))
 	job.Interfaces = func(int) []server.ServicesMailInterface {
-		return []server.ServicesMailInterface{{Interface: self.world.settings.LbName, Ipv4: self.world.settings.LbAddress, Router: true}}
+		return []server.ServicesMailInterface{{Interface: self.world.settings.LbName, Ipv4: self.world.settings.LbAddress, Ipv6: self.settings.RouterIpv6, Router: true}}
 	}
 	log := job.Alarm
 	job.Alarm = func(reason string, page bool) {
@@ -638,9 +673,16 @@ func (self *WorldDnsHosts) RunCheck(ctx context.Context, now time.Time) error {
 		defer self.stateLock.Unlock()
 		self.alarms = append(self.alarms, WorldDnsAlarm{At: now, Reason: reason, Page: page})
 	}
+	return job
+}
+
+// One whole pass of production's mail records job at now, each step from the last as the taskworker chains them: the
+// networks whose checks are due, then the repairs.
+func (self *WorldDnsHosts) RunCheck(ctx context.Context, now time.Time) error {
+	job := self.checkJob(now)
 	var pass *model.MailDnsPass
 	for range self.settings.CheckStepMaxCount {
-		next, err := job.Run(ctx, root, pass, now)
+		next, err := job.Run(ctx, self.world.dnssec.root, pass, now)
 		if err != nil {
 			return err
 		}
