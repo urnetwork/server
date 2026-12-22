@@ -238,7 +238,7 @@ func runUserMail3Rotation(ctx context.Context, t testing.TB, closing *caseClose,
 		refused(notebook)
 		return nil
 	})
-	effects.Did(arrived, "notebook-last@"+shop.Domain())
+	effects.Did(userMail1ListEffect, "notebook-last@"+shop.Domain())
 	awaitUserMailRow(ctx, t, inbox, inCategory, last)
 	const shipped = "Your notebooks have shipped"
 	deliver(newRoute, rotated.Address, shipped, "notebook-shipped", "They arrive on Wednesday.")
