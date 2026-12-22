@@ -21,6 +21,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// Where ur update puts root's copy of a package for its manager.
 const upd5Cache = "/var/cache/ur"
 
 // One of the four computers whose package manager installed ur.
@@ -38,6 +39,7 @@ type upd5Computer struct {
 	owns []string
 }
 
+// UPD-5's computers, one for each manager that installs ur.
 var upd5Computers = []*upd5Computer{
 	{name: "debian", method: computetest.FakeInstallByApt, form: computetest.FakeReleaseDeb, kind: "deb", command: "apt-get install ",
 		version: []string{"dpkg-query", "-W", "-f=${Status} ${Version}", "ur"}, says: "install ok installed ", owns: []string{"dpkg", "-L", "ur"}},
@@ -184,7 +186,7 @@ func TestE2eUserUpd5(t *testing.T) {
 			installed, owned, daemon := userOffFiles(tb, on, "/usr", nil), test.Owned(ctx, tb, on), updService(on, "", "pid")
 
 			// 1. the preview, with the command as it will run
-			screen := on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{updQuestion(updRelease2, updRelease3), "y"})
+			screen := on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(updRelease2, updRelease3), Typed: "y"})
 			tb.Logf("%s: ur update:\n%s", on.Name, screen)
 			name := computetest.FakeReleaseArtifactName(updRelease3, test.form, "linux", runtime.GOARCH)
 			copied := upd5Cache + "/" + name
