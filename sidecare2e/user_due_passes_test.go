@@ -882,16 +882,35 @@ func (self *due30Run) finish(ctx context.Context, t testing.TB) {
 	if delivered != 1 {
 		t.Errorf("the first pass was delivered %d times", delivered)
 	}
+	// Later calls that ran before a first pass's call came are left to end, so it
+	// can start beside two of them. Once it runs, one may join it and no second.
 	calls, _ := self.engine.seen()
 	solo := calls[0].pace(0, due30TokenCount-1)
 	for _, call := range calls {
-		if !strings.HasPrefix(call.key, "main/") || call.key == "main/write" {
+		if !strings.HasPrefix(call.key, "main/") {
+			for _, first := range calls {
+				if sharing := due30Sharing(calls, call.start); strings.HasPrefix(first.key, "main/") && sharing > 2 &&
+					first.tokens[0].Before(call.start) && call.start.Before(first.end) {
+					t.Errorf("%s joined %s with %d sharing the engine", call.key, first.key, sharing)
+				}
+			}
 			continue
 		}
-		if pace := call.pace(0, len(call.tokens)-1); float64(pace) > float64(solo)*1.1 {
+		if pace := call.pace(0, len(call.tokens)-1); due30Sharing(calls, call.tokens[0]) <= 2 && float64(pace) > float64(solo)*1.1 {
 			t.Errorf("%s ran at %v a token, and %v alone", call.key, pace, solo)
 		}
 	}
+}
+
+// How many calls the engine ran at a moment.
+func due30Sharing(calls []due30Call, at time.Time) int {
+	count := 0
+	for _, call := range calls {
+		if !call.start.After(at) && (call.end.IsZero() || call.end.After(at)) {
+			count++
+		}
+	}
+	return count
 }
 
 // The desktop's engine takes a second call without slowing the first.
