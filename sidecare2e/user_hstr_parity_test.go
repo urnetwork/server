@@ -493,6 +493,8 @@ func TestE2eUserHstr17Parity(t *testing.T) {
 		for index := range 6000 {
 			fmt.Fprintf(&orders, "order %04d: paper lanterns\n", index)
 		}
+		// so many agents push more to their registry than a ref holds unfolded
+		(&dueStack{world: world.World}).fundWrites(ctx, t)
 		self := openHstr17(ctx, t, world, map[string]string{"app/config.txt": "lantern count: 40\n", hstr17BigPath: orders.String(), "harbor.txt": "The " + hstr17Quay + " at dawn.\n"})
 		self.search(ctx, t, hstr17Quay)
 		calendar := keepUserTool3(ctx, t, world, self.services)

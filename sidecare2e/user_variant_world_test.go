@@ -45,6 +45,7 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
@@ -411,6 +412,10 @@ func (self *userVariantWorld) newApp(ctx context.Context, t testing.TB) *userSdk
 		phone.presence = newUserHumanAuthenticator(t)
 		return openApp(t, phone)
 	}, components...)
+	if closing := caseCloseRunning.Load(); closing != nil {
+		// once the app has closed below
+		userVariantCleanup(t, func() { closing.readHeldStores("the phone", phone.settings.StateDir) })
+	}
 	userVariantCleanup(t, func() { phone.close(t) })
 	return phone
 }
@@ -545,6 +550,10 @@ func (self *userVariantWorld) NewNative(ctx context.Context, t testing.TB, name 
 				return os.Open(native.profile.log)
 			}}}
 		})
+	}
+	if closing := caseCloseRunning.Load(); closing != nil {
+		// after the daemon's end below and before its folder's above
+		userVariantCleanup(t, func() { closing.readHeldStores("the "+name, dir) })
 	}
 	native.Start(ctx, t)
 	userVariantCleanup(t, func() { native.close() })
@@ -1022,11 +1031,14 @@ func (self *userVariantWorld) savePolicy(ctx context.Context, t testing.TB, poli
 		return pin.GetVersion()
 	}
 	core := self.Phone.app.Core()
-	plan, err := core.PlanAclPolicy(ctx, policy)
-	if err != nil {
-		t.Fatalf("preview Dana's policy: %v", err)
-	}
-	pin, err := core.SaveAclPolicy(ctx, policy, plan.Digest, sidecar.SidecarActConfirmed)
+	// api takes one base a minute, and the phone's genesis may have been this minute's
+	pin, err := saveWorldBase(ctx, self.World.Settings().RateLimitWaitTimeout, func(ctx context.Context) (*bridge.AuthPin, error) {
+		plan, err := core.PlanAclPolicy(ctx, policy)
+		if err != nil {
+			return nil, fmt.Errorf("preview: %w", err)
+		}
+		return core.SaveAclPolicy(ctx, policy, plan.Digest, sidecar.SidecarActConfirmed)
+	})
 	if err != nil {
 		t.Fatalf("save Dana's policy: %v", err)
 	}

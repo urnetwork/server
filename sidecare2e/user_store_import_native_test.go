@@ -76,6 +76,7 @@ func TestE2eUserStore3Drops(t *testing.T) {
 			RepoId: journey.repoId.Bytes(), SidecarId: laptop.Binding.SidecarId.Bytes(), Change: protocol.RepoAdminChange_REPO_ADMIN_CHANGE_ADD,
 		}))
 		journey.makeSource(ctx, t)
+		journey.awaitRepo(ctx, t, laptop)
 		checkout := journey.gitIn(laptop, t.TempDir())
 		checkout.run(ctx, t, "init", "--quiet", "--object-format=sha1", "--initial-branch=main")
 		if output, err := laptop.run(ctx, "mount", "add", checkout.dir, "--repo="+journey.repoId.String()); err != nil {

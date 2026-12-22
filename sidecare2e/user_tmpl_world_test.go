@@ -38,6 +38,8 @@ const (
 // The person's devices and the host their repositories are on.
 type tmplWorld struct {
 	*World
+	// whose devices these are
+	person    string
 	network   *WorldNetwork
 	directory string
 	vault     sidecar.Id
@@ -46,10 +48,13 @@ type tmplWorld struct {
 	host      *templateHost
 	laptop    *userReviewTerminal
 	phone     *userReviewTerminal
+	phoneId   sidecar.Id
 	writer    *sidecar.SidecarRecord
 	answers   *sidecar.SidecarRecord
 	gate      *sidecar.ApprovalGate
 	room      *tmplEnclave
+	// the case's shared close, or nil for a world that has none
+	closing *caseClose
 	// Approves the program's schedule on the person's phone, whose card must hold every one of words.
 	approve func(ctx context.Context, t testing.TB, approvalId sidecar.Id, words ...string)
 }
@@ -103,8 +108,9 @@ func (self *tmplEnclave) describe(ctx context.Context) string {
 	return strings.Join(words, "\n\n")
 }
 
-// Runs body over a person's laptop and phone, their schedules on one calendar the case moves, on a network of store's plan.
-func withTmplWorld(t *testing.T, name string, store sidecart3.T3WorldStore, repositories map[string]*templateRepository, body func(context.Context, testing.TB, *tmplWorld)) {
+// Runs body over a person's laptop and phone, their schedules on one calendar the case moves, on a network of store's
+// plan. closing is the case's close, which this world joins.
+func withTmplWorld(t *testing.T, closing *caseClose, person string, store sidecart3.T3WorldStore, repositories map[string]*templateRepository, body func(context.Context, testing.TB, *tmplWorld)) {
 	t.Helper()
 	requireUserSdkFixture(t)
 	directory := userReviewRuntimeDirectory(t)
@@ -113,17 +119,18 @@ func withTmplWorld(t *testing.T, name string, store sidecart3.T3WorldStore, repo
 		settings := DefaultWorldSettings()
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.NetworkStore = store
+		closing.join(settings)
 		world := NewWorld(t, settings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
 		defer cancel()
-		self := &tmplWorld{World: world, directory: directory, model: engine, calendar: &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())},
+		self := &tmplWorld{World: world, person: person, closing: closing, directory: directory, model: engine, calendar: &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())},
 			host: newTemplateHost(t, tmplModel, repositories)}
 		add := world.AddNetwork
 		if store == sidecart3.T3WorldStoreLocal {
 			add = world.AddNetworkBeforeMove
 		}
-		network, err := add(ctx, name, 2, self.configure)
+		network, err := add(ctx, strings.ToLower(person)+"-templates", 2, self.configure)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -133,6 +140,7 @@ func withTmplWorld(t *testing.T, name string, store sidecart3.T3WorldStore, repo
 		}
 		awaitWorldRepoKeys(t, ctx, world, network, self.vault)
 		laptop, phone := network.Owner(), network.Clients[1]
+		self.phoneId = phone.Sidecar().Identity().SidecarId
 		if _, err := phone.Follower().Client().WaitFor(ctx, laptop.Follower().Client().Pin().GetVersion()); err != nil {
 			t.Fatal(err)
 		}
@@ -250,7 +258,9 @@ func tmplRequest(t testing.TB, request *sidecar.ProgramTemplateRequest) string {
 func (self *tmplWorld) preview(t testing.TB, request *sidecar.ProgramTemplateRequest) *sidecar.ProgramTemplatePreview {
 	t.Helper()
 	raw, err := self.laptop.app.Programs().Preview(tmplRequest(t, request))
-	return userReviewJson[sidecar.ProgramTemplatePreview](t, raw, err)
+	preview := userReviewJson[sidecar.ProgramTemplatePreview](t, raw, err)
+	self.shows(tmplLaptop, "the app's preview for "+request.Repository, raw)
+	return preview
 }
 
 // Files the previewed request from the app, and answers the one approval that waits for it on the phone.
@@ -283,6 +293,7 @@ func (self *tmplWorld) approveOnPhone(ctx context.Context, t testing.TB, approva
 	if shown.Action != "program_schedule" || shown.Channel != "device" {
 		t.Fatalf("the phone shows a %s over %s", shown.Action, shown.Channel)
 	}
+	self.shows(tmplPhone, "the card of "+approvalId.String(), shown.Text, words...)
 	s12SdkResult(ctx, t, "approve the template's schedule", func(callback sdk.SidecarResultCallback) {
 		approvals.Decide(shown.ApprovalId, sdk.SidecarDecisionApprove, callback)
 	})
@@ -328,6 +339,7 @@ func (self *tmplWorld) install(ctx context.Context, t testing.TB, template, repo
 	if result.Parked || !result.Draft || delivery.Title != "Install "+preview.Name+" "+preview.Version {
 		t.Fatalf("the install of %s delivered %q: %+v", template, delivery.Title, result)
 	}
+	self.delivers(repository, "Install "+preview.Name+" "+preview.Version)
 	self.host.merge(delivery)
 	return result
 }
@@ -354,11 +366,19 @@ func (self *tmplWorld) pushed(ctx context.Context, t testing.TB) {
 	}
 }
 
-// The page the app shows of a program.
-func (self *tmplWorld) page(t testing.TB, program sidecar.Id) *sidecar.ProgramPage {
+// The page the app shows of a program, which the close holds to each of parts.
+func (self *tmplWorld) page(t testing.TB, program sidecar.Id, parts ...string) *sidecar.ProgramPage {
+	t.Helper()
+	page, raw := self.readPage(t, program)
+	self.shows(tmplLaptop, "the app's page of "+page.Program.Name, raw, parts...)
+	return page
+}
+
+// The page as the app has it now, with its answer.
+func (self *tmplWorld) readPage(t testing.TB, program sidecar.Id) (*sidecar.ProgramPage, string) {
 	t.Helper()
 	raw, err := self.laptop.app.Programs().Show(program.String())
-	return userReviewJson[sidecar.ProgramPage](t, raw, err)
+	return userReviewJson[sidecar.ProgramPage](t, raw, err), raw
 }
 
 // Moves every device to the next time schedule's trigger is due, once the enclave waits for exactly that time.
@@ -442,18 +462,20 @@ func (self *tmplWorld) awaitSchedule(ctx context.Context, t testing.TB, program 
 		}
 	}()
 	awaitPassiveVaultT3(t, ctx, what, func(context.Context) (bool, error) {
-		shown = self.page(t, program).Schedule
+		page, _ := self.readPage(t, program)
+		shown = page.Schedule
 		return shown != nil && ready(shown), nil
 	})
 	return shown
 }
 
-// The enclave's machine is off until the calendar reaches at.
-func (self *tmplWorld) roomOffUntil(ctx context.Context, t testing.TB, at time.Time) {
+// The enclave's machine is off until the calendar reaches at, and comes back after away ran.
+func (self *tmplWorld) roomOffUntil(ctx context.Context, t testing.TB, at time.Time, away func()) {
 	t.Helper()
 	self.room.stop()
 	self.calendar.advanceTo(at)
 	self.calendar.long.AdvanceTo(at)
+	away()
 	if err := self.room.device.Restart(ctx); err != nil {
 		t.Fatalf("start the enclave again: %v", err)
 	}
@@ -467,8 +489,9 @@ func (self *tmplWorld) roomOffUntil(ctx context.Context, t testing.TB, at time.T
 	self.startRoom(ctx, t)
 }
 
-// Nothing of a template ran on the laptop: its Harness has no agent and no run, and every check was the enclave's.
-func (self *tmplWorld) nothingLocal(ctx context.Context, t testing.TB) {
+// Nothing of a template ran on the laptop: its Harness has no agent and no run, and the enclave's own daemon asked the
+// repository's host for the checkout of each of runCount scheduled runs.
+func (self *tmplWorld) nothingLocal(ctx context.Context, t testing.TB, runCount int) {
 	t.Helper()
 	harness, err := self.laptop.core.Harness()
 	if err != nil {
@@ -485,11 +508,13 @@ func (self *tmplWorld) nothingLocal(ctx context.Context, t testing.TB) {
 	if agents := harness.Agents(); len(agents) != 0 || len(files) != 0 {
 		t.Fatalf("the laptop has %d agents and %d runs of its own", len(agents), len(files))
 	}
-	self.host.stateLock.Lock()
-	defer self.host.stateLock.Unlock()
-	for _, check := range self.host.checks {
-		if check.runner != self.host.runner {
-			t.Fatalf("%s ran %s outside the enclave", check.repository, check.tool)
+	devices := self.host.runDevices()
+	if len(devices) != runCount {
+		t.Fatalf("%d checkouts were opened for a run, want %d", len(devices), runCount)
+	}
+	for _, device := range devices {
+		if device != self.room.device.Sidecar().Identity().SidecarId {
+			t.Fatalf("%s opened a checkout for a run, not %s", device, tmplRoom)
 		}
 	}
 }
