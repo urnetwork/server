@@ -530,12 +530,20 @@ func createRedisTransferEscrowInTx(ctx context.Context, tx server.PgTx, admissio
 	if err := reservation.requirePublishable(); err != nil {
 		return nil, nil, err
 	}
-	var published bool
-	server.Raise(tx.QueryRow(ctx, renderContractIdDays(redisAdmissionPublishedSql, admission.contractId), admission.contractId).Scan(&published))
-	if published {
-		// This attempt's pending tokens are not the published contract's,
-		// whose tokens are no longer pending. Compensation releases them.
-		return nil, nil, errors.New("Redis reservation request already has SQL custody; reconcile its original contract")
+	// Only an attempt of this request writes its contract id, and it notes the
+	// publication first, under this same fence. Without a note there is no
+	// contract to find, so a first attempt sends no read. The read would land on
+	// the newest page of the contract id index, which every insert of the day
+	// writes. The contract's primary key still refuses a second insert.
+	if admission.publicationHasStarted() {
+		var published bool
+		server.Raise(tx.QueryRow(ctx, renderContractIdDays(redisAdmissionPublishedSql, admission.contractId), admission.contractId).Scan(&published))
+		if published {
+			// This attempt's pending tokens are not the published contract's,
+			// whose tokens are no longer pending. Retained recovery decides
+			// them against the contract.
+			return nil, nil, errors.New("Redis reservation request already has SQL custody; reconcile its original contract")
+		}
 	}
 	deadline, err := validateProberShardPayerInTx(ctx, tx, sourceNetworkId, destinationNetworkId, payerNetworkId)
 	if err != nil {
