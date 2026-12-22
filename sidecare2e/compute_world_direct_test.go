@@ -84,6 +84,8 @@ type directComputeWorld struct {
 	engine         *computeservice.ComputeEngine
 	serviceLog     *sidecartest.PrivacyCapture
 	authorizeCount atomic.Int64
+	// Adds a case's own services to each broker the world starts.
+	changeEngine func(deps *computeservice.ComputeEngineDeps)
 }
 
 // Starts a fixture broker in the same world and with the same real API mounts
@@ -241,6 +243,9 @@ func (self *directComputeWorld) runDirectCompute(ctx context.Context, listeners 
 	}); err != nil {
 		return err
 	}
+	if self.changeEngine != nil {
+		self.changeEngine(deps)
+	}
 	engine, err := computeservice.NewComputeEngine(ctx, host, self.settings, deps)
 	if err != nil {
 		return err
@@ -313,6 +318,8 @@ func (self *directComputeWorld) awaitCaller(ctx context.Context, device *sidecar
 // The actual enrolled device and the two fixture handoff channels it owns.
 type directComputeCaller struct {
 	device *sidecart3.T3Device
+	// The member's vault, where addCallers made one.
+	vaultId sidecar.Id
 	*sidecar.EnrolledDirectInferTest
 	keeps        *directFixtureEvents
 	policyDevice *computetest.FakePolicyDevice
@@ -358,7 +365,9 @@ func (self *directComputeWorld) addCallersWithFunding(ctx context.Context, name 
 	self.ledger.allowNetwork(identity.NetworkId)
 	callers := make([]*directComputeCaller, 0, count)
 	for _, device := range network.Clients {
-		callers = append(callers, self.attachDirectCaller(ctx, device))
+		caller := self.attachDirectCaller(ctx, device)
+		caller.vaultId = vaultId
+		callers = append(callers, caller)
 	}
 	return callers
 }

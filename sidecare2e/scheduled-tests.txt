@@ -53,7 +53,10 @@ user stack hosted sidecare2e TestE2eUserFind1
 user stack hosted sidecare2e TestE2eUserNet1
 user stack hosted sidecare2e TestE2eUserStore1
 user stack hosted sidecare2e TestE2eUserBot1
-user stack recorded sidecare2e TestE2eUserGate1
+user stack recorded sidecare2e TestE2eUserGate1 TestE2eUserGate1LongSession TestE2eUserGate1PlannedRestart
+user stack recorded sidecare2e TestE2eUserGate2
+user stack default sidecare2e TestE2eUserGate3
+user stack default sidecare2e TestE2eUserGate4
 user stack hosted sidecare2e TestE2eUserMail1
 user stack hosted sidecare2e TestE2eUserStart2
 user stack hosted sidecare2e TestE2eUserRec2
