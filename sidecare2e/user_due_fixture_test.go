@@ -41,11 +41,15 @@ type dueSettings struct {
 	Lead            time.Duration
 	StepTimeout     time.Duration
 	TerminalTimeout time.Duration
-	Instance        string
+	// How long a device's claim on a run lasts. A device that is awake renews it every half minute, which a jump of
+	// the runs' clock leaves no time for, so it outlasts every jump a case makes.
+	SessionClaim time.Duration
+	Instance     string
 }
 
 func defaultDueSettings() *dueSettings {
-	return &dueSettings{Lead: 10 * time.Minute, StepTimeout: 8 * time.Minute, TerminalTimeout: 45 * time.Second, Instance: "due"}
+	return &dueSettings{Lead: 10 * time.Minute, StepTimeout: 8 * time.Minute, TerminalTimeout: 45 * time.Second,
+		SessionClaim: 24 * time.Hour, Instance: "due"}
 }
 
 // Real time moved forward by the test. A wait for a time fires when the moved
@@ -239,8 +243,6 @@ type dueOptions struct {
 	Build bool
 	// The hour of her day the case starts at, in a whole-hour zone with a name. Zero is 3:00 pm in a zone of its own.
 	Hour int
-	// The furthest the case moves her clock from the services' own. Zero is what they allow a real device.
-	Calendar time.Duration
 	// The models her devices serve themselves. Nil is the manifest every case shares.
 	Models []*sidecar.InferManifestModel
 	// Turns her network's mail on before her laptop's agents start.
@@ -310,12 +312,9 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 		clock := newDueClock()
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
-			// a started device takes this clock over its settings' own
-			settings.T3.Sidecar.DeviceClock = clock
 			if options.Wake {
 				settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
 			}
-			settings.EvsPushTimeBound = options.Calendar
 			if options.Mail != nil {
 				settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockDns}
 			}
@@ -327,11 +326,14 @@ func withDueOptions(t *testing.T, options *dueOptions, run func(testing.TB, cont
 		defer cancel()
 		adjust := func(core *sidecar.SidecarSettings) {
 			core.Attest.FetchBaseUrls = nil
-			core.Clock = clock
+			if core.Harness == nil {
+				core.Harness = sidecar.DefaultHarnessSettings()
+			}
+			// the runs and their schedules alone move, since the services hold a device's proofs and writes to their own time
+			core.Harness.SetClockForTest(clock)
+			core.Program.SetScheduleClockForTest(clock)
+			core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = settings.SessionClaim, settings.SessionClaim
 			if options.Harness != nil {
-				if core.Harness == nil {
-					core.Harness = sidecar.DefaultHarnessSettings()
-				}
 				options.Harness(core.Harness)
 			}
 			if options.Configure != nil {
@@ -608,6 +610,6 @@ func dueWantMeter(t testing.TB, request *sidecar.InferRequest, want string) {
 	t.Helper()
 	line := dueMeter(t, request)
 	if !slices.Contains(strings.Split(line, " | "), want) {
-		t.Fatalf("the meter line reads %q, want %q", line, want)
+		t.Fatalf("the meter line reads %q, want %q:\n%s", line, want, dueTail(request))
 	}
 }

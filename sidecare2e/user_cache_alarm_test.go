@@ -277,6 +277,9 @@ func checkUserCacheReleases(t testing.TB, ctx context.Context, world *directComp
 	if err == nil {
 		err = record.BindMemberReplica(caller.device.Follower().Client(), running.EvsClient())
 	}
+	if err == nil {
+		err = record.PrepareDirectWrites(ctx)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

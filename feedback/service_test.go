@@ -94,6 +94,51 @@ func TestFeedbackMessageTiersAndHeaders(t *testing.T) {
 	}
 }
 
+// A review carries a rating from 1 to 5 and a fix check yes or no to the item it continues; neither field comes with
+// any other kind (DESIGN-MCP.md §51.24).
+func TestFeedbackRatingsAndFixChecks(t *testing.T) {
+	service := &FeedbackService{settings: DefaultFeedbackSettings()}
+	device := &FeedbackCaller{scopes: []string{sidecar.AclFeedbackScopeSend}}
+	for _, want := range []struct {
+		kind   string
+		entry  string
+		rating int
+		worked string
+		field  string
+	}{
+		{kind: "review", rating: 1},
+		{kind: "review", rating: 5},
+		{kind: "review", rating: 5, entry: "100001"},
+		{kind: "review", field: "rating"},
+		{kind: "review", rating: 6, field: "rating"},
+		{kind: "review", rating: -1, field: "rating"},
+		{kind: "review", rating: 4, worked: "yes", field: "worked"},
+		{kind: "fix_check", entry: "100001", worked: "yes"},
+		{kind: "fix_check", entry: "100001", worked: "no"},
+		{kind: "fix_check", entry: "100001", field: "worked"},
+		{kind: "fix_check", entry: "100001", worked: "maybe", field: "worked"},
+		{kind: "fix_check", entry: "100001", worked: "yes", rating: 5, field: "rating"},
+		{kind: "fix_check", worked: "yes", field: "entry"},
+		{kind: "bug", rating: 5, field: "rating"},
+		{kind: "", worked: "no", field: "worked"},
+	} {
+		body := testFeedbackBody(testFeedbackClientRef(), want.entry, "Text.", "helper")
+		body.Kind, body.Rating, body.Worked = want.kind, want.rating, want.worked
+		data, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		message, invalid := service.parseMessage(device, testFeedbackRequest(body.ClientRef, "agent", "none"), data, want.entry)
+		if want.field == "" {
+			if invalid != nil || message.Kind != want.kind {
+				t.Errorf("%+v: %v", want, invalid)
+			}
+		} else if invalid == nil || invalid.Field != want.field {
+			t.Errorf("%+v: %v", want, invalid)
+		}
+	}
+}
+
 func TestFeedbackReportSchemaIsClosed(t *testing.T) {
 	service := &FeedbackService{settings: DefaultFeedbackSettings()}
 	memberId := server.NewId()

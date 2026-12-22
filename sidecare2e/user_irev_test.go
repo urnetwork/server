@@ -205,6 +205,8 @@ func TestE2eUserIrev8(t *testing.T) {
 	qualification := qualifyUserReview(t, "IREV-8", 2)
 	setup := &userReviewSetup{sites: addUserReviewPage}
 	withUserReviewSetup(t, 1, setup, func(t testing.TB, ctx context.Context, mail *userReviewMailbox) {
+		// a device fetches nothing before it has read its network's policy
+		setup.public.awaitPolicy(ctx, mail.app.Core())
 		qualification.checkpoint(t, mail.world)
 		mail.reasons(t, ctx, setup.public)
 		qualification.checkpoint(t, mail.world)

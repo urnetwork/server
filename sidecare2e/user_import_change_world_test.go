@@ -45,10 +45,17 @@ func (self *userImportRoomGuest) SetupFeatured(ctx context.Context, request *sid
 	return nil, self.Setup(ctx, request)
 }
 
-// Opens the one way out of a setup: a proxy on the room's loopback that asks the approved network for each name and each
-// address, as the enclave daemon's resolver and connection gate do, and dials through the room's own exits. Answers the
-// script's environment.
-func (self *userImportRoomGuest) openSetupProxy(ctx context.Context, network *sidecar.ProgramImportNetwork) (map[string]string, func(), error) {
+// Opens a room's one way out: a proxy on its loopback that dials through the room's own exits. During a setup it asks the
+// approved network for each name and each address, as the enclave daemon's resolver and connection gate do; with no
+// network it is an installed import's, which has the network's default internet. Answers the program's environment.
+func (self *userImportRoomGuest) openProxy(ctx context.Context, network *sidecar.ProgramImportNetwork) (map[string]string, func(), error) {
+	resolve, permit := self.PublicAddresses, func(string, netip.AddrPort, uint64) bool { return true }
+	if network != nil {
+		resolve = network.Resolve
+		permit = func(host string, target netip.AddrPort, count uint64) bool {
+			return network.Permit(host, "tcp", target, count)
+		}
+	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return nil, nil, err
@@ -57,11 +64,11 @@ func (self *userImportRoomGuest) openSetupProxy(ctx context.Context, network *si
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host, port, err := net.SplitHostPort(r.Host)
 		if r.Method != http.MethodConnect || err != nil || port != "443" {
-			http.Error(w, "a setup reaches HTTPS alone", http.StatusForbidden)
+			http.Error(w, "a room reaches HTTPS alone", http.StatusForbidden)
 			return
 		}
-		addrs, err := network.Resolve(r.Context(), host)
-		if err != nil || len(addrs) == 0 || !network.Permit(host, "tcp", netip.AddrPortFrom(addrs[0], 443), 0) {
+		addrs, err := resolve(r.Context(), host)
+		if err != nil || len(addrs) == 0 || !permit(host, netip.AddrPortFrom(addrs[0], 443), 0) {
 			http.Error(w, "the review allowed no such host", http.StatusForbidden)
 			return
 		}
@@ -86,7 +93,7 @@ func (self *userImportRoomGuest) openSetupProxy(ctx context.Context, network *si
 			target.Close()
 		}()
 		count, _ := io.Copy(client, target)
-		network.Permit(host, "tcp", netip.AddrPortFrom(addrs[0], 443), uint64(count))
+		permit(host, netip.AddrPortFrom(addrs[0], 443), uint64(count))
 	})}
 	served := make(chan struct{})
 	go func() {

@@ -130,7 +130,7 @@ func (self *userImportRoomGuest) Setup(ctx context.Context, request *sidecar.Pro
 	if request.Script == "" {
 		return ctx.Err()
 	}
-	environment, stop, err := self.openSetupProxy(ctx, request.Network)
+	environment, stop, err := self.openProxy(ctx, request.Network)
 	if err != nil {
 		return err
 	}
