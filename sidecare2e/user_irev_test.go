@@ -188,11 +188,7 @@ func withUserReviewSetup(t *testing.T, computerCount int, setup *userReviewSetup
 	requireUserSdkFixture(t)
 	directory := userReviewRuntimeDirectory(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		worker := computetest.ScriptedManifestModel("writer")
-		worker.Family = "synthetic-writer"
-		judge := computetest.ScriptedManifestModel("grader")
-		judge.Family = "synthetic-grader"
-		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{worker, judge}})
+		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: setup.models()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -210,7 +206,7 @@ func withUserReviewSetup(t *testing.T, computerCount int, setup *userReviewSetup
 		defer setup.start(ctx, world)()
 		settings := defaultWorldSmokeMailSettings()
 		calendar := &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())}
-		network, err := world.AddNetwork(ctx, "dana-release", computerCount, func(name string, settings *sidecar.SidecarSettings) {
+		network := setup.network(ctx, t, world, computerCount, func(name string, settings *sidecar.SidecarSettings) {
 			settings.Attest.FetchBaseUrls = nil
 			settings.Clock = calendar
 			if settings.Harness == nil {
@@ -222,19 +218,14 @@ func withUserReviewSetup(t *testing.T, computerCount int, setup *userReviewSetup
 			settings.Harness.SessionClaimRenewAfter = 9 * 24 * time.Hour
 			setup.configure(settings)
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
 		owner := network.Owner()
 		if err := worldAgeNetwork(ctx, network.NetworkId, settings.SenderNetworkAge); err != nil {
-			t.Fatal(err)
-		}
-		if err := world.VerifyNetwork(ctx, network, false, nil); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := world.SaveAclPolicy(ctx, network, owner, strings.TrimSuffix(worldAclPolicy(settings.AclGrants...), "}")+`, "evidenceDefault":["device"]}`); err != nil {
 			t.Fatal(err)
 		}
+		setup.join(ctx, t, world)
 		aliasGate, err := world.InstallDeviceGate(ctx, owner, sidecar.SidecarActionAliasCreate)
 		if err != nil {
 			t.Fatal(err)
@@ -266,7 +257,7 @@ func withUserReviewSetup(t *testing.T, computerCount int, setup *userReviewSetup
 			t.Fatal("no distinct signed local aliases")
 		}
 		mailbox := &worldSmokeMailbox{Network: network, Reader: owner, Address: to, Mail: mail, MailboxId: repo}
-		phone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs, sdk.SidecarComponentMail)
+		phone := setup.phone(ctx, t, space, network, sdk.SidecarComponentEvs, sdk.SidecarComponentMail)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, owner, phone.app)
 		vault, err := createWorldMemberVault(ctx, network)

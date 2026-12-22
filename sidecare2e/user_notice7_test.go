@@ -498,6 +498,8 @@ func TestE2eUserNotice7(t *testing.T) {
 		team := world.newTeam(ctx, t, "notice-fields", 0)
 		ana, ben := team.ana, team.ben
 		cleo := world.addMember(ctx, t, team, "notice-cleo", 0)
+		// step 2 removes Dov, who joins now: Ana's new password signs out the laptop she admits people on
+		dov := world.addMember(ctx, t, team, "notice-dov", 0)
 		uri, err := world.NewPerson(ctx, "notice-uri")
 		if err != nil {
 			t.Fatal(err)
@@ -656,7 +658,6 @@ func TestE2eUserNotice7(t *testing.T) {
 			}
 		}
 		// a member who has a network keeps it and is given none
-		dov := world.addMember(ctx, t, team, "notice-dov", 0)
 		dovNetworks := notice7Networks(ctx, dov.UserId)
 		if err := team.DenyMember(ctx, ben, dov); err != nil {
 			t.Fatal(err)

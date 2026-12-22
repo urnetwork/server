@@ -432,6 +432,10 @@ func checkUserStore1Availability(ctx context.Context, t testing.TB, world *World
 // STORE-2's hosted app path. Two app devices save files, keep the second draft
 // after a same-path refusal, and restore an older signed version.
 func TestE2eUserStore2(t *testing.T) {
+	if os.Getenv("SIDECAR_E2E_VARIANT") == userVariantStore {
+		runUserStore2Folder(t, newUserVariantRun(t, "STORE-2", userVariantStore))
+		return
+	}
 	requireUserSdkFixture(t)
 	stock := userStore2StockRunFor(t)
 	if stock != nil {
@@ -863,6 +867,7 @@ type userStoreEvsOrigin struct {
 	leased  chan userStoreLease
 	gate    atomic.Pointer[userStoreWriteGate]
 	watch   atomic.Pointer[userStorePushWatch]
+	hints   atomic.Pointer[userStoreHintLog]
 }
 
 // Add observation to the existing route without replacing the hosted service.
@@ -907,6 +912,10 @@ func (self *userStoreEvsOrigin) ServeHTTP(w http.ResponseWriter, r *http.Request
 		}
 		if watch := self.watch.Load(); watch != nil && r.URL.Path == watch.path {
 			self.serveWatchedPush(w, r, watch)
+			return
+		}
+		if hints := self.hints.Load(); hints != nil && r.URL.Path == hints.path {
+			hints.serve(self.lb, w, r)
 			return
 		}
 	}
