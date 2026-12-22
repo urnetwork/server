@@ -19,7 +19,3 @@ func runUserNet6Island(t *testing.T, run *userVariantRun) { failUserVariantAbsen
 func runUserStart2Store(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
 
 func runUserStore1Native(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
-
-func runUserLife3Store(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
-
-func runUserLife4Store(t *testing.T, run *userVariantRun) { failUserVariantAbsent(t, run) }
