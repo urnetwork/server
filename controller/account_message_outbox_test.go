@@ -518,6 +518,45 @@ func TestModelAccountMessageTemplatesAreRegistered(t *testing.T) {
 	}
 }
 
+// A network's first hosted proxy SMTP attempt owes its admin the port 25
+// warning, and the delivery's production sender takes it: one SES call to the
+// admin's sign-in address, with no unsubscribe link, and the message is done.
+// The model writes the message by its template's name alone, so a name the
+// sender refuses would leave the network banned on a repeat with no warning.
+func TestAccountMessageOutboxDeliversTheHostedProxySmtpWarning(t *testing.T) {
+	withAccountEmailSenderTestConfig(t, &EmailConfig{CompanySenderEmail: accountEmailSenderTestConfigSender})
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		networkId := server.NewId()
+		recipient := model.Testing_CreateNetwork(ctx, networkId, "smtpwarningmail", server.NewId())
+		attempt := model.RecordNetworkSmtpAttempt(ctx, networkId, server.NowUtc(), model.DefaultNetworkBanWarningSettings())
+		if attempt.Outcome != model.NetworkSmtpAttemptWarned {
+			t.Fatalf("the first attempt is %s, want a warning", attempt.Outcome)
+		}
+		if count := outboxMessageCount(t, ctx, networkId); count != 1 {
+			t.Fatalf("the warning owes %d messages, want 1", count)
+		}
+
+		endpoint := newAwsEndpoint(t, "text/xml", accountEmailSenderTestSendEmailResponse)
+		delivery := deliverAccountMessagesAt(ctx, endpoint.sender(5*time.Second), server.NowUtc())
+		if delivery.sentCount != 1 || delivery.retryCount != 0 || delivery.abandonCount != 0 || endpoint.requestCount.Load() != 1 {
+			t.Fatalf("sent %d, retried %d, gave up %d in %d SES calls; want the warning sent in one", delivery.sentCount, delivery.retryCount, delivery.abandonCount, endpoint.requestCount.Load())
+		}
+		form := accountEmailTestCall(t, endpoint)
+		if form.Get("Action") != "SendEmail" || form.Get("Destination.ToAddresses.member.1") != recipient {
+			t.Fatalf("SES call %s to %q, want SendEmail to %q", form.Get("Action"), form.Get("Destination.ToAddresses.member.1"), recipient)
+		}
+		if tags := accountEmailTestTags(form); tags["ses:feedback-id-a"] != model.NetworkSmtpWarningTemplateName || tags["ses:feedback-id-b"] != "notice" {
+			t.Errorf("tags %v, want the warning's template and the notice class", tags)
+		}
+		for _, part := range []string{"Message.Body.Text.Data", "Message.Body.Html.Data"} {
+			if body := form.Get(part); body == "" || strings.Contains(body, "/email/unsubscribe/") {
+				t.Errorf("%s is empty or carries an unsubscribe link", part)
+			}
+		}
+	})
+}
+
 // The delivery task delivers what is due through the message sender and
 // schedules its next run after the interval; a run whose context ends early
 // asks for the next run at once.

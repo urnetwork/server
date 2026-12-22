@@ -2308,6 +2308,7 @@ func TestProxyMemoryDescriptorsRemainInMetricInventory(t *testing.T) {
 		"urnetwork_proxy_devices_live",
 		"urnetwork_proxy_device_memory_target_bytes",
 		"urnetwork_proxy_device_memory_tracked_used_bytes",
+		"urnetwork_proxy_device_memory_tracked_shared_bytes",
 		"urnetwork_proxy_platform_transport_budget_bytes",
 		"urnetwork_proxy_platform_transport_used_bytes",
 		"urnetwork_proxy_platform_transports_max",
@@ -2356,6 +2357,7 @@ func TestProxyDashboardCoversPrivateDeviceMemoryTargets(t *testing.T) {
 	for _, required := range []string{
 		"max by (block, host, instance)",
 		"urnetwork_proxy_device_memory_tracked_used_bytes",
+		"- (urnetwork_proxy_device_memory_tracked_shared_bytes",
 		"clamp_min(urnetwork_proxy_device_memory_target_bytes",
 	} {
 		if !strings.Contains(usage.Targets[0].Expr, required) {
