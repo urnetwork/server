@@ -33,12 +33,14 @@ type merge4Source struct {
 	source string
 }
 
+// The modules every module file and binary must share.
 const (
 	merge4QuicGo   = "github.com/urnetwork/quic-go"
 	merge4Asm      = "github.com/segmentio/asm"
 	merge4Protobuf = "google.golang.org/protobuf"
 )
 
+// See the file's comment.
 func TestE2eUserMerge4(t *testing.T) {
 	reportUserCase(t, "MERGE-4", "default")
 

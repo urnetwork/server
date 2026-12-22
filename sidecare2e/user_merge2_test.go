@@ -34,6 +34,7 @@ const (
 // How long each wait of the case may take.
 const merge2StepTimeout = 30 * time.Second
 
+// See the file's comment.
 func TestE2eUserMerge2(t *testing.T) {
 	reportUserCase(t, "MERGE-2", "default")
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
@@ -126,10 +127,12 @@ type merge2Wire struct {
 	closeOnce sync.Once
 }
 
+// A wire whose writes never wait: a flight is a few records.
 func newMerge2Wire() *merge2Wire {
 	return &merge2Wire{writes: make(chan []byte, 8), reads: make(chan []byte, 64), closed: make(chan struct{})}
 }
 
+// Waits for what the test feeds it, and ends with the wire.
 func (self *merge2Wire) Read(b []byte) (int, error) {
 	if len(self.rest) == 0 {
 		select {
@@ -143,16 +146,19 @@ func (self *merge2Wire) Read(b []byte) (int, error) {
 	return n, nil
 }
 
+// Keeps b for the test to send as a control, when it chooses.
 func (self *merge2Wire) Write(b []byte) (int, error) {
 	self.writes <- bytes.Clone(b)
 	return len(b), nil
 }
 
+// Ends a waiting read.
 func (self *merge2Wire) Close() error {
 	self.closeOnce.Do(func() { close(self.closed) })
 	return nil
 }
 
+// The test bounds each wait itself.
 func (self *merge2Wire) SetDeadline(time.Time) error { return nil }
 
 // A receiver, a real client, and the peer that attempts sessions with it over its own carrier.
@@ -172,6 +178,7 @@ type merge2Peer struct {
 	controls       []*connectprotocol.EncryptedControl
 }
 
+// A receiver that knows the peer's ClientKey, with the two routes between them in the test's hands.
 func newMerge2Peer(ctx context.Context, t testing.TB) *merge2Peer {
 	t.Helper()
 	publicKey, key, err := ed25519.GenerateKey(rand.Reader)
@@ -279,6 +286,7 @@ func (self *merge2Peer) prove(t testing.TB, attempt *merge2Attempt) []byte {
 	return ed25519.Sign(self.key, exporter)
 }
 
+// A record of the attempt epochId, from the side that starts sessions.
 func (self *merge2Peer) control(controlType connectprotocol.EncryptedControlType, payload []byte, epochId connect.Id) *connectprotocol.EncryptedControl {
 	return &connectprotocol.EncryptedControl{
 		ControlType: controlType, Payload: payload, SessionRole: connectprotocol.SequenceRole_SequenceRoleClient, EpochId: epochId.Bytes(),
@@ -362,6 +370,7 @@ func (self *merge2Peer) answers(epochIds ...connect.Id) (answers []*connectproto
 	return answers
 }
 
+// Waits for the receiver's first control of the attempt with this type, and answers its payload.
 func (self *merge2Peer) awaitAnswer(ctx context.Context, t testing.TB, epochId connect.Id, controlType connectprotocol.EncryptedControlType) []byte {
 	t.Helper()
 	timeout := time.After(merge2StepTimeout)
@@ -382,6 +391,7 @@ func (self *merge2Peer) awaitAnswer(ctx context.Context, t testing.TB, epochId c
 	}
 }
 
+// Waits until the receiver seals to the peer.
 func (self *merge2Peer) awaitSealed(ctx context.Context, t testing.TB) {
 	t.Helper()
 	timeout := time.After(merge2StepTimeout)

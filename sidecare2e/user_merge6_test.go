@@ -62,6 +62,7 @@ type merge6Team struct {
 	site   *userTeamDomainSite
 }
 
+// Two Teams on one compute ledger and one certificate world.
 type merge6World struct {
 	*computeLedgerWorld
 	stack      *dnsCertsStack

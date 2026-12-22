@@ -25,6 +25,7 @@ import (
 // How long each wait of the case may take.
 const merge1StepTimeout = 30 * time.Second
 
+// See the file's comment.
 func TestE2eUserMerge1(t *testing.T) {
 	reportUserCase(t, "MERGE-1", "default")
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
@@ -131,6 +132,7 @@ type merge1Signals struct {
 	receivers map[connect.Id]connect.SignalReceiver
 }
 
+// One side's way to send signals, under its own id.
 type merge1SignalSender struct {
 	sourceId connect.Id
 	signals  *merge1Signals
@@ -333,6 +335,7 @@ type merge1Arrival struct {
 // The frame that waits is far longer than any other of the case, so the carrier tells it by its length.
 const merge1WaitingByteCount = 4 * 1024
 
+// Delivers one waiting frame of an admitted peer after the change delivery makes, and checks what its Peer carries.
 func checkMerge1Delivery(ctx context.Context, t testing.TB, delivery *merge1Delivery) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)

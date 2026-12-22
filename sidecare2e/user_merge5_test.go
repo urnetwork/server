@@ -58,6 +58,7 @@ type merge5Contract struct {
 	to         *merge5Client
 }
 
+// See the file's comment.
 func TestE2eUserMerge5(t *testing.T) {
 	qualification := qualifyUserReview(t, "MERGE-5", 3)
 	closing := newCaseClose(t, "MERGE-5", nil)
@@ -286,6 +287,7 @@ func (self *merge5Network) enroll(ctx context.Context, t testing.TB, running *si
 	return running.Sidecar().Enroll(ctx, &sidecar.SidecarEnrollCredential{AuthKey: key, DeclaresEgress: egress})
 }
 
+// The client running enrolled as, with the token api answered it.
 func (self *merge5Network) clientOf(t testing.TB, running *sidecart3.T3Sidecar) *merge5Client {
 	t.Helper()
 	identity := running.Sidecar().Identity()
@@ -386,6 +388,7 @@ func (self *merge5Network) provide(ctx context.Context, t testing.TB, client *me
 	}}})
 }
 
+// Asks for a contract as from, which names to alone.
 func (self *merge5Network) contract(ctx context.Context, t testing.TB, name string, from *merge5Client, to *merge5Client) *merge5Contract {
 	t.Helper()
 	frames := self.control(ctx, t, from, &connectprotocol.CreateContract{

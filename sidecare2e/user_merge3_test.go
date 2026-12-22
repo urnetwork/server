@@ -20,6 +20,7 @@ import (
 // network's flows name, its LAN included (§17.6's rule 4), so there the block decides nothing.
 const merge3Policy = `{"grants": [{"src": ["autogroup:member"], "dst": ["autogroup:member"], "allow": ["dial"]}]}`
 
+// See the file's comment.
 func TestE2eUserMerge3(t *testing.T) {
 	reportUserCase(t, "MERGE-3", "default")
 	requireLoopbackOnly(t, "the bridge and exit fixture")
