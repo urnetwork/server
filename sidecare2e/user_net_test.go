@@ -1,0 +1,604 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+
+// NET-1 to NET-4 as their people drive them (INTEGRATION.md section 11): the stock `ur` on each computer, the phone's
+// approval cards and `ur mcp`, against one world's services. What the wire carries for each, on in-process devices, is in
+// user_net_addresses_test.go, user_net_routes_test.go, user_net_forward_test.go and user_net_partner_share_test.go.
+
+package sidecare2e
+
+import (
+	"context"
+	"fmt"
+	"net"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol/bridge"
+)
+
+// NET-3's world: Dana's laptop, the one whose ports she asks for, and the phone that person answers on. In a Team that
+// is Ben's; on Community, which is one person's, both are Dana's own.
+type net3World struct {
+	world    *userVariantWorld
+	settings *userNetSettings
+	laptop   *userVariantNative
+	target   *userVariantNative
+	approver *casePerson
+	phone    *userSdkPhone
+	// the record that takes the receipts of who reached a device: the Team's, or the one member's own
+	recordId sidecar.Id
+	// nil on Community
+	team *userNetTeam
+}
+
+func newNet3World(ctx context.Context, t testing.TB, world *userVariantWorld, closing *caseClose) *net3World {
+	t.Helper()
+	self := &net3World{world: world, settings: defaultUserNetSettings()}
+	if world.Settings.Variant == userVariantHosted {
+		self.team = newUserNetTeam(ctx, t, world, closing, "acme")
+		ben := self.team.join(ctx, t, "ben", bridge.MemberRole_MEMBER_ROLE_MEMBER)
+		dana := self.team.join(ctx, t, "dana", bridge.MemberRole_MEMBER_ROLE_MEMBER)
+		self.target, self.laptop = ben.computer(ctx, t, "ben-laptop"), dana.computer(ctx, t, userVariantLaptop)
+		self.team.nameDevices(ctx, t, self.target, self.laptop)
+		self.approver, self.phone, self.recordId = ben.casePerson, ben.Phone, self.team.recordId
+		return self
+	}
+	world.SignUp(ctx, t)
+	world.OpenDevices(ctx, t)
+	world.AllowPhoneApprovals(ctx, t)
+	self.laptop, self.target = world.Laptop, world.AddNative(ctx, t, "ben-laptop")
+	world.NameDevice(ctx, t, self.target.Binding.SidecarId, self.target.Name)
+	self.approver, self.phone = newCasePerson(closing, "dana", nil), world.Phone
+	self.recordId = openUserNetVault(ctx, t, "dana", world.Phone, world.Network.MemberId())
+	return self
+}
+
+// Puts the network under a policy whose people reach only port open of each other's devices without asking.
+func (self *net3World) openOnly(ctx context.Context, t testing.TB, open int) {
+	t.Helper()
+	reach := []string{fmt.Sprintf(`{ "src": ["autogroup:member"], "dst": ["autogroup:member"], "allow": ["dial"], "ip": ["tcp:%d"] }`, open)}
+	if self.team != nil {
+		self.team.savePolicy(ctx, t, userNetPolicy(t, false, reach), self.laptop, self.target)
+		return
+	}
+	version := self.world.savePolicy(ctx, t, []byte(userNetPolicy(t, true, reach)))
+	self.laptop.AwaitConfig(ctx, t, version)
+	self.target.AwaitConfig(ctx, t, version)
+}
+
+// The card the other device's person reads before a forward of Dana's laptop: the port asked, and who asks.
+func (self *net3World) card(port int, localPort int) *casePersonCard {
+	return &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "forward", Reads: []string{
+		fmt.Sprintf("sealed_detail.target_port: %d", port), fmt.Sprintf("local_port: %d", localPort),
+		"asked by sidecar " + self.laptop.Binding.SidecarId.String(),
+	}}
+}
+
+// NET-3, stack leg: Dana borrows a port of Ben's laptop for an hour, and her agent another.
+func TestE2eUserNet3(t *testing.T) {
+	run := newUserVariantRun(t, "NET-3", userVariantHosted, userVariantStore)
+	closing := newCaseClose(t, "NET-3", nil)
+	settings := DefaultUserVariantSettings(run.Variant)
+	settings.Configure = append(settings.Configure, closing.join)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		world := newUserVariantBase(t, settings)
+		ctx, cancel := world.World.StepContext(t.Context(), caseBound("NET-3"))
+		defer cancel()
+		case3 := newNet3World(ctx, t, world, closing)
+		capture := world.World.T3().Net().Capture()
+		row := capture.CanaryText("net3 row")
+		database, page := newUserNetService(t, "ben's database", row), newUserNetService(t, "ben's page", "page")
+		const open = 8080
+		laptop, target, timeout := case3.laptop, case3.target, case3.settings.DialTimeout
+		loopback := func(port int) string { return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)) }
+
+		// With a network's first bridge each device's own listing says it stands before anybody asks for anything.
+		case3.openOnly(ctx, t, open)
+		for _, native := range []*userVariantNative{laptop, target} {
+			awaitUserNetListing(ctx, t, native, []string{"(enforcing_document)", "  block      100."})
+		}
+
+		// 1. Ben maps a port of his laptop to a program he runs, which the network's policy lets its people reach.
+		exposed, err := target.run(ctx, "bridge", "expose", fmt.Sprintf(":%d=127.0.0.1:%d", open, page.Port()))
+		if err != nil {
+			t.Fatalf("ben maps a port: %v\n%s", err, target.recentLogs())
+		}
+		address := regexp.MustCompile(`exposed    (100\.[0-9.]+):8080, rule ([0-9a-f]+)`).FindStringSubmatch(exposed)
+		if address == nil || strings.Contains(exposed, "approval pending") {
+			t.Fatalf("the map does not say where it answers: %q", exposed)
+		}
+		awaitUserNetListing(ctx, t, laptop, []string{address[1] + " " + target.Name, address[2]})
+
+		// Dana asks for the database's port. Until Ben answers nothing listens on her side.
+		var fault *userVariantFaultRun
+		if run.Chaos {
+			// the services lose or refuse one call of the laptop that asks
+			disturbed := userVariantFault{Device: laptop.Name, Count: 1}
+			if run.Variant == userVariantHosted {
+				disturbed.Service = "evs"
+			}
+			if run.Seed%2 == 1 {
+				disturbed.Status = 503
+			}
+			fault = world.Ingress.AddFault(disturbed)
+		}
+		local := userNetFreePort(t)
+		asking := laptop.Terminal(ctx, t, "bridge", "forward", fmt.Sprintf("%s:%d:%d", target.Name, database.Port(), local))
+		awaitUserNetPending(t, asking)
+		if err := userNetClosed(ctx, local, timeout); err != nil {
+			t.Fatalf("before Ben's yes: %v", err)
+		}
+		asked := time.Now()
+		case3.approver.approve(ctx, t, "phone", case3.phone.app, case3.card(database.Port(), local))
+		words := asking.Finish()
+		forward := readUserNetForward(t, words)
+		if forward.Target != target.Binding.SidecarId.String() || forward.Port != database.Port() || forward.Exposure != "LAN-exposed" ||
+			!strings.Contains(words, "warning: this forward serves every host that reaches the listener") ||
+			!strings.Contains(forward.Addresses, ":"+strconv.Itoa(local)) {
+			t.Fatalf("the forward is not the one Ben read: %q", words)
+		}
+		if length := forward.Until.Sub(asked); length < 55*time.Minute || 65*time.Minute < length {
+			t.Fatalf("the grant ends %s after it was asked, not an hour", length)
+		}
+		client := userNetReach(ctx, t, database, loopback(local), "select 1", timeout)
+		closing.Screens().Showed("laptop", "forward", words)
+
+		// Ben's laptop drops off its network and comes back at another address. The forward goes on.
+		world.Ingress.SetOffline(target.Name, true)
+		world.Ingress.SetOffline(target.Name, false)
+		if err := s5Wait(ctx, func() error {
+			again, err := dialUserNet(ctx, loopback(local), timeout)
+			if err != nil {
+				return err
+			}
+			defer again.close()
+			return again.ask(database, "select 2")
+		}); err != nil {
+			t.Fatalf("the forward does not outlive the laptop's change of network: %v\n%s", err, target.recentLogs())
+		}
+		client.close()
+
+		// What the policy leaves open needs no yes, and a local port in use is said, with nothing left behind.
+		taken, err := laptop.run(ctx, "bridge", "forward", fmt.Sprintf("%s:%d:127.0.0.1:%d", target.Name, open, local))
+		if err == nil || !strings.Contains(err.Error()+taken, sidecar.ErrDaemonLocalPortTaken.Error()) {
+			t.Fatalf("a forward on a port in use: %v %q", err, taken)
+		}
+		pageLocal := userNetFreePort(t)
+		shown, err := laptop.run(ctx, "bridge", "forward", fmt.Sprintf("%s:%d:127.0.0.1:%d", target.Name, open, pageLocal))
+		if err != nil {
+			t.Fatalf("reach the page Ben exposed: %v\n%s", err, laptop.recentLogs())
+		}
+		if standing := readUserNetForward(t, shown); standing.Exposure != "loopback only" || strings.Contains(shown, "approval pending") {
+			t.Fatalf("the exposed port asked for a yes, or left the laptop: %q", shown)
+		}
+		userNetReach(ctx, t, page, loopback(pageLocal), "hello", timeout).close()
+
+		// A port Ben says no to stays shut on both sides.
+		other := newUserNetService(t, "ben's notes", "notes")
+		refusedLocal := userNetFreePort(t)
+		refused := laptop.Terminal(ctx, t, "bridge", "forward", fmt.Sprintf("%s:%d:%d", target.Name, other.Port(), refusedLocal))
+		awaitUserNetPending(t, refused)
+		case3.approver.decline(ctx, t, "phone", case3.phone.app, case3.card(other.Port(), refusedLocal))
+		if words, err := refused.End(); err == nil {
+			t.Fatalf("a declined forward ended well: %q", words)
+		}
+		if err := userNetClosed(ctx, refusedLocal, timeout); err != nil {
+			t.Fatalf("after Ben's no: %v", err)
+		}
+		if _, conns := other.Conns(); conns != 0 {
+			t.Fatalf("Ben's notes took %d connections nobody allowed", conns)
+		}
+
+		// 2. Dana's agent asks for another port through MCP. It waits for a person, and its grant ends when it said.
+		session, endSession := openUserBot3LaptopMcp(ctx, t, laptop.s5NativeUr)
+		defer endSession()
+		logs := newUserNetService(t, "ben's logs", "logs")
+		agentLocal := userNetFreePort(t)
+		// a decision is spent and a grant covers its use no later than the clock's skew before its end
+		ends := time.Now().Add(sidecar.DefaultAclEngineSettings().ClockSkew + 90*time.Second).Truncate(time.Second)
+		agentAsks := map[string]any{"target": target.Name, "port": logs.Port(), "local_port": agentLocal, "expires": ends.UTC().Format(time.RFC3339)}
+		answer := callUserNetMcp(ctx, t, session, "bridge_forward", agentAsks)
+		if answer.Status != "approval_pending" || answer.ApprovalId == "" {
+			t.Fatalf("the agent's forward did not wait for a person: %+v", answer)
+		}
+		if err := userNetClosed(ctx, agentLocal, timeout); err != nil {
+			t.Fatalf("before anybody's yes to the agent: %v", err)
+		}
+		case3.approver.approve(ctx, t, "phone", case3.phone.app, case3.card(logs.Port(), agentLocal))
+		if err := s5Wait(ctx, func() error {
+			answer = callUserNetMcp(ctx, t, session, "bridge_forward", agentAsks)
+			if answer.Status != "forwarding" {
+				return fmt.Errorf("the agent's forward is %s", answer.Status)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("the agent's forward after the yes: %v\n%s", err, laptop.recentLogs())
+		}
+		agentConn := userNetReach(ctx, t, logs, loopback(agentLocal), "tail", timeout)
+
+		// Also: Dana and her agent hold the same forward at once, on the grant she has, each on its own port.
+		sharedLocal := userNetFreePort(t)
+		shared := callUserNetMcp(ctx, t, session, "bridge_forward", map[string]any{
+			"target": target.Name, "port": database.Port(), "local_port": sharedLocal,
+		})
+		if shared.Status != "forwarding" {
+			t.Fatalf("the agent's forward of a port Dana holds: %+v", shared)
+		}
+		listed := listUserNetMcp(ctx, t, session)
+		grants := map[string]string{}
+		for _, each := range listed.Forwards {
+			grants[each.ForwardId] = each.GrantId
+			if each.Target != target.Binding.SidecarId.String() {
+				t.Errorf("the list names a forward to %s", each.Target)
+			}
+		}
+		if len(grants) != 4 || grants[forward.Id] == "" || grants[forward.Id] != grants[shared.ForwardId] ||
+			grants[answer.ForwardId] == "" || grants[answer.ForwardId] == grants[forward.Id] {
+			t.Fatalf("the agent's list is not the four forwards and their grants: %+v", listed.Forwards)
+		}
+		dana, agent := userNetReach(ctx, t, database, loopback(local), "select 3", timeout), userNetReach(ctx, t, database, loopback(sharedLocal), "select 4", timeout)
+		if closed := callUserNetMcp(ctx, t, session, "bridge_close", map[string]any{"id": shared.ForwardId}); closed.Status != "forward_closed" {
+			t.Fatalf("the agent ends its forward: %+v", closed)
+		}
+		if _, err := agent.awaitEnd(timeout); err != nil {
+			t.Fatalf("the agent's closed forward: %v", err)
+		}
+		if err := dana.ask(database, "select 5"); err != nil {
+			t.Fatalf("Dana's forward ended with her agent's: %v", err)
+		}
+
+		// The agent's grant, minutes here for its hour, ends with the connection it carries; Dana's goes on.
+		ended, err := agentConn.awaitEnd(time.Until(ends) + case3.settings.DialTimeout)
+		if err != nil {
+			t.Fatalf("the agent's grant ended: %v", err)
+		}
+		if ended.Before(ends) {
+			t.Fatalf("the agent's connection ended %s early", ends.Sub(ended))
+		}
+		if err := userNetClosed(ctx, agentLocal, timeout); err != nil {
+			t.Fatalf("after the agent's grant: %v", err)
+		}
+		logs.awaitIdle(ctx, t)
+		if err := dana.ask(database, "select 6"); err != nil {
+			t.Fatalf("Dana's forward ended with the agent's grant: %v", err)
+		}
+		receipt := awaitUserNetReceipt(ctx, t, case3.phone, case3.recordId, laptop.Binding.SidecarId, grants[answer.ForwardId])
+		if receipt.GetStreamCount() == 0 || receipt.GetByteCount() == 0 {
+			t.Fatalf("the receipt counts %d connections and %d bytes", receipt.GetStreamCount(), receipt.GetByteCount())
+		}
+
+		// Dana gives the hour back early: her connection ends with the grant, and the page Ben exposed stays.
+		if words, err := laptop.run(ctx, "bridge", "close", grants[forward.Id]); err != nil || !strings.Contains(words, "revoked    grant "+grants[forward.Id]) {
+			t.Fatalf("end the grant: %v %q", err, words)
+		}
+		if _, err := dana.awaitEnd(timeout); err != nil {
+			t.Fatalf("the revoked grant: %v", err)
+		}
+		if err := userNetClosed(ctx, local, timeout); err != nil {
+			t.Fatalf("after the revocation: %v", err)
+		}
+		database.awaitIdle(ctx, t)
+		listing := awaitUserNetListing(ctx, t, laptop, []string{fmt.Sprintf("to %s:%d", target.Binding.SidecarId, open)}, forward.Id, answer.ForwardId)
+		if forwards := readUserNetForwards(t, listing); len(forwards) != 1 {
+			t.Fatalf("the laptop still lists %d forwards: %q", len(forwards), listing)
+		}
+		closing.Screens().Showed("laptop", "bridge", listing)
+		if fault != nil {
+			acted := fault.Stop()
+			if acted == 0 {
+				t.Fatal("no call of the laptop's met the fault")
+			}
+			run.AddFaults(acted)
+		}
+		case3.close(ctx, t, closing)
+	})
+	run.Complete()
+}
+
+// The case's end: each device admitted once and the network's log as its people wrote it.
+func (self *net3World) close(ctx context.Context, t testing.TB, closing *caseClose) {
+	t.Helper()
+	asks := []string{"bridge_address by ben-laptop", "bridge_map by ben-laptop", "grant_activate by laptop", "grant_activate by laptop", "grant_revoke by laptop"}
+	if self.team != nil {
+		closing.expect(self.team.expected(asks...))
+		closing.finish(ctx, t)
+		return
+	}
+	closing.expect(&caseNetwork{
+		network: self.world.Network, client: self.phone.app.Core().ConfigFollower().Client(), community: true,
+		deviceNames: map[sidecar.Id]string{
+			self.world.Nas.Binding.SidecarId: "nas", self.laptop.Binding.SidecarId: "laptop",
+			self.target.Binding.SidecarId: "ben-laptop", self.phone.app.Core().Identity().SidecarId: "phone",
+		},
+		statements: append([]string{"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "key_register by phone",
+			"sidecar_admit by nas", "repo_create(vault) by phone"}, asks...),
+	})
+	closing.finish(ctx, t)
+}
+
+// The card an admin reads before a site's subnets open: which, and who asks.
+func net2Card(office *userVariantNative, prefixes ...string) *casePersonCard {
+	card := &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "expose", Reads: []string{"asked by sidecar " + office.Binding.SidecarId.String()}}
+	card.Reads = append(card.Reads, prefixes...)
+	return card
+}
+
+var net2ExposedLine = regexp.MustCompile(`exposed    ([0-9./, ]+), rule ([0-9a-f]+)`)
+
+// NET-2, stack leg: an office's network opens to Cleo at home once Ana says so on her phone, and to nobody before. What
+// crosses it, by which site and until when, is TestE2eUserNet2Offices'.
+func TestE2eUserNet2(t *testing.T) {
+	run := newUserVariantRun(t, "NET-2", userVariantHosted)
+	closing := newCaseClose(t, "NET-2", nil)
+	settings := DefaultUserVariantSettings(run.Variant)
+	settings.Configure = append(settings.Configure, closing.join)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		world := newUserVariantBase(t, settings)
+		ctx, cancel := world.World.StepContext(t.Context(), caseBound("NET-2"))
+		defer cancel()
+		acme := newUserNetTeam(ctx, t, world, closing, "acme")
+		ana := acme.owner(ctx, t, "ana")
+		sites := acme.join(ctx, t, "sites", bridge.MemberRole_MEMBER_ROLE_MEMBER)
+		cleo := acme.join(ctx, t, "cleo", bridge.MemberRole_MEMBER_ROLE_MEMBER)
+		office1, office2, home := sites.computer(ctx, t, "office1"), sites.computer(ctx, t, "office2"), cleo.computer(ctx, t, "home")
+		acme.nameDevices(ctx, t, office1, office2, home)
+		const lan, wing = "192.168.50.0/24", "192.168.50.128/25"
+		acme.savePolicy(ctx, t, userNetPolicy(t, false,
+			[]string{`{ "src": ["autogroup:member"], "dst": ["autogroup:member"], "allow": ["dial"] }`},
+			`{ "src": ["autogroup:member"], "dst": ["ip:192.168.0.0/16"], "allow": ["route"], "approver": ["autogroup:admin"], "maxExpiry": "30d" }`,
+		), office1, office2, home)
+		for _, native := range []*userVariantNative{office1, office2, home} {
+			awaitUserNetListing(ctx, t, native, []string{"(enforcing_document)", "  block      100."})
+		}
+		route := func(prefix string, office *userVariantNative, state string) string {
+			owner := office.Binding.SidecarId.String()
+			return fmt.Sprintf("  %-10s %s by %s (%s), ", "route", prefix, owner, state)
+		}
+
+		// Also: a range that is no office's is refused with its reason, and asks nobody.
+		for _, refused := range []*struct{ prefix, reason string }{
+			{prefix: "0.0.0.0/0", reason: "0.0.0.0/0"}, {prefix: "10.0.0.0/8", reason: "10.0.0.0/8"},
+		} {
+			words, err := office1.run(ctx, "bridge", "expose", refused.prefix)
+			if err == nil || strings.Contains(words, "approval pending") || !strings.Contains(words, refused.reason) {
+				t.Errorf("expose %s: %v %q, not a refusal that names it", refused.prefix, err, words)
+			}
+		}
+
+		// 1. office1 asks. Until Ana answers no device routes its network. The services lose the answer to one of its
+		// filings, which it files again.
+		var fault *userVariantFaultRun
+		if run.Chaos {
+			fault = world.Ingress.AddFault(userVariantFault{Device: office1.Name, Method: "POST", Count: 1})
+		}
+		expose := func(office *userVariantNative, prefix string) string {
+			t.Helper()
+			asking := office.Terminal(ctx, t, "bridge", "expose", prefix)
+			awaitUserNetPending(t, asking)
+			if listing, err := userNetListing(ctx, home); err != nil || strings.Contains(listing, route(prefix, office, "active")) {
+				t.Fatalf("before Ana's yes Cleo's laptop lists %s's network: %v %q", office.Name, err, listing)
+			}
+			ana.approve(ctx, t, "phone", ana.Phone.app, net2Card(office, prefix))
+			words := asking.Finish()
+			exposed := net2ExposedLine.FindStringSubmatch(words)
+			if exposed == nil || exposed[1] != prefix || !strings.Contains(words, "ur bridge close "+exposed[2]+" withdraws it") {
+				t.Fatalf("%s's exposure: %q\n%s", office.Name, words, office.recentLogs())
+			}
+			return exposed[2]
+		}
+		first := expose(office1, lan)
+		if fault != nil {
+			acted := fault.Stop()
+			if acted == 0 {
+				t.Fatal("no filing of office1's met the fault")
+			}
+			run.AddFaults(acted)
+		}
+		listing := awaitUserNetListing(ctx, t, home, []string{route(lan, office1, "active") + first})
+		if strings.Count(listing, route(lan, office1, "active")) != 1 {
+			t.Fatalf("one yes filed more than one rule: %q", listing)
+		}
+		closing.Screens().Showed("home", "bridge", listing)
+
+		// 2. office2 serves the same network, and a wing of it that overlaps.
+		second := expose(office2, lan)
+		awaitUserNetListing(ctx, t, home, []string{route(lan, office1, "active") + first, route(lan, office2, "active") + second})
+		wingRule := expose(office2, wing)
+		awaitUserNetListing(ctx, t, home, []string{route(lan, office2, "active") + second, route(wing, office2, "active") + wingRule})
+
+		// office1 is withdrawn, and its network stays reachable through office2. It comes back by a new yes.
+		withdrawn, err := office1.run(ctx, "bridge", "close", first)
+		if err != nil || !strings.Contains(withdrawn, "withdrawn  rule "+first) {
+			t.Fatalf("withdraw office1: %v %q", err, withdrawn)
+		}
+		awaitUserNetListing(ctx, t, home, []string{route(lan, office2, "active") + second}, route(lan, office1, "active"))
+		third := expose(office1, lan)
+		if third == first {
+			t.Fatal("office1 came back under the rule it withdrew")
+		}
+		awaitUserNetListing(ctx, t, home, []string{route(lan, office1, "active") + third, route(lan, office2, "active") + second})
+
+		// office2 sleeps and wakes: its rules are the log's, and it serves them again.
+		office2.Stop()
+		awaitUserNetListing(ctx, t, home, []string{route(lan, office2, "active") + second})
+		office2.Start(ctx, t)
+		awaitUserNetListing(ctx, t, office2, []string{"route      " + lan + " by this host (active), " + second})
+
+		// An agent there asks for one more network, and Ana declines. It may withdraw what its own host exposed.
+		session, endSession := openUserBot3LaptopMcp(ctx, t, office2.s5NativeUr)
+		defer endSession()
+		asked := callUserNetMcp(ctx, t, session, "bridge_expose", map[string]any{"cidrs": []string{"192.168.60.0/24"}})
+		if asked.Status != "approval_pending" || asked.ApprovalId == "" {
+			t.Fatalf("the agent's exposure did not wait for a person: %+v", asked)
+		}
+		ana.decline(ctx, t, "phone", ana.Phone.app, net2Card(office2, "192.168.60.0/24"))
+		closed := callUserNetMcp(ctx, t, session, "bridge_close", map[string]any{"id": wingRule})
+		if closed.Status != "closed" || closed.RuleId != wingRule {
+			t.Fatalf("the agent withdraws the wing: %+v", closed)
+		}
+		awaitUserNetListing(ctx, t, home, []string{route(lan, office2, "active") + second}, route(wing, office2, "active"), "192.168.60.0/24")
+
+		// Ana revokes office1: its rule goes with the device, on every other one.
+		revokeUserNetDevice(ctx, t, ana, office1.Binding.SidecarId)
+		awaitUserNetListing(ctx, t, home, []string{route(lan, office2, "active") + second}, route(lan, office1, "active"))
+		awaitUserNetListing(ctx, t, office2, []string{second}, route(lan, office1, "active"))
+		closing.expect(acme.expected("bridge_route by office1", "bridge_route by office2", "bridge_route by office2", "bridge_withdraw by office1",
+			"bridge_route by office1", "bridge_withdraw by office2", "sidecar_revoke by ana's phone"))
+		closing.finish(ctx, t)
+	})
+	run.Complete()
+}
+
+var (
+	net4InviteLines = regexp.MustCompile(`share      ([0-9a-f-]{36})\r?\ncode       (\S+)`)
+	net4AliasLine   = regexp.MustCompile(`alias      target 0 at (\.[0-9]+\.[0-9]+/32) of this network's block`)
+	net4KeyLine     = regexp.MustCompile(`share key  (\S+)`)
+	net4GrantLine   = regexp.MustCompile(`activated  share ([0-9a-f-]{36}) for network ([0-9a-f-]{36}), under grant ([0-9a-f]+)`)
+)
+
+// Answers one yes on a terminal of the device and gives what the command printed.
+func net4Yes(ctx context.Context, t testing.TB, native *userVariantNative, question string, arguments ...string) (string, error) {
+	t.Helper()
+	terminal := native.Terminal(ctx, t, arguments...)
+	terminal.Await(question)
+	terminal.Answer("yes")
+	return terminal.End()
+}
+
+// NET-4, stack leg: Ana lends Globex one port of Acme's build server and takes it back. What Globex's laptops reach
+// through it, whom Acme's hook sees and who pays is TestE2eUserNet4Traffic's.
+func TestE2eUserNet4(t *testing.T) {
+	run := newUserVariantRun(t, "NET-4", userVariantHosted)
+	closing := newCaseClose(t, "NET-4", nil)
+	settings := DefaultUserVariantSettings(run.Variant)
+	settings.Configure = append(settings.Configure, closing.join)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		world := newUserVariantBase(t, settings)
+		ctx, cancel := world.World.StepContext(t.Context(), caseBound("NET-4"))
+		defer cancel()
+		acme, globex, initech := newUserNetTeam(ctx, t, world, closing, "acme"), newUserNetTeam(ctx, t, world, closing, "globex"), newUserNetTeam(ctx, t, world, closing, "initech")
+		ana, hal, peter := acme.owner(ctx, t, "ana"), globex.owner(ctx, t, "hal"), initech.owner(ctx, t, "peter")
+		laptop, build := ana.computer(ctx, t, "ana-laptop"), ana.computer(ctx, t, "build")
+		hals, peters := hal.computer(ctx, t, "hal-laptop"), peter.computer(ctx, t, "peter-laptop")
+		acme.nameDevices(ctx, t, laptop, build)
+		globex.nameDevices(ctx, t, hals)
+		initech.nameDevices(ctx, t, peters)
+		page := newUserNetService(t, "build", "page")
+		served, err := build.run(ctx, "bridge", "expose", fmt.Sprintf(":443=127.0.0.1:%d", page.Port()))
+		if err != nil {
+			t.Fatalf("serve the build page: %v %q\n%s", err, served, build.recentLogs())
+		}
+		address := regexp.MustCompile(`exposed    (100\.[0-9.]+):443, rule `).FindStringSubmatch(served)
+		if address == nil {
+			t.Fatalf("the build server names no address: %q", served)
+		}
+		awaitUserNetListing(ctx, t, laptop, []string{address[1] + " build"})
+		for _, native := range []*userVariantNative{hals, peters} {
+			awaitUserNetListing(ctx, t, native, []string{"  block      100."})
+		}
+
+		// 1. Ana invites Globex to port 443 of it. The code is shown to her alone, once.
+		var fault *userVariantFaultRun
+		if run.Chaos {
+			disturbed := userVariantFault{Device: hals.Name, Service: "evs", Count: 1}
+			if run.Seed%2 == 1 {
+				disturbed.Status = 503
+			}
+			fault = world.Ingress.AddFault(disturbed)
+		}
+		const invites, accepts = "Invite one other network to reach ", "Accept this invite?"
+		target := "build=" + address[1] + "/32,tcp:443"
+		words, err := net4Yes(ctx, t, laptop, invites, "bridge", "invite", target)
+		invited := net4InviteLines.FindStringSubmatch(words)
+		if err != nil || invited == nil || !strings.Contains(words, "expires    ") {
+			t.Fatalf("invite Globex: %v %q\n%s", err, words, laptop.recentLogs())
+		}
+		shareId, code := invited[1], invited[2]
+		if early, err := laptop.Terminal(ctx, t, "bridge", "activate", shareId).End(); err == nil || !strings.Contains(early, "the other network has not accepted the invite yet") {
+			t.Fatalf("activate an invite nobody accepted: %v %q", err, early)
+		}
+		words, err = net4Yes(ctx, t, hals, accepts, "bridge", "accept-invite", code)
+		alias, key := net4AliasLine.FindStringSubmatch(words), net4KeyLine.FindStringSubmatch(words)
+		if err != nil || alias == nil || key == nil || !strings.Contains(words, "share      "+shareId) ||
+			!strings.Contains(words, "from       network "+acme.networkId().String()) || strings.Contains(words, address[1]) {
+			t.Fatalf("Hal accepts: %v %q\n%s", err, words, hals.recentLogs())
+		}
+		closing.Screens().Showed("hal-laptop", "accept", words)
+
+		// Also: a third network has the code, which Globex used.
+		if words, err := net4Yes(ctx, t, peters, accepts, "bridge", "accept-invite", code); err == nil || strings.Contains(words, "Accepted.") {
+			t.Fatalf("a third network accepted Globex's invite: %q", words)
+		}
+
+		// Ana sees who accepted, compares the key Hal reads to her, and activates that.
+		activating := laptop.Terminal(ctx, t, "bridge", "activate", shareId)
+		preview := activating.Await("Activate this share?")
+		for _, part := range []string{
+			"network    " + globex.networkId().String() + " accepted the invite", address[1] + "/32 tcp 443 on host " + build.Binding.SidecarId.String(),
+			"alias " + alias[1] + " of that network's block", "share key  " + key[1],
+		} {
+			if !strings.Contains(preview, part) {
+				t.Errorf("the preview does not say %q: %q", part, preview)
+			}
+		}
+		activating.Answer("yes")
+		if err := s5Wait(ctx, func() error {
+			if screen := activating.screen(); !strings.Contains(screen, "activated  share ") && !strings.Contains(screen, "; waiting") && !strings.Contains(screen, "ur: ") {
+				return fmt.Errorf("the activation says %q", screen)
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(activating.screen(), "; waiting") {
+			ana.approve(ctx, t, "phone", ana.Phone.app, &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "forward", Reads: []string{
+				"Share with another network", "asked by sidecar " + laptop.Binding.SidecarId.String(),
+			}})
+		}
+		words, err = activating.End()
+		activated := net4GrantLine.FindStringSubmatch(words)
+		if err != nil || activated == nil || activated[1] != shareId || activated[2] != globex.networkId().String() {
+			t.Fatalf("Ana activates: %v %q\n%s", err, words, laptop.recentLogs())
+		}
+		closing.Screens().Showed("ana-laptop", "activate", words)
+
+		// Asked again, neither act does anything twice.
+		if words, err := net4Yes(ctx, t, hals, accepts, "bridge", "accept-invite", code); err != nil || !strings.Contains(words, alias[1]) {
+			t.Fatalf("Hal's second accept: %v %q", err, words)
+		}
+
+		// 2. Ana ends the share: its grant is revoked. Hal gives up the alias, which frees its place, and then neither
+		// side has a share to end.
+		const ends = "End share "
+		words, err = net4Yes(ctx, t, laptop, ends, "bridge", "close", shareId)
+		if err != nil || !strings.Contains(words, "revoking grant "+activated[3]) {
+			t.Fatalf("Ana ends the share: %v %q\n%s", err, words, laptop.recentLogs())
+		}
+		words, err = net4Yes(ctx, t, hals, ends, "bridge", "close", shareId)
+		if err != nil || !strings.Contains(words, "releasing its aliases (1)") {
+			t.Fatalf("Hal gives up the alias: %v %q\n%s", err, words, hals.recentLogs())
+		}
+		if words, err := net4Yes(ctx, t, hals, ends, "bridge", "close", shareId); err == nil || !strings.Contains(words, "the share was not ended") {
+			t.Fatalf("Hal ends a share he no longer holds: %v %q", err, words)
+		}
+		if _, conns := page.Conns(); conns != 0 {
+			t.Fatalf("the build page took %d connections nobody made", conns)
+		}
+		if fault != nil {
+			acted := fault.Stop()
+			if acted == 0 {
+				t.Fatal("no call of Hal's laptop met the fault")
+			}
+			run.AddFaults(acted)
+		}
+		closing.expect(acme.expected("bridge_address by build", "bridge_map by build", "grant_activate by ana-laptop", "grant_revoke by ana-laptop"),
+			globex.expected("bridge_alias by hal-laptop", "bridge_alias by hal-laptop"), initech.expected())
+		closing.finish(ctx, t)
+	})
+	run.Complete()
+}
