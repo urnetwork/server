@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -111,10 +112,15 @@ func (self *userReviewBudgetPath) Infer(ctx context.Context, call *sidecar.Infer
 		if err := self.ledger.Hold(id, []*sidecar.ComputeBudget{self.day}, irevCallMost); err != nil {
 			return err
 		}
-		if err := self.backend.Infer(ctx, call, emit); err != nil {
-			return err
-		}
-		return self.ledger.Settle(id, self.charges[index])
+		// settled once its charge is known, before the run hears of it and calls again
+		var settled error
+		err := self.backend.Infer(ctx, call, func(event *sidecar.InferEvent) {
+			if event.Kind == sidecar.InferEventUsage {
+				settled = self.ledger.Settle(id, self.charges[index])
+			}
+			emit(event)
+		})
+		return errors.Join(err, settled)
 	}
 	if index != len(self.charges) {
 		return fmt.Errorf("extra model dispatch %d", index+1)
@@ -358,7 +364,14 @@ func TestE2eUserIrev9(t *testing.T) {
 		if turn.reason != sidecar.HarnessStopEnded || turn.starts != 1 || turn.checks != 1 || int(path.calls.Load()) != len(turns) {
 			t.Fatalf("reviewed run %s, %q, %d starts, %d checks, %d dispatches", turn.reason, turn.message, turn.starts, turn.checks, path.calls.Load())
 		}
-		// the run itself spent $1.70, all that the two holds had left it
+		// the meter counts down the agent's own day, which the two checks were held on
+		// first
+		for _, left := range []string{"$0.05 | budget left $1.65 (day)", "$1.55 | budget left $0.15 (day)"} {
+			if !strings.Contains(output, left) {
+				t.Errorf("the terminal's meter never showed %q:\n%s", left, output)
+			}
+		}
+		// and the run itself spent all of the $1.70 they left
 		if !slices.Contains(turn.charges, 1_700_000_000) {
 			t.Fatalf("the app's meter counted the run at %v", turn.charges)
 		}

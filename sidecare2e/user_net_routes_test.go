@@ -32,7 +32,7 @@ import (
 
 // Both replicas serve one LAN after approval. Withdrawal keeps an established
 // stream on the primary, and revoking that device closes its connections.
-func TestE2eUserNet2(t *testing.T) {
+func TestE2eUserNet2Offices(t *testing.T) {
 	requireLoopbackOnly(t, "the hosted route fixture")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		run := readUserNet2StockRun(t)

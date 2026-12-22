@@ -133,6 +133,12 @@ var pageClasses = []pageClass{
 		action:         "§15.9.1's shared names: the record written again by the rota",
 	},
 	{
+		class:          "mail-dns-hosted-bogus",
+		row:            "a mail record in a network's own zone answering bogus DNSSEC",
+		firstMilestone: "M9",
+		action:         "§15.9.1's bogus DNSSEC, an outage: §12.6's runbook",
+	},
+	{
 		class:          "mail-dns-repair-breaker",
 		row:            "the mail records breaker tripping",
 		firstMilestone: "M9",

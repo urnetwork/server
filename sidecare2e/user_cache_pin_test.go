@@ -90,3 +90,19 @@ func (self *userCacheTeeWorld) last() *computetest.FakeTeeCall {
 	}
 	return call
 }
+
+// Ends the case: person's ledger at rest at what the machines billed, recorded calls of hers signed and rebuilt on her
+// other device, needles on none of the services (plantUserCache), then the close.
+func (self *userCacheTeeWorld) finish(ctx context.Context, closing *caseClose, person *userTeePerson, recorded int, needles map[string]string, unshown map[string]string) {
+	t := self.t
+	t.Helper()
+	self.requireLedger(ctx, directFixtureFunding, person)
+	witness, err := person.network.Clients[1].Sidecar().Record()
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireUserCacheRecord(t, ctx, person.vaultId, person.writer, witness, recorded)
+	plantUserCache(closing, self.T3().Net().Capture(), needles, unshown)
+	self.requirePrivate(needles)
+	closing.finish(ctx, t)
+}

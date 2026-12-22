@@ -141,6 +141,16 @@ func TestE2eUserPick17(t *testing.T) {
 	closing.leaveOut(userPickRecorded, sidecartest.CaseCheckRecord)
 	openUserFlHarnessPaths(t)
 	runUserPick(t, closing, func(ctx context.Context, t testing.TB, world *userPickWorld) {
+		// her build's own models say whose they are, as its projections do: a model of no known family is no independent
+		// reviewer (§49.9)
+		manifest, err := sidecar.InferReleaseManifest(sidecar.DefaultInferSettings())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, model := range manifest.Models {
+			model.Family = "gemma"
+		}
+		sidecar.UseInferReleaseManifestForTest(t, manifest)
 		world.adjust = func(name string, settings *sidecar.SidecarSettings) {
 			// the third device is the page Worker of her tab
 			if strings.HasSuffix(name, "-2") {
@@ -276,15 +286,17 @@ func TestE2eUserPick17(t *testing.T) {
 		}
 
 		// Step 4: what Dana's agent reads is the desktop's list as data, its own model first, and the session's name marked.
-		lead := desktop.toolAgent(t, ctx, "desk-lead", sidecar.PickerFiles, userPickQwen, "models_list", "agent_launch", "agent_wait")
+		lead := desktop.toolAgent(t, ctx, "desk-lead", sidecar.PickerFiles, userPickQwen, "models_list", sidecar.AgentToolWorkPlan, "agent_launch", "agent_wait")
 		models, sessions := desktop.listedModels(t, ctx, lead, userPickQwen), 0
 		if first := models[0]; first.Name != userPickGemma26b || !first.Local || !first.Free {
 			t.Errorf("models_list starts with %+v", first)
 		}
+		// the fence around the whole answer breaks the markers inside it
+		marker := strings.ReplaceAll(sidecar.HarnessUntrustedBegin, " ", "_")
 		for index, model := range models {
 			if model.Session != "" {
 				sessions++
-				if !strings.Contains(model.Name, sidecar.HarnessUntrustedBegin) || !strings.Contains(model.Session, sidecar.HarnessUntrustedBegin) ||
+				if !strings.HasPrefix(model.Name, marker) || !strings.HasPrefix(model.Session, marker) ||
 					!strings.Contains(model.Session, desktopName) || model.Local || model.Free || len(model.Tags) != 0 {
 					t.Errorf("models_list has the open session as %+v", model)
 				}
@@ -312,8 +324,11 @@ func TestE2eUserPick17(t *testing.T) {
 			}
 			return string(arguments)
 		}
+		// a strong model files what it understood before it starts anything (§35.6)
+		plan := userParPlan(t, "plan-helper", ask)
 		if err := world.chutes.Script(
-			userPickCallTurn(&computetest.ScriptedMatch{Model: userPickQwen, UserText: ask}, "launch-pair", "agent_launch", launch(paired)),
+			userPickCallTurn(&computetest.ScriptedMatch{Model: userPickQwen, UserText: ask}, plan.Id, plan.Name, plan.Arguments),
+			userPickCallTurn(&computetest.ScriptedMatch{Model: userPickQwen, AfterToolCallId: plan.Id}, "launch-pair", "agent_launch", launch(paired)),
 			userPickCallTurn(&computetest.ScriptedMatch{Model: userPickQwen, AfterToolCallId: "launch-pair"}, "launch-alone", "agent_launch", launch(userPickQwen)),
 			userPickCallTurn(&computetest.ScriptedMatch{Model: userPickQwen, AfterToolCallId: "launch-alone"}, "wait-counter", "agent_wait", `{"agent":"counter"}`),
 			userPickSaidTurn(&computetest.ScriptedMatch{Model: userPickQwen, AfterUserText: brief}, "Nine crates."),
@@ -346,7 +361,7 @@ func TestE2eUserPick17(t *testing.T) {
 
 		claude.close(t)
 		world.checkCalls(t, ctx, closing, phone.device, dana.vault, userPickQwen+" tee", userPickQwen+" tee", userPickQwen+" tee", userPickQwen+" tee",
-			userPickQwen+" tee", userPickQwen+" tee", userPickQwen+" tee", userPickGemma26b+" local", userPickQwen+" tee")
+			userPickQwen+" tee", userPickQwen+" tee", userPickQwen+" tee", userPickQwen+" tee", userPickGemma26b+" local", userPickQwen+" tee")
 		unspent()
 		world.checkNoPlans(t)
 		closing.finish(ctx, t)
@@ -366,9 +381,10 @@ func TestE2eUserPick17Enclave(t *testing.T) {
 		answer  = "Nine crates, says build1."
 		allowed = "local-gemma-4-26b-*"
 	)
-	qualification := readUserToolQualification(t, "PICK-17")
+	qualification := readUserToolQualification(t, "PICK-17", "hosted")
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Name, settings.Measured = "dana-pick17", newUserTeeEnclaves(t)
+	settings.Egress = string(sidecar.EnclaveEgressNone)
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		// the enclave's build ships the PICK world's models and projections, beside the one local model of Dana's desk
 		manifest := newUserPickEngine(t, userPickDesktop).Manifest()
@@ -379,6 +395,8 @@ func TestE2eUserPick17Enclave(t *testing.T) {
 		room := world.launchAgents(ctx, t, name)
 		settings.Measured.measure(ctx, t, world, room)
 		core, engine := room.room.guest.Sidecar(), newUserPickEngine(t, userPickDesktop)
+		// the one mode ur's enclave daemon applies (cli/cmd_enclave_daemon.go), without which its Harness starts no agent
+		(&par15RoomEdge{}).installMode(ctx, t, core, sidecar.EnclaveEgressNone)
 		if err := core.SetInferLocalEngine(engine); err != nil {
 			t.Fatal(err)
 		}
@@ -440,7 +458,7 @@ func TestE2eUserPick17Enclave(t *testing.T) {
 			t.Errorf("%s has a model Dana doesn't allow as %+v", name, row)
 		}
 
-		// the first row runs on build1
+		// the first row runs on build1, as the first agent Dana starts anywhere
 		if err := engine.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: userPickGemma26b, AfterUserText: prompt}, Text: []string{answer},
 			Usage: &sidecar.InferUsage{InputTokens: 50, OutputTokens: 5}}); err != nil {
 			t.Fatal(err)
