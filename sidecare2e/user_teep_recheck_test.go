@@ -62,7 +62,9 @@ func runUserTeep8(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		index := slices.IndexFunc(rows, func(row *computeservice.ComputeProviderRow) bool { return row.Id == computeservice.ComputeProviderIdChutes })
+		index := slices.IndexFunc(rows, func(row *computeservice.ComputeProviderRow) bool {
+			return row.Id == computeservice.ComputeProviderIdChutes
+		})
 		if index < 0 || !rows[index].RecheckDue(interval).Equal(now) {
 			t.Fatalf("the recheck is not due ninety days after the gate: %d", index)
 		}

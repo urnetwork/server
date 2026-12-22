@@ -174,7 +174,9 @@ func runUserTeep10(t *testing.T) {
 		rota.publish(ctx, joining(named, userTeepOtherName), dana)
 		namedRow := world.listedModel(named.model, userTeeRegion)
 		namedRow.Provider = userTeepOther
-		world.ingress.setRelist(func(answer *protocol.InferCatalogAnswer) { answer.Models = append(answer.Models, proto.CloneOf(namedRow)) })
+		world.ingress.setRelist(func(answer *protocol.InferCatalogAnswer) {
+			answer.Models = append(answer.Models, proto.CloneOf(namedRow))
+		})
 		dana.awaitEntry(ctx, userTeepOtherModel, "listed", func(entry *sidecar.InferModelsEntry) bool {
 			return entry != nil && entry.Unavailable == "" && entry.DisclosureLine == userTeepNamed(pending, userTeepOtherName).Summary
 		})
