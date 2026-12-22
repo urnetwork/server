@@ -6,11 +6,14 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,6 +31,10 @@ const (
 	dueTestText    = "package auth\n\nimport \"testing\"\n\nfunc TestLoginEmpty(t *testing.T) {\n\tif Login(\"\", \"synthetic\") {\n\t\tt.Fatal(\"an empty password signed in\")\n\t}\n}\n"
 	dueNotePath    = "CHANGELOG.md"
 	dueNoteText    = "# Changes\n\n- Signing in checks the password again.\n"
+	dueSessionPath = "auth/session.go"
+	dueSessionText = "package auth\n\n// A signed-in person's session.\ntype Session struct {\n\tName string\n}\n"
+	dueDocsPath    = "docs/login.md"
+	dueDocsText    = "# Signing in\n\nEnter the password you chose.\n"
 )
 
 // The five steps of the login fix: three in the first pass and two later.
@@ -43,8 +50,8 @@ func dueLoginPlan(deadline string) duePlan {
 			{Id: "fix", Title: "Fix the comparison", State: "doing", Pass: 1, Estimate: 3, Makes: []string{dueLoginPath}},
 			{Id: "test", Title: "Test an empty password", State: "todo", Pass: 1, Estimate: 3, After: []string{"fix"}, Makes: []string{dueTestPath}},
 			{Id: "changelog", Title: "Note the fix", State: "todo", Pass: 1, Estimate: 3, After: []string{"test"}, Makes: []string{dueNotePath}},
-			{Id: "refactor", Title: "Refactor the auth package", State: "todo", Pass: "later", Estimate: 4, Makes: []string{"auth/session.go"}},
-			{Id: "docs", Title: "Document signing in", State: "todo", Pass: "later", Estimate: 3, Makes: []string{"docs/login.md"}},
+			{Id: "refactor", Title: "Refactor the auth package", State: "todo", Pass: "later", Estimate: 4, Makes: []string{dueSessionPath}},
+			{Id: "docs", Title: "Document signing in", State: "todo", Pass: "later", Estimate: 3, Makes: []string{dueDocsPath}},
 		},
 	}
 }
@@ -56,8 +63,37 @@ type dueAgent struct {
 	id        string
 	agent     sidecar.HarnessAgent
 	workspace string
-	events    <-chan string
-	seen      []sidecar.HarnessEvent
+	events    *dueEvents
+}
+
+// Everything the app's listener received, in order.
+type dueEvents struct {
+	stateLock sync.Mutex
+	received  []*sidecar.HarnessEvent
+	failure   error
+	changed   chan struct{}
+}
+
+// See sdk.SidecarHarnessListener.
+func (self *dueEvents) OnEvent(line string) {
+	event := &sidecar.HarnessEvent{}
+	err := json.Unmarshal([]byte(line), event)
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if err != nil {
+		self.failure = errors.Join(self.failure, err)
+	} else {
+		self.received = append(self.received, event)
+	}
+	close(self.changed)
+	self.changed = make(chan struct{})
+}
+
+// The events so far, and a channel closed at the next one.
+func (self *dueEvents) read() ([]*sidecar.HarnessEvent, <-chan struct{}, error) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.received), self.changed, self.failure
 }
 
 // Opens a named agent on the phone and puts the broken login code in its workspace.
@@ -94,10 +130,10 @@ func (self *dueStack) openAgent(ctx context.Context, t testing.TB, view *sdk.Sid
 			t.Fatal(err)
 		}
 	}
-	events, unsubscribe := watchUserBotFileEvents(ctx, view)
-	opened.events = events
+	opened.events = &dueEvents{changed: make(chan struct{})}
+	subscription := view.AddListener(opened.events)
 	return opened, func() {
-		unsubscribe()
+		subscription.Close()
 		if err := view.Close(id); err != nil {
 			t.Errorf("close Dana's agent: %v", err)
 		}
@@ -105,24 +141,35 @@ func (self *dueStack) openAgent(ctx context.Context, t testing.TB, view *sdk.Sid
 	}
 }
 
-// Reads events until one satisfies found, keeping each for later checks.
-func (self *dueAgent) await(ctx context.Context, t testing.TB, what string, found func(*sidecar.HarnessEvent) bool) *sidecar.HarnessEvent {
+// Waits for the first event of the run so far or still to come that found accepts, and returns it with its place.
+func (self *dueAgent) await(ctx context.Context, t testing.TB, what string, found func(*sidecar.HarnessEvent) bool) (*sidecar.HarnessEvent, int) {
 	t.Helper()
-	for {
+	for at := 0; ; {
+		received, changed, err := self.events.read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for ; at < len(received); at++ {
+			if found(received[at]) {
+				return received[at], at
+			}
+		}
 		select {
-		case line := <-self.events:
-			var event sidecar.HarnessEvent
-			if err := json.Unmarshal([]byte(line), &event); err != nil {
-				t.Fatal(err)
-			}
-			self.seen = append(self.seen, event)
-			if found(&event) {
-				return &event
-			}
+		case <-changed:
 		case <-ctx.Done():
 			t.Fatalf("wait for %s: %v", what, ctx.Err())
 		}
 	}
+}
+
+// The plan's steps on the run's card, by id.
+func (self *dueAgent) steps(t testing.TB) map[string]sidecar.HarnessCardStep {
+	t.Helper()
+	steps := map[string]sidecar.HarnessCardStep{}
+	for _, step := range self.card(t).Steps {
+		steps[step.Id] = step
+	}
+	return steps
 }
 
 // The run's clock as the phone's card reads it.
@@ -259,7 +306,7 @@ func TestE2eUserDue1(t *testing.T) {
 		agent.await(ctx, t, "the extended deadline's event", func(event *sidecar.HarnessEvent) bool {
 			return dueDeadlineEvent(event, due, sidecar.HarnessDeadlinePerson)
 		})
-		if now := dueText(stack.model.Calls()[wait.index].Request); now != sent || strings.Contains(now, "of 35 min") {
+		if now := dueText(script.sent(t, wait)); now != sent || strings.Contains(now, "of 35 min") {
 			t.Fatal("the change reached a request already sent")
 		}
 		later := script.turn(t, "", dueCall(t, "later", "read", map[string]string{"path": dueLoginPath}))
@@ -599,5 +646,289 @@ func TestE2eUserDue2Cap(t *testing.T) {
 		if err := agent.agent.WaitForIdle(ctx); err != nil {
 			t.Fatal(err)
 		}
+	})
+}
+
+// DUE-3's plan: the fix, its test and its note first, then a refactor of auth/ and new docs.
+func dueOrderPlan(deadline string) duePlan {
+	plan := dueLoginPlan(deadline)
+	numbers := map[string]string{}
+	plan.FirstPass, plan.Steps = nil, slices.Clone(plan.Steps)
+	for i, step := range plan.Steps {
+		numbers[step.Id] = strconv.Itoa(i + 1)
+		plan.Steps[i].Id = numbers[step.Id]
+		plan.Steps[i].After = nil
+		for _, id := range step.After {
+			plan.Steps[i].After = append(plan.Steps[i].After, numbers[id])
+		}
+		if step.Pass == 1 {
+			plan.FirstPass = append(plan.FirstPass, numbers[step.Id])
+		}
+	}
+	return plan
+}
+
+// Whether event tells that this agent's wait for a free core started.
+func dueCoreWait(event *sidecar.HarnessEvent, agentId string) bool {
+	wait := event.Wait()
+	return wait != nil && event.Agent == agentId && wait.Phase == sidecar.HarnessWaitPhaseStart && wait.On == "a free agent slot"
+}
+
+// The child of this name, from the event that its parent launched it.
+func (self *dueAgent) child(ctx context.Context, t testing.TB, name string) string {
+	t.Helper()
+	child := ""
+	self.await(ctx, t, "the launch of "+name, func(event *sidecar.HarnessEvent) bool {
+		var called string
+		return event.Type == sidecar.HarnessEventAgentSpawned && event.Decode("name", &called) && called == name && event.Decode("child", &child)
+	})
+	return child
+}
+
+// DUE-3. No later step takes the first pass's place. One beside it runs only in the room the first pass leaves.
+func TestE2eUserDue3(t *testing.T) {
+	executable := dueTerminal(t)
+	options := &dueOptions{Harness: func(settings *sidecar.HarnessSettings) {
+		// the agent and one child fill the laptop, so a third must wait for room
+		settings.AgentConcurrentCount = 2
+	}}
+	withDueOptions(t, options, func(t testing.TB, ctx context.Context, stack *dueStack) {
+		desktop, closeDesktop := stack.desktop(ctx, t, executable)
+		defer closeDesktop()
+		const name = "dana-order"
+		agent, closeAgent := desktop.openAgent(ctx, t, name, dueWorker, "read", "write", "work_plan", "agent_launch")
+		defer closeAgent()
+		stack.clock.advanceTo(t, stack.start)
+		script := stack.script(dueWorker)
+		word := stack.privacy.word("Dana's request")
+		plan := dueOrderPlan("3:40 pm")
+		plan.Goal += " " + word
+		first := script.turn(t, "", dueCall(t, "plan", "work_plan", plan))
+		if err := agent.view.Prompt(agent.id, "Fix the login bug in 40 minutes. "+word); err != nil {
+			t.Fatal(err)
+		}
+		script.request(ctx, t, first)
+
+		// while step 1 runs, step 4 can't be set to doing, and a read beside the refusal still runs
+		early := script.turn(t, "", dueCall(t, "early", "work_plan", plan.with(map[string]string{"4": "doing"})),
+			dueCall(t, "look", "read", map[string]string{"path": dueLoginPath}))
+		first.stall.Release()
+		script.request(ctx, t, early)
+		shown := desktop.terminal(ctx, t, "", "", "harness", "deadline", name)
+		if !strings.Contains(shown, "First pass\nFix the comparison · about 3 min\nTest an empty password · about 3 min\nNote the fix · about 3 min\n") ||
+			!strings.Contains(shown, "Later\nRefactor the auth package · about 4 min\nDocument signing in · about 3 min\n") {
+			t.Fatalf("the plan view shows:\n%s", shown)
+		}
+		launch := script.turn(t, "", dueCall(t, "docs", "agent_launch", map[string]any{"name": "docs", "model": dueMeasured,
+			"instructions": "Document signing in.", "tools": []string{"work_plan", "write"}, "paths": []string{"docs"}, "workspace": "shared"}),
+			dueCall(t, "refactor", "agent_launch", map[string]any{"name": "refactor", "model": dueHelper,
+				"instructions": "Refactor the auth package.", "tools": []string{"work_plan", "write"}, "paths": []string{"auth"}, "workspace": "shared"}))
+		early.stall.Release()
+		answered := script.request(ctx, t, launch)
+		const open = "finish the first pass first: steps 1, 2 and 3 are open"
+		if refused := dueAnswer(t, answered, "early"); !strings.Contains(refused, open) {
+			t.Fatalf("step 4 beside the open first pass answered %q", refused)
+		}
+		if read := dueAnswer(t, answered, "look"); !strings.Contains(read, "password != want") {
+			t.Fatalf("a read beside a refusal answered %q", read)
+		}
+		if step := agent.steps(t)["4"]; step.State != sidecar.AgentWorkTodo || !step.Later {
+			t.Fatalf("the refused step 4 stands as %+v", step)
+		}
+
+		// step 5's child runs beside pass 1, and step 4's is refused for the files it shares with step 1
+		docs := stack.script(dueMeasured)
+		docsPlan := duePlan{Goal: "Document signing in", Done: "The page tells how to sign in.", FirstPass: []string{"page"}, Deadline: "with the run", Estimate: 3,
+			Steps: []dueStep{{Id: "page", Title: "Write the page", State: "doing", Pass: 1, Estimate: 3, Makes: []string{dueDocsPath}}}}
+		docsFirst := docs.turn(t, "", dueCall(t, "docs-plan", "work_plan", docsPlan))
+		fix := script.turn(t, "", dueCall(t, "check", "agent_launch", map[string]any{"name": "check", "model": dueHelper,
+			"instructions": "Tell which password cases the login test misses.", "tools": []string{"read"}, "paths": []string{dueTestPath}}))
+		launch.stall.Release()
+		docs.request(ctx, t, docsFirst)
+		answered = script.request(ctx, t, fix)
+		if launched := dueAnswer(t, answered, "docs"); !strings.Contains(launched, `"launched"`) {
+			t.Fatalf("step 5's child answered %q", launched)
+		}
+		if refused := dueAnswer(t, answered, "refactor"); !strings.Contains(refused, open) {
+			t.Fatalf("step 4's child answered %q", refused)
+		}
+		docsChild := agent.child(ctx, t, "docs")
+
+		// a pass-1 child now waits for a core: step 5's child gives its own up at the end of its answer and waits behind it
+		helper := stack.script(dueHelper)
+		look := helper.turn(t, "", dueCall(t, "helper-look", "read", map[string]string{"path": dueLoginPath}))
+		done := plan.with(map[string]string{"1": "done", "2": "doing"})
+		write := script.turn(t, "", dueWrite(t, "fix", dueLoginPath, dueLoginFixed), dueCall(t, "fixed", "work_plan", done))
+		fix.stall.Release()
+		script.request(ctx, t, write)
+		checkChild := agent.child(ctx, t, "check")
+		agent.await(ctx, t, "the pass-1 child's wait for a core", func(event *sidecar.HarnessEvent) bool { return dueCoreWait(event, checkChild) })
+		if look.taken() {
+			t.Fatal("a third agent runs on two cores")
+		}
+		docsWrite := docs.turn(t, "", dueWrite(t, "docs-write", dueDocsPath, dueDocsText),
+			dueCall(t, "docs-done", "work_plan", docsPlan.with(map[string]string{"page": "done"})))
+		docsFirst.stall.Release()
+		helper.request(ctx, t, look)
+		agent.await(ctx, t, "step 5's child waiting", func(event *sidecar.HarnessEvent) bool { return dueCoreWait(event, docsChild) })
+		found := helper.turn(t, "It misses the empty password.")
+		look.stall.Release()
+		helper.request(ctx, t, found)
+		if docsWrite.taken() {
+			t.Fatal("step 5's child ran in the first pass's place")
+		}
+		found.stall.Release()
+		docs.request(ctx, t, docsWrite)
+		docsLast := docs.turn(t, "The page is written.")
+		docsWrite.stall.Release()
+		docs.request(ctx, t, docsLast)
+		docsLast.stall.Release()
+		agent.await(ctx, t, "the end of step 5's child", func(event *sidecar.HarnessEvent) bool {
+			return event.Type == sidecar.HarnessEventAgentSettled && event.Agent == docsChild
+		})
+		agent.workspaceHolds(t, dueDocsPath, dueDocsText)
+
+		// once the first pass is done and checked, step 4 starts
+		done = done.with(map[string]string{"2": "done", "3": "done", "5": "done"})
+		rest := script.turn(t, "", dueWrite(t, "test", dueTestPath, dueTestText), dueWrite(t, "note", dueNotePath, dueNoteText),
+			dueCall(t, "tested", "work_plan", done))
+		write.stall.Release()
+		script.request(ctx, t, rest)
+		report := script.turn(t, "The right password signs in again.")
+		rest.stall.Release()
+		script.request(ctx, t, report)
+		if _, err := os.Stat(filepath.Join(agent.workspace, dueSessionPath)); !os.IsNotExist(err) {
+			t.Fatalf("something of step 4 ran before the first pass was checked: %v", err)
+		}
+		begin := script.turn(t, "", dueCall(t, "begin", "work_plan", done.with(map[string]string{"4": "doing"})))
+		report.stall.Release()
+		if asked := dueTail(script.request(ctx, t, begin)); !strings.Contains(asked, "Refactor the auth package") {
+			t.Fatalf("after the first pass the agent was asked:\n%s", asked)
+		}
+		if clock := agent.deadline(t); clock.FirstReady.IsZero() || clock.FirstChecked != 3 {
+			t.Fatalf("step 4 was offered with %d of 3 steps checked", clock.FirstChecked)
+		}
+		refactor := script.turn(t, "", dueWrite(t, "session", dueSessionPath, dueSessionText),
+			dueCall(t, "refactored", "work_plan", done.with(map[string]string{"4": "done"})))
+		begin.stall.Release()
+		answered = script.request(ctx, t, refactor)
+		if step := agent.steps(t)["4"]; step.State != sidecar.AgentWorkDoing {
+			t.Fatalf("step 4 did not start: %s, %q", step.State, dueAnswer(t, answered, "begin"))
+		}
+		last := script.turn(t, "The auth package is shorter.")
+		refactor.stall.Release()
+		script.request(ctx, t, last)
+		last.stall.Release()
+		if err := agent.agent.WaitForIdle(ctx); err != nil {
+			t.Fatal(err)
+		}
+		agent.workspaceHolds(t, dueSessionPath, dueSessionText)
+		view := stack.recorded(ctx, t, stack.laptopRecord, stack.phoneRecord, agent.agent)
+		dueWantPasses(t, view, stack.laptop.Sidecar().Identity().SidecarId, "delivered", "kept")
+	})
+}
+
+// DUE-3, also. A weak model keeps its own order until the first pass is past due, unless the bench turned the refusal
+// on for it, and a plan that marks no pass is all first pass.
+func TestE2eUserDue3Weak(t *testing.T) {
+	withDueStack(t, func(t testing.TB, ctx context.Context, stack *dueStack) {
+		stack.clock.advanceTo(t, stack.start)
+		plan := dueOrderPlan("in 40 minutes")
+
+		// opens an agent whose first answer is plan and whose next one asks for changed
+		begin := func(name, model string, plan, changed duePlan) (*dueAgent, func(), *dueScript, *dueTurn) {
+			agent, closeAgent := stack.openPhoneAgent(ctx, t, name, model, "read", "write", "work_plan")
+			script := stack.script(model)
+			first := script.turn(t, "", dueCall(t, name+"-plan", "work_plan", plan))
+			if err := agent.view.Prompt(agent.id, "Fix the login bug in 40 minutes."); err != nil {
+				t.Fatal(err)
+			}
+			script.request(ctx, t, first)
+			next := script.turn(t, "", dueCall(t, name+"-next", "work_plan", changed))
+			first.stall.Release()
+			script.request(ctx, t, next)
+			return agent, closeAgent, script, next
+		}
+		// ends a run in Dana's hands, its last answer already asked for
+		stop := func(agent *dueAgent, last *dueTurn) {
+			if stopped := agent.change(t, map[string]any{"stop": true}); !stopped.Stopped {
+				t.Fatal("Stop now left the run open")
+			}
+			last.stall.Release()
+			if err := agent.agent.WaitForIdle(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		started := plan.with(map[string]string{"4": "doing"})
+		agent, closeAgent, script, next := begin("weak-order", dueWeak, plan, started)
+		late := script.turn(t, "", dueCall(t, "late", "work_plan", started.with(map[string]string{"5": "doing"})))
+		next.stall.Release()
+		script.request(ctx, t, late)
+		if steps := agent.steps(t); steps["4"].State != sidecar.AgentWorkDoing || steps["1"].State != sidecar.AgentWorkDoing {
+			t.Fatalf("the weak model's own order stands as %+v", steps)
+		}
+		// its nine minutes for the first pass have passed, with the pass still open
+		stack.clock.advanceTo(t, agent.deadline(t).Requested.Add(12*time.Minute))
+		rest := script.turn(t, "", dueWrite(t, "weak-fix", dueLoginPath, dueLoginFixed), dueWrite(t, "weak-test", dueTestPath, dueTestText),
+			dueWrite(t, "weak-note", dueNotePath, dueNoteText),
+			dueCall(t, "weak-done", "work_plan", started.with(map[string]string{"1": "done", "2": "done", "3": "done"})))
+		late.stall.Release()
+		answered := script.request(ctx, t, rest)
+		if refused := dueAnswer(t, answered, "late"); !strings.Contains(refused, "the first pass is due: deliver it before later work") {
+			t.Fatalf("a later step past the first pass's time answered %q", refused)
+		}
+		if steps := agent.steps(t); steps["5"].State != sidecar.AgentWorkTodo || steps["4"].State != sidecar.AgentWorkDoing {
+			t.Fatalf("past the first pass's time the plan stands as %+v", steps)
+		}
+		report := script.turn(t, "The right password signs in again.")
+		rest.stall.Release()
+		script.request(ctx, t, report)
+		after := script.turn(t, "", dueCall(t, "after", "work_plan",
+			started.with(map[string]string{"1": "done", "2": "done", "3": "done", "5": "doing"})))
+		report.stall.Release()
+		script.request(ctx, t, after)
+		last := script.turn(t, "I will go on after your word.")
+		after.stall.Release()
+		script.request(ctx, t, last)
+		if clock := agent.deadline(t); clock.FirstReady.IsZero() || agent.steps(t)["5"].State != sidecar.AgentWorkDoing {
+			t.Fatal("a later step stays refused after the first pass was delivered")
+		}
+		stop(agent, last)
+		closeAgent()
+
+		agent, closeAgent, script, next = begin("stern-order", dueWeakStern, plan, started)
+		last = script.turn(t, "I will finish the first pass.")
+		next.stall.Release()
+		answered = script.request(ctx, t, last)
+		if refused := dueAnswer(t, answered, "stern-order-next"); !strings.Contains(refused, "finish the first pass first: steps 1, 2 and 3 are open") {
+			t.Fatalf("with the refusal on for a weak model step 4 answered %q", refused)
+		}
+		if step := agent.steps(t)["4"]; step.State != sidecar.AgentWorkTodo {
+			t.Fatalf("the refused step 4 stands as %+v", step)
+		}
+		stop(agent, last)
+		closeAgent()
+
+		unmarked := plan
+		unmarked.Later, unmarked.FirstPass, unmarked.Steps = nil, []string{"1", "2", "3", "4", "5"}, slices.Clone(plan.Steps)
+		for i := range unmarked.Steps {
+			unmarked.Steps[i].Pass = nil
+		}
+		agent, closeAgent, script, next = begin("unmarked-order", dueWorker, unmarked, unmarked.with(map[string]string{"4": "doing"}))
+		last = script.turn(t, "I will go on after your word.")
+		next.stall.Release()
+		script.request(ctx, t, last)
+		steps := agent.steps(t)
+		for id, step := range steps {
+			if step.Later {
+				t.Fatalf("step %s of a plan with no pass counts as later", id)
+			}
+		}
+		if clock := agent.deadline(t); len(steps) != 5 || clock.FirstCount != 5 || clock.LaterCount != 0 || steps["4"].State != sidecar.AgentWorkDoing {
+			t.Fatalf("a plan with no pass has %d of %d steps in its first pass and step 4 %s", clock.FirstCount, len(steps), steps["4"].State)
+		}
+		stop(agent, last)
+		closeAgent()
 	})
 }

@@ -32,6 +32,7 @@ const (
 	dueWeak      = "local-due-weak-off"
 	dueWeakStern = "local-due-weak-stern-off"
 	dueMentor    = "local-due-mentor-off"
+	dueHelper    = "local-due-helper-off"
 )
 
 // Bounds of the fixture, each wide enough for a loaded test host.
@@ -194,6 +195,8 @@ type dueStack struct {
 	phone    *sdk.Sidecar
 	space    *sdk.NetworkSpace
 	model    *computetest.ScriptedModel
+	// the answers scripted so far, over every model
+	scripted int
 	clock    *dueClock
 	// 3:00 pm in Dana's zone
 	start    time.Time
@@ -236,6 +239,7 @@ func dueModels() []*sidecar.InferManifestModel {
 		named("due-weak", sidecar.HarnessStrengthWeak, nil),
 		named("due-weak-stern", sidecar.HarnessStrengthWeak, &sidecar.HarnessModelSettings{MeasuredOn: measuredOn, RefuseLater: sidecar.HarnessSwitchOn}),
 		named("due-mentor", "", nil),
+		named("due-helper", "", nil),
 	}
 }
 
@@ -394,8 +398,19 @@ func dueWrite(t testing.TB, id, path, content string) *computetest.ScriptedToolC
 
 // One model answer, held before its first word.
 type dueTurn struct {
+	// its place in the scripted model's own script
 	index int
 	stall *computetest.ScriptedStall
+}
+
+// Whether a call took this answer.
+func (self *dueTurn) taken() bool {
+	select {
+	case <-self.stall.Reached():
+		return true
+	default:
+		return false
+	}
 }
 
 // A model's part in a test: each answer is scripted, and none is given before
@@ -403,19 +418,17 @@ type dueTurn struct {
 type dueScript struct {
 	stack *dueStack
 	model string
-	count int
 }
 
 // The calls model takes from here on.
 func (self *dueStack) script(model string) *dueScript {
-	return &dueScript{stack: self, model: model, count: len(self.model.Calls())}
+	return &dueScript{stack: self, model: model}
 }
 
 // Adds the next answer: its tool calls, or its last words where it has none.
 func (self *dueScript) turn(t testing.TB, text string, calls ...*computetest.ScriptedToolCall) *dueTurn {
 	t.Helper()
-	turn := &dueTurn{index: self.count, stall: computetest.NewScriptedStall(0)}
-	self.count++
+	turn := &dueTurn{index: self.stack.scripted, stall: computetest.NewScriptedStall(0)}
 	scripted := &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: self.model}, ToolCalls: calls, Stall: turn.stall,
 		Usage: &sidecar.InferUsage{InputTokens: 90, OutputTokens: 12}}
 	if text != "" {
@@ -424,6 +437,7 @@ func (self *dueScript) turn(t testing.TB, text string, calls ...*computetest.Scr
 	if err := self.stack.model.Script(scripted); err != nil {
 		t.Fatal(err)
 	}
+	self.stack.scripted++
 	return turn
 }
 
@@ -433,10 +447,22 @@ func (self *dueScript) request(ctx context.Context, t testing.TB, turn *dueTurn)
 	select {
 	case <-turn.stall.Reached():
 	case <-ctx.Done():
-		t.Fatalf("the agent never made model call %d (%d made, %d answers left): %v\n%s", turn.index+1,
+		t.Fatalf("%s never asked for scripted answer %d (%d calls made, %d answers left): %v\n%s", self.model, turn.index+1,
 			len(self.stack.model.Calls()), self.stack.model.Remaining(), ctx.Err(), self.last())
 	}
-	return self.stack.model.Calls()[turn.index].Request
+	return self.sent(t, turn)
+}
+
+// The request a taken answer answers, as the model received it.
+func (self *dueScript) sent(t testing.TB, turn *dueTurn) *sidecar.InferRequest {
+	t.Helper()
+	for _, call := range self.stack.model.Calls() {
+		if call.Turn == turn.index {
+			return call.Request
+		}
+	}
+	t.Fatalf("no call took scripted answer %d", turn.index+1)
+	return nil
 }
 
 // The end of the newest request, for a failure's message. All text is the test's own.
@@ -455,6 +481,18 @@ func dueTail(request *sidecar.InferRequest) string {
 		fmt.Fprintf(&text, "%s: %s\n", message.Role, message.Text())
 	}
 	return text.String()
+}
+
+// What the tool call of this id answered the model.
+func dueAnswer(t testing.TB, request *sidecar.InferRequest, callId string) string {
+	t.Helper()
+	for _, message := range request.Messages {
+		if message.Role == sidecar.InferRoleTool && message.ToolCallId == callId {
+			return message.Text()
+		}
+	}
+	t.Fatalf("the request holds no answer to %s:\n%s", callId, dueTail(request))
+	return ""
 }
 
 // Every message of a request in order.

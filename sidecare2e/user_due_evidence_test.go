@@ -207,3 +207,33 @@ func dueWantBounds(t testing.TB, view *sidecar.SessionRunView, writer sidecar.Id
 		t.Fatalf("the record keeps the deadlines %+v, want %+v", got, want)
 	}
 }
+
+// The first pass and the later items as the run's record keeps them, in order.
+func dueRecordedPasses(t testing.TB, view *sidecar.SessionRunView, writer sidecar.Id) []sidecar.HarnessPassResult {
+	t.Helper()
+	var results []sidecar.HarnessPassResult
+	for _, data := range dueRecordedEntries(t, view, writer, "ur_pass_result") {
+		var pass struct {
+			Result sidecar.HarnessPassResult `json:"result"`
+		}
+		if err := json.Unmarshal(data, &pass); err != nil {
+			t.Fatal(err)
+		}
+		results = append(results, pass.Result)
+	}
+	return results
+}
+
+// Fails unless the record holds results of exactly these stages, each with its checkpoint, and returns them.
+func dueWantPasses(t testing.TB, view *sidecar.SessionRunView, writer sidecar.Id, stages ...string) []sidecar.HarnessPassResult {
+	t.Helper()
+	results := dueRecordedPasses(t, view, writer)
+	same := len(results) == len(stages)
+	for i := 0; same && i < len(stages); i++ {
+		same = results[i].Stage == stages[i] && results[i].Checkpoint != ""
+	}
+	if !same {
+		t.Fatalf("the record keeps the results %+v, want %v", results, stages)
+	}
+	return results
+}
