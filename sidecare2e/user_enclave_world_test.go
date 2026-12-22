@@ -35,6 +35,8 @@ type userEncSource struct {
 	exits map[string]sidecar.Id
 	// Whether an enclave's daemon reports untrusted input taken with its internet off.
 	tookTainted bool
+	// How many mailboxes the network's indexer is quoted for, zero while none is offered.
+	mailboxCount int
 }
 
 var _ sidecar.EnclaveEgressHost = (*userEncSource)(nil)
@@ -84,6 +86,34 @@ func (self *userEncSource) reportTainted(took bool) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.tookTainted = took
+}
+
+func (self *userEncSource) offerIndexer(mailboxCount int) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.mailboxCount = mailboxCount
+}
+
+// See sidecar.EnclaveIndexerQuoteHost: the month and its reserve at the shape's price, which the balance covers.
+func (self *userEncSource) QuoteIndexer(ctx context.Context, _ sidecar.Id, reserveMonth bool) (sidecar.EnclaveIndexerQuote, error) {
+	self.stateLock.Lock()
+	mailboxCount := self.mailboxCount
+	self.stateLock.Unlock()
+	if mailboxCount == 0 {
+		return sidecar.EnclaveIndexerQuote{}, sidecar.ErrEnclaveIndexerUnavailable
+	}
+	hour := self.enclaveSponsor.world.hourNanoUsd()
+	quote := sidecar.EnclaveIndexerQuote{Tier: "team", Provider: sidecar.EnclaveProviderCathedral, Shape: self.enclaveSponsor.world.cathedral.Templates[0].ShapeId,
+		MailboxCount: mailboxCount, MonthlyNanoUsd: 730 * uint64(hour), HourNanoUsd: hour, ReserveOptOut: !reserveMonth, ReserveFunded: true, PinnedHost: true,
+		Disclosure: enclaveWorldDisclosure}
+	if reserveMonth {
+		month, err := sidecar.DefaultComputeEnclaveMonthSettings().Quote(hour)
+		if err != nil {
+			return sidecar.EnclaveIndexerQuote{}, err
+		}
+		quote.ReserveNanoUsd = uint64(month)
+	}
+	return quote, ctx.Err()
 }
 
 type userEncWorld struct {

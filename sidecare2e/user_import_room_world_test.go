@@ -76,6 +76,14 @@ type userImportRoomWorldSettings struct {
 	Source func(*userImportRoomSource) sidecar.EnclaveProvisionSource
 	// Adjusts the broker's enclave settings before it starts.
 	Broker func(*computeservice.EnclaveOrchestratorSettings)
+	// Opens the person as a member of a team (userToolWorldSettings.Person).
+	Person func(ctx context.Context, t testing.TB, world *computeLedgerWorld, configure func(string, *sidecar.SidecarSettings)) (*WorldNetwork, string)
+	// The one shape the rooms have; empty for the shared fixture's.
+	Shape string
+	// Adjusts a room's guest before it boots, after the world's own.
+	Guest func(*sidecar.SidecarSettings)
+	// Starts the network's indexer in a room launched as one.
+	StartIndexer func(ctx context.Context, room *enclaveRoom, joined *sidecar.EnclaveGuestJoined, address netip.Addr) (*sidecar.EnclaveDaemonIndexer, error)
 }
 
 type userImportRoomWorld struct {
@@ -133,7 +141,7 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 	tool := defaultUserToolWorldSettings()
 	tool.Name, tool.Timeout = settings.Name, settings.Timeout
 	tool.StartCompute = self.startCompute
-	tool.Mail = settings.Mail
+	tool.Mail, tool.Person = settings.Mail, settings.Person
 	tool.ConfigureWorld = func(world *WorldSettings) {
 		world.AutoApprovals = settings.Auto
 		if settings.ConfigureWorld != nil {
@@ -225,6 +233,16 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 	}
 	self.enclaves = attachComputeEnclaveWorld(t, world, origin, broker)
 	self.enclaves.extension = self.roomExtension(world)
+	if shape := self.settings.Shape; shape != "" {
+		// the world prices and offers the first of Cathedral's templates
+		index := slices.IndexFunc(self.enclaves.cathedral.Templates, func(template *computeservice.ComputeCathedralTemplate) bool { return template.ShapeId == shape })
+		if index < 0 {
+			t.Fatalf("Cathedral has no template of %s", shape)
+		}
+		templates := slices.Clone(self.enclaves.cathedral.Templates)
+		templates[0], templates[index] = templates[index], templates[0]
+		self.enclaves.cathedral.Templates = templates
+	}
 	if price := self.settings.ProviderHourNanoUsd; 0 < price {
 		self.enclaves.cathedral.Templates[0].HourNanoUsd = price
 	}
@@ -345,6 +363,9 @@ func (self *userImportRoomWorld) roomExtension(world *computeLedgerWorld) *encla
 			if err := errors.Join(made.prepare(self.executable), made.placeImageSkills(), made.configure(settings)); err != nil {
 				world.t.Errorf("prepare %s: %v", room.id, err)
 			}
+			if self.settings.Guest != nil {
+				self.settings.Guest(settings)
+			}
 			self.stateLock.Lock()
 			defer self.stateLock.Unlock()
 			self.rooms[room] = made
@@ -371,6 +392,7 @@ func (self *userImportRoomWorld) roomExtension(world *computeLedgerWorld) *encla
 		takeOverCards: func(ctx context.Context, _ *enclaveRoom, binding *sidecar.EnclaveSshBinding) error {
 			return binding.TakeOverCards(ctx)
 		},
+		startIndexer: self.settings.StartIndexer,
 		source: func(sponsor *enclaveSponsor) sidecar.EnclaveProvisionSource {
 			person := self.personOf(sponsor.device)
 			source := &userImportRoomSource{enclaveSponsor: sponsor, world: person}
