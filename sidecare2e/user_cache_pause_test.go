@@ -706,7 +706,9 @@ func (self *cache15Case) checkApprovals(ctx context.Context, second *directCompu
 		self.idle(ctx, agent)
 		resumed := self.calls(ctx, count)[count-1]
 		if !bytes.Contains(resumed.Body, []byte("Your call toolu_publish_1")) || !bytes.Contains(resumed.Body, []byte("it was approved and ran")) {
-			t.Fatalf("%s went on without what Dana approved", scenario.name)
+			_, told, _ := strings.Cut(string(resumed.Body), "Your call toolu_publish_1")
+			t.Fatalf("%s went on without what Dana approved: its call waited from %s to %s at most, came back at %s and was told %.600q", scenario.name,
+				parked[0].ParkedAt, parked[0].Expires, resumed.Started, told)
 		}
 		if written, _, err := userProgramRead(ctx, repo, cache15Path); err != nil || string(written) != cache15Text {
 			t.Fatalf("the shared instructions Dana approved read %q, %v", written, err)
@@ -726,10 +728,7 @@ func (self *cache15Case) checkApprovals(ctx context.Context, second *directCompu
 func (self *cache15Case) untimed(agent *cache15Agent) {
 	t := self.t
 	t.Helper()
-	id, shown, changed := agent.Id().String(), &sidecar.HarnessDeadline{}, &sidecar.HarnessDeadline{}
-	if read, err := self.view.Deadline(id); err != nil || json.Unmarshal([]byte(read), shown) != nil {
-		t.Fatalf("read %s's deadline in the app: %s, %v", agent.Name(), read, err)
-	}
+	shown, changed := self.deadline(agent), &sidecar.HarnessDeadline{}
 	if due := shown.Due.Sub(shown.Requested); due != time.Hour || shown.Source != sidecar.HarnessDeadlineDefault {
 		t.Fatalf("%s's run has %s by %q, want an hour by default", agent.Name(), due, shown.Source)
 	}
@@ -737,12 +736,22 @@ func (self *cache15Case) untimed(agent *cache15Agent) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if read, err := self.view.ChangeDeadline(id, agent.Run().Id().String(), string(change)); err != nil || json.Unmarshal([]byte(read), changed) != nil {
+	if read, err := self.view.ChangeDeadline(agent.Id().String(), agent.Run().Id().String(), string(change)); err != nil || json.Unmarshal([]byte(read), changed) != nil {
 		t.Fatalf("Dana gives %s no deadline: %s, %v", agent.Name(), read, err)
 	}
 	if !changed.Due.IsZero() || changed.Source != sidecar.HarnessDeadlineNone {
 		t.Fatalf("%s's run still ends %s by %q", agent.Name(), changed.Due, changed.Source)
 	}
+}
+
+// The deadline of agent's run as Dana's app shows it.
+func (self *cache15Case) deadline(agent *cache15Agent) *sidecar.HarnessDeadline {
+	self.t.Helper()
+	shown := &sidecar.HarnessDeadline{}
+	if read, err := self.view.Deadline(agent.Id().String()); err != nil || json.Unmarshal([]byte(read), shown) != nil {
+		self.t.Fatalf("read %s's deadline in the app: %s, %v", agent.Name(), read, err)
+	}
+	return shown
 }
 
 // Dana approves the request on her other device, once it shows it.
@@ -809,7 +818,12 @@ func (self *cache15Case) checkBuilds(ctx context.Context) {
 			}
 		} else {
 			self.idle(ctx, agent)
-			self.untimed(agent)
+			// its plan's estimate gave the run longer than an hour, which Dana's app shows (section 35.10)
+			estimated := time.Duration(scenario.minutes) * time.Minute
+			if shown := self.deadline(agent); shown.Source != sidecar.HarnessDeadlineProposal || !shown.Due.After(started.Add(estimated)) {
+				t.Fatalf("%s: its run is due %s after her prompt by %q, want past its estimate by %q", name,
+					shown.Due.Sub(shown.Requested), shown.Source, sidecar.HarnessDeadlineProposal)
+			}
 		}
 		asked := self.calls(ctx, count+2)
 		if self.stock.chaos && scenario.pings > 0 {
