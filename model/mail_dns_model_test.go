@@ -74,6 +74,31 @@ func TestMailDnsPersistence(t *testing.T) {
 	}
 }
 
+// A stored row found changed inside its own window reads wrong and counts as no failure: the prompt's two failing checks
+// both come after the caches have had their time (D-MAILDNS-8).
+func TestMailDnsPersistenceCountsPastTheWindow(t *testing.T) {
+	settings := DefaultMailDnsSettings()
+	now := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+	row := &mailDnsCheck{domain: "abc.zone.example", kind: "label"}
+	row.grace(settings, now, MailDnsObservation{ReplacedTtl: time.Hour})
+	drift := MailDnsObservation{State: "wrong", Reason: "hosted_drift"}
+	for _, check := range []struct {
+		after  time.Duration
+		count  int
+		prompt string
+	}{
+		{time.Minute, 0, "hidden"},
+		{time.Hour, 1, "hidden"},
+		{2*time.Hour - time.Minute, 2, "hidden"},
+		{2 * time.Hour, 3, "ours"},
+	} {
+		row.observe(settings, now.Add(check.after), drift)
+		if row.State != "wrong" || row.failCount != check.count || row.prompt(settings, true) != check.prompt {
+			t.Fatalf("%s after the change the row is %s with %d failures and prompts %s", check.after, row.State, row.failCount, row.prompt(settings, true))
+		}
+	}
+}
+
 // While a fix propagates, a device's or a person's shows as checking, and the server's own repair prompts no one.
 func TestMailDnsFixPrompt(t *testing.T) {
 	settings := DefaultMailDnsSettings()
