@@ -1003,8 +1003,8 @@ func TestE2eUserDue4(t *testing.T) {
 	})
 }
 
-// DUE-4's second run. It leaves a file that doesn't parse beside the fix, so the checks on its first pass fail until
-// Dana stops it.
+// DUE-4's second run. Dana's editor saves one of its files half typed, which no write of the agent's own could leave
+// (§31.9), so the checks on its first pass fail until she stops it.
 func (self *dueStack) failedFirstPass(ctx context.Context, t testing.TB, desktop *dueDesktop, plan duePlan) {
 	t.Helper()
 	const broken = "auth/logout.go"
@@ -1018,11 +1018,16 @@ func (self *dueStack) failedFirstPass(ctx context.Context, t testing.TB, desktop
 	}
 	script.request(ctx, t, first)
 	done := plan.with(map[string]string{"1": "done", "2": "done", "3": "done"})
-	last := script.turn(t, "", dueWrite(t, "second-fix", dueLoginPath, dueLoginFixed), dueWrite(t, "second-test", dueTestPath, dueTestText),
-		dueWrite(t, "second-note", dueNotePath, dueNoteText), dueWrite(t, "second-broken", broken, "package auth\n\nfunc Logout() {\n"),
-		dueCall(t, "second-done", "work_plan", done))
+	write := script.turn(t, "", dueWrite(t, "second-fix", dueLoginPath, dueLoginFixed), dueWrite(t, "second-test", dueTestPath, dueTestText),
+		dueWrite(t, "second-note", dueNotePath, dueNoteText), dueWrite(t, "second-logout", broken, "package auth\n\nfunc Logout() {}\n"))
 	first.stall.Release()
+	script.request(ctx, t, write)
+	last := script.turn(t, "", dueCall(t, "second-done", "work_plan", done))
+	write.stall.Release()
 	script.request(ctx, t, last)
+	if err := os.WriteFile(filepath.Join(agent.workspace, broken), []byte("package auth\n\nfunc Logout() {\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	early := script.turn(t, "", dueCall(t, "second-early", "work_plan", done.with(map[string]string{"4": "doing"})))
 	last.stall.Release()
 	script.request(ctx, t, early)
