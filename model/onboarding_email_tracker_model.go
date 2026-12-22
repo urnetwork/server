@@ -107,7 +107,7 @@ func (t *OnboardingEmailTrackerTotals) Outcomes() map[string]int64 {
 // index, so a probe scanned the whole table for every send, and the inlined
 // classified CTE repeated it inside engaged: on 2026-10-12 one rebuild of the
 // 31-day window scanned account_feedback 22,463 times (568M rows) in 60 s.
-const onboardingEmailTrackerRebuildSql = `
+var onboardingEmailTrackerRebuildSql = `
 	WITH candidate_sends AS MATERIALIZED (
 		SELECT
 			email.message_id, email.network_id, email.step, email.template,

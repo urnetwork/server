@@ -146,6 +146,9 @@ func installOtherPlanStripe(t testing.TB) *otherPlanStripe {
 		}
 		invoice := map[string]any{"id": r.PathValue("id"), "object": "invoice", "customer": "cus_synthetic", "subscription": fake.subs[id]}
 		maps.Copy(invoice, fake.invoiceFields[r.PathValue("id")])
+		if customerId, ok := invoice["customer"].(string); ok && slices.Contains(r.URL.Query()["expand[]"], "customer") {
+			invoice["customer"] = map[string]any{"id": customerId, "object": "customer"}
+		}
 		answer(w, http.StatusOK, invoice)
 	})
 	mux.HandleFunc("GET /v1/subscriptions/{id}", func(w http.ResponseWriter, r *http.Request) {
