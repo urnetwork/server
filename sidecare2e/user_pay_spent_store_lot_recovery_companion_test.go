@@ -5,7 +5,6 @@ package sidecare2e
 import (
 	"context"
 	"fmt"
-	"net"
 	"net/http"
 	"reflect"
 	"strconv"
@@ -32,10 +31,7 @@ const pay2SpentStoreFacts = "store_refunded=1 self_serve_store_refused=true orig
 // outcome is synthetic and books through the real ledger. No model or enclave
 // is invoked, and this is not the exact PAY-2 selector.
 func TestPay2SignedSpentStoreLotRecoveryCompanion(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&(net.FlagLoopback|net.FlagUp) != net.FlagLoopback|net.FlagUp {
-		t.Fatalf("the spent-store-lot fixture needs a namespace with only loopback up: %v", err)
-	}
+	requireLoopbackOnly(t, "the spent-store-lot fixture")
 	complete := false
 	child, parent := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		checkPay2SignedSpentStoreLotRecovery(ctx, world)

@@ -46,10 +46,7 @@ const (
 
 // The orchestrator discovers the worker queue and serves a second name under a separate signed listen approval.
 func TestE2eUserWeb4(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("the hosted worker fixture requires a network namespace with only loopback up")
-	}
+	requireLoopbackOnly(t, "the hosted worker fixture")
 	stock := readUserWeb4StockRun(t)
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })
