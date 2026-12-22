@@ -7,6 +7,7 @@ package computet3
 
 import (
 	"crypto/sha256"
+	"errors"
 	"testing"
 	"time"
 
@@ -70,6 +71,45 @@ func TestComputeMcpEnclaveIdleReadsWhatRunsOnT3(t *testing.T) {
 				if row.EnclaveId != want[index] {
 					t3.t.Errorf("at most %d: row %d is %+v", limit, index, row)
 				}
+			}
+		}
+	})
+}
+
+// A row is removed only while it names the one enclave its delete ended: one beside it, or another in its place, would
+// run on unnamed. A row already gone is removed.
+func TestComputeMcpEnclaveRemovesARowThatNamesOneOnT3(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		store := computeservice.NewMcpEnclaveStore(t3.env)
+		row := claimComputeT3McpEnclave(t3, store, protocol.EnclaveState_ENCLAVE_STATE_RUNNING,
+			time.Date(2026, time.November, 9, 0, 0, 0, 0, time.UTC), true)
+		successor, predecessor := *row, *row
+		successor.SuccessorEnclaveId, successor.SuccessorSidecarId = sidecar.NewEnclaveId(), server.NewId()
+		predecessor.PredecessorEnclaveId, predecessor.PredecessorIncarnation = sidecar.NewEnclaveId(), 1
+		for _, current := range []computeservice.McpEnclaveRow{successor, predecessor, *row} {
+			if _, err := store.Update(t3.ctx, row.NetworkId, func(kept *computeservice.McpEnclaveRow) error {
+				*kept = current
+				return nil
+			}); err != nil {
+				t3.t.Fatal(err)
+			}
+			enclaveId := row.EnclaveId
+			if current == *row {
+				enclaveId = sidecar.NewEnclaveId()
+			}
+			if err := store.Remove(t3.ctx, row.NetworkId, enclaveId); !errors.Is(err, computeservice.ErrEnclaveConflict) {
+				t3.t.Errorf("%+v, removed as %s: %v", current, enclaveId, err)
+			}
+			if read, err := store.Read(t3.ctx, row.NetworkId); err != nil || *read != current {
+				t3.t.Fatalf("read %+v, %v, want %+v", read, err, current)
+			}
+		}
+		for range 2 {
+			if err := store.Remove(t3.ctx, row.NetworkId, row.EnclaveId); err != nil {
+				t3.t.Fatal(err)
+			}
+			if _, err := store.Read(t3.ctx, row.NetworkId); !errors.Is(err, computeservice.ErrMcpEnclaveNotFound) {
+				t3.t.Fatalf("read after the remove: %v", err)
 			}
 		}
 	})

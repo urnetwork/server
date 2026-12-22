@@ -403,7 +403,7 @@ func checkUserTool2Card(t testing.TB, path string, page *sidecar.FetchedPage) {
 func TestE2eUserTool2TenPagesATurn(t *testing.T) {
 	const exhibitCount = 12
 	settings := defaultUserToolWorldSettings()
-	settings.Name = "dana-exhibits"
+	settings.Name, settings.Case = "dana-exhibits", "TOOL-2"
 	// this device reads faster than its own five fetches a second, which is another rule's bound
 	settings.ConfigureComputer = func(_ string, device *sidecar.SidecarSettings) {
 		device.Fetch = sidecar.DefaultFetchSettings()
@@ -475,7 +475,7 @@ func TestE2eUserTool2TenPagesATurn(t *testing.T) {
 // before anything is dialed, whichever way a page or a name leads to it.
 func TestE2eUserTool2RefusesPrivateAddresses(t *testing.T) {
 	settings := defaultUserToolWorldSettings()
-	settings.Name = "dana-refusals"
+	settings.Name, settings.Case = "dana-refusals", "TOOL-2"
 	settings.ConfigureComputer = func(_ string, device *sidecar.SidecarSettings) {
 		device.Fetch = sidecar.DefaultFetchSettings()
 		device.Fetch.DeviceFetchSecondMaxCount = 100

@@ -50,6 +50,9 @@ type userParContainer struct {
 	root  string
 	bin   string
 	gates string
+	// Adjusts a command before it starts, for a case whose agents name the container's own folders in it; nil starts it
+	// as it came.
+	prepare func(cmd *exec.Cmd)
 
 	stateLock sync.Mutex
 	runs      []*userParRun
@@ -254,6 +257,9 @@ func (self *userParContainer) Run(_ context.Context, command *sidecar.EnclaveCon
 	cmd.Dir, cmd.Env = dir, slices.Clone(command.Env)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = command.Stdin, command.Stdout, command.Stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if self.prepare != nil {
+		self.prepare(cmd)
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}

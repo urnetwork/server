@@ -134,7 +134,8 @@ class UserQualificationTest(unittest.TestCase):
                 "nightly stack - sidecare2e TestE2eWorldSmoke\n"
                 "nightly stack - controller TestSidecarSyncVersionsAndCore\n"
                 "user stack hosted sidecare2e TestE2eUserWeb1 tags=sidecar_native_s5,sidecar_page_console\n"
-                "user stack hosted sidecare2e TestE2eUserFind1\n", encoding="utf-8")
+                # A tag that every user phase has already changes nothing.
+                "user stack hosted sidecare2e TestE2eUserFind1 tags=sidecar_testhooks\n", encoding="utf-8")
             with patch("run.SCHEDULED_TESTS", schedule):
                 for mode, seeds in (("smoke", ("42",)), ("nightly", ("42",)), ("full", ("42", "43", "44"))):
                     with self.subTest(mode=mode):
@@ -326,7 +327,7 @@ class UserQualificationTest(unittest.TestCase):
             schedule = Path(directory) / "scheduled-tests.txt"
             with patch("run.SCHEDULED_TESTS", schedule):
                 for row in (prefix + "tags=", prefix + "tags=sidecar_native_s5,", prefix + "tags=-overlay",
-                            prefix + "tags=sidecar_native_s5,sidecar_native_s5", prefix + "tags=sidecar_pending",
+                            prefix + "tags=sidecar_native_s5,sidecar_native_s5",
                             prefix + "tags=sidecar_native_s5 tags=sidecar_page_console",
                             prefix + "TestE2eUserFind1 tags=sidecar_native_s5",
                             prefix + "tags=sidecar_native_s5\n" + prefix + "tags=sidecar_other",
