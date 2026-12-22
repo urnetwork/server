@@ -12,8 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,7 +21,6 @@ import (
 
 	operator "github.com/urnetwork/operator-core"
 
-	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
@@ -106,86 +103,6 @@ func (self *cache20Seller) Balance(ctx context.Context) (operator.NanoCents, err
 	return 0, self.question()
 }
 
-// Dana's own machine: her enrolled Sidecar behind the daemon that `ur` and the desktop app both reach.
-type cache20Desk struct {
-	cli *userGatewayCli
-	app *sdk.Sidecar
-}
-
-// Starts the daemon with the compute methods and opens the app on its socket.
-func newCache20Desk(t testing.TB, ctx context.Context, executable string, running *sidecar.Sidecar) *cache20Desk {
-	t.Helper()
-	directory, err := os.MkdirTemp("", "ur-cache20-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(directory) })
-	const instance = "price-list"
-	home, stateRoot := filepath.Join(directory, "home"), filepath.Join(directory, "state")
-	state := filepath.Join(stateRoot, "ur", instance)
-	for _, path := range []string{home, state} {
-		if err := os.MkdirAll(path, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	daemon, err := sidecar.NewDaemon(ctx, &sidecar.DaemonSettings{
-		Instance: instance, Home: home, StateDirectory: state, Version: sidecar.Version,
-		SocketPath: filepath.Join(directory, "ur", instance+".sock"), Local: sidecar.DefaultSidecarSettings().LocalSettings,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- daemon.Run() }()
-	t.Cleanup(func() {
-		daemon.Close()
-		if err := <-done; err != nil {
-			t.Errorf("close Dana's daemon: %v", err)
-		}
-	})
-	identity := running.Identity()
-	if err := daemon.AddSidecar(identity.NetworkId, running); err != nil {
-		t.Fatal(err)
-	}
-	methods := append(sidecar.DaemonComputeMethods(nil), sidecar.DaemonEventsMethod(daemon.Events()), &sidecar.DaemonMethod{
-		Name: "status",
-		Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
-			status := running.Status()
-			return map[string]any{"networks": []map[string]any{{
-				"network_id": identity.NetworkId, "sidecar_id": identity.SidecarId,
-				"state": status.State, "reason": status.Reason, "generation": status.Generation,
-			}}}, nil
-		},
-	})
-	for _, method := range methods {
-		if err := daemon.RegisterMethod(method); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv("XDG_RUNTIME_DIR", directory)
-	appSettings := sdk.DefaultSidecarSettings()
-	appSettings.Instance = instance
-	app, err := sdk.NewSidecarRemote(nil, appSettings)
-	if err != nil {
-		t.Fatalf("open the desktop app on Dana's daemon: %v", err)
-	}
-	t.Cleanup(func() {
-		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		if err := app.CloseAndWait(closeCtx); err != nil {
-			t.Errorf("close the desktop app: %v", err)
-		}
-	})
-	userRecoveryWait(ctx, t, "the desktop app's network", func() (bool, error) {
-		id := app.GetSidecarId()
-		return id != nil && id.String() == identity.SidecarId.String(), nil
-	})
-	return &cache20Desk{app: app, cli: &userGatewayCli{executable: executable, home: home, instance: instance, env: []string{
-		"HOME=" + home, "XDG_RUNTIME_DIR=" + directory, "XDG_STATE_HOME=" + stateRoot, "XDG_CONFIG_HOME=" + filepath.Join(directory, "config"),
-		"UR_INSTANCE=" + instance, "PATH=" + filepath.Dir(executable), "TERM=dumb",
-	}}}
-}
-
 // One reading of the price list on each surface, which must show the same rows.
 type cache20Reading struct {
 	list *computemodel.ComputePriceList
@@ -202,7 +119,7 @@ func (self *cache20Reading) model(id string) *computemodel.ComputePriceListModel
 }
 
 // Reads the list as the products page, the app and the terminal do, and holds the three to one another.
-func readCache20(ctx context.Context, t testing.TB, world *computeLedgerWorld, desk *cache20Desk) *cache20Reading {
+func readCache20(ctx context.Context, t testing.TB, world *computeLedgerWorld, desk *cacheDesk) *cache20Reading {
 	t.Helper()
 	status, page, err := world.T3().Api().Call(ctx, http.MethodGet, "/compute/tiers", "", nil)
 	if err != nil || status != http.StatusOK {
@@ -338,7 +255,7 @@ func TestE2eUserCache20(t *testing.T) {
 		defer cancel()
 		dana := world.addNetwork(ctx, "dana-price-list", 1, nil)
 		sam := world.addNetwork(ctx, "sam-price-list", 1, nil)
-		desk := newCache20Desk(t, ctx, executable, dana.Owner().Sidecar())
+		desk := newCacheDesk(t, ctx, executable, dana.Owner().Sidecar(), sidecar.DaemonComputeMethods(nil)...)
 
 		seller := &cache20Seller{
 			ComputeProviderBase: computeservice.ComputeProviderBase{ProviderId: computeservice.ComputeProviderIdChutes},

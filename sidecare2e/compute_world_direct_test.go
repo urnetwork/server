@@ -85,8 +85,6 @@ type directComputeWorld struct {
 	serviceLog     *sidecartest.PrivacyCapture
 	authorizeCount atomic.Int64
 	extension      *directComputeExtension
-	// Edits what each broker start is built from, for a case with a seller of its own; nil leaves the fixture's.
-	configureEngine func(deps *computeservice.ComputeEngineDeps)
 }
 
 // What a case adds to the direct world before its broker starts. A nil member adds nothing.
@@ -300,9 +298,6 @@ func (self *directComputeWorld) runDirectCompute(ctx context.Context, listeners 
 	}
 	if self.extension.deps != nil {
 		self.extension.deps(deps)
-	}
-	if self.configureEngine != nil {
-		self.configureEngine(deps)
 	}
 	engine, err := computeservice.NewComputeEngine(ctx, host, self.settings, deps)
 	if err != nil {
