@@ -497,9 +497,9 @@ func newUserTierTeamFile(ctx context.Context, t testing.TB, world *World, team *
 func (self *userTierStorageWorld) checkStorageSpend(ctx context.Context, owner *userTierStorageOwner, amount int64) {
 	self.t.Helper()
 	raw, err := owner.phone.app.Compute().Charges("")
-	charges := &sidecar.ComputeCharges{}
-	if err != nil || json.Unmarshal([]byte(raw), charges) != nil || len(charges.Charges) != 1 || charges.NextCursor != "" ||
-		charges.Charges[0].Kind != sidecar.ComputeChargeKindStorage || charges.Charges[0].AmountNanoUsd != amount {
+	view := &sidecar.ComputeChargesView{}
+	if err != nil || json.Unmarshal([]byte(raw), view) != nil || len(view.Charges) != 1 || view.NextCursor != "" || view.Charges[0].Charge == nil ||
+		view.Charges[0].Charge.Kind != sidecar.ComputeChargeKindStorage || view.Charges[0].Charge.AmountNanoUsd != amount {
 		self.t.Fatalf("the app's charges are not the hour's %d nano-USD of storage: %v, %s", amount, err, raw)
 	}
 	raw, err = owner.phone.app.Compute().Spend("")
@@ -507,7 +507,8 @@ func (self *userTierStorageWorld) checkStorageSpend(ctx context.Context, owner *
 	printed, err := owner.cli.command(ctx, owner.cli.executable, "compute", "spend", "--json").CombinedOutput()
 	self.checkStorageSpendView(printed, err, amount)
 	text, err := owner.cli.command(ctx, owner.cli.executable, "compute", "spend").CombinedOutput()
-	if err != nil || strings.Count(string(text), "in all") != 2 || !strings.Contains(string(text), "all        "+sidecar.ComputeMoneyText(amount)+" in all") {
+	shown := sidecar.ComputeMoneyText(amount) + " in all"
+	if err != nil || !strings.Contains(string(text), "all        "+shown) || !strings.Contains(string(text), "storage (storage)  "+shown) {
 		self.t.Fatalf("ur compute spend: %v, %s", err, text)
 	}
 }

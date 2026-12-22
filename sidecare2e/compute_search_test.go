@@ -98,6 +98,10 @@ func (self *computeSearchWorld) lapseSearches(ctx context.Context) {
 // its budgets, its day and its rate. Outcomes reach the broker as an hour's counts of every network together, and no
 // word of a search reaches its log or its metrics.
 func TestComputeSearchEndToEnd(t *testing.T) {
+	// a process of its own writes its log to files, which the scan reads
+	if !inComputeTlsChild(t) {
+		return
+	}
 	logDir := prepareComputePrivacyLogs(t)
 	runComputeSearchCase(t, 15*time.Minute, func(ctx context.Context, world *computeSearchWorld) {
 		t := world.t
@@ -171,10 +175,11 @@ func TestComputeSearchEndToEnd(t *testing.T) {
 		_, err = device.authorize(ctx, searchFixtureAmount+searchFixtureAmount/5)
 		requireSearchBrokerRefusal(t, "past the catalog's price", err, string(computeservice.ComputeRefusalInvalid), computeservice.ComputeSearchInvalidReasonPrice)
 
-		// The agent's own daily budget is one unit short of a search. Another agent's is not.
-		filler := world.holdAgentBudget(ctx, device, world.settings.DefaultAgentDayNanoUsd-2*searchFixturePrice+1)
-		if reason := searchRefusalReason(device.requireRefused(ctx, "an observatory past the agent's budget", sidecar.WebSearchCodeInsufficientQuota)); reason != sidecar.InferQuotaReasonBudget {
-			t.Fatalf("a search past the agent's budget was refused for %q", reason)
+		// The agent's own daily budget is one unit short of a search. Another agent's is not. The room is another call's
+		// open hold, which may come back, so the search is told to wait.
+		filler := world.holdAgentBudget(ctx, device, device.agentId, world.settings.DefaultAgentDayNanoUsd-2*searchFixturePrice+1)
+		if reason := searchRefusalReason(device.requireRefused(ctx, "an observatory past the agent's budget", sidecar.WebSearchCodeInsufficientQuota)); reason != sidecar.InferQuotaReasonHeld {
+			t.Fatalf("a search past the room an open call left in the agent's budget was refused for %q", reason)
 		}
 		if _, err := device.searchAs(ctx, sidecar.NewId(), "an observatory for another agent"); err != nil {
 			t.Fatalf("another agent's search met the first agent's budget: %v", err)
@@ -232,30 +237,53 @@ func TestComputeSearchEndToEnd(t *testing.T) {
 		world.lapseSearches(ctx)
 		device.requireBalance(ctx, "after unused authorizations lapsed", 3*searchFixturePrice, 0)
 
+		// Another agent has spent the same share of its day. That room does not come back before midnight.
+		spender := sidecar.NewId()
+		world.spendAgentBudget(ctx, device, spender, world.settings.DefaultAgentDayNanoUsd-searchFixturePrice+1)
+		if _, err := device.searchAs(ctx, spender, "an observatory past the spent budget"); sidecar.WebSearchErrorCode(err) != sidecar.WebSearchCodeInsufficientQuota || searchRefusalReason(err) != sidecar.InferQuotaReasonBudget {
+			t.Fatalf("a search past the agent's spent budget answered %v", err)
+		}
+
 		// Outcomes ride the next authorization of each network's device and reach the store as one hour's counts.
 		world.requireSearchOutcomeHours(ctx, device)
 		world.requireNoSearchText(ctx, logDir)
 	})
 }
 
-// Reserves amount of the device's agent's daily budget for another call.
-func (self *computeSearchWorld) holdAgentBudget(ctx context.Context, device *searchFixtureDevice, amount int64) sidecar.Id {
+// Reserves amount of agentId's daily budget on the device for another call.
+func (self *computeSearchWorld) holdAgentBudget(ctx context.Context, device *searchFixtureDevice, agentId sidecar.Id, amount int64) sidecar.Id {
 	self.t.Helper()
 	identity := device.device.Sidecar().Identity()
-	subjects := &computeledger.ComputeBudgetSubjects{NetworkId: identity.NetworkId, SidecarId: identity.SidecarId, AgentId: &device.agentId}
+	subjects := &computeledger.ComputeBudgetSubjects{NetworkId: identity.NetworkId, SidecarId: identity.SidecarId, AgentId: &agentId}
 	lines, err := self.inferenceBudgets(ctx, subjects)
 	if err != nil {
 		self.t.Fatal(err)
 	}
 	hold, err := computeledger.ComputeHold(self.env, ctx, self.settings, &computeledger.ComputeHoldRequest{
 		NetworkId: identity.NetworkId, Kind: computemodel.ComputeChargeKindInference, Path: computemodel.ComputeHoldPathTee,
-		SubjectRef: sidecar.NewId(), SidecarId: identity.SidecarId, AgentId: &device.agentId, Provider: 1,
+		SubjectRef: sidecar.NewId(), SidecarId: identity.SidecarId, AgentId: &agentId, Provider: 1,
 		HoldNanoUsd: amount, ReserveNanoUsd: amount, Lines: lines, Budgets: self.inferenceBudgets,
 	})
 	if err != nil || !hold.Admitted {
 		self.t.Fatalf("hold the agent's budget: %+v, %v", hold, err)
 	}
 	return hold.OpKey
+}
+
+// Charges agentId amount for one completed call on the device.
+func (self *computeSearchWorld) spendAgentBudget(ctx context.Context, device *searchFixtureDevice, agentId sidecar.Id, amount int64) {
+	self.t.Helper()
+	opKey := self.holdAgentBudget(ctx, device, agentId, amount)
+	now := self.clock.Now()
+	answer, err := computeledger.ComputeSettle(self.env, ctx, self.settings, &computeledger.ComputeSettleRequest{
+		NetworkId: device.networkId(), OpKey: opKey, Path: computemodel.ComputeHoldPathTee,
+		Outcome: &computeledger.ComputeOutcome{
+			Units: computemodel.ComputeUnits{InputTokens: 1000, OutputTokens: 1000}, AmountNanoUsd: amount, CostNanoUsd: amount / 2, EndTime: now, SettleTime: now,
+		},
+	})
+	if err != nil || answer.State != computeledger.ComputeSettleSettled {
+		self.t.Fatalf("settle the agent's call: %+v, %v", answer, err)
+	}
 }
 
 // Two networks' devices report what became of their searches with their next one. The hourly job moves the hour's counts

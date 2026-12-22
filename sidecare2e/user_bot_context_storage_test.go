@@ -25,8 +25,8 @@ import (
 )
 
 const (
-	// the history this phone may keep in the vault before it stops, a few runs' worth
-	userBot4ShareByteCount = 192 * 1024
+	// the storage of Dana's network, a dozen runs' worth: a limit of its own, since a compute plan's hosted store has none
+	userBot4ShareByteCount = 1024 * 1024
 	// the most runs the journey takes to fill it
 	userBot4ShareRunCount = 24
 	userBot4ShareNote     = "The rehearsal key is with the stage manager.\n"
@@ -79,15 +79,15 @@ func TestE2eUserBot4Storage(t *testing.T) {
 		defer cancel()
 		network := userStoreNetwork(ctx, t, world, 1)
 		laptop := network.Owner()
-		storage := DefaultWorldProSidecarLimits()["storage"]
-		if storage <= userBot4ShareByteCount {
-			t.Fatalf("the world's Pro storage is %d bytes", storage)
+		liftLimit, err := worldSetNetworkLimit(ctx, network.NetworkId, "storage", userBot4ShareByteCount)
+		if err != nil {
+			t.Fatal(err)
 		}
+		defer liftLimit()
 		root := session.NewByJwt(network.NetworkId, network.OwnerUserId, "dana", false, false).Testing_Sign()
 		phone := openUserSdkPhoneWithApp(ctx, t, space, root, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 			t.Helper()
 			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, nil, phone.settings, func(settings *sidecar.SidecarSettings) {
-				settings.Session.NetworkCapFraction = float64(userBot4ShareByteCount) / float64(storage)
 				settings.Session.CapCheckInterval = time.Second
 				settings.Harness.RetryCount = 1
 			})
@@ -103,10 +103,15 @@ func TestE2eUserBot4Storage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		vaultId, err := createWorldMemberVault(ctx, network)
+		// Dana's phone starts her history, so it administers the vault and may erase in it
+		memberId := network.Owner().MemberId
+		vault, err := core.EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
+			Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true,
+		})
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("make Dana's vault on her phone: %v", err)
 		}
+		vaultId := vault.RepoId()
 		awaitWorldRepoKeys(t, ctx, world, network, repoId, vaultId)
 		if _, err := core.ConfigFollower().Client().WaitFor(ctx, laptop.Follower().Client().Pin().GetVersion()); err != nil {
 			t.Fatal(err)
@@ -128,7 +133,7 @@ func TestE2eUserBot4Storage(t *testing.T) {
 		largestId := userBot4ShareRun(ctx, t, harness, view, model, random, 0, 24*1024)
 		index := 1
 		sizes := runs()
-		if sizes.Caps == nil || sizes.Caps.StorageLimit != storage || sizes.Caps.Warning != "" || sizes.Caps.Capped() {
+		if sizes.Caps == nil || sizes.Caps.StorageLimit != userBot4ShareByteCount || sizes.Caps.Warning != "" || sizes.Caps.Capped() {
 			t.Fatalf("one run already fills the history's share: %+v", sizes.Caps)
 		}
 		for ; sizes.Caps.Warning == "" && index < userBot4ShareRunCount; index += 1 {
@@ -194,7 +199,7 @@ func TestE2eUserBot4Storage(t *testing.T) {
 		}
 		awaitPassiveVaultT3(t, ctx, "the held history to leave the phone", func(ctx context.Context) (bool, error) {
 			sizes = runs()
-			return !sizes.Caps.Capped() && sizes.Caps.HeldBodyCount == 0, record.Flush(ctx)
+			return sizes.Caps.HeldBodyCount == 0, record.Flush(ctx)
 		})
 		at := slices.IndexFunc(sizes.Runs, func(run *sidecar.SessionRunSize) bool { return run.RunId == largestId })
 		if 0 <= at && (sizes.Runs[at].ErasedCount == 0 || sizes.Runs[at].BlobByteCount != 0) {

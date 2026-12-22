@@ -1416,33 +1416,32 @@ func checkUserTier23Community(ctx context.Context, t testing.TB, world *userTier
 	if err != nil {
 		t.Fatal(err)
 	}
-	account, err := world.T3().AddNetworkOf(ctx, &sidecart3.T3NetworkOf{
+	network, err := world.T3().AddNetworkOf(ctx, &sidecart3.T3NetworkOf{
 		Name: person.Name, NetworkId: person.PersonalNetworkId, OwnerUserId: person.UserId,
 		OwnerMemberId: sidecar.Id(person.UserId), Root: person.PersonalRoot,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	network, err := world.addNetworkDevices(ctx, account, 1, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if tier := model.NetworkTierOfFresh(ctx, network.NetworkId); tier != model.NetworkTierFree {
 		t.Fatalf("Sam's network is on %s, not Community", tier)
 	}
-	world.awaitApiProjection(ctx, network.Owner())
+	// his laptop, online and unlocked, whose store is its own island as HOME-1's is
+	laptop, _ := openUserHome1Desktop(ctx, t, world.space, strings.TrimPrefix(person.PersonalRoot, "Bearer "), "Sam's passphrase")
+	defer laptop.close(t)
 	credits := 5 * computemodel.ComputeCreditNanoUsd
 	world.credit(ctx, network.NetworkId, computemodel.ComputeLotKindPurchase, credits)
-	island := userHome1Files(t, network.Owner().Sidecar().LocalStore())
+	island := userHome1Files(t, laptop.app.Core().LocalStore())
 	const text = "Sam's rehearsal notes, kept at home\n"
 	if err := writeUserHome1File(island, "notes.txt", strings.NewReader(text)); err != nil {
 		t.Fatal(err)
 	}
 	world.count(ctx, network.NetworkId)
 	world.hour(ctx)
-	balance, err := world.client(network.Owner()).Balance(ctx)
-	if err != nil || balance.StorageReserve != nil || balance.BalanceNanoUsd != credits || balance.AvailableNanoUsd != credits {
-		t.Fatalf("the Community network's balance is %+v, %v", balance, err)
+	// whatever the hour asked of his network's shard is on the ledger before it is read
+	world.bookNetworks(ctx, sidecar.Id(network.NetworkId))
+	if balance := world.appBalance(laptop.app); balance.StorageReserve != nil || balance.BalanceNanoUsd != credits || balance.AvailableNanoUsd != credits {
+		t.Fatalf("the Community network's app shows the balance %+v", balance)
 	}
 	if reserve := world.reserve(ctx, network.NetworkId); reserve != nil {
 		t.Fatalf("the hosted store set %+v aside for files on Sam's island", reserve)
@@ -1530,10 +1529,11 @@ func TestE2eUserTier24(t *testing.T) {
 			t.Fatalf("the drop can be cancelled for %s, not 7 days", window)
 		}
 		for day := range 7 {
-			world.clock.AdvanceTo(world.clock.Now().Add(23 * time.Hour))
+			// the ledger's clock runs ahead of the drops' own, so each day is counted back from the window's end
+			world.clock.AdvanceTo(cutoff.Add(-time.Duration(6-day)*24*time.Hour - 90*time.Minute))
 			retention.evacuate(ctx, studioId)
 			for _, repoId := range []sidecar.Id{studioId, clientId} {
-				if early := retention.runDrops(ctx, repoId); early.Ended || len(early.Moved) != 0 && world.clock.Now().Before(cutoff) {
+				if early := retention.runDrops(ctx, repoId); early.Ended || len(early.Moved) != 0 {
 					t.Fatalf("day %d of the window: the drop job already moved %+v", day+1, early)
 				}
 			}
@@ -1638,8 +1638,8 @@ func TestE2eUserTier25(t *testing.T) {
 		// 1. acme deletes the 50 GB repo, whose bytes stay held, and spends the balance to nothing.
 		deletedAt := jobs.deleteRepo(ctx, acme, campaignId)
 		held := balance.heldByteCount
-		if after := world.count(ctx, networkId); after < held {
-			t.Fatalf("the deleted repo's bytes left the store at once: %d of %d", after, held)
+		if after := world.count(ctx, networkId); after < held || held+int64(world.storage.FileByteCount) < after {
+			t.Fatalf("the store counts %d bytes once the repo was deleted, %d before: its bytes stay held, and are counted once", after, held)
 		}
 		acme.call(ctx, balance.nanoUsd)
 		world.book(ctx, sidecar.Id(networkId), 1)

@@ -208,12 +208,18 @@ func (self *computeLedgerWorld) configureDevice(_ string, settings *sidecar.Side
 }
 
 // Waits for the API's real projection cache to install the device's authorized
-// log position before ledger requests run. The callback is armed before the read.
+// log position before ledger requests run.
 func (self *computeLedgerWorld) awaitApiProjection(ctx context.Context, device *sidecart3.T3Device) {
+	self.t.Helper()
+	self.awaitProjection(ctx, "API", controller.ApiAuthorizationCache(), device)
+}
+
+// Waits for a process's projection cache to install the device's authorized log position. A process that has not read
+// the network yet answers its first request unavailable. The callback is armed before the read.
+func (self *computeLedgerWorld) awaitProjection(ctx context.Context, process string, cache *sidecar.AclGateCache, device *sidecart3.T3Device) {
 	self.t.Helper()
 	networkId := device.Sidecar().Identity().NetworkId
 	version := device.Follower().Client().Pin().GetVersion()
-	cache := controller.ApiAuthorizationCache()
 	installed := make(chan struct{}, 1)
 	remove := cache.AddInstallCallback(func(id sidecar.Id, snapshot *sidecar.AclGateSnapshot) {
 		if id == networkId && version <= snapshot.Pin.GetVersion() {
@@ -233,7 +239,7 @@ func (self *computeLedgerWorld) awaitApiProjection(ctx context.Context, device *
 		select {
 		case <-installed:
 		case <-ctx.Done():
-			self.t.Fatalf("API projection for %s did not reach version %d from %d (%v): %v", networkId, version, computeLedgerSnapshotVersion(snapshot), status, ctx.Err())
+			self.t.Fatalf("%s projection for %s did not reach version %d from %d (%v): %v", process, networkId, version, computeLedgerSnapshotVersion(snapshot), status, ctx.Err())
 		}
 	}
 }

@@ -3,14 +3,12 @@
 package sidecare2e
 
 import (
-	"context"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -26,7 +24,11 @@ func TestE2eUserModel7Island(t *testing.T) {
 		settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 			t.Helper()
 			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, nil, phone.settings,
-				func(settings *sidecar.SidecarSettings) { plans.configure("", settings) })
+				func(settings *sidecar.SidecarSettings) {
+					plans.configure("", settings)
+					// An island takes a login's record once its owner turned format 2 on, as the hosted worlds' file does.
+					settings.Storage.Format2 = true
+				})
 			if err != nil {
 				t.Fatalf("open the SDK app: %v", err)
 			}
@@ -47,7 +49,6 @@ func TestE2eUserModel7Island(t *testing.T) {
 			if mode := app.Core().StorageMode(); mode != sidecar.StorageModeIsland {
 				t.Fatalf("%s keeps its content on %s", name, mode)
 			}
-			awaitUserPlanVault(ctx, t, name, app.Core(), makeUserPlanVault(ctx, t, app.Core(), home.Network.MemberId()))
 			apps, islands = append(apps, app), append(islands, plans.installCore(t, ctx, name, app.Core(), nil))
 		}
 		laptop, phone := islands[0], islands[1]
@@ -84,6 +85,23 @@ func TestE2eUserModel7Island(t *testing.T) {
 			t.Fatalf("the phone's island used the laptop's login: %v", err)
 		}
 
+		// Reading the disclosure at the laptop was Dana's first change there, which made her vault on that island alone.
+		vaults := []sidecar.Id{}
+		for _, island := range islands {
+			config, err := island.Sidecar().MemberHarnessConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			read, err := config.Read(ctx)
+			if err != nil {
+				t.Fatalf("%s reads Dana's config: %v", island.Name, err)
+			}
+			vaults = append(vaults, read.VaultId)
+		}
+		if vaults[0] == (sidecar.Id{}) || vaults[1] != (sidecar.Id{}) {
+			t.Fatalf("Dana's vaults on the laptop's island and the phone's: %v", vaults)
+		}
+
 		// The phone signs in for itself: a second login at the company.
 		connectUserPlanChatGpt(t, ctx, plans, phoneTerminal, plans.companies.name, "connect")
 		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, laptop, phone)
@@ -116,28 +134,5 @@ func TestE2eUserModel7Island(t *testing.T) {
 		}
 		plans.checkUnnamed(t)
 		plans.checkTokens(t, map[string][]byte{})
-	})
-}
-
-// Makes Dana's vault on the store core uses. The product has the step (RecordVault.Ensure), and no device runs it yet.
-func makeUserPlanVault(ctx context.Context, t testing.TB, core *sidecar.Sidecar, memberId sidecar.Id) sidecar.Id {
-	t.Helper()
-	vault, err := core.EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true})
-	if err != nil {
-		t.Fatalf("make Dana's vault: %v", err)
-	}
-	return vault.RepoId()
-}
-
-// Waits until a device reads its member's config from that vault.
-func awaitUserPlanVault(ctx context.Context, t testing.TB, name string, core *sidecar.Sidecar, vault sidecar.Id) {
-	t.Helper()
-	userRecoveryWait(ctx, t, name+"'s read of Dana's vault", func() (bool, error) {
-		config, err := core.MemberHarnessConfig()
-		if err != nil {
-			return false, err
-		}
-		read, err := config.Read(ctx)
-		return err == nil && read.VaultId == vault, err
 	})
 }

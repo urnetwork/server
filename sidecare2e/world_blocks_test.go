@@ -78,7 +78,13 @@ func (self *World) revocations() *sidecar.RevocationChecker {
 // (sidecar.AclGateApiSource, QD-680), at api's origin in process.
 func (self *World) projectionSource(caller server.InternalGateCaller) (sidecar.AclGateSource, error) {
 	bearer := self.bearer(caller)
-	return sidecar.NewAclGateApiSource(self.apiOrigin(), self.apiClient(), func() (string, error) { return bearer, nil }, nil)
+	source, err := sidecar.NewAclGateApiSource(self.apiOrigin(), self.apiClient(), func() (string, error) { return bearer, nil }, nil)
+	if err != nil {
+		return nil, err
+	}
+	// as each block that asks api has it, or its gate would refuse a Community network for want of the tier
+	source.CommunityTier = model.AclGateCommunityTier
+	return source, nil
 }
 
 // The block named name, its run composed for the world.
@@ -162,11 +168,19 @@ func (self *World) runEvs(ctx context.Context, listeners *worldBlockListeners) e
 	defer endQuota()
 	settings := evshost.DefaultHostSettings()
 	settings.Run = self.HostsSettings().Run
+	if window := self.settings.EvsUsageWindow; 0 < window {
+		settings.Usage = sidecar.DefaultQuotaUsageBatcherSettings()
+		settings.Usage.WindowTimeout = window
+	}
+	clusters := self.clusters()
+	if wrap := self.settings.EvsStore; wrap != nil {
+		clusters.BlobStore = wrap(clusters.BlobStore)
+	}
 	deps := &evshost.HostDeps{
 		AuthState:      evsservice.NewAclEvsAuthState(cache, self.revocations()),
 		GateViews:      evsservice.NewAclGateViews(cache),
 		ReceiptKeys:    self.credentials.receiptKeys,
-		Clusters:       self.clusters(),
+		Clusters:       clusters,
 		ClockCheck:     sidecartest.NewFakeClockCheck(nil),
 		Quota:          quota,
 		ServiceTokens:  self.t3.ServiceTokens(),

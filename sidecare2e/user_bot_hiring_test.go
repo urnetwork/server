@@ -212,7 +212,7 @@ func testUserBotHiring(t *testing.T, verifyRecord bool, schedule *userBotSchedul
 		idle()
 		detach()
 		if ended := trace.resumed("direct-launch"); len(ended) != 1 || ended[0].Outcome != sidecar.HarnessParkedRan {
-			t.Fatalf("the acknowledged launch ended as %+v", ended)
+			t.Fatalf("the acknowledged launch ended %d times, not once as run: %q", len(ended), trace.told(lead, "direct-launch"))
 		}
 		direct := trace.child(t, harness, lead, botHiringDirect)
 		phoneAgents := userBotAgentsClient(t, phone.device)
@@ -782,6 +782,20 @@ func (self *botHiringTrace) requireAnswer(t testing.TB, agent sidecar.HarnessAge
 	if !self.answered(agent, text) {
 		t.Fatalf("%s did not emit its answer %q", agent.Name(), text)
 	}
+}
+
+// What the Harness told agent about its parked call id.
+func (self *botHiringTrace) told(agent sidecar.HarnessAgent, id string) []string {
+	told := []string{}
+	for _, event := range self.snapshot() {
+		if event.Type != sidecar.HarnessEventMessageEnd || event.Agent != agent.Id().String() {
+			continue
+		}
+		if message := event.Message(); message != nil && message.Role() == sidecar.HarnessPiRoleUser && strings.Contains(message.Text(), "Your call "+id) {
+			told = append(told, message.Text())
+		}
+	}
+	return told
 }
 
 // How the parked call id was decided, each time it was.

@@ -45,9 +45,9 @@ var tmpl18Filed = regexp.MustCompile(`Waiting for approval ([0-9a-f-]{36})`)
 func TestE2eUserTmpl18(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-18", 3)
 	ran := false
-	withProgramShareWorld(t, func(t testing.TB, ctx context.Context, world *World, shares *programShareWorld) {
+	var engine *computetest.ScriptedModel
+	withProgramShareWorldOn(t, func(t testing.TB) { engine = tmplModels(t) }, func(t testing.TB, ctx context.Context, world *World, shares *programShareWorld) {
 		ran = true
-		engine := tmplModels(t)
 		repository := func() *templateRepository {
 			return &templateRepository{base: "1f0c", hosted: true, actions: true, files: map[string]string{"go.mod": "module api.example\n\ngo 1.27\n", "main.go": ""}}
 		}
@@ -257,9 +257,10 @@ func tmpl18Export(t testing.TB, dana *tmplWorld, program *sidecar.Program) {
 	if err := json.Unmarshal(members[index].Data, &manifest); err != nil {
 		t.Fatal(err)
 	}
-	entries, _ := openTemplateRelease(t, sidecar.ProgramTemplateReleaseForTest())
-	if manifest.Kind != sidecar.ProgramKindTemplate || !slices.Contains(entries, manifest.Template) || manifest.Template.Id != "guardrails" || manifest.Template.Version != "1.0" || manifest.Template.Sha256 == "" {
-		t.Fatalf("the export names %s %+v, the release ships %+v", manifest.Kind, manifest.Template, entries)
+	_, archives := openTemplateRelease(t, sidecar.ProgramTemplateReleaseForTest())
+	shipped := templateReleaseEntry{Id: "guardrails", Version: "1.0", Sha256: archives["guardrails"].digest}
+	if manifest.Kind != sidecar.ProgramKindTemplate || manifest.Template != shipped {
+		t.Fatalf("the export names %s %+v, the release ships %+v", manifest.Kind, manifest.Template, shipped)
 	}
 }
 

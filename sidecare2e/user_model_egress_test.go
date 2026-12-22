@@ -93,6 +93,7 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 	t.Helper()
 	plans, laptop, phone, server, limit := place.plans, place.laptop, place.phone, place.server, place.limit
 	limit(sidecar.AclComputeModelEgressAny)
+	plans.widenModel9(t, ctx)
 	plans.paidLot(ctx, place.networkId, directFixtureFunding)
 	terminal, app := laptop.terminal(t, ctx, executable), phone.app(t, ctx)
 	connectUserPlanChatGpt(t, ctx, plans, terminal, plans.companies.name, "connect")
@@ -229,7 +230,7 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 
 	chat.requireRecorded(t, ctx, place.vault)
 	plans.checkUnnamed(t)
-	plans.checkTokens(t, map[string][]byte{"Dana's record": userPlanRecord(t, ctx, laptop, place.vault)})
+	plans.checkTokens(t, userPlanRecord(t, ctx, laptop, place.vault))
 	qualification.complete()
 }
 

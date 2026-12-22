@@ -537,13 +537,18 @@ func newUserCacheNetwork(t testing.TB, ctx context.Context, world *directCompute
 	if err := world.VerifyNetwork(ctx, &WorldNetwork{T3Network: account}, true, nil); err != nil {
 		t.Fatal(err)
 	}
-	made := 0
 	network, err := world.addNetworkDevices(ctx, account, count, func(deviceName string, settings *sidecar.SidecarSettings) {
 		world.configureDirectDevice(deviceName, settings)
-		if configure != nil {
-			configure(made, settings)
+		if configure == nil {
+			return
 		}
-		made += 1
+		// the devices enroll at once, in no order, each named after its index
+		index, err := strconv.Atoi(deviceName[strings.LastIndex(deviceName, "-")+1:])
+		if err != nil {
+			t.Errorf("the device %q names no index: %v", deviceName, err)
+			return
+		}
+		configure(index, settings)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -573,9 +578,12 @@ func newUserCacheNetwork(t testing.TB, ctx context.Context, world *directCompute
 // A device's Harness on clock, with the fewest retries the settings allow. The seller keeps every request it reads, so a
 // repeated one fails a case's count.
 func userCacheHarnessSettings(settings *sidecar.SidecarSettings, clock sidecar.Clock) {
-	if settings.Harness == nil {
-		settings.Harness = sidecar.DefaultHarnessSettings()
+	// a copy, since the devices of a world start from the same settings and each has a clock of its own
+	harness := *sidecar.DefaultHarnessSettings()
+	if settings.Harness != nil {
+		harness = *settings.Harness
 	}
+	settings.Harness = &harness
 	settings.Harness.RetryCount = 1
 	settings.Harness.SetClockForTest(clock)
 	// An open run renews its session's lease every 30 seconds of the Harness's clock, which a case moves by minutes at

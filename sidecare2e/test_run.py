@@ -168,9 +168,10 @@ class UserQualificationTest(unittest.TestCase):
     def test_a_skip_or_a_failure_names_its_reason(self):
         for action, output, reason in (
                 ("skip", "    user_enclave_test.go:9: requires a cloud account\n", "skipped: requires a cloud account"),
-                ("fail", "    user_shop_test.go:15: the shop opened\n    test_util.go:1581: no reply reached the shop\n"
-                         "    user_shop_test.go:98: the shop closed cleanly\n", "failed: no reply reached the shop"),
-                ("fail", "    user_shop_test.go:15: only the last line is known\n", "failed: only the last line is known"),
+                ("fail", "    user_shop_test.go:9: the shop opened\n    user_shop_test.go:15: the order was placed\n"
+                         "    user_shop_test.go:20: no reply reached the shop\n    user_shop_test.go:98: the shop closed\n"
+                         "    user_shop_test.go:99: SIDECAR_E2E_CLOSE {}\n",
+                 "failed: the order was placed | no reply reached the shop | the shop closed"),
                 ("fail", "panic: the world did not close\n", "failed: panic: the world did not close")):
             events = [self.event("start"), self.event("run", Test=self.name),
                       *(self.event("output", Test=self.name, Output=line) for line in output.splitlines(keepends=True)),

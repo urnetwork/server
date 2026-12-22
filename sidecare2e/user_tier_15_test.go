@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -158,7 +159,7 @@ func TestE2eUserTier15(t *testing.T) {
 		}
 		run.checkpointBroker(ctx, world, 0, 2, mailbox.Reader)
 		// Burner's first run: his address, on his device, which he approves on it
-		makeUserStart1Address(ctx, t, phone.app, "sam-choir")
+		makeTier15Address(ctx, t, phone.app, "sam-choir")
 
 		// the third takes their place, and opens the plan sheet with Compute Mini chosen
 		world.endFixturePlan(ctx, networkId)
@@ -189,6 +190,55 @@ func TestE2eUserTier15(t *testing.T) {
 		run.completed = true
 	})
 	run.report(t)
+}
+
+// Burner's first run on the phone: Sam names his address and approves it once the app lists the request.
+func makeTier15Address(ctx context.Context, t testing.TB, app *sdk.Sidecar, localPart string) {
+	t.Helper()
+	approvals := make(userStart1Approvals, 1)
+	callback, results := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)
+	app.GetMail().CreateAddressOnApproval(localPart, approvals, callback)
+	select {
+	case approvalId := <-approvals:
+		var asked *sdk.SidecarApprovalItem
+		userRecoveryWait(ctx, t, "the app's request for Sam's address", func() (bool, error) {
+			items := app.GetApprovals().GetPending()
+			if items == nil {
+				return false, errors.New("the app could not read what waits for Sam")
+			}
+			for i := range items.Len() {
+				if item := items.Get(i); item.ApprovalId != nil && item.ApprovalId.String() == approvalId {
+					asked = item
+					return true, nil
+				}
+			}
+			// the app leaves out requests it can't read, so say why there is none
+			approver, err := app.Core().ApprovalApprover()
+			if err == nil {
+				_, err = approver.ForHost(sidecar.ApprovalHostAppLocal).Pending(ctx)
+			}
+			return false, err
+		})
+		if !strings.Contains(asked.Text, localPart) {
+			t.Fatalf("Sam is asked to approve %q, which does not name his address", asked.Text)
+		}
+		userVariantResult(ctx, t, "approve the address", func(callback sdk.SidecarResultCallback) {
+			app.GetApprovals().Decide(asked.ApprovalId, sdk.SidecarDecisionApprove, callback)
+		})
+	case answer := <-results:
+		t.Fatalf("the address was answered before Sam approved it: %v %+v", answer.Error, answer.Result)
+	case <-ctx.Done():
+		t.Fatalf("wait for the address's request: %v", ctx.Err())
+	}
+	select {
+	case answer := <-results:
+		if answer.Error != nil || answer.Result == nil || !answer.Result.Ok || !strings.HasPrefix(answer.Result.Value, localPart+"@") {
+			t.Fatalf("make Sam's address: %v %+v", answer.Error, answer.Result)
+		}
+		userRecoveryWait(ctx, t, "Sam's address in the app", func() (bool, error) { return userStart1HoldsAddress(app, answer.Result.Value), nil })
+	case <-ctx.Done():
+		t.Fatalf("make Sam's address: %v", ctx.Err())
+	}
 }
 
 // Bot's agent on the phone asks the remote model, and its person sees the balance's refusal.
