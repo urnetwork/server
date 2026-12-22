@@ -165,8 +165,6 @@ func installWinbackStripeTestEnv(t testing.TB) *winbackStripeTestEnv {
 	previousBaseUrl := stripeApiBaseUrl
 	previousPublishableKey := stripePublishableKey
 	previousBackend := stripe.GetBackend(stripe.APIBackend)
-	previousBaseUrl := stripeApiBaseUrl
-	stripeApiBaseUrl = testServer.URL
 	stripeApiToken = func() string { return "sk_test_winback" }
 	// the raw reads too, so no test of these reaches Stripe itself
 	stripeApiTokenFunc = stripeApiToken
@@ -191,7 +189,6 @@ func installWinbackStripeTestEnv(t testing.TB) *winbackStripeTestEnv {
 		stripeApiTokenFunc = previousTokenFunc
 		stripeApiBaseUrl = previousBaseUrl
 		stripePublishableKey = previousPublishableKey
-		stripeApiBaseUrl = previousBaseUrl
 		stripe.SetBackend(stripe.APIBackend, previousBackend)
 		for key := range priceIds {
 			stripeTierPriceCache.Delete(key)
