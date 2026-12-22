@@ -1067,6 +1067,7 @@ func TestE2eUserSafe3(t *testing.T) {
 		if _, err := appCore.ConfigFollower().Client().WaitFor(ctx, granted.GetVersion()); err != nil {
 			t.Fatalf("ana's app follows acme's log: %v", err)
 		}
+		bindUserTeam1Directory(t, appCore, appCore.EvsClient(), appCore.ConfigFollower().Client())
 		sdkRepoId, err := sdk.ParseId(repoId.String())
 		if err != nil {
 			t.Fatal(err)
