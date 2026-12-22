@@ -541,3 +541,31 @@ func TestOfferParamsStoreBilled(t *testing.T) {
 		}
 	}
 }
+
+// The email that asks a web reader to pin the browser extension goes only to a
+// network that may use it: once the extension needs Pro, a reader without it is
+// not sent there. The computers' email, about the app, goes as before.
+func TestE2DoesNotSendAReaderToAnExtensionThatNeedsPro(t *testing.T) {
+	for _, c := range []struct {
+		platform  string
+		needsPro  bool
+		wantsSend bool
+	}{
+		{PlatformWeb, false, true},
+		{PlatformWeb, true, false},
+		{"windows", true, true},
+		{"macos", true, true},
+		{"linux", true, true},
+	} {
+		f := healthy(PathB)
+		f.Platform = c.platform
+		f.HasConnected = true
+		f.WidgetAdded = true
+		f.DesktopTemplate = true
+		f.ExtensionNeedsPro = c.needsPro
+		d := Decide(StepE2, f)
+		if sent := d.Action == ActionSend; sent != c.wantsSend || d.NextStep != StepE3 {
+			t.Errorf("e2 on %s (the extension needs Pro %t): %+v, want sent %t", c.platform, c.needsPro, d, c.wantsSend)
+		}
+	}
+}

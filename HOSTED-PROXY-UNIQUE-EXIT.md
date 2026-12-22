@@ -203,6 +203,7 @@ Unique keys are fewer than healthy providers wherever farms sit. Fleet-wide ther
 - Release the assignment with its reason, and allocate a new one by §4, excluding the old provider for 24 h.
 - `exit_id` and `exit_since` change. The customer sees this in the proxies list and the result, and later through an optional webhook.
 - In `manual` mode, the proxy reports `state: replacing` and waits for rotate-exit.
+- An `auto` proxy with no other exit to take waits for one, and goes back to its own exit if that answers first (§18).
 
 **Caps:**
 - at most 6 automatic replacements per proxy per hour;
@@ -243,7 +244,7 @@ A proxy over its cap stays `replacing`, and the reason is shown.
 
 **Metrics:**
 - `urnetwork_proxy_unique_exit_assignments{state}`;
-- `…_allocations_total{result=assigned|no_supply|collision_retry}`;
+- `…_allocations_total{result=assigned|no_supply|collision_retry|returned, country}`, `country` with `no_supply` only (§18);
 - `…_replacements_total{reason}`;
 - `…_confirm_total{result=match|changed_unique|changed_collision}`;
 - `…_supply_keys{country}`: distinct healthy egress keys;
@@ -288,7 +289,7 @@ A proxy over its cap stays `replacing`, and the reason is shown.
 Tests, deterministic per connect/CODESTYLE.md "Bug fixes" and "Tunables live in settings":
 - **The cause, pinned:** a network's N auto-window proxies over a fixture pool with shared-IP providers produce overlapping exit keys. The same pool with `unique_exit` produces N distinct keys.
 - **Uniqueness under concurrency:** many parallel allocations for one network over a pool with duplicate keys never commit two live assignments with one key. This is a DB test on the attested env.
-- **Fairness cap K.** Location filter. `no_unique_supply` refuses without a cap or rate count.
+- **Fairness cap K.** Location filter. `no_unique_supply` refuses without a cap count (it counts toward the create rate since §18).
 - **Replacement, with an injected clock:** grace, the per-proxy and per-network caps, the 24 h exclusion, and `manual` mode holding.
 - **Confirm:** a match activates, a changed-unique key updates, a changed-collision key replaces.
 - **A device test:** a hosted device with a client-id location builds exactly one fixed window client.
@@ -334,12 +335,12 @@ Server branch `feat/unique-exit`, connect branch `feat/unique-exit-spec` (the AP
 | `state_reason` | with `replacing` or `no_supply`: `offline`, `unreachable`, `verdict`, `collision`, `cap`, `manual`, or `no_supply` |
 | `replace_mode` | `auto` or `manual` |
 
-**Create refusals** (HTTP 200, `error.message`, nothing created). They are decided before the create is counted, so none spends the active proxy cap or the create rate:
-- not Pro: `error.upgrade_required`, "Unique exit IPs are a UR Pro feature. Upgrade to UR Pro to create unique-exit proxies." With x402 enabled, a caller that asks for terms (`X-UR-X402: 1`) gets 402 with the Pro terms instead, like the other `upgrade_required` refusals.
+**Create refusals** (HTTP 200, `error.message`, nothing created). None spends the active proxy cap. No supply counts toward the create rate, like a create, since it searched (§18); the others do not:
+- not Pro: `error.upgrade_required`, "Unique exit IPs are a UR Pro feature. Upgrade to UR Pro to create unique-exit proxies." With x402 enabled, a caller that asks for terms (`X-UR-X402: 1`) gets 402 with the Team month's terms instead once a Team month is sold, like the other `upgrade_required` refusals; agents don't buy UR Pro, so an agent's message names no plan to buy and says that a person can add one at https://ur.io.
 - a client-id location: "A unique exit picks its own provider: use a country, region, city, group or best available location."
 - a bad `unique_exit_replace`: `unique_exit_replace must be "auto" or "manual".`
 - no supply: `error.no_unique_supply`, "No unique exit IP is available in this location right now. Try another location, or best available."
-- The cap and the rate refuse with their existing messages; a unique-exit proxy is a hosted proxy.
+- The cap and the rate refuse with their existing messages; a unique-exit proxy is a hosted proxy. The rate's refusal has `error.retry_after_seconds`, the seconds to the next minute.
 
 **`POST /network/proxy/rotate-exit`** `{client_id}` returns `{exit}` or `{error: {message, no_unique_supply?, rate_limited?}}`:
 - Network access only (the network JWT or an API key): a client JWT gets the 403 `ClientJwtRefused`, like `/network/proxies`.
@@ -389,14 +390,15 @@ The egress ingest (`controller/provider_egress_location_controller.go`) stores t
 
 A busy candidate is skipped. A busy key update or confirm waits for the next pass. The partial unique index is the backstop.
 
-**The supply check runs before the create is counted.**
-- The create plan (Pro, specs, a draw of 16) runs before the rate counter.
+**The supply check runs before the create, and the rate before the search.**
+- The create plan checks Pro and the specs, counts the create toward the rate, and then draws 16 (§18). Over the rate it is refused with no draw.
 - In the create transaction the assignment is inserted before any client rows.
 - If a concurrent create took every candidate, the transaction ends with `no_unique_supply` and nothing written.
 
 **The device** (`proxy/proxy_unique_exit.go`):
 - A unique-exit proxy is created already pinned: `initial_device_state.location` is `connect_location_id.client_id` of its exit, a fixed window of one.
 - It polls its assignment every 15 s (jittered), and repins through `SetConnectLocation` only when the provider changes.
+- While an `auto` proxy's exit is held, it checks the exit every minute, and a check that finds it answering gives it back (§18).
 - It confirms on every new assignment, and every 30 minutes after: a GET of `/my-ip-info` through its own tunnel, with the key computed in process.
   - A match activates the exit.
   - A changed key that is still unique updates the assignment.
@@ -424,7 +426,8 @@ The health pass (`sweep_proxy_exits`) walks the pending and active exits, all of
 
 The held lane (`retry_held_proxy_exits`) walks the held (`replacing`) exits:
 - releases removed proxies;
-- retries held proxies in `auto` mode, each at most once per 5 minutes (`HeldRetryInterval`), longer after empty searches, since a retry may draw from find-providers2.
+- gives held `auto` proxies their exit back when a probe shows its provider back, at every run and without a search (§18);
+- retries the others in `auto` mode, each at most once per 5 minutes (`HeldRetryInterval`), longer after empty searches, since a retry may draw from find-providers2.
 
 Both:
 - enforce 6 replacements an hour per proxy and max(1, ceil(10% of the network's unique-exit proxies)) an hour per network, over failure releases;
@@ -557,3 +560,30 @@ Past the hold, an unconfirmed pin stays its proxy's but holds no slot. Its devic
 Every unique exit draws through this one function, so the rule covers every path: creates, rotates, the sweep's replacements, a parked proxy's move as its device loads (`AllocateParkedProxyExit`, in the proxy process), and a device's own exits (§14). The order now also holds when a draw fails partway; until now that path returned its candidates unsorted.
 
 **Cost.** An unlocked draw reads the lock once per page, over the candidates it kept: two primary-key lookups each. Where the first page holds too few non-residential exits, it also makes up to two more find-providers2 calls.
+
+## 18. Creates without supply spend the rate, and held exits come back (2026-12-22)
+
+**What went wrong.** On Main, on 2026-12-21, more than a third of the unique-exit creates were refused for supply, about 5,500 of 14,700 an hour. The counter did not say for which country. In countries with few providers, most of them had no free slot.
+- The supply check came before the rate counter, so a refused create spent nothing. A caller asking again and again for locations without supply was held to no limit, at up to three searches a request.
+- An `auto` proxy whose exit failed, with no other exit to take, was held until a search found one. Every search leaves out the failed exit's provider for 24 hours, and the proxy's device did not check a held exit. So nothing noticed the old provider coming back, although the device was still pinned to it. About 170 proxies in use were held for supply, at least half of them for over five hours, and about half had their old provider connected again.
+
+**The create rate.** A create is counted once, right before its first search of the provider pool, so one refused for supply counts like one that is created. Over the rate it is refused with no search: `client_limit_exceeded`, the existing message, and `retry_after_seconds` (1 to 60, to the next minute).
+- `exit_class` without `unique_exit` searches too, and follows the same rule (`no_residential_supply`).
+- A refusal without a search (not Pro, a bad option, no host for a WireGuard secret or OpenVPN) still spends nothing.
+- A refusal counts as a full create. Both options are Pro only, so the rate is Pro's 20 a minute: a customer who tries four locations in a row has 16 left in that minute.
+- The active proxy cap is never spent by a refusal.
+
+**A held exit comes back.** An `auto` proxy that is held gets its own exit back, with the same `exit_id`, when the exit answers again. Two things notice it:
+- The proxy's device checks the held exit every minute (`UniqueExitSettings.HeldConfirmInterval`). This covers every reason, `unreachable` too.
+- The held lane reads the provider's latest egress probe at every run, for a proxy whose device is not loaded. The probe must be newer than the failure, and see the same address, or a new one in the same country. An `unreachable` exit does not come back this way, since a probe reaching it does not say the device can.
+
+It comes back only if the sweep would not hold it again (`heldProxyExitFailure`: a bad verdict, a class the residential lock refuses, offline), the provider has a slot free, and no other live exit of the network has the address. There is no search, no wait and no replacement cap, since the proxy does not move. Otherwise the lane searches for another exit in the same location, as before.
+- An unlocked `auto` proxy may come back on a new address, as a working one may change address. A locked one may not on its device's word, since only a probed address was classified.
+- An exit that was confirmed before the hold comes back `active`, and one that never was, `pending`. The device confirms either at its next poll.
+- `manual` holds still end only with a rotate, and parked proxies are left alone while idle. `strict` is unchanged.
+
+**No shared address.** A return writes under the locks every allocation takes (the provider's, then the network and address's), in a read-committed transaction, so it sees what the last holder committed. Of a return and another proxy's allocation of the same address, one is made, with the partial unique index as the backstop. A replacement search that ends after its proxy got the exit back changes nothing.
+
+**What it does not change.** There are no more exits than before. A location with no free provider still refuses, and a provider still takes at most `PinsPerProvider` (3) unique exits. An exit whose provider stays away stays held.
+
+**Counting.** `…_allocations_total` has a `returned` result. `no_supply` has a `country` label: the two-letter code of a country we list, or `other` for several countries, a group, or anything else. Best available counts as `us`, where it draws.

@@ -87,6 +87,12 @@ type proValidatorGrantYaml struct {
 	Duration string `yaml:"duration"`
 }
 
+// hosted proxies on the free plan (hosted_proxy_plan.go)
+type proCommunityHostedProxiesYaml struct {
+	// RFC 3339; empty while hosted proxies have not become a part of Pro
+	LaunchTime string `yaml:"launch_time"`
+}
+
 type proConfigYaml struct {
 	EnforceConcurrentClients bool                  `yaml:"enforce_concurrent_clients"`
 	EnforceFeatures          bool                  `yaml:"enforce_features"`
@@ -98,6 +104,8 @@ type proConfigYaml struct {
 	Seeker                   proSeekerYaml         `yaml:"seeker"`
 	DataCode                 proDataCodeYaml       `yaml:"data_code"`
 	ValidatorGrant           proValidatorGrantYaml `yaml:"validator_grant"`
+
+	CommunityHostedProxies proCommunityHostedProxiesYaml `yaml:"community_hosted_proxies"`
 }
 
 // ----- parsed forms -----
@@ -318,6 +326,12 @@ type ProConfig struct {
 	EnforceSessionCap bool
 	MaxSessions       int
 
+	// CommunityHostedProxiesLaunchTime is when hosted proxies become a part of
+	// Pro (pro.yml community_hosted_proxies.launch_time), in UTC. Zero, an
+	// absent key, leaves them on every plan. It does not depend on
+	// EnforceFeatures. Ask the rule of hosted_proxy_plan.go, not this.
+	CommunityHostedProxiesLaunchTime time.Time
+
 	Free ProTier
 	Pro  ProTier
 
@@ -377,6 +391,27 @@ func mustParseDuration(s string) time.Duration {
 		panic(fmt.Errorf("pro.yml: invalid duration %q: %w", s, err))
 	}
 	return d
+}
+
+// The launch time of hosted proxies as a part of Pro, or zero for an absent
+// key. A value that is not RFC 3339 is zero too, loudly: a typo must neither
+// start refusing people's proxies nor stop every service from booting.
+func parseCommunityHostedProxiesLaunchTime(y proCommunityHostedProxiesYaml) time.Time {
+	value := strings.TrimSpace(y.LaunchTime)
+	if value == "" {
+		return time.Time{}
+	}
+	launchTime, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		glog.Errorf(
+			"[pro]pro.yml community_hosted_proxies.launch_time %q is not RFC 3339. "+
+				"Hosted proxies stay on every plan. err = %s\n",
+			value,
+			err,
+		)
+		return time.Time{}
+	}
+	return launchTime.UTC()
 }
 
 func parseProTier(y proTierYaml) ProTier {
@@ -508,6 +543,8 @@ var proConfig = sync.OnceValue(func() *ProConfig {
 		DataCodeDuration:         mustParseDuration(y.DataCode.Duration),
 		DataCodeSkus:             skus,
 		ValidatorDataGrant:       parseValidatorDataGrant(y.ValidatorGrant),
+
+		CommunityHostedProxiesLaunchTime: parseCommunityHostedProxiesLaunchTime(y.CommunityHostedProxies),
 	}
 })
 
@@ -538,6 +575,17 @@ func Testing_SetEnforceFeatures(enforce bool) func() {
 	prev := c.EnforceFeatures
 	c.EnforceFeatures = enforce
 	return func() { c.EnforceFeatures = prev }
+}
+
+// Testing_SetCommunityHostedProxiesLaunchTime sets when hosted proxies become a
+// part of Pro on the process's parsed config, returning a restore function. The
+// zero time is a pro.yml without the key. Same caveats as
+// Testing_SetEnforceConcurrentClients.
+func Testing_SetCommunityHostedProxiesLaunchTime(launchTime time.Time) func() {
+	c := Pro()
+	prev := c.CommunityHostedProxiesLaunchTime
+	c.CommunityHostedProxiesLaunchTime = launchTime
+	return func() { c.CommunityHostedProxiesLaunchTime = prev }
 }
 
 // Testing_SetProviderIntentShadowSampling makes every shadow slot decision
@@ -869,11 +917,19 @@ func (c *ProConfig) FeatureAllowed(pro bool, feature string) bool {
 }
 
 // NetworkFeatureAllowed is FeatureAllowed for a network, resolving its Pro
-// entitlement. Services that only have a networkId (proxy, connect) use this.
+// entitlement and, for the features it has, its Embed allowance
+// (hosted_proxy_plan.go). Services that only have a networkId (proxy, connect) use this.
 func NetworkFeatureAllowed(ctx context.Context, networkId server.Id, feature string) bool {
 	if !Pro().EnforceFeatures {
 		// dark: skip the Pro lookup entirely
 		return true
 	}
-	return Pro().FeatureAllowed(IsPro(ctx, &networkId), feature)
+	if Pro().FeatureAllowed(IsPro(ctx, &networkId), feature) {
+		return true
+	}
+	if !embedIncludesProxyFeature(Pro(), feature, server.NowUtc()) {
+		return false
+	}
+	_, embed := networkClientLimitOverride(ctx, networkId)
+	return embed
 }

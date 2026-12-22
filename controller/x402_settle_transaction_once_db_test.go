@@ -156,9 +156,10 @@ func TestX402DataPaymentPresentedByAnotherNetworkBuysNothing(t *testing.T) {
 	})
 }
 
-// The inline Pro month (an agent's paid retry of a refused request, Pro's
-// renewal shape) settled once and presented again by another network
-// upgrades nothing there. Before, the second network got its own month.
+// The inline Pro month (an agent's paid retry of a request an earlier version
+// refused with its terms, Pro's renewal shape) settled once and presented again
+// by another network upgrades nothing there. Before, the second network got its
+// own month.
 func TestX402InlineProMonthPresentedByAnotherNetworkGrantsNothing(t *testing.T) {
 	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {

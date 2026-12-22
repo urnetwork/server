@@ -51,8 +51,11 @@ package controller
 // POST /pay/gift/gamma-cancel voids an order's (GiftGammaCancel), for "pay
 // another way", named by the order's token or, with the paying account's
 // sign-in, by its id alone. Neither voids a purchase whose spend is in flight
-// (in a spend batch that can still land, or spent and not yet credited): a new
-// purchase is refused meanwhile, and so is the cancel (payment_in_progress). A
+// (in a spend batch that can still land, or spent and not yet credited). A gift
+// started anew meanwhile (gammaStartedAnew) is taken: it waits, and is charged right
+// after that one, or in its place if its charge fails; if it takes longer than
+// gammaBesideWaitLimit, the new one expires and nothing is taken for it. The same
+// gift asked for again is refused, and so is the cancel (payment_in_progress). A
 // voided purchase is never charged, and its order, which stays pending, no
 // longer counts against the buyer's daily friend emails.
 //
@@ -97,10 +100,10 @@ import (
 // item as a coin's gift invoice. The monitor tells gift intents apart by it.
 const GiftGammaItem = model.GammaGiftItem
 
-// The refusal of a new gift purchase, and of a cancel, while an earlier gift
+// The refusal of a cancel, and of the same gift asked for again, while a gift
 // purchase's Gamma spend is in flight: it can still land, so it cannot be
-// voided, and a new purchase beside it could be charged as well.
-const GiftErrorCodePaymentInProgress = "payment_in_progress"
+// voided, and a copy of it would be charged as well.
+const GiftErrorCodePaymentInProgress = GammaErrorCodePaymentInProgress
 
 const giftGammaPaymentInProgressMessage = "A Gamma payment for an earlier gift is still being processed. Try again in a few minutes."
 
@@ -216,9 +219,11 @@ func giftGammaIntent(
 	}
 
 	ctx := clientSession.Ctx
-	// an earlier gift's spend in flight can still land: refused before
-	// anything is stored, and again under the void's locks
-	if model.HasGammaGiftChargeInFlight(ctx, networkId) {
+	// an earlier gift's spend in flight can still land. A gift started anew waits for
+	// it; the same one asked for again is refused before anything is stored, and
+	// again under the void's locks
+	besideIntents := model.ListGammaGiftIntentsInFlight(ctx, networkId)
+	if 0 < len(besideIntents) && !gammaStartedAnew(clientSession, coldkey, besideIntents...) {
 		return giftGammaIntentError(GiftErrorCodePaymentInProgress, giftGammaPaymentInProgressMessage), nil
 	}
 	// the buyer's daily friend emails, before anything is stored and after the
@@ -243,6 +248,9 @@ func giftGammaIntent(
 	if refusal != nil {
 		return giftGammaIntentRefusal(refusal), nil
 	}
+	for _, intent := range besideIntents {
+		start.beside = append(start.beside, intent.IntentId)
+	}
 
 	order.Rail = model.GiftRailGamma
 	order.BittensorFooter = args.BittensorFooter
@@ -260,10 +268,12 @@ func giftGammaIntent(
 	// order's link to it, and a keyed request's answer, committed together or
 	// not at all
 	result, err := start.issue(clientSession, func(tx server.PgTx, intent *model.GammaPaymentIntent) (*GammaPaymentIntentResult, error) {
-		voided, inFlight := model.VoidOpenGammaGiftIntentsInTx(tx, ctx, networkId, intent.CreateTime)
-		if inFlight {
+		startedAnew := gammaStartedAnew(clientSession, coldkey)
+		voided, inFlight := model.VoidOpenGammaGiftIntentsInTx(tx, ctx, networkId, intent.CreateTime, startedAnew)
+		if 0 < len(inFlight) && !startedAnew {
 			return gammaIntentError(GiftErrorCodePaymentInProgress, giftGammaPaymentInProgressMessage), nil
 		}
+		intent.WaitBeside(inFlight, gammaBesideWaitLimit)
 		for _, voidedIntentId := range voided {
 			glog.Infof("[gift]gamma intent %s voided: a newer gift purchase replaces it\n", voidedIntentId)
 		}

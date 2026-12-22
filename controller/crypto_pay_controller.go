@@ -743,9 +743,10 @@ func cryptoTermForNetwork(ctx context.Context, networkId server.Id, now time.Tim
 // decorateCryptoPay fills the balance result's crypto fields: the coins that
 // can be paid with now (the available list of GET /pay/crypto/assets; every
 // app offers each coin it names, so the unavailable ones are not sent) and
-// the network's one-time crypto term, with the other plan that renewed when it
-// was paid (crypto_other_plan.go). Never fails the balance: a failed read
-// leaves them out.
+// the network's one-time crypto term, the other plan that renewed when that
+// term, a plan paid with gamma, or a card plan was paid (crypto_other_plan.go),
+// and when the Pro already paid for ends (model.GetPaidProCoverEnd).
+// Never fails the balance: a failed read leaves them out.
 func decorateCryptoPay(result *SubscriptionBalanceResult, clientSession *session.ClientSession) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -760,9 +761,14 @@ func decorateCryptoPay(result *SubscriptionBalanceResult, clientSession *session
 		result.CryptoUnavailableAssets = unavailable
 	}
 	if clientSession.ByJwt != nil {
-		result.CryptoTerm = cryptoTermForNetwork(clientSession.Ctx, clientSession.ByJwt.NetworkId, server.NowUtc())
-		if result.CryptoTerm != nil {
-			result.CryptoOtherPlan = getCryptoOtherPlan(clientSession.Ctx, clientSession.ByJwt.NetworkId)
+		networkId := clientSession.ByJwt.NetworkId
+		now := server.NowUtc()
+		result.CryptoTerm = cryptoTermForNetwork(clientSession.Ctx, networkId, now)
+		result.CryptoOtherPlan = shownOtherPlan(clientSession.Ctx, networkId, "", now)
+		result.CardOtherPlan = shownOtherPlan(clientSession.Ctx, networkId, model.SubscriptionMarketStripe, now)
+		result.GammaOtherPlan = shownOtherPlan(clientSession.Ctx, networkId, model.SubscriptionMarketGamma, now)
+		if 0 < len(result.Subscriptions) {
+			result.PaidTimeEnd = model.GetPaidProCoverEnd(clientSession.Ctx, networkId, now)
 		}
 	}
 }
@@ -843,11 +849,6 @@ func CreateCryptoPaymentIntent(
 		networkId:       &networkId,
 		reuse:           cryptoReusesNetworkInvoice(clientSession),
 		showsRefundCode: args.ShowsRefundCode,
-	}
-	// a plan and a data pack alike land on the caller's network
-	// (purchase_guest_guard.go)
-	if refuseGuestPurchase(clientSession) {
-		return cryptoIntentError(PurchaseErrorCodeGuestSignInRequired, purchaseGuestSignInRequiredMessage), nil
 	}
 	if plan != "" {
 		if plan == model.SolanaPlanYearlyOnboarding {
@@ -970,11 +971,8 @@ func CreateDataCryptoPaymentIntent(
 
 	if !codeDelivery {
 		networkId, storedName := model.FindNetworkByName(clientSession.Ctx, networkName)
-		if networkId == nil {
+		if networkId == nil || expiringDestination(clientSession.Ctx, *networkId) {
 			return cryptoIntentError(PurchaseErrorCodeNetworkNotFound, fmt.Sprintf("No network named %s", networkName)), nil
-		}
-		if refuseGuestDestination(clientSession.Ctx, *networkId) {
-			return cryptoIntentError(PurchaseErrorCodeGuestSignInRequired, purchaseGuestNetworkMessage), nil
 		}
 		// the data lands on the network: no code, and nothing to email. A new
 		// invoice every time: a name is no credential, so the network's open

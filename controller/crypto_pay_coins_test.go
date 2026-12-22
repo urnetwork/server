@@ -483,7 +483,6 @@ func TestCryptoCoinbaseCoinsUnavailableUntilConfigured(t *testing.T) {
 	connect.AssertEqual(t, cryptoTestAssetNames(balance.CryptoAssets), []string{model.CryptoAssetUsdcSolana, model.CryptoAssetZec, model.CryptoAssetXmr, model.CryptoAssetSol})
 	connect.AssertEqual(t, cryptoTestAssetNames(balance.CryptoUnavailableAssets), []string{model.CryptoAssetTao, model.CryptoAssetBtc, model.CryptoAssetEth})
 	// a refused coin is refused at the intent too
-	cryptoTestHasAuthMethod(t, true)
 	intent, err := CreateCryptoPaymentIntent(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetBtc, ItemId: StripeItemData1Tib}, solanaTestPaymentSession(server.NewId()))
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, intent.Error.Code, PurchaseErrorCodeAssetUnavailable)

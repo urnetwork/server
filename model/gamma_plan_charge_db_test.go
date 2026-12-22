@@ -42,13 +42,18 @@ func TestGammaPlanChargeStateAndTheReplacedVoid(t *testing.T) {
 
 		// the renewal in the batch is a plan charge in flight for every other
 		// plan intent of the network, not for itself
-		charging, paidSince := GetGammaPlanChargeState(ctx, networkId, gammaPlanChargeTestPlans, &purchase.IntentId, &purchase.CreateTime)
+		charging, paidSince := GetGammaPlanChargeState(ctx, networkId, gammaPlanChargeTestPlans, []server.Id{purchase.IntentId}, &purchase.CreateTime)
 		connect.AssertEqual(t, charging, true)
 		connect.AssertEqual(t, paidSince, false)
 		charging, _ = GetGammaPlanChargeState(ctx, networkId, gammaPlanChargeTestPlans, nil, nil)
 		connect.AssertEqual(t, charging, true)
-		charging, _ = GetGammaPlanChargeState(ctx, networkId, gammaPlanChargeTestPlans, &inBatch.IntentId, nil)
+		charging, _ = GetGammaPlanChargeState(ctx, networkId, gammaPlanChargeTestPlans, []server.Id{inBatch.IntentId}, nil)
 		connect.AssertEqual(t, charging, false)
+		chargingIntents := ListChargingGammaPlanIntents(ctx, networkId, gammaPlanChargeTestPlans)
+		if len(chargingIntents) != 1 || chargingIntents[0].IntentId != inBatch.IntentId {
+			t.Fatalf("%d plan intents are being charged, want the one in the batch", len(chargingIntents))
+		}
+		connect.AssertEqual(t, len(ListChargingGammaPlanIntents(ctx, networkId, []string{"data_1tib"})), 0)
 		// a data pack is no plan charge
 		charging, _ = GetGammaPlanChargeState(ctx, networkId, []string{"data_1tib"}, nil, nil)
 		connect.AssertEqual(t, charging, false)
@@ -77,12 +82,15 @@ func TestGammaPlanChargeStateAndTheReplacedVoid(t *testing.T) {
 		server.Tx(ctx, func(tx server.PgTx) {
 			connect.AssertEqual(t, MarkGammaPaymentIntentCreditedInTx(tx, ctx, inBatch.IntentId, now.Add(time.Minute)), true)
 		})
-		charging, paidSince = GetGammaPlanChargeState(ctx, networkId, gammaPlanChargeTestPlans, &purchase.IntentId, &purchase.CreateTime)
+		charging, paidSince = GetGammaPlanChargeState(ctx, networkId, gammaPlanChargeTestPlans, []server.Id{purchase.IntentId}, &purchase.CreateTime)
 		connect.AssertEqual(t, charging, false)
 		connect.AssertEqual(t, paidSince, true)
 		// one made after that credit is not held by it
 		later := purchase.CreateTime.Add(time.Hour)
-		_, paidSince = GetGammaPlanChargeState(ctx, networkId, gammaPlanChargeTestPlans, &purchase.IntentId, &later)
+		_, paidSince = GetGammaPlanChargeState(ctx, networkId, gammaPlanChargeTestPlans, []server.Id{purchase.IntentId}, &later)
+		connect.AssertEqual(t, paidSince, false)
+		// nor is one made beside it, a second purchase
+		_, paidSince = GetGammaPlanChargeState(ctx, networkId, gammaPlanChargeTestPlans, []server.Id{purchase.IntentId, inBatch.IntentId}, &purchase.CreateTime)
 		connect.AssertEqual(t, paidSince, false)
 	})
 }

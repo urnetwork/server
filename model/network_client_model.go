@@ -275,6 +275,10 @@ type AuthNetworkClientResult struct {
 	ClientId          *server.Id              `json:"client_id,omitempty"`
 	Error             *AuthNetworkClientError `json:"error,omitempty"`
 	ProxyConfigResult *ProxyConfigResult      `json:"proxy_config_result,omitempty"`
+	// with a new hosted proxy that stops at a known time: its network has no
+	// Pro, and hosted proxies are becoming a part of it (hosted_proxy_plan.go).
+	// Absent for every other client and at every other time.
+	Plan *HostedProxiesPlan `json:"plan,omitempty"`
 }
 
 type AuthNetworkClientError struct {
@@ -289,13 +293,18 @@ type AuthNetworkClientError struct {
 	// network at the Pro limit, an Embed plan's allowance, or the top-level
 	// client cap; the client should say how to free a slot instead.
 	UpgradeRequired bool `json:"upgrade_required,omitempty"`
+	// which plan rule refused, for the refusals a client tells apart:
+	// ReasonProxyProRequired. Empty for every other refusal. A client decides on
+	// it first, then on UpgradeRequired.
+	Reason string `json:"reason,omitempty"`
 	// a unique-exit create found no exit the network could take in the
-	// location. Nothing was created, and neither the proxy cap nor the create
-	// rate was spent.
+	// location. Nothing was created and the proxy cap was not spent, but the
+	// attempt counts toward the create rate, like a create.
 	NoUniqueSupply bool `json:"no_unique_supply,omitempty"`
 	// a residential-locked create (exit_class) without unique_exit found no
-	// residential exit in the location. Nothing was created, and neither the
-	// proxy cap nor the create rate was spent.
+	// residential exit in the location. Nothing was created and the proxy cap
+	// was not spent, but the attempt counts toward the create rate, like a
+	// create.
 	NoResidentialSupply bool `json:"no_residential_supply,omitempty"`
 	// a WireGuard config with a shared secret was asked for and cannot be made
 	// right now. Nothing was created, and neither the proxy cap nor the create
@@ -309,7 +318,12 @@ type AuthNetworkClientError struct {
 	// transfer cap, or at a location it does not allow (agent_key_model.go).
 	// Nothing was created.
 	AgentKeyRefused string `json:"agent_key_refused,omitempty"`
-	Message         string `json:"message"`
+	// with a refusal by the hosted proxy create rate, the seconds until the
+	// network may create again (the start of the next minute)
+	RetryAfterSeconds int    `json:"retry_after_seconds,omitempty"`
+	Message           string `json:"message"`
+	// Message for an agent, set where Message offers UR Pro (AgentMessage)
+	agentMessage string
 }
 
 type ProxyConfigResult struct {
@@ -489,6 +503,19 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 			return
 		}
 
+		// Hosted proxies are part of Pro (hosted_proxy_plan.go). Refused before
+		// the rest of the request is looked at, so a refusal looks up no exit and
+		// spends neither the network's proxy cap nor its create rate.
+		hostedProxies := HostedProxies{}
+		if authClient.ProxyConfig != nil {
+			var refusal *AuthNetworkClientError
+			hostedProxies, refusal = HostedProxyAdmission(clientSession.Ctx, clientSession.ByJwt.NetworkId, server.NowUtc())
+			if refusal != nil {
+				authClientResult = &AuthNetworkClientResult{Error: refusal}
+				return
+			}
+		}
+
 		// the hosted proxy device applies the initial performance profile at
 		// every creation, so a profile connect refuses is refused here, before
 		// anything is created. The profile is client input: a refusal is
@@ -591,27 +618,32 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 			proxyInitialDeviceState = &proxyDeviceState
 		}
 
-		// A unique-exit proxy (proxy_unique_exit_model.go) is decided before the
-		// create is counted below: Pro only, a location that is not one provider,
-		// and an exit the network can take. A refusal here spends neither the
-		// network's proxy cap nor its create rate.
-		var uniqueExitPlan *uniqueExitCreatePlan
-		if authClient.ProxyConfig != nil && !authClient.ProxyConfig.UniqueExit {
-			// a residential lock without a unique exit is decided the same way,
-			// before the create is counted (proxy_exit_class_model.go)
-			if refusal := planExitClassCreate(clientSession, authClient.ProxyConfig, proxyInitialDeviceState); refusal != nil {
-				authClientResult = &AuthNetworkClientResult{Error: refusal}
-				return
-			}
+		// A hosted proxy create is counted toward the network's create rate
+		// (network_client_proxy_limit.go) once a call: before its search of the
+		// provider pool when it needs one, and below, before the transaction,
+		// when it does not. A retried tx does not count it again.
+		var proxyCreateCount int64
+		proxyCreateCounted := false
+		var proxyCreateCountedAt time.Time
+		countProxyCreate := sync.OnceFunc(func() {
+			proxyCreateCountedAt = proxyClientCreateNow()
+			proxyCreateCount, proxyCreateCounted = countProxyClientCreate(clientSession.Ctx, clientSession.ByJwt.NetworkId, proxyCreateCountedAt)
+		})
+		proxyCreateRateExceeded := func(isPro bool) bool {
+			return proxyCreateCounted && proxyClientCreateRateExceeded(proxyClientCreatesPerMinute(isPro), proxyCreateCount)
 		}
-		if authClient.ProxyConfig != nil && authClient.ProxyConfig.UniqueExit {
-			plan, refusal := planUniqueExitCreate(clientSession, authClient.ProxyConfig, proxyInitialDeviceState)
-			if refusal != nil {
-				authClientResult = &AuthNetworkClientResult{Error: refusal}
-				return
+		// counts a create that is about to search the provider pool, and
+		// refuses it over the rate, with no search. Both searches are UR Pro's,
+		// so the rate is Pro's. A registration, and a hosted mint, are decided
+		// in the tx, as below, where a retained one still answers
+		admitProxyCreateSearch := func() *AuthNetworkClientError {
+			countProxyCreate()
+			if !validateParent && registration == nil && proxyCreateRateExceeded(true) {
+				return proxyClientCreateRateRefusal(true, proxyCreateCountedAt)
 			}
-			uniqueExitPlan = plan
+			return nil
 		}
+
 		// a WireGuard config with a shared secret needs a proxy host that sets
 		// secrets. Without one the create is refused here, before its rate is
 		// counted and anything is created; it never goes on without the secret.
@@ -650,6 +682,29 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 				return
 			}
 		}
+		// A unique-exit proxy (proxy_unique_exit_model.go) is decided before
+		// anything is created: Pro only, a location that is not one provider,
+		// and an exit the network can take. A refusal here never spends the
+		// network's proxy cap. One for a request that cannot be made (not Pro,
+		// a bad option) spends no create rate either; one without supply does,
+		// since it searched.
+		var uniqueExitPlan *uniqueExitCreatePlan
+		if authClient.ProxyConfig != nil && !authClient.ProxyConfig.UniqueExit {
+			// a residential lock without a unique exit is decided the same way
+			// (proxy_exit_class_model.go)
+			if refusal := planExitClassCreate(clientSession, authClient.ProxyConfig, proxyInitialDeviceState, admitProxyCreateSearch); refusal != nil {
+				authClientResult = &AuthNetworkClientResult{Error: refusal}
+				return
+			}
+		}
+		if authClient.ProxyConfig != nil && authClient.ProxyConfig.UniqueExit {
+			plan, refusal := planUniqueExitCreate(clientSession, authClient.ProxyConfig, proxyInitialDeviceState, admitProxyCreateSearch)
+			if refusal != nil {
+				authClientResult = &AuthNetworkClientResult{Error: refusal}
+				return
+			}
+			uniqueExitPlan = plan
+		}
 		// the device state the proxy is created with, and the exit it is pinned
 		// to; each try of the transaction below sets them again
 		var proxyCreateDeviceState *ProxyDeviceState
@@ -676,17 +731,11 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 		// capped and its proxy creates are rated per minute. The Embed row and
 		// this create's count are read before the tx, like the concurrent limit;
 		// the active proxies are counted inside it, and counted again under the
-		// network's cap lock once the proxy is written. The create is counted
-		// once per call, so a retried tx does not count it again.
+		// network's cap lock once the proxy is written.
 		proxyLimitOverride, proxyLimitOverridden := 0, false
-		var proxyCreateCount int64
-		proxyCreateCounted := false
 		if authClient.ProxyConfig != nil {
 			proxyLimitOverride, proxyLimitOverridden = networkClientLimitOverride(clientSession.Ctx, clientSession.ByJwt.NetworkId)
-			proxyCreateCount, proxyCreateCounted = countProxyClientCreate(clientSession.Ctx, clientSession.ByJwt.NetworkId, proxyClientCreateNow())
-		}
-		proxyCreateRateExceeded := func(isPro bool) bool {
-			return proxyCreateCounted && proxyClientCreateRateExceeded(proxyClientCreatesPerMinute(isPro), proxyCreateCount)
+			countProxyCreate()
 		}
 		if concurrentLimitRefusal != nil && registration == nil {
 			authClientResult = &AuthNetworkClientResult{
@@ -827,8 +876,12 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 		// a proxy create over the network's rate is refused here, before any db
 		// work, once the plan is known; a registration is decided in the tx,
 		// where a retained one still answers
-		if !validateParent && registration == nil && proxyCreateRateExceeded(isPro) {
-			authClientResult = proxyClientCreateRateRefusal(isPro)
+		//
+		// An Embed allowance has Pro's rate once hosted proxies are a part of
+		// Pro: it is the plan for running many
+		embedProxyCreateRate := proxyLimitOverridden && HostedProxiesPartOfPro(server.NowUtc())
+		if proProxyCreateRate := isPro || embedProxyCreateRate; !validateParent && registration == nil && proxyCreateRateExceeded(proProxyCreateRate) {
+			authClientResult = &AuthNetworkClientResult{Error: proxyClientCreateRateRefusal(proProxyCreateRate, proxyCreateCountedAt)}
 			return
 		}
 		// one registration per network per process waits for the network's
@@ -887,8 +940,8 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 					return
 				}
 			}
-			if proxyCreateRateExceeded(isPro) {
-				authClientResult = proxyClientCreateRateRefusal(isPro)
+			if proProxyCreateRate := isPro || embedProxyCreateRate; proxyCreateRateExceeded(proProxyCreateRate) {
+				authClientResult = &AuthNetworkClientResult{Error: proxyClientCreateRateRefusal(proProxyCreateRate, proxyCreateCountedAt)}
 				return
 			}
 			// the network's hosted proxy cap, 0 for none or for a client that is
@@ -1278,6 +1331,9 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 					ProxyClient:    *proxyClient,
 					OpenVpnProfile: proxyClient.createdOpenVpnProfile,
 				}
+				if !isPro {
+					authClientResult.Plan = hostedProxies.newProxyPlan()
+				}
 				if uniqueExitAssignment != nil {
 					authClientResult.ProxyConfigResult.Exit = proxyExitFromAssignment(
 						clientSession.Ctx,
@@ -1289,6 +1345,10 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 			}
 		}, registrationTxOptions...)
 		leaveRegistrationGate()
+		if uniqueExitPlan != nil && authClientResult != nil && authClientResult.Error != nil && authClientResult.Error.NoUniqueSupply {
+			// the planned candidates went to concurrent creates
+			countUniqueExitNoSupply(clientSession.Ctx, uniqueExitPlan.specs)
+		}
 
 		if validateParent && authClientError == nil && authClientResult != nil && authClientResult.Error == nil {
 			// Optional cache refresh cannot turn a committed identity into a
@@ -1394,6 +1454,19 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 						Message: "Client does not exist.",
 					},
 				}
+				return
+			}
+
+			// a hosted proxy's own client gets no new token while its network
+			// may not use it (hosted_proxy_plan.go); the proxy stays as it is
+			if refusal := hostedProxyReissueRefusalInTx(
+				clientSession.Ctx,
+				tx,
+				*authClient.ClientId,
+				isPro || clientLimitOverride,
+				server.NowUtc(),
+			); refusal != nil {
+				authClientResult = &AuthNetworkClientResult{Error: refusal}
 				return
 			}
 
@@ -2901,6 +2974,13 @@ type NetworkProxiesPlan struct {
 	// sign-in is refused, a WireGuard peer is dropped). While false, every
 	// plan uses them.
 	ProFeaturesEnforced bool `json:"pro_features_enforced"`
+	// what the plan does with hosted proxies themselves: HostedProxiesIncluded,
+	// HostedProxiesGrace or HostedProxiesProRequired (hosted_proxy_plan.go).
+	// Absent until they become a part of Pro. The proxies are listed in every
+	// state: none is removed for the plan.
+	HostedProxies string `json:"hosted_proxies,omitempty"`
+	// when a grace ends, in UTC, only with HostedProxiesGrace
+	HostedProxiesEndTime *time.Time `json:"hosted_proxies_end_time,omitempty"`
 }
 
 // NetworkClientInfo is one row of the network's device list. The client's
@@ -3094,16 +3174,29 @@ func addProxyProFeaturesToClientList(ctx context.Context, networkId server.Id, r
 			uses = nil
 		}
 	}
+	hostedProxies := NetworkHostedProxies(ctx, networkId, now)
+	result.Plan = &NetworkProxiesPlan{
+		Pro:                 IsProNetwork(ctx, networkId),
+		ProFeaturesEnforced: c.EnforceFeatures,
+		HostedProxies:       hostedProxies.State,
+	}
+	if !hostedProxies.EndTime.IsZero() {
+		result.Plan.HostedProxiesEndTime = &hostedProxies.EndTime
+	}
+	// included without Pro is an Embed allowance: a proxy loses none of the
+	// features it has, so they are not listed as Pro's
+	embed := hostedProxies.State == HostedProxiesIncluded && !result.Plan.Pro
 	for _, client := range result.Clients {
 		var proxyUses map[string]time.Time
 		if client.ProxyClient != nil {
 			proxyUses = uses[client.ProxyClient.ProxyId]
 		}
 		client.ProFeatures = proxyClientProFeatures(c, client.ProxyClient, proxyUses, now)
-	}
-	result.Plan = &NetworkProxiesPlan{
-		Pro:                 IsProNetwork(ctx, networkId),
-		ProFeaturesEnforced: c.EnforceFeatures,
+		if embed {
+			client.ProFeatures = slices.DeleteFunc(client.ProFeatures, func(feature string) bool {
+				return embedIncludesProxyFeature(c, feature, now)
+			})
+		}
 	}
 }
 

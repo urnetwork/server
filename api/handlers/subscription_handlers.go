@@ -36,6 +36,17 @@ func SubscriptionCancel(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireAuth(controller.SubscriptionCancel, w, r)
 }
 
+// StripePlanChangePreview answers what a change of the monthly card plan to
+// yearly costs now. It changes nothing.
+func StripePlanChangePreview(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(controller.StripePlanChangePreview, w, r)
+}
+
+// StripePlanChange charges that amount and changes the plan.
+func StripePlanChange(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(controller.StripePlanChange, w, r)
+}
+
 // SubscriptionResume undoes SubscriptionCancel while the paid period is still
 // running.
 func SubscriptionResume(w http.ResponseWriter, r *http.Request) {

@@ -3,7 +3,7 @@
 The design of PQ plan item G3: sign-in tokens (`by_jwt`) move from ECDSA to HMAC-SHA-512 under a secret in the vault, so a quantum computer that breaks P-256 or P-384 cannot forge one. Owner decisions, 2026-12-09:
 
 - "Shared secret, HS512": new tokens use HS512 at once; old ECDSA tokens keep working while the apps swap them silently; ECDSA tokens then stop on a date the owner sets after counting the apps that cannot swap.
-- D1, "Remove as planned": on 2026-12-24 the old P-256 token key leaves `jwt.yml`, and the ES256 tokens without a `kid` sign in again. The RS512 tokens without a `kid` keep verifying until the classical stop date.
+- D1, "Remove as planned": the old P-256 token key leaves `jwt.yml`, and the ES256 tokens without a `kid` sign in again. It was planned for 2026-12-24; since 2026-12-17 it has no fixed day, and waits until the apps have moved to new tokens and the owner says go. The RS512 tokens without a `kid` keep verifying until the classical stop date.
 
 Code: `session/by_jwt_keyring.go`, `session/by_jwt.go`, `session/by_jwt_app_verifications.go`. Tests: `session/by_jwt_shared_secret_test.go`, `api/auth_refresh_hs512_db_test.go`, `grafana/sign_in_token_dashboard_test.go`. The rules of every credential are in [AUTH.md](AUTH.md).
 
@@ -96,7 +96,7 @@ A response that tells a client to refresh at once is not built: the apps that wo
 - It refuses only while the process signs with a secret, so it never refuses what the process itself would sign. A process whose secret is missing keeps accepting classical tokens rather than signing everyone out.
 - After the stop, the key files leave `jwt.yml` and the verifiers restart (the step-C mechanism). The stop makes that removal routine rather than urgent.
 
-## 8. 2026-12-24: the old P-256 key (D1)
+## 8. Removing the old P-256 key (D1)
 
 - `tls/bringyour.com/bringyour.com.key` resolves to every version of the web certificate's key: the P-256 versions and the older RSA versions. Removing that path removes both.
 - To keep the RSA key verify-only (D1), list its versions by exact path (`tls/<version>/bringyour.com/bringyour.com.key`): a path that names a version holds that version alone. The `kid` label on `key="unnamed", algorithm="RS512"` names which RSA versions still verify tokens, so only those need listing. An RSA key never signs while a secret or an ECDSA key is listed.

@@ -56,44 +56,46 @@ func TestRebaseQueuedCoinTermMovesUp(t *testing.T) {
 		grace := 30 * day
 		year := 365 * day
 
-		networkId := giftTestNetwork(t, ctx, "synthetic-requeue-coin")
-		cardPaidEnd := now.Add(355 * day)
-		cardTransactionId := giftTestPeriod(t, ctx, networkId, SubscriptionMarketStripe, now.Add(-10*day), cardPaidEnd, grace, UsdToNanoCents(40))
-		coinTransactionId := giftTestPeriod(t, ctx, networkId, SubscriptionMarketMonero, cardPaidEnd, cardPaidEnd.Add(year), grace, UsdToNanoCents(40))
-		_, codes := giftTestCodes(t, ctx, 1, nil)
-		gift := giftTestRedeem(t, ctx, networkId, codes[0].Secret)
-		if gift.Error != nil || gift.Pro == nil || !gift.Pro.Queued {
-			t.Fatalf("the gift behind the coin year answered %+v", gift)
-		}
+		for _, market := range []SubscriptionMarket{SubscriptionMarketMonero, SubscriptionMarketGamma} {
+			networkId := giftTestNetwork(t, ctx, "synthetic-requeue-"+market)
+			cardPaidEnd := now.Add(355 * day)
+			cardTransactionId := giftTestPeriod(t, ctx, networkId, SubscriptionMarketStripe, now.Add(-10*day), cardPaidEnd, grace, UsdToNanoCents(40))
+			coinTransactionId := giftTestPeriod(t, ctx, networkId, market, cardPaidEnd, cardPaidEnd.Add(year), grace, UsdToNanoCents(40))
+			_, codes := giftTestCodes(t, ctx, 1, nil)
+			gift := giftTestRedeem(t, ctx, networkId, codes[0].Secret)
+			if gift.Error != nil || gift.Pro == nil || !gift.Pro.Queued {
+				t.Fatalf("the gift behind the coin year answered %+v", gift)
+			}
 
-		if rebased := RebaseQueuedGiftYears(ctx, server.NowUtc()); len(rebased) != 0 {
-			t.Fatalf("a covered queue moved: %v", rebased)
-		}
-		if ended := EndReconciledEntitlementForTransactions(ctx, SubscriptionMarketStripe, []string{cardTransactionId}, server.NowUtc()); len(ended) == 0 {
-			t.Fatal("the card year was not ended")
-		}
+			if rebased := RebaseQueuedGiftYears(ctx, server.NowUtc()); len(rebased) != 0 {
+				t.Fatalf("a covered queue moved: %v", rebased)
+			}
+			if ended := EndReconciledEntitlementForTransactions(ctx, SubscriptionMarketStripe, []string{cardTransactionId}, server.NowUtc()); len(ended) == 0 {
+				t.Fatal("the card year was not ended")
+			}
 
-		sweep := server.NowUtc().Truncate(time.Microsecond)
-		if rebased := RebaseQueuedGiftYears(ctx, sweep); rebased[networkId] != 2 {
-			t.Fatalf("the sweep moved %v, want the coin year and the gift year", rebased)
-		}
-		window, paidEnd, markerCount := paidCoverTestCoinTerm(t, ctx, networkId, coinTransactionId)
-		if !giftTestSameWindow(window, [2]time.Time{sweep, sweep.Add(year + grace)}) || !paidEnd.Equal(sweep.Add(year)) || markerCount != 1 {
-			t.Fatalf("the moved coin year is %v, paid to %s, with %d markers; want it from %s, paid for a year", window, paidEnd, markerCount, sweep)
-		}
-		renewal, marker, codeWindow := giftTestYearWindows(t, ctx, networkId, codes[0], gift.TransferBalance.TransferBalanceId)
-		want := [2]time.Time{paidEnd, paidEnd.Add(giftTestYear)}
-		if !giftTestSameWindow(renewal, want) || !giftTestSameWindow(marker, want) || !giftTestSameWindow(codeWindow, want) {
-			t.Fatalf("the gift year is renewal %v marker %v code %v, want %v", renewal, marker, codeWindow, want)
-		}
-		if !IsProNetwork(ctx, networkId) {
-			t.Fatal("the network is not Pro once its coin year moved up")
-		}
-		if running := giftTestRunningCycleGrants(t, ctx, networkId, server.NowUtc()); running != 1 {
-			t.Fatalf("the moved coin year has %d running cycle grants, want 1", running)
-		}
-		if again := RebaseQueuedGiftYears(ctx, server.NowUtc()); len(again) != 0 {
-			t.Fatalf("a second sweep moved %v", again)
+			sweep := server.NowUtc().Truncate(time.Microsecond)
+			if rebased := RebaseQueuedGiftYears(ctx, sweep); rebased[networkId] != 2 {
+				t.Fatalf("the sweep moved %v, want the coin year and the gift year", rebased)
+			}
+			window, paidEnd, markerCount := paidCoverTestCoinTerm(t, ctx, networkId, coinTransactionId)
+			if !giftTestSameWindow(window, [2]time.Time{sweep, sweep.Add(year + grace)}) || !paidEnd.Equal(sweep.Add(year)) || markerCount != 1 {
+				t.Fatalf("the moved coin year is %v, paid to %s, with %d markers; want it from %s, paid for a year", window, paidEnd, markerCount, sweep)
+			}
+			renewal, marker, codeWindow := giftTestYearWindows(t, ctx, networkId, codes[0], gift.TransferBalance.TransferBalanceId)
+			want := [2]time.Time{paidEnd, paidEnd.Add(giftTestYear)}
+			if !giftTestSameWindow(renewal, want) || !giftTestSameWindow(marker, want) || !giftTestSameWindow(codeWindow, want) {
+				t.Fatalf("the gift year is renewal %v marker %v code %v, want %v", renewal, marker, codeWindow, want)
+			}
+			if !IsProNetwork(ctx, networkId) {
+				t.Fatal("the network is not Pro once its coin year moved up")
+			}
+			if running := giftTestRunningCycleGrants(t, ctx, networkId, server.NowUtc()); running != 1 {
+				t.Fatalf("the moved coin year has %d running cycle grants, want 1", running)
+			}
+			if again := RebaseQueuedGiftYears(ctx, server.NowUtc()); len(again) != 0 {
+				t.Fatalf("a second sweep moved %v", again)
+			}
 		}
 	})
 }
@@ -118,6 +120,11 @@ func TestPaidProCoverEnd(t *testing.T) {
 			if end := coverEnd(server.TxReadCommitted); !end.Equal(want) {
 				t.Fatalf("%s: the paid Pro ends %s, want %s", name, end, want)
 			}
+			// what the balance says: nothing when a plan would start now
+			end := GetPaidProCoverEnd(ctx, networkId, now)
+			if (end == nil) != want.Equal(now) || end != nil && !end.Equal(want) {
+				t.Fatalf("%s: a plan bought now is said to start %v, want %s", name, end, want)
+			}
 		}
 
 		requireEnd("no plan", now)
@@ -138,5 +145,78 @@ func TestPaidProCoverEnd(t *testing.T) {
 			t.Fatal("the waiting coin year was not ended")
 		}
 		requireEnd("the waiting coin year taken back", now.Add(25*day))
+	})
+}
+
+// A store's free trial delays nothing either, though its renewal carries revenue:
+// the App Store credit writes a cent for a price of zero, and the Google Play
+// credit the plan's price. Before, a plan bought beside one started after it.
+// Days given back for ones that were paid for and didn't arrive do count: a plan
+// bought later started before them, and they ran out beside it.
+func TestPaidProCoverEndOfTrialsAndDaysGivenBack(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		now := server.NowUtc().Truncate(time.Microsecond)
+		day := 24 * time.Hour
+		coverEnd := func(networkId server.Id) time.Time {
+			if end := GetPaidProCoverEnd(ctx, networkId, now); end != nil {
+				return *end
+			}
+			return now
+		}
+		requireEnd := func(name string, networkId server.Id, want time.Time) {
+			if end := coverEnd(networkId); !end.Equal(want) {
+				t.Fatalf("%s: the paid Pro ends %s, want %s", name, end, want)
+			}
+		}
+		appleTransaction := func(networkId server.Id, transactionId string, priceMilliunits int64) {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(
+					ctx,
+					`
+						INSERT INTO apple_subscription_transaction (transaction_id, notification_uuid, network_id, product_id, price_milliunits)
+						VALUES ($1, $2, $3, 'synthetic_yearly', $4)
+					`,
+					transactionId,
+					server.NewId(),
+					networkId,
+					priceMilliunits,
+				))
+			})
+		}
+
+		networkId := giftTestNetwork(t, ctx, "synthetic-apple-trial")
+		trialId := giftTestPeriod(t, ctx, networkId, SubscriptionMarketApple, now.Add(-4*day), now.Add(10*day), day, UsdToNanoCents(0.01))
+		appleTransaction(networkId, trialId, 0)
+		requireEnd("an App Store trial", networkId, now)
+		// a price that isn't in dollars carries the same cent, and is paid
+		paidId := giftTestPeriod(t, ctx, networkId, SubscriptionMarketApple, now.Add(10*day), now.Add(40*day), day, UsdToNanoCents(0.01))
+		appleTransaction(networkId, paidId, 5990)
+		requireEnd("an App Store month in another currency", networkId, now.Add(40*day))
+
+		networkId = giftTestNetwork(t, ctx, "synthetic-play-trial")
+		giftTestPeriod(t, ctx, networkId, SubscriptionMarketGoogle, now.Add(-4*day), now.Add(10*day), day, UsdToNanoCents(5))
+		requireEnd("a Google Play trial", networkId, now)
+		// its row starts at the purchase's start, as the trial's
+		giftTestPeriod(t, ctx, networkId, SubscriptionMarketGoogle, now.Add(-4*day), now.Add(40*day), day, UsdToNanoCents(5))
+		requireEnd("the month Google Play charged after its trial", networkId, now.Add(40*day))
+
+		networkId = giftTestNetwork(t, ctx, "synthetic-given-back")
+		giftTestPeriod(t, ctx, networkId, SubscriptionMarketSolana, now.Add(-5*day), now.Add(25*day), 0, UsdToNanoCents(5))
+		giveBack := func(transactionId string, start time.Time, end time.Time) {
+			server.Raise(AddSubscriptionRenewal(ctx, &SubscriptionRenewal{
+				NetworkId:          networkId,
+				SubscriptionType:   SubscriptionTypeSupporter,
+				StartTime:          start,
+				EndTime:            end,
+				SubscriptionMarket: SubscriptionMarketManual,
+				TransactionId:      transactionId,
+				PaidEndTime:        &end,
+			}))
+		}
+		giveBack("", now.Add(25*day), now.Add(35*day))
+		requireEnd("a free grant", networkId, now.Add(25*day))
+		giveBack("makegood:synthetic", now.Add(25*day), now.Add(55*day))
+		requireEnd("days given back", networkId, now.Add(55*day))
 	})
 }

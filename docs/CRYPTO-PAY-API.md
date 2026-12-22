@@ -159,13 +159,16 @@ applied before a taskworker that scans Bitcoin is deployed.
   ```json
   {"market": "solana", "asset": "sol", "term_end_time": "2027-10-20T18:00:00Z", "grace_end_time": "2027-11-19T18:00:00Z"}
   ```
-- `crypto_other_plan`: another plan that renewed when a crypto plan was credited, turned off by the server or for the
-  customer to cancel (its fields are below, with a plan's term). Left out when there is nothing to say.
 
   `term_end_time` = `grace_end_time` − 30 days. Show the renewal notice while `term_end_time <= now <
   grace_end_time`, never before. `asset` is the coin the term was paid with (`usdc_solana`, `sol`, `xmr`, `zec`,
   `tao`, `btc`, `eth`): native SOL credits under `solana`, as USDC does, and `asset` tells them apart for the whole
   term, though the payment is unlinked from the renewal once final.
+- `crypto_other_plan`: another plan that renewed when a crypto plan was credited, turned off by the server or for the
+  customer to cancel (its fields are below, with a plan's term). Left out when there is nothing to say.
+  `card_other_plan` and `gamma_other_plan` say the same after a card plan and after a Gamma plan.
+- `paid_time_end`: when a plan bought now by card, with a coin or with Gamma starts, while Pro already paid for pushes
+  it back. Left out when it starts at the payment.
 
   `crypto_unavailable_assets` (above) is its final name and shape: an array of `CryptoPaymentAsset`, each with
   `available: false` and its `unavailable_reason`, left out when empty.
@@ -233,7 +236,6 @@ Refusals, in the order they are checked:
 | `asset_unavailable` | the coin is off, or not configured |
 | `plan_unavailable` | the coin does not sell the plan (`monthly` included), or no price is configured |
 | `item_unavailable` | the coin does not sell the item; no price is configured; the price is over the per-invoice cap |
-| `guest_sign_in_required` | plans only: the network has no sign-in method |
 | `offer_unavailable` | `yearly_onboarding` while the welcome offer is not redeemable |
 | `rate_limited` | more than 10 intents a minute for this network (shared with `/solana/payment-intent`) |
 | `asset_unavailable` | the coin cannot be quoted now: fewer than two fresh rates, rates more than 3% apart, the scanner or its source lagging (such a coin is in `unavailable_assets`, not `assets`), the address pool empty, too many open invoices |

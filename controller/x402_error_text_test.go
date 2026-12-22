@@ -108,8 +108,8 @@ func TestX402PurchaseHidesGrantFailure(t *testing.T) {
 	})
 }
 
-// The inline Pro upgrade on a gated request answers a facilitator failure the
-// same way.
+// The inline upgrade on a gated request answers a facilitator failure the same
+// way, here for a payment of an earlier version's Pro month quote.
 func TestX402InlineUpgradeHidesFacilitatorFailure(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		x402ErrorTextConfig(tb, newX402ErrorTextFacilitator(tb, "/verify"))

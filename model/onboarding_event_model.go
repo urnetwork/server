@@ -122,13 +122,14 @@ func AddOnboardingEventInTx(tx server.PgTx, ctx context.Context, event *Onboardi
 }
 
 // The scope within its network of an event a network has at most one of:
-// connect.first, once per network (""), and the welcome offer's decision
-// (offer.screen.eligible), once per network and surface. The client events
-// route is their only writer, and the client sends each again after a
-// reinstall or a flow that runs again. once is false for every other event.
+// connect.first and the extension's welcome offer step
+// (offer.extension.exposed), once per network (""), and the welcome offer's
+// decision (offer.screen.eligible), once per network and surface. A client
+// reports or asks for each again after a reinstall or a flow that runs again.
+// once is false for every other event.
 func onboardingEventOnceScope(event *OnboardingEvent) (scope string, once bool) {
 	switch event.Name {
-	case EventConnectFirst:
+	case EventConnectFirst, EventOfferExtensionExposed:
 		return "", true
 	case EventOfferScreenEligible:
 		surface, _ := event.Props["surface"].(string)
