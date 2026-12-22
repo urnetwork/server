@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -265,7 +264,11 @@ func (self *userTierStorageWorld) runDown(ctx context.Context, owner *userTierSt
 				continue
 			}
 			days := int((end.suspendedAt.Add(30*24*time.Hour).Sub(self.clock.Now()) + 24*time.Hour - 1) / (24 * time.Hour))
-			if !strings.Contains(message.body, "read-only") || !strings.Contains(message.body, "migration wizard") || !strings.Contains(message.body, strconv.Itoa(days)+" day") {
+			lead := fmt.Sprintf("deleted in %d days", days)
+			if days == 1 {
+				lead = "deleted tomorrow"
+			}
+			if !strings.Contains(message.body, "read-only") || !strings.Contains(message.body, "migration wizard") || !strings.Contains(message.body, lead) {
 				self.t.Fatalf("the warning %d days ahead reads %q", days, message.body)
 			}
 			end.warnedDays = append(end.warnedDays, days)
