@@ -57,6 +57,9 @@ type tierMonthHost struct {
 	store     *sidecar.EnclaveSettingsStore
 	lifecycle *sidecar.EnclaveLifecycle
 
+	// How many mailboxes the network wants indexed. Set while no command runs.
+	mailboxCount int
+
 	stateLock sync.Mutex
 	// What the phone showed for each request it approved, in order.
 	cards []string
@@ -82,7 +85,7 @@ func (self *tierMonthHost) ref(target sidecar.EnclaveLifecycleTarget) computeser
 
 // See sidecar.EnclaveLaunchHost. The seller offers one shape at one price.
 func (self *tierMonthHost) Quote(ctx context.Context, review sidecar.EnclaveLaunchReview) (sidecar.EnclaveLaunchQuote, error) {
-	if review.Shape != tierMonthShape || review.Provider != sidecar.EnclaveProviderCathedral {
+	if review.Shape != self.rooms.shape || review.Provider != sidecar.EnclaveProviderCathedral {
 		return sidecar.EnclaveLaunchQuote{}, sidecar.ErrEnclaveShapeUnoffered
 	}
 	if 1 < review.Incarnation {
@@ -101,19 +104,26 @@ func (self *tierMonthHost) Quote(ctx context.Context, review sidecar.EnclaveLaun
 	}, nil
 }
 
-// See sidecar.EnclaveIndexerQuoteHost. A network with no mailbox to index yet
-// fits the smallest room.
+// See sidecar.EnclaveShapeSource.
+func (self *tierMonthHost) EnclaveShapes(ctx context.Context) ([]*sidecar.EnclaveShape, error) {
+	return []*sidecar.EnclaveShape{{
+		Provider: sidecar.EnclaveProviderCathedral, ShapeId: self.rooms.shape, HourNanoUsd: self.rooms.hourly,
+	}}, ctx.Err()
+}
+
+// See sidecar.EnclaveIndexerQuoteHost. The seller quotes the one room it has,
+// and the launcher decides whether that room is the one for these mailboxes.
 func (self *tierMonthHost) QuoteIndexer(_ context.Context, networkId sidecar.Id, reserveMonth bool) (sidecar.EnclaveIndexerQuote, error) {
 	if networkId != self.sponsor.networkId {
 		return sidecar.EnclaveIndexerQuote{}, sidecar.ErrEnclaveIndexerUnavailable
 	}
 	quote := sidecar.EnclaveIndexerQuote{
-		Tier: "pro", Provider: sidecar.EnclaveProviderCathedral, Shape: tierMonthShape,
+		Tier: "pro", Provider: sidecar.EnclaveProviderCathedral, Shape: self.rooms.shape, MailboxCount: self.mailboxCount,
 		MonthlyNanoUsd: uint64(730 * self.rooms.hourly), HourNanoUsd: self.rooms.hourly,
 		ReserveOptOut: !reserveMonth, PinnedHost: true, Disclosure: tierMonthDisclosure,
 	}
 	if reserveMonth {
-		quote.ReserveNanoUsd, quote.ReserveFunded = uint64(tierMonthNanoUsd), true
+		quote.ReserveNanoUsd, quote.ReserveFunded = uint64(720*self.rooms.hourly), true
 	}
 	return quote, nil
 }
@@ -581,6 +591,24 @@ func tierMonthMethods(device *sidecar.Sidecar) []*sidecar.DaemonMethod {
 		Locale string `json:"locale"`
 	}
 	return []*sidecar.DaemonMethod{
+		tierMonthMethod("enclave.machines", false, func(ctx context.Context, _ *card) (any, error) {
+			launcher, err := device.EnclaveLauncher()
+			if err != nil {
+				return nil, err
+			}
+			return launcher.Machines(ctx)
+		}),
+		tierMonthMethod("enclave.indexer_shape", false, func(ctx context.Context, _ *card) (any, error) {
+			launcher, err := device.EnclaveLauncher()
+			if err != nil {
+				return nil, err
+			}
+			shape, err := launcher.IndexerShape(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"indexer_shape": shape}, nil
+		}),
 		tierMonthMethod("enclave.launch_plan", false, func(ctx context.Context, params *launch) (any, error) {
 			launcher, err := device.EnclaveLauncher()
 			if err != nil {
