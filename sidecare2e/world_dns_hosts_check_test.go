@@ -1,0 +1,289 @@
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
+
+package sidecare2e
+
+import (
+	"net/http"
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/miekg/dns"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
+
+	"github.com/urnetwork/server/model"
+)
+
+// The DNS hosts' own check (world_dns_hosts_test.go): a Team verifies a domain at a host with Domain Connect, api's
+// signed request passes the host's check of its signature, and once the customer approves, the domain's names lead
+// through the host, the registry and the relays to records the world's own dns edge serves, for a resolver, for the
+// world's devices and for production's check; a root answer that does not validate then pages the rota once, and its
+// repair resolves the page.
+func TestE2eWorldDnsHosts(t *testing.T) {
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		const domain = "acme.example"
+		worldSettings := DefaultWorldSettings()
+		worldSettings.NetworkCount = 0
+		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
+		world := NewWorld(t, worldSettings)
+		defer world.Close()
+		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
+		defer cancel()
+		check := func(err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		hosts, err := world.StartDnsHosts(nil)
+		check(err)
+		internet := hosts.Internet()
+		host := internet.Host(WorldDnsHostConnect)
+
+		teamSettings := DefaultWorldTeamSettings()
+		teamSettings.Name = "acme"
+		teamSettings.OwnerDeviceCount = 1
+		teamSettings.Grants = defaultWorldSmokeMailSettings().AclGrants
+		teamSettings.SidecarLimits["config_bases_per_min"] = 6000
+		team, err := world.AddTeamNetwork(ctx, teamSettings)
+		check(err)
+		owner := team.Owner.Devices()[0]
+		mail, err := world.StartMail(ctx, owner, false, nil)
+		check(err)
+		_, err = world.EnableMail(ctx, owner, mail, nil)
+		check(err)
+
+		check(hosts.AddVerifiedDomain(ctx, team.Owner.Root, domain, WorldDnsHostConnect, sidecartest.FakeDnsHostZoneSettings{Signed: true}))
+		change := userTeamDomainCall[model.MailDnsChange](t, ctx, world, http.MethodPost, "/network/dns/connect", team.Owner.Root,
+			&model.MailDnsConnectArgs{Domain: domain, Groups: []string{"delegate"}})
+		if change.ApplyUrl == "" || change.Provider != "Example DNS" {
+			t.Fatalf("api gave no signed request for the domain's DNS host: %+v", change)
+		}
+		consent, err := host.OpenApply(ctx, change.ApplyUrl, host.Account(domain))
+		if err != nil {
+			t.Fatalf("the DNS host refused api's request: %v", err)
+		}
+		check(consent.Approve(ctx))
+		applies := host.Applies()
+		if len(applies) != 1 {
+			t.Fatalf("one approval applied %d templates", len(applies))
+		}
+		apex := applies[0].Parameters.Get("net") + "." + strings.TrimSuffix(world.dnssec.root, ".")
+
+		// the world's dns edge answers under the customer's name, validated from the registry's root key
+		_, err = world.AwaitDnsAnswer(ctx, "_smtp._tls."+apex, dns.TypeTXT, func(answer *dns.Msg) bool { return 0 < len(answer.Answer) }, nil)
+		check(err)
+		reply, err := internet.Resolver(worldDnsPublicResolver).Resolve(ctx, "_smtp._tls."+domain, dns.TypeTXT)
+		check(err)
+		reports := slices.ContainsFunc(reply.Answer, func(rr dns.RR) bool {
+			txt, ok := rr.(*dns.TXT)
+			return ok && strings.HasPrefix(strings.Join(txt.Txt, ""), "v=TLSRPTv1")
+		})
+		if !reports || !reply.AuthenticatedData {
+			t.Fatalf("the delegated name does not validate to the world's record: %v (%v)", reply, internet.Resolver(worldDnsPublicResolver).BogusReasons())
+		}
+		if len(internet.Relay("ns1").Queries())+len(internet.Relay("ns2").Queries()) == 0 {
+			t.Fatal("the world's name servers were read around their relays")
+		}
+
+		// a device and smtpedge find the domain's mail host in their own resolver
+		check(host.AddRecord(domain, "@", "MX", "10 mx."+apex+"."))
+		anchors, err := world.dnssec.Anchors()
+		check(err)
+		mx, err := sidecar.NewSmtpMxDnsResolver(world.dnssec, anchors, nil, sidecar.RealClock{}).LookupMx(ctx, domain)
+		if err != nil || !mx.Secure || len(mx.Hosts) != 1 || mx.Hosts[0].Host != "mx."+apex {
+			t.Fatalf("a sending device read the domain's MX as %+v: %v", mx, err)
+		}
+
+		now := time.Now()
+		check(hosts.RunCheck(ctx, now))
+		records := userTeamDomainCall[model.MailRecords](t, ctx, world, http.MethodGet, "/mail/records", team.Owner.Root, nil)
+		recordStates := map[string]string{}
+		for _, listed := range records.Domains {
+			if listed.Domain != domain {
+				continue
+			}
+			for _, record := range listed.Records {
+				recordStates[record.Type+" "+record.Owner] = record.State + " " + record.Reason
+			}
+		}
+		for _, name := range []string{"CNAME _smtp._tls." + domain + ".", "NS ur._domainkey." + domain + "."} {
+			if state, ok := recordStates[name]; !ok || !strings.HasPrefix(state, "ok ") {
+				t.Fatalf("the check read %s as %q of %v", name, state, recordStates)
+			}
+		}
+
+		alerts, err := hosts.RunMonitor(ctx, now)
+		check(err)
+		if len(alerts) != 0 || len(hosts.Pager().Notifications()) != 0 {
+			t.Fatalf("a whole root paged: %+v", alerts)
+		}
+		policy := "_dmarc." + world.dnssec.root
+		faults := []*sidecartest.FakeDnsFaultHandle{}
+		for _, name := range []string{"ns1", "ns2"} {
+			faults = append(faults, internet.Relay(name).AddFault(sidecartest.FakeDnsFault{Kind: sidecartest.FakeDnsFaultBadSignature, Name: policy}))
+		}
+		flush := func() {
+			for _, name := range []string{worldDnsSiteResolver, worldDnsOutsideResolver} {
+				internet.Resolver(name).Flush(policy)
+			}
+		}
+		flush()
+		_, err = hosts.RunMonitor(ctx, now.Add(time.Hour))
+		check(err)
+		if notifications := hosts.Pager().Notifications(); len(notifications) != 1 || notifications[0].Page.Class != "mail-dns-platform" || faults[0].ActedCount()+faults[1].ActedCount() == 0 {
+			t.Fatalf("a root policy that does not validate gave the pages %+v", notifications)
+		}
+		for _, fault := range faults {
+			fault.Remove()
+		}
+		flush()
+		_, err = hosts.RunMonitor(ctx, now.Add(2*time.Hour))
+		check(err)
+		if open := hosts.Pager().OpenKeys(); len(open) != 0 || len(hosts.Pager().Notifications()) != 1 {
+			t.Fatalf("after the repair: open %v, %d pages", open, len(hosts.Pager().Notifications()))
+		}
+	})
+}
+
+// The retrying MTA's own check: mail to an address whose network runs no receiver stays in the MTA's queue, and once a
+// receiver serves, the MTA's next attempt on its schedule delivers it under DANE, once.
+func TestE2eWorldRetryingMta(t *testing.T) {
+	mailSettings := defaultWorldSmokeMailSettings()
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		worldSettings := DefaultWorldSettings()
+		worldSettings.NetworkCount = 1
+		worldSettings.ClientsPerNetwork = 2
+		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
+		world := NewWorld(t, worldSettings)
+		defer world.Close()
+		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
+		defer cancel()
+		check := func(err error) {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		hosts, err := world.StartDnsHosts(nil)
+		check(err)
+		networks, err := world.AddNetworks(ctx, nil)
+		check(err)
+		network := networks[0]
+		owner, receiver := network.Owner(), network.Clients[1]
+		_, err = world.SaveAclPolicy(ctx, network, owner, worldAclPolicy(mailSettings.AclGrants...))
+		check(err)
+		_, err = world.InstallDeviceGate(ctx, owner, sidecar.SidecarActionAliasCreate)
+		check(err)
+		_, err = world.InstallApprovalGate(ctx, receiver)
+		check(err)
+		ownerMail, err := world.StartMail(ctx, owner, false, nil)
+		check(err)
+		_, err = world.EnableMail(ctx, owner, ownerMail, nil)
+		check(err)
+		alias, err := ownerMail.CreateAlias(ctx, &sidecar.MailAliasCreateArgs{LocalPart: "retry"})
+		check(err)
+		_, domain, _ := strings.Cut(alias.Address, "@")
+		for _, answered := range []struct {
+			name   string
+			rrtype uint16
+		}{{name: domain, rrtype: dns.TypeMX}, {name: "mx." + domain, rrtype: dns.TypeA}} {
+			_, err = world.AwaitDnsAnswer(ctx, answered.name, answered.rrtype, func(answer *dns.Msg) bool { return dnsAnswerSigned(answer, answered.rrtype) }, nil)
+			check(err)
+		}
+
+		clock := sidecartest.NewFakeClock(time.Now())
+		mta := hosts.NewMta(netip.MustParseAddrPort("198.51.100.25:40025"), func(settings *sidecartest.RetryingMtaSettings) {
+			settings.Clock = clock
+			settings.Dane = true
+		})
+		const from = "news@sender.example"
+		const subject = "Sent while the receiver slept"
+		id := mta.Submit(from, []string{alias.Address}, worldMailMessageBytes(from, alias.Address, subject, "retry-1@sender.example", "hello"))[0]
+		mta.RunDue(ctx)
+		if mail := mta.Mail(id); mail.State != sidecartest.RetryingMtaQueued || len(mail.Attempts) != 1 || mail.Attempts[0].MxHost != "mx."+domain {
+			t.Fatalf("with no receiver the message is %s after %+v", mail.State, mail.Attempts)
+		}
+		if count := mta.RunDue(ctx); count != 0 {
+			t.Fatalf("the MTA tried %d messages before their time", count)
+		}
+
+		receiverMail, err := world.StartMail(ctx, receiver, true, nil)
+		check(err)
+		check(awaitMailAliases(ctx, receiver, receiverMail, []string{alias.Address}, DefaultWorldMailSettings()))
+		_, err = world.AwaitMailReceiver(ctx, receiver, receiverMail, nil)
+		check(err)
+		key, err := receiver.Sidecar().TlsDeviceKey()
+		check(err)
+		spkiSha256 := key.SpkiSha256()
+		_, err = world.AwaitMailDns(ctx, domain, [][]byte{spkiSha256[:]}, nil)
+		check(err)
+		hosts.Internet().Resolver(worldDnsPublicResolver).Flush("_25._tcp.mx." + domain)
+		// a day of the MTA's schedule at most: the block may still be learning the new receiver at its first retry
+		for start := clock.Now(); clock.Now().Sub(start) < 24*time.Hour; {
+			next, queued := mta.NextTime()
+			if !queued {
+				break
+			}
+			clock.Advance(next.Sub(clock.Now()))
+			mta.RunDue(ctx)
+		}
+		mail := mta.Mail(id)
+		last := mail.Attempts[len(mail.Attempts)-1]
+		if mail.State != sidecartest.RetryingMtaDelivered || !last.Tls || !last.TlsVerified {
+			t.Fatalf("the awake receiver left the message %s after %+v", mail.State, mail.Attempts)
+		}
+		_, err = world.AwaitMailMessage(ctx, owner, ownerMail, subject, nil, DefaultWorldMailSettings())
+		check(err)
+		inbox, err := ownerMail.List(ctx, &sidecar.MailListArgs{Folder: sidecar.MailFolderInbox, Limit: 10})
+		listed := 0
+		if err == nil && inbox != nil {
+			listed = len(inbox.Entries)
+		}
+		if listed != 1 {
+			t.Fatalf("the inbox lists %d messages of one: %v", listed, err)
+		}
+	})
+}
+
+// The job's alarms reach the rota as production's do, from the taskworker's log line: the breaker pages once however
+// often it is logged, and a warning pages no one.
+func TestWorldDnsAlarmsPage(t *testing.T) {
+	world := &World{t: t}
+	hosts := &WorldDnsHosts{world: world, settings: DefaultWorldDnsHostsSettings(), clock: sidecar.RealClock{}}
+	hosts.startMonitor()
+	defer func() {
+		for _, undo := range slices.Backward(world.closes) {
+			undo()
+		}
+	}()
+	// the shared names are read by TestE2eWorldDnsHosts
+	hosts.signals = hosts.signals[1:]
+	now := time.Now()
+	run := func(alarms ...WorldDnsAlarm) int {
+		t.Helper()
+		hosts.alarms = append(hosts.alarms, alarms...)
+		if _, err := hosts.RunMonitor(t.Context(), now); err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(time.Minute)
+		return len(hosts.Pager().Notifications())
+	}
+	if count := run(WorldDnsAlarm{At: now, Reason: "network_repair_failed"}); count != 0 {
+		t.Fatalf("a warning paged %d times", count)
+	}
+	breaker := WorldDnsAlarm{At: now, Reason: "repair_breaker", Page: true}
+	if count := run(breaker, breaker); count != 1 {
+		t.Fatalf("the breaker paged %d times", count)
+	}
+	if count := run(breaker); count != 1 || len(hosts.Pager().OpenKeys()) != 1 {
+		t.Fatalf("the breaker's page repeated or closed: %d pages, open %v", count, hosts.Pager().OpenKeys())
+	}
+	if count := run(); count != 1 || len(hosts.Pager().OpenKeys()) != 0 {
+		t.Fatalf("a quiet log left %v open after %d pages", hosts.Pager().OpenKeys(), count)
+	}
+}

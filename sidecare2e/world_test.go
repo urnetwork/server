@@ -147,6 +147,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/dnsservice"
 	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 
@@ -290,6 +291,9 @@ type WorldSettings struct {
 	mailFeedbackLoop bool
 	// How the world signs the DNS path above its root (world_mail_dns_test.go).
 	Dnssec *worldDnssecSettings
+	// Changes the world's dns.yml, which the dns blocks start with and World.StartDnsHosts gives api: a report host,
+	// sending addresses, a reverse zone. nil leaves the harness's.
+	AdjustDns func(settings *dnsservice.DnsSettings)
 	// Extra lines indented under sidecar in sidecar.yml. Defaults declare the authorization features of the shared
 	// build. A scenario can replace these lines to model a different feature declaration.
 	SidecarYamlLines []string
