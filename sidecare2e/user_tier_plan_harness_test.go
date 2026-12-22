@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,7 +22,6 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
-	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -43,9 +43,10 @@ func TestE2eUserTier22Harness(t *testing.T) {
 	if err != nil || filepath.Base(executable) != "ur" {
 		t.Fatalf("locate the fixture's ur: %s, %v", executable, err)
 	}
+	closing := newTierClose(t, "TIER-22", false)
 	run := readUserTierStorageQualification(t, "TIER-22")
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		runUserTier22Harness(t, executable, git, run)
+		runUserTier22Harness(t, closing, executable, git, run)
 	})
 	run.report(t)
 }
@@ -53,7 +54,8 @@ func TestE2eUserTier22Harness(t *testing.T) {
 // One of Sam's networks, with the harness attached at its laptop.
 type userTierPlanHarness struct {
 	*userVariantWorld
-	privacy *sidecartest.PrivacyCapture
+	privacy *userVariantPrivacy
+	closing *caseClose
 	laptop  *sidecar.Sidecar
 	writer  *sidecar.SidecarRecord
 	reader  *sidecar.RecordReader
@@ -64,7 +66,7 @@ type userTierPlanHarness struct {
 }
 
 // Sam's devices on network, and ur's install run at the laptop.
-func newUserTierPlanHarness(ctx context.Context, t testing.TB, network *userVariantWorld, privacy *sidecartest.PrivacyCapture, executable, git string) *userTierPlanHarness {
+func newUserTierPlanHarness(ctx context.Context, t testing.TB, closing *caseClose, network *userVariantWorld, privacy *userVariantPrivacy, executable, git string) *userTierPlanHarness {
 	t.Helper()
 	settings := network.Settings
 	settings.OpenApp = nil
@@ -115,7 +117,7 @@ func newUserTierPlanHarness(ctx context.Context, t testing.TB, network *userVari
 	harness.startAllowance = userTierPlanHarnessStart
 	harness.install(ctx, t)
 	return &userTierPlanHarness{
-		userVariantWorld: network, privacy: privacy, laptop: laptop, writer: writer, reader: record.Reader(), vaultId: vaultId,
+		userVariantWorld: network, privacy: privacy, closing: closing, laptop: laptop, writer: writer, reader: record.Reader(), vaultId: vaultId,
 		harness: harness, note: userTierPlanNoteBefore,
 	}
 }
@@ -132,9 +134,9 @@ func (self *userTierPlanHarness) checkTier(ctx context.Context, t testing.TB, wa
 func (self *userTierPlanHarness) session(ctx context.Context, t testing.TB, sessionId string, outage func(network *userTierPlanHarness)) {
 	t.Helper()
 	harness := self.harness
-	prompt := "Update the notes. " + self.privacy.CanaryText(sessionId+" prompt")
-	note := self.privacy.CanaryText(sessionId+" notes") + "\n"
-	recall := "The notes are written. " + self.privacy.CanaryText(sessionId+" recall")
+	prompt := "Update the notes. " + self.privacy.Canary(sessionId+" prompt")
+	note := self.privacy.Canary(sessionId+" notes") + "\n"
+	recall := "The notes are written. " + self.privacy.Canary(sessionId+" recall")
 	harness.hook(ctx, t, sessionId, "SessionStart", map[string]any{"source": "startup", "model": "recorded-model"})
 	harness.hook(ctx, t, sessionId, "UserPromptSubmit", map[string]any{"prompt": prompt})
 	runId := harness.run(ctx, t, sessionId).RunId
@@ -172,6 +174,8 @@ func (self *userTierPlanHarness) session(ctx context.Context, t testing.TB, sess
 	if index < 0 || entries[index].Kind() != sidecar.RecordKindNote || proto.Unmarshal(entries[index].Body, body) != nil || body.GetText() != recall {
 		t.Fatalf("Sam's phone does not show the model's note in the run: %d of %d entries", index, len(entries))
 	}
+	// the three above, as the phone opened them
+	self.closing.Screens().Showed(self.Network.Name+"'s phone", sessionId, strings.Join([]string{prompt, note, body.GetText()}, "\n"))
 	self.note = note
 }
 
@@ -189,7 +193,7 @@ func buyUserTierPlanPro(ctx context.Context, t testing.TB, network *userVariantW
 	}
 }
 
-func runUserTier22Harness(t testing.TB, executable, git string, run *userTierStorageQualification) {
+func runUserTier22Harness(t testing.TB, closing *caseClose, executable, git string, run *userTierStorageQualification) {
 	t.Helper()
 	privacy := newUserVariantPrivacy(t)
 	settings := DefaultUserVariantSettings(userVariantStore)
@@ -198,13 +202,13 @@ func runUserTier22Harness(t testing.TB, executable, git string, run *userTierSto
 	ctx, cancel := home.World.StepContext(t.Context(), 9*time.Minute)
 	defer cancel()
 	home.SignUp(ctx, t)
-	community := newUserTierPlanHarness(ctx, t, home, privacy.Capture, executable, git)
+	community := newUserTierPlanHarness(ctx, t, closing, home, privacy, executable, git)
 
 	// Sam's second network, on the same services
 	second := *home
 	second.Phone, second.Nas, second.mailbox = nil, nil, newUserStart1SignupMailbox(t)
 	second.SignUp(ctx, t)
-	pro := newUserTierPlanHarness(ctx, t, &second, privacy.Capture, executable, git)
+	pro := newUserTierPlanHarness(ctx, t, closing, &second, privacy, executable, git)
 	buyUserTierPlanPro(ctx, t, pro.userVariantWorld)
 	community.checkTier(ctx, t, model.NetworkTierFree)
 	pro.checkTier(ctx, t, model.NetworkTierPro)
@@ -237,9 +241,13 @@ func runUserTier22Harness(t testing.TB, executable, git string, run *userTierSto
 		if tip := network.HostedTip(ctx, t); tip != 0 {
 			t.Fatalf("api holds a log to %d of a network Sam's NAS keeps", tip)
 		}
+		closing.keepsItsOwnStore(network.Network, []sidecar.Id{
+			network.Nas.Binding.SidecarId, network.laptop.Identity().SidecarId, network.Phone.app.Core().Identity().SidecarId,
+		}, network.vaultId)
 	}
 	if held := append(home.Ingress.Calls("", "evs", ""), home.Ingress.Calls("", "gkm", "")...); len(held) != 0 {
 		t.Fatalf("the hosted store took %d requests of networks Sam's NAS keep", len(held))
 	}
 	privacy.Check(ctx, t)
+	closing.finish(ctx, t)
 }

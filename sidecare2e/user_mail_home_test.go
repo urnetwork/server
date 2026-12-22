@@ -11,16 +11,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // Sam's network as a MAIL case finds it: his laptop with his mail on, an address of his own, his written policy, and
-// the vault in which his devices ask each other for approvals.
+// the vault in which his devices ask each other for approvals. On Community the laptop is the device that holds his
+// network's store.
 type userMailHome struct {
 	world    *World
 	space    *sdk.NetworkSpace
@@ -30,6 +31,12 @@ type userMailHome struct {
 	address  string
 	domain   string
 	settings *WorldMailSettings
+	// The session a new app of Sam's signs in with, what it runs beside what the case names, and his admission of it.
+	root       string
+	components []string
+	admit      func(ctx context.Context, t testing.TB, phone *userSdkPhone)
+	// What the case's close asks of a network that keeps its own store. Nil for a hosted one.
+	kept func(ctx context.Context, t testing.TB, closing *caseClose)
 }
 
 // What Sam's laptop does in a case.
@@ -40,31 +47,27 @@ type userMailHomeSettings struct {
 	Sends bool
 	// How long an address it rotates keeps receiving, and the owner's 30 days where it is not set.
 	RotationKeep time.Duration
+	// What else the case sets of its mail before it opens. Nil leaves it.
+	Mail func(world *World, mail *WorldMailSettings)
 }
 
 // Opens Sam's laptop.
 func openUserMailHome(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, name string, settings *userMailHomeSettings) *userMailHome {
 	t.Helper()
-	self := &userMailHome{world: world, space: space, settings: DefaultWorldMailSettings()}
+	self := newUserMailHome(world, space, settings)
 	fixture := defaultWorldSmokeMailSettings()
 	network, err := world.AddNetwork(ctx, name, 1, func(_ string, deviceSettings *sidecar.SidecarSettings) {
-		if !settings.Sends {
-			return
+		if settings.Sends {
+			proveUserMail(deviceSettings)
 		}
-		prover := fixture.Prover
-		proverSettings := sidecartest.SmtpSendWorldProver(prover.DataProofByteCount)
-		proverSettings.Measure = &sidecar.SmtpProverMeasure{
-			DataProofBytes: prover.DataProofByteCount, DataBytesPerSecond: prover.DataBytesPerSecond,
-			MeasureTime: time.Now(), UnitTime: prover.UnitTime, HeadByteCount: prover.HeadByteCount,
-			HeaderRecordByteCount: prover.HeaderRecordByteCount, EnvelopeGroupCount: prover.EnvelopeGroupCount,
-		}
-		deviceSettings.Connect.SmtpProver = sidecartest.NewFakeSmtpProver(proverSettings)
-		deviceSettings.Connect.SmtpSender.OutboxPollInterval = time.Second
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	self.network, self.laptop = network, network.Owner()
+	self.network, self.laptop, self.root = network, network.Owner(), userMailRoot(network)
+	self.admit = func(ctx context.Context, t testing.TB, phone *userSdkPhone) {
+		userFindAdmitPhone(ctx, t, self.laptop, phone.app)
+	}
 	if err := worldAgeNetwork(ctx, network.NetworkId, fixture.SenderNetworkAge); err != nil {
 		t.Fatal(err)
 	}
@@ -79,11 +82,7 @@ func openUserMailHome(ctx context.Context, t testing.TB, world *World, space *sd
 		t.Fatal(err)
 	}
 	bindUserMailApprovalRecord(ctx, t, self.laptop, vaultId)
-	passes := []sidecar.SidecarActionKind{sidecar.SidecarActionAliasCreate}
-	if settings.Sends {
-		passes = append(passes, sidecar.SidecarActionMail)
-	}
-	if _, err := world.InstallDeviceGate(ctx, self.laptop, passes...); err != nil {
+	if _, err := world.InstallDeviceGate(ctx, self.laptop, settings.passes()...); err != nil {
 		t.Fatal(err)
 	}
 	if settings.Sends || 0 < settings.RotationKeep {
@@ -95,8 +94,55 @@ func openUserMailHome(ctx context.Context, t testing.TB, world *World, space *sd
 	if _, err := world.EnableMail(ctx, self.laptop, self.mail, self.settings); err != nil {
 		t.Fatal(err)
 	}
+	self.makeAddress(ctx, t, settings)
+	return self
+}
+
+// The home of a world before it has a device.
+func newUserMailHome(world *World, space *sdk.NetworkSpace, settings *userMailHomeSettings) *userMailHome {
+	self := &userMailHome{world: world, space: space, settings: DefaultWorldMailSettings()}
+	if settings.Mail != nil {
+		settings.Mail(world, self.settings)
+	}
+	return self
+}
+
+// The journey's last step, while its devices are still open.
+func (self *userMailHome) finish(ctx context.Context, t testing.TB, closing *caseClose) {
+	t.Helper()
+	if self.kept != nil {
+		self.kept(ctx, t, closing)
+	}
+	closing.finish(ctx, t)
+}
+
+// What the laptop's gate passes by itself, as Sam's standing yes there.
+func (self *userMailHomeSettings) passes() []sidecar.SidecarActionKind {
+	passes := []sidecar.SidecarActionKind{sidecar.SidecarActionAliasCreate}
+	if self.Sends {
+		passes = append(passes, sidecar.SidecarActionMail)
+	}
+	return passes
+}
+
+// Gives a device the stand-in prover, which proves at once.
+func proveUserMail(deviceSettings *sidecar.SidecarSettings) {
+	prover := defaultWorldSmokeMailSettings().Prover
+	proverSettings := sidecartest.SmtpSendWorldProver(prover.DataProofByteCount)
+	proverSettings.Measure = &sidecar.SmtpProverMeasure{
+		DataProofBytes: prover.DataProofByteCount, DataBytesPerSecond: prover.DataBytesPerSecond,
+		MeasureTime: time.Now(), UnitTime: prover.UnitTime, HeadByteCount: prover.HeadByteCount,
+		HeaderRecordByteCount: prover.HeaderRecordByteCount, EnvelopeGroupCount: prover.EnvelopeGroupCount,
+	}
+	deviceSettings.Connect.SmtpProver = sidecartest.NewFakeSmtpProver(proverSettings)
+	deviceSettings.Connect.SmtpSender.OutboxPollInterval = time.Second
+}
+
+// Sam's own address, made on the laptop once his mail is on, and the laptop ready for what the case has it do.
+func (self *userMailHome) makeAddress(ctx context.Context, t testing.TB, settings *userMailHomeSettings) {
+	t.Helper()
 	if settings.Sends {
-		if err := worldAgeMailEnable(ctx, network.NetworkId, fixture.SenderMailAge); err != nil {
+		if err := worldAgeMailEnable(ctx, self.network.NetworkId, defaultWorldSmokeMailSettings().SenderMailAge); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -107,27 +153,37 @@ func openUserMailHome(ctx context.Context, t testing.TB, world *World, space *sd
 	self.address = alias.Address
 	_, self.domain, _ = strings.Cut(alias.Address, "@")
 	if settings.Receives {
-		if _, err := world.AwaitMailReceiver(ctx, self.laptop, self.mail, self.settings); err != nil {
+		if _, err := self.world.AwaitMailReceiver(ctx, self.laptop, self.mail, self.settings); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if settings.Sends {
 		awaitBurnerSender(ctx, t, self.mail, self.settings)
 	}
-	return self
 }
 
 // Makes the laptop's mail with what the case sets of it. StartMail then runs the client made here.
 func (self *userMailHome) openMail(t testing.TB, settings *userMailHomeSettings) {
 	t.Helper()
-	mail, err := self.world.deviceMailSettings(self.laptop.Name, settings.Receives, self.settings)
+	mail, err := self.deviceMail(self.laptop.Name, settings)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := self.laptop.Sidecar().MailWith(mail); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The mail settings of the home's own device, called name.
+func (self *userMailHome) deviceMail(name string, settings *userMailHomeSettings) (*sidecar.MailSettings, error) {
+	mail, err := self.world.deviceMailSettings(name, settings.Receives, self.settings)
+	if err != nil {
+		return nil, err
 	}
 	if settings.Sends {
 		anchors, err := self.world.dnssec.Anchors()
 		if err != nil {
-			t.Fatal(err)
+			return nil, err
 		}
 		mail.Send.ResolverFactory = func() (*sidecar.MailSenderResolver, error) {
 			return &sidecar.MailSenderResolver{Doh: self.world.dnssec, Anchors: anchors, DialAuthority: self.world.dnssec.DialAuthority}, nil
@@ -137,9 +193,7 @@ func (self *userMailHome) openMail(t testing.TB, settings *userMailHomeSettings)
 		mail.Burner = sidecar.DefaultMailBurnerSettings()
 		mail.Burner.RotationKeep = settings.RotationKeep
 	}
-	if _, err := self.laptop.Sidecar().MailWith(mail); err != nil {
-		t.Fatal(err)
-	}
+	return mail, nil
 }
 
 // The MX a sender resolves for domain, whose receiver is the device that holds core.
@@ -176,24 +230,52 @@ func (self *userMailHome) deliver(ctx context.Context, t testing.TB, route *Worl
 func (self *userMailHome) openPhone(ctx context.Context, t testing.TB, components ...string) (*userSdkPhone, func()) {
 	t.Helper()
 	face := newUserHumanAuthenticator(t)
-	phone := openUserSdkPhoneWithApp(ctx, t, self.space, userMailRoot(self.network), func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+	phone := openUserSdkPhoneWithApp(ctx, t, self.space, self.root, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 		phone.presence = face
 		return openUserSdkApp(t, phone)
-	}, components...)
+	}, slices.Concat(components, self.components)...)
 	opened := false
 	defer func() {
 		if !opened {
 			phone.close(t)
 		}
 	}()
-	userFindAdmitPhone(ctx, t, self.laptop, phone.app)
+	self.admit(ctx, t, phone)
 	awaitUserMailShopSdkMail(t, ctx, phone.app.Core())
+	awaitUserMailKeys(ctx, t, phone.app.Core())
 	_, ungate := gateUserDecPhone(ctx, t, phone.app.Core())
 	(&userHumanWorld{phone: phone, owner: self.laptop, person: face}).registerPresence(ctx, t)
 	opened = true
 	return phone, func() {
 		ungate()
 		phone.close(t)
+	}
+}
+
+// Waits until a device just admitted holds the keys of its person's mail, which another of their devices sends it. Until
+// then its app answers that the mail is not there yet.
+func awaitUserMailKeys(ctx context.Context, t testing.TB, core *sidecar.Sidecar) {
+	t.Helper()
+	sidecarId := core.Identity().SidecarId
+	acl, err := core.ConfigFollower().VerifiedState().Acl()
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, repoId := range acl.RepoIds() {
+		kind := acl.Repo(repoId).GetKind()
+		if kind != protocol.RepoKind_REPO_KIND_MAILCFG && kind != protocol.RepoKind_REPO_KIND_MAILBOX {
+			continue
+		}
+		count++
+		userRecoveryWait(ctx, t, "the new device's key to a repo of "+kind.String(), func() (bool, error) {
+			// a ref's name is sealed, so deriving it takes the repo's key
+			_, err := core.EvsClient().Repo(repoId).RefIdOf(ctx, sidecar.RecordStreamRefName(sidecarId))
+			return err == nil, err
+		})
+	}
+	if count < 2 {
+		t.Fatalf("the new device's configuration names %d mail repos", count)
 	}
 }
 
@@ -394,11 +476,11 @@ func approveUserMailBook(ctx context.Context, t testing.TB, sam *casePerson, dev
 	t.Helper()
 	held := userMailBook(t, act)
 	if held.Ok || held.ApprovalId == "" || held.Address != "" {
-		t.Fatalf("the %s's act did not wait for the person: %+v", device, held)
+		t.Fatalf("the act on %s did not wait for the person: %+v", device, held)
 	}
 	sam.approve(ctx, t, device, app, &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: "alias_create", Reads: []string{reads}})
 	var done *userMailBookAnswer
-	userRecoveryWait(ctx, t, "the approved act on the "+device, func() (bool, error) {
+	userRecoveryWait(ctx, t, "the approved act on "+device, func() (bool, error) {
 		done = userMailBook(t, act)
 		if !done.Ok && done.ApprovalId != held.ApprovalId {
 			t.Fatalf("the approved act answered %+v", done)
@@ -539,11 +621,6 @@ func (self *userMailCut) point(t testing.TB) {
 
 // How long the owner's decision keeps a rotated address.
 const userMailRotationKeep = 30 * 24 * time.Hour
-
-// The id of a client as its wake token is kept.
-func userMailClientId(app *sdk.Sidecar) connect.Id {
-	return connect.Id(app.Core().Identity().ClientId)
-}
 
 // What the close leaves out in the MAIL cases whose steps already read it.
 func leaveOutUserMailReads(closing *caseClose) {

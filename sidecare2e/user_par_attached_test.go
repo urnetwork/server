@@ -383,9 +383,8 @@ func withUserPar12Harnesses(t *testing.T, name string, extension *directComputeE
 	requireUserSdkFixture(t)
 	disclosures := readSafetySettingsDisclosureFixture(t)
 	executable := buildUserGatewayUr(t)
-	// no commit of any ledger: a recording proves nothing about the live path;
-	// and two of these harnesses offer only in a release after version 1
-	sidecar.OpenAttachedLaterReleaseForTest(t, userPar12Commit, userPar12Hooks(harnesses)...)
+	// no commit of any ledger: a recording proves nothing about the live path
+	sidecar.OpenAttachedReleaseForTest(t, userPar12Commit, userPar12Hooks(harnesses)...)
 	runExtendedSafetyDisclosureWorld(t, extension, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
 		network, vaultId := addSafetyDisclosurePair(ctx, t, world, name)
 		run(ctx, t, openUserPar12Desk(ctx, t, world, network, vaultId, disclosures, executable, harnesses))

@@ -49,7 +49,7 @@ func TestE2eUserPar1Disclosure(t *testing.T) {
 	const model = "asking"
 	// the recorded session answers over its hooks, as a live run that passed at a commit would
 	sidecar.OpenAttachedReleaseForTest(t, strings.Repeat("5e", 20), sidecar.AttachedReleasePathForTest{Binary: "claude", Version: "2.1.334", Path: "hook"})
-	args := &userParDeskArgs{Who: "cleo", Calendar: true, Device: userParRelease(t, userParHarnessNotice),
+	args := &userParDeskArgs{Who: "cleo", Roomy: true, Calendar: true, Device: userParRelease(t, userParHarnessNotice),
 		// Cleo's agents and her sessions make their repos in one minute here, over her plan's rate
 		World: func(settings *WorldSettings) {
 			settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 600

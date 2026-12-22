@@ -461,6 +461,10 @@ func TestE2eUserLife7EachNotice(t *testing.T) {
 			t.Fatal("Sam's laptop has no mailbox")
 		}
 		benMember, ben := joinUserTeam6Member(ctx, t, world, team, "ben")
+		// Sam's own vault, where a yes to support's notice is kept
+		if _, err := createWorldMemberVault(ctx, team.WorldNetwork); err != nil {
+			t.Fatalf("make Sam's vault: %v", err)
+		}
 
 		openPhone := func(name string, platform string) *life7Phone {
 			t.Helper()

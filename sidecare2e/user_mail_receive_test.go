@@ -32,6 +32,10 @@ import (
 // receiver with an advertised key starts later, and another device reads the
 // accepted message from the original mailbox after both receiver and EVS stop.
 func TestE2eUserMail1(t *testing.T) {
+	if os.Getenv("SIDECAR_E2E_VARIANT") == "store" {
+		runUserMail1Store(t)
+		return
+	}
 	qualification := userMail1QualificationFor(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()

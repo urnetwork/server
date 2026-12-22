@@ -1,4 +1,4 @@
-//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
 // LIFE-6's new format (DESIGN-COMPUTE §16.6): Dana's network turns one on while her laptop still runs last week's `ur`
 // and her tablet last week's app. The laptop's `ur` is a real build from before the format; the services and the tablet

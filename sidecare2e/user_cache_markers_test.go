@@ -210,14 +210,15 @@ func TestE2eUserCache10(t *testing.T) {
 			t.Fatalf("the seller answered %d calls and %d are of the runs", len(made), total)
 		}
 		world.checkCharges(ctx, map[*userCacheFormsDevice][]*computetest.FakeInferenceCall{dana: made})
-		kept := uint64(0)
+		kept, uncharged := uint64(0), int64(0)
 		for _, call := range made {
-			if call.DeclaredModel == responses.id {
+			model := script.models[call.DeclaredModel]
+			if missing := model.priceNanoUsd(model.units(call.Usage)) - model.charge(call.Usage).amountNanoUsd; missing != 0 {
 				kept += call.Usage.CacheLongWriteTokens
+				uncharged += missing
 			}
 		}
-		short, long := responses.writeNanoUsd()
-		t.Logf("%s wrote %d tokens for 12 hours, for which the seller bills %d nano-USD more than Dana was charged", responses.id, kept, int64(kept)*(long-short)/1_000_000)
+		t.Logf("%d tokens were written for 12 hours on Responses, for which the seller bills %d nano-USD more than Dana was charged", kept, uncharged)
 		// each run's turns and its summary; a review is in its verdict, and a classifier is no run's
 		dana.requireRecord(t, ctx, len(models)*(userCache10Turns+1))
 		closing.Screens().Says(userTeeLaptop, userTeeView, userCache10Summary, fmt.Sprintf("The total after turn %d is %d.", userCache10Turns, userCache10Turns))
