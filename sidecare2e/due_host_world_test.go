@@ -35,6 +35,9 @@ import (
 // How often the shared Harness clock catches up with real time.
 const dueClockTick = 20 * time.Millisecond
 
+// How long a device holds a run it opened, longer than any test's day.
+const dueClaimTerm = 48 * time.Hour
+
 // The devices one test opens, in order. The first bootstraps the network.
 type dueHostWorldSettings struct {
 	Name    string
@@ -127,6 +130,10 @@ func runDueHostWorld(t *testing.T, settings *dueHostWorldSettings, run func(test
 				sidecarSettings.Harness = sidecar.DefaultHarnessSettings()
 			}
 			sidecarSettings.Harness.SetClockForTest(self.clock)
+			// A device that is awake renews its claim on a run every half
+			// minute. A jump of its clock leaves no time for that.
+			sidecarSettings.Harness.SessionClaimDuration, sidecarSettings.Harness.SessionClaimMaxDuration = dueClaimTerm, dueClaimTerm
+			sidecarSettings.Harness.SessionClaimRenewAfter = dueClaimTerm / 2
 			hosts[names[name]].install(sidecarSettings)
 			if settings.Configure != nil {
 				settings.Configure(names[name], sidecarSettings)
