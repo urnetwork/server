@@ -108,8 +108,7 @@ type WorldDnsHostsSettings struct {
 	// order at Pebble gives Pebble's roots.
 	CheckRoots *x509.CertPool
 	// The routers' IPv6 address beside the lb's IPv4, as the check reads the platform's own addresses: a strict-mode MX
-	// host's records name both, and none are known while either is. The zero value has no IPv6, unless
-	// WorldSettings.LbIpv6Router gives the world's routers one.
+	// host's records name both, and none are known while either is. The zero value has no IPv6.
 	RouterIpv6 netip.Addr
 	// the most steps of one pass
 	CheckStepMaxCount int
@@ -177,10 +176,8 @@ func (self *World) StartDnsHosts(settings *WorldDnsHostsSettings) (*WorldDnsHost
 	if self.dnssec.attached.internet.Load() != nil {
 		return nil, errors.New("the world's DNS hosts are started twice")
 	}
-	if !self.settings.LbIpv6Router {
-		self.t.Logf("the world's routers have no IPv6 address, so the mail records check reads each mx host's AAAA as missing: " +
-			"WorldSettings.LbIpv6Router gives them one")
-	} else if !settings.RouterIpv6.IsValid() {
+	if self.settings.LbIpv6Router && !settings.RouterIpv6.IsValid() {
+		// the check reads the routers the edges answer from
 		copied := *settings
 		copied.RouterIpv6 = self.settings.LbIpv6Address
 		settings = &copied
