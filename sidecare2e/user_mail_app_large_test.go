@@ -1,0 +1,385 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+
+// MAIL-7's Also case of a large mailbox, and the mail app on another machine of Dana's own network
+// (user_mail_app_variant_test.go).
+
+package sidecare2e
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/tls"
+	"fmt"
+	"net/netip"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+)
+
+// Dana's mail of the last twenty-five months, 2,000 messages each, beside the one her phone sends itself first.
+const (
+	userMail7LargeMonthCount        = 25
+	userMail7LargeMonthMessageCount = 2000
+	userMail7LargeCount             = userMail7LargeMonthCount*userMail7LargeMonthMessageCount + 1
+	userMail7LargeSubjectPrefix     = "Log entry "
+)
+
+// The numbered old message, oldest first from 1.
+func userMail7LargeSubject(number int) string {
+	return fmt.Sprintf(userMail7LargeSubjectPrefix+"%05d", number)
+}
+
+func userMail7LargeBody(number int) string {
+	return fmt.Sprintf("Entry %05d of the reading log.\r\nPages read: %d.", number, number*7%311)
+}
+
+// Puts the old months in Dana's mailbox as ingest leaves mail, each month's messages first and its list after them, so
+// no list names a message that is not there. extra is said by message 1 beside its own body.
+func (self *userMail7Home) fillMailbox(ctx context.Context, t testing.TB, repoId sidecar.Id, extra string) {
+	t.Helper()
+	repo := self.Phone.app.Core().EvsClient().Repo(repoId)
+	now := time.Now().UTC()
+	thisMonth := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+	fill := func(monthIndex int) error {
+		start := thisMonth.AddDate(0, monthIndex-userMail7LargeMonthCount, 0)
+		month := sidecar.MailYearMonthOf(uint64(start.UnixMilli()))
+		segment := &protocol.MailIndexSegment{}
+		writes := []*sidecar.EvsPathWrite{}
+		for index := range userMail7LargeMonthMessageCount {
+			number := monthIndex*userMail7LargeMonthMessageCount + index + 1
+			at := start.Add(time.Duration(index) * 20 * time.Minute)
+			subject, body := userMail7LargeSubject(number), userMail7LargeBody(number)
+			if number == 1 {
+				body += "\r\n" + extra
+			}
+			messageId := fmt.Sprintf("log-%05d@laptop.example", number)
+			message := worldMailMessageBytesAt(self.Address, self.Address, subject, messageId, body, at)
+			id := sidecar.NewId()
+			segment.Entries = append(segment.Entries, &protocol.IndexEntry{
+				Id: id.Bytes(), Address: self.Address, Time: uint64(at.UnixMilli()), From: self.Address, Subject: subject,
+				Snippet: "Entry of the reading log.", MessageId: messageId, ThreadKey: id.Bytes(), Size: uint64(len(message)),
+			})
+			writes = append(writes, &sidecar.EvsPathWrite{Path: sidecar.MailMessagePath(month, id), Content: bytes.NewReader(message)})
+		}
+		list, err := proto.Marshal(segment)
+		if err != nil {
+			return err
+		}
+		for push := range slices.Chunk(writes, 250) {
+			if _, err := repo.WritePaths(ctx, &sidecar.EvsWritePathsArgs{Writes: push}); err != nil {
+				return fmt.Errorf("month %s: %w", month, err)
+			}
+		}
+		if _, err := repo.WritePaths(ctx, &sidecar.EvsWritePathsArgs{Writes: []*sidecar.EvsPathWrite{
+			{Path: sidecar.MailIndexPath(month, 0), Content: bytes.NewReader(list)},
+		}}); err != nil {
+			return fmt.Errorf("the list of month %s: %w", month, err)
+		}
+		return nil
+	}
+	months := make(chan int, userMail7LargeMonthCount)
+	for monthIndex := range userMail7LargeMonthCount {
+		months <- monthIndex
+	}
+	close(months)
+	problems := make(chan error, userMail7LargeMonthCount)
+	var filling sync.WaitGroup
+	for range 5 {
+		filling.Go(func() {
+			for monthIndex := range months {
+				problems <- fill(monthIndex)
+			}
+		})
+	}
+	filling.Wait()
+	close(problems)
+	for err := range problems {
+		if err != nil {
+			t.Fatalf("fill Dana's mailbox: %v", err)
+		}
+	}
+}
+
+// What one download got: each message's text by its UID.
+type userMail7Download struct {
+	stateLock sync.Mutex
+	texts     map[int]string
+	repeats   int
+}
+
+func (self *userMail7Download) add(uid int, text string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if _, got := self.texts[uid]; got {
+		self.repeats += 1
+	}
+	self.texts[uid] = text
+}
+
+// Downloads UIDs first to last whole on app, as Thunderbird does to keep mail offline, and adds each message to got.
+func (self *userMail7App) download(first int, last int, got *userMail7Download) error {
+	lines, status, err := self.try(fmt.Sprintf(`UID fetch %d:%d (UID RFC822.SIZE FLAGS BODY.PEEK[])`, first, last))
+	if err != nil || !strings.HasPrefix(status, "OK") {
+		return fmt.Errorf("messages %d to %d were answered %q: %w", first, last, status, err)
+	}
+	for _, line := range lines {
+		fetched := userMail7Fetched.FindStringSubmatch(line)
+		if fetched == nil {
+			continue
+		}
+		uid := userMail7Uid.FindStringSubmatch(fetched[1])
+		if uid == nil {
+			return fmt.Errorf("a message has no UID: %.200q", line)
+		}
+		number, err := strconv.Atoi(uid[1])
+		if err != nil {
+			return err
+		}
+		got.add(number, fetched[1])
+	}
+	return nil
+}
+
+// MAIL-7's Also case: the client downloads a 50,000-message mailbox. Thunderbird keeps it offline over five
+// connections, one of which breaks on the way, while Apple Mail and the phone go on using the same inbox.
+func runUserMail7LargeMailbox(t *testing.T) {
+	t.Helper()
+	run := newUserVariantRun(t, "MAIL-7", userVariantHosted, userVariantStore)
+	closing := newCaseClose(t, "MAIL-7", nil)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		privacy := newUserVariantPrivacy(t)
+		home := openUserMail7Home(t, run, closing, privacy)
+		ctx, cancel := home.World.StepContext(t.Context(), 8*time.Minute)
+		defer cancel()
+		const newest, news = "First of the new year", "While it downloads"
+		home.send(ctx, t, newest, "The newest message there is.")
+		messages, err := home.onPhone("INBOX")
+		if err != nil || len(messages) != 1 {
+			t.Fatalf("the phone's inbox holds %d messages: %v", len(messages), err)
+		}
+		extra := privacy.Canary("message Dana's mail app reads")
+		start := time.Now()
+		home.fillMailbox(ctx, t, messages[0].RepoId, extra)
+		t.Logf("the mailbox took %s to fill", time.Since(start).Round(time.Second))
+		home.makeCredential(ctx, t)
+
+		// the folder opens whole, each message with the UID of its age
+		start = time.Now()
+		bird := home.open(ctx, t, "Thunderbird", userMail7ThunderbirdTag)
+		opened := strings.Join(bird.do(`select "INBOX"`), "")
+		if !strings.Contains(opened, fmt.Sprintf("* %d EXISTS\r\n", userMail7LargeCount)) {
+			t.Fatalf("the inbox opens as %q", opened)
+		}
+		if took := time.Since(start); sidecar.DefaultMailImapServerSettings().CommandTimeout < took {
+			t.Errorf("the inbox took %s to open", took)
+		}
+		t.Logf("the inbox opened in %s", time.Since(start).Round(time.Millisecond))
+		listed := 0
+		for _, line := range bird.do(`UID fetch 1:* (FLAGS)`) {
+			if userMail7Fetched.MatchString(line) {
+				listed += 1
+			}
+		}
+		if listed != userMail7LargeCount {
+			t.Errorf("the inbox lists the flags of %d messages, not %d", listed, userMail7LargeCount)
+		}
+
+		// five connections take the messages a range at a time, as fast as each is answered
+		const rangeCount = 250
+		got := &userMail7Download{texts: map[int]string{}}
+		ranges := make(chan int, userMail7LargeCount/rangeCount+1)
+		for first := 1; first <= userMail7LargeCount; first += rangeCount {
+			ranges <- first
+		}
+		close(ranges)
+		apps := []*userMail7App{bird}
+		for range 4 {
+			app := home.open(ctx, t, "Thunderbird", userMail7ThunderbirdTag)
+			app.do(`select "INBOX"`)
+			apps = append(apps, app)
+		}
+		start = time.Now()
+		problems := make(chan error, len(apps))
+		var downloading sync.WaitGroup
+		for _, app := range apps {
+			downloading.Go(func() {
+				for first := range ranges {
+					if err := app.download(first, min(first+rangeCount-1, userMail7LargeCount), got); err != nil {
+						problems <- err
+						return
+					}
+				}
+			})
+		}
+
+		// a sixth connection breaks with half a range on its way, and the app asks for that range again on a new one
+		broken := home.open(ctx, t, "Thunderbird", userMail7ThunderbirdTag)
+		broken.do(`select "INBOX"`)
+		if _, err := broken.write(fmt.Sprintf(`UID fetch 1:%d (UID BODY.PEEK[])`, rangeCount)); err != nil {
+			t.Fatal(err)
+		}
+		for range 3 {
+			if line, err := broken.read(); err != nil || !userMail7Fetched.MatchString(line) {
+				t.Errorf("the range starts with %.200q: %v", line, err)
+			}
+		}
+		broken.conn.Close()
+		again := &userMail7Download{texts: map[int]string{}}
+		next := home.open(ctx, t, "Thunderbird", userMail7ThunderbirdTag)
+		next.do(`select "INBOX"`)
+		if err := next.download(1, rangeCount, again); err != nil || len(again.texts) != rangeCount || again.repeats != 0 {
+			t.Errorf("the range after the break brought %d messages: %v", len(again.texts), err)
+		}
+
+		// meanwhile Dana reads and writes as ever
+		apple := home.open(ctx, t, "Apple Mail", userMail7AppleTag)
+		apple.choose("INBOX")
+		asked := time.Now()
+		apple.do(fmt.Sprintf(`UID STORE %d +FLAGS.SILENT (\Seen)`, userMail7LargeCount))
+		home.send(ctx, t, news, "Still here.")
+		userRecoveryWait(ctx, t, "the phone and Apple Mail during the download", func() (bool, error) {
+			newestOnPhone, err := home.onPhone("INBOX")
+			if err != nil || len(newestOnPhone) < 2 {
+				return false, err
+			}
+			if newestOnPhone[0].Subject != news || newestOnPhone[0].Seen || newestOnPhone[1].Subject != newest || !newestOnPhone[1].Seen {
+				return false, fmt.Errorf("the phone's newest are %q and %q", newestOnPhone[0].Subject, newestOnPhone[1].Subject)
+			}
+			heard := strings.Join(apple.do("NOOP"), "") + strings.Join(apple.do(fmt.Sprintf(`UID FETCH %d (UID)`, userMail7LargeCount+1)), "")
+			return strings.Contains(heard, fmt.Sprintf("UID %d", userMail7LargeCount+1)), fmt.Errorf("Apple Mail heard %.200q", heard)
+		})
+		t.Logf("a change and a new message showed %s into the download", time.Since(asked).Round(time.Millisecond))
+
+		downloading.Wait()
+		close(problems)
+		for err := range problems {
+			t.Error(err)
+		}
+		t.Logf("%d messages came down in %s", len(got.texts), time.Since(start).Round(time.Second))
+		if len(got.texts) != userMail7LargeCount || got.repeats != 0 {
+			t.Errorf("the download brought %d messages, not %d, and %d twice", len(got.texts), userMail7LargeCount, got.repeats)
+		}
+		wrong := 0
+		for number := 1; number < userMail7LargeCount; number += 1 {
+			text := got.texts[number]
+			if strings.Contains(text, "Subject: "+userMail7LargeSubject(number)+"\r\n") && strings.Contains(text, "\r\n\r\n"+userMail7LargeBody(number)+"\r\n") {
+				continue
+			}
+			if wrong += 1; wrong <= 3 {
+				t.Errorf("message %d reads %.400q", number, text)
+			}
+		}
+		if wrong != 0 {
+			t.Errorf("%d messages came down wrong", wrong)
+		}
+		if !strings.Contains(got.texts[userMail7LargeCount], "Subject: "+newest+"\r\n") {
+			t.Errorf("the newest message reads %.400q", got.texts[userMail7LargeCount])
+		}
+		closing.Screens().Showed("Thunderbird", "message", got.texts[1])
+		closing.Screens().Says("Thunderbird", "message", extra)
+		closing.Screens().Reads("phone", "inbox", func(ctx context.Context) (string, error) {
+			messages, err := home.onPhone("INBOX")
+			if err != nil || len(messages) < 2 {
+				return "", fmt.Errorf("the phone's inbox holds %d messages: %w", len(messages), err)
+			}
+			return messages[0].Subject + "\n" + messages[1].Subject, nil
+		})
+		closing.Screens().Says("phone", "inbox", news, newest)
+		home.landed(map[string][]string{"INBOX": {userMail7Row(newest, true, false), news}, "Sent": {newest, news}})
+		if run.Chaos {
+			run.AddFaults(loseUserMail7Store(ctx, t, home, apple))
+		}
+		finishUserMail7(ctx, t, run, home)
+	})
+}
+
+// The address beyond loopback that a worker gives its machine for a case with a second machine beside it. The test
+// containers have none today: their network is loopback alone, and all of 127.0.0.0/8 and ::1 counts as this machine.
+const userMail7LanAddressEnv = "UR_E2E_LAN_ADDRESS"
+
+// MAIL-7's client on the LAN: Dana's laptop also listens on her home network's address, where her other machine's mail
+// app is served TLS alone, on the laptop's own certificate.
+func runUserMail7Lan(t *testing.T) {
+	t.Helper()
+	lan, err := netip.ParseAddr(os.Getenv(userMail7LanAddressEnv))
+	if err != nil || lan.IsLoopback() {
+		t.Skipf("not run: the worker has no address beyond loopback. Its entry has to give lo one (`ip addr add 192.0.2.7/32 dev lo`) and name it in %s", userMail7LanAddressEnv)
+	}
+	run := newUserVariantRun(t, "MAIL-7", userVariantHosted, userVariantStore)
+	closing := newCaseClose(t, "MAIL-7", nil)
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		privacy := newUserVariantPrivacy(t)
+		home := openUserMail7Home(t, run, closing, privacy)
+		ctx, cancel := home.World.StepContext(t.Context(), 5*time.Minute)
+		defer cancel()
+		const subject = "Spare room"
+		body := privacy.Canary("message Dana's mail app reads")
+		home.send(ctx, t, subject, body)
+		home.Laptop.Stop()
+		home.Laptop.listenOn(ctx, t, "127.0.0.1", lan.String())
+		home.Laptop.AwaitStorage(ctx, t, home.mode())
+		home.Exposure = "LAN-exposed"
+		home.makeCredential(ctx, t)
+		port := netip.MustParseAddrPort(home.Imap).Port()
+		address := netip.AddrPortFrom(lan, port).String()
+
+		// spoken to in plaintext, it says nothing of mail
+		plain := dialMailApp(t, ctx, address)
+		if _, err := plain.Write([]byte("1 CAPABILITY\r\n")); err != nil {
+			t.Fatal(err)
+		}
+		plain.SetReadDeadline(time.Now().Add(userMail7AnswerLimit))
+		answer := make([]byte, 1024)
+		if count, err := plain.Read(answer); err == nil && bytes.Contains(answer[:count], []byte("OK")) {
+			t.Errorf("IMAP beyond loopback answers in plaintext: %q", answer[:count])
+		}
+		plain.Close()
+
+		// the certificate is the laptop's own for this address, which the app asks its person about once
+		conn := tls.Client(dialMailApp(t, ctx, address), &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12})
+		if err := conn.HandshakeContext(ctx); err != nil {
+			t.Fatalf("TLS on the home network: %v", err)
+		}
+		if err := conn.ConnectionState().PeerCertificates[0].VerifyHostname(lan.String()); err != nil {
+			t.Errorf("the laptop's certificate is not for its address: %v", err)
+		}
+		app := &userMail7App{t: t, name: "Thunderbird", conn: conn, reader: bufio.NewReader(conn), tag: userMail7ThunderbirdTag}
+		if greeting, err := app.read(); err != nil || !strings.HasPrefix(greeting, "* OK ") {
+			t.Fatalf("greeted %q: %v", greeting, err)
+		}
+		if status, err := app.signIn(home.Password); err != nil || !strings.HasPrefix(status, "OK") {
+			t.Fatalf("sign in from the home network: %q %v", status, err)
+		}
+		app.choose("INBOX")
+		read := strings.Join(app.do(`UID fetch 1:* (UID BODY.PEEK[])`), "")
+		closing.Screens().Showed("Thunderbird", "message", read)
+		closing.Screens().Says("Thunderbird", "message", body, subject)
+		home.landed(map[string][]string{"INBOX": {subject}, "Sent": {subject}})
+		if run.Chaos {
+			run.AddFaults(loseUserMail7Store(ctx, t, home, app))
+		}
+		finishUserMail7(ctx, t, run, home)
+	})
+}
+
+// Starts the device's daemon again on its profile, listening on addresses, and opens its keychain as Start does.
+func (self *userVariantNative) listenOn(ctx context.Context, t testing.TB, addresses ...string) {
+	t.Helper()
+	profile := *self.profile
+	profile.listen = addresses
+	self.s5NativeUr = startUserStartSelectionDaemon(context.WithoutCancel(ctx), t, &profile)
+	if err := self.waitReady(ctx); err != nil {
+		t.Fatalf("the %s's daemon did not start: %v", self.Name, err)
+	}
+	runUserStartSelectionTerminal(ctx, t, self.s5NativeUr, self.dir, "unlock", "pass: ", self.world.Settings.Pass)
+}

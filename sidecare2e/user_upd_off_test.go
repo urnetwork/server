@@ -191,7 +191,8 @@ func TestE2eUserUpd9(t *testing.T) {
 			tb.Errorf("her check read latest.json %d times, and sam's daemon %d times", len(own), len(others))
 		}
 
-		// also: the file gone and hers on again, a check of hers comes within the day
+		// also: the file gone and hers on again, a check of hers comes within the day. The computer was left alone for days, so
+		// its keychain is locked, and ur knows her for the person still
 		if err := os.Remove(on.Host(upd9Administrators)); err != nil {
 			tb.Fatal(err)
 		}
@@ -208,10 +209,11 @@ func TestE2eUserUpd9(t *testing.T) {
 		if err := kit.Site.CheckAnonymous(installed, "dana", "sam", "debian", on.Binding.SidecarId.String(), on.Binding.ClientId.String()); err != nil {
 			tb.Error(err)
 		}
-		// her clock right again, the computer is still hers
+		// her clock right again, the computer is still hers once she opens its keychain
 		if err := on.SetClockOffset(0); err != nil {
 			tb.Fatal(err)
 		}
+		updUnlock(ctx, tb, on)
 		on.AwaitListed(ctx, tb, true)
 		on.RequireLive(tb)
 		if err := on.CheckRoot(on.RootSteps()...); err != nil {

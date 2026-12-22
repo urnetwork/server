@@ -46,8 +46,14 @@ const (
 func TestE2eUserPay7Search(t *testing.T) {
 	requireLoopbackOnly(t, "the PAY-7 search payer")
 	qualification := readTierQualification(t, "PAY-7", "default", 1)
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	closing := newTierClose(t, "PAY-7", false)
+	runPayClosedCompute(t, closing, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
+		// the broker counts it at each read of the signer while a stop stands, so how often is the clock's
+		if err := closing.Surprises().Expect("the operator stops payments, and later the strange transfer does", sidecartest.CaseSurpriseAlarm,
+			`\{kind=`+computeservice.ComputeAlarmChainStopped+`\} rose by [0-9]+$`, 1, 1); err != nil {
+			t.Fatal(err)
+		}
 		payer := newUserPay7Payer(ctx, world)
 		caller := world.addCallers(ctx, "dana-search-stop", 1)[0]
 		client := world.client(caller.device)

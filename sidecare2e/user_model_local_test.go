@@ -31,7 +31,8 @@ import (
 
 // Downloads a recommended local model, interrupts it twice, and runs the
 // downloaded model through the SDK Harness with no remote request or charge, in
-// grace, in suspension and past every budget. A run starts only under a vault
+// grace and in suspension, on an agent whose budgets fit no remote call.
+// TestE2eUserModel1PastBudgets passes them. A run starts only under a vault
 // claim (QD-1759, QD-2094), so the member's vault exists before the chat.
 // TestE2eUserModel1ExistingVaultOffline has the chat that goes on offline.
 func TestE2eUserModel1(t *testing.T) {
@@ -343,6 +344,15 @@ func userModelRecommendation(t testing.TB, phone *sdk.Sidecar, state sidecar.Inf
 	list := &sidecar.InferModelsListing{}
 	if err != nil || json.Unmarshal([]byte(raw), list) != nil || list.Recommended != userLocalModel {
 		t.Fatalf("the app's catalog did not recommend its bundled model: %v", err)
+	}
+	// Where Sam picks it, the row says that a chat stays on the device and costs nothing.
+	raw, err = models.Picker(string(sidecar.PickerChat), true)
+	picker := &sidecar.InferPicker{}
+	if err != nil || json.Unmarshal([]byte(raw), picker) != nil {
+		t.Fatalf("the app's model picker: %v, %s", err, raw)
+	}
+	if row := picker.Entry(userLocalModel); row == nil || !row.Local || !row.Free || row.Privacy != "on this device" || row.Price != "Local · free" || row.Acknowledge {
+		t.Fatalf("the picker's row for the bundled model at %s: %s", state, raw)
 	}
 }
 

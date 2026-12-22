@@ -34,6 +34,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -62,7 +63,7 @@ const (
 	enclaveWorldShape       = "cpu-2"
 	enclaveWorldImage       = "room-fixture-1"
 	enclaveWorldHotel       = "hotel-fixture"
-	enclaveWorldChip        = "chip-fixture"
+	enclaveWorldChip        = "00f1c7e000000001"
 	enclaveWorldApiHost     = "cathedral.example"
 	enclaveWorldApiKey      = "synthetic-cathedral-key"
 	enclaveWorldDisclosure  = "enclave:cathedral"
@@ -148,8 +149,10 @@ type computeEnclaveWorld struct {
 	authority *enclaveWorldAuthority
 	policy    *computetest.FakeComputePolicy
 	signed    *computetest.FakeSignedPolicy
-	tickets   sidecar.ComputePolicySource
+	tickets   *computetest.FakeTicketHost
 	image     sidecar.EnclaveRoomImage
+	// The newest signed policy as the broker's verifier read it, nil in a world whose broker is another world's.
+	verified atomic.Pointer[sidecar.ComputePolicy]
 	// What a case's rooms and sponsors do otherwise. Nil changes nothing.
 	extension *enclaveWorldExtension
 
@@ -230,28 +233,67 @@ func (self *computeEnclaveWorld) hourNanoUsd() int64 {
 	return self.cathedral.Templates[0].HourNanoUsd / 10 * 12
 }
 
-// Signs a policy with Cathedral's as-offered disclosure in effect and seats its tickets.
+// Signs a policy with Cathedral's as-offered disclosure and this world's room pins in effect and seats its tickets.
 func (self *computeEnclaveWorld) signPolicy() {
 	self.t.Helper()
 	release, err := computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Clock: sidecar.RealClock{}, Seed: self.t.Name()})
 	if err != nil {
 		self.t.Fatal(err)
 	}
-	policy := release.NewPolicy(1)
+	self.policy, self.tickets = release, release.NewTicketHost()
+	self.publishPolicy(nil)
+}
+
+// Signs and publishes the next policy version, with Cathedral's as-offered disclosure and this world's room pins;
+// adjust edits it first. The broker holds it at once, a device at its next fetch.
+func (self *computeEnclaveWorld) publishPolicy(adjust func(*sidecar.ComputePolicy)) {
+	self.t.Helper()
+	version := uint64(1)
+	if self.signed != nil {
+		version = self.signed.Version + 1
+	}
+	policy := self.policy.NewPolicy(version)
 	policy.Disclosures = slices.DeleteFunc(policy.Disclosures, func(line *sidecar.ComputePolicyDisclosure) bool { return line.Id == enclaveWorldDisclosure })
-	policy.Disclosures = append(policy.Disclosures, release.Disclosure(enclaveWorldDisclosure, 2, time.Now()))
-	signed, err := release.Sign(policy, computetest.FakePolicySignerPolicy)
+	policy.Disclosures = append(policy.Disclosures, self.policy.Disclosure(enclaveWorldDisclosure, 2, time.Now()))
+	self.pinRooms(policy)
+	if adjust != nil {
+		adjust(policy)
+	}
+	signed, err := self.policy.Sign(policy, computetest.FakePolicySignerPolicy)
 	if err != nil {
 		self.t.Fatal(err)
 	}
-	batch, err := release.NewBatch(&computetest.FakeTicketBatchArgs{PolicyVersion: signed.Version, Revocation: true})
+	verifier, err := self.policy.Verifier(false)
 	if err != nil {
 		self.t.Fatal(err)
 	}
-	tickets := release.NewTicketHost()
-	tickets.Publish(signed)
-	tickets.Sit(batch)
-	self.policy, self.signed, self.tickets = release, signed, tickets
+	verified, err := verifier.Verify(signed.Document, signed.Signature, time.Now())
+	if err != nil {
+		self.t.Fatalf("the broker's copy of the signed policy: %v", err)
+	}
+	batch, err := self.policy.NewBatch(&computetest.FakeTicketBatchArgs{PolicyVersion: signed.Version, Revocation: true})
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	self.tickets.Publish(signed)
+	self.tickets.Sit(batch)
+	self.signed = signed
+	self.verified.Store(verified)
+}
+
+// Pins the machine and image this world's rooms run on in the policy's enclaves line, as its authors do (QD-1698).
+func (self *computeEnclaveWorld) pinRooms(policy *sidecar.ComputePolicy) {
+	self.t.Helper()
+	pins := &sidecar.EnclaveCathedralPins{DedicatedHost: enclaveWorldHotel, AmdChipId: enclaveWorldChip}
+	for version, image := range self.cathedral.RoomImages {
+		_, digest, _ := strings.Cut(image, "@sha256:")
+		pins.RoomImages = append(pins.RoomImages, &sidecar.EnclaveRoomImagePin{Version: version, Sha256: digest})
+	}
+	line, err := json.Marshal(&sidecar.EnclavePolicyLine{Cathedral: pins})
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	policy.Enclaves = line
 }
 
 // Records Cathedral's gate and this hour's price of each of its shapes, as the operator and the hourly job do.
@@ -313,6 +355,7 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 			return []byte("cathedral:\n  api_key: " + enclaveWorldApiKey + "\n"), nil
 		},
 		ProviderHttpClient: &http.Client{Transport: self.rooms},
+		Policy:             self.verified.Load,
 		Enclaves:           self.installation(),
 		RegionLookup:       self.callerRegion(),
 		ServiceTokens:      self.t3.ServiceTokens(), StatusListener: listeners.status, WarpStatus: &router.WarpStatusState{},
@@ -1297,6 +1340,25 @@ func (self *enclaveSponsor) saved(ctx context.Context, enclaveId sidecar.Id, inc
 		return nil
 	}
 	return read.File.Incarnation(incarnation)
+}
+
+// The incarnation as another device of the sponsor saved it at step, once this device reads that: the store's read may
+// answer from evs's cache, which the save has not reached yet.
+func (self *enclaveSponsor) awaitSaved(ctx context.Context, enclaveId sidecar.Id, incarnation uint64, step int) *sidecar.EnclaveProvisionState {
+	self.world.t.Helper()
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		state := self.saved(ctx, enclaveId, incarnation)
+		if state != nil && state.Step == step {
+			return state
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			self.world.t.Fatalf("incarnation %d never reached the sponsor's other device at step %d, last %+v: %v", incarnation, step, state, ctx.Err())
+		}
+	}
 }
 
 // The sidecar's row in this device's newest verified config, or nil.
