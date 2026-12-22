@@ -33,6 +33,9 @@ const (
 	userDaySpent     = userDayTurnCount*userGateTurnCharge + userGateSearchPrice
 	// Those turns and the one search.
 	userDayChargeCount = userDayTurnCount + 1
+	// The credit Dana's account already has: with the pack she buys on the train it stays within what a new account may
+	// buy in a day, $100 (DESIGN-COMPUTE §9.11).
+	userDayFunding = 50 * computeLedgerCredit
 )
 
 // The broker, the ledger and the outside sellers of one day, and the laptop's desk once Dana has her vault.
@@ -80,7 +83,7 @@ func (self *userDay1Compute) openDesk(ctx context.Context, t testing.TB, executa
 	awaitWorldRepoKeys(t, ctx, self.direct.World, network, vaultId)
 	networkId := network.Owner().Sidecar().Identity().NetworkId
 	self.direct.ledger.allowNetwork(networkId)
-	self.direct.paidLot(ctx, networkId, userGateFunding)
+	self.direct.paidLot(ctx, networkId, userDayFunding)
 	callers := make([]*directComputeCaller, 0, len(network.Clients))
 	for _, device := range network.Clients {
 		caller := self.direct.attachDirectCaller(ctx, device)
@@ -88,6 +91,7 @@ func (self *userDay1Compute) openDesk(ctx context.Context, t testing.TB, executa
 		callers = append(callers, caller)
 	}
 	self.desk = openUserGateDesk(t, ctx, self.direct, executable, callers[0], callers[1], nil)
+	self.desk.fundedNanoUsd = userDayFunding
 	self.search.install(self.desk)
 	return vaultId
 }
@@ -207,7 +211,7 @@ func (self *userDay1Compute) reconcile(ctx context.Context, t testing.TB, phone 
 	if answer := strings.Join(desk.recordedAnswer(desk.recordedCall(reply.responseId)), "\n"); !strings.Contains(answer, userDayJsonText(t, reply.text)) {
 		t.Fatal("the record of the last call lacks the patch it answered")
 	}
-	self.checkPhoneSpend(ctx, t, phone, userGateFunding-userDaySpent)
+	self.checkPhoneSpend(ctx, t, phone, userDayFunding-userDaySpent)
 }
 
 // The phone's own compute screen: what is left to spend, nothing held, and the day's charges by service, all of them
