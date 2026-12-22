@@ -703,6 +703,7 @@ func TestE2eUserTmpl19(t *testing.T) {
 		if answer, err := world.laptop.app.Programs().Install(tmplRequest(t, request)); err == nil {
 			t.Fatalf("Guardrails was installed with no enclave: %s", answer)
 		}
+		world.pushed(ctx, t)
 		if programs := tmplPrograms(ctx, t, world.laptop.core); len(programs) != 0 || len(world.waiting(ctx, t)) != 0 || len(world.host.delivered("acme/shop")) != 0 {
 			t.Fatalf("Sam's refused install left %d programs", len(programs))
 		}

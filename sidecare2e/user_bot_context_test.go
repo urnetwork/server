@@ -304,17 +304,33 @@ func TestE2eUserBot4(t *testing.T) {
 		userBot4CallContains(t, forkCalls[0], []string{bot4FirstAnswer, bot4ForkPrompt}, []string{bot4SecondPrompt, bot4SecondAnswer})
 		qualification.checkVaultAt(ctx, t, world, bot4AfterFork, phoneView, phoneRecord, forkRun, forkCalls, bot4ForkReply)
 
-		// the app's session search, over what this device holds, answers the conversation the phrase was said in alone
-		found := userBot4Decode[sidecar.SessionSearchResult](t, func() (string, error) {
-			return secondView.SearchRunsForMember(phoneCore.Identity().NetworkId.String(), desktop.MemberId.String(),
-				userBot4Json(t, map[string]string{"query": bot4Phrase}))
-		})
-		var phraseRunIds []sidecar.Id
-		for _, run := range found.Runs {
-			phraseRunIds = append(phraseRunIds, run.RunId)
+		// the app's session search finds the conversation the phrase was said in alone, and names each run whose text this
+		// phone has not read. Once it reads them the search covers them too
+		search := func() *sidecar.SessionSearchResult {
+			t.Helper()
+			found := userBot4Decode[sidecar.SessionSearchResult](t, func() (string, error) {
+				return secondView.SearchRunsForMember(phoneCore.Identity().NetworkId.String(), desktop.MemberId.String(),
+					userBot4Json(t, map[string]string{"query": bot4Phrase}))
+			})
+			var phraseRunIds []sidecar.Id
+			for _, run := range found.Runs {
+				phraseRunIds = append(phraseRunIds, run.RunId)
+			}
+			if !slices.Equal(phraseRunIds, []sidecar.Id{sourceRunId}) || found.Incomplete != nil && (found.Incomplete.StoppedEarly ||
+				found.Incomplete.HistoryUnavailable || slices.Contains(found.Incomplete.NotSearched, sourceRunId)) {
+				t.Fatalf("the phrase found runs %v, wanted the original conversation %s: %+v", phraseRunIds, sourceRunId, found.Incomplete)
+			}
+			return found
 		}
-		if found.Incomplete != nil || !slices.Equal(phraseRunIds, []sidecar.Id{sourceRunId}) {
-			t.Fatalf("the phrase found runs %v, wanted the original conversation %s: %+v", phraseRunIds, sourceRunId, found.Incomplete)
+		if found := search(); found.Incomplete != nil {
+			for _, unreadId := range found.Incomplete.NotSearched {
+				if _, err := phoneRecord.SessionReader().Open(ctx, vaultId, unreadId); err != nil {
+					t.Fatalf("read the run %s the search named: %v", unreadId, err)
+				}
+			}
+			if found := search(); found.Incomplete != nil && len(found.Incomplete.NotSearched) != 0 {
+				t.Fatalf("the search still leaves out runs the phone has read: %+v", found.Incomplete)
+			}
 		}
 
 		if err := secondView.Compact(continuedAgentText, "Keep Dana's rehearsal decision."); err != nil {
