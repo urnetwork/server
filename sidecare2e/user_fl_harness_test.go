@@ -704,6 +704,28 @@ func (self *userFlPhone) awaitBusy(t testing.TB, ctx context.Context, sessionId 
 	return found
 }
 
+// Signs the policy in force again as its next version, with change made to it,
+// publishes it and has each device fetch it.
+func republishUserFlPolicy(t testing.TB, ctx context.Context, world *teeComputeWorld, change func(*sidecar.ComputePolicy), devices ...*userFlDevice) {
+	t.Helper()
+	policy := &sidecar.ComputePolicy{}
+	if err := json.Unmarshal(world.policy.Document, policy); err != nil {
+		t.Fatal(err)
+	}
+	policy.Version = world.policy.Version + 1
+	change(policy)
+	signed, err := world.fakePolicy.Sign(policy, computetest.FakePolicySignerPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holders := []*computetest.FakePolicyDevice{}
+	for _, device := range devices {
+		holders = append(holders, device.policy)
+	}
+	publishSafetyRoutePolicy(ctx, t, world.directComputeWorld, signed, holders...)
+	world.policy = signed
+}
+
 // The authored texts of the two harness disclosures, as the policy carries them.
 func userFlHarnessDisclosures(t *testing.T) []*sidecar.ComputePolicyDisclosure {
 	t.Helper()
@@ -746,6 +768,7 @@ func attachUserFlPolicy(t testing.TB, ctx context.Context, world *teeComputeWorl
 		if err != nil {
 			t.Fatalf("give %s the signed policy: %v", device.Name, err)
 		}
+		device.policy = policy
 		if device.t3 != nil {
 			// the broker holds no copy of a Community network's configuration (D-CACL-9)
 			world.awaitCallerAt(ctx, running.Identity().NetworkId, device.configVersion())
