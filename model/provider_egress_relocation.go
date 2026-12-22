@@ -72,6 +72,33 @@ func connectionListingLocationIdsInTx(
 	return
 }
 
+// The fresh write tokens of an UPDATE that changes only where a connection is
+// listed. The guards of network_client_location (db_subscriber_quality.go,
+// db_arindb_canary.go) clear the subscriber mark, and the old database's
+// facts, on every write without a fresh token, since they cannot tell a writer
+// that knows the facts from an older one. The facts were read from the
+// connection's own address, which it keeps while it is connected, and
+// SetConnectionLocation stores the same facts whatever place it lists the
+// connection at, so a new place does not change them. The tokens keep what the
+// row holds under its lock: a row without the mark stays without it.
+//
+// The mark says nothing about the address the traffic leaves from. After a
+// probe in another country that is another address, which is not judged here
+// nor when the connection connects again.
+type placeOnlyLocationWriteTokens struct {
+	latest server.Id
+	old    server.Id
+}
+
+// Made for each attempt of a transaction: the guards take a repeated token for
+// an old one.
+func newPlaceOnlyLocationWriteTokens() placeOnlyLocationWriteTokens {
+	return placeOnlyLocationWriteTokens{
+		latest: server.NewId(),
+		old:    server.NewId(),
+	}
+}
+
 // One live connection a probe moved to its exit's country.
 type ConnectionRelocation struct {
 	ConnectionId server.Id
@@ -104,7 +131,8 @@ func (self *ProviderEgressLocation) Unstable() bool {
 // and only its location columns change: the place the probe stored, with no
 // genesis and no accuracy radius, as SetConnectionLocation stores a probed
 // place, so the derive phase reads its genesis from the probe (connect/
-// GEOMAP.md §5.1); the ARIN facts of its control address stay. A listing in
+// GEOMAP.md §5.1); the ARIN facts of its control address stay, the subscriber
+// mark among them (placeOnlyLocationWriteTokens). A listing in
 // the probe's country is left as it is, whatever its city: a probe corrects
 // the country, and never coarsens a finer place in the same one
 // (probedLocationPreferred). The reliability rollup and the score export
@@ -130,6 +158,7 @@ func RelocateConnectionsToProbedEgress(ctx context.Context, clientId server.Id) 
 			Probe:       probe,
 			Relocations: []*ConnectionRelocation{},
 		}
+		tokens := newPlaceOnlyLocationWriteTokens()
 		// the rows are locked before the write, so a listing a concurrent
 		// SetConnectionLocation writes is read again under the lock, and a
 		// row ClearConnectionAddress deletes is not written
@@ -156,7 +185,9 @@ func RelocateConnectionsToProbedEgress(ctx context.Context, clientId server.Id) 
 				region_location_id = $3,
 				country_location_id = $4,
 				genesis_location_id = NULL,
-				accuracy_km = NULL
+				accuracy_km = NULL,
+				arin_quality_write_token = $5,
+				arin_old_quality_write_token = $6
 			FROM moved
 			LEFT JOIN location AS from_country ON
 				from_country.location_id = moved.from_country_location_id
@@ -169,6 +200,8 @@ func RelocateConnectionsToProbedEgress(ctx context.Context, clientId server.Id) 
 			cityLocationId,
 			regionLocationId,
 			countryLocationId,
+			tokens.latest,
+			tokens.old,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
