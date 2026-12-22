@@ -31,6 +31,14 @@ const (
 	OnboardingOfferAddressLookback = 10 * time.Minute
 	OnboardingOfferGlobalLimit     = 6000
 	OnboardingOfferGlobalLookback  = 1 * time.Minute
+
+	// POST /onboarding/offer/issue from the browser extension, which asks each time
+	// its Pro step opens: apart from the budget above, so that people who share an
+	// address never use up its checkouts
+	ExtensionOfferAddressLimit    = 30
+	ExtensionOfferAddressLookback = 10 * time.Minute
+	ExtensionOfferGlobalLimit     = 6000
+	ExtensionOfferGlobalLookback  = 1 * time.Minute
 )
 
 type OnboardingRateLimit struct {
@@ -81,6 +89,14 @@ var OnboardingOfferRateLimit = &OnboardingRateLimit{
 	AddressLookback: OnboardingOfferAddressLookback,
 	GlobalLimit:     OnboardingOfferGlobalLimit,
 	GlobalLookback:  OnboardingOfferGlobalLookback,
+}
+
+var ExtensionOfferRateLimit = &OnboardingRateLimit{
+	Action:          "extension_offer",
+	AddressLimit:    ExtensionOfferAddressLimit,
+	AddressLookback: ExtensionOfferAddressLookback,
+	GlobalLimit:     ExtensionOfferGlobalLimit,
+	GlobalLookback:  ExtensionOfferGlobalLookback,
 }
 
 // CheckOnboardingRateLimit records one attempt for the session's address and

@@ -11,6 +11,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -141,6 +142,37 @@ func TestExtensionWelcomeOfferIsIssuedInEveryArm(t *testing.T) {
 				}
 				assertRecorded(name, refusedId, variant, false)
 			}
+		}
+	})
+}
+
+// The extension's calls have a budget of their own: an address that spent it can
+// still start a card checkout, which shares the apps' offer budget.
+func TestExtensionWelcomeOfferCallsLeaveTheCheckoutBudget(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		setAppleOfferReaderTestConfig(t)
+		networkId, userId := newWelcomeOfferSignupNetwork(ctx, welcomeOfferAllowedTestCountry)
+		clientSession := appleOfferReaderSession(t, ctx, networkId, userId, "", "")
+		issue := func(surface string) error {
+			_, err := OnboardingOfferIssue(&OnboardingOfferIssueArgs{Surface: surface}, clientSession)
+			return err
+		}
+		for i := 0; i < model.ExtensionOfferAddressLimit; i += 1 {
+			if err := issue(model.OnboardingOfferSurfaceExtension); err != nil {
+				t.Fatalf("call %d: %v", i+1, err)
+			}
+		}
+		if err := issue(model.OnboardingOfferSurfaceExtension); err == nil || !strings.HasPrefix(err.Error(), "429 ") {
+			t.Errorf("the call past the extension's budget answered %v, want a 429", err)
+		}
+		if err := model.CheckOnboardingRateLimit(clientSession, model.OnboardingOfferRateLimit); err != nil {
+			t.Errorf("a checkout from the same address: %v", err)
+		}
+		if err := issue(model.OnboardingOfferSurfaceIntroStep); err != nil {
+			t.Errorf("an app's offer from the same address: %v", err)
 		}
 	})
 }

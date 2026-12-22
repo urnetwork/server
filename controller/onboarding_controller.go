@@ -254,14 +254,18 @@ func OnboardingOfferIssue(
 	args *OnboardingOfferIssueArgs,
 	clientSession *session.ClientSession,
 ) (result *OnboardingOfferIssueResult, returnErr error) {
-	if err := model.CheckOnboardingRateLimit(clientSession, model.OnboardingOfferRateLimit); err != nil {
+	surface, ok := onboardingOfferIssueSurface(args.Surface)
+	rateLimit := model.OnboardingOfferRateLimit
+	if surface == model.OnboardingOfferSurfaceExtension {
+		rateLimit = model.ExtensionOfferRateLimit
+	}
+	if err := model.CheckOnboardingRateLimit(clientSession, rateLimit); err != nil {
 		return nil, err
 	}
 	cfg := model.Onboarding()
 	if !cfg.OfferEnabled() {
 		return onboardingOfferError("The welcome offer is not available."), nil
 	}
-	surface, ok := onboardingOfferIssueSurface(args.Surface)
 	if !ok {
 		return onboardingOfferError("Unknown surface."), nil
 	}
