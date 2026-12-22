@@ -99,7 +99,6 @@ func userImportListed(t testing.TB, app *sdk.Sidecar, name string) *sidecar.Prog
 
 // IMP-14: removing an import ends its enclave and its snapshot, and nothing Dana has of its work.
 func TestE2eUserImp14(t *testing.T) {
-	qualification := readUserToolQualification(t, "IMP-14")
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Packs = []string{computetest.FakePackStack, computetest.FakePackSkills}
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
@@ -175,8 +174,9 @@ func TestE2eUserImp14(t *testing.T) {
 		}
 		world.says(ctx, t, again, asked)
 		world.requireHistory(ctx, t, runId, asked)
-		qualification.hold()
 	})
+	endUserImportPart(t, "IMP-14", "programImportRepository, which reads an import's branch and opens its pull request, has no implementation, so the import has neither "+
+		"for Left open to keep in step 3 (sidecar/program_import_threads_test.go checks that a removal leaves both)")
 }
 
 // The change an update of name shows on its page.
@@ -600,7 +600,6 @@ func awaitUserImportCall(ctx context.Context, t testing.TB, what string, answere
 // IMP-11: the review says what an import reaches, and where its enclave reaches out its person's mail enters it only by
 // a crossing they approve.
 func TestE2eUserImp11(t *testing.T) {
-	qualification := readUserToolQualification(t, "IMP-11")
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Packs, settings.Mail, settings.Auto = []string{computetest.FakePackReader}, true, true
 	settings.Timeout *= 2
@@ -758,6 +757,7 @@ func TestE2eUserImp11(t *testing.T) {
 			}
 		}
 		world.requirePrivate(t, map[string]string{"Dana's mail": letter, "her note": strings.TrimSpace(note)})
-		qualification.hold()
 	})
+	endUserImportPart(t, "IMP-11", "ur's enclave daemon applies no default egress to any enclave (sidecar/cli/cmd_enclave_daemon.go), so step 5's fetch left by this "+
+		"world's own way out, under the mode Dana's device holds for the enclave")
 }

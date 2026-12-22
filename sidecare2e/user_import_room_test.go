@@ -169,6 +169,25 @@ func (self *userImportRoomGuest) Install(ctx context.Context, request *sidecar.P
 	return ctx.Err()
 }
 
+// The slash commands the import's harness has, each with the one line its file gives.
+func (self *userImportRoom) commands() (map[string]string, error) {
+	commands := map[string]string{}
+	names, err := filepath.Glob(self.path("home/.claude/plugins/*/commands/*.md"))
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range names {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			return nil, err
+		}
+		_, head, _ := strings.Cut(string(data), "description: ")
+		line, _, _ := strings.Cut(head, "\n")
+		commands["/"+strings.TrimSuffix(filepath.Base(name), ".md")] = line
+	}
+	return commands, nil
+}
+
 // Puts one enabled item where its harness finds it.
 func (self *userImportRoom) place(item sidecar.ProgramImportItem, harness string) error {
 	const claude = "home/.claude/"
@@ -339,13 +358,17 @@ func (self *userImportRoom) observe(target sidecar.EnclaveLifecycleTarget, perio
 	if err != nil {
 		return nil, err
 	}
+	commands, err := self.commands()
+	if err != nil {
+		return nil, err
+	}
 	status := sidecar.AgentStateIdle
 	if 0 < self.turns {
 		status = sidecar.AgentStateWorking
 	}
 	return &sidecar.ProgramImportObservationForTest{
 		Target: target, MemberId: self.claim.MemberId, BillingAgentId: self.claim.AgentId, Snapshot: self.snapshot, Seal: self.seal,
-		Revision: self.revision, Period: period, HoldNanoUsds: map[sidecar.Id]uint64{}, Restored: true,
+		Revision: self.revision, Period: period, HoldNanoUsds: map[sidecar.Id]uint64{}, Restored: true, Commands: commands,
 		Tainted: run.Tainted(self.runId), GatewayOnly: true,
 		// the approved model's name (this file's header)
 		Agent: sidecar.HarnessManageAgent{Name: self.world.importName(self.claim.EnclaveId), Id: self.agentId, Model: self.install.Model, Run: self.runId, Status: status},
