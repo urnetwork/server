@@ -294,9 +294,13 @@ func (self *due30Host) set(short bool) {
 	self.short = short
 }
 
+// Nothing here warns of memory. The next reading says so.
+func (self *due30Host) WatchPressure(func()) func() { return func() {} }
+
 // One reading of the device.
-func (self *due30Host) read(sample *sidecar.HarnessHostSample) {
+func (self *due30Host) Measure(_ context.Context, sample *sidecar.HarnessHostSample) error {
 	sample.Physical, sample.Logical, sample.Load = 8, 8, 0.1
+	sample.Battery, sample.Thermal = 1, "nominal"
 	sample.Total, sample.Available = self.total, self.total*3/4
 	if self.engine.loaded() {
 		sample.Available -= due30ModelBytes
@@ -305,4 +309,5 @@ func (self *due30Host) read(sample *sidecar.HarnessHostSample) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	sample.Pressure = self.short
+	return nil
 }

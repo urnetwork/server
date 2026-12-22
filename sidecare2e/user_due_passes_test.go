@@ -661,8 +661,10 @@ func TestE2eUserDue30(t *testing.T) {
 		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
 		privacy := openDue26Privacy(t, world)
+		host := &due30Host{engine: desktop, total: 64 << 30}
 		network, err := world.AddNetwork(ctx, "dana-local-model", 1, func(_ string, settings *sidecar.SidecarSettings) {
 			settings.Attest.FetchBaseUrls = nil
+			settings.Harness.SetHostMeterForTest(host)
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -689,8 +691,6 @@ func TestE2eUserDue30(t *testing.T) {
 		}
 
 		desk := openDue26Desk(ctx, t, laptop, desktop, zone)
-		host := &due30Host{engine: desktop, total: 64 << 30}
-		sidecar.UseHarnessHostSampleForTest(t, desk.harness, false, host.read)
 		checkDue30Desktop(ctx, t, desk, desktop, host, due30Ask+" The order is "+privacy.secret("desktop prompt")+".", outage)
 
 		if err := core.SetInferLocalEngine(phoneEngine); err != nil {
@@ -705,7 +705,7 @@ func TestE2eUserDue30(t *testing.T) {
 			t.Fatal(err)
 		}
 		host = &due30Host{engine: phoneEngine, total: 12 << 30}
-		sidecar.UseHarnessHostSampleForTest(t, harness, true, host.read)
+		sidecar.UseHarnessPhoneHostForTest(t, harness, host)
 		checkDue30Phone(ctx, t, core, view, phoneEngine, host, due30Ask+" The order is "+privacy.secret("phone prompt")+".", outage)
 		privacy.check(t)
 		stock.finish()

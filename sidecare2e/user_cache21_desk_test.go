@@ -53,7 +53,11 @@ func newCache21Desk(ctx context.Context, t testing.TB, world *World, executable 
 		t.Fatal(err)
 	}
 	harness.SetHost(userBotFileWorkspace(self.workspaces))
-	self.cli = newUserModelPolicyCli(t, ctx, executable, device.Sidecar(), sidecar.HarnessDaemonMethods()...)
+	// The daemon knows its networks, so it can tell Dana's own act from a harness's.
+	hosted := func() []sidecar.DaemonNetwork {
+		return []sidecar.DaemonNetwork{{NetworkId: device.Sidecar().Identity().NetworkId, Sidecar: device.Sidecar()}}
+	}
+	self.cli = newUserModelPolicyCli(t, ctx, executable, device.Sidecar(), sidecar.HarnessDaemonMethods(hosted)...)
 	for _, entry := range self.cli.env {
 		if value, ok := strings.CutPrefix(entry, "XDG_RUNTIME_DIR="); ok {
 			t.Setenv("XDG_RUNTIME_DIR", value)
@@ -353,24 +357,4 @@ func cache21DeskUr(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return link
-}
-
-// Dana's desk on the private inference world: two enrolled devices with a funded account and the broker's signed
-// policy, the first one's Harness on its routes.
-func newCache21DeskRemoteDesk(ctx context.Context, t testing.TB, world *directComputeWorld, executable, name string,
-	connect func(caller *directComputeCaller)) *cache21Desk {
-	t.Helper()
-	callers := world.addCallers(ctx, name, 2)
-	caller, reader := callers[0], callers[1]
-	if err := caller.InstallOnDevice(); err != nil {
-		t.Fatal(err)
-	}
-	if connect != nil {
-		connect(caller)
-	}
-	vaultId, err := userBot4Record(t, caller.device.Sidecar()).SessionReader().VaultId()
-	if err != nil {
-		t.Fatalf("find Dana's vault: %v", err)
-	}
-	return newCache21Desk(ctx, t, world.World, executable, vaultId, caller.device, reader.device)
 }
