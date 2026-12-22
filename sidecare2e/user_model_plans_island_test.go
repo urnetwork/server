@@ -31,6 +31,9 @@ func newUserPlanIslands(t testing.TB, names ...string) (context.Context, context
 	opened := 0
 	settings := DefaultUserVariantSettings(userVariantIsland)
 	settings.Configure = append(settings.Configure, func(settings *WorldSettings) { configureComputeLedgerWorld(settings, "") })
+	if closing := caseCloseRunning.Load(); closing != nil {
+		settings.Configure = append(settings.Configure, closing.join)
+	}
 	settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 		t.Helper()
 		app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, nil, phone.settings,

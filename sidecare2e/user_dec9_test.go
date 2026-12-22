@@ -21,6 +21,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -259,6 +260,9 @@ func requireUserDec9NoClaim(t testing.TB, surface, shown string) {
 
 // See INTEGRATION.md, DEC-9.
 func TestE2eUserDec9(t *testing.T) {
+	closing := newCaseClose(t, "DEC-9", nil)
+	closing.leaveOutPlanMoney()
+	closing.leaveOut("the case reads the login's record after each choice, with the devices its values are sealed to (userDec9Copies)", sidecartest.CaseCheckRecord)
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "DEC-9", 3, "default")
 	executable := buildUserGatewayUr(t)
@@ -378,6 +382,8 @@ func TestE2eUserDec9(t *testing.T) {
 				t.Errorf("%s: %v\n%s", screen.name, err, shown)
 			}
 			requireUserDec9NoClaim(t, screen.name, shown)
+			closing.Screens().Showed(laptop.Name, screen.name, shown)
+			closing.Screens().Says(laptop.Name, screen.name, userDec9Badge, text.Summary)
 			cards := []*sidecar.EnclaveSummary{}
 			if json.Unmarshal([]byte(shown), &cards) == nil {
 				for _, card := range cards {
@@ -478,8 +484,14 @@ func TestE2eUserDec9(t *testing.T) {
 		}
 		qualification.at(t, ctx, plans, 2, laptop)
 
+		if world.authorizeCount.Load() != 0 || len(world.provider.Calls()) != 0 {
+			t.Error("a plan's call reached the broker")
+		}
 		plans.checkUnnamed(t)
 		plans.checkTokens(t, userPlanRecord(t, ctx, laptop, ana.vault))
+		// the cellar's one call and the laptop's by the attic
+		closing.expectPlans(t, plans, map[string]int{sidecar.PlanIdChatGpt: 2}, sidecar.PlanIdChatGpt)
+		closing.finish(ctx, t)
 		qualification.complete()
-	})
+	}, closing.join)
 }

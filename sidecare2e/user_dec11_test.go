@@ -40,7 +40,7 @@ const (
 
 // The ways out ur models settings lists on a device: this device by the address its route has now, and the enclave only
 // where it is the person's own.
-func requireUserDec11Offered(t testing.TB, ctx context.Context, name string, terminal *userGatewayCli, enclave bool) {
+func requireUserDec11Offered(t testing.TB, ctx context.Context, closing *caseClose, name string, terminal *userGatewayCli, enclave bool) {
 	t.Helper()
 	const device = "egress choice device: the company sees this device's address, through your VPN while it is on\n"
 	const den = "egress choice enclave:" + userDec11Den + ": the company sees your enclave's address\n"
@@ -48,10 +48,12 @@ func requireUserDec11Offered(t testing.TB, ctx context.Context, name string, ter
 	if !strings.Contains(shown, device) || strings.Contains(shown, den) != enclave || !enclave && strings.Contains(shown, userDec11Den) {
 		t.Errorf("%s's ways out at the terminal, want this device and, for its own person alone (%t), %s:\n%s", name, enclave, userDec11Den, shown)
 	}
+	closing.Screens().Showed(name, "ur models settings", shown)
+	closing.Screens().Says(name, "ur models settings", strings.TrimSpace(device))
 }
 
 // The phone's picker offers the same ways, each with the address its company would see and none refused.
-func requireUserDec11Picker(t testing.TB, app *sdk.Sidecar) {
+func requireUserDec11Picker(t testing.TB, closing *caseClose, name string, app *sdk.Sidecar) {
 	t.Helper()
 	offered := struct {
 		Choices []sidecar.ModelEgressChoice `json:"choices"`
@@ -67,6 +69,8 @@ func requireUserDec11Picker(t testing.TB, app *sdk.Sidecar) {
 	if !slices.Equal(offered.Choices, want) {
 		t.Errorf("the phone's picker offers %+v, want %+v", offered.Choices, want)
 	}
+	closing.Screens().Showed(name, "the picker", app.ModelEgresses())
+	closing.Screens().Says(name, "the picker", string(sidecar.ModelEgressDevice), userDec11Den)
 }
 
 // What passed one way through a relay is TLS records and nothing else. The last may end short, where its connection did.
@@ -291,6 +295,8 @@ func requireUserDec11Hook(t testing.TB, ctx context.Context, executable string, 
 // each. A colleague's device and a company outside the policy get nothing from the enclave, and her record names each
 // call's choice.
 func TestE2eUserDec11(t *testing.T) {
+	closing := newCaseClose(t, "DEC-11", nil)
+	closing.leaveOut("the case reads each call, who took it and its way out in Dana's sealed record, from her other device (requireRecorded, awaitUserDec11Call)", sidecartest.CaseCheckRecord)
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "DEC-11", 2, "default")
 	executable, local := buildUserGatewayUr(t), newUserModel9Local(t)
@@ -322,8 +328,8 @@ func TestE2eUserDec11(t *testing.T) {
 
 		// Step 1: This device, chosen on each of them. The pickers say whose address that is, and each device's calls leave
 		// by its own route as its own VPN goes on and off, whatever the other's does.
-		requireUserDec11Offered(t, ctx, laptop.Name, terminal, true)
-		requireUserDec11Picker(t, app)
+		requireUserDec11Offered(t, ctx, closing, laptop.Name, terminal, true)
+		requireUserDec11Picker(t, closing, phone.Name, app)
 		device := userModel9Route{choice: sidecar.ModelEgressDevice, exits: func(device *userPlanDevice) []*userPlanExit {
 			return []*userPlanExit{device.leaf.direct()}
 		}}
@@ -362,7 +368,7 @@ func TestE2eUserDec11(t *testing.T) {
 
 		// Erin is on the same team, and her device is no device of Dana's: the enclave is not hers to choose or to reach.
 		erinTerminal := erin.terminal(t, ctx, executable)
-		requireUserDec11Offered(t, ctx, erin.Name, erinTerminal, false)
+		requireUserDec11Offered(t, ctx, closing, erin.Name, erinTerminal, false)
 		acknowledgeUserModel9(t, ctx, erinTerminal)
 		setUserModel9AtTerminal(t, ctx, erinTerminal, userModel9Default, "unset", enclave.choice)
 		listed := plans.provider.Host()
@@ -396,6 +402,13 @@ func TestE2eUserDec11(t *testing.T) {
 
 		plans.checkUnnamed(t)
 		plans.checkTokens(t, userPlanRecord(t, ctx, laptop, dana.vault))
+		// each device asked her plan and the paid provider once a round: the VPNs' four and the enclave's
+		const rounds, devices = 5, 2
+		closing.expectPlans(t, plans, map[string]int{sidecar.PlanIdChatGpt: rounds * devices}, sidecar.PlanIdChatGpt)
+		ledger := closing.computeLedger(team.T3Network)
+		ledger.Moves("credits "+team.Name, team.Name, directFixtureFunding)
+		ledger.Moves("inference "+team.Name, team.Name, -rounds*devices*directFixtureCharge)
+		closing.finish(ctx, t)
 		qualification.complete()
-	})
+	}, closing.join)
 }

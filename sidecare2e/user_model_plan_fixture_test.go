@@ -1060,13 +1060,16 @@ func (self *userPlanWorld) checkSecrets(t testing.TB, tokens [][]byte, extras ..
 	for _, folder := range self.appFolders {
 		capture.AddDirectory(sidecartest.PrivacyClassStore, folder)
 	}
+	// what the case read itself is scanned beside the capture and never added to it: a shared close reads the capture
+	// again, and a person's own record is no server's
+	read := []*sidecartest.PrivacyItem{}
 	for _, extra := range extras {
 		for name, body := range extra {
-			capture.Add(sidecartest.PrivacyClassLog, name, body)
+			read = append(read, &sidecartest.PrivacyItem{Class: sidecartest.PrivacyClassLog, Name: name, Body: body})
 		}
 	}
-	for _, view := range []*sidecartest.PrivacyCapture{capture, self.serviceLog} {
-		for _, finding := range view.Scan() {
+	for _, findings := range [][]*sidecartest.PrivacyFinding{capture.Scan(), capture.FindIn(read), self.serviceLog.Scan()} {
+		for _, finding := range findings {
 			// a run's cache salt heads the system text its requests carry, which the person's own record keeps
 			// (DESIGN-COMPUTE 6.6)
 			salt := finding.Needle == "cache_salt" && finding.Form == "hex" &&
