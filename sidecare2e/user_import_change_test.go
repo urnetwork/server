@@ -9,14 +9,17 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -56,8 +59,30 @@ func (self *userImportRoomWorld) requireHistory(ctx context.Context, t testing.T
 	})
 }
 
+// What the broker holds for the person's enclaves that still run: one interval of each. Another person's rooms stand
+// under a network of their own.
+func (self *userImportRoomWorld) runningHold(ctx context.Context) (int64, error) {
+	held := int64(0)
+	for _, room := range self.everyRoom() {
+		target := room.at()
+		record, err := computeservice.NewEnclaveStore(self.enclaves.env).Read(ctx, computeservice.EnclaveIncarnation{
+			NetworkId: self.desk.core.Identity().NetworkId, EnclaveId: target.EnclaveId, Incarnation: target.Incarnation,
+		})
+		if errors.Is(err, computeservice.ErrEnclaveNotFound) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		if record.State == protocol.EnclaveState_ENCLAVE_STATE_RUNNING {
+			held += record.PricePerHourNanoUsd * int64(self.computeLedgerWorld.settings.EnclaveInterval) / int64(time.Hour)
+		}
+	}
+	return held, nil
+}
+
 // Fails unless nothing of the room is left to run or to pay for: no VM at its host, a removed row at the broker, no
-// settings of it with its sponsor and nothing held.
+// settings of it with its sponsor, and nothing held but for the person's other rooms.
 func (self *userImportRoomWorld) requireGone(ctx context.Context, t testing.TB, room *userImportRoom) {
 	t.Helper()
 	target := func() sidecar.EnclaveLifecycleTarget {
@@ -80,7 +105,11 @@ func (self *userImportRoomWorld) requireGone(ctx context.Context, t testing.TB, 
 	}
 	awaitPassiveVaultT3(t, ctx, "the removed import's hold to end", func(step context.Context) (bool, error) {
 		balance, err := self.client(self.desk.device).Balance(step)
-		return err == nil && balance.HeldNanoUsd == 0, err
+		if err != nil {
+			return false, err
+		}
+		running, err := self.runningHold(step)
+		return balance.HeldNanoUsd == running, err
 	})
 }
 
@@ -512,12 +541,16 @@ func TestE2eUserImp13(t *testing.T) {
 			}
 		}
 
-		// Also: a link to the pulled commit says why it was pulled, and one to another commit has nothing to say
+		// Also: a link to the pulled commit says why it was pulled, and one to another commit has nothing to say. A link names
+		// a branch or a tag (§43.5), so each commit has its version's tag.
 		fixed := dana.push(ctx, t, stack, 0, 1)[0]
-		for commit, warns := range map[string]bool{pinned: true, fixed: false} {
-			if shown := dana.desk.mustRun(ctx, "import", source, "--ref", commit, "--name", "linked", "--harness", "claude", "--dry-run"); !strings.Contains(shown, commit) ||
-				strings.Contains(shown, pulled+" "+delisting.Advice) != warns {
-				t.Fatalf("the review of a link to %s:\n%s", commit, shown)
+		for tag, commit := range map[string]string{"v1": pinned, "v2": fixed} {
+			if err := dana.git.Tag(ctx, source, tag, commit, ""); err != nil {
+				t.Fatalf("tag %s of %s: %v", tag, source, err)
+			}
+			if shown := dana.desk.mustRun(ctx, "import", source, "--ref", tag, "--name", "linked", "--harness", "claude", "--dry-run"); !strings.Contains(shown, commit) ||
+				strings.Contains(shown, pulled+" "+delisting.Advice) != (commit == pinned) {
+				t.Errorf("the review of a link to %s, %s:\n%s", tag, commit, shown)
 			}
 		}
 
@@ -612,6 +645,7 @@ func TestE2eUserImp11(t *testing.T) {
 		const reachesNothing = "Runs in its own enclave, with no internet. In this version it can read your files, mail, calendar and history through sidecar, like your other enclaves, " +
 			"and asks before it writes or sends."
 		world.public.addSite(site, netip.MustParseAddr("203.0.113.141"), map[string]*computetest.FakeWebPage{"/guide": {Body: []byte(page)}})
+		world.saveMailPolicy(ctx, t)
 		classifier := &safeDesk{settings: DefaultSafeDeskSettings(), laptop: world.desk.device, desktop: world.desk.app}
 		classifier.installCheck(ctx, t)
 		classifier.acknowledge(ctx, t, safeDeskAutoNotice)

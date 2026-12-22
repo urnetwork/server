@@ -479,7 +479,9 @@ type enclaveRoom struct {
 	enclaveId string
 	impostor  bool
 	guest     *sidecart3.T3Sidecar
-	cancel    context.CancelFunc
+	// The guest's side of its evidence, once it booted.
+	booted *sidecar.EnclaveGuest
+	cancel context.CancelFunc
 	// Closed when the guest's boot returned, with its error.
 	done    chan struct{}
 	bootErr error
@@ -735,6 +737,7 @@ func (self *enclaveRoom) boot(ctx context.Context, environ []string) error {
 	if err != nil {
 		return err
 	}
+	self.booted = guest
 	return guest.Boot(ctx)
 }
 

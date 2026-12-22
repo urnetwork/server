@@ -219,7 +219,11 @@ type templateDelivery struct {
 
 // What each reader takes for a tool that found nothing.
 var templateCleanReports = map[string]string{
-	"golangci": `{"Issues":[]}`, "test2json": `{"Action":"pass","Package":"api.example","Test":"TestApi"}`, "paths": "", "json-lines": "", "json": "[]",
+	"golangci": `{"Issues":[]}`, "paths": "", "json-lines": "", "json": "[]",
+	"test2json": `{"Action":"run","Package":"api.example","Test":"TestApi"}
+{"Action":"pass","Package":"api.example","Test":"TestApi"}
+{"Action":"pass","Package":"api.example"}
+`,
 }
 
 // What a deployment would know of its repositories and of the enclave that runs their checks. One host serves every
@@ -421,11 +425,13 @@ type templateChecker struct {
 	templateGuest
 }
 
-// See sidecar.ProgramTemplateChecker.
+// See sidecar.ProgramTemplateChecker: the tree, and the template, release and model that run on it.
 func (self *templateChecker) Base(ctx context.Context) (*sidecar.ProgramTemplateRunBase, error) {
 	self.host.stateLock.Lock()
 	defer self.host.stateLock.Unlock()
-	return &sidecar.ProgramTemplateRunBase{Scope: self.checkout.Scope, Files: maps.Clone(self.host.repositories[self.checkout.Scope.Repository].files)}, ctx.Err()
+	checkout := self.checkout
+	return &sidecar.ProgramTemplateRunBase{Scope: checkout.Scope, Files: maps.Clone(self.host.repositories[checkout.Scope.Repository].files),
+		Cell: sidecar.ProgramTemplateCell{Template: checkout.Template, Manifest: checkout.ReleaseSha256, Model: checkout.Scope.Model}}, ctx.Err()
 }
 
 // See sidecar.ProgramTemplateChecker.

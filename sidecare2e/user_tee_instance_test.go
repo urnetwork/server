@@ -11,6 +11,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -63,16 +64,23 @@ func (self *userTeeWorld) refusalCount(status int) int {
 	return count
 }
 
-// Whether every script was taken and no call found none: the app made the calls the case names and no other.
-func (self *userTeeWorld) requireScriptSpent() {
+// Whether every script was taken and no call found none: the app made the calls the case names and no other, and gave up
+// canceledCount of them before an answer, as it does a hedge's loser.
+func (self *userTeeWorld) requireScriptSpent(canceledCount int) {
 	self.t.Helper()
 	if remaining := self.seller.service.Remaining(); remaining != 0 {
 		self.t.Fatalf("%d scripted answers were never asked for", remaining)
 	}
+	canceled := 0
 	for _, refusal := range self.seller.service.Refusals() {
-		if refusal.Status != http.StatusTooManyRequests {
+		if errors.Is(refusal.Err, context.Canceled) {
+			canceled += 1
+		} else if refusal.Status != http.StatusTooManyRequests {
 			self.t.Fatalf("the seller refused a call: %d %s, %v", refusal.Status, refusal.Reason, refusal.Err)
 		}
+	}
+	if canceled != canceledCount {
+		self.t.Fatalf("the app gave up %d calls, wanted %d", canceled, canceledCount)
 	}
 }
 
@@ -324,7 +332,7 @@ func TestE2eUserTee1(t *testing.T) {
 		world.reached("her other runs")
 		checkUserTeeGateway(ctx, world, dana, gateway)
 		world.reached("the gateway")
-		world.requireScriptSpent()
+		world.requireScriptSpent(1)
 
 		// Her other device reads every answered call, each naming the machine that served it.
 		served := map[string]int{}
@@ -352,6 +360,8 @@ func TestE2eUserTee1(t *testing.T) {
 		if len(recorded) != len(served) || len(runInstances) != 3 || !runInstances[first.Id()] || !runInstances[second.Id()] || !runInstances[fresh.First.InstanceId] {
 			world.t.Fatalf("the record names machines %v for the run", runInstances)
 		}
+		// the broker's recovery comes round to the refused calls and the hedge's loser
+		world.clock.Advance(time.Hour)
 		world.requireLedger(ctx, directFixtureFunding, dana)
 		world.requirePrivate(map[string]string{"TEE-1 prompt": "Juniper canary", "TEE-1 answer": "Maple canary", "TEE-1 file": "Cedar canary"})
 		world.reached("the record, the ledger and the captures")
@@ -630,7 +640,7 @@ func TestE2eUserTee2(t *testing.T) {
 		runs.requireShares(fast.Id, 300, 3)
 		world.reached("300 runs on three machines")
 
-		world.requireScriptSpent()
+		world.requireScriptSpent(0)
 		world.requireLedger(ctx, directFixtureFunding, dana)
 	})
 }

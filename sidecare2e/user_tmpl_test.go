@@ -42,6 +42,8 @@ const (
 	tmpl16Confused = "local-gemma-off"
 	tmpl16Line     = "Run `make lint` before you finish"
 	tmpl16Fixture  = "tmpl-16-stand-ins"
+	// The Harness the bench ran. A source build has no version of its own to name.
+	tmpl16Harness = "bench-1"
 	// What each scripted call takes, on the bench's own clock.
 	tmpl16CallMs = 1000
 	tmpl16Rounds = 3
@@ -266,7 +268,7 @@ func (self *tmpl16Runner) measure(t testing.TB, ctx context.Context, row sidecar
 // The exact setup the bench measured model in.
 func tmpl16Cell(row sidecar.ProgramTemplateRow, model string) sidecar.ProgramTemplateCell {
 	return sidecar.ProgramTemplateCell{Template: row.Id, Manifest: row.Sha256, Model: model, ModelVersion: "1", Strength: string(harnessbench.StrengthWeak),
-		HarnessVersion: sidecar.Version, Serving: "local"}
+		HarnessVersion: tmpl16Harness, Serving: "local"}
 }
 
 // The local engine of these cases, with one model of each of three makers, each measured for strength where one is given.

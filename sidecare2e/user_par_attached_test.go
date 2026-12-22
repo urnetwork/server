@@ -25,9 +25,9 @@ import (
 )
 
 const (
-	// where a chaos run may lose EVS
-	userPar12BeforeQueue = "before the busy sessions are sent any run"
-	userPar12BeforeIdle  = "after the busy sessions' turns ended"
+	// where a chaos run loses EVS: not while a session is attached, since one
+	// that cannot check its claim at the store is withdrawn (QD-2166)
+	userPar12BeforeSessions = "before the busy sessions open"
 
 	// what a queued run's card says when its sender chose to queue it, and when
 	// nothing its sender picks could have started it beside the busy turn

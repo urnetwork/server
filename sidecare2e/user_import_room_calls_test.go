@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -135,7 +136,7 @@ func (self *userImportRoomWorld) importCard(ctx context.Context, t testing.TB, o
 		return strings.Contains(item.Text, computetest.FakePackStack+" • "+operation)
 	})
 	if err != nil {
-		t.Fatalf("the card of the import's %s: %v", operation, err)
+		t.Fatalf("the card of the import's %s: %v%s", operation, err, self.told(ctx))
 	}
 	if card.Kind != sdk.SidecarApprovalKindRequest || card.Uses != 1 || card.Channel != "device" || card.Refused != "" {
 		t.Fatalf("the import's %s is not one device decision: %+v", operation, card)
@@ -146,6 +147,23 @@ func (self *userImportRoomWorld) importCard(ctx context.Context, t testing.TB, o
 		}
 	}
 	return card
+}
+
+// What each import was told of a call that waits for no card.
+func (self *userImportRoomWorld) told(ctx context.Context) string {
+	self.stateLock.Lock()
+	rooms := slices.Collect(maps.Values(self.rooms))
+	self.stateLock.Unlock()
+	text := &strings.Builder{}
+	for _, room := range rooms {
+		if asked, err := room.turn(ctx, &userFlHarnessCall{Op: "asked"}); err != nil || asked.Waiting {
+			continue
+		}
+		if reply, err := room.turn(ctx, &userFlHarnessCall{Op: "answer"}); err == nil {
+			fmt.Fprintf(text, "\nthe import was told: %s%s", reply.Refusal, reply.Result)
+		}
+	}
+	return text.String()
 }
 
 func (self *userImportRoomWorld) answerCard(ctx context.Context, t testing.TB, card *sdk.SidecarApprovalItem, verdict string) {
@@ -160,7 +178,7 @@ func (self *userImportRoomWorld) answerCard(ctx context.Context, t testing.TB, c
 }
 
 // The signed request behind a card of the import's, in Dana's record as her phone reads it: it names the import, the call,
-// the import's own device and its run.
+// its run and her desk, whose approvals gate holds an import's calls.
 func (self *userImportRoomWorld) recordedCall(ctx context.Context, t testing.TB, room *userImportRoom, card *sdk.SidecarApprovalItem, operation string) sidecar.Id {
 	t.Helper()
 	id, err := sidecar.ParseId(card.ApprovalId.String())
@@ -177,7 +195,7 @@ func (self *userImportRoomWorld) recordedCall(ctx context.Context, t testing.TB,
 		}
 		request := row.Request.Request
 		if row.Refused != nil || !strings.HasPrefix(row.Request.Action.Action.GetSend().GetText(), computetest.FakePackStack+" • "+operation+"\n") ||
-			!bytes.Equal(request.GetRequesterSidecarId(), room.room.guest.Sidecar().Identity().SidecarId.Bytes()) || !bytes.Equal(request.GetRunId(), room.runId.Bytes()) {
+			!bytes.Equal(request.GetRequesterSidecarId(), self.desk.core.Identity().SidecarId.Bytes()) || !bytes.Equal(request.GetRunId(), room.runId.Bytes()) {
 			t.Fatalf("the record's request of the import's %s: %v (%v)", operation, request, row.Refused)
 		}
 		return id
@@ -186,14 +204,10 @@ func (self *userImportRoomWorld) recordedCall(ctx context.Context, t testing.TB,
 	return id
 }
 
-// Fails unless the call's request stands as state where the import asked, and Dana's record has the decision that made it so.
-func (self *userImportRoomWorld) requireRecorded(ctx context.Context, t testing.TB, room *userImportRoom, id sidecar.Id, state sidecar.ApprovalStatusState) {
+// Fails unless the call's request stands as state on Dana's desk, and her record has the decision that made it so.
+func (self *userImportRoomWorld) requireRecorded(ctx context.Context, t testing.TB, id sidecar.Id, state sidecar.ApprovalStatusState) {
 	t.Helper()
-	gate, err := room.room.guest.Sidecar().ApprovalGate()
-	if err != nil {
-		t.Fatal(err)
-	}
-	status, err := gate.Inbox().Status(id)
+	status, err := self.desk.gate.Inbox().Status(id)
 	if err != nil {
 		t.Fatalf("the import's request %s: %v", id, err)
 	}
@@ -242,12 +256,31 @@ func (self *userImportRoomWorld) registerAgents(ctx context.Context, t testing.T
 	return client
 }
 
-// The name the import's room registered its agent under in Dana's agents repo, once her desk reads it.
+// Launches an agents' enclave of Dana's own with Claude Code open in it. Answers the name of the agent there.
+func (self *userImportRoomWorld) openAgents(ctx context.Context, t testing.TB, client *sidecar.AgentsClient, name string) string {
+	t.Helper()
+	room := self.launchAgents(ctx, t, name)
+	if _, err := room.exec(ctx, nil, "ur", "install", userFlClaude, "--gateway"); err != nil {
+		t.Fatalf("install Claude Code in %s: %v", name, err)
+	}
+	session, err := room.openSession(ctx, userFlClaude)
+	if err != nil {
+		t.Fatalf("open Claude Code in %s: %v", name, err)
+	}
+	room.keepSession(session)
+	// it has its card from its first call of the agents' tools
+	if reply, err := session.call(&userFlHarnessCall{Op: "tool", Tool: "agent_inbox", Args: map[string]any{}}); err != nil || reply.Refusal != "" {
+		t.Fatalf("read the inbox in %s: %+v, %v", name, reply, err)
+	}
+	return string(self.importAgent(ctx, t, client, room))
+}
+
+// The name a room registered its agent under in Dana's agents repo, once her desk reads it.
 func (self *userImportRoomWorld) importAgent(ctx context.Context, t testing.TB, client *sidecar.AgentsClient, room *userImportRoom) sidecar.AgentName {
 	t.Helper()
 	writer := room.room.guest.Sidecar().Identity().SidecarId
 	var name sidecar.AgentName
-	awaitPassiveVaultT3(t, ctx, "the import's agent to be in Dana's agents repo", func(ctx context.Context) (bool, error) {
+	awaitPassiveVaultT3(t, ctx, "the room's agent to be in Dana's agents repo", func(ctx context.Context) (bool, error) {
 		read, err := client.ReadAgents(ctx, nil)
 		if err != nil {
 			return false, err
