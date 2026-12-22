@@ -796,6 +796,11 @@ user stack hosted sidecare2e TestE2eUserMail1Phone tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserMail2Category tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserMail3Rotation tags=sidecar_testhooks
 user stack hosted sidecare2e TestE2eUserMail4Agent tags=sidecar_testhooks
+user stack store sidecare2e TestE2eUserMail1 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserMail2 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserMail3 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserMail2Offline tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserMail2Paired tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserAttach7
 user stack default sidecare2e TestE2eUserAttach8 TestE2eUserAttach8Waits
 user stack default sidecare2e TestE2eUserAttach9
