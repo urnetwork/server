@@ -74,13 +74,17 @@ func TestStatisticsCountAWaitingPlanWhenItIsPaid(t *testing.T) {
 		})
 		_, err := RebuildOnboardingEmailTracker(ctx, sentDay, sentDay.Add(day), sentDay.Add(30*day))
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, SumOnboardingEmailTracker(ctx, sentDay, sentDay.Add(day))[onboarding.StepE1].ProStarted, int64(1))
+		if started := SumOnboardingEmailTracker(ctx, sentDay, sentDay.Add(day))[onboarding.StepE1].ProStarted; started != 1 {
+			t.Errorf("%d plans after the onboarding mail, want 1", started)
+		}
 
 		facts := LoadOnboardingCohortFacts(ctx, []*NetworkOnboarding{{NetworkId: networkId, CreatedAt: sentDay, Platform: "android", Path: "a"}})
 		if at := facts[networkId].FirstProAt; at == nil || !at.Equal(creditTime) {
-			t.Fatalf("the network's first Pro is %v, want its payment %s", at, creditTime)
+			t.Errorf("the network's first Pro is %v, want its payment %s", at, creditTime)
 		}
-		connect.AssertEqual(t, onboarding.ComputeOutcomes(*facts[networkId], sentDay.Add(30*day)).ProStart14d, true)
+		if !onboarding.ComputeOutcomes(*facts[networkId], sentDay.Add(30*day)).ProStart14d {
+			t.Error("the plan is no Pro start of the network's first 14 days")
+		}
 
 		for _, event := range []*OnboardingEvent{
 			{NetworkId: networkId, Name: EventReengageEpisodeStarted, At: sentAt.Add(-time.Hour), Props: map[string]any{"stream": "trial"}},
@@ -91,7 +95,7 @@ func TestStatisticsCountAWaitingPlanWhenItIsPaid(t *testing.T) {
 		episodes := ListReengagementCohortEpisodes(ctx, sentDay)
 		connect.AssertEqual(t, len(episodes), 1)
 		if starts := episodes[0].Facts.PaidStarts; len(starts) != 1 || !starts[0].Equal(creditTime) {
-			t.Fatalf("paid after the mail %v, want %s", starts, creditTime)
+			t.Errorf("paid after the re-engagement mail %v, want %s", starts, creditTime)
 		}
 	})
 }
