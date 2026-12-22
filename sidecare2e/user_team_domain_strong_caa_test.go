@@ -71,6 +71,10 @@ func TestE2eUserTeam7HostedStrongCaaConfiguration(t *testing.T) {
 		if state.Apex() == "" || len(state.CustomDomains) != 1 || state.CustomDomains[0].Domain != team7CaaDomain {
 			t.Fatal("the Owner console lacks the verified domain and its DNS label")
 		}
+		// a new network may hold one TLS name, and this one maps two hosts
+		if err := worldAgeNetwork(ctx, team.NetworkId, settings.NetworkAge); err != nil {
+			t.Fatal(err)
+		}
 		if err := world.VerifyNetwork(ctx, team.WorldNetwork, false, settings.Tls); err != nil {
 			t.Fatal(err)
 		}
