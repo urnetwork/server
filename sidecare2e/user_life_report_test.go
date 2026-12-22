@@ -34,6 +34,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -53,8 +54,10 @@ func TestE2eUserLife1(t *testing.T) {
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
 	}
+	closing := newLife1Close(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
+		closing.join(settings)
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockTlsedge, WorldBlockDns}
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.Sidecar = sidecart3.DefaultT3SidecarSettings()
@@ -154,6 +157,14 @@ func TestE2eUserLife1(t *testing.T) {
 			Category: category,
 			Urls:     []string{"https://" + serverName + lifeReportPath + "?" + lifeReportQuery + "=" + lifeReportThirdParty},
 		}
+		// what the reporter wrote after his link's path is in the report he sends api, and nowhere else
+		capture := closing.currentCapture()
+		capture.AddSecret("reported link's query", []byte(lifeReportQuery))
+		capture.AddSecret("reported link's third party", []byte(lifeReportThirdParty))
+		if err := capture.ExpectCredential("reported link's ", sidecartest.PrivacyClassHandler, "api request body"); err != nil {
+			t.Fatal(err)
+		}
+		life1PlantPage(world)
 		publicAnswer := lifeReportPost(t, ctx, world, report, "")
 		var joined controller.AbuseStaffJoinResult
 		lifeReportStaffCall(t, ctx, world, first, http.StatusOK, map[string]any{
@@ -319,6 +330,7 @@ func TestE2eUserLife1(t *testing.T) {
 		if len(unjoined.Cases) != 0 {
 			t.Fatalf("the unallocated name left %d cases", len(unjoined.Cases))
 		}
+		closing.finish(ctx, t)
 		if qualification != nil {
 			qualification.finish(t, world)
 		}
