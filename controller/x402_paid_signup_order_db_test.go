@@ -107,7 +107,7 @@ func x402OrderTestRecorded(ctx context.Context, transaction string) (settledNotG
 // takes no money. Before, the admission settled the payment, and the panic
 // left it taken with no network and no record (PAYCHAN 12-20).
 func TestAgentPaidSignupTakesNoMoneyWhenItsNetworkCreateFails(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := context.Background()
 		t := tb
@@ -147,7 +147,7 @@ func TestAgentPaidSignupTakesNoMoneyWhenItsNetworkCreateFails(t *testing.T) {
 // has an account, takes no money. Before, the payment settled first, and the
 // agent was told to write to support to get it back.
 func TestAgentPaidSignupTakesNoMoneyWhenItsWalletHasAnAccount(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := context.Background()
 		t := tb
@@ -201,7 +201,7 @@ func TestAgentPaidSignupTakesNoMoneyWhenItsWalletHasAnAccount(t *testing.T) {
 // confirm gets its network, and the payment is held for that network: the
 // reconciler grants it there once its chain confirms it.
 func TestAgentPaidSignupPendingSettlementIsHeldForItsNetwork(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := context.Background()
 		t := tb
@@ -252,7 +252,7 @@ func x402OrderTestAgentBuy(routes *router.Router, payment string) *httptest.Resp
 // money. Before, the payment settled first, and a create that panicked left
 // it taken with no network and no record.
 func TestX402PurchaseWithoutAnAccountTakesNoMoneyWhenItsNetworkCreateFails(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := context.Background()
 		t := tb
@@ -284,7 +284,7 @@ func TestX402PurchaseWithoutAnAccountTakesNoMoneyWhenItsNetworkCreateFails(t *te
 // and the payment is held for that network, bound to it: the reconciler grants
 // it there once its chain confirms it.
 func TestX402PurchaseWithoutAnAccountPendingSettlementIsHeldForItsNetwork(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := context.Background()
 		t := tb
@@ -324,7 +324,7 @@ func TestX402PurchaseWithoutAnAccountPendingSettlementIsHeldForItsNetwork(t *tes
 // nothing and answers no network: the network made for it stays unbound, and
 // none of its credentials is shown.
 func TestX402PurchaseWithoutAnAccountUnsettledPaymentAnswersNoNetwork(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := context.Background()
 		t := tb

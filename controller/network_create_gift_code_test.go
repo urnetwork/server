@@ -54,6 +54,7 @@ func networkCreateGiftTestReferrer(ctx context.Context, networkId server.Id) *se
 // referral code the sign-up names itself is linked first and is never
 // replaced by the gift's giver. A data code at sign-up is not Pro.
 func TestNetworkCreateWithGiftCodeLinksTheGiver(t *testing.T) {
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer model.Testing_SetGiftConfig(model.Testing_GiftConfig())()
@@ -78,16 +79,14 @@ func TestNetworkCreateWithGiftCodeLinksTheGiver(t *testing.T) {
 		if referrer := networkCreateGiftTestReferrer(ctx, networkId); referrer == nil || *referrer != giverNetworkId {
 			t.Fatalf("the new network's referrer is %v, want the giver %s", referrer, giverNetworkId)
 		}
-		if 0 < model.Pro().DataAmount(true) {
-			proData := model.ByteCount(0)
-			for _, balance := range model.GetActiveTransferBalances(ctx, networkId) {
-				if balance.Pro {
-					proData += balance.BalanceByteCount
-				}
+		proData := model.ByteCount(0)
+		for _, balance := range model.GetActiveTransferBalances(ctx, networkId) {
+			if balance.Pro {
+				proData += balance.BalanceByteCount
 			}
-			if proData != model.Pro().DataAmount(true) {
-				t.Fatalf("the new network holds %d bytes of Pro data, want the cycle's %d", proData, model.Pro().DataAmount(true))
-			}
+		}
+		if proData != 2*model.Tib {
+			t.Fatalf("the new network holds %d bytes of Pro data, want the cycle's %d", proData, 2*model.Tib)
 		}
 
 		// the sign-up's own referral code wins

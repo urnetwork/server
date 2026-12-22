@@ -4,10 +4,10 @@ package controller
 // $3/TiB. It is the pack for x402 clients with a $1 per-payment cap, which every
 // other price is over (Cloudflare Agents' withX402Client cannot raise its cap),
 // and it is sold over x402 and with Gamma only (the owner, 2026-11-11). By card
-// its fees would be about 40% of the sale. config/all/pro.yml says so in the
-// pack's rails, and these tests read the environment's pro.yml, the one the
-// config release ships; gamma_256gib_db_test.go has the Gamma purchase and the
-// x402 grant against the database.
+// its fees would be about 40% of the sale. pro.yml says so in the pack's rails:
+// model.TestProDataCodeSkusByRail checks the deployed one, and these tests sell
+// a synthetic pack with the same rails (dataPackTestSkus). The Gamma purchase
+// and the x402 grant against the database are in gamma_256gib_db_test.go.
 //
 // Before this change pro.yml had no ids or rails, and each path kept its own
 // list of 1 TiB and 10 TiB: x402 offered no pack at $1 or less, and the card,
@@ -19,7 +19,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 
@@ -40,11 +39,10 @@ const data256GibTestRefusal = "The 256 GiB data pack is sold only over x402 and 
 // exactly 256 GiB, quoted on every network with no cap to raise, and a payment
 // for those terms is settled and granted as 256 GiB of data, not Pro.
 func TestX402SellsThe256GibPack(t *testing.T) {
-	skipWithoutProYml(t)
-	proSkus := slices.Clone(model.Pro().DataCodeSkus)
+	installSyntheticPro(t)
 	setup := newX402V2TestSetup(t)
-	// the setup prices 1 TiB alone; sell what this environment's pro.yml sells
-	t.Cleanup(model.Testing_SetSkuPrices(5, 600*model.Gib, proSkus))
+	// the setup prices 1 TiB alone; sell every pack
+	dataPackTestInstall(t, dataPackTestSkus()...)
 
 	// this x402.yml lists pro_1month and data_1tib only: the pack is pro.yml's
 	sku := x402SkuByIdForConfig(setup.config, data256GibTestSkuId)
@@ -152,7 +150,8 @@ func TestX402SellsThe256GibPack(t *testing.T) {
 // the signed-in checkout and on /pay/data/checkout, before anything of Stripe's
 // is touched: it never reaches a Stripe price.
 func TestCardRefusesThe256GibPack(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
+	dataPackTestInstall(t, dataPackTestSkus()...)
 	cryptoTestHasAuthMethod(t, true)
 	cryptoTestResetLimiters()
 
@@ -187,7 +186,7 @@ func TestCardRefusesThe256GibPack(t *testing.T) {
 // signed-in invoice, the invoice without sign-in, the quote and USDC by
 // Solana Pay. No coin's catalog offers it.
 func TestCryptoRefusesThe256GibPack(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	config := cryptoTestConfig()
 	for _, assetConfig := range config.Assets {
 		assetConfig.Items = append(assetConfig.Items, data256GibTestSkuId)
@@ -276,7 +275,8 @@ func TestAppStoreRefusesThe256GibPack(t *testing.T) {
 // Gamma's top-up choices take the pack: a setting that names it is refused
 // only with the list of what Gamma sells, which names it too.
 func TestGammaTopupChoicesNameThe256GibPack(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
+	dataPackTestInstall(t, dataPackTestSkus()...)
 	clientSession := solanaTestPaymentSession(server.NewId())
 	unknown := "data_7tib"
 	result, err := SetGammaSettings(&GammaSettingsArgs{TopupItemId: &unknown}, clientSession)

@@ -12,7 +12,7 @@ package controller
 // the missing network: the customer paid and got nothing. Now deletion ends the
 // automatic charges and voids the open intents, waits for a charge in flight
 // to be credited, and the biller charges no intent whose network is gone.
-// Needs the test database and pro.yml.
+// Needs the test database.
 
 import (
 	"context"
@@ -70,7 +70,7 @@ func gammaDeletedTestBuy(t testing.TB, f *gammaDbFixture, clientSession *session
 // renewal's charge would spend the deposit for a network the credit cannot
 // reach.
 func TestGammaDeletedAccountIsNeverRenewed(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -113,7 +113,7 @@ func TestGammaDeletedAccountIsNeverRenewed(t *testing.T) {
 // zero from the deletion on (its data went to a code), so every check would
 // buy one, an hour apart, until the deposit runs dry.
 func TestGammaDeletedAccountIsNeverToppedUp(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -141,7 +141,7 @@ func TestGammaDeletedAccountIsNeverToppedUp(t *testing.T) {
 // The same once the deleted account's data balance expires: the rows of a
 // deleted network stay, and a balance that ends reads as empty.
 func TestGammaDeletedAccountIsNeverToppedUpWhenItsBalanceExpires(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -172,7 +172,7 @@ func TestGammaDeletedAccountIsNeverToppedUpWhenItsBalanceExpires(t *testing.T) {
 // A seat demand the account raised at its client limit is not answered once
 // the account is deleted: the upgrade would buy Pro for a network that is gone.
 func TestGammaDeletedAccountIsNeverUpgradedAtItsClientLimit(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -197,7 +197,7 @@ func TestGammaDeletedAccountIsNeverUpgradedAtItsClientLimit(t *testing.T) {
 // A purchase the customer started before deleting the account is voided: a
 // mint into the deposit afterwards is not spent for it.
 func TestGammaDeletedAccountsOpenPurchaseIsNeverCharged(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -224,7 +224,7 @@ func TestGammaDeletedAccountsOpenPurchaseIsNeverCharged(t *testing.T) {
 // A charge skipped before the deletion is not re-armed when the deposit
 // changes after it.
 func TestGammaDeletedAccountsSkippedChargeIsNeverRetried(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -263,7 +263,7 @@ func TestGammaDeletedAccountsSkippedChargeIsNeverRetried(t *testing.T) {
 // A charge in a batch that can still land holds the deletion: once it lands it
 // is credited to the account, and the retried deletion goes ahead.
 func TestGammaDeletionWaitsForAChargeInFlight(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -297,7 +297,7 @@ func TestGammaDeletionWaitsForAChargeInFlight(t *testing.T) {
 // batch) while its charge is in the live batch: the batch is never sent again,
 // and once its era is over the charge stays out of the next one.
 func TestGammaLiveBatchIsNeverResubmittedForANetworkThatIsGone(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -335,7 +335,7 @@ func TestGammaLiveBatchIsNeverResubmittedForANetworkThatIsGone(t *testing.T) {
 // the biller raises one alarm for it, so an operator can decide what the
 // customer is owed (gamma cannot be refunded on chain).
 func TestGammaSpendForANetworkThatIsGoneRaisesAnAlarm(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx

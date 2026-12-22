@@ -5,7 +5,7 @@ package controller
 // refund past the 30-day unlink through the invoice's unlink pointer, a
 // refund of the old Solana Pay endpoints' payments by their reference, and the
 // guard that never credits a refunded invoice again. Needs the test database
-// (server.DefaultTestEnv) and pro.yml.
+// (server.DefaultTestEnv).
 
 import (
 	"context"
@@ -84,7 +84,7 @@ func cryptoRefundTestBalanceEnd(t testing.TB, ctx context.Context, balanceId ser
 // ended: the balance keeps its own end. It used to be refused as ending
 // nothing, recorded nothing, and kept counting.
 func TestCryptoOperatorRefundAfterTheGrantEnded(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})
@@ -126,7 +126,7 @@ func TestCryptoOperatorRefundAfterTheGrantEnded(t *testing.T) {
 // the plan's window marked under its pointer. It used to be refused (refund by
 // hand), and the unlink's random ids left nothing to find the renewal by.
 func TestCryptoOperatorRefundPastTheUnlink(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		setProCycleTestData(t, reconcileTestProByteCount)
@@ -209,7 +209,7 @@ func TestCryptoOperatorRefundPastTheUnlink(t *testing.T) {
 // with a marker of what it covered; a stale digest writes nothing. There was
 // no entry point: no crypto invoice names these payments.
 func TestCryptoOperatorRefundBySolanaReference(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()
@@ -347,7 +347,7 @@ func TestCryptoOperatorRefundBySolanaReference(t *testing.T) {
 // its code, has its receipt marked orphaned, and the reconcile records the
 // transaction once for an operator.
 func TestCryptoOperatorCreditRefusesARefundedInvoice(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()
@@ -451,7 +451,7 @@ func TestCryptoOperatorCreditRefusesARefundedInvoice(t *testing.T) {
 // credited, a destination that is not an address, an outgoing transaction that
 // is not one, and a Solana Pay reference nothing paid or no intent has.
 func TestCryptoOperatorRefundRefusals(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})

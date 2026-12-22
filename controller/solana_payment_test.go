@@ -17,7 +17,7 @@ import (
 // pro.yml, never taken from the client. A client-supplied amount would let anyone quote
 // themselves a year for a cent.
 func TestSolanaPlanPriceComesFromTheServer(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	monthly, ok := solanaPlanPriceUsd(model.SolanaPlanMonthly)
 	connect.AssertEqual(t, ok, true)
@@ -80,7 +80,7 @@ func TestSolanaUnderpaymentIsRefused(t *testing.T) {
 // discarded as "no matching USDC payment". The customer paid five dollars and received
 // nothing at all, with no error anywhere.
 func TestSolanaMonthlyPaymentIsNoLongerIgnored(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	monthlyPrice, ok := solanaPlanPriceUsd(model.SolanaPlanMonthly)
 	connect.AssertEqual(t, ok, true)
@@ -201,7 +201,7 @@ func solanaTestAmountSuffixes(t testing.TB, suffixMicros ...int64) {
 //     discarded here, so a duplicate or failed intent looked exactly like a success and
 //     the customer was sent off to pay against an intent that did not exist.
 func TestSolanaIntentQuoteIsTheServersAndDuplicatesAreLoud(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -221,8 +221,8 @@ func TestSolanaIntentQuoteIsTheServersAndDuplicatesAreLoud(t *testing.T) {
 		reference := solanaSyntheticReference("intent-quote-1")
 		solanaTestAmountSuffixes(t, 101)
 		// the quote is the price plus the reserved sub-cent suffix
-		quotedMonthlyUsd := model.SolanaMicroToUsd(model.SolanaUsdToMicro(model.Pro().PriceMonthlyUsd()) + 101)
-		quotedYearlyUsd := model.SolanaMicroToUsd(model.SolanaUsdToMicro(model.Pro().PriceYearlyUsd()) + 101)
+		quotedMonthlyUsd := model.SolanaMicroToUsd(model.SolanaUsdToMicro(5) + 101)
+		quotedYearlyUsd := model.SolanaMicroToUsd(model.SolanaUsdToMicro(40) + 101)
 
 		result, err := CreateSolanaPaymentIntent(&SolanaPaymentIntentArgs{
 			Reference: reference,
@@ -302,7 +302,7 @@ func solanaTestPayment(reference string, signature string, amountUsd float64) *S
 // not found again, so Helius redelivering the same transaction cannot buy a second
 // month with the same money.
 func TestSolanaWebhookGrantsExactlyThePlanQuoted(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -340,7 +340,7 @@ func TestSolanaWebhookGrantsExactlyThePlanQuoted(t *testing.T) {
 		balances := model.GetActiveTransferBalances(ctx, networkId)
 		connect.AssertEqual(t, len(balances), 1)
 		connect.AssertEqual(t, balances[0].Pro, true)
-		connect.AssertEqual(t, balances[0].BalanceByteCount, model.Pro().DataAmount(true))
+		connect.AssertEqual(t, balances[0].BalanceByteCount, 2*model.Tib)
 		connect.AssertEqual(t, balances[0].EndTime.Sub(balances[0].StartTime), 30*24*time.Hour+model.ProGrantGrace)
 		// the month's own balance: a MONTH plus the grace period. The
 		// year-for-everything webhook fails here.
@@ -366,7 +366,7 @@ func TestSolanaWebhookGrantsExactlyThePlanQuoted(t *testing.T) {
 // `>= 40` bug: any payment of 40+ USDC used to buy a YEAR, whatever the customer had
 // actually chosen. A generous $100 against a $5 monthly quote is honored -- as a month.
 func TestSolanaWebhookOverpaymentBuysThePlanQuotedNotAYear(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -414,7 +414,7 @@ func TestSolanaWebhookOverpaymentBuysThePlanQuotedNotAYear(t *testing.T) {
 // consume the intent. The quote survives, so when the customer then pays the price they
 // were quoted, the plan still lands, as the YEAR that was quoted.
 func TestSolanaWebhookUnderpaymentTakesNothingAndKeepsTheQuote(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -482,7 +482,7 @@ func TestSolanaWebhookUnderpaymentTakesNothingAndKeepsTheQuote(t *testing.T) {
 // "Ignoring..." message logged. Every skip is now a `continue`, so a payment is
 // found wherever it sits in the delivery.
 func TestSolanaWebhookBatchSurvivesLeadingNoise(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -547,7 +547,7 @@ func TestSolanaWebhookBatchSurvivesLeadingNoise(t *testing.T) {
 // landing in that gap still resolves the reference -- the search ignores
 // expires_at on purpose -- and is credited. Late is not fraudulent.
 func TestSolanaWebhookLatePaymentStillCredits(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -603,7 +603,7 @@ func TestSolanaWebhookLatePaymentStillCredits(t *testing.T) {
 // S3: money that arrived and bought nothing must leave a row an operator can see
 // and repair from -- not just a log line behind a 200.
 func TestSolanaWebhookRecordsUnmatchedAndUnderpaid(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -683,7 +683,7 @@ func TestSolanaWebhookRecordsUnmatchedAndUnderpaid(t *testing.T) {
 // payment of the same amount is recorded for support with the sender and the
 // reason, and a redelivery credits nothing twice.
 func TestSolanaWebhookCreditsMemolessExactAmount(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -707,7 +707,7 @@ func TestSolanaWebhookCreditsMemolessExactAmount(t *testing.T) {
 		}, userSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, intentResult.Error, nil)
-		connect.AssertEqual(t, model.SolanaUsdToMicro(intentResult.AmountUsd), model.SolanaUsdToMicro(model.Pro().PriceMonthlyUsd())+4317)
+		connect.AssertEqual(t, model.SolanaUsdToMicro(intentResult.AmountUsd), model.SolanaUsdToMicro(5)+4317)
 
 		sentAt := server.NowUtc().Add(time.Minute)
 		payment := solanaMemolessPayment("sig-memoless-webhook-1", solanaReceiverAddresses[0], intentResult.AmountUsd, sentAt)

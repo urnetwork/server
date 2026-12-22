@@ -10,7 +10,7 @@ package controller
 // on beside a card plan, and a Gamma plan bought beside a renewing one. In both
 // orders the second charge is refused or skipped now, and a renewal held back
 // by another subscription starts where that one ended. Against the test
-// database, the simulated chain and a fake Stripe. Needs pro.yml.
+// database, the simulated chain and a fake Stripe.
 
 import (
 	"context"
@@ -58,7 +58,7 @@ var gammaOtherProTestStores = []string{model.SubscriptionMarketApple, model.Subs
 // asks for Gamma renewal back on. Both would bill the same days, so it stays
 // off, with the reason.
 func TestGammaRenewalCannotBeTurnedBackOnBesideACardPlan(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -90,7 +90,7 @@ func TestGammaRenewalCannotBeTurnedBackOnBesideACardPlan(t *testing.T) {
 // renews nothing while it covers; once it ends, inside the Gamma term's grace,
 // the renewal is charged and its term starts where the other one ended.
 func TestGammaRenewalSkipsATermAnotherProSubscriptionBills(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	for _, market := range gammaOtherProTestStores {
 		t.Logf("market %s", market)
 		server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -140,7 +140,7 @@ func TestGammaRenewalSkipsATermAnotherProSubscriptionBills(t *testing.T) {
 // A renewal made before another subscription started is not charged while
 // that one covers the term it would buy, though the deposit can pay it.
 func TestGammaOpenRenewalIsNotChargedOnceAnotherProSubscriptionStarts(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -178,7 +178,7 @@ func TestGammaOpenRenewalIsNotChargedOnceAnotherProSubscriptionStarts(t *testing
 // beside a renewing Gamma plan. A data pack is not Pro and is sold, and a
 // one-time crypto year, which never renews, refuses nothing.
 func TestGammaProPurchaseRefusedBesideARenewingSubscription(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -211,7 +211,7 @@ func TestGammaProPurchaseRefusedBesideARenewingSubscription(t *testing.T) {
 // Another Pro subscription first: Gamma renewal is not turned on beside one
 // that renews, and nothing else in the request is applied.
 func TestGammaRenewalCannotBeTurnedOnBesideARenewingSubscription(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		now := server.NowUtc()
@@ -236,7 +236,7 @@ func TestGammaRenewalCannotBeTurnedOnBesideARenewingSubscription(t *testing.T) {
 // its renewal still bills: Gamma renewal and a Gamma plan wait for it, and
 // are open once Stripe has given up on it.
 func TestGammaRenewalRefusedWhileStripeStillBillsItsLastWindow(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -275,7 +275,7 @@ func TestGammaRenewalRefusedWhileStripeStillBillsItsLastWindow(t *testing.T) {
 // A free account at its client limit is not upgraded with Gamma while another
 // Pro subscription pays for now, though its entitlement does not show yet.
 func TestGammaSeatUpgradeSkippedWhileAnotherProSubscriptionBills(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -297,7 +297,7 @@ func TestGammaSeatUpgradeSkippedWhileAnotherProSubscriptionBills(t *testing.T) {
 // charged while that one covers the days it would buy: its status says why. It
 // is charged if the other one ends while it is still open.
 func TestGammaOpenPurchaseIsNotChargedOnceAnotherProSubscriptionStarts(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx

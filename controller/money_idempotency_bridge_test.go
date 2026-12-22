@@ -25,9 +25,9 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
-// Skips a test that needs pro.yml where it is absent.
-func MoneyIdempotencyTestSkipWithoutProYml(t testing.TB) {
-	skipWithoutProYml(t)
+// Gives the test a product spec of its own until it ends (installSyntheticPro).
+func MoneyIdempotencyTestInstallSyntheticPro(t testing.TB) {
+	installSyntheticPro(t)
 }
 
 // Resets the per-address, per-network, gift and claim limiters, so a test's

@@ -62,7 +62,7 @@ func (self *purchaseGuestDbNetwork) addSignIn(t testing.TB) {
 // The buy-data pages' purchases for a network named by the buyer, and a data
 // pack with crypto for the caller's own network.
 func TestGuestNetworkRefusedForDataPurchases(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()
@@ -149,7 +149,7 @@ func TestGuestNetworkRefusedForDataPurchases(t *testing.T) {
 // A Gamma data pack delivered to the guest network is refused; as a code it
 // is not.
 func TestGuestNetworkRefusedForGammaDataPack(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx

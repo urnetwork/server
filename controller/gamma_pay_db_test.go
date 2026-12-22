@@ -15,7 +15,7 @@ package controller
 // block a retired runtime ran is read while none of our spends is in flight;
 // renewals, top-ups and seat upgrades are charged automatically, once per
 // period, within the monthly limit, and never change the provide mode. Needs
-// the test database and pro.yml.
+// the test database.
 
 import (
 	"context"
@@ -112,7 +112,7 @@ func gammaDbCount(t testing.TB, ctx context.Context, sql string, args ...any) (c
 const gammaTestColdkey = "5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty"
 
 func TestGammaPurchaseIsChargedOnceAndCreditedOnTheSpend(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -215,7 +215,7 @@ func TestGammaPurchaseIsChargedOnceAndCreditedOnTheSpend(t *testing.T) {
 // the charge is skipped before anything new is signed, and goes out again
 // (same reference, a new spend) only once the deposit changes.
 func TestGammaSkippedSpendFailsCleanlyAndRetriesOnlyAfterTheDepositChanges(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -284,7 +284,7 @@ func TestGammaSkippedSpendFailsCleanlyAndRetriesOnlyAfterTheDepositChanges(t *te
 // not mirror) is skipped before anything is recorded or sent, and goes out
 // again only once its deposit changes.
 func TestGammaChargeTheChainRefusesIsSkippedBeforeAnythingIsSent(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -318,7 +318,7 @@ func TestGammaChargeTheChainRefusesIsSkippedBeforeAnythingIsSent(t *testing.T) {
 }
 
 func TestGammaExpiredBatchGoesOutAgainWithTheSameReference(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -358,7 +358,7 @@ func TestGammaExpiredBatchGoesOutAgainWithTheSameReference(t *testing.T) {
 }
 
 func TestGammaMovedNonceWithoutOurBatchHoldsForReview(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -390,7 +390,7 @@ func TestGammaMovedNonceWithoutOurBatchHoldsForReview(t *testing.T) {
 // in that hotkey's GammaSpent total, and is recorded as a direct payment its
 // payer can claim (gamma_claim.go).
 func TestGammaSpendWeNeverIssuedRaisesAnAlarm(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -420,7 +420,7 @@ func TestGammaSpendWeNeverIssuedRaisesAnAlarm(t *testing.T) {
 }
 
 func TestGammaUnreviewedRuntimePausesTheBillerWithoutCrashing(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -452,7 +452,7 @@ func TestGammaUnreviewedRuntimePausesTheBillerWithoutCrashing(t *testing.T) {
 // our spends in flight, the same block holds the cursor and pauses, with an
 // alarm: a spend could not be resolved from it.
 func TestGammaRetiredRuntimeBlockIsReadOnlyWithNothingInFlight(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -486,7 +486,7 @@ func TestGammaRetiredRuntimeBlockIsReadOnlyWithNothingInFlight(t *testing.T) {
 }
 
 func TestGammaUnavailableUntilTheOnChainSetupExists(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -575,7 +575,7 @@ func TestGammaUnavailableUntilTheOnChainSetupExists(t *testing.T) {
 // A payer whose coldkey cannot open a deposit at the account's hotkey gets a
 // second hotkey, derived at the next index.
 func TestGammaSecondHotkeyForAnotherColdkey(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -605,7 +605,7 @@ func TestGammaSecondHotkeyForAnotherColdkey(t *testing.T) {
 // account gets a hotkey of the current master, at the next index, and that is
 // the one charged.
 func TestGammaHotkeyOfAnEarlierMasterIsNotHandedOutAgain(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -640,7 +640,7 @@ func TestGammaHotkeyOfAnEarlierMasterIsNotHandedOutAgain(t *testing.T) {
 }
 
 func TestGammaRenewsTopsUpAndUpgradesAutomatically(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx

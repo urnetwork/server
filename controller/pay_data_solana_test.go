@@ -22,7 +22,8 @@ import (
 // TestDataPackPriceUsd pins that the USDC quote is the pro.yml price -- the same
 // number the site shows and Stripe charges -- never a client-supplied amount.
 func TestDataPackPriceUsd(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
+	dataPackTestInstall(t, dataPackTestSkus()...)
 
 	price, ok := dataPackPriceUsd(StripeItemData1Tib, model.DataRailCrypto)
 	connect.AssertEqual(t, ok, true)
@@ -89,6 +90,7 @@ func TestPayDataSolanaStatusOf(t *testing.T) {
 // TestPayDataSolanaIntentEarlyErrors pins the refusals that happen before any
 // lookup: nothing here touches the database.
 func TestPayDataSolanaIntentEarlyErrors(t *testing.T) {
+	installSyntheticPro(t)
 	clientSession := session.Testing_CreateClientSession(context.Background(), nil)
 	reference := "7Gk3sQx9pLmN2vB4cD6eF8hJ1kM5nP7rS9tU2wY4zA6B"
 
