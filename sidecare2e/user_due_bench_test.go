@@ -8,12 +8,14 @@
 package sidecare2e
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"runtime"
 	"slices"
@@ -278,11 +280,21 @@ type due29Bench struct {
 	container func(directory string) (sidecar.HarnessContainer, string)
 	// The windows the bench set, by task, for the trials which come without one.
 	windows map[string]time.Duration
-	count   atomic.Int64
+	// What the bench has yet to ask for and what each deadline trial did, with
+	// the first task among them.
+	ahead map[harnessbench.DeadlineTrial]harnessbench.DeadlineOutcome
+	ran   map[harnessbench.DeadlineTrial]harnessbench.CalibrationObservation
+	first string
+	count atomic.Int64
 }
 
 // What each arm of a setting's comparison did, by what the bench asked for.
 type due29Arms map[harnessbench.SettingRequest]harnessbench.CalibrationObservation
+
+// The clocks a deadline trial can run under.
+func due29Frames() []harnessbench.DeadlineFrame {
+	return []harnessbench.DeadlineFrame{harnessbench.DeadlineHidden, harnessbench.DeadlineCountdown, harnessbench.DeadlineTiers, harnessbench.DeadlinePhase}
+}
 
 // The settings row a clock treatment is served under.
 func due29Frame(frame harnessbench.DeadlineFrame) *sidecar.HarnessModelSettings {
@@ -302,54 +314,97 @@ func (self *due29Bench) calibrate(ctx context.Context, request harnessbench.Cali
 	return outcome.Observation, err
 }
 
-// Runs one deadline trial under its clock.
+// Runs a task's deadline trials of one round. The bench asks for them one by
+// one, each clock with the skeleton rule and without, and no trial knows of
+// another, so the first that is asked for starts all of them.
 func (self *due29Bench) deadline(ctx context.Context, trial harnessbench.DeadlineTrial) (harnessbench.DeadlineOutcome, error) {
 	self.windows[trial.Trial.TaskId] = trial.Window
-	return self.trial(ctx, trial, due29Frame(trial.Frame))
+	self.first = cmp.Or(self.first, trial.Trial.TaskId)
+	outcome, found := self.ahead[trial]
+	if !found {
+		var trials []harnessbench.DeadlineTrial
+		for _, frame := range due29Frames() {
+			for _, skeleton := range []bool{false, true} {
+				each := trial
+				each.Frame, each.Skeleton = frame, skeleton
+				trials = append(trials, each)
+			}
+		}
+		outcomes, errs := make([]harnessbench.DeadlineOutcome, len(trials)), make([]error, len(trials))
+		var wait sync.WaitGroup
+		for index, each := range trials {
+			wait.Go(func() { outcomes[index], errs[index] = self.trial(ctx, each, due29Frame(each.Frame)) })
+		}
+		wait.Wait()
+		if err := errors.Join(errs...); err != nil {
+			return outcome, err
+		}
+		for index, each := range trials {
+			self.ahead[each] = outcomes[index]
+		}
+		if outcome, found = self.ahead[trial]; !found {
+			return outcome, fmt.Errorf("the bench host has no clock %q", trial.Frame)
+		}
+	}
+	self.ran[trial] = outcome.Observation
+	return outcome, nil
 }
 
 // Runs one arm of a setting's comparison: the shipped clock with that one
-// setting changed, or for the clock itself the countdown against the phase.
+// setting changed, or for the clock itself the countdown against the phase. An
+// arm that is a clock the deadline tasks already ran under is those runs, so
+// every setting is held against the one control.
 func (self *due29Bench) setting(ctx context.Context, request harnessbench.SettingRequest) (harnessbench.CalibrationObservation, error) {
-	window := self.windows[request.Trial.TaskId]
-	if window == 0 {
-		return harnessbench.CalibrationObservation{}, fmt.Errorf("no deadline was measured on %s", request.Trial.TaskId)
-	}
-	trial := harnessbench.DeadlineTrial{Trial: request.Trial, Round: request.Round, Frame: harnessbench.DeadlineTiers, Window: window}
+	trial := harnessbench.DeadlineTrial{Trial: request.Trial, Round: request.Round, Frame: harnessbench.DeadlineTiers, Window: self.windows[request.Trial.TaskId]}
 	row := &sidecar.HarnessModelSettings{MeasuredOn: due29MeasuredOn}
 	toggle := map[bool]sidecar.HarnessSwitch{false: sidecar.HarnessSwitchOff, true: sidecar.HarnessSwitchOn}[request.Enabled]
+	control := !request.Enabled
 	switch request.Setting {
 	case "phase_only":
 		trial.Frame = map[bool]harnessbench.DeadlineFrame{false: harnessbench.DeadlineCountdown, true: harnessbench.DeadlinePhase}[request.Enabled]
-		row = due29Frame(trial.Frame)
+		control, row = true, nil
 	case "phase_steers":
-		row.PhaseSteers = toggle
+		row.PhaseSteers, control = toggle, request.Enabled
 	case "deadline_reminders":
-		row.DeadlineReminders = toggle
+		row.DeadlineReminders, control = toggle, request.Enabled
 	case "require_passes":
 		row.RequirePasses = toggle
 	case "refuse_later":
 		row.RefuseLater = toggle
+	case "deadline_drift":
+		row.DeadlineDriftTurns = 2
+	case "deadline_correction":
+		row.DeadlineEstimatePercent = 120
+	case "deadline_wrap":
+		row.DeadlineWrapPercent = 15
+	case "deadline_effort":
+		row.DeadlineEffort = sidecar.InferEffortOff
 	default:
-		if !request.Enabled {
-			row = nil
-			break
+		return harnessbench.CalibrationObservation{}, fmt.Errorf("the bench host cannot vary %s", request.Setting)
+	}
+	if !control {
+		outcome, err := self.trial(ctx, trial, row)
+		return outcome.Observation, err
+	}
+	ran, found := self.ran[trial]
+	if !found {
+		return ran, fmt.Errorf("no deadline was measured on %s", request.Trial.TaskId)
+	}
+	named := row != nil && slices.ContainsFunc([]sidecar.HarnessSwitch{row.PhaseSteers, row.DeadlineReminders, row.RequirePasses, row.RefuseLater}, func(each sidecar.HarnessSwitch) bool {
+		return each != sidecar.HarnessSwitchDefault
+	})
+	if named && request.Round == 1 && request.Trial.TaskId == self.first {
+		// One run with the switch named says that it is how the clock ships.
+		outcome, err := self.trial(ctx, trial, row)
+		if err != nil {
+			return ran, err
 		}
-		switch request.Setting {
-		case "deadline_drift":
-			row.DeadlineDriftTurns = 2
-		case "deadline_correction":
-			row.DeadlineEstimatePercent = 120
-		case "deadline_wrap":
-			row.DeadlineWrapPercent = 15
-		case "deadline_effort":
-			row.DeadlineEffort = sidecar.InferEffortOff
-		default:
-			return harnessbench.CalibrationObservation{}, fmt.Errorf("the bench host cannot vary %s", request.Setting)
+		outcome.Observation.Run.RunId = ran.Run.RunId
+		if !reflect.DeepEqual(outcome.Observation, ran) {
+			return ran, fmt.Errorf("%s %t is not how the clock ships: %+v and %+v", request.Setting, request.Enabled, outcome.Observation, ran)
 		}
 	}
-	outcome, err := self.trial(ctx, trial, row)
-	return outcome.Observation, err
+	return ran, nil
 }
 
 // One trial: a fresh Harness, run and folder, and then the key.
