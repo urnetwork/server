@@ -46,10 +46,12 @@ const (
 	userHumanIssuerHost   = "issuer.human.example"
 	userHumanRegistryHost = "registry.human.example"
 	userHumanOtherHost    = "mirror.human.example"
-	userHumanClientId     = "human-fixture-desktop"
-	userHumanScope        = "registry.push"
-	userHumanConnection   = "registry"
-	userHumanOrigin       = "https://ur.io"
+	// gіthub.human.example, its first i the Cyrillic one
+	userHumanLookalikeHost = "xn--gthub-n2e.human.example"
+	userHumanClientId      = "human-fixture-desktop"
+	userHumanScope         = "registry.push"
+	userHumanConnection    = "registry"
+	userHumanOrigin        = "https://ur.io"
 )
 
 // How long a case waits for one thing the phone or the agent does next.
@@ -64,6 +66,13 @@ type userHumanAuthenticator struct {
 	signCount uint32
 	refuse    bool
 	asked     int
+	held      *userHumanHold
+}
+
+// One presence check the person has not answered yet.
+type userHumanHold struct {
+	asked    chan struct{}
+	answered chan struct{}
 }
 
 func newUserHumanAuthenticator(t testing.TB) *userHumanAuthenticator {
@@ -90,13 +99,19 @@ func (self *userHumanAuthenticator) SignWithPresence(messageBase64 string) strin
 	if err != nil {
 		return ""
 	}
-	signCount, refused := func() (uint32, bool) {
+	signCount, refused, held := func() (uint32, bool, *userHumanHold) {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		self.asked += 1
 		self.signCount += 1
-		return self.signCount, self.refuse
+		held := self.held
+		self.held = nil
+		return self.signCount, self.refuse, held
 	}()
+	if held != nil {
+		close(held.asked)
+		<-held.answered
+	}
 	if refused {
 		return ""
 	}
@@ -169,6 +184,15 @@ func (self *userHumanAuthenticator) setRefuse(refuse bool) {
 	self.refuse = refuse
 }
 
+// The next check waits for the person's touch: asked closes once the phone asks, and touch answers it.
+func (self *userHumanAuthenticator) hold() (asked <-chan struct{}, touch func()) {
+	held := &userHumanHold{asked: make(chan struct{}), answered: make(chan struct{})}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.held = held
+	return held.asked, sync.OnceFunc(func() { close(held.answered) })
+}
+
 // One request the registry took.
 type userHumanRegistryRequest struct {
 	Host   string
@@ -191,7 +215,7 @@ type userHumanRegistry struct {
 func newUserHumanRegistry(t testing.TB, issuer *computetest.FakeOauthIssuer) *userHumanRegistry {
 	t.Helper()
 	registry := &userHumanRegistry{issuer: issuer}
-	certificate, _ := s12SdkCertificate(t, map[string]bool{userHumanRegistryHost: true, userHumanOtherHost: true})
+	certificate, _ := s12SdkCertificate(t, map[string]bool{userHumanRegistryHost: true, userHumanOtherHost: true, userHumanLookalikeHost: true})
 	registry.server = httptest.NewUnstartedServer(http.HandlerFunc(registry.serveHttp))
 	registry.server.TLS = &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12}
 	registry.server.StartTLS()
@@ -239,8 +263,12 @@ func (self *userHumanRegistry) serveHttp(w http.ResponseWriter, r *http.Request)
 	case "/v1/log/reversed":
 		answer["line"] = "login ok trace=" + userHumanReversed(last)
 	default:
-		http.NotFound(w, r)
-		return
+		line, found := self.encodedLog(r.URL.Path)
+		if !found {
+			http.NotFound(w, r)
+			return
+		}
+		answer["line"] = line
 	}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(answer)
@@ -300,9 +328,10 @@ type userHumanOverlay struct {
 }
 
 var userHumanOverlayHosts = map[string]netip.AddrPort{
-	userHumanIssuerHost:   netip.MustParseAddrPort("100.85.7.1:443"),
-	userHumanRegistryHost: netip.MustParseAddrPort("100.85.7.2:443"),
-	userHumanOtherHost:    netip.MustParseAddrPort("100.85.7.3:443"),
+	userHumanIssuerHost:    netip.MustParseAddrPort("100.85.7.1:443"),
+	userHumanRegistryHost:  netip.MustParseAddrPort("100.85.7.2:443"),
+	userHumanOtherHost:     netip.MustParseAddrPort("100.85.7.3:443"),
+	userHumanLookalikeHost: netip.MustParseAddrPort("100.85.7.4:443"),
 }
 
 // See sidecar.ServiceEgressOverlay.
@@ -325,7 +354,7 @@ func (self *userHumanOverlay) Dial(ctx context.Context, address netip.AddrPort) 
 	switch address {
 	case userHumanOverlayHosts[userHumanIssuerHost]:
 		return self.issuer.DialContext(ctx, "tcp4", net.JoinHostPort(userHumanIssuerHost, "443"))
-	case userHumanOverlayHosts[userHumanRegistryHost], userHumanOverlayHosts[userHumanOtherHost]:
+	case userHumanOverlayHosts[userHumanRegistryHost], userHumanOverlayHosts[userHumanOtherHost], userHumanOverlayHosts[userHumanLookalikeHost]:
 		return (&net.Dialer{}).DialContext(ctx, "tcp4", self.registry.server.Listener.Addr().String())
 	}
 	return nil, errors.New("the fixture has no such private route")
@@ -358,6 +387,12 @@ type userHumanWorld struct {
 // Runs one case in its own world, scanned at the end for every value the person typed.
 func runUserHuman(t *testing.T, run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
 	t.Helper()
+	runUserHumanWith(t, func(*sidecar.SidecarSettings) {}, run)
+}
+
+// Runs one case whose phone opens over core settings adjust changed, as its clock.
+func runUserHumanWith(t *testing.T, adjust func(*sidecar.SidecarSettings), run func(ctx context.Context, t testing.TB, dana *userHumanWorld)) {
+	t.Helper()
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		empty, err := computetest.NewScriptedModel(nil)
@@ -377,7 +412,7 @@ func runUserHuman(t *testing.T, run func(ctx context.Context, t testing.TB, dana
 		root := dana.phoneRoot()
 		dana.phone = openUserSdkPhoneWithApp(ctx, t, space, root, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 			t.Helper()
-			app, err := sdk.NewSidecarLocal(phone.space, phone.keyStore, dana.person, phone.settings)
+			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, dana.person, phone.settings, adjust)
 			if err != nil {
 				t.Fatalf("open Dana's app with her phone's authenticator: %v", err)
 			}
@@ -521,7 +556,7 @@ func (self *userHumanWorld) connectRegistry(ctx context.Context, t testing.TB) {
 	}
 	private := []*sidecar.ServicePrivateHost{}
 	hosts := []*sidecar.ServiceEgressHost{}
-	for _, host := range []string{userHumanIssuerHost, userHumanRegistryHost, userHumanOtherHost} {
+	for _, host := range []string{userHumanIssuerHost, userHumanRegistryHost, userHumanOtherHost, userHumanLookalikeHost} {
 		pin, err := egress.PrivateKeyPin(ctx, host, 443)
 		if err != nil {
 			t.Fatalf("read the key of %s: %v", host, err)
@@ -532,7 +567,7 @@ func (self *userHumanWorld) connectRegistry(ctx context.Context, t testing.TB) {
 	session := openUserHumanEgress(t, laptop, hosts)
 	defer session.Close()
 	definition, err := sidecar.ServiceDefinitionDiscover(ctx, &sidecar.ServiceDefinitionDiscoverArgs{
-		Issuer: issuer.Issuer(), ClientId: userHumanClientId, ApiHosts: []string{userHumanRegistryHost, userHumanOtherHost},
+		Issuer: issuer.Issuer(), ClientId: userHumanClientId, ApiHosts: []string{userHumanRegistryHost, userHumanOtherHost, userHumanLookalikeHost},
 		Scopes: []string{userHumanScope}, PrivateHosts: private,
 		Fetch: sidecar.ServiceDiscoveryFetch(session, "human-fixture", sidecar.DefaultOauthSettings()),
 	})
