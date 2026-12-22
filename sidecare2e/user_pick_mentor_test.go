@@ -371,8 +371,7 @@ func TestE2eUserPick16(t *testing.T) {
 			[]string{worker, worker, worker, mentor, worker, worker, mentor, worker, mentor},
 			[]string{worker, mentor, worker, userPickGemmaE4b + " local", worker})...)
 		unspent()
-		world.checkUnnamed(t)
-		world.checkTokens(t)
+		world.checkNoPlans(t)
 		closing.finish(ctx, t)
 		qualification.complete()
 	})

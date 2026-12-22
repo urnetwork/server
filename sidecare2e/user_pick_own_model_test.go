@@ -519,9 +519,18 @@ func TestE2eUserPick18(t *testing.T) {
 		for _, check := range unspent {
 			check()
 		}
-		world.checkUnnamed(t)
-		world.checkTokens(t)
+		world.checkNoPlans(t)
 		closing.finish(ctx, t)
 		qualification.complete()
 	})
+}
+
+// The end of a case whose people signed in to no plan: the companies that sell one heard nothing from any device, and no
+// key the world knows is where it may not be.
+func (self *userPickWorld) checkNoPlans(t testing.TB) {
+	t.Helper()
+	for _, request := range slices.Concat(self.companies.browser.Requests(), self.companies.code.Requests(), self.companies.chat.Requests(), self.companies.grok.Requests()) {
+		t.Errorf("a company nobody signed in to was asked %s %s%s", request.Method, request.Host, request.Path)
+	}
+	self.checkSecrets(t, nil)
 }

@@ -772,8 +772,7 @@ func TestE2eUserPick15(t *testing.T) {
 		}
 		world.checkCalls(t, ctx, closing, desktop.device, dana.vault, userPickQwen+" tee")
 		unspent()
-		world.checkUnnamed(t)
-		world.checkTokens(t)
+		world.checkNoPlans(t)
 		closing.finish(ctx, t)
 		qualification.complete()
 	})
