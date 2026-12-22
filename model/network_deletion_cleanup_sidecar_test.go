@@ -156,11 +156,12 @@ func TestDeletedNetworkSidecarTablesAreNamedOnce(t *testing.T) {
 	}
 }
 
-// The deletion removes the domain, mail and account rows in the first list. The closed compute account
+// The deletion removes the domain, mail, support and account rows in the first list. The closed compute account
 // keeps until compute_rollup_day can retire it (QD-1700).
 var (
 	deletedNetworkOwedGoneTables = []string{
-		"network_dns_custom_host", "network_tls_account", "mail_dns_check", "smtp_dmarc_source",
+		"network_dns_custom_host", "network_tls_account", "mail_dns_check", "mail_dns_observation", "smtp_dmarc_source",
+		"feedback_pause",
 		"compute_terms", "compute_auto_renew", "compute_abuse_hold", "compute_overrun_question", "compute_direct_mismatch",
 	}
 	deletedNetworkOwedKeptTables = []string{"compute_account", "compute_charge_total", "compute_charge_pruned",
@@ -296,7 +297,7 @@ func addDeletedNetworkComputeRows(t testing.TB, ctx context.Context, networkId s
 	})
 }
 
-// Seed the departing network's mail data so deletion can be checked across related tables.
+// Seed the departing network's mail data and support pause so deletion can be checked across related tables.
 func addDeletedNetworkMailRows(t testing.TB, ctx context.Context, networkId server.Id, domain string) {
 	t.Helper()
 	now := server.NowUtc()
@@ -306,6 +307,16 @@ func addDeletedNetworkMailRows(t testing.TB, ctx context.Context, networkId serv
 			domain:     domain, kind: "custom", lastCheck: now, lastPass: &now,
 		}
 		check.store(ctx, tx, networkId)
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`INSERT INTO mail_dns_observation (network_id, domain, owner, rrtype, checked_at, result) VALUES ($1, $2, $3, 'MX', $4, 'ok') ON CONFLICT DO NOTHING`,
+			networkId, domain, domain+".", now,
+		))
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`INSERT INTO feedback_pause (network_id, agent, author, create_time) VALUES ($1, 'synthetic-agent', 'synthetic-author', $2)`,
+			networkId, now,
+		))
 		testMailDnsSourceRow(ctx, tx, networkId, domain, now)
 	})
 }

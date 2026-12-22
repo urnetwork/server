@@ -203,6 +203,10 @@ user stack default sidecare2e TestE2eUserTier28
 user stack default sidecare2e TestE2eUserTier29
 user stack node sidecare2e TestE2eUserTier18
 user stack default sidecare2e TestE2eUserTier20Page
+user stack default sidecare2e TestE2eUserTier21
+user stack default sidecare2e TestE2eUserTier22
+user stack default sidecare2e TestE2eUserTier22Downgrade
+user stack default sidecare2e TestE2eUserTier22Routes
 user stack default sidecare2e TestE2eUserTier19
 user stack default sidecare2e TestE2eUserTier19Team
 user stack default sidecare2e TestE2eUserTier19Local tags=sidecar_native_s5
@@ -264,7 +268,10 @@ user stack default sidecare2e TestE2eUserTmpl16
 user stack default sidecare2e TestE2eUserTmpl17
 user stack default sidecare2e TestE2eUserTmpl18
 user stack default sidecare2e TestE2eUserTmpl19
+user stack default sidecare2e TestE2eUserIrev7
+user stack default sidecare2e TestE2eUserIrev9
 user stack default sidecare2e TestE2eUserIrev11
+user stack default sidecare2e TestE2eUserIrev12
 user stack default sidecare2e TestE2eUserCache6
 user stack hosted sidecare2e TestE2eUserFl6
 user stack default sidecare2e TestE2eUserFl7
@@ -274,6 +281,7 @@ user stack default sidecare2e TestE2eUserCache20
 user stack default sidecare2e TestE2eUserImp2
 user stack default sidecare2e TestE2eUserImp15Review
 user stack default sidecare2e TestE2eUserImp15Release
+user stack default sidecare2e TestE2eUserImp16Review
 user stack default sidecare2e TestE2eUserImp16Release
 user stack default sidecare2e TestE2eUserImp17Review
 user stack default sidecare2e TestE2eUserImp19Terminal
@@ -312,3 +320,8 @@ user stack default sidecare2e TestE2eUserTier6X402 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserTier7 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserTier9 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserTier9EarlyEnds tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst14 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst15 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst18 tags=sidecar_native_s5
+user stack node sidecare2e TestE2eUserInst20
+user stack headless sidecare2e TestE2eUserInst20

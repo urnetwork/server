@@ -93,7 +93,7 @@ func withTmplWorld(t *testing.T, name string, store sidecart3.T3WorldStore, repo
 	requireUserSdkFixture(t)
 	directory := userReviewRuntimeDirectory(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		engine := tmplModels(t)
+		engine := tmplModels(t, "")
 		settings := DefaultWorldSettings()
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.NetworkStore = store
