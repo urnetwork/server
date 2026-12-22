@@ -181,7 +181,14 @@ func (self *userTeepTreasury) install(world *userTeeWorld, deps *computeservice.
 // holds an admission to the account it was prepared under and answers one of another account with nothing, which a
 // device cannot tell from an answer that does not open: a call within the nonces' life of the move ends tee_unverified.
 func (self *userTeepTreasury) passNonces() {
-	self.world.seller.clock.Advance(self.world.seller.service.Settings().NonceLifetime)
+	self.pass(self.world.seller.service.Settings().NonceLifetime)
+}
+
+// Passes duration for the broker, the provider and her devices alike: a provider paid in gamma takes a request the broker
+// signed for ten seconds. The broker's clock goes first, so whoever the time wakes finds it moved.
+func (self *userTeepTreasury) pass(duration time.Duration) {
+	self.world.clock.Advance(duration)
+	self.world.seller.clock.Advance(duration)
 }
 
 // Starts the broker again under what install gives it now, which is no fault of the case's chaos.
@@ -614,7 +621,7 @@ func runUserTeep11(t *testing.T) {
 		treasury.raise(ctx)
 		treasury.restartAndRead(ctx, false, dana)
 		world.scriptPriced("The lease waited.")
-		world.seller.clock.Advance(wait)
+		treasury.pass(wait)
 		if turn := waiting.await(ctx, after); turn.failure != "" || turn.answer != "The lease waited." {
 			t.Fatalf("the waiting agent ended with %q, %q", turn.answer, turn.failure)
 		}
