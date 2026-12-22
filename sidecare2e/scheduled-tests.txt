@@ -395,3 +395,5 @@ user stack default sidecare2e TestE2eUserSafe1InputChanged
 user stack default sidecare2e TestE2eUserSafe1Race
 user stack default sidecare2e TestE2eUserSafe2
 user stack default sidecare2e TestE2eUserSafe4BenchLabels
+user stack store sidecare2e TestE2eUserSafe3 tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserSafe3 tags=sidecar_native_s5
