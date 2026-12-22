@@ -256,12 +256,27 @@ func (self *userImportRoomWorld) registerAgents(ctx context.Context, t testing.T
 	return client
 }
 
-// The name the import's room registered its agent under in Dana's agents repo, once her desk reads it.
+// Launches an agents' enclave of Dana's own with Claude Code open in it. Answers the name of the agent there.
+func (self *userImportRoomWorld) openAgents(ctx context.Context, t testing.TB, client *sidecar.AgentsClient, name string) string {
+	t.Helper()
+	room := self.launchAgents(ctx, t, name)
+	if _, err := room.exec(ctx, nil, "ur", "install", userFlClaude, "--gateway"); err != nil {
+		t.Fatalf("install Claude Code in %s: %v", name, err)
+	}
+	session, err := room.openSession(ctx, userFlClaude)
+	if err != nil {
+		t.Fatalf("open Claude Code in %s: %v", name, err)
+	}
+	room.keepSession(session)
+	return string(self.importAgent(ctx, t, client, room))
+}
+
+// The name a room registered its agent under in Dana's agents repo, once her desk reads it.
 func (self *userImportRoomWorld) importAgent(ctx context.Context, t testing.TB, client *sidecar.AgentsClient, room *userImportRoom) sidecar.AgentName {
 	t.Helper()
 	writer := room.room.guest.Sidecar().Identity().SidecarId
 	var name sidecar.AgentName
-	awaitPassiveVaultT3(t, ctx, "the import's agent to be in Dana's agents repo", func(ctx context.Context) (bool, error) {
+	awaitPassiveVaultT3(t, ctx, "the room's agent to be in Dana's agents repo", func(ctx context.Context) (bool, error) {
 		read, err := client.ReadAgents(ctx, nil)
 		if err != nil {
 			return false, err
