@@ -360,20 +360,39 @@ func init() {
 	prometheus.MustRegister(proxyWireGuardReturnBackpressureDuration)
 }
 
+// One device's sample and the network space whose extender directory it
+// counts.
+type proxyDeviceMemorySample struct {
+	deviceUsage  *sdk.DeviceLocalMemoryUsage
+	networkSpace *sdk.NetworkSpace
+}
+
 // Reduces independently sampled devices without retaining customer identity
 // or mutable sdk objects.
 //
-// A device's total includes memory that is not its own: every device reports
-// what the process's pools hold free (sdk DeviceLocalMemoryUsage), so a sum of
-// totals counts the pools once per device. Each total gives them up here and
-// the aggregate takes them once. No device, no shared memory: the pools of a
-// process that hosts none are in the message pool gauges alone.
+// A device's total includes memory that is not its own (sdk
+// DeviceLocalMemoryUsage): every device reports what the process's pools hold
+// free, and every open device what its space's extender directory holds, so a
+// sum of totals counts each once per device. Each total gives them up here and
+// the aggregate takes them once, the pools for the process and a directory for
+// its space. No device, no shared memory: the pools of a process that hosts
+// none are in the message pool gauges alone.
+//
+// The devices are sampled in turn, so what they share can move between them,
+// and a device that has closed counts none of its space's directory: the
+// aggregate takes the most any sample saw.
+//
+// A space on an extender host (sdk NewNetworkSpaceWithUrlsOnExtenderHost) reads
+// the host's directory, which would count once per space here. No proxy hosts
+// a device on one.
 func aggregateProxyDeviceMemoryUsage(
-	deviceUsages []*sdk.DeviceLocalMemoryUsage,
+	samples []proxyDeviceMemorySample,
 ) proxyDeviceMemoryUsage {
 	aggregate := proxyDeviceMemoryUsage{}
 	poolRetainedByteCount := sdk.ByteCount(0)
-	for _, usage := range deviceUsages {
+	networkSpaceDirectoryByteCounts := map[*sdk.NetworkSpace]sdk.ByteCount{}
+	for _, sample := range samples {
+		usage := sample.deviceUsage
 		if usage == nil {
 			continue
 		}
@@ -381,10 +400,12 @@ func aggregateProxyDeviceMemoryUsage(
 		aggregate.TargetByteCount += usage.TargetByteCount
 		devicePoolRetainedByteCount := usage.MessagePoolRetainedByteCount + usage.SendItemPoolRetainedByteCount +
 			usage.DecodedPackPoolRetainedByteCount + usage.QuicFreeListRetainedByteCount
-		aggregate.UsedByteCount += usage.TotalByteCount - devicePoolRetainedByteCount
-		// the devices are sampled in turn, so the pools can move between
-		// them: the most any sample saw
+		aggregate.UsedByteCount += usage.TotalByteCount - devicePoolRetainedByteCount - usage.ExtenderDirectoryByteCount
 		poolRetainedByteCount = max(poolRetainedByteCount, devicePoolRetainedByteCount)
+		networkSpaceDirectoryByteCounts[sample.networkSpace] = max(
+			networkSpaceDirectoryByteCounts[sample.networkSpace],
+			usage.ExtenderDirectoryByteCount,
+		)
 		aggregate.PlatformBudgetByteCount += usage.PlatformTransportBudgetByteCount
 		aggregate.PlatformUsedByteCount += usage.PlatformTransportUsedByteCount
 		aggregate.PlatformMaxTransportCount += usage.PlatformTransportMaxCount
@@ -412,6 +433,9 @@ func aggregateProxyDeviceMemoryUsage(
 		}
 	}
 	aggregate.SharedByteCount = poolRetainedByteCount
+	for _, directoryByteCount := range networkSpaceDirectoryByteCounts {
+		aggregate.SharedByteCount += directoryByteCount
+	}
 	aggregate.UsedByteCount += aggregate.SharedByteCount
 	return aggregate
 }
@@ -434,11 +458,11 @@ func (self *ProxyDeviceManager) DeviceMemoryUsage() proxyDeviceMemoryUsage {
 		return result
 	}()
 
-	deviceUsages := make([]*sdk.DeviceLocalMemoryUsage, 0, len(deviceLocals))
+	samples := make([]proxyDeviceMemorySample, 0, len(deviceLocals))
 	preemptions := make(map[*sdk.DeviceLocal]proxyPlatformPreemptionSample, len(deviceLocals))
 	for _, deviceLocal := range deviceLocals {
 		usage := deviceLocal.MemoryUsed()
-		deviceUsages = append(deviceUsages, usage)
+		samples = append(samples, proxyDeviceMemorySample{deviceUsage: usage, networkSpace: deviceLocal.GetNetworkSpace()})
 		preemptions[deviceLocal] = proxyPlatformPreemptionSample{
 			count: usage.PlatformTransportPreemptedH3Count,
 			slotFullPendingH1: 0 < usage.PlatformTransportPendingH1Count &&
@@ -446,7 +470,7 @@ func (self *ProxyDeviceManager) DeviceMemoryUsage() proxyDeviceMemoryUsage {
 				usage.PlatformTransportMaxCount <= usage.PlatformTransportUsedCount,
 		}
 	}
-	usage := aggregateProxyDeviceMemoryUsage(deviceUsages)
+	usage := aggregateProxyDeviceMemoryUsage(samples)
 	usage.PlatformH3PreemptionDelta, usage.PlatformSlotFullH3PreemptionDelta =
 		self.platformPreemptions.observe(preemptions)
 	return usage

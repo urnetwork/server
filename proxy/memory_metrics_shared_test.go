@@ -1,6 +1,7 @@
 // Pins that the tracked use of several hosted devices counts what they share
-// once. A device's total includes memory that is not its own (sdk
-// DeviceLocalMemoryUsage), so a sum of totals counts it once per device.
+// once: the process's pools and each network space's extender directory. A
+// device's total includes them (sdk DeviceLocalMemoryUsage), so a sum of totals
+// counts them once per device.
 package proxy
 
 import (
@@ -138,26 +139,56 @@ func memoryMetricsTestPoolByteCount(usage *sdk.DeviceLocalMemoryUsage) sdk.ByteC
 		usage.DecodedPackPoolRetainedByteCount + usage.QuicFreeListRetainedByteCount
 }
 
-// The tracked use of the hosted devices of a process counts what its pools hold
-// free once, whatever number of devices reports it. Root cause: the sum of the
-// devices' totals took the pools once per device, so at n devices the pools
-// were n times in it.
-func TestProxyDeviceManagerCountsTheProcessPoolsOnce(t *testing.T) {
+// What the devices' own samples come to with what they share counted once: the
+// pools for the process, and a directory for each space.
+func memoryMetricsTestSharedOnceByteCount(deviceUsages []sdk.DeviceLocalMemoryUsage, networkSpaces []*sdk.NetworkSpace) sdk.ByteCount {
+	byteCount := memoryMetricsTestPoolByteCount(&deviceUsages[0])
+	directories := map[*sdk.NetworkSpace]bool{}
+	for i := range deviceUsages {
+		usage := &deviceUsages[i]
+		byteCount += usage.TotalByteCount - memoryMetricsTestPoolByteCount(usage) - usage.ExtenderDirectoryByteCount
+		if !directories[networkSpaces[i]] {
+			directories[networkSpaces[i]] = true
+			byteCount += usage.ExtenderDirectoryByteCount
+		}
+	}
+	return byteCount
+}
+
+// The tracked use of a process's hosted devices counts what they share once,
+// whatever number of them reports it: what the process's pools hold free, and
+// what the extender directory of their space holds. Root cause: the sum of the
+// devices' totals took both once per device, so at n devices the pools and the
+// directory were n times in it.
+func TestProxyDeviceManagerCountsWhatDevicesOnOneSpaceShareOnce(t *testing.T) {
 	networkSpace := newMemoryMetricsTestNetworkSpace(t)
-	manager, deviceLocals := newMemoryMetricsTestManager(t, networkSpace, networkSpace, networkSpace)
+	networkSpaces := []*sdk.NetworkSpace{networkSpace, networkSpace, networkSpace}
+	checkMemoryMetricsTestSharedOnce(t, networkSpaces)
+}
+
+// Devices on two spaces share the pools and not a directory: the tracked use
+// has the pools once and each space's directory once, though the two hold the
+// same bytes.
+func TestProxyDeviceManagerCountsEachSpacesDirectoryOnce(t *testing.T) {
+	first, second := newMemoryMetricsTestNetworkSpace(t), newMemoryMetricsTestNetworkSpace(t)
+	checkMemoryMetricsTestSharedOnce(t, []*sdk.NetworkSpace{first, second, first, second, first})
+}
+
+// Hosts one device on each of the spaces and checks the manager's sample.
+func checkMemoryMetricsTestSharedOnce(t *testing.T, networkSpaces []*sdk.NetworkSpace) {
+	t.Helper()
+	manager, deviceLocals := newMemoryMetricsTestManager(t, networkSpaces...)
 	fillMemoryMetricsTestPools()
 
 	usage, deviceUsages := readMemoryMetricsTestSample(t, manager, deviceLocals)
 	poolByteCount := memoryMetricsTestPoolByteCount(&deviceUsages[0])
-	if poolByteCount < 64*4096 {
-		t.Fatalf("the pools hold %d bytes free", poolByteCount)
+	directoryByteCount := deviceUsages[0].ExtenderDirectoryByteCount
+	if poolByteCount < 64*4096 || directoryByteCount <= 0 {
+		t.Fatalf("the pools hold %d bytes free and the first space's directory %d", poolByteCount, directoryByteCount)
 	}
-	want := poolByteCount
-	for i := range deviceUsages {
-		want += deviceUsages[i].TotalByteCount - poolByteCount
-	}
+	want := memoryMetricsTestSharedOnceByteCount(deviceUsages, networkSpaces)
 	if usage.DeviceCount != len(deviceLocals) || usage.UsedByteCount != want {
-		t.Errorf("TRACKED_MEMORY_COUNTS_THE_POOLS_PER_DEVICE: %d devices use %d bytes, want %d with the pools' %d once",
-			usage.DeviceCount, usage.UsedByteCount, want, poolByteCount)
+		t.Errorf("TRACKED_MEMORY_COUNTS_SHARED_MEMORY_PER_DEVICE: %d devices use %d bytes, want %d with the pools' %d and each directory's %d once",
+			usage.DeviceCount, usage.UsedByteCount, want, poolByteCount, directoryByteCount)
 	}
 }

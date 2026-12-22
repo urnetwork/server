@@ -37,8 +37,9 @@ const (
 	proxyDeviceTargetSource    = "__source_timestamp"
 	proxyDeviceLegacyBudget    = "urnetwork_proxy_device_memory_budget_bytes"
 	// the part of the tracked use that no device's target covers: the
-	// process's pools and what its devices share. Absent from a process that
-	// does not report it, whose tracked use is then taken as the devices' own.
+	// process's pools and its spaces' extender directories. Absent from a
+	// process that does not report it, whose tracked use is then taken as the
+	// devices' own.
 	proxyDeviceTrackedShared = "urnetwork_proxy_device_memory_tracked_shared_bytes"
 )
 

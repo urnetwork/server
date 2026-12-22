@@ -108,7 +108,8 @@ type proxyRuntimeMetrics struct {
 	devices        float64
 	deviceTracked  float64
 	// the part of deviceTracked the hosted devices share, the process's pools
-	// in it; zero from a process that does not report it
+	// and their spaces' extender directories; zero from a process that does
+	// not report it
 	deviceShared  float64
 	poolRetained  float64
 	nextGC        float64
