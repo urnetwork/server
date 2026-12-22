@@ -97,7 +97,7 @@ func TestE2eUserTee3(t *testing.T) {
 
 		// Step 4, and the next version's: the text says what it must and asks nothing on either device.
 		checkUserTeeDisclosure(ctx, world, dana, agent)
-		world.requireScriptSpent()
+		world.requireScriptSpent(0)
 		world.requireLedger(ctx, directFixtureFunding, dana)
 		world.requirePrivate(map[string]string{"TEE-3 prompt": "Juniper canary", "TEE-3 answer": "Maple canary"})
 	})

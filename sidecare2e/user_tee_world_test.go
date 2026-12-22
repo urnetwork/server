@@ -756,7 +756,7 @@ func (self *userTeeWorld) runBroker(ctx context.Context, listeners *worldBlockLi
 	}}
 	defer sellerClient.CloseIdleConnections()
 	host := sidecarhost.NewServiceHost(ctx, &sidecarhost.ServiceHostOptions{
-		Blobs: self.clusters(), Clock: sidecar.RealClock{}, ServiceTokens: self.t3.ServiceTokens(), Abuse: self.ledger,
+		Blobs: self.clusters(), Clock: self.clock, ServiceTokens: self.t3.ServiceTokens(), Abuse: self.ledger,
 	})
 	engine, err := computeservice.NewComputeEngine(ctx, host, self.settings, &computeservice.ComputeEngineDeps{
 		AuthState: computeservice.NewComputeAuthState(cache, self.revocations(), sidecar.RealClock{}),
@@ -878,9 +878,10 @@ func (self *userTeeWorld) scriptTurn(turn *computetest.FakeTeeTurn) {
 	}
 }
 
-// Brings the ledger to rest: each hold a refused or canceled call left is released by the broker's recovery, from the
-// seller's word that it served nothing. Then what the people, funded alike, paid between them is what the seller's
-// records price, once each.
+// Brings the ledger to rest at a case's end: each hold a refused or canceled call left is released by the broker's
+// recovery, from the seller's word that it served nothing. The recovery leaves a call alone until ten minutes after its
+// grant lapsed, so where money is held the broker's clock passes that once. Then what the people, funded alike, paid
+// between them is what the seller's records price, once each.
 func (self *userTeeWorld) requireLedger(ctx context.Context, funded int64, people ...*userTeePerson) {
 	self.t.Helper()
 	paid := int64(0)
@@ -889,6 +890,7 @@ func (self *userTeeWorld) requireLedger(ctx context.Context, funded int64, peopl
 	}
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
+	lapsed := false
 	for {
 		if err := self.engine.RecoverTeeCharges(ctx); err != nil {
 			self.t.Logf("the broker's recovery left a call open: %v", err)
@@ -904,6 +906,10 @@ func (self *userTeeWorld) requireLedger(ctx context.Context, funded int64, peopl
 		}
 		if held == 0 && spent == paid {
 			return
+		}
+		if held != 0 && !lapsed {
+			self.clock.Advance(time.Hour)
+			lapsed = true
 		}
 		select {
 		case <-tick.C:
