@@ -35,13 +35,18 @@ import (
 // The barrier each file content a device opens passes, its key <sidecar id>:<git blob id>.
 const userFindOpenedBarrier = "evs.reconstruct.opened"
 
+// The barrier each search request passes before it goes to an indexer, its key the first repo it names.
+const userFindAskedBarrier = "search.remote.asked"
+
 // How ur rg ends a search with no match, after ripgrep's own empty output.
 const userFindNoMatch = "exit 1 (no match)\n"
 
-// The contents the devices of this process opened, in order. Safe for concurrent use.
+// The contents the devices of this process opened, in order, and the repos they asked an indexer about. Safe for
+// concurrent use.
 type userFindOpened struct {
 	stateLock sync.Mutex
 	keys      []string
+	asked     []string
 }
 
 // Watches every device of this process until the test ends.
@@ -49,15 +54,24 @@ func watchUserFindOpened(t testing.TB) *userFindOpened {
 	t.Helper()
 	self := &userFindOpened{}
 	sidecar.SetTestHooks(&sidecar.TestHooks{Barrier: func(name string, key string) {
-		if name != userFindOpenedBarrier {
-			return
-		}
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
-		self.keys = append(self.keys, key)
+		switch name {
+		case userFindOpenedBarrier:
+			self.keys = append(self.keys, key)
+		case userFindAskedBarrier:
+			self.asked = append(self.asked, key)
+		}
 	}})
 	t.Cleanup(func() { sidecar.SetTestHooks(nil) })
 	return self
+}
+
+// The first repo of each request to an indexer so far.
+func (self *userFindOpened) askedOf() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.asked)
 }
 
 // Where the contents opened from now on begin.
@@ -128,6 +142,8 @@ type userFindSettings struct {
 	Timeout time.Duration
 	// Dana's network has mail, and she has an address.
 	Mail bool
+	// How each app opens, nil for openUserSdkApp.
+	OpenApp func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar
 }
 
 func DefaultUserFindSettings() *userFindSettings {
@@ -151,6 +167,7 @@ func newUserFindWorld(t testing.TB, run *userVariantRun, settings *userFindSetti
 		name = run.Variant
 	}
 	variant := DefaultUserVariantSettings(name)
+	variant.OpenApp = settings.OpenApp
 	if settings.Mail {
 		variant.PhoneComponents = append(variant.PhoneComponents, sdk.SidecarComponentMail)
 		self.userVariantWorld = newUserVariantMailWorld(t, variant)
