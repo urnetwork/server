@@ -76,14 +76,14 @@ func (self *tmplEnclave) report(notice sidecar.ProgramScheduleNotice) {
 	}
 }
 
-// Its reports so far as words, and whether one of them is a schedule it gave up. One that only waits for a read is not.
-func (self *tmplEnclave) reported() (string, bool) {
+// Its reports so far as words, and whether it gave up schedule. One that only waits for a read is not given up.
+func (self *tmplEnclave) reported(schedule sidecar.Id) (string, bool) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	words, refused := []string{}, false
 	for _, notice := range self.notices {
 		words = append(words, fmt.Sprintf("%s: %s due %s, next %s, %v", notice.ScheduleId, notice.Result.Outcome, notice.Result.Due.UTC(), notice.Result.Next.UTC(), notice.Err))
-		refused = refused || notice.ScheduleId != (sidecar.Id{}) && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused)
+		refused = refused || notice.ScheduleId == schedule && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused)
 	}
 	return strings.Join(words, "\n"), refused
 }
@@ -187,7 +187,7 @@ func (self *tmplWorld) addRoom(ctx context.Context, t testing.TB) {
 	room := &tmplEnclave{device: devices[0], enclaveId: sidecar.NewEnclaveId(), noticed: make(chan struct{}, 1)}
 	t.Cleanup(func() {
 		if t.Failed() {
-			words, _ := room.reported()
+			words, _ := room.reported(sidecar.Id{})
 			t.Logf("%s's schedules reported:\n%s", tmplRoom, words)
 		}
 	})
@@ -361,8 +361,8 @@ func (self *tmplWorld) page(t testing.TB, program sidecar.Id) *sidecar.ProgramPa
 	return userReviewJson[sidecar.ProgramPage](t, raw, err)
 }
 
-// Moves every device to the next time schedule is due, once the enclave waits for exactly that time.
-func (self *tmplWorld) expireDue(ctx context.Context, t testing.TB, trigger string) time.Time {
+// Moves every device to the next time schedule's trigger is due, once the enclave waits for exactly that time.
+func (self *tmplWorld) expireDue(ctx context.Context, t testing.TB, schedule sidecar.Id, trigger string) time.Time {
 	t.Helper()
 	parsed, err := sidecar.ParseProgramTrigger(trigger, "UTC", nil)
 	if err != nil {
@@ -379,8 +379,8 @@ func (self *tmplWorld) expireDue(ctx context.Context, t testing.TB, trigger stri
 		if slices.ContainsFunc(pending, due.Equal) {
 			break
 		}
-		if words, refused := self.room.reported(); refused {
-			t.Fatalf("%s gave up a schedule before %s:\n%s", tmplRoom, due.UTC(), words)
+		if words, refused := self.room.reported(schedule); refused {
+			t.Fatalf("%s gave up the schedule before %s:\n%s", tmplRoom, due.UTC(), words)
 		}
 		select {
 		case <-added:

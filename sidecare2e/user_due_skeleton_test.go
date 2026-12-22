@@ -197,13 +197,15 @@ func TestE2eUserDue25(t *testing.T) {
 		if said := dueCapacityRequest(t, calls[eager+1]); !strings.Contains(said, "start the skeleton first: steps store, page, wire are open") {
 			t.Fatalf("a feature ahead of the skeleton was answered:\n%s", said)
 		}
+		// A turn's work is checked as the turn ends, so the line after the next
+		// turn is the first to count it.
 		for turn, meter := range map[int]string{
-			broken: "33 of 600 min · first pass 0 of 7", mended: "40 of 600 min · first pass 1 of 7",
-			paged: "72 of 600 min · first pass 2 of 7", wired: "105 of 600 min · first pass 3 of 7",
-			searched: "145 of 600 min · first pass 4 of 7",
+			broken: "40 of 600 min · first pass 0 of 7", mended: "72 of 600 min · first pass 1 of 7",
+			paged: "105 of 600 min · first pass 2 of 7", wired: "106 of 600 min · first pass 3 of 7",
+			searched: "185 of 600 min · first pass 4 of 7",
 		} {
-			if said := dueCapacityRequest(t, calls[turn+1]); !strings.Contains(said, meter) {
-				t.Errorf("the meter after turn %d at minute %d does not say %q:\n%s", turn, script.turns[turn].minute, meter, said)
+			if said := dueCapacityRequest(t, calls[turn+2]); !strings.Contains(said, meter) {
+				t.Errorf("the meter after what turn %d did at minute %d does not say %q:\n%s", turn, script.turns[turn].minute, meter, said)
 			}
 		}
 
@@ -318,8 +320,10 @@ func checkDue25Late(ctx context.Context, t testing.TB, world *dueHostWorld, desk
 	}
 	for i, call := range calls {
 		said := dueCapacityRequest(t, call)
-		if asked := strings.Contains(said, dueCutRequest); asked != (i == quarter+1) || strings.Contains(said, due25LateLine) != asked ||
-			asked && !strings.Contains(said, "The forecast is 30 min behind.") {
+		// The skeleton's mark was at minute 120. The clock runs on while the
+		// agent reads, and a minute begun counts as one.
+		behind := strings.Contains(said, "The forecast is 30 min behind.") || strings.Contains(said, "The forecast is 31 min behind.")
+		if asked := strings.Contains(said, dueCutRequest); asked != (i == quarter+1) || strings.Contains(said, due25LateLine) != asked || asked != behind {
 			t.Fatalf("the request after turn %d at minute %d asked to cut: %t\n%s", i-1, script.turns[max(0, i-1)].minute, asked, said)
 		}
 	}
@@ -328,7 +332,7 @@ func checkDue25Late(ctx context.Context, t testing.TB, world *dueHostWorld, desk
 			t.Fatalf("the change of turn %d was answered:\n%s", turn, said)
 		}
 	}
-	if said := dueCapacityRequest(t, calls[cut+1]); !strings.Contains(said, "151 of 600 min · first pass 1 of 6") {
+	if said := dueCapacityRequest(t, calls[cut+2]); !strings.Contains(said, "152 of 600 min · first pass 1 of 6") {
 		t.Fatalf("the meter after the cut does not count six:\n%s", said)
 	}
 	events := app.awaitWhere(ctx, t, "the second run's delivery", func(event *sidecar.HarnessEvent) bool {
