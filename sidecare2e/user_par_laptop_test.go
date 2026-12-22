@@ -351,8 +351,12 @@ func (self *userParMachine) serve(ctx context.Context, t testing.TB, gitBinary, 
 	home := filepath.Dir(self.git.cloneDir)
 	self.cli = &userGatewayCli{executable: executable, home: home, instance: "store",
 		env: append(slices.Clone(self.git.environment), "HOME="+home, "TERM=dumb")}
+	// a sandboxed app finds the daemon's socket in its own directory, under its own name
+	if err := os.Symlink(filepath.Join("ur", self.cli.instance+".sock"), filepath.Join(home, sidecar.DaemonAppGroupSocketName(self.cli.instance))); err != nil {
+		t.Fatal(err)
+	}
 	settings := sdk.DefaultSidecarSettings()
-	settings.Instance, settings.DaemonSocketDir = self.cli.instance, filepath.Join(home, "ur")
+	settings.Instance, settings.DaemonSocketDir = self.cli.instance, home
 	app, err := sdk.NewSidecarRemote(nil, settings)
 	if err != nil {
 		t.Fatal(err)
