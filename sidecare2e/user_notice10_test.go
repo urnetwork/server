@@ -39,7 +39,9 @@ var notice10Readers = []string{"a person runs and reviews support every day", "i
 func readNotice10Routes(t *testing.T) (first *userFlSupportRoute, second *userFlSupportRoute) {
 	t.Helper()
 	disclosures := readSafetyDisclosures(t)
-	i := slices.IndexFunc(disclosures, func(disclosure *sidecar.ComputePolicyDisclosure) bool { return disclosure.Id == sidecar.SupportDisclosureId })
+	i := slices.IndexFunc(disclosures, func(disclosure *sidecar.ComputePolicyDisclosure) bool {
+		return disclosure.Id == sidecar.SupportDisclosureId
+	})
 	if i < 0 {
 		t.Fatal("no support notice is authored")
 	}
