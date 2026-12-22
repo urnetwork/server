@@ -775,7 +775,8 @@ test_env_configure() {
             test_env_error "private portable resource root must not contain a path alias"
             return 1
         fi
-        if [[ "$(stat -c '%a' "$portable_root")" != 700 ]]; then
+        # GNU stat, then macOS's own
+        if [[ "$(stat -c '%a' "$portable_root" 2>/dev/null || stat -f '%Lp' "$portable_root")" != 700 ]]; then
             test_env_error "private portable resource root must have mode 700"
             return 1
         fi
