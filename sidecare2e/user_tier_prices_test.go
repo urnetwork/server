@@ -65,6 +65,9 @@ type tierPriceModel struct {
 	part string
 }
 
+// Kimi K3's raised output, in cents. Its cost is then 125.00 and the list asked 114.00.
+const tierRaisedOutput = 15000
+
 // The 16 private models of DESIGN-COMPUTE 48.12, in the order the list shows.
 func tierPriceTable() []*tierPriceModel {
 	return []*tierPriceModel{

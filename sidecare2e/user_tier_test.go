@@ -643,12 +643,13 @@ func TestE2eUserTier20(t *testing.T) {
 			t.Fatalf("the local row's devices are %+v", devices)
 		}
 
-		// Half an hour later the seller raises Kimi K3's output, cuts Qwen4's and
-		// serves GLM-5.1 with a longer context. No hour may show Kimi K3 below its
-		// new cost, and within a day of the change the list shows all three.
+		// Half an hour later the seller raises Kimi K3's output past what the list
+		// asks for it, cuts Qwen4's and serves GLM-5.1 with a longer context. No hour
+		// may show Kimi K3 below its new cost, so it leaves the list at the next one,
+		// and within a day of the change the list shows all three.
 		world.jobClock.Advance(30 * time.Minute)
 		changed := world.jobClock.Now()
-		world.seller.change(tierPriceKimi, func(listed *tierPriceModel) { listed.output = 12600 })
+		world.seller.change(tierPriceKimi, func(listed *tierPriceModel) { listed.output = tierRaisedOutput })
 		world.seller.change(tierPriceQwen4, func(listed *tierPriceModel) { listed.output = 105 })
 		world.seller.change(tierPriceGlm51, func(listed *tierPriceModel) { listed.context = 256 * tierKib })
 		shown := false
@@ -677,7 +678,7 @@ func TestE2eUserTier20(t *testing.T) {
 				}
 				continue
 			}
-			if kimi.OutputNanoUsd != 12600*tierCent {
+			if kimi.OutputNanoUsd != tierRaisedOutput*tierCent {
 				t.Fatalf("hour %d lists Kimi K3 at %d, below its raised cost", hour, kimi.OutputNanoUsd)
 			}
 			shown = true
@@ -922,7 +923,7 @@ func TestE2eUserTier20Page(t *testing.T) {
 
 		// The raise takes the model off at the next hour and brings it back at its
 		// new price within the day.
-		world.seller.change(tierPriceKimi, func(listed *tierPriceModel) { listed.output = 12600 })
+		world.seller.change(tierPriceKimi, func(listed *tierPriceModel) { listed.output = tierRaisedOutput })
 		world.jobClock.AdvanceTo(start.Add(time.Hour))
 		world.hour(ctx)
 		reading, page = show("an hour after the raise")
@@ -934,7 +935,7 @@ func TestE2eUserTier20Page(t *testing.T) {
 		world.hour(ctx)
 		reading, page = show("a day after the raise")
 		page.close()
-		if kimi := reading.model(tierPriceKimi); kimi == nil || kimi.OutputNanoUsd != 12600*tierCent {
+		if kimi := reading.model(tierPriceKimi); kimi == nil || kimi.OutputNanoUsd != tierRaisedOutput*tierCent {
 			t.Fatalf("a day after the raise the list has %+v", kimi)
 		}
 

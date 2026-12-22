@@ -71,7 +71,7 @@ func requireTierSheetText(t testing.TB, printed string) {
 		row := strings.TrimSpace(strings.TrimPrefix(rows[i], "*"))
 		price := "Free"
 		if 0 < plan.cents {
-			price = plan.price() + " a month"
+			price = sidecar.ComputeMoneyText(plan.cents*computeLedgerCredit/100) + " a month"
 		}
 		if !strings.HasPrefix(row, plan.name+"  ") || !strings.Contains(row, price) || strings.Contains(row, "Includes Pro") != (0 < plan.credits) {
 			t.Fatalf("ur's row %d reads %q, want %s at %s", i+1, row, plan.name, price)
