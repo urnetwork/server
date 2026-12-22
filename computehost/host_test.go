@@ -236,6 +236,28 @@ func TestComputeHostReadsNoVaultInTests(t *testing.T) {
 	}
 }
 
+// The block asks the {cmpa} instance it is given what it keeps, so its searches are not held for an answer nobody
+// can give.
+func TestComputeBlockAsksWhatItsAdmissionsKeep(t *testing.T) {
+	fake := sidecartest.NewFakeHost(t.Context(), nil, nil, nil, nil).ServiceHost()
+	asked := 0
+	host, err := NewHost(t.Context(), fake, nil, &HostDeps{
+		AuthState:       hostTestAuthState{},
+		AdmissionsRedis: fake.Redis,
+		AdmissionsPersistence: func(ctx context.Context) (*computeservice.ComputeRedisPersistence, error) {
+			asked += 1
+			return &computeservice.ComputeRedisPersistence{}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(host.Close)
+	if asked != 1 {
+		t.Fatalf("the engine asked what {cmpa} keeps %d times as it started, want once", asked)
+	}
+}
+
 // Clusters a test holds, recording their end.
 type hostTestClusters struct {
 	*sidecartest.FakeBlobs
