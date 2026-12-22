@@ -211,6 +211,12 @@ type userTeeWorldArgs struct {
 	GateTime time.Time
 	// Changes the broker's settings before it starts with the seller; nil for the world's.
 	Broker func(*computeservice.ComputeEngineSettings)
+	// Changes what a deployment gives the broker, at each of its starts; nil for the world's.
+	Deps func(*userTeeWorld, *computeservice.ComputeEngineDeps)
+	// Whether the seller waits for its gate: no result is recorded and nothing lists it.
+	Ungated bool
+	// Where the seller's gamma service answers; empty for a seller with none.
+	GammaHost string
 	// What the CPU vendor signs; nil for the fake's defaults.
 	Evidence *computetest.FakeTeeEvidenceSettings
 	// The model of the GPUs its machines name; empty for the fake's own.
@@ -291,7 +297,7 @@ func newUserTeeSeller(t testing.TB, args *userTeeWorldArgs) *userTeeSeller {
 		self.mentor = &mentor
 		served = append(served, &computetest.FakeTeeModel{Model: self.mentor, Instances: args.Mentor})
 	}
-	if self.service, err = self.provider.ServeTee(&computetest.FakeTeeServeArgs{Tee: self.evidence, Cache: self.cache, Models: served, GpuModel: args.GpuModel}); err != nil {
+	if self.service, err = self.provider.ServeTee(&computetest.FakeTeeServeArgs{Tee: self.evidence, Cache: self.cache, Models: served, GpuModel: args.GpuModel, GammaHost: args.GammaHost}); err != nil {
 		t.Fatal(err)
 	}
 	self.net = computetest.NewFakeEvidenceNet(self.evidence, self.provider)
@@ -362,6 +368,7 @@ type userTeeIngress struct {
 	narrow    func(*protocol.InferPrepareAnswer)
 	relist    func(*protocol.InferCatalogAnswer)
 	lose      func() bool
+	front     func(http.Handler) http.Handler
 }
 
 func newUserTeeIngress(t testing.TB, seller *userTeeSeller) *userTeeIngress {
@@ -412,6 +419,13 @@ func (self *userTeeIngress) setLose(lose func() bool) {
 	self.lose = lose
 }
 
+// Puts front before the broker from here on, as a broker that lies about a call; nil takes it away.
+func (self *userTeeIngress) setFront(front func(http.Handler) http.Handler) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.front = front
+}
+
 // See http.Handler.
 func (self *userTeeIngress) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	if request.Host != "compute."+self.domain {
@@ -432,10 +446,13 @@ func (self *userTeeIngress) ServeHTTP(writer http.ResponseWriter, request *http.
 		self.capture.Add(sidecartest.PrivacyClassHandler, request.URL.Path, body)
 		forwarded.Body = io.NopCloser(bytes.NewReader(body))
 	}
-	lb := &worldLb{block: self.block}
+	var lb http.Handler = &worldLb{block: self.block}
 	self.stateLock.Lock()
-	narrow, relist, lose := self.narrow, self.relist, self.lose
+	narrow, relist, lose, front := self.narrow, self.relist, self.lose, self.front
 	self.stateLock.Unlock()
+	if front != nil {
+		lb = front(lb)
+	}
 	if lose != nil && request.URL.Path == "/v1/infer" {
 		recorder := httptest.NewRecorder()
 		lb.ServeHTTP(recorder, forwarded)
@@ -658,7 +675,9 @@ func newUserTeeWorld(ctx context.Context, t testing.TB, ledger *computeLedgerWor
 		authority: &userTeeAuthority{service: seller.service, models: seller.models(), until: time.Now().UTC().Add(24 * time.Hour).Truncate(time.Millisecond)},
 	}
 	self.publishPolicy(nil)
-	self.listSeller(ctx)
+	if !args.Ungated {
+		self.listSeller(ctx)
+	}
 	account := computemodel.ComputeUsdcAccountRef{Provider: int16(computeservice.ComputeProviderCodeChutes), AccountId: userTeeAccount, UnitId: userTeeUnit}
 	if err := computemodel.ComputeUsdcObserveBalance(self.env, ctx, account, computemodel.ComputeUsdcBalance{Units: 1_000_000_000_000, ReadTime: time.Now().UTC()}, nil); err != nil {
 		t.Fatal(err)
@@ -831,7 +850,7 @@ func (self *userTeeWorld) runBroker(ctx context.Context, listeners *worldBlockLi
 	host := sidecarhost.NewServiceHost(ctx, &sidecarhost.ServiceHostOptions{
 		Blobs: self.clusters(), Clock: self.clock, ServiceTokens: self.t3.ServiceTokens(), Abuse: self.ledger,
 	})
-	engine, err := computeservice.NewComputeEngine(ctx, host, self.settings, &computeservice.ComputeEngineDeps{
+	deps := &computeservice.ComputeEngineDeps{
 		AuthState: computeservice.NewComputeAuthState(cache, self.revocations(), sidecar.RealClock{}),
 		Env:       self.env, RegionLookup: directFixtureRegion{address: self.region},
 		Policy: self.verified.Load,
@@ -854,7 +873,11 @@ func (self *userTeeWorld) runBroker(ctx context.Context, listeners *worldBlockLi
 			}
 			return nil, fmt.Errorf("the TEE world has no %s file", name)
 		},
-	})
+	}
+	if self.args.Deps != nil {
+		self.args.Deps(self, deps)
+	}
+	engine, err := computeservice.NewComputeEngine(ctx, host, self.settings, deps)
 	if err != nil {
 		return err
 	}
