@@ -264,10 +264,6 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 		return err
 	}
 	defer closeCache()
-	proxy, err := netip.ParseAddrPort(self.t3.Api().Settings().RemoteAddr)
-	if err != nil {
-		return err
-	}
 	settings := computehost.DefaultHostSettings()
 	settings.Compute.Providers = self.providers
 	return computehost.RunHost(ctx, settings, &computehost.HostDeps{
@@ -280,10 +276,9 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 			return []byte("cathedral:\n  api_key: " + enclaveWorldApiKey + "\n"), nil
 		},
 		ProviderHttpClient: &http.Client{Transport: self.rooms},
-		// a broker that cannot place its caller launches nothing, and this process has no geo database
-		RegionLookup:  directFixtureRegion{address: proxy.Addr()},
-		Enclaves:      self.installation(),
-		ServiceTokens: self.t3.ServiceTokens(), StatusListener: listeners.status, WarpStatus: &router.WarpStatusState{},
+		Enclaves:           self.installation(),
+		RegionLookup:       self.callerRegion(),
+		ServiceTokens:      self.t3.ServiceTokens(), StatusListener: listeners.status, WarpStatus: &router.WarpStatusState{},
 	}, 0)
 }
 
@@ -293,6 +288,16 @@ func (self *computeEnclaveWorld) installation() *computeservice.ComputeEnclaveIn
 		Authority: self.authority, Attribution: self.authority.attribution, Cathedral: self.cathedral,
 		AuthorizeDeployment: self.authority.deployment, Settings: self.broker,
 	}
+}
+
+// Places the world's own callers. A broker that cannot place a caller launches nothing, and this process has no geo
+// database.
+func (self *computeEnclaveWorld) callerRegion() computeservice.ComputeRegionLookup {
+	proxy, err := netip.ParseAddrPort(self.t3.Api().Settings().RemoteAddr)
+	if err != nil {
+		self.t.Errorf("the address the world's callers come from: %v", err)
+	}
+	return directFixtureRegion{address: proxy.Addr()}
 }
 
 // Points a device or a guest at the broker, polling a launch often enough for a test.
