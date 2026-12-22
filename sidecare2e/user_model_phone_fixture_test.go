@@ -192,9 +192,15 @@ func openUserModelPhoneChatIn(ctx context.Context, t testing.TB, app *sdk.Sideca
 	if err != nil {
 		t.Fatal(err)
 	}
+	return listenUserModelPhoneChat(ctx, t, view, name, model)
+}
+
+// The same through any view of an app, a desktop's over its daemon among them.
+func listenUserModelPhoneChat(ctx context.Context, t testing.TB, view *sdk.SidecarHarness, name string, model string) *userModelPhoneChat {
+	t.Helper()
 	agent, err := view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q}`, name, model))
 	if err != nil {
-		t.Fatalf("open the phone's chat on %s: %v", model, err)
+		t.Fatalf("open the app's chat on %s: %v", model, err)
 	}
 	chat := &userModelPhoneChat{view: view, agent: agent, events: make(chan string, 512)}
 	listener := view.AddListener(userModelHarnessListener(func(event string) {
@@ -247,5 +253,27 @@ func (self *userModelPhoneChat) respond(t testing.TB, event *userModelPhoneEvent
 	t.Helper()
 	if err := self.view.RespondUi(event.Id, answer); err != nil {
 		t.Fatalf("answer the phone's %s: %v", event.Method, err)
+	}
+}
+
+// Declines each choice the app offers until the turn settles.
+func (self *userModelPhoneChat) settle(ctx context.Context, t testing.TB) {
+	t.Helper()
+	for {
+		select {
+		case line := <-self.events:
+			event := &userModelPhoneEvent{line: line}
+			if err := json.Unmarshal([]byte(line), event); err != nil {
+				t.Fatal(err)
+			}
+			switch event.Type {
+			case sidecar.HarnessEventUiRequest:
+				self.respond(t, event, `{"cancelled":true}`)
+			case sidecar.HarnessEventAgentSettled:
+				return
+			}
+		case <-ctx.Done():
+			t.Fatalf("wait for the app's turn to settle: %v", ctx.Err())
+		}
 	}
 }
