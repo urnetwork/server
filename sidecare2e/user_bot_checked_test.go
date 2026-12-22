@@ -30,6 +30,8 @@ const (
 	userBot10Test = "go test ./..."
 	// two answers an attempt, one before its repair and one after, and three attempts
 	userBot10Answers = 6
+	// the most between scheduling the night's program and its start, whose time is a whole minute
+	userBot10StartLimit = 90 * time.Second
 )
 
 // The enclave's go: the runner has no toolchain, so it says what go test would of the repo's three functions.
@@ -257,7 +259,7 @@ func (self *userBot10Night) testClaims(ctx context.Context, t testing.TB) {
 	phoneFeed := newUserParFeed(ctx, desk.settings, agent.id)
 	defer self.phone.view.AddListener(phoneFeed).Close()
 
-	script := desk.planned(t, self.failing(t, agent, func(call *computetest.ScriptedToolCall) *computetest.ScriptedTurn {
+	script := desk.plannedFiles(t, []string{"sum.go", "area.go"}, self.failing(t, agent, func(call *computetest.ScriptedToolCall) *computetest.ScriptedTurn {
 		return agent.prompted(prompt, call)
 	}, "sum", "sum.go", "return a - b")...)
 	from := agent.prompt(t, prompt)
@@ -380,7 +382,9 @@ func (self *userBot10Night) testNight(ctx context.Context, t testing.TB) {
 		t.Fatal(err)
 	}
 	ran := self.tests()
-	night := &userParAgent{machine: desk.build, model: cheap, feed: newUserParFeed(ctx, desk.settings, "")}
+	late := *desk.settings
+	late.ShownTimeout += userBot10StartLimit
+	night := &userParAgent{machine: desk.build, model: cheap, feed: newUserParFeed(ctx, &late, "")}
 	defer desk.build.harness.Subscribe(func(event *sidecar.HarnessEvent) {
 		if encoded, err := event.Json(); err == nil {
 			night.feed.OnEvent(string(encoded))
@@ -441,6 +445,17 @@ func (self *userBot10Night) testNight(ctx context.Context, t testing.TB) {
 // phone, whose card names the model and the one it falls back on.
 func (self *userBot10Night) schedule(ctx context.Context, t testing.TB, description string, spec sidecar.HarnessAgentSpec) sidecar.Id {
 	t.Helper()
+	return self.scheduleWhen(ctx, t, description, spec, func() (string, time.Time) {
+		target := time.Now().UTC().Add(userBot10StartLimit).Truncate(time.Minute)
+		return "once " + target.Format("2006-01-02 15:04"), target
+	}, time.Now)
+}
+
+// The same on the trigger when answers as the schedule is reviewed. It must be filed before the time when gives, by the
+// schedules' clock.
+func (self *userBot10Night) scheduleWhen(ctx context.Context, t testing.TB, description string, spec sidecar.HarnessAgentSpec,
+	when func() (string, time.Time), now func() time.Time) sidecar.Id {
+	t.Helper()
 	desk := self.desk
 	core := desk.build.core
 	gate, err := desk.world.InstallApprovalGate(ctx, desk.build.device)
@@ -473,9 +488,9 @@ func (self *userBot10Night) schedule(ctx context.Context, t testing.TB, descript
 		t.Fatalf("open the enclave's schedules: %v", err)
 	}
 	pause := uint32(userParPauseLimit / time.Minute)
-	target := time.Now().UTC().Add(90 * time.Second).Truncate(time.Minute)
+	trigger, target := when()
 	review, err := sheet.Review(ctx, program.Id, &sidecar.ProgramPageScheduleRequest{
-		Trigger: "once " + target.Format("2006-01-02 15:04"), Zone: "UTC", Runner: core.Identity().SidecarId.String(), RunnerName: "Dana's enclave",
+		Trigger: trigger, Zone: "UTC", Runner: core.Identity().SidecarId.String(), RunnerName: "Dana's enclave",
 		Scope: &sidecar.ProgramStandingScope{}, Tools: spec.Tools, RunBudgetNanoUsd: 1_000_000, MonthBudgetNanoUsd: 10_000_000, PauseLimitMinutes: &pause,
 	})
 	if err != nil {
@@ -503,7 +518,7 @@ func (self *userBot10Night) schedule(ctx context.Context, t testing.TB, descript
 		t.Fatal(err)
 	}
 	filed, err := sheet.Schedule(ctx, review.ReviewId)
-	if err != nil || filed.State != sidecar.ProgramPageStateFiled || filed.ScheduleId == nil || !time.Now().Before(target) {
+	if err != nil || filed.State != sidecar.ProgramPageStateFiled || filed.ScheduleId == nil || !now().Before(target) {
 		t.Fatalf("file the approved schedule before %s: %+v, %v", target, filed, err)
 	}
 	if err := desk.build.writer.Flush(ctx); err != nil {
@@ -535,6 +550,11 @@ func TestE2eUserBot10(t *testing.T) {
 		desk.build.clone(ctx, t, night.repoId, container.root)
 		night.phone = desk.openPhoneTo(ctx, t, desk.build)
 		defer night.phone.close(t)
+		for _, method := range sidecar.ProgramDaemonMethods(desk.laptop.git.daemon) {
+			if err := desk.laptop.git.daemon.RegisterMethod(method); err != nil {
+				t.Fatal(err)
+			}
+		}
 		night.testClaims(ctx, t)
 		desk.outage(ctx, t, night.repoId, "sum.go")
 		night.testNight(ctx, t)

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -27,7 +28,6 @@ import (
 	"github.com/urnetwork/sidecar/computeservice"
 	computeledger "github.com/urnetwork/sidecar/controller"
 	computemodel "github.com/urnetwork/sidecar/model"
-	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench"
 	"github.com/urnetwork/sidecar/work"
@@ -41,91 +41,12 @@ const (
 	userCacheBenchCallCount = 15
 	// How often the second build's tool list comes out in another order within a run, all in its second half, where the
 	// context a move writes again is at its longest: every draw of the calls takes h from 93% to 77% or 78%.
-	userCacheBenchMoveCount = 4
-	userCacheBenchMoveFirst = userCacheBenchCallCount / 2
-	// The model's window and prices: a call's worst case, 200,000 tokens in and 4,096 out at one cent a million.
-	userCacheBenchWindow       = 200_000
-	userCacheBenchMaxOutput    = 4096
-	userCacheBenchNanoUsd      = 10_000_000
-	userCacheBenchCachedUsd    = 1_000_000
-	userCacheBenchReserve      = 3_000_000
+	userCacheBenchMoveCount    = 4
+	userCacheBenchMoveFirst    = userCacheBenchCallCount / 2
 	userCacheBenchPrompt       = "Dana's private bench question about the fixture ferry timetable, stop %d."
 	userCacheBenchAnswer       = "Stop %d of the fixture ferry leaves on the hour."
 	userCacheBenchReleaseNotes = "The tool list is rebuilt in this build's order; its cache cost was reviewed."
 )
-
-// Puts a provider that keeps repeated prefixes in place of the world's own, under the same names and keys, and lists
-// its models as ones that call tools and bill reads of the cache.
-func installUserCacheBenchProvider(t testing.TB, ctx context.Context, world *directComputeWorld) *computetest.FakePrefixCache {
-	t.Helper()
-	cacheSettings := computetest.DefaultFakePrefixCacheSettings(computetest.FakePrefixCacheChatCompletions)
-	cacheSettings.Lifetime = time.Hour
-	cache, err := computetest.NewFakePrefixCache(cacheSettings, world.clock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	models := []*computetest.FakeInferenceModel{}
-	for _, modelId := range []string{directFixtureModelPart, directFixtureOther} {
-		models = append(models, &computetest.FakeInferenceModel{
-			ModelId: modelId, ContextWindow: userCacheBenchWindow, MaxOutput: userCacheBenchMaxOutput, ZeroRetention: true,
-			InputMicroUsdPerMillion: userCacheBenchNanoUsd / 1000, OutputMicroUsdPerMillion: userCacheBenchNanoUsd / 1000,
-			CachedInputMicroUsdPerMillion: userCacheBenchCachedUsd / 1000,
-		})
-	}
-	provider, err := computetest.NewFakeInferenceProvider(&computetest.FakeInferenceProviderArgs{
-		Clock: world.clock, Seed: t.Name(), Senders: []*computetest.FakeBtauthSigner{world.signer.key}, Models: models, Cache: cache,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	world.closes = append(world.closes, provider.Close)
-	provider.SetBalance(world.signer.key.Hotkey(), 1_000_000)
-	policy := world.fakePolicy.NewPolicy(1)
-	policy.Direct.Providers = []*sidecar.ComputePolicyDirect{provider.PolicyDirect()}
-	signed, err := world.fakePolicy.Sign(policy, computetest.FakePolicySignerPolicy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	world.provider, world.policy = provider, signed
-	world.tickets.Publish(signed)
-
-	db, err := world.env.Db()
-	if err != nil {
-		t.Fatal(err)
-	}
-	store := computeservice.NewComputeCatalogStore(db, world.settings.Broker)
-	versions, err := store.Newest(ctx, 1)
-	if err != nil || len(versions) != 1 {
-		t.Fatalf("read the fixture broker's catalog: %v", err)
-	}
-	version := versions[0]
-	for _, model := range version.Answer.Models {
-		model.ContextWindow, model.MaxOutput, model.Tools = userCacheBenchWindow, userCacheBenchMaxOutput, true
-		model.InputNanoUsdPerMillion, model.OutputNanoUsdPerMillion = userCacheBenchNanoUsd, userCacheBenchNanoUsd
-		model.CachedInputNanoUsdPerMillion = userCacheBenchCachedUsd
-		model.Cache = &protocol.InferCatalogCache{
-			Mode:            protocol.InferCatalogCacheMode_INFER_CATALOG_CACHE_MODE_AUTOMATIC,
-			MinPrefixTokens: cacheSettings.MinimumTokenCount, StepTokens: cacheSettings.StepTokenCount,
-			ReadRenews: true, HonorsSalt: true, ReportsCached: true, BillsCached: true,
-		}
-	}
-	version.Version += 1
-	version.PublishedTime = world.clock.Now()
-	version.ExposureTime = version.PublishedTime
-	version.Exposures = []*computeservice.ComputeDirectExposure{{
-		Provider: computeservice.ComputeProviderIdEngy, ModelId: directFixtureOther, WorstCaseNanoUsd: userCacheBenchReserve,
-	}}
-	version.Answer.Version = version.Version
-	version.Answer.PublishedMs = version.PublishedTime.UnixMilli()
-	if err := store.Publish(ctx, version); err != nil {
-		t.Fatal(err)
-	}
-	if err := world.Restart(worldBlockComputeLedger); err != nil {
-		t.Fatal(err)
-	}
-	world.awaitBroker(ctx)
-	return cache
-}
 
 // The bench agent's skill, long enough that a tool list that moves leaves a cached part of the head before it.
 type userCacheBenchSkill struct{ computeTeeFixtureSkill }
@@ -164,11 +85,11 @@ func (self *userCacheBenchBuild) Infer(ctx context.Context, request *sidecar.Inf
 	return self.InferRouter.Infer(ctx, &ordered)
 }
 
-// One bench run of a build: an agent of its own and one question a call, with each call's usage and label as the run's
-// meter shows them.
-func runUserCacheBench(t testing.TB, ctx context.Context, world *directComputeWorld, caller *directComputeCaller, writer sidecar.RecordWriter, name string, moves []int) harnessbench.CacheRun {
+// One bench run of a build on model: an agent of its own and one question a call, halfway called at half of them, with
+// each call's usage and label as the run's meter shows them.
+func runUserCacheBench(t testing.TB, ctx context.Context, world *userCacheFormsWorld, dana *userCacheFormsDevice, model *userCacheFormsModel, name string, moves []int, halfway func()) harnessbench.CacheRun {
 	t.Helper()
-	running := caller.device.Sidecar()
+	running, before := dana.device.Sidecar(), len(world.provider.Calls())
 	journal, err := running.SessionJournal()
 	if err != nil {
 		t.Fatal(err)
@@ -181,9 +102,9 @@ func runUserCacheBench(t testing.TB, ctx context.Context, world *directComputeWo
 	if err != nil {
 		t.Fatal(err)
 	}
-	build := &userCacheBenchBuild{InferRouter: caller.Router, moves: moves}
+	build := &userCacheBenchBuild{InferRouter: dana.Router, moves: moves}
 	sources := sidecar.NewSessionHarnessSources(&sidecar.SessionHarnessSourcesArgs{
-		Journal: journal, Writer: writer, Runs: runs, Version: sidecar.Version, Catalog: build.Catalog,
+		Journal: journal, Writer: dana.record.Writer(), Runs: runs, Version: sidecar.Version, Catalog: build.Catalog,
 	})
 	settings := sidecar.DefaultHarnessSettings()
 	settings.RetryCount = 0
@@ -196,7 +117,7 @@ func runUserCacheBench(t testing.TB, ctx context.Context, world *directComputeWo
 	}
 	defer harness.Close()
 	sources.Bind(harness)
-	agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: name, Model: directFixtureModel})
+	agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: name, Model: model.name()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,31 +144,31 @@ func runUserCacheBench(t testing.TB, ctx context.Context, world *directComputeWo
 		}
 	})()
 	for stop := range userCacheBenchCallCount {
-		world.provider.Script(&computetest.FakeInferenceTurn{
-			Deltas: []string{fmt.Sprintf(userCacheBenchAnswer, stop)}, Usage: &computetest.FakeInferenceUsage{OutputTokens: 14},
-		})
+		if stop == userCacheBenchMoveFirst {
+			halfway()
+		}
 		promptUserDirectHarness(t, ctx, agent, fmt.Sprintf(userCacheBenchPrompt, stop))
 		if err := agent.WaitForIdle(ctx); err != nil {
-			t.Fatalf("the bench run of %s stopped at call %d: %v (%s)", name, stop, err, userPay5ProviderActivity(world))
+			t.Fatalf("the bench run of %s stopped at call %d: %v (%s)", name, stop, err, userPay5ProviderActivity(world.directComputeWorld))
 		}
 	}
 	usageLock.Lock()
 	defer usageLock.Unlock()
-	if len(run.Calls) != userCacheBenchCallCount || world.provider.Remaining() != 0 {
-		t.Fatalf("the bench run of %s metered %d calls with %d answers left, want %d and none (%s)", name, len(run.Calls),
-			world.provider.Remaining(), userCacheBenchCallCount, userPay5ProviderActivity(world))
+	if answered := len(world.provider.Calls()) - before; len(run.Calls) != userCacheBenchCallCount || answered != userCacheBenchCallCount {
+		t.Fatalf("the bench run of %s metered %d calls of the %d answered, want %d (%s)", name, len(run.Calls), answered,
+			userCacheBenchCallCount, userPay5ProviderActivity(world.directComputeWorld))
 	}
 	return run
 }
 
 // What the device knows of the bench model's cache, from the broker's catalog.
-func userCacheBenchModel(t testing.TB, ctx context.Context, caller *directComputeCaller) *sidecar.InferRemoteModel {
+func userCacheBenchModel(t testing.TB, ctx context.Context, dana *userCacheFormsDevice, model *userCacheFormsModel) *sidecar.InferRemoteModel {
 	t.Helper()
-	catalog, err := caller.Router.Catalog(ctx)
+	catalog, err := dana.Router.Catalog(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolved, err := catalog.Resolve(directFixtureModel, "")
+	resolved, err := catalog.Resolve(model.name(), "")
 	if err != nil || resolved.Entry.Remote == nil || resolved.Entry.Remote.Cache == nil {
 		t.Fatalf("the device's catalog does not say how the bench model caches: %+v, %v", resolved, err)
 	}
@@ -255,9 +176,9 @@ func userCacheBenchModel(t testing.TB, ctx context.Context, caller *directComput
 }
 
 // Scores each build's run the way a release is judged, against the row of the one before it.
-func scoreUserCacheBench(t testing.TB, remote *sidecar.InferRemoteModel, run harnessbench.CacheRun, previous []sidecar.InferBenchCache) (*harnessbench.CacheReport, *harnessbench.CacheScore) {
+func scoreUserCacheBench(t testing.TB, model *userCacheFormsModel, remote *sidecar.InferRemoteModel, run harnessbench.CacheRun, previous []sidecar.InferBenchCache) (*harnessbench.CacheReport, *harnessbench.CacheScore) {
 	t.Helper()
-	report, err := harnessbench.MeasureCache(nil, string(computeservice.ComputeProviderIdEngy), directFixtureModelPart,
+	report, err := harnessbench.MeasureCache(nil, string(computeservice.ComputeProviderIdEngy), model.id,
 		remote.ProviderModelId, remote.Cache, []harnessbench.CacheRun{run}, previous)
 	if err != nil || len(report.Rows) != 1 {
 		t.Fatalf("score the bench run: %+v, %v", report, err)
@@ -267,29 +188,16 @@ func scoreUserCacheBench(t testing.TB, remote *sidecar.InferRemoteModel, run har
 
 // The bench on both builds: the first passes and is what the second is compared with; the second is held, its alarm
 // naming the tools whose order moved.
-func checkUserCacheReleases(t testing.TB, ctx context.Context, world *directComputeWorld, stock *userCacheStockRun) {
+func checkUserCacheReleases(t testing.TB, ctx context.Context, world *userCacheFormsWorld, closing *caseClose, stock *userCacheStockRun, model *userCacheFormsModel) {
 	t.Helper()
-	cache := installUserCacheBenchProvider(t, ctx, world)
-	caller := world.addCallers(ctx, "cache-bench", 1)[0]
-	if err := caller.acknowledge(ctx); err != nil {
-		t.Fatal(err)
-	}
-	running := caller.device.Sidecar()
-	record, err := running.Record()
-	if err == nil {
-		err = record.BindMemberReplica(caller.device.Follower().Client(), running.EvsClient())
-	}
-	if err == nil {
-		err = record.PrepareDirectWrites(ctx)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	remote := userCacheBenchModel(t, ctx, caller)
+	dana := newUserCacheFormsDevice(t, ctx, world, "cache-bench")
+	remote := userCacheBenchModel(t, ctx, dana, model)
 
-	first, firstRow := scoreUserCacheBench(t, remote, runUserCacheBench(t, ctx, world, caller, record.Writer(), "bench-first-build", nil), nil)
+	first, firstRow := scoreUserCacheBench(t, model, remote, runUserCacheBench(t, ctx, world, dana, model, "bench-first-build", nil, func() {
+		stock.at(0, 2, func() { world.cut(ctx, "the rest of the first build's bench", dana) })
+	}), nil)
 	accepted, err := first.PolicyChange("")
-	if err != nil || firstRow.BelowFloor || len(firstRow.Misses) != 0 {
+	if err != nil || firstRow.BelowFloor || len(firstRow.Misses) != 0 || 0.01 < math.Abs(firstRow.HitRate-0.93) {
 		t.Fatalf("the first build's release: h %.3f, misses %v, %v", firstRow.HitRate, firstRow.Misses, err)
 	}
 	// the order moves within the run, at the calls the seed draws
@@ -297,27 +205,30 @@ func checkUserCacheReleases(t testing.TB, ctx context.Context, world *directComp
 	for i := range moves {
 		moves[i] += userCacheBenchMoveFirst
 	}
-	second, secondRow := scoreUserCacheBench(t, remote,
-		runUserCacheBench(t, ctx, world, caller, record.Writer(), "bench-second-build", moves), accepted.BenchCache)
+	second, secondRow := scoreUserCacheBench(t, model, remote, runUserCacheBench(t, ctx, world, dana, model, "bench-second-build", moves, func() {
+		stock.at(1, 2, func() { world.cut(ctx, "the rest of the second build's bench", dana) })
+	}), accepted.BenchCache)
 	t.Logf("the bench's h went from %.1f%% to %.1f%% with the tools moved at calls %v", 100*firstRow.HitRate, 100*secondRow.HitRate, moves)
-	if !secondRow.Drop || !secondRow.CrossedFloor || !secondRow.BelowFloor {
+	if !secondRow.Drop || !secondRow.CrossedFloor || !secondRow.BelowFloor || 0.015 < math.Abs(secondRow.HitRate-0.78) {
 		t.Fatalf("the second build's h of %.3f against %.3f is no drop across the floor: %+v", secondRow.HitRate, firstRow.HitRate, secondRow)
 	}
 	named := string(sidecar.InferCacheMissUnplannedChange) + " in " + string(sidecar.InferCachePartTools)
 	if !maps.Equal(secondRow.Misses, map[string]int{named: userCacheBenchMoveCount}) {
 		t.Fatalf("the second build's misses are %v, want %d of %q", secondRow.Misses, userCacheBenchMoveCount, named)
 	}
-	if held, err := second.PolicyChange(""); err == nil || held != nil || !strings.Contains(err.Error(), "release held") ||
-		!strings.Contains(err.Error(), fmt.Sprintf("%s:%d", named, userCacheBenchMoveCount)) {
-		t.Fatalf("the second build's release was not held for its tools: %+v, %v", held, err)
+	held, err := second.PolicyChange("")
+	if err == nil || held != nil {
+		t.Fatalf("the second build's release was not held: %+v", held)
 	}
+	closing.Screens().Showed("the release's desk", "the bench's answer", err.Error())
+	closing.Screens().Says("the release's desk", "the bench's answer", "release held", fmt.Sprintf("%s:%d", named, userCacheBenchMoveCount))
 	if explained, err := second.PolicyChange(userCacheBenchReleaseNotes); err != nil || len(explained.BenchCache) != 1 {
 		t.Fatalf("a release whose notes explain the drop stays held: %+v, %v", explained, err)
 	}
 
 	// the meter's counts are the provider's own, and the device's labels reached neither it nor the broker
 	var input, cached uint64
-	for _, served := range cache.Records() {
+	for _, served := range world.provider.CacheOf(model.api).Records() {
 		input += uint64(served.Usage.InputTokenCount)
 		cached += uint64(served.Usage.ReadTokenCount)
 		for _, label := range []string{string(sidecar.InferCacheMissUnplannedChange), "cacheMiss"} {
@@ -330,12 +241,14 @@ func checkUserCacheReleases(t testing.TB, ctx context.Context, world *directComp
 	if input != rows[0].InputTokens+rows[1].InputTokens || cached != rows[0].CachedTokens+rows[1].CachedTokens {
 		t.Fatalf("the provider counted %d input tokens and %d cached, the bench %+v", input, cached, rows)
 	}
-	world.serviceLog.Forbid("the bench's prompts", []byte("fixture ferry timetable"))
-	world.serviceLog.Forbid("the bench's answers", []byte("fixture ferry leaves"))
+	made := world.provider.Calls()
+	world.checkCharges(ctx, map[*userCacheFormsDevice][]*computetest.FakeInferenceCall{dana: made})
+	// each as its harness rendered it, which the second build's reorder comes after
+	dana.requireRecord(t, ctx, len(made))
 	world.serviceLog.Forbid("a cache miss label", []byte(sidecar.InferCacheMissUnplannedChange))
-	if findings := world.serviceLog.Scan(); len(findings) != 0 {
-		t.Fatalf("the broker's log holds %v", findings)
-	}
+	const reason = "the bench prints a run's scores and nothing it asked or was told"
+	world.requirePrivate(closing, map[string]string{"a bench prompt": "fixture ferry timetable", "a bench answer": "fixture ferry leaves"},
+		map[string]string{"a bench prompt": reason, "a bench answer": reason})
 }
 
 // One model of the fleet's week: its cached share on each of the seven days before, and on the last.
@@ -388,7 +301,7 @@ func runUserCacheJob(t testing.TB, ctx context.Context, name string, args []byte
 
 // Books a week of three networks' calls and a day after it, closing each day as the task worker does, and watches the
 // fleet's alert as the on-call would.
-func checkUserCacheFleet(t testing.TB, ctx context.Context, world *directComputeWorld) {
+func checkUserCacheFleet(t testing.TB, ctx context.Context, world *directComputeWorld, closing *caseClose) {
 	t.Helper()
 	ledger := world.computeLedgerWorld
 	networks := []*WorldNetwork{}
@@ -466,7 +379,7 @@ func checkUserCacheFleet(t testing.TB, ctx context.Context, world *directCompute
 		t.Fatalf("the two readings ran %d statements", len(reading.read()))
 	}
 	checkUserCacheChargeRows(t, ctx, ledger)
-	pageUserCacheOnCall(t, ctx, mimir, networks)
+	pageUserCacheOnCall(t, ctx, closing, mimir, networks)
 }
 
 // One network's settled call of a model on a day, cached percent of its input read from the provider's cache.
@@ -551,7 +464,7 @@ func checkUserCacheChargeRows(t testing.TB, ctx context.Context, ledger *compute
 
 // Runs monitor's own watcher over the ledger signal until its page reaches the on-call: one page a model, first to the
 // first person, naming no network.
-func pageUserCacheOnCall(t testing.TB, ctx context.Context, mimir *userCacheMimir, networks []*WorldNetwork) {
+func pageUserCacheOnCall(t testing.TB, ctx context.Context, closing *caseClose, mimir *userCacheMimir, networks []*WorldNetwork) {
 	t.Helper()
 	sink := pager.NewFakeSink(pager.DefaultFakeSinkSettings())
 	notifier := monitor.NewPagerAlertNotifier(monitor.PagerAlertNotifierSettings{
@@ -559,7 +472,7 @@ func pageUserCacheOnCall(t testing.TB, ctx context.Context, mimir *userCacheMimi
 	})
 	watchCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	targets := []string{}
+	targets, raised := []string{}, []string{}
 	executions := 0
 	signal := &userCacheSignal{Signal: monitor.NewComputeLedgerSignal()}
 	err := monitor.NewWithSignals(mimir.settings(), signal).RunExecutionLoop(watchCtx, monitor.RunLoopOptions{},
@@ -571,6 +484,7 @@ func pageUserCacheOnCall(t testing.TB, ctx context.Context, mimir *userCacheMimi
 					return fmt.Errorf("the ledger's watch raised %+v", alert)
 				}
 				targets = append(targets, alert.Target)
+				raised = append(raised, alert.Markdown())
 			}
 			if 0 < len(targets) {
 				cancel()
@@ -608,7 +522,12 @@ func pageUserCacheOnCall(t testing.TB, ctx context.Context, mimir *userCacheMimi
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, seen := range append(mimir.answered(), string(shown)) {
+	// a page leaves the site, so it names the row and what to do; the models are in the watcher's own output
+	closing.Screens().Showed("the on-call's phone", "the day's pages", string(shown))
+	closing.Screens().Says("the on-call's phone", "the day's pages", "a model's daily cached input share below 80% or down ten points")
+	closing.Screens().Showed("the on-call's desk", "the watcher's output", strings.Join(raised, "\n"))
+	closing.Screens().Says("the on-call's desk", "the watcher's output", paged...)
+	for _, seen := range append(mimir.answered(), append(raised, string(shown))...) {
 		for _, network := range networks {
 			for _, name := range []string{network.NetworkId.String(), network.Owner().Sidecar().Identity().SidecarId.String(), "cache-fleet"} {
 				if strings.Contains(seen, name) {

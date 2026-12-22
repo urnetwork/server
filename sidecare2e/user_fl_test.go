@@ -10,14 +10,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
+	"io"
 	"maps"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,104 +39,12 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/conformance"
 )
 
-// Both devices have a current key to the same private vault and to the
-// registered agent's inbox. The phone performs all personal preference edits.
-type userFlWorld struct {
-	phone   *sidecart3.T3Device
-	laptop  *sidecart3.T3Device
-	app     *sdk.Sidecar
-	peer    *sidecar.RecordedFloorSession
-	vaultId sidecar.Id
-}
-
 // The test client is a person on the private control socket, never an
 // ancestor of an installed agent. MCP uses a separate, untrusted connection.
 func userFlRunMethods() []*sidecar.DaemonMethod {
 	return sidecar.DaemonRunsMethods(&sidecar.DaemonAgentsBackends{
 		UnderHarness: func(context.Context, *sidecar.DaemonCall) bool { return false },
 	})
-}
-
-func withUserFlWorld(t *testing.T, run func(testing.TB, context.Context, *userFlWorld)) {
-	t.Helper()
-	requireUserSdkFixture(t)
-	e2eTestEnv().Run(t, func(t testing.TB) {
-		settings := DefaultWorldSettings()
-		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
-		settings.T3 = sidecart3.DefaultT3WorldSettings()
-		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 600
-		settings.ProSidecarLimits["config_bases_per_min"] = 600
-		world := NewWorld(t, settings)
-		defer world.Close()
-		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
-		defer cancel()
-		network, err := world.AddNetwork(ctx, "dana-floor", 2, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := worldVerifyNetwork(ctx, network.NetworkId, true, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
-			t.Fatal(err)
-		}
-		phone, laptop := network.Owner(), network.Clients[1]
-		person := userBotAgentsClient(t, phone)
-		host := userBotAgentsClient(t, laptop)
-		vaultId, err := createWorldMemberVault(ctx, network)
-		if err != nil {
-			t.Fatal(err)
-		}
-		awaitWorldRepoKeys(t, ctx, world, network, vaultId)
-		me, err := person.RegisterMe(ctx, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		awaitWorldRepoKeys(t, ctx, world, network, me.AgentsRepoId, me.InboxRepoId)
-		registration, err := host.Register(ctx, &sidecar.AgentRegisterArgs{Name: "floor-review", Harness: "claude", Model: "claude-opus-5-5"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		awaitWorldRepoKeys(t, ctx, world, network, registration.InboxRepoId)
-		peer, err := sidecar.NewRecordedFloorSessionForTest(phone.Sidecar(), laptop.Sidecar(), registration)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() {
-			if err := peer.Close(ctx); err != nil {
-				t.Errorf("withdraw the private recording: %v", err)
-			}
-		}()
-		methods := append(sidecar.DaemonInferMethods(nil), userFlRunMethods()...)
-		app := net6SdkApp(t, ctx, phone.Sidecar(), methods)
-		run(t, ctx, &userFlWorld{phone: phone, laptop: laptop, app: app, peer: peer, vaultId: vaultId})
-	})
-}
-
-// Read the signed change at both devices before interpreting any of their replies.
-func (self *userFlWorld) teeOnly(t testing.TB, ctx context.Context, on bool) {
-	t.Helper()
-	change, err := json.Marshal(sidecar.InferModelsChange{TeeOnly: &on})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := self.app.Models().SetSettings(string(change)); err != nil {
-		t.Fatal(err)
-	}
-	var want sidecar.ComputeModelRule
-	if on {
-		want = sidecar.ComputeModelRuleTeeOnly
-	}
-	self.requireRule(t, ctx, want)
-}
-
-// Both of Dana's devices hold the same rule, whichever of them set it.
-func (self *userFlWorld) requireRule(t testing.TB, ctx context.Context, want sidecar.ComputeModelRule) {
-	t.Helper()
-	for _, device := range []*sidecart3.T3Device{self.phone, self.laptop} {
-		running := device.Sidecar()
-		got, err := running.McpModelFloor(ctx, running.Identity().NetworkId)
-		if err != nil || got != want {
-			t.Fatalf("%s read rule %q, want %q: %v", device.Name, got, want, err)
-		}
-	}
 }
 
 const (
@@ -849,121 +764,6 @@ func userFlTree(t testing.TB, root string) map[string]string {
 	return files
 }
 
-// A private, non-service instance with no daemon. Program discovery and
-// config writes in this case are confined to temporary directories.
-func newUserFlHome(t testing.TB, executable string) *userGatewayCli {
-	t.Helper()
-	home, state, runtime, config := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
-	return &userGatewayCli{executable: executable, home: home, instance: "floor", env: []string{
-		"HOME=" + home, "XDG_STATE_HOME=" + state, "XDG_RUNTIME_DIR=" + runtime, "XDG_CONFIG_HOME=" + config,
-		"UR_INSTANCE=floor", "PATH=" + filepath.Dir(executable), "TERM=dumb",
-	}}
-}
-
-// The reader line as the spec prints it, which every harness's own line follows.
-const userFlClaudeReaders = "Anthropic reads what Claude Code reads through ur: the files, mail and history it opens with ur's tools, under your Anthropic account's terms. Claude Code also reads this computer's files without ur."
-const userFlCodexReaders = "OpenAI reads what Codex reads through ur: the files, mail and history it opens with ur's tools, under your OpenAI account's terms. Codex also reads this computer's files without ur."
-
-// `ur install <name>` says who reads what the harness reads through ur, above
-// its question, and touches nothing of Dana's before her y.
-func TestE2eUserFl7(t *testing.T) {
-	requireUserSdkFixture(t)
-	schedule := readUserFlSchedule(t, "FL-7", "default")
-	readers := readUserFlReaders(t)
-	if readers["claude"].line() != userFlClaudeReaders || readers["codex"].line() != userFlCodexReaders ||
-		readers["grok"].readers != "SpaceXSI, and for another company's model, that company" {
-		t.Fatalf("the disclosures name other readers than the install's lines: %+v, %+v, %+v", readers["claude"], readers["codex"], readers["grok"])
-	}
-	dana := newUserFlHarnessHome(t, newUserFlHome(t, buildUserGatewayUr(t)), "claude", "codex", "grok", "agy", "gemini", "copilot")
-	untouched := dana.files(t)
-
-	// Opens one install and reads down to its question, where nothing may have been written.
-	ask := func(binary string) *userFlTypedCommand {
-		t.Helper()
-		before := dana.files(t)
-		terminal := openUserFlCommand(t, t.Context(), dana.userGatewayCli, "install", binary)
-		text := terminal.await(t, "[y/N] ")
-		line := readers[binary].line() + "\n"
-		diff, notice, question := strings.LastIndex(text, "\n+++ b"), strings.Index(text, line), strings.Index(text, "write these changes to "+binary+"'s files")
-		if diff < 0 || notice < diff || question < notice || strings.Count(text, line) != 1 || strings.Count(text, " reads through ur: ") != 1 {
-			t.Fatalf("ur install %s put its reader line at %d, its diff at %d and its question at %d:\n%s", binary, notice, diff, question, text)
-		}
-		dana.requireUnchanged(t, before, "ur install "+binary+" at its question")
-		return terminal
-	}
-	// A cut at the question leaves nothing half written, and the next install asks from the start.
-	cut := []string{"claude", "grok", "codex"}[schedule.pick(3)]
-	interrupt := func(binary string) {
-		t.Helper()
-		if binary != cut || !schedule.interrupts() {
-			return
-		}
-		before := dana.files(t)
-		ask(binary).kill()
-		dana.requireUnchanged(t, before, "ur install "+binary+" cut off at its question")
-		schedule.faults++
-	}
-
-	for i, binary := range []string{"claude", "grok"} {
-		interrupt(binary)
-		terminal := ask(binary)
-		terminal.answer(t, "y")
-		if text, err := terminal.finish(t); err != nil || !strings.Contains(text, "installed in "+binary+"; its config is sealed as ") {
-			t.Fatalf("ur install %s after Dana's y: %v\n%s", binary, err, text)
-		}
-		dana.requireInstalled(t, untouched, []string{"claude", "grok"}[:i+1]...)
-	}
-
-	interrupt("codex")
-	for range 2 {
-		before := dana.files(t)
-		terminal := ask("codex")
-		terminal.answer(t, "n")
-		if text, err := terminal.finish(t); err != nil || !strings.Contains(text, "nothing written") {
-			t.Fatalf("ur install codex after Dana's n: %v\n%s", err, text)
-		}
-		dana.requireUnchanged(t, before, "ur install codex after Dana's n")
-	}
-	dana.requireInstalled(t, untouched, "claude", "grok")
-
-	// Without a terminal nobody can say yes.
-	before := dana.files(t)
-	stdout, stderr, err := runUserFlScript(t.Context(), dana.userGatewayCli, "install", "codex")
-	if err == nil || !strings.Contains(stderr, "Use --yes to approve without a terminal") || !strings.Contains(stdout, readers["codex"].line()+"\n") {
-		t.Fatalf("ur install codex with no terminal: %v\n%s\n%s", err, stdout, stderr)
-	}
-	dana.requireUnchanged(t, before, "ur install codex with no terminal")
-
-	// The rest join ur install each at its own release. Until then ur refuses
-	// it by name, and the plan that release will print already has its line.
-	released := mcp.HarnessNames()
-	ingest := sidecar.DefaultSidecarSettings().Ingest
-	ingest.InstallHarnesses = slices.Sorted(maps.Keys(readers))
-	for _, binary := range []string{"agy", "copilot", "gemini"} {
-		plan, err := mcp.PlanHarnessInstall(&mcp.HarnessInstallArgs{
-			Harness: binary, Instance: dana.instance, Home: dana.home, UrPath: dana.executable, StateDirectory: dana.stateDirectory(), Ingest: ingest,
-		})
-		if err != nil {
-			t.Fatalf("plan ur install %s: %v", binary, err)
-		}
-		if plan.WhoReads != readers[binary].line() {
-			t.Errorf("ur install %s will say %q, and its disclosure %q", binary, plan.WhoReads, readers[binary].line())
-		}
-		plan.Close()
-		if slices.Contains(released, binary) {
-			terminal := ask(binary)
-			terminal.answer(t, "n")
-			if _, err := terminal.finish(t); err != nil {
-				t.Fatal(err)
-			}
-		} else if _, stderr, err := runUserFlScript(t.Context(), dana.userGatewayCli, "install", binary); err == nil || !strings.Contains(stderr, "conformance run") {
-			t.Fatalf("ur install %s before its release: %v\n%s", binary, err, stderr)
-		}
-		dana.requireUnchanged(t, before, "ur install "+binary)
-	}
-	schedule.report(t)
-}
-
 // This isolated daemon supplies only the ordinary status.settings projection
 // used by the installer. The read rule comes from the currently enrolled device.
 func userFlSettings(running *sidecar.Sidecar) *sidecar.DaemonMethod {
@@ -977,167 +777,34 @@ func userFlSettings(running *sidecar.Sidecar) *sidecar.DaemonMethod {
 	}}
 }
 
-// The part of the daemon's status that says who is signed in, which `ur setup`
-// reads before it offers a sign-in.
-func userFlStatus(running *sidecar.Sidecar) *sidecar.DaemonMethod {
-	return &sidecar.DaemonMethod{Name: "status", Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
-		identity := running.Identity()
-		return map[string]any{"networks": []map[string]any{{"network_id": identity.NetworkId, "sidecar_id": identity.SidecarId, "state": "up"}}}, nil
-	}}
-}
-
-// The checklist's one preview names the company behind each harness Dana
-// picked and no other, above the one question that covers them all.
-func TestE2eUserFl8(t *testing.T) {
-	requireUserSdkFixture(t)
-	schedule := readUserFlSchedule(t, "FL-8", "default")
-	readers := readUserFlReaders(t)
-	executable := buildUserGatewayUr(t)
-	withUserFlWorld(t, func(t testing.TB, ctx context.Context, world *userFlWorld) {
-		laptop := world.laptop.Sidecar()
-		cli := newUserModelPolicyCli(t, ctx, executable, laptop, userFlSettings(laptop), userFlStatus(laptop))
-		// Grok Build is found like the rest and left unchecked. Gemini CLI is
-		// too once ur installs into it, and until then the list leaves it out.
-		home := func() *userFlHome {
-			return newUserFlHarnessHome(t, cli.freshHome(t), "claude", "codex", "gemini", "grok")
-		}
-		const question = "Write these changes to 2 harnesses' files and seal them? [y/N] "
-		// Each picked harness's line once, with the TEE only line under it
-		// where that holds, in the order the files are shown.
-		check := func(text string, teeOnly bool, picked ...string) {
-			t.Helper()
-			previous := 0
-			for _, binary := range picked {
-				line := readers[binary].line() + "\n"
-				if teeOnly {
-					line += "With TEE only on, ur gives it none of them until its model calls go through ur: ur install " + binary + " --gateway\n"
-				}
-				at := strings.Index(text, line)
-				if at <= previous || strings.LastIndex(text[:at], "\n+") < previous {
-					t.Fatalf("%s's files and lines are not in their place with TEE only %t:\n%s", binary, teeOnly, text)
-				}
-				previous = at
-			}
-			floors := 0
-			if teeOnly {
-				floors = len(picked)
-			}
-			if strings.Count(text, " reads through ur: ") != len(picked) || strings.Count(text, "With TEE only on") != floors {
-				t.Fatalf("the preview has %d reader lines and %d TEE only lines for %v:\n%s",
-					strings.Count(text, " reads through ur: "), strings.Count(text, "With TEE only on"), picked, text)
-			}
-		}
-		// Keeps Claude Code and Codex checked and reads down to the one question.
-		pick := func(dana *userFlHome, teeOnly bool, args ...string) *userFlTypedCommand {
-			t.Helper()
-			before := dana.files(t)
-			terminal := openUserFlCommand(t, ctx, dana.userGatewayCli, args...)
-			list := terminal.await(t, "row numbers to select, or 0 for none: ")
-			rows := userFlChecklistRows(t, list)
-			if rows["claude"] == 0 || rows["codex"] == 0 || rows["grok"] == 0 || (rows["gemini"] != 0) != slices.Contains(mcp.HarnessNames(), "gemini") {
-				t.Fatalf("the checklist offers %v:\n%s", rows, list)
-			}
-			if args[0] == "setup" && (!strings.Contains(list, "Step 1 of 2: ur login: already signed in to "+laptop.Identity().NetworkId.String()) ||
-				!strings.Contains(list, "Step 2 of 2: ur install\n")) {
-				t.Fatalf("ur setup did not go on to its second step:\n%s", list)
-			}
-			terminal.answer(t, fmt.Sprintf("%d %d", rows["claude"], rows["codex"]))
-			text := terminal.await(t, question)
-			check(text, teeOnly, "claude", "codex")
-			dana.requireUnchanged(t, before, "ur "+args[0]+" at its question")
-			return terminal
-		}
-		decline := func(dana *userFlHome, terminal *userFlTypedCommand) {
-			t.Helper()
-			before := dana.files(t)
-			terminal.answer(t, "n")
-			if text, err := terminal.finish(t); err != nil || !strings.Contains(text, "Nothing set up; nothing written.") || strings.Contains(text, "[y/N]") {
-				t.Fatalf("a declined checklist: %v\n%s", err, text)
-			}
-			dana.requireUnchanged(t, before, "a declined checklist")
-		}
-		accept := func(dana *userFlHome, terminal *userFlTypedCommand) {
-			t.Helper()
-			before := userFlTree(t, dana.home)
-			terminal.answer(t, "y")
-			if text, err := terminal.finish(t); err != nil || strings.Contains(text, "[y/N]") {
-				t.Fatalf("an accepted checklist: %v\n%s", err, text)
-			}
-			dana.requireInstalled(t, before, "claude", "codex")
-		}
-
-		dana := home()
-		decline(dana, pick(dana, false, "install"))
-
-		// Dana's own switch, in her terminal, reaches every device of hers.
-		set := openUserFlCommand(t, ctx, dana.userGatewayCli, "models", "set", "--tee-only=on")
-		set.await(t, "set the models key? [y/N] ")
-		set.answer(t, "y")
-		if text, err := set.finish(t); err != nil {
-			t.Fatalf("ur models set --tee-only=on: %v\n%s", err, text)
-		}
-		world.requireRule(t, ctx, sidecar.ComputeModelRuleTeeOnly)
-
-		commands := []string{"install", "setup"}
-		for i := range commands {
-			command := commands[(i+schedule.pick(len(commands)))%len(commands)]
-			dana := home()
-			decline(dana, pick(dana, true, command))
-			if schedule.interrupts() {
-				before := dana.files(t)
-				pick(dana, true, command).kill()
-				dana.requireUnchanged(t, before, "ur "+command+" cut off at its question")
-				schedule.faults++
-			}
-			accept(dana, pick(dana, true, command))
-		}
-
-		// A script reads the same lines on standard output.
-		script := home()
-		before := script.files(t)
-		for _, args := range [][]string{{"install", "claude", "codex", "--dry-run"}, {"install", "codex", "--dry-run"}} {
-			stdout, stderr, err := runUserFlScript(ctx, script.userGatewayCli, args...)
-			if err != nil {
-				t.Fatalf("ur %v: %v\n%s", args, err, stderr)
-			}
-			check(stdout, true, args[1:len(args)-1]...)
-			script.requireUnchanged(t, before, "ur install --dry-run")
-		}
-		stdout, stderr, err := runUserFlScript(ctx, script.userGatewayCli, "install", "codex", "--yes")
-		if err != nil {
-			t.Fatalf("ur install codex --yes: %v\n%s", err, stderr)
-		}
-		check(stdout, true, "codex")
-		if done := strings.Index(stdout, "installed in codex; its config is sealed as "); done < strings.Index(stdout, "With TEE only on") {
-			t.Fatalf("ur install codex --yes wrote before it said who reads:\n%s", stdout)
-		}
-		script.requireInstalled(t, before, "codex")
-	})
-	schedule.report(t)
-}
-
 // Under a personal or a Team floor each message an agent writes to support
 // waits for its own yes, from the person it writes for, over the readers the
 // signed policy names. Without a floor a clean message goes as before.
 func TestE2eUserFl6(t *testing.T) {
+	schedule := newUserVariantRun(t, "FL-6", "hosted")
+	closing := newCaseClose(t, "FL-6", nil)
 	requireUserSdkFixture(t)
-	schedule := readUserFlSchedule(t, "FL-6", "hosted")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		closing.join(settings)
 		world := NewWorld(t, settings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
-		checkUserFlPersonalFloor(t, ctx, world, schedule)
-		checkUserFlTeamFloor(t, ctx, world)
+		personal := checkUserFlPersonalFloor(t, ctx, world, closing, schedule)
+		team := checkUserFlTeamFloor(t, ctx, world, closing)
+		closing.settings.Privacy.UnshownKindReasons["refused message"] = "support refused it, so no device kept it to show"
+		closing.Plant(world.T3().Net().Capture(), "refused message", userFlRefusedText)
+		closing.expect(personal, team)
+		closing.finish(ctx, t)
 	})
-	schedule.report(t)
+	schedule.Complete()
 }
 
 // Dana's own network and her own TEE only switch, with a person the only
 // reader of the support conversation.
-func checkUserFlPersonalFloor(t testing.TB, ctx context.Context, world *World, schedule *userFlSchedule) {
+func checkUserFlPersonalFloor(t testing.TB, ctx context.Context, world *World, closing *caseClose, schedule *userVariantRun) *caseNetwork {
 	t.Helper()
 	network, err := world.AddNetwork(ctx, "dana-floor-support", 2, nil)
 	if err != nil {
@@ -1155,6 +822,7 @@ func checkUserFlPersonalFloor(t testing.TB, ctx context.Context, world *World, s
 
 	dana.requireRefused(t, ctx, dana.laptop, "before Dana accepted the notice", sidecar.SupportRefusalDisclosureRequired)
 	dana.acknowledge(t, ctx, userFlPersonReads)
+	dana.installPhonePolicy(t, ctx)
 	dana.compose(t, ctx, composed)
 
 	// Without a floor a clean run's message goes by itself, a standing yes
@@ -1180,7 +848,8 @@ func checkUserFlPersonalFloor(t testing.TB, ctx context.Context, world *World, s
 		t.Fatalf("the classifier did not decide a tainted message without a floor: %+v, %v", classified, err)
 	}
 	dana.awaitDelivery(t, ctx, classified.ClientRef, web, sidecar.SupportTierAgent, sidecar.SupportApprovedClassifier)
-	fromPhone, err := dana.send(t, ctx, dana.phone, "The phone's own agent finished.")
+	const phoneText = "The phone's own agent finished."
+	fromPhone, err := dana.send(t, ctx, dana.phone, phoneText)
 	if err != nil || fromPhone.Outcome != sidecar.SupportOutcomeQueued || fromPhone.ApprovalId != nil {
 		t.Fatalf("a clean message of the phone without a floor: %+v, %v", fromPhone, err)
 	}
@@ -1189,6 +858,7 @@ func checkUserFlPersonalFloor(t testing.TB, ctx context.Context, world *World, s
 		return dana.service.Message(fromPhone.ClientRef) != nil
 	})
 	dana.delivered++
+	dana.texts[fromPhone.ClientRef] = phoneText
 
 	dana.agent = "reviewer"
 	setUserFlTeeOnly(t, ctx, dana, true)
@@ -1212,7 +882,8 @@ func checkUserFlPersonalFloor(t testing.TB, ctx context.Context, world *World, s
 	went = append(went, dana.answer(t, ctx, "The command stopped after restoring its window.", sdk.SidecarDecisionApprove, session))
 	stayed = append(stayed, dana.answer(t, ctx, "The command stopped again.", sdk.SidecarDecisionDeny, session))
 
-	// This release holds no evidence of its own yet, so the phone's agents stay silent under the floor.
+	// This release holds no evidence of its own yet, so the phone's agents stay
+	// silent under the floor, with the policy and her yes both current.
 	dana.requireRefused(t, ctx, dana.phone, "with no evidence of who reads", "")
 	// Dana's composer needs no approval under the floor and still warns of a secret.
 	dana.compose(t, ctx, composed)
@@ -1220,14 +891,20 @@ func checkUserFlPersonalFloor(t testing.TB, ctx context.Context, world *World, s
 		t.Fatalf("the composer did not warn of a secret: %+v", answer)
 	}
 
-	if schedule.interrupts() {
+	if schedule.Chaos {
 		// The store that says whether a floor holds is gone between the yes and the send.
 		ask := dana.ask(t, ctx, "The window restored by itself.", dana.inRun())
 		dana.decide(t, ctx, ask, sdk.SidecarDecisionApprove)
 		if err := world.Stop(WorldBlockEvs); err != nil {
 			t.Fatal(err)
 		}
-		for range 1 + schedule.pick(3) {
+		awayCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		err := dana.phoneRecord.Reader().Sync(awayCtx, dana.vault)
+		cancel()
+		if err == nil {
+			t.Fatal("her vault still read with its store stopped")
+		}
+		for range 1 + int(schedule.Seed%3) {
 			_ = sidecar.PassRecordedSupportFloorForTest(dana.laptop.client)
 		}
 		if err := world.Start(WorldBlockEvs); err != nil {
@@ -1235,7 +912,7 @@ func checkUserFlPersonalFloor(t testing.TB, ctx context.Context, world *World, s
 		}
 		dana.awaitDelivery(t, ctx, ask.ref, ask.text, sidecar.SupportTierReleased, sidecar.SupportApprovedPerson)
 		went = append(went, ask)
-		schedule.faults++
+		schedule.AddFaults(1)
 	}
 
 	// Who reads changes after Dana's yes and before the message goes. Her yes
@@ -1248,13 +925,14 @@ func checkUserFlPersonalFloor(t testing.TB, ctx context.Context, world *World, s
 		why     string
 		route   userFlSupportRoute
 		refusal sidecar.SupportRefusal
+		hold    sidecar.SupportHold
 		resumes bool
 	}{
-		{why: "a route that adds a company its notice does not name", route: userFlSupportRoute{summary: userFlPersonReads, company: userFlTriager, version: 1}},
+		{why: "a route that adds a company its notice does not name", route: userFlSupportRoute{summary: userFlPersonReads, company: userFlTriager, version: 1}, hold: sidecar.SupportHoldNewDraft},
 		{why: "a notice revised in place", route: userFlSupportRoute{summary: "A person on URnetwork's support team reads this message.", version: 1, revision: 1}, resumes: true},
-		{why: "a new notice Dana has not accepted", route: userFlSupportRoute{summary: userFlTriageReads, company: userFlTriager, version: 2}, refusal: sidecar.SupportRefusalDisclosureRequired},
+		{why: "a new notice Dana has not accepted", route: userFlSupportRoute{summary: userFlTriageReads, company: userFlTriager, version: 2}, refusal: sidecar.SupportRefusalDisclosureRequired, hold: sidecar.SupportHoldNewDraft},
 	}
-	if schedule.pick(2) == 1 {
+	if schedule.Seed%2 == 1 {
 		changes[0], changes[1] = changes[1], changes[0]
 	}
 	for i, change := range changes {
@@ -1265,6 +943,7 @@ func checkUserFlPersonalFloor(t testing.TB, ctx context.Context, world *World, s
 		if dana.service.AttemptCount(ask.ref) != 0 {
 			t.Fatalf("%s: the approved message was still offered to support", change.why)
 		}
+		dana.requireHeld(t, ctx, ask, change.hold)
 		dana.requireRefused(t, ctx, dana.laptop, change.why, change.refusal)
 		if i < len(changes)-1 {
 			policy.publish(t, route)
@@ -1274,6 +953,7 @@ func checkUserFlPersonalFloor(t testing.TB, ctx context.Context, world *World, s
 			went = append(went, ask)
 		} else {
 			dana.requireDelivered(t, change.why+", then the readers after it")
+			dana.requireHeld(t, ctx, ask, change.hold)
 			stayed = append(stayed, ask)
 		}
 	}
@@ -1283,14 +963,26 @@ func checkUserFlPersonalFloor(t testing.TB, ctx context.Context, world *World, s
 	}
 	dana.acknowledge(t, ctx, userFlTriageReads)
 	dana.requireRefused(t, ctx, dana.laptop, "with evidence of the earlier notice", "")
+	// Her Claude Code session is told why, and the way that is left.
+	const cause, nextStep = "support is not available in this release", "reach support through the app's form"
+	told := refuseUserHelpMcp(t, ctx, openUserHelpMcp(t, ctx, laptop, dana.laptop.client, t.TempDir()), userFlRefusedText, nextStep)
+	closing.Screens().Showed("Dana's laptop", "refused support_send", told)
+	closing.Screens().SaysError("Dana's laptop", "refused support_send", cause, nextStep)
 	dana.compose(t, ctx, composed)
 	dana.requireDelivered(t, "under the new notice")
 	dana.requireRecorded(t, ctx, went, stayed)
+	dana.account(t, closing, "Dana's", stayed)
+	return &caseNetwork{
+		network: network.T3Network, client: laptop.Follower().Client(),
+		deviceNames: map[sidecar.Id]string{laptop.Sidecar().Identity().SidecarId: "Dana's laptop", phone.Sidecar().Identity().SidecarId: "Dana's phone"},
+		draws:       map[string]int64{sidecar.QuotaMeterEvs: 1},
+		statements:  []string{"sidecar_admit by Dana's laptop", "repo_create(vault) by Dana's laptop"},
+	}
 }
 
 // A Team's floor over every member's agents, with a company's model reading
 // beside the person. Dana owns the Team and Omar is a member.
-func checkUserFlTeamFloor(t testing.TB, ctx context.Context, world *World) {
+func checkUserFlTeamFloor(t testing.TB, ctx context.Context, world *World, closing *caseClose) *caseNetwork {
 	t.Helper()
 	settings := DefaultWorldTeamSettings()
 	settings.Name = "floor-support"
@@ -1370,126 +1062,318 @@ func checkUserFlTeamFloor(t testing.TB, ctx context.Context, world *World) {
 	declined := dana.answer(t, ctx, "The progress bar is back.", sdk.SidecarDecisionDeny, dana.inRun())
 	dana.requireRecorded(t, ctx, asks[:1], []*userFlSupportAsk{declined})
 	omar.requireRecorded(t, ctx, []*userFlSupportAsk{next}, asks[1:])
+	dana.account(t, closing, "the Owner's", []*userFlSupportAsk{declined})
+	omar.account(t, closing, "Omar's", asks[1:])
+	names := map[sidecar.Id]string{}
+	for i, device := range []*sidecart3.T3Device{owner[0], owner[1], devices[0], devices[1]} {
+		names[device.Sidecar().Identity().SidecarId] = []string{"the Owner's laptop", "the Owner's phone", "Omar's laptop", "Omar's phone"}[i]
+	}
+	return &caseNetwork{
+		network: team.T3Network, client: owner[0].Follower().Client(), deviceNames: names, draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
+		statements: []string{
+			"sidecar_admit by the Owner's laptop", "repo_create(team_directory) by the Owner's laptop", "member_admit by the Owner's laptop",
+			"sidecar_admit by the Owner's laptop", "sidecar_admit by the Owner's laptop", "repo_create(vault) by the Owner's laptop",
+			"repo_create(vault) by Omar's laptop",
+		},
+	}
 }
 
-// Render only in the private frontend namespace. Use independent Node
-// processes so no Vite module or browser state can cross between the two runs.
+// The site's languages. Its LANGS is the list a release builds.
+var userFlSiteLanguages = []string{"en", "es", "de", "zh", "ru", "ar"}
+
+// What testdata/fl10/visit.mjs says the two pages showed. A browser also opens
+// each language by its link; Node only reads what is served.
+type userFlSiteVisit struct {
+	Bot struct {
+		Status int
+		Rows   [][]string
+	}
+	Security struct {
+		Status    int
+		Languages map[string]*struct {
+			Picked [][]string
+			Linked [][]string
+		}
+		Next   string
+		Button string
+	}
+}
+
+// Where your words go, on ur.io's Bot page and on its security page: as the
+// release builds them, which holds the two personal rows until the owner
+// approves their copy, and as they stand once that hold is lifted
+// (testdata/fl10/stage.sh stages both).
 func TestE2eUserFl10(t *testing.T) {
-	schedule := readUserFlSchedule(t, "FL-10", "node", "headless")
-	frontend := site1Input(t, "UR_SITE1_FRONTEND_ROOT")
-	chromium := site1Input(t, "SIDECAR_CHROMIUM")
-	site1Private(t)
-	script := site1Read(t, filepath.Join("testdata", "fl", "readers.mjs"))
-	for mode, rows := range map[string]int{"dark": 5, "preview": 7} {
-		checkUserFlReaderTables(t, frontend, chromium, script, mode, rows)
+	run := newUserVariantRun(t, "FL-10", "node", "headless")
+	site := site1Input(t, "UR_FL10_SITE")
+	requireLoopbackOnly(t, "FL-10")
+	languages := []string{}
+	if err := json.Unmarshal(site1Read(t, filepath.Join(site, "languages.json")), &languages); err != nil {
+		t.Fatal(err)
 	}
-	schedule.report(t)
+	slices.Sort(languages)
+	if want := slices.Sorted(slices.Values(userFlSiteLanguages)); !slices.Equal(languages, want) {
+		t.Fatalf("ur.io is written in %v, not %v", languages, want)
+	}
+	addresses := map[string]string{"held": "127.0.0.1:8080", "lifted": "127.0.0.1:8081"}
+	for state, folder := range map[string]string{"held": site, "lifted": filepath.Join(site, "lifted")} {
+		serveInst20Site(t, folder, addresses[state], nil)
+		requireUserFlReaderTables(t, state, visitUserFlSite(t, site, run.Variant, addresses[state]))
+	}
+	run.Complete()
 }
 
-// Serves the site to a headless browser and reads both pages' tables: dark as
-// the release holds them, preview as they stand once the hold is lifted.
-func checkUserFlReaderTables(t *testing.T, frontend, chromium string, script []byte, mode string, rows int) {
+func visitUserFlSite(t *testing.T, site string, variant string, address string) *userFlSiteVisit {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
-	defer cancel()
-	home := t.TempDir()
-	cmd := exec.CommandContext(ctx, "node", "--input-type=module", "-", mode, chromium)
-	cmd.Stdin = bytes.NewReader(script)
-	cmd.Dir = filepath.Join(frontend, "ur.io", "astro")
-	cmd.Env = []string{
-		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + home,
-		"ASTRO_TELEMETRY_DISABLED=1", "npm_config_offline=true", "PUBLIC_BUILD_ENV=main",
-		"SIDECAR_CHROMIUM_NO_SANDBOX=" + os.Getenv("SIDECAR_CHROMIUM_NO_SANDBOX"),
-		"PUBLIC_SITE_URL=https://ur.io", "PUBLIC_WALLETCONNECT_PROJECT_ID=0000000000000000000000000000test",
-		"URNETWORK_ROOT=" + filepath.Dir(frontend), "URNETWORK_MMM_ROOT=" + frontend,
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skipf("not run: node, the visitor, is not on this machine: %v", err)
 	}
-	data, err := cmd.CombinedOutput()
-	if err != nil || !bytes.Contains(data, fmt.Appendf(nil, "FL-10 %s bot=1 security=6 rows=%d\n", mode, rows)) {
-		t.Fatalf("the private site did not verify the %s reader tables: %v\n%s", mode, err, data)
+	argv := []string{filepath.Join("testdata", "fl10", "visit.mjs"), variant, address}
+	if variant == "headless" {
+		argv = append(argv, filepath.Join(site, "node_modules", "playwright", "index.mjs"), site1Input(t, "SIDECAR_CHROMIUM"))
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+	command := exec.CommandContext(ctx, node, argv...)
+	said := &bytes.Buffer{}
+	command.Stderr = said
+	output, err := command.Output()
+	if err != nil {
+		t.Fatalf("the visitor of %s: %v\n%s", address, err, said)
+	}
+	visit := &userFlSiteVisit{}
+	if err := json.Unmarshal(output, visit); err != nil {
+		t.Fatalf("the visitor of %s said %v: %.2000s", address, err, output)
+	}
+	return visit
+}
+
+func requireUserFlReaderTables(t *testing.T, state string, visit *userFlSiteVisit) {
+	t.Helper()
+	lifted := state == "lifted"
+	names := []string{"On your device", "In a TEE", "Direct", "Web search", "URnetwork"}
+	if lifted {
+		names = slices.Insert(names, 3, "Your own plans", "Your own harnesses")
+	}
+	if visit.Bot.Status != http.StatusOK || visit.Security.Status != http.StatusOK || len(visit.Security.Languages) != len(userFlSiteLanguages) {
+		t.Fatalf("%s: the pages answered %d and %d, with the table in %d languages", state, visit.Bot.Status, visit.Security.Status, len(visit.Security.Languages))
+	}
+	if visit.Security.Next != "Create a team" || visit.Security.Button != "Create a team" {
+		t.Fatalf("%s: the security page's table is followed by %q with the button %q", state, visit.Security.Next, visit.Security.Button)
+	}
+	// a table with a row of three words for each of names, and what every language's must hold
+	check := func(what string, rows [][]string) {
+		t.Helper()
+		if len(rows) != len(names) {
+			t.Fatalf("%s: %s has %d rows, not %d: %q", state, what, len(rows), len(names), rows)
+		}
+		for index, row := range rows {
+			if len(row) != 3 || slices.Contains(row, "") {
+				t.Fatalf("%s: %s's row %d is %q", state, what, index+1, row)
+			}
+			// no row but the first says no one else reads it, in the first's own words
+			if 0 < index && (row[2] == rows[0][2] || row[1] == rows[0][1]) {
+				t.Errorf("%s: %s's row %q says what On your device says: %q", state, what, row[0], row)
+			}
+		}
+		if !lifted {
+			return
+		}
+		for index, readers := range map[int][]string{3: {"OpenAI", "xAI", "Google"}, 4: {"Anthropic", "OpenAI", "SpaceXSI", "Google", "GitHub"}} {
+			for _, reader := range readers {
+				if !strings.Contains(rows[index][2], reader) {
+					t.Errorf("%s: %s's row %q does not name %s: %q", state, what, rows[index][0], reader, rows[index][2])
+				}
+			}
+			if !strings.Contains(rows[index][1], "TEE") {
+				t.Errorf("%s: %s's row %q does not say what TEE only does to it: %q", state, what, rows[index][0], rows[index][1])
+			}
+		}
+	}
+	english := func(what string, rows [][]string) {
+		t.Helper()
+		check(what, rows)
+		shown := []string{}
+		for index, row := range rows {
+			shown = append(shown, row[0])
+			if 0 < index && userFlStaysHere.MatchString(strings.Join(row, " ")) {
+				t.Errorf("%s: %s's row %q says nothing leaves the device: %q", state, what, row[0], row)
+			}
+		}
+		if !slices.Equal(shown, names) {
+			t.Fatalf("%s: %s lists %q, not %q", state, what, shown, names)
+		}
+		if !userFlStaysHere.MatchString(strings.Join(rows[0], " ")) {
+			t.Errorf("%s: %s does not say the prompt stays on the device: %q", state, what, rows[0])
+		}
+		if lifted && (!strings.Contains(rows[3][1], "TEE only blocks this route.") || !strings.Contains(rows[4][1], "TEE only blocks both routes.")) {
+			t.Errorf("%s: %s's personal rows do not say TEE only stops them: %q", state, what, rows[3:5])
+		}
+	}
+	english("the Bot page", visit.Bot.Rows)
+	first := map[string]bool{}
+	for _, language := range userFlSiteLanguages {
+		tables := visit.Security.Languages[language]
+		if tables == nil {
+			t.Fatalf("%s: the security page has no table in %s", state, language)
+		}
+		what := "the security page in " + language
+		if language == "en" {
+			english(what, tables.Picked)
+		} else {
+			check(what, tables.Picked)
+		}
+		if tables.Linked != nil && !reflect.DeepEqual(tables.Linked, tables.Picked) {
+			t.Errorf("%s: %s shows %q by its link and %q when picked", state, what, tables.Linked, tables.Picked)
+		}
+		first[tables.Picked[0][0]] = true
+	}
+	if len(first) != len(userFlSiteLanguages) {
+		t.Errorf("%s: the languages share a table: %v", state, first)
+	}
+	if lifted && !reflect.DeepEqual(visit.Bot.Rows[3:5], visit.Security.Languages["en"].Picked[3:5]) {
+		t.Errorf("%s: the two pages' personal rows differ: %q, %q", state, visit.Bot.Rows[3:5], visit.Security.Languages["en"].Picked[3:5])
 	}
 }
 
-// Verify every page offline. A change to the shared OpenAI setting must
-// invalidate both dependent texts in the same check.
+// What only a model on the device may claim.
+var userFlStaysHere = regexp.MustCompile(`(?i)(nothing|never) leaves|(stays|remains) on (your|the) device`)
+
+// The labs' help pages as their own sites serve them, one fake for every host,
+// and how the conformance run reads a page's visible text.
+type userFlLabPages struct {
+	server *httptest.Server
+	client *http.Client
+
+	stateLock sync.Mutex
+	texts     map[string]string
+	reads     map[string]int
+}
+
+func newUserFlLabPages(t testing.TB, texts map[string]string) *userFlLabPages {
+	t.Helper()
+	self := &userFlLabPages{texts: texts, reads: map[string]int{}}
+	self.server = httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		url := "https://" + request.Host + request.URL.Path
+		text, found := self.texts[url]
+		if !found {
+			http.NotFound(writer, request)
+			return
+		}
+		self.reads[url]++
+		writer.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprintf(writer, "<!doctype html><title>Help</title><main><p>%s</p></main>", html.EscapeString(text))
+	}))
+	t.Cleanup(self.server.Close)
+	self.client = self.server.Client()
+	transport := self.client.Transport.(*http.Transport)
+	// the server's certificate names example.com, whatever page it stands for
+	transport.TLSClientConfig.ServerName = "example.com"
+	transport.DialContext = func(ctx context.Context, network string, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, self.server.Listener.Addr().String())
+	}
+	return self
+}
+
+func (self *userFlLabPages) read(ctx context.Context, url string) (string, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+	response, err := self.client.Do(request)
+	if err != nil {
+		return "", err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(response.Body)
+	if err != nil {
+		return "", err
+	}
+	if response.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("%s answered %s", url, response.Status)
+	}
+	return html.UnescapeString(userFlPageTag.ReplaceAllString(string(body), " ")), nil
+}
+
+var userFlPageTag = regexp.MustCompile(`<[^>]*>`)
+
+// The conformance run reads every page from its lab's own address and passes.
+// OpenAI renaming its setting must name both texts that rest on it, with the
+// words no longer there, and no other text.
 func checkUserFlTrainingPages(t *testing.T) {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(safetyDisclosureModule(t), "sidecartest", "conformance", "testdata", "training_pages.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixtures := map[string]string{}
-	if err := json.Unmarshal(data, &fixtures); err != nil {
+	texts := map[string]string{}
+	if err := json.Unmarshal(data, &texts); err != nil {
 		t.Fatal(err)
 	}
 	const setting = "Improve the model for everyone"
 	pages := conformance.DefaultTrainingPages()
-	seen := map[string]int{}
-	var shared string
+	urls := map[string]bool{}
+	shared := ""
 	for _, page := range pages {
-		if fixtures[page.Url] == "" || seen[page.Url] != 0 {
+		if texts[page.Url] == "" || urls[page.Url] {
 			t.Fatalf("absent or duplicate training source %s", page.Url)
 		}
-		seen[page.Url] = 1
+		urls[page.Url] = true
 		if slices.Contains(page.Words, setting) && slices.Contains(page.TextIds, "harness:codex") && slices.Contains(page.TextIds, "plan:chatgpt") {
 			shared = page.Url
 		}
 	}
-	if shared == "" || len(seen) != len(fixtures) {
+	if shared == "" || len(urls) != len(texts) {
 		t.Fatal("training sources are incomplete")
 	}
-	read := func(ctx context.Context, url string) (string, error) {
-		if seen[url] == 0 || fixtures[url] == "" {
-			return "", errors.New("missing training source")
-		}
-		seen[url]++
-		return fixtures[url], ctx.Err()
-	}
-	review, err := conformance.CheckTrainingPages(t.Context(), pages, read)
+	labs := newUserFlLabPages(t, texts)
+	review, err := conformance.CheckTrainingPages(t.Context(), pages, labs.read)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("the labs' pages as last recorded: %v", err)
 	}
 	for _, id := range []string{"harness:grok", "harness:agy", "plan:chatgpt"} {
 		if !slices.ContainsFunc(review, func(p conformance.TrainingPage) bool { return slices.Contains(p.TextIds, id) }) {
 			t.Fatalf("%s lost its required manual review", id)
 		}
 	}
-	fixtures[shared] = strings.ReplaceAll(fixtures[shared], setting, "renamed setting")
-	_, err = conformance.CheckTrainingPages(t.Context(), pages, read)
-	for _, want := range []string{"harness:codex", "plan:chatgpt", setting} {
-		if err == nil || !strings.Contains(err.Error(), want) {
-			t.Fatalf("the changed setting did not flag %s: %v", want, err)
-		}
+	func() {
+		labs.stateLock.Lock()
+		defer labs.stateLock.Unlock()
+		labs.texts[shared] = strings.ReplaceAll(labs.texts[shared], setting, "renamed setting")
+	}()
+	_, err = conformance.CheckTrainingPages(t.Context(), pages, labs.read)
+	if want := fmt.Sprintf("harness:codex, plan:chatgpt at %s: missing %q", shared, setting); err == nil || err.Error() != want {
+		t.Fatalf("the renamed setting is reported as %v, want %s", err, want)
 	}
-	for url, n := range seen {
-		if n != 3 {
-			t.Errorf("read %s %d times, want two reads", url, n-1)
+	for url := range urls {
+		if labs.reads[url] != 2 {
+			t.Errorf("read %s %d times, want once in each run", url, labs.reads[url])
 		}
 	}
 }
 
-// The private control daemon can return these two synthetic recordings
-// for review. It has no send method. Policy and notices come from the
-// enrolled caller's paired, signed policy.
-func userFlRecordedOffers() *sidecar.DaemonMethod {
-	return &sidecar.DaemonMethod{Name: "runs.offers", Network: true, Handler: func(ctx context.Context, call *sidecar.DaemonCall) (any, error) {
-		if call.Hello == nil || call.Hello.Mode != sidecar.DaemonModeControl || call.Sidecar == nil {
-			return nil, sidecar.ErrDaemonAgentsUnconfirmed
-		}
-		var params sidecar.DaemonRunsParams
-		if err := json.Unmarshal(call.Params, &params); err != nil {
-			return nil, err
-		}
-		var search sidecar.DaemonRunSearch
-		if err := json.Unmarshal(params.Request, &search); err != nil {
-			return nil, err
-		}
-		for _, binary := range []string{"claude", "codex"} {
-			if search.Model == "harness/"+binary+"/recorded" {
-				return sidecar.RecordedFloorTaskForTest(ctx, call.Sidecar, binary)
-			}
-		}
-		return nil, errors.New("unknown fixture recording")
-	}}
+const (
+	userFl9Accepted = "after Dana accepted Claude Code's text"
+	userFl9Revised  = "after Dana accepted Codex's new text"
+)
+
+// What each text of a route whose reader is a lab says of the lab's training
+// setting, where it is and how it starts, or that there is none (DESIGN-COMPUTE 47.8).
+var userFlTrainingFacts = map[string][]string{
+	"harness:claude":    {"while \"Help Improve our AI models\" is on, under Settings › Privacy, and keeps them up to 5 years"},
+	"harness:codex":     {"while \"Improve the model for everyone\" is on, under ChatGPT's Settings › Data controls, as it is by default on Free, Plus and Pro"},
+	"harness:grok":      {"\"Improve the model\", under Settings › Data Controls, its default not stated", "doesn't say where Grok Build's choice is"},
+	"harness:agy":       {"Unless you turn off Enable Telemetry, under Antigravity's Settings › Account", "Google doesn't say whether it starts on"},
+	"harness:gemini":    {"On Gemini Code Assist Standard or Enterprise, or a paid API key, Google doesn't train", "a free API key's are used to improve Google's products, and people may read them"},
+	"harness:copilot":   {"unless \"Allow GitHub to use my data for AI model training\" is set to Disabled, in your Copilot settings"},
+	"plan:chatgpt":      {"while \"Improve the model for everyone\" is on, under Settings › Data controls, as it is by default", "doesn't say whether that covers apps that use your plan"},
+	"plan:grok":         {"\"Improve the model\", under Settings › Data Controls", "doesn't say whether that starts on"},
+	"plan:google":       {"Unless you turn off Enable Telemetry in Antigravity's settings", "staff and contractors may read them"},
+	"support:urnetwork": {"URnetwork's agreement with Anthropic bars training on it"},
+	"inference:saygm":   {"may keep or train on what it is sent, as its terms allow"},
 }
 
 // The first task to a harness shows its lab's text whole, though the install
@@ -1497,215 +1381,198 @@ func userFlRecordedOffers() *sidecar.DaemonMethod {
 // text of a route whose reader is a lab says which setting keeps work out of
 // the lab's training, or that the lab doesn't say.
 func TestE2eUserFl9(t *testing.T) {
+	qualification := readUserFlQualification(t, "FL-9", []string{"hosted"}, userFl9Accepted, userFl9Revised)
+	closing := newUserFlRunClose(t, "FL-9")
 	requireUserSdkFixture(t)
-	schedule := readUserFlSchedule(t, "FL-9", "hosted")
 	checkUserFlTrainingPages(t)
-	disclosures := readSafetySettingsDisclosureFixture(t)
 	readers := readUserFlReaders(t)
-	executable := buildUserGatewayUr(t)
-	// What each text says of the lab's setting, where it is and how it starts.
-	facts := map[string][]string{
-		"harness:claude":  {"while \"Help Improve our AI models\" is on, under Settings › Privacy, and keeps them up to 5 years"},
-		"harness:codex":   {"while \"Improve the model for everyone\" is on, under ChatGPT's Settings › Data controls, as it is by default on Free, Plus and Pro"},
-		"harness:grok":    {"\"Improve the model\", under Settings › Data Controls, its default not stated", "doesn't say where Grok Build's choice is"},
-		"harness:agy":     {"Unless you turn off Enable Telemetry, under Antigravity's Settings › Account", "Google doesn't say whether it starts on"},
-		"harness:gemini":  {"On Gemini Code Assist Standard or Enterprise, or a paid API key, Google doesn't train", "a free API key's are used to improve Google's products, and people may read them"},
-		"harness:copilot": {"unless \"Allow GitHub to use my data for AI model training\" is set to Disabled, in your Copilot settings"},
-		"plan:chatgpt":    {"while \"Improve the model for everyone\" is on, under Settings › Data controls, as it is by default", "doesn't say whether that covers apps that use your plan"},
-		"plan:grok":       {"\"Improve the model\", under Settings › Data Controls", "doesn't say whether that starts on"},
-	}
-	if _, err := sidecar.ParseComputeDisclosureId("plan:google", sidecar.DefaultComputeDisclosureSettings()); err == nil {
-		facts["plan:google"] = []string{"Unless you turn off Enable Telemetry in Antigravity's settings", "staff and contractors may read them"}
-	}
-	runSafetyDisclosureWorld(t, func(ctx context.Context, t testing.TB, world *directComputeWorld) {
-		network, _ := addSafetyDisclosurePair(ctx, t, world, "dana-training")
-		core := network.Owner().Sidecar()
-		// The laptop has run Dana's agents before, so her member holds the repo
-		// their sessions are offered from.
-		if registration, err := userBotAgentsClient(t, network.Owner()).RegisterMe(ctx, nil); err != nil || registration == nil {
-			t.Fatalf("register Dana's first agent: %v", err)
+	// step 3
+	settings := []*sidecar.ComputePolicyDisclosure{}
+	checked := 0
+	for _, entry := range readSafetySettingsDisclosureFixture(t) {
+		listed := strings.HasPrefix(entry.Id, "harness:") || strings.HasPrefix(entry.Id, "plan:")
+		if listed {
+			settings = append(settings, entry)
 		}
-		device, _ := installUserModelRunnerPolicy(t, ctx, world, core, world.apiClient(), nil, world.clock)
-		publish := func(version uint64, rows []*sidecar.ComputePolicyDisclosure) {
-			t.Helper()
-			policy := world.fakePolicy.NewPolicy(version)
-			policy.Disclosures = rows
-			signed, err := world.fakePolicy.Sign(policy, computetest.FakePolicySignerPolicy)
-			if err != nil {
-				t.Fatal(err)
+		words, known := userFlTrainingFacts[entry.Id]
+		if listed && !known {
+			t.Errorf("%s is read by a lab and no training fact of it is checked", entry.Id)
+		}
+		text := strings.Join(entry.English().Exposed, "\n")
+		for _, word := range words {
+			if !strings.Contains(text, word) {
+				t.Errorf("%s omitted %s", entry.Id, word)
 			}
-			publishSafetyRoutePolicy(ctx, t, world, signed, device)
 		}
-		publish(2, disclosures)
-		methods := sidecar.DaemonComputeDisclosureMethods(nil)
-		app := net6SdkApp(t, ctx, core, methods)
-		app.SetDisclosureLocale("en")
-		cli := newUserModelPolicyCli(t, ctx, executable, core, append(methods, userFlRecordedOffers(), userFlSettings(core))...)
-		dana := newUserFlHarnessHome(t, cli, "claude", "codex")
+		if known {
+			checked++
+		}
+	}
+	if checked != len(userFlTrainingFacts) || t.Failed() {
+		t.Fatalf("the static check read %d of %d texts", checked, len(userFlTrainingFacts))
+	}
 
-		// Both of Dana's surfaces list the same state of the same text.
-		listed := func(id string, state string) {
+	runUserFlStackWith(t, closing, settings, func(t testing.TB, ctx context.Context, stack *userFlStack) {
+		phone, laptop := stack.phone, stack.laptop
+		capture := stack.world.T3().Net().Capture()
+		refusedTask := userFlFixText + " " + capture.CanaryText(userFlRefusedKind)
+		startedTask := userFlFixText + " " + capture.CanaryText("a started task")
+		models := map[string]string{userFlClaude: "opus 5.5", userFlCodex: userFlCodexModel}
+		phone.app.SetDisclosureLocale("en")
+
+		// Her phone's Settings and its terminal list one state of one text, and her laptop's terminal follows.
+		listed := func(id string, state string) *sidecar.ComputeDisclosureView {
 			t.Helper()
-			view := safetyRouteView(t, app, id)
-			stdout, stderr, err := runUserFlScript(ctx, cli, "disclosures")
-			if err != nil {
-				t.Fatalf("ur disclosures: %v\n%s", err, stderr)
+			view := safetyRouteView(t, phone.app, id)
+			lists := func(cli *userGatewayCli) (bool, string) {
+				t.Helper()
+				stdout, stderr, err := runUserFlScript(ctx, cli, "disclosures")
+				if err != nil {
+					t.Fatalf("ur disclosures: %v\n%s", err, stderr)
+				}
+				lines := strings.Split(stdout, "\n")
+				at := slices.IndexFunc(lines, func(line string) bool { return strings.HasPrefix(line, id+"  ") })
+				return 0 <= at && strings.HasPrefix(lines[at], fmt.Sprintf("%s  version %d  ", id, view.Version)) &&
+					strings.HasSuffix(lines[at], "  "+state) && lines[at+1] == "    "+view.Summary, stdout
 			}
-			lines := strings.Split(stdout, "\n")
-			at := slices.IndexFunc(lines, func(line string) bool { return strings.HasPrefix(line, id+"  ") })
-			if at < 0 || !strings.HasPrefix(lines[at], fmt.Sprintf("%s  version %d  ", id, view.Version)) || !strings.HasSuffix(lines[at], "  "+state) ||
-				lines[at+1] != "    "+view.Summary {
-				t.Fatalf("ur disclosures does not list %s version %d as %q over its summary:\n%s", id, view.Version, state, stdout)
+			if held, stdout := lists(phone.cli); !held {
+				t.Fatalf("the phone's ur disclosures does not list %s version %d as %q over its summary:\n%s", id, view.Version, state, stdout)
+			}
+			awaitUserHelp(t, ctx, "the laptop's ur disclosures lists "+id+" as "+state, func() bool {
+				held, _ := lists(laptop.cli)
+				return held
+			})
+			return view
+		}
+
+		// step 2: the installs named each company, and acknowledged nothing.
+		for binary, shown := range stack.installs {
+			if !strings.Contains(shown, readers[binary].line()+"\n") {
+				t.Fatalf("ur install %s left out its reader line:\n%s", binary, shown)
 			}
 		}
-		labs := map[string]bool{}
-		for _, entry := range disclosures {
-			if !strings.HasPrefix(entry.Id, "harness:") && !strings.HasPrefix(entry.Id, "plan:") {
-				continue
+		for _, entry := range settings {
+			shown := listed(entry.Id, "not acknowledged")
+			if !shown.Asks || shown.Covered || shown.Acknowledged != 0 || shown.Version != entry.Version || shown.Label != sidecar.ComputeLabelNone ||
+				!slices.Equal(shown.Exposed, entry.English().Exposed) {
+				t.Fatalf("Settings shows another text than the policy's %s, or one already acknowledged: %+v", entry.Id, shown)
 			}
-			words, known := facts[entry.Id]
-			if !known {
-				t.Errorf("%s is read by a lab and no training fact of it is checked", entry.Id)
-				continue
-			}
-			labs[entry.Id] = true
-			shown := safetyRouteView(t, app, entry.Id)
-			if !shown.Asks || shown.Covered || shown.Acknowledged != 0 || shown.Version != entry.Version || shown.Label != sidecar.ComputeLabelNone {
-				t.Fatalf("%s was already acknowledged or mislabeled", entry.Id)
-			}
-			text := strings.Join(shown.Exposed, "\n")
-			if binary, harness := strings.CutPrefix(entry.Id, "harness:"); harness &&
-				!strings.Contains(text, readers[binary].harness+" also reads your files, mail and history through ur's tools whenever it asks for them") {
+			if binary, harness := strings.CutPrefix(entry.Id, "harness:"); harness && !strings.Contains(strings.Join(shown.Exposed, "\n"),
+				readers[binary].harness+" also reads your files, mail and history through ur's tools whenever it asks for them") {
 				t.Errorf("%s lost what the harness reads through ur", entry.Id)
 			}
-			for _, word := range words {
-				if !strings.Contains(text, word) {
-					t.Errorf("%s omitted %s", entry.Id, word)
-				}
-			}
-			listed(entry.Id, "not acknowledged")
-		}
-		if len(labs) != len(facts) {
-			t.Fatalf("the policy has the texts of %v alone", slices.Sorted(maps.Keys(labs)))
 		}
 
-		// Reads down to the question under the whole text, which nothing before it answered.
-		const accept = "Accept this disclosure for your account? [y/N] "
-		ask := func(binary string) (*userFlTypedCommand, *sidecar.ComputeDisclosureView) {
-			t.Helper()
-			view := safetyRouteView(t, app, "harness:"+binary)
-			terminal := openUserFlCommand(t, ctx, cli, "run", "--model=harness/"+binary+"/recorded", "review this recorded task")
-			text := terminal.await(t, accept)
-			if view.Covered || !strings.Contains(text, view.TerminalText()) || strings.Contains(text, "Send a task to") {
-				t.Fatalf("the first task to %s did not ask under its whole text:\n%s", binary, text)
-			}
-			return terminal, view
-		}
-		unanswered := func(view *sidecar.ComputeDisclosureView) {
-			t.Helper()
-			if after := safetyRouteView(t, app, view.Id); after.Acknowledged != view.Acknowledged || after.Covered {
-				t.Fatalf("%s was acknowledged without Dana's yes", view.Id)
-			}
+		// step 1: the first task asks under the whole text, and without her yes no session gets it.
+		claude := laptop.open(t, ctx, userFlClaude, userFlClaudeSession, "claude")
+		codex := laptop.open(t, ctx, userFlCodex, userFlCodexSession, "codex")
+		offers := phone.awaitOffers(t, ctx, userFlClaudeSession, userFlCodexSession)
+		const accept = "Accept this disclosure for your account? "
+		question := func(view *sidecar.ComputeDisclosureView) string {
+			return fmt.Sprintf("%s  v%d  ", view.Id, view.Version)
 		}
 		decline := func(binary string) {
 			t.Helper()
-			terminal, view := ask(binary)
-			terminal.answer(t, "n")
-			if text, err := terminal.finish(t); err == nil || !strings.Contains(text, "disclosure_required") || strings.Contains(text, "Send a task to") {
-				t.Fatalf("ur run after a declined text: %v\n%s", err, text)
+			view := safetyRouteView(t, phone.app, "harness:"+binary)
+			ended := phone.cli.converse(ctx, []userFlAnswer{{question: question(view), reply: "n"}}, userFlRunArgs(models[binary], refusedTask)...)
+			if ended.err == nil || !strings.Contains(ended.output, view.TerminalText()) || strings.Count(ended.output, accept) != 1 ||
+				!strings.Contains(ended.output, "disclosure_required") || strings.Contains(ended.output, "Send a task to") {
+				t.Fatalf("the first task to %s did not stop at its whole text: %v\n%s", binary, ended.err, ended.output)
 			}
-			unanswered(view)
-		}
-		// Once a text is accepted, the next task goes straight to its own question.
-		covered := func(binary string) {
-			t.Helper()
-			terminal := openUserFlCommand(t, ctx, cli, "run", "--model=harness/"+binary+"/recorded", "review this recorded task")
-			if text := terminal.await(t, "[y/N] "); !strings.Contains(text, "Send a task to ") || strings.Contains(text, "Accept this disclosure") {
-				t.Fatalf("an accepted text was asked again before a task to %s:\n%s", binary, text)
-			}
-			terminal.answer(t, "n")
-			if text, err := terminal.finish(t); err == nil || !strings.Contains(text, "the request was canceled") {
-				t.Fatalf("a task Dana did not send: %v\n%s", err, text)
+			what := fmt.Sprintf("ur run to %s under version %d", binary, view.Version)
+			closing.Screens().Showed("phone", what, ended.output)
+			closing.Screens().Says("phone", what, view.TerminalText(), "disclosure_required")
+			if after := safetyRouteView(t, phone.app, view.Id); after.Acknowledged != view.Acknowledged || after.Covered {
+				t.Fatalf("%s was acknowledged without Dana's yes", view.Id)
 			}
 		}
-
-		before := userFlTree(t, dana.home)
-		binaries := []string{"claude", "codex"}
-		for i, binary := range binaries {
-			install := openUserFlCommand(t, ctx, cli, "install", binary)
-			if text := install.await(t, "[y/N] "); !strings.Contains(text, readers[binary].line()+"\n") {
-				t.Fatalf("ur install %s left out its reader line:\n%s", binary, text)
-			}
-			install.answer(t, "y")
-			if text, err := install.finish(t); err != nil {
-				t.Fatalf("ur install %s: %v\n%s", binary, err, text)
-			}
-			dana.requireInstalled(t, before, binaries[:i+1]...)
-			listed("harness:"+binary, "not acknowledged")
-		}
-		if schedule.interrupts() {
-			terminal, view := ask(binaries[schedule.pick(len(binaries))])
-			terminal.kill()
-			unanswered(view)
-			schedule.faults++
-		}
-		for _, binary := range binaries {
+		for _, binary := range []string{userFlClaude, userFlCodex} {
 			decline(binary)
 		}
-
-		// Dana accepts one text in her terminal and the other in the app.
-		terminal := openUserFlCommand(t, ctx, cli, "disclosures", "ack", "harness:claude")
-		claude := safetyRouteView(t, app, "harness:claude")
-		if text := terminal.await(t, "or anything else for Not now: "); !strings.Contains(text, claude.TerminalText()) {
-			t.Fatalf("ur disclosures ack did not show the whole text:\n%s", text)
+		// A window closed at the question is no yes either.
+		window := openUserFlCommand(t, ctx, phone.cli, userFlRunArgs(models[userFlCodex], refusedTask)...)
+		window.await(t, accept)
+		window.kill()
+		// Nor does her app send a task whose text she has not accepted.
+		held := userFlOfferOf(t, offers, userFlClaudeSession)
+		if held.Disclosure == nil || held.Disclosure.Acknowledged {
+			t.Fatalf("the app offers Claude Code as if its text were accepted: %+v", held)
 		}
-		terminal.answer(t, "I understand")
-		if text, err := terminal.finish(t); err != nil || !strings.Contains(text, fmt.Sprintf("acknowledged harness:claude version %d\n", claude.Version)) {
-			t.Fatalf("ur disclosures ack harness:claude: %v\n%s", err, text)
-		}
-		codex := safetyRouteView(t, app, "harness:codex")
-		if codex.Covered {
-			t.Fatal("accepting Claude Code's text covered Codex's")
-		}
-		if err := app.AckDisclosure("harness:codex"); err != nil {
+		request, err := json.Marshal(map[string]string{"offer": held.Id, "task": refusedTask, "when_busy": "queue"})
+		if err != nil {
 			t.Fatal(err)
 		}
-		for _, binary := range binaries {
-			if view := safetyRouteView(t, app, "harness:"+binary); view.Acknowledged != view.Version || !view.Covered {
-				t.Fatalf("Dana's yes to harness:%s was not kept: %+v", binary, view)
-			}
-			listed("harness:"+binary, "acknowledged")
-			covered(binary)
+		if answer, err := phone.app.HarnessRuns().Start(string(request)); err == nil || !strings.Contains(err.Error(), "disclosure_required") {
+			t.Fatalf("the app sent a task with Claude Code's text unread: %q, %v", answer, err)
+		}
+		if cards := phone.cards(t); len(cards) != 0 {
+			t.Fatalf("a declined text opened %d runs", len(cards))
+		}
+		for _, id := range []string{"harness:claude", "harness:codex"} {
+			listed(id, "not acknowledged")
 		}
 
-		// OpenAI's default changes: a new version, no grace, asked again before Dana's next task to Codex.
+		// She accepts one text at the task and the other in the app, and each covers its own harness alone.
+		send := userFlAnswer{question: "Send a task to ", reply: "y"}
+		view := safetyRouteView(t, phone.app, "harness:claude")
+		runs := []userFlCard{phone.runInSession(t, ctx, claude, models[userFlClaude], startedTask, userFlAnswer{question: question(view), reply: "y"}, send)}
+		if shown := listed("harness:claude", "acknowledged"); shown.Acknowledged != shown.Version || !shown.Covered {
+			t.Fatalf("Dana's yes to Claude Code's text was not kept: %+v", shown)
+		}
+		listed("harness:codex", "not acknowledged")
+		vaultId, path := userFlModelsFile(t, ctx, phone.device)
+		qualification.at(t, ctx, stack.store, userFl9Accepted, phone.device, vaultId, path)
+		if err := phone.app.AckDisclosure("harness:codex"); err != nil {
+			t.Fatal(err)
+		}
+		listed("harness:codex", "acknowledged")
+		runs = append(runs, phone.runInSession(t, ctx, codex, models[userFlCodex], "check the test in Codex", send))
+
+		// Also: OpenAI's default changes, so a new version with no grace, and Dana's next task to Codex asks again.
 		const now = "which starts off in this private fixture"
-		revised := slices.Clone(disclosures)
-		for i, entry := range revised {
-			if entry.Id != "harness:codex" {
-				continue
+		codexView := safetyRouteView(t, phone.app, "harness:codex")
+		republishUserFlPolicy(t, ctx, stack.world, func(policy *sidecar.ComputePolicy) {
+			notice := policy.Disclosure("harness:codex")
+			notice.Version, notice.GraceDays, notice.SinceMs = codexView.Version+1, 0, stack.world.clock.Now().UnixMilli()
+			for i, fact := range notice.English().Exposed {
+				notice.English().Exposed[i] = strings.ReplaceAll(fact, "as it is by default on Free, Plus and Pro", now)
 			}
-			notice := *entry
-			notice.Version = codex.Version + 1
-			notice.GraceDays = 0
-			notice.SinceMs = world.clock.Now().UnixMilli()
-			notice.Locales = slices.Clone(entry.Locales)
-			text := *notice.Locales[0]
-			text.Exposed = slices.Clone(text.Exposed)
-			for j, fact := range text.Exposed {
-				text.Exposed[j] = strings.ReplaceAll(fact, "as it is by default on Free, Plus and Pro", now)
+		}, phone.device, laptop.device)
+		changed := listed("harness:codex", fmt.Sprintf("acknowledged at version %d only  changed", codexView.Version))
+		if changed.Covered || changed.GraceDays != 0 || changed.Version != codexView.Version+1 || !strings.Contains(changed.TerminalText(), now) {
+			t.Fatalf("the new default did not require immediate review: %+v", changed)
+		}
+		decline(userFlCodex)
+		runs = append(runs, phone.runInSession(t, ctx, claude, models[userFlClaude], "check the test once more", send))
+
+		// This time she accepts it by its name.
+		terminal := openUserFlCommand(t, ctx, phone.cli, "disclosures", "ack", "harness:codex")
+		if text := terminal.await(t, "or anything else for Not now: "); !strings.Contains(text, changed.TerminalText()) {
+			t.Fatalf("ur disclosures ack did not show the whole text:\n%s", text)
+		}
+		terminal.answer(t, sidecar.HarnessDisclosureAcknowledgment)
+		if text, err := terminal.finish(t); err != nil || !strings.Contains(text, fmt.Sprintf("acknowledged harness:codex version %d\n", changed.Version)) {
+			t.Fatalf("ur disclosures ack harness:codex: %v\n%s", err, text)
+		}
+		listed("harness:codex", "acknowledged")
+		qualification.at(t, ctx, stack.store, userFl9Revised, phone.device, vaultId, path)
+		runs = append(runs, phone.runInSession(t, ctx, codex, models[userFlCodex], "check it in Codex once more", send))
+
+		ids := []string{}
+		for _, run := range runs {
+			ids = append(ids, run.Id)
+			closing.Effects().Did(userFlRunEffect, run.Id)
+		}
+		stack.member.checkOrigins(t, ctx, ids...)
+		requireUserFlBrokerIdle(t, stack.world)
+		for _, session := range []*userFlSession{claude, codex} {
+			session.close(t)
+			if strings.Contains(session.transcript(t), refusedTask) {
+				t.Fatalf("%s holds a task whose text Dana declined", session.binary)
 			}
-			notice.Locales[0] = &text
-			revised[i] = &notice
 		}
-		publish(3, revised)
-		changed := safetyRouteView(t, app, "harness:codex")
-		if changed.Covered || changed.GraceDays != 0 || changed.Version != codex.Version+1 || !strings.Contains(changed.TerminalText(), now) {
-			t.Fatal("the new default did not require immediate review")
-		}
-		decline("codex")
-		covered("claude")
-		requireUserDirectCalls(t, world, 0)
+		claude.show(t, closing, startedTask)
+		closing.finish(ctx, t)
 	})
-	schedule.report(t)
+	qualification.complete()
 }

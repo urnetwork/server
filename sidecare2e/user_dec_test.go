@@ -309,7 +309,11 @@ func TestE2eUserDec6(t *testing.T) {
 			network: network.T3Network, client: desktop.Follower().Client(),
 			deviceNames: map[sidecar.Id]string{desktopId: "desktop", phoneId: "phone"},
 			draws:       map[string]int64{sidecar.QuotaMeterEvs: 1},
-			statements:  []string{"sidecar_admit by desktop", "repo_create(vault) by desktop"},
+			// each device's agent has a repo of its own, and Dana's first agent one more that lists them (DESIGN-COMPUTE §20.4)
+			statements: []string{
+				"sidecar_admit by desktop", "repo_create(vault) by desktop",
+				"repo_create(agents) by desktop", "repo_create(agent) by desktop", "repo_create(agent) by phone",
+			},
 		})
 		closing.finish(ctx, t)
 		qualification.finish(t)

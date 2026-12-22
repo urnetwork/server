@@ -210,6 +210,7 @@ func (self *userBot3Agent) waiting(ctx context.Context, t testing.TB) []*sidecar
 // Dana asks one agent to agree with another. Each answer wakes the other in the same thread until the wake limit; the
 // message past it waits, the status says so, and Dana's next word hands it on.
 func TestE2eUserBot3Conversation(t *testing.T) {
+	reportUserCase(t, "BOT-3", "hosted")
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		model := newUserBotFileModel(t, nil)
@@ -339,6 +340,7 @@ func TestE2eUserBot3Conversation(t *testing.T) {
 // Ben's agent writes to Dana's, by deposit. It wakes nothing, its text stays out of Dana's run until her own turn, and
 // taints the run that reads it. A Team broadcast reaches both members' agents the same way.
 func TestE2eUserBot3Team(t *testing.T) {
+	reportUserCase(t, "BOT-3", "hosted")
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		model := newUserBotFileModel(t, nil)

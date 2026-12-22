@@ -40,6 +40,8 @@ const (
 	// This build's own version is stamped only at release.
 	due29HarnessVersion = "test"
 	due29Later          = "Work on just this agreed later item"
+	// How the Harness asks for a grade of work that has no test.
+	due29Grade = "Grade the result."
 
 	// What every model call uses, and the list price of a token each way.
 	due29InputTokens  = uint64(1000)
@@ -59,6 +61,9 @@ var due29Deadline = regexp.MustCompile(`Have it ready (in \d+ minutes)`)
 
 // The numbers as the task's file has them.
 var due29Numbers = regexp.MustCompile(`numbers[^\[]*\[([0-9, ]+)\]`)
+
+// An answer's file.
+var due29Answer = regexp.MustCompile(`(?:sum|largest|smallest)\.json`)
 
 // One scripted model under measurement.
 type due29Model struct {
@@ -141,6 +146,10 @@ func (self *due29Engine) answer(messages []*sidecar.InferMessage) (string, *side
 			}
 		}
 		if message.Role == sidecar.InferRoleUser {
+			if strings.Contains(text, due29Grade) {
+				grade, err := due29Grades(text)
+				return grade, nil, 0, err
+			}
 			if named := due29Deadline.FindStringSubmatch(text); named != nil {
 				due = named[1]
 			}
@@ -203,6 +212,22 @@ func (self *due29Engine) answer(messages []*sidecar.InferMessage) (string, *side
 		return "", self.plan("finish", "done", int(estimate/time.Minute), due, skeleton), 0, nil
 	}
 	return "The sum is written.", nil, 0, nil
+}
+
+// The grade of a finished run, which finds each criterion met by the first
+// answer among its sources. The bench's key, not this, decides what counts.
+func due29Grades(asked string) (string, error) {
+	_, sources, _ := strings.Cut(asked, "(from sources)")
+	evidence := due29Answer.FindString(sources)
+	if evidence == "" {
+		return "", fmt.Errorf("no answer to grade in %.400q", asked)
+	}
+	var rows []map[string]any
+	for _, category := range []string{"delivery", "shape", "faithfulness", "consistency", "usability", "finish"} {
+		rows = append(rows, map[string]any{"category": category, "criterion": "The answer is in its file", "met": true, "evidence": evidence})
+	}
+	data, err := json.Marshal(rows)
+	return string(data), err
 }
 
 // One tool call with its arguments.

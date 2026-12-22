@@ -172,12 +172,15 @@ func (self *userOffComputer) AllowUr(t testing.TB) int {
 
 const userDocRule = "mcp__ur__evs_repos"
 
+// As much of the daemon's own log as a failure shows.
+const userDocLogTail = 4096
+
 // Holds that a doctor's run wrote nowhere but in the harnesses' files and the seals.
 func requireUserDocWrote(t testing.TB, on *userOffComputer, daemons map[int]bool, from int) {
 	t.Helper()
 	for _, write := range on.Writes()[from:] {
-		if daemons[write.Pid] || userOffUnitAsked(&write) || slices.ContainsFunc([]string{on.Home() + "/.claude", on.Home() + "/.codex", on.Home() + "/.agents", on.State() + "/harness"}, func(folder string) bool {
-			return strings.HasPrefix(write.Path, folder)
+		if daemons[write.Pid] || userOffUnitAsked(&write) || slices.ContainsFunc([]string{on.Home() + "/.claude", on.Home() + "/..claude.json.ur-install-", on.Home() + "/.codex", on.Home() + "/.agents", on.State() + "/harness"}, func(start string) bool {
+			return strings.HasPrefix(write.Path, start)
 		}) {
 			continue
 		}
@@ -203,7 +206,8 @@ func (self *userOffComputer) AwaitToolsSeen(ctx context.Context, t testing.TB, h
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("%s: the record of the %s session: %v", self.Name, harness, err)
+		words, _ := self.ReadFile("/run/user/1000/units/ur@default.service.log")
+		t.Fatalf("%s: the record of the %s session: %v\nits daemon says\n%s", self.Name, harness, err, words[max(0, len(words)-userDocLogTail):])
 	}
 }
 
@@ -232,9 +236,7 @@ func TestE2eUserInst22(t *testing.T) {
 			t.Fatal(err)
 		}
 		// an older release said less
-		if err := on.WriteFile(skill, text[:strings.LastIndex(string(text), "\n\n")+1], 0o644); err != nil {
-			t.Fatal(err)
-		}
+		on.Edit(t, ".agents/skills/"+sidecar.SkillName+"/SKILL.md", string(text[strings.LastIndex(string(text), "\n\n")+1:]), "")
 		line := on.AllowUr(t)
 		rule := fmt.Sprintf("%s/.claude/settings.json:%d allows ur's tools. Yours to remove. It makes runs tainted.", on.Home(), line)
 		wrong := userDocHarnessFiles(t, on)

@@ -42,6 +42,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 
 	"google.golang.org/protobuf/proto"
@@ -128,6 +129,10 @@ func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 			Frame: "connect.poolStats", Rest: "chan receive",
 			Reason: "the loop the message pools start when a process first uses them",
 		},
+		&sidecartest.CaseSharedGoroutine{
+			Frame: "connect.(*AddrGenerator).run", Rest: "select",
+			Reason: "the two pools of local addresses a process opens at its first tunnel, one a family, which every later one draws from",
+		},
 	)
 	return &caseCloseSettings{
 		Close:   closeSettings,
@@ -140,6 +145,16 @@ func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 		Leases:             defaultCaseLeases(),
 		RelayMostByteCount: 256 << 20,
 	}
+}
+
+// The settings of a case whose certificates come from the local ACME server.
+func defaultPebbleCaseCloseSettings(caseId string) *caseCloseSettings {
+	settings := defaultCaseCloseSettings(caseId)
+	settings.Close.Leftovers.SharedGoroutines = append(settings.Close.Leftovers.SharedGoroutines, &sidecartest.CaseSharedGoroutine{
+		Frame: "pebble/v2/va.VAImpl.processTasks", Rest: "chan receive",
+		Reason: "the validation loop of the local ACME server, which its library gives no way to end",
+	})
+	return settings
 }
 
 // One case's close, its world and what it hears of it.
@@ -230,17 +245,24 @@ func newCaseCloseFor(t testing.TB, reporter sidecartest.CaseReporter, caseId str
 	}
 	self := &caseClose{settings: settings}
 	self.captureServiceLog(t, reporter)
-	for _, root := range settings.Close.Leftovers.RootDirectories {
-		if relative, err := filepath.Rel(root, self.logDir); err == nil {
-			settings.Close.Leftovers.SharedPathReasons[relative] = "the close's own copy of the services' log, which it removes last"
-		}
-	}
+	self.sharePath(self.logDir, "the close's own copy of the services' log, which it removes last")
 	self.CaseClose = sidecartest.NewCaseClose(reporter, caseId, settings.Close)
 	self.listenServices(t)
 	self.recordRun()
 	previous := caseCloseRunning.Swap(self)
 	reporter.Cleanup(func() { caseCloseRunning.Store(previous) })
 	return self
+}
+
+// Keeps path out of what the case left behind, for the reason given: something of the process's own, made during the case.
+// Call it before the case ends.
+func (self *caseClose) sharePath(path string, reason string) {
+	leftovers := self.settings.Close.Leftovers
+	for _, root := range leftovers.RootDirectories {
+		if relative, err := filepath.Rel(root, path); err == nil {
+			leftovers.SharedPathReasons[relative] = reason
+		}
+	}
 }
 
 // Copies every line the services write to files of the close's own, beside stderr, until the test's last cleanup. The
@@ -629,6 +651,10 @@ func (self *caseClose) transferLedger(networks ...*sidecart3.T3Network) *sidecar
 	})
 }
 
+// The rows a Team's day close writes beside its services' own: people at work, and sums of what other lines drew. None
+// of them draws on a balance (model/team_usage_model.go).
+var caseTeamDayMeters = append([]string{model.TeamMeterCreditWindow, model.TeamMeterCreditRunning}, model.TeamStripeMeters...)
+
 func caseTransferLedger(ctx context.Context, networks []*sidecart3.T3Network) (*sidecartest.CaseLedgerState, error) {
 	if err := worldFlushServiceDebits(ctx); err != nil {
 		return nil, err
@@ -650,8 +676,8 @@ func caseTransferLedger(ctx context.Context, networks []*sidecart3.T3Network) (*
 						FROM transfer_balance GROUP BY network_id
 					UNION ALL
 					SELECT network_id, 'usage', meter, SUM(quantity)::bigint
-						FROM network_service_usage GROUP BY network_id, meter
-			`)
+						FROM network_service_usage WHERE meter != ALL($1) GROUP BY network_id, meter
+			`, caseTeamDayMeters)
 			server.WithPgResult(result, err, func() {
 				for result.Next() {
 					var networkId server.Id
@@ -791,6 +817,8 @@ func caseStatementPurpose(signed *bridge.Signed) (string, error) {
 		return bridge.SignedPurposeAuthority, nil
 	case signed.GetType()>>8 == 0x11:
 		return bridge.SignedPurposeAcl, nil
+	case signed.GetType()>>8 == 0x19:
+		return bridge.SignedPurposeBridge, nil
 	}
 	return "", fmt.Errorf("the authorization log takes no %s", signedType)
 }
@@ -851,6 +879,8 @@ type caseNetwork struct {
 	draws map[string]int64
 	// a Community network: its files and its log are on a device of its own
 	community bool
+	// a device alone on its island was reached from another island's, which a relay may carry
+	reached bool
 	// every signed statement of its log, as "<type> by <device>", in the log's order, a repo of a kind of its own as
 	// "repo_create(vault) by <device>"
 	statements []string
@@ -946,7 +976,7 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 			self.keepsItsOwnStore(each.network, slices.Collect(maps.Keys(each.deviceNames)), repoIds...)
 			ledger.MovesNothing(sidecar.QuotaMeterEvs+" "+name, name)
 			// a device alone on its island has nobody to reach, so a relay carries nothing for it
-			if 1 < len(each.deviceNames) {
+			if 1 < len(each.deviceNames) || each.reached {
 				ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+name, name, self.settings.RelayMostByteCount)
 			}
 		} else {

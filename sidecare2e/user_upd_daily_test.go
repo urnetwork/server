@@ -261,7 +261,7 @@ func TestE2eUserUpd8(t *testing.T) {
 		// what only a check could have told the computer
 		sent.require(tb, "before the update", updRelease3, computetest.FakeReleaseBinaryVersion(updRelease3))
 
-		// 2. she updates once
+		// 2. she updates once, at a computer left alone for days, whose keychain is locked: ur knows her for the person still
 		updating, archive := len(kit.Site.Requests()), releaseKitArchive(updRelease3)
 		screen = on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(updRelease2, updRelease3), Typed: "y"})
 		updSays(tb, "ur update", screen, "ur is "+updRelease3+" now.")
@@ -380,10 +380,11 @@ func TestE2eUserUpd8(t *testing.T) {
 				tb.Errorf("the services' proxy was asked for another host: %+v", call)
 			}
 		}
-		// her clock right again, the computer is still hers
+		// her clock right again, the computer is still hers once she opens its keychain, which locks when left alone
 		if err := on.SetClockOffset(0); err != nil {
 			tb.Fatal(err)
 		}
+		updUnlock(ctx, tb, on)
 		updSays(tb, "ur status at the end", on.Do(ctx, tb, 0, "ur", "status"), "version:    "+updRelease3+"\n")
 		on.AwaitListed(ctx, tb, true)
 		on.RequireLive(tb)

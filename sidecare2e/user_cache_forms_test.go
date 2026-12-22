@@ -29,11 +29,12 @@ const (
 // call on the provider reads it from its cache, so no charge holds it uncached again.
 func TestE2eUserCache22(t *testing.T) {
 	stock := readCache21DeskStock(t, "CACHE-22")
+	closing := newCache21DeskClose(t, "CACHE-22", cache21DeskSellerMoney)
 	requireUserSdkFixture(t)
 	executable := cache21DeskUr(t)
 	priced := &cache21DeskModel{part: "cache-responses", api: sidecar.InferApiResponses, efforts: []string{"low", "high"},
 		inputPrice: 1_000_000, readPrice: 100_000, outputPrice: 5_000_000}
-	runCache21DeskSellerCase(t, []*cache21DeskModel{priced}, func(ctx context.Context, world *cache21DeskSeller) {
+	runCache21DeskSellerCase(t, []*cache21DeskModel{priced}, nil, func(ctx context.Context, world *cache21DeskSeller) {
 		t := world.t
 		plan := newCache21DeskPlan(t, world.directComputeWorld)
 		desk, caller := world.desk(ctx, executable, "dana-responses")
@@ -49,7 +50,8 @@ func TestE2eUserCache22(t *testing.T) {
 		}
 		plan.checkAnswered(t)
 		world.checkCharges(ctx, caller, shown)
-		checkCache21DeskPrivacy(t, world.World)
+		closing.Screens().Says(cache21DeskLaptop, cache21DeskView, "Note 1 is saved.", "Note 6 is saved.")
+		closing.finish(ctx, t)
 		stock.finish(t)
 	})
 }
@@ -156,6 +158,7 @@ var userCache21Moving = []string{"input", "messages", "user", "metadata", "tool_
 // the run planned and names.
 func TestE2eUserCache21(t *testing.T) {
 	stock := readCache21DeskStock(t, "CACHE-21")
+	closing := newCache21DeskClose(t, "CACHE-21", cache21DeskSellerMoney)
 	requireUserSdkFixture(t)
 	executable := cache21DeskUr(t)
 	model := func(part string, api sidecar.InferApiForm) *cache21DeskModel {
@@ -164,7 +167,7 @@ func TestE2eUserCache21(t *testing.T) {
 	}
 	models := []*cache21DeskModel{model("cache-messages", sidecar.InferApiMessages), model("cache-responses", sidecar.InferApiResponses),
 		model("cache-chat", sidecar.InferApiChatCompletions)}
-	runCache21DeskSellerCase(t, models, func(ctx context.Context, world *cache21DeskSeller) {
+	runCache21DeskSellerCase(t, models, nil, func(ctx context.Context, world *cache21DeskSeller) {
 		t := world.t
 		plan := newCache21DeskPlan(t, world.directComputeWorld)
 		desk, caller := world.desk(ctx, executable, "dana-settings")
@@ -181,7 +184,8 @@ func TestE2eUserCache21(t *testing.T) {
 		}
 		plan.checkAnswered(t)
 		world.checkCharges(ctx, caller, shown)
-		checkCache21DeskPrivacy(t, world.World)
+		closing.Screens().Says(cache21DeskLaptop, cache21DeskView, "The plan is saved.", "Both readings agree.", "Monday is certain.")
+		closing.finish(ctx, t)
 		stock.finish(t)
 	})
 }

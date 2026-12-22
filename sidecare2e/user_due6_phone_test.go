@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
@@ -139,6 +140,19 @@ func (self *due6Phone) open(ctx context.Context, t testing.TB, run *due6Run) {
 	if clock := self.clock(t, run); clock.Run != run.agent.Run().Id() {
 		t.Fatalf("the phone reads run %s, not %s", clock.Run, run.agent.Run().Id())
 	}
+}
+
+// Registers the phone's push token. Returns how often Api has summoned the phone since, each time with nothing of a run.
+func (self *due6Phone) wakes(ctx context.Context, t testing.TB) func() int {
+	t.Helper()
+	identity := self.core.Identity()
+	registered := &userLifeWakePhone{
+		userRecordApprovalWake: &userRecordApprovalWake{redis: self.desk.world.T3().Host().Redis, clientId: connect.Id(identity.ClientId)},
+		phone:                  self.phone, platform: sdk.SidecarPushPlatformApns, sidecarId: identity.SidecarId,
+	}
+	registered.setToken(ctx, t, "fixture-due-"+sidecar.NewId().String())
+	sleeper := &dueSleeper{userLifeWakePhone: registered}
+	return func() int { return len(sleeper.summonses(ctx, t)) }
 }
 
 // The run's clock as the phone shows it.

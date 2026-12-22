@@ -110,7 +110,9 @@ func newUserPick14Team(t testing.TB, ctx context.Context, world *userPickTeeWorl
 		if _, err := device.EvsClient(); err != nil {
 			t.Fatal(err)
 		}
-		for _, repo := range []sidecar.Id{self.vault, self.logId} {
+		// what a member's device writes itself: its owner's vault, and the directory, whose key an admin's device wraps for it
+		// once it is admitted. The Team's record is no member's to read: they deposit in it and never hold its key
+		for _, repo := range []sidecar.Id{self.vault, team.DirectoryId()} {
 			if _, err := worldKeysAwaitGeneration(ctx, device, repo, 1, defaultWorldKeysSettings()); err != nil {
 				t.Fatalf("%s's key of repo %s: %v", device.Name, repo, err)
 			}
@@ -159,7 +161,8 @@ func (self userPick14Request) String() string {
 	return self.service + " " + self.method + " " + self.path
 }
 
-// The requests that ended since the last call, by service.
+// The requests that ended since the last call, by service. What the services ask api among themselves, each on a timer of
+// its own, is left out: a path under /internal/ takes a service's bearer and no device's.
 func (self *userPick14Ingress) since(t testing.TB) []userPick14Request {
 	t.Helper()
 	requests := []userPick14Request{}
@@ -172,6 +175,9 @@ func (self *userPick14Ingress) since(t testing.TB) []userPick14Request {
 				t.Fatalf("%s keeps a request as %q", service, lines[0])
 			}
 			path, _, _ := strings.Cut(strings.TrimSpace(target), "?")
+			if strings.HasPrefix(path, "/internal/") {
+				continue
+			}
 			request := userPick14Request{service: service, method: method, path: path}
 			for _, line := range lines[1:] {
 				name, _, _ := strings.Cut(line, ":")
@@ -183,6 +189,26 @@ func (self *userPick14Ingress) since(t testing.TB) []userPick14Request {
 		self.seen[service] = len(heads)
 	}
 	return requests
+}
+
+// Waits until no service was asked anything for longer than a device takes to read a repo again once it leased it, the
+// last request that a device's start owes by itself. What is asked after that, a person's act asked for.
+func (self *userPick14Ingress) settle(t testing.TB, ctx context.Context) {
+	t.Helper()
+	quiet, begun := sidecar.DefaultEvsSettings().SubscribeRereadDelay+2*time.Second, time.Now()
+	asked := begun
+	lately := []string{}
+	userRecoveryWait(ctx, t, "the devices to ask nothing more", func() (bool, error) {
+		if requests := self.since(t); len(requests) != 0 {
+			asked = time.Now()
+			lately = append(lately, fmt.Sprintf("%.1f s in: %v", asked.Sub(begun).Seconds(), requests))
+			lately = lately[max(0, len(lately)-12):]
+		}
+		if quiet <= time.Since(asked) {
+			return true, nil
+		}
+		return false, fmt.Errorf("they last asked for\n%s", strings.Join(lately, "\n"))
+	})
 }
 
 // The broker's requests among requests, without their ids and in no order.
@@ -234,10 +260,15 @@ func TestE2eUserPick14(t *testing.T) {
 			}
 		}
 
-		// Step 1: Dana goes through every type with Show all off and on, and opens what stands behind each row. No service is
-		// asked anything.
+		// Step 1: each device has read what stands in Dana's vault once. She goes through every type with Show all off and on,
+		// and opens what stands behind each row, and no service is asked anything.
+		for range 2 {
+			for _, seat := range seats {
+				seat.tags(t)
+			}
+		}
 		ingress := &userPick14Ingress{capture: capture, seen: map[string]int{}}
-		ingress.since(t)
+		ingress.settle(t, ctx)
 		first := map[*userPickSeat]map[string]string{}
 		for _, seat := range seats {
 			for _, task := range sidecar.PickerTasks() {

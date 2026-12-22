@@ -33,6 +33,8 @@ const (
 	userCache1OtherTask     = "Write the release notes from the list Dana gives you."
 	userCache1BatchReminder = "Make the calls that don't depend on each other in one response."
 	userCache1MeterPrefix   = "[sidecar] turn "
+	userCache1BudgetPrefix  = "budget left $"
+	userCache1Closing       = "The test passes now."
 	userCache1Turns         = 14
 	// The turn that finishes the fix, after which the Harness has it graded.
 	userCache1Checked = 8
@@ -47,6 +49,7 @@ func TestE2eUserCache1(t *testing.T) {
 	requireUserSdkFixture(t)
 	run := readUserCacheQualification(t, "CACHE-1")
 	t.Cleanup(func() { run.report(t) })
+	executable := buildUserGatewayUr(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		clock, otherClock := &directFixtureClock{}, &userCache1TokyoClock{}
@@ -80,8 +83,6 @@ func TestE2eUserCache1(t *testing.T) {
 		awaitWorldRepoKeys(t, ctx, world.World, dana.WorldNetwork, shared.RepoId())
 		seed := userProgramWrite(ctx, t, shared, sharedPath, []byte(sharedBefore))
 
-		// the person's words, which no service may see
-		world.serviceLog.Forbid("agent instructions", []byte(userCache1Instructions))
 		canary := world.serviceLog.CanaryText("cache prompt")
 
 		core := laptop.device.Sidecar()
@@ -96,7 +97,7 @@ func TestE2eUserCache1(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		agent := newUserCacheAgent(t, view, harness, fmt.Sprintf(`{"name":%q,"model":%q,"instructions":%q}`, userCache1Agent, userPolicyTee, userCache1Instructions))
+		agent := newUserCacheAgent(t, view, harness, fmt.Sprintf(`{"name":%q,"model":%q,"instructions":%q,"budget":{"run":5}}`, userCache1Agent, userPolicyTee, userCache1Instructions))
 		events := newUserCacheEvents(t, agent)
 		userCache1Workspace(t, workspaces)
 
@@ -136,15 +137,20 @@ func TestE2eUserCache1(t *testing.T) {
 		}
 
 		// turns 10 to 14 take 33 minutes of work, 20 of them on turn 10, after which the agent owes a summary. It writes that
-		// at turn 11, then makes the last checks
+		// at turn 11, then makes the last checks. Dana asks for them in her terminal, which takes the same run up
 		seller.answersTake(clock, 20*time.Minute, 0, 13*time.Minute)
 		seller.script(t, userCacheTool(t, "check-1", "grep", map[string]any{"pattern": "a \\+ b", "path": "total.sh"}),
 			userCachePlanned(t, userCacheTool(t, "summary", "agent_summary", map[string]any{"text": "total.sh adds again, and the team's note says to run check.sh."}),
 				"Check total.sh once more"),
 			userCacheTool(t, "check-2", "read", map[string]any{"path": "total.sh"}),
 			userCacheTool(t, "check-3", "ls", map[string]any{"path": "."}),
-			userCacheText("The test passes now."))
-		userCachePrompt(t, ctx, view, agent, events, "Check it once more.")
+			userCacheText(userCache1Closing))
+		terminal := openDue26Terminal(ctx, t, newUserModelPolicyCli(t, ctx, executable, core, userCacheRunHarnessMethods(core)...), userCache1Agent)
+		terminal.enter(t, "Check it once more.")
+		userCacheRequireSettled(t, "the check from the terminal", events.until(t, ctx, sidecar.HarnessEventAgentSettled))
+		userCacheAwaitIdle(t, ctx, agent)
+		terminal.awaitText(ctx, t, userCache1Closing)
+		terminal.quit(ctx, t)
 
 		calls, prefixes, checks := []*userCacheCall{}, [][]byte{}, []int{}
 		records := seller.cache.Records()
@@ -190,6 +196,9 @@ func TestE2eUserCache1(t *testing.T) {
 		if meters := bytes.Count(body, []byte(userCache1MeterPrefix)); meters != 10 {
 			t.Errorf("the last request holds %d meter lines, want one for each of 10 batches", meters)
 		}
+		if budgets := bytes.Count(body, []byte(userCache1BudgetPrefix)); budgets != 10 {
+			t.Errorf("%d meter lines say what is left of the run's budget, want all 10", budgets)
+		}
 		for name, text := range map[string]string{"batching": userCache1BatchReminder, "summary": sidecar.AgentSummaryReminderText} {
 			if count := bytes.Count(body, []byte(text)); count != 1 {
 				t.Errorf("the last request holds the %s reminder %d times, want once", name, count)
@@ -211,7 +220,8 @@ func TestE2eUserCache1(t *testing.T) {
 		}
 		userCache1RequireHead(t, requests[0], core, agent, clock)
 
-		// another agent on the same model and profile, on another device under another clock and zone
+		// another agent on the same model and profile, on another device under another clock, zone and language
+		userCache1Abroad(t)
 		otherHarness, err := desktop.device.Sidecar().Harness()
 		if err != nil {
 			t.Fatal(err)
@@ -237,15 +247,12 @@ func TestE2eUserCache1(t *testing.T) {
 		}
 		userCacheRequireSettings(t, "the second agent's request", calls[0].Body, otherCalls[0].Body)
 
-		// the first run's requests rendered again on the second device, in another zone and language
+		// the first run's requests rendered again on the second device
 		if err := dana.records[0].Flush(ctx); err != nil {
 			t.Fatal(err)
 		}
 		userCache1RenderAgain(t, ctx, dana, desktopPath, agent, seller.called(agent.Id()))
-		world.serviceLog.Forbid("agent answer", []byte("The test passes now."))
-		if findings := world.serviceLog.Scan(); len(findings) != 0 {
-			t.Fatalf("a service saw the run's content: %v", findings)
-		}
+		userCacheRequirePrivate(t, world, map[string]string{"a prompt": canary, "the agent's instructions": userCache1Instructions, "its answer": userCache1Closing})
 		for _, open := range []sidecar.HarnessAgent{agent, other} {
 			open.Close()
 		}
@@ -328,7 +335,8 @@ func userCache1Approve(t testing.TB, ctx context.Context, dana *userCacheNetwork
 }
 
 // Requires the head to hold nothing that varies: no time, date, run, request or session id, budget, meter, reminder or
-// instructions, and the first message to open with the agent's instructions.
+// instructions, and the first message to open with the agent's instructions. A request's own id would differ between the
+// run's 14, whose heads the case holds to the same bytes.
 //
 // The batching reminder repeats a rule of the strong prompt word for word, so that sentence stands in the head from the
 // first request on, before any reminder is due.
@@ -339,7 +347,7 @@ func userCache1RequireHead(t testing.TB, request *userCacheBlocks, core *sidecar
 	varying := map[string]string{
 		"run id": agent.Run().Id().String(), "agent id": agent.Id().String(), "network id": identity.NetworkId.String(),
 		"sidecar id": identity.SidecarId.String(), "client id": identity.ClientId.String(), "agent's name": userCache1Agent,
-		"meter": userCache1MeterPrefix, "summary reminder": sidecar.AgentSummaryReminderText,
+		"meter": userCache1MeterPrefix, "budget": userCache1BudgetPrefix, "summary reminder": sidecar.AgentSummaryReminderText,
 		"instructions": userCache1Instructions, "date": now.UTC().Format(time.DateOnly), "local date": now.Local().Format(time.DateOnly),
 		"long date": now.UTC().Format("January 2, 2006"),
 	}
@@ -378,13 +386,22 @@ func userCache1RequireSameHead(t testing.TB, mine *userCacheBlocks, theirs *user
 	}
 }
 
-// Rebuilds each of the run's requests, the delivery check's among them, on Dana's other device from the signed record, in another zone and language, and
-// requires the seller's half to write the bytes it wrote the first time.
+// Puts the process in Tokyo, speaking Japanese, until the case ends.
+func userCache1Abroad(t testing.TB) {
+	t.Helper()
+	for name, value := range map[string]string{"TZ": "Asia/Tokyo", "LANG": "ja_JP.UTF-8", "LC_ALL": "ja_JP.UTF-8"} {
+		t.Setenv(name, value)
+	}
+	// the runtime read TZ when the process started
+	local := time.Local
+	time.Local = time.FixedZone("JST", 9*60*60)
+	t.Cleanup(func() { time.Local = local })
+}
+
+// Rebuilds each of the run's requests, the delivery check's among them, on Dana's other device from the signed record,
+// and requires the seller's half to write the bytes it wrote the first time.
 func userCache1RenderAgain(t testing.TB, ctx context.Context, dana *userCacheNetwork, path *userCachePath, agent sidecar.HarnessAgent, calls []*userCacheCall) {
 	t.Helper()
-	t.Setenv("TZ", "Asia/Tokyo")
-	t.Setenv("LANG", "ja_JP.UTF-8")
-	t.Setenv("LC_ALL", "ja_JP.UTF-8")
 	record, writerId := dana.records[1], dana.callers[0].device.Sidecar().Identity().SidecarId
 	if err := record.Reader().Sync(ctx, dana.vaultId); err != nil {
 		t.Fatal(err)
