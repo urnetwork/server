@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -37,14 +38,24 @@ type userDecTeam struct {
 	Members      []struct {
 		MemberId string `json:"member_id"`
 	} `json:"members"`
-	AuthKeys []struct {
-		AuthKeyId string `json:"auth_key_id"`
-		Name      string `json:"name"`
-	} `json:"auth_keys"`
-	Seats *struct {
+	AuthKeys []*userDecTeamKey `json:"auth_keys"`
+	Seats    *struct {
 		Paid int64 `json:"paid"`
 		Used int64 `json:"used"`
 	} `json:"seats"`
+}
+
+type userDecTeamKey struct {
+	AuthKeyId string `json:"auth_key_id"`
+	Name      string `json:"name"`
+}
+
+func (self *userDecTeam) keyNames() map[string]string {
+	names := map[string]string{}
+	for _, key := range self.AuthKeys {
+		names[key.AuthKeyId] = key.Name
+	}
+	return names
 }
 
 // What a Team action answers.
@@ -268,14 +279,19 @@ func runUserDec3(ctx context.Context, world *computeLedgerStripeFixture, storeCl
 	}
 	for device, app := range admins {
 		awaitUserDecTeam(ctx, t, app, device+"'s name of the key", func(team *userDecTeam) bool {
-			return team.InviteNotice == "" && len(team.AuthKeys) == 1 && team.AuthKeys[0].AuthKeyId == key.AuthKeyId && team.AuthKeys[0].Name == keyName
+			// the keys the team's computers enrolled with are listed too, and no one named those
+			names := team.keyNames()
+			return team.InviteNotice == "" && names[key.AuthKeyId] == keyName && !slices.ContainsFunc(team.AuthKeys, func(listed *userDecTeamKey) bool {
+				return listed.AuthKeyId != key.AuthKeyId && listed.Name != ""
+			})
 		})
 		closing.Screens().Showed(device, "auth keys", keyName)
 		closing.Screens().Says(device, "auth keys", keyName)
 	}
 	rows := userDecAuthKeyRows(ctx, team.NetworkId)
-	if len(rows) != 1 || !strings.Contains(rows[0], key.AuthKeyId) || strings.Contains(rows[0], keyName) || strings.Contains(rows[0], `"name"`) {
-		t.Errorf("the server keeps %d rows of the team's keys, or one that names it", len(rows))
+	kept := slices.IndexFunc(rows, func(row string) bool { return strings.Contains(row, key.AuthKeyId) })
+	if kept < 0 || slices.ContainsFunc(rows, func(row string) bool { return strings.Contains(row, keyName) || strings.Contains(row, `"name"`) }) {
+		t.Errorf("of the team's %d keys the server keeps Ana's at %d, or one that is named", len(rows), kept)
 	}
 	func() {
 		requests.stateLock.Lock()
@@ -371,7 +387,8 @@ func runUserDec3(ctx context.Context, world *computeLedgerStripeFixture, storeCl
 	for device, app := range admins {
 		awaitUserDecTeam(ctx, t, app, device+" without the key", func(team *userDecTeam) bool {
 			names, ok := app.Core().AuthKeyNames()
-			return len(team.AuthKeys) == 0 && ok && len(names) == 0
+			_, listed := team.keyNames()[key.AuthKeyId]
+			return !listed && ok && len(names) == 0
 		})
 	}
 
