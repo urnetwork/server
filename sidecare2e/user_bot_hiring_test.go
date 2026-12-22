@@ -43,9 +43,9 @@ const (
 	botHiringHeardAnswer     = "The field reader found Thursday."
 	botHiringAfterCharge     = "after the direct child's charge"
 	botHiringAfterCombined   = "after the combined answer"
-	// the direct reviewer's window, whose quarter holds a child's one tool and the skill, and whose whole costs less
-	// than the reserve
-	botHiringDirectWindow = 2000
+	// the direct reviewer's window, whose quarter holds a child's one tool and what the strong harness teaches, and whose
+	// whole costs less than the reserve
+	botHiringDirectWindow = 2400
 	// the lead's day and run budgets, which its children's calls spend too: more than the worst case of the TEE reviewer's
 	// call, the dearest, after what the direct reviewer's cost
 	botHiringBudgetNanoUsd = 4 * directFixtureReserve

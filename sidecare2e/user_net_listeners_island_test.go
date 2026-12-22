@@ -162,6 +162,15 @@ func runUserNet6Island(t *testing.T, run *userVariantRun) {
 		if entry.Badge == "reachable" || entry.OpenUrl != "" && entry.Badge == "no_address" {
 			t.Errorf("with no pairing the phone offers the dev server as %+v", entry)
 		}
+		// Dana names it in her own words, which no service of URnetwork's may ever hold.
+		closing.Plant(closing.currentCapture(), "the label", net6Label)
+		if err := desktop.app.Listeners().Label(net6DevPort, "tcp", net6Label, ""); err != nil {
+			t.Fatalf("Dana labels the dev server: %v", err)
+		}
+		row = phone.ask(t, ctx, desktop)
+		if entry := net6PortEntry(row, net6DevPort); entry == nil || entry.Desc != net6Label {
+			t.Errorf("after the label the phone shows of the desktop %s", userBot4Json(t, row))
+		}
 		list := phone.list(t)
 		if list.Lists != sidecar.ListenersAppListsOwn {
 			t.Errorf("the phone says it shows %q lists", list.Lists)
@@ -172,17 +181,25 @@ func runUserNet6Island(t *testing.T, run *userVariantRun) {
 		}
 		screens := closing.Screens()
 		screens.Showed("phone", "the desktop's list", userBot4Json(t, row))
-		screens.Says("phone", "the desktop's list", `"desc":"node"`, `"asked_live":true`)
+		screens.Says("phone", "the desktop's list", net6Label, `"asked_live":true`)
 
-		// Dana's laptop runs the stock `ur` on an island of its own. Opening the section finds it by the account's own
-		// list of devices, and it says it waits for her to acknowledge publishing.
+		// Dana's laptop runs the stock `ur` on an island of its own. Once it is online, opening the section finds it by the
+		// account's own list of devices, and it says it waits for her to acknowledge publishing.
 		laptop := world.AddNative(ctx, t, userVariantLaptop)
-		if err := phone.refresh(t, ctx, ""); err != nil {
-			t.Logf("the section's Refresh: %v", err)
+		started := time.Now()
+		var found *sidecar.ListenersAppDevice
+		for deadline := started.Add(defaultNet6HomeSettings().ShowTimeout); found == nil || found.Waiting == ""; {
+			opened := time.Now()
+			err := phone.refresh(t, ctx, "")
+			if found = net6IslandRow(phone.list(t), laptop.Binding.SidecarId); deadline.Before(opened) {
+				t.Logf("the section's last Refresh: %v", err)
+				break
+			}
 		}
-		if row := net6IslandRow(phone.list(t), laptop.Binding.SidecarId); row == nil || row.Waiting != "disclosure" || len(row.Entries) != 0 {
-			t.Errorf("the phone's section shows of the laptop %+v", row)
+		if found == nil || found.Waiting != "disclosure" || len(found.Entries) != 0 {
+			t.Errorf("the phone's section shows of the laptop %s\n%s", userBot4Json(t, found), laptop.recentLogs())
 		}
+		t.Logf("the section showed the laptop %v after it started", time.Since(started).Round(time.Second))
 
 		if run.Chaos {
 			// the phone's network goes away: the desktop's row says so, and Refresh answers again once it is back

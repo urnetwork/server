@@ -962,9 +962,9 @@ func TestE2eUserHuman7Presence(t *testing.T) {
 
 		// the laptop's Harness has no dialog of its own: an agent there is told which device has the presence check
 		const phoneName, laptopName = "dana-phone", "dana-laptop"
-		named := userFlDevicesOf(t, dana.owner)[0]
-		nameUserFlDevices(t, ctx, named, []string{laptopName, phoneName}, named,
-			&userFlDevice{Name: "Dana's phone", MemberId: dana.owner.MemberId, core: dana.phone.app.Core()})
+		dana.nameDevices(ctx, t, map[sidecar.Id]string{
+			dana.owner.Sidecar().Identity().SidecarId: laptopName, dana.phone.app.Core().Identity().SidecarId: phoneName,
+		})
 		const refusal = "use a device with a secure dialog and registered presence key, such as " + phoneName
 		laptop := dana.owner.Sidecar()
 		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Turns: []*computetest.ScriptedTurn{

@@ -51,9 +51,9 @@ func TestE2eUserHstr18(t *testing.T) {
 	settings := hstr17Settings("sam-no-shell")
 	settings.Case = "HSTR-18"
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
-		self := openHstr17(ctx, t, world, map[string]string{"app/config.txt": "lantern count: 40\n", "app/old.txt": "Ten lanterns.\n"})
+		self := openHstr17(ctx, t, world, map[string]string{"app/config.txt": "lantern count: 40\n"})
 		self.values["own"], self.values["agent"] = "sam-lanterns", hstr16Weak
-		self.search(ctx, t, "Ten lanterns")
+		self.search(ctx, t, "app/old.txt", "Ten lanterns.\n", "Ten lanterns")
 		host := newUserBot1Host(t)
 
 		// the monitor sees a program start, so what it doesn't see is not there
