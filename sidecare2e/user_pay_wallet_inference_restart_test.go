@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"net"
 	"reflect"
 	"strconv"
 	"strings"
@@ -26,10 +25,7 @@ import (
 // provider transport, direct settlement handoff and wallet's running rate.
 // The wallet worker and signed Stripe webhook are real.
 func TestE2eUserPay3WalletInferenceAfterBrokerRestart(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&(net.FlagLoopback|net.FlagUp) != net.FlagLoopback|net.FlagUp {
-		t.Fatalf("the inference restart fixture requires a namespace with only loopback up: %v", err)
-	}
+	requireLoopbackOnly(t, "the inference restart fixture")
 	runComputeLedgerStripeTest(t, nil, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		// Keep signed provider and authorization timestamps on their own clock.
