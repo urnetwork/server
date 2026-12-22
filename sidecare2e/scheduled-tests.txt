@@ -148,7 +148,14 @@ user stack default sidecare2e TestE2eUserPay4Midnight
 user stack default sidecare2e TestE2eUserPay4Parallel
 user stack default sidecare2e TestE2eUserPay4Run
 user stack default sidecare2e TestE2eUserPay5
+user stack default sidecare2e TestE2eUserPay6
+user stack default sidecare2e TestE2eUserPay7
 user stack hosted sidecare2e TestE2eUserStore5 tags=sidecar_native_s5,sidecar_page_console
 user stack fixture sidecare2e TestE2eUserNet5
 user stack default sidecare2e TestE2eUserModel6
 user stack hosted sidecare2e TestE2eUserTeam6
+user stack default sidecare2e TestE2eUserCache11
+user stack default sidecare2e TestE2eUserCache12
+user stack default sidecare2e TestE2eUserCache13
+user stack default sidecare2e TestE2eUserCache14
+user stack default sidecare2e TestE2eUserCache15
