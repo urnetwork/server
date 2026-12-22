@@ -320,6 +320,11 @@ func setProductUpdatesEmail(
 			scheduleRemoveProductUpdatesEmailFromListsInTx(tx, clientSession, latest.Email)
 		}
 		model.RecordProductUpdatesEmailConsentInTx(tx, ctx, consent)
+		// the trail never holds the address
+		model.RecordAccountChangeInTx(tx, ctx, networkId, model.AccountChangeTrail{
+			Change: model.AccountChangeProductUpdatesEmail,
+			New:    "on, to a new address",
+		})
 		if !rateLimited {
 			scheduleProductUpdatesEmailConfirmationInTx(tx, clientSession, consent.ConsentId)
 		}

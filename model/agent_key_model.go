@@ -451,6 +451,10 @@ func SetApiKeyPolicy(args *SetApiKeyPolicyArgs, clientSession *session.ClientSes
 			return
 		}
 		setAgentKeyPolicyInTx(clientSession.Ctx, tx, policy)
+		recordAccountChangeInTx(clientSession.Ctx, tx, networkId, AccountChangeTrail{
+			Change:    AccountChangeApiKeyPolicy,
+			SubjectId: args.ApiKeyId.String(),
+		})
 	})
 	if !found {
 		return &SetApiKeyPolicyResult{Error: &AgentKeyPolicyError{Message: "No such key."}}, nil
@@ -501,6 +505,18 @@ func RevokeApiKey(args *RevokeApiKeyArgs, clientSession *session.ClientSession) 
 		found = apiKeyOfNetworkInTx(clientSession.Ctx, tx, networkId, args.ApiKeyId)
 		if !found {
 			return
+		}
+		revoked := false
+		server.Raise(tx.QueryRow(
+			clientSession.Ctx,
+			`SELECT EXISTS (SELECT 1 FROM account_api_key_policy WHERE api_key_id = $1 AND revoke_time IS NOT NULL)`,
+			args.ApiKeyId,
+		).Scan(&revoked))
+		if !revoked {
+			recordAccountChangeInTx(clientSession.Ctx, tx, networkId, AccountChangeTrail{
+				Change:    AccountChangeApiKeyRevoked,
+				SubjectId: args.ApiKeyId.String(),
+			})
 		}
 		server.Raise(tx.QueryRow(
 			clientSession.Ctx,
