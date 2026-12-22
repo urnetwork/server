@@ -800,10 +800,12 @@ func TestE2eUserTier20(t *testing.T) {
 		raised.requireCard(t, "a day later", world.jobClock.Now(), after)
 
 		// The bench measures half of Qwen3.8 27B's input as cached, and the blend
-		// and the model's place on the list follow it.
-		world.signPolicy(2, map[string][]sidecar.InferBenchCache{tierPriceQwen38: {
+		// and the model's place on the list follow it once the processes read the
+		// policy that says so.
+		world.publishPolicy(2, map[string][]sidecar.InferBenchCache{tierPriceQwen38: {
 			{TaskType: "code", Strength: "strong", InputTokens: 3000, CachedTokens: 1200}, {TaskType: "research", Strength: "weak", InputTokens: 1000, CachedTokens: 800},
 		}})
+		world.awaitPolicy(ctx, 2)
 		measured := []*tierPriceModel{}
 		for _, listed := range after {
 			if listed.id != tierPriceQwen38 {

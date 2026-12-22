@@ -283,6 +283,11 @@ func (self *site6Sam) makeAddress(ctx context.Context, t testing.TB) {
 			t.Fatalf("the laptop names no request in %q: %v", said, err)
 		}
 		app := self.world.Phone.app
+		defer func() {
+			if t.Failed() {
+				self.logRequest(t)
+			}
+		}()
 		awaitUserStart1Approval(ctx, t, app, approvalId)
 		userVariantResult(ctx, t, "approve the address", func(callback sdk.SidecarResultCallback) {
 			app.GetApprovals().Decide(id, sdk.SidecarDecisionApprove, callback)
@@ -318,6 +323,24 @@ func (self *site6Sam) makeAddress(ctx context.Context, t testing.TB) {
 	if self.route, err = self.world.World.AwaitMailDns(ctx, domain, [][]byte{key}, nil); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Says, for a request the phone never listed, what the phone may decide and read, and what the laptop's daemon logged.
+func (self *site6Sam) logRequest(t testing.TB) {
+	t.Helper()
+	core := self.world.Phone.app.Core()
+	state := core.ConfigFollower().Client().State()
+	acl, err := state.Acl()
+	if err != nil {
+		t.Logf("the phone's policy: %v", err)
+		return
+	}
+	auth, phoneId := sidecar.NewRecordAuthView(state), core.Identity().SidecarId
+	memberId, member := auth.Member(phoneId)
+	vaultId, vault := auth.Vault(memberId)
+	t.Logf("the phone is a member's %t, consented %t, approval-capable %t; Sam has a vault %t, which the phone reads %t",
+		member, acl.ConsentedFor(phoneId, memberId), acl.ApprovalCapable(phoneId), vault, vault && auth.Reads(vaultId, phoneId))
+	t.Logf("the laptop's daemon:\n%s", self.world.Laptop.recentLogs())
 }
 
 // The site mails Sam's address, through the network's MX.

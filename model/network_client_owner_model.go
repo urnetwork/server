@@ -773,7 +773,26 @@ func (self *networkEnrollKey) needsKeysPermission() bool {
 	return self.tagged || self.preApproved
 }
 
-func readNetworkEnrollKey(ctx context.Context, authKeyId server.Id) (key *networkEnrollKey) {
+func readNetworkEnrollKey(ctx context.Context, authKeyId server.Id) *networkEnrollKey {
+	return readNetworkEnrollKeyWhere(ctx, "network_auth_key.auth_key_id = $1", authKeyId)
+}
+
+// The key that minted clientId in networkId, as readNetworkEnrollKey reads one:
+// nil for a client no key of that network minted, and for a key that is revoked
+// or whose creator was removed, whose row is gone.
+func readNetworkEnrollKeyOfClient(ctx context.Context, networkId server.Id, clientId server.Id) *networkEnrollKey {
+	if !server.SidecarMg0Linked() || !server.SidecarMg1Linked() {
+		return nil
+	}
+	return readNetworkEnrollKeyWhere(ctx, `network_auth_key.network_id = $1 AND network_auth_key.auth_key_id = (
+		SELECT network_client_owner.auth_key_id
+		FROM network_client_owner
+		INNER JOIN network_client ON network_client.client_id = network_client_owner.client_id
+		WHERE network_client_owner.client_id = $2 AND network_client.network_id = $1 AND network_client.active
+	)`, networkId, clientId)
+}
+
+func readNetworkEnrollKeyWhere(ctx context.Context, where string, args ...any) (key *networkEnrollKey) {
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
@@ -788,9 +807,8 @@ func readNetworkEnrollKey(ctx context.Context, authKeyId server.Id) (key *networ
 					network_auth_key.pre_approved
 				FROM network_auth_key
 				INNER JOIN network ON network.network_id = network_auth_key.network_id
-				WHERE network_auth_key.auth_key_id = $1
-			`,
-			authKeyId,
+				WHERE `+where,
+			args...,
 		)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
@@ -801,6 +819,33 @@ func readNetworkEnrollKey(ctx context.Context, authKeyId server.Id) (key *networ
 		})
 	})
 	return
+}
+
+// The key's creator as it holds the key now, nil for one that holds it no
+// longer: its sign-in in the key's network, for every key, tagged and ephemeral
+// ones included, in a team its live membership (the header's creator row), and
+// a team's tagged or pre-approved key only while that membership's role reaches
+// so far (its role row). tagsOwned is a tagged key whose creator's role holds
+// keys for owned tags and not the keys permission (§7.5's Network admin), whose
+// member owns each of its tags under the network's tagOwners at the log's
+// newest verified state, read here with no Postgres connection held; a log that
+// cannot be read is the error.
+func networkEnrollKeyCreator(ctx context.Context, key *networkEnrollKey) (signIn *NetworkSignIn, tagsOwned bool, returnErr error) {
+	signIn = ResolveNetworkSignIn(ctx, key.creatorUserId, key.networkId, server.NowUtc())
+	if signIn == nil {
+		return nil, false, nil
+	}
+	if signIn.MemberId != nil && key.tagged && !signIn.Role.Permits(RolePermissionKeys) && signIn.Role.Permits(RolePermissionOwnedTagKeys) {
+		owned, err := authKeyTagsOwnedBy(ctx, key.networkId, *signIn.MemberId, key.tagIds)
+		if err != nil {
+			return nil, false, err
+		}
+		tagsOwned = owned
+	}
+	if signIn.MemberId != nil && !networkEnrollCreatorRolePermits(key.needsKeysPermission(), tagsOwned, signIn.Role) {
+		return nil, false, nil
+	}
+	return signIn, tagsOwned, nil
 }
 
 // Whether the network's authorization log holds base 1: what a tagged or
@@ -899,30 +944,13 @@ func enrollNetworkClientWithSettings(
 	if refusal := SidecarClientsExceeded(ctx, key.networkId); refusal != nil {
 		return nil, NewQuotaRefusalError(refusal)
 	}
-	// the creator's sign-in, for every key, tagged and ephemeral ones included:
-	// the mint runs on it, and in a team it is the creator's live membership
-	// (see the header)
-	signIn := ResolveNetworkSignIn(ctx, key.creatorUserId, key.networkId, server.NowUtc())
+	// asked here, before an admission posts anything, and again in the mint's
+	// transaction (consume)
+	signIn, tagsOwned, err := networkEnrollKeyCreator(ctx, key)
+	if err != nil {
+		return nil, newNetworkEnrollRefusal(http.StatusServiceUnavailable, NetworkEnrollCodeUnavailable, "The network's log is unavailable.")
+	}
 	if signIn == nil {
-		return nil, newNetworkEnrollRefusal(http.StatusUnauthorized, NetworkEnrollCodeAuthKeyInvalid, networkEnrollAuthKeyInvalidMessage)
-	}
-	// a tagged key whose creator's role holds keys for owned tags and not the
-	// keys permission (§7.5's Network admin) holds while the creator's member
-	// owns each of its tags under the network's tagOwners, at the log's newest
-	// verified state, read here with no Postgres connection held; a log that
-	// cannot be read refuses
-	tagsOwned := false
-	if signIn.MemberId != nil && key.tagged && !signIn.Role.Permits(RolePermissionKeys) && signIn.Role.Permits(RolePermissionOwnedTagKeys) {
-		owned, err := authKeyTagsOwnedBy(ctx, key.networkId, *signIn.MemberId, key.tagIds)
-		if err != nil {
-			return nil, newNetworkEnrollRefusal(http.StatusServiceUnavailable, NetworkEnrollCodeUnavailable, "The network's log is unavailable.")
-		}
-		tagsOwned = owned
-	}
-	// a team's tagged or pre-approved key reaches what its creator's role
-	// allows now (see the header): asked here, before an admission posts
-	// anything, and again in the mint's transaction (consume)
-	if signIn.MemberId != nil && !networkEnrollCreatorRolePermits(key.needsKeysPermission(), tagsOwned, signIn.Role) {
 		return nil, newNetworkEnrollRefusal(http.StatusUnauthorized, NetworkEnrollCodeAuthKeyInvalid, networkEnrollAuthKeyInvalidMessage)
 	}
 	creator := NewNetworkSignInByJwt(signIn, false)

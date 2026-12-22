@@ -114,6 +114,8 @@ type HostClusters interface {
 type HostDeps struct {
 	// No enclave routes are installed without the independent C3
 	// authorities and explicitly enabled provider in the engine.
+	// nil: RunHost's from the environment's compute_enclaves.yml where Policy is
+	// given (NewEnclaveInstallation), which is none by default.
 	Enclaves *computeservice.ComputeEnclaveInstallation
 	// The newest verified policy, the deployment's provider transport and the selected
 	// account bindings. Without them the TEE routes cannot reserve or dispatch.
@@ -453,6 +455,15 @@ func newBlockEngine(ctx context.Context, settings *HostSettings, deps *HostDeps)
 		}
 		closers = append(closers, closeAuthState)
 		hostDeps.AuthState = authState
+	}
+	if hostDeps.Enclaves == nil && hostDeps.Policy != nil {
+		// the enclaves this environment's configuration sells, none by default (enclave_installation.go). A file that
+		// does not check closes no other route
+		installation, err := NewEnclaveInstallation(&EnclaveInstallationArgs{Policy: hostDeps.Policy, Env: hostDeps.Env, Clock: hostDeps.Clock})
+		if err != nil {
+			glog.Errorf("[compute]no enclave is offered: %v\n", err)
+		}
+		hostDeps.Enclaves = installation
 	}
 	if hostDeps.AdmissionsRedis == nil {
 		if admissions, persistence, closeAdmissions := openAdmissionsRedis(); admissions != nil {

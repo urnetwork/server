@@ -20,6 +20,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -106,6 +107,8 @@ func openBwHome(ctx context.Context, t testing.TB, world *userVariantWorld, sett
 	t.Helper()
 	self := &bwHome{userVariantWorld: world, settings: settings}
 	self.Domains = serveBwDomains(t, world.World, settings.Sender, settings.Domains...)
+	// weeks of mail are more pushes to her mailbox than a ref holds unfolded
+	(&dueStack{world: world.World}).fundWrites(t.Context(), t)
 	self.SignUp(ctx, t)
 	if err := worldAgeNetwork(ctx, self.Network.NetworkId, defaultWorldSmokeMailSettings().SenderNetworkAge); err != nil {
 		t.Fatal(err)
@@ -261,6 +264,27 @@ func (self *bwApp) becomeStore(ctx context.Context, t testing.TB) {
 	})
 }
 
+// Dana's face on the device, over the act it shows her: the log asks for it once the device has registered her passkey,
+// as AllowMail does on the one that saves her policy.
+func (self *bwApp) presenceCheck(t testing.TB) sidecar.SidecarPresenceCheck {
+	t.Helper()
+	person, ok := self.presence.(*userHumanAuthenticator)
+	if !ok {
+		t.Fatalf("the %s has no passkey", self.Name)
+	}
+	return func(countersigned []byte) (*bridge.WebAuthnEvidence, error) {
+		answer, err := base64.StdEncoding.DecodeString(person.SignWithPresence(base64.StdEncoding.EncodeToString(countersigned)))
+		if err != nil {
+			return nil, err
+		}
+		evidence := &bridge.WebAuthnEvidence{}
+		if err := proto.Unmarshal(answer, evidence); err != nil {
+			return nil, err
+		}
+		return evidence, nil
+	}
+}
+
 // Joins another device of Dana's to the store this one holds, once both show one safety number.
 func (self *bwApp) admit(ctx context.Context, t testing.TB, joining *bwApp) {
 	t.Helper()
@@ -275,7 +299,7 @@ func (self *bwApp) admit(ctx context.Context, t testing.TB, joining *bwApp) {
 			t.Fatalf("the %s previews the %s: %v", self.Name, joining.Name, err)
 		}
 		return preview.SafetyNumber, func() {
-			if err := core.ConfirmDeviceAdmission(ctx, target, *preview, nil); err != nil {
+			if err := core.ConfirmDeviceAdmission(ctx, target, *preview, self.presenceCheck(t)); err != nil {
 				t.Fatalf("the %s admits the %s: %v", self.Name, joining.Name, err)
 			}
 		}
