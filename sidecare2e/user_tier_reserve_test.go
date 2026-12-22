@@ -309,12 +309,14 @@ func TestE2eUserTier27(t *testing.T) {
 		stored = world.awaitStored(ctx, network.NetworkId)
 		second := world.nextHour(ctx, network.NetworkId)
 		charge := world.settings.StorageNanoUsd(stored, world.settings.StorageChargeInterval)
-		if second.heldBytes != stored || second.target != world.storageTarget(stored) || second.drawn != charge || second.amount != first.amount-charge {
-			t.Fatalf("the hour left the reserve %+v, want %d less %d drawn, short of %d", second, first.amount, charge, world.storageTarget(stored))
+		if second.heldBytes != stored || second.target != world.storageTarget(stored) || second.drawn != charge || second.amount != first.amount || second.settled != first.amount+left-charge {
+			t.Fatalf("the hour left the reserve %+v, want the %d it had, short of %d, with the hour's %d paid by the balance", second, first.amount, world.storageTarget(stored), charge)
 		}
+		// the balance pays the hour, so the reserve keeps what it had
+		unspent := left - charge
 		balance := tierReserveAppBalance(t, phone.app)
-		if balance.AvailableNanoUsd != left || balance.StorageReserve == nil || balance.StorageReserve.Funded || balance.StorageReserve.AmountNanoUsd != second.amount {
-			t.Fatalf("the app reads %+v with the reserve %+v, want 0.40 credits beside an unfunded reserve", balance, balance.StorageReserve)
+		if balance.AvailableNanoUsd != unspent || balance.StorageReserve == nil || balance.StorageReserve.Funded || balance.StorageReserve.AmountNanoUsd != second.amount {
+			t.Fatalf("the app reads %+v with the reserve %+v, want 0.40 credits less the hour beside an unfunded reserve", balance, balance.StorageReserve)
 		}
 		requireListed := func(want bool) {
 			t.Helper()
@@ -385,13 +387,13 @@ func TestE2eUserTier27(t *testing.T) {
 		enablePay3Meter(ctx, market, network, client)
 		runPayMockTopupWorker(ctx, market, "charged")
 		requirePay3Meter(ctx, market, client, "on", 1)
-		if balance := tierReserveAppBalance(t, phone.app); balance.AvailableNanoUsd != left+pay3Block {
-			t.Fatalf("the block left %+v, want 5.40 credits available", balance)
+		if balance := tierReserveAppBalance(t, phone.app); balance.AvailableNanoUsd != unspent+pay3Block {
+			t.Fatalf("the block left %+v, want its 5 credits beside %d", balance, unspent)
 		}
 		stored = world.awaitStored(ctx, network.NetworkId)
 		third := world.nextHour(ctx, network.NetworkId)
 		charge = world.settings.StorageNanoUsd(stored, world.settings.StorageChargeInterval)
-		if third.heldBytes != stored || third.amount != world.storageTarget(stored) || third.drawn != charge || third.settled != second.settled+pay3Block-charge {
+		if third.heldBytes != stored || third.amount != world.storageTarget(stored) || third.drawn != second.drawn+charge || third.settled != second.settled+pay3Block-charge {
 			t.Fatalf("the hour after the block is %+v, want the whole reserve of %d bytes from %d", third, stored, second.settled+pay3Block)
 		}
 		if balance := tierReserveAppBalance(t, phone.app); balance.StorageReserve == nil || !balance.StorageReserve.Funded || balance.AvailableNanoUsd != third.settled-third.amount {
