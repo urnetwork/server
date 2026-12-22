@@ -31,8 +31,9 @@ import (
 
 // What the lying key service does now, each lie to the devices it names.
 type userTeam5Lies struct {
-	// answers these devices' reads of their deliveries with none
-	withhold []sidecar.Id
+	// answers these devices' reads of their deliveries in withheldGroupId with none
+	withhold        []sidecar.Id
+	withheldGroupId sidecar.Id
 	// serves the second device's ReaderKey wherever the first's is read
 	replay map[sidecar.Id]sidecar.Id
 	// tells these devices their claim of a generation stands, and passes it to nobody
@@ -100,7 +101,7 @@ func (self *userTeam5LyingKeys) ServeHTTP(w http.ResponseWriter, r *http.Request
 		w.Write(encoded)
 	}
 	switch {
-	case request.kind == gkmConcurrencyRequestWraps && slices.Contains(lies.withhold, request.sidecarId):
+	case request.kind == gkmConcurrencyRequestWraps && request.groupId == lies.withheldGroupId && slices.Contains(lies.withhold, request.sidecarId):
 		// the recorder and the holders still see the ask; the asker sees no delivery
 		self.gkmConcurrencyOrigin.ServeHTTP(httptest.NewRecorder(), r)
 		answer(&protocol.GkmWrapsReply{}, func() { self.withheld += 1 })
@@ -255,22 +256,32 @@ func TestE2eUserTeam5LyingKeyServer(t *testing.T) {
 		cleoReaderKey := userTeam5ReaderKeySha256(ctx, t, cleo, cleoId)
 		liar := installUserTeam5LyingKeys(t, world)
 
-		// Cleo's tablet joins while the service hides its deliveries.
+		// Cleo's tablet joins while the service hides its deliveries of this repo's key. Its network's own repo opens, or
+		// it would not know that it is Cleo's.
+		firstKey, err := ana.Gkm.CurrentRepoKey(ctx, repoId)
+		if err != nil {
+			t.Fatal(err)
+		}
+		groupId := firstKey.GroupId()
 		tablets, err := team.EnrollMemberDevices(ctx, cleoMember, 1, "cleo-tablet")
 		if err != nil {
 			t.Fatal(err)
 		}
 		tablet := tablets[0]
 		tabletId := tablet.Sidecar().Identity().SidecarId
-		liar.tell(userTeam5Lies{withhold: []sidecar.Id{tabletId}})
+		liar.tell(userTeam5Lies{withhold: []sidecar.Id{tabletId}, withheldGroupId: groupId})
 		if err := team.AdmitMemberDevices(ctx, cleoMember, nil, tablets); err != nil {
 			t.Fatalf("Cleo approves her tablet: %v", err)
 		}
 		// a holder answered the tablet's ask, so only the service stands between the tablet and its key
-		awaitPassiveVaultT3(t, ctx, "a holder's delivery the service hides", func(context.Context) (bool, error) {
+		awaitPassiveVaultT3(t, ctx, "a holder's delivery the service hides", func(wait context.Context) (bool, error) {
+			// opening the repo is what asks for its key
+			if key, _ := tablet.Gkm.CurrentRepoKey(wait, repoId); key != nil {
+				t.Fatal("the tablet holds a key the service never showed it")
+			}
 			withheld, _, _, err := liar.told()
 			return 0 < withheld && slices.ContainsFunc(liar.deliveryList(), func(delivery *gkmConcurrencyDelivery) bool {
-				return delivery.recipient == tabletId
+				return delivery.recipient == tabletId && delivery.groupId == groupId
 			}), err
 		})
 		tabletEvs, err := tablet.EvsClient()
@@ -293,7 +304,7 @@ func TestE2eUserTeam5LyingKeyServer(t *testing.T) {
 		if info != nil || hidden.Len() != 0 || !starved(err) {
 			t.Fatalf("the starved tablet's read gave %d bytes and %v", hidden.Len(), err)
 		}
-		if !slices.ContainsFunc(liar.askList(), func(ask *gkmConcurrencyAsk) bool { return ask.sidecarId == tabletId }) {
+		if !slices.ContainsFunc(liar.askList(), func(ask *gkmConcurrencyAsk) bool { return ask.sidecarId == tabletId && ask.groupId == groupId }) {
 			t.Fatal("the starved tablet did not ask for its key")
 		}
 		liar.tell(userTeam5Lies{})
