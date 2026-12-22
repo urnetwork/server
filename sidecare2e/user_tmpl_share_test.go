@@ -116,6 +116,7 @@ func TestE2eUserTmpl18(t *testing.T) {
 		}
 		output := sam.laptop.confirm(t, ctx, tmpl18Unchanged, "y", "program", "import", path)
 		imported := tmpl18Imported(t, output)
+		sam.pushed(ctx, t)
 		row := sam.page(t, imported).Program
 		if row.TemplateOrigin != tmpl18Unchanged || row.Trusted || row.Source != review.AgentxSha256 || imported == program.Id {
 			t.Fatalf("Sam's copy: %+v", row)
@@ -141,6 +142,7 @@ func TestE2eUserTmpl18(t *testing.T) {
 		if err := programs.TrustVersion(imported.String(), trust.Version.String()); err != nil {
 			t.Fatal(err)
 		}
+		sam.pushed(ctx, t)
 		if row := sam.page(t, imported).Program; !row.Trusted || row.TemplateOrigin != tmpl18Unchanged {
 			t.Fatalf("the copy Sam trusts: %+v", row)
 		}
@@ -155,6 +157,7 @@ func TestE2eUserTmpl18(t *testing.T) {
 		if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: edited.Program, Replaces: &edited.EntryId, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
 			t.Fatalf("save Sam's edit: %v", err)
 		}
+		sam.pushed(ctx, t)
 		if row := sam.page(t, imported).Program; row.TemplateOrigin != tmpl18Changed {
 			t.Fatalf("Sam's edited copy reads %q", row.TemplateOrigin)
 		}
