@@ -296,7 +296,23 @@ func TestE2eUserPick2(t *testing.T) {
 			}
 		}
 
-		// Step 3: what stands behind a tag, at her terminal.
+		// Step 3: what stands behind a tag, which How tags are made tells: the app has it with every tag, for each type, and
+		// so does her terminal.
+		for _, task := range sidecar.PickerTasks() {
+			tagged := 0
+			for _, row := range desktop.picker(t, task, false).Rows {
+				if row.Tag.Display == "" {
+					continue
+				}
+				tagged++
+				if row.Tag.Baseline != userPickBaselineName || row.Tag.Source != userPickSource || row.Tag.PriceDate != userPickPriceDate {
+					t.Errorf("%s's tag for %s compares with %q, from %q at the prices of %q", row.Id, task.Label(), row.Tag.Baseline, row.Tag.Source, row.Tag.PriceDate)
+				}
+			}
+			if tagged == 0 {
+				t.Errorf("no setup has a tag for %s", task.Label())
+			}
+		}
 		cli := desktop.terminal(t, ctx)
 		listed := cli.planRun(t, ctx, "models", "--task="+string(sidecar.PickerFiles))
 		tagged := 0
@@ -748,8 +764,30 @@ func TestE2eUserPick5(t *testing.T) {
 			userPickCard{userPickQwen, "9.4×" + userPickProjected, userPickBestWhy},
 			userPickCard{userPickLuna, "6.1×" + userPickProjected, "On your plans · On your ChatGPT plan"})
 
-		// Step 4: Show all was for that one look.
+		// Step 4: Show all was for that one look. The terminal keeps it as a switch, which the next open finds off.
 		reachable("the phone's next Files and data", files, userTeeProvider, sidecar.PlanIdChatGpt)
+		laptop.workspace(t)
+		window := laptop.window(t, ctx, laptop.terminal(t, ctx), "laptop-look")
+		window.open(ctx, t, "Model")
+		for _, on := range []bool{false, true} {
+			screen := laptop.awaitShowAll(t, ctx, window, sidecar.PickerChat, on)
+			for _, reason := range []string{noGrok, "Needs 48 GiB of memory; this laptop has 16"} {
+				if screen.holds(reason) != on {
+					t.Errorf("the terminal's list with Show all %t: %q shown is %t\n%s", on, reason, !on, screen)
+				}
+			}
+			laptop.turnShowAll(t, ctx, window)
+		}
+		laptop.awaitShowAll(t, ctx, window, sidecar.PickerChat, false)
+		window.press(t, userPar12Escape)
+		window.await(ctx, t, "the prompt again", func(screen *userPar12Screen) bool { return screen.prompt() == "> " })
+		window.open(ctx, t, "Model")
+		if screen := laptop.awaitShowAll(t, ctx, window, sidecar.PickerChat, false); screen.holds(noGrok) {
+			t.Errorf("the terminal's next open lists what Cleo can't run:\n%s", screen)
+		}
+		window.press(t, userPar12Escape)
+		window.await(ctx, t, "the prompt again", func(screen *userPar12Screen) bool { return screen.prompt() == "> " })
+		window.leave(ctx, t)
 
 		// Cleo picks Luna and uses it. Then OpenAI ends the login: at the next open its rows are gone but the one she
 		// picked, which says why, and a run of that type asks instead of moving elsewhere.
