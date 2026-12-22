@@ -197,7 +197,8 @@ func (self par16Style) plans(script *par16Script, arm par16Arm) {
 		mentor.says(computetest.ScriptedMatch{}, par16Dropped)
 		mentor.says(computetest.ScriptedMatch{}, "PASS")
 	case arm.review:
-		// the second step completes the first pass, whose own review comes first, and the run ends before the step's returns
+		// the second step completes the first pass, whose own review comes first, and the run's end cuts the step's
+		mentor.says(computetest.ScriptedMatch{}, "PASS")
 		mentor.says(computetest.ScriptedMatch{}, "PASS")
 	}
 	mentor.says(computetest.ScriptedMatch{}, "PASS")
