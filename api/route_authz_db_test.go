@@ -385,6 +385,7 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		// the network's Stripe customer: an ephemeral key, and its subscriptions
 		"POST /stripe/payment-intent":             {path: "/stripe/payment-intent", body: map[string]any{}},
 		"POST /subscription/stripe/payment-sheet": {path: "/subscription/stripe/payment-sheet", body: map[string]any{"plan": "monthly"}},
+		"POST /subscription/stripe/trial-answer":  {path: "/subscription/stripe/trial-answer", body: map[string]any{"subscription_id": "sub_synthetic", "subscribe": false}},
 		// network only: a new OpenVPN profile would show its keys, a revoke
 		// would end the victim's tunnel
 		"POST /network/proxy/openvpn-profile":        {path: "/network/proxy/openvpn-profile", body: map[string]any{"client_id": victimClientId}},

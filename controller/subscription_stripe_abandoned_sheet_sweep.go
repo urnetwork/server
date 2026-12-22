@@ -102,6 +102,8 @@ type stripeAbandonedSheetSettings struct {
 	// the failed reads, finalizations and cancels one run takes before it
 	// stops
 	MaxErrors int
+	// the most calls one run makes to close the questions of refused trials
+	QuestionMaxCalls int
 	// how long the task may run
 	MaxTime time.Duration
 }
@@ -109,10 +111,11 @@ type stripeAbandonedSheetSettings struct {
 // A new instance on every call.
 func defaultStripeAbandonedSheetSettings() *stripeAbandonedSheetSettings {
 	return &stripeAbandonedSheetSettings{
-		Interval:  time.Hour,
-		MaxCalls:  200,
-		MaxErrors: 5,
-		MaxTime:   15 * time.Minute,
+		Interval:         time.Hour,
+		MaxCalls:         200,
+		MaxErrors:        5,
+		QuestionMaxCalls: 200,
+		MaxTime:          15 * time.Minute,
 	}
 }
 
@@ -179,6 +182,9 @@ type SweepStripeAbandonedSheetsResult struct {
 	// its trial was credited before, so it runs out as it is
 	CreditedCount int `json:"credited_count"`
 	FailedCount   int `json:"failed_count"`
+	// refused trials whose question nobody answered within a day: their card is
+	// detached
+	QuestionsClosedCount int `json:"questions_closed_count"`
 	// the run stopped at its call budget or its error budget; the next run
 	// carries on
 	Stopped string `json:"stopped,omitempty"`
@@ -214,7 +220,19 @@ func SweepStripeAbandonedSheets(
 	if !stripeReconcileHasCredentials() {
 		return &SweepStripeAbandonedSheetsResult{Skip: "no Stripe credentials in this env"}, nil
 	}
-	return stripeSweepAbandonedSheets(clientSession, server.NowUtc(), stripeAbandonedSheetSettingsFunc())
+	now := server.NowUtc()
+	settings := stripeAbandonedSheetSettingsFunc()
+	result, err := stripeSweepAbandonedSheets(clientSession, now, settings)
+	if result != nil {
+		// the cards of refused trials whose question nobody answered
+		// (subscription_stripe_trial_question.go), whatever became of the sheets
+		closedCount, closeErr := stripeSweepTrialQuestions(clientSession.Ctx, now, settings.QuestionMaxCalls)
+		result.QuestionsClosedCount = closedCount
+		if closeErr != nil {
+			glog.Warningf("[stripe]abandoned sheets: some questions of refused trials stay open until the next run: %s\n", closeErr)
+		}
+	}
+	return result, err
 }
 
 // The finalization the sweep runs for a completed sheet. Replaceable only by

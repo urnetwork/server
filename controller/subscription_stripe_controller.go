@@ -3070,12 +3070,17 @@ func stripePlanTrialDays(plan string) int {
 }
 
 // stripePurchaseTrialDays is the trial a network's purchase of the plan starts
-// with: the plan's, and none while Pro it already paid for runs. A trial would
+// with: the plan's, and none while Pro it already paid for runs or while the
+// question of a refused trial is open (subscription_stripe_trial_question.go): the
+// purchase is then the plan without its free days. Beside paid days a trial would
 // run beside the paid days and give nothing: the customer pays today, and the
 // plan starts where the paid days end (subscription_stripe_paid_ahead.go).
 func stripePurchaseTrialDays(ctx context.Context, networkId server.Id, plan string) int {
 	trialDays := stripePlanTrialDays(plan)
 	if 0 < trialDays && model.GetPaidProCoverEnd(ctx, networkId, server.NowUtc()) != nil {
+		return 0
+	}
+	if 0 < trialDays && stripeTrialQuestionOpen(ctx, networkId) {
 		return 0
 	}
 	return trialDays

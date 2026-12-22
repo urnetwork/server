@@ -285,6 +285,7 @@ func TestAnAdoptedDeviceCannotReachTheNetworksBilling(t *testing.T) {
 			"POST /stripe/customer-portal",
 			"POST /stripe/payment-intent",
 			"POST /subscription/stripe/payment-sheet",
+			"POST /subscription/stripe/trial-answer",
 			"POST /pay/gamma/intent",
 			"POST /pay/gift/gamma-intent",
 			"GET /pay/gift/gamma-orders",

@@ -477,6 +477,11 @@ const (
 	// (subscription_stripe_card_authorization.go). Only the purchase report
 	// (/subscription/verify-stripe-checkout) answers it.
 	PurchaseErrorCodeCardDeclined = "card_declined"
+	// the free trial did not start because the card had one before; nothing was
+	// charged, and the answer's trial_question asks whether to subscribe now
+	// (subscription_stripe_trial_question.go). Only the purchase report
+	// (/subscription/verify-stripe-checkout) answers it.
+	PurchaseErrorCodeTrialUsed = "trial_used"
 	// an App Store sandbox purchase (a TestFlight build, a sandbox tester) for
 	// a network that is not an internal tester: sandbox purchases are free, so
 	// they unlock nothing (apple_sandbox_testers.go). Only the App Store

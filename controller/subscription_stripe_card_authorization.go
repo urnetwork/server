@@ -281,13 +281,18 @@ func stripeTrialCardReleaseKey(paymentIntentId string, attempt int) string {
 // answered within its time.
 var errStripeTrialCardBusy = errors.New("the trial card's authorization was not answered in time")
 
-// stripeTrialCardRefusal authorizes the card a trial of flow starts on
-// (stripeAuthorizeTrialCard), counts and logs what the check found, and
-// answers why the trial is refused: "" when the card passed or is not a card,
-// else the card_check stamp of the refusal (stripeCardCheckDeclined,
-// stripeCardCheckUnverified). An error when the check decided nothing: the
-// caller credits nothing now and tries again.
+// stripeTrialCardRefusal judges the card a trial of flow starts on: whether it
+// had a free trial before (subscription_stripe_trial_rule.go), then its bank's
+// answer (stripeAuthorizeTrialCard). It counts and logs what it found, and answers
+// why the trial is refused: "" when the card passed or is not a card, else the
+// card_check stamp of the refusal (stripeCardCheckTrialUsed,
+// stripeCardCheckDeclined, stripeCardCheckUnverified). An error when the check
+// decided nothing: the caller credits nothing now and tries again.
 func stripeTrialCardRefusal(sub *stripe.Subscription, card *stripe.PaymentMethod, flow string) (string, error) {
+	rule := newStripeTrialRule(sub, card, flow)
+	if rule.usedBefore() {
+		return stripeCardCheckTrialUsed, nil
+	}
 	authorization := stripeAuthorizeTrialCard(sub, card, stripeTrialCardAuthorizationSettingsFunc())
 	stripeCardAuthorizationsTotal.WithLabelValues(flow, authorization.Result).Inc()
 	switch authorization.Result {
@@ -309,6 +314,10 @@ func stripeTrialCardRefusal(sub *stripe.Subscription, card *stripe.PaymentMethod
 			flow, sub.ID, sub.Metadata[stripeMetadataNetworkId], authorization.Reason,
 		)
 		return "", fmt.Errorf("subscription %s: %w (%s)", sub.ID, errStripeTrialCardBusy, authorization.Reason)
+	case stripeCardAuthorizationPassed:
+		if rule.claim() {
+			return stripeCardCheckTrialUsed, nil
+		}
 	}
 	return "", nil
 }

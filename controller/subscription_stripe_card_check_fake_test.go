@@ -98,6 +98,8 @@ type stripeCardCheckFake struct {
 	cancelForms []string
 	// the events delivered, by id, as GET /v1/events/{id} answers them
 	events map[string]map[string]any
+	// the charges and the paid plans (subscription_stripe_trial_rule_fake_test.go)
+	trialRule stripeTrialRuleFake
 }
 
 // An answer of the fake: its status and body.
@@ -563,6 +565,7 @@ func (self *stripeCardCheckFake) serveAuthorization(w http.ResponseWriter, r *ht
 		cardError("card_declined", decision)
 	}
 	self.paymentIntents[intentId] = intent
+	self.addAuthorizationCharge(r.PostForm, paymentMethodId, intent["status"] == "requires_capture")
 	if idempotencyKey != "" {
 		self.idempotentIntents[idempotencyKey] = answer
 	}
@@ -656,6 +659,9 @@ func (self *stripeCardCheckFake) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	answer := func(object any) {
 		json.NewEncoder(w).Encode(object)
+	}
+	if self.serveTrialRule(w, r) {
+		return
 	}
 
 	switch {

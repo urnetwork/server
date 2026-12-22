@@ -172,6 +172,7 @@ func TestEmbedClientTokenGetsNoStripeKeyOfItsNetworksCustomer(t *testing.T) {
 		requirePayRoutesRefuseTheEmbedClientToken(t, ctx, []string{
 			"POST /stripe/payment-intent",
 			"POST /subscription/stripe/payment-sheet",
+			"POST /subscription/stripe/trial-answer",
 		})
 	})
 }
@@ -187,6 +188,7 @@ func TestOrdinaryNetworkClientTokenStillStartsAStripePurchase(t *testing.T) {
 		requirePayRoutesServeAnOrdinaryClientToken(t, ctx, []string{
 			"POST /stripe/payment-intent",
 			"POST /subscription/stripe/payment-sheet",
+			"POST /subscription/stripe/trial-answer",
 		})
 	})
 }

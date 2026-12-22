@@ -351,6 +351,9 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/admin/reengagement/results", handlers.AdminReengagementResults),
 		router.NewRoute("POST", "/subscription/stripe/payment-sheet", handlers.StripePaymentSheet),
 		router.NewRoute("GET", "/subscription/stripe/prices", handlers.StripePrices),
+		// the answer to the question after a refused free trial: subscribe and
+		// pay now, or not
+		router.NewRoute("POST", "/subscription/stripe/trial-answer", handlers.StripeTrialAnswer),
 		// the monthly card plan changes to yearly: the exact amount, then the
 		// charge
 		router.NewRoute("POST", "/subscription/stripe/plan-change/preview", handlers.StripePlanChangePreview),

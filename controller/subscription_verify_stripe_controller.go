@@ -244,6 +244,12 @@ func (self *stripeVerifyInvoice) paidThrough() *time.Time {
 //	a trial whose card its bank declined, or that no
 //	  authorization could judge                               -> invalid, with error
 //	                                                             card_declined
+//	a trial whose card had one before                         -> invalid, with error
+//	                                                             trial_used and, while
+//	                                                             it is open, the
+//	                                                             question; credited or
+//	                                                             already_credited once
+//	                                                             the customer said yes
 //	a data pack whose charge gave the money back (refunded in
 //	  full, or a dispute lost)                                -> invalid
 //	a data pack whose charge a dispute holds                  -> pending
@@ -357,7 +363,7 @@ func verifyStripeCheckoutSession(
 			}
 		}
 		result, err := verifyStripeInvoice(invoiceId, clientSession)
-		return stripeVerifyNamingInvoice(result, invoiceId), err
+		return stripeVerifyWithTrialQuestion(stripeVerifyNamingInvoice(result, invoiceId), err, stripeIdFromRaw(checkoutSession.Subscription), clientSession)
 
 	case "payment":
 		// a data pack: only once its money is in (a delayed payment method
@@ -429,7 +435,7 @@ func verifyStripePaymentSheetSubscription(
 
 	invoiceId := subscription.purchaseInvoiceId()
 	result, err := verifyStripePaymentSheetInvoice(subscription, invoiceId, clientSession)
-	return stripeVerifyNamingInvoice(result, invoiceId), err
+	return stripeVerifyWithTrialQuestion(stripeVerifyNamingInvoice(result, invoiceId), err, subscriptionId, clientSession)
 }
 
 // The answer for a payment sheet's subscription of the caller's own network,

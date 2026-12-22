@@ -29,6 +29,7 @@ var accountChangeRoutes = map[string][]model.AccountChange{
 	"POST /stripe/payment-intent":                {model.AccountChangeStripePurchaseStarted},
 	"POST /stripe/customer-portal":               {model.AccountChangeBillingPortalOpened},
 	"POST /subscription/stripe/payment-sheet":    {model.AccountChangeStripePurchaseStarted},
+	"POST /subscription/stripe/trial-answer":     {model.AccountChangeStripePurchaseStarted},
 	"POST /pay/gift/gamma-intent":                {model.AccountChangeGammaPurchaseStarted},
 	"POST /pay/gamma/intent":                     {model.AccountChangeGammaPurchaseStarted},
 	"POST /account/wallet":                       {model.AccountChangeWalletAdded},

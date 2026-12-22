@@ -28,6 +28,7 @@ var intendedNetworkReportedRoutes = []string{
 	// subscription checkout, cancel and resume, the Stripe portal
 	"POST /stripe/create-checkout-session",
 	"POST /subscription/stripe/payment-sheet",
+	"POST /subscription/stripe/trial-answer",
 	"POST /stripe/payment-intent",
 	"POST /subscription/cancel",
 	"POST /subscription/stripe/plan-change",

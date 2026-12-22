@@ -945,6 +945,10 @@ func stripeHandleSubscriptionDeleted(object json.RawMessage, clientSession *sess
 	if sub.TrialEnd <= 0 || stripePaidAheadInvoice(sub.Metadata, sub.TrialEnd) != "" {
 		return &StripeWebhookResult{}, nil
 	}
+	if stripeTrialRefusalAsks(sub.Metadata[stripeMetadataCardCheck]) {
+		// refused with a question: the trial never started
+		return &StripeWebhookResult{}, nil
+	}
 	networkId, err := server.ParseId(sub.Metadata[stripeMetadataNetworkId])
 	if err != nil {
 		return &StripeWebhookResult{}, nil
@@ -1300,6 +1304,16 @@ func stripeFinalizeTierForCustomer(clientSession *session.ClientSession, custome
 			// checked before the sheet is attached and the trial credited
 			// (subscription_stripe_card_check.go)
 			refused := stripeCardCheckRefused(sub)
+			if reason := sub.Metadata[stripeMetadataCardCheck]; stripeTrialRefusalAsks(reason) {
+				// no new card starts it: only its cancel is left to do
+				result.Refused[sub.ID] = true
+				result.RefusalReasons[sub.ID] = reason
+				if err := stripeCancelRefusedTrial(sub); err != nil {
+					glog.Errorf("[stripe]card check: %s\n", err)
+					result.Err = err
+				}
+				continue
+			}
 			card, err := stripeSubscriptionCard(sub, false)
 			if err != nil {
 				glog.Errorf("[stripe]card check: %s\n", err)
