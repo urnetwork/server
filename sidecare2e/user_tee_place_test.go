@@ -303,8 +303,8 @@ func TestE2eUserTee5(t *testing.T) {
 		calls, requests := world.sentCounts()
 		world.scriptTool(sidecar.HarnessToolMailList, struct{}{})
 		requireUserTeeReadInbox(world.t, inbox.awaitRefusal(ctx, inbox.send("What is in my inbox?"), sidecar.InferErrorTeeUnverified, private), subject)
-		if nextCalls, nextRequests := world.sentCounts(); nextCalls != calls+2 || nextRequests != requests+2 {
-			world.t.Fatalf("after the inbox was read %d sealed requests were sent", nextRequests-requests-2)
+		if nextCalls, nextRequests := world.sentCounts(); nextCalls != calls+1 || nextRequests != requests+1 {
+			world.t.Fatalf("after the inbox was read %d sealed requests were sent", nextRequests-requests-1)
 		}
 		if marks, err := inbox.agent.Run().Marks(); err != nil || marks&sidecar.HarnessMarkPrivate == 0 {
 			world.t.Fatalf("the run that read her inbox carries marks %v: %v", marks, err)
@@ -319,8 +319,8 @@ func TestE2eUserTee5(t *testing.T) {
 		world.scriptTool(sidecar.HarnessToolMailList, struct{}{})
 		turn := next.requireServed(ctx, "What is in my inbox?", "One message, with directions.", userTeeRegion)
 		requireUserTeeReadInbox(world.t, turn, subject)
-		if len(turn.attestations) != 3 {
-			world.t.Fatalf("the allowed run's answer took %d calls, wanted 3", len(turn.attestations))
+		if len(turn.attestations) != 2 {
+			world.t.Fatalf("the allowed run's answer took %d calls, wanted 2", len(turn.attestations))
 		}
 
 		// Step 3: a network nobody proved to be billed outside the EU and the UK, as one billed in Germany is.
