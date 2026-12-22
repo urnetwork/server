@@ -290,6 +290,35 @@ func TestE2eOutsidePartiesTeam(t *testing.T) {
 		if groups, err := scim.Groups(ctx); err != nil || len(groups) != 2 {
 			t.Fatalf("the new bearer lists %d groups: %v", len(groups), err)
 		}
+		// the rest of what a provider sends: a group renamed and one deleted, and a person written whole, then switched
+		// off before anybody invited them, whom a delete finds gone
+		if err := scim.RenameGroup(ctx, audit.Id, "auditors"); err != nil {
+			t.Fatal(err)
+		}
+		if err := scim.DeleteGroup(ctx, staff.Id); err != nil {
+			t.Fatal(err)
+		}
+		if renamed, err := scim.FindGroup(ctx, "auditors"); err != nil || renamed == nil || renamed.Id != audit.Id || len(renamed.Members) != 1 {
+			t.Fatalf("the renamed group is %+v: %v", renamed, err)
+		}
+		if groups, err := scim.Groups(ctx); err != nil || len(groups) != 1 {
+			t.Fatalf("after one was deleted the directory lists %d groups: %v", len(groups), err)
+		}
+		if replaced, err := scim.ReplaceUser(ctx, created); err != nil || replaced.Id != created.Id || !replaced.IsActive {
+			t.Fatalf("the person written whole is %+v: %v", replaced, err)
+		}
+		if users, err := scim.Users(ctx); err != nil || len(users) != 2 {
+			t.Fatalf("the directory lists %d people: %v", len(users), err)
+		}
+		if withdrawn, err := scim.SetUserActive(ctx, created.Id, false); err != nil || withdrawn.IsActive {
+			t.Fatalf("the person switched off is %+v: %v", withdrawn, err)
+		}
+		if _, err := scim.User(ctx, created.Id); sidecartest.ScimStatusOf(err) != http.StatusNotFound {
+			t.Fatalf("a person nobody waits for any more: %v", err)
+		}
+		if err := scim.DeleteUser(ctx, created.Id); sidecartest.ScimStatusOf(err) != http.StatusNotFound {
+			t.Fatalf("a delete of them: %v", err)
+		}
 
 		// the receiver is down for an hour, then takes the page and loses its answer
 		webhookSettings := model.DefaultNetworkAuditWebhookSettings()
