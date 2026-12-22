@@ -535,6 +535,9 @@ func TestE2eUserBw9(t *testing.T) {
 		if taken := bw.bw9Taken(); len(taken) != 2 {
 			t.Errorf("the lists' server took %d messages, not 2", len(taken))
 		}
+		for _, taken := range bw.bw9Taken() {
+			bw.draws[sidecar.QuotaMeterSmtp] += int64(len(taken.Message))
+		}
 		bw.closing.Effects().Read("unsubscribe", func(context.Context) ([]string, error) {
 			keys := []string{}
 			for _, taken := range bw.bw9Taken() {
