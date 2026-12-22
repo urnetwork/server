@@ -9,10 +9,13 @@ import (
 	"context"
 	"encoding/json"
 	"math/rand/v2"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -43,6 +46,9 @@ func TestE2eUserFile7(t *testing.T) {
 		closing.Plant(capture, toolKind, toolToken)
 		closing.settings.Privacy.UnshownKindReasons[toolKind] = "the laptop's own agent reads it, and Dana redacts it before any view is asked for it"
 
+		// her list belongs to one network, so she redacts in the app she signed in to
+		signedIn := openUserScrubApp(ctx, t, reach.space.GetApi(), session.NewByJwt(reach.network.NetworkId, reach.network.OwnerUserId, "dana-redacts", false, false).Testing_Sign(),
+			desk.core, filepath.Dir(desk.cli.home), desk.cli.instance)
 		ops, app := reach.addRepo(ctx, t, "ops"), reach.addRepo(ctx, t, "app")
 		named, linked := "exports/backup-"+token+".txt", "logs/"+token+".log"
 		ops.save(ctx, t, "keys/ghp-backup.txt", "Kept in the safe.\n")
@@ -125,7 +131,7 @@ func TestE2eUserFile7(t *testing.T) {
 		if _, err := ops.repo.Write(ctx, &sidecar.EvsWriteArgs{Path: named, Remove: true}); err != nil {
 			t.Fatal(err)
 		}
-		if preview := previewUserFileRedaction(t, reach, token); !slices.Equal(preview.FileRepositories, []string{app.remote}) {
+		if preview := previewUserFileRedaction(t, reach, signedIn, token); !slices.Equal(preview.FileRepositories, []string{app.remote}) {
 			t.Errorf("after Dana renamed the export her app still names %v", preview.FileRepositories)
 		}
 
@@ -141,11 +147,11 @@ func TestE2eUserFile7(t *testing.T) {
 			t.Fatal(err)
 		}
 		awaitPassiveVaultT3(t, ctx, "the owl settings by what Dana said", func(context.Context) (bool, error) { return len(history("read owl settings")) == 1, nil })
-		preview := previewUserFileRedaction(t, reach, toolToken)
+		preview := previewUserFileRedaction(t, reach, signedIn, toolToken)
 		if preview.PlaceCount == 0 || !preview.PlacesCounted || len(preview.FileRepositories) != 0 {
 			t.Errorf("the app counts the tool's token in %d places, files %v", preview.PlaceCount, preview.FileRepositories)
 		}
-		if _, err := desk.app.Redactions().Redact([]byte(toolToken)); err != nil {
+		if _, err := signedIn.Redactions().Redact([]byte(toolToken)); err != nil {
 			t.Fatalf("redact the tool's token in the app: %v", err)
 		}
 		if found := findUserFiles(t, desk.app, map[string]any{"query": toolToken}); len(found.Files) != 0 {
@@ -154,16 +160,16 @@ func TestE2eUserFile7(t *testing.T) {
 		if left := history("read owl settings"); len(left) != 1 || left[0].Path != app.url("config/owl.txt") {
 			t.Errorf("redacting the tool's token changed what the turn leads to: %v", left)
 		}
-		if after := previewUserFileRedaction(t, reach, toolToken); after.Listed != sidecar.RedactionStateRedact {
+		if after := previewUserFileRedaction(t, reach, signedIn, toolToken); after.Listed != sidecar.RedactionStateRedact {
 			t.Errorf("the tool's token stands on Dana's list as %q", after.Listed)
 		}
 	})
 }
 
 // What the laptop's app says before it redacts value.
-func previewUserFileRedaction(t testing.TB, reach *userFileReach, value string) *sidecar.RedactionPreview {
+func previewUserFileRedaction(t testing.TB, reach *userFileReach, app *sdk.Sidecar, value string) *sidecar.RedactionPreview {
 	t.Helper()
-	shown, err := reach.desk.app.Redactions().Preview([]byte(value))
+	shown, err := app.Redactions().Preview([]byte(value))
 	if err != nil {
 		t.Fatalf("preview a redaction in the app: %v", err)
 	}

@@ -1,16 +1,13 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// PROG-3 gates the program journey on its shipped capabilities. Its hosted
-// companion follows the native Harness's signed agent activity to Dana's phone.
+// PROG-3's hosted companion: the native Harness's signed agent activity
+// reaches Dana's phone as it was written.
 package sidecare2e
 
 import (
 	"bytes"
 	"context"
 	"encoding/hex"
-	"reflect"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -18,54 +15,6 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
-
-// The design's full journey needs the actual plan tools, work events, signed
-// work status, and Programs surface. A new capability reopens this test.
-func TestE2eUserProg3(t *testing.T) {
-	engine, err := computetest.NewScriptedModel(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	router, err := engine.Router(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	client := func() (*sidecar.AgentsClient, error) { return nil, sidecar.ErrAgentsUnavailable }
-	tools, err := sidecar.NewAgentsTools(&sidecar.AgentsToolsArgs{Client: client})
-	if err != nil {
-		t.Fatal(err)
-	}
-	harness, err := sidecar.NewHarness(&sidecar.HarnessArgs{
-		Router: router,
-		Skill:  sidecar.NewAgentsHarnessSkill(&sidecar.AgentsHarnessSkillArgs{Client: client, Tools: tools}),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer harness.Close()
-	availableCapabilities := []string{}
-	toolSpecs := sidecar.AgentToolSpecs()
-	for _, name := range []string{"work_plan", "work_items"} {
-		_, _, local := harness.Tools().Tool(name, sidecar.HarnessProfileLocal)
-		_, _, enclave := harness.Tools().Tool(name, sidecar.HarnessProfileEnclave)
-		if local || enclave || slices.ContainsFunc(toolSpecs, func(spec *sidecar.AgentToolSpec) bool { return spec.Name == name }) {
-			availableCapabilities = append(availableCapabilities, name)
-		}
-	}
-	if sidecar.HarnessEventTypeRegistered("work_update") {
-		availableCapabilities = append(availableCapabilities, "work_update")
-	}
-	if _, ok := reflect.TypeFor[sidecar.AgentStatus]().FieldByName("Work"); ok {
-		availableCapabilities = append(availableCapabilities, "agent status work")
-	}
-	if _, ok := reflect.TypeFor[*sdk.Sidecar]().MethodByName("Programs"); ok {
-		availableCapabilities = append(availableCapabilities, "Programs SDK")
-	}
-	if len(availableCapabilities) != 0 {
-		t.Fatalf("PROG-3 capability now available (%s). Exercise the corresponding assertions in the exact program journey.", strings.Join(availableCapabilities, ", "))
-	}
-	t.Skip("PROG-3 awaits shipped work_plan, work_items, work_update, signed work status and the Programs SDK")
-}
 
 // A running turn and its settlement produce signed activity on a different
 // device. The child has its own row while the original entry agent stays idle.

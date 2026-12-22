@@ -1018,3 +1018,9 @@ func awaitMailAppPage(t testing.TB, ctx context.Context, client *sidecar.MailCli
 		}
 	}
 }
+
+// MAIL-8: a Team that runs its own mail front. The journey is runUserMail8, which needs the devices' own apps and the
+// stock `ur` a Linux build with tags=sidecar_testhooks,sidecar_native_s5 has.
+func TestE2eUserMail8(t *testing.T) {
+	runUserMail8(t)
+}

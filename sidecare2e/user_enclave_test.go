@@ -69,6 +69,7 @@ func TestE2eUserEnc5(t *testing.T) {
 			t.Fatalf("the laptop lost the machine as the phone was removed: %+v", resource)
 		}
 
+		sam.requireOthersListed(ctx, t, laptop, phoneGoogle, laptopGoogle, laptopAws)
 		sam.requireCloudStops(ctx, t, laptop, phoneGoogle, laptopAws)
 		sam.requireQuotaRefusesSecond(ctx, t, laptop, phoneGoogle)
 
@@ -468,6 +469,29 @@ func (self *userEnc5Sam) awaitProviders(ctx context.Context, t testing.TB, machi
 	userEnc5Await(ctx, t, fmt.Sprintf("Google trusts %d of Sam's devices for the machine", count), func() bool {
 		return len(self.gcp.Providers(pool)) == count
 	})
+}
+
+// Google's answer about one machine is lost. The laptop's list shows that one as failed under its own id, and the others as
+// they run.
+func (self *userEnc5Sam) requireOthersListed(ctx context.Context, t testing.TB, laptop *userEnc5Device, unread *userEnc5Machine, others ...*userEnc5Machine) {
+	t.Helper()
+	instance := "/" + userEnc5Instance(unread.id)
+	self.gcp.LoseAnswers(func(call sidecartest.FakeGcpCall) bool {
+		return call.Service == "compute" && call.Method == http.MethodGet && strings.Contains(call.Path, instance)
+	})
+	listed := laptop.inventory(ctx, t)
+	self.gcp.LoseAnswers(nil)
+	if shown := listed[unread.stack.String()]; shown == nil || shown.State != "failed" || shown.Message == "" {
+		t.Errorf("a machine whose read failed shows as %+v", shown)
+	}
+	for _, machine := range others {
+		if shown := listed[machine.stack.String()]; shown == nil || shown.State != "running" {
+			t.Errorf("beside a machine whose read failed, the one on %s shows as %+v", machine.cloud, shown)
+		}
+	}
+	if len(listed) != 1+len(others) {
+		t.Errorf("the laptop lists %d machines, want %d", len(listed), 1+len(others))
+	}
 }
 
 // Each cloud stops its machine for a payment problem. The app shows the cloud's own words, a start is refused as the

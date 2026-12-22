@@ -357,41 +357,66 @@ func listenUserStart2(ctx context.Context, laptop *userVariantNative, target str
 	return laptop.run(ctx, "socket", "listen", userStart2SocketName, target)
 }
 
+// How long one stream to the laptop, and its words, may take.
+const userStart2StreamTimeout = 5 * time.Second
+
 // One stream from the phone's app to the laptop's socket, and its words back.
 func dialUserStart2(ctx context.Context, t testing.TB, app *sdk.Sidecar, words string) error {
 	t.Helper()
-	const patience = 5 * time.Second
 	var sockets *sdk.SidecarSockets
 	userRecoveryWait(ctx, t, "the phone's sockets", func() (bool, error) {
 		sockets = app.GetSockets()
 		return sockets != nil, nil
 	})
-	stream, err := sockets.Dial(userStart2SocketName, patience.Milliseconds())
+	return exchangeUserStart2(sockets, words)
+}
+
+// One stream to the laptop's socket through sockets, and its words back.
+func exchangeUserStart2(sockets *sdk.SidecarSockets, words string) error {
+	stream, err := openUserStart2Stream(sockets, words)
 	if err != nil {
 		return err
 	}
-	defer stream.Close()
-	if err := stream.SetDeadlineMillis(time.Now().Add(patience).UnixMilli()); err != nil {
-		return err
+	return stream.Close()
+}
+
+// A stream to the laptop's socket that carried words there and back, and stays open.
+func openUserStart2Stream(sockets *sdk.SidecarSockets, words string) (*sdk.Socket, error) {
+	if sockets == nil {
+		return nil, errors.New("the app shows no sockets")
 	}
-	if _, err := stream.Write([]byte(words)); err != nil {
-		return err
+	stream, err := sockets.Dial(userStart2SocketName, userStart2StreamTimeout.Milliseconds())
+	if err != nil {
+		return nil, err
 	}
-	received := []byte{}
-	for len(received) < len(words) {
-		read, err := stream.Read(len(words) - len(received))
-		if err != nil {
+	echoed := func() error {
+		if err := stream.SetDeadlineMillis(time.Now().Add(userStart2StreamTimeout).UnixMilli()); err != nil {
 			return err
 		}
-		received = append(received, read.Data...)
-		if read.Eof {
-			break
+		if _, err := stream.Write([]byte(words)); err != nil {
+			return err
 		}
+		received := []byte{}
+		for len(received) < len(words) {
+			read, err := stream.Read(len(words) - len(received))
+			if err != nil {
+				return err
+			}
+			received = append(received, read.Data...)
+			if read.Eof {
+				break
+			}
+		}
+		if string(received) != words {
+			return errors.New("the laptop's program sent other words back")
+		}
+		return stream.SetDeadlineMillis(0)
 	}
-	if string(received) != words {
-		return errors.New("the laptop's program sent other words back")
+	if err := echoed(); err != nil {
+		stream.Close()
+		return nil, err
 	}
-	return nil
+	return stream, nil
 }
 
 // `ur keys add-presence` after Dana's yes. The container has no authenticator, which the laptop says plainly, and no key
