@@ -87,6 +87,8 @@ type userImportRoomWorld struct {
 	switches    []sidecar.ProgramImportSwitchesForTest
 	// Each card an import's Get, update or removal put on the phone, until takeCards.
 	asked []*sdk.SidecarApprovalItem
+	// Runs once a card is on the phone and before it is answered, nil for nothing.
+	whileAsked func() error
 	// Dana's two devices' verified policy.
 	policies []*computetest.FakePolicyDevice
 	// The world a second person was added to, whose rooms and host they share, and those added to this one.

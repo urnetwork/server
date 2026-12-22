@@ -9,6 +9,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -37,12 +38,15 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// Runs a featured skill's reviewed steps, none in the fixtures here, and never its repository's own script.
+// Runs a featured skill's reviewed steps (user_import_setup_world_test.go), and never its repository's own script.
 func (self *userImportRoomGuest) SetupFeatured(ctx context.Context, request *sidecar.ProgramImportSetup, tools []sidecar.ProgramFeaturedTool) ([]sidecar.ProgramSha256, error) {
-	if len(tools) != 0 || request.Script != "" {
+	if request.Script != "" {
 		return nil, errUserImportRoomUnbuilt
 	}
-	return nil, self.Setup(ctx, request)
+	if err := self.Setup(ctx, request); err != nil {
+		return nil, err
+	}
+	return self.installPackages(ctx, request, tools)
 }
 
 // Opens a room's one way out: a proxy on its loopback that dials through the room's own exits. During a setup it asks the
@@ -268,6 +272,10 @@ func (self *userImportRoomWorld) RestoreImport(ctx context.Context, target sidec
 		next.install, next.trust, next.pack = prior.install, prior.trust, prior.pack
 		next.archive, next.snapshot, next.seal = prior.archive, prior.snapshot, prior.seal
 	}()
+	// the owner compares what is there with what Dana's import was installed with, and nothing of another starts
+	if found := sidecar.ProgramSha256(sha256.Sum256(next.archive)); found != snapshot {
+		return found, nil
+	}
 	reader := tar.NewReader(bytes.NewReader(next.archive))
 	for {
 		header, err := reader.Next()
@@ -288,6 +296,9 @@ func (self *userImportRoomWorld) RestoreImport(ctx context.Context, target sidec
 		if err := writeUserImportRoomFile(next.path(name), data, 0o600); err != nil {
 			return sidecar.ProgramSha256{}, err
 		}
+	}
+	if err := next.linkSkills(); err != nil {
+		return sidecar.ProgramSha256{}, err
 	}
 	return snapshot, next.start(ctx)
 }
@@ -473,9 +484,15 @@ func (self *userImportRoomWorld) scan(ctx context.Context, t testing.TB, commit 
 
 // Every card an import's own acts put on the phone, in order, for how many approvals each took.
 func (self *userImportRoomWorld) keepCard(item *sdk.SidecarApprovalItem) error {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	self.asked = append(self.asked, item)
+	whileAsked := func() func() error {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.asked = append(self.asked, item)
+		return self.whileAsked
+	}()
+	if whileAsked != nil {
+		return whileAsked()
+	}
 	return nil
 }
 
