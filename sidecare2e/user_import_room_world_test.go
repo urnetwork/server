@@ -762,7 +762,9 @@ func (self *userImportRoomWorld) finishClose(ctx context.Context, t testing.TB, 
 	self.expectUnanswered(t, closing, rooms...)
 	closing.Effects().Read("enclave", func(context.Context) ([]string, error) { return made(self.everyRoom()), nil })
 	self.expectEnrollmentKeys(t)
-	closing.leaveOut("the case moves none of the transfer ledger, and reads its compute charges where it makes any", sidecartest.CaseCheckMoney)
+	if !closing.LeftOut(sidecartest.CaseCheckMoney) {
+		closing.leaveOut("the case moves none of the transfer ledger, and reads its compute charges where it makes any", sidecartest.CaseCheckMoney)
+	}
 	closing.leaveOut("each launch reads the enclave's admission in the log against the broker's row", sidecartest.CaseCheckRecord)
 	closing.finish(ctx, t)
 }
