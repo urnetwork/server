@@ -214,6 +214,8 @@ func runUserBot8Phone(t *testing.T, closing *caseClose, schedule *userBotSchedul
 
 		// 1. The model comes to the phone. The release's manifest says nothing of its harness, so it is a strong one.
 		pullUserBot8Model(ctx, t, sam)
+		refuseUserBot8WithoutVault(t, sam, network)
+		vaultId, phoneRecord, desktopRecord := openUserBot8CompactionVault(t, ctx, world, network, sam.phone.Core())
 		for _, member := range userBot8StrengthMembers {
 			if id, err := sam.view.NewAgent(fmt.Sprintf(`{"name":"sam-weak","model":%q,%q:"weak"}`, userLocalModel, member)); err == nil || id != "" {
 				t.Fatalf("the app let Sam set a strength as %s", member)
@@ -226,8 +228,6 @@ func runUserBot8Phone(t *testing.T, closing *caseClose, schedule *userBotSchedul
 		sorted := sortUserBot8Notes(ctx, t, sam, note)
 
 		// 2. The context outgrows its threshold, and the task runs on to the cap of 100 turns.
-		refuseUserBot8Ledger(ctx, t, sam, network)
-		vaultId, phoneRecord, desktopRecord := openUserBot8CompactionVault(t, ctx, world, network, sam.phone.Core())
 		long, _ := sam.agent(ctx, t, bot8CapAgent, 0, userBot8Notes())
 		worked := workUserBot8Notes(ctx, t, sam, long, summary)
 		witness, err := network.Owner().Sidecar().AgentsClient()
@@ -354,24 +354,16 @@ func userBot8Ledger() string {
 	return bot8LongPrefix + strings.Repeat(userBot8LedgerLine, 4*userBot8Window*3/4/len(userBot8LedgerLine)+1)
 }
 
-// Before Sam has a vault the ledger cannot be journaled, so none of it reaches the model.
-func refuseUserBot8Ledger(ctx context.Context, t testing.TB, sam *userBot8Sam, network *WorldNetwork) {
+// A run starts only under a claim in the person's vault (QD-1759, QD-2094), so before Sam has one no agent opens.
+func refuseUserBot8WithoutVault(t testing.TB, sam *userBot8Sam, network *WorldNetwork) {
 	t.Helper()
-	agent, _ := sam.agent(ctx, t, "sam-ledger", 0, nil)
-	engine := newUserBot8Engine(sam.mirror, func(int32, *sidecar.InferRequest) (*sidecar.InferToolCall, string, error) {
-		return nil, "", errors.New("the model was asked before its context was journaled")
-	})
-	sam.phone.SetLocalInferenceHost(engine)
 	before := sidecar.NewRecordAuthView(sam.phone.Core().ConfigFollower().Client().State())
 	if _, found := before.Vault(network.Owner().MemberId); before.Pin() == nil || found {
 		t.Fatal("Sam had a vault before he made one")
 	}
-	blocked := observeUserBot8Prompt(t, ctx, sam.view, agent, userBot8Ledger(), userBot8PromptExpectation{
-		starts: 1, stop: sidecar.HarnessStopError,
-		errorMessage: fmt.Sprintf("the context did not journal, so nothing is sent: %v: /message/content", sidecar.ErrSessionJournalSpooled),
-	})
-	if engine.calls.Load() != 0 || engine.compactions.Load() != 0 || blocked.answer != "" || len(blocked.toolNames) != 0 {
-		t.Fatal("the phone used the ledger before its context could be journaled")
+	id, err := sam.view.NewAgent(fmt.Sprintf(`{"name":"sam-early","model":%q,"instructions":%q}`, userLocalModel, bot8Instructions))
+	if err == nil || id != "" || !strings.Contains(err.Error(), sidecar.ErrSessionClaimUnavailable.Error()) {
+		t.Fatalf("an agent opened as %q before Sam had a vault: %v", id, err)
 	}
 }
 
