@@ -1,0 +1,131 @@
+#!/usr/bin/python3 -IB
+"""Stands in for `go` in the worker, which has no Go toolchain.
+
+It answers only what the runner, test-env.sh and the suite ask for, from the binaries the driver built out of the same
+checkouts and listed in the manifest. A command it does not know exits 97, so nothing can pass on a guess.
+"""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sys
+
+
+MANIFEST = Path(os.environ.get("SIDECAR_E2E_PREBUILT") or "/binaries/manifest.json")
+SOURCES = Path("/work/src")
+# The names the suite's fixtures read the released `ur` under.
+UR_VARIABLES = ("UR_DAY1_CLI", "UR_GATEWAY_FIXTURE_CLI", "UR_REC5_CLI", "UR_S5_NATIVE_BINARY", "UR_SITE1_CLI", "UR_START3_CLI",
+                "UR_START5_CLI", "UR_WEB5_CLI")
+MODULES = "github.com/urnetwork/"
+# go test asks a test that outlives its own timeout for its stacks a minute later, then kills it.
+KILL_MARGIN_SECONDS = 60
+
+
+def refuse(words):
+    print(f"go stand-in: {words}: go {' '.join(args)}", file=sys.stderr)
+    sys.exit(97)
+
+
+def value(name):
+    """The value of a flag, as `-name value` or `-name=value`."""
+    for index, argument in enumerate(args):
+        if argument == name and index + 1 < len(args):
+            return args[index + 1]
+        if argument.startswith(name + "="):
+            return argument.partition("=")[2]
+    return ""
+
+
+def built(entry):
+    """The path of a prebuilt file, once its bytes are the ones the manifest names."""
+    path = MANIFEST.parent / entry["file"]
+    if not path.is_file():
+        refuse(f"this shard was not sent {path.name}")
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(block)
+    if digest.hexdigest() != entry["sha256"]:
+        refuse(f"{path} is not the file the driver built")
+    return str(path)
+
+
+def tag_set(tags):
+    return sorted(tag for tag in tags.split(",") if tag)
+
+
+def run_tests(package):
+    known = {"-json", "-count", "-p", "-parallel", "-tags", "-timeout", "-run", "-mod"}
+    for argument in args[1:-1]:
+        if argument.startswith("-") and argument.partition("=")[0] not in known:
+            refuse(f"no flag {argument}")
+    selector = value("-run")
+    if "-json" not in args or not selector:
+        refuse("expected -json and -run")
+    names = re.findall(r"Test[A-Za-z0-9_]+", selector)
+    entries = [entry for entry in manifest["tests"]
+               if package in (entry["package"], entry["import_path"]) and tag_set(entry["tags"]) == tag_set(value("-tags"))]
+    # A binary built for named tests answers for those alone, and the general one for every other.
+    entries = ([entry for entry in entries if entry["only"] and set(names) <= set(entry["only"])] or
+               [entry for entry in entries if not entry["only"]])
+    if len(entries) != 1:
+        refuse("no prebuilt test binary for this package and these tags")
+    entry = entries[0]
+    binary = built(entry)
+    environment = dict(os.environ)
+    if entry["ur"]:
+        ur = built(entry["ur"])
+        environment.update({name: ur for name in UR_VARIABLES}, SIDECAR_E2E_PREBUILT_UR=json.dumps(entry["ur"]))
+    for name in names:
+        environment.update({variable: built(file) for variable, file in manifest["inputs"].get(name, {}).items()})
+    limit = re.fullmatch(r"([0-9]+)([smh])", value("-timeout") or "10m")
+    if not limit:
+        refuse("no such -timeout")
+    seconds = int(limit[1]) * {"s": 1, "m": 60, "h": 3600}[limit[2]]
+    os.chdir(SOURCES / entry["directory"])
+    environment["PWD"] = os.getcwd()
+    command = [str(MANIFEST.parent / "test2json"), "-t", "-p", entry["import_path"],
+               "timeout", "--foreground", "--signal=QUIT", "--kill-after=15s", f"{seconds + KILL_MARGIN_SECONDS}s",
+               binary, "-test.v=test2json", "-test.paniconexit0", f"-test.timeout={seconds}s",
+               f"-test.count={value('-count') or 1}", f"-test.run={selector}"]
+    if value("-parallel"):
+        command.append(f"-test.parallel={value('-parallel')}")
+    os.execve(command[0], command, environment)
+
+
+def main():
+    if args == ["version"]:
+        print(f"go version {manifest['go_version']} {manifest['platform']}")
+    elif args == ["env", "GOROOT"]:
+        print(MANIFEST.parent / "goroot")
+    elif args == ["mod", "edit", "-json"] and Path.cwd() == SOURCES / "server":
+        print((MANIFEST.parent / "go.mod.json").read_text())
+    elif args[:1] == ["list"] and "-m" in args and value("-f") == "{{.Dir}}" and args[-1].startswith(MODULES):
+        path = SOURCES / args[-1].removeprefix(MODULES)
+        if not (path / "go.mod").is_file():
+            refuse("the module's source is not in the worker")
+        print(path)
+    elif args[:1] == ["build"] and value("-o") and os.environ.get("GOOS") == "js":
+        page = manifest.get("page")
+        if not page or Path(args[-1]).read_bytes() != (MANIFEST.parent / page["source"]).read_bytes():
+            refuse("the page guest's source is not the one the driver built")
+        shutil.copy(built(page), value("-o"))
+    elif args[:1] == ["build"] and value("-o") and args[-1] == "." and Path.cwd() == SOURCES / "sidecar/cli":
+        ur = json.loads(os.environ.get("SIDECAR_E2E_PREBUILT_UR") or "null")
+        if not ur:
+            refuse("this test has no prebuilt ur")
+        shutil.copy(built(ur), value("-o"))
+        os.chmod(value("-o"), 0o755)
+    elif args[:1] == ["test"] and len(args) > 1:
+        run_tests(args[-1])
+    else:
+        refuse("not supported")
+
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    manifest = json.loads(MANIFEST.read_text())
+    main()

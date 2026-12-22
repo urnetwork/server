@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -52,10 +51,7 @@ func TestE2eUserHome7(t *testing.T) {
 // Shares the local sources, synthetic purchase, and hosted handoff.
 func runUserHomeUpgrade(t *testing.T, interrupted bool) {
 	t.Helper()
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("the private upgrade fixture requires a namespace with only loopback up")
-	}
+	requireLoopbackOnly(t, "the private upgrade fixture")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		defer worldInstallTeamData(1024 * 1024 * 1024)()
 		settings := DefaultWorldSettings()
