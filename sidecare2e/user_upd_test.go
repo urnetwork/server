@@ -35,9 +35,12 @@ func TestE2eUserUpd1(t *testing.T) {
 	runUpd(t, run, closing, kit, old, DefaultUserVariantSettings(userVariantHosted), func(ctx context.Context, tb testing.TB, world *userDocWorld) {
 		world.privacy.Capture.AddSecret("dana's password", []byte(updPassword))
 		on := updComputer(ctx, tb, world, &computer.Args{Others: []string{"sam"}, Sudo: computer.SudoPassword, Password: updPassword, ClockMoves: true}, "claude")
+		// she has Claude Code stop where a hook of its session goes unrecorded, as a Team's record_required does, and her
+		// yes makes the vault its sessions are recorded in
+		installs := on.Do(ctx, tb, 0, "ur", "install", "--yes", "--record-required", "claude")
+		updSays(tb, "ur install", installs, "recorded in your network's vault, which your yes makes if you have none")
+		updSaysNot(tb, "ur install", installs, "your vault is not made yet")
 		record := world.Record(ctx, tb, on)
-		// she has Claude Code stop where a hook of its session goes unrecorded, as a Team's record_required does
-		on.Do(ctx, tb, 0, "ur", "install", "--yes", "--record-required", "claude")
 
 		// 1. the daily check, at the minute the daemon drew: her clock moves to just before it
 		kit.promote(t, next)
