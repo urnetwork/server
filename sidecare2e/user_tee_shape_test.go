@@ -49,11 +49,14 @@ type userTeeSpeaker struct {
 	answers   []*userTeeSpoken
 	// How many tokens left the model in all.
 	spoken int
+	// How often the model was asked, whether it had an answer or not.
+	asked int
 }
 
 // See sidecar.InferLocalEngine.
 func (self *userTeeSpeaker) Generate(ctx context.Context, _ *sidecar.InferCall, emit sidecar.InferEmit) error {
 	self.speakLock.Lock()
+	self.asked += 1
 	if len(self.answers) == 0 {
 		self.speakLock.Unlock()
 		return fmt.Errorf("the enclave's model was asked once more than it was given answers")
@@ -433,6 +436,37 @@ func userTeeHarnessLog(world *userImportRoomWorld, room *userImportRoom) string 
 	return strings.Join(lines[max(0, len(lines)-20):], "\n")
 }
 
+// Every event of the enclave's own Harness, also those its link never carries, kept for a failure.
+type userTeeInside struct {
+	stateLock sync.Mutex
+	events    []*sidecar.HarnessEvent
+}
+
+func (self *userTeeInside) take(event *sidecar.HarnessEvent) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.events = append(self.events, event)
+}
+
+func (self *userTeeInside) all() []*sidecar.HarnessEvent {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.events)
+}
+
+// The last 40 of events, a line each.
+func userTeeEventLines(events []*sidecar.HarnessEvent) string {
+	lines := []string{}
+	for _, event := range events[max(0, len(events)-40):] {
+		data, err := json.Marshal(event)
+		if err != nil {
+			data = []byte(err.Error())
+		}
+		lines = append(lines, fmt.Sprintf("%d %s %s", event.Seq, event.Type, data[:min(len(data), 400)]))
+	}
+	return strings.Join(lines, "\n")
+}
+
 // See INTEGRATION.md, TEE-13.
 func TestE2eUserTee13(t *testing.T) {
 	qualification := readUserToolQualification(t, "TEE-13")
@@ -481,6 +515,25 @@ func TestE2eUserTee13(t *testing.T) {
 		if err != nil {
 			t.Fatalf("start an agent in %s from her phone: %v, relayed %s\nthe enclave logged:\n%s", phone.harness, err, relay.told(), userTeeHarnessLog(world, room))
 		}
+		harness, err := core.Harness()
+		if err != nil {
+			t.Fatal(err)
+		}
+		inside := &userTeeInside{}
+		defer harness.Subscribe(inside.take)()
+		defer func() {
+			if !t.Failed() {
+				return
+			}
+			speaker.speakLock.Lock()
+			asked, spoken := speaker.asked, speaker.spoken
+			speaker.speakLock.Unlock()
+			phone.stateLock.Lock()
+			shown := slices.Clone(phone.events)
+			phone.stateLock.Unlock()
+			t.Logf("the model was asked %d times and said %d tokens, relayed %s\nthe enclave's events:\n%s\nher phone's events:\n%s\nthe enclave logged:\n%s",
+				asked, spoken, relay.told(), userTeeEventLines(inside.all()), userTeeEventLines(shown), userTeeHarnessLog(world, room))
+		}()
 		phone.watch(ctx, t, agentId)
 		flow := relay.link(ctx, t)
 		flow.settled(ctx, t, "the link", 0)
@@ -583,10 +636,6 @@ func TestE2eUserTee13(t *testing.T) {
 		// once each, in the model and in the signed history her phone reads
 		if spoken := speaker.spokenCount(); spoken != len(story.tokens)+1 {
 			t.Errorf("the model said %d tokens, wanted each once: %d", spoken, len(story.tokens)+1)
-		}
-		harness, err := core.Harness()
-		if err != nil {
-			t.Fatal(err)
 		}
 		runId := userBot4Agent(t, harness, agentId).Run().Id()
 		qualification.interruptRead(ctx, t, world.World, world.phoneRecord.SessionReader(), world.vaultId, runId)
