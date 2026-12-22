@@ -232,7 +232,7 @@ func runUserBot3Variant(t *testing.T, run *userVariantRun) {
 		}
 		journey.checkpoint(ctx, t, userBot3ParserReply, opened.Thread)
 
-		userBot4Flush(ctx, t, userBot4Record(t, desk))
+		userBot4PublishHistory(ctx, t, desk, userBot4Record(t, desk))
 		checkUserBot3VariantReview(ctx, t, session, laptop, phone, vault.RepoId(), parser)
 
 		// the laptop is off as Dana tells them all, and hears it once when it is back

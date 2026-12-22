@@ -564,8 +564,11 @@ func checkUserReviewRetry(t testing.TB, first, retry *computetest.ScriptedCall, 
 		}
 		text.WriteString(message.Text() + "\n")
 	}
-	if task == "" || !strings.Contains(text.String(), task) || !strings.Contains(text.String(), "Attempt 2.") || strings.Contains(text.String(), release.text(0, 0)) {
-		t.Fatal("the retry lost its task or read the first draft")
+	if task == "" || !strings.Contains(text.String(), task) || !strings.Contains(text.String(), "Attempt 2.") {
+		t.Fatalf("the retry lost its task %q:\n%s", task, text.String())
+	}
+	if strings.Contains(text.String(), release.text(0, 0)) {
+		t.Fatalf("the retry read the first draft:\n%s", text.String())
 	}
 	section := func(source string) string {
 		t.Helper()
@@ -743,7 +746,12 @@ func (self *userReviewDesk) judge(ctx context.Context, t testing.TB, release *us
 					}
 				}
 				if 1 < len(release.attempts) {
-					checkUserReviewRetry(t, calls[0], calls[3], release)
+					// only a run's first request is sure to end with its task: the clock may add a line to a later one
+					first := calls[0]
+					if delivery.schedule == (sidecar.Id{}) {
+						first = self.model.Calls()[start-1]
+					}
+					checkUserReviewRetry(t, first, calls[3], release)
 				}
 				checkUserReviewRunMeter(t, delivery.meter, len(release.attempts))
 				if !release.passes() {

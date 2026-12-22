@@ -113,14 +113,16 @@ func (self *programWorld) start(ctx context.Context, t testing.TB, program sidec
 	return result
 }
 
-// The worker model's next turns, each priced alike.
+// The model's next turns, each priced alike, the worker's unless a turn names another model.
 func (self *programWorld) turns(t testing.TB, turns ...*computetest.ScriptedTurn) {
 	t.Helper()
 	for _, turn := range turns {
 		if turn.Match == nil {
 			turn.Match = &computetest.ScriptedMatch{}
 		}
-		turn.Match.Model = irevWorker
+		if turn.Match.Model == "" {
+			turn.Match.Model = irevWorker
+		}
 		turn.Usage = &sidecar.InferUsage{InputTokens: 60, OutputTokens: 12}
 	}
 	if err := self.model.Script(turns...); err != nil {

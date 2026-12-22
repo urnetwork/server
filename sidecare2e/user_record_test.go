@@ -476,6 +476,8 @@ type userRecordHarness struct {
 	telemetry      *httptest.Server
 	telemetryToken string
 	config         userRecordInstalledConfig
+	// How long this host may take to start ur, on top of the hook's own bound; a case that times no hook sets it.
+	startAllowance time.Duration
 }
 
 // Starts the released IPC hook, MCP catalog, change scanner and OTLP handler on the laptop.
@@ -680,7 +682,7 @@ func (self *userRecordHarness) hook(ctx context.Context, t testing.TB, sessionId
 	if event == "PreToolUse" {
 		bound = sidecar.DefaultSidecarSettings().Ingest.HookPathTimeout
 	}
-	hookCtx, cancel := context.WithTimeout(ctx, bound)
+	hookCtx, cancel := context.WithTimeout(ctx, bound+self.startAllowance)
 	defer cancel()
 	cmd := self.cli.command(hookCtx, words[0], words[1:]...)
 	cmd.Dir, cmd.Stdin = self.project, bytes.NewReader(data)

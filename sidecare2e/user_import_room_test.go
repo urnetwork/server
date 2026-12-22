@@ -221,6 +221,9 @@ func (self *userImportRoom) place(item sidecar.ProgramImportItem, items []sideca
 		return nil
 	case "server":
 		return self.placeServer(item)
+	case "bin":
+		// a pack's scripts run from its own folder, which holds them; a plugin's came with it
+		return nil
 	}
 	// a plugin that is on brings the rest of what it holds with it
 	if slices.ContainsFunc(items, func(other sidecar.ProgramImportItem) bool {

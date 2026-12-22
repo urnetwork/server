@@ -26,6 +26,15 @@ func TestUserVariantMailWorldGivesAnAddress(t *testing.T) {
 				t.Fatalf("the mail world runs no %s", block)
 			}
 		}
+		// the call that opened the world has returned, and every device of hers still runs
+		for _, native := range []*userVariantNative{world.Nas, world.Laptop} {
+			if native == nil {
+				continue
+			}
+			if _, err := readUserStartSelectionNetworks(ctx, native.s5NativeUr); err != nil {
+				t.Fatalf("the %s ended with the call that opened it: %v", native.Name, err)
+			}
+		}
 		if address := makeUserStart1Address(ctx, t, world.Phone.app, "dana"); address == "" {
 			t.Fatal("Dana has no address")
 		}

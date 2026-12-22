@@ -105,9 +105,9 @@ func (self *due6Phone) open(ctx context.Context, t testing.TB, run *due6Run) {
 	}()
 	awaitPassiveVaultT3(t, ctx, "the laptop's Harness on the phone", func(context.Context) (bool, error) {
 		raw, err := self.view.Harnesses(`{"live":true}`)
-		if errors.Is(err, sidecar.ErrMemberTeamScopeRefused) || errors.Is(err, sidecar.ErrHarnessRpcRefused) {
-			// a list read while either device's signed configuration moves is discarded, by the roster or by the link it
-			// opened, and the person refreshes it
+		if errors.Is(err, sidecar.ErrMemberTeamScopeRefused) {
+			// a list read while the phone cannot confirm its own configuration is discarded, and the person refreshes it;
+			// a refusal of the laptop's is not this error and fails the test
 			refused = append(refused, err)
 			return false, nil
 		}

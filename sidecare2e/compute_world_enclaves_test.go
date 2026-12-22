@@ -488,6 +488,8 @@ type enclaveRoom struct {
 	endedFirst bool
 	// The loopback address of the room's SSH server, empty while none serves.
 	sshAddress string
+	// How a device's last call to the guest that ended with no session ended, for a failure.
+	lastCall string
 }
 
 // See http.RoundTripper: the broker's adapter reaches the API through its own client's transport.
@@ -641,6 +643,23 @@ func (self *enclaveRoom) state() string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return self.status
+}
+
+func (self *enclaveRoom) noteCall(result string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.lastCall = result
+}
+
+// The last call to the guest that ended with no session, beside the guest's own counts, or nothing when none did.
+func (self *enclaveRoom) linkState() string {
+	self.stateLock.Lock()
+	last := self.lastCall
+	self.stateLock.Unlock()
+	if last == "" {
+		return ""
+	}
+	return fmt.Sprintf(", a device's last call to it: %s, its own link %+v", last, self.guest.Sidecar().Stats().Subprotocol)
 }
 
 // The provider's delete: whatever still runs in the room ends with it.
@@ -1134,7 +1153,7 @@ func (self *enclaveRooms) describe() string {
 		case <-room.done:
 			line += fmt.Sprintf(", its guest ended: %v", room.bootErr)
 		default:
-			line += ", its guest runs\n" + enclaveGuestStacks()
+			line += ", its guest runs" + room.linkState() + "\n" + enclaveGuestStacks()
 		}
 		lines = append(lines, line)
 	}
@@ -1335,7 +1354,10 @@ func (self *enclaveSponsor) RoomPeer(ctx context.Context, target sidecar.Enclave
 			return nil, sidecar.Id{}, err
 		}
 		// a room still joining refuses it, and the provisioner asks again
-		self.link.Call(ctx, clientId, protocol.MessageType_EVIDENCE, body, nil)
+		_, err = self.link.Call(ctx, clientId, protocol.MessageType_EVIDENCE, body, nil)
+		if _, ok := self.link.PeerIdentity(clientId); !ok {
+			room.noteCall(fmt.Sprintf("%v (%s to %s, the device's link %+v)", err, self.device.Sidecar().Identity().ClientId, clientId, self.link.Stats()))
+		}
 	}
 	return self.link, clientId, nil
 }
