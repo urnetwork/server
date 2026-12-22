@@ -555,12 +555,17 @@ func (self *userParMachine) open(ctx context.Context, t testing.TB, name, model 
 		agent.id, agent.HarnessAgent = id, userBotFileAgent(t, self.core, id)
 		agent.workspace = checkUserBotFileWorkspace(t, agent.parent, true)
 	} else {
-		// an enclave's agents are its own Harness's to open, in the profile no app's request names
+		// an enclave's agents are its own Harness's to start, in the profile no app's request names, and the app then opens
+		// the one that runs by its name
 		opened, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: name, Model: model, Profile: sidecar.HarnessProfileEnclave})
 		if err != nil {
-			t.Fatalf("open %s in the enclave: %v", name, err)
+			t.Fatalf("start %s in the enclave: %v", name, err)
 		}
-		agent.id, agent.HarnessAgent = opened.Id().String(), opened
+		id, err := self.view.NewAgent(fmt.Sprintf(`{"name":%q}`, name))
+		if err != nil || id != opened.Id().String() {
+			t.Fatalf("open %s in the enclave's app: %s, %v", name, id, err)
+		}
+		agent.id, agent.HarnessAgent = id, opened
 		agent.workspace = self.container.root
 	}
 	agent.feed = newUserParFeed(ctx, self.desk.settings, agent.id)

@@ -10,6 +10,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -1440,8 +1441,12 @@ func checkUserTier23Community(ctx context.Context, t testing.TB, world *userTier
 	world.hour(ctx)
 	// whatever the hour asked of his network's shard is on the ledger before it is read
 	world.bookNetworks(ctx, sidecar.Id(network.NetworkId))
-	if balance := world.appBalance(laptop.app); balance.StorageReserve != nil || balance.BalanceNanoUsd != credits || balance.AvailableNanoUsd != credits {
-		t.Fatalf("the Community network's app shows the balance %+v", balance)
+	// his account's own read: a laptop that filed nothing with the hosted service has no token of its own for it
+	status, body, err := world.T3().Api().Call(ctx, http.MethodGet, "/compute/balance", person.PersonalRoot, nil)
+	balance := &sidecar.ComputeBalance{}
+	if err != nil || status != http.StatusOK || json.Unmarshal(body, balance) != nil ||
+		balance.StorageReserve != nil || balance.BalanceNanoUsd != credits || balance.AvailableNanoUsd != credits {
+		t.Fatalf("Sam's account shows the balance %s (HTTP %d, %v)", body, status, err)
 	}
 	if reserve := world.reserve(ctx, network.NetworkId); reserve != nil {
 		t.Fatalf("the hosted store set %+v aside for files on Sam's island", reserve)

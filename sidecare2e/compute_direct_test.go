@@ -42,7 +42,10 @@ func directFixtureTurn() *computetest.FakeInferenceTurn {
 
 // Collects one user-visible response and its final verdict.
 type directFixtureResult struct {
-	text  string
+	// the whole answer of a call that ended
+	text string
+	// what the call showed, however it ended
+	shown string
 	usage *sidecar.InferUsage
 	err   error
 }
@@ -73,6 +76,7 @@ func readDirectAnswer(ctx context.Context, events <-chan *sidecar.InferEvent, er
 			switch event.Kind {
 			case sidecar.InferEventText:
 				text.WriteString(event.Text)
+				answer.shown = text.String()
 			case sidecar.InferEventUsage:
 				answer.usage = event.Usage
 			case sidecar.InferEventError:

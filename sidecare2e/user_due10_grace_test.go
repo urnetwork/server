@@ -6,7 +6,6 @@ package sidecare2e
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -274,11 +273,8 @@ func due10RunsUnattended(ctx context.Context, t testing.TB, desk *due6Desk) {
 
 	run := &due6Run{desk: desk, name: "party", model: due6ModelName("due-strong"), changed: make(chan struct{})}
 	started := make(chan string, 1)
-	listener := desk.view.AddListener(userModelHarnessListener(func(line string) {
-		event := &sidecar.HarnessEvent{}
-		if json.Unmarshal([]byte(line), event) != nil || event.Agent == "" {
-			return
-		}
+	// no app or terminal of Dana's opens the run, so the laptop's own Harness tells of it
+	defer desk.harness.Subscribe(func(event *sidecar.HarnessEvent) {
 		if event.Type == sidecar.HarnessEventAgentStart {
 			select {
 			case started <- event.Agent:
@@ -286,8 +282,7 @@ func due10RunsUnattended(ctx context.Context, t testing.TB, desk *due6Desk) {
 			}
 		}
 		run.observe(event)
-	}))
-	defer listener.Close()
+	})()
 	before := desk.folders(t)
 	run.prompt = func(string) error {
 		desk.clock.moveTo(target)
@@ -338,9 +333,14 @@ func (self *due6Desk) schedule(ctx context.Context, t testing.TB, program *sidec
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
-		t.Fatalf("save the program: %v", err)
-	}
+	awaitPassiveVaultT3(t, ctx, "the saved program", func(ctx context.Context) (bool, error) {
+		_, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true})
+		if errors.Is(err, sidecar.ErrProgramJournalUnavailable) {
+			// the run before it wrote its last entry while this version was signed, and nothing was saved: its writer saves it again
+			return false, nil
+		}
+		return err == nil, err
+	})
 	if err := self.record.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
