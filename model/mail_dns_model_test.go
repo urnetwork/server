@@ -158,8 +158,14 @@ func TestMailDnsSignedTemplate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A host names the key's record by key and verifies the rest of the query as sent.
+	signed, suffix, found := strings.Cut(u.RawQuery, "&sig=")
+	if !found || query.Get("key") != "_dck1" || !strings.HasSuffix(suffix, "&key=_dck1") || strings.Contains(signed, "key=") {
+		t.Fatalf("signed query %q", u.RawQuery)
+	}
 	query.Del("sig")
-	hash := sha256.Sum256([]byte(query.Encode()))
+	query.Del("key")
+	hash := sha256.Sum256([]byte(signed))
 	if err = rsa.VerifyPKCS1v15(&key.PublicKey, crypto.SHA256, hash[:], sig); err != nil || query.Get("net") != "label" || query.Get("domain") != "shop.example" ||
 		query.Get("acme") != "synthetic" || query.Get("tok") != "reports" || strings.Contains(strings.ToLower(apply), "spf=") {
 		t.Fatalf("signed template %v %v", query, err)
