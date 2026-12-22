@@ -5498,12 +5498,17 @@ func RemoveDisconnectedNetworkClients(ctx context.Context, minConnectionTime tim
 	// connect since `minTopLevelAuthTime` (auth_time refreshes on both) and no
 	// live connection. Marking makes the jwt refresh fail so the app logs the
 	// user out; the reap below hard deletes the row
-	// `NetworkClientReapAfterDeactivate` after deactivate_time.
+	// `NetworkClientReapAfterDeactivate` after deactivate_time. A paid guest's
+	// device is left, since nothing else opens its network (paid_guest_model.go).
+	// Its auth_time moves to now, so the band is not read with it on every run,
+	// and it is looked at again after the next idle time.
 	markTopLevelBatchCount := 10000
 	for {
+		candidateCount := 0
 		var batchCount int64
 		server.MaintenanceTx(ctx, func(tx server.PgTx) {
 			// an attempt that does not commit marked nothing
+			candidateCount = 0
 			batchCount = 0
 			clientIds := []server.Id{}
 			clientNetworkIds := map[server.Id]server.Id{}
@@ -5549,6 +5554,25 @@ func RemoveDisconnectedNetworkClients(ctx context.Context, minConnectionTime tim
 					clientNetworkIds[clientId] = networkId
 				}
 			})
+			candidateCount = len(clientIds)
+			paidGuests := paidGuestNetworkIdsInTx(ctx, tx, slices.Collect(maps.Values(clientNetworkIds)), server.NowUtc())
+			if 0 < len(paidGuests) {
+				keptClientIds := []server.Id{}
+				clientIds = slices.DeleteFunc(clientIds, func(clientId server.Id) bool {
+					if !paidGuests[clientNetworkIds[clientId]] {
+						return false
+					}
+					keptClientIds = append(keptClientIds, clientId)
+					delete(clientNetworkIds, clientId)
+					return true
+				})
+				server.RaisePgResult(tx.Exec(
+					ctx,
+					`UPDATE network_client SET auth_time = $2 WHERE client_id = ANY($1)`,
+					keptClientIds,
+					server.NowUtc(),
+				))
+			}
 			if len(clientIds) == 0 {
 				return
 			}
@@ -5598,7 +5622,7 @@ func RemoveDisconnectedNetworkClients(ctx context.Context, minConnectionTime tim
 		if 0 < batchCount {
 			glog.Infof("[ncm]marked %d abandoned top level clients inactive\n", batchCount)
 		}
-		if batchCount < int64(markTopLevelBatchCount) {
+		if candidateCount < markTopLevelBatchCount {
 			break
 		}
 	}
