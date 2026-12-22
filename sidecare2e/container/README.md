@@ -39,7 +39,7 @@ The container has no Go. The driver computes the plan with `run.py`'s own functi
 
 Two differences from `go test` remain. The binaries are built with `-vet=off` and stripped, so vet the tagged package on its own. The sources in the container are the checkouts' tracked and new files without Go code, so a test that reads a Go source file needs a row in the table below.
 
-`needs.tsv` lists what a test needs beyond its build tags. A `host-table` test and its `ur` are built with the host table in `testdata/<name>`, and that table's names are added to `/etc/hosts`. A `module-test` row builds a Sidecar package's own test binary, for a case that runs it through `go test`.
+`needs.tsv` lists what a test needs beyond its build tags. A `host-table` test and its `ur` are built with the host table in `testdata/<name>`, and that table's names are added to `/etc/hosts`. A `module-test` row builds a Sidecar package's own test binary, for a case that runs it through `go test`. A `site` row builds the web site in that folder beside the Server checkout with its own `vite build`, and the case opens it in the worker's browser. That needs Node and the site's installed packages on the host. Where they are missing the case reports that it did not run.
 
 ## The image
 

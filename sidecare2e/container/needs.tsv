@@ -1,6 +1,9 @@
 # What a user test needs in the worker beyond its build tags: exact Go test, need, value (tab-separated).
 # host-table: build the test and `ur` with sidecare2e/testdata/<value>/api_hosts_v1.json over Sidecar's, and add its hosts.
 # module-test: the case runs this Sidecar package's tests through `go test`. A fourth column holds their build tags.
+# site: the case opens this web site, a folder beside the server checkout, in the worker's browser.
 TestE2eUserStore5	host-table	store5
 TestE2eUserSite2	module-test	sidecartest/computetest
 TestE2eUserSite3	module-test	sidecartest/computetest	sidecar_testhooks
+TestE2eUserTier18	site	mmm/ur.io/react
+TestE2eUserTier20Page	site	mmm/ur.io/react
