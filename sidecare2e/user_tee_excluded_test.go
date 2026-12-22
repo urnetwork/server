@@ -298,8 +298,12 @@ func TestE2eUserTee12(t *testing.T) {
 		if row, err = check(false, "", now); err != nil || row.Status != computeservice.ComputeProviderStatusOut || len(row.History) != 3 {
 			world.t.Fatalf("the failed check left %+v, %v", row, err)
 		}
-		// her device still lists it, and the broker takes no new work for it
-		agent.requireRefused(ctx, "File one more.", sidecar.InferErrorCapacity, "")
+		// her device still lists it and seals her prompt, and the broker takes no new work for it
+		calls, requests := world.sentCounts()
+		agent.awaitRefusal(ctx, agent.send("File one more."), sidecar.InferErrorCapacity, "")
+		if nextCalls, nextRequests := world.sentCounts(); nextCalls != calls || requests+1 < nextRequests {
+			world.t.Fatalf("a seller out of the catalog got %d calls, and the broker %d sealed requests", nextCalls-calls, nextRequests-requests)
+		}
 		clock.Advance(time.Hour)
 		out := world.hourlyPrices(ctx)
 		if slices.ContainsFunc(out, func(name string) bool { return strings.HasPrefix(name, userTeeSlug+"-") }) || len(out) == 0 {
