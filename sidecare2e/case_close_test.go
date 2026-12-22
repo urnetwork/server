@@ -424,10 +424,22 @@ func (self *caseClose) listen(sidecarSettings *sidecart3.T3SidecarSettings) {
 		head := &bytes.Buffer{}
 		fmt.Fprintf(head, "%s %s\n", request.Method, request.URL.RequestURI())
 		request.Header.Write(head)
-		capture.Add(sidecartest.PrivacyClassHandler, "api request head", head.Bytes())
-		capture.Add(sidecartest.PrivacyClassHandler, "api request body", body)
-		capture.Add(sidecartest.PrivacyClassHandler, "api response body", answer)
+		name := caseServiceOf(sidecarSettings, request)
+		capture.Add(sidecartest.PrivacyClassHandler, name+" request head", head.Bytes())
+		capture.Add(sidecartest.PrivacyClassHandler, name+" request body", body)
+		capture.Add(sidecartest.PrivacyClassHandler, name+" response body", answer)
 	}
+}
+
+// Whom a request that api answered was sent to. A service the world runs no block of answers as api does
+// (T3Api.ServeService), and what a device sends its host is still that service's: its bearer is that service's own.
+func caseServiceOf(settings *sidecart3.T3SidecarSettings, request *http.Request) string {
+	for _, service := range settings.ServiceNames {
+		if strings.EqualFold("https://"+request.URL.Host, fmt.Sprintf(settings.ServiceOriginFormat, service)) {
+			return service
+		}
+	}
+	return "api"
 }
 
 func (self *caseClose) alarms(kind sidecar.SidecarEventKind) bool {
