@@ -144,10 +144,11 @@ const (
 // its disclosure, and a second one asks for no disclosure.
 func TestE2eUserFl1(t *testing.T) {
 	qualification := readUserFlQualification(t, "FL-1", []string{"hosted"}, userFl1TeeOnly, userFl1Lifted)
-	runUserFlStack(t, func(t testing.TB, ctx context.Context, stack *userFlStack) {
+	closing := newUserFlRunClose(t, "FL-1")
+	runUserFlStack(t, closing, func(t testing.TB, ctx context.Context, stack *userFlStack) {
 		phone, laptop := stack.phone, stack.laptop
 		capture := stack.world.T3().Net().Capture()
-		refusedTask := userFlFixText + " " + capture.CanaryText("a refused task")
+		refusedTask := userFlFixText + " " + capture.CanaryText(userFlRefusedKind)
 		startedTask := userFlFixText + " " + capture.CanaryText("a started task")
 		note := "The flaky test still waits for you " + capture.CanaryText("an agent's note")
 		claude := laptop.open(t, ctx, userFlClaude, userFlClaudeSession, "claude")
@@ -191,7 +192,7 @@ func TestE2eUserFl1(t *testing.T) {
 		}
 
 		// 2. Her phone's terminal.
-		checkUserFlRunRefused(t, phone.cli.converse(ctx, nil, userFlRunArgs("opus 5.5", refusedTask)...), userFlTeeOnlyText, userFlTurnItOff)
+		checkUserFlRunRefused(t, closing, phone.cli.converse(ctx, nil, userFlRunArgs("opus 5.5", refusedTask)...), userFlTeeOnlyText, userFlTurnItOff)
 
 		// Also: the composer's pill still holds the session she had picked.
 		request, err := json.Marshal(map[string]any{"offer": held.Id, "task": refusedTask, "when_busy": "queue",
@@ -264,7 +265,11 @@ func TestE2eUserFl1(t *testing.T) {
 		}
 		stack.member.checkOrigins(t, ctx, first.Id, second.Id)
 		requireUserFlBrokerIdle(t, stack.world)
-		checkUserFlPrivacy(t, stack.world.World, capture)
+		closing.Effects().Did(userFlRunEffect, first.Id)
+		closing.Effects().Did(userFlRunEffect, second.Id)
+		claude.show(t, closing, startedTask)
+		closing.Screens().Showed("phone", "her agent's note", note)
+		closing.finish(ctx, t)
 		qualification.complete()
 	})
 }
@@ -319,14 +324,16 @@ const (
 // before the asking check still has to pass.
 func TestE2eUserFl2(t *testing.T) {
 	qualification := readUserFlQualification(t, "FL-2", []string{"hosted"}, userFl2Floor, userFl2Providers)
+	closing := newUserFlRunClose(t, "FL-2")
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
 	openUserFlHarnessPaths(t)
 	texts := userFlHarnessDisclosures(t)
-	runUserFlWorld(t, texts, nil, func(ctx context.Context, t testing.TB, world *teeComputeWorld) {
+	runUserFlWorld(t, closing, texts, nil, func(ctx context.Context, t testing.TB, world *teeComputeWorld) {
 		team := newUserFlTeam(t, ctx, world, executable)
 		devices := team.join(t, ctx, world, "bob", "bob-phone", "bob-laptop", "bob-old-laptop")
 		bob := setUpUserFlMember(t, ctx, world, nil, devices...)
+		bob.closeRuns(closing)
 		phone, laptop, old := newUserFlPhone(t, ctx, executable, devices[0]), newUserFlLaptop(t, ctx, executable, devices[1], nil), devices[2]
 		laptop.install(t, ctx, userFlClaude)
 		laptop.install(t, ctx, userFlCodex)
@@ -347,12 +354,13 @@ func TestE2eUserFl2(t *testing.T) {
 		}
 		capture := world.T3().Net().Capture()
 		startedTask := userFlFixText + " " + capture.CanaryText("a started task")
-		refusedTask := userFlFixText + " " + capture.CanaryText("a refused task")
+		refusedTask := userFlFixText + " " + capture.CanaryText(userFlRefusedKind)
 		// The daemon's own check, past an asking device that has none.
 		daemonRefuses := func(session *userFlSession, why string) {
 			t.Helper()
 			session.prompt(t, "Look at the build output.")
 			run := sidecar.SendAttachedBeforeModelCheckForTest(ctx, t, old.Sidecar(), session.binary, refusedTask)
+			closing.Effects().Refused(userFlRunEffect, run)
 			card := phone.await(t, ctx, run, "failed")
 			if !strings.Contains(card.Reason, "model_refused") || !strings.Contains(card.Reason, why) {
 				t.Fatalf("the session's daemon refused with %q, want %q", card.Reason, why)
@@ -396,7 +404,7 @@ func TestE2eUserFl2(t *testing.T) {
 		team.push(t, ctx, "AP", []string{"*"}, devices...)
 		qualification.at(t, ctx, store, userFl2Floor, phone.device, vaultId, path)
 		rows(map[string]string{names[userFlClaude]: userFlFloorText, names[userFlCodex]: userFlFloorText})
-		checkUserFlRunRefused(t, phone.cli.converse(ctx, nil, userFlRunArgs("opus 5.5", refusedTask)...), userFlFloorText, "Choose one of those models")
+		checkUserFlRunRefused(t, closing, phone.cli.converse(ctx, nil, userFlRunArgs("opus 5.5", refusedTask)...), userFlFloorText, "Choose one of those models")
 		if cards := phone.cards(t); len(cards) != 0 {
 			t.Fatalf("a refused task opened %d runs", len(cards))
 		}
@@ -409,12 +417,12 @@ func TestE2eUserFl2(t *testing.T) {
 		disclosure := userFlAnswer{question: "harness:claude  v", reply: "y"}
 		send := userFlAnswer{question: "Send a task to ", reply: "y"}
 		first := phone.runInSession(t, ctx, claude, "opus 5.5", startedTask, disclosure, send)
-		checkUserFlRunRefused(t, phone.cli.converse(ctx, nil, userFlRunArgs(userFlCodexModel, refusedTask)...), userFlNoCodex, "Choose an allowed provider")
+		checkUserFlRunRefused(t, closing, phone.cli.converse(ctx, nil, userFlRunArgs(userFlCodexModel, refusedTask)...), userFlNoCodex, "Choose an allowed provider")
 		daemonRefuses(codex, userFlNoCodex)
 
 		// Bob's own TEE only is the stricter of the two, on both sides.
 		phone.teeOnly(t, true)
-		checkUserFlRunRefused(t, phone.cli.converse(ctx, nil, userFlRunArgs("opus 5.5", refusedTask)...), userFlTeeOnlyText, userFlTurnItOff)
+		checkUserFlRunRefused(t, closing, phone.cli.converse(ctx, nil, userFlRunArgs("opus 5.5", refusedTask)...), userFlTeeOnlyText, userFlTurnItOff)
 		daemonRefuses(claude, userFlTeeOnlyText)
 		phone.teeOnly(t, false)
 
@@ -436,7 +444,11 @@ func TestE2eUserFl2(t *testing.T) {
 		}
 		bob.checkOrigins(t, ctx, first.Id, second.Id, third.Id)
 		requireUserFlBrokerIdle(t, world)
-		checkUserFlPrivacy(t, world.World, capture)
+		for _, run := range []userFlCard{first, second, third} {
+			closing.Effects().Did(userFlRunEffect, run.Id)
+		}
+		claude.show(t, closing, startedTask)
+		closing.finish(ctx, t)
 		qualification.complete()
 	})
 }
@@ -450,10 +462,11 @@ const (
 // TEE only turned on meanwhile refuses it, and the phone's card says so.
 func TestE2eUserFl3(t *testing.T) {
 	qualification := readUserFlQualification(t, "FL-3", []string{"hosted"}, userFl3Waiting, userFl3Lifted)
-	runUserFlStack(t, func(t testing.TB, ctx context.Context, stack *userFlStack) {
+	closing := newUserFlRunClose(t, "FL-3")
+	runUserFlStack(t, closing, func(t testing.TB, ctx context.Context, stack *userFlStack) {
 		phone, laptop := stack.phone, stack.laptop
 		capture := stack.world.T3().Net().Capture()
-		waitingTask := userFlFixText + " " + capture.CanaryText("a waiting task")
+		waitingTask := userFlFixText + " " + capture.CanaryText(userFlRefusedKind)
 		startedTask := userFlFixText + " " + capture.CanaryText("a started task")
 		claude := laptop.open(t, ctx, userFlClaude, userFlClaudeSession, "claude")
 		claude.prompt(t, "Look at the build output.")
@@ -496,7 +509,12 @@ func TestE2eUserFl3(t *testing.T) {
 		}
 		stack.member.checkOrigins(t, ctx, started)
 		requireUserFlBrokerIdle(t, stack.world)
-		checkUserFlPrivacy(t, stack.world.World, capture)
+		closing.Effects().Did(userFlRunEffect, started)
+		closing.Effects().Refused(userFlRunEffect, waiting)
+		claude.show(t, closing, startedTask)
+		closing.Screens().Showed("phone", "the waiting task's card", card.Reason)
+		closing.Screens().SaysError("phone", "the waiting task's card", userFlTeeOnlyText, userFlTurnItOff)
+		closing.finish(ctx, t)
 		qualification.complete()
 	})
 }
@@ -511,14 +529,15 @@ const (
 // calls go through the gateway to a model in a TEE.
 func TestE2eUserFl4(t *testing.T) {
 	qualification := readUserFlQualification(t, "FL-4", []string{"hosted", "store"}, userFl4Refused, userFl4Gateway)
+	closing := newUserFlToolClose(t, "FL-4")
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
 	texts := userFlHarnessDisclosures(t)
 	if qualification.onStore() {
-		runUserFl4Store(t, executable, texts, qualification)
+		runUserFl4Store(t, closing, executable, texts, qualification)
 		return
 	}
-	runUserFlWorld(t, texts, configureUserFlGatewayWorld, func(ctx context.Context, t testing.TB, world *teeComputeWorld) {
+	runUserFlWorld(t, closing, texts, configureUserFlGatewayWorld, func(ctx context.Context, t testing.TB, world *teeComputeWorld) {
 		capture := world.T3().Net().Capture()
 		content := newUserFl4Content(capture)
 		network := world.addNetwork(ctx, "dana", 2, world.configureDirectDevice)
@@ -547,10 +566,7 @@ func TestE2eUserFl4(t *testing.T) {
 				awaitWorldRepoKeys(t, ctx, world.World, network, repoId)
 				return repoId
 			},
-			checkPrivacy: func(t testing.TB, ctx context.Context) {
-				t.Helper()
-				checkUserFlPrivacy(t, world.World, capture)
-			},
+			closing: closing,
 		}
 		runUserFl4(t, ctx, executable, qualification, place, content,
 			newUserFlMail(t, rehearsal.Read.RepoId, rehearsal.Entry.Entry, mcp.McpTrustUntrusted),
@@ -595,7 +611,7 @@ func runUserFl4(t testing.TB, ctx context.Context, executable string, qualificat
 	message, signIn *userFlMail) {
 	t.Helper()
 	world, member := place.world, place.member
-	place.fund(ctx)
+	place.fund(t, ctx)
 	document := place.newDocument(t, ctx, content.file)
 
 	laptop := newUserFlLaptop(t, ctx, executable, member.devices[0], member.infers[0].Router)
@@ -621,7 +637,7 @@ func runUserFl4(t testing.TB, ctx context.Context, executable string, qualificat
 	laptop.vendor.checkBlind(t, own.asks, content.file, content.mail)
 
 	// 2. ur status names it with the fix.
-	laptop.checkStatus(t, ctx, userFlClaude, userFlTeeOnlyText, userFlGatewayRemedy, 1, content.file, content.mail)
+	laptop.checkStatus(t, ctx, place.closing, userFlClaude, userFlTeeOnlyText, userFlGatewayRemedy, 1, content.file, content.mail)
 
 	// 3. The same calls from a session started with ur claude.
 	const gatewayCalls = 7
@@ -652,13 +668,13 @@ func runUserFl4(t testing.TB, ctx context.Context, executable string, qualificat
 	if text := signIn.text(t, gateway); strings.Contains(text, content.code) {
 		t.Fatal("the sign-in code is given after Dana withheld it again")
 	}
-	checkUserFlTeeCalls(t, ctx, world, gateway, content.file, content.mail, content.code)
+	place.checkTeeCalls(t, ctx, gateway, content.file, content.mail, content.code)
 	if calls := laptop.vendor.count(); calls != vendorCalls {
 		t.Fatalf("the gateway session sent the vendor's API %d requests", calls-vendorCalls)
 	}
 
 	// The gateway's session lends the other one nothing.
-	laptop.checkStatus(t, ctx, userFlClaude, userFlTeeOnlyText, userFlGatewayRemedy, 1, content.file, content.mail)
+	laptop.checkStatus(t, ctx, place.closing, userFlClaude, userFlTeeOnlyText, userFlGatewayRemedy, 1, content.file, content.mail)
 	refused()
 	laptop.vendor.checkBlind(t, own.asks, content.file, content.mail, content.code)
 
@@ -668,14 +684,16 @@ func runUserFl4(t testing.TB, ctx context.Context, executable string, qualificat
 	if text := message.text(t, own); text != content.mail {
 		t.Fatalf("the own-plan session read another message: %q", text)
 	}
-	laptop.checkStatus(t, ctx, userFlClaude, userFlTeeOnlyText, userFlGatewayRemedy, 0)
+	laptop.checkStatus(t, ctx, place.closing, userFlClaude, userFlTeeOnlyText, userFlGatewayRemedy, 0)
 	if laptop.vendor.count() != own.asks || !laptop.vendor.saw(0, content.file) || !laptop.vendor.saw(0, content.mail) {
 		t.Fatal("the vendor's API never saw what the lifted rule gives its session")
 	}
 	own.close(t)
 	gateway.close(t)
 	member.checkSessions(t, ctx, 0, 1, gateway.asks, own, gateway)
-	place.checkPrivacy(t, ctx)
+	own.show(t, place.closing, content.file, content.mail)
+	gateway.show(t, place.closing, content.file, content.mail)
+	place.closing.finish(ctx, t)
 	qualification.complete()
 }
 
@@ -690,14 +708,15 @@ const (
 // Team tier invites another), so on the store Ana's own Codex meets her floor.
 func TestE2eUserFl5(t *testing.T) {
 	qualification := readUserFlQualification(t, "FL-5", []string{"hosted", "store"}, userFl5Floor, userFl5Gateway)
+	closing := newUserFlToolClose(t, "FL-5")
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
 	texts := userFlHarnessDisclosures(t)
 	if qualification.onStore() {
-		runUserFl5Store(t, executable, texts, qualification)
+		runUserFl5Store(t, closing, executable, texts, qualification)
 		return
 	}
-	runUserFlWorld(t, texts, configureUserFlGatewayWorld, func(ctx context.Context, t testing.TB, world *teeComputeWorld) {
+	runUserFlWorld(t, closing, texts, configureUserFlGatewayWorld, func(ctx context.Context, t testing.TB, world *teeComputeWorld) {
 		capture := world.T3().Net().Capture()
 		team := newUserFlTeam(t, ctx, world, executable)
 		devices := team.join(t, ctx, world, "bob", "bob-laptop", "bob-phone")
@@ -715,10 +734,7 @@ func TestE2eUserFl5(t *testing.T) {
 				awaitUserFlKeys(t, ctx, append([]*userFlDevice{team.ana}, devices...), repo.RepoId())
 				return repo.RepoId()
 			},
-			checkPrivacy: func(t testing.TB, ctx context.Context) {
-				t.Helper()
-				checkUserFlPrivacy(t, world.World, capture)
-			},
+			closing: closing,
 		}
 		runUserFl5(t, ctx, executable, qualification, place, capture, team.ana, func(floor string) {
 			t.Helper()
@@ -734,7 +750,7 @@ func runUserFl5(t testing.TB, ctx context.Context, executable string, qualificat
 	world, member := place.world, place.member
 	report := "The quarterly plan moves to the north office " + capture.CanaryText("a team file's text")
 	const reportPath = "reports/plan.txt"
-	place.fund(ctx)
+	place.fund(t, ctx)
 	repoId := place.share(t, ctx)
 	if _, err := owner.Sidecar().EvsClient().Repo(repoId).Write(ctx, &sidecar.EvsWriteArgs{Path: reportPath, Content: strings.NewReader(report), Size: int64(len(report))}); err != nil {
 		t.Fatal(err)
@@ -762,7 +778,7 @@ func runUserFl5(t testing.TB, ctx context.Context, executable string, qualificat
 	own := laptop.open(t, ctx, userFlCodex, "own-plan", "codex")
 	own.prompt(t, "What does the plan say?")
 	own.toolRefused(t, call, userFlFloorText, remedy, report)
-	laptop.checkStatus(t, ctx, userFlCodex, userFlFloorText, remedy, 1, report)
+	laptop.checkStatus(t, ctx, place.closing, userFlCodex, userFlFloorText, remedy, 1, report)
 	laptop.vendor.checkBlind(t, own.asks, report)
 
 	// 2. The same read through the gateway.
@@ -773,21 +789,23 @@ func runUserFl5(t testing.TB, ctx context.Context, executable string, qualificat
 	}
 	read(gateway)
 	qualification.at(t, ctx, place.store, userFl5Gateway, laptop.device, vaultId, path)
-	checkUserFlTeeCalls(t, ctx, world, gateway, report)
+	place.checkTeeCalls(t, ctx, gateway, report)
 	own.toolRefused(t, call, userFlFloorText, remedy, report)
 	laptop.vendor.checkBlind(t, own.asks, report)
 
 	// Also: no floor, and the own plan's session reads again.
 	push("none")
 	read(own)
-	laptop.checkStatus(t, ctx, userFlCodex, userFlFloorText, remedy, 0)
+	laptop.checkStatus(t, ctx, place.closing, userFlCodex, userFlFloorText, remedy, 0)
 	if laptop.vendor.count() != own.asks || !laptop.vendor.saw(0, report) {
 		t.Fatal("the vendor's API never saw what the lifted floor gives its session")
 	}
 	own.close(t)
 	gateway.close(t)
 	member.checkSessions(t, ctx, 0, 1, gateway.asks, own, gateway)
-	place.checkPrivacy(t, ctx)
+	own.show(t, place.closing, report)
+	gateway.show(t, place.closing, report)
+	place.closing.finish(ctx, t)
 	qualification.complete()
 }
 

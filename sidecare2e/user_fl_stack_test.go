@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -190,7 +191,7 @@ func (self *userFlTeePath) Infer(ctx context.Context, call *sidecar.InferCall, e
 // Runs one case over the hosted world: the config log's blocks and the case's
 // own, the compute broker, a direct seller, and Chutes with its attested
 // machines. The signed policy carries the harness disclosures, as a release's.
-func runUserFlWorld(t *testing.T, texts []*sidecar.ComputePolicyDisclosure, configure func(*WorldSettings), run func(context.Context, testing.TB, *teeComputeWorld)) {
+func runUserFlWorld(t *testing.T, closing *caseClose, texts []*sidecar.ComputePolicyDisclosure, configure func(*WorldSettings), run func(context.Context, testing.TB, *teeComputeWorld)) {
 	t.Helper()
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
@@ -201,6 +202,7 @@ func runUserFlWorld(t *testing.T, texts []*sidecar.ComputePolicyDisclosure, conf
 			configure(settings)
 		}
 		configureComputeLedgerWorld(settings, "")
+		closing.join(settings)
 		ledger := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		defer ledger.Close()
 		if err := ledger.Start(worldBlockComputeLedger); err != nil {
@@ -362,15 +364,26 @@ type userFlPlace struct {
 	member *userFlMember
 	// Makes a repo of the network that the member's devices read, and answers
 	// once each of them holds its key.
-	share func(t testing.TB, ctx context.Context) sidecar.Id
-	// Looks for the case's canaries in everything the services hold and logged.
-	checkPrivacy func(t testing.TB, ctx context.Context)
+	share   func(t testing.TB, ctx context.Context) sidecar.Id
+	closing *caseClose
+	// What the network's compute balance came to before the first call.
+	openingNanoUsd int64
 }
 
 // Puts the network's compute balance where its gateway calls draw from.
-func (self *userFlPlace) fund(ctx context.Context) {
+func (self *userFlPlace) fund(t testing.TB, ctx context.Context) {
+	t.Helper()
 	self.world.ledger.allowNetwork(self.networkId)
 	self.world.paidLot(ctx, self.networkId, self.world.teeSettings.FundingNanoUsd)
+	client, err := self.member.devices[0].Sidecar().ComputeClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	balance, err := client.Balance(ctx)
+	if err != nil || balance.BalanceNanoUsd < self.world.teeSettings.FundingNanoUsd {
+		t.Fatalf("the network's balance before its first call: %+v, %v", balance, err)
+	}
+	self.openingNanoUsd = balance.BalanceNanoUsd
 }
 
 // Waits until each device holds each repo's key.
@@ -396,7 +409,7 @@ type userFlStack struct {
 
 // Runs one case over Dana's two devices. The laptop has ur installed in Claude
 // Code and in Codex, and no session open yet.
-func runUserFlStack(t *testing.T, run func(testing.TB, context.Context, *userFlStack)) {
+func runUserFlStack(t *testing.T, closing *caseClose, run func(testing.TB, context.Context, *userFlStack)) {
 	t.Helper()
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
@@ -407,7 +420,7 @@ func runUserFlStack(t *testing.T, run func(testing.TB, context.Context, *userFlS
 		t.Fatal(err)
 	}
 	sidecar.UseInferReleaseManifestForTest(t, local.Manifest())
-	runUserFlWorld(t, texts, nil, func(ctx context.Context, t testing.TB, world *teeComputeWorld) {
+	runUserFlWorld(t, closing, texts, nil, func(ctx context.Context, t testing.TB, world *teeComputeWorld) {
 		network := world.addNetwork(ctx, "dana", 1, world.configureDirectDevice)
 		laptops, err := network.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{Name: "dana-laptop", Count: 1, Settings: world.configureDirectDevice})
 		if err != nil {
@@ -429,6 +442,7 @@ func runUserFlStack(t *testing.T, run func(testing.TB, context.Context, *userFlS
 		stack.phone = newUserFlPhone(t, ctx, executable, phone)
 		stack.laptop.install(t, ctx, userFlClaude)
 		stack.laptop.install(t, ctx, userFlCodex)
+		stack.member.closeRuns(closing)
 		run(t, ctx, stack)
 	})
 }
@@ -577,13 +591,12 @@ func userFlAclMethods() []*sidecar.DaemonMethod {
 
 // Every run card's origin, as the member's sealed record on this device tells
 // it (§7.12). The run's task, prompt and result are never in it.
-func (self *userFlMember) attachedOrigins(t testing.TB, ctx context.Context, reader *sidecar.SidecarRecord) []*protocol.AttachedRun {
-	t.Helper()
+func (self *userFlMember) attachedOrigins(ctx context.Context, reader *sidecar.SidecarRecord) ([]*protocol.AttachedRun, error) {
 	if err := reader.Reader().Sync(ctx, self.vaultId); err != nil {
-		t.Fatalf("read the member's record: %v", err)
+		return nil, fmt.Errorf("read the member's record: %w", err)
 	}
 	if _, err := reader.Reader().FetchBodies(ctx, self.vaultId, nil); err != nil {
-		t.Fatalf("open the member's record: %v", err)
+		return nil, fmt.Errorf("open the member's record: %w", err)
 	}
 	origins := []*protocol.AttachedRun{}
 	for _, entry := range reader.Reader().Entries(self.vaultId) {
@@ -592,14 +605,32 @@ func (self *userFlMember) attachedOrigins(t testing.TB, ctx context.Context, rea
 		}
 		body := &protocol.ContextBody{}
 		if err := proto.Unmarshal(entry.Body, body); err != nil {
-			t.Fatalf("a context entry does not read: %v", err)
+			return nil, fmt.Errorf("a context entry does not read: %w", err)
 		}
 		if body.GetRun() != nil {
 			origins = append(origins, body.GetRun())
 		}
 	}
-	return origins
+	return origins, nil
 }
+
+// Has the close count the runs the first device reads in the second's record:
+// each task a session took, once, and none that was refused.
+func (self *userFlMember) closeRuns(closing *caseClose) {
+	closing.Effects().Read(userFlRunEffect, func(ctx context.Context) ([]string, error) {
+		if err := self.records[1].Flush(ctx); err != nil {
+			return nil, fmt.Errorf("upload the laptop's record: %w", err)
+		}
+		origins, err := self.attachedOrigins(ctx, self.records[0])
+		runs := []string{}
+		for _, origin := range origins {
+			runs = append(runs, sidecar.AgentThreadId(origin.GetThreadId()).String())
+		}
+		return runs, err
+	})
+}
+
+const userFlRunEffect = "task in a session"
 
 // Checks that the phone reads exactly these runs from the laptop's signed
 // record, each sent by the person on that phone and by no agent.
@@ -609,8 +640,12 @@ func (self *userFlMember) checkOrigins(t testing.TB, ctx context.Context, runs .
 	if err := self.records[1].Flush(ctx); err != nil {
 		t.Fatalf("upload the laptop's record: %v", err)
 	}
+	origins, err := self.attachedOrigins(ctx, self.records[0])
+	if err != nil {
+		t.Fatal(err)
+	}
 	got := []string{}
-	for _, origin := range self.attachedOrigins(t, ctx, self.records[0]) {
+	for _, origin := range origins {
 		threadId := sidecar.AgentThreadId(origin.GetThreadId())
 		got = append(got, threadId.String())
 		if !slices.Equal(origin.GetSidecarId(), phone.Sidecar().Identity().SidecarId.Bytes()) ||
@@ -624,20 +659,36 @@ func (self *userFlMember) checkOrigins(t testing.TB, ctx context.Context, runs .
 	}
 }
 
-// Scans the hosted stores, the wire the world captured and the services'
-// presented credentials for the canaries this case planted.
-func checkUserFlPrivacy(t testing.TB, world *World, capture *sidecartest.PrivacyCapture) {
+// The shared close of a case whose tasks go to coding sessions (10.3).
+func newUserFlRunClose(t *testing.T, caseId string) *caseClose {
 	t.Helper()
-	stores, err := sidecart3.CaptureStores(world.T3().Net(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, finding := range capture.Scan() {
-		t.Errorf("the case exposed %s in %s as %s", finding.Needle, finding.Class, finding.Form)
-	}
-	objects, keys, rows := stores.Counts()
-	if objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
-		t.Fatalf("the privacy scan read %d objects, %d Redis keys and %d rows: %v", objects, keys, rows, stores.Errors())
+	closing := newCaseClose(t, caseId, nil)
+	closing.settings.Privacy.UnshownKindReasons[userFlRefusedKind] = "no session and no card shows a refused task, and the terminal it was typed at prints no argument back"
+	closing.leaveOut("a session's vendor plan pays for its tasks; the case reads that the broker, Chutes and every seller were asked for nothing", sidecartest.CaseCheckMoney)
+	closing.leaveOut("the case checks each run's signed origin in the member's sealed record, and that no refused run is there (checkOrigins)", sidecartest.CaseCheckRecord)
+	return closing
+}
+
+// As newUserFlRunClose, of a case whose sessions call ur's tools.
+func newUserFlToolClose(t *testing.T, caseId string) *caseClose {
+	t.Helper()
+	closing := newCaseClose(t, caseId, nil)
+	closing.leaveOut("the case checks one charge at the listed price for each gateway call, and the balance less exactly those (checkUserFlTeeCalls)", sidecartest.CaseCheckMoney)
+	closing.leaveOut("the case checks each session's tool calls and model calls in the member's sealed record, once each and in order (checkSessions)",
+		sidecartest.CaseCheckRecord, sidecartest.CaseCheckOnce)
+	return closing
+}
+
+const userFlRefusedKind = "a refused task"
+
+// Gives the close what the session's transcript shows, which must say each of
+// says.
+func (self *userFlSession) show(t testing.TB, closing *caseClose, says ...string) {
+	t.Helper()
+	what := self.binary + " session " + self.sessionId
+	closing.Screens().Showed("laptop", what, self.transcript(t))
+	if 0 < len(says) {
+		closing.Screens().Says("laptop", what, says...)
 	}
 }
 
@@ -809,8 +860,11 @@ func checkUserFlRefusedThread(t testing.TB, ctx context.Context, device *userFlD
 
 // Checks one command's refusal at the asking device: the reason and what to do
 // about it on the screen, no disclosure and no task to confirm before it.
-func checkUserFlRunRefused(t testing.TB, ended *userFlTerminal, why, next string) {
+func checkUserFlRunRefused(t testing.TB, closing *caseClose, ended *userFlTerminal, why, next string) {
 	t.Helper()
+	what := "ur run refused: " + why
+	closing.Screens().Showed("phone", what, ended.output)
+	closing.Screens().SaysError("phone", what, why, next)
 	var exit *exec.ExitError
 	if !errors.As(ended.err, &exit) || !strings.Contains(ended.output, "model_refused") || !strings.Contains(ended.output, why) ||
 		!strings.Contains(ended.output, next) || strings.Contains(ended.output, "[y/N]") {

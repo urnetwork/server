@@ -14,12 +14,12 @@ func failUserFlStoreAbsent(t *testing.T, qualification *userFlQualification) {
 	t.Fatalf("%s on %s needs a Linux build with tags=sidecar_native_s5", qualification.name, qualification.variant)
 }
 
-func runUserFl4Store(t *testing.T, _ string, _ []*sidecar.ComputePolicyDisclosure, qualification *userFlQualification) {
+func runUserFl4Store(t *testing.T, _ *caseClose, _ string, _ []*sidecar.ComputePolicyDisclosure, qualification *userFlQualification) {
 	t.Helper()
 	failUserFlStoreAbsent(t, qualification)
 }
 
-func runUserFl5Store(t *testing.T, _ string, _ []*sidecar.ComputePolicyDisclosure, qualification *userFlQualification) {
+func runUserFl5Store(t *testing.T, _ *caseClose, _ string, _ []*sidecar.ComputePolicyDisclosure, qualification *userFlQualification) {
 	t.Helper()
 	failUserFlStoreAbsent(t, qualification)
 }
