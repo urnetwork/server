@@ -87,7 +87,7 @@ func (self *userEncOutside) git(ctx context.Context, t testing.TB, dir string, a
 func TestE2eUserEnc1(t *testing.T) {
 	qualification := newUserVariantRun(t, "ENC-1", "fake-provider")
 	settings := newUserEncSettings("dana-enc1")
-	settings.Measured, settings.Timeout = newUserTeeEnclaves(t), 9*time.Minute
+	settings.Measured, settings.Models, settings.Timeout = newUserTeeEnclaves(t), userEncWideModels(), 9*time.Minute
 	settings.ChargeInterval, settings.ProviderHourNanoUsd = time.Second, 30_000_000_000
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const name, second, exit = "atlas-bench", "night-bench", "kitchen"

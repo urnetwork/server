@@ -92,6 +92,8 @@ type userImportRoomWorldSettings struct {
 	// (AgentSubkeys.SignRecordEntries). Another device starts an agent for a run, and a held version is released, only
 	// where the run's entries prove whose they are.
 	SignsAgents bool
+	// The models the release lists; nil for the scripted one of the shared fixture (userToolWorldSettings.Models).
+	Models []*sidecar.InferManifestModel
 	// Starts the network's indexer in a room launched as one.
 	StartIndexer func(ctx context.Context, room *enclaveRoom, joined *sidecar.EnclaveGuestJoined, address netip.Addr) (*sidecar.EnclaveDaemonIndexer, error)
 }
@@ -155,7 +157,7 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 	tool := defaultUserToolWorldSettings()
 	tool.Name, tool.Timeout = settings.Name, settings.Timeout
 	tool.StartCompute = self.startCompute
-	tool.Mail, tool.Person = settings.Mail, settings.Person
+	tool.Mail, tool.Person, tool.Models = settings.Mail, settings.Person, settings.Models
 	tool.ConfigureWorld = func(world *WorldSettings) {
 		world.AutoApprovals = settings.Auto
 		if settings.ConfigureWorld != nil {
