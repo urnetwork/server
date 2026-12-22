@@ -7,7 +7,12 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +21,74 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
+
+// IMP-6: an import runs on Claude Code or Codex over its container's loopback gateway alone, its review says which model
+// at what price and labels Claude Code on it, and a harness that joins in a later release is refused by name with
+// nothing made.
+func TestE2eUserImp6(t *testing.T) {
+	qualification := readUserToolQualification(t, "IMP-6")
+	settings := defaultUserImportRoomWorldSettings()
+	settings.Packs = []string{computetest.FakePackDocs}
+	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
+		const source = "docskills/docskills"
+		label := "Claude Code on " + userPolicyTee + ": not supported by Anthropic; sidecar tests it each release."
+		for _, run := range []struct{ harness, name, profile string }{
+			{harness: "codex", name: "docskills", profile: "home/.codex/ur.config.toml"},
+			{harness: "claude", name: "docs-claude", profile: "home/.claude/settings.json"},
+		} {
+			// 1 and 2: the review has the model, its price as the broker lists it, and Claude Code's label alone
+			flags := []string{"--harness", run.harness, "--name", run.name}
+			review := &sidecar.ProgramPackReview{}
+			if err := json.Unmarshal([]byte(world.desk.mustRun(ctx, append([]string{"import", source, "--dry-run", "--json"}, flags...)...)), review); err != nil {
+				t.Fatalf("read the review: %v", err)
+			}
+			if review.Reference == nil || review.Reference.Fields.Harness != run.harness || review.Reference.Fields.Model != userPolicyTee || review.Offer == nil ||
+				review.Offer.ModelPrice != (sidecar.ProgramImportModelPrice{Model: userPolicyTee, InputNanoUsdPerMillion: 2_125_000_000, OutputNanoUsdPerMillion: 2_621_093_750}) {
+				t.Fatalf("the review on %s: %+v, offer %+v", run.harness, review.Reference, review.Offer)
+			}
+			if slices.Contains(review.Notices, label) != (run.harness == "claude") {
+				t.Fatalf("the review on %s says %q", run.harness, review.Notices)
+			}
+
+			// its turns reach the container's own loopback gateway, whose token no file keeps
+			room := world.get(ctx, t, run.name, source, flags...)
+			asked := room.model.count()
+			reply, err := room.turn(ctx, &userFlHarnessCall{Op: "prompt", Text: "Outline this repository."})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reply.ModelStatus != http.StatusOK || room.model.count() == asked {
+				t.Fatalf("the turn on %s did not reach the room's gateway: %+v", run.harness, reply)
+			}
+			if data, err := os.ReadFile(room.path(run.profile)); err != nil || run.harness == "codex" && !strings.Contains(string(data), "http://127.0.0.1:") {
+				t.Fatalf("the installed settings of %s: %v\n%s", run.harness, err, data)
+			}
+			room.requireNoCredential(t)
+		}
+
+		// 3. a harness that joins later is refused by name, with the alternate, and nothing is made
+		rooms := len(world.enclaves.rooms.all())
+		for harness, says := range map[string]string{
+			"grok": "Not yet: Grok Build runs imports from the first release after its conformance run passes. Codex runs this one", "copilot": "Not yet: GitHub Copilot CLI runs imports from the first release after its conformance run passes. Codex runs this one",
+			"gemini": "Not yet: waits for the gateway to serve Gemini CLI. Codex runs this one",
+		} {
+			output, errorOutput, err := world.desk.run(ctx, "import", source, "--harness", harness, "--name", "later-"+harness)
+			if err == nil || !strings.Contains(output+errorOutput, says) {
+				t.Fatalf("ur import --harness %s: %v\n%s%s", harness, err, output, errorOutput)
+			}
+		}
+		if made := len(world.enclaves.rooms.all()); made != rooms {
+			t.Fatalf("a refused harness made %d rooms", made-rooms)
+		}
+		if listed := world.desk.mustRun(ctx, "import", "list"); strings.Contains(listed, "later-") {
+			t.Fatalf("a refused harness left an import:\n%s", listed)
+		}
+		if pending := world.phone.app.GetApprovals().GetPending(); pending == nil || pending.Len() != 0 {
+			t.Fatal("a refused harness left an approval waiting")
+		}
+		qualification.hold()
+	})
+}
 
 // IMP-8: an import asks Dana before a word of it reaches another agent, and what does reach one says where it is from.
 func TestE2eUserImp8(t *testing.T) {
