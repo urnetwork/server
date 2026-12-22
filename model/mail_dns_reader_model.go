@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/miekg/dns"
@@ -26,8 +27,27 @@ type mailDnsReader struct {
 	authorities []string
 	validators  [2]string
 	exchange    func(context.Context, *dns.Msg, string, string) (*dns.Msg, error)
-	dial        func(context.Context, string, string) (net.Conn, error)
-	roots       *x509.CertPool
+	// every connection the reader opens, DNS, mail and policy; nil dials the network
+	dial  func(context.Context, string, string) (net.Conn, error)
+	roots *x509.CertPool
+}
+
+// The network a test stack gives every reader in place of the internet, whose
+// authorities listen on port 53 of public addresses and whose mail and policy
+// hosts chain to public roots.
+type MailDnsNetwork struct {
+	Dial  func(ctx context.Context, network string, address string) (net.Conn, error)
+	Roots *x509.CertPool
+}
+
+var mailDnsNetworkOverride atomic.Pointer[MailDnsNetwork]
+
+// Every reader made until restore reaches its servers through network.
+func Testing_SetMailDnsNetwork(network *MailDnsNetwork) (restore func()) {
+	previous := mailDnsNetworkOverride.Swap(network)
+	return func() {
+		mailDnsNetworkOverride.Store(previous)
+	}
 }
 
 // Use the configured zone settings to choose the authorities and validating resolvers.
@@ -42,6 +62,9 @@ func MailDnsReaderFor(root string, settings *dnsservice.DnsSettings) MailDnsRead
 		return nil
 	}
 	reader := &mailDnsReader{limits: DefaultMailDnsSettings()}
+	if network := mailDnsNetworkOverride.Load(); network != nil {
+		reader.dial, reader.roots = network.Dial, network.Roots
+	}
 	reader.spf = newMailDnsSpfPolicy(root, settings)
 	for index, endpoint := range settings.MailValidators {
 		address, err := netip.ParseAddrPort(endpoint)
@@ -88,7 +111,16 @@ func (self *mailDnsReader) query(ctx context.Context, message *dns.Msg, endpoint
 	if self.exchange != nil {
 		return self.exchange(ctx, message, endpoint, transport)
 	}
-	answer, _, err := self.client(transport).ExchangeContext(ctx, message, endpoint)
+	if self.dial == nil {
+		answer, _, err := self.client(transport).ExchangeContext(ctx, message, endpoint)
+		return answer, err
+	}
+	conn, err := self.dial(ctx, transport, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	answer, _, err := self.client(transport).ExchangeWithConnContext(ctx, message, &dns.Conn{Conn: conn})
 	return answer, err
 }
 

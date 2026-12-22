@@ -9,9 +9,12 @@ import (
 	"context"
 	"crypto/hpke"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -24,7 +27,7 @@ import (
 // The same caller retries both authorizations after the broker restarts.
 // A local Harness turn must still write the requested checklist.
 func TestE2eUserPay7BrokerStop(t *testing.T) {
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	runUserPay7Compute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		model := newUserBotFileModel(t, nil)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
@@ -52,6 +55,7 @@ func TestE2eUserPay7BrokerStop(t *testing.T) {
 		inference := world.stoppedInference()
 		search := userPayStoppedSearch(t, world)
 		world.requireStoppedAuthorizations(ctx, caller, inference, search)
+		bindUserPay7Record(t, caller)
 		local, closeLocal := openPay3WalletLocalHarness(ctx, t, caller.device.Sidecar(), model)
 		defer closeLocal()
 		local(funded.State)
@@ -83,6 +87,164 @@ func TestE2eUserPay7BrokerStop(t *testing.T) {
 			t.Fatalf("a paused authorization or local turn changed the wallet: %+v, %v", after, err)
 		}
 	})
+}
+
+// The stop lands while a paid answer streams to Dana's Harness. That answer ends and is charged as it would have been,
+// the next one is told that paid models are paused, and her local model and her own plan keep answering. Once two
+// operators clear it the paid model answers again.
+func TestE2eUserPay7Harness(t *testing.T) {
+	requireLoopbackOnly(t, "the PAY-7 Harness")
+	runUserPay7Compute(t, func(ctx context.Context, world *directComputeWorld) {
+		t := world.t
+		companies := newUserReviewCompanies(t, world)
+		companies.install(t, world, false)
+		model := newUserBotFileModel(t, nil)
+		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
+		caller := world.addCallers(ctx, "dana-paused-model", 1)[0]
+		if err := caller.InstallOnDevice(); err != nil {
+			t.Fatal(err)
+		}
+		running := caller.device.Sidecar()
+		companies.connect(t, ctx, caller.EnrolledDirectInferTest, running)
+		world.confirmDirect(ctx, caller)
+		record := bindUserPay7Record(t, caller)
+		router, err := running.InferRouter()
+		if err != nil {
+			t.Fatal(err)
+		}
+		harness, agent := newUserDirectHarness(t, ctx, running, router, record.Writer())
+		defer harness.UiBroker().AttachPerson(agent.Run().Id())()
+		events := make(chan *sidecar.HarnessEvent, 256)
+		defer agent.Subscribe(func(event *sidecar.HarnessEvent) { events <- event })()
+		requireEnded := func(what string) {
+			t.Helper()
+			settled := awaitUserDirectEvent(t, ctx, events, sidecar.HarnessEventAgentSettled)
+			var outcome struct{ StopReason string }
+			if encoded, err := settled.Json(); err != nil || json.Unmarshal(encoded, &outcome) != nil || outcome.StopReason != sidecar.HarnessStopEnded {
+				t.Fatalf("%s left the terminal event %s", what, encoded)
+			}
+		}
+		requireWallet := func(balance int64) *sidecar.ComputeBalance {
+			t.Helper()
+			view, err := world.client(caller.device).Balance(ctx)
+			if err != nil || view == nil || view.BalanceNanoUsd != balance || view.AvailableNanoUsd != balance || view.HeldNanoUsd != 0 {
+				t.Fatalf("Dana's wallet is %+v, want %d and no hold: %v", view, balance, err)
+			}
+			return view
+		}
+		db, err := world.env.Db()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stop := computeservice.NewComputeChainStop(db)
+
+		if err := agent.SetModel(directFixtureModel); err != nil {
+			t.Fatal(err)
+		}
+		stall := computetest.NewScriptedStall(1)
+		defer stall.Release()
+		streaming := directFixtureTurn()
+		streaming.Stall = stall
+		world.provider.Script(streaming)
+		promptUserDirectHarness(t, ctx, agent, "Start the paid answer the stop will find streaming.")
+		select {
+		case <-stall.Reached():
+		case <-ctx.Done():
+			t.Fatalf("wait for the streaming answer: %v", ctx.Err())
+		}
+		world.heldDirect(ctx, caller, directFixtureHold)
+		incident, err := stop.Set(ctx, "operator-one", "private stop during an answer")
+		if err != nil || incident == nil || incident.Revision%2 != 1 {
+			t.Fatalf("set payment stop: %+v, %v", incident, err)
+		}
+		world.heldDirect(ctx, caller, directFixtureHold)
+		stall.Release()
+		requireEnded("the answer the stop found streaming")
+		checkUserDirectCharge(t, ctx, world, caller, world.keptDirectCall(caller, 1))
+		funded := requireWallet(directFixtureFunding - directFixtureCharge)
+
+		asked := world.authorizeCount.Load()
+		signed := world.signer.sign.Load()
+		promptUserDirectHarness(t, ctx, agent, "Ask the paid model again while payments are stopped.")
+		refused := awaitUserDirectEvent(t, ctx, events, sidecar.HarnessEventUiRequest).UiRequest()
+		if refused == nil || refused.Method != sidecar.HarnessUiSelect || !strings.Contains(refused.Title, string(sidecar.InferErrorPaused)) {
+			t.Fatalf("the Harness did not tell Dana that paid models are paused: %+v", refused)
+		}
+		if err := harness.UiBroker().Respond(&sidecar.HarnessUiResponse{Id: refused.Id, Cancelled: true}); err != nil {
+			t.Fatal(err)
+		}
+		awaitUserDirectEvent(t, ctx, events, sidecar.HarnessEventAgentSettled)
+		if world.authorizeCount.Load() == asked || world.signer.sign.Load() != signed || len(world.provider.Calls()) != 1 {
+			t.Fatalf("the paused prompt reached the broker %d times, signed %d times and made %d provider calls",
+				world.authorizeCount.Load()-asked, world.signer.sign.Load()-signed, len(world.provider.Calls())-1)
+		}
+		if paused := requireWallet(funded.BalanceNanoUsd); paused.Version != funded.Version {
+			t.Fatalf("the paused prompt moved the wallet from %+v to %+v", funded, paused)
+		}
+
+		if err := companies.grok.Script(computetest.FakePlanTurn{Model: "judge", TextDeltas: []string{"Your plan answered."},
+			Usage: computetest.FakeInferenceUsage{InputTokens: 40, OutputTokens: 8}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := agent.SetModel("grok-judge-off"); err != nil {
+			t.Fatalf("switch to the plan the refusal names: %v", err)
+		}
+		promptUserDirectHarness(t, ctx, agent, "Ask Dana's own plan instead.")
+		requireEnded("the plan's answer under the stop")
+		if companies.grok.Remaining() != 0 || userReviewRequests(t, companies.grok) != 1 {
+			t.Fatalf("Dana's plan answered %d requests", userReviewRequests(t, companies.grok))
+		}
+		local, closeLocal := openPay3WalletLocalHarness(ctx, t, running, model)
+		defer closeLocal()
+		local(funded.State)
+		if after := requireWallet(funded.BalanceNanoUsd); after.Version != funded.Version {
+			t.Fatalf("the plan and the local model moved the wallet from %+v to %+v", funded, after)
+		}
+		requireUserPayStopped(ctx, t, stop, userPayGammaConfig(t), incident)
+
+		clearUserPayIncident(ctx, t, stop, incident)
+		if err := agent.SetModel(directFixtureModel); err != nil {
+			t.Fatal(err)
+		}
+		world.provider.Script(directFixtureTurn())
+		promptUserDirectHarness(t, ctx, agent, "Ask the paid model once payments are back.")
+		requireEnded("the paid answer after the clear")
+		checkUserDirectCharge(t, ctx, world, caller, world.keptDirectCall(caller, 2))
+		requireWallet(directFixtureFunding - 2*directFixtureCharge)
+	})
+}
+
+// The direct compute world with evs taking versionless files, which a plan's sign-in is kept in.
+func runUserPay7Compute(t *testing.T, run func(context.Context, *directComputeWorld)) {
+	t.Helper()
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		settings := DefaultWorldSettings()
+		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
+		configureComputeLedgerWorld(settings, "")
+		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
+		defer world.Close()
+		if err := world.Start(worldBlockComputeLedger); err != nil {
+			t.Fatalf("start compute: %v", err)
+		}
+		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
+		defer cancel()
+		run(ctx, newDirectComputeWorld(t, ctx, world))
+	})
+}
+
+// Binds the caller's record to its member's log and vault, where its Harness claims its sessions.
+func bindUserPay7Record(t testing.TB, caller *directComputeCaller) *sidecar.SidecarRecord {
+	t.Helper()
+	running := caller.device.Sidecar()
+	record, err := running.Record()
+	if err == nil {
+		err = record.BindMemberReplica(caller.device.Follower().Client(), running.EvsClient())
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return record
 }
 
 // Construct a fresh sealed payee using only an ephemeral recipient and the
