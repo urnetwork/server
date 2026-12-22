@@ -411,7 +411,9 @@ type userFlPlace struct {
 	member *userFlMember
 	// Makes a repo of the network that the member's devices read, and answers
 	// once each of them holds its key.
-	share   func(t testing.TB, ctx context.Context) sidecar.Id
+	share func(t testing.TB, ctx context.Context) sidecar.Id
+	// Reads what each of the network's charges came to, as someone who may see them all. Nil is the laptop.
+	charges func(t testing.TB, ctx context.Context) []int64
 	closing *caseClose
 	// What the network's compute balance came to before the first call.
 	openingNanoUsd int64

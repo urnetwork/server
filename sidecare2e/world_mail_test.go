@@ -99,9 +99,9 @@ func (self *World) StartMail(ctx context.Context, device *sidecart3.T3Device, re
 	if settings == nil {
 		settings = DefaultWorldMailSettings()
 	}
-	anchors, err := self.dnssec.Anchors()
+	mailSettings, err := self.deviceMailSettings(device.Name, receive, settings)
 	if err != nil {
-		return nil, fmt.Errorf("the world's DNSSEC anchor: %w", err)
+		return nil, err
 	}
 	if err := self.StartSockets(ctx, device); err != nil {
 		return nil, err
@@ -115,6 +115,22 @@ func (self *World) StartMail(ctx context.Context, device *sidecart3.T3Device, re
 		if _, err := running.AddComponent(sidecar.NewEvsComponent(client)); err != nil {
 			return nil, fmt.Errorf("%s's evs component: %w", device.Name, err)
 		}
+	}
+	if _, err := running.MailWith(mailSettings); err != nil {
+		return nil, fmt.Errorf("%s's mail: %w", device.Name, err)
+	}
+	client, err := running.StartMail()
+	if err != nil {
+		return nil, fmt.Errorf("%s's mail component: %w", device.Name, err)
+	}
+	return client, nil
+}
+
+// The mail settings of the world's device called name, its receiver's lookups asking the world's own DNS (StartMail).
+func (self *World) deviceMailSettings(name string, receive bool, settings *WorldMailSettings) (*sidecar.MailSettings, error) {
+	anchors, err := self.dnssec.Anchors()
+	if err != nil {
+		return nil, fmt.Errorf("the world's DNSSEC anchor: %w", err)
 	}
 	mailSettings := sidecar.DefaultMailSettings()
 	mailSettings.CheckInterval = settings.CheckInterval
@@ -130,7 +146,7 @@ func (self *World) StartMail(ctx context.Context, device *sidecart3.T3Device, re
 	// DoH rule), so every receiver may ask it, and which nothing releases
 	doh := settings.ReceiverDoh
 	if doh == nil {
-		doh = self.dnssec.As(device.Name)
+		doh = self.dnssec.As(name)
 	}
 	mailSettings.Receive.ResolverFactory = func() (*sidecar.MailReceiverResolver, error) {
 		return &sidecar.MailReceiverResolver{Doh: doh, Anchors: anchors}, nil
@@ -141,14 +157,7 @@ func (self *World) StartMail(ctx context.Context, device *sidecart3.T3Device, re
 	receiver.ListenRetryInterval = settings.ReceiverRetryInterval
 	receiver.PublishRetryInterval = settings.ReceiverRetryInterval
 	receiver.ApprovalRetryInterval = settings.ReceiverRetryInterval
-	if _, err := running.MailWith(mailSettings); err != nil {
-		return nil, fmt.Errorf("%s's mail: %w", device.Name, err)
-	}
-	client, err := running.StartMail()
-	if err != nil {
-		return nil, fmt.Errorf("%s's mail component: %w", device.Name, err)
-	}
-	return client, nil
+	return mailSettings, nil
 }
 
 // Turns mail on for device's network through its MailClient, as `ur mail enable` does: mailcfg, the member's mailbox

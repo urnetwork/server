@@ -1425,6 +1425,7 @@ tables:
       label: compute-4
       last_seen_time: compute-4
       lease_fence: compute-4
+      month_off: compute-4
       network_id: compute-4
       price_per_hour_nano_usd: compute-4
       provider: compute-4

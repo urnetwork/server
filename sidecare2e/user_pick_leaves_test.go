@@ -110,9 +110,12 @@ func newUserPick14Team(t testing.TB, ctx context.Context, world *userPickTeeWorl
 		if _, err := device.EvsClient(); err != nil {
 			t.Fatal(err)
 		}
-		// the Team's record is no member's to read: their devices deposit in it and never hold its key
-		if _, err := worldKeysAwaitGeneration(ctx, device, self.vault, 1, defaultWorldKeysSettings()); err != nil {
-			t.Fatalf("%s's key of Dana's vault: %v", device.Name, err)
+		// what a member's device writes itself: its owner's vault, and the directory, whose key an admin's device wraps for it
+		// once it is admitted. The Team's record is no member's to read: they deposit in it and never hold its key
+		for _, repo := range []sidecar.Id{self.vault, team.DirectoryId()} {
+			if _, err := worldKeysAwaitGeneration(ctx, device, repo, 1, defaultWorldKeysSettings()); err != nil {
+				t.Fatalf("%s's key of repo %s: %v", device.Name, repo, err)
+			}
 		}
 		self.callers = append(self.callers, world.tee.attachDirectCaller(ctx, device))
 	}

@@ -166,11 +166,9 @@ func TestE2eUserImp8(t *testing.T) {
 		}
 
 		// Also: with automatic approvals on, an import's message is hers to decide all the same, and no classifier reads it
-		classifier := &safeDesk{settings: DefaultSafeDeskSettings(), laptop: world.desk.device}
+		classifier := &safeDesk{settings: DefaultSafeDeskSettings(), laptop: world.desk.device, desktop: world.desk.app}
 		classifier.installCheck(ctx, t)
-		if err := world.desk.app.AckDisclosure(safeDeskAutoNotice); err != nil {
-			t.Fatalf("turn on automatic approvals: %v", err)
-		}
+		classifier.acknowledge(ctx, t, safeDeskAutoNotice)
 		room.tool(ctx, t, "agent_send", map[string]any{"to": "planner", "subject": "Tests", "body": automatic})
 		card = world.importCard(ctx, t, "agent_send", "planner", automatic)
 		room.requireWaits(ctx, t)
@@ -194,16 +192,22 @@ func TestE2eUserImp10(t *testing.T) {
 	// one parked call is left past its limit
 	settings.ApprovalTimeout, settings.Timeout = 90*time.Second, 8*time.Minute
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
+		const guide = "Ask before you order, verbena.\n"
 		const content, late, mail = "Rate limits: 100 a minute, saffron.\n", "Rate limits: none at all, bramble.\n", "The order is in, and thank you, juniper."
 		notes, err := world.network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
 		if err != nil {
 			t.Fatalf("create the notes repo: %v", err)
 		}
-		room := world.get(ctx, t, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
+		awaitWorldRepoKeys(t, ctx, world.World, world.network, notes)
 		evs, err := world.desk.device.EvsClient()
 		if err != nil {
 			t.Fatal(err)
 		}
+		if _, err := evs.Repo(notes).Write(ctx, &sidecar.EvsWriteArgs{Path: "guide.md", Content: strings.NewReader(guide), Size: int64(len(guide))}); err != nil {
+			t.Fatalf("write Dana's guide: %v", err)
+		}
+		room := world.get(ctx, t, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
+		world.applyEgress(ctx, t, room)
 		standing := func(path string) string {
 			t.Helper()
 			var content bytes.Buffer
@@ -231,13 +235,16 @@ func TestE2eUserImp10(t *testing.T) {
 		if standing("limits.md") != content {
 			t.Fatal("the approved write is not the one that stands")
 		}
-		// a read needs nobody, and what it answers is in a tainted run
-		room.tool(ctx, t, "evs_read", map[string]any{"repo": notes.String(), "path": "limits.md"})
-		if reply, failed := room.awaitAnswer(ctx, t); failed || !strings.Contains(string(reply.Result), "saffron") {
-			t.Errorf("the import's read answered %s%s", reply.Refusal, reply.Result)
+		// a read needs nobody, and what it answers is marked untrusted, in a tainted run
+		room.tool(ctx, t, "evs_read", map[string]any{"repo": notes.String(), "path": "guide.md"})
+		if reply, failed := room.awaitAnswer(ctx, t); failed || !strings.Contains(string(reply.Result), "verbena") || !strings.Contains(string(reply.Result), "untrusted") {
+			t.Errorf("the import's read answered %s%s\n%s", reply.Refusal, reply.Result, world.logged(room, "[harness]"))
+		}
+		if pending := world.importCards(); len(pending) != 0 {
+			t.Errorf("a read left %d cards", len(pending))
 		}
 		if runs, err := room.room.guest.Sidecar().Runs(); err != nil || !runs.Tainted(room.runId) {
-			t.Fatalf("the import read a file in a run that is not tainted (%v)", err)
+			t.Errorf("the import read a file in a run that is not tainted (%v)", err)
 		}
 
 		// 2. mail waits all the same, whoever it is to, and the import is told
@@ -266,14 +273,17 @@ func TestE2eUserImp10(t *testing.T) {
 		}
 	})
 	endUserImportPart(t, "IMP-10", "programImportRepository, which reads whether a branch is protected and whose it is, has no implementation, "+
-		"so a push to the import's own branch is held too and step 3 cannot pass")
+		"so a push to the import's own branch is held too and step 3 cannot pass; and the shipped enclave daemon applies no network settings but none "+
+		"(cli/cmd_enclave_daemon.go), so this test applied the import's for it, without which every read of a file is refused")
 }
 
-// IMP-7's first step: the import is in Dana's harness list by its name, and its page lists each of its commands with
-// one line, as her composer's menu does.
+// IMP-7's first step and its terminal: the import is in Dana's harness list by its name, its page lists each of its
+// commands with one line, as her composer's menu does, and `ur enclave ssh` opens its container by that name.
 func TestE2eUserImp7(t *testing.T) {
-	runUserImportRoomWorld(t, defaultUserImportRoomWorldSettings(), func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
-		world.get(ctx, t, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
+	settings := newUserEncSettings("dana-imp7")
+	settings.Measured, settings.Timeout = newUserTeeEnclaves(t), 8*time.Minute
+	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
+		room := world.get(ctx, t, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
 		var listed struct {
 			Harnesses []struct {
 				Name string `json:"name"`
@@ -306,6 +316,34 @@ func TestE2eUserImp7(t *testing.T) {
 		want := map[string]string{"/office-hours": "Asks about what you're building.", "/review": "Reviews a change.", "/ship": "Lists what's left before a release."}
 		if shown.Live == nil || !shown.Live.Talk || !maps.Equal(shown.Live.Commands, want) {
 			t.Fatalf("the import's page offers %+v, want %v", shown.Live, want)
+		}
+
+		// Also: a terminal in its container opens by the import's name, which is not its enclave's own. The desk's SSH takes
+		// evidence the fixture's rooms cannot give, so the room first moves to a measured machine, as in ENC-1.
+		desk := world.desk.core
+		store, err := desk.EnclaveSettingsStore()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if read, err := store.Read(ctx, room.at().EnclaveId); err != nil || read.File == nil || read.File.Name == computetest.FakePackStack {
+			t.Fatalf("the import's enclave has a name of its own: %+v, %v", read, err)
+		}
+		settings.Measured.measure(ctx, t, world, room)
+		world.readsNotice(t, par15RoomDisclosure)
+		par15RegisterSsh(t, ctx, desk)
+		relay := &userTeeRelay{ctx: ctx, binding: room.binding, phoneId: desk.Identity().SidecarId, enclave: room.room.guest.Sidecar().Identity().SidecarId}
+		desk.UseEnclaveSshDialForTest(t, relay.dial)
+		prompt := "$ "
+		if os.Getuid() == 0 {
+			prompt = "# "
+		}
+		ended := world.desk.cli.converse(ctx, []userFlAnswer{{question: "Connect as agent to", reply: "y"},
+			{until: prompt, reply: "echo tansy-$((40+2)) >tansy; cat tansy"}, {until: prompt, reply: "exit"}}, "enclave", "ssh", computetest.FakePackStack)
+		if ended.err != nil || !strings.Contains(ended.output, "tansy-42") {
+			t.Fatalf("ur enclave ssh %s: %v, relayed %s\n%s", computetest.FakePackStack, ended.err, relay.told(), ended.output)
+		}
+		if text, err := os.ReadFile(room.path("work/tansy")); err != nil || strings.TrimSpace(string(text)) != "tansy-42" {
+			t.Errorf("Dana's terminal worked outside the import's container: %q, %v", text, err)
 		}
 	})
 	endUserImportPart(t, "IMP-7", "the enclave's Harness has no driver for an import's Claude Code or Codex (DESIGN-COMPUTE 43.11: claude -p with "+

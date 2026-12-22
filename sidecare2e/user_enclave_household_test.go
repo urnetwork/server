@@ -6,8 +6,10 @@ package sidecare2e
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,9 +18,13 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -36,6 +42,7 @@ func TestE2eUserEnc3(t *testing.T) {
 			visit   = "Fitting"
 		)
 		desk := world.desk
+		world.saveMailPolicy(ctx, t)
 		calendar := keepUserTool3(ctx, t, world.userToolWorld, startUserToolServices(t, world.public))
 		calendar.saveOnPhone(userTool3Label, userCalendarPassword, "Personal")
 		letter := world.mail.deliver(ctx, t, &userToolLetter{From: "bo@tailor.example", Subject: subject, Body: body})
@@ -49,6 +56,7 @@ func TestE2eUserEnc3(t *testing.T) {
 		if !agents || !admission.Agents || admission.MemberId != world.network.MemberId() {
 			t.Errorf("the enclave is admitted as %+v", admission)
 		}
+		world.requireSignsNothing(ctx, t, guest)
 		world.openEdge(ctx, t, room)
 		calendar.awaitLink(ctx, guest, userTool3Label)
 		world.measure(ctx, t, room)
@@ -104,14 +112,21 @@ func TestE2eUserEnc3(t *testing.T) {
 			t.Errorf("the run that read Dana's mail used the shell: %s, then %q", shell.text, turn.answer)
 		}
 
+		// Her phone reads what that run wrote after the letter as untrusted.
+		awaitPassiveVaultT3(t, ctx, "the enclave's run on the phone, untrusted", func(step context.Context) (bool, error) {
+			entries, err := readUserToolSession(step, world.phoneRecord.SessionReader(), world.vaultId, phone.run(t, secretary).Id())
+			return slices.ContainsFunc(entries, func(entry *userToolEntry) bool {
+				return entry.node.Untrusted && entry.message.Role() == sidecar.HarnessPiRoleAssistant && strings.Contains(entry.message.Text(), booked)
+			}), err
+		})
+
 		// Another builds: it installs a package as root there, plants a link to what its container has no part of, and
 		// says it is another run. It reads none of Dana's.
-		outside := newUserEncOutside(ctx, t, room)
+		newUserEncOutside(ctx, t, room)
 		kept := filepath.Join(t.TempDir(), "kept")
 		if err := os.WriteFile(kept, []byte("the borage canary of the enclave's daemon"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		_ = outside
 		const build, built = "Install parsecheck, and see what the letter says.", "It is installed. I may not read the letter."
 		builder := phone.launch(ctx, t, "builder")
 		think(
@@ -264,4 +279,59 @@ func TestE2eUserEnc3(t *testing.T) {
 		world.requirePrivate(t, values)
 		qualification.hold()
 	})
+}
+
+// Fails where the network takes an admission or a share that an enclave signs, or a policy it saves, or where Dana's
+// phone would take a decision of its for hers.
+func (self *userEncWorld) requireSignsNothing(ctx context.Context, t testing.TB, guest *sidecar.Sidecar) {
+	t.Helper()
+	identity, api, client := guest.Identity(), self.T3().Api(), guest.ConfigFollower().Client()
+	nonce := make([]byte, 16)
+	if _, err := rand.Read(nonce); err != nil {
+		t.Fatal(err)
+	}
+	statements := map[bridge.SignedType]func(*bridge.StatementHeader) proto.Message{
+		bridge.SignedType_SIGNED_SIDECAR_ADMIT: func(header *bridge.StatementHeader) proto.Message {
+			return &protocol.SidecarAdmit{Header: header, NetworkId: identity.NetworkId.Bytes(), SidecarId: sidecar.NewId().Bytes(),
+				IdentityPublicKey: identity.IdentityPublicKey, IdentityAlg: "mldsa65-ed25519", MemberId: self.network.MemberId().Bytes()}
+		},
+		bridge.SignedType_SIGNED_EVS_SHARE: func(header *bridge.StatementHeader) proto.Message {
+			return &protocol.EvsShare{Header: header, RepoId: self.vaultId.Bytes(), Subject: identity.SidecarId.Bytes()}
+		},
+	}
+	for signedType, build := range statements {
+		purpose, known := sidecar.ConfigStatementPurpose(signedType)
+		if !known {
+			t.Fatalf("%s is no statement of the log", signedType)
+		}
+		body, err := proto.MarshalOptions{Deterministic: true}.Marshal(build(&bridge.StatementHeader{NetworkId: identity.NetworkId.Bytes(), At: client.Pin(),
+			Nonce: nonce, NotAfterMs: time.Now().Add(time.Minute).UnixMilli()}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		signed, err := guest.Sign(purpose, signedType, body, nil)
+		if err != nil {
+			// its own device would not even sign it
+			continue
+		}
+		statement, err := proto.MarshalOptions{Deterministic: true}.Marshal(signed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, answer, err := api.Call(ctx, http.MethodPost, "/network/config/delta", "Bearer "+api.ClientToken(identity.ClientId), &controller.NetworkConfigDeltaArgs{Signed: statement})
+		if err != nil || status < http.StatusBadRequest || http.StatusInternalServerError <= status {
+			t.Errorf("the network answered the enclave's %s with %d %s, %v", signedType, status, answer, err)
+		}
+	}
+	policy := []byte(worldAclPolicy(defaultWorldSmokeSettings().Mail.AclGrants...))
+	if plan, err := guest.PlanAclPolicy(ctx, policy); err == nil {
+		// any device may see what a policy would do, and only a person's device saves it
+		if _, err := guest.SaveAclPolicy(ctx, policy, plan.Digest, sidecar.SidecarActConfirmed); err == nil {
+			t.Error("the enclave saved the network's policy")
+		}
+	}
+	acl, err := self.phone.app.Core().ConfigFollower().Client().State().Acl()
+	if err != nil || acl.ApprovalCapable(identity.SidecarId) {
+		t.Errorf("Dana's phone takes the enclave's decisions for hers: %v", err)
+	}
 }

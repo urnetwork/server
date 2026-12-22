@@ -1,11 +1,11 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
-// INST-1: `ur install` finds the harnesses of a macOS and a Linux home by their programs, apps and configuration, reads
-// only what the release's table names and runs none of them.
+// INST-1: `ur install` finds the harnesses of a macOS, a Linux and a Windows home by their programs, apps and
+// configuration, reads only what the release's table names and runs none of them.
 //
-// A Windows home's stand-ins are .cmd files, which only a Windows `ur` takes for programs, and no Windows worker runs
-// the stack. TestE2eUserInst1Windows says so. The rows of agy, gemini and copilot are a later release's, so a test
-// release's `ur` reads them.
+// Every home is read by the worker's Linux `ur`. The Windows home's is a test release's that takes itself to be on
+// Windows, so it looks in Windows' places for programs with Windows' extensions. The rows of agy, gemini and copilot
+// are a later release's, so a test release's `ur` reads them.
 package sidecare2e
 
 import (
@@ -85,9 +85,12 @@ func (self *inst1Watch) Opened(t testing.TB) []string {
 func (self *inst1Laptop) At(t testing.TB, home *computetest.FakeHome) *inst1Laptop {
 	t.Helper()
 	state := t.TempDir()
-	// the laptop's own CODEX_HOME is not this home's
-	laptop := self.With(append([]string{"XDG_STATE_HOME=" + state, "CODEX_HOME="}, home.Environ()...)...)
+	// the laptop's own CODEX_HOME is not this home's, and a Linux `ur` asks HOME where a Windows home is too
+	laptop := self.With(append([]string{"XDG_STATE_HOME=" + state, "CODEX_HOME=", "HOME=" + home.Home}, home.Environ()...)...)
 	laptop.Home, laptop.State, laptop.Project = home, filepath.Join(state, "ur", "s5"), filepath.Join(home.Home, "work")
+	if home.Layout == computetest.FakeHomeWindows {
+		laptop.State = filepath.Join(home.Home, "AppData", "Local", "URnetwork", "ur", "s5")
+	}
 	if err := os.MkdirAll(laptop.Project, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -171,8 +174,9 @@ const (
 // INST-1: `ur install` offers each harness of a home by what its files tell, runs none, reads only the table's places
 // and sends nothing; what Dana keeps is set up where the harness reads it.
 func TestE2eUserInst1(t *testing.T) {
-	later := inst1ReleaseUr(t, "agy's and gemini's rows need the ur of a later release", &computetest.FakeReleaseUrArgs{
-		Harnesses: []string{inst1Claude, inst1Codex, inst1Grok, "agy", "gemini", "copilot"}})
+	harnesses := []string{inst1Claude, inst1Codex, inst1Grok, "agy", "gemini", "copilot"}
+	later := inst1ReleaseUr(t, "agy's and gemini's rows need the ur of a later release", &computetest.FakeReleaseUrArgs{Harnesses: harnesses})
+	onWindows := inst1ReleaseUr(t, "a Windows home needs a ur that looks in Windows' places", &computetest.FakeReleaseUrArgs{Harnesses: harnesses, Goos: "windows"})
 	runInst1(t, "INST-1", &computetest.FakeHomeArgs{Harnesses: computetest.FakeHomeHarnesses(), CodexHome: inst1CodexHome}, nativeInst1Ur(t), func(ctx context.Context, t testing.TB, world *inst1World) {
 		laptop := world.Laptop
 		// with its daemon down, whatever the laptop sends is `ur install`'s
@@ -195,17 +199,41 @@ func TestE2eUserInst1(t *testing.T) {
 			}
 		}
 
-		// a later release sets up more. Agy and gemini are each found by a marker of its own in the one ~/.gemini and by
-		// no program, so neither is checked, and a home with one's marker has no row of the other's
+		// a later release sets up more, in a Windows home too, where an installer copies the program its others link and npm
+		// keeps its shims in the prefix itself, so no file beside a program states a version. Agy and gemini are each found by
+		// a marker of its own in the one ~/.gemini and by no program, so neither is checked, and a home with one's marker has
+		// no row of the other's
 		agy := inst1Row{Name: "agy", Label: "Antigravity · config only: no agy found · not set up"}
 		gemini := inst1Row{Name: "gemini", Label: "Gemini CLI · config only: no gemini found · not set up"}
 		copilot := inst1Row{Name: "copilot", Label: "Copilot CLI · ~/npm-prefix/bin/copilot · 1.4.2 · not set up", Checked: true}
-		for _, layout := range []computetest.FakeHomeLayout{computetest.FakeHomeLinux, computetest.FakeHomeMacos} {
-			home := newInst1Home(t, layout, inst1CodexHome, append(computetest.FakeHomeHarnesses(), &computetest.FakeHomeHarness{Name: copilot.Name, Form: computetest.FakeHomeNpm, Version: "1.4.2"})...)
-			rows, screen := laptop.At(t, home).Running(later).Find(ctx, t, inst1Below(t, home, inst1Npmrc), inst1Below(t, home, inst1CodexManifest), inst1Below(t, home, inst1CopilotManifest))
-			checkInst1Rows(t, "a later release in a "+string(layout)+" home", rows, append(slices.Clone(found), agy, gemini, copilot)...)
+		moreFound := append(slices.Clone(found), agy, gemini, copilot)
+		windowsFound := []inst1Row{
+			{Name: inst1Claude, Label: "Claude Code · ~/.local/bin/claude.cmd · not set up", Checked: true},
+			{Name: inst1Codex, Label: "Codex · ~/AppData/Roaming/npm/codex.cmd · not set up", Checked: true},
+			{Name: inst1Grok, Label: "Grok Build (formerly Cursor) · ~/.local/bin/grok.cmd, also at ~/.grok/bin/grok.cmd · not set up", Checked: true},
+			agy, gemini,
+			{Name: copilot.Name, Label: "Copilot CLI · ~/AppData/Roaming/npm/copilot.cmd · not set up", Checked: true},
+		}
+		manifests := []string{inst1Npmrc, inst1CodexManifest, inst1CopilotManifest}
+		for _, test := range []struct {
+			layout computetest.FakeHomeLayout
+			binary string
+			read   []string
+			found  []inst1Row
+		}{
+			{layout: computetest.FakeHomeLinux, binary: later, read: manifests, found: moreFound},
+			{layout: computetest.FakeHomeMacos, binary: later, read: manifests, found: moreFound},
+			{layout: computetest.FakeHomeWindows, binary: onWindows, found: windowsFound},
+		} {
+			home := newInst1Home(t, test.layout, inst1CodexHome, append(computetest.FakeHomeHarnesses(), &computetest.FakeHomeHarness{Name: copilot.Name, Form: computetest.FakeHomeNpm, Version: "1.4.2"})...)
+			read := []string{}
+			for _, name := range test.read {
+				read = append(read, inst1Below(t, home, name))
+			}
+			rows, screen := laptop.At(t, home).Running(test.binary).Find(ctx, t, read...)
+			checkInst1Rows(t, "a later release in a "+string(test.layout)+" home", rows, test.found...)
 			if !strings.Contains(screen, "\n"+inst1Others) || strings.Contains(screen, "later") {
-				t.Fatalf("a later release shows %s", screen)
+				t.Fatalf("a later release in a %s home shows %s", test.layout, screen)
 			}
 		}
 		for _, row := range []inst1Row{agy, gemini} {
@@ -284,9 +312,4 @@ func TestE2eUserInst1(t *testing.T) {
 		world.AwaitRun(ctx, t, inst1Claude, script)
 		disturbed()
 	})
-}
-
-// A Windows home's harnesses.
-func TestE2eUserInst1Windows(t *testing.T) {
-	t.Skip("a Windows home is read by a Windows ur alone, and no Windows worker runs the stack")
 }

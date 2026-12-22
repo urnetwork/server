@@ -25,7 +25,13 @@ const (
 	irevPlan = "grok-judge-off"
 	// the company's own line on its disclosure
 	irevPlanText = "Grok receives the synthetic task, answer and evidence."
+	irevTotal    = "The total is 4."
+	// what the sheet says of a check by any of the TEE provider's models
+	irevTeeCost = "Up to $0.15 a check. The run holds $0.30 at its start."
 )
+
+// The TEE provider's models of other makers than the worker's.
+var irevTeeOthers = []string{"chutes-gemma-off", "chutes-kimi-off", "chutes-glm-off"}
 
 // Prompts agent in the app and follows its turn. path holds the run its
 // worker and a TEE reviewer must be called for.
@@ -122,21 +128,21 @@ func (self *userReviewTerminal) offers(t testing.TB, ctx context.Context, offere
 	}
 }
 
-func runUserReviewFloors(t *testing.T, directory string, qualification *userReviewQualification) {
+func runUserReviewFloors(t *testing.T, closing *caseClose, directory string, qualification *userReviewQualification) {
 	t.Helper()
 	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		companies := newUserReviewCompanies(t, world)
-		companies.install(t, world, false)
+		companies.install(t, world, true)
 		first := installBotHiringTee(t, ctx, world)
 		publishUserReviewBudget(t, ctx, world)
 		world.awaitBroker(ctx)
+		publishUserReviewFamilies(t, ctx, world)
 		worker := func() *computetest.ScriptedTurn {
-			turn := userBot4Turn(userPolicyTee, irevGoal, "The total is 4.")
+			turn := userBot4Turn(userPolicyTee, irevGoal, irevTotal)
 			turn.Usage.ChargeNanoUsd = 150_000_000
 			return turn
 		}
-		judge := &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: userPolicyTee}, Text: []string{irevPass}, Usage: &sidecar.InferUsage{InputTokens: 120, OutputTokens: 30, ChargeNanoUsd: 40_000_000}}
 		backend := func(path *userModelTeePath, turns ...*computetest.ScriptedTurn) *userBot8ScriptedTeePath {
 			t.Helper()
 			model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Turns: turns})
@@ -147,14 +153,17 @@ func runUserReviewFloors(t *testing.T, directory string, qualification *userRevi
 		}
 		dana := world.addCallersWithFunding(ctx, "review-floor", 1, 0)[0]
 		core := dana.device.Sidecar()
-		path := &userReviewTeeChecks{core: core, first: backend(first, worker(), worker()), second: backend(newUserModelTeePath(t, ctx, world.clock), worker(), judge)}
+		second := newUserModelTeePath(t, ctx, world.clock)
+		second.names = irevTeeOthers
+		path := &userReviewTeeChecks{core: core, first: backend(first, worker(), worker()), second: backend(second, worker())}
 		userReviewDevice(t, ctx, world, core, companies, path)
 		// a session's claim and journal are the device's own signed writes
 		prepareUserBotFileRecord(ctx, t, core)
 		desk := newUserReviewTerminal(t, ctx, directory, "dana", core)
 
 		// the plan's model is one she can pick, and its company's line is in her disclosures
-		desk.offers(t, ctx, []string{irevPlan, userPolicyTee}, nil)
+		tee := append([]string{userPolicyTee}, irevTeeOthers...)
+		desk.offers(t, ctx, append([]string{irevPlan}, tee...), nil)
 		if disclosures, err := desk.app.Disclosures(); err != nil || !strings.Contains(disclosures, `"`+sidecar.PlanDisclosureId(sidecar.PlanIdGrok)+`"`) || !strings.Contains(disclosures, irevPlanText) {
 			t.Fatalf("Dana's disclosures do not name the plan's company: %s, %v", disclosures, err)
 		}
@@ -210,7 +219,7 @@ func runUserReviewFloors(t *testing.T, directory string, qualification *userRevi
 		if err := desk.app.Models().SetSettings(`{"tee_only":true}`); err != nil {
 			t.Fatal(err)
 		}
-		desk.offers(t, ctx, []string{userPolicyTee}, []string{irevPlan})
+		desk.offers(t, ctx, tee, []string{irevPlan})
 		desk.refusesPlan(t, ctx, inventory, userPolicyTeeOnlyText)
 		if err := desk.view.Prompt(agent.Id().String(), irevGoal); err != nil {
 			t.Fatal(err)
@@ -218,13 +227,23 @@ func runUserReviewFloors(t *testing.T, directory string, qualification *userRevi
 		if turn := desk.turn(t, ctx, agent); turn.reason != sidecar.HarnessStopCheckFailed || !strings.Contains(turn.message, userPolicyTeeOnlyText) || turn.checks != 0 || userReviewRequests(t, companies.grok) != 2 {
 			t.Fatalf("a run whose reviewer TEE only refuses ended %q %s with %d checks", turn.reason, turn.message, turn.checks)
 		}
-		desk.confirm(t, ctx, `for new runs of agent "inbox"`, "y", "harness", "reviewer", "auto", "--agent=inbox")
+		// Auto takes a TEE model of another maker, and the sheet names it on both of her surfaces
 		inbox := desk.open(t, "inbox", userPolicyTee)
 		defer inbox.Close()
+		raw, err = desk.view.ReviewerPreview("inbox", "", "auto")
+		picked := userReviewJson[sidecar.HarnessReviewerPreview](t, raw, err).Auto
+		if !slices.Contains(irevTeeOthers, picked) {
+			t.Fatalf("under TEE only Auto picks %q, want one of %q", picked, irevTeeOthers)
+		}
+		desk.reviewer(t, ctx, "inbox", "auto", picked, "", irevTeeCost, "y")
+		if err := path.second.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: picked}, Text: []string{irevPass},
+			Usage: &sidecar.InferUsage{InputTokens: 120, OutputTokens: 30, ChargeNanoUsd: 40_000_000}}); err != nil {
+			t.Fatal(err)
+		}
 		if err := inbox.Run().Taint(ctx, sidecar.RunTaintUntrustedData); err != nil {
 			t.Fatal(err)
 		}
-		desk.judged(t, ctx, path, inbox, userPolicyTee)
+		desk.judged(t, ctx, path, inbox, picked)
 		history := path.second.model.Calls()
 		if len(history) != 2 || path.second.model.Remaining() != 0 || history[1].Request.ToolChoice != "none" || len(history[1].Request.Tools) != 0 ||
 			history[1].Request.RunId == nil || *history[1].Request.RunId != inbox.Run().Id() || !core.RunTainted(inbox.Run().Id()) {
@@ -248,5 +267,7 @@ func runUserReviewFloors(t *testing.T, directory string, qualification *userRevi
 		if userReviewRequests(t, companies.grok) != 2 || userReviewRequests(t, companies.chat) != 0 {
 			t.Fatal("a run held to TEE models reached a plan")
 		}
-	})
+		requireUserDirectCalls(t, world, 0)
+		finishUserReview(ctx, t, closing, "dana's laptop", desk.shown(), map[string]string{"a prompt": irevGoal, "an answer": irevTotal})
+	}, closing.join)
 }
