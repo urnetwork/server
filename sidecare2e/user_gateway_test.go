@@ -56,9 +56,10 @@ func TestE2eUserGate1(t *testing.T) {
 		t.Cleanup(func() { stock.report(t) })
 	}
 	executable := buildUserGatewayUr(t)
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
-		t := world.t
-		tee := installBotHiringTee(t, ctx, world)
+	settings := defaultTeeComputeWorldSettings()
+	settings.FundingNanoUsd = userGateFunding
+	runTeeComputeCase(t, settings, func(ctx context.Context, tee *teeComputeWorld) {
+		t, world := tee.t, tee.directComputeWorld
 		publishUserGateCatalog(t, ctx, world)
 		desk := newUserGateDesk(t, ctx, world, executable, "dana-gateway", tee)
 
@@ -84,7 +85,7 @@ func TestE2eUserGate1(t *testing.T) {
 
 		codex := startUserGateHarness(t, ctx, desk.cli, "codex", "codex", "--profile", "ur")
 		day := &userGateDay{desk: desk, codex: codex}
-		if models := codex.models(); !slices.Contains(models, directFixtureModel) || !slices.Contains(models, userGateLocalModel) || !slices.Contains(models, userPolicyTee) {
+		if models := codex.models(); !slices.Contains(models, directFixtureModel) || !slices.Contains(models, userGateLocalModel) || !slices.Contains(models, teeWorldModel) {
 			t.Fatalf("Codex is offered %v", models)
 		}
 		day.workLocal(ctx, t)
@@ -112,11 +113,8 @@ func TestE2eUserGate1(t *testing.T) {
 			connection.Close()
 			t.Fatal("the gateway's port still answers after uninstall")
 		}
-		world.serviceLog.Forbid("Dana's prompt", []byte(userGateDirectPrompt))
-		world.serviceLog.Forbid("Dana's file", []byte(userGateToolOutput))
-		if findings := world.serviceLog.Scan(); len(findings) != 0 {
-			t.Fatalf("the harness's calls leaked %v", findings)
-		}
+		desk.checkPrivacy(map[string]string{"Dana's local prompt": userGateLocalPrompt, "Dana's prompt": userGateDirectPrompt, "Dana's file": userGateToolOutput,
+			"Dana's private question": userGateTeePrompt, "the TEE model's answer": userGateTeeAnswer})
 		if stock != nil {
 			stock.completed = true
 		}
@@ -129,6 +127,8 @@ const (
 	userGateToolOutput   = "running-order.txt: overture, quartet, second arrangement"
 	userGateLongPrompt   = "Read the whole season's notes and count the encores."
 	userGateCutPrompt    = "Write the programme note, slowly."
+	userGateTeePrompt    = "Read the private seating plan."
+	userGateTeeAnswer    = "The front row is held for the donors."
 	// Token counts the direct provider bills at $1 a million either way.
 	userGateTurnInput  = 1200
 	userGateTurnOutput = 300
@@ -141,9 +141,9 @@ type userGateDay struct {
 	codex *userGateHarness
 
 	answered []*userGateAnswered
-	// Calls the direct provider took and what they cost.
-	directCount int
-	spent       int64
+	// Calls the direct provider and the attested machines took, and what they all cost.
+	directCount, teeCount int
+	spent                 int64
 }
 
 type userGateAnswered struct {
@@ -152,6 +152,8 @@ type userGateAnswered struct {
 	contains         []string
 	// what a web search found that this call's context quotes, which the record keeps a stub of; empty for none
 	searched string
+	// the attested machine that answered; empty for none
+	machine string
 }
 
 func (self *userGateDay) note(t testing.TB, reply *userGateHarnessReply, answer *userGateAnswered) *userGateResponseAnswer {
@@ -262,16 +264,34 @@ func userGateImage(t testing.TB) string {
 	return base64.StdEncoding.EncodeToString(encoded.Bytes())
 }
 
-// A model in a TEE answers through the same gateway once its evidence verified.
+// A model in a TEE answers through the same gateway once the laptop verified the machine's evidence. The request leaves
+// the laptop sealed to that machine, without the hosted search, and costs what the machine counted.
 func (self *userGateDay) workTee(t testing.TB) {
 	t.Helper()
-	const prompt = "Read the private seating plan."
-	request := &userGateResponse{model: userPolicyTee, prompt: prompt}
-	response := self.note(t, self.codex.call(&userGateHarnessOrder{Path: "/v1/responses", Body: request.body(t)}),
-		&userGateAnswered{model: userPolicyTee, route: "tee", contains: []string{prompt}})
-	if response.text != userTeeAnswer || self.desk.tee.invokes.Load() != 1 {
-		t.Fatalf("the TEE model answered %q after %d calls", response.text, self.desk.tee.invokes.Load())
+	const input, output = 1200, 300
+	chutes := self.desk.tee.chutes
+	if err := chutes.Script(&computetest.FakeTeeTurn{Match: userGateTeePrompt, Text: userGateTeeAnswer,
+		Usage: &computetest.FakeInferenceUsage{InputTokens: input, OutputTokens: output}}); err != nil {
+		t.Fatal(err)
 	}
+	prices := self.desk.tee.teeSettings
+	charge := (input*prices.InputMicroUsdPerMillion + output*prices.OutputMicroUsdPerMillion) / 1000
+	request := &userGateResponse{model: teeWorldModel, prompt: userGateTeePrompt, tools: []string{"shell"}}
+	answer := &userGateAnswered{model: teeWorldModel, route: "tee", chargeNanoUsd: charge, contains: []string{userGateTeePrompt}}
+	response := self.note(t, self.codex.call(&userGateHarnessOrder{Path: "/v1/responses", Body: request.body(t)}), answer)
+	self.teeCount++
+	calls := chutes.Calls()
+	if response.text != userGateTeeAnswer || len(calls) != 1 || calls[0].Err != nil || len(chutes.PlainRequests()) != 0 {
+		t.Fatalf("the TEE model answered %q after %d sealed calls and %d outside its machines", response.text, len(calls), len(chutes.PlainRequests()))
+	}
+	call := calls[0]
+	if !bytes.Contains(call.Body, []byte(userGateTeePrompt)) || !bytes.Contains(call.Body, []byte(`"shell"`)) || bytes.Contains(call.Body, []byte("web_search")) {
+		t.Fatalf("the machine opened %s", call.Body)
+	}
+	if bytes.Contains(call.Envelope, []byte(userGateTeePrompt)) || bytes.Contains(call.Sent, []byte(userGateTeeAnswer)) {
+		t.Fatal("the relay carried the call in the clear")
+	}
+	answer.machine = call.InstanceId
 }
 
 // Codex loses the stream after its first words and sends the same request again: it joins the one call still running,
@@ -405,7 +425,8 @@ func (self *userGateDay) spendBudget(ctx context.Context, t testing.TB) {
 // is the whole request, read on the phone. Answers the last direct call's entries.
 func (self *userGateDay) checkRecord(t testing.TB) [3]*sidecar.RecordReadEntry {
 	t.Helper()
-	charges := self.desk.checkLedger(self.directCount, self.spent)
+	paidCount := self.directCount + self.teeCount
+	charges := self.desk.checkLedger(paidCount, self.spent)
 	agentId := self.desk.grant("codex").Grant.AgentId
 	amounts := []int64{}
 	for _, charge := range charges {
@@ -414,7 +435,7 @@ func (self *userGateDay) checkRecord(t testing.TB) [3]*sidecar.RecordReadEntry {
 		}
 		amounts = append(amounts, charge.AmountNanoUsd)
 	}
-	if spend := self.desk.spendByAgent(); len(spend) != 1 || spend[agentId] == nil || spend[agentId].AmountNanoUsd != self.spent || spend[agentId].Count != int64(self.directCount) {
+	if spend := self.desk.spendByAgent(); len(spend) != 1 || spend[agentId] == nil || spend[agentId].AmountNanoUsd != self.spent || spend[agentId].Count != int64(paidCount) {
 		t.Fatalf("the spend screen shows %+v by agent", spend)
 	}
 	if recorded := self.desk.recordedCalls(); len(recorded) != len(self.answered) {
@@ -428,12 +449,20 @@ func (self *userGateDay) checkRecord(t testing.TB) [3]*sidecar.RecordReadEntry {
 		if call.body.GetModel() != answer.model || call.body.GetRoute() != answer.route || !call.body.GetContext().GetExact() {
 			t.Fatalf("a %s call is recorded as %v", answer.route, call.body)
 		}
-		if answer.route == "direct" {
-			if int64(call.body.GetReportedMicroUsd())*1000 != answer.chargeNanoUsd {
-				t.Fatalf("the record says %d micro-USD of a charge of %d nano-USD", call.body.GetReportedMicroUsd(), answer.chargeNanoUsd)
-			}
+		if int64(call.body.GetReportedMicroUsd())*1000 != answer.chargeNanoUsd {
+			t.Fatalf("the record says %d micro-USD of a %s call's charge of %d nano-USD", call.body.GetReportedMicroUsd(), answer.route, answer.chargeNanoUsd)
+		}
+		if answer.route != "local" {
 			want = append(want, answer.chargeNanoUsd)
+		}
+		if answer.route == "direct" {
 			last = call
+		}
+		if answer.route == "tee" {
+			if call.body.GetPlatform().GetEvidence() != sidecar.RecordModelEvidenceAttested {
+				t.Fatalf("the attested machine's call is recorded as %v", call.body)
+			}
+			(&userModel4Person{world: self.desk.tee}).checkAttestation("the record", call.body.GetAttestation(), answer.machine)
 		}
 		text := self.desk.recordedContext(call)
 		for _, part := range answer.contains {
@@ -529,6 +558,10 @@ func TestE2eUserGate1PlannedRestart(t *testing.T) {
 		stopped := desk.drainDaemon(codex)
 		const later = "After the restart."
 		codex.call(order(later)).refused(t, http.StatusServiceUnavailable, sidecar.GatewayErrorCodeDraining)
+		// the daemon the call runs on still answers ur and the app
+		if held := desk.balance(); held.HeldNanoUsd == 0 || desk.gatewayAddress() != address {
+			t.Fatalf("while its last call ends the daemon shows %+v", held)
+		}
 		if !running.pending() {
 			t.Fatal("the planned restart ended a running call")
 		}
@@ -579,8 +612,9 @@ func TestE2eUserGate2(t *testing.T) {
 		claude := startUserGateHarness(t, ctx, desk.cli, "claude", "ur", "claude")
 		day := &userGateClaudeDay{desk: desk, claude: claude, search: search}
 		early := day.message("Is anyone there?")
-		if reply := claude.start(early.order(t)).reply(); reply.Error == "" && reply.Status != http.StatusServiceUnavailable {
-			t.Fatalf("Claude Code was answered HTTP %d by a gateway that is down: %s", reply.Status, reply.Body)
+		if reply := claude.start(early.order(t)).reply(); !strings.Contains(reply.Error, "no token: ") || !strings.Contains(reply.Error, sidecar.ErrGatewayNotServing.Error()) ||
+			len(world.provider.Calls()) != 0 {
+			t.Fatalf("while the gateway is down Claude Code was told HTTP %d %q %s", reply.Status, reply.Error, reply.Body)
 		}
 		desk.settings.Gateway.KeepaliveInterval = userGateKeepalive
 		desk.stopDaemon()
@@ -605,13 +639,8 @@ func TestE2eUserGate2(t *testing.T) {
 		if removed := desk.cli.status(t, ctx); removed.Listener.Serving || len(removed.Grants.Grants) != 0 {
 			t.Fatalf("the CLI still reports a gateway grant after uninstall: %+v", removed)
 		}
-		for name, text := range map[string]string{"Dana's prompt": userGateClaudePrompt, "Dana's file": userGateToolOutput,
-			"a search's objective": userGateSearchObjective, "a search's query": userGateSearchQuery} {
-			world.serviceLog.Forbid(name, []byte(text))
-		}
-		if findings := world.serviceLog.Scan(); len(findings) != 0 {
-			t.Fatalf("Claude Code's calls leaked %v", findings)
-		}
+		desk.checkPrivacy(map[string]string{"Dana's prompt": userGateClaudePrompt, "Dana's file": userGateToolOutput,
+			"a search's objective": userGateSearchObjective, "a search's query": userGateSearchQuery})
 	})
 }
 
@@ -631,6 +660,8 @@ func TestE2eUserGate3(t *testing.T) {
 		desk := newUserGateDesk(t, ctx, world, executable, "dana-sessions", nil)
 		desk.setModels("codex", directFixtureModel, "model")
 		desk.setModels("claude", directFixtureModel, "opus", "sonnet", "haiku")
+		// Codex gets ur's hooks and its MCP server too
+		desk.cli.confirm(t, ctx, "write these changes", "install", "codex")
 		desk.installGateway("codex")
 		desk.installGateway("claude")
 
@@ -651,6 +682,10 @@ func TestE2eUserGate3(t *testing.T) {
 				start: func(prompt string) *userGateHarnessWait { return codex.start(codexOrder(prompt)) },
 				read:  func(reply *userGateHarnessReply) *userGateResponseAnswer { return reply.response(t) }})
 		}
+		// its person's first words bind Codex two's session, so its MCP server and its model calls act in one run
+		desk.reportHook(harnesses["codex two"], "UserPromptSubmit", map[string]any{"session_id": "gate-3-codex-two", "prompt": userGateBurstPrompt,
+			"model": directFixtureModel, "permission_mode": "default",
+			"transcript_path": filepath.Join(desk.cli.home, ".codex", "sessions", "gate-3-codex-two.jsonl")}, ".codex", "hooks.json")
 		for _, name := range []string{"claude one", "claude two"} {
 			claude := open(name, "claude", "ur", "claude")
 			sessions = append(sessions, &userGateSession{name: name, harness: "claude",
@@ -690,6 +725,9 @@ func TestE2eUserGate3(t *testing.T) {
 			!strings.Contains(config, sidecar.GatewayRunBaseUrlVariable) || strings.Contains(config, sidecar.GatewayTokenPrefix) {
 			t.Fatalf("ur gateway config opencode: %v: %s", err, config)
 		}
+		// the runner is given the last of a token's hour, by its own clock too, and OpenCode's stream outlives it
+		hour := desk.settings.Gateway.TokenLife
+		desk.tokenClock.Advance(userGateRunnerHourLeft - hour)
 		opencode := open("opencode", "opencode", "ur", "gateway", "run", "opencode", "--", "opencode")
 		chat := &userGateSession{name: "opencode", harness: "opencode",
 			start: func(prompt string) *userGateHarnessWait {
@@ -699,6 +737,8 @@ func TestE2eUserGate3(t *testing.T) {
 		sessions = append(sessions, chat)
 		waits[chat.name] = chat.start(userGateBurstPrompt)
 		burst.awaitTaken(ctx, slices.Collect(maps.Values(waits))...)
+		desk.tokenClock.Advance(hour - userGateRunnerHourLeft)
+		runnerLapsed := time.After(userGateRunnerHourLeft)
 
 		// Codex one loses its stream and asks again: it joins its own call and no other's
 		burstCut := newUserGateBurst(t, desk, userGateNextPrompt, 1)
@@ -761,6 +801,12 @@ func TestE2eUserGate3(t *testing.T) {
 		desk.stopDaemon()
 		desk.startDaemon()
 		callCount += len(live)
+		// every token the runner held when its hour was short is over by now, and it asked for the next one by itself
+		select {
+		case <-runnerLapsed:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
 		after := newUserGateBurst(t, desk, userGateNextPrompt, len(live))
 		after.release()
 		for _, session := range live {
@@ -768,6 +814,9 @@ func TestE2eUserGate3(t *testing.T) {
 		}
 		callCount += len(live)
 		desk.awaitProviderCalls(callCount)
+		if view := desk.grant("opencode"); view.BoundTokenCount == 0 || view.LiveTokenCount != view.BoundTokenCount {
+			t.Fatalf("OpenCode has %d live tokens, %d of them its runner's, after the first lapsed", view.LiveTokenCount, view.BoundTokenCount)
+		}
 
 		limited := checkUserGateLimitedUse(t, desk, harnesses, sessions, codexOrder)
 		callCount += limited
@@ -791,10 +840,7 @@ func TestE2eUserGate3(t *testing.T) {
 		desk.awaitProviderCalls(callCount)
 
 		checkUserGateSessions(t, desk, sessions, callCount)
-		world.serviceLog.Forbid("a session's prompt", []byte(userGateBurstPrompt))
-		if findings := world.serviceLog.Scan(); len(findings) != 0 {
-			t.Fatalf("the sessions' calls leaked %v", findings)
-		}
+		desk.checkPrivacy(map[string]string{"a session's prompt": userGateBurstPrompt, "a session's next prompt": userGateNextPrompt, "Dana's calendar": userGateCalendarNote})
 	})
 }
 
@@ -812,9 +858,11 @@ func TestE2eUserGate4(t *testing.T) {
 		desk := newUserGateDesk(t, ctx, world, executable, "dana-plan", nil)
 		laptop := desk.laptop.device.Sidecar()
 		// the login's file is versionless, which the laptop writes once core answered that its network takes them
-		awaitPassiveVaultT3(t, ctx, "the laptop's format-2 admission", func(context.Context) (bool, error) {
-			return laptop.EvsClient().Format2Admitted(), nil
-		})
+		for name, device := range map[string]*sidecar.Sidecar{"the laptop": laptop, "the phone": desk.phone.device.Sidecar()} {
+			awaitPassiveVaultT3(t, ctx, name+"'s format-2 admission", func(context.Context) (bool, error) {
+				return device.EvsClient().Format2Admitted(), nil
+			})
+		}
 		companies.connect(t, ctx, desk.router, laptop)
 
 		// no install turns the plan on, though the plan stands on this device
@@ -972,12 +1020,7 @@ func TestE2eUserGate4(t *testing.T) {
 			t.Fatal("a plan's call reached URnetwork's own provider or broker")
 		}
 		desk.checkLedger(0, 0)
-		// the model part of these private answers and the login stay off the service's logs
-		world.serviceLog.Forbid("a plan's prompt", []byte("With the switch on."))
-		world.serviceLog.Forbid("a plan's answer", []byte(userGatePlanAnswer))
-		if findings := world.serviceLog.Scan(); len(findings) != 0 {
-			t.Fatalf("the plan's calls leaked %v", findings)
-		}
+		desk.checkPrivacy(map[string]string{"a plan's prompt": "With the switch on.", "a plan's answer": userGatePlanAnswer})
 	})
 }
 
