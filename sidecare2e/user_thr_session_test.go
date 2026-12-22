@@ -419,6 +419,30 @@ func (self *thrDesk) pushed(from int) []string {
 	return pushed
 }
 
+// The open row of a branch's work of one of those kinds, or of any where none is named; nil for none. A checkout with
+// commits and changes has two.
+func thrFinishRow(review *sidecar.ThreadReview, repository string, branch string, whats ...string) *sidecar.ThreadReviewRow {
+	for _, group := range review.Groups {
+		if group.Kind == "closed" || group.Kind == "dropped" {
+			continue
+		}
+		for _, row := range group.Rows {
+			if row.Repository == repository && row.Branch == branch && (len(whats) == 0 || slices.Contains(whats, row.What)) {
+				return row
+			}
+		}
+	}
+	return nil
+}
+
+// Waits until the scanner has filed a branch's work, and answers its row.
+func (self *thrDesk) awaitWork(ctx context.Context, repository string, branch string, whats ...string) *sidecar.ThreadReviewRow {
+	self.t.Helper()
+	return thrFinishRow(awaitThrLeft(ctx, self.t, self.desk.app, "the work on "+branch, func(review *sidecar.ThreadReview) bool {
+		return thrFinishRow(review, repository, branch, whats...) != nil
+	}), repository, branch, whats...)
+}
+
 // What an app shows before a Finish.
 func thrFinishSheet(t testing.TB, app *sdk.Sidecar, choice *sidecar.ThreadChoice) *sidecar.ThreadPreview {
 	t.Helper()

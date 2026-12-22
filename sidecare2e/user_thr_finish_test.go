@@ -72,33 +72,6 @@ func (self *thr10Work) nextSweep(ctx context.Context) {
 	self.sweep(ctx, sidecar.DefaultThreadSettings().FolderInterval+time.Second)
 }
 
-// The open row of a branch's work of one of those kinds, or of any where none is named; nil for none. A checkout with
-// commits and changes has two.
-func thr10Row(review *sidecar.ThreadReview, repository string, branch string, whats ...string) (*sidecar.ThreadReviewRow, string) {
-	for _, group := range review.Groups {
-		if group.Kind == "closed" || group.Kind == "dropped" {
-			continue
-		}
-		for _, row := range group.Rows {
-			if row.Repository == repository && row.Branch == branch && (len(whats) == 0 || slices.Contains(whats, row.What)) {
-				return row, group.Kind
-			}
-		}
-	}
-	return nil, ""
-}
-
-// Waits for the open row of a branch's work.
-func (self *thr10Work) await(ctx context.Context, repository string, branch string, whats ...string) *sidecar.ThreadReviewRow {
-	self.t.Helper()
-	review := awaitThrLeft(ctx, self.t, self.desk.app, "the work on "+branch, func(review *sidecar.ThreadReview) bool {
-		row, _ := thr10Row(review, repository, branch, whats...)
-		return row != nil
-	})
-	row, _ := thr10Row(review, repository, branch, whats...)
-	return row
-}
-
 // Waits until the session did as much as want holds, which must be exactly that.
 func (self *thrSession) awaitDone(ctx context.Context, t testing.TB, want []string) {
 	t.Helper()
@@ -153,10 +126,10 @@ func openThr10Work(ctx context.Context, t testing.TB, desk *thrDesk) *thr10Work 
 	desk.host.connect(ctx, desk.desk, "dana")
 	desk.watchFolder(ctx)
 	desk.settle(ctx)
-	self.await(ctx, self.app, thr10Hours, "uncommitted")
-	self.await(ctx, self.api, thr10Limit)
-	self.await(ctx, self.notes, thr10Recipe)
-	self.await(ctx, self.notes, thr10Walks)
+	self.awaitWork(ctx, self.app, thr10Hours, "uncommitted")
+	self.awaitWork(ctx, self.api, thr10Limit)
+	self.awaitWork(ctx, self.notes, thr10Recipe)
+	self.awaitWork(ctx, self.notes, thr10Walks)
 	return self
 }
 
@@ -164,7 +137,7 @@ func openThr10Work(ctx context.Context, t testing.TB, desk *thrDesk) *thr10Work 
 func (self *thr10Work) withoutSession(ctx context.Context, t testing.TB) {
 	t.Helper()
 	before := thrLeftOf(t, self.desk.app)
-	row, _ := thr10Row(before, self.app, thr10Hours, "uncommitted")
+	row := thrFinishRow(before, self.app, thr10Hours, "uncommitted")
 	choice := &sidecar.ThreadChoice{Verb: sidecar.ThreadFinish, Id: row.Id}
 	sheet := thrFinishSheet(t, self.desk.app, choice)
 	want := "Open Claude Code or another harness with sidecar on " + self.sessions.laptop + " to finish this"
@@ -175,7 +148,7 @@ func (self *thr10Work) withoutSession(ctx context.Context, t testing.TB) {
 		t.Error("a Finish the sheet does not offer was taken")
 	}
 	after := thrLeftOf(t, self.desk.app)
-	if held, _ := thr10Row(after, self.app, thr10Hours, "uncommitted"); held == nil || held.State != "open" || held.Revision != row.Revision ||
+	if held := thrFinishRow(after, self.app, thr10Hours, "uncommitted"); held == nil || held.State != "open" || held.Revision != row.Revision ||
 		after.Questions != before.Questions || after.Work != before.Work {
 		t.Errorf("a Finish with no session changed the review\n%s\nto\n%s", thrLeftText(before), thrLeftText(after))
 	}
@@ -224,7 +197,7 @@ func (self *thr10Work) answer(ctx context.Context, t testing.TB) {
 // Step 1: app merges with merge commits, so the drifted branch is updated, checked, committed, merged and pushed.
 func (self *thr10Work) merge(ctx context.Context, t testing.TB) {
 	t.Helper()
-	row := self.await(ctx, self.app, thr10Hours, "uncommitted")
+	row := self.awaitWork(ctx, self.app, thr10Hours, "uncommitted")
 	choice := &sidecar.ThreadChoice{Verb: sidecar.ThreadFinish, Id: row.Id}
 	sheet := thrFinishSheet(t, self.desk.app, choice)
 	if sheet.Plan == nil || len(sheet.Plan.Items) != 1 {
@@ -261,7 +234,7 @@ func (self *thr10Work) merge(ctx context.Context, t testing.TB) {
 	// the branch's own commits were a thread beside its uncommitted change, and the merge holds both
 	self.nextSweep(ctx)
 	awaitThrLeft(ctx, t, self.desk.app, "nothing open on "+thr10Hours, func(review *sidecar.ThreadReview) bool {
-		row, _ := thr10Row(review, self.app, thr10Hours)
+		row := thrFinishRow(review, self.app, thr10Hours)
 		return row == nil
 	})
 }
@@ -269,7 +242,7 @@ func (self *thr10Work) merge(ctx context.Context, t testing.TB) {
 // Step 2: api merges pull requests, so the branch gets one, waits on Marc and closes when the host says it is merged.
 func (self *thr10Work) openPull(ctx context.Context, t testing.TB) {
 	t.Helper()
-	row := self.await(ctx, self.api, thr10Limit)
+	row := self.awaitWork(ctx, self.api, thr10Limit)
 	choice := &sidecar.ThreadChoice{Verb: sidecar.ThreadFinish, Id: row.Id}
 	sheet := thrFinishSheet(t, self.desk.app, choice)
 	if sheet.Plan == nil || len(sheet.Plan.Items) != 1 || sheet.Plan.Items[0].Practice != sidecar.ThreadFinishPull ||
@@ -316,13 +289,13 @@ func (self *thr10Work) openPull(ctx context.Context, t testing.TB) {
 // Step 3: nothing says how notes merges, so the first Finish asks and the second does not.
 func (self *thr10Work) askOnce(ctx context.Context, t testing.TB) {
 	t.Helper()
-	first := self.await(ctx, self.notes, thr10Recipe)
+	first := self.awaitWork(ctx, self.notes, thr10Recipe)
 	choice := &sidecar.ThreadChoice{Verb: sidecar.ThreadFinish, Id: first.Id}
 	if sheet := thrFinishSheet(t, self.desk.app, choice); sheet.Need != "practice" || sheet.Blocked != thr10Practice || sheet.Digest != "" {
 		t.Fatalf("Finish on %s shows %+v", thr10Recipe, sheet)
 	}
 	choice.Practice = sidecar.ThreadFinishMerge
-	for _, one := range []struct{ branch, id string }{{branch: thr10Recipe, id: first.Id}, {branch: thr10Walks, id: self.await(ctx, self.notes, thr10Walks).Id}} {
+	for _, one := range []struct{ branch, id string }{{branch: thr10Recipe, id: first.Id}, {branch: thr10Walks, id: self.awaitWork(ctx, self.notes, thr10Walks).Id}} {
 		choice.Id = one.id
 		sheet := thrFinishSheet(t, self.desk.app, choice)
 		if sheet.Need != "" || sheet.Plan == nil || len(sheet.Plan.Items) != 1 || sheet.Plan.Items[0].Practice != sidecar.ThreadFinishMerge {
@@ -342,7 +315,7 @@ func (self *thr10Work) failChecks(ctx context.Context, t testing.TB) {
 	t.Helper()
 	tip := self.branch(ctx, self.app, thr10Broken, "", map[string]string{"closing.txt": "TODO the hour\n", "doors.txt": "TODO which door\n"})
 	self.settle(ctx)
-	row := self.await(ctx, self.app, thr10Broken)
+	row := self.awaitWork(ctx, self.app, thr10Broken)
 	choice := &sidecar.ThreadChoice{Verb: sidecar.ThreadFinish, Id: row.Id}
 	sheet := thrFinishSheet(t, self.desk.app, choice)
 	from, main := len(self.host.Pushes()), self.hostMain(ctx, "dana/app").Id
@@ -350,7 +323,7 @@ func (self *thr10Work) failChecks(ctx context.Context, t testing.TB) {
 	self.approveFinish(ctx, sheet.Plan.Items)
 	const failed = "tests fail: 2"
 	open := func(review *sidecar.ThreadReview) bool {
-		row, _ := thr10Row(review, self.app, thr10Broken)
+		row := thrFinishRow(review, self.app, thr10Broken)
 		return row != nil && row.State == "open" && row.Next == failed
 	}
 	awaitThrLeft(ctx, t, self.desk.app, "the row that says what failed", open)

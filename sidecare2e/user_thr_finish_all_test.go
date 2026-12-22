@@ -52,16 +52,6 @@ func TestE2eUserThr11(t *testing.T) {
 	})
 }
 
-// A branch's open row, once the scanner has filed it.
-func (self *thrDesk) awaitWork(ctx context.Context, repository string, branch string) *sidecar.ThreadReviewRow {
-	self.t.Helper()
-	review := awaitThrLeft(ctx, self.t, self.desk.app, "the work on "+branch, func(review *sidecar.ThreadReview) bool {
-		return thrOpen(self.t, review, repository, branch)
-	})
-	row, _ := thrBranchRow(self.t, review, repository, branch)
-	return row
-}
-
 // The work as Dana left it: app's two branches, the second in conflict with the main Marc moved, api's one, and web's,
 // which she approved until revoked at an earlier Finish there.
 func openThr11Work(ctx context.Context, t testing.TB, desk *thrDesk) *thr11Work {
