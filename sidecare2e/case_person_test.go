@@ -310,6 +310,11 @@ func TestE2eCasePersonDecidesOnTheirPhone(t *testing.T) {
 			if err := joining.TrustFirstUse(anchor.GenesisSha256); err != nil {
 				t.Fatal(err)
 			}
+			replica, err := joining.OpenMemberReplica(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer replica.Close()
 			number, err := joining.SafetyNumber()
 			if err != nil {
 				t.Fatal(err)

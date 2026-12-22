@@ -75,6 +75,10 @@ func runUserStart1Enrollment(t *testing.T, signedOnboarding bool, qualification 
 		var credential string
 		if signedOnboarding {
 			network, credential = signUpUserStart1(ctx, t, world, space, mailbox)
+			// the hosted store is a compute plan's (§48.11), which T3's own networks are given and a signed-up one buys
+			if err := sidecart3.GrantComputePlan(ctx, network.NetworkId, world.settings.T3.NetworkBalanceDuration); err != nil {
+				t.Fatalf("give Dana's account its compute plan: %v", err)
+			}
 		} else {
 			var err error
 			network, err = world.T3().AddNetwork(ctx, "dana")

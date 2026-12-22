@@ -52,14 +52,14 @@ closing.finish(ctx, t)                                 // last, while the device
 | Check | Read from | What the case says |
 | --- | --- | --- |
 | `privacy` | Every canary of the world's capture, in all encodings, over the blocks' and api's traffic, the stores, Redis, pushes, metrics and logs | `capture.CanaryText(kind)` for text it makes, `closing.Plant(capture, kind, text)` for its own words. A canary no device showed fails; `UnshownKindReasons` names one that no surface can show |
-| `metadata` | The object layouts and Redis key families against `metadata_list.json` | Nothing. The static schema half runs on the Mac, `TestSchemaGuard` in `sidecartest` |
+| `metadata` | The object layouts and Redis key families against `metadata_list.yml` | A family no row names by its key goes in `defaultCaseRedisFamilies` (`case_close_redis_test.go`) with the row that covers it in words, the platform file that had it before Sidecar, or the open question. The static schema half runs on the Mac, `TestSchemaGuard` in `sidecartest` |
 | `once` | The sources it names with `Effects().Read` | `Did`, `Refused` and `Undid` for each effect by its key |
 | `money` | `closing.transferLedger(networks...)`, or a ledger of its own | One line a cause: `Moves`, `MovesNothing`, `DrawsAtLeast` |
 | `record` | `closing.authorityRecord(name, client, names)`, each statement's chain and signature worked out again | `Holds(kind, "by "+device)` once for each statement |
 | `screen` | What the devices showed | `Showed` or `Reads`, then `Says`, or `SaysError` for the words and the next step |
 | `surprises` | Every device's error lines and events, the services' error lines, and the alarm metrics | `Surprises().Expect(reason, kind, pattern, min, max)` for one the case causes. One that never comes fails too |
-| `leftovers` | Processes, listeners, goroutines, files under the temp folder, and the leases in Redis, once everything has closed | `SharedGoroutines` or `SharedPathReasons` with a reason, `Leftovers().Gone(what, read)` for more |
-| `bounds` | The case's time against five minutes, or `settings.Close.Bound`. At the bound it dumps the blocks, devices and goroutines | Nothing |
+| `leftovers` | Processes, listeners, goroutines, files under the temp folder, and the socket leases that still run in Redis, once everything has closed | `SharedGoroutines` or `SharedPathReasons` with a reason, `Leftovers().Gone(what, read)` for more |
+| `bounds` | The case's time against its priority's bound in `user-tests.tsv`: five minutes for P0 and for a name that is not in it, ten for the others, or `settings.Close.Bound`. At the bound it dumps the blocks, devices and goroutines | Nothing |
 | `replay` | The seed, variant, chaos, tips, and the SHA-256 of the `ur` build and of this binary, which holds the fixtures | `closing.Replay(name, value)` for more |
 
 `TestE2eCaseCloseFindsEachPlantedFault` plants one fault of each kind in a world and reads each back.

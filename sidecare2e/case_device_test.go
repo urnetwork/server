@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // A phone that sleeps, wakes and moves (INTEGRATION.md 10.8 item 2; README.md, "Devices"): the sdk app over a link of
 // its own, driven by the calls its operating system makes. A sleeping phone's app is paused and its network gone, so
@@ -20,6 +20,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 )
 
@@ -76,8 +77,9 @@ func openCasePhone(ctx context.Context, t testing.TB, world *World, closing *cas
 	}
 	space := sdk.NewNetworkSpaceWithUrls(t.Context(), world.settings.T3.Sidecar.ApiOrigin, world.T3().Exchange().PlatformUrl(), dial)
 	t.Cleanup(space.Close)
+	root := session.NewByJwt(network.NetworkId, network.OwnerUserId, "dana", false, false).Testing_Sign()
 	return &casePhone{
-		userSdkPhone: openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, components...),
+		userSdkPhone: openUserSdkPhoneWithApp(ctx, t, space, root, openCaseLinkedApp(dial), components...),
 		name:         name, settings: settings, log: log, link: link,
 	}
 }
@@ -95,6 +97,20 @@ func (self *casePhone) awaitPaused(ctx context.Context, t testing.TB, paused boo
 		case <-wait.Done():
 			t.Fatalf("%s's app did not read paused=%t: %v", self.name, paused, wait.Err())
 		}
+	}
+}
+
+// Opens a phone's app with its core on the phone's own link: the core dials with settings of its own, and not with its
+// network space's.
+func openCaseLinkedApp(dial *connect.ClientStrategySettings) func(testing.TB, *userSdkPhone) *sdk.Sidecar {
+	return func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+		t.Helper()
+		app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, nil, phone.settings,
+			func(settings *sidecar.SidecarSettings) { settings.Connect.ClientStrategySettings = dial })
+		if err != nil {
+			t.Fatalf("open the phone's app on its link: %v", err)
+		}
+		return app
 	}
 }
 

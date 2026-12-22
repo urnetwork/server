@@ -12,6 +12,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/hex"
 	"errors"
 	"flag"
@@ -20,7 +21,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -28,6 +31,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/urnetwork/glog"
 
@@ -48,13 +52,44 @@ type caseCloseSettings struct {
 	Privacy *sidecartest.CasePrivacySettings
 	// The events a device raises when something is wrong, beside every kind that ends in alarm.
 	AlarmEventKinds []sidecar.SidecarEventKind
-	// The Redis families a device or a block holds something under for as long as it lives, each with what it is.
-	LeasePrefixes map[string]string
+	// The Redis families outside metadata_list.yml's keys, each with what stands for its row.
+	RedisFamilies []*sidecartest.CaseRedisFamily
+	// What a device or a block holds in Redis for as long as it lives and gives back as it stops.
+	Leases []*caseLease
 }
 
-// A P0 case's: five minutes, or ten with caseCloseP1Settings.
-func defaultCaseCloseSettings() *caseCloseSettings {
+// A lease family whose key is a sorted set of holders, each scored by its lease's end in ms.
+type caseLease struct {
+	What string
+	// The whole of a key.
+	Pattern *regexp.Regexp
+}
+
+// A socket listener renews its lease while it lives and removes it as it closes (§9.8). An evs subscription is not
+// here: it stands for seven days, so that a sleeping device is hinted.
+func defaultCaseLeases() []*caseLease {
+	return []*caseLease{{What: "a socket listener's lease", Pattern: regexp.MustCompile(`^\{sg_[^}]+\}ix$`)}}
+}
+
+// Every planned user case, with its priority.
+//
+//go:embed user-tests.tsv
+var caseInventory string
+
+// 10.3's check 9: a P0 case ends within five minutes on the stack, as a proof of the harness does, and any other
+// planned case within ten.
+func caseBound(caseId string) time.Duration {
+	for line := range strings.Lines(caseInventory) {
+		if fields := strings.Split(line, "\t"); fields[0] == caseId && 2 < len(fields) && fields[2] != "P0" {
+			return 10 * time.Minute
+		}
+	}
+	return 5 * time.Minute
+}
+
+func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 	closeSettings := sidecartest.DefaultCaseCloseSettings()
+	closeSettings.Bound = caseBound(caseId)
 	closeSettings.Leftovers.RootDirectories = []string{os.TempDir()}
 	// a test container runs nothing else as this user, and a device test's daemon may have left its parent
 	closeSettings.Leftovers.CountOrphans = os.Getenv("UR_S12_PUBLIC_SDK") == "1"
@@ -65,7 +100,8 @@ func defaultCaseCloseSettings() *caseCloseSettings {
 			sidecar.SidecarEventRefused, sidecar.SidecarEventIndexMismatch, sidecar.SidecarEventIndexMalformed,
 			sidecar.SidecarEventCredentialStore, sidecar.SidecarEventRecoveryUnseen,
 		},
-		LeasePrefixes: map[string]string{},
+		RedisFamilies: defaultCaseRedisFamilies(),
+		Leases:        defaultCaseLeases(),
 	}
 }
 
@@ -81,8 +117,8 @@ type caseClose struct {
 	world     *World
 	// what every service wrote, from its files, once read
 	serviceLog []byte
-	// the lease keys that stood once every device and block had closed
-	leaseKeys []string
+	// the leases that ran on once every device and block had closed
+	leases    []string
 	leasesErr error
 }
 
@@ -133,7 +169,7 @@ var caseTestBinarySha256 = sync.OnceValue(func() string {
 })
 
 // caseId's close, the first thing its test makes, before the environment, the world and every t.TempDir: what is there
-// now is not the case's. settings nil takes a P0's.
+// now is not the case's. settings nil takes the defaults of its priority.
 func newCaseClose(t *testing.T, caseId string, settings *caseCloseSettings) *caseClose {
 	t.Helper()
 	return newCaseCloseFor(t, t, caseId, settings)
@@ -143,7 +179,7 @@ func newCaseClose(t *testing.T, caseId string, settings *caseCloseSettings) *cas
 func newCaseCloseFor(t testing.TB, reporter sidecartest.CaseReporter, caseId string, settings *caseCloseSettings) *caseClose {
 	t.Helper()
 	if settings == nil {
-		settings = defaultCaseCloseSettings()
+		settings = defaultCaseCloseSettings(caseId)
 	}
 	self := &caseClose{settings: settings}
 	self.captureServiceLog(t, reporter)
@@ -232,6 +268,11 @@ func (self *caseClose) listenServices(t testing.TB) {
 	// said once a process, so by the first case of a run alone
 	if err := surprises.Expect("the private environment has no price list, which server logs the first time it looks for one",
 		sidecartest.CaseSurpriseError, `pro\.yml (cannot be read|is NOT PRESENT)`, 0, 2); err != nil {
+		t.Fatal(err)
+	}
+	// said at each network's grant, so as often as the case creates a paid one
+	if err := surprises.Expect("the private environment has no pro.yml, so a Pro network's data cycle has no amount to grant",
+		sidecartest.CaseSurpriseError, `no Pro data amount configured \(is pro\.yml present\?\)`, 0, 64); err != nil {
 		t.Fatal(err)
 	}
 	surprises.Collect(func(ctx context.Context) error {
@@ -348,20 +389,18 @@ func (self *caseClose) watch(t testing.TB, world *World) {
 		defer self.stateLock.Unlock()
 		self.world, self.capture = world, capture
 	}()
-	// a caller's bearer is in the traffic of the server that checks it, and a minted token in the answer that mints it
-	kindPrefixes := []string{"a bearer sent to "}
-	for _, key := range world.T3().Api().Settings().SecretAnswerKeys {
-		kindPrefixes = append(kindPrefixes, key+" from ")
-	}
-	sourcePrefixes := []string{"api "}
+	// a caller's bearer is in the head of a request to the server that checks it; a secret api mints is in api's own
+	// traffic, its answer and then the exchange that spends it, and in no other server's
+	expected := [][2]string{{"a bearer sent to ", "api "}}
 	for _, name := range WorldBlockNames() {
-		sourcePrefixes = append(sourcePrefixes, name+" request head")
+		expected = append(expected, [2]string{"a bearer sent to ", name + " request head"})
 	}
-	for _, kindPrefix := range kindPrefixes {
-		for _, sourcePrefix := range sourcePrefixes {
-			if err := capture.ExpectCredential(kindPrefix, sidecartest.PrivacyClassHandler, sourcePrefix); err != nil {
-				t.Fatal(err)
-			}
+	for _, key := range world.T3().Api().Settings().SecretAnswerKeys {
+		expected = append(expected, [2]string{key, "api "})
+	}
+	for _, each := range expected {
+		if err := capture.ExpectCredential(each[0], sidecartest.PrivacyClassHandler, each[1]); err != nil {
+			t.Fatal(err)
 		}
 	}
 	if _, err := sidecart3.CaptureStores(world.T3().Net(), nil); err != nil {
@@ -381,11 +420,10 @@ func (self *caseClose) watch(t testing.TB, world *World) {
 	self.OnStall(func() string { return strings.Join(world.progressLines(nil), "\n") })
 	// once every device and block has closed, and before the stores go
 	world.T3().OnClose(func() {
-		keys, err := sidecart3.RedisKeyNames(sidecartest.InspectContext(context.Background()), nil)
+		leases, err := self.readLeases(sidecartest.InspectContext(context.Background()))
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
-		self.leasesErr = err
-		self.leaseKeys = keys
+		self.leases, self.leasesErr = leases, err
 	})
 }
 
@@ -414,7 +452,7 @@ func (self *caseClose) turnOnWorld(t testing.TB) {
 		})
 	}
 	if !self.LeftOut(sidecartest.CaseCheckMetadata) {
-		self.GuardStores("world", func(ctx context.Context) (*sidecartest.SchemaGuardStores, []*sidecartest.SchemaGuardCommunityNetwork, error) {
+		self.GuardStores("world", self.settings.RedisFamilies, func(ctx context.Context) (*sidecartest.SchemaGuardStores, []*sidecartest.SchemaGuardCommunityNetwork, error) {
 			keys, err := sidecart3.RedisKeyNames(ctx, nil)
 			if err != nil {
 				return nil, nil, err
@@ -454,22 +492,40 @@ func (self *caseClose) finish(ctx context.Context, t testing.TB) {
 	self.CheckWorld(ctx)
 }
 
-// The leases that stood once every device and block of the world had closed.
+// Every lease that has not ended, by its key and its holder.
+func (self *caseClose) readLeases(ctx context.Context) (leases []string, returnErr error) {
+	keys, err := sidecart3.RedisKeyNames(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	server.HandleError(func() {
+		server.Redis(ctx, func(client server.RedisClient) {
+			for _, lease := range self.settings.Leases {
+				for _, key := range keys {
+					if !lease.Pattern.MatchString(key) {
+						continue
+					}
+					holders, err := client.ZRangeByScore(ctx, key, &redis.ZRangeBy{
+						Min: fmt.Sprintf("(%d", server.NowUtc().UnixMilli()), Max: "+inf",
+					}).Result()
+					server.Raise(err)
+					for _, holder := range holders {
+						leases = append(leases, fmt.Sprintf("%s %s of %s", lease.What, key, holder))
+					}
+				}
+			}
+		})
+	}, func(err error) {
+		returnErr = err
+	})
+	return leases, returnErr
+}
+
+// The leases that ran on once every device and block of the world had closed.
 func (self *caseClose) leasesLeft(ctx context.Context) ([]string, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if self.leasesErr != nil {
-		return nil, self.leasesErr
-	}
-	left := []string{}
-	for _, key := range self.leaseKeys {
-		for prefix, what := range self.settings.LeasePrefixes {
-			if strings.HasPrefix(key, prefix) {
-				left = append(left, what+" "+key)
-			}
-		}
-	}
-	return left, nil
+	return self.leases, self.leasesErr
 }
 
 // The transfer ledger of networks as it stands at the close: each meter's applied usage is a line, by the cause "<meter>
@@ -546,6 +602,8 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 		if len(read) == 0 || read[0].N != 1 || uint64(len(read)) != tip {
 			return nil, fmt.Errorf("the client keeps %d entries of a log of %d", len(read), tip)
 		}
+		// each member's recovery key as the entries so far bind it: the log's own statement, itself an entry verified here
+		recoveryKeySha256s := map[sidecar.Id][]byte{}
 		for _, each := range read {
 			entry := &bridge.AuthEntry{}
 			if err := proto.Unmarshal(each.EntryBytes, entry); err != nil {
@@ -566,6 +624,23 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 			if signerName == "" {
 				signerName = signerId.String()
 			}
+			recoveryKeySha256 := recoveryKeySha256s[signerId]
+			if recoveryKeySha256 != nil {
+				signerName = caseRecoverySigner
+			}
+			switch bridge.SignedType(signed.GetType()) {
+			case bridge.SignedType_SIGNED_RECOVERY_BIND, bridge.SignedType_SIGNED_RECOVERY_REBIND:
+				// a rebind's fields up to the key are a bind's, by number
+				bind := &protocol.RecoveryBind{}
+				if err := (proto.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(signed.GetBody(), bind); err != nil {
+					return nil, fmt.Errorf("entry %d's recovery binding: %w", each.N, err)
+				}
+				memberId, err := sidecar.IdFromBytes(bind.GetMemberId())
+				if err != nil {
+					return nil, fmt.Errorf("entry %d's member: %w", each.N, err)
+				}
+				recoveryKeySha256s[memberId] = bind.GetSigningKeySha256()
+			}
 			entries = append(entries, &sidecartest.CaseRecordEntry{
 				Kind: strings.ToLower(strings.TrimPrefix(bridge.SignedType(signed.GetType()).String(), "SIGNED_")),
 				Key:  "by " + signerName,
@@ -578,11 +653,19 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 					if !held || !bytes.Equal(chain, digest[:]) {
 						return fmt.Errorf("entry %d is not on the chain the client verified", entry.GetN())
 					}
+					purpose, err := caseStatementPurpose(signed)
+					if err != nil {
+						return err
+					}
+					signedType := bridge.SignedType(signed.GetType())
+					if recoveryKeySha256 != nil {
+						return bridge.VerifyRecoverySigned(signed, purpose, signedType, recoveryKeySha256)
+					}
 					publicKey := state.IdentityKey(signerId)
 					if len(publicKey) == 0 {
 						return fmt.Errorf("entry %d is signed by %s, whom the state admits no key of", entry.GetN(), signerId)
 					}
-					return caseVerifyStatement(signed, publicKey)
+					return bridge.VerifySigned(signed, purpose, signedType, bridge.SignedKeyAlgSigning, publicKey)
 				},
 			})
 		}
@@ -590,23 +673,24 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 	})
 }
 
-// signed under publicKey, an identity key, by the purpose its type is signed for (§6.11).
-func caseVerifyStatement(signed *bridge.Signed, publicKey []byte) error {
+// The signer a record entry names where a member's recovery key signed it (§7.9's Recovery).
+const caseRecoverySigner = "a recovery code"
+
+// The purpose a statement of the authorization log is signed for, by its type (§6.11).
+func caseStatementPurpose(signed *bridge.Signed) (string, error) {
 	signedType := bridge.SignedType(signed.GetType())
-	purpose := ""
 	switch {
 	case signedType == bridge.SignedType_SIGNED_AUDIT_OPT_IN || signedType == bridge.SignedType_SIGNED_AUDIT_OPT_OUT || signed.GetType()>>8 == 0x12:
-		purpose = bridge.SignedPurposeAuthority
+		return bridge.SignedPurposeAuthority, nil
 	case signed.GetType()>>8 == 0x11:
-		purpose = bridge.SignedPurposeAcl
-	default:
-		return fmt.Errorf("the authorization log takes no %s", signedType)
+		return bridge.SignedPurposeAcl, nil
 	}
-	return bridge.VerifySigned(signed, purpose, signedType, bridge.SignedKeyAlgSigning, publicKey)
+	return "", fmt.Errorf("the authorization log takes no %s", signedType)
 }
 
-// The versions repo holds of each path, as "<path> v<version> by <signer>": what each write of the case landed as. A
-// push that landed twice is a version nobody wrote.
+// The versions repo holds of each path, as "<path> v<n> by <signer>": what each write of the case landed as, counted
+// from the path's first, whose own number is its push's base and one (§11.7). A push that landed twice is a version
+// nobody wrote.
 func caseFileVersions(ctx context.Context, repo *sidecar.EvsRepo, signerNames map[sidecar.Id]string, paths ...string) ([]string, error) {
 	keys := []string{}
 	for _, path := range paths {
@@ -617,15 +701,31 @@ func caseFileVersions(ctx context.Context, repo *sidecar.EvsRepo, signerNames ma
 		if !history.Whole {
 			return nil, errors.New("the history of a path is not whole")
 		}
-		for _, version := range history.Versions {
+		for index, version := range history.Versions {
 			signerName := signerNames[version.SignerSidecarId]
 			if signerName == "" {
 				signerName = version.SignerSidecarId.String()
 			}
-			keys = append(keys, caseFileVersion(path, version.Version, signerName))
+			// newest first
+			keys = append(keys, caseFileVersion(path, uint64(len(history.Versions)-index), signerName))
 		}
 	}
 	return keys, nil
+}
+
+// The refs `git ls-remote --refs` lists, each as "<ref> at <commit>".
+func caseGitRefs(listRemote *exec.Cmd) ([]string, error) {
+	out, err := listRemote.Output()
+	if err != nil {
+		return nil, err
+	}
+	refs := []string{}
+	for _, line := range strings.Split(string(out), "\n") {
+		if commit, ref, ok := strings.Cut(line, "\t"); ok {
+			refs = append(refs, ref+" at "+commit)
+		}
+	}
+	return refs, nil
 }
 
 func caseFileVersion(path string, version uint64, signerName string) string {
@@ -791,9 +891,10 @@ func (self *caseCloseRecorder) end() []string {
 // nothing else. START-1 and STORE-1 show it silent on a world with none.
 func TestE2eCaseCloseFindsEachPlantedFault(t *testing.T) {
 	recorder := &caseCloseRecorder{}
-	settings := defaultCaseCloseSettings()
+	settings := defaultCaseCloseSettings("HARNESS-4")
 	settings.Close.SettleTimeout = 5 * time.Second
 	closing := newCaseCloseFor(t, recorder, "HARNESS-4", settings)
+	plantedLeaseKey := "{sg_" + server.NewId().String() + "_0123456789abcdef}ix"
 	release := make(chan struct{})
 	var listener net.Listener
 	leftPath := ""
@@ -866,7 +967,13 @@ func TestE2eCaseCloseFindsEachPlantedFault(t *testing.T) {
 		// 7, surprises: a service's error line and a device's
 		glog.Errorf("case planted service error\n")
 		laptop.Log.Errorf("case planted device error")
-		// 8, leftovers: a goroutine, a listener and a file
+		// 8, leftovers: a goroutine, a listener, a file, and a lease its holder never gave back beside one that ended
+		server.Redis(ctx, func(client server.RedisClient) {
+			server.Raise(client.ZAdd(ctx, plantedLeaseKey,
+				redis.Z{Score: float64(server.NowUtc().Add(time.Hour).UnixMilli()), Member: "held-listener"},
+				redis.Z{Score: float64(server.NowUtc().Add(-time.Hour).UnixMilli()), Member: "ended-listener"}).Err())
+			server.Raise(client.Expire(ctx, plantedLeaseKey, time.Hour).Err())
+		})
 		go func() {
 			<-release
 		}()
@@ -909,6 +1016,7 @@ func TestE2eCaseCloseFindsEachPlantedFault(t *testing.T) {
 		{sidecartest.CaseCheckLeftovers, "TestE2eCaseCloseFindsEachPlantedFault"},
 		{sidecartest.CaseCheckLeftovers, listener.Addr().String()},
 		{sidecartest.CaseCheckLeftovers, "case-planted-"},
+		{sidecartest.CaseCheckLeftovers, "1 left, lease: a socket listener's lease " + plantedLeaseKey + " of held-listener"},
 		{sidecartest.CaseCheckBounds, "over its bound of 1s"},
 		{sidecartest.CaseCheckReplay, "holds no seed"},
 	}
