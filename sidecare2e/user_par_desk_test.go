@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/urnetwork/sdk"
@@ -256,14 +257,23 @@ func (self *parDeskEvents) settled(t testing.TB) (string, string) {
 	return reason, message
 }
 
-// The last events of each type seen, for a failure's words.
+// The last events seen, for a failure's words. The list of hosts is sent again and again and says nothing of the run.
 func (self *parDeskEvents) tail() string {
-	from := max(0, len(self.seen)-12)
-	words := ""
-	for _, event := range self.seen[from:] {
-		words += " " + string(event.Type)
+	words := []string{}
+	for _, event := range self.seen {
+		word := string(event.Type)
+		if word == "hosts" {
+			continue
+		}
+		if message := event.Message(); message != nil && event.Type == sidecar.HarnessEventMessageEnd {
+			word += fmt.Sprintf("(%s %.120q)", message.Role(), message.Text())
+		}
+		if wait := event.Wait(); wait != nil {
+			word += fmt.Sprintf("(%s %s)", wait.Row, wait.Phase)
+		}
+		words = append(words, word)
 	}
-	return fmt.Sprintf("%d events:%s", len(self.seen), words)
+	return fmt.Sprintf("%d events: %s", len(self.seen), strings.Join(words[max(0, len(words)-24):], " "))
 }
 
 // Waits for something the test gates or observes, bounded by the case.
