@@ -55,12 +55,12 @@ func life2AdjustWorld(settings *mailReportSealSettings) func(*WorldSettings) {
 	}
 }
 
-func newLife2ReportWorld(t testing.TB) *life2ReportWorld {
+func newLife2ReportWorld(t testing.TB, configure ...func(*WorldSettings)) *life2ReportWorld {
 	t.Helper()
 	settings := defaultMailReportSealSettings()
 	settings.Mail.Aliases = []string{"inbox"}
 	settings.ReporterLocalPart = "fbl"
-	world, space := newUserSdkWorld(t, life2AdjustWorld(settings))
+	world, space := newUserSdkWorld(t, append([]func(*WorldSettings){life2AdjustWorld(settings)}, configure...)...)
 	userVariantCleanup(t, world.Close)
 	hosts := world.HostsSettings()
 	userVariantCleanup(t, server.Testing_PushAbuseConfig(fmt.Sprintf(

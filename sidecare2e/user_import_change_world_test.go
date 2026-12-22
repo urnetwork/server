@@ -433,6 +433,12 @@ func (self *userImportRoomWorld) readPolicy(ctx context.Context, t testing.TB) {
 // Signs and serves the policy update that pulls featured commits, written by its holders' own builder.
 func (self *userImportRoomWorld) delist(t testing.TB, delistings ...sidecar.ProgramFeaturedDelisting) {
 	t.Helper()
+	self.delistBy(t, computetest.FakePolicySignerPolicy, delistings...)
+}
+
+// As delist, with the update and its tickets signed by signer.
+func (self *userImportRoomWorld) delistBy(t testing.TB, signer computetest.FakePolicySigner, delistings ...sidecar.ProgramFeaturedDelisting) {
+	t.Helper()
 	fake := self.compute.fakePolicy
 	verifier, err := fake.Verifier(false)
 	if err != nil {
@@ -455,16 +461,16 @@ func (self *userImportRoomWorld) delist(t testing.TB, delistings ...sidecar.Prog
 	if err != nil {
 		t.Fatalf("build the policy update: %v", err)
 	}
-	signature, err := fake.SignBytes(build.Document, computetest.FakePolicySignerPolicy)
+	signature, err := fake.SignBytes(build.Document, signer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	batch, err := fake.NewBatch(&computetest.FakeTicketBatchArgs{PolicyVersion: build.Policy.Version, Revocation: true})
+	batch, err := fake.NewBatch(&computetest.FakeTicketBatchArgs{PolicyVersion: build.Policy.Version, Revocation: true, Signer: signer})
 	if err != nil {
 		t.Fatal(err)
 	}
 	self.compute.tickets.Publish(&computetest.FakeSignedPolicy{Version: build.Policy.Version, Policy: build.Policy, Document: build.Document,
-		Signature: signature, Signer: computetest.FakePolicySignerPolicy})
+		Signature: signature, Signer: signer})
 	self.compute.tickets.Sit(batch)
 }
 

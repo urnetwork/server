@@ -238,6 +238,8 @@ type userTierEnclaves struct {
 	iphone *userTierDevice
 	gate   *sidecar.ApprovalGate
 	dana   *casePerson
+	// the broker's own answer to who may start one
+	authority *computeservice.ComputeEnclaveAuthority
 	// the name of the enclave being started, and the enclave the last admitted start made
 	name    string
 	created sidecar.Id
@@ -264,6 +266,11 @@ func (self *userTierSheets) openEnclaves(ctx context.Context, person *userTierPe
 		payEnclaves: newPayEnclaves(self.computeLedgerWorld, mac.device, userTierEnclaveHour),
 		sheets:      self, mac: mac, iphone: iphone, dana: newCasePerson(self.closing, "dana", nil),
 	}
+	authority, err := computeservice.NewComputeEnclaveAuthority(func(context.Context, sidecar.Id) (string, error) { return "pro", nil }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enclaves.authority = authority
 	broker, err := computeservice.NewEnclaveBroker(enclaves.rooms, enclaves)
 	if err != nil {
 		t.Fatal(err)
@@ -348,12 +355,9 @@ func (self *userTierEnclaves) requireMachines(ctx context.Context, want int) {
 	}
 }
 
-// See EnclaveBrokerAuthority: the broker takes a start of the Mac's that carries an approval.
-func (self *userTierEnclaves) AuthorizeEnclave(_ context.Context, caller *computeservice.ComputeCaller, check computeservice.EnclaveBrokerCheck) error {
-	if caller.NetworkId != self.mac.core.Identity().NetworkId || check.Launch != nil && check.Launch.StartAuthority != sidecar.EnclaveStartApproved {
-		return computeservice.ErrEnclaveInvalid
-	}
-	return nil
+// See EnclaveBrokerAuthority: the product's own, which takes a start of the Mac's under the approval of exactly it.
+func (self *userTierEnclaves) AuthorizeEnclave(ctx context.Context, caller *computeservice.ComputeCaller, check computeservice.EnclaveBrokerCheck) error {
+	return self.authority.AuthorizeEnclave(ctx, caller, check)
 }
 
 func (self *userTierEnclaves) EnclaveOffer(context.Context, *computeservice.ComputeCaller, computeservice.EnclaveBrokerCheck) (*computeservice.EnclaveBrokerOffer, error) {

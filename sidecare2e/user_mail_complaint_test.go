@@ -3,9 +3,11 @@
 package sidecare2e
 
 import (
+	"context"
 	"testing"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/smtpedgeservice"
 )
 
@@ -16,8 +18,9 @@ import (
 func TestE2eUserMail4Complaint(t *testing.T) {
 	requireUserSdkFixture(t)
 	run := newUserVariantRun(t, "MAIL-4", userVariantHosted)
+	closing := newCaseClose(t, "MAIL-4", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		mail := newLife2ReportWorld(t)
+		mail := newLife2ReportWorld(t, func(settings *WorldSettings) { joinUserMailWorld(closing, settings) })
 		ctx, world, settings := mail.ctx, mail.world, mail.settings.Mail
 		dana, neighbor, route := mail.networks[0], mail.networks[1], mail.routes[0]
 		capture := world.T3().Net().Capture()
@@ -32,7 +35,7 @@ func TestE2eUserMail4Complaint(t *testing.T) {
 		sent := life2Send(ctx, t, world, settings, dana, "rehearsal", capture.CanaryText("the rehearsal's time"))
 		life2AwaitShown(ctx, t, phoneMail, settings.Mail, sent.sendId, isSent)
 		// her neighbor writes from the same sending address, so the report is not hers by its address alone
-		life2Send(ctx, t, world, settings, neighbor, "neighbor", capture.CanaryText("the neighbor's mail"))
+		beside := life2Send(ctx, t, world, settings, neighbor, "neighbor", capture.CanaryText("the neighbor's mail"))
 		if page := life2ReadReports(ctx, t, world, mail.settings, route, mail.since); len(page.Complaints) != 0 {
 			t.Fatalf("Dana has %d complaints before anyone complained", len(page.Complaints))
 		}
@@ -49,7 +52,9 @@ func TestE2eUserMail4Complaint(t *testing.T) {
 		if status := life2Status(ctx, t, world, dana); len(status.Halts) != 0 {
 			t.Errorf("one complaint halted Dana's mail: %+v", status.Halts[0])
 		}
-		life2AwaitShown(ctx, t, phoneMail, settings.Mail, sent.sendId, isSent)
+		still := life2AwaitShown(ctx, t, phoneMail, settings.Mail, sent.sendId, isSent)
+		closing.Screens().Showed("Dana's phone", "the reported send", still.Outcome+" to "+still.Domain)
+		closing.Screens().Says("Dana's phone", "the reported send", sdk.SidecarSendOutcomeSent)
 		next := life2Send(ctx, t, world, settings, dana, "encore", capture.CanaryText("the encore"))
 		life2AwaitShown(ctx, t, phoneMail, settings.Mail, next.sendId, isSent)
 		messages, err := mailMxMessages(world)
@@ -59,6 +64,29 @@ func TestE2eUserMail4Complaint(t *testing.T) {
 		if len(messages) != 3 {
 			t.Errorf("the recipients' server took %d messages of three", len(messages))
 		}
+		for _, each := range []struct {
+			network *mailNetwork
+			device  string
+			sent    *life2SentMail
+		}{{dana, "Dana's laptop", sent}, {neighbor, "the neighbor's laptop", beside}, {dana, "Dana's laptop", next}} {
+			copied, err := world.AwaitMailMessage(ctx, each.network.Owner(), each.network.ReaderMail, each.sent.subject, nil, settings.Mail)
+			if err != nil {
+				t.Fatalf("%s's own copy of what it sent: %v", each.device, err)
+			}
+			closing.Screens().Showed(each.device, each.sent.subject, copied.Read.Text)
+			closing.Effects().Did(userMail4TakenEffect, each.sent.subject)
+		}
+		closing.Effects().Read(userMail4TakenEffect, func(context.Context) ([]string, error) {
+			messages, err := mailMxMessages(world)
+			subjects := []string{}
+			for _, message := range messages {
+				subjects = append(subjects, message.Header.Get("Subject"))
+			}
+			return subjects, err
+		})
+		closing.leaveOut("the case reads the complaint from the page its network opens, and the log holds the set-up alone", sidecartest.CaseCheckRecord)
+		closing.leaveOut("TestE2eUserMail4 holds the sends' draw to its ledger", sidecartest.CaseCheckMoney)
+		closing.finish(ctx, t)
 		run.Complete()
 	})
 }
