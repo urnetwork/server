@@ -96,6 +96,8 @@ func runUserStore1Native(t *testing.T, run *userVariantRun) {
 			journey.holder, journey.desktop = laptop, laptop
 			journey.repoId = journey.makeRepo(ctx, t, laptop, privacy.Capture.CanaryText("repo name"))
 		}
+		journey.awaitRepo(ctx, t, laptop)
+		journey.awaitRepo(ctx, t, desktop)
 		first, second := journey.clone(ctx, t, laptop), journey.clone(ctx, t, desktop)
 
 		// the first push, and the notice that shows the phone's subscription stands
@@ -381,6 +383,18 @@ func (self *userStore1Journey) makeFolder(ctx context.Context, t testing.TB, nat
 		t.Fatal(err)
 	}
 	return clone, repoId, words
+}
+
+// Waits until a device knows of the repo made a moment ago on another, as it does by the time a person turns to it.
+func (self *userStore1Journey) awaitRepo(ctx context.Context, t testing.TB, native *userVariantNative) {
+	t.Helper()
+	userRecoveryWait(ctx, t, "Dana's repo on "+native.Name, func() (bool, error) {
+		output, err := native.run(ctx, "evs", "ls", self.repoId.String())
+		if err != nil {
+			err = fmt.Errorf("%w\n%s", err, output)
+		}
+		return err == nil, err
+	})
 }
 
 func (self *userStore1Journey) gitIn(native *userVariantNative, dir string) *userStartReturnGit {

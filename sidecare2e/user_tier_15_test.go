@@ -143,12 +143,16 @@ func TestE2eUserTier15(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatalf("the refusal raised no compute_needed: %v", ctx.Err())
 		}
-		for _, action := range []string{sidecar.ComputeActionModel, sidecar.ComputeActionEnclave, sidecar.ComputeActionSearch, sidecar.ComputeActionStorage} {
-			upsell := app.upsell(&sidecar.ComputeAction{Action: action, Reason: sidecar.InferQuotaReasonBalance, Onboarding: true})
-			if *upsell != (sidecar.ComputeUpsell{}) {
-				t.Fatalf("%s during onboarding opened %+v", action, upsell)
+		requireOnboardingOpensNone := func() {
+			t.Helper()
+			for _, action := range []string{sidecar.ComputeActionModel, sidecar.ComputeActionEnclave, sidecar.ComputeActionSearch, sidecar.ComputeActionStorage} {
+				upsell := app.upsell(&sidecar.ComputeAction{Action: action, Reason: sidecar.InferQuotaReasonBalance, Onboarding: true})
+				if *upsell != (sidecar.ComputeUpsell{}) {
+					t.Fatalf("%s during onboarding opened %+v", action, upsell)
+				}
 			}
 		}
+		requireOnboardingOpensNone()
 		if balance := app.balance(); balance.BalanceNanoUsd != 0 || balance.HeldNanoUsd != 0 || len(world.provider.Calls()) != 0 {
 			t.Fatalf("the refused call left %+v and reached the provider %d times", balance, len(world.provider.Calls()))
 		}
@@ -169,6 +173,8 @@ func TestE2eUserTier15(t *testing.T) {
 
 		// the third takes their place, and opens the plan sheet with Compute Mini chosen
 		world.endFixturePlan(ctx, networkId)
+		// with no plan at all, only onboarding keeps the sheet that opens below shut
+		requireOnboardingOpensNone()
 		requireCompute := func(done string) {
 			t.Helper()
 			cards, action, word := tier15Suggestions(t, app, done)

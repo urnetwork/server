@@ -27,6 +27,7 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	covered("api-11", "Redis enrollment attempt histories",
 		`network_enroll\.\{(enroll_key_`+caseRedisId+`\}\.(global|address\.`+caseRedisHash+`)|address_`+caseRedisHash+`\}\.address)`)
 	covered("api-11", "{dpop_<client_id>} (proof jti)", `\{dpop_`+caseRedisId+`\}[A-Za-z0-9_-]+`)
+	covered("api-14", "report attempts per caller address hash", `abuse_report\.\{address_`+caseRedisHash+`\}\.address`)
 	covered("connect-1", "the Redis contract-hole projection (existing)",
 		`contract-hole:v2:\{(`+caseRedisId+`:`+caseRedisId+`\}:(count|members|closed|publication|oversized)|refresh\}:ready)`)
 	covered("connect-1", "the Redis contract_create_request record for retries", `contract_create_request:\{`+caseRedisId+`\}:`+caseRedisId)

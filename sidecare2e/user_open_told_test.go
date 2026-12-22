@@ -138,9 +138,32 @@ func (self *userParStack) sessionEdits(ctx context.Context, t testing.TB, runId 
 // Has the agent read the notes in a turn of its own, and waits until it has nothing more to do.
 func (self *userParStack) readNotes(ctx context.Context, t testing.TB, notes *open6Notes, agent sidecar.HarnessAgent, prompt, holds string) {
 	t.Helper()
-	callId := "read-" + strconv.Itoa(len(self.model.answered())) + "-" + agent.Name()
-	self.model.onText(prompt, userParCalls("", &computetest.ScriptedToolCall{Id: callId, Name: sidecar.HarnessToolEvsRead,
-		Arguments: string(userProgramJson(t, map[string]string{"repo": notes.repo.RepoId().String(), "path": open6Path}))}))
+	callId, read := open8ReadTurn(t, self, notes, agent)
+	self.model.onText(prompt, read)
+	self.readsNotes(ctx, t, agent, prompt, callId, holds)
+}
+
+// The same for an agent on a weak model, which first loads the tool its small first set leaves out.
+func (self *userParStack) loadsAndReadsNotes(ctx context.Context, t testing.TB, notes *open6Notes, agent sidecar.HarnessAgent, prompt, holds string) {
+	t.Helper()
+	callId, read := open8ReadTurn(t, self, notes, agent)
+	self.model.onText(prompt, userParCalls("", &computetest.ScriptedToolCall{Id: "load-" + callId, Name: "tools_load",
+		Arguments: string(userProgramJson(t, map[string]any{"names": []string{sidecar.HarnessToolEvsRead}}))}))
+	self.model.onResult("load-"+callId, func(string) *computetest.ScriptedTurn { return read })
+	self.readsNotes(ctx, t, agent, prompt, callId, holds)
+}
+
+// One call of the agent's for the notes, and its id.
+func open8ReadTurn(t testing.TB, stack *userParStack, notes *open6Notes, agent sidecar.HarnessAgent) (string, *computetest.ScriptedTurn) {
+	t.Helper()
+	callId := "read-" + strconv.Itoa(len(stack.model.answered())) + "-" + agent.Name()
+	return callId, userParCalls("", &computetest.ScriptedToolCall{Id: callId, Name: sidecar.HarnessToolEvsRead,
+		Arguments: string(userProgramJson(t, map[string]string{"repo": notes.repo.RepoId().String(), "path": open6Path}))})
+}
+
+// Prompts the agent, and checks what its scripted read answered.
+func (self *userParStack) readsNotes(ctx context.Context, t testing.TB, agent sidecar.HarnessAgent, prompt, callId, holds string) {
+	t.Helper()
 	self.model.onResult(callId, func(result string) *computetest.ScriptedTurn {
 		if !strings.Contains(result, holds) {
 			t.Errorf("%s read %q, want %q in it", agent.Name(), result, holds)

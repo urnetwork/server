@@ -225,6 +225,8 @@ type userTeeWorldArgs struct {
 	GammaHost string
 	// What the CPU vendor signs; nil for the fake's defaults.
 	Evidence *computetest.FakeTeeEvidenceSettings
+	// What the case adds to the provider with no TEE that is listed beside the seller; nil for the fixture's own.
+	Direct *directComputeExtension
 	// The model of the GPUs its machines name; empty for the fake's own.
 	GpuModel string
 	// Ends the case in the shared close (INTEGRATION.md 10.3) too: says which of its checks the case reads itself, and
@@ -715,8 +717,12 @@ func newUserTeeLedger(t testing.TB, domain string, mail bool, closing *caseClose
 
 func newUserTeeWorld(ctx context.Context, t testing.TB, ledger *computeLedgerWorld, seller *userTeeSeller, ingress *userTeeIngress, args *userTeeWorldArgs) *userTeeWorld {
 	t.Helper()
+	direct := args.Direct
+	if direct == nil {
+		direct = &directComputeExtension{}
+	}
 	self := &userTeeWorld{
-		directComputeWorld: newDirectComputeWorld(t, ctx, ledger), seller: seller, args: args, ingress: ingress,
+		directComputeWorld: newExtendedDirectComputeWorld(t, ctx, ledger, &directFixtureClock{}, direct), seller: seller, args: args, ingress: ingress,
 		authority: &userTeeAuthority{service: seller.service, models: seller.models(), until: time.Now().UTC().Add(24 * time.Hour).Truncate(time.Millisecond)},
 	}
 	self.publishPolicy(nil)
@@ -1548,6 +1554,13 @@ func (self *userTeeAgent) awaitRefusal(ctx context.Context, after int, code side
 func plantUserTee(kind string, text string) {
 	if closing := caseCloseRunning.Load(); closing != nil && 16 <= len(text) {
 		closing.Plant(closing.currentCapture(), kind, text)
+	}
+}
+
+// Tells the running close, if there is one, what one of a person's devices showed them as what.
+func showUserTee(device string, what string, text string) {
+	if closing := caseCloseRunning.Load(); closing != nil {
+		closing.Screens().Showed(device, what, text)
 	}
 }
 

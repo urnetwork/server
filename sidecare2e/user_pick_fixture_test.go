@@ -691,6 +691,6 @@ func (self *userPickWorld) checkCalls(t testing.TB, ctx context.Context, closing
 	}
 	closing.Effects().Read(effect, read)
 	if calls, err := read(ctx); err != nil || !slices.Equal(calls, numbered) {
-		t.Errorf("the record on %s holds the calls %q, want %q: %v", device.Name, calls, numbered, err)
+		t.Errorf("the record on %s holds the calls %q, want %q: %v. %s", device.Name, calls, numbered, err, device.recorded(vault, self.devices...))
 	}
 }
