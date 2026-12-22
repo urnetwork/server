@@ -308,7 +308,13 @@ func (self *dueDesk) ur(ctx context.Context, t testing.TB, args ...string) strin
 	t.Helper()
 	window, cancel := context.WithTimeout(ctx, self.settings.TerminalTimeout)
 	defer cancel()
-	command := self.terminal.command(window, self.terminal.executable, args...)
+	return dueTyped(window, t, self.terminal, args...)
+}
+
+// Runs ur in a terminal of its own and returns what it printed.
+func dueTyped(ctx context.Context, t testing.TB, cli *userGatewayCli, args ...string) string {
+	t.Helper()
+	command := cli.command(ctx, cli.executable, args...)
 	terminal, err := pty.Start(command)
 	if err != nil {
 		t.Fatalf("open a terminal for ur %v: %v", args, err)
