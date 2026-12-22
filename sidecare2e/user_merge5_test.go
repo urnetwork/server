@@ -13,7 +13,6 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -454,19 +453,15 @@ func (self *merge5Network) settled(ctx context.Context, contract *merge5Contract
 	return settled
 }
 
-// The sweep reads the database's own clock, so the contract's past moves instead: every time of it goes back by its
-// lifetime, and the row its close wrote follows from the same trigger.
+// The sweep reads the database's own clock, so the contract's deadline moves instead, to just after its close: what a
+// closed contract may not change is its close, and the row that close wrote takes the new deadline by the same trigger.
 func (self *merge5Network) passDeadline(ctx context.Context, t testing.TB, contract *merge5Contract) {
 	t.Helper()
 	moved := int64(0)
 	server.Tx(ctx, func(tx server.PgTx) {
-		moved = server.RaisePgResult(tx.Exec(ctx, fmt.Sprintf(`
-			UPDATE transfer_contract SET
-				create_time = create_time - interval '%[1]d seconds',
-				expiration_time = expiration_time - interval '%[1]d seconds',
-				close_time = close_time - interval '%[1]d seconds'
-			WHERE contract_id = $1
-		`, int64((model.DefaultContractExpiration+time.Second)/time.Second)), contract.contractId)).RowsAffected()
+		moved = server.RaisePgResult(tx.Exec(ctx, `
+			UPDATE transfer_contract SET expiration_time = close_time + interval '1 millisecond' WHERE contract_id = $1
+		`, contract.contractId)).RowsAffected()
 	})
 	if moved != 1 {
 		t.Fatalf("the contract %s has %d rows", contract.name, moved)
