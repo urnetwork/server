@@ -38,6 +38,7 @@ import (
 // to her retained mail, while Ben continues to read his own private mailbox.
 func TestE2eUserEnc4IncarnationMail(t *testing.T) {
 	requireUserSdkFixture(t)
+	qualification := newUserVariantRun(t, "ENC-4", "default")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
 			settings.Blocks = append(settings.Blocks, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge)
@@ -245,6 +246,7 @@ func TestE2eUserEnc4IncarnationMail(t *testing.T) {
 			!bytes.Equal(drop.Commitment, after.Commitment()) {
 			t.Fatalf("the SMTP receiver could not verify Cleo's covering drop key: %v", err)
 		}
+		userEncRestartVaults(t, world, qualification)
 		const nextSubject = "Cleo's later private booking"
 		const nextBody = "The rehearsal moved after Cleo withdrew the share."
 		later := deliver(cleoLaptop, cleoMail, cleoAddress, "cleo-after-revoke", nextSubject, nextBody)
@@ -261,6 +263,7 @@ func TestE2eUserEnc4IncarnationMail(t *testing.T) {
 		if key := indexer.Sidecar().GkmHeldKey(cleoRepoId, nextPush.GetGeneration()); userEnc4MailKeyMatches(key, nextPush) {
 			t.Fatal("the withdrawn indexer holds the later message's generation key")
 		}
+		qualification.Complete()
 		t.Log("Cleo's phone opened a message sealed to the exact new mailbox generation; the withdrawn indexer had neither that key nor read scope")
 	})
 }

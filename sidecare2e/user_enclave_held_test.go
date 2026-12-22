@@ -20,6 +20,7 @@ import (
 )
 
 func TestE2eUserEnc3Held(t *testing.T) {
+	qualification := newUserVariantRun(t, "ENC-3", "default")
 	settings := newUserEncSettings("dana-enc3-held")
 	settings.Measured = newUserTeeEnclaves(t)
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
@@ -177,6 +178,7 @@ func TestE2eUserEnc3Held(t *testing.T) {
 			read, err := userEncReleasedThere(step, room, repoId, path)
 			return read, err
 		})
+		userEncRestartVaults(t, world.World, qualification)
 		if read := readThere("after"); read.failed || !strings.Contains(read.text, "sorrel canary") {
 			t.Errorf("the enclave's agent read the released version as %s", read.text)
 		}
@@ -199,6 +201,7 @@ func TestE2eUserEnc3Held(t *testing.T) {
 		}
 		phone.check(t)
 		world.requirePrivate(t, map[string]string{"ENC-3 invitation": "hyssop canary", "ENC-3 released note": "sorrel canary", "ENC-3 held note": "lovage canary"})
+		qualification.Complete()
 	})
 }
 
