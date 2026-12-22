@@ -65,6 +65,25 @@ func UseNoIpDbForTest(t testing.TB) (reads func() int) {
 	}
 }
 
+// Makes GetArinInfo read the ARIN database at path, with the old one beside it
+// if there is one, for the rest of a serial test, and puts the process's pair
+// back afterwards. It is opened as the runtime opens the deployed one, and
+// stays open as in UseIpDbFileForTest.
+func UseArinDbFileForTest(t testing.TB, path string) {
+	t.Helper()
+	pair, err := openArinDatabasePair(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := arinDbPair
+	arinDbPair = func() (*arinDatabasePair, error) {
+		return pair, nil
+	}
+	t.Cleanup(func() {
+		arinDbPair = previous
+	})
+}
+
 // Serves one exact address from a synthetic location for the rest of a
 // serial test. Other addresses still consult the previous overrides.
 func UseIpOverrideForTest(t testing.TB, addr netip.Addr, ipInfo IpInfo) {

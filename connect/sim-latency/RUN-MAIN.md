@@ -180,12 +180,11 @@ a deterministic regression test. A separate Sol 6.1 low agent then reruns the
 affected test and required suite; do not accept a debugging agent's test run as
 the independent completion result.
 
-Winner-review SQL guard qualification also requires
-`COMPETITION_WINNER_REVIEW_SQL_TEST=true` in the selected test binaries'
-environment. These guards own fresh, networkless PostgreSQL 18 fixture
-containers; they never use a live database. Before execution, verify that the
-local `postgres:18` tag resolves to the same image ID as the qualification's
-digest-pinned `postgres:18@sha256:…` image: the helper uses `--pull=never`.
+The winner-review SQL guards run with the server root package's other database
+tests, without a variable of their own. Each owns a fresh database on the test
+environment's PostgreSQL 18 (`server/test-env.sh`); they never use a live
+database. Before execution, verify that the test environment's PostgreSQL runs
+the qualification's digest-pinned `postgres:18@sha256:…` image.
 Qualification must fail on any skipped test as well as any failure. Compilation
 and non-SQL passes do not qualify a skipped SQL body. Retain each attempt's
 pre/post container inventory and owned cleanup evidence; preserve failed or

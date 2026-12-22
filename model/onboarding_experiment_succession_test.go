@@ -3,7 +3,6 @@
 package model
 
 import (
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -80,18 +79,18 @@ func TestSequenceTestClosedFromTheStopUntilTheSuccessor(t *testing.T) {
 }
 
 // The checked-in registries (config/main/onboarding.yml and
-// reengagement.yml, next to the server checkout or at URNETWORK_CONFIG_ROOT)
+// reengagement.yml, server.Testing_ConfigCheckoutFile)
 // leave no such gap. A failure names the entry: register its successor from
 // its stop's day, and release that config before it.
 func TestRegistryFilesFollowEveryStop(t *testing.T) {
 	now := server.NowUtc()
 	var o onboardingYaml
-	connect.AssertEqual(t, nil, yaml.Unmarshal(configRepoFile(t, filepath.Join("main", "onboarding.yml")), &o))
+	connect.AssertEqual(t, nil, yaml.Unmarshal(server.Testing_ConfigCheckoutFile(t, "main/onboarding.yml"), &o))
 	for _, gap := range ExperimentStopGaps(o.Onboarding.Experiments, now) {
 		t.Errorf("onboarding.yml: %s", gap)
 	}
 	var r reengagementYaml
-	connect.AssertEqual(t, nil, yaml.Unmarshal(configRepoFile(t, filepath.Join("main", "reengagement.yml")), &r))
+	connect.AssertEqual(t, nil, yaml.Unmarshal(server.Testing_ConfigCheckoutFile(t, "main/reengagement.yml"), &r))
 	for _, gap := range ExperimentStopGaps(r.Reengagement.Experiments, now) {
 		t.Errorf("reengagement.yml: %s", gap)
 	}

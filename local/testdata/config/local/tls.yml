@@ -1,7 +1,7 @@
 # Synthetic local test fixture: the hosts the transport TLS of the Connect
 # handler and the proxy service may serve (server/tls.go). The suite's tests
 # that complete a handshake self-sign or bring their own loader, so this
-# fixture's vault has no tls tree; TestTransportTls, which reads a pair, runs
-# only on the portable root the release gate generates.
+# fixture's vault has no tls tree. TestTransportTls, which reads a pair, brings
+# its own, except on the portable root the release gate generates.
 allowed_hosts:
   - fixture.example
