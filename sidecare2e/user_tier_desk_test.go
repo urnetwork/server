@@ -36,6 +36,12 @@ const (
 	tierDeskSellerHourNanoUsd = 5_000_000
 
 	tierDeskResult = "SIDECAR_E2E_TIER_DESK_RESULT "
+
+	// A case takes about a minute. Its own bound ends before the runner's, so a
+	// case that waits for ever says what it waited for.
+	tierDeskCaseTimeMax = 4 * time.Minute
+	// How long a device has to raise what its server has told it.
+	tierDeskEventTimeMax = time.Minute
 )
 
 // The Stripe fixture with the network space a phone's SDK opens on.
@@ -70,6 +76,8 @@ func runTierDesk(t *testing.T, caseId string, configure func(*WorldSettings), ru
 		}
 		return ledger
 	}, clock, func(ctx context.Context, fixture *computeLedgerStripeFixture) {
+		ctx, cancel := context.WithTimeout(ctx, tierDeskCaseTimeMax)
+		defer cancel()
 		world := &tierDesk{computeLedgerStripeFixture: fixture, space: space, stripeClock: clock, qualification: qualification}
 		world.advance(0)
 		world.seedSeller(ctx, map[string]int64{"cpu-1": tierDeskSellerHourNanoUsd})

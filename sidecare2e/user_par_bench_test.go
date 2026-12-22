@@ -672,6 +672,8 @@ func (self *par16Host) run(ctx context.Context, request harnessbench.ParallelReq
 			}
 		}
 	}
+	// the trial's person watches the run: a question nobody watches takes its own recommendation at once
+	defer self.harness.UiBroker().AttachPerson(agent.Run().Id())()
 	limit := time.NewTimer(par16TrialLimit)
 	defer limit.Stop()
 	seen := []string{}
@@ -736,7 +738,10 @@ func (self *par16Host) run(ctx context.Context, request harnessbench.ParallelReq
 	wall := time.Since(start)
 	passed := trial.passes(workspace, answer)
 	run := agent.Run().Id()
-	agent.Close()
+	// a helper stays open for its person after the run that launched it, and a trial leaves nothing to the next
+	for _, open := range self.harness.Agents() {
+		open.Close()
+	}
 	observed, err := self.read(ctx, run)
 	if err != nil {
 		return harnessbench.CalibrationObservation{}, none, fmt.Errorf("%s on %s/%t: %w", request.Trial.TaskId, request.Setting, request.Enabled, err)

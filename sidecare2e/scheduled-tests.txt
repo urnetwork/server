@@ -175,7 +175,13 @@ user stack default sidecare2e TestE2eUserPay4Run
 user stack default sidecare2e TestE2eUserPay4Sealed
 user stack default sidecare2e TestE2eUserPay5
 user stack default sidecare2e TestE2eUserPay6
+user stack default sidecare2e TestE2eUserPay6Names
+user stack default sidecare2e TestE2eUserPay6Sends
 user stack default sidecare2e TestE2eUserPay7
+user stack default sidecare2e TestE2eUserPay7BrokerStop
+user stack default sidecare2e TestE2eUserPay7Harness
+user stack default sidecare2e TestE2eUserPay7RedisLost
+user stack default sidecare2e TestE2eUserPay7Search
 user stack hosted sidecare2e TestE2eUserStore5 tags=sidecar_native_s5,sidecar_page_console
 user stack fixture sidecare2e TestE2eUserNet5
 user stack default sidecare2e TestE2eUserModel6
@@ -243,6 +249,7 @@ user stack default sidecare2e TestE2eUserIrev1
 user stack default sidecare2e TestE2eUserIrev2
 user stack default sidecare2e TestE2eUserIrev3
 user stack default sidecare2e TestE2eUserIrev4
+user stack default sidecare2e TestE2eUserIrev4Left
 user stack default sidecare2e TestE2eUserIrev5
 user stack default sidecare2e TestE2eUserIrev6
 user stack default sidecare2e TestE2eUserTmpl16
@@ -251,6 +258,7 @@ user stack default sidecare2e TestE2eUserTmpl18
 user stack default sidecare2e TestE2eUserTmpl19
 user stack default sidecare2e TestE2eUserIrev11
 user stack default sidecare2e TestE2eUserCache6
+user stack hosted sidecare2e TestE2eUserFl6
 user stack default sidecare2e TestE2eUserFl7
 user stack default sidecare2e TestE2eUserFl8
 user stack hosted sidecare2e TestE2eUserFl9
@@ -269,3 +277,18 @@ user stack default sidecare2e TestE2eUserTmpl10
 user stack default sidecare2e TestE2eUserTmpl10Guardrails
 user stack default sidecare2e TestE2eUserTmpl7Refused
 user stack default sidecare2e TestE2eUserTmpl9Update
+user stack default sidecare2e TestE2eUserCache3Redaction
+user stack default sidecare2e TestE2eUserCache5
+user stack default sidecare2e TestE2eUserTmpl11
+user stack default sidecare2e TestE2eUserTmpl11Gate
+user stack default sidecare2e TestE2eUserTmpl11Weekly
+user stack default sidecare2e TestE2eUserTmpl12
+user stack default sidecare2e TestE2eUserTmpl12Notes
+user stack default sidecare2e TestE2eUserTmpl12Weekly
+user stack default sidecare2e TestE2eUserTmpl13
+user stack default sidecare2e TestE2eUserTmpl13Install
+user stack default sidecare2e TestE2eUserTmpl13Weekly
+user stack default sidecare2e TestE2eUserTmpl14
+user stack default sidecare2e TestE2eUserTmpl14Finders
+user stack default sidecare2e TestE2eUserTmpl14Weekly
+user stack default sidecare2e TestE2eUserTmpl15

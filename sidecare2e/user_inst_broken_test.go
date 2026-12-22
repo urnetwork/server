@@ -174,9 +174,10 @@ func TestE2eUserInst18(t *testing.T) {
 					tb.Errorf("%s: %s", on.Name, change)
 				}
 			}
-			for _, change := range userOffChanges(data, userOffFiles(tb, on, on.State(), nil)) {
-				if strings.HasPrefix(change, "gone ") {
-					tb.Errorf("%s: the data: %s", on.Name, change)
+			requireUserOffAsItWas(tb, on, data)
+			for file := range data {
+				if strings.HasPrefix(file, on.State()+"/harness/") && !on.Exists(file) {
+					tb.Errorf("%s: %s, a record of the entries still there, is gone", on.Name, file)
 				}
 			}
 

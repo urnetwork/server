@@ -128,8 +128,8 @@ type safeEnclave struct {
 	received []string
 }
 
-// Admits build1 as an agents' enclave of Dana's, writes its settings with egress and registers its agent. openAgents
-// comes first.
+// Admits build1 as an agents' enclave of Dana's, writes its settings with egress and registers its agent, launched by one
+// on her laptop. openAgents comes first.
 func (self *safeDesk) addEnclave(ctx context.Context, t testing.TB, me *sidecar.AgentMeRegistration, egress sidecar.EnclaveEgressMode) *safeEnclave {
 	t.Helper()
 	laptop := self.laptop.Sidecar()
@@ -157,7 +157,7 @@ func (self *safeDesk) addEnclave(ctx context.Context, t testing.TB, me *sidecar.
 	}
 	admission, err := admitter.Admit(ctx, &sidecar.EnclaveAdmitArgs{
 		Bootstrap: bootstrap, SidecarId: identity.SidecarId, IdentityPublicKey: identity.IdentityPublicKey,
-		ProfileExpiresMs: self.clock.Now().Add(24 * time.Hour).UnixMilli(), Origin: sidecar.SidecarActConfirmed,
+		ProfileExpiresMs: time.Now().Add(24 * time.Hour).UnixMilli(), Origin: sidecar.SidecarActConfirmed,
 	})
 	if err != nil || len(admission.ProposalId) != 0 {
 		t.Fatalf("admit %s: %+v, %v", safeEnclaveName, admission, err)
@@ -177,7 +177,7 @@ func (self *safeDesk) addEnclave(ctx context.Context, t testing.TB, me *sidecar.
 		Version: 1, EnclaveId: enclave.id, Name: safeEnclaveName, Shape: "cpu-4", Role: "agents", Provider: "reference", Label: string(sidecar.ComputeLabelAp),
 		Egress: string(egress), Incarnations: []*sidecar.EnclaveProvisionState{{
 			Incarnation: 1, Step: sidecar.EnclaveStepRunning, Tries: 1, Bootstrap: bootstrap, SidecarId: &identity.SidecarId,
-			StepMs: self.clock.Now().UnixMilli(),
+			StepMs: time.Now().UnixMilli(),
 		}},
 	}); err != nil {
 		t.Fatalf("write %s's settings: %v", safeEnclaveName, err)
@@ -185,12 +185,21 @@ func (self *safeDesk) addEnclave(ctx context.Context, t testing.TB, me *sidecar.
 	guest := &WorldNetwork{T3Network: self.network.T3Network, Clients: devices}
 	enclave.agents = userBotAgentsClient(t, enclave.device)
 	awaitWorldRepoKeys(t, ctx, self.world, guest, me.AgentsRepoId)
-	registration, err := enclave.agents.Register(ctx, &sidecar.AgentRegisterArgs{Name: safeEnclaveAgent, Harness: "urnetwork", Model: "fixture", Host: safeEnclaveName})
-	if err != nil || registration.Name != safeEnclaveAgent {
-		t.Fatalf("register %s's agent: %+v, %v", safeEnclaveName, registration, err)
+	// Dana's agent on her laptop launched the one in build1, which a Harness registers as a child: it has no repo of its
+	// own until it sends, and reads what comes to it in its parent's.
+	const launcher = "launcher"
+	parent, err := userBotAgentsClient(t, self.laptop).Register(ctx, &sidecar.AgentRegisterArgs{Name: launcher, Harness: "urnetwork", Model: "fixture", Host: "laptop"})
+	if err != nil || parent.Name != launcher {
+		t.Fatalf("register the laptop's agent: %+v, %v", parent, err)
 	}
 	for _, network := range []*WorldNetwork{self.network, guest} {
-		awaitWorldRepoKeys(t, ctx, self.world, network, registration.Card.AgentRepo)
+		awaitWorldRepoKeys(t, ctx, self.world, network, parent.InboxRepoId)
+	}
+	registration, err := enclave.agents.Register(ctx, &sidecar.AgentRegisterArgs{
+		Name: safeEnclaveAgent, Harness: "urnetwork", Model: "fixture", Host: safeEnclaveName, Parent: launcher, ChildOfHarness: true,
+	})
+	if err != nil || registration.Name != safeEnclaveAgent || registration.InboxRepoId != parent.InboxRepoId {
+		t.Fatalf("register %s's agent: %+v, %v", safeEnclaveName, registration, err)
 	}
 	return enclave
 }

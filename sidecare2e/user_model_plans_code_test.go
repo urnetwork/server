@@ -182,9 +182,8 @@ func TestE2eUserModel8(t *testing.T) {
 		}
 		requireUserPlanReferrer(t, plans)
 		plans.checkUnnamed(t)
-		plans.checkTokens(t, map[string][]byte{
-			"Sam's record":        userPlanRecord(t, ctx, server, sam.vault),
-			"the agents' context": userPlanContext(t, grok),
+		plans.checkTokens(t, userPlanRecord(t, ctx, phone, sam.vault), map[string][]byte{
+			userPlanContextSource: userPlanContext(t, grok),
 			"the terminal":        []byte(transcript),
 		})
 		qualification.complete()
@@ -335,7 +334,8 @@ func TestE2eUserModel8Accounts(t *testing.T) {
 			t.Fatal("a renewal token was spent twice")
 		}
 		requireUserPlanReferrer(t, plans)
-		plans.checkTokens(t, map[string][]byte{"Sam's record": userPlanRecord(t, ctx, server, sam.vault)})
+		runUserPlanAgent(t, ctx, app, phone, grok, userPlanGrokModel)
+		plans.checkTokens(t, userPlanRecord(t, ctx, phone, sam.vault))
 	})
 }
 
@@ -406,6 +406,9 @@ func requireUserPlanReferrer(t testing.TB, plans *userPlanWorld) {
 		t.Fatalf("the company took %d requests of devices and %d answers of the person", devices, answers)
 	}
 }
+
+// How a scan names what the plan's models were sent.
+const userPlanContextSource = "the agents' context"
 
 // Everything the plan's models were sent: the agents' whole context.
 func userPlanContext(t testing.TB, api *computetest.FakePlanApi) []byte {

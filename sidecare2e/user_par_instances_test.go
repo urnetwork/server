@@ -41,8 +41,9 @@ func withParInstances(t *testing.T, timeout time.Duration, run func(t testing.TB
 		settings.ContextWindow, settings.MaxOutput = parSellerWindow, parSellerOutput
 		settings.CatalogModel = func(row *protocol.InferCatalogModel) { row.Tools = true }
 		settings.SecondListed, settings.Direct = true, parSellerExtension(ledger.t, clock, engine)
+		settings.FundingNanoUsd = parSellerFunding
 		tee = newTeeComputeWorld(ledger.t, ctx, ledger, settings)
-		return &parRemote{compute: tee.directComputeWorld, caller: tee.addCallersWithFunding(ctx, "dana-instances", 1, parSellerFunding)[0]}
+		return &parRemote{compute: tee.directComputeWorld, caller: tee.addTeeCallers(ctx, "dana-instances", 1)[0]}
 	}, func(t testing.TB, ctx context.Context, remote *parRemote) {
 		run(t, ctx, &parInstances{parSellers: remote.sellers(), tee: tee})
 	})

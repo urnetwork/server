@@ -431,9 +431,11 @@ func (self *caseClose) watch(t testing.TB, world *World) {
 	}()
 	// a caller's bearer is in the head of a request to the server that checks it; a secret api mints is in api's own
 	// traffic, its answer and then the exchange that spends it, and in no other server's; and a service token is in
-	// the answer that mints it and then a bearer
-	expected := [][2]string{{"a bearer sent to ", "api "}, {"service_token", "api response body"}}
-	for _, name := range WorldBlockNames() {
+	// the answer that mints it and then a bearer. The compute block, which a compute world adds, checks one as the
+	// others do. A member invite's bearer is in api's answer that mints it and the request that joins by it; its join
+	// secret, which only the two people hold, is in neither
+	expected := [][2]string{{"a bearer sent to ", "api "}, {"service_token", "api response body"}, {"member_invite", "api "}}
+	for _, name := range append(WorldBlockNames(), worldBlockComputeLedger) {
 		expected = append(expected, [2]string{"a bearer sent to ", name + " request head"}, [2]string{"service_token", name + " request head"})
 	}
 	for _, key := range world.T3().Api().Settings().SecretAnswerKeys {
@@ -840,6 +842,9 @@ type caseNetwork struct {
 	// every signed statement of its log, as "<type> by <device>", in the log's order, a repo of a kind of its own as
 	// "repo_create(vault) by <device>"
 	statements []string
+	// why its log holds nothing but its genesis, in place of statements: another person's network, which a refused step
+	// must leave as it was
+	unwritten string
 }
 
 // One path a case wrote, by a device that still reads it at the close, with every version the case made, oldest first.
@@ -928,6 +933,9 @@ func (self *caseClose) expect(networks ...*caseNetwork) {
 			}
 		}
 		record := self.authorityRecord(name, each.client, each.deviceNames)
+		if each.unwritten != "" {
+			record.HoldsNothing(each.unwritten)
+		}
 		for _, statement := range each.statements {
 			kind, signer, _ := strings.Cut(statement, " ")
 			record.Holds(kind, signer)

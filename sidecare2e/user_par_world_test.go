@@ -212,6 +212,8 @@ func openParPhoneView(ctx context.Context, t testing.TB, stack *parStack) *parPh
 	}
 	result := &parPhoneView{view: view, laptop: "device:" + desk.Identity().SidecarId.String()}
 	cores := []*sidecar.Sidecar{desk, phone}
+	// a device that has heard of a newer config than it has verified reviews no key
+	syncUserBot5(ctx, t, cores...)
 	registerUserParKey(ctx, t, stack.view, desk, cores)
 	registerUserParKey(ctx, t, view, phone, cores)
 	phoneId, networkId := phone.Identity().SidecarId, desk.Identity().NetworkId

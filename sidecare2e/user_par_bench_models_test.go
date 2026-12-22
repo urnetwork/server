@@ -306,7 +306,8 @@ func (self par16Style) builds(script *par16Script, arm par16Arm, trial *par16Tri
 		}
 		polls.got("build", poll("poll-1"))
 		polls.got("poll-1", poll("poll-2"))
-		polls.got("poll-2", list)
+		// the checks end during its second look, and it hears so first
+		polls.told(par16Checks, list)
 		polls.says(computetest.ScriptedMatch{ToolCallId: "list"}, "Done.")
 		return polls.turns
 	}

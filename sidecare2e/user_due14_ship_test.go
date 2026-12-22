@@ -172,9 +172,8 @@ func (self *due14Dana) works(ctx context.Context, t testing.TB, name string, wan
 	if clock.RemainingMinutes != want.minutes || clock.Due.Sub(clock.Requested) != time.Hour || clock.Due.Sub(clock.WrapAt) != 6*time.Minute {
 		t.Fatalf("%s's run counts %d minutes for its 10, want %d, and wraps up at %s, due %s", name, clock.RemainingMinutes, want.minutes, clock.WrapAt, clock.Due)
 	}
-	shown, err := self.cli.command(ctx, self.cli.executable, "harness", "deadline", agent.Name()).CombinedOutput()
-	if err != nil || !strings.Contains(string(shown), fmt.Sprintf("about %d min", want.minutes)) {
-		t.Fatalf("the terminal doesn't show about %d min: %v\n%s", want.minutes, err, shown)
+	if shown := dueTyped(ctx, t, self.cli, "harness", "deadline", agent.Name()); !strings.Contains(shown, fmt.Sprintf("about %d min", want.minutes)) {
+		t.Fatalf("the terminal doesn't show about %d min:\n%s", want.minutes, shown)
 	}
 	for i := range polished {
 		turns[1+i].stall.Release()

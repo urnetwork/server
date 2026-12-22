@@ -110,9 +110,15 @@ func TestE2eUserPay3Sealed(t *testing.T) {
 // Dana's agent has spent its day on sealed calls. The next one names the agent's day, another agent's goes on, and
 // Dana's yes on the phone serves the first agent again.
 func TestE2eUserPay4Sealed(t *testing.T) {
-	run := readUserPayRun(t, "PAY-4", 1)
-	runTeeComputeCase(t, defaultTeeComputeWorldSettings(), func(ctx context.Context, world *teeComputeWorld) {
-		t := world.t
+	// the approved raise goes to the broker by the device's own client
+	runUserPayLedger(t, "PAY-4", 1, nil, func(ctx context.Context, run *userPayRun, ledger *computeLedgerWorld) {
+		t := ledger.t
+		world := newTeeComputeWorld(t, ctx, ledger, defaultTeeComputeWorldSettings())
+		defer func() {
+			if t.Failed() {
+				world.logCalls()
+			}
+		}()
 		callers := world.addTeeCallers(ctx, "pay4-sealed", 2)
 		laptop := callers[0]
 		devices := &userPay4Devices{directComputeWorld: world.directComputeWorld, laptop: laptop, phone: callers[1],
@@ -166,5 +172,4 @@ func TestE2eUserPay4Sealed(t *testing.T) {
 		world.heldDirect(ctx, laptop, 0)
 		checkUserPayPrivacy(t, world.World, world.serviceLog, userPaySealedPrompt, userPaySealedAnswer)
 	})
-	run.qualify(t, nil, false)
 }
