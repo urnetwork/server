@@ -274,7 +274,7 @@ func (self *scrubDesk) continueAway(ctx context.Context, t testing.TB, git *scru
 	}
 	away := *self.safeDesk
 	away.laptop, away.laptopRecord, away.terminal = self.spare, self.spareRecord, self.sparecli
-	away.desktop, away.harness, away.events = self.openSpare(t)
+	away.desktop, away.harness, away.events = self.openSpare(ctx, t, &away)
 	if list := scrubList(t, away.desktop); len(list.Entries) != 0 || !list.DeviceOnly {
 		t.Fatalf("the other computer lists %d redactions, device only %t", len(list.Entries), list.DeviceOnly)
 	}
@@ -319,17 +319,13 @@ func (self *scrubDesk) continueAway(ctx context.Context, t testing.TB, git *scru
 }
 
 // The app on Dana's other computer, over that computer's daemon.
-func (self *scrubDesk) openSpare(t testing.TB) (*sdk.Sidecar, *sdk.SidecarHarness, *safeDeskEvents) {
+func (self *scrubDesk) openSpare(ctx context.Context, t testing.TB, away *safeDesk) (*sdk.Sidecar, *sdk.SidecarHarness, *safeDeskEvents) {
 	t.Helper()
 	// the runtime directory is where an app looks for its computer's daemon as it opens
 	laptop := os.Getenv("XDG_RUNTIME_DIR")
 	t.Setenv("XDG_RUNTIME_DIR", self.sparecli.variable("XDG_RUNTIME_DIR"))
 	defer t.Setenv("XDG_RUNTIME_DIR", laptop)
-	app, err := sdk.NewSidecarRemote(nil, sdk.DefaultSidecarSettings())
-	if err != nil {
-		t.Fatalf("open the app on the other computer: %v", err)
-	}
-	t.Cleanup(app.Close)
+	app := away.openDesktop(ctx, t, self.phone.space)
 	view, err := app.NewHarness("")
 	if err != nil {
 		t.Fatalf("open the other computer's Harness from the app: %v", err)
