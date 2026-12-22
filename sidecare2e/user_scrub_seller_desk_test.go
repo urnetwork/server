@@ -440,7 +440,7 @@ func (self *scrubAudit) addApprovals(ctx context.Context, t testing.TB, record *
 	if err := reader.Sync(ctx, vaultId); err != nil {
 		t.Fatal(err)
 	}
-	entries, _ := reader.EntriesOfKinds(vaultId, 0, sidecar.RecordKindApprovalRequest, sidecar.RecordKindApprovalDecision, sidecar.RecordKindAutoVerdict)
+	entries, _ := reader.EntriesOfKinds(vaultId, 0, sidecar.RecordKindApproval, sidecar.RecordKindApprovalDecision, sidecar.RecordKindAutoVerdict)
 	for _, entry := range entries {
 		self.add("an approval's record", entry.Body)
 	}

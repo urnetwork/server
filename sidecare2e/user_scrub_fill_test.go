@@ -187,7 +187,7 @@ func TestE2eUserScrub6(t *testing.T) {
 		if words := "It sends the github-pat value you redacted to " + scrubGitApiHost; !strings.Contains(wait.Text, words) || !strings.Contains(wait.Text, marker) {
 			t.Fatalf("the card does not name the token's kind and where it goes:\n%s", wait.Text)
 		}
-		if reason, _ := desk.laptop.Sidecar().SafetyAskReason(wait.ApprovalId); reason != sidecar.SafetyReasonRule {
+		if reason, _ := desk.laptop.Sidecar().SafetyAskReason(wait.ApprovalId); reason != uint32(sidecar.SafetyReasonRule) {
 			t.Fatalf("the laptop asked Dana for reason %d, not by a rule", reason)
 		}
 		if keys := git.keys(t, "/repos/"+scrubGitApp+"/branches"); len(keys) != 0 {
