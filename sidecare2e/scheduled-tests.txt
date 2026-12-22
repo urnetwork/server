@@ -130,6 +130,13 @@ user stack hosted sidecare2e TestE2eUserStart3
 user stack hosted sidecare2e TestE2eUserRec5
 user stack hosted sidecare2e TestE2eUserWeb2 tags=sidecar_native_s5
 user stack recorded-harnesses sidecare2e TestE2eUserBot6
+user stack default sidecare2e TestE2eUserBot9
+user stack default sidecare2e TestE2eUserBot9CutAnswers
+user stack default sidecare2e TestE2eUserBot9Weak
+user stack default sidecare2e TestE2eUserBot10Calendar
+user stack default sidecare2e TestE2eUserBot10Laptop
+user stack hosted sidecare2e TestE2eUserBot11
+user stack hosted sidecare2e TestE2eUserBot11Limits
 user stack hosted sidecare2e TestE2eUserLife4
 user stack fake-provider sidecare2e TestE2eUserEnc1
 user stack hosted sidecare2e TestE2eUserStart4
