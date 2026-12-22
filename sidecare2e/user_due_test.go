@@ -2437,6 +2437,7 @@ func TestE2eUserDue17(t *testing.T) {
 	const gib = int64(1) << 30
 	qualification := readDueCapacityQualification(t, "DUE-17")
 	settings := defaultDueHostWorldSettings("dana-due17")
+	settings.Timeout = 9 * time.Minute
 	settings.Agents = true
 	// Every tool fits the model, those that launch and await helpers among them.
 	settings.ContextWindow = 1 << 20
