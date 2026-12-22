@@ -13,7 +13,9 @@ import (
 // The narrow callback supports deterministic tests with no database or secrets.
 type releasePreflightQuery func(context.Context, string, ...any) error
 
-const releaseIdentitySQL = `SELECT current_database(), current_user,
+// The login is the session's user: a login whose role setting makes it act as
+// another role has that role as its current user.
+const releaseIdentitySQL = `SELECT current_database(), session_user,
     COALESCE(inet_server_addr()::text, ''), pg_is_in_recovery(),
     current_setting('transaction_read_only'),
     current_setting('max_connections')::int,
