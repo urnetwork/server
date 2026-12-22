@@ -26,6 +26,12 @@ import (
 // update log keep the values alone, so a fold needs no stored entries and no
 // backfill. Until the first load is done, a search goes to the database index,
 // as every search does, and finds only the values themselves there.
+//
+// A load that fails is tried again, from where it stopped, and the searches stay
+// at the database index until one is done. A search there can read a large part
+// of the realm, so requests of many processes that start at once must not each
+// make one: they wait for the load (WaitForInitialSync), as the network name
+// rule does (model/network_name_load.go).
 
 func DefaultSearchLocalSettings() *SearchLocalSettings {
 	return &SearchLocalSettings{
@@ -108,26 +114,45 @@ func NewSearchLocalWithFold(ctx context.Context, impl Search, settings *SearchLo
 	return searchLocal
 }
 
+// Loads the index, then keeps it on the update log until the search closes. A
+// read that fails ends its load or poll alone, and the next try goes on after
+// UpdatePollTimeout. It used to end the updates for the life of the process and
+// close the search, which then answered from the part it had loaded.
 func (self *SearchLocal) update(initialSyncDone context.CancelFunc) {
 	defer self.cancel()
 
+	startTime := time.Now()
+	valueCount := 0
 	var startValueId server.Id
-	for {
-		values := self.OrderedSearchValues(self.ctx, startValueId, searchLocalUpdateLimit)
-		if len(values) == 0 {
-			break
+	load := func() {
+		for {
+			values := self.OrderedSearchValues(self.ctx, startValueId, searchLocalUpdateLimit)
+			if len(values) == 0 {
+				return
+			}
+			for _, value := range values {
+				self.index(&SearchValueUpdate{
+					SearchValue: *value,
+				})
+			}
+			valueCount += len(values)
+			startValueId = values[len(values)-1].ValueId
 		}
-		for _, value := range values {
-			self.index(&SearchValueUpdate{
-				SearchValue: *value,
-			})
+	}
+	for server.HandleError(load) != nil {
+		select {
+		case <-self.ctx.Done():
+			return
+		case <-time.After(self.settings.UpdatePollTimeout):
 		}
-		startValueId = values[len(values)-1].ValueId
 	}
 	initialSyncDone()
+	glog.Infof("[s][%s]loaded %d values in %s\n", self.Realm(), valueCount, time.Since(startTime).Round(time.Millisecond))
 
 	for {
-		self.pollUpdates(searchLocalUpdateLimit)
+		server.HandleError(func() {
+			self.pollUpdates(searchLocalUpdateLimit)
+		})
 
 		select {
 		case <-self.ctx.Done():
