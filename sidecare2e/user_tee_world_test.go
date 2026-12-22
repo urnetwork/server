@@ -203,6 +203,8 @@ type userTeeWorldArgs struct {
 	Mail bool
 	// The region the seller claims for its model; empty for userTeeRegion.
 	Region string
+	// What the CPU vendor signs; nil for the fake's defaults.
+	Evidence *computetest.FakeTeeEvidenceSettings
 }
 
 // Count plain machines in the region the seller claims, each on a chip of its own.
@@ -251,7 +253,7 @@ func newUserTeeSeller(t testing.TB, args *userTeeWorldArgs) *userTeeSeller {
 		sellerClock.stepMax = 0
 	}
 	var err error
-	if self.evidence, err = computetest.NewFakeTeeEvidence(&computetest.FakeTeeEvidenceArgs{Seed: userTeeSeed, Clock: clock}); err != nil {
+	if self.evidence, err = computetest.NewFakeTeeEvidence(&computetest.FakeTeeEvidenceArgs{Seed: userTeeSeed, Settings: args.Evidence, Clock: clock}); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(self.evidence.Close)
@@ -343,6 +345,7 @@ type userTeeIngress struct {
 	capture   *sidecartest.PrivacyCapture
 	stateLock sync.Mutex
 	narrow    func(*protocol.InferPrepareAnswer)
+	relist    func(*protocol.InferCatalogAnswer)
 	lose      func() bool
 }
 
@@ -379,6 +382,13 @@ func (self *userTeeIngress) setNarrow(narrow func(*protocol.InferPrepareAnswer))
 	self.narrow = narrow
 }
 
+// Edits every catalog the broker answers from here on, as a broker that lists what it likes; nil passes them unread.
+func (self *userTeeIngress) setRelist(relist func(*protocol.InferCatalogAnswer)) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.relist = relist
+}
+
 // Asks lose of every relayed answer from here on; where it says so the device's connection drops and the answer is lost
 // on its way.
 func (self *userTeeIngress) setLose(lose func() bool) {
@@ -409,7 +419,7 @@ func (self *userTeeIngress) ServeHTTP(writer http.ResponseWriter, request *http.
 	}
 	lb := &worldLb{block: self.block}
 	self.stateLock.Lock()
-	narrow, lose := self.narrow, self.lose
+	narrow, relist, lose := self.narrow, self.relist, self.lose
 	self.stateLock.Unlock()
 	if lose != nil && request.URL.Path == "/v1/infer" {
 		recorder := httptest.NewRecorder()
@@ -424,17 +434,21 @@ func (self *userTeeIngress) ServeHTTP(writer http.ResponseWriter, request *http.
 		writer.Write(recorder.Body.Bytes())
 		return
 	}
-	if narrow == nil || request.URL.Path != "/v1/infer/prepare" {
+	var edit func([]byte) []byte
+	switch {
+	case narrow != nil && request.URL.Path == "/v1/infer/prepare":
+		edit = func(body []byte) []byte { return userTeeEdited(body, &protocol.InferPrepareAnswer{}, narrow) }
+	case relist != nil && request.URL.Path == "/v1/catalog":
+		edit = func(body []byte) []byte { return userTeeEdited(body, &protocol.InferCatalogAnswer{}, relist) }
+	default:
 		lb.ServeHTTP(writer, forwarded)
 		return
 	}
 	recorder := httptest.NewRecorder()
 	lb.ServeHTTP(recorder, forwarded)
 	body := recorder.Body.Bytes()
-	answer := &protocol.InferPrepareAnswer{}
-	if recorder.Code == http.StatusOK && proto.Unmarshal(body, answer) == nil {
-		narrow(answer)
-		body, _ = proto.Marshal(answer)
+	if recorder.Code == http.StatusOK {
+		body = edit(body)
 	}
 	for name, values := range recorder.Header() {
 		if name != "Content-Length" {
@@ -443,6 +457,19 @@ func (self *userTeeIngress) ServeHTTP(writer http.ResponseWriter, request *http.
 	}
 	writer.WriteHeader(recorder.Code)
 	writer.Write(body)
+}
+
+// body with edit made to the message it encodes, as it is where it encodes none.
+func userTeeEdited[M proto.Message](body []byte, message M, edit func(M)) []byte {
+	if proto.Unmarshal(body, message) != nil {
+		return body
+	}
+	edit(message)
+	edited, err := proto.Marshal(message)
+	if err != nil {
+		return body
+	}
+	return edited
 }
 
 // The seller's billing contract, which a deployment supplies: one account, and every answer read from the seller's own
