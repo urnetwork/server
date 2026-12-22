@@ -667,9 +667,12 @@ func (self *userFlHarness) tool(ctx context.Context, call *userFlHarnessCall, re
 	if err := self.keep(block); err != nil {
 		return err
 	}
-	fields["tool_response"] = block.text
-	if _, err := self.hook(ctx, "PostToolUse", fields); err != nil {
-		return err
+	// both vendors raise PostToolUse for a call that succeeded, and the install has no hook on a failed one
+	if !block.failed {
+		fields["tool_response"] = block.text
+		if _, err := self.hook(ctx, "PostToolUse", fields); err != nil {
+			return err
+		}
 	}
 	return self.ask(ctx, reply)
 }

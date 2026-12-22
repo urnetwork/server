@@ -134,7 +134,7 @@ func TestE2eUserCache4(t *testing.T) {
 		}
 
 		// the broker's metering of the same calls, booked by the real ledger
-		world.paidLot(ctx, core.Identity().NetworkId, 20*computeLedgerCredit)
+		userCache4TopUp(t, ctx, world, core.Identity().NetworkId, 20*computeLedgerCredit)
 		booked := 0
 		for _, calls := range []struct {
 			model string
@@ -375,6 +375,18 @@ func (self *directComputeWorld) settleUserCacheCall(ctx context.Context, dana *u
 		},
 	}, true); err != nil {
 		self.t.Fatal(err)
+	}
+}
+
+// Buys Dana a second lot, past the small one every network of the world starts with.
+func userCache4TopUp(t testing.TB, ctx context.Context, world *directComputeWorld, networkId sidecar.Id, amount int64) {
+	t.Helper()
+	credited, err := computeledger.ComputeCreditLot(world.computeLedgerWorld.env, ctx, world.computeLedgerWorld.settings, &computeledger.ComputeCreditRequest{
+		NetworkId: networkId, Kind: computemodel.ComputeLotKindPurchase, Market: computemodel.ComputeMarketGooglePlay,
+		MarketRef: "cache-share-" + networkId.String(), AmountNanoUsd: amount,
+	})
+	if err != nil || !credited.Credited || !credited.Projected {
+		t.Fatalf("credit Dana's second lot: %+v, %v", credited, err)
 	}
 }
 

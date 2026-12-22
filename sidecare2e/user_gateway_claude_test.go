@@ -159,8 +159,8 @@ func (self *userGateClaudeDay) work(ctx context.Context, t testing.TB) {
 		agent.tools = []string{"Bash"}
 		stalls, waits = append(stalls, stall), append(waits, self.claude.start(agent.order(t)))
 	}
-	for _, stall := range stalls {
-		awaitUserGateStall(t, ctx, stall)
+	for index, stall := range stalls {
+		awaitUserGateStall(t, ctx, stall, waits[index])
 	}
 	waits[0].awaitPings(3)
 	results := []string{}

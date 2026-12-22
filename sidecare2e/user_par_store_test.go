@@ -45,8 +45,8 @@ const (
 	userPar11StoreDelay = 10 * time.Second
 )
 
-// userPar11Task is one of Dana's long tasks: a tool call a turn, each asked for
-// once the one before has its result.
+// userPar11Task is one of Dana's long tasks: a plan and then a card a turn, each
+// asked for once the call before has its result.
 type userPar11Task struct {
 	name   string
 	prompt string
@@ -65,8 +65,13 @@ func (self *userPar11Task) callId(turn int) string {
 	return fmt.Sprintf("%s-%02d", self.name, turn)
 }
 
+func (self *userPar11Task) planId() string {
+	return self.name + "-plan"
+}
+
+// Every call of the task, in order.
 func (self *userPar11Task) callIds() []string {
-	callIds := []string{}
+	callIds := []string{self.planId()}
 	for turn := 1; turn <= self.turns; turn += 1 {
 		callIds = append(callIds, self.callId(turn))
 	}
@@ -98,7 +103,7 @@ func (self *userPar11Task) script(t testing.TB, model *userParModel, stall *comp
 		}
 		return next
 	}
-	model.onText(self.prompt, turn(1))
+	model.onWork(t, self.planId(), self.prompt, turn(1))
 	for number := 1; number <= self.turns; number += 1 {
 		model.onResult(self.callId(number), func(string) *computetest.ScriptedTurn { return turn(number + 1) })
 	}
@@ -716,17 +721,18 @@ func (self *userPar11Reading) checkPrefix(t testing.TB, task *userPar11Task) {
 // and that each call's context rebuilds to the hash recorded before it was sent.
 func awaitUserPar11Run(ctx context.Context, t testing.TB, rig *userPar11Rig, runId sidecar.Id, task *userPar11Task) *userPar11Reading {
 	t.Helper()
+	callIds := task.callIds()
 	var reading *userPar11Reading
 	awaitPassiveVaultT3(t, ctx, "the whole run on the phone", func(ctx context.Context) (bool, error) {
 		reading = readUserPar11Run(ctx, t, rig, runId)
 		reading.checkPrefix(t, task)
-		return len(reading.callIds) == task.turns && len(reading.view.Calls) == task.turns+1, nil
+		return len(reading.callIds) == len(callIds) && len(reading.view.Calls) == len(callIds)+1, nil
 	})
-	_, calls := userBot4Rebuild(ctx, t, rig.record, rig.vaultId, runId, rig.laptopId, computetest.ScriptedModelDefaultName, task.turns+1)
-	if len(calls) != task.turns+1 {
-		t.Fatalf("the run has %d model calls, want %d", len(calls), task.turns+1)
+	_, calls := userBot4Rebuild(ctx, t, rig.record, rig.vaultId, runId, rig.laptopId, computetest.ScriptedModelDefaultName, len(callIds)+1)
+	if len(calls) != len(callIds)+1 {
+		t.Fatalf("the run has %d model calls, want %d", len(calls), len(callIds)+1)
 	}
-	for turn, callId := range task.callIds() {
+	for turn, callId := range callIds {
 		last := calls[turn+1].Request.Messages[len(calls[turn+1].Request.Messages)-1]
 		if last.ToolCallId != callId {
 			t.Errorf("model call %d answers %q, want the result of %s", turn+2, last.ToolCallId, callId)

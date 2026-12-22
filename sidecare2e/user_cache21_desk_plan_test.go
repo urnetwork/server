@@ -87,6 +87,9 @@ func newCache21DeskPlan(t testing.TB, world *directComputeWorld) *cache21DeskPla
 func (self *cache21DeskPlan) connect(ctx context.Context, t testing.TB, caller *directComputeCaller) {
 	t.Helper()
 	core := caller.device.Sidecar()
+	awaitPassiveVaultT3(t, ctx, "the device's leave to keep a plan's login", func(context.Context) (bool, error) {
+		return core.EvsClient().Format2Admitted(), nil
+	})
 	signin, err := caller.ReviewPlansForTest(self.issuer, cache21DeskPlanPerson)
 	if err != nil {
 		t.Fatal(err)

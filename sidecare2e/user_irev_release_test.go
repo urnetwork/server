@@ -31,6 +31,7 @@ const (
 	irevFinding = "The note names the wrong version."
 	// the program's work that needs no answer from Dana
 	irevOtherWork = "next.json"
+	irevPlanCall  = "plan"
 	// how the run and its card name a delivery that failed
 	irevFailed = "Didn't pass review"
 )
@@ -194,6 +195,14 @@ func (self *userReviewDesk) decided(ctx context.Context, t testing.TB, request *
 	}
 }
 
+// Dana's vault still holds the request open: the answer named by after decided nothing.
+func (self *userReviewDesk) undecided(ctx context.Context, t testing.TB, id sidecar.Id, after string) {
+	t.Helper()
+	if saved, err := self.writer.Approvals().Decision(ctx, id); saved != nil || !errors.Is(err, sidecar.ErrRecordApprovalPending) {
+		t.Fatalf("%s left the decision %+v: %v", after, saved, err)
+	}
+}
+
 // The held send belongs to Dana alone. Her phone is told of it by an id with
 // nothing of the message, and neither an agent, nor the computer that asked,
 // nor a command nobody typed can answer it.
@@ -220,9 +229,7 @@ func (self *userReviewDesk) guarded(ctx context.Context, t testing.TB, parked *s
 	if output, err := runUserCliWithoutTty(command); err == nil {
 		t.Fatalf("a command with no person at a terminal released the send: %s", output)
 	}
-	if saved, err := self.writer.Approvals().Decision(ctx, parked.ApprovalId); err != nil || saved != nil {
-		t.Fatalf("a refused answer left a decision: %v", err)
-	}
+	self.undecided(ctx, t, parked.ApprovalId, "a refused answer")
 	self.request(ctx, t, parked.ApprovalId)
 }
 
@@ -249,9 +256,7 @@ func (self *userReviewDesk) approve(ctx context.Context, t testing.TB, laptop *u
 	if output := laptop.confirm(t, ctx, irevFinding, "", "approve", id); !strings.Contains(output, "nothing changed") {
 		t.Fatalf("ur approve answered a person who only pressed return: %s", output)
 	}
-	if saved, err := self.writer.Approvals().Decision(ctx, parked.ApprovalId); err != nil || saved != nil {
-		t.Fatalf("an empty answer left a decision: %v", err)
-	}
+	self.undecided(ctx, t, parked.ApprovalId, "an empty answer")
 	laptop.confirm(t, ctx, self.mailbox.Address, "y", "approve", id)
 	record, err := laptop.core.Record()
 	if err != nil {
@@ -451,7 +456,13 @@ func (self *userReviewMailbox) script(t testing.TB, release *userReviewRelease, 
 			turn(&computetest.ScriptedMatch{Model: irevWorker, ToolCallId: "after", ToolResultText: "Successfully wrote"}, "The next plan is written. The message is waiting for Dana."))
 	}
 	if !scheduled {
-		// An unscheduled run is told what became of its call, and says so to the agent that started it.
+		// A run with no signed schedule writes down what it understood before it changes a file.
+		plan := turn(&computetest.ScriptedMatch{Model: irevWorker}, "", userReviewPlan(t, irevPlanCall, "The release note is sent.")...)
+		plan.Usage = &sidecar.InferUsage{InputTokens: 120, OutputTokens: 19}
+		if err := self.model.Script(plan); err != nil {
+			t.Fatal(err)
+		}
+		// It is told what became of its call, and says so to the agent that started it.
 		turns = append(turns, turn(&computetest.ScriptedMatch{Model: irevWorker}, "The note was never sent. Nobody answered."), turn(&computetest.ScriptedMatch{Model: irevJudge}, irevPass),
 			turn(&computetest.ScriptedMatch{Model: irevWorker}, "received"))
 	}
@@ -685,9 +696,12 @@ func (self *userReviewDesk) judge(ctx context.Context, t testing.TB, release *us
 				var tool, id string
 				var failed bool
 				if !event.Decode("toolName", &tool) || !event.Decode("toolCallId", &id) || !event.Decode("isError", &failed) || failed {
-					t.Fatalf("the call %s to %s failed", id, tool)
+					var result json.RawMessage
+					event.Decode("result", &result)
+					t.Fatalf("the call %s to %s failed: %s", id, tool, result)
 				}
 				switch {
+				case tool == sidecar.AgentToolWorkPlan && id == irevPlanCall && len(delivery.cards) == 0 && delivery.schedule == (sidecar.Id{}):
 				case tool == "write" && id == "save" && len(delivery.cards) == 0:
 				case tool == "write" && id == "after" && delivery.parked != nil:
 					otherWork = true
@@ -806,16 +820,15 @@ type userReviewLeft struct {
 	release *userReviewRelease
 	child   sidecar.HarnessAgent
 	parked  *sidecar.HarnessParkedCall
-	// the calls the scripted models had before the run's first
+	// the calls the scripted models had before the run's work, which its plan comes before
 	start int
-	turns []*computetest.ScriptedTurn
 }
 
 // An agent that one of Dana's agents started, with no schedule and nobody
 // watching. Its held send keeps the whole seven days.
 func (self *userReviewDesk) unscheduled(ctx context.Context, t testing.TB, release *userReviewRelease) *userReviewLeft {
 	t.Helper()
-	tools := []string{"mail_send", "write"}
+	tools := []string{"mail_send", "write", sidecar.AgentToolWorkPlan}
 	lead, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: release.name + "-lead", Model: irevWorker, Tools: tools})
 	if err != nil {
 		t.Fatal(err)
@@ -828,10 +841,10 @@ func (self *userReviewDesk) unscheduled(ctx context.Context, t testing.TB, relea
 		t.Fatal(err)
 	}
 	userProgramIdle(ctx, t, lead)
-	left := &userReviewLeft{desk: self, release: release, start: len(self.model.Calls())}
-	stall, turns := self.script(t, release, false)
+	// its first call is the plan
+	left := &userReviewLeft{desk: self, release: release, start: len(self.model.Calls()) + 1}
+	stall, _ := self.script(t, release, false)
 	defer stall.Release()
-	left.turns = turns
 	events, unsubscribe := self.watch(ctx)
 	defer unsubscribe()
 	if left.child, err = self.harness.Launch(ctx, lead.Id(), &sidecar.HarnessLaunchSpec{Name: release.name, Model: irevWorker, Instructions: irevProgramTask, Tools: tools}); err != nil {

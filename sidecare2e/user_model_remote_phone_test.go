@@ -94,7 +94,7 @@ func TestE2eUserModel3Phone(t *testing.T) {
 		if err := keeper.AwaitKept(ctx, 0); err != nil {
 			t.Fatal(err)
 		}
-		spent += directFixtureCharge
+		spent += userModelPhoneCharge
 		balance(0)
 		calls, _ := phone.keeps.snapshot()
 		world.checkDirectPrivacy(userDirectPrompt, calls[0])
@@ -120,7 +120,7 @@ func TestE2eUserModel3Phone(t *testing.T) {
 		world.awaitProviderEnd(ctx, calls[1].Nonce)
 		prompt(userDirectRetryPrompt)
 		answered(directFixtureAnswer)
-		spent += directFixtureCharge
+		spent += userModelPhoneCharge
 		// The provider charged nothing for the answer she stopped.
 		world.clock.Advance(world.settings.Broker.DirectPendingMaxAge)
 		settleJob(ctx)
@@ -133,11 +133,13 @@ func TestE2eUserModel3Phone(t *testing.T) {
 		// The provider serves its costlier model past what her budget has left.
 		world.ledger.setBudget(identity.NetworkId, &computemodel.ComputeBudgetLine{
 			SubjectId: identity.SidecarId, Budget: computemodel.ComputeBudgetDevice, Period: computemodel.ComputeBudgetPeriodDay,
-			CapNanoUsd: spent + userOverrunLeft,
+			// the answers before were charged a day ago, and this is a new day's budget
+			CapNanoUsd: userOverrunLeft,
 		})
 		costlier := directFixtureTurn()
 		costlier.ServedModel = directFixtureOther
-		costlier.Usage = &computetest.FakeInferenceUsage{InputTokens: 900, OutputTokens: 450}
+		// userOverrunCharge at the phone world's prices
+		costlier.Usage = &computetest.FakeInferenceUsage{InputTokens: 90_000, OutputTokens: 45_000}
 		world.provider.Script(costlier)
 		prompt("Compare the two remote answers.")
 		served := chat.await(ctx, t, sidecar.HarnessEventUiRequest)
@@ -176,8 +178,9 @@ func TestE2eUserModel3Phone(t *testing.T) {
 		}
 		question := overruns()
 		if status := engy(question); !question.CanAnswer || !status.Open || status.State != "in_use" || status.Count != 1 ||
+			!status.StopPreview.Complete("engy") || len(status.StopPreview.Models) != 2 ||
 			len(question.Overruns) != 1 || question.Overruns[0].OverrunNanoUsd != userOverrunPast || question.Overruns[0].AmountNanoUsd != userOverrunCharge {
-			t.Fatalf("the phone's question about the overrun: %+v, %+v", status, question)
+			t.Fatalf("the phone's question about the overrun: %+v, %+v, %+v", status, status.StopPreview, question)
 		}
 
 		// Her laptop's agent reads whether the network can pay, not the amount.
@@ -199,20 +202,34 @@ func TestE2eUserModel3Phone(t *testing.T) {
 			t.Fatal(err)
 		}
 		var tool struct {
-			Data sidecar.ComputeBalanceToolAnswer `json:"data"`
+			Data struct {
+				Balance sidecar.ComputeBalanceToolAnswer `json:"balance"`
+			} `json:"data"`
 		}
-		if err := json.Unmarshal(structured, &tool); err != nil || tool.Data.State != sidecar.ComputeAccountStateActive || !tool.Data.CanPay ||
+		// The fixture's credit is under the amount an account counts as low.
+		if err := json.Unmarshal(structured, &tool); err != nil || tool.Data.Balance.State != sidecar.ComputeAccountStateLow || !tool.Data.Balance.CanPay ||
 			bytes.Contains(encoded, []byte(strconv.FormatInt(directFixtureFunding-spent, 10))) {
 			t.Fatalf("the agent's view of the balance: %s, %v", encoded, err)
 		}
 
+		// Her agent's enrollment moved the network's settings on, and a stop is confirmed against the ones the app shows.
+		if err := phone.app.Compute().AnswerOverrun("engy", "stop"); err == nil {
+			t.Fatal("the app stopped the provider on what it showed before the settings changed")
+		}
+		owner := phone.network.Owner()
+		if err := owner.Follower().Client().CatchUp(ctx); err != nil {
+			t.Fatal(err)
+		}
+		awaitUserModelRunnerPolicy(t, ctx, phone.core, owner.Follower().Client().Pin().GetVersion())
+		if status := engy(overruns()); !status.Open || !status.StopPreview.Complete("engy") || len(status.StopPreview.Models) != 2 {
+			t.Fatalf("the app cannot show what stopping the provider changes: %+v, %+v", status, status.StopPreview)
+		}
 		if err := phone.app.Compute().AnswerOverrun("engy", "stop"); err != nil {
 			t.Fatalf("Dana's answer in the app: %v", err)
 		}
 		if status := engy(overruns()); status.State != "stopped" || status.Open {
 			t.Fatalf("the phone's provider after Dana stopped it: %+v", status)
 		}
-		owner := phone.network.Owner()
 		if err := owner.Follower().Client().CatchUp(ctx); err != nil {
 			t.Fatal(err)
 		}

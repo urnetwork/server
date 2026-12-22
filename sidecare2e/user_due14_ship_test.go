@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -171,9 +172,8 @@ func (self *due14Dana) works(ctx context.Context, t testing.TB, name string, wan
 	if clock.RemainingMinutes != want.minutes || clock.Due.Sub(clock.Requested) != time.Hour || clock.Due.Sub(clock.WrapAt) != 6*time.Minute {
 		t.Fatalf("%s's run counts %d minutes for its 10, want %d, and wraps up at %s, due %s", name, clock.RemainingMinutes, want.minutes, clock.WrapAt, clock.Due)
 	}
-	shown, err := self.cli.command(ctx, self.cli.executable, "harness", "deadline", agent.Name()).CombinedOutput()
-	if err != nil || !strings.Contains(string(shown), fmt.Sprintf("about %d min", want.minutes)) {
-		t.Fatalf("the terminal doesn't show about %d min: %v\n%s", want.minutes, err, shown)
+	if shown := dueTyped(ctx, t, self.cli, "harness", "deadline", agent.Name()); !strings.Contains(shown, fmt.Sprintf("about %d min", want.minutes)) {
+		t.Fatalf("the terminal doesn't show about %d min:\n%s", want.minutes, shown)
 	}
 	for i := range polished {
 		turns[1+i].stall.Release()
@@ -244,12 +244,25 @@ func TestE2eUserDue14(t *testing.T) {
 		t.Cleanup(func() { stock.report(t) })
 	}
 	executable := parDeskExecutable(t)
-	steady := measureDue14(t, due14Steady, due14Pins(string(due14Steady), sidecar.NewId().String(), due14First))
-	checkDue14Report(t, due14Steady, steady)
+	// each model's bench has a clock of its own, so the three run side by side
 	version := sidecar.NewId().String()
-	drifting := measureDue14(t, due14Drifting, due14Pins(string(due14Drifting), version, due14First))
-	checkDue14Report(t, due14Drifting, drifting)
-	settled := measureDue14(t, due14Settled, due14Pins(string(due14Drifting), version, due14Second))
+	var steady, drifting, settled *harnessbench.DeadlineReport
+	var benches sync.WaitGroup
+	benches.Go(func() {
+		steady = measureDue14(t, due14Steady, due14Pins(string(due14Steady), sidecar.NewId().String(), due14First))
+		checkDue14Report(t, due14Steady, steady)
+	})
+	benches.Go(func() {
+		drifting = measureDue14(t, due14Drifting, due14Pins(string(due14Drifting), version, due14First))
+		checkDue14Report(t, due14Drifting, drifting)
+	})
+	benches.Go(func() {
+		settled = measureDue14(t, due14Settled, due14Pins(string(due14Drifting), version, due14Second))
+	})
+	benches.Wait()
+	if t.Failed() {
+		t.FailNow()
+	}
 
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -300,7 +313,7 @@ func TestE2eUserDue14(t *testing.T) {
 		// a new release of the bench: the model no longer drifts, and the next run uses that
 		second := due14Change(t, due14Settled, due14Second, settled)
 		if row := second.HarnessSettings; row.DeadlineDriftTurns != 0 || row.DeadlineEstimatePercent <= 100 || row.DeadlineEstimatePercent >= 200 {
-			t.Fatalf("the settled model's row is %+v", row)
+			t.Fatalf("the settled model's row is %+v:\n%s", row, due14Runs(settled))
 		}
 		dana.release(ctx, t, released, second)
 		dana.catalog(ctx, t, due14Second, second)

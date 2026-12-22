@@ -78,9 +78,7 @@ func (self *due6Run) child(ctx context.Context, t testing.TB, name string) *due6
 	if len(spawned) != 1 || !spawned[0].Decode("child", &id) {
 		t.Fatalf("%s opened %d children", self.name, len(spawned))
 	}
-	child := self.desk.watch(t, id, name)
-	child.agent = userBotFileAgent(t, self.desk.core, id)
-	return child
+	return &due6Run{desk: self.desk, agentId: id, name: name, agent: userBotFileAgent(t, self.desk.core, id), changed: make(chan struct{})}
 }
 
 // Steps 1 to 4, from the first pass at 20 minutes to the stop at 60.
@@ -157,7 +155,10 @@ func due9StopsAtDeadline(ctx context.Context, t testing.TB, desk *due6Desk, prom
 			albums.awaitDropped(ctx, t)
 			run.await(ctx, t, sidecar.HarnessEventCallResumed, 1)
 			childAnswer.stall.Release()
-			child.await(ctx, t, sidecar.HarnessEventAgentSettled, 1)
+			// the app shows a child in its parent's plan, and opens no feed of the child's own
+			if err := child.agent.WaitForIdle(ctx); err != nil {
+				t.Fatalf("the child went on past its parent's deadline: %v", err)
+			}
 		}, calls: due6Calls(due6Write(t, "too-late", "late.json", `{"late":true}`))},
 	})
 	if err := run.agent.WaitForIdle(ctx); err != nil {
@@ -356,8 +357,12 @@ func due9DropsUnfinished(ctx context.Context, t testing.TB, desk *due6Desk) {
 	})
 	card := run.card(t)
 	text := strings.Join(card.Lines(), "\n")
-	if run.file(t, "map.json") != "" || !slices.Equal(card.Left, []string{"Draw the map"}) ||
-		!strings.Contains(text, "first pass and 0 of 1 later items · 1 left for later") || !strings.Contains(text, "Later item 1 · tried, not kept at 4:") {
+	if len(card.Results) == 0 {
+		t.Fatalf("the unfinished map's run shows no result:\n%s", text)
+	}
+	due, stopped := run.requested.Add(60*time.Minute), card.Results[len(card.Results)-1].At
+	if run.file(t, "map.json") != "" || !slices.Equal(card.Left, []string{"Draw the map"}) || stopped.Before(due) || !stopped.Before(due.Add(time.Minute)) ||
+		!strings.Contains(text, "first pass and 0 of 1 later items · 1 left for later") || !strings.Contains(text, "Later item 1 · tried, not kept at "+due6Time(stopped)) {
 		t.Errorf("the unfinished map left the file %q and the card\n%s", run.file(t, "map.json"), text)
 	}
 	record := run.recorded(ctx, t)

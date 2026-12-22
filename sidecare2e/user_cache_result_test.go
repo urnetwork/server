@@ -57,6 +57,7 @@ func TestE2eUserCache23(t *testing.T) {
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
 		defer cancel()
+		watchCache21DeskPrivacy(t, world)
 		canary := world.T3().Net().Capture().CanaryText("CACHE-23 test log")
 
 		commands := &userCache23Container{directory: t.TempDir()}
@@ -111,7 +112,7 @@ exit 1
 			)
 		}}
 		if err := scripted.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: userCache23Prompt},
-			ToolCalls: []*computetest.ScriptedToolCall{{Id: "tests", Name: "bash", Arguments: `{"command":"bash run-tests"}`}},
+			ToolCalls: cache21DeskPlanned(t, "tests", "Run the tests", cache21DeskCall(t, "tests", "bash", map[string]string{"command": "bash run-tests"})),
 			Usage:     &sidecar.InferUsage{InputTokens: 1, OutputTokens: 1}}); err != nil {
 			t.Fatal(err)
 		}
@@ -119,14 +120,14 @@ exit 1
 			t.Fatal(err)
 		}
 		desk := newCache21Desk(ctx, t, world, executable, vaultId, builder, laptop)
-		agent := desk.agent(&sidecar.HarnessAgentSpec{Name: "dana-tests", Model: computetest.ScriptedModelDefaultName,
-			Tools: []string{"bash", sidecar.HarnessToolResultRead}})
+		agent := desk.enclaveAgent(ctx, &sidecar.HarnessAgentSpec{Name: "dana-tests", Model: computetest.ScriptedModelDefaultName,
+			Tools: []string{"bash", sidecar.AgentToolWorkPlan, sidecar.HarnessToolResultRead}})
 		turn := desk.prompt(ctx, agent, userCache23Prompt)
 		if answer := turn.answer(agent); answer != userCache23Answer {
-			t.Fatalf("the app showed the answer %q", answer)
+			t.Fatalf("the app showed the answer %q after\n%s", answer, turn.results())
 		}
-		if tools := turn.of(agent, sidecar.HarnessEventToolExecutionEnd); len(tools) != 2 || commands.runs != 1 {
-			t.Fatalf("the app showed %d tool results over %d commands", len(tools), commands.runs)
+		if tools := turn.of(agent, sidecar.HarnessEventToolExecutionEnd); len(tools) != 3 || commands.runs != 1 {
+			t.Fatalf("the app showed %d tool results over %d commands:\n%s", len(tools), commands.runs, turn.results())
 		}
 		stock.at(ctx, desk, agent.Run().Id(), 0, 2)
 
@@ -134,9 +135,9 @@ exit 1
 		if len(calls) != 3 || scripted.Remaining() != 0 {
 			t.Fatalf("the run made %d calls, wanted three", len(calls))
 		}
-		for i := 1; i < len(calls); i += 1 {
-			cache21DeskAppended(t, calls[i-1].Request, calls[i].Request, 2)
-		}
+		// the plan, the tests and their two results, then the reading and its own
+		cache21DeskAppended(t, calls[0].Request, calls[1].Request, 3)
+		cache21DeskAppended(t, calls[1].Request, calls[2].Request, 2)
 		// The turn after the tests grew by the log's two ends and the pointer.
 		result := calls[1].Request.Messages[len(calls[1].Request.Messages)-1].Text()
 		shown, notice := userCache23Marker.FindStringSubmatchIndex(result), userCache23Notice.FindStringSubmatch(result)

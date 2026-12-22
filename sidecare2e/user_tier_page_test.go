@@ -47,8 +47,8 @@ type tierSite struct {
 	browser *siteBrowser
 
 	stateLock sync.Mutex
-	// How many of the coming reads of the plans are dropped, and what was.
-	drops   int
+	// Whether reads of the plans are dropped, and how many were.
+	down    bool
 	dropped int
 	reads   int
 	missing []string
@@ -152,20 +152,20 @@ func (self *tierSite) ServeHTTP(response http.ResponseWriter, request *http.Requ
 func (self *tierSite) drop() bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if self.drops == 0 {
+	if !self.down {
 		self.reads += 1
 		return false
 	}
-	self.drops -= 1
 	self.dropped += 1
 	return true
 }
 
-// Drops the next page's read of the plans.
-func (self *tierSite) dropNext() {
+// Drops every read of the plans while down. One dropped read is no fault to a
+// page: the browser asks again by itself where the connection was in use before.
+func (self *tierSite) setDown(down bool) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	self.drops += 1
+	self.down = down
 }
 
 // How many reads of the plans were answered, and how many were dropped.
@@ -173,6 +173,20 @@ func (self *tierSite) feedReads() (answered int, dropped int) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return self.reads, self.dropped
+}
+
+// Empties the browser's cache, as the time between two visits does: the API
+// lets a browser keep the price list for five minutes, and the browser's clock
+// does not move with the world's.
+func (self *tierSite) forget() {
+	t := self.t
+	t.Helper()
+	var target struct{ TargetId string }
+	self.browser.call(t, "", "Target.createTarget", map[string]string{"url": "about:blank"}, &target)
+	var session struct{ SessionId string }
+	self.browser.call(t, "", "Target.attachToTarget", map[string]any{"targetId": target.TargetId, "flatten": true}, &session)
+	self.browser.call(t, session.SessionId, "Network.clearBrowserCache", nil, nil)
+	self.browser.call(t, "", "Target.closeTarget", map[string]string{"targetId": target.TargetId}, nil)
 }
 
 // One tab on the products page.
@@ -193,6 +207,9 @@ func (self *tierSite) open(width int, height int, reducedMotion bool) *tierPage 
 	self.browser.call(t, "", "Target.attachToTarget", map[string]any{"targetId": target.TargetId, "flatten": true}, &session)
 	page := &tierPage{site: self, targetId: target.TargetId, sessionId: session.SessionId}
 	page.call("Emulation.setDeviceMetricsOverride", map[string]any{"width": width, "height": height, "deviceScaleFactor": 1, "mobile": false}, nil)
+	// Chrome lays a page out without its scrollbar to draw it, so a page that had one is measured at another width than
+	// it is drawn at. A phone has none, nor does a desktop until it scrolls.
+	page.call("Emulation.setScrollbarsHidden", map[string]any{"hidden": true}, nil)
 	motion := "no-preference"
 	if reducedMotion {
 		motion = "reduce"

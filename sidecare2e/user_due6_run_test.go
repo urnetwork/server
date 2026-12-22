@@ -165,6 +165,10 @@ type due6Settings struct {
 	Calendar time.Duration
 	// The time a whole case has.
 	StepTimeout time.Duration
+	// The time a held read has to reach the store, and to be given up.
+	HoldTimeout time.Duration
+	// How often the phone asks whether the laptop answers.
+	ProbeInterval time.Duration
 	// Whether the person's phone is enrolled beside the laptop and reaches it.
 	Phone bool
 	// Whether the laptop's outward calls wait for the person's approval.
@@ -172,7 +176,8 @@ type due6Settings struct {
 }
 
 func defaultDue6Settings(models ...*sidecar.InferManifestModel) *due6Settings {
-	return &due6Settings{Models: models, Hour: 15, Lead: 10 * time.Minute, Calendar: 24 * time.Hour, StepTimeout: 8 * time.Minute}
+	return &due6Settings{Models: models, Hour: 15, Lead: 10 * time.Minute, Calendar: 24 * time.Hour, StepTimeout: 8 * time.Minute, HoldTimeout: time.Minute,
+		ProbeInterval: 200 * time.Millisecond}
 }
 
 // Puts the person in a zone where it is about to be the case's hour, so each
@@ -229,7 +234,7 @@ func withDue6Desk(t *testing.T, settings *due6Settings, run func(testing.TB, con
 		world, space := newUserSdkWorld(t)
 		defer world.Close()
 		defer space.Close()
-		hold := &due6Hold{repoReads: map[string]*due6HeldRead{}}
+		hold := &due6Hold{wait: settings.HoldTimeout, repoReads: map[string]*due6HeldRead{}}
 		privacy := newDue6Privacy(t, world, hold)
 		ctx, cancel := world.StepContext(t.Context(), settings.StepTimeout)
 		defer cancel()
@@ -243,6 +248,8 @@ func withDue6Desk(t *testing.T, settings *due6Settings, run func(testing.TB, con
 			core.Program.SetScheduleClockForTest(clock)
 			// an awake laptop renews its claim on a run every half minute, which a jump of the runs' clock leaves no time for
 			core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = settings.Calendar, settings.Calendar
+			// a phone asks its laptop once a minute whether it answers, and an ask that a moving configuration discarded counts
+			core.Ssh.RemoteHarnessProbeInterval = settings.ProbeInterval
 		}
 		network, err := world.AddNetwork(ctx, "dana-deadline", 1, func(_ string, core *sidecar.SidecarSettings) { adjust(core) })
 		if err != nil {
@@ -275,9 +282,7 @@ func withDue6Desk(t *testing.T, settings *due6Settings, run func(testing.TB, con
 		}
 		desk.harness.SetHost(userBotFileWorkspace(desk.folder))
 		if settings.Approvals {
-			if _, err := world.SaveAclPolicy(ctx, network, owner, `{"evidenceDefault":["device"]}`); err != nil {
-				t.Fatalf("let the person approve on a device: %v", err)
-			}
+			// no policy document: only the implicit one lets a person's phone attach to their laptop (QD-1417)
 			if desk.gate, err = world.InstallApprovalGate(ctx, owner); err != nil {
 				t.Fatal(err)
 			}
@@ -605,6 +610,13 @@ func (self *due6Run) play(ctx context.Context, t testing.TB, prompt string, turn
 	if err := self.prompt(prompt); err != nil {
 		t.Fatal(err)
 	}
+	finished := false
+	defer func() {
+		// a turn that ends the test leaves its run to read
+		if t.Failed() && !finished {
+			t.Log(self.trace())
+		}
+	}()
 	news := []string{}
 	for i, turn := range turns {
 		if turn.wake != nil {
@@ -643,6 +655,7 @@ func (self *due6Run) play(ctx context.Context, t testing.TB, prompt string, turn
 	if t.Failed() {
 		t.Log(self.trace())
 	}
+	finished = true
 	return news
 }
 
@@ -654,14 +667,14 @@ func (self *due6Run) awaitCall(ctx context.Context, t testing.TB, stall *compute
 		changed := self.changed
 		self.stateLock.Unlock()
 		if len(self.seen(sidecar.HarnessEventAgentSettled)) > settled {
-			t.Fatalf("the run settled before model call %d\n%s", index+1, self.trace())
+			t.Fatalf("the run settled before model call %d", index+1)
 		}
 		select {
 		case <-stall.Reached():
 			return
 		case <-changed:
 		case <-ctx.Done():
-			t.Fatalf("the run never made model call %d: %v\n%s", index+1, ctx.Err(), self.trace())
+			t.Fatalf("the run never made model call %d: %v", index+1, ctx.Err())
 		}
 	}
 }
@@ -725,7 +738,7 @@ func due6ClockText(news string) string {
 	return lines[len(lines)-1][1]
 }
 
-// The run's meter lines and stop, for a failure to read.
+// The run's meter lines, the ends of its calls and its stop, for a failure to read.
 func (self *due6Run) trace() string {
 	lines := []string{}
 	for i, call := range self.desk.model.Calls() {
@@ -741,6 +754,10 @@ func (self *due6Run) trace() string {
 	for _, event := range self.events {
 		if event.Type != sidecar.HarnessEventMessageUpdate {
 			kinds = append(kinds, string(event.Type))
+		}
+		if event.Type == sidecar.HarnessEventToolExecutionEnd {
+			result := string(event.Field("result"))
+			lines = append(lines, "ended: "+string(event.Field("toolCallId"))+" "+result[:min(len(result), 300)])
 		}
 		if event.Type == sidecar.HarnessEventAgentSettled {
 			lines = append(lines, "settled: "+string(event.Field("stopReason"))+" "+string(event.Field("errorMessage")))

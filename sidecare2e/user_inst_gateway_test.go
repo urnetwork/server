@@ -17,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -33,6 +34,8 @@ const (
 	inst7WriteTwo     = "Write these changes to 2 harnesses' files and seal them?"
 	inst7RemoveAll    = "Apply these changes and remove the selected install metadata for this instance?"
 	inst7DisclosureAt = "Engy runs this model outside a TEE."
+	// How long one command of Dana's may take, her answers included.
+	inst7CommandTimeout = 90 * time.Second
 )
 
 // What Dana's harnesses hold before ur is on her laptop, by path under her home.
@@ -144,6 +147,13 @@ func (self *inst7Gateway) requireHome(t testing.TB, what string, kept ...string)
 		}) {
 			continue
 		}
+		// ur made these folders for its skills, and leaves them, emptied: a file still in one is named by its own path
+		if there && content == "directory" && slices.ContainsFunc([]string{".agents", ".claude/skills"}, func(own string) bool {
+			own = filepath.Join(self.laptop.cli.home, own)
+			return path == own || strings.HasPrefix(path, own+"/")
+		}) {
+			continue
+		}
 		t.Errorf("%s left %s as %q, want %q", what, path, content, self.home[path])
 	}
 }
@@ -151,6 +161,9 @@ func (self *inst7Gateway) requireHome(t testing.TB, what string, kept ...string)
 // A command that must end well, with what Dana answered it.
 func (self *inst7Gateway) converse(t testing.TB, ctx context.Context, answers []userFlAnswer, args ...string) string {
 	t.Helper()
+	// a question nobody expected ends the command here, not the whole case's time
+	ctx, cancel := context.WithTimeout(ctx, inst7CommandTimeout)
+	defer cancel()
 	ended := self.laptop.cli.converse(ctx, answers, args...)
 	if ended.err != nil {
 		t.Fatalf("ur %v: %v\n%s", args, ended.err, ended.output)
@@ -191,9 +204,15 @@ func (self *inst7Gateway) runs(t testing.TB, ctx context.Context) map[string]*si
 				}
 				continue
 			}
-			if runs[sessionId], err = self.records[1].SessionReader().Open(ctx, self.vaultId, runId); err != nil {
+			view, err := self.records[1].SessionReader().Open(ctx, self.vaultId, runId)
+			if errors.Is(err, sidecar.ErrSessionRunUnknown) {
+				// a session on Dana's own plan, whose model calls went to its vendor, leaves its hooks' entries alone
+				view, err = &sidecar.SessionRunView{RunId: runId}, nil
+			}
+			if err != nil {
 				t.Fatalf("open the run of session %s: %v", sessionId, err)
 			}
+			runs[sessionId] = view
 		}
 	}
 	return runs
@@ -215,11 +234,12 @@ func (self *inst7Gateway) requirePrivate(t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if objects, keys, rows := stores.Counts(); objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
-		t.Fatalf("the scan read %d objects, %d keys and %d rows, errors %v", objects, keys, rows, stores.Errors())
-	}
 	if findings := self.T3().Net().Capture().Scan(); len(findings) != 0 {
 		t.Fatalf("a server holds what Dana asked: %v", findings)
+	}
+	// what that scan read
+	if objects, keys, rows := stores.Counts(); objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
+		t.Fatalf("the scan read %d objects, %d keys and %d rows, errors %v", objects, keys, rows, stores.Errors())
 	}
 	self.checkDirectLog(map[string]string{"what Dana asked": self.question, "what her model answered": inst7Answer})
 }
@@ -271,6 +291,8 @@ func TestE2eUserInst7(t *testing.T) {
 			inst7Tier(userFlClaude, "opus", cacheStackMarkedModel), inst7Tier(userFlClaude, "sonnet", teeWorldModel), inst7Tier(userFlClaude, "haiku", teeWorldModel),
 			inst7Tier(userFlCodex, "model", cacheStackBreakpointModel),
 			{question: inst7DisclosureAt, until: "or anything else for Not now: ", reply: sidecar.HarnessDisclosureAcknowledgment},
+			// the policy's one search provider, which a model's own web search reaches through the gateway
+			{question: "search:parallel · version 1 · asks before the first search", until: "or anything else for Not now: ", reply: sidecar.HarnessDisclosureAcknowledgment},
 			{question: inst7WriteTwo, reply: "y"},
 		}, "install", "--gateway")
 		checklist, rest, _ := strings.Cut(output, inst7RowsEnd)
@@ -283,7 +305,7 @@ func TestE2eUserInst7(t *testing.T) {
 		if asked := strings.Count(rest, inst7DisclosureAt); asked != 1 {
 			t.Fatalf("the disclosure was shown %d times:\n%s", asked, output)
 		}
-		preview, _, _ := strings.Cut(rest[strings.Index(rest, "or anything else for Not now: "):], inst7WriteTwo)
+		preview, _, _ := strings.Cut(rest[strings.LastIndex(rest, "or anything else for Not now: "):], inst7WriteTwo)
 		claude, codex, both := strings.Cut(preview, "\nCodex (codex) · ")
 		if !both || !strings.Contains(claude, "Claude Code (claude) · ") {
 			t.Fatalf("the preview does not show both harnesses:\n%s", preview)
@@ -498,7 +520,8 @@ func TestE2eUserInst11(t *testing.T) {
 		if err := os.WriteFile(edited, []byte(strings.TrimPrefix(installed[edited], "file:")), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		laptop.install(t, ctx, userFlClaude, "--gateway", "--default")
+		world.converse(t, ctx, []userFlAnswer{{question: "write these changes to claude's files and record its config seal?", reply: "y"}},
+			"install", userFlClaude, "--gateway", "--default")
 		if len(laptop.cli.status(t, ctx).Grants.Grants) != 1 {
 			t.Fatal("installing again made no grant")
 		}

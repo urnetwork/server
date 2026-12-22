@@ -9,6 +9,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"net/http"
 	"net/netip"
@@ -24,6 +25,7 @@ import (
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/dnsservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/smtpedgeservice"
 
@@ -41,7 +43,7 @@ const (
 	userTierPlanMailTransit = 2 * time.Second
 )
 
-// A Community network that sends from a domain of its own: its laptop's mail and sender, and an app paired to it.
+// A Community network that sends from a domain of its own: its laptop's mail, and an app paired to it.
 type userTierPlanMail struct {
 	world    *World
 	hosts    *WorldDnsHosts
@@ -51,7 +53,6 @@ type userTierPlanMail struct {
 	root   string
 	from   string
 	client *sidecar.MailClient
-	sender *WorldMailSender
 	app    *sdk.SidecarMail
 	// ends the app and the laptop's daemon, before the world they run in
 	close func()
@@ -65,6 +66,13 @@ func newUserTierPlanMailWorld(t testing.TB) (*World, *sdk.NetworkSpace, *WorldDn
 		settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
 		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		settings.Dnssec.Sender = defaultWorldInternetSenderSettings()
+		// the switch dns.yml turns on with custom domains' mail: the edge answers their delegated selectors
+		settings.AdjustDns = func(settings *dnsservice.DnsSettings) { settings.Delegated.Enabled = true }
+		// a send that does not go prints why each of its attempts was held, which the sender logs at level 2
+		settings.DumpLogLineCount = 200000
+		device := *cmp.Or(settings.T3.Sidecar, sidecart3.DefaultT3SidecarSettings())
+		device.MaxLogLevel = 2
+		settings.T3.Sidecar = &device
 	})
 	hosts, err := world.StartDnsHosts(nil)
 	if err != nil {
@@ -74,7 +82,8 @@ func newUserTierPlanMailWorld(t testing.TB) (*World, *sdk.NetworkSpace, *WorldDn
 }
 
 // A Community network named name, past the week and the day a new network and new mail wait, with domain verified and
-// its records copied to its DNS host. Its app and laptop are ready to send as localPart@domain.
+// its records copied to its DNS host. Its app and laptop are ready to send as localPart@domain, the laptop through the
+// sender its own mail runs.
 func newUserTierPlanMail(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, hosts *WorldDnsHosts, name, localPart, domain string) *userTierPlanMail {
 	t.Helper()
 	check := func(err error) {
@@ -84,7 +93,20 @@ func newUserTierPlanMail(ctx context.Context, t testing.TB, world *World, space 
 		}
 	}
 	smoke := defaultWorldSmokeMailSettings()
-	network, err := world.AddNetworkBeforeMove(ctx, name, 1, nil)
+	// The laptop's own mail sends, on a stand-in for its prover's hardware.
+	network, err := world.AddNetworkBeforeMove(ctx, name, 1, func(_ string, device *sidecar.SidecarSettings) {
+		measure := smoke.Prover
+		prover := sidecartest.SmtpSendWorldProver(measure.DataProofByteCount)
+		prover.Measure = &sidecar.SmtpProverMeasure{
+			DataProofBytes: measure.DataProofByteCount, DataBytesPerSecond: measure.DataBytesPerSecond,
+			MeasureTime: time.Now(), UnitTime: measure.UnitTime, HeadByteCount: measure.HeadByteCount,
+			HeaderRecordByteCount: measure.HeaderRecordByteCount, EnvelopeGroupCount: measure.EnvelopeGroupCount,
+		}
+		device.Connect.SmtpProver = sidecartest.NewFakeSmtpProver(prover)
+		sender := device.Connect.SmtpSender
+		sender.OutboxPollInterval, sender.DkimAnswerRetryInterval = time.Second, time.Second
+		sender.RetryFirstTimeout, sender.RetryMaxTimeout = time.Second, 5*time.Second
+	})
 	check(err)
 	self := &userTierPlanMail{world: world, hosts: hosts, network: network, settings: smoke.Mail, from: localPart + "@" + domain}
 	if tier := model.NetworkTierOfFresh(ctx, network.NetworkId); tier != model.NetworkTierFree {
@@ -103,6 +125,17 @@ func newUserTierPlanMail(ctx context.Context, t testing.TB, world *World, space 
 	check(err)
 	// The owner says yes on the laptop to his address and to each message he sends.
 	_, err = world.InstallDeviceGate(ctx, laptop, sidecar.SidecarActionAliasCreate, sidecar.SidecarActionMail)
+	check(err)
+	// before anything asks for the laptop's mail, whose sender would otherwise look for public resolvers
+	anchors, err := world.dnssec.Anchors()
+	check(err)
+	mailSettings := sidecar.DefaultMailSettings()
+	mailSettings.CheckInterval, mailSettings.UnboundCheckInterval = self.settings.CheckInterval, self.settings.UnboundCheckInterval
+	mailSettings.Receive.Enabled = false
+	mailSettings.Send.ResolverFactory = func() (*sidecar.MailSenderResolver, error) {
+		return &sidecar.MailSenderResolver{Doh: world.dnssec, Anchors: anchors, DialAuthority: world.dnssec.DialAuthority}, nil
+	}
+	_, err = laptop.Sidecar().MailWith(mailSettings)
 	check(err)
 	ends := []func(){}
 	self.close = sync.OnceFunc(func() {
@@ -145,14 +178,7 @@ func newUserTierPlanMail(ctx context.Context, t testing.TB, world *World, space 
 	if alias == nil || !alias.Known {
 		t.Fatalf("%s's address %s did not open", name, localPart)
 	}
-	smoke.Prover.Sender = func(sender *sidecar.SmtpSenderSettings) {
-		sender.RetryFirstTimeout = time.Second
-		sender.RetryMaxTimeout = 5 * time.Second
-		sender.OutboxPollInterval = time.Second
-		sender.DkimAnswerRetryInterval = time.Second
-	}
-	self.sender, err = world.StartMailSender(ctx, laptop, self.client, smoke.Prover)
-	check(err)
+	check(world.AwaitSockets(ctx, laptop, nil))
 	return self
 }
 
@@ -163,7 +189,7 @@ func (self *userTierPlanMail) send(ctx context.Context, t testing.TB, subject st
 	return sendHome9MailSdk(t, ctx, self.app, draft)
 }
 
-// What the app shows of a send once wanted, its laptop looking at the outbox meanwhile.
+// What the app shows of a send once wanted.
 func (self *userTierPlanMail) awaitSend(ctx context.Context, t testing.TB, sendId string, wanted func(domain *sdk.SidecarSendDomain) bool) *sdk.SidecarSendDomain {
 	t.Helper()
 	id, err := sdk.ParseId(sendId)
@@ -174,7 +200,6 @@ func (self *userTierPlanMail) awaitSend(ctx context.Context, t testing.TB, sendI
 	defer cancel()
 	var last *sdk.SidecarSendDomain
 	for {
-		self.sender.Wake()
 		callback, replies := connect.NewBlockingApiCallback[*sdk.SidecarSendResult](waitCtx)
 		self.app.GetSendResult(id, callback)
 		select {
@@ -189,7 +214,9 @@ func (self *userTierPlanMail) awaitSend(ctx context.Context, t testing.TB, sendI
 		}
 		select {
 		case <-waitCtx.Done():
-			t.Fatalf("the app's send stayed at %+v: %v\n%s", last, waitCtx.Err(), strings.Join(self.sender.LogLines(self.world), "\n"))
+			lines := slices.DeleteFunc(self.world.SidecarLogLines(self.network.Owner().Name), func(line string) bool { return !strings.Contains(line, "[smtp]") })
+			t.Fatalf("the app's send stayed at %+v: %v; today %+v, %d connections to the correspondent\n%s", last, waitCtx.Err(),
+				self.status(ctx, t).Today, self.world.dnssec.sender.Mx().Connections(), strings.Join(lines, "\n"))
 		case <-time.After(self.settings.RetryInterval):
 		}
 	}

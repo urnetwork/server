@@ -19,6 +19,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
@@ -425,12 +426,43 @@ func (self *tierMonthNeeds) receive(kind string, outcome string) {
 	}
 }
 
-func (self *tierMonthNeeds) await(ctx context.Context, t testing.TB) {
-	t.Helper()
+func (self *tierMonthNeeds) await(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, tierDeskEventTimeMax)
+	defer cancel()
 	select {
 	case <-self.heard:
+		return true
 	case <-ctx.Done():
-		t.Fatalf("%s never said that the next month needs credit: %v", self.label, ctx.Err())
+		return false
+	}
+}
+
+// Requires that each of her devices says that enclaveId's next month needs
+// credit. One that does not is reported with what it was told and what it can
+// read of the enclave.
+func (self *tierMonth) requireNeeds(ctx context.Context, enclaveId sidecar.Id, watches []*tierMonthNeeds) {
+	t := self.world.t
+	t.Helper()
+	for _, watch := range watches {
+		if watch.await(ctx) {
+			continue
+		}
+		for index, device := range []*sidecart3.T3Device{self.device, self.phone} {
+			label := []string{"the laptop", "the phone"}[index]
+			balance, err := self.world.client(device).Balance(ctx)
+			if err != nil {
+				t.Errorf("%s reads no balance: %v", label, err)
+				continue
+			}
+			store, err := device.Sidecar().EnclaveSettingsStore()
+			if err != nil {
+				t.Errorf("%s has no enclave settings: %v", label, err)
+				continue
+			}
+			read, err := store.Read(ctx, enclaveId)
+			t.Errorf("%s is told that %d months are due, and reads the enclave's settings as %+v, %v", label, len(balance.MonthsDue), read, err)
+		}
+		t.Fatalf("%s never said that the next month needs credit", watch.label)
 	}
 }
 
@@ -468,6 +500,15 @@ func (self *tierMonth) hints(ctx context.Context) []int {
 		counts = append(counts, len(entries))
 	}
 	return counts
+}
+
+// The name the server knows her network by, which its mail gives.
+func (self *tierMonth) serverName(ctx context.Context) string {
+	var name string
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(ctx, `SELECT network_name FROM network WHERE network_id = $1`, self.network.NetworkId).Scan(&name))
+	})
+	return name
 }
 
 // Delivers the billing contacts' mail that is owed, which the server's own
@@ -586,7 +627,7 @@ func TestE2eUserTier10(t *testing.T) {
 		}
 		mail := home.deliverMail(ctx)
 		if len(mail) != 1 || mail[0].kind != computeledger.ComputeNoticeMonthReserveDue ||
-			!strings.Contains(mail[0].subject, "Add credit to renew an enclave reserve on "+home.network.Name) ||
+			!strings.Contains(mail[0].subject, "Add credit to renew an enclave reserve on your URnetwork network "+home.serverName(ctx)) ||
 			!strings.Contains(mail[0].body, "needs $4.32 to reserve its next month") || !strings.Contains(mail[0].body, "You have $3.00 available") ||
 			strings.Contains(mail[0].subject+mail[0].body, name) {
 			t.Fatalf("the billing contacts' mail on day 27: %+v", mail)
@@ -594,9 +635,7 @@ func TestE2eUserTier10(t *testing.T) {
 		for _, device := range []*sidecart3.T3Device{home.device, home.phone} {
 			world.client(device).Refresh()
 		}
-		for _, watch := range watches {
-			watch.await(ctx, t)
-		}
+		home.requireNeeds(ctx, enclaveId, watches)
 		text, err := home.laptop.ur(ctx, "compute", "status")
 		if want := name + "'s next month needs $4.32."; err != nil || !strings.Contains(text, want) {
 			t.Fatalf("ur compute status printed no %q: %v\n%s", want, err, text)

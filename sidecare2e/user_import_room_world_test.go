@@ -11,6 +11,7 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -29,6 +30,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 
 	"github.com/urnetwork/server/session"
@@ -152,18 +154,31 @@ func (self *userImportRoomWorld) openImports(ctx context.Context, t testing.TB) 
 		}
 	}
 	self.chooseModels(ctx, t)
-	self.enclaves.paidLot(ctx, self.desk.core.Identity().NetworkId, 20*computeLedgerCredit)
+	networkId := self.desk.core.Identity().NetworkId
+	self.enclaves.paidLot(ctx, networkId, 20*computeLedgerCredit)
+	// the broker launches nothing for a network whose standing it hasn't loaded
+	self.compute.ledger.allowNetwork(networkId)
 	self.sponsor = self.enclaves.newSponsor(ctx, self.desk.device, nil, self.desk.record, self.phoneRecord, self.desk.gate)
-	// the phone lists its person's enclaves; no room serves the Harness's channel, so one that is dialed does not answer
-	remove, err := self.phone.app.Core().InstallSshRoster(refuseUserImportRoomDial, refuseUserImportRoomDial, nil)
-	if err != nil {
-		t.Fatalf("open the phone's harness list: %v", err)
-	}
-	t.Cleanup(remove)
+	self.awaitPhoneHarnesses(ctx, t)
 }
 
-func refuseUserImportRoomDial(context.Context, sidecar.Id, sidecar.Id) (net.Conn, error) {
-	return nil, errors.New("no room serves the Harness's channel here")
+// Waits until the phone's app lists its person's enclaves beside their devices. The app binds that list itself, in the
+// background once it has paired; no room serves the Harness's channel, so an enclave it lists does not answer.
+func (self *userImportRoomWorld) awaitPhoneHarnesses(ctx context.Context, t testing.TB) {
+	t.Helper()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		list, err := self.phone.app.Core().RemoteHarnessList(ctx)
+		if err == nil && !slices.Contains(list.NotBuilt, "enclaves") {
+			return
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			t.Fatalf("the phone's app never listed enclaves: %+v, %v", list, err)
+		}
+	}
 }
 
 // The broker with its enclave routes, over the direct fixture's catalog, whose one TEE model the review picks.
@@ -209,6 +224,18 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 	self.enclaves.policy, self.enclaves.signed, self.enclaves.tickets = self.compute.fakePolicy, self.compute.policy, self.compute.tickets
 	self.enclaves.providers = self.compute.settings.Providers
 	self.enclaves.admitProvider()
+	// the device hears only that a launch was not taken, so a failed test shows what the broker's log says of it
+	serviceLog := self.compute.serviceLog
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		for _, line := range serviceLog.Bodies(sidecartest.PrivacyClassLog, "compute") {
+			if bytes.Contains(line, []byte("enclave")) {
+				t.Logf("the broker's log: %s", bytes.TrimSpace(line))
+			}
+		}
+	})
 	self.tee = installBotHiringTee(t, ctx, self.compute)
 	publishUserReviewBudget(t, ctx, self.compute)
 	self.compute.awaitBroker(ctx)
@@ -217,6 +244,7 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 // Adds the enclave world's parts to a run of the broker.
 func (self *userImportRoomWorld) installEnclaveRoutes(deps *computeservice.ComputeEngineDeps) {
 	deps.EnclaveInstallation = self.enclaves.installation()
+	deps.RegionLookup = userImportRoomRegion{fixture: deps.RegionLookup, sockets: self.enclaves.callerRegion()}
 	deps.EnclaveRecoveryHeld = func(context.Context) bool { return false }
 	deps.GroupLinked = func(group computeservice.ComputeMigrationGroup) bool {
 		return group == computeservice.ComputeMigrationGroupC1 || group == computeservice.ComputeMigrationGroupC2 || group == computeservice.ComputeMigrationGroupC3
@@ -233,6 +261,20 @@ func (self *userImportRoomWorld) installEnclaveRoutes(deps *computeservice.Compu
 	client := *provider
 	client.Transport = userImportRoomTransport{rooms: self.enclaves.rooms, other: provider.Transport}
 	deps.ProviderHttpClient = &client
+}
+
+// Places the compute fixture's own callers, and Dana's devices and rooms, which reach the broker over loopback. A broker
+// that cannot place a caller launches nothing.
+type userImportRoomRegion struct {
+	fixture computeservice.ComputeRegionLookup
+	sockets computeservice.ComputeRegionLookup
+}
+
+func (self userImportRoomRegion) Region(addr netip.Addr) (*computeservice.ComputeRegion, error) {
+	if region, err := self.fixture.Region(addr); err == nil {
+		return region, nil
+	}
+	return self.sockets.Region(addr)
 }
 
 // The broker's outbound client: Cathedral's API is the rooms', and every other host the compute fixture's.
@@ -302,6 +344,7 @@ func (self *userImportRoomWorld) newGitHost(t testing.TB) {
 		t.Fatal(err)
 	}
 	t.Cleanup(self.git.Close)
+	owners := map[string]bool{}
 	for _, name := range self.settings.Packs {
 		pack, err := computetest.NewFakePack(name, &computetest.FakePackArgs{Markers: self.markers})
 		if err != nil {
@@ -309,7 +352,12 @@ func (self *userImportRoomWorld) newGitHost(t testing.TB) {
 		}
 		owner, repo, _ := strings.Cut(pack.Repo, "/")
 		files, modes := pack.Files.GitFiles()
-		if err := errors.Join(self.git.AddAccount(&computetest.FakeGitAccountArgs{Login: owner}),
+		// two packs of one owner share its account
+		var account error
+		if !owners[owner] {
+			owners[owner], account = true, self.git.AddAccount(&computetest.FakeGitAccountArgs{Login: owner})
+		}
+		if err := errors.Join(account,
 			self.git.AddRepository(t.Context(), &computetest.FakeGitRepositoryArgs{Owner: owner, Name: repo, Files: files, Modes: modes, CreatedAt: time.Now().UTC().AddDate(0, 0, -7)})); err != nil {
 			t.Fatal(err)
 		}
@@ -385,11 +433,38 @@ func (self *userImportRoomWorld) get(ctx context.Context, t testing.TB, name str
 		self.noticesRead = true
 	}
 	answers = append(answers, userFlAnswer{question: "Import " + name + " into its own enclave?", reply: "y"})
-	ended := self.desk.cli.converse(ctx, answers, append([]string{"import", source}, flags...)...)
+	getting, stop := context.WithCancel(ctx)
+	defer stop()
+	go self.stopAtEndedRoom(getting, stop, self.enclaves.rooms.all())
+	ended := self.desk.cli.converse(getting, answers, append([]string{"import", source}, flags...)...)
 	if ended.err != nil || !strings.Contains(ended.output, "ready") {
 		t.Fatalf("ur import %s: %v\n%s\n%s", source, ended.err, ended.output, self.enclaves.rooms.describe())
 	}
 	return self.roomNamed(t, self.installed(t, name).Reference.Enclave)
+}
+
+// Ends a Get whose new room's guest has ended, since the desk would wait for that room as long as the case runs.
+func (self *userImportRoomWorld) stopAtEndedRoom(ctx context.Context, stop func(), before []*enclaveRoom) {
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		for _, room := range self.enclaves.rooms.all() {
+			if slices.Contains(before, room) {
+				continue
+			}
+			select {
+			case <-room.done:
+				stop()
+				return
+			default:
+			}
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 // Launches an agents' enclave of the person's own from the desk, approved on the phone, and answers its running room.

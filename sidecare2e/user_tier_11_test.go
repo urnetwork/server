@@ -31,13 +31,11 @@ const (
 	tier11MeterStep = 20 * time.Hour
 )
 
-// The first noon of a month whose next month has 31 days, so the plan's first renewal pays a 31-day period.
-func tier11Start(now time.Time) time.Time {
-	at := time.Date(now.Year(), now.Month(), 1, 12, 5, 0, 0, time.UTC).AddDate(0, 1, 0)
-	for next := at.AddDate(0, 1, 0); next.AddDate(0, 1, 0).Sub(next) != 31*24*time.Hour; next = at.AddDate(0, 1, 0) {
-		at = next
-	}
-	return at
+// Whether the month from start to end is at most the 30 days a started enclave reserves, and the next has 31, which its
+// renewal pays.
+func tier11ShortThenLong(start time.Time, end time.Time) bool {
+	const day = 24 * time.Hour
+	return end.Sub(start) <= 30*day && end.AddDate(0, 1, 0).Sub(end) == 31*day
 }
 
 // One person, with their app, who has no plan until they take one.
@@ -61,8 +59,8 @@ func newTier11Person(ctx context.Context, world *computeLedgerStripeFixture, nam
 func (self *tier11Person) period() (time.Time, time.Time) {
 	self.t.Helper()
 	plans := self.tiers()
-	if plans.NetworkPlan != "mini" || plans.Period == nil || plans.Period.Tier != "mini" || plans.Period.Market != "stripe" || plans.Period.State != "active" {
-		self.t.Fatalf("the plan sheet shows %q, %+v, want an active Compute Mini", plans.NetworkPlan, plans.Period)
+	if plans.NetworkPlan != "network_pro" || plans.Period == nil || plans.Period.Tier != "mini" || plans.Period.Market != "stripe" || plans.Period.State != "active" {
+		self.t.Fatalf("the plan sheet shows %q, %+v, want an active Compute Mini and the Pro it includes", plans.NetworkPlan, plans.Period)
 	}
 	return time.UnixMilli(plans.Period.StartMs).UTC(), time.UnixMilli(plans.Period.EndMs).UTC()
 }
@@ -97,7 +95,7 @@ func (self *tier11Person) month(enclaveId sidecar.Id) *sidecar.ComputeReserve {
 // Dana, with no mail enclave, has her whole grant as credit. The grant follows the cheapest cpu-1.
 func TestE2eUserTier11(t *testing.T) {
 	run := readTierRun(t, "TIER-11")
-	start := tier11Start(time.Now().UTC())
+	start := time.Now().UTC().Truncate(time.Second)
 	stripeClock := sidecartest.NewFakeClock(start)
 	childOutput, ranChild := runComputeLedgerStripeWithClock(t, nil, func(t testing.TB) *computeLedgerWorld {
 		settings := DefaultWorldSettings()
@@ -110,23 +108,24 @@ func TestE2eUserTier11(t *testing.T) {
 		}
 		return world
 	}, stripeClock, func(ctx context.Context, world *computeLedgerStripeFixture) {
-		runTier11(ctx, world, run, stripeClock, start)
+		runTier11(ctx, world, run, stripeClock)
 		run.completed = true
 	})
 	run.reportChild(t, childOutput, ranChild)
 }
 
-func runTier11(ctx context.Context, world *computeLedgerStripeFixture, run *tierRun, stripeClock *sidecartest.FakeClock, start time.Time) {
+func runTier11(ctx context.Context, world *computeLedgerStripeFixture, run *tierRun, stripeClock *sidecartest.FakeClock) {
 	t := world.t
 	t.Helper()
 	defer controller.Testing_UseComputeTierProviders(t, computeservice.ComputeProviderIdCathedral)()
 	world.publishTierCatalog(ctx)
 	world.priceTierShapes(ctx, map[string]int64{"cpu-1": tier11SellerHour, "cpu-2s": 2 * tier11SellerHour})
+	// the months pass on the ledger's clock, and Redis stamps each call's hold by it
+	world.redis.followsClock.Store(true)
 	advance := func(at time.Time) {
 		world.clock.AdvanceTo(at)
 		stripeClock.AdvanceTo(at)
 	}
-	advance(start)
 
 	// both people take Compute Mini, whose sheet shows the grant the cheapest cpu-1 makes
 	sam := newTier11Person(ctx, world, "sam-tier-11")
@@ -142,7 +141,19 @@ func runTier11(ctx context.Context, world *computeLedgerStripeFixture, run *tier
 		}
 	}
 
-	// Sam sets up his mail enclave on cpu-1, which runs from here on, and spends the rest of his first month
+	// months pass until one of at most 30 days before one of 31, whichever day this runs: Sam spends each month's grant,
+	// and Dana spends none of hers
+	months := int64(1)
+	for !tier11ShortThenLong(sam.period()) {
+		_, end := sam.period()
+		sam.spend(ctx, sam.balance().AvailableNanoUsd)
+		advance(end.Add(time.Minute))
+		sam.renew(ctx)
+		dana.renew(ctx)
+		months++
+	}
+
+	// Sam sets up his mail enclave on cpu-1, which runs from here on, and spends the rest of this month
 	rooms := newPayEnclavesOfShape(world.computeLedgerWorld, sam.device, "cpu-1", tier11Hour)
 	indexer := rooms.launch(ctx, protocol.EnclaveRole_ENCLAVE_ROLE_INDEXER, true)
 	enclaveId := indexer.Ref.EnclaveId
@@ -162,13 +173,15 @@ func runTier11(ctx context.Context, world *computeLedgerStripeFixture, run *tier
 			}
 		}
 	}
+	// The interval the start opened counts against the balance until the account's next version, though the month pays for it
+	// (compute_enclave_reserve.go's "hold"), and a call for the whole balance is told to retry, so the meter runs once first.
+	runEnclave(world.clock.Now().Add(tier11MeterStep))
 	sam.spend(ctx, sam.balance().AvailableNanoUsd)
 
 	// (1) the plan renews: the enclave's month takes the plan's own 31 days, first
 	_, firstEnd := sam.period()
 	runEnclave(firstEnd.Add(-time.Minute))
-	before := sam.balance()
-	left := before.Reserves[0].LeftNanoUsd
+	before := sam.funds(world.clock.Now())
 	advance(firstEnd.Add(time.Minute))
 	sam.autoRenew(ctx)
 	sam.renew(ctx)
@@ -177,20 +190,22 @@ func runTier11(ctx context.Context, world *computeLedgerStripeFixture, run *tier
 		t.Fatalf("the renewed period runs from %s to %s, want 31 days from %s", periodStart, periodEnd, firstEnd)
 	}
 	month := sam.month(enclaveId)
-	available := sam.balance().AvailableNanoUsd
-	t.Logf("the 31-day period reserves %s and leaves %s, %s of it from the month before",
-		sidecar.ComputeMoneyText(month.AmountNanoUsd), sidecar.ComputeMoneyText(available), sidecar.ComputeMoneyText(before.AvailableNanoUsd+left))
-
-	// all but the day or two the first month had left is this month's: $9.38 less the 31 days, $4.92
-	monthLeft := available - before.AvailableNanoUsd - left
-	if month.AmountNanoUsd < 744*tier11Hour || 744*tier11Hour+tier11Hour/6 < month.AmountNanoUsd || monthLeft != grant-month.AmountNanoUsd {
-		t.Fatalf("the renewal set %d aside and left %d of its grant, want 31 days at cpu-1's price, $4.46, and $4.92", month.AmountNanoUsd, monthLeft)
+	if start := time.UnixMilli(month.PeriodStartMs).UTC(); start.Before(firstEnd.Add(-world.settings.EnclaveInterval)) || start.After(firstEnd.Add(time.Minute)) {
+		t.Fatalf("the mail enclave's month starts at %s, want the interval running at the renewal, %s", start, firstEnd)
 	}
+	// once the interval the period turned in is booked, all that came in is this month's grant
+	runEnclave(world.clock.Now().Add(world.settings.EnclaveInterval))
+	renewed := sam.funds(world.clock.Now())
+	renewed.requireGranted(t, before, grant, world.settings.EnclaveInterval)
+	available := renewed.available
+	t.Logf("the 31-day period reserves %s of the %s grant and leaves %s of it; %s is available, with %s from the month before",
+		sidecar.ComputeMoneyText(month.AmountNanoUsd), sidecar.ComputeMoneyText(grant), sidecar.ComputeMoneyText(grant-month.AmountNanoUsd),
+		sidecar.ComputeMoneyText(available), sidecar.ComputeMoneyText(before.total()))
 
 	// (3) Dana's plan renews the same day: with no mail enclave the whole grant is credit
 	dana.renew(ctx)
-	if balance := dana.balance(); balance.AvailableNanoUsd != 2*grant || len(balance.Reserves) != 0 {
-		t.Fatalf("Dana has %d available and %d months set aside, want two whole grants, %d", balance.AvailableNanoUsd, len(balance.Reserves), int64(2*grant))
+	if balance := dana.balance(); balance.AvailableNanoUsd != (months+1)*grant || len(balance.Reserves) != 0 {
+		t.Fatalf("Dana has %d available and %d months set aside, want every whole grant, %d", balance.AvailableNanoUsd, len(balance.Reserves), (months+1)*grant)
 	}
 	run.checkpoint(t, world.World, worldBlockComputeLedger, 0, 2)
 
@@ -202,17 +217,22 @@ func runTier11(ctx context.Context, world *computeLedgerStripeFixture, run *tier
 		t.Fatalf("after $2 and a day's running: %d available, %d drawn, want %d and the running time from the month", now.AvailableNanoUsd, now.Reserves[0].DrawnNanoUsd, available-spent)
 	}
 	runEnclave(periodEnd.Add(-time.Minute))
-	before = sam.balance()
-	left = before.Reserves[0].LeftNanoUsd
-	if before.AvailableNanoUsd != available-spent {
-		t.Fatalf("%d available before the second renewal, want the unspent %d", before.AvailableNanoUsd, available-spent)
+	before = sam.funds(world.clock.Now())
+	if before.balance != available-spent {
+		t.Fatalf("a balance of %d before the second renewal, want the unspent %d", before.balance, available-spent)
 	}
 	advance(periodEnd.Add(time.Minute))
 	sam.autoRenew(ctx)
 	sam.renew(ctx)
 	month = sam.month(enclaveId)
-	if now, want := sam.balance().AvailableNanoUsd, before.AvailableNanoUsd+left+grant-month.AmountNanoUsd; now != want {
-		t.Fatalf("%d available after the second renewal, want the unspent %d and the new month's rest, %d", now, before.AvailableNanoUsd, want)
+	runEnclave(world.clock.Now().Add(world.settings.EnclaveInterval))
+	renewed = sam.funds(world.clock.Now())
+	renewed.requireGranted(t, before, grant, world.settings.EnclaveInterval)
+	// The unspent carries over whole, but for the interval the period turned in: the ending month pays its part of it and
+	// the balance the rest.
+	interval := tier11Hour * int64(world.settings.EnclaveInterval) / int64(time.Hour)
+	if want := available - spent + grant - month.AmountNanoUsd; want < renewed.available || renewed.available <= want-interval {
+		t.Fatalf("%d available after the second renewal, want the unspent %d and the new month's rest, %d", renewed.available, available-spent, want)
 	}
 	run.checkpoint(t, world.World, worldBlockComputeLedger, 1, 2)
 
@@ -223,8 +243,45 @@ func runTier11(ctx context.Context, world *computeLedgerStripeFixture, run *tier
 		t.Fatalf("the sheet's Compute Mini grants %d with %d credits at the raised price, want %d with 5", plan.GrantNanoUsd, plan.ComputeCredits, int64(raised))
 	}
 	dana.renew(ctx)
-	if balance := dana.balance(); balance.AvailableNanoUsd != 2*grant+raised || len(balance.Reserves) != 0 {
-		t.Fatalf("Dana has %d available after the raised grant, want %d", balance.AvailableNanoUsd, int64(2*grant+raised))
+	if balance := dana.balance(); balance.AvailableNanoUsd != (months+1)*grant+raised || len(balance.Reserves) != 0 {
+		t.Fatalf("Dana has %d available after the raised grant, want %d", balance.AvailableNanoUsd, (months+1)*grant+raised)
+	}
+}
+
+// What the balance page says a person has at a time their enclave's meter has just been booked.
+type tier11Funds struct {
+	at time.Time
+	// the balance with the open holds left out, and with them counted
+	balance   int64
+	available int64
+	// what the mail enclave's month has left
+	left int64
+}
+
+func (self *tier11Person) funds(at time.Time) *tier11Funds {
+	self.t.Helper()
+	page := self.balance()
+	if len(page.Reserves) != 1 {
+		self.t.Fatalf("the balance page lists %d months, want the mail enclave's", len(page.Reserves))
+	}
+	return &tier11Funds{at: at, balance: page.BalanceNanoUsd, available: page.AvailableNanoUsd, left: page.Reserves[0].LeftNanoUsd}
+}
+
+// Every credit the person has, spendable or set aside.
+func (self *tier11Funds) total() int64 {
+	return self.balance + self.left
+}
+
+// Between before and now the person got grant and paid for the mail enclave's finished intervals, to the nano-USD.
+func (self *tier11Funds) requireGranted(t testing.TB, before *tier11Funds, grant int64, interval time.Duration) {
+	t.Helper()
+	intervals := int64(self.at.Truncate(interval).Sub(before.at.Truncate(interval)) / interval)
+	ran := intervals * tier11Hour * int64(interval) / int64(time.Hour)
+	if want := before.total() + grant - ran; self.total() != want {
+		t.Fatalf("the renewal left %d in all, %d of it set aside, want %d: %d before, the grant of %d and %d intervals' %d", self.total(), self.left, want, before.total(), grant, intervals, ran)
+	}
+	if self.available != self.balance {
+		t.Fatalf("%d of the balance of %d is available, want all of it with the enclave's interval on its month", self.available, self.balance)
 	}
 }
 

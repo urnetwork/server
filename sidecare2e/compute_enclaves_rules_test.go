@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	computeledger "github.com/urnetwork/sidecar/controller"
@@ -402,6 +403,8 @@ func TestComputeEnclaveSuspensionAndTopUp(t *testing.T) {
 		world.paidLot(ctx, networkId, credit)
 		interval := world.settings.EnclaveInterval
 		world.clock.AdvanceTo(world.clock.Now().Truncate(interval).Add(interval))
+		// the worker's review reads the running rooms' rates, which set how far below zero the account's grace reaches
+		controller.InstallComputeEnclaveWallet()
 		rooms := newPayEnclaves(world, owner, computeEnclaveHourNanoUsd)
 		limits := *rooms.settings.Enclave.Tiers.Community
 		limits.EnclaveMaxCount = 4

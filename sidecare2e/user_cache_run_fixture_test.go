@@ -170,6 +170,8 @@ type userCacheCall struct {
 	Usage *computetest.FakePrefixCacheUsage
 	// The Harness asks for a summary of the run in this one, beside the run's own turns.
 	Summary bool
+	// why the call got no answer, nil for one that did
+	Err error
 }
 
 // The seller's instance, one for every device of a case: its cache, its script and each request it read.
@@ -235,6 +237,17 @@ func (self *userCacheSeller) called(agentIds ...sidecar.Id) []*userCacheCall {
 		}
 	}
 	return calls
+}
+
+// Logs the end of each request read so far, agentId's alone, for a case whose requests are not the ones it scripted.
+func (self *userCacheSeller) trace(t testing.TB, agentId sidecar.Id) {
+	t.Helper()
+	const shown = 300
+	for i, call := range self.called(agentId) {
+		blocks := userCacheBlocksOf(t, call.Body)
+		last := string(blocks.Blocks[len(blocks.Blocks)-1])
+		t.Logf("request %d: %d blocks, summary %t, error %v, ends %q", i+1, len(blocks.Blocks), call.Summary, call.Err, last[max(0, len(last)-shown):])
+	}
 }
 
 // The path one device reaches the seller by, with the device's own salts and the seller's registered half.
@@ -325,6 +338,9 @@ func (self *userCachePath) Infer(ctx context.Context, call *sidecar.InferCall, e
 	}
 	answer, err := self.answer(ctx, model, call, providerModelId, usage)
 	if err != nil {
+		self.seller.stateLock.Lock()
+		read.Err = err
+		self.seller.stateLock.Unlock()
 		return err
 	}
 	end, err := self.half.ReadStream(ctx, &sidecar.InferProviderAnswer{
@@ -537,13 +553,18 @@ func newUserCacheNetwork(t testing.TB, ctx context.Context, world *directCompute
 	if err := world.VerifyNetwork(ctx, &WorldNetwork{T3Network: account}, true, nil); err != nil {
 		t.Fatal(err)
 	}
-	made := 0
 	network, err := world.addNetworkDevices(ctx, account, count, func(deviceName string, settings *sidecar.SidecarSettings) {
 		world.configureDirectDevice(deviceName, settings)
-		if configure != nil {
-			configure(made, settings)
+		if configure == nil {
+			return
 		}
-		made += 1
+		// the devices enroll at once, in no order, each named after its index
+		index, err := strconv.Atoi(deviceName[strings.LastIndex(deviceName, "-")+1:])
+		if err != nil {
+			t.Errorf("the device %q names no index: %v", deviceName, err)
+			return
+		}
+		configure(index, settings)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -573,9 +594,12 @@ func newUserCacheNetwork(t testing.TB, ctx context.Context, world *directCompute
 // A device's Harness on clock, with the fewest retries the settings allow. The seller keeps every request it reads, so a
 // repeated one fails a case's count.
 func userCacheHarnessSettings(settings *sidecar.SidecarSettings, clock sidecar.Clock) {
-	if settings.Harness == nil {
-		settings.Harness = sidecar.DefaultHarnessSettings()
+	// a copy, since the devices of a world start from the same settings and each has a clock of its own
+	harness := *sidecar.DefaultHarnessSettings()
+	if settings.Harness != nil {
+		harness = *settings.Harness
 	}
+	settings.Harness = &harness
 	settings.Harness.RetryCount = 1
 	settings.Harness.SetClockForTest(clock)
 	// An open run renews its session's lease every 30 seconds of the Harness's clock, which a case moves by minutes at

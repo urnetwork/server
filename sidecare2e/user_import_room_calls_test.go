@@ -176,6 +176,44 @@ func (self *userImportRoomWorld) registerAgents(ctx context.Context, t testing.T
 	return client
 }
 
+// The name the import's room registered its agent under in Dana's agents repo, once her desk reads it.
+func (self *userImportRoomWorld) importAgent(ctx context.Context, t testing.TB, client *sidecar.AgentsClient, room *userImportRoom) sidecar.AgentName {
+	t.Helper()
+	writer := room.room.guest.Sidecar().Identity().SidecarId
+	var name sidecar.AgentName
+	awaitPassiveVaultT3(t, ctx, "the import's agent to be in Dana's agents repo", func(ctx context.Context) (bool, error) {
+		read, err := client.ReadAgents(ctx, nil)
+		if err != nil {
+			return false, err
+		}
+		for _, agent := range read.Agents {
+			if agent.Card != nil && agent.Card.AgentCardRead != nil && agent.Card.Card != nil && agent.Card.WriterSidecarId == writer {
+				name = agent.Card.Card.Name
+				return true, nil
+			}
+		}
+		return false, nil
+	})
+	return name
+}
+
+// Sends to an agent from one of the desk's own.
+func (self *userImportRoomWorld) sendFromDesk(ctx context.Context, t testing.TB, client *sidecar.AgentsClient, from string, to sidecar.AgentName, body string) {
+	t.Helper()
+	repoId, err := client.AgentRepo(ctx, to)
+	if err != nil {
+		t.Fatalf("find %s's inbox: %v", to, err)
+	}
+	awaitWorldRepoKeys(t, ctx, self.World, self.network, repoId)
+	tools, err := self.desk.core.AgentsTools()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tools.Send(ctx, &sidecar.AgentsToolCaller{Agent: from, NameFixed: true, Tainted: func() bool { return false }}, &sidecar.AgentSendToolArgs{To: string(to), Body: body}); err != nil {
+		t.Fatalf("%s writes to %s: %v", from, to, err)
+	}
+}
+
 func requireNoMessages(ctx context.Context, t testing.TB, client *sidecar.AgentsClient, names ...string) {
 	t.Helper()
 	for _, name := range names {

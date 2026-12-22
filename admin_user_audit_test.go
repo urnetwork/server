@@ -222,8 +222,9 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"planNetworkSignOutInTx": {count: 3, class: adminUserIdOwner, why: "the account's sign-out of every session"},
 	},
 	"model/network_team_model.go": {
-		"networkTeams.convert":      {count: 2, class: adminUserIdOwner, why: "the conversion's read of the network's owner under its lock and its one move of admin_user_id from that person to the team's synthetic owner of record (D-TEAM-2; owner decision 854)"},
-		"networkTeams.createBeside": {count: 1, class: adminUserIdOwner, why: "a fixture's team beside a personal network, made with its synthetic owner of record (D-TEAM-2)"},
+		"networkTeams.convert":           {count: 1, class: adminUserIdOwner, why: "the conversion's read of the personal network's owner under its lock (D-TEAM-2; owner decision 854); a network with a team row is refused before the owner is compared"},
+		"convertNetworkToTeamWritesInTx": {count: 1, class: adminUserIdOwner, why: "both conversions' one move of admin_user_id, from the person or agent it still names to the team's synthetic owner of record (D-TEAM-2; owner decision 854)"},
+		"networkTeams.createBeside":      {count: 1, class: adminUserIdOwner, why: "a fixture's team beside a personal network, made with its synthetic owner of record (D-TEAM-2)"},
 	},
 	"model/network_user_model.go": {
 		"FindNetworkIdByWalletAddress": {count: 1, class: adminUserIdNetwork, why: "the network a wallet sign-in owns; no route reads it, and it finds no network converted into a team, which its first Owner no longer owns"},
@@ -280,6 +281,9 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	},
 	"model/stripe_invoice_payment_failure_model.go": {
 		"GetAccountEmailInTx": {count: 2, class: adminUserIdOwner, why: "the account's billing mail"},
+	},
+	"model/team_x402_model.go": {
+		"teamX402RequireTeamInTx": {count: 1, class: adminUserIdOwner, why: "the owner an agent-only network's first Team month converts it from, under its lock; a network with a team row is a Team already and is left as it is (§51.8)"},
 	},
 	"model/test_balance_drain_model.go": {
 		"<decl>": {count: 2, class: adminUserIdOwner, why: "the account's balance"},

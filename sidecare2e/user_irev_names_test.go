@@ -12,7 +12,6 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -313,18 +312,16 @@ func checkUserReviewSettings(t testing.TB, ctx context.Context, desk *userReview
 
 // One finished run of that agent: the worker is offered its mentor as a
 // tool and never its reviewer, which checks the work once at the end.
-func checkUserReviewTools(t testing.TB, ctx context.Context, stack *userBot7Stack, desk *userReviewTerminal, view *sdk.SidecarHarness, name string) {
+func checkUserReviewTools(t testing.TB, ctx context.Context, stack *userBot7Stack, desk *userReviewTerminal, name string) {
 	t.Helper()
-	id, err := view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q}`, name, irevWorker))
-	if err != nil {
-		t.Fatal(err)
-	}
+	// the app shows the turns of the agents opened in it
+	agent := desk.open(t, name, irevWorker)
+	id := agent.Id().String()
 	defer func() {
-		if err := view.Close(id); err != nil {
+		if err := desk.view.Close(id); err != nil {
 			t.Errorf("close %s: %v", name, err)
 		}
 	}()
-	agent := userBotFileAgent(t, stack.app.Core(), id)
 	turns := []*computetest.ScriptedTurn{
 		{Match: &computetest.ScriptedMatch{Model: irevWorker, UserText: irevGoal}, Text: []string{"total 42"}, Usage: &sidecar.InferUsage{InputTokens: 80, OutputTokens: 20}},
 		{Match: &computetest.ScriptedMatch{Model: irevJudge}, Text: []string{irevPass}, Usage: &sidecar.InferUsage{InputTokens: 80, OutputTokens: 20}},
@@ -333,7 +330,7 @@ func checkUserReviewTools(t testing.TB, ctx context.Context, stack *userBot7Stac
 	if err := stack.model.Script(turns...); err != nil {
 		t.Fatal(err)
 	}
-	if err := view.Prompt(id, irevGoal); err != nil {
+	if err := desk.view.Prompt(id, irevGoal); err != nil {
 		t.Fatal(err)
 	}
 	turn := desk.turn(t, ctx, agent)

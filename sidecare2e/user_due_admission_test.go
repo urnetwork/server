@@ -530,9 +530,9 @@ func (self *due23Case) writers(t testing.TB, prefix string, count int) ([]*due23
 		page := due23Repo + "/pages/" + name + ".md"
 		usage := &sidecar.InferUsage{InputTokens: 40, OutputTokens: 8}
 		for _, turn := range []*computetest.ScriptedTurn{
-			{Match: &computetest.ScriptedMatch{UserText: task}, Stall: writer.started, Usage: usage, ToolCalls: []*computetest.ScriptedToolCall{
+			{Match: &computetest.ScriptedMatch{AfterUserText: task}, Stall: writer.started, Usage: usage, ToolCalls: []*computetest.ScriptedToolCall{
 				{Id: "write-" + name, Name: "write", Arguments: due23Args(t, map[string]any{"path": page, "content": "The page of " + name + ".\n"})}}},
-			{Match: &computetest.ScriptedMatch{ToolCallId: "write-" + name}, Stall: writer.ended, Usage: usage, Text: []string{name + " is written."}},
+			{Match: &computetest.ScriptedMatch{AfterToolCallId: "write-" + name}, Stall: writer.ended, Usage: usage, Text: []string{name + " is written."}},
 		} {
 			if err := self.depot.model.Script(turn); err != nil {
 				t.Fatal(err)
@@ -577,7 +577,7 @@ func due23Script(t testing.TB, model *computetest.ScriptedModel, prefix, prompt 
 		turn.stall = computetest.NewScriptedStall(0)
 		scripted := &computetest.ScriptedTurn{Stall: turn.stall, Usage: &sidecar.InferUsage{InputTokens: 40, OutputTokens: 8}}
 		if i == 0 {
-			scripted.Match = &computetest.ScriptedMatch{UserText: prompt}
+			scripted.Match = &computetest.ScriptedMatch{AfterUserText: prompt}
 		}
 		if turn.name != "" {
 			turn.calls = []*computetest.ScriptedToolCall{{Id: fmt.Sprintf("%s-%02d", prefix, i), Name: turn.name, Arguments: turn.args}}

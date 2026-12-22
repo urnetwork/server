@@ -175,7 +175,7 @@ type userParModel struct {
 	stateLock sync.Mutex
 	rules     []*userParRule
 	calls     []*computetest.ScriptedCall
-	// the last message of each call as it came, for a case that fails
+	// what each call asked as it came, for a case that fails
 	asked []string
 }
 
@@ -198,8 +198,9 @@ func (self *userParModel) rule(count int, match func(*sidecar.InferCall) bool, t
 // One answer to the person's or another run's message that holds text.
 func (self *userParModel) onText(text string, turn *computetest.ScriptedTurn) {
 	self.rule(1, func(call *sidecar.InferCall) bool {
-		last := userParLast(call)
-		return last != nil && last.Role == sidecar.InferRoleUser && strings.Contains(last.Text(), text)
+		return slices.ContainsFunc(userParAsked(call), func(message *sidecar.InferMessage) bool {
+			return message.Role == sidecar.InferRoleUser && strings.Contains(message.Text(), text)
+		})
 	}, func(*sidecar.InferCall) *computetest.ScriptedTurn { return turn })
 }
 
@@ -214,6 +215,15 @@ func (self *userParModel) onResult(callId string, turn func(result string) *comp
 	})
 }
 
+// One answer to a prompt that writes: the agent notes what it understood, and
+// then plays turn. A prompt's first write waits for that note (DESIGN-COMPUTE.md
+// §33.6), so every model is told to make it first.
+func (self *userParModel) onWork(t testing.TB, planId, text string, turn *computetest.ScriptedTurn) {
+	t.Helper()
+	self.onText(text, userParCalls("", userParPlan(t, planId, text)))
+	self.onResult(planId, func(string) *computetest.ScriptedTurn { return turn })
+}
+
 // Says what a failed case's model was asked: a tool's refusal reaches only it.
 func (self *userParModel) explain(t testing.TB) {
 	if !t.Failed() {
@@ -221,34 +231,47 @@ func (self *userParModel) explain(t testing.TB) {
 	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	t.Logf("the model was asked %d times:\n%s", len(self.asked), strings.Join(self.asked, "\n"))
+	t.Logf("the model was asked:\n%s", strings.Join(self.asked, "\n"))
 }
 
-// The call's last message.
-func userParLast(call *sidecar.InferCall) *sidecar.InferMessage {
-	for i := len(call.Request.Messages) - 1; 0 <= i; i-- {
-		if message := call.Request.Messages[i]; message != nil {
-			return message
+// What the call asks: its messages since the model last answered. The Harness
+// may put its own guidance after a prompt or a result, so neither need be last.
+func userParAsked(call *sidecar.InferCall) []*sidecar.InferMessage {
+	asked := []*sidecar.InferMessage{}
+	for _, message := range call.Request.Messages {
+		switch {
+		case message == nil:
+		case message.Role == sidecar.InferRoleAssistant:
+			asked = asked[:0]
+		default:
+			asked = append(asked, message)
 		}
 	}
-	return nil
+	return asked
 }
 
-// The result of callId among the tool results the call ends with.
+// The result of callId among what the call asks.
 func userParResult(call *sidecar.InferCall, callId string) (string, bool) {
-	for i := len(call.Request.Messages) - 1; 0 <= i; i-- {
-		message := call.Request.Messages[i]
-		if message == nil {
-			continue
-		}
-		if message.Role != sidecar.InferRoleTool {
-			return "", false
-		}
-		if message.ToolCallId == callId {
+	for _, message := range userParAsked(call) {
+		if message.Role == sidecar.InferRoleTool && message.ToolCallId == callId {
 			return message.Text(), true
 		}
 	}
 	return "", false
+}
+
+// What the model answers where the Harness has it judge a delivery, or a write that needs the person, before they are
+// asked (DESIGN-COMPUTE.md §49.5): it passes, and the person decides.
+const (
+	userParReviewAsk  = "Independently judge the delivery."
+	userParReviewPass = `{"pass":true,"severity":"none","reasons":[],"criteria":["The change is the one the task asked for."]}`
+)
+
+// Whether the call is that review, by its own system message alone.
+func userParReviews(call *sidecar.InferCall) bool {
+	return slices.ContainsFunc(call.Request.Messages, func(message *sidecar.InferMessage) bool {
+		return message != nil && message.Role == sidecar.InferRoleSystem && strings.HasPrefix(message.Text(), userParReviewAsk)
+	})
 }
 
 // Plays the first rule's turn, or a plain acknowledgment where a later result
@@ -257,8 +280,13 @@ func (self *userParModel) Generate(ctx context.Context, call *sidecar.InferCall,
 	turn := func() *computetest.ScriptedTurn {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
-		if last := userParLast(call); last != nil {
-			self.asked = append(self.asked, fmt.Sprintf("%s %s: %.600q", last.Role, last.ToolCallId, last.Text()))
+		if userParReviews(call) {
+			return userParText(userParReviewPass)
+		}
+		for i, message := range userParAsked(call) {
+			if message.Role != sidecar.InferRoleSystem {
+				self.asked = append(self.asked, fmt.Sprintf("%d.%d %s %s: %.600q", len(self.calls)+1, i, message.Role, message.ToolCallId, message.Text()))
+			}
 		}
 		for _, rule := range self.rules {
 			if rule.count != 0 && rule.match(call) {
@@ -313,6 +341,15 @@ func userParCalls(text string, calls ...*computetest.ScriptedToolCall) *computet
 		turn.Text = []string{text}
 	}
 	return turn
+}
+
+// The call that notes what the agent understood of one prompt: a plan of one step.
+func userParPlan(t testing.TB, callId, goal string) *computetest.ScriptedToolCall {
+	t.Helper()
+	return &computetest.ScriptedToolCall{Id: callId, Name: sidecar.AgentToolWorkPlan, Arguments: string(userProgramJson(t, map[string]any{
+		"goal": goal, "done": "It is written and saved.", "deadline": "in an hour", "first_pass": []string{"work"},
+		"steps": []map[string]any{{"id": "work", "title": goal, "state": "doing"}},
+	}))}
 }
 
 // userParWaits is every wait event a Harness emitted, in order.
@@ -590,6 +627,8 @@ func withUserParStack(t *testing.T, name string, run func(testing.TB, context.Co
 			}
 			// an awake laptop renews its claim on a run every half minute, which a jump of its clock leaves no time for
 			settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = userParClaim, userParClaim
+			// a renewal that finds the store away ends the session (QD-2094)
+			settings.Harness.SessionClaimRenewAfter = userParClaim / 2
 			skill := *settings.Skill
 			skill.StatusMinInterval = time.Second
 			settings.Skill = &skill

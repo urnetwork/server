@@ -135,7 +135,7 @@ func (self *tierStores) install(productIds ...string) func() {
 		server.Vault.PushSimpleResource("apple.yml", appleYaml),
 		server.Vault.PushSimpleResource("google.yml", fmt.Appendf(nil,
 			"webhook:\n  publisher_email: %q\n  audience: %q\n", android.PublisherEmail, android.Audience)),
-		handlers.Testing_InstallAppleComputeVerifier(apple.RootCertificate(), app.BundleId, app.AppAppleId, app.Environment, productIds...),
+		handlers.Testing_InstallAppleComputeVerifierAt(self.world.stripeClock.Now, apple.RootCertificate(), app.BundleId, app.AppAppleId, app.Environment, productIds...),
 		controller.Testing_UseAppleServerApi(t, apple.Url()),
 		controller.Testing_UseComputePlayFixture(t, play.Url(), play.TokenInfoUrl(), android.PackageName, play.AccessToken()),
 	}

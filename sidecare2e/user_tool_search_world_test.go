@@ -23,6 +23,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -371,9 +372,14 @@ func (self *userToolSearch) startSigner(ctx context.Context, keys []byte) {
 			return false, err
 		}
 		defer response.Body.Close()
-		status, err := io.ReadAll(io.LimitReader(response.Body, 64*1024))
-		if err != nil || !e2eStatusReady(string(status)) {
-			return false, fmt.Errorf("the signer's status is %s: %w", status, err)
+		var status struct {
+			Status string `json:"status"`
+		}
+		if err := json.NewDecoder(io.LimitReader(response.Body, 64*1024)).Decode(&status); err != nil {
+			return false, fmt.Errorf("read the signer's status: %w", err)
+		}
+		if !e2eStatusReady(status.Status) {
+			return false, fmt.Errorf("the signer's status is %q", status.Status)
 		}
 		listed, err := self.count(ctx, `SELECT count(*) FROM search_signer_screen`)
 		return err == nil && 0 < listed, err
@@ -813,4 +819,19 @@ func newUserToolSearchPki(t testing.TB) *userToolSearchPki {
 	self.signerCertificate, self.signerKey = issue(2, "searchsigner.example", x509.ExtKeyUsageServerAuth)
 	self.brokerCertificate, self.brokerKey = issue(3, "compute.example", x509.ExtKeyUsageClientAuth)
 	return self
+}
+
+// The Owner's document over the rules her network began with: a saved document
+// replaces them whole, so it carries them, each member's searches among them,
+// beside a cap of dayMax searches a day.
+func userToolSearchCap(t testing.TB, dayMax int64) string {
+	t.Helper()
+	const grants = `"grants": [`
+	source := string(sidecar.AclImplicitPolicySource())
+	if strings.Count(source, grants) != 1 {
+		t.Fatalf("a network's first rules are written otherwise: %s", source)
+	}
+	return strings.Replace(source, grants, fmt.Sprintf(
+		`"compute": {"search": {"enabled": true, "modes": ["fast"], "day_max": %d}}, `, dayMax)+grants+
+		` { "src": ["autogroup:member"], "dst": ["compute:search"], "allow": ["query"] },`, 1)
 }

@@ -21,7 +21,7 @@ func TestE2eUserInst8Download(t *testing.T) {
 	if err != nil {
 		t.Fatalf("install.sh: %v\n%+v", err, result)
 	}
-	if !strings.HasSuffix(result.Stdout, "\nNext: ur setup\nur checks for updates once a day: ur update --daily off turns that off.\n") {
+	if !strings.HasSuffix(result.Stdout, "\ninstall.sh: Next: ur setup\ninstall.sh: ur checks for updates once a day: ur update --daily off turns that off.\n") {
 		t.Fatalf("install.sh ends with something else than what to run next:\n%s", result.Stdout)
 	}
 	if help := releaseKitUr(t, on, 0, "setup", "--help"); !strings.Contains(help, "ur setup is ur login, then ur install. Anything it does, those two do.") {

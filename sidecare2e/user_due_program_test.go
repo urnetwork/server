@@ -193,10 +193,14 @@ func (self *dueDesk) clockOf(t testing.TB, agent sidecar.HarnessAgent) sidecar.H
 // Fails unless a program's run began at start, and is due this many minutes later.
 func due12WantWindow(t testing.TB, what string, clock sidecar.HarnessDeadline, start time.Time, minutes int) {
 	t.Helper()
-	// a run starts within moments of its trigger, and its window runs from then (QD-1980)
-	if late := clock.Due.Sub(start.Add(time.Duration(minutes) * time.Minute)); late < 0 || late >= time.Minute || clock.Source != sidecar.HarnessDeadlineProgram && clock.Source != sidecar.HarnessDeadlineSpec {
-		t.Fatalf("%s is due %s from %q, want %s", what, clock.Due.Local().Format(time.TimeOnly), clock.Source,
-			start.Add(time.Duration(minutes)*time.Minute).Local().Format(time.TimeOnly))
+	due12WantDue(t, what, clock, start.Add(time.Duration(minutes)*time.Minute), sidecar.HarnessDeadlineProgram)
+}
+
+// The same with who set the time. A run starts within moments of its trigger, and its window runs from then (QD-1980).
+func due12WantDue(t testing.TB, what string, clock sidecar.HarnessDeadline, due time.Time, source string) {
+	t.Helper()
+	if late := clock.Due.Sub(due); late < 0 || late >= time.Minute || clock.Source != source {
+		t.Fatalf("%s is due %s from %q, want %s from %q", what, clock.Due.Local().Format(time.TimeOnly), clock.Source, due.Local().Format(time.TimeOnly), source)
 	}
 }
 
@@ -244,7 +248,8 @@ func TestE2eUserDue12(t *testing.T) {
 		for _, manual := range []struct {
 			args    []string
 			minutes int
-		}{{nil, 45}, {[]string{"--deadline=" + clockTime(0, 6, 25).Format(time.RFC3339)}, 25}} {
+			source  string
+		}{{nil, 45, sidecar.HarnessDeadlineProgram}, {[]string{"--deadline=" + clockTime(0, 6, 25).Format(time.RFC3339)}, 25, sidecar.HarnessDeadlinePerson}} {
 			turns := role.due12Short(t)
 			before := desk.clock.Now()
 			if manual.args != nil {
@@ -256,13 +261,11 @@ func TestE2eUserDue12(t *testing.T) {
 			}
 			role.request(ctx, t, turns[0])
 			agent := desk.newRun(ctx, t, known)
-			due12WantWindow(t, "a run started by hand", desk.clockOf(t, agent), before, manual.minutes)
+			due12WantDue(t, "a run started by hand", desk.clockOf(t, agent), before.Add(time.Duration(manual.minutes)*time.Minute), manual.source)
 			for _, turn := range turns {
 				turn.stall.Release()
 			}
-			if err := agent.WaitForIdle(ctx); err != nil {
-				t.Fatal(err)
-			}
+			desk.idle(ctx, t, agent)
 		}
 
 		// 1: "daily 07:00, due 07:30", approved on the phone
@@ -278,18 +281,19 @@ func TestE2eUserDue12(t *testing.T) {
 		wrote := role.turn(t, "", dueWrite(t, "digest", due12Page, "# Today's digest\n"), dueCall(t, "written", "work_plan", plan.with(map[string]string{"notes": "done", "digest": "done"})))
 		finished := role.turn(t, "The digest is written.")
 		desk.clock.advanceTo(t, clockTime(0, 7, 0))
-		dueWantWindowMeter(t, role.request(ctx, t, planned), "0 of 30 min")
+		role.request(ctx, t, planned)
 		agent := desk.newRun(ctx, t, known)
 		due12WantWindow(t, "the 7:00 digest", desk.clockOf(t, agent), clockTime(0, 7, 0), 30)
 		planned.stall.Release()
-		role.request(ctx, t, gathered)
-		desk.clock.advanceTo(t, clockTime(0, 7, 15))
+		dueWantWindowMeter(t, role.request(ctx, t, gathered), "0 of 30 min")
+		desk.clock.advanceTo(t, desk.clockOf(t, agent).Requested.Add(15*time.Minute))
 		gathered.stall.Release()
 		dueWantWindowMeter(t, role.request(ctx, t, more), "15 of 30 min")
 		// the time it asked for in its plan moved nothing
 		clock := desk.clockOf(t, agent)
 		due12WantWindow(t, "the 7:00 digest", clock, clockTime(0, 7, 0), 30)
-		if window := clock.Due.Sub(clock.WrapAt); window != 3*time.Minute {
+		// a tenth of the time from its start, which was within moments of 7:00
+		if window := clock.Due.Sub(clock.WrapAt); window > 3*time.Minute || window <= 3*time.Minute-6*time.Second || window != clock.Due.Sub(clock.Requested)/100*10 {
 			t.Fatalf("the digest keeps %s to deliver", window)
 		}
 		desk.clock.advanceTo(t, clock.WrapAt.Add(20*time.Second))
@@ -300,16 +304,15 @@ func TestE2eUserDue12(t *testing.T) {
 		desk.clock.advanceTo(t, clock.WrapAt.Add(2*time.Minute))
 		wrote.stall.Release()
 		role.request(ctx, t, finished)
-		finished.stall.Release()
-		if err := agent.WaitForIdle(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if clock = desk.clockOf(t, agent); clock.FirstReady.IsZero() || !clock.FirstReady.Before(clock.Due) || clock.FirstChecked != 2 {
-			t.Fatalf("the digest delivered %d of 2 at %s, due %s", clock.FirstChecked, clock.FirstReady, clock.Due)
-		}
+		// what the laptop shows of the run until it ends and its agent closes
 		desk.workspaceHolds(t, due12Page, "# Today's digest\n")
 		if card := strings.Join(desk.lines(t, agent), "\n"); !strings.Contains(card, "due 7:30 am") {
 			t.Fatalf("the digest's card reads\n%s", card)
+		}
+		finished.stall.Release()
+		desk.idle(ctx, t, agent)
+		if clock = desk.recordedDeadline(ctx, t, agent); clock.FirstReady.IsZero() || !clock.FirstReady.Before(clock.Due) || clock.FirstChecked != 2 {
+			t.Fatalf("the digest delivered %d of 2 at %s, due %s", clock.FirstChecked, clock.FirstReady, clock.Due)
 		}
 
 		// 2: the open-ended support program, whose run has no deadline of its own
@@ -368,28 +371,26 @@ func TestE2eUserDue12(t *testing.T) {
 		desk.clock.advanceTo(t, clockTime(0, 10, 30))
 		both.stall.Release()
 		helper.request(ctx, t, answered)
-		answered.stall.Release()
 		over := helper.turn(t, "", dueWrite(t, "answer-2", due12Answers, "The spare key is at the desk of "+desk.privacy.word("DUE-12 answer")+".\n"))
+		answered.stall.Release()
 		helper.request(ctx, t, over)
 		desk.clock.advanceTo(t, clockTime(0, 11, 44).Add(30*time.Second))
 		desk.wantItems(t, supportId, map[string]string{firstId: "Delivered 10:30 am · due 11:00 am", secondId: "Overdue 5 min · due 11:40 am"})
 		desk.clock.advanceTo(t, clockTime(0, 11, 45).Add(30*time.Second))
-		over.stall.Release()
 		late := helper.turn(t, "", items("item-4", firstId, "done", secondId, "done"))
+		over.stall.Release()
 		if meter := dueMeter(t, helper.request(ctx, t, late)); !strings.Contains(meter, "Overdue 5 min · first pass 0 of 1") {
 			t.Fatalf("the support agent reads %q past the item's deadline", meter)
 		}
-		late.stall.Release()
 		closing := helper.turn(t, "Both mails are answered.")
+		late.stall.Release()
 		helper.request(ctx, t, closing)
 		desk.wantItems(t, supportId, map[string]string{firstId: "Delivered 10:30 am · due 11:00 am", secondId: "Delivered 11:45 am · due 11:40 am"})
 		if clock := desk.clockOf(t, worker); !clock.Due.IsZero() {
 			t.Fatalf("an open-ended run came to be due %s", clock.Due)
 		}
 		closing.stall.Release()
-		if err := worker.WaitForIdle(ctx); err != nil {
-			t.Fatal(err)
-		}
+		desk.idle(ctx, t, worker)
 		desk.interruptStore(t)
 
 		// a changed window holds from the next run
@@ -399,16 +400,15 @@ func TestE2eUserDue12(t *testing.T) {
 		}
 		next := role.due12Short(t)
 		desk.clock.advanceTo(t, clockTime(1, 7, 0))
-		dueWantWindowMeter(t, role.request(ctx, t, next[0]), "0 of 20 min")
+		role.request(ctx, t, next[0])
 		again := desk.newRun(ctx, t, known)
 		due12WantWindow(t, "the next day's digest", desk.clockOf(t, again), clockTime(1, 7, 0), 20)
-		due12WantWindow(t, "the first digest", desk.clockOf(t, agent), clockTime(0, 7, 0), 30)
+		next[0].stall.Release()
+		dueWantWindowMeter(t, role.request(ctx, t, next[1]), "0 of 20 min")
 		for _, turn := range next {
 			turn.stall.Release()
 		}
-		if err := again.WaitForIdle(ctx); err != nil {
-			t.Fatal(err)
-		}
+		desk.idle(ctx, t, again)
 
 		// the signed record keeps each run's own clock
 		for _, run := range []struct {

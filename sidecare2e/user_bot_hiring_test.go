@@ -43,6 +43,9 @@ const (
 	botHiringHeardAnswer     = "The field reader found Thursday."
 	botHiringAfterCharge     = "after the direct child's charge"
 	botHiringAfterCombined   = "after the combined answer"
+	// the direct reviewer's window, whose quarter holds a child's one tool and the skill, and whose whole costs less
+	// than the reserve
+	botHiringDirectWindow = 2000
 )
 
 // The lead and three children complete the private assignment. Dana's phone
@@ -67,8 +70,25 @@ func testUserBotHiring(t *testing.T, verifyRecord bool, schedule *userBotSchedul
 	defer childRepeat.Release()
 	script := newBotHiringScript(t, childRead, childRepeat)
 	sidecar.UseInferReleaseManifestForTest(t, script.Manifest())
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
-		t := world.t
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		ledgerWorld := newComputeLedgerWorld(t)
+		defer ledgerWorld.Close()
+		ctx, cancel := ledgerWorld.StepContext(t.Context(), 5*time.Minute)
+		defer cancel()
+		world := newExtendedDirectComputeWorld(t, ctx, ledgerWorld, &directFixtureClock{}, &directComputeExtension{
+			provider: func(args *computetest.FakeInferenceProviderArgs) {
+				for _, model := range args.Models {
+					if model.ModelId == directFixtureModelPart {
+						model.ContextWindow = botHiringDirectWindow
+					}
+				}
+			},
+			catalog: func(model *protocol.InferCatalogModel) {
+				if model.Model == directFixtureModelPart {
+					model.ContextWindow = botHiringDirectWindow
+				}
+			},
+		})
 		teePath := installBotHiringTee(t, ctx, world)
 		callers := world.addCallers(ctx, "dana-bot-hiring", 2)
 		laptop, phone := callers[0], callers[1]
@@ -212,7 +232,7 @@ func testUserBotHiring(t *testing.T, verifyRecord bool, schedule *userBotSchedul
 		idle()
 		detach()
 		if ended := trace.resumed("direct-launch"); len(ended) != 1 || ended[0].Outcome != sidecar.HarnessParkedRan {
-			t.Fatalf("the acknowledged launch ended as %+v", ended)
+			t.Fatalf("the acknowledged launch ended %d times, not once as run: %q", len(ended), trace.told(lead, "direct-launch"))
 		}
 		direct := trace.child(t, harness, lead, botHiringDirect)
 		phoneAgents := userBotAgentsClient(t, phone.device)
@@ -735,12 +755,26 @@ func (self *botHiringTrace) requireTool(t testing.TB, id string, failed bool, te
 		}
 		for _, value := range text {
 			if !strings.Contains(result, value) {
-				t.Fatalf("tool %s produced %s, want %q", id, result, value)
+				t.Fatalf("tool %s produced %s, want %q; the runs' errors: %q", id, result, value, self.failures())
 			}
 		}
 		return
 	}
 	t.Fatalf("the Harness emitted no completed tool call %q", id)
+}
+
+// What each failed model turn said, by agent.
+func (self *botHiringTrace) failures() []string {
+	failures := []string{}
+	for _, event := range self.snapshot() {
+		if event.Type != sidecar.HarnessEventMessageEnd {
+			continue
+		}
+		if message := event.Message(); message != nil && message.Field("errorMessage") != nil {
+			failures = append(failures, event.Agent+": "+string(message.Field("errorMessage")))
+		}
+	}
+	return failures
 }
 
 func (self *botHiringTrace) child(t testing.TB, harness *sidecar.Harness, lead sidecar.HarnessAgent, name string) sidecar.HarnessAgent {
@@ -782,6 +816,20 @@ func (self *botHiringTrace) requireAnswer(t testing.TB, agent sidecar.HarnessAge
 	if !self.answered(agent, text) {
 		t.Fatalf("%s did not emit its answer %q", agent.Name(), text)
 	}
+}
+
+// What the Harness told agent about its parked call id.
+func (self *botHiringTrace) told(agent sidecar.HarnessAgent, id string) []string {
+	told := []string{}
+	for _, event := range self.snapshot() {
+		if event.Type != sidecar.HarnessEventMessageEnd || event.Agent != agent.Id().String() {
+			continue
+		}
+		if message := event.Message(); message != nil && message.Role() == sidecar.HarnessPiRoleUser && strings.Contains(message.Text(), "Your call "+id) {
+			told = append(told, message.Text())
+		}
+	}
+	return told
 }
 
 // How the parked call id was decided, each time it was.

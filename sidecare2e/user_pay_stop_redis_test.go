@@ -35,6 +35,7 @@ func TestE2eUserPay7RedisLost(t *testing.T) {
 	if _, err := os.Stat(userPay7RedisDir + "/redis-server"); err != nil {
 		t.Skipf("PAY-7's Redis loss starts and kills a Redis of its own: %v", err)
 	}
+	qualification := readTierQualification(t, "PAY-7", "default", 1)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newComputeLedgerWorld(t)
 		defer world.Close()
@@ -73,7 +74,7 @@ func TestE2eUserPay7RedisLost(t *testing.T) {
 			t.Fatalf("a paid call was admitted with no Redis: %+v", answer)
 		}
 
-		startUserPay7Redis(ctx, t)
+		redis = startUserPay7Redis(ctx, t)
 		if projection, err := computemodel.ComputeProjectionRead(world.env, ctx, networkId); err != nil || projection == nil || projection.Present {
 			t.Fatalf("the replaced Redis holds the old projection: %+v, %v", projection, err)
 		}
@@ -97,6 +98,16 @@ func TestE2eUserPay7RedisLost(t *testing.T) {
 		if err != nil || settled == nil || settled.BalanceNanoUsd != credit-reserve || settled.AvailableNanoUsd != credit-reserve || settled.HeldNanoUsd != 0 {
 			t.Fatalf("the call in flight did not settle once: %+v, %v", settled, err)
 		}
+		if qualification.chaos {
+			// the second Redis goes too, with the call settled and the stop still standing
+			redis.kill()
+			startUserPay7Redis(ctx, t)
+			requireUserPayStopped(ctx, t, computeservice.NewComputeChainStop(db), config, incident)
+			if again, err := client.Balance(ctx); err != nil || again == nil || again.BalanceNanoUsd != settled.BalanceNanoUsd || again.HeldNanoUsd != 0 {
+				t.Fatalf("losing the second Redis moved Dana's wallet from %+v to %+v, %v", settled, again, err)
+			}
+			qualification.faults++
+		}
 		keys, proof := clearUserPayIncident(ctx, t, stop, incident)
 		if _, err := stop.Clear(ctx, keys, proof); err == nil {
 			t.Fatal("an old approval was accepted after the stop cleared")
@@ -105,6 +116,7 @@ func TestE2eUserPay7RedisLost(t *testing.T) {
 			t.Fatalf("a paid call after the clear: %+v, %v", hold, err)
 		}
 	})
+	qualification.finish(t)
 }
 
 // A Redis process of this test's own.

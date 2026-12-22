@@ -245,7 +245,7 @@ func TestE2eUserTmpl1Preview(t *testing.T) {
 			t.Fatalf("her settings are %q and the CI job is %q", config.Action, job.Action)
 		}
 		desk.says(t, "the merged settings", config.After, "- errcheck\n", "- gosec\n", "- staticcheck\n", "- nolintlint\n", "- depguard\n", "- gofumpt\n")
-		desk.says(t, "the CI job", job.After, "gofumpt -l .", "golangci-lint run ", "staticcheck -f json ./...", "persist-credentials: false\n")
+		desk.says(t, "the CI job", job.After, "gofumpt -l .", "golangci-lint run ", "staticcheck ./...", "persist-credentials: false\n")
 
 		raw, err = desk.ask(t, laptop.app.Programs().Preview, request)
 		other := userReviewJson[sidecar.ProgramTemplatePreview](t, raw, err)
@@ -255,7 +255,7 @@ func TestE2eUserTmpl1Preview(t *testing.T) {
 			t.Fatalf("three surfaces show three plans: %s %s %s", preview.PreviewSha256, other.PreviewSha256, printed.PreviewSha256)
 		}
 		desk.says(t, "ur program new --dry-run", desk.terminal.run(t, ctx, command...),
-			"Guardrails 1.0  "+preview.Sha256+"\n"+tmplInstallApi+" at "+head+"\n", "Go  golangci-lint 2.15.0  GPL-3.0\n", "merge  .golangci.yml\n", "-     - errcheck\n", "+     - gosec\n",
+			"Guardrails 1.0  "+preview.Sha256+"\n"+tmplInstallApi+" at "+head+"\n", "Go  golangci-lint 2.15.0  GPL-3.0\n", "merge  .golangci.yml\n", "      - gosec\n+     - staticcheck\n+     - nolintlint\n+     - depguard\n",
 			"new  .github/workflows/ur-guardrails.yml\n", "Only new packages may be added to go.sum.\n", "Baselines recorded on the first run in .ur/guardrails/baseline.json\n", "Runs in build1\n",
 			"weekly mon 06:00 (UTC), "+irevWorker+" for quick_fix, $1.00 a run and $10.00 a month\n", "Only its own pull requests under ur/guardrails/, never the default branch.\n")
 

@@ -258,16 +258,18 @@ func (self *userReviewTerminal) confirm(t testing.TB, ctx context.Context, text 
 	return string(output)
 }
 
-// Types one prompt into `ur harness` on the agent and answers the terminal's text.
-func (self *userReviewTerminal) prompt(t testing.TB, ctx context.Context, name, text string) string {
+// Types text at name's agent in a terminal of its own, as its person, waits
+// until every one of shown is on it, and leaves with the run still open. A
+// pipe is no person's terminal, and is not shown a review.
+func (self *userReviewTerminal) prompt(t testing.TB, ctx context.Context, name, text string, shown ...string) string {
 	t.Helper()
-	command := self.terminal.command(ctx, self.terminal.executable, "harness", "--agent="+name)
-	command.Stdin = strings.NewReader(text + "\n")
-	output, err := runUserCliWithoutTty(command)
-	if err != nil {
-		t.Fatalf("ur harness --agent=%s: %v\n%s", name, err, output)
+	terminal := openDue26Terminal(ctx, t, self.terminal, name)
+	terminal.enter(t, text)
+	for _, line := range shown {
+		terminal.awaitText(ctx, t, line)
 	}
-	return string(output)
+	terminal.quit(ctx, t)
+	return terminal.text()
 }
 
 // Decodes one of the app's JSON answers.

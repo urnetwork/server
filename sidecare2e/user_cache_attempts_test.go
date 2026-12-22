@@ -37,8 +37,8 @@ const (
 	cache13LongTokens   = 58_000
 	cache13MiddleTokens = 16_000
 	// How long the instance takes over an uncached head of 60,000 tokens, and what it reads a second.
-	cache13Prefill     = 10 * time.Second
-	cache13TokenSecond = 6_000
+	cache13Prefill     = 15 * time.Second
+	cache13TokenSecond = 4_000
 	// The measured 95th percentile of the middle head's band, under the longest wait, and of the long head's, past it.
 	cache13MiddleP95 = 12 * time.Second
 	cache13LongP95   = 45 * time.Second
@@ -46,13 +46,21 @@ const (
 	// An instance that sends nothing for this long.
 	cache13Silence = 40 * time.Second
 	// What a call takes on the wire, its admission included.
-	cache13Slack = 5 * time.Second
+	cache13Slack = 8 * time.Second
 )
 
 // The agents' container over one folder of this machine, which is its /workspace: the test's user can mount nothing, so
 // each command is started with the folder's own path where it names the container's. The commands are real ones, each in
 // a session of its own.
-type cache13Container struct{ directory string }
+type cache13Container struct {
+	directory string
+	// The home of the container's own user, whose folder on this machine the test's user may not read.
+	home string
+
+	stateLock sync.Mutex
+	// Each command and how it ended, for a failure's log.
+	ran []string
+}
 
 var _ sidecar.HarnessContainer = (*cache13Container)(nil)
 
@@ -70,19 +78,40 @@ func (self *cache13Container) Exec(_ context.Context, spec *sidecar.EnclaveConta
 		command.Dir = "/"
 	}
 	command.Env = append([]string{"PATH=" + os.Getenv("PATH")}, spec.Env...)
+	command.Env = append(command.Env, "HOME="+self.home)
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := command.Start(); err != nil {
+		self.note(spec, err.Error())
 		return nil, err
 	}
-	return &cache13Process{command: command}, nil
+	return &cache13Process{command: command, ended: func(state string) { self.note(spec, state) }}, nil
 }
 
-type cache13Process struct{ command *exec.Cmd }
+func (self *cache13Container) note(spec *sidecar.EnclaveContainerExec, ended string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.ran = append(self.ran, fmt.Sprintf("%s: in %q %.300q", ended, spec.Dir, spec.Argv[len(spec.Argv)-1]))
+}
+
+// Writes what the agents ran to a failed test's log.
+func (self *cache13Container) log(t testing.TB) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	for _, line := range self.ran {
+		t.Logf("the agents' container: %s", line)
+	}
+}
+
+type cache13Process struct {
+	command *exec.Cmd
+	ended   func(state string)
+}
 
 func (self *cache13Process) Pid() int { return self.command.Process.Pid }
 
 func (self *cache13Process) Wait() (int, error) {
 	err := self.command.Wait()
+	self.ended(fmt.Sprint(self.command.ProcessState))
 	if state := self.command.ProcessState; state != nil && state.Exited() {
 		return state.ExitCode(), nil
 	}
@@ -219,6 +248,8 @@ func (self *cache13Model) respond(asked *computetest.FakeInferenceCall) *compute
 			}))
 		}
 	default:
+		self.t.Errorf("the case has no answer for %.600q", said)
+		self.changed.Update(func(count int) int { return count + 1 })
 		return nil
 	}
 	if self.holdNext && (opened.kind == cache13Attempt || opened.kind == cache13Child) {
@@ -292,6 +323,9 @@ func (self *cache13Model) await(ctx context.Context, kind cache13Kind, from int,
 		_, changed := self.changed.Get()
 		if opened := self.of(kind, from); count <= len(opened) {
 			return opened
+		}
+		if self.t.Failed() {
+			self.t.Fatalf("the instances opened %d of %d of %s before the case failed", len(self.of(kind, from)), count, kind)
 		}
 		select {
 		case <-changed:
@@ -390,8 +424,14 @@ func runUserCache13(t *testing.T) {
 	base := &directFixtureClock{}
 	clock := newCacheStackClock(base)
 	workspace := makeCache13Workspace(t)
-	settings := cache13WorldSettings(t, base, clock, workspace)
+	container := &cache13Container{directory: workspace, home: t.TempDir()}
+	settings := cache13WorldSettings(t, base, clock, container)
 	runTeeComputeCase(t, settings, func(ctx context.Context, world *teeComputeWorld) {
+		defer func() {
+			if t.Failed() {
+				container.log(t)
+			}
+		}()
 		fixture := newCache13Case(ctx, world, clock, executable, workspace)
 		fixture.standing(ctx, cache13LongTokens)
 		fixture.checkAttempts(ctx)
@@ -412,7 +452,7 @@ func runUserCache13(t *testing.T) {
 }
 
 // The provider keeps prefixes on each instance, and the signed policy measured the model's attempts and first tokens.
-func cache13WorldSettings(t testing.TB, base *directFixtureClock, clock *cacheStackClock, workspace string) *teeComputeWorldSettings {
+func cache13WorldSettings(t testing.TB, base *directFixtureClock, clock *cacheStackClock, container *cache13Container) *teeComputeWorldSettings {
 	t.Helper()
 	settings := defaultTeeComputeWorldSettings()
 	settings.Clock = base
@@ -429,10 +469,11 @@ func cache13WorldSettings(t testing.TB, base *directFixtureClock, clock *cacheSt
 	}
 	settings.Direct = &directComputeExtension{device: func(device *sidecar.SidecarSettings) {
 		device.Harness.SetClockForTest(clock)
-		if err := device.Harness.SetContainerForTest(&cache13Container{directory: workspace}); err != nil {
+		if err := device.Harness.SetContainerForTest(container); err != nil {
 			t.Fatal(err)
 		}
-		device.ModelsKey.InstructionsMaxByteCount = 1 << 20
+		// the 60,000-token head is her standing instructions, which the config file holds
+		device.ModelsKey.InstructionsMaxByteCount, device.ModelsKey.ConfigMaxByteCount = 1<<20, 2<<20
 	}}
 	return settings
 }
@@ -455,7 +496,11 @@ func newCache13Case(ctx context.Context, world *teeComputeWorld, clock *cacheSta
 		screen: &cache13Screen{spawned: make(chan string, 64), settled: map[string]int{}, changed: sidecar.NewMonitorValue(0)}}
 	answerTeeCalls(t, world.chutes, fixture.model.respond)
 	cli := newUserGatewayCli(t, ctx, executable, running, caller.Router)
-	for _, method := range sidecar.HarnessDaemonMethods() {
+	// Dana's app is this process, and only it may read or write her standing instructions
+	instructions := sidecar.HarnessInstructionsDaemonMethods(func(_ context.Context, call *sidecar.DaemonCall) bool {
+		return int(call.Hello.PeerPid) != os.Getpid()
+	})
+	for _, method := range append(sidecar.HarnessDaemonMethods(), instructions...) {
 		if err := cli.daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}

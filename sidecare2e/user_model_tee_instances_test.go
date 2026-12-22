@@ -35,16 +35,19 @@ const (
 	userModel4Swapped = "Private canary cedar: a swapped answer."
 	userModel4Runs    = 10
 	userModel4Turns   = 2
+
+	// A sealed model the current signed policy does not cover is left out of the device's list.
+	userModel4Unlisted = "no such model in the catalog"
 )
 
 // Dana turns TEE only on, picks the model and chats. Four of the seller's ten
 // machines fail a check, and no call goes to one. Then the relay swaps keys,
 // every machine fails, an answer comes back under another key, the policy's
-// ticket lapses and the seller is withdrawn: each time her app says why, and
+// ticket lapses and the seller is withdrawn: each time her app refuses, and
 // nothing more leaves, by this path or another.
 func TestE2eUserModel4(t *testing.T) {
 	qualification := readUserModel4Qualification(t)
-	runUserModel4Case(t, 10, func(ctx context.Context, world *teeComputeWorld, dana *userModel4Person) {
+	runUserModel4Case(t, userModel4Settings(10), func(ctx context.Context, world *teeComputeWorld, dana *userModel4Person) {
 		t := world.t
 		machines := world.chutes.Instances(teeWorldModelId)
 		faulty := map[string]string{}
@@ -81,6 +84,8 @@ func TestE2eUserModel4(t *testing.T) {
 		salts := map[string]bool{teeCallSaltLine(t, world.chutes.Calls()[0].Body): true}
 		var chat *userModelPhoneChat
 		for number := range userModel4Runs {
+			// Dana's chats are minutes apart. A device opens at most 20 evidence tunnels a minute.
+			world.clock.Advance(time.Minute)
 			chat = dana.chat(ctx, fmt.Sprintf("dana-draft-%02d", number))
 			salt := ""
 			for range userModel4Turns {
@@ -118,12 +123,12 @@ func TestE2eUserModel4(t *testing.T) {
 		world.requireNothingSent(ctx, dana.caller, sent, "the answered chats")
 		dana.checkRecord(ctx, sent, faulty)
 
-		// The relay swaps the machines' keys in the middle of a chat.
-		if err := world.faults.Set(computetest.FakeBrokerFaultSwapKeys); err != nil {
+		// In the middle of a chat the relay gives each machine's key as one it holds itself, so no draw meets an honest one.
+		if err := world.faults.Set(computetest.FakeBrokerFaultForgeKeys); err != nil {
 			t.Fatal(err)
 		}
 		dana.refused(ctx, chat, sent, "the relay swapped the keys", string(sidecar.InferErrorTeeUnverified))
-		if world.faults.Count(computetest.FakeBrokerFaultSwapKeys) == 0 {
+		if world.faults.Count(computetest.FakeBrokerFaultForgeKeys) == 0 {
 			t.Fatal("the relay never swapped a key")
 		}
 		if err := world.faults.Set(); err != nil {
@@ -157,10 +162,10 @@ func TestE2eUserModel4(t *testing.T) {
 		// The policy's freshness ticket lapses with no newer one, then a new
 		// policy no longer names the seller, though the catalog still does.
 		world.clock.Advance(15 * 24 * time.Hour)
-		dana.refused(ctx, chat, sent, "the policy's ticket lapsed", "freshness ticket lapsed")
+		dana.refused(ctx, chat, sent, "the policy's ticket lapsed", userModel4Unlisted)
 		withdrawUserModelTeePolicy(t, world.directComputeWorld, dana.caller.policyDevice, world.clock)
-		dana.refused(ctx, chat, sent, "the seller is withdrawn", "lists no TEE provider")
-		dana.refusedInTerminal(ctx, sent, "lists no TEE provider")
+		dana.refused(ctx, chat, sent, "the seller is withdrawn", userModel4Unlisted)
+		dana.refusedInTerminal(ctx, sent, userModel4Unlisted)
 		dana.checkListing(ctx, false)
 
 		if world.chutes.Remaining() != 0 || world.signer.sign.Load() != 0 {
@@ -180,37 +185,60 @@ func TestE2eUserModel4(t *testing.T) {
 // The seller bills more than the most the call could take. Dana pays none of
 // it past her hold, however often the broker settles it.
 func TestE2eUserModel4PastTheHold(t *testing.T) {
-	runUserModel4Case(t, 3, func(ctx context.Context, world *teeComputeWorld, dana *userModel4Person) {
+	settings := userModel4Settings(3)
+	// An answer past the hold still fits the model's window, so the chat does not compact and ask again.
+	settings.OutputMicroUsdPerMillion = 20 * settings.InputMicroUsdPerMillion
+	runUserModel4Case(t, settings, func(ctx context.Context, world *teeComputeWorld, dana *userModel4Person) {
 		t := world.t
 		funding := world.teeSettings.FundingNanoUsd
-		hold := 1000*world.teeSettings.ContextWindow*world.teeSettings.InputMicroUsdPerMillion/1_000_000 +
-			1000*world.teeSettings.MaxOutput*world.teeSettings.OutputMicroUsdPerMillion/1_000_000
-		past := &computetest.FakeInferenceUsage{InputTokens: 256, OutputTokens: uint64(200 * world.teeSettings.MaxOutput)}
-		if int64(past.OutputTokens)*2000 <= hold {
+		cost := func(input int64, output int64) int64 {
+			return (input*world.teeSettings.InputMicroUsdPerMillion + output*world.teeSettings.OutputMicroUsdPerMillion) / 1000
+		}
+		hold := cost(world.teeSettings.ContextWindow, world.teeSettings.MaxOutput)
+		past := &computetest.FakeInferenceUsage{InputTokens: 256, OutputTokens: uint64(10 * world.teeSettings.MaxOutput)}
+		if cost(int64(past.InputTokens), int64(past.OutputTokens)) <= hold {
 			t.Fatalf("a bill of %d output tokens is not past the hold of %d", past.OutputTokens, hold)
 		}
-		if err := world.chutes.Script(&computetest.FakeTeeTurn{Text: userModel4Answer, Usage: past, RecordedUsage: past}); err != nil {
-			t.Fatal(err)
+		// The agent reads an answer this long as one cut at the limit and asks for the rest, once.
+		rest := &computetest.FakeInferenceUsage{InputTokens: 300, OutputTokens: 24}
+		for _, turn := range []*computetest.FakeTeeTurn{
+			{Text: "Private canary cedar: the first part.", Usage: past}, {Text: userModel4Answer, Usage: rest},
+		} {
+			if err := world.chutes.Script(turn); err != nil {
+				t.Fatal(err)
+			}
 		}
 		chat := dana.chat(ctx, "dana-draft-past")
 		if err := chat.view.Prompt(chat.agent, userModel4Prompt); err != nil {
 			t.Fatal(err)
 		}
-		chat.settle(ctx, t)
-		if calls := world.chutes.Calls(); len(calls) != 1 {
-			t.Fatalf("the seller opened %d calls", len(calls))
+		for !strings.Contains(chat.await(ctx, t, sidecar.HarnessEventMessageEnd).line, userModel4Answer) {
 		}
-		bound := world.authority.Bound()
-		if len(bound) != 1 {
-			t.Fatalf("the broker bound %d operations", len(bound))
+		if settled := chat.await(ctx, t, sidecar.HarnessEventAgentSettled); settled.StopReason != sidecar.HarnessStopEnded {
+			t.Fatalf("Dana's turn: %s", settled.line)
 		}
+		calls, bound := world.chutes.Calls(), world.authority.Bound()
+		if len(calls) != 2 || len(bound) != 2 {
+			t.Fatalf("the seller opened %d calls and the broker bound %d operations, want 2 each", len(calls), len(bound))
+		}
+		open := sidecar.Id{}
 		for range 3 {
-			// a bill past the hold stays open for the operator, and each pass says so
-			if err := world.engine.RecoverTeeCharge(ctx, bound[0].OpKey); err == nil {
+			// A bill past the hold stays open for the operator, and each pass says so. The other call is charged once.
+			for _, lookup := range bound {
+				if err := world.engine.RecoverTeeCharge(ctx, lookup.OpKey); err == nil {
+					continue
+				}
+				if open != (sidecar.Id{}) && open != lookup.OpKey {
+					t.Fatal("the broker left both calls open")
+				}
+				open = lookup.OpKey
+			}
+			if open == (sidecar.Id{}) {
 				t.Fatal("the broker settled a bill past its hold")
 			}
 			balance, err := world.client(dana.caller.device).Balance(ctx)
-			if err != nil || balance.BalanceNanoUsd != funding || balance.HeldNanoUsd <= 0 || hold < balance.HeldNanoUsd {
+			if err != nil || balance.BalanceNanoUsd != funding-cost(int64(rest.InputTokens), int64(rest.OutputTokens)) ||
+				balance.HeldNanoUsd <= 0 || hold < balance.HeldNanoUsd {
 				t.Fatalf("a bill past a hold of at most %d: %+v, %v", hold, balance, err)
 			}
 		}
@@ -231,17 +259,23 @@ type userModel4Person struct {
 	usages       map[uint64]*computetest.FakeInferenceUsage
 }
 
-// Runs a case with count machines behind a model the app's own agent fits.
-func runUserModel4Case(t *testing.T, count int, run func(context.Context, *teeComputeWorld, *userModel4Person)) {
-	t.Helper()
-	requireUserSdkFixture(t)
-	executable := buildUserGatewayUr(t)
+// Count machines behind a model the app's own agent fits, on one clock with
+// Dana's device.
+func userModel4Settings(count int) *teeComputeWorldSettings {
 	settings := defaultTeeComputeWorldSettings()
+	settings.Clock = &directFixtureClock{}
 	settings.ContextWindow = 128 * 1024
 	settings.Instances = nil
 	for range count {
 		settings.Instances = append(settings.Instances, &computetest.FakeTeeInstanceArgs{})
 	}
+	return settings
+}
+
+func runUserModel4Case(t *testing.T, settings *teeComputeWorldSettings, run func(context.Context, *teeComputeWorld, *userModel4Person)) {
+	t.Helper()
+	requireUserSdkFixture(t)
+	executable := buildUserGatewayUr(t)
 	runTeeComputeCase(t, settings, func(ctx context.Context, world *teeComputeWorld) {
 		t := world.t
 		publishUserPolicyCatalog(t, ctx, world.directComputeWorld, func(answer *protocol.InferCatalogAnswer) {
@@ -259,7 +293,7 @@ func runUserModel4Case(t *testing.T, count int, run func(context.Context, *teeCo
 			world.serviceLog.Forbid(name, []byte(text))
 		}
 		running := dana.caller.device.Sidecar()
-		dana.cli = newUserModelPolicyCli(t, ctx, executable, running, sidecar.HarnessDaemonMethods()...)
+		dana.cli = newUserModelPolicyCli(t, ctx, executable, running, userCacheRunHarnessMethods(running)...)
 		native, err := running.Harness()
 		if err != nil {
 			t.Fatal(err)
@@ -418,7 +452,7 @@ func (self *userModel4Person) checkRecord(ctx context.Context, sent int, faulty 
 	}
 	entries, _ := self.reader.EntriesOfKinds(self.caller.vaultId, 0, sidecar.RecordKindModelCall)
 	if len(entries) != sent {
-		t.Fatalf("Dana's other device reads %d model calls, want %d", len(entries), sent)
+		t.Fatalf("Dana's other device reads %d model calls, want %d.\n%s", len(entries), sent, self.describeRecord())
 	}
 	machines := map[uint64]string{}
 	for _, call := range self.world.chutes.Calls() {
@@ -515,4 +549,38 @@ func (run *userModel4Qualification) report(t *testing.T) {
 		t.Fatal("MODEL-4 did not complete its scheduled journey")
 	}
 	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":"MODEL-4","leg":"stack","variant":"default","seed":%q,"chaos":%t,"faults":%d}`, run.seed, run.chaos, run.faults)
+}
+
+// Says how the first chats were recorded, for a case whose calls are missing from the
+// record: a call whose context the record does not hold exactly is a gap there and no
+// error anywhere else.
+func (self *userModel4Person) describeRecord() string {
+	lines := []string{}
+	for _, line := range self.world.SidecarLogLines(self.caller.device.Name) {
+		if strings.Contains(line, "record") || strings.Contains(line, "[harness]") {
+			lines = append(lines, line)
+		}
+	}
+	for index, call := range self.world.chutes.Calls() {
+		if count := bytes.Count(call.Body, []byte("[REDACTED:")); 0 < count {
+			lines = append(lines, fmt.Sprintf("call %d was sent with %d markers", index, count))
+		}
+	}
+	entries, _ := self.reader.EntriesOfKinds(self.caller.vaultId, 0, sidecar.RecordKindSessionEntry)
+	for index, entry := range entries[:min(len(entries), 12)] {
+		body := &protocol.SessionEntryBody{}
+		if err := proto.Unmarshal(entry.Body, body); err != nil {
+			lines = append(lines, fmt.Sprintf("session entry %d: %v", index, err))
+			continue
+		}
+		omitted := 0
+		for _, part := range body.GetParts() {
+			if part.GetOmitted() {
+				omitted += 1
+			}
+		}
+		lines = append(lines, fmt.Sprintf("session entry %d of run %x: type %d, %d bytes, %d parts, %d omitted, %d redactions, %d stubs, same as %x",
+			index, entry.Header.Header.GetRunId(), body.GetType(), len(body.GetItem()), len(body.GetParts()), omitted, body.GetRedactions(), body.GetStubs(), body.GetSameAs()))
+	}
+	return strings.Join(lines, "\n")
 }

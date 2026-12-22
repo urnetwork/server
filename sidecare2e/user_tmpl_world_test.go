@@ -8,9 +8,13 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -55,6 +59,48 @@ type tmplEnclave struct {
 	device    *sidecart3.T3Device
 	enclaveId sidecar.Id
 	stop      func()
+
+	stateLock sync.Mutex
+	notices   []sidecar.ProgramScheduleNotice
+	noticed   chan struct{}
+}
+
+// Keeps what a schedule hosted there came to, or why it was refused, which no view says.
+func (self *tmplEnclave) report(notice sidecar.ProgramScheduleNotice) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.notices = append(self.notices, notice)
+	select {
+	case self.noticed <- struct{}{}:
+	default:
+	}
+}
+
+// Its reports so far as words, and whether one of them is a schedule it gave up. One that only waits for a read is not.
+func (self *tmplEnclave) reported() (string, bool) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	words, refused := []string{}, false
+	for _, notice := range self.notices {
+		words = append(words, fmt.Sprintf("%s: %s due %s, next %s, %v", notice.ScheduleId, notice.Result.Outcome, notice.Result.Due.UTC(), notice.Result.Next.UTC(), notice.Err))
+		refused = refused || notice.ScheduleId != (sidecar.Id{}) && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused)
+	}
+	return strings.Join(words, "\n"), refused
+}
+
+// What its daemon reads of the schedules it hosts, and where each goroutine that follows them stands.
+func (self *tmplEnclave) describe(ctx context.Context) string {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+	defer cancel()
+	stacks := make([]byte, 64*1024*1024)
+	stacks = stacks[:runtime.Stack(stacks, true)]
+	words := []string{self.device.Sidecar().DescribeEnclaveProgramsForTest(ctx)}
+	for stack := range strings.SplitSeq(string(stacks), "\n\n") {
+		if strings.Contains(stack, "programScheduleComponent") || strings.Contains(stack, "ProgramScheduler") {
+			words = append(words, stack)
+		}
+	}
+	return strings.Join(words, "\n\n")
 }
 
 // Runs body over a person's laptop and phone, both on one calendar the case moves, on a network of store's plan.
@@ -63,7 +109,7 @@ func withTmplWorld(t *testing.T, name string, store sidecart3.T3WorldStore, repo
 	requireUserSdkFixture(t)
 	directory := userReviewRuntimeDirectory(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		engine := tmplModels(t)
+		engine := tmplModels(t, "")
 		settings := DefaultWorldSettings()
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.NetworkStore = store
@@ -73,7 +119,11 @@ func withTmplWorld(t *testing.T, name string, store sidecart3.T3WorldStore, repo
 		defer cancel()
 		self := &tmplWorld{World: world, directory: directory, model: engine, calendar: &userReviewCalendar{long: sidecartest.NewFakeClock(time.Now())},
 			host: newTemplateHost(t, tmplModel, repositories)}
-		network, err := world.AddNetwork(ctx, name, 2, self.configure)
+		add := world.AddNetwork
+		if store == sidecart3.T3WorldStoreLocal {
+			add = world.AddNetworkBeforeMove
+		}
+		network, err := add(ctx, name, 2, self.configure)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -130,7 +180,13 @@ func (self *tmplWorld) addRoom(ctx context.Context, t testing.TB) {
 		t.Fatalf("enroll the enclave: %v", err)
 	}
 	laptop := self.network.Owner()
-	room := &tmplEnclave{device: devices[0], enclaveId: sidecar.NewEnclaveId()}
+	room := &tmplEnclave{device: devices[0], enclaveId: sidecar.NewEnclaveId(), noticed: make(chan struct{}, 1)}
+	t.Cleanup(func() {
+		if t.Failed() {
+			words, _ := room.reported()
+			t.Logf("%s's schedules reported:\n%s", tmplRoom, words)
+		}
+	})
 	identity := room.device.Sidecar().Identity()
 	pin, err := self.network.FileStatement(ctx, laptop, bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
 		NetworkId: identity.NetworkId.Bytes(), SidecarId: identity.SidecarId.Bytes(), MemberId: self.network.MemberId().Bytes(),
@@ -165,7 +221,7 @@ func (self *tmplWorld) startRoom(ctx context.Context, t testing.TB) {
 	userProgramWriter(ctx, t, self.room.device)
 	userProgramHarness(t, core, self.model)
 	installTemplateHost(t, ctx, core, self.host)
-	stop, err := core.HostEnclavePrograms(ctx, self.room.enclaveId)
+	stop, err := core.HostReportedEnclaveProgramsForTest(ctx, self.room.enclaveId, self.room.report)
 	if err != nil {
 		t.Fatalf("host the enclave's schedules: %v", err)
 	}
@@ -283,6 +339,14 @@ func (self *tmplWorld) version(ctx context.Context, t testing.TB, program sideca
 	return version
 }
 
+// Waits out the laptop's push of what was just saved: a program's readers see a version once its stream is pushed.
+func (self *tmplWorld) pushed(ctx context.Context, t testing.TB) {
+	t.Helper()
+	if err := self.writer.Flush(ctx); err != nil {
+		t.Fatalf("push what the laptop saved: %v", err)
+	}
+}
+
 // The page the app shows of a program.
 func (self *tmplWorld) page(t testing.TB, program sidecar.Id) *sidecar.ProgramPage {
 	t.Helper()
@@ -300,6 +364,23 @@ func (self *tmplWorld) expireDue(ctx context.Context, t testing.TB, trigger stri
 	due, ok := parsed.Next(self.calendar.Now())
 	if !ok {
 		t.Fatalf("%q is never due", trigger)
+	}
+	armed, cancel := self.StepContext(ctx, 2*time.Minute)
+	defer cancel()
+	for {
+		pending, added := self.calendar.long.WatchTimers()
+		if slices.ContainsFunc(pending, due.Equal) {
+			break
+		}
+		if words, refused := self.room.reported(); refused {
+			t.Fatalf("%s gave up a schedule before %s:\n%s", tmplRoom, due.UTC(), words)
+		}
+		select {
+		case <-added:
+		case <-self.room.noticed:
+		case <-armed.Done():
+			t.Fatalf("%s waits for %v, not for %s: %v\n%s", tmplRoom, pending, due.UTC(), armed.Err(), self.room.describe(ctx))
+		}
 	}
 	self.calendar.expire(ctx, t, due)
 	return due

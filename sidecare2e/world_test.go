@@ -240,6 +240,12 @@ type WorldSettings struct {
 	// Records what evs's block tells its operator: each request's transfer, each usage batch and each over-limit list it
 	// reads (sidecart3.NewEvsUsageRecorder), and fails those calls where a test arms it. nil: nothing recorded.
 	EvsUsage *sidecart3.EvsUsageRecorder
+	// How long evs's block gathers usage before it reports it (sidecar.QuotaUsageBatcherSettings.WindowTimeout), for a
+	// case that reads the ledger after each of many writes. 0: production's.
+	EvsUsageWindow time.Duration
+	// Wraps the store evs's block serves from, for a case that needs its purge to delete: the private MinIO names no
+	// build that passed the settle cases, which the purge waits for (§19.6). nil leaves the world's.
+	EvsStore func(store sidecar.BlobStore) sidecar.BlobStore
 	// An opt-in bounded mxedge receiver wake hold with its native identity resolver.
 	MailWakeHold time.Duration
 	// Supplies the router's own dialer for a startup Find while the receiver is absent.
@@ -587,7 +593,8 @@ func NewWorld(t testing.TB, settings *WorldSettings) *World {
 	return self
 }
 
-// Keeps line as name's newest, dropping its oldest past DumpLogLineCount. Never blocks on anything but its own lock.
+// Keeps line as name's newest. The oldest go once as many again as DumpLogLineCount stand, so a line costs no copy of
+// the kept ones. Never blocks on anything but its own lock.
 func (self *World) keepSidecarLogLine(name string, line string) {
 	self.logLock.Lock()
 	defer self.logLock.Unlock()
@@ -595,17 +602,18 @@ func (self *World) keepSidecarLogLine(name string, line string) {
 		self.sidecarLogLines = map[string][]string{}
 	}
 	lines := append(self.sidecarLogLines[name], line)
-	if excess := len(lines) - self.settings.DumpLogLineCount; 0 < excess {
-		lines = slices.Clone(lines[excess:])
+	if count := self.settings.DumpLogLineCount; 2*count < len(lines) {
+		lines = slices.Clone(lines[len(lines)-count:])
 	}
 	self.sidecarLogLines[name] = lines
 }
 
-// name's newest log lines, oldest first.
+// name's newest log lines, at most DumpLogLineCount, oldest first.
 func (self *World) SidecarLogLines(name string) []string {
 	self.logLock.Lock()
 	defer self.logLock.Unlock()
-	return slices.Clone(self.sidecarLogLines[name])
+	lines := self.sidecarLogLines[name]
+	return slices.Clone(lines[max(0, len(lines)-self.settings.DumpLogLineCount):])
 }
 
 // The T3World under the world: its api, exchange, networks and syncs.

@@ -76,6 +76,11 @@ func TestE2eUserImp6(t *testing.T) {
 
 		// 3. a harness that joins later is refused by name, with the alternate, and nothing is made
 		rooms := len(world.enclaves.rooms.all())
+		// 5, as far as a plan's model named by hand: an import takes none
+		if output, errorOutput, err := world.desk.run(ctx, "import", source, "--dry-run", "--harness", "codex", "--model", userPlanChatGptModel); err == nil ||
+			!strings.Contains(errorOutput, sidecar.ErrProgramImportChanged.Error()) {
+			t.Fatalf("an import's review on a plan's model: %v\n%s%s", err, output, errorOutput)
+		}
 		for harness, says := range map[string]string{
 			"grok": "Not yet: Grok Build runs imports from the first release after its conformance run passes. Codex runs this one", "copilot": "Not yet: GitHub Copilot CLI runs imports from the first release after its conformance run passes. Codex runs this one",
 			"gemini": "Not yet: waits for the gateway to serve Gemini CLI. Codex runs this one",
@@ -97,13 +102,14 @@ func TestE2eUserImp6(t *testing.T) {
 	})
 	endUserImportPart(t, "IMP-6", "no release has a gateway installer or a conformance run for Grok Build, GitHub Copilot CLI or Antigravity "+
 		"(mcp.PlanHarnessInstall takes claude and codex alone), so step 4 and the Also have nothing to run; the broker refuses an agents' enclave "+
-		"its model calls (computeservice/engine.go), so the turns here ran on the room host's local model in place of the approved one")
+		"its model calls (computeservice/engine.go), so the turns here ran on the room host's local model in place of the approved one; and "+
+		"Dana holds no signed-in ChatGPT plan in this world, so step 5's scan of the room for its token isn't made")
 }
 
 // IMP-8: an import asks Dana before a word of it reaches another agent, and what does reach one says where it is from.
 func TestE2eUserImp8(t *testing.T) {
 	runUserImportRoomWorld(t, defaultUserImportRoomWorldSettings(), func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
-		const declined, broadcast, sent = "Take the rate-limit notes from me, dawdler.", "Everyone: the build is green, larkspur.", "The rate limits are in the notes, marigold."
+		const declined, broadcast, question, sent = "Take the rate-limit notes from me, dawdler.", "Everyone: the build is green, larkspur.", "Which limits does it need, sorrel?", "The rate limits are in the notes, marigold."
 		laptop := world.registerAgents(ctx, t, "planner", "checker")
 		room := world.get(ctx, t, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
 
@@ -128,6 +134,17 @@ func TestE2eUserImp8(t *testing.T) {
 		room.requireRefused(ctx, t)
 		requireNoMessages(ctx, t, laptop, "planner", "checker")
 
+		// 3, as far as its question: what another of her agents asks the import reaches it with nothing to approve
+		importAgent := world.importAgent(ctx, t, laptop, room)
+		world.sendFromDesk(ctx, t, laptop, "planner", importAgent, question)
+		room.tool(ctx, t, "agent_inbox", map[string]any{})
+		if reply := room.requireAnswered(ctx, t); !strings.Contains(string(reply.Result), question) {
+			t.Fatalf("the import's inbox answered %s", reply.Result)
+		}
+		if pending := world.importCards(); len(pending) != 0 {
+			t.Fatalf("reading its inbox left %d cards", len(pending))
+		}
+
 		// 4. an approved one arrives once, from the import and tainted
 		room.tool(ctx, t, "agent_send", map[string]any{"to": "planner", "subject": "Notes", "body": sent})
 		card = world.importCard(ctx, t, "agent_send", "planner", sent)
@@ -135,7 +152,7 @@ func TestE2eUserImp8(t *testing.T) {
 		world.answerCard(ctx, t, card, sdk.SidecarDecisionApprove)
 		room.requireAnswered(ctx, t)
 		arrived := awaitImportMessages(ctx, t, laptop, "planner", 1)
-		if message := arrived[0].Message.Message; message.Body != sent || !arrived[0].Taints {
+		if message := arrived[0].Message.Message; message.Body != sent || message.From.Name != importAgent || message.From.SidecarId != room.room.guest.Sidecar().Identity().SidecarId || !arrived[0].Taints {
 			t.Fatalf("the import's message arrived as %+v (taints %t)", message, arrived[0].Taints)
 		}
 		requireNoMessages(ctx, t, laptop, "checker")
@@ -143,8 +160,8 @@ func TestE2eUserImp8(t *testing.T) {
 			t.Fatalf("%d cards still wait", len(pending))
 		}
 	})
-	endUserImportPart(t, "IMP-8", "the enclave's Harness has no driver for an import's Claude Code or Codex (DESIGN-COMPUTE 43.11), so nothing hands "+
-		"the import the laptop agent's question or carries its answer back (step 3), and agent_launch, a tool of the Harness alone, is not among an import's tools (step 2)")
+	endUserImportPart(t, "IMP-8", "the enclave's Harness has no driver for an import's Claude Code or Codex (DESIGN-COMPUTE 43.11), so nothing starts "+
+		"the import on the laptop agent's question or carries its answer back (step 3), and agent_launch, a tool of the Harness alone, is not among an import's tools (step 2)")
 }
 
 // IMP-10: outside its own branch an import writes nothing Dana did not approve on the exact card, however she writes

@@ -809,7 +809,12 @@ func (self *controlPlaneCase) chaosRestartMidSave(ctx context.Context, chaos *co
 		return
 	}
 	if saveErr != nil {
-		if _, err := self.world.SaveAclPolicy(ctx, network, device, source); err != nil {
+		// the held publish, let go, may land between the restarted device's preview and its save, as chaosSave's may
+		_, err := self.world.SaveAclPolicy(ctx, network, device, source)
+		if errors.Is(err, sidecar.ErrAclSaveStale) {
+			_, err = self.world.SaveAclPolicy(ctx, network, device, source)
+		}
+		if err != nil {
 			t.Errorf("%s's save again after its restart (the first answered %v, its held publish %v): %v", device.Name, saveErr, heldErr, err)
 		}
 	}

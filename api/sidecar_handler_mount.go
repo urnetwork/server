@@ -172,6 +172,12 @@ var computeApiNetworkCommunity = func(ctx context.Context, networkId server.Id) 
 	return model.ReadNetworkTier(ctx, networkId, nil) == model.NetworkTierFree
 }
 
+// Whether the network has no Pro, plan or Team, whether or not Community keeps its log locally yet
+// (model.NetworkLogLocalSettings): what the plan sheet marks as its plan.
+var computeApiNetworkNoPlan = func(ctx context.Context, networkId server.Id) bool {
+	return model.ReadNetworkTier(ctx, networkId, nil) == model.NetworkTierFree
+}
+
 // A refusal the mount answers before the frame: its status, code and retry.
 type computeApiMountRefusal struct {
 	status     int
@@ -299,6 +305,7 @@ func (self *computeApiMount) handler(method string, path string) http.HandlerFun
 		if path == "/compute/tiers" && caller.Credential != handler.ComputeApiCredentialAgent {
 			caller.WebSignedIn = caller.Credential == handler.ComputeApiCredentialNetwork && !clientSession.ApiKeyAuthenticated && clientSession.ByJwt.ApiKeyId == nil && caller.Role != bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED
 			caller.Team = computeApiNetworkBilling(clientSession.Ctx, caller.NetworkId).Team
+			caller.NoPlan = computeApiNetworkNoPlan(clientSession.Ctx, caller.NetworkId)
 		}
 		if path == "/compute/credits/crypto" {
 			computeApiBindInvoice(clientSession, caller)

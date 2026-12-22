@@ -106,22 +106,40 @@ func parWaitsOnSummary(phase string) func(event *sidecar.HarnessEvent) bool {
 // The agent's signed run, as its own device reads it back.
 func (self *parLongTask) signed(ctx context.Context, t testing.TB, stack *parStack) *sidecar.SessionRunView {
 	t.Helper()
-	userBot4Flush(ctx, t, self.record)
-	if err := self.record.Reader().Sync(ctx, stack.vaultId); err != nil {
-		t.Fatal(err)
-	}
-	view, err := self.record.SessionReader().Open(ctx, stack.vaultId, self.agent.Run().Id())
+	view, err := self.openSigned(ctx, stack)
 	if err != nil {
 		t.Fatalf("open %s's signed run: %v", self.agent.Name(), err)
 	}
 	return view
 }
 
+func (self *parLongTask) openSigned(ctx context.Context, stack *parStack) (*sidecar.SessionRunView, error) {
+	if err := self.record.Flush(ctx); err != nil {
+		return nil, err
+	}
+	return self.record.SessionReader().Open(ctx, stack.vaultId, self.agent.Run().Id())
+}
+
+// A summary's one turn, with the tokens the engine counted for it, which its call records.
+func parSummarizes(summary string) *computetest.ScriptedTurn {
+	turn := parSays(summary)
+	turn.Usage = &sidecar.InferUsage{InputTokens: 19_000, OutputTokens: 120}
+	return turn
+}
+
 // Waits until the summary call's usage is on the record, which follows its last word.
 func (self *parLongTask) awaitSummary(ctx context.Context, t testing.TB, stack *parStack) {
 	t.Helper()
 	awaitPassiveVaultT3(t, ctx, "the prepared summary's usage", func(ctx context.Context) (bool, error) {
-		return slices.ContainsFunc(self.signed(ctx, t, stack).Nodes, func(node *sidecar.SessionReadNode) bool {
+		view, err := self.openSigned(ctx, stack)
+		if ctx.Err() != nil {
+			// the wait's own end, which it reports
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return slices.ContainsFunc(view.Nodes, func(node *sidecar.SessionReadNode) bool {
 			usage := struct {
 				Kind string `json:"kind"`
 			}{}
@@ -216,7 +234,7 @@ func parSummaryAhead(ctx context.Context, t testing.TB, stack *parStack, task *p
 		task.model = stack.engine.script(t, task.ask, turn)
 	}
 	stack.engine.script(t, task.ask, parSays("Every page is read."))
-	summary, summaryHeld := parHeld(parSays(task.summary))
+	summary, summaryHeld := parHeld(parSummarizes(task.summary))
 	defer summaryHeld.Release()
 	task.summaries = stack.engine.script(t, parSummaryOf(task.ask), summary)
 
@@ -284,7 +302,7 @@ func parSummaryHeld(ctx context.Context, t testing.TB, stack *parStack, task *pa
 	stack.engine.script(t, task.ask,
 		&computetest.ScriptedTurn{Fail: &sidecar.InferError{Code: sidecar.InferErrorContextLength, Message: "the request is too large for the model"}},
 		parSays("Every held page is read."))
-	summary, summaryHeld := parHeld(parSays(task.summary))
+	summary, summaryHeld := parHeld(parSummarizes(task.summary))
 	defer summaryHeld.Release()
 	task.summaries = stack.engine.script(t, parSummaryOf(task.ask), summary)
 
@@ -356,7 +374,8 @@ func parLeanTrims(ctx context.Context, t testing.TB, stack *parStack) {
 	}
 	task := &parLongTask{ask: stack.canary("PAR-10 lean prompt"), summary: stack.canary("PAR-10 lean summary"), view: stack.view,
 		events: stack.events, record: stack.laptopRecord, agent: agent}
-	task.writePages(t, stack, stack.workspace, prefix, count, parPageByteCount)
+	// the laptop's one agent now, in a workspace of its own
+	task.writePages(t, stack, checkUserBotFileWorkspace(t, stack.workspace, true), prefix, count, parPageByteCount)
 	ids := []string{}
 	for i := 1; i <= trimmed+1; i++ {
 		task.model = stack.engine.script(t, task.ask, parReads(t, prefix, i))
@@ -367,7 +386,7 @@ func parLeanTrims(ctx context.Context, t testing.TB, stack *parStack) {
 		stack.engine.script(t, task.ask, parReads(t, prefix, i))
 	}
 	stack.engine.script(t, task.ask, parSays("Every lean page is read."))
-	task.summaries = stack.engine.script(t, parSummaryOf(task.ask), parSays(task.summary))
+	task.summaries = stack.engine.script(t, parSummaryOf(task.ask), parSummarizes(task.summary))
 	stack.runTerminal(ctx, t, "lean", "Read every page in order. "+task.ask, "Every lean page is read.")
 	if err := agent.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)

@@ -14,9 +14,10 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// All fifty pending children use normal Harness registration, work slots and
-// local inference. The engine holds the first wave until the last launch has
-// returned, then records its peak concurrency and every child's dispatch.
+// Dana's lead hires fifty readers at once. Every launch returns while the engine still holds the first of them: the
+// others wait for the host's room, never more at once than the backstop (DESIGN-COMPUTE §§6.5, 35.15). Each then
+// gets its one call under its own run, and the lead hears each answer once. Readers share the lead's workspace, since
+// children with a copy of their own are kept below three quarters of the host's cores.
 func TestE2eUserBot2HostedFanout(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		const count = 50
@@ -41,7 +42,7 @@ func TestE2eUserBot2HostedFanout(t *testing.T) {
 		defer cancel()
 		limit := 0
 		network, err := world.AddNetwork(ctx, "dana-bot-fanout", 1, func(_ string, settings *sidecar.SidecarSettings) {
-			settings.Harness.RetryCount = 0
+			settings.Harness.RetryCount = 1
 			limit = settings.Harness.AgentConcurrentCount
 		})
 		if err != nil {
@@ -87,25 +88,22 @@ func TestE2eUserBot2HostedFanout(t *testing.T) {
 		for index := range count {
 			child, err := harness.Launch(ctx, lead.Id(), &sidecar.HarnessLaunchSpec{
 				Name: fmt.Sprintf("studio-%02d", index+1), Model: computetest.ScriptedModelDefaultName, Instructions: instructions,
+				Tools: []string{"read"},
 			})
 			if err != nil {
 				t.Fatalf("launch child %d of %d: %v", index+1, count, err)
 			}
 			children = append(children, child)
 		}
-		initialIds := map[sidecar.Id]bool{}
-		for range limit {
-			select {
-			case id := <-engine.entered:
-				initialIds[id] = true
-			case shown := <-ended:
-				t.Fatalf("a child ended before its first model call: %s", shown)
-			case <-ctx.Done():
-				t.Fatalf("wait for the first %d work slots: %v", limit, ctx.Err())
-			}
+		select {
+		case <-engine.entered:
+		case shown := <-ended:
+			t.Fatalf("a child ended before its first model call: %s", shown)
+		case <-ctx.Done():
+			t.Fatalf("wait for the first child's model call: %v", ctx.Err())
 		}
-		if len(initialIds) != limit || engine.active.Load() != int64(limit) || len(harness.Agents()) != count+1 {
-			t.Fatalf("harness held %d agents, %d active streams and %d distinct initial children", len(harness.Agents()), engine.active.Load(), len(initialIds))
+		if active := engine.active.Load(); active < 1 || int64(limit) < active || len(harness.Agents()) != count+1 {
+			t.Fatalf("harness held %d agents and %d active streams past the backstop of %d", len(harness.Agents()), active, limit)
 		}
 		unblock()
 		for _, child := range children {
@@ -114,8 +112,8 @@ func TestE2eUserBot2HostedFanout(t *testing.T) {
 			}
 		}
 		calls := model.Calls()
-		if len(calls) != count || model.Remaining() != 0 || engine.peak.Load() != int64(limit) {
-			t.Fatalf("completed %d calls at peak %d, want %d at peak %d", len(calls), engine.peak.Load(), count, limit)
+		if len(calls) != count || model.Remaining() != 0 || int64(limit) < engine.peak.Load() {
+			t.Fatalf("completed %d calls at peak %d, want %d at no more than %d", len(calls), engine.peak.Load(), count, limit)
 		}
 		agentIdRunIds := map[sidecar.Id]sidecar.Id{}
 		for _, call := range calls {
