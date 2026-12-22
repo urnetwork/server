@@ -1,0 +1,708 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+
+// The hosted, store and island worlds a scenario takes by its variant's name (INTEGRATION.md 10.8, items 10 and 11):
+//
+//	hosted  Dana's network on a compute plan. A top-level device signs its genesis at api and admits her phone and
+//	        laptop
+//	store   Dana's Community network. Her NAS, a stock `ur daemon` with a disk, signs the genesis of its own island and
+//	        becomes the store by `ur indexer add --store`; her laptop and phone find it by the listeners list, show the
+//	        safety number the NAS shows, and join once the NAS admits them
+//	island  Dana's Community network with one device, her phone or her laptop, which signs its own genesis and holds its
+//	        own store. A case that opens both gets two islands, neither of which admits the other
+//
+// Dana signs up through the app's api, every `ur` is the stock binary in a process of its own, and every answer she
+// gives is typed on a terminal. A test asks for what it needs and gets the same handles whatever the variant:
+//
+//	world := newUserVariantWorld(t, DefaultUserVariantSettings(userVariantOfEnv(t, "hosted", "store", "island")))
+//	world.Phone, world.Laptop, world.Nas, world.Owner, world.Ingress, world.World, world.Space
+
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/creack/pty"
+
+	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/sidecar"
+)
+
+// Dana's two `ur` devices, as the front's log names them.
+const (
+	userVariantLaptop = "laptop"
+	userVariantNas    = "nas"
+)
+
+type userVariantSettings struct {
+	// hosted, store or island
+	Variant string
+	// Which of Dana's devices the world opens. An island opens the phone alone by default.
+	Phone  bool
+	Laptop bool
+	// The components of the phone's app, and how it opens, nil for openUserSdkApp.
+	PhoneComponents []string
+	OpenApp         func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar
+	// The world's blocks and further changes to its settings, the origins and the network's store aside.
+	Blocks    []string
+	Configure []func(settings *WorldSettings)
+	Ingress   *userVariantIngressSettings
+	// The network's compute plan on hosted.
+	PlanDuration time.Duration
+	// How long opening every device may take, and one answer on a terminal.
+	OpenTimeout     time.Duration
+	TerminalTimeout time.Duration
+	// The pass of each `ur` device's keychain.
+	Pass string
+	// How long a statement the phone files may take to land.
+	StatementLife time.Duration
+}
+
+func DefaultUserVariantSettings(variant string) *userVariantSettings {
+	return &userVariantSettings{
+		Variant:         variant,
+		Phone:           true,
+		Laptop:          variant != userVariantIsland,
+		PhoneComponents: []string{sdk.SidecarComponentEvs},
+		Blocks:          []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets},
+		Ingress:         DefaultUserVariantIngressSettings(),
+		PlanDuration:    30 * 24 * time.Hour,
+		OpenTimeout:     4 * time.Minute,
+		TerminalTimeout: 90 * time.Second,
+		Pass:            "Dana's synthetic device pass",
+		StatementLife:   5 * time.Minute,
+	}
+}
+
+// The variant the runner names, hosted by default. One the case does not list is a wrong row, not a skip.
+func userVariantOfEnv(t testing.TB, served ...string) string {
+	t.Helper()
+	variant := os.Getenv("SIDECAR_E2E_VARIANT")
+	if variant == "" {
+		variant = userVariantHosted
+	}
+	if !slices.Contains(served, variant) {
+		t.Fatalf("this case runs on %s, not on %q", strings.Join(served, ", "), variant)
+	}
+	return variant
+}
+
+// One of Dana's `ur` devices, on a disk profile that outlives its process.
+type userVariantNative struct {
+	*s5NativeUr
+	// userVariantLaptop or userVariantNas
+	Name    string
+	Binding *sidecar.SidecarIdentityBinding
+	world   *userVariantWorld
+	profile *s5NativeUr
+}
+
+type userVariantWorld struct {
+	World    *World
+	Space    *sdk.NetworkSpace
+	Settings *userVariantSettings
+	Ingress  *userVariantIngress
+	Network  *sidecart3.T3Network
+	// Dana's signed-in session, as her app holds it.
+	Credential string
+	// hosted alone: the top-level device that signed the genesis.
+	Owner *sidecart3.T3Device
+	// nil where the variant or the settings leave the device out
+	Phone  *userSdkPhone
+	Laptop *userVariantNative
+	// store alone: the device that holds the network's store.
+	Nas *userVariantNative
+	// The clock of the device or service that keeps the network's log.
+	Now func() time.Time
+
+	binary  string
+	mailbox *userStart1SignupMailbox
+}
+
+// The world of settings.Variant with every device open and using its store.
+func newUserVariantWorld(t testing.TB, settings *userVariantSettings) *userVariantWorld {
+	t.Helper()
+	world := newUserVariantBase(t, settings)
+	ctx, cancel := world.World.StepContext(t.Context(), settings.OpenTimeout)
+	defer cancel()
+	world.SignUp(ctx, t)
+	world.OpenDevices(ctx, t)
+	return world
+}
+
+// The services, their front and Dana's network space, before she has an account: a case that watches the sign-up or a
+// device's first use goes on with SignUp, OpenDevices or one device's Open.
+func newUserVariantBase(t testing.TB, settings *userVariantSettings) *userVariantWorld {
+	t.Helper()
+	if !slices.Contains([]string{userVariantHosted, userVariantStore, userVariantIsland}, settings.Variant) {
+		t.Fatalf("no such variant: %q", settings.Variant)
+	}
+	if os.Getenv("UR_S12_PUBLIC_SDK") != "1" {
+		t.Skip("requires the private SDK loopback fixture")
+	}
+	binary := os.Getenv(nativePublicTlsBinaryEnv)
+	if binary == "" && (settings.Laptop || settings.Variant == userVariantStore) {
+		t.Skip("requires the stock ur binary via " + nativePublicTlsBinaryEnv)
+	}
+	requireLoopbackOnly(t, "the variant world")
+
+	table, err := sidecar.SidecarHostListV1()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := sidecar.DefaultSidecarSettings()
+	if err := table.ApplyServiceUrls(client); err != nil {
+		t.Fatal(err)
+	}
+	apiHost, ok := strings.CutPrefix(client.ApiUrl, "https://api.")
+	if !ok {
+		t.Fatal("the host table's api origin is not an api. name")
+	}
+	hosts := []string{}
+	for _, host := range table.Hosts {
+		hosts = append(hosts, host.Host)
+	}
+	resolveUserVariantHosts(t, hosts)
+	ingress := newUserVariantIngress(t, client, settings.Ingress)
+
+	worldSettings := DefaultWorldSettings()
+	worldSettings.Blocks = slices.Clone(settings.Blocks)
+	worldSettings.NetworkCount = 0
+	worldSettings.T3 = sidecart3.DefaultT3WorldSettings()
+	worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
+	for _, configure := range settings.Configure {
+		configure(worldSettings)
+	}
+	worldSettings.T3.Domain = apiHost
+	worldSettings.T3.Sidecar.ApiOrigin = client.ApiUrl
+	worldSettings.T3.Sidecar.AuthOrigin = client.AuthUrl
+	worldSettings.T3.Sidecar.ServiceOriginFormat = "https://%s." + apiHost
+	if settings.Variant != userVariantHosted {
+		worldSettings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
+	}
+	world := NewWorld(t, worldSettings)
+	t.Cleanup(world.Close)
+	if err := ingress.serve(world.T3().Api().Transport(), world.T3().Exchange().PlatformUrl()); err != nil {
+		t.Fatal(err)
+	}
+
+	// a url-only space otherwise looks for extenders in public DNS
+	previousExtenders := sdk.SetExtenderNetworkClientEnabled(false)
+	t.Cleanup(func() { sdk.SetExtenderNetworkClientEnabled(previousExtenders) })
+	strategy := connect.DefaultClientStrategySettings()
+	strategy.EnableResilient = false
+	space := sdk.NewNetworkSpaceWithUrls(t.Context(), client.ApiUrl, client.PlatformUrl, strategy)
+	t.Cleanup(space.Close)
+	return &userVariantWorld{World: world, Space: space, Settings: settings, Ingress: ingress, Now: time.Now, binary: binary, mailbox: newUserStart1SignupMailbox(t)}
+}
+
+// Dana's new account, through the app's api. Its network starts on Community; hosted puts it on a compute plan.
+func (self *userVariantWorld) SignUp(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.Network, self.Credential = signUpUserStart1(ctx, t, self.World, self.Space, self.mailbox)
+	if tier := model.NetworkTierOfFresh(ctx, self.Network.NetworkId); tier != model.NetworkTierFree {
+		t.Fatalf("a new account started on %s", tier)
+	}
+	if self.Settings.Variant != userVariantHosted {
+		return
+	}
+	if err := sidecart3.GrantComputePlan(ctx, self.Network.NetworkId, self.Settings.PlanDuration); err != nil {
+		t.Fatalf("put Dana's network on a compute plan: %v", err)
+	}
+}
+
+// Opens the variant's devices in the order Dana would: the one that holds or signs first.
+func (self *userVariantWorld) OpenDevices(ctx context.Context, t testing.TB) {
+	t.Helper()
+	switch self.Settings.Variant {
+	case userVariantHosted:
+		self.Owner = bootstrapUserStart1(ctx, t, self.Network)
+	case userVariantStore:
+		self.OpenNas(ctx, t)
+	}
+	if self.Settings.Laptop {
+		self.OpenLaptop(ctx, t)
+	}
+	if self.Settings.Phone {
+		self.OpenPhone(ctx, t)
+	}
+}
+
+// The NAS: its island first, then the network's store by Dana's yes on its terminal.
+func (self *userVariantWorld) OpenNas(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.OpenNasIsland(ctx, t)
+	self.DesignateNas(ctx, t)
+}
+
+// The NAS while it is a device like another, with an island of its own: a case where Dana makes it the store later,
+// from a settled phone or laptop, opens those with an island and calls DesignateNas when she does.
+func (self *userVariantWorld) OpenNasIsland(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.Nas = self.openNative(ctx, t, userVariantNas)
+	self.Nas.AwaitStorage(ctx, t, sidecar.StorageModeIsland)
+}
+
+// `ur indexer add --store` on the NAS, with Dana's yes.
+func (self *userVariantWorld) DesignateNas(ctx context.Context, t testing.TB) {
+	t.Helper()
+	terminal := self.Nas.Terminal(ctx, t, "indexer", "add", "--store")
+	terminal.Await("[y/N] ")
+	terminal.Answer("yes")
+	terminal.Finish()
+	self.Nas.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
+}
+
+// The laptop, enrolled and using the variant's store.
+func (self *userVariantWorld) OpenLaptop(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.Laptop = self.AddNative(ctx, t, userVariantLaptop)
+}
+
+// One more `ur` device of Dana's, a desktop beside the laptop, enrolled and using the variant's store: hosted's, the
+// NAS's, or on an island its own.
+func (self *userVariantWorld) AddNative(ctx context.Context, t testing.TB, name string) *userVariantNative {
+	t.Helper()
+	native := self.openNative(ctx, t, name)
+	switch self.Settings.Variant {
+	case userVariantHosted:
+		approveUserStartSelectionDevice(ctx, t, self.Owner, native.Binding, self.Network.MemberId())
+		native.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+	case userVariantStore:
+		self.JoinNative(ctx, t, native)
+	default:
+		native.AwaitStorage(ctx, t, sidecar.StorageModeIsland)
+	}
+	return native
+}
+
+// Joins native to the NAS's store as a person does it, a terminal open on each device: `ur storage join` on one names
+// what to run on the other, both show one number, and each gets its yes.
+func (self *userVariantWorld) JoinNative(ctx context.Context, t testing.TB, native *userVariantNative) {
+	t.Helper()
+	joining := native.Terminal(ctx, t, "storage", "join")
+	screen := joining.Await("[y/N] ")
+	named := userVariantApproveLine.FindStringSubmatch(screen)
+	if named == nil || named[1] != native.Binding.SidecarId.String() || !strings.Contains(screen, self.Nas.Binding.SidecarId.String()) {
+		t.Fatalf("%s's join does not name the store's device and the command to run there: %q", native.Name, screen)
+	}
+	approving, number := self.previewAdmission(ctx, t, named[1])
+	if shown := userVariantNumber(t, screen); shown != number {
+		t.Fatalf("%s shows %s and the NAS %s", native.Name, shown, number)
+	}
+	approving.Answer("yes")
+	approving.Finish()
+	joining.Answer("yes")
+	if words := joining.Finish(); !strings.Contains(words, self.Nas.Binding.SidecarId.String()) {
+		t.Fatalf("%s's join does not say which device holds the store: %q", native.Name, words)
+	}
+	native.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
+}
+
+// The command `ur storage join` tells a person to run on the store's device.
+var userVariantApproveLine = regexp.MustCompile(`ur approve device ([0-9a-f-]{36})`)
+
+// `ur approve device` on the NAS up to its question, with the number it shows.
+func (self *userVariantWorld) previewAdmission(ctx context.Context, t testing.TB, sidecarId string) (*userVariantTerminal, string) {
+	t.Helper()
+	approving := self.Nas.Terminal(ctx, t, "approve", "device", sidecarId)
+	return approving, userVariantNumber(t, approving.Await("[y/N] "))
+}
+
+// The 60 digits a screen shows in their twelve groups.
+func userVariantNumber(t testing.TB, screen string) string {
+	t.Helper()
+	groups := regexp.MustCompile(`\b[0-9]{5}\b`).FindAllString(screen, -1)
+	number := strings.Join(groups, "")
+	if len(groups) != 12 || !strings.Contains(strings.ReplaceAll(screen, "\r", ""), sidecar.FormatSafetyNumber(number)) {
+		t.Fatalf("the screen shows no safety number: %q", screen)
+	}
+	return number
+}
+
+// The phone's app, enrolled with Dana's session and using the variant's store.
+func (self *userVariantWorld) OpenPhone(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.settleApp(ctx, t, self.NewPhone(ctx, t))
+}
+
+// The phone's app, signed in and unlocked, before Dana enrolls it: a case that watches the first use enrolls it itself
+// and then calls StandPhone. It closes with the test, whichever app it runs by then.
+func (self *userVariantWorld) NewPhone(ctx context.Context, t testing.TB) *userSdkPhone {
+	t.Helper()
+	self.Phone = self.newApp(ctx, t)
+	return self.Phone
+}
+
+// One more app of Dana's, a new phone or a tablet, enrolled and using the variant's store; on an island, its own. The
+// front counts its calls as the phone's: every app runs in this process.
+func (self *userVariantWorld) AddPhone(ctx context.Context, t testing.TB) *userSdkPhone {
+	t.Helper()
+	phone := self.newApp(ctx, t)
+	self.settleApp(ctx, t, phone)
+	return phone
+}
+
+func (self *userVariantWorld) newApp(ctx context.Context, t testing.TB) *userSdkPhone {
+	t.Helper()
+	openApp := self.Settings.OpenApp
+	if openApp == nil {
+		openApp = openUserSdkApp
+	}
+	phone := newUserSdkPhone(ctx, t, self.Space, self.Credential, openApp, self.Settings.PhoneComponents...)
+	t.Cleanup(func() { phone.close(t) })
+	return phone
+}
+
+func (self *userVariantWorld) settleApp(ctx context.Context, t testing.TB, phone *userSdkPhone) {
+	t.Helper()
+	enrollUserSdkPhone(ctx, t, phone)
+	switch self.Settings.Variant {
+	case userVariantHosted:
+		userFindAdmitPhone(ctx, t, self.Owner, phone.app)
+	case userVariantStore:
+		self.JoinApp(ctx, t, phone)
+	}
+	self.standApp(ctx, t, phone)
+}
+
+// Waits until the app the phone runs now has verified its configuration on the variant's store.
+func (self *userVariantWorld) StandPhone(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.standApp(ctx, t, self.Phone)
+}
+
+func (self *userVariantWorld) standApp(ctx context.Context, t testing.TB, phone *userSdkPhone) {
+	t.Helper()
+	core := phone.app.Core()
+	if _, err := core.ConfigFollower().WaitStanding(ctx); err != nil {
+		t.Fatalf("the phone's verified configuration did not stand: %v", err)
+	}
+	if want := self.mode(); core.StorageMode() != want {
+		t.Fatalf("the phone's storage is %s, not %s", core.StorageMode(), want)
+	}
+}
+
+// Joins an enrolled app to the NAS's store: the number it shows for that store is the one the NAS shows for the app.
+func (self *userVariantWorld) JoinApp(ctx context.Context, t testing.TB, phone *userSdkPhone) {
+	t.Helper()
+	core := phone.app.Core()
+	core.RefreshStoreJoin()
+	holderId := self.Nas.Binding.SidecarId
+	status, err := core.WaitStoreJoin(ctx, func(status *sidecar.StorageJoinStatus) bool {
+		candidate := status.Candidate(holderId)
+		return candidate != nil && candidate.SafetyNumber != ""
+	})
+	if err != nil {
+		t.Fatalf("the phone found no store to join: %v (%+v)", err, status)
+	}
+	approving, number := self.previewAdmission(ctx, t, core.Identity().SidecarId.String())
+	if shown := status.Candidate(holderId).SafetyNumber; shown != number {
+		t.Fatalf("the phone shows %s and the NAS %s", shown, number)
+	}
+	approving.Answer("yes")
+	approving.Finish()
+	if err := core.ConfirmStoreJoin(holderId, number, sidecar.SidecarActConfirmed); err != nil {
+		t.Fatalf("confirm the store on the phone: %v", err)
+	}
+	if status, err := core.WaitStoreJoin(ctx, func(status *sidecar.StorageJoinStatus) bool { return status.Joined != nil }); err != nil {
+		t.Fatalf("the phone did not join the store: %v (%+v)", err, status)
+	}
+}
+
+// The storage mode each device of the variant shows.
+func (self *userVariantWorld) mode() sidecar.StorageMode {
+	switch self.Settings.Variant {
+	case userVariantStore:
+		return sidecar.StorageModeNetwork
+	case userVariantIsland:
+		return sidecar.StorageModeIsland
+	}
+	return sidecar.StorageModeHosted
+}
+
+// The sidecar that holds this variant's content, nil on hosted. Of two islands it is the laptop's; the phone's holds the
+// phone's own.
+func (self *userVariantWorld) Holder() *sidecar.Id {
+	switch {
+	case self.Settings.Variant == userVariantHosted:
+		return nil
+	case self.Nas != nil:
+		return &self.Nas.Binding.SidecarId
+	case self.Laptop != nil:
+		return &self.Laptop.Binding.SidecarId
+	}
+	identity := self.Phone.app.Core().Identity()
+	return &identity.SidecarId
+}
+
+// A stock `ur` device: NewNative's, enrolled by a one-use key of Dana's session.
+func (self *userVariantWorld) openNative(ctx context.Context, t testing.TB, name string) *userVariantNative {
+	t.Helper()
+	native := self.NewNative(ctx, t, name)
+	native.Binding = enrollUserStartSelectionNetwork(ctx, t, native.s5NativeUr, self.World, &WorldNetwork{T3Network: self.Network}, "Bearer "+self.Credential)
+	return native
+}
+
+// A stock `ur` device before Dana signs in on it: a new disk profile, its daemon, and its keychain opened on a
+// terminal. LoginNative or OpenLaptop's own key enrolls it. The front's log and faults know it by name.
+func (self *userVariantWorld) NewNative(ctx context.Context, t testing.TB, name string) *userVariantNative {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "ur-variant-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	native := &userVariantNative{Name: name, world: self, profile: &s5NativeUr{binary: self.binary, dir: dir, env: []string{
+		"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "TMPDIR=" + dir, "UR_INSTANCE=s5",
+		"XDG_RUNTIME_DIR=" + dir, "XDG_STATE_HOME=" + dir, "XDG_CONFIG_HOME=" + dir, "XDG_CACHE_HOME=" + dir,
+		"HTTPS_PROXY=" + self.Ingress.proxyFor(t, name), connect.ExtraRootCAFileEnv + "=" + self.Ingress.RootPath,
+		"DBUS_SESSION_BUS_ADDRESS=unix:path=" + filepath.Join(dir, "no-session-bus"),
+	}}}
+	native.Start(ctx, t)
+	t.Cleanup(func() { native.close() })
+	return native
+}
+
+// Starts the device's daemon on its profile, at first or again after Stop, and opens its keychain.
+func (self *userVariantNative) Start(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.s5NativeUr = startUserStartSelectionDaemon(ctx, t, self.profile)
+	if err := self.waitReady(ctx); err != nil {
+		t.Fatalf("the %s's daemon did not start: %v", self.Name, err)
+	}
+	runUserStartSelectionTerminal(ctx, t, self.s5NativeUr, self.dir, "unlock", "pass: ", self.world.Settings.Pass)
+}
+
+// Stops the daemon, as a person quitting it or shutting the device down does. Its disk stays.
+func (self *userVariantNative) Stop() {
+	self.close()
+}
+
+// Waits until the device's configuration stands and `ur storage status` shows mode.
+func (self *userVariantNative) AwaitStorage(ctx context.Context, t testing.TB, mode sidecar.StorageMode) {
+	t.Helper()
+	if err := s5Wait(ctx, func() error {
+		networks, err := readUserStartSelectionNetworks(ctx, self.s5NativeUr)
+		if err != nil {
+			return err
+		}
+		if len(networks) != 1 || networks[0].Config != string(sidecar.SidecarConfigFollowerStanding) {
+			return fmt.Errorf("the configuration does not stand: %+v", networks)
+		}
+		callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		client, err := self.dial(callCtx)
+		if err != nil {
+			return err
+		}
+		defer client.Close()
+		reply := &sidecar.DaemonStorageReply{}
+		if err := client.Call(callCtx, sidecar.DaemonMethodStorageStatus, &sidecar.DaemonStorageStatusParams{}, false, reply); err != nil {
+			return err
+		}
+		if reply.Refusal != nil || reply.Storage == nil {
+			return fmt.Errorf("the storage status was refused: %+v", reply.Refusal)
+		}
+		if reply.Storage.Mode != string(mode) {
+			return fmt.Errorf("the storage is %s, not %s", reply.Storage.Mode, mode)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the %s: %v\n%s", self.Name, err, self.world.recentCalls(self.Name))
+	}
+}
+
+// The device's control socket, as its own `ur` command dials it.
+func (self *userVariantNative) dial(ctx context.Context) (*sidecar.DaemonClient, error) {
+	return sidecar.DialDaemon(ctx, filepath.Join(self.dir, "ur", "s5.sock"), &sidecar.DaemonHello{
+		UrLocal: 1, Version: sidecar.Version, Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()), Cwd: self.dir,
+	})
+}
+
+// The device's last calls to the services, for a failure's message.
+func (self *userVariantWorld) recentCalls(device string) string {
+	calls := self.Ingress.Calls(device, "", "")
+	lines := []string{}
+	for _, call := range calls[max(0, len(calls)-40):] {
+		lines = append(lines, fmt.Sprintf("%s %s %s %d %s", call.Service, call.Method, call.Path, call.Status, call.Fault))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// A command of a device's stock `ur` on a terminal a person reads and types at.
+type userVariantTerminal struct {
+	t       testing.TB
+	name    string
+	ctx     context.Context
+	command *exec.Cmd
+	file    *os.File
+	done    chan struct{}
+
+	stateLock sync.Mutex
+	output    bytes.Buffer
+	changed   chan struct{}
+	// what Await already answered with
+	seen    int
+	waitErr error
+}
+
+// Runs `ur arguments...` on the device. It is stopped at the test's end if it still runs.
+func (self *userVariantNative) Terminal(ctx context.Context, t testing.TB, arguments ...string) *userVariantTerminal {
+	t.Helper()
+	callCtx, cancel := context.WithTimeout(ctx, self.world.Settings.TerminalTimeout)
+	command := self.command(callCtx, arguments...)
+	file, err := pty.Start(command)
+	if err != nil {
+		cancel()
+		t.Fatalf("run ur %s on the %s: %v", strings.Join(arguments, " "), self.Name, err)
+	}
+	terminal := &userVariantTerminal{t: t, name: fmt.Sprintf("ur %s on the %s", strings.Join(arguments, " "), self.Name), ctx: callCtx,
+		command: command, file: file, done: make(chan struct{}), changed: make(chan struct{}, 1)}
+	go terminal.read()
+	t.Cleanup(func() {
+		cancel()
+		<-terminal.done
+	})
+	return terminal
+}
+
+func (self *userVariantTerminal) read() {
+	defer close(self.done)
+	buffer := make([]byte, 4096)
+	for {
+		n, err := self.file.Read(buffer)
+		self.stateLock.Lock()
+		self.output.Write(buffer[:n])
+		if err != nil {
+			// the terminal's end is EIO on Linux
+			if !errors.Is(err, io.EOF) && !errors.Is(err, syscall.EIO) {
+				self.waitErr = err
+			}
+			self.stateLock.Unlock()
+			self.waitErr = errors.Join(self.waitErr, self.command.Wait())
+			self.file.Close()
+			return
+		}
+		self.stateLock.Unlock()
+		select {
+		case self.changed <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (self *userVariantTerminal) screen() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.output.String()
+}
+
+// What the screen showed since the last Await, once it shows text.
+func (self *userVariantTerminal) Await(text string) string {
+	self.t.Helper()
+	for {
+		screen := self.screen()
+		if at := strings.Index(screen[self.seen:], text); 0 <= at {
+			shown := screen[self.seen : self.seen+at+len(text)]
+			self.seen += at + len(text)
+			return shown
+		}
+		select {
+		case <-self.changed:
+		case <-self.done:
+			if !strings.Contains(self.screen()[self.seen:], text) {
+				self.t.Fatalf("%s ended before it showed %q: %v\n%s", self.name, text, self.waitErr, self.screen())
+			}
+		case <-self.ctx.Done():
+			self.t.Fatalf("%s did not show %q: %v\n%s", self.name, text, self.ctx.Err(), self.screen())
+		}
+	}
+}
+
+// Types a line.
+func (self *userVariantTerminal) Answer(line string) {
+	self.t.Helper()
+	if _, err := self.file.WriteString(line + "\n"); err != nil {
+		self.t.Fatalf("%s: type an answer: %v\n%s", self.name, err, self.screen())
+	}
+}
+
+// Waits for the command to end well, and answers what it showed after the last Await.
+func (self *userVariantTerminal) Finish() string {
+	self.t.Helper()
+	words, err := self.End()
+	if err != nil {
+		self.t.Fatalf("%s: %v\n%s", self.name, err, self.screen())
+	}
+	return words
+}
+
+// Waits for the command to end, whichever way.
+func (self *userVariantTerminal) End() (string, error) {
+	self.t.Helper()
+	<-self.done
+	return self.screen()[self.seen:], self.waitErr
+}
+
+// The mail world of a variant: newUserMailWorld's blocks behind the same handles.
+func newUserVariantMailWorld(t testing.TB, settings *userVariantSettings) *userVariantWorld {
+	t.Helper()
+	settings.Blocks = userMailWorldBlocks()
+	return newUserVariantWorld(t, settings)
+}
+
+// The recovery world of a variant: every device open, and newUserRecoveryWorld's movable calendar under api's log. An
+// island's or a store's log keeps its holder's own clock, which no calendar here moves.
+func newUserVariantRecoveryWorld(t testing.TB, settings *userVariantSettings) (*userVariantWorld, *caseWorldClock) {
+	t.Helper()
+	world, clock := newUserVariantRecoveryBase(t, settings)
+	ctx, cancel := world.World.StepContext(t.Context(), settings.OpenTimeout)
+	defer cancel()
+	world.SignUp(ctx, t)
+	world.OpenDevices(ctx, t)
+	return world, clock
+}
+
+// newUserVariantRecoveryWorld before Dana signs up.
+func newUserVariantRecoveryBase(t testing.TB, settings *userVariantSettings) (*userVariantWorld, *caseWorldClock) {
+	t.Helper()
+	world := newUserVariantBase(t, settings)
+	clock := installUserRecoveryClock(t, world.World)
+	if settings.Variant == userVariantHosted {
+		world.Now = clock.Now
+	}
+	return world, clock
+}
+
+// The network's own id as the sidecar package names it.
+func (self *userVariantWorld) NetworkId() sidecar.Id {
+	return sidecar.Id(self.Network.NetworkId)
+}
+
+// The hosted log's position, nil where api holds no log: on a store and an island its own holder keeps it.
+func (self *userVariantWorld) HostedTip(ctx context.Context, t testing.TB) uint64 {
+	t.Helper()
+	tip, err := model.ConfigTip(ctx, server.Id(self.NetworkId()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tip.GetVersion()
+}

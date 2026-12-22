@@ -31,7 +31,7 @@ func TestE2eUserTool3SdkCalendarLinks(t *testing.T) {
 		defer phone.close(t)
 		owner := network.Owner()
 		userFindAdmitPhone(ctx, t, owner, phone.app)
-		if got, err := phone.app.Calendar().Links(); err != nil || got != `{"links":[]}` {
+		if got, err := phone.app.Calendar().Links(); err != nil || got != `[]` {
 			t.Fatalf("the admitted phone did not read its empty calendar settings: %v", err)
 		}
 		reader := phone.app.Core()
@@ -78,11 +78,11 @@ func TestE2eUserTool3SdkCalendarLinks(t *testing.T) {
 				return true, nil
 			})
 		}
-		want := fmt.Sprintf(`{"links":[{"repo_id":"%s","label":"holidays","form":"ics","host":"feeds.invalid","name":"Holidays","time_zone":"UTC","writable":false,"default":false},`+
-			`{"repo_id":"%s","label":"personal","form":"caldav","host":"cal.invalid","name":"Personal","time_zone":"America/New_York","writable":true,"default":true}]}`, feed.RepoId, caldav.RepoId)
+		want := fmt.Sprintf(`[{"repo_id":"%s","label":"holidays","form":"ics","host":"feeds.invalid","calendar":"Holidays","writable":false,"default":false,"egress":"auto","time_zone":"UTC"},`+
+			`{"repo_id":"%s","label":"personal","form":"caldav","host":"cal.invalid","calendar":"Personal","writable":true,"default":true,"egress":"auto","time_zone":"America/New_York"}]`, feed.RepoId, caldav.RepoId)
 		got, err := phone.app.Calendar().Links()
 		if err != nil || got != want {
-			t.Fatalf("the phone did not show exactly the two signed links' display fields: %v", err)
+			t.Fatalf("the phone did not show exactly the two signed links' display fields, only %s: %v", got, err)
 		}
 		userCalendarAssertNoPassword(t, []byte(got))
 		t.Log("the enrolled phone listed both independently signed settings links, detected the read-only feed and default, and returned only display fields")
