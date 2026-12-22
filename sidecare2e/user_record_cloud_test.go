@@ -212,7 +212,7 @@ func (self *rec7World) openVm(ctx context.Context, t testing.TB, name string) *r
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	proxy := self.Ingress.proxyFor(t, name)
-	profile := &s5NativeUr{binary: self.Laptop.profile.binary, dir: dir, env: append(home.Environ(), "TMPDIR="+dir, "UR_INSTANCE=s5",
+	profile := &s5NativeUr{binary: self.Laptop.profile.binary, version: self.Laptop.profile.version, dir: dir, env: append(home.Environ(), "TMPDIR="+dir, "UR_INSTANCE=s5",
 		"XDG_RUNTIME_DIR="+dir, "XDG_STATE_HOME="+dir, "XDG_CONFIG_HOME="+dir, "XDG_CACHE_HOME="+dir, "HTTPS_PROXY="+proxy,
 		connect.ExtraRootCAFileEnv+"="+self.Ingress.RootPath, "DBUS_SESSION_BUS_ADDRESS=unix:path="+filepath.Join(dir, "no-session-bus"))}
 	vm := &rec7Vm{proxy: proxy, inst1Laptop: &inst1Laptop{

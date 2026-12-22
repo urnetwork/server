@@ -170,6 +170,17 @@ func inst1ReleaseUr(t testing.TB, what string, args *computetest.FakeReleaseUrAr
 	return binary
 }
 
+// The release a `ur` is, as it says itself: "" for a build from source.
+func inst1Version(ctx context.Context, t testing.TB, binary string) string {
+	t.Helper()
+	output, err := exec.CommandContext(ctx, binary, "--version").Output()
+	version, ok := strings.CutPrefix(string(output), "ur ")
+	if err != nil || !ok {
+		t.Fatalf("%s names no version: %v %q", binary, err, output)
+	}
+	return strings.TrimSpace(version)
+}
+
 // Dana's network with her phone, her laptop and her vault.
 func newInst1World(ctx context.Context, t testing.TB, run *userVariantRun, closing *caseClose, home *computetest.FakeHomeArgs, binary string) *inst1World {
 	t.Helper()
@@ -342,7 +353,7 @@ func (self *inst1World) openLaptop(ctx context.Context, t testing.TB, args *comp
 	environment := append(home.Environ(), "TMPDIR="+dir, "UR_INSTANCE=s5", "XDG_RUNTIME_DIR="+dir, "XDG_STATE_HOME="+dir, "XDG_CONFIG_HOME="+dir, "XDG_CACHE_HOME="+dir,
 		"HTTPS_PROXY="+self.Ingress.proxyFor(t, userVariantLaptop), connect.ExtraRootCAFileEnv+"="+self.Ingress.RootPath,
 		"DBUS_SESSION_BUS_ADDRESS=unix:path="+filepath.Join(dir, "no-session-bus"))
-	native := &userVariantNative{Name: userVariantLaptop, world: self.userVariantWorld, profile: &s5NativeUr{binary: binary, dir: dir, env: environment}}
+	native := &userVariantNative{Name: userVariantLaptop, world: self.userVariantWorld, profile: &s5NativeUr{binary: binary, dir: dir, env: environment, version: inst1Version(ctx, t, binary)}}
 	native.Start(ctx, t)
 	t.Cleanup(func() { native.close() })
 	openCtx, cancel := self.World.StepContext(ctx, self.Settings.OpenTimeout)

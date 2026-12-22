@@ -20,6 +20,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -720,7 +721,7 @@ func (self *userVariantNative) recentLog() string {
 // The device's control socket, as its own `ur` command dials it.
 func (self *userVariantNative) dial(ctx context.Context) (*sidecar.DaemonClient, error) {
 	return sidecar.DialDaemon(ctx, filepath.Join(self.dir, "ur", "s5.sock"), &sidecar.DaemonHello{
-		UrLocal: 1, Version: sidecar.Version, Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()), Cwd: self.dir,
+		UrLocal: 1, Version: cmp.Or(self.version, sidecar.Version), Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()), Cwd: self.dir,
 	})
 }
 
