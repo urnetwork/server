@@ -12,8 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"sync/atomic"
-	"testing"
+	"sync"
 	"time"
 
 	operator "github.com/urnetwork/operator-core"
@@ -79,20 +78,28 @@ func (self *userOvrWorld) openAlone(ctx context.Context, name string) *userOvrPe
 // The person's network.
 func (self *userOvrPerson) networkId() sidecar.Id { return self.core().Identity().NetworkId }
 
-// Counts the compute_overrun events the devices' cores raise, each of which an app shows as one notification.
-func userOvrNotices(t testing.TB, devices ...*sidecart3.T3Device) []*atomic.Int64 {
-	t.Helper()
-	counts := []*atomic.Int64{}
-	for _, device := range devices {
-		count := &atomic.Int64{}
-		counts = append(counts, count)
-		t.Cleanup(device.Sidecar().AddEventCallback(func(event sidecar.SidecarEvent) {
-			if event.Kind == sidecar.SidecarEventComputeOverrun {
-				count.Add(1)
-			}
-		}))
+// Counts the compute_overrun events each device raises, by its name, from its first start on. An app shows each as one
+// notification.
+type userOvrNoticeCounts struct {
+	stateLock    sync.Mutex
+	deviceCounts map[string]int
+}
+
+// See T3SidecarSettings.EventTee.
+func (self *userOvrNoticeCounts) hear(name string, event sidecar.SidecarEvent) {
+	if event.Kind != sidecar.SidecarEventComputeOverrun {
+		return
 	}
-	return counts
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.deviceCounts[name]++
+}
+
+// How many device has raised.
+func (self *userOvrNoticeCounts) of(device *sidecart3.T3Device) int {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.deviceCounts[device.Name]
 }
 
 // The providers' states a view gives, without what each device works out for itself: who may move where.
