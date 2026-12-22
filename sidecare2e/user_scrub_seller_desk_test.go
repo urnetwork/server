@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -289,8 +290,52 @@ func scrubSay(last, text string) *cache21DeskAnswer {
 	return &cache21DeskAnswer{part: scrubSellerPart, last: last, text: text}
 }
 
-// Dana redacts value in app, and answers what she is told of it and its marker on that computer.
-func scrubRedact(t testing.TB, app *sdk.Sidecar, value string) (*sidecar.RedactionDecided, string) {
+// The text that passes the Harness's grade of a result (dueGrading), which an agent's own model is asked for once it
+// answered a prompt that names a file it read: each criterion met, with a quote of the result, or of the file where facts
+// are graded.
+func scrubGradeText(t testing.TB, result, source string) string {
+	t.Helper()
+	rows := []map[string]any{}
+	for _, category := range []string{"delivery", "shape", "faithfulness", "consistency", "usability", "finish"} {
+		quote := result
+		if category == "faithfulness" {
+			quote = source
+		}
+		rows = append(rows, map[string]any{"category": category, "criterion": "It does what Dana asked", "met": true, "evidence": quote})
+	}
+	encoded, err := json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(encoded)
+}
+
+// The seller's model grades a result so.
+func scrubGrade(t testing.TB, result, source string) *cache21DeskAnswer {
+	t.Helper()
+	return scrubSay(dueGrading, scrubGradeText(t, result, source))
+}
+
+// A scripted model grades a result so.
+func scrubGradeTurn(t testing.TB, result, source string) *computetest.ScriptedTurn {
+	t.Helper()
+	return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: dueGrading}, Text: []string{scrubGradeText(t, result, source)}}
+}
+
+// The marker as an app draws it: by the list's own name for a value Dana redacted by hand, where a model reads the name of
+// the rule that finds it. Both hold the same entry's id.
+func scrubDrawn(t testing.TB, marker string) string {
+	t.Helper()
+	parts := strings.Split(marker, ":")
+	if len(parts) != 3 {
+		t.Fatalf("the marker is %q", marker)
+	}
+	return parts[0] + ":redact:" + parts[2]
+}
+
+// Dana redacts value in app, and answers what she is told of it and its marker on that computer. The list names the
+// value as what she redacted, and its marker names rule where a rule finds the value, as a model needs to use it.
+func scrubRedact(t testing.TB, app *sdk.Sidecar, value, rule string) (*sidecar.RedactionDecided, string) {
 	t.Helper()
 	encoded, err := app.Redactions().Redact([]byte(value))
 	if err != nil {
@@ -301,7 +346,10 @@ func scrubRedact(t testing.TB, app *sdk.Sidecar, value string) (*sidecar.Redacti
 		t.Fatalf("the app's answer to a redaction: %v\n%s", err, encoded)
 	}
 	entry := scrubEntry(t, scrubList(t, app), decided.EntryIds[0])
-	return decided, "[REDACTED:" + entry.Rule + ":" + entry.Id[:8] + "]"
+	if entry.Rule != "redact" || entry.State != sidecar.RedactionStateRedact || entry.DecidedBy != sidecar.RedactionDeciderYou {
+		t.Fatalf("what Dana redacted is listed as %+v", entry)
+	}
+	return decided, "[REDACTED:" + rule + ":" + entry.Id[:8] + "]"
 }
 
 // Settings, Privacy, Redacted, as app shows it.

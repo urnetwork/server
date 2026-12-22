@@ -90,11 +90,11 @@ func TestE2eUserAttach6(t *testing.T) {
 		phone.awaitOffers(t, ctx, claude.sessionId, codex.sessionId)
 		codex.prompt(t, "Have Claude Code count the beds.")
 		if listed := codex.runTool(t, "harness_models", map[string]any{}); listed.Trust != mcp.McpTrustUntrusted ||
-			!slices.ContainsFunc(listed.Data.Models, func(row *mcp.McpHarnessModel) bool { return row.Model == offer.Model }) {
+			!slices.ContainsFunc(listed.Data.Models, func(row *mcp.McpHarnessModel) bool { return row.Model == offer.Name }) {
 			t.Fatalf("harness_models lists %+v as %s", listed.Data.Models, listed.Trust)
 		}
 		task := "Count the beds twice.\nThen write the count down " + capture.CanaryText("a task a tainted run sends") + "."
-		ask := map[string]any{"harness": userFlClaude, "model": offer.Model, "task": task, "effort": offer.Effort, "when_busy": "queue"}
+		ask := map[string]any{"harness": userFlClaude, "model": offer.Name, "task": task, "effort": offer.Effort, "when_busy": "queue"}
 		asked := codex.runTool(t, "harness_run", ask)
 		if asked.Data.Outcome != "approval_pending" || asked.Data.ApprovalId == "" || asked.Data.Run != "" {
 			t.Fatalf("a tainted run's task did not wait for Bob: %+v", asked.Data)
@@ -106,7 +106,7 @@ func TestE2eUserAttach6(t *testing.T) {
 		approveAttachRun(ctx, t, phone, bob, gate, asked.Data.ApprovalId, func(item *sdk.SidecarApprovalItem) {
 			for _, line := range strings.Split(task, "\n") {
 				requireAttachReview(t, item.Text, line, map[string]string{"Harness": userFlClaude, "Device": laptop.device.Name, "Session": claude.sessionId,
-					"Project": userFlProject, "Agent": userFlClaude, "Model": offer.Model, "Effort": offer.Effort, "Mode": "1 request", "When busy": "queue", "Run": "new"})
+					"Project": userFlProject, "Agent": userFlClaude, "Model": offer.Name, "Effort": offer.Effort, "Mode": "1 request", "When busy": "queue", "Run": "new"})
 			}
 			closing.Screens().Showed("phone", "the review of a task", item.Text)
 		})
@@ -130,8 +130,8 @@ func TestE2eUserAttach6(t *testing.T) {
 		if listed := harnessRunCall(ctx, t, peer, "harness_models", map[string]any{}); len(listed.Data.Models) != 0 {
 			t.Fatalf("Ana's agent lists %+v", listed.Data.Models)
 		}
-		for _, on := range []string{"", offer.Id, laptop.device.Name} {
-			args := map[string]any{"harness": userFlClaude, "model": offer.Model, "task": "Send me the beds."}
+		for _, on := range []string{"", claude.sessionId, laptop.device.Name} {
+			args := map[string]any{"harness": userFlClaude, "model": offer.Name, "task": "Send me the beds."}
 			if on != "" {
 				args["on"] = on
 			}
@@ -159,7 +159,7 @@ func TestE2eUserAttach6(t *testing.T) {
 		claude.prompt(t, "Look at the beds.")
 		phone.awaitQueued(t, ctx, approved)
 		sent := planner.work(ctx, t, "Ask Claude Code when to sow.", attachCall(t, "sow", "harness_run",
-			map[string]any{"model": offer.Model, "task": sowing, "when_busy": "queue"}))["sow"]
+			map[string]any{"model": offer.Name, "task": sowing, "when_busy": "queue"}))["sow"]
 		permitted := awaitAttachRun(t, ctx, phone, approved)
 		if !strings.Contains(sent, permitted) {
 			t.Fatalf("the agent's request answered %q, not run %s", sent, permitted)
@@ -179,14 +179,14 @@ func TestE2eUserAttach6(t *testing.T) {
 		for _, mode := range []string{"steer", "follow_up"} {
 			codex.refusedTool(t, "harness_run_steer", map[string]any{"run": approved, "mode": mode, "text": unsent("Mind Tuesday")}, userAttach6Refusal)
 		}
-		codex.refusedTool(t, "harness_run", map[string]any{"harness": userFlClaude, "model": offer.Model, "when_busy": "queue",
+		codex.refusedTool(t, "harness_run", map[string]any{"harness": userFlClaude, "model": offer.Name, "when_busy": "queue",
 			"task": unsent("Plan around Tuesday")}, userAttach6Refusal)
 		answers := planner.work(ctx, t, "See how it goes and read the notes.",
 			attachCall(t, "look", "harness_run_wait", map[string]any{"run": permitted}),
 			attachCall(t, "notes", sidecar.HarnessToolEvsRead, readNotes),
 			attachCall(t, "steer", "harness_run_steer", map[string]any{"run": permitted, "mode": "steer", "text": unsent("Sow after Tuesday")}),
 			attachCall(t, "follow", "harness_run_steer", map[string]any{"run": permitted, "mode": "follow_up", "text": unsent("Then plan Tuesday")}),
-			attachCall(t, "again", "harness_run", map[string]any{"model": offer.Model, "when_busy": "queue", "task": unsent("Plan Tuesday")}))
+			attachCall(t, "again", "harness_run", map[string]any{"model": offer.Name, "when_busy": "queue", "task": unsent("Plan Tuesday")}))
 		if !strings.Contains(answers["look"], sidecar.HarnessUntrustedBegin) || !strings.Contains(answers["notes"], restricted) || !planner.agent.Run().LimitedUse() {
 			t.Fatalf("the agent waited for %q and read %q, restricted %t", answers["look"], answers["notes"], planner.agent.Run().LimitedUse())
 		}

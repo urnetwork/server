@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
@@ -38,8 +40,8 @@ type life4Team struct {
 // LIFE-4's deletion of a Team. Ana confirms the deletion of the Team she and Ben own, and Ben stops her: he signs her out
 // of its Owners before she confirms, which is the one way a co-Owner has (QD-2014 gives a deletion no window to stop it
 // in). Everything of the Team works on. Later Ben deletes it himself. Its site, private address, files, device
-// identities and compute account end with it, its devices are gone after their window, and both people keep their own
-// accounts. Bea's Team never notices.
+// identities and compute account end with it, its devices are gone after their window, both people keep their sign-ins and
+// Ben his own network. Bea's Team never notices.
 func TestE2eUserLife4TeamDeletion(t *testing.T) {
 	runMerge6For(t, qualifyUserReviewOn(t, "LIFE-4 team", userVariantHosted, 2), func(ctx context.Context, t testing.TB, world *merge6World, qualification *userReviewQualification) {
 		bea := world.bea
@@ -86,13 +88,21 @@ func TestE2eUserLife4TeamDeletion(t *testing.T) {
 			t.Fatalf("the Team has %d clients, %d of them active", clients, active)
 		}
 		ownerOfRecord := life4OwnerOfRecord(ctx, t, team.NetworkId)
+		team.expectUnansweredSessions(t, world)
 		if status, result := world.deleteTeamBy(ctx, t, team.merge6Team, ben, team.networkName); status != http.StatusOK || result.Error != nil || !model.IsNetworkDeleted(ctx, team.NetworkId) {
 			t.Fatalf("Ben could not delete the Team: %d %+v", status, result)
 		}
 		team.requireGone(ctx, t, world, versionBefore)
+		// Ana made the Team of her own network (owner decision 934), so that network is what ended, and she keeps her sign-in
+		if ana.PersonalNetworkId != team.NetworkId || ben.PersonalNetworkId == team.NetworkId {
+			t.Fatal("the Team is not Ana's converted network alone")
+		}
+		if model.IsNetworkDeleted(ctx, ben.PersonalNetworkId) {
+			t.Error("the Team's deletion took Ben's own network")
+		}
 		for _, person := range []*WorldTeamMember{ana, ben} {
-			if model.GetNetworkUser(ctx, person.UserId) == nil || model.IsNetworkDeleted(ctx, person.PersonalNetworkId) {
-				t.Errorf("the Team's deletion took %s's own account", person.Name)
+			if model.GetNetworkUser(ctx, person.UserId) == nil {
+				t.Errorf("the Team's deletion took %s's sign-in", person.Name)
 			}
 			if model.GetNetworkMember(ctx, server.Id(person.MemberId)) != nil {
 				t.Errorf("%s is still a member of the deleted Team", person.Name)
@@ -178,6 +188,27 @@ func (self *life4Team) requireRunning(ctx context.Context, t testing.TB, world *
 		requireUserLife4Identity(ctx, t, world.T3().Api(), device.Sidecar().Identity().SidecarId, device.Bearer(), true)
 	}
 	visitUserTeam9Socket(ctx, t, self.anaDevice, self.listener)
+}
+
+// Accounts for the edge and a device that still ask a device of the deleted Team for a session, which no contract is
+// signed for any more. Only the two devices this case reaches after the deletion count.
+func (self *life4Team) expectUnansweredSessions(t testing.TB, world *merge6World) {
+	t.Helper()
+	ids := []string{}
+	for _, device := range []*sidecart3.T3Device{self.site.publisher.Device, self.benDevice} {
+		ids = append(ids, device.Sidecar().Identity().ClientId.String())
+	}
+	gone := "(" + strings.Join(ids, "|") + ")"
+	for _, end := range [][2]string{
+		{"a session with a device of the deleted Team was still being opened",
+			`\] \[tls\]` + caseRedisId + ` client c=false ` + gone + ` completeHandshake failed: (tls handshake timeout after 1m0s|context canceled)$`},
+		{"there was still something to send a device of the deleted Team",
+			`\] \[s\]` + caseRedisId + `->\[\]\.\.\.` + gone + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
+	} {
+		if err := world.closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, 2*len(ids)); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // Requires that nothing of the Team serves any more: its site at the edge, its host in the custom-host map, its domain

@@ -232,12 +232,18 @@ func openUserToolDesk(ctx context.Context, t testing.TB, world *World, device *s
 // How the Harness opens the summary an agent writes of its own turns with context_edit, which taints no run.
 const userToolOwnSummary = sidecar.HarnessUntrustedBegin + " (from agent context summary)\n"
 
+// How the Harness begins the call that grades an answer.
+const userToolGrading = "Grade the result."
+
 // A device's local model: a script, which first reads the calling run's file
 // as it stands on disk, so untrusted text that reached a model before its
 // run's durable taint is seen whichever tool brought it.
 type userToolModel struct {
 	*computetest.ScriptedModel
 	runs *sidecar.RunStore
+	// Whether the case scripts the Harness's own grade of an answer, a call with no tools that reads the run's plan, answer
+	// and sources between the markers.
+	graded bool
 
 	stateLock sync.Mutex
 	untainted []string
@@ -262,6 +268,11 @@ func (self *userToolModel) noteEarly(call *sidecar.InferCall) {
 func (self *userToolModel) readsEarly(call *sidecar.InferCall) string {
 	if call == nil || call.Request == nil {
 		return ""
+	}
+	if count := len(call.Request.Messages); self.graded && count != 0 && len(call.Request.Tools) == 0 {
+		if last := call.Request.Messages[count-1]; last != nil && strings.HasPrefix(last.Text(), userToolGrading) {
+			return ""
+		}
 	}
 	for _, message := range call.Request.Messages {
 		if message == nil {

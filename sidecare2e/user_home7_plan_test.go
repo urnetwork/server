@@ -132,17 +132,18 @@ func TestE2eUserHome7(t *testing.T) {
 			t.Fatalf("the hosted store holds %d bytes that nobody moved", objects)
 		}
 		closing.Screens().Showed("phone", "note.txt", string(userFindRead(ctx, t, phone.app.GetEvs(), notes.repoId, "note.txt", 0).Data))
+		closing.Screens().Says("phone", "note.txt", note)
 
 		privacy.Check(ctx, t)
 		closing.expect(
 			&caseNetwork{
-				network: world.Network, client: phone.app.Core().ConfigFollower().Client(), community: true,
+				network: world.Network, store: "on the phone", client: phone.app.Core().ConfigFollower().Client(), community: true,
 				deviceNames: map[sidecar.Id]string{phone.app.Core().Identity().SidecarId: "phone"},
 				files:       notes.caseFiles("phone", "note.txt", "after-the-plan-1.bin"),
 				statements:  []string{"repo_create by phone", "repo_grant by phone"},
 			},
 			&caseNetwork{
-				network: world.Network, client: tablet.app.Core().ConfigFollower().Client(), community: true,
+				network: world.Network, store: "on the NAS", client: tablet.app.Core().ConfigFollower().Client(), community: true,
 				deviceNames: map[sidecar.Id]string{world.Nas.Binding.SidecarId: "nas", tablet.app.Core().Identity().SidecarId: "tablet"},
 				files:       photos.caseFiles("tablet", "photo-1.bin", "photo-2.bin", "photo-3.bin", "after-the-plan-2.bin"),
 				statements:  []string{"indexer_set by nas", "sidecar_admit by nas", "repo_create by tablet", "repo_grant by tablet"},

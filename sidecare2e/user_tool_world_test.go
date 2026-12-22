@@ -51,6 +51,9 @@ type userToolWorldSettings struct {
 	StartCompute func(ctx context.Context, t testing.TB, world *computeLedgerWorld, public *userPublicNet)
 	// The components the phone's app runs.
 	PhoneComponents []string
+	// What the phone is to the person's connected services: which of a service's clients it signs in with. Empty leaves
+	// it the desktop this system is.
+	PhonePlatform sidecar.DeviceSealPlatform
 	// What the desk's daemon answers beyond every desk's methods.
 	DeskMethods func(device *sidecart3.T3Device) []*sidecar.DaemonMethod
 	// The local models the release's manifest lists. Nil takes the scripted model's own.
@@ -151,11 +154,14 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 		if settings.Mail {
 			self.mail = openUserToolMail(ctx, t, self.computeLedgerWorld, self.network)
 		}
-		if root != "" {
-			self.phone = openUserSdkPhoneWithRoot(ctx, t, space, root, phoneComponents...)
-		} else {
-			self.phone = openUserSdkPhone(ctx, t, space, self.network.NetworkId, self.network.OwnerUserId, phoneComponents...)
+		if root == "" {
+			root = userSdkOwnerRoot(self.network.NetworkId, self.network.OwnerUserId)
 		}
+		openApp := openUserSdkApp
+		if settings.PhonePlatform != "" {
+			openApp = openUserSdkAppOn(settings.PhonePlatform)
+		}
+		self.phone = openUserSdkPhoneWithApp(ctx, t, space, root, openApp, phoneComponents...)
 		defer self.phone.close(t)
 		userFindAdmitPhone(ctx, t, computer, self.phone.app)
 		if self.vaultId, err = createWorldMemberVault(ctx, self.network); err != nil {
@@ -166,6 +172,10 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 		if _, err := phoneCore.ConfigFollower().Client().WaitFor(ctx, computer.Follower().Client().Pin().GetVersion()); err != nil {
 			t.Fatalf("follow the vault on the phone: %v", err)
 		}
+		// a team member's phone is sealed the vault's key by their computer, some time after it follows the vault
+		awaitPassiveVaultT3(t, ctx, "the phone to hold the vault's key", func(context.Context) (bool, error) {
+			return phoneCore.GkmRepoKeyHeld(self.vaultId), nil
+		})
 		self.phoneRecord = prepareUserBotFileRecord(ctx, t, phoneCore)
 		if self.mail != nil {
 			self.mail.phone = self.phone.app
