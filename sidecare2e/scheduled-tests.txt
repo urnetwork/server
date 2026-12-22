@@ -776,6 +776,8 @@ user stack default sidecare2e TestE2eUserScope6Uninstall tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserScope7
 user stack default sidecare2e TestE2eUserScope8
 user stack default sidecare2e TestE2eUserScope9
+user stack default sidecare2e TestE2eUserScope10
+user stack default sidecare2e TestE2eUserScope10Share
 # How strong a harness each model runs in, and what each strength does. HSTR-2's Strings case needs
 # UR_SITE1_FRONTEND_ROOT, a site checkout with the localizations checkout beside it, as TEE-14 does.
 user stack default sidecare2e TestE2eUserHstr1 tags=sidecar_testhooks
