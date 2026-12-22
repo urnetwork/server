@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
@@ -92,6 +93,7 @@ func TestE2eUserPar5HolderAway(t *testing.T) {
 		builder.checkMeter(t)
 		agent.finish(t)
 		userBot4PublishHistory(ctx, t, machine.core, machine.writer)
+		awaitUserParStoreBack(ctx, t, phone.Core(), repoId, variant.Nas)
 		desk.reader = prepareUserBotFileRecord(ctx, t, phone.Core())
 		builder.checkRecord(t, machine.record(ctx, t, runId, builder.model))
 		if remaining := model.Remaining(); remaining != 0 {
@@ -121,6 +123,26 @@ func openUserParAwayLaptop(ctx context.Context, t testing.TB, desk *userParDesk,
 	return machine
 }
 
+// The time the design gives a store that is back: a stream from before it went ends once its peer was silent for
+// PeerSilenceTimeout (§6.7), and a device that took the store for away asks again after HolderRetryInterval.
+func userParStoreBackLimit() time.Duration {
+	return sidecar.DefaultSidecarProtocolSettings().PeerSilenceTimeout + sidecar.DefaultSidecarStorageSettings().HolderRetryInterval
+}
+
+// Waits until a device that saw the NAS go away reaches its store again. Each device asks on its own time, and a list of
+// what the store holds now answers at once that the NAS is away.
+func awaitUserParStoreBack(ctx context.Context, t testing.TB, core *sidecar.Sidecar, repoId sidecar.Id, nas *userVariantNative) {
+	t.Helper()
+	backCtx, cancel := context.WithTimeout(ctx, userParStoreBackLimit())
+	defer cancel()
+	if err := s5Wait(backCtx, func() error {
+		_, err := core.EvsClient().Repo(repoId).List(backCtx, &sidecar.EvsReadArgs{Fresh: true})
+		return err
+	}); err != nil {
+		t.Fatalf("the device does not reach the NAS that came back: %v\n%s", err, nas.recentLogs())
+	}
+}
+
 // One read of path while the NAS is off, and its result once the NAS is back.
 func (self *userParBuilder) testHolderAway(t testing.TB, nas *userVariantNative, round int, path, text string) {
 	t.Helper()
@@ -146,7 +168,17 @@ func (self *userParBuilder) testHolderAway(t testing.TB, nas *userVariantNative,
 	})
 
 	nas.Start(self.ctx, t)
-	events = self.settled(t, ended+1)
+	limit, back := userParStoreBackLimit(), time.Now()
+	func() {
+		defer func() {
+			took := time.Since(back)
+			t.Logf("the read had %s from the NAS's return", took.Round(time.Millisecond))
+			if t.Failed() || limit/2 < took {
+				t.Logf("the NAS came back so:\n%s", nas.recentLogs())
+			}
+		}()
+		events = self.settledWithin(t, limit, ended+1)
+	}()
 	messages := userParJobMessages(t, script.request(t, 2), id)
 	if len(messages) != 1 || messages[0].Job != job.Job || messages[0].Error || !strings.Contains(messages[0].Result, text) {
 		t.Fatalf("the agent heard of the read as %+v", messages)
