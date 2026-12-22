@@ -212,7 +212,10 @@ func (self *userTeam8People) open(ctx context.Context, t testing.TB, base *userV
 		name     string
 		member   *WorldTeamMember
 		approver *sidecart3.T3Device
-	}{{&self.anaTerminal, "ana-laptop", team.Owner, self.ana}, {&self.benTerminal, "ben-laptop", self.ben, self.benLaptop}} {
+	}{
+		{native: &self.anaTerminal, name: "ana-laptop", member: team.Owner, approver: self.ana},
+		{native: &self.benTerminal, name: "ben-laptop", member: self.ben, approver: self.benLaptop},
+	} {
 		handles := *base
 		handles.Network, handles.Credential = team.T3Network, strings.TrimPrefix(each.member.Root, "Bearer ")
 		native := handles.openNative(ctx, t, each.name)
@@ -286,7 +289,10 @@ func (self *userTeam8People) changeRoles(ctx context.Context, t testing.TB, sink
 		role   model.NetworkMemberRole
 		laptop *sidecart3.T3Device
 		app    **sdk.Sidecar
-	}{{self.ben, model.NetworkMemberRoleAdmin, self.benLaptop, &self.benPhone}, {self.gil, model.NetworkMemberRoleAuditor, self.gilLaptop, &self.gilPhone}} {
+	}{
+		{member: self.ben, role: model.NetworkMemberRoleAdmin, laptop: self.benLaptop, app: &self.benPhone},
+		{member: self.gil, role: model.NetworkMemberRoleAuditor, laptop: self.gilLaptop, app: &self.gilPhone},
+	} {
 		if err := self.team.AwaitServerRole(ctx, each.member, each.role); err != nil {
 			t.Fatal(err)
 		}
@@ -493,17 +499,17 @@ func (self *userTeam8People) changeWhatIsSigned(ctx context.Context, t testing.T
 	return rules, &userTeam8Signed{version: version, signerId: self.anaTerminal.Binding.SidecarId}
 }
 
-// Ana revokes Ben's lost laptop at her terminal.
+// Ben revokes the laptop he lost at his terminal, which takes no other member's device: ur admin removes a member.
 func (self *userTeam8People) revokeSpare(ctx context.Context, t testing.TB) {
 	t.Helper()
 	spareId := self.benSpare.Sidecar().Identity().SidecarId
 	self.team.Retire(self.benSpare)
-	revoking := self.anaTerminal.Terminal(ctx, t, "devices", "revoke", spareId.String())
+	revoking := self.benTerminal.Terminal(ctx, t, "devices", "revoke", spareId.String())
 	revoking.Await("Revoke it?")
 	revoking.Await("[y/N] ")
 	revoking.Answer("yes")
 	revoking.Finish()
-	self.did(ctx, t, self.signedBy("Ana revokes Ben's lost laptop", "config.sidecar_revoke", self.anaTerminal.Binding.SidecarId, server.Id(spareId)))
+	self.did(ctx, t, self.signedBy("Ben revokes his lost laptop", "config.sidecar_revoke", self.benTerminal.Binding.SidecarId, server.Id(spareId)))
 }
 
 // Gil pages through the log on his phone. It names every act once, in order, under who did it, and no address, and its
@@ -682,6 +688,9 @@ type userTeam8RecordRow struct {
 func (self *userTeam8People) checkBensNextRun(ctx context.Context, t testing.TB) {
 	t.Helper()
 	privateTitle, _ := checkTeamAuditRecord(ctx, t, self.team, self.ana, self.ben, self.gilLaptop, false)
+	const kind = "a session's title"
+	self.closing.settings.Privacy.UnshownKindReasons[kind] = "it is in Ben's own vault, and the case reads what Gil is shown, which must not hold it"
+	self.closing.Plant(self.closing.currentCapture(), kind, privateTitle)
 	mcp, _, _, closeMcp := userCalendarMcp(ctx, t, self.gilLaptop)
 	defer closeMcp()
 	var page struct {

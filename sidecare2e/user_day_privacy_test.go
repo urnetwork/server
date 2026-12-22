@@ -338,15 +338,12 @@ func TestE2eUserDay3PrivateMailAndNasRecovery(t *testing.T) {
 			t.Fatalf("the old profile lacks its own client credential: %v", err)
 		}
 		// a device enrolled after the move founds an island of its own, whose words are TestE2eUserDay3's: this one signs
-		// in as the network's others did, while its store is still named
+		// in as the network's others did, and api names it the store for as long as its app runs, which asks again
 		if err := worldNameHostedStore(ctx, network.NetworkId, true); err != nil {
 			t.Fatal(err)
 		}
 		replacement := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs, sdk.SidecarComponentMail)
 		defer replacement.close(t)
-		if err := worldNameHostedStore(ctx, network.NetworkId, false); err != nil {
-			t.Fatal(err)
-		}
 		fresh := replacement.app.Core()
 		if fresh.Identity().SidecarId == lost.SidecarId || fresh.GkmHeldKey(data.repoId, data.laptopKey.Generation()) != nil {
 			t.Fatal("the replacement app reused the lost profile or its file key")
@@ -506,6 +503,9 @@ func TestE2eUserDay3PrivateMailAndNasRecovery(t *testing.T) {
 			}
 		})
 		t.Logf("the privacy scan found %d raw MX fleet-key matches in %d documented daily Redis rows with bounded expiry", fleetKeyMatches, len(fleetKeyNames))
+		if err := worldNameHostedStore(ctx, network.NetworkId, false); err != nil {
+			t.Fatal(err)
+		}
 		if tier := model.NetworkTierOfFresh(ctx, network.NetworkId); tier != model.NetworkTierFree {
 			t.Fatalf("the completed journey used a paid tier: %s", tier)
 		}

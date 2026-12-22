@@ -447,14 +447,15 @@ func (self *userMail6Home) leaveCategoryAlone(ctx context.Context, t testing.TB)
 	if message.BurnerLabel != made.Label || message.Spam {
 		t.Errorf("the category's mail stands at %q as spam %t", message.BurnerLabel, message.Spam)
 	}
-	// what the phone asks Sam, beside its own notices of the devices he added
+	// what the phone asks Sam. The addresses he made stand there still: his tap for those is this world's
+	// (bwOwnActs), which files no decision
 	asked := func() []string {
 		items, pending := []string{}, self.Handset.app.GetApprovals().GetPending()
 		for i := 0; pending != nil && i < pending.Len(); i++ {
 			item := pending.Get(i)
 			items = append(items, item.Kind+" "+item.ApprovalId.String())
-			if item.Kind == sdk.SidecarApprovalKindRequest {
-				t.Errorf("a request waits for Sam: %s %s", item.Action, item.Text)
+			if item.Action == "mail_unsubscribe" {
+				t.Errorf("a request to leave a list waits for Sam: %s", item.Text)
 			}
 		}
 		slices.Sort(items)
@@ -480,6 +481,8 @@ func (self *userMail6Home) addEvent(ctx context.Context, t testing.TB, invitatio
 	prize := self.message(ctx, t, self.Handset, "spam", userMail6Prize)
 	prepareUserBotFileRecord(ctx, t, self.Handset.app.Core())
 	record := prepareUserBotFileRecord(ctx, t, self.Receiver.app.Core())
+	// Sam's own addresses are made, so the laptop's gate stands with no tap of this world's before it, as an agent needs
+	self.Receiver.app.Core().InstallGate(self.Receiver.stock)
 	station := openUserToolHandheld(t, self.Receiver.app)
 	for _, name := range station.harness.Tools().Names(sidecar.HarnessProfileLocal) {
 		for _, word := range []string{"spam", "unsubscribe", "verdict"} {
@@ -537,6 +540,19 @@ func (self *userMail6Home) addEvent(ctx context.Context, t testing.TB, invitatio
 	}
 	if notices := self.Calendar.Notices(); len(notices) != 1 || notices[0].To != guest {
 		t.Errorf("the calendar mailed %d people, not the one guest: %+v", len(notices), notices)
+	}
+	// the written event's card names who approved it, and where
+	next := from
+	shown := station.events.await(ctx, t, "the added event's card", &next, func(event *sidecar.HarnessEvent) bool { return event.Type == "calendar_event" })
+	written := &struct {
+		State          string `json:"state"`
+		Approver       string `json:"approver"`
+		ApproverDevice string `json:"approver_device"`
+		Automatic      bool   `json:"automatic"`
+	}{}
+	if !shown.Decode("card", written) || written.State != "written" || written.Approver != self.Network.MemberId().String() ||
+		written.ApproverDevice != self.Handset.sidecarId.String() || written.Automatic {
+		t.Errorf("the added event's card reads %s, not approved by Sam on the phone %s", shown.Field("card"), self.Handset.sidecarId)
 	}
 	station.model.check(t)
 

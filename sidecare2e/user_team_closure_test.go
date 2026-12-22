@@ -36,6 +36,7 @@ import (
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -57,8 +58,17 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool, qualifi
 	t.Helper()
 	requireLoopbackOnly(t, "the Team closure fixture")
 	requireUserSdkFixture(t)
+	var closing *caseClose
+	if verifyContinuity {
+		// nil in the fixture's parent, which has no world
+		closing = newTierWholeClose(t, "TEAM-9", true)
+	}
+	if closing != nil {
+		closing.leaveOut("the case reads both card lots, their one refund and the closed balance itself", sidecartest.CaseCheckMoney)
+		closing.leaveOut("the case checks each signed statement of the handover where it lands", sidecartest.CaseCheckRecord)
+	}
 	var space *sdk.NetworkSpace
-	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, userTeam9World(&space), func(ctx context.Context, world *computeLedgerStripeFixture) {
+	runComputeLedgerStripeTestWithWorld(t, nil, userTeam9World(&space), func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		const closureRefundWindow = 90 * 24 * time.Hour
 		if world.settings.ClosureRefundWindow != closureRefundWindow {
@@ -169,6 +179,9 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool, qualifi
 		}
 		const originalPath = "shared/handoff.txt"
 		const originalBody = "Ana leaves the studio's field notes with the team.\n"
+		if closing != nil {
+			closing.Plant(world.T3().Net().Capture(), "the Team's field notes", originalBody)
+		}
 		original := writeUserTeam9File(ctx, t, repo, originalPath, originalBody)
 		benEvs, err := benDevice.EvsClient()
 		if err != nil {
@@ -210,6 +223,10 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool, qualifi
 		if refusal.Error == nil || refusal.Error.Code != "last_team_owner" || refusal.Error.TeamNetworkId != team.NetworkId.String() ||
 			refusal.Error.TeamNetworkName != team.networkName || !strings.Contains(refusal.Error.Message, "Make another member Owner") {
 			t.Fatalf("Ana's last-Owner refusal did not name this Team and the next step: %+v", refusal.Error)
+		}
+		if closing != nil {
+			closing.Screens().Showed("ana's phone", "the deletion of her account", refusal.Error.Message)
+			closing.Screens().Says("ana's phone", "the deletion of her account", "Make another member Owner")
 		}
 		if model.GetNetworkUser(ctx, ana.UserId) == nil || model.IsNetworkDeleted(ctx, ana.PersonalNetworkId) ||
 			model.IsNetworkDeleted(ctx, team.NetworkId) || userLife4Footprint(ctx, t, team.NetworkId, seatTime) != footprint {
@@ -284,6 +301,11 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool, qualifi
 		const nextBody = "Ben schedules the next field shift with the remaining team.\n"
 		latest := writeUserTeam9File(ctx, t, benRepo, nextPath, nextBody)
 		readUserTeam9File(ctx, t, offlineRepo, nextPath, nextBody, latest, benId)
+		if closing != nil {
+			closing.Plant(world.T3().Net().Capture(), "the Team's next shift", nextBody)
+			closing.Screens().Showed("ben's second laptop", "the Team's files", originalBody+nextBody)
+			closing.Screens().Says("ben's second laptop", "the Team's files", originalBody, nextBody)
+		}
 		if verifyContinuity {
 			userTeam9VerifyReturningWriter(ctx, t, benRepo, offlineRepo, originalPath, originalBody, original, latest.Version, anaId, offlineId)
 		}
@@ -323,7 +345,11 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool, qualifi
 			t.Fatal("the closure must run exactly at the older lot's deadline and one millisecond before the younger lot's deadline")
 		}
 		if renewing != nil {
-			renewing.requireNamed(ctx, t, world, space, team, ben, funded)
+			billed := renewing.requireNamed(ctx, t, world, space, team, ben, funded)
+			if closing != nil {
+				closing.Screens().Showed("ben's phone", "the Team's deletion", billed)
+				closing.Screens().Says("ben's phone", "the Team's deletion", "Cancel the Team's subscription in the App Store")
+			}
 			world.checkCharge(expiredIntent, amount, 0)
 			world.checkCharge(eligibleIntent, amount, 0)
 			readUserTeam9File(ctx, t, benRepo, nextPath, nextBody, latest, benId)
@@ -331,7 +357,7 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool, qualifi
 				t.Fatal(err)
 			}
 		}
-		deleted, clients := closeUserTeam9Network(ctx, t, world, space, team, ben)
+		deleted, clients := closeUserTeam9Network(ctx, t, world, space, team, ben, amount)
 		if verifyContinuity {
 			if head, err := model.GetNetworkAclHead(ctx, team.NetworkId); err != nil || head != nil {
 				t.Fatalf("the deleted Team retained its published authorization head: %v", err)
@@ -363,20 +389,28 @@ func userTeam9HostedHandoffAndClose(t *testing.T, verifyContinuity bool, qualifi
 			t.Fatalf("Ana could not delete her account once she had left the Team: %+v", own.Error)
 		}
 		t.Log("Team closure returned the unspent lot still inside the refund window, refused new hosted access, and reaped client rows on their retention clock")
+		if closing != nil {
+			const refundEffect = "refund to a card"
+			closing.Effects().Did(refundEffect, eligibleIntent)
+			closing.Effects().Read(refundEffect, func(context.Context) ([]string, error) {
+				return slices.Repeat([]string{eligibleIntent}, world.stripe.RequestCount("POST /v1/refunds")), nil
+			})
+			closing.finish(ctx, t)
+		}
 		if qualification != nil {
 			qualification.finish(t)
 		}
 	})
-	if ranChild {
-		reportCaseCloseChild(t, childOutput)
-	}
 }
 
 // The compute world behind the SDK's own TLS ingress, so each person deletes through the app. space is set once it is up.
 func userTeam9World(space **sdk.NetworkSpace) func(testing.TB) *computeLedgerWorld {
 	return func(t testing.TB) *computeLedgerWorld {
 		t.Helper()
-		world, opened := newUserSdkWorld(t, func(settings *WorldSettings) { configureComputeLedgerWorld(settings, "") })
+		world, opened := newUserSdkWorld(t, func(settings *WorldSettings) {
+			settings.CaseClose = caseCloseRunning.Load()
+			configureComputeLedgerWorld(settings, "")
+		})
 		*space = opened
 		ledger := attachComputeLedgerWorld(t, world)
 		if err := world.Start(worldBlockComputeLedger); err != nil {
@@ -495,7 +529,7 @@ func openUserTeam9AppStore(ctx context.Context, t testing.TB, world *computeLedg
 // While the store still renews it, the app says to cancel there first, and the Team stays as it was.
 func (self *userTeam9AppStore) requireNamed(ctx context.Context, t testing.TB, world *computeLedgerStripeFixture, space *sdk.NetworkSpace,
 	team *WorldTeam, owner *WorldTeamMember, funded *computemodel.ComputeAccount,
-) {
+) string {
 	t.Helper()
 	seatTime := server.NowUtc()
 	before := userLife4Footprint(ctx, t, team.NetworkId, seatTime)
@@ -512,6 +546,7 @@ func (self *userTeam9AppStore) requireNamed(ctx context.Context, t testing.TB, w
 	}
 	userTeam9ReadCleanupTask(ctx, t, team.NetworkId, nil)
 	t.Log("Ben's app named the App Store subscription that still bills the Team, and deleted nothing")
+	return refused.Error.Message
 }
 
 // Opens the fixture person's ordinary signed personal account session.
@@ -715,9 +750,10 @@ func refuseUserTeam9Socket(ctx context.Context, t testing.TB, device *sidecart3.
 	})
 }
 
-// Ben deletes the Team in the app. The account of record that owned it goes with it, and its compute balance is closed.
+// Ben deletes the Team in the app. The account of record that owned it goes with it, and its compute balance is closed
+// on forfeited, the part no card gets back.
 func closeUserTeam9Network(ctx context.Context, t testing.TB, world *computeLedgerStripeFixture, space *sdk.NetworkSpace,
-	team *WorldTeam, owner *WorldTeamMember,
+	team *WorldTeam, owner *WorldTeamMember, forfeited int64,
 ) (*model.DeletedNetwork, int64) {
 	t.Helper()
 	claims, err := session.ParseByJwt(ctx, strings.TrimPrefix(owner.Root, "Bearer "))
@@ -745,7 +781,7 @@ func closeUserTeam9Network(ctx context.Context, t testing.TB, world *computeLedg
 		t.Fatalf("Ben's deletion did not remove the Team and its membership: %+v", removed.Error)
 	}
 	account, err := computemodel.ComputeAccountGet(world.env, ctx, team.NetworkId)
-	if err != nil || account == nil || account.State != computemodel.ComputeAccountStateClosed || account.SettledNanoUsd != 0 {
+	if err != nil || account == nil || account.State != computemodel.ComputeAccountStateClosed || account.SettledNanoUsd != forfeited {
 		t.Fatalf("the deletion did not close the Team's compute balance: %+v, %v", account, err)
 	}
 	return &model.DeletedNetwork{NetworkId: team.NetworkId, UserIds: []server.Id{ownerOfRecord}}, clients

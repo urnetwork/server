@@ -50,16 +50,16 @@ type thr9Review struct {
 }
 
 func TestE2eUserThr9(t *testing.T) {
-	runThrDesk(t, "THR-9", "sam", []string{"marc"}, func(ctx context.Context, t testing.TB, desk *thrDesk) {
+	runThrCase(t, "THR-9", "sam", []string{"marc"}, func(ctx context.Context, t testing.TB, desk *thrDesk) {
 		review := openThr9Review(ctx, t, desk)
 		rows := review.walk(ctx, t)
 		review.sameElsewhere(ctx, t, rows)
 		review.whileRunning(ctx, t, rows)
 		review.confirm(ctx, t)
 		review.leave(ctx, t)
-		private := desk.host.secrets()
-		private["a question"], private["a waiting question"], private["a draft"] = thr9Pond, "the copper beech", thr9Draft
-		desk.requirePrivate(t, private)
+		desk.closing.shows(userToolLaptop, "the ledger's window", review.console.sentWhole(), thr9Draft)
+		// the agent that asked and the one the window was on
+		desk.closes(ctx, t, 2, map[string]string{"a question": thr9Pond, "a waiting question": "the copper beech", "a draft": thr9Draft})
 	})
 }
 
