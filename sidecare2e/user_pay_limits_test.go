@@ -117,7 +117,7 @@ func TestE2eUserPay6Sends(t *testing.T) {
 // activate, nil once it has.
 func publishUserPay6Host(ctx context.Context, t testing.TB, network *WorldNetwork, grants *sidecar.AclGrantFiler, host string, lasting time.Duration) error {
 	t.Helper()
-	running, phone := network.Owner().Sidecar(), network.Clients[1]
+	running := network.Owner().Sidecar()
 	now := time.Now()
 	stored, err := grants.Action(ctx, &protocol.CanonicalAction{
 		Kind: uint32(sidecar.SidecarActionPublish), Version: 1, Host: host, Port: 443,
@@ -142,11 +142,32 @@ func publishUserPay6Host(ctx context.Context, t testing.TB, network *WorldNetwor
 	if _, err := authorize(nil); !errors.As(err, &pending) {
 		t.Fatalf("the publish of %s did not wait for Sam: %v", host, err)
 	}
-	ledger, err := running.ApprovalLedger()
+	outcome, err := authorize(approveUserPay6Publish(ctx, t, network, host, pending.ApprovalId))
+	switch {
+	case err != nil:
+		return err
+	case outcome == nil:
+		t.Fatalf("the spent approval of %s had no outcome", host)
+	case outcome.State != sidecar.ApprovalOutcomeDone:
+		return errors.Join(outcome.Err, errors.New("the publish's grant did not activate"))
+	}
+	// the grant is the log's new head, which the laptop must hold for its next save or approval to be judged against
+	if err := network.Owner().Follower().Client().CatchUp(ctx); err != nil {
+		t.Fatalf("Sam's laptop did not follow the grant of %s it filed: %v", host, err)
+	}
+	return nil
+}
+
+// Sam's yes on his phone, the network's second device, to the publish of host his laptop asks as approvalId: what the
+// phone's approval sheet signs once he confirms it.
+func approveUserPay6Publish(ctx context.Context, t testing.TB, network *WorldNetwork, host string, approvalId sidecar.Id) *bridge.Signed {
+	t.Helper()
+	phone := network.Clients[1]
+	ledger, err := network.Owner().Sidecar().ApprovalLedger()
 	if err != nil {
 		t.Fatal(err)
 	}
-	approval, err := ledger.State(pending.ApprovalId)
+	approval, err := ledger.State(approvalId)
 	if err != nil || approval.Request == nil {
 		t.Fatalf("read the publish's request: %v", err)
 	}
@@ -154,7 +175,6 @@ func publishUserPay6Host(ctx context.Context, t testing.TB, network *WorldNetwor
 	if err != nil {
 		t.Fatal(err)
 	}
-	// what the phone's approval sheet signs once Sam confirms it
 	pin := phone.Follower().Client().Pin()
 	// the laptop judges the approval on its own copy of the log, and refuses one signed on a later copy (§16.6)
 	if _, err := network.Owner().Follower().Client().WaitFor(ctx, pin.GetVersion()); err != nil {
@@ -175,20 +195,7 @@ func publishUserPay6Host(ctx context.Context, t testing.TB, network *WorldNetwor
 	if err != nil {
 		t.Fatalf("sign Sam's approval on his phone: %v", err)
 	}
-	outcome, err := authorize(decision)
-	switch {
-	case err != nil:
-		return err
-	case outcome == nil:
-		t.Fatalf("the spent approval of %s had no outcome", host)
-	case outcome.State != sidecar.ApprovalOutcomeDone:
-		return errors.Join(outcome.Err, errors.New("the publish's grant did not activate"))
-	}
-	// the grant is the log's new head, which the laptop must hold for its next save or approval to be judged against
-	if err := network.Owner().Follower().Client().CatchUp(ctx); err != nil {
-		t.Fatalf("Sam's laptop did not follow the grant of %s it filed: %v", host, err)
-	}
-	return nil
+	return decision
 }
 
 // Sam's App Store account and the purchase routes his app reports it by.
