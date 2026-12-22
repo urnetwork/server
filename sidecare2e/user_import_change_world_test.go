@@ -303,6 +303,8 @@ func (self *userImportRoomWorld) RestoreImport(ctx context.Context, target sidec
 		next.claim, next.target = prior.claim, target
 		next.install, next.trust, next.pack = prior.install, prior.trust, prior.pack
 		next.archive, next.snapshot, next.seal = prior.archive, prior.snapshot, prior.seal
+		// what is observed of it from here on, a start the owner undoes included
+		next.revision = sidecar.NewId()
 	}()
 	// the owner compares what is there with what Dana's import was installed with, and nothing of another starts
 	if found := sidecar.ProgramSha256(sha256.Sum256(next.archive)); found != snapshot {
