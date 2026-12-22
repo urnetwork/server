@@ -72,6 +72,10 @@ const (
 	snFleetAutoImmunityBlocks = 21_600
 	// and early enough to settle, publish, mirror, sign and bind before the epoch starts
 	snFleetAutoRegisterRunwayBlocks = 5_400
+	// A top-up is paid from this many blocks before registering opens. The app asks at the
+	// window's first block, by its own read of the chain, and this host's read can be a
+	// minute older. The app registers by its own read, so nothing registers early
+	snFleetAutoTopUpLeadBlocks = 10
 
 	// a binding is renewed from this many epochs before it ends
 	snFleetAutoRenewEpochs = 1
@@ -1135,7 +1139,7 @@ func snFleetTopUpColdkey(ctx context.Context, cfg *StConfig, deploymentKey model
 		return coldkey, snFleetTopUpChain, "The chain can't be read right now.", nil
 	}
 	generation := model.GetSnFleetAutoNewestGeneration(ctx, deploymentKey, networkId)
-	if after, before, _ := snFleetAutoNetworkWindow(cfg, state, authorization, generation, now); state.HeadBlock < after || before < state.HeadBlock {
+	if after, before, _ := snFleetAutoNetworkWindow(cfg, state, authorization, generation, now); state.HeadBlock+snFleetAutoTopUpLeadBlocks < after || before < state.HeadBlock {
 		return coldkey, snFleetTopUpNotOpen, "Registering isn't open yet. Try again when it is.", nil
 	}
 	if snFleetAutoReadyDevices(ctx, deploymentKey, authorization, generation, holders, state.Epoch, now) == 0 {

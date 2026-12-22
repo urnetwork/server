@@ -228,7 +228,8 @@ func TestSnFleetAutoNoReadyDeviceNoMoneyDb(t *testing.T) {
 }
 
 // A top-up pays for a registration that can be made now: not before the window opens, when
-// the burn may be another by then, and not one that waited in the queue past its end.
+// the burn may be another by then, and not one that waited in the queue past its end. The
+// app asks as the window opens, so a host whose read of the chain is a little older pays.
 func TestSnFleetAutoTopUpWaitsUntilRegisteringIsOpenDb(t *testing.T) {
 	snWalletProviderScopeRun(t, func(t testing.TB) {
 		env := newTestingFleetAuto(t)
@@ -242,13 +243,13 @@ func TestSnFleetAutoTopUpWaitsUntilRegisteringIsOpenDb(t *testing.T) {
 			env.epoch = &StEpochState{Epoch: 10, EpochStartBlock: 500_000, TEpochBlocks: 50_400, HeadBlock: head}
 		}
 		const opens, closes = 550_400 - snFleetAutoImmunityBlocks, 550_400 - snFleetAutoRegisterRunwayBlocks
-		at(opens - 1)
+		at(opens - snFleetAutoTopUpLeadBlocks - 1)
 		if result := env.topUp(); result.Error == nil || len(env.relayRows()) != 0 {
 			t.Fatalf("before registering opens: %+v", result)
 		}
-		at(opens)
+		at(opens - snFleetAutoTopUpLeadBlocks)
 		if result := env.topUp(); result.Error != nil || len(env.relayRows()) != 1 {
-			t.Fatalf("while registering is open: %+v", result)
+			t.Fatalf("as registering opens: %+v", result)
 		}
 		at(closes + 1)
 		SnFleetAutoRelayStep(ctx)
