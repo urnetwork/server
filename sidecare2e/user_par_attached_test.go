@@ -25,9 +25,9 @@ import (
 )
 
 const (
-	// where a chaos run may lose EVS
-	userPar12BeforeQueue = "before the busy sessions are sent any run"
-	userPar12BeforeIdle  = "after the busy sessions' turns ended"
+	// where a chaos run loses EVS: not while a session is attached, since one
+	// that cannot check its claim at the store is withdrawn (QD-2166)
+	userPar12BeforeSessions = "before the busy sessions open"
 
 	// what a queued run's card says when its sender chose to queue it, and when
 	// nothing its sender picks could have started it beside the busy turn
@@ -352,24 +352,9 @@ func (self *userPar12Desk) open(ctx context.Context, t testing.TB, pid int, harn
 	}
 }
 
-// A session's claim is renewed at the store every 30 s, and one that finds it
-// away ends the session (QD-2094). A run that adds an outage, which lasts as
-// long as EVS takes to drain, holds the claim past it: what is judged there is
-// the queue. Every other run keeps the defaults.
-func userPar12Outage(settings *sidecar.SidecarSettings) {
-	if os.Getenv("SIDECAR_E2E_CHAOS") != "1" {
-		return
-	}
-	if settings.Harness == nil {
-		settings.Harness = sidecar.DefaultHarnessSettings()
-	}
-	settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = userParClaim, userParClaim
-	settings.Harness.SessionClaimRenewAfter = userParClaim / 2
-}
-
 func withUserPar12Desk(t *testing.T, name string, run func(context.Context, testing.TB, *userPar12Desk)) {
 	t.Helper()
-	withExtendedUserPar12Desk(t, name, &directComputeExtension{device: userPar12Outage}, run)
+	withExtendedUserPar12Desk(t, name, &directComputeExtension{}, run)
 }
 
 // The same desk in a world with what extension adds.

@@ -49,6 +49,8 @@ type userImportRoomWorldSettings struct {
 	// The fixture packs on the git host.
 	Packs   []string
 	Timeout time.Duration
+	// How long one import may take from its question to its ready line: past it the room's state is told.
+	GetTimeout time.Duration
 	// What the enclave provider asks for an hour of a room, and the grid its time is charged on; zero for the shared
 	// fixture's price and a release's grid.
 	ProviderHourNanoUsd int64
@@ -67,6 +69,8 @@ type userImportRoomWorldSettings struct {
 	Disclosures []*sidecar.ComputePolicyDisclosure
 	// A provider that gives evidence, which the policy lists beside the rooms'.
 	Measured *userTeeEnclaves
+	// Lets the person's own devices run commands in the rooms over SSH.
+	Commands bool
 }
 
 type userImportRoomWorld struct {
@@ -110,7 +114,8 @@ type userImportRoomWorld struct {
 }
 
 func defaultUserImportRoomWorldSettings() *userImportRoomWorldSettings {
-	return &userImportRoomWorldSettings{Name: "dana", Packs: []string{computetest.FakePackStack}, Timeout: 6 * time.Minute}
+	return &userImportRoomWorldSettings{Name: "dana", Packs: []string{computetest.FakePackStack}, Timeout: 6 * time.Minute,
+		GetTimeout: 3 * time.Minute}
 }
 
 // Runs a case in its world.
@@ -241,6 +246,10 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 			if 0 < self.settings.ChargeInterval {
 				settings.Broker.Ledger = world.settings
 			}
+			if self.settings.Measured != nil {
+				settings.Collateral = computeservice.DefaultComputeCollateralSettings()
+				settings.Collateral.Attest = self.settings.Measured.evidence.AttestSettings()
+			}
 		},
 		deps: self.installEnclaveRoutes,
 	})
@@ -269,6 +278,9 @@ func (self *userImportRoomWorld) installEnclaveRoutes(deps *computeservice.Compu
 	deps.EnclaveInstallation = self.enclaves.installation()
 	deps.RegionLookup = userImportRoomRegion{fixture: deps.RegionLookup, sockets: self.enclaves.callerRegion()}
 	deps.EnclaveRecoveryHeld = func(context.Context) bool { return false }
+	if self.settings.Measured != nil {
+		deps.CollateralHttpClient = self.settings.Measured.evidence.HttpClient()
+	}
 	deps.GroupLinked = func(group computeservice.ComputeMigrationGroup) bool {
 		return group == computeservice.ComputeMigrationGroupC1 || group == computeservice.ComputeMigrationGroupC2 || group == computeservice.ComputeMigrationGroupC3
 	}
@@ -459,7 +471,7 @@ func (self *userImportRoomWorld) get(ctx context.Context, t testing.TB, name str
 		self.noticesRead = true
 	}
 	answers = append(answers, userFlAnswer{question: "Import " + name + " into its own enclave?", reply: "y"})
-	getting, stop := context.WithCancel(ctx)
+	getting, stop := context.WithTimeout(ctx, self.settings.GetTimeout)
 	defer stop()
 	go self.stopAtEndedRoom(getting, stop, self.enclaves.rooms.all())
 	ended := self.desk.cli.converse(getting, answers, append([]string{"import", source}, flags...)...)

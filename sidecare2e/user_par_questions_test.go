@@ -385,8 +385,10 @@ func testUserParAskAndWait(ctx context.Context, t testing.TB, desk *userParDesk,
 		len(result.Answers) != 1 || !slices.Equal(result.Answers[0].Choices, []int{1}) {
 		t.Fatalf("ask_person returned %q", call.text)
 	}
-	if results := userParResults(t, script.request(t, 1), "ask"); results[0].Text() != call.text || len(userParHeard(script.request(t, 1), userParAnswered)) != 0 {
-		t.Fatal("the answer did not reach the model once, as the call's result")
+	// the Harness's own line on the run's use follows a request's last result
+	given, _, _ := strings.Cut(userParResults(t, script.request(t, 1), "ask")[0].Text(), "\n[sidecar] turn ")
+	if heard := userParHeard(script.request(t, 1), userParAnswered); given != call.text || len(heard) != 0 {
+		t.Fatalf("the model got the answer as %q in its call's result, wanted %q, and as the messages %q", given, call.text, heard)
 	}
 	agent.finish(t)
 }

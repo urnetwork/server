@@ -837,10 +837,11 @@ func parSellerMeasured(ctx context.Context, t testing.TB, sellers *parSellers, a
 }
 
 // Each seller's finished calls are charged once, at the usage it signed, and nothing else is but what the case names
-// beside them, in nano-USD.
+// beside them, in nano-USD. A call a seller refused or the laptop cut settles at that seller's own figure, nothing: the
+// ledger holds at most one empty charge for it.
 func parSellerLedger(ctx context.Context, t testing.TB, sellers *parSellers, beside ...int64) {
 	t.Helper()
-	charges, total := map[string]int64{}, int64(0)
+	charges, total, unserved := map[string]int64{}, int64(0), 0
 	for i, amount := range beside {
 		charges[fmt.Sprintf("beside %d", i)] = amount
 		total += amount
@@ -857,6 +858,7 @@ func parSellerLedger(ctx context.Context, t testing.TB, sellers *parSellers, bes
 			if call.ChargeMicro != 0 {
 				t.Fatalf("a call that ended %s was billed", call.State)
 			}
+			unserved++
 		default:
 			t.Fatalf("a call was left %s", call.State)
 		}
@@ -884,6 +886,12 @@ func parSellerLedger(ctx context.Context, t testing.TB, sellers *parSellers, bes
 			t.Fatal(err)
 		}
 		for _, entry := range page.Charges {
+			if entry.Charge != nil && entry.Charge.AmountNanoUsd == 0 {
+				if unserved--; unserved < 0 || entry.Charge.Units != (sidecar.ComputeUnits{}) || entry.Charge.AbsorbedNanoUsd != 0 || entry.Charge.OverrunNanoUsd != 0 {
+					t.Fatalf("the ledger holds an empty charge for no call that ended unserved: %+v", entry.Charge)
+				}
+				continue
+			}
 			if entry.Charge == nil || entry.Charge.AbsorbedNanoUsd != 0 || amounts[entry.Charge.AmountNanoUsd] == 0 {
 				t.Fatalf("the ledger holds a charge no seller made: %+v", entry.Charge)
 			}

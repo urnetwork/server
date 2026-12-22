@@ -117,9 +117,9 @@ func TestE2eUserImp8(t *testing.T) {
 		const declined, broadcast, question, sent = "Take the rate-limit notes from me, dawdler.", "Everyone: the build is green, larkspur.", "Which limits does it need, sorrel?", "The rate limits are in the notes, marigold."
 		const automatic = "The tests pass on the branch, columbine."
 		laptop := world.registerAgents(ctx, t, "planner")
-		// her second agent works in an agents' enclave of her own
-		checker := world.openAgents(ctx, t, laptop, "build1")
 		room := world.get(ctx, t, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
+		// her second agent works in an agents' enclave of her own, whose provider's notice she read at the import
+		checker := world.openAgents(ctx, t, laptop, "build1")
 
 		// 1. the whole message is on the card, and a declined one reaches nobody
 		room.tool(ctx, t, "agent_send", map[string]any{"to": "planner", "subject": "Notes", "body": declined})

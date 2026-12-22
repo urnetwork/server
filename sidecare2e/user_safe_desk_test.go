@@ -751,6 +751,43 @@ func (self *safeDeskEvents) tail(count int) string {
 	return strings.Join(shown, "\n")
 }
 
+// How each run that ended up to now ended, but for those that simply finished: what says why a child gave no answer.
+func (self *safeDeskEvents) badEnds() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	ends := []string{}
+	for _, event := range self.lines {
+		var stopReason, message string
+		if event.Type != sidecar.HarnessEventAgentSettled {
+			continue
+		}
+		if event.Decode("stopReason", &stopReason); stopReason != sidecar.HarnessStopEnded {
+			event.Decode("errorMessage", &message)
+			ends = append(ends, fmt.Sprintf("agent %s ended %q %s", event.Agent, stopReason, message))
+		}
+	}
+	return ends
+}
+
+// Logs what a failed step leaves unsaid: the runs that ended badly and the calls the scripted model had no turn for.
+func (self *safeDesk) explain(t testing.TB) {
+	t.Helper()
+	for _, end := range self.events.badEnds() {
+		t.Log(end)
+	}
+	for _, call := range self.model.Calls() {
+		if 0 <= call.Turn || call.Request == nil {
+			continue
+		}
+		last := ""
+		if count := len(call.Request.Messages); 0 < count && call.Request.Messages[count-1] != nil {
+			message := call.Request.Messages[count-1]
+			last = fmt.Sprintf("%s %q", message.Role, message.Text()[:min(len(message.Text()), 600)])
+		}
+		t.Logf("%s was asked with no turn for it, after %s: %v", call.Name, last, call.Err)
+	}
+}
+
 // One agent of Dana's on the laptop, started and watched from the desktop app.
 type safeDeskAgent struct {
 	desk    *safeDesk
@@ -861,16 +898,22 @@ func (self *safeDeskAgent) close(t testing.TB) {
 // Sends Dana's prompt for the model to answer with turns.
 func (self *safeDeskAgent) prompt(ctx context.Context, t testing.TB, text string, turns ...*computetest.ScriptedTurn) {
 	t.Helper()
-	// its last run said it settled a moment before the agent stops counting as busy, when a line would steer that run
-	awaitPassiveVaultT3(t, ctx, "the agent to be idle", func(context.Context) (bool, error) {
-		return !self.harness.Running(), nil
-	})
+	self.idle(ctx, t)
 	if err := self.desk.model.Script(turns...); err != nil {
 		t.Fatal(err)
 	}
 	if err := self.desk.harness.Prompt(self.id, text); err != nil {
 		t.Fatalf("send Dana's prompt: %v", err)
 	}
+}
+
+// Waits for the agent to be idle: its last run said it settled a moment before the agent stops counting as busy, when a
+// line would steer that run.
+func (self *safeDeskAgent) idle(ctx context.Context, t testing.TB) {
+	t.Helper()
+	awaitPassiveVaultT3(t, ctx, "the agent to be idle", func(context.Context) (bool, error) {
+		return !self.harness.Running(), nil
+	})
 }
 
 // One tool's result as the app shows it.
@@ -967,9 +1010,30 @@ func (self *safeDeskAgent) work(ctx context.Context, t testing.TB, text string, 
 	t.Helper()
 	self.prompt(ctx, t, text, safeDeskPlanned(turns)...)
 	results := self.settled(ctx, t)
+	self.tookTurns(t)
+	return results
+}
+
+// Holds that the model was asked for every turn it was scripted.
+func (self *safeDeskAgent) tookTurns(t testing.TB) {
+	t.Helper()
 	if remaining := self.desk.model.Remaining(); remaining != 0 {
+		self.desk.explain(t)
 		t.Fatalf("the agent settled with %d turns of its model unused; its last events:\n%s", remaining, self.desk.events.tail(8))
 	}
+}
+
+// Another agent of Dana's, on her spare computer, writes body to this idle one, named name: the Harness hands it the
+// message as its next prompt (DESIGN-COMPUTE §20.7), and it works on that with turns until it settles.
+func (self *safeDeskAgent) told(ctx context.Context, t testing.TB, name string, body string, turns ...*computetest.ScriptedTurn) map[string]*safeDeskResult {
+	t.Helper()
+	self.idle(ctx, t)
+	if err := self.desk.model.Script(safeDeskPlanned(turns)...); err != nil {
+		t.Fatal(err)
+	}
+	self.desk.sendFromSpare(ctx, t, name, body)
+	results := self.settled(ctx, t)
+	self.tookTurns(t)
 	return results
 }
 
@@ -978,6 +1042,7 @@ func (self *safeDeskAgent) asked(t testing.TB, results map[string]*safeDeskResul
 	t.Helper()
 	wait := self.waits[callId]
 	if wait == nil {
+		self.desk.explain(t)
 		t.Fatalf("the call %s did not wait for Dana: %+v", callId, results[callId])
 	}
 	return wait
@@ -988,6 +1053,7 @@ func (self *safeDeskAgent) ran(t testing.TB, results map[string]*safeDeskResult,
 	t.Helper()
 	result := results[callId]
 	if wait := self.waits[callId]; wait != nil || result == nil || result.Error {
+		self.desk.explain(t)
 		t.Fatalf("the call %s did not run by itself: %+v, waiting on %+v", callId, result, wait)
 	}
 	return result

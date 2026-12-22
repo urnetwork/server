@@ -187,6 +187,8 @@ func withDueDesk(t *testing.T, options *dueOptions, run func(testing.TB, context
 		}
 		// a laptop that is awake renews its claim on a run every half minute, which a jump of the runs' clock leaves no time for
 		core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = 48*time.Hour, 48*time.Hour
+		// renewed after a third of its term, as shipped
+		core.Harness.SessionClaimRenewAfter = 16 * time.Hour
 		// nor for the calls that keep what it measured of a model from growing old
 		core.Harness.Hosts.PeakHistory = 48 * time.Hour
 		if configure != nil {
