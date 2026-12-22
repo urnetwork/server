@@ -67,8 +67,11 @@ const (
 func TestE2eUserPay6(t *testing.T) {
 	stock := readUserPay6StockRun(t)
 	requireUserHomeDowngradePrivateNetwork(t)
-	child, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newUserPay6World, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	closing := newTierClose(t, "PAY-6", true)
+	newWorld := func(t testing.TB) *computeLedgerWorld { return newUserPay6ClosedWorld(t, closing) }
+	child, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		runUserPay6Plans(ctx, world, stock)
+		closing.finish(ctx, world.t)
 		if stock != nil {
 			stock.evidence.EvsTotal = world.Block(WorldBlockEvs).RunCount()
 		}
@@ -88,7 +91,14 @@ func TestE2eUserPay6(t *testing.T) {
 // allowance a few contracts spend.
 func newUserPay6World(t testing.TB) *computeLedgerWorld {
 	t.Helper()
+	return newUserPay6ClosedWorld(t, nil)
+}
+
+// The same world, heard by closing unless it is nil.
+func newUserPay6ClosedWorld(t testing.TB, closing *caseClose) *computeLedgerWorld {
+	t.Helper()
 	settings := DefaultWorldSettings()
+	settings.CaseClose = closing
 	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 	configureComputeLedgerWorld(settings, "")
 	settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
@@ -127,6 +137,9 @@ func runUserPay6Plans(ctx context.Context, world *computeLedgerStripeFixture, co
 	checkUserPay6TwoMarkets(ctx, world)
 	world.t.Log("PAY-6 Ana buys the monthly Team plan through the private Stripe Checkout")
 	team := buyUserPay6Team(ctx, world, teamSettings)
+	if closing := world.World.settings.CaseClose; closing != nil {
+		closing.tierNote(ctx, world.t, team.WorldNetwork)
+	}
 	companion.stage("stripe invoice replay")
 	world.t.Log("PAY-6 the production Team seat meter follows active membership")
 	checkUserPay6TeamSeats(ctx, world.t, team)
