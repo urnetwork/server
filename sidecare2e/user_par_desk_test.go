@@ -278,6 +278,27 @@ func parDeskAwait[T any](t testing.TB, ctx context.Context, phase string, ready 
 	panic("unreachable")
 }
 
+// Has a failed case say what the scripted model was last asked and refused: a run stopped on a call its script doesn't
+// answer waits for its person, and reads as nothing but time.
+func parDeskExplain(t testing.TB, model *computetest.ScriptedModel) {
+	t.Helper()
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		calls := model.Calls()
+		for _, call := range calls[max(0, len(calls)-6):] {
+			last := ""
+			if messages := call.Request.Messages; len(messages) != 0 {
+				message := messages[len(messages)-1]
+				last = fmt.Sprintf("%s %s %.300q", message.Role, message.ToolCallId, message.Text())
+			}
+			t.Logf("%s took turn %d (%v) after %s", call.Name, call.Turn, call.Err, last)
+		}
+		t.Logf("the script holds %d turns no call took", model.Remaining())
+	})
+}
+
 // A scripted response that calls tools, in order.
 func parDeskCalls(match *computetest.ScriptedMatch, calls ...*computetest.ScriptedToolCall) *computetest.ScriptedTurn {
 	return &computetest.ScriptedTurn{Match: match, ToolCalls: calls, Usage: &sidecar.InferUsage{InputTokens: 80, OutputTokens: 20}}

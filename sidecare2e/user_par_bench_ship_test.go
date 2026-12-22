@@ -72,6 +72,7 @@ func probePar16(t *testing.T, pins harnessbench.Provenance) []record.FirstTokenS
 		if err != nil {
 			t.Fatal(err)
 		}
+		parDeskExplain(t, model)
 		router, err := model.Router(nil)
 		if err != nil {
 			t.Fatal(err)
@@ -502,6 +503,7 @@ func runPar16Ship(t *testing.T, stock *parDeskStock, first map[par16Style]*par16
 		if err != nil {
 			t.Fatal(err)
 		}
+		parDeskExplain(t, model)
 		caller := parPaidLaptop(t, ctx, world, "dana-models", &parTeeModels{clock: world.clock, model: model})
 		privacy := world.T3().Net().Capture()
 		dana := &par16Dana{parDesk: newParDesk(t, ctx, executable, caller.device.Sidecar()), world: world, caller: caller, model: model, canary: privacy.CanaryText("PAR-16 private practice note")}
