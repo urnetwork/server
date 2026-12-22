@@ -699,12 +699,23 @@ func TestE2eUserImp11(t *testing.T) {
 
 		// 3. where the enclave reaches out a mail read waits for Dana, whose card shows it, and her no keeps it all out
 		read := map[string]any{"id": message}
+		decidedCards := map[string]bool{}
 		crossing := func(answered <-chan *userImportCall) *sdk.SidecarApprovalItem {
 			t.Helper()
-			card, err := world.awaitCard(ctx, func(item *sdk.SidecarApprovalItem) bool { return strings.Contains(item.Text, reader+" • mail_read") })
+			cardCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			card, err := world.awaitCard(cardCtx, func(item *sdk.SidecarApprovalItem) bool {
+				return strings.Contains(item.Text, reader+" • mail_read") && !decidedCards[item.ApprovalId.String()]
+			})
 			if err != nil {
-				t.Fatalf("the crossing's card: %v", err)
+				select {
+				case call := <-answered:
+					t.Fatalf("the import's mail read asked for no card: %+v", call)
+				default:
+					t.Fatalf("the crossing's card: %v", err)
+				}
 			}
+			decidedCards[card.ApprovalId.String()] = true
 			if card.Action != "tainted_send" || card.Kind != sdk.SidecarApprovalKindRequest || card.Uses != 1 || card.Channel != "device" || card.Refused != "" ||
 				!strings.Contains(card.Text, message) || !strings.Contains(card.Text, "What this reads is your private data. It goes into "+reader+"'s container, which reaches the internet.") {
 				t.Fatalf("the crossing's card: %+v", card)
