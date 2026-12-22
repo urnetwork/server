@@ -444,6 +444,8 @@ type userParQualification struct {
 	scheduled  bool
 	faults     int
 	reached    map[string]bool
+	// loses the store for a moment and brings it back, nil for the EVS block
+	outage func(t testing.TB)
 }
 
 // The schedule the runner gave, or an unscheduled run of the first variant.
@@ -467,12 +469,18 @@ func userParQualificationFor(t testing.TB, caseName string, variants []string, c
 	return qualification
 }
 
-// At its chosen checkpoint a chaos run stops the EVS block on its stores and
-// starts it again; the case then goes on as if nothing had happened.
+// At its chosen checkpoint a chaos run stops the store on what it holds and starts
+// it again; the case then goes on as if nothing had happened.
 func (self *userParQualification) at(t testing.TB, world *World, checkpoint string) {
 	t.Helper()
 	self.reached[checkpoint] = true
 	if !self.chaos || checkpoint != self.checkpoint {
+		return
+	}
+	if self.outage != nil {
+		self.outage(t)
+		self.faults++
+		t.Logf("%s lost its store and got it back at %s", self.caseName, checkpoint)
 		return
 	}
 	evs := world.Block(WorldBlockEvs)

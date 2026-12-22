@@ -165,8 +165,12 @@ func TestE2eUserPar11(t *testing.T) {
 		runUserPar11Laptop(t)
 		return
 	}
+	qualification := userParQualificationFor(t, "PAR-11", []string{"hosted", "store"}, userPar11BeforeCut, userPar11AfterRestart, userPar11BeforeSlow)
+	if qualification.variant == "store" {
+		runUserPar11Home(t, qualification)
+		return
+	}
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		qualification := userParQualificationFor(t, "PAR-11", []string{"hosted"}, userPar11BeforeCut, userPar11AfterRestart, userPar11BeforeSlow)
 		world, space := newUserSdkWorld(t)
 		defer world.Close()
 		defer space.Close()
@@ -203,8 +207,9 @@ func TestE2eUserPar11(t *testing.T) {
 			core := device.app.Core()
 			userBot4AwaitVaultGeneration(ctx, t, core, core.Identity().SidecarId, vaultId, vaultKey)
 		}
-		rig := newUserPar11Rig(ctx, t, world, laptop, phone, vaultId, privacy)
+		rig := newUserPar11Rig(ctx, t, world, laptop, phone, vaultId)
 		rig.link = newUserPar11Link(t, world, rig.laptopId, privacy)
+		rig.checkPrivate = func(t testing.TB, private []string) { checkUserParPrivacy(t, privacy, private) }
 		runUserPar11(ctx, t, rig, qualification)
 	})
 }
@@ -275,7 +280,7 @@ func runUserPar11(ctx context.Context, t testing.TB, rig *userPar11Rig, qualific
 	for _, task := range []*userPar11Task{&userPar11FirstTask, &userPar11SecondTask} {
 		private = append(private, task.prompt, task.answer(), task.card(1), task.card(task.turns))
 	}
-	checkUserParPrivacy(t, rig.privacy, private)
+	rig.checkPrivate(t, private)
 	qualification.report(t)
 }
 

@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -26,6 +27,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/miekg/dns"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
@@ -112,6 +115,9 @@ type userPar11Input struct {
 	Home          string
 	WorkDirectory string
 	LaptopId      sidecar.Id
+	// where each service's host is found, by name, where that is not the resolver's
+	// to say
+	Hosts map[string]string
 }
 
 // One line of what the laptop tells the case, beside its socket: that it is up,
@@ -204,6 +210,9 @@ func runUserPar11Laptop(t *testing.T) {
 	userPar11SecondTask.script(t, model, nil)
 	sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 	sdk.SetExtenderNetworkClientEnabled(false)
+	if 0 < len(input.Hosts) {
+		resolveUserPar11Hosts(t, input.Hosts)
+	}
 	dial := connect.DefaultClientStrategySettings()
 	dial.EnableResilient = false
 	space := sdk.NewNetworkSpaceWithUrls(ctx, input.ApiUrl, input.PlatformUrl, dial)
@@ -271,6 +280,40 @@ func runUserPar11Laptop(t *testing.T) {
 		}
 		stall.Release()
 	}
+}
+
+// Finds each host at its address in this process, and no other name.
+func resolveUserPar11Hosts(t testing.TB, hosts map[string]string) {
+	t.Helper()
+	packet, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan struct{})
+	server := &dns.Server{PacketConn: packet, NotifyStartedFunc: func() { close(ready) }, Handler: dns.HandlerFunc(func(writer dns.ResponseWriter, query *dns.Msg) {
+		reply := new(dns.Msg).SetReply(query)
+		address := ""
+		if len(query.Question) == 1 {
+			address = hosts[strings.ToLower(strings.TrimSuffix(query.Question[0].Name, "."))]
+		}
+		if address == "" {
+			reply.Rcode = dns.RcodeNameError
+		} else if name := query.Question[0].Name; query.Question[0].Qtype == dns.TypeA {
+			reply.Answer = []dns.RR{&dns.A{Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeA, Class: dns.ClassINET}, A: net.ParseIP(address)}}
+		}
+		writer.WriteMsg(reply)
+	})}
+	done := make(chan error, 1)
+	go func() { done <- server.ActivateAndServe() }()
+	select {
+	case <-ready:
+	case err := <-done:
+		t.Fatalf("start the laptop's resolver: %v", err)
+	}
+	t.Cleanup(func() { server.Shutdown() })
+	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "udp", packet.LocalAddr().String())
+	}}
 }
 
 // userPar11Laptop is one run of the laptop's process, as the case holds it.
@@ -467,15 +510,16 @@ type userPar11Rig struct {
 	phone    *userSdkPhone
 	record   *sidecar.SidecarRecord
 	link     userPar11Cut
-	privacy  *sidecartest.PrivacyCapture
+	// looks for texts of the run wherever a service could read them
+	checkPrivate func(t testing.TB, private []string)
 }
 
 // Takes both devices, admitted and holding the vault's key, and closes the
 // laptop's app for its process to open.
-func newUserPar11Rig(ctx context.Context, t testing.TB, world *World, laptop, phone *userSdkPhone, vaultId sidecar.Id, privacy *sidecartest.PrivacyCapture) *userPar11Rig {
+func newUserPar11Rig(ctx context.Context, t testing.TB, world *World, laptop, phone *userSdkPhone, vaultId sidecar.Id) *userPar11Rig {
 	t.Helper()
 	rig := &userPar11Rig{world: world, vaultId: vaultId, laptopId: laptop.app.Core().Identity().SidecarId, phone: phone,
-		record: userBot4Record(t, phone.app.Core()), privacy: privacy}
+		record: userBot4Record(t, phone.app.Core())}
 	if err := rig.record.PrepareDirectWrites(ctx); err != nil {
 		t.Fatal(err)
 	}
