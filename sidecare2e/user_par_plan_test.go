@@ -205,15 +205,26 @@ func parPlanCall(t testing.TB, id, goal string, steps []*parStep) *computetest.S
 	return parCall(t, id, sidecar.AgentToolWorkPlan, map[string]any{"goal": goal, "done": "Every step's work is in", "steps": listed})
 }
 
-// The release's program as Dana's phone lists it.
+// The release's program as Dana's phone lists it, once the laptop's signed record reached the phone.
 func (self *parStack) phoneProgram(ctx context.Context, t testing.TB, prompt string) string {
 	t.Helper()
-	programId := ""
+	programId, seen := "", ""
+	defer func() {
+		if programId == "" {
+			t.Logf("the phone last listed: %.1500s", seen)
+		}
+	}()
+	userBot4Flush(ctx, t, self.laptopRecord)
 	awaitPassiveVaultT3(t, ctx, "the release's program on Dana's phone", func(ctx context.Context) (bool, error) {
+		if err := self.phoneRecord.Reader().Sync(ctx, self.vaultId); err != nil {
+			return false, err
+		}
 		listed, err := self.phone.app.Programs().List(`{}`)
 		if err != nil {
+			seen = err.Error()
 			return false, nil
 		}
+		seen = listed
 		list := &sidecar.ProgramListView{}
 		if err := json.Unmarshal([]byte(listed), list); err != nil {
 			return false, err

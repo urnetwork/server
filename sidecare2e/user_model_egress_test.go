@@ -28,16 +28,24 @@ type userModel9Route struct {
 	exits  func(device *userPlanDevice) []*userPlanExit
 }
 
-// Dana's calls leave by each choice she makes, for every model and then for one provider, whichever device makes them.
-// Her server goes off in the middle of an answer and nothing leaves another way; then Ana lets only the team's own
-// exits be used.
-func TestE2eUserModel9(t *testing.T) {
-	requireUserSdkFixture(t)
-	qualification := readUserPlanQualification(t, "MODEL-9", 3, "hosted", "store")
-	if qualification != nil && qualification.variant == "store" {
-		t.Skip("the store variant needs a Community team whose devices share a store indexer, which sidecare2e has no world for")
-	}
-	executable := buildUserGatewayUr(t)
+// Where MODEL-9 runs: Dana's three devices, and what differs between a team on the hosted store and Dana alone on
+// Community, whose store is her own.
+type userModel9Place struct {
+	plans     *userPlanWorld
+	networkId sidecar.Id
+	vault     sidecar.Id
+	laptop    *userPlanDevice
+	phone     *userPlanDevice
+	server    *userPlanDevice
+	// nil on Community, where this case enrolls no enclave
+	room *userPlanDevice
+	// Saves the network's policy: her calls may leave through her server, and egress is what model calls may take.
+	limit func(egress sidecar.AclComputeModelEgress)
+}
+
+// The local model both of Dana's laptops of this case run.
+func newUserModel9Local(t *testing.T) *computetest.ScriptedModel {
+	t.Helper()
 	local, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Turns: []*computetest.ScriptedTurn{{
 		Match: &computetest.ScriptedMatch{Model: userPolicyLocal}, Text: []string{userModel9Local},
 	}}})
@@ -45,7 +53,21 @@ func TestE2eUserModel9(t *testing.T) {
 		t.Fatal(err)
 	}
 	sidecar.UseInferReleaseManifestForTest(t, local.Manifest())
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	return local
+}
+
+// Dana's calls leave by each choice she makes, for every model and then for one provider, whichever device makes them.
+// Her server goes off in the middle of an answer and nothing leaves another way; then the network lets only its own
+// exits be used.
+func TestE2eUserModel9(t *testing.T) {
+	requireUserSdkFixture(t)
+	qualification := readUserPlanQualification(t, "MODEL-9", 3, "hosted", "store")
+	executable, local := buildUserGatewayUr(t), newUserModel9Local(t)
+	if qualification != nil && qualification.variant == "store" {
+		runUserModel9Store(t, executable, local, qualification)
+		return
+	}
+	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		plans := newUserPlanWorld(t, ctx, world)
 		team := plans.newTeam(t, ctx, "exit-team")
@@ -53,155 +75,169 @@ func TestE2eUserModel9(t *testing.T) {
 		laptop, phone, server := dana.devices[0], dana.devices[1], dana.devices[2]
 		ana := team.Owner.Devices()[0]
 		plans.nameDevices(t, ctx, team, ana, map[string]*userPlanDevice{"dana-laptop": laptop, "dana-phone": phone, userModel9Home: server})
-		room := plans.addEnclave(t, ctx, team, dana, userModel9Room)
-		limit := func(egress sidecar.AclComputeModelEgress) {
-			t.Helper()
-			plans.saveExitPolicy(t, ctx, team, ana, egress, server, laptop, phone)
-		}
-		limit(sidecar.AclComputeModelEgressAny)
-		world.paidLot(ctx, sidecar.Id(team.NetworkId), directFixtureFunding)
-		terminal, app := laptop.terminal(t, ctx, executable), phone.app(t, ctx)
-		connectUserPlanChatGpt(t, ctx, plans, terminal, plans.companies.name, "connect")
-		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, laptop, phone, server)
-		acknowledgeUserModel9(t, ctx, terminal)
-		chat := &userModel9Calls{plans: plans, terminal: terminal, laptop: laptop, phone: phone, app: app, recorded: map[string]int{},
-			plan: newUserPlanChat(t, ctx, app, phone, "phone-plan-chat", userPlanChatGptModel)}
-
-		only := func(exits ...*userPlanExit) func(*userPlanDevice) []*userPlanExit {
-			return func(*userPlanDevice) []*userPlanExit { return exits }
-		}
-		device := userModel9Route{choice: sidecar.ModelEgressDevice, exits: func(device *userPlanDevice) []*userPlanExit { return []*userPlanExit{device.leaf.device} }}
-		auto := userModel9Route{choice: sidecar.ModelEgressAuto, exits: only(plans.providers...)}
-		country := userModel9Route{choice: "auto:ca", exits: only(plans.providersIn("ca")...)}
-		home := userModel9Route{choice: "exit:" + userModel9Home, exits: only(server.leaf.device)}
-		enclave := userModel9Route{choice: "enclave:" + userModel9Room, exits: only(room.leaf.device)}
-		routes := []userModel9Route{home, auto, country, enclave, device}
-
-		// With nothing chosen a plan leaves by this device and a paid call by URnetwork's.
-		chat.ask(t, ctx, "with nothing chosen", device, auto)
-		// Each choice for every model, on the phone.
-		for _, route := range routes {
-			setUserModel9OnPhone(t, app, userModel9Default, route.choice)
-			awaitUserModel9(t, ctx, map[string]sidecar.ModelEgress{userModel9Default: route.choice}, laptop, phone)
-			chat.ask(t, ctx, "with every model by "+string(route.choice), route, route)
-		}
-		qualification.at(t, ctx, plans, 0, laptop)
-		// Each choice for the one plan, at the laptop's terminal, while the rest stay on this device.
-		from := "unset"
-		for _, route := range routes {
-			setUserModel9AtTerminal(t, ctx, terminal, sidecar.PlanIdChatGpt, from, route.choice)
-			from = string(route.choice)
-			awaitUserModel9(t, ctx, map[string]sidecar.ModelEgress{userModel9Default: device.choice, sidecar.PlanIdChatGpt: route.choice}, laptop, phone)
-			chat.ask(t, ctx, "with the plan alone by "+string(route.choice), route, device)
-		}
-		qualification.at(t, ctx, plans, 1, phone)
-
-		// Everything leaves by Dana's server, which goes off in the middle of an answer.
-		setUserModel9AtTerminal(t, ctx, terminal, sidecar.PlanIdChatGpt, from, home.choice)
-		setUserModel9OnPhone(t, app, userModel9Default, home.choice)
-		chosen := map[string]sidecar.ModelEgress{userModel9Default: home.choice, sidecar.PlanIdChatGpt: home.choice}
-		awaitUserModel9(t, ctx, chosen, laptop, phone)
-		stall := computetest.NewScriptedStall(1)
-		defer stall.Release()
-		cut := directFixtureTurn()
-		cut.Deltas, cut.Stall = []string{"Half an ", "answer."}, stall
-		world.provider.Script(cut)
-		type ended struct {
-			output string
-			err    error
-		}
-		infer := func(model string) <-chan ended {
-			done := make(chan ended, 1)
-			go func() {
-				output, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, "infer", "--model="+model, "Is the way out still there?"))
-				done <- ended{output: string(output), err: err}
-			}()
-			return done
-		}
-		failed := func(when string, done <-chan ended) {
-			t.Helper()
-			select {
-			case one := <-done:
-				if one.err == nil || !strings.Contains(one.output, string(home.choice)) {
-					t.Fatalf("%s: %v\n%s", when, one.err, one.output)
+		runUserModel9(t, ctx, executable, qualification, &userModel9Place{
+			plans: plans, networkId: sidecar.Id(team.NetworkId), vault: dana.vault, laptop: laptop, phone: phone, server: server,
+			room: plans.addEnclave(t, ctx, team, dana, userModel9Room),
+			limit: func(egress sidecar.AclComputeModelEgress) {
+				t.Helper()
+				if _, err := team.SaveAclPolicy(ctx, ana, plans.exitPolicy(t, egress, server, laptop, phone)); err != nil {
+					t.Fatalf("Ana's saved policy: %v", err)
 				}
-			case <-ctx.Done():
-				t.Fatalf("%s: %v", when, ctx.Err())
-			}
-		}
-		interrupted := infer(directFixtureModel)
-		select {
-		case <-stall.Reached():
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		}
-		server.leaf.device.setAway(true)
-		failed("the answer the server left in", interrupted)
-		sent := chat.sent(t)
-		onLaptop, paid := infer(userPlanChatGptModel), infer(directFixtureModel)
-		if reason := chat.plan.failed(t, ctx, "And from the phone?"); !strings.Contains(reason, string(home.choice)) {
-			t.Fatalf("the phone's agent with the server off: %s", reason)
-		}
-		failed("the plan with the server off", onLaptop)
-		failed("a paid call with the server off", paid)
-		if now := chat.sent(t); now != sent {
-			t.Fatalf("%d requests left another way while the server was off", now-sent)
-		}
-		requireUserModel9(t, ctx, chosen, laptop, phone)
-
-		// It comes back, and the same choice works again.
-		server.leaf.device.setAway(false)
-		chat.ask(t, ctx, "with the server back", home, home)
-		qualification.at(t, ctx, plans, 2, laptop)
-
-		// A local model needs no way out.
-		sent = chat.sent(t)
-		if output := terminal.planRun(t, ctx, "infer", "--model="+userPolicyLocal, "Stay here."); strings.TrimSpace(output) != userModel9Local {
-			t.Fatalf("the local model: %s", output)
-		}
-		if now := chat.sent(t); now != sent {
-			t.Fatalf("the local model sent %d requests", now-sent)
-		}
-
-		// Ana limits the team to its own exits. Dana's server still serves, and her other choices are refused by name.
-		limit(sidecar.AclComputeModelEgressExits)
-		chat.ask(t, ctx, "with the team held to its exits", home, home)
-		offered := struct {
-			Choices []sidecar.ModelEgressChoice `json:"choices"`
-		}{}
-		if err := json.Unmarshal([]byte(app.ModelEgresses()), &offered); err != nil || len(offered.Choices) == 0 {
-			t.Fatalf("the phone's choices: %v, %s", err, app.ModelEgresses())
-		}
-		for _, choice := range offered.Choices {
-			if choice.RefusedBy != sidecar.ModelEgressRefusedPolicy {
-				t.Fatalf("the phone offers %+v past the team's limit", choice)
-			}
-		}
-		setUserModel9OnPhone(t, app, userModel9Default, device.choice)
-		awaitUserModel9(t, ctx, map[string]sidecar.ModelEgress{userModel9Default: device.choice, sidecar.PlanIdChatGpt: home.choice}, laptop, phone)
-		sent = chat.sent(t)
-		if output, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, "infer", "--model="+directFixtureModel, "By this laptop?")); err == nil ||
-			!strings.Contains(string(output), "does not allow the selected exit") {
-			t.Fatalf("a choice the team does not allow: %v\n%s", err, output)
-		}
-		if now := chat.sent(t); now != sent {
-			t.Fatalf("%d requests left by a way the team does not allow", now-sent)
-		}
-		limit(sidecar.AclComputeModelEgressAny)
-		chat.ask(t, ctx, "once the team's limit is gone", home, device)
-
-		chat.requireRecorded(t, ctx, dana.vault)
-		plans.checkUnnamed(t)
-		plans.checkTokens(t, map[string][]byte{"Dana's record": userPlanRecord(t, ctx, laptop, dana.vault)})
-		qualification.complete()
+			},
+		})
 	})
+}
+
+// The whole of MODEL-9 on one store.
+func runUserModel9(t testing.TB, ctx context.Context, executable string, qualification *userPlanQualification, place *userModel9Place) {
+	t.Helper()
+	plans, laptop, phone, server, limit := place.plans, place.laptop, place.phone, place.server, place.limit
+	limit(sidecar.AclComputeModelEgressAny)
+	plans.paidLot(ctx, place.networkId, directFixtureFunding)
+	terminal, app := laptop.terminal(t, ctx, executable), phone.app(t, ctx)
+	connectUserPlanChatGpt(t, ctx, plans, terminal, plans.companies.name, "connect")
+	awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, laptop, phone, server)
+	acknowledgeUserModel9(t, ctx, terminal)
+	chat := &userModel9Calls{plans: plans, terminal: terminal, laptop: laptop, phone: phone, app: app, recorded: map[string]int{},
+		plan: newUserPlanChat(t, ctx, app, phone, "phone-plan-chat", userPlanChatGptModel)}
+
+	only := func(exits ...*userPlanExit) func(*userPlanDevice) []*userPlanExit {
+		return func(*userPlanDevice) []*userPlanExit { return exits }
+	}
+	device := userModel9Route{choice: sidecar.ModelEgressDevice, exits: func(device *userPlanDevice) []*userPlanExit { return []*userPlanExit{device.leaf.device} }}
+	auto := userModel9Route{choice: sidecar.ModelEgressAuto, exits: only(plans.providers...)}
+	country := userModel9Route{choice: "auto:ca", exits: only(plans.providersIn("ca")...)}
+	home := userModel9Route{choice: "exit:" + userModel9Home, exits: only(server.leaf.device)}
+	routes := []userModel9Route{home, auto, country}
+	if place.room != nil {
+		routes = append(routes, userModel9Route{choice: "enclave:" + userModel9Room, exits: only(place.room.leaf.device)})
+	}
+	routes = append(routes, device)
+
+	// With nothing chosen a plan leaves by this device and a paid call by URnetwork's.
+	chat.ask(t, ctx, "with nothing chosen", device, auto)
+	// Each choice for every model, on the phone.
+	for _, route := range routes {
+		setUserModel9OnPhone(t, app, userModel9Default, route.choice)
+		awaitUserModel9(t, ctx, map[string]sidecar.ModelEgress{userModel9Default: route.choice}, laptop, phone)
+		chat.ask(t, ctx, "with every model by "+string(route.choice), route, route)
+	}
+	qualification.at(t, ctx, plans, 0, laptop)
+	// Each choice for the one plan, at the laptop's terminal, while the rest stay on this device.
+	from := "unset"
+	for _, route := range routes {
+		setUserModel9AtTerminal(t, ctx, terminal, sidecar.PlanIdChatGpt, from, route.choice)
+		from = string(route.choice)
+		awaitUserModel9(t, ctx, map[string]sidecar.ModelEgress{userModel9Default: device.choice, sidecar.PlanIdChatGpt: route.choice}, laptop, phone)
+		chat.ask(t, ctx, "with the plan alone by "+string(route.choice), route, device)
+	}
+	qualification.at(t, ctx, plans, 1, phone)
+
+	// Everything leaves by Dana's server, which goes off in the middle of an answer.
+	setUserModel9AtTerminal(t, ctx, terminal, sidecar.PlanIdChatGpt, from, home.choice)
+	setUserModel9OnPhone(t, app, userModel9Default, home.choice)
+	chosen := map[string]sidecar.ModelEgress{userModel9Default: home.choice, sidecar.PlanIdChatGpt: home.choice}
+	awaitUserModel9(t, ctx, chosen, laptop, phone)
+	stall := computetest.NewScriptedStall(1)
+	defer stall.Release()
+	cut := directFixtureTurn()
+	cut.Deltas, cut.Stall = []string{"Half an ", "answer."}, stall
+	plans.provider.Script(cut)
+	type ended struct {
+		output string
+		err    error
+	}
+	infer := func(model string) <-chan ended {
+		done := make(chan ended, 1)
+		go func() {
+			output, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, "infer", "--model="+model, "Is the way out still there?"))
+			done <- ended{output: string(output), err: err}
+		}()
+		return done
+	}
+	failed := func(when string, done <-chan ended) {
+		t.Helper()
+		select {
+		case one := <-done:
+			if one.err == nil || !strings.Contains(one.output, string(home.choice)) {
+				t.Fatalf("%s: %v\n%s", when, one.err, one.output)
+			}
+		case <-ctx.Done():
+			t.Fatalf("%s: %v", when, ctx.Err())
+		}
+	}
+	interrupted := infer(directFixtureModel)
+	select {
+	case <-stall.Reached():
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	server.leaf.device.setAway(true)
+	failed("the answer the server left in", interrupted)
+	sent := chat.sent(t)
+	onLaptop, paid := infer(userPlanChatGptModel), infer(directFixtureModel)
+	if reason := chat.plan.failed(t, ctx, "And from the phone?"); !strings.Contains(reason, string(home.choice)) {
+		t.Fatalf("the phone's agent with the server off: %s", reason)
+	}
+	failed("the plan with the server off", onLaptop)
+	failed("a paid call with the server off", paid)
+	if now := chat.sent(t); now != sent {
+		t.Fatalf("%d requests left another way while the server was off", now-sent)
+	}
+	requireUserModel9(t, ctx, chosen, laptop, phone)
+
+	// It comes back, and the same choice works again.
+	server.leaf.device.setAway(false)
+	chat.ask(t, ctx, "with the server back", home, home)
+	qualification.at(t, ctx, plans, 2, laptop)
+
+	// A local model needs no way out.
+	sent = chat.sent(t)
+	if output := terminal.planRun(t, ctx, "infer", "--model="+userPolicyLocal, "Stay here."); strings.TrimSpace(output) != userModel9Local {
+		t.Fatalf("the local model: %s", output)
+	}
+	if now := chat.sent(t); now != sent {
+		t.Fatalf("the local model sent %d requests", now-sent)
+	}
+
+	// The network is held to its own exits. Dana's server still serves, and her other choices are refused by name.
+	limit(sidecar.AclComputeModelEgressExits)
+	chat.ask(t, ctx, "with the team held to its exits", home, home)
+	offered := struct {
+		Choices []sidecar.ModelEgressChoice `json:"choices"`
+	}{}
+	if err := json.Unmarshal([]byte(app.ModelEgresses()), &offered); err != nil || len(offered.Choices) == 0 {
+		t.Fatalf("the phone's choices: %v, %s", err, app.ModelEgresses())
+	}
+	for _, choice := range offered.Choices {
+		if choice.RefusedBy != sidecar.ModelEgressRefusedPolicy {
+			t.Fatalf("the phone offers %+v past the team's limit", choice)
+		}
+	}
+	setUserModel9OnPhone(t, app, userModel9Default, device.choice)
+	awaitUserModel9(t, ctx, map[string]sidecar.ModelEgress{userModel9Default: device.choice, sidecar.PlanIdChatGpt: home.choice}, laptop, phone)
+	sent = chat.sent(t)
+	if output, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, "infer", "--model="+directFixtureModel, "By this laptop?")); err == nil ||
+		!strings.Contains(string(output), "does not allow the selected exit") {
+		t.Fatalf("a choice the team does not allow: %v\n%s", err, output)
+	}
+	if now := chat.sent(t); now != sent {
+		t.Fatalf("%d requests left by a way the team does not allow", now-sent)
+	}
+	limit(sidecar.AclComputeModelEgressAny)
+	chat.ask(t, ctx, "once the team's limit is gone", home, device)
+
+	chat.requireRecorded(t, ctx, place.vault)
+	plans.checkUnnamed(t)
+	plans.checkTokens(t, map[string][]byte{"Dana's record": userPlanRecord(t, ctx, laptop, place.vault)})
+	qualification.complete()
 }
 
 // One laptop holds two of Dana's networks. Each keeps its own choice.
 func TestE2eUserModel9TwoNetworks(t *testing.T) {
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		plans := newUserPlanWorld(t, ctx, world)
 		devices := []*userPlanDevice{}
