@@ -129,6 +129,19 @@ func (self *userTeeRelay) dial(_ context.Context, _ sidecar.Id, deviceId sidecar
 	return flow, nil
 }
 
+// What each flow carried, for a failure.
+func (self *userTeeRelay) told() string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	flows := []string{}
+	for index, flow := range self.flows {
+		flow.stateLock.Lock()
+		flows = append(flows, fmt.Sprintf("flow %d: %d writes, %d bytes", index, len(flow.seen), flow.raw.Len()))
+		flow.stateLock.Unlock()
+	}
+	return fmt.Sprintf("%d flows %v", len(flows), flows)
+}
+
 // See net.Conn: the enclave's end is a pipe, which gives each of its writes as one read.
 func (self *userTeeRelayFlow) Read(buffer []byte) (int, error) {
 	count, err := self.Conn.Read(buffer)
@@ -350,13 +363,13 @@ func TestE2eUserTee13(t *testing.T) {
 			t.Fatalf("her phone lists %s, %v", listed, err)
 		}
 		if err := phone.view.Manage(phone.harness); err != nil {
-			t.Fatalf("manage %s from her phone: %v, link states %v", phone.harness, err, phone.shown())
+			t.Fatalf("manage %s from her phone: %v, link states %v, relayed %s", phone.harness, err, phone.shown(), relay.told())
 		}
 		agentId, err := phone.view.Launch(phone.harness, userBot4Json(t, map[string]any{
 			"name": "teller", "model": userImportRoomModelName, "instructions": "Tell what you are asked for.",
 		}))
 		if err != nil {
-			t.Fatalf("start an agent in %s from her phone: %v", phone.harness, err)
+			t.Fatalf("start an agent in %s from her phone: %v, relayed %s", phone.harness, err, relay.told())
 		}
 		phone.watch(ctx, t, agentId)
 		relay.stateLock.Lock()
