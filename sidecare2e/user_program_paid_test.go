@@ -66,7 +66,7 @@ func withProg2Paid(t *testing.T, run func(testing.TB, context.Context, *prog2Pai
 		}
 		sam := &prog2Paid{par15Laptop: newPar15Laptop(t, ctx, world, outside, executable, &parTeeModels{clock: world.clock, model: model}),
 			world: world, outside: outside, clock: clock, home: home, evening: evening, stops: make(chan string, 16)}
-		for _, method := range sidecar.ProgramScheduleDaemonMethods(sam.daemon) {
+		for _, method := range slices.Concat(sidecar.ProgramDaemonMethods(sam.daemon), sidecar.ProgramScheduleDaemonMethods(sam.daemon)) {
 			if err := sam.daemon.RegisterMethod(method); err != nil {
 				t.Fatal(err)
 			}

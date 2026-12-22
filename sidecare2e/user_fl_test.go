@@ -93,6 +93,9 @@ func TestE2eUserFl1(t *testing.T) {
 			if row.Disabled != "" {
 				t.Fatalf("the picker lists %q, which the phone refuses: %s", row.Name, row.Disabled)
 			}
+			if !row.Local && (row.Worker == nil || row.Worker.Label == "" || row.Worker.Label == sidecar.ComputeLabelNone) {
+				t.Fatalf("TEE only left %q in the picker, which runs in no TEE: %+v", row.Name, row.Worker)
+			}
 			if row.Local {
 				localId = row.Id
 			}
@@ -573,7 +576,7 @@ func runUserFl4(t testing.TB, ctx context.Context, executable string, qualificat
 	if reply := gateway.prompt(t, "Where is the rehearsal?"); reply.Answer != userFlTeeAnswer {
 		t.Fatalf("the gateway session's model answered %q", reply.Answer)
 	}
-	document.check(t, gateway)
+	document.check(t, ctx, gateway)
 	if text := message.text(t, gateway); text != content.mail {
 		t.Fatalf("the gateway session read another message: %q", text)
 	}
@@ -606,7 +609,7 @@ func runUserFl4(t testing.TB, ctx context.Context, executable string, qualificat
 
 	// Also: TEE only off gives the first session the tools at its next call.
 	laptop.cli.setModels(t, ctx, "--tee-only=off")
-	document.check(t, own)
+	document.check(t, ctx, own)
 	if text := message.text(t, own); text != content.mail {
 		t.Fatalf("the own-plan session read another message: %q", text)
 	}
@@ -620,6 +623,11 @@ func runUserFl4(t testing.TB, ctx context.Context, executable string, qualificat
 	own.show(t, place.closing, content.file, content.mail)
 	gateway.show(t, place.closing, content.file, content.mail)
 	place.closing.finish(ctx, t)
+	if !document.indexed {
+		qualification.lacks("step 3's search and TEE only off's, on a store a device holds. Such a store has no signed index until its host's " +
+			"SidecarStorageSettings.Format2 is on, which ur daemon offers no way to turn on, and without that index's proof (QD-2160) the check " +
+			"for credentials refuses a hit whenever its random document key reads as one. Every other step held")
+	}
 	qualification.complete()
 }
 

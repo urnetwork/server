@@ -25,8 +25,9 @@ import (
 const (
 	// past what one push seals inline, so each file has a segment of its own in the store and in the phone's cache
 	userHome5FileByteCount = 384 * 1024
-	// what the cap leaves above the store's size when Sam sets it: less than one file, so one more fills it
-	userHome5RoomByteCount = 128 * 1024
+	// what the cap leaves above the store's size when Sam sets it: one photo fits, and the next, which passes the cap as
+	// it uploads, is refused and leaves the store full
+	userHome5RoomByteCount = userHome5FileByteCount * 3 / 2
 	// past the minute between a full holder's figures and the dial after it
 	userHome5FullLimit = 100 * time.Second
 	// past the 30 seconds between a device's dials of a holder that was away, and the dial after them
@@ -92,22 +93,28 @@ func newUserHome5Journey(world *userVariantWorld, run *userVariantRun, closing *
 // The phone's storage as its app shows it now.
 func (self *userHome5Journey) status(ctx context.Context, t testing.TB) *sdk.SidecarStorageStatus {
 	t.Helper()
+	return userHome5Status(ctx, t, self.world.Phone.app)
+}
+
+// The storage status one of the apps shows.
+func userHome5Status(ctx context.Context, t testing.TB, app *sdk.Sidecar) *sdk.SidecarStorageStatus {
+	t.Helper()
 	type answer struct {
 		status *sdk.SidecarStorageStatus
 		err    error
 	}
 	answers := make(chan answer, 1)
-	self.world.Phone.app.Storage().Status(userHome5StatusCallback(func(status *sdk.SidecarStorageStatus, err error) {
+	app.Storage().Status(userHome5StatusCallback(func(status *sdk.SidecarStorageStatus, err error) {
 		answers <- answer{status: status, err: err}
 	}))
 	select {
 	case got := <-answers:
 		if got.err != nil || got.status == nil {
-			t.Fatalf("the phone's storage: %v", got.err)
+			t.Fatalf("the app's storage: %v", got.err)
 		}
 		return got.status
 	case <-ctx.Done():
-		t.Fatalf("the phone's storage: %v", ctx.Err())
+		t.Fatalf("the app's storage: %v", ctx.Err())
 		return nil
 	}
 }
@@ -344,7 +351,7 @@ func runUserHome5Store(t *testing.T, run *userVariantRun) {
 			journey.saved(ctx, t, photos, name)
 		}
 
-		// a cap one more file reaches; the laptop has none of its own to set, since the store is the NAS's
+		// a cap with room for one more photo; the laptop has none of its own to set, since the store is the NAS's
 		before, _ := userHome5NasStatus(ctx, t, nas)
 		awaitPassiveVaultWithinT3(t, ctx, userHome5FullLimit, "the laptop to say its store is on the NAS", func(ctx context.Context) (bool, error) {
 			words, err := laptop.run(ctx, "storage", "status")

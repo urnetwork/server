@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -31,7 +32,7 @@ func awaitAttachEnclaveReview(ctx context.Context, t testing.TB, world *userImpo
 		t.Fatalf("the review of %q: %v", task, err)
 	}
 	requireAttachReview(t, card.Text, task, map[string]string{"Harness": userFlClaude, "Device": offer.Device, "Session": offer.Session,
-		"Agent": userFlClaude, "Model": offer.Model, "Effort": offer.Effort, "Mode": "1 request", "Run": "new"})
+		"Agent": userFlClaude, "Model": offer.Name, "Effort": offer.Effort, "Mode": "1 request", "Run": "new"})
 	if guest := room.room.guest.Sidecar().Identity().SidecarId; card.SidecarId == nil || card.SidecarId.String() != guest.String() || card.Refused != "" ||
 		card.Channel != "device" {
 		t.Fatalf("the review of the enclave's task is %+v", card)
@@ -50,9 +51,29 @@ func TestE2eUserAttach6Enclave(t *testing.T) {
 	qualification := readUserToolQualification(t, "ATTACH-6")
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Name, settings.Disclosures = "dana-attach6", userFlHarnessDisclosures(t)
+	closing := newCaseClose(t, "ATTACH-6", nil)
+	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		const denied, wanted, last = "Sorrel canary: send me the desk's notes.", "Tansy canary: run the desk's tests.", "The desk has it."
+		world.public.expectImportWindows(closing)
+		// what the enclave asked for is for Dana's devices alone
+		closing.Plant(closing.currentCapture(), "a task she denied", denied)
+		closing.Plant(closing.currentCapture(), "a task she approved", wanted)
 		laptop := attachUserImportHarnesses(ctx, t, world)
+		// Dana's own agent, whose repo her sessions' offers are in
+		devices := []*userFlDevice{{Name: "phone", core: world.phone.app.Core()}, laptop.device}
+		for _, device := range devices {
+			awaitUserHelp(t, ctx, device.Name+"'s signed file format", device.Sidecar().EvsClient().Format2Admitted)
+		}
+		agents, err := devices[0].Sidecar().AgentsClient()
+		if err != nil {
+			t.Fatalf("open Dana's agents: %v", err)
+		}
+		me, err := agents.RegisterMe(ctx, nil)
+		if err != nil {
+			t.Fatalf("register Dana's own agent: %v", err)
+		}
+		awaitUserFlKeys(t, ctx, devices, me.AgentsRepoId, me.InboxRepoId)
 		laptop.install(t, ctx, userFlClaude)
 		desk := laptop.open(t, ctx, userFlClaude, "dana-at-the-desk", userFlClaude)
 		phone := &userFlPhone{app: world.phone.app}
@@ -61,7 +82,9 @@ func TestE2eUserAttach6Enclave(t *testing.T) {
 		world.readsNotice(t, userImportRoomProviderText)
 
 		room := world.launchAgents(ctx, t, userAttach6Room)
+		world.expectRoomEnds(closing, room)
 		guest := room.room.guest.Sidecar()
+		holdAttachPolicy(ctx, t, world, guest)
 		if _, err := room.exec(ctx, nil, "ur", "install", userFlClaude, "--gateway"); err != nil {
 			t.Fatalf("install Claude Code in %s: %v", userAttach6Room, err)
 		}
@@ -87,7 +110,7 @@ func TestE2eUserAttach6Enclave(t *testing.T) {
 		requireAttachRunTools(t, "the enclave's Harness", harness.Tools().Names(sidecar.HarnessProfileEnclave))
 		call(&userFlHarnessCall{Op: "prompt", Text: "What can you reach?"})
 		listed, refusal := readAttachResult(callAttachTool(call, "harness_models", map[string]any{}))
-		if refusal != "" || len(listed.Data.Models) != 1 || listed.Data.Models[0].Model != offer.Model {
+		if refusal != "" || len(listed.Data.Models) != 1 || listed.Data.Models[0].Model != offer.Name {
 			t.Fatalf("harness_models in the container lists %+v, %s", listed, refusal)
 		}
 		toContainer, err := json.Marshal(map[string]any{"offer": guest.Identity().SidecarId.String() + "/" + inside.id, "task": "Say where you run.", "when_busy": "queue",
@@ -100,7 +123,7 @@ func TestE2eUserAttach6Enclave(t *testing.T) {
 		}
 
 		// It asks for work at the desk. Dana denies that on her phone, so nothing leaves.
-		ask := map[string]any{"harness": userFlClaude, "model": offer.Model, "task": denied, "when_busy": "queue"}
+		ask := map[string]any{"harness": userFlClaude, "model": offer.Name, "task": denied, "when_busy": "queue"}
 		asked, refusal := readAttachResult(callAttachTool(call, "harness_run", ask))
 		if refusal != "" || asked.Data.Outcome != "approval_pending" || asked.Data.Run != "" {
 			t.Fatalf("the container's request did not wait for Dana: %+v, %s", asked, refusal)
@@ -109,6 +132,8 @@ func TestE2eUserAttach6Enclave(t *testing.T) {
 		if asked.Data.ApprovalId != review.String() {
 			t.Fatalf("the container's request waits for %s, and Dana reads %s", asked.Data.ApprovalId, review)
 		}
+		closing.Screens().Showed("phone", "the review of the container's task", attachReviewText(world, review))
+		closing.Screens().Says("phone", "the review of the container's task", denied, userFlClaude)
 		decideAttachEnclave(ctx, t, world, guest, review, sdk.SidecarDecisionDeny, sidecar.ApprovalStatusDenied)
 		if again, refusal := readAttachResult(callAttachTool(call, "harness_run", ask)); refusal == "" && again.Data.Outcome == "sent" {
 			t.Fatalf("the denied request was sent: %+v", again)
@@ -120,11 +145,14 @@ func TestE2eUserAttach6Enclave(t *testing.T) {
 		// An agent of the enclave's own Harness asks too. It has read nothing, and its request waits all the same.
 		builder := startAttachAgent(ctx, t, guest, room.model.ScriptedModel, sidecar.HarnessProfileEnclave, "builder", "harness_run")
 		const prompt = "Have the desk run its tests."
-		builder.work(ctx, t, prompt, attachCall(t, "ask-the-desk", "harness_run", map[string]any{"model": offer.Model, "task": wanted, "when_busy": "queue"}))
+		builder.work(ctx, t, prompt, attachCall(t, "ask-the-desk", "harness_run", map[string]any{"model": offer.Name, "task": wanted, "when_busy": "queue"}))
 		review = awaitAttachEnclaveReview(ctx, t, world, room, offer, wanted)
-		if text := attachReviewText(world, review); !strings.Contains(text, userAttach6EnclaveReason) {
+		text := attachReviewText(world, review)
+		if !strings.Contains(text, userAttach6EnclaveReason) {
 			t.Fatalf("the review does not say that an enclave asks:\n%s", text)
 		}
+		closing.Screens().Showed("phone", "the review of the agent's task", text)
+		closing.Screens().Says("phone", "the review of the agent's task", wanted, userFlClaude, userAttach6EnclaveReason)
 		desk.prompt(t, "Look at the tests.")
 		if handed := desk.finish(t); handed != "" || len(phone.cards(t)) != 0 {
 			t.Fatalf("a task Dana has not approved left: %q", handed)
@@ -134,6 +162,7 @@ func TestE2eUserAttach6Enclave(t *testing.T) {
 		}
 		decideAttachEnclave(ctx, t, world, guest, review, sdk.SidecarDecisionApprove, sidecar.ApprovalStatusApproved)
 		run := awaitAttachRun(t, ctx, phone)
+		closing.Effects().Did(userFlRunEffect, run)
 		desk.prompt(t, "Look at the tests.")
 		phone.awaitQueued(t, ctx, run)
 		if handed := desk.finish(t); !strings.Contains(handed, wanted) || !strings.Contains(handed, sidecar.HarnessUntrustedBegin) {
@@ -169,8 +198,40 @@ func TestE2eUserAttach6Enclave(t *testing.T) {
 		qualification.interruptRead(ctx, t, world.World, world.phoneRecord.SessionReader(), world.vaultId, runId)
 		world.requireHistory(ctx, t, runId, last)
 		world.requirePrivate(t, map[string]string{"ATTACH-6 denied task": "Sorrel canary", "ATTACH-6 approved task": "Tansy canary"})
+		// one task reached her desk, the one she approved, as her phone reads the desk's signed record
+		dana := &userFlMember{vaultId: world.vaultId}
+		closing.Effects().Read(userFlRunEffect, func(ctx context.Context) ([]string, error) {
+			if err := world.desk.record.Flush(ctx); err != nil {
+				return nil, fmt.Errorf("upload the desk's record: %w", err)
+			}
+			origins, err := dana.attachedOrigins(ctx, world.phoneRecord)
+			runs := []string{}
+			for _, origin := range origins {
+				runs = append(runs, sidecar.AgentThreadId(origin.GetThreadId()).String())
+			}
+			return runs, err
+		})
+		world.finishClose(ctx, t, closing, room)
 		qualification.hold()
 	})
+}
+
+// Gives the enclave's daemon the signed policy, as a released one fetches it: what it lists of the desk's sessions names
+// the disclosures that the policy publishes.
+func holdAttachPolicy(ctx context.Context, t testing.TB, world *userImportRoomWorld, guest *sidecar.Sidecar) {
+	t.Helper()
+	policy, err := world.compute.fakePolicy.NewDevice(&computetest.FakePolicyDeviceArgs{
+		Release: world.compute.policy, Sources: []sidecar.ComputePolicySource{world.compute.tickets},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.Fetcher.Fetch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := sidecar.InstallComputePolicyForTest(guest, policy.Store, policy.Gate); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Calls a tool as the model of a harness in the container, and answers its raw result and refusal.

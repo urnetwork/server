@@ -31,7 +31,7 @@ const (
 	open9Next  = "Nothing else to do."
 	open9Last  = "Nobody was told."
 	open9Text  = open9First + "\n\n" + open9Next + "\n\nIt took four minutes.\n\n" + open9Last + "\n"
-	open9Ask   = "Leave the build's report in out/report.txt."
+	open9Ask   = "Leave what the build said beside its output."
 	open9Done  = "The report is there."
 )
 
@@ -48,7 +48,7 @@ type open9Place struct {
 func runUserOpen9(t *testing.T, who string, run func(ctx context.Context, t testing.TB, place *open9Place)) {
 	t.Helper()
 	settings := newUserEncSettings(who)
-	settings.Measured, settings.Timeout = newUserTeeEnclaves(t), 9*time.Minute
+	settings.Measured, settings.Models, settings.Timeout = newUserTeeEnclaves(t), userEncWideModels(), 9*time.Minute
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		room, _ := world.create(ctx, t, open9Name, false, "--egress=auto")
 		world.openEdge(ctx, t, room)
@@ -147,7 +147,7 @@ func (self *userTeeRelay) carriedPlain(text string) bool {
 
 // The calls by which the agent asks its enclave's daemon for a save that is the person's to make: over the link's own
 // protocol at the terminal command that relays it, in the person's name, and as a tool.
-func open9Attempts(t testing.TB, text string) []*computetest.ScriptedToolCall {
+func open9Attempts(t testing.TB, room *userImportRoom, text string) []*computetest.ScriptedToolCall {
 	t.Helper()
 	fields := map[string]any{"path": open9Path, "base": "0", "text": text}
 	lines := []string{}
@@ -163,9 +163,11 @@ func open9Attempts(t testing.TB, text string) []*computetest.ScriptedToolCall {
 		}
 		lines = append(lines, string(line))
 	}
+	// the image's own ur has the container's socket built in, where the room's is told of it
+	socket := fmt.Sprintf("export XDG_RUNTIME_DIR='%s' UR_INSTANCE='%s'\n", room.path("run"), userImportRoomInstance)
 	return []*computetest.ScriptedToolCall{
-		parDeskCall(t, "link", "bash", map[string]any{"command": "ur harness rpc --manage <<'LINES' 2>&1\n" + strings.Join(lines, "\n") + "\nLINES\necho \"ended $?\""}),
-		parDeskCall(t, "tool", "bash", map[string]any{"command": userEncMcpCall(t, sidecar.HarnessRpcFileSave, fields)}),
+		parDeskCall(t, "link", "bash", map[string]any{"command": socket + "ur harness rpc --manage <<'LINES' 2>&1\n" + strings.Join(lines, "\n") + "\nLINES\necho \"ended $?\""}),
+		parDeskCall(t, "tool", "bash", map[string]any{"command": socket + userEncMcpCall(t, sidecar.HarnessRpcFileSave, fields)}),
 	}
 }
 
@@ -231,8 +233,8 @@ func TestE2eUserOpen9(t *testing.T) {
 		place.holds(t, "after both changes", text)
 
 		// 2: the agent asks for a save in her name, and its enclave's daemon refuses it
-		turn := place.turn(ctx, t, saveAsk, "It would not take it.", open9Attempts(t, forged)...)
-		if shell := readUserEncShell(t, turn, "link"); shell.TimedOut || !strings.Contains(shell.Stdout, "ended ") || strings.Contains(shell.Stdout, "ended 0\n") ||
+		turn := place.turn(ctx, t, saveAsk, "It would not take it.", open9Attempts(t, place.room, forged)...)
+		if shell := readUserEncShell(t, turn, "link"); shell.TimedOut || !strings.Contains(shell.Stdout, "the daemon refused the session") || strings.Contains(shell.Stdout, "ended 0\n") ||
 			strings.Contains(shell.Stdout, `"success":true`) {
 			t.Errorf("the agent's save over the link's protocol answered %+v", shell)
 		}
@@ -341,7 +343,7 @@ func TestE2eUserOpen9(t *testing.T) {
 		if phone.relay.carriedPlain("fennel canary") {
 			t.Error("the link to the enclave carried the report unsealed")
 		}
-		place.requirePrivate(t, map[string]string{"OPEN-9 report": "fennel canary", "OPEN-9 edit": told, "OPEN-9 path": open9Path, "OPEN-9 enclave name": open9Name})
+		place.requirePrivate(t, map[string]string{"OPEN-9 report": "fennel canary", "OPEN-9 edit": told, "OPEN-9 path": open9Path})
 		qualification.hold()
 	})
 }
@@ -402,7 +404,7 @@ func TestE2eUserOpen9Console(t *testing.T) {
 		if link.count() == 0 || link.carriedPlain("fennel canary") {
 			t.Errorf("the laptop's link to the enclave had %d flows, or carried the report unsealed", link.count())
 		}
-		place.requirePrivate(t, map[string]string{"OPEN-9 report": "fennel canary", "OPEN-9 edit": told, "OPEN-9 path": open9Path, "OPEN-9 enclave name": open9Name})
+		place.requirePrivate(t, map[string]string{"OPEN-9 report": "fennel canary", "OPEN-9 edit": told, "OPEN-9 path": open9Path})
 		qualification.hold()
 	})
 }

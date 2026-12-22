@@ -85,7 +85,7 @@ func TestE2eUserNet3(t *testing.T) {
 	run := newUserVariantRun(t, "NET-3", userVariantHosted, userVariantStore)
 	closing := newCaseClose(t, "NET-3", nil)
 	settings := DefaultUserVariantSettings(run.Variant)
-	settings.Configure = append(settings.Configure, closing.join)
+	settings.Configure = append(settings.Configure, closing.join, allowUserNetSaves)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), caseBound("NET-3"))
@@ -101,7 +101,7 @@ func TestE2eUserNet3(t *testing.T) {
 		// With a network's first bridge each device's own listing says it stands before anybody asks for anything.
 		case3.openOnly(ctx, t, open)
 		for _, native := range []*userVariantNative{laptop, target} {
-			awaitUserNetListing(ctx, t, native, []string{"(enforcing_document)", "  block      100."})
+			awaitUserNetListing(ctx, t, native, []string{"(enforcing_doc)", "  block      100."})
 		}
 
 		// 1. Ben maps a port of his laptop to a program he runs, which the network's policy lets its people reach.
@@ -138,9 +138,9 @@ func TestE2eUserNet3(t *testing.T) {
 		case3.approver.approve(ctx, t, "phone", case3.phone.app, case3.card(database.Port(), local))
 		words := asking.Finish()
 		forward := readUserNetForward(t, words)
-		if forward.Target != target.Binding.SidecarId.String() || forward.Port != database.Port() || forward.Exposure != "LAN-exposed" ||
-			!strings.Contains(words, "warning: this forward serves every host that reaches the listener") ||
-			!strings.Contains(forward.Addresses, ":"+strconv.Itoa(local)) {
+		// her daemon listens on this host alone, which a forward that names no address keeps to
+		if forward.Target != target.Binding.SidecarId.String() || forward.Port != database.Port() || forward.Exposure != "loopback only" ||
+			strings.Contains(words, "warning: ") || forward.Addresses != loopback(local) {
 			t.Fatalf("the forward is not the one Ben read: %q", words)
 		}
 		if length := forward.Until.Sub(asked); length < 55*time.Minute || 65*time.Minute < length {
@@ -170,12 +170,13 @@ func TestE2eUserNet3(t *testing.T) {
 			t.Fatalf("a forward on a port in use: %v %q", err, taken)
 		}
 		pageLocal := userNetFreePort(t)
-		shown, err := laptop.run(ctx, "bridge", "forward", fmt.Sprintf("%s:%d:127.0.0.1:%d", target.Name, open, pageLocal))
+		shown, err := laptop.run(ctx, "bridge", "forward", fmt.Sprintf("%s:%d:0.0.0.0:%d", target.Name, open, pageLocal))
 		if err != nil {
 			t.Fatalf("reach the page Ben exposed: %v\n%s", err, laptop.recentLogs())
 		}
-		if standing := readUserNetForward(t, shown); standing.Exposure != "loopback only" || strings.Contains(shown, "approval pending") {
-			t.Fatalf("the exposed port asked for a yes, or left the laptop: %q", shown)
+		if standing := readUserNetForward(t, shown); standing.Exposure != "LAN-exposed" || strings.Contains(shown, "approval pending") ||
+			!strings.Contains(shown, "warning: this forward serves every host that reaches the listener") {
+			t.Fatalf("the exposed port asked for a yes, or is open to her LAN unsaid: %q", shown)
 		}
 		userNetReach(ctx, t, page, loopback(pageLocal), "hello", timeout).close()
 
@@ -337,37 +338,43 @@ func TestE2eUserNet2(t *testing.T) {
 	run := newUserVariantRun(t, "NET-2", userVariantHosted)
 	closing := newCaseClose(t, "NET-2", nil)
 	settings := DefaultUserVariantSettings(run.Variant)
-	settings.Configure = append(settings.Configure, closing.join)
+	settings.Configure = append(settings.Configure, closing.join, allowUserNetSaves)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), caseBound("NET-2"))
 		defer cancel()
 		acme := newUserNetTeam(ctx, t, world, closing, "acme")
+		// the offices' machines are the admin's, whose owner a machine's exposure asks (section 16.6)
 		ana := acme.owner(ctx, t, "ana")
-		sites := acme.join(ctx, t, "sites", bridge.MemberRole_MEMBER_ROLE_MEMBER)
 		cleo := acme.join(ctx, t, "cleo", bridge.MemberRole_MEMBER_ROLE_MEMBER)
-		office1, office2, home := sites.computer(ctx, t, "office1"), sites.computer(ctx, t, "office2"), cleo.computer(ctx, t, "home")
+		office1, office2, home := ana.computer(ctx, t, "office1"), ana.computer(ctx, t, "office2"), cleo.computer(ctx, t, "home")
 		acme.nameDevices(ctx, t, office1, office2, home)
-		const lan, wing = "192.168.50.0/24", "192.168.50.128/25"
+		const lan, wing, site = "192.168.50.0/24", "192.168.50.128/25", "--site=office"
 		acme.savePolicy(ctx, t, userNetPolicy(t, false,
 			[]string{`{ "src": ["autogroup:member"], "dst": ["autogroup:member"], "allow": ["dial"] }`},
 			`{ "src": ["autogroup:member"], "dst": ["ip:192.168.0.0/16"], "allow": ["route"], "approver": ["autogroup:admin"], "maxExpiry": "30d" }`,
 		), office1, office2, home)
 		for _, native := range []*userVariantNative{office1, office2, home} {
-			awaitUserNetListing(ctx, t, native, []string{"(enforcing_document)", "  block      100."})
+			awaitUserNetListing(ctx, t, native, []string{"(enforcing_doc)", "  block      100."})
 		}
 		route := func(prefix string, office *userVariantNative, state string) string {
 			owner := office.Binding.SidecarId.String()
 			return fmt.Sprintf("  %-10s %s by %s (%s), ", "route", prefix, owner, state)
 		}
 
-		// Also: a range that is no office's is refused with its reason, and asks nobody.
-		for _, refused := range []*struct{ prefix, reason string }{
-			{prefix: "0.0.0.0/0", reason: "0.0.0.0/0"}, {prefix: "10.0.0.0/8", reason: "10.0.0.0/8"},
+		// Also: a very large range is refused with its reason, and asks nobody. The whole internet is an exit, never a
+		// subnet beside others.
+		for _, refused := range []*struct {
+			ranges []string
+			reason string
+		}{
+			{ranges: []string{"0.0.0.0/1"}, reason: "0.0.0.0/1 is too wide for a subnet"},
+			{ranges: []string{lan, "128.0.0.0/2"}, reason: "128.0.0.0/2 is too wide for a subnet"},
+			{ranges: []string{lan, "0.0.0.0/0"}, reason: "0.0.0.0/0 is this host's exit, advertised alone"},
 		} {
-			words, err := office1.run(ctx, "bridge", "expose", refused.prefix)
+			words, err := office1.run(ctx, append([]string{"bridge", "expose"}, refused.ranges...)...)
 			if err == nil || strings.Contains(words, "approval pending") || !strings.Contains(words, refused.reason) {
-				t.Errorf("expose %s: %v %q, not a refusal that names it", refused.prefix, err, words)
+				t.Fatalf("expose %q: %v %q, not a refusal that says %q", refused.ranges, err, words, refused.reason)
 			}
 		}
 
@@ -377,9 +384,9 @@ func TestE2eUserNet2(t *testing.T) {
 		if run.Chaos {
 			fault = world.Ingress.AddFault(userVariantFault{Device: office1.Name, Method: "POST", Count: 1})
 		}
-		expose := func(office *userVariantNative, prefix string) string {
+		expose := func(office *userVariantNative, prefix string, options ...string) string {
 			t.Helper()
-			asking := office.Terminal(ctx, t, "bridge", "expose", prefix)
+			asking := office.Terminal(ctx, t, append([]string{"bridge", "expose", prefix}, options...)...)
 			awaitUserNetPending(t, asking)
 			if listing, err := userNetListing(ctx, home); err != nil || strings.Contains(listing, route(prefix, office, "active")) {
 				t.Fatalf("before Ana's yes Cleo's laptop lists %s's network: %v %q", office.Name, err, listing)
@@ -392,7 +399,7 @@ func TestE2eUserNet2(t *testing.T) {
 			}
 			return exposed[2]
 		}
-		first := expose(office1, lan)
+		first := expose(office1, lan, site)
 		if fault != nil {
 			acted := fault.Stop()
 			if acted == 0 {
@@ -406,8 +413,16 @@ func TestE2eUserNet2(t *testing.T) {
 		}
 		closing.Screens().Showed("home", "bridge", listing)
 
-		// 2. office2 serves the same network, and a wing of it that overlaps.
-		second := expose(office2, lan)
+		// 2. office2 serves the same network. Also: as another site it may not, which it is told before anybody is asked,
+		// while a wing of the network overlaps freely, the longer range winning.
+		awaitUserNetListing(ctx, t, office2, []string{route(lan, office1, "active") + first})
+		for _, other := range [][]string{{}, {"--site=annex"}} {
+			words, err := office2.run(ctx, append([]string{"bridge", "expose", lan}, other...)...)
+			if err == nil || strings.Contains(words, "approval pending") || !strings.Contains(words, "another host routes one of these ranges") {
+				t.Errorf("office2 exposes the office's network as %q: %v %q, not a refusal that says whose it is", other, err, words)
+			}
+		}
+		second := expose(office2, lan, site)
 		awaitUserNetListing(ctx, t, home, []string{route(lan, office1, "active") + first, route(lan, office2, "active") + second})
 		wingRule := expose(office2, wing)
 		awaitUserNetListing(ctx, t, home, []string{route(lan, office2, "active") + second, route(wing, office2, "active") + wingRule})
@@ -418,7 +433,7 @@ func TestE2eUserNet2(t *testing.T) {
 			t.Fatalf("withdraw office1: %v %q", err, withdrawn)
 		}
 		awaitUserNetListing(ctx, t, home, []string{route(lan, office2, "active") + second}, route(lan, office1, "active"))
-		third := expose(office1, lan)
+		third := expose(office1, lan, site)
 		if third == first {
 			t.Fatal("office1 came back under the rule it withdrew")
 		}
@@ -506,7 +521,7 @@ func TestE2eUserNet4(t *testing.T) {
 	run := newUserVariantRun(t, "NET-4", userVariantHosted)
 	closing := newCaseClose(t, "NET-4", nil)
 	settings := DefaultUserVariantSettings(run.Variant)
-	settings.Configure = append(settings.Configure, closing.join)
+	settings.Configure = append(settings.Configure, closing.join, allowUserNetSaves)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), caseBound("NET-4"))

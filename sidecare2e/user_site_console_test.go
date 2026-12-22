@@ -413,11 +413,24 @@ func signInSite5(ctx context.Context, t testing.TB, page *sitePage, person *site
 	page.Session = answer.ByJwt
 }
 
+// Waits until tab shows the number a person compares. The page has none until it read the network's log, and says so.
+func (self *sitePage) awaitNumber(ctx context.Context, t testing.TB, tab string) *sitePageAdmission {
+	t.Helper()
+	var last *sitePageReply
+	if err := self.await(ctx, func() bool {
+		last = self.Call(ctx, t, tab, "admissionStatus")
+		return last.Ok && last.Admission != nil && last.Admission.State == "waiting" && last.Admission.SafetyNumber != ""
+	}); err != nil {
+		t.Fatalf("%s shows no number to compare: %v %s\n%s", tab, err, last.raw, self.diagnosis())
+	}
+	return last.Admission
+}
+
 // The person admits the browser that shows in tab on a device of theirs, once both show one number. mode says whether it
 // becomes a full device or only reads.
 func approveSite5(ctx context.Context, t testing.TB, page *sitePage, tab string, device *sidecart3.T3Device, mode string) sidecar.Id {
 	t.Helper()
-	waiting := page.AwaitAdmission(ctx, t, tab, "waiting")
+	waiting := page.awaitNumber(ctx, t, tab)
 	target, err := sidecar.ParseId(waiting.SidecarId)
 	if err != nil {
 		t.Fatalf("the page names no device: %+v", waiting)
@@ -442,7 +455,7 @@ func approveSite5(ctx context.Context, t testing.TB, page *sitePage, tab string,
 // number alone.
 func (self *site5Team) approveOnPage(ctx context.Context, t testing.TB, console *sitePage, other *sitePage) sidecar.Id {
 	t.Helper()
-	waiting := other.AwaitAdmission(ctx, t, "team", "waiting")
+	waiting := other.awaitNumber(ctx, t, "team")
 	shown := struct {
 		BrowserAdmission struct {
 			SidecarId    string `json:"sidecar_id"`
@@ -555,7 +568,7 @@ func (self *site5Team) requireDirectory(ctx context.Context, t testing.TB, page 
 			} `json:"items"`
 		} `json:"directory"`
 	}{}
-	page.Do(ctx, t, "team", "directory_view", map[string]any{"kind": "repo"}, &view)
+	page.settled(ctx, t, "team", "directory_view", map[string]any{"kind": "repo"}).into(t, &view)
 	if view.Directory.DirectoryId != self.DirectoryId().String() {
 		t.Fatalf("the page reads another directory: %+v", view.Directory)
 	}
@@ -590,7 +603,7 @@ func (self *site5Team) requireDrops(ctx context.Context, t testing.TB, page *sit
 			} `json:"drops"`
 		} `json:"drop_states"`
 	}{}
-	page.Do(ctx, t, "team", "drop_states", map[string]any{"repo_id": self.repoId.String()}, &view)
+	page.settled(ctx, t, "team", "drop_states", map[string]any{"repo_id": self.repoId.String()}).into(t, &view)
 	drops := view.DropStates.Drops
 	if view.DropStates.RepoId != self.repoId.String() || len(drops) != 1 || drops[0].DropId != self.dropId.String() || drops[0].State != "pending" ||
 		drops[0].NotBeforeMillis <= time.Now().UnixMilli() || drops[0].DeviceCommand == "" ||
@@ -602,26 +615,30 @@ func (self *site5Team) requireDrops(ctx context.Context, t testing.TB, page *sit
 // The page opens the notes Cleo wrote, with her phone's signature.
 func (self *site5Team) requireNotes(ctx context.Context, t testing.TB, page *sitePage) {
 	t.Helper()
-	reply := self.readNotes(ctx, t, page)
 	view := struct {
 		File struct {
 			SignerSidecarId string `json:"signer_sidecar_id"`
 			ContentBase64   string `json:"content_base64"`
 		} `json:"file"`
 	}{}
-	if !reply.Ok {
-		t.Fatalf("the page did not open Cleo's notes: %s\n%s", reply.raw, page.diagnosis())
-	}
-	reply.into(t, &view)
+	page.settled(ctx, t, "team", "read_view", map[string]any{"repo_id": self.repoId.String(), "path": site5NotesPath}).into(t, &view)
 	if view.File.ContentBase64 != base64.StdEncoding.EncodeToString([]byte(self.notes)) ||
 		view.File.SignerSidecarId != self.cleo.phone.Sidecar().Identity().SidecarId.String() {
 		t.Errorf("the page shows Cleo's notes as %+v", view.File)
 	}
 }
 
-func (self *site5Team) readNotes(ctx context.Context, t testing.TB, page *sitePage) *sitePageReply {
+// An operation of the page whose answer a repo's key opens, which reaches a new browser soon after its admission.
+func (self *sitePage) settled(ctx context.Context, t testing.TB, tab string, operation string, fields map[string]any) *sitePageReply {
 	t.Helper()
-	return page.Request(ctx, t, "team", "read_view", map[string]any{"repo_id": self.repoId.String(), "path": site5NotesPath})
+	var last *sitePageReply
+	if err := self.await(ctx, func() bool {
+		last = self.Request(ctx, t, tab, operation, fields)
+		return last.Ok
+	}); err != nil {
+		t.Fatalf("%s on the page: %v %s\n%s", operation, err, last.raw, self.diagnosis())
+	}
+	return last
 }
 
 // Cleo's record in her own vault, shared with each of readers.

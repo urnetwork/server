@@ -32,7 +32,7 @@ func requireUserDocNamed(t testing.TB, on *userOffComputer, words string, line s
 // install.sh names the ur that hides its own, and hands over to ur setup; ur status, ur install, ur setup and ur
 // uninstall name ur doctor where something is wrong, and only there; and uninstall.sh never runs it.
 func TestE2eUserInst27(t *testing.T) {
-	runUserDoc(t, &userDocCase{Name: "INST-27", Host: 127, Variants: []string{"default"}, Act: func(ctx context.Context, t testing.TB, world *userOffWorld, privacy *userVariantPrivacy) {
+	runUserDoc(t, &userDocCase{Name: "INST-27", Host: 127, Variants: []string{"default"}, Act: func(ctx context.Context, t testing.TB, world *userDocWorld, privacy *userVariantPrivacy) {
 		// 1. install.sh where another ur comes first on PATH, on a clean computer, and as root.
 		on := world.LayOut(t, "laptop", computetest.FakeInstallByScript, nil, "claude", "codex")
 		vendor := on.Home() + "/bin/ur"
@@ -60,11 +60,13 @@ func TestE2eUserInst27(t *testing.T) {
 		if !strings.HasSuffix(screen, "\ninstall.sh: Next: ur setup\n"+userDocInstallDays) || strings.Contains(screen, "Your shell finds") || strings.Contains(screen, "ur doctor") {
 			t.Errorf("install.sh on a clean computer does not end with ur setup alone:\n%s", screen)
 		}
+		userDocShowed(clean, "install.sh", screen, "install.sh: Next: ur setup")
 		rooted := world.LayOut(t, "server", computetest.FakeInstallByScript, nil)
 		screen = rooted.At(ctx, t, 0, []string{"/bin/sh", "-c", strings.TrimSuffix(userDocInstall, "sh") + "sudo sh"})
 		if !strings.HasSuffix(screen, "\ninstall.sh: Next: run ur setup as yourself\n"+userDocInstallDays) || strings.Contains(screen, "Next: ur setup") {
 			t.Errorf("install.sh as root does not send the person to run ur setup as themselves:\n%s", screen)
 		}
+		userDocShowed(rooted, "install.sh", screen, "install.sh: Next: run ur setup as yourself")
 		if ran := rooted.UrRan(0); len(ran) != 0 {
 			t.Errorf("install.sh ran ur as root: %q", ran)
 		}

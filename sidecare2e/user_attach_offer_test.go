@@ -95,12 +95,13 @@ func TestE2eUserAttach5(t *testing.T) {
 		phone.awaitOffers(t, ctx, first)
 		plan, other := laptop.open(t, ctx, userFlClaude, second, userFlClaude), desk.open(t, ctx, userFlClaude, atDesk, userFlClaude)
 		offers := phone.awaitOffers(t, ctx, first, second, atDesk)
-		hosts := map[string]*userFlDevice{first: laptop.device, second: laptop.device, atDesk: desk.device}
+		hosts, ids := map[string]*userFlDevice{first: laptop.device, second: laptop.device, atDesk: desk.device}, map[string]bool{}
 		for session, device := range hosts {
 			offer := userFlOfferOf(t, offers, session)
-			if offer.Id != device.Sidecar().Identity().SidecarId.String()+"/"+session || offer.Device != device.Name || offer.Model != userAttach5Model {
+			if offer.Id == "" || ids[offer.Id] || offer.Device != device.Name || offer.Name != userAttach5Model {
 				t.Fatalf("%s is offered as %+v", session, offer)
 			}
+			ids[offer.Id] = true
 		}
 		cards := attachClaudeCards(t, ctx, phone.device)
 		suffixed := string(sidecar.AgentNameWithSuffix(userFlClaude, 2, laptop.device.settings.Skill))

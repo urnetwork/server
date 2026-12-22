@@ -128,6 +128,13 @@ func TestE2eUserFind3(t *testing.T) {
 	runUserFind3(t, newUserVariantRun(t, "FIND-3", "default"))
 }
 
+// Also in FIND-3: rg over a worktree cloned sparse, which has to search the paths the clone left unfetched and fetch the
+// candidates among them alone.
+func TestE2eUserFind3SparseWorktree(t *testing.T) {
+	t.Skip("ur rg over a workspace walks the files on disk alone: nothing in it reads a sparse clone's index for the paths " +
+		"not fetched, asks the ref's index about them or fetches a candidate (DESIGN-COMPUTE §32.4, Worktrees)")
+}
+
 // FIND-4: agents change files on Dana's laptop, and the next search on each of her devices shows every change and
 // nothing a change took away, on a hosted store and on her own NAS.
 func TestE2eUserFind4(t *testing.T) {
@@ -180,7 +187,8 @@ func (self *userFind1StockRun) report(t testing.TB) {
 // Exercises the vault without opening a view or asking the reader to sync.
 // The app's running Record component must hear the signed changes on its own.
 func TestE2eUserFind1PassiveVault(t *testing.T) {
-	requireUserFindHosted(t)
+	run := newUserVariantRun(t, "FIND-1", userVariantHosted)
+	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 		defer cancel()
@@ -215,10 +223,36 @@ func TestE2eUserFind1PassiveVault(t *testing.T) {
 			return writer.Format2Admitted(), nil
 		})
 		exerciseUserFindVault(ctx, t, world, network, phone, writer, privacy.CanaryText("passive vault note"), false)
+		loseUserFindEvs(t, world, run, func() {
+			hits := readUserFindResults(ctx, t, search, &sdk.SidecarSearchQuery{Text: "marshland", Remote: sdk.SidecarSearchRemoteOff})
+			if len(hits) != 1 || hits[0].Title != "Marshland at the inlet" {
+				t.Fatalf("with evs away the phone shows %d hits, wanted the note that was not erased", len(hits))
+			}
+		})
 		for _, finding := range privacy.Scan() {
 			t.Errorf("EVS exposed %s as %s in %s", finding.Needle, finding.Form, finding.Class)
 		}
+		run.Complete()
 	})
+}
+
+// With chaos, the hosted evs stops while check runs, and starts again.
+func loseUserFindEvs(t testing.TB, world *World, run *userVariantRun, check func()) {
+	t.Helper()
+	if !run.Chaos {
+		return
+	}
+	if err := world.Stop(WorldBlockEvs); err != nil {
+		t.Fatalf("stop evs: %v", err)
+	}
+	check()
+	if _, available := world.Block(WorldBlockEvs).Status(); available {
+		t.Fatal("evs did not stay stopped")
+	}
+	if err := world.Start(WorldBlockEvs); err != nil {
+		t.Fatalf("start evs again: %v", err)
+	}
+	run.AddFaults(1)
 }
 
 // The hosted fixture has no Community store indexer.

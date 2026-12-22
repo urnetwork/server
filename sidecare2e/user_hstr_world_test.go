@@ -37,6 +37,9 @@ const (
 	userHstrPlanWindow = 200 * 1024
 	userHstrJarsFile   = "jars.txt"
 	userHstrAnswer     = "There are three jars."
+	// how the call that grades an answer opens (31.11)
+	userHstrGrade        = "Grade the result."
+	userHstrPromptEffect = "a prompt a model took"
 )
 
 // The plan's name for a model at an effort, and the seller's.
@@ -53,6 +56,8 @@ type userHstrDana struct {
 	*userBot7Dana
 	// nil where the case signs her in to none
 	plans *userPlanWorld
+	// what she asked her agents, in her order
+	prompts []string
 }
 
 // What a case's world is made with.
@@ -96,6 +101,7 @@ func runUserHstr(t *testing.T, args *userHstrArgs, run func(ctx context.Context,
 	runUserBot7(t, bot, func(ctx context.Context, t testing.TB, dana *userBot7Dana) {
 		self := &userHstrDana{userBot7Dana: dana}
 		serveUserHarnessShow(t, self.desk.daemon, self.desk.core)
+		args.closing.Effects().Read(userHstrPromptEffect, func(context.Context) ([]string, error) { return self.prompted(t), nil })
 		if len(args.plan) != 0 {
 			self.joinPlan(ctx, t, args)
 		}
@@ -215,7 +221,21 @@ type userHstrRequest struct {
 	hasEffort bool
 	// the request's head and tools as the Harness holds them, for BOT-8's checks
 	head *sidecar.InferRequest
-	body string
+	// what the person's side said since the model last spoke or called a tool
+	opening string
+	body    string
+}
+
+// Takes one message after the head, by who sent it.
+func (self *userHstrRequest) say(role, text string) {
+	switch role {
+	case string(sidecar.InferRoleUser):
+		self.opening += text + "\n"
+	case string(sidecar.InferRoleSystem), "developer":
+	default:
+		// the model, its tool's result, or an item of a plan's request that names no one
+		self.opening = ""
+	}
 }
 
 // Reads a Responses request, whose head is a developer's message.
@@ -242,6 +262,16 @@ func readUserHstrPlanRequest(body []byte) (*userHstrRequest, error) {
 			return nil, fmt.Errorf("the request opens with %.200s: %v", sent.Input[0], err)
 		}
 		request.lead(first.Content)
+		for _, item := range sent.Input[1:] {
+			next := struct {
+				Role    string
+				Content json.RawMessage
+			}{}
+			if err := json.Unmarshal(item, &next); err != nil {
+				return nil, err
+			}
+			request.say(next.Role, string(next.Content))
+		}
 	}
 	for _, tool := range sent.Tools {
 		request.head.Tools = append(request.head.Tools, &sidecar.InferTool{Name: tool.Name, Schema: tool.Parameters})
@@ -278,6 +308,9 @@ func readUserHstrTeeRequest(body []byte) (*userHstrRequest, error) {
 			return nil, fmt.Errorf("the request opens with a %s message: %v", sent.Messages[0].Role, err)
 		}
 		request.lead(text)
+		for _, message := range sent.Messages[1:] {
+			request.say(message.Role, string(message.Content))
+		}
 	}
 	for _, tool := range sent.Tools {
 		request.head.Tools = append(request.head.Tools, &sidecar.InferTool{Name: tool.Function.Name, Schema: tool.Function.Parameters})
@@ -372,15 +405,46 @@ func (self *userHstrDana) sent(t testing.TB, run *userHstrRun) []*userHstrReques
 	case !strings.HasPrefix(run.model, "local-"):
 		return self.teeRequests(t)
 	}
+	return self.localRequests()
+}
+
+// Every request the laptop's own models took, oldest first.
+func (self *userHstrDana) localRequests() []*userHstrRequest {
 	requests := []*userHstrRequest{}
 	for _, call := range self.desk.model.Calls() {
-		texts := []string{}
+		request, texts := &userHstrRequest{head: call.Request}, []string{}
 		for _, message := range call.Request.Messages {
 			texts = append(texts, message.Text())
+			request.say(string(message.Role), message.Text())
 		}
-		requests = append(requests, &userHstrRequest{head: call.Request, body: strings.Join(texts, "\n")})
+		request.body = strings.Join(texts, "\n")
+		requests = append(requests, request)
 	}
 	return requests
+}
+
+// Every prompt a model took, once for each request that opened with it. The grade of an answer repeats the prompt's
+// words and answers no one (31.11).
+func (self *userHstrDana) prompted(t testing.TB) []string {
+	t.Helper()
+	taken := []string{}
+	for _, request := range slices.Concat(self.requests(t), self.localRequests()) {
+		if strings.Contains(request.opening, userHstrGrade) {
+			continue
+		}
+		for _, text := range self.prompts {
+			if strings.Contains(request.opening, text) {
+				taken = append(taken, text)
+			}
+		}
+	}
+	return taken
+}
+
+// Notes a prompt Dana sends, which one model takes once.
+func (self *userHstrDana) sends(text string) {
+	self.prompts = append(self.prompts, text)
+	self.closing.Effects().Did(userHstrPromptEffect, text)
 }
 
 // What Dana asks the agent the nth time. It names no file, since the Harness has the model grade an answer whose source
@@ -419,6 +483,7 @@ func (self *userHstrDana) count(ctx context.Context, t testing.TB, run *userHstr
 			&userBot7Step{reads: []string{prompt}, calls: calls},
 			&userBot7Step{after: read, reads: []string{jar}, text: userHstrAnswer})
 	}
+	self.sends(prompt)
 	shown := self.prompt(ctx, t, run.agent, prompt, sidecar.HarnessStopEnded)
 	if run.script != nil {
 		run.script.requireDone()
@@ -455,9 +520,11 @@ func (self *userHstrDana) graded(ctx context.Context, t testing.TB, run *userHst
 	); err != nil {
 		t.Fatal(err)
 	}
-	self.prompt(ctx, t, run.agent, fmt.Sprintf("Count the jars in %s for %s.", userHstrJarsFile, run.name), sidecar.HarnessStopEnded)
+	prompt := fmt.Sprintf("Count the jars in %s for %s.", userHstrJarsFile, run.name)
+	self.sends(prompt)
+	self.prompt(ctx, t, run.agent, prompt, sidecar.HarnessStopEnded)
 	requests := self.planRequests(t)[before:]
-	if left := self.plans.companies.chat.Remaining(); left != 0 || len(requests) != 3 || !strings.Contains(requests[2].body, "Grade the result.") {
+	if left := self.plans.companies.chat.Remaining(); left != 0 || len(requests) != 3 || !strings.Contains(requests[2].body, userHstrGrade) {
 		t.Fatalf("%s's answer from a named file made %d requests and left %d, want a grade as the third", run.name, len(requests), left)
 	}
 	return requests

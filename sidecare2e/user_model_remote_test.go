@@ -523,11 +523,21 @@ func awaitUserDirectEvent(t testing.TB, ctx context.Context, events <-chan *side
 	}
 }
 
+// Every provider call has one authorization and one signature, and there are count of them. The broker's own lookups of
+// a call that ended early are signed too and buy nothing. An authorization refused for its nonce, after a case moved the
+// clock, authorized nothing: the device asks once more with the time the refusal carries.
 func requireUserDirectCalls(t testing.TB, world *directComputeWorld, count int) {
 	t.Helper()
-	if len(world.provider.Calls()) != count || world.authorizeCount.Load() != int64(count) || world.signer.sign.Load() != int64(count) {
+	refused := world.refusedAuthorizations()
+	for _, answer := range refused {
+		if !strings.Contains(answer, `"reason":"nonce"`) {
+			t.Fatalf("the broker refused an authorization: %s", answer)
+		}
+	}
+	authorized, signed := int(world.authorizeCount.Load())-len(refused), int(world.signer.sign.Load()-world.signer.lookup.Load())
+	if len(world.provider.Calls()) != count || authorized != count || signed != count {
 		t.Fatalf("paid egress counts before the person's acknowledgment: %d provider calls, %d authorizations, %d signatures, want %d each",
-			len(world.provider.Calls()), world.authorizeCount.Load(), world.signer.sign.Load(), count)
+			len(world.provider.Calls()), authorized, signed, count)
 	}
 }
 

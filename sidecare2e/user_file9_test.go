@@ -2,9 +2,9 @@
 
 // Names on every device, and offline (INTEGRATION.md FILE-9). Dana's laptop holds the names of all her repos, and her
 // phone those of the ones she opened last, up to a number of bytes: the case checks the phone starts with §39.18's 32 MiB,
-// and gives it room for two of its three repos instead, as 600,000 paths would. build1 is the enclave of PAR's desk
-// (user_par_enclave_test.go), whose container's files the laptop and the phone reach over the attach link alone. The phone
-// stands on a link of its own (case_device_test.go), so it is the phone that goes offline and not the store.
+// and gives it room for two of its three repos instead, as 600,000 paths would. The phone stands on a link of its own
+// (case_device_test.go), so it is the phone that goes offline and not the store. An enclave answers for its container's
+// files over an enclave's own link and no other, so step 3 runs over the enclaves of user_enclave_world_test.go.
 package sidecare2e
 
 import (
@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -38,10 +37,10 @@ const (
 	userFile9Handover = "handover-tern"
 	userFile9Invoice  = "invoice-heron"
 
-	userFile9Prompt = "Write the pump report to out/report.txt."
+	// What an agent leaves in build1's container.
 	userFile9Report = "out/report.txt"
-	userFile9Other  = "out/valves.txt"
-	userFile9Body   = "Pump 3 holds pressure.\n"
+	userFile9Other  = "out/heron-valves.txt"
+	userFile9Body   = "The heron pump holds pressure.\n"
 )
 
 // What an offline find says of the repos it answered for: each with the time it last knew them current.
@@ -53,8 +52,8 @@ var userFile9AsOf = regexp.MustCompile(`^(\S+) as of (?:[A-Z][a-z]{2} \d{1,2} )?
 func TestE2eUserFile9(t *testing.T) {
 	closing := newCaseClose(t, "FILE-9", nil)
 	closing.leaveOut("build1's model is its own and no step of the case spends", sidecartest.CaseCheckMoney)
-	closing.leaveOut("the case only finds; the files it finds are its fixture's, and the one the agent writes is in the container", sidecartest.CaseCheckOnce)
-	closing.leaveOut("the case reads no run's record: the container's names are in none", sidecartest.CaseCheckRecord)
+	closing.leaveOut("the case only finds, and the files it finds are its fixture's", sidecartest.CaseCheckOnce)
+	closing.leaveOut("the case reads no run's record: a repo's names are in none", sidecartest.CaseCheckRecord)
 	models := []*sidecar.InferManifestModel{userParDeskModel(userFile9Model, sidecar.HarnessStrengthStrong)}
 	withUserParDesk(t, "FILE-9", &userParDeskArgs{Who: "dana", Models: models, World: closing.join, Build: newUserParContainer(t)}, func(ctx context.Context, t testing.TB, desk *userParDesk) {
 		started := time.Now()
@@ -97,45 +96,23 @@ func TestE2eUserFile9(t *testing.T) {
 			t.Errorf("the laptop found %v, %v", userFoundPaths(found), found.Coverage)
 		}
 
-		// 3. build1's agent writes a file in its container, and a session attached to it finds it there.
-		closing.Plant(closing.currentCapture(), "a file's name in the container", userFile9Report)
+		// 4. Dana leaves a session on build1 on her phone, which then goes offline. It answers from the names it holds and
+		// says as of when, and that build1 was not asked.
+		const prompt = "Is the pump up?"
 		agent := desk.build.open(ctx, t, "reporter", userParDeskModelName(userFile9Model))
-		desk.planned(t,
-			agent.prompted(userFile9Prompt,
-				parDeskCall(t, "report", "write", map[string]any{"path": userFile9Report, "content": userFile9Body}),
-				parDeskCall(t, "valves", "write", map[string]any{"path": userFile9Other, "content": "Valve 2 sticks.\n"})),
-			agent.after("valves", &computetest.ScriptedTurn{Text: []string{"The report is in " + userFile9Report + "."}}))
-		agent.settled(t, agent.prompt(t, userFile9Prompt))
-		if held, err := os.ReadFile(filepath.Join(desk.build.container.root, userFile9Report)); err != nil || string(held) != userFile9Body {
-			t.Fatalf("the container holds the report as %q: %v", held, err)
-		}
+		desk.script(t, &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: agent.model, UserText: prompt}, Text: []string{"It is up."}})
+		agent.settled(t, agent.prompt(t, prompt))
 		target := "device:" + desk.build.core.Identity().SidecarId.String()
-		cores := []*sidecar.Sidecar{desk.build.core, desk.laptop.core, phone.app.Core()}
+		cores := []*sidecar.Sidecar{desk.build.core, phone.app.Core()}
 		phoneView, err := phone.app.NewHarness(`{}`)
 		if err != nil {
 			t.Fatalf("open the Harness on the phone: %v", err)
 		}
-		for index, view := range []*sdk.SidecarHarness{desk.build.view, desk.laptop.view, phoneView} {
+		for index, view := range []*sdk.SidecarHarness{desk.build.view, phoneView} {
 			registerUserParKey(ctx, t, view, cores[index], cores)
 		}
-		runId := agent.Run().Id().String()
-		attachUserFile9(ctx, t, desk, desk.laptop.core, desk.laptop.view, runId, agent.id)
-		cards := findUserFile9Cards(t, desk.laptop.app, closing, target)
-		if len(cards) != 1 || cards[0].Path != userFile9Report || cards[0].Location != target || !strings.Contains(cards[0].Preview, strings.TrimSpace(userFile9Body)) {
-			t.Errorf("/open report in a session on build1 gave %s", userProgramJson(t, cards))
-		}
-		// Also: only that answer left the enclave. The laptop's own find has no name of the container's, and says so.
-		name := userFile9HostName(ctx, t, desk.laptop.core, target)
-		if found := findUserFiles(t, desk.laptop.app, map[string]any{"pattern": "report.txt"}); len(found.Files) != 0 || !slices.Contains(found.Coverage, name+" not searched") {
-			t.Errorf("the laptop's own find gave %v, %v, want none and %q not searched", userFoundPaths(found), found.Coverage, name)
-		}
-		desk.laptop.view.Unmanage(target)
-		if answer, err := desk.laptop.app.Files().Card(string(userProgramJson(t, map[string]any{"host": target, "query": "report"}))); err == nil {
-			t.Errorf("with the session closed the laptop still lists build1's files: %s", answer)
-		}
-
-		// 4. Offline, the phone answers from the names it holds and says as of when, and that build1 was not asked.
-		attachUserFile9(ctx, t, desk, phone.app.Core(), phoneView, runId, agent.id)
+		attachUserFile9(ctx, t, desk, phone.app.Core(), phoneView, agent.Run().Id().String(), agent.id)
+		name := userFile9HostName(ctx, t, phone.app.Core(), target)
 		phoneView.Unmanage(target)
 		if _, err := phone.link.Down(); err != nil {
 			t.Fatal(err)
@@ -180,6 +157,7 @@ func openUserFile9Phone(ctx context.Context, t testing.TB, desk *userParDesk, cl
 	}
 	phone := openCasePhone(ctx, t, desk.world, closing, desk.network.T3Network, "phone", settings, sdk.SidecarComponentEvs)
 	userFindAdmitPhone(ctx, t, desk.laptop.device, phone.app)
+	awaitUserFilePhoneLabel(ctx, t, phone.app.Core())
 	return phone
 }
 
@@ -256,21 +234,6 @@ func attachUserFile9(ctx context.Context, t testing.TB, desk *userParDesk, calle
 	}
 }
 
-// What /open report lists in a session on build1.
-func findUserFile9Cards(t testing.TB, app *sdk.Sidecar, closing *caseClose, target string) []*sidecar.FileCard {
-	t.Helper()
-	answer, err := app.Files().Card(string(userProgramJson(t, map[string]any{"host": target, "query": "report"})))
-	if err != nil {
-		t.Fatalf("/open report in a session on build1: %v", err)
-	}
-	closing.Screens().Showed("laptop", "/open report on build1", answer)
-	result := &sidecar.FileCardResult{}
-	if err := json.Unmarshal([]byte(answer), result); err != nil {
-		t.Fatal(err)
-	}
-	return result.Cards
-}
-
 // What core's person calls target.
 func userFile9HostName(ctx context.Context, t testing.TB, core *sidecar.Sidecar, target string) string {
 	t.Helper()
@@ -318,6 +281,101 @@ func checkUserFile9Offline(t testing.TB, coverage, remotes []string, host string
 	if !slices.Equal(slices.Sorted(slices.Values(named)), slices.Sorted(slices.Values(remotes))) {
 		t.Errorf("offline the phone answers for %v, want %v", named, remotes)
 	}
+}
+
+// Step 3 and the Also: an agent leaves its report in build1's container, and Dana's laptop lists it from build1's own
+// index over the link she attached, and by no other way.
+func TestE2eUserFile9Enclave(t *testing.T) {
+	qualification := readUserToolQualification(t, "FILE-9")
+	settings := newUserEncSettings("dana-file-9")
+	settings.Measured, settings.Timeout = newUserTeeEnclaves(t), 9*time.Minute
+	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
+		const (
+			name = "build1"
+			host = "enclave:" + name
+			ask  = "Leave what the pumps did beside the build's output."
+			said = "Both are there."
+		)
+		desk := world.desk
+		world.registerAgents(ctx, t)
+		room, _ := world.create(ctx, t, name, false, "--egress=auto")
+		world.openEdge(ctx, t, room)
+		world.measure(ctx, t, room)
+		par15RegisterSsh(t, ctx, desk.core)
+		world.reach(ctx, t, room, desk.core)
+		for _, method := range slices.Concat([]*sidecar.DaemonMethod{sidecar.DaemonFileFindMethod()}, sidecar.DaemonFileEditorMethods(desk.daemon.Sidecars)) {
+			if err := desk.daemon.RegisterMethod(method); err != nil {
+				t.Fatalf("serve %s: %v", method.Name, err)
+			}
+		}
+		phone := world.manage(ctx, t, room, name)
+		reporter := phone.launch(ctx, t, "reporter")
+		if err := phone.model.Script(append(
+			userEncPlannedCalls(t, &computetest.ScriptedMatch{UserText: ask}, ask,
+				parDeskCall(t, "report", "write", map[string]any{"path": userFile9Report, "content": userFile9Body}),
+				parDeskCall(t, "valves", "write", map[string]any{"path": userFile9Other, "content": "The heron valve sticks.\n"})),
+			parDeskText(&computetest.ScriptedMatch{ToolCallId: "valves"}, said),
+		)...); err != nil {
+			t.Fatal(err)
+		}
+		answered := phone.ask(ctx, t, reporter, ask)
+		for _, id := range []string{"report", "valves"} {
+			if call := answered.call(t, id); call.failed {
+				t.Fatalf("the enclave's agent wrote its %s as %s", id, call.text)
+			}
+		}
+		if held, err := os.ReadFile(room.path(userFile9Report)); err != nil || string(held) != userFile9Body || answered.answer != said {
+			t.Fatalf("the container holds the report as %q, and the agent answered %q: %v", held, answered.answer, err)
+		}
+		built := phone.run(t, reporter)
+
+		request := string(userProgramJson(t, map[string]any{"host": host, "query": "report"}))
+		if answer, err := desk.app.Files().Card(request); err == nil {
+			t.Errorf("before she attached to it the laptop lists build1's files: %s", answer)
+		}
+		attached, err := desk.core.AttachRemoteHarness(ctx, host, built.Id())
+		if err != nil {
+			t.Fatalf("attach the laptop to the agent's session: %v", err)
+		}
+		defer attached.Close()
+		answer, err := desk.app.Files().Card(request)
+		if err != nil {
+			t.Fatalf("/open report in a session on build1: %v", err)
+		}
+		listed := &sidecar.FileCardResult{}
+		if err := json.Unmarshal([]byte(answer), listed); err != nil {
+			t.Fatal(err)
+		}
+		if len(listed.Cards) != 1 || listed.Cards[0].Path != userFile9Report || listed.Cards[0].Location != host || !strings.Contains(listed.Cards[0].Preview, strings.TrimSpace(userFile9Body)) {
+			t.Errorf("/open report in a session on build1 gave %s", answer)
+		}
+
+		// Only that answer left the enclave. The laptop's own find has no name of the container's and says so, attached or
+		// not, and with the session closed build1 answers for no file.
+		checkAlone := func(when string) {
+			t.Helper()
+			for _, query := range []string{"report", "heron valves"} {
+				if found := findUserFiles(t, desk.app, map[string]any{"query": query}); slices.ContainsFunc(found.Files, func(file *sidecar.FileFindMatch) bool {
+					return strings.HasSuffix(file.Path, userFile9Report) || strings.HasSuffix(file.Path, userFile9Other)
+				}) || !slices.Contains(found.Coverage, name+" not searched") {
+					t.Errorf("%s the laptop's own find of %s gave %v, %v, want none of build1's and %s not searched", when, query, userFoundPaths(found), found.Coverage, name)
+				}
+			}
+		}
+		checkAlone("attached")
+		attached.Close()
+		if answer, err := desk.app.Files().Card(request); err == nil {
+			t.Errorf("with the session closed the laptop still lists build1's files: %s", answer)
+		}
+		checkAlone("detached")
+
+		phone.check(t)
+		phone.view.Unmanage(phone.harness)
+		qualification.interruptRead(ctx, t, world.World, world.phoneRecord.SessionReader(), world.vaultId, built.Id())
+		world.requireHistory(ctx, t, built.Id(), said)
+		world.requirePrivate(t, map[string]string{"a name in build1's container": userFile9Other, "a text in it": strings.TrimSpace(userFile9Body)})
+		qualification.hold()
+	})
 }
 
 // Step 2. ur.io's page Worker is a member device with its own copy of the names, but its build has none of the files'
