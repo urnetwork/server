@@ -148,7 +148,9 @@ func addDueBuild(ctx context.Context, t testing.TB, network *WorldNetwork, adjus
 		if core.Harness == nil {
 			core.Harness = sidecar.DefaultHarnessSettings()
 		}
-		sidecar.UseHarnessContainerForTest(t, core.Harness, container)
+		if err := core.Harness.SetContainerForTest(container); err != nil {
+			t.Errorf("give build1's Harness its container: %v", err)
+		}
 	}})
 	if err != nil {
 		t.Fatalf("enroll build1: %v", err)
