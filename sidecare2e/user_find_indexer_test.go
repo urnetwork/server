@@ -25,8 +25,8 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/bridge"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
 const (
@@ -34,9 +34,9 @@ const (
 	userFindWord  = "orchard"
 	// how old the archived file and message are: past every bucket a phone keeps
 	userFindOldAge     = 120 * 24 * time.Hour
-	userFindOldPath    = "orchard/winter.md"
+	userFindWinterPath = "orchard/winter.md"
 	userFindOldTitle   = "Orchard rows pruned in winter"
-	userFindNewPath    = "orchard/spring.md"
+	userFindSpringPath = "orchard/spring.md"
 	userFindOldSubject = "Orchard invoice"
 	userFindNewSubject = "Farm news"
 	userFindGatePath   = "orchard/gate.md"
@@ -115,14 +115,14 @@ func writeUserFindArchive(ctx context.Context, t testing.TB, core *sidecar.Sidec
 	}
 	// the old file's own push is indexed by no recent bucket
 	evs.SetWritePlanHook(nil)
-	old := write(userFindOldPath, oldText)
+	old := write(userFindWinterPath, oldText)
 	if err := core.BindSearchWrites(evs); err != nil {
 		t.Fatal(err)
 	}
-	recent := write(userFindNewPath, recentText)
+	recent := write(userFindSpringPath, recentText)
 	at := old.Time.Truncate(time.Second).Add(-userFindOldAge)
 	if err := sidecar.WriteSearchTestEvsArchive(ctx, repo, nil, sidecar.SearchTestBucketStartDay(at), []*sidecar.SearchTestDocument{
-		{Path: userFindOldPath, Version: old.Version, Title: userFindOldTitle, Text: oldText, Time: at},
+		{Path: userFindWinterPath, Version: old.Version, Title: userFindOldTitle, Text: oldText, Time: at},
 	}); err != nil {
 		t.Fatalf("write the older index: %v", err)
 	}
@@ -158,8 +158,8 @@ func (self *userFind2Journey) fillArchive(ctx context.Context, t testing.TB) {
 	recentText := "Orchard rows planted in spring.\n"
 	old, recent := writeUserFindArchive(ctx, t, self.desk.core, evs, self.farm.id, self.oldText, recentText)
 	self.old = old
-	self.farm.files[userFindOldPath], self.farm.versions[userFindOldPath] = self.oldText, old.Version
-	self.farm.files[userFindNewPath], self.farm.versions[userFindNewPath] = recentText, recent.Version
+	self.farm.files[userFindWinterPath], self.farm.versions[userFindWinterPath] = self.oldText, old.Version
+	self.farm.files[userFindSpringPath], self.farm.versions[userFindSpringPath] = recentText, recent.Version
 
 	at := time.Now().UTC().Truncate(time.Second).Add(-userFindOldAge)
 	message := "From: Orchard supply <bills@supply.example>\r\nTo: Dana <" + address + ">\r\nSubject: " + userFindOldSubject + "\r\nDate: " + at.Format(time.RFC1123Z) +
@@ -318,7 +318,7 @@ func (self *userFind2Journey) evsRequests() map[string]int {
 // What an older search shows: the archived file and message beside the recent file.
 func (self *userFind2Journey) checkOlder(t testing.TB, what string, found *userFindRemote) {
 	t.Helper()
-	if want := []string{userFindOldSubject, userFindNewPath, userFindOldPath}; !slices.Equal(found.names, want) {
+	if want := []string{userFindOldSubject, userFindSpringPath, userFindWinterPath}; !slices.Equal(found.names, want) {
 		t.Fatalf("%s shows %s, wanted %q", what, found, want)
 	}
 }
@@ -337,7 +337,7 @@ func (self *userFind2Journey) checkAnswered(t testing.TB, what string, found *us
 	for index := range listed.Len() {
 		names = append(names, listed.Get(index).Name)
 	}
-	for _, name := range []string{userFindOldPath, userFindOldSubject} {
+	for _, name := range []string{userFindWinterPath, userFindOldSubject} {
 		if hit := found.hits[name]; !slices.Contains(names, hit.By) || hit.State != sdk.SidecarSearchHitConfirmed || hit.Partition != sdk.SidecarSearchPartitionAll {
 			t.Fatalf("%s shows %q as %+v, and the indexers are %q", what, name, hit, names)
 		}
@@ -353,7 +353,7 @@ func (self *userFind2Journey) searchOlder(ctx context.Context, t testing.TB) {
 		typed := searchUserFindRemote(ctx, t, self.phone.app, &sdk.SidecarSearchQuery{
 			Text: userFindWord[:length], RepoIds: self.repoIds(t), Scope: sdk.SidecarSearchScopeLatest,
 		})
-		if !slices.Equal(typed.names, []string{userFindNewPath}) || typed.progress.Remote != "" || typed.progress.RemoteBy != nil {
+		if !slices.Equal(typed.names, []string{userFindSpringPath}) || typed.progress.Remote != "" || typed.progress.RemoteBy != nil {
 			t.Fatalf("typing %q shows %s", userFindWord[:length], typed)
 		}
 	}
@@ -373,7 +373,7 @@ func (self *userFind2Journey) searchOlder(ctx context.Context, t testing.TB) {
 			t.Fatalf("a search an indexer answered made %d requests to evs from the %s", count-before[device], device)
 		}
 	}
-	hit := found.hits[userFindOldPath]
+	hit := found.hits[userFindWinterPath]
 	if hit.Version != int64(self.old.Version) {
 		t.Fatalf("the older hit names version %d, not %d", hit.Version, self.old.Version)
 	}
@@ -399,7 +399,7 @@ func (self *userFind2Journey) loseIndexers(ctx context.Context, t testing.TB) {
 	dead := []string{sdk.SidecarSearchFallbackOffline, sdk.SidecarSearchFallbackUnreachable}
 	waiting := self.searchMore(ctx, t, false)
 	if waiting.progress.Remote != sdk.SidecarSearchRemoteStateFallback || !slices.Contains(dead, waiting.progress.FallbackReason) ||
-		waiting.progress.Waiting != sidecar.SearchWaitingMetered || waiting.progress.FetchedByteCount != 0 || slices.Contains(waiting.names, userFindOldPath) {
+		waiting.progress.Waiting != sidecar.SearchWaitingMetered || waiting.progress.FetchedByteCount != 0 || slices.Contains(waiting.names, userFindWinterPath) {
 		t.Fatalf("with no indexer on a metered link the phone shows %s", waiting)
 	}
 	alone := self.searchMore(ctx, t, true)
@@ -470,7 +470,14 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	awaitS12SdkFormat2(ctx, t, evs)
+	if err := s5Wait(ctx, func() error {
+		if admitted, known := evs.Format2Gate(); !admitted || !known {
+			return fmt.Errorf("acme's store was not seen to take format 2, which an index needs: admitted %t, known %t", admitted, known)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
 	oldText := userFindOldTitle + ", says " + self.privacy.Canary("acme note") + ".\n"
 	old, _ := writeUserFindArchive(ctx, t, desktop.Sidecar(), evs, repo.RepoId(), oldText, "Orchard rows planted in spring.\n")
 
@@ -493,7 +500,7 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 		t.Fatal(err)
 	}
 
-	stopIndexer := hostUserFindIndexer(ctx, t, sidecar.Id(team.NetworkId), desktop, repo.RepoId(), userFindNewPath)
+	stopIndexer := hostUserFindIndexer(ctx, t, sidecar.Id(team.NetworkId), desktop, repo.RepoId(), userFindSpringPath)
 	defer stopIndexer()
 	designateUserFindIndexer(ctx, t, desktop.Sidecar(), desktop.Follower(), protocol.IndexerScope_INDEXER_SCOPE_NETWORK)
 	if err := desktop.Follower().Client().CatchUp(ctx); err != nil {
@@ -521,7 +528,7 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 		repoIds.Add(repoId)
 		return searchUserFindRemote(ctx, t, phone.app, &sdk.SidecarSearchQuery{Text: userFindWord, RepoIds: repoIds, Scope: sdk.SidecarSearchScopeAll})
 	}
-	userFindRead(ctx, t, phone.app.GetEvs(), repoId, userFindNewPath, 0)
+	userFindRead(ctx, t, phone.app.GetEvs(), repoId, userFindSpringPath, 0)
 	asked := len(self.opened.askedOf())
 	if err := s5Wait(ctx, func() error {
 		status := search.GetStatus(repoId)
@@ -537,7 +544,7 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 	by := noticed.progress.RemoteBy
 	if noticed.progress.Remote != sdk.SidecarSearchRemoteStateNotice || by == nil || by.Own || by.Acknowledged || by.MemberId == nil ||
 		by.MemberId.String() != team.Owner.MemberId.String() || by.Member != team.Owner.Email || noticed.progress.Waiting != sidecar.SearchWaitingMetered ||
-		noticed.progress.FetchedByteCount != 0 || slices.Contains(noticed.names, userFindOldPath) {
+		noticed.progress.FetchedByteCount != 0 || slices.Contains(noticed.names, userFindWinterPath) {
 		t.Fatalf("before Sam allowed acme's indexer the phone shows %s, and the owner is %s (%s)", noticed, team.Owner.Email, team.Owner.MemberId)
 	}
 	if now := self.opened.askedOf(); len(now) != asked {
@@ -547,10 +554,10 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 	// allowed once, it is asked from then on with no further notice
 	for range 2 {
 		found := more(repoId)
-		hit := found.hits[userFindOldPath]
+		hit := found.hits[userFindWinterPath]
 		if found.progress.Remote != sdk.SidecarSearchRemoteStateAnswered || found.progress.RemoteBy == nil || found.progress.RemoteBy.Own ||
 			!found.progress.RemoteBy.Acknowledged || found.progress.Waiting != "" || found.progress.FetchedByteCount != 0 ||
-			!slices.Equal(found.names, []string{userFindNewPath, userFindOldPath}) || hit.By != by.Name || hit.State != sdk.SidecarSearchHitConfirmed || hit.Version != int64(old.Version) {
+			!slices.Equal(found.names, []string{userFindSpringPath, userFindWinterPath}) || hit.By != by.Name || hit.State != sdk.SidecarSearchHitConfirmed || hit.Version != int64(old.Version) {
 			t.Fatalf("once Sam allowed acme's indexer the phone shows %s", found)
 		}
 		if file := userFindRead(ctx, t, phone.app.GetEvs(), repoId, hit.Path, hit.Version); string(file.Data) != oldText {
