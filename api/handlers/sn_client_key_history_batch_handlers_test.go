@@ -256,7 +256,9 @@ func TestSnClientKeyHistoryBatchSharesExactActiveAdmissionWithSingleton(t *testi
 func TestSnClientKeyObservationsMembersHeaderSelectsTheContract(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		_, identity := snAttemptUploadTestIdentity(tb)
-		controller.SetStConfig(&controller.StConfig{Enabled: true, ChainId: 945, ContractAddress: [20]byte{2}, AttemptUploadBudget: snClientKeyErrorTextBudget()})
+		// room for each of the four requests below
+		budget := model.StAttemptUploadBudget{RequestsPerHour: 4, BytesPerHour: 4 * protocol.MaxClientKeyHistoryResponseBytes, AccountRequestsPerHour: 4, AccountBytesPerHour: 4 * protocol.MaxClientKeyHistoryResponseBytes}
+		controller.SetStConfig(&controller.StConfig{Enabled: true, ChainId: 945, ContractAddress: [20]byte{2}, AttemptUploadBudget: budget})
 		tb.Cleanup(func() { controller.SetStConfig(nil) })
 		networkId, userId, parent, child := server.NewId(), server.NewId(), server.NewId(), server.NewId()
 		model.Testing_CreateNetwork(tb.Context(), networkId, "key-members-"+networkId.String(), userId)
