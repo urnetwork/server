@@ -63,6 +63,7 @@ TestE2eUserStart2	host-table	store5
 TestE2eUserStart2RefusesASwappedKey	host-table	store5
 TestE2eUserStart2RefusesForgedKeys	host-table	store5
 TestE2eUserStart2SelfAdmitOffNeedsAnAdmin	host-table	store5
+TestE2eUserStart3	host-table	store5
 TestE2eUserStart4	host-table	store5
 TestE2eUserStart4ClosesWhatThePhoneHadOpen	host-table	store5
 TestE2eUserStore1	host-table	store5
@@ -170,6 +171,11 @@ TestE2eUserUpd12	host-table	store5
 TestE2eUserUpd12	release-ur	store5
 TestE2eUserUpd13	host-table	store5
 TestE2eUserUpd13	release-ur	store5
+TestE2eUserSite5	host-table	store5
+TestE2eUserSite6	host-table	store5
+TestE2eUserSite7	host-table	store5
+TestE2eUserSite7	release-ur	store5
+TestE2eUserDay3	host-table	store5
 TestE2eUserHstr19	source	sidecar/harness_strength_prompt.go
 TestE2eUserHstr19	source	sidecar/harness_ur.go
 TestE2eUserHstr19	source	sidecar/infer_settings.go
@@ -256,6 +262,8 @@ TestE2eUserHome1	host-table	store5
 TestE2eUserHome1EachDeviceItsOwnIsland	host-table	store5
 TestE2eUserHome2	host-table	store5
 TestE2eUserHome2NothingAdmitted	host-table	store5
+TestE2eUserTeam3EveryWayInWaitsForBen	host-table	store5
+TestE2eUserTeam4NarrowsAContractor	host-table	store5
 TestE2eUserHome3	host-table	store5
 TestE2eUserHome3OlderHead	host-table	store5
 TestE2eUserHome3StoreFull	host-table	store5

@@ -125,7 +125,7 @@ func TestE2eUserTeam6(t *testing.T) {
 
 		anaRecord, anaDirectory := userDayTeamRecord(ctx, t, ana)
 		benRecord, benDirectory := userDayTeamRecord(ctx, t, ben)
-		benPhoneRecord, benPhoneDirectory, benConfig := bindUserTeam6Phone(ctx, t, benPhone.app)
+		benPhoneDirectory, benConfig := openUserTeam6Phone(ctx, t, benPhone.app)
 		benSdkDirectory := benPhone.app.GetDirectory()
 		benId := ben.Sidecar().Identity().SidecarId
 		benPhoneId := benCore.Identity().SidecarId
@@ -209,12 +209,6 @@ func TestE2eUserTeam6(t *testing.T) {
 		runId := checkUserTeam6Mcp(ctx, t, ben, announcementId, repoId, team.DirectoryId(), agent)
 
 		api := world.T3().Api()
-		benBearer := "Bearer " + api.ClientToken(benCore.Identity().ClientId)
-		if benCore.BindDirectoryRequests(&sidecar.DirectoryRequestsBinding{
-			Limits: userTeam6Limits(api, benBearer), Land: benPhoneRecord.Flush,
-		}) == nil {
-			t.Fatal("Ben's SDK signed request component did not bind")
-		}
 		if ben.Sidecar().BindDirectoryRequests(&sidecar.DirectoryRequestsBinding{
 			Limits: userTeam6Limits(api, ben.Bearer()), Land: benRecord.Flush,
 		}) == nil {
@@ -250,22 +244,10 @@ func TestE2eUserTeam6(t *testing.T) {
 		if _, err := adminCore.ConfigFollower().WaitStanding(ctx); err != nil {
 			t.Fatalf("the reopened admin phone did not restore its verified authority: %v", err)
 		}
-		adminRecord, adminDirectory, adminConfig := bindUserTeam6Phone(ctx, t, adminPhone.app)
+		adminDirectory, adminConfig := openUserTeam6Phone(ctx, t, adminPhone.app)
 		reopened := readUserTeam6Notice(ctx, t, adminCore.EvsClient(), team.DirectoryId(), pending, benPhoneId)
 		if reopened.PushId != notice.PushId || reopened.RefId != notice.RefId || reopened.CommitVersion != notice.CommitVersion {
 			t.Fatal("the reopened admin phone did not verify the same signed notice that caused its wake")
-		}
-		// Connect the reopened phone's signer to the ordinary hosted config
-		// route for the person's confirmed repo approval.
-		adminBearer := "Bearer " + api.ClientToken(adminCore.Identity().ClientId)
-		authority := &userTeam6Authority{
-			api: api, bearer: adminBearer, core: adminCore, config: adminConfig,
-			repoId: repoId, subject: benMember.MemberId,
-		}
-		if adminCore.BindDirectoryRequests(&sidecar.DirectoryRequestsBinding{
-			Limits: userTeam6Limits(api, adminBearer), Land: adminRecord.Flush, Statements: authority,
-		}) == nil {
-			t.Fatal("the reopened admin phone's signed approval component did not bind")
 		}
 		if err := adminDirectory.Sync(ctx); err != nil {
 			t.Fatal(err)
@@ -458,29 +440,36 @@ func joinUserTeam6Member(ctx context.Context, t testing.TB, world *World, team *
 	return member, devices[0]
 }
 
-// Uses the app's verified member replica for its signed directory reads and writes.
-func bindUserTeam6Phone(ctx context.Context, t testing.TB, app *sdk.Sidecar) (*sidecar.SidecarRecord, *sidecar.DirectoryClient, *sidecar.ConfigClient) {
+// Waits until the app's own core hosts the team's directory over its member replica, as it does by itself once its
+// verified log names one.
+func openUserTeam6Phone(ctx context.Context, t testing.TB, app *sdk.Sidecar) (*sidecar.DirectoryClient, *sidecar.ConfigClient) {
 	t.Helper()
 	core := app.Core()
 	config := core.ConfigFollower().Client()
 	if err := config.CatchUp(ctx); err != nil {
 		t.Fatal(err)
 	}
-	replica := core.MemberReplica()
-	if replica == nil || replica.Evs() == nil {
-		t.Fatal("the consented phone has no verified member replica")
-	}
-	record, err := core.Record()
+	var directory *sidecar.DirectoryClient
+	awaitPassiveVaultT3(t, ctx, "the app's own team directory", func(wait context.Context) (bool, error) {
+		directory = core.Directory()
+		if directory == nil {
+			return false, nil
+		}
+		err := directory.Sync(wait)
+		return err == nil, err
+	})
+	return directory, config
+}
+
+// openUserTeam6Phone with the phone's own record, for the cases that bind the request component themselves.
+func bindUserTeam6Phone(ctx context.Context, t testing.TB, app *sdk.Sidecar) (*sidecar.SidecarRecord, *sidecar.DirectoryClient, *sidecar.ConfigClient) {
+	t.Helper()
+	directory, config := openUserTeam6Phone(ctx, t, app)
+	record, err := app.Core().Record()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := record.BindMemberReplica(config, replica.Evs()); err != nil {
-		t.Fatalf("bind the phone's signed record to its own replica: %v", err)
-	}
-	if err := record.PrepareDirectWrites(ctx); err != nil {
-		t.Fatalf("prepare the phone's direct signed writes: %v", err)
-	}
-	return record, bindUserTeam1Directory(t, core, replica.Evs(), config), config
+	return record, directory, config
 }
 
 // Converts the same opaque repo or announcement ID across the SDK boundary.

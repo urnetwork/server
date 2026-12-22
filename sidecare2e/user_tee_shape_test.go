@@ -101,6 +101,8 @@ type userTeeRelay struct {
 
 	stateLock sync.Mutex
 	flows     []*userTeeRelayFlow
+	// The enclave is out of the device's reach until it is back.
+	away bool
 }
 
 // One write of the enclave's, as the relay saw it.
@@ -153,8 +155,16 @@ func (self *userTeeRelay) dial(_ context.Context, _ sidecar.Id, deviceId sidecar
 		flow.ended = true
 	})
 	self.stateLock.Lock()
-	self.flows = append(self.flows, flow)
+	away := self.away
+	if !away {
+		self.flows = append(self.flows, flow)
+	}
 	self.stateLock.Unlock()
+	if away {
+		device.Close()
+		flow.end()
+		return nil, errUserBot5Asleep
+	}
 	go func() {
 		defer flow.end()
 		io.Copy(enclave, near)

@@ -371,7 +371,9 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"GET /account/networks":      {path: "/account/networks"},
 		"GET /network/team-settings": {path: "/network/team-settings"},
 		// an issue, which would retire the team's SCIM bearer (QD-828)
-		"POST /network/scim-token":    {path: "/network/scim-token", body: map[string]any{}},
+		"POST /network/scim-token": {path: "/network/scim-token", body: map[string]any{}},
+		// the end of the team's rule that only its IdP signs in
+		"POST /network/sso-required":  {path: "/network/sso-required", body: map[string]any{"required": false}},
 		"POST /network/idp":           {path: "/network/idp", body: map[string]any{"issuer": "https://attacker.example", "client_id": "attacker", "client_auth": "client_secret", "client_secret": "attacker"}},
 		"POST /network/domain-add":    {path: "/network/domain-add", body: map[string]any{"domain": "attacker.example"}},
 		"POST /network/domain-verify": {path: "/network/domain-verify", body: map[string]any{"domain": "attacker.example"}},

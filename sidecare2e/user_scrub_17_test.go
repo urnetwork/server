@@ -268,7 +268,8 @@ func TestE2eUserScrub17(t *testing.T) {
 	})
 }
 
-// What stands for entry's value wherever it is masked on the device whose list holds it.
+// What stands for a token of GitHub's form wherever it is masked on the device whose list holds entry. A marker names the
+// rule that finds the value where it is masked, also for one the person redacted herself, whose entry names no kind.
 func userScrubMarkerOf(entry *sidecar.RedactionEntry) string {
-	return fmt.Sprintf("[REDACTED:%s:%s]", entry.Rule, entry.Id[:8])
+	return fmt.Sprintf("[REDACTED:%s:%s]", userScrub18Rule, entry.Id[:8])
 }
