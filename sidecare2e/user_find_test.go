@@ -25,8 +25,15 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// FIND-1's hosted leg searches code, files and signed vault notes from an enrolled app.
+// FIND-1: a search over everything Dana has, on her phone, through MCP and at her terminal, on a hosted store and on
+// her own NAS.
 func TestE2eUserFind1(t *testing.T) {
+	runUserFind1(t, newUserVariantRun(t, "FIND-1", userVariantHosted, userVariantStore))
+}
+
+// FIND-1's results held to the shared corpus oracle, version by version, through a dropped cache, the store's outage
+// and the repo's index going off, from an enrolled app on hosted.
+func TestE2eUserFind1Corpus(t *testing.T) {
 	requireUserFindHosted(t)
 	stock := readUserFind1StockRun(t)
 	if stock != nil {

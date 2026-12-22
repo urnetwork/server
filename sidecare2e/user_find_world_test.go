@@ -111,7 +111,7 @@ type userFindCall struct {
 // The tools an agent of the FIND cases works with.
 func userFindTools() []string {
 	tools := userBot1Tools()
-	for _, name := range []string{sidecar.AgentToolWorkPlan, sidecar.HarnessToolRg, "grep", sidecar.HarnessToolSearch, sidecar.HarnessToolEvsRepos,
+	for _, name := range []string{sidecar.AgentToolWorkPlan, sidecar.HarnessToolRecordAppend, sidecar.HarnessToolRecordQuery, sidecar.HarnessToolRg, "grep", sidecar.HarnessToolSearch, sidecar.HarnessToolEvsRepos,
 		sidecar.HarnessToolEvsRead, sidecar.HarnessToolEvsWrite, sidecar.HarnessToolEvsDelete, sidecar.HarnessToolGit} {
 		if !slices.Contains(tools, name) {
 			tools = append(tools, name)
@@ -120,8 +120,19 @@ func userFindTools() []string {
 	return tools
 }
 
-// Opens the variant's world with an agent on the laptop and one on the phone, within timeout for the whole case.
-func newUserFindWorld(t testing.TB, run *userVariantRun, timeout time.Duration) (context.Context, *userFindWorld) {
+type userFindSettings struct {
+	// How long the whole case may take once its devices are open.
+	Timeout time.Duration
+	// Dana's network has mail, and she has an address.
+	Mail bool
+}
+
+func DefaultUserFindSettings() *userFindSettings {
+	return &userFindSettings{Timeout: 9 * time.Minute}
+}
+
+// Opens the variant's world with an agent on the laptop and one on the phone.
+func newUserFindWorld(t testing.TB, run *userVariantRun, settings *userFindSettings) (context.Context, *userFindWorld) {
 	t.Helper()
 	requireUserSdkFixture(t)
 	git, err := exec.LookPath("git")
@@ -133,8 +144,14 @@ func newUserFindWorld(t testing.TB, run *userVariantRun, timeout time.Duration) 
 	}
 	self := &userFindWorld{run: run, privacy: newUserVariantPrivacy(t), opened: watchUserFindOpened(t), git: git}
 	sidecar.UseInferReleaseManifestForTest(t, newUserBotFileModel(t, nil).Manifest())
-	self.userVariantWorld = newUserVariantWorld(t, DefaultUserVariantSettings(run.Variant))
-	ctx, cancel := self.World.StepContext(t.Context(), timeout)
+	variant := DefaultUserVariantSettings(run.Variant)
+	if settings.Mail {
+		variant.PhoneComponents = append(variant.PhoneComponents, sdk.SidecarComponentMail)
+		self.userVariantWorld = newUserVariantMailWorld(t, variant)
+	} else {
+		self.userVariantWorld = newUserVariantWorld(t, variant)
+	}
+	ctx, cancel := self.World.StepContext(t.Context(), settings.Timeout)
 	t.Cleanup(cancel)
 	version, err := exec.CommandContext(ctx, "rg", "--version").Output()
 	if err != nil {

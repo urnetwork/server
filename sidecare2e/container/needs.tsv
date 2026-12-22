@@ -150,3 +150,4 @@ TestE2eUserNotice9	host-table	store5
 TestE2eUserScrub15	host-table	store5
 TestE2eUserHome5	host-table	store5
 TestE2eUserHome6	host-table	store5
+TestE2eUserFind1	host-table	store5

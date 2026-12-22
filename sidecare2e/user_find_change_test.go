@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/urnetwork/sidecar"
 )
@@ -37,7 +36,7 @@ const (
 func runUserFind4(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		ctx, world := newUserFindWorld(t, run, 9*time.Minute)
+		ctx, world := newUserFindWorld(t, run, DefaultUserFindSettings())
 		journey := &userFind4Journey{userFindWorld: world, docs: world.makeRepo(ctx, t, "docs"), code: world.makeRepo(ctx, t, "code")}
 		journey.seed(ctx, t)
 		journey.changeFiles(ctx, t)
