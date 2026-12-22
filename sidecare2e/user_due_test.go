@@ -3419,7 +3419,8 @@ func TestE2eUserDue20(t *testing.T) {
 			host.host.set(func(sample *sidecar.HarnessHostSample) { sample.Load = load })
 			world.sample(ctx, t, host)
 		}
-		load(build3, .3)
+		// build3 has less room than build2. No run reads it yet.
+		build3.host.set(func(sample *sidecar.HarnessHostSample) { sample.Load = .3 })
 		scouts := app.openScouts(ctx, t, build1, "pull-pages", all, dueScoutStep("one", 10), dueScoutStep("two", 10), dueScoutStep("three", 10))
 		load(build1, .95)
 		scouts.plan.release()

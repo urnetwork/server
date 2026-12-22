@@ -147,7 +147,7 @@ func TestE2eUserHostedRecoversLostDevice(t *testing.T) {
 			files: []*caseRepoFile{{repo: fresh.EvsClient().Repo(data.repoId), path: userRecoveryPath,
 				versions: []*caseFileWrite{{"laptop", len(userRecoveryFile)}}}},
 			statements: append(slices.Clone(userRecoveryDataStatements), "recovery_bind by laptop",
-				"sidecar_admit by "+caseRecoverySigner, "sidecar_revoke by recovered phone"),
+				"authority_proposal by "+caseRecoverySigner, "sidecar_revoke by recovered phone"),
 		})
 		closing.finish(ctx, t)
 	})
@@ -172,6 +172,15 @@ func TestE2eUserHostedVetoesRecovery(t *testing.T) {
 		rotation := rotateUserRecoveryCode(ctx, t, laptop.Sidecar(), network.MemberId(), false)
 		defer clear(rotation.Words)
 		closing.plantRecoveryCode(rotation.Words)
+		// the laptop's and the phone's, for the one admission that stands: the vetoed one raises neither
+		for kind, reason := range map[sidecar.SidecarEventKind]string{
+			sidecar.SidecarEventAdmissionAlarm: "each of Dana's devices warns of a device under her name that none of them signed (§5.6)",
+			sidecar.SidecarEventRecoveryUnseen: "the 72 h window passes on api's clock alone, as a device's holds its proofs to the real minute, so each device sees it activate too soon",
+		} {
+			if err := closing.Surprises().Expect(reason, sidecartest.CaseSurpriseAlarm, "^"+string(kind)+"\\b", 2, 2); err != nil {
+				t.Fatal(err)
+			}
+		}
 
 		challenger := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
 		defer challenger.close(t)
@@ -269,8 +278,8 @@ func TestE2eUserHostedVetoesRecovery(t *testing.T) {
 				laptop.Sidecar().Identity().SidecarId: "laptop", owner.app.Core().Identity().SidecarId: "phone", replacementId: "replacement",
 			},
 			statements: []string{
-				"sidecar_admit by laptop", "recovery_bind by laptop", "sidecar_admit by " + caseRecoverySigner, "recovery_veto by phone",
-				"recovery_rebind by laptop", "sidecar_admit by " + caseRecoverySigner,
+				"sidecar_admit by laptop", "recovery_bind by laptop", "authority_proposal by " + caseRecoverySigner, "recovery_veto by phone",
+				"recovery_rebind by laptop", "authority_proposal by " + caseRecoverySigner,
 			},
 		})
 		closing.finish(ctx, t)
@@ -350,14 +359,15 @@ func TestE2eUserHostedRecoversMailbox(t *testing.T) {
 		deviceNames[core.Identity().SidecarId] = "recovered phone"
 		closing.expect(&caseNetwork{
 			network: network.T3Network, client: core.ConfigFollower().Client(), deviceNames: deviceNames,
-			statements: append(slices.Clone(userRecoveryMailStatements), "recovery_bind by laptop", "sidecar_admit by "+caseRecoverySigner),
+			draws:      map[string]int64{sidecar.QuotaMeterMx: int64(len(subject + body)), sidecar.QuotaMeterEvs: int64(len(subject + body))},
+			statements: append(slices.Clone(userRecoveryMailStatements), "recovery_bind by laptop", "authority_proposal by "+caseRecoverySigner),
 		})
 		closing.finish(ctx, t)
 	})
 }
 
 // The log of openUserMailInbox's network: its second device, then the zone's and the mailbox's repos.
-var userRecoveryMailStatements = []string{"sidecar_admit by laptop"}
+var userRecoveryMailStatements = []string{"sidecar_admit by laptop", "repo_create(mailcfg) by laptop", "repo_create(mailbox) by laptop"}
 
 // The code the person wrote down, which no server may learn. They type it with no echo, so no device shows it.
 func (self *caseClose) plantRecoveryCode(words []string) {

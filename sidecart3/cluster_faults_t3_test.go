@@ -83,7 +83,8 @@ func storeAnswered503(err error) bool {
 }
 
 // Whether the drive volume of a layout host holds key in the Net's bucket on clusterId: what MinIO's own reads do
-// not show, a shard missing from one drive. Read by a throwaway alpine container of the image already on this host.
+// not show, a shard missing from one drive. docker copies the object's metadata out, which takes a stopped host too
+// and no image besides the hosts' own.
 func driveHolds(t *testing.T, net *sidecartest.Net, clusterId string, hostIndex int, drive string, key string) bool {
 	t.Helper()
 	faults := clusterFaultsOf(net)
@@ -97,14 +98,17 @@ func driveHolds(t *testing.T, net *sidecartest.Net, clusterId string, hostIndex 
 			bucket = config.Bucket
 		}
 	}
-	volume := cluster.Hosts.Containers[hostIndex] + "-" + drive
-	name := "sidecar-test-fc-drive-probe-" + strings.ToLower(sidecar.NewId().String())
-	output, err := exec.CommandContext(t.Context(), "docker", "run", "--rm", "--name", name, "--network", "none", "-v", volume+":/d:ro", "alpine:3.22",
-		"sh", "-c", fmt.Sprintf("test -e /d/%s/%s/xl.meta && echo held || echo missing", bucket, key)).CombinedOutput()
-	if err != nil {
-		t.Fatalf("reading %s: %v: %s", volume, err, output)
+	path := fmt.Sprintf("%s:/drives/%s/%s/%s/xl.meta", cluster.Hosts.Containers[hostIndex], drive, bucket, key)
+	command := exec.CommandContext(t.Context(), faults.settings.Docker, "cp", path, "-")
+	refusal := &strings.Builder{}
+	command.Stderr = refusal
+	if err := command.Run(); err != nil {
+		if strings.Contains(refusal.String(), "Could not find the file") {
+			return false
+		}
+		t.Fatalf("reading %s: %v: %s", path, err, refusal)
 	}
-	return strings.TrimSpace(string(output)) == "held"
+	return true
 }
 
 // A Net on the layouts runs on its fake clock, months behind the fork's own: every request carries its deadline in

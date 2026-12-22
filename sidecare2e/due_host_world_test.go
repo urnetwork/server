@@ -260,7 +260,7 @@ func (self *dueHostDevice) openDesk(ctx context.Context, t testing.TB, instance 
 	if err := daemon.AddSidecar(core.Identity().NetworkId, core); err != nil {
 		t.Fatal(err)
 	}
-	for _, method := range sidecar.HarnessDaemonMethods() {
+	for _, method := range daemon.HarnessMethods() {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
@@ -492,15 +492,34 @@ func newDueHostLinks() *dueHostLinks {
 	return &dueHostLinks{endpoints: map[sidecar.Id]*dueHostEndpoint{}}
 }
 
-// Make core reachable by Dana's other devices, and let it dial them.
+// Make core reachable by Dana's other devices, and let it dial them. Dana
+// registered its key, as she does on each device before she links it, and
+// every device joined so far knows all their keys.
 func (self *dueHostLinks) join(t testing.TB, core *sidecar.Sidecar) {
 	t.Helper()
+	keys, err := core.SshDeviceKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := keys.Register(t.Context(), sidecar.SidecarActConfirmed, nil); err != nil {
+		t.Fatalf("register a device's attach key: %v", err)
+	}
 	identity := core.Identity()
+	var joined []*sidecar.Sidecar
 	func() {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		self.endpoints[identity.SidecarId] = &dueHostEndpoint{core: core, conns: map[net.Conn]bool{}}
+		for _, endpoint := range self.endpoints {
+			joined = append(joined, endpoint.core)
+		}
 	}()
+	version := core.ConfigFollower().Client().Pin().GetVersion()
+	for _, device := range joined {
+		if _, err := device.ConfigFollower().Client().WaitFor(t.Context(), version); err != nil {
+			t.Fatalf("follow Dana's registered keys: %v", err)
+		}
+	}
 	remove, err := core.InstallSshRoster(self.dialFrom(identity.SidecarId), nil, nil)
 	if err != nil {
 		t.Fatalf("open the device's attach roster: %v", err)

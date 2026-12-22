@@ -119,7 +119,7 @@ func TestE2eWorldDnsHosts(t *testing.T) {
 
 		now := time.Now()
 		check(hosts.RunCheck(ctx, now))
-		records := userTeamDomainCall[model.MailRecords](t, ctx, world, http.MethodGet, "/mail/records", team.Owner.Root, nil)
+		records := userTeamDomainCall[model.MailRecords](t, ctx, world, http.MethodGet, "/mail/records", owner.Bearer(), nil)
 		recordStates := map[string]string{}
 		for _, listed := range records.Domains {
 			if listed.Domain != domain {

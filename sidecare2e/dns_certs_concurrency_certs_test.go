@@ -552,6 +552,31 @@ func (self *dnsCertsResolver) forward(ctx context.Context, name string, qtype ui
 	}
 }
 
+// What a customer's zone at one of the world's DNS hosts (World.StartDnsHosts) answers to qtype at name, nil where none
+// of them holds the name.
+func (self *dnsCertsResolver) atHost(ctx context.Context, name string, qtype uint16) (*dns.Msg, error) {
+	internet := self.world.dnssec.attached.at(name)
+	if internet == nil {
+		return nil, nil
+	}
+	return internet.Resolver(worldDnsPublicResolver).Resolve(ctx, name, qtype)
+}
+
+// The target of the CNAME a customer keeps at name at its DNS host, "" for none. A name in the root is then asked of the
+// edge as any other, so a challenge's value is never an answer kept from before it was written.
+func (self *dnsCertsResolver) hostAlias(ctx context.Context, name string) string {
+	answer, err := self.atHost(ctx, name, dns.TypeCNAME)
+	if err != nil || answer == nil {
+		return ""
+	}
+	for _, record := range answer.Answer {
+		if cname, ok := record.(*dns.CNAME); ok && dns.CanonicalName(cname.Hdr.Name) == name {
+			return dns.CanonicalName(cname.Target)
+		}
+	}
+	return ""
+}
+
 func (self *dnsCertsResolver) serve(writer dns.ResponseWriter, request *dns.Msg) {
 	reply := new(dns.Msg)
 	reply.SetReply(request)
@@ -567,6 +592,10 @@ func (self *dnsCertsResolver) serve(writer dns.ResponseWriter, request *dns.Msg)
 			target, ok := self.delegations[name]
 			return target, ok
 		}()
+		if !delegated {
+			target = self.hostAlias(ctx, name)
+			delegated = target != ""
+		}
 		asked := name
 		if delegated {
 			reply.Answer = append(reply.Answer, &dns.CNAME{
@@ -578,11 +607,14 @@ func (self *dnsCertsResolver) serve(writer dns.ResponseWriter, request *dns.Msg)
 			}
 			asked = target
 		}
-		if asked != self.root && !strings.HasSuffix(asked, "."+self.root) {
+		var answer *dns.Msg
+		var err error
+		if asked == self.root || strings.HasSuffix(asked, "."+self.root) {
+			answer, err = self.forward(ctx, asked, question.Qtype)
+		} else if answer, err = self.atHost(ctx, asked, question.Qtype); err == nil && answer == nil {
 			reply.Rcode = dns.RcodeNameError
 			continue
 		}
-		answer, err := self.forward(ctx, asked, question.Qtype)
 		if err != nil {
 			reply.Rcode = dns.RcodeServerFailure
 			continue
@@ -942,12 +974,16 @@ func dnsCertsAwaitVerifiedVisit(ctx context.Context, world *World, serverName st
 }
 
 // Serves every connection listener accepts until it closes, as worldServeTlsEcho does, but each handshake ended on
-// what device's TlsDeviceCertificate gives serverName then, as a desktop's front presents its newest issued chain: one
-// request line read and answer(line) written back.
-func dnsCertsServeTls(device *sidecart3.T3Device, listener *sidecar.SocketListener, serverName string, answer func(line []byte) []byte, settings *WorldTlsSettings) *worldTlsEcho {
+// what device's TlsDeviceCertificate then gives the one of serverNames the visitor asks for, or the first for any other
+// name, as a desktop's front presents its newest issued chain: one request line read and answer(line) written back.
+func dnsCertsServeTls(device *sidecart3.T3Device, listener *sidecar.SocketListener, serverNames []string, answer func(line []byte) []byte, settings *WorldTlsSettings) *worldTlsEcho {
 	config := &tls.Config{
 		MinVersion: tls.VersionTLS12,
-		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			serverName := serverNames[0]
+			if slices.Contains(serverNames, hello.ServerName) {
+				serverName = hello.ServerName
+			}
 			return device.Sidecar().TlsDeviceCertificate([]string{serverName})
 		},
 	}
