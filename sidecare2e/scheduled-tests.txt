@@ -425,6 +425,10 @@ user stack default sidecare2e TestE2eUserUpd1 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserUpd2 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserUpd3 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserUpd4 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserUpd5 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserUpd6 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserUpd7 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserUpd8 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserPar15
 user stack default sidecare2e TestE2eUserPar15Enclave
 user stack default sidecare2e TestE2eUserPar15Image
