@@ -66,6 +66,7 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 		}
 		plans = newUserPlanWorld(t, ctx, newDirectComputeWorld(t, ctx, compute))
 		plans.store = &userPlanNasStore{home: home}
+		plans.widenModel9(t, ctx)
 		home.SignUp(ctx, t)
 		home.OpenNas(ctx, t)
 		networkId := home.NetworkId()

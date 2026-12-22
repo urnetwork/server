@@ -327,6 +327,8 @@ func (self *userPlanWorld) configure(name string, settings *sidecar.SidecarSetti
 	self.configureDirectDevice(name, settings)
 	settings.Plan.SignInOn = true
 	settings.Oauth.Seal.SyncInterval = 2 * time.Second
+	// A list read before a device is online is read again within a case's waits, not a minute later.
+	settings.Infer.RemoteCatalogFailureRetryInterval = time.Second
 }
 
 // One enrolled device with its own address and its own verified policy.

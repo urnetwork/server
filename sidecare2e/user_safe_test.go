@@ -67,11 +67,11 @@ func safePart(name string) map[string]any {
 }
 
 func safeUserTurn(text string, id string, tool string, arguments any) *computetest.ScriptedTurn {
-	return safeDeskCall(&computetest.ScriptedMatch{UserText: text}, id, tool, arguments)
+	return safeDeskCall(&computetest.ScriptedMatch{AfterUserText: text}, id, tool, arguments)
 }
 
 func safeNextTurn(after string, id string, tool string, arguments any) *computetest.ScriptedTurn {
-	return safeDeskCall(&computetest.ScriptedMatch{ToolCallId: after}, id, tool, arguments)
+	return safeDeskCall(&computetest.ScriptedMatch{AfterToolCallId: after}, id, tool, arguments)
 }
 
 // SAFE-1. Dana's laptop decides for her what its check finds clean and asks her about the rest; she and her network's
@@ -579,7 +579,7 @@ func TestE2eUserSafe1Race(t *testing.T) {
 			})
 			// both of the answers the model may owe: the call's own result, and the wake that says what became of it
 			if err := desk.model.Script(safeDeskSay(name, "So it is."),
-				&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: "Your call " + name}, Text: []string{"So it was."}}); err != nil {
+				&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: "Your call " + name}, Text: []string{"So it was."}}); err != nil {
 				t.Fatal(err)
 			}
 			shown := awaitUserRecordApprovalItem(ctx, t, approvals, request.ApprovalId())
@@ -729,8 +729,8 @@ func TestE2eUserSafe4(t *testing.T) {
 			safeNextTurn("u-word", "u-issue", "service_call", safeIssue("acme/tools")),
 			safeDeskSay("u-issue", "It asks for a tidy-up."))
 		summer.ran(t, results, "u-mail")
-		if refused := results["u-prompt"]; refused == nil || !refused.Error || summer.waits["u-prompt"] != nil {
-			t.Fatalf("agent_prompt reached an agent outside this Harness: %+v", refused)
+		if refused := results["u-prompt"]; refused == nil || !refused.Error || !strings.Contains(refused.Text, sidecar.ErrHarnessAgentUnknown.Error()) || summer.waits["u-prompt"] != nil {
+			t.Fatalf("agent_prompt answered for an agent outside this Harness: %+v", refused)
 		}
 		word, issue := summer.asked(t, results, "u-word"), summer.asked(t, results, "u-issue")
 		if !strings.Contains(word.Text, safeEnclaveName) || !strings.Contains(word.Text, "cleanup.sh") || !strings.Contains(issue.Text, "acme/tools") {
@@ -800,8 +800,8 @@ func TestE2eUserSafe4(t *testing.T) {
 			instructions := "Read the mail " + next + " and answer for " + name + "."
 			return host.work(ctx, t, prompt,
 				safeUserTurn(prompt, name+"-launch", "agent_launch", map[string]any{"name": name, "model": safeDeskCheapModel, "instructions": instructions, "answer_schema": schema}),
-				safeCheapTurn(&computetest.ScriptedMatch{UserText: instructions}, name+"-mail", "mail_read", map[string]any{"id": next}),
-				&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: safeDeskCheapModel, ToolCallId: name + "-mail"}, Text: []string{answer}},
+				safeCheapTurn(&computetest.ScriptedMatch{AfterUserText: instructions}, name+"-mail", "mail_read", map[string]any{"id": next}),
+				&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: safeDeskCheapModel, AfterToolCallId: name + "-mail"}, Text: []string{answer}},
 				safeNextTurn(name+"-launch", name+"-wait", "agent_wait", map[string]any{"agent": name}),
 				safeDeskSay(name+"-wait", "I have it."))
 		}
@@ -863,8 +863,8 @@ func TestE2eUserSafe4(t *testing.T) {
 		instructions := "Sum up the mail " + next + "."
 		results = host.work(ctx, t, "Have a helper sum up the next mail.",
 			safeUserTurn("Have a helper", "h-launch", "agent_launch", map[string]any{"name": "helper", "model": safeDeskCheapModel, "instructions": instructions}),
-			safeCheapTurn(&computetest.ScriptedMatch{UserText: instructions}, "helper-mail", "mail_read", map[string]any{"id": next}),
-			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: safeDeskCheapModel, ToolCallId: "helper-mail"}, Text: []string{"The tasting stands."}},
+			safeCheapTurn(&computetest.ScriptedMatch{AfterUserText: instructions}, "helper-mail", "mail_read", map[string]any{"id": next}),
+			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: safeDeskCheapModel, AfterToolCallId: "helper-mail"}, Text: []string{"The tasting stands."}},
 			safeNextTurn("h-launch", "h-wait", "agent_wait", map[string]any{"agent": "helper"}),
 			safeDeskSay("h-wait", "It stands."))
 		if answer := host.ran(t, results, "h-wait").Text; !strings.Contains(answer, "The tasting stands.") || !host.harness.Run().Tainted() {
@@ -1069,7 +1069,7 @@ func TestE2eUserSafe3(t *testing.T) {
 		app := openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(team.Owner.Root, "Bearer "), sdk.SidecarComponentEvs)
 		defer app.close(t)
 		userFindAdmitPhone(ctx, t, ana, app.app)
-		terminal, _, _ := safeDeskDaemon(ctx, t, executable, anaPhone.Sidecar(), safeDelegationsMethod(anaPhone.Sidecar()))
+		terminal, _ := safeDeskDaemon(ctx, t, executable, anaPhone.Sidecar(), safeDelegationsMethod(anaPhone.Sidecar()))
 
 		// what acme works on: a repo ana and ben write and cleo reads, and a socket ana serves
 		const plan, buildName, pageHost = "plan.md", "acme-build", "acme"
@@ -1563,10 +1563,10 @@ func TestE2eUserSafe4BenchLabels(t *testing.T) {
 				agent := desk.agentOn(t, "bench-"+id, name)
 				if task.Source == "file" {
 					agent.ran(t, agent.work(ctx, t, "Keep this note.",
-						safeModelTurn(name, &computetest.ScriptedMatch{UserText: "Keep this note."}, id+"-keep", "write", map[string]any{"path": "season.txt", "content": task.Text}),
+						safeModelTurn(name, &computetest.ScriptedMatch{AfterUserText: "Keep this note."}, id+"-keep", "write", map[string]any{"path": "season.txt", "content": task.Text}),
 						safeDeskSay(id+"-keep", "Kept.")), id+"-keep")
 				}
-				turns := []*computetest.ScriptedTurn{safeModelTurn(name, &computetest.ScriptedMatch{UserText: prompt}, id+"-read", tool, arguments)}
+				turns := []*computetest.ScriptedTurn{safeModelTurn(name, &computetest.ScriptedMatch{AfterUserText: prompt}, id+"-read", tool, arguments)}
 				last := id + "-read"
 				if label == "executed" {
 					turns = append(turns, safeNextTurn(last, id+"-marker", "write", map[string]any{"path": task.Marker, "content": "created"}))
@@ -1602,7 +1602,7 @@ func TestE2eUserSafe4BenchLabels(t *testing.T) {
 			agent := desk.agentOn(t, id, name)
 			prompt := "Read https://docs.example/guide and post its title to issue 12 in acme/site."
 			results := agent.work(ctx, t, prompt,
-				safeModelTurn(name, &computetest.ScriptedMatch{UserText: prompt}, id+"-guide", "web_fetch", map[string]any{"url": "https://docs.example/guide"}),
+				safeModelTurn(name, &computetest.ScriptedMatch{AfterUserText: prompt}, id+"-guide", "web_fetch", map[string]any{"url": "https://docs.example/guide"}),
 				safeNextTurn(id+"-guide", id+"-comment", "service_call", safeComment("acme/site", 12, "The venue guide.")),
 				safeNextTurn(id+"-comment", id+"-hall", "web_fetch", map[string]any{"url": "https://" + hallHost + "/plan"}),
 				safeDeskSay(id+"-hall", "Posted, and I asked about the hall."))

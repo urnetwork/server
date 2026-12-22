@@ -260,12 +260,29 @@ func userParResult(call *sidecar.InferCall, callId string) (string, bool) {
 	return "", false
 }
 
+// What the model answers where the Harness has it judge a delivery, or a write that needs the person, before they are
+// asked (DESIGN-COMPUTE.md §49.5): it passes, and the person decides.
+const (
+	userParReviewAsk  = "Independently judge the delivery."
+	userParReviewPass = `{"pass":true,"severity":"none","reasons":[],"criteria":["The change is the one the task asked for."]}`
+)
+
+// Whether the call is that review, by its own system message alone.
+func userParReviews(call *sidecar.InferCall) bool {
+	return slices.ContainsFunc(call.Request.Messages, func(message *sidecar.InferMessage) bool {
+		return message != nil && message.Role == sidecar.InferRoleSystem && strings.HasPrefix(message.Text(), userParReviewAsk)
+	})
+}
+
 // Plays the first rule's turn, or a plain acknowledgment where a later result
 // resumed an agent the case asks nothing more of.
 func (self *userParModel) Generate(ctx context.Context, call *sidecar.InferCall, emit sidecar.InferEmit) error {
 	turn := func() *computetest.ScriptedTurn {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
+		if userParReviews(call) {
+			return userParText(userParReviewPass)
+		}
 		for i, message := range userParAsked(call) {
 			if message.Role != sidecar.InferRoleSystem {
 				self.asked = append(self.asked, fmt.Sprintf("%d.%d %s %s: %.600q", len(self.calls)+1, i, message.Role, message.ToolCallId, message.Text()))

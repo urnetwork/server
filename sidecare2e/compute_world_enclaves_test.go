@@ -76,20 +76,31 @@ func inComputeTlsChild(t *testing.T) bool {
 	if os.Getenv(computeBudgetChildEnv) == strconv.Itoa(os.Getppid()) {
 		return true
 	}
-	timeout := defaultE2eHostsSettings().CaseTimeout
+	timeout := computeTlsChildTimeout(t)
 	ctx, cancel := context.WithTimeout(t.Context(), timeout)
 	defer cancel()
 	executable, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	command := exec.CommandContext(ctx, executable, "-test.run=^"+t.Name()+"$", "-test.timeout="+timeout.String())
+	// the child ends by its own deadline, and only a stuck one by this process's
+	command := exec.CommandContext(ctx, executable, "-test.run=^"+t.Name()+"$", "-test.timeout="+(timeout-10*time.Second).String())
 	command.Env = append(os.Environ(), computeBudgetChildEnv+"="+strconv.Itoa(os.Getpid()),
 		"BY_LOG_LOGTOSTDERR=false", "BY_LOG_STDERRTHRESHOLD=FATAL")
 	if output, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("the test's own process: %v\n%s", err, output)
 	}
 	return false
+}
+
+// A case's time, ending enough before this process's own deadline that a case that waits for ever still says where: its
+// output is read only once its process ended.
+func computeTlsChildTimeout(t *testing.T) time.Duration {
+	timeout := defaultE2eHostsSettings().CaseTimeout
+	if deadline, ok := t.Deadline(); ok {
+		timeout = min(timeout, time.Until(deadline)-15*time.Second)
+	}
+	return max(timeout, time.Second)
 }
 
 // Runs body over an enclave world in a process of its own. configure, or nil, changes the broker's enclave settings.
@@ -99,6 +110,7 @@ func runComputeEnclaveTest(t *testing.T, configure func(*computeservice.EnclaveO
 		return
 	}
 	tlsConfig := computeBudgetTLS(t)
+	timeout := computeTlsChildTimeout(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		listener, port := listenForComputeBudget(t)
 		defer listener.Close()
@@ -112,7 +124,7 @@ func runComputeEnclaveTest(t *testing.T, configure func(*computeservice.EnclaveO
 		defer world.Close()
 		https := startComputeBudgetTLS(listener, tlsConfig, &worldLb{block: world.Block(worldBlockComputeLedger)})
 		defer https.Close()
-		ctx, cancel := world.StepContext(t.Context(), world.HostsSettings().CaseTimeout)
+		ctx, cancel := world.StepContext(t.Context(), timeout)
 		defer cancel()
 		body(ctx, world)
 	})

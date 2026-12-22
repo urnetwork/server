@@ -40,9 +40,11 @@ const (
 	userBot5Follow    = "Confirm the rehearsal note."
 	userBot5Cap       = "Run the bounded rehearsal checklist."
 	userBot5ToolId    = "write-rehearsal-note"
-	userBot5TurnLimit = 4
-	userBot5VaultPath = "fixtures/rehearsal.txt"
-	userBot5VaultNote = "Dana's private fixture rehearsal note."
+	// how the desktop tells the run what its approved write did (DESIGN-COMPUTE §34.6)
+	userBot5ToolResult = "Your call " + userBot5ToolId + " (evs_write, which waited on "
+	userBot5TurnLimit  = 4
+	userBot5VaultPath  = "fixtures/rehearsal.txt"
+	userBot5VaultNote  = "Dana's private fixture rehearsal note."
 )
 
 // Dana's phone and the browser representative control one open desktop run.
@@ -208,6 +210,8 @@ func TestE2eUserBot5(t *testing.T) {
 		if rehearsal.info.Version != seed.PathVersion || rehearsal.body != userBot5Before {
 			t.Fatal("the native tool changed the shared work before an approval")
 		}
+		// the write waits for Dana while the run goes on with the browser's follow-up (DESIGN-COMPUTE §34.6)
+		waitUserBot5Stall(ctx, t, followStall, "the browser's queued follow-up")
 		// The live viewer sees normal run events while the private approval
 		// comes from an independently bound signed record.
 		for _, record := range []*sidecar.SidecarRecord{phoneRecord, pageRecord} {
@@ -217,7 +221,13 @@ func TestE2eUserBot5(t *testing.T) {
 		}
 		approveUserBot5Change(ctx, t, phone.app, page.app, phoneRecord, pageRecord, writer, gate,
 			agent, approvalId, repo.RepoId(), seed.PathVersion)
-		waitUserBot5Stall(ctx, t, followStall, "the browser's queued follow-up")
+		awaitUserBot5DesktopEvent(ctx, t, daemon, witness, "the approved write's result", func(event *sidecar.HarnessEvent) bool {
+			var steering []string
+			return event.Type == sidecar.HarnessEventQueueUpdate && event.Decode("steering", &steering) &&
+				slices.ContainsFunc(steering, func(text string) bool {
+					return strings.Contains(text, userBot5ToolResult) && strings.Contains(text, `"status":"written"`)
+				})
+		})
 		rehearsal = readUserBot5File(ctx, t, repo)
 		if rehearsal.info.Version != seed.PathVersion+1 || rehearsal.body != userBot5After ||
 			rehearsal.info.SignerSidecarId != core.Identity().SidecarId {
@@ -445,12 +455,17 @@ func scriptUserBot5Turns(t testing.TB, model *computetest.ScriptedModel, repoId 
 		{Match: &computetest.ScriptedMatch{UserText: userBot5Steer}, ToolCalls: []*computetest.ScriptedToolCall{{
 			Id: userBot5ToolId, Name: sidecar.HarnessToolEvsWrite, Arguments: string(payload),
 		}}},
-		{Match: &computetest.ScriptedMatch{ToolCallId: userBot5ToolId, ToolResultText: "written"}, Text: []string{"The note is saved."}},
+		{Match: &computetest.ScriptedMatch{ToolCallId: userBot5ToolId, ToolResultText: "This hasn't happened yet."}, Text: []string{"The note waits for Dana."}},
 		{Match: &computetest.ScriptedMatch{UserText: userBot5Follow}, Text: []string{"Reviewing the saved note."}, Stall: follow},
 	}
 	for index := range userBot5TurnLimit {
 		match := &computetest.ScriptedMatch{UserText: userBot5Cap}
-		if index != 0 {
+		switch index {
+		case 0:
+		case 1:
+			// the approved write's result waited out the stop, for this run's first gap between turns
+			match = &computetest.ScriptedMatch{UserText: userBot5ToolResult}
+		default:
 			match = &computetest.ScriptedMatch{ToolCallId: fmt.Sprintf("cap-read-%d", index-1), ToolResultText: "fixture checklist"}
 		}
 		turns = append(turns, &computetest.ScriptedTurn{Match: match, ToolCalls: []*computetest.ScriptedToolCall{{
@@ -647,9 +662,9 @@ func assertUserBot5Replay(t testing.TB, native []json.RawMessage, views ...[]*si
 	}
 }
 
-// Finds the real Harness event on the local daemon, then flushes the signed gate request.
-func awaitUserBot5DesktopApproval(ctx context.Context, t testing.TB, daemon *userBot5Daemon, client *sidecar.DaemonClient,
-	record *sidecar.SidecarRecord) sidecar.Id {
+// Reads the desktop's own events from the start until match takes one.
+func awaitUserBot5DesktopEvent(ctx context.Context, t testing.TB, daemon *userBot5Daemon, client *sidecar.DaemonClient, what string,
+	match func(*sidecar.HarnessEvent) bool) {
 	t.Helper()
 	waitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -657,7 +672,7 @@ func awaitUserBot5DesktopApproval(ctx context.Context, t testing.TB, daemon *use
 	for waitCtx.Err() == nil {
 		batch, err := daemon.events(waitCtx, client, after, 250*time.Millisecond)
 		if err != nil || batch.Gap {
-			t.Fatalf("read the native approval event: %v", err)
+			t.Fatalf("read the desktop's events for %s: %v", what, err)
 		}
 		after = batch.Next
 		for _, raw := range batch.Events {
@@ -665,25 +680,38 @@ func awaitUserBot5DesktopApproval(ctx context.Context, t testing.TB, daemon *use
 			if err := json.Unmarshal(raw, &event); err != nil {
 				t.Fatal(err)
 			}
-			if event.Type != sidecar.HarnessEventApprovalPending {
-				continue
+			if match(&event) {
+				return
 			}
-			var text string
-			if !event.Decode("approvalId", &text) {
-				t.Fatal("the desktop reported an approval without an identifier")
-			}
-			id, err := sidecar.ParseId(text)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := record.Flush(ctx); err != nil {
-				t.Fatalf("publish the desktop's signed approval request: %v", err)
-			}
-			return id
 		}
 	}
-	t.Fatalf("the run did not ask for the actual shared-file approval: %v", waitCtx.Err())
-	return sidecar.Id{}
+	t.Fatalf("the run did not reach %s: %v", what, waitCtx.Err())
+}
+
+// Finds the real Harness event on the local daemon, then flushes the signed gate request.
+func awaitUserBot5DesktopApproval(ctx context.Context, t testing.TB, daemon *userBot5Daemon, client *sidecar.DaemonClient,
+	record *sidecar.SidecarRecord) sidecar.Id {
+	t.Helper()
+	var approvalId sidecar.Id
+	awaitUserBot5DesktopEvent(ctx, t, daemon, client, "the approval of the shared file's write", func(event *sidecar.HarnessEvent) bool {
+		if event.Type != sidecar.HarnessEventApprovalPending {
+			return false
+		}
+		var text string
+		if !event.Decode("approvalId", &text) {
+			t.Fatal("the desktop reported an approval without an identifier")
+		}
+		id, err := sidecar.ParseId(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		approvalId = id
+		return true
+	})
+	if err := record.Flush(ctx); err != nil {
+		t.Fatalf("publish the desktop's signed approval request: %v", err)
+	}
+	return approvalId
 }
 
 // Both SDK replicas verify the same device-only request. The browser
