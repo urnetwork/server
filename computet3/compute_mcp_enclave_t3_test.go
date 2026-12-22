@@ -18,6 +18,18 @@ import (
 	"github.com/urnetwork/server"
 )
 
+// An incarnation of row's enclave at state, created at created.
+func insertComputeT3McpIncarnation(t3 *computeT3, row *computeservice.McpEnclaveRow, incarnation int64, state protocol.EnclaveState, created time.Time) {
+	t3.t.Helper()
+	bootstrapSha256 := sha256.Sum256(row.EnclaveId.Bytes())
+	t3.mustExec(`
+		INSERT INTO compute_enclave (enclave_id, incarnation, network_id, sponsor_sidecar_id, shape, provider, role, label,
+			egress_mode, price_per_hour_nano_usd, bootstrap_sha256, state, try_count, state_time, create_time)
+		VALUES ($1, $9, $2, $3, 'cpu-2', $4, $5, 'none', 'auto', 36000, $6, $7, 1, $8, $8)
+	`, row.EnclaveId, row.NetworkId, row.SidecarId, int16(computeservice.ComputeProviderCodeCathedral),
+		int16(protocol.EnclaveRole_ENCLAVE_ROLE_AGENTS), bootstrapSha256[:], int16(state), created, incarnation)
+}
+
 // A network's MCP enclave row, claimed, its incarnation at state and its last session at session.
 func claimComputeT3McpEnclave(t3 *computeT3, store computeservice.McpEnclaveStore, state protocol.EnclaveState, session time.Time, agentOnly bool) *computeservice.McpEnclaveRow {
 	t3.t.Helper()
@@ -25,13 +37,7 @@ func claimComputeT3McpEnclave(t3 *computeT3, store computeservice.McpEnclaveStor
 		NetworkId: server.NewId(), EnclaveId: sidecar.NewEnclaveId(), Incarnation: 1, SidecarId: server.NewId(),
 		AgentOnly: agentOnly, LastSessionTime: session, CreateTime: session,
 	}
-	bootstrapSha256 := sha256.Sum256(row.EnclaveId.Bytes())
-	t3.mustExec(`
-		INSERT INTO compute_enclave (enclave_id, incarnation, network_id, sponsor_sidecar_id, shape, provider, role, label,
-			egress_mode, price_per_hour_nano_usd, bootstrap_sha256, state, try_count, state_time, create_time)
-		VALUES ($1, 1, $2, $3, 'cpu-2', $4, $5, 'none', 'auto', 36000, $6, $7, 1, $8, $8)
-	`, row.EnclaveId, row.NetworkId, row.SidecarId, int16(computeservice.ComputeProviderCodeCathedral),
-		int16(protocol.EnclaveRole_ENCLAVE_ROLE_AGENTS), bootstrapSha256[:], int16(state), session)
+	insertComputeT3McpIncarnation(t3, row, 1, state, session)
 	claimed, created, err := store.Claim(t3.ctx, row)
 	if err != nil || !created || *claimed != *row {
 		t3.t.Fatalf("claim: %+v, %v, %v", claimed, created, err)
@@ -40,7 +46,8 @@ func claimComputeT3McpEnclave(t3 *computeT3, store computeservice.McpEnclaveStor
 }
 
 // The idle sweep's page holds the oldest enclaves that run, one marked idle-stopped whose stop did not take among them,
-// and none that stopped or failed, however old: those once filled the page for good.
+// and none that stopped or failed, however old: those once filled the page for good. One whose newer incarnation started
+// beside the row is read by that one, once it is as old as the idle time.
 func TestComputeMcpEnclaveIdleReadsWhatRunsOnT3(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		store := computeservice.NewMcpEnclaveStore(t3.env)
@@ -59,7 +66,13 @@ func TestComputeMcpEnclaveIdleReadsWhatRunsOnT3(t *testing.T) {
 			t3.t.Fatal(err)
 		}
 		before := start.Add(30 * time.Minute)
-		for limit, want := range [][]sidecar.Id{1: {marked.EnclaveId}, 2: {marked.EnclaveId, idle.EnclaveId}, 9: {marked.EnclaveId, idle.EnclaveId}} {
+		stopped := protocol.EnclaveState_ENCLAVE_STATE_STOPPED
+		restarted := claimComputeT3McpEnclave(t3, store, stopped, start.Add(5*time.Minute), false)
+		insertComputeT3McpIncarnation(t3, restarted, 2, running, before.Add(-time.Minute))
+		started := claimComputeT3McpEnclave(t3, store, stopped, start.Add(6*time.Minute), false)
+		insertComputeT3McpIncarnation(t3, started, 2, running, before)
+		for limit, want := range [][]sidecar.Id{1: {marked.EnclaveId}, 2: {marked.EnclaveId, idle.EnclaveId},
+			9: {marked.EnclaveId, idle.EnclaveId, restarted.EnclaveId}} {
 			if want == nil {
 				continue
 			}

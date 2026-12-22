@@ -36,14 +36,16 @@ func TestE2eUserPay7RedisLost(t *testing.T) {
 		t.Skipf("PAY-7's Redis loss starts and kills a Redis of its own: %v", err)
 	}
 	qualification := readTierQualification(t, "PAY-7", "default", 1)
+	closing := newTierClose(t, "PAY-7", false)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world := newComputeLedgerWorld(t)
+		world := newTierLedgerWorld(t, closing)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), world.HostsSettings().CaseTimeout)
 		defer cancel()
 		redis := startUserPay7Redis(ctx, t)
 		installComputeLedgerRedis(ctx, world, "127.0.0.1:"+userPay7RedisPort)
 		network := world.addNetwork(ctx, "dana-redis-lost", 1, world.configureDevice)
+		closing.tierNote(ctx, t, network)
 		device := network.Owner()
 		networkId := sidecar.Id(network.NetworkId)
 		const credit, reserve = 10 * computeLedgerCredit, 2 * computeLedgerCredit
@@ -115,6 +117,7 @@ func TestE2eUserPay7RedisLost(t *testing.T) {
 		if hold, err := world.holdInference(ctx, device, computeLedgerCredit); err != nil || hold == nil || !hold.Admitted {
 			t.Fatalf("a paid call after the clear: %+v, %v", hold, err)
 		}
+		closing.finish(ctx, t)
 	})
 	qualification.finish(t)
 }

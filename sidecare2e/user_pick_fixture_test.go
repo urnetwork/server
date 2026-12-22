@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
@@ -121,9 +122,16 @@ func userPickRows(_ context.Context, world *directComputeWorld) []*protocol.Infe
 	return rows
 }
 
-// Runs one case in the world, on a build that ships the fixture's projections. The signed policy carries more beside the
-// plans' disclosures.
+// Runs one case in the world, on a build that ships the fixture's projections and with each person's network on a compute
+// plan. The signed policy carries more beside the plans' disclosures.
 func runUserPick(t *testing.T, closing *caseClose, run func(ctx context.Context, t testing.TB, world *userPickWorld), more ...*sidecar.ComputePolicyDisclosure) {
+	t.Helper()
+	runUserPickOn(t, sidecart3.T3WorldStoreHosted, closing, run, more...)
+}
+
+// Runs one case as runUserPick does, in a world whose networks are of store's plan. On T3WorldStoreLocal a person joins
+// with enrollCommunity.
+func runUserPickOn(t *testing.T, store sidecart3.T3WorldStore, closing *caseClose, run func(ctx context.Context, t testing.TB, world *userPickWorld), more ...*sidecar.ComputePolicyDisclosure) {
 	t.Helper()
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
@@ -137,6 +145,7 @@ func runUserPick(t *testing.T, closing *caseClose, run func(ctx context.Context,
 		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 60
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		configureComputeLedgerWorld(settings, "")
+		settings.T3.NetworkStore = store
 		// a device whose clock a case moves on reads api's time from its answers, as from any http server's
 		settings.T3.Sidecar.DateAnswers = true
 		closing.join(settings)
@@ -180,6 +189,23 @@ func runUserPick(t *testing.T, closing *caseClose, run func(ctx context.Context,
 		world.teePath = &parTeeModels{clock: direct.clock, model: chutes}
 		run(ctx, t, world)
 	})
+}
+
+// A person alone on a Community network, with count devices. They pay for no plan, and hold the credit a case buys them.
+func (self *userPickWorld) enrollCommunity(t testing.TB, ctx context.Context, name string, count int) *userPlanPerson {
+	t.Helper()
+	network, err := self.AddNetworkBeforeMove(ctx, name, count, self.configure)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := self.VerifyNetwork(ctx, network, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if tier := model.NetworkTierOfFresh(ctx, network.NetworkId); tier != model.NetworkTierFree {
+		t.Fatalf("%s's network is on %s, want Community", name, tier)
+	}
+	self.ledger.allowNetwork(network.Owner().Sidecar().Identity().NetworkId)
+	return self.settle(t, ctx, &userPlanPerson{network: network}, network.Clients, nil)
 }
 
 // Makes a person's device what it is.
