@@ -133,6 +133,9 @@ func thr1StaysOpen(ctx context.Context, t testing.TB, desk *due6Desk, question s
 	}
 	reads.stall.Release()
 	works.reached(ctx, t, "the agent that went on")
+	// the question's card took the keys as it came: she leaves it unanswered, then stops the run
+	console.await(ctx, t, "the question's card", func(screen *userPar12Screen) bool { return screen.holds("› " + thr1Newer) })
+	console.escape(ctx, t)
 	console.stop(ctx, t)
 	left := run.leftOpen(ctx, t, 1)
 	if len(left) != 1 || left[0].Kind != "question" || left[0].Title != question || left[0].Default != thr1Newer {

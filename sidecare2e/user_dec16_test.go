@@ -182,8 +182,9 @@ func TestE2eUserDec16(t *testing.T) {
 		checkUserBot7Money(ctx, t, dana, opening, dana.client(dana.network.Owner()))
 		screen := "the app's view of the reopened runs"
 		closing.Screens().Showed("laptop", screen, dana.desk.events.shown())
-		closing.Screens().Says("laptop", screen, "Answered: Who counted the chairs?", userBot7ShownMeter(1, 1000), "Answered: Who moved the list?",
-			userBot7ShownMeter(1, 100))
+		// only a turn that calls a tool has a meter, and a run with no budget of its own has a strong run's cap on it
+		closing.Screens().Says("laptop", screen, "Answered: Who counted the chairs?", "Answered: Who wrote the first list?", "Answered: Who has the stopped list?",
+			"Answered: Who has the measured list?", userBot7ShownMeter(1, 100), userBot7ShownMeter(2, 100), "Answered: Who moved the list?")
 		closing.finish(ctx, t)
 		schedule.finish(t)
 	})
@@ -526,7 +527,7 @@ func (self *userDec16) restart(ctx context.Context, t testing.TB) {
 	desk, laptop := self.desk, self.network.Owner()
 	screen := "the app's view of the runs"
 	self.closing.Screens().Showed("laptop", screen, desk.events.shown())
-	self.closing.Screens().Says("laptop", screen, "Answered: Which chairs are new since the bench?", userBot7ShownMeter(1, 1000), userBot7ShownMeter(1, 100))
+	self.closing.Screens().Says("laptop", screen, "Answered: Which chairs are new since the bench?", "Answered: Remember that dana-measured holds the list of chairs.")
 	desk.model.check(t)
 	desk.app.Close()
 	desk.daemon.Close()
