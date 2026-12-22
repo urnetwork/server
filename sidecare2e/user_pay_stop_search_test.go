@@ -214,6 +214,12 @@ func newUserPay7Payer(ctx context.Context, world *directComputeWorld) *userPay7P
 	}
 	policy := world.fakePolicy.NewPolicy(1)
 	policy.Direct.Providers = []*sidecar.ComputePolicyDirect{world.provider.PolicyDirect()}
+	for _, seller := range world.sellers {
+		policy.Direct.Providers = append(policy.Direct.Providers, seller.policyDirect())
+	}
+	if world.extension.policy != nil {
+		world.extension.policy(policy)
+	}
 	policy.Search = line
 	if world.policy, err = world.fakePolicy.Sign(policy, computetest.FakePolicySignerPolicy); err != nil {
 		t.Fatal(err)
@@ -268,7 +274,11 @@ func newUserPay7Payer(ctx context.Context, world *directComputeWorld) *userPay7P
 	// the first pass starts the signer's cursor, without which it signs nothing
 	self.settle(ctx, 0)
 
+	worldDeps := world.extension.deps
 	world.extension.deps = func(deps *computeservice.ComputeEngineDeps) {
+		if worldDeps != nil {
+			worldDeps(deps)
+		}
 		// The stack's Redis keeps no snapshot and no append-only file, as admissions require of theirs.
 		deps.SearchSigner, deps.AdmissionsRedis = self, redis
 		deps.AdmissionsPersistence = func(context.Context) (*computeservice.ComputeRedisPersistence, error) {

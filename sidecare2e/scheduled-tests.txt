@@ -785,6 +785,17 @@ user stack hosted sidecare2e TestE2eUserSafe3
 user stack default sidecare2e TestE2eUserSafe1
 user stack default sidecare2e TestE2eUserSafe4
 user stack default sidecare2e TestE2eUserOvr1 TestE2eUserOvr1Midnight
+user stack default sidecare2e TestE2eUserOvr2 TestE2eUserOvr2Holds
+user stack default sidecare2e TestE2eUserOvr3 TestE2eUserOvr3Personal
+user stack default sidecare2e TestE2eUserOvr3Community tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserOvr4
+user stack default sidecare2e TestE2eUserOvr4Community tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserOvr5 TestE2eUserOvr5Window
+user stack default sidecare2e TestE2eUserOvr6
+user stack default sidecare2e TestE2eUserOvr7
+user stack default sidecare2e TestE2eUserOvr8
+user stack default sidecare2e TestE2eUserOvr9
+user stack default sidecare2e TestE2eUserOvr10
 user stack hosted sidecare2e TestE2eUserBw5 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw5 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw6 tags=sidecar_native_s5
