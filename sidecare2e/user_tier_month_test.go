@@ -232,7 +232,6 @@ func TestE2eUserTier9(t *testing.T) {
 
 		// Her agents spend the rest, the last of it in a real model call.
 		direct := home.direct
-		direct.ledger.allowNetwork(home.networkId)
 		if err := home.caller.acknowledge(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -720,6 +719,13 @@ func TestE2eUserTier10(t *testing.T) {
 		home.job(ctx, work.ComputeJobAutoRenew)
 		if again := home.month(enclaveId); again == nil || again.ReserveId != renewed.ReserveId {
 			t.Fatalf("another pass moved the month from %s to %+v", renewed.ReserveId, again)
+		}
+
+		// evs rereads the networks it takes no new data from every five
+		// seconds (§20.6), and hers was one while nothing was left to pay with.
+		// A new evs block reads that list now, after the top-up.
+		if err := world.Restart(WorldBlockEvs); err != nil {
+			t.Fatal(err)
 		}
 
 		// An agents' enclave started for a task reserves nothing until the

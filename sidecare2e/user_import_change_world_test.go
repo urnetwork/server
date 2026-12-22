@@ -447,8 +447,9 @@ func (self *userImportRoomWorld) delist(t testing.TB, delistings ...sidecar.Prog
 		t.Fatal(err)
 	}
 	settings := sidecar.DefaultComputePolicyBuildSettings()
-	// held off until every supported release reads the line, as this test's do
-	settings.FeaturedDelistingsSignable = true
+	// held off until every supported release reads the lines, as this test's do: the delistings, and the rooms' pins,
+	// which the policy the devices hold already has
+	settings.FeaturedDelistingsSignable, settings.EnclavesSignable = true, true
 	build, err := sidecar.NewComputePolicyBuilder(&sidecar.ComputePolicyBuilderArgs{Settings: settings, ReleaseKeys: []ssh.PublicKey{fake.Keys().Release.PublicKey()},
 		Clock: fake.Clock()}).Build(&sidecar.ComputePolicyBuildArgs{Previous: current, Changes: &sidecar.ComputePolicyChangeSet{FeaturedDelistings: line}})
 	if err != nil {

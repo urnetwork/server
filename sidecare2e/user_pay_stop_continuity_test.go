@@ -237,7 +237,13 @@ func TestE2eUserPay7Harness(t *testing.T) {
 // close.
 func runUserPay7Compute(t *testing.T, run func(context.Context, *directComputeWorld)) {
 	t.Helper()
-	closing := newTierClose(t, "PAY-7", false)
+	runUserPlanCompute(t, "PAY-7", run)
+}
+
+// The same world for another case, whose close names it.
+func runUserPlanCompute(t *testing.T, caseId string, run func(context.Context, *directComputeWorld)) {
+	t.Helper()
+	closing := newTierClose(t, caseId, false)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		closing.join(settings)

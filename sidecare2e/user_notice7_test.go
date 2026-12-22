@@ -491,10 +491,15 @@ func TestE2eUserNotice7(t *testing.T) {
 		ctx, cancel := world.StepContext(t.Context(), world.HostsSettings().CaseTimeout)
 		defer cancel()
 
+		// each sign-in is a session of its own, so that a change can end the others and keep the one it was made in
+		defer session.Testing_SetSessionCreationEnabled(true)()
+
 		// 1. Cleo has a network of her own beside the Team, Ana's own network is the Team, and Uri knows none of them.
 		team := world.newTeam(ctx, t, "notice-fields", 0)
 		ana, ben := team.ana, team.ben
 		cleo := world.addMember(ctx, t, team, "notice-cleo", 0)
+		// step 2 removes Dov, who joins now: Ana's new password signs out the laptop she admits people on
+		dov := world.addMember(ctx, t, team, "notice-dov", 0)
 		uri, err := world.NewPerson(ctx, "notice-uri")
 		if err != nil {
 			t.Fatal(err)
@@ -653,7 +658,6 @@ func TestE2eUserNotice7(t *testing.T) {
 			}
 		}
 		// a member who has a network keeps it and is given none
-		dov := world.addMember(ctx, t, team, "notice-dov", 0)
 		dovNetworks := notice7Networks(ctx, dov.UserId)
 		if err := team.DenyMember(ctx, ben, dov); err != nil {
 			t.Fatal(err)

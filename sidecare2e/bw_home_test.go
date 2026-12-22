@@ -53,14 +53,18 @@ type bwHomeSettings struct {
 	Sender *bwMailSettings
 	// Changes to a device's own mail settings, by its name.
 	AdjustMail func(name string, settings *sidecar.MailSettings)
+	// Changes to a device's other settings, by its name, as the prover hardware a computer sends mail with.
+	AdjustCore func(name string, settings *sidecar.SidecarSettings)
 	// The address Dana makes, less its domain.
 	LocalPart string
+	// How long the case has from its world's start to its close.
+	Timeout time.Duration
 }
 
 func defaultBwHomeSettings(variant string, domains ...string) *bwHomeSettings {
 	return &bwHomeSettings{
 		Variant: variant, Domains: domains, Blocks: userMailWorldBlocks(), Mail: DefaultWorldMailSettings(),
-		Sender: defaultBwMailSettings(), LocalPart: "dana",
+		Sender: defaultBwMailSettings(), LocalPart: "dana", Timeout: 5 * time.Minute,
 	}
 }
 
@@ -197,10 +201,14 @@ func (self *bwApp) openCore(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 	app, err := sdk.NewSidecarLocalWithMailSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings, self.adjustCore,
 		func() (*sidecar.MailSettings, error) {
 			settings, err := self.home.World.deviceMailSettings(self.Name, self.receives, self.home.settings.Mail)
-			if err == nil && self.home.settings.AdjustMail != nil {
+			if err != nil {
+				return nil, err
+			}
+			settings.Send.ResolverFactory = self.home.senderResolver
+			if self.home.settings.AdjustMail != nil {
 				self.home.settings.AdjustMail(self.Name, settings)
 			}
-			return settings, err
+			return settings, nil
 		})
 	if err != nil {
 		t.Fatalf("open the %s's app: %v", self.Name, err)
@@ -209,11 +217,23 @@ func (self *bwApp) openCore(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 	return app
 }
 
-// Keeps the network's store on a disk the case can hold up.
+// Keeps the network's store on a disk the case can hold up, and makes the case's own changes.
 func (self *bwApp) adjustCore(settings *sidecar.SidecarSettings) {
 	if self.disk != nil {
 		settings.Connect.StorageFs = self.disk
 	}
+	if self.home.settings.AdjustCore != nil {
+		self.home.settings.AdjustCore(self.Name, settings)
+	}
+}
+
+// A device's lookups as a sender of mail, on the world's own DNS.
+func (self *bwHome) senderResolver() (*sidecar.MailSenderResolver, error) {
+	anchors, err := self.World.dnssec.Anchors()
+	if err != nil {
+		return nil, err
+	}
+	return &sidecar.MailSenderResolver{Doh: self.World.dnssec, Anchors: anchors, DialAuthority: self.World.dnssec.DialAuthority}, nil
 }
 
 // Makes the device the store of Dana's Community network, once its own island stands.
@@ -382,7 +402,7 @@ func (self *bwApp) AwaitMessages(ctx context.Context, t testing.TB, inbox int, s
 		folder sidecar.MailFolder
 		want   int
 	}{{folder: sidecar.MailFolderInbox, want: inbox}, {folder: sidecar.MailFolderSpam, want: spam}} {
-		self.home.await(ctx, t, fmt.Sprintf("the %s's %s", self.Name, folder.folder), func() error {
+		self.home.await(ctx, t, fmt.Sprintf("the %s's mail folder %d", self.Name, folder.folder), func() error {
 			entries, err := listBwMessages(ctx, mail, folder.folder)
 			if err == nil && len(entries) != folder.want {
 				err = fmt.Errorf("it holds %d messages, not %d", len(entries), folder.want)
@@ -680,11 +700,17 @@ type bwRecord struct {
 	State    string     `json:"state"`
 }
 
-// Who signed the network's one block set into its log.
-func (self *bwApp) SecretSigner(t testing.TB) sidecar.Id {
+// One repo the network's log makes.
+type bwRepoCreate struct {
+	Kind   protocol.RepoKind
+	Signer sidecar.Id
+}
+
+// The repos the network's log makes, in its order.
+func (self *bwApp) repoCreates(t testing.TB) []*bwRepoCreate {
 	t.Helper()
 	client := self.app.Core().ConfigFollower().Client()
-	signers := []sidecar.Id{}
+	creates := []*bwRepoCreate{}
 	for _, read := range client.BridgeEntries(1, client.Pin().GetVersion()) {
 		entry, signed, create := &bridge.AuthEntry{}, &bridge.Signed{}, &protocol.RepoCreate{}
 		if err := proto.Unmarshal(read.EntryBytes, entry); err != nil {
@@ -702,12 +728,22 @@ func (self *bwApp) SecretSigner(t testing.TB) sidecar.Id {
 		if err := proto.Unmarshal(signed.GetBody(), create); err != nil {
 			t.Fatalf("entry %d's repo: %v", read.N, err)
 		}
-		if create.GetKind() == protocol.RepoKind_REPO_KIND_SECRET {
-			signer, err := sidecar.IdFromBytes(signed.GetSignerId())
-			if err != nil {
-				t.Fatal(err)
-			}
-			signers = append(signers, signer)
+		signer, err := sidecar.IdFromBytes(signed.GetSignerId())
+		if err != nil {
+			t.Fatal(err)
+		}
+		creates = append(creates, &bwRepoCreate{Kind: create.GetKind(), Signer: signer})
+	}
+	return creates
+}
+
+// Who signed the network's one block set into its log.
+func (self *bwApp) SecretSigner(t testing.TB) sidecar.Id {
+	t.Helper()
+	signers := []sidecar.Id{}
+	for _, create := range self.repoCreates(t) {
+		if create.Kind == protocol.RepoKind_REPO_KIND_SECRET {
+			signers = append(signers, create.Signer)
 		}
 	}
 	if len(signers) != 1 {
@@ -819,7 +855,7 @@ func (self *bwCase) inHome(t *testing.T, adjust func(settings *bwHomeSettings), 
 		}
 		settings.Configure = append(settings.Configure, self.closing.join)
 		world := newBwWorld(t, settings)
-		ctx, cancel := world.World.StepContext(t.Context(), 5*time.Minute)
+		ctx, cancel := world.World.StepContext(t.Context(), settings.Timeout)
 		defer cancel()
 		self.bwHome = openBwHome(ctx, t, world, settings)
 		steps(ctx, t, self)
@@ -876,7 +912,18 @@ func (self *bwCase) close(ctx context.Context, t testing.TB) {
 	} else {
 		statements = append(statements, "indexer_set by laptop")
 	}
-	statements = append(statements, "key_register by laptop", "repo_create(mailcfg) by laptop", "repo_create(vault) by laptop", "repo_create(mailbox) by laptop")
+	statements = append(statements, "key_register by laptop", "repo_create(mailcfg) by laptop")
+	// the laptop makes her vault and her mailbox side by side, so either may come first in the log
+	mailRepos := []string{"repo_create(vault) by laptop", "repo_create(mailbox) by laptop"}
+	for _, create := range self.Receiver.repoCreates(t) {
+		if create.Kind == protocol.RepoKind_REPO_KIND_MAILBOX {
+			slices.Reverse(mailRepos)
+		}
+		if create.Kind == protocol.RepoKind_REPO_KIND_MAILBOX || create.Kind == protocol.RepoKind_REPO_KIND_VAULT {
+			break
+		}
+	}
+	statements = append(statements, mailRepos...)
 	if self.Handset != nil {
 		deviceNames[self.Handset.sidecarId] = "phone"
 		admits := "laptop"
@@ -884,6 +931,10 @@ func (self *bwCase) close(ctx context.Context, t testing.TB) {
 			admits = "first device"
 		}
 		statements = append(statements, "sidecar_admit by "+admits, "key_register by phone")
+	}
+	if self.settings.Variant == userVariantHosted && 0 < self.draws[sidecar.QuotaMeterMx] && self.draws[sidecar.QuotaMeterEvs] == 0 {
+		// a hosted mailbox keeps what the MX took on evs
+		self.draws[sidecar.QuotaMeterEvs] = 1
 	}
 	self.closing.expect(&caseNetwork{
 		network: self.Network, client: self.Receiver.app.Core().ConfigFollower().Client(), deviceNames: deviceNames,

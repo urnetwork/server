@@ -52,10 +52,9 @@ func (self *userSite4Browser) fill(ctx context.Context, topOrigin string, frameO
 	return code, err
 }
 
-// SITE-4's M8 data slice uses the real mail vault and a second enrolled
-// device. Browser policy is fixture code. The separate CLI selector covers
-// native framing, the live daemon and the phone's signed revocation.
-func TestE2eUserSite4(t *testing.T) {
+// The data an extension would fill, beside SITE-4's journey (user_site_native_host_test.go): the real mail vault and a
+// second enrolled device. The browser's policy is fixture code, since the extension has none yet.
+func TestE2eSiteVaultHoldsWhatAFillNeeds(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 	t.Cleanup(cancel)
 	net := sidecartest.NewNet(ctx, nil)

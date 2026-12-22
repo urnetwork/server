@@ -427,6 +427,7 @@ func TestE2eUserTee6(t *testing.T) {
 	}}, func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
 		showed := caseCloseRunning.Load().Screens().Showed
+		plantUserTee("enclave's name", name)
 		published := userTeePublishedText(t, userTeeOfferDisclosure)
 		world.publishPolicy(func(policy *sidecar.ComputePolicy) {
 			for _, disclosure := range policy.Disclosures {
@@ -502,6 +503,7 @@ func TestE2eUserTee6(t *testing.T) {
 		arguments := map[string]any{"name": name, "shape": userTeeOfferShape, "provider": userTeeOfferProvider, "reserve_month": false}
 		world.scriptPlan("start the survey's enclave")
 		world.scriptTool("enclave_create", arguments)
+		plantUserTee("answer", "It was not created.")
 		world.script("It was not created.")
 		early := dana.newAgent("survey", userTeeModel, sidecar.HarnessHedgeOff).prompt(ctx, "Start an enclave for the survey.")
 		if answers := strings.Join(early.toolAnswers(), "\n"); early.failure != "" || !strings.Contains(answers, "enclave_create: ") || !strings.Contains(answers, userTeeOfferDisclosure) {
@@ -570,6 +572,7 @@ func TestE2eUserTee6(t *testing.T) {
 		// nothing happened yet, and her answer is what it hears next.
 		world.scriptPlan("start the survey's enclave")
 		world.scriptTool("enclave_create", arguments)
+		plantUserTee("answer", "It waits for her.")
 		world.script("It waits for her.")
 		agent := dana.newAgent("survey-again", userTeeModel, sidecar.HarnessHedgeOff)
 		asked := agent.prompt(ctx, "Start the enclave for the survey now.")
@@ -586,6 +589,7 @@ func TestE2eUserTee6(t *testing.T) {
 			t.Fatal(err)
 		}
 		requireCard(offers.card(ctx, parked.ApprovalId), name)
+		plantUserTee("answer", "She declined it.")
 		world.script("She declined it.")
 		after := dana.events.count(agent.id)
 		offers.answer(ctx, parked.ApprovalId, sidecar.SidecarDecisionDeny)
@@ -678,6 +682,10 @@ func TestE2eUserTee6CloudRegions(t *testing.T) {
 		world.publishAwsEnclaves()
 		dana := world.addPerson(ctx, "user-tee-6-regions")
 		cloud := sdk.NewSidecarCloudSetupForTest(t, dana.network.Clients[1].Sidecar())
+		// where her machine might stand is between her phone and her cloud
+		closing := caseCloseRunning.Load()
+		closing.Plant(closing.currentCapture(), "region she compares", cheaper)
+		closing.Plant(closing.currentCapture(), "region she compares", dearer)
 		read := func() *sdk.SidecarBytes {
 			t.Helper()
 			answer := make(chan *sdk.SidecarBytes, 1)
@@ -749,9 +757,12 @@ func TestE2eUserTee6CloudRegions(t *testing.T) {
 // is given that account's price for the enclave, with the label, who holds the machine and what they could do, and with
 // nothing picked. The apps sort it into the providers' offers.
 func TestE2eUserTee6OwnCloudRow(t *testing.T) {
-	clouds := &userEnc5Sam{clock: &userEnc5Clock{}, aws: sidecartest.NewFakeAws(time.Now, userEnc5Template), gcp: sidecartest.NewFakeGcp(&sidecartest.FakeGcpArgs{
-		Project: userEnc5Project, ProjectNumber: userEnc5ProjectNumber, OauthClientId: userEnc5OauthClient, Clock: sidecar.RealClock{},
-	})}
+	clouds := &userEnc5Sam{
+		clock: &userEnc5Clock{}, creates: map[string]*userEnc5Create{}, aws: sidecartest.NewFakeAws(time.Now, userEnc5Template),
+		gcp: sidecartest.NewFakeGcp(&sidecartest.FakeGcpArgs{
+			Project: userEnc5Project, ProjectNumber: userEnc5ProjectNumber, OauthClientId: userEnc5OauthClient, Clock: sidecar.RealClock{},
+		}),
+	}
 	args := &userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, Cloud: func(settings *sidecar.CloudSettings) {
 		clouds.configure(&sidecar.SidecarSettings{Cloud: settings})
 	}, Close: func(closing *caseClose) {
@@ -790,9 +801,24 @@ func TestE2eUserTee6OwnCloudRow(t *testing.T) {
 		}
 		requireNoRow("with no cloud connected")
 
+		// whose account it is, and where the machine stands, is between her phone and AWS
+		closing := caseCloseRunning.Load()
+		closing.Plant(closing.currentCapture(), "her cloud account", clouds.aws.Account())
+		closing.Plant(closing.currentCapture(), "her machine's region", userEnc5AwsRegion)
 		create := phone.create(ctx, t, phone.plan(ctx, t, userEnc5Spec(sidecar.CloudAws)).PlanId)
 		phone.approve(ctx, t, clouds.boot(ctx, t, sidecar.CloudAws, create.stack, ""))
-		create.running(ctx, t)
+		resource := create.running(ctx, t)
+		shown, err := json.Marshal(resource)
+		if err != nil || resource.Account != clouds.aws.Account() {
+			t.Fatalf("her phone shows the machine as %s, %v, in %s", shown, err, clouds.aws.Account())
+		}
+		// The invite the machine enrolled by is api's own to mint and to take.
+		closing.Screens().Showed(userTeePhone, userTeeOfferOwn, string(shown))
+		for _, body := range []string{"api response body", "api request body"} {
+			if err := closing.currentCapture().ExpectCredential("cloud_invite", sidecartest.PrivacyClassHandler, body); err != nil {
+				t.Fatal(err)
+			}
+		}
 		world.cutAt(ctx, 0, 1, dana)
 
 		// the release's dated price: the machine, AWS's tenth for SEV-SNP, and ten GiB of disk
@@ -823,12 +849,12 @@ func TestE2eUserTee6OwnCloudRow(t *testing.T) {
 	})
 }
 
-// TEE-6's row for her own Google Cloud, with its custodian.
+// TEE-6's row for her own Google Cloud, with its custodian and its price, beside the providers' offers.
 func TestE2eUserTee6CustodianRow(t *testing.T) {
-	t.Skip("not run: her Google Cloud has no row. A connected cloud's row needs its price, and Google's comes only from a Billing Catalog result " +
-		"bound to the project and its SKUs, which the adapter does not supply (sidecar/cloud_connected_price.go, QD-2195; AWS's is in " +
-		"TestE2eUserTee6OwnCloudRow). A row there also says \"Google Cloud\" as its holder: \"A1 · custodian: Google Cloud, us-central1\" waits on " +
-		"an own-cloud enclave's custody evidence, as TestE2eUserTee3OwnCloudEnclave does")
+	t.Skip("not run: her Google Cloud has no row beside the providers' offers. A row needs its price, and Google's comes only from a Billing " +
+		"Catalog result bound to the project and its SKUs, which the adapter does not supply (sidecar/cloud_connected_price.go, QD-2195). An AWS " +
+		"account's row is in TestE2eUserTee6OwnCloudRow, and \"A1 · custodian: Google Cloud, us-central1\", on the sheet of a machine she has " +
+		"picked there and on its card, in TestE2eUserTee3CreateSheet and TestE2eUserTee3OwnCloudEnclave")
 }
 
 // TEE-6's weights file, loaded into a Lium GPU enclave.

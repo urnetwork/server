@@ -1,0 +1,483 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// The desk a THR case works at (INTEGRATION.md THR-6 to THR-9): the TOOL world's computer and phone, a folder of the
+// person's own repositories cloned from the git host, their connection to that host, and the scanner, whose sweeps run
+// by a clock the case moves.
+
+package sidecare2e
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/creack/pty"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+const thrDay = 24 * time.Hour
+
+type thrDesk struct {
+	*userToolWorld
+	t     testing.TB
+	login string
+	// the desk's Harness reads its time here: its scanner, its threads' ages and its deadlines
+	clock *dueClock
+	host  *thrHost
+	// the person's own git, on the desk
+	git *computetest.FakeGitClient
+	// the folder their repositories are in, which the scanner watches
+	folder string
+}
+
+// Runs a case at login's desk, with the git host's other people beside them.
+func runThrDesk(t *testing.T, caseId string, login string, others []string, run func(ctx context.Context, t testing.TB, desk *thrDesk)) {
+	t.Helper()
+	clock := newDueClock()
+	settings := defaultUserToolWorldSettings()
+	settings.Name, settings.Case, settings.Timeout = login+"-left-open", caseId, 9*time.Minute
+	settings.DeskMethods = func(*sidecart3.T3Device) []*sidecar.DaemonMethod { return sidecar.DaemonConnectionMethods() }
+	settings.ConfigureComputer = func(_ string, device *sidecar.SidecarSettings) { device.Harness.SetClockForTest(clock) }
+	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
+		folder, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		desk := &thrDesk{userToolWorld: world, t: t, login: login, clock: clock, folder: filepath.Join(folder, "src")}
+		if err := os.Mkdir(desk.folder, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		desk.host = startThrHost(t, world.public, append([]string{login}, others...)...)
+		desk.git = newWorldGitClient(t, desk.host.FakeGitHost, login, nil)
+		installThrPolicy(t, world.desk.core, world.phone.app.Core())
+		run(ctx, t, desk)
+	})
+}
+
+// Gives the person's devices a signed compute policy, as their fetch of it does: ur connect shows the disclosure of a
+// service of the person's own out of it.
+func installThrPolicy(t testing.TB, cores ...*sidecar.Sidecar) {
+	t.Helper()
+	policies, err := computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Seed: "thr-desk", Clock: sidecar.RealClock{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := policies.Sign(policies.NewPolicy(1), computetest.FakePolicySignerPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, core := range cores {
+		device, err := policies.NewDevice(&computetest.FakePolicyDeviceArgs{Clock: sidecar.RealClock{}, Release: signed})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := sidecar.InstallComputePolicyForTest(core, device.Store, device.Gate); err != nil {
+			t.Fatalf("give a device the signed policy: %v", err)
+		}
+	}
+}
+
+// Runs git in one of the person's repositories.
+func (self *thrDesk) run(ctx context.Context, repository string, args ...string) string {
+	self.t.Helper()
+	output, err := self.git.Git(ctx, repository, args...)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	return output
+}
+
+// Adds a repository of the person's to the host, which writers may push to, and clones it into the desk's folder.
+func (self *thrDesk) clone(ctx context.Context, name string, writers ...string) string {
+	self.t.Helper()
+	repository, err := self.git.Clone(ctx, self.host.addRepository(ctx, self.login, name, writers...), filepath.Join(self.folder, name))
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	return repository
+}
+
+// Has the scanner watch the desk's folder, as ur threads add does once the person says yes at the terminal.
+func (self *thrDesk) watchFolder(ctx context.Context) {
+	self.t.Helper()
+	terminal := startUserToolTerminal(self.t, self.desk.cli.command(ctx, self.desk.cli.executable, "threads", "add", self.folder))
+	terminal.expect("Watch this folder for open work?")
+	terminal.expect("[y/N] ")
+	terminal.answer("y")
+	if screen, err := terminal.wait(); err != nil {
+		self.t.Fatalf("ur threads add: %v\n%s", err, screen)
+	}
+	if folders := self.desk.mustRun(ctx, "threads", "folders"); strings.TrimSpace(folders) != self.folder {
+		self.t.Fatalf("ur threads folders shows %q, want %s", folders, self.folder)
+	}
+}
+
+// Commits files on a branch made from from, "" for main, one commit for each, and leaves main checked out. It answers
+// the branch's tip.
+func (self *thrDesk) branch(ctx context.Context, repository string, name string, from string, commits ...map[string]string) string {
+	self.t.Helper()
+	if from == "" {
+		from = "main"
+	}
+	self.run(ctx, repository, "checkout", "--quiet", "-b", name, from)
+	return self.commit(ctx, repository, name, commits...)
+}
+
+// Adds commits to a branch, and leaves main checked out.
+func (self *thrDesk) commit(ctx context.Context, repository string, name string, commits ...map[string]string) string {
+	self.t.Helper()
+	self.run(ctx, repository, "checkout", "--quiet", name)
+	for index, files := range commits {
+		if _, err := self.git.Commit(ctx, repository, fmt.Sprintf("Work on %s, part %d", name, index+1), files); err != nil {
+			self.t.Fatal(err)
+		}
+	}
+	tip := self.run(ctx, repository, "rev-parse", "HEAD")
+	if name != "main" {
+		self.run(ctx, repository, "checkout", "--quiet", "main")
+	}
+	return tip
+}
+
+// Moves the desk's clock by and waits for the sweep the scanner then makes to end. Each sweep reads the host once more.
+func (self *thrDesk) sweep(ctx context.Context, by time.Duration) {
+	self.t.Helper()
+	before := len(self.host.connectionRequests(self.login))
+	self.clock.advanceTo(self.t, self.clock.Now().Add(by))
+	awaitPassiveVaultWithinT3(self.t, ctx, time.Minute, "the scanner's next sweep", func(context.Context) (bool, error) {
+		return before < len(self.host.connectionRequests(self.login)), nil
+	})
+	// the scanner answers one request at a time, so this one after the sweep
+	self.desk.mustRun(ctx, "threads", "folders")
+}
+
+// Lets the scanner see new work and find it unchanged an hour later, when it files it.
+func (self *thrDesk) settle(ctx context.Context) {
+	self.t.Helper()
+	settings := sidecar.DefaultThreadSettings()
+	self.sweep(ctx, settings.FolderInterval+time.Second)
+	self.sweep(ctx, settings.FolderStable+time.Second)
+}
+
+// The review an app shows now.
+func thrLeftOf(t testing.TB, app *sdk.Sidecar) *sidecar.ThreadReview {
+	t.Helper()
+	list, err := app.Threads().List()
+	if err != nil {
+		t.Fatalf("read the open threads: %v", err)
+	}
+	review := &sidecar.ThreadReview{}
+	if err := json.Unmarshal([]byte(list), review); err != nil {
+		t.Fatal(err)
+	}
+	return review
+}
+
+// Waits until an app's review holds.
+func awaitThrLeft(ctx context.Context, t testing.TB, app *sdk.Sidecar, what string, holds func(*sidecar.ThreadReview) bool) *sidecar.ThreadReview {
+	t.Helper()
+	var review *sidecar.ThreadReview
+	defer func() {
+		if t.Failed() && review != nil {
+			t.Logf("the review when %s was waited for:\n%s", what, thrLeftText(review))
+		}
+	}()
+	awaitPassiveVaultT3(t, ctx, what, func(context.Context) (bool, error) {
+		review = thrLeftOf(t, app)
+		return holds(review), nil
+	})
+	return review
+}
+
+// A review as text, for a failure to show.
+func thrLeftText(review *sidecar.ThreadReview) string {
+	lines := []string{fmt.Sprintf("%d questions, %d work, %d problems, amber %t", review.Questions, review.Work, review.Problems, review.Amber)}
+	for _, group := range review.Groups {
+		lines = append(lines, group.Kind+" "+group.Name)
+		for _, row := range group.Rows {
+			lines = append(lines, fmt.Sprintf("  %s %s %q next %q branch %q state %s waits on %s age %s amber %t closed %q", row.Id, row.What, row.Title, row.Next,
+				row.Branch, row.State, row.WaitsOn, time.Duration(row.AgeMillis)*time.Millisecond, row.Amber, row.Closed))
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// A branch's row of a review, with the kind of the group it is in; nil for none, and a failure for two.
+func thrBranchRow(t testing.TB, review *sidecar.ThreadReview, repository string, branch string) (*sidecar.ThreadReviewRow, string) {
+	t.Helper()
+	return thrRow(t, review, branch, func(row *sidecar.ThreadReviewRow) bool {
+		return row.Kind == "work" && row.Repository == repository && row.Branch == branch
+	})
+}
+
+// The row with that title.
+func thrTitleRow(t testing.TB, review *sidecar.ThreadReview, title string) (*sidecar.ThreadReviewRow, string) {
+	t.Helper()
+	return thrRow(t, review, title, func(row *sidecar.ThreadReviewRow) bool { return row.Title == title })
+}
+
+func thrRow(t testing.TB, review *sidecar.ThreadReview, name string, is func(*sidecar.ThreadReviewRow) bool) (*sidecar.ThreadReviewRow, string) {
+	t.Helper()
+	var found *sidecar.ThreadReviewRow
+	kind := ""
+	for _, group := range review.Groups {
+		for _, row := range group.Rows {
+			if !is(row) {
+				continue
+			}
+			if found != nil {
+				t.Fatalf("%s is shown twice:\n%s", name, thrLeftText(review))
+			}
+			found, kind = row, group.Kind
+		}
+	}
+	return found, kind
+}
+
+// Drops a thread in an app: the sheet the person reads, then their yes. It answers the sheet.
+func thrDropInApp(t testing.TB, app *sdk.Sidecar, id string) *sidecar.ThreadPreview {
+	t.Helper()
+	choice, err := json.Marshal(&sidecar.ThreadChoice{Verb: sidecar.ThreadDrop, Id: id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := app.Threads().Preview(string(choice))
+	if err != nil {
+		t.Fatalf("read what dropping %s does: %v", id, err)
+	}
+	preview := &sidecar.ThreadPreview{}
+	if err := json.Unmarshal([]byte(encoded), preview); err != nil {
+		t.Fatal(err)
+	}
+	if preview.Blocked != "" || preview.Digest == "" {
+		t.Fatalf("the sheet offers no drop of %s: %+v", id, preview)
+	}
+	if err := app.Threads().Drop(string(choice), preview.Digest); err != nil {
+		t.Fatalf("drop %s: %v", id, err)
+	}
+	return preview
+}
+
+// Drops a thread at the terminal: ur threads drop, no to closing its pull request too, and yes. It answers all the
+// terminal showed.
+func (self *thrDesk) dropAtTerminal(ctx context.Context, id string) string {
+	self.t.Helper()
+	const (
+		pull    = "Ask separately to close the pull request too? [y/N] "
+		confirm = "Confirm drop? [y/N] "
+	)
+	terminal := startUserToolTerminal(self.t, self.desk.cli.command(ctx, self.desk.cli.executable, "threads", "drop", id))
+	for asked := 0; asked == 0; {
+		if _, asked = terminal.expectAny(pull, confirm); asked == 0 {
+			terminal.answer("n")
+		}
+	}
+	terminal.answer("y")
+	screen, err := terminal.wait()
+	if err != nil {
+		self.t.Fatalf("ur threads drop %s: %v\n%s", id, err, screen)
+	}
+	return screen
+}
+
+// The groups and rows ur threads prints, each group's heading before its rows' ids.
+func thrPrinted(output string) []string {
+	printed := []string{}
+	for _, line := range strings.Split(output, "\n") {
+		if row, found := strings.CutPrefix(line, "  "); found && !strings.HasPrefix(row, "  ") {
+			id, _, _ := strings.Cut(row, "  ")
+			printed = append(printed, id)
+		} else if line != "" && !found {
+			printed = append(printed, line)
+		}
+	}
+	return printed
+}
+
+// The same of a review.
+func thrPrintedOf(review *sidecar.ThreadReview) []string {
+	printed := []string{}
+	if review.Questions+review.Work+review.Problems == 0 {
+		printed = append(printed, "Nothing left behind")
+	}
+	for _, group := range review.Groups {
+		printed = append(printed, fmt.Sprintf("%s (%d)", group.Name, len(group.Rows)))
+		for _, row := range group.Rows {
+			printed = append(printed, row.Id)
+		}
+	}
+	return printed
+}
+
+// The person's full-screen terminal, wide enough for a row's every part, on an agent of its own that nobody prompts.
+type thrConsole struct {
+	*userPar12Console
+	t testing.TB
+}
+
+const (
+	thrConsoleColumns = 320
+	// how the console colors a number that waits too long
+	thrAmber = "\x1b[38;5;214m"
+	thrUp    = "\x1b[A"
+	thrClear = "\x03"
+)
+
+func (self *thrDesk) openConsole(ctx context.Context, agent string, columns uint16) *thrConsole {
+	self.t.Helper()
+	command := self.desk.cli.command(ctx, self.desk.cli.executable, "harness", "--agent", agent, "--model", computetest.ScriptedModelDefaultName)
+	command.Dir = self.folder
+	console := &thrConsole{userPar12Console: startUserPar12Console(self.t, command, agent), t: self.t}
+	console.resize(columns)
+	console.await(ctx, self.t, "an empty prompt", func(screen *userPar12Screen) bool { return screen.prompt() == "> " && screen.holds("[Session]") })
+	return console
+}
+
+// Makes the window that many columns wide.
+func (self *thrConsole) resize(columns uint16) {
+	self.t.Helper()
+	if err := pty.Setsize(self.terminal, &pty.Winsize{Rows: userPar12Rows, Cols: columns}); err != nil {
+		self.t.Fatal(err)
+	}
+}
+
+// Waits for the indicator to read badge at the pills' right end, amber or not.
+func (self *thrConsole) awaitBadge(ctx context.Context, badge string, amber bool) *userPar12Screen {
+	self.t.Helper()
+	return self.await(ctx, self.t, fmt.Sprintf("%q at the pills' end, amber %t", badge, amber), func(screen *userPar12Screen) bool {
+		shown := strings.HasSuffix(strings.TrimRight(screen.rows[userPar12Rows], " "), "["+badge+"]")
+		return shown && strings.Contains(self.painted(), thrAmber+badge) == amber
+	})
+}
+
+// The row the selection is on, and its place among the rows; -1 for none.
+func (self *thrConsole) selected(screen *userPar12Screen) (string, int) {
+	for index := 1; index <= userPar12Rows; index++ {
+		if row, found := strings.CutPrefix(screen.rows[index], "› "); found {
+			return row, index
+		}
+	}
+	return "", -1
+}
+
+// The review's rows as painted, its title left out.
+func (self *thrConsole) rows(screen *userPar12Screen) []string {
+	rows := []string{}
+	for index := 2; index <= userPar12Rows; index++ {
+		row := screen.rows[index]
+		if !strings.HasPrefix(row, "› ") && !strings.HasPrefix(row, "  ") {
+			break
+		}
+		rows = append(rows, row[len("  "):])
+		if strings.HasPrefix(row, "› ") {
+			rows[len(rows)-1] = row[len("› "):]
+		}
+	}
+	return rows
+}
+
+// Presses Down to the pills and Right to the indicator, then Enter, and waits for the review.
+func (self *thrConsole) openReview(ctx context.Context, badge string) *userPar12Screen {
+	self.t.Helper()
+	self.press(self.t, userPar12Down)
+	focused := func(screen *userPar12Screen) string {
+		_, rest, found := strings.Cut(screen.prompt(), "<")
+		pill, _, closed := strings.Cut(rest, ">")
+		if !found || !closed || !strings.Contains(screen.prompt(), "[") && pill != badge {
+			return ""
+		}
+		return pill
+	}
+	pill := focused(self.await(ctx, self.t, "a pill in focus", func(screen *userPar12Screen) bool { return focused(screen) != "" }))
+	for passed := []string{}; pill != badge; {
+		if slices.Contains(passed, pill) {
+			self.t.Fatalf("the window has no %q among its pills %q", badge, passed)
+		}
+		passed = append(passed, pill)
+		self.press(self.t, userPar12Right)
+		pill = focused(self.await(ctx, self.t, "the pill after "+pill, func(screen *userPar12Screen) bool {
+			return focused(screen) != "" && focused(screen) != pill
+		}))
+	}
+	self.press(self.t, userPar12Enter)
+	return self.awaitReviewTitle(ctx, badge)
+}
+
+// Waits for the review's own title.
+func (self *thrConsole) awaitReviewTitle(ctx context.Context, badge string) *userPar12Screen {
+	self.t.Helper()
+	return self.await(ctx, self.t, "the review of "+badge, func(screen *userPar12Screen) bool {
+		return screen.rows[1] == "Left open · "+badge
+	})
+}
+
+// Presses one arrow and waits until the selection moved by exactly one row.
+func (self *thrConsole) step(ctx context.Context, arrow string) string {
+	self.t.Helper()
+	_, from := self.selected(self.await(ctx, self.t, "a selected row", func(screen *userPar12Screen) bool {
+		_, at := self.selected(screen)
+		return 0 < at
+	}))
+	want := from + 1
+	if arrow == thrUp {
+		want = from - 1
+	}
+	self.press(self.t, arrow)
+	moved := self.await(ctx, self.t, fmt.Sprintf("the selection one row on from row %d", from), func(screen *userPar12Screen) bool {
+		_, at := self.selected(screen)
+		return at == want
+	})
+	row, _ := self.selected(moved)
+	return row
+}
+
+// Moves the selection down to the row holding text.
+func (self *thrConsole) choose(ctx context.Context, text string) {
+	self.t.Helper()
+	screen := self.await(ctx, self.t, "a row with "+text, func(screen *userPar12Screen) bool {
+		_, at := self.selected(screen)
+		return 0 < at && screen.holds(text)
+	})
+	row, _ := self.selected(screen)
+	for !strings.Contains(row, text) {
+		row = self.step(ctx, userPar12Down)
+	}
+}
+
+// Moves the selection down to the row that reads text and nothing else.
+func (self *thrConsole) chooseRow(ctx context.Context, text string) {
+	self.t.Helper()
+	screen := self.await(ctx, self.t, "the row "+text, func(screen *userPar12Screen) bool {
+		_, at := self.selected(screen)
+		return 0 < at && slices.Contains(self.rows(screen), text)
+	})
+	row, _ := self.selected(screen)
+	for row != text {
+		row = self.step(ctx, userPar12Down)
+	}
+}
+
+// Drops the thread whose row holds text, in the review the pill opens, and waits for the review to come back.
+func (self *thrConsole) drop(ctx context.Context, badge string, text string) {
+	self.t.Helper()
+	self.openReview(ctx, badge)
+	self.choose(ctx, text)
+	self.press(self.t, userPar12Enter)
+	self.chooseRow(ctx, "Drop")
+	self.press(self.t, userPar12Enter)
+	self.chooseRow(ctx, "Confirm drop")
+	self.press(self.t, userPar12Enter)
+	self.await(ctx, self.t, "the review again", func(screen *userPar12Screen) bool {
+		return strings.HasPrefix(screen.rows[1], "Left open · ") && screen.rows[1] != "Left open · "+badge
+	})
+}

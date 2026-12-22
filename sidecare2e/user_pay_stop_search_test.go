@@ -46,8 +46,14 @@ const (
 func TestE2eUserPay7Search(t *testing.T) {
 	requireLoopbackOnly(t, "the PAY-7 search payer")
 	qualification := readTierQualification(t, "PAY-7", "default", 1)
-	runPayClosedCompute(t, newTierClose(t, "PAY-7", false), func(ctx context.Context, world *directComputeWorld) {
+	closing := newTierClose(t, "PAY-7", false)
+	runPayClosedCompute(t, closing, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
+		// the broker counts it at each read of the signer while a stop stands, so how often is the clock's
+		if err := closing.Surprises().Expect("the operator stops payments, and later the strange transfer does", sidecartest.CaseSurpriseAlarm,
+			`\{kind=`+computeservice.ComputeAlarmChainStopped+`\} rose by [0-9]+$`, 1, 1); err != nil {
+			t.Fatal(err)
+		}
 		payer := newUserPay7Payer(ctx, world)
 		caller := world.addCallers(ctx, "dana-search-stop", 1)[0]
 		client := world.client(caller.device)
@@ -208,6 +214,12 @@ func newUserPay7Payer(ctx context.Context, world *directComputeWorld) *userPay7P
 	}
 	policy := world.fakePolicy.NewPolicy(1)
 	policy.Direct.Providers = []*sidecar.ComputePolicyDirect{world.provider.PolicyDirect()}
+	for _, seller := range world.sellers {
+		policy.Direct.Providers = append(policy.Direct.Providers, seller.policyDirect())
+	}
+	if world.extension.policy != nil {
+		world.extension.policy(policy)
+	}
 	policy.Search = line
 	if world.policy, err = world.fakePolicy.Sign(policy, computetest.FakePolicySignerPolicy); err != nil {
 		t.Fatal(err)
@@ -262,7 +274,11 @@ func newUserPay7Payer(ctx context.Context, world *directComputeWorld) *userPay7P
 	// the first pass starts the signer's cursor, without which it signs nothing
 	self.settle(ctx, 0)
 
+	worldDeps := world.extension.deps
 	world.extension.deps = func(deps *computeservice.ComputeEngineDeps) {
+		if worldDeps != nil {
+			worldDeps(deps)
+		}
 		// The stack's Redis keeps no snapshot and no append-only file, as admissions require of theirs.
 		deps.SearchSigner, deps.AdmissionsRedis = self, redis
 		deps.AdmissionsPersistence = func(context.Context) (*computeservice.ComputeRedisPersistence, error) {

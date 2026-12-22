@@ -92,6 +92,8 @@ func TestE2eUserEnc1(t *testing.T) {
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const name, second, exit = "atlas-bench", "night-bench", "kitchen"
 		desk, rooms, meter := world.desk, world.enclaves.rooms, newUserImportMeter(t, world.userImportRoomWorld)
+		// the bot tab's first run, which opens the repo her agents share: an enclave may not (DESIGN-COMPUTE §20.4)
+		world.registerAgents(ctx, t)
 
 		// 1. She sees what there is and what it costs. Not now on the provider's disclosure leaves nothing behind.
 		if offers := desk.mustRun(ctx, "enclave", "create", "--machines"); !strings.Contains(offers, sidecar.EnclaveProviderCathedral+"  "+enclaveWorldShape) ||
@@ -165,7 +167,7 @@ func TestE2eUserEnc1(t *testing.T) {
 				}
 			}
 		}
-		if text, err := os.ReadFile(room.path("work/lily")); err != nil || strings.TrimSpace(string(text)) != "lily-42" {
+		if text, err := os.ReadFile(room.path("lily")); err != nil || strings.TrimSpace(string(text)) != "lily-42" {
 			t.Errorf("her shell worked outside the container: %q, %v", text, err)
 		}
 		if ran := room.system.rootRuns(); len(ran) != 1 || !strings.Contains(sessions["root"].output, room.system.guest) {
@@ -400,8 +402,10 @@ func (self *userEncWorld) requireHostKey(ctx context.Context, t testing.TB, room
 // and a rewritten boot bundle. Each is refused and its machine destroyed, and nothing but Dana starts it again, three
 // times at most.
 func TestE2eUserEnc1BadProviders(t *testing.T) {
+	qualification := newUserVariantRun(t, "ENC-1", "fake-provider")
 	settings := newUserEncSettings("dana-enc1-bad")
 	settings.Measured, settings.Timeout = newUserTeeEnclaves(t), 8*time.Minute
+	settings.EnrollsNone = true
 	settings.Broker = func(broker *computeservice.EnclaveOrchestratorSettings) {
 		broker.Enclave.AttestingTimeout = 20 * time.Second
 	}
@@ -447,6 +451,7 @@ func TestE2eUserEnc1BadProviders(t *testing.T) {
 			}
 			world.awaitShown(ctx, t, name, "failed")
 		}
+		userEncRestartVaults(t, world.World, qualification)
 		// the broker replaced none itself, and Dana's next start is refused before it asks her or her phone
 		cards := len(world.takeCards(t, slices.Repeat([]string{userImportCreateCard}, tries)...))
 		if refused := desk.cli.converse(ctx, nil, "enclave", "start", name); refused.err == nil || len(rooms.all()) != tries || cards != tries {
@@ -454,6 +459,7 @@ func TestE2eUserEnc1BadProviders(t *testing.T) {
 		}
 		world.requireBadEvidenceRefused(ctx, t, world.file(ctx, t, name))
 		world.requirePrivate(t, map[string]string{"ENC-1 failed enclave": name})
+		qualification.Complete()
 	})
 }
 
@@ -585,6 +591,7 @@ func (self *userEncWorld) requireBadEvidenceRefused(ctx context.Context, t testi
 // Two people create an enclave of the same name at once. Each gets a machine of their own, on a key of its own, and
 // sees no other.
 func TestE2eUserEnc1TwoPeople(t *testing.T) {
+	qualification := newUserVariantRun(t, "ENC-1", "fake-provider")
 	settings := newUserEncSettings("dana-enc1-two")
 	settings.Timeout = 7 * time.Minute
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
@@ -603,6 +610,7 @@ func TestE2eUserEnc1TwoPeople(t *testing.T) {
 				shown = append(shown, <-done)
 			}
 		})
+		userEncRestartVaults(t, world.World, qualification)
 		seen := map[sidecar.Id]bool{}
 		for index, person := range people {
 			if shown[index].err != nil {
@@ -625,6 +633,7 @@ func TestE2eUserEnc1TwoPeople(t *testing.T) {
 			t.Errorf("two creates made %d rooms", made)
 		}
 		world.requirePrivate(t, map[string]string{"ENC-1 shared name": name})
+		qualification.Complete()
 	})
 }
 
@@ -640,6 +649,7 @@ func (self *userEncWorld) addOwner(ctx context.Context, t testing.TB, name strin
 // Dana's phone approves a create and dies, and her desk finishes it. A create her desk leaves is never taken up where
 // it stood: its machine ends, and her next start provisions another from the beginning (QD-1669, QD-1670).
 func TestE2eUserEnc1PhoneDies(t *testing.T) {
+	qualification := newUserVariantRun(t, "ENC-1", "fake-provider")
 	settings := newUserEncSettings("dana-enc1-phone")
 	settings.Timeout = 7 * time.Minute
 	settings.Broker = func(broker *computeservice.EnclaveOrchestratorSettings) {
@@ -687,9 +697,17 @@ func TestE2eUserEnc1PhoneDies(t *testing.T) {
 		if target := room.at(); target.Incarnation != 2 || target.EnclaveId != file.EnclaveId || room.room.key == first.key || len(world.enclaves.rooms.all()) != 2 {
 			t.Errorf("the finished create is %+v, of %d rooms", target, len(world.enclaves.rooms.all()))
 		}
+		userEncRestartVaults(t, world.World, qualification)
 		world.requireHostKey(ctx, t, room)
 		world.awaitShown(ctx, t, name, "running")
+		qualification.Complete()
 	})
+}
+
+// Dana maps a port of her agent's container to her desktop.
+func TestE2eUserEnc1MapsListener(t *testing.T) {
+	t.Skip("not run: no release maps a listener of an enclave. DaemonListenersArgs.RootSession (sidecar/listeners_daemon.go), the sponsor's root " +
+		"session that `ur bridge expose` runs over, is nil in ur daemon until SSH-M14-05 gives one, so Map answers ErrListenersMapUnavailable")
 }
 
 // Cathedral's exec channel shows a disclosure of its own before it is used.

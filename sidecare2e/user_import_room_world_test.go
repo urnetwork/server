@@ -86,6 +86,8 @@ type userImportRoomWorldSettings struct {
 	Shape string
 	// Adjusts a room's guest before it boots, after the world's own.
 	Guest func(*sidecar.SidecarSettings)
+	// No room of the case enrolls, so api mints none of them an auth key.
+	EnrollsNone bool
 	// Starts the network's indexer in a room launched as one.
 	StartIndexer func(ctx context.Context, room *enclaveRoom, joined *sidecar.EnclaveGuestJoined, address netip.Addr) (*sidecar.EnclaveDaemonIndexer, error)
 }
@@ -304,6 +306,7 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 	}
 	self.compute = newExtendedDirectComputeWorld(t, ctx, world, &directFixtureClock{}, &directComputeExtension{
 		policy: func(policy *sidecar.ComputePolicy) {
+			self.enclaves.pinRooms(policy)
 			// what a person reads before their first import, and Cathedral's notice as it is once its rooms are offered
 			for id, version := range map[string]uint32{userImportRoomDisclosure: 1, userImportRoomProviderText: 2} {
 				policy.Disclosures = slices.DeleteFunc(policy.Disclosures, func(line *sidecar.ComputePolicyDisclosure) bool { return line.Id == id })
@@ -644,7 +647,8 @@ func (self *userImportRoomWorld) ownRoom(ctx context.Context, t testing.TB, name
 }
 
 // Accounts, in the close of the case that is running, for what the end of an enclave leaves in the logs of the devices
-// that knew it: one that was still opening a session with it gives that session up. Call it while rooms run.
+// that knew it: one that was still opening a session with it gives that session up, and one that still had something to
+// send it gets no contract for it. Call it while rooms run.
 func (self *userImportRoomWorld) expectRoomEnds(closing *caseClose, rooms ...*userImportRoom) {
 	self.t.Helper()
 	ids := []string{}
@@ -655,10 +659,17 @@ func (self *userImportRoomWorld) expectRoomEnds(closing *caseClose, rooms ...*us
 		}
 		ids = append(ids, identity.ClientId.String())
 	}
-	// at most one session from each device of each person's
-	if err := closing.Surprises().Expect("a device was still opening a session with an enclave that stopped or was removed", sidecartest.CaseSurpriseError,
-		`^\[tls\]`+caseRedisId+` client c=false (`+strings.Join(ids, "|")+`) completeHandshake failed: context canceled$`, 0, 2*len(rooms)*(1+len(self.people))); err != nil {
-		self.t.Fatal(err)
+	// at most one from each device of each person's
+	gone, mostCount := "("+strings.Join(ids, "|")+")", 2*len(rooms)*(1+len(self.people))
+	for _, end := range [][2]string{
+		{"a device was still opening a session with an enclave that stopped or was removed",
+			`^\[tls\]` + caseRedisId + ` client c=false ` + gone + ` completeHandshake failed: context canceled$`},
+		{"a device still had something to send an enclave that stopped or was removed",
+			`^\[s\]` + caseRedisId + `->\[\]\.\.\.` + gone + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
+	} {
+		if err := closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, mostCount); err != nil {
+			self.t.Fatal(err)
+		}
 	}
 }
 
