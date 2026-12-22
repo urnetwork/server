@@ -1505,6 +1505,20 @@ func (self *T3Network) Sync(ctx context.Context, version uint64) error {
 // pin, which it answers. A refusal answers api's status and message, and
 // is the *SidecarApiError a device's own act runner answers.
 func (self *T3Network) FileStatement(ctx context.Context, device *T3Device, signedType bridge.SignedType, body proto.Message) (*bridge.AuthPin, error) {
+	signedBytes, err := self.SignStatement(device, signedType, body)
+	if err != nil {
+		return nil, err
+	}
+	pin, err := self.PostStatement(ctx, device, signedBytes)
+	if err != nil {
+		return nil, fmt.Errorf("%s's %s: %w", device.Name, signedType, err)
+	}
+	return pin, self.Sync(ctx, pin.GetVersion())
+}
+
+// The statement FileStatement posts, its Signed as posted: for a caller that shows it to a reader of its own, or posts
+// it more than once.
+func (self *T3Network) SignStatement(device *T3Device, signedType bridge.SignedType, body proto.Message) ([]byte, error) {
 	follower := device.Follower()
 	if follower == nil || follower.Client() == nil {
 		return nil, fmt.Errorf("%s files by a follower that stands", device.Name)
@@ -1535,10 +1549,11 @@ func (self *T3Network) FileStatement(ctx context.Context, device *T3Device, sign
 	if err != nil {
 		return nil, err
 	}
-	signedBytes, err := proto.MarshalOptions{Deterministic: true}.Marshal(signed)
-	if err != nil {
-		return nil, err
-	}
+	return proto.MarshalOptions{Deterministic: true}.Marshal(signed)
+}
+
+// Posts a signed statement with device's token and answers its entry's pin, which nothing has synced to.
+func (self *T3Network) PostStatement(ctx context.Context, device *T3Device, signedBytes []byte) (*bridge.AuthPin, error) {
 	status, answer, err := self.world.api.Call(ctx, http.MethodPost, "/network/config/delta", device.Bearer(), &controller.NetworkConfigDeltaArgs{Signed: signedBytes})
 	if err != nil {
 		return nil, err
@@ -1552,14 +1567,13 @@ func (self *T3Network) FileStatement(ctx context.Context, device *T3Device, sign
 		if json.Unmarshal(answer, &body) == nil {
 			refusal.Code = body.Code
 		}
-		return nil, fmt.Errorf("%s's %s: POST /network/config/delta: %d %s: %w", device.Name, signedType, status, strings.TrimSpace(string(answer)), refusal)
+		return nil, fmt.Errorf("POST /network/config/delta: %d %s: %w", status, strings.TrimSpace(string(answer)), refusal)
 	}
 	result := &controller.NetworkConfigPinResult{}
 	if err := json.Unmarshal(answer, result); err != nil || result.N == 0 {
-		return nil, fmt.Errorf("%s's %s: POST /network/config/delta answered no pin", device.Name, signedType)
+		return nil, errors.New("POST /network/config/delta answered no pin")
 	}
-	pin := &bridge.AuthPin{Version: result.N, Chain: result.Chain}
-	return pin, self.Sync(ctx, pin.GetVersion())
+	return &bridge.AuthPin{Version: result.N, Chain: result.Chain}, nil
 }
 
 // Sets a statement's StatementHeader, its field named header, which every statement of the log carries.
