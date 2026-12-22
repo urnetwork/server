@@ -29,8 +29,9 @@ const (
 )
 
 // Sam reads the notice and the disclosure at his server, answers the code in a browser elsewhere and uses the plan on
-// both devices. The company then refuses his tier, which asks for no new sign-in, and later ends his login, which asks
-// once.
+// both devices and ur.io. The company then refuses his tier, which asks for no new sign-in, and later ends his login,
+// which asks once. He signs in again on ur.io's page, for every device. A native device stands in for the page's Worker
+// (sidecar.PlanPageHostForTest).
 func TestE2eUserModel8(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "MODEL-8", 3, "default")
@@ -38,9 +39,11 @@ func TestE2eUserModel8(t *testing.T) {
 	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		plans := newUserPlanWorld(t, ctx, world)
-		sam := plans.enrollAlone(t, ctx, "sam-plan", 2, nil)
-		phone, server := sam.devices[0], sam.devices[1]
+		sam := plans.enrollAlone(t, ctx, "sam-plan", 3, nil)
+		phone, server, browser := sam.devices[0], sam.devices[1], sam.devices[2]
 		terminal, app := server.terminal(t, ctx, executable), phone.app(t, ctx)
+		page := &userDec10Page{host: browser.Sidecar().PlanPageHostForTest(ctx)}
+		defer page.host.Close()
 		grok, issuer := plans.companies.grok, plans.companies.code
 		approve := func(page, code string) {
 			t.Helper()
@@ -59,7 +62,7 @@ func TestE2eUserModel8(t *testing.T) {
 			listed[0].Exit != sidecar.ModelEgressDevice || !strings.Contains(listed[0].Account, plans.companies.name) {
 			t.Fatalf("ur plan ls after signing in: %s", userPlanText(listed))
 		}
-		awaitUserPlan(t, ctx, sidecar.PlanIdGrok, sidecar.ConnectionStateActive, phone, server)
+		awaitUserPlan(t, ctx, sidecar.PlanIdGrok, sidecar.ConnectionStateActive, phone, server, browser)
 		qualification.at(t, ctx, plans, 0, server)
 
 		// The server uses the plan's models, and an agent on the phone reads a file with one.
@@ -174,6 +177,30 @@ func TestE2eUserModel8(t *testing.T) {
 		})
 		qualification.at(t, ctx, plans, 2, phone)
 
+		// Sam signs in again on ur.io. The page starts nothing before he accepted the notice it shows, and his other devices
+		// go on with the login he makes there, each by its own address while ur.io's calls leave by URnetwork.
+		listedOnPage, _ := page.list(t, ctx)
+		if plan := listedOnPage[sidecar.PlanIdGrok]; len(listedOnPage) != 1 || plan == nil || plan["state"] != string(sidecar.ConnectionStateRejected) {
+			t.Fatalf("ur.io's plans once the login ended: %v", listedOnPage)
+		}
+		requireUserDec10Refused(t, ctx, plans, page)
+		signInUserDec10Grok(t, ctx, plans, page)
+		awaitUserPlan(t, ctx, sidecar.PlanIdGrok, sidecar.ConnectionStateActive, browser, phone, server)
+		requireUserDec10Answers(t, ctx, plans, "on ur.io", sidecar.PlanIdGrok, browser)
+		skip := len(userPlanCalls(t, grok))
+		answer("Signed in on the web.")
+		if output, err := infer("Does the web's login work here?"); err != nil || output != "Signed in on the web." {
+			t.Fatalf("the server after the sign-in on ur.io: %v\n%s", err, output)
+		}
+		answer("On the phone too.")
+		if err := chat.exchange(ctx, "And on the phone?", "On the phone too."); err != nil {
+			t.Fatal(err)
+		}
+		requireUserPlanSources(t, grok, skip, server.leaf.device, phone.leaf.device)
+		if views := terminal.planList(t, ctx); len(views) != 1 || views[0].State != sidecar.ConnectionStateActive {
+			t.Fatalf("ur plan ls after the sign-in on ur.io: %s", userPlanText(views))
+		}
+
 		if world.authorizeCount.Load() != 0 || len(world.provider.Calls()) != 0 {
 			t.Fatal("a plan's call reached the broker")
 		}
@@ -185,6 +212,7 @@ func TestE2eUserModel8(t *testing.T) {
 		plans.checkTokens(t, userPlanRecord(t, ctx, phone, sam.vault), map[string][]byte{
 			userPlanContextSource: userPlanContext(t, grok),
 			"the terminal":        []byte(transcript),
+			"what ur.io was told": page.told.Bytes(),
 		})
 		qualification.complete()
 	})

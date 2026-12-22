@@ -129,7 +129,7 @@ type userVariantWorld struct {
 	Network  *sidecart3.T3Network
 	// Dana's signed-in session, as her app holds it.
 	Credential string
-	// hosted alone: the top-level device that signed the genesis.
+	// hosted alone: the top-level device that signed the genesis, nil where Dana's phone is the network's first.
 	Owner *sidecart3.T3Device
 	// nil where the variant or the settings leave the device out
 	Phone  *userSdkPhone
@@ -548,7 +548,7 @@ call="${0##*/} $*"
 printf '%s\n' "$call" >> "${0%/*}/calls.log"
 case "$call" in
 "systemctl --user daemon-reload" | "systemctl --user enable "* | "systemctl --user disable "*) exit 0 ;;
-"systemctl --user restart "* | "systemctl --user --no-block restart "* | "loginctl enable-linger") exit 0 ;;
+"systemctl --user stop "* | "systemctl --user restart "* | "systemctl --user --no-block restart "* | "loginctl enable-linger") exit 0 ;;
 esac
 echo "the variant world's service manager was not scripted for: $call" >&2
 exit 64
@@ -999,7 +999,7 @@ func (self *userVariantWorld) savePolicy(ctx context.Context, t testing.TB, poli
 		}
 		return version
 	}
-	if self.Settings.Variant == userVariantHosted {
+	if self.Owner != nil {
 		pin, err := self.World.SaveAclPolicy(ctx, &WorldNetwork{T3Network: self.Network}, self.Owner, string(policy))
 		if err != nil {
 			t.Fatalf("save Dana's policy: %v", err)

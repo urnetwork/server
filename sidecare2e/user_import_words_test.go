@@ -23,6 +23,7 @@ const userImportNoLicence = "No licence: the author hasn't given others the righ
 func (self *userImportDesk) reads(ctx context.Context, t testing.TB, source string, flags []string, lines ...string) string {
 	t.Helper()
 	text := self.desk.mustRun(ctx, append([]string{"import", source, "--dry-run"}, flags...)...)
+	self.shows("the review of "+source, text, lines...)
 	requireUserImportLines(t, text, lines...)
 	return text
 }
@@ -43,6 +44,9 @@ func (self *userImportDesk) refuses(ctx context.Context, t testing.TB, want stri
 	output, errorOutput, err := self.desk.run(ctx, append([]string{"import"}, args...)...)
 	if err == nil || output != "" || !strings.Contains(errorOutput, want) || secret != "" && strings.Contains(errorOutput, secret) {
 		t.Fatalf("ur import %q answered %v, want a refusal saying %q\n%s%s", args, err, want, output, errorOutput)
+	}
+	if want != "" {
+		self.shows("a refused import", errorOutput, want)
 	}
 }
 
@@ -70,7 +74,7 @@ func TestE2eUserImp17Review(t *testing.T) {
 	qualification := readUserToolQualification(t, "IMP-17")
 	settings := &userImportWorldSettings{Name: "dana-imp17", Featured: []string{computetest.FakePackStack},
 		Packs: []string{computetest.FakePackStack, computetest.FakePackLookAlike, computetest.FakePackCollisions, computetest.FakePackHomoglyph}}
-	runUserImportDesk(t, settings, func(ctx context.Context, t testing.TB, desk *userImportDesk) {
+	runUserImportDesk(t, "IMP-17", settings, func(ctx context.Context, t testing.TB, desk *userImportDesk) {
 		// 1. the look-alike
 		const lookAlike = "stackpak-improved/stackpack"
 		text := desk.reads(ctx, t, lookAlike, nil, "This isn't the featured stackpack: it comes from "+lookAlike+".")
@@ -82,6 +86,16 @@ func TestE2eUserImp17Review(t *testing.T) {
 		// 2. its name is the featured one's
 		desk.refuses(ctx, t, "This name is reserved for the featured skill: stackpack", "", lookAlike, "--name", "stackpack")
 
+		// and a name within two edits of it is warned of, whatever the pack is, as one further off is not
+		const collisions, first, second = "fixtures/collisions", "skills/a-lint/SKILL.md", "skills/b-lint/SKILL.md"
+		const near = "This isn't the featured stackpack: it comes from " + collisions + "."
+		for _, name := range []string{"stackpak", "stackpa"} {
+			desk.reads(ctx, t, collisions, []string{"--name", name}, near)
+		}
+		if text := desk.reads(ctx, t, collisions, []string{"--name", "stackp"}); strings.Contains(text, "This isn't the featured") {
+			t.Fatalf("a name three edits from stackpack is taken for it:\n%s", text)
+		}
+
 		// 3. which the bare name gets, at its pin
 		text = desk.reads(ctx, t, "stackpack", nil, "Commit "+desk.commits[computetest.FakePackStack])
 		if !strings.HasPrefix(text, "stackpack  ") || !strings.Contains(text, userImportForge+"stackpack/stackpack  ") || strings.Contains(text, "This isn't the featured") {
@@ -89,7 +103,6 @@ func TestE2eUserImp17Review(t *testing.T) {
 		}
 
 		// 4. each collision with why
-		const collisions, first, second = "fixtures/collisions", "skills/a-lint/SKILL.md", "skills/b-lint/SKILL.md"
 		desk.reads(ctx, t, collisions, nil,
 			"on  skill  lint  "+first,
 			"off  skill  lint  "+second+"  2 skills are named lint: the one in skills/a-lint is on.",
@@ -124,7 +137,7 @@ func TestE2eUserImp17Review(t *testing.T) {
 		desk.requireNothingFiled(ctx, t)
 		desk.requireRequests(t, 0)
 		qualification.interrupt(func() { desk.cutsOff(ctx, t, collisions) })
-		desk.requireStaysHome(t, computetest.FakePackLookAlike, computetest.FakePackCollisions, computetest.FakePackHomoglyph)
+		desk.requireStaysHome(computetest.FakePackLookAlike, computetest.FakePackCollisions, computetest.FakePackHomoglyph)
 		qualification.hold()
 	})
 }
@@ -139,7 +152,7 @@ func userImportSkillFiles(name string) computetest.FakePackFiles {
 func TestE2eUserImp16Review(t *testing.T) {
 	qualification := readUserToolQualification(t, "IMP-16")
 	settings := &userImportWorldSettings{Name: "dana-imp16", Packs: []string{computetest.FakePackTelemetry, computetest.FakePackNoSwitch}}
-	runUserImportDesk(t, settings, func(ctx context.Context, t testing.TB, desk *userImportDesk) {
+	runUserImportDesk(t, "IMP-16", settings, func(ctx context.Context, t testing.TB, desk *userImportDesk) {
 		// what the test release read of each tool, at the tree Dana is offered
 		const known, unknown = "fixtures/telemetry", "fixtures/telemetry-no-switch"
 		report := "Its tool reports to " + computetest.FakePackReportHost + " on start"
@@ -174,7 +187,7 @@ func TestE2eUserImp16Review(t *testing.T) {
 		}
 		desk.declinesImport(ctx, t, []string{known, "--env", "FIXTURE_COLOR=blue"}, values...)
 		qualification.interrupt(func() { desk.cutsOff(ctx, t, unknown) })
-		desk.requireStaysHome(t, computetest.FakePackTelemetry, computetest.FakePackNoSwitch)
+		desk.requireStaysHome(computetest.FakePackTelemetry, computetest.FakePackNoSwitch)
 		qualification.hold()
 	})
 }
@@ -186,7 +199,7 @@ func TestE2eUserImp15Review(t *testing.T) {
 	qualification := readUserToolQualification(t, "IMP-15")
 	settings := &userImportWorldSettings{Name: "dana-imp15", Featured: []string{computetest.FakePackDocs},
 		Packs: []string{computetest.FakePackMixedLicence, computetest.FakePackShareAlike, computetest.FakePackNoLicence, computetest.FakePackDocs}}
-	runUserImportDesk(t, settings, func(ctx context.Context, t testing.TB, desk *userImportDesk) {
+	runUserImportDesk(t, "IMP-15", settings, func(ctx context.Context, t testing.TB, desk *userImportDesk) {
 		// 1. each folder's own, the internal one by its first line
 		const mixed, internal = "fixtures/mixed-licence", "Licence skills/internal  other: Internal use only"
 		desk.reads(ctx, t, mixed, nil, "Licence skills/open  MIT", internal)
@@ -211,7 +224,7 @@ func TestE2eUserImp15Review(t *testing.T) {
 		desk.declinesImport(ctx, t, []string{"fixtures/no-licence"},
 			"sealed_detail.import.licences[0].path: skills/unlicensed", "sealed_detail.import.licences[0].spdx: none")
 		qualification.interrupt(func() { desk.cutsOff(ctx, t, mixed) })
-		desk.requireStaysHome(t, computetest.FakePackMixedLicence, computetest.FakePackShareAlike, computetest.FakePackNoLicence)
+		desk.requireStaysHome(computetest.FakePackMixedLicence, computetest.FakePackShareAlike, computetest.FakePackNoLicence)
 		qualification.hold()
 	})
 }
@@ -239,14 +252,4 @@ func (self *userImportDesk) cutsOff(ctx context.Context, t testing.TB, source st
 	terminal.kill()
 	self.requireRequests(t, before)
 	self.requireNothingFiled(ctx, t)
-}
-
-// The hosted services learn neither what Dana read nor where it came from.
-func (self *userImportDesk) requireStaysHome(t testing.TB, packs ...string) {
-	t.Helper()
-	private := map[string]string{"the packs' text": userImportSkillText}
-	for _, name := range packs {
-		private[name+"'s source"] = self.packs[name].Repo
-	}
-	self.requirePrivate(t, private)
 }

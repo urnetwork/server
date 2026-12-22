@@ -4,8 +4,11 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"maps"
+	"reflect"
 	"testing"
 
 	"github.com/urnetwork/sidecar"
@@ -154,4 +157,47 @@ func (self *cache21DeskRequest) arguments(t testing.TB) map[string]string {
 		}
 	}
 	return arguments
+}
+
+// The text of the result of callId in a Chat Completions request.
+func cache21DeskToolResult(body []byte, callId string) (string, error) {
+	var request struct {
+		Messages []struct {
+			Role       string `json:"role"`
+			ToolCallId string `json:"tool_call_id"`
+			Content    string `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &request); err != nil {
+		return "", err
+	}
+	for _, message := range request.Messages {
+		if message.Role == "tool" && message.ToolCallId == callId {
+			return message.Content, nil
+		}
+	}
+	return "", fmt.Errorf("the request holds no result of %s", callId)
+}
+
+// Holds a request to the one before it: every byte of that one leads it, read from the provider's cache, its settings
+// and tools are the same, and it holds added more messages. Answers how many tokens it grew by.
+func checkCache21DeskAppended(t testing.TB, cache *computetest.FakePrefixCache, before, after *cache21DeskRequest, added int) int64 {
+	t.Helper()
+	if len(after.input) != len(before.input)+added {
+		t.Fatalf("a request of %d messages followed one of %d", len(after.input), len(before.input))
+	}
+	for i, message := range before.input {
+		if !bytes.Equal(message, after.input[i]) {
+			t.Fatalf("message %d changed after it was sent", i+1)
+		}
+	}
+	if !reflect.DeepEqual(before.fixed(), after.fixed()) {
+		t.Fatal("the run's settings or tools changed after they were sent")
+	}
+	settings := cache.Settings()
+	whole := int64(len(before.record.Prefix)) / int64(settings.TokenByteCount)
+	if !bytes.HasPrefix(after.record.Prefix, before.record.Prefix) || after.record.Usage.ReadTokenCount < whole-whole%settings.StepTokenCount {
+		t.Fatalf("a request read %d tokens of the %d before it", after.record.Usage.ReadTokenCount, whole)
+	}
+	return after.record.Usage.InputTokenCount - before.record.Usage.InputTokenCount
 }

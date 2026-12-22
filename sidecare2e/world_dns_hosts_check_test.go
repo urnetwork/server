@@ -453,7 +453,7 @@ func TestWorldDnsAlarmsPage(t *testing.T) {
 	if count := run(WorldDnsAlarm{At: now, Reason: "network_repair_failed"}); count != 0 {
 		t.Fatalf("a warning paged %d times", count)
 	}
-	breaker := WorldDnsAlarm{At: now, Reason: "repair_breaker", Page: true}
+	breaker := WorldDnsAlarm{At: now, Reason: "repair_breaker _smtp._tls.TXT 60", Page: true}
 	if count := run(breaker, breaker); count != 1 {
 		t.Fatalf("the breaker paged %d times", count)
 	}
@@ -472,7 +472,7 @@ func TestWorldDnsAlarmsPage(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	hosts.alarms = append(hosts.alarms, WorldDnsAlarm{At: clock.Now(), Reason: "repair_breaker", Page: true})
+	hosts.alarms = append(hosts.alarms, WorldDnsAlarm{At: clock.Now(), Reason: "repair_breaker _smtp._tls.TXT 60", Page: true})
 	if err := clock.Advance(t.Context(), 29*24*time.Hour); err != nil {
 		t.Fatal(err)
 	}
