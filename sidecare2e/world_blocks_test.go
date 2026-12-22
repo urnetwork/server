@@ -166,11 +166,15 @@ func (self *World) runEvs(ctx context.Context, listeners *worldBlockListeners) e
 		settings.Usage = sidecar.DefaultQuotaUsageBatcherSettings()
 		settings.Usage.WindowTimeout = window
 	}
+	clusters := self.clusters()
+	if wrap := self.settings.EvsStore; wrap != nil {
+		clusters.BlobStore = wrap(clusters.BlobStore)
+	}
 	deps := &evshost.HostDeps{
 		AuthState:      evsservice.NewAclEvsAuthState(cache, self.revocations()),
 		GateViews:      evsservice.NewAclGateViews(cache),
 		ReceiptKeys:    self.credentials.receiptKeys,
-		Clusters:       self.clusters(),
+		Clusters:       clusters,
 		ClockCheck:     sidecartest.NewFakeClockCheck(nil),
 		Quota:          quota,
 		ServiceTokens:  self.t3.ServiceTokens(),
