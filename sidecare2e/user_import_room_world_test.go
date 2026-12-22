@@ -241,6 +241,7 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 // Adds the enclave world's parts to a run of the broker.
 func (self *userImportRoomWorld) installEnclaveRoutes(deps *computeservice.ComputeEngineDeps) {
 	deps.EnclaveInstallation = self.enclaves.installation()
+	deps.RegionLookup = userImportRoomRegion{fixture: deps.RegionLookup, sockets: self.enclaves.callerRegion()}
 	deps.EnclaveRecoveryHeld = func(context.Context) bool { return false }
 	deps.GroupLinked = func(group computeservice.ComputeMigrationGroup) bool {
 		return group == computeservice.ComputeMigrationGroupC1 || group == computeservice.ComputeMigrationGroupC2 || group == computeservice.ComputeMigrationGroupC3
@@ -257,6 +258,20 @@ func (self *userImportRoomWorld) installEnclaveRoutes(deps *computeservice.Compu
 	client := *provider
 	client.Transport = userImportRoomTransport{rooms: self.enclaves.rooms, other: provider.Transport}
 	deps.ProviderHttpClient = &client
+}
+
+// Places the compute fixture's own callers, and Dana's devices and rooms, which reach the broker over loopback. A broker
+// that cannot place a caller launches nothing.
+type userImportRoomRegion struct {
+	fixture computeservice.ComputeRegionLookup
+	sockets computeservice.ComputeRegionLookup
+}
+
+func (self userImportRoomRegion) Region(addr netip.Addr) (*computeservice.ComputeRegion, error) {
+	if region, err := self.fixture.Region(addr); err == nil {
+		return region, nil
+	}
+	return self.sockets.Region(addr)
 }
 
 // The broker's outbound client: Cathedral's API is the rooms', and every other host the compute fixture's.
