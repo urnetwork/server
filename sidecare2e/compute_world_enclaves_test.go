@@ -695,6 +695,12 @@ func (self *enclaveRoom) join(ctx context.Context, guest *sidecar.EnclaveGuest, 
 			return err
 		}
 	}
+	// the stock daemon follows the network by the bundle's anchor before it joins
+	if running.ConfigFollower() == nil {
+		if _, err := running.OpenMemberReplica(ctx); err != nil {
+			return fmt.Errorf("the guest's member replica: %w", err)
+		}
+	}
 	lifecycle, err := running.EnclaveIncarnationLifecycle(joined.Bootstrap, client)
 	if err != nil {
 		return err
