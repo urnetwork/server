@@ -1,0 +1,79 @@
+//go:build js && wasm && sidecar_page
+
+// Added to sidecarwasm in the page a case opens (build.sh). The browser's own engine is not built (SITE-2), so the page's
+// local model is the case's script, as every other device of a world has it: each call goes to the test, which answers
+// with the script's events. The Harness, its router, tools, record and approvals are the page's own.
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"syscall/js"
+
+	"github.com/urnetwork/sidecar"
+)
+
+func init() {
+	registerPageComponent(&pageComponentRegistration{name: "test model", start: func(network *pageNetwork) (pageComponent, error) {
+		if err := network.local.SetInferLocalEngine(&testPageModel{host: js.Global().Get("sidecarPageTest")}); err != nil {
+			return nil, err
+		}
+		return &testPageModel{}, nil
+	}})
+}
+
+// The script behind the page's router.
+type testPageModel struct {
+	host js.Value
+}
+
+func (self *testPageModel) Close() {}
+
+func (self *testPageModel) Capabilities(ctx context.Context) (*sidecar.InferDeviceCapabilities, error) {
+	device := &sidecar.InferDeviceCapabilities{}
+	return device, json.Unmarshal([]byte(self.host.Get("device").String()), device)
+}
+
+// One line of the script's answer.
+type testPageModelLine struct {
+	Event *sidecar.InferEvent `json:"event"`
+	Error *sidecar.InferError `json:"error"`
+	End   bool                `json:"end"`
+}
+
+func (self *testPageModel) Generate(ctx context.Context, call *sidecar.InferCall, emit sidecar.InferEmit) error {
+	asked, err := json.Marshal(map[string]any{"name": call.Name, "effort": call.Effort, "request": call.Request})
+	if err != nil {
+		return err
+	}
+	lines := make(chan string, 1024)
+	listener := js.FuncOf(func(this js.Value, args []js.Value) any {
+		lines <- args[0].String()
+		return nil
+	})
+	defer listener.Release()
+	id := self.host.Call("ask", string(asked), listener)
+	defer self.host.Call("leave", id)
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case text := <-lines:
+			line := &testPageModelLine{}
+			if err := json.Unmarshal([]byte(text), line); err != nil {
+				return err
+			}
+			switch {
+			case line.Error != nil:
+				return line.Error
+			case line.End:
+				return nil
+			case line.Event == nil:
+				return errors.New("the script answered nothing")
+			}
+			emit(line.Event)
+		}
+	}
+}

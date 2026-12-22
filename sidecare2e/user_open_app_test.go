@@ -185,6 +185,16 @@ func (self *open6Files) draft(t testing.TB, sessionId, text string) {
 	}
 }
 
+// What the open editor's session says of its file and of who waits on it, as the screen asks every few seconds.
+func (self *open6Files) status(t testing.TB, sessionId string) *sidecar.FileEditorResult {
+	t.Helper()
+	raw, err := self.app.Files().Status(sessionId)
+	if err != nil {
+		t.Fatalf("ask after the editor on the %s: %v", self.device, err)
+	}
+	return open6Decode[sidecar.FileEditorResult](t, "the editor's status on the "+self.device, raw)
+}
+
 // Leaves the editor, whose draft stays.
 func (self *open6Files) leave(t testing.TB, sessionId string) {
 	t.Helper()

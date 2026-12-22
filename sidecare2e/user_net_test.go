@@ -512,6 +512,11 @@ func TestE2eUserNet4(t *testing.T) {
 		ctx, cancel := world.World.StepContext(t.Context(), caseBound("NET-4"))
 		defer cancel()
 		acme, globex, initech := newUserNetTeam(ctx, t, world, closing, "acme"), newUserNetTeam(ctx, t, world, closing, "globex"), newUserNetTeam(ctx, t, world, closing, "initech")
+		// a network in its first week shares nothing outbound, which api reads as its process does at its start
+		if err := worldAgeNetwork(ctx, acme.team.NetworkId, DefaultItBridgeSettings().ShareNetworkAge); err != nil {
+			t.Fatal(err)
+		}
+		world.World.T3().OnClose(itBridgeInstallAbuseStanding(world.World.T3().Context()))
 		ana, hal, peter := acme.owner(ctx, t, "ana"), globex.owner(ctx, t, "hal"), initech.owner(ctx, t, "peter")
 		laptop, build := ana.computer(ctx, t, "ana-laptop"), ana.computer(ctx, t, "build")
 		hals, lost, peters := hal.computer(ctx, t, "hal-laptop"), hal.computer(ctx, t, "lost-laptop"), peter.computer(ctx, t, "peter-laptop")
