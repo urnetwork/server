@@ -46,7 +46,7 @@ const merge5Phone = "Cleo's phone"
 type merge5Network struct {
 	world     *World
 	networkId server.Id
-	// her app, signed in, and what it shows her
+	// her app, signed in, and what it shows her; nil in a case that only asks the api
 	api     *sdk.Api
 	screens *sidecartest.CaseScreens
 	// the token of her password sign-in
@@ -84,7 +84,7 @@ func TestE2eUserMerge5(t *testing.T) {
 		defer cancel()
 
 		defer session.Testing_SetSessionCreationEnabled(true)()
-		network := newMerge5Network(ctx, t, world, space.GetApi(), closing.Screens())
+		network := newMerge5AppNetwork(ctx, t, world, space.GetApi(), closing.Screens())
 		defer network.clients.close()
 		network.requireSessions(ctx, t, "after the sign-in", 1, 0, 0)
 
@@ -224,21 +224,45 @@ func merge5SetCap(live int) (pop func()) {
 	})
 }
 
-// Cleo's network, with her signed in to her app by her password.
-func newMerge5Network(ctx context.Context, t testing.TB, world *World, api *sdk.Api, screens *sidecartest.CaseScreens) *merge5Network {
+// Cleo's network, with her signed in by her password and no app.
+func newMerge5Network(ctx context.Context, t testing.TB, world *World) *merge5Network {
+	t.Helper()
+	return openMerge5Network(ctx, t, world, func(person *WorldPerson) string {
+		var signedIn model.AuthLoginWithPasswordResult
+		site1LoginCall(t, ctx, world.T3().Api(), http.MethodPost, "/auth/login-with-password", "",
+			&model.AuthLoginWithPasswordArgs{UserAuth: person.Email, Password: "password"}, &signedIn)
+		if signedIn.Error != nil || signedIn.Network == nil || signedIn.Network.ByJwt == nil {
+			t.Fatal("Cleo did not sign in")
+		}
+		return *signedIn.Network.ByJwt
+	})
+}
+
+// Cleo's network, with her signed in to her app by her password. What the app shows goes to screens.
+func newMerge5AppNetwork(ctx context.Context, t testing.TB, world *World, api *sdk.Api, screens *sidecartest.CaseScreens) *merge5Network {
+	t.Helper()
+	network := openMerge5Network(ctx, t, world, func(person *WorldPerson) string {
+		signedIn := userHomeAnswer(ctx, t, "sign Cleo in", func(callback connect.ApiCallback[*sdk.AuthLoginWithPasswordResult]) {
+			api.AuthLoginWithPassword(&sdk.AuthLoginWithPasswordArgs{UserAuth: person.Email, Password: "password"}, callback)
+		})
+		if signedIn.Error != nil || signedIn.Network == nil || signedIn.Network.ByJwt == "" {
+			t.Fatal("Cleo did not sign in to her app")
+		}
+		api.SetByJwt(signedIn.Network.ByJwt)
+		return signedIn.Network.ByJwt
+	})
+	network.api, network.screens = api, screens
+	return network
+}
+
+// The network of a new person, Cleo, by the token her sign-in answers.
+func openMerge5Network(ctx context.Context, t testing.TB, world *World, signIn func(person *WorldPerson) string) *merge5Network {
 	t.Helper()
 	person, err := world.NewPerson(ctx, "cleo")
 	if err != nil {
 		t.Fatal(err)
 	}
-	signedIn := userHomeAnswer(ctx, t, "sign Cleo in", func(callback connect.ApiCallback[*sdk.AuthLoginWithPasswordResult]) {
-		api.AuthLoginWithPassword(&sdk.AuthLoginWithPasswordArgs{UserAuth: person.Email, Password: "password"}, callback)
-	})
-	if signedIn.Error != nil || signedIn.Network == nil || signedIn.Network.ByJwt == "" {
-		t.Fatal("Cleo did not sign in")
-	}
-	api.SetByJwt(signedIn.Network.ByJwt)
-	bearer := "Bearer " + signedIn.Network.ByJwt
+	bearer := "Bearer " + signIn(person)
 	if _, err := world.T3().AddNetworkOf(ctx, &sidecart3.T3NetworkOf{
 		Name:          "cleo",
 		NetworkId:     person.PersonalNetworkId,
@@ -249,7 +273,7 @@ func newMerge5Network(ctx context.Context, t testing.TB, world *World, api *sdk.
 		t.Fatalf("Cleo's network: %v", err)
 	}
 	return &merge5Network{
-		world: world, networkId: person.PersonalNetworkId, api: api, screens: screens, bearer: bearer,
+		world: world, networkId: person.PersonalNetworkId, bearer: bearer,
 		clients: &controlPlaneClients{world: world, root: bearer},
 	}
 }
@@ -276,6 +300,9 @@ func (self *merge5Network) requireSessions(ctx context.Context, t testing.TB, wh
 	}
 	if len(result.Sessions) != counts.Live || current != 1 {
 		t.Errorf("%s, the list holds %d sessions of %d, with Cleo's own sign-in %d times", when, len(result.Sessions), counts.Live, current)
+	}
+	if self.api == nil {
+		return
 	}
 	self.screens.Showed(merge5Phone, "sessions "+when, self.sessionsScreen(ctx, t, when))
 	self.screens.Says(merge5Phone, "sessions "+when, merge5SessionsText(signins, true, keyClients, 0))
@@ -349,9 +376,17 @@ func (self *merge5Network) clientOf(t testing.TB, running *sidecart3.T3Sidecar) 
 	return &merge5Client{clientId: server.Id(identity.ClientId), bearer: "Bearer " + token}
 }
 
-// An API key Cleo makes in her app.
+// An API key Cleo makes, in her app where she has one.
 func (self *merge5Network) apiKey(ctx context.Context, t testing.TB) string {
 	t.Helper()
+	if self.api == nil {
+		var result model.CreateApiKeyResult
+		site1LoginCall(t, ctx, self.world.T3().Api(), http.MethodPost, "/account/api-key", self.bearer, &model.CreateApiKeyArgs{Name: "runners"}, &result)
+		if result.Error != nil || result.ApiKey == "" {
+			t.Fatalf("the API key was refused: %+v", result.Error)
+		}
+		return result.ApiKey
+	}
 	result := userHomeAnswer(ctx, t, "make the API key", func(callback connect.ApiCallback[*sdk.CreateApiKeyResult]) {
 		self.api.CreateApiKey(&sdk.CreateApiKeyArgs{Name: "runners"}, callback)
 	})
