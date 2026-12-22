@@ -140,8 +140,13 @@ func TestMailDnsDmarcTargetEvidence(t *testing.T) {
 		}
 		check.observe(job.Settings, now, finding)
 		check.observe(job.Settings, now.Add(job.Settings.SecondRetry), finding)
-		if check.prompt(job.Settings, true) != "hidden" || check.persistent(job.Settings) {
-			t.Fatal("a network-owned target triggered customer action")
+		// a fault of the target that lasts shows as URnetwork's own, and is never the customer's to act on
+		prompt := "ours"
+		if test.wantState == "ok" {
+			prompt = "hidden"
+		}
+		if got := check.prompt(job.Settings, true); got != prompt || check.persistent(job.Settings) {
+			t.Fatalf("a network-owned target that is %s prompts %q, not %q", test.state, got, prompt)
 		}
 	}
 	if len(alarms) != 3 || alarms[2] != "hosted_dnssec" {

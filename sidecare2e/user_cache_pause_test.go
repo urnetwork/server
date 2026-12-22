@@ -1,11 +1,12 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // CACHE-15: what a pause does to a run's cached head. Dana's agents run on a model that keeps a head for five minutes,
-// or for an hour at a higher write price, and stop for her, for a build and for her approval. Her app opens them on her
-// device's own Harness, whose commands run in this machine. The case moves one clock, which the provider's cache, the
-// broker, the router and the Harness all read, and holds each pause to what the provider received and billed: a longer
-// lifetime where the run's own gaps pay for it, a renewal where the build's own estimate or the policy's prior does, and
-// otherwise one rewrite. A model inside verified hardware, whose cache takes neither, is asked for neither.
+// or for an hour at a higher write price, and stop for her, for a build and for her approval. They run on her device's own
+// Harness, with a stand-in for the agents' container that runs their commands here, and her app opens and drives them.
+// The case moves one clock, which the provider's cache, the broker, the router and the Harness all read, and holds each
+// pause to what the provider received and billed: a longer lifetime where the run's own gaps pay for it, a renewal where
+// the build's own estimate or the policy's prior does, and otherwise one rewrite. A model inside verified hardware, whose
+// cache takes neither, is asked for neither.
 package sidecare2e
 
 import (
