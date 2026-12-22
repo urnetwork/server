@@ -34,6 +34,18 @@ At the end of the selected assertions, log one `SIDECAR_E2E_QUALIFICATION ` line
 
 Unqualified variants appear as `not run` in the nightly and full receipts. The scheduled phases determine the exit status of those runs. Smoke and explicit user selections require every selected phase to pass. An unqualified variant or skipped test in one of these selections returns a nonzero status. A skipped test is `not run`, with the test's own reason among its problems. `--leg live` reports the planned live legs as `not run` until a dedicated live runner can execute them. The private stack runner uses its own fixture. A case can be replayed using the command and `SIDECAR_E2E_LEG`, `SIDECAR_E2E_VARIANT`, `SIDECAR_E2E_SEED`, and `SIDECAR_E2E_CHAOS` values in `plan.json`, inside the private test environment.
 
+## A domain at an outside DNS host
+
+`World.StartDnsHosts` puts a DNS internet around a running world for cases about mail records and a Team's own domain. It stands up a signed registry, one DNS host with Domain Connect and one without, relays in front of the world's name servers, and three validating resolvers. Production's reader, signer, routes, job and monitor run unchanged and reach it by its public addresses. [World fixture](world_dns_hosts_test.go) and [its own checks](world_dns_hosts_check_test.go)
+
+- `AddVerifiedDomain` registers a Team's domain at a host and verifies it through DNS.
+- `Internet().Host(name)` adds and removes records as the customer would, opens a Domain Connect apply link, and logs every query and apply.
+- `Internet().Resolver(name)` and `Internet().Relay(name)` take faults: a stale or forged answer, a lost query, a server that lags the other. A fault counts where it acted, so a case can require that it did.
+- `RunCheck` runs one whole pass of the mail records job at a given time. `RunMonitor` runs the monitor's shared check and its log check, and pages the fake rota at `Pager`.
+- `NewMta` makes a sending mail server that caches an MTA-STS policy and retries for days on its clock. `NewReceiver` makes a receiver that judges DMARC by RFC 7489 or RFC 9989.
+
+The API reads real time and ignores a check dated in the future. A case that moves days starts its fake clock that many days back and ends near the present.
+
 ## Redis process restart
 
 Run this selector on its own on Linux. Set `redis_fixture` to the absolute physical path of a fresh fixture directory owned by the worker with mode 0700. Set `redis_owner` to the unique label value used when provisioning that fixture. Use 1–64 ASCII letters, digits, dashes, or underscores, starting with a letter or digit.
