@@ -358,6 +358,16 @@ func (self *userTeeOffers) create(ctx context.Context, decision string, between 
 	return "", nil
 }
 
+// The call a turn parked or resumed, nil for none.
+func (self *userTeeTurn) parked(eventType sidecar.HarnessEventType) *sidecar.HarnessParkedCall {
+	for _, event := range self.events {
+		if event.Type == eventType {
+			return event.ParkedCall()
+		}
+	}
+	return nil
+}
+
 // See INTEGRATION.md, TEE-6.
 func TestE2eUserTee6(t *testing.T) {
 	const name = "juniper-research"
@@ -492,28 +502,29 @@ func TestE2eUserTee6(t *testing.T) {
 		}
 		offers.requireNothingCreated(ctx, "after a declined indexer", 1)
 
-		// Step 5: her agent asks for the same machine. The request waits with its holder and the line until she answers.
+		// Step 5: her agent asks for the same machine. Its request waits with the holder and the line, the agent is told
+		// nothing happened yet, and her answer is what it hears next.
 		world.scriptPlan("start the survey's enclave")
 		world.scriptTool("enclave_create", arguments)
-		world.script("She declined it.")
+		world.script("It waits for her.")
 		agent := dana.newAgent("survey-again", userTeeModel, sidecar.HarnessHedgeOff)
-		after := agent.send("Start the enclave for the survey now.")
-		asked := dana.events.until(ctx, agent.id, after, sidecar.HarnessEventApprovalPending, sidecar.HarnessEventAgentSettled)
-		id := ""
-		if pending := asked[len(asked)-1]; pending.Type != sidecar.HarnessEventApprovalPending || !pending.Decode("approvalId", &id) {
-			t.Fatalf("her agent's create asked for no approval: %q", agent.await(ctx, after).toolAnswers())
-		}
-		approvalId, err := sidecar.ParseId(id)
-		if err != nil {
-			t.Fatal(err)
+		asked := agent.prompt(ctx, "Start the enclave for the survey now.")
+		parked := asked.parked(sidecar.HarnessEventCallParked)
+		if parked == nil || parked.ToolName != "enclave_create" || parked.ApprovalId == (sidecar.Id{}) || asked.failure != "" || asked.answer != "It waits for her." ||
+			!strings.Contains(strings.Join(asked.toolAnswers(), "\n"), "This hasn't happened yet.") {
+			t.Fatalf("her agent's create did not wait for her: %+v, %q, %q, %q", parked, asked.answer, asked.failure, asked.toolAnswers())
 		}
 		if err := dana.writer.Flush(ctx); err != nil {
 			t.Fatal(err)
 		}
-		requireCard(offers.card(ctx, approvalId), name)
-		offers.answer(ctx, approvalId, sidecar.SidecarDecisionDeny)
-		if turn := agent.await(ctx, after); turn.failure != "" || turn.answer != "She declined it." {
-			t.Fatalf("her agent ended with %q, %q", turn.answer, turn.failure)
+		requireCard(offers.card(ctx, parked.ApprovalId), name)
+		world.script("She declined it.")
+		after := dana.events.count(agent.id)
+		offers.answer(ctx, parked.ApprovalId, sidecar.SidecarDecisionDeny)
+		told := agent.await(ctx, after)
+		if resumed := told.parked(sidecar.HarnessEventCallResumed); resumed == nil || resumed.Id != parked.Id || resumed.Outcome != sidecar.HarnessParkedDenied ||
+			told.failure != "" || told.answer != "She declined it." {
+			t.Fatalf("her agent's declined create came out as %+v, %q, %q", resumed, told.answer, told.failure)
 		}
 		offers.requireNothingCreated(ctx, "after her agent's request", 1)
 

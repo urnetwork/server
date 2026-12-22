@@ -360,6 +360,8 @@ func TestE2eUserTee1(t *testing.T) {
 		if len(recorded) != len(served) || len(runInstances) != 3 || !runInstances[first.Id()] || !runInstances[second.Id()] || !runInstances[fresh.First.InstanceId] {
 			world.t.Fatalf("the record names machines %v for the run", runInstances)
 		}
+		// the broker's recovery comes round to the refused calls and the hedge's loser
+		world.clock.Advance(time.Hour)
 		world.requireLedger(ctx, directFixtureFunding, dana)
 		world.requirePrivate(map[string]string{"TEE-1 prompt": "Juniper canary", "TEE-1 answer": "Maple canary", "TEE-1 file": "Cedar canary"})
 		world.reached("the record, the ledger and the captures")

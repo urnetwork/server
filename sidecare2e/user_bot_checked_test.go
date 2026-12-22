@@ -89,6 +89,16 @@ func userBot10Passed(detail string) userBot10Check {
 	return userBot10Check{Result: "passed", Detail: detail}
 }
 
+// What Dana's terminal printed of a turn she types and watches to its end, where it says what was checked.
+func userBot10Terminal(ctx context.Context, t testing.TB, cli *userGatewayCli, name, prompt string, want userBot10Check) string {
+	t.Helper()
+	output, err := userBotFileTerminalUntil(ctx, cli, name, prompt, func(output string) bool { return strings.Contains(output, want.text()) })
+	if err != nil {
+		t.Fatalf("ur harness does not print %q: %v", want.text(), err)
+	}
+	return output
+}
+
 // What the product told the model of a failed check, from the request the index-th turn answered.
 func userBot10Told(t testing.TB, script *userParScript, index int) string {
 	t.Helper()
@@ -134,9 +144,9 @@ func testUserBot10Files(ctx context.Context, t testing.TB, desk *userParDesk) {
 	}
 	from = len(agent.feed.shown())
 	want := userBot10Passed("files parse (" + serversPath + ")")
-	output := runUserBotFileTerminal(ctx, t, desk.laptop.cli, name, jsonPrompt, repaired)
-	if !strings.Contains(output, want.text()) || strings.Contains(output, "Check failed:") {
-		t.Fatalf("ur harness does not print %q: %.6000q", want.text(), output)
+	output := userBot10Terminal(ctx, t, desk.laptop.cli, name, jsonPrompt, want)
+	if !strings.Contains(output, repaired) || strings.Contains(output, "Check failed:") {
+		t.Fatalf("ur harness prints more than the repaired answer and %q: %.6000q", want.text(), output)
 	}
 	checkUserBot10End(t, agent.settled(t, from), from, want)
 	parser := json.Unmarshal([]byte(broken), new(any)).Error()
@@ -546,7 +556,9 @@ func TestE2eUserBot10Calendar(t *testing.T) {
 		dana.awaitLink(ctx, desk.core, userTool3Label)
 		agent := desk.newAgent(ctx, "secretary", userTool3Writes...)
 		desk.script(append(userToolPlanned(t,
-			userTool3Turn(&computetest.ScriptedMatch{UserText: ask}, dana.add("visit", userTool3Label, 2, title)),
+			// the agent looks at the calendar first, so what it writes there waits for Dana
+			userTool3Turn(&computetest.ScriptedMatch{UserText: ask}, dana.list("visits", userTool3Label)),
+			userTool3Turn(&computetest.ScriptedMatch{ToolCallId: "visits", ToolResultText: `"kind":"calendar_list"`}, dana.add("visit", userTool3Label, 2, title)),
 			userTool4Answered("visit", "This hasn't happened yet", "I asked.")),
 			userTool3Told("visit", "The visit is on your calendar at ten."))...)
 		parked := dana.parked(desk.prompt(ctx, agent, ask), "visit")
@@ -630,8 +642,8 @@ func TestE2eUserBot10Laptop(t *testing.T) {
 		const question, answer = "What does an orchard need in spring?", "Pruning before the buds open."
 		desk.script(t, &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: agent.model, UserText: question}, Text: []string{answer}})
 		nothing := userBot10Check{Result: "none", Detail: "no independently checkable result"}
-		if output := runUserBotFileTerminal(ctx, t, desk.laptop.cli, name, question, answer); !strings.Contains(output, nothing.text()) {
-			t.Fatalf("ur harness does not print %q: %.6000q", nothing.text(), output)
+		if output := userBot10Terminal(ctx, t, desk.laptop.cli, name, question, nothing); !strings.Contains(output, answer) {
+			t.Fatalf("ur harness prints %q without the answer: %.6000q", nothing.text(), output)
 		}
 		checkUserBot10End(t, agent.settled(t, 0), 0, nothing)
 

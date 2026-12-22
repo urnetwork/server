@@ -239,6 +239,7 @@ user stack hosted sidecare2e TestE2eUserTeam6
 user stack default sidecare2e TestE2eUserTier16
 user stack default sidecare2e TestE2eUserTier17
 user stack default sidecare2e TestE2eUserTier20
+user stack default sidecare2e TestE2eUserTier26
 user stack default sidecare2e TestE2eUserTier28
 user stack default sidecare2e TestE2eUserTier29
 user stack default sidecare2e TestE2eUserTier30
@@ -267,6 +268,8 @@ user stack default sidecare2e TestE2eUserCache9Direct
 user stack default sidecare2e TestE2eUserCache10
 user stack default sidecare2e TestE2eUserCache10Gemini
 user stack default sidecare2e TestE2eUserDue1
+user stack default sidecare2e TestE2eUserDue1LocalTime
+user stack default sidecare2e TestE2eUserDue1Terminal
 user stack default sidecare2e TestE2eUserDue1Phone
 user stack default sidecare2e TestE2eUserDue2
 user stack default sidecare2e TestE2eUserDue2Cap
@@ -371,10 +374,17 @@ user stack default sidecare2e TestE2eUserTmpl10
 user stack default sidecare2e TestE2eUserTmpl10Guardrails
 user stack default sidecare2e TestE2eUserTmpl7Refused
 user stack default sidecare2e TestE2eUserTmpl9Update
+user stack default sidecare2e TestE2eUserCache2
 user stack default sidecare2e TestE2eUserCache3
 user stack default sidecare2e TestE2eUserCache3Redaction
 user stack default sidecare2e TestE2eUserCache4
 user stack default sidecare2e TestE2eUserCache5
+user stack default sidecare2e TestE2eUserTee6
+user stack default sidecare2e TestE2eUserTee7
+user stack default sidecare2e TestE2eUserTee8
+user stack default sidecare2e TestE2eUserTee9
+user stack default sidecare2e TestE2eUserTee10
+user stack default sidecare2e TestE2eUserTee10OwnCloudEnclave
 user stack default sidecare2e TestE2eUserTmpl11
 user stack default sidecare2e TestE2eUserTmpl11Gate
 user stack default sidecare2e TestE2eUserTmpl11Weekly

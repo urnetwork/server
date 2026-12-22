@@ -143,6 +143,21 @@ func (self *cache21DeskPlan) route() *cache21DeskRoute {
 		}}
 }
 
+// Every request the plan's API received was answered from the script: one it has no answer for is refused before the
+// cache reads it, and a run may go on without.
+func (self *cache21DeskPlan) checkAnswered(t testing.TB) {
+	t.Helper()
+	asked := 0
+	for _, request := range self.api.Requests() {
+		if request.Method == http.MethodPost && request.Path == "/v1/responses" {
+			asked += 1
+		}
+	}
+	if answered := len(self.cache.Records()); asked != answered {
+		t.Fatalf("the plan's API was asked %d times and answered %d", asked, answered)
+	}
+}
+
 // The body of each model request the plan's API received, in order, and what its cache read of it.
 func (self *cache21DeskPlan) requests(t testing.TB) []*cache21DeskRequest {
 	t.Helper()
