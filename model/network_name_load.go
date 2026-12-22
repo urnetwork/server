@@ -28,10 +28,10 @@ import (
 
 type NetworkNameLoadSettings struct {
 	// The longest the start of a service that checks names waits for them
-	// before it serves. Its container is given up when it does not answer
-	// within two minutes of its start, and the rest of the start takes a few
-	// seconds, so the wait stays well under that: a process that cannot load
-	// the names still serves everything else.
+	// before it serves. A container that does not serve within two minutes of
+	// its start is stopped, and the load is slower when many processes start
+	// at once, so the wait is half of that: a process that has not loaded the
+	// names by then serves everything but the name checks, which wait on.
 	StartTimeout time.Duration
 	// The longest one name check waits for the names, well under the api's
 	// write timeout.
@@ -40,7 +40,7 @@ type NetworkNameLoadSettings struct {
 
 func DefaultNetworkNameLoadSettings() *NetworkNameLoadSettings {
 	return &NetworkNameLoadSettings{
-		StartTimeout: 90 * time.Second,
+		StartTimeout: 60 * time.Second,
 		CheckTimeout: 10 * time.Second,
 	}
 }
