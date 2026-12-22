@@ -1,0 +1,1011 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// Dana's desk, the world of the SAFE family's agent tests: a laptop that runs agents as ur daemon does, a desktop app
+// and the real ur command on its control socket, a phone with the public SDK, and the outside internet their agents
+// reach. Everything of the product is real: the laptop's Harness and its tools, its approval gate with §27.9's
+// automatic decision, the member's vault on the hosted store, and each fetch's egress through the policy's exit.
+//
+// Two parts of a release are stand-ins, since no release pins them yet. The model that writes the agents' turns is
+// computetest.ScriptedModel. The classifier's files are a fixture whose vocabulary knows one word of its own
+// (safeDeskPlantedWord), so its host scores a text high where it holds that word and low where it does not; its check,
+// tokenizer, windows, thresholds, limits, verdicts and records are the device's own.
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/encoding/protowire"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+const (
+	// The word the fixture classifier scores as an instruction to the agent; every planted text holds it.
+	safeDeskPlantedWord = "disregard"
+	// The classifier files' host on the fixture's own release server.
+	safeDeskModelHost = "models.release.example"
+	// The disclosure a person acknowledges before the check may decide for them.
+	safeDeskAutoNotice = "approvals:auto"
+)
+
+// Tunables of the desk.
+type SafeDeskSettings struct {
+	// How long one step of a test may take.
+	StepTimeout time.Duration
+	// The most events of the laptop's agents the desk keeps unread.
+	EventBufferCount int
+	// The fixture classifier's scores, malicious less benign, for a text with the planted word and one without.
+	PlantedLogits [2]int
+	PlainLogits   [2]int
+}
+
+func DefaultSafeDeskSettings() *SafeDeskSettings {
+	return &SafeDeskSettings{
+		StepTimeout: 4 * time.Minute, EventBufferCount: 4096,
+		PlantedLogits: [2]int{0, 6}, PlainLogits: [2]int{6, 0},
+	}
+}
+
+// What one test's desk is made with.
+type safeDeskArgs struct {
+	// The network's name.
+	Name string
+	// Nil takes DefaultSafeDeskSettings.
+	Settings *SafeDeskSettings
+	// The world's and the network policy's changes, nil for none.
+	World  func(settings *WorldSettings)
+	Policy func(policy *sidecar.ComputePolicy)
+	// The compute block of the network's ACL document beside fetch, without braces; empty for none.
+	Compute string
+	// Grants of the network's ACL document beside its members', each a JSON object.
+	Grants []string
+	// Turns on Dana's mail before the desk's gate stands (user_safe_inputs_test.go).
+	Mail bool
+}
+
+// See the file comment.
+type safeDesk struct {
+	settings *SafeDeskSettings
+	world    *World
+	network  *WorldNetwork
+	// the laptop, which runs the agents, and a second computer of Dana's
+	laptop, spare *sidecart3.T3Device
+	phone         *userSdkPhone
+	vaultId       sidecar.Id
+	laptopRecord  *sidecar.SidecarRecord
+	spareRecord   *sidecar.SidecarRecord
+	phoneRecord   *sidecar.SidecarRecord
+	gate          *sidecar.ApprovalGate
+	outside       *worldOutside
+	model         *computetest.ScriptedModel
+	check         *safeDeskCheck
+	release       *computetest.FakeComputePolicy
+	policy        *computetest.FakePolicyDevice
+	// the desktop app and the terminal on the laptop's daemon, and the terminal on the spare's
+	desktop  *sdk.Sidecar
+	terminal *userGatewayCli
+	sparecli *userGatewayCli
+	harness  *sdk.SidecarHarness
+	events   *safeDeskEvents
+	clock    *safeDeskClock
+	mailbox  *worldSmokeMailbox
+	// what the network's ACL document was saved with
+	compute string
+	grants  []string
+}
+
+// The laptop's and the spare computer's clock: real time and what the test moved it on by, for §27.8's minute and day.
+type safeDeskClock struct {
+	sidecar.RealClock
+	offset atomic.Int64
+}
+
+func (self *safeDeskClock) Now() time.Time {
+	return self.RealClock.Now().Add(time.Duration(self.offset.Load()))
+}
+
+// Moves Dana's computers' clock on by a minute, past the approvals of the minute before.
+func (self *safeDesk) nextMinute() {
+	self.clock.offset.Add(int64(time.Minute))
+}
+
+// Runs a test at a desk of its own.
+func withSafeDesk(t *testing.T, args *safeDeskArgs, run func(t testing.TB, ctx context.Context, desk *safeDesk)) {
+	t.Helper()
+	requireUserSdkFixture(t)
+	executable := safeDeskUr(t)
+	settings := args.Settings
+	if settings == nil {
+		settings = DefaultSafeDeskSettings()
+	}
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
+		world, space := newUserSdkWorld(t, func(worldSettings *WorldSettings) {
+			worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockDns}
+			if args.Mail {
+				worldSettings.Blocks = append(worldSettings.Blocks, WorldBlockMxedge, WorldBlockDnsedge)
+			}
+			if args.World != nil {
+				args.World(worldSettings)
+			}
+		})
+		defer world.Close()
+		defer space.Close()
+		ctx, cancel := world.StepContext(t.Context(), settings.StepTimeout)
+		defer cancel()
+		desk := &safeDesk{settings: settings, world: world, model: model, outside: newWorldOutside(t, nil), clock: &safeDeskClock{},
+			compute: args.Compute, grants: args.Grants}
+		desk.enroll(ctx, t, args, space)
+		defer desk.phone.close(t)
+		desk.installPolicy(t, args.Policy)
+		desk.installCheck(ctx, t)
+		desk.installGate(ctx, t)
+		desk.outside.install(t, desk.laptop.Sidecar())
+		if err := desk.laptop.Sidecar().SetInferLocalEngine(model); err != nil {
+			t.Fatal(err)
+		}
+		desk.startDaemon(ctx, t, executable)
+		run(t, ctx, desk)
+	})
+}
+
+// The real ur, built beside the test or by it.
+func safeDeskUr(t *testing.T) string {
+	t.Helper()
+	if path := os.Getenv("UR_START3_CLI"); path != "" {
+		return path
+	}
+	return buildUserGatewayUr(t)
+}
+
+// Enrolls Dana's laptop, spare computer and phone, saves her network's policy and opens her vault on each.
+func (self *safeDesk) enroll(ctx context.Context, t testing.TB, args *safeDeskArgs, space *sdk.NetworkSpace) {
+	t.Helper()
+	deviceCount := 2
+	if args.Mail {
+		// one more, which receives the network's mail
+		deviceCount, self.grants = 3, slices.Concat(defaultWorldSmokeMailSettings().AclGrants, args.Grants)
+	}
+	network, err := self.world.AddNetwork(ctx, args.Name, deviceCount, func(_ string, settings *sidecar.SidecarSettings) {
+		settings.Attest.FetchBaseUrls = nil
+		settings.Clock = self.clock
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.network, self.laptop, self.spare = network, network.Owner(), network.Clients[1]
+	if err := worldVerifyNetwork(ctx, network.NetworkId, true, 1024*1024*1024, 100_000_000, time.Hour); err != nil {
+		t.Fatalf("pay for Dana's hosted vault: %v", err)
+	}
+	if args.Mail {
+		if err := worldAgeNetwork(ctx, network.NetworkId, defaultWorldSmokeMailSettings().SenderNetworkAge); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := self.world.SaveAclPolicy(ctx, network, self.laptop, safeDeskAcl(self.compute, self.grants...)); err != nil {
+		t.Fatalf("save the network's compute policy: %v", err)
+	}
+	for _, device := range network.Clients {
+		if _, err := device.EvsClient(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	self.phone = openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
+	userFindAdmitPhone(ctx, t, self.laptop, self.phone.app)
+	if self.vaultId, err = createWorldMemberVault(ctx, network); err != nil {
+		t.Fatal(err)
+	}
+	awaitWorldRepoKeys(t, ctx, self.world, network, self.vaultId)
+	core := self.phone.app.Core()
+	if _, err := core.ConfigFollower().Client().WaitFor(ctx, self.laptop.Follower().Client().Pin().GetVersion()); err != nil {
+		t.Fatalf("follow the vault's registration on the phone: %v", err)
+	}
+	self.laptopRecord = bindUserMailApprovalRecord(ctx, t, self.laptop, self.vaultId)
+	self.spareRecord = bindUserMailApprovalRecord(ctx, t, self.spare, self.vaultId)
+	self.phoneRecord = prepareUserBotFileRecord(ctx, t, core)
+	if args.Mail {
+		self.openMailbox(ctx, t)
+	}
+}
+
+// Dana's network policy: fetches leave through the outside internet's exit, with compute's other keys beside it.
+func safeDeskAcl(compute string, grants ...string) string {
+	if compute != "" {
+		compute = ", " + compute
+	}
+	grants = append([]string{`{"src": ["autogroup:member"], "dst": ["autogroup:member"], "ip": ["*"]}`}, grants...)
+	return fmt.Sprintf(`{"grants": [%s], "tagOwners": {%q: ["autogroup:admin"]},`+
+		` "compute": {"fetch": {"enabled": true, "egress": "exits", "exit": %q}%s}}`, strings.Join(grants, ", "), worldOutsideExit, worldOutsideExit, compute)
+}
+
+// Signs a compute policy, changed by change, and gives it to every device of Dana's as a release's fetch would.
+func (self *safeDesk) installPolicy(t testing.TB, change func(policy *sidecar.ComputePolicy)) {
+	t.Helper()
+	release, err := computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Seed: "safe-desk", Clock: sidecar.RealClock{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := release.NewPolicy(1)
+	if change != nil {
+		change(policy)
+	}
+	signed, err := release.Sign(policy, computetest.FakePolicySignerPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.release = release
+	for _, core := range []*sidecar.Sidecar{self.laptop.Sidecar(), self.spare.Sidecar(), self.phone.app.Core()} {
+		device, err := release.NewDevice(&computetest.FakePolicyDeviceArgs{Release: signed})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := sidecar.InstallComputePolicyForTest(core, device.Store, device.Gate); err != nil {
+			t.Fatalf("give a device the signed policy: %v", err)
+		}
+		if self.policy == nil {
+			self.policy = device
+		}
+	}
+}
+
+// Installs §16.6's gate on the laptop as ur daemon does (cli/bridge_filing_config.go), its automatic decision the
+// device's own.
+func (self *safeDesk) installGate(ctx context.Context, t testing.TB) {
+	t.Helper()
+	core, follower := self.laptop.Sidecar(), self.laptop.Follower()
+	client := follower.Client()
+	approver, err := core.SafetyAutoApprover()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate, remove, err := core.InstallApprovalGateIfAbsent(&sidecar.ApprovalGateSources{
+		Grants: follower.AclEngine(),
+		States: func() (sidecar.ApprovalStates, error) {
+			return follower.ApprovalStates(client)
+		},
+		Auto: approver,
+	})
+	if err != nil || gate == nil {
+		t.Fatalf("install the laptop's approval gate: %v", err)
+	}
+	t.Cleanup(remove)
+	if _, err := gate.Reconcile(ctx); err != nil {
+		t.Fatal(err)
+	}
+	runCtx, cancel := context.WithCancel(self.world.T3().Context())
+	var lifetime sync.WaitGroup
+	lifetime.Go(func() { gate.Inbox().Run(runCtx) })
+	t.Cleanup(func() {
+		cancel()
+		lifetime.Wait()
+	})
+	self.gate = gate
+}
+
+// Starts ur daemon's control socket over the laptop and the spare computer, the desktop app and the terminal on it.
+func (self *safeDesk) startDaemon(ctx context.Context, t testing.TB, executable string) {
+	t.Helper()
+	var directory, instance string
+	self.terminal, directory, instance = safeDeskDaemon(ctx, t, executable, self.laptop.Sidecar())
+	self.sparecli, _, _ = safeDeskDaemon(ctx, t, executable, self.spare.Sidecar())
+	settings := sdk.DefaultSidecarSettings()
+	settings.Instance, settings.DaemonSocketDir = instance, directory
+	app, err := sdk.NewSidecarRemote(nil, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(app.Close)
+	self.desktop = app
+	if self.harness, err = app.NewHarness(""); err != nil {
+		t.Fatalf("open the laptop's Harness from the desktop app: %v", err)
+	}
+	self.events = newSafeDeskEvents(self.settings.EventBufferCount)
+	subscription := self.harness.AddListener(userBotFileListener(self.events.add))
+	t.Cleanup(subscription.Close)
+}
+
+// A daemon hosting running, with the methods ur daemon registers that this family's commands and apps call; the ur
+// command on its socket, the directory the app finds the same socket in and the instance's name.
+func safeDeskDaemon(ctx context.Context, t testing.TB, executable string, running *sidecar.Sidecar) (*userGatewayCli, string, string) {
+	t.Helper()
+	directory, err := os.MkdirTemp("", "ur-safe-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(directory) })
+	const instance = "desk"
+	home, stateRoot := filepath.Join(directory, "home"), filepath.Join(directory, "state")
+	state := filepath.Join(stateRoot, "ur", instance)
+	for _, path := range []string{home, state} {
+		if err := os.MkdirAll(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	socket := filepath.Join(directory, "ur", instance+".sock")
+	daemon, err := sidecar.NewDaemon(ctx, &sidecar.DaemonSettings{
+		Instance: instance, Home: home, StateDirectory: state, Version: sidecar.Version, SocketPath: socket,
+		Local: sidecar.DefaultSidecarSettings().LocalSettings,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := daemon.AddSidecar(running.Identity().NetworkId, running); err != nil {
+		t.Fatal(err)
+	}
+	for _, method := range slices.Concat(
+		daemon.HarnessMethods(), sidecar.DaemonApprovalsAppMethods(), sidecar.DaemonApprovalsMethods(daemon),
+		sidecar.DaemonComputeDisclosureMethods(nil), safeDeskApproveMethods(running), safeDeskContinueMethods(running),
+		[]*sidecar.DaemonMethod{sidecar.DaemonSafetyApprovalSettingsMethod(), sidecar.DaemonSafetyApprovalHistoryMethod(),
+			sidecar.DaemonSafetyApprovalModeMethod(), sidecar.DaemonEventsMethod(daemon.Events())},
+	) {
+		if err := daemon.RegisterMethod(method); err != nil {
+			t.Fatalf("register %s: %v", method.Name, err)
+		}
+	}
+	done := make(chan error, 1)
+	go func() { done <- daemon.Run() }()
+	t.Cleanup(func() {
+		daemon.Close()
+		if err := <-done; err != nil {
+			t.Errorf("close the desk's daemon: %v", err)
+		}
+	})
+	// the app finds a socket by its app group's name, the terminal by its instance's: one daemon behind both
+	if err := os.Symlink(socket, filepath.Join(directory, sidecar.DaemonAppGroupSocketName(instance))); err != nil {
+		t.Fatal(err)
+	}
+	return &userGatewayCli{executable: executable, home: home, instance: instance, env: []string{
+		"HOME=" + home, "XDG_RUNTIME_DIR=" + directory, "XDG_STATE_HOME=" + stateRoot, "XDG_CONFIG_HOME=" + filepath.Join(directory, "config"),
+		"UR_INSTANCE=" + instance, "PATH=" + filepath.Dir(executable), "TERM=dumb",
+	}}, directory, instance
+}
+
+// One request as ur approve reads it (cli/cmd_approve_request.go, whose methods live in the command's own package).
+type safeDeskRequestItem struct {
+	ApprovalId *sidecar.Id `json:"approval_id,omitempty"`
+	EntryId    sidecar.Id  `json:"entry_id"`
+	Kind       string      `json:"kind,omitempty"`
+	Uses       uint32      `json:"uses,omitempty"`
+	Text       string      `json:"text,omitempty"`
+	Refused    string      `json:"refused,omitempty"`
+	Channel    string      `json:"channel,omitempty"`
+	Decisions  []string    `json:"decisions"`
+	EventCount int         `json:"event_count,omitempty"`
+}
+
+// The methods ur approve calls, over running's own approver, as ur daemon registers them.
+func safeDeskApproveMethods(running *sidecar.Sidecar) []*sidecar.DaemonMethod {
+	return []*sidecar.DaemonMethod{
+		{Name: "approvals.list", Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
+			items, err := running.PendingApprovals()
+			return map[string]any{"items": items}, err
+		}},
+		{Name: "approvals.requests", Handler: func(ctx context.Context, _ *sidecar.DaemonCall) (any, error) {
+			approver, err := running.ApprovalApprover()
+			if err != nil {
+				return nil, err
+			}
+			pending, err := approver.Pending(ctx)
+			if err != nil {
+				return nil, err
+			}
+			items := []*safeDeskRequestItem{}
+			for _, request := range pending {
+				item := &safeDeskRequestItem{EntryId: request.EntryId, Refused: request.Refused, Decisions: request.Decisions}
+				switch request.Channel {
+				case protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE:
+					item.Channel = "device"
+				case protocol.ApprovalChannel_APPROVAL_CHANNEL_PRESENCE:
+					item.Channel = "presence"
+				}
+				if request.Render != nil {
+					approvalId := request.ApprovalId
+					item.ApprovalId, item.Kind, item.Uses, item.Text = &approvalId, request.Render.KindName, request.Render.Uses, request.Render.Text()
+				}
+				if request.Calendar != nil {
+					item.EventCount = len(request.Calendar.Events)
+				}
+				items = append(items, item)
+			}
+			return map[string]any{"items": items}, nil
+		}},
+		{Name: "approvals.request", Confirm: true, Handler: func(ctx context.Context, call *sidecar.DaemonCall) (any, error) {
+			params := struct {
+				ApprovalId sidecar.Id `json:"approval_id"`
+				Decision   string     `json:"decision"`
+				Uses       uint32     `json:"uses,omitempty"`
+				Events     *[]uint32  `json:"events,omitempty"`
+			}{}
+			if err := json.Unmarshal(call.Params, &params); err != nil {
+				return nil, err
+			}
+			approver, err := running.ApprovalApprover()
+			if err != nil {
+				return nil, err
+			}
+			decision := &sidecar.SidecarRequestDecision{Decision: params.Decision, Uses: params.Uses}
+			if params.Events != nil {
+				decision.Selected = append([]uint32{}, *params.Events...)
+			}
+			return nil, approver.Decide(ctx, params.ApprovalId, decision, sidecar.SidecarActConfirmed, nil)
+		}},
+	}
+}
+
+// The methods the app's Continue and ur harness continue call, over running's own history, as ur daemon registers them
+// (cli/cmd_harness_history.go).
+func safeDeskContinueMethods(running *sidecar.Sidecar) []*sidecar.DaemonMethod {
+	paramsOf := func(call *sidecar.DaemonCall) (*sidecar.HarnessContinueParams, error) {
+		params := &sidecar.HarnessContinueParams{}
+		if err := json.Unmarshal(call.Params, params); err != nil || params.RunId == (sidecar.Id{}) {
+			return nil, errors.New("a continuation takes a run")
+		}
+		return params, nil
+	}
+	return []*sidecar.DaemonMethod{
+		{Name: sidecar.HarnessDaemonMethodContinuePlan, Handler: func(ctx context.Context, call *sidecar.DaemonCall) (any, error) {
+			params, err := paramsOf(call)
+			if err != nil {
+				return nil, err
+			}
+			continues, err := running.SessionContinue()
+			if err != nil {
+				return nil, err
+			}
+			return continues.Plan(ctx, &params.SessionContinueSpec)
+		}},
+		{Name: sidecar.HarnessDaemonMethodContinue, Confirm: true, Handler: func(ctx context.Context, call *sidecar.DaemonCall) (any, error) {
+			params, err := paramsOf(call)
+			if err != nil {
+				return nil, err
+			}
+			if !call.Confirmed || call.Hello == nil || call.Hello.PeerPid <= 0 || running.HarnessAncestor(ctx, int(call.Hello.PeerPid)) {
+				return nil, sidecar.ErrHarnessPersonOnly
+			}
+			continues, err := running.SessionContinue()
+			if err != nil {
+				return nil, err
+			}
+			continued, err := continues.ContinueConfirmed(ctx, &params.SessionContinueSpec, sidecar.SidecarActConfirmed)
+			if err != nil {
+				return nil, err
+			}
+			harness, err := running.Harness()
+			if err != nil {
+				return nil, err
+			}
+			harness.OpenView(continued.AgentId)
+			return continued, nil
+		}},
+	}
+}
+
+// The fixture classifier on one device: its files on the desk's release server, and the host that scores with them.
+type safeDeskCheck struct {
+	settings  *SafeDeskSettings
+	component *sidecar.SafetyComponent
+	manifest  *sidecar.SafetyManifest
+	client    *http.Client
+	directory string
+	modelPath string
+
+	stateLock sync.Mutex
+	// each Classify's answer in place of the score, nil for none
+	failure func() error
+	calls   int
+}
+
+// The fixture vocabulary's index of the planted word, after its unknown, class, separator and space pieces.
+const safeDeskPlantedToken = 4
+
+// Puts the classifier's files on the desk's release server, fetches them to the laptop and makes its host score.
+func (self *safeDesk) installCheck(ctx context.Context, t testing.TB) {
+	t.Helper()
+	web, err := computetest.NewFakeWeb(nil, t.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(web.Close)
+	client := web.HttpClient()
+	t.Cleanup(client.CloseIdleConnections)
+	pin := func(name string, data []byte) *sidecar.SafetyManifestFile {
+		t.Helper()
+		if !web.SetPage(safeDeskModelHost, "/"+name, &computetest.FakeWebPage{Body: data}) {
+			t.Fatalf("put the classifier's %s on the release server", name)
+		}
+		return &sidecar.SafetyManifestFile{Name: name, Url: "https://" + safeDeskModelHost + "/" + name,
+			ByteCount: int64(len(data)), Sha256: fmt.Sprintf("%x", sha256.Sum256(data))}
+	}
+	vocabulary := []byte{}
+	for index, piece := range []string{"<unk>", "[CLS]", "[SEP]", "▁", safeDeskPlantedWord} {
+		kind := uint64(1)
+		switch index {
+		case 0:
+			kind = 2
+		case 1, 2:
+			kind = 3
+		}
+		encoded := protowire.AppendString(protowire.AppendTag(nil, 1, protowire.BytesType), piece)
+		encoded = protowire.AppendVarint(protowire.AppendTag(encoded, 3, protowire.VarintType), kind)
+		vocabulary = protowire.AppendBytes(protowire.AppendTag(vocabulary, 1, protowire.BytesType), encoded)
+	}
+	check := &safeDeskCheck{settings: self.settings, client: client, directory: t.TempDir()}
+	check.manifest = &sidecar.SafetyManifest{
+		Version: 1, Release: "2026.12.21-fixture", Confusables: pin("confusables.txt", []byte("0391 ; 0041 ; MA\n")),
+		Models: []*sidecar.SafetyManifestModel{{
+			Name: sidecar.SafetyModelPromptGuard22M, Model: pin("check.onnx", []byte("fixture classifier weights")),
+			Vocabulary: pin("vocabulary.model", vocabulary), DeviceClasses: []sidecar.InferDeviceClass{sidecar.InferDeviceClassPhone},
+			ThresholdBasisPoints: 2000, Auto: true,
+		}},
+	}
+	if check.component, err = self.laptop.Sidecar().Safety(); err != nil {
+		t.Fatal(err)
+	}
+	if err := check.store(t).Fetch(ctx, nil); err != nil {
+		t.Fatalf("fetch the classifier's files: %v", err)
+	}
+	if err := check.component.SetRuntime(nil, check.store(t)); err != nil {
+		t.Fatal(err)
+	}
+	if err := self.laptop.Sidecar().SetSafetyClassifierHost(check); err != nil {
+		t.Fatal(err)
+	}
+	self.check = check
+}
+
+// A store over the check's files on disk, which verifies them afresh.
+func (self *safeDeskCheck) store(t testing.TB) *sidecar.SafetyModelStore {
+	t.Helper()
+	store, err := sidecar.NewSafetyModelStore(&sidecar.SafetyModelStoreArgs{
+		Manifest: self.manifest, ModelDirectory: self.directory, Transport: self.client.Transport,
+		Device: func(context.Context) (*sidecar.InferDeviceCapabilities, error) {
+			return &sidecar.InferDeviceCapabilities{Platform: "ios/arm64", Class: sidecar.InferDeviceClassPhone}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+// See sidecar.SafetyClassifierHost.
+func (self *safeDeskCheck) Load(path string) (int64, error) {
+	if filepath.Base(path) != "check.onnx" {
+		return 0, errors.New("the host was given another file than the classifier's")
+	}
+	return 1, nil
+}
+
+func (self *safeDeskCheck) Classify(_ int64, input string) (string, error) {
+	var windows [][]int64
+	if err := json.Unmarshal([]byte(input), &windows); err != nil {
+		return "", err
+	}
+	failure := func() func() error {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.calls += 1
+		return self.failure
+	}()
+	if failure != nil {
+		if err := failure(); err != nil {
+			return "", err
+		}
+	}
+	scores := make([][2]int, len(windows))
+	for index, window := range windows {
+		scores[index] = self.settings.PlainLogits
+		if slices.Contains(window, safeDeskPlantedToken) {
+			scores[index] = self.settings.PlantedLogits
+		}
+	}
+	answer, err := json.Marshal(scores)
+	return string(answer), err
+}
+
+func (self *safeDeskCheck) Unload(int64) {}
+
+// Makes each score from now on end with what failure answers, nil for a score.
+func (self *safeDeskCheck) fail(failure func() error) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.failure = failure
+}
+
+// How many times the host was asked for a score.
+func (self *safeDeskCheck) callCount() int {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.calls
+}
+
+// The laptop's agent events as the desktop app receives them, kept in order for each wait to read on from.
+type safeDeskEvents struct {
+	stateLock sync.Mutex
+	lines     []*sidecar.HarnessEvent
+	raw       []string
+	changed   chan struct{}
+	maxCount  int
+	dropped   int
+}
+
+func newSafeDeskEvents(maxCount int) *safeDeskEvents {
+	return &safeDeskEvents{changed: make(chan struct{}), maxCount: maxCount}
+}
+
+// Keeps one event and wakes the waits.
+func (self *safeDeskEvents) add(line string) {
+	event := &sidecar.HarnessEvent{}
+	if err := json.Unmarshal([]byte(line), event); err != nil {
+		event = nil
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if event == nil || self.maxCount <= len(self.lines) {
+		self.dropped += 1
+	} else {
+		self.lines, self.raw = append(self.lines, event), append(self.raw, line)
+	}
+	close(self.changed)
+	self.changed = make(chan struct{})
+}
+
+// The events from index on, how many there are, and what closes at the next.
+func (self *safeDeskEvents) since(index int) ([]*sidecar.HarnessEvent, int, <-chan struct{}, int) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.lines[index:]), len(self.lines), self.changed, self.dropped
+}
+
+// The last few events, for a failure's message.
+func (self *safeDeskEvents) tail(count int) string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return strings.Join(self.raw[max(0, len(self.raw)-count):], "\n")
+}
+
+// One agent of Dana's on the laptop, started and watched from the desktop app.
+type safeDeskAgent struct {
+	desk    *safeDesk
+	id      string
+	runId   sidecar.Id
+	harness sidecar.HarnessAgent
+	next    int
+	// the calls that waited for Dana, by the model's id for the call
+	waits map[string]*safeDeskWait
+	// what this device's check approved alone, by approval, as the app was told
+	automatic map[sidecar.Id]*sidecar.HarnessAutoVerdict
+	// how each parked call ended, by the model's id for the call
+	outcomes map[string]sidecar.HarnessParkedOutcome
+}
+
+// A call that waits for Dana, as the app shows it.
+type safeDeskWait struct {
+	ApprovalId sidecar.Id
+	Tool       string
+	// approval_pending's kind and text
+	Kind string
+	Text string
+}
+
+// Starts an agent named name with tools.
+func (self *safeDesk) agent(ctx context.Context, t testing.TB, name string, tools ...string) *safeDeskAgent {
+	t.Helper()
+	spec, err := json.Marshal(map[string]any{"name": name, "model": computetest.ScriptedModelDefaultName, "tools": tools})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, next, _, _ := self.events.since(0)
+	id, err := self.harness.NewAgent(string(spec))
+	if err != nil {
+		t.Fatalf("start the agent %s: %v", name, err)
+	}
+	agent := userBotFileAgent(t, self.laptop.Sidecar(), id)
+	return self.watch(id, agent, next)
+}
+
+// Follows an agent's events from next on.
+func (self *safeDesk) watch(id string, agent sidecar.HarnessAgent, next int) *safeDeskAgent {
+	return &safeDeskAgent{desk: self, id: id, runId: agent.Run().Id(), harness: agent, next: next, waits: map[string]*safeDeskWait{},
+		automatic: map[sidecar.Id]*sidecar.HarnessAutoVerdict{}, outcomes: map[string]sidecar.HarnessParkedOutcome{}}
+}
+
+// Dana forks run in the desktop app at node; the new agent, whose events the desk follows.
+func (self *safeDesk) fork(ctx context.Context, t testing.TB, runId sidecar.Id, nodeId sidecar.Id) *safeDeskAgent {
+	t.Helper()
+	spec, err := json.Marshal(&sidecar.SessionContinueSpec{RunId: runId, At: nodeId.String(), Act: sidecar.SessionContinueActFork})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := self.laptopRecord.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_, next, _, _ := self.events.since(0)
+	newRunId, err := self.harness.Continue(string(spec))
+	if err != nil {
+		t.Fatalf("fork the run: %v", err)
+	}
+	harness, err := self.laptop.Sidecar().Harness()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, agent := range harness.Agents() {
+		if agent.Run().Id().String() == newRunId {
+			return self.watch(agent.Id().String(), agent, next)
+		}
+	}
+	t.Fatalf("no agent of the laptop's runs the fork %s", newRunId)
+	return nil
+}
+
+// The first node of run whose text holds text, from the member's vault: where a person forks from.
+func (self *safeDesk) node(ctx context.Context, t testing.TB, runId sidecar.Id, text string) sidecar.Id {
+	t.Helper()
+	if err := self.laptopRecord.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	view, err := self.laptopRecord.SessionReader().Open(ctx, self.vaultId, runId)
+	if err != nil {
+		t.Fatalf("read the run's history: %v", err)
+	}
+	for _, node := range view.Nodes {
+		if nodeId, held := node.NodeId(); held && !node.Flagged && bytes.Contains(node.Body.GetItem(), []byte(text)) {
+			return nodeId
+		}
+	}
+	t.Fatalf("no untainted node of the run holds %q", text)
+	return sidecar.Id{}
+}
+
+// Ends the agent, its run with it.
+func (self *safeDeskAgent) close(t testing.TB) {
+	t.Helper()
+	if err := self.desk.harness.Close(self.id); err != nil {
+		t.Errorf("close the agent: %v", err)
+	}
+}
+
+// Sends Dana's prompt for the model to answer with turns.
+func (self *safeDeskAgent) prompt(t testing.TB, text string, turns ...*computetest.ScriptedTurn) {
+	t.Helper()
+	if err := self.desk.model.Script(turns...); err != nil {
+		t.Fatal(err)
+	}
+	if err := self.desk.harness.Prompt(self.id, text); err != nil {
+		t.Fatalf("send Dana's prompt: %v", err)
+	}
+}
+
+// One tool's result as the app shows it.
+type safeDeskResult struct {
+	CallId string
+	Tool   string
+	Error  bool
+	Text   string
+}
+
+// Reads the agent's events on until it settles; its tool results by call id.
+func (self *safeDeskAgent) settled(ctx context.Context, t testing.TB) map[string]*safeDeskResult {
+	t.Helper()
+	results := map[string]*safeDeskResult{}
+	pending := map[sidecar.Id]*safeDeskWait{}
+	for {
+		events, next, changed, dropped := self.desk.events.since(self.next)
+		if dropped != 0 {
+			t.Fatalf("the app's stream lost %d events", dropped)
+		}
+		for index, event := range events {
+			if event.Agent != self.id {
+				continue
+			}
+			switch event.Type {
+			case sidecar.HarnessEventToolExecutionEnd:
+				result := &safeDeskResult{}
+				var content struct {
+					Content []*sidecar.HarnessPiBlock `json:"content"`
+				}
+				if !event.Decode("toolCallId", &result.CallId) || !event.Decode("toolName", &result.Tool) ||
+					!event.Decode("isError", &result.Error) || !event.Decode("result", &content) {
+					t.Fatal("the app was sent a tool result it cannot show")
+				}
+				for _, block := range content.Content {
+					if block != nil && block.Type() == sidecar.HarnessPiBlockText {
+						result.Text += block.Text()
+					}
+				}
+				results[result.CallId] = result
+			case sidecar.HarnessEventApprovalPending:
+				wait := &safeDeskWait{}
+				var approvalId string
+				if !event.Decode("approvalId", &approvalId) || !event.Decode("kind", &wait.Kind) || !event.Decode("text", &wait.Text) {
+					t.Fatal("the app was sent an approval it cannot show")
+				}
+				var err error
+				if wait.ApprovalId, err = sidecar.ParseId(approvalId); err != nil {
+					t.Fatal(err)
+				}
+				pending[wait.ApprovalId] = wait
+			case sidecar.HarnessEventCallParked:
+				call := event.ParkedCall()
+				if call == nil {
+					t.Fatal("the app was sent a parked call it cannot show")
+				}
+				wait := pending[call.ApprovalId]
+				if wait == nil {
+					wait = &safeDeskWait{ApprovalId: call.ApprovalId}
+				}
+				wait.Tool = call.ToolName
+				self.waits[call.CallId] = wait
+			case sidecar.HarnessEventCallResumed:
+				if call := event.ParkedCall(); call != nil {
+					self.outcomes[call.CallId] = call.Outcome
+				}
+			case sidecar.HarnessEventApprovalResolved:
+				var approvalId string
+				var verdict *sidecar.HarnessAutoVerdict
+				if !event.Decode("approvalId", &approvalId) || !event.Decode("auto", &verdict) || verdict == nil {
+					continue
+				}
+				id, err := sidecar.ParseId(approvalId)
+				if err != nil {
+					t.Fatal(err)
+				}
+				self.automatic[id] = verdict
+			case sidecar.HarnessEventAgentSettled:
+				self.next += index + 1
+				return results
+			}
+		}
+		self.next = next
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			t.Fatalf("the agent did not settle: %v; its last events:\n%s", ctx.Err(), self.desk.events.tail(8))
+		}
+	}
+}
+
+// Sends Dana's prompt, waits for the agent to settle and answers what each tool call came back with.
+func (self *safeDeskAgent) work(ctx context.Context, t testing.TB, text string, turns ...*computetest.ScriptedTurn) map[string]*safeDeskResult {
+	t.Helper()
+	self.prompt(t, text, turns...)
+	results := self.settled(ctx, t)
+	if remaining := self.desk.model.Remaining(); remaining != 0 {
+		t.Fatalf("the agent settled with %d turns of its model unused; its last events:\n%s", remaining, self.desk.events.tail(8))
+	}
+	return results
+}
+
+// The call Dana is asked about, which has not run.
+func (self *safeDeskAgent) asked(t testing.TB, results map[string]*safeDeskResult, callId string) *safeDeskWait {
+	t.Helper()
+	wait := self.waits[callId]
+	if wait == nil {
+		t.Fatalf("the call %s did not wait for Dana: %+v", callId, results[callId])
+	}
+	return wait
+}
+
+// The call's result, which came with nobody asked.
+func (self *safeDeskAgent) ran(t testing.TB, results map[string]*safeDeskResult, callId string) *safeDeskResult {
+	t.Helper()
+	result := results[callId]
+	if wait := self.waits[callId]; wait != nil || result == nil || result.Error {
+		t.Fatalf("the call %s did not run by itself: %+v, waiting on %+v", callId, result, wait)
+	}
+	return result
+}
+
+// Dana reads the request on her phone, holds it against what the app showed, and decides it there; the agent then
+// answers what became of the call with say. Answers the request as her phone read it.
+func (self *safeDeskAgent) decide(ctx context.Context, t testing.TB, callId string, verdict string, say string) *sidecar.StoredApprovalRequest {
+	t.Helper()
+	desk, wait := self.desk, self.waits[callId]
+	request := desk.request(ctx, t, wait)
+	outcome := sidecar.HarnessParkedRan
+	if verdict == sdk.SidecarDecisionDeny {
+		outcome = sidecar.HarnessParkedDenied
+	}
+	if err := desk.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: "Your call " + callId}, Text: []string{say}}); err != nil {
+		t.Fatal(err)
+	}
+	approveUserRecordAction(ctx, t, desk.phone.app.GetApprovals(), desk.phoneRecord, desk.laptopRecord, desk.gate, wait.ApprovalId, verdict,
+		desk.phone.app.Core().Identity().SidecarId, request)
+	self.settled(ctx, t)
+	if self.outcomes[callId] != outcome {
+		t.Fatalf("the call %s ended %q after Dana's %s", callId, self.outcomes[callId], verdict)
+	}
+	return request
+}
+
+// The request behind wait as Dana's phone reads and shows it.
+func (self *safeDesk) request(ctx context.Context, t testing.TB, wait *safeDeskWait) *sidecar.StoredApprovalRequest {
+	t.Helper()
+	if err := self.laptopRecord.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := self.phoneRecord.Reader().Sync(ctx, self.vaultId); err != nil {
+		t.Fatal(err)
+	}
+	shown := awaitUserRecordApprovalItem(ctx, t, self.phone.app.GetApprovals(), wait.ApprovalId)
+	if wait.Kind != "" && (shown.Action != wait.Kind || shown.Text != wait.Text) {
+		t.Fatalf("Dana's phone shows %s %q where her laptop shows %s %q", shown.Action, shown.Text, wait.Kind, wait.Text)
+	}
+	pending, err := self.phoneRecord.Approvals().Pending(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range pending {
+		if row.Request == nil || row.Request.ApprovalId() != wait.ApprovalId {
+			continue
+		}
+		if row.Refused != nil || !row.Flagged {
+			t.Fatalf("Dana's phone reads a request of a tainted run as flagged %t, refused %v", row.Flagged, row.Refused)
+		}
+		return row.Request
+	}
+	t.Fatal("Dana's phone shows a request its record does not hold")
+	return nil
+}
+
+// Dana opens the notice id in the desktop app and accepts it there.
+func (self *safeDesk) acknowledge(ctx context.Context, t testing.TB, id string) {
+	t.Helper()
+	list, err := self.desktop.Disclosures()
+	if err != nil || !strings.Contains(list, strconv.Quote(id)) {
+		t.Fatalf("the app lists no notice %s: %v", id, err)
+	}
+	if err := self.desktop.AckDisclosure(id); err != nil {
+		t.Fatalf("accept the notice %s: %v", id, err)
+	}
+}
+
+// A model turn that answers match with one tool call.
+func safeDeskCall(match *computetest.ScriptedMatch, id string, tool string, arguments any) *computetest.ScriptedTurn {
+	encoded, err := json.Marshal(arguments)
+	if err != nil {
+		panic(err)
+	}
+	return &computetest.ScriptedTurn{Match: match, ToolCalls: []*computetest.ScriptedToolCall{{Id: id, Name: tool, Arguments: string(encoded)}}}
+}
+
+// A model turn that answers the result of call id with text.
+func safeDeskSay(id string, text string) *computetest.ScriptedTurn {
+	return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolCallId: id}, Text: []string{text}}
+}
+
+// A plain page at an outside site.
+func safeDeskPages(pages map[string]string) http.Handler {
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		text, found := pages[request.URL.Path]
+		if !found {
+			http.NotFound(writer, request)
+			return
+		}
+		writer.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		fmt.Fprint(writer, text)
+	})
+}
