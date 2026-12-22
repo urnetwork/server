@@ -61,8 +61,8 @@ type userFlHarnessCall struct {
 	// "finish" ends the turn and "end" leaves the harness. "aside" has a
 	// subagent call a tool while the harness goes on, "asked" says whether that
 	// call still waits, and "answer" waits for its answer. BOT-6 adds its own
-	// (user_bot_harness_process_test.go), and so does ATTACH-8
-	// (user_attach_process_test.go).
+	// (user_bot_harness_process_test.go), and so do ATTACH-8
+	// (user_attach_process_test.go) and OPEN-7 (user_open_attached_test.go).
 	Op   string         `json:"op"`
 	Text string         `json:"text,omitempty"`
 	Tool string         `json:"tool,omitempty"`
@@ -562,6 +562,8 @@ func (self *userFlHarness) serve(ctx context.Context, call *userFlHarnessCall, r
 		return self.answerAside(ctx, reply)
 	case "shell":
 		return self.shell(ctx, call, reply)
+	case "file":
+		return self.file(ctx, call, reply)
 	case "guard":
 		return self.guard(ctx, call)
 	case "guarded":
