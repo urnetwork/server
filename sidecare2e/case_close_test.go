@@ -63,6 +63,9 @@ type caseCloseSettings struct {
 	// through it wherever no direct path stands, and relayed bytes of one network draw on its balance (owner decision
 	// 10). A bound on a loop that sends for ever, far above what a case's files come to.
 	RelayMostByteCount int64
+	// Keeps no request or answer of api and the blocks, for a case whose traffic is more than its container's memory
+	// holds. Such a case leaves its privacy check out. false.
+	DropTraffic bool
 }
 
 // A lease family whose key is a sorted set of holders, each scored by its lease's end in ms.
@@ -411,7 +414,7 @@ func (self *caseClose) listen(sidecarSettings *sidecart3.T3SidecarSettings) {
 	}
 	sidecarSettings.ApiTee = func(request *http.Request, body []byte, status int, answer []byte) {
 		capture := self.currentCapture()
-		if capture == nil {
+		if capture == nil || self.settings.DropTraffic {
 			return
 		}
 		head := &bytes.Buffer{}
@@ -436,6 +439,9 @@ func (self *caseClose) currentCapture() *sidecartest.PrivacyCapture {
 // Keeps what a block's server is asked and answers (CC1). An upgraded connection carries frames the exchange and the
 // sockets service seal, and is the head alone here.
 func (self *caseClose) wrap(name string, handler http.Handler) http.Handler {
+	if self.settings.DropTraffic {
+		return handler
+	}
 	capture := self.currentCapture()
 	kept := capture.WrapHandler(name, handler)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -538,6 +544,9 @@ func (self *caseClose) turnOnWorld(t testing.TB) {
 		t.Fatal("the close has no world: give it to NewWorld in WorldSettings.CaseClose")
 	}
 	if !self.LeftOut(sidecartest.CaseCheckPrivacy) {
+		if self.settings.DropTraffic {
+			t.Fatal("the close kept no traffic to scan: leave the privacy check out, or keep it")
+		}
 		self.ScanPrivacy("world", self.currentCapture(), self.settings.Privacy)
 		self.ScanPrivacyAfter("services' log", self.currentCapture(), func(ctx context.Context) ([]*sidecartest.PrivacyItem, error) {
 			log, err := self.readServiceLog()
