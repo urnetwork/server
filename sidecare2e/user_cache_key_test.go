@@ -189,7 +189,7 @@ func TestE2eUserCache8Direct(t *testing.T) {
 		t := world.t
 		// by run and model
 		keys := map[string]string{}
-		check := func(run string, model *userCacheFormsModel, codexKey string) {
+		check := func(run string, model *userCacheFormsModel, codexKey string, session string) {
 			call := world.provider.Calls()[len(world.provider.Calls())-1]
 			if call.DeclaredModel != model.id || call.State != computetest.FakeInferenceCallFinished {
 				t.Fatalf("%s's call reached %s and ended as %s", run, call.DeclaredModel, call.State)
@@ -207,7 +207,7 @@ func TestE2eUserCache8Direct(t *testing.T) {
 			if want, err := sidecar.InferCacheSaltRoutingKey(string(line) + "]"); err != nil || key != want {
 				t.Fatalf("%s's routing key on %s is not its run's: %q, %v", run, model.id, key, err)
 			}
-			for _, own := range []string{codexKey, "3f6ab3ac-84d2-4f05-a511-000000000082"} {
+			for _, own := range []string{codexKey, session} {
 				if key == own || bytes.Contains(call.Body, []byte(own)) {
 					t.Fatalf("%s's call on %s carries Codex's own %s", run, model.id, own)
 				}
@@ -221,10 +221,14 @@ func TestE2eUserCache8Direct(t *testing.T) {
 			device := newUserCacheFormsDevice(t, ctx, world, name+"-cache-key")
 			cli := newUserGatewayCli(t, ctx, executable, device.device.Sidecar(), device.Router)
 			installUserCache8Codex(t, ctx, cli, newer.name())
-			for _, run := range []string{name + "'s first", name + "'s second"} {
-				codex := startUserCache8Codex(t, ctx, cli, transcript, "3f6ab3ac-84d2-4f05-a511-000000000082")
+			// a conversation each: a process that names an earlier one's session carries on its run
+			for run, session := range map[string]string{
+				name + "'s first":  "3f6ab3ac-84d2-4f05-a511-000000000082",
+				name + "'s second": "3f6ab3ac-84d2-4f05-a511-000000000083",
+			} {
+				codex := startUserCache8Codex(t, ctx, cli, transcript, session)
 				for _, model := range []*userCacheFormsModel{older, newer, older, newer} {
-					check(run, model, codex.call(t, ctx, model.name()))
+					check(run, model, codex.call(t, ctx, model.name()), session)
 				}
 				codex.end(t)
 			}

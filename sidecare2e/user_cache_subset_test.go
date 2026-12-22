@@ -69,7 +69,7 @@ func TestE2eUserCache7Messages(t *testing.T) {
 		}
 		calls := world.provider.Calls()
 		if len(calls) != 5 || len(world.provider.Refusals()) != 0 {
-			t.Fatalf("%d calls reached the seller and it refused %d", len(calls), len(world.provider.Refusals()))
+			t.Fatalf("%d calls reached the seller and it refused %d, the last call\n%s", len(calls), len(world.provider.Refusals()), calls[len(calls)-1].Body)
 		}
 		requests, helper := make([]*userCacheFormsRequest, len(calls)), []int{}
 		for index, call := range calls {
