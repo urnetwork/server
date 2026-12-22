@@ -3,12 +3,47 @@ package controller
 
 import (
 	"context"
+	"sync/atomic"
 
 	operator "github.com/urnetwork/operator-core"
+	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 
 	"github.com/urnetwork/server"
 )
+
+// What this process lists private models by, as the compute host's HostDeps give the broker (computehost).
+type ComputeTierPolicy struct {
+	// The newest immutable policy verified under the deployment's trust roots.
+	Policy func() *sidecar.ComputePolicy
+	// Under a production policy, until when each TEE provider's own gate passes. nil passes none.
+	TeeEligibility computeservice.ComputeCatalogTeeEligibility
+}
+
+// What the newest install gave; nil lists no private model.
+var computeTierPolicy atomic.Pointer[ComputeTierPolicy]
+
+// Installs what the tiers' price list filters the broker's catalog by, the policy and gates the compute host serves
+// GET /v1/catalog under, so the list names exactly the private models a device can reach. Until a process installs
+// one, its list names none. Answers what removes it, which leaves a later install in place.
+func InstallComputeTierPolicy(policy *ComputeTierPolicy) func() {
+	computeTierPolicy.Store(policy)
+	return func() {
+		computeTierPolicy.CompareAndSwap(policy, nil)
+	}
+}
+
+// The providers this deployment enables, a new copy each call. A pending test puts its own in place.
+var computeTierProviderSettings = func() *computeservice.ComputeProviderSettings {
+	settings := computeservice.DefaultComputeProviderSettings()
+	if name, err := server.Env(); err == nil {
+		settings.Environment = name
+	}
+	return settings
+}
+
+// The local model's release data in place of this release's. nil: this release's. A pending test puts its own in place.
+var computeTierLocalRelease atomic.Pointer[[]byte]
 
 // The API and renewal workers share the broker's gated seller registry.
 // Prices are read from the ledger host. No provider request is made.
@@ -17,15 +52,18 @@ func ComputeTierPriceListSource(env operator.Env) (*computeservice.ComputePriceL
 	if err != nil {
 		return nil, err
 	}
-	settings := computeservice.DefaultComputeProviderSettings()
-	if name, err := server.Env(); err == nil {
-		settings.Environment = name
-	}
-	registry, err := computeservice.NewComputeProviderRegistry(&computeservice.ComputeProviderRegistryArgs{Settings: settings, Db: env.Db})
+	registry, err := computeservice.NewComputeProviderRegistry(&computeservice.ComputeProviderRegistryArgs{Settings: computeTierProviderSettings(), Db: env.Db})
 	if err != nil {
 		return nil, err
 	}
-	return computeservice.NewComputePriceListSource(&computeservice.ComputePriceListSourceArgs{Db: db, Registry: registry})
+	args := &computeservice.ComputePriceListSourceArgs{Db: db, Registry: registry}
+	if policy := computeTierPolicy.Load(); policy != nil {
+		args.Policy, args.TeeEligibility = policy.Policy, policy.TeeEligibility
+	}
+	if local := computeTierLocalRelease.Load(); local != nil {
+		args.Local = *local
+	}
+	return computeservice.NewComputePriceListSource(args)
 }
 
 // Re-evaluate the current retail offer on each store and Stripe period.
