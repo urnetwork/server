@@ -433,6 +433,28 @@ func (self *userHumanWorld) registerPresence(ctx context.Context, t testing.TB) 
 	})
 }
 
+// The laptop's session with the private hosts of a service of her own, which its network's policy allows.
+func openUserHumanEgress(t testing.TB, laptop *sidecar.Sidecar, hosts []*sidecar.ServiceEgressHost) *sidecar.ServiceEgressSession {
+	t.Helper()
+	policy, err := laptop.ComputePolicy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	connect := policy.Connect()
+	if !policy.AllowsService(sidecar.ServiceCustomId) || !connect.Custom || !connect.Generic {
+		t.Fatalf("Dana's network does not let her call a service of her own: %+v", connect)
+	}
+	egress, err := laptop.ServiceEgress()
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := egress.Session(&sidecar.ServiceEgressSessionArgs{Hosts: hosts, Policy: &connect.ComputeRoutePolicy})
+	if err != nil {
+		t.Fatalf("open the laptop's session with the registry's issuer: %v", err)
+	}
+	return session
+}
+
 // Dana connects her own registry on the laptop, as ur connect --issuer does, and her phone becomes able to use it.
 func (self *userHumanWorld) connectRegistry(ctx context.Context, t testing.TB) {
 	t.Helper()
@@ -503,7 +525,7 @@ func (self *userHumanWorld) connectRegistry(ctx context.Context, t testing.TB) {
 		private = append(private, &sidecar.ServicePrivateHost{Host: host, SpkiSha256: hex.EncodeToString(pin)})
 		hosts = append(hosts, &sidecar.ServiceEgressHost{Name: host, Port: 443, Private: true, PinnedSpkiSha256: pin})
 	}
-	session := openUserTool4Egress(t, laptop, hosts)
+	session := openUserHumanEgress(t, laptop, hosts)
 	defer session.Close()
 	definition, err := sidecar.ServiceDefinitionDiscover(ctx, &sidecar.ServiceDefinitionDiscoverArgs{
 		Issuer: issuer.Issuer(), ClientId: userHumanClientId, ApiHosts: []string{userHumanRegistryHost, userHumanOtherHost},
