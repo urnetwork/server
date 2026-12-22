@@ -443,30 +443,27 @@ func (self *prog2Sam) digest(ctx context.Context, record *sidecar.SidecarRecord,
 	return found, nil
 }
 
-// Waits until Sam's phone, told that his vault changed, opens the same digest his desktop saved.
+// Waits until Sam's phone, told that his vault changed, opens the digest his desktop saved, which is the desktop's own copy.
 func (self *prog2Sam) opens(ctx context.Context, t testing.TB, text string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, prog2StepLimit)
 	defer cancel()
-	saved, err := self.digest(ctx, self.writer, text)
-	if err != nil || saved == nil {
-		t.Fatalf("the desktop's digest: %+v, %v", saved, err)
-	}
 	for {
 		opened, err := self.digest(ctx, self.answers, text)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if opened != nil {
-			if opened.EntryId != saved.EntryId || opened.Leaf != saved.Leaf {
-				t.Fatal("the phone opened another digest than the desktop saved")
+			saved, err := self.digest(ctx, self.writer, text)
+			if err != nil || saved == nil || opened.EntryId != saved.EntryId || opened.Leaf != saved.Leaf {
+				t.Fatalf("the phone opened another digest than the desktop saved, %+v, %v", saved, err)
 			}
 			return
 		}
 		select {
 		case <-self.changed:
 		case <-ctx.Done():
-			t.Fatalf("no change of the vault brought Sam's phone the digest: %v", ctx.Err())
+			t.Fatalf("no change of the vault brought Sam's phone the digest: %v\n%s", ctx.Err(), dueModelTrail(self.engine))
 		}
 	}
 }
