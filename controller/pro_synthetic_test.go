@@ -13,11 +13,14 @@ import (
 // and sells nothing; TestX402BlankConfigNoops has what the purchase paths do
 // then.
 //
-// The values are synthetic, not the deployed pro.yml's: the prices are the
-// ones the tests of this package assert, one price tier, two packs sold on
-// every rail, and nothing enforced. A test that needs another tier, pack or
-// amount sets it on top (priceTierTestTiers, dataPackTestInstall,
-// setProCycleTestData).
+// The values are synthetic: one price tier, two packs sold on every rail, and
+// nothing enforced. The client limits, the data amounts, the referral bonuses
+// and the referral cap differ from those model.TestProConfig expects of the
+// deployed pro.yml, so a deployed value fixed in the code fails. The plan
+// prices, the two packs, their duration and the periods are the same as there:
+// the tests of this package assert those prices. A test that needs another
+// tier, pack or amount sets it on top (priceTierTestTiers,
+// dataPackTestInstall, setProCycleTestData).
 //
 // model.Pro() is one value for the process, so a parallel test must not use
 // this. Go starts the parallel tests only once every other test has ended, and
@@ -38,7 +41,7 @@ func installSyntheticPro(t testing.TB) {
 		ReferralBonus:    4 * model.Gib,
 		ReferredBonus:    1 * model.Gib,
 		ReferralPeriod:   24 * time.Hour,
-		MaxReferrals:     20,
+		MaxReferrals:     7,
 		ReferralTerms:    model.DefaultReferralTermsSettings(),
 		DataCodeDuration: 365 * 24 * time.Hour,
 		DataCodeSkus: []model.ProDataCodeSku{

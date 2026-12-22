@@ -85,8 +85,8 @@ func TestNetworkCreateWithGiftCodeLinksTheGiver(t *testing.T) {
 				proData += balance.BalanceByteCount
 			}
 		}
-		if proData != model.Pro().DataAmount(true) {
-			t.Fatalf("the new network holds %d bytes of Pro data, want the cycle's %d", proData, model.Pro().DataAmount(true))
+		if proData != 2*model.Tib {
+			t.Fatalf("the new network holds %d bytes of Pro data, want the cycle's %d", proData, 2*model.Tib)
 		}
 
 		// the sign-up's own referral code wins
