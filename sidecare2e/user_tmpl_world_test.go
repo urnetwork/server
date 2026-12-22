@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -85,6 +86,21 @@ func (self *tmplEnclave) reported() (string, bool) {
 		refused = refused || notice.ScheduleId != (sidecar.Id{}) && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused)
 	}
 	return strings.Join(words, "\n"), refused
+}
+
+// What its daemon reads of the schedules it hosts, and where each goroutine that follows them stands.
+func (self *tmplEnclave) describe(ctx context.Context) string {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
+	defer cancel()
+	stacks := make([]byte, 64*1024*1024)
+	stacks = stacks[:runtime.Stack(stacks, true)]
+	words := []string{self.device.Sidecar().DescribeEnclaveProgramsForTest(ctx)}
+	for stack := range strings.SplitSeq(string(stacks), "\n\n") {
+		if strings.Contains(stack, "programScheduleComponent") || strings.Contains(stack, "ProgramScheduler") {
+			words = append(words, stack)
+		}
+	}
+	return strings.Join(words, "\n\n")
 }
 
 // Runs body over a person's laptop and phone, both on one calendar the case moves, on a network of store's plan.
@@ -349,6 +365,8 @@ func (self *tmplWorld) expireDue(ctx context.Context, t testing.TB, trigger stri
 	if !ok {
 		t.Fatalf("%q is never due", trigger)
 	}
+	armed, cancel := self.StepContext(ctx, 2*time.Minute)
+	defer cancel()
 	for {
 		pending, added := self.calendar.long.WatchTimers()
 		if slices.ContainsFunc(pending, due.Equal) {
@@ -360,8 +378,8 @@ func (self *tmplWorld) expireDue(ctx context.Context, t testing.TB, trigger stri
 		select {
 		case <-added:
 		case <-self.room.noticed:
-		case <-ctx.Done():
-			t.Fatalf("%s waits for %v, not for %s: %v", tmplRoom, pending, due.UTC(), ctx.Err())
+		case <-armed.Done():
+			t.Fatalf("%s waits for %v, not for %s: %v\n%s", tmplRoom, pending, due.UTC(), armed.Err(), self.room.describe(ctx))
 		}
 	}
 	self.calendar.expire(ctx, t, due)
