@@ -1224,8 +1224,15 @@ func runUserBot4CrashChild(t *testing.T) {
 // The app must be online with its existing identity before using its native Harness.
 func userBot4AwaitReopened(ctx context.Context, t testing.TB, app *sdk.Sidecar, phoneId sidecar.Id) {
 	t.Helper()
+	userBot4AwaitReopenedAs(ctx, t, app, phoneId, sidecar.SidecarStateOnline)
+}
+
+// The app is up with its existing identity and signed authority, in the state
+// its network lets it reach.
+func userBot4AwaitReopenedAs(ctx context.Context, t testing.TB, app *sdk.Sidecar, phoneId sidecar.Id, state sidecar.SidecarState) {
+	t.Helper()
 	s12SdkResult(ctx, t, "unlock the reopened phone", func(callback sdk.SidecarResultCallback) { app.Unlock("", callback) })
-	awaitUserSdkState(ctx, t, app, sidecar.SidecarStateOnline, "")
+	awaitUserSdkState(ctx, t, app, state, "")
 	core := app.Core()
 	if identity := core.Identity(); identity == nil || identity.SidecarId != phoneId {
 		t.Fatal("the restarted app did not retain the enrolled phone identity")

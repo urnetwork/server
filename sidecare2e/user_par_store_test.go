@@ -126,9 +126,10 @@ type userPar11Input struct {
 	// where each service's host is found, by name, where that is not the resolver's
 	// to say
 	Hosts map[string]string
-	// another device holds the store, and the person starts work once the app shows
-	// that it is reached
-	AwaitHolder bool
+	// the store is on another device of the network, reached the way every device is
+	StoreAtHome bool
+	// it starts out of the store's reach
+	Away bool
 }
 
 // One line of what the laptop tells the case, beside its socket: that it is up,
@@ -259,9 +260,14 @@ func runUserPar11Laptop(t *testing.T) {
 		}
 		pprof.Lookup("goroutine").WriteTo(os.Stderr, 1)
 	}()
-	userBot4AwaitReopened(startCtx, t, app, input.LaptopId)
+	state := sidecar.SidecarStateOnline
+	if input.StoreAtHome && input.Away {
+		state = sidecar.SidecarStateOffline
+	}
+	userBot4AwaitReopenedAs(startCtx, t, app, input.LaptopId, state)
 	core := app.Core()
-	if input.AwaitHolder {
+	if input.StoreAtHome && !input.Away {
+		// the person starts work once the app shows the store reached
 		if err := s5Wait(startCtx, func() error {
 			if status := core.StorageStatus(); !status.HolderReachable {
 				return fmt.Errorf("the app shows its store as %+v", status)
