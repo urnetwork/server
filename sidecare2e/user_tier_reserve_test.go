@@ -77,7 +77,7 @@ func TestE2eUserTier26(t *testing.T) {
 			return body
 		}
 		keptPath, modelPath := world.path(tierReserveStored, "library"), world.path(tierReserveStored, "cache")
-		var kept, model []byte
+		var kept, replacedModel, model []byte
 		added(repo.RepoId(), func() { kept = upload(repo, tierReserveStored, keptPath, 40, "") })
 		type retainedBytes struct {
 			what     string
@@ -91,7 +91,9 @@ func TestE2eUserTier26(t *testing.T) {
 			gone, uncounted time.Duration
 		}
 		replaced := &retainedBytes{what: "the overwritten version", repoId: repo.RepoId(), goneBy: 2 * time.Hour,
-			segments: added(repo.RepoId(), func() { upload(repo, tierReserveDeleted, modelPath, 20, sidecar.EvsVersioningOff) })}
+			segments: added(repo.RepoId(), func() {
+				replacedModel = upload(repo, tierReserveDeleted, modelPath, 20, sidecar.EvsVersioningOff)
+			})}
 		deleted := &retainedBytes{what: "the deleted repo", repoId: archive.RepoId(), staysTo: 7 * 24 * time.Hour, goneBy: 8*24*time.Hour + time.Hour,
 			segments: added(archive.RepoId(), func() { upload(archive, tierReserveDeleted, world.path(tierReserveDeleted, "archive"), 30, "") })}
 		lost := &retainedBytes{what: "the unadopted upload", repoId: repo.RepoId(), staysTo: 49 * time.Hour, goneBy: 75 * time.Hour, acted: world.clock.Now()}
@@ -225,10 +227,12 @@ func TestE2eUserTier26(t *testing.T) {
 			network: network.T3Network, client: laptop.Follower().Client(),
 			deviceNames: tierReserveDevices(map[string]*sidecar.Sidecar{"Sam's laptop": laptop.Sidecar(), "Sam's phone": phone.app.Core()}),
 			files: []*caseRepoFile{
-				tierReserveFile(repo, keptPath, "Sam's laptop", kept), tierReserveFile(repo, modelPath, "Sam's laptop", model),
+				tierReserveFile(repo, keptPath, "Sam's laptop", len(kept)),
+				// the version he replaced stands in the path's history, its content gone (DESIGN owner decision 161)
+				tierReserveFile(repo, modelPath, "Sam's laptop", len(replacedModel), len(model)),
 			},
-			// what he uploaded and no longer has: the model's first version, the archive and the upload no push adopted
-			draws: map[string]int64{sidecar.QuotaMeterEvs: (20 + 30 + 10) * tierReserveGb},
+			// what he uploaded that no file of his holds: the archive and the upload no push adopted
+			draws: map[string]int64{sidecar.QuotaMeterEvs: (30 + 10) * tierReserveGb},
 			statements: []string{
 				"sidecar_admit by Sam's laptop", "repo_create by Sam's laptop", "repo_create by Sam's laptop", "repo_delete by Sam's laptop",
 			},
@@ -449,7 +453,7 @@ func TestE2eUserTier27(t *testing.T) {
 			network: network.T3Network, client: device.Follower().Client(),
 			deviceNames: tierReserveDevices(map[string]*sidecar.Sidecar{"Dana's laptop": device.Sidecar(), "Dana's phone": phone.app.Core()}),
 			files: []*caseRepoFile{
-				tierReserveFile(folder, notesPath, "Dana's laptop", notes), tierReserveFile(folder, photosPath, "Dana's laptop", photos),
+				tierReserveFile(folder, notesPath, "Dana's laptop", len(notes)), tierReserveFile(folder, photosPath, "Dana's laptop", len(photos)),
 			},
 			// the two films git pushed
 			draws: map[string]int64{sidecar.QuotaMeterEvs: int64(len(film) + len(sequel))},
@@ -531,7 +535,7 @@ func TestE2eUserTier28(t *testing.T) {
 				t.Fatalf("%s uploads 50 GB: %+v, %v", device.Name, written, err)
 			}
 			reports[path] = body
-			reportFiles = append(reportFiles, tierReserveFile(repo, path, memberNames[device.Name], body))
+			reportFiles = append(reportFiles, tierReserveFile(repo, path, memberNames[device.Name], len(body)))
 		}
 		stored := world.awaitStored(ctx, team.NetworkId)
 		hour := world.nextHour(ctx, team.NetworkId)
