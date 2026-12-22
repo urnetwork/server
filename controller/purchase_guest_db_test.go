@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -50,7 +51,7 @@ func newPurchaseGuestDbNetwork(t testing.TB, ctx context.Context) *purchaseGuest
 // Asks for userAuth as the guest's sign-in, as the apps do.
 func (self *purchaseGuestDbNetwork) addAuth(t testing.TB, userAuth string) *model.AddAuthMethodError {
 	password := "SomeValidPassword123!"
-	result, err := model.AddAuth(model.AddAuthMethod{UserAuth: &userAuth, Password: &password}, self.clientSession)
+	result, err := AddAuth(AddAuthArgs{UserAuth: &userAuth, Password: &password}, self.clientSession)
 	if err != nil || result == nil {
 		t.Fatalf("AddAuth result=%+v err=%v", result, err)
 	}
@@ -141,7 +142,9 @@ func TestGuestPaysFirstAndAddsASignInAfter(t *testing.T) {
 }
 
 // A sign-in that opens another account is refused with its code, and both accounts
-// keep what they have: the guest its paid year, the other one its sign-in.
+// keep what they have: the guest its paid year, the other one its sign-in. A guest
+// that paid is told so in the owner's words, which name what it paid for; one that
+// did not is told the plain refusal.
 func TestPaidGuestKeepsItsPlanWhenTheSignInIsAnotherAccounts(t *testing.T) {
 	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -149,6 +152,10 @@ func TestPaidGuestKeepsItsPlanWhenTheSignInIsAnotherAccounts(t *testing.T) {
 		cryptoTestResetLimiters()
 		otherNetworkId, otherEmail, _ := cryptoDbTestNetwork(t, ctx, "guestother")
 		guest := newPurchaseGuestDbNetwork(t, ctx)
+		unpaid := guest.addAuth(t, otherEmail)
+		if unpaid == nil || unpaid.Code != model.AddAuthErrorCodeSignInInUse || strings.Contains(unpaid.Message, "paid") {
+			t.Fatalf("the sign-in of another account, before the payment: %+v", unpaid)
+		}
 		guest.payYear(t, ctx, "guestinuse")
 		plan := cryptoDbRenewals(t, ctx, guest.networkId, model.SubscriptionMarketSolana)
 
@@ -156,6 +163,7 @@ func TestPaidGuestKeepsItsPlanWhenTheSignInIsAnotherAccounts(t *testing.T) {
 		if refused == nil || refused.Code != model.AddAuthErrorCodeSignInInUse {
 			t.Fatalf("the sign-in of another account: %+v, want %s", refused, model.AddAuthErrorCodeSignInInUse)
 		}
+		connect.AssertEqual(t, refused.Message, "This sign-in already belongs to another account. Use a different one, so you keep what you paid for here.")
 		guest.requireBalance(t, "after the refusal", true, true, true)
 		connect.AssertEqual(t, model.IsProNetwork(ctx, guest.networkId), true)
 		connect.AssertEqual(t, cryptoDbRenewals(t, ctx, guest.networkId, model.SubscriptionMarketSolana), plan)

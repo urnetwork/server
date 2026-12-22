@@ -891,7 +891,13 @@ type AddAuthArgs = model.AddAuthMethod
 type AddAuthResult = model.AddAuthMethodResult
 
 func AddAuth(args AddAuthArgs, clientSession *session.ClientSession) (*AddAuthResult, error) {
-	return model.AddAuth(args, clientSession)
+	result, err := model.AddAuth(args, clientSession)
+	if err == nil && result != nil && result.Error != nil &&
+		result.Error.Code == model.AddAuthErrorCodeSignInInUse &&
+		model.IsPaidGuestNetwork(clientSession.Ctx, clientSession.ByJwt.NetworkId) {
+		result.Error.Message = paidGuestSignInInUseMessage
+	}
+	return result, err
 }
 
 type RemoveAuthArgs struct {
