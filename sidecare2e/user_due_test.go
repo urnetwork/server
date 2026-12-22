@@ -1499,14 +1499,17 @@ func TestE2eUserDue6(t *testing.T) {
 		due6Model("due-weak-steered", sidecar.HarnessStrengthWeak, weak(&sidecar.HarnessModelSettings{PhaseSteers: sidecar.HarnessSwitchOn})),
 		due6Model("due-phase", sidecar.HarnessStrengthStrong, &sidecar.HarnessModelSettings{DeadlineClock: "phase"}))
 	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
-		prompt := "Plan the garden party for " + desk.privacy.word("the guest of honor") + " in 30 minutes."
+		guest := desk.privacy.word("the guest of honor")
+		prompt := "Plan the garden party for " + guest + " in 30 minutes."
 		for _, view := range []*due6PartyView{
 			{model: "due-strong", clocks: due6PartyClocks(), steers: true},
 			{model: "due-weak", clocks: due6PartyClocks()},
 			{model: "due-weak-steered", clocks: due6PartyClocks(), steers: true},
 			{model: "due-phase", clocks: due6PartyPhases(), steers: true},
 		} {
+			view.guest = guest
 			run := desk.agent(t, view.model, due6ModelName(view.model))
+			run.seed(t, due6GuestsPath, view.guests())
 			news := run.play(ctx, t, prompt, view.turns(t))
 			if view.model == "due-weak" && slices.ContainsFunc(news, func(text string) bool { return strings.Contains(text, due6WrapReminder) }) {
 				t.Fatalf("the weak harness read a reminder\n%s", run.trace())
@@ -1549,7 +1552,7 @@ func TestE2eUserDue6Behind(t *testing.T) {
 			{at: 13 * time.Minute, calls: due6Calls(plan.call(t, "three", "rooms=done", "menu=done", "music=done", "seating=doing"))},
 			{at: 15*time.Minute + 35*time.Second, calls: due6Calls(due6Read("rooms-read", "rooms.json"))},
 			{at: 33*time.Minute + 5*time.Second, clock: "15 of 30 min · first pass 3 of 5 · about 4 min for it · 6 min behind", calls: due6Calls(due6Read("menu-read", "menu.json"))},
-			{at: 34*time.Minute + 5*time.Second, sees: []string{due6OverdueSteer}, act: func() {
+			{at: 34*time.Minute + 5*time.Second, clock: "Overdue 3 min · first pass 3 of 5 · about 4 min for it · 24 min behind", sees: []string{due6OverdueSteer}, act: func() {
 				if shown := desk.ur(ctx, t, "", "harness", "deadline", run.agentId); !strings.Contains(shown, "Overdue 4 min") {
 					t.Fatalf("ur harness deadline showed %q", shown)
 				}
@@ -1616,6 +1619,9 @@ func TestE2eUserDue7(t *testing.T) {
 			if !slices.Contains(record.stages(), "delivered") || run.file(t, "footer.json") != `{"footer":"new"}` {
 				t.Fatalf("%s delivered %v with the footer %s", site.model, record.stages(), run.file(t, "footer.json"))
 			}
+			if shown := desk.ur(ctx, t, "", "harness", "deadline", run.agentId); !strings.Contains(shown, "First pass ready · ") || strings.Contains(shown, "Overdue") {
+				t.Fatalf("ur harness deadline shows %s's site as %q", site.model, shown)
+			}
 			if site.model != "due-patient" {
 				noted := slices.ContainsFunc(run.card(t).Later, func(item sidecar.HarnessCardLater) bool { return item.Text == "Restyle the docs" })
 				if !noted || !slices.Equal(record.stages(), []string{"delivered", "kept"}) {
@@ -1656,6 +1662,7 @@ func TestE2eUserDue8(t *testing.T) {
 		prompt := "Lay out the program for " + desk.privacy.word("the name of the play") + " in 30 minutes."
 		due8AsksDana(ctx, t, desk, prompt)
 		due8CutsInstead(ctx, t, desk, prompt)
+		due8KeepsSkeleton(ctx, t, desk, prompt)
 		due8WeakReadsClock(ctx, t, desk, prompt)
 		due8CorrectsEstimates(ctx, t, desk)
 	})
@@ -1711,7 +1718,7 @@ func TestE2eUserDue9Attached(t *testing.T) {
 func TestE2eUserDue10(t *testing.T) {
 	qualification := readDue6Qualification(t, "DUE-10")
 	settings := defaultDue6Settings(due6Model("due-strong", sidecar.HarnessStrengthStrong, nil))
-	settings.Phone, settings.Approvals = true, true
+	settings.Phone, settings.Approvals, settings.Wake = true, true, true
 	withDue6Desk(t, settings, func(t testing.TB, ctx context.Context, desk *due6Desk) {
 		prompt := "Plan the house party for " + desk.privacy.word("the host's name") + " in 40 minutes."
 		due10GoesOn(ctx, t, desk, prompt)
