@@ -168,7 +168,22 @@ func TestPaidGuestKeepsItsPlanWhenTheSignInIsAnotherAccounts(t *testing.T) {
 	})
 }
 
-// The card checkout and the payment sheet sell to a guest.
+// The apps' payment sheet sells to a guest.
+func TestGuestBuysWithThePaymentSheet(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		installWinbackTestEnv(t)
+		stripeEnv := installWinbackStripeTestEnv(t)
+		guest := newPurchaseGuestDbNetwork(t, context.Background())
+		guest.clientSession.ClientAddress = "198.51.100.181:40001"
+		if sheet := gammaCardTestSheet(t, guest.clientSession); sheet.Error != nil {
+			t.Fatalf("a guest's payment sheet: %+v (unexpected stripe calls %v)", sheet.Error, stripeEnv.unexpected)
+		}
+		connect.AssertEqual(t, len(stripeEnv.subscriptionForms), 1)
+		connect.AssertEqual(t, stripeEnv.lastSubscriptionForm().Get("metadata["+stripeMetadataNetworkId+"]"), guest.networkId.String())
+	})
+}
+
+// The card checkout sells to a guest.
 func TestGuestBuysWithACard(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
