@@ -128,3 +128,26 @@ func TestTaskworkerCommandServesLoopbackPprof(t *testing.T) {
 		t.Fatalf("main builds %d taskworker RunOptions, LoopbackPprof %q; want one, with true", runOptionsCount, loopbackPprof)
 	}
 }
+
+// The taskworker service's main sizes the client-key record cache before it
+// serves (model.TestResizeStClientKeyRecordCacheKeepsAServiceWorkingSet tests
+// what the size keeps). Before 2026-12-22 main left it at the model's 32 MiB,
+// which the service's reads overran (server CPUOPT21.md, do now 6).
+func TestTaskworkerMainSizesTheClientKeyRecordCacheBeforeRun(t *testing.T) {
+	source, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainStart := strings.Index(string(source), "func main()")
+	if mainStart < 0 {
+		t.Fatal("main function not found")
+	}
+	mainSource := string(source[mainStart:])
+	resizeIndex := strings.Index(mainSource, "model.ResizeStClientKeyRecordCache(model.ServiceStClientKeyRecordCacheMaxByteCount)")
+	if resizeIndex < 0 {
+		t.Fatal("production main does not size the client-key record cache")
+	}
+	if runIndex := strings.Index(mainSource, "taskworker.Run("); runIndex < 0 || runIndex < resizeIndex {
+		t.Fatal("production main runs the taskworker before it sizes the client-key record cache")
+	}
+}

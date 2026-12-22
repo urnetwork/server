@@ -57,6 +57,9 @@ Options:
 	// 256 MiB of decoded score pages instead of the model's 64 MiB (server
 	// CPUOPT21.md do now 4)
 	model.ResizeClientScorePageCache(model.ServiceClientScorePageCacheMaxBytes)
+	// 128 MiB of checked client-key records instead of the model's 32 MiB
+	// (server CPUOPT21.md do now 6)
+	model.ResizeStClientKeyRecordCache(model.ServiceStClientKeyRecordCacheMaxByteCount)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGQUIT, syscall.SIGTERM)
 	defer stop()
 	// the loopback pprof listener, off with API_PPROF=0 (internal/loopbackpprof)

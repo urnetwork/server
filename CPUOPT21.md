@@ -1081,6 +1081,20 @@ edge-8 would take it further.
 - **Back:** the sizes are one constant (`model.ServiceClientScorePageCacheMaxBytes`). If the misses don't fall by a
   quarter, the pages are rewritten faster than they are read again, and 64 MiB is enough.
 
+### Do now 6, built 12-22: the client-key record cache at 128 MiB on the api and the taskworker (item 20)
+
+- **What it does.** Both services size the cache at start (`model.ResizeStClientKeyRecordCache`). connect and the
+  proxies keep 32 MiB: the proxies hit 95% already, and the proxy hosts must not grow.
+- **Before it, 12-22 06:00Z.** Full at 8,100 records in both. The api decoded 248 of 845 lookups a second, the
+  taskworker 58 of 68, and each decode evicted a record.
+- **Expected:** 0.06-0.1 cores, nearly all in the api. The taskworker's 15% hit rate may be one pass over all clients'
+  rows, which no size below the whole set helps. Heap goals grow by about 0.5 GB a process (GOGC 400), 20 GB fleet-wide.
+- **Measure after the roll,** by `job`:
+  - `urnetwork_client_key_record_cache_bytes` above 32 MiB on the api and the taskworker only;
+  - `rate(urnetwork_client_key_record_cache_lookups_total{result="miss"}[10m])` and the evictions beside it;
+  - `decodeRecord` in an api process's loopback pprof: 1.4-2.1% before.
+- **Back:** if the taskworker's misses don't move, take its line out of `cli/taskworker/main.go`.
+
 ## What round 3 did not check
 
 - **One connect profile.** It covers 1 of 30 blocks for 30 s, in a quiet hour with no GC cycle in it, and g2 is known
