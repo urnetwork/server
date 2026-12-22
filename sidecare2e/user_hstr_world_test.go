@@ -427,6 +427,9 @@ func (self *userHstrDana) count(ctx context.Context, t testing.TB, run *userHstr
 	run.take(shown)
 	run.requests = self.sent(t, run)[before:]
 	if len(run.requests) != 2 {
+		for index, request := range run.requests {
+			t.Logf("request %d of %s ends with %s", index+1, run.name, request.body[max(0, len(request.body)-2000):])
+		}
 		t.Fatalf("%s's prompt made %d requests of its model, want two", run.name, len(run.requests))
 	}
 	if !strings.Contains(run.requests[0].body, prompt) || strings.Contains(run.requests[0].body, jar) || !strings.Contains(run.requests[1].body, jar) {
