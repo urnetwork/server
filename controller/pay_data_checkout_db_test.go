@@ -21,6 +21,7 @@ import (
 // TestFindNetworkByName pins the resolution the buy-data page relies on:
 // case-insensitive, exact, and NOT the sign-up similarity check.
 func TestFindNetworkByName(t *testing.T) {
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		networkId := server.NewId()

@@ -90,6 +90,7 @@ func TestPayDataSolanaStatusOf(t *testing.T) {
 // TestPayDataSolanaIntentEarlyErrors pins the refusals that happen before any
 // lookup: nothing here touches the database.
 func TestPayDataSolanaIntentEarlyErrors(t *testing.T) {
+	installSyntheticPro(t)
 	clientSession := session.Testing_CreateClientSession(context.Background(), nil)
 	reference := "7Gk3sQx9pLmN2vB4cD6eF8hJ1kM5nP7rS9tU2wY4zA6B"
 
