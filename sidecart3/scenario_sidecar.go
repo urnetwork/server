@@ -77,6 +77,7 @@ type T3SidecarSettings struct {
 	// How long, in real time, closing a sidecar may take.
 	CloseTimeout time.Duration
 	// Optional device clock for a scenario that controls timers. Keep it close to real time for server authentication.
+	// It is every device's: a clock that one device's own settings name is replaced by it, or by real time where it is nil.
 	DeviceClock sidecar.Clock
 	// Whether api dates its answers, as every http server does: real time, which it judges a DPoP proof's iat on. A
 	// device whose clock moved reads api's time from it and signs a refused proof once more (§7.4, QD-757). False sends

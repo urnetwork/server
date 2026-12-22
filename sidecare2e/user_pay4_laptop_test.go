@@ -96,6 +96,8 @@ func TestE2eUserPay4Laptop(t *testing.T) {
 		}
 		requireComputeBudgetRaiseCount(ctx, t, world.env, networkId, 0)
 		run.at(1, restartBroker)
+		// The broker reads the hour Dana's devices do.
+		world.clock.AdvanceTo(time.Now().UTC().Truncate(time.Millisecond))
 		shown := awaitUserRecordApprovalItem(ctx, t, phoneApprovals, id)
 		if shown.Kind != sdk.SidecarApprovalKindRequest || shown.Refused != "" || shown.Uses != 1 || !strings.Contains(shown.Text, raise) ||
 			!shown.Decisions.Contains(sdk.SidecarDecisionApprove) {
