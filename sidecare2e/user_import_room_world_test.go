@@ -656,6 +656,11 @@ func (self *userImportRoomWorld) expectRoomEnds(closing *caseClose, rooms ...*us
 			self.t.Fatalf("the room %s has no identity to know its sessions by", room.room.id)
 		}
 		ids = append(ids, identity.ClientId.String())
+		func() {
+			room.stateLock.Lock()
+			defer room.stateLock.Unlock()
+			room.clientId = identity.ClientId
+		}()
 	}
 	// at most one from each device of each person's
 	gone, mostCount := "("+strings.Join(ids, "|")+")", 2*len(rooms)*(1+len(self.people))
@@ -668,6 +673,36 @@ func (self *userImportRoomWorld) expectRoomEnds(closing *caseClose, rooms ...*us
 		if err := closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, mostCount); err != nil {
 			self.t.Fatal(err)
 		}
+	}
+}
+
+// Accounts for a device that asked an enclave for a session once the enclave had ended, which nobody answers. Only a room
+// that was deleted counts: one that still runs must answer. The test's log has when each was deleted.
+func (self *userImportRoomWorld) expectUnanswered(t testing.TB, closing *caseClose, rooms ...*userImportRoom) {
+	t.Helper()
+	gone := []string{}
+	for _, room := range rooms {
+		deletedAt := func() time.Time {
+			room.room.stateLock.Lock()
+			defer room.room.stateLock.Unlock()
+			return room.room.deletedAt
+		}()
+		room.stateLock.Lock()
+		clientId := room.clientId
+		room.stateLock.Unlock()
+		if deletedAt.IsZero() || clientId == (sidecar.Id{}) {
+			continue
+		}
+		t.Logf("%s, whose client was %s, was deleted at %s", room.room.id, clientId, deletedAt.UTC().Format("15:04:05.000"))
+		gone = append(gone, clientId.String())
+	}
+	if len(gone) == 0 {
+		return
+	}
+	if err := closing.Surprises().Expect("a device asked an enclave that had ended for a session", sidecartest.CaseSurpriseError,
+		`^\[tls\]`+caseRedisId+` client c=false (`+strings.Join(gone, "|")+`) completeHandshake failed: tls handshake timeout after 1m0s$`,
+		0, 2*len(gone)*(1+len(self.people))); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -686,6 +721,7 @@ func (self *userImportRoomWorld) finishClose(ctx context.Context, t testing.TB, 
 	for _, name := range made(rooms) {
 		closing.Effects().Did("enclave", name)
 	}
+	self.expectUnanswered(t, closing, rooms...)
 	closing.Effects().Read("enclave", func(context.Context) ([]string, error) { return made(self.everyRoom()), nil })
 	self.expectKeptAuthKeys(t)
 	closing.leaveOut("the case moves none of the transfer ledger, and reads its compute charges where it makes any", sidecartest.CaseCheckMoney)
