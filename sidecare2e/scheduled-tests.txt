@@ -569,3 +569,8 @@ user stack default sidecare2e TestE2eUserDec14
 user stack default sidecare2e TestE2eUserDec16
 user stack default sidecare2e TestE2eUserOvr1 TestE2eUserOvr1Midnight
 user stack default sidecare2e TestE2eUserOvr2 TestE2eUserOvr2Holds
+user stack default sidecare2e TestE2eUserOvr3 TestE2eUserOvr3Personal
+user stack default sidecare2e TestE2eUserOvr3Community tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserOvr4
+user stack default sidecare2e TestE2eUserOvr4Community tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserOvr5 TestE2eUserOvr5Window
