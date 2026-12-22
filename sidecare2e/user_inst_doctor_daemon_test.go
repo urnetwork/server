@@ -297,7 +297,8 @@ func TestE2eUserInst23(t *testing.T) {
 		screen = on.DoctorIdle(ctx, t, 1)
 		failed := userDocLines(screen, "✗")
 		if len(failed) != 2 || failed[0] != "Another process holds the gateway port. Check ur gateway status before restarting." ||
-			!strings.Contains(failed[1], fmt.Sprintf("%s is held by another process, pid %d (python3)", address, holder.Pid())) ||
+			// named by its file, which python3 is a link to
+			!strings.Contains(failed[1], fmt.Sprintf("%s is held by another process, pid %d (python3", address, holder.Pid())) ||
 			!strings.HasSuffix(failed[1], "Check the port holder with ur gateway status.") {
 			t.Errorf("ur doctor does not name who holds the gateway's port: %q", failed)
 		}

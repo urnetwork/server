@@ -6,6 +6,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -46,6 +47,9 @@ type userFlSupportRoute struct {
 	// the notice's lists, nil for the fixture's own
 	exposed []string
 	private []string
+	// the host the policy names, the fixture's own where empty; hostless names none, the notice standing without one
+	host     string
+	hostless bool
 }
 
 // The release's signed compute policy, as every device here installs it.
@@ -83,7 +87,7 @@ func (self *userFlSupportPolicy) publish(t testing.TB, route *userFlSupportRoute
 	t.Helper()
 	self.version++
 	policy := self.release.NewPolicy(self.version)
-	line := &sidecar.SupportPolicyLine{Host: userHelpHost, Subprocessors: []*sidecar.SupportSubprocessor{}}
+	line := &sidecar.SupportPolicyLine{Host: cmp.Or(route.host, userHelpHost), Subprocessors: []*sidecar.SupportSubprocessor{}}
 	if route.company != "" {
 		line.Subprocessors = append(line.Subprocessors, &sidecar.SupportSubprocessor{Name: route.company, Purpose: "test triage", Retention: "none"})
 	}
@@ -92,6 +96,9 @@ func (self *userFlSupportPolicy) publish(t testing.TB, route *userFlSupportRoute
 		t.Fatal(err)
 	}
 	policy.Support = support
+	if route.hostless {
+		policy.Support = nil
+	}
 	notice := policy.Disclosure(sidecar.SupportDisclosureId)
 	if self.notice == nil {
 		self.notice = notice

@@ -34,6 +34,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/oauth"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -58,6 +59,9 @@ type programShareWorld struct {
 	stack    *dnsCertsStack
 	desk     *userReviewDesk
 	desktops []*programShareDesktop
+	// Dana's network, and the space the apps of every phone sign in through, those of another network too
+	network *WorldNetwork
+	space   *sdk.NetworkSpace
 	// The origin the front signs visitors in through, and the authority its certificate verifies by.
 	issuer      *url.URL
 	issuerRoots *x509.CertPool
@@ -80,8 +84,9 @@ func withProgramShareWorld(t *testing.T, body func(testing.TB, context.Context, 
 }
 
 // The same world with the release manifest models installs. A device reads the manifest once, as its router starts, so
-// it is there before the first device.
-func withProgramShareWorldOn(t *testing.T, models func(testing.TB), body func(testing.TB, context.Context, *World, *programShareWorld)) {
+// it is there before the first device. Each of configure changes the world's settings before it starts, as a case's
+// close does to join it.
+func withProgramShareWorldOn(t *testing.T, models func(testing.TB), body func(testing.TB, context.Context, *World, *programShareWorld), configure ...func(*WorldSettings)) {
 	t.Helper()
 	requireUserSdkFixture(t)
 	// a front's issuer client reads the process's system roots once, so the fixture's authority needs a process of its own
@@ -93,6 +98,9 @@ func withProgramShareWorldOn(t *testing.T, models func(testing.TB), body func(te
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
 			t.Setenv("SSL_CERT_FILE", os.Getenv(connect.ExtraRootCAFileEnv))
 			configureUserDay1Release(settings)
+			for _, change := range configure {
+				change(settings)
+			}
 		})
 		defer world.Close()
 		defer space.Close()
@@ -100,64 +108,90 @@ func withProgramShareWorldOn(t *testing.T, models func(testing.TB), body func(te
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
 		stack := startDnsCertsOnWorld(t, defaultDnsCertsSettings(), world)
-		network, err := world.AddNetwork(ctx, "dana-share", 2, func(_ string, settings *sidecar.SidecarSettings) {
-			settings.UserRoot = userStoreLabelRoot
-			settings.Tls.CertsResource = world.T3().Api().ServiceOrigin("certs")
-			// each pass is the test's own, so none falls between a revocation and the request that must see it
-			settings.Program.ShareServeRefreshInterval = time.Hour
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := worldAgeNetwork(ctx, network.NetworkId, stack.settings.NetworkAge); err != nil {
-			t.Fatal(err)
-		}
-		if err := world.VerifyNetwork(ctx, network, false, stack.settings.Tls); err != nil {
-			t.Fatal(err)
-		}
-		grants := defaultWorldSmokeMailSettings().AclGrants
-		if _, err := world.SaveAclPolicy(ctx, network, network.Owner(), strings.TrimSuffix(worldAclPolicy(grants...), "}")+`, "evidenceDefault":["device"]}`); err != nil {
-			t.Fatal(err)
-		}
-		phone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
-		defer phone.close(t)
-		first, second := network.Clients[0], network.Clients[1]
-		userFindAdmitPhone(ctx, t, first, phone.app)
-		vault, writer, _ := gatewaySessionRecords(t, ctx, world, network)
-		if err := writer.PrepareDirectWrites(ctx); err != nil {
-			t.Fatal(err)
-		}
-		// the note the phone reads to know it opened the desktop's own vault
-		if _, err := first.Sidecar().EvsClient().Repo(vault).Write(ctx, &sidecar.EvsWriteArgs{Path: userBot5VaultPath, Content: strings.NewReader(userBot5VaultNote), Size: int64(len(userBot5VaultNote))}); err != nil {
-			t.Fatal(err)
-		}
-		other, err := second.Sidecar().Record()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := other.PrepareDirectWrites(ctx); err != nil {
-			t.Fatal(err)
-		}
-
-		issuer, err := url.Parse(first.Settings.AuthUrl)
-		if err != nil || issuer.Scheme != "https" || issuer.Hostname() != "auth.s12.localhost" {
-			t.Fatalf("the desktops have no private loopback issuer: %v", err)
-		}
-		authority, err := os.ReadFile(os.Getenv(connect.ExtraRootCAFileEnv))
-		if err != nil {
-			t.Fatal(err)
-		}
-		shares := &programShareWorld{stack: stack, issuer: issuer, issuerRoots: x509.NewCertPool()}
-		if !shares.issuerRoots.AppendCertsFromPEM(authority) {
-			t.Fatal("the private issuer has no certificate authority")
-		}
-		gates := shares.startDesktops(ctx, t, world, network)
-		shares.desk = &userReviewDesk{
-			userReviewMailbox: &userReviewMailbox{app: phone.app, vault: vault, gate: gates[0]},
-			writer:            writer, answers: userBot5ApprovalReplica(ctx, t, phone.app, first, vault),
-		}
-		body(t, ctx, world, shares)
+		runProgramShareWorld(ctx, t, stack, space, newProgramShareMember, body)
 	})
+}
+
+// Who shares in a share world: the network whose Clients are their two desktops, and their session in it.
+type programShareMember struct {
+	network *WorldNetwork
+	// Their network credential, with no scheme.
+	root string
+}
+
+// Dana's own network and its owner's session.
+func newProgramShareMember(ctx context.Context, t testing.TB, stack *dnsCertsStack, device func(string, *sidecar.SidecarSettings)) *programShareMember {
+	t.Helper()
+	world := stack.World
+	network, err := world.AddNetwork(ctx, "dana-share", 2, device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := worldAgeNetwork(ctx, network.NetworkId, stack.settings.NetworkAge); err != nil {
+		t.Fatal(err)
+	}
+	if err := world.VerifyNetwork(ctx, network, false, stack.settings.Tls); err != nil {
+		t.Fatal(err)
+	}
+	grants := defaultWorldSmokeMailSettings().AclGrants
+	if _, err := world.SaveAclPolicy(ctx, network, network.Owner(), strings.TrimSuffix(worldAclPolicy(grants...), "}")+`, "evidenceDefault":["device"]}`); err != nil {
+		t.Fatal(err)
+	}
+	return &programShareMember{network: network, root: session.NewByJwt(network.NetworkId, network.OwnerUserId, "dana", false, false).Testing_Sign()}
+}
+
+// Runs body on the share world of the member makeMember makes: a network old enough and verified to publish, under its
+// policy, each of the two desktops with device applied.
+func runProgramShareWorld(ctx context.Context, t testing.TB, stack *dnsCertsStack, space *sdk.NetworkSpace,
+	makeMember func(ctx context.Context, t testing.TB, stack *dnsCertsStack, device func(string, *sidecar.SidecarSettings)) *programShareMember,
+	body func(testing.TB, context.Context, *World, *programShareWorld)) {
+	t.Helper()
+	world := stack.World
+	member := makeMember(ctx, t, stack, func(_ string, settings *sidecar.SidecarSettings) {
+		settings.UserRoot = userStoreLabelRoot
+		settings.Tls.CertsResource = world.T3().Api().ServiceOrigin("certs")
+		// each pass is the test's own, so none falls between a revocation and the request that must see it
+		settings.Program.ShareServeRefreshInterval = time.Hour
+	})
+	network := member.network
+	phone := openUserSdkPhoneWithRoot(ctx, t, space, member.root, sdk.SidecarComponentEvs)
+	defer phone.close(t)
+	first, second := network.Clients[0], network.Clients[1]
+	userFindAdmitPhone(ctx, t, first, phone.app)
+	vault, writer, _ := gatewaySessionRecords(t, ctx, world, network)
+	if err := writer.PrepareDirectWrites(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// the note the phone reads to know it opened the desktop's own vault
+	if _, err := first.Sidecar().EvsClient().Repo(vault).Write(ctx, &sidecar.EvsWriteArgs{Path: userBot5VaultPath, Content: strings.NewReader(userBot5VaultNote), Size: int64(len(userBot5VaultNote))}); err != nil {
+		t.Fatal(err)
+	}
+	other, err := second.Sidecar().Record()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.PrepareDirectWrites(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	issuer, err := url.Parse(first.Settings.AuthUrl)
+	if err != nil || issuer.Scheme != "https" || issuer.Hostname() != "auth.s12.localhost" {
+		t.Fatalf("the desktops have no private loopback issuer: %v", err)
+	}
+	authority, err := os.ReadFile(os.Getenv(connect.ExtraRootCAFileEnv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shares := &programShareWorld{stack: stack, network: network, space: space, issuer: issuer, issuerRoots: x509.NewCertPool()}
+	if !shares.issuerRoots.AppendCertsFromPEM(authority) {
+		t.Fatal("the private issuer has no certificate authority")
+	}
+	gates := shares.startDesktops(ctx, t, world, network)
+	shares.desk = &userReviewDesk{
+		userReviewMailbox: &userReviewMailbox{app: phone.app, vault: vault, gate: gates[0]},
+		writer:            writer, answers: userBot5ApprovalReplica(ctx, t, phone.app, first, vault),
+	}
+	body(t, ctx, world, shares)
 }
 
 // Starts what each desktop of network serves a share with, as ur daemon does: its approval gate, its sockets, the
@@ -327,7 +361,7 @@ func (self *programShareWorld) serve(ctx context.Context, t testing.TB, world *W
 		t.Fatal(err)
 	}
 	desktop.server = server
-	host, _, _ := strings.Cut(strings.TrimPrefix(self.origin, "https://"), ".")
+	host := self.host()
 	waitCtx, cancel := context.WithTimeout(ctx, self.stack.settings.Tls.Timeout)
 	defer cancel()
 	if err := dnsCertsRetry(waitCtx, self.stack.settings.Tls.RetryInterval, func() error {
@@ -338,6 +372,30 @@ func (self *programShareWorld) serve(ctx context.Context, t testing.TB, world *W
 		return nil
 	}); err != nil {
 		t.Fatalf("serve the share: %v; %s", err, worldTlsServerState(ctx, desktop.device.Network.NetworkId, userStoreLabelRoot+"."))
+	}
+}
+
+// The share's host in the network's zone, with its scope where the member holds one.
+func (self *programShareWorld) host() string {
+	zone := strings.TrimSuffix(strings.TrimPrefix(self.origin, "https://"), "."+userStoreLabelRoot)
+	return zone[:strings.LastIndex(zone, ".")]
+}
+
+// Has every desktop read its shares again, and waits until none registers a host.
+func (self *programShareWorld) awaitWithdrawn(ctx context.Context, t testing.TB) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, self.stack.settings.Tls.Timeout)
+	defer cancel()
+	for _, desktop := range self.desktops {
+		desktop.server.Refresh()
+		if err := dnsCertsRetry(ctx, self.stack.settings.Tls.RetryInterval, func() error {
+			if hosts := desktop.server.Hosts(); len(hosts) != 0 {
+				return fmt.Errorf("%s still registers %d hosts", desktop.device.Name, len(hosts))
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -370,6 +428,8 @@ type programShareBrowser struct {
 	world      *programShareWorld
 	client     *http.Client
 	credential string
+	// The sign-in class the issuer names: accounts, or members, which asks no consent.
+	audience string
 	// The sign-ins it went through, the first of which asks consent.
 	signInCount int
 }
@@ -405,7 +465,7 @@ func (self *programShareWorld) browser(t testing.TB, world *World, credential st
 	if err != nil {
 		t.Fatal(err)
 	}
-	browser := &programShareBrowser{world: self, credential: credential, client: &http.Client{
+	browser := &programShareBrowser{world: self, credential: credential, audience: oauth.EdgeAudienceAccounts, client: &http.Client{
 		Transport: transport, Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
 	t.Cleanup(browser.reconnect)
@@ -417,6 +477,20 @@ func (self *programShareBrowser) reconnect() {
 	self.client.CloseIdleConnections()
 }
 
+// A navigation's request, as a browser sends it from site.
+func (self *programShareBrowser) request(ctx context.Context, t testing.TB, address, site string) *http.Request {
+	t.Helper()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Sec-Fetch-Mode", "navigate")
+	request.Header.Set("Sec-Fetch-Dest", "document")
+	request.Header.Set("Sec-Fetch-Site", site)
+	request.Header.Set("Accept", "text/html")
+	return request
+}
+
 // One navigation, its body read whole. The first ones wait for the edge to reach a registration sockets has just taken.
 func (self *programShareBrowser) navigate(ctx context.Context, t testing.TB, address, site string) (*http.Response, []byte) {
 	t.Helper()
@@ -426,15 +500,8 @@ func (self *programShareBrowser) navigate(ctx context.Context, t testing.TB, add
 	var response *http.Response
 	var body []byte
 	if err := dnsCertsRetry(waitCtx, settings.RetryInterval, func() error {
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
-		if err != nil {
-			return err
-		}
-		request.Header.Set("Sec-Fetch-Mode", "navigate")
-		request.Header.Set("Sec-Fetch-Dest", "document")
-		request.Header.Set("Sec-Fetch-Site", site)
-		request.Header.Set("Accept", "text/html")
-		if response, err = self.client.Do(request); err != nil {
+		var err error
+		if response, err = self.client.Do(self.request(ctx, t, address, site)); err != nil {
 			return err
 		}
 		defer response.Body.Close()
@@ -471,31 +538,12 @@ func (self *programShareBrowser) open(ctx context.Context, t testing.TB, path st
 	if response.StatusCode != http.StatusFound {
 		return response, body
 	}
-	login := self.world.signIn(t, response).Query()
-	request, err := json.Marshal(&oauth.ConsentRequest{
-		ClientId: login.Get("client_id"), RedirectUri: login.Get("redirect_uri"), ResponseType: login.Get("response_type"),
-		Scope: login.Get("scope"), State: login.Get("state"), Nonce: login.Get("nonce"),
-		CodeChallenge: login.Get("code_challenge"), CodeChallengeMethod: login.Get("code_challenge_method"),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	login := self.world.signIn(t, response)
 	ask := func(path string, result any) {
 		t.Helper()
-		post, err := http.NewRequestWithContext(ctx, http.MethodPost, self.world.issuer.ResolveReference(&url.URL{Path: path}).String(), bytes.NewReader(request))
-		if err != nil {
-			t.Fatal(err)
-		}
-		post.Header.Set("Authorization", "Bearer "+self.credential)
-		post.Header.Set("Content-Type", "application/json")
-		answer, err := self.client.Do(post)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer answer.Body.Close()
-		text, err := io.ReadAll(io.LimitReader(answer.Body, 1<<20))
-		if err != nil || answer.StatusCode != http.StatusOK {
-			t.Fatalf("the issuer's %s: status %d, %s, %v", path, answer.StatusCode, text, err)
+		status, text := self.ask(ctx, t, login, path)
+		if status != http.StatusOK {
+			t.Fatalf("the issuer's %s: status %d, %s", path, status, text)
 		}
 		if err := json.Unmarshal(text, result); err != nil {
 			t.Fatal(err)
@@ -503,7 +551,8 @@ func (self *programShareBrowser) open(ctx context.Context, t testing.TB, path st
 	}
 	var consent oauth.ConsentResult
 	ask("/oauth/consent", &consent)
-	if consent.ClientUri != self.world.origin || consent.EdgeAudience != "accounts" || consent.VisitorPays != "" || consent.ConsentRequired != (self.signInCount == 0) {
+	if consent.ClientUri != self.world.origin || consent.EdgeAudience != self.audience || consent.VisitorPays != "" ||
+		consent.ConsentRequired != (self.audience == oauth.EdgeAudienceAccounts && self.signInCount == 0) {
 		t.Fatalf("sign-in %d's consent: %+v", self.signInCount+1, consent)
 	}
 	var choice oauth.AuthorizeResult
@@ -518,6 +567,36 @@ func (self *programShareBrowser) open(ctx context.Context, t testing.TB, path st
 	}
 	self.signInCount += 1
 	return self.navigate(ctx, t, self.world.origin+path, "same-origin")
+}
+
+// What the issuer's path answers the browser's account about login, the sign-in a front asked for.
+func (self *programShareBrowser) ask(ctx context.Context, t testing.TB, login *url.URL, path string) (int, []byte) {
+	t.Helper()
+	query := login.Query()
+	request, err := json.Marshal(&oauth.ConsentRequest{
+		ClientId: query.Get("client_id"), RedirectUri: query.Get("redirect_uri"), ResponseType: query.Get("response_type"),
+		Scope: query.Get("scope"), State: query.Get("state"), Nonce: query.Get("nonce"),
+		CodeChallenge: query.Get("code_challenge"), CodeChallengeMethod: query.Get("code_challenge_method"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	post, err := http.NewRequestWithContext(ctx, http.MethodPost, self.world.issuer.ResolveReference(&url.URL{Path: path}).String(), bytes.NewReader(request))
+	if err != nil {
+		t.Fatal(err)
+	}
+	post.Header.Set("Authorization", "Bearer "+self.credential)
+	post.Header.Set("Content-Type", "application/json")
+	answer, err := self.client.Do(post)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer answer.Body.Close()
+	text, err := io.ReadAll(io.LimitReader(answer.Body, 1<<20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return answer.StatusCode, text
 }
 
 // The page anyone with the link sees, and nothing of what a signed-in viewer sees.
@@ -675,18 +754,6 @@ func TestProgramShareServedFromEitherOfTwoDesktops(t *testing.T) {
 				t.Errorf("a signed-in visitor at the revoked %s: status %d", path, response.StatusCode)
 			}
 		}
-		waitCtx, cancel := context.WithTimeout(ctx, shares.stack.settings.Tls.Timeout)
-		defer cancel()
-		for _, desktop := range shares.desktops {
-			desktop.server.Refresh()
-			if err := dnsCertsRetry(waitCtx, shares.stack.settings.Tls.RetryInterval, func() error {
-				if hosts := desktop.server.Hosts(); len(hosts) != 0 {
-					return fmt.Errorf("%s still registers %d hosts", desktop.device.Name, len(hosts))
-				}
-				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
-		}
+		shares.awaitWithdrawn(ctx, t)
 	})
 }

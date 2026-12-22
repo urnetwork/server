@@ -29,6 +29,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
+	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -273,6 +274,8 @@ type userFlDevice struct {
 	t3 *sidecart3.T3Device
 	// Its verified copy of the signed policy, once attached.
 	policy *computetest.FakePolicyDevice
+	// How its daemon hears of a changed file in a session's folder, nil for one that watches none.
+	watch mcp.IngestFileWatch
 }
 
 // See T3Device.

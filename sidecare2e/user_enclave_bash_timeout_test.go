@@ -86,11 +86,11 @@ func TestE2eUserEnc2BashTimeoutFixture(t *testing.T) {
 		},
 		{
 			callId: "too-short", arguments: `{"command":"fixture-hung-check","timeout_s":0}`,
-			modelResult: "timeout_s must be an integer from 1 through 86400",
+			modelResult: `Arguments member "timeout_s" must be at least 1.`,
 		},
 		{
 			callId: "too-long", arguments: `{"command":"fixture-hung-check","timeout_s":86401}`,
-			modelResult: "timeout_s must be an integer from 1 through 86400",
+			modelResult: `Arguments member "timeout_s" must be at most 86400.`,
 		},
 	}
 	turns := make([]*computetest.ScriptedTurn, 0, len(tests)+1)
@@ -185,8 +185,11 @@ func TestE2eUserEnc2BashTimeoutFixture(t *testing.T) {
 	if err := agent.WaitForIdle(ctx); err != nil {
 		t.Fatalf("finish the native Harness fixture: %v", err)
 	}
-	if model.Remaining() != 0 || len(model.Calls()) != len(tests)+1 || !agent.Run().Tainted() {
-		t.Fatal("the scripted model did not read the fixture results in order with the run tainted by command output")
+	if calls := len(model.Calls()); model.Remaining() != 0 || calls != len(tests)+1 {
+		t.Fatalf("the scripted model did not read the fixture results in order: %d calls, want %d, and %d turns left", calls, len(tests)+1, model.Remaining())
+	}
+	if !agent.Run().Tainted() {
+		t.Fatal("the commands' output did not taint the run")
 	}
 	if runner.starts.Load() != wantStarts || len(clock.PendingTimers()) != 0 || runner.suite.calls.Load() != 1 {
 		t.Fatal("a refused timeout started a job, the suite ran more than once, or a job left an active timer")
