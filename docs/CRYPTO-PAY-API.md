@@ -234,9 +234,8 @@ Refusals, in the order they are checked:
 | `guest_sign_in_required` | plans only: the network has no sign-in method |
 | `offer_unavailable` | `yearly_onboarding` while the welcome offer is not redeemable |
 | `rate_limited` | more than 10 intents a minute for this network (shared with `/solana/payment-intent`) |
-| `already_subscribed` | plans only: another paid Pro plan of the network renews (a card, App Store or Google Play subscription, or a plan paid with Gamma), so both would be paid for the same days. Nothing is made, and an open invoice is not returned again. The message says to cancel that plan first. Not refused beside a free trial, or beside a plan that charges nothing again: one canceled for the end of its period, its renewal failed and being retried, Gamma with its renewal off, a coin plan, a gift, a manual grant. Data packs and gifts are never refused for it |
 | `asset_unavailable` | the coin cannot be quoted now: fewer than two fresh rates, rates more than 3% apart, the scanner or its source lagging (such a coin is in `unavailable_assets`, not `assets`), the address pool empty, too many open invoices |
-| `start_failed` | a database failure, or (plans only) the store of the network's paid plan could not say whether it renews; a retry may work |
+| `start_failed` | a database failure; a retry may work |
 
 An open invoice of this network for the same asset, item and delivery (not credited, not expired, nothing in
 review) is returned again, with the same address and quote and a new `status_token` (every token handed out stays
@@ -250,8 +249,10 @@ keys and an ordinary network's client tokens get the network's open invoice back
 A coin switched off (`asset_unavailable`) still credits the invoices it already handed out: the kill switch stops
 new invoices and re-quotes only.
 
+A plan is sold beside any other plan of the network, whether it renews or not.
+
 A plan's term starts where the Pro the network has already paid for ends, in whatever way it was paid (a card period,
-an earlier coin year, a gift year), and at the payment when there is none: no day is paid for twice. A free trial, a
+an earlier coin year, a gift year), and at the payment when there is none, so it adds its days after those. A free trial, a
 free grant and the grace after a paid period delay nothing. When the plan it waits for ends early (a refund), the term
 moves up within the hour. `crypto_term` in `/subscription/balance` shows its end at once; `/subscription/details`
 lists it once it starts.
@@ -429,9 +430,6 @@ it has one and that token is the one the invoice was made with.
 
 - Allowed only while nothing was received (`pending` or `expired`) and the invoice is not closed; otherwise
   `invalid_request`. An unknown invoice or token is `invalid_request`.
-- A plan's invoice whose network has another plan that renews is `already_subscribed`, as a new invoice is, and
-  `start_failed` while that plan's store can't be asked. Its status answers as before, and a payment of the amount
-  already given is credited.
 - Every coin but USDC: a new rate, amount and expiry for the **same address**; the old quote is kept in the
   history. A coin that cannot be quoted now is `asset_unavailable`: the same refusal, from the same cached decision,
   as a new invoice's, and the coin is in `unavailable_assets` of `/pay/crypto/assets` meanwhile.
@@ -460,8 +458,6 @@ ETH's availability does not depend on the webhook.
   quote".
 - `underpaid`: the invoice ended short. UI shows the review copy.
 
-An invoice for a plan also answers `already_subscribed` (an existing code) while another plan renews.
-
 `CryptoPaymentError` is `{"code": string, "message": string}`.
 
 ## Unchanged
@@ -470,7 +466,7 @@ An invoice for a plan also answers `already_subscribed` (an existing code) while
 keep their shapes and behavior, but for one field each way: `/solana/payment-intent` and `/pay/data/solana-intent`
 take `shows_refund_code`, and with it answer the payment's `refund_code` and unlink the payment once final as an
 invoice's is; without it (every older client) the payment stays linked for 30 days, as before. `/solana/payment-intent` now has the per-network limit (10 a minute, `rate_limited`),
-shared with `/pay/crypto/intent`, and answers `already_subscribed` while another plan renews, as it does. `/pay/data/solana-status` answers `unknown` for a reference of a USDC invoice made
+shared with `/pay/crypto/intent`. `/pay/data/solana-status` answers `unknown` for a reference of a USDC invoice made
 through `/pay/crypto/intent` or `/pay/data/crypto-intent`: such a reference is on the chain, and must not name the
 network it paid for. Those invoices are read through `/pay/crypto/status`.
 

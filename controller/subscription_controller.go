@@ -3958,17 +3958,6 @@ func CreateSolanaPaymentIntent(
 		}, nil
 	}
 
-	// a plan that renews would charge for the days this one pays for
-	// (crypto_pay_running_plan.go)
-	if refusal := oneTimePlanRefusal(clientSession.Ctx, clientSession.ByJwt.NetworkId); refusal != nil {
-		return &SolanaPaymentIntentResult{
-			Error: &SolanaPaymentIntentError{
-				Code:    refusal.Code,
-				Message: refusal.Message,
-			},
-		}, nil
-	}
-
 	// The price comes from pro.yml, keyed by the plan and the caller's regional
 	// price tier. Neither is ever taken from the client.
 	tier := ResolvePurchasePriceTier(clientSession, intent.StorefrontCountry)

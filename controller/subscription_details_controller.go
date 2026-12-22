@@ -121,10 +121,6 @@ type subscriptionStoreState struct {
 	Active bool
 	// the store is retrying a failed renewal (Stripe status past_due/unpaid)
 	PastDue bool
-	// any store is retrying a failed renewal: PastDue, an App Store billing
-	// grace, or a Google Play grace period or hold. For a purchase that asks
-	// whether the plan still renews; the customer's screen shows PastDue
-	Retrying bool
 	// the store's free trial, while the subscription is in it
 	Trial *SubscriptionTrial
 	// the store's product for the subscription, while it has not expired:
@@ -503,16 +499,12 @@ func boolPtr(b bool) *bool {
 
 // Carries the raw fields used by billing views and deletion discovery.
 type stripeCustomerSubscription struct {
-	Id                string `json:"id"`
-	Status            string `json:"status"`
-	CancelAtPeriodEnd bool   `json:"cancel_at_period_end"`
-	// when it is canceled for a date, unix seconds; 0 for none
-	CancelAt int64             `json:"cancel_at"`
-	Metadata map[string]string `json:"metadata"`
+	Id                string            `json:"id"`
+	Status            string            `json:"status"`
+	CancelAtPeriodEnd bool              `json:"cancel_at_period_end"`
+	Metadata          map[string]string `json:"metadata"`
 	// the customer Stripe bills it to: an id, or the object when expanded
 	Customer json.RawMessage `json:"customer,omitempty"`
-	// the card it charges: an id, or the object when expanded; null for none
-	DefaultPaymentMethod json.RawMessage `json:"default_payment_method,omitempty"`
 	// on the subscription before API version 2025-03-31, on the items since
 	CurrentPeriodEnd int64 `json:"current_period_end"`
 	Created          int64 `json:"created"`
@@ -606,7 +598,6 @@ func stripeSubscriptionState(sub *stripeCustomerSubscription) *subscriptionStore
 		StoreSubscriptionId: sub.Id,
 		Active:              active,
 		PastDue:             stripeSubscriptionRetrying(sub.Status),
-		Retrying:            stripeSubscriptionRetrying(sub.Status),
 		Trial:               stripeSubscriptionTrial(sub, server.NowUtc()),
 	}
 }
@@ -690,10 +681,6 @@ func stripeListCustomerSubscriptions(ctx context.Context, customerId string) ([]
 	return subs, nil
 }
 
-// stripeSubscriptionFromInvoice's error for an invoice Stripe has that billed
-// no subscription.
-var errStripeInvoiceNoSubscription = errors.New("the invoice has no subscription")
-
 // stripeSubscriptionFromInvoice resolves the subscription an invoice billed
 // (the renewal's transaction id is the invoice id). Its customer is the
 // invoice's: an invoice whose subscription names another customer is an
@@ -714,7 +701,7 @@ func stripeSubscriptionFromInvoice(ctx context.Context, invoiceId string) (*stri
 		return nil, fmt.Errorf("invoice %s: %w", invoiceId, err)
 	}
 	if invoice.Subscription == nil || invoice.Subscription.Id == "" {
-		return nil, fmt.Errorf("invoice %s: %w", invoiceId, errStripeInvoiceNoSubscription)
+		return nil, fmt.Errorf("invoice %s has no subscription", invoiceId)
 	}
 	invoiceCustomerId := stripeIdFromRaw(invoice.Customer)
 	switch subCustomerId := stripeIdFromRaw(invoice.Subscription.Customer); {
@@ -867,8 +854,7 @@ func appleSubscriptionState(statuses *appleSubscriptionStatusesResponse) *subscr
 	}
 
 	state := &subscriptionStoreState{
-		Active:   transaction.entitled(),
-		Retrying: transaction.Status == appleStatusBillingGrace,
+		Active: transaction.entitled(),
 	}
 	autoRenewSwitch := -1
 	// in billing grace the customer is entitled to the grace period's end, past
@@ -1004,7 +990,6 @@ func playSubscriptionState(sub *PlaySubscription) *subscriptionStoreState {
 	switch sub.SubscriptionState {
 	case "SUBSCRIPTION_STATE_ACTIVE", "SUBSCRIPTION_STATE_IN_GRACE_PERIOD":
 		state.Active = true
-		state.Retrying = sub.SubscriptionState == "SUBSCRIPTION_STATE_IN_GRACE_PERIOD"
 		state.ProductId = productId
 		if sawAutoRenewPlan {
 			state.AutoRenew = boolPtr(autoRenewEnabled)
@@ -1023,7 +1008,6 @@ func playSubscriptionState(sub *PlaySubscription) *subscriptionStoreState {
 		}
 	case "SUBSCRIPTION_STATE_ON_HOLD", "SUBSCRIPTION_STATE_PAUSED", "SUBSCRIPTION_STATE_PENDING":
 		state.AutoRenew = boolPtr(autoRenewEnabled && sawAutoRenewPlan)
-		state.Retrying = sub.SubscriptionState == "SUBSCRIPTION_STATE_ON_HOLD"
 		state.ProductId = productId
 	default:
 		// expired, cancelled purchase, unspecified
