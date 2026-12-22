@@ -107,6 +107,27 @@ func TestTwoPaidCardPlansRunOneAfterTheOther(t *testing.T) {
 			if said == nil || said.Store != model.SubscriptionMarketStripe || !said.RenewalOff || said.Trial || !said.EndTime.Equal(end) {
 				t.Fatalf("beside another card plan the balance says %+v", said)
 			}
+			// apps hide a failed payment while another card plan is named: its own
+			// changes nothing, that of the plan that goes on is what is said
+			for i, named := range []bool{true, false} {
+				failedInvoiceId := fmt.Sprintf("in_two_failed_%d_%s", i, networkId)
+				server.Tx(ctx, func(tx server.PgTx) {
+					model.RecordStripeInvoicePaymentFailureInTx(ctx, tx, &model.StripeInvoicePaymentFailure{
+						InvoiceId:      failedInvoiceId,
+						NetworkId:      networkId,
+						CustomerId:     "cus_of_" + subIds[i],
+						SubscriptionId: subIds[i],
+						AttemptCount:   1,
+					}, stripeDunningNow())
+				})
+				balance := otherPlanTestFullBalance(clientSession)
+				if balance.PaymentPastDue == nil || (balance.CardOtherPlan != nil) != named {
+					t.Fatalf("while a payment of %s fails the balance says %+v and %+v", subIds[i], balance.PaymentPastDue, balance.CardOtherPlan)
+				}
+				server.Tx(ctx, func(tx server.PgTx) {
+					model.ResolveStripeInvoicePaymentFailureInTx(ctx, tx, failedInvoiceId, model.StripeInvoicePaymentFailureResolvePaid, stripeDunningNow())
+				})
+			}
 
 			details, err := SubscriptionDetails(clientSession)
 			connect.AssertEqual(t, err, nil)

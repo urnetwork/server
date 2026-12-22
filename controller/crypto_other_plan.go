@@ -738,10 +738,22 @@ func clearOtherPlan(ctx context.Context, networkId server.Id, boughtStore string
 
 // shownOtherPlan is getOtherPlan while the plan that was paid runs or waits.
 func shownOtherPlan(ctx context.Context, networkId server.Id, boughtStore string, now time.Time) *CryptoOtherPlan {
-	if plan := getOtherPlan(ctx, networkId, boughtStore); plan != nil && boughtPlanRuns(ctx, networkId, boughtStore, now) {
-		return &plan.CryptoOtherPlan
+	plan := getOtherPlan(ctx, networkId, boughtStore)
+	if plan == nil || !boughtPlanRuns(ctx, networkId, boughtStore, now) || boughtCardPlanFails(ctx, networkId, boughtStore, plan) {
+		return nil
 	}
-	return nil
+	return &plan.CryptoOtherPlan
+}
+
+// Whether a payment of the card plan that goes on fails while the banner names
+// another card plan. The balance then says only that (payment_past_due): apps hide
+// a failed payment for as long as another card plan is named.
+func boughtCardPlanFails(ctx context.Context, networkId server.Id, boughtStore string, plan *publishedOtherPlan) bool {
+	if boughtStore != model.SubscriptionMarketStripe || plan.Store != boughtStore {
+		return false
+	}
+	failure := model.GetOpenStripeInvoicePaymentFailure(ctx, networkId, stripeDunningNow().Add(-stripeDunningSettingsFunc().PastDueNoticeMaxAge))
+	return failure != nil && failure.SubscriptionId != plan.PlanId
 }
 
 // getOtherPlan is what was published, nil for nothing.
