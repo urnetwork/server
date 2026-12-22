@@ -92,15 +92,9 @@ type userPay1Doors interface {
 	close()
 }
 
-// Dana's purchase in Monero, set where the build can point the server's coin
-// rates at a stand-in (user_pay1_coin_test.go). It runs before the world opens,
-// since the server reads its coin policy once.
-var newUserPay1Coin func(t *testing.T) func(ctx context.Context, world *computeLedgerStripeFixture, dana, cleo *sidecar.ComputeClient,
-	invoice func() *sidecar.ComputeInvoice)
-
 // PAY-1's hosted ledger scenario. All three stores credit Dana's Team through
-// their real API mounts, and an invoice in Monero does. Dana and Cleo read the resulting ledger as their own
-// enrolled devices after the test meters three kinds of work, and Dana reads it
+// their real API mounts, and an invoice in Monero does. Dana and Cleo read the
+// resulting ledger as their own enrolled devices after the test meters three kinds of work, and Dana reads it
 // again on the laptop's app, terminal, MCP client and Bot.
 func TestE2eUserPay1(t *testing.T) {
 	qualification := readUserPay1Qualification(t)
