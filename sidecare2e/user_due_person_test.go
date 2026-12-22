@@ -259,7 +259,8 @@ func due22Write(t testing.TB, directory string, size int) {
 	}
 }
 
-// Change what host's own meters read, and have its Harness read them.
+// Change what host's own meters read, and have its Harness read them. It reads
+// them only while a run is under way.
 func (self *due22Case) read(ctx context.Context, t testing.TB, host *dueHostDevice, change func(*sidecar.HarnessHostSample)) {
 	t.Helper()
 	host.host.set(change)
@@ -308,8 +309,8 @@ func TestE2eUserDue22(t *testing.T) {
 		}
 		// Sam is at the laptop, whose screen is on, and was last at the desktop
 		// an hour ago.
-		self.read(ctx, t, self.laptop, func(sample *sidecar.HarnessHostSample) { sample.Screen, sample.Load = true, .1 })
-		self.read(ctx, t, self.desktop, func(sample *sidecar.HarnessHostSample) {
+		self.laptop.host.set(func(sample *sidecar.HarnessHostSample) { sample.Screen, sample.Load = true, .1 })
+		self.desktop.host.set(func(sample *sidecar.HarnessHostSample) {
 			sample.LastInput, sample.Load = world.started.Add(-time.Hour), .1
 		})
 		desk := self.laptop.openDesk(ctx, t, "due22")
@@ -529,8 +530,8 @@ func (self *due22Case) checkHeavySteps(ctx context.Context, t testing.TB, hosts 
 			}
 		}
 	}
-	self.read(ctx, t, self.desktop, func(sample *sidecar.HarnessHostSample) { sample.Load = .1 })
-	self.read(ctx, t, self.laptop, func(sample *sidecar.HarnessHostSample) {
+	self.desktop.host.set(func(sample *sidecar.HarnessHostSample) { sample.Load = .1 })
+	self.laptop.host.set(func(sample *sidecar.HarnessHostSample) {
 		sample.OnBattery, sample.Battery, sample.Thermal = false, 1, "nominal"
 	})
 }
@@ -647,7 +648,7 @@ func (self *due22Case) checkTargets(ctx context.Context, t testing.TB, private f
 	if err := agent.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	self.read(ctx, t, self.laptop, func(sample *sidecar.HarnessHostSample) { sample.Load = .1 })
+	self.laptop.host.set(func(sample *sidecar.HarnessHostSample) { sample.Load = .1 })
 	if err := self.app.view.Close(agentId); err != nil {
 		t.Fatal(err)
 	}

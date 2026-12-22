@@ -271,7 +271,7 @@ func (self *userTierSheets) addCardPro(ctx context.Context, networkId sidecar.Id
 	}
 	request.Header.Set("Authorization", "Bearer "+self.stripe.ApiKey())
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	response, err := http.DefaultClient.Do(request)
+	response, err := self.route.local.RoundTrip(request)
 	if err != nil {
 		t.Fatal(err)
 	}
