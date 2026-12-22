@@ -478,6 +478,19 @@ func (self *contractHotCloseFill) start(ctx context.Context) error {
 	})
 }
 
+// Every page of the open contracts is read along their partial index. Once the
+// operator dropped it, a page would walk the primary key through every contract
+// instead, so neither the copy nor the mirror check runs.
+func (self *contractHotCloseFill) requireOpenContractsIndex(ctx context.Context) error {
+	return self.tx(ctx, func(tx PgTx) {
+		var present bool
+		Raise(tx.QueryRow(ctx, `SELECT to_regclass('public.transfer_contract_outcome_null') IS NOT NULL`).Scan(&present))
+		if !present {
+			panic(errors.New("transfer_contract_outcome_null is dropped, so the open contracts can no longer be compared with the open set"))
+		}
+	})
+}
+
 // Holds the copy to MaxRowsPerSecond.
 func (self *contractHotCloseFill) pace(ctx context.Context, rows int64) error {
 	if self.settings.MaxRowsPerSecond == 0 {
@@ -829,12 +842,15 @@ func FillContractOpenSet(ctx context.Context, dryRun bool, settings *ContractHot
 		return fill.report, err
 	}
 	fill.report.CompleteTime = fill.state.openSetCompleteTime
-	if dryRun {
-		return fill.report, fill.compare(ctx, sides, contractHotCloseMaxId, -1)
-	}
-	if fill.state.openSetCompleteTime != nil {
+	if !dryRun && fill.state.openSetCompleteTime != nil {
 		fill.report.AlreadyComplete = true
 		return fill.report, nil
+	}
+	if err := fill.requireOpenContractsIndex(ctx); err != nil {
+		return fill.report, err
+	}
+	if dryRun {
+		return fill.report, fill.compare(ctx, sides, contractHotCloseMaxId, -1)
 	}
 	for i, side := range sides {
 		if err := fill.copy(ctx, side, fill.captureIdBound(), fill.report.Sides[i]); err != nil {

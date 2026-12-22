@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -142,6 +143,67 @@ func TestContractHotClosePhase2SideStatementsReadContractsByPrimaryKey(t *testin
 		}
 		if ids < 10 || lookups != ids || leaves < 2 {
 			t.Fatalf("%.0f contracts took %.0f lookups over %d leaves:\n%s", ids, lookups, leaves, raw)
+		}
+	})
+}
+
+// Whether node reads every contract, or walks an index of them, for the ones
+// its filter keeps.
+func contractHotCloseTestWalksContracts(node indexDietPlanNode) bool {
+	return contractHotCloseTestParent(node.Relation) == "transfer_contract" &&
+		(node.NodeType == "Seq Scan" || node.IndexCondition == "" && node.RecheckCondition == "" && node.Filter != "")
+}
+
+// Between the drop of the open side's seven indexes and a close set that covers
+// the window, no epoch read walks the contracts: their undated probe and open
+// arm have moved, and the window still has transfer_contract_closed_usage. The
+// previous census, which would be left running if the reads moved in one step,
+// walks them.
+func TestContractHotCloseEpochReadsNeedNoOpenSideIndex(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		contractHotCloseTestDatabase(t, ctx)
+		f := contractHotClosePhase2TestFixture(t, ctx)
+		insertIndexDietClosedContracts(t, ctx, nil, nil, server.NewId(), f.now, 20000)
+		contractHotCloseTestDropOpenSideIndexes(t, ctx)
+		server.Db(ctx, func(conn server.PgConn) {
+			server.RaisePgResult(conn.Exec(ctx, `UPDATE contract_hot_close_state SET open_set_complete_time = now() AT TIME ZONE 'UTC' - interval '1 second' WHERE singleton`))
+		})
+		contractHotCloseReads.forget()
+		server.MaintenanceDb(ctx, func(conn server.PgConn) {
+			for _, table := range []string{"transfer_contract", "contract_open_set", "contract_close_set", "contract_close_unstamped"} {
+				server.RaisePgResult(conn.Exec(ctx, `ANALYZE `+table))
+			}
+		}, server.OptReadWrite(), server.OptNoRetry())
+
+		// a window from before the triggers
+		start, end := f.now.Add(-2*time.Hour), f.now.Add(time.Minute)
+		chosen := stEpochUsageStatementsFor(ctx, start)
+		for name, statement := range map[string]struct {
+			sql  string
+			args []any
+		}{
+			"usage":               {chosen.usage, []any{start, end}},
+			"whole usage":         {chosen.wholeUsage, []any{start, end}},
+			"bound":               {chosen.bound, []any{start, end, 1 << 20}},
+			"census":              {chosen.originalUsage, []any{start, end}},
+			"amended usage":       {chosen.amendedUsage, []any{start, end}},
+			"whole amended usage": {chosen.wholeAmendedUsage, []any{start, end}},
+		} {
+			for _, generic := range []bool{false, true} {
+				nodes, raw := contractHotCloseTestPlan(t, ctx, statement.sql, generic, statement.args...)
+				for _, node := range nodes {
+					if contractHotCloseTestWalksContracts(node) {
+						t.Fatalf("%s (generic %t) walks the contracts by %s of %q for %q:\n%s", name, generic, node.NodeType, node.Index, node.Filter, raw)
+					}
+				}
+			}
+		}
+		nodes, raw := contractHotCloseTestPlan(t, ctx, stEpochProviderOriginalUsageSql, false, start, end)
+		if !slices.ContainsFunc(nodes, contractHotCloseTestWalksContracts) {
+			t.Fatalf("the previous census walks no contracts without the open side's indexes, so this test proves nothing:\n%s", raw)
 		}
 	})
 }

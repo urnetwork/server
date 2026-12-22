@@ -169,7 +169,7 @@ served by transfer_contract_pkey once the indexes go and needs no change.
 | payer due (CLI) | summarize, digest | open set payer | 2 |
 | closure scans | the startup closure page and the synchronous closure page, which walked outcome_null | open set primary key, then pkey | 2 |
 | retention | close evidence week blocker (`db_contract_close_evidence_partition.go`) | open set primary key | 2 |
-| epoch close | SN usage live arm and bound, amended usage, census arms (`st_provider_usage.go`, `st_extender_pool.go`, `st_provider_close_originals.go`) | close set, then pkey; open arm open set; missing-time and unassigned arms unstamped set | 2 |
+| epoch close | SN usage live arm and bound, amended usage, census arms (`st_provider_usage.go`, `st_extender_pool.go`, `st_provider_close_originals.go`) | close set, then pkey, once it covers the window; open arm open set, missing-time and unassigned arms unstamped set, as soon as the fill is complete | 2 |
 | zero carry | evidence and confirming reads | close set destination index, then pkey. The plan of 12-17 left them on destination_id_create_time. That index has no close time, so after the drop the reads could not take a candidate's newest closes and stop at their limit | 2 |
 | legacy export (operator CLI) | keep rules on the legacy leaf | none: Main has no legacy partition; retire with the record | 7 |
 | no caller | `CountOpenContracts`, `GetExpiredOpenContractIds`, pair hole and resumable lease, `GetOpenContractIds*` | not moved: only tests call them; delete with the record | 7 |
@@ -369,6 +369,17 @@ The monitor accepts each group as published or wholly gone, and reports a part o
    usage_missing_time;
 2. the three that the close set replaces: closed_usage, destination_id_close_time,
    audit_closed_null_day.
+
+The first group can go earlier than the second: a week of clean checks after the open set's
+fill, without waiting for the close set. Every reader of the seven moves with
+`open_set_complete_time` alone. The epoch reads are in between until the close set covers their
+window: their undated probe and open arm read the side tables, their window still reads
+closed_usage (`stEpochUsageOpenSideStatements`). The drop of the seven makes
+no close HOT by itself, since the other three still read the close columns, but a creation then
+writes five index entries fewer.
+
+Run the last mirror check before the first drop. After it `contract-open-set-fill` refuses to
+compare: without outcome_null it would walk every contract.
 
 **Main cost:**
 - ACCESS EXCLUSIVE on transfer_contract and every leaf until commit, because a partitioned

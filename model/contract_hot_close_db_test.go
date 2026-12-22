@@ -65,6 +65,27 @@ func contractHotCloseTestComplete(t testing.TB, ctx context.Context) {
 	contractHotCloseReads.forget()
 }
 
+// Drops the seven replaced indexes that the open and the unstamped set
+// replace, which can go before the close set is complete.
+func contractHotCloseTestDropOpenSideIndexes(t testing.TB, ctx context.Context) {
+	t.Helper()
+	server.Db(ctx, func(conn server.PgConn) {
+		dropped := 0
+		for _, index := range contractHotCloseReplacedIndexes {
+			switch index {
+			case "transfer_contract_closed_usage", "transfer_contract_destination_id_close_time", "transfer_contract_audit_closed_null_day":
+			default:
+				server.RaisePgResult(conn.Exec(ctx, `DROP INDEX `+index))
+				dropped += 1
+			}
+		}
+		if dropped != 7 {
+			t.Fatalf("dropped %d open side indexes, want 7", dropped)
+		}
+		server.RaisePgResult(conn.Exec(ctx, `DROP INDEX IF EXISTS transfer_contract_open_source_id`))
+	})
+}
+
 func contractHotCloseTestDropReplacedIndexes(t testing.TB, ctx context.Context) {
 	t.Helper()
 	server.Db(ctx, func(conn server.PgConn) {

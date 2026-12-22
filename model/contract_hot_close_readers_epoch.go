@@ -16,8 +16,13 @@
 //     one can have;
 //   - the canceled arm: the close set alone.
 //
-// So an epoch read uses the side tables only once the close set covers its
-// window and the fill has completed the open and unstamped sets.
+// The arms move in two steps. The probe, the unassigned canceled arm and the
+// open arm take their side tables as soon as the fill has completed the open and
+// unstamped sets; the window's arms wait until the close set covers the window
+// as well. In between an epoch read needs transfer_contract_closed_usage and
+// none of the open contracts' indexes, so those can be dropped weeks before the
+// close set is complete. Without that step, a probe that normally finds nothing
+// would walk every contract once its index is gone.
 //
 // A whole window. The previous statement reads its contracts in one
 // block-ordered bitmap pass, since their pages are scattered in close-time
@@ -85,24 +90,22 @@ func stEpochUsageWindowSideSql(sideOrder string) string {
 const stEpochUsageWholeWindowSideOrderSql = `
 		ORDER BY contract_id`
 
+// The statement with the undated probe from the unstamped set.
+func stEpochUsageOpenSideSql(statement string) string {
+	return contractHotCloseRewrite(statement, stEpochUsageMissingTimeLegacySql, stEpochUsageMissingTimeSideSql)
+}
+
+// The same with the window from the close set too.
 func stEpochUsageSideSql(statement string, sideOrder string) string {
-	return contractHotCloseRewrite(contractHotCloseRewrite(statement,
-		stEpochUsageMissingTimeLegacySql, stEpochUsageMissingTimeSideSql),
+	return contractHotCloseRewrite(stEpochUsageOpenSideSql(statement),
 		stEpochUsageWindowLegacySql, stEpochUsageWindowSideSql(sideOrder))
 }
 
-var (
-	stEpochProviderUsageSideSql      = stEpochUsageSideSql(stEpochProviderUsageSql, "")
-	stEpochProviderUsageWholeSideSql = stEpochUsageSideSql(stEpochProviderUsageSql, stEpochUsageWholeWindowSideOrderSql)
-
-	stEpochAmendedUsageSideSql      = stEpochUsageSideSql(stEpochAmendedUsageSql, "")
-	stEpochAmendedUsageWholeSideSql = stEpochUsageSideSql(stEpochAmendedUsageSql, stEpochUsageWholeWindowSideOrderSql)
-
-	// the count stops at its bound, so it takes the ids unsorted
-	stEpochProviderUsageBoundSideSql = contractHotCloseRewrite(stEpochProviderUsageBoundSql, stEpochProviderUsageSql, stEpochProviderUsageSideSql)
-
-	stEpochProviderOriginalUsageSideSql = contractHotCloseRewrite(contractHotCloseRewrite(contractHotCloseRewrite(contractHotCloseRewrite(
-		stEpochProviderOriginalUsageSql, stEpochProviderUsageSql, stEpochProviderUsageSideSql), `
+// The census over usage, with its open and unassigned canceled arms from the
+// open and unstamped sets.
+func stEpochOriginalUsageOpenSideSql(usage string) string {
+	return contractHotCloseRewrite(contractHotCloseRewrite(contractHotCloseRewrite(
+		stEpochProviderOriginalUsageSql, stEpochProviderUsageSql, usage), `
    (SELECT contract_id, 'open'::text AS disposition, close_time, NULL::jsonb FROM transfer_contract
     WHERE outcome IS NULL AND create_time < $2 ORDER BY contract_id LIMIT 1025)`, `
    (SELECT contract.contract_id, 'open'::text AS disposition, contract.close_time, NULL::jsonb FROM (
@@ -117,11 +120,30 @@ var (
    (SELECT contract_id, 'unassigned_canceled'::text AS disposition, close_time, NULL::jsonb FROM transfer_contract
     WHERE outcome='canceled' AND close_time IS NULL ORDER BY close_time,contract_id LIMIT 1025)`, `
    (SELECT contract_id, 'unassigned_canceled'::text AS disposition, NULL::timestamp AS close_time, NULL::jsonb FROM contract_close_unstamped
-    WHERE outcome='canceled' ORDER BY contract_id LIMIT 1025)`), `
+    WHERE outcome='canceled' ORDER BY contract_id LIMIT 1025)`)
+}
+
+var (
+	stEpochProviderUsageSideSql      = stEpochUsageSideSql(stEpochProviderUsageSql, "")
+	stEpochProviderUsageWholeSideSql = stEpochUsageSideSql(stEpochProviderUsageSql, stEpochUsageWholeWindowSideOrderSql)
+
+	stEpochAmendedUsageSideSql      = stEpochUsageSideSql(stEpochAmendedUsageSql, "")
+	stEpochAmendedUsageWholeSideSql = stEpochUsageSideSql(stEpochAmendedUsageSql, stEpochUsageWholeWindowSideOrderSql)
+
+	// the count stops at its bound, so it takes the ids unsorted
+	stEpochProviderUsageBoundSideSql = contractHotCloseRewrite(stEpochProviderUsageBoundSql, stEpochProviderUsageSql, stEpochProviderUsageSideSql)
+
+	stEpochProviderOriginalUsageSideSql = contractHotCloseRewrite(stEpochOriginalUsageOpenSideSql(stEpochProviderUsageSideSql), `
    (SELECT contract_id, 'canceled'::text AS disposition, close_time, NULL::jsonb FROM transfer_contract
     WHERE outcome='canceled' AND $1<=close_time AND close_time<$2 ORDER BY close_time,contract_id LIMIT 1025)`, `
    (SELECT contract_id, 'canceled'::text AS disposition, close_time, NULL::jsonb FROM contract_close_set
     WHERE outcome='canceled' AND $1<=close_time AND close_time<$2 ORDER BY close_time,contract_id LIMIT 1025)`)
+
+	// until the close set covers the window
+	stEpochProviderUsageOpenSideSql         = stEpochUsageOpenSideSql(stEpochProviderUsageSql)
+	stEpochAmendedUsageOpenSideSql          = stEpochUsageOpenSideSql(stEpochAmendedUsageSql)
+	stEpochProviderUsageBoundOpenSideSql    = contractHotCloseRewrite(stEpochProviderUsageBoundSql, stEpochProviderUsageSql, stEpochProviderUsageOpenSideSql)
+	stEpochProviderOriginalUsageOpenSideSql = stEpochOriginalUsageOpenSideSql(stEpochProviderUsageOpenSideSql)
 )
 
 // Plans a whole window's side statement. Each contract is one primary key
@@ -159,6 +181,15 @@ var (
 		wholeAmendedUsage:   stEpochAmendedUsageSql,
 		wholeWindowSettings: stEpochProviderUsageWholeWindowSettings,
 	}
+	stEpochUsageOpenSideStatements = &stEpochUsageStatements{
+		bound:               stEpochProviderUsageBoundOpenSideSql,
+		usage:               stEpochProviderUsageOpenSideSql,
+		wholeUsage:          stEpochProviderUsageOpenSideSql,
+		originalUsage:       stEpochProviderOriginalUsageOpenSideSql,
+		amendedUsage:        stEpochAmendedUsageOpenSideSql,
+		wholeAmendedUsage:   stEpochAmendedUsageOpenSideSql,
+		wholeWindowSettings: stEpochProviderUsageWholeWindowSettings,
+	}
 	stEpochUsageSideStatements = &stEpochUsageStatements{
 		bound:               stEpochProviderUsageBoundSideSql,
 		usage:               stEpochProviderUsageSideSql,
@@ -176,10 +207,14 @@ var (
 func stEpochUsageStatementsFor(ctx context.Context, windowStart time.Time) *stEpochUsageStatements {
 	closeSetCovers := contractHotCloseReads.closeSetCovers(ctx, windowStart)
 	openSetReady := contractHotCloseReads.openSetReady(ctx)
-	if closeSetCovers && openSetReady {
+	switch {
+	case openSetReady && closeSetCovers:
 		return stEpochUsageSideStatements
+	case openSetReady:
+		return stEpochUsageOpenSideStatements
+	default:
+		return stEpochUsageLegacyStatements
 	}
-	return stEpochUsageLegacyStatements
 }
 
 // Plans the rest of tx's statements as whole-window reads.

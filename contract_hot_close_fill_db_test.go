@@ -259,6 +259,16 @@ func TestContractOpenSetFillRepairsEveryKindOfDifference(t *testing.T) {
 		if err != nil || mirror.Sides[0].Last.Missing != 1 {
 			t.Fatalf("the mirror check of a complete set = %+v, %v", mirror.Sides[0], err)
 		}
+
+		// after the drop of the open contracts' index a page would walk every
+		// contract, so the check refuses, and a repeat still does nothing
+		contractHotCloseFillTestExec(t, ctx, `DROP INDEX transfer_contract_outcome_null`)
+		if _, err := FillContractOpenSet(ctx, true, settings, testContractPartitionLogf(t)); err == nil || !strings.Contains(err.Error(), "transfer_contract_outcome_null is dropped") {
+			t.Fatalf("the mirror check without the open contracts' index = %v", err)
+		}
+		if repeat, err := FillContractOpenSet(ctx, false, settings, testContractPartitionLogf(t)); err != nil || !repeat.AlreadyComplete {
+			t.Fatalf("the repeat without the open contracts' index = %+v, %v", repeat, err)
+		}
 	})
 }
 

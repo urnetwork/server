@@ -418,6 +418,19 @@ func contractHotClosePhase2TestEpochReaders(start time.Time, end time.Time, minR
 	}
 }
 
+// The same reads between the two moves: the open side from its sets, the
+// window still from transfer_contract.
+func contractHotClosePhase2TestEpochOpenSideReaders(start time.Time, end time.Time, minRows int) []contractHotCloseTestReader {
+	window := fmt.Sprintf(" of %s, the open side alone", end.Sub(start))
+	args := []any{start, end}
+	return []contractHotCloseTestReader{
+		{name: "epoch usage" + window, legacy: stEpochProviderUsageSql, side: stEpochProviderUsageOpenSideSql, args: args, minRows: minRows, unordered: true},
+		{name: "amended epoch usage" + window, legacy: stEpochAmendedUsageSql, side: stEpochAmendedUsageOpenSideSql, args: args, minRows: minRows, unordered: true},
+		{name: "epoch usage bound" + window, legacy: stEpochProviderUsageBoundSql, side: stEpochProviderUsageBoundOpenSideSql, args: []any{start, end, 1 << 20}, minRows: 1},
+		{name: "epoch census" + window, legacy: stEpochProviderOriginalUsageSql, side: stEpochProviderOriginalUsageOpenSideSql, args: args, minRows: minRows + 1, unordered: true},
+	}
+}
+
 // Requires every reader's side statement to return its previous one's rows.
 // Returns the previous rows by reader.
 func requireContractHotCloseReadersMatch(t testing.TB, ctx context.Context, readers []contractHotCloseTestReader, stage string) map[string][]string {
@@ -451,7 +464,8 @@ func TestContractHotClosePhase2ReadersMatchTheirPreviousStatements(t *testing.T)
 		contractHotCloseTestDatabase(t, ctx)
 		f := contractHotClosePhase2TestFixture(t, ctx)
 		contractHotCloseTestMirrors(t, ctx)
-		readers := contractHotClosePhase2TestReaders(f)
+		readers := append(contractHotClosePhase2TestReaders(f),
+			contractHotClosePhase2TestEpochOpenSideReaders(f.now.Add(-2*time.Hour), f.now.Add(time.Minute), 10)...)
 		previous := requireContractHotCloseReadersMatch(t, ctx, readers, "with the indexes")
 
 		// the fixture tells the readers apart: the origins are the ones it
@@ -505,7 +519,8 @@ func TestContractHotClosePhase2ReadersMatchTheirPreviousStatements(t *testing.T)
 			server.RaisePgResult(conn.Exec(ctx, `ALTER TABLE transfer_contract ENABLE TRIGGER transfer_contract_usage_guard`))
 		}, server.OptReadWrite(), server.OptNoRetry())
 		contractHotCloseTestMirrors(t, ctx)
-		epochReaders := contractHotClosePhase2TestEpochReaders(f.now.Add(-2*time.Hour), f.now.Add(time.Minute), 1)
+		epochReaders := append(contractHotClosePhase2TestEpochReaders(f.now.Add(-2*time.Hour), f.now.Add(time.Minute), 1),
+			contractHotClosePhase2TestEpochOpenSideReaders(f.now.Add(-2*time.Hour), f.now.Add(time.Minute), 1)...)
 		refused := requireContractHotCloseReadersMatch(t, ctx, epochReaders, "with an undated credited contract")
 		if rows := refused["epoch usage of 2h1m0s"]; len(rows) != 1 || !strings.HasPrefix(rows[0], undated.String()) {
 			t.Fatalf("the undated contract does not refuse the window: %v", rows)
@@ -548,9 +563,10 @@ func contractHotClosePhase2TestChosen(ctx context.Context, windowStart time.Time
 
 // The state row alone moves each phase 2 reader, and only as far as it says:
 // nothing before the operator's step; with that step alone, only the zero carry
-// judge over a window that starts after close_set_from; the open readers with
-// the open set's complete time; the epoch reads with the open set and a window
-// the close set covers; and everything back once the row is gone.
+// judge over a window that starts after close_set_from; the open readers and
+// the epoch reads' open side with the open set's complete time; the rest of the
+// epoch reads with a window the close set covers as well; and everything back
+// once the row is gone.
 func TestContractHotCloseStateRowAloneMovesThePhase2Readers(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -603,6 +619,14 @@ func TestContractHotCloseStateRowAloneMovesThePhase2Readers(t *testing.T) {
 			"zero carry evidence":     providerZeroCarryEvidenceSideSql(),
 			"zero carry confirmation": providerZeroCarryConfirmationSideSql(),
 		}
+		epochOpenSide := map[string]string{
+			"epoch usage":               stEpochProviderUsageOpenSideSql,
+			"whole epoch usage":         stEpochProviderUsageOpenSideSql,
+			"epoch bound":               stEpochProviderUsageBoundOpenSideSql,
+			"epoch census":              stEpochProviderOriginalUsageOpenSideSql,
+			"amended epoch usage":       stEpochAmendedUsageOpenSideSql,
+			"whole amended epoch usage": stEpochAmendedUsageOpenSideSql,
+		}
 		epochSide := map[string]string{
 			"epoch usage":               stEpochProviderUsageSideSql,
 			"whole epoch usage":         stEpochProviderUsageWholeSideSql,
@@ -650,7 +674,7 @@ func TestContractHotCloseStateRowAloneMovesThePhase2Readers(t *testing.T) {
 		state(`UPDATE contract_hot_close_state SET open_set_complete_time = now() AT TIME ZONE 'UTC' + interval '1 hour' WHERE singleton`)
 		requireChosen("with an open set complete in an hour", before)
 		state(`UPDATE contract_hot_close_state SET open_set_complete_time = now() AT TIME ZONE 'UTC' - interval '1 second' WHERE singleton`)
-		requireChosen("with the open set, a window before the triggers", before, openSide)
+		requireChosen("with the open set, a window before the triggers", before, openSide, epochOpenSide)
 		requireChosen("with the open set, a window after the triggers", after, openSide, zeroCarrySide, epochSide)
 		state(`UPDATE contract_hot_close_state SET open_set_complete_time = NULL, close_set_complete_time = now() AT TIME ZONE 'UTC' - interval '1 second' WHERE singleton`)
 		requireChosen("with the close set alone", before, zeroCarrySide)
