@@ -38,15 +38,38 @@ func PaidProCoverEndInTx(tx server.PgTx, ctx context.Context, networkId server.I
 		return now
 	}
 	lockProGrantCycleInTx(tx, ctx, networkId)
-	return paidProCoverEnd(readProRenewalRowsInTx(tx, ctx, networkId, now), now)
+	return paidProCoverEnd(readProRenewalRowsInTx(tx, ctx, networkId, now), nil, now)
+}
+
+// PaidProCoverEndBesideInTx is PaidProCoverEndInTx without the period `given`
+// back: the payment being credited took its unused days off its price, so they
+// are no longer paid for beside it. nil for none.
+func PaidProCoverEndBesideInTx(tx server.PgTx, ctx context.Context, networkId server.Id, given *ProPeriodGivenBack, now time.Time) time.Time {
+	if !isReadCommittedInTx(tx, ctx) {
+		return now
+	}
+	lockProGrantCycleInTx(tx, ctx, networkId)
+	return paidProCoverEnd(readProRenewalRowsInTx(tx, ctx, networkId, now), given, now)
+}
+
+// ProPeriodGivenBack is a paid period of a market whose unused days another
+// payment took off its price. The store names it by its end.
+type ProPeriodGivenBack struct {
+	Market      SubscriptionMarket
+	PaidEndTime time.Time
 }
 
 // GetPaidProCoverEnd is PaidProCoverEndInTx for a reader that credits nothing,
 // without the lock. nil when nothing paid for runs past `now`.
 func GetPaidProCoverEnd(ctx context.Context, networkId server.Id, now time.Time) *time.Time {
+	return GetPaidProCoverEndBeside(ctx, networkId, nil, now)
+}
+
+// GetPaidProCoverEndBeside is PaidProCoverEndBesideInTx for such a reader.
+func GetPaidProCoverEndBeside(ctx context.Context, networkId server.Id, given *ProPeriodGivenBack, now time.Time) *time.Time {
 	end := now
 	server.Tx(ctx, func(tx server.PgTx) {
-		end = paidProCoverEnd(readProRenewalRowsInTx(tx, ctx, networkId, now), now)
+		end = paidProCoverEnd(readProRenewalRowsInTx(tx, ctx, networkId, now), given, now)
 	}, server.TxReadCommitted)
 	if !now.Before(end) {
 		return nil
@@ -54,13 +77,17 @@ func GetPaidProCoverEnd(ctx context.Context, networkId server.Id, now time.Time)
 	return &end
 }
 
-func paidProCoverEnd(rows []proRenewalRow, now time.Time) time.Time {
+func paidProCoverEnd(rows []proRenewalRow, given *ProPeriodGivenBack, now time.Time) time.Time {
 	end := now
 	for _, row := range rows {
 		if row.netRevenue <= 0 && row.market != SubscriptionMarketGift {
 			continue
 		}
-		if paidEndTime, paid := row.paidEnd(); paid && end.Before(paidEndTime) {
+		paidEndTime, paid := row.paidEnd()
+		if !paid || given != nil && row.market == given.Market && paidEndTime.Equal(given.PaidEndTime) {
+			continue
+		}
+		if end.Before(paidEndTime) {
 			end = paidEndTime
 		}
 	}

@@ -264,8 +264,12 @@ type StripeSubscriptionItem struct {
 }
 
 type StripeLineItem struct {
-	Id           string                 `json:"id"`
-	AmountTotal  int                    `json:"amount_total"`
+	Id          string `json:"id"`
+	AmountTotal int    `json:"amount_total"`
+	// of an invoice's line: negative for unused days taken off, which is a
+	// proration
+	Amount       int64                  `json:"amount"`
+	Proration    bool                   `json:"proration"`
 	Currency     string                 `json:"currency"`
 	Description  string                 `json:"description"`
 	Price        *StripeLineItemProduct `json:"price"`
@@ -958,12 +962,17 @@ type stripeInvoiceCredit struct {
 	endTime time.Time
 	// the subscription's trial_end, unix seconds; 0 for none
 	trialEnd int64
+	// the period whose unused days the invoice took off its price, for a plan
+	// that changed; nil for none
+	givenBack *model.ProPeriodGivenBack
 }
 
-// Whether the invoice's period starts a card plan: its first invoice, or the
-// first after days it charged nothing for, a free trial or days paid ahead.
+// Whether the invoice's period starts a card plan: its first invoice, the one of
+// a change to another plan, or the first after days it charged nothing for, a
+// free trial or days paid ahead.
 func (self *stripeInvoiceCredit) startsPlan(billingReason string) bool {
 	return billingReason == stripeInvoiceBillingReasonSubscriptionCreate ||
+		billingReason == stripeInvoiceBillingReasonSubscriptionUpdate ||
 		0 < self.trialEnd && self.trialEnd == self.startTime.Unix()
 }
 
@@ -999,12 +1008,18 @@ func stripeResolveInvoiceCredit(
 	var subscriptionId string
 	var periodStart int64
 	var periodEnd int64
+	var givenBack *model.ProPeriodGivenBack
 	isSubscription := false
 
 	if fullInvoice.Lines != nil {
 		if len(fullInvoice.Lines.Data) > 0 {
+			lineItem := fullInvoice.Lines.Data[0]
+			if billed := stripeBilledLine(fullInvoice.Lines.Data); billed != nil {
+				lineItem = billed
+				givenBack = stripeLinesGiveBack(fullInvoice.Lines.Data)
+			}
 
-			if lineItem := fullInvoice.Lines.Data[0]; lineItem != nil {
+			if lineItem != nil {
 				// Check if this is a subscription line item
 				// if itemType, ok := lineItem["type"].(string); ok && itemType == "subscription" {
 				if itemType := lineItem.Type; itemType == "subscription" {
@@ -1040,7 +1055,7 @@ func stripeResolveInvoiceCredit(
 		return nil, nil
 	}
 
-	if fullInvoice.Total == 0 && fullInvoice.BillingReason == "subscription_update" &&
+	if fullInvoice.Total == 0 && fullInvoice.BillingReason == stripeInvoiceBillingReasonSubscriptionUpdate &&
 		fullInvoice.Subscription != nil && fullInvoice.Subscription.Metadata[stripeMetadataPaidAhead] != "" {
 		glog.Infof("Invoice %s only moves the next charge of subscription %s", invoiceId, subscriptionId)
 		return nil, nil
@@ -1114,11 +1129,37 @@ func stripeResolveInvoiceCredit(
 		startTime:      time.Unix(periodStart, 0).UTC(),
 		paidEndTime:    paidEndTime,
 		endTime:        paidEndTime.Add(grace),
+		givenBack:      givenBack,
 	}
 	if fullInvoice.Subscription != nil {
 		credit.trialEnd = fullInvoice.Subscription.TrialEnd
 	}
 	return credit, nil
+}
+
+// The line of the period an invoice bills, nil for none. The invoice of a plan
+// that changed lists the unused days it takes off first (a proration), then the
+// new period.
+func stripeBilledLine(lines []*StripeLineItem) *StripeLineItem {
+	for _, line := range lines {
+		if line != nil && line.Type == "subscription" && !line.Proration {
+			return line
+		}
+	}
+	return nil
+}
+
+// The period whose unused days the lines take off, nil for none.
+func stripeLinesGiveBack(lines []*StripeLineItem) *model.ProPeriodGivenBack {
+	for _, line := range lines {
+		if line != nil && line.Proration && line.Amount < 0 && line.Period != nil {
+			return &model.ProPeriodGivenBack{
+				Market:      model.SubscriptionMarketStripe,
+				PaidEndTime: time.Unix(line.Period.End, 0).UTC(),
+			}
+		}
+	}
+	return nil
 }
 
 // The network named by the client_reference_id of the checkout sessions that
@@ -1342,7 +1383,9 @@ const stripeCreditWithheldReasonPaymentReversed = "payment_reversed"
 // The first payment of a card plan made while the network has Pro it already
 // paid for buys the days after them, so no day is paid for twice: the period
 // keeps its length and waits, Stripe's next charge moves with it, and the other
-// plans' renewals are turned off (subscription_stripe_paid_ahead.go).
+// plans' renewals are turned off (subscription_stripe_paid_ahead.go). So does the
+// payment of a change to another plan, but for the days of the old plan that were
+// taken off its price (subscription_stripe_plan_change.go).
 func stripeCreditInvoicePaidInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -1401,7 +1444,7 @@ func stripeCreditInvoicePaidInTx(
 	startTime := credit.startTime
 	startsPaidPlan := 0 < netRevenue && credit.startsPlan(invoice.BillingReason)
 	if startsPaidPlan {
-		startTime = model.PaidProCoverEndInTx(tx, ctx, networkId, credit.startTime)
+		startTime = model.PaidProCoverEndBesideInTx(tx, ctx, networkId, credit.givenBack, credit.startTime)
 	}
 	wait := startTime.Sub(credit.startTime)
 	paidEndTime := credit.paidEndTime.Add(wait)

@@ -876,6 +876,10 @@ func stripeRecordTrialOutcomeForInvoice(ctx context.Context, sub *stripe.Subscri
 	if sub == nil || invoice == nil || invoice.Total <= 0 || sub.TrialEnd <= 0 || stripePaidAheadInvoice(sub.Metadata, sub.TrialEnd) != "" {
 		return
 	}
+	if invoice.BillingReason == stripeInvoiceBillingReasonSubscriptionUpdate {
+		// a plan change, which can end days paid ahead
+		return
+	}
 	networkId, err := server.ParseId(sub.Metadata[stripeMetadataNetworkId])
 	if err != nil {
 		return

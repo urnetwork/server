@@ -251,9 +251,11 @@ type stripeSalesInvoice struct {
 	PeriodEnd   int64 `json:"period_end"`
 	Lines       *struct {
 		Data []*struct {
-			Price  json.RawMessage `json:"price"`
-			Plan   json.RawMessage `json:"plan"`
-			Period *struct {
+			// unused days taken off, for a plan that changed
+			Proration bool            `json:"proration"`
+			Price     json.RawMessage `json:"price"`
+			Plan      json.RawMessage `json:"plan"`
+			Period    *struct {
 				Start int64 `json:"start"`
 				End   int64 `json:"end"`
 			} `json:"period"`
@@ -261,26 +263,28 @@ type stripeSalesInvoice struct {
 	} `json:"lines"`
 }
 
-// linePeriod is the period the invoice's first line with one bills.
+// linePeriod is the period the invoice bills: its first line's with one, but for
+// unused days taken off.
 func (self *stripeSalesInvoice) linePeriod() (start int64, end int64, ok bool) {
 	if self.Lines == nil {
 		return 0, 0, false
 	}
 	for _, line := range self.Lines.Data {
-		if line != nil && line.Period != nil && 0 < line.Period.Start && 0 < line.Period.End {
+		if line != nil && !line.Proration && line.Period != nil && 0 < line.Period.Start && 0 < line.Period.End {
 			return line.Period.Start, line.Period.End, true
 		}
 	}
 	return 0, 0, false
 }
 
-// interval is the first recurring interval of the invoice's lines.
+// interval is the first recurring interval of the invoice's lines, but for unused
+// days taken off.
 func (self *stripeSalesInvoice) interval() string {
 	if self.Lines == nil {
 		return ""
 	}
 	for _, line := range self.Lines.Data {
-		if line == nil {
+		if line == nil || line.Proration {
 			continue
 		}
 		var price struct {

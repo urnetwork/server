@@ -186,7 +186,9 @@ type stripeVerifyInvoice struct {
 	Charge json.RawMessage `json:"charge"`
 	Lines  *struct {
 		Data []*struct {
-			Period *struct {
+			// unused days taken off, for a plan that changed
+			Proration bool `json:"proration"`
+			Period    *struct {
 				End int64 `json:"end"`
 			} `json:"period"`
 		} `json:"data"`
@@ -211,7 +213,7 @@ func (self *stripeVerifyInvoice) paidThrough() *time.Time {
 		return nil
 	}
 	for _, line := range self.Lines.Data {
-		if line != nil && line.Period != nil && 0 < line.Period.End {
+		if line != nil && !line.Proration && line.Period != nil && 0 < line.Period.End {
 			end := time.Unix(line.Period.End, 0).UTC()
 			return &end
 		}

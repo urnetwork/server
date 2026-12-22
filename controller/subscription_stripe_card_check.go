@@ -459,6 +459,9 @@ const (
 // that starts it.
 const stripeInvoiceBillingReasonSubscriptionCreate = "subscription_create"
 
+// The invoice of a change to a subscription: another plan, or a moved charge.
+const stripeInvoiceBillingReasonSubscriptionUpdate = "subscription_update"
+
 // stripeInvoiceTrialCardGate decides whether an invoice of sub may be credited
 // now. Only a $0 invoice is gated: a paid one charged its card. Nothing is
 // written to Stripe before the subscription is known to be ours and the
