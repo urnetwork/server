@@ -396,9 +396,6 @@ func GammaClaim(args *GammaClaimArgs, clientSession *session.ClientSession) (*Ga
 	switch plan {
 	case "":
 	case model.SolanaPlanMonthly, model.SolanaPlanYearly:
-		if gammaOtherProRenews(clientSession) {
-			return refuse(gammaClaimError(PurchaseErrorCodeAlreadySubscribed, "You already have a Pro subscription that renews, so this claim would pay for the same days twice. Claim it as data, or cancel that subscription first."))
-		}
 		if charging, _ := model.GetGammaPlanChargeState(ctx, networkId, gammaKnownPlans, nil, nil); charging {
 			return refuse(gammaClaimError(PurchaseErrorCodeAlreadySubscribed, gammaPlanChargingPurchaseMessage))
 		}

@@ -3,11 +3,11 @@ package model
 // The Pro a network has paid for already, read by a credit that adds more of
 // it, so that no day is paid for twice.
 //
-//   - A term paid once with a coin starts where the network's paid Pro ends
-//     (PaidProCoverEndInTx), not at its payment. Before, a coin year paid while
-//     a card plan ran started at once, and the days the two shared were paid
-//     for twice. When the cover ends early, the hourly RebaseQueuedGiftYears
-//     moves the waiting term up, as it does a gift year.
+//   - A term paid with a coin or with gamma starts where the network's paid
+//     Pro ends (PaidProCoverEndInTx), not at its payment. Before, a coin year
+//     paid while a card plan ran started at once, and the days the two shared
+//     were paid for twice. When the cover ends early, the hourly
+//     RebaseQueuedGiftYears moves the waiting term up, as it does a gift year.
 //   - A card subscription that starts while another one bills the network is
 //     credited, and its credit records it for an operator
 //     (OtherBillingProMarketInTx).
@@ -122,5 +122,5 @@ func OtherBillingProMarketInTx(
 }
 
 // The markets whose terms can wait for the network's paid Pro to end: gift
-// years, and terms paid once with a coin.
-var queuedProMarkets = slices.Concat([]string{SubscriptionMarketGift}, SubscriptionOneTimeCryptoMarkets)
+// years, and terms paid with a coin or with gamma.
+var queuedProMarkets = slices.Concat([]string{SubscriptionMarketGift, SubscriptionMarketGamma}, SubscriptionOneTimeCryptoMarkets)

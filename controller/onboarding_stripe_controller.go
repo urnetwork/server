@@ -679,29 +679,6 @@ func stripeNewSubscriptionRefusal(clientSession *session.ClientSession, customer
 	return ""
 }
 
-// stripeNetworkHasBillingSubscription is stripeNetworkSubscriptionBills for
-// a check outside a card purchase (a gamma Pro purchase, gamma's renewal
-// switch): it asks Stripe only when the network has a Stripe customer or a
-// Stripe window, and sets stripe.Key itself before it lists the customer's
-// subscriptions.
-func stripeNetworkHasBillingSubscription(clientSession *session.ClientSession) bool {
-	ctx := clientSession.Ctx
-	networkId := clientSession.ByJwt.NetworkId
-	customerId := ""
-	if existing, _ := model.GetStripeCustomer(clientSession); existing != nil {
-		customerId = *existing
-	}
-	if customerId == "" && model.GetLastSubscriptionRenewal(ctx, networkId, model.SubscriptionTypeSupporter, model.SubscriptionMarketStripe) == nil {
-		// nothing at Stripe to ask about
-		return false
-	}
-	if customerId != "" {
-		// the customer's subscription list goes through stripe-go
-		stripe.Key = stripeApiToken()
-	}
-	return stripeNetworkSubscriptionBills(ctx, networkId, customerId)
-}
-
 // stripeNetworkSubscriptionBills reports whether Stripe still bills, or is
 // about to bill, a subscription of the network that its recorded windows may
 // not show: the subscription behind its last Stripe window, or a live

@@ -743,9 +743,9 @@ func cryptoTermForNetwork(ctx context.Context, networkId server.Id, now time.Tim
 // decorateCryptoPay fills the balance result's crypto fields: the coins that
 // can be paid with now (the available list of GET /pay/crypto/assets; every
 // app offers each coin it names, so the unavailable ones are not sent) and
-// the network's one-time crypto term, with the other plan that renewed when it
-// was paid (crypto_other_plan.go). Never fails the balance: a failed read
-// leaves them out.
+// the network's one-time crypto term, and the other plan that renewed when that
+// term, or a plan paid with gamma, was paid (crypto_other_plan.go). Never fails
+// the balance: a failed read leaves them out.
 func decorateCryptoPay(result *SubscriptionBalanceResult, clientSession *session.ClientSession) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -760,9 +760,12 @@ func decorateCryptoPay(result *SubscriptionBalanceResult, clientSession *session
 		result.CryptoUnavailableAssets = unavailable
 	}
 	if clientSession.ByJwt != nil {
-		result.CryptoTerm = cryptoTermForNetwork(clientSession.Ctx, clientSession.ByJwt.NetworkId, server.NowUtc())
-		if result.CryptoTerm != nil {
-			result.CryptoOtherPlan = getCryptoOtherPlan(clientSession.Ctx, clientSession.ByJwt.NetworkId)
+		networkId := clientSession.ByJwt.NetworkId
+		now := server.NowUtc()
+		result.CryptoTerm = cryptoTermForNetwork(clientSession.Ctx, networkId, now)
+		otherPlan := getCryptoOtherPlan(clientSession.Ctx, networkId)
+		if otherPlan != nil && (result.CryptoTerm != nil || boughtPlanRuns(clientSession.Ctx, networkId, model.SubscriptionMarketGamma, now)) {
+			result.CryptoOtherPlan = otherPlan
 		}
 	}
 }

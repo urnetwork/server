@@ -197,11 +197,12 @@ func gammaRenewCoverEnd(ctx context.Context, networkId server.Id, termStart time
 }
 
 // gammaPlanCoverEnd is when the Pro that another subscription pays for, or
-// still bills, ends, for the term a gamma plan intent would buy: from its
-// term start for a renewal, from now for a purchase or a seat upgrade. A
-// renewal does not count the gamma term it continues, a purchase counts no
-// gamma window (it may upgrade one), and a seat upgrade counts every one: it
-// is only for an account without Pro. Zero when nothing else covers it.
+// still bills, ends, for the term an automatic gamma plan intent would buy:
+// from its term start for a renewal, from now for a seat upgrade. A renewal
+// does not count the gamma term it continues, and a seat upgrade counts every
+// one: it is only for an account without Pro. Zero when nothing else covers
+// it, and for a plan the customer buys: that is charged whatever else runs,
+// and its term starts after the paid time (gammaCreditIntentInTx).
 func gammaPlanCoverEnd(ctx context.Context, intent *model.GammaPaymentIntent, now time.Time) time.Time {
 	switch intent.Purpose {
 	case model.GammaPurposeRenew:
@@ -213,22 +214,21 @@ func gammaPlanCoverEnd(ctx context.Context, intent *model.GammaPaymentIntent, no
 	case model.GammaPurposeSeat:
 		return model.GetGammaProCoverEnd(ctx, intent.NetworkId, now, &time.Time{})
 	default:
-		return model.GetGammaProCoverEnd(ctx, intent.NetworkId, now, nil)
+		return time.Time{}
 	}
 }
 
 // gammaPlanHold is why a gamma plan intent must not be charged now, as the
 // message its status shows; "" when it may be. A data pack is never held.
 //
-//   - Another Pro subscription pays for, or still bills, part of the term it
-//     would buy (gammaPlanCoverEnd). It waits; once that subscription ends,
-//     while the intent is still open, it is charged, and a renewal then
-//     starts where the other Pro ended (gammaCreditIntentInTx).
+//   - It is automatic, and another Pro subscription pays for, or still bills,
+//     part of the term it would buy (gammaPlanCoverEnd). It waits; once that
+//     subscription ends, while the intent is still open, it is charged, and a
+//     renewal then starts where the other Pro ended (gammaCreditIntentInTx).
 //   - Another Gamma plan was paid at or after it was made: that one paid for
-//     these days, so it is never charged. A purchase ignores the network's own
-//     Gamma windows (it may upgrade a plan), so this is what keeps a purchase
-//     made before a renewal (or another purchase) was paid from being charged
-//     on top of it.
+//     these days, so it is never charged. No window holds a purchase, so this
+//     is what keeps one made before a renewal (or another purchase) was paid
+//     from being charged on top of it.
 //   - Another Gamma plan charge of the network is in flight. It waits, and is
 //     charged only if that one is not paid. One plan charge at a time: the
 //     biller would otherwise put both in one batch.

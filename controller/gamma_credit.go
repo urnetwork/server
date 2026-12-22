@@ -118,7 +118,10 @@ func gammaCreditIntentInTx(
 	renewPlan := ""
 	switch {
 	case plan:
-		start := now
+		// the term starts where the Pro the network has paid for already ends,
+		// so no day is paid for twice
+		paidCoverEnd := model.PaidProCoverEndInTx(tx, ctx, networkId, now)
+		start := paidCoverEnd
 		if intent.TermStartTime != nil && intent.TermStartTime.Before(now.Add(gammaRenewLead)) {
 			// a renewal continues the paid term
 			start = *intent.TermStartTime
@@ -127,6 +130,10 @@ func gammaCreditIntentInTx(
 			// so no day is paid for twice
 			if coverEnd := model.GetGammaProCoverEndInTx(tx, ctx, networkId, start, &start); coverEnd.After(start) && !coverEnd.After(now) {
 				start = coverEnd
+			}
+			if paidCoverEnd.After(now) && paidCoverEnd.After(start) {
+				// another plan was paid while this renewal was being charged
+				start = paidCoverEnd
 			}
 		}
 		paidEndTime := start.Add(solanaPlanDuration(intent.Item))
@@ -181,6 +188,9 @@ func gammaCreditIntentInTx(
 				// charge is in flight, so this must not happen
 				glog.Errorf("[gamma]intent %s was credited while %d automatic plan charge(s) of network %s are in flight\n", intent.IntentId, inFlight, networkId)
 			}
+			// a card, App Store or Google Play plan that renews would charge
+			// for the days this one pays for
+			scheduleTurnOffRenewalsBesidePlanInTx(tx, clientSession, networkId, model.SubscriptionMarketGamma, now)
 		}
 
 	case intent.Delivery == model.CryptoDeliveryCode:

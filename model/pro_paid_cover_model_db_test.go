@@ -56,44 +56,46 @@ func TestRebaseQueuedCoinTermMovesUp(t *testing.T) {
 		grace := 30 * day
 		year := 365 * day
 
-		networkId := giftTestNetwork(t, ctx, "synthetic-requeue-coin")
-		cardPaidEnd := now.Add(355 * day)
-		cardTransactionId := giftTestPeriod(t, ctx, networkId, SubscriptionMarketStripe, now.Add(-10*day), cardPaidEnd, grace, UsdToNanoCents(40))
-		coinTransactionId := giftTestPeriod(t, ctx, networkId, SubscriptionMarketMonero, cardPaidEnd, cardPaidEnd.Add(year), grace, UsdToNanoCents(40))
-		_, codes := giftTestCodes(t, ctx, 1, nil)
-		gift := giftTestRedeem(t, ctx, networkId, codes[0].Secret)
-		if gift.Error != nil || gift.Pro == nil || !gift.Pro.Queued {
-			t.Fatalf("the gift behind the coin year answered %+v", gift)
-		}
+		for _, market := range []SubscriptionMarket{SubscriptionMarketMonero, SubscriptionMarketGamma} {
+			networkId := giftTestNetwork(t, ctx, "synthetic-requeue-"+market)
+			cardPaidEnd := now.Add(355 * day)
+			cardTransactionId := giftTestPeriod(t, ctx, networkId, SubscriptionMarketStripe, now.Add(-10*day), cardPaidEnd, grace, UsdToNanoCents(40))
+			coinTransactionId := giftTestPeriod(t, ctx, networkId, market, cardPaidEnd, cardPaidEnd.Add(year), grace, UsdToNanoCents(40))
+			_, codes := giftTestCodes(t, ctx, 1, nil)
+			gift := giftTestRedeem(t, ctx, networkId, codes[0].Secret)
+			if gift.Error != nil || gift.Pro == nil || !gift.Pro.Queued {
+				t.Fatalf("the gift behind the coin year answered %+v", gift)
+			}
 
-		if rebased := RebaseQueuedGiftYears(ctx, server.NowUtc()); len(rebased) != 0 {
-			t.Fatalf("a covered queue moved: %v", rebased)
-		}
-		if ended := EndReconciledEntitlementForTransactions(ctx, SubscriptionMarketStripe, []string{cardTransactionId}, server.NowUtc()); len(ended) == 0 {
-			t.Fatal("the card year was not ended")
-		}
+			if rebased := RebaseQueuedGiftYears(ctx, server.NowUtc()); len(rebased) != 0 {
+				t.Fatalf("a covered queue moved: %v", rebased)
+			}
+			if ended := EndReconciledEntitlementForTransactions(ctx, SubscriptionMarketStripe, []string{cardTransactionId}, server.NowUtc()); len(ended) == 0 {
+				t.Fatal("the card year was not ended")
+			}
 
-		sweep := server.NowUtc().Truncate(time.Microsecond)
-		if rebased := RebaseQueuedGiftYears(ctx, sweep); rebased[networkId] != 2 {
-			t.Fatalf("the sweep moved %v, want the coin year and the gift year", rebased)
-		}
-		window, paidEnd, markerCount := paidCoverTestCoinTerm(t, ctx, networkId, coinTransactionId)
-		if !giftTestSameWindow(window, [2]time.Time{sweep, sweep.Add(year + grace)}) || !paidEnd.Equal(sweep.Add(year)) || markerCount != 1 {
-			t.Fatalf("the moved coin year is %v, paid to %s, with %d markers; want it from %s, paid for a year", window, paidEnd, markerCount, sweep)
-		}
-		renewal, marker, codeWindow := giftTestYearWindows(t, ctx, networkId, codes[0], gift.TransferBalance.TransferBalanceId)
-		want := [2]time.Time{paidEnd, paidEnd.Add(giftTestYear)}
-		if !giftTestSameWindow(renewal, want) || !giftTestSameWindow(marker, want) || !giftTestSameWindow(codeWindow, want) {
-			t.Fatalf("the gift year is renewal %v marker %v code %v, want %v", renewal, marker, codeWindow, want)
-		}
-		if !IsProNetwork(ctx, networkId) {
-			t.Fatal("the network is not Pro once its coin year moved up")
-		}
-		if running := giftTestRunningCycleGrants(t, ctx, networkId, server.NowUtc()); running != 1 {
-			t.Fatalf("the moved coin year has %d running cycle grants, want 1", running)
-		}
-		if again := RebaseQueuedGiftYears(ctx, server.NowUtc()); len(again) != 0 {
-			t.Fatalf("a second sweep moved %v", again)
+			sweep := server.NowUtc().Truncate(time.Microsecond)
+			if rebased := RebaseQueuedGiftYears(ctx, sweep); rebased[networkId] != 2 {
+				t.Fatalf("the sweep moved %v, want the coin year and the gift year", rebased)
+			}
+			window, paidEnd, markerCount := paidCoverTestCoinTerm(t, ctx, networkId, coinTransactionId)
+			if !giftTestSameWindow(window, [2]time.Time{sweep, sweep.Add(year + grace)}) || !paidEnd.Equal(sweep.Add(year)) || markerCount != 1 {
+				t.Fatalf("the moved coin year is %v, paid to %s, with %d markers; want it from %s, paid for a year", window, paidEnd, markerCount, sweep)
+			}
+			renewal, marker, codeWindow := giftTestYearWindows(t, ctx, networkId, codes[0], gift.TransferBalance.TransferBalanceId)
+			want := [2]time.Time{paidEnd, paidEnd.Add(giftTestYear)}
+			if !giftTestSameWindow(renewal, want) || !giftTestSameWindow(marker, want) || !giftTestSameWindow(codeWindow, want) {
+				t.Fatalf("the gift year is renewal %v marker %v code %v, want %v", renewal, marker, codeWindow, want)
+			}
+			if !IsProNetwork(ctx, networkId) {
+				t.Fatal("the network is not Pro once its coin year moved up")
+			}
+			if running := giftTestRunningCycleGrants(t, ctx, networkId, server.NowUtc()); running != 1 {
+				t.Fatalf("the moved coin year has %d running cycle grants, want 1", running)
+			}
+			if again := RebaseQueuedGiftYears(ctx, server.NowUtc()); len(again) != 0 {
+				t.Fatalf("a second sweep moved %v", again)
+			}
 		}
 	})
 }

@@ -87,7 +87,7 @@ func TestGammaPlanPurchaseReplacesThePendingRenewal(t *testing.T) {
 		ctx := f.ctx
 		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "gammareplacerenewal")
 		f.run()
-		hotkey, renewal, _ := gammaReplaceTestPendingRenewal(t, f, networkId, clientSession)
+		hotkey, renewal, termEnd := gammaReplaceTestPendingRenewal(t, f, networkId, clientSession)
 
 		yearly := gammaDbIntent(t, clientSession, &CreateGammaPaymentIntentArgs{Plan: model.SolanaPlanYearly})
 		if yearly.Error != nil {
@@ -112,6 +112,8 @@ func TestGammaPlanPurchaseReplacesThePendingRenewal(t *testing.T) {
 		}
 		renewals := cryptoDbRenewals(t, ctx, networkId, model.SubscriptionMarketGamma)
 		connect.AssertEqual(t, renewals.count, 2)
+		// the year starts where the month's paid days end
+		connect.AssertEqual(t, renewals.startTime, termEnd)
 		connect.AssertEqual(t, renewals.endTime.Sub(renewals.startTime), SubscriptionYearDuration+manualPaymentGracePeriod)
 		connect.AssertEqual(t, model.GetGammaAccount(ctx, networkId).RenewPlan, model.SolanaPlanYearly)
 
@@ -173,8 +175,8 @@ func TestGammaPendingRenewalWaitsForAnOpenPlanPurchaseAndRenewsIfItExpires(t *te
 
 // A renewal already being charged cannot be voided safely: its spend may
 // land. A plan bought then is refused with already_subscribed, and nothing is
-// started; once the renewal is paid, a plan can be bought again (an upgrade
-// starts at once, as before).
+// started; once the renewal is paid, a plan can be bought again. It starts where
+// the renewed month ends: before, it started at once, and the month was lost.
 func TestGammaPlanPurchaseRefusedWhileARenewalIsBeingCharged(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -228,6 +230,7 @@ func TestGammaPlanPurchaseRefusedWhileARenewalIsBeingCharged(t *testing.T) {
 		f.sim.mine()
 		f.run()
 		connect.AssertEqual(t, gammaDbStatus(t, clientSession, yearly).Status, gammaStatusPaid)
+		connect.AssertEqual(t, cryptoDbRenewals(t, ctx, networkId, model.SubscriptionMarketGamma).startTime, termEnd.Add(30*24*time.Hour))
 		connect.AssertEqual(t, f.sim.deposit(hotkey).balance, gammaDeletedTestDepositBalance-2*gammaDeletedTestMonthlyPriceGam-gammaReplaceTestYearlyPriceGam-3_000_000_000)
 	})
 }

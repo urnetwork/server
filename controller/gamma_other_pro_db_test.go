@@ -1,16 +1,17 @@
 package controller
 
-// Database tests of a plan paid with Gamma beside another Pro subscription
-// (the owner, 2026-11-11: never charge twice for the same period). The biller
-// skipped a Gamma renewal only when another market's window ran past the
-// Gamma term's whole grace, so an App Store or Play month (its window ends a
-// day after the store's expiry) or a Stripe subscription retrying its renewal
-// was charged beside it, and a renewal intent made before the other
-// subscription started was charged later; Gamma renewal could be turned back
-// on beside a card plan, and a Gamma plan bought beside a renewing one. In both
-// orders the second charge is refused or skipped now, and a renewal held back
-// by another subscription starts where that one ended. Against the test
-// database, the simulated chain and a fake Stripe. Needs pro.yml.
+// Database tests of a plan paid with Gamma beside another Pro subscription. A
+// plan the customer buys or claims is always taken (the owner, 2026-12-22): its
+// term starts after the days already paid for, and the other plan's renewal is
+// turned off. What Gamma charges by itself, a renewal or a seat upgrade, never
+// pays for days another subscription pays for (the owner, 2026-11-11). The biller
+// once skipped a Gamma renewal only when another market's window ran past the
+// Gamma term's whole grace, so an App Store or Play month (its window ends a day
+// after the store's expiry) or a Stripe subscription retrying its renewal was
+// charged beside it, and a renewal intent made before the other subscription
+// started was charged later. A renewal held back by another subscription starts
+// where that one ended. Against the test database, the simulated chain and a fake
+// Stripe. Needs pro.yml.
 
 import (
 	"context"
@@ -54,33 +55,24 @@ func gammaOtherProTestSetAutoRenew(t testing.TB, clientSession *session.ClientSe
 // The recurring markets another Pro subscription is billed in.
 var gammaOtherProTestStores = []string{model.SubscriptionMarketApple, model.SubscriptionMarketGoogle, model.SubscriptionMarketStripe}
 
-// Gamma first: with Gamma renewal off the customer buys a card plan, then
-// asks for Gamma renewal back on. Both would bill the same days, so it stays
-// off, with the reason.
-func TestGammaRenewalCannotBeTurnedBackOnBesideACardPlan(t *testing.T) {
+// Gamma renewal can be turned on beside a plan that renews in another store. It
+// charges nothing while that one pays for the days
+// (TestGammaRenewalSkipsATermAnotherProSubscriptionBills). Before, turning it on
+// was refused.
+func TestGammaRenewalCanBeTurnedOnBesideAnotherPlan(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		f := newGammaDbFixture(t)
-		ctx := f.ctx
-		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "gammaofftheon")
-		f.run()
-		gammaDeletedTestBuy(t, f, clientSession, &CreateGammaPaymentIntentArgs{Plan: model.SolanaPlanMonthly})
-		off := gammaOtherProTestSetAutoRenew(t, clientSession, false)
-		connect.AssertEqual(t, off.Error == nil, true)
-		connect.AssertEqual(t, off.AutoRenew, false)
-
-		// the card plan's first invoice is paid: its window, with Stripe's grace
+		ctx := context.Background()
 		now := server.NowUtc()
-		gammaOtherProTestWindow(t, ctx, networkId, model.SubscriptionMarketStripe, now.Add(-time.Minute), now.Add(60*24*time.Hour))
-
-		on := gammaOtherProTestSetAutoRenew(t, clientSession, true)
-		if on.Error == nil || on.Error.Code != PurchaseErrorCodeAlreadySubscribed || on.Error.Message == "" {
-			t.Fatalf("Gamma renewal turned back on beside a card plan: %+v", on)
+		for _, market := range gammaOtherProTestStores {
+			networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "gammaonbeside"+market)
+			gammaOtherProTestWindow(t, ctx, networkId, market, now.Add(-time.Hour), now.Add(30*24*time.Hour))
+			connect.AssertEqual(t, gammaOtherProTestSetAutoRenew(t, clientSession, false).AutoRenew, false)
+			on := gammaOtherProTestSetAutoRenew(t, clientSession, true)
+			if on.Error != nil || !on.AutoRenew || !model.GetGammaAccount(ctx, networkId).AutoRenew {
+				t.Fatalf("%s: Gamma renewal was not turned on beside a renewing subscription: %+v", market, on)
+			}
 		}
-		connect.AssertEqual(t, on.AutoRenew, false)
-		connect.AssertEqual(t, model.GetGammaAccount(ctx, networkId).AutoRenew, false)
-		// turning it off again is always allowed
-		connect.AssertEqual(t, gammaOtherProTestSetAutoRenew(t, clientSession, false).Error == nil, true)
 	})
 }
 
@@ -173,102 +165,102 @@ func TestGammaOpenRenewalIsNotChargedOnceAnotherProSubscriptionStarts(t *testing
 	})
 }
 
-// Another Pro subscription first: a Gamma plan is refused beside one that
-// renews, in the App Store, on Play or by card, as card checkout is refused
-// beside a renewing Gamma plan. A data pack is not Pro and is sold, and a
-// one-time crypto year, which never renews, refuses nothing.
-func TestGammaProPurchaseRefusedBesideARenewingSubscription(t *testing.T) {
+// A plan is sold for Gamma beside every other plan, charged and credited. Its term
+// starts where the paid days of the other one end, and the other renewal is turned
+// off, Gamma's own never. Before, the purchase was refused beside a plan that
+// renews, and beside a prepaid TAO year it was never charged.
+func TestGammaPlanIsSoldBesideAnotherPlan(t *testing.T) {
 	skipWithoutProYml(t)
+	play := newPlayCancelFake(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
+		stripe := installOtherPlanStripe(t)
+		states := otherPlanAppleStates(t)
 		f.run()
-		now := server.NowUtc()
-		for _, market := range gammaOtherProTestStores {
-			networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "gammabuybeside"+market)
-			gammaOtherProTestWindow(t, ctx, networkId, market, now.Add(-time.Hour), now.Add(30*24*time.Hour))
-			for _, plan := range []string{model.SolanaPlanMonthly, model.SolanaPlanYearly} {
-				refused := gammaDbIntent(t, clientSession, &CreateGammaPaymentIntentArgs{Plan: plan})
-				if refused.Error == nil || refused.Error.Code != PurchaseErrorCodeAlreadySubscribed || refused.Error.Message == "" {
-					t.Fatalf("%s: a Gamma %s plan beside a renewing subscription was not refused: %+v", market, plan, refused)
-				}
+		yes := true
+		start, paidEnd := f.now.Add(-10*runningPlanTestDay), f.now.Add(20*runningPlanTestDay)
+		paid := model.UsdToNanoCents(5)
+
+		for _, entry := range []struct {
+			name      string
+			market    string
+			revenue   model.NanoCents
+			wantStart time.Time
+			// makes the store's plan behind the window's handle
+			plan func(handle string)
+		}{
+			{"a card plan", model.SubscriptionMarketStripe, paid, paidEnd, func(handle string) {
+				stripe.set(handle, otherPlanTestSub("active", paidEnd, nil))
+			}},
+			{"a card trial", model.SubscriptionMarketStripe, 0, f.now, func(handle string) {
+				stripe.set(handle, otherPlanTestSub("trialing", paidEnd, nil))
+			}},
+			{"a Google Play plan", model.SubscriptionMarketGoogle, paid, paidEnd, func(handle string) {
+				play.subs[handle] = playCancelTestSubscription("SUBSCRIPTION_STATE_ACTIVE", &yes)
+			}},
+			{"an App Store plan", model.SubscriptionMarketApple, paid, paidEnd, func(handle string) {
+				states[handle] = &subscriptionStoreState{Active: true, AutoRenew: &yes, EndTime: &paidEnd}
+			}},
+			{"a prepaid TAO year", model.SubscriptionMarketBittensor, paid, paidEnd, nil},
+		} {
+			networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "gammasold-"+server.NewId().String())
+			handle := runningPlanWindow(t, ctx, networkId, entry.market, start, paidEnd, manualPaymentGracePeriod, entry.revenue)
+			if entry.plan != nil {
+				entry.plan(handle)
 			}
-			connect.AssertEqual(t, gammaDbCount(t, ctx, `SELECT COUNT(*) FROM gamma_payment_intent WHERE network_id = $1`, networkId), 0)
-			data := gammaDbIntent(t, clientSession, &CreateGammaPaymentIntentArgs{ItemId: StripeItemData1Tib})
-			if data.Error != nil {
-				t.Fatalf("%s: a data pack beside a renewing subscription was refused: %+v", market, data.Error)
+			before := len(stripe.changes()) + len(play.cancelled)
+
+			gammaDeletedTestBuy(t, f, clientSession, &CreateGammaPaymentIntentArgs{Plan: model.SolanaPlanMonthly})
+			term := cryptoDbRenewals(t, ctx, networkId, model.SubscriptionMarketGamma)
+			if term.count != 1 || !term.startTime.Equal(entry.wantStart) || term.endTime.Sub(term.startTime) != 30*runningPlanTestDay+manualPaymentGracePeriod {
+				t.Fatalf("beside %s the Gamma month is %+v, want one from %s", entry.name, term, entry.wantStart)
 			}
-		}
-		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "gammabuybesidetao")
-		gammaOtherProTestWindow(t, ctx, networkId, model.SubscriptionMarketBittensor, now.Add(-time.Hour), now.Add(395*24*time.Hour))
-		beside := gammaDbIntent(t, clientSession, &CreateGammaPaymentIntentArgs{Plan: model.SolanaPlanMonthly})
-		if beside.Error != nil {
-			t.Fatalf("a Gamma plan beside a prepaid TAO year was refused: %+v", beside.Error)
+			connect.AssertEqual(t, otherPlanTestBalance(clientSession), (*CryptoOtherPlan)(nil))
+
+			result := besidePlanTestRun(t, ctx, networkId, model.SubscriptionMarketGamma)
+			connect.AssertEqual(t, gammaAccountRenews(model.GetGammaAccount(ctx, networkId)), true)
+			said := otherPlanTestBalance(clientSession)
+			switch entry.market {
+			case model.SubscriptionMarketBittensor:
+				connect.AssertEqual(t, len(result.Plans), 0)
+				connect.AssertEqual(t, said, (*CryptoOtherPlan)(nil))
+				continue
+			case model.SubscriptionMarketApple:
+				connect.AssertEqual(t, len(stripe.changes())+len(play.cancelled), before)
+				connect.AssertEqual(t, len(besidePlanTestPending(ctx, networkId)), 1)
+			default:
+				connect.AssertEqual(t, len(stripe.changes())+len(play.cancelled), before+1)
+				connect.AssertEqual(t, len(besidePlanTestPending(ctx, networkId)), 0)
+			}
+			if said == nil || said.Store != entry.market || said.RenewalOff != (entry.market != model.SubscriptionMarketApple) {
+				t.Fatalf("beside %s the balance says %+v", entry.name, said)
+			}
 		}
 	})
 }
 
-// Another Pro subscription first: Gamma renewal is not turned on beside one
-// that renews, and nothing else in the request is applied.
-func TestGammaRenewalCannotBeTurnedOnBesideARenewingSubscription(t *testing.T) {
-	skipWithoutProYml(t)
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		ctx := context.Background()
-		now := server.NowUtc()
-		for _, market := range gammaOtherProTestStores {
-			networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "gammaonbeside"+market)
-			gammaOtherProTestWindow(t, ctx, networkId, market, now.Add(-time.Hour), now.Add(30*24*time.Hour))
-			autoRenew, autoTopup := true, false
-			result, err := SetGammaSettings(&GammaSettingsArgs{AutoRenew: &autoRenew, AutoTopup: &autoTopup}, clientSession)
-			connect.AssertEqual(t, err, nil)
-			if result.Error == nil || result.Error.Code != PurchaseErrorCodeAlreadySubscribed || result.Error.Message == "" {
-				t.Fatalf("%s: Gamma renewal turned on beside a renewing subscription: %+v", market, result)
-			}
-			if account := model.GetGammaAccount(ctx, networkId); account != nil {
-				t.Fatalf("%s: the refused request was applied: %+v", market, account)
-			}
-			connect.AssertEqual(t, gammaOtherProTestSetAutoRenew(t, clientSession, false).Error == nil, true)
-		}
-	})
-}
-
-// A Stripe subscription whose last window ended while Stripe still retries
-// its renewal still bills: Gamma renewal and a Gamma plan wait for it, and
-// are open once Stripe has given up on it.
-func TestGammaRenewalRefusedWhileStripeStillBillsItsLastWindow(t *testing.T) {
+// A Stripe subscription whose last window ended while Stripe still retries its
+// renewal: a Gamma plan is sold, starts at its payment, since nothing is paid for
+// any more, and the subscription is canceled, so that Stripe collects nothing for
+// the same days. Before, the purchase was refused until Stripe gave up.
+func TestGammaPlanEndsACardPlanStripeIsRetrying(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
+		stripe := installOtherPlanStripe(t)
+		otherPlanAppleStates(t)
 		f.run()
-		stripeEnv := newStripeSubscriptionTestEnv(t)
 		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "gammastriperetry")
-		now := server.NowUtc()
-		invoiceId := "in_gamma_retry_" + networkId.String()
-		connect.AssertEqual(t, model.AddSubscriptionRenewal(ctx, &model.SubscriptionRenewal{
-			NetworkId:          networkId,
-			SubscriptionType:   model.SubscriptionTypeSupporter,
-			StartTime:          now.Add(-61 * 24 * time.Hour),
-			EndTime:            now.Add(-time.Hour),
-			NetRevenue:         model.UsdToNanoCents(5),
-			SubscriptionMarket: model.SubscriptionMarketStripe,
-			TransactionId:      invoiceId,
-		}), nil)
-		sub := stripeEnv.addSubscription("", "sub_gamma_retry", stripeSubscriptionStatusPastDue, false, now.Add(-31*24*time.Hour), "month")
-		stripeEnv.invoiceSubscription[invoiceId] = "sub_gamma_retry"
+		paidEnd := f.now.Add(-31 * runningPlanTestDay)
+		handle := runningPlanWindow(t, ctx, networkId, model.SubscriptionMarketStripe, f.now.Add(-61*runningPlanTestDay), paidEnd, manualPaymentGracePeriod, model.UsdToNanoCents(5))
+		sub := stripe.set(handle, otherPlanTestSub(stripeSubscriptionStatusPastDue, paidEnd, nil))
 
-		on := gammaOtherProTestSetAutoRenew(t, clientSession, true)
-		if on.Error == nil || on.Error.Code != PurchaseErrorCodeAlreadySubscribed {
-			t.Fatalf("Gamma renewal turned on while Stripe retries: %+v", on)
-		}
-		plan := gammaDbIntent(t, clientSession, &CreateGammaPaymentIntentArgs{Plan: model.SolanaPlanMonthly})
-		if plan.Error == nil || plan.Error.Code != PurchaseErrorCodeAlreadySubscribed {
-			t.Fatalf("a Gamma plan was started while Stripe retries: %+v", plan)
-		}
-
-		sub["status"] = "canceled"
-		connect.AssertEqual(t, gammaOtherProTestSetAutoRenew(t, clientSession, true).Error == nil, true)
-		connect.AssertEqual(t, gammaDbIntent(t, clientSession, &CreateGammaPaymentIntentArgs{Plan: model.SolanaPlanMonthly}).Error == nil, true)
+		gammaDeletedTestBuy(t, f, clientSession, &CreateGammaPaymentIntentArgs{Plan: model.SolanaPlanMonthly})
+		connect.AssertEqual(t, cryptoDbRenewals(t, ctx, networkId, model.SubscriptionMarketGamma).startTime, f.now)
+		besidePlanTestRun(t, ctx, networkId, model.SubscriptionMarketGamma)
+		connect.AssertEqual(t, stripe.changes(), []string{sub + " now"})
 	})
 }
 
@@ -293,10 +285,10 @@ func TestGammaSeatUpgradeSkippedWhileAnotherProSubscriptionBills(t *testing.T) {
 	})
 }
 
-// A Gamma plan the customer started before another subscription began is not
-// charged while that one covers the days it would buy: its status says why. It
-// is charged if the other one ends while it is still open.
-func TestGammaOpenPurchaseIsNotChargedOnceAnotherProSubscriptionStarts(t *testing.T) {
+// A Gamma plan the customer started before another subscription began is charged
+// once the deposit pays it, and starts after that one's paid days. Before, it
+// waited, and expired unpaid.
+func TestGammaOpenPurchaseIsChargedBesideASubscriptionThatStartedSince(t *testing.T) {
 	skipWithoutProYml(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
@@ -306,24 +298,15 @@ func TestGammaOpenPurchaseIsNotChargedOnceAnotherProSubscriptionStarts(t *testin
 		intent := gammaDbIntent(t, clientSession, &CreateGammaPaymentIntentArgs{Plan: model.SolanaPlanYearly})
 		connect.AssertEqual(t, intent.Error == nil, true)
 
-		gammaOtherProTestWindow(t, ctx, networkId, model.SubscriptionMarketStripe, f.now.Add(-time.Hour), f.now.Add(60*24*time.Hour))
+		paidEnd := f.now.Add(30 * runningPlanTestDay)
+		runningPlanWindow(t, ctx, networkId, model.SubscriptionMarketStripe, f.now.Add(-time.Hour), paidEnd, manualPaymentGracePeriod, model.UsdToNanoCents(5))
 		hotkey := gammaTestAccount(t, intent.DepositHotkey)
 		f.sim.setDeposit(hotkey, &gammaSimDeposit{coldkey: gammaTestAccount(t, gammaTestColdkey), balance: gammaDeletedTestDepositBalance})
-		f.run()
-		f.run()
-		connect.AssertEqual(t, len(f.sim.submitted), 0)
-		status := gammaDbStatus(t, clientSession, intent)
-		connect.AssertEqual(t, status.Status, gammaStatusSeen)
-		if status.Error == nil || status.Error.Code != PurchaseErrorCodeAlreadySubscribed {
-			t.Fatalf("status of a covered purchase: %+v", status)
-		}
-
-		// the other subscription ends while the purchase is open
-		cryptoDbExec(ctx, `UPDATE subscription_renewal SET end_time = $2 WHERE network_id = $1 AND market = 'stripe'`, networkId, f.now.Add(-time.Minute))
 		f.run()
 		connect.AssertEqual(t, len(f.sim.submitted), 1)
 		f.sim.mine()
 		f.run()
 		connect.AssertEqual(t, gammaDbStatus(t, clientSession, intent).Status, gammaStatusPaid)
+		connect.AssertEqual(t, cryptoDbRenewals(t, ctx, networkId, model.SubscriptionMarketGamma).startTime, paidEnd)
 	})
 }

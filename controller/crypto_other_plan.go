@@ -1,13 +1,14 @@
 package controller
 
-// A coin plan paid while another plan renews (owner, 2026-12-22): the payment is
-// always taken and credited, then the server turns the other plan's renewal off
-// where it can, and the balance says what became of it, for a banner in every
-// app (SubscriptionBalanceResult.CryptoOtherPlan).
+// A plan paid with a coin or with gamma while another plan renews (owner,
+// 2026-12-22): the payment is always taken and credited, then the server turns
+// the other plan's renewal off where it can, and the balance says what became of
+// it, for a banner in every app (SubscriptionBalanceResult.CryptoOtherPlan).
 //
-// The credit of a coin plan schedules TurnOffOtherRenewals in its own
-// transaction, so nothing here runs for an invoice nobody paid, and nothing here
-// can undo a credit. The task asks each store of the network, and turns off:
+// The credit schedules TurnOffOtherRenewals (a coin) or TurnOffRenewalsBesidePlan
+// (gamma) in its own transaction, so nothing here runs for an invoice nobody
+// paid, and nothing here can undo a credit. The task asks each store of the
+// network but the one the plan was just bought in, and turns off:
 //
 //   - Stripe: a paid plan or a free trial ends with its period
 //     (cancel_at_period_end). One whose payment failed is canceled at once, as
@@ -24,9 +25,9 @@ package controller
 // asked about.
 //
 // A plan that still renews, in the App Store or after a failed attempt, is asked
-// about again until it no longer renews. A plan the customer turns back on is
-// theirs: it is not turned off a second time for the same payment. What a check
-// learned travels in its successor's arguments.
+// about again until it no longer renews. A plan the customer turns back on, or
+// buys after the payment, is theirs: it is not turned off for that payment. What
+// a check learned travels in its successor's arguments.
 
 import (
 	"context"
@@ -34,6 +35,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/urnetwork/glog"
@@ -67,8 +69,8 @@ const otherRenewalReportAfter = 1 * time.Hour
 // The page of ur.io where a card plan is managed.
 const stripeManageSubscriptionUrl = "https://ur.io/app/subscription"
 
-// CryptoOtherPlan is the network's other plan that renewed when a coin plan was
-// credited (SubscriptionBalanceResult.CryptoOtherPlan).
+// CryptoOtherPlan is the network's other plan that renewed when a plan paid with
+// a coin or with gamma was credited (SubscriptionBalanceResult.CryptoOtherPlan).
 type CryptoOtherPlan struct {
 	// stripe | apple | google | gamma
 	Store string `json:"store"`
@@ -77,7 +79,7 @@ type CryptoOtherPlan struct {
 	// true: the server turned its renewal off for this payment. false: it still
 	// renews, and the customer has to cancel it at ManageUrl
 	RenewalOff bool `json:"renewal_off"`
-	// when the coin payment was credited; the same for every answer about it
+	// when the payment was credited; the same for every answer about it
 	CreditTime time.Time `json:"credit_time"`
 	// when the other plan's paid time or trial ends, and its next charge while
 	// it renews
@@ -110,14 +112,18 @@ type otherPlan struct {
 
 type TurnOffOtherRenewalsArgs struct {
 	NetworkId server.Id `json:"network_id"`
-	// when the coin plan was credited
+	// when the plan was credited
 	CreditTime time.Time `json:"credit_time"`
 	// what the check before this one learned
 	Plans []*otherPlan `json:"plans,omitempty"`
+	// the stores the checks before this one have read. A plan of theirs that is
+	// not in Plans was bought, or turned on again, after the credit
+	ReadStores []string `json:"read_stores,omitempty"`
 }
 
 type TurnOffOtherRenewalsResult struct {
-	Plans []*otherPlan `json:"plans,omitempty"`
+	Plans      []*otherPlan `json:"plans,omitempty"`
+	ReadStores []string     `json:"read_stores,omitempty"`
 	// a plan still renews, or a store could not be asked: check again after this
 	// long; 0 for done
 	Again time.Duration `json:"again,omitempty"`
@@ -144,11 +150,54 @@ func scheduleTurnOffOtherRenewalsAt(tx server.PgTx, clientSession *session.Clien
 	)
 }
 
+// TurnOffRenewalsBesidePlanArgs are TurnOffOtherRenewals' for a plan of a store
+// that renews itself.
+type TurnOffRenewalsBesidePlanArgs struct {
+	TurnOffOtherRenewalsArgs
+	// the store the plan was bought in, whose own renewal stays on
+	BoughtStore string `json:"bought_store"`
+}
+
+// scheduleTurnOffRenewalsBesidePlanInTx is scheduleTurnOffOtherRenewalsInTx for
+// a plan of boughtStore. It is a task of its own because a worker of the version
+// before it would turn off the plan just bought.
+func scheduleTurnOffRenewalsBesidePlanInTx(tx server.PgTx, clientSession *session.ClientSession, networkId server.Id, boughtStore string, creditTime time.Time) {
+	scheduleTurnOffRenewalsBesidePlanAt(tx, clientSession, &TurnOffRenewalsBesidePlanArgs{
+		TurnOffOtherRenewalsArgs: TurnOffOtherRenewalsArgs{
+			NetworkId:  networkId,
+			CreditTime: creditTime.UTC().Truncate(time.Microsecond),
+		},
+		BoughtStore: boughtStore,
+	}, server.NowUtc())
+}
+
+func scheduleTurnOffRenewalsBesidePlanAt(tx server.PgTx, clientSession *session.ClientSession, args *TurnOffRenewalsBesidePlanArgs, runAt time.Time) {
+	task.ScheduleTaskInTx(
+		tx,
+		TurnOffRenewalsBesidePlan,
+		args,
+		clientSession,
+		task.RunOnce("turn_off_renewals_beside_plan", args.NetworkId, args.BoughtStore, args.CreditTime.UnixMicro()),
+		task.RunAt(runAt),
+		task.MaxTime(5*time.Minute),
+	)
+}
+
 // TurnOffOtherRenewals turns off the renewal of the network's other plans after a
 // coin plan was credited, and publishes the banner's data. Safe to run again: a
 // plan that doesn't renew is left alone.
 func TurnOffOtherRenewals(args *TurnOffOtherRenewalsArgs, clientSession *session.ClientSession) (*TurnOffOtherRenewalsResult, error) {
-	ctx := clientSession.Ctx
+	return turnOffOtherRenewals(clientSession.Ctx, args, "")
+}
+
+// TurnOffRenewalsBesidePlan is TurnOffOtherRenewals after a plan of
+// args.BoughtStore was credited.
+func TurnOffRenewalsBesidePlan(args *TurnOffRenewalsBesidePlanArgs, clientSession *session.ClientSession) (*TurnOffOtherRenewalsResult, error) {
+	return turnOffOtherRenewals(clientSession.Ctx, &args.TurnOffOtherRenewalsArgs, args.BoughtStore)
+}
+
+// boughtStore is "" for a coin plan.
+func turnOffOtherRenewals(ctx context.Context, args *TurnOffOtherRenewalsArgs, boughtStore string) (*TurnOffOtherRenewalsResult, error) {
 	networkId := args.NetworkId
 	now := server.NowUtc()
 	age := now.Sub(args.CreditTime)
@@ -157,9 +206,14 @@ func TurnOffOtherRenewals(args *TurnOffOtherRenewalsArgs, clientSession *session
 	for _, plan := range args.Plans {
 		known[plan.Store+" "+plan.PlanId] = plan
 	}
-	found, unread := readOtherPlans(ctx, networkId)
+	found, read, unread := readOtherPlans(ctx, networkId, boughtStore)
 
-	result := &TurnOffOtherRenewalsResult{}
+	result := &TurnOffOtherRenewalsResult{ReadStores: slices.Clone(args.ReadStores)}
+	for _, store := range read {
+		if !slices.Contains(result.ReadStores, store) {
+			result.ReadStores = append(result.ReadStores, store)
+		}
+	}
 	left := false
 	failedStores := map[string]bool{}
 	for _, plan := range found {
@@ -180,6 +234,9 @@ func TurnOffOtherRenewals(args *TurnOffOtherRenewalsArgs, clientSession *session
 			if before == nil {
 				cryptoPayOtherRenewals.WithLabelValues(plan.Store, "left_to_customer").Inc()
 			}
+		case before == nil && slices.Contains(args.ReadStores, plan.Store):
+			// bought, or turned on again, since the payment
+			continue
 		default:
 			turnOffCtx, cancel := context.WithTimeout(ctx, subscriptionStoreLookupTimeout)
 			err := plan.turnOff(turnOffCtx)
@@ -190,7 +247,7 @@ func TurnOffOtherRenewals(args *TurnOffOtherRenewalsArgs, clientSession *session
 				plan.Failing = true
 				failedStores[plan.Store] = true
 			} else {
-				glog.Infof("[cryptopay]turned off the %s renewal of network %s after its coin payment\n", plan.Store, networkId)
+				glog.Infof("[cryptopay]turned off the %s renewal of network %s after a payment for another plan\n", plan.Store, networkId)
 				cryptoPayOtherRenewals.WithLabelValues(plan.Store, "turned_off").Inc()
 				plan.RenewalOff = true
 			}
@@ -226,8 +283,8 @@ func TurnOffOtherRenewals(args *TurnOffOtherRenewalsArgs, clientSession *session
 		}
 	}
 
-	// a coin plan that is over, or whose payment left the chain, ends the checks
-	if (left || 0 < len(failedStores)) && cryptoTermForNetwork(ctx, networkId, now) != nil {
+	// a plan that is over, or whose payment left the chain, ends the checks
+	if (left || 0 < len(failedStores)) && boughtPlanRuns(ctx, networkId, boughtStore, now) {
 		longest := otherRenewalCheckMax
 		if 0 < len(failedStores) {
 			longest = otherRenewalRetryMax
@@ -245,13 +302,46 @@ func TurnOffOtherRenewalsPost(
 	tx server.PgTx,
 ) error {
 	if 0 < result.Again {
-		scheduleTurnOffOtherRenewalsAt(tx, clientSession, &TurnOffOtherRenewalsArgs{
-			NetworkId:  args.NetworkId,
-			CreditTime: args.CreditTime,
-			Plans:      result.Plans,
+		scheduleTurnOffOtherRenewalsAt(tx, clientSession, args.next(result), server.NowUtc().Add(result.Again))
+	}
+	return nil
+}
+
+// TurnOffRenewalsBesidePlanPost schedules the next check.
+func TurnOffRenewalsBesidePlanPost(
+	args *TurnOffRenewalsBesidePlanArgs,
+	result *TurnOffOtherRenewalsResult,
+	clientSession *session.ClientSession,
+	tx server.PgTx,
+) error {
+	if 0 < result.Again {
+		scheduleTurnOffRenewalsBesidePlanAt(tx, clientSession, &TurnOffRenewalsBesidePlanArgs{
+			TurnOffOtherRenewalsArgs: *args.next(result),
+			BoughtStore:              args.BoughtStore,
 		}, server.NowUtc().Add(result.Again))
 	}
 	return nil
+}
+
+// The arguments of the check after the one that had self and answered result.
+func (self *TurnOffOtherRenewalsArgs) next(result *TurnOffOtherRenewalsResult) *TurnOffOtherRenewalsArgs {
+	return &TurnOffOtherRenewalsArgs{
+		NetworkId:  self.NetworkId,
+		CreditTime: self.CreditTime,
+		Plans:      result.Plans,
+		ReadStores: result.ReadStores,
+	}
+}
+
+// Whether a plan the network bought in the store runs at now, or waits for its
+// start; "" for a coin plan.
+func boughtPlanRuns(ctx context.Context, networkId server.Id, boughtStore string, now time.Time) bool {
+	markets := []string{boughtStore}
+	if boughtStore == "" {
+		markets = model.SubscriptionOneTimeCryptoMarkets
+	}
+	_, _, _, ok := model.GetLatestOneTimeSubscriptionRenewal(ctx, networkId, markets, now)
+	return ok
 }
 
 func containsOtherPlan(plans []*otherPlan, plan *otherPlan) bool {
@@ -293,9 +383,10 @@ func cryptoOtherPlanToShow(plans []*otherPlan, creditTime time.Time, age time.Du
 
 // ----- the stores -----
 
-// readOtherPlans asks every store that has a recurring Pro plan of the network on
-// file. A store that can't be asked is in unread, by its name.
-func readOtherPlans(ctx context.Context, networkId server.Id) (plans []*otherPlan, unread map[string]error) {
+// readOtherPlans asks every store but boughtStore that has a recurring Pro plan of
+// the network on file. The stores that answered are in read, one that can't be
+// asked is in unread, by their names.
+func readOtherPlans(ctx context.Context, networkId server.Id, boughtStore string) (plans []*otherPlan, read []string, unread map[string]error) {
 	unread = map[string]error{}
 	renewals := map[model.SubscriptionMarket][]*model.ActiveSubscriptionRenewal{}
 	for _, renewal := range model.GetActiveSubscriptionRenewals(ctx, networkId, model.SubscriptionTypeSupporter) {
@@ -316,9 +407,14 @@ func readOtherPlans(ctx context.Context, networkId server.Id) (plans []*otherPla
 		{model.SubscriptionMarketGamma, gammaOtherPlans},
 		{model.SubscriptionMarketApple, appleOtherPlans},
 	} {
+		if store.name == boughtStore {
+			continue
+		}
 		storePlans, err := store.read(ctx, networkId, renewals[store.name])
 		if err != nil {
 			unread[store.name] = err
+		} else {
+			read = append(read, store.name)
 		}
 		for _, plan := range storePlans {
 			plan.Store = store.name
@@ -327,7 +423,7 @@ func readOtherPlans(ctx context.Context, networkId server.Id) (plans []*otherPla
 			}
 		}
 	}
-	return plans, unread
+	return plans, read, unread
 }
 
 // The network's Pro subscriptions at Stripe: those of its customer, and those

@@ -176,20 +176,33 @@ func otherRenewalsTestName() string {
 	return task.NewTaskTargetWithPost(TurnOffOtherRenewals, TurnOffOtherRenewalsPost).TargetFunctionName()
 }
 
-// The arguments of the network's scheduled checks.
-func otherRenewalsTestPending(ctx context.Context, networkId server.Id) (pending []*TurnOffOtherRenewalsArgs) {
+// The arguments of the network's scheduled checks after a coin plan.
+func otherRenewalsTestPending(ctx context.Context, networkId server.Id) []*TurnOffOtherRenewalsArgs {
+	return otherRenewalsTestArgs[TurnOffOtherRenewalsArgs](ctx, otherRenewalsTestName(), networkId)
+}
+
+// The arguments of the network's scheduled checks after a plan that renews.
+func besidePlanTestPending(ctx context.Context, networkId server.Id) []*TurnOffRenewalsBesidePlanArgs {
+	return otherRenewalsTestArgs[TurnOffRenewalsBesidePlanArgs](ctx, besidePlanTestName(), networkId)
+}
+
+func besidePlanTestName() string {
+	return task.NewTaskTargetWithPost(TurnOffRenewalsBesidePlan, TurnOffRenewalsBesidePlanPost).TargetFunctionName()
+}
+
+func otherRenewalsTestArgs[T any](ctx context.Context, name string, networkId server.Id) (pending []*T) {
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
 			`SELECT args_json FROM pending_task WHERE function_name = $1 AND args_json::jsonb->>'network_id' = $2 ORDER BY run_at`,
-			otherRenewalsTestName(),
+			name,
 			networkId.String(),
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
 				var argsJson []byte
 				server.Raise(result.Scan(&argsJson))
-				args := &TurnOffOtherRenewalsArgs{}
+				args := new(T)
 				server.Raise(json.Unmarshal(argsJson, args))
 				pending = append(pending, args)
 			}
@@ -209,15 +222,36 @@ func otherRenewalsTestRun(t testing.TB, ctx context.Context, networkId server.Id
 	result, err := TurnOffOtherRenewals(pending[0], workerSession)
 	connect.AssertEqual(t, err, nil)
 	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`DELETE FROM pending_task WHERE function_name = $1 AND args_json::jsonb->>'network_id' = $2`,
-			otherRenewalsTestName(),
-			networkId.String(),
-		))
+		otherRenewalsTestDropInTx(tx, ctx, otherRenewalsTestName(), networkId)
 		server.Raise(TurnOffOtherRenewalsPost(pending[0], result, workerSession, tx))
 	})
 	return result
+}
+
+// otherRenewalsTestRun after a plan of boughtStore.
+func besidePlanTestRun(t testing.TB, ctx context.Context, networkId server.Id, boughtStore string) *TurnOffOtherRenewalsResult {
+	t.Helper()
+	pending := besidePlanTestPending(ctx, networkId)
+	if len(pending) != 1 || pending[0].BoughtStore != boughtStore {
+		t.Fatalf("the network's scheduled checks are %+v, want one for %s", pending, boughtStore)
+	}
+	workerSession := session.Testing_CreateClientSession(ctx, nil)
+	result, err := TurnOffRenewalsBesidePlan(pending[0], workerSession)
+	connect.AssertEqual(t, err, nil)
+	server.Tx(ctx, func(tx server.PgTx) {
+		otherRenewalsTestDropInTx(tx, ctx, besidePlanTestName(), networkId)
+		server.Raise(TurnOffRenewalsBesidePlanPost(pending[0], result, workerSession, tx))
+	})
+	return result
+}
+
+func otherRenewalsTestDropInTx(tx server.PgTx, ctx context.Context, name string, networkId server.Id) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`DELETE FROM pending_task WHERE function_name = $1 AND args_json::jsonb->>'network_id' = $2`,
+		name,
+		networkId.String(),
+	))
 }
 
 // What the balance says about the other plan.
@@ -381,6 +415,47 @@ func TestCoinCreditAsksToCancelAnAppStorePlan(t *testing.T) {
 			connect.AssertEqual(t, result.Again, time.Duration(0))
 			connect.AssertEqual(t, len(otherRenewalsTestPending(ctx, networkId)), 0)
 			connect.AssertEqual(t, otherPlanTestBalance(clientSession), (*CryptoOtherPlan)(nil))
+		}
+	})
+}
+
+// While an App Store plan keeps the check running, the customer turns a card
+// plan on again that did not renew at the payment, and buys a plan with gamma.
+// Both came after the payment, so both stay on. Before, the next check turned off
+// whatever renewed by then.
+func TestLaterCheckLeavesPlansOfTheCustomersOwnAlone(t *testing.T) {
+	skipWithoutProYml(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{})
+		stripe := installOtherPlanStripe(t)
+		states := otherPlanAppleStates(t)
+		yes := true
+		now := server.NowUtc().Truncate(time.Second)
+		start, paidEnd := now.Add(-10*runningPlanTestDay), now.Add(20*runningPlanTestDay)
+		paid := model.UsdToNanoCents(5)
+
+		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "otherlater")
+		appleHandle := runningPlanWindow(t, ctx, networkId, model.SubscriptionMarketApple, start, paidEnd, 0, paid)
+		states[appleHandle] = &subscriptionStoreState{Active: true, AutoRenew: &yes, EndTime: &paidEnd}
+		cardHandle := runningPlanWindow(t, ctx, networkId, model.SubscriptionMarketStripe, start, paidEnd, manualPaymentGracePeriod, paid)
+		card := stripe.set(cardHandle, otherPlanTestSub("active", paidEnd, map[string]any{"cancel_at_period_end": true}))
+
+		plan := cryptoDbCreateIntent(t, ctx, model.CryptoAssetXmr, &networkId, model.SolanaPlanYearly, 40, 1390)
+		cryptoRefundTestCredit(t, ctx, clientSession, plan, "tx-otherlater")
+		connect.AssertEqual(t, otherRenewalsTestRun(t, ctx, networkId).Again, otherRenewalCheckMin)
+
+		stripe.setField(card, "cancel_at_period_end", false)
+		runningPlanWindow(t, ctx, networkId, model.SubscriptionMarketGamma, now, paidEnd, manualPaymentGracePeriod, paid)
+		server.Tx(ctx, func(tx server.PgTx) {
+			model.RecordGammaAccountPaymentInTx(tx, ctx, networkId, gammaTestColdkey, model.SolanaPlanMonthly, model.PriceTierStandard, now)
+		})
+		connect.AssertEqual(t, otherRenewalsTestRun(t, ctx, networkId).Again, otherRenewalCheckMin)
+		connect.AssertEqual(t, len(stripe.changes()), 0)
+		connect.AssertEqual(t, gammaAccountRenews(model.GetGammaAccount(ctx, networkId)), true)
+		said := otherPlanTestBalance(clientSession)
+		if said == nil || said.Store != model.SubscriptionMarketApple || said.RenewalOff {
+			t.Fatalf("the balance says %+v, want the App Store plan", said)
 		}
 	})
 }

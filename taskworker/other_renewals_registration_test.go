@@ -8,19 +8,23 @@ import (
 	"github.com/urnetwork/server/task"
 )
 
-// The production worker runs the task a coin plan's credit schedules, and it is
-// no removed target.
+// The production worker runs the tasks the credit of a coin plan and of a plan
+// paid with gamma schedule, and neither is a removed target.
 func TestTurnOffOtherRenewalsRegisteredInProduction(t *testing.T) {
 	worker, err := InitTaskWorkerForProfile(t.Context(), nil, WorkloadProfileProduction)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer worker.Close()
-	name := task.NewTaskTargetWithPost(controller.TurnOffOtherRenewals, controller.TurnOffOtherRenewalsPost).TargetFunctionName()
-	if !worker.HasTarget(name) {
-		t.Fatalf("the production worker does not register %s", name)
-	}
-	if slices.Contains(removedTaskTargets, name) {
-		t.Fatalf("%s is listed as a removed target", name)
+	for _, name := range []string{
+		task.NewTaskTargetWithPost(controller.TurnOffOtherRenewals, controller.TurnOffOtherRenewalsPost).TargetFunctionName(),
+		task.NewTaskTargetWithPost(controller.TurnOffRenewalsBesidePlan, controller.TurnOffRenewalsBesidePlanPost).TargetFunctionName(),
+	} {
+		if !worker.HasTarget(name) {
+			t.Fatalf("the production worker does not register %s", name)
+		}
+		if slices.Contains(removedTaskTargets, name) {
+			t.Fatalf("%s is listed as a removed target", name)
+		}
 	}
 }

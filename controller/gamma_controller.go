@@ -488,23 +488,16 @@ func gammaIntentError(code string, message string) *GammaPaymentIntentResult {
 
 const gammaUnavailableMessage = "Paying with Gamma is temporarily unavailable."
 
-// A plan paid with Gamma never charges for days another Pro subscription
-// pays for (the owner, 2026-11-11): beside one that renews, a Gamma Pro
-// purchase and Gamma renewal are refused, as card checkout is refused beside a
-// renewing Gamma plan (stripeNewSubscriptionRefusal).
-const gammaOtherProRenewsPurchaseMessage = "You already have a Pro subscription that renews, so no Gamma payment was started: paying with Gamma as well would charge you twice for the same days. Cancel that subscription, then pay with Gamma once it has ended."
-const gammaOtherProRenewsSettingsMessage = "You have another Pro subscription that renews, so Gamma renewal was not turned on: both would charge you for the same days. Cancel that subscription, then turn Gamma renewal on once it has ended."
-
-// a plan intent the biller holds while another Pro subscription pays for the
-// days it would buy (gammaPlanHold)
-const gammaPlanCoveredMessage = "Another Pro subscription pays for these days, so this Gamma payment is not charged while it runs. It is charged only if that subscription ends before this payment expires."
+// the status of a renewal or seat upgrade the biller holds while another Pro
+// subscription pays for the days it would buy (gammaPlanHold)
+const gammaPlanCoveredMessage = "Another Pro subscription pays for these days, so this automatic Gamma payment is not charged while it runs."
 
 // A Gamma plan is never charged beside another Gamma plan charge for the same
 // days (the owner, 2026-11-11). A plan purchase is refused while another Gamma
 // plan charge of the network is being made: a renewal, a seat upgrade or
 // another plan purchase in a spend batch cannot be voided safely, since its
-// spend may still land. Once it is paid, a plan can be bought again (an
-// upgrade starts at once, as before).
+// spend may still land. Once it is paid, a plan can be bought again, and starts
+// when that one's paid time ends.
 const gammaPlanChargingPurchaseMessage = "A Gamma payment for your Pro plan is being charged now (its renewal, an upgrade at your client limit, or a plan you bought), so no Gamma payment was started: paying for a plan as well would charge you twice for the same days. Check again in a few minutes, once it is paid."
 
 // the status of a plan intent held while another Gamma plan charge of the
@@ -519,21 +512,6 @@ const gammaPlanPaidSinceMessage = "Another Gamma payment for your Pro plan was p
 // network is open (gammaPlanHold); automatic intents hand out no status
 // token, so this is for operators
 const gammaPlanReplacedMessage = "A Gamma plan purchase of this account is open and replaces this automatic charge: it waits while the purchase is open, is voided once the purchase is paid, and goes ahead only if the purchase expires unpaid."
-
-// gammaOtherProRenews reports whether a Pro subscription of the network other
-// than a plan paid with gamma renews or still bills, by card checkout's own
-// rule (stripeNewSubscriptionRefusal) with gamma left out: a recorded window
-// of Stripe, the App Store or Google Play that covers now (a manual grant, an
-// x402 month or a one-time crypto year never renews), the subscription behind
-// its last Stripe window still billing, or a live subscription of its Stripe
-// customer.
-func gammaOtherProRenews(clientSession *session.ClientSession) bool {
-	markets := model.GetActiveSubscriptionRenewalMarkets(clientSession.Ctx, clientSession.ByJwt.NetworkId, model.SubscriptionTypeSupporter)
-	if subscriptionMarketsBlockNewPurchase(markets, false) {
-		return true
-	}
-	return stripeNetworkHasBillingSubscription(clientSession)
-}
 
 // CreateGammaPaymentIntent answers POST /pay/gamma/intent. A purchase's
 // answer is recorded in the transaction that writes it (gammaPurchaseStart.issue),
@@ -646,12 +624,6 @@ func createGammaPaymentIntent(args *CreateGammaPaymentIntentArgs, clientSession 
 	}
 	if !allowNetworkIntent(networkId) {
 		return gammaIntentError(PurchaseErrorCodeRateLimited, "Too many payment attempts. Try again in a minute."), nil
-	}
-	if plan != "" && gammaOtherProRenews(clientSession) {
-		// Pro paid elsewhere renews: a Gamma plan beside it would charge the
-		// customer twice for the same days (an open one is not handed out
-		// again either)
-		return gammaIntentError(PurchaseErrorCodeAlreadySubscribed, gammaOtherProRenewsPurchaseMessage), nil
 	}
 
 	var priceUsd, regularUsd float64
@@ -1592,13 +1564,6 @@ func SetGammaSettings(args *GammaSettingsArgs, clientSession *session.ClientSess
 			return &GammaSettingsResult{Error: &CryptoPaymentError{Code: PurchaseErrorCodeInvalidRequest, Message: "The monthly limit is a decimal amount of gamma, or \"0\" for none."}}, nil
 		}
 		settings.MonthlyLimit = &units
-	}
-	if args.AutoRenew != nil && *args.AutoRenew && gammaOtherProRenews(clientSession) {
-		// a Gamma plan renewing beside Pro paid elsewhere would charge the
-		// customer twice for the same days; nothing in the request is applied
-		result := gammaSettingsResult(clientSession, model.GetGammaSwitchedOffChargesInFlight(clientSession.Ctx, clientSession.ByJwt.NetworkId))
-		result.Error = &CryptoPaymentError{Code: PurchaseErrorCodeAlreadySubscribed, Message: gammaOtherProRenewsSettingsMessage}
-		return result, nil
 	}
 	// what was already being charged, read under the account's row lock: a
 	// spend batch made after this sees the switch off
