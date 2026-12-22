@@ -923,6 +923,15 @@ func startUserStartSelectionDaemon(ctx context.Context, t testing.TB, profile *s
 	}
 	command := native.command(daemonCtx, arguments...)
 	command.Cancel = func() error { return command.Process.Signal(os.Interrupt) }
+	readLog := func() {}
+	if closing := caseCloseRunning.Load(); closing != nil {
+		// what the daemon logs is looked through at the case's close, whether the case keeps it or not
+		var err error
+		if native.log, readLog, err = closing.hearDaemon(native.log); err != nil {
+			stop()
+			t.Fatal(err)
+		}
+	}
 	if native.log != "" {
 		kept, err := os.OpenFile(native.log, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 		if err != nil {
@@ -940,6 +949,7 @@ func startUserStartSelectionDaemon(ctx context.Context, t testing.TB, profile *s
 	native.process = command.Process
 	go func() {
 		native.err = command.Wait()
+		readLog()
 		close(native.done)
 	}()
 	return native

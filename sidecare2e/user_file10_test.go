@@ -257,15 +257,17 @@ func newUserFile10Model(ctx context.Context, t testing.TB, reach *userFileReach,
 		t.Fatalf("the app's catalog lists no %s: %s", name, raw)
 	}
 	printed := reach.desk.mustRun(ctx, "models", "show", name)
-	strength := harnessbench.StrengthStrong
+	// A strong agent has the tools the tasks use. Without thread_file it isn't asked to account for what it leaves
+	// uncommitted in its folder, which is no task of the bench's.
+	strength, spec := harnessbench.StrengthStrong, &sidecar.HarnessAgentSpec{Name: "bench-" + model, Model: name, Tools: []string{sidecar.AgentToolWorkPlan, "find", "write", "git"}}
 	if listing.Entries[at].HarnessStrength == sidecar.HarnessStrengthWeak {
-		strength = harnessbench.StrengthWeak
+		strength, spec.Tools = harnessbench.StrengthWeak, nil
 	}
 	if !strings.Contains(printed, name) {
 		t.Errorf("ur models show %s prints\n%s", name, printed)
 	}
 	return &userFile10Model{name: name, strength: strength,
-		agent: reach.desk.startAgent(ctx, &sidecar.HarnessAgentSpec{Name: "bench-" + model, Model: name}),
+		agent: reach.desk.startAgent(ctx, spec),
 		pins: harnessbench.Provenance{Serving: harnessbench.ServingPin{Provider: "local"}, HarnessVersion: "file10-" + cmp.Or(strings.TrimSpace(sidecar.Version), "build"),
 			Model: name, ModelVersion: model + "-r1", FixtureVersion: "find-tasks-r1", Milestone: harnessbench.MilestoneM11, Billing: harnessbench.BillingLocal}}
 }

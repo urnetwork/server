@@ -614,6 +614,13 @@ func withUserParStack(t *testing.T, name string, run func(testing.TB, context.Co
 func withUserParStackModels(t *testing.T, name string, models []*sidecar.InferManifestModel, run func(testing.TB, context.Context, *userParStack),
 	configure ...func(*sidecar.SidecarSettings)) {
 	t.Helper()
+	withUserParStackWorld(t, name, models, func(*WorldSettings) {}, run, configure...)
+}
+
+// The same with the world's own settings adjusted, past those every case has.
+func withUserParStackWorld(t *testing.T, name string, models []*sidecar.InferManifestModel, adjust func(*WorldSettings),
+	run func(testing.TB, context.Context, *userParStack), configure ...func(*sidecar.SidecarSettings)) {
+	t.Helper()
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		clock := newUserParClock()
@@ -624,6 +631,7 @@ func withUserParStackModels(t *testing.T, name string, models []*sidecar.InferMa
 		world, space := newUserSdkWorld(t, func(world *WorldSettings) {
 			world.T3.Sidecar.DeviceClock = clock
 			world.T3.Sidecar.DateAnswers = true
+			adjust(world)
 		})
 		defer world.Close()
 		defer space.Close()
