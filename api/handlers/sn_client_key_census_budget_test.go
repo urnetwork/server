@@ -170,8 +170,8 @@ func TestSnClientKeyCensusOf38ChargesEachClientOncePerRead(t *testing.T) {
 }
 
 // 2026-12-21: every read of a census of 96 clients failed with 503, and the
-// reader's one retry of each was charged 96 more. Two failed reads spent 384 of
-// the hour's 256 charges, so the third and every later read was refused with
+// reader's one retry of each was charged 96 more. One failed read spent 192 of
+// the hour's 256 charges, so the second and every later read was refused with
 // 429. Each client is now charged once for a read and its retry: the failed
 // reads still pay, and two of them leave room in the hour.
 func TestSnClientKeyFailedCensusIsChargedOncePerRead(t *testing.T) {
