@@ -23,6 +23,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"github.com/urnetwork/sidecar/sidecartest/conformance/harnessbench"
@@ -268,12 +270,30 @@ type due14Bench struct {
 	style   due14Style
 	setting string
 	hosts   map[string]*due14Host
+	spent   due14Spent
+}
+
+// Where a bench's own time went, on the machine's clock: the runs' clock stands still while they work.
+type due14Spent struct {
+	hosts, runs             int
+	opening, running, reads time.Duration
+}
+
+// The machine's clock, which a synctest bubble does not replace.
+func due14Real(t testing.TB) time.Duration {
+	t.Helper()
+	now := unix.Timespec{}
+	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &now); err != nil {
+		t.Fatal(err)
+	}
+	return time.Duration(now.Nano())
 }
 
 // PAR-16's host with a worker in front of its models.
 type due14Host struct {
 	*par16Host
 	worker *due14Worker
+	spent  *due14Spent
 	// where an enclave's agents work, one trial after another
 	shared string
 }
@@ -290,9 +310,10 @@ func (self *due14Bench) host(ctx context.Context, setting, arm string, profile h
 		delete(self.hosts, key)
 	}
 	if self.hosts[key] == nil {
+		opened := due14Real(self.t)
 		served, spare := computetest.ScriptedManifestModel(string(self.style)), computetest.ScriptedManifestModel("spare")
 		served.HarnessStrength, served.HarnessSettings = sidecar.HarnessStrengthStrong, settings
-		host := &due14Host{}
+		host := &due14Host{spent: &self.spent}
 		// its image holds no repository, so a trial has files to check and no commits to make
 		held := sidecar.NewHarnessProcessContainerForTest(self.t, self.t.TempDir())
 		host.par16Host = newPar16HostIn(self.t, ctx, par16Strong, profile, due29Container{held: held}, served, spare)
@@ -302,6 +323,8 @@ func (self *due14Bench) host(ctx context.Context, setting, arm string, profile h
 		host.worker = &due14Worker{t: self.t, model: host.model, shell: host.shared != ""}
 		host.par16Host.worker = host.worker.infer
 		self.hosts[key] = host
+		self.spent.hosts++
+		self.spent.opening += due14Real(self.t) - opened
 	}
 	return self.hosts[key]
 }
@@ -338,6 +361,7 @@ func (self *due14Host) try(ctx context.Context, style due14Style, request harnes
 	task := style.task(request.TaskId, window)
 	self.worker.begin(style, task, arm.skeleton)
 	self.trials++
+	began := due14Real(self.t)
 	spec := &sidecar.HarnessAgentSpec{Name: fmt.Sprintf("trial-%d", self.trials), Model: "local-" + string(style) + "-off",
 		Tools: []string{"read", "write", sidecar.AgentToolWorkPlan}}
 	workspace := self.shared
@@ -384,7 +408,11 @@ func (self *due14Host) try(ctx context.Context, style due14Style, request harnes
 		return nil, err
 	}
 	agent.Close()
+	ended := due14Real(self.t)
 	observed, err := self.read(ctx, run)
+	self.spent.runs++
+	self.spent.running += ended - began
+	self.spent.reads += due14Real(self.t) - ended
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", request.TaskId, err)
 	}
@@ -480,6 +508,8 @@ func measureDue14(t *testing.T, style due14Style, pins harnessbench.Provenance) 
 		}); err != nil {
 			t.Fatalf("measure the %s model's settings: %v", style, err)
 		}
+		t.Logf("%s took %d runs on %d hosts: %s to open them, %s in the runs, %s to read their records", style, bench.spent.runs, bench.spent.hosts,
+			bench.spent.opening.Round(time.Second), bench.spent.running.Round(time.Second), bench.spent.reads.Round(time.Second))
 	})
 	return report
 }
