@@ -309,6 +309,14 @@ func userOffRemovals(on *userOffComputer, plan string) []string {
 		if !strings.HasPrefix(strings.TrimSpace(line), "Remove ") {
 			continue
 		}
+		if _, skills, found := strings.Cut(line, "Remove ur's skills for "); found {
+			_, skills, _ = strings.Cut(skills, " ")
+			folder, names, _ := strings.Cut(skills, ":")
+			for _, name := range strings.Fields(names) {
+				paths = append(paths, folder+"/"+name+"/SKILL.md")
+			}
+			continue
+		}
 		for _, name := range regexp.MustCompile(`/(?:usr|home)/[^ ]+`).FindAllString(line, -1) {
 			paths = append(paths, strings.TrimRight(name, ".,"))
 		}

@@ -194,7 +194,7 @@ func runUserCache21Route(ctx context.Context, t testing.TB, desk *cache21Desk, r
 		}
 		turn := desk.prompt(ctx, agent, text)
 		if turn.answer(agent) != answer || route.remaining() != 0 {
-			t.Fatalf("%s: %q was answered %q with %d answers left", route.api, text, turn.answer(agent), route.remaining())
+			t.Fatalf("%s: %q was answered %q with %d answers left after\n%s", route.api, text, turn.answer(agent), route.remaining(), turn.results())
 		}
 		if labels := turn.misses(agent); fmt.Sprint(labels) != fmt.Sprint(misses) {
 			t.Fatalf("%s: the calls after %q read as %v, wanted %v", route.api, text, labels, misses)
