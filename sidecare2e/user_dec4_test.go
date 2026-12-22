@@ -404,7 +404,10 @@ func TestE2eUserDec4(t *testing.T) {
 			code    string
 		}{
 			{"a list that signed nothing", deliver("chess", "The chess club meets on Monday", unsigned), "MAIL_UNSUBSCRIBE_SIGNATURE"},
-			{"a destination its signature leaves out", deliver("garden", "Seeds for the spring", list("garden", "Seeds for the spring", listHost+"/garden/ana")), "MAIL_UNSUBSCRIBE_SIGNATURE"},
+			{"a destination its signature leaves out", deliver("garden", "Seeds for the spring",
+				list("garden", "Seeds for the spring", listHost+"/garden/ana", "List-Unsubscribe-Post")), "MAIL_UNSUBSCRIBE_SIGNATURE"},
+			{"a one-click field its signature leaves out", deliver("allotment", "The plots are dug",
+				list("allotment", "The plots are dug", listHost+"/allotment/ana", "List-Unsubscribe")), "MAIL_UNSUBSCRIBE_SIGNATURE"},
 			{"a destination changed after it was signed", deliver("choir", "The choir's winter dates", moved), "MAIL_UNSUBSCRIBE_SIGNATURE"},
 			{"a destination the list has since changed", firstNews, "MAIL_UNSUBSCRIBE_TARGET"},
 		} {
@@ -533,7 +536,7 @@ func TestE2eUserDec4(t *testing.T) {
 				repo: core.EvsClient().Repo(mailboxId), path: sidecar.MailInboxPreferencesPath,
 				versions: []*caseFileWrite{{"Ana's phone", 1}, {"Ana's laptop", 1}},
 			}},
-			draws: map[string]int64{sidecar.QuotaMeterMx: int64(6 * len(newsBody)), sidecar.QuotaMeterEvs: int64(6 * len(newsBody))},
+			draws: map[string]int64{sidecar.QuotaMeterMx: int64(7 * len(newsBody)), sidecar.QuotaMeterEvs: int64(7 * len(newsBody))},
 			// The first device with an entry to write files its member's vault: Ana's phone, with the request her
 			// Unsubscribe waits on. Ben writes none, so he has none.
 			statements: []string{

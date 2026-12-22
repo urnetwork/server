@@ -15,7 +15,6 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
-	computeledger "github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 	"github.com/urnetwork/sidecar/sidecartest/conformance"
 )
@@ -25,9 +24,10 @@ import (
 // charged once by the counts the provider's own usage route reports.
 func TestComputeDirectCallThroughTheCodexGateway(t *testing.T) {
 	transcript, prompt := directCodexTranscript(t)
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	runComputeDirectSettledCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
-		caller := world.addCallers(ctx, "direct-codex", 1)[0]
+		settled := world.attachSettledCaller(ctx, world.addCallers(ctx, "direct-codex", 1)[0])
+		caller := settled.directComputeCaller
 		target, err := conformance.NewGatewayTarget(ctx, &conformance.GatewayTargetArgs{
 			Sidecar: caller.device.Sidecar(), NetworkId: caller.device.Sidecar().Identity().NetworkId,
 			Router: caller.Router, Harness: conformance.HarnessCodex, StateDirectory: t.TempDir(),
@@ -97,15 +97,13 @@ func TestComputeDirectCallThroughTheCodexGateway(t *testing.T) {
 		recorded := target.Recorded()
 		answered := recorded[len(recorded)-1]
 		if answered.RunId == (sidecar.Id{}) || answered.ResponseId != report.Requests[0].ResponseId || answered.End == nil || answered.End.Usage == nil ||
-			answered.End.Usage.InputTokens != 70 || answered.End.Usage.OutputTokens != 20 {
+			answered.End.Usage.InputTokens != 70 || answered.End.Usage.OutputTokens != 20 || answered.End.Usage.ChargeNanoUsd != directFixtureCharge {
 			t.Fatalf("the gateway recorded Codex's turn as %+v", answered)
 		}
 
 		call := world.keptDirectCall(caller, 1)
-		first, repeat := world.settleReceipt(ctx, call), world.settleReceipt(ctx, call)
-		if first.State != computeledger.ComputeSettleSettled || repeat.State != computeledger.ComputeSettleRepeat {
-			t.Fatalf("receipt delivery and replay returned %+v and %+v", first, repeat)
-		}
+		world.requireSettledCharge(settled, call, directFixtureCharge, directFixtureModelPart)
+		world.repeatDirectSettlement(ctx, settled, call, directFixtureCharge)
 		world.checkDirectSettlement(ctx, caller, call, directFixtureCharge, 0, 1)
 		usage, err := world.directUsage(ctx, call)
 		if err != nil || usage.State != computeservice.ComputeUsageFinished || usage.InputTokens != 70 || usage.OutputTokens != 20 {

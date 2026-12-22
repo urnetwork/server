@@ -302,7 +302,10 @@ func (self *userTeepDesk) bill(ctx context.Context) {
 		requestIds := []operator.Id{}
 		if err := db.Db(ctx, func(conn operator.DbConn) error {
 			requestIds = requestIds[:0]
-			rows, err := conn.Query(ctx, `SELECT subject_ref FROM compute_op WHERE op_key = $1`, operator.Id(opKey))
+			// booking moves an operation's row to the charge of the same id
+			rows, err := conn.Query(ctx, `
+				SELECT subject_ref FROM compute_op WHERE op_key = $1
+				UNION SELECT subject_ref FROM compute_charge WHERE charge_id = $1`, operator.Id(opKey))
 			if err != nil {
 				return err
 			}

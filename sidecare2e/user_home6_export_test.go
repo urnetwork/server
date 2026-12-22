@@ -367,6 +367,7 @@ func TestE2eUserHome6(t *testing.T) {
 			journey.requireLanded(ctx, t, journey.repoId, name)
 		}
 		closing.Screens().Showed("phone", "note", fileName+"\n"+string(userFindRead(ctx, t, phone.app.GetEvs(), journey.repoId, fileName, 0).Data))
+		closing.Screens().Says("phone", "note", fileName, note)
 
 		// sealed: nothing Sam wrote, no name of his either, can be read off the disk
 		privacy.Capture.AddDirectory(sidecartest.PrivacyClassExport, disk.dir)

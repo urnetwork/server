@@ -66,7 +66,7 @@ function serveBrowser(thread, message) {
       const queue = locks.get(message.name);
       if (message.ifAvailable && queue.length !== 0) return answer({granted: false});
       const id = ++lockCount;
-      queue.push({id, thread, granted: false, grant: () => answer({granted: true, id})});
+      queue.push({id, thread, granted: false, grant: () => answer({granted: true, lock: id})});
       return nextHolder(message.name);
     }
     case "unlock": return releaseLocks((entry) => entry.id === message.lock);
@@ -168,9 +168,10 @@ class PageEvent {
   constructor(type, target) { Object.assign(this, {type, isTrusted: true, currentTarget: target}); }
 }
 
-// A beacon outlives the document that sent it, which reads no answer to it.
+// A beacon outlives the document that sent it, which reads no answer to it and so needs none to allow its origin.
 function sendBeacon(url, body) {
-  browserFetch({origin: settings.key_origin, address: settings.address, connect, refused})(url, {method: "POST", body})
+  const unsent = (what) => what.startsWith("cors ") || refused(what);
+  browserFetch({origin: settings.key_origin, address: settings.address, connect, refused: unsent})(url, {method: "POST", body})
     .then((response) => tell({console: "beacon " + url + " " + response.status}), (error) => tell({console: "beacon " + url + ": " + error}));
   return true;
 }
@@ -231,9 +232,10 @@ class Tab {
       }, stagedConfig);
       frame.start();
     };
-    this.unmount = () => {
+    this.unmount = (crash = false) => {
       if (frame === null) return;
-      fire(frameListeners, "pagehide", {});
+      if (!crash) fire(frameListeners, "pagehide", {});
+      frameListeners.clear();
       frame = null;
       for (const thread of this.threads) thread.terminate();
     };
@@ -256,7 +258,7 @@ class Tab {
 
   // The tab is gone, with no word to anyone when it crashes.
   async close(crash) {
-    if (!crash) this.unmount();
+    this.unmount(crash);
     this.client.close();
     await Promise.all(Array.from(this.threads, (thread) => thread.terminate()));
   }

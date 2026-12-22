@@ -289,22 +289,25 @@ func TestE2eCaseDeviceSleepsWakesAndMoves(t *testing.T) {
 			t.Fatal("a sleeping phone reached the network")
 		}
 		write("note during sleep")
-		opened := 0
+		beforeWindow := phone.link.Counts()
+		if beforeWindow.Opened != asleep.Opened {
+			t.Fatalf("the sleeping phone opened a connection: %+v before the write, %+v after it", asleep, beforeWindow)
+		}
 		phone.wakeWindow(ctx, t, sidecar.SidecarWindowWake, 3*time.Second, func(ctx context.Context) {
 			if phone.app.GetPaused() {
 				t.Error("the app stayed paused in a push's window")
 			}
-			opened = phone.link.Counts().Opened
 			<-ctx.Done()
 		})
 		if !phone.app.GetPaused() || phone.link.Link() != "" {
 			t.Fatal("the phone stayed awake past its window")
 		}
-		if counts := phone.link.Counts(); counts.Refused <= asleep.Refused {
-			t.Fatalf("the sleeping phone's link refused nothing: %+v", counts)
-		} else {
-			t.Logf("the phone's link: %+v asleep, %d opened by its window's start, %+v after it", asleep, opened, counts)
+		// what the window is for: the phone reached the network in it, though its person saw nothing
+		afterWindow := phone.link.Counts()
+		if afterWindow.Opened <= beforeWindow.Opened {
+			t.Fatalf("the phone opened no connection in its push's window: %+v before it, %+v after it", beforeWindow, afterWindow)
 		}
+		t.Logf("the phone's link: %+v asleep, %+v before its window, %+v after it", asleep, beforeWindow, afterWindow)
 
 		phone.wake(ctx, t, "cellular")
 		show("note during sleep")

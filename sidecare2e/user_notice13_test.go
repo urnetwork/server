@@ -234,6 +234,8 @@ type notice13World struct {
 	screens *sidecartest.CaseScreens
 	desk    *sidecart3.T3Device
 	reads   *notice13Reads
+	// Her mailbox and the folder, which her phone searches.
+	repoIds *sdk.IdList
 	// The laptop, as the phone names the one it asked.
 	indexerName string
 	// Each message's subject and the start of its own words.
@@ -335,13 +337,14 @@ func (self *notice13World) checkAgent(ctx context.Context, t testing.TB, when st
 	}
 }
 
-// Dana searches on her phone, by itself and asking the laptop: her words find her mail, and no secret finds any.
+// Dana searches her mailbox and the folder on her phone, by itself and asking the laptop: her words find her mail, and
+// no secret finds any. The laptop answers for both repos each time, so neither secret matches there either.
 func (self *notice13World) checkPhone(ctx context.Context, t testing.TB, when string) {
 	t.Helper()
 	search := self.home.phone.app.GetSearch()
 	ask := func(ctx context.Context, query string, served bool) ([]*sdk.SidecarSearchHit, string) {
 		t.Helper()
-		request := &sdk.SidecarSearchQuery{Text: query, Scope: sdk.SidecarSearchScopeCached, Remote: sdk.SidecarSearchRemoteOff}
+		request := &sdk.SidecarSearchQuery{Text: query, RepoIds: self.repoIds, Scope: sdk.SidecarSearchScopeCached, Remote: sdk.SidecarSearchRemoteOff}
 		if served {
 			request.Scope, request.Remote = sdk.SidecarSearchScopeAll, ""
 		}
@@ -373,14 +376,15 @@ func (self *notice13World) checkPhone(ctx context.Context, t testing.TB, when st
 		userRecoveryWait(ctx, t, "a whole search "+where, func() (bool, error) {
 			s12SdkResult(ctx, t, "sync the phone's index", func(callback sdk.SidecarResultCallback) { search.RunBackgroundSync(5_000, callback) })
 			hits, problem := ask(ctx, notice13Ordinary, served)
-			titles := []string{}
+			titles, laptopCount := []string{}, 0
 			for _, hit := range hits {
-				if served && hit.By != self.indexerName {
-					return false, fmt.Errorf("%q is not the laptop's hit", hit.Title)
+				titles = append(titles, hit.Title+" by "+hit.By)
+				if hit.By == self.indexerName {
+					laptopCount++
 				}
-				titles = append(titles, hit.Title)
 			}
-			if problem != "" || len(hits) != len(self.subjectWords)+1 {
+			// a hit the phone knows as well as the laptop does keeps the phone's own name
+			if problem != "" || len(hits) != len(self.subjectWords)+1 || served != (0 < laptopCount) {
 				return false, fmt.Errorf("it shows %q: %s", titles, problem)
 			}
 			for _, hit := range hits {
@@ -506,8 +510,16 @@ func TestE2eUserNotice13(t *testing.T) {
 			indexerName = indexers.Get(0).Name
 			return indexerName != "", nil
 		})
+		repoIds := sdk.NewIdList()
+		for _, repoId := range []sidecar.Id{home.mailboxId, folder.RepoId()} {
+			id, err := sdk.IdFromBytes(repoId.Bytes())
+			if err != nil {
+				t.Fatal(err)
+			}
+			repoIds.Add(id)
+		}
 		dana := &notice13World{
-			home: home, screens: closing.Screens(), desk: desk, reads: countNotice13Reads(t, world, desk, home.mailboxId), indexerName: indexerName, domain: domain,
+			home: home, screens: closing.Screens(), desk: desk, reads: countNotice13Reads(t, world, desk, home.mailboxId), repoIds: repoIds, indexerName: indexerName, domain: domain,
 			subjectWords: map[string]string{codeSubject: codeWords, linkSubject: linkWords, walkSubject: walkWords},
 			codeSubject:  codeSubject, linkSubject: linkSubject, walkSubject: walkSubject,
 		}
