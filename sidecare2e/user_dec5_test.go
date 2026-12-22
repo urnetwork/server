@@ -315,7 +315,7 @@ func TestE2eUserDec5(t *testing.T) {
 		}
 		saveTags(inventory)
 		servers, err := team.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{
-			Root: team.Owner.Root, Tags: []string{hex.EncodeToString(tagId.Bytes())}, Count: 4, Name: "server",
+			Root: team.Owner.Root, Tags: []string{hex.EncodeToString(tagId.Bytes())}, Count: 3, Name: "server",
 		})
 		if err != nil {
 			t.Fatalf("enroll the servers: %v", err)

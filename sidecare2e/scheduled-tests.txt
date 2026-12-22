@@ -349,6 +349,8 @@ user stack default sidecare2e TestE2eUserCache3
 user stack default sidecare2e TestE2eUserCache3Redaction
 user stack default sidecare2e TestE2eUserCache4
 user stack default sidecare2e TestE2eUserCache5
+user stack default sidecare2e TestE2eUserDec1
+user stack default sidecare2e TestE2eUserDec5
 user stack default sidecare2e TestE2eUserTee6
 user stack default sidecare2e TestE2eUserTee7
 user stack default sidecare2e TestE2eUserTee8
