@@ -1276,13 +1276,7 @@ func writeOnboardingEmailEvent(ctx context.Context, eventId server.Id, networkId
 	}
 	if experiment != "" {
 		props["experiment"] = experiment
-		// a send of an experiment with every arm paused names no arm, and
-		// an empty variant is no token, which refused the whole event: the
-		// 5,536 sends of 2026-12-05..09 left no sent, delivered or
-		// unsubscribed event
-		if variant != "" {
-			props["variant"] = variant
-		}
+		props["variant"] = variant
 	}
 	validated, err := model.ValidateServerEvent(name, props)
 	if err != nil {
