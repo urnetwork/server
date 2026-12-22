@@ -331,6 +331,8 @@ type life5Device struct {
 	*sidecart3.T3Device
 	evs     *sidecar.EvsClient
 	mirrors map[sidecar.Id]*sidecar.EvsMirror
+	// where the case keeps what the device read, nil for nowhere
+	screens *sidecartest.CaseScreens
 }
 
 func openLife5Device(t testing.TB, device *sidecart3.T3Device) *life5Device {
@@ -437,6 +439,9 @@ func (self *life5Device) reads(ctx context.Context, t testing.TB, writes ...*lif
 	t.Helper()
 	for _, write := range writes {
 		readLifeRecoveryFile(t, ctx, self.evs.Repo(write.repoId), write.path, write.content, write.ack, write.signer)
+		if self.screens != nil {
+			self.screens.Showed(self.Name, write.path, string(write.content))
+		}
 	}
 }
 
@@ -446,6 +451,8 @@ type life5Garden struct {
 	phone   *userSdkPhone
 	repo    *sdk.Id
 	notes   map[string]string
+	// where the case keeps what the phone read, nil for nowhere
+	screens *sidecartest.CaseScreens
 }
 
 func openLife5Garden(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace) *life5Garden {
@@ -489,6 +496,8 @@ func (self *life5Garden) reads(ctx context.Context, t testing.TB) {
 	for path, content := range self.notes {
 		if file := userFindRead(ctx, t, self.phone.app.GetEvs(), self.repo, path, 0); string(file.Data) != content {
 			t.Errorf("the garden's %s reads %q", path, file.Data)
+		} else if self.screens != nil {
+			self.screens.Showed("the garden's phone", path, content)
 		}
 	}
 }
@@ -704,6 +713,10 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 		atticDevice.mirror(ctx, t, atticRepoId, atticConfigRepoId)
 		grace := startLife5Grace(ctx, t, attic)
 		garden := openLife5Garden(ctx, t, world, space)
+		for _, device := range []*life5Device{laptop, desktop, stolen, ben, atticDevice} {
+			device.screens = closing.Screens()
+		}
+		garden.screens = closing.Screens()
 		garden.write(ctx, t, "beds.txt", "Beans in the north bed.\n")
 		closet, closetDevice := addLife5PaidNetwork(ctx, t, world, "closet")
 		closetRepoId, err := closet.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)

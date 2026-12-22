@@ -85,7 +85,9 @@ func (self *safeQualification) report(t testing.TB) {
 	if self.Faults != want {
 		t.Fatalf("%s met %d outages, not %d", self.Case, self.Faults, want)
 	}
-	payload, err := json.Marshal(self)
+	stated := *self
+	stated.Case = userCaseOf(self.Case)
+	payload, err := json.Marshal(&stated)
 	if err != nil {
 		t.Fatal(err)
 	}

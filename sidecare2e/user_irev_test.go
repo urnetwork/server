@@ -819,12 +819,12 @@ func TestE2eUserIrev7(t *testing.T) {
 	qualification.finish(t)
 }
 
-// IREV-10 whole. Its sending template and the runs of an installed template
-// need parts the product does not have.
+// IREV-10 whole. The runs of its pull-request template need parts the product
+// does not have, and the design keeps a template from sending a digest.
 func TestE2eUserIrev10(t *testing.T) {
 	t.Skip("not run: TestE2eUserIrev10Switches holds the setups and their approvals, the saved program on its schedule, the launched and attended agents, the chat, Dana's switches and an agent's tries at them. " +
-		"Missing in the product: a release template whose step sends a digest, since the release ships guardrails, ci-gate, dead-code, evals, mutation and properties; " +
-		"an implementation of sidecar.ProgramTemplateProvider, so no shipped build installs or runs a template; " +
+		"The case also asks for a template whose step sends a digest, which DESIGN-COMPUTE 29.10 rules out: a template's approval reaches its repositories and no mail, calendar or other service. " +
+		"Missing in the product: an implementation of sidecar.ProgramTemplateProvider, so no shipped build installs or runs a template; " +
 		"and a reviewer in an installed template's own scheduled run, which keeps its result and delivers nothing")
 }
 

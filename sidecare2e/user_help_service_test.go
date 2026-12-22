@@ -221,6 +221,7 @@ func TestE2eUserHelp1Service(t *testing.T) {
 		fixedIn   = "1.4.0"
 	)
 	run := newSafeQualification(t, "HELP-1", "default", 1)
+	t.Cleanup(func() { run.report(t) })
 	withHelp1Desk(t, &help1DeskArgs{Name: "sam-service", StepTimeout: 6 * time.Minute, Service: true}, func(t testing.TB, ctx context.Context, desk *help1Desk) {
 		privacy := watchSafePrivacy(t, desk.world, append([]string{help1Token()}, help1Corpus...)...)
 		phone, service := desk.phone.app, desk.service
@@ -326,5 +327,4 @@ func TestE2eUserHelp1Service(t *testing.T) {
 		}
 		privacy.check(t)
 	})
-	run.report(t)
 }

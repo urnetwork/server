@@ -810,8 +810,10 @@ func (self *due23Case) checkCopies(ctx context.Context, t testing.TB, private fu
 	if pushed != len(writers) || !strings.HasPrefix(branch, "ur/"+hex.EncodeToString(runId[:])+"/") {
 		t.Fatalf("%d writers' branches reached EVS, the first %s, want %d", pushed, branch, len(writers))
 	}
-	// The run's end gives back the two copies that were never merged.
-	if err := self.app.view.Close(lead.Id().String()); err != nil {
+	// The run's end gives back the two copies that were never merged. Her
+	// laptop only shows the run, so Dana closes it on the depot.
+	depot := newDueHostView(t, "depot", self.depot.openDesk(ctx, t, "due23-depot").app)
+	if err := depot.view.Close(lead.Id().String()); err != nil {
 		t.Fatalf("close the writers' agent: %v", err)
 	}
 	awaitPassiveVaultT3(t, ctx, "every copy gone with the run", func(context.Context) (bool, error) { return len(self.workspaces(t)) == 0, nil })

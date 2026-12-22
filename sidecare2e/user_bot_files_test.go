@@ -51,16 +51,17 @@ func TestE2eUserBot1(t *testing.T) {
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })
 	}
-	testUserBotFiles(t, true, stock)
+	testUserBotFiles(t, true, stock, newCaseClose(t, "BOT-1", nil))
 }
 
 // The same journey through the EVS tools alone, which need no clone.
 func TestE2eUserBot1HostedFiles(t *testing.T) {
-	testUserBotFiles(t, false, nil)
+	reportUserCase(t, "BOT-1", userVariantHosted)
+	testUserBotFiles(t, false, nil, newCaseClose(t, "BOT-1", nil))
 }
 
 // Drives the phone and terminal turns and optionally checks the signed run journal.
-func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRun) {
+func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRun, closing *caseClose) {
 	t.Helper()
 	requireUserSdkFixture(t)
 	gitBinary, err := exec.LookPath("git")
@@ -90,7 +91,7 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 			t.Fatal(err)
 		}
 		sidecar.UseInferReleaseManifestForTest(t, emptyModel.Manifest())
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		evsRuns, gkmRuns := 0, 0
@@ -129,11 +130,8 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		if phoneEvs == nil {
 			t.Fatal("open the phone's independent EVS client")
 		}
-		var phoneRecord, desktopRecord *sidecar.SidecarRecord
-		if verifyRecord {
-			phoneRecord = prepareUserBotFileRecord(ctx, t, phoneCore)
-			desktopRecord = prepareUserBotFileRecord(ctx, t, laptopCore)
-		}
+		// a Harness opens no run whose session it cannot claim in the vault (DESIGN-COMPUTE QD-2094)
+		phoneRecord, desktopRecord := prepareUserBotFileRecord(ctx, t, phoneCore), prepareUserBotFileRecord(ctx, t, laptopCore)
 		const initial = "The rehersal is on Monday.\n"
 		const phoneText = "The rehearsal is on Monday.\n"
 		const desktopText = "The rehearsal is on Tuesday.\n"
@@ -198,6 +196,7 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		if err != nil {
 			t.Fatal(err)
 		}
+		showUserBotView(t, closing, "phone", "the bot's run", phoneView, phoneAnswer, phoneCommit)
 		phoneAgent := userBotFileAgent(t, phoneCore, phoneAgentId)
 		defer phoneAgent.Close()
 		phoneRunId := phoneAgent.Run().Id()
@@ -274,6 +273,11 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 			// the turn that pushes waits until Dana's own commit has moved the tip
 			desktopTurns[len(editSteps)].Stall = beforePush
 			desktopTurns = append(desktopTurns, userBotFileTurns(t, userBot1HostPrompt, userBot1HostAnswer, desktopHostSteps)...)
+			// it looks at the repo as it stands before it writes the old draft
+			staleSteps = slices.Insert(staleSteps, 1,
+				userBotFileStep{id: "stale-list", name: sidecar.HarnessToolEvsList, args: map[string]any{"repo": repoId.String()}, result: userBotFilePath},
+				userBotFileStep{id: "stale-read", name: sidecar.HarnessToolEvsRead, args: map[string]any{"repo": repoId.String(), "path": userBotFilePath},
+					result: strings.TrimSpace(finalText)})
 		}
 		desktopModel := newUserBotFileModel(t, append(desktopTurns, userBotFileTurns(t, stalePrompt, staleAnswer, staleSteps)...))
 		if err := laptopCore.SetInferLocalEngine(desktopModel); err != nil {
@@ -320,6 +324,7 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		if agentId, err := terminalView.NewAgent(`{"name":"dana-files-terminal"}`); err != nil || agentId != desktopAgent.Id().String() {
 			t.Fatalf("the remote SDK did not open the terminal's existing agent: %v", err)
 		}
+		showUserBotView(t, closing, "laptop", "the bot's run in the app", terminalView, desktopAnswer, staleAnswer)
 		desktopEvents, closeTerminalView := watchUserBotFileEvents(ctx, terminalView)
 		defer closeTerminalView()
 		personTip, output := "", ""
@@ -335,6 +340,7 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		}
 		desktopTurn := checkUserBotFileEvents(ctx, t, desktopEvents, desktopSteps, desktopAnswer, verifyRecord)
 		checkUserBotFileRender(t, output, desktopSteps, desktopTurn.tools)
+		showUserBotOutput(closing, "laptop", "ur harness", output, desktopAnswer, "$0.00 this run")
 		workspace = checkUserBotFileWorkspace(t, desktopWorkspace, true)
 		if verifyRecord {
 			workspace = filepath.Join(workspace, userBot1CloneDir)
@@ -398,6 +404,25 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 			}
 			stock.completed = true
 		}
+
+		plantUserBotWords(closing, map[string][]string{
+			"a prompt": {phonePrompt, desktopPrompt, stalePrompt}, "an answer": {phoneAnswer, desktopAnswer, staleAnswer},
+			"a commit message": {phoneCommit, desktopCommit}, "a file's text": {strings.TrimSpace(finalText)}, "a file's path": {userBotFilePath},
+		})
+		versions := []*caseFileWrite{{deviceName: "laptop", byteCount: len(initial)}, {deviceName: "phone", byteCount: len(phoneText)}}
+		if verifyRecord {
+			versions = append(versions, &caseFileWrite{deviceName: "laptop", byteCount: len(userBot1PersonText)})
+		}
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: laptop.Follower().Client(),
+			deviceNames: map[sidecar.Id]string{laptopCore.Identity().SidecarId: "laptop", phoneCore.Identity().SidecarId: "phone"},
+			files: []*caseRepoFile{{repo: phoneEvs.Repo(repoId), path: userBotFilePath,
+				versions: append(versions, &caseFileWrite{deviceName: "laptop", byteCount: len(finalText)})}},
+			// the phone, the repo and the vault, then each agent's own inbox
+			statements: []string{"sidecar_admit by laptop", "repo_create by phone", "repo_grant by laptop", "repo_create(vault) by laptop",
+				"repo_create(agents) by phone", "repo_create(agent) by phone", "repo_create(agent) by laptop"},
+		})
+		closing.finish(ctx, t)
 	})
 }
 
