@@ -1619,7 +1619,7 @@ func TestE2eUserHstr8(t *testing.T) {
 		world.links.join(t, laptop.device.Sidecar())
 		world.links.join(t, build1.device.Sidecar())
 		app.manage(t, build1)
-		userHstr8Rows(ctx, t, desk, laptop, build1)
+		userHstr8Rows(ctx, t, openUserHstr8App(ctx, t, world, laptop, desk), laptop, build1)
 		// ur harness deadline knows the agents of its own daemon
 		cores := &userHstr8Desk{world: world, build1: build1, app: app, terminal: build1.openDesk(ctx, t, "hstr8-build1"), shell: shell, private: private}
 
