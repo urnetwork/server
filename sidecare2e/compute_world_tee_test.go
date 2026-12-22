@@ -184,6 +184,17 @@ func newTeeComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedger
 		return world.openProvider(ctx, direct)
 	}
 	extension.deps = teeWorldInTurn(world.addBrokerDeps, extension.deps)
+	if settings.SecondListed {
+		// no build has an adapter or a gate for the second provider: its gate is taken as passed, and Chutes' stays its own
+		extension.engine = teeWorldInTurn(func(engine *computeservice.ComputeEngine) {
+			engine.SetCatalogTeeEligibility(func(ctx context.Context, policy *sidecar.ComputePolicy, provider *sidecar.ComputePolicyProvider) time.Time {
+				if provider.Id == second.Slug() {
+					return policy.NotAfter()
+				}
+				return engine.ChutesUsdcGateUntil(ctx, policy, provider)
+			})
+		}, extension.engine)
+	}
 	extension.caller = teeWorldInTurn(func(args *sidecar.EnrolledDirectInferTestArgs) {
 		args.BrokerHttp = world.front.HttpClient()
 		args.Tee = &sidecar.EnrolledTeeInferTestArgs{
