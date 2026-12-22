@@ -40,6 +40,7 @@ func TestE2eUserStore3(t *testing.T) {
 	if qualification != nil {
 		t.Cleanup(func() { qualification.report(t) })
 	}
+	closing := newCaseClose(t, "STORE-3", nil)
 	requireUserSdkFixture(t)
 	binary := os.Getenv(nativePublicTlsBinaryEnv)
 	if binary == "" {
@@ -68,7 +69,7 @@ func TestE2eUserStore3(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
 		defer cancel()
-		world, space, ingressProfile, _ := userStore5World(ctx, t, binary)
+		world, space, ingressProfile, _ := userStore5World(ctx, t, binary, closing.join)
 		defer world.Close()
 		defer space.Close()
 		native, state := startUserStore3DiskDaemon(ctx, t, ingressProfile)
@@ -295,6 +296,44 @@ func TestE2eUserStore3(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Logf("native import %s resumed at %s with one new signed owned-ref update", importId, tip)
+
+		capture := world.T3().Net().Capture()
+		closing.Plant(capture, "imported note", strings.TrimSpace(tipNote))
+		log := reader.run("-C", full, "log", "--format=%an %s", "refs/heads/main")
+		closing.Screens().Showed("reader", "exported log", log)
+		closing.Screens().Says("reader", "exported log", strings.TrimSpace(tipNote), strings.TrimSpace(userStoreImportNote(0)))
+		closing.Screens().Showed("laptop", "import at the cap", unfinished)
+		closing.Screens().Says("laptop", "import at the cap", "unfinished import ")
+		effects := closing.Effects()
+		effects.Did("import push", "version 1")
+		effects.Did("import push", "version 2")
+		effects.Read("import push", func(ctx context.Context) ([]string, error) {
+			history, err := archived.History(ctx, &sidecar.EvsReadArgs{RefName: branch, Path: "notes.txt", Fresh: true})
+			if err != nil {
+				return nil, err
+			}
+			keys := []string{}
+			for _, version := range history.Versions {
+				keys = append(keys, fmt.Sprintf("version %d", version.Version))
+			}
+			return keys, nil
+		})
+		companionFiles := reader.evs.Repo(companionId)
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: owner.Follower().Client(),
+			deviceNames: map[sidecar.Id]string{
+				owner.Sidecar().Identity().SidecarId: "first device", readerCore.Identity().SidecarId: "reader",
+				phone.app.Core().Identity().SidecarId: "phone", binding.SidecarId: "laptop",
+			},
+			files: []*caseRepoFile{
+				{repo: companionFiles, path: "fills-cap.txt", versions: []*caseFileWrite{{"phone", len("Dana's budget\n") * 1800}}},
+				{repo: companionFiles, path: "capacity-restored.txt", versions: []*caseFileWrite{{"phone", int(fileBytes)}}},
+			},
+			statementCounts: map[string]int{
+				"sidecar_admit by first device": 3, "repo_create by phone": 2, "repo_grant by first device": 2, "repo_admin by first device": 1,
+			},
+		})
+		closing.finish(ctx, t)
 		if qualification != nil {
 			qualification.finish(t, world)
 		}

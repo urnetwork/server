@@ -36,6 +36,7 @@ const userStoreImportArchive = "archive.bin"
 // Two acknowledged cuts survive interruption. Another device clones and
 // fetches the LFS object, then exports the verified history to plain Git.
 func TestE2eUserStore3HostedImport(t *testing.T) {
+	closing := newCaseClose(t, "STORE-3", nil)
 	requireUserSdkFixture(t)
 	urBinary := os.Getenv("UR_S5_NATIVE_BINARY")
 	if urBinary == "" {
@@ -63,7 +64,7 @@ func TestE2eUserStore3HostedImport(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 		defer cancel()
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		network := userStoreNetwork(ctx, t, world, 2)
@@ -171,6 +172,43 @@ func TestE2eUserStore3HostedImport(t *testing.T) {
 			reader.run("-C", dir, "fsck", "--strict", "--no-dangling")
 		}
 		t.Logf("clone and export verified %d reachable Git objects and %d commits, with a %d-byte LFS fetch", len(objects), len(commits), size)
+
+		capture := world.T3().Net().Capture()
+		ownerId := owner.Sidecar().Identity().SidecarId
+		log := reader.git("log", "--format=%an <%ae> %s", "HEAD")
+		for _, words := range []string{"Morgan Archive", "morgan@authors.example", "sam@authors.example", strings.TrimSpace(userStoreImportNote(len(commits) - 1))} {
+			closing.Plant(capture, "imported history", words)
+		}
+		closing.Screens().Showed("second clone", "log", log)
+		closing.Screens().Says("second clone", "log", strings.TrimSpace(userStoreImportNote(0)), strings.TrimSpace(userStoreImportNote(len(commits)-1)))
+		effects := closing.Effects()
+		for index := range pushed {
+			effects.Did("import push", fmt.Sprintf("version %d", index+1))
+		}
+		effects.Read("import push", func(ctx context.Context) ([]string, error) {
+			history, err := readerRepo.History(ctx, &sidecar.EvsReadArgs{Path: "notes.txt", Fresh: true})
+			if err != nil {
+				return nil, err
+			}
+			keys := []string{}
+			for _, version := range history.Versions {
+				if version.SignerSidecarId != ownerId {
+					return nil, fmt.Errorf("version %d is signed by another device", version.Version)
+				}
+				keys = append(keys, fmt.Sprintf("version %d", version.Version))
+			}
+			return keys, nil
+		})
+		imported := &caseFileWrite{"laptop", int(size)}
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: owner.Follower().Client(),
+			deviceNames: map[sidecar.Id]string{
+				ownerId: "laptop", network.Clients[1].Sidecar().Identity().SidecarId: "second clone", phone.app.Core().Identity().SidecarId: "phone",
+			},
+			files:           []*caseRepoFile{{repo: readerRepo, path: userStoreImportArchive, versions: []*caseFileWrite{imported}}},
+			statementCounts: map[string]int{"sidecar_admit by laptop": 2, "repo_create by phone": 1, "repo_grant by laptop": 1, "repo_admin by laptop": 1},
+		})
+		closing.finish(ctx, t)
 	})
 }
 

@@ -136,7 +136,6 @@ func TestE2eUserStore1(t *testing.T) {
 		}
 		effects := closing.Effects()
 		effects.Did("commit", initial)
-		effects.Did("ref", "refs/heads/main")
 		effects.Did("file version", caseFileVersion(fileName, 1, "laptop"))
 		initialFile := userFindRead(ctx, t, phone.app.GetEvs(), repoId, fileName, 0)
 		if string(initialFile.Data) != "original notes\n" {
@@ -205,8 +204,8 @@ func TestE2eUserStore1(t *testing.T) {
 		effects.Did("file version", caseFileVersion("desktop.txt", 1, "desktop"))
 
 		desktop.git("push", "origin", "HEAD:refs/heads/draft", "HEAD:refs/tags/snapshot")
-		effects.Did("ref", "refs/heads/draft")
-		effects.Did("ref", "refs/tags/snapshot")
+		effects.Did("ref", "refs/heads/draft at "+merged)
+		effects.Did("ref", "refs/tags/snapshot at "+merged)
 		// The publishing daemon already follows these refs. Its Git endpoint
 		// replays them from EVS when it advertises them to another process.
 		if refs := desktop.git("ls-remote", "origin", "refs/heads/draft", "refs/tags/snapshot"); refs != merged+"\trefs/heads/draft\n"+merged+"\trefs/tags/snapshot" {
@@ -216,8 +215,8 @@ func TestE2eUserStore1(t *testing.T) {
 		if refs := desktop.git("ls-remote", "origin", "refs/heads/draft", "refs/tags/snapshot"); refs != "" {
 			t.Fatalf("the remote still advertises deleted refs: %s", refs)
 		}
-		effects.Undid("ref", "refs/heads/draft")
-		effects.Undid("ref", "refs/tags/snapshot")
+		effects.Undid("ref", "refs/heads/draft at "+merged)
+		effects.Undid("ref", "refs/tags/snapshot at "+merged)
 		branch := desktop.git("branch", "--show-current")
 		desktop.git("switch", "--quiet", "-c", "try-unregistered")
 		desktop.git("-c", "committer.email=another@people.example", "commit", "--quiet", "--allow-empty", "-m", "Unregistered committer")
@@ -228,7 +227,7 @@ func TestE2eUserStore1(t *testing.T) {
 		if refs := desktop.git("ls-remote", "origin", "refs/heads/unregistered"); refs != "" {
 			t.Fatalf("the refused branch appeared on the remote: %s", refs)
 		}
-		effects.Refused("ref", "refs/heads/unregistered")
+		effects.Refused("ref", "refs/heads/unregistered at "+desktop.git("rev-parse", "HEAD"))
 		effects.Refused("commit", desktop.git("rev-parse", "HEAD"))
 		closing.Screens().Showed("desktop", "refused push", string(out))
 		closing.Screens().SaysError("desktop", "refused push", "history by others", "ur evs import")
@@ -268,6 +267,7 @@ func TestE2eUserStore1(t *testing.T) {
 			device.git("fsck", "--strict")
 		}
 		effects.Did("commit", recovered)
+		effects.Did("ref", "refs/heads/main at "+recovered)
 		effects.Did("file version", caseFileVersion(recoveredPath, 1, "desktop"))
 		if stock != nil {
 			// Consecutive seeds check the desktop's signed file from three other admitted devices.
@@ -296,14 +296,7 @@ func TestE2eUserStore1(t *testing.T) {
 			return strings.Fields(string(out)), err
 		})
 		effects.Read("ref", func(ctx context.Context) ([]string, error) {
-			out, err := fresh.command("-C", fresh.cloneDir, "ls-remote", "--refs", "origin").Output()
-			refs := []string{}
-			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-				if _, ref, ok := strings.Cut(line, "\t"); ok {
-					refs = append(refs, ref)
-				}
-			}
-			return refs, err
+			return caseGitRefs(fresh.command("-C", fresh.cloneDir, "ls-remote", "--refs", "origin"))
 		})
 		effects.Read("file version", func(ctx context.Context) ([]string, error) {
 			return caseFileVersions(ctx, fresh.evs.Repo(coreRepoId), names, fileName, "desktop.txt", recoveredPath)
@@ -322,6 +315,7 @@ func TestE2eUserStore1(t *testing.T) {
 			record.Holds("sidecar_admit", "by laptop")
 		}
 		record.Holds("repo_create", "by phone")
+		record.Holds("repo_grant", "by laptop")
 		record.Holds("repo_admin", "by laptop")
 		closing.TurnOn(sidecartest.CaseCheckOnce, sidecartest.CaseCheckMoney, sidecartest.CaseCheckRecord, sidecartest.CaseCheckScreen)
 		closing.turnOnWorld(t)
@@ -439,10 +433,11 @@ func TestE2eUserStore2(t *testing.T) {
 	if stock != nil {
 		t.Cleanup(func() { stock.report(t) })
 	}
+	closing := newCaseClose(t, "STORE-2", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 		defer cancel()
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		origin := newUserStoreEvsOrigin(t, world)
@@ -472,6 +467,10 @@ func TestE2eUserStore2(t *testing.T) {
 			t.Fatal("the desktop did not start with the acknowledged version of the shared outline")
 		}
 
+		coreRepoId, err := sidecar.ParseId(repoId.String())
+		if err != nil {
+			t.Fatal(err)
+		}
 		laptopWrite := userStoreFileWrite{evs: writer, sidecarId: laptopId, path: "notes/laptop.txt", body: "Laptop notes\n"}
 		desktopWrite := userStoreFileWrite{evs: reader, sidecarId: desktopId, path: "notes/desktop.txt", body: "Desktop notes\n"}
 		laptopResult, desktopResult := origin.raceWrites(ctx, t, repoId, laptopWrite, desktopWrite)
@@ -537,6 +536,40 @@ func TestE2eUserStore2(t *testing.T) {
 		}
 		t.Log("STORE-2 the signed history, restored outline and previous winning version verified")
 		stock.checkFile(ctx, t, world, userStore2RestoredOutline, "laptop", laptop.app.Core(), repoId, shared, restored)
+
+		capture := world.T3().Net().Capture()
+		for _, body := range []string{original, laptopWrite.body, desktopWrite.body} {
+			closing.Plant(capture, "draft", body)
+		}
+		screens := closing.Screens()
+		screens.Showed("laptop", "outline", string(restored.Data))
+		screens.Says("laptop", "outline", original)
+		screens.Showed("laptop", "conflict copies", string(userFindRead(ctx, t, writer, repoId, keptPath, 0).Data)+
+			string(userFindRead(ctx, t, writer, repoId, shared, newest.Version).Data))
+		screens.Says("laptop", "conflict copies", laptopWrite.body, desktopWrite.body)
+		losingDevice := "desktop"
+		if winningDevice == "desktop" {
+			losingDevice = "laptop"
+		}
+		// the app words the next step from the code: the core only names the refusal
+		screens.Showed(losingDevice, "refused save", refused.Code+" "+refused.Message)
+		screens.Says(losingDevice, "refused save", "EVS_PATH_CONFLICT")
+		files := laptop.app.Core().EvsClient().Repo(coreRepoId)
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: laptop.app.Core().ConfigFollower().Client(),
+			deviceNames: map[sidecar.Id]string{
+				network.Owner().Sidecar().Identity().SidecarId: "first device",
+				laptop.app.Core().Identity().SidecarId:         "laptop", desktop.app.Core().Identity().SidecarId: "desktop",
+			},
+			files: []*caseRepoFile{
+				{repo: files, path: "notes/laptop.txt", versions: []*caseFileWrite{{"laptop", len(laptopWrite.body)}}},
+				{repo: files, path: "notes/desktop.txt", versions: []*caseFileWrite{{"desktop", len(desktopWrite.body)}}},
+				{repo: files, path: shared, versions: []*caseFileWrite{{"laptop", len(original)}, {winningDevice, len(winning.body)}, {"desktop", len(original)}}},
+				{repo: files, path: keptPath, versions: []*caseFileWrite{{losingDevice, len(losing.body)}}},
+			},
+			statementCounts: map[string]int{"sidecar_admit by first device": 2, "repo_create by laptop": 1, "repo_grant by first device": 1},
+		})
+		closing.finish(ctx, t)
 		if stock != nil {
 			stock.complete(t, world)
 		}

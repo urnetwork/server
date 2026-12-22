@@ -56,6 +56,7 @@ func TestE2eUserStart7(t *testing.T) {
 
 // Exercises the one laptop's actual native network selection, desktop search and signed logout.
 func runUserStartSelection(t *testing.T, verifyRestartWrite bool, qualification *userStart7Qualification) {
+	closing := newCaseClose(t, "START-7", nil)
 	binary := os.Getenv(nativePublicTlsBinaryEnv)
 	if binary == "" {
 		t.Skip("set " + nativePublicTlsBinaryEnv + " to the private fixture's ur binary")
@@ -93,6 +94,7 @@ func runUserStartSelection(t *testing.T, verifyRestartWrite bool, qualification 
 		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
+		closing.join(settings)
 		world := NewWorld(t, settings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
@@ -376,6 +378,50 @@ func runUserStartSelection(t *testing.T, verifyRestartWrite bool, qualification 
 		if qualification != nil {
 			qualification.finish(t, world)
 		}
+
+		capture := world.T3().Net().Capture()
+		closing.Plant(capture, "personal note", personalTerm)
+		closing.Plant(capture, "personal note's update", personalUpdateTerm)
+		closing.Plant(capture, "work notes", workTerm)
+		screens := closing.Screens()
+		screens.Reads("Cleo's work device", "work notes", func(ctx context.Context) (string, error) {
+			var content bytes.Buffer
+			_, err := workReader.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &content)
+			return content.String(), err
+		})
+		screens.Says("Cleo's work device", "work notes", workBody)
+		screens.Showed("Cleo's laptop", "work logout", logout)
+		screens.Says("Cleo's laptop", "work logout", "logged out")
+		personalFiles := []*caseRepoFile{{repo: personalRepo, path: path, versions: []*caseFileWrite{
+			{"Cleo's desktop", len(personalBody)}, {"Cleo's desktop", len(personalUpdate)},
+		}}}
+		workFiles := []*caseRepoFile{{repo: workReader, path: path, versions: []*caseFileWrite{{"Ana's laptop", len(workBody)}}}}
+		if verifyRestartWrite {
+			// The restarted laptop's note is measured by the version it left: the text is the step's own.
+			personalFiles = append(personalFiles, &caseRepoFile{repo: personalRepo, path: restartedPath,
+				versions: []*caseFileWrite{{"Cleo's laptop", 1}}})
+			workFiles = append(workFiles, &caseRepoFile{repo: workReader, path: restartedPath,
+				versions: []*caseFileWrite{{"Ana's laptop", len(workAfterStop)}}})
+		}
+		closing.expect(&caseNetwork{
+			network: personal.T3Network, client: personal.Owner().Follower().Client(),
+			deviceNames: map[sidecar.Id]string{personalSigner: "Cleo's desktop", personalBinding.SidecarId: "Cleo's laptop"},
+			files:       personalFiles,
+			statementCounts: map[string]int{
+				"sidecar_admit by Cleo's desktop": 1, "repo_create by Cleo's desktop": 1, "repo_grant by Cleo's desktop": 1,
+			},
+		}, &caseNetwork{
+			network: work.T3Network, client: workConfig,
+			deviceNames: map[sidecar.Id]string{
+				workSigner: "Ana's laptop", workReaderCore.Identity().SidecarId: "Cleo's work device", workBinding.SidecarId: "Cleo's laptop",
+			},
+			files: workFiles,
+			statementCounts: map[string]int{
+				"member_admit by Ana's laptop": 1, "sidecar_admit by Ana's laptop": 1, "sidecar_admit by Cleo's work device": 1,
+				"sidecar_revoke by Cleo's laptop": 1, "repo_create by Ana's laptop": 1, "repo_grant by Ana's laptop": 1,
+			},
+		})
+		closing.finish(ctx, t)
 	})
 }
 
