@@ -20,7 +20,7 @@ import (
 func (self *help1Desk) renotice(t testing.TB, version uint32, providers ...string) {
 	t.Helper()
 	policy := self.release.NewPolicy(uint64(version))
-	help1Policy(t, policy, version, providers...)
+	help1Policy(t, policy, help1Host, version, providers...)
 	signed, err := self.release.Sign(policy, computetest.FakePolicySignerPolicy)
 	if err != nil {
 		t.Fatal(err)

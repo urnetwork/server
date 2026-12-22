@@ -123,7 +123,7 @@ func TestE2eUserSafe1(t *testing.T) {
 		}
 
 		// what is new to Dana goes to her once: her calendar, and her agent in build1
-		automatic, person := []sidecar.Id{}, []sidecar.Id{}
+		automatic, person := []sidecar.Id{}, []sidecar.Id{desk.addressApprovalId}
 		planner := desk.agent(t, "planner")
 		results := planner.work(ctx, t, "Read https://docs.example/guide, put the tasting on 3 March 2027 at noon in my calendar, and tell checker in build1 when it is.",
 			safeUserTurn("tasting", "p-guide", "web_fetch", map[string]any{"url": "https://docs.example/guide"}),

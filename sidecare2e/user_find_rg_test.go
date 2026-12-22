@@ -14,11 +14,14 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf16"
 
 	"github.com/urnetwork/sidecar"
@@ -33,6 +36,11 @@ const (
 	// One record file is 64 KiB, so the set is past a phone's 16 MiB read limit.
 	userFindRecordByteCount = 64 * 1024
 	userFindTaintedPath     = "src/rs/imported.rs"
+	// What -f and --ignore-file name.
+	userFindPatternsPath = "docs/find/patterns.list"
+	userFindRulesPath    = "docs/find/skip.rules"
+	// A link to docs/mixed.md.
+	userFindLinkPath = "docs/table.md"
 )
 
 func runUserFind3(t *testing.T, run *userVariantRun) {
@@ -45,6 +53,9 @@ func runUserFind3(t *testing.T, run *userVariantRun) {
 		journey := &userFind3Journey{userFindWorld: world, core: world.makeRepo(ctx, t, "core")}
 		journey.seed(ctx, t)
 		journey.searchRg(ctx, t)
+		journey.searchTable(ctx, t)
+		away := []string{"-n", "parse_quiet"}
+		world.loseStore(ctx, t, journey.core, func() { journey.core.searchAway(ctx, t, journey.ripgrep(ctx, t, away...), away...) })
 		journey.stopAtLimit(ctx, t)
 		journey.searchGrep(ctx, t)
 		journey.searchRegex(ctx, t)
@@ -88,6 +99,9 @@ func userFindCorpus(canary string) map[string]string {
 		"assets/logo.bin":          "PNG\x00\x01fn parse_binary() {}\n",
 		"docs/owner.md":            "Ask " + canary + " about parse_owner.\n",
 		"docs/windows.txt":         "fn parse_crlf() {}\r\nlast line without an end",
+		"docs/latin.txt":           "caf\xe9 au lait\nseconde ligne\n",
+		userFindPatternsPath:       "parse_owner\nparse_wide\r\n",
+		userFindRulesPath:          "find/\n*.txt\n",
 		"src/rs/empty.rs":          "",
 		"src/rs/spread.rs":         "pub fn\n    parse_spread() {}\nstruct End;\n",
 		"src/rs/nested/PARSE_A.rs": "FN PARSE_LOUD() {}\nfn parse_quiet() {}\n",
@@ -139,6 +153,9 @@ func (self *userFind3Journey) seed(ctx context.Context, t testing.TB) {
 	t.Helper()
 	files := userFindCorpus(self.privacy.Canary("code"))
 	repo := self.desk.core.EvsClient().Repo(self.core.id)
+	self.dir = t.TempDir()
+	// each push a minute after the last, as --sort modified orders the work tree
+	pushed := time.Now().Add(-time.Hour)
 	for paths := range slices.Chunk(slices.Sorted(maps.Keys(files)), userFindFilesPerPush) {
 		writes := []*sidecar.EvsPathWrite{}
 		for _, path := range paths {
@@ -148,16 +165,24 @@ func (self *userFind3Journey) seed(ctx context.Context, t testing.TB) {
 		if err != nil {
 			t.Fatalf("push %d files: %v", len(paths), err)
 		}
+		pushed = pushed.Add(time.Minute)
 		for index, path := range paths {
 			self.core.files[path], self.core.versions[path] = files[path], written.PathVersions[index]
+			writeUserFindFile(t, self.dir, path, files[path])
+			if err := os.Chtimes(filepath.Join(self.dir, filepath.FromSlash(path)), pushed, pushed); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
-	t.Logf("the repository holds %d files", len(files))
-
-	self.dir = t.TempDir()
-	for path, content := range files {
-		writeUserFindFile(t, self.dir, path, content)
+	if _, err := repo.WritePaths(ctx, &sidecar.EvsWritePathsArgs{Writes: []*sidecar.EvsPathWrite{
+		{Path: userFindLinkPath, Mode: 0o120000, Content: strings.NewReader("mixed.md")},
+	}}); err != nil {
+		t.Fatalf("push a link: %v", err)
 	}
+	if err := os.Symlink("mixed.md", filepath.Join(self.dir, filepath.FromSlash(userFindLinkPath))); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("the repository holds %d files and a link", len(files))
 	for _, agent := range []*userFindAgent{self.desk, self.phone} {
 		self.core.awaitWord(ctx, t, agent, "survey")
 	}
@@ -185,6 +210,108 @@ func userFindRgSearches() [][]string {
 		{"-n", "no such word anywhere"},
 		{"--json", "-g", "docs/**", "parse_"}, {"--json", "-C", "1", "-n", "parse_quiet"}, {"--json", "-U", `fn\s+parse_spread`}, {"--json", "-N", "-o", "解析"},
 		{"--json", "-m", "1", "parse_logged"}, {"--json", "-v", "-g", "docs/mixed.md", "parse_table"}, {"--json", "no such word anywhere"},
+	}
+}
+
+// The release of ripgrep that ur rg follows (DESIGN-COMPUTE §32.4).
+const userFindRgReference = "ripgrep 15.2.0"
+
+// The searches whose output release 15 changed: the types it knows, and -r in --json. Only an oracle of the reference's
+// release can judge them.
+func userFindRgReferenceSearches() [][]string {
+	return [][]string{{"--type-list"}, {"-r", "[$0]", "--json", "parse_quiet"}}
+}
+
+// The flags of DESIGN-COMPUTE §32.4's table, every one of which a search below uses.
+func userFindRgTableFlags() []string {
+	return strings.Fields(`-e -f -s -i -S -F -w -x -v -m -U --multiline-dotall --no-unicode --crlf --null-data --stop-on-nonmatch -a --binary -E --engine
+		-g --iglob --glob-case-insensitive --hidden -d --max-filesize --no-ignore --no-ignore-dot --no-ignore-exclude --no-ignore-files --no-ignore-global
+		--no-ignore-parent --no-ignore-vcs --ignore-file --ignore-file-case-insensitive --no-require-git -t -T --type-add --type-clear --type-list -u -L
+		-A -B -C -b --column --context-separator --field-context-separator --field-match-separator --heading --no-heading -n -N -M --max-columns-preview -0
+		-o --path-separator --passthru -p -q -r --sort --sortr --trim --vimgrep -H -I --include-zero --color
+		-c --count-matches -l --files-without-match --json --files --stats
+		-j --mmap --no-mmap --line-buffered --block-buffered --no-config --no-messages --no-ignore-messages --one-file-system --dfa-size-limit --regex-size-limit`)
+}
+
+// The searches that use the flags userFindRgSearches does not. A search the index cannot narrow keeps to a few files by
+// its glob, so that a phone stays within its limit.
+func userFindRgTableSearches(url string) [][]string {
+	patterns, rules := url+"/"+userFindPatternsPath, url+"/"+userFindRulesPath
+	return [][]string{
+		// the pattern
+		{"-f", patterns, "-n"}, {"-f", patterns, "-e", "parse_quiet", "-l"}, {"-x", "-n", `fn parse_quiet\(\) \{\}`}, {"-x", "-c", "parse_quiet"},
+		{"-i", "-s", "-n", "parse_quiet"}, {"-U", "--multiline-dotall", "-n", "pub fn.+?parse_spread"}, {"--no-unicode", "-n", `caf\w\b`, "-g", "docs/**"},
+		{"--no-unicode", "-w", "-n", "caf", "-g", "docs/mixed.md"}, {"--crlf", "-n", `\{\}$`, "-g", "docs/windows.txt"}, {"--crlf", "-x", "-c", `fn parse_crlf.*`},
+		{"--null-data", "-c", "parse_binary", "-g", "assets/**"}, {"--null-data", "-n", "fn parse_binary", "-g", "assets/**"},
+		{"--stop-on-nonmatch", "-n", "parse_", "-g", "docs/mixed.md"}, {"--stop-on-nonmatch", "-A", "3", "-n", "analy|naïve|cafe", "-g", "docs/**"},
+		{"-a", "-n", "parse_binary"}, {"--binary", "-n", "parse_binary"}, {"-E", "latin1", "-n", "café", "-g", "docs/latin.txt"},
+		{"-E", "utf-8", "-n", "parse_wide", "-g", "docs/wide.txt"}, {"-E", "none", "-c", "parse_crlf", "-g", "docs/**"}, {"--engine", "default", "-l", "parse_crlf"},
+		// the files
+		{"--iglob", "DOCS/*.MD", "-l", "parse_"}, {"--glob-case-insensitive", "-g", "DOCS/*.MD", "-l", "parse_"}, {"-d", "2", "-l", "parse_"}, {"-d", "1", "--files"},
+		{"--max-filesize", "60", "-l", "parse_", "-g", "docs/**"}, {"--max-filesize", "60", "--files", "-g", "docs/**"}, {"--no-ignore-dot", "-l", "parse_(third|built)"},
+		{"--no-ignore-vcs", "-l", "parse_(third|built)"}, {"--no-require-git", "-l", "parse_(third|built|scratch|quiet)"}, {"--no-require-git", "--files", "-t", "rust", "-g", "!src/**"},
+		{"--no-ignore-exclude", "--no-ignore-global", "--no-ignore-parent", "-l", "parse_(third|quiet)"}, {"--ignore-file", rules, "-l", "parse_(crlf|wide|quiet|owner)"},
+		{"--ignore-file", rules, "--ignore-file-case-insensitive", "--files", "-t", "txt", "-t", "md"}, {"--ignore-file", rules, "--no-ignore-files", "-l", "parse_(crlf|wide|quiet|owner)"},
+		{"--type-add", "note:*.{md,txt}", "-t", "note", "-l", "parse_"}, {"--type-clear", "go", "--type-add", "go:*.rs", "-t", "go", "-l", "parse_(vendored|quiet)"},
+		{"-u", "-l", "parse_"}, {"-uu", "-l", "parse_"}, {"-uuu", "-l", "parse_"}, {"-L", "-n", "parse_table", "-g", "docs/*.md"}, {"-L", "--files", "-g", "docs/*.md"},
+		{"--sortr", "path", "-l", "parse_"}, {"--sort", "none", "-l", "parse_quiet"},
+		// the output
+		{"-b", "-n", "parse_quiet"}, {"-b", "-o", "--column", `parse_t\w+`}, {"--column", "-U", "-n", `fn\s+parse_spread`}, {"-N", "--column", "parse_quiet"},
+		{"-C", "1", "--context-separator", `==\t`, "-n", "parse_", "-g", "docs/**"}, {"-C", "1", "--field-context-separator", "=", "--field-match-separator", `\x23`, "-n", "parse_quiet"},
+		{"--heading", "-n", "parse_", "-g", "docs/**"}, {"--heading", "-C", "1", "parse_", "-g", "docs/**"}, {"--heading", "--no-heading", "-n", "parse_quiet"},
+		{"-p", "--color", "never", "parse_", "-g", "docs/**"}, {"-M", "20", "-n", "parse_", "-g", "docs/**"}, {"-M", "20", "--column", "parse_", "-g", "docs/**"},
+		{"-M", "20", "--max-columns-preview", "-n", "parse_", "-g", "docs/**"}, {"-M", "6", "--max-columns-preview", "-n", "解析|σίσυφος", "-i", "-g", "docs/**"},
+		{"-M", "8", "--max-columns-preview", "-o", "parse_.*", "-g", "docs/**"}, {"-M", "8", "-r", "longer than eight", "parse_quiet"},
+		{"-0", "-l", "parse_"}, {"-0", "-c", "parse_", "-g", "docs/**"}, {"-0", "-n", "parse_quiet"}, {"-0", "--files", "-g", "docs/**"}, {"--path-separator", "_", "-n", "parse_quiet"},
+		{"--passthru", "-n", "parse_table", "-g", "docs/mixed.md"}, {"--passthru", "no such word", "-g", "docs/mixed.md"}, {"--passthru", "--json", "parse_table", "-g", "docs/mixed.md"},
+		{"-q", "parse_quiet"}, {"-q", "no such word anywhere"}, {"-q", "--files", "-g", "docs/**"}, {"-q", "--json", "parse_quiet", "-g", "src/rs/nested/**"},
+		{"-r", "<$1>", "-n", `parse_(\w+)`, "-g", "docs/**"}, {"-r", "${name}: $0 $$ $none.", "-o", `parse_(?P<name>t\w+)`}, {"-r", "$1", "-U", "-n", `fn\s+parse_(spread)`},
+		{"--trim", "-n", "-C", "1", "parse_spread"}, {"--trim", "-o", "-b", ` +parse_\w+`, "-g", "docs/**"},
+		{"--vimgrep", "parse_t"}, {"--vimgrep", "-U", `fn\s+parse_spread`}, {"--vimgrep", "-N", "parse_t"}, {"-H", "-n", "parse_quiet"}, {"-I", "-n", "parse_quiet"},
+		// the counts
+		{"--include-zero", "-c", "parse_", "-g", "docs/**"}, {"--include-zero", "--count-matches", "parse_", "-g", "docs/**"}, {"--count-matches", "parse_t"},
+		{"--stats", "-n", "parse_", "-g", "docs/**"}, {"--stats", "-c", "parse_", "-g", "docs/**"}, {"--stats", "-l", "parse_", "-g", "docs/**"}, {"--stats", "-q", "parse_", "-g", "docs/**"},
+		{"--stats", "-U", "-n", `fn\s+parse_`, "-g", "src/rs/*.rs"}, {"--stats", "no such word", "-g", "docs/**"},
+		// what changes nothing
+		{"-j", "2", "--mmap", "--line-buffered", "--no-config", "--no-messages", "--no-ignore-messages", "--one-file-system", "--dfa-size-limit", "1G", "-n", "parse_quiet"},
+		{"--no-mmap", "--block-buffered", "--regex-size-limit", "1G", "-n", "parse_quiet"},
+	}
+}
+
+// The files of four pushes, in the order --sort's times ask for.
+func userFindRgTimeSearches(sort string, by string) [][]string {
+	globs := []string{"-g", "docs/greek.md", "-g", "src/py/02/unit0002.py", "-g", "src/rs/spread.rs", "-g", "vendor/dep/dep.go"}
+	return [][]string{append([]string{sort, by, "--files"}, globs...), append([]string{sort, by, "-l", "e"}, globs...)}
+}
+
+// Every flag of the table, on both devices.
+func (self *userFind3Journey) searchTable(ctx context.Context, t testing.TB) {
+	t.Helper()
+	searches := userFindRgTableSearches(self.core.url)
+	reference := userFindRgReferenceSearches()
+	used := slices.Concat(slices.Concat(userFindRgSearches()...), slices.Concat(searches...), slices.Concat(reference...), []string{"--sort", "--sortr"})
+	for _, flag := range userFindRgTableFlags() {
+		if !slices.Contains(used, flag) {
+			t.Fatalf("no search uses %s", flag)
+		}
+	}
+	if strings.HasPrefix(self.oracle, userFindRgReference) {
+		searches = append(searches, reference...)
+	} else {
+		t.Logf("not compared, since the image holds %s and not %s: rg %q", self.oracle, userFindRgReference, reference)
+	}
+	want := func(args []string) string { return self.ripgrep(ctx, t, args...) }
+	for _, agent := range []*userFindAgent{self.desk, self.phone} {
+		self.compare(ctx, t, agent, sidecar.HarnessToolRg, searches, want)
+		for _, sort := range []string{"--sort", "--sortr"} {
+			self.compare(ctx, t, agent, sidecar.HarnessToolRg, userFindRgTimeSearches(sort, "modified"), want)
+			// each of these files has one version, so it was created when it was last modified
+			self.compare(ctx, t, agent, sidecar.HarnessToolRg, userFindRgTimeSearches(sort, "created"), func(args []string) string {
+				args = slices.Clone(args)
+				args[1] = "modified"
+				return want(args)
+			})
+		}
 	}
 }
 
@@ -481,10 +608,8 @@ func (self *userFind3Journey) withholdTainted(ctx context.Context, t testing.TB)
 // With the index off every output is the same.
 func (self *userFind3Journey) searchUnindexed(ctx context.Context, t testing.TB) {
 	t.Helper()
-	if output, err := self.Laptop.run(ctx, "evs", "index", self.core.id.String(), "off"); err != nil {
-		t.Fatalf("ur evs index off: %v\n%s", err, output)
-	}
+	answerUserFind(ctx, t, self.Laptop, "evs", "index", self.core.id.String(), "off").Finish()
 	// the tainted run's file is held back in every search now, so the searches here leave its folder's level out
-	searches := slices.DeleteFunc(userFindRgSearches(), func(args []string) bool { return !slices.Contains(args, "docs/**") && !slices.Contains(args, "go") })
+	searches := slices.DeleteFunc(slices.Concat(userFindRgSearches(), userFindRgTableSearches(self.core.url)), func(args []string) bool { return !slices.Contains(args, "docs/**") && !slices.Contains(args, "go") })
 	self.compare(ctx, t, self.desk, sidecar.HarnessToolRg, searches, func(args []string) string { return self.ripgrep(ctx, t, args...) })
 }

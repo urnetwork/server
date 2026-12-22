@@ -170,8 +170,9 @@ func runHstr12Strong(t testing.TB, ctx context.Context, desk *hstr12Desk) {
 	const first, second = "## Completed\n- Read the five notes.\n\n## Next\n- Order more boxes.", "## Completed\n- Wrote the order."
 	plan := duePlan{Goal: "Look after the shop", Ask: "Look after the shop.", Done: "The order is written.", FirstPass: []string{"order"},
 		Steps: []dueStep{{Id: "order", Title: "Write the order", State: string(sidecar.AgentWorkDoing), Pass: 1}}}
-	due := agent.turn(ctx, t, 7*time.Minute, "", dueCall(t, "summary-1", sidecar.AgentToolSummary, map[string]string{"text": first}),
-		dueCall(t, "plan", sidecar.AgentToolWorkPlan, plan))
+	// its first plan comes before anything it writes, its summary included
+	due := agent.turn(ctx, t, 7*time.Minute, "", dueCall(t, "plan", sidecar.AgentToolWorkPlan, plan),
+		dueCall(t, "summary-1", sidecar.AgentToolSummary, map[string]string{"text": first}))
 	if got := hstr12Heard(due, sidecar.AgentSummaryReminderText); got != 1 {
 		t.Errorf("at minute 15 the strong agent has heard %d summary reminders:\n%s", got, dueTail(due))
 	}
@@ -184,7 +185,10 @@ func runHstr12Strong(t testing.TB, ctx context.Context, desk *hstr12Desk) {
 	if text := due.Messages[0].Text(); !strings.Contains(text, "Write agent_summary when reminded") || strings.Contains(text, hstr12WeakLine) {
 		t.Error("the strong agent's prompt does not have the skill's own line on summaries")
 	}
-	agent.turn(ctx, t, 8*time.Minute, "", dueWrite(t, "order", hstr12Order, "Ten boxes.\n"))
+	planned := agent.turn(ctx, t, 8*time.Minute, "", dueWrite(t, "order", hstr12Order, "Ten boxes.\n"))
+	if answer := dueAnswer(t, planned, "summary-1"); !strings.Contains(answer, "Your summary is written.") {
+		t.Fatalf("the strong agent's summary was not taken: %s", answer)
+	}
 	written := agent.awaitSummary(ctx, t, sidecar.AgentSummarySourceAgent, 0, "Read the five notes.", "Order more boxes.")
 	again := agent.turn(ctx, t, 5*time.Minute, "", dueCall(t, "summary-2", sidecar.AgentToolSummary, map[string]string{"text": second}))
 	if got := hstr12Heard(again, sidecar.AgentSummaryReminderText); got != 2 {
