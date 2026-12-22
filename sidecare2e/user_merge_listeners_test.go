@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -282,6 +283,9 @@ func merge17Publish(ctx context.Context, t testing.TB, laptop *merge17Computer) 
 	t.Helper()
 	for port, label := range map[int]string{merge17SitePort: merge17Site, merge17NotesPort: merge17Notes} {
 		laptop.confirm(t, ctx, "for every device of the network to read?", "y", "listeners", "label", fmt.Sprint(port), label)
+	}
+	if shown, err := laptop.app.Disclosures(); err != nil || !strings.Contains(shown, strconv.Quote(sidecar.ListenersDisclosureId)) {
+		t.Fatalf("the laptop shows no notice of what publishing shows: %v", err)
 	}
 	if err := laptop.app.AckDisclosure(sidecar.ListenersDisclosureId); err != nil {
 		t.Fatalf("acknowledge what publishing shows: %v", err)
