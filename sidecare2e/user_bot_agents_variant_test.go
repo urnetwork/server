@@ -276,11 +276,13 @@ func runUserBot3Variant(t *testing.T, run *userVariantRun) {
 
 		graph := readUserBotAgentsJson[sidecar.AgentsGraph](t, func() (string, error) { return phoneAgents.Graph(`{"agent":"builder"}`) })
 		if !slices.ContainsFunc(graph.Edges, func(edge *sidecar.AgentsGraphEdge) bool {
-			return edge.Kind == sidecar.AgentsGraphEdgeConversation && edge.Thread == opened.Thread && edge.Messages == len(messages) && edge.Trusted
+			// her own half of the thread
+			return edge.Kind == sidecar.AgentsGraphEdgeConversation && edge.Thread == opened.Thread && edge.Trusted &&
+				edge.From == string(sidecar.AgentNameMe) && edge.To == "builder" && edge.Messages == len(messages)/2
 		}) || !slices.ContainsFunc(graph.Edges, func(edge *sidecar.AgentsGraphEdge) bool {
 			return edge.Kind == sidecar.AgentsGraphEdgeConversation && edge.Thread == broadcast.Thread && edge.To == "*"
 		}) {
-			t.Fatalf("the phone's graph does not draw Dana's thread and her broadcast: %+v", graph.Edges)
+			t.Fatalf("the phone's graph does not draw Dana's thread and her broadcast: %s", userBot4Json(t, graph.Edges))
 		}
 		if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
 			t.Fatalf("a Community network's messages went to the hosted services: %+v", calls)

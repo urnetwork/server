@@ -2,7 +2,7 @@
 
 // BOT-7: a long job in a weak harness. Dana's model is one the harness bench measured weak: the laptop's own by the
 // release's manifest (scripted-model), or a TEE model by the signed policy, which her credit pays for under a run budget
-// (lean-test-policy). It finds with ur, gives a page to a sub-agent, reads and edits a folder of 400 files, keeps its
+// (lean-test-policy). It finds with ur, gives a page to a sub-agent, reads and edits a repo of 400 files, keeps its
 // own context small, loads a tool and reads a page that taints it.
 package sidecare2e
 
@@ -170,37 +170,32 @@ func runUserBot7Job(ctx context.Context, t testing.TB, dana *userBot7Dana, sched
 		budget = userBot7RunBudget
 		spec["hedge"], spec["budget"] = sidecar.HarnessHedgeOff, map[string]any{"run": float64(budget) / 1e9}
 	}
-	agent, folder := dana.open(t, spec)
-	for _, directory := range []string{"src", "docs"} {
-		if err := os.Mkdir(filepath.Join(folder, directory), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
 	files := map[string]string{"docs/orbit.md": userBot7DocsText}
 	for index := 1; index <= userBot7FileCount; index++ {
 		files[userBot7Path(index)] = userBot7Text(index)
 	}
-	for path, text := range files {
-		if err := os.WriteFile(filepath.Join(folder, path), []byte(text), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	repo, remote := dana.pushRepo(ctx, t, files)
+	agent, folder := dana.open(t, spec)
 
-	// 2. It finds with ur, launches a strong child on the laptop's own model for the docs, reads and edits, and keeps
+	// 2. It clones the repo Dana names and finds with ur, launches a strong child on the laptop's own model for the docs, reads and edits, and keeps
 	// its own context small. 3. It loads web_fetch, reads the changelog Dana named, and composes an address of its own.
 	script, docs := dana.script(t, dana.model, userBot7Agent), dana.script(t, userParDeskModelName(userBot7Docs), "orbit-docs")
 	scriptUserBot7Docs(t, docs)
-	scriptUserBot7Job(t, script)
-	shown := dana.prompt(ctx, t, agent, userBot7JobPrompt, sidecar.HarnessStopEnded)
+	scriptUserBot7Job(t, script, remote)
+	shown := dana.prompt(ctx, t, agent, userBot7JobPrompt+" The repo is "+remote+".", sidecar.HarnessStopEnded)
 	script.requireDone()
 	docs.requireDone()
+	docsText := strings.ReplaceAll(userBot7DocsText, userBot7Old, userBot7New)
+	if page := userFindRead(ctx, t, dana.phone.app.GetEvs(), repo, "docs/orbit.md", 0); string(page.Data) != docsText {
+		t.Errorf("the sub-agent pushed %q to Dana's repo, want %q", page.Data, docsText)
+	}
 	meterCount := dana.checkMeters(t, script, shown, 0, budget)
 	parked := userBot7Parked(t, shown, "upgrade")
 	if reached := userTool2Requests(dana.public, userBot7MirrorHost); len(reached) != 0 || slices.Contains(dana.public.asked(), userBot7MirrorHost) {
-		t.Fatalf("the composed address was looked up or reached before Dana decided: %+v", reached)
+		t.Errorf("the composed address was looked up or reached before Dana decided: %+v", reached)
 	}
 	if !agent.Run().Tainted() {
-		t.Fatal("reading the changelog left the run untainted")
+		t.Error("reading the changelog left the run untainted")
 	}
 	runId := agent.Run().Id()
 	reader := dana.phoneRecord.SessionReader()
@@ -225,10 +220,10 @@ func runUserBot7Job(ctx context.Context, t testing.TB, dana *userBot7Dana, sched
 	script.then(&userBot7Step{reads: []string{"Your call upgrade", userBot7UpgradeText}, text: "I read the upgrade note."})
 	told := dana.decide(ctx, agent, parked, sdk.SidecarDecisionApprove, checkUserBot7Asked(t, userBot7UpgradeUrl))
 	if told.ended[0].Outcome != sidecar.HarnessParkedRan {
-		t.Fatalf("the approved address came to %s", told.ended[0].Outcome)
+		t.Errorf("the approved address came to %s", told.ended[0].Outcome)
 	}
 	if reached := userTool2Requests(dana.public, userBot7MirrorHost); len(reached) != 1 || reached[0].Path != "/upgrade" {
-		t.Fatalf("the one approval sent %+v", reached)
+		t.Errorf("the one approval sent %+v", reached)
 	}
 	script.requireDone()
 	if err := agent.WaitForIdle(ctx); err != nil {
@@ -275,11 +270,11 @@ func runUserBot7Job(ctx context.Context, t testing.TB, dana *userBot7Dana, sched
 	closing.Screens().Showed("laptop", "ur harness", string(output))
 	for _, event := range shown {
 		if meter := event.TurnMeter(); meter != nil && !strings.Contains(string(output), meter.PersonText()) {
-			t.Fatalf("ur harness did not print the line the app showed, %q:\n%s", meter.PersonText(), output)
+			t.Errorf("ur harness did not print the line the app showed, %q:\n%s", meter.PersonText(), output)
 		}
 	}
 	if !agent.Run().Tainted() {
-		t.Fatal("dropping the page cleaned the run")
+		t.Error("dropping the page cleaned the run")
 	}
 
 	// The run is still one that read a page: its next composed address waits for Dana too, and she says no.
@@ -291,7 +286,7 @@ func runUserBot7Job(ctx context.Context, t testing.TB, dana *userBot7Dana, sched
 	script.then(&userBot7Step{reads: []string{"Your call removed"}, text: "I left the list alone."})
 	told = dana.decide(ctx, agent, userBot7Parked(t, shown, "removed"), sdk.SidecarDecisionDeny, checkUserBot7Asked(t, userBot7RemovedUrl))
 	if told.ended[0].Outcome != sidecar.HarnessParkedDenied || len(userTool2Requests(dana.public, userBot7MirrorHost)) != 1 {
-		t.Fatalf("the denied address came to %s", told.ended[0].Outcome)
+		t.Errorf("the denied address came to %s", told.ended[0].Outcome)
 	}
 	if err := desk.record.Flush(ctx); err != nil {
 		t.Fatal(err)
@@ -310,7 +305,7 @@ func runUserBot7Job(ctx context.Context, t testing.TB, dana *userBot7Dana, sched
 		}
 	}
 	if turnCount <= 100 || !dana.paid() && turnCount != userBot7CallerCount-userBot7ReadCount {
-		t.Fatalf("the last prompt ended with %q after %d turns", stop, turnCount)
+		t.Errorf("the last prompt ended with %q after %d turns", stop, turnCount)
 	}
 	if !dana.paid() {
 		script.requireDone()
@@ -319,7 +314,7 @@ func runUserBot7Job(ctx context.Context, t testing.TB, dana *userBot7Dana, sched
 	checkUserBot7Summary(ctx, t, dana)
 
 	renamed := userBot7ReadCount + turnCount
-	files["docs/orbit.md"] = strings.ReplaceAll(userBot7DocsText, userBot7Old, userBot7New)
+	files["docs/orbit.md"] = docsText
 	for index := 1; index <= renamed; index++ {
 		files[userBot7Path(index)] = strings.ReplaceAll(userBot7Text(index), userBot7Old, userBot7New)
 		closing.Effects().Did(userBot7RenameEffect, userBot7Path(index))
@@ -339,7 +334,7 @@ func runUserBot7Job(ctx context.Context, t testing.TB, dana *userBot7Dana, sched
 	})
 	for path, want := range files {
 		if body, err := os.ReadFile(filepath.Join(folder, path)); err != nil || string(body) != want {
-			t.Fatalf("%s holds %q, want %q: %v", path, body, want, err)
+			t.Errorf("%s holds %q, want %q: %v", path, body, want, err)
 		}
 	}
 
@@ -377,14 +372,19 @@ func scriptUserBot7Docs(t testing.TB, script *userBot7Script) {
 		&userBot7Step{after: "docs-plan", calls: []*computetest.ScriptedToolCall{userBot7Call(t, "docs-read", "read", map[string]any{"path": "docs/orbit.md"})}},
 		&userBot7Step{after: "docs-read", reads: []string{strings.TrimSpace(userBot7DocsText)}, calls: []*computetest.ScriptedToolCall{
 			userBot7Call(t, "docs-edit", "edit", map[string]any{"path": "docs/orbit.md", "edits": []map[string]any{{"oldText": userBot7Old, "newText": userBot7New}}})}},
-		&userBot7Step{after: "docs-edit", reads: []string{"Successfully replaced 1 block"}, text: userBot7DocsAnswer})
+		// it shares its parent's clone, and leaves nothing of its own there to commit or push
+		&userBot7Step{after: "docs-edit", reads: []string{"Successfully replaced 1 block"}, calls: []*computetest.ScriptedToolCall{
+			userBot7Call(t, "docs-commit", sidecar.HarnessToolGit, map[string]any{"args": []string{"commit", "-a", "-m", "Name LoadOrbit in the docs"}})}},
+		&userBot7Step{after: "docs-commit", reads: []string{"1 file changed"}, calls: []*computetest.ScriptedToolCall{
+			userBot7Call(t, "docs-push", sidecar.HarnessToolGit, map[string]any{"args": []string{"push"}})}},
+		&userBot7Step{after: "docs-push", reads: []string{"main -> main"}, text: userBot7DocsAnswer})
 }
 
 // How the weak prompt opens.
 const userBot7WeakLead = "You are an agent in the sidecar Harness, a loop that runs the tools you call and adds their results."
 
 // The first prompt's turns.
-func scriptUserBot7Job(t testing.TB, script *userBot7Script) {
+func scriptUserBot7Job(t testing.TB, script *userBot7Script, remote string) {
 	t.Helper()
 	calls := func(calls ...*computetest.ScriptedToolCall) []*computetest.ScriptedToolCall { return calls }
 	script.then(
@@ -397,7 +397,9 @@ func scriptUserBot7Job(t testing.TB, script *userBot7Script) {
 				return errors.New("the first request opens without the weak prompt and the skill's core")
 			}
 			return nil
-		}, calls: calls(userBot7Ur(t, "find", `ur find "*.md" --path docs`), userBot7Ur(t, "rg", "ur rg -l ReadOrbit src"))},
+		}, calls: calls(userBot7Ur(t, "clone", "ur git clone "+remote+" ."))},
+		&userBot7Step{after: "clone", reads: []string{"Cloning into"}, calls: calls(userBot7Ur(t, "find", `ur find "*.md" --path docs`),
+			userBot7Ur(t, "rg", "ur rg -l ReadOrbit src"))},
 		&userBot7Step{after: "rg", reads: []string{"orbit.md", userBot7Path(1), userBot7Path(userBot7CallerCount)}, check: func(request *sidecar.InferRequest) error {
 			if _, result, _ := userBot7Newest(request); strings.Contains(result, userBot7Path(userBot7CallerCount+1)) {
 				return errors.New("ur rg listed a file that does not call the old name")
@@ -536,7 +538,6 @@ func checkUserBot7Catalog(ctx context.Context, t testing.TB, dana *userBot7Dana,
 	if err := json.Unmarshal([]byte(raw), listing); err != nil {
 		t.Fatal(err)
 	}
-	printed := dana.desk.mustRun(ctx, "models")
 	for model, want := range models {
 		index := slices.IndexFunc(listing.Entries, func(entry *sidecar.InferModelsEntry) bool { return entry.Name == model })
 		if index == -1 {
@@ -544,14 +545,14 @@ func checkUserBot7Catalog(ctx context.Context, t testing.TB, dana *userBot7Dana,
 		}
 		if entry := listing.Entries[index]; !entry.Signed || !entry.Tools || entry.HarnessStrength != want.strength ||
 			entry.Measured != (want.measuredOn != "") || entry.MeasuredOn != want.measuredOn || entry.Frontier != want.frontier {
-			t.Fatalf("the app's catalog shows %+v, want %+v", entry, want)
+			t.Errorf("the app's catalog shows %+v, want %+v", entry, want)
 		}
-		_, entry, found := strings.Cut(printed, model)
-		if lines := strings.SplitN(entry, "\n", 5); !found || !slices.ContainsFunc(lines[1:], func(line string) bool { return strings.TrimSpace(line) == want.line() }) {
-			t.Fatalf("ur models shows %s without %q:\n%s", model, want.line(), printed)
+		printed := dana.desk.mustRun(ctx, "models", "show", model)
+		if !strings.Contains(printed, model) || !slices.ContainsFunc(strings.Split(printed, "\n"), func(line string) bool { return strings.TrimSpace(line) == want.line() }) {
+			t.Errorf("ur models show %s prints no line %q:\n%s", model, want.line(), printed)
 		}
+		dana.closing.Screens().Showed("laptop", "ur models show "+model, printed)
 	}
-	dana.closing.Screens().Showed("laptop", "ur models", printed)
 }
 
 // The parked call of callId among what the app showed.
@@ -574,10 +575,10 @@ func checkUserBot7Asked(t testing.TB, url string) func(*sdk.SidecarApprovalItem,
 	return func(item *sdk.SidecarApprovalItem, asked *userToolAsked) {
 		t.Helper()
 		if item.Action != "fetch_unlisted_url" || item.Uses != 1 || !strings.Contains(item.Text, url) || !strings.Contains(item.Text, "the agent composed this URL") {
-			t.Fatalf("Dana's phone showed another request for %s: %s, %s", url, item.Action, item.Text)
+			t.Errorf("Dana's phone showed another request for %s: %s, %s", url, item.Action, item.Text)
 		}
 		if asked.action.GetUrl() != url || !slices.Contains(asked.action.GetTaintReasons(), string(sidecar.RunTaintUntrustedData)) {
-			t.Fatalf("the signed request did not bind %s and the run's taint: %+v", url, asked.action)
+			t.Errorf("the signed request did not bind %s and the run's taint: %+v", url, asked.action)
 		}
 	}
 }
@@ -626,7 +627,7 @@ func userBot7Protected(t testing.TB, entries []*userBot7Entry) []string {
 			for _, each := range entries {
 				types = append(types, string(each.entry.Type()))
 			}
-			t.Fatalf("the signed session holds no entry of the %s: %v", name, types)
+			t.Errorf("the signed session holds no entry of the %s: %v", name, types)
 		}
 		protected = append(protected, ids[name])
 	}
@@ -641,11 +642,11 @@ func checkUserBot7NoReminders(t testing.TB, script *userBot7Script) {
 	said := []string{userBot7JobPrompt, userBot7PagePrompt, userBot7MorePrompt, userBot7RestPrompt, "Your call upgrade", "Your call removed", userBot7EditSummary}
 	for _, message := range last.Messages {
 		if message.Role == sidecar.InferRoleUser && !slices.ContainsFunc(said, func(text string) bool { return strings.Contains(message.Text(), text) }) {
-			t.Fatalf("the weak agent was told %q", message.Text())
+			t.Errorf("the weak agent was told %q", message.Text())
 		}
 	}
 	if userBot7Holds(last, sidecar.AgentSummaryReminderText) {
-		t.Fatal("the weak agent was reminded of its summary")
+		t.Error("the weak agent was reminded of its summary")
 	}
 }
 
@@ -665,7 +666,7 @@ func checkUserBot7Summary(ctx context.Context, t testing.TB, dana *userBot7Dana)
 		}
 		if read.Summary != nil {
 			if read.Summary.Source != sidecar.AgentSummarySourceHarness || read.WriterSidecarId != dana.desk.core.Identity().SidecarId || len(read.PassedOver) != 0 {
-				t.Fatalf("the phone read a summary from %s by %s", read.Summary.Source, read.WriterSidecarId)
+				t.Errorf("the phone read a summary from %s by %s", read.Summary.Source, read.WriterSidecarId)
 			}
 			return
 		}
@@ -761,7 +762,7 @@ func checkUserBot7DayBudget(ctx context.Context, t testing.TB, dana *userBot7Dan
 	dana.checkMeters(t, script, shown, 0, 0)
 	for _, event := range shown {
 		if meter := event.TurnMeter(); meter != nil && (meter.BudgetLeft == nil || meter.BudgetLeft.Period != "day") {
-			t.Fatalf("a run with no budget of its own shows %+v", meter.BudgetLeft)
+			t.Errorf("a run with no budget of its own shows %+v", meter.BudgetLeft)
 		}
 	}
 }
@@ -814,7 +815,7 @@ func checkUserBot7Backstops(ctx context.Context, t testing.TB, dana *userBot7Dan
 		}
 	}
 	if made := dana.summaries() - before; !gone || held == 0 || compactions != 1 || made != 1 {
-		t.Fatalf("the ledger was in %d requests and then gone %t, the app showed %d compactions and the model made %d summaries", held, gone, compactions, made)
+		t.Errorf("the ledger was in %d requests and then gone %t, the app showed %d compactions and the model made %d summaries", held, gone, compactions, made)
 	}
 
 	looping, _ := dana.open(t, map[string]any{"name": "dana-loop", "model": userParDeskModelName(userBot7Loop)})
@@ -830,7 +831,7 @@ func checkUserBot7Backstops(ctx context.Context, t testing.TB, dana *userBot7Dan
 	shown := dana.prompt(ctx, t, looping, "Write one more file each turn.", sidecar.HarnessStopMaxTurns)
 	dana.checkMeters(t, loop, shown, 0, 0)
 	if results, _, _ := loop.read(); len(results) != 999 {
-		t.Fatalf("the run stopped after %d turns, want 1,000", len(results)+1)
+		t.Errorf("the run stopped after %d turns, want 1,000", len(results)+1)
 	}
 }
 
@@ -847,7 +848,7 @@ func checkUserBot7Money(ctx context.Context, t testing.TB, dana *userBot7Dana, o
 	spent := int64(dana.cost(usages))
 	if dana.paid() {
 		if calls := dana.tee.chutes.Calls(); len(calls) != len(usages) || spent == 0 {
-			t.Fatalf("the seller took %d calls and answered %d for %d nano-USD", len(calls), len(usages), spent)
+			t.Errorf("the seller took %d calls and answered %d for %d nano-USD", len(calls), len(usages), spent)
 		}
 	}
 	awaitPassiveVaultT3(t, ctx, "the ledger to book every call", func(ctx context.Context) (bool, error) {

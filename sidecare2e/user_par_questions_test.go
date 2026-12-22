@@ -180,11 +180,12 @@ func (self *userParNotes) testWorkingOn(t testing.TB) {
 		defer stall.Release()
 		stalls = append(stalls, stall)
 	}
-	links := []*computetest.ScriptedToolCall{}
+	links, paths := []*computetest.ScriptedToolCall{}, []string{}
 	for _, name := range []string{"2.2", "2.3", "2.4"} {
+		paths = append(paths, "notes/"+name+".md")
 		links = append(links, userParEdit("link-"+name, "notes/"+name+".md", "(old/install.md)", "(docs/install.md)"))
 	}
-	script := self.desk.planned(t,
+	script := self.desk.plannedFiles(t, paths,
 		self.prompted(prompt, release.call(t, "ask-release")),
 		self.after("ask-release", &computetest.ScriptedTurn{Stall: stalls[0], ToolCalls: links}),
 		self.after("link-2.4", &computetest.ScriptedTurn{Stall: stalls[1], ToolCalls: []*computetest.ScriptedToolCall{userParRead("read-2.4", "notes/2.4.md")}}),

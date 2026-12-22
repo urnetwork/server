@@ -94,10 +94,10 @@ func TestE2eUserTee9(t *testing.T) {
 		if sheet, err := review(true); err == nil || sheet != "" {
 			t.Fatalf("a schedule cheapest by its deadline was reviewed: %s", sheet)
 		}
-		program.schedule(ctx, t, dana, trigger)
 		if sheet, err := review(false); err != nil || strings.Contains(sheet, `"cheapest_by"`) || strings.Contains(sheet, `"offer"`) {
 			t.Fatalf("the sheet offers a saving no price of the seller's own shows: %s, %v", sheet, err)
 		}
+		program.schedule(ctx, t, dana, trigger)
 		world.reached("the schedule")
 		world.cutAt(ctx, 0, 2, dana)
 
@@ -115,7 +115,7 @@ func TestE2eUserTee9(t *testing.T) {
 		}
 		world.reached("the scheduled run")
 		world.cutAt(ctx, 1, 2, dana)
-		world.requireScriptSpent()
+		world.requireScriptSpent(0)
 
 		// The run's call names its tier, and nothing tells her she saved by waiting.
 		calls := dana.modelCalls(ctx)

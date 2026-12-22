@@ -217,6 +217,35 @@ func testFeatureMemberDevice(t testing.TB, ctx context.Context, ownerSession *se
 	return memberSession, keys.sidecarId
 }
 
+// A Community network's log is on a device of its own, so api keeps nothing its sidecars state of it, in Redis least of
+// all; the same network kept at api states as any other.
+func TestSidecarSyncCoreKeepsNothingOfACommunityNetwork(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		clientSession, _ := newSidecarBindTestClient(t, ctx, "sync-core-community")
+		keys := newSidecarBindTestKeys(t)
+		if _, err := SidecarBind(&SidecarBindArgs{Binding: keys.bind(t, clientSession, 1)}, clientSession); err != nil {
+			t.Fatal(err)
+		}
+		networkId := clientSession.ByJwt.NetworkId
+		for _, check := range []struct {
+			communityLocal bool
+			statedCount    int
+		}{{true, 0}, {false, 1}} {
+			restore := model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: check.communityLocal})
+			core, err := SidecarSyncTopicWithFeatures(sidecar.PushTopicCore, "", "agent_repos", clientSession)
+			restore()
+			if err != nil || core.Revoked {
+				t.Fatalf("a core sync with Community's rules %t: %+v %v", check.communityLocal, core, err)
+			}
+			stated, err := model.GetSidecarStatedAuthFeatures(ctx, model.DefaultSidecarFeaturesSettings(), networkId)
+			if err != nil || len(stated) != check.statedCount {
+				t.Fatalf("with Community's rules %t api keeps %v, %v", check.communityLocal, stated, err)
+			}
+		}
+	})
+}
+
 func TestSidecarSyncCoreAuthFeatures(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()

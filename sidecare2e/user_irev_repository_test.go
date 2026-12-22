@@ -532,8 +532,9 @@ func (self *userReviewRepository) reviewed(t testing.TB, request *sidecar.InferR
 func (self *userReviewRepository) sealed(t testing.TB) {
 	t.Helper()
 	capture := self.world.T3().Net().Capture()
-	// the edges' own daily keys, each in the one Redis key its design gives it (mx-1, tls-2)
-	for _, kept := range [][2]string{{"K_mxc_day", "redis {vhk}mx:"}, {"tls_visitor_fleet_daily", "redis {vhk}tls:"}} {
+	// a key a service keeps for itself, in the one Redis key its design gives it: the edges' daily keys (mx-1, tls-2) and
+	// a listener's lease key (D-SOCK-23)
+	for _, kept := range [][2]string{{"K_mxc_day", "redis {vhk}mx:"}, {"tls_visitor_fleet_daily", "redis {vhk}tls:"}, {"socket_ticket_lease_key", "redis {sg_"}} {
 		if err := capture.ExpectCredential(kept[0], sidecartest.PrivacyClassRedis, kept[1]); err != nil {
 			t.Fatal(err)
 		}
