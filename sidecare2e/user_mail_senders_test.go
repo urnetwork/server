@@ -23,6 +23,7 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -131,17 +132,35 @@ func (self *userMail1Mail) compose(ctx context.Context, t testing.TB, sender *wo
 	self.message = message
 }
 
-// MAIL-1 with Sam's laptop on: what each kind of sender's message lands as, and what the MX refuses first. A message
-// with a file and an HTML twin, one a forwarder sent on, one a list changed, a forger's, one that asked for TLS on its
-// last hop, one past the bounds of the receiver's checks, and a deposit whose evidence is another message's.
-func TestE2eUserMail1Senders(t *testing.T) {
-	qualification := newUserVariantRun(t, "MAIL-1", string(userVariantHosted))
-	closing := newCaseClose(t, "MAIL-1", nil)
+// The botnet feed's file, which names userMail1BannerSource, in a directory the MX's router loads.
+func writeUserMail1Listings(t testing.TB) string {
+	t.Helper()
 	listings := t.TempDir()
 	banned := netip.MustParseAddrPort(userMail1BannerSource)
 	if err := os.WriteFile(filepath.Join(listings, "botnet.rbldnsd"), []byte("# the feed's botnet list\n"+banned.Addr().String()+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	return listings
+}
+
+// Sam's two devices as MAIL-1's senders find them: the one that receives, and the one he reads on.
+type userMail1Readers struct {
+	laptop    *sidecart3.T3Device
+	phone     *sidecart3.T3Device
+	phoneMail *sidecar.MailClient
+	address   string
+	mailbox   sidecar.Id
+	route     *WorldMailDns
+	settings  *WorldMailSettings
+	// What the receiver's checks and the reader asked of the sender's DNS.
+	names *userMail1Names
+}
+
+// MAIL-1 with Sam's laptop on, on the hosted store.
+func TestE2eUserMail1Senders(t *testing.T) {
+	qualification := newUserVariantRun(t, "MAIL-1", string(userVariantHosted))
+	closing := newCaseClose(t, "MAIL-1", nil)
+	listings := writeUserMail1Listings(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
@@ -171,7 +190,6 @@ func TestE2eUserMail1Senders(t *testing.T) {
 		if _, err := world.InstallDeviceGate(ctx, laptop, sidecar.SidecarActionAliasCreate); err != nil {
 			t.Fatal(err)
 		}
-		sender := world.dnssec.sender
 		names := &userMail1Names{base: world.dnssec, names: map[string]int{}}
 		mailSettings := DefaultWorldMailSettings()
 		mailSettings.ReceiverDoh = names
@@ -186,7 +204,6 @@ func TestE2eUserMail1Senders(t *testing.T) {
 		if err != nil || alias == nil || !alias.Known {
 			t.Fatalf("Sam's address: %+v, %v", alias, err)
 		}
-		mailbox := alias.MailboxRepoId
 		if _, err := world.AwaitMailReceiver(ctx, laptop, laptopMail, mailSettings); err != nil {
 			t.Fatal(err)
 		}
@@ -204,159 +221,180 @@ func TestE2eUserMail1Senders(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		capture := world.T3().Net().Capture()
-		words := func(kind string) string { return capture.CanaryText(kind) }
-		file := []byte("%PDF-1.4 " + words("a mailed file"))
-		attachedText := "The signed lease is attached. " + words("a mailed text")
-		attachedHeaders, attachedBody := userMail1AttachedBody(attachedText, "lease.pdf", file)
-		forwardedText := "I am passing this on. " + words("a forwarded text")
-		listText := "The reading group meets on Friday. " + words("a list's text")
-		forgedText := "Please send the deposit today. " + words("a forged text")
-		strictText := "Your results are ready. " + words("a text over required TLS")
-		crowdedText := "The newsletter with every signature. " + words("a crowded text")
-		crowded := []string{}
-		// one more than the header fields the check reads, each naming a key no zone holds
-		for index := range sidecar.DefaultMailAuthSettings().DkimFieldMaxCount + 1 {
-			crowded = append(crowded, fmt.Sprintf("DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=%s; s=old%d; h=From; bh=AAAA; b=AAAA", sender.Domain(), index))
-		}
-		opportunistic := "Opportunistic"
-		mails := []*userMail1Mail{
-			{
-				name: "message with a file", kind: worldSenderAligned, from: sender.Address("agent"), headers: attachedHeaders, body: attachedBody,
-				text: attachedText, label: "opportunistic", basis: opportunistic, attachments: []string{"lease.pdf"},
-				spf: protocol.SpfVerdict_SPF_PASS, dkim: protocol.DkimVerdict_DKIM_PASS, dmarc: protocol.DmarcVerdict_DMARC_PASS,
-			},
-			{
-				name: "forwarded message", kind: worldSenderSpfFail, from: sender.Address("cousin"), headers: []string{"X-Forwarded-To: sam"}, body: forwardedText,
-				text: forwardedText, label: "opportunistic", basis: opportunistic,
-				spf: protocol.SpfVerdict_SPF_FAIL, dkim: protocol.DkimVerdict_DKIM_PASS, dmarc: protocol.DmarcVerdict_DMARC_PASS,
-			},
-			{
-				name: "list message", kind: worldSenderDkimFail, from: sender.Address("reader"),
-				headers: []string{"List-Id: <reading." + sender.Domain() + ">", "List-Unsubscribe: <mailto:leave@" + sender.Domain() + ">", "Precedence: list"}, body: listText,
-				text: sender.Text(worldSenderDkimFail, listText), label: "opportunistic", basis: opportunistic, list: true,
-				spf: protocol.SpfVerdict_SPF_PASS, dkim: protocol.DkimVerdict_DKIM_FAIL, dmarc: protocol.DmarcVerdict_DMARC_PASS,
-			},
-			{
-				name: "forged message", kind: worldSenderDmarcFail, from: sender.Address("landlord"), body: forgedText,
-				text: sender.Text(worldSenderDmarcFail, forgedText), label: "opportunistic", basis: opportunistic, spam: true,
-				spf: protocol.SpfVerdict_SPF_FAIL, dkim: protocol.DkimVerdict_DKIM_FAIL, dmarc: protocol.DmarcVerdict_DMARC_FAIL,
-			},
-			{
-				name: "message over required TLS", kind: worldSenderAligned, from: sender.Address("clinic"), body: strictText, requireTls: true,
-				text: strictText, label: "validated", basis: "REQUIRETLS",
-				spf: protocol.SpfVerdict_SPF_PASS, dkim: protocol.DkimVerdict_DKIM_PASS, dmarc: protocol.DmarcVerdict_DMARC_PASS,
-			},
-			{
-				name: "message past the check's bounds", kind: worldSenderAligned, from: sender.Address("press"), headers: crowded, body: crowdedText,
-				text: crowdedText, label: "opportunistic", basis: "incomplete", incomplete: true,
-				spf: protocol.SpfVerdict_SPF_PASS, dkim: protocol.DkimVerdict_DKIM_PASS, dmarc: protocol.DmarcVerdict_DMARC_PASS,
-			},
-		}
-
-		// A listed address is refused before it says anything.
-		refusal := awaitUserMail1Banner(ctx, t, world, banned, mailSettings)
-		if !strings.HasPrefix(refusal.String(), "554 5.7.1 ") || !strings.Contains(refusal.String(), "Service refused") {
-			t.Errorf("the banner for a botnet's address reads %q", refusal)
-		}
-
-		ownerEvs, err := laptop.EvsClient()
-		if err != nil {
-			t.Fatal(err)
-		}
-		effects := closing.Effects()
-		cut := &userMailCut{run: qualification, world: world, points: len(mails), blocks: []string{WorldBlockMxedge, WorldBlockEvs, WorldBlockSockets}}
-		for index, mail := range mails {
-			cut.point(t)
-			mail.subject = fmt.Sprintf("Sam's mail %d", index+1)
-			mail.messageId = fmt.Sprintf("sender-%d@%s", index+1, sender.Domain())
-			mail.compose(ctx, t, sender, alias.Address)
-			delivery := &WorldMailDelivery{Dns: route, From: mail.from, To: []string{alias.Address}, Message: mail.message, RequireTls: mail.requireTls}
-			sending := *mailSettings
-			sending.SenderAddress, sending.SenderHelo = sender.Source(mail.kind), sender.settings.MtaHost
-			deliverOfflineMailBeforeDataRetries(t, ctx, world, delivery, &sending)
-			effects.Did(userMail1ListEffect, mail.messageId)
-		}
-
-		// A deposit whose evidence is another message's, from a receiver that was taken over: its claims count for nothing.
-		tampered := &userMail1Mail{
-			name: "message with another's evidence", kind: worldSenderDmarcFail, from: sender.Address("bank"),
-			body: "Confirm your account. " + words("a tampered text"), subject: "Sam's mail 7", messageId: "sender-7@" + sender.Domain(),
-		}
-		tampered.compose(ctx, t, sender, alias.Address)
-		depositUserMail1Tampered(ctx, t, ownerEvs.Repo(mailbox), laptop.Sidecar().Identity().SidecarId, tampered, mails[0].message, alias.Address)
-		effects.Did(userMail1ListEffect, tampered.messageId)
-
-		for _, mail := range mails {
-			got, err := world.AwaitMailMessage(ctx, phone, phoneMail, mail.subject, nil, mailSettings)
-			if err != nil {
-				t.Fatalf("%s: %v", mail.name, err)
-			}
-			id, err := sidecar.IdFromBytes(got.Entry.Entry.GetId())
-			if err != nil {
-				t.Fatal(err)
-			}
-			read, err := phoneMail.ReadMessage(ctx, sidecar.MailMessageRef{Month: sidecar.MailYearMonthOf(got.Entry.Entry.GetTime()), Id: id})
-			if err != nil {
-				t.Fatalf("read the %s: %v", mail.name, err)
-			}
-			results := got.Entry.Entry.GetAuthResults()
-			attachments := []string{}
-			for _, attachment := range read.Attachments {
-				attachments = append(attachments, attachment.Name)
-			}
-			if read.RepoId != mailbox || read.Address != alias.Address || strings.ReplaceAll(strings.TrimSpace(read.Text), "\r\n", "\n") != mail.text ||
-				read.TlsLabel != mail.label || !strings.Contains(read.TlsStatement, mail.basis) || read.Spam != mail.spam || read.ListMail != mail.list ||
-				!slices.Equal(attachments, mail.attachments) || read.Trust != string(sidecar.MailTrustUntrusted) {
-				t.Errorf("the %s reads as %+v with files %q", mail.name, read, attachments)
-			}
-			if results.GetSpf() != mail.spf || results.GetDkim() != mail.dkim || results.GetDmarc() != mail.dmarc ||
-				results.GetChecksIncomplete() != mail.incomplete || results.GetEvidenceUnavailable() {
-				t.Errorf("the %s was judged %v", mail.name, results)
-			}
-			shown, err := json.Marshal(read)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if bytes.Contains(shown, []byte(userMail1Pixel)) || bytes.Contains(shown, []byte("<img")) {
-				t.Errorf("the %s shows its sender's HTML: %s", mail.name, shown)
-			}
-			closing.Screens().Showed("Sam's phone", mail.name, string(shown))
-		}
-		if asked := names.count(userMail1Pixel); asked != 0 {
-			t.Errorf("reading the mail asked for the sender's image host %d times", asked)
-		}
-		closing.Screens().Says("Sam's phone", "message over required TLS", `"tls_label":"validated"`, "REQUIRETLS")
-		closing.Screens().Says("Sam's phone", "message past the check's bounds", "incomplete")
-
-		got, err := world.AwaitMailMessage(ctx, phone, phoneMail, tampered.subject, nil, mailSettings)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if results := got.Entry.Entry.GetAuthResults(); !results.GetEvidenceUnavailable() || results.GetSpf() == protocol.SpfVerdict_SPF_PASS ||
-			got.Read.Label != "opportunistic" || !strings.Contains(strings.ToLower(got.Read.LabelStatement), "evidence unavailable") {
-			t.Errorf("another message's evidence was taken: %v, %q, %q", results, got.Read.Label, got.Read.LabelStatement)
-		}
-		closing.Screens().Showed("Sam's phone", tampered.name, got.Read.Text+"\n"+got.Read.LabelStatement)
-
-		// Every message is in Sam's mailbox once, and the refused sender left nothing.
-		listed := func(ctx context.Context) ([]string, error) {
-			page, err := phoneMail.List(ctx, &sidecar.MailListArgs{Folder: sidecar.MailFolderAll, Limit: mailSettings.ListEntryCount})
-			if err != nil {
-				return nil, err
-			}
-			messageIds := []string{}
-			for _, entry := range page.Entries {
-				messageIds = append(messageIds, entry.Entry.GetMessageId())
-			}
-			return messageIds, nil
-		}
-		effects.Read(userMail1ListEffect, listed)
-		closing.leaveOut("the case checks each message's signed deposit, and its log holds the set-up alone", sidecartest.CaseCheckRecord)
-		closing.leaveOut("the messages are a few kilobytes; TIER-3 and MAIL-4 hold mail's draw to its ledger", sidecartest.CaseCheckMoney)
+		cut := &userMailCut{run: qualification, world: world, points: 6, blocks: []string{WorldBlockMxedge, WorldBlockEvs, WorldBlockSockets}}
+		runUserMail1Senders(ctx, t, closing, cut, world, &userMail1Readers{
+			laptop: laptop, phone: phone, phoneMail: phoneMail, address: alias.Address, mailbox: alias.MailboxRepoId, route: route, settings: mailSettings, names: names,
+		})
 		closing.finish(ctx, t)
 		qualification.Complete()
 	})
+}
+
+// What each kind of sender's message lands as, and what the MX refuses first. A message with a file and an HTML twin,
+// one a forwarder sent on, one a list changed, a forger's, one that asked for TLS on its last hop, one past the bounds
+// of the receiver's checks, and a deposit whose evidence is another message's.
+func runUserMail1Senders(ctx context.Context, t testing.TB, closing *caseClose, cut *userMailCut, world *World, sam *userMail1Readers) {
+	t.Helper()
+	sender := world.dnssec.sender
+	laptop, phone, phoneMail := sam.laptop, sam.phone, sam.phoneMail
+	route, mailSettings, names := sam.route, sam.settings, sam.names
+	banned := netip.MustParseAddrPort(userMail1BannerSource)
+	capture := world.T3().Net().Capture()
+	words := func(kind string) string { return capture.CanaryText(kind) }
+	const mailedFile = "a mailed file"
+	closing.settings.Privacy.UnshownKindReasons[mailedFile] = "no surface opens an attached file: each lists its name, type and size, which the case reads"
+	file := []byte("%PDF-1.4 " + words(mailedFile))
+	attachedText := "The signed lease is attached. " + words("a mailed text")
+	attachedHeaders, attachedBody := userMail1AttachedBody(attachedText, "lease.pdf", file)
+	forwardedText := "I am passing this on. " + words("a forwarded text")
+	listText := "The reading group meets on Friday. " + words("a list's text")
+	forgedText := "Please send the deposit today. " + words("a forged text")
+	strictText := "Your results are ready. " + words("a text over required TLS")
+	crowdedText := "The newsletter with every signature. " + words("a crowded text")
+	crowded := []string{}
+	// one more than the header fields the check reads, each naming a key no zone holds
+	for index := range sidecar.DefaultMailAuthSettings().DkimFieldMaxCount + 1 {
+		crowded = append(crowded, fmt.Sprintf("DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=%s; s=old%d; h=From; bh=AAAA; b=AAAA", sender.Domain(), index))
+	}
+	opportunistic := "Opportunistic"
+	mails := []*userMail1Mail{
+		{
+			name: "message with a file", kind: worldSenderAligned, from: sender.Address("agent"), headers: attachedHeaders, body: attachedBody,
+			text: attachedText, label: "opportunistic", basis: opportunistic, attachments: []string{"lease.pdf"},
+			spf: protocol.SpfVerdict_SPF_PASS, dkim: protocol.DkimVerdict_DKIM_PASS, dmarc: protocol.DmarcVerdict_DMARC_PASS,
+		},
+		{
+			name: "forwarded message", kind: worldSenderSpfFail, from: sender.Address("cousin"), headers: []string{"X-Forwarded-To: sam"}, body: forwardedText,
+			text: forwardedText, label: "opportunistic", basis: opportunistic,
+			spf: protocol.SpfVerdict_SPF_FAIL, dkim: protocol.DkimVerdict_DKIM_PASS, dmarc: protocol.DmarcVerdict_DMARC_PASS,
+		},
+		{
+			name: "list message", kind: worldSenderDkimFail, from: sender.Address("reader"),
+			headers: []string{"List-Id: <reading." + sender.Domain() + ">", "List-Unsubscribe: <mailto:leave@" + sender.Domain() + ">", "Precedence: list"}, body: listText,
+			text: sender.Text(worldSenderDkimFail, listText), label: "opportunistic", basis: opportunistic, list: true,
+			spf: protocol.SpfVerdict_SPF_PASS, dkim: protocol.DkimVerdict_DKIM_FAIL, dmarc: protocol.DmarcVerdict_DMARC_PASS,
+		},
+		{
+			name: "forged message", kind: worldSenderDmarcFail, from: sender.Address("landlord"), body: forgedText,
+			text: sender.Text(worldSenderDmarcFail, forgedText), label: "opportunistic", basis: opportunistic, spam: true,
+			spf: protocol.SpfVerdict_SPF_FAIL, dkim: protocol.DkimVerdict_DKIM_FAIL, dmarc: protocol.DmarcVerdict_DMARC_FAIL,
+		},
+		{
+			name: "message over required TLS", kind: worldSenderAligned, from: sender.Address("clinic"), body: strictText, requireTls: true,
+			text: strictText, label: "validated", basis: "REQUIRETLS",
+			spf: protocol.SpfVerdict_SPF_PASS, dkim: protocol.DkimVerdict_DKIM_PASS, dmarc: protocol.DmarcVerdict_DMARC_PASS,
+		},
+		{
+			name: "message past the check's bounds", kind: worldSenderAligned, from: sender.Address("press"), headers: crowded, body: crowdedText,
+			text: crowdedText, label: "opportunistic", basis: "incomplete", incomplete: true,
+			spf: protocol.SpfVerdict_SPF_PASS, dkim: protocol.DkimVerdict_DKIM_PASS, dmarc: protocol.DmarcVerdict_DMARC_PASS,
+		},
+	}
+
+	// A listed address is refused before it says anything.
+	refusal := awaitUserMail1Banner(ctx, t, world, banned, mailSettings)
+	if !strings.HasPrefix(refusal.String(), "554 5.7.1 ") || !strings.Contains(refusal.String(), "Service refused") {
+		t.Errorf("the banner for a botnet's address reads %q", refusal)
+	}
+
+	ownerEvs, err := laptop.EvsClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	effects := closing.Effects()
+	for index, mail := range mails {
+		cut.point(t)
+		mail.subject = fmt.Sprintf("Sam's mail %d", index+1)
+		mail.messageId = fmt.Sprintf("sender-%d@%s", index+1, sender.Domain())
+		mail.compose(ctx, t, sender, sam.address)
+		delivery := &WorldMailDelivery{Dns: route, From: mail.from, To: []string{sam.address}, Message: mail.message, RequireTls: mail.requireTls}
+		sending := *mailSettings
+		sending.SenderAddress, sending.SenderHelo = sender.Source(mail.kind), sender.settings.MtaHost
+		deliverOfflineMailBeforeDataRetries(t, ctx, world, delivery, &sending)
+		effects.Did(userMail1ListEffect, mail.messageId)
+	}
+
+	// A deposit whose evidence is another message's, from a receiver that was taken over: its claims count for nothing,
+	// and the device that takes it in warns of that receiver.
+	if err := closing.Surprises().Expect("the receiver that was taken over deposits what it never received", sidecartest.CaseSurpriseAlarm,
+		"^"+string(sidecar.SidecarEventMailReceiverAlarm)+`\b`, 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	tampered := &userMail1Mail{
+		name: "message with another's evidence", kind: worldSenderDmarcFail, from: sender.Address("bank"),
+		body: "Confirm your account. " + words("a tampered text"), subject: "Sam's mail 7", messageId: "sender-7@" + sender.Domain(),
+	}
+	tampered.compose(ctx, t, sender, sam.address)
+	depositUserMail1Tampered(ctx, t, ownerEvs.Repo(sam.mailbox), laptop.Sidecar().Identity().SidecarId, tampered, mails[0].message, sam.address)
+	effects.Did(userMail1ListEffect, tampered.messageId)
+
+	for _, mail := range mails {
+		got, err := world.AwaitMailMessage(ctx, phone, phoneMail, mail.subject, nil, mailSettings)
+		if err != nil {
+			t.Fatalf("%s: %v", mail.name, err)
+		}
+		id, err := sidecar.IdFromBytes(got.Entry.Entry.GetId())
+		if err != nil {
+			t.Fatal(err)
+		}
+		read, err := phoneMail.ReadMessage(ctx, sidecar.MailMessageRef{Month: sidecar.MailYearMonthOf(got.Entry.Entry.GetTime()), Id: id})
+		if err != nil {
+			t.Fatalf("read the %s: %v", mail.name, err)
+		}
+		results := got.Entry.Entry.GetAuthResults()
+		attachments := []string{}
+		for _, attachment := range read.Attachments {
+			attachments = append(attachments, attachment.Name)
+		}
+		if read.RepoId != sam.mailbox || read.Address != sam.address || strings.ReplaceAll(strings.TrimSpace(read.Text), "\r\n", "\n") != mail.text ||
+			read.TlsLabel != mail.label || !strings.Contains(read.TlsStatement, mail.basis) || read.Spam != mail.spam || read.ListMail != mail.list ||
+			!slices.Equal(attachments, mail.attachments) || read.Trust != string(sidecar.MailTrustUntrusted) {
+			t.Errorf("the %s reads as %+v with files %q", mail.name, read, attachments)
+		}
+		if results.GetSpf() != mail.spf || results.GetDkim() != mail.dkim || results.GetDmarc() != mail.dmarc ||
+			results.GetChecksIncomplete() != mail.incomplete || results.GetEvidenceUnavailable() {
+			t.Errorf("the %s was judged %v", mail.name, results)
+		}
+		shown, err := json.Marshal(read)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(shown, []byte(userMail1Pixel)) || bytes.Contains(shown, []byte("<img")) {
+			t.Errorf("the %s shows its sender's HTML: %s", mail.name, shown)
+		}
+		closing.Screens().Showed("Sam's phone", mail.name, string(shown))
+	}
+	if asked := names.count(userMail1Pixel); asked != 0 {
+		t.Errorf("reading the mail asked for the sender's image host %d times", asked)
+	}
+	closing.Screens().Says("Sam's phone", "message over required TLS", `"tls_label":"validated"`, "REQUIRETLS")
+	closing.Screens().Says("Sam's phone", "message past the check's bounds", "incomplete")
+
+	got, err := world.AwaitMailMessage(ctx, phone, phoneMail, tampered.subject, nil, mailSettings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if results := got.Entry.Entry.GetAuthResults(); !results.GetEvidenceUnavailable() || results.GetSpf() == protocol.SpfVerdict_SPF_PASS ||
+		got.Read.Label != "opportunistic" || !strings.Contains(strings.ToLower(got.Read.LabelStatement), "evidence unavailable") {
+		t.Errorf("another message's evidence was taken: %v, %q, %q", results, got.Read.Label, got.Read.LabelStatement)
+	}
+	closing.Screens().Showed("Sam's phone", tampered.name, got.Read.Text+"\n"+got.Read.LabelStatement)
+
+	// Every message is in Sam's mailbox once, and the refused sender left nothing.
+	listed := func(ctx context.Context) ([]string, error) {
+		page, err := phoneMail.List(ctx, &sidecar.MailListArgs{Folder: sidecar.MailFolderAll, Limit: mailSettings.ListEntryCount})
+		if err != nil {
+			return nil, err
+		}
+		messageIds := []string{}
+		for _, entry := range page.Entries {
+			messageIds = append(messageIds, entry.Entry.GetMessageId())
+		}
+		return messageIds, nil
+	}
+	effects.Read(userMail1ListEffect, listed)
+	closing.leaveOut("the case checks each message's signed deposit, and its log holds the set-up alone", sidecartest.CaseCheckRecord)
+	closing.leaveOut("the messages are a few kilobytes; TIER-3 and MAIL-4 hold mail's draw to its ledger", sidecartest.CaseCheckMoney)
 }
 
 // What the MX says to source. The router loads its listings as it starts, so a 220 is asked again until they are in.

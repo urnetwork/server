@@ -18,6 +18,13 @@ import (
 // Stdout is collected separately, and a normal nonzero CLI exit is returned to the caller.
 func answerUserCliPrompt(t testing.TB, cmd *exec.Cmd, text, prompt, answer string, beforeAnswer func()) ([]byte, error) {
 	t.Helper()
+	_, output, err := answerUserCliTerminal(t, cmd, text, prompt, answer, beforeAnswer)
+	return output, err
+}
+
+// As answerUserCliPrompt, with what the terminal showed before the prompt, which is what the person read.
+func answerUserCliTerminal(t testing.TB, cmd *exec.Cmd, text, prompt, answer string, beforeAnswer func()) (string, []byte, error) {
+	t.Helper()
 	var output bytes.Buffer
 	cmd.Stdout = &output
 	terminal, err := pty.Start(cmd)
@@ -33,6 +40,7 @@ func answerUserCliPrompt(t testing.TB, cmd *exec.Cmd, text, prompt, answer strin
 	}()
 
 	var transcript bytes.Buffer
+	var shown string
 	var replied bool
 	var buffer [4096]byte
 	for {
@@ -50,7 +58,7 @@ func answerUserCliPrompt(t testing.TB, cmd *exec.Cmd, text, prompt, answer strin
 				if _, err := io.WriteString(terminal, answer+"\n"); err != nil {
 					t.Fatalf("answer the CLI terminal prompt: %v", err)
 				}
-				replied = true
+				shown, replied = before, true
 			}
 		}
 		if readErr != nil {
@@ -69,7 +77,7 @@ func answerUserCliPrompt(t testing.TB, cmd *exec.Cmd, text, prompt, answer strin
 	if err != nil && (!errors.As(err, &exit) || !exit.Exited()) {
 		t.Fatalf("wait for the CLI after answering the prompt: %v", err)
 	}
-	return output.Bytes(), err
+	return shown, output.Bytes(), err
 }
 
 // Runs a local fixture CLI with piped output and without an inherited controlling terminal.

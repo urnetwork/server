@@ -78,9 +78,11 @@ func (self *userTeepCodenames) requireRefusal(what string, err error, line int) 
 
 // See INTEGRATION.md, TEEP-10.
 func runUserTeep10(t *testing.T) {
-	args := userTeepArgs(&userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second}, "Maple canary: at seven.")
+	const prompt, answer = "Juniper canary: when does the harbor open?", "Maple canary: at seven."
+	args := userTeepArgs(&userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second}, answer)
 	runUserTeeCaseOf(t, "TEEP-10", args, func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
+		plantUserTeepWords(prompt, answer)
 		codenames := newUserTeepCodenames(t)
 		pending := userTeePublishedText(t, userTeeDisclosure)
 		world.publishPolicy(func(policy *sidecar.ComputePolicy) {
@@ -181,7 +183,7 @@ func runUserTeep10(t *testing.T) {
 			return entry != nil && entry.Unavailable == "" && entry.DisclosureLine == userTeepNamed(pending, userTeepOtherName).Summary
 		})
 		agent := dana.newAgent("harbor", userTeeModel, sidecar.HarnessHedgeOff)
-		agent.requireServed(ctx, "Juniper canary: when does the harbor open?", "Maple canary: at seven.", userTeeRegion)
+		agent.requireServed(ctx, prompt, answer, userTeeRegion)
 		codenames.requireAbsentFor(ctx, dana)
 		codenames.requireAbsent("the signed production policy", userTeepStrings(t, json.RawMessage(world.policy.Document))...)
 		codenames.requireAbsent("the broker's catalog", userTeepStrings(t, world.newestCatalog(ctx))...)
