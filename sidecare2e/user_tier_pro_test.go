@@ -294,8 +294,9 @@ func TestE2eUserTier8(t *testing.T) {
 		}
 
 		// Dana has paid Pro by the year for four months and twelve days. Mia paid
-		// for a year in Monero, and has half of it left.
-		danaStart := tierProMonths(began, -4).AddDate(0, 0, -12)
+		// for a year in Monero, and has half of it left. A card's periods start on
+		// whole seconds.
+		danaStart := tierProMonths(began, -4).AddDate(0, 0, -12).Truncate(time.Second)
 		danaCustomer, danaSubscription := world.buyProYear(ctx, dana, "dana-card", danaStart)
 		rail.requireScan(ctx, tierRailMonero)
 		term := rail.webInvoice(ctx, world, mia, &controller.CreateCryptoPaymentIntentArgs{Asset: tierRailMonero, Plan: model.SolanaPlanYearly})

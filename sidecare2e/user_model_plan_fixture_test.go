@@ -664,6 +664,15 @@ func userPlanShown(t testing.TB, pattern *regexp.Regexp, shown string) string {
 	return match[1]
 }
 
+// A person's plans as a failure prints them.
+func userPlanText(views []*sidecar.PlanView) string {
+	encoded, err := json.Marshal(views)
+	if err != nil {
+		return err.Error()
+	}
+	return string(encoded)
+}
+
 // The person's logins as ur plan ls lists them.
 func (self *userGatewayCli) planList(t testing.TB, ctx context.Context) []*sidecar.PlanView {
 	t.Helper()

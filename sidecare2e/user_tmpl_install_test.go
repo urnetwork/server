@@ -245,7 +245,7 @@ func TestE2eUserTmpl1Preview(t *testing.T) {
 			t.Fatalf("her settings are %q and the CI job is %q", config.Action, job.Action)
 		}
 		desk.says(t, "the merged settings", config.After, "- errcheck\n", "- gosec\n", "- staticcheck\n", "- nolintlint\n", "- depguard\n", "- gofumpt\n")
-		desk.says(t, "the CI job", job.After, "gofumpt -l .", "golangci-lint run ", "staticcheck -f json ./...", "persist-credentials: false\n")
+		desk.says(t, "the CI job", job.After, "gofumpt -l .", "golangci-lint run ", "staticcheck ./...", "persist-credentials: false\n")
 
 		raw, err = desk.ask(t, laptop.app.Programs().Preview, request)
 		other := userReviewJson[sidecar.ProgramTemplatePreview](t, raw, err)
