@@ -46,10 +46,9 @@ func TestE2eUserModel7(t *testing.T) {
 		t := world.t
 		plans := newUserPlanWorld(t, ctx, world)
 		team := plans.newTeam(t, ctx, "cellar-team")
-		dana := plans.enroll(t, ctx, team, "dana-plan", 3, local)
+		dana := plans.enroll(t, ctx, team, "dana-plan", 4, local)
 		cleo := plans.enroll(t, ctx, team, "cleo-plan", 1, nil)
-		laptop, phone, lost, colleague := dana.devices[0], dana.devices[1], dana.devices[2], cleo.devices[0]
-		room := plans.addEnclave(t, ctx, team, dana, "dana-room")
+		laptop, phone, lost, desk, colleague := dana.devices[0], dana.devices[1], dana.devices[2], dana.devices[3], cleo.devices[0]
 		world.paidLot(ctx, sidecar.Id(team.NetworkId), directFixtureFunding)
 		funded, err := world.client(laptop.T3Device).Balance(ctx)
 		if err != nil {
@@ -68,7 +67,7 @@ func TestE2eUserModel7(t *testing.T) {
 			listed[0].Exit != sidecar.ModelEgressDevice || !strings.Contains(listed[0].Account, plans.companies.name) {
 			t.Fatalf("ur plan ls after signing in: %s", userPlanText(listed))
 		}
-		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, laptop, phone, lost, room)
+		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, laptop, phone, lost, desk)
 		login := userPlanLogin(t, ctx, laptop, sidecar.PlanIdChatGpt)
 		qualification.at(t, ctx, plans, 0, laptop)
 
@@ -118,12 +117,12 @@ func TestE2eUserModel7(t *testing.T) {
 				go func() { failures <- chat.exchange(ctx, "How many boxes, from "+chat.name+"?", "Forty-two.") }()
 			}
 			go func() {
-				answer, err := room.ask(ctx, userPlanChatGptModel, "How many boxes, from the enclave?")
+				answer, err := desk.ask(ctx, userPlanChatGptModel, "How many boxes, from the desk?")
 				if err == nil && answer != "Forty-two." {
 					err = fmt.Errorf("an unexpected answer: %q", answer)
 				}
 				if err != nil {
-					err = fmt.Errorf("the enclave: %w", err)
+					err = fmt.Errorf("the desk computer: %w", err)
 				}
 				failures <- err
 			}()
@@ -161,7 +160,7 @@ func TestE2eUserModel7(t *testing.T) {
 		if count := userPlanRenewals(issuer) - renewed; count != 1 || len(issuer.Oauth().RepeatedPresentations()) != 0 {
 			t.Fatalf("%d renewals served the four devices, with %d tokens spent twice", count, len(issuer.Oauth().RepeatedPresentations()))
 		}
-		requireUserPlanSources(t, chat, called, laptop.leaf.device, phone.leaf.device, lost.leaf.device, room.leaf.device)
+		requireUserPlanSources(t, chat, called, laptop.leaf.device, phone.leaf.device, lost.leaf.device, desk.leaf.device)
 		qualification.at(t, ctx, plans, 1, phone)
 
 		// The limit comes in the middle of a run on the phone. Nothing is called or charged until Dana answers.
@@ -205,7 +204,7 @@ func TestE2eUserModel7(t *testing.T) {
 		if len(before) != 1 || len(after) != 2 || !after[0].Ended || after[0].EndReason != computetest.FakeOauthGrantRevoked || after[1].Ended {
 			t.Fatalf("the company's logins after Replace: %+v", after)
 		}
-		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, laptop, phone, room)
+		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, laptop, phone, desk)
 		called = len(userPlanCalls(t, chat))
 		answer(2)
 		if output := terminal.planRun(t, ctx, "infer", "--model="+userPlanChatGptModel, "And after the old phone went?"); strings.TrimSpace(output) != "Forty-two." {
@@ -214,10 +213,10 @@ func TestE2eUserModel7(t *testing.T) {
 		if _, err := lost.ask(ctx, userPlanChatGptModel, "Is the old login still here?"); err == nil {
 			t.Fatal("the lost phone still uses the plan")
 		}
-		if answer, err := room.ask(ctx, userPlanChatGptModel, "And in the enclave?"); err != nil || answer != "Forty-two." {
-			t.Fatalf("the enclave after Replace: %q, %v", answer, err)
+		if answer, err := desk.ask(ctx, userPlanChatGptModel, "And at the desk?"); err != nil || answer != "Forty-two." {
+			t.Fatalf("the desk computer after Replace: %q, %v", answer, err)
 		}
-		requireUserPlanSources(t, chat, called, laptop.leaf.device, room.leaf.device)
+		requireUserPlanSources(t, chat, called, laptop.leaf.device, desk.leaf.device)
 		qualification.at(t, ctx, plans, 2, laptop)
 
 		// The spend screen counts calls and tokens with no amount, and no balance moved.
@@ -235,6 +234,52 @@ func TestE2eUserModel7(t *testing.T) {
 		plans.checkUnnamed(t)
 		plans.checkTokens(t, map[string][]byte{"Dana's record": userPlanRecord(t, ctx, laptop, dana.vault)})
 		qualification.complete()
+	})
+}
+
+// Dana's own enclave uses the login she made on her laptop, with nothing more to sign in to, by its own address, and holds
+// it no more once the enclave ends.
+func TestE2eUserModel7Enclave(t *testing.T) {
+	requireUserSdkFixture(t)
+	executable := buildUserGatewayUr(t)
+	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
+		t := world.t
+		plans := newUserPlanWorld(t, ctx, world)
+		team := plans.newTeam(t, ctx, "room-team")
+		dana := plans.enroll(t, ctx, team, "dana-room", 1, nil)
+		laptop, room := dana.devices[0], plans.addEnclave(t, ctx, team, dana, "dana-room")
+		connectUserPlanChatGpt(t, ctx, plans, laptop.terminal(t, ctx, executable), plans.companies.name, "connect")
+		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, laptop)
+		login := userPlanLogin(t, ctx, laptop, sidecar.PlanIdChatGpt)
+		if !worldEvsAccess(room.T3Device, login).Rights.Has(sidecar.AclEvsRead) {
+			t.Skip("not run: an agents' enclave may not open its sponsor's secret repos, where a plan's login is kept: DESIGN-COMPUTE 11.4 and 16.6 (evs_member) give it that, " +
+				"and the authorization grants it the sponsor's vault alone, which TestAgentsEnclaveSponsorVaultScope pins for QD-1987")
+		}
+		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, room)
+		chat, issuer := plans.companies.chat, plans.companies.browser
+		script := func() {
+			t.Helper()
+			if err := chat.Script(computetest.FakePlanTurn{Model: "judge", TextDeltas: []string{"Forty", "-two."},
+				Usage: computetest.FakeInferenceUsage{InputTokens: 100, OutputTokens: 10}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		script()
+		if answer, err := room.ask(ctx, userPlanChatGptModel, "How many boxes, from the enclave?"); err != nil || answer != "Forty-two." {
+			t.Fatalf("the enclave: %q, %v", answer, err)
+		}
+		requireUserPlanSources(t, chat, 0, room.leaf.device)
+		if grants := issuer.Oauth().Grants(); len(grants) != 1 {
+			t.Fatalf("the enclave made %d logins of its own", len(grants)-1)
+		}
+
+		if _, err := team.RevokeDevice(ctx, laptop.T3Device, room.T3Device, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST); err != nil {
+			t.Fatal(err)
+		}
+		called := len(userPlanCalls(t, chat))
+		if _, err := room.ask(ctx, userPlanChatGptModel, "Still there?"); err == nil || len(userPlanCalls(t, chat)) != called {
+			t.Fatalf("an enclave that ended used the login: %v", err)
+		}
 	})
 }
 
@@ -616,7 +661,7 @@ func (self *userPlanChat) settled(ctx context.Context, answer string) error {
 				shown = message.Text()
 			}
 		case sidecar.HarnessEventUiRequest, sidecar.HarnessEventApprovalPending:
-			return fmt.Errorf("%s asked something with %s", self.name, event.Type)
+			return fmt.Errorf("%s asked something with %s: %s", self.name, event.Type, userPlanQuestion(event))
 		case sidecar.HarnessEventAgentSettled:
 			reason := ""
 			event.Decode("stopReason", &reason)
@@ -665,6 +710,15 @@ func (self *userPlanChat) choose(t testing.TB, question *sidecar.HarnessUiReques
 	if err := self.view.RespondUi(question.Id, string(answer)); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// What the app would show for an event that asks something.
+func userPlanQuestion(event *sidecar.HarnessEvent) string {
+	request := event.UiRequest()
+	if request == nil {
+		return "no question"
+	}
+	return fmt.Sprintf("%s %q %q %q %s %d", request.Method, request.Title, request.Message, request.Options, request.DisclosureId, request.DisclosureVersion)
 }
 
 // The next event the app shows.
