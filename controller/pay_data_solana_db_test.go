@@ -19,7 +19,7 @@ import (
 
 // Database-backed test for the USDC on Solana data pack path
 // (pay_data_solana_controller.go). Needs the test database
-// (server.DefaultTestEnv) and pro.yml. The hermetic pieces are in
+// (server.DefaultTestEnv). The hermetic pieces are in
 // pay_data_solana_test.go.
 
 // solanaTestMemoPayment is a USDC transfer to our receiving address that does
@@ -65,7 +65,7 @@ func solanaTestMemoPayment(reference string, signature string, amountUsd float64
 // consumed so a redelivery cannot land it twice. The admin's login is an email,
 // so the applied note is owed with the credit and delivered there.
 func TestSolanaWebhookAppliesDataPackToNamedNetwork(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -187,7 +187,7 @@ func TestSolanaWebhookAppliesDataPackToNamedNetwork(t *testing.T) {
 // named network signs for that intent pays the same receiver. The receiver is
 // rotated to a fixture key first, as a treasury change would rotate it.
 func TestPayDataSolanaIntentNamesWhereToPay(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()

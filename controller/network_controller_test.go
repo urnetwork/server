@@ -16,7 +16,7 @@ import (
 )
 
 func TestNetworkCreate(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()

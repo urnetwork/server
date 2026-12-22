@@ -10,7 +10,7 @@ package controller
 // (in the biller's own step, before it charges), a spend batch never takes
 // their charge, and a charge already sent is listed in the answer, which says
 // it can still be charged this once. Against the test database and the
-// simulated chain. Needs pro.yml.
+// simulated chain.
 //
 // These tests read the settings answer as JSON, the way a client does.
 
@@ -102,7 +102,7 @@ func gammaSwitchTestVoided(t testing.TB, ctx context.Context, intentId server.Id
 // renewal off. Once they mint, the renewal is never charged: it is voided. On
 // again inside the grace, the term renews, once.
 func TestGammaRenewalOffVoidsThePendingRenewal(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -151,7 +151,7 @@ func TestGammaRenewalOffVoidsThePendingRenewal(t *testing.T) {
 // into a spend, and it no longer holds the deposit: a data pack the same
 // deposit pays is charged.
 func TestGammaRenewalOffVoidsARenewalChargeNotYetInABatch(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -214,7 +214,7 @@ func TestGammaRenewalOffVoidsARenewalChargeNotYetInABatch(t *testing.T) {
 // and says plainly that it can still be charged this once. It lands and is
 // credited, and the term after it does not renew.
 func TestGammaRenewalOffWhileItsSpendIsSentSaysItIsChargedOnceMore(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -280,7 +280,7 @@ func TestGammaRenewalOffWhileItsSpendIsSentSaysItIsChargedOnceMore(t *testing.T)
 // Pro charge. Once they mint, it is never charged, and no upgrade is made
 // while renewal is off. On again, an upgrade is made at the next demand.
 func TestGammaRenewalOffVoidsThePendingSeatUpgrade(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -335,7 +335,7 @@ func TestGammaRenewalOffVoidsThePendingSeatUpgrade(t *testing.T) {
 // A top-up and a seat upgrade wait for gamma, and the customer turns top-up
 // off: both are voided, and neither is charged once they mint.
 func TestGammaTopupOffVoidsThePendingTopupAndSeatUpgrade(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx

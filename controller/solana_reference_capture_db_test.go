@@ -115,7 +115,7 @@ func solanaTestRoleAccountPayment(reference string, signature string, amountUsd 
 // a row made before the routes refused it), the buyer's intent is credited
 // and the other stays open.
 func TestSolanaWebhookCreditsTheBuyerNotARoleAccountIntent(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()
@@ -156,7 +156,7 @@ func TestSolanaWebhookCreditsTheBuyerNotARoleAccountIntent(t *testing.T) {
 // one buyer's payment to another. It is recorded for an operator, with both
 // intents in its note.
 func TestSolanaWebhookCreditsNoPaymentNamingTwoIntents(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()
@@ -201,7 +201,7 @@ func TestSolanaWebhookCreditsNoPaymentNamingTwoIntents(t *testing.T) {
 // account, which is any key to the route) is not credited with it by the
 // reconcile's reference leg, and the record stays for an operator.
 func TestSolanaReconcileCreditsNoIntentMadeAfterThePayment(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()
@@ -258,7 +258,7 @@ func TestSolanaReconcileCreditsNoIntentMadeAfterThePayment(t *testing.T) {
 // No route opens an intent under an empty reference, one that is not a
 // canonical public key, or an account every payment names in another role.
 func TestSolanaIntentRoutesRefuseRoleAccountReferences(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()
@@ -292,7 +292,7 @@ func TestSolanaIntentRoutesRefuseRoleAccountReferences(t *testing.T) {
 // program a wallet adds, a swap aggregator, the Shopify app's payment program,
 // the native programs and sysvars.
 func TestSolanaIntentRoutesRefusePaymentProgramReferences(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()

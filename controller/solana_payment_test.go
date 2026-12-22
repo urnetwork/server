@@ -17,7 +17,7 @@ import (
 // pro.yml, never taken from the client. A client-supplied amount would let anyone quote
 // themselves a year for a cent.
 func TestSolanaPlanPriceComesFromTheServer(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	monthly, ok := solanaPlanPriceUsd(model.SolanaPlanMonthly)
 	connect.AssertEqual(t, ok, true)
@@ -81,7 +81,7 @@ func TestSolanaUnderpaymentIsRefused(t *testing.T) {
 // discarded as "no matching USDC payment". The customer paid five dollars and received
 // nothing at all, with no error anywhere.
 func TestSolanaMonthlyPaymentIsNoLongerIgnored(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	monthlyPrice, ok := solanaPlanPriceUsd(model.SolanaPlanMonthly)
 	connect.AssertEqual(t, ok, true)
@@ -202,7 +202,7 @@ func solanaTestAmountSuffixes(t testing.TB, suffixMicros ...int64) {
 //     discarded here, so a duplicate or failed intent looked exactly like a success and
 //     the customer was sent off to pay against an intent that did not exist.
 func TestSolanaIntentQuoteIsTheServersAndDuplicatesAreLoud(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -303,7 +303,7 @@ func solanaTestPayment(reference string, signature string, amountUsd float64) *S
 // not found again, so Helius redelivering the same transaction cannot buy a second
 // month with the same money.
 func TestSolanaWebhookGrantsExactlyThePlanQuoted(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -367,7 +367,7 @@ func TestSolanaWebhookGrantsExactlyThePlanQuoted(t *testing.T) {
 // `>= 40` bug: any payment of 40+ USDC used to buy a YEAR, whatever the customer had
 // actually chosen. A generous $100 against a $5 monthly quote is honored -- as a month.
 func TestSolanaWebhookOverpaymentBuysThePlanQuotedNotAYear(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -415,7 +415,7 @@ func TestSolanaWebhookOverpaymentBuysThePlanQuotedNotAYear(t *testing.T) {
 // consume the intent. The quote survives, so when the customer then pays the price they
 // were quoted, the plan still lands, as the YEAR that was quoted.
 func TestSolanaWebhookUnderpaymentTakesNothingAndKeepsTheQuote(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -483,7 +483,7 @@ func TestSolanaWebhookUnderpaymentTakesNothingAndKeepsTheQuote(t *testing.T) {
 // "Ignoring..." message logged. Every skip is now a `continue`, so a payment is
 // found wherever it sits in the delivery.
 func TestSolanaWebhookBatchSurvivesLeadingNoise(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -548,7 +548,7 @@ func TestSolanaWebhookBatchSurvivesLeadingNoise(t *testing.T) {
 // landing in that gap still resolves the reference -- the search ignores
 // expires_at on purpose -- and is credited. Late is not fraudulent.
 func TestSolanaWebhookLatePaymentStillCredits(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -604,7 +604,7 @@ func TestSolanaWebhookLatePaymentStillCredits(t *testing.T) {
 // S3: money that arrived and bought nothing must leave a row an operator can see
 // and repair from -- not just a log line behind a 200.
 func TestSolanaWebhookRecordsUnmatchedAndUnderpaid(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -684,7 +684,7 @@ func TestSolanaWebhookRecordsUnmatchedAndUnderpaid(t *testing.T) {
 // payment of the same amount is recorded for support with the sender and the
 // reason, and a redelivery credits nothing twice.
 func TestSolanaWebhookCreditsMemolessExactAmount(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()

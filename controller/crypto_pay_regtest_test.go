@@ -1163,7 +1163,7 @@ func TestCryptoRegtestZcash(t *testing.T) {
 // to review at expiry.
 func TestCryptoRegtestEndToEnd(t *testing.T) {
 	harness := cryptoRegtestLoad(t)
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()

@@ -22,7 +22,8 @@ import (
 // TestDataPackPriceUsd pins that the USDC quote is the pro.yml price -- the same
 // number the site shows and Stripe charges -- never a client-supplied amount.
 func TestDataPackPriceUsd(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
+	dataPackTestInstall(t, dataPackTestSkus()...)
 
 	price, ok := dataPackPriceUsd(StripeItemData1Tib, model.DataRailCrypto)
 	connect.AssertEqual(t, ok, true)
