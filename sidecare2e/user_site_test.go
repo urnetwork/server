@@ -399,9 +399,9 @@ func TestE2eUserSite2(t *testing.T) {
 	}
 }
 
-// SITE-3 runs the page Harness under Node, with the page's fixture adapter
-// connecting it to the native Harness, approvals and continuation.
-func TestE2eUserSite3(t *testing.T) {
+// The page Harness under Node beside SITE-3's journey (user_site_harness_test.go), with the page's fixture adapter
+// connecting it to a native Harness, its approvals and its continuation.
+func TestE2eSitePageHarnessCarrier(t *testing.T) {
 	runSiteNode(t, true, "TestPageHarnessUsesCarrierApprovalAndContinuesOnDesktop")
 }
 

@@ -1,0 +1,598 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+
+// SITE-3: ur.io does what the app does. Sam asks the bot on ur.io's page for a meeting time, approves the event there
+// with the browser's own passkey, and goes on with the chat on the phone. The page is a device of Sam's like any: it is
+// admitted on the laptop, its tools leave by the network's own exits, and once it is revoked it does nothing more. A run
+// whose page closes under it is there again when Sam comes back. On Community the page keeps an island of its own.
+//
+// The page is the release's code with a local model the case scripts (testdata/page/testbuild), as every other device of a
+// stack world has one: the browser's own engine is SITE-2's.
+
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/netip"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+const (
+	userSite3Ask      = "Find an hour with Rosa next week and add it to my calendar."
+	userSite3Meeting  = "Coffee with Rosa"
+	userSite3Busy     = "Dentist"
+	userSite3Asked    = "Tuesday at 10:00 is free. I asked to add it."
+	userSite3Added    = "It is on your calendar."
+	userSite3Later    = "What did we settle on?"
+	userSite3Settled  = "Coffee with Rosa, Tuesday at 10:00."
+	userSite3Unended  = "Write Rosa a long letter about the trip."
+	userSite3Untaken  = "Look at my week again."
+	userSite3Approved = "approve"
+)
+
+// A waiting request as the page shows it (sidecar's PageApprovalItem).
+type sitePageApproval struct {
+	Id           string                       `json:"approval_id"`
+	Kind         string                       `json:"kind"`
+	Action       string                       `json:"action"`
+	Channel      string                       `json:"channel"`
+	Text         string                       `json:"text"`
+	Decisions    []string                     `json:"decisions"`
+	Confirmation string                       `json:"confirmation"`
+	Presence     string                       `json:"presence"`
+	Calendar     *sidecar.CalendarActionCards `json:"calendar"`
+}
+
+// The requests that wait for Sam on tab.
+func (self *sitePage) Approvals(ctx context.Context, t testing.TB, tab string) []*sitePageApproval {
+	t.Helper()
+	reply := self.Call(ctx, t, tab, "approvalsPending")
+	view := struct {
+		Approvals struct {
+			Items []*sitePageApproval `json:"items"`
+		} `json:"approvals"`
+	}{}
+	if !reply.Ok {
+		t.Fatalf("%s shows no waiting requests: %s\n%s", tab, reply.raw, self.diagnosis())
+	}
+	reply.into(t, &view)
+	return view.Approvals.Items
+}
+
+// Waits until tab shows a request of action.
+func (self *sitePage) AwaitApproval(ctx context.Context, t testing.TB, tab string, action string) *sitePageApproval {
+	t.Helper()
+	var found *sitePageApproval
+	if err := self.await(ctx, func() bool {
+		items := self.Approvals(ctx, t, tab)
+		if index := slices.IndexFunc(items, func(item *sitePageApproval) bool { return item.Action == action }); 0 <= index {
+			found = items[index]
+		}
+		return found != nil
+	}); err != nil {
+		t.Fatalf("%s shows no %s to decide: %v\n%s", tab, action, err, self.diagnosis())
+	}
+	return found
+}
+
+// What the browser's own passkey prompt comes to: one touch for each ceremony the page's Worker asks, until it is done.
+func (self *sitePage) touch(ctx context.Context, t testing.TB, tab string, what string, reply *sitePageReply) {
+	t.Helper()
+	for touches := 0; ; touches += 1 {
+		answer := struct {
+			Step *struct {
+				SessionId string          `json:"session_id"`
+				Ceremony  json.RawMessage `json:"ceremony"`
+				Done      bool            `json:"done"`
+			} `json:"presence_step"`
+		}{}
+		reply.into(t, &answer)
+		if !reply.Ok || answer.Step == nil {
+			t.Fatalf("%s on %s: %s\n%s", what, tab, reply.raw, self.diagnosis())
+		}
+		if answer.Step.Done {
+			if touches == 0 {
+				t.Fatalf("%s took no touch of the browser's passkey", what)
+			}
+			return
+		}
+		step := map[string]any{"session_id": answer.Step.SessionId, "ceremony": answer.Step.Ceremony}
+		reply = self.reply(t, what, self.mustAsk(ctx, t, what, map[string]any{"tab": tab, "presence": step}))
+	}
+}
+
+// Sam makes this browser's passkey, which decides what the page itself asks.
+func (self *sitePage) EnrollPresence(ctx context.Context, t testing.TB, tab string) {
+	t.Helper()
+	status := struct {
+		Presence struct {
+			State        string `json:"state"`
+			Confirmation string `json:"confirmation"`
+		} `json:"presence"`
+	}{}
+	read := func(want string) {
+		t.Helper()
+		reply := self.Call(ctx, t, tab, "presenceStatus")
+		reply.into(t, &status)
+		if !reply.Ok || status.Presence.State != want {
+			t.Fatalf("%s shows the browser's passkey as %s, want %s", tab, reply.raw, want)
+		}
+	}
+	read(sidecar.PagePresenceEnroll)
+	self.touch(ctx, t, tab, "make the browser's passkey",
+		self.Call(ctx, t, tab, "enrollPresence", map[string]any{"confirmation": status.Presence.Confirmation}))
+	read(sidecar.PagePresenceReady)
+}
+
+// Sam's decision on a card the page showed, signed by the browser's passkey.
+func (self *sitePage) Decide(ctx context.Context, t testing.TB, tab string, item *sitePageApproval, decision string, selected []uint32) {
+	t.Helper()
+	if !slices.Contains(item.Decisions, decision) {
+		t.Fatalf("%s offers %v, not %s", tab, item.Decisions, decision)
+	}
+	self.touch(ctx, t, tab, decision, self.Call(ctx, t, tab, "decideApproval", map[string]any{
+		"approvalId": item.Id, "decision": decision, "confirmation": item.Confirmation, "selected": selected,
+	}))
+}
+
+// The page's Harness, as a tab shows one of its agents.
+type sitePageAgent struct {
+	Agent      string `json:"agent"`
+	Name       string `json:"name"`
+	Run        string `json:"run"`
+	Model      string `json:"model"`
+	Running    bool   `json:"running"`
+	StopReason string `json:"stop_reason"`
+}
+
+// Opens the bot on tab: its open agent of name, or a new one.
+func (self *sitePage) Agent(ctx context.Context, t testing.TB, tab string, name string) *sitePageAgent {
+	t.Helper()
+	view := struct {
+		Harness *sitePageAgent `json:"harness"`
+	}{}
+	self.Do(ctx, t, tab, sidecar.HarnessPageOpAgent, map[string]any{"name": name}, &view)
+	if view.Harness == nil || view.Harness.Agent == "" || view.Harness.Run == "" {
+		t.Fatalf("%s opened no bot: %+v", tab, view.Harness)
+	}
+	return view.Harness
+}
+
+func (self *sitePage) Prompt(ctx context.Context, t testing.TB, tab string, agent *sitePageAgent, text string) {
+	t.Helper()
+	self.Do(ctx, t, tab, sidecar.HarnessPageOpPrompt, map[string]any{"agent": agent.Agent, "text": text}, nil)
+}
+
+// Waits until tab showed the agent say words to Sam.
+func (self *sitePage) AwaitSaid(ctx context.Context, t testing.TB, tab string, agent *sitePageAgent, words string) {
+	t.Helper()
+	self.AwaitEvent(ctx, t, "the bot say "+words, func(event *sitePageEvent) bool {
+		return event.Tab == tab && event.Agent == agent.Agent && event.Type == string(sidecar.HarnessEventMessageEnd) &&
+			bytes.Contains(event.Raw, []byte(`"assistant"`)) && bytes.Contains(event.Raw, []byte(words))
+	})
+}
+
+// Waits until the agent rests, which a tab reads as an app does.
+func (self *sitePage) AwaitRest(ctx context.Context, t testing.TB, tab string, agent *sitePageAgent) {
+	t.Helper()
+	if err := self.await(ctx, func() bool { return !self.Agent(ctx, t, tab, agent.Name).Running }); err != nil {
+		t.Fatalf("the bot on %s does not rest: %v\n%s", tab, err, self.diagnosis())
+	}
+}
+
+// The page's test build lists the scripted model and nothing else, so a change to the one shows in the other.
+func TestSitePageModelManifest(t *testing.T) {
+	model, err := computetest.NewScriptedModel(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := os.ReadFile("testdata/page/testbuild/infer_manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := sidecar.ParseInferManifest(encoded, sidecar.DefaultInferSettings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := json.Marshal(model.Manifest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := json.Marshal(built); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("the page's build lists\n%s\nand the script answers for\n%s (%v)", got, want, err)
+	}
+}
+
+// Sam's world: the laptop that admits, the phone that goes on with the chat, the page, the calendar beyond the exits and
+// the volunteers whose exits lead there.
+type userSite3 struct {
+	*userVariantWorld
+	public   *userPublicNet
+	calendar *userTool3
+	page     *sitePage
+	pageId   sidecar.Id
+	browser  *computetest.ScriptedModel
+	phone    *userBot4VariantApp
+	vaultId  sidecar.Id
+	keep     func(page *sitePage)
+}
+
+// The authorities of the public net, which the page's test build trusts as the devices do by SSL_CERT_FILE.
+func sitePublicNetRoots() []byte {
+	userPublicNetRoots.stateLock.Lock()
+	defer userPublicNetRoots.stateLock.Unlock()
+	return bytes.Clone(userPublicNetRoots.roots)
+}
+
+func newUserSite3Models(t testing.TB) (browser *computetest.ScriptedModel, phone *computetest.ScriptedModel) {
+	t.Helper()
+	models := []*computetest.ScriptedModel{}
+	for _, args := range []*computetest.ScriptedModelArgs{{}, {Device: &sidecar.InferDeviceCapabilities{
+		Platform: "ios/arm64", Class: sidecar.InferDeviceClassPhone, MemoryByteCount: 4 * 1024 * 1024 * 1024,
+	}}} {
+		model, err := computetest.NewScriptedModel(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		models = append(models, model)
+	}
+	return models[0], models[1]
+}
+
+// What Sam's bot does with the ask: it plans, reads the week, and asks to add the meeting beside what is there.
+func (self *userSite3) meetingScript(t testing.TB) []*computetest.ScriptedTurn {
+	t.Helper()
+	days := self.calendar.days
+	return append(userToolPlanned(t,
+		userTool3Turn(&computetest.ScriptedMatch{UserText: userSite3Ask},
+			userToolScriptedCall(t, "agenda", sidecar.CalendarToolList, map[string]any{"start": days.text(0, 0, 0), "end": days.text(7, 0, 0)})),
+		userTool3Turn(&computetest.ScriptedMatch{ToolCallId: "agenda", ToolResultText: userSite3Busy},
+			userToolScriptedCall(t, "add", sidecar.CalendarToolAdd, map[string]any{"events": []any{
+				map[string]any{"title": userSite3Meeting, "start": days.text(1, 10, 0), "end": days.text(1, 11, 0), "time_zone": userCalendarZone},
+			}})),
+		userTool4Answered("add", "This hasn't happened yet", userSite3Asked),
+	), &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: "Your call add"}, Text: []string{userSite3Added}})
+}
+
+func TestE2eUserSite3(t *testing.T) {
+	run := newUserVariantRun(t, "SITE-3", "node")
+	if run.Chaos {
+		t.Fatal("SITE-3 has no chaos leg")
+	}
+	requireUserSdkFixture(t)
+	e2eTestEnv().Run(t, func(t testing.TB) { runUserSite3Hosted(t) })
+	run.Complete()
+}
+
+func runUserSite3Hosted(t testing.TB) {
+	browser, phoneModel := newUserSite3Models(t)
+	sidecar.UseInferReleaseManifestForTest(t, browser.Manifest())
+	public := newUserPublicNet(t, nil)
+	privacy := newUserVariantPrivacy(t)
+	settings := DefaultUserVariantSettings(userVariantHosted)
+	settings.Configure = append(settings.Configure, public.configureWorld, func(settings *WorldSettings) { configureComputeLedgerWorld(settings, "") })
+	pageSettings := DefaultSitePageSettings()
+	pageSettings.Model, pageSettings.Roots = browser, sitePublicNetRoots()
+	self := &userSite3{public: public, browser: browser, keep: pageSettings.keepCredentials(settings)}
+	self.userVariantWorld = newUserVariantBase(t, settings)
+	ctx, cancel := self.World.StepContext(t.Context(), 8*time.Minute)
+	defer cancel()
+	compute := attachComputeLedgerWorld(t, self.World)
+	public.start(ctx, self.World)
+	defer public.close()
+	if err := compute.Start(worldBlockComputeLedger); err != nil {
+		t.Fatal(err)
+	}
+	self.SignUp(ctx, t)
+	self.OpenDevices(ctx, t)
+	self.phone = &userBot4VariantApp{phone: self.Phone, model: phoneModel, modelName: computetest.ScriptedModelDefaultName}
+	core := self.Phone.app.Core()
+	self.vaultId = makeUserPlanVault(ctx, t, core, self.Network.MemberId())
+	self.phone.open(ctx, t, self.vaultId)
+	awaitUserPlanVault(ctx, t, "phone", core, self.vaultId)
+
+	// Sam's calendar, whose link the phone saves.
+	self.calendar = self.openCalendar(ctx, t, public)
+	self.openPage(ctx, t, pageSettings)
+	run := self.meet(ctx, t)
+	self.goOnOnPhone(ctx, t, run)
+	self.closeMidRun(ctx, t)
+	self.revokePage(ctx, t)
+
+	privacy.Capture.Forbid("Sam's ask", []byte(userSite3Ask))
+	privacy.Capture.Forbid("the meeting", []byte(userSite3Meeting))
+	privacy.Capture.Forbid("the calendar's password", []byte(userCalendarPassword))
+	privacy.Check(ctx, t)
+}
+
+// A calendar at its provider with one appointment of Sam's in the week, and its link saved on the phone.
+func (self *userSite3) openCalendar(ctx context.Context, t testing.TB, public *userPublicNet) *userTool3 {
+	t.Helper()
+	public.awaitPolicy(ctx, self.Phone.app.Core())
+	services := startUserToolServices(t, public)
+	calendar := &userTool3{t: t, services: services, days: newUserTool3Days(t), world: &userToolWorld{phone: self.Phone, public: public},
+		kept: map[string]string{"the app password": userCalendarPassword, "the calendar's address": userTool3Path}}
+	awaitPassiveVaultT3(t, ctx, "the phone's format-2 admission", func(context.Context) (bool, error) {
+		return self.Phone.app.Core().EvsClient().Format2Admitted(), nil
+	})
+	if err := services.calendar.AddAccount(&computetest.FakeCalendarAccountArgs{
+		Protocol: computetest.FakeCalendarCaldav, Name: userTool3Account, Password: userCalendarPassword,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, kept := range []*computetest.FakeCalendarArgs{
+		{Id: userTool3Label, Name: "Personal", TimeZone: userCalendarZone},
+		{Id: userTool3Crew, Name: "Crew rota", TimeZone: userCalendarZone, ReadOnly: true},
+	} {
+		if _, err := services.calendar.AddCalendar(userTool3Account, kept); err != nil {
+			t.Fatal(err)
+		}
+	}
+	days := calendar.days
+	if err := calendar.writeInApp(userTool3Label, "", &userTool3Event{Uid: "dentist@calendar.example", Title: userSite3Busy, Start: days.at(1, 14, 0), End: days.at(1, 15, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	calendar.saveOnPhone(userTool3Label, userCalendarPassword, "Personal")
+	return calendar
+}
+
+// Sam signs in at ur.io, admits the browser on the laptop and makes its passkey.
+func (self *userSite3) openPage(ctx context.Context, t testing.TB, settings *sitePageSettings) {
+	t.Helper()
+	self.page = newSitePage(ctx, t, self.userVariantWorld, settings)
+	self.page.Open(ctx, t, "chat")
+	if refused := self.page.Call(ctx, t, "chat", "approvalsPending"); refused.Ok {
+		t.Fatalf("a browser nobody admitted shows requests: %s", refused.raw)
+	}
+	self.page.SignIn(ctx, t, self.mailbox.address, self.mailbox.password)
+	self.page.Enroll(ctx, t, "chat")
+	admitted := self.page.ApproveOn(ctx, t, "chat", self.Laptop)
+	var err error
+	if self.pageId, err = sidecar.ParseId(admitted.SidecarId); err != nil {
+		t.Fatal(err)
+	}
+	// it is a row of Sam's own like the phone's and the laptop's
+	userRecoveryWait(ctx, t, "the phone to list the browser as Sam's device", func() (bool, error) {
+		row := self.Phone.app.Core().ConfigFollower().Client().State().SidecarRow(self.pageId)
+		return row != nil && bytes.Equal(row.GetMemberId(), self.Network.MemberId().Bytes()), nil
+	})
+	self.page.EnrollPresence(ctx, t, "chat")
+}
+
+// Sam's chat on the page up to the meeting on the calendar, written once.
+func (self *userSite3) meet(ctx context.Context, t testing.TB) sidecar.Id {
+	t.Helper()
+	page, provider := self.page, self.calendar.services.calendar
+	if err := self.browser.Script(self.meetingScript(t)...); err != nil {
+		t.Fatal(err)
+	}
+	dialed := self.calendarDials()
+	bot := page.Agent(ctx, t, "chat", "sam-meets")
+	page.Prompt(ctx, t, "chat", bot, userSite3Ask)
+	page.AwaitSaid(ctx, t, "chat", bot, userSite3Asked)
+	if writes := provider.Writes(); len(writes) != 0 {
+		t.Fatalf("%d writes reached the calendar before Sam decided", len(writes))
+	}
+	if self.calendarDials() <= dialed {
+		t.Fatal("the page read the calendar by another way than the network's exits")
+	}
+	card := page.AwaitApproval(ctx, t, "chat", "calendar_write")
+	if card.Presence != sidecar.PagePresenceReady || card.Calendar == nil || card.Calendar.Changed != "" || card.Calendar.Label != userTool3Label ||
+		len(card.Calendar.Events) != 1 || card.Calendar.Events[0].Title != userSite3Meeting {
+		t.Fatalf("the page shows Sam %+v, its calendar %+v", card, card.Calendar)
+	}
+	if strings.Contains(card.Text, userCalendarPassword) {
+		t.Fatal("the page's card shows the calendar's password")
+	}
+	page.Decide(ctx, t, "chat", card, userSite3Approved, card.Calendar.Selected())
+	page.AwaitSaid(ctx, t, "chat", bot, userSite3Added)
+	page.AwaitRest(ctx, t, "chat", bot)
+	writes, held := provider.Writes(), self.calendar.events()
+	if len(writes) != 1 || !writes[0].Applied || len(held) != 2 || held[userSite3Meeting] == nil ||
+		!held[userSite3Meeting].Start.Equal(self.calendar.days.at(1, 10, 0)) {
+		t.Fatalf("the calendar took %s and holds %d events", userTool3WritesNamed(writes), len(held))
+	}
+	if left := page.Approvals(ctx, t, "chat"); len(left) != 0 {
+		t.Fatalf("the page still asks for %+v", left[0])
+	}
+	if left := self.browser.Remaining(); left != 0 {
+		t.Fatalf("the bot left %d turns", left)
+	}
+
+	// The phone reads the decision as Sam's on that page.
+	approvalId, err := sidecar.ParseId(card.Id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitPassiveVaultT3(t, ctx, "the page's decision on the phone", func(step context.Context) (bool, error) {
+		decision, err := self.phone.record.Approvals().Decision(step, approvalId)
+		if errors.Is(err, sidecar.ErrSidecarApprovalUnknown) || errors.Is(err, sidecar.ErrGkmKeyMissing) || churnLoadTransient(err) != "" {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if !bytes.Equal(decision.Signed.GetSignerId(), self.pageId.Bytes()) ||
+			protocol.ApprovalChannel(decision.Decision.GetChannel()) != protocol.ApprovalChannel_APPROVAL_CHANNEL_PRESENCE {
+			t.Fatalf("the decision is signed by %x on channel %d, not by the page's passkey", decision.Signed.GetSignerId(), decision.Decision.GetChannel())
+		}
+		return true, nil
+	})
+	runId, err := sidecar.ParseId(bot.Run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page.Do(ctx, t, "chat", sidecar.HarnessPageOpClose, map[string]any{"agent": bot.Agent}, nil)
+	return runId
+}
+
+// How often an exit dialed the calendar's provider for a device.
+func (self *userSite3) calendarDials() int {
+	count := 0
+	for _, dial := range self.public.siteDials() {
+		if dial.Address.Addr() == netip.MustParseAddr("203.0.113.120") {
+			count += 1
+		}
+	}
+	return count
+}
+
+// Sam opens the page's chat on the phone and goes on with it: the phone's own model reads what was said at ur.io.
+func (self *userSite3) goOnOnPhone(ctx context.Context, t testing.TB, runId sidecar.Id) {
+	t.Helper()
+	spec := &sidecar.SessionContinueSpec{RunId: runId, Act: sidecar.SessionContinueActContinue, Model: self.phone.modelName}
+	awaitPassiveVaultT3(t, ctx, "the page's closed chat on the phone", func(context.Context) (bool, error) {
+		text, err := self.phone.view.ContinuePlan(userBot4Json(t, spec))
+		if err != nil {
+			// the phone has not read the run yet
+			return false, nil
+		}
+		plan := &sidecar.SessionContinuePlan{}
+		return json.Unmarshal([]byte(text), plan) == nil && !plan.Live && plan.LiveUnknown == "", nil
+	})
+	entries, err := readUserToolSession(ctx, self.phone.record.SessionReader(), self.vaultId, runId)
+	if err != nil || !slices.ContainsFunc(entries, func(entry *userToolEntry) bool {
+		return entry.message.Role() == sidecar.HarnessPiRoleAssistant && strings.Contains(entry.message.Text(), userSite3Added)
+	}) {
+		t.Fatalf("the phone reads %d messages of the page's run, without its last answer: %v", len(entries), err)
+	}
+	if err := self.phone.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: userSite3Later}, Text: []string{userSite3Settled}}); err != nil {
+		t.Fatal(err)
+	}
+	continued := self.phone.take(t, spec)
+	defer continued.Close()
+	self.phone.prompt(ctx, t, continued, userSite3Later)
+	calls := self.phone.model.Calls()
+	if len(calls) != 1 || calls[0].Err != nil {
+		t.Fatalf("the phone's model took %d calls", len(calls))
+	}
+	request, err := json.Marshal(calls[0].Request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, said := range []string{userSite3Ask, userSite3Asked, userSite3Added, userSite3Later} {
+		if !bytes.Contains(request, []byte(said)) {
+			t.Errorf("the phone's model was not told %q of the chat at ur.io", said)
+		}
+	}
+	if writes := self.calendar.services.calendar.Writes(); len(writes) != 1 {
+		t.Errorf("going on with the chat wrote to the calendar again: %s", userTool3WritesNamed(writes))
+	}
+}
+
+// The page closes while the bot still answers. The bot's work ends with it, and the page opened again shows the chat as
+// the one that ended there, which the next word takes up.
+func (self *userSite3) closeMidRun(ctx context.Context, t testing.TB) {
+	t.Helper()
+	page := self.page
+	stall := computetest.NewScriptedStall(1)
+	if err := self.browser.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: userSite3Unended},
+		Text: []string{"Dear Rosa,", " the trip was long."}, Stall: stall}); err != nil {
+		t.Fatal(err)
+	}
+	bot := page.Agent(ctx, t, "chat", "sam-writes")
+	page.Prompt(ctx, t, "chat", bot, userSite3Unended)
+	select {
+	case <-stall.Reached():
+	case <-ctx.Done():
+		t.Fatalf("the bot did not begin its answer: %s", page.diagnosis())
+	}
+	page.Close(ctx, t, "chat", true)
+	calls := len(self.browser.Calls())
+
+	if again := page.Open(ctx, t, "again"); !again.MemberDevice {
+		t.Fatalf("the page opened again as %+v", again)
+	}
+	page.AwaitAdmission(ctx, t, "again", "admitted")
+	var reopened *sitePageAgent
+	if err := page.await(ctx, func() bool {
+		view := struct {
+			Harness []*sitePageAgent `json:"harness"`
+		}{}
+		page.Do(ctx, t, "again", sidecar.HarnessPageOpAgents, nil, &view)
+		if index := slices.IndexFunc(view.Harness, func(agent *sitePageAgent) bool { return agent.Name == bot.Name }); 0 <= index {
+			reopened = view.Harness[index]
+		}
+		return reopened != nil
+	}); err != nil {
+		t.Fatalf("the page opened again without the chat it closed on: %v\n%s", err, page.diagnosis())
+	}
+	if reopened.Running || reopened.StopReason != sidecar.HarnessStopPageClosed || len(self.browser.Calls()) != calls {
+		t.Fatalf("the page opened again with %+v and %d new calls of its model", reopened, len(self.browser.Calls())-calls)
+	}
+	if err := self.browser.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: userSite3Later}, Text: []string{"The letter stopped at its first line."}}); err != nil {
+		t.Fatal(err)
+	}
+	page.Prompt(ctx, t, "again", reopened, userSite3Later)
+	page.AwaitSaid(ctx, t, "again", reopened, "The letter stopped at its first line.")
+	page.AwaitRest(ctx, t, "again", reopened)
+}
+
+// Sam takes the browser out of the network on the laptop while its page is open: it is a member no more, it decides
+// nothing, its bot reaches no tool of Sam's and the calendar stays as it was.
+func (self *userSite3) revokePage(ctx context.Context, t testing.TB) {
+	t.Helper()
+	page, provider := self.page, self.calendar.services.calendar
+	writes, dialed := len(provider.Writes()), self.calendarDials()
+	self.keep(page)
+	page.RequireNoKey(ctx, t)
+	revoking := self.Laptop.Terminal(ctx, t, "devices", "revoke", self.pageId.String())
+	revoking.Await("Revoke it?")
+	revoking.Answer("yes")
+	revoking.Finish()
+	if err := page.await(ctx, func() bool {
+		reply := page.Call(ctx, t, "again", "admissionStatus")
+		return !reply.Ok || reply.Admission == nil || reply.Admission.State != "admitted"
+	}); err != nil {
+		t.Fatalf("the page still shows itself admitted after Sam revoked it: %v\n%s", err, page.diagnosis())
+	}
+	if refused := page.Call(ctx, t, "again", "approvalsPending"); refused.Ok {
+		t.Errorf("a revoked browser still shows Sam's requests: %s", refused.raw)
+	}
+	if refused := page.Call(ctx, t, "again", "enrollPresence", map[string]any{"confirmation": "0"}); refused.Ok {
+		t.Errorf("a revoked browser still makes a passkey: %s", refused.raw)
+	}
+	// the bot is asked again, and whatever it answers nothing leaves for the calendar
+	if err := self.browser.Script(
+		userTool3Turn(&computetest.ScriptedMatch{UserText: userSite3Untaken},
+			userToolScriptedCall(t, "after", sidecar.CalendarToolList, map[string]any{"start": self.calendar.days.text(0, 0, 0), "end": self.calendar.days.text(7, 0, 0)})),
+		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolCallId: "after"}, Text: []string{"I can't read it."}},
+	); err != nil {
+		t.Fatal(err)
+	}
+	if opened := page.Request(ctx, t, "again", sidecar.HarnessPageOpAgent, map[string]any{"name": "sam-returns"}); opened.Ok {
+		view := struct {
+			Harness *sitePageAgent `json:"harness"`
+		}{}
+		opened.into(t, &view)
+		if prompted := page.Request(ctx, t, "again", sidecar.HarnessPageOpPrompt, map[string]any{"agent": view.Harness.Agent, "text": userSite3Untaken}); prompted.Ok {
+			page.AwaitRest(ctx, t, "again", view.Harness)
+		}
+		for _, call := range self.browser.Calls() {
+			if encoded, err := json.Marshal(call.Request); err != nil || bytes.Contains(encoded, []byte(userSite3Untaken)) && bytes.Contains(encoded, []byte(userSite3Meeting)) {
+				t.Errorf("a revoked browser's bot read the calendar (%v)", err)
+			}
+		}
+	}
+	if len(provider.Writes()) != writes || self.calendarDials() != dialed {
+		t.Errorf("a revoked browser reached the calendar: %d writes and %d dials more", len(provider.Writes())-writes, self.calendarDials()-dialed)
+	}
+}
+
+// What SITE-3 asks of ur.io's page on Community: an island of the page's own, and the person's devices reached through a
+// network store alone.
+func TestE2eUserSite3Community(t *testing.T) {
+	t.Skip("not run: on Community ur.io's page holds no island and reaches no network store. The page's build leaves the storage component and " +
+		"the store's dial out (sidecar/storage_component.go and storage_dial.go, !sidecar_page), its js file system is not built " +
+		"(sidecar/storage_fs_other.go), and sdk/js/cmd/sidecarwasm gives it no StorageFs (DESIGN.md 18.8 Islands, D-SDK-36, D-SOCK-18)")
+}
