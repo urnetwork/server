@@ -321,6 +321,17 @@ func scrubGradeTurn(t testing.TB, result, source string) *computetest.ScriptedTu
 	return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: dueGrading}, Text: []string{scrubGradeText(t, result, source)}}
 }
 
+// The marker as an app draws it: by the list's own name for a value Dana redacted by hand, where a model reads the name of
+// the rule that finds it. Both hold the same entry's id.
+func scrubDrawn(t testing.TB, marker string) string {
+	t.Helper()
+	parts := strings.Split(marker, ":")
+	if len(parts) != 3 {
+		t.Fatalf("the marker is %q", marker)
+	}
+	return parts[0] + ":redact:" + parts[2]
+}
+
 // Dana redacts value in app, and answers what she is told of it and its marker on that computer. The list names the
 // value as what she redacted, and its marker names rule where a rule finds the value, as a model needs to use it.
 func scrubRedact(t testing.TB, app *sdk.Sidecar, value, rule string) (*sidecar.RedactionDecided, string) {
