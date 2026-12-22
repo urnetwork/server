@@ -213,12 +213,15 @@ user stack default sidecare2e TestE2eUserTier30
 user stack node sidecare2e TestE2eUserTier18
 user stack default sidecare2e TestE2eUserTier20Page
 user stack default sidecare2e TestE2eUserTier21
+user stack default sidecare2e TestE2eUserTier21StoreIndexer tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserTier22
 user stack default sidecare2e TestE2eUserTier22Downgrade
 user stack default sidecare2e TestE2eUserTier22Mail
 user stack default sidecare2e TestE2eUserTier22Routes
 user stack default sidecare2e TestE2eUserTier23
 user stack default sidecare2e TestE2eUserTier24
+user stack default sidecare2e TestE2eUserTier25
+user stack default sidecare2e TestE2eUserTier25MissedHours
 user stack default sidecare2e TestE2eUserTier19
 user stack default sidecare2e TestE2eUserTier19Team
 user stack default sidecare2e TestE2eUserTier19Local tags=sidecar_native_s5
@@ -350,6 +353,7 @@ user stack default sidecare2e TestE2eUserCache3Redaction
 user stack default sidecare2e TestE2eUserCache4
 user stack default sidecare2e TestE2eUserCache5
 user stack default sidecare2e TestE2eUserTee6
+user stack default sidecare2e TestE2eUserTee6CloudRegions
 user stack default sidecare2e TestE2eUserTee7
 user stack default sidecare2e TestE2eUserTee8
 user stack default sidecare2e TestE2eUserTee9
@@ -398,6 +402,8 @@ user stack default sidecare2e TestE2eUserPar1Classifier
 user stack default sidecare2e TestE2eUserPar1Disclosure
 user stack default sidecare2e TestE2eUserPar1Scheduled
 user stack default sidecare2e TestE2eUserPar2Timeout
+user stack default sidecare2e TestE2eUserPar3
+user stack default sidecare2e TestE2eUserPar4
 user stack default sidecare2e TestE2eUserPar5
 user stack default sidecare2e TestE2eUserPar12BusySession
 user stack default sidecare2e TestE2eUserPar13NoWaits
@@ -407,3 +413,13 @@ user stack default sidecare2e TestE2eUserInst12 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst13 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst9 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst10 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserSafe1Limits
+user stack default sidecare2e TestE2eUserSafe1InputChanged
+user stack default sidecare2e TestE2eUserSafe1Race
+user stack default sidecare2e TestE2eUserSafe2
+user stack default sidecare2e TestE2eUserSafe4BenchLabels
+user stack default sidecare2e TestE2eUserHuman6OwnShell
+user stack default sidecare2e TestE2eUserHuman7Presence
+user stack default sidecare2e TestE2eUserHuman8
+user stack default sidecare2e TestE2eUserHuman9Unattended
+user stack default sidecare2e TestE2eUserHuman10Service

@@ -241,6 +241,10 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 			if 0 < self.settings.ChargeInterval {
 				settings.Broker.Ledger = world.settings
 			}
+			if self.settings.Measured != nil {
+				settings.Collateral = computeservice.DefaultComputeCollateralSettings()
+				settings.Collateral.Attest = self.settings.Measured.evidence.AttestSettings()
+			}
 		},
 		deps: self.installEnclaveRoutes,
 	})
@@ -269,6 +273,9 @@ func (self *userImportRoomWorld) installEnclaveRoutes(deps *computeservice.Compu
 	deps.EnclaveInstallation = self.enclaves.installation()
 	deps.RegionLookup = userImportRoomRegion{fixture: deps.RegionLookup, sockets: self.enclaves.callerRegion()}
 	deps.EnclaveRecoveryHeld = func(context.Context) bool { return false }
+	if self.settings.Measured != nil {
+		deps.CollateralHttpClient = self.settings.Measured.evidence.HttpClient()
+	}
 	deps.GroupLinked = func(group computeservice.ComputeMigrationGroup) bool {
 		return group == computeservice.ComputeMigrationGroupC1 || group == computeservice.ComputeMigrationGroupC2 || group == computeservice.ComputeMigrationGroupC3
 	}

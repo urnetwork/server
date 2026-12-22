@@ -7,6 +7,8 @@ package sidecare2e
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol"
@@ -553,11 +556,125 @@ func TestE2eUserTee6MemberGrant(t *testing.T) {
 		"on an anonymous holder's machine (TestE2eUserTee6AnonymousCreate). ENC-4 holds the grant's own acknowledgment on Cathedral's")
 }
 
-// TEE-6's own-cloud row, and the wizard's cheapest region within 50 ms.
+// How far each region's endpoint is from her phone, which stands for AWS's public ones.
+type userTeeRegionTrips struct {
+	stateLock sync.Mutex
+	trips     map[string]time.Duration
+}
+
+func (self *userTeeRegionTrips) set(region string, trip time.Duration) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.trips["ec2."+region+".amazonaws.com"] = trip
+}
+
+func (self *userTeeRegionTrips) connect(_ context.Context, host string) time.Duration {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.trips[host]
+}
+
+// TEE-6's cloud wizard, on her phone: each region of an enclave in her own cloud with its price and round trip, and the
+// cheapest within 50 ms of her preselected. AWS's are the regions the wizard compares.
 func TestE2eUserTee6CloudRegions(t *testing.T) {
-	t.Skip("not run: the wizard times a region by a connection to AWS's public address for it, resolved by the system's resolver " +
-		"(sidecar/cloud_region_read.go), which no stand-in can answer, and compares no Google Cloud region at all. The row " +
-		"\"A1 · custodian: Google Cloud, us-central1\" waits on an own-cloud enclave's custodian as TestE2eUserTee3OwnCloudEnclave does")
+	const cheaper, dearer = "us-east-2", "eu-west-1"
+	trips := &userTeeRegionTrips{trips: map[string]time.Duration{}}
+	args := &userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, Cloud: func(settings *sidecar.CloudSettings) {
+		// the dated table a release carries
+		settings.Aws.PriceTable = sidecar.CloudPriceTable{
+			Date:                  "2026-12-01",
+			VmNanoUsdPerHour:      map[string]map[string]int64{cheaper: {"m6a.large": 20_000_000}, dearer: {"m6a.large": 22_000_000}},
+			DiskGibNanoUsdPerHour: map[string]int64{cheaper: 100_000, dearer: 100_000},
+		}
+		settings.SetRegionConnectForTest(trips.connect)
+	}}
+	runUserTeeCase(t, 6, args, func(ctx context.Context, world *userTeeWorld) {
+		t := world.t
+		world.publishPolicy(func(policy *sidecar.ComputePolicy) {
+			evidence := world.seller.evidence
+			root := sha256.Sum256([]byte("user-tee enclave payload"))
+			profile := evidence.SnpProfile("aws-snp-enclave", evidence.SnpImage("user-tee enclave"))
+			profile.PayloadRootSha256 = hex.EncodeToString(root[:])
+			policy.Providers = append(policy.Providers, &sidecar.ComputePolicyProvider{
+				Id: sidecar.EnclaveProviderAws, Cpus: []string{sidecar.ComputePolicyCpuSnp}, Label: sidecar.ComputeLabelAp,
+				Schemes: []string{sidecar.ComputePolicySchemeEnclave, sidecar.ComputePolicySchemeEnclaveSession, sidecar.ComputePolicySchemeEnclaveSshSetup},
+				Roots:   []*sidecar.ComputePolicyProviderRoot{}, Models: []*sidecar.ComputePolicyModel{}, Profiles: []*sidecar.ComputePolicyProfile{profile},
+			})
+		})
+		dana := world.addPerson(ctx, "user-tee-6-regions")
+		cloud := sdk.NewSidecarCloudSetupForTest(t, dana.network.Clients[1].Sidecar())
+		read := func() *sdk.SidecarBytes {
+			t.Helper()
+			answer := make(chan *sdk.SidecarBytes, 1)
+			cloud.Regions(&sdk.SidecarCloudSpec{Cloud: sidecar.CloudAws, Kind: sidecar.CloudKindAgentsEnclave, Size: "cpu-2"},
+				userFindBytesCallback(func(reply *sdk.SidecarBytes, err error) {
+					if err != nil {
+						t.Errorf("her phone's read of the regions: %v", err)
+					}
+					answer <- reply
+				}))
+			select {
+			case reply := <-answer:
+				if reply == nil {
+					t.Fatal("her phone read no regions")
+				}
+				return reply
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			return nil
+		}
+
+		// the cheaper region at each distance from her, and the one the wizard preselects, empty for none
+		for _, step := range []struct {
+			cheaper   time.Duration
+			dearer    time.Duration
+			preselect string
+		}{
+			{cheaper: 95 * time.Millisecond, dearer: 12 * time.Millisecond, preselect: dearer},
+			{cheaper: 50 * time.Millisecond, dearer: 12 * time.Millisecond, preselect: cheaper},
+			{cheaper: 50*time.Millisecond + time.Nanosecond, dearer: 180 * time.Millisecond},
+		} {
+			trips.set(cheaper, step.cheaper)
+			trips.set(dearer, step.dearer)
+			reply := read()
+			offers := []*sidecar.CloudRegionOffer{}
+			if err := json.Unmarshal(reply.Data, &offers); !reply.Ok || err != nil || len(offers) != 2 {
+				t.Fatalf("her phone lists the regions as %s: %s %s, %v", reply.Data, reply.Code, reply.Message, err)
+			}
+			for index, want := range []struct {
+				region string
+				hour   uint64
+				trip   time.Duration
+			}{{region: cheaper, hour: 23_000_000, trip: step.cheaper}, {region: dearer, hour: 25_200_000, trip: step.dearer}} {
+				offer := offers[index]
+				if offer.Region != want.region || offer.HourNanoUsd != want.hour || offer.Preferred != (want.region == step.preselect) ||
+					time.Duration(offer.RoundTripMicros)*time.Microsecond < want.trip || want.trip+time.Microsecond <= time.Duration(offer.RoundTripMicros)*time.Microsecond ||
+					offer.Label != sidecar.ComputeLabelAp || offer.Holder != "AWS" || offer.Disclosure == "" {
+					t.Fatalf("with %s at %s and %s at %s the wizard lists %+v", cheaper, step.cheaper, dearer, step.dearer, offer)
+				}
+			}
+		}
+		world.cutAt(ctx, 0, 1, dana)
+
+		// A region that does not answer leaves nothing to compare, and the wizard says so rather than suggest the other.
+		trips.set(dearer, 0)
+		if reply := read(); reply.Ok || reply.Code != sidecar.CloudCodeNotOffered || len(reply.Data) != 0 || reply.Message == "" {
+			t.Fatalf("with a region that does not answer the wizard lists %s: %s %s", reply.Data, reply.Code, reply.Message)
+		}
+		if calls, requests := world.sentCounts(); calls != 0 || requests != 0 {
+			t.Fatalf("comparing regions sent %d calls and %d requests", calls, requests)
+		}
+		world.requireLedger(ctx, directFixtureFunding, dana)
+	})
+}
+
+// TEE-6's row for her own Google Cloud, beside the anonymous holder's.
+func TestE2eUserTee6CustodianRow(t *testing.T) {
+	t.Skip("not run: no list holds an own-cloud enclave beside a provider's. The wizard compares AWS's regions alone, its Google Cloud adapter has " +
+		"neither a regional endpoint nor its live price (sidecar/cloud_region_read.go), and enclaveProviderComparison, which would join the two lists, " +
+		"has no caller outside its tests. The row \"A1 · custodian: Google Cloud, us-central1\" also waits on an own-cloud enclave's custodian, as " +
+		"TestE2eUserTee3OwnCloudEnclave does")
 }
 
 // TEE-6's weights file, loaded into a Lium GPU enclave.

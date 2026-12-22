@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -57,20 +59,26 @@ func (self *userImportRoomWorld) requireHistory(ctx context.Context, t testing.T
 	})
 }
 
-// What the broker holds for the person's enclaves that still run: one interval of each.
-func (self *userImportRoomWorld) runningHold(ctx context.Context) int64 {
+// What the broker holds for the person's enclaves that still run: one interval of each. Another person's rooms stand
+// under a network of their own.
+func (self *userImportRoomWorld) runningHold(ctx context.Context) (int64, error) {
 	held := int64(0)
 	for _, room := range self.everyRoom() {
 		target := room.at()
-		if target.EnclaveId == (sidecar.Id{}) {
+		record, err := computeservice.NewEnclaveStore(self.enclaves.env).Read(ctx, computeservice.EnclaveIncarnation{
+			NetworkId: self.desk.core.Identity().NetworkId, EnclaveId: target.EnclaveId, Incarnation: target.Incarnation,
+		})
+		if errors.Is(err, computeservice.ErrEnclaveNotFound) {
 			continue
 		}
-		record := self.enclaves.record(ctx, self.desk.core.Identity().NetworkId, target)
-		if record != nil && record.State == protocol.EnclaveState_ENCLAVE_STATE_RUNNING {
+		if err != nil {
+			return 0, err
+		}
+		if record.State == protocol.EnclaveState_ENCLAVE_STATE_RUNNING {
 			held += record.PricePerHourNanoUsd * int64(self.computeLedgerWorld.settings.EnclaveInterval) / int64(time.Hour)
 		}
 	}
-	return held
+	return held, nil
 }
 
 // Fails unless nothing of the room is left to run or to pay for: no VM at its host, a removed row at the broker, no
@@ -97,7 +105,11 @@ func (self *userImportRoomWorld) requireGone(ctx context.Context, t testing.TB, 
 	}
 	awaitPassiveVaultT3(t, ctx, "the removed import's hold to end", func(step context.Context) (bool, error) {
 		balance, err := self.client(self.desk.device).Balance(step)
-		return err == nil && balance.HeldNanoUsd == self.runningHold(step), err
+		if err != nil {
+			return false, err
+		}
+		running, err := self.runningHold(step)
+		return balance.HeldNanoUsd == running, err
 	})
 }
 
@@ -122,7 +134,7 @@ func TestE2eUserImp14(t *testing.T) {
 		const stack, skills = computetest.FakePackStack, computetest.FakePackSkills
 		const asked, asked2 = "What is left before the release, nasturtium?", "Greet the team, periwinkle."
 		const removes = "This deletes the enclave and its snapshot. Your program history, branches and open pull requests stay."
-		room := world.get(ctx, t, stack, "stackpack/stackpack", "--harness", "claude")
+		room := world.get(ctx, t, stack, "stackpack/stackpack", "--harness", "claude", "--on", "setup")
 		other := world.getMore(ctx, t, skills, "fixtures/skill-folders", "--harness", "claude")
 		world.takeCards(t, userImportCreateCard, userImportCreateCard)
 		runId := world.says(ctx, t, room, asked)
@@ -184,7 +196,7 @@ func TestE2eUserImp14(t *testing.T) {
 		}
 
 		// Also: getting it again is a new enclave, set up from the start
-		again := world.getMore(ctx, t, stack, "stackpack/stackpack", "--harness", "claude")
+		again := world.getMore(ctx, t, stack, "stackpack/stackpack", "--harness", "claude", "--on", "setup")
 		world.takeCards(t, userImportCreateCard)
 		if again == room || again.claim.EnclaveId == room.claim.EnclaveId || world.ran(t, stack, "setup") != setups+1 {
 			t.Fatalf("a second Get used the removed enclave, or no setup (%d runs)", world.ran(t, stack, "setup"))
@@ -243,7 +255,7 @@ func TestE2eUserImp12(t *testing.T) {
 		const relicensed = "The licence changed: MIT to other: Fixture Source-Available License 1.0."
 		world.public.addSite(computetest.FakePackAddedHost, netip.MustParseAddr("203.0.113.140"), map[string]*computetest.FakeWebPage{"/diff-reader.tgz": {Body: []byte("the diff reader")}})
 		first := world.head(ctx, t, "stackpack/stackpack")
-		room := world.get(ctx, t, stack, "stackpack/stackpack", "--harness", "claude")
+		room := world.get(ctx, t, stack, "stackpack/stackpack", "--harness", "claude", "--on", "setup")
 		world.takeCards(t, userImportCreateCard)
 		runId := world.says(ctx, t, room, asked)
 		if world.ran(t, stack, "setup") != 1 {
@@ -267,7 +279,8 @@ func TestE2eUserImp12(t *testing.T) {
 		world.requireRuns(ctx, t, stack, first, room)
 
 		// 2. the page shows the two commits, setup and hook first, the new host and hook, and each licence as it was
-		change := world.changes(t, stack, keepsHost)
+		// Dana keeps the script she had turned on, now that it changed, and the host it asks for
+		change := world.changes(t, stack, "setup", keepsHost)
 		if len(change.Commits) != 2 || change.Stop != "" || change.NeedsLicenceReview || len(change.Files) < 2 ||
 			change.Before.Fields.Commit != first || change.After.Reference.Fields.Commit != second {
 			t.Fatalf("the page's changes: %+v", change)
@@ -295,7 +308,7 @@ func TestE2eUserImp12(t *testing.T) {
 				t.Fatalf("the page shows a licence change: %+v", licence)
 			}
 		}
-		opened, err := json.Marshal(map[string]any{"input": stack, "keep": []string{keepsHost}, "reviewed": change.Digest, "path": "plugins/stackpack/hooks/hooks.json"})
+		opened, err := json.Marshal(map[string]any{"input": stack, "keep": []string{"setup", keepsHost}, "reviewed": change.Digest, "path": "plugins/stackpack/hooks/hooks.json"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -306,11 +319,11 @@ func TestE2eUserImp12(t *testing.T) {
 		}
 
 		// Also: a setup that fails leaves the old snapshot, and the import runs it
-		closed := world.changes(t, stack)
+		closed := world.changes(t, stack, "setup")
 		if len(closed.Hosts) != 1 || closed.Hosts[0].Allowed {
 			t.Fatalf("a host nobody kept is open: %+v", closed.Hosts)
 		}
-		if err := world.update(stack, closed, false); err == nil {
+		if err := world.update(stack, closed, false, "setup"); err == nil {
 			t.Fatal("an update whose setup failed was installed")
 		}
 		// this world's provider ends the room of a failed setup by the enclave page's own removal, which asks
@@ -321,7 +334,7 @@ func TestE2eUserImp12(t *testing.T) {
 		world.requireRuns(ctx, t, stack, first, room)
 
 		// 2 and 3. one approval that names the commit it replaces; the setup reruns and the new snapshot replaces the old
-		if err := world.update(stack, change, false, keepsHost); err != nil {
+		if err := world.update(stack, change, false, "setup", keepsHost); err != nil {
 			t.Fatalf("update %s: %v\n%s", stack, err, world.enclaves.rooms.describe())
 		}
 		if card := world.takeCards(t, userImportCreateCard)[0]; card.Uses != 1 || !strings.Contains(card.Text, first) || !strings.Contains(card.Text, second) {
@@ -338,13 +351,14 @@ func TestE2eUserImp12(t *testing.T) {
 		world.requireHistory(ctx, t, runId, asked)
 
 		// 4. a changed licence stops the update, and keeping this version leaves the import on its pin
+		// the setup and its host are as she kept them, so this update asks for neither again
 		third := world.push(ctx, t, stack, 2, 3)[0]
-		if stopped := world.changes(t, stack, keepsHost); stopped.Stop != relicensed || !stopped.NeedsLicenceReview {
+		if stopped := world.changes(t, stack); stopped.Stop != relicensed || !stopped.NeedsLicenceReview {
 			t.Fatalf("the changed licence: %q, review %t", stopped.Stop, stopped.NeedsLicenceReview)
-		} else if err := world.update(stack, stopped, false, keepsHost); err == nil {
+		} else if err := world.update(stack, stopped, false); err == nil {
 			t.Fatal("an update installed another licence nobody reviewed")
 		}
-		kept := world.desk.cli.converse(ctx, []userFlAnswer{{question: "Accept the changed licences", reply: "n"}}, "import", "update", stack, "--keep="+keepsHost)
+		kept := world.desk.cli.converse(ctx, []userFlAnswer{{question: "Accept the changed licences", reply: "n"}}, "import", "update", stack)
 		if !strings.Contains(kept.output, relicensed) {
 			t.Fatalf("ur import update on a changed licence: %v\n%s", kept.err, kept.output)
 		}
@@ -352,13 +366,13 @@ func TestE2eUserImp12(t *testing.T) {
 		world.requireRuns(ctx, t, stack, second, updated)
 
 		// 5. after a fresh review of the new licence, one approval installs it as the expected one
-		fresh := world.changes(t, stack, keepsHost)
+		fresh := world.changes(t, stack)
 		if !slices.ContainsFunc(fresh.Licences, func(licence sidecar.ProgramImportLicenceChange) bool {
 			return licence.Before == "MIT" && licence.After != "" && licence.After != "MIT"
 		}) {
 			t.Fatalf("the review doesn't show the new licence: %+v", fresh.Licences)
 		}
-		if err := world.update(stack, fresh, true, keepsHost); err != nil {
+		if err := world.update(stack, fresh, true); err != nil {
 			t.Fatalf("update %s to its new licence: %v", stack, err)
 		}
 		world.takeCards(t, userImportCreateCard)
