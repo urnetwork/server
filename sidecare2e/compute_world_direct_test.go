@@ -135,6 +135,8 @@ type directComputeExtension struct {
 	// Edits the dependencies of each broker run, and each caller's fixture.
 	deps   func(*computeservice.ComputeEngineDeps)
 	caller func(*sidecar.EnrolledDirectInferTestArgs)
+	// Edits each broker engine before it serves.
+	engine func(*computeservice.ComputeEngine)
 }
 
 // Starts a fixture broker in the same world and with the same real API mounts
@@ -411,6 +413,9 @@ func (self *directComputeWorld) runDirectCompute(ctx context.Context, listeners 
 		engine.SetCatalogTeeEligibility(func(_ context.Context, policy *sidecar.ComputePolicy, _ *sidecar.ComputePolicyProvider) time.Time {
 			return policy.NotAfter()
 		})
+	}
+	if self.extension.engine != nil {
+		self.extension.engine(engine)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status", func(writer http.ResponseWriter, _ *http.Request) {

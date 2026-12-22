@@ -9,6 +9,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -135,12 +136,13 @@ func (self *userParStack) meetStoreAndJob(ctx context.Context, t testing.TB, age
 		return userParCalls("", &computetest.ScriptedToolCall{Id: "await-guide", Name: sidecar.HarnessToolJobWait, Arguments: string(arguments)})
 	})
 	self.model.onResult("await-guide", func(string) *computetest.ScriptedTurn { return userParText("I go on without the guide for now.") })
-	read := make(chan string, 1)
+	read := make(chan struct{}, 1)
 	self.model.rule(1, func(call *sidecar.InferCall) bool {
-		last := userParLast(call)
-		return last != nil && strings.HasPrefix(last.Text(), "Job result\n") && strings.Contains(last.Text(), strings.TrimSpace(userParGuideText))
-	}, func(call *sidecar.InferCall) *computetest.ScriptedTurn {
-		read <- userParLast(call).Text()
+		return slices.ContainsFunc(userParAsked(call), func(message *sidecar.InferMessage) bool {
+			return strings.HasPrefix(message.Text(), "Job result\n") && strings.Contains(message.Text(), strings.TrimSpace(userParGuideText))
+		})
+	}, func(*sidecar.InferCall) *computetest.ScriptedTurn {
+		read <- struct{}{}
 		return userParText("Now it reads like the guide.")
 	})
 	if err := self.world.Stop(WorldBlockEvs); err != nil {

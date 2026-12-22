@@ -121,8 +121,16 @@ type cache21DeskSeller struct {
 func runCache21DeskSellerCase(t *testing.T, models []*cache21DeskModel, run func(ctx context.Context, world *cache21DeskSeller)) {
 	t.Helper()
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		ledgerWorld := newComputeLedgerWorld(t)
+		settings := DefaultWorldSettings()
+		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		// a plan's login is kept in a versionless file, which only the second format holds
+		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
+		configureComputeLedgerWorld(settings, "")
+		ledgerWorld := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		defer ledgerWorld.Close()
+		if err := ledgerWorld.Start(worldBlockComputeLedger); err != nil {
+			t.Fatalf("start compute: %v", err)
+		}
 		ctx, cancel := ledgerWorld.StepContext(t.Context(), cache21DeskSellerTimeout)
 		defer cancel()
 		clock := &directFixtureClock{}

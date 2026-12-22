@@ -140,10 +140,6 @@ func TestE2eUserImp20(t *testing.T) {
 			&computetest.FakeFeaturedSkill{Pack: dana.pack(t, infra), Commit: strings.TrimPrefix(infraPin, infra+"@")})
 		features("with the release", docsPin, infraPin)
 
-		// an agents' enclave of Dana's own, which her import should look like
-		other := dana.launchAgents(ctx, t, plain)
-		dana.takeCards(t, userImportCreateCard)
-
 		// 1. Get and setup, and a conversation in words of its own
 		dana.public.addSite(computetest.FakePackAddedHost, netip.MustParseAddr("203.0.113.140"), map[string]*computetest.FakeWebPage{"/diff-reader.tgz": {Body: []byte("the diff reader")}})
 		first := dana.head(ctx, t, source)
@@ -151,6 +147,9 @@ func TestE2eUserImp20(t *testing.T) {
 		closing.Plant(capture, "import's commit", first)
 		closing.Plant(capture, "import's name", stack)
 		room := dana.get(ctx, t, stack, source, "--harness", "claude")
+		dana.takeCards(t, userImportCreateCard)
+		// an agents' enclave of Dana's own, which her import should look like
+		other := dana.launchAgents(ctx, t, plain)
 		dana.takeCards(t, userImportCreateCard)
 		installed := dana.installed(t, stack).Reference
 		shown := dana.desk.mustRun(ctx, "import", "show", stack)

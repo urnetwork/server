@@ -20,6 +20,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -72,6 +73,40 @@ func (self *userPlanWorld) exitPolicy(t testing.TB, egress sidecar.AclComputeMod
 // URnetwork's providers in one country.
 func (self *userPlanWorld) providersIn(country string) []*userPlanExit {
 	return slices.DeleteFunc(slices.Clone(self.providers), func(exit *userPlanExit) bool { return exit.country != country })
+}
+
+// Publishes a catalog whose paid models have room for an agent's instructions, which the fixture's own window has not.
+func (self *userPlanWorld) widenModel9(t testing.TB, ctx context.Context) {
+	t.Helper()
+	const window, output = 16 * 1024, 500
+	db, err := self.env.Db()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := computeservice.NewComputeCatalogStore(db, self.settings.Broker)
+	versions, err := store.Newest(ctx, 1)
+	if err != nil || len(versions) != 1 {
+		t.Fatalf("read the broker's catalog: %v", err)
+	}
+	version := versions[0]
+	for _, model := range version.Answer.Models {
+		model.ContextWindow, model.MaxOutput, model.Tools = window, output, true
+	}
+	for _, exposure := range version.Exposures {
+		// the costlier model's price in nanodollars a token, for all it may take and answer
+		exposure.WorstCaseNanoUsd = max(exposure.WorstCaseNanoUsd, 2*1000*(window+output))
+	}
+	version.Version++
+	version.PublishedTime = self.clock.Now()
+	version.ExposureTime = version.PublishedTime
+	version.Answer.Version, version.Answer.PublishedMs = version.Version, version.PublishedTime.UnixMilli()
+	if err := store.Publish(ctx, version); err != nil {
+		t.Fatal(err)
+	}
+	if err := self.Restart(worldBlockComputeLedger); err != nil {
+		t.Fatal(err)
+	}
+	self.awaitBroker(ctx)
 }
 
 // Dana reads what the paid provider receives and accepts it at her terminal.
@@ -289,7 +324,7 @@ func (self *userPlanChat) failed(t testing.TB, ctx context.Context, text string)
 		}
 		switch event.Type {
 		case sidecar.HarnessEventUiRequest, sidecar.HarnessEventApprovalPending:
-			t.Fatalf("%s asked something with %s", self.name, event.Type)
+			t.Fatalf("%s asked something with %s: %s", self.name, event.Type, userPlanQuestion(event))
 		case sidecar.HarnessEventAgentSettled:
 			reason, message := "", ""
 			event.Decode("stopReason", &reason)

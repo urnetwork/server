@@ -2352,10 +2352,16 @@ func TestE2eUserDue17(t *testing.T) {
 		app.registerKey(t)
 
 		// Dana's list names both machines, and the agent is told to use them.
-		listed, err := desk.app.RemoteHarnesses().ListForMember(world.network.Owner().MemberId.String())
-		if err != nil {
-			t.Fatalf("list Dana's harnesses: %v", err)
-		}
+		var listed string
+		awaitPassiveVaultT3(t, ctx, "Dana's list of her harnesses", func(context.Context) (bool, error) {
+			var err error
+			listed, err = desk.app.RemoteHarnesses().ListForMember(world.network.Owner().MemberId.String())
+			if errors.Is(err, sidecar.ErrMemberTeamScopeRefused) {
+				// The app has no list before its daemon answered, nor while the configuration moves.
+				return false, nil
+			}
+			return err == nil, err
+		})
 		where := map[*dueHostDevice]string{}
 		for _, host := range []*dueHostDevice{desktop, build1} {
 			where[host] = "device:" + host.id().String()
@@ -2727,7 +2733,7 @@ func TestE2eUserDue18(t *testing.T) {
 		app.registerKey(t)
 		world.links.join(t, laptop.device.Sidecar())
 		world.links.join(t, build1.device.Sidecar())
-		name := app.manage(t, build1)
+		app.manage(t, build1)
 
 		shardCommand := func(i int) string { return fmt.Sprintf("cd shards/%03d && make test", i) }
 		var first, all []string
@@ -2767,15 +2773,8 @@ func TestE2eUserDue18(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		spec, err := json.Marshal(map[string]any{"name": "dana-checkout", "model": computetest.ScriptedModelDefaultName, "instructions": prompt,
+		agentId := app.launch(ctx, t, build1, map[string]any{"name": "dana-checkout", "model": computetest.ScriptedModelDefaultName, "instructions": prompt,
 			"tools": []string{"bash", sidecar.HarnessToolJobWait, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		agentId, err := app.view.Launch(name, string(spec))
-		if err != nil {
-			t.Fatalf("launch Dana's agent on build1: %v", err)
-		}
 		agent := build1.agent(t, agentId)
 
 		// A link never measured runs alone until its first sample. The shard is
@@ -3151,14 +3150,8 @@ func (self *dueHostView) openSessions(ctx context.Context, t testing.TB, hosts .
 		prompt := "Stand by on " + host.name + "."
 		turn := &dueCapacityTurn{text: "Standing by."}
 		scriptDueCapacityTurns(t, host.model, "stand-by-"+host.name, prompt, []*dueCapacityTurn{turn})
-		spec, err := json.Marshal(map[string]any{"name": "stand-by-" + host.name, "model": computetest.ScriptedModelDefaultName, "instructions": prompt})
-		if err != nil {
-			t.Fatal(err)
-		}
-		agentId, err := self.view.Launch(self.manage(t, host), string(spec))
-		if err != nil {
-			t.Fatalf("launch an agent on the %s: %v", host.name, err)
-		}
+		self.manage(t, host)
+		agentId := self.launch(ctx, t, host, map[string]any{"name": "stand-by-" + host.name, "model": computetest.ScriptedModelDefaultName, "instructions": prompt})
 		turn.await(ctx, t, "its first words on the "+host.name)
 		turn.release()
 		agent := host.agent(t, agentId)
