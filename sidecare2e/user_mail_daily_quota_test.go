@@ -219,7 +219,7 @@ func runUserMailDailyQuota(t *testing.T, upgrade func(ctx context.Context, t tes
 			return queued
 		}
 		first := submit("accounts", "Rehearsal booking receipt")
-		if outcome := awaitUserMailControlSend(ctx, t, control, *first.SendId, settings.Mail); outcome.Domain != shop.Domain() ||
+		if outcome := awaitUserMailControlSend(ctx, t, world, owner, control, *first.SendId, settings.Mail); outcome.Domain != shop.Domain() ||
 			sidecar.SmtpTlsLevel(outcome.TlsLevel) != sidecar.SmtpTlsLevelDane {
 			t.Fatalf("the first recipient did not receive authenticated mail: %+v", outcome)
 		}
@@ -284,7 +284,7 @@ func runUserMailDailyQuota(t *testing.T, upgrade func(ctx context.Context, t tes
 							upgrade(ctx, t, world, network, networkName)
 							tier, limit = model.NetworkTierPro, 2
 							third := submit("accounts", "Third rehearsal booking receipt")
-							if outcome := awaitUserMailControlSend(ctx, t, control, *third.SendId, settings.Mail); outcome.Domain != shop.Domain() {
+							if outcome := awaitUserMailControlSend(ctx, t, world, owner, control, *third.SendId, settings.Mail); outcome.Domain != shop.Domain() {
 								t.Fatalf("the send after the upgrade did not go out: %+v", outcome)
 							}
 							if taken := len(mx.Transactions()); taken != 2 {
