@@ -314,7 +314,10 @@ func (self *userImportRoomWorld) awaitRaise(ctx context.Context, t testing.TB, w
 // IMP-22: an import shows what it will cost before Dana gets it, draws on its own monthly budget by the second it runs,
 // stops there, and goes on once she approves a raise.
 func TestE2eUserImp22(t *testing.T) {
+	reporter := &userImportPartReporter{T: t}
+	closing := newCaseCloseFor(t, reporter, "IMP-22", nil)
 	settings := defaultUserImportRoomWorldSettings()
+	settings.ConfigureWorld = closing.join
 	// a cent a second, so a dollar is under two minutes of an import's time
 	settings.ProviderHourNanoUsd, settings.ChargeInterval, settings.Timeout = 30_000_000_000, time.Second, 8*time.Minute
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
@@ -323,6 +326,11 @@ func TestE2eUserImp22(t *testing.T) {
 		const budget, raised = computeLedgerCredit, 5 * computeLedgerCredit
 		get := []string{"--harness", "claude", "--budget", "1"}
 		meter := newUserImportMeter(t, world)
+		world.public.expectWindowEnds(closing, 100)
+		closing.Plant(closing.currentCapture(), "import's source", "stackpack/stackpack")
+		for _, typed := range []string{asked, askedMore, after} {
+			closing.Plant(closing.currentCapture(), "message Dana typed", typed)
+		}
 
 		// 1. the review and the card say what an hour costs and that nothing does while it is stopped, the model's
 		// price, and at most a dollar a month
@@ -345,9 +353,21 @@ func TestE2eUserImp22(t *testing.T) {
 		other := world.launchAgents(ctx, t, plain)
 		otherTarget := other.at()
 		world.takeCards(t, userImportCreateCard)
+		world.expectRoomEnds(closing, room, other)
+		closing.Screens().Showed("laptop", "the review", review)
+		closing.Screens().Says("laptop", "the review", "stackpack/stackpack", "$36.00 per running hour", "nothing while stopped")
+		closing.Screens().Showed("phone", "the import's approval", card.Text)
+		closing.Screens().Says("phone", "the import's approval", "$1.00")
+		says := func(room *userImportRoom, text string) {
+			t.Helper()
+			runId := world.says(ctx, t, room, text)
+			world.requireHistory(ctx, t, runId, text)
+			closing.Screens().Showed("phone", "the import's history", world.historyText(ctx, t, runId))
+			closing.Screens().Says("phone", "the import's history", text)
+		}
 
 		// 2. a turn, and the import's running time so far draws on its budget, where her spend by enclave shows it
-		world.says(ctx, t, room, asked)
+		says(room, asked)
 		running, otherRunning := meter.window(ctx, t, target), meter.window(ctx, t, otherTarget)
 		at := otherRunning.RunningFrom.Truncate(time.Second).Add(10 * time.Second)
 		bill, otherBill := &userImportBill{enclaveId: target.EnclaveId, name: stack}, &userImportBill{enclaveId: otherTarget.EnclaveId, name: plain}
@@ -365,7 +385,7 @@ func TestE2eUserImp22(t *testing.T) {
 		if page := world.requireSpent(ctx, t, stack, bill.amount(world), budget); page.Phase != "ready" {
 			t.Fatalf("the import is %s under its budget", page.Phase)
 		}
-		world.says(ctx, t, room, askedMore)
+		says(room, askedMore)
 
 		// 3. at a dollar the import stops, whoever pays for more
 		charge(at.Add(time.Duration((budget-bill.amount(world))/10_000_000) * time.Second))
@@ -420,11 +440,14 @@ func TestE2eUserImp22(t *testing.T) {
 		if next == nil || next == room {
 			t.Fatalf("the import has no new room:\n%s", world.enclaves.rooms.describe())
 		}
-		world.requireHistory(ctx, t, world.says(ctx, t, next, after), after)
+		world.expectRoomEnds(closing, next)
+		says(next, after)
 		world.takeCards(t)
 		if page = world.requireSpent(ctx, t, stack, bill.amount(world), raised); page.Phase != "ready" || !page.Live.Talk {
 			t.Fatalf("the import after its raise: %s, %+v", page.Phase, page.Live)
 		}
+		world.finishClose(ctx, t, closing, room, other, next)
+		reporter.checked = true
 	})
 	endUserImportPart(t, "IMP-22", "the broker refuses an agents' enclave its model calls (computeservice/engine.go: no area reads its spend as its sponsor's yet), "+
 		"so no turn of an import is charged, to its budget or to anybody, and step 2 holds for its running time alone")

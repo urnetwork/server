@@ -134,6 +134,7 @@ func TestE2eUserImp20(t *testing.T) {
 		const docs, infra = computetest.FakePackDocs, computetest.FakePackInfra
 		const keepsSetup, keepsHost = "setup", "host:" + computetest.FakePackAddedHost
 		capture := closing.currentCapture()
+		dana.public.expectWindowEnds(closing, 100)
 		sam := dana.addPerson(ctx, t, "sam")
 		defer sam.phone.close(t)
 		apps := map[string]*sdk.Sidecar{"dana's laptop": dana.desk.app, "dana's phone": dana.phone.app, "sam's laptop": sam.desk.app, "sam's phone": sam.phone.app}
@@ -164,6 +165,7 @@ func TestE2eUserImp20(t *testing.T) {
 		// an agents' enclave of Dana's own, which her import should look like
 		other := dana.launchAgents(ctx, t, plain)
 		dana.takeCards(t, userImportCreateCard)
+		dana.expectRoomEnds(closing, room, other)
 		installed := dana.installed(t, stack).Reference
 		shown := dana.desk.mustRun(ctx, "import", "show", stack)
 		closing.Screens().Showed("laptop", "ur import show", shown)
@@ -216,6 +218,7 @@ func TestE2eUserImp20(t *testing.T) {
 		if updated == room || room.room.state() != "deleted" {
 			t.Fatalf("the update left the import in its first room, which is %s", room.room.state())
 		}
+		dana.expectRoomEnds(closing, updated)
 		closing.Screens().Showed("laptop", "ur import show", dana.desk.mustRun(ctx, "import", "show", stack))
 		closing.Screens().Says("laptop", "ur import show", second)
 		talks(updated, "/review "+capture.CanaryText("command Dana typed"), "The diff reads well: "+capture.CanaryText("import's answer"))
@@ -230,6 +233,7 @@ func TestE2eUserImp20(t *testing.T) {
 		dana.takeCards(t, userImportDeleteCard)
 		// the update stopped the import's first room, so a second enclave of Dana's own is stopped too
 		another := dana.launchAgents(ctx, t, stopped)
+		dana.expectRoomEnds(closing, another)
 		dana.takeCards(t, userImportCreateCard)
 		dana.sponsor.change(ctx, another.at(), false)
 		dana.sponsor.awaitState(ctx, another.at().EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
@@ -294,21 +298,8 @@ func TestE2eUserImp20(t *testing.T) {
 			}
 		}
 
-		// each enclave was made once, whatever was sent again
-		for _, made := range rooms {
-			closing.Effects().Did("enclave", made.at().EnclaveId.String())
-		}
-		closing.Effects().Read("enclave", func(context.Context) ([]string, error) {
-			ids := []string{}
-			for _, made := range dana.everyRoom() {
-				ids = append(ids, made.at().EnclaveId.String())
-			}
-			return ids, nil
-		})
-		closing.leaveOut("the case moves none of the transfer ledger, and requireBills reads its compute charges", sidecartest.CaseCheckMoney)
-		closing.leaveOut("requireRunning reads each enclave's admission in the log against the broker's row", sidecartest.CaseCheckRecord)
 		// 2. and the scan: none of the planted words is in anything a server took, answered, kept, logged or counted
-		closing.finish(ctx, t)
+		dana.finishClose(ctx, t, closing, slices.Collect(maps.Values(rooms))...)
 		reporter.checked = true
 	})
 	endUserImportPart(t, "IMP-20", "programImportRepository, which pushes an import's branch and opens its pull request, has no implementation, so step 1 opens none; "+
