@@ -240,6 +240,10 @@ user stack default sidecare2e TestE2eUserEnc3Mailbox
 user stack default sidecare2e TestE2eUserEnc4
 user stack default sidecare2e TestE2eUserEnc4IncarnationMail
 user stack hosted sidecare2e TestE2eUserStart4
+user stack hosted sidecare2e TestE2eUserStart5 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart5ForkedLog tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart5Team tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart5Thief tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserWeb3
 user stack hosted sidecare2e TestE2eUserWeb3Machines tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserWeb3Spread tags=sidecar_native_s5
@@ -295,6 +299,9 @@ user stack store sidecare2e TestE2eUserWeb4 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserWeb4Devices tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserHelp1
 user stack hosted sidecare2e TestE2eUserStart6 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart6OtherHardware tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart6QueuedEdit tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart6Removed tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail8
 user stack hosted sidecare2e TestE2eUserMaildns18
 user stack store sidecare2e TestE2eUserMaildns18 tags=sidecar_native_s5
