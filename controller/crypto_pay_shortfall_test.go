@@ -8,6 +8,7 @@ package controller
 // crypto_pay_shortfall_db_test.go.
 
 import (
+	"math/big"
 	"testing"
 	"time"
 
@@ -160,6 +161,50 @@ func TestCryptoPaymentShortByMoreThanAllowedIsHeld(t *testing.T) {
 		}
 		if ended.Action != cryptoIntentActionReview || ended.ActionReason != model.CryptoReviewReasonUnderpaid {
 			t.Errorf("$%v short by $%v once ended: %s %s, want it held as underpaid", c.priceUsd, c.shortUsd, ended.Status, ended.ActionReason)
+		}
+	}
+}
+
+// The limit of every coin, to its smallest unit: the amount less the larger of
+// 1% of the price and 5 cents, a part of a unit in the buyer's favor. Exactly
+// that is credited at the price, one unit less is held, and an overpayment is
+// credited at the price and no more. The limit is worked out here in whole
+// numbers, apart from the rule's own code.
+func TestCryptoEveryCoinIsPaidFromItsLimitToTheUnit(t *testing.T) {
+	quotedAt := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	for asset := range cryptoShortfallTestRates {
+		policy := cryptoTestPolicy(asset)
+		for _, priceCents := range []int64{300, 499, 500, 501, 2_000, 4_000, 9_999} {
+			intent := cryptoShortfallTestIntent(t, asset, float64(priceCents)/100, quotedAt)
+			// hundredths of a cent of the price: all of it, less 1% or 5 cents
+			limit := big.NewInt(100*priceCents - max(priceCents, 500))
+			limit.Mul(limit, big.NewInt(intent.AmountAtomic))
+			limit.Quo(limit, big.NewInt(100*priceCents))
+			limitAtomic := limit.Int64()
+
+			ended := policy.onTimeUntil(intent).Add(time.Hour)
+			for _, c := range []struct {
+				name       string
+				paidAtomic int64
+				pays       bool
+			}{
+				{"one unit under the limit", limitAtomic - 1, false},
+				{"at the limit", limitAtomic, true},
+				{"in full", intent.AmountAtomic, true},
+				{"overpaid", 2 * intent.AmountAtomic, true},
+			} {
+				paid := cryptoTestReceipt(intent, "tx-limit", c.paidAtomic, int(policy.creditConfirmations), quotedAt.Add(5*time.Minute), model.CryptoReceiptStateConfirmed)
+				view := cryptoEvaluateIntent(intent, []*model.CryptoPaymentReceipt{paid}, policy, ended)
+				if !c.pays {
+					if view.Action != cryptoIntentActionReview || view.ActionReason != model.CryptoReviewReasonUnderpaid {
+						t.Errorf("%s $%d.%02d %s, %d of %d: %s %s, want it held as underpaid", asset, priceCents/100, priceCents%100, c.name, c.paidAtomic, intent.AmountAtomic, view.Status, view.ActionReason)
+					}
+					continue
+				}
+				if view.Action != cryptoIntentActionCredit || view.CreditUsd != intent.PriceUsdNanoCents {
+					t.Errorf("%s $%d.%02d %s, %d of %d: %s %s, want it credited at the price", asset, priceCents/100, priceCents%100, c.name, c.paidAtomic, intent.AmountAtomic, view.Status, view.ReviewReason)
+				}
+			}
 		}
 	}
 }
