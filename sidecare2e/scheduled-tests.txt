@@ -318,6 +318,7 @@ user stack default sidecare2e TestE2eUserImp15Release
 user stack default sidecare2e TestE2eUserImp16Review
 user stack default sidecare2e TestE2eUserImp16Release
 user stack default sidecare2e TestE2eUserImp17Review
+user stack default sidecare2e TestE2eUserTee1
 user stack default sidecare2e TestE2eUserTee11
 user stack default sidecare2e TestE2eUserTee12
 user stack default sidecare2e TestE2eUserTee13
