@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -172,12 +173,12 @@ func (self *userDec15) connect(t testing.TB, ctx context.Context, member *userPl
 // Each of her devices asks the plan's model once.
 func (self *userDec15) use(t testing.TB, ctx context.Context, member *userPlanPerson) {
 	t.Helper()
-	for _, device := range member.devices {
+	for i, device := range member.devices {
 		if err := self.plans.companies.chat.Script(computetest.FakePlanTurn{Model: "judge", TextDeltas: []string{"Forty", "-two."},
 			Usage: computetest.FakeInferenceUsage{InputTokens: 100, OutputTokens: 10}}); err != nil {
 			t.Fatal(err)
 		}
-		if answer, err := device.ask(ctx, userPlanChatGptModel, "How many boxes, from "+device.Name+"?"); err != nil || answer != "Forty-two." {
+		if answer, err := device.ask(ctx, userPlanChatGptModel, fmt.Sprintf("How many boxes are in room %d?", i+1)); err != nil || answer != "Forty-two." {
 			t.Fatalf("%s's answer: %q, %v", device.Name, answer, err)
 		}
 	}
