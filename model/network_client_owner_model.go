@@ -287,6 +287,9 @@ const (
 	// QD-1421: an egress window is a sidecar's child with no no-egress claim,
 	// never a forwarding, ephemeral or proxy client
 	clientEgressWindowMessage = "An egress window is a child of a sidecar's own client, with no other mark."
+	// QD-1699: a new top-level client's no-egress claim lasts its life, which
+	// only a strict_exp client's tokens are held to
+	clientNoEgressStrictExpMessage = "Only a sidecar client that keeps strict_exp can declare no egress."
 	// an auth key that does not admit: unknown, expired or spent, said alike
 	networkEnrollAuthKeyInvalidMessage = "The auth key is not valid."
 	// D-TRUST-3: until stage 2 is live, a strict_exp client exists only in a
@@ -996,10 +999,11 @@ func enrollNetworkClientWithSettings(
 	}, nil
 }
 
-// Whether the client's owner row marks it tagged or ephemeral, neither of
-// which may sign its network's genesis (§7.9's who). False for a client with no
-// owner row and in a binary that does not link MG0; an error is the caller's to
-// refuse on.
+// Whether the client's owner row, or that of the client it is a child of, marks
+// it tagged or ephemeral, neither of which may sign its network's genesis (§7.9's
+// who): a child is as lasting as the client that minted it. False for clients
+// with no owner row and in a binary that does not link MG0; an error is the
+// caller's to refuse on.
 func ClientTaggedOrEphemeral(ctx context.Context, clientId server.Id) (taggedOrEphemeral bool, returnErr error) {
 	if !server.SidecarMg0Linked() {
 		return false, nil
@@ -1008,7 +1012,11 @@ func ClientTaggedOrEphemeral(ctx context.Context, clientId server.Id) (taggedOrE
 		server.Db(ctx, func(conn server.PgConn) {
 			result, err := conn.Query(
 				ctx,
-				`SELECT tagged OR ephemeral FROM network_client_owner WHERE client_id = $1`,
+				`
+					SELECT COALESCE(bool_or(tagged OR ephemeral), false)
+					FROM network_client_owner
+					WHERE client_id = $1 OR client_id = (SELECT source_client_id FROM network_client WHERE client_id = $1)
+				`,
 				clientId,
 			)
 			server.WithPgResult(result, err, func() {

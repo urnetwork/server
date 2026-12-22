@@ -34,6 +34,8 @@ const (
 	// The two a Debian system sets as its default, looked up on PATH.
 	userOpenSensible = "sensible-editor"
 	userOpenDefault  = "editor"
+	// The one an old fallback would start, which ur never does.
+	userOpenVi = "vi"
 	// An editor that returns at once, as a graphical one does that was not told to wait for its window.
 	userOpenHasty = "open-hasty"
 	// The option with which the editor replaces the file by a renamed one, as many editors save.
@@ -69,7 +71,7 @@ type userOpenEditors struct {
 func init() {
 	name := filepath.Base(os.Args[0])
 	switch name {
-	case userOpenVisual, userOpenEditor, userOpenSensible, userOpenDefault:
+	case userOpenVisual, userOpenEditor, userOpenSensible, userOpenDefault, userOpenVi:
 	default:
 		return
 	}

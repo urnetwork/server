@@ -80,6 +80,7 @@ func requireUserCache7Read(t testing.TB, name string, call *computetest.FakeTeeC
 func TestE2eUserCache7(t *testing.T) {
 	requireUserSdkFixture(t)
 	stock := readUserCacheStockRun(t, "CACHE-7")
+	closing := newUserCacheClose(t, stock)
 	mentors := userTeeMachines(3)
 	for index, machine := range mentors {
 		machine.Id = fmt.Sprintf("mentor-%02d", index)
@@ -156,6 +157,7 @@ func TestE2eUserCache7(t *testing.T) {
 			world.answer(turn)
 		}
 
+		stock.at(0, 2, func() { world.cut(ctx, dana) })
 		turn := agent.prompt(ctx, userCache7Task)
 		if turn.failure != "" || turn.answer != "The two piers hold five boats." || world.seller.service.Remaining() != 0 {
 			calls := world.seller.service.Calls()
@@ -259,9 +261,13 @@ func TestE2eUserCache7(t *testing.T) {
 				t.Fatalf("the device keeps %+v, not one pair for the run and one for its mentor", pairs)
 			}
 		}
-		world.requireLedger(ctx, directFixtureFunding, dana)
-		world.requirePrivate(map[string]string{"the task": userCache7Task, "a brief": userCache7Left, "a question": questions[0], "a file": "three boats at the left pier", "advice": "Look at pier 1 again."})
-		stock.finish()
+		// what the calls held and paid stands on the broker's stores alone
+		stock.at(1, 2, func() { world.cut(ctx, dana) })
+		dana.events.settled(ctx, agent.agent.Id().String(), 0)
+		closing.Screens().Says(userTeeLaptop, userTeeView, "The two piers hold five boats.", string(sidecar.HarnessEventAutoRetryStart), "Two boats at the right pier.")
+		// each answered turn of the agent's and its children's, and each consult; the reviewer's call is in its verdict
+		world.finish(ctx, closing, dana, len(workers)-retries+len(consults), map[string]string{"the task": userCache7Task,
+			"a brief": userCache7Left, "a question": questions[0], "a file": "three boats at the left pier", "advice": "Look at pier 1 again."}, nil)
+		stock.finish(t)
 	})
-	stock.report(t)
 }

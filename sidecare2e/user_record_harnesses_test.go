@@ -233,6 +233,13 @@ func (self *rec6Window) Call(tool string, args map[string]any) *rec6Reply {
 	return reply
 }
 
+// The model runs a command in Claude Code's own shell.
+func (self *rec6Window) Shell(line string) {
+	self.t.Helper()
+	self.move(&rec6Move{Op: rec6OpShell, Text: line})
+	self.calls = append(self.calls, "Bash")
+}
+
 // The data of a tool's answer.
 func (self *rec6Window) data(reply *rec6Reply, out any) {
 	self.t.Helper()
