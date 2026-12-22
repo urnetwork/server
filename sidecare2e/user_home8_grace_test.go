@@ -286,6 +286,7 @@ func (self *userHome8Journey) open(ctx context.Context, name string, text string
 	}
 	opened := &userHome8Network{WorldNetwork: network, text: text}
 	self.hosted(ctx, network, func() {
+		self.awaitHostedInUse(ctx, name+"'s laptop", network.Owner().Sidecar())
 		repoId, err := network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
 		if err != nil {
 			t.Fatalf("%s's repo: %v", name, err)
@@ -312,6 +313,19 @@ func (self *userHome8Journey) hosted(ctx context.Context, network *WorldNetwork,
 	}
 }
 
+// Waits until a device uses the hosted store by api's own answer: one that has not asked yet would take the plan's next
+// store for the one its content is in.
+func (self *userHome8Journey) awaitHostedInUse(ctx context.Context, device string, core *sidecar.Sidecar) {
+	self.t.Helper()
+	if err := controlPlaneAwait(ctx, userHome8ShownLimit, 100*time.Millisecond, func() (bool, error) {
+		_, known := core.StorageLimits()
+		current, inUse := core.StorageStoreRefs()
+		return known && current.Mode == sidecar.StorageModeHosted && inUse.Mode == sidecar.StorageModeHosted, nil
+	}); err != nil {
+		self.t.Fatalf("%s did not take the hosted store: %v", device, err)
+	}
+}
+
 // The owner's phone, admitted while the store was hosted.
 func (self *userHome8Journey) openPhone(ctx context.Context, space *sdk.NetworkSpace, network *userHome8Network) (phone *userSdkPhone) {
 	self.t.Helper()
@@ -329,6 +343,7 @@ func (self *userHome8Journey) openPhone(ctx context.Context, space *sdk.NetworkS
 			return app
 		}, sdk.SidecarComponentEvs)
 		userFindAdmitPhone(ctx, self.t, network.Owner(), phone.app)
+		self.awaitHostedInUse(ctx, network.Name+"'s phone", phone.app.Core())
 		awaitWorldRepoKeys(self.t, ctx, self.world, network.WorldNetwork, network.repo.RepoId())
 	})
 	return phone
