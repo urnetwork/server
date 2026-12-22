@@ -239,8 +239,10 @@ func withDue6Desk(t *testing.T, settings *due6Settings, run func(testing.TB, con
 			if core.Harness == nil {
 				core.Harness = sidecar.DefaultHarnessSettings()
 			}
-			// an awake laptop renews its claim on a run every half minute, which a jump of its clock leaves no time for
+			// an awake laptop renews its claim on a run every half minute, which a jump of its clock leaves no time for: the
+			// next renewal finds its tokens past their time, and one failed renewal ends the run
 			core.Harness.SessionClaimDuration, core.Harness.SessionClaimMaxDuration = settings.Calendar, settings.Calendar
+			core.Harness.SessionClaimRenewAfter = settings.Calendar / 2
 		}
 		network, err := world.AddNetwork(ctx, "dana-deadline", 1, func(_ string, core *sidecar.SidecarSettings) { adjust(core) })
 		if err != nil {
