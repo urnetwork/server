@@ -5,6 +5,8 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -236,12 +238,75 @@ func writeSite7Ledger(t *testing.T, site string, ledger []byte, publication *har
 	return site1Read(t, name)
 }
 
-// Holds the staged site to be the one the bench's files make: it was built with this ledger (testdata/site7/stage.sh).
-func requireSite7Ledger(t *testing.T, name string, want []byte) {
+// A digest of one of the bench's files, as a record's source names it.
+var site7Digest = regexp.MustCompile(`\b[0-9a-f]{64}\b`)
+
+// A claim ledger as the site's build reads it.
+type site7Ledger struct {
+	Switches    map[string]bool   `json:"switches"`
+	Definitions []map[string]any  `json:"definitions"`
+	Evidence    []map[string]any  `json:"evidence"`
+	Withdrawals []*site7Withdrawn `json:"withdrawals"`
+}
+
+// A record the page no longer shows, and why.
+type site7Withdrawn struct {
+	EvidenceId string `json:"evidenceId"`
+	Reason     string `json:"reason"`
+}
+
+func readSite7Ledger(t *testing.T, data []byte) *site7Ledger {
 	t.Helper()
-	built := site1Read(t, filepath.Join("testdata", "site7", name))
-	if !bytes.Equal(built, want) {
-		t.Fatalf("the site was built with testdata/site7/%s, and the bench's files give another one now. Write it, and stage the site again:\n%s", name, want)
+	ledger := &site7Ledger{}
+	// a field this type lacks would go uncompared
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(ledger); err != nil {
+		t.Fatalf("read a claim ledger: %v\n%s", err, data)
+	}
+	return ledger
+}
+
+// Everything a site is built from: the ledger with each record named by its place, and its source without the digest.
+// A site shows neither, and both change with any byte of the bench's files.
+func (self *site7Ledger) words() *site7Ledger {
+	places := []string{}
+	for index, record := range self.Evidence {
+		id, source := fmt.Sprint(record["id"]), fmt.Sprint(record["source"])
+		places = append(places, id, fmt.Sprintf("record %d", index))
+		record["id"], record["source"] = fmt.Sprintf("record %d", index), site7Digest.ReplaceAllString(source, "")
+	}
+	names := strings.NewReplacer(places...)
+	for _, withdrawn := range self.Withdrawals {
+		withdrawn.EvidenceId, withdrawn.Reason = names.Replace(withdrawn.EvidenceId), names.Replace(withdrawn.Reason)
+	}
+	return self
+}
+
+// Holds the ledger written from publication to name the bench's files by their digests, and the staged site to be the
+// one those files make: it was built with testdata/site7/name (testdata/site7/stage.sh), which says the same.
+func requireSite7Ledger(t *testing.T, name string, written []byte, publication *harnessbench.TagPublication) {
+	t.Helper()
+	digest := func(data []byte) string {
+		sum := sha256.Sum256(data)
+		return hex.EncodeToString(sum[:])
+	}
+	now := readSite7Ledger(t, written)
+	if len(now.Evidence) == 0 {
+		t.Fatalf("the bench's files gave the page no number:\n%s", written)
+	}
+	last := now.Evidence[len(now.Evidence)-1]
+	from := publication.Results
+	if last["basis"] == "projected" {
+		from = publication.Projections
+	}
+	if last["id"] != fmt.Sprintf("value-%s-%s", last["basis"], digest(publication.Report)[:12]) ||
+		!strings.HasSuffix(fmt.Sprint(last["source"]), ", SHA-256 "+digest(from)) {
+		t.Errorf("the record does not name the bench's files: %v from %v", last["id"], last["source"])
+	}
+	built := readSite7Ledger(t, site1Read(t, filepath.Join("testdata", "site7", name)))
+	if !reflect.DeepEqual(built.words(), now.words()) {
+		t.Fatalf("the site was built with testdata/site7/%s, and the bench's files give another one now. Write it, and stage the site again:\n%s", name, written)
 	}
 }
 
@@ -399,8 +464,8 @@ func TestE2eUserSite7(t *testing.T) {
 		t.Fatalf("the shipped ledger publishes the guides before a release:\n%s", shipped)
 	}
 	before := writeSite7Ledger(t, site, released, projections)
-	requireSite7Ledger(t, "ledger-projected.json", before)
-	requireSite7Ledger(t, "ledger-measured.json", writeSite7Ledger(t, site, before, results))
+	requireSite7Ledger(t, "ledger-projected.json", before, projections)
+	requireSite7Ledger(t, "ledger-measured.json", writeSite7Ledger(t, site, before, results), results)
 
 	runSite7(t, func(ctx context.Context, tb testing.TB, world *userOffWorld, variant string) {
 		copied := ""

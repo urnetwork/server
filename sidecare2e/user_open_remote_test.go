@@ -33,11 +33,15 @@ const (
 	open9Text  = open9First + "\n\n" + open9Next + "\n\nIt took four minutes.\n\n" + open9Last + "\n"
 	open9Ask   = "Leave what the build said beside its output."
 	open9Done  = "The report is there."
+
+	// How many windows a part of the case may open.
+	open9WindowCount = 100
 )
 
 // open9Place is the enclave, the agent that works in it and the phone it was started from.
 type open9Place struct {
 	*userEncWorld
+	closing *caseClose
 	room    *userImportRoom
 	phone   *userEncPhone
 	builder string
@@ -47,14 +51,18 @@ type open9Place struct {
 // Runs a part of the case on Dana's enclave, where her agent has written the report and read it back.
 func runUserOpen9(t *testing.T, who string, run func(ctx context.Context, t testing.TB, place *open9Place)) {
 	t.Helper()
+	closing := newCaseClose(t, "OPEN-9", nil)
 	settings := newUserEncSettings(who)
+	settings.ConfigureWorld = closing.join
 	settings.Measured, settings.Models, settings.Timeout = newUserTeeEnclaves(t), userEncWideModels(), 9*time.Minute
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
+		world.public.expectWindowEnds(closing, open9WindowCount)
 		room, _ := world.create(ctx, t, open9Name, false, "--egress=auto")
 		world.openEdge(ctx, t, room)
 		world.measure(ctx, t, room)
 		par15RegisterSsh(t, ctx, world.desk.core)
-		place := &open9Place{userEncWorld: world, room: room, phone: world.manage(ctx, t, room, open9Name)}
+		world.expectRoomEnds(closing, room)
+		place := &open9Place{userEncWorld: world, closing: closing, room: room, phone: world.manage(ctx, t, room, open9Name)}
 		place.builder = place.phone.launch(ctx, t, "builder")
 		place.turn(ctx, t, open9Ask, open9Done,
 			parDeskCall(t, "report", "write", map[string]any{"path": open9Path, "content": open9Text}),
@@ -62,7 +70,17 @@ func runUserOpen9(t *testing.T, who string, run func(ctx context.Context, t test
 		place.runId = place.phone.run(t, place.builder).Id()
 		place.holds(t, "after the agent wrote it", open9Text)
 		run(ctx, t, place)
+		world.finishClose(ctx, t, closing, room)
 	})
+}
+
+// Holds every service to have none of texts, by what each is, which one of Dana's devices showed.
+func (self *open9Place) private(t testing.TB, texts map[string]string) {
+	t.Helper()
+	self.requirePrivate(t, texts)
+	for kind, text := range texts {
+		self.closing.Plant(self.closing.currentCapture(), kind, text)
+	}
 }
 
 // Has the agent take Dana's words and make calls one after another, none of which may fail.
@@ -147,7 +165,7 @@ func (self *userTeeRelay) carriedPlain(text string) bool {
 
 // The calls by which the agent asks its enclave's daemon for a save that is the person's to make: over the link's own
 // protocol at the terminal command that relays it, in the person's name, and as a tool.
-func open9Attempts(t testing.TB, text string) []*computetest.ScriptedToolCall {
+func open9Attempts(t testing.TB, room *userImportRoom, text string) []*computetest.ScriptedToolCall {
 	t.Helper()
 	fields := map[string]any{"path": open9Path, "base": "0", "text": text}
 	lines := []string{}
@@ -163,9 +181,11 @@ func open9Attempts(t testing.TB, text string) []*computetest.ScriptedToolCall {
 		}
 		lines = append(lines, string(line))
 	}
+	// the image's own ur has the container's socket built in, where the room's is told of it
+	socket := fmt.Sprintf("export XDG_RUNTIME_DIR='%s' UR_INSTANCE='%s'\n", room.path("run"), userImportRoomInstance)
 	return []*computetest.ScriptedToolCall{
-		parDeskCall(t, "link", "bash", map[string]any{"command": "ur harness rpc --manage <<'LINES' 2>&1\n" + strings.Join(lines, "\n") + "\nLINES\necho \"ended $?\""}),
-		parDeskCall(t, "tool", "bash", map[string]any{"command": userEncMcpCall(t, sidecar.HarnessRpcFileSave, fields)}),
+		parDeskCall(t, "link", "bash", map[string]any{"command": socket + "ur harness rpc --manage <<'LINES' 2>&1\n" + strings.Join(lines, "\n") + "\nLINES\necho \"ended $?\""}),
+		parDeskCall(t, "tool", "bash", map[string]any{"command": socket + userEncMcpCall(t, sidecar.HarnessRpcFileSave, fields)}),
 	}
 }
 
@@ -231,8 +251,8 @@ func TestE2eUserOpen9(t *testing.T) {
 		place.holds(t, "after both changes", text)
 
 		// 2: the agent asks for a save in her name, and its enclave's daemon refuses it
-		turn := place.turn(ctx, t, saveAsk, "It would not take it.", open9Attempts(t, forged)...)
-		if shell := readUserEncShell(t, turn, "link"); shell.TimedOut || !strings.Contains(shell.Stdout, "ended ") || strings.Contains(shell.Stdout, "ended 0\n") ||
+		turn := place.turn(ctx, t, saveAsk, "It would not take it.", open9Attempts(t, place.room, forged)...)
+		if shell := readUserEncShell(t, turn, "link"); shell.TimedOut || !strings.Contains(shell.Stdout, "the daemon refused the session") || strings.Contains(shell.Stdout, "ended 0\n") ||
 			strings.Contains(shell.Stdout, `"success":true`) {
 			t.Errorf("the agent's save over the link's protocol answered %+v", shell)
 		}
@@ -299,6 +319,7 @@ func TestE2eUserOpen9(t *testing.T) {
 		if line := view.Revision.File().Line(); line != "Waits for "+open9Name+" · "+open9Path {
 			t.Errorf("the waiting save reads %q", line)
 		}
+		place.closing.Screens().Says(open6Phone, open6EditorShown, "Waits for "+open9Name+" · "+open9Path, toldAll)
 		if shown := card(); shown.ReadOnly != open9Away || shown.Preview != "" {
 			t.Errorf("with the enclave away its report's card reads %+v", shown)
 		}
@@ -341,7 +362,7 @@ func TestE2eUserOpen9(t *testing.T) {
 		if phone.relay.carriedPlain("fennel canary") {
 			t.Error("the link to the enclave carried the report unsealed")
 		}
-		place.requirePrivate(t, map[string]string{"OPEN-9 report": "fennel canary", "OPEN-9 edit": told, "OPEN-9 path": open9Path})
+		place.private(t, map[string]string{"OPEN-9 report": "fennel canary", "OPEN-9 edit": told, "OPEN-9 path": open9Path})
 		qualification.hold()
 	})
 }
@@ -372,12 +393,17 @@ func TestE2eUserOpen9Console(t *testing.T) {
 		if shown := window.awaitText(ctx, t, "the report's card", "Open "+open9Path+"? [Enter to open, Esc to the prompt] "); !strings.Contains(shown, open9Host) ||
 			!strings.Contains(shown, open9First) || len(editors.all(t)) != 0 {
 			t.Errorf("before she opened it, the terminal showed %q", shown)
+		} else {
+			open6Showed(open6Laptop, open6TerminalShown, shown)
 		}
 		window.press(t, "\r")
 		editors.await(ctx, t, window, 0, userOpenVisual).checkCopy(t, temp, filepath.Base(open9Path), open9Text)
 		place.holds(t, "while her editor has it", open9Text)
 		editors.tell(ctx, t, window, "line 3 "+told, "save", "quit")
-		window.awaitText(ctx, t, "the save", fmt.Sprintf("Saved %s · +1 −1", open9Path))
+		saved := fmt.Sprintf("Saved %s · +1 −1", open9Path)
+		open6Showed(open6Laptop, open6TerminalShown, window.awaitText(ctx, t, "the save", saved))
+		open6Showed(open6Laptop, "her own editor", strings.Replace(open9Text, open9Next, told, 1))
+		place.closing.Screens().Says(open6Laptop, open6TerminalShown, "Open "+open9Path+"? [Enter to open, Esc to the prompt] ", open9Host, saved)
 		text := strings.Replace(open9Text, open9Next, told, 1)
 		place.holds(t, "after her editor closed", text)
 		checkUserOpenGone(t, temp)
@@ -402,7 +428,7 @@ func TestE2eUserOpen9Console(t *testing.T) {
 		if link.count() == 0 || link.carriedPlain("fennel canary") {
 			t.Errorf("the laptop's link to the enclave had %d flows, or carried the report unsealed", link.count())
 		}
-		place.requirePrivate(t, map[string]string{"OPEN-9 report": "fennel canary", "OPEN-9 edit": told, "OPEN-9 path": open9Path})
+		place.private(t, map[string]string{"OPEN-9 report": "fennel canary", "OPEN-9 edit": told, "OPEN-9 path": open9Path})
 		qualification.hold()
 	})
 }
