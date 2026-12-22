@@ -72,6 +72,10 @@ type home3File struct {
 func home3Settings() *userVariantSettings {
 	settings := DefaultUserVariantSettings(userVariantStore)
 	settings.Phone, settings.Laptop = false, false
+	// a sleeping phone is woken
+	settings.Configure = append(settings.Configure, func(world *WorldSettings) {
+		world.SidecarYamlLines = append(world.SidecarYamlLines, "  wake: {enabled: true}")
+	})
 	return settings
 }
 
@@ -683,6 +687,8 @@ func TestE2eUserHome3OlderHead(t *testing.T) {
 			t.Fatalf("the laptop's second plan is %s", status)
 		}
 		store.awaitOpen(ctx, t, app, home3Plan, second)
+		// a write alone raises no pin: the laptop has seen a version once it reads it (§11.9)
+		store.awaitRead(ctx, t, world.Laptop, home3Plan, second)
 		if count := alarms["phone"].Load() + alarms["laptop"].Load(); count != 0 {
 			t.Errorf("%d alarms before the old disk is in", count)
 		}
@@ -727,8 +733,8 @@ func TestE2eUserHome3OlderHead(t *testing.T) {
 	})
 }
 
-// A fresh read on the phone is refused, not because the NAS is away, and no screen of the phone's or the laptop's shows
-// one of texts.
+// A fresh read on the phone and a read by the laptop's agent are refused, not because the NAS is away, and neither
+// device shows one of texts.
 func (self *home3Store) refusesHead(ctx context.Context, t testing.TB, what string, texts ...string) {
 	t.Helper()
 	var content strings.Builder
@@ -748,15 +754,30 @@ func (self *home3Store) refusesHead(ctx context.Context, t testing.TB, what stri
 		return !errors.Is(last, sidecar.ErrEvsHolderOffline) && !errors.Is(last, sidecar.ErrSocketReset), nil
 	})
 	file := self.open(ctx, t, self.world.Phone.app, home3Plan)
-	read, _ := self.read(ctx, t, self.laptop, home3Plan)
-	for _, text := range texts {
-		if string(file.Data) == text {
-			t.Errorf("the phone shows the plan of %s", what)
-		}
-		if read.Content == text {
-			t.Errorf("the laptop shows the plan of %s", what)
-		}
+	if slices.Contains(texts, string(file.Data)) {
+		t.Errorf("the phone shows the plan of %s", what)
 	}
+
+	// until the laptop reaches the NAS again its agent reads the device's own copy, as of what it read last
+	var read *home3File
+	var refusal *userStartSelectionMcpError
+	defer func() {
+		if t.Failed() {
+			t.Logf("the laptop reads the plan of %s as %+v, %+v", what, read, refusal)
+		}
+	}()
+	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the laptop to refuse "+what, func(ctx context.Context) (bool, error) {
+		read, refusal = self.read(ctx, t, self.laptop, home3Plan)
+		if slices.Contains(texts, read.Content) {
+			return false, fmt.Errorf("the laptop took %s: %+v", what, read)
+		}
+		return refusal != nil && !home3Offline(refusal), nil
+	})
+}
+
+// Whether a refusal says that the store's device is away.
+func home3Offline(refusal *userStartSelectionMcpError) bool {
+	return strings.Contains(refusal.Message+string(refusal.Data), "EVS_HOLDER_OFFLINE")
 }
 
 // HOME-3's "the NAS's disk fills". Sam caps the store under what it holds, which refuses as a full disk does: new content
