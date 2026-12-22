@@ -466,29 +466,47 @@ func TestE2eUserDue13(t *testing.T) {
 		heard.wantOrder(t, desk.named("part-"), desk.named("extra-"))
 
 		// 3: one extra's search takes the idle cores while the others hold long calls of their own
+		t.Cleanup(func() {
+			if t.Failed() {
+				t.Logf("the archive's search, as the events tell it:\n%s", heard.due13Story(t, "archive"))
+			}
+		})
+		ended := func() bool {
+			return len(heard.matching(t, due13Tool(sidecar.HarnessEventToolExecutionEnd, "archive"))) != 0
+		}
 		archived := extras.turn(t, "The archive names the meridian.")
 		extraTurns[0].stall.Release()
 		searching := heard.awaitRunning(ctx, t, "an extra's search", "archive")
 		desk.awaitBusy(ctx, t, meter, "an extra's search")
-		// the lead launches the first pass's check and waits on the eight that stay at work, so the check is all of the first
-		// pass that asks for a core
-		launched := role.turn(t, "", append(due13Launches(t, partModel, "checks", []string{due13Check}),
-			dueCall(t, "wait-others", "agent_wait", map[string]any{"agents": desk.due13Asked(t, "extras", extraNames, extraTurns[2:]), "mode": "any"}))...)
+		// an extra ends and the lead asks its model what is next. That is first-pass work too: the search makes room for it,
+		// and runs again once the model has answered
+		atWork := desk.due13Asked(t, "extras", extraNames, extraTurns[2:])
+		wait := func(id string, names []string) *computetest.ScriptedToolCall {
+			return dueCall(t, id, "agent_wait", map[string]any{"agents": names, "mode": "any"})
+		}
+		// the lead launches the first pass's check as one more extra ends, and waits for the others. It asks its model nothing
+		// in between, so the check is all of the first pass that then asks for a core
+		launched := role.turn(t, "", wait("wait-next", atWork[:1]), due13Launches(t, partModel, "checks", []string{due13Check})[0], wait("wait-others", atWork[1:]))
 		extraTurns[1].stall.Release()
 		role.request(ctx, t, launched)
 		asked := len(desk.calls(leadModel))
+		heard.until(ctx, t, "the extra's search to stop for the lead", func() bool { return heard.searchWaits(t, searching, "archive") || ended() })
+		launched.stall.Release()
+		heard.until(ctx, t, "the extra's search to run again", func() bool { return heard.working("archive") || ended() })
+		if ended() {
+			t.Fatal("the extra's search ended before the check was launched")
+		}
+		desk.awaitBusy(ctx, t, meter, "the extra's search, run again,")
 
-		// 4: the check needs that core: the search stops and waits, and the check runs through at once
+		// 4: the check needs a core: it is launched though the search goes on, the search stops and waits, and the check runs
+		// through at once
 		read := parts.turn(t, "", dueCall(t, "check-read", "read", map[string]string{"path": "brief.md"}))
 		checked := parts.turn(t, "The parts are checked.")
 		// the lead stays for the extras still at work, so that each one's end finds it waiting
 		stayed := role.turn(t, "", dueCall(t, "wait-rest", "agent_wait", map[string]any{"agents": extraNames, "mode": "all"}))
 		finished := role.turn(t, "The atlas is written.")
-		launched.stall.Release()
+		extraTurns[2].stall.Release()
 		parts.request(ctx, t, read)
-		ended := func() bool {
-			return len(heard.matching(t, due13Tool(sidecar.HarnessEventToolExecutionEnd, "archive"))) != 0
-		}
 		heard.until(ctx, t, "the extra's search to stop for the check", func() bool { return heard.searchWaits(t, searching, "archive") || ended() })
 		if ended() {
 			t.Fatal("the extra's search ended before the check needed its core, so nothing was preempted")
@@ -522,7 +540,7 @@ func TestE2eUserDue13(t *testing.T) {
 		// the cores are idle again: the same search runs whole, asked for once. It starts from the first file every time, so
 		// the last few show that it ran
 		desk.due13Trim(t, "archive", due13ArchiveKept)
-		extraTurns[2].stall.Release()
+		extraTurns[3].stall.Release()
 		if answer := dueText(role.request(ctx, t, stayed)); !strings.Contains(answer, "The parts are checked.") {
 			t.Fatalf("the lead did not hear of the check:\n%s", dueTail(desk.heard(t, stayed)))
 		}
@@ -534,7 +552,7 @@ func TestE2eUserDue13(t *testing.T) {
 			t.Fatalf("the extra asked for its search %d times", len(started))
 		}
 		archived.stall.Release()
-		for _, turn := range extraTurns[3:] {
+		for _, turn := range extraTurns[4:] {
 			turn.stall.Release()
 		}
 		if answer := dueText(role.request(ctx, t, finished)); strings.Count(answer, "This extra is written.") < due13ExtraCount-1 || !strings.Contains(answer, "The archive names the meridian.") {
@@ -569,6 +587,34 @@ func (self *dueDeskEvents) matching(t testing.TB, found func(*sidecar.HarnessEve
 		}
 	}
 	return at
+}
+
+// A call's start, its end and its waits, with every wait for a host or a key and the last report of the laptop, for a
+// test that failed.
+func (self *dueDeskEvents) due13Story(t testing.TB, callId string) string {
+	t.Helper()
+	events, _ := self.read(t)
+	lines, report := []string{}, ""
+	for i := range events {
+		event := &events[i]
+		record := event.Wait()
+		shown := record != nil && (record.CallId == callId || record.Row == "K-97" || record.Row == "K-19") ||
+			due13Tool(sidecar.HarnessEventToolExecutionStart, callId)(event) || due13Tool(sidecar.HarnessEventToolExecutionEnd, callId)(event)
+		if !shown && event.Type != sidecar.HarnessEventHosts {
+			continue
+		}
+		text, err := event.Json()
+		if err != nil {
+			text = []byte(err.Error())
+		}
+		line := fmt.Sprintf("%d %s", i, text[:min(len(text), 700)])
+		if shown {
+			lines = append(lines, line)
+		} else {
+			report = line
+		}
+	}
+	return strings.Join(append(lines[max(0, len(lines)-40):], report), "\n")
 }
 
 // Where each of these agents' first work began, which is after it got its place.
