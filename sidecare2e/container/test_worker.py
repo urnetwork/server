@@ -60,7 +60,7 @@ class DriverTest(unittest.TestCase):
     def test_a_site_reaches_the_worker_only_where_it_was_built(self):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory).resolve()
-            self.assertIsNone(worker.build_site(folder, str(folder / "absent")))
+            self.assertIsNone(worker.build_site(folder, folder / "absent"))
             site, tools = folder / "site-source", folder / "tools"
             (site / "node_modules").mkdir(parents=True)
             tools.mkdir()
@@ -70,7 +70,7 @@ class DriverTest(unittest.TestCase):
                            'echo script >"$5/assets/a.js"\necho film >"$5/videos/v"\n', encoding="utf-8")
             npx.chmod(0o755)
             with mock.patch.dict(os.environ, {"PATH": f"{tools}:{os.environ['PATH']}"}):
-                bundle = worker.build_site(folder, str(site))
+                bundle = worker.build_site(folder, site)
             with tarfile.open(bundle) as archive:
                 self.assertEqual({"index.html", "assets", "assets/a.js"}, set(archive.getnames()))
 
@@ -83,20 +83,21 @@ class DriverTest(unittest.TestCase):
             (sidecar / "engine.go").write_text("package sidecar\n", encoding="utf-8")
             subprocess.run(["git", "init", "--quiet", str(sidecar)], check=True)
             stream = io.BytesIO()
-            campaign = {"paths": {"server": worker.SERVER, "sidecar": sidecar}, "hosts": ["127.0.0.1 table.example\n"],
+            build = SimpleNamespace(hosts=["127.0.0.1 table.example\n"], manifest={"tests": [{"directory": "server/evshost"}]})
+            campaign = {"paths": {"server": worker.SERVER, "sidecar": sidecar}, "build": build,
                         "module": {"Replace": [{"New": {"Path": "../sidecar"}}, {"New": {"Path": "./third_party/pgx"}}]},
                         "revisions": {"sidecar": ("a" * 40, "modified")}, "plan": [phase("TestE2eUserStart2")],
-                        "selection": ["--test", "START-2"], "seed": "7", "manifest": {"tests": []}, "files": {}}
-            site = Path(directory) / "site.tar"
-            site.write_bytes(b"synthetic")
+                        "selection": ["--test", "START-2"], "seed": "7"}
             campaign["plan"][0]["command"] = ["go", "test", "./sidecare2e"]
             settings = SimpleNamespace(mode="nightly")
-            worker.write_input(stream, settings, campaign, "2/3")
+            worker.write_input(stream, settings, campaign, "2/3", {})
             stream.seek(0)
             with tarfile.open(fileobj=stream) as archive:
                 self.assertNotIn(worker.SITE_ENVIRONMENT, archive.extractfile("work/fixture-env.sh").read().decode())
-            stream, campaign["files"] = io.BytesIO(), {"site.tar": site}
-            worker.write_input(stream, settings, campaign, "2/3")
+            site = Path(directory) / worker.SITE_BUNDLE
+            site.write_bytes(b"synthetic")
+            stream = io.BytesIO()
+            worker.write_input(stream, settings, campaign, "2/3", {worker.SITE_BUNDLE: site})
             stream.seek(0)
             with tarfile.open(fileobj=stream) as archive:
                 names = archive.getnames()
@@ -107,16 +108,103 @@ class DriverTest(unittest.TestCase):
                 self.assertFalse([name for name in names if name.endswith(".go")])
                 self.assertIn("work/src/server/sidecare2e/run.py", names)
                 self.assertIn("work/src/server/third_party/pgx", names)
+                self.assertTrue(archive.getmember("work/src/server/evshost").isdir())
                 self.assertIn("127.0.0.1 table.example", text("work/hosts"))
                 self.assertEqual(f"sidecar\t{'a' * 40}\tmodified\n", text("work/src/pins.tsv"))
                 self.assertIn("'nightly' '/work/fixture-env.sh' '/receipts/runs' '--test' 'START-2' '--shard' '2/3' '--seed' '7'",
                               text("work/run.sh"))
-                self.assertIn(f"export {worker.SITE_ENVIRONMENT}='/binaries/site.tar'", text("work/fixture-env.sh"))
-                self.assertIn("binaries/site.tar", names)
+                self.assertIn(f"export {worker.SITE_ENVIRONMENT}='/binaries/{worker.SITE_BUNDLE}'", text("work/fixture-env.sh"))
+                self.assertIn(f"binaries/{worker.SITE_BUNDLE}", names)
                 self.assertEqual(0o700, archive.getmember("work/portable").mode)
                 for name in ("pg.yml", "pg_maintenance.yml"):
                     self.assertIn('authority: "127.0.0.1:55432"', text(f"work/portable/vault/local/{name}"))
                 self.assertIn('authority: "127.0.0.1:56379"', text("work/portable/vault/local/redis.yml"))
+
+
+class BuildTest(unittest.TestCase):
+    """The build's bookkeeping, with a go command that writes its arguments where a binary would go."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.folder = Path(directory.name).resolve()
+        go = self.folder / "go"
+        go.write_text("#!/bin/bash\nif [[ $1 == version ]]; then echo go version go1.27.5 any/any; exit; fi\n"
+                      "if [[ $1 == env ]]; then echo /goroot; exit; fi\n"
+                      "if [[ $1 == mod ]]; then cat go.mod.json; exit; fi\necho \"$@\" >> \"${0%/go}/commands\"\n"
+                      "while [[ $1 != -o ]]; do shift; done\necho \"$PWD $3\" > \"$2\"\n", encoding="utf-8")
+        go.chmod(0o755)
+        sidecar = self.folder / "sidecar"
+        (sidecar / "cli").mkdir(parents=True)
+        (sidecar / "sidecartest").mkdir()
+        (self.folder / "binaries").mkdir()
+        needs = {"TestE2eUserStore5": [("host-table", "store5", "")], "TestE2eUserSite2": [("module-test", "sidecar/sidecartest", "a")],
+                 "TestE2eUserModel2": [("test-binary", "UR_ENGINE=sidecar", "")]}
+        nested = self.folder / "sdk/js"
+        nested.mkdir(parents=True)
+        (nested / "go.sum").write_text("example.test/only-js v1.0.0 h1:a=\n", encoding="utf-8")
+        (nested / "go.mod.json").write_text(json.dumps({"Module": {"Path": "example.test/sdk/js"}, "Require": [
+            {"Path": "example.test/both", "Version": "v1.0.0"}, {"Path": "example.test/only-js", "Version": "v1.0.0"}]}),
+            encoding="utf-8")
+        module = {"Module": {"Path": "example.test/server"}, "Require": [{"Path": "example.test/both", "Version": "v1.0.0"}]}
+        self.build = worker.Build(str(go), self.folder / "binaries", module,
+                                  {"server": worker.SERVER, "sidecar": sidecar, "sdk": self.folder / "sdk"}, needs)
+
+    def phases(self, *names, tags="t"):
+        phases = [phase(name, command=["go", "test", "-tags", tags, "./sidecare2e"]) for name in names]
+        for one in phases:
+            self.build.add(one)
+        return phases
+
+    def test_a_site_is_built_once_for_the_shards_that_open_it(self):
+        self.build.needs |= {name: [("site", "mmm/site", "")] for name in ("TestE2eUserTier18", "TestE2eUserTier20Page")}
+        bundle = self.folder / worker.SITE_BUNDLE
+        with mock.patch.object(worker, "build_site", return_value=bundle) as built:
+            plain, first, second = self.phases("TestE2eUserStart2", "TestE2eUserTier18", "TestE2eUserTier20Page")
+        self.assertEqual(1, built.call_count)
+        for one in (first, second):
+            self.assertEqual(bundle, self.build.shard_files([one])[worker.SITE_BUNDLE])
+        self.assertNotIn(worker.SITE_BUNDLE, self.build.shard_files([plain]))
+
+    def test_each_shard_gets_only_what_its_phases_run(self):
+        plain, other, table, module, binary = self.phases(
+            "TestE2eUserStart2", "TestE2eUserStart1", "TestE2eUserStore5", "TestE2eUserSite2", "TestE2eUserModel2")
+        files = {name: set(self.build.shard_files([one])) - self.build.common for name, one in
+                 (("plain", plain), ("other", other), ("table", table), ("module", module), ("binary", binary))}
+        tested = {name: [file for file in served if file.startswith("sidecare2e-")] for name, served in files.items()}
+        self.assertEqual({"ur", *tested["plain"]}, files["plain"])
+        self.assertEqual(files["plain"], files["other"])
+        self.assertIn("ur-store5", files["table"])
+        self.assertNotIn("ur", files["table"])
+        self.assertNotEqual(tested["plain"], tested["table"])
+        self.assertEqual(1, len(files["module"] - files["plain"]))
+        self.assertEqual({self.build.manifest["inputs"]["TestE2eUserModel2"]["UR_ENGINE"]["file"]}, files["binary"] - files["plain"])
+        self.assertEqual({"go.mod.json", "test2json"}, set(self.build.shard_files([{"unavailable": "no"}])))
+
+    def test_a_binary_is_built_once_and_a_host_table_serves_its_tests_alone(self):
+        self.phases("TestE2eUserStart2", "TestE2eUserStart1", "TestE2eUserStore5")
+        self.phases("TestE2eUserStart2")
+        commands = (self.folder / "commands").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(commands), len(set(commands)))
+        self.assertEqual({("", ()), ("store5", ("TestE2eUserStore5",))},
+                         {(entry["host_table"], tuple(entry["only"])) for entry in self.build.manifest["tests"]})
+        overlay = json.loads((self.folder / "binaries/store5.overlay.json").read_text(encoding="utf-8"))
+        self.assertEqual([str(self.folder / "sidecar/api_hosts_v1.json")], list(overlay["Replace"]))
+        self.assertEqual(2, sum("-overlay" in command for command in commands))
+        self.assertEqual(1, len(self.build.hosts))
+
+    def test_a_tag_that_reaches_a_nested_module_adds_it_and_what_it_requires(self):
+        self.phases("TestE2eUserStart2")
+        self.phases("TestE2eUserSite5", tags="t,sidecar_page_console")
+        commands = (self.folder / "commands").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(["-modfile" in command for command in commands if "./sidecare2e" in command], [False, True])
+        module_file = self.folder / "binaries/sdk.js.mod"
+        text = module_file.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith((worker.SERVER / "go.mod").read_text(encoding="utf-8")))
+        self.assertIn("replace example.test/sdk/js => ../sdk/js", text)
+        self.assertIn("require example.test/only-js v1.0.0", text)
+        self.assertNotIn("example.test/both", text)
+        self.assertIn("example.test/only-js", module_file.with_suffix(".sum").read_text(encoding="utf-8"))
 
 
 class GoStandInTest(unittest.TestCase):
@@ -124,7 +212,7 @@ class GoStandInTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.folder = Path(directory.name)
-        self.manifest = {"go_version": "go1.27.5", "platform": "linux/arm64", "tests": []}
+        self.manifest = {"go_version": "go1.27.5", "platform": "linux/arm64", "tests": [], "inputs": {}}
 
     def go(self, *arguments):
         manifest = self.folder / "manifest.json"
