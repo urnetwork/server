@@ -23,6 +23,7 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
 const (
@@ -49,7 +50,9 @@ func TestE2eUserCache1(t *testing.T) {
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		clock, otherClock := &directFixtureClock{}, &userCache1TokyoClock{}
-		seller := newUserCacheSeller(t, clock, nil)
+		// a TEE seller's instance has no timer: it keeps a prefix until load evicts it (DESIGN-COMPUTE §50.9), and the clock
+		// moves 40 minutes here
+		seller := newUserCacheSeller(t, clock, func(settings *computetest.FakePrefixCacheSettings) { settings.Lifetime = 24 * time.Hour })
 		publishUserCacheListing(t, ctx, world, nil)
 		dana := newUserCacheNetwork(t, ctx, world, "dana-cache-head", 2, func(index int, settings *sidecar.SidecarSettings) {
 			if index == 0 {

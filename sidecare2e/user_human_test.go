@@ -596,6 +596,8 @@ esac
 // stand-in anywhere else is only text. Nothing fills it, npm refuses it, no dialog opens in the terminal or on Sam's
 // phone, and the record keeps the command as the agent wrote it.
 func TestE2eUserHuman6OwnShell(t *testing.T) {
+	stock := readUserHumanStock(t, "HUMAN-6")
+	t.Cleanup(func() { stock.report(t) })
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("requires stock git")
@@ -637,19 +639,22 @@ func TestE2eUserHuman6OwnShell(t *testing.T) {
 		shell := fixture.harness.cli.command(ctx, "/bin/sh", "-c", command)
 		shell.Dir = fixture.harness.project
 		shell.Env = append(slices.Clone(shell.Env), "PATH="+directory+":"+filepath.Dir(executable)+":/usr/bin:/bin", "NPM_FIXTURE_LOG="+log)
-		terminal, err := pty.Start(shell)
-		if err != nil {
-			t.Fatalf("open the session's terminal: %v", err)
-		}
-		defer terminal.Close()
-		screen, err := io.ReadAll(terminal)
-		if err != nil && !errors.Is(err, syscall.EIO) {
-			t.Fatalf("read the session's terminal: %v", err)
-		}
-		var refused *exec.ExitError
-		if err := shell.Wait(); !errors.As(err, &refused) || refused.ExitCode() != 1 {
-			t.Fatalf("npm took a stand-in's text for a code: %v", err)
-		}
+		var screen []byte
+		stock.outage(ctx, t, sam, func() {
+			terminal, err := pty.Start(shell)
+			if err != nil {
+				t.Fatalf("open the session's terminal: %v", err)
+			}
+			defer terminal.Close()
+			screen, err = io.ReadAll(terminal)
+			if err != nil && !errors.Is(err, syscall.EIO) {
+				t.Fatalf("read the session's terminal: %v", err)
+			}
+			var refused *exec.ExitError
+			if err := shell.Wait(); !errors.As(err, &refused) || refused.ExitCode() != 1 {
+				t.Fatalf("npm took a stand-in's text for a code: %v", err)
+			}
+		})
 		if text := strings.TrimSpace(string(screen)); text != "npm error code EOTP" {
 			t.Fatalf("the session's terminal shows %q", text)
 		}
@@ -688,6 +693,7 @@ func TestE2eUserHuman6OwnShell(t *testing.T) {
 			t.Fatalf("Sam's phone reads the refused command %d times, want once as the agent wrote it", recorded)
 		}
 		sam.privacy.Add(sidecartest.PrivacyClassHook, "session terminal", screen)
+		stock.pass()
 	})
 }
 
@@ -708,6 +714,8 @@ var userHumanIdPattern = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}
 // The rules of the same case on one device: no id an agent or a process can read answers the dialog, Submit fills
 // nothing until Dana's touch, no event shows the dialog, and a device with no presence check asks nobody and says so.
 func TestE2eUserHuman7Presence(t *testing.T) {
+	stock := readUserHumanStock(t, "HUMAN-7")
+	t.Cleanup(func() { stock.report(t) })
 	runUserHuman(t, func(ctx context.Context, t testing.TB, dana *userHumanWorld) {
 		password, forged := dana.privacy.CanaryText("registry password"), dana.privacy.CanaryText("a process's own answer")
 		login := userHumanCall(t, "POST", "/v1/login", map[string]string{"password": "⟦ask:password:Registry⟧"})
@@ -749,10 +757,12 @@ func TestE2eUserHuman7Presence(t *testing.T) {
 				}
 			}
 		}
-		if still := dialog.await(ctx, t); still.Version != shown.Version || len(agent.parked(t, "login")) != 1 ||
-			dana.registry.total() != 0 || dana.person.askedCount() != dana.enrolledAsks {
-			t.Fatalf("a process moved the private dialog: %+v", still)
-		}
+		stock.outage(ctx, t, dana, func() {
+			if still := dialog.await(ctx, t); still.Version != shown.Version || len(agent.parked(t, "login")) != 1 ||
+				dana.registry.total() != 0 || dana.person.askedCount() != dana.enrolledAsks {
+				t.Fatalf("a process moved the private dialog: %+v", still)
+			}
+		})
 
 		// Dana submits and has not touched the sensor yet
 		asked, touch := dana.person.hold()
@@ -831,6 +841,7 @@ func TestE2eUserHuman7Presence(t *testing.T) {
 		if dana.registry.total() != 1 || dana.person.askedCount() != dana.enrolledAsks+1 {
 			t.Fatalf("the laptop's call reached the registry or Dana: %d requests", dana.registry.total())
 		}
+		stock.pass()
 	})
 }
 
@@ -1037,6 +1048,8 @@ type userHumanNight struct {
 // Needs you counts it, an answer four hours later fills it, and one nobody answers ends declined when its time is up,
 // whether the value would be typed or is a saved one she only confirms.
 func TestE2eUserHuman9Unattended(t *testing.T) {
+	stock := readUserHumanStock(t, "HUMAN-9")
+	t.Cleanup(func() { stock.report(t) })
 	// a schedule's pause limit, from its first waiting call
 	const pauseLimit = 12 * time.Hour
 	const asked, saved = "⟦ask:password:registry⟧", "⟦secret:registry⟧"
@@ -1099,12 +1112,19 @@ func TestE2eUserHuman9Unattended(t *testing.T) {
 
 			want, ended := sidecar.HarnessParkedExpired, sidecar.HarnessWaitDeadline
 			if night.answered {
-				morning := parked.ParkedAt.Add(4 * time.Hour)
-				calendar.advanceTo(morning)
-				calendar.long.AdvanceTo(morning)
-				if still := dialog.await(ctx, t); still.Version != shown.Version || dana.registry.total() != before {
-					t.Fatalf("the %s night's dialog did not wait for the morning: %+v", night.name, still)
+				outage := stock.outage
+				if night.name != "first" {
+					// one night's outage is enough
+					outage = (*userHumanStock)(nil).outage
 				}
+				outage(ctx, t, dana, func() {
+					morning := parked.ParkedAt.Add(4 * time.Hour)
+					calendar.advanceTo(morning)
+					calendar.long.AdvanceTo(morning)
+					if still := dialog.await(ctx, t); still.Version != shown.Version || dana.registry.total() != before {
+						t.Fatalf("the %s night's dialog did not wait for the morning: %+v", night.name, still)
+					}
+				})
 				value := ""
 				if night.typed {
 					value = password
@@ -1160,6 +1180,7 @@ func TestE2eUserHuman9Unattended(t *testing.T) {
 		if dana.registry.total() != 2 || dana.person.askedCount() != dana.enrolledAsks+2 || len(dana.savedSecrets(t)) != 1 {
 			t.Fatalf("four nights sent %d pushes after %d confirmations", dana.registry.total(), dana.person.askedCount()-dana.enrolledAsks)
 		}
+		stock.pass()
 	})
 }
 
@@ -1231,6 +1252,8 @@ func userHumanSeek(t testing.TB, capture *sidecartest.PrivacyCapture, label, val
 // the redactor decodes; and no model call, event, log line, record entry, transcript, export, list or file on her
 // devices, nor anything URnetwork stores or serves, holds one.
 func TestE2eUserHuman10Service(t *testing.T) {
+	stock := readUserHumanStock(t, "HUMAN-10")
+	t.Cleanup(func() { stock.report(t) })
 	audit := sidecartest.NewPrivacyCapture()
 	adjust := func(settings *sidecar.SidecarSettings) {
 		settings.Log = audit.Logger("phone log")
@@ -1319,7 +1342,14 @@ func TestE2eUserHuman10Service(t *testing.T) {
 			t.Fatal(err)
 		}
 		agent.awaitCalls(ctx, t, 2)
-		dialog.cancel(t, dialog.await(ctx, t))
+		early := dialog.await(ctx, t)
+		// the agent's next call follows Dana's answer at once and needs the store, so she answers once it is back
+		stock.outage(ctx, t, dana, func() {
+			if still := dialog.await(ctx, t); still.Version != early.Version || len(agent.parked(t, "early")) != 1 || dana.registry.total() != 0 {
+				t.Fatalf("the waiting dialog moved without Dana: %+v", still)
+			}
+		})
+		dialog.cancel(t, early)
 		if outcome := agent.awaitResumed(ctx, t, "early"); outcome != sidecar.HarnessParkedDenied {
 			t.Fatalf("the declined push ended %q", outcome)
 		}
@@ -1475,5 +1505,6 @@ func TestE2eUserHuman10Service(t *testing.T) {
 		for _, finding := range audit.Scan() {
 			t.Errorf("a typed value reached %s", finding)
 		}
+		stock.pass()
 	})
 }

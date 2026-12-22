@@ -175,7 +175,7 @@ func TestE2eUserCache9Direct(t *testing.T) {
 			return answer
 		}
 		launch := &computetest.ScriptedToolCall{Id: "launch-1", Name: sidecar.HarnessToolAgentLaunch,
-			Arguments: fmt.Sprintf(`{"name":"left-grader","model":%q,"instructions":%q}`, model.name(), userCache9Brief)}
+			Arguments: fmt.Sprintf(`{"name":"left-grader","model":%q,"instructions":%q,"tools":["read","ls"]}`, model.name(), userCache9Brief)}
 		if launching.Add(-1) == 0 {
 			launch = &computetest.ScriptedToolCall{Id: "wait-1", Name: sidecar.HarnessToolAgentWait, Arguments: `{"agent":"left-grader"}`}
 		}
@@ -248,17 +248,17 @@ func TestE2eUserCache9Direct(t *testing.T) {
 		for index, call := range calls[1:] {
 			own, request := read(call)
 			if own != link {
-				t.Fatalf("call %d has a salt or routing key of its own", index+2)
+				t.Errorf("call %d has a salt or routing key of its own", index+2)
 			}
 			shared := len(first.members["tools"])
 			for _, block := range first.blocks[:first.head+1] {
 				shared += len(block)
 			}
 			if !slices.Equal(request.blocks[:first.head+1], first.blocks[:first.head+1]) {
-				t.Fatalf("call %d has another head than the first run's", index+2)
+				t.Errorf("call %d has another head than the first run's", index+2)
 			}
 			if want := uint64(shared / userCacheFormsTokenBytes); call.Usage.CachedInputTokens < want*95/100 || want < 1024 {
-				t.Fatalf("call %d read %d tokens of the %d in the burst's head", index+2, call.Usage.CachedInputTokens, want)
+				t.Errorf("call %d read %d tokens of the %d in the burst's head", index+2, call.Usage.CachedInputTokens, want)
 			}
 		}
 

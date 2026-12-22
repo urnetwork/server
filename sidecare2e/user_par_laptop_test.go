@@ -9,6 +9,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -41,8 +42,8 @@ type userParDeskSettings struct {
 	ShownTimeout time.Duration
 	// One read of the store while its block is down.
 	OutageTimeout time.Duration
-	// How long the laptop's claim on a run holds where the case has a calendar.
-	CalendarClaim time.Duration
+	// How long a device's claim on a run holds.
+	SessionClaim time.Duration
 }
 
 func defaultUserParDeskSettings() *userParDeskSettings {
@@ -50,13 +51,14 @@ func defaultUserParDeskSettings() *userParDeskSettings {
 		CaseTimeout:   6 * time.Minute,
 		ShownTimeout:  60 * time.Second,
 		OutageTimeout: 20 * time.Second,
-		CalendarClaim: 48 * time.Hour,
+		SessionClaim:  48 * time.Hour,
 	}
 }
 
 // One scheduled run of a PAR case: its seed, which also picks the case's free choices, and its one added outage.
 type userParStock struct {
 	name      string
+	variant   string
 	seed      uint64
 	scheduled bool
 	chaos     bool
@@ -67,7 +69,13 @@ type userParStock struct {
 // Reads the schedule's leg, variant, seed and mode. A run outside the schedule takes seed 0 and adds no outage.
 func readUserParStock(t testing.TB, name string) *userParStock {
 	t.Helper()
-	stock := &userParStock{name: name}
+	return readUserParStockOn(t, name, "default")
+}
+
+// The same for a case of another variant.
+func readUserParStockOn(t testing.TB, name, variant string) *userParStock {
+	t.Helper()
+	stock := &userParStock{name: name, variant: variant}
 	leg, legSet := os.LookupEnv("SIDECAR_E2E_LEG")
 	chaos, chaosSet := os.LookupEnv("SIDECAR_E2E_CHAOS")
 	if !legSet && !chaosSet {
@@ -75,9 +83,9 @@ func readUserParStock(t testing.TB, name string) *userParStock {
 	}
 	seedText := os.Getenv(worldBurstSeedEnv)
 	seed, err := strconv.ParseUint(seedText, 10, 64)
-	if leg != "stack" || os.Getenv("SIDECAR_E2E_VARIANT") != "default" || (chaos != "0" && chaos != "1") ||
+	if leg != "stack" || os.Getenv("SIDECAR_E2E_VARIANT") != variant || (chaos != "0" && chaos != "1") ||
 		err != nil || strconv.FormatUint(seed, 10) != seedText {
-		t.Fatalf("the %s schedule requires the default stack variant, a canonical decimal seed and an explicit chaos mode", name)
+		t.Fatalf("the %s schedule requires the %s stack variant, a canonical decimal seed and an explicit chaos mode", name, variant)
 	}
 	stock.seed, stock.scheduled, stock.chaos = seed, true, chaos == "1"
 	return stock
@@ -101,8 +109,8 @@ func (self *userParStock) report(t testing.TB) {
 	if !self.completed || self.cuts != wantCuts {
 		t.Fatalf("%s completed=%t with %d store outages, want %d", self.name, self.completed, self.cuts, wantCuts)
 	}
-	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":"default","seed":%q,"chaos":%t,"faults":%d}`,
-		self.name, strconv.FormatUint(self.seed, 10), self.chaos, self.cuts)
+	t.Logf(`SIDECAR_E2E_QUALIFICATION {"case":%q,"leg":"stack","variant":%q,"seed":%q,"chaos":%t,"faults":%d}`,
+		self.name, self.variant, strconv.FormatUint(self.seed, 10), self.chaos, self.cuts)
 }
 
 // What one case needs of its desk.
@@ -122,6 +130,8 @@ type userParDeskArgs struct {
 	Calendar bool
 	// Whether the world runs the broker, for a case that spends or raises a budget.
 	Compute bool
+	// The variant the case's header names; empty for default.
+	Variant string
 }
 
 // One computer of the person's: its Sidecar and daemon, and the app and the CLI over that daemon.
@@ -188,7 +198,7 @@ func withUserParDesk(t *testing.T, name string, args *userParDeskArgs, run func(
 		t.Skip("requires stock git")
 	}
 	executable := userParExecutable(t)
-	stock := readUserParStock(t, name)
+	stock := readUserParStockOn(t, name, cmp.Or(args.Variant, "default"))
 	t.Cleanup(func() { stock.report(t) })
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: args.Models})
@@ -311,15 +321,20 @@ func (self *userParDesk) enrollOwn(ctx context.Context, t testing.TB, args *user
 	}
 }
 
+// Has a device's claims on its runs outlast the case. A run whose claim is not renewed in time ends at once (QD-2094), and
+// neither a day's jump of the calendar nor an outage, for which the hosted store drains most of a minute, leaves time to.
+func (self *userParDeskSettings) holdSessions(settings *sidecar.SidecarSettings) {
+	settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = self.SessionClaim, self.SessionClaim
+	settings.Harness.SessionClaimRenewAfter = self.SessionClaim / 2
+}
+
 // The settings of the person's device of that name. The devices enroll side by side, and the laptop's name is the first.
 func (self *userParDesk) policy(args *userParDeskArgs, settings *sidecar.SidecarSettings, name string) {
 	settings.UserRoot = userStoreLabelRoot
+	self.settings.holdSessions(settings)
 	if self.calendar != nil && strings.HasSuffix(name, "-0") {
 		// the Harness's own: the servers hold the device's signed writes and tokens to the real one
 		settings.Harness.SetClockForTest(self.calendar)
-		// a day's jump leaves no time for the renewals a day would hold, and a lease that lapsed closes its agent
-		claim := self.settings.CalendarClaim
-		settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = claim, claim
 	}
 	if self.compute != nil {
 		self.compute.configureDevice("", settings)
@@ -544,13 +559,31 @@ type userParAgent struct {
 // Opens an agent from the app over the machine's daemon, with the app's listener on its run.
 func (self *userParMachine) open(ctx context.Context, t testing.TB, name, model string) *userParAgent {
 	t.Helper()
-	agent := &userParAgent{machine: self, model: model}
+	return self.openSpec(ctx, t, &sidecar.HarnessAgentSpec{Name: name, Model: model})
+}
+
+// The same with the task, or the run's budget, that spec names.
+func (self *userParMachine) openSpec(ctx context.Context, t testing.TB, spec *sidecar.HarnessAgentSpec) *userParAgent {
+	t.Helper()
+	name := spec.Name
+	agent := &userParAgent{machine: self, model: spec.Model}
 	if self.container == nil {
 		agent.parent = t.TempDir()
 		self.harness.SetHost(userBotFileWorkspace(agent.parent))
 	}
 	if self.container == nil {
-		id, err := self.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q}`, name, model))
+		request := map[string]any{"name": name, "model": spec.Model}
+		if spec.Task != "" {
+			request["task"] = spec.Task
+		}
+		if spec.Budget != nil {
+			request["budget"] = map[string]any{"run": float64(spec.Budget.RunNanoUsd) / 1e9}
+		}
+		encoded, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := self.view.NewAgent(string(encoded))
 		if err != nil {
 			t.Fatalf("open %s from the app: %v", name, err)
 		}
@@ -559,7 +592,9 @@ func (self *userParMachine) open(ctx context.Context, t testing.TB, name, model 
 	} else {
 		// an enclave's agents are its own Harness's to start, in the profile no app's request names, and the app then opens
 		// the one that runs by its name
-		opened, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: name, Model: model, Profile: sidecar.HarnessProfileEnclave})
+		enclave := *spec
+		enclave.Profile = sidecar.HarnessProfileEnclave
+		opened, err := self.harness.NewAgent(ctx, &enclave)
 		if err != nil {
 			t.Fatalf("start %s in the enclave: %v", name, err)
 		}
@@ -587,9 +622,15 @@ func (self *userParAgent) finish(t testing.TB) {
 	}
 }
 
-// Sends the person's prompt from the app and answers where in the feed its turn begins.
+// Sends the person's prompt from the app once the agent is idle, and answers where in the feed its turn begins. A turn's
+// record is still leaving when agent_settled comes, and until it has, the Harness refuses a prompt as a running agent's.
 func (self *userParAgent) prompt(t testing.TB, text string) int {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(self.feed.ctx, self.feed.settings.ShownTimeout)
+	defer cancel()
+	if err := self.WaitForIdle(ctx); err != nil {
+		t.Fatalf("%s's last turn did not end: %v", self.Name(), err)
+	}
 	from := len(self.feed.shown())
 	if err := self.machine.view.Prompt(self.id, text); err != nil {
 		t.Fatalf("prompt %s from the app: %v", self.Name(), err)
@@ -935,10 +976,17 @@ func (self *userParDesk) script(t testing.TB, turns ...*computetest.ScriptedTurn
 // strong harness holds a new prompt's first write until it has (§33.6). The turns count from the one after the plan.
 func (self *userParDesk) planned(t testing.TB, turns ...*computetest.ScriptedTurn) *userParScript {
 	t.Helper()
+	return self.plannedFiles(t, []string{}, turns...)
+}
+
+// planned, for work of several turns on files: the plan names them, as the strong harness steers back an agent that
+// works outside its plan for some turns (§35.8).
+func (self *userParDesk) plannedFiles(t testing.TB, paths []string, turns ...*computetest.ScriptedTurn) *userParScript {
+	t.Helper()
 	first, planId := turns[0].Match, fmt.Sprintf("plan-%d", self.turnCount)
 	arguments, err := json.Marshal(map[string]any{
 		"goal": first.UserText, "done": "The person has what they asked for", "first_pass": []string{"work"}, "deadline": "in an hour",
-		"steps": []map[string]string{{"id": "work", "title": "Do what was asked", "state": string(sidecar.AgentWorkDoing)}},
+		"steps": []map[string]any{{"id": "work", "title": "Do what was asked", "state": sidecar.AgentWorkDoing, "makes": paths}},
 	})
 	if err != nil {
 		t.Fatalf("write the plan of %q: %v", first.UserText, err)

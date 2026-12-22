@@ -99,7 +99,7 @@ func (self *userBot1VariantJourney) open(ctx context.Context, t testing.TB, phon
 		}
 		return opened
 	}
-	terminal := newUserBotAgentsCli(ctx, t, executable, core, sidecar.DefaultSidecarSettings().LocalSettings, sidecar.HarnessDaemonMethods()...)
+	terminal := newUserBotAgentsCli(ctx, t, executable, core, sidecar.DefaultSidecarSettings().LocalSettings)
 	opened.prompt = func(ctx context.Context, t testing.TB, prompt, answer string) string {
 		t.Helper()
 		return runUserBotFileTerminal(ctx, t, terminal, name, prompt, answer)
@@ -120,7 +120,7 @@ func (self *userBot1VariantAgent) turn(ctx context.Context, t testing.TB, prompt
 	output := self.prompt(ctx, t, prompt, answer)
 	shown := checkUserBotFileEvents(ctx, t, self.events, steps, answer, true)
 	if output != "" {
-		checkUserBotFileRender(t, output, steps)
+		checkUserBotFileRender(t, output, steps, shown.tools)
 	}
 	if err := self.agent.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)

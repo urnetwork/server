@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
@@ -129,11 +131,11 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 			t.Fatal("the phone does not list the laptop as a live device")
 		}
 		if output, err := laptop.run(ctx, "status"); err != nil || !strings.Contains(output, "online") {
-			t.Fatalf("ur status on the laptop: %v\n%s", err, output)
+			t.Errorf("ur status on the laptop: %v\n%s", err, output)
 		}
 		userStart2SshKey(ctx, t, laptop)
 		if output, err := laptop.run(ctx, "keys", "rotate", repoId.String()); err != nil || !strings.Contains(output, "generation") {
-			t.Fatalf("ur keys rotate on the laptop: %v\n%s", err, output)
+			t.Errorf("ur keys rotate on the laptop: %v\n%s", err, output)
 		}
 
 		// the laptop reads what was there and writes what the phone then reads
@@ -203,22 +205,35 @@ func runUserStart2Store(t *testing.T, run *userVariantRun) {
 				{repo: notes, path: userStart2SavedPath, versions: []*caseFileWrite{{"phone", len(saved)}}},
 				{repo: notes, path: userStart2NewPath, versions: []*caseFileWrite{{"laptop", len(note)}}},
 			},
-			statements: []string{"sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "sidecar_admit by phone"},
+			statements: []string{"indexer_set by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "sidecar_admit by phone",
+				"key_register by laptop", "key_revoke by laptop"},
 		})
 		closing.finish(ctx, t)
 		run.Complete()
 	})
 }
 
-// Keeps every token and key a login takes from api, which only its own process may hold, and answers how many so far.
+// Keeps the token and the key each login takes from api, which only its own process may hold, and answers how many so
+// far. What the enrolled device itself exchanges at /oauth/token afterwards is its own.
 func keepUserStart2Tokens(t testing.TB, world *userVariantWorld, capture *sidecartest.PrivacyCapture) func() int {
 	t.Helper()
 	var stateLock sync.Mutex
 	kept := 0
 	api := world.World.T3().Api()
 	api.SetApiHook(func(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
+		login := request.URL.Path == "/network/auth-keys"
+		if request.URL.Path == "/oauth/token" {
+			asked, err := io.ReadAll(request.Body)
+			request.Body.Close()
+			request.Body = io.NopCloser(bytes.NewReader(asked))
+			if err != nil {
+				return nil, err
+			}
+			form, err := url.ParseQuery(string(asked))
+			login = err == nil && form.Get("grant_type") == oauth.DeviceCodeGrantType
+		}
 		reply, err := serve()
-		if err != nil || reply.StatusCode != http.StatusOK || (request.URL.Path != "/oauth/token" && request.URL.Path != "/network/auth-keys") {
+		if err != nil || reply.StatusCode != http.StatusOK || !login {
 			return reply, err
 		}
 		body, err := io.ReadAll(reply.Body)

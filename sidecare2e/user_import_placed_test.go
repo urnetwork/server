@@ -71,6 +71,18 @@ func (self *userImportRoom) skills(t testing.TB) map[string]string {
 	return skills
 }
 
+// The skills an import's harness has beside sidecar's own, which its install puts there under a name no pack can take.
+func userImportSkillsBesideSidecar(t testing.TB, skills map[string]string) map[string]string {
+	t.Helper()
+	text, err := sidecar.SkillText(sidecar.SkillProfileInstalledEnclave)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := map[string]string{sidecar.SkillName: text}
+	maps.Copy(all, skills)
+	return all
+}
+
 func requireUserImportSkills(t testing.TB, room *userImportRoom, want map[string]string) {
 	t.Helper()
 	if placed := room.skills(t); !maps.Equal(placed, want) {
@@ -134,7 +146,7 @@ func TestE2eUserImp17(t *testing.T) {
 
 		// 6. the swap, and then the Get
 		room := world.get(ctx, t, pack.Name, pack.Repo, "--harness", "claude", "--off", first, "--on", second)
-		want := maps.Clone(image)
+		want := userImportSkillsBesideSidecar(t, image)
 		want["lint"] = string(pack.Files[second].Data)
 		requireUserImportSkills(t, room, want)
 		placed := []string{}
@@ -221,7 +233,7 @@ func TestE2eUserImp15(t *testing.T) {
 		unlicensed := world.pack(t, computetest.FakePackNoLicence)
 		room := world.get(ctx, t, unlicensed.Name, unlicensed.Repo, "--harness", "claude")
 		world.takeCards(t, userImportAction)
-		requireUserImportSkills(t, room, map[string]string{"unlicensed": string(unlicensed.Files["skills/unlicensed/SKILL.md"].Data)})
+		requireUserImportSkills(t, room, userImportSkillsBesideSidecar(t, map[string]string{"unlicensed": string(unlicensed.Files["skills/unlicensed/SKILL.md"].Data)}))
 		room.requireAnswers(ctx, t)
 
 		// 5. each folder under its signed licence
@@ -229,9 +241,9 @@ func TestE2eUserImp15(t *testing.T) {
 		world.release(t, "0.4.2-1", &computetest.FakeFeaturedSkill{Pack: docs, Commit: world.head(ctx, t, docs.Repo)})
 		room = world.getMore(ctx, t, docs.Name, docs.Name, "--harness", "claude")
 		world.takeCards(t, userImportAction)
-		requireUserImportSkills(t, room, map[string]string{
+		requireUserImportSkills(t, room, userImportSkillsBesideSidecar(t, map[string]string{
 			"doc-outline": string(docs.Files["skills/doc-outline/SKILL.md"].Data), "doc-tables": string(docs.Files["skills/doc-tables/SKILL.md"].Data),
-		})
+		}))
 
 		// 6. the pack's root moves to another licence: the import keeps the one Dana read, and says no more of it
 		mixed := world.pack(t, computetest.FakePackMixedLicence)
@@ -278,7 +290,11 @@ func TestE2eUserImp19(t *testing.T) {
 
 		// 3. the state and the spend the app has, beside the values of the review
 		row := world.installed(t, "skills")
-		line := fmt.Sprintf("skills  %s  codex  %s  %s  %s this month", row.Phase, fields.Model, fields.Commit, userImportUsd(row.MonthSpentNanoUsd))
+		spent := "none"
+		if row.MonthSpentNanoUsd != 0 {
+			spent = userImportUsd(row.MonthSpentNanoUsd)
+		}
+		line := fmt.Sprintf("skills  %s  codex  %s  %s  %s this month", row.Phase, fields.Model, fields.Commit, spent)
 		if row.Phase == "" || row.Reference.Enclave == "" {
 			t.Fatalf("the app shows no state of the import: %+v", row)
 		}

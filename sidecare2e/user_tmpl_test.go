@@ -42,6 +42,8 @@ const (
 	tmpl16Confused = "local-gemma-off"
 	tmpl16Line     = "Run `make lint` before you finish"
 	tmpl16Fixture  = "tmpl-16-stand-ins"
+	// The Harness the bench ran. A source build has no version of its own to name.
+	tmpl16Harness = "bench-1"
 	// What each scripted call takes, on the bench's own clock.
 	tmpl16CallMs = 1000
 	tmpl16Rounds = 3
@@ -266,7 +268,7 @@ func (self *tmpl16Runner) measure(t testing.TB, ctx context.Context, row sidecar
 // The exact setup the bench measured model in.
 func tmpl16Cell(row sidecar.ProgramTemplateRow, model string) sidecar.ProgramTemplateCell {
 	return sidecar.ProgramTemplateCell{Template: row.Id, Manifest: row.Sha256, Model: model, ModelVersion: "1", Strength: string(harnessbench.StrengthWeak),
-		HarnessVersion: sidecar.Version, Serving: "local"}
+		HarnessVersion: tmpl16Harness, Serving: "local"}
 }
 
 // The local engine of these cases, with one model of each of three makers, each measured for strength where one is given.
@@ -580,7 +582,7 @@ func TestE2eUserTmpl17(t *testing.T) {
 			t.Fatalf("the gallery shows Guardrails %v", versions)
 		}
 		world.expireDue(ctx, t, tmpl17Trigger)
-		world.host.awaitRuns(ctx, t, "acme/api", 1)
+		world.awaitRuns(ctx, t, "acme/api", 1)
 		if runs, ran := world.host.ran("acme/api", "golangci-lint"); len(runs) != 1 || !slices.Equal(ran, []string{before}) || runs[0].RunnerId != world.room.device.Sidecar().Identity().SidecarId {
 			t.Fatalf("Monday's run of Guardrails 1.0 ran golangci-lint %v in %+v", ran, runs)
 		}
@@ -738,7 +740,7 @@ func TestE2eUserTmpl19(t *testing.T) {
 		}
 		monday, _ := trigger.Next(world.calendar.Now())
 		world.roomOffUntil(ctx, t, monday.Add(2*time.Hour))
-		world.host.awaitRuns(ctx, t, "acme/api", 1)
+		world.awaitRuns(ctx, t, "acme/api", 1)
 		world.awaitSchedule(ctx, t, installed.Program, "Monday's run after build1's return", func(row *sidecar.ProgramListSchedule) bool {
 			return row.LastOutcome == sidecar.ProgramScheduleCompleted
 		})

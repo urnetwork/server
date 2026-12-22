@@ -418,8 +418,22 @@ func (self *due29Bench) trial(ctx context.Context, trial harnessbench.DeadlineTr
 	}
 	// The last work report waits out its interval on the trial's clock, and closing waits for it.
 	defer func() {
-		clock.Advance(time.Second)
-		harness.Close()
+		closed := make(chan struct{})
+		go func() {
+			defer close(closed)
+			harness.Close()
+		}()
+		// The report may come after any one step of the clock, so it goes on until the Harness has closed.
+		tick := time.NewTicker(time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-closed:
+				return
+			case <-tick.C:
+				clock.Advance(time.Second)
+			}
+		}
 	}()
 	sources.Bind(harness)
 	agent, err := harness.NewAgent(ctx, spec)

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -512,16 +513,54 @@ func TestT3RowsPartsHoldEachRowOnce(t *testing.T) {
 	}
 }
 
-// Every FS row registered on T3, under §22.8's rules with the nightly seeds (sidecar-t3.sh's rows).
-func TestT3Rows(t *testing.T) {
+// The cases registered on T3 that server/controller runs there: their windows' contracts come from server's controller
+// through a platform only that package's tests hold (sidecartest.BridgeNetPlatform), and a Net of this package refuses a
+// client on sidecartest's own (NetSettings.RefusePlatformFakes).
+var t3RowsElsewhere = []struct {
+	row, caseName string
+	// the test that runs the case on T3, and its file from this package
+	testName, file string
+}{
+	{row: "FS-38", testName: "TestFs38OnT3", file: "../controller/connect_bridge_m4_test.go"},
+	{row: "FS-38", caseName: "shares", testName: "TestFs38ShareOnT3", file: "../controller/connect_bridge_m6_test.go"},
+	{row: "FS-56", testName: "TestFs56OnT3", file: "../controller/connect_bridge_m4_test.go"},
+}
+
+// What TestT3Rows runs: every case registered on T3 but those that run elsewhere.
+func t3RowRegistrations() []*fault.Registration {
 	registrations := []*fault.Registration{}
 	for _, registration := range fault.Registered() {
-		for _, tier := range registration.Tiers {
-			if tier == fault.TierT3 {
-				registrations = append(registrations, registration)
-			}
+		elsewhere := false
+		for _, other := range t3RowsElsewhere {
+			elsewhere = elsewhere || other.row == registration.Row && other.caseName == registration.Case
+		}
+		if !elsewhere && slices.Contains(registration.Tiers, fault.TierT3) {
+			registrations = append(registrations, registration)
 		}
 	}
+	return registrations
+}
+
+// A case TestT3Rows leaves out is registered on T3, and the test named for it is in the package that runs it.
+func TestT3RowsElsewhereHaveATest(t *testing.T) {
+	for _, other := range t3RowsElsewhere {
+		if fault.Lookup(other.row, other.caseName, fault.TierT3) == nil {
+			t.Errorf("%s %q is not registered on T3", other.row, other.caseName)
+		}
+		source, err := os.ReadFile(other.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(source), "func "+other.testName+"(") {
+			t.Errorf("%s has no %s, which runs %s %q on T3", other.file, other.testName, other.row, other.caseName)
+		}
+	}
+}
+
+// Every FS row registered on T3 that this package runs, under §22.8's rules with the nightly seeds (sidecar-t3.sh's
+// rows).
+func TestT3Rows(t *testing.T) {
+	registrations := t3RowRegistrations()
 	if len(registrations) == 0 {
 		t.Fatal("no FS row registered on T3")
 	}

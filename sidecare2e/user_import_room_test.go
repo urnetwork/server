@@ -41,6 +41,7 @@ type userImportRoom struct {
 	system *userImportRoomSystem
 	// Set before served closes.
 	container *sidecar.EnclaveContainer
+	binding   *sidecar.EnclaveSshBinding
 	served    chan struct{}
 	model     *userImportRoomModel
 
@@ -178,11 +179,15 @@ func (self *userImportRoomGuest) Install(ctx context.Context, request *sidecar.P
 // The slash commands the import's harness has, each with the one line its file gives.
 func (self *userImportRoom) commands() (map[string]string, error) {
 	commands := map[string]string{}
-	names, err := filepath.Glob(self.path("home/.claude/plugins/*/commands/*.md"))
+	installed, err := filepath.Glob(self.path("home/.claude/plugins/*/commands/*.md"))
 	if err != nil {
 		return nil, err
 	}
-	for _, name := range names {
+	own, err := filepath.Glob(self.path("home/.claude/commands/*.md"))
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range append(installed, own...) {
 		data, err := os.ReadFile(name)
 		if err != nil {
 			return nil, err
@@ -230,6 +235,14 @@ func (self *userImportRoom) place(item sidecar.ProgramImportItem, items []sideca
 		return other.Kind == "plugin" && other.Folder == item.Folder
 	}) {
 		return nil
+	}
+	if item.Kind == "commands" && harness == "claude" {
+		// a plugin that is off leaves its commands to be placed one by one, as the person's own
+		data, err := os.ReadFile(self.path("work/pack/" + item.Path))
+		if err != nil {
+			return err
+		}
+		return writeUserImportRoomFile(self.path(claude+"commands/"+item.Name), data, 0o600)
 	}
 	return fmt.Errorf("the room places no %s of %s", item.Kind, item.Path)
 }
@@ -379,7 +392,7 @@ func (self *userImportRoom) start(ctx context.Context) error {
 }
 
 // Has the import's harness take one call, as its own turn: the provider asks for the payment check first, and the
-// import shows as working until the call has its answer.
+// import shows as working until the call has its answer. A subagent's call holds it at work after the harness goes on.
 func (self *userImportRoom) turn(ctx context.Context, call *userFlHarnessCall) (*userFlHarnessReply, error) {
 	session := self.current()
 	self.stateLock.Lock()
@@ -393,14 +406,27 @@ func (self *userImportRoom) turn(ctx context.Context, call *userFlHarnessCall) (
 	}
 	self.work(1)
 	defer self.work(-1)
-	return session.call(call)
+	reply, err := session.call(call)
+	if err == nil {
+		switch call.Op {
+		case "aside":
+			self.work(1)
+		case "answer":
+			self.work(-1)
+		}
+	}
+	return reply, err
 }
 
+// Counts what the import works on. Its revision is new where it starts or stops working, not at each turn between.
 func (self *userImportRoom) work(change int) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
+	before := 0 < self.turns
 	self.turns += change
-	self.revision = sidecar.NewId()
+	if before != (0 < self.turns) {
+		self.revision = sidecar.NewId()
+	}
 }
 
 // What the room's provider observes of it.

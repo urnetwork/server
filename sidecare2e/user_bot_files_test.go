@@ -295,7 +295,8 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		}
 		defer desktopAgent.Close()
 		desktopRunId := desktopAgent.Run().Id()
-		for _, method := range sidecar.HarnessDaemonMethods() {
+		// as ur daemon registers them: it tells the person's call from one a harness made
+		for _, method := range git.daemon.HarnessMethods() {
 			if err := git.daemon.RegisterMethod(method); err != nil {
 				t.Fatal(err)
 			}
@@ -331,8 +332,8 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		} else {
 			output = runUserBotFileTerminal(ctx, t, terminal, desktopAgent.Name(), desktopPrompt, desktopAnswer)
 		}
-		checkUserBotFileRender(t, output, desktopSteps)
 		desktopTurn := checkUserBotFileEvents(ctx, t, desktopEvents, desktopSteps, desktopAnswer, verifyRecord)
+		checkUserBotFileRender(t, output, desktopSteps, desktopTurn.tools)
 		workspace = checkUserBotFileWorkspace(t, desktopWorkspace, true)
 		if verifyRecord {
 			workspace = filepath.Join(workspace, userBot1CloneDir)
@@ -355,15 +356,15 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 			checkUserBot1StockClone(ctx, t, git, remote, finalText,
 				[]string{"Add the rehearsal plan", phoneCommit, userBot1PersonCommit, desktopCommit, userBot1MergeCommit})
 			output = runUserBotFileTerminal(ctx, t, terminal, desktopAgent.Name(), userBot1HostPrompt, userBot1HostAnswer)
-			checkUserBotFileRender(t, output, desktopHostSteps)
 			desktopHost := checkUserBotFileEvents(ctx, t, desktopEvents, desktopHostSteps, userBot1HostAnswer, verifyRecord)
+			checkUserBotFileRender(t, output, desktopHostSteps, desktopHost.tools)
 			host.checkUntouched(t)
 			desktopRecordTurns = append(desktopRecordTurns, userBotFileTurn{userBot1HostPrompt, userBot1HostAnswer, desktopHostSteps, desktopHost})
 		}
 
 		output = runUserBotFileTerminal(ctx, t, terminal, desktopAgent.Name(), stalePrompt, staleAnswer)
-		checkUserBotFileRender(t, output, staleSteps)
 		desktopStale := checkUserBotFileEvents(ctx, t, desktopEvents, staleSteps, staleAnswer, verifyRecord)
+		checkUserBotFileRender(t, output, staleSteps, desktopStale.tools)
 		desktopRecordTurns = append(desktopRecordTurns, userBotFileTurn{stalePrompt, staleAnswer, staleSteps, desktopStale})
 		standingTip, standingWrite := verifyDesktop()
 		if standingTip != desktopTip || desktopModel.Remaining() != 0 || desktopModel.Saw([]byte(userBot1HostCanary)) || verifyRecord && standingWrite.PushId != desktopWrite.PushId {
@@ -940,17 +941,37 @@ func userBotFileTerminalTurn(ctx context.Context, cli *userGatewayCli, name, pro
 	return output.String(), nil
 }
 
-// Checks the person's terminal rendered each tool, its result, and the local cost.
-func checkUserBotFileRender(t testing.TB, output string, steps []userBotFileStep) {
+// Checks the person's terminal rendered each tool, the result the app received for it, and the local cost.
+func checkUserBotFileRender(t testing.TB, output string, steps []userBotFileStep, tools []userBotFileToolResult) {
 	t.Helper()
 	if !strings.Contains(output, "$0.00 this call") || !strings.Contains(output, "$0.00 this run") {
 		t.Fatal("the terminal omitted its zero local cost")
 	}
-	for _, step := range steps {
-		if !strings.Contains(output, step.name) || !strings.Contains(output, step.result) {
-			t.Fatalf("the terminal omitted %s or its result", step.name)
+	for i, step := range steps {
+		lines := []string{step.name, step.result}
+		if i < len(tools) {
+			lines = append(userBotFileTerminalLines(tools[i]), step.name)
+		}
+		for _, line := range lines {
+			if !strings.Contains(output, line) {
+				t.Fatalf("the terminal omitted %q of %s: %.6000q", line, step.name, output[max(0, strings.Index(output, step.name)):])
+			}
 		}
 	}
+}
+
+// What a terminal shows of a tool's result: its diff, else its last lines.
+func userBotFileTerminalLines(result userBotFileToolResult) []string {
+	settings := sidecar.DefaultHarnessSettings()
+	var details struct {
+		Diff string `json:"diff"`
+	}
+	if json.Unmarshal(result.details, &details) == nil && details.Diff != "" {
+		lines := strings.Split(sidecar.HarnessSanitize(details.Diff), "\n")
+		return lines[:min(len(lines), settings.TerminalDiffLineCount)]
+	}
+	lines := strings.Split(strings.TrimRight(sidecar.HarnessSanitize(result.text), "\n"), "\n")
+	return lines[max(0, len(lines)-settings.TerminalToolOutputLineCount):]
 }
 
 // Reads signed EVS provenance on the other device and checks the verified Git
