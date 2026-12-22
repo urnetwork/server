@@ -498,14 +498,16 @@ func concurrentLimitCreationExempt(authClient *AuthNetworkClientArgs, clientSess
 // unlimited). A Pro network at the Pro tier's limit, and a network whose
 // allowance is an Embed plan row that no plan changes, are told to free a slot
 // instead. The apps show the upgrade flow only for upgrade_required, and the
-// auth-client handler quotes an x402 Pro month only for it, so neither sells a
-// Pro plan that would not let the client connect.
+// auth-client handler quotes an agent an x402 Team month, whose clients are
+// Pro's, only for it, so neither sells a plan that would not let the client
+// connect.
 func concurrentClientLimitRefusal(override bool, isPro bool, proLimit int, connectedCount int) *AuthNetworkClientError {
 	if !override && !isPro && (proLimit <= 0 || connectedCount < proLimit) {
 		return &AuthNetworkClientError{
 			ClientLimitExceeded: true,
 			UpgradeRequired:     true,
 			Message:             "Your plan's concurrent client limit is reached. Upgrade to UR Pro to connect more clients.",
+			agentMessage:        "Your plan's concurrent client limit is reached. Remove or disconnect another client to connect this one. For more, a person can add a plan at " + agentPlanUrl + ".",
 		}
 	}
 	return &AuthNetworkClientError{

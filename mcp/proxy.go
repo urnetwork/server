@@ -219,8 +219,10 @@ func createProxy(
 
 	if authClientResult.Error != nil {
 		if authClientResult.Error.UpgradeRequired {
+			// the caller is an agent, whoever signed it in: its text offers
+			// no UR Pro
 			upgrade := &upgradeRequired{
-				message: authClientResult.Error.Message,
+				message: authClientResult.Error.AgentMessage(),
 			}
 			// at the plan's proxy cap: the Team month by x402 once it is
 			// sold, and until then no plan's terms at all (owner
@@ -229,7 +231,7 @@ func createProxy(
 				terms, err := controller.X402TermsFor(
 					fetchX402Resource,
 					skuId,
-					authClientResult.Error.Message,
+					authClientResult.Error.AgentMessage(),
 				)
 				if err == nil {
 					upgrade.terms = terms
@@ -237,7 +239,7 @@ func createProxy(
 			}
 			return nil, upgrade, nil
 		}
-		return nil, nil, errors.New(authClientResult.Error.Message)
+		return nil, nil, errors.New(authClientResult.Error.AgentMessage())
 	}
 
 	if authClientResult.ProxyConfigResult == nil {

@@ -77,6 +77,8 @@ func TestClientExitIsAProFeature(t *testing.T) {
 		freshChecks = append(freshChecks, fresh)
 		return false
 	})()
+	agent := false
+	defer Testing_SetIsAgentSession(func(clientSession *session.ClientSession) bool { return agent })()
 	clientSession := testClientExitSession(context.Background(), server.NewId(), server.NewId())
 	results := []*ClientExitResult{}
 	result, err := SetClientExit(&ClientExitArgs{}, clientSession)
@@ -94,6 +96,13 @@ func TestClientExitIsAProFeature(t *testing.T) {
 		connect.AssertEqual(t, result.Error.Message, "A unique exit IP is a UR Pro feature. Upgrade to UR Pro to use an exit IP no other device on your account shares.")
 	}
 	connect.AssertEqual(t, freshChecks, []bool{true, false, false})
+
+	// an agent is offered no plan
+	agent = true
+	result, err = GetClientExit(clientSession)
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, result.Error.UpgradeRequired, true)
+	connect.AssertEqual(t, result.Error.Message, "The network's plan doesn't include a unique exit IP. A person can add a plan at https://ur.io.")
 }
 
 // Database

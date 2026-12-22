@@ -2709,6 +2709,7 @@ func planUniqueExitCreate(
 		return nil, &AuthNetworkClientError{
 			UpgradeRequired: true,
 			Message:         "Unique exit IPs are a UR Pro feature. Upgrade to UR Pro to create unique-exit proxies.",
+			agentMessage:    "The network's plan doesn't include unique exit IPs. A person can add a plan at " + agentPlanUrl + ".",
 		}
 	}
 	settings := GetUniqueExitSettings()

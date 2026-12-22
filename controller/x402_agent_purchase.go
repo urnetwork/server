@@ -5,7 +5,7 @@ package controller
 // §51.8; Q-AG-3).
 //
 // An agent with no account reaches the agents' skus at POST /x402/purchase
-// (sku_id in the body; with no body, the Team month) and at
+// (sku_id in the body; with no body, x402AgentFirstSkuId) and at
 // POST /x402/agent/<sku> (one route per sku, as the Bazaar indexes a route per
 // paid call):
 //
@@ -315,11 +315,15 @@ func X402AgentPurchaseHandler(w http.ResponseWriter, r *http.Request) {
 func x402UnauthenticatedPurchase(w http.ResponseWriter, r *http.Request, clientSession *session.ClientSession, purchase *X402PurchaseArgs, resource string) {
 	sku := X402SkuById(purchase.SkuId)
 	if sku == nil {
+		if purchase.SkuId == X402SkuProMonth || purchase.SkuId == "" {
+			http.Error(w, x402NotSoldMessage(), http.StatusBadRequest)
+			return
+		}
 		http.Error(w, fmt.Sprintf("Unknown x402 sku: %s.", purchase.SkuId), http.StatusBadRequest)
 		return
 	}
 	if !x402AgentPreAuthSku(sku) {
-		http.Error(w, "Without an account, x402 sells a Team month, data packs and compute credit. A further seat is bought by its Team signed in.", http.StatusBadRequest)
+		http.Error(w, x402NotSoldMessage()+" A further seat is bought by its Team signed in.", http.StatusBadRequest)
 		return
 	}
 	payment, err := x402PresentedPayment(r.Header)
@@ -592,11 +596,15 @@ func X402WellKnownHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "x402 is not enabled.", http.StatusNotFound)
 		return
 	}
+	sales := x402AgentSalesText(X402Skus())
+	if sales == "" {
+		sales = "nothing now"
+	}
 	wellKnown := &X402WellKnown{
 		Version:   1,
 		Resources: []string{},
 		Instructions: strings.Join([]string{
-			"URnetwork sells agents a Team month, data packs and compute credit over x402, chain-neutral.",
+			"URnetwork sells agents " + sales + " over x402, chain-neutral. " + x402PersonAddsPlan,
 			"POST a resource with no account to be quoted its terms (402); pay them, and the answer makes an agent-only network and gives its agent key and its seedphrase once. The key uses the network and buys for it; only the seedphrase administers it.",
 			"Signed in (Authorization: Bearer <agent key>), the same routes buy for that network. GET /x402/skus lists every sku and price.",
 		}, " "),

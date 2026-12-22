@@ -179,7 +179,7 @@ func proxyCreateTool(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.
 	}
 	if authClientResult.Error != nil {
 		// the plan's client limit and the like, which the caller can act on
-		return fetchErrorResult(authClientResult.Error.Message), nil
+		return fetchErrorResult(authClientResult.Error.AgentMessage()), nil
 	}
 	if authClientResult.ProxyConfigResult == nil {
 		return fetchErrorResult(MsgProxyCreateError), nil

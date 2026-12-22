@@ -418,6 +418,7 @@ func planExitClassCreate(
 		return &AuthNetworkClientError{
 			UpgradeRequired: true,
 			Message:         "Residential-only exits are a UR Pro feature. Upgrade to UR Pro to lock a proxy to residential exits.",
+			agentMessage:    "The network's plan doesn't include residential-only exits. A person can add a plan at " + agentPlanUrl + ".",
 		}
 	}
 	var location *sdk.ConnectLocation
@@ -474,6 +475,10 @@ func FindProviders2ExitClassRefusal(clientSession *session.ClientSession, exitCl
 	}
 	return &FindProviders2Error{
 		UpgradeRequired: true,
-		Message:         "Residential-only exits are a UR Pro feature. Upgrade to UR Pro to use exit_class.",
+		Message: planRefusalMessage(
+			clientSession,
+			"Residential-only exits are a UR Pro feature. Upgrade to UR Pro to use exit_class.",
+			"The network's plan doesn't include residential-only exits (exit_class). A person can add a plan at "+agentPlanUrl+".",
+		),
 	}
 }

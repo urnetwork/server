@@ -84,7 +84,7 @@ const (
 	MsgFetchUpgradeRequired = "The network is at its plan's concurrent client limit and cannot open another egress proxy."
 
 	// at the plan's proxy cap with no plan sold by x402 (owner 2026-12-18)
-	MsgFetchProxyLimitNextStep = "The network's plan is at its hosted proxy limit. Release a proxy (or pass back a signed_proxy_id to reuse one), or a person on the account upgrades the plan; then call again."
+	MsgFetchProxyLimitNextStep = "The network's plan is at its hosted proxy limit. Release a proxy (or pass back a signed_proxy_id to reuse one), or a person on the account adds a plan at https://ur.io; then call again."
 
 	MsgFetchOutOfData         = "The network is out of data, so the page cannot be loaded."
 	MsgFetchOutOfDataNextStep = "A person on the account adds data for the network at https://ur.io, then call again."

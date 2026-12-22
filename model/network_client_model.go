@@ -310,6 +310,8 @@ type AuthNetworkClientError struct {
 	// Nothing was created.
 	AgentKeyRefused string `json:"agent_key_refused,omitempty"`
 	Message         string `json:"message"`
+	// Message for an agent, set where Message offers UR Pro (AgentMessage)
+	agentMessage string
 }
 
 type ProxyConfigResult struct {

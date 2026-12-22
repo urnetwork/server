@@ -278,11 +278,15 @@ func proxyClientLimitLockKey(networkId server.Id) string {
 
 // The cap's refusal, the same from the first count and from the recount.
 func proxyClientLimitRefusal(limit int, isPro bool) *AuthNetworkClientError {
-	return &AuthNetworkClientError{
+	refusal := &AuthNetworkClientError{
 		ClientLimitExceeded: true,
 		UpgradeRequired:     !isPro,
 		Message:             proxyClientLimitMessage(limit, isPro),
 	}
+	if !isPro {
+		refusal.agentMessage = proxyClientLimitMessage(limit, true) + proxyClientLimitAgentPlan
+	}
+	return refusal
 }
 
 // The recount's refusal, raised in the create's transaction so that it rolls
@@ -347,6 +351,10 @@ func Testing_SetProxyClientLimitHooks(
 // reap (support inbox 8244; the owner, 2026-11-17: the cap message points to
 // ur.io).
 const proxyClientLimitProxiesPageUrl = "https://ur.io/app/proxies"
+
+// Ends the cap's and the rate's refusals for an agent, after the text that
+// offers no upgrade.
+const proxyClientLimitAgentPlan = " For more, a person can add a plan at " + agentPlanUrl + "."
 
 // proxyClientLimitMessage is the cap refusal's message: the limit, where to
 // remove proxies, and the upgrade when one lifts the limit. It asks to remove
@@ -431,13 +439,16 @@ func proxyClientCreateRateMessage(perMinute int, isPro bool) string {
 }
 
 func proxyClientCreateRateRefusal(isPro bool) *AuthNetworkClientResult {
-	return &AuthNetworkClientResult{
-		Error: &AuthNetworkClientError{
-			ClientLimitExceeded: true,
-			UpgradeRequired:     !isPro,
-			Message:             proxyClientCreateRateMessage(proxyClientCreatesPerMinute(isPro), isPro),
-		},
+	perMinute := proxyClientCreatesPerMinute(isPro)
+	refusal := &AuthNetworkClientError{
+		ClientLimitExceeded: true,
+		UpgradeRequired:     !isPro,
+		Message:             proxyClientCreateRateMessage(perMinute, isPro),
 	}
+	if !isPro {
+		refusal.agentMessage = proxyClientCreateRateMessage(perMinute, true) + proxyClientLimitAgentPlan
+	}
+	return &AuthNetworkClientResult{Error: refusal}
 }
 
 // Testing_SetProxyClientLimits sets the active hosted proxy caps (0 or less: no
