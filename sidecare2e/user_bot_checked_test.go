@@ -541,6 +541,11 @@ func TestE2eUserBot10(t *testing.T) {
 		desk.build.clone(ctx, t, night.repoId, container.root)
 		night.phone = desk.openPhoneTo(ctx, t, desk.build)
 		defer night.phone.close(t)
+		for _, method := range sidecar.ProgramDaemonMethods(desk.laptop.git.daemon) {
+			if err := desk.laptop.git.daemon.RegisterMethod(method); err != nil {
+				t.Fatal(err)
+			}
+		}
 		night.testClaims(ctx, t)
 		desk.outage(ctx, t, night.repoId, "sum.go")
 		night.testNight(ctx, t)
