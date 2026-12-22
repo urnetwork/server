@@ -194,6 +194,11 @@ func runUserStoreRetention(t *testing.T, withMcpPreview bool, qualification *use
 		if !time.Now().Add(time.Minute).Before(cutoff) || !time.Now().Add(time.Minute).Before(time.UnixMilli(cancelPending.NotBeforeMillis)) {
 			t.Fatal("the approved drops did not leave a cancellation window")
 		}
+		// evs serves a repo's drops from a table it caches for five seconds (DESIGN-DETAILS 10.2.9's step 0), and the
+		// preview above may have read it empty, so another device meets the week-long window up to that much late
+		userRecoveryWait(ctx, t, "the reader to meet the pending drop", func() (bool, error) {
+			return userStoreRetentionRead(ctx, t, peerRepo, archived[0], ownerIdentity).Drop != nil, nil
+		})
 		for _, version := range archived {
 			info := userStoreRetentionRead(ctx, t, peerRepo, version, ownerIdentity)
 			if info.Drop == nil || info.Drop.DropId != collectId || !info.Drop.NotBefore.Equal(cutoff) {
@@ -262,6 +267,18 @@ func runUserStoreRetention(t *testing.T, withMcpPreview bool, qualification *use
 		}
 		screens.Says("peer", "drop done", "done", fmt.Sprint(segmentBytes))
 		screens.Says("peer", "drop cancelled", "cancelled: 0 bytes")
+		screens.Showed("admin", "drop preview", strings.Join(paths, "\n"))
+		screens.Says("admin", "drop preview", archivePaths...)
+		kept := retained[len(retained)-1]
+		screens.Reads("peer", "kept file", func(ctx context.Context) (string, error) {
+			var content strings.Builder
+			_, err := peerRepo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: kept.path, Fresh: true}, &content)
+			return content.String(), err
+		})
+		screens.Says("peer", "kept file", string(kept.body))
+		capture := world.T3().Net().Capture()
+		closing.Plant(capture, "dropped file's path", archivePaths[0])
+		closing.Plant(capture, "kept file", string(kept.body[:64]))
 		written := &caseFileWrite{"first device", 128 * 1024}
 		closing.expect(&caseNetwork{
 			network: network.T3Network, client: owner.Follower().Client(),
@@ -269,7 +286,8 @@ func runUserStoreRetention(t *testing.T, withMcpPreview bool, qualification *use
 				ownerIdentity: "first device", admin.app.Core().Identity().SidecarId: "admin", peer.app.Core().Identity().SidecarId: "peer",
 			},
 			files: []*caseRepoFile{
-				{repo: peerRepo, path: retained[0].path, versions: []*caseFileWrite{written, written}},
+				// an approved drop signs the kept head again (D-EVS-63), and its cancel leaves that version standing
+				{repo: peerRepo, path: retained[0].path, versions: []*caseFileWrite{written, written, {deviceName: "admin"}}},
 				{repo: peerRepo, path: outside.path, versions: []*caseFileWrite{written}},
 			},
 			// the last two are the repo whose keys the case erases

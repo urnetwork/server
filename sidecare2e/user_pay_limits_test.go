@@ -39,8 +39,9 @@ func TestE2eUserPay6Names(t *testing.T) {
 		defer names.close()
 		ctx, world, networkId := names.ctx, names.world, names.network.NetworkId
 		store := openUserPay6AppStore(t, world, names.network, "sam-names")
-		names.savePolicy(`,"requests":[{"src":["autogroup:member"],"dst":["dns:zeta","sock:tls/443/zeta","dns:third","sock:tls/443/third"],`+
-			`"allow":["publish","listen"],"maxExpiry":"1h","approver":["autogroup:self"],"evidence":["device"]}]`, quotaDowngradeKeepHost)
+		names.savePolicy(`,"requests":[{"src":["autogroup:member"],"dst":["dns:alpha","sock:tls/443/alpha",` +
+			`"dns:zeta","sock:tls/443/zeta","dns:third","sock:tls/443/third"],` +
+			`"allow":["publish","listen"],"maxExpiry":"1h","approver":["autogroup:self"],"evidence":["device"]}]`)
 		names.installGate()
 		grants := sidecar.NewAclGrantFiler(names.device.Sidecar(), names.device.Follower().AclEngine())
 		defer names.device.Sidecar().RegisterEffectLookup(sidecar.SidecarActionPublish, grants.Lookup)()
@@ -55,7 +56,7 @@ func TestE2eUserPay6Names(t *testing.T) {
 		}
 		requirePublishRefused := func(host string, limit int64) {
 			t.Helper()
-			err := publishUserPay6Host(ctx, t, names, grants, host)
+			err := publishUserPay6Host(ctx, t, names.network, grants, host, time.Hour)
 			var refusal *sidecar.SidecarApiError
 			want := sidecar.QuotaRefusal{LimitKey: sidecar.AclTlsEndpointsLimitKey, Limit: limit, Used: limit, Upgrade: true}
 			if !errors.As(err, &refusal) || refusal.Status != http.StatusPaymentRequired || refusal.QuotaRefusal == nil || *refusal.QuotaRefusal != want {
@@ -65,6 +66,10 @@ func TestE2eUserPay6Names(t *testing.T) {
 		if err := names.setRecord(quotaDowngradeKeepHost); err != nil {
 			t.Fatalf("Sam's first record on Community: %v", err)
 		}
+		// a standing publish needs Pro (§8.5), so Community's one name is a short one
+		if err := publishUserPay6Host(ctx, t, names.network, grants, quotaDowngradeKeepHost, time.Hour); err != nil {
+			t.Fatalf("Sam's first publish on Community: %v", err)
+		}
 		requireRecordRefused(quotaDowngradeOverHost, 1)
 		requirePublishRefused(quotaDowngradeOverHost, 1)
 
@@ -72,7 +77,7 @@ func TestE2eUserPay6Names(t *testing.T) {
 		if err := names.setRecord(quotaDowngradeOverHost); err != nil {
 			t.Fatalf("Sam's second record on Pro: %v", err)
 		}
-		if err := publishUserPay6Host(ctx, t, names, grants, quotaDowngradeOverHost); err != nil {
+		if err := publishUserPay6Host(ctx, t, names.network, grants, quotaDowngradeOverHost, time.Hour); err != nil {
 			t.Fatalf("Sam's second publish on Pro: %v", err)
 		}
 		requireRecordRefused("third", 2)
@@ -98,18 +103,19 @@ func TestE2eUserPay6Sends(t *testing.T) {
 	})
 }
 
-// Asks for a one-hour public publish of host from Sam's laptop as `ur bridge public-tls` asks it, approves it on his
-// phone, and spends the approval, which files the grant. Answers why the grant did not activate, nil once it has.
-func publishUserPay6Host(ctx context.Context, t testing.TB, names *quotaDowngradeNames, grants *sidecar.AclGrantFiler, host string) error {
+// Asks for a public publish of host for lasting from Sam's laptop as `ur bridge public-tls` asks it, approves it on his
+// phone, the network's second device, and spends the approval, which files the grant. Answers why the grant did not
+// activate, nil once it has.
+func publishUserPay6Host(ctx context.Context, t testing.TB, network *WorldNetwork, grants *sidecar.AclGrantFiler, host string, lasting time.Duration) error {
 	t.Helper()
-	running, phone := names.device.Sidecar(), names.network.Clients[1]
+	running, phone := network.Owner().Sidecar(), network.Clients[1]
 	now := time.Now()
 	stored, err := grants.Action(ctx, &protocol.CanonicalAction{
 		Kind: uint32(sidecar.SidecarActionPublish), Version: 1, Host: host, Port: 443,
 		Audience: uint32(protocol.AclAudience_ACL_AUDIENCE_PUBLIC), AppMode: uint32(protocol.AclAppMode_ACL_APP_MODE_RAW),
 	}, &sidecar.AclGrantRequest{
 		Subject: running.Identity().SidecarId, GrantDst: []string{"dns:" + host, "sock:tls/443/" + host},
-		GrantAllow: []string{"publish", "listen"}, ExpiresMs: now.Add(time.Hour).UnixMilli(),
+		GrantAllow: []string{"publish", "listen"}, ExpiresMs: now.Add(lasting).UnixMilli(),
 	}, now)
 	if err != nil {
 		t.Fatalf("the publish of %s: %v", host, err)

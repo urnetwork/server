@@ -181,8 +181,8 @@ type par16Host struct {
 	person  *par16Person
 	parent  string
 	events  chan *sidecar.HarnessEvent
-	// answers in place of the timed router where a bench brings its own worker
-	worker sidecar.InferRouter
+	// answers each call in place of the timed models where a bench brings its own worker
+	worker func(ctx context.Context, request *sidecar.InferRequest, open sidecar.InferOpenForTest) (<-chan *sidecar.InferEvent, error)
 
 	vaultId, writerId sidecar.Id
 	writer, reader    *sidecar.SidecarRecord
@@ -402,32 +402,27 @@ func par16Take(ctx context.Context, take time.Duration) error {
 	}
 }
 
-// The scripted models behind a turn's time.
-type par16Router struct {
-	sidecar.InferRouter
-	host *par16Host
-}
-
-func (self *par16Router) Infer(ctx context.Context, request *sidecar.InferRequest) (<-chan *sidecar.InferEvent, error) {
-	if self.host.worker != nil {
-		return self.host.worker.Infer(ctx, request)
+// Gives a call to the scripted models once the turn's time has passed.
+func (self *par16Host) infer(ctx context.Context, request *sidecar.InferRequest, open sidecar.InferOpenForTest) (<-chan *sidecar.InferEvent, error) {
+	if self.worker != nil {
+		return self.worker(ctx, request, open)
 	}
 	start := time.Now()
-	take := self.host.style.turnTime()
+	take := self.style.turnTime()
 	agent := ""
 	if request.AgentId != nil {
 		agent = request.AgentId.String()
 	}
 	if request.Model == par16Mentor {
 		take, agent = 5*time.Second, "mentor"
-	} else if last := request.Messages[len(request.Messages)-1].Text(); strings.HasPrefix(last, "Report ") {
+	} else if last := request.Messages[len(request.Messages)-1].Text(); strings.HasPrefix(last, "Report ") || strings.HasPrefix(last, par16HelperSteer) {
 		take = par16ChildTime
 	}
 	if err := par16Take(ctx, take); err != nil {
 		return nil, err
 	}
-	self.host.step(&par16Step{agent: agent, start: start, end: time.Now()})
-	return self.InferRouter.Infer(ctx, request)
+	self.step(&par16Step{agent: agent, start: start, end: time.Now()})
+	return open(ctx, request)
 }
 
 func (self *par16Host) step(step *par16Step) {
@@ -471,7 +466,11 @@ func newPar16HostIn(t testing.TB, ctx context.Context, style par16Style, profile
 	if err != nil {
 		t.Fatal(err)
 	}
-	router, err := host.model.Router(nil)
+	models, err := host.model.Router(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router, err := sidecar.NewInferRouterAroundForTest(models, host.infer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -545,8 +544,11 @@ func newPar16HostIn(t testing.TB, ctx context.Context, style par16Style, profile
 	}
 	sources := sidecar.NewSessionHarnessSources(&sidecar.SessionHarnessSourcesArgs{Journal: journal, Writer: host.writer.Writer(), Redactor: redactor, Runs: runs,
 		Version: "bench", Clock: clock, Catalog: router.Catalog})
+	// a weak agent starts with the small typed set, which holds what the bench's tasks ask for
+	harnessSettings := sidecar.DefaultHarnessSettings()
+	harnessSettings.SmallToolNames = append(harnessSettings.SmallToolNames, par16SendTool, par16BuildTool, sidecar.HarnessToolAgentWait)
 	args := &sidecar.HarnessArgs{
-		Router: &par16Router{InferRouter: router, host: host}, Journal: sources.Journal, Runs: runs, Skill: par16Skill{}, Clock: clock,
+		Settings: harnessSettings, Router: router, Journal: sources.Journal, Runs: runs, Skill: par16Skill{}, Clock: clock,
 		Gate: host.person, Approvals: host.person, WorkspaceParent: host.parent,
 		Tools: sidecar.HarnessToolSpecsForTest(
 			&sidecar.HarnessToolSpec{Name: par16SendTool, Profiles: []sidecar.HarnessProfile{sidecar.HarnessProfileLocal, sidecar.HarnessProfileEnclave},
@@ -734,7 +736,10 @@ func (self *par16Host) run(ctx context.Context, request harnessbench.ParallelReq
 	wall := time.Since(start)
 	passed := trial.passes(workspace, answer)
 	run := agent.Run().Id()
-	agent.Close()
+	// a helper stays open for its person after the run that launched it, and a trial leaves nothing to the next
+	for _, open := range self.harness.Agents() {
+		open.Close()
+	}
 	observed, err := self.read(ctx, run)
 	if err != nil {
 		return harnessbench.CalibrationObservation{}, none, fmt.Errorf("%s on %s/%t: %w", request.Trial.TaskId, request.Setting, request.Enabled, err)
@@ -840,7 +845,8 @@ func (self *par16Bench) run(ctx context.Context, request harnessbench.ParallelRe
 			model := computetest.ScriptedManifestModel(string(self.style) + name)
 			model.HarnessStrength, model.HarnessSettings = sidecar.HarnessStrengthStrong, par16ArmOf(arm).settings()
 			if self.style == par16Weak {
-				model.HarnessStrength = sidecar.HarnessStrengthWeak
+				model.HarnessStrength, model.Measured, model.MeasuredOn = sidecar.HarnessStrengthWeak, true, "2026-11-20"
+				model.HarnessSettings.TypedTools = sidecar.HarnessSwitchOn
 			}
 			arms = append(arms, model)
 		}

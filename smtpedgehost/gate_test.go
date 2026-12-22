@@ -112,6 +112,41 @@ func TestHostGateLoadsOnAMissAndAnswersFromMemory(t *testing.T) {
 	}
 }
 
+// A refusal for the day waits for one load when the facts are older than it allows, and rests on what the load found.
+func TestHostGateRereadsOldFacts(t *testing.T) {
+	networkId := sidecar.NewId()
+	clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+	limits := func(tier string) *smtpedgeservice.SmtpGateFacts {
+		return &smtpedgeservice.SmtpGateFacts{Limits: &sidecar.QuotaLimits{Tier: tier}}
+	}
+	source := &testGateSource{loads: map[sidecar.Id]int{}, facts: limits("free")}
+	gate := &hostGate{ctx: t.Context(), source: source, clock: clock, settings: DefaultHostGateSettings(),
+		networkIdFacts: map[sidecar.Id]*hostGateEntry{}, loading: map[sidecar.Id]chan struct{}{}}
+	defer gate.wait()
+	const maxAge = 5 * time.Second
+	gate.load(networkId, clock.Now())
+	source.facts = limits("pro")
+	clock.Advance(maxAge)
+	if gate.Reread(t.Context(), networkId, maxAge) || source.loadCount(networkId) != 1 {
+		t.Fatalf("facts within the age were loaded %d times", source.loadCount(networkId))
+	}
+	clock.Advance(time.Millisecond)
+	if !gate.Reread(t.Context(), networkId, maxAge) || source.loadCount(networkId) != 2 {
+		t.Fatalf("older facts were loaded %d times, want twice", source.loadCount(networkId))
+	}
+	if facts, ok := gate.Facts(networkId); !ok || facts.Limits.Tier != "pro" {
+		t.Fatalf("the reread kept %+v, %t", facts, ok)
+	}
+	clock.Advance(2 * maxAge)
+	source.facts = nil
+	if !gate.Reread(t.Context(), networkId, maxAge) {
+		t.Fatal("a load that failed did not end the wait")
+	}
+	if facts, ok := gate.Facts(networkId); ok {
+		t.Fatalf("a failed reread kept %+v", facts)
+	}
+}
+
 // A failed model refresh cannot extend a live alias or an unlifted reviewer clearance indefinitely.
 func TestHostGateForgetsNamesAfterFailedRefresh(t *testing.T) {
 	networkId := sidecar.NewId()
@@ -120,7 +155,7 @@ func TestHostGateForgetsNamesAfterFailedRefresh(t *testing.T) {
 		Aliases: []string{"live-alias"}, ReviewAllowedNames: []string{"cleared"},
 	}}
 	gate := &hostGate{ctx: t.Context(), source: source, clock: clock, settings: DefaultHostGateSettings(),
-		networkIdFacts: map[sidecar.Id]*hostGateEntry{}, loading: map[sidecar.Id]bool{}}
+		networkIdFacts: map[sidecar.Id]*hostGateEntry{}, loading: map[sidecar.Id]chan struct{}{}}
 	gate.load(networkId, clock.Now())
 	if facts, ok := gate.Facts(networkId); !ok || len(facts.Aliases) != 1 || len(facts.ReviewAllowedNames) != 1 {
 		t.Fatalf("initial alias and clearance: %+v, %t", facts, ok)

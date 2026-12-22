@@ -25,12 +25,14 @@ import (
 )
 
 const (
-	userModel10Strong   = directFixtureOther
-	userModel10Near     = "fixture-near"
-	userModel10Weak     = directFixtureModelPart
-	userModel10Window   = 16 * 1024
-	userModel10MaxOut   = 500
-	userModel10Day      = "2026-12-21"
+	userModel10Strong = directFixtureOther
+	userModel10Near   = "fixture-near"
+	userModel10Weak   = directFixtureModelPart
+	userModel10Window = 16 * 1024
+	userModel10MaxOut = 500
+	userModel10Day    = "2026-12-21"
+	// A build under test carries no release of its own to pin.
+	userModel10Harness  = "sidecar-fixture-r1"
 	userModel10Workflow = "Read the whole task, change one file, then check it."
 	userModel10Pack     = `{"effort":"off","workflow":"` + userModel10Workflow + `","examples":["Rename a field: read it, edit it, run the check.","Fix a total: find the sum, correct it, run the check."]}`
 	userModel10Cost     = 40_000_000
@@ -46,7 +48,7 @@ type userModel10Bench struct {
 // The pins of one model's measurement at one serving.
 func userModel10Pins(model, quantization string) harnessbench.Provenance {
 	return harnessbench.Provenance{
-		Serving: harnessbench.ServingPin{Provider: "engy", Quantization: quantization}, HarnessVersion: sidecar.Version,
+		Serving: harnessbench.ServingPin{Provider: "engy", Quantization: quantization}, HarnessVersion: userModel10Harness,
 		Model: "engy-" + model + "-off", ModelVersion: model + "-r1", FixtureVersion: "bench-fixtures-r1",
 		Milestone: harnessbench.MilestoneM11, Billing: harnessbench.BillingMetered,
 	}
@@ -200,7 +202,7 @@ func TestE2eUserModel10(t *testing.T) {
 				return bench.observe(request.Trial, solved || (gain && request.Enabled)), nil
 			}
 		}
-		pack, err := harnessbench.NewTeacherRelease("fixture", sidecar.Version, nil).Measure(ctx, calibrated, "teacher_pack",
+		pack, err := harnessbench.NewTeacherRelease("fixture", userModel10Harness, nil).Measure(ctx, calibrated, "teacher_pack",
 			func(_ context.Context, request harnessbench.TeacherRequest) (harnessbench.TeacherCandidate, error) {
 				training = request.TrainingIds
 				return harnessbench.TeacherCandidate{Content: userModel10Pack, CostNanoUsd: userModel10Cost}, nil
@@ -253,7 +255,7 @@ func TestE2eUserModel10(t *testing.T) {
 		laptop := dana.devices[0]
 		world.paidLot(ctx, laptop.Sidecar().Identity().NetworkId, directFixtureFunding)
 		terminal := laptop.terminal(t, ctx, executable)
-		listed := terminal.planRun(t, ctx, "models")
+		listed := terminal.planRun(t, ctx, "models", "--provider=engy")
 		for model, want := range map[string]string{
 			userModel10Strong: "harness: weak (measured " + userModel10Day + ")",
 			userModel10Near:   "harness: strong (not yet measured)",
@@ -373,7 +375,7 @@ func (self *directComputeWorld) publishUserModel10(t testing.TB, ctx context.Con
 			Provider: direct.Slug, Model: model.Model, ProviderModelId: model.ProviderModelId,
 			Kind: protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_DIRECT, Label: string(sidecar.ComputeLabelNone),
 			Efforts: []string{"off"}, DefaultEffort: "off", ContextWindow: userModel10Window, MaxOutput: userModel10MaxOut,
-			InputNanoUsdPerMillion: price, OutputNanoUsdPerMillion: price, Modalities: []string{"text"},
+			InputNanoUsdPerMillion: price, OutputNanoUsdPerMillion: price, Tools: true, Modalities: []string{"text"},
 			Host: direct.ApiHost, ReceiverHotkey: direct.ReceiverHotkey, Targets: targets,
 		})
 	}

@@ -1,143 +1,117 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// The only inventory is a synthetic release. Tests never contact a public
-// host, invoke a scanner or run a command from either revision.
-func testFeaturedScan(t *testing.T) (sidecar.ProgramFeaturedSource, featuredObservation, time.Time) {
-	t.Helper()
-	day := time.Date(2026, 12, 18, 4, 0, 0, 0, time.UTC)
-	pin := sidecar.ProgramFeaturedSource{Name: "fixture", Repository: "example/review", Commit: strings.Repeat("b", 40)}
-	files := []featuredLeaf{
-		{Path: "LICENSE", Mode: "100644", Sha256: computePolicySha256([]byte("MIT License\n"))},
-		{Path: "skills/fixture/SKILL.md", Mode: "100644", Sha256: computePolicySha256([]byte("Test skill\n"))},
-		{Path: "skills/fixture/tools/check", Mode: "100755", Sha256: computePolicySha256([]byte("Test executable\n"))},
-	}
-	pin.TreeSha256 = "1c2544033a687e079ac84c54e75717bc7eaa8718426621d7f706b8b6beebb74b"
-	entry := featuredObservation{Name: pin.Name, Repository: pin.Repository, Date: day.Format(time.DateOnly), DefaultCommit: pin.Commit,
-		Pinned: files, Current: append([]featuredLeaf{}, files...), Signals: []string{}}
-	for _, name := range []string{"mcp", "skills"} {
-		entry.Scans = append(entry.Scans, featuredFinding{Scanner: name, Version: "fixture-1", Date: entry.Date, Commit: pin.Commit, TreeSha256: pin.TreeSha256})
-	}
-	return pin, entry, day
+// The day every reading, read and scan of these tests is of.
+var testFeaturedDay = time.Date(2026, 12, 18, 4, 0, 0, 0, time.UTC)
+
+func testFeaturedSettings() *computePolicyCommandSettings {
+	settings := defaultComputePolicyCommandSettings()
+	settings.clock = sidecartest.NewFakeClock(testFeaturedDay)
+	return settings
 }
 
-func TestFeaturedScanDailyDiff(t *testing.T) {
-	pin, entry, day := testFeaturedScan(t)
-	run := func() []featuredReviewItem {
-		t.Helper()
-		data, err := json.Marshal([]featuredObservation{entry})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var out bytes.Buffer
-		if err := reviewFeaturedSkills(bytes.NewReader(data), &out, []sidecar.ProgramFeaturedSource{pin}, day, int64(len(data))); err != nil {
-			t.Fatal(err)
-		}
-		var result []featuredReviewItem
-		if json.Unmarshal(out.Bytes(), &result) != nil || result == nil {
-			t.Fatal("incomplete review")
-		}
-		return result
-	}
-	if len(run()) != 0 {
-		t.Fatal("unchanged entry")
-	}
-	entry.DefaultCommit = strings.Repeat("a", 40)
-	entry.Current[0].Sha256 = computePolicySha256([]byte("different"))
-	if got := run(); len(got) != 1 || got[0].Reason != "" || !got[0].LicenceChanged || len(got[0].Changed) != 1 || got[0].Changed[0] != "LICENSE" {
-		t.Fatalf("licence triggered action %v", got)
-	}
-	entry.Scans[0].Security = true
-	if got := run(); len(got) != 1 || got[0].Reason != "security" || got[0].Pin != pin.Commit || !got[0].LicenceChanged {
-		t.Fatalf("missing pinned advisory %v", got)
-	}
-	entry.Scans[0].Security = false
-	for _, signal := range []string{"new-binary", "new-install-script", "advisory", "popularity-jump", "look-alikes", "directory-removal", "owner-changed", "renamed", "dead-repository"} {
-		entry.Signals = []string{signal}
-		expected := "security"
-		if signal == "owner-changed" || signal == "renamed" {
-			expected = "ownership"
-		}
-		if signal == "dead-repository" {
-			entry.DefaultCommit = ""
-			entry.Current = []featuredLeaf{}
-			expected = signal
-		}
-		if got := run(); len(got) != 1 || got[0].Reason != expected {
-			t.Fatalf("%s %v", signal, got)
-		}
-	}
-}
-
-// Reject invalid or incomplete evidence before printing even a partial queue.
-func TestFeaturedScanRefusesIncomplete(t *testing.T) {
-	for name, change := range map[string]func(*featuredObservation){
-		"other source":        func(e *featuredObservation) { e.Repository = "other/review" },
-		"other commit":        func(e *featuredObservation) { e.Scans[0].Commit = strings.Repeat("1", 40) },
-		"stale scanner":       func(e *featuredObservation) { e.Scans[0].Date = "2026-12-17" },
-		"missing scanner":     func(e *featuredObservation) { e.Scans = e.Scans[:1] },
-		"duplicate scanner":   func(e *featuredObservation) { e.Scans[0] = e.Scans[1] },
-		"wrong pinned tree":   func(e *featuredObservation) { e.Pinned[2].Mode = "100644" },
-		"unexpected drift":    func(e *featuredObservation) { e.Current[2].Mode = "100644" },
-		"missing head":        func(e *featuredObservation) { e.Current = nil },
-		"licence signal":      func(e *featuredObservation) { e.Signals = []string{"licence"} },
-		"duplicate path":      func(e *featuredObservation) { e.Current = append(e.Current, e.Current[2]) },
-		"invalid path":        func(e *featuredObservation) { e.Current[1].Path = "../repo" },
-		"surviving dead head": func(e *featuredObservation) { e.Signals = []string{"dead-repository"} },
-	} {
-		pin, entry, day := testFeaturedScan(t)
-		change(&entry)
-		data, err := json.Marshal([]featuredObservation{entry})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var out bytes.Buffer
-		if err := reviewFeaturedSkills(bytes.NewReader(data), &out, []sidecar.ProgramFeaturedSource{pin}, day, int64(len(data))); !errors.Is(err, errFeaturedScan) || out.Len() != 0 {
-			t.Errorf("%s %v", name, err)
-		}
-	}
-	pin, entry, day := testFeaturedScan(t)
-	data, err := json.Marshal([]featuredObservation{entry})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, bad := range [][]byte{
-		[]byte("null"), []byte("[]"),
-		bytes.Replace(data, []byte("{"), []byte(`{"member_id":"private",`), 1),
-		bytes.Replace(data, []byte("{"), []byte(`{"name":"fixture",`), 1),
-		append(data, []byte("[]")...),
-	} {
-		var out bytes.Buffer
-		if err := reviewFeaturedSkills(bytes.NewReader(bad), &out, []sidecar.ProgramFeaturedSource{pin}, day, int64(len(bad))); err == nil || out.Len() != 0 {
-			t.Error("accepted invalid evidence")
-		}
-	}
-	if err := reviewFeaturedSkills(bytes.NewReader(data), &bytes.Buffer{}, []sidecar.ProgramFeaturedSource{pin}, day, int64(len(data)-1)); err == nil {
-		t.Error("bound ignored")
-	}
-}
-
-// Production has no verified entries during the permission hold.
-func TestFeaturedScanPermissionHold(t *testing.T) {
+// The daily review prints its queue only for a whole bundle within the bound, and nothing of a bad one. Production has
+// no verified entries during the permission hold.
+func TestFeaturedScanCommand(t *testing.T) {
 	pins, err := sidecar.ProgramFeaturedSources()
 	if err != nil || len(pins) != 0 {
 		t.Fatal("unexpected release evidence")
 	}
+	settings := testFeaturedSettings()
+	settings.scanMaxInputByteCount = 2
 	var out bytes.Buffer
-	if err := reviewFeaturedSkills(strings.NewReader("[]"), &out, pins, time.Time{}, 2); err != nil || out.String() != "[]\n" {
+	if err := reviewFeaturedSkills(strings.NewReader("[]"), &out, pins, settings); err != nil || out.String() != "[]\n" {
 		t.Fatalf("empty release %v", err)
+	}
+	out.Reset()
+	for _, bad := range []string{"[] ", "{}"} {
+		if err := reviewFeaturedSkills(strings.NewReader(bad), &out, pins, settings); !errors.Is(err, sidecar.ErrProgramFeaturedScan) || out.Len() != 0 {
+			t.Fatalf("%q: %v", bad, err)
+		}
 	}
 	if err := runComputePolicyReviewSkills([]string{"remote"}, &out); err == nil {
 		t.Fatal("unexpected caller input")
+	}
+}
+
+// A repository's archive with one skill under a licence.
+func testFeaturedArchive(t *testing.T, root string) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	zipped := gzip.NewWriter(&out)
+	files := tar.NewWriter(zipped)
+	for _, file := range [][2]string{
+		{"LICENSE", "MIT License\n"},
+		{"skills/fixture/SKILL.md", "---\nname: fixture\ndescription: A fixture.\n---\n\nUse plain words.\n"},
+	} {
+		if err := files.WriteHeader(&tar.Header{Name: root + "/" + file[0], Mode: 0o644, Size: int64(len(file[1])), Typeflag: tar.TypeReg}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := files.Write([]byte(file[1])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := errors.Join(files.Close(), zipped.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+// The release's builder prints each refusal by its gate and writes the list once; a review with a field it doesn't know
+// writes nothing. Every name, reading and scan here is synthetic.
+func TestFeaturedSkillsCommand(t *testing.T) {
+	archives := t.TempDir()
+	commit := strings.Repeat("a", 40)
+	if err := os.WriteFile(filepath.Join(archives, commit+".tar.gz"), testFeaturedArchive(t, "superpowers-"+commit), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reader := sidecar.ProgramFeaturedReader{By: "A reviewer", On: "2026-12-17"}
+	data, err := json.Marshal([]*sidecar.ProgramFeaturedCandidate{{
+		Skill: sidecar.ProgramFeaturedSkill{Name: "superpowers", Repo: "obra/superpowers", Commit: commit, Date: "2026-12-10", Category: "Engineering",
+			Summary: "Fixture", Detail: "Use this fixture.", Commands: map[string]string{"/fixture": "Runs the fixture."},
+			Folders: []sidecar.ProgramFeaturedFolder{{Path: "skills/fixture", Attribution: "Test authors"}}, Harness: "codex",
+			Hosts: []string{}, Setup: []sidecar.ProgramFeaturedTool{}, Sites: []string{}, RepoBinding: "none", ReadOn: "2026-12-17", Stars: 1, Installs: 1},
+		First: "2025-01-01", Owner: &reader, PermissionSha256: strings.Repeat("5e", 32),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "featured.json")
+	args := []string{path, "--release=2026.12.18-1", "--archives=" + archives}
+	var out bytes.Buffer
+	if err := featureSkills(args, bytes.NewReader(bytes.Replace(data, []byte(`"first"`), []byte(`"frist"`), 1)), testFeaturedSettings(), &out); err == nil || out.Len() != 0 {
+		t.Fatalf("a review with an unknown field: %v", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a refused review wrote a list: %v", err)
+	}
+	if err := featureSkills(args, bytes.NewReader(data), testFeaturedSettings(), &out); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"at the content gate: no person's read of skills/fixture/SKILL.md", "at the pinned gate: the mcp scanner didn't run"} {
+		if !strings.Contains(out.String(), "refused superpowers (obra/superpowers) "+line) {
+			t.Fatalf("%q isn't in %s", line, out.String())
+		}
+	}
+	if list, err := os.ReadFile(path); err != nil || string(list) != "[]" {
+		t.Fatalf("the list is %s: %v", list, err)
+	}
+	if err := featureSkills(args, bytes.NewReader(data), testFeaturedSettings(), &out); err == nil {
+		t.Fatal("a list was written over another")
 	}
 }

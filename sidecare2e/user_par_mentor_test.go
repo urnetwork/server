@@ -119,6 +119,7 @@ func newPar17Laptop(t testing.TB, ctx context.Context, executable string, stack 
 	if err := core.SetInferLocalEngine(stack.model); err != nil {
 		t.Fatal(err)
 	}
+	parDeskExplain(t, stack.model)
 	laptop := &par17Laptop{parDesk: newParDesk(t, ctx, executable, core), stack: stack, findings: make(chan string, 8), checks: make(chan par17Check, 64)}
 	laptop.harness.ObserveMentorFindingsForTest(func(_ sidecar.Id, advice string) { laptop.findings <- advice })
 	laptop.harness.ObserveOutcomeChecksForTest(func(ctx context.Context, name string, ended bool) {
@@ -229,7 +230,7 @@ func runPar17Notes(t *testing.T, stock *parDeskStock) {
 	t.Helper()
 	executable := parDeskExecutable(t)
 	worker, plain, mentor := computetest.ScriptedManifestModel("writer"), computetest.ScriptedManifestModel("plain"), computetest.ScriptedManifestModel("mentor")
-	worker.HarnessStrength = sidecar.HarnessStrengthWeak
+	worker.HarnessStrength, worker.Measured, worker.MeasuredOn = sidecar.HarnessStrengthWeak, true, "2026-11-20"
 	worker.HarnessSettings = &sidecar.HarnessModelSettings{MeasuredOn: "2026-11-20", StepReviews: sidecar.HarnessSwitchOn}
 	withUserBotLocalModels(t, []*sidecar.InferManifestModel{worker, plain, mentor}, func(t testing.TB, ctx context.Context, stack *userBot7Stack) {
 		privacy, authorization := stack.world.T3().Net().Capture(), sidecartest.NewPrivacyCapture()

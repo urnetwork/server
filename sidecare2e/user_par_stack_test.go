@@ -33,6 +33,8 @@ const (
 	userParChecklistPath   = "AGENTS.md"
 	userParChecklistBefore = "# Release\n"
 	userParChecklistAfter  = "# Release\nRun the staging checklist first.\n"
+	// how long the laptop holds a run it has claimed, past any jump of its clock
+	userParClaim = time.Hour
 )
 
 // userParClock is the laptop's clock: the machine's own time plus what the case
@@ -173,6 +175,8 @@ type userParModel struct {
 	stateLock sync.Mutex
 	rules     []*userParRule
 	calls     []*computetest.ScriptedCall
+	// what each call asked as it came, for a case that fails
+	asked []string
 }
 
 func newUserParModel(t testing.TB, clock sidecar.Clock) *userParModel {
@@ -194,8 +198,9 @@ func (self *userParModel) rule(count int, match func(*sidecar.InferCall) bool, t
 // One answer to the person's or another run's message that holds text.
 func (self *userParModel) onText(text string, turn *computetest.ScriptedTurn) {
 	self.rule(1, func(call *sidecar.InferCall) bool {
-		last := userParLast(call)
-		return last != nil && last.Role == sidecar.InferRoleUser && strings.Contains(last.Text(), text)
+		return slices.ContainsFunc(userParAsked(call), func(message *sidecar.InferMessage) bool {
+			return message.Role == sidecar.InferRoleUser && strings.Contains(message.Text(), text)
+		})
 	}, func(*sidecar.InferCall) *computetest.ScriptedTurn { return turn })
 }
 
@@ -210,27 +215,45 @@ func (self *userParModel) onResult(callId string, turn func(result string) *comp
 	})
 }
 
-// The call's last message.
-func userParLast(call *sidecar.InferCall) *sidecar.InferMessage {
-	for i := len(call.Request.Messages) - 1; 0 <= i; i-- {
-		if message := call.Request.Messages[i]; message != nil {
-			return message
-		}
-	}
-	return nil
+// One answer to a prompt that writes: the agent notes what it understood, and
+// then plays turn. A prompt's first write waits for that note (DESIGN-COMPUTE.md
+// §33.6), so every model is told to make it first.
+func (self *userParModel) onWork(t testing.TB, planId, text string, turn *computetest.ScriptedTurn) {
+	t.Helper()
+	self.onText(text, userParCalls("", userParPlan(t, planId, text)))
+	self.onResult(planId, func(string) *computetest.ScriptedTurn { return turn })
 }
 
-// The result of callId among the tool results the call ends with.
+// Says what a failed case's model was asked: a tool's refusal reaches only it.
+func (self *userParModel) explain(t testing.TB) {
+	if !t.Failed() {
+		return
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	t.Logf("the model was asked:\n%s", strings.Join(self.asked, "\n"))
+}
+
+// What the call asks: its messages since the model last answered. The Harness
+// may put its own guidance after a prompt or a result, so neither need be last.
+func userParAsked(call *sidecar.InferCall) []*sidecar.InferMessage {
+	asked := []*sidecar.InferMessage{}
+	for _, message := range call.Request.Messages {
+		switch {
+		case message == nil:
+		case message.Role == sidecar.InferRoleAssistant:
+			asked = asked[:0]
+		default:
+			asked = append(asked, message)
+		}
+	}
+	return asked
+}
+
+// The result of callId among what the call asks.
 func userParResult(call *sidecar.InferCall, callId string) (string, bool) {
-	for i := len(call.Request.Messages) - 1; 0 <= i; i-- {
-		message := call.Request.Messages[i]
-		if message == nil {
-			continue
-		}
-		if message.Role != sidecar.InferRoleTool {
-			return "", false
-		}
-		if message.ToolCallId == callId {
+	for _, message := range userParAsked(call) {
+		if message.Role == sidecar.InferRoleTool && message.ToolCallId == callId {
 			return message.Text(), true
 		}
 	}
@@ -243,6 +266,11 @@ func (self *userParModel) Generate(ctx context.Context, call *sidecar.InferCall,
 	turn := func() *computetest.ScriptedTurn {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
+		for i, message := range userParAsked(call) {
+			if message.Role != sidecar.InferRoleSystem {
+				self.asked = append(self.asked, fmt.Sprintf("%d.%d %s %s: %.600q", len(self.calls)+1, i, message.Role, message.ToolCallId, message.Text()))
+			}
+		}
 		for _, rule := range self.rules {
 			if rule.count != 0 && rule.match(call) {
 				rule.count--
@@ -296,6 +324,15 @@ func userParCalls(text string, calls ...*computetest.ScriptedToolCall) *computet
 		turn.Text = []string{text}
 	}
 	return turn
+}
+
+// The call that notes what the agent understood of one prompt: a plan of one step.
+func userParPlan(t testing.TB, callId, goal string) *computetest.ScriptedToolCall {
+	t.Helper()
+	return &computetest.ScriptedToolCall{Id: callId, Name: sidecar.AgentToolWorkPlan, Arguments: string(userProgramJson(t, map[string]any{
+		"goal": goal, "done": "It is written and saved.", "deadline": "in an hour", "first_pass": []string{"work"},
+		"steps": []map[string]any{{"id": "work", "title": goal, "state": "doing"}},
+	}))}
 }
 
 // userParWaits is every wait event a Harness emitted, in order.
@@ -554,9 +591,11 @@ func withUserParStack(t *testing.T, name string, run func(testing.TB, context.Co
 		clock := newUserParClock()
 		model := newUserParModel(t, clock)
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		world, space := newUserSdkWorld(t)
+		// the world gives each device it opens its own clock, whatever the device's settings say
+		world, space := newUserSdkWorld(t, func(world *WorldSettings) { world.T3.Sidecar.DeviceClock = clock })
 		defer world.Close()
 		defer space.Close()
+		defer model.explain(t)
 		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
 
@@ -566,7 +605,13 @@ func withUserParStack(t *testing.T, name string, run func(testing.TB, context.Co
 		settings.Tags = nil
 		settings.SidecarLimits["config_bases_per_min"] = 6000
 		settings.OwnerDeviceSettings = func(_ string, settings *sidecar.SidecarSettings) {
-			settings.Clock = clock
+			if settings.Harness == nil {
+				settings.Harness = sidecar.DefaultHarnessSettings()
+			}
+			// an awake laptop renews its claim on a run every half minute, which a jump of its clock leaves no time for
+			settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = userParClaim, userParClaim
+			// a renewal that finds the store away ends the session (QD-2094)
+			settings.Harness.SessionClaimRenewAfter = userParClaim / 2
 			skill := *settings.Skill
 			skill.StatusMinInterval = time.Second
 			settings.Skill = &skill
@@ -680,7 +725,7 @@ func (self *userParStack) openTerminal(ctx context.Context, t testing.TB) {
 	if err := daemon.AddSidecar(self.core.Identity().NetworkId, self.core); err != nil {
 		t.Fatal(err)
 	}
-	for _, method := range append(sidecar.HarnessDaemonMethods(), sidecar.ProgramDaemonMethods(daemon)...) {
+	for _, method := range append(daemon.HarnessMethods(), sidecar.ProgramDaemonMethods(daemon)...) {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}

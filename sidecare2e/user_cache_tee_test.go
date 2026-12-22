@@ -188,7 +188,8 @@ func TestE2eUserCache17(t *testing.T) {
 		start := func(run int) string {
 			t.Helper()
 			self.openAgent(ctx, fmt.Sprintf("dana-ledger-%d", run))
-			return self.call(ctx, 0, true).InstanceId
+			// a gap between them, as a device opens at most 20 evidence tunnels a minute (§5.7)
+			return self.call(ctx, cache17QuickGap, true).InstanceId
 		}
 		run := 0
 		for ; len(started) < len(left); run++ {

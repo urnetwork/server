@@ -162,10 +162,9 @@ func (self *World) runEvs(ctx context.Context, listeners *worldBlockListeners) e
 	defer endQuota()
 	settings := evshost.DefaultHostSettings()
 	settings.Run = self.HostsSettings().Run
-	if bound := self.settings.EvsPushTimeBound; 0 < bound {
-		// a pending push outlives every time check, by the margin evs keeps itself
-		settings.Evs.ResolveStatementLife += bound - settings.Evs.SealTimeBound
-		settings.Evs.PushTimeBound, settings.Evs.SealTimeBound = bound, bound
+	if window := self.settings.EvsUsageWindow; 0 < window {
+		settings.Usage = sidecar.DefaultQuotaUsageBatcherSettings()
+		settings.Usage.WindowTimeout = window
 	}
 	deps := &evshost.HostDeps{
 		AuthState:      evsservice.NewAclEvsAuthState(cache, self.revocations()),

@@ -88,7 +88,6 @@ func publishUserGateCatalog(t testing.TB, ctx context.Context, world *directComp
 		t.Fatalf("fixture catalog: %v", err)
 	}
 	version := versions[0]
-	worst := int64(0)
 	for _, model := range version.Answer.Models {
 		model.Tools = true
 		if model.Kind != protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_DIRECT {
@@ -98,13 +97,18 @@ func publishUserGateCatalog(t testing.TB, ctx context.Context, world *directComp
 		if model.Model == directFixtureOther {
 			model.ContextWindow = userGateLongWindow
 		}
-		worst = max(worst, (model.ContextWindow*model.InputNanoUsdPerMillion+model.MaxOutput*model.OutputNanoUsdPerMillion)/1_000_000)
-	}
-	for _, exposure := range version.Exposures {
-		exposure.WorstCaseNanoUsd = worst
 	}
 	for _, change := range changes {
 		change(version.Answer)
+	}
+	worst := int64(0)
+	for _, model := range version.Answer.Models {
+		if model.Kind == protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_DIRECT {
+			worst = max(worst, (model.ContextWindow*model.InputNanoUsdPerMillion+model.MaxOutput*model.OutputNanoUsdPerMillion)/1_000_000)
+		}
+	}
+	for _, exposure := range version.Exposures {
+		exposure.WorstCaseNanoUsd = worst
 	}
 	version.Version++
 	version.PublishedTime = world.clock.Now()
@@ -135,6 +139,10 @@ func newUserGateDesk(t testing.TB, ctx context.Context, world *directComputeWorl
 			t.Fatal(err)
 		}
 		if index == 0 {
+			// the daemon's record loop reads its stream's head at its start, before any call
+			if err := record.PrepareDirectWrites(ctx); err != nil {
+				t.Fatal(err)
+			}
 			desk.writer = record
 		} else {
 			desk.reader = record.Reader()
@@ -261,6 +269,13 @@ func (self *userGateDesk) startDaemon() {
 		StateDirectory: self.stateDirectory, Executable: func() (string, error) { return self.cli.executable, nil }, Ingest: self.settings.Ingest,
 	}).Check))
 	gateway.SetRunBinder(server.Binder().GatewayRunBinder())
+	catalog := mcp.NewDaemonMcpCatalog(server, nil)
+	catalog.Install(server)
+	mcp.InstallMcpCatalogPlaceholders(catalog, server)
+	// what the installed MCP configuration's ur mcp relays to
+	if err := daemon.RegisterMode(sidecar.DaemonModeMcp, server.Serve); err != nil {
+		self.t.Fatal(err)
+	}
 	methods := slices.Concat(gateway.DaemonMethods(), fronts.DaemonMethods(), gateway.RunnerDaemonMethods(), server.DaemonMethods(),
 		sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: self.ctx}), sidecar.DaemonComputeDisclosureMethods(nil),
 		sidecar.DaemonComputeMethods(nil), sidecar.DaemonComputeTermsMethods(nil), sidecar.DaemonPlanMethods(), sidecar.DaemonWebSearchMethods(nil))
@@ -275,6 +290,12 @@ func (self *userGateDesk) startDaemon() {
 	done := make(chan error, 1)
 	go func() { done <- daemon.Run() }()
 	self.daemon, self.gateway, self.daemonDone = daemon, gateway, done
+	if self.app != nil {
+		// the app's session ended with the daemon before: a read on it may find that out, and the next one dials anew
+		if _, err := self.app.Compute().Balance(); err != nil {
+			self.balance()
+		}
+	}
 }
 
 // Stops the daemon as a planned restart does: the gateway's calls in flight end first, new ones refused meanwhile.
@@ -345,28 +366,80 @@ func (self *userGateDesk) grant(harness string) *sidecar.GatewayGrantView {
 	return found
 }
 
+// Dana's view of the disclosure id, which she has acknowledged.
+func (self *userGateDesk) disclosure(id string) *sidecar.ComputeDisclosureView {
+	self.t.Helper()
+	list, err := self.laptop.device.Sidecar().ComputeDisclosures(self.ctx, "en")
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	for _, view := range list.Disclosures {
+		if view.Id == id {
+			if view.Acknowledged != view.Version || !view.Covered {
+				self.t.Fatalf("the acknowledged disclosure reads %+v", view)
+			}
+			return view
+		}
+	}
+	self.t.Fatalf("no disclosure %s", id)
+	return nil
+}
+
 // One question a command asks at the terminal and what Dana types.
-type userGateAnswer struct{ prompt, answer string }
+type userGateAnswer struct {
+	prompt, answer string
+	// asked any number of times, none too, before the next question
+	repeated bool
+}
+
+// How long one ur command may take at the terminal, its questions included.
+const userGateCommandTimeout = time.Minute
+
+// Installs harness on the gateway, acknowledging each disclosure as it is asked, and answers all the command showed.
+func (self *userGateDesk) installGateway(harness string) string {
+	self.t.Helper()
+	return self.converse([]userGateAnswer{
+		{prompt: `type "I understand"`, answer: sidecar.HarnessDisclosureAcknowledgment, repeated: true},
+		{prompt: "write these changes", answer: "y"},
+	}, "install", harness, "--gateway")
+}
 
 // Runs one ur command at Dana's terminal, answering its questions in the order it asks them, and answers all it showed.
 func (self *userGateDesk) converse(answers []userGateAnswer, args ...string) string {
 	self.t.Helper()
-	command := self.cli.command(self.ctx, self.cli.executable, args...)
+	ctx, cancel := context.WithTimeout(self.ctx, userGateCommandTimeout)
+	defer cancel()
+	command := self.cli.command(ctx, self.cli.executable, args...)
 	terminal, err := pty.StartWithSize(command, &pty.Winsize{Rows: 60, Cols: 400})
 	if err != nil {
 		self.t.Fatalf("open a terminal for ur %v: %v", args, err)
 	}
 	defer terminal.Close()
 	shown, read, buffer := "", 0, make([]byte, 4096)
+	// where the text not yet answered asks question, or -1
+	asked := func(question int) int {
+		if len(answers) <= question {
+			return -1
+		}
+		return strings.Index(shown[read:], answers[question].prompt)
+	}
 	for {
 		n, readErr := terminal.Read(buffer)
 		shown += strings.ReplaceAll(string(buffer[:n]), "\r", "")
-		if 0 < len(answers) {
-			if at := strings.Index(shown[read:], answers[0].prompt); 0 <= at {
-				read += at + len(answers[0].prompt)
-				if _, err := terminal.WriteString(answers[0].answer + "\n"); err != nil {
-					self.t.Fatalf("answer ur %v: %v", args, err)
-				}
+		for 0 < len(answers) {
+			at := asked(0)
+			if next := asked(1); answers[0].repeated && 0 <= next && (at < 0 || next < at) {
+				answers = answers[1:]
+				continue
+			}
+			if at < 0 {
+				break
+			}
+			read += at + len(answers[0].prompt)
+			if _, err := terminal.WriteString(answers[0].answer + "\n"); err != nil {
+				self.t.Fatalf("answer ur %v: %v", args, err)
+			}
+			if !answers[0].repeated {
 				answers = answers[1:]
 			}
 		}
@@ -374,8 +447,9 @@ func (self *userGateDesk) converse(answers []userGateAnswer, args ...string) str
 			break
 		}
 	}
-	if err := command.Wait(); err != nil || len(answers) != 0 {
-		self.t.Fatalf("ur %v ended with %d questions unasked: %v\n%s", args, len(answers), err, shown)
+	unasked := slices.ContainsFunc(answers, func(answer userGateAnswer) bool { return !answer.repeated })
+	if err := command.Wait(); err != nil || unasked {
+		self.t.Fatalf("ur %v ended with questions %+v unasked: %v\n%s", args, answers, err, shown)
 	}
 	return shown
 }
@@ -599,7 +673,9 @@ func (self *userGateHarnessReply) refusal(t testing.TB) *userGateRefusal {
 func (self *userGateHarnessReply) refused(t testing.TB, status int, code string) *userGateRefusal {
 	t.Helper()
 	refusal := self.refusal(t)
-	if refusal.Code != code && refusal.Type != code || status != 0 && refusal.Status != status {
+	// Messages has no code of its own, so its message starts with it
+	named := refusal.Code == code || refusal.Type == code || strings.HasPrefix(refusal.Message, code+": ")
+	if !named || status != 0 && refusal.Status != status {
 		t.Fatalf("the call was refused as %+v, want HTTP %d %s", refusal, status, code)
 	}
 	return refusal
@@ -817,6 +893,10 @@ func (self *userGateDesk) spend(by string) *sidecar.ComputeSpendView {
 // Checks that the ledger settled exactly want calls since the desk opened, each one charge, holding nothing after.
 func (self *userGateDesk) checkLedger(want int, spentNanoUsd int64) []*sidecar.ComputeChargeRow {
 	self.t.Helper()
+	// a settlement the broker could not answer at once, as over its restart, is sent again within the minute
+	if err := self.router.Settlements.AwaitKept(self.ctx, 0); err != nil {
+		self.t.Fatalf("%d of the laptop's calls have not settled: %v", len(self.router.Settlements.Kept()), err)
+	}
 	self.world.book(self.ctx, self.laptop.device.Sidecar().Identity().NetworkId, want-self.bookedCount)
 	self.bookedCount = want
 	balance := self.balance()

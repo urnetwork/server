@@ -47,6 +47,15 @@ func TestE2eUserPay3WalletGrace(t *testing.T) {
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 		buyer := world.buyer(ctx, "pay3-wallet-grace")
 		device := buyer.Owner()
+		if _, err := device.EvsClient(); err != nil {
+			t.Fatal(err)
+		}
+		// The local agent's session is kept in its person's vault.
+		vaultId, err := createWorldMemberVault(ctx, buyer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		awaitWorldRepoKeys(t, ctx, world.World, buyer, vaultId)
 		networkId := device.Sidecar().Identity().NetworkId
 		client := world.client(device)
 

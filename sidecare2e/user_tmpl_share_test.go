@@ -1,0 +1,492 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// TMPL-18: a template's program shared, imported, edited and trusted as any program, the console's gallery, and the
+// agents that can't install one.
+package sidecare2e
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+const (
+	tmpl18Unchanged = "Guardrails 1.0, unchanged"
+	tmpl18Changed   = "changed from Guardrails 1.0"
+	tmpl18Sams      = "Ask me before any change to the storefront.\n"
+	tmpl18Question  = "Install guardrails in acme/web? [y/N]"
+)
+
+// The page of a preview, and the number of its pages, as the console's last row says them.
+var tmpl18Page = regexp.MustCompile(`Page ([0-9]+)/([0-9]+) `)
+
+// The one approval the console filed.
+var tmpl18Filed = regexp.MustCompile(`Waiting for approval ([0-9a-f-]{36})`)
+
+// TMPL-18. Dana shares the Guardrails program she runs on acme/api. Sam reads its page, imports the file and sees whose
+// it is, unchanged and untrusted; his edit makes it his. The console's gallery installs with one question from the
+// terminal, and neither an agent's command nor any tool can.
+func TestE2eUserTmpl18(t *testing.T) {
+	qualification := qualifyUserReview(t, "TMPL-18", 3)
+	ran := false
+	var engine *computetest.ScriptedModel
+	withProgramShareWorldOn(t, func(t testing.TB) { engine = tmplModels(t) }, func(t testing.TB, ctx context.Context, world *World, shares *programShareWorld) {
+		ran = true
+		repository := func() *templateRepository {
+			return &templateRepository{base: "1f0c", hosted: true, actions: true, files: map[string]string{"go.mod": "module api.example\n\ngo 1.27\n", "main.go": ""}}
+		}
+		first := shares.desktops[0].device
+		dana := &tmplWorld{World: world, network: &WorldNetwork{T3Network: first.Network}, directory: userReviewRuntimeDirectory(t), vault: shares.desk.vault,
+			model: engine, writer: shares.desk.writer, gate: shares.desk.gate,
+			host: newTemplateHost(t, tmplModel, map[string]*templateRepository{"acme/api": repository(), "acme/web": repository()})}
+		for _, desktop := range shares.desktops {
+			dana.network.Clients = append(dana.network.Clients, desktop.device)
+		}
+		dana.approve = func(ctx context.Context, t testing.TB, approvalId sidecar.Id, words ...string) {
+			t.Helper()
+			shown := shares.desk.decide(ctx, t, approvalId, sidecar.SidecarActionProgramSchedule, sidecar.Id{}, sdk.SidecarDecisionApprove)
+			for _, word := range words {
+				if !strings.Contains(shown.Text, word) {
+					t.Fatalf("the phone's card does not name %q:\n%s", word, shown.Text)
+				}
+			}
+		}
+		userProgramHarness(t, first.Sidecar(), engine)
+		installTemplateHost(t, ctx, first.Sidecar(), dana.host)
+		dana.laptop = newUserReviewTerminal(t, ctx, dana.directory, "laptop", first.Sidecar())
+		dana.laptop.serve(t, sidecar.ProgramShareDaemonMethods(dana.laptop.daemon), sidecar.ProgramExportDaemonMethods(dana.laptop.daemon))
+		dana.addRoom(ctx, t)
+		installed := dana.install(ctx, t, "guardrails", "acme/api")
+		program := dana.version(ctx, t, installed.Program).Program
+		instructions := program.Agents[0].Spec.Instructions
+		tmpl18Export(t, dana, program)
+		qualification.checkpoint(t, world)
+
+		// Dana's link: its page says what the program is, to anyone, and its file is Sam's once he signed in
+		review := tmpl18Share(ctx, t, dana, shares, program)
+		capture := world.T3().Net().Capture()
+		capture.Forbid("the share id", []byte(review.ShareId))
+		capture.Forbid("the program's instructions", []byte(instructions))
+		shares.serve(ctx, t, world, shares.desktops[0])
+		response, page := shares.browser(t, world, "").get(ctx, t, shares.page)
+		if response.StatusCode != http.StatusOK || !strings.Contains(string(page), program.Name) || !strings.Contains(string(page), program.Description) ||
+			!strings.Contains(string(page), "Sign in with URnetwork") || strings.Contains(string(page), "acme/api") || strings.Contains(string(page), instructions) {
+			t.Fatalf("the link's page, status %d:\n%s", response.StatusCode, page)
+		}
+		sam := tmpl18Sam(ctx, t, world, engine, dana.directory)
+		credential, signIn, err := model.MintNetworkSignIn(ctx, sam.network.OwnerUserId, sam.network.NetworkId, "password", false)
+		if err != nil || signIn == nil || credential == "" {
+			t.Fatalf("sign Sam in: %v", err)
+		}
+		visitor := shares.browser(t, world, credential)
+		if response, page = visitor.open(ctx, t, shares.page+"/graph"); response.StatusCode != http.StatusOK || !strings.Contains(string(page), "Import") || strings.Contains(string(page), instructions) {
+			t.Fatalf("Sam's page of the program: status %d", response.StatusCode)
+		}
+		response, file := visitor.open(ctx, t, shares.page+"/program.agentx")
+		if digest := sha256.Sum256(file); response.StatusCode != http.StatusOK || hex.EncodeToString(digest[:]) != review.AgentxSha256 {
+			t.Fatalf("the file Sam took: status %d, %d bytes of SHA-256 %x", response.StatusCode, len(file), digest)
+		}
+		path := filepath.Join(t.TempDir(), "guardrails.agentx")
+		if err := os.WriteFile(path, file, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// whose it is on his sheet, and nothing it may do before he trusts it
+		programs := sam.laptop.app.Programs()
+		raw, err := programs.ReviewImport(path)
+		sheet := userReviewJson[sidecar.ProgramImportReview](t, raw, err)
+		if sheet.TemplateOrigin != tmpl18Unchanged || sheet.Trusted || sheet.FileKind != sidecar.ProgramKindTemplate || sheet.Name != program.Name || len(sheet.Agents) != len(program.Agents) {
+			t.Fatalf("Sam's import sheet: %+v", sheet)
+		}
+		output := sam.laptop.confirm(t, ctx, tmpl18Unchanged, "y", "program", "import", path)
+		imported := tmpl18Imported(t, output)
+		row := sam.page(t, imported).Program
+		if row.TemplateOrigin != tmpl18Unchanged || row.Trusted || row.Source != review.AgentxSha256 || imported == program.Id {
+			t.Fatalf("Sam's copy: %+v", row)
+		}
+		if actions := sam.page(t, imported).Actions; slices.Contains(actions, "schedule") || !slices.Contains(actions, "trust") {
+			t.Fatalf("the untrusted copy offers %v", actions)
+		}
+		draft, err := json.Marshal(&sidecar.ProgramPageScheduleRequest{Trigger: program.Template.Trigger, Zone: "UTC", Runner: sam.laptop.core.Identity().SidecarId.String()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if answer, err := programs.ReviewSchedule(imported.String(), string(draft)); err == nil || !strings.Contains(err.Error(), "untrusted") {
+			t.Fatalf("the untrusted copy took a schedule: %s, %v", answer, err)
+		}
+		if rows := tmplSchedules(ctx, t, sam.laptop.core); len(rows) != 0 {
+			t.Fatalf("Sam has %d schedules", len(rows))
+		}
+		raw, err = programs.ReviewTrust(imported.String())
+		trust := userReviewJson[sidecar.ProgramTrustReview](t, raw, err)
+		if trust.Trusted || len(trust.Agents) != len(program.Agents) || trust.Agents[0].Instructions != instructions {
+			t.Fatalf("Sam's Trust shows other instructions: %+v", trust)
+		}
+		if err := programs.TrustVersion(imported.String(), trust.Version.String()); err != nil {
+			t.Fatal(err)
+		}
+		if row := sam.page(t, imported).Program; !row.Trusted || row.TemplateOrigin != tmpl18Unchanged {
+			t.Fatalf("the copy Sam trusts: %+v", row)
+		}
+
+		// his words make it his own, on the page and in every file of it
+		edited := sam.version(ctx, t, imported)
+		edited.Program.Agents[0].Spec.Instructions += tmpl18Sams
+		store, err := sam.laptop.core.ProgramStore()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: edited.Program, Replaces: &edited.EntryId, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
+			t.Fatalf("save Sam's edit: %v", err)
+		}
+		if row := sam.page(t, imported).Program; row.TemplateOrigin != tmpl18Changed {
+			t.Fatalf("Sam's edited copy reads %q", row.TemplateOrigin)
+		}
+		again := filepath.Join(t.TempDir(), "edited.agentx")
+		tmpl18ExportFile(t, sam.laptop, imported, again)
+		raw, err = programs.ReviewImport(again)
+		if sheet := userReviewJson[sidecar.ProgramImportReview](t, raw, err); sheet.TemplateOrigin != tmpl18Changed || sheet.Trusted {
+			t.Fatalf("the edited copy's file reads %q", sheet.TemplateOrigin)
+		}
+		if row := dana.page(t, program.Id).Program; row.TemplateOrigin != tmpl18Unchanged {
+			t.Fatalf("Sam's edit changed Dana's program to %q", row.TemplateOrigin)
+		}
+		qualification.checkpoint(t, world)
+
+		filed := tmpl18Console(ctx, t, dana)
+		shown := shares.desk.decide(ctx, t, filed, sidecar.SidecarActionProgramSchedule, sidecar.Id{}, sdk.SidecarDecisionDeny)
+		if !strings.Contains(shown.Text, "acme/web") {
+			t.Fatalf("the phone's card of the console's request:\n%s", shown.Text)
+		}
+		tmpl18Agent(ctx, t, dana)
+		qualification.checkpoint(t, world)
+		qualification.finish(t)
+	})
+	if !ran && !t.Failed() {
+		qualification.ranInChild()
+	}
+}
+
+// The case ran in a process of its own, whose own report fails unless it reached every checkpoint.
+func (self *userReviewQualification) ranInChild() {
+	self.completed = true
+	if self.chaos {
+		self.faults = 1
+	}
+}
+
+// Serves more of the daemon's methods to the app and the terminal.
+func (self *userReviewTerminal) serve(t testing.TB, groups ...[]*sidecar.DaemonMethod) {
+	t.Helper()
+	for _, methods := range groups {
+		for _, method := range methods {
+			if err := self.daemon.RegisterMethod(method); err != nil {
+				t.Fatalf("serve %s: %v", method.Name, err)
+			}
+		}
+	}
+}
+
+// Sam's laptop, on a network of his own.
+func tmpl18Sam(ctx context.Context, t testing.TB, world *World, engine *computetest.ScriptedModel, directory string) *tmplWorld {
+	t.Helper()
+	sam := &tmplWorld{World: world, directory: directory, model: engine}
+	network, err := world.AddNetwork(ctx, "sam-import", 1, sam.configure)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sam.network = network
+	if sam.vault, err = createWorldMemberVault(ctx, network); err != nil {
+		t.Fatal(err)
+	}
+	awaitWorldRepoKeys(t, ctx, world, network, sam.vault)
+	sam.writer = userProgramWriter(ctx, t, network.Owner())
+	userProgramHarness(t, network.Owner().Sidecar(), engine)
+	sam.laptop = newUserReviewTerminal(t, ctx, directory, "sam", network.Owner().Sidecar())
+	sam.laptop.serve(t, sidecar.ProgramImportDaemonMethods(sam.laptop.daemon), sidecar.ProgramExportDaemonMethods(sam.laptop.daemon))
+	return sam
+}
+
+// Writes program's file through the app's export.
+func tmpl18ExportFile(t testing.TB, terminal *userReviewTerminal, program sidecar.Id, path string) {
+	t.Helper()
+	raw, err := terminal.app.Programs().ReviewExport(program.String(), "{}")
+	review := userReviewJson[sidecar.ProgramExportReview](t, raw, err)
+	if _, err := terminal.app.Programs().Export(review.ReviewId, path); err != nil {
+		t.Fatalf("export the program: %v", err)
+	}
+}
+
+// The file Dana exports names its template, the version and that version's hash.
+func tmpl18Export(t testing.TB, dana *tmplWorld, program *sidecar.Program) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "guardrails.agentx")
+	tmpl18ExportFile(t, dana.laptop, program.Id, path)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	members, err := computetest.ReadProgramArchive(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(members, func(member *computetest.ProgramArchiveMember) bool { return member.Header.Name == "agentx.json" })
+	if index < 0 {
+		t.Fatal("the export has no manifest")
+	}
+	var manifest struct {
+		Kind     sidecar.ProgramKind  `json:"kind"`
+		Template templateReleaseEntry `json:"template"`
+	}
+	if err := json.Unmarshal(members[index].Data, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := openTemplateRelease(t, sidecar.ProgramTemplateReleaseForTest())
+	if manifest.Kind != sidecar.ProgramKindTemplate || !slices.Contains(entries, manifest.Template) || manifest.Template.Id != "guardrails" || manifest.Template.Version != "1.0" || manifest.Template.Sha256 == "" {
+		t.Fatalf("the export names %s %+v, the release ships %+v", manifest.Kind, manifest.Template, entries)
+	}
+}
+
+// Shares program from Dana's app, with the approval of kind 28 on her phone.
+func tmpl18Share(ctx context.Context, t testing.TB, dana *tmplWorld, shares *programShareWorld, program *sidecar.Program) *sidecar.ProgramShareReview {
+	t.Helper()
+	programs := dana.laptop.app.Programs()
+	raw, err := programs.ReviewShare(program.Id.String(), "{}")
+	review := userReviewJson[sidecar.ProgramShareReview](t, raw, err)
+	host, path, ok := strings.Cut(strings.TrimPrefix(review.Link, "https://"), "/")
+	if !ok || !strings.HasPrefix(review.Link, "https://programs-") || path != review.ShareId || review.Description != program.Description || review.History {
+		t.Fatalf("the share sheet: %+v", review)
+	}
+	raw, err = programs.Share(review.ReviewId)
+	pending := userReviewJson[sidecar.ProgramShareResult](t, raw, err)
+	if pending.State != sidecar.ProgramShareStatePending || pending.ApprovalId == nil {
+		t.Fatalf("the share did not wait for Dana: %+v", pending)
+	}
+	shown := shares.desk.decide(ctx, t, *pending.ApprovalId, sidecar.SidecarActionProgramShare, sidecar.Id{}, sdk.SidecarDecisionApprove)
+	if !strings.Contains(shown.Text, review.Link) {
+		t.Fatalf("the phone's card does not name the link: %s", shown.Text)
+	}
+	raw, err = programs.Share(review.ReviewId)
+	if shared := userReviewJson[sidecar.ProgramShareResult](t, raw, err); shared.State != sidecar.ProgramShareStateShared || shared.Link != review.Link {
+		t.Fatalf("the approved share: %+v", shared)
+	}
+	if err := dana.writer.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	shares.origin, shares.page = "https://"+host, "/"+path
+	return review
+}
+
+// The program `ur program import` wrote.
+func tmpl18Imported(t testing.TB, output string) sidecar.Id {
+	t.Helper()
+	_, rest, _ := strings.Cut(output, "Imported program ")
+	id, _, found := strings.Cut(rest, ",")
+	program, err := sidecar.ParseId(id)
+	if !found || err != nil {
+		t.Fatalf("the terminal's import answered: %s", output)
+	}
+	return program
+}
+
+// The schedules core reads.
+func tmplSchedules(ctx context.Context, t testing.TB, core *sidecar.Sidecar) []*sidecar.ProgramListSchedule {
+	t.Helper()
+	schedules, err := core.ProgramSchedules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := schedules.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+// The marked row of the console's gallery.
+func tmpl18Marked(name string) string { return "› " + name + " 1.0" }
+
+// Dana's console: the gallery over her prompt, where each key does one thing. Esc leaves with nothing filed, and y at
+// the one question files the approval it answers.
+func tmpl18Console(ctx context.Context, t testing.TB, dana *tmplWorld) sidecar.Id {
+	t.Helper()
+	agent := dana.laptop.open(t, "floor", tmplModel)
+	terminal := openTmplTerminal(ctx, t, dana.laptop.terminal.command(ctx, dana.laptop.terminal.executable, "harness", "--agent="+agent.Name()))
+	terminal.awaits(t, "the console to open", agent.Name())
+	rows := sidecar.ProgramTemplates()
+	at := slices.IndexFunc(rows, func(row sidecar.ProgramTemplateRow) bool { return row.Id == "guardrails" })
+	gallery := func() {
+		t.Helper()
+		terminal.keys(t, "/templates acme/web"+userParKeyEnter)
+		terminal.awaits(t, "the gallery", "Templates", tmpl18Marked(rows[0].Name), rows[len(rows)-1].Name)
+		terminal.keys(t, userParKeyDown)
+		terminal.awaits(t, "Down to move", tmpl18Marked(rows[1].Name))
+		terminal.keys(t, tmplKeyUp)
+		terminal.awaits(t, "Up to move back", tmpl18Marked(rows[0].Name))
+		for index := range at {
+			terminal.keys(t, userParKeyDown)
+			terminal.awaits(t, "Guardrails", tmpl18Marked(rows[index+1].Name))
+		}
+		terminal.keys(t, userParKeyEnter)
+		shown := terminal.awaits(t, "Guardrails' preview", "Guardrails 1.0", "acme/web at 1f0c", "Page 1/")
+		page := tmpl18Page.FindStringSubmatch(shown)
+		if page == nil {
+			t.Fatalf("the preview has no pages:\n%s", shown)
+		}
+		for number := 2; page[2] != "1" && fmt.Sprint(number-1) != page[2]; number++ {
+			if strings.Contains(shown, tmpl18Question) {
+				t.Fatalf("the question came before the preview's end:\n%s", shown)
+			}
+			terminal.keys(t, userParKeyDown)
+			want := fmt.Sprintf("Page %d/%s", number, page[2])
+			shown = terminal.awaitShown(t, want, func(shown string) bool {
+				return strings.Contains(shown, want) || strings.Contains(shown, tmpl18Question)
+			})
+		}
+		terminal.awaits(t, "the one question", tmpl18Question)
+	}
+	before := len(tmplPending(ctx, t, dana.laptop.core))
+	gallery()
+	terminal.keys(t, userParKeyEscape)
+	terminal.awaitShown(t, "the prompt again", func(shown string) bool {
+		return !strings.Contains(shown, "Templates · Esc back") && strings.Contains(shown, agent.Name())
+	})
+	if pending := tmplPending(ctx, t, dana.laptop.core); len(pending) != before {
+		t.Fatalf("Esc left %d approvals", len(pending))
+	}
+	gallery()
+	terminal.keys(t, "y")
+	filed := tmpl18Filed.FindStringSubmatch(terminal.awaits(t, "the approval", "Waiting for approval "))
+	if filed == nil {
+		t.Fatal("the console filed no approval")
+	}
+	approvalId, err := sidecar.ParseId(filed[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminal.keys(t, userParKeyEnter)
+	terminal.awaitShown(t, "the prompt after the install", func(shown string) bool {
+		return !strings.Contains(shown, "Templates · Esc back") && strings.Contains(shown, agent.Name())
+	})
+	terminal.keys(t, userParKeyDetach)
+	if code, shown := terminal.end(t); code != 0 {
+		t.Fatalf("the console left with %d:\n%s", code, shown)
+	}
+	if pending := tmplPending(ctx, t, dana.laptop.core); len(pending) != before+1 || !slices.Contains(pending, approvalId) || len(dana.host.delivered("acme/web")) != 0 {
+		t.Fatalf("the console's y left the approvals %v", pending)
+	}
+	return approvalId
+}
+
+// The approvals that wait for the person, as core reads them.
+func tmplPending(ctx context.Context, t testing.TB, core *sidecar.Sidecar) []sidecar.Id {
+	t.Helper()
+	approver, err := core.ApprovalApprover()
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := approver.Pending(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := []sidecar.Id{}
+	for _, item := range items {
+		ids = append(ids, item.ApprovalId)
+	}
+	return ids
+}
+
+// An agent's own shell gets no template, by the terminal's command or by any tool the daemon serves it.
+func tmpl18Agent(ctx context.Context, t testing.TB, dana *tmplWorld) {
+	t.Helper()
+	core := dana.laptop.core
+	agent := dana.laptop.open(t, "floor", tmplModel)
+	if err := dana.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: tmplModel}, Text: []string{"I will install it."}, Usage: &sidecar.InferUsage{InputTokens: 80, OutputTokens: 20}}); err != nil {
+		t.Fatal(err)
+	}
+	dana.laptop.prompt(t, ctx, agent.Name(), "Put Guardrails on acme/web.")
+	dana.laptop.turn(t, ctx, agent)
+	run := agent.Run().Id()
+	runs, err := core.Runs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	executable := dana.laptop.terminal.executable
+	command := dana.laptop.terminal.command(ctx, "/bin/sh", "-c", `read start && "$1" program new --template=guardrails --repo=acme/web; echo "ended $?"`, "sh", executable)
+	terminal := openTmplTerminal(ctx, t, command)
+	process, err := sidecar.SystemProcessTable().Process(command.Process.Pid)
+	if err != nil || process == nil {
+		t.Fatalf("find the agent's shell: %v", err)
+	}
+	if err := runs.SetProcess(ctx, run, process.Identity); err != nil {
+		t.Fatalf("run the agent in its shell: %v", err)
+	}
+	pending, versions := tmplPending(ctx, t, core), len(tmplPrograms(ctx, t, core))
+	terminal.keys(t, "start\n")
+	_, shown := terminal.end(t)
+	if !strings.Contains(shown, sidecar.ErrProgramPersonAct.Error()) || strings.Contains(shown, "ended 0") || strings.Contains(shown, "[y/N]") {
+		t.Fatalf("the agent's ur program new was not refused:\n%s", shown)
+	}
+	if after := tmplPending(ctx, t, core); !slices.Equal(after, pending) || len(tmplPrograms(ctx, t, core)) != versions {
+		t.Fatalf("the agent's command left the approvals %v", after)
+	}
+
+	session, closeSession, err := openAgentsMcp(ctx, dana.network.Owner(), agent.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeSession()
+	count := 0
+	for tool, err := range session.Tools(ctx, &mcpclient.ListToolsParams{}) {
+		if err != nil {
+			t.Fatalf("list the agent's MCP tools: %v", err)
+		}
+		count++
+		raw, err := json.Marshal(tool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(strings.ToLower(string(raw)), "template") {
+			t.Fatalf("the MCP tool %s speaks of templates: %s", tool.Name, raw)
+		}
+	}
+	if count == 0 {
+		t.Fatal("the daemon serves the agent no MCP tool")
+	}
+	calls := dana.model.Calls()
+	for _, tool := range calls[len(calls)-1].Request.Tools {
+		if strings.Contains(strings.ToLower(tool.Name+tool.Description), "template") {
+			t.Fatalf("the agent has the tool %s", tool.Name)
+		}
+	}
+}
+
+// The newest version of every program core reads.
+func tmplPrograms(ctx context.Context, t testing.TB, core *sidecar.Sidecar) []*sidecar.ProgramVersion {
+	t.Helper()
+	store, err := core.ProgramStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	versions, err := store.List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return versions
+}

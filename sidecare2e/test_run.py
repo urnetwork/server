@@ -100,13 +100,13 @@ class UserQualificationTest(unittest.TestCase):
 
     def test_tagged_user_qualifier_affects_only_its_variant(self):
         users = user_inventory(USER_TESTS)
-        baseline = "sidecar_pending,sidecar_e2e,sidecar_localstack,sidecar_testhooks"
+        baseline = "sidecar_pending,sidecar_e2e,sidecar_localstack,sidecar_testhooks,sidecar_native_s5"
         with tempfile.TemporaryDirectory() as directory:
             schedule = Path(directory) / "scheduled-tests.txt"
             schedule.write_text(
                 "nightly stack - sidecare2e TestE2eWorldSmoke\n"
                 "nightly stack - controller TestSidecarSyncVersionsAndCore\n"
-                "user stack hosted sidecare2e TestE2eUserWeb1 tags=sidecar_native_s5\n"
+                "user stack hosted sidecare2e TestE2eUserWeb1 tags=sidecar_native_s5,sidecar_page_console\n"
                 "user stack hosted sidecare2e TestE2eUserFind1\n", encoding="utf-8")
             with patch("run.SCHEDULED_TESTS", schedule):
                 for mode, seeds in (("smoke", ("42",)), ("nightly", ("42",)), ("full", ("42", "43", "44"))):
@@ -117,7 +117,7 @@ class UserQualificationTest(unittest.TestCase):
                         self.assertEqual(list(seeds), [phase["seed"] for phase in phases])
                         for phase in phases:
                             self.assertEqual(["TestE2eUserWeb1"], phase["required"])
-                            self.assertEqual(baseline + ",sidecar_native_s5", phase["command"][7])
+                            self.assertEqual(baseline + ",sidecar_page_console", phase["command"][7])
                         options.test = "FIND-1"
                         control = user_plan(options, "go", "example.test", users, qualified, 42)
                         self.assertTrue(control)
@@ -168,10 +168,13 @@ class UserQualificationTest(unittest.TestCase):
     def test_a_skip_or_a_failure_names_its_reason(self):
         for action, output, reason in (
                 ("skip", "    user_enclave_test.go:9: requires a cloud account\n", "skipped: requires a cloud account"),
-                ("fail", "    test_util.go:15: no reply reached the shop\n", "failed: no reply reached the shop"),
+                ("fail", "    user_shop_test.go:9: the shop opened\n    user_shop_test.go:15: the order was placed\n"
+                         "    user_shop_test.go:20: no reply reached the shop\n    user_shop_test.go:98: the shop closed\n"
+                         "    user_shop_test.go:99: SIDECAR_E2E_CLOSE {}\n",
+                 "failed: the order was placed | no reply reached the shop | the shop closed"),
                 ("fail", "panic: the world did not close\n", "failed: panic: the world did not close")):
             events = [self.event("start"), self.event("run", Test=self.name),
-                      self.event("output", Test=self.name, Output=output),
+                      *(self.event("output", Test=self.name, Output=line) for line in output.splitlines(keepends=True)),
                       self.event("output", Test=self.name, Output=f"--- {action.upper()}: {self.name} (0.00s)\n"),
                       self.event(action, Test=self.name), self.event("pass")]
             with self.subTest(reason=reason), tempfile.TemporaryDirectory() as directory:
@@ -179,6 +182,19 @@ class UserQualificationTest(unittest.TestCase):
                 log.write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
                 _, _, problems, _ = verify_events(log, self.package, [self.name])
                 self.assertEqual(f"{self.name} {reason}", problems[0])
+
+    def test_a_failure_names_the_error_that_go_marked(self):
+        lines = (("    user_pay_test.go:70: the refund arrived\n", {}),
+                 ("    user_pay_test.go:80: the charge stayed open\n", {"OutputType": "error"}),
+                 ("    user_pay_test.go:90: the world closed\n", {}))
+        events = [self.event("start"), self.event("run", Test=self.name),
+                  *(self.event("output", Test=self.name, Output=line, **marks) for line, marks in lines),
+                  self.event("fail", Test=self.name), self.event("fail")]
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "events.jsonl"
+            log.write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
+            _, _, problems, _ = verify_events(log, self.package, [self.name])
+        self.assertEqual(f"{self.name} failed: the charge stayed open", problems[0])
 
     def test_the_launcher_keeps_the_walls_shards_are_planned_for(self):
         launcher = USER_TESTS.parent.parent / "sidecar-e2e.sh"
@@ -210,6 +226,25 @@ class UserQualificationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             run_package(Path(directory), phase, tips)
             self.assertEqual(tips + " 42\n", (Path(directory) / "tips.jsonl").read_text(encoding="utf-8"))
+
+    def test_an_exact_repeat_is_one_row_and_a_contradiction_is_refused(self):
+        users = user_inventory(USER_TESTS)
+        user = "nightly stack - sidecare2e TestE2eWorldSmoke\nuser stack hosted sidecare2e TestE2eUserWeb1"
+        package = "nightly stack - evshost TestHostReadyWithEverySeam"
+        with tempfile.TemporaryDirectory() as directory:
+            schedule = Path(directory) / "scheduled-tests.txt"
+            with patch("run.SCHEDULED_TESTS", schedule):
+                schedule.write_text(f"{user}\n{package}\n", encoding="utf-8")
+                once = select_tests("full", users)
+                schedule.write_text(f"{user}\n{package}\n{user}  # again\n{package}\n", encoding="utf-8")
+                self.assertEqual(once, select_tests("full", users))
+                schedule.write_text(f"{user}\n{package}\n{package} TestHostRunsAsItsBlockConfigsFormat\n", encoding="utf-8")
+                self.assertEqual(["TestHostReadyWithEverySeam", "TestHostRunsAsItsBlockConfigsFormat"],
+                                 select_tests("nightly", users)[0]["evshost"])
+                for row in (f"{user.splitlines()[1]} tags=sidecar_native_s5", package.replace("nightly", "full")):
+                    schedule.write_text(f"{user}\n{package}\n{row}\n", encoding="utf-8")
+                    with self.subTest(row=row), self.assertRaises(ValueError):
+                        select_tests("full", users)
 
     def test_rejects_malformed_user_tag_qualifiers(self):
         users = user_inventory(USER_TESTS)

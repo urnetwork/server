@@ -744,7 +744,16 @@ func openDue30Run(ctx context.Context, t testing.TB, core *sidecar.Sidecar, view
 func (self *due30Run) awaitHost(ctx context.Context, t testing.TB, what string, wanted func(sidecar.HarnessHostSample) bool) sidecar.HarnessHostSample {
 	t.Helper()
 	var read sidecar.HarnessHostSample
+	var last string
+	defer func() {
+		if t.Failed() {
+			t.Logf("the device's last report: %s", last)
+		}
+	}()
 	self.events.await(ctx, t, what, func(event *sidecar.HarnessEvent) bool {
+		if event.Type == sidecar.HarnessEventHosts {
+			last = string(event.Field("hosts"))
+		}
 		samples := event.Hosts()
 		if len(samples) != 1 || !wanted(samples[0]) {
 			return false
