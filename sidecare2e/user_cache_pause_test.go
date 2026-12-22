@@ -1,12 +1,12 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // CACHE-15: what a pause does to a run's cached head. Dana's agents run on a model that keeps a head for five minutes,
-// or for an hour at a higher write price, and stop for her, for a build and for her approval. They run on her device's own
-// Harness, with a stand-in for the agents' container that runs their commands here, and her app opens and drives them.
-// The case moves one clock, which the provider's cache, the broker, the router and the Harness all read, and holds each
-// pause to what the provider received and billed: a longer lifetime where the run's own gaps pay for it, a renewal where
-// the build's own estimate or the policy's prior does, and otherwise one rewrite. A model inside verified hardware, whose
-// cache takes neither, is asked for neither.
+// or for an hour at a higher write price, and stop for her, for a build and for her approval. They run on her laptop's own
+// Harness, with a stand-in for the agents' container that runs their commands here, and those that ask for her approval on
+// her phone's. Her app opens and drives them. The case moves one clock, which the provider's cache, the broker, the router
+// and each Harness all read, and holds each pause to what the provider received and billed: a longer lifetime where the
+// run's own gaps pay for it, a renewal where the build's own estimate or the policy's prior does, and otherwise one
+// rewrite. A model inside verified hardware, whose cache takes neither, is asked for neither.
 package sidecare2e
 
 import (
@@ -296,6 +296,8 @@ type cache15Case struct {
 	gate    *sidecar.ApprovalGate
 	harness *sidecar.Harness
 	view    *sdk.SidecarHarness
+	// Whether agents on this device have a container to run commands in. Her phone has none, and its app starts its own.
+	commands bool
 	// Whether Dana's "Longer cache where it pays" is Off, as CACHE-16 makes these runs again: no request then buys a
 	// longer lifetime and no wait is renewed, so each head that lapsed is written once more.
 	off bool
@@ -317,13 +319,15 @@ func runUserCache15(t *testing.T) {
 		// a copy, since her devices start from the same settings
 		harness := *device.Harness
 		device.Harness = &harness
-		if err := harness.SetContainerForTest(container); err != nil {
-			t.Error(err)
-		}
 		// the clock moves by minutes at once, and an open run's session would lapse as on a device left asleep
 		harness.SessionClaimDuration, harness.SessionClaimMaxDuration, harness.SessionClaimRenewAfter = 24*time.Hour, 24*time.Hour, 12*time.Hour
 		harness.RetryCount = 1
 		device.ModelsKey.InstructionsMaxByteCount, device.ModelsKey.ConfigMaxByteCount = 1<<20, 2<<20
+	}
+	settings.Laptop = func(device *sidecar.SidecarSettings) {
+		if err := device.Harness.SetContainerForTest(container); err != nil {
+			t.Error(err)
+		}
 	}
 	model := &cache15Model{t: t, slow: make(chan *computetest.ScriptedStall, 1)}
 	runCacheStackCase(t, settings, model.respond, func(ctx context.Context, world *cacheStackWorld) {
@@ -335,7 +339,7 @@ func runUserCache15(t *testing.T) {
 		callers, records := world.addDana(ctx, "dana-cache-pauses", 2)
 		fixture := newCache15Case(ctx, world, stock, model, executable, callers, records)
 		fixture.checkTee(ctx)
-		fixture.checkApprovals(ctx, callers[1], records[1])
+		fixture.onPhone(ctx, callers[1], records[1]).checkApprovals(ctx, callers[0], records[0])
 		fixture.checkBuilds(ctx)
 		fixture.checkGaps(ctx)
 		networkId := fixture.dana.device.Sidecar().Identity().NetworkId
@@ -368,10 +372,68 @@ func newCache15Case(ctx context.Context, world *cacheStackWorld, stock *cacheSta
 		t.Fatal(err)
 	}
 	fixture := &cache15Case{t: t, world: world, stock: stock, clock: world.harnessClock, model: model, dana: dana, record: records[0], gate: gate,
-		harness: harness, view: openCacheStackHarness(t, ctx, executable, running, dana.Router)}
+		harness: harness, view: openCacheStackHarness(t, ctx, executable, running, dana.Router), commands: true}
 	turnOffCacheReviews(t, fixture.view)
 	writeCacheStanding(t, fixture.view, cache15HeadTokens)
 	return fixture
+}
+
+// The case on Dana's phone, whose app has a Harness of its own, once it reads what she chose on her laptop. An approved
+// write reads its file's version again before it runs, which an agent in a container does through the view of the enclave
+// it runs in. The laptop's container is a stand-in with no enclave, so nothing it approves there could run, and the agents
+// that write a shared file are the phone's.
+func (self *cache15Case) onPhone(ctx context.Context, caller *directComputeCaller, record *sidecar.SidecarRecord) *cache15Case {
+	t := self.t
+	t.Helper()
+	phone := *self
+	running := caller.device.Sidecar()
+	if err := errors.Join(caller.policyDevice.Fetcher.Fetch(ctx), caller.InstallOnDevice()); err != nil {
+		t.Fatalf("give Dana's phone the policy and the models: %v", err)
+	}
+	var err error
+	if phone.gate, err = self.world.InstallApprovalGate(ctx, caller.device); err != nil {
+		t.Fatal(err)
+	}
+	if phone.harness, err = running.Harness(); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := json.Marshal(map[string]any{"workspace_directory": t.TempDir(), "mobile": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if phone.view, err = sdk.NewSidecarOverCoreForTest(t, running).NewHarness(string(settings)); err != nil {
+		t.Fatalf("open the app on Dana's phone: %v", err)
+	}
+	phone.dana, phone.record, phone.commands = caller, record, false
+	chosen := func(device *sidecar.Sidecar) (string, bool, error) {
+		standing, err := device.HarnessInstructions(ctx)
+		if err != nil {
+			return "", false, err
+		}
+		reviewers, err := device.HarnessReviewers(ctx)
+		if err != nil {
+			return "", false, err
+		}
+		return standing.Text, reviewers.Default.On, nil
+	}
+	standing, reviewed, err := chosen(self.dana.device.Sidecar())
+	if err != nil || reviewed {
+		t.Fatalf("Dana's laptop has independent review on %t: %v", reviewed, err)
+	}
+	userRecoveryWait(ctx, t, "Dana's phone to read what she chose on her laptop", func() (bool, error) {
+		text, on, err := chosen(running)
+		if err != nil || on || text != standing {
+			return false, err
+		}
+		list, err := running.ComputeDisclosures(ctx, "en")
+		if err != nil {
+			return false, err
+		}
+		return slices.ContainsFunc(list.Disclosures, func(disclosure *sidecar.ComputeDisclosureView) bool {
+			return disclosure.Id == directFixtureDisclosure && disclosure.Covered
+		}), nil
+	})
+	return &phone
 }
 
 // A new agent of Dana's, whose tasks are ones the policy has a prior for. Its waits have no history of their own.
@@ -380,19 +442,42 @@ func (self *cache15Case) agent(ctx context.Context, name string) *cache15Agent {
 	return self.agentOn(ctx, name, cacheStackMarkedModel, sidecar.PickerBuild)
 }
 
-// The device starts the agent and the app opens it by name: an agent the app starts through the daemon has no commands,
-// which run only in a container's agents.
+// Dana's phone starts an agent in its app. On her laptop the device starts it and the app opens it by name: an agent the
+// app starts through the daemon has no commands, which run only in a container's agents.
 func (self *cache15Case) agentOn(ctx context.Context, name string, model string, task sidecar.PickerTask) *cache15Agent {
 	self.t.Helper()
-	agent, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: name, Task: string(task), Model: model,
-		// a slow answer would have the call sent again elsewhere (K-5)
-		Hedge: sidecar.HarnessHedgeOff,
-		Tools: []string{cache15Bash, sidecar.HarnessToolEvsWrite, sidecar.HarnessToolJobWait, sidecar.AgentToolWorkPlan}})
-	if err != nil {
-		self.t.Fatalf("start %s: %v", name, err)
-	}
-	if id, err := self.view.NewAgent(fmt.Sprintf(`{"name":%q}`, name)); err != nil || id != agent.Id().String() {
-		self.t.Fatalf("the app did not open %s: %q, %v", name, id, err)
+	agent := sidecar.HarnessAgent(nil)
+	if self.commands {
+		started, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: name, Task: string(task), Model: model,
+			// a slow answer would have the call sent again elsewhere (K-5)
+			Hedge: sidecar.HarnessHedgeOff,
+			Tools: []string{cache15Bash, sidecar.HarnessToolJobWait, sidecar.AgentToolWorkPlan}})
+		if err != nil {
+			self.t.Fatalf("start %s: %v", name, err)
+		}
+		if id, err := self.view.NewAgent(fmt.Sprintf(`{"name":%q}`, name)); err != nil || id != started.Id().String() {
+			self.t.Fatalf("the app did not open %s: %q, %v", name, id, err)
+		}
+		agent = started
+	} else {
+		spec, err := json.Marshal(map[string]any{"name": name, "task": string(task), "model": model, "hedge": sidecar.HarnessHedgeOff,
+			"tools": []string{sidecar.HarnessToolEvsWrite, sidecar.AgentToolWorkPlan}})
+		if err != nil {
+			self.t.Fatal(err)
+		}
+		started, err := self.view.NewAgent(string(spec))
+		if err != nil {
+			self.t.Fatalf("start %s in the phone's app: %v", name, err)
+		}
+		id, err := sidecar.ParseId(started)
+		if err != nil {
+			self.t.Fatal(err)
+		}
+		running, ok := self.harness.Agent(id)
+		if !ok {
+			self.t.Fatalf("the phone's Harness runs no %s", name)
+		}
+		agent = running
 	}
 	opened := &cache15Agent{HarnessAgent: agent, stops: make(chan string, 16)}
 	// one agent's events come one at a time
@@ -706,7 +791,9 @@ func (self *cache15Case) checkApprovals(ctx context.Context, second *directCompu
 		self.idle(ctx, agent)
 		resumed := self.calls(ctx, count)[count-1]
 		if !bytes.Contains(resumed.Body, []byte("Your call toolu_publish_1")) || !bytes.Contains(resumed.Body, []byte("it was approved and ran")) {
-			t.Fatalf("%s went on without what Dana approved", scenario.name)
+			_, told, _ := strings.Cut(string(resumed.Body), "Your call toolu_publish_1")
+			t.Fatalf("%s went on without what Dana approved: its call waited from %s to %s at most, came back at %s and was told %.600q", scenario.name,
+				parked[0].ParkedAt, parked[0].Expires, resumed.Started, told)
 		}
 		if written, _, err := userProgramRead(ctx, repo, cache15Path); err != nil || string(written) != cache15Text {
 			t.Fatalf("the shared instructions Dana approved read %q, %v", written, err)
@@ -726,10 +813,7 @@ func (self *cache15Case) checkApprovals(ctx context.Context, second *directCompu
 func (self *cache15Case) untimed(agent *cache15Agent) {
 	t := self.t
 	t.Helper()
-	id, shown, changed := agent.Id().String(), &sidecar.HarnessDeadline{}, &sidecar.HarnessDeadline{}
-	if read, err := self.view.Deadline(id); err != nil || json.Unmarshal([]byte(read), shown) != nil {
-		t.Fatalf("read %s's deadline in the app: %s, %v", agent.Name(), read, err)
-	}
+	shown, changed := self.deadline(agent), &sidecar.HarnessDeadline{}
 	if due := shown.Due.Sub(shown.Requested); due != time.Hour || shown.Source != sidecar.HarnessDeadlineDefault {
 		t.Fatalf("%s's run has %s by %q, want an hour by default", agent.Name(), due, shown.Source)
 	}
@@ -737,12 +821,22 @@ func (self *cache15Case) untimed(agent *cache15Agent) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if read, err := self.view.ChangeDeadline(id, agent.Run().Id().String(), string(change)); err != nil || json.Unmarshal([]byte(read), changed) != nil {
+	if read, err := self.view.ChangeDeadline(agent.Id().String(), agent.Run().Id().String(), string(change)); err != nil || json.Unmarshal([]byte(read), changed) != nil {
 		t.Fatalf("Dana gives %s no deadline: %s, %v", agent.Name(), read, err)
 	}
 	if !changed.Due.IsZero() || changed.Source != sidecar.HarnessDeadlineNone {
 		t.Fatalf("%s's run still ends %s by %q", agent.Name(), changed.Due, changed.Source)
 	}
+}
+
+// The deadline of agent's run as Dana's app shows it.
+func (self *cache15Case) deadline(agent *cache15Agent) *sidecar.HarnessDeadline {
+	self.t.Helper()
+	shown := &sidecar.HarnessDeadline{}
+	if read, err := self.view.Deadline(agent.Id().String()); err != nil || json.Unmarshal([]byte(read), shown) != nil {
+		self.t.Fatalf("read %s's deadline in the app: %s, %v", agent.Name(), read, err)
+	}
+	return shown
 }
 
 // Dana approves the request on her other device, once it shows it.
@@ -809,7 +903,12 @@ func (self *cache15Case) checkBuilds(ctx context.Context) {
 			}
 		} else {
 			self.idle(ctx, agent)
-			self.untimed(agent)
+			// its plan's estimate gave the run longer than an hour, which Dana's app shows (section 35.10)
+			estimated := time.Duration(scenario.minutes) * time.Minute
+			if shown := self.deadline(agent); shown.Source != sidecar.HarnessDeadlineProposal || !shown.Due.After(started.Add(estimated)) {
+				t.Fatalf("%s: its run is due %s after her prompt by %q, want past its estimate by %q", name,
+					shown.Due.Sub(shown.Requested), shown.Source, sidecar.HarnessDeadlineProposal)
+			}
 		}
 		asked := self.calls(ctx, count+2)
 		if self.stock.chaos && scenario.pings > 0 {

@@ -134,6 +134,7 @@ func TestE2eUserFile6(t *testing.T) {
 	}, func(ctx context.Context, t testing.TB, reach *userFileReach) {
 		desk, closing := reach.desk, reach.closing
 		closing.Plant(closing.currentCapture(), "a prompt", userFile6Mention)
+		reach.keepHistory(t)
 		owner := openUserFileWriter(ctx, t, acme.owner)
 		created, err := acme.CreateRepo(ctx, acme.owner, protocol.RepoKind_REPO_KIND_GENERAL)
 		if err != nil {
@@ -221,7 +222,9 @@ func startUserFile6Program(ctx context.Context, t testing.TB, reach *userFileRea
 	}
 	program := &sidecar.Program{Id: sidecar.NewId(), Kind: sidecar.ProgramKindPrompt, Name: userFile6Agent, Description: "Checks the pay sheet", Entry: userFile6Agent, Trusted: true,
 		Agents: []sidecar.ProgramAgent{{Role: "Checker", Spec: sidecar.HarnessAgentSpec{Name: userFile6Agent, Profile: sidecar.HarnessProfileLocal,
-			Model: computetest.ScriptedModelDefaultName, Instructions: "Check what Dana asks for.", Tools: []string{sidecar.HarnessToolEvsRead}, SingleAttempt: true}}},
+			Model: computetest.ScriptedModelDefaultName, Instructions: "Check what Dana asks for.", Tools: []string{sidecar.HarnessToolEvsRead},
+			// no reviewer of its deliveries, whose model this world has none of
+			Reviewer: &sidecar.HarnessReviewer{Model: "auto"}, SingleAttempt: true}}},
 		Inputs: []sidecar.ProgramInput{{Name: "work", Kind: sidecar.ProgramInputText, Prompt: "What to check"}}}
 	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
 		t.Fatalf("save Dana's program: %v", err)
@@ -281,6 +284,9 @@ func userFile6Link(t testing.TB, nodes []*sidecar.SessionReadNode, repoId sideca
 func checkUserFile6Record(ctx context.Context, t testing.TB, reach *userFileReach, acme *userFile6Team, agent sidecar.HarnessAgent, hr *userFileRepo) {
 	t.Helper()
 	recordId := createUserDayTeamRepo(ctx, t, acme.WorldTeam, acme.owner, protocol.RepoKind_REPO_KIND_TEAM_RECORD).RepoId()
+	if _, err := acme.Grant(ctx, acme.owner, recordId, acme.Owner.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER); err != nil {
+		t.Fatalf("give the team's owner an ingester on its record: %v", err)
+	}
 	project := createUserDayTeamRepo(ctx, t, acme.WorldTeam, acme.owner, protocol.RepoKind_REPO_KIND_GENERAL).RepoId()
 	acme.letIn(ctx, t, project, acme.dana, true, reach.desk.core)
 	ownerRecord, _ := userDayTeamRecord(ctx, t, acme.owner)
@@ -403,7 +409,7 @@ func (self *userFile6Sam) importProgram(ctx context.Context, t testing.TB, file 
 func (self *userFile6Sam) quotes(ctx context.Context, t testing.TB) {
 	t.Helper()
 	const own = "heron.md"
-	agent := self.desk.newAgent(ctx, "sam-reads", "write", "read")
+	agent := self.desk.newAgent(ctx, "sam-reads", sidecar.AgentToolWorkPlan, "write", "read")
 	first, quote := "Write a note on the heron team.", "Dana wrote: "+userFile6Mention+" My note is "+own+"."
 	self.desk.script(userToolPlanned(t,
 		userFileStep(&computetest.ScriptedMatch{UserText: first}, userToolScriptedCall(t, "note", "write", map[string]any{"path": own, "content": "A note.\n"})),

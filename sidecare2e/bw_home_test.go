@@ -20,6 +20,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -96,7 +97,8 @@ type bwApp struct {
 	sidecarId sidecar.Id
 	// the disk a Community receiver keeps the network's store on, nil for a device that holds none
 	disk *bwStoreDisk
-	// takes the device's approval gate down again
+	// the device's approval gate, and what takes it down again
+	stock  *sidecar.ApprovalGate
 	ungate func()
 }
 
@@ -105,6 +107,8 @@ func openBwHome(ctx context.Context, t testing.TB, world *userVariantWorld, sett
 	t.Helper()
 	self := &bwHome{userVariantWorld: world, settings: settings}
 	self.Domains = serveBwDomains(t, world.World, settings.Sender, settings.Domains...)
+	// weeks of mail are more pushes to her mailbox than a ref holds unfolded
+	(&dueStack{world: world.World}).fundWrites(t.Context(), t)
 	self.SignUp(ctx, t)
 	if err := worldAgeNetwork(ctx, self.Network.NetworkId, defaultWorldSmokeMailSettings().SenderNetworkAge); err != nil {
 		t.Fatal(err)
@@ -254,8 +258,31 @@ func (self *bwApp) becomeStore(ctx context.Context, t testing.TB) {
 		if mode := core.StorageMode(); mode != sidecar.StorageModeNetwork {
 			return fmt.Errorf("its storage is %s", mode)
 		}
-		return nil
+		// the config follows the store in a moment, and until then no act of Dana's has a state to stand on
+		_, err := core.AclLog()
+		return err
 	})
+}
+
+// Dana's face on the device, over the act it shows her: the log asks for it once the device has registered her passkey,
+// as AllowMail does on the one that saves her policy.
+func (self *bwApp) presenceCheck(t testing.TB) sidecar.SidecarPresenceCheck {
+	t.Helper()
+	person, ok := self.presence.(*userHumanAuthenticator)
+	if !ok {
+		t.Fatalf("the %s has no passkey", self.Name)
+	}
+	return func(countersigned []byte) (*bridge.WebAuthnEvidence, error) {
+		answer, err := base64.StdEncoding.DecodeString(person.SignWithPresence(base64.StdEncoding.EncodeToString(countersigned)))
+		if err != nil {
+			return nil, err
+		}
+		evidence := &bridge.WebAuthnEvidence{}
+		if err := proto.Unmarshal(answer, evidence); err != nil {
+			return nil, err
+		}
+		return evidence, nil
+	}
 }
 
 // Joins another device of Dana's to the store this one holds, once both show one safety number.
@@ -272,7 +299,7 @@ func (self *bwApp) admit(ctx context.Context, t testing.TB, joining *bwApp) {
 			t.Fatalf("the %s previews the %s: %v", self.Name, joining.Name, err)
 		}
 		return preview.SafetyNumber, func() {
-			if err := core.ConfirmDeviceAdmission(ctx, target, *preview, nil); err != nil {
+			if err := core.ConfirmDeviceAdmission(ctx, target, *preview, self.presenceCheck(t)); err != nil {
 				t.Fatalf("the %s admits the %s: %v", self.Name, joining.Name, err)
 			}
 		}
@@ -300,6 +327,7 @@ func (self *bwApp) takeActs(ctx context.Context, t testing.TB) {
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	var running sync.WaitGroup
 	running.Go(func() { stock.Inbox().Run(runCtx) })
+	self.stock = stock
 	removeOwn := core.InstallGate(&worldDeviceGate{next: stock, approved: bwOwnActs()})
 	self.ungate = sync.OnceFunc(func() {
 		removeOwn()
@@ -709,7 +737,12 @@ type bwRepoCreate struct {
 // The repos the network's log makes, in its order.
 func (self *bwApp) repoCreates(t testing.TB) []*bwRepoCreate {
 	t.Helper()
-	client := self.app.Core().ConfigFollower().Client()
+	return bwRepoCreates(t, self.app.Core().ConfigFollower().Client())
+}
+
+// The repos the log client follows makes, in its order.
+func bwRepoCreates(t testing.TB, client *sidecar.ConfigClient) []*bwRepoCreate {
+	t.Helper()
 	creates := []*bwRepoCreate{}
 	for _, read := range client.BridgeEntries(1, client.Pin().GetVersion()) {
 		entry, signed, create := &bridge.AuthEntry{}, &bridge.Signed{}, &protocol.RepoCreate{}

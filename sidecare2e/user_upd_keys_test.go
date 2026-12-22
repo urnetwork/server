@@ -6,6 +6,7 @@
 package sidecare2e
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"path"
@@ -34,21 +35,17 @@ var upd7Broken = map[computetest.FakeKeyStatementSignature]string{
 // updates, and the new ur has left pair 1 behind.
 func TestE2eUserUpd7(t *testing.T) {
 	run := newUserVariantRun(t, "UPD-7", "default")
+	closing := newCaseClose(t, "UPD-7", nil)
 	kit := newReleaseKit(t, 127)
 	first, second, third := kit.pair(t, 1), kit.pair(t, 2), kit.pair(t, 3)
 	const updRelease6 = "0.4.6-1"
 	old := kit.promote(t, updMake(t, kit, first, updRelease2, nil, nil))
 	next := updMake(t, kit, third, updRelease5, nil, nil)
 	behind := updMake(t, kit, first, updRelease6, computetest.FakeReleaseStub(&computetest.FakeReleaseStubArgs{Version: updRelease6}), nil)
-	e2eTestEnv().Run(t, func(tb testing.TB) {
-		privacy := newUserVariantPrivacy(tb)
-		world := newUserOffWorld(t, tb, kit, old, DefaultUserVariantSettings(userVariantHosted))
-		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
-		defer cancel()
-		world.SignUp(ctx, tb)
-		world.OpenDevices(ctx, tb)
-		privacy.Capture.AddSecret("the keychains' pass", []byte(world.Settings.Pass))
-		on := updSetUp(ctx, tb, world, "debian", &computer.Args{ClockMoves: true})
+	runUpd(t, run, closing, kit, old, DefaultUserVariantSettings(userVariantHosted), func(ctx context.Context, tb testing.TB, world *userDocWorld) {
+		on := world.LayOut(tb, "debian", computetest.FakeInstallByScript, &computer.Args{ClockMoves: true})
+		updInstall(ctx, tb, on, computer.SudoFree)
+		updJoin(ctx, tb, world, on)
 		// her daemon's own check would read the statements between the case's, at a minute of its choosing
 		on.Do(ctx, tb, 0, "ur", "update", "--daily=off")
 		daemon, installed := updService(on, "", "pid"), userOffFiles(tb, on, "/usr/local", nil)
@@ -62,6 +59,7 @@ func TestE2eUserUpd7(t *testing.T) {
 			requests, execs, floor := len(kit.Site.Requests()), len(on.Execs()), updStateOf(tb, on, "").Floor
 			screen := on.At(ctx, tb, 1, []string{"ur", "update"})
 			tb.Logf("%s:\n%s", what, screen)
+			userDocShowed(on, what, screen, words...)
 			updSays(tb, what, screen, words...)
 			updSaysNot(tb, what, screen, userOffNoQuestion, "sudo ", " is out")
 			read := []string{}
@@ -128,6 +126,7 @@ func TestE2eUserUpd7(t *testing.T) {
 		preview := updPreviewOf(tb, screen, updRelease2, updRelease5)
 		updSays(tb, "the preview", preview.Text, "signed by both release keys")
 		updSays(tb, "the end", screen, "ur is "+updRelease5+" now.")
+		userDocShowed(on, updScreen, screen, "ur is "+updRelease5+" now.")
 		if ran := on.RootSteps()[steps:]; !slices.Equal(ran, preview.Steps) {
 			tb.Errorf("sudo ran %q, and the preview named %q", ran, preview.Steps)
 		}
@@ -178,7 +177,5 @@ func TestE2eUserUpd7(t *testing.T) {
 		}
 		on.AwaitListed(ctx, tb, true)
 		on.RequireLive(tb)
-		privacy.Check(ctx, tb)
-		run.Complete()
 	})
 }

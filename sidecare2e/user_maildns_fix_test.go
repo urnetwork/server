@@ -213,19 +213,11 @@ func (self *maildnsFix) due(ctx context.Context, t testing.TB, at time.Time, net
 func (self *maildnsFix) failRepair(ctx context.Context, t testing.TB, at time.Time, networkIds ...server.Id) []WorldDnsAlarm {
 	t.Helper()
 	at = self.due(ctx, t, at, networkIds...)
-	hosts, root := self.hosts, self.world.dnssec.root
-	before := len(hosts.Alarms())
-	job := model.NewMailDnsJob(model.NewMailDnsReader(root))
-	log := job.Alarm
-	job.Alarm = func(reason string, page bool) {
-		log(reason, page)
-		hosts.stateLock.Lock()
-		defer hosts.stateLock.Unlock()
-		hosts.alarms = append(hosts.alarms, WorldDnsAlarm{At: at, Reason: reason, Page: page})
-	}
+	before := len(self.hosts.Alarms())
+	job := self.hosts.checkJob(at)
 	var pass *model.MailDnsPass
 	for refused := 0; refused < 2; {
-		next, err := job.Run(ctx, root, pass, at)
+		next, err := job.Run(ctx, self.world.dnssec.root, pass, at)
 		if err != nil {
 			if next == nil || !next.Repair {
 				t.Fatalf("the check at %v failed before its repairs: %v", at, err)
@@ -236,7 +228,7 @@ func (self *maildnsFix) failRepair(ctx context.Context, t testing.TB, at time.Ti
 		}
 		pass = next
 	}
-	return hosts.Alarms()[before:]
+	return self.hosts.Alarms()[before:]
 }
 
 // The first pass, which takes every zone into the job, then a check of networkIds.
@@ -357,6 +349,15 @@ func (self *maildnsFix) startLaptop(ctx context.Context, t testing.TB, opened *m
 	resolver := world.dnssec.As(laptop.Name)
 	settings.Send.ResolverFactory = func() (*sidecar.MailSenderResolver, error) {
 		return &sidecar.MailSenderResolver{Doh: resolver, Anchors: anchors, DialAuthority: resolver.DialAuthority}, nil
+	}
+	// a receiver looks for its own record at the same name servers, and at each of its passes until they answer
+	receiverDoh := settings.Receive.ResolverFactory
+	settings.Receive.ResolverFactory = func() (*sidecar.MailReceiverResolver, error) {
+		receiver, err := receiverDoh()
+		if err == nil {
+			receiver.DialAuthority = resolver.DialAuthority
+		}
+		return receiver, err
 	}
 	if self.mail != nil {
 		self.mail(settings)
@@ -501,12 +502,18 @@ func (self *maildnsFix) askNs(ctx context.Context, address string, name string) 
 	return answer, err
 }
 
-// Waits until both name servers serve want at name, "" for nothing at all, and empties the resolvers' caches of it.
+// What the zone's wildcard answers at every name that holds no TXT of its own.
+const maildnsFixWildcardTxt = "v=spf1 -all"
+
+// Waits until both name servers serve want at name, "" for no record of its own, and empties the resolvers' caches of it.
 func (self *maildnsFix) awaitServed(ctx context.Context, t testing.TB, name string, want string) {
 	t.Helper()
 	userRecoveryWait(ctx, t, "both name servers' "+name, func() (bool, error) {
 		answers := self.served(ctx, t, name)
 		for ns, texts := range answers {
+			if want == "" && !strings.HasPrefix(name, "*.") && slices.Equal(texts, []string{maildnsFixWildcardTxt}) {
+				continue
+			}
 			if want == "" && len(texts) != 0 || want != "" && !slices.Equal(texts, []string{want}) {
 				return false, fmt.Errorf("%s serves %q", ns, texts)
 			}

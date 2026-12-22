@@ -8,7 +8,8 @@ import "testing"
 // ends, and reaches no server. The day's count is the network's, so a service that restarts keeps it.
 func TestE2eUserMail4DailyQuota(t *testing.T) {
 	qualification := newUserVariantRun(t, "MAIL-4", string(userVariantHosted))
-	runUserMailDailyQuotaWith(t, nil, func(t testing.TB, world *World) {
+	closing := newCaseClose(t, "MAIL-4", nil)
+	runUserMailDailyQuotaWith(t, closing, nil, func(t testing.TB, world *World) {
 		(&userMailCut{run: qualification, world: world, points: 1, blocks: []string{WorldBlockEvs, WorldBlockSmtpedge}}).point(t)
 	})
 	if !t.Failed() && !t.Skipped() {

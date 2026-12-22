@@ -15,6 +15,8 @@ import (
 	"github.com/miekg/dns"
 
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/taskworker/work"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -37,6 +39,11 @@ func addUserTeam9Sponsor(ctx context.Context, t testing.TB, world *computeEnclav
 	settings.Name, settings.OwnerDeviceCount, settings.Tags = "team-9-studio", 2, nil
 	settings.OwnerDeviceSettings = world.configureEnclaveDevice
 	settings.SidecarLimits["config_bases_per_min"] = 6000
+	// a Team's members create enclaves once its policy says so
+	settings.Grants = []string{
+		`{"src": ["autogroup:member", "autogroup:untagged"], "dst": ["*"], "allow": ["*"]}`,
+		`{"src": ["autogroup:member"], "dst": ["compute:enclave"], "allow": ["create"]}`,
+	}
 	team, err := world.AddTeamNetwork(ctx, settings)
 	if err != nil {
 		t.Fatal(err)
@@ -66,6 +73,11 @@ func TestE2eUserTeam9EnclavesEnd(t *testing.T) {
 		}
 		running := ben.mustLaunch(ctx, ben.newSpec("studio-builds"))
 		stopped := ben.mustLaunch(ctx, ben.newSpec("studio-archive"))
+		// a guest that has ended no longer says whose room it was
+		runningRoom, stoppedRoom := world.rooms.of(running.SidecarId), world.rooms.of(stopped.SidecarId)
+		if runningRoom == nil || stoppedRoom == nil {
+			t.Fatal("the provider holds no room of the Team's enclaves")
+		}
 		ben.change(ctx, stopped, false)
 		ben.awaitState(ctx, stopped.EnclaveId, protocol.EnclaveState_ENCLAVE_STATE_STOPPED)
 		other := bea.mustLaunch(ctx, bea.newSpec("bea-builds"))
@@ -73,14 +85,18 @@ func TestE2eUserTeam9EnclavesEnd(t *testing.T) {
 
 		networkId := ben.networkId()
 		deleteUserTeam9ByApi(ctx, t, world.World, team)
-		for name, target := range map[string]sidecar.EnclaveLifecycleTarget{"running": running, "stopped": stopped} {
+		for _, ended := range []struct {
+			name   string
+			target sidecar.EnclaveLifecycleTarget
+			room   *enclaveRoom
+		}{{name: "running", target: running, room: runningRoom}, {name: "stopped", target: stopped, room: stoppedRoom}} {
+			name, room := ended.name, ended.room
 			userRecoveryWait(ctx, t, "the deleted Team's "+name+" enclave to be removed", func() (bool, error) {
-				record := world.record(ctx, networkId, target)
+				record := world.record(ctx, networkId, ended.target)
 				return record.State == protocol.EnclaveState_ENCLAVE_STATE_DELETED && record.VmGone && !record.RemovedTime.IsZero(), nil
 			})
-			room := world.rooms.of(target.SidecarId)
-			if room == nil || room.state() != "deleted" {
-				t.Fatalf("the provider still holds the deleted Team's %s enclave", name)
+			if state := room.state(); state != "deleted" {
+				t.Fatalf("the provider holds the room of the deleted Team's %s enclave as %s", name, state)
 			}
 			select {
 			case <-room.done:
@@ -94,6 +110,17 @@ func TestE2eUserTeam9EnclavesEnd(t *testing.T) {
 		t.Log("the Team's deletion destroyed its running room and removed both its enclaves, and Bea's runs on")
 		qualification.finish(t)
 	})
+}
+
+// One run of the taskworker's mail route job, which it makes every 15 seconds and a World does not, from where the last
+// one stood. Answers where the next one starts.
+func projectUserTeam9MailRoutes(ctx context.Context, t testing.TB, cursor *model.MailRouteCursor) *model.MailRouteCursor {
+	t.Helper()
+	result, err := work.MailRouteProjection(&work.MailRouteProjectionArgs{Cursor: cursor}, session.NewLocalClientSession(ctx, "", nil))
+	if err != nil || result.Failed || result.Pass == nil || result.Pass.Cursor == nil {
+		t.Fatalf("the mail route job did not run: %+v, %v", result, err)
+	}
+	return result.Pass.Cursor
 }
 
 // A sender on the internet reached a member of the Team. Once the Team is deleted its mail domain is gone from DNS, and
@@ -125,9 +152,11 @@ func TestE2eUserTeam9MailEnds(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		routes := projectUserTeam9MailRoutes(ctx, t, nil)
 		qualification.checkpoint(t, world)
 
 		deleteUserTeam9ByApi(ctx, t, world, team)
+		projectUserTeam9MailRoutes(ctx, t, routes)
 		if _, err := world.AwaitDnsAnswer(ctx, domain, dns.TypeMX, func(answer *dns.Msg) bool {
 			return !slices.ContainsFunc(answer.Answer, func(rr dns.RR) bool { return rr.Header().Rrtype == dns.TypeMX })
 		}, nil); err != nil {

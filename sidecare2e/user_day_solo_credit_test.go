@@ -123,7 +123,7 @@ func buyUserDay1Credit(ctx context.Context, t testing.TB, compute *userDay1Compu
 		t.Fatal(err)
 	}
 	before, err := phoneBuyer.Balance(ctx)
-	if err != nil || before == nil || !before.MayBuy || !before.SalesOpen || before.HeldNanoUsd != 0 || before.AvailableNanoUsd != userGateFunding-userDaySpent {
+	if err != nil || before == nil || !before.MayBuy || !before.SalesOpen || before.HeldNanoUsd != 0 || before.AvailableNanoUsd != userDayFunding-userDaySpent {
 		t.Fatalf("Dana's phone did not witness an available checkout for this account: %v", err)
 	}
 	transfer := snapshotUserDay1Transfer(ctx, t, networkId)
@@ -186,7 +186,7 @@ func buyUserDay1Credit(ctx context.Context, t testing.TB, compute *userDay1Compu
 	if purchased == nil || !reflect.DeepEqual(transfer, snapshotUserDay1Transfer(ctx, t, networkId)) {
 		t.Fatal("the one compute purchase did not reconcile independently of the transfer account")
 	}
-	compute.checkPhoneSpend(ctx, t, phone, userGateFunding-userDaySpent+amount)
+	compute.checkPhoneSpend(ctx, t, phone, userDayFunding-userDaySpent+amount)
 	t.Log("the phone's private checkout settled once, and the desktop reconciled its lot and the unchanged transfer balance")
 	return &userDay1CreditDigest{LotId: purchased.LotId.String(), PurchasedNanoUsd: amount, AvailableNanoUsd: sdkBalance.AvailableNanoUsd}
 }
