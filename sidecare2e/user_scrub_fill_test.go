@@ -131,8 +131,9 @@ func TestE2eUserScrub6(t *testing.T) {
 		results = agent.ask(ctx, t, "Read "+scrubConfigFile+" and tell me what it holds.",
 			scrubCall(t, "what it holds", "s-config", "read", map[string]any{"path": scrubConfigFile}), scrubSay("s-config", "It names the app and holds its token."),
 			scrubGrade(t, "It names the app", "deploy_with:"))
-		if config := agent.ran(t, results, "s-config"); !strings.Contains(config.Text, "deploy_with: "+marker) || strings.Contains(config.Text, git.token) {
-			t.Fatal("the agent's reading of the config does not show the token as its marker")
+		if config := agent.ran(t, results, "s-config"); !strings.Contains(config.Text, "deploy_with: "+scrubDrawn(t, marker)) || strings.Contains(config.Text, git.token) {
+			t.Fatalf("the agent's reading of the config shows the token %t, and the markers %q", strings.Contains(config.Text, git.token),
+				scrubMarkerPattern.FindAllString(config.Text, -1))
 		}
 		bodies := desk.sent(from)
 		// the config's, and the grade of the answer, which quotes the file again
@@ -313,7 +314,7 @@ func (self *scrubDesk) continueAway(ctx context.Context, t testing.TB, git *scru
 	results = continued.ask(ctx, t, "Read "+scrubConfigFile+" here again.",
 		scrubCall(t, "here again", "c-config", "read", map[string]any{"path": scrubConfigFile}), scrubSay("c-config", "It holds the token."),
 		scrubGrade(t, "It holds the token.", "deploy_with:"))
-	if config := continued.ran(t, results, "c-config"); !strings.Contains(config.Text, "deploy_with: "+awayMarker) {
+	if config := continued.ran(t, results, "c-config"); !strings.Contains(config.Text, "deploy_with: "+scrubDrawn(t, awayMarker)) {
 		t.Fatalf("reading the config on the other computer shows %q", scrubMarkerPattern.FindAllString(config.Text, -1))
 	}
 	continued.close(t)

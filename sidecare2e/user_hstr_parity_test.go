@@ -3,15 +3,17 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
@@ -115,28 +117,73 @@ func openHstr17(ctx context.Context, t testing.TB, world *userToolWorld, files m
 	return self
 }
 
-// Gives Dana's laptop the search of her own network, as her daemon does, and waits until it finds the one file with
-// text.
-func (self *hstr17World) search(ctx context.Context, t testing.TB, text string) {
+// Gives Dana's laptop the search of her own network, as her daemon does, saves path there with text, whose push then
+// carries its index, and waits until the laptop finds the file by query.
+func (self *hstr17World) search(ctx context.Context, t testing.TB, path, text, query string) {
 	t.Helper()
 	core := self.desk.core
+	writer := core.EvsClient()
+	awaitPassiveVaultT3(t, ctx, "the laptop's format-2 admission", func(context.Context) (bool, error) { return writer.Format2Admitted(), nil })
+	if err := core.BindSearchWrites(writer); err != nil {
+		t.Fatal(err)
+	}
 	core.BindMemberSearch(ctx, self.desk.device.EvsClient)
 	core.SetSearchConditions(true, true, false)
 	core.SetSearchForeground(true)
-	userRecoveryWait(ctx, t, "the laptop's search to find the file", func() (bool, error) {
+	write, err := writer.Repo(self.repoId).Write(ctx, &sidecar.EvsWriteArgs{Path: path, Content: strings.NewReader(text), Size: int64(len(text)), Versioning: sidecar.EvsVersioningOn})
+	if err != nil {
+		t.Fatalf("save %s on the laptop: %v", path, err)
+	}
+	self.versions[path] = write.PathVersion
+
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	look := func() (*sidecar.SearchToolResult, error) {
+		window, end := context.WithTimeout(ctx, 10*time.Second)
+		defer end()
+		if err := core.RunSearchBackgroundSync(window); err != nil {
+			return nil, err
+		}
 		tools, err := core.SearchTools()
-		if errors.Is(err, sidecar.ErrSidecarSearchUnavailable) {
-			return false, nil
-		}
 		if err != nil {
-			return false, err
+			return nil, err
 		}
-		found, err := tools.Search(ctx, &sidecar.SearchToolEnv{Session: sidecar.NewId()}, &sidecar.SearchToolArgs{Query: text, Repos: []string{self.repoId.String()}})
-		if err != nil {
-			return false, err
+		return tools.Search(ctx, &sidecar.SearchToolEnv{Session: sidecar.NewId()}, &sidecar.SearchToolArgs{Query: query, Repos: []string{self.repoId.String()}})
+	}
+	for {
+		found, err := look()
+		if err == nil && found.Status.Complete && slices.ContainsFunc(found.Hits, func(hit *sidecar.SearchToolHit) bool {
+			return hit.Open != nil && hit.Open.Arguments["path"] == path
+		}) {
+			self.plainHits(t, found)
+			return
 		}
-		return len(found.Hits) == 1 && found.Status.Complete, nil
-	})
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			shown, _ := json.Marshal(found)
+			t.Fatalf("the laptop's search for %q never finds %s: %v, %s", query, path, err, shown)
+		}
+	}
+}
+
+// A plain file's hits hold nothing the laptop would withhold as a credential. Says which field does, never its value.
+func (self *hstr17World) plainHits(t testing.TB, found *sidecar.SearchToolResult) {
+	t.Helper()
+	shown, err := json.Marshal(found)
+	if err != nil {
+		t.Fatal(err)
+	}
+	matcher, err := self.desk.core.SecretMatcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if match := matcher.Match(shown); match != nil {
+		before := shown[:match.Offset]
+		t.Errorf("a plain file's search reads as a %s after %q", match.Class, before[bytes.LastIndexAny(before, ",{")+1:])
+	}
 }
 
 // Every command of ur beside its typed tool, but for the search of the web, which its own case pays for.
@@ -156,7 +203,7 @@ func hstr17Rows(days *userTool3Days) []*hstr17Row {
 			hstr17Step: &hstr17Step{command: "rg -n lantern {url}/app", name: "rg", args: map[string]any{"args": []string{"-n", "lantern", "{url}/app"}}}},
 		{line: "ur grep [-inF] <pattern> [path]", tier: read, first: []*hstr17Step{week},
 			hstr17Step: &hstr17Step{command: "grep -in LANTERN notes/week.md", name: "grep", args: map[string]any{"args": []string{"-in", "LANTERN", "notes/week.md"}}}},
-		{line: "ur find <pattern> [--path <path>]", tier: read, first: []*hstr17Step{week},
+		{line: "ur find <glob or words> [--path <path>]", tier: read, first: []*hstr17Step{week},
 			hstr17Step: &hstr17Step{command: "find '*.md' --path notes", name: "find", args: map[string]any{"pattern": "*.md", "path": "notes"}}},
 		{line: "ur ls [path]", tier: read, first: []*hstr17Step{week}, hstr17Step: &hstr17Step{command: "ls notes", name: "ls", args: map[string]any{"path": "notes"}}},
 		{line: "ur open <path or words>", tier: read, first: []*hstr17Step{week},
@@ -202,7 +249,9 @@ func hstr17Rows(days *userTool3Days) []*hstr17Row {
 		{line: "ur agents inbox", tier: read, first: []*hstr17Step{registers}, hstr17Step: &hstr17Step{command: "agents inbox", name: "agent_inbox", args: map[string]any{}}},
 		{line: "ur agents summary <text>", tier: write, first: []*hstr17Step{registers},
 			hstr17Step: &hstr17Step{command: "agents summary 'Counted forty.'", name: "agent_summary", args: map[string]any{"text": "Counted forty."}}},
-		{line: "ur agents close", tier: write, first: []*hstr17Step{registers}, hstr17Step: &hstr17Step{command: "agents close", name: "agent_close", args: map[string]any{}}},
+		{line: "ur agents close <thread>", tier: write, first: []*hstr17Step{registers, {name: "agent_send", args: map[string]any{"to": "me", "body": "Forty lanterns."}}},
+			finds:      map[string]*regexp.Regexp{"thread": regexp.MustCompile(`of thread ([0-9a-f]{32})`)},
+			hstr17Step: &hstr17Step{command: "agents close {thread}", name: "agent_close", args: map[string]any{"thread": "{thread}"}}},
 		{line: "ur agents wait <agent>", tier: read, first: []*hstr17Step{child("Count the lanterns for")},
 			hstr17Step: &hstr17Step{command: "agents wait {own}-helper", name: "agent_wait", args: map[string]any{"agent": "{own}-helper"}}},
 		{line: "ur agents stop <agent>", tier: write, first: []*hstr17Step{child("Keep counting for")},
@@ -322,18 +371,25 @@ var hstr17TurnLine = regexp.MustCompile(`\n?\[sidecar\] turn [^\n]*`)
 // The tool a result's marker names is the one the model called.
 var hstr17FromTool = regexp.MustCompile(`\(from tool [a-z_]+\)`)
 
+// Which of its agent's calls this one is, since a typed tool may be loaded by a call before it.
+var hstr17Ordinal = regexp.MustCompile(`<own>-[0-9]+"`)
+
 // A session's own name for a hit, and the version a write took, which counts the repo's writes.
 var hstr17Counted = regexp.MustCompile(`"hit_id":"[^"]*"|"version":[0-9]+,"push_id"`)
 
-var hstr17Volatile = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{40,64}|20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9:.]+(?:Z|[+-][0-9:]+)|\b1[0-9]{9}(?:[0-9]{3})?\b`)
+var hstr17Volatile = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32,64}|20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9:.]+(?:Z|[+-][0-9:]+)|\b1[0-9]{9}(?:[0-9]{3})?\b`)
 
-// text without what differs between any two runs: their names, ids and times, and the line about their turns.
+// text without what differs between any two runs: their names, ids and times, and the line about their turns. Dana's repo
+// keeps its own name, which both must give.
 func (self *hstr17Way) plain(text string) string {
 	text = hstr17Counted.ReplaceAllString(hstr17FromTool.ReplaceAllString(hstr17TurnLine.ReplaceAllString(text, ""), "(from tool)"), "<count>")
 	for _, name := range []string{self.agent.Name(), self.values["own"]} {
 		text = strings.ReplaceAll(text, name, "<own>")
 	}
-	return hstr17Volatile.ReplaceAllString(text, "<id>")
+	for _, name := range []string{self.world.repoId.String(), hex.EncodeToString(self.world.repoId.Bytes())} {
+		text = strings.ReplaceAll(text, name, "<repo>")
+	}
+	return hstr17Volatile.ReplaceAllString(hstr17Ordinal.ReplaceAllString(text, `<own>"`), "<id>")
 }
 
 // Starts an agent that works one way.
@@ -347,7 +403,7 @@ func (self *hstr17World) open(ctx context.Context, typed bool, spec *sidecar.Har
 	return way
 }
 
-// Makes a row's call one way in state, by an agent of its own.
+// Makes a row's call one way in state, by an agent of its own. Nil where what the row needs first did not come.
 func (self *hstr17World) way(ctx context.Context, t testing.TB, row *hstr17Row, state hstr17State, typed bool) *hstr17Seen {
 	t.Helper()
 	room, spec := self.room, &sidecar.HarnessAgentSpec{}
@@ -378,7 +434,8 @@ func (self *hstr17World) way(ctx context.Context, t testing.TB, row *hstr17Row, 
 		for name, find := range row.finds {
 			found := find.FindStringSubmatch(text)
 			if found == nil {
-				t.Fatalf("%s: no %s stands in %q", row.command, name, text)
+				t.Errorf("%s: no %s stands in %q", row.command, name, text)
+				return nil
 			}
 			way.values[name] = found[1]
 		}
@@ -429,7 +486,8 @@ func planHstr17(ctx context.Context, t testing.TB, self *hstr17World, rows []*hs
 				self.helper(row, way)
 			}
 		}
-		if load := way.loads(steps); load != nil {
+		load := way.loads(steps)
+		if load != nil {
 			turns = append(turns, load)
 		}
 		for batch := range slices.Chunk(calls, 8) {
@@ -439,6 +497,12 @@ func planHstr17(ctx context.Context, t testing.TB, self *hstr17World, rows []*hs
 		way.agent.script(hstr17Planning, &hstr16Turn{text: "I wait for your Go."})
 		next := self.room.send(ctx, way.agent, hstr17Prompt)
 		turn := self.room.settles(ctx, way.agent, next, sidecar.HarnessStopPlanPending)
+		if load != nil {
+			// one tool the run may not have loads none, and every read below would then be refused unseen
+			if result := turn.call(t, load.calls[0].id); result.failed {
+				t.Errorf("a planning run's load of %q answers %q", load.calls[0].args["names"], result.text)
+			}
+		}
 		for index, row := range rows {
 			result := turn.call(t, calls[index].id)
 			if waits := result.failed && strings.Contains(result.text, hstr17Planning); waits != (row.tier != sidecar.HarnessToolTierRead) {
@@ -486,17 +550,38 @@ func (self *hstr17World) deny(ctx context.Context, t testing.TB, agent *hstr16Ag
 }
 
 // HSTR-17. For every command a typed tool has, ur and the typed tool come to the same: tier, approvals, taint, marks and
-// result, in a run that read nothing and in one that read Dana's letter.
+// result. Here a run that read nothing makes the first half's calls, after a planning run tried them all.
 func TestE2eUserHstr17Parity(t *testing.T) {
-	runUserToolWorld(t, hstr17Settings("dana-same-tools"), func(ctx context.Context, t testing.TB, world *userToolWorld) {
+	parityHstr17(t, "dana-same-tools", hstr17Clean, 0)
+}
+
+// The first half's calls in a run that read Dana's letter.
+func TestE2eUserHstr17ParityTainted(t *testing.T) {
+	parityHstr17(t, "dana-same-tainted", hstr17Tainted, 0)
+}
+
+// The second half's calls in a run that read nothing.
+func TestE2eUserHstr17ParityRest(t *testing.T) {
+	parityHstr17(t, "dana-same-rest", hstr17Clean, 1)
+}
+
+// The second half's calls in a run that read Dana's letter.
+func TestE2eUserHstr17ParityRestTainted(t *testing.T) {
+	parityHstr17(t, "dana-same-rest-tainted", hstr17Tainted, 1)
+}
+
+// Compares one half of the commands with their typed tools in state. Every call has an agent of its own, about fifty a
+// half, and the lists of agents go first, while few stand in them.
+func parityHstr17(t *testing.T, name string, state hstr17State, half int) {
+	runUserToolWorld(t, hstr17Settings(name), func(ctx context.Context, t testing.TB, world *userToolWorld) {
 		orders := strings.Builder{}
 		for index := range 6000 {
 			fmt.Fprintf(&orders, "order %04d: paper lanterns\n", index)
 		}
 		// so many agents push more to their registry than a ref holds unfolded
 		(&dueStack{world: world.World}).fundWrites(ctx, t)
-		self := openHstr17(ctx, t, world, map[string]string{"app/config.txt": "lantern count: 40\n", hstr17BigPath: orders.String(), "harbor.txt": "The " + hstr17Quay + " at dawn.\n"})
-		self.search(ctx, t, hstr17Quay)
+		self := openHstr17(ctx, t, world, map[string]string{"app/config.txt": "lantern count: 40\n", hstr17BigPath: orders.String()})
+		self.search(ctx, t, "harbor.txt", "The "+hstr17Quay+" at dawn.\n", hstr17Quay)
 		calendar := keepUserTool3(ctx, t, world, self.services)
 		calendar.saveOnPhone(userTool3Label, userCalendarPassword, "Personal")
 		calendar.awaitLink(ctx, world.desk.core, userTool3Label)
@@ -517,12 +602,14 @@ func TestE2eUserHstr17Parity(t *testing.T) {
 				t.Errorf("no row runs %s", command.line)
 			}
 		}
-		planHstr17(ctx, t, self, rows)
-		for _, row := range rows {
-			for _, state := range []hstr17State{hstr17Clean, hstr17Tainted} {
-				compareHstr17(ctx, t, self, row, state)
-			}
-			if row.grows {
+		if state == hstr17Clean && half == 0 {
+			planHstr17(ctx, t, self, rows)
+		}
+		rows = slices.Concat(slices.DeleteFunc(slices.Clone(rows), func(row *hstr17Row) bool { return !row.grows }),
+			slices.DeleteFunc(slices.Clone(rows), func(row *hstr17Row) bool { return row.grows }))
+		for _, row := range rows[half*len(rows)/2 : (half+1)*len(rows)/2] {
+			compareHstr17(ctx, t, self, row, state)
+			if row.grows && state == hstr17Clean {
 				self.beside(ctx, t, row)
 			}
 		}
@@ -536,6 +623,9 @@ func TestE2eUserHstr17Parity(t *testing.T) {
 func compareHstr17(ctx context.Context, t testing.TB, self *hstr17World, row *hstr17Row, state hstr17State) {
 	t.Helper()
 	command, typed := self.way(ctx, t, row, state, false), self.way(ctx, t, row, state, true)
+	if command == nil || typed == nil {
+		return
+	}
 	name := fmt.Sprintf("%s in a %s run", row.command, state)
 	if row.entry != "" {
 		typed.shown, typed.read, typed.details = hstr17Entry(t, typed.details, row.entry), "", ""

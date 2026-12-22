@@ -47,9 +47,14 @@ func readAttach2Skill(t testing.TB, path string) (string, string) {
 func TestE2eUserAttach2(t *testing.T) {
 	const model = "recipes"
 	module := safetyDisclosureModule(t)
-	core, err := os.ReadFile(filepath.Join(module, "testdata", "skill", "sidecar.local.md"))
+	installed, err := os.ReadFile(filepath.Join(module, "testdata", "skill", "sidecar.local.md"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	// an install's file ends with a line for each area skill; the Harness lists the areas in a section of their own
+	core, _, listed := strings.Cut(string(installed), "\n- Read `"+sidecar.SkillName+"-")
+	if !listed {
+		t.Fatal("the installed core skill lists no area skill")
 	}
 	description, body := readAttach2Skill(t, filepath.Join(module, "skill", sidecar.SupportSkillName, "SKILL.md"))
 	args := &userParDeskArgs{Who: "dana", Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)},
@@ -67,11 +72,13 @@ func TestE2eUserAttach2(t *testing.T) {
 			t.Fatal("the first request opens with no system message")
 		}
 		salt, system := sidecar.InferCacheSaltCut(messages[0].Text())
-		if !strings.HasPrefix(system, strings.TrimRight(string(core), "\n")) {
-			t.Errorf("the prompt does not begin with the core skill: %.200q", system)
+		// the Harness's own working rules come before the skills (DESIGN-COMPUTE §7.4's prompt row), and of the skills the core is first
+		rules, skills, found := strings.Cut(system, core)
+		if !found || strings.Contains(rules, sidecar.SkillName+"-") {
+			t.Fatalf("the core skill is not the first in the prompt: %.200q", system)
 		}
 		line := "\n- " + sidecar.SupportSkillName + ": " + description
-		if strings.Count(system, line+"\n") != 1 || strings.Index(system, line) < len(strings.TrimRight(string(core), "\n")) {
+		if strings.Count(system, line+"\n") != 1 || !strings.Contains(skills, line+"\n") {
 			t.Errorf("the prompt does not list support once, after the core, as %q", line)
 		}
 		if count := utf8.RuneCountInString(description); count == 0 || attach2DescriptionMax < count ||
@@ -95,8 +102,13 @@ func TestE2eUserAttach2(t *testing.T) {
 		requireAttach2NoBody(t, "the prompt that asks about support", told.request(t, 0).Request.Messages, body)
 		after := told.request(t, 1).Request.Messages
 		index := slices.IndexFunc(after, func(message *sidecar.InferMessage) bool { return message.ToolCallId == read })
-		if index < 0 || after[index].Text() != body {
-			t.Fatalf("the Harness's skill_read did not answer the release's body of %d bytes: %+v", len(body), after[len(after)-1])
+		if index < 0 || len(after[index].Parts) == 0 {
+			t.Fatalf("the Harness's skill_read answered nothing: %+v", after[len(after)-1])
+		}
+		// the Harness's meter follows the turn's last answer as a part of its own (Q-HSTR-17)
+		answered := after[index].Parts[0].Text
+		if answered != body {
+			t.Fatalf("the Harness's skill_read did not answer the release's body of %d bytes: %q", len(body), answered)
 		}
 		// the prompt itself stays as it was: the skill came with the task, not into the prefix
 		if laterSalt, later := sidecar.InferCacheSaltCut(after[0].Text()); later != system || laterSalt != salt {
@@ -125,7 +137,7 @@ func TestE2eUserAttach2(t *testing.T) {
 			} `json:"data"`
 		}
 		if err := json.Unmarshal(encoded, &envelope); err != nil || envelope.Trust != mcp.McpTrustOwn ||
-			envelope.Data.Name != sidecar.SupportSkillName || envelope.Data.Text != after[index].Text() {
+			envelope.Data.Name != sidecar.SupportSkillName || envelope.Data.Text != answered {
 			t.Fatalf("MCP's skill_read gave %s as %s, which is not the Harness's skill: %v", envelope.Data.Name, envelope.Trust, err)
 		}
 

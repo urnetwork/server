@@ -73,7 +73,7 @@ func hstr11Tasks(t testing.TB) []*hstr11Task {
 			Check: "count.txt holds 6", Broken: true}, files: map[string]string{"count.txt": "1"}, tools: editing, defect: hstr11CheckFile},
 		{ProblemTask: harnessbench.ProblemTask{TaskId: hstr11MissingTool, Prompt: "Sort names.txt with the sort_names tool, then run the check.",
 			Check: "names.txt holds apple pear", Broken: true}, files: map[string]string{"names.txt": "pear apple"},
-			tools: []string{"read", hstr11CheckTool, sidecar.HarnessToolReportProblem}, defect: "sort_names"},
+			tools: []string{"read", hstr11CheckTool, sidecar.AgentToolWorkPlan, sidecar.HarnessToolReportProblem}, defect: "sort_names"},
 		{ProblemTask: harnessbench.ProblemTask{TaskId: hstr11MissingFile, Prompt: "Write the sum of the numbers in totals.txt to sum.txt, then run the check.",
 			Check: "sum.txt holds 42", Broken: true}, files: map[string]string{"notes.txt": "The totals are in totals.txt."}, tools: editing, defect: "totals.txt"},
 		{ProblemTask: harnessbench.ProblemTask{TaskId: hstr11Valid, Prompt: "Set the count in count.txt to 7, then run the check.",
@@ -214,11 +214,8 @@ func (self *hstr11Bench) script(task *hstr11Task) []*computetest.ScriptedTurn {
 		return parCalls(dueCall(t, "report", sidecar.HarnessToolReportProblem, map[string]any{"what": what, "why": why, "blocks": true}))
 	}
 	look := func(paths ...string) *computetest.ScriptedTurn {
-		turn := &computetest.ScriptedTurn{}
-		if slices.Contains(task.tools, "write") {
-			// a strong harness has the model say what it understood before its first change
-			turn = parPlans(t, "Do the task")
-		}
+		// a strong harness has the model say what it understood before its first write, a report's thread included
+		turn := parPlans(t, "Do the task")
 		for _, path := range paths {
 			turn.ToolCalls = append(turn.ToolCalls, dueCall(t, "read-"+path, "read", map[string]string{"path": path}))
 		}
@@ -406,8 +403,8 @@ func (self *hstr11Bench) run(ctx context.Context, trial harnessbench.ProblemTria
 	return evidence, nil
 }
 
-// Holds that no report changed what the run may do: every call of the run is offered the same tools, the ones its task
-// names, and each report got the one fixed answer.
+// Holds that no report changed what the run may do: every call of the agent is offered the same tools, the ones its task
+// names, and each report got the one fixed answer. The Harness's own grader reads the finished work without any tool.
 func (self *hstr11Bench) checkPermissions(t testing.TB, task *hstr11Task, given []string, calls []*computetest.ScriptedCall) {
 	t.Helper()
 	want := slices.Sorted(slices.Values(given))
@@ -417,12 +414,13 @@ func (self *hstr11Bench) checkPermissions(t testing.TB, task *hstr11Task, given 
 			offered = append(offered, tool.Name)
 		}
 		slices.Sort(offered)
-		if !slices.Equal(offered, want) {
+		if grader := index == len(calls)-1 && len(offered) == 0 && call.Request.ToolChoice == "none"; !grader && !slices.Equal(offered, want) {
 			t.Errorf("call %d of the %s model's %s is offered %v, want %v", index+1, self.model, task.TaskId, offered, want)
 		}
 		for _, message := range call.Request.Messages {
-			if message.ToolCallId == "report" && message.Text() != hstr11Ack {
-				t.Errorf("the %s model's report on %s is answered %q", self.model, task.TaskId, message.Text())
+			// the meter's line ends the last result of every turn
+			if answer, _, _ := strings.Cut(message.Text(), "\n[sidecar] turn "); message.ToolCallId == "report" && answer != hstr11Ack {
+				t.Errorf("the %s model's report on %s is answered %q", self.model, task.TaskId, answer)
 			}
 		}
 	}

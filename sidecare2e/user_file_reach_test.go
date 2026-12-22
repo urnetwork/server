@@ -69,6 +69,17 @@ func runUserFileReach(t *testing.T, args *userFileReachArgs, run func(ctx contex
 	})
 }
 
+// Runs the loop of the laptop's record, as ur daemon does: each push of what Dana says and does there is read back, and
+// is history to her finds from then on. The world's desk only pushes it.
+func (self *userFileReach) keepHistory(t testing.TB) {
+	t.Helper()
+	remove, err := self.desk.core.AddComponent(sidecar.NewRecordComponent(self.desk.record))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(remove)
+}
+
 // The methods behind ur find, ur rg, ur open and ur redact, as ur daemon registers them.
 func userFileReachMethods(device *sidecart3.T3Device) []*sidecar.DaemonMethod {
 	core := device.Sidecar()
@@ -127,6 +138,24 @@ func userFileRemote(t testing.TB, core *sidecar.Sidecar, client *sidecar.EvsClie
 		t.Fatal("the laptop names no address for its repo")
 	}
 	return remote.Url
+}
+
+// Waits for the label a phone's app reads from api at its first client generation: from then on it names each repo by it,
+// and by the network's id before.
+func awaitUserFilePhoneLabel(ctx context.Context, t testing.TB, core *sidecar.Sidecar) {
+	t.Helper()
+	table, err := core.NetworkLabels()
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitPassiveVaultT3(t, ctx, "the phone to know its network's label", func(context.Context) (bool, error) {
+		for _, row := range table.Networks() {
+			if row.NetworkId == core.Identity().NetworkId && row.Label != "" {
+				return true, nil
+			}
+		}
+		return false, nil
+	})
 }
 
 // Saves a file, answering the save.

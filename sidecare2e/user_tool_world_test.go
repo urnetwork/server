@@ -35,8 +35,10 @@ type userToolWorldSettings struct {
 	ComputerCount int
 	// Turns on the network's mail, which a computer behind the desk's receives and
 	// the phone reads.
-	Mail    bool
-	Timeout time.Duration
+	Mail bool
+	// Grants the network's policy has beside its mail's, in the one save: another waits out the minute of a network's saves.
+	MailGrants []string
+	Timeout    time.Duration
 	// Nil takes one exit.
 	Public *userPublicNetSettings
 	// Adjusts the hosted services before they start.
@@ -152,7 +154,7 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 		}
 		computer := self.network.Owner()
 		if settings.Mail {
-			self.mail = openUserToolMail(ctx, t, self.computeLedgerWorld, self.network)
+			self.mail = openUserToolMail(ctx, t, self.computeLedgerWorld, self.network, settings.MailGrants...)
 		}
 		if root == "" {
 			root = userSdkOwnerRoot(self.network.NetworkId, self.network.OwnerUserId)
@@ -172,7 +174,15 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 		if _, err := phoneCore.ConfigFollower().Client().WaitFor(ctx, computer.Follower().Client().Pin().GetVersion()); err != nil {
 			t.Fatalf("follow the vault on the phone: %v", err)
 		}
-		self.phoneRecord = prepareUserBotFileRecord(ctx, t, phoneCore)
+		// a team member's phone is sealed the vault's key by their computer, some time after it follows the vault
+		awaitPassiveVaultT3(t, ctx, "the phone to hold the vault's key", func(context.Context) (bool, error) {
+			return phoneCore.GkmRepoKeyHeld(self.vaultId), nil
+		})
+		if settings.Person != nil {
+			self.phoneRecord = awaitUserToolTeamRecord(ctx, t, phoneCore)
+		} else {
+			self.phoneRecord = prepareUserBotFileRecord(ctx, t, phoneCore)
+		}
 		if self.mail != nil {
 			self.mail.phone = self.phone.app
 			awaitUserMailShopSdkMail(t, ctx, phoneCore)
@@ -198,6 +208,23 @@ func runUserToolWorld(t *testing.T, settings *userToolWorldSettings, run func(ct
 			closing.end(ctx, t)
 		}
 	})
+}
+
+// The record of a Team member's new device, once it can write each of its logs, whose keys reach it one after another.
+func awaitUserToolTeamRecord(ctx context.Context, t testing.TB, core *sidecar.Sidecar) *sidecar.SidecarRecord {
+	t.Helper()
+	record := userBot4Record(t, core)
+	if err := record.BindMemberReplica(core.ConfigFollower().Client(), core.EvsClient()); err != nil {
+		t.Fatalf("bind the device's signed Record replica: %v", err)
+	}
+	awaitPassiveVaultT3(t, ctx, "the keys of the Team's logs on the device", func(step context.Context) (bool, error) {
+		err := record.PrepareDirectWrites(step)
+		if errors.Is(err, sidecar.ErrGkmUnavailable) || errors.Is(err, sidecar.ErrGkmKeyMissing) {
+			return false, nil
+		}
+		return err == nil, err
+	})
+	return record
 }
 
 // Reads the desk's last run on the phone up to the agent's last answer, once

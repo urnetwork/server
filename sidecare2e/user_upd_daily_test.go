@@ -44,9 +44,9 @@ const (
 	upd8UpdateDay = 5
 )
 
-// Whom a signed-in daemon asks beside URnetwork's services, ur.io and GitHub: the logs of certificates it watches for its
-// network's names (DESIGN.md §13.8, §18.9's list of hosts).
-var upd8Watched = []string{"api.certspotter.com:443", "crt.sh:443"}
+// The hosts of the list this world's ur has that no service here answers for. `ur status` tries each host of its list once,
+// with a handshake that sends nothing after it (DESIGN.md §18.9).
+var upd8Unserved = []string{"api-certspotter-com.store-five.example:10443", "compute.store-five.example:10443", "crt-sh.store-five.example:10443", "ur-io.store-five.example:10443"}
 
 // One of the computer's people, and their daemons.
 type upd8Person struct {
@@ -203,6 +203,7 @@ func upd8Through(ctx context.Context, t testing.TB, on *userOffComputer, clock *
 // checks do not.
 func TestE2eUserUpd8(t *testing.T) {
 	run := newUserVariantRun(t, "UPD-8", "default")
+	closing := newCaseClose(t, "UPD-8", nil)
 	kit := newReleaseKit(t, 128)
 	pair := kit.pair(t, 1)
 	old := kit.promote(t, updMake(t, kit, pair, updRelease2, nil, nil))
@@ -211,14 +212,7 @@ func TestE2eUserUpd8(t *testing.T) {
 	settings := DefaultUserVariantSettings(userVariantHosted)
 	settings.Ingress.CertificateLifetime = 2 * upd8DayCount * upd8Day
 	settings.Ingress.Tee = sent.add
-	e2eTestEnv().Run(t, func(tb testing.TB) {
-		privacy := newUserVariantPrivacy(tb)
-		world := newUserOffWorld(t, tb, kit, old, settings)
-		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
-		defer cancel()
-		world.SignUp(ctx, tb)
-		world.OpenDevices(ctx, tb)
-		privacy.Capture.AddSecret("the keychains' pass", []byte(world.Settings.Pass))
+	runUpd(t, run, closing, kit, old, settings, func(ctx context.Context, tb testing.TB, world *userDocWorld) {
 		dana := &upd8Person{id: 1000, instances: []string{"default", "work"}, made: map[int]int{}}
 		sam := &upd8Person{name: "sam", id: 1001, instances: []string{"default"}, proxied: true, made: map[int]int{}}
 		people := []*upd8Person{dana, sam}
@@ -226,11 +220,13 @@ func TestE2eUserUpd8(t *testing.T) {
 		on := world.LayOut(tb, "debian", computetest.FakeInstallByScript, &computer.Args{Others: []string{"sam"}, ClockMoves: true})
 		updInstall(ctx, tb, on, computer.SudoFree)
 		clock, asked := &upd8Clock{}, len(kit.Site.Requests())
-		updSignIn(ctx, tb, on)
+		updJoin(ctx, tb, world, on)
 		on.Do(ctx, tb, 0, "ur", "--instance=work", "install-daemon")
 		// also: her model calls leave by her network's exit home, and by nothing else
 		screen := on.At(ctx, tb, 0, []string{"ur", "models", "set", "--egress=exit:home"}, userOffAnswer{Asked: "set the models key?", Typed: "y"})
 		updSays(tb, "ur models set", screen, "egress default: unset -> exit:home")
+		// her yes is the first change of her harnesses' settings, which are kept in her own vault
+		world.statements = append(world.statements, "repo_create(vault) by "+on.Name)
 		// also: HTTPS_PROXY is set for sam, whose daemon is signed in to nothing
 		proxy, err := kit.Site.Proxy("127.0.0.1:0")
 		if err != nil {
@@ -266,6 +262,7 @@ func TestE2eUserUpd8(t *testing.T) {
 		updSays(tb, "ur status", on.Do(ctx, tb, 0, "ur", "status"), out)
 		updSays(tb, "the other instance's ur status", on.Do(ctx, tb, 0, "ur", "--instance=work", "status"), out)
 		updSays(tb, "sam's ur status", updAs(ctx, tb, on, "sam", 0, "ur", "status"), out)
+		const statusCount = 3
 		// what only a check could have told the computer
 		sent.require(tb, "before the update", updRelease3, computetest.FakeReleaseBinaryVersion(updRelease3))
 
@@ -275,6 +272,7 @@ func TestE2eUserUpd8(t *testing.T) {
 		updating, archive := len(kit.Site.Requests()), releaseKitArchive(updRelease3)
 		screen = on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(updRelease2, updRelease3), Typed: "y"})
 		updSays(tb, "ur update", screen, "ur is "+updRelease3+" now.")
+		userDocShowed(on, updScreen, screen, "ur is "+updRelease3+" now.")
 		updated := len(kit.Site.Requests())
 		downloads := []string{}
 		for _, request := range kit.Site.Requests()[updating:updated] {
@@ -384,24 +382,29 @@ func TestE2eUserUpd8(t *testing.T) {
 		}
 
 		// URnetwork's services heard of no check, no statement and no download, by the requests they got and in what they
-		// keep, and nobody else was asked anything
+		// keep, and nobody else was asked anything, but whether they are there by each ur status
 		digest := sha256.Sum256(next.Statement)
 		traces := map[string]string{"the statement's name": "latest.json", "a key statement's name": "release-keys-", "the sums' name": "SHA256SUMS", "the update's archive": archive,
 			"the first archive": releaseKitArchive(updRelease2), "the statement's digest": hex.EncodeToString(digest[:]), "the statement's digest as it is": string(digest[:])}
 		sent.require(tb, "over the thirty days", slices.Collect(maps.Values(traces))...)
 		for kind, trace := range traces {
-			privacy.Capture.Forbid(kind, []byte(trace))
+			world.privacy.Capture.Forbid(kind, []byte(trace))
 		}
+		others, want := map[string]int{}, map[string]int{}
 		for _, call := range world.Ingress.Calls("debian", "", "") {
-			if call.Service == "" && !slices.Contains(upd8Watched, call.Origin) {
-				tb.Errorf("her daemon asked for another host: %+v", call)
+			if call.Service == "" {
+				others[call.Origin] += 1
 			}
+		}
+		for _, host := range upd8Unserved {
+			want[host] = statusCount
+		}
+		if !maps.Equal(others, want) {
+			tb.Errorf("the computer asked for the hosts %v beside the services, want %v", others, want)
 		}
 		updSays(tb, "ur status at the end", on.Do(ctx, tb, 0, "ur", "status"), "version:    "+updRelease3+"\n")
 		if err := on.CheckRoot(on.RootSteps()...); err != nil {
 			tb.Error(err)
 		}
-		privacy.Check(ctx, tb)
-		run.Complete()
 	})
 }

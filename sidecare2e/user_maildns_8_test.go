@@ -65,6 +65,10 @@ func TestE2eUserMaildns8(t *testing.T) {
 		acme := openMaildns8Acme(ctx, t, fix)
 		samId, acmeId := sam.network.NetworkId, acme.team.NetworkId
 		fix.begin(ctx, t, samId, acmeId)
+		// a record that a first look misses may still be on its way
+		if prompts := maildnsFixDeskPrompts(acme.read(ctx, t, "ana")); len(prompts) != 0 {
+			t.Errorf("after her domain's first checks Ana is prompted with %v", prompts)
+		}
 
 		// what Sam's phone shows, held to one action at most and to what its prompt may say
 		onPhone := func(want string) *sdk.SidecarMailDomain {
@@ -162,9 +166,6 @@ func TestE2eUserMaildns8(t *testing.T) {
 		onLaptop("hidden")
 
 		// 5. A record is missing at acme's own DNS host: Ana and Ben can fix it, and Cleo sees that they can.
-		if prompts := maildnsFixDeskPrompts(acme.read(ctx, t, "ana")); len(prompts) != 0 {
-			t.Errorf("after one check Ana is prompted with %v", prompts)
-		}
 		fix.checkAfter(ctx, t, maildnsFixRetry, acmeId)
 		ana := acme.read(ctx, t, "ana")
 		section5 := maildnsFixDeskDomain(t, ana, maildns8Domain)
@@ -357,6 +358,9 @@ func openMaildns8Acme(ctx context.Context, t testing.TB, fix *maildnsFix) *maild
 
 	check("verify acme's domain", fix.hosts.AddVerifiedDomain(ctx, team.Owner.Root, maildns8Domain, WorldDnsHostPlain, sidecartest.FakeDnsHostZoneSettings{Signed: true}))
 	copyUserTierPlanRecords(t, ctx, world, fix.hosts, team.Owner.Root, maildns8Domain, "CNAME _smtp._tls."+dns.Fqdn(maildns8Domain))
+	// its mail comes to acme's receivers under a policy of Ana's own, so the record she left out is her only fix
+	addUserTierPlanRecord(t, fix.hosts, maildns8Domain, "@", "MX", "10 mx."+dns.Fqdn(self.domain))
+	addUserTierPlanRecord(t, fix.hosts, maildns8Domain, "_dmarc", "TXT", "v=DMARC1; p=quarantine; adkim=s")
 	// verified before the case's first check, which is a day and a half ago
 	if maildnsFixSql(ctx, t, `UPDATE network_domain SET verify_time = verify_time - interval '3 days' WHERE network_id = $1 AND domain = $2`, team.NetworkId, maildns8Domain) != 1 {
 		t.Fatal("acme's domain is not verified")

@@ -349,6 +349,40 @@ func (self *tierDesk) nextDay() {
 	self.advance(now.Truncate(24 * time.Hour).Add(25 * time.Hour).Sub(now))
 }
 
+// Requires that the services hold none of forbidden, and no wallet a payment
+// carried into the API but in that payment's own request.
+func (self *tierDesk) requireWalletsUnkept(carried []string, forbidden ...string) {
+	t := self.t
+	t.Helper()
+	const wallet = "a payer's wallet"
+	capture := self.T3().Net().Capture()
+	for _, sender := range carried {
+		capture.Forbid(wallet, []byte(sender))
+	}
+	for index, text := range forbidden {
+		capture.Forbid("private text "+strconv.Itoa(index+1), []byte(text))
+	}
+	stores, err := sidecart3.CaptureStores(self.T3().Net(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, finding := range capture.Scan() {
+		if finding.Needle == wallet && finding.Class == sidecartest.PrivacyClassHandler {
+			seen++
+			continue
+		}
+		t.Errorf("the services hold %s in %s as %s: %s", finding.Needle, finding.Class, finding.Form, finding.Source)
+	}
+	// The payments came through the capture, so a wallet kept would be found.
+	if len(carried) != 0 && seen == 0 {
+		t.Fatal("the capture saw no payment that carried a wallet")
+	}
+	if objects, keys, rows := stores.Counts(); objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
+		t.Fatalf("the scan read %d objects, %d Redis keys and %d rows: %v", objects, keys, rows, stores.Errors())
+	}
+}
+
 // The runner's variant, seed and fault mode for one TIER case. A direct run
 // has no seed and no fault. A fault run makes the case's own faults, each of
 // which the case proves recovered before it counts it.
