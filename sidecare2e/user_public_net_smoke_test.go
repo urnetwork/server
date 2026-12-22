@@ -3,6 +3,7 @@
 package sidecare2e
 
 import (
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -30,6 +31,8 @@ func TestE2eUserPublicNetCarriesAPage(t *testing.T) {
 			t.Fatal(err)
 		}
 		public.awaitPolicy(ctx, network.Owner().Sidecar())
+		// the fixture's site also names an IPv6 documentation address, which connect's rule judges non-public
+		public.setAnswer("site.example", netip.MustParseAddr("203.0.113.10"))
 		page, err := network.Owner().Sidecar().FetchPage(ctx, "https://site.example/corpus/docs.html")
 		if err != nil {
 			t.Fatalf("fetch through the exit: %v (exits dialed %+v)", err, public.exitDials())

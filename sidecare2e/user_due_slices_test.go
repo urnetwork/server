@@ -73,7 +73,8 @@ func checkDue28Slices(ctx context.Context, t testing.TB, build *due27Build, stoc
 		delete(answers, route)
 	}
 	pruned := due28Handler(secret, answers)
-	tidy := strings.Replace(pruned, "def login(name):\n    return 200\n", "def login(name):\n    answer = 200\n    return answer\n", 1)
+	const plain, named = "def login(name):\n    return 200\n", "def login(name):\n    answer = 200\n    return answer\n"
+	tidy := strings.Replace(pruned, plain, named, 1)
 	reach := strings.Replace(tidy, "def about(name):\n    return 500\n", "def about(name):\n    answer = 500\n    return answer\n", 1)
 
 	doneStall, pagesStall := computetest.NewScriptedStall(0), computetest.NewScriptedStall(0)
@@ -87,7 +88,7 @@ func checkDue28Slices(ctx context.Context, t testing.TB, build *due27Build, stoc
 		// Past the first pass its files are later work's alone.
 		{holds: []string{"slice-green:"}, turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, "slice-stray", "write", map[string]any{"path": "handler.py", "content": partial})}},
 		{holds: []string{"slice-stray:"}, turn: &computetest.ScriptedTurn{Text: []string{"The handler is fixed."}}},
-		{holds: []string{"Work on just this agreed later item", "Tidy the handler"}, turn: &computetest.ScriptedTurn{ToolCalls: due27Write(t, "slice-tidy", due27Test, [2]string{"handler.py", tidy})}},
+		{holds: []string{"Work on just this agreed later item", "Tidy the handler"}, turn: &computetest.ScriptedTurn{ToolCalls: due27Edit(t, "slice-tidy", "handler.py", plain, named)}},
 		{holds: []string{"slice-tidy:"}, turn: &computetest.ScriptedTurn{Text: []string{"The handler is tidy."}}},
 		{holds: []string{"Work on just this agreed later item", "Tidy the pages"}, turn: &computetest.ScriptedTurn{Stall: pagesStall, ToolCalls: due27Write(t, "slice-pages", due27Test, [2]string{"handler.py", reach})}},
 		{holds: []string{"slice-pages:"}, turn: &computetest.ScriptedTurn{Text: []string{"The pages are tidy."}}},

@@ -9,7 +9,9 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
+	"slices"
 	"testing"
 
 	"github.com/urnetwork/sdk"
@@ -19,16 +21,16 @@ import (
 // See the file header.
 type userParPhone struct {
 	*userSdkPhone
+	ctx    context.Context
 	desk   *userParDesk
 	view   *sdk.SidecarHarness
 	laptop string
-	remove func()
 }
 
 // Enrolls the phone, admits it from the laptop, and opens the laptop's Harness on it.
 func (self *userParDesk) openPhone(ctx context.Context, t testing.TB) *userParPhone {
 	t.Helper()
-	phone := &userParPhone{desk: self, laptop: "device:" + self.laptop.core.Identity().SidecarId.String()}
+	phone := &userParPhone{ctx: ctx, desk: self, laptop: "device:" + self.laptop.core.Identity().SidecarId.String()}
 	phone.userSdkPhone = openUserSdkPhone(ctx, t, self.space, self.network.NetworkId, self.network.OwnerUserId, sdk.SidecarComponentEvs)
 	userFindAdmitPhone(ctx, t, self.laptop.device, phone.app)
 	view, err := phone.app.NewHarness(`{}`)
@@ -47,17 +49,14 @@ func (self *userParDesk) openPhone(ctx context.Context, t testing.TB) *userParPh
 	if err != nil {
 		t.Fatalf("serve the laptop's Harness to the phone: %v", err)
 	}
-	phone.remove, err = phone.app.Core().InstallDeviceSshRoster(func(dialCtx context.Context, _, deviceId sidecar.Id) (net.Conn, error) {
+	phone.app.Core().UseDeviceSshDialForTest(t, func(_ context.Context, _, deviceId sidecar.Id) (net.Conn, error) {
 		if "device:"+deviceId.String() != phone.laptop {
 			return nil, sidecar.ErrRemoteHarnessUnavailable
 		}
 		caller, host := net.Pipe()
 		go endpoint.Serve(ctx, host)
 		return caller, nil
-	}, nil)
-	if err != nil {
-		t.Fatalf("list the laptop on the phone: %v", err)
-	}
+	})
 	phone.follow(t)
 	if err := phone.view.Watch(phone.laptop, `{"level":"all"}`); err != nil {
 		t.Fatalf("watch the laptop from the phone: %v", err)
@@ -100,9 +99,24 @@ func registerUserParKey(ctx context.Context, t testing.TB, app *sdk.SidecarHarne
 	}
 }
 
-// Shows every run the laptop has open, those opened since included.
+// Opens the laptop from the phone's list once that shows it live, and so every run the laptop has open.
 func (self *userParPhone) follow(t testing.TB) {
 	t.Helper()
+	awaitPassiveVaultT3(t, self.ctx, "the laptop's Harness in the phone's list", func(context.Context) (bool, error) {
+		encoded, err := self.view.Harnesses(`{"live":true}`)
+		if errors.Is(err, sidecar.ErrMemberTeamScopeRefused) {
+			// the phone drops a list it read while it follows the network's configuration, and shows the next one
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		list := &sidecar.RemoteHarnessList{}
+		if err := json.Unmarshal([]byte(encoded), list); err != nil {
+			return false, err
+		}
+		return slices.ContainsFunc(list.Harnesses, func(row *sidecar.RemoteHarnessListEntry) bool { return row.Id == self.laptop && row.Live }), nil
+	})
 	if err := self.view.Manage(self.laptop); err != nil {
 		t.Fatalf("open the laptop's Harness from the phone: %v", err)
 	}
@@ -116,7 +130,6 @@ func (self *userParPhone) leave() {
 func (self *userParPhone) close(t testing.TB) {
 	t.Helper()
 	self.leave()
-	self.remove()
 	self.userSdkPhone.close(t)
 }
 

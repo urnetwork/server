@@ -9,6 +9,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -42,6 +43,13 @@ func (self *userParStack) agent(ctx context.Context, t testing.TB, name string, 
 		t.Fatalf("open %s: %v", name, err)
 	}
 	return agent
+}
+
+// The agent that meets each of the laptop's waits.
+func (self *userParStack) lead(ctx context.Context, t testing.TB) sidecar.HarnessAgent {
+	t.Helper()
+	return self.agent(ctx, t, "par-lead", sidecar.AgentToolWorkPlan, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait,
+		sidecar.HarnessToolAskPerson, sidecar.HarnessToolEvsRead, sidecar.HarnessToolEvsWrite, sidecar.HarnessToolJobWait)
 }
 
 // Prompts an agent as Dana does.
@@ -92,7 +100,7 @@ func (self *userParStack) meetKeys(ctx context.Context, t testing.TB, agent side
 	turn := userParCalls("", self.write(t, "draft-one", "drafts/announcement.md", "First draft.\n", 0),
 		self.write(t, "draft-two", "drafts/announcement.md", "Second draft.\n", 0))
 	turn.Stall = stall
-	self.model.onText(prompt, turn)
+	self.model.onWork(t, "plan-drafts", prompt, turn)
 	self.model.onResult("draft-two", func(string) *computetest.ScriptedTurn { return userParText("The first draft stands.") })
 	self.prompt(ctx, t, agent, prompt)
 	waitUserBot5Stall(ctx, t, stall, "the answer that asks for both drafts")
@@ -128,12 +136,13 @@ func (self *userParStack) meetStoreAndJob(ctx context.Context, t testing.TB, age
 		return userParCalls("", &computetest.ScriptedToolCall{Id: "await-guide", Name: sidecar.HarnessToolJobWait, Arguments: string(arguments)})
 	})
 	self.model.onResult("await-guide", func(string) *computetest.ScriptedTurn { return userParText("I go on without the guide for now.") })
-	read := make(chan string, 1)
+	read := make(chan struct{}, 1)
 	self.model.rule(1, func(call *sidecar.InferCall) bool {
-		last := userParLast(call)
-		return last != nil && strings.HasPrefix(last.Text(), "Job result\n") && strings.Contains(last.Text(), strings.TrimSpace(userParGuideText))
-	}, func(call *sidecar.InferCall) *computetest.ScriptedTurn {
-		read <- userParLast(call).Text()
+		return slices.ContainsFunc(userParAsked(call), func(message *sidecar.InferMessage) bool {
+			return strings.HasPrefix(message.Text(), "Job result\n") && strings.Contains(message.Text(), strings.TrimSpace(userParGuideText))
+		})
+	}, func(*sidecar.InferCall) *computetest.ScriptedTurn {
+		read <- struct{}{}
 		return userParText("Now it reads like the guide.")
 	})
 	if err := self.world.Stop(WorldBlockEvs); err != nil {
@@ -171,7 +180,7 @@ func (self *userParStack) meetChild(ctx context.Context, t testing.TB, agent sid
 	defer stall.Release()
 	opinion := userParText("It has no rollback step.")
 	opinion.Stall = stall
-	self.model.onText(prompt, userParCalls("", &computetest.ScriptedToolCall{Id: "launch-second", Name: sidecar.HarnessToolAgentLaunch,
+	self.model.onWork(t, "plan-second", prompt, userParCalls("", &computetest.ScriptedToolCall{Id: "launch-second", Name: sidecar.HarnessToolAgentLaunch,
 		Arguments: string(userProgramJson(t, map[string]any{"name": "par-second-opinion", "model": computetest.ScriptedModelDefaultName,
 			"instructions": task, "tools": []string{sidecar.HarnessToolEvsRead}}))}))
 	self.model.onText(task, opinion)
@@ -281,10 +290,10 @@ func (self *userParStack) meetPerson(ctx context.Context, t testing.TB, lead sid
 	const answered = "The person answered: "
 	stall := computetest.NewScriptedStall(1)
 	defer stall.Release()
-	self.model.onText(prompt, userParCalls("", &computetest.ScriptedToolCall{Id: "launch-helper", Name: sidecar.HarnessToolAgentLaunch,
+	self.model.onWork(t, "plan-notes", prompt, userParCalls("", &computetest.ScriptedToolCall{Id: "launch-helper", Name: sidecar.HarnessToolAgentLaunch,
 		Arguments: string(userProgramJson(t, map[string]any{"name": userParHelperName, "model": computetest.ScriptedModelDefaultName,
-			"instructions": task, "tools": []string{sidecar.HarnessToolEvsWrite}}))}))
-	self.model.onText(task, userParCalls("", self.write(t, "save-checklist", userParChecklistPath, userParChecklistAfter, self.checklistVersion)))
+			"instructions": task, "tools": []string{sidecar.AgentToolWorkPlan, sidecar.HarnessToolEvsWrite}}))}))
+	self.model.onWork(t, "plan-checklist", task, userParCalls("", self.write(t, "save-checklist", userParChecklistPath, userParChecklistAfter, self.checklistVersion)))
 	self.model.onResult("save-checklist", func(string) *computetest.ScriptedTurn { return userParText("The checklist waits for Dana.") })
 	drafting := userParCalls("Drafting the notes. ", &computetest.ScriptedToolCall{Id: "ask-channel", Name: sidecar.HarnessToolAskPerson,
 		Arguments: string(userProgramJson(t, map[string]any{"questions": []map[string]any{{

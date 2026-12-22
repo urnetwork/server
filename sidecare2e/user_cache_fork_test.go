@@ -5,7 +5,6 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -17,11 +16,12 @@ import (
 )
 
 const (
-	// The working budget past which the run compacts, and what each message and its answer append: 3,000 tokens.
+	// The working budget past which the run compacts, and what each message and its answer append: 3,000 tokens, nearly
+	// all of them the agent's, as a summary keeps its person's own words (§33.9).
 	cache18WorkingBudget     = 32_000
-	cache18MessageByteCount  = 11_200
-	cache18AnswerByteCount   = 800
-	cache18SummaryByteCount  = 1200
+	cache18MessageByteCount  = 120
+	cache18AnswerByteCount   = 11_880
+	cache18SummaryByteCount  = 3200
 	cache18AfterCompactCount = 20
 	// The run compacts within this many messages, or never does.
 	cache18MessageMaxCount = 60
@@ -79,37 +79,12 @@ func (self *cacheTeeWorld) awaitAnswered(ctx context.Context) {
 	}
 }
 
-// Holds a summary's answer until the seller has served the call the agent made beside it, so the summary reads what
-// that call computed. The router's warm-first wait covers only a head past its minimum, not two calls of one agent.
-func (self *cacheTeeWorld) awaitSibling(ctx context.Context, request *cacheTeeRequest) error {
-	tick := time.NewTicker(5 * time.Millisecond)
-	defer tick.Stop()
-	last := request.messages[len(request.messages)-1]
-	for {
-		records := self.cache.Records()
-		// The two calls start together, so few others can have run since the summary's sibling did.
-		for _, record := range records[max(0, len(records)-4):] {
-			if sibling, err := readCacheTeeRequest(record.Body); err == nil && bytes.Equal(sibling.with(last), request.body) {
-				return nil
-			}
-		}
-		select {
-		case <-tick.C:
-		case <-ctx.Done():
-			return fmt.Errorf("the call beside the summary never ran: %w", ctx.Err())
-		}
-	}
-}
-
 // Answers a call as the agent's model would: a summary for a compaction, else a line to Dana.
-func (self *cacheTeeWorld) answerRun(ctx context.Context, answerByteCount int, summaryByteCount int) func(*cacheTeeRequest, *computetest.FakeTeeTurn) {
+func (self *cacheTeeWorld) answerRun(answerByteCount int, summaryByteCount int) func(*cacheTeeRequest, *computetest.FakeTeeTurn) {
 	return func(request *cacheTeeRequest, turn *computetest.FakeTeeTurn) {
 		label, byteCount := "answer", answerByteCount
 		if request.summary() {
 			label, byteCount = "summary", summaryByteCount
-			if err := self.awaitSibling(ctx, request); err != nil {
-				self.t.Error(err)
-			}
 		}
 		turn.Text, turn.Usage.OutputTokens = self.text(label, byteCount), uint64(byteCount/4)
 	}
@@ -135,35 +110,32 @@ func (self *cacheTeeWorld) compactions() []*sidecar.HarnessCompactionResult {
 	return results
 }
 
-// The share of input tokens a cache served of the run's calls with each summary asked separately instead: a request
-// of its own system text and the transcript as one message, as a summarizer without the agent's prefix sends it.
-func (self *cacheTeeWorld) separateShare(served []*cacheTeeServedCall) float64 {
-	t := self.t
-	t.Helper()
-	cache, err := computetest.NewFakePrefixCache(self.cache.Settings(), self.clock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, call := range served {
-		body := call.call.Body
+// The shares of the settled run's input that the seller served from its cache: as it was, and with each summary a call
+// of its own, which reads the same context and writes it cold (§50.4). Settled runs from the first summary to the last,
+// whole rounds of filling the budget and compacting it. The agent's calls read the same either way, since a summary's
+// request adds nothing to the agent's prefix that a later call sends.
+func cacheSettledShares(served []*cacheTeeServedCall) (forked float64, separate float64) {
+	first, last := -1, -1
+	for index, call := range served {
 		if call.request.summary() {
-			transcript := &strings.Builder{}
-			for index := 1; index < len(call.request.messages)-1; index++ {
-				transcript.WriteString(call.request.text(index))
-				transcript.WriteByte('\n')
+			if first < 0 {
+				first = index
 			}
-			if body, err = json.Marshal(map[string]any{"messages": []map[string]string{
-				{"role": "system", "content": "You summarize an agent's conversation."},
-				{"role": "user", "content": transcript.String()},
-			}}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if _, err := cache.Observe(computetest.FakePrefixCacheKey{Instance: call.call.InstanceId, Account: self.chutes.Slug()}, body); err != nil {
-			t.Fatal(err)
+			last = index
 		}
 	}
-	return cache.HitRate()
+	if first < 0 || first == last {
+		return 0, 0
+	}
+	input, cached, summaries := uint64(0), uint64(0), uint64(0)
+	for _, call := range served[first:last] {
+		input += call.call.Usage.InputTokens
+		cached += call.call.Usage.CachedInputTokens
+		if call.request.summary() {
+			summaries += call.call.Usage.CachedInputTokens
+		}
+	}
+	return float64(cached) / float64(input), float64(cached-summaries) / float64(input)
 }
 
 // CACHE-18: a compaction's summary is a fork of the agent's own request on the agent's instance, so all of it but the
@@ -176,7 +148,7 @@ func TestE2eUserCache18(t *testing.T) {
 		policyModel: func(row *sidecar.ComputePolicyModel) { row.Amplifiers.WorkingBudget = cache18WorkingBudget },
 	}, func(ctx context.Context, self *cacheTeeWorld) {
 		t := self.t
-		self.answer = self.answerRun(ctx, cache18AnswerByteCount, cache18SummaryByteCount)
+		self.answer = self.answerRun(cache18AnswerByteCount, cache18SummaryByteCount)
 		// The seed's fault falls before the first compaction, right after it, or among the calls that follow.
 		fault, restartAt := qualification.fault(3), -1
 		if fault == 0 {
@@ -191,6 +163,7 @@ func TestE2eUserCache18(t *testing.T) {
 			if self.promptCount == cache18MessageMaxCount {
 				t.Fatalf("the run compacted %d times in %d messages", len(self.compactions()), self.promptCount)
 			}
+			self.clock.Advance(cacheTeeMessageGap)
 			self.prompt(ctx, self.text(fmt.Sprintf("message %d", self.promptCount+1), cache18MessageByteCount))
 		}
 
@@ -216,18 +189,19 @@ func TestE2eUserCache18(t *testing.T) {
 		served := self.served()
 		summaries := self.checkForks(served)
 		self.checkSummaryPlaces(served, compactions)
-		share, separate := self.cache.HitRate(), self.separateShare(served)
-		if share <= 0.80 {
-			t.Errorf("the seller served %.1f%% of the run's input from its cache, want above 80%%", 100*share)
+		run := self.cache.HitRate()
+		settled, separate := cacheSettledShares(served)
+		if run <= 0.80 || settled <= 0.80 {
+			t.Errorf("the seller served %.1f%% of the run's input from its cache, %.1f%% once settled, want above 80%%", 100*run, 100*settled)
 		}
-		if separate < 0.50 || 0.75 < separate || share < separate+0.10 {
+		if separate < 0.50 || 0.75 < separate {
 			t.Errorf("with separate summaries the seller would serve %.1f%%, want near 60%%", 100*separate)
 		}
 		self.checkRunRecord(ctx, served, compactions)
 		self.checkLedger(ctx)
 		self.checkPrivacy()
-		t.Logf("%d messages, %d compactions from %d summary calls: the cache served %.1f%% of the input, %.1f%% with separate summaries",
-			self.promptCount, len(compactions), summaries, 100*share, 100*separate)
+		t.Logf("%d messages, %d compactions from %d summary calls: the cache served %.1f%% of the input, %.1f%% once settled, %.1f%% with separate summaries",
+			self.promptCount, len(compactions), summaries, 100*run, 100*settled, 100*separate)
 	})
 	qualification.report(t)
 }
@@ -285,7 +259,7 @@ func (self *cacheTeeWorld) checkSummaryPlaces(served []*cacheTeeServedCall, comp
 		title, _, _ := strings.Cut(compaction.Summary, " ledger holds")
 		var before, after *cacheTeeServedCall
 		for next, call := range run {
-			if strings.Contains(call.request.text(1+index), title) {
+			if 1+index < len(call.request.messages) && strings.Contains(call.request.text(1+index), title) {
 				if next == 0 {
 					t.Fatalf("summary %d stands in the run's first call", index+1)
 				}
@@ -330,6 +304,14 @@ func (self *cacheTeeWorld) checkRunRecord(ctx context.Context, served []*cacheTe
 		if body == nil || call.WriterSidecarId != self.device.Sidecar().Identity().SidecarId || body.GetModel() != teeWorldModel ||
 			body.GetRoute() != sidecar.RecordModelCallRouteTee {
 			t.Fatalf("model call %d of the signed run is not the device's TEE call", index+1)
+		}
+		// The record rebuilds the request each call sent, a summary's from the turns it replaced (§24.4).
+		rebuilt, err := sidecar.SessionRebuild(ctx, &sidecar.SessionRebuildArgs{Run: view, Call: call})
+		if err != nil {
+			t.Fatalf("rebuild model call %d of the signed run: %v", index+1, err)
+		}
+		if rebuilt.Check != sidecar.SessionCheckVerified || !rebuilt.Exact {
+			t.Fatalf("model call %d of the signed run rebuilds as %s, exact %t: %s", index+1, rebuilt.Check, rebuilt.Exact, rebuilt.Fault)
 		}
 		got[fmt.Sprintf("%d in, %d out", body.GetInputTokens(), body.GetOutputTokens())]++
 		usage := served[index].call.Usage

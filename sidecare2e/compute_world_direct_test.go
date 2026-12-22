@@ -106,6 +106,11 @@ type directComputeWorld struct {
 	// What a case adds to the broker from its next start on, such as the enclave routes it serves.
 	edits     []func(host *sidecar.ServiceHost, deps *computeservice.ComputeEngineDeps, test *computeservice.ComputeEngineTestDeps)
 	extension *directComputeExtension
+
+	// What the broker read of the policy it last asked for.
+	brokerPolicyLock sync.Mutex
+	brokerPolicyOf   *computetest.FakeSignedPolicy
+	brokerPolicyRead *sidecar.ComputePolicy
 }
 
 // What a case adds to the direct world before its broker starts. A nil member adds nothing.
@@ -130,6 +135,8 @@ type directComputeExtension struct {
 	// Edits the dependencies of each broker run, and each caller's fixture.
 	deps   func(*computeservice.ComputeEngineDeps)
 	caller func(*sidecar.EnrolledDirectInferTestArgs)
+	// Edits each broker engine before it serves.
+	engine func(*computeservice.ComputeEngine)
 }
 
 // Starts a fixture broker in the same world and with the same real API mounts
@@ -362,7 +369,7 @@ func (self *directComputeWorld) runDirectCompute(ctx context.Context, listeners 
 	deps := &computeservice.ComputeEngineDeps{
 		AuthState: computeservice.NewComputeAuthState(cache, self.revocations(), sidecar.RealClock{}),
 		Env:       self.env, RegionLookup: directFixtureRegion{address: self.region},
-		Policy:             func() *sidecar.ComputePolicy { return self.policy.Policy },
+		Policy:             self.brokerPolicy,
 		ProviderHttpClient: self.providerHttpClient(), HotkeySigner: self.signer, DirectLedger: self.ledger,
 		Log: self.serviceLog.Logger("compute"),
 		SecretFile: func(name string) ([]byte, error) {
@@ -401,6 +408,15 @@ func (self *directComputeWorld) runDirectCompute(ctx context.Context, listeners 
 		return err
 	}
 	defer engine.Close()
+	if deps.Tee == nil {
+		// no TEE installation answers for the sellers, so the operator's gate stands for every one the policy pins
+		engine.SetCatalogTeeEligibility(func(_ context.Context, policy *sidecar.ComputePolicy, _ *sidecar.ComputePolicyProvider) time.Time {
+			return policy.NotAfter()
+		})
+	}
+	if self.extension.engine != nil {
+		self.extension.engine(engine)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status", func(writer http.ResponseWriter, _ *http.Request) {
 		writer.Header().Set("Content-Type", "application/json")
@@ -421,6 +437,25 @@ func (self *directComputeWorld) runDirectCompute(ctx context.Context, listeners 
 		return err
 	}
 	return nil
+}
+
+// The policy in force as the broker's verifier reads it: the catalog lists a TEE model only under a signature that was
+// checked. A policy that does not verify is given as it was parsed, with no signature.
+func (self *directComputeWorld) brokerPolicy() *sidecar.ComputePolicy {
+	signed := self.policy
+	self.brokerPolicyLock.Lock()
+	defer self.brokerPolicyLock.Unlock()
+	if self.brokerPolicyOf == signed {
+		return self.brokerPolicyRead
+	}
+	read := signed.Policy
+	if verifier, err := self.fakePolicy.Verifier(signed.Signer == computetest.FakePolicySignerStaging); err == nil {
+		if verified, err := verifier.Verify(signed.Document, signed.Signature, self.clock.Now()); err == nil {
+			read = verified
+		}
+	}
+	self.brokerPolicyOf, self.brokerPolicyRead = signed, read
+	return read
 }
 
 // Joins the cache and engine installed by the latest broker restart.

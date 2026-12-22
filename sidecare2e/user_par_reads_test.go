@@ -32,6 +32,11 @@ func testUserParEarlyReads(ctx context.Context, t testing.TB, desk *userParDesk,
 		return &computetest.ScriptedToolCall{Id: id, Name: "write", Arguments: fmt.Sprintf(`{"path":%q,"content":%q}`, path, text)}
 	}
 	const wrote = "Successfully wrote"
+	// only the strong harness asks for a plan before a first write
+	script := desk.script
+	if strength == sidecar.HarnessStrengthStrong {
+		script = desk.planned
+	}
 
 	// Step 1. The read runs while the response is still coming, the write only once it ended.
 	const planPrompt, planAnswer = "Copy my plan into a new note.", "The new note holds your plan."
@@ -42,10 +47,13 @@ func testUserParEarlyReads(ctx context.Context, t testing.TB, desk *userParDesk,
 	}
 	stall := computetest.NewScriptedStall(1 + len(early.Text))
 	defer stall.Release()
-	plan := desk.script(t,
+	plan := script(t,
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: planPrompt}, Stall: stall,
 			ToolCalls: []*computetest.ScriptedToolCall{early, write("write-b", "notes/b.md", copied)}},
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, ToolCallId: "write-b", ToolResultText: wrote}, Text: []string{planAnswer}})
+	if strength == sidecar.HarnessStrengthStrong {
+		desk.leaves(t, agent, "notes", "b.md")
+	}
 	from := agent.prompt(t, planPrompt)
 	events := agent.feed.await(t, "the held response's read to start and end", func(events []*sidecar.HarnessEvent) bool {
 		return 0 <= userParIndex(events, from, sidecar.HarnessEventToolExecutionEnd, "read-a")
@@ -77,7 +85,7 @@ func testUserParEarlyReads(ctx context.Context, t testing.TB, desk *userParDesk,
 	// Step 2, at Sam's terminal. No read behind a write starts early, and the one of the same note returns what was written.
 	const seedPrompt, seedAnswer = "Update the seeds and read them back.", "The seeds are updated."
 	seeds := desk.canary("the seeds as "+string(strength)+" listed them again") + "\n"
-	behind := desk.script(t,
+	behind := script(t,
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, UserText: seedPrompt},
 			ToolCalls: []*computetest.ScriptedToolCall{write("write-c", "notes/c.md", seeds), read("read-c", "notes/c.md"), read("read-d", "notes/d.md")}},
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: model, ToolCallId: "read-d"}, Text: []string{seedAnswer}})
@@ -173,6 +181,7 @@ func testUserParEarlyReads(ctx context.Context, t testing.TB, desk *userParDesk,
 	}
 	userParResults(t, lacked.request(t, 1), "lacked", "read-after")
 
+	desk.laptop.keep(t, filepath.Join(agent.workspace, "notes"), "Sam", "Keep the garden's notes")
 	runId := agent.Run().Id()
 	agent.finish(t)
 	checkUserParEarlyRecord(ctx, t, desk.laptop, runId, model, append([]string{"read-a", "cut-read"}, listIds...), "cut-read", strings.TrimSpace(pathTexts["a.md"]))

@@ -36,6 +36,12 @@ const (
 	tierDeskSellerHourNanoUsd = 5_000_000
 
 	tierDeskResult = "SIDECAR_E2E_TIER_DESK_RESULT "
+
+	// A case takes about a minute. Its own bound ends before the runner's, so a
+	// case that waits for ever says what it waited for.
+	tierDeskCaseTimeMax = 4 * time.Minute
+	// How long a device has to raise what its server has told it.
+	tierDeskEventTimeMax = time.Minute
 )
 
 // The Stripe fixture with the network space a phone's SDK opens on.
@@ -70,6 +76,8 @@ func runTierDesk(t *testing.T, caseId string, configure func(*WorldSettings), ru
 		}
 		return ledger
 	}, clock, func(ctx context.Context, fixture *computeLedgerStripeFixture) {
+		ctx, cancel := context.WithTimeout(ctx, tierDeskCaseTimeMax)
+		defer cancel()
 		world := &tierDesk{computeLedgerStripeFixture: fixture, space: space, stripeClock: clock, qualification: qualification}
 		world.advance(0)
 		world.seedSeller(ctx, map[string]int64{"cpu-1": tierDeskSellerHourNanoUsd})
@@ -203,7 +211,10 @@ func (self *tierDesk) openLaptop(ctx context.Context, device *sidecart3.T3Device
 	if err := daemon.AddSidecar(running.Identity().NetworkId, running); err != nil {
 		t.Fatal(err)
 	}
-	methods := append(sidecar.DaemonComputeMethods(nil), sidecar.DaemonEventsMethod(daemon.Events()), &sidecar.DaemonMethod{
+	methods := append(sidecar.DaemonComputeMethods(&sidecar.DaemonComputeBackends{
+		// No harness runs here, so a caller that names no agent is a person.
+		Personal: func(_ context.Context, call *sidecar.DaemonCall) bool { return call.Agent == nil },
+	}), sidecar.DaemonEventsMethod(daemon.Events()), &sidecar.DaemonMethod{
 		Name: "status",
 		Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
 			identity, status := running.Identity(), running.Status()
@@ -303,6 +314,31 @@ func (self *tierDesk) advance(duration time.Duration) {
 	if self.stripeClock.Now().Before(self.clock.Now()) {
 		self.stripeClock.AdvanceTo(self.clock.Now())
 	}
+}
+
+// Charges device's network amount for a completed model call that ends now on
+// the ledger's clock. Redis starts the call on the machine's own time, which
+// the ledger's may be days ahead of.
+func (self *tierDesk) spendCall(ctx context.Context, device *sidecart3.T3Device, amount int64) {
+	t := self.t
+	t.Helper()
+	settlement, err := self.prepareInference(ctx, device, amount)
+	if err != nil {
+		t.Fatalf("a model call of %d: %v", amount, err)
+	}
+	self.clock.AdvanceTo(settlement.Outcome.EndTime)
+	settlement.Outcome.EndTime, settlement.Outcome.SettleTime = self.clock.Now(), self.clock.Now()
+	if err := self.reportInference(ctx, settlement, true); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Moves to the first hour of the next UTC day, by which the ledger counts what
+// a network and its payer load.
+func (self *tierDesk) nextDay() {
+	self.t.Helper()
+	now := self.clock.Now().UTC()
+	self.advance(now.Truncate(24 * time.Hour).Add(25 * time.Hour).Sub(now))
 }
 
 // The runner's variant, seed and fault mode for one TIER case. A direct run

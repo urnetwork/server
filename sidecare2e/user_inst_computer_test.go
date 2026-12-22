@@ -1,0 +1,365 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
+
+// A person's own computers for INST-14 to INST-18 (INTEGRATION.md 10.10): the real `ur` of a test release, installed the
+// way people get it on a computer that has its own package manager, sudo, units and home, its daemon running from its
+// unit, and signed in to a variant's world through the browser as a headless computer is. Every command is the installed
+// ur's or the real uninstall.sh's from ur.io's stand-in, and every answer is typed at a terminal.
+//
+// The kit's ur is built with the variant worlds' host table (testdata/store5), as the world's own binaries are.
+
+package sidecare2e
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/connect"
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/oauth"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest/computer"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+// What the person runs, as ur.io's page shows it.
+const userOffUninstall = "curl -fsSL " + computetest.FakeReleaseScriptUrl + "/uninstall.sh | sh"
+
+// The question ur login ends with on an island's first device.
+const userOffRecoveryQuestion = "bind your existing recovery code? [y/N] "
+
+// uninstall.sh's two questions.
+const (
+	userOffRemoveQuestion = "Remove ur from this computer? [y/N] "
+	userOffDataQuestion   = "Also delete ur's data on this computer? [y/N] "
+)
+
+type userOffWorld struct {
+	*userVariantWorld
+	kit     *releaseKit
+	release *computetest.FakeRelease
+	// The test's own, which the kit and its computers close with.
+	t *testing.T
+}
+
+// One of the person's computers, with ur installed, signed in, and Claude Code set up.
+type userOffComputer struct {
+	*computetest.FakeReleaseComputer
+	Name    string
+	World   *userOffWorld
+	Harness *computetest.FakeHome
+	Env     []string
+	Binding *sidecar.SidecarIdentityBinding
+	// The person's own files of their harnesses before ur was in them, by path.
+	Own map[string]string
+}
+
+// The state folder of the default instance, on a Linux computer or one laid out as a Mac.
+func (self *userOffComputer) State() string {
+	if self.Exists("/Users") {
+		return self.Home() + "/Library/Application Support/ur/default"
+	}
+	return self.Home() + "/.local/state/ur/default"
+}
+
+// A computer with the harnesses' own files in the home and ur installed from the promoted release.
+func (self *userOffWorld) NewComputer(ctx context.Context, t testing.TB, name string, method computetest.FakeInstallMethod, args *computer.Args, harnesses ...string) *userOffComputer {
+	t.Helper()
+	on := self.LayOut(t, name, method, args, harnesses...)
+	if result, err := on.Install(ctx, self.release); err != nil {
+		t.Fatalf("install ur on the %s: %v\n%+v", name, err, result)
+	}
+	return on
+}
+
+// The computer before ur is on it.
+func (self *userOffWorld) LayOut(t testing.TB, name string, method computetest.FakeInstallMethod, args *computer.Args, harnesses ...string) *userOffComputer {
+	t.Helper()
+	if args == nil {
+		args = &computer.Args{}
+	}
+	rootPem, err := os.ReadFile(self.Ingress.RootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args.RootPem, args.Units = append(args.RootPem, rootPem...), args.Family != computer.Macos
+	on := &userOffComputer{Name: name, World: self, FakeReleaseComputer: self.kit.computer(self.t, method, args), Own: map[string]string{}}
+	layout := computetest.FakeHomeLinux
+	if args.Family == computer.Macos {
+		layout = computetest.FakeHomeMacos
+	}
+	homes := &computetest.FakeHomeArgs{Layout: layout, Root: on.Host("/"), Inside: true, Path: []string{"/usr/local/bin", "/usr/bin", "/bin"}}
+	for _, harness := range computetest.FakeHomeHarnesses() {
+		if slices.Contains(harnesses, harness.Name) {
+			homes.Harnesses = append(homes.Harnesses, harness)
+		}
+	}
+	if on.Harness, err = computetest.NewFakeHome(homes); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{".claude.json", ".claude/settings.json", ".codex/config.toml", ".codex/hooks.json"} {
+		if data, err := on.ReadFile(on.Home() + "/" + file); err == nil {
+			on.Own[file] = string(data)
+		}
+	}
+	// the services through the computer's own proxy, and ur.io and GitHub as the kit has them
+	on.Env = on.Environ(append(on.Harness.Environ(), "HTTPS_PROXY="+self.Ingress.proxyFor(t, name), "NO_PROXY="+strings.Join(self.kit.Site.Hosts(), ","),
+		connect.ExtraRootCAFileEnv+"=/etc/ssl/certs/ca-certificates.crt")...)
+	return on
+}
+
+// Runs a command of the person's that needs no answer, and holds how it ended.
+func (self *userOffComputer) Do(ctx context.Context, t testing.TB, exit int, argv ...string) string {
+	t.Helper()
+	result, err := self.Run(ctx, &computer.Command{Argv: argv, Env: self.Env})
+	if err != nil {
+		t.Fatalf("%s: %v: %v\n%+v", self.Name, argv, err, result)
+	}
+	if result.Exit != exit {
+		t.Fatalf("%s: %v: exit %d, want %d\n%s\n%s", self.Name, argv, result.Exit, exit, result.Stdout, result.Stderr)
+	}
+	return result.Stdout + result.Stderr
+}
+
+// One question of a command at a terminal, and the person's answer, typed with the return key.
+type userOffAnswer struct {
+	Asked string
+	Typed string
+}
+
+// Runs a command at a terminal, answers its questions in order, and answers the whole screen. A question that never
+// comes fails.
+func (self *userOffComputer) At(ctx context.Context, t testing.TB, exit int, argv []string, answers ...userOffAnswer) string {
+	t.Helper()
+	terminal := self.Open(ctx, t, argv...)
+	for _, answer := range answers {
+		self.Expect(ctx, t, terminal, answer.Asked)
+		self.Type(t, terminal, answer.Typed)
+	}
+	return self.Finish(ctx, t, terminal, exit)
+}
+
+func (self *userOffComputer) Open(ctx context.Context, t testing.TB, argv ...string) *computer.Terminal {
+	t.Helper()
+	terminal, err := self.OpenTerminal(&computer.Command{Argv: argv, Env: self.Env})
+	if err != nil {
+		t.Fatalf("%s: %v: %v", self.Name, argv, err)
+	}
+	t.Cleanup(func() { terminal.Close() })
+	return terminal
+}
+
+func (self *userOffComputer) Expect(ctx context.Context, t testing.TB, terminal *computer.Terminal, words string) {
+	t.Helper()
+	if err := terminal.Expect(ctx, words); err != nil {
+		t.Fatalf("%s: %v", self.Name, err)
+	}
+}
+
+func (self *userOffComputer) Type(t testing.TB, terminal *computer.Terminal, text string) {
+	t.Helper()
+	if err := terminal.Type(text + "\n"); err != nil {
+		t.Fatalf("%s: %v", self.Name, err)
+	}
+}
+
+// The codes a program moves a terminal's cursor and sets its colours with, pacman and dnf among them.
+var userOffTerminalCode = regexp.MustCompile("\x1b(?:\\[[0-9;?]*[A-Za-z]|\\(B)")
+
+// Waits for the terminal's command to end and answers its screen as the person reads it.
+func (self *userOffComputer) Finish(ctx context.Context, t testing.TB, terminal *computer.Terminal, exit int) string {
+	t.Helper()
+	result, err := terminal.Wait(ctx)
+	if err != nil || result.Exit != exit {
+		t.Fatalf("%s: %v and exit %d, want %d\n%s", self.Name, err, result.Exit, exit, result.Stdout)
+	}
+	return userOffTerminalCode.ReplaceAllString(result.Stdout, "")
+}
+
+// A session with the computer's daemon, as its own ur has one.
+func (self *userOffComputer) dial(ctx context.Context) (*sidecar.DaemonClient, error) {
+	folder := "/run/user/1000/ur"
+	if self.Exists("/Users") {
+		folder = "/tmp/ur"
+	}
+	return sidecar.DialDaemon(ctx, self.Host(folder+"/default.sock"), &sidecar.DaemonHello{
+		UrLocal: 1, Version: computetest.FakeReleaseBinaryVersion(self.World.release.Version), Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()), Cwd: self.Home(),
+	})
+}
+
+func (self *userOffComputer) call(ctx context.Context, method string, params any, result any) error {
+	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	client, err := self.dial(callCtx)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+	return client.Call(callCtx, method, params, false, result)
+}
+
+// The networks `ur status` shows on the computer.
+func (self *userOffComputer) networks(ctx context.Context) ([]userStartSelectionStatus, error) {
+	var status struct {
+		Networks []userStartSelectionStatus
+	}
+	err := self.call(ctx, "status", struct{}{}, &status)
+	return status.Networks, err
+}
+
+// The storage of the computer's one network, as `ur storage status` shows it, once its configuration stands in mode.
+func (self *userOffComputer) AwaitStorage(ctx context.Context, t testing.TB, mode sidecar.StorageMode) *sidecar.DaemonStorageReply {
+	t.Helper()
+	reply := &sidecar.DaemonStorageReply{}
+	if err := s5Wait(ctx, func() error {
+		networks, err := self.networks(ctx)
+		if err != nil {
+			return err
+		}
+		if len(networks) != 1 || networks[0].Config != string(sidecar.SidecarConfigFollowerStanding) {
+			return fmt.Errorf("the configuration does not stand: %+v", networks)
+		}
+		*reply = sidecar.DaemonStorageReply{}
+		if err := self.call(ctx, sidecar.DaemonMethodStorageStatus, &sidecar.DaemonStorageStatusParams{}, reply); err != nil {
+			return err
+		}
+		if reply.Refusal != nil || reply.Storage == nil || reply.Storage.Mode != string(mode) {
+			return fmt.Errorf("the storage is not %s: %+v %+v", mode, reply.Refusal, reply.Storage)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the %s: %v\n%s", self.Name, err, self.World.recentCalls(self.Name))
+	}
+	return reply
+}
+
+var userOffLoginPrompt = regexp.MustCompile(`open:\n\n  (\S+)\n\nand enter the code:\n\n  ([A-Z]{4}-[A-Z]{4})\n\nApprove only if the page shows this code:\n\n  (\S+)\n`)
+
+// Installs the daemon's unit, opens the keychain and signs in: `ur install-daemon`, `ur unlock` and `ur login --device`,
+// with the person's yes in their browser.
+func (self *userOffComputer) SignIn(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.Do(ctx, t, 0, "ur", "install-daemon")
+	if err := s5Wait(ctx, func() error {
+		client, err := self.dial(ctx)
+		if err == nil {
+			client.Close()
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("the %s's daemon did not start from its unit: %v", self.Name, err)
+	}
+	self.At(ctx, t, 0, []string{"ur", "unlock"}, userOffAnswer{"pass: ", self.World.Settings.Pass})
+	terminal := self.Open(ctx, t, "ur", "login", "--device")
+	self.Expect(ctx, t, terminal, "Approve only if the page shows this code:\r\n\r\n")
+	self.Expect(ctx, t, terminal, "\r\n")
+	prompt := userOffLoginPrompt.FindStringSubmatch(terminal.Screen())
+	if prompt == nil || prompt[1] != oauth.DeviceVerificationUri() {
+		t.Fatalf("the %s's login shows no page and codes: %q", self.Name, terminal.Screen())
+	}
+	self.World.ConsentLogin(ctx, t, self.Name, prompt[2], prompt[3])
+	// Where the computer keeps an island of its own whose log already stands, ur offers to bind a recovery code the
+	// person has; they have none, and press the return key.
+	offered := make(chan error, 1)
+	go func() {
+		if terminal.Expect(ctx, userOffRecoveryQuestion) != nil {
+			offered <- nil // ur ended without the question
+			return
+		}
+		offered <- terminal.Type("\n")
+	}()
+	self.Finish(ctx, t, terminal, 0)
+	if err := <-offered; err != nil {
+		t.Fatalf("the %s's login: %v", self.Name, err)
+	}
+	self.Binding = awaitUserStartSelectionBinding(ctx, t, self.networks, self.World.Network.NetworkId, self.Name)
+}
+
+// Every program the computer started since from, as the commands a person would type.
+func (self *userOffComputer) Ran(from int, match func(exec *computer.Exec) bool) []string {
+	commands := []string{}
+	for _, exec := range self.Execs()[from:] {
+		if match(&exec) {
+			commands = append(commands, exec.String())
+		}
+	}
+	return commands
+}
+
+// ur's own commands since from. The supervisor names a program by where it is, so every ur of a release is one.
+func (self *userOffComputer) UrRan(from int) []string {
+	return self.Ran(from, func(exec *computer.Exec) bool { return path.Base(exec.Path) == "ur" })
+}
+
+// Holds that a program of ur's is running nowhere on the computer: its unit's daemon is gone.
+func (self *userOffComputer) RequireNoDaemon(ctx context.Context, t testing.TB) {
+	t.Helper()
+	if err := s5Wait(ctx, func() error {
+		client, err := self.dial(ctx)
+		if err != nil {
+			return nil
+		}
+		client.Close()
+		return fmt.Errorf("a daemon answers")
+	}); err != nil {
+		t.Fatalf("%s: %v after the uninstall", self.Name, err)
+	}
+	if _, err := os.Stat(filepath.Join(self.Host("/run/user/1000/units"), "ur@default.service.pid")); err == nil {
+		t.Fatalf("%s: the unit's service still runs", self.Name)
+	}
+}
+
+// Dana's device list, as her app shows it: every device of the network and whether it is connected now.
+func (self *userOffWorld) Devices(ctx context.Context, t testing.TB) []*sdk.ManagedDevice {
+	t.Helper()
+	list := sdk.NewSignInManageDevicesViewController(self.Space.GetApi(), self.Credential, nil)
+	defer list.Close()
+	list.Start()
+	var snapshot *sdk.ManageDevicesSnapshot
+	if err := s5Wait(ctx, func() error {
+		if snapshot = list.GetSnapshot(); snapshot.Loading || !snapshot.Loaded || snapshot.ErrorId != sdk.ManageDevicesErrorNone {
+			return fmt.Errorf("the device list is not there: %+v", snapshot)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	devices := []*sdk.ManagedDevice{}
+	for i := range snapshot.Devices.Len() {
+		devices = append(devices, snapshot.Devices.Get(i))
+	}
+	return devices
+}
+
+// Waits until Dana's list shows the computer connected or not, as online says; it stays listed either way.
+func (self *userOffComputer) AwaitListed(ctx context.Context, t testing.TB, online bool) {
+	t.Helper()
+	if err := s5Wait(ctx, func() error {
+		for _, device := range self.World.Devices(ctx, t) {
+			if device.ClientId != nil && device.ClientId.String() == self.Binding.ClientId.String() {
+				if device.Connected != online {
+					return fmt.Errorf("its connected is %t", device.Connected)
+				}
+				return nil
+			}
+		}
+		return fmt.Errorf("it is not in the list")
+	}); err != nil {
+		t.Fatalf("the %s in Dana's device list: %v", self.Name, err)
+	}
+}
+
+// Holds that the phone shows the computer as a live device of the network's.
+func (self *userOffComputer) RequireLive(t testing.TB) {
+	t.Helper()
+	if userStart2Device(self.World.Phone.app, self.Binding.SidecarId) == nil {
+		t.Fatalf("the phone does not list the %s as a live device", self.Name)
+	}
+}

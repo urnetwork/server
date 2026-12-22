@@ -1,0 +1,300 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// CACHE-9's direct half: a program's runs in one burst on a model whose provider keeps a prefix for 30 minutes. Dana's
+// program is hers in the record, and its runs start from the app and from ur.
+package sidecare2e
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+const (
+	userCache9Runs = 6
+	// The suite's run that launches a child, from 0.
+	userCache9Parent = 2
+	// The seventh run starts this long after the sixth's last call.
+	userCache9Late = 25 * time.Minute
+	// The policy's cap on a burst, and the direct model's lifetime.
+	userCache9Cap = 30 * time.Minute
+
+	userCache9Case  = "Grade the fixture harbour answer against its rubric and give one number."
+	userCache9Brief = "Grade the left pier's answer alone."
+)
+
+// The parts of a call a provider can link two runs by.
+type userCache9Link struct {
+	salt string
+	key  string
+}
+
+// The salt line that opens the request's system text and the routing key beside it, which must be that salt's.
+func readUserCache9Link(t testing.TB, body []byte, system string) userCache9Link {
+	t.Helper()
+	request := struct {
+		Key string `json:"prompt_cache_key"`
+	}{}
+	if err := json.Unmarshal(body, &request); err != nil {
+		t.Fatal(err)
+	}
+	salt, _ := sidecar.InferCacheSaltCut(system)
+	key, err := sidecar.InferCacheSaltRoutingKey(salt)
+	if err != nil || request.Key != key {
+		t.Fatalf("the request's routing key %q is not its salt's %q: %v", request.Key, key, err)
+	}
+	return userCache9Link{salt: salt, key: key}
+}
+
+// The text of a message's content, one string or a list of parts.
+func userCache9Text(t testing.TB, content json.RawMessage) string {
+	t.Helper()
+	text := ""
+	if json.Unmarshal(content, &text) == nil {
+		return text
+	}
+	parts := []struct{ Text string }{}
+	if err := json.Unmarshal(content, &parts); err != nil || len(parts) == 0 {
+		t.Fatalf("a system message holds no text: %v", err)
+	}
+	return parts[0].Text
+}
+
+// One of Dana's programs on her laptop.
+type userCache9Program struct {
+	id      sidecar.Id
+	name    string
+	app     *sdk.Sidecar
+	cli     *userGatewayCli
+	harness *sidecar.Harness
+}
+
+// Saves a program of one agent on model as Dana confirms it.
+func saveUserCache9Program(ctx context.Context, t testing.TB, running *sidecar.Sidecar, writer *sidecar.SidecarRecord, app *sdk.Sidecar, cli *userGatewayCli, name string, model string) *userCache9Program {
+	t.Helper()
+	harness, err := running.Harness()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := running.ProgramStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	program := &sidecar.Program{Id: sidecar.NewId(), Kind: sidecar.ProgramKindPrompt, Name: name, Description: "Grades the fixture harbour answers", Entry: name,
+		Agents: []sidecar.ProgramAgent{{Role: "Grader", Spec: sidecar.HarnessAgentSpec{
+			Name: name, Profile: sidecar.HarnessProfileLocal, Model: model, Instructions: userCache9Case,
+			Tools: []string{"read", "ls", sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentWait},
+			// each run's calls are the program's alone
+			Reviewer: &sidecar.HarnessReviewer{Model: "auto", On: false},
+		}}}, Trusted: true}
+	if _, err := store.Put(ctx, &sidecar.ProgramPutArgs{Program: program, Source: sidecar.RecordSourceApprover, Confirmed: true}); err != nil {
+		t.Fatalf("save %s: %v", name, err)
+	}
+	if err := writer.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return &userCache9Program{id: program.Id, name: name, app: app, cli: cli, harness: harness}
+}
+
+// Runs start and gives the one agent it added, once its first turn has ended.
+func (self *userCache9Program) started(ctx context.Context, t testing.TB, start func()) sidecar.HarnessAgent {
+	t.Helper()
+	before := map[sidecar.Id]bool{}
+	for _, agent := range self.harness.Agents() {
+		before[agent.Id()] = true
+	}
+	start()
+	added := []sidecar.HarnessAgent{}
+	for _, agent := range self.harness.Agents() {
+		// a child has a name of its own
+		if !before[agent.Id()] && strings.HasPrefix(agent.Name(), self.name) {
+			added = append(added, agent)
+		}
+	}
+	if len(added) != 1 {
+		t.Fatalf("a run of the program added %d agents of its own", len(added))
+	}
+	if err := added[0].WaitForIdle(ctx); err != nil {
+		t.Fatal(err)
+	}
+	return added[0]
+}
+
+// Runs the program from the app.
+func (self *userCache9Program) run(ctx context.Context, t testing.TB) sidecar.HarnessAgent {
+	t.Helper()
+	return self.started(ctx, t, func() {
+		if _, err := self.app.Programs().Run(self.id.String(), "{}"); err != nil {
+			t.Fatalf("run the program from the app: %v", err)
+		}
+	})
+}
+
+// Runs it from a terminal, answering ur's question.
+func (self *userCache9Program) runFromTerminal(ctx context.Context, t testing.TB) sidecar.HarnessAgent {
+	t.Helper()
+	return self.started(ctx, t, func() { self.cli.confirm(t, ctx, "Run program", "program", "run", self.id.String()) })
+}
+
+// The suite on a direct model whose cache lasts as long as the policy's cap.
+func TestE2eUserCache9Direct(t *testing.T) {
+	requireUserSdkFixture(t)
+	stock := readUserCacheStockRun(t, "CACHE-9")
+	model := &userCacheFormsModel{id: "fixture-responses", family: "synthetic-r", api: sidecar.InferApiResponses,
+		cache: userCacheFormsMarked(map[time.Duration]int64{userCache9Cap: 125, 12 * time.Hour: 250})}
+	model.cache.RoutingKey = protocol.InferCatalogCacheRoutingKey_INFER_CATALOG_CACHE_ROUTING_KEY_PROMPT_CACHE_KEY
+	// the turns the run that launches a child still has before its answer: it launches, then waits
+	var launching atomic.Int64
+	respond := func(call *computetest.FakeInferenceCall) *computetest.FakeInferenceTurn {
+		answer := &computetest.FakeInferenceTurn{Deltas: []string{"4"}, Usage: &computetest.FakeInferenceUsage{OutputTokens: 16}}
+		isChild := bytes.Contains(call.Body, []byte(userCache9Brief)) && !bytes.Contains(call.Body, []byte("launch-1"))
+		if isChild || launching.Load() == 0 {
+			return answer
+		}
+		launch := &computetest.ScriptedToolCall{Id: "launch-1", Name: sidecar.HarnessToolAgentLaunch,
+			Arguments: fmt.Sprintf(`{"name":"left-grader","model":%q,"instructions":%q}`, model.name(), userCache9Brief)}
+		if launching.Add(-1) == 0 {
+			launch = &computetest.ScriptedToolCall{Id: "wait-1", Name: sidecar.HarnessToolAgentWait, Arguments: `{"agent":"left-grader"}`}
+		}
+		answer.Deltas, answer.ToolCalls = nil, []*computetest.ScriptedToolCall{launch}
+		return answer
+	}
+	options := userCacheFormsOptions([]*userCacheFormsModel{model}, respond)
+	family := options.policy
+	options.policy = func(policy *sidecar.ComputePolicy) {
+		family(policy)
+		policy.Cache = &sidecar.ComputePolicyCache{BurstSeconds: uint32(userCache9Cap / time.Second)}
+	}
+	// the device's clock is the provider's, so an hour on one is an hour on the other
+	var clock sidecar.Clock
+	provider := options.provider
+	options.provider = func(args *computetest.FakeInferenceProviderArgs) {
+		clock = args.Clock
+		provider(args)
+	}
+	options.device = func(settings *sidecar.SidecarSettings) { settings.Clock = clock }
+	runUserCacheFormsCase(t, options, time.Time{}, func(ctx context.Context, world *directComputeWorld) {
+		t := world.t
+		dana := newUserCacheFormsDevice(t, ctx, world, "dana-cache-direct-suite")
+		running := dana.device.Sidecar()
+		writer, err := running.Record()
+		if err != nil {
+			t.Fatal(err)
+		}
+		executable := os.Getenv("UR_START3_CLI")
+		if !filepath.IsAbs(executable) {
+			t.Fatal("the journey needs the ur binary: an absolute UR_START3_CLI")
+		}
+		cli := newUserModelPolicyCli(t, ctx, executable, running, userCacheFormsHarnessMethods(running)...)
+		cli.registerUserCache9(t, sidecar.ProgramDaemonMethods(cli.daemon)...)
+		app := openUserCache9App(t, cli)
+		dana.harness.SetHost(userModelTerminalWorkspace(t.TempDir()))
+		suite := saveUserCache9Program(ctx, t, running, writer, app, cli, "harbour-suite", model.name())
+
+		read := func(call *computetest.FakeInferenceCall) (userCache9Link, *userCacheFormsRequest) {
+			request := readUserCacheFormsRequest(t, model.api, call.Body)
+			system := struct{ Content json.RawMessage }{}
+			if err := json.Unmarshal([]byte(request.blocks[0]), &system); err != nil {
+				t.Fatal(err)
+			}
+			return readUserCache9Link(t, call.Body, userCache9Text(t, system.Content)), request
+		}
+		for run := range userCache9Runs {
+			if 0 < run {
+				world.clock.Advance(30 * time.Second)
+			}
+			if run == userCache9Parent {
+				launching.Store(2)
+			}
+			if run == 1 {
+				suite.runFromTerminal(ctx, t)
+			} else {
+				suite.run(ctx, t)
+			}
+		}
+		// within the 30 minutes after the sixth run's last call, and after the first's
+		world.clock.Advance(userCache9Late)
+		suite.run(ctx, t)
+		calls := world.provider.Calls()
+		// seven runs, and in the third the wait, the answer and the child's own call
+		if len(calls) != userCache9Runs+1+3 || len(world.provider.Refusals()) != 0 {
+			t.Fatalf("seven runs made %d calls and the seller refused %d", len(calls), len(world.provider.Refusals()))
+		}
+		link, first := read(calls[0])
+		for index, call := range calls[1:] {
+			own, request := read(call)
+			if own != link {
+				t.Fatalf("call %d has a salt or routing key of its own", index+2)
+			}
+			shared := len(first.members["tools"])
+			for _, block := range first.blocks[:first.head+1] {
+				shared += len(block)
+			}
+			if !slices.Equal(request.blocks[:first.head+1], first.blocks[:first.head+1]) {
+				t.Fatalf("call %d has another head than the first run's", index+2)
+			}
+			if want := uint64(shared / userCacheFormsTokenBytes); call.Usage.CachedInputTokens < want*95/100 || want < 1024 {
+				t.Fatalf("call %d read %d tokens of the %d in the burst's head", index+2, call.Usage.CachedInputTokens, want)
+			}
+		}
+
+		world.clock.Advance(24 * time.Hour)
+		suite.runFromTerminal(ctx, t)
+		last := world.provider.Calls()
+		if len(last) != len(calls)+1 {
+			t.Fatalf("the next day's run made %d calls", len(last)-len(calls))
+		}
+		if own, _ := read(last[len(calls)]); own.salt == link.salt || own.key == link.key || last[len(calls)].Usage.CachedInputTokens != 0 {
+			t.Fatal("the next day's run is linked to the day before's")
+		}
+		requireUserDirectCalls(t, world, len(last))
+		stock.finish()
+	})
+	stock.report(t)
+}
+
+// Adds methods to cli's daemon, those that serve the networks it hosts.
+func (self *userGatewayCli) registerUserCache9(t testing.TB, methods ...*sidecar.DaemonMethod) {
+	t.Helper()
+	for _, method := range methods {
+		if err := self.daemon.RegisterMethod(method); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// The desktop app on cli's daemon.
+func openUserCache9App(t testing.TB, cli *userGatewayCli) *sdk.Sidecar {
+	t.Helper()
+	directory := ""
+	for _, line := range cli.env {
+		if value, ok := strings.CutPrefix(line, "XDG_RUNTIME_DIR="); ok {
+			directory = value
+		}
+	}
+	if directory == "" {
+		t.Fatal("ur's daemon has no runtime directory")
+	}
+	t.Setenv("XDG_RUNTIME_DIR", directory)
+	settings := sdk.DefaultSidecarSettings()
+	settings.Instance = cli.instance
+	app, err := sdk.NewSidecarRemote(nil, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(app.Close)
+	return app
+}

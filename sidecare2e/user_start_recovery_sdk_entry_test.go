@@ -231,7 +231,7 @@ func TestE2eUserStart5HostedSDKRecoveryEntry(t *testing.T) {
 		}
 		for _, finding := range capture.Scan() {
 			if finding.Needle == userStart5EntryCaptureLabel || strings.HasPrefix(finding.Needle, "recovery_") {
-				t.Fatal("the fixture captured private recovery material outside the input or core")
+				t.Fatalf("the fixture captured private recovery material outside the input or core: %s", finding)
 			}
 		}
 
@@ -244,10 +244,12 @@ func TestE2eUserStart5HostedSDKRecoveryEntry(t *testing.T) {
 			files: []*caseRepoFile{{repo: core.EvsClient().Repo(existing.repoId), path: userRecoveryPath,
 				versions: []*caseFileWrite{{"laptop", len(userRecoveryFile)}}}},
 			statements: append(slices.Clone(userRecoveryDataStatements), "sidecar_admit by laptop", "recovery_bind by donor phone",
-				"sidecar_admit by "+caseRecoverySigner),
+				"authority_proposal by "+caseRecoverySigner),
 		}, &caseNetwork{
 			network: unrelated.T3Network, client: unrelated.Owner().Follower().Client(),
 			deviceNames: map[sidecar.Id]string{unrelated.Owner().Sidecar().Identity().SidecarId: "another person's laptop"},
+			// its first device pushes the network's first configuration, and Dana's code, refused there, writes nothing
+			draws: map[string]int64{sidecar.QuotaMeterEvs: 1}, unwritten: "Dana's code is refused on another person's account before any statement",
 		})
 		closing.finish(ctx, t)
 	})
@@ -288,7 +290,8 @@ func observeUserStart5RecoveryTraffic(t testing.TB, world *World, capture *sidec
 	if err := api.ServeService(block.service, nil); err != nil {
 		t.Fatal("could not attach the fixture's recovery observer")
 	}
-	handler := capture.WrapHandler("hosted GKM", &worldLb{block: block})
+	// by the block's own name, as the world's capture of it is, so a bearer passes where it is checked and nowhere else
+	handler := capture.WrapHandler(WorldBlockGkm, &worldLb{block: block})
 	if err := api.ServeService(block.service, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.Method == http.MethodGet && strings.HasPrefix(request.URL.Path, "/gkm/recovery/") && strings.HasSuffix(request.URL.Path, "/wraps") {
 			traffic.wrapReads.Add(1)
@@ -344,7 +347,10 @@ func userStart5SubmittedKeyHash(t testing.TB, words []byte) []byte {
 
 func makeUserStart5ChecksumInput(t testing.TB) []byte {
 	t.Helper()
-	code, err := sidecar.NewRecoveryCode(bytes.NewReader(make([]byte, 16)))
+	// The core gives the capture every code it draws, so these bytes must be found nowhere else: sixteen zeros are in
+	// any answer that pads.
+	entropy := sha256.Sum256([]byte("START-5's mistyped recovery code"))
+	code, err := sidecar.NewRecoveryCode(bytes.NewReader(entropy[:16]))
 	if err != nil {
 		t.Fatal("cannot allocate the checksum fixture")
 	}
@@ -355,7 +361,11 @@ func makeUserStart5ChecksumInput(t testing.TB) []byte {
 	}
 	defer clear(words)
 	words[len(words)-1] = words[0]
-	return []byte(strings.Join(words, " "))
+	mistyped := strings.Join(words, " ")
+	if _, err := sidecar.ParseRecoveryCode(mistyped); !errors.Is(err, sidecar.ErrRecoveryCodeChecksum) {
+		t.Fatal("the mistyped code does not fail its checksum")
+	}
+	return []byte(mistyped)
 }
 
 func submitUserStart5RecoveryInput(ctx context.Context, t testing.TB, capture *sidecartest.PrivacyCapture, app *sdk.Sidecar, words []byte) *sdk.SidecarRecoveryResult {

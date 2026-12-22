@@ -1,0 +1,760 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// TEE-1 and TEE-2: which of a seller's machines a run goes to. A run keeps one instance, the faster of two its device
+// drew at random, through an idle gap and for every call, and moves to its second and then to a fresh pair only for
+// cause; and over many runs no machine, however fast it answers, serves more than about 2 in N of them.
+//
+// The person's app, the command line and the seller's own records say where each call went. A run's second instance is
+// sent nothing until it is needed, so what a pair holds is read from the device (sidecar.InferTeePairsForTest).
+package sidecare2e
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"math"
+	"net"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/mcp"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
+)
+
+const (
+	// The name the person's Codex has her grant under.
+	userTeeCodex = "dana-codex"
+	// How many of her Codex runs are at work at once, under the gateway's own limit.
+	userTeeCodexCount = 16
+)
+
+// How far a count of runs may pass count·share before a uniform draw is refused: five standard deviations.
+func userTeeShareMax(count int, share float64) int {
+	return int(math.Ceil(float64(count)*share + 5*math.Sqrt(float64(count)*share*(1-share))))
+}
+
+// How many calls each instance opened, of calls.
+func userTeeCallCounts(calls []*computetest.FakeTeeCall) map[string]int {
+	counts := map[string]int{}
+	for _, call := range calls {
+		counts[call.InstanceId] += 1
+	}
+	return counts
+}
+
+// How many calls the seller refused with status.
+func (self *userTeeWorld) refusalCount(status int) int {
+	count := 0
+	for _, refusal := range self.seller.service.Refusals() {
+		if refusal.Status == status {
+			count += 1
+		}
+	}
+	return count
+}
+
+// Whether every script was taken and no call found none: the app made the calls the case names and no other.
+func (self *userTeeWorld) requireScriptSpent() {
+	self.t.Helper()
+	if remaining := self.seller.service.Remaining(); remaining != 0 {
+		self.t.Fatalf("%d scripted answers were never asked for", remaining)
+	}
+	for _, refusal := range self.seller.service.Refusals() {
+		if refusal.Status != http.StatusTooManyRequests {
+			self.t.Fatalf("the seller refused a call: %d %s, %v", refusal.Status, refusal.Reason, refusal.Err)
+		}
+	}
+}
+
+// The time the device measured to each instance's first token in its shortest prompts' band.
+func (self *userTeePerson) firstTokens() map[string]time.Duration {
+	self.world.t.Helper()
+	samples, err := sidecar.InferTeeFirstTokensForTest(self.running)
+	if err != nil {
+		self.world.t.Fatal(err)
+	}
+	firstTokens := map[string]time.Duration{}
+	for _, sample := range samples {
+		if sample.Band == 0 {
+			firstTokens[sample.Target.InstanceId] = sample.Latency
+		}
+	}
+	return firstTokens
+}
+
+// The pair a run holds, which must be two machines.
+func (self *userTeeAgent) requirePair() *sidecar.InferTeePairForTest {
+	self.person.world.t.Helper()
+	pair, ok := self.person.pair(self.runId)
+	if !ok || pair.First.InstanceId == "" || pair.Second.InstanceId == "" || pair.First.InstanceId == pair.Second.InstanceId || pair.First.Chip == pair.Second.Chip {
+		self.person.world.t.Fatalf("%s's run keeps no two machines: %+v", self.agent.Name(), pair)
+	}
+	return pair
+}
+
+// The choice between a pair is the device's own: the kept instance is the one whose first token it measured sooner
+// before the run's first call.
+func requireUserTeeFasterKept(t testing.TB, pair *sidecar.InferTeePairForTest, before map[string]time.Duration) {
+	t.Helper()
+	first, firstOk := before[pair.First.InstanceId]
+	second, secondOk := before[pair.Second.InstanceId]
+	if !firstOk || !secondOk || second < first {
+		t.Fatalf("the run keeps %s (%s) over %s (%s)", pair.First.InstanceId, first, pair.Second.InstanceId, second)
+	}
+}
+
+// Every message of turn was served by the seller's machine instanceId, on evidence the device passed itself.
+func requireUserTeeServedBy(t testing.TB, turn *userTeeTurn, instanceId string) {
+	t.Helper()
+	if turn.failure != "" || len(turn.attestations) == 0 {
+		t.Fatalf("the prompt was not answered: %q, %d attestations", turn.failure, len(turn.attestations))
+	}
+	for _, attestation := range turn.attestations {
+		if attestation.InstanceId != instanceId || attestation.Provider != userTeeSlug || attestation.VerifiedMillis <= 0 ||
+			len(attestation.EvidenceSha256) == 0 || len(attestation.KeySha256) == 0 {
+			t.Fatalf("a message's badge names %q, wanted %q: %v", attestation.InstanceId, instanceId, attestation)
+		}
+	}
+}
+
+// See INTEGRATION.md, TEE-1.
+func TestE2eUserTee1(t *testing.T) {
+	const slowFirstToken = 300 * time.Millisecond
+	machines := userTeeMachines(10)
+	for index, machine := range machines {
+		machine.LoadHintMilli = 990
+		if index < 2 {
+			machine.FirstToken = slowFirstToken
+		}
+	}
+	// the seller says this one is idle and every other full
+	favored := machines[5]
+	favored.LoadHintMilli = 1
+	runUserTeeCase(t, 1, &userTeeWorldArgs{Instances: machines, CacheLifetime: 24 * time.Hour, FirstTokenP95: time.Millisecond}, func(ctx context.Context, world *userTeeWorld) {
+		dana := world.addPerson(ctx, "user-tee-1-dana")
+		service := world.seller.service
+
+		// Dana's earlier runs. A machine she has no time for counts as the policy's figure, which stands low here, so her
+		// device comes to try all ten.
+		favoredCount, runCount := 0, 0
+		draw := func() (*sidecar.InferTeePairForTest, map[string]time.Duration) {
+			before := dana.firstTokens()
+			agent := dana.newAgent(fmt.Sprintf("earlier-%03d", runCount), userTeeModel, sidecar.HarnessHedgeOff)
+			world.script("Ready.")
+			turn := agent.prompt(ctx, "Say when you are ready.")
+			pair := agent.requirePair()
+			requireUserTeeServedBy(world.t, turn, pair.First.InstanceId)
+			runCount += 1
+			if pair.First.InstanceId == favored.Id || pair.Second.InstanceId == favored.Id {
+				favoredCount += 1
+			}
+			if err := dana.view.Close(agent.id); err != nil {
+				world.t.Fatal(err)
+			}
+			return pair, before
+		}
+		for len(dana.firstTokens()) < len(machines) {
+			if runCount == 200 {
+				world.t.Fatalf("after %d runs the device has times for %v alone", runCount, dana.firstTokens())
+			}
+			draw()
+		}
+		world.publishPolicy(func(policy *sidecar.ComputePolicy) {
+			p95 := (2 * time.Second).Milliseconds()
+			policy.Provider(service.Slug()).Models[0].HarnessSettings.FirstTokenP95.Off = sidecar.InferFirstTokenTimes{
+				Under8K: p95, Under32K: p95, Through128K: p95, Over128K: p95,
+			}
+		})
+		dana.fetchPolicy(ctx)
+		for range 20 {
+			pair, before := draw()
+			requireUserTeeFasterKept(world.t, pair, before)
+		}
+		if limit := userTeeShareMax(runCount, 0.2); limit < favoredCount {
+			world.t.Fatalf("the machine the seller called idle was drawn in %d of %d runs, wanted at most %d", favoredCount, runCount, limit)
+		}
+
+		// Step 1: her run's first call reads the seller's list and evidence itself, through the broker's tunnel.
+		before, reads, lists := dana.firstTokens(), len(service.EvidenceReads()), len(service.ListReads())
+		tunnels := world.ingress.count(http.MethodGet, "/v1/tunnel")
+		base := len(service.Calls())
+		agent := dana.newAgent("order-book", userTeeModel, sidecar.HarnessHedgeOn)
+		agent.writeFile("notes.txt", "Cedar canary: the order book opens on Monday.\n")
+		ask := func(number int, text string) *userTeeTurn {
+			world.scriptTurn(&computetest.FakeTeeTurn{ToolCalls: []*computetest.FakeTeeToolCall{{Id: fmt.Sprintf("call-read-%02d", number), Name: "read", Arguments: `{"path":"notes.txt"}`}}})
+			world.script(fmt.Sprintf("Maple canary: line %02d stands.", number))
+			return agent.prompt(ctx, text)
+		}
+		head := "Juniper canary. " + strings.Repeat("The order book lists parts, counts and dates for the workshop. ", 180)
+		turns := []*userTeeTurn{ask(1, head+"Check the first line against the notes.")}
+		pair := agent.requirePair()
+		requireUserTeeFasterKept(world.t, pair, before)
+		if len(service.EvidenceReads()) <= reads || len(service.ListReads()) <= lists || world.ingress.count(http.MethodGet, "/v1/tunnel") <= tunnels {
+			world.t.Fatalf("the run began without reading the seller's list and evidence itself: %d evidence reads, %d lists, %d tunnels",
+				len(service.EvidenceReads())-reads, len(service.ListReads())-lists, world.ingress.count(http.MethodGet, "/v1/tunnel")-tunnels)
+		}
+
+		// Step 2: thirty calls, two for each prompt, all on the kept instance and warm from the second on.
+		for number := 2; number <= 15; number += 1 {
+			turns = append(turns, ask(number, fmt.Sprintf("Check line %02d against the notes.", number)))
+		}
+		calls := service.Calls()[base:]
+		if len(calls) != 30 {
+			world.t.Fatalf("the run made %d calls, wanted 30", len(calls))
+		}
+		for index, call := range calls {
+			if call.InstanceId != pair.First.InstanceId || call.Err != nil {
+				world.t.Fatalf("call %d went to %s, not the kept %s: %v", index+1, call.InstanceId, pair.First.InstanceId, call.Err)
+			}
+			if 0 < index && call.Usage.CachedInputTokens*10 < call.Usage.InputTokens*9 {
+				world.t.Fatalf("call %d read %d of its %d input tokens from the cache", index+1, call.Usage.CachedInputTokens, call.Usage.InputTokens)
+			}
+		}
+		shown := []int64{}
+		for _, turn := range turns {
+			requireUserTeeServedBy(world.t, turn, pair.First.InstanceId)
+			for _, usage := range turn.usages {
+				cached := int64(0)
+				usage.Decode("cachedTokens", &cached)
+				shown = append(shown, cached)
+			}
+		}
+		if len(shown) != len(calls) {
+			world.t.Fatalf("the app showed the usage of %d calls, wanted %d", len(shown), len(calls))
+		}
+		for index, call := range calls {
+			if shown[index] != int64(call.Usage.CachedInputTokens) {
+				world.t.Fatalf("the app showed %d cached tokens for call %d, the seller reported %d", shown[index], index+1, call.Usage.CachedInputTokens)
+			}
+		}
+		if kept := agent.requirePair(); *kept != *pair {
+			world.t.Fatalf("the run's pair changed with no cause: %+v, then %+v", pair, kept)
+		}
+		world.cutAt(ctx, 0, 3, dana)
+
+		// Step 3: the kept instance sends no first token, so past the model's 95th percentile the second is asked too.
+		first, second := service.Instance(pair.First.InstanceId), service.Instance(pair.Second.InstanceId)
+		base = len(service.Calls())
+		first.SetFirstToken(time.Hour)
+		opened := make(chan struct{})
+		world.scriptTurn(&computetest.FakeTeeTurn{Text: "Too late.", OnOpen: func([]byte) { close(opened) }})
+		world.script("The second answers.")
+		after := agent.send("Is the book ready?")
+		select {
+		case <-opened:
+		case <-ctx.Done():
+			world.t.Fatal("the kept instance never opened the call")
+		}
+		world.seller.clock.Advance(3 * time.Second)
+		turn := agent.await(ctx, after)
+		requireUserTeeServedBy(world.t, turn, second.Id())
+		calls = service.Calls()[base:]
+		if len(calls) != 2 || calls[0].InstanceId != first.Id() || calls[1].InstanceId != second.Id() || turn.answer != "The second answers." {
+			world.t.Fatalf("the hedge went to %v, wanted %s and then %s; the answer was %q", userTeeCallCounts(calls), first.Id(), second.Id(), turn.answer)
+		}
+		if kept := agent.requirePair(); *kept != *pair {
+			world.t.Fatalf("a hedge changed the run's pair: %+v, then %+v", pair, kept)
+		}
+		first.SetFirstToken(0)
+
+		// The kept instance is full: the call moves to the second, which the run then keeps.
+		refusals := world.refusalCount(http.StatusTooManyRequests)
+		base = len(service.Calls())
+		first.SetCapacity(-1)
+		world.script("The second takes it.")
+		requireUserTeeServedBy(world.t, agent.prompt(ctx, "And the last line?"), second.Id())
+		if moved, ok := dana.pair(agent.runId); !ok || moved.First != pair.Second || world.refusalCount(http.StatusTooManyRequests) != refusals+1 || len(service.Calls()) != base+1 {
+			world.t.Fatalf("one refusal did not move the run to its second: %+v after %d refusals", moved, world.refusalCount(http.StatusTooManyRequests)-refusals)
+		}
+		// Full there too: a fresh pair.
+		second.SetCapacity(-1)
+		world.script("A third machine takes it.")
+		turn = agent.prompt(ctx, "Close the book.")
+		fresh, ok := dana.pair(agent.runId)
+		if !ok || fresh.First.InstanceId == first.Id() || fresh.First.InstanceId == second.Id() || fresh.Second.InstanceId == second.Id() {
+			world.t.Fatalf("a refusal by both drew no fresh pair: %+v", fresh)
+		}
+		requireUserTeeServedBy(world.t, turn, fresh.First.InstanceId)
+		first.SetCapacity(0)
+		second.SetCapacity(0)
+		world.cutAt(ctx, 1, 3, dana)
+
+		// Step 4: twenty-five idle minutes. The pass has lapsed and is taken again; the instance and its cache are kept.
+		world.script("Still here.")
+		warm := agent.prompt(ctx, "Reopen the book.")
+		requireUserTeeServedBy(world.t, warm, fresh.First.InstanceId)
+		dana.modelCalls(ctx)
+		reads, base = len(service.EvidenceReads()), len(service.Calls())
+		world.seller.clock.Advance(25 * time.Minute)
+		world.cutAt(ctx, 2, 3, dana)
+		world.script("Still here.")
+		idle := agent.prompt(ctx, "Anything new since?")
+		requireUserTeeServedBy(world.t, idle, fresh.First.InstanceId)
+		calls = service.Calls()[base:]
+		if len(calls) != 1 || calls[0].Usage.CachedInputTokens*10 < calls[0].Usage.InputTokens*9 {
+			world.t.Fatalf("the call after the idle gap found no warm prefix: %d calls, %+v", len(calls), calls[0].Usage)
+		}
+		if kept, ok := dana.pair(agent.runId); !ok || *kept != *fresh {
+			world.t.Fatalf("an idle gap changed the run's pair: %+v, then %+v", fresh, kept)
+		}
+		if len(service.EvidenceReads()) <= reads || idle.attestations[0].VerifiedMillis <= warm.attestations[0].VerifiedMillis {
+			world.t.Fatal("the kept instance's lapsed pass was not checked again")
+		}
+
+		checkUserTeeOtherRuns(ctx, world, dana, agent)
+		checkUserTeeGateway(ctx, world, dana)
+		world.requireScriptSpent()
+
+		// Her other device reads every answered call, each naming the machine that served it.
+		served := map[string]int{}
+		for _, call := range service.Calls() {
+			if call.Usage != nil {
+				served[call.InstanceId] += 1
+			}
+		}
+		recorded := map[string]int{}
+		runInstances := map[string]bool{}
+		for _, call := range dana.modelCalls(ctx) {
+			recorded[call.body.GetAttestation().GetInstanceId()] += 1
+			if call.body.GetRoute() != sidecar.RecordModelCallRouteTee || call.body.GetProvider() != service.Slug() {
+				world.t.Fatalf("a recorded call is on route %q at %q", call.body.GetRoute(), call.body.GetProvider())
+			}
+			if call.runId == agent.runId {
+				runInstances[call.body.GetAttestation().GetInstanceId()] = true
+			}
+		}
+		for instanceId, count := range served {
+			if recorded[instanceId] != count {
+				world.t.Fatalf("the record holds %d calls on %s, the seller served %d: %s", recorded[instanceId], instanceId, count, dana.recordState())
+			}
+		}
+		if len(recorded) != len(served) || len(runInstances) != 3 || !runInstances[first.Id()] || !runInstances[second.Id()] || !runInstances[fresh.First.InstanceId] {
+			world.t.Fatalf("the record names machines %v for the run", runInstances)
+		}
+		world.requireLedger(ctx, directFixtureFunding, dana)
+		world.requirePrivate(map[string]string{"TEE-1 prompt": "Juniper canary", "TEE-1 answer": "Maple canary", "TEE-1 file": "Cedar canary"})
+	})
+}
+
+// Dana's second agent draws a pair of its own. A child her agent launches on the same model reads the head its parent
+// wrote, so it keeps its parent's instance (D-CACHE-8, §6.6.1) and holds no pair of its own.
+func checkUserTeeOtherRuns(ctx context.Context, world *userTeeWorld, dana *userTeePerson, agent *userTeeAgent) {
+	world.t.Helper()
+	service := world.seller.service
+	kept, _ := dana.pair(agent.runId)
+	other := dana.newAgent("stock-list", userTeeModel, sidecar.HarnessHedgeOff)
+	for range 3 {
+		world.script("Counted.")
+		requireUserTeeServedBy(world.t, other.prompt(ctx, "Count the stock."), other.requirePair().First.InstanceId)
+	}
+	if still, ok := dana.pair(agent.runId); !ok || *still != *kept {
+		world.t.Fatalf("another agent's run changed this one's pair: %+v, then %+v", kept, still)
+	}
+
+	harness, err := dana.running.Harness()
+	if err != nil {
+		world.t.Fatal(err)
+	}
+	base := len(service.Calls())
+	world.scriptPlan("The lines are checked")
+	world.scriptTool(sidecar.HarnessToolAgentLaunch, map[string]any{"name": "line-check", "model": userTeeModel, "instructions": "Check the lines again.", "hedge": "off"})
+	// The parent's next call and the child's first open in either order. The child's answer is held until its parent
+	// settled, so it always wakes the parent for one call more.
+	ask := "Have the lines checked."
+	settled := make(chan struct{})
+	for range 2 {
+		world.scriptTurn(&computetest.FakeTeeTurn{Text: "Checked.", OnOpen: func(body []byte) {
+			if !strings.Contains(string(body), ask) {
+				select {
+				case <-settled:
+				case <-ctx.Done():
+				}
+			}
+		}})
+	}
+	world.script("The lines are right.")
+	after := agent.send(ask)
+	launched := agent.await(ctx, after)
+	close(settled)
+	requireUserTeeServedBy(world.t, launched, kept.First.InstanceId)
+	children := slices.DeleteFunc(harness.Agents(), func(child sidecar.HarnessAgent) bool { return child.Name() != "line-check" })
+	if len(children) != 1 {
+		world.t.Fatalf("the agent launched %d children, wanted one; its tools answered %q", len(children), launched.toolAnswers())
+	}
+	if err := children[0].WaitForIdle(ctx); err != nil {
+		world.t.Fatal(err)
+	}
+	woken := agent.await(ctx, after+len(launched.events))
+	requireUserTeeServedBy(world.t, woken, kept.First.InstanceId)
+	calls := service.Calls()[base:]
+	if len(calls) != 5 || userTeeCallCounts(calls)[kept.First.InstanceId] != 5 || woken.answer != "The lines are right." {
+		world.t.Fatalf("the parent's and its child's calls went to %v, wanted 5 on %s; the answer was %q", userTeeCallCounts(calls), kept.First.InstanceId, woken.answer)
+	}
+	if _, ok := dana.pair(children[0].Run().Id()); ok {
+		world.t.Fatal("the child holds a pair of its own")
+	}
+}
+
+// The gateway on a person's laptop, where other harnesses send their model calls.
+type userTeeGateway struct {
+	world     *userTeeWorld
+	server    *sidecar.GatewayServer
+	fronts    *sidecar.GatewayFronts
+	processes *sidecartest.FakeProcessTable
+	client    *http.Client
+	callCount atomic.Int64
+}
+
+// Serves the gateway on the person's laptop, with a standing grant for her Codex, until close.
+func (self *userTeePerson) openGateway(ctx context.Context) *userTeeGateway {
+	t := self.world.t
+	t.Helper()
+	router, err := self.running.InferRouter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := self.world.seller.clock
+	processes := sidecartest.NewFakeProcessTable(clock)
+	mcpSettings := mcp.NewMcpServerSettings(self.device.Settings, sidecar.Version)
+	mcpSettings.Processes = processes
+	ports := sidecar.DefaultGatewaySettings()
+	ports.PortFirst, ports.PortLast = 51000, 59000
+	server := sidecar.NewGatewayServer(&sidecar.GatewayServerArgs{StateDirectory: t.TempDir(), Settings: ports, Clock: clock, Processes: processes})
+	hosts := &gatewaySessionNetwork{Sidecar: self.running, router: router}
+	server.SetHosts(hosts)
+	server.SetRunBinder(mcp.NewMcpServer(nil, mcpSettings).Binder().GatewayRunBinder())
+	fronts := server.MountFronts(&sidecar.GatewayFrontsArgs{Recorder: sidecar.NewGatewayCallRecorder(&sidecar.GatewayCallRecorderArgs{Hosts: hosts, Clock: clock})})
+	// the grant and a first token bound to a Codex process, which starts the listener
+	mintGatewaySession(t, ctx, server, processes, userTeeCodex)
+	return &userTeeGateway{world: self.world, server: server, fronts: fronts, processes: processes,
+		client: &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: userTeeCodexCount}}}
+}
+
+func (self *userTeeGateway) close() {
+	self.client.CloseIdleConnections()
+	self.fronts.Close()
+	self.server.Close()
+}
+
+// A Codex process the person starts, which asks for its token through ur as her Codex is set up to: the token is that
+// process's run handle. exit ends the process.
+func (self *userTeeGateway) codex(ctx context.Context) (token string, exit func()) {
+	self.world.t.Helper()
+	process := self.processes.Spawn(1, "codex")
+	command := self.processes.Spawn(process.Identity.Pid, "ur")
+	minted, err := self.server.MintToken(ctx, &sidecar.DaemonHello{Mode: sidecar.DaemonModeControl, PeerPid: int64(command.Identity.Pid)},
+		&sidecar.GatewayTokenParams{Harness: "codex", Agent: userTeeCodex})
+	if err != nil || !minted.Bound {
+		self.world.t.Fatalf("a Codex process has no run handle: %+v, %v", minted, err)
+	}
+	self.processes.Exit(command.Identity.Pid)
+	return minted.Token, func() { self.processes.Exit(process.Identity.Pid) }
+}
+
+// Sends one call under token with a question of its own after head: the gateway's status and answer. session is the
+// caller's session id, empty for one that names none.
+func (self *userTeeGateway) call(ctx context.Context, token string, head string, session string) (int, string, error) {
+	number := self.callCount.Add(1)
+	body, err := json.Marshal(map[string]any{
+		"model": userTeeModel, "store": false, "instructions": head,
+		"input": []any{map[string]any{"type": "message", "role": "user", "content": []any{map[string]any{"type": "input_text", "text": fmt.Sprintf("Question %d.", number)}}}},
+	})
+	if err != nil {
+		return 0, "", err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		"http://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(self.server.Status().Port))+"/v1/responses", strings.NewReader(string(body)))
+	if err != nil {
+		return 0, "", err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("Idempotency-Key", fmt.Sprintf("user-tee-%d", number))
+	if session != "" {
+		request.Header.Set("Session-Id", session)
+	}
+	response, err := self.client.Do(request)
+	if err != nil {
+		return 0, "", err
+	}
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	return response.StatusCode, string(answer), err
+}
+
+// Dana's Codex through the gateway on her laptop. Bound to its process, its calls keep the instance of the run they are
+// recorded in. A caller with no run handle and no session keeps one by the hash of its head, unless the head is too
+// short for the seller to cache: then each call draws.
+func checkUserTeeGateway(ctx context.Context, world *userTeeWorld, dana *userTeePerson) {
+	world.t.Helper()
+	service := world.seller.service
+	gateway := dana.openGateway(ctx)
+	defer gateway.close()
+
+	// Sends count calls under token, each with its own question under the same head: the instances that served them.
+	send := func(token string, head string, session string, count int) []string {
+		world.t.Helper()
+		base := len(service.Calls())
+		for range count {
+			world.script("Willow canary.")
+			if status, answer, err := gateway.call(ctx, token, head, session); err != nil || status != http.StatusOK || !strings.Contains(answer, "Willow canary.") {
+				world.t.Fatalf("the gateway's answer: %d %s, %v", status, answer, err)
+			}
+		}
+		served := []string{}
+		for _, call := range service.Calls()[base:] {
+			served = append(served, call.InstanceId)
+		}
+		if len(served) != count {
+			world.t.Fatalf("%d gateway calls reached the seller %d times", count, len(served))
+		}
+		return served
+	}
+	long := strings.Repeat("Keep every part number as it is written in the workshop's list. ", 100)
+	kept := func(what string, served []string, before []*sidecar.InferTeePairForTest) {
+		world.t.Helper()
+		if len(slices.Compact(slices.Clone(served))) != 1 {
+			world.t.Fatalf("%s was served by %v, wanted one instance", what, served)
+		}
+		added := slices.DeleteFunc(dana.pairs(), func(pair *sidecar.InferTeePairForTest) bool {
+			return slices.ContainsFunc(before, func(held *sidecar.InferTeePairForTest) bool {
+				return held.RunId == pair.RunId && held.Conversation == pair.Conversation
+			})
+		})
+		if len(added) != 1 || added[0].First.InstanceId != served[0] {
+			world.t.Fatalf("%s keeps %d new pairs, wanted one on %s", what, len(added), served[0])
+		}
+	}
+	bound, exit := gateway.codex(ctx)
+	before := dana.pairs()
+	kept("Codex under its run handle", send(bound, long, "dana-codex-session", 4), before)
+	exit()
+
+	process := gateway.processes.Spawn(1, "other-tool")
+	plain, err := gateway.server.MintToken(ctx, &sidecar.DaemonHello{Mode: sidecar.DaemonModeControl, PeerPid: int64(process.Identity.Pid)},
+		&sidecar.GatewayTokenParams{Harness: "codex", Agent: userTeeCodex})
+	if err != nil || plain.Bound {
+		world.t.Fatalf("a token outside a harness: %+v, %v", plain, err)
+	}
+	before = dana.pairs()
+	kept("a caller with no handle or session", send(plain.Token, long, "", 4), before)
+
+	before = dana.pairs()
+	short := send(plain.Token, "Answer briefly.", "", 24)
+	if len(dana.pairs()) != len(before) {
+		world.t.Fatal("a head under the seller's minimum kept a pair")
+	}
+	slices.Sort(short)
+	if len(slices.Compact(short)) < 2 {
+		world.t.Fatalf("24 calls with a head under the seller's minimum all went to %s", short[0])
+	}
+}
+
+// See INTEGRATION.md, TEE-2.
+func TestE2eUserTee2(t *testing.T) {
+	const slowFirstToken = 200 * time.Millisecond
+	// ten boards, one of them listed twice under two names, and one machine that always answers first
+	machines := userTeeMachines(11)
+	fast, twin, alias := machines[3], machines[7], machines[10]
+	for _, machine := range machines {
+		if machine != fast {
+			machine.FirstToken = slowFirstToken
+		}
+	}
+	twin.Platform, alias.Platform = "one-board", "one-board"
+	// A machine her device has no time for counts as the policy's figure, which stands low here, so she comes to try them
+	// all. The runs overlap, so each machine takes its own time.
+	runUserTeeCase(t, 2, &userTeeWorldArgs{Instances: machines, FirstTokenP95: time.Millisecond, FirstTokenWaits: true}, func(ctx context.Context, world *userTeeWorld) {
+		dana := world.addPerson(ctx, "user-tee-2-dana")
+		service := world.seller.service
+		gateway := dana.openGateway(ctx)
+		defer gateway.close()
+		runs := &userTeeRuns{person: dana, gateway: gateway}
+
+		// Steps 1 and 2.
+		runs.reset()
+		runs.agents(ctx, 10)
+		runs.codex(ctx, 990)
+		world.cutAt(ctx, 0, 2, dana)
+		runs.codex(ctx, 1000)
+		runs.requireShares(fast.Id, 2000, 10)
+
+		// Step 3: a broker that has keys for four of the ten machines listed.
+		const narrow = "prepare covers 4 of 10 instances, fewer than the required 5"
+		service.Instance(alias.Id).Withdraw()
+		world.ingress.setNarrow(func(answer *protocol.InferPrepareAnswer) { answer.Instances = answer.Instances[:4] })
+		narrowed := dana.newAgent("narrowed", userTeeModel, sidecar.HarnessHedgeOff)
+		narrowed.requireRefused(ctx, "Run this errand.", sidecar.InferErrorTeeUnverified, narrow)
+		if _, ok := dana.pair(narrowed.runId); ok {
+			world.t.Fatal("a narrowed prepare left the run a pair")
+		}
+		dana.requireInferRefused(ctx, userTeeModel, sidecar.InferErrorTeeUnverified, narrow)
+		world.ingress.setNarrow(nil)
+		world.cutAt(ctx, 1, 2, dana)
+
+		// Three machines: two thirds.
+		kept := map[string]bool{fast.Id: true, twin.Id: true, machines[0].Id: true}
+		for _, machine := range machines[:10] {
+			if !kept[machine.Id] {
+				service.Instance(machine.Id).Withdraw()
+			}
+		}
+		runs.reset()
+		runs.codex(ctx, 300)
+		runs.requireShares(fast.Id, 300, 3)
+
+		world.requireScriptSpent()
+		world.requireLedger(ctx, directFixtureFunding, dana)
+	})
+}
+
+// Short runs on the seller's model and what they drew, by machine: how many runs each was drawn for and how many it
+// served.
+type userTeeRuns struct {
+	person   *userTeePerson
+	gateway  *userTeeGateway
+	runCount int
+	// the seller's calls before the runs counted
+	base int
+	// the runs seen, those before the last reset too
+	seen map[sidecar.Id]bool
+	// each run's pair since the last reset
+	pairs []*sidecar.InferTeePairForTest
+}
+
+// Counts from here.
+func (self *userTeeRuns) reset() {
+	if self.seen == nil {
+		self.seen = map[sidecar.Id]bool{}
+	}
+	self.base, self.pairs = len(self.person.world.seller.service.Calls()), nil
+}
+
+// Count agents the person starts in the app, one after another, each given one errand.
+func (self *userTeeRuns) agents(ctx context.Context, count int) {
+	t := self.person.world.t
+	t.Helper()
+	for range count {
+		self.runCount += 1
+		agent := self.person.newAgent(fmt.Sprintf("errand-%04d", self.runCount), userTeeModel, sidecar.HarnessHedgeOff)
+		self.person.world.script("Done.")
+		turn := agent.prompt(ctx, "Run this errand.")
+		requireUserTeeServedBy(t, turn, agent.requirePair().First.InstanceId)
+		if err := self.person.view.Close(agent.id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	self.collect(count)
+}
+
+// Count short runs of the person's Codex, started one after another with up to userTeeCodexCount at work, each a
+// process of its own that asks once through the gateway.
+func (self *userTeeRuns) codex(ctx context.Context, count int) {
+	t := self.person.world.t
+	t.Helper()
+	started := time.Now()
+	for done := 0; done < count; {
+		// read before the device forgets the pairs of the runs used longest ago
+		batch := min(count-done, 500)
+		slots := make(chan struct{}, userTeeCodexCount)
+		failures := make(chan error, batch)
+		for range batch {
+			slots <- struct{}{}
+			self.runCount += 1
+			self.person.world.script("Done.")
+			token, exit := self.gateway.codex(ctx)
+			go func() {
+				defer func() { <-slots }()
+				defer exit()
+				if status, answer, err := self.gateway.call(ctx, token, "Run one errand.", ""); err != nil || status != http.StatusOK || !strings.Contains(answer, "Done.") {
+					failures <- fmt.Errorf("the gateway's answer: %d %s, %v", status, answer, err)
+				}
+			}()
+		}
+		for range cap(slots) {
+			slots <- struct{}{}
+		}
+		if len(failures) != 0 {
+			t.Fatalf("%d of %d Codex runs failed: %v", len(failures), batch, <-failures)
+		}
+		self.collect(batch)
+		done += batch
+	}
+	t.Logf("%d Codex runs took %s", count, time.Since(started).Round(time.Millisecond))
+}
+
+// Takes the pairs of the count runs made since the last collect.
+func (self *userTeeRuns) collect(count int) {
+	t := self.person.world.t
+	t.Helper()
+	found := 0
+	for _, pair := range self.person.pairs() {
+		if self.seen[pair.RunId] {
+			continue
+		}
+		self.seen[pair.RunId] = true
+		self.pairs = append(self.pairs, pair)
+		found += 1
+		if pair.First.Chip == pair.Second.Chip || pair.First.InstanceId == pair.Second.InstanceId || pair.Second.InstanceId == "" {
+			t.Fatalf("a run drew one machine twice: %+v", pair)
+		}
+	}
+	if found != count {
+		t.Fatalf("%d runs drew %d pairs", count, found)
+	}
+}
+
+// Requires that count runs on boardCount machines were spread: none drawn for more than about 2 in boardCount of them,
+// so none served more, though the machine named fast wins the pairs it is in.
+func (self *userTeeRuns) requireShares(fast string, count int, boardCount int) {
+	t := self.person.world.t
+	t.Helper()
+	if len(self.pairs) != count {
+		t.Fatalf("the counts hold %d runs, wanted %d", len(self.pairs), count)
+	}
+	drawn, served, kept := map[[32]byte]int{}, map[[32]byte]int{}, map[string]int{}
+	var fastChip [32]byte
+	for _, pair := range self.pairs {
+		served[pair.First.Chip] += 1
+		kept[pair.First.InstanceId] += 1
+		for _, target := range []sidecar.InferTeeTargetForTest{pair.First, pair.Second} {
+			drawn[target.Chip] += 1
+			if target.InstanceId == fast {
+				fastChip = target.Chip
+			}
+		}
+	}
+	if calls := userTeeCallCounts(self.person.world.seller.service.Calls()[self.base:]); !maps.Equal(calls, kept) {
+		t.Fatalf("the seller served %v, and the runs kept %v", calls, kept)
+	}
+	if len(drawn) != boardCount {
+		t.Fatalf("the runs drew %d machines, wanted all %d", len(drawn), boardCount)
+	}
+	limit := userTeeShareMax(count, 2/float64(boardCount))
+	for chip, drawnCount := range drawn {
+		if limit < drawnCount {
+			t.Fatalf("one machine was drawn for %d of %d runs and served %d, wanted at most %d", drawnCount, count, served[chip], limit)
+		}
+	}
+	// it wins the pairs it is in, so what holds it back is the draw and not its speed
+	if served[fastChip]*2 < drawn[fastChip] {
+		t.Fatalf("the machine that always answers first served %d of the %d runs it was drawn for", served[fastChip], drawn[fastChip])
+	}
+	t.Logf("of %d runs on %d machines the one that always answers first served %d, wanted at most %d", count, boardCount, served[fastChip], limit)
+}
+
+// TEE-2's holders: no pair on two machines of one named custodian.
+func TestE2eUserTee2NamedCustodians(t *testing.T) {
+	t.Skip("not run: no device names a custodian yet. AttestVerifier's custody verifier is nil in every build (DESIGN-COMPUTE §19 holds attest-m15-02, " +
+		"ctest-m15-01 and infer-m15-02), so every machine's holder is anonymous and no pair can be refused for sharing one")
+}

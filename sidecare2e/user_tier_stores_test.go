@@ -135,7 +135,7 @@ func (self *tierStores) install(productIds ...string) func() {
 		server.Vault.PushSimpleResource("apple.yml", appleYaml),
 		server.Vault.PushSimpleResource("google.yml", fmt.Appendf(nil,
 			"webhook:\n  publisher_email: %q\n  audience: %q\n", android.PublisherEmail, android.Audience)),
-		handlers.Testing_InstallAppleComputeVerifier(apple.RootCertificate(), app.BundleId, app.AppAppleId, app.Environment, productIds...),
+		handlers.Testing_InstallAppleComputeVerifierAt(self.world.stripeClock.Now, apple.RootCertificate(), app.BundleId, app.AppAppleId, app.Environment, productIds...),
 		controller.Testing_UseAppleServerApi(t, apple.Url()),
 		controller.Testing_UseComputePlayFixture(t, play.Url(), play.TokenInfoUrl(), android.PackageName, play.AccessToken()),
 	}
@@ -539,10 +539,11 @@ func TestE2eUserTier7(t *testing.T) {
 		}
 
 		// Dana takes Compute Mini on Stripe's page, then moves the same one
-		// subscription up in place.
+		// subscription up in place, a plan a day: a new account's card pays at
+		// most $100 of them in one.
 		subscriptionId := ""
 		for index, plan := range plans {
-			world.advance(step)
+			world.nextDay()
 			if index == 0 && world.qualification.chaos {
 				// The processor's answer to the first checkout is lost. Dana tries
 				// again, and it is still one subscription and one grant.

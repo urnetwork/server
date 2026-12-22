@@ -41,7 +41,7 @@ func (self *userParDesk) enrollTeam(ctx context.Context, t testing.TB, args *use
 	settings.SidecarLimits["config_bases_per_min"] = 6000
 	team, err := self.world.AddTeamNetwork(ctx, settings)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("make acme: %v", err)
 	}
 	owner := team.Owner.Devices()[0]
 	if _, err := team.SaveAclPolicy(ctx, owner, `{"evidenceDefault":["device"]}`); err != nil {
@@ -54,13 +54,11 @@ func (self *userParDesk) enrollTeam(ctx context.Context, t testing.TB, args *use
 		t.Fatalf("make Ben an Admin: %v", err)
 	}
 	if err := team.AwaitServerRole(ctx, side.ben, model.NetworkMemberRoleAdmin); err != nil {
-		t.Fatal(err)
+		t.Fatalf("have the server know Ben as an Admin: %v", err)
 	}
 	side.admin = benDevices[0]
-	made := 0
-	side.person, devices = self.join(ctx, t, team, args.Who, bridge.MemberRole_MEMBER_ROLE_MEMBER, 2, func(_ string, settings *sidecar.SidecarSettings) {
-		self.policy(args, settings, made)
-		made++
+	side.person, devices = self.join(ctx, t, team, args.Who, bridge.MemberRole_MEMBER_ROLE_MEMBER, 2, func(name string, settings *sidecar.SidecarSettings) {
+		self.policy(args, settings, name)
 	})
 	self.network, self.witness, self.team = team.WorldNetwork, devices[1], side
 	self.vaultId = makeUserDayTeamVault(ctx, t, devices[0], side.person.MemberId)
@@ -71,7 +69,7 @@ func (self *userParDesk) enrollTeam(ctx context.Context, t testing.TB, args *use
 	}
 	self.laptop = newUserParMachine(ctx, t, self, devices[0], nil)
 	if side.gate, err = self.world.InstallApprovalGate(ctx, devices[0]); err != nil {
-		t.Fatal(err)
+		t.Fatalf("give the laptop its approval gate: %v", err)
 	}
 	root := strings.TrimPrefix(side.person.Root, "Bearer ")
 	side.phone = openUserSdkPhoneWithRoot(ctx, t, self.space, root, sdk.SidecarComponentEvs)
@@ -80,7 +78,7 @@ func (self *userParDesk) enrollTeam(ctx context.Context, t testing.TB, args *use
 	if _, err := repo.Write(ctx, &sidecar.EvsWriteArgs{
 		Path: userBot5VaultPath, Content: strings.NewReader(userBot5VaultNote), Size: int64(len(userBot5VaultNote)),
 	}); err != nil {
-		t.Fatal(err)
+		t.Fatalf("write a note in the vault: %v", err)
 	}
 	side.answers = userBot5ApprovalReplica(ctx, t, side.phone.app, devices[0], self.vaultId)
 }
@@ -91,7 +89,7 @@ func (self *userParDesk) join(ctx context.Context, t testing.TB, team *WorldTeam
 	t.Helper()
 	person, err := self.world.NewPerson(ctx, name)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("sign %s up: %v", name, err)
 	}
 	owner := team.Owner.Devices()[0]
 	invite, err := team.Invite(ctx, team.Owner, owner, person.Email, role)
@@ -116,16 +114,17 @@ func (self *userParDesk) join(ctx context.Context, t testing.TB, team *WorldTeam
 	return member, devices
 }
 
-// A repo of the Team's that Ben made and the desk's person may write, with files at their first version.
+// A repo of the Team's that Ben made and the desk's person may write, with files at the first version she wrote. Were
+// AGENTS.md another member's, its words would taint every run that touched the repo.
 func (self *userParTeam) repo(ctx context.Context, t testing.TB, desk *userParDesk, pathTexts map[string]string) sidecar.Id {
 	t.Helper()
 	repo, err := self.team.CreateRepo(ctx, self.admin, protocol.RepoKind_REPO_KIND_GENERAL)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("Ben makes a repo: %v", err)
 	}
 	for _, member := range []*WorldTeamMember{self.ben, self.person} {
 		if _, err := self.team.Grant(ctx, self.admin, repo.RepoId(), member.MemberId, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER); err != nil {
-			t.Fatal(err)
+			t.Fatalf("Ben lets %s write the repo: %v", member.MemberId, err)
 		}
 	}
 	for _, device := range []*sidecart3.T3Device{self.admin, desk.laptop.device, desk.witness} {
@@ -134,7 +133,11 @@ func (self *userParTeam) repo(ctx context.Context, t testing.TB, desk *userParDe
 		}
 	}
 	for path, text := range pathTexts {
-		self.write(ctx, t, repo.RepoId(), path, text, 0)
+		if _, err := desk.laptop.core.EvsClient().Repo(repo.RepoId()).Write(ctx, &sidecar.EvsWriteArgs{
+			Path: path, Content: strings.NewReader(text), Size: int64(len(text)),
+		}); err != nil {
+			t.Fatalf("write the first %s: %v", path, err)
+		}
 	}
 	return repo.RepoId()
 }
@@ -168,7 +171,7 @@ func (self *userParTeam) pending(ctx context.Context, t testing.TB, desk *userPa
 	item := awaitUserRecordApprovalItem(ctx, t, self.phone.app.GetApprovals(), approvalId)
 	rows, err := self.answers.Approvals().Pending(ctx)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read what waits on the phone: %v", err)
 	}
 	var request *sidecar.StoredApprovalRequest
 	for _, row := range rows {
@@ -197,7 +200,7 @@ func (self *userParTeam) answer(ctx context.Context, t testing.TB, desk *userPar
 		self.phone.app.GetApprovals().Decide(item.ApprovalId, decision, callback)
 	})
 	if err := self.answers.Flush(ctx); err != nil {
-		t.Fatal(err)
+		t.Fatalf("send the phone's answer: %v", err)
 	}
 	signed, err := desk.laptop.writer.Approvals().Decision(ctx, approvalId)
 	phoneId := self.phone.app.Core().Identity().SidecarId
@@ -205,6 +208,6 @@ func (self *userParTeam) answer(ctx context.Context, t testing.TB, desk *userPar
 		t.Fatalf("the laptop did not verify the phone's decision: %v", err)
 	}
 	if err := self.gate.Inbox().Poll(ctx); err != nil {
-		t.Fatal(err)
+		t.Fatalf("have the laptop read the answer: %v", err)
 	}
 }

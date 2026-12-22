@@ -16,6 +16,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"math/rand/v2"
@@ -27,10 +28,12 @@ import (
 
 	operator "github.com/urnetwork/operator-core"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
 	computemodel "github.com/urnetwork/sidecar/model"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/work"
 
 	"github.com/urnetwork/server"
@@ -92,16 +95,24 @@ type userTierStorageWorld struct {
 	space   *sdk.NetworkSpace
 	storage *userTierStorageSettings
 	nightly *worldNightlyCount
+	// What evs's block reported of each network's bytes.
+	usage *sidecart3.EvsUsageRecorder
 }
 
 // Opens the world and gives the compute jobs what taskworker gives them: the ledger's settings and the store's sample.
 func newUserTierStorageWorld(t testing.TB, settings *userTierStorageSettings) *userTierStorageWorld {
 	t.Helper()
+	var usage *sidecart3.EvsUsageRecorder
 	world, space := newUserSdkWorld(t, func(worldSettings *WorldSettings) {
 		configureComputeLedgerWorld(worldSettings, "")
+		worldSettings.EvsUsageWindow = userTierStorageUsageWindow
 		if settings.Configure != nil {
 			settings.Configure(worldSettings)
 		}
+		if worldSettings.EvsUsage == nil {
+			worldSettings.EvsUsage = sidecart3.NewEvsUsageRecorder(nil)
+		}
+		usage = worldSettings.EvsUsage
 	})
 	ledger := attachComputeLedgerWorld(t, world)
 	jobs := work.DefaultComputeJobSettings()
@@ -111,7 +122,7 @@ func newUserTierStorageWorld(t testing.TB, settings *userTierStorageSettings) *u
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &userTierStorageWorld{computeLedgerWorld: ledger, space: space, storage: settings, nightly: nightly}
+	return &userTierStorageWorld{computeLedgerWorld: ledger, space: space, storage: settings, nightly: nightly, usage: usage}
 }
 
 // Ends the count before the world it reads.
@@ -146,16 +157,45 @@ func (userTierStorageSampler) StorageSample(ctx context.Context, after *operator
 }
 
 // Runs evs's nightly count for the network and stores it, as taskworker's closing job does each night.
+//
+// evs reports what a write stored in its next usage batch. One that lands after the count adds bytes the count already
+// holds, which would stay until the next night's, so the count waits for the batches first.
 func (self *userTierStorageWorld) count(ctx context.Context, networkId server.Id) int64 {
 	self.t.Helper()
 	bytes, err := self.nightly.storedByteCount(ctx, networkId)
 	if err != nil {
 		self.t.Fatal(err)
 	}
+	self.awaitReports(ctx, networkId)
 	if err := model.SetNetworkStoredByteCount(ctx, networkId, bytes); err != nil {
 		self.t.Fatal(err)
 	}
 	return bytes
+}
+
+// How long evs gathers usage in a storage case, a second for production's minute, since a case reads the ledger after
+// each of its writes; and how long a report may take to land, its retries included.
+const (
+	userTierStorageUsageWindow   = time.Second
+	userTierStorageReportTimeout = 2 * time.Minute
+)
+
+// Waits until api has taken evs's reports of every request the network made so far. A request's transfer is added to
+// the same window as what it stored, and after it, so the one's report has the other's in it or before it.
+func (self *userTierStorageWorld) awaitReports(ctx context.Context, networkId server.Id) {
+	self.t.Helper()
+	id := connect.Id(networkId)
+	crossed := self.usage.TransferByteCount(id)
+	reportCtx, cancel := context.WithTimeout(ctx, userTierStorageReportTimeout)
+	defer cancel()
+	err := worldAwaitEvsUsage(reportCtx, self.usage, func() bool {
+		reported, _ := self.usage.Reported(id)
+		return crossed <= reported
+	})
+	if err := errors.Join(err, self.usage.Complete()); err != nil {
+		reported, stored := self.usage.Reported(id)
+		self.t.Fatalf("evs reported %d of the %d bytes the network moved, %d stored: %v", reported, crossed, stored, err)
+	}
 }
 
 // Lets the ledger's clock reach the end of the hour, then runs compute_storage and books each network's hour. A
@@ -166,9 +206,23 @@ func (self *userTierStorageWorld) hour(ctx context.Context, networkIds ...server
 	for range 2 {
 		runPay3NativeWalletJob(ctx, self.t, work.ComputeJobStorage)
 	}
+	hours := map[server.Id]int64{}
 	for _, networkId := range networkIds {
-		self.book(ctx, sidecar.Id(networkId), 1)
-		self.book(ctx, sidecar.Id(networkId), 0)
+		_, hours[networkId], _ = self.charged(ctx, networkId)
+	}
+	ids := []sidecar.Id{}
+	for _, networkId := range networkIds {
+		ids = append(ids, sidecar.Id(networkId))
+	}
+	// the case's networks may share a shard, whose pass books every network of it
+	self.bookNetworks(ctx, ids...)
+	for _, networkId := range networkIds {
+		if _, booked, _ := self.charged(ctx, networkId); booked != hours[networkId]+1 {
+			self.t.Fatalf("the hour left the network with %d storage charges after %d", booked, hours[networkId])
+		}
+	}
+	if again := self.bookNetworks(ctx, ids...); again != 0 {
+		self.t.Fatalf("a second pass over the hour booked %d charges more", again)
 	}
 }
 
@@ -428,13 +482,17 @@ func newUserTierStorageOwner(ctx context.Context, t testing.TB, world *userTierS
 	network := userStoreNetwork(ctx, t, world.World, 1)
 	laptop := network.Owner()
 	phone := openUserSdkPhone(ctx, t, world.space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
+	// the phone counts the days to a deletion by the ledger's days
+	sdk.SetSidecarComputeClockForTest(t, phone.app.Compute(), world.clock)
 	userFindAdmitPhone(ctx, t, laptop, phone.app)
 	world.awaitApiProjection(ctx, laptop)
 	world.credit(ctx, network.NetworkId, computemodel.ComputeLotKindSubscription, world.storage.GrantNanoUsd)
 	world.credit(ctx, network.NetworkId, computemodel.ComputeLotKindPurchase, world.storage.PurchaseNanoUsd)
 	return &userTierStorageOwner{
 		t: t, world: world, network: network, laptop: laptop, phone: phone,
-		cli:     newUserPay2Cli(t, ctx, binary, laptop.Sidecar()),
+		cli: newUserPay2CliOf(t, ctx, binary, laptop.Sidecar(), &sidecar.DaemonComputeBackends{
+			Personal: func(context.Context, *sidecar.DaemonCall) bool { return true },
+		}),
 		credits: world.storage.GrantNanoUsd + world.storage.PurchaseNanoUsd,
 	}
 }
@@ -446,6 +504,16 @@ func (self *userTierStorageOwner) createRepo(ctx context.Context, name string) s
 	userStoreCatchUp(ctx, self.t, self.phone)
 	awaitWorldRepoKeys(self.t, ctx, self.world.World, self.network, repoId)
 	return repoId
+}
+
+// Creates a repo at the laptop, which alone may delete it: a repo's admin is the device that made it.
+func (self *userTierStorageOwner) createLaptopRepo(ctx context.Context) sidecar.Id {
+	self.t.Helper()
+	repo, err := self.network.CreateRepo(ctx, self.laptop, protocol.RepoKind_REPO_KIND_GENERAL)
+	if err != nil {
+		self.t.Fatalf("create a repo at the laptop: %v", err)
+	}
+	return repo.RepoId()
 }
 
 // The network holds one storage reserve: amount set aside for held bytes, of which the hours have drawn so far.
@@ -477,10 +545,21 @@ func (self *userTierStorageOwner) checkBalance(ctx context.Context, want int64) 
 	return self.world.cliStatus(ctx, self.cli, balance)
 }
 
-// A model call the ledger held and settled for amount.
+// A model call the ledger held and settled for amount. Redis stamps the hold by the wall clock, which the ledger's
+// clock has left hours behind, so the call ends and settles by the ledger's.
 func (self *userTierStorageOwner) call(ctx context.Context, amount int64) {
 	self.t.Helper()
-	self.world.settleInference(ctx, self.laptop, amount)
+	world := self.world
+	settlement, err := world.prepareInference(ctx, self.laptop, amount)
+	if err != nil {
+		self.t.Fatalf("hold the model call: %v", err)
+	}
+	world.clock.AdvanceTo(settlement.Outcome.EndTime)
+	settlement.Outcome.EndTime = world.clock.Now().UTC()
+	settlement.Outcome.SettleTime = settlement.Outcome.EndTime
+	if err := world.reportInference(ctx, settlement, true); err != nil {
+		self.t.Fatal(err)
+	}
 }
 
 // A web search the ledger held and settled for amount.

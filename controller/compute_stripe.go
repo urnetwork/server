@@ -236,6 +236,15 @@ func NewComputeServerStripe(settings *ComputeStripeSettings, deps *ComputeStripe
 	return self
 }
 
+// The ledger's time, which a checkout's expiry and a change of tier are stamped with, as the lots they lead to are.
+func (self *ComputeServerStripe) now() (time.Time, error) {
+	clock, err := self.deps.Env().Clock()
+	if err != nil {
+		return time.Time{}, fmt.Errorf("compute stripe: the clock: %w", err)
+	}
+	return clock.Now().UTC(), nil
+}
+
 // A Stripe client of this instance's own, at its url and timeout, with the vault's key now.
 func (self *ComputeServerStripe) client() (*stripe.Client, error) {
 	key, err := self.deps.ApiKey()
@@ -341,6 +350,10 @@ func (self *ComputeServerStripe) CreateCheckout(ctx context.Context, request *si
 	if err != nil {
 		return nil, err
 	}
+	now, err := self.now()
+	if err != nil {
+		return nil, err
+	}
 	metadata := computeStripeCheckoutMetadata(request)
 	intentMetadata := map[string]string{}
 	for key, value := range metadata {
@@ -370,7 +383,7 @@ func (self *ComputeServerStripe) CreateCheckout(ctx context.Context, request *si
 		Metadata:   metadata,
 		SuccessURL: stripe.String(config.SuccessUrl),
 		CancelURL:  stripe.String(config.CancelUrl),
-		ExpiresAt:  stripe.Int64(server.NowUtc().Add(self.settings.CheckoutExpireTime).Unix()),
+		ExpiresAt:  stripe.Int64(now.Add(self.settings.CheckoutExpireTime).Unix()),
 	}
 	if request.SaveCard {
 		params.PaymentIntentData.SetupFutureUsage = stripe.String(computeStripeOffSession)
