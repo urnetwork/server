@@ -5,8 +5,12 @@
 [The source lock](local/source-graph/lock.yml) locks the sibling repositories to
 complete commit IDs. Check out those revisions beside `server`, using the listed
 directory names, and use Go 1.27.5. The source gate verifies the effective module
-replacements and refuses stale or dirty sibling inputs. Build first to populate
-the checksum-verified module cache used by the offline source check:
+replacements and refuses stale or dirty sibling inputs. Any changed or untracked
+file in a sibling is refused. An ignored one, such as a test binary, a profile or
+`node_modules` that the sibling's own suite left, is refused only when go reads
+it to build or test server, and the refusal names the package that reads it.
+Build first to populate the checksum-verified module cache used by the offline
+source check:
 
 ```sh
 GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=0 go build -mod=readonly -p 2 ./cli/api ./cli/taskworker ./cli/connect ./cli/proxy
@@ -38,12 +42,12 @@ The lock defaults to the checked-in one and the siblings directory to the one
 holding `server`.
 
 The service build and SN import checks compile against the locked commits
-wherever the sibling checkouts stand. A checkout that is clean at its locked
-commit is used in place; any other sibling's locked commit is exported from its
-repository, never fetched. Run them alone before landing a server change, so
-that main never needs a sibling API the lock does not pin. The source checks set
-`GOENV=off`, so pass a `GOMODCACHE` or `GOCACHE` set with `go env -w` through
-the environment:
+wherever the sibling checkouts stand. A checkout at its locked commit that holds
+nothing else, ignored files included, is used in place; any other sibling's
+locked commit is exported from its repository, never fetched. Run them alone
+before landing a server change, so that main never needs a sibling API the lock
+does not pin. The source checks set `GOENV=off`, so pass a `GOMODCACHE` or
+`GOCACHE` set with `go env -w` through the environment:
 
 ```sh
 GOWORK=off GOTOOLCHAIN=local go test -mod=readonly ./local/source-graph -run 'TestReleaseSourceGraph(BuildsRuntimeConsumers|ResolvesActualSnServiceImports)$' -count=1
