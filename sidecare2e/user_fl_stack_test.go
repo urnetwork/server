@@ -308,9 +308,10 @@ func (self *userFlDevice) awaitKey(t testing.TB, ctx context.Context, repoId sid
 	defer cancel()
 	ref := sidecar.RecordStreamRefName(self.core.Identity().SidecarId)
 	awaitUserHelp(t, ctx, self.Name+"'s key to "+repoId.String(), func() bool {
-		// the name of a ref in the repo is sealed, so deriving it opens the key's delivery
+		// the name of a ref in the repo is sealed, so deriving it opens the key's delivery. The repo itself is
+		// new to this device until it has read the log to the entry another device made it with.
 		_, err := self.core.EvsClient().Repo(repoId).RefIdOf(ctx, ref)
-		if err != nil && !errors.Is(err, sidecar.ErrGkmUnavailable) && !errors.Is(err, sidecar.ErrGkmKeyMissing) {
+		if err != nil && !errors.Is(err, sidecar.ErrGkmUnavailable) && !errors.Is(err, sidecar.ErrGkmKeyMissing) && !errors.Is(err, sidecar.ErrGkmNoRepo) {
 			t.Fatalf("open %s's key to %s: %v", self.Name, repoId, err)
 		}
 		return err == nil && self.core.GkmHeldKey(repoId, 1) != nil
