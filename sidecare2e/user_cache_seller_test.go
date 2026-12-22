@@ -152,7 +152,7 @@ func userCacheFormsOptions(models []*userCacheFormsModel, respond func(*computet
 			}
 			args.Halves = map[string]sidecar.InferProviderHalf{half.Provider(): half}
 			args.Clock, args.Settlement = clock, nil
-			args.SettleAtBroker, args.CacheLonger = true, true
+			args.SettleAtBroker = true
 		},
 	}
 }

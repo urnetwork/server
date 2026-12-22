@@ -128,3 +128,8 @@ user stack default sidecare2e TestE2eUserCache8Direct
 user stack default sidecare2e TestE2eUserCache9Direct
 user stack default sidecare2e TestE2eUserCache10
 user stack default sidecare2e TestE2eUserCache10Gemini
+user stack default sidecare2e TestE2eUserCache11
+user stack default sidecare2e TestE2eUserCache12
+user stack default sidecare2e TestE2eUserCache13
+user stack default sidecare2e TestE2eUserCache14
+user stack default sidecare2e TestE2eUserCache15
