@@ -809,6 +809,14 @@ func (self *cache15Case) checkBuilds(ctx context.Context) {
 		} else {
 			self.renewals(ctx, name, scenario.pings)
 		}
+		timed := scenario.pings
+		if timed > 0 {
+			// the series looks once more past its last renewal, which the build's end comes before
+			made := self.world.provider.Calls()
+			next := made[len(made)-1].Started.Add(cache15PingAfter)
+			self.clock.await(t, ctx, next.Add(-cache15Slack), next.Add(cache15Slack), name+"'s next look")
+			timed++
+		}
 		if time.Hour <= time.Duration(scenario.minutes)*time.Minute {
 			self.untimed(ctx, agent)
 		}
@@ -825,8 +833,8 @@ func (self *cache15Case) checkBuilds(ctx context.Context) {
 			count++
 			self.idle(ctx, agent)
 		}
-		if timed := self.clock.renewals() - renewals; timed != scenario.pings {
-			t.Fatalf("%s: %d renewals were timed, want %d", name, timed, scenario.pings)
+		if got := self.clock.renewals() - renewals; got != timed {
+			t.Fatalf("%s: its series timed %d looks, want %d", name, got, timed)
 		}
 		calls := self.calls(ctx, count)
 		resumed, pings := calls[after], calls[len(asked):after]

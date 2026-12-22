@@ -529,7 +529,9 @@ func (self *userParStack) holdConsole(ctx context.Context, t testing.TB, link *u
 		idle()
 		if state.history {
 			mark := events.mark()
-			console.paste(ctx, t, strings.Repeat("The nightly log shows one more passing check. ", 940))
+			// more than a compaction keeps of the model's window, and little enough that two of them, the first of which
+			// its summary repeats as Sam's words, start no summary ahead of need
+			console.paste(ctx, t, strings.Repeat("The nightly log shows one more passing check. ", 756))
 			if events.settled(ctx, t, mark, agentId) {
 				t.Fatal("reading the pasted log was aborted")
 			}

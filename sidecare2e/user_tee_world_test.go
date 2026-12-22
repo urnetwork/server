@@ -197,6 +197,8 @@ type userTeeWorldArgs struct {
 	Mentor []*computetest.FakeTeeInstanceArgs
 	// Changes each person's Harness settings; nil for the shipped ones.
 	Harness func(*sidecar.HarnessSettings)
+	// Changes the cloud wizard's settings on each person's devices; nil for the shipped ones.
+	Cloud func(*sidecar.CloudSettings)
 	// Whether the seller routes on a client's prompt_cache_key.
 	RoutingKey bool
 	// Whether the platform's mail runs too, for a person whose agent reads her inbox.
@@ -930,10 +932,10 @@ func (self *userTeeWorld) scriptTurn(turn *computetest.FakeTeeTurn) {
 	}
 }
 
-// Brings the ledger to rest at a case's end: each hold a refused or canceled call left is released by the broker's
-// recovery, from the seller's word that it served nothing. The recovery leaves a call alone until ten minutes after its
-// grant lapsed, so where money is held the broker's clock passes that once. Then what the people, funded alike, paid
-// between them is what the seller's records price, once each.
+// Brings the ledger to rest: each hold a refused or canceled call left is released by the broker's recovery, from the
+// seller's word that it served nothing. Then what the people, funded alike, paid between them is what the seller's
+// records price, once each. The recovery leaves a call alone until ten minutes after its grant lapsed, so a case with
+// such calls first moves the broker's clock past that.
 func (self *userTeeWorld) requireLedger(ctx context.Context, funded int64, people ...*userTeePerson) {
 	self.t.Helper()
 	paid := int64(0)
@@ -942,7 +944,6 @@ func (self *userTeeWorld) requireLedger(ctx context.Context, funded int64, peopl
 	}
 	tick := time.NewTicker(50 * time.Millisecond)
 	defer tick.Stop()
-	lapsed := false
 	for {
 		if err := self.engine.RecoverTeeCharges(ctx); err != nil {
 			self.t.Logf("the broker's recovery left a call open: %v", err)
@@ -958,10 +959,6 @@ func (self *userTeeWorld) requireLedger(ctx context.Context, funded int64, peopl
 		}
 		if held == 0 && spent == paid {
 			return
-		}
-		if held != 0 && !lapsed {
-			self.clock.Advance(time.Hour)
-			lapsed = true
 		}
 		select {
 		case <-tick.C:
@@ -1128,6 +1125,9 @@ func (self *userTeeWorld) configureTeeDevice(name string, settings *sidecar.Side
 	}
 	if self.args.Harness != nil {
 		self.args.Harness(settings.Harness)
+	}
+	if self.args.Cloud != nil {
+		self.args.Cloud(settings.Cloud)
 	}
 }
 
