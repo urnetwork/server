@@ -6,6 +6,8 @@ package sidecare2e
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -14,6 +16,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 )
 
 // The signed admission and the reader key must both be visible before the laptop
@@ -145,4 +148,15 @@ func net6SdkApp(t testing.TB, ctx context.Context, running *sidecar.Sidecar, met
 	}
 	t.Cleanup(app.Close)
 	return app
+}
+
+// A private vault read can be refused at the EVS scope gate or earlier when
+// the client asks OAuth for the GKM/EVS service token for that read.
+func userCloudVaultReadScopeRefused(err error) bool {
+	if sidecar.IsEvsRefusal(err, protocol.EvsRefusalCode_EVS_REFUSAL_SCOPE) {
+		return true
+	}
+	var exchangeErr *sidecar.SidecarApiError
+	return errors.As(err, &exchangeErr) && exchangeErr.Route == "POST /oauth/token" &&
+		exchangeErr.Status == http.StatusBadRequest && exchangeErr.Code == "invalid_scope"
 }

@@ -188,6 +188,9 @@ TestE2eUserMail7	host-table	store5
 TestE2eUserMail7WrongPasswords	host-table	store5
 TestE2eUserMail7LargeMailbox	host-table	store5
 TestE2eUserMail7Lan	host-table	store5
+TestE2eUserRec5	host-table	store5
+TestE2eUserRec5ExporterRevoked	host-table	store5
+TestE2eUserRec5TaggedDeposit	host-table	store5
 TestE2eUserRec6	host-table	store5
 TestE2eUserRec6	release-ur	store5
 TestE2eUserRec6Project	host-table	store5
@@ -198,6 +201,7 @@ TestE2eUserRec6TwoVersions	host-table	store5
 TestE2eUserRec6TwoVersions	release-ur	store5
 TestE2eUserRec6UntrustedFolder	host-table	store5
 TestE2eUserRec6UntrustedFolder	release-ur	store5
+TestE2eUserRec7	host-table	store5
 TestE2eUserNotice9	host-table	store5
 TestE2eUserScrub15	host-table	store5
 TestE2eUserHome5	host-table	store5
