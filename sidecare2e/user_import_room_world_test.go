@@ -109,11 +109,21 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 		self.chooseModels(ctx, t)
 		self.enclaves.paidLot(ctx, world.desk.core.Identity().NetworkId, 20*computeLedgerCredit)
 		self.sponsor = self.enclaves.newSponsor(ctx, world.desk.device, nil, world.desk.record, world.phoneRecord, world.desk.gate)
+		// the phone lists Dana's enclaves; no room serves the Harness's channel, so one that is dialed does not answer
+		remove, err := self.phone.app.Core().InstallSshRoster(refuseUserImportRoomDial, refuseUserImportRoomDial, nil)
+		if err != nil {
+			t.Fatalf("open the phone's harness list: %v", err)
+		}
+		t.Cleanup(remove)
 		run(ctx, t, self)
 		if err := self.git.Err(); err != nil {
 			t.Errorf("the git host was asked for what it doesn't serve: %v", err)
 		}
 	})
+}
+
+func refuseUserImportRoomDial(context.Context, sidecar.Id, sidecar.Id) (net.Conn, error) {
+	return nil, errors.New("no room serves the Harness's channel here")
 }
 
 // The broker with its enclave routes, over the direct fixture's catalog, whose one TEE model the review picks.
