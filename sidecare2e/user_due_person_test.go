@@ -448,15 +448,22 @@ func (self *due22Case) checkConsole(ctx context.Context, t testing.TB, desk *due
 	if !agent.Running() {
 		t.Fatal("the later searches ended before Sam stopped them")
 	}
+	settles := len(self.app.eventsOf(sidecar.HarnessEventAgentSettled))
 	begun = time.Now()
 	console.press(t, "\x1b[B"+dueConsoleEnter)
+	// Sam sees the run end. Its record leaves for EVS after that, which nobody
+	// waits on.
+	self.app.await(ctx, t, sidecar.HarnessEventAgentSettled, settles+1)
+	stopped := time.Since(begun)
+	due22AwaitNone(ctx, t, "Stop")
+	idled := time.Since(begun)
 	if err := agent.WaitForIdle(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if took := time.Since(begun); took > due22Act {
-		t.Fatalf("Stop took %s", took)
+	t.Logf("Stop: the run settled after %s, nothing ran lowered after %s, its record had left after %s", stopped, idled, time.Since(begun))
+	if stopped > due22Act {
+		t.Errorf("Stop took %s to show", stopped)
 	}
-	due22AwaitNone(ctx, t, "Stop")
 	console.leave(t)
 
 	// The record holds each call once, with Sam's own words.
