@@ -40,3 +40,5 @@ TestE2eUserInst18	host-table	store5
 TestE2eUserPar5HolderAway	host-table	store5
 TestE2eUserTier22Harness	host-table	store5
 TestE2eUserTier21StoreIndexer	host-table	store5
+TestE2eUserInst15	host-table	store5
+TestE2eUserInst17	host-table	store5
