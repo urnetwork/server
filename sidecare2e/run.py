@@ -11,6 +11,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import time
 from typing import NamedTuple
 
 
@@ -18,6 +19,11 @@ SCHEDULED_TESTS = Path(__file__).with_name("scheduled-tests.txt")
 USER_TESTS = Path(__file__).with_name("user-tests.tsv")
 USER_BUILD_TAGS = ("sidecar_pending", "sidecar_e2e", "sidecar_localstack", "sidecar_testhooks")
 SEED_LIMIT = 2 ** 64
+NOT_QUALIFIED = "stack variant has not qualified for the schedule"
+# The walls sidecar-e2e.sh puts around one shard.
+WALL_MINUTES = {"smoke": 60, "nightly": 90, "full": 240}
+# Names the manifest of the binaries that answer for `go test` where the worker has no Go toolchain.
+PREBUILT_MANIFEST_ENV = "SIDECAR_E2E_PREBUILT"
 
 
 class UserTest(NamedTuple):
@@ -52,6 +58,14 @@ def user_inventory(path):
     return tests
 
 
+def planned_test(users, name):
+    """The planned case a test belongs to: its own row, or the case whose test name it extends (an Also case)."""
+    if name in users:
+        return users[name]
+    cases = [case for case in users if name.startswith(case) and name[len(case)].isupper()]
+    return users[max(cases, key=len)] if cases else None
+
+
 def test_selection(mode, users):
     selection = {}
     qualified = {}
@@ -75,8 +89,9 @@ def test_selection(mode, users):
         if cadence == "user":
             for test in tests:
                 key = (test, variant)
-                if (package != "sidecare2e" or test not in users or
-                        variant not in users[test].stack or key in qualified):
+                planned = planned_test(users, test)
+                if (package != "sidecare2e" or planned is None or
+                        variant not in planned.stack or key in qualified):
                     raise ValueError(f"invalid or duplicate user qualifier at row {line_number}: {test} {variant}")
                 qualified[key] = extra_tags
             continue
@@ -127,8 +142,8 @@ def source_revisions(checkouts):
     archive_pins = {}
     if pin_file.is_file():
         for line in pin_file.read_text(encoding="utf-8").splitlines():
-            name, _, revision = line.partition("\t")
-            archive_pins[name] = revision
+            name, revision, state = (line + "\t\t").split("\t")[:3]
+            archive_pins[name] = (revision, state)
 
     revisions = {}
     for checkout in checkouts:
@@ -141,12 +156,14 @@ def source_revisions(checkouts):
                 if status is not None:
                     receipt["modified"] = bool(status)
         else:
-            revision = archive_pins.get(checkout.name, "")
+            revision, state = archive_pins.get(checkout.name, ("", ""))
             legacy_pin = checkout.with_name(checkout.name + ".pin")
             if not revision and legacy_pin.is_file():
                 revision = legacy_pin.read_text(encoding="utf-8").strip()
             if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision):
                 receipt = {"revision": revision, "source": "archive pin"}
+                if state:
+                    receipt["modified"] = state != "clean"
         revisions[os.path.relpath(checkout)] = receipt
     return revisions
 
@@ -164,6 +181,7 @@ def verify_events(log, package, required, qualification=None):
         counts[name] = Counter()
     problems = []
     qualifications = []
+    last_words = {}
     with log.open(encoding="utf-8") as stream:
         for line_number, line in enumerate(stream, 1):
             try:
@@ -175,6 +193,10 @@ def verify_events(log, package, required, qualification=None):
                 problems.append(f"invalid go test event at line {line_number}")
                 continue
             action = event["Action"]
+            if action == "output":
+                words = re.match(r"\s+[^\s:]+\.go:\d+: (.*)", str(event.get("Output", "")))
+                if words:
+                    last_words[event.get("Test")] = words[1]
             if action == "output" and qualification is not None:
                 output = event.get("Output", "")
                 marker = (re.fullmatch(r"\s*(?:[^\s:]+\.go:\d+:\s+)?SIDECAR_E2E_QUALIFICATION(?:[ \t]+(.*))?\s*", output)
@@ -221,6 +243,8 @@ def verify_events(log, package, required, qualification=None):
             if not ordered:
                 problems.append(f"{label} {action} out of order at line {line_number}")
             counts[name][action] += 1
+            if action == "skip" and name in last_words:
+                problems.append(f"{name} skipped: {last_words[name]}")
 
     expected_parent = set(required)
     for name, outcomes in counts.items():
@@ -263,7 +287,13 @@ def user_plan(options, go, module, users, qualified, base_seed):
     explicit = options.mode == "smoke" or any((options.leg, options.test, options.variant))
     chaos = options.mode == "full" and leg == "stack"
     seeds = [(base_seed + offset) % SEED_LIMIT for offset in range(3 if chaos else 1)]
-    for test in sorted(users.values(), key=lambda test: test.priority):
+    # A case's own test covers its inventory row. A further test of the case has only the variants it qualified on.
+    further = {}
+    for name, variant in qualified:
+        if name not in users:
+            planned = planned_test(users, name)
+            further.setdefault(name, planned._replace(name=name, smoke="-", stack=[], live="-")).stack.append(variant)
+    for test in sorted([*users.values(), *further.values()], key=lambda test: test.priority):
         if options.test and options.test not in (test.case, test.name):
             continue
         variants = test.stack
@@ -289,9 +319,21 @@ def user_plan(options, go, module, users, qualified, base_seed):
                                             "SIDECAR_E2E_SEED": str(seed), "SIDECAR_E2E_CHAOS": "1" if chaos else "0"}
                 else:
                     phase["unavailable"] = ("requires the live runner" if leg == "live" else
-                                            "stack variant has not qualified for the schedule")
+                                            NOT_QUALIFIED)
                 plan.append(phase)
     return plan
+
+
+def campaign_plan(options, go, module, users, selection, qualified, seed):
+    plan = []
+    if not (options.leg or options.test or options.variant):
+        plan = package_plan(options.mode, go, module, selection, seed)
+    return plan + user_plan(options, go, module, users, qualified, seed)
+
+
+def phase_minutes(phase):
+    # A phase that cannot run is only reported, so it takes none of a shard's time.
+    return 0 if "unavailable" in phase else phase["minutes"]
 
 
 def shard_plan(plan, shard):
@@ -301,9 +343,9 @@ def shard_plan(plan, shard):
     loads = [0] * min(count, len(plan))
     selected = []
     # Distribute the longest phases first and preserve execution order within a shard.
-    for position in sorted(range(len(plan)), key=lambda position: -plan[position]["minutes"]):
+    for position in sorted(range(len(plan)), key=lambda position: -phase_minutes(plan[position])):
         slot = min(range(len(loads)), key=loads.__getitem__)
-        loads[slot] += plan[position]["minutes"]
+        loads[slot] += phase_minutes(plan[position])
         if slot == index - 1:
             selected.append(position)
     return [plan[position] for position in sorted(selected)]
@@ -313,8 +355,10 @@ def run_package(run_dir, phase):
     prefix = phase["log_prefix"]
     log = run_dir / f"{prefix}.jsonl"
     env = {**os.environ, **phase.get("environment", {})}
+    started = time.monotonic()
     with log.open("wb") as stdout, (run_dir / f"{prefix}.stderr").open("wb") as stderr:
         result = subprocess.run(phase["command"], stdout=stdout, stderr=stderr, check=False, env=env)
+    seconds = round(time.monotonic() - started, 1)
     package = phase["package"]
     qualification = None
     if "case" in phase:
@@ -327,7 +371,7 @@ def run_package(run_dir, phase):
                                   any(not tests[name] for name in phase["required"])):
         status = "not run"
     # Persist empty event counts for a required test that never started.
-    outcome = {"package": package, "status": status, "go_exit": result.returncode, "package_events": package_events,
+    outcome = {"package": package, "status": status, "seconds": seconds, "go_exit": result.returncode, "package_events": package_events,
                "tests": tests, "problems": problems}
     if status == "pass" and observed is not None:
         outcome["qualification"] = {key: observed[key] for key in (*qualification, "faults")}
@@ -349,18 +393,22 @@ def seed_value(value):
     raise argparse.ArgumentTypeError("expected an unsigned 64-bit decimal seed")
 
 
+def add_plan_arguments(parser):
+    parser.add_argument("mode", choices=tuple(WALL_MINUTES))
+    parser.add_argument("run_dir", type=Path, metavar="log-directory")
+    parser.add_argument("--leg", choices=("stack", "live"), help="select planned user cases by leg")
+    parser.add_argument("--test", help="a user case ID or its exact Go test name")
+    parser.add_argument("--variant", help="one variant of the selected user leg")
+    parser.add_argument("--seed", type=seed_value, help="base seed shared by the shards of a run")
+
+
 def options_from_cli():
     parser = argparse.ArgumentParser(
         prog="sidecar-e2e.sh",
         usage="%(prog)s {smoke,nightly,full} private-environment.sh log-directory [options]",
     )
-    parser.add_argument("mode", choices=("smoke", "nightly", "full"))
-    parser.add_argument("run_dir", type=Path, metavar="log-directory")
-    parser.add_argument("--leg", choices=("stack", "live"), help="select planned user cases by leg")
+    add_plan_arguments(parser)
     parser.add_argument("--shard", type=shard_value, default=(1, 1), metavar="i/n")
-    parser.add_argument("--test", help="a user case ID or its exact Go test name")
-    parser.add_argument("--variant", help="one variant of the selected user leg")
-    parser.add_argument("--seed", type=seed_value, help="base seed shared by the shards of a run")
     options = parser.parse_args()
     if options.mode == "smoke" and options.leg == "live":
         parser.error("smoke runs on the stack leg")
@@ -375,11 +423,7 @@ def main(options):
     go = os.environ.get("GO") or "go"
     module, checkouts = local_module(go)
     seed = options.seed if options.seed is not None else secrets.randbits(64)
-    plan = []
-    if not (options.leg or options.test or options.variant):
-        plan = package_plan(options.mode, go, module, selection, seed)
-    plan += user_plan(options, go, module, users, qualified, seed)
-    plan = shard_plan(plan, options.shard)
+    plan = shard_plan(campaign_plan(options, go, module, users, selection, qualified, seed), options.shard)
     if not plan:
         raise ValueError("the selected shard has no tests")
     run_dir = options.run_dir
@@ -399,6 +443,8 @@ def main(options):
         "unavailable_phases": sum("unavailable" in phase for phase in plan),
         "phases": plan,
     }
+    if prebuilt := os.environ.get(PREBUILT_MANIFEST_ENV):
+        receipt["prebuilt"] = json.loads(Path(prebuilt).read_text(encoding="utf-8"))
     (run_dir / "plan.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     statuses = Counter()
     blocked = 0
