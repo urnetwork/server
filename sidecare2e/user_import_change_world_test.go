@@ -276,6 +276,11 @@ func (self *userImportRoomWorld) RestoreImport(ctx context.Context, target sidec
 	if found := sidecar.ProgramSha256(sha256.Sum256(next.archive)); found != snapshot {
 		return found, nil
 	}
+	// a gateway grant is the daemon's and in no snapshot, so this incarnation's makes its own before the files it names it
+	// in are put back as they were
+	if _, err := next.exec(ctx, next.install.Environment, next.install.Command...); err != nil {
+		return sidecar.ProgramSha256{}, fmt.Errorf("the woken import's gateway grant: %w", err)
+	}
 	reader := tar.NewReader(bytes.NewReader(next.archive))
 	for {
 		header, err := reader.Next()

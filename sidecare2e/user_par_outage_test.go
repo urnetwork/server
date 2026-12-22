@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"os"
 	"os/exec"
 	"slices"
 	"strconv"
@@ -449,14 +450,14 @@ func (self *par15Laptop) orders(t testing.TB, ctx context.Context, world *direct
 		t.Fatal(err)
 	}
 	awaitWorldRepoKeys(t, ctx, world.World, self.network, repoId)
-	git.run("clone", "--quiet", "ur://"+git.label+"/id:"+repoId.String(), git.cloneDir)
-	git.mount(repoId, "Dana")
-	git.commit(par15OrdersPath, text, par15OrdersCommit)
-	git.git("push", "origin", "HEAD:refs/heads/main")
 	remote := self.core.EvsRepoRemotes(self.core.EvsClient(), map[sidecar.Id]protocol.RepoKind{repoId: protocol.RepoKind_REPO_KIND_GENERAL})[repoId].Url
 	if remote == "" {
 		t.Fatal("the shared git repo has no address")
 	}
+	git.run("clone", "--quiet", remote, git.cloneDir)
+	git.mount(repoId, "Dana")
+	git.commit(par15OrdersPath, text, par15OrdersCommit)
+	git.git("push", "origin", "HEAD:refs/heads/main")
 	return remote
 }
 
@@ -591,6 +592,12 @@ func runPar15Attended(t *testing.T, stock *parDeskStock) {
 		t.Fatalf("Dana's other device needs the test image's git: %v", err)
 	}
 	executable, binDir := parExecutable(t)
+	// a socket path has little room, so the other device's folder takes a short name
+	gitState, err := os.MkdirTemp("", "par-git-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(gitState) })
 	// a connection and a calendar link are versionless records
 	runUserPay7Compute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -607,7 +614,7 @@ func runPar15Attended(t *testing.T, stock *parDeskStock) {
 		parDeskExplain(t, model)
 		dana := newPar15Laptop(t, ctx, world, outside, executable, &parTeeModels{clock: world.clock, model: model})
 		dana.note(t, ctx, "# Suppliers\n\n"+par15NotesFact+" "+canary+"\n")
-		orders := dana.orders(t, ctx, world, newUserStoreGitDevice(ctx, t, dana.phone, gitBinary, binDir), "# Last order\n\n"+par15NotesFact+" "+canary+"\n")
+		orders := dana.orders(t, ctx, world, openUserStoreGitDeviceNamed(ctx, t, dana.phone, gitBinary, binDir, gitState, ""), "# Last order\n\n"+par15NotesFact+" "+canary+"\n")
 		dana.connectGoogle(t, ctx, outside)
 		dana.linkCalendar(t, ctx, outside, delivery)
 		// nothing the agent uses is installed here
