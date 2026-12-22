@@ -2355,9 +2355,9 @@ func TestE2eUserDue17(t *testing.T) {
 		var listed string
 		awaitPassiveVaultT3(t, ctx, "Dana's list of her harnesses", func(context.Context) (bool, error) {
 			var err error
-			listed, err = desk.app.RemoteHarnesses().ListForMember(world.network.Owner().MemberId.String())
-			if errors.Is(err, sidecar.ErrMemberTeamScopeRefused) {
-				// The app has no list before its daemon answered, nor while the configuration moves.
+			listed, err = app.view.Harnesses("{}")
+			if err != nil && strings.Contains(err.Error(), sidecar.ErrMemberTeamScopeRefused.Error()) {
+				// A list read while the configuration moves is discarded, and she refreshes it.
 				return false, nil
 			}
 			return err == nil, err
