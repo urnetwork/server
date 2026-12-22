@@ -22,6 +22,11 @@ package controller
 // price is over; by card its fees would be about 40% of the sale (the owner,
 // 2026-11-11).
 //
+// Data lasts for data_code.duration. While that is zero, data would end as it
+// starts, so every credit refuses it and waits for a retry; no rail sells a
+// pack then (dataPackDurationSet), so nobody pays for data that cannot be
+// delivered.
+//
 // Crediting a pack already sold reads its amount by id (dataPackByteCount),
 // whatever the rails say now: what was paid for is delivered.
 
@@ -29,16 +34,29 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/urnetwork/glog"
+
 	"github.com/urnetwork/server/model"
 )
 
+// dataPackDurationSet reports whether bought data lasts at all
+// (data_code.duration). Every quote of a pack asks it before it sells.
+func dataPackDurationSet() bool {
+	return 0 < model.Pro().DataCodeDuration
+}
+
 // dataPackOnRail is the pro.yml data pack itemId, if the rail sells it. When
-// it does not, refusal says where the pack is sold. Both are empty for an
-// item id that names no pack, which each path answers in its own words.
+// it does not, refusal says where the pack is sold, or that it is not for sale
+// while data has no duration. Both are empty for an item id that names no
+// pack, which each path answers in its own words.
 func dataPackOnRail(itemId string, rail string) (sku *model.ProDataCodeSku, refusal string) {
 	sku = model.Pro().DataCodeSku(itemId)
 	if sku == nil {
 		return nil, ""
+	}
+	if !dataPackDurationSet() {
+		glog.Errorf("[datapack]no data_code.duration in pro.yml; not selling %s\n", itemId)
+		return nil, dataPackNotForSaleRefusal(sku)
 	}
 	if !sku.SoldOn(rail) {
 		return nil, dataPackRailRefusal(sku)
@@ -60,9 +78,12 @@ func dataPackSoldOn(itemId string, rail string) bool {
 }
 
 // dataPackIdsOn are the item ids of the packs the rail sells, in pro.yml
-// order.
+// order: none while data has no duration.
 func dataPackIdsOn(rail string) []string {
 	ids := []string{}
+	if !dataPackDurationSet() {
+		return ids
+	}
 	for _, sku := range model.Pro().DataCodeSkusOn(rail) {
 		ids = append(ids, sku.Sku)
 	}
@@ -71,8 +92,8 @@ func dataPackIdsOn(rail string) []string {
 
 // dataPackPriceUsd is the pro.yml price of a pack on a rail that sells it:
 // the same number on every rail, so a buyer is never shown two prices. ok =
-// false for an unknown pack, a rail that does not sell it, or an unusable
-// price.
+// false for an unknown pack, a rail that does not sell it, an unusable price,
+// or data with no duration.
 func dataPackPriceUsd(itemId string, rail string) (float64, bool) {
 	sku, _ := dataPackOnRail(itemId, rail)
 	if sku == nil || sku.PriceUsd <= 0 || sku.Data <= 0 {
@@ -104,6 +125,11 @@ func dataPackSize(byteCount model.ByteCount) string {
 	return strings.TrimSuffix(model.SalesDataItem(byteCount), " data")
 }
 
+// dataPackNotForSaleRefusal is the refusal of a pack no rail sells now.
+func dataPackNotForSaleRefusal(sku *model.ProDataCodeSku) string {
+	return fmt.Sprintf("The %s data pack is not for sale.", dataPackSize(sku.Data))
+}
+
 // dataPackRailRefusal says where a pack is sold, for a rail that does not
 // sell it: "The 256 GiB data pack is sold only over x402 and with Gamma."
 func dataPackRailRefusal(sku *model.ProDataCodeSku) string {
@@ -116,7 +142,7 @@ func dataPackRailRefusal(sku *model.ProDataCodeSku) string {
 	size := dataPackSize(sku.Data)
 	switch len(where) {
 	case 0:
-		return fmt.Sprintf("The %s data pack is not for sale.", size)
+		return dataPackNotForSaleRefusal(sku)
 	case 1:
 		return fmt.Sprintf("The %s data pack is sold only %s.", size, where[0])
 	default:

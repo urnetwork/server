@@ -571,31 +571,41 @@ func Testing_SetConcurrentClientsLimit(free int, pro int) func() {
 // Testing_SetEnforceConcurrentClients (mutates the shared config; defer the
 // return). For tests that buy a sku whatever the environment's pro.yml prices.
 // The skus follow pro.yml's rules (normalizeDataCodeSku): one with no id and
-// no rails is the 1 TiB or 10 TiB pack of a pro.yml from before rails.
+// no rails is the 1 TiB or 10 TiB pack of a pro.yml from before rails. A pack
+// with no duration is not sold, so an environment that gives data none (no
+// pro.yml, or an inert one) gets testingDataCodeDuration with the skus.
 func Testing_SetSkuPrices(proMonthlyUsd float64, proData ByteCount, dataCodeSkus []ProDataCodeSku) func() {
 	c := Pro()
 	prevMonthlyUsd := c.Pro.PriceMonthlyUsd
 	prevData := c.Pro.Data
-	prevSkus := c.DataCodeSkus
 	c.Pro.PriceMonthlyUsd = proMonthlyUsd
 	c.Pro.Data = proData
-	c.DataCodeSkus = normalizeDataCodeSkus(dataCodeSkus)
+	restoreSkus := Testing_SetDataCodeSkus(dataCodeSkus...)
 	return func() {
 		c.Pro.PriceMonthlyUsd = prevMonthlyUsd
 		c.Pro.Data = prevData
-		c.DataCodeSkus = prevSkus
+		restoreSkus()
 	}
 }
 
+// The duration Testing_SetDataCodeSkus gives data in an environment that has
+// none.
+const testingDataCodeDuration = 365 * 24 * time.Hour
+
 // Testing_SetDataCodeSkus replaces only the data code skus, as pro.yml would
-// list them, returning a restore function. Same caveats as
-// Testing_SetSkuPrices.
+// list them, and sets a duration where there is none, returning a restore
+// function. Same caveats as Testing_SetSkuPrices.
 func Testing_SetDataCodeSkus(dataCodeSkus ...ProDataCodeSku) func() {
 	c := Pro()
 	prevSkus := c.DataCodeSkus
+	prevDuration := c.DataCodeDuration
 	c.DataCodeSkus = normalizeDataCodeSkus(dataCodeSkus)
+	if c.DataCodeDuration <= 0 {
+		c.DataCodeDuration = testingDataCodeDuration
+	}
 	return func() {
 		c.DataCodeSkus = prevSkus
+		c.DataCodeDuration = prevDuration
 	}
 }
 

@@ -511,8 +511,14 @@ func x402SkusForConfig(c *X402Config) []*X402Sku {
 	// clients with a $1 per-payment cap. A pack pro.yml does not sell over x402 is not
 	// in the catalog, so it is never quoted or settled. x402.yml does not list them: an
 	// x402.yml written before rails still names data_1tib and data_10tib, which change
-	// nothing.
+	// nothing. While pro.yml gives data no duration, no pack is in the catalog: a
+	// settled payment cannot be taken back, and the data it bought would end as it
+	// starts (data_pack_rails.go).
 	for _, dataSku := range model.Pro().DataCodeSkusOn(model.DataRailX402) {
+		if !dataPackDurationSet() {
+			glog.Errorf("[x402]no data_code.duration in pro.yml; not offering %s\n", dataSku.Sku)
+			continue
+		}
 		// the price comes from pro.yml data_code.skus -- the same number every rail
 		// that sells the pack quotes
 		if dataSku.PriceUsd <= 0 || dataSku.Data <= 0 {
@@ -2122,6 +2128,11 @@ func x402GrantDataInConn(connOwner server.PgConn,
 // x402GrantDataInTx is one attempt of the data grant, in the caller's
 // ReadCommitted transaction: the settle-transaction gate, then the data
 // balance, the receipt and the sales notice of the new payment.
+//
+// Data that would end as it starts is refused, not granted: the payment has
+// settled, so the caller records it and the payment reconciler grants it once
+// pro.yml has a duration (x402GrantSettled). The gate comes first, so a retry
+// of a payment that already has its data is still answered as granted.
 func x402GrantDataInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -2139,6 +2150,9 @@ func x402GrantDataInTx(
 	x402LockSettleTransactionInTx(ctx, tx, settleResponse.Transaction)
 	if grant, err := x402SettleTransactionGrantableInTx(ctx, tx, networkId, settleResponse.Transaction); !grant {
 		return false, err
+	}
+	if !startTime.Before(endTime) {
+		return false, fmt.Errorf("data code duration is not configured (pro.yml)")
 	}
 
 	model.AddTransferBalanceInTx(ctx, tx, &model.TransferBalance{
