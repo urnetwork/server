@@ -99,6 +99,12 @@ func TestE2eUserFind1(t *testing.T) {
 	})
 }
 
+// FIND-4: agents change files on Dana's laptop, and the next search on each of her devices shows every change and
+// nothing a change took away, on a hosted store and on her own NAS.
+func TestE2eUserFind4(t *testing.T) {
+	runUserFind4(t, newUserVariantRun(t, "FIND-4", userVariantHosted, userVariantStore))
+}
+
 type userFind1StockRun struct {
 	seed        uint64
 	chaos       bool
