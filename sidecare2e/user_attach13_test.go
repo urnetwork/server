@@ -30,9 +30,11 @@ import (
 const (
 	// where the employer's server stands, whichever protocol it speaks
 	attach13EmployerAddress = "203.0.113.100"
-	attach13Connections     = "Dana's connection"
-	attach13Clients         = "Cleo's client"
-	attach13Refused         = "the refused service"
+	// what Dana calls the connection, which only her devices may read
+	attach13Label       = "dana-harbour-studio"
+	attach13Connections = "Dana's connection"
+	attach13Clients     = "Cleo's client"
+	attach13Refused     = "the refused service"
 )
 
 // See the file's comment.
@@ -44,6 +46,9 @@ func TestE2eUserAttach13(t *testing.T) {
 	settings := userTool4Settings("dana-attach13")
 	settings.Timeout, settings.ConfigureWorld = 5*time.Minute, closing.join
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
+		// every page and token she fetches takes a window or two
+		world.public.expectWindowEnds(closing, 8)
+		closing.Plant(world.T3().Net().Capture(), "connection label", attach13Label)
 		services := openUserTool4(ctx, t, world)
 		attach13Issuers(ctx, t, world, services, closing)
 		qualification.checkpoint(t, world.World)
@@ -60,7 +65,10 @@ func TestE2eUserAttach13(t *testing.T) {
 func attach13Issuers(ctx context.Context, t testing.TB, world *userToolWorld, services *userToolServices, closing *caseClose) {
 	t.Helper()
 	desk, phone := world.desk, world.phone.app
-	connect := userTool4ConnectStudio(services)
+	connect := []string{
+		"connect", "--issuer=" + services.employer.Issuer(), "--client-id=" + userToolEmployerClientId,
+		"--api-host=" + userToolEmployerApiHost, "--scope=" + userToolEmployerScope, "--label=" + attach13Label,
+	}
 
 	// the same address answers for both, so no resolver's answer of the first one is left to wait out
 	plain := services.startIssuer(&computetest.FakeOauthIssuerArgs{
@@ -97,7 +105,7 @@ func attach13Issuers(ctx context.Context, t testing.TB, world *userToolWorld, se
 	if len(plain.Authorizations()) != 0 || len(services.employer.Requests()) != 0 {
 		t.Errorf("a sign-in began: %d at the refused server, and %d requests to the one with OpenID", len(plain.Authorizations()), len(services.employer.Requests()))
 	}
-	if view, err := desk.core.ConnectionViewByLabel(ctx, userTool4Studio); !errors.Is(err, sidecar.ErrConnectionNotFound) {
+	if view, err := desk.core.ConnectionViewByLabel(ctx, attach13Label); !errors.Is(err, sidecar.ErrConnectionNotFound) {
 		t.Errorf("the refused server left the connection %+v, %v", view, err)
 	}
 
@@ -108,20 +116,20 @@ func attach13Issuers(ctx context.Context, t testing.TB, world *userToolWorld, se
 	before := len(plain.Requests())
 	screen, err := services.signInAtDesk(ctx, desk, services.browser(&computetest.FakeOauthConsent{User: "dana"}), connect...)
 	closing.Screens().Showed("laptop", "the connected service", screen)
-	closing.Screens().Says("laptop", "the connected service", "Sign in at:", "connected   "+userTool4Studio+": ")
-	if err != nil || !strings.Contains(screen, "connected   "+userTool4Studio+": ") {
+	closing.Screens().Says("laptop", "the connected service", "Sign in at:", "connected   "+attach13Label+": ")
+	if err != nil || !strings.Contains(screen, "connected   "+attach13Label+": ") {
 		t.Fatalf("ur connect of the server with OpenID: %v\n%s", err, screen)
 	}
 	if signIns := len(services.employer.Authorizations()); signIns != 1 || len(plain.Requests()) != before {
 		t.Errorf("the connection took %d sign-ins and %d more requests to the server without OpenID", signIns, len(plain.Requests())-before)
 	}
 	for device, core := range map[string]*sidecar.Sidecar{"laptop": desk.core, "phone": phone.Core()} {
-		view := services.awaitConnection(ctx, core, userTool4Studio, nil)
+		view := services.awaitConnection(ctx, core, attach13Label, nil)
 		checkUserTool4View(t, view, sidecar.ServiceCustomId, map[string]bool{"access": true})
 		closing.Screens().Showed(device, "her connections", view.Label+" "+string(view.State))
-		closing.Screens().Says(device, "her connections", userTool4Studio, string(sidecar.ConnectionStateActive))
+		closing.Screens().Says(device, "her connections", attach13Label, string(sidecar.ConnectionStateActive))
 	}
-	closing.Effects().Did(attach13Connections, userTool4Studio)
+	closing.Effects().Did(attach13Connections, attach13Label)
 	closing.Effects().Read(attach13Connections, func(ctx context.Context) ([]string, error) {
 		views, err := phone.Core().ConnectionViews(ctx)
 		if err != nil {
