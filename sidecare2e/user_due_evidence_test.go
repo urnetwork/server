@@ -225,7 +225,33 @@ func dueRecordedPasses(t testing.TB, view *sidecar.SessionRunView, writer sideca
 	return results
 }
 
-// Fails unless the record holds results of exactly these stages, each with its checkpoint, and returns them.
+// Fails unless the record kept each result's checkpoint before the result that names it.
+func dueWantCheckpointsFirst(t testing.TB, view *sidecar.SessionRunView, results []sidecar.HarnessPassResult) {
+	t.Helper()
+	kept := map[string]bool{}
+	for _, node := range view.Nodes {
+		entry := &sidecar.HarnessPiEntry{}
+		if err := json.Unmarshal(node.Body.GetItem(), entry); err != nil {
+			t.Fatal(err)
+		}
+		var custom string
+		if entry.Type() != sidecar.HarnessPiEntryCustom || json.Unmarshal(entry.Field("customType"), &custom) != nil {
+			continue
+		}
+		switch custom {
+		case "ur_checked_outputs":
+			kept[entry.Id()] = true
+		case "ur_pass_result":
+			if !kept[results[0].Checkpoint] {
+				t.Fatalf("the record tells of %s before its checkpoint", results[0].Stage)
+			}
+			results = results[1:]
+		}
+	}
+}
+
+// Fails unless the record holds results of exactly these stages, each with its checkpoint kept before it, and returns
+// them.
 func dueWantPasses(t testing.TB, view *sidecar.SessionRunView, writer sidecar.Id, stages ...string) []sidecar.HarnessPassResult {
 	t.Helper()
 	results := dueRecordedPasses(t, view, writer)
@@ -236,6 +262,7 @@ func dueWantPasses(t testing.TB, view *sidecar.SessionRunView, writer sidecar.Id
 	if !same {
 		t.Fatalf("the record keeps the results %+v, want %v", results, stages)
 	}
+	dueWantCheckpointsFirst(t, view, results)
 	return results
 }
 
