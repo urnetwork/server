@@ -537,8 +537,13 @@ func (self *userStore1Journey) checkpoint(ctx context.Context, t testing.TB, at 
 	}
 	restore := self.stopHolder(ctx, t)
 	// an island's own `ur` starts its daemon again for the read (§5.9)
-	if err := read(); (err == nil) != (self.world.Phone == nil) {
-		t.Fatalf("with the daemon of the device that holds the store stopped, the repo's read ended with %v", err)
+	if self.world.Phone == nil {
+		userRecoveryWait(ctx, t, "the repo from the daemon its reader started", func() (bool, error) {
+			err := read()
+			return err == nil, err
+		})
+	} else if read() == nil {
+		t.Fatal("the repo reads while the device that holds its store is off")
 	}
 	restore()
 	self.run.AddFaults(1)
