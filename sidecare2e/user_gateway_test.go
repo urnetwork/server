@@ -1126,6 +1126,8 @@ func buildUserGatewayUr(t *testing.T) string {
 
 // One terminal, temporary home and Unix daemon socket for the local recorded case.
 type userGatewayCli struct {
+	// The daemon behind the socket, for a case to register the methods its own commands call.
+	daemon     *sidecar.Daemon
 	executable string
 	home       string
 	instance   string
@@ -1210,7 +1212,7 @@ func newUserGatewayCli(t testing.TB, ctx context.Context, executable string, run
 			t.Fatal(err)
 		}
 	}
-	return &userGatewayCli{executable: executable, home: home, instance: instance, env: []string{
+	return &userGatewayCli{daemon: daemon, executable: executable, home: home, instance: instance, env: []string{
 		"HOME=" + home, "XDG_RUNTIME_DIR=" + directory, "XDG_STATE_HOME=" + stateRoot, "XDG_CONFIG_HOME=" + config,
 		"UR_INSTANCE=" + instance, "PATH=" + filepath.Dir(executable), "TERM=dumb",
 	}}
