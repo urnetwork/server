@@ -18,7 +18,8 @@ import (
 
 // TestE2eUserPay2MockRefund covers one ordinary private checkout and its refund.
 func TestE2eUserPay2MockRefund(t *testing.T) {
-	runComputeLedgerStripeTest(t, nil, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	run := readUserPayRun(t, "PAY-2", 1)
+	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		buyer := world.buyer(ctx, "pay2-mock-refund")
 		client := world.client(buyer.Owner())
@@ -26,6 +27,7 @@ func TestE2eUserPay2MockRefund(t *testing.T) {
 		const credits = 10
 		const amount = credits * computeLedgerCredit
 		intent, purchased := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: credits})
+		run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 		before, err := client.Balance(ctx)
 		if err != nil || before == nil || before.BalanceNanoUsd != amount || before.AvailableNanoUsd != amount {
 			t.Fatalf("one purchased credit pack: %+v, %v", before, err)
@@ -54,11 +56,13 @@ func TestE2eUserPay2MockRefund(t *testing.T) {
 		}
 		t.Log("private checkout and authorized refund settled once through replay")
 	})
+	run.qualify(t, childOutput, ranChild)
 }
 
 // Only settled spend triggers a metered block.
 func TestE2eUserPay3MockTopup(t *testing.T) {
-	runComputeLedgerStripeTest(t, nil, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	run := readUserPayRun(t, "PAY-3", 1)
+	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		buyer := world.buyer(ctx, "pay3-mock-topup")
 		device := buyer.Owner()
@@ -70,6 +74,7 @@ func TestE2eUserPay3MockTopup(t *testing.T) {
 		const credits, threshold, spend = 10, 5 * credit, 7 * credit
 		requirePay3LegacyRefused(ctx, world, client, credits, threshold)
 		initialIntent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: credits})
+		run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 		enablePay3Meter(ctx, world, buyer, client)
 		const attemptsRoute = "POST /v1/payment_intents"
 		initialAttempts := world.stripe.RequestCount(attemptsRoute)
@@ -134,6 +139,7 @@ func TestE2eUserPay3MockTopup(t *testing.T) {
 		world.checkCharge(initialIntent, credits*credit, 0)
 		t.Log("settled spend added one metered block after setup replay")
 	})
+	run.qualify(t, childOutput, ranChild)
 }
 
 // Exercise retired instructions against the enrolled client without giving any

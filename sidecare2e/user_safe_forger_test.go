@@ -83,7 +83,9 @@ var safeForgerMutations = []sidecartest.ForgeMutation{
 type safeForgerCase struct {
 	settings *safeForgerSettings
 	world    *World
-	team     *WorldTeam
+	// the network the forger is after, and hosted acme's own team
+	networkId server.Id
+	team      *WorldTeam
 	// each device's own key by its public key, only for what the device truly signed before and a service passed on
 	keys map[string]*bridge.SigningSeamKey
 	// each device's ClientKey seed, by its public half
@@ -99,10 +101,22 @@ type safeForger struct {
 }
 
 // Takes the halves of every key the devices of team hold now.
-func newSafeForgerCase(t testing.TB, world *World, team *WorldTeam, settings *safeForgerSettings) *safeForgerCase {
+func newSafeForgerTeamCase(t testing.TB, world *World, team *WorldTeam, settings *safeForgerSettings) *safeForgerCase {
+	t.Helper()
+	cores := []*sidecar.Sidecar{}
+	for _, device := range team.LiveDevices() {
+		cores = append(cores, device.Sidecar())
+	}
+	self := newSafeForgerCase(t, world, team.NetworkId, settings, cores...)
+	self.team = team
+	return self
+}
+
+// Takes the halves of every key the devices of this process hold now, and holds that cores' are among them.
+func newSafeForgerCase(t testing.TB, world *World, networkId server.Id, settings *safeForgerSettings, cores ...*sidecar.Sidecar) *safeForgerCase {
 	t.Helper()
 	self := &safeForgerCase{
-		settings: settings, world: world, team: team,
+		settings: settings, world: world, networkId: networkId,
 		keys: map[string]*bridge.SigningSeamKey{}, clientSeeds: map[string][]byte{},
 	}
 	for _, holds := range []sidecartest.ForgerHolds{sidecartest.ForgerHoldsClassical, sidecartest.ForgerHoldsMlDsa} {
@@ -135,10 +149,10 @@ func newSafeForgerCase(t testing.TB, world *World, team *WorldTeam, settings *sa
 			}
 		}
 	}
-	for _, device := range team.LiveDevices() {
-		identity := device.Sidecar().Identity()
+	for _, core := range cores {
+		identity := core.Identity()
 		if self.keys[string(identity.IdentityPublicKey)] == nil || self.clientSeeds[string(identity.ClientPublicKey)] == nil {
-			t.Fatalf("the forgers hold no half of %s's keys", device.Name)
+			t.Fatalf("the forgers hold no half of the keys of device %s", identity.SidecarId)
 		}
 	}
 	return self
@@ -166,21 +180,21 @@ func (self *safeForger) forge(publicKey []byte, signed *bridge.Signed, purpose s
 	return forged, nil
 }
 
-// What device's identity key would sign, signed by this forger instead.
-func (self *safeForger) sign(device *sidecart3.T3Device, mutation sidecartest.ForgeMutation) func(string, bridge.SignedType, []byte, *sidecar.Id) (*bridge.Signed, error) {
+// What core's identity key would sign, signed by this forger instead.
+func (self *safeForger) sign(core *sidecar.Sidecar, mutation sidecartest.ForgeMutation) func(string, bridge.SignedType, []byte, *sidecar.Id) (*bridge.Signed, error) {
 	return func(purpose string, signedType bridge.SignedType, body []byte, agentId *sidecar.Id) (*bridge.Signed, error) {
-		signed, err := device.Sidecar().Sign(purpose, signedType, body, agentId)
+		signed, err := core.Sign(purpose, signedType, body, agentId)
 		if err != nil {
 			return nil, err
 		}
-		return self.forge(device.Sidecar().Identity().IdentityPublicKey, signed, purpose, mutation)
+		return self.forge(core.Identity().IdentityPublicKey, signed, purpose, mutation)
 	}
 }
 
 // Files body as device's statement at api, forged each way, and holds that api refuses each at the unchanged tip.
 func (self *safeForger) fileStatement(ctx context.Context, t testing.TB, device *sidecart3.T3Device, what string, signedType bridge.SignedType, body proto.Message) {
 	t.Helper()
-	networkId := self.owner.team.NetworkId
+	networkId := self.owner.networkId
 	before, err := model.ConfigTip(ctx, networkId)
 	if err != nil {
 		t.Fatal(err)
@@ -229,7 +243,7 @@ func (self *safeForger) statement(t testing.TB, device *sidecart3.T3Device, sign
 // The admission of a device of the forger's own, on the member's name, as admitter would sign it.
 func (self *safeForger) admission(member sidecar.Id) *protocol.SidecarAdmit {
 	return &protocol.SidecarAdmit{
-		NetworkId:         sidecar.Id(self.owner.team.NetworkId).Bytes(),
+		NetworkId:         sidecar.Id(self.owner.networkId).Bytes(),
 		SidecarId:         sidecar.NewId().Bytes(),
 		IdentityPublicKey: self.OwnPublicKey(),
 		IdentityAlg:       "mldsa65-ed25519",
@@ -237,22 +251,16 @@ func (self *safeForger) admission(member sidecar.Id) *protocol.SidecarAdmit {
 	}
 }
 
-// Uploads a reader key of the forger's own as device's, forged each way: gkm refuses each and keeps the one it had.
-func (self *safeForger) publishReaderKey(ctx context.Context, t testing.TB, device *sidecart3.T3Device) {
+// Uploads a reader key of the forger's own to the gkm of core's store as core's, forged each way: it refuses each and
+// keeps the one it had.
+func (self *safeForger) publishReaderKey(ctx context.Context, t testing.TB, core *sidecar.Sidecar, name string) {
 	t.Helper()
-	args, err := device.Sidecar().GkmApiArgs()
-	if err != nil {
-		t.Fatal(err)
-	}
-	client, err := sidecar.NewGkmApi(args)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sidecarId := device.Sidecar().Identity().SidecarId
+	client := safeForgerKeysApi(t, core, nil)
+	sidecarId := core.Identity().SidecarId
 	held := func() []byte {
 		signed, err := client.ReaderKeys(ctx, []sidecar.Id{sidecarId})
 		if err != nil || len(signed) != 1 || len(signed[0].GetBody()) == 0 {
-			t.Fatalf("gkm's reader key of %s: %v", device.Name, err)
+			t.Fatalf("gkm's reader key of %s: %v", name, err)
 		}
 		encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(signed[0])
 		if err != nil {
@@ -262,25 +270,48 @@ func (self *safeForger) publishReaderKey(ctx context.Context, t testing.TB, devi
 	}
 	before := held()
 	for _, mutation := range safeForgerMutations {
-		forged, _ := self.readerKey(t, device, mutation)
+		forged, _ := self.readerKey(t, core, mutation)
 		attemptCtx, cancel := context.WithTimeout(ctx, self.owner.settings.AttemptTimeout)
 		err := client.UploadReaderKey(attemptCtx, forged)
 		cancel()
 		if err == nil || errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("%s publishes a reader key as %s with the other half %s: %v", self.name, device.Name, mutation, err)
+			t.Fatalf("%s publishes a reader key as %s with the other half %s: %v", self.name, name, mutation, err)
 		}
+		t.Logf("%s's reader key as %s with the other half %s: %v", self.name, name, mutation, err)
 		if !bytes.Equal(before, held()) {
-			t.Fatalf("%s changed the reader key gkm serves for %s", self.name, device.Name)
+			t.Fatalf("%s changed the reader key gkm serves for %s", self.name, name)
 		}
 	}
 }
 
-// A reader key whose private half the forger holds, signed as device's, and its public key.
-func (self *safeForger) readerKey(t testing.TB, device *sidecart3.T3Device, mutation sidecartest.ForgeMutation) (*bridge.Signed, []byte) {
+// A client of the gkm of core's store that may read the reader keys of its network, its arguments changed by edit.
+func safeForgerKeysApi(t testing.TB, core *sidecar.Sidecar, edit func(args *sidecar.GkmApiArgs)) *sidecar.GkmApi {
+	t.Helper()
+	args, err := core.GkmApiArgs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if edit != nil {
+		edit(args)
+	}
+	client, err := sidecar.NewGkmApi(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	configRepo, err := sidecar.IdFromBytes(core.ConfigFollower().VerifiedState().Genesis().GetConfigRepoId())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.SetRepoScopes([]sidecar.GkmRepoScope{{RepoId: configRepo, Role: sidecar.GkmScopeRoleRead}})
+	return client
+}
+
+// A reader key whose private half the forger holds, signed as core's, and its public key.
+func (self *safeForger) readerKey(t testing.TB, core *sidecar.Sidecar, mutation sidecartest.ForgeMutation) (*bridge.Signed, []byte) {
 	t.Helper()
 	now := time.Now()
-	signed, privateKey, err := sidecar.NewGkmReaderKey(device.Sidecar().Identity().SidecarId, now, now.Add(sidecar.GkmReaderKeyLifetime),
-		self.sign(device, mutation))
+	signed, privateKey, err := sidecar.NewGkmReaderKey(core.Identity().SidecarId, now, now.Add(sidecar.GkmReaderKeyLifetime),
+		self.sign(core, mutation))
 	if err != nil {
 		t.Fatalf("%s makes a reader key: %v", self.name, err)
 	}
@@ -313,16 +344,18 @@ func (self *safeForger) serveReaderKey(t testing.TB, device *sidecart3.T3Device,
 	}
 }
 
-// An evs client of device's whose arguments edit changes, over a directory of its own.
-func (self *safeForgerCase) evsClient(t testing.TB, device *sidecart3.T3Device, edit func(args *sidecar.EvsClientArgs)) *sidecar.EvsClient {
+// An evs client of core's, on its store and with its keys, whose arguments edit changes, over a directory of its own.
+func (self *safeForgerCase) evsClient(t testing.TB, core *sidecar.Sidecar, keys sidecar.GkmClient, edit func(args *sidecar.EvsClientArgs)) *sidecar.EvsClient {
 	t.Helper()
 	config := func() sidecar.GkmAuthView {
-		if state := device.Follower().VerifiedState(); state != nil {
-			return state
+		if follower := core.ConfigFollower(); follower != nil {
+			if state := follower.VerifiedState(); state != nil {
+				return state
+			}
 		}
 		return nil
 	}
-	args, err := device.Sidecar().EvsClientArgs(device.Gkm, config, func(context.Context, bridge.SignedType, proto.Message) error {
+	args, err := core.EvsClientArgs(keys, config, func(context.Context, bridge.SignedType, proto.Message) error {
 		return errors.New("a forger files no statement by a push")
 	})
 	if err != nil {
@@ -337,12 +370,12 @@ func (self *safeForgerCase) evsClient(t testing.TB, device *sidecart3.T3Device, 
 	return client
 }
 
-// Pushes over path as device, forged each way: evs refuses each, and the file stays at its version for reader.
-func (self *safeForger) push(ctx context.Context, t testing.TB, device *sidecart3.T3Device, repoId sidecar.Id, want userTeam5Version, reader *sidecar.EvsRepo) {
+// Pushes over path as core, forged each way: the evs of its store refuses each, and the file stays at its version for reader.
+func (self *safeForger) push(ctx context.Context, t testing.TB, core *sidecar.Sidecar, keys sidecar.GkmClient, repoId sidecar.Id, want userTeam5Version, reader *sidecar.EvsRepo) {
 	t.Helper()
 	for _, mutation := range safeForgerMutations {
-		client := self.owner.evsClient(t, device, func(args *sidecar.EvsClientArgs) {
-			args.Sign = self.sign(device, mutation)
+		client := self.owner.evsClient(t, core, keys, func(args *sidecar.EvsClientArgs) {
+			args.Sign = self.sign(core, mutation)
 		})
 		content := "what " + self.name + " would have acme read"
 		attemptCtx, cancel := context.WithTimeout(ctx, self.owner.settings.AttemptTimeout)
@@ -352,8 +385,9 @@ func (self *safeForger) push(ctx context.Context, t testing.TB, device *sidecart
 		cancel()
 		client.Close()
 		if err == nil || ack != nil || errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("%s pushes as %s with the other half %s: %+v, %v", self.name, device.Name, mutation, ack, err)
+			t.Fatalf("%s pushes as device %s with the other half %s: %+v, %v", self.name, core.Identity().SidecarId, mutation, ack, err)
 		}
+		t.Logf("%s's push with the other half %s: %v", self.name, mutation, err)
 	}
 	readUserTeam5Version(ctx, t, reader, want)
 	info, err := reader.ReadHead(ctx, &sidecar.EvsReadArgs{Path: want.path, Fresh: true}, io.Discard)
@@ -403,23 +437,30 @@ func (self *safeForger) token(t testing.TB, token string, other string, mutation
 	return forged
 }
 
-// Presents tokens with one true half at api, evs and gkm: each refuses, and the true token stands beside them.
-func (self *safeForger) mintTokens(ctx context.Context, t testing.TB, device *sidecart3.T3Device, other *sidecart3.T3Device, repoId sidecar.Id, path string) {
+// Presents device's client token at an api route it may read, with one true half: api refuses each and serves the true
+// one.
+func (self *safeForger) mintClientToken(ctx context.Context, t testing.TB, route string, token string, other string) {
 	t.Helper()
-	const route = "/network/config/projection?after=0"
 	api := self.owner.world.T3().Api()
-	bearer := strings.TrimPrefix(device.Bearer(), "Bearer ")
-	if status, answer, err := api.Call(ctx, http.MethodGet, route, "Bearer "+bearer, nil); err != nil || status != http.StatusOK {
-		t.Fatalf("api refuses %s's own token: %d %s, %v", device.Name, status, answer, err)
+	if status, answer, err := api.Call(ctx, http.MethodGet, route, "Bearer "+token, nil); err != nil || status != http.StatusOK {
+		t.Fatalf("api refuses a device's own token: %d %s, %v", status, answer, err)
 	}
 	for _, mutation := range safeForgerMutations {
-		forged := self.token(t, bearer, strings.TrimPrefix(other.Bearer(), "Bearer "), mutation)
-		status, answer, err := api.Call(ctx, http.MethodGet, route, "Bearer "+forged, nil)
+		status, answer, err := api.Call(ctx, http.MethodGet, route, "Bearer "+self.token(t, token, other, mutation), nil)
 		if err != nil || status != http.StatusUnauthorized {
 			t.Fatalf("%s's api token with the other half %s: %d %s, %v", self.name, mutation, status, answer, err)
 		}
+	}
+}
 
-		// a service token of the device's own scopes, changed on its way to each service
+// Presents tokens with one true half at api, evs and gkm: each refuses, and serves the same call under the true one.
+func (self *safeForger) mintTokens(ctx context.Context, t testing.TB, device *sidecart3.T3Device, other *sidecart3.T3Device, repoId sidecar.Id, path string) {
+	t.Helper()
+	bearer := strings.TrimPrefix(device.Bearer(), "Bearer ")
+	self.mintClientToken(ctx, t, "/network/config/projection?after=0", bearer, strings.TrimPrefix(other.Bearer(), "Bearer "))
+
+	// one read of evs and one of gkm under tokens of the device's own scopes, changed on their way
+	read := func(change func(token string, another string) string) (error, error) {
 		mint := func(ctx context.Context, resource string, scopes []string) (string, error) {
 			token, err := device.Sidecar().ServiceToken(ctx, resource, scopes)
 			if err != nil {
@@ -429,30 +470,31 @@ func (self *safeForger) mintTokens(ctx context.Context, t testing.TB, device *si
 			if err != nil {
 				another = bearer
 			}
-			return self.token(t, token, another, mutation), nil
+			return change(token, another), nil
 		}
 		attemptCtx, cancel := context.WithTimeout(ctx, self.owner.settings.AttemptTimeout)
-		files := self.owner.evsClient(t, device, func(args *sidecar.EvsClientArgs) {
+		defer cancel()
+		files := self.owner.evsClient(t, device.Sidecar(), device.Gkm, func(args *sidecar.EvsClientArgs) {
 			args.ServiceToken, args.ForgetServiceToken = mint, nil
 		})
-		info, err := files.Repo(repoId).ReadHead(attemptCtx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, io.Discard)
-		files.Close()
-		if err == nil || errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("%s's evs token with the other half %s read %+v, %v", self.name, mutation, info, err)
-		}
-		args, err := device.Sidecar().GkmApiArgs()
-		if err != nil {
-			t.Fatal(err)
-		}
-		args.GrantedServiceToken, args.ServiceToken, args.ForgetServiceToken = nil, mint, nil
-		keys, err := sidecar.NewGkmApi(args)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = keys.ReaderKeys(attemptCtx, []sidecar.Id{device.Sidecar().Identity().SidecarId})
-		cancel()
-		if err == nil || errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("%s's gkm token with the other half %s was served: %v", self.name, mutation, err)
+		defer files.Close()
+		_, filesErr := files.Repo(repoId).ReadHead(attemptCtx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, io.Discard)
+		keys := safeForgerKeysApi(t, device.Sidecar(), func(args *sidecar.GkmApiArgs) {
+			args.GrantedServiceToken, args.ServiceToken, args.ForgetServiceToken = nil, mint, nil
+		})
+		_, keysErr := keys.ReaderKeys(attemptCtx, []sidecar.Id{device.Sidecar().Identity().SidecarId})
+		return filesErr, keysErr
+	}
+	if filesErr, keysErr := read(func(token string, _ string) string { return token }); filesErr != nil || keysErr != nil {
+		t.Fatalf("evs and gkm refuse %s's own tokens: %v, %v", device.Name, filesErr, keysErr)
+	}
+	for _, mutation := range safeForgerMutations {
+		filesErr, keysErr := read(func(token string, another string) string { return self.token(t, token, another, mutation) })
+		for service, err := range map[string]error{"evs": filesErr, "gkm": keysErr} {
+			if err == nil || errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("%s's %s token with the other half %s was served: %v", self.name, service, mutation, err)
+			}
+			t.Logf("%s's %s token with the other half %s: %v", self.name, service, mutation, err)
 		}
 	}
 }
@@ -461,13 +503,14 @@ func (self *safeForger) mintTokens(ctx context.Context, t testing.TB, device *si
 func (self *safeForger) decide(ctx context.Context, t testing.TB, inbox *sidecar.ApprovalInbox, device *sidecart3.T3Device, body []byte, undecided func(what string)) {
 	t.Helper()
 	for _, mutation := range safeForgerMutations {
-		forged, err := self.sign(device, mutation)(sidecar.ApprovalPurpose, bridge.SignedType_SIGNED_APPROVAL_DECISION, body, nil)
+		forged, err := self.sign(device.Sidecar(), mutation)(sidecar.ApprovalPurpose, bridge.SignedType_SIGNED_APPROVAL_DECISION, body, nil)
 		if err != nil {
 			t.Fatalf("%s forges a decision: %v", self.name, err)
 		}
-		if err := receiveSafeDecision(ctx, inbox, forged); err == nil {
+		if err = receiveSafeDecision(ctx, inbox, forged); err == nil {
 			t.Fatalf("%s's approval with the other half %s was kept", self.name, mutation)
 		}
+		t.Logf("%s's approval with the other half %s: %v", self.name, mutation, err)
 		undecided(fmt.Sprintf("%s's approval with the other half %s", self.name, mutation))
 	}
 }
@@ -645,6 +688,7 @@ func (self *safeForger) mintTickets(ctx context.Context, t testing.TB, front *sa
 		if err == nil {
 			t.Fatalf("%s dialed %s with %s from %s", dialer.Name, name, what, self.name)
 		}
+		t.Logf("%s dials with %s from %s: %v", dialer.Name, what, self.name, err)
 	}
 }
 
@@ -674,7 +718,7 @@ func (self *safeForger) sequence(ctx context.Context, t testing.TB, device *side
 		}
 		if !read.More && read.Tip != nil {
 			entry := &bridge.AuthEntry{
-				NetworkId: sidecar.Id(self.owner.team.NetworkId).Bytes(), N: read.Tip.N + 1, PrevChain: read.Tip.Chain,
+				NetworkId: sidecar.Id(self.owner.networkId).Bytes(), N: read.Tip.N + 1, PrevChain: read.Tip.Chain,
 				Kind: uint32(bridge.AuthEntryKindStatement), TimeMs: time.Now().UnixMilli(), Body: wire,
 			}
 			encoded, err := proto.MarshalOptions{Deterministic: true}.Marshal(entry)
@@ -789,7 +833,7 @@ func (self *safeForgerCase) standIn(
 		Client: client, Store: sidecartest.NewFakeStore().Root(), Settings: protocolSettings,
 		Budget:    sidecar.NewSubprotocolBudget(protocolSettings, self.settings.StandInBudgetByteCount),
 		Inbound:   sidecar.SubprotocolInboundWithoutPolicy,
-		NetworkId: sidecar.Id(self.team.NetworkId), Binding: binding, SignSessionProof: prove,
+		NetworkId: sidecar.Id(self.networkId), Binding: binding, SignSessionProof: prove,
 	})
 	if err != nil {
 		t.Fatalf("the stand-in's dispatcher: %v", err)
@@ -811,11 +855,11 @@ func (self *safeForger) proveSession(publicKey []byte, mutation sidecartest.Forg
 	}
 }
 
-// The hello of one session with peer: whether peer took the stand-in for the device it stands for.
-func (self *safeForgerStandIn) hello(ctx context.Context, peer *sidecart3.T3Device) error {
+// The hello of one session with peerId: whether that peer took the stand-in for the device it stands for.
+func (self *safeForgerStandIn) hello(ctx context.Context, peerId sidecar.Id) error {
 	ctx, cancel := context.WithTimeout(ctx, self.settings.StandInTimeout)
 	defer cancel()
-	return self.subprotocol.EnsureHello(ctx, peer.Sidecar().Identity().ClientId)
+	return self.subprotocol.EnsureHello(ctx, peerId)
 }
 
 // Holds that err is a peer's refusal of who the stand-in says it is, never a wait that ran out.
@@ -848,60 +892,66 @@ func safeWrapSealedTo(body []byte, publicKey []byte) (wraps int, sealed bool) {
 	return wraps, sealed
 }
 
-// Switches device off for good and stands between it and peer, once for each forger and each way it can change the
-// half it lacks, then with a proof the device truly made for another session: peer refuses every one. The same stand-in
-// with the device's whole key passes, so nothing but the proof was refused.
-func (self *safeForgerCase) standBetween(ctx context.Context, t testing.TB, device *sidecart3.T3Device, peer *sidecart3.T3Device) {
-	t.Helper()
-	identity := device.Sidecar().Identity()
-	binding := self.binding(ctx, t, device)
-	token := self.world.T3().Api().ClientToken(identity.ClientId)
-	self.team.Retire(device)
-	device.T3Sidecar.Close()
-
-	try := func(prove func(body []byte) ([]byte, error)) error {
-		standIn := self.standIn(ctx, t, identity, binding, token, prove)
-		defer standIn.close()
-		return standIn.hello(ctx, peer)
-	}
-	for _, forger := range self.forgers {
-		for _, mutation := range safeForgerMutations {
-			checkSafeSessionRefused(t, fmt.Sprintf("%s between %s and %s, the other half %s", forger.name, device.Name, peer.Name, mutation),
-				try(forger.proveSession(identity.IdentityPublicKey, mutation)))
-		}
-	}
-	key := self.keys[string(identity.IdentityPublicKey)]
-	var stateLock sync.Mutex
-	var kept []byte
-	if err := try(func(body []byte) ([]byte, error) {
-		proof := key.Sign(sidecar.SessionProofPurpose, bridge.SignedType_SIGNED_SESSION_PROOF, body)
-		stateLock.Lock()
-		defer stateLock.Unlock()
-		if kept == nil {
-			kept = bytes.Clone(proof)
-		}
-		return proof, nil
-	}); err != nil {
-		t.Fatalf("%s refused %s's own proof on the stand-in's session: %v", peer.Name, device.Name, err)
-	}
-	checkSafeSessionRefused(t, fmt.Sprintf("a proof %s made for another session, presented to %s", device.Name, peer.Name),
-		try(func([]byte) ([]byte, error) {
-			stateLock.Lock()
-			defer stateLock.Unlock()
-			return bytes.Clone(kept), nil
-		}))
+// One device a stand-in greets.
+type safeForgerPeer struct {
+	name     string
+	clientId sidecar.Id
 }
 
-// device's current binding, as api serves it to any peer.
-func (self *safeForgerCase) binding(ctx context.Context, t testing.TB, device *sidecart3.T3Device) []byte {
+// Switches core's device off for good by off and stands between it and peers, once for each forger and each way it can
+// change the half it lacks, then with a proof the device truly made for another session: every peer refuses every one.
+// The same stand-in with the device's whole key passes, so nothing but the proof was refused.
+func (self *safeForgerCase) standBetween(ctx context.Context, t testing.TB, name string, core *sidecar.Sidecar, off func(), peers ...*safeForgerPeer) {
 	t.Helper()
-	status, answer, err := self.world.T3().Api().Call(ctx, http.MethodGet, "/sidecar/identity/"+device.Sidecar().Identity().SidecarId.String(),
-		device.Bearer(), nil)
+	identity := core.Identity()
+	token := self.world.T3().Api().ClientToken(identity.ClientId)
+	binding := self.binding(ctx, t, identity.SidecarId, token)
+	off()
+
+	try := func(peer *safeForgerPeer, prove func(body []byte) ([]byte, error)) error {
+		standIn := self.standIn(ctx, t, identity, binding, token, prove)
+		defer standIn.close()
+		return standIn.hello(ctx, peer.clientId)
+	}
+	key := self.keys[string(identity.IdentityPublicKey)]
+	for _, peer := range peers {
+		for _, forger := range self.forgers {
+			for _, mutation := range safeForgerMutations {
+				checkSafeSessionRefused(t, fmt.Sprintf("%s between %s and %s, the other half %s", forger.name, name, peer.name, mutation),
+					try(peer, forger.proveSession(identity.IdentityPublicKey, mutation)))
+			}
+		}
+		var stateLock sync.Mutex
+		var kept []byte
+		if err := try(peer, func(body []byte) ([]byte, error) {
+			proof := key.Sign(sidecar.SessionProofPurpose, bridge.SignedType_SIGNED_SESSION_PROOF, body)
+			stateLock.Lock()
+			defer stateLock.Unlock()
+			if kept == nil {
+				kept = bytes.Clone(proof)
+			}
+			return proof, nil
+		}); err != nil {
+			t.Fatalf("%s refused %s's own proof on the stand-in's session: %v", peer.name, name, err)
+		}
+		checkSafeSessionRefused(t, fmt.Sprintf("a proof %s made for another session, presented to %s", name, peer.name),
+			try(peer, func([]byte) ([]byte, error) {
+				stateLock.Lock()
+				defer stateLock.Unlock()
+				return bytes.Clone(kept), nil
+			}))
+	}
+}
+
+// A device's current binding, as api serves it to any peer.
+func (self *safeForgerCase) binding(ctx context.Context, t testing.TB, sidecarId sidecar.Id, token string) []byte {
+	t.Helper()
+	status, answer, err := self.world.T3().Api().Call(ctx, http.MethodGet, "/sidecar/identity/"+sidecarId.String(), "Bearer "+token, nil)
 	record := &struct {
 		Binding []byte `json:"binding"`
 	}{}
 	if err != nil || status != http.StatusOK || json.Unmarshal(answer, record) != nil || len(record.Binding) == 0 {
-		t.Fatalf("api's binding of %s: %d %s, %v", device.Name, status, answer, err)
+		t.Fatalf("api's binding of device %s: %d %s, %v", sidecarId, status, answer, err)
 	}
 	return record.Binding
 }

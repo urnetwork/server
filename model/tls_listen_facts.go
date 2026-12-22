@@ -133,6 +133,7 @@ func GetTlsListenFactsWithSettings(ctx context.Context, networkId server.Id, now
 		}
 		if limit >= 0 {
 			facts.TlsEndpoints = max(0, limit-dnsCustomHostCount(ctx, networkId))
+			facts.CustomHostOwners = dnsCustomHostOwnerHosts(ctx, networkId)
 		}
 	}
 	if downgradeTime, _, ok := NetworkDowngradeTime(ctx, networkId); ok {

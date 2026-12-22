@@ -177,6 +177,10 @@ func (self *World) runEvs(ctx context.Context, listeners *worldBlockListeners) e
 		ServiceTokens:  self.t3.ServiceTokens(),
 		StatusListener: listeners.status,
 	}
+	if recorder := self.settings.EvsUsage; recorder != nil {
+		deps.Quota = recorder.Quota(quota)
+		deps.TransferRecorder = recorder
+	}
 	return evshost.RunHost(ctx, settings, deps, 0)
 }
 

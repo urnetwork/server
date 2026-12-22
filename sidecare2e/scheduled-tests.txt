@@ -4,6 +4,7 @@
 nightly stack - sidecare2e TestE2eEveryHostRunsInOneProcessAndStopsClean
 nightly stack - sidecare2e TestE2eWorldSmokeUnderTheContractGate
 nightly stack - sidecare2e TestE2eWorldGitHost
+nightly stack - sidecare2e TestE2eOutsidePartiesTeam TestE2eOutsidePartiesSupport
 nightly stack - sidecare2e TestE2eControlPlaneConcurrencyQuota
 
 # Package coverage for the API, controllers, worker, and block hosts.
@@ -20,6 +21,8 @@ nightly stack - sidecarhost TestNewServiceHostAssemblesTheHost TestRunServesTheL
 nightly stack - socketshost TestHostIsReadyOnlyWithATicketKey TestSocketBlockLoadsAuthoritativeListenFacts
 nightly stack - tlsedgehost TestHostIsReadyOnlyWithNamesKillsAndAllClients TestHostListenerNamesItsServicePort
 nightly stack - smtpedgehost TestHostGateAndMxResolverReachBlockReadiness TestModelGateSourceCommunityLimitsCarryTheSwitch
+nightly stack - feedback TestFakeSupportAnswersAsTheService
+nightly stack - computet3 TestOutsidePartiesWatchDirectOverruns
 
 # The slower run exercises the ordinary scenario families from the integration handoff.
 full stack - sidecare2e TestE2eWorldSmoke TestE2eWorldRealKeys TestE2eWorldRestartsEveryBlockOnItsStores TestE2eWorldMail TestE2eWorldTeamNetwork
@@ -32,6 +35,7 @@ full stack - sidecare2e TestE2eGkmConcurrency TestE2eGkmConcurrencyReform TestE2
 full stack - sidecare2e TestE2eBlogger TestE2eBloggerChangeAfterTheReadersOwnRead
 full stack - sidecare2e TestE2eItBridge TestE2eItBridgeStatic TestE2eItBridgeRouteGrants TestE2eItBridgeShares TestE2eItBridgeLinksPastSidecarClients
 full stack - sidecare2e TestE2eMailConcurrency TestE2eMailReportSeal TestE2eMailInternetSenderVerdicts
+full stack - sidecare2e TestE2eOutsidePartiesMailReports
 full stack - sidecare2e TestE2eDnsCertsConcurrency
 full stack - sidecare2e TestE2eControlPlaneConcurrency TestE2eControlPlaneConcurrencyChaos TestE2eControlPlaneConcurrencyColdGate TestE2eQuotaDowngradeAndRenewal
 full stack - sidecare2e TestE2eChurnLoad
@@ -71,7 +75,34 @@ user stack hosted sidecare2e TestE2eUserTeam5
 user stack hosted sidecare2e TestE2eUserStart1
 user stack island sidecare2e TestE2eUserStart1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserRec3
-user stack default sidecare2e TestE2eUserPay1
+user stack default sidecare2e TestE2eUserPay1 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserPay2
+user stack default sidecare2e TestE2eUserPay2MockCampaign
+user stack default sidecare2e TestE2eUserPay2MockCampaignSdkCli tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserPay2MockCampaignRefundProvenance
+user stack default sidecare2e TestE2eUserPay2MockRefund
+user stack default sidecare2e TestE2eUserPay2MockRefundDuringSpend
+user stack default sidecare2e TestE2eUserPay2MockStoreReversals
+user stack default sidecare2e TestE2eUserPay2NativeRefundTerms tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserPay2SearchFunding
+user stack default sidecare2e TestE2eUserPay2SpentStoreLot
+user stack default sidecare2e TestE2eUserPay2TermsConsent
+user stack default sidecare2e TestE2eUserPay3
+user stack default sidecare2e TestE2eUserPay3Agents
+user stack default sidecare2e TestE2eUserPay3Laptop tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserPay3MockAuthenticationRecovery
+user stack default sidecare2e TestE2eUserPay3MockDailyTopupLimit
+user stack default sidecare2e TestE2eUserPay3MockInvoiceSuspension
+user stack default sidecare2e TestE2eUserPay3MockTopup
+user stack default sidecare2e TestE2eUserPay3NativeWallet tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserPay3PastZero
+user stack default sidecare2e TestE2eUserPay3Sealed
+user stack default sidecare2e TestE2eUserPay3TeamNotices
+user stack default sidecare2e TestE2eUserPay3WalletAcrossBrokerProcesses
+user stack default sidecare2e TestE2eUserPay3WalletEnclaveListenerFixture
+user stack default sidecare2e TestE2eUserPay3WalletGrace
+user stack default sidecare2e TestE2eUserPay3WalletInferenceAfterBrokerRestart
+user stack default sidecare2e TestE2eUserPay3WalletMailContinuity
 user stack hosted sidecare2e TestE2eUserLife5
 user stack fake-engine sidecare2e TestE2eUserModel1
 user stack hosted sidecare2e TestE2eUserRec1
@@ -124,6 +155,12 @@ user stack hosted sidecare2e TestE2eUserRec7
 user stack hosted sidecare2e TestE2eUserNet4
 user stack hosted sidecare2e TestE2eUserStore4
 user stack default sidecare2e TestE2eUserPay4
+user stack default sidecare2e TestE2eUserPay4Bot
+user stack default sidecare2e TestE2eUserPay4Laptop tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserPay4Midnight
+user stack default sidecare2e TestE2eUserPay4Parallel
+user stack default sidecare2e TestE2eUserPay4Run
+user stack default sidecare2e TestE2eUserPay4Sealed
 user stack default sidecare2e TestE2eUserPay5
 user stack default sidecare2e TestE2eUserPay6
 user stack default sidecare2e TestE2eUserPay7
@@ -136,6 +173,7 @@ user stack hosted sidecare2e TestE2eUserModel9
 user stack store sidecare2e TestE2eUserModel9
 user stack default sidecare2e TestE2eUserModel10
 user stack hosted sidecare2e TestE2eUserTeam6
+user stack default sidecare2e TestE2eUserTier5
 user stack default sidecare2e TestE2eUserDue6
 user stack default sidecare2e TestE2eUserDue6Behind
 user stack default sidecare2e TestE2eUserDue7
@@ -156,12 +194,16 @@ user stack default sidecare2e TestE2eUserDue15History
 user stack default sidecare2e TestE2eUserDue16
 user stack default sidecare2e TestE2eUserDue17
 user stack default sidecare2e TestE2eUserDue18
-user stack default sidecare2e TestE2eUserTier5
 user stack default sidecare2e TestE2eUserCache11
 user stack default sidecare2e TestE2eUserCache12
 user stack default sidecare2e TestE2eUserCache13
 user stack default sidecare2e TestE2eUserCache14
 user stack default sidecare2e TestE2eUserCache15
+user stack default sidecare2e TestE2eUserCache21
+user stack default sidecare2e TestE2eUserCache22
+user stack default sidecare2e TestE2eUserCache23
+user stack default sidecare2e TestE2eUserCache24
+user stack default sidecare2e TestE2eUserCache25
 user stack hosted sidecare2e TestE2eUserFl1
 user stack hosted sidecare2e TestE2eUserFl2
 user stack hosted sidecare2e TestE2eUserFl3
@@ -177,7 +219,3 @@ user stack default sidecare2e TestE2eUserCache6
 user stack default sidecare2e TestE2eUserFl7
 user stack default sidecare2e TestE2eUserFl8
 user stack hosted sidecare2e TestE2eUserFl9
-user stack default sidecare2e TestE2eUserCache6
-user stack default sidecare2e TestE2eUserDue16
-user stack default sidecare2e TestE2eUserDue17
-user stack default sidecare2e TestE2eUserDue18

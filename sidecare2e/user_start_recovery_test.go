@@ -543,7 +543,7 @@ const userRecoveryFile = "Dana's file before the laptop was lost"
 const userRecoveryNote = "Dana's signed vault note before losing the laptop"
 
 // What seedUserRecoveryData signs: the shared repo with its grant, then the vault's.
-var userRecoveryDataStatements = []string{"repo_create by laptop", "repo_grant by laptop", "repo_create by laptop"}
+var userRecoveryDataStatements = []string{"repo_create by laptop", "repo_grant by laptop", "repo_create(vault) by laptop"}
 
 // The donor commits both values before it goes offline.
 func seedUserRecoveryData(ctx context.Context, t testing.TB, network *WorldNetwork) userRecoveryData {

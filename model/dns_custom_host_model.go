@@ -30,7 +30,9 @@ package model
 //     DnsStrictMxHostRows lists it. Mapping one also moves the envelope of mail sent From each verified
 //     domain it stands at or under to b.<domain>, whether or not mail.strict is signed yet, and removing it
 //     moves the envelope back (QD-1129; GetSmtpStrictCustomDomains, which the gate and GET /mail/status read).
-//   - Each custom host consumes one dns_entries unit and one tls_endpoints unit. A network maps at
+//   - Each custom host consumes one dns_entries unit and one tls_endpoints unit, which pays for the
+//     owner's own port-443 endpoint too: Community has one unit, and serves a custom host with it
+//     (CO-130). A second host on the owner takes another. A network maps at
 //     most SocketsSettings.CertifiedNameMaxCount custom hosts to one owner, since a listener lists every
 //     custom host of its owner it is certified for (DESIGN-DETAILS 17.2.10).
 //   - Each removal, the route's and a domain's (DnsRemoveDomainCustomHostsInTx, which the domain's removal
@@ -310,7 +312,7 @@ func AddDnsCustomHost(ctx context.Context, request *DnsCustomHostRequest) (*side
 	var returnErr error
 	err = dnsCatchRefusal(func() {
 		// These readers use their own stores. Keep all their work outside the transaction.
-		facts := readDnsCustomHostFacts(ctx, request.NetworkId)
+		facts := readDnsCustomHostFacts(ctx, request.NetworkId, owner)
 		server.Tx(ctx, func(tx server.PgTx) {
 			answer, returnErr = addDnsCustomHostInTx(ctx, tx, root, host, owner, mode, request, facts)
 			if returnErr != nil {
@@ -324,14 +326,15 @@ func AddDnsCustomHost(ctx context.Context, request *DnsCustomHostRequest) (*side
 	return answer, nil
 }
 
-// Read endpoint and scope facts before taking the transaction's locks.
-func readDnsCustomHostFacts(ctx context.Context, networkId server.Id) *dnsCustomHostFacts {
+// Read endpoint and scope facts before taking the transaction's locks. owners are the ones about to be mapped, whose
+// published endpoints the new host's unit pays for.
+func readDnsCustomHostFacts(ctx context.Context, networkId server.Id, owners ...string) *dnsCustomHostFacts {
 	facts := &dnsCustomHostFacts{standing: proSidecarLimitNone}
 	facts.scopes, _ = dnsNetworkScopeLabels(ctx, networkId)
 	if Pro().EnforceSidecarLimits {
 		facts.standing, _, facts.err = networkTlsEndpointsLimit(ctx, networkId, proSidecarLimitNone)
 		if facts.err == nil {
-			facts.published, facts.err = dnsPublishedEndpointCount(ctx, networkId, server.NowUtc())
+			facts.published, facts.err = dnsPublishedEndpointCount(ctx, networkId, server.NowUtc(), owners...)
 		}
 	}
 	return facts
@@ -372,8 +375,9 @@ func dnsApiLiveNames(ctx context.Context, networkId server.Id) ([]string, error)
 }
 
 // The network's published (host, port) pairs. Each may appear once per served name, but counts once here.
-// Custom mappings are charged separately, and the system's mta-sts service has no quota cost.
-func dnsPublishedEndpointCount(ctx context.Context, networkId server.Id, now time.Time) (int64, error) {
+// Custom mappings are charged separately and pay for the endpoint they map to, as those about to map to owners do, and
+// the system's mta-sts service has no quota cost.
+func dnsPublishedEndpointCount(ctx context.Context, networkId server.Id, now time.Time, owners ...string) (int64, error) {
 	network := &tlsPublishedNamesNetwork{networkId: networkId, head: networkHasAclDocument(ctx, networkId)}
 	source := TlsPublishedNamesSource(dnsApiPublishedNames)
 	if installed := tlsPublishedNamesSource.Load(); installed != nil {
@@ -398,7 +402,41 @@ func dnsPublishedEndpointCount(ctx context.Context, networkId server.Id, now tim
 			endpoints[endpoint{host: name.Host, port: name.Port}] = true
 		}
 	}
+	paidHosts := dnsCustomHostOwnerHosts(ctx, networkId)
+	for _, owner := range owners {
+		paidHosts = append(paidHosts, dnsCustomHostOwnerHost(owner))
+	}
+	for _, host := range paidHosts {
+		delete(endpoints, endpoint{host: host, port: dnsCustomHostPort})
+	}
 	return int64(len(endpoints)), nil
+}
+
+// The port a custom host is served on, the owner's there.
+const dnsCustomHostPort = 443
+
+// The host of the network's zone an owner names: its first label.
+func dnsCustomHostOwnerHost(owner string) string {
+	host, _, _ := strings.Cut(owner, ".")
+	return host
+}
+
+// The hosts of the network's zone its custom web hosts map to, in name order, a pending or withheld one's included as
+// its unit is (dnsCustomHostCount). A strict-mode MX host's owner serves no TLS name.
+func dnsCustomHostOwnerHosts(ctx context.Context, networkId server.Id) []string {
+	hosts := []string{}
+	if !dnsCustomHostLinked() {
+		return hosts
+	}
+	server.Db(ctx, func(conn server.PgConn) {
+		for _, row := range getNetworkDnsCustomHostsInTx(ctx, conn, networkId) {
+			if !row.StrictMx() {
+				hosts = append(hosts, dnsCustomHostOwnerHost(row.Owner))
+			}
+		}
+	})
+	slices.Sort(hosts)
+	return slices.Compact(hosts)
 }
 
 // Pending and withheld hosts retain their rows and count until removed. Active listeners and grants can use
