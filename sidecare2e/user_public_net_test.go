@@ -247,8 +247,7 @@ func (self *userPublicNet) startExit(ctx context.Context, world *World, name str
 	strategySettings.EnableResilient = false
 	exit.strategy = connect.NewClientStrategy(exitCtx, strategySettings)
 	clientSettings := connect.NewOperatorClientSettings(nil, apiUrl, exit.strategy)
-	// as every device that provides does: without a responder a window, whose sessions are post-quantum Required, waits
-	// for a handshake nobody answers
+	// connect's client answers no encrypted session of its own accord; a provider turns them on, as the sdk's does
 	clientSettings.EncryptionSettings.Mode = connect.EncryptionModeOpportunistic
 	clientSettings.WebRtcSettings.IceServerUrls = nil
 	clientSettings.WebRtcSettings.IceServerPoolUrls = nil
