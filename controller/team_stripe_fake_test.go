@@ -50,6 +50,8 @@ type teamStripeTestEnv struct {
 	afterCheckoutList        func()
 	afterSubscriptionRead    func(string)
 	loseNextCheckoutResponse bool
+	// a Team's further seats (team_seat_controller_db_test.go)
+	seats *fakeStripeTeamSeats
 
 	testServer *httptest.Server
 }
@@ -259,6 +261,7 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 		}
 		writeJson(w, http.StatusOK, map[string]any{"object": "list", "data": data, "has_more": false})
 	})
+	env.seats = newFakeStripeTeamSeats(env, mux, writeJson)
 	env.testServer = httptest.NewServer(mux)
 
 	previousBaseUrl := stripeApiBaseUrl
@@ -311,13 +314,10 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 		"recurring":           map[string]any{"interval": "month", "interval_count": 1, "usage_type": "licensed"},
 	})
 	env.setPrice(testTeamPriceSeats, map[string]any{
-		"billing_scheme": "tiered",
-		"tiers_mode":     "graduated",
-		"tiers": []any{
-			map[string]any{"up_to": 5, "unit_amount": 0, "unit_amount_decimal": "0"},
-			map[string]any{"up_to": nil, "unit_amount": 2000, "unit_amount_decimal": "2000"},
-		},
-		"recurring": map[string]any{"interval": "month", "interval_count": 1, "usage_type": "metered", "meter": "mtr_synthetic_seats"},
+		"billing_scheme":      "per_unit",
+		"unit_amount":         testTeamSeatCents,
+		"unit_amount_decimal": strconv.Itoa(testTeamSeatCents),
+		"recurring":           map[string]any{"interval": "month", "interval_count": 1, "usage_type": "licensed"},
 	})
 	env.setPrice(testTeamPriceTransfer, map[string]any{
 		"billing_scheme":      "per_unit",

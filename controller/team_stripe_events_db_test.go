@@ -63,13 +63,13 @@ func newTestPaidTeam(t testing.TB, ctx context.Context, env *teamStripeTestEnv, 
 	return
 }
 
-// Sets the Team's cycle invoice for the month from the anchor: last period's seats and transfer
-// overage first, then the base.
+// Sets the Team's cycle invoice for the month from the anchor: last period's transfer overage, then
+// the new period's further seats and base.
 func setTestTeamCycleInvoice(env *teamStripeTestEnv, periods *testTeamPeriods, subscriptionId string, invoiceId string, status string) {
 	env.setInvoice(
 		invoiceId, subscriptionId, status, "subscription_cycle", 14293,
-		testTeamInvoiceLine(subscriptionId, testTeamPriceSeats, 4000, periods.firstStart, periods.anchor),
 		testTeamInvoiceLine(subscriptionId, testTeamPriceTransfer, 293, periods.firstStart, periods.anchor),
+		testTeamInvoiceLine(subscriptionId, testTeamPriceSeats, 4000, periods.anchor, periods.secondEnd),
 		testTeamInvoiceLine(subscriptionId, testTeamPriceBase, 10000, periods.anchor, periods.secondEnd),
 	)
 }
@@ -535,8 +535,7 @@ func TestTeamInvoicePaidWithoutATeamOrAPeriod(t *testing.T) {
 		// a Team's final invoice: last period's usage and no base
 		networkId, clientSession, subscriptionId := newTestPaidTeam(t, ctx, env, periods, "final")
 		env.setInvoice(
-			"in_synthetic_final", subscriptionId, "paid", "subscription_cycle", 4293,
-			testTeamInvoiceLine(subscriptionId, testTeamPriceSeats, 4000, periods.firstStart, periods.anchor),
+			"in_synthetic_final", subscriptionId, "paid", "subscription_cycle", 293,
 			testTeamInvoiceLine(subscriptionId, testTeamPriceTransfer, 293, periods.firstStart, periods.anchor),
 		)
 		env.deliverInvoiceEvent(t, clientSession, "invoice.paid", "in_synthetic_final")

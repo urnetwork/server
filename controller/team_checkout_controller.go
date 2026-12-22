@@ -27,9 +27,10 @@ import (
 //
 // One Stripe subscription per Team network, with one item per price:
 //
-//	base              flat, a month, team.price_usd.base, which covers included_seats
-//	seats             metered on team_seats (last), graduated: nothing up to included_seats, then
-//	                  team.price_usd.seat a seat
+//	base              flat, a month, team.price_usd.seats, which covers included_seats
+//	seats             the further seats, a licensed quantity bought up front at team.price_usd.seat
+//	                  a seat (owner decision 929): no item at checkout, which sells the base's
+//	                  included seats, and added by the first approved seat (team_seat_controller.go)
 //	transfer overage  metered (sum), a GiB at overage_usd.transfer_tib / 1024; no item while
 //	                  pro.yml holds no price, so that overage is withheld (D-QUOTA-2)
 //	storage overage   metered (sum), a GiB-day at 12/365 of overage_usd.storage_gib_month; no item
@@ -190,7 +191,8 @@ type stripeTeamCheckoutItem struct {
 
 // The items a Team subscription is sold with now, or false when pro.yml or stripe.yml cannot
 // sell one: no base or seat price, or a priced item with no price id. An overage pro.yml does not
-// price has no item, so it is withheld, never sold at $0.
+// price has no item, so it is withheld, never sold at $0. The seats are among them, so a Team is
+// never sold where a further seat could not be; checkout reads their price and makes no line of them.
 func stripeTeamCheckoutItems(prices StripeTeamPrices, config *model.ProTeamConfig) ([]*stripeTeamCheckoutItem, bool) {
 	if config.PriceBaseUsd <= 0 || config.PriceSeatUsd <= 0 {
 		return nil, false
@@ -253,35 +255,10 @@ func stripeTeamPriceMismatch(item stripeTeamItem, price *stripe.Price, config *m
 		}
 		return perUnit(config.PriceBaseUsd * 100)
 	case stripeTeamItemSeats:
-		if !metered || price.Recurring.Meter == "" {
-			return "the seat price is not metered"
+		if metered {
+			return "the seat price is metered"
 		}
-		seatCents := config.PriceSeatUsd * 100
-		if config.IncludedSeats <= 0 {
-			return perUnit(seatCents)
-		}
-		if price.BillingScheme != stripe.PriceBillingSchemeTiered || price.TiersMode != stripe.PriceTiersModeGraduated {
-			return "the seat price is not graduated"
-		}
-		if len(price.Tiers) != 2 || price.Tiers[0] == nil || price.Tiers[1] == nil {
-			return "the seat price does not have two tiers"
-		}
-		included := price.Tiers[0]
-		above := price.Tiers[1]
-		if included.UpTo != config.IncludedSeats {
-			return fmt.Sprintf("the first tier ends at %d seats, pro.yml includes %d", included.UpTo, config.IncludedSeats)
-		}
-		if included.UnitAmountDecimal != 0 || included.FlatAmountDecimal != 0 || included.UnitAmount != 0 || included.FlatAmount != 0 {
-			return "the included seats are not free"
-		}
-		// the last tier has no end, which reads zero
-		if above.UpTo != 0 || above.FlatAmountDecimal != 0 || above.FlatAmount != 0 {
-			return "the second tier is not open-ended per seat"
-		}
-		if !stripeTeamAmountEqual(above.UnitAmountDecimal, seatCents) {
-			return fmt.Sprintf("a seat is %v cents, pro.yml's is %v", above.UnitAmountDecimal, seatCents)
-		}
-		return ""
+		return perUnit(config.PriceSeatUsd * 100)
 	case stripeTeamItemTransferOverage:
 		priceUsd, ok := config.OverageTransferTibUsd()
 		if !ok {
@@ -313,7 +290,6 @@ func stripeTeamVerifyPrices(ctx context.Context, key string, items []*stripeTeam
 	for _, item := range items {
 		params := &stripe.PriceParams{}
 		params.Context = ctx
-		params.AddExpand("tiers")
 		price, err := client.Get(item.priceId, params)
 		if err != nil {
 			return "", fmt.Errorf("price %s: %w", item.priceId, err)
@@ -515,6 +491,10 @@ func TeamCheckout(
 	// late or ambiguous response cannot open a second payable checkout.
 	params.SetIdempotencyKey("team-checkout/" + networkId.String() + "/" + previousId)
 	for _, item := range items {
+		if item.item == stripeTeamItemSeats {
+			// a further seat is bought when someone needs it (team_seat_controller.go)
+			continue
+		}
 		lineItem := &stripe.CheckoutSessionLineItemParams{
 			Price: stripe.String(item.priceId),
 		}
