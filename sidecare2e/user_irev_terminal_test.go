@@ -1,0 +1,277 @@
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+
+// The surfaces a person meets the delivery review on: the desktop app, on
+// the sdk it binds, and the native `ur`, both on one daemon that hosts the
+// person's enrolled device. The daemon holds the real method tables, so a
+// confirmation, a refusal and a card read here as they do on a desktop.
+package sidecare2e
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/sidecar"
+)
+
+// One device's app and terminal.
+type userReviewTerminal struct {
+	core     *sidecar.Sidecar
+	daemon   *sidecar.Daemon
+	app      *sdk.Sidecar
+	view     *sdk.SidecarHarness
+	terminal *userGatewayCli
+	events   chan *sidecar.HarnessEvent
+}
+
+// The one private runtime directory the case's daemons keep their sockets
+// in, short enough for a socket's name.
+func userReviewRuntimeDirectory(t testing.TB) string {
+	t.Helper()
+	if os.Getenv("UR_START3_CLI") == "" {
+		t.Skip("requires the native ur CLI in UR_START3_CLI")
+	}
+	directory, err := os.MkdirTemp("", "irev-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(directory) })
+	t.Setenv("XDG_RUNTIME_DIR", directory)
+	return directory
+}
+
+// Serves core on an instance of its own, and opens the app and the terminal
+// on it. A person's own call has no recorded harness above it.
+func newUserReviewTerminal(t testing.TB, ctx context.Context, directory, instance string, core *sidecar.Sidecar) *userReviewTerminal {
+	t.Helper()
+	home := filepath.Join(directory, "home-"+instance)
+	stateDirectory := filepath.Join(home, "state", "ur", instance)
+	if err := os.MkdirAll(stateDirectory, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	daemon, err := sidecar.NewDaemon(ctx, &sidecar.DaemonSettings{Instance: instance, Home: home, StateDirectory: stateDirectory,
+		Version: sidecar.Version, SocketPath: filepath.Join(directory, "ur", instance+".sock"), Local: sidecar.DefaultSidecarSettings().LocalSettings})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := daemon.AddSidecar(core.Identity().NetworkId, core); err != nil {
+		t.Fatal(err)
+	}
+	for _, methods := range [][]*sidecar.DaemonMethod{
+		{sidecar.DaemonApprovalListMethod(core.PendingApprovals)},
+		userReviewApprovalMethods(core),
+		sidecar.HarnessDaemonMethods(),
+		sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}),
+		sidecar.DaemonComputeMethods(&sidecar.DaemonComputeBackends{Personal: func(context.Context, *sidecar.DaemonCall) bool { return true }}),
+		sidecar.DaemonComputeDisclosureMethods(nil),
+		sidecar.ProgramDaemonMethods(daemon),
+		sidecar.ProgramScheduleDaemonMethods(daemon),
+		sidecar.ProgramTemplateDaemonMethods(daemon),
+	} {
+		for _, method := range methods {
+			if err := daemon.RegisterMethod(method); err != nil {
+				t.Fatalf("serve %s: %v", method.Name, err)
+			}
+		}
+	}
+	done := make(chan error, 1)
+	go func() { done <- daemon.Run() }()
+	t.Cleanup(func() {
+		daemon.Close()
+		if err := <-done; err != nil {
+			t.Errorf("close the %s daemon: %v", instance, err)
+		}
+	})
+	settings := sdk.DefaultSidecarSettings()
+	settings.Instance = instance
+	app, err := sdk.NewSidecarRemote(nil, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(app.Close)
+	view, err := app.NewHarness("{}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	self := &userReviewTerminal{core: core, daemon: daemon, app: app, view: view, events: make(chan *sidecar.HarnessEvent, 1024),
+		terminal: &userGatewayCli{executable: os.Getenv("UR_START3_CLI"), home: home, instance: instance, env: []string{
+			"HOME=" + home, "XDG_RUNTIME_DIR=" + directory, "XDG_STATE_HOME=" + filepath.Join(home, "state"),
+			"XDG_CONFIG_HOME=" + filepath.Join(home, "config"), "UR_INSTANCE=" + instance, "TERM=dumb",
+		}}}
+	listener := view.AddListener(userModelHarnessListener(func(line string) {
+		event := &sidecar.HarnessEvent{}
+		if err := json.Unmarshal([]byte(line), event); err != nil {
+			t.Errorf("the app's Harness event: %v", err)
+			return
+		}
+		select {
+		case self.events <- event:
+		case <-ctx.Done():
+		}
+	}))
+	t.Cleanup(listener.Close)
+	return self
+}
+
+// The requests `ur approve` lists and answers for core. The fixture has no
+// presence key, so a device's own request is refused here.
+func userReviewApprovalMethods(core *sidecar.Sidecar) []*sidecar.DaemonMethod {
+	return sidecar.DaemonApprovalRequestMethods(&sidecar.DaemonApprovalRequests{
+		Pending: func(ctx context.Context) ([]*sidecar.SidecarRequestItem, error) {
+			approver, err := core.ApprovalApprover()
+			if err != nil {
+				return nil, err
+			}
+			return approver.Pending(ctx)
+		},
+		Decide: func(ctx context.Context, approvalId sidecar.Id, decision *sidecar.SidecarRequestDecision) error {
+			approver, err := core.ApprovalApprover()
+			if err != nil {
+				return err
+			}
+			return approver.Decide(ctx, approvalId, decision, sidecar.SidecarActConfirmed, nil)
+		},
+		Cancel: func(ctx context.Context, approvalId sidecar.Id) error {
+			approver, err := core.ApprovalApprover()
+			if err != nil {
+				return err
+			}
+			return approver.Cancel(ctx, approvalId, sidecar.SidecarActConfirmed)
+		},
+	})
+}
+
+// Opens the agent of this name in the app, or starts it on model.
+func (self *userReviewTerminal) open(t testing.TB, name, model string) sidecar.HarnessAgent {
+	t.Helper()
+	raw, err := json.Marshal(map[string]string{"name": name, "model": model})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := self.view.NewAgent(string(raw))
+	if err != nil {
+		t.Fatalf("open %s in the app: %v", name, err)
+	}
+	agentId, err := sidecar.ParseId(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	harness, err := self.core.Harness()
+	if err != nil {
+		t.Fatal(err)
+	}
+	agent, ok := harness.Agent(agentId)
+	if !ok || agent.Name() != name {
+		t.Fatalf("the app opened another agent than %s", name)
+	}
+	return agent
+}
+
+// What the app showed of one turn, up to its end.
+type userReviewTurn struct {
+	starts, checks int
+	reviews        []*sidecar.HarnessEvent
+	settled        *sidecar.HarnessEvent
+	reason         string
+	message        string
+}
+
+// Follows agent's turn in the app to its end. Nothing a review does may
+// open an approval or a question of its own.
+func (self *userReviewTerminal) turn(t testing.TB, ctx context.Context, agent sidecar.HarnessAgent) *userReviewTurn {
+	t.Helper()
+	turn := &userReviewTurn{}
+	for {
+		select {
+		case event := <-self.events:
+			if event.Agent != agent.Id().String() {
+				continue
+			}
+			switch event.Type {
+			case sidecar.HarnessEventAgentStart:
+				turn.starts++
+			case sidecar.HarnessEventReview:
+				turn.checks++
+				turn.reviews = append(turn.reviews, event)
+			case sidecar.HarnessEventApprovalPending, sidecar.HarnessEventUiRequest:
+				t.Fatalf("%s's turn asked for more: %s", agent.Name(), event.Type)
+			case sidecar.HarnessEventAgentSettled:
+				if err := agent.WaitForIdle(ctx); err != nil {
+					t.Fatal(err)
+				}
+				turn.settled = event
+				event.Decode("stopReason", &turn.reason)
+				event.Decode("errorMessage", &turn.message)
+				return turn
+			}
+		case <-ctx.Done():
+			t.Fatalf("follow %s in the app: %v", agent.Name(), ctx.Err())
+		}
+	}
+}
+
+// Runs one command that needs no confirmation and answers what it printed.
+func (self *userReviewTerminal) run(t testing.TB, ctx context.Context, args ...string) string {
+	t.Helper()
+	output, err := runUserCliWithoutTty(self.terminal.command(ctx, self.terminal.executable, args...))
+	if err != nil {
+		t.Fatalf("ur %s: %v\n%s", strings.Join(args, " "), err, output)
+	}
+	return string(output)
+}
+
+// Runs one command that asks on the terminal, once it showed text, and
+// gives the person's answer.
+func (self *userReviewTerminal) confirm(t testing.TB, ctx context.Context, text string, answer string, args ...string) string {
+	t.Helper()
+	output, err := answerUserCliPrompt(t, self.terminal.command(ctx, self.terminal.executable, args...), text, "[y/N] ", answer, nil)
+	if err != nil {
+		t.Fatalf("ur %s: %v\n%s", strings.Join(args, " "), err, output)
+	}
+	return string(output)
+}
+
+// Types one prompt into `ur harness` on the agent and answers the terminal's text.
+func (self *userReviewTerminal) prompt(t testing.TB, ctx context.Context, name, text string) string {
+	t.Helper()
+	command := self.terminal.command(ctx, self.terminal.executable, "harness", "--agent="+name)
+	command.Stdin = strings.NewReader(text + "\n")
+	output, err := runUserCliWithoutTty(command)
+	if err != nil {
+		t.Fatalf("ur harness --agent=%s: %v\n%s", name, err, output)
+	}
+	return string(output)
+}
+
+// Decodes one of the app's JSON answers.
+func userReviewJson[T any](t testing.TB, raw string, err error) *T {
+	t.Helper()
+	value := new(T)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(raw), value); err != nil {
+		t.Fatalf("the app's answer does not read: %v", err)
+	}
+	return value
+}
+
+// Chooses agent's reviewer as the app does: the preview first, then the
+// person's tap on what it showed. scope is an agent, a program or neither.
+func (self *userReviewTerminal) choose(t testing.TB, agent, program, model string) *sidecar.HarnessReviewerPreview {
+	t.Helper()
+	raw, err := self.view.ReviewerPreview(agent, program, model)
+	preview := userReviewJson[sidecar.HarnessReviewerPreview](t, raw, err)
+	if preview.Quote == "" || preview.Summary == "" {
+		t.Fatalf("the reviewer sheet for %q showed nothing to agree to", fmt.Sprint(agent, program, model))
+	}
+	if err := self.view.SetReviewer(agent, program, model, preview.Quote, true); err != nil {
+		t.Fatalf("save the reviewer the app showed: %v", err)
+	}
+	return preview
+}
