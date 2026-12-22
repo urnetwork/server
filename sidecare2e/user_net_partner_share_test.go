@@ -28,7 +28,7 @@ import (
 
 // Two enrolled companies share one private TCP service. The two partner
 // devices carry traffic through the production contract gate and host policy.
-func TestE2eUserNet4(t *testing.T) {
+func TestE2eUserNet4Traffic(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := readUserNet4Qualification(t)
 	if qualification != nil {

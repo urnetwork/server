@@ -127,3 +127,9 @@ TestE2eUserUpd12	host-table	store5
 TestE2eUserUpd12	release-ur	store5
 TestE2eUserUpd13	host-table	store5
 TestE2eUserUpd13	release-ur	store5
+TestE2eUserNet1	host-table	store5
+TestE2eUserNet1Phone	host-table	store5
+TestE2eUserNet1Tun	host-table	store5
+TestE2eUserNet2	host-table	store5
+TestE2eUserNet3	host-table	store5
+TestE2eUserNet4	host-table	store5
