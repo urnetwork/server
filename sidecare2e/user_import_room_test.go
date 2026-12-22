@@ -47,6 +47,7 @@ type userImportRoom struct {
 	target    sidecar.EnclaveLifecycleTarget
 	install   *sidecar.ProgramImportInstall
 	trust     map[string]string
+	pack      *sidecar.ProgramImportSetup
 	archive   []byte
 	snapshot  sidecar.ProgramSha256
 	seal      sidecar.ProgramSha256
@@ -111,8 +112,9 @@ func (self *userImportRoom) guest(ctx context.Context) (sidecar.ProgramImportEnc
 	return &userImportRoomGuest{ProgramImportPublicForTest: public, room: self}, nil
 }
 
-// Writes the approved pack and runs its script in the container, which reaches loopback alone.
+// Writes the approved pack and runs its script in the container, whose one way out is the approved network's proxy.
 func (self *userImportRoomGuest) Setup(ctx context.Context, request *sidecar.ProgramImportSetup) error {
+	self.room.keepPack(request)
 	for name, data := range request.Pack {
 		if !filepath.IsLocal(name) {
 			return fmt.Errorf("the pack names %q", name)
@@ -128,7 +130,13 @@ func (self *userImportRoomGuest) Setup(ctx context.Context, request *sidecar.Pro
 	if request.Script == "" {
 		return ctx.Err()
 	}
-	_, err := self.room.exec(ctx, request.Environment, "/bin/sh", "-c", "cd pack && exec "+request.Script)
+	environment, stop, err := self.openSetupProxy(ctx, request.Network)
+	if err != nil {
+		return err
+	}
+	defer stop()
+	maps.Copy(environment, request.Environment)
+	_, err = self.room.exec(ctx, environment, "/bin/sh", "-c", "cd pack && exec "+request.Script)
 	return err
 }
 
