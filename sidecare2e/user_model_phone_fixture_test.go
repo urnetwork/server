@@ -47,19 +47,17 @@ func runUserModelPhoneCase(t *testing.T, run func(context.Context, *directComput
 		}
 		ctx, cancel := ledger.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
-		world := newDirectComputeWorld(t, ctx, ledger)
 		// The app's own agent declares its tools and its skill, which a model of a thousand tokens cannot carry.
 		// The larger window is priced so that a call's worst case stays the fixture's.
-		publishUserPolicyCatalog(t, ctx, world, func(answer *protocol.InferCatalogAnswer) {
-			for _, model := range answer.Models {
-				window := int64(model.ContextWindow) + int64(model.MaxOutput)
+		run(ctx, newExtendedDirectComputeWorld(t, ctx, ledger, &directFixtureClock{}, &directComputeExtension{
+			catalog: func(model *protocol.InferCatalogModel) {
+				size := model.ContextWindow + model.MaxOutput
 				model.Tools, model.ContextWindow = true, userModelPhoneWindow
-				widened := int64(model.ContextWindow) + int64(model.MaxOutput)
-				model.InputNanoUsdPerMillion = model.InputNanoUsdPerMillion * window / widened
-				model.OutputNanoUsdPerMillion = model.OutputNanoUsdPerMillion * window / widened
-			}
-		})
-		run(ctx, world, space)
+				widened := model.ContextWindow + model.MaxOutput
+				model.InputNanoUsdPerMillion = model.InputNanoUsdPerMillion * size / widened
+				model.OutputNanoUsdPerMillion = model.OutputNanoUsdPerMillion * size / widened
+			},
+		}), space)
 	})
 }
 
