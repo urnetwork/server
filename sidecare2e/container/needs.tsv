@@ -174,6 +174,7 @@ TestE2eUserSite5	host-table	store5
 TestE2eUserSite6	host-table	store5
 TestE2eUserSite7	host-table	store5
 TestE2eUserSite7	release-ur	store5
+TestE2eUserDay3	host-table	store5
 TestE2eUserHstr19	source	sidecar/harness_strength_prompt.go
 TestE2eUserHstr19	source	sidecar/harness_ur.go
 TestE2eUserHstr19	source	sidecar/infer_settings.go

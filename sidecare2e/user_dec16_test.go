@@ -180,7 +180,10 @@ func TestE2eUserDec16(t *testing.T) {
 
 		closing.Effects().Read(userDec16Effect, self.questions)
 		checkUserBot7Money(ctx, t, dana, opening, dana.client(dana.network.Owner()))
-		closing.Screens().Showed("laptop", "the app's view of the reopened runs", dana.desk.events.shown())
+		screen := "the app's view of the reopened runs"
+		closing.Screens().Showed("laptop", screen, dana.desk.events.shown())
+		closing.Screens().Says("laptop", screen, "Answered: Who counted the chairs?", userBot7ShownMeter(1, 1000), "Answered: Who moved the list?",
+			userBot7ShownMeter(1, 100))
 		closing.finish(ctx, t)
 		schedule.finish(t)
 	})
@@ -297,7 +300,7 @@ func (self *userDec16) askMoved(ctx context.Context, t testing.TB, run, strong *
 			continue
 		}
 		if failed {
-			t.Errorf("%s failed in the run that has both harnesses' tools", id)
+			t.Errorf("%s failed in the run that has both harnesses' tools: %s", id, event.Field("result"))
 		}
 		answered = append(answered, id)
 	}
@@ -521,13 +524,23 @@ func (self *userDec16) move(ctx context.Context, t testing.TB, run *userDec16Run
 func (self *userDec16) restart(ctx context.Context, t testing.TB) {
 	t.Helper()
 	desk, laptop := self.desk, self.network.Owner()
-	self.closing.Screens().Showed("laptop", "the app's view of the runs", desk.events.shown())
+	screen := "the app's view of the runs"
+	self.closing.Screens().Showed("laptop", screen, desk.events.shown())
+	self.closing.Screens().Says("laptop", screen, "Answered: Which chairs are new since the bench?", userBot7ShownMeter(1, 1000), userBot7ShownMeter(1, 100))
 	desk.model.check(t)
 	desk.app.Close()
 	desk.daemon.Close()
 	// as ur daemon stops its networks: each run's session is given back while the store still answers
 	if err := desk.core.CloseAndWait(ctx); err != nil {
 		t.Fatalf("stop the laptop: %v", err)
+	}
+	// a build from this tree pins no release key, so the restarted laptop drops the policy and ticket the case signed,
+	// until attachUserFlPolicy gives it the case's key again
+	for _, held := range []string{"compute policy", "freshness ticket"} {
+		if err := self.closing.Surprises().Expect("the restarted laptop's build pins no release key, and so not the case's own", sidecartest.CaseSurpriseError,
+			`^\[attest\]the `+held+` held is refused by this build, and is dropped: compute policy refused: this build pins no release key$`, 1, 1); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := laptop.Restart(ctx); err != nil {
 		t.Fatalf("restart the laptop: %v", err)
@@ -598,7 +611,13 @@ func (self *userDec16) reopened(ctx context.Context, t testing.TB) {
 			t.Errorf("the app shows %s in a harness it calls %q, want %q", run.name, strengths[run.name], run.strength)
 		}
 	}
-	self.closing.Screens().Showed("laptop", "the app's list of the reopened runs", raw)
+	screen := "the app's list of the reopened runs"
+	self.closing.Screens().Showed("laptop", screen, raw)
+	parts := []string{`"harness":"weak"`, `"harness":"strong"`}
+	for _, run := range self.runs {
+		parts = append(parts, run.name)
+	}
+	self.closing.Screens().Says("laptop", screen, parts...)
 }
 
 // Every call of run as the phone rebuilds it from the signed session.

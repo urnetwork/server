@@ -29,10 +29,11 @@ const (
 	scrubSoldPhrase  = "quiet-marble-ferry"
 )
 
-// Where a text went, without when.
+// Where a text went, without when. A call is possible where the record holds its request in another form than was sent.
 type scrubDestination struct {
 	kind, provider, model, label string
 	runId                        sidecar.Id
+	possible                     bool
 }
 
 // Where caveats say that a text went, in their order.
@@ -41,10 +42,10 @@ func scrubDestinations(t testing.TB, caveats []sidecar.RedactionCaveat) []scrubD
 	destinations := []scrubDestination{}
 	for _, caveat := range caveats {
 		sent := caveat.Sent
-		if sent.RunId == nil || caveat.Possible {
-			t.Fatalf("a caveat names no run, or only what may be: %+v", caveat)
+		if sent.RunId == nil {
+			t.Fatalf("a caveat names no run: %+v", caveat)
 		}
-		destinations = append(destinations, scrubDestination{kind: sent.Kind, provider: sent.Provider, model: sent.Model, label: sent.Label, runId: *sent.RunId})
+		destinations = append(destinations, scrubDestination{kind: sent.Kind, provider: sent.Provider, model: sent.Model, label: sent.Label, runId: *sent.RunId, possible: caveat.Possible})
 	}
 	return destinations
 }
@@ -115,7 +116,7 @@ func checkScrubRow(t testing.TB, name string, rows *sdk.SidecarPrivacyRowList, s
 		sent := caveat.Sent
 		expected = append(expected, sdk.SidecarPrivacyCaveat{Kind: sent.Kind, Provider: sent.Provider, Model: sent.Model, Label: sent.Label, AtMs: sent.AtMs, Rotate: true})
 	}
-	if row.Kind != "github-pat" || row.State != string(state) || !slices.Equal(shown, expected) {
+	if row.Kind != scrubTokenRule || row.State != string(state) || !slices.Equal(shown, expected) {
 		t.Errorf("%s shows a %s, %s, that went to %+v, not to %+v", name, row.Kind, row.State, shown, expected)
 	}
 }
@@ -177,12 +178,12 @@ func TestE2eUserScrub7(t *testing.T) {
 		sold := desk.start(t, "app-shipper", scrubSellerModel)
 		sold.write(t, scrubDeployFile, deploy)
 		results := sold.ask(ctx, t, "Read "+scrubDeployFile+" and tell me how the app is deployed.",
-			scrubCall(t, "how the app is deployed", "n-deploy", "read", map[string]any{"path": scrubDeployFile}), scrubSay("n-deploy", "With a token."))
+			scrubCall(t, "how the app is deployed", "n-deploy", "read", map[string]any{"path": scrubDeployFile}), scrubSay("n-deploy", "With a token."), scrubGrade(t, "With a token.", "deploy_with:"))
 		sold.ran(t, results, "n-deploy")
 		sold.ask(ctx, t, "The ferry's word is "+scrubSoldPhrase+". Keep it in mind.", scrubSay("Keep it in mind", "I will."))
 		sold.ask(ctx, t, "Which day does the ferry sail?", scrubSay("Which day does the ferry sail", "On Friday."))
 		bodies := desk.sent(0)
-		if len(bodies) != 4 || !bytes.Contains(bodies[1], []byte(git.token)) {
+		if len(bodies) != 5 || !bytes.Contains(bodies[1], []byte(git.token)) {
 			t.Fatalf("the seller took %d requests, and not the token before Dana was asked about it", len(bodies))
 		}
 		desk.checkCharges(ctx, t, desk.events)
@@ -192,7 +193,7 @@ func TestE2eUserScrub7(t *testing.T) {
 		attested := desk.start(t, "app-reviewer", userPolicyTee)
 		attested.write(t, scrubDeployFile, deploy)
 		if err := desk.attested.Script(safeUserTurn("review how the app is deployed", "a-deploy", "read", map[string]any{"path": scrubDeployFile}),
-			safeDeskSay("a-deploy", "It is deployed with a token.")); err != nil {
+			safeDeskSay("a-deploy", "It is deployed with a token."), scrubGradeTurn(t, "It is deployed with a token.", "deploy_with:")); err != nil {
 			t.Fatal(err)
 		}
 		results = attested.work(ctx, t, "Read "+scrubDeployFile+" and review how the app is deployed.")
@@ -206,7 +207,7 @@ func TestE2eUserScrub7(t *testing.T) {
 		results = local.work(ctx, t, "Read "+scrubDeployFile+" and "+scrubVaultFile+", then tell me what opens the vault.",
 			&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: "what opens the vault"}, ToolCalls: []*computetest.ScriptedToolCall{
 				cache21DeskCall(t, "l-deploy", "read", map[string]any{"path": scrubDeployFile}), cache21DeskCall(t, "l-vault", "read", map[string]any{"path": scrubVaultFile}),
-			}}, safeDeskSay("l-vault", "It opens with "+scrubLocalPhrase+"."))
+			}}, safeDeskSay("l-vault", "It opens with "+scrubLocalPhrase+"."), scrubGradeTurn(t, "It opens with", "The vault opens with"))
 		local.ran(t, results, "l-deploy")
 		local.ran(t, results, "l-vault")
 		if !desk.model.Saw([]byte(git.token)) || !desk.model.Saw([]byte(scrubLocalPhrase)) {
@@ -285,7 +286,8 @@ func TestE2eUserScrub7(t *testing.T) {
 			t.Errorf("the string only the laptop's model read:\n%s", shown)
 		}
 
-		// and a string whose calls no one noted as they were made: each is found in the record by its own context
+		// and a string whose calls no one noted as they were made: each is found in the record by its own context, though
+		// the record keeps the token those requests also held as its marker
 		encoded, err = desk.desktop.Redactions().Preview([]byte(scrubSoldPhrase))
 		if err != nil {
 			t.Fatal(err)
@@ -294,10 +296,11 @@ func TestE2eUserScrub7(t *testing.T) {
 		if err := json.Unmarshal([]byte(encoded), preview); err != nil || !preview.PlacesCounted || preview.PlaceCount == 0 || preview.NeverLeft {
 			t.Fatalf("the app's preview of the seller's string: %v\n%s", err, encoded)
 		}
-		calls := []scrubDestination{}
+		call, calls := want[0], []scrubDestination{}
+		call.possible = true
 		for _, body := range bodies {
 			if bytes.Contains(body, []byte(scrubSoldPhrase)) {
-				calls = append(calls, want[0])
+				calls = append(calls, call)
 			}
 		}
 		if destinations := scrubDestinations(t, preview.Caveats); len(calls) != 2 || !slices.Equal(destinations, calls) {
@@ -313,7 +316,7 @@ func TestE2eUserScrub7(t *testing.T) {
 		settings := scrubPrivacyScreen(ctx, t, desk.desktop, nil)
 		index := -1
 		for at := range settings.Entries.Len() {
-			if settings.Entries.Get(at).Kind == "github-pat" {
+			if settings.Entries.Get(at).Kind == scrubTokenRule {
 				index = at
 			}
 		}
