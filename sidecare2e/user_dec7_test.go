@@ -548,9 +548,12 @@ func TestE2eUserDec7(t *testing.T) {
 			network: team.T3Network, client: ana.Follower().Client(),
 			deviceNames: map[sidecar.Id]string{deviceName(ana): "Ana's laptop", deviceName(devices[0]): "Cleo's laptop", deviceName(devices[1]): "Cleo's phone"},
 			draws:       map[string]int64{sidecar.QuotaMeterEvs: 1},
+			// Cleo's first device admits her second. Her laptop made the vault, so her phone becomes an admin of it with the
+			// first erasure she confirms there (RECORD.md section 8); Ana made the Team's record and is one already.
 			statements: []string{
-				"repo_create(team_directory) by Ana's laptop", "repo_create(team_record) by Ana's laptop", "repo_grant by Ana's laptop",
-				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop", "sidecar_admit by Ana's laptop", "repo_create(vault) by Cleo's laptop",
+				"repo_create(directory) by Ana's laptop", "repo_create(team_record) by Ana's laptop", "repo_grant by Ana's laptop",
+				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop", "sidecar_admit by Cleo's laptop", "repo_create(vault) by Cleo's laptop",
+				"repo_admin by Cleo's phone",
 			},
 		})
 		closing.finish(ctx, t)

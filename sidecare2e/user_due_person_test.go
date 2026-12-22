@@ -121,17 +121,23 @@ func due22AwaitLowered(ctx context.Context, t testing.TB, what string, policy, c
 // Wait until no lowered thread is left. A lowered thread ends with its work.
 func due22AwaitNone(ctx context.Context, t testing.TB, what string) {
 	t.Helper()
+	due22AwaitLeft(ctx, t, what, 0)
+}
+
+// Wait until no more than most lowered threads are left.
+func due22AwaitLeft(ctx context.Context, t testing.TB, what string, most int) {
+	t.Helper()
 	ticker := time.NewTicker(5 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		threads := due22Lowered(t)
-		if len(threads) == 0 {
+		if len(threads) <= most {
 			return
 		}
 		select {
 		case <-ticker.C:
 		case <-ctx.Done():
-			t.Fatalf("%s left lowered threads %+v: %v", what, threads, ctx.Err())
+			t.Fatalf("%s left lowered threads %+v, want %d: %v", what, threads, most, ctx.Err())
 		}
 	}
 }
@@ -622,13 +628,19 @@ func (self *due22Case) checkTargets(ctx context.Context, t testing.TB, private f
 	critical.await(ctx, t, "the turn after its launch")
 	helper[0].await(ctx, t, "the helper's search")
 	helper[0].release()
-	due22AwaitLowered(ctx, t, "the helper's search", due22First, 1)
+	self.app.awaitWhere(ctx, t, "the helper's search", func(event *sidecar.HarnessEvent) bool {
+		var id string
+		return event.Type == sidecar.HarnessEventToolExecutionStart && event.Decode("toolCallId", &id) && id == helper[0].calls[0].Id
+	}, 1)
+	// The call of the agent's own turn, which the test holds, is lowered too.
+	const own = 1
+	due22AwaitLowered(ctx, t, "the helper's search beside the agent's own call", due22First, own+1)
 
 	// Critical heat pauses the helper. The turn Sam asked for goes on.
 	waits := self.app.hostWaits(self.laptop, "thermal")
 	self.read(ctx, t, self.laptop, func(sample *sidecar.HarnessHostSample) { sample.Thermal = "critical" })
 	self.app.awaitHostWaits(ctx, t, self.laptop, "thermal", waits, 1)
-	due22AwaitNone(ctx, t, "critical heat")
+	due22AwaitLeft(ctx, t, "critical heat", own)
 	critical.release()
 	wait.await(ctx, t, "the turn after its search at critical heat")
 	if again := self.app.hostWaits(self.laptop, "thermal"); again != waits+1 {

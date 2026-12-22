@@ -199,9 +199,11 @@ func TestE2eUserPick12(t *testing.T) {
 			claims = append(claims, userPick12Says(fmt.Sprintf("Try %d is done. I wrote %s.", index+1, written)))
 		}
 		world.answerQwen(t, claims...)
+		// a strong model says what it understood before its first write (§35.6)
 		answerUserPickPlan(t, world.companies.grok, "grok-4.7",
-			computetest.FakePlanTurn{ToolCalls: []computetest.FakePlanToolCall{{Id: "call_servers", Name: "write",
-				Arguments: fmt.Sprintf(`{"path":%q,"content":%q}`, written, whole)}}},
+			computetest.FakePlanTurn{ToolCalls: []computetest.FakePlanToolCall{
+				{Id: "call_plan", Name: sidecar.AgentToolWorkPlan, Arguments: `{"goal":"List both servers beside the app","done":"The file names both.","first_pass":["write the file"],"deadline":"Within the hour"}`},
+				{Id: "call_servers", Name: "write", Arguments: fmt.Sprintf(`{"path":%q,"content":%q}`, written, whole)}}},
 			computetest.FakePlanTurn{TextDeltas: []string{listed}})
 		asked := "List both servers beside the app. " + world.T3().Net().Capture().CanaryText(userPickQuestion)
 		events, err := chat.pickTurn(ctx, asked)
