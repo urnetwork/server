@@ -176,6 +176,8 @@ func initTaskSchedule(ctx context.Context) {
 		// daily, pro at each network's own subscription cycle (granted at
 		// renewal, swept hourly), referral every referral period
 		controller.ScheduleRefreshFreeTransferBalances(clientSession, tx)
+		// half an hour into the day, a day that stopped is finished
+		controller.ScheduleCheckFreeTransferBalances(clientSession, tx)
 		controller.ScheduleRefreshProCycleTransferBalances(clientSession, tx)
 		// each Embed allowance's month (hourly, and at the start of each
 		// month; model/network_embed_grant_model.go)
@@ -612,6 +614,10 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			controller.RefreshFreeTransferBalances,
 			controller.RefreshFreeTransferBalancesPost,
 			"bringyour.com/bringyour/controller.RefreshFreeTransferBalances",
+		),
+		task.NewTaskTargetWithPost(
+			controller.CheckFreeTransferBalances,
+			controller.CheckFreeTransferBalancesPost,
 		),
 		task.NewTaskTargetWithPost(
 			controller.RebuildPointsLeaderboard,

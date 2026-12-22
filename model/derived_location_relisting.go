@@ -85,7 +85,8 @@ func GetLiveConnectionListings(ctx context.Context, clientIds []server.Id) []*Co
 // radius stay beside the listing, as a derived or a lookup listing stores
 // them; without, both are cleared, as a probed listing stores them, so the
 // derive phase reads that connection's genesis from the probe. Only the
-// location columns change; the classification of its address stays.
+// location columns change; the classification of its address stays, the
+// subscriber mark among it (placeOnlyLocationWriteTokens).
 //
 // The write applies only while the connection is still live and listed as
 // `listing` read it, under the row's lock: a connection that a connect located
@@ -101,6 +102,7 @@ func RelistConnection(ctx context.Context, listing *ConnectionListing, locationI
 		if countryLocationId == nil {
 			return
 		}
+		tokens := newPlaceOnlyLocationWriteTokens()
 		tag, err := tx.Exec(
 			ctx,
 			`
@@ -128,7 +130,9 @@ func RelistConnection(ctx context.Context, listing *ConnectionListing, locationI
 				region_location_id = $5,
 				country_location_id = $6,
 				genesis_location_id = CASE WHEN $7 THEN network_client_location.genesis_location_id END,
-				accuracy_km = CASE WHEN $7 THEN network_client_location.accuracy_km END
+				accuracy_km = CASE WHEN $7 THEN network_client_location.accuracy_km END,
+				arin_quality_write_token = $8,
+				arin_old_quality_write_token = $9
 			FROM listed
 			WHERE network_client_location.connection_id = listed.connection_id
 			`,
@@ -139,6 +143,8 @@ func RelistConnection(ctx context.Context, listing *ConnectionListing, locationI
 			regionLocationId,
 			countryLocationId,
 			keepGenesis,
+			tokens.latest,
+			tokens.old,
 		)
 		server.Raise(err)
 		relisted = 0 < tag.RowsAffected()
