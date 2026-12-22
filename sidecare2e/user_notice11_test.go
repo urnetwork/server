@@ -147,6 +147,9 @@ func (self *notice11Viewer) open(t testing.TB, id string) (*notice11Message, str
 	if err != nil || json.Unmarshal([]byte(answer), message) != nil {
 		t.Fatalf("the phone's message was answered %q: %v", answer, err)
 	}
+	if message.Ok && message.Read != nil {
+		self.screens.Showed("phone", "message", message.Read.Text)
+	}
 	return message, answer
 }
 
@@ -220,6 +223,7 @@ func (self *notice11Viewer) folder(t testing.TB, name string) []string {
 		subjects = append(subjects, message.Subject)
 	}
 	slices.Sort(subjects)
+	self.screens.Showed("phone", name, strings.Join(subjects, "\n"))
 	return subjects
 }
 
@@ -296,7 +300,6 @@ func TestE2eUserNotice11(t *testing.T) {
 		if !shown.Ok || shown.Read == nil || !strings.Contains(shown.Read.Text, concertLine) {
 			t.Fatalf("the phone did not open the message: %s", answer)
 		}
-		closing.Screens().Showed("phone", "message", shown.Read.Text)
 		closing.Screens().Says("phone", "message", concertLine, disguisedUrl)
 		// no part of the HTML reaches the screen, so nothing there can load
 		for _, hidden := range []string{"open.gif", "<img", "collect.example/other"} {
@@ -478,7 +481,7 @@ func TestE2eUserNotice11(t *testing.T) {
 			},
 			draws: map[string]int64{sidecar.QuotaMeterMx: int64(len(concertLine)), sidecar.QuotaMeterEvs: int64(len(concertLine))},
 			statements: []string{
-				"repo_create(directory) by Dana's laptop", "repo_create(mailcfg) by Dana's laptop", "repo_create(vault) by Dana's laptop",
+				"repo_create(directory) by Dana's laptop", "repo_create(mailcfg) by Dana's laptop",
 				"repo_create(mailbox) by Dana's laptop", "sidecar_admit by Dana's laptop",
 			},
 		})

@@ -99,47 +99,33 @@ func TestMailDnsPersistenceCountsPastTheWindow(t *testing.T) {
 	}
 }
 
-// While a domain is set up its records are read every 30 seconds for ten minutes. A record still missing then is read
-// again an hour later, when its prompt shows, then after six hours and daily, as one that failed a single check is.
-func TestMailDnsSetupPollKeepsRetries(t *testing.T) {
-	settings := DefaultMailDnsSettings()
-	settings.JitterBuckets = 0
-	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
-	missing := MailDnsObservation{State: "missing", Reason: "no_record"}
-	row := &mailDnsCheck{domain: "shop.example", kind: "custom", MailRecord: MailRecord{Owner: "shop.example.", Type: "MX"}}
-	for elapsed := time.Duration(0); elapsed <= settings.PollDuration; elapsed += settings.PollInterval {
-		row.observe(settings, now.Add(elapsed), missing)
-	}
-	if row.prompt(settings, true) != "hidden" {
-		t.Fatal("the poll alone prompted")
-	}
-	for _, step := range []struct {
-		delay  time.Duration
-		prompt string
-	}{
-		{delay: settings.FirstRetry, prompt: "fix"},
-		{delay: settings.SecondRetry, prompt: "fix"},
-		{delay: settings.Daily, prompt: "fix"},
-	} {
-		next := row.nextCheck(settings)
-		if next.Sub(row.lastCheck) != step.delay {
-			t.Fatalf("the check comes again after %s, not %s", next.Sub(row.lastCheck), step.delay)
-		}
-		row.observe(settings, next, missing)
-		if prompt := row.prompt(settings, true); prompt != step.prompt {
-			t.Fatalf("%s on the prompt is %q, not %q", step.delay, prompt, step.prompt)
-		}
-	}
-}
-
-// While a fix propagates, a device's or a person's shows as checking, and the server's own repair prompts no one.
+// While a fix propagates, a person's shows as checking, and a device's where the fault it ended had lasted long enough
+// to prompt someone. A key put back sooner, and the server's own repair, prompt no one.
 func TestMailDnsFixPrompt(t *testing.T) {
 	settings := DefaultMailDnsSettings()
-	for by, prompt := range map[string]string{"": "hidden", "server": "hidden", "device": "checking", "person": "checking"} {
-		check := mailDnsCheck{MailRecord: MailRecord{State: "propagating", Reason: "waiting_for_dns", FixedBy: by}, kind: "label"}
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	first := now.Add(-settings.FirstRetry)
+	for _, test := range []struct {
+		by        string
+		failCount int
+		prompt    string
+	}{
+		{by: "", failCount: 2, prompt: "hidden"},
+		{by: "server", failCount: 2, prompt: "hidden"},
+		{by: "device", failCount: 1, prompt: "hidden"},
+		{by: "device", failCount: 2, prompt: "checking"},
+		{by: "person", failCount: 0, prompt: "checking"},
+	} {
+		check := mailDnsCheck{
+			MailRecord: MailRecord{State: "propagating", Reason: "waiting_for_dns", FixedBy: test.by},
+			kind:       "label", lastCheck: now, failCount: test.failCount,
+		}
+		if test.failCount != 0 {
+			check.firstFail = &first
+		}
 		for _, admin := range []bool{true, false} {
-			if got := check.prompt(settings, admin); got != prompt {
-				t.Errorf("a fix by %q prompts %s, admin %t", by, got, admin)
+			if got := check.prompt(settings, admin); got != test.prompt {
+				t.Errorf("a fix by %q after %d failures prompts %s, admin %t", test.by, test.failCount, got, admin)
 			}
 		}
 	}

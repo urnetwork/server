@@ -9,11 +9,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -76,99 +74,11 @@ type inst20Visit struct {
 }
 
 // Serves the staged ur.io (testdata/inst20/stage.sh) through its own Nginx rules, with the release's scripts and sums
-// where a promotion puts them, and answers its host and port. Only where things are changes: the port, the folders, the
-// brotli module and add_header_inherit, which the worker's older Nginx has not. So the policy header of a location that
-// sets headers of its own is not here, and is not this test's.
+// where a promotion puts them, and answers its host and port.
 func serveInst20Site(t *testing.T, site string, address string, files map[string][]byte) {
 	t.Helper()
-	work := t.TempDir()
-	root := filepath.Join(work, "www")
-	dist := filepath.Join(site, "dist")
-	// the pages where they are staged, and beside them the release's files, which only a promotion adds
-	if err := filepath.WalkDir(dist, func(name string, entry os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		inside, err := filepath.Rel(dist, name)
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() {
-			return os.MkdirAll(filepath.Join(root, inside), 0o700)
-		}
-		return os.Symlink(name, filepath.Join(root, inside))
-	}); err != nil {
-		t.Fatal(err)
-	}
-	for name, data := range files {
-		site1Write(t, filepath.Join(root, name), data)
-	}
-	config := string(site1Read(t, filepath.Join(site, "nginx.conf.j2")))
-	temporary := ""
-	for _, module := range []string{"client_body", "proxy", "fastcgi", "uwsgi", "scgi"} {
-		temporary += fmt.Sprintf("    %s_temp_path %q;\n", module, filepath.Join(work, module))
-	}
-	for _, change := range [][2]string{
-		{"user www-data;\n", "daemon off;\nmaster_process off;\n"},
-		{"pid /run/nginx.pid;", fmt.Sprintf("pid %q;", filepath.Join(work, "nginx.pid"))},
-		{"include /etc/nginx/modules-enabled/*.conf;\n", ""},
-		{"http {\n", "http {\n" + temporary},
-		{"/etc/nginx/mime.types", filepath.Join(site, "mime.types")},
-		{"/etc/nginx/ur-io-csp-hashes.conf", filepath.Join(site, "ur-io-csp-hashes.conf")},
-		{"brotli_static on;", ""},
-		{"add_header_inherit merge;", ""},
-		{"listen 80 default_server;", "listen " + address + " default_server;"},
-		{"listen 80;", "listen " + address + ";"},
-		{"root /www/preview.ur.io;", fmt.Sprintf("root %q;", root)},
-	} {
-		if !strings.Contains(config, change[0]) {
-			t.Fatalf("ur.io's Nginx rules no longer hold %q", change[0])
-		}
-		config = strings.ReplaceAll(config, change[0], change[1])
-	}
-	name := filepath.Join(work, "nginx.conf")
-	site1Write(t, name, []byte(config))
-	program, err := exec.LookPath("nginx")
-	if err != nil {
-		t.Skipf("not run: nginx, which serves ur.io, is not on this machine: %v", err)
-	}
-	ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
-	command := exec.CommandContext(ctx, program, "-p", work, "-c", name)
-	log := &bytes.Buffer{}
-	command.Stdout, command.Stderr = log, log
-	if err := command.Start(); err != nil {
-		cancel()
-		t.Fatal(err)
-	}
-	done := make(chan struct{})
-	go func() {
-		command.Wait()
-		close(done)
-	}()
-	t.Cleanup(func() {
-		cancel()
-		<-done
-		if t.Failed() {
-			t.Logf("nginx:\n%s", log)
-		}
-	})
-	ready := time.NewTicker(10 * time.Millisecond)
-	defer ready.Stop()
-	deadline := time.NewTimer(30 * time.Second)
-	defer deadline.Stop()
-	for {
-		if connection, err := net.Dial("tcp", address); err == nil {
-			connection.Close()
-			return
-		}
-		select {
-		case <-done:
-			t.Fatalf("ur.io's Nginx ended before it answered:\n%s", log)
-		case <-deadline.C:
-			t.Fatal("ur.io's Nginx did not answer")
-		case <-ready.C:
-		}
-	}
+	server := &siteServer{Rules: site, Address: address, Pages: filepath.Join(site, "dist"), Files: files}
+	server.serve(t)
 }
 
 // What ur.io answers a path, following no redirect.

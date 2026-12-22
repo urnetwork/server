@@ -18,6 +18,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
@@ -75,10 +76,10 @@ func forbidUserScrub18Keys(t testing.TB, desk *userParDesk, deviceCount int) {
 	}
 }
 
-// The one value a run asked about, on the machine whose list holds it.
-func userScrub18Asked(t testing.TB, machine *userParMachine, token string) *sidecar.RedactionEntry {
+// The one value a run asked about, in the app of the machine whose list holds it.
+func userScrub18Asked(t testing.TB, app *sdk.Sidecar, token string) *sidecar.RedactionEntry {
 	t.Helper()
-	view, raw := userScrubList(t, machine)
+	view, raw := userScrubList(t, app)
 	if len(view.Entries) != 1 || view.Entries[0].State != sidecar.RedactionStateAsked || view.Entries[0].Rule != userScrub18Rule ||
 		len(view.Asks) != 1 || !view.Asks[0].Open() || !view.DeviceOnly || strings.Contains(raw, token) {
 		t.Fatalf("the list after the run reads %s", raw)
@@ -86,14 +87,14 @@ func userScrub18Asked(t testing.TB, machine *userParMachine, token string) *side
 	return view.Entries[0]
 }
 
-// Dana answers Redact for entry on the machine whose list asks, and its list then holds it as redacted.
-func redactUserScrub18(t testing.TB, machine *userParMachine, entry *sidecar.RedactionEntry, token string) {
+// Dana answers Redact for entry in the app of the machine whose list asks, and its list then holds it as redacted.
+func redactUserScrub18(t testing.TB, app *sdk.Sidecar, entry *sidecar.RedactionEntry, token string) {
 	t.Helper()
-	raw, err := machine.app.Redactions().Decide(string(userProgramJson(t, []*sidecar.RedactionDecision{{EntryId: entry.Id, Answer: sidecar.RedactionAnswerRedact}})))
+	raw, err := app.Redactions().Decide(string(userProgramJson(t, []*sidecar.RedactionDecision{{EntryId: entry.Id, Answer: sidecar.RedactionAnswerRedact}})))
 	if decided := userReviewJson[sidecar.RedactionDecided](t, raw, err); !slices.Equal(decided.EntryIds, []string{entry.Id}) || len(decided.ClosedAskIds) != 1 || !decided.HistoryRewritePending {
 		t.Errorf("the answer Redact gives %s", raw)
 	}
-	view, list := userScrubList(t, machine)
+	view, list := userScrubList(t, app)
 	if len(view.Entries) != 1 || view.Entries[0].Id != entry.Id || view.Entries[0].State != sidecar.RedactionStateRedact || view.Entries[0].DecidedMs == 0 ||
 		!view.DeviceOnly || strings.Contains(list, token) {
 		t.Errorf("the list after the answer reads %s", list)
@@ -197,7 +198,7 @@ func (self *userScrub18Audit) check(ctx context.Context, t testing.TB, desk *use
 func TestE2eUserScrub18(t *testing.T) {
 	args := &userParDeskArgs{Who: "dana", Team: true, Models: []*sidecar.InferManifestModel{userParDeskModel(userScrub18Model, sidecar.HarnessStrengthStrong)}}
 	withUserParDesk(t, "SCRUB-18", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
-		serveUserScrub(t, desk.laptop)
+		app := serveUserScrub(ctx, t, desk.laptop)
 		audit := newUserScrub18Audit(ctx, t, desk)
 		token := userScrub18Token("Ps4Jq8Lm1Oh5")
 		agent := desk.laptop.open(ctx, t, "dana-desk", userParDeskModelName(userScrub18Model))
@@ -206,14 +207,14 @@ func TestE2eUserScrub18(t *testing.T) {
 		agent.settled(t, from)
 		agent.finish(t)
 		userBot4Flush(ctx, t, desk.laptop.writer)
-		entry := userScrub18Asked(t, desk.laptop, token)
+		entry := userScrub18Asked(t, app, token)
 		secrets := forbidUserScrub18Entry(desk, t, token, entry)
 		before := map[sidecar.Id]bool{}
 		for _, held := range userScrubEntries(ctx, t, desk.reader.Reader(), desk.vaultId) {
 			before[held.EntryId] = true
 		}
 
-		redactUserScrub18(t, desk.laptop, entry, token)
+		redactUserScrub18(t, app, entry, token)
 		desk.outage(ctx, t, desk.vaultId, userBot5VaultPath)
 		userBot4Flush(ctx, t, desk.laptop.writer)
 		checkUserScrubReserved(ctx, t, desk)
@@ -247,8 +248,7 @@ func TestE2eUserScrub18Enclave(t *testing.T) {
 	container := newUserParContainer(t)
 	args := &userParDeskArgs{Who: "dana", Build: container, Models: []*sidecar.InferManifestModel{userParDeskModel(userScrub18Model, sidecar.HarnessStrengthStrong)}}
 	withUserParDesk(t, "SCRUB-18", args, func(ctx context.Context, t testing.TB, desk *userParDesk) {
-		serveUserScrub(t, desk.laptop)
-		serveUserScrub(t, desk.build)
+		laptop, enclave := serveUserScrub(ctx, t, desk.laptop), serveUserScrub(ctx, t, desk.build)
 		repoId := desk.repo(ctx, t, map[string]string{readme: desk.canary("The staging desk's notes") + "\n"})
 		token := userScrub18Token("Hy9Ro2Vt6Ek3")
 		line := "The staging desk takes " + token + " at the door."
@@ -268,26 +268,26 @@ func TestE2eUserScrub18Enclave(t *testing.T) {
 		if text := read("read-first", "Read what the staging desk takes."); !strings.Contains(text, token) {
 			t.Errorf("before any answer the enclave's model read %q", text)
 		}
-		entry := userScrub18Asked(t, desk.build, token)
+		entry := userScrub18Asked(t, enclave, token)
 		secrets := forbidUserScrub18Entry(desk, t, token, entry)
-		if view, raw := userScrubList(t, desk.laptop); len(view.Entries) != 0 || !view.DeviceOnly {
+		if view, raw := userScrubList(t, laptop); len(view.Entries) != 0 || !view.DeviceOnly {
 			t.Errorf("the laptop's list has the enclave's value: %s", raw)
 		}
 
 		// Dana redacts it on her laptop, whose list is not the enclave's
-		raw, err := desk.laptop.app.Redactions().Redact([]byte(token))
+		raw, err := laptop.Redactions().Redact([]byte(token))
 		if decided := userReviewJson[sidecar.RedactionDecided](t, raw, err); len(decided.EntryIds) != 1 || decided.EntryIds[0] == entry.Id {
 			t.Errorf("the laptop redacts the enclave's token as %s, beside the enclave's %s", raw, entry.Id)
 		} else {
-			view, _ := userScrubList(t, desk.laptop)
+			view, _ := userScrubList(t, laptop)
 			for label, value := range forbidUserScrub18Entry(desk, t, token, view.Entries[0]) {
 				secrets["the laptop's name of "+label] = value
 			}
 		}
-		if still := userScrub18Asked(t, desk.build, token); still.Id != entry.Id {
+		if still := userScrub18Asked(t, enclave, token); still.Id != entry.Id {
 			t.Errorf("the enclave asks about %s, want %s", still.Id, entry.Id)
 		}
-		redactUserScrub18(t, desk.build, entry, token)
+		redactUserScrub18(t, enclave, entry, token)
 		desk.outage(ctx, t, repoId, readme)
 
 		// from then on the enclave masks its own tool's result, before its model and in the record
