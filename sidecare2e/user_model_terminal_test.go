@@ -540,7 +540,7 @@ func newUserModelTerminal(t testing.TB, ctx context.Context, world *directComput
 	if err := daemon.AddSidecar(running.Identity().NetworkId, running); err != nil {
 		t.Fatal(err)
 	}
-	methods := append(sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx, Pull: pull}), sidecar.HarnessDaemonMethods()...)
+	methods := append(sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx, Pull: pull}), daemon.HarnessMethods()...)
 	for _, method := range methods {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
