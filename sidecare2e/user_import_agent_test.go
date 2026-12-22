@@ -166,11 +166,9 @@ func TestE2eUserImp8(t *testing.T) {
 		}
 
 		// Also: with automatic approvals on, an import's message is hers to decide all the same, and no classifier reads it
-		classifier := &safeDesk{settings: DefaultSafeDeskSettings(), laptop: world.desk.device}
+		classifier := &safeDesk{settings: DefaultSafeDeskSettings(), laptop: world.desk.device, desktop: world.desk.app}
 		classifier.installCheck(ctx, t)
-		if err := world.desk.app.AckDisclosure(safeDeskAutoNotice); err != nil {
-			t.Fatalf("turn on automatic approvals: %v", err)
-		}
+		classifier.acknowledge(ctx, t, safeDeskAutoNotice)
 		room.tool(ctx, t, "agent_send", map[string]any{"to": "planner", "subject": "Tests", "body": automatic})
 		card = world.importCard(ctx, t, "agent_send", "planner", automatic)
 		room.requireWaits(ctx, t)
@@ -209,8 +207,7 @@ func TestE2eUserImp10(t *testing.T) {
 			t.Fatalf("write Dana's guide: %v", err)
 		}
 		room := world.get(ctx, t, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
-		// the room reaches out, as its settings say: until its daemon applied them it reads no file (DESIGN-COMPUTE 7.8)
-		(&par15RoomEdge{}).install(ctx, t, room.room.guest.Sidecar())
+		world.applyEgress(ctx, t, room)
 		standing := func(path string) string {
 			t.Helper()
 			var content bytes.Buffer
@@ -241,7 +238,7 @@ func TestE2eUserImp10(t *testing.T) {
 		// a read needs nobody, and what it answers is marked untrusted, in a tainted run
 		room.tool(ctx, t, "evs_read", map[string]any{"repo": notes.String(), "path": "guide.md"})
 		if reply, failed := room.awaitAnswer(ctx, t); failed || !strings.Contains(string(reply.Result), "verbena") || !strings.Contains(string(reply.Result), "untrusted") {
-			t.Errorf("the import's read answered %s%s", reply.Refusal, reply.Result)
+			t.Errorf("the import's read answered %s%s\n%s", reply.Refusal, reply.Result, world.logged(room, "[harness]"))
 		}
 		if pending := world.importCards(); len(pending) != 0 {
 			t.Errorf("a read left %d cards", len(pending))
