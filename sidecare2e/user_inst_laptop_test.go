@@ -73,6 +73,10 @@ type inst1World struct {
 	sessions []*inst1Run
 	// What the laptop's sessions had signed beside its admission: each statement's kind and its signer.
 	statements [][2]string
+	// The devices the case admitted beside the first, the phone and the laptop, by what the case calls each.
+	devices map[sidecar.Id]string
+	// The entries Dana erased, which no longer say anything of their run.
+	erased map[sidecar.Id]bool
 }
 
 // Runs one case on Dana's network, whose laptop is laid out as home says and runs binary as its `ur`.
@@ -242,6 +246,7 @@ func (self *inst1World) Finish(ctx context.Context, t testing.TB) {
 	config := self.Owner.Follower().Client()
 	names := map[sidecar.Id]string{self.Owner.Sidecar().Identity().SidecarId: "first device", self.Phone.app.Core().Identity().SidecarId: "phone",
 		self.Laptop.Binding.SidecarId: "laptop"}
+	maps.Copy(names, self.devices)
 	effects, screens := self.Closing.Effects(), self.Closing.Screens()
 	for _, name := range names {
 		effects.Did("admission", name)
@@ -283,8 +288,9 @@ func (self *inst1World) Finish(ctx context.Context, t testing.TB) {
 	screens.Says("laptop", "ur install", "sealed")
 	self.Closing.transferLedger(self.Network).DrawsAtLeast(sidecar.QuotaMeterEvs+" "+self.Network.Name, self.Network.Name, int64(byteCount))
 	record := self.Closing.authorityRecord("Dana's network", config, names)
-	record.Holds("sidecar_admit", "by first device")
-	record.Holds("sidecar_admit", "by first device")
+	for range len(names) - 1 {
+		record.Holds("sidecar_admit", "by first device")
+	}
 	record.Holds("repo_create(vault)", "by first device")
 	for _, statement := range self.statements {
 		record.Holds(statement[0], statement[1])
@@ -609,6 +615,10 @@ func (self *inst1World) runs(ctx context.Context) ([]*inst1Run, error) {
 			return nil, err
 		}
 		writerId, err := sidecar.IdFromBytes(header.GetWriterSidecarId())
+		if err == nil && self.devices[writerId] != "" || self.erased[entry.EntryId] && entry.State == sidecar.RecordEntryErased {
+			// another device's run, or one of the laptop's entries as Dana left it
+			continue
+		}
 		if err != nil || writerId != self.Laptop.Binding.SidecarId || entry.State != sidecar.RecordEntryLive || entry.BodyInvalid || len(entry.SignedBytes) == 0 {
 			return nil, fmt.Errorf("a %s of run %s is not a live entry of the laptop's: writer %s, state %s, invalid %t, %v", entry.Kind(), runId, writerId, entry.State, entry.BodyInvalid, err)
 		}

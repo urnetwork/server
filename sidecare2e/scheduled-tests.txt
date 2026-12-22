@@ -163,7 +163,9 @@ user stack hosted sidecare2e TestE2eUserMail2
 user stack hosted sidecare2e TestE2eUserTeam2
 user stack hosted sidecare2e TestE2eUserTeam3
 user stack hosted sidecare2e TestE2eUserStart3
-user stack hosted sidecare2e TestE2eUserRec5
+user stack hosted sidecare2e TestE2eUserRec5 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserRec5ExporterRevoked tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserRec5TaggedDeposit tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserWeb2 tags=sidecar_native_s5
 user stack recorded-harnesses sidecare2e TestE2eUserBot6
 user stack default sidecare2e TestE2eUserBot12
