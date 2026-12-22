@@ -168,7 +168,7 @@ func runHstr12Strong(t testing.TB, ctx context.Context, desk *hstr12Desk) {
 		}
 	}
 	const first, second = "## Completed\n- Read the five notes.\n\n## Next\n- Order more boxes.", "## Completed\n- Wrote the order."
-	plan := duePlan{Goal: "Look after the shop", Ask: "Look after the shop.", Done: "The order is written.", FirstPass: []string{"order"},
+	plan := duePlan{Goal: "Look after the shop", Ask: "Look after the shop.", Done: "The order is written.", FirstPass: []string{"order"}, Deadline: "in an hour",
 		Steps: []dueStep{{Id: "order", Title: "Write the order", State: string(sidecar.AgentWorkDoing), Pass: 1}}}
 	// its first plan comes before anything it writes, its summary included
 	due := agent.turn(ctx, t, 7*time.Minute, "", dueCall(t, "plan", sidecar.AgentToolWorkPlan, plan),

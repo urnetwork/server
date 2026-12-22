@@ -339,6 +339,13 @@ func (self *inst7Laptop) answerConsent(ctx context.Context, t testing.TB, creden
 // person, and follows its redirect back. Answers the code the page shows.
 func answerInst7Consent(ctx context.Context, t testing.TB, world *userVariantWorld, name string, address string, credential string, approve bool) string {
 	t.Helper()
+	return answerUserCommandConsent(ctx, t, world, name, address, credential, "/network/auth-keys", approve)
+}
+
+// Answers the consent page `ur` opened at address on the computer called name for its one command at path, signed in
+// there as credential's person, and follows its redirect back. Answers the code the page shows.
+func answerUserCommandConsent(ctx context.Context, t testing.TB, world *userVariantWorld, name string, address string, credential string, path string, approve bool) string {
+	t.Helper()
 	page, err := url.Parse(address)
 	if err != nil {
 		t.Fatal(err)
@@ -353,8 +360,8 @@ func answerInst7Consent(ctx context.Context, t testing.TB, world *userVariantWor
 	api := world.World.T3().Api()
 	var consent oauth.ConsentResult
 	site1LoginCall(t, ctx, api, http.MethodPost, "/oauth/consent", "Bearer "+credential, request, &consent)
-	if consent.AdminCommand == nil || consent.AdminCommand.Path != "/network/auth-keys" || consent.AdminCommand.ConsentCode == "" {
-		t.Fatalf("the page shows another command than the %s's sign-in: %+v", name, consent.AdminCommand)
+	if consent.AdminCommand == nil || consent.AdminCommand.Path != path || consent.AdminCommand.ConsentCode == "" {
+		t.Fatalf("the page shows another command than the %s's %s: %+v", name, path, consent.AdminCommand)
 	}
 	callback, err := url.Parse(request.RedirectUri)
 	if err != nil {

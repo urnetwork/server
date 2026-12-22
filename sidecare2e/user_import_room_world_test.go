@@ -64,6 +64,8 @@ type userImportRoomWorldSettings struct {
 	ApprovalTimeout time.Duration
 	// Turns on the person's mail.
 	Mail bool
+	// Grants their policy has from its first save, beside the mail's.
+	MailGrants []string
 	// Signs the person in to a ChatGPT plan at their desk.
 	Plan bool
 	// Lets the desk's classifier decide what its gate gives it.
@@ -163,7 +165,7 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 	tool := defaultUserToolWorldSettings()
 	tool.Name, tool.Timeout = settings.Name, settings.Timeout
 	tool.StartCompute = self.startCompute
-	tool.Mail, tool.Person, tool.Models = settings.Mail, settings.Person, settings.Models
+	tool.Mail, tool.MailGrants, tool.Person, tool.Models = settings.Mail, settings.MailGrants, settings.Person, settings.Models
 	tool.ConfigureWorld = func(world *WorldSettings) {
 		world.AutoApprovals = settings.Auto
 		if settings.ConfigureWorld != nil {
@@ -682,21 +684,16 @@ func (self *userImportRoomWorld) ownRoom(ctx context.Context, t testing.TB, name
 
 // Accounts, in the close of the case that is running, for what the end of an enclave leaves in the logs of the devices
 // that knew it: one that was still opening a session with it gives that session up, and one that still had something to
-// send it gets no contract for it. Call it while rooms run.
+// send it gets no contract for it. Call it while rooms run, or once noteClient kept their clients.
 func (self *userImportRoomWorld) expectRoomEnds(closing *caseClose, rooms ...*userImportRoom) {
 	self.t.Helper()
 	ids := []string{}
 	for _, room := range rooms {
-		identity := room.room.guest.Sidecar().Identity()
-		if identity == nil {
+		clientId := room.noteClient()
+		if clientId == (sidecar.Id{}) {
 			self.t.Fatalf("the room %s has no identity to know its sessions by", room.room.id)
 		}
-		ids = append(ids, identity.ClientId.String())
-		func() {
-			room.stateLock.Lock()
-			defer room.stateLock.Unlock()
-			room.clientId = identity.ClientId
-		}()
+		ids = append(ids, clientId.String())
 	}
 	// at most one from each device of each person's
 	gone, mostCount := "("+strings.Join(ids, "|")+")", 2*len(rooms)*(1+len(self.people))
