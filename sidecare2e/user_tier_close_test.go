@@ -1,9 +1,11 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// The shared close (INTEGRATION.md 10.3) of TIER-16 to TIER-20. A tier case reads each charge, lot, invoice, plan and
-// screen in the step that moves it, so that a wrong one names its step. The close judges what no step looks at: a
-// private note and the network's keys in all that the services take, keep and log, the rows of metadata_list.yml, the
-// alarms and errors nobody caused, what the case leaves behind, its bound and its replay.
+// The shared close (INTEGRATION.md 10.3) of TIER-16 to TIER-20. A tier case reads each charge, lot, invoice and plan in
+// the step that moves it, so that a wrong one names its step. The close judges what no step looks at: that each device
+// was admitted once and each file landed once, that the network's transfer balance comes to what its meters drew, that
+// its signed log holds what its devices signed and nothing about money, what the app and ur say at the end, a private
+// note and the network's keys in all that the services take, keep and log, the rows of metadata_list.yml, the alarms
+// and errors nobody caused, what the case leaves behind, its bound and its replay.
 package sidecare2e
 
 import (
@@ -17,6 +19,8 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
+
+	"github.com/urnetwork/server/sidecart3"
 )
 
 // The first thing a tier case makes. In a case of the Stripe fixture only the fixture's child has a world to close:
@@ -30,11 +34,36 @@ func newTierClose(t *testing.T, caseId string, stripeFixture bool) *caseClose {
 	if stripeFixture {
 		reporter = &tierCloseChildReporter{T: t}
 	}
-	closing := newCaseCloseFor(t, reporter, caseId, nil)
-	closing.leaveOut("the case counts every charge, lot, block and invoice in the step that makes it", sidecartest.CaseCheckOnce, sidecartest.CaseCheckMoney)
-	closing.leaveOut("the case's people act on their plans and their money, which no signed log records", sidecartest.CaseCheckRecord)
-	closing.leaveOut("the case reads the app, ur and ur.io in the step that changes them", sidecartest.CaseCheckScreen)
-	return closing
+	return newCaseCloseFor(t, reporter, caseId, nil)
+}
+
+// For a tier case whose steps alone read what it charged and showed: its close keeps the checks the world feeds.
+func (self *caseClose) tierStepsRead() {
+	self.leaveOut("the case counts every charge, lot, block and invoice in the step that makes it", sidecartest.CaseCheckOnce, sidecartest.CaseCheckMoney)
+	self.leaveOut("the case's people act on their plans and their money, which no signed log records", sidecartest.CaseCheckRecord)
+	self.leaveOut("the case reads the app, ur and ur.io in the step that changes them", sidecartest.CaseCheckScreen)
+}
+
+// The network's devices by name for its close: the owner's first one is the laptop.
+func tierDeviceNames(laptop *sidecart3.T3Device, others map[string]*sidecar.Sidecar) map[sidecar.Id]string {
+	names := map[sidecar.Id]string{laptop.Sidecar().Identity().SidecarId: "laptop"}
+	for name, device := range others {
+		names[device.Identity().SidecarId] = name
+	}
+	return names
+}
+
+// device must say every part of parts at the close, in what ur prints there for args.
+func (self *caseClose) tierUrSays(device string, laptop *tierLaptop, args []string, parts ...string) {
+	what := "ur " + strings.Join(args, " ")
+	self.Screens().Reads(device, what, func(ctx context.Context) (string, error) { return laptop.ur(ctx, args...) })
+	self.Screens().Says(device, what, parts...)
+}
+
+// device's app must answer every part of parts at the close, in the JSON its view binds.
+func (self *caseClose) tierAppSays(device string, what string, read func() (string, error), parts ...string) {
+	self.Screens().Reads(device, what, func(context.Context) (string, error) { return read() })
+	self.Screens().Says(device, what, parts...)
 }
 
 // The fixture's child as its close reports to it. A test that passes prints none of its log here, so the close's receipt
@@ -67,8 +96,8 @@ func newTierLedgerWorld(t testing.TB, closing *caseClose) *computeLedgerWorld {
 }
 
 // The network's owner keeps a private note in its store and reads it back on the laptop. The case then moves plans and
-// money around it, and the close finds the note nowhere but there.
-func (self *caseClose) tierNote(ctx context.Context, t testing.TB, network *WorldNetwork) {
+// money around it, and the close finds the note nowhere but there. Returns the file, one version of it, for the close.
+func (self *caseClose) tierNote(ctx context.Context, t testing.TB, network *WorldNetwork) *caseRepoFile {
 	t.Helper()
 	repoId, err := network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
 	if err != nil {
@@ -87,4 +116,6 @@ func (self *caseClose) tierNote(ctx context.Context, t testing.TB, network *Worl
 		t.Fatalf("the private note reads %d bytes of %d: %v", content.Len(), len(text), err)
 	}
 	self.Screens().Showed("laptop", "private note", content.String())
+	self.Screens().Says("laptop", "private note", text)
+	return &caseRepoFile{repo: repo, path: "note.txt", versions: []*caseFileWrite{{"laptop", len(text)}}}
 }

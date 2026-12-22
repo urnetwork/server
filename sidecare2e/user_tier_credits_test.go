@@ -138,6 +138,7 @@ func runUserTierCredits(t *testing.T) {
 		executable := buildUserGatewayUr(top)
 		publishEnclaveFixtureCatalog(ctx, world)
 		team, cleoDevice := addUserTierTeam(ctx, world, "acme-tier5")
+		closing.tierStepsRead()
 		closing.tierNote(ctx, t, team.WorldNetwork)
 		danaDevice := team.Owner.Devices()[0]
 		samDevice := world.buyer(ctx, "sam-tier5").Owner()
