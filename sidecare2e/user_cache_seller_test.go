@@ -206,7 +206,7 @@ func newUserCacheFormsDevice(t testing.TB, ctx context.Context, world *directCom
 	if err != nil {
 		t.Fatal(err)
 	}
-	view, err := newCacheDesk(t, ctx, "", core, userCacheFormsHarnessMethods(core)...).app.NewHarness("{}")
+	view, err := newCacheDesk(t, ctx, "", core).app.NewHarness("{}")
 	if err != nil {
 		t.Fatal(err)
 	}
