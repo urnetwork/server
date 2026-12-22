@@ -11,6 +11,7 @@ package sidecare2e
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -31,6 +32,12 @@ import (
 
 // What the person runs, as ur.io's page shows it.
 const userOffUninstall = "curl -fsSL " + computetest.FakeReleaseScriptUrl + "/uninstall.sh | sh"
+
+const userOffNoQuestion = " [y/N] "
+
+// What ur login may offer once the device is in: a recovery code's binding on an island's first device, and a presence
+// key where the computer has an authenticator.
+var userOffLoginOffers = []string{"bind your existing recovery code?", "Register a presence key on this host, so approvals here need biometry, a passcode or a touch?"}
 
 // uninstall.sh's two questions.
 const (
@@ -155,6 +162,8 @@ func (self *userOffComputer) Open(ctx context.Context, t testing.TB, argv ...str
 
 func (self *userOffComputer) Expect(ctx context.Context, t testing.TB, terminal *computer.Terminal, words string) {
 	t.Helper()
+	ctx, cancel := userOffStep(ctx)
+	defer cancel()
 	if err := terminal.Expect(ctx, words); err != nil {
 		t.Fatalf("%s: %v", self.Name, err)
 	}
@@ -167,12 +176,20 @@ func (self *userOffComputer) Type(t testing.TB, terminal *computer.Terminal, tex
 	}
 }
 
+// How long a person waits at a terminal for the next thing a command says, or for its end: a question the test does not
+// answer fails here, with the screen, and not at the case's own limit.
+func userOffStep(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeoutCause(ctx, 2*time.Minute, errors.New("nothing more came in two minutes"))
+}
+
 // The codes a program moves a terminal's cursor and sets its colours with, pacman and dnf among them.
 var userOffTerminalCode = regexp.MustCompile("\x1b(?:\\[[0-9;?]*[A-Za-z]|\\(B)")
 
 // Waits for the terminal's command to end and answers its screen as the person reads it.
 func (self *userOffComputer) Finish(ctx context.Context, t testing.TB, terminal *computer.Terminal, exit int) string {
 	t.Helper()
+	ctx, cancel := userOffStep(ctx)
+	defer cancel()
 	result, err := terminal.Wait(ctx)
 	if err != nil || result.Exit != exit {
 		t.Fatalf("%s: %v and exit %d, want %d\n%s", self.Name, err, result.Exit, exit, result.Stdout)
@@ -262,6 +279,18 @@ func (self *userOffComputer) SignIn(ctx context.Context, t testing.TB) {
 		t.Fatalf("the %s's login shows no page and codes: %q", self.Name, terminal.Screen())
 	}
 	self.World.ConsentLogin(ctx, t, self.Name, prompt[2], prompt[3])
+	// Where they apply ur ends with an offer or two, and the person presses the return key at each. Any other question
+	// hangs up, and the login fails with its screen.
+	go func() {
+		for terminal.Expect(ctx, userOffNoQuestion) == nil {
+			screen := terminal.Screen()
+			known := slices.ContainsFunc(userOffLoginOffers, func(offer string) bool { return strings.HasSuffix(screen, offer+userOffNoQuestion) })
+			if !known || terminal.Type("\n") != nil {
+				terminal.Close()
+				return
+			}
+		}
+	}()
 	self.Finish(ctx, t, terminal, 0)
 	self.Binding = awaitUserStartSelectionBinding(ctx, t, self.networks, self.World.Network.NetworkId, self.Name)
 }

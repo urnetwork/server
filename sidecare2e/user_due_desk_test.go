@@ -145,7 +145,21 @@ func withDueDesk(t *testing.T, options *dueOptions, run func(testing.TB, context
 			options.Mail(t, ctx, stack)
 		}
 		run(t, ctx, stack.openDesk(ctx, t, executable))
+		stack.wantPlayed(t)
 	})
+}
+
+// Fails where an agent asked its model for more than the case expects, or for less.
+func (self *dueStack) wantPlayed(t testing.TB) {
+	t.Helper()
+	for i, call := range self.model.Calls() {
+		if call.Turn < 0 {
+			t.Errorf("call %d, to %s, had no answer in the script: %v\n%s", i+1, call.Name, call.Err, dueTail(call.Request))
+		}
+	}
+	if left := self.model.Remaining(); left != 0 {
+		t.Errorf("%d scripted answers were never asked for", left)
+	}
 }
 
 // Starts the laptop's daemon, the app on it and the terminal beside it.
@@ -294,7 +308,13 @@ func (self *dueDesk) ur(ctx context.Context, t testing.TB, args ...string) strin
 	t.Helper()
 	window, cancel := context.WithTimeout(ctx, self.settings.TerminalTimeout)
 	defer cancel()
-	command := self.terminal.command(window, self.terminal.executable, args...)
+	return dueTyped(window, t, self.terminal, args...)
+}
+
+// Runs ur in a terminal of its own and returns what it printed.
+func dueTyped(ctx context.Context, t testing.TB, cli *userGatewayCli, args ...string) string {
+	t.Helper()
+	command := cli.command(ctx, cli.executable, args...)
 	terminal, err := pty.Start(command)
 	if err != nil {
 		t.Fatalf("open a terminal for ur %v: %v", args, err)

@@ -207,8 +207,11 @@ func TestE2eUserDue11(t *testing.T) {
 		// its meter counts down to 3:45, and the laptop's terminal says the same
 		docsDelivered := docs.role.turn(t, "", docs.deliver(t)...)
 		docsPlanned.stall.Release()
-		if meter := dueMeter(t, docs.role.request(ctx, t, docsDelivered)); !strings.Contains(meter, "10 of 35 min · first pass 0 of 1") {
+		if meter := dueMeter(t, docs.role.request(ctx, t, docsDelivered)); !strings.Contains(meter, "10 of 35 min · first pass") {
 			t.Fatalf("%s reads %q at 3:20", docs.name, meter)
+		}
+		if card := desk.card(t, docs.id); !slices.Equal(card.FirstPass, []string{"write"}) || card.Clock.FirstCount != 1 {
+			t.Fatalf("%s's own first pass is %v", docs.name, card.FirstPass)
 		}
 		if shown := desk.ur(ctx, t, "harness", "deadline", docs.name); !strings.Contains(shown, "due 3:45 pm") {
 			t.Fatalf("ur harness deadline shows\n%s", shown)
@@ -239,6 +242,9 @@ func TestE2eUserDue11(t *testing.T) {
 			ready := desk.card(t, child.id).Clock
 			if ready.FirstReady.IsZero() || !ready.FirstReady.Before(ready.Due) || ready.FirstChecked != 1 {
 				t.Fatalf("%s delivered %d of its first pass at %s, due %s", child.name, ready.FirstChecked, ready.FirstReady, ready.Due)
+			}
+			if card := desk.card(t, child.id); !slices.Equal(card.FirstPass, []string{"write"}) {
+				t.Fatalf("%s's own first pass is %v", child.name, card.FirstPass)
 			}
 			desk.workspaceHolds(t, child.path, child.text)
 		}

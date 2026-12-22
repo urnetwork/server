@@ -1170,9 +1170,9 @@ func TestE2eUserTier19Team(t *testing.T) {
 			world.awaitApiProjection(ctx, member.Devices()[0])
 		}
 		people := []*tierStorageMember{
-			openTierStorageMember(ctx, t, team.Owner, "Ana", true),
-			openTierStorageMember(ctx, t, dee, "Dee", true),
-			openTierStorageMember(ctx, t, ben, "Ben", false),
+			openTierStorageMember(ctx, t, world, team.Owner, "Ana", true),
+			openTierStorageMember(ctx, t, world, dee, "Dee", true),
+			openTierStorageMember(ctx, t, world, ben, "Ben", false),
 		}
 		billing := []string{team.Owner.Email, dee.Email}
 		slices.Sort(billing)
@@ -1203,13 +1203,17 @@ func TestE2eUserTier19Team(t *testing.T) {
 				t.Fatalf("%s is warned while acme pays: %+v", person.name, warning)
 			}
 		}
-		world.settleInference(ctx, ana.laptop, bought-hour-reserve)
+		if left := world.appBalance(people[0].laptop.app); left.BalanceNanoUsd != bought-hour-reserve || left.AvailableNanoUsd != left.BalanceNanoUsd {
+			t.Fatalf("after the hour acme's balance is %+v with the reserve %+v, want %d", left, left.StorageReserve, bought-hour-reserve)
+		}
+		ana.call(ctx, bought-hour-reserve)
 		world.book(ctx, sidecar.Id(networkId), 1)
 		runPay3NativeWalletJob(ctx, t, work.ComputeJobSuspend)
 		suspendedAt := world.clock.Now()
-		deleteTime := world.appBalance(people[0].laptop.app).StorageDeleteTime
-		if deleteTime == nil || deleteTime.Sub(suspendedAt).Round(time.Minute) != 30*24*time.Hour {
-			t.Fatalf("acme's store, suspended %s, is due for deletion %v", suspendedAt, deleteTime)
+		spent := world.appBalance(people[0].laptop.app)
+		deleteTime := spent.StorageDeleteTime
+		if spent.State != sidecar.ComputeAccountStateSuspended || deleteTime == nil || deleteTime.Sub(suspendedAt).Round(time.Minute) != 30*24*time.Hour {
+			t.Fatalf("acme's store, suspended %s, is due for deletion %v: %+v with the reserve %+v", suspendedAt, deleteTime, spent, spent.StorageReserve)
 		}
 		ana.checkReadOnly(ctx, repoId, library[0])
 		if early := tierDeliverWarnings(ctx, t, mailbox, 30); len(early) != 0 {

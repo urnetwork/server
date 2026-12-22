@@ -122,6 +122,9 @@ func (self *tmpl16Runner) run(t testing.TB, ctx context.Context, task, model, in
 		if !tmpl16Reads(t, calls[0].Request, instructions) {
 			t.Fatalf("%s's run of %s did not read its instructions", model, task)
 		}
+		if command != "" {
+			tmpl16Ran(t, calls[len(calls)-1].Request, edit, command)
+		}
 		call(reply, before)
 		if try == len(tries)-1 {
 			record.Kept = []string{reply}
@@ -140,6 +143,20 @@ func (self *tmpl16Runner) run(t testing.TB, ctx context.Context, task, model, in
 	}
 	self.runs[runId] = true
 	return self.check(t, ctx, task), record, runId
+}
+
+// The model read that its command ended well, so a check of the tree judges what the command did.
+func tmpl16Ran(t testing.TB, request *sidecar.InferRequest, callId, command string) {
+	t.Helper()
+	answer := "no result"
+	for _, message := range request.Messages {
+		if message.ToolCallId == callId {
+			answer = message.Text()
+		}
+	}
+	if !strings.Contains(answer, `"exit_code":0,`) {
+		t.Fatalf("the bench agent's command answered %s:\n%s", answer, command)
+	}
 }
 
 // What the tree's lint prints while it fails, or nothing.

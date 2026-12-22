@@ -1211,6 +1211,19 @@ func (self *userTeePerson) modelCalls(ctx context.Context) []*userTeeModelCall {
 	return calls
 }
 
+// What the person's other device reads in her record by kind, and what her laptop's log says of its recording, for a
+// record that lacks a call: names and counts, no content.
+func (self *userTeePerson) recordState() string {
+	counts := map[string]int{}
+	for _, entry := range self.reader.Entries(self.vaultId) {
+		counts[fmt.Sprintf("%s (state %v)", entry.Kind(), entry.State)] += 1
+	}
+	lines := slices.DeleteFunc(self.world.SidecarLogLines(self.device.Name), func(line string) bool {
+		return !strings.Contains(line, "record") && !strings.Contains(line, "journal")
+	})
+	return fmt.Sprintf("the record holds %v; the laptop logged %q", counts, lines)
+}
+
 // One model_call entry of the record.
 type userTeeModelCall struct {
 	runId sidecar.Id

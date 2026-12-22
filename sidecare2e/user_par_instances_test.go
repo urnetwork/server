@@ -190,7 +190,11 @@ func parChildrenSpread(ctx context.Context, t testing.TB, instances *parInstance
 		if retries := instances.retries(child); len(retries) != 0 {
 			t.Fatalf("%s waited %v ms before its call found a place", name, retries)
 		}
-		notes := instances.events.of(child.Id(), parMoved("SayGM answered: engy was busy"))
+		moves := parMoved("SayGM answered: engy was busy")
+		if slices.Contains(open[openCount/2:], arrived[name]) {
+			instances.events.await(ctx, t, "the note that SayGM answered "+name, child.Id(), 1, moves)
+		}
+		notes := instances.events.of(child.Id(), moves)
 		if i < sealedCount {
 			named := instances.attested(ctx, t, child)
 			if len(named) != 1 || machines[named[0]] || !at[named[0]] || len(notes) != 0 {

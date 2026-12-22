@@ -124,6 +124,8 @@ func TestE2eUserCache7(t *testing.T) {
 		wait := func(name string) *computetest.FakeTeeTurn {
 			return tools(&computetest.FakeTeeToolCall{Name: sidecar.HarnessToolAgentWait, Arguments: fmt.Sprintf(`{"agent":%q}`, name)})
 		}
+		world.answerReview()
+		world.answerReview()
 		worker(tools(&computetest.FakeTeeToolCall{Name: "read", Arguments: `{"path":"notes.txt"}`}))
 		worker(&computetest.FakeTeeTurn{Text: userCache7Report, OnOpen: func([]byte) { losing.Store(true) }})
 		worker(&computetest.FakeTeeTurn{Text: userCache7Report})
@@ -170,7 +172,7 @@ func TestE2eUserCache7(t *testing.T) {
 		}
 
 		calls := map[string][]*computetest.FakeTeeCall{}
-		for _, call := range world.seller.service.Calls() {
+		for _, call := range world.callsBesideReviews(0, 2) {
 			if call.Err != nil || call.Usage == nil {
 				t.Fatalf("a call to %s failed: %v", call.InstanceId, call.Err)
 			}
