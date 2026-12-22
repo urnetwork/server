@@ -4,6 +4,7 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -93,4 +94,27 @@ func newCacheDesk(t testing.TB, ctx context.Context, executable string, running 
 		"HOME=" + home, "XDG_RUNTIME_DIR=" + directory, "XDG_STATE_HOME=" + stateRoot, "XDG_CONFIG_HOME=" + filepath.Join(directory, "config"),
 		"UR_INSTANCE=" + instance, "PATH=" + filepath.Dir(executable), "TERM=dumb",
 	}}}
+}
+
+// The arguments of an agent's one question to Dana, with two answers to choose from.
+func cacheQuestionArguments(question string) string {
+	arguments, _ := json.Marshal(map[string]any{"questions": []map[string]any{{
+		"question": question, "header": "Arrangement", "options": []map[string]string{
+			{"label": "First", "description": "The arrangement of the first rehearsal."},
+			{"label": "Second", "description": "The arrangement of the second rehearsal."},
+		},
+	}}})
+	return string(arguments)
+}
+
+// Dana answers the card her app shows for agent with its second choice.
+func answerCacheQuestion(t testing.TB, view *sdk.SidecarHarness, agent sidecar.HarnessAgent, card *sidecar.HarnessQuestionRequest) {
+	t.Helper()
+	answer, err := json.Marshal(&sidecar.HarnessQuestionResponse{Id: card.Id, Answers: []sidecar.HarnessQuestionAnswer{{Question: 0, Choices: []int{1}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := view.RespondQuestion(agent.Id().String(), agent.Run().Id().String(), string(answer)); err != nil {
+		t.Fatalf("answer in the app: %v", err)
+	}
 }

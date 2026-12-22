@@ -684,7 +684,14 @@ func (self *userBot7Dana) release(ctx context.Context, t testing.TB, model strin
 	if err != nil {
 		t.Fatalf("build the bench's policy: %v", err)
 	}
-	signed, err := world.fakePolicy.Sign(built.Policy, computetest.FakePolicySignerPolicy)
+	self.publish(ctx, t, built.Policy)
+}
+
+// Signs policy, which the broker holds at once and the laptop fetches.
+func (self *userBot7Dana) publish(ctx context.Context, t testing.TB, policy *sidecar.ComputePolicy) {
+	t.Helper()
+	world := self.tee
+	signed, err := world.fakePolicy.Sign(policy, computetest.FakePolicySignerPolicy)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -698,7 +705,7 @@ func (self *userBot7Dana) release(ctx context.Context, t testing.TB, model strin
 	}
 	verified, err := verifier.Verify(signed.Document, signed.Signature, world.clock.Now())
 	if err != nil {
-		t.Fatalf("the broker's copy of the bench's policy: %v", err)
+		t.Fatalf("the broker's copy of the next policy: %v", err)
 	}
 	world.policy = signed
 	world.tickets.Publish(signed)
@@ -711,7 +718,7 @@ func (self *userBot7Dana) release(ctx context.Context, t testing.TB, model strin
 		err = fetcher.Fetch(ctx)
 	}
 	if err != nil || self.policyStore.HighestSeen() != signed.Version {
-		t.Fatalf("the laptop did not take the bench's policy: %v", err)
+		t.Fatalf("the laptop did not take the next policy: %v", err)
 	}
 }
 

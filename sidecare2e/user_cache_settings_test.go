@@ -2,10 +2,11 @@
 
 // CACHE-16: Dana's "Longer cache where it pays", on Auto and then Off. She reads the switch in the app and in
 // `ur harness`, her agents make the same runs under each choice, and what the provider received is read byte for byte.
-// The runs are CACHE-15's that would buy something: one whose calls come twelve minutes apart, on a model that sells a
-// 5-minute and an hour's cache; one on an OpenAI model before GPT-5.6, which caches on its own and takes a retention;
-// and a wait of 23 minutes for Dana's answer. Under Auto each buys what it should, which is what makes Off's nothing
-// mean something.
+// Three of the runs would buy something and are made under both: one whose calls come twelve minutes apart, on a model
+// that sells a 5-minute and an hour's cache; one on an OpenAI model before GPT-5.6, which caches on its own and takes a
+// retention; and a wait of 23 minutes for Dana's answer. Under Auto each buys what it should, which is what makes Off's
+// nothing mean something. CACHE-15's own runs, whose Auto half that case holds, then repeat under Off: its builds of 25
+// minutes and three hours, its approvals and its gaps.
 package sidecare2e
 
 import (
@@ -19,7 +20,6 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
-	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -33,7 +33,9 @@ const (
 	cache16PingGap   = 270 * time.Second
 	cache16PingCount = 5
 	// What the calls around a wait may take on the wire.
-	cache16Slack    = 25 * time.Second
+	cache16Slack = 25 * time.Second
+	// How long Dana takes to answer a question.
+	cache16Wait     = 23 * time.Minute
 	cache16Question = "Which arrangement should the rehearsal use?"
 	cache16Answered = "The rehearsal uses the second arrangement."
 )
@@ -41,14 +43,21 @@ const (
 // The world of the case: the cache stack's, and Dana's app, terminal and agents on her laptop.
 type cache16World struct {
 	*cacheStackWorld
-	dana    *directComputeCaller
-	phone   *directComputeCaller
-	desk    *cacheDesk
-	view    *sdk.SidecarHarness
-	screen  *cacheTeeScreen
-	harness *sidecar.Harness
+	dana   *directComputeCaller
+	phone  *directComputeCaller
+	record *sidecar.SidecarRecord
+	// the phone's, on which she approves
+	phoneRecord *sidecar.SidecarRecord
+	desk        *cacheDesk
+	view        *sdk.SidecarHarness
+	screen      *cacheTeeScreen
+	harness     *sidecar.Harness
 	// one in every message Dana sends, which no server may see
 	canary string
+	// what CACHE-15's agents are answered
+	model *cache15Model
+	// how many calls the runs read so far made
+	readCount int
 }
 
 // The calls one choice's runs made, in order.
@@ -59,10 +68,15 @@ type cache16Runs struct {
 }
 
 // The stack world's changes, with a Responses model that caches on its own, as OpenAI's do before GPT-5.6, and agents
-// that wait for an answer instead of going on without it.
+// that wait for an answer instead of going on without it. An agent of CACHE-15's has its own model's answers.
 func (self *cache16World) extend(t testing.TB, clock *directFixtureClock) *directComputeExtension {
 	t.Helper()
-	extension := self.cacheStackWorld.extend(t, clock, cache16Answer)
+	extension := self.cacheStackWorld.extend(t, clock, func(call *computetest.FakeInferenceCall) *computetest.FakeInferenceTurn {
+		if bytes.Contains(call.Body, []byte(cache15BuildTool)) {
+			return self.model.respond(call)
+		}
+		return cache16Answer(call)
+	})
 	automatic, err := computetest.NewFakePrefixCache(computetest.DefaultFakePrefixCacheSettings(computetest.FakePrefixCacheResponses), clock)
 	if err != nil {
 		t.Fatal(err)
@@ -99,14 +113,8 @@ func cache16Answer(call *computetest.FakeInferenceCall) *computetest.FakeInferen
 	case call.MaxTokens == 1:
 		return &computetest.FakeInferenceTurn{Deltas: []string{"."}, Usage: &computetest.FakeInferenceUsage{OutputTokens: 1}}
 	case bytes.Contains(call.Body, []byte(cache16Question)) && !bytes.Contains(call.Body, []byte(`"tool_result"`)):
-		arguments, _ := json.Marshal(map[string]any{"questions": []map[string]any{{
-			"question": cache16Question, "header": "Arrangement", "options": []map[string]string{
-				{"label": "First", "description": "The arrangement of the first rehearsal."},
-				{"label": "Second", "description": "The arrangement of the second rehearsal."},
-			},
-		}}})
 		return &computetest.FakeInferenceTurn{Usage: &computetest.FakeInferenceUsage{OutputTokens: 40}, ToolCalls: []*computetest.ScriptedToolCall{{
-			Id: "toolu_arrangement", Name: sidecar.HarnessToolAskPerson, Arguments: string(arguments),
+			Id: "toolu_arrangement", Name: sidecar.HarnessToolAskPerson, Arguments: cacheQuestionArguments(cache16Question),
 		}}}
 	}
 	return &computetest.FakeInferenceTurn{Deltas: []string{cache16Answered}, Usage: &computetest.FakeInferenceUsage{OutputTokens: 12}}
@@ -117,7 +125,7 @@ func (self *cache16World) enroll(ctx context.Context, executable string) {
 	t := self.t
 	t.Helper()
 	callers, records := self.addDana(ctx, "dana-cache-longer", 2)
-	self.dana, self.phone = callers[0], callers[1]
+	self.dana, self.phone, self.record, self.phoneRecord = callers[0], callers[1], records[0], records[1]
 	// an agent asks a person only from a turn its signed record already holds
 	if err := records[0].PrepareDirectWrites(ctx); err != nil {
 		t.Fatal(err)
@@ -128,8 +136,8 @@ func (self *cache16World) enroll(ctx context.Context, executable string) {
 		t.Fatal(err)
 	}
 	self.harness.SetHost(userBotFileWorkspace(t.TempDir()))
-	self.canary = self.serviceLog.CanaryText("a cache-longer message")
-	self.T3().Net().Capture().Forbid("a cache-longer message", []byte(self.canary))
+	self.canary = self.T3().Net().Capture().CanaryText("a cache-longer message")
+	self.serviceLog.Forbid("a cache-longer message", []byte(self.canary))
 	methods := sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx})
 	self.desk = newCacheDesk(t, ctx, executable, running, append(methods, sidecar.DaemonComputeDisclosureMethods(nil)...)...)
 	if self.view, err = self.desk.app.NewHarness("{}"); err != nil {
@@ -164,9 +172,15 @@ func (self *cache16World) checkChoice(ctx context.Context, mode string) {
 	command := self.desk.cli.command(ctx, self.desk.cli.executable, "harness", "--agent=cache-switch")
 	command.Stdin = strings.NewReader("/cache-longer\n")
 	output, err := runUserCliWithoutTty(command)
-	if err != nil || !strings.Contains(string(output), "Longer cache where it pays is "+mode+". "+cache16Line) {
+	switched := "Longer cache where it pays is " + mode + ". " + cache16Line
+	if err != nil || !strings.Contains(string(output), switched) {
 		t.Fatalf("ur harness shows the switch as %q, want %q: %v", output, mode, err)
 	}
+	screens := caseCloseRunning.Load().Screens()
+	screens.Showed(cache21DeskLaptop, cacheRunSettings, state.CacheLongerLine)
+	screens.Says(cache21DeskLaptop, cacheRunSettings, cache16Line)
+	screens.Showed(cache21DeskLaptop, cacheRunTerminal, string(output))
+	screens.Says(cache21DeskLaptop, cacheRunTerminal, switched)
 	// a phone that cannot read the choice takes Off, so what it read is checked too
 	userRecoveryWait(ctx, t, "Dana's phone to read "+mode, func() (bool, error) {
 		phone := self.phone.device.Sidecar()
@@ -243,7 +257,7 @@ func (self *cache16World) awaitSettled(ctx context.Context, agent sidecar.Harnes
 func (self *cache16World) appRun(ctx context.Context, name string, model string, count int) []*computetest.FakeInferenceCall {
 	t := self.t
 	t.Helper()
-	before := len(self.provider.Calls())
+	before, renewals := len(self.provider.Calls()), self.harnessClock.renewals()
 	agent := self.openAgent(ctx, name, model)
 	for step := range count {
 		switch step {
@@ -259,10 +273,32 @@ func (self *cache16World) appRun(ctx context.Context, name string, model string,
 		self.awaitSettled(ctx, agent)
 	}
 	calls := self.provider.Calls()[before:]
-	if len(calls) != count {
-		t.Fatalf("%s made %d calls for %d messages", name, len(calls), count)
+	if timed := self.harnessClock.renewals() - renewals; len(calls) != count || timed != 0 {
+		t.Fatalf("%s made %d calls for %d messages, and timed %d renewals while nothing of its waited", name, len(calls), count, timed)
 	}
+	self.checkRecord(ctx, agent, count)
+	self.readCount += count
 	return calls
+}
+
+// Dana's phone opens agent's run from her vault: every entry of it verifies, and it holds count model calls, none of
+// them a renewal, which carries nothing of the run.
+func (self *cache16World) checkRecord(ctx context.Context, agent sidecar.HarnessAgent, count int) {
+	t := self.t
+	t.Helper()
+	userBot4Flush(ctx, t, self.record)
+	view, err := userBot4Record(t, self.phone.device.Sidecar()).SessionReader().Open(ctx, self.dana.vaultId, agent.Run().Id())
+	if err != nil {
+		t.Fatalf("open %s's run on Dana's phone: %v", agent.Name(), err)
+	}
+	for _, node := range view.Nodes {
+		if node.Invalid != nil || node.State != sidecar.RecordEntryLive {
+			t.Fatalf("an entry of %s's signed run does not verify: %v", agent.Name(), node.Invalid)
+		}
+	}
+	if len(view.Calls) != count || len(view.Nodes) == 0 {
+		t.Fatalf("%s's signed run holds %d model calls in %d entries, want %d", agent.Name(), len(view.Calls), len(view.Nodes), count)
+	}
 }
 
 // Waits for the broker to have settled count calls: the provider's calls by then, which must be no more.
@@ -309,39 +345,70 @@ func (self *cache16World) question(ctx context.Context, agent sidecar.HarnessAge
 func (self *cache16World) waitRun(ctx context.Context, name string, renewed bool) []*computetest.FakeInferenceCall {
 	t, clock := self.t, self.harnessClock
 	t.Helper()
-	before := len(self.provider.Calls())
+	before, renewals := len(self.provider.Calls()), clock.renewals()
 	agent := self.openAgent(ctx, name, cacheStackMarkedModel)
 	if err := self.view.Prompt(agent.Id().String(), "Settle this first: "+cache16Question+" "+self.canary); err != nil {
 		t.Fatalf("send from the app: %v", err)
 	}
 	card := self.question(ctx, agent)
 	calls := self.awaitCalls(ctx, before+1)
-	asked := calls[before].Started
-	for ping := range cache16PingCount {
-		if ping == 0 || renewed {
-			due := calls[len(calls)-1].Started.Add(cache16PingGap)
-			clock.AdvanceTo(clock.await(t, ctx, due.Add(-cache16Slack), due.Add(cache16Slack), fmt.Sprintf("%s's renewal %d", name, ping+1)))
-		} else {
-			clock.Advance(cache16PingGap)
-		}
-		if renewed {
+	answered := calls[before].Started.Add(cache16Wait)
+	look := func(what string) time.Time {
+		t.Helper()
+		due := calls[len(calls)-1].Started.Add(cache16PingGap)
+		return clock.await(t, ctx, due.Add(-cache16Slack), due.Add(cache16Slack), name+"'s "+what)
+	}
+	want, looks := before+2, 1
+	if renewed {
+		for ping := range cache16PingCount {
+			clock.AdvanceTo(look(fmt.Sprintf("renewal %d", ping+1)))
 			calls = self.awaitCalls(ctx, before+2+ping)
 		}
+		// timed past the last renewal, and ended by Dana's answer before it comes
+		look("next look")
+		want, looks = want+cache16PingCount, cache16PingCount+1
+	} else {
+		// The one look finds the switch Off. A renewal it sent would have had its authorization by the time the broker
+		// has answered the app something else, and one more look timed would show in the count.
+		clock.AdvanceTo(look("first look"))
+		if _, err := self.client(self.dana.device).Balance(ctx); err != nil {
+			t.Fatal(err)
+		}
+		requireUserDirectCalls(t, self.directComputeWorld, before+1)
+		for answered.After(clock.Now()) {
+			clock.Advance(min(cache15Step, answered.Sub(clock.Now())))
+		}
 	}
-	clock.AdvanceTo(asked.Add(23 * time.Minute))
-	answer, err := json.Marshal(&sidecar.HarnessQuestionResponse{Id: card.Id, Answers: []sidecar.HarnessQuestionAnswer{{Question: 0, Choices: []int{1}}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := self.view.RespondQuestion(agent.Id().String(), agent.Run().Id().String(), string(answer)); err != nil {
-		t.Fatalf("answer in the app: %v", err)
-	}
+	clock.AdvanceTo(answered)
+	answerCacheQuestion(t, self.view, agent, card)
 	self.awaitSettled(ctx, agent)
-	want := before + 2
-	if renewed {
-		want += cache16PingCount
+	if timed := clock.renewals() - renewals; timed != looks {
+		t.Fatalf("%s's wait timed %d looks at its head, want %d", name, timed, looks)
 	}
-	return self.awaitCalls(ctx, want)[before:]
+	calls = self.awaitCalls(ctx, want)[before:]
+	self.checkRecord(ctx, agent, 2)
+	self.readCount += len(calls)
+	return calls
+}
+
+// CACHE-15's runs again, now that the switch is Off: each buys nothing longer, sends no renewal and writes a head that
+// lapsed once more.
+func (self *cache16World) repeatOff(ctx context.Context, seed uint64) {
+	t := self.t
+	t.Helper()
+	before := len(self.provider.Calls())
+	fixture := newCache15Harness(ctx, self.cacheStackWorld, &cacheStackRun{name: "CACHE-16", seed: seed}, self.model, self.dana, self.record)
+	fixture.off = true
+	fixture.checkBuilds(ctx)
+	fixture.checkApprovals(ctx, self.phone, self.phoneRecord)
+	fixture.checkGaps(ctx)
+	calls := self.provider.Calls()[before:]
+	for index, call := range calls {
+		if longer, ping := cache16Bought(t, call); longer || ping || call.Usage.CacheLongWriteTokens != 0 {
+			t.Fatalf("Off, call %d of CACHE-15's runs bought a longer lifetime %t, renewal %t: %+v", index+1, longer, ping, call.Usage)
+		}
+	}
+	self.readCount += len(calls)
 }
 
 // Every run of the case under one choice.
@@ -439,6 +506,9 @@ func (self *cache16World) checkCharges(ctx context.Context) {
 	t := self.t
 	t.Helper()
 	calls := self.provider.Calls()
+	if len(calls) != self.readCount {
+		t.Fatalf("the provider took %d calls, and the runs made %d", len(calls), self.readCount)
+	}
 	self.settles.await(t, ctx, len(calls))
 	requireUserDirectCalls(t, self.directComputeWorld, len(calls))
 	prices := self.cacheStackWorld.settings
@@ -489,7 +559,12 @@ func (self *cache16World) checkCharges(ctx context.Context) {
 
 func TestE2eUserCache16(t *testing.T) {
 	qualification := cacheQualificationFor(t, "CACHE-16")
-	executable := buildUserGatewayUr(t)
+	closing := qualification.close(t, &cacheRunChecks{
+		once:   "the case holds the provider's calls to its runs', one for one, renewals among them (awaitCalls, checkCharges)",
+		money:  "the case holds each charge and the balance to the provider's usage at the listed prices, to the nano-USD (checkCharges)",
+		record: "Dana's phone verifies each run's signed entries and counts its calls (checkRecord)",
+	})
+	executable := cache21DeskUr(t)
 	settings := defaultCacheStackSettings()
 	settings.HarnessClock, settings.PolicyLifetime = true, 48*time.Hour
 	settings.Priors = []sidecar.ComputePolicyCachePrior{{TaskType: cache16Task, Observations: 10, WaitReturns: 9}}
@@ -499,7 +574,7 @@ func TestE2eUserCache16(t *testing.T) {
 		ctx, cancel := ledgerWorld.StepContext(t.Context(), settings.StepTimeout)
 		defer cancel()
 		clock := &directFixtureClock{}
-		world := &cache16World{screen: &cacheTeeScreen{settled: make(chan struct{}, 64)}, cacheStackWorld: &cacheStackWorld{
+		world := &cache16World{model: &cache15Model{t: t, slow: make(chan *computetest.ScriptedStall, 1)}, screen: &cacheTeeScreen{settled: make(chan struct{}, 64)}, cacheStackWorld: &cacheStackWorld{
 			settings: settings, settles: &cacheStackSettles{count: sidecar.NewMonitorValue(0)}, harnessClock: newCacheStackClock(clock),
 		}}
 		world.directComputeWorld = newExtendedDirectComputeWorld(t, ctx, ledgerWorld, clock, world.extend(t, clock))
@@ -523,21 +598,14 @@ func TestE2eUserCache16(t *testing.T) {
 		}
 		world.checkChoice(ctx, sidecar.HarnessCacheLongerOff)
 		checkCache16Off(t, world.runs(ctx, sidecar.HarnessCacheLongerOff))
+		world.repeatOff(ctx, qualification.seed)
 		world.checkCharges(ctx)
 		if refusals := world.provider.Refusals(); len(refusals) != 0 {
 			t.Fatalf("the provider refused %d calls: %+v", len(refusals), refusals[0])
 		}
-		stores, err := sidecart3.CaptureStores(world.T3().Net(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if findings := world.T3().Net().Capture().Scan(); len(findings) != 0 {
-			t.Fatalf("a server holds Dana's message: %+v", findings[0])
-		}
-		if objects, keys, rows := stores.Counts(); objects == 0 || keys == 0 || rows == 0 || len(stores.Errors()) != 0 {
-			t.Fatalf("the scan read %d objects, %d keys and %d rows, errors %v", objects, keys, rows, stores.Errors())
-		}
-		world.checkDirectLog(map[string]string{"the question": cache16Question, "the answer": cache16Answered, "a message": "Rehearsal note"})
+		world.checkDirectLog(map[string]string{"the question": cache16Question, "the answer": cache16Answered, "a message": "Rehearsal note",
+			"the skill's text": "Name the scene, the hall and the hour", "the running order": "Scene two opens in the north hall"})
+		closing.Screens().Says(cache21DeskLaptop, cache21DeskView, cache16Question, cache16Answered)
+		closing.finish(ctx, t)
 	})
-	qualification.report(t)
 }

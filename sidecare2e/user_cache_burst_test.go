@@ -155,10 +155,33 @@ func (self *userCache9Program) runFromTerminal(ctx context.Context, t testing.TB
 	})
 }
 
+// Shows closing what Dana reads of one of the program's runs in a terminal: its tree, with the launch of its child, and
+// its first call as it was sent. Her app follows the agents she opened in it, and a program's runs are none of those.
+func (self *userCache9Program) showRun(ctx context.Context, t testing.TB, closing *caseClose, running *sidecar.Sidecar, runId sidecar.Id) {
+	t.Helper()
+	serveUserHarnessShow(t, self.cli.daemon, running)
+	for _, view := range []struct {
+		name string
+		args []string
+		says []string
+	}{
+		{name: "the run's tree", says: []string{"left-grader", userCache9Brief}},
+		{name: "the run's first call as it was sent", args: []string{"--call=1"}, says: []string{userCache9Case}},
+	} {
+		shown := self.cli.converse(ctx, nil, append([]string{"harness", "show", runId.String()}, view.args...)...)
+		if shown.err != nil {
+			t.Fatalf("ur harness show, %s: %v\n%s", view.name, shown.err, shown.output)
+		}
+		closing.Screens().Showed(userTeeLaptop, view.name, shown.output)
+		closing.Screens().Says(userTeeLaptop, view.name, view.says...)
+	}
+}
+
 // The suite on a direct model whose cache lasts as long as the policy's cap.
 func TestE2eUserCache9Direct(t *testing.T) {
 	requireUserSdkFixture(t)
 	stock := readUserCacheStockRun(t, "CACHE-9")
+	closing := newUserCacheClose(t, stock)
 	model := &userCacheFormsModel{id: "fixture-responses", family: "synthetic-r", api: sidecar.InferApiResponses,
 		cache: userCacheFormsMarked(map[time.Duration]int64{userCache9Cap: 125, 12 * time.Hour: 250})}
 	model.cache.RoutingKey = protocol.InferCatalogCacheRoutingKey_INFER_CATALOG_CACHE_ROUTING_KEY_PROMPT_CACHE_KEY
@@ -182,28 +205,24 @@ func TestE2eUserCache9Direct(t *testing.T) {
 		answer.Deltas, answer.ToolCalls = nil, []*computetest.ScriptedToolCall{launch}
 		return answer
 	}
-	options := userCacheFormsOptions([]*userCacheFormsModel{model}, respond)
-	family := options.policy
-	options.policy = func(policy *sidecar.ComputePolicy) {
+	seller := newUserCacheFormsSeller([]*userCacheFormsModel{model}, respond)
+	family := seller.policy
+	seller.policy = func(policy *sidecar.ComputePolicy) {
 		family(policy)
 		policy.Cache = &sidecar.ComputePolicyCache{BurstSeconds: uint32(userCache9Cap / time.Second)}
 	}
 	// her runs' clock is the provider's, so an hour on one is an hour on the other
 	var clock sidecar.Clock
-	provider := options.provider
-	options.provider = func(args *computetest.FakeInferenceProviderArgs) {
+	provider := seller.provider
+	seller.provider = func(args *computetest.FakeInferenceProviderArgs) {
 		clock = args.Clock
 		provider(args)
 	}
-	options.device = func(settings *sidecar.SidecarSettings) { settings.Harness.SetClockForTest(clock) }
-	runUserCacheFormsCase(t, options, time.Time{}, func(ctx context.Context, world *directComputeWorld) {
+	seller.device = func(settings *sidecar.SidecarSettings) { settings.Harness.SetClockForTest(clock) }
+	runUserCacheFormsCase(t, seller, time.Time{}, func(ctx context.Context, world *userCacheFormsWorld) {
 		t := world.t
 		dana := newUserCacheFormsDevice(t, ctx, world, "dana-cache-direct-suite")
 		running := dana.device.Sidecar()
-		writer, err := running.Record()
-		if err != nil {
-			t.Fatal(err)
-		}
 		executable := os.Getenv("UR_START3_CLI")
 		if !filepath.IsAbs(executable) {
 			t.Fatal("the journey needs the ur binary: an absolute UR_START3_CLI")
@@ -212,7 +231,7 @@ func TestE2eUserCache9Direct(t *testing.T) {
 		cli.registerUserCache9(t, sidecar.ProgramDaemonMethods(cli.daemon)...)
 		app := openUserCache9App(t, cli)
 		dana.harness.SetHost(userModelTerminalWorkspace(t.TempDir()))
-		suite := saveUserCache9Program(ctx, t, running, writer, app, cli, "harbour-suite", model.name())
+		suite := saveUserCache9Program(ctx, t, running, dana.record, app, cli, "harbour-suite", model.name())
 
 		read := func(call *computetest.FakeInferenceCall) (userCache9Link, *userCacheFormsRequest) {
 			request := readUserCacheFormsRequest(t, model.api, call.Body)
@@ -222,21 +241,24 @@ func TestE2eUserCache9Direct(t *testing.T) {
 			}
 			return readUserCache9Link(t, call.Body, userCache9Text(t, system.Content)), request
 		}
+		roots := []sidecar.HarnessAgent{}
 		for run := range userCache9Runs {
 			if 0 < run {
 				world.clock.Advance(30 * time.Second)
 			}
+			stock.at(uint64(run), userCache9Runs+2, func() { world.cut(ctx, fmt.Sprintf("run %d", run+1), dana) })
 			if run == userCache9Parent {
 				launching.Store(2)
 			}
+			started := suite.run
 			if run == 1 {
-				suite.runFromTerminal(ctx, t)
-			} else {
-				suite.run(ctx, t)
+				started = suite.runFromTerminal
 			}
+			roots = append(roots, started(ctx, t))
 		}
 		// within the 30 minutes after the sixth run's last call, and after the first's
 		world.clock.Advance(userCache9Late)
+		stock.at(userCache9Runs, userCache9Runs+2, func() { world.cut(ctx, "the seventh run", dana) })
 		suite.run(ctx, t)
 		made := world.provider.Calls()
 		calls := slices.DeleteFunc(slices.Clone(made), func(call *computetest.FakeInferenceCall) bool { return userCacheIsReview(call.Body) })
@@ -263,6 +285,7 @@ func TestE2eUserCache9Direct(t *testing.T) {
 		}
 
 		world.clock.Advance(24 * time.Hour)
+		stock.at(userCache9Runs+1, userCache9Runs+2, func() { world.cut(ctx, "the next day's run", dana) })
 		suite.runFromTerminal(ctx, t)
 		last := world.provider.Calls()
 		if len(last) != len(made)+1 {
@@ -271,10 +294,14 @@ func TestE2eUserCache9Direct(t *testing.T) {
 		if own, _ := read(last[len(made)]); own.salt == link.salt || own.key == link.key || last[len(made)].Usage.CachedInputTokens != 0 {
 			t.Fatal("the next day's run is linked to the day before's")
 		}
-		requireUserDirectCalls(t, world, len(last))
-		stock.finish()
+		world.checkCharges(ctx, map[*userCacheFormsDevice][]*computetest.FakeInferenceCall{dana: last})
+		// the reviewer's call is in its verdict
+		dana.requireRecord(t, ctx, len(last)-1)
+		suite.showRun(ctx, t, closing, running, roots[userCache9Parent].Run().Id())
+		world.requirePrivate(closing, map[string]string{"the program's instructions": userCache9Case, "a brief": userCache9Brief}, nil)
+		closing.finish(ctx, t)
+		stock.finish(t)
 	})
-	stock.report(t)
 }
 
 // Adds methods to cli's daemon, those that serve the networks it hosts.

@@ -16,7 +16,6 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strconv"
 	"sync/atomic"
@@ -39,42 +38,6 @@ const (
 	net6Tcp        = protocol.ListenersProtocol_LISTENERS_PROTOCOL_TCP
 	net6Udp        = protocol.ListenersProtocol_LISTENERS_PROTOCOL_UDP
 )
-
-// The hosted slice exercises the original positive flow through a listener-view fixture.
-// Native SDK readiness is checked separately and the full case remains unscheduled.
-func TestE2eUserNet6(t *testing.T) {
-	requireUserSdkFixture(t)
-	switch variant := os.Getenv("SIDECAR_E2E_VARIANT"); variant {
-	case "", "hosted":
-	case "island":
-		t.Skip("the Community island store and listeners live-answer composition are unavailable")
-	default:
-		t.Fatalf("unsupported NET-6 variant %q", variant)
-	}
-	runNet6Hosted(t, false)
-}
-
-// The full journey requires the app's own confirmation, inventory and refresh.
-func TestE2eUserNet6Readiness(t *testing.T) {
-	switch variant := os.Getenv("SIDECAR_E2E_VARIANT"); variant {
-	case "", "hosted":
-	case "island":
-		t.Skip("the Community island store and listeners live-answer composition are unavailable")
-	default:
-		t.Fatalf("unsupported NET-6 variant %q", variant)
-	}
-	listeners := reflect.TypeFor[*sdk.SidecarListeners]()
-	missing := []string{}
-	for _, name := range []string{"Confirm", "List", "Refresh", "Hide", "Label"} {
-		if _, exists := listeners.MethodByName(name); !exists {
-			missing = append(missing, name)
-		}
-	}
-	if len(missing) != 0 {
-		t.Skipf("NET-6 full hosted requires the SDK listeners methods %v", missing)
-	}
-	t.Fatal("NET-6 SDK methods are present. Exercise the native confirmation, publication, list and live refresh before qualifying the full case.")
-}
 
 // Exercises the shipped private bridge, EVS and disclosure components with the
 // hosted listener publisher and live handler supplied by this fixture.

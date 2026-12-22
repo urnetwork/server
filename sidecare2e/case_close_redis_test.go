@@ -67,6 +67,7 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	earlier("model/client_close_model.go: a client removed, or asked to close its contracts", `\{`+caseRedisId+`\}c_(removed|close)`)
 	earlier("model/provider_liveness_lease.go: when each provider was last heard, and the processes that write it",
 		`\{provider_live(:[0-9]{2}|_writers:2)\}`)
+	earlier("model/egress_index.go: the providers no search may answer, whole and by shard", `\{provider_hard_exclusions(:[0-9]+:[0-9]+)?\}(:generation)?`)
 	earlier("model/clock_model.go: the bytes the whole platform has carried", `clock\.transfer_byte_count\.block_[0-9]+`)
 	earlier("model/network_create_source_limit.go: networks created from a source network, by its keyed hash, and from an ASN",
 		`\{ncsrc_(`+caseRedisHash+`|asn_[0-9]+)\}w[0-9]+_[0-9]+`)
