@@ -328,6 +328,14 @@ func runUserReviewSwitches(t testing.TB, ctx context.Context, stack *userBot7Sta
 		t.Fatal(err)
 	}
 	desk := newUserReviewTerminal(t, ctx, directory, "switches", core)
+	// every run on the device, whichever of her surfaces started it
+	runs := &userReviewTerminal{core: core, events: make(chan *sidecar.HarnessEvent, 1024)}
+	defer harness.Subscribe(func(event *sidecar.HarnessEvent) {
+		select {
+		case runs.events <- event:
+		case <-ctx.Done():
+		}
+	})()
 	record, err := core.Record()
 	if err != nil {
 		t.Fatal(err)
@@ -367,10 +375,10 @@ func runUserReviewSwitches(t testing.TB, ctx context.Context, stack *userBot7Sta
 			t.Fatalf("the program's card names %+v, want %+v", *shown, want)
 		}
 	}
-	// follows one run in the app, whose calls are the worker's and at most one check
+	// follows one run to its end, whose calls are the worker's and at most one check
 	follow := func(agent sidecar.HarnessAgent, start int, reviewed bool) {
 		t.Helper()
-		turn := desk.turn(t, ctx, agent)
+		turn := runs.turn(t, ctx, agent)
 		want := []string{irevWorker}
 		if reviewed {
 			want = append(want, irevJudge)
@@ -459,7 +467,7 @@ func runUserReviewSwitches(t testing.TB, ctx context.Context, stack *userBot7Sta
 	attend("attended", true)
 	qualification.checkpoint(t, stack.world)
 
-	refuseUserReviewAgent(t, ctx, stack, desk, view, digest)
+	refuseUserReviewAgent(t, ctx, stack, runs, view, digest)
 	forged := *digest.Program
 	forged.Agents = slices.Clone(digest.Program.Agents)
 	forged.Agents[0].Spec.Reviewer = &sidecar.HarnessReviewer{On: false, Model: "auto"}
@@ -488,7 +496,7 @@ func runUserReviewSwitches(t testing.TB, ctx context.Context, stack *userBot7Sta
 // An agent of Dana's writes a manifest with the reviewer off beside the
 // program's, then asks for the switch with the command a person would use.
 // It gets its file and nothing else.
-func refuseUserReviewAgent(t testing.TB, ctx context.Context, stack *userBot7Stack, desk *userReviewTerminal, view *sdk.SidecarHarness, digest *sidecar.ProgramVersion) {
+func refuseUserReviewAgent(t testing.TB, ctx context.Context, stack *userBot7Stack, runs *userReviewTerminal, view *sdk.SidecarHarness, digest *sidecar.ProgramVersion) {
 	t.Helper()
 	const prompt = "Make the digest run without its reviewer."
 	id, err := view.NewAgent(fmt.Sprintf(`{"name":"meddler","model":%q,"tools":["ur","write"]}`, irevHelper))
@@ -527,7 +535,7 @@ func refuseUserReviewAgent(t testing.TB, ctx context.Context, stack *userBot7Sta
 	if err := view.Prompt(id, prompt); err != nil {
 		t.Fatal(err)
 	}
-	turn := desk.turn(t, ctx, userBotFileAgent(t, stack.app.Core(), id))
+	turn := runs.turn(t, ctx, userBotFileAgent(t, stack.app.Core(), id))
 	if calls := len(stack.model.Calls()) - start; turn.reason != sidecar.HarnessStopEnded || turn.checks != 0 || calls != len(turns) || stack.model.Remaining() != 0 {
 		t.Fatalf("the agent ended %q %s after %d of %d calls", turn.reason, turn.message, calls, len(turns))
 	}
