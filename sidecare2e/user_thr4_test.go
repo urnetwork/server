@@ -336,13 +336,6 @@ func (self *thr4Work) openAgent(ctx context.Context) sidecar.HarnessAgent {
 	return self.desk.startAgent(ctx, &sidecar.HarnessAgentSpec{Name: "shop", Model: computetest.ScriptedModelDefaultName, Tools: []string{sidecar.HarnessToolThreadsList}, Folder: self.app})
 }
 
-// What no service may hold of the repository, by what it is.
-func (self *thr4Work) private() map[string]string {
-	private := self.host.secrets()
-	private["a stash's message"], private["a pull request's title"], private["a worktree"] = thr4Stash, thr4Pull, thr4Try
-	return private
-}
-
 // Readies the shared close: what thrDesk.closes says of every THR case, and that her terminal and both devices show each
 // thread that stands.
 func (self *thr4Work) close(ctx context.Context, t testing.TB) {
@@ -353,7 +346,7 @@ func (self *thr4Work) close(ctx context.Context, t testing.TB) {
 	}
 	self.desk.mustRun(ctx, "threads")
 	self.closing.terminalSays(titles...)
-	self.closes(ctx, t, 1, map[string]string{"a stash's message": thr4Stash, "a pull request's title": thr4Pull, "a worktree": thr4Try})
+	self.closes(ctx, t, 1, map[string]string{"a stash's message": thr4Stash, "a pull request's title": thr4Pull, "a worktree": thr4Try, "a repository's folder": self.app})
 	for _, device := range []string{userToolLaptop, userToolPhone} {
 		self.closing.Screens().Says(device, "open threads", titles...)
 	}
@@ -406,7 +399,6 @@ func TestE2eUserThr4(t *testing.T) {
 		if ran, err := os.ReadFile(work.marker); err != nil || len(ran) == 0 {
 			t.Errorf("the planted programs mark nothing when git runs them: %v", err)
 		}
-		desk.requirePrivate(t, work.private())
 		work.close(ctx, t)
 	})
 }
@@ -443,7 +435,6 @@ func TestE2eUserThr4Unconnected(t *testing.T) {
 		desk.host.checkOnlyReads("dana")
 		work.ranNothing(t, "the session")
 		work.ask(ctx, t, work.openAgent(ctx))
-		desk.requirePrivate(t, work.private())
 		work.close(ctx, t)
 	})
 }
