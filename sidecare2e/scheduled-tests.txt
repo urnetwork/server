@@ -533,11 +533,13 @@ user stack default sidecare2e TestE2eUserDue2
 user stack default sidecare2e TestE2eUserDue2Cap
 user stack default sidecare2e TestE2eUserDue3
 user stack default sidecare2e TestE2eUserDue3Weak
+user stack default sidecare2e TestE2eUserDue3Idle
 user stack default sidecare2e TestE2eUserDue4
 user stack default sidecare2e TestE2eUserDue4Alone
 user stack default sidecare2e TestE2eUserDue4FinalReview
 user stack default sidecare2e TestE2eUserDue5
 user stack default sidecare2e TestE2eUserDue5Offered
+user stack default sidecare2e TestE2eUserDue5Ranked
 user stack default sidecare2e TestE2eUserDue6
 user stack default sidecare2e TestE2eUserDue6Behind
 user stack default sidecare2e TestE2eUserDue7
