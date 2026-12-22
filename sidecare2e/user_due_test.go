@@ -1781,6 +1781,10 @@ func (self *dueCapacityPlan) cut(id, why string) {
 	}
 }
 
+// How long an agent may take to its next words, or a helper to its first ones.
+// A turn takes a moment, so one that needs longer is stuck.
+const dueStartBound = 2 * time.Minute
+
 // One answer of the agent, given at a minute of the run. The model holds its
 // stream while the clock moves there, as a long step does.
 type dueCapacityTurn struct {
@@ -1829,11 +1833,7 @@ func scriptDueCapacityTurns(t testing.TB, model *computetest.ScriptedModel, pref
 func (self *dueHostWorld) playDueCapacityTurns(ctx context.Context, t testing.TB, started time.Time, turns []*dueCapacityTurn) {
 	t.Helper()
 	for i, turn := range turns {
-		select {
-		case <-turn.stall.Reached():
-		case <-ctx.Done():
-			t.Fatalf("the agent never asked the model for turn %d at minute %d: %v", i, turn.minute, ctx.Err())
-		}
+		turn.await(ctx, t, fmt.Sprintf("turn %d, at minute %d", i, turn.minute))
 		self.minute(started, turn.minute)
 		if turn.during != nil {
 			turn.during()
@@ -1853,6 +1853,8 @@ func (self *dueCapacityTurn) release() {
 // Wait until the agent asks the model for this turn.
 func (self *dueCapacityTurn) await(ctx context.Context, t testing.TB, what string) {
 	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, dueStartBound)
+	defer cancel()
 	select {
 	case <-self.stall.Reached():
 	case <-ctx.Done():
@@ -1962,8 +1964,9 @@ func TestE2eUserDue16(t *testing.T) {
 			return &dueCapacityTurn{minute: minute, name: "write", args: fmt.Sprintf(`{"path":"%s.json","content":"{\"page\":\"%s\"}\n"}`, id, source)}
 		}
 		// A turn inside a step that is not done, where the fit may be checked.
+		// No two of its calls are alike, or the Harness would see a loop.
 		carryOn := func(minute int) *dueCapacityTurn {
-			return &dueCapacityTurn{minute: minute, name: "read", args: `{"path":"base.json"}`}
+			return &dueCapacityTurn{minute: minute, name: "read", args: fmt.Sprintf(`{"path":"base.json","limit":%d}`, minute)}
 		}
 		report := func(minute int) *dueCapacityTurn {
 			return &dueCapacityTurn{minute: minute, name: sidecar.AgentToolWorkPlan, args: plan.json(t)}
@@ -1987,7 +1990,7 @@ func TestE2eUserDue16(t *testing.T) {
 		formReport := add(report(130))
 		quarter := add(carryOn(150))
 		// The phone loses its link while the agent is at work, and she opens it again.
-		sessionOverrun := add(&dueCapacityTurn{minute: 222, name: "read", args: `{"path":"base.json"}`, during: func() {
+		sessionOverrun := add(&dueCapacityTurn{minute: 222, name: "read", args: `{"path":"base.json","limit":222}`, during: func() {
 			qualification.dropLinks(t, world, laptop, func() { phone.attach(ctx, t, laptop, agent) })
 		}})
 		half := add(carryOn(300))
@@ -1998,7 +2001,7 @@ func TestE2eUserDue16(t *testing.T) {
 		sessionReport := add(report(310))
 		threeQuarters := add(carryOn(450))
 		var extended string
-		extension := add(&dueCapacityTurn{minute: 460, name: "read", args: `{"path":"base.json"}`, during: func() {
+		extension := add(&dueCapacityTurn{minute: 460, name: "read", args: `{"path":"base.json","limit":460}`, during: func() {
 			extended = desk.terminal(ctx, t, "Extend by 2h0m0s", "harness", "deadline", agentName, "extend", "2h")
 		}})
 		movedQuarter := add(carryOn(540))
@@ -2387,10 +2390,12 @@ func TestE2eUserDue17(t *testing.T) {
 		}
 		reach := func(stall *computetest.ScriptedStall, name string) {
 			t.Helper()
+			bound, cancel := context.WithTimeout(ctx, dueStartBound)
+			defer cancel()
 			select {
 			case <-stall.Reached():
-			case <-ctx.Done():
-				t.Fatalf("%s never started: %v\n%s", name, ctx.Err(), dueLastRequest(t, laptop.model))
+			case <-bound.Done():
+				t.Fatalf("%s never started: %v\n%s", name, bound.Err(), dueLastRequest(t, laptop.model))
 			}
 		}
 		open := func(name string) (string, sidecar.HarnessAgent) {
