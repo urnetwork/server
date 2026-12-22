@@ -38,19 +38,27 @@ func (self *thrWorkAgent) end(ctx context.Context, t testing.TB) (*sidecar.Harne
 // The tool a weak agent runs git with, as it runs every tool its small first set leaves out.
 const thr13Ur = "ur"
 
-// The calls that change one file of a repository on a branch of its own and commit it there, a weak agent's git by its
-// ur tool.
-func thr13Change(t testing.TB, weak bool, prefix, repository, branch, path, text string) []*computetest.ScriptedToolCall {
+// The calls that change one file of a repository on a branch of its own and commit it there.
+func thr13Change(t testing.TB, prefix, repository, branch, path, text string) []*computetest.ScriptedToolCall {
 	t.Helper()
-	git := func(id string, args ...string) *computetest.ScriptedToolCall {
-		args = append([]string{"-C", repository}, args...)
-		if weak {
-			return dueCall(t, prefix+"-"+id, thr13Ur, map[string]any{"command": "git '" + strings.Join(args, "' '") + "'"})
-		}
-		return dueCall(t, prefix+"-"+id, sidecar.HarnessToolGit, map[string]any{"args": args})
-	}
-	return []*computetest.ScriptedToolCall{git("switch", "switch", "-c", branch), dueWrite(t, prefix+"-write", repository+"/"+path, text),
-		git("add", "add", path), git("commit", "commit", "-m", "Change "+path)}
+	return thr13ChangeBy(t, func(id string, args ...string) *computetest.ScriptedToolCall {
+		return dueCall(t, id, sidecar.HarnessToolGit, map[string]any{"args": args})
+	}, prefix, repository, branch, path, text)
+}
+
+// The same as a weak agent makes them, its git by its ur tool.
+func thr13WeakChange(t testing.TB, prefix, repository, branch, path, text string) []*computetest.ScriptedToolCall {
+	t.Helper()
+	return thr13ChangeBy(t, func(id string, args ...string) *computetest.ScriptedToolCall {
+		return dueCall(t, id, thr13Ur, map[string]any{"command": "git '" + strings.Join(args, "' '") + "'"})
+	}, prefix, repository, branch, path, text)
+}
+
+// The change with git as the agent has it.
+func thr13ChangeBy(t testing.TB, git func(id string, args ...string) *computetest.ScriptedToolCall, prefix, repository, branch, path, text string) []*computetest.ScriptedToolCall {
+	t.Helper()
+	return []*computetest.ScriptedToolCall{git(prefix+"-switch", "-C", repository, "switch", "-c", branch), dueWrite(t, prefix+"-write", repository+"/"+path, text),
+		git(prefix+"-add", "-C", repository, "add", path), git(prefix+"-commit", "-C", repository, "commit", "-m", "Change "+path)}
 }
 
 // The plan a strong agent writes down before it changes anything.
@@ -107,7 +115,7 @@ func thr13Strong(ctx context.Context, t testing.TB, desk *dueDesk, model string)
 
 	terminal := openDue26Terminal(ctx, t, desk.terminal, "cache-strong")
 	work := run.role.turn(t, "", append([]*computetest.ScriptedToolCall{thr13Plan(t, "strong-plan", "Fix the cache")},
-		thr13Change(t, false, "strong", "app", "fix-cache", "lookup.md", "Look the key up once and keep it.\n")...)...)
+		thr13Change(t, "strong", "app", "fix-cache", "lookup.md", "Look the key up once and keep it.\n")...)...)
 	terminal.enter(t, "Fix the cache on a branch of its own.")
 	first := run.role.request(ctx, t, work)
 	if !strings.Contains(dueText(first), "Before you finish, account for what you leave.") || thr13FollowUps(first) != 0 {
@@ -178,7 +186,7 @@ func thr13Weak(ctx context.Context, t testing.TB, desk *dueDesk, model string) {
 	question := "Should I also raise the limit?"
 
 	terminal := openDue26Terminal(ctx, t, desk.terminal, "cache-weak")
-	work := run.role.turn(t, "", thr13Change(t, true, "weak", "app", "fix-cache", "lookup.md", "Look the key up once and keep it.\n")...)
+	work := run.role.turn(t, "", thr13WeakChange(t, "weak", "app", "fix-cache", "lookup.md", "Look the key up once and keep it.\n")...)
 	terminal.enter(t, "Fix the cache on a branch of its own.")
 	first := run.role.request(ctx, t, work)
 	if strings.Contains(dueText(first), "Before you finish, account for what you leave.") {
@@ -214,7 +222,7 @@ func thr13Unreadable(ctx context.Context, t testing.TB, desk *dueDesk, model str
 	unreadable := newThrWorkRepo(t, filepath.Join(run.folder, "archive"), map[string]string{"notes.md": "Kept from last year.\n"}, "--object-format=sha256")
 
 	work := run.role.turn(t, "", append([]*computetest.ScriptedToolCall{thr13Plan(t, "third-plan", "Bound the retries")},
-		thr13Change(t, false, "third", "app", "bound-retries", "retry.md", "Retry five times.\n")...)...)
+		thr13Change(t, "third", "app", "bound-retries", "retry.md", "Retry five times.\n")...)...)
 	if err := desk.view.Prompt(run.id, "Bound the retries on a branch of its own."); err != nil {
 		t.Fatal(err)
 	}
@@ -262,7 +270,7 @@ func thr13Child(ctx context.Context, t testing.TB, desk *dueDesk, strong, weak s
 	plan.stall.Release()
 	lead.role.request(ctx, t, launch)
 	child := desk.role(weak)
-	work := child.turn(t, "", thr13Change(t, true, "child", "client", "client-timeout", "timeout.md", "Wait ten seconds.\n")...)
+	work := child.turn(t, "", thr13WeakChange(t, "child", "client", "client-timeout", "timeout.md", "Wait ten seconds.\n")...)
 	wait := lead.role.turn(t, "", dueCall(t, "wait", sidecar.HarnessToolAgentWait, map[string]any{"agent": "timeouts"}))
 	launch.stall.Release()
 	child.request(ctx, t, work)
