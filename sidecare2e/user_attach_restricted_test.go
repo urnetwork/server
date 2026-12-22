@@ -62,6 +62,8 @@ func TestE2eUserAttach6(t *testing.T) {
 		team := newUserFlTeam(t, ctx, world, executable)
 		devices := team.join(t, ctx, world, "bob", "bob-phone", "bob-laptop")
 		bob := setUpUserFlMember(t, ctx, world, nil, devices...)
+		// Ana works with agents of her own
+		setUpUserFlMember(t, ctx, world, nil, team.ana)
 		bob.closeRuns(closing)
 		phone, laptop := newUserFlPhone(t, ctx, executable, devices[0]), newUserFlLaptop(t, ctx, executable, devices[1], nil)
 		gate, err := world.InstallApprovalGate(ctx, laptop.device.t3)
