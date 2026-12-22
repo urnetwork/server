@@ -92,6 +92,8 @@ type safeDeskArgs struct {
 	Mail bool
 	// The release manifest's changes, nil for none.
 	Manifest func(manifest *sidecar.InferManifest)
+	// The port the world's services stand at, 0 for any free one (newUserSdkWorldAt).
+	Port int
 	// Runs once the world stands and before a device of Dana's does, nil for nothing.
 	Opened func(ctx context.Context, t testing.TB, world *World)
 	// The changes to one of her computers' settings by its name, nil for none.
@@ -194,7 +196,7 @@ func withSafeDesk(t *testing.T, args *safeDeskArgs, run func(t testing.TB, ctx c
 			args.Manifest(manifest)
 		}
 		sidecar.UseInferReleaseManifestForTest(t, manifest)
-		world, space := newUserSdkWorld(t, func(worldSettings *WorldSettings) {
+		world, space := newUserSdkWorldAt(t, args.Port, func(worldSettings *WorldSettings) {
 			worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockDns}
 			if args.Mail {
 				worldSettings.Blocks = append(worldSettings.Blocks, WorldBlockMxedge, WorldBlockDnsedge)
