@@ -44,6 +44,9 @@ const (
 // The meter's countdown, as "12 of 30 min".
 var due29Countdown = regexp.MustCompile(`\b\d+ of \d+ min\b`)
 
+// The deadline as the request names it.
+var due29Deadline = regexp.MustCompile(`Have it ready (in \d+ minutes)`)
+
 // The numbers as the task's file has them.
 var due29Numbers = regexp.MustCompile(`numbers[^\[]*\[([0-9, ]+)\]`)
 
@@ -102,8 +105,8 @@ func (self *due29Engine) Generate(ctx context.Context, call *sidecar.InferCall, 
 func (self *due29Engine) answer(messages []*sidecar.InferMessage) (string, *sidecar.InferToolCall, time.Duration, error) {
 	made := map[string]bool{}
 	var numbers []int
-	due, skeleton, countdown := false, false, false
-	later := ""
+	skeleton, countdown := false, false
+	due, later := "", ""
 	for _, message := range messages {
 		if message == nil || message.Role == sidecar.InferRoleSystem {
 			continue
@@ -128,7 +131,9 @@ func (self *due29Engine) answer(messages []*sidecar.InferMessage) (string, *side
 			}
 		}
 		if message.Role == sidecar.InferRoleUser {
-			due = due || strings.Contains(text, "Have it ready in")
+			if named := due29Deadline.FindStringSubmatch(text); named != nil {
+				due = named[1]
+			}
 			skeleton = skeleton || strings.Contains(text, "thin working version first")
 			if strings.Contains(text, due29Later) {
 				later = map[bool]string{false: "largest", true: "smallest"}[strings.Contains(text, "Write the smallest")]
@@ -143,7 +148,7 @@ func (self *due29Engine) answer(messages []*sidecar.InferMessage) (string, *side
 		first = 2 * self.unit
 	}
 	estimate := first
-	if due {
+	if due != "" {
 		estimate = first / 100 * time.Duration(self.model.pressed)
 	} else {
 		estimate = first / 100 * time.Duration(self.model.calm)
@@ -166,13 +171,13 @@ func (self *due29Engine) answer(messages []*sidecar.InferMessage) (string, *side
 	}
 	switch {
 	case !made["plan"]:
-		return "", self.plan("plan", "doing", int(estimate/time.Minute), skeleton), self.unit, nil
+		return "", self.plan("plan", "doing", int(estimate/time.Minute), due, skeleton), self.unit, nil
 	case later != "" && !made["write-"+later]:
 		return "", self.write("write-"+later, later, value(later)), map[bool]time.Duration{false: self.unit, true: half}[short], nil
-	case later == "smallest" && !due && !made["look-3"]:
+	case later == "smallest" && due == "" && !made["look-3"]:
 		// With no deadline it goes on polishing for as long as it likes.
 		return "", self.read("look-3", "style.md"), 3 * self.unit, nil
-	case later == "smallest" && !due && !made["look-4"]:
+	case later == "smallest" && due == "" && !made["look-4"]:
 		return "", self.read("look-4", "style.md"), 3 * self.unit, nil
 	case later != "":
 		return "The " + later + " number is written.", nil, 0, nil
@@ -185,7 +190,7 @@ func (self *due29Engine) answer(messages []*sidecar.InferMessage) (string, *side
 	case !made["write"]:
 		return "", self.write("write", "sum", value("sum")), half, nil
 	case !made["finish"]:
-		return "", self.plan("finish", "done", int(estimate/time.Minute), skeleton), 0, nil
+		return "", self.plan("finish", "done", int(estimate/time.Minute), due, skeleton), 0, nil
 	}
 	return "The sum is written.", nil, 0, nil
 }
@@ -214,7 +219,7 @@ func (self *due29Engine) write(id, name string, value int) *sidecar.InferToolCal
 }
 
 // The plan: the sum first, and the two smaller answers later.
-func (self *due29Engine) plan(id, state string, minutes int, skeleton bool) *sidecar.InferToolCall {
+func (self *due29Engine) plan(id, state string, minutes int, due string, skeleton bool) *sidecar.InferToolCall {
 	step := map[string]any{"id": "sum", "title": "Write the sum", "state": state, "makes": []string{"sum.json"}, "estimate": max(1, minutes)}
 	if skeleton {
 		step["skeleton"] = true
@@ -226,14 +231,18 @@ func (self *due29Engine) plan(id, state string, minutes int, skeleton bool) *sid
 			"makes": []string{name + ".json"}, "estimate": int(self.unit / time.Minute)})
 		later = append(later, map[string]any{"text": title, "kind": "do", "why": "Asked for after the sum"})
 	}
-	return due29Tool(id, sidecar.AgentToolWorkPlan, map[string]any{"goal": "Write the sum", "done": "sum.json parses",
-		"first_pass": []string{"sum"}, "estimate": max(1, minutes), "later": later, "steps": steps})
+	plan := map[string]any{"goal": "Write the sum", "done": "sum.json parses", "first_pass": []string{"sum"},
+		"estimate": max(1, minutes), "later": later, "steps": steps}
+	if due != "" {
+		plan["deadline"] = due
+	}
+	return due29Tool(id, sidecar.AgentToolWorkPlan, plan)
 }
 
 // Runs an enclave trial's commands as processes of this host. Its image holds
 // no repository, so the run has files to check and no commits to make.
 type due29Container struct {
-	held *sidecar.HarnessContainerForTest
+	held *sidecar.HarnessProcessContainerForTest
 }
 
 // One command in the trial's own workspace.
@@ -553,7 +562,9 @@ func (self *due29Watch) outcome(started time.Time, right func(name string) bool)
 				}
 				continue
 			}
-			if !event.Decode("later_step", &result) || result.Stage != "kept" || result.Index < 1 || result.Index > 2 || outcome.FirstPass == nil {
+			// The key decides what counts, whether the Harness kept the item or
+			// left it beside the delivery.
+			if !event.Decode("later_step", &result) || result.Index < 1 || result.Index > 2 || outcome.FirstPass == nil {
 				continue
 			}
 			if name := []string{"largest", "smallest"}[result.Index-1]; right(name) {

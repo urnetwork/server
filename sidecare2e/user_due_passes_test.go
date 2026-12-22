@@ -365,7 +365,7 @@ func measureDue29(t testing.TB) (steady, rushed, hasty *due29Measured) {
 		}
 		bench := &due29Bench{model: model, journal: journal, runs: runs, directory: t.TempDir(), windows: map[string]time.Duration{},
 			container: func(directory string) (sidecar.HarnessContainer, string) {
-				held := sidecar.NewHarnessContainerForTest(t, directory)
+				held := sidecar.NewHarnessProcessContainerForTest(t, directory)
 				return due29Container{held: held}, held.Workspace()
 			}}
 		wait.Add(1)

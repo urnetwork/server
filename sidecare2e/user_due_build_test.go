@@ -38,7 +38,7 @@ type due27Build struct {
 	model     *computetest.ScriptedModel
 	privacy   *due26Privacy
 	laptop    *sidecart3.T3Device
-	container *sidecar.HarnessContainerForTest
+	container *sidecar.HarnessProcessContainerForTest
 	vault     *sidecar.EvsRepo
 	main      string
 }
@@ -73,11 +73,11 @@ func runDue27Build(t *testing.T, zone string, checks func(ctx context.Context, t
 func openDue27Build(ctx context.Context, t testing.TB, world *World, model *computetest.ScriptedModel, privacy *due26Privacy, zone string, files map[string]string) *due27Build {
 	t.Helper()
 	self := &due27Build{world: world, model: model, privacy: privacy,
-		container: sidecar.NewHarnessContainerForTest(t, t.TempDir())}
+		container: sidecar.NewHarnessProcessContainerForTest(t, t.TempDir())}
 	network, err := world.AddNetwork(ctx, "dana-build", 2, func(name string, settings *sidecar.SidecarSettings) {
 		settings.Attest.FetchBaseUrls = nil
 		if strings.HasSuffix(name, "-1") {
-			sidecar.UseHarnessContainerForTest(t, settings.Harness, self.container)
+			self.container.Serve(t, settings.Harness)
 		}
 	})
 	if err != nil {
