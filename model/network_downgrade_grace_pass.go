@@ -63,8 +63,10 @@ const StorageGraceWarningTemplateName = "storage_grace_warning"
 
 // D-QUOTA-18's end reasons as the model sees them: controller.MarketEndReason's values.
 const (
-	DowngradeGraceEndReasonCustomerCancel = "customer_cancel"
-	DowngradeGraceEndReasonUnknown        = "unknown"
+	DowngradeGraceEndReasonCustomerCancel        = "customer_cancel"
+	DowngradeGraceEndReasonPaymentFailed         = "payment_failed"
+	DowngradeGraceEndReasonBillingRetryExhausted = "billing_retry_exhausted"
+	DowngradeGraceEndReasonUnknown               = "unknown"
 )
 
 // The pass's tunables. Every limit is a field (QD-702).
@@ -75,6 +77,9 @@ type DowngradeGraceSettings struct {
 	// The end reasons that make a fall a chosen downgrade, every other a lapse (D-QUOTA-18, QD-1680:
 	// {customer_cancel}).
 	ChosenEndReasons []string
+	// The end reasons that say a payment failed, which a lapse's grace keeps for the apps to name (§20.7's
+	// grace_reason): a card the market gave up on, never a dispute, a declined price or a reason not known.
+	PaymentFailedEndReasons []string
 	// The warnings' leads in days before the end, a lapse's and a chosen downgrade's (§20.7).
 	LapseLeadDays  []int
 	ChosenLeadDays []int
@@ -92,14 +97,15 @@ type DowngradeGraceSettings struct {
 
 func DefaultDowngradeGraceSettings() *DowngradeGraceSettings {
 	return &DowngradeGraceSettings{
-		KindReadMax:      24 * time.Hour,
-		ChosenEndReasons: []string{DowngradeGraceEndReasonCustomerCancel},
-		LapseLeadDays:    []int{30, 7, 1},
-		ChosenLeadDays:   []int{7, 1},
-		WarningLateAfter: 6 * time.Hour,
-		PageSize:         500,
-		DetectWindow:     2 * time.Hour,
-		DetectPageSize:   500,
+		KindReadMax:             24 * time.Hour,
+		ChosenEndReasons:        []string{DowngradeGraceEndReasonCustomerCancel},
+		PaymentFailedEndReasons: []string{DowngradeGraceEndReasonPaymentFailed, DowngradeGraceEndReasonBillingRetryExhausted},
+		LapseLeadDays:           []int{30, 7, 1},
+		ChosenLeadDays:          []int{7, 1},
+		WarningLateAfter:        6 * time.Hour,
+		PageSize:                500,
+		DetectWindow:            2 * time.Hour,
+		DetectPageSize:          500,
 	}
 }
 
@@ -574,7 +580,7 @@ func runDowngradeGraceStep(
 				server.RaisePgResult(tx.Exec(ctx, `
 					UPDATE network_quota_state
 					SET grace_kind = $2, grace_end_time = $3, grace_change_time = $4,
-					    grace_warned_lead_days = NULL, grace_warned_time = NULL
+					    grace_warned_lead_days = NULL, grace_warned_time = NULL, grace_reason = NULL
 					WHERE network_id = $1
 				`, networkId, NetworkDowngradeGraceKindChange, end, now))
 				networkDowngradeGraceSnapshotLocal.forget(networkId)
@@ -622,6 +628,10 @@ func runDowngradeGraceStep(
 				if set {
 					step.kind = 1
 					row.kind = kind
+					if readReasonOk {
+						// the failed payment ST14 names, written with the kind it was read for
+						SetNetworkDowngradeGraceReasonInTx(ctx, tx, networkId, DowngradeGraceReasonOfEndReason(settings, readReason))
+					}
 					if kind == NetworkDowngradeGraceKindChosen {
 						chosenEnd := downgradeTime.Add(graceSettings.ChosenGrace)
 						if chosenEnd.Before(endTime) && MoveNetworkDowngradeGraceEndInTx(ctx, tx, networkId, endTime, chosenEnd) {
