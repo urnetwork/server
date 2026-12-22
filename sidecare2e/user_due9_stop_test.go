@@ -100,7 +100,12 @@ func due9StopsAtDeadline(ctx context.Context, t testing.TB, desk *due6Desk, prom
 	}
 	childAnswer := desk.script(t, model, &due6Turn{text: "The songs are picked."})
 	defer childAnswer.stall.Release()
-	desk.script(t, due6ModelName("due-mentor"), &due6Turn{text: "The stalls and the menu cover the ask."}).stall.Release()
+	reviews := []string{"The stalls and the menu cover the ask.", "", "The prices suit the menu."}
+	for _, review := range reviews {
+		if review != "" {
+			desk.script(t, due6ModelName("due-mentor"), &due6Turn{text: review}).stall.Release()
+		}
+	}
 
 	var child *due6Run
 	var parked *sidecar.HarnessParkedCall
@@ -163,8 +168,11 @@ func due9StopsAtDeadline(ctx context.Context, t testing.TB, desk *due6Desk, prom
 			t.Errorf("the %s's card shows\n%s", name, text)
 		}
 		stages := []string{}
-		for _, result := range card.Results {
+		for i, result := range card.Results {
 			stages = append(stages, result.Stage)
+			if i >= len(reviews) || (result.Review == "") != (reviews[i] == "") || !strings.Contains(result.Review, reviews[i]) {
+				t.Errorf("the %s's card holds the review %q of result %d", name, result.Review, i+1)
+			}
 			if result.Checks != "passed" || !strings.Contains(result.Detail, "files parse") || result.Checkpoint == "" {
 				t.Errorf("the %s's card names no check of %+v", name, result)
 			}

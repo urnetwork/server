@@ -98,7 +98,7 @@ func (self *due6Desk) reachFrom(ctx context.Context, t testing.TB, phone *userSd
 		stop()
 		sessions.Wait()
 	})
-	remove, err := core.InstallDeviceSshRoster(func(_ context.Context, network, device sidecar.Id) (net.Conn, error) {
+	core.UseDeviceSshDialForTest(t, func(_ context.Context, network, device sidecar.Id) (net.Conn, error) {
 		if network != networkId || device != laptopId {
 			return nil, fmt.Errorf("the overlay has no device %s", device)
 		}
@@ -108,11 +108,7 @@ func (self *due6Desk) reachFrom(ctx context.Context, t testing.TB, phone *userSd
 			_ = endpoint.Serve(serveCtx, far)
 		})
 		return near, nil
-	}, func(func()) func() { return func() {} })
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(remove)
+	})
 	return reach
 }
 

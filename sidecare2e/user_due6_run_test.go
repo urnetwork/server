@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -158,18 +159,37 @@ func defaultDue6Settings(models ...*sidecar.InferManifestModel) *due6Settings {
 }
 
 // Puts the person in a zone where it is about to be the case's hour, so each
-// time a surface shows is the one the case names. Returns that hour's instant.
+// time a surface shows is the one the case names. A zone's offset is in whole
+// minutes, as a time on the wire writes it. Returns that hour's instant.
 func (self *due6Settings) enterZone(t *testing.T) time.Time {
 	t.Helper()
-	start := time.Now().Add(self.Lead).Truncate(time.Second)
+	start := time.Now().Add(self.Lead).Truncate(time.Minute)
 	utc := start.UTC()
-	offset := (self.Hour*60+self.Minute-utc.Hour()*60-utc.Minute())*60 - utc.Second()
-	const halfDay = 12 * 60 * 60
+	const halfDay = 12 * 60
+	offset := self.Hour*60 + self.Minute - utc.Hour()*60 - utc.Minute()
 	offset = (offset+3*halfDay)%(2*halfDay) - halfDay
 	previous := time.Local
-	time.Local = time.FixedZone("Dana", offset)
+	time.Local = time.FixedZone("Dana", offset*60)
 	t.Cleanup(func() { time.Local = previous })
 	return start
+}
+
+// Writes the person's zone as a TZif file, which the ur processes read from TZ.
+func due6ZoneFile(t testing.TB) string {
+	t.Helper()
+	name, offset := time.Now().Zone()
+	data := []byte("TZif\x00" + strings.Repeat("\x00", 15))
+	// no transitions, one zone type, and the bytes of its name
+	for _, count := range []uint32{0, 0, 0, 0, 1, uint32(len(name) + 1)} {
+		data = binary.BigEndian.AppendUint32(data, count)
+	}
+	data = binary.BigEndian.AppendUint32(data, uint32(int32(offset)))
+	data = append(append(append(data, 0, 0), name...), 0)
+	path := filepath.Join(t.TempDir(), "zone")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 // Opens the laptop on settings and runs the scenario against it. The run ends
@@ -188,14 +208,14 @@ func withDue6Desk(t *testing.T, settings *due6Settings, run func(testing.TB, con
 			t.Fatal(err)
 		}
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		world, space := newUserSdkWorld(t)
+		clock := newDue6Clock()
+		world, space := newUserSdkWorld(t, func(world *WorldSettings) { world.T3.Sidecar.DeviceClock = clock })
 		defer world.Close()
 		defer space.Close()
 		hold := &due6Hold{repoReads: map[string]*due6HeldRead{}}
 		privacy := newDue6Privacy(t, world, hold)
 		ctx, cancel := world.StepContext(t.Context(), settings.StepTimeout)
 		defer cancel()
-		clock := newDue6Clock()
 		adjust := func(core *sidecar.SidecarSettings) {
 			core.Attest.FetchBaseUrls = nil
 			core.Clock = clock
@@ -294,7 +314,7 @@ func (self *due6Desk) startDaemon(ctx context.Context, t testing.TB, executable 
 	t.Setenv("XDG_RUNTIME_DIR", home)
 	self.terminal = &userGatewayCli{executable: executable, home: home, instance: instance, env: []string{
 		"HOME=" + home, "XDG_RUNTIME_DIR=" + home, "XDG_STATE_HOME=" + filepath.Join(home, "state"),
-		"XDG_CONFIG_HOME=" + home, "UR_INSTANCE=" + instance, "TERM=dumb",
+		"XDG_CONFIG_HOME=" + home, "UR_INSTANCE=" + instance, "TERM=dumb", "TZ=" + due6ZoneFile(t),
 	}}
 	settings := sdk.DefaultSidecarSettings()
 	settings.Instance = instance
