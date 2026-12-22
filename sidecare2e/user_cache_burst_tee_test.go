@@ -142,7 +142,14 @@ func (self *userCache9Program) awaitScheduled(ctx context.Context, t testing.TB,
 func TestE2eUserCache9(t *testing.T) {
 	requireUserSdkFixture(t)
 	stock := readUserCacheStockRun(t, "CACHE-9")
-	runUserCacheTeeCase(t, &userTeeWorldArgs{Instances: userTeeMachines(2), CacheLifetime: userCache9Resident, RoutingKey: true, FirstTokenP95: userCacheTeeSlow / 2, SharedClock: true}, func(ctx context.Context, world *userCacheTeeWorld) {
+	args := &userTeeWorldArgs{
+		Instances: userTeeMachines(2), CacheLifetime: userCache9Resident, RoutingKey: true, FirstTokenP95: userCacheTeeSlow / 2, SharedClock: true,
+		// a laptop that is awake renews its claim on a run every 30 seconds, and the clock passes 20 minutes in one step
+		Harness: func(settings *sidecar.HarnessSettings) {
+			settings.SessionClaimDuration, settings.SessionClaimMaxDuration = time.Hour, time.Hour
+		},
+	}
+	runUserCacheTeeCase(t, args, func(ctx context.Context, world *userCacheTeeWorld) {
 		t := world.t
 		world.publishPolicy(func(policy *sidecar.ComputePolicy) {
 			policy.Cache = &sidecar.ComputePolicyCache{BurstSeconds: uint32(userCache9Cap / time.Second)}
@@ -175,7 +182,7 @@ func TestE2eUserCache9(t *testing.T) {
 			if run == userCache9Parent {
 				world.answerReview()
 				world.answer(&computetest.FakeTeeTurn{ToolCalls: []*computetest.FakeTeeToolCall{
-					{Id: "launch-1", Name: sidecar.HarnessToolAgentLaunch, Arguments: fmt.Sprintf(`{"name":"left-grader","model":%q,"instructions":%q}`, userTeeModel, userCache9Brief)},
+					{Id: "launch-1", Name: sidecar.HarnessToolAgentLaunch, Arguments: fmt.Sprintf(`{"name":"left-grader","model":%q,"instructions":%q,"tools":["read","ls"]}`, userTeeModel, userCache9Brief)},
 				}})
 				// the child and the run that waits for it call at once, and only the run's request holds its launch
 				world.answer(&computetest.FakeTeeTurn{Match: "launch-1", ToolCalls: []*computetest.FakeTeeToolCall{

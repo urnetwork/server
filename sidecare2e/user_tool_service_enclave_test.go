@@ -31,6 +31,12 @@ const userTool4EnclaveLife = 24 * time.Hour
 func openUserTool4Enclave(ctx context.Context, t testing.TB, world *userToolWorld, services *userToolServices) *userToolDesk {
 	t.Helper()
 	folder, sponsor := t.TempDir(), world.desk.device
+	// the first of Dana's devices to run a Harness made the repo her agents share, which no enclave makes
+	// (DESIGN-COMPUTE §20.4)
+	me, err := userBotAgentsClient(t, sponsor).RegisterMe(ctx, nil)
+	if err != nil {
+		t.Fatalf("open Dana's agents repo: %v", err)
+	}
 	devices, err := world.network.AddSidecarsWith(ctx, &sidecart3.T3EnrollArgs{
 		Name: "dana-room", Count: 1, Settings: func(name string, settings *sidecar.SidecarSettings) {
 			world.configureDevice(name, settings)
@@ -67,6 +73,7 @@ func openUserTool4Enclave(ctx context.Context, t testing.TB, world *userToolWorl
 			t.Fatalf("Dana's device reads the enclave's admission as %+v", admission)
 		}
 	}
+	awaitWorldRepoKeys(t, ctx, world.World, &WorldNetwork{T3Network: world.network.T3Network, Clients: devices}, me.AgentsRepoId)
 	world.public.awaitPolicy(ctx, device.Sidecar())
 	services.install(ctx, device.Sidecar())
 	return openUserToolDesk(ctx, t, world.World, device, world.desk.cli.executable, sidecar.DaemonConnectionMethods()...)

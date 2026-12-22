@@ -207,6 +207,7 @@ user stack default sidecare2e TestE2eUserTier21
 user stack default sidecare2e TestE2eUserTier22
 user stack default sidecare2e TestE2eUserTier22Downgrade
 user stack default sidecare2e TestE2eUserTier22Routes
+user stack default sidecare2e TestE2eUserTier23
 user stack default sidecare2e TestE2eUserTier24
 user stack default sidecare2e TestE2eUserTier19
 user stack default sidecare2e TestE2eUserTier19Team
@@ -292,6 +293,7 @@ user stack default sidecare2e TestE2eUserImp15Release
 user stack default sidecare2e TestE2eUserImp16Review
 user stack default sidecare2e TestE2eUserImp16Release
 user stack default sidecare2e TestE2eUserImp17Review
+user stack default sidecare2e TestE2eUserImp18
 user stack default sidecare2e TestE2eUserImp19Terminal
 user stack default sidecare2e TestE2eUserImp23
 user stack default sidecare2e TestE2eUserImp23Signature
@@ -307,6 +309,7 @@ user stack default sidecare2e TestE2eUserTmpl10
 user stack default sidecare2e TestE2eUserTmpl10Guardrails
 user stack default sidecare2e TestE2eUserTmpl7Refused
 user stack default sidecare2e TestE2eUserTmpl9Update
+user stack default sidecare2e TestE2eUserCache3
 user stack default sidecare2e TestE2eUserCache3Redaction
 user stack default sidecare2e TestE2eUserCache4
 user stack default sidecare2e TestE2eUserCache5

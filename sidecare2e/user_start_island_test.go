@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -364,6 +365,7 @@ func makeUserStart1Address(ctx context.Context, t testing.TB, app *sdk.Sidecar, 
 			if err != nil {
 				t.Fatal(err)
 			}
+			awaitUserStart1Approval(ctx, t, app, approvalId)
 			userVariantResult(ctx, t, "approve the address", func(callback sdk.SidecarResultCallback) {
 				app.GetApprovals().Decide(id, sdk.SidecarDecisionApprove, callback)
 			})
@@ -377,6 +379,28 @@ func makeUserStart1Address(ctx context.Context, t testing.TB, app *sdk.Sidecar, 
 			t.Fatalf("make Dana's address: %v", ctx.Err())
 		}
 	}
+}
+
+// Waits until the app lists the request, which is when a person can say yes to it.
+func awaitUserStart1Approval(ctx context.Context, t testing.TB, app *sdk.Sidecar, approvalId string) {
+	t.Helper()
+	userRecoveryWait(ctx, t, "the app's request for the address", func() (bool, error) {
+		items := app.GetApprovals().GetPending()
+		if items == nil {
+			return false, errors.New("the app shows no approvals list")
+		}
+		for i := range items.Len() {
+			if item := items.Get(i); item.ApprovalId != nil && item.ApprovalId.String() == approvalId {
+				return true, nil
+			}
+		}
+		// the app leaves out requests it cannot read, so say why there is none
+		approver, err := app.Core().ApprovalApprover()
+		if err == nil {
+			_, err = approver.ForHost(sidecar.ApprovalHostAppLocal).Pending(ctx)
+		}
+		return false, err
+	})
 }
 
 // The id of the approval an act of the app waits for.
