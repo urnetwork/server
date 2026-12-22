@@ -24,24 +24,21 @@ type userFlStoreHome struct {
 	compute *teeComputeWorld
 	laptop  *userFlDevice
 	phone   *userFlDevice
-	// Every canary of the case, which the wire's capture looks for too.
 	capture *sidecartest.PrivacyCapture
-	privacy *userVariantPrivacy
+	closing *caseClose
 }
 
 // Runs one case over her NAS, her laptop, her phone, the broker and Chutes.
-func runUserFlStore(t *testing.T, texts []*sidecar.ComputePolicyDisclosure, run func(testing.TB, context.Context, *userFlStoreHome)) {
+func runUserFlStore(t *testing.T, closing *caseClose, texts []*sidecar.ComputePolicyDisclosure, run func(testing.TB, context.Context, *userFlStoreHome)) {
 	t.Helper()
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		// it keeps the log from before the first service starts
-		privacy := newUserVariantPrivacy(t)
-		home := &userFlStoreHome{privacy: privacy}
+		home := &userFlStoreHome{closing: closing}
 		var opened *sidecar.SidecarSettings
 		hostClass := sdk.SidecarHostClassDesktop
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Blocks = userMailWorldBlocks()
 		settings.PhoneComponents = []string{sdk.SidecarComponentEvs, sdk.SidecarComponentMail}
-		settings.Configure = append(settings.Configure, func(settings *WorldSettings) { configureComputeLedgerWorld(settings, "") })
+		settings.Configure = append(settings.Configure, func(settings *WorldSettings) { configureComputeLedgerWorld(settings, "") }, closing.join)
 		settings.OpenApp = func(t testing.TB, device *userSdkPhone) *sdk.Sidecar {
 			t.Helper()
 			device.settings.HostClass = hostClass
@@ -74,21 +71,15 @@ func runUserFlStore(t *testing.T, texts []*sidecar.ComputePolicyDisclosure, run 
 		hostClass = sdk.SidecarHostClassIos
 		home.OpenPhone(ctx, t)
 		home.phone = device("phone", home.Phone)
+		closing.keepsItsOwnStore(home.Network, []sidecar.Id{home.Nas.Binding.SidecarId, home.laptop.Sidecar().Identity().SidecarId, home.phone.Sidecar().Identity().SidecarId})
 		run(t, ctx, home)
 
-		// Her NAS held all of it: api keeps no log of her network and no block of hers a file or a key.
+		// Her NAS held all of it: api keeps no log of her network, and evs and gkm were asked for nothing.
 		content := append(home.Ingress.Calls("", "evs", ""), home.Ingress.Calls("", "gkm", "")...)
 		if tip := home.HostedTip(ctx, t); tip != 0 || len(content) != 0 {
 			t.Fatalf("api holds a log to %d, and evs and gkm took %+v", tip, content)
 		}
 	})
-}
-
-// Tells the case's own scan of the stores and the log what the wire's looks for.
-func (self *userFlStoreHome) keep(kindTexts map[string]string) {
-	for kind, text := range kindTexts {
-		self.privacy.Capture.AddSecret(kind, []byte(text))
-	}
 }
 
 // Where the case runs, once her devices hold her vault.
@@ -113,13 +104,7 @@ func (self *userFlStoreHome) place(t testing.TB, ctx context.Context) *userFlPla
 			awaitUserFlKeys(t, ctx, []*userFlDevice{self.phone, self.laptop}, shared)
 			return shared
 		},
-		checkPrivacy: func(t testing.TB, ctx context.Context) {
-			t.Helper()
-			self.privacy.Check(ctx, t)
-			for _, finding := range self.capture.Scan() {
-				t.Errorf("the wire carried %s in %s as %s", finding.Needle, finding.Class, finding.Form)
-			}
-		},
+		closing: self.closing,
 	}
 }
 
@@ -155,11 +140,10 @@ func (self *userFlStoreHome) deliver(t testing.TB, ctx context.Context, address,
 	return newUserFlMail(t, found.RepoId, found.Entry, mcp.McpTrustMember)
 }
 
-func runUserFl4Store(t *testing.T, executable string, texts []*sidecar.ComputePolicyDisclosure, qualification *userFlQualification) {
+func runUserFl4Store(t *testing.T, closing *caseClose, executable string, texts []*sidecar.ComputePolicyDisclosure, qualification *userFlQualification) {
 	t.Helper()
-	runUserFlStore(t, texts, func(t testing.TB, ctx context.Context, home *userFlStoreHome) {
+	runUserFlStore(t, closing, texts, func(t testing.TB, ctx context.Context, home *userFlStoreHome) {
 		content := newUserFl4Content(home.capture)
-		home.keep(map[string]string{"a file's text": content.file, "a message's text": content.mail})
 		source := userFl4Policy(t, defaultWorldSmokeMailSettings().AclGrants)
 		plan, err := home.phone.Sidecar().PlanAclPolicy(ctx, source)
 		if err != nil {
@@ -181,9 +165,9 @@ func runUserFl4Store(t *testing.T, executable string, texts []*sidecar.ComputePo
 	})
 }
 
-func runUserFl5Store(t *testing.T, executable string, texts []*sidecar.ComputePolicyDisclosure, qualification *userFlQualification) {
+func runUserFl5Store(t *testing.T, closing *caseClose, executable string, texts []*sidecar.ComputePolicyDisclosure, qualification *userFlQualification) {
 	t.Helper()
-	runUserFlStore(t, texts, func(t testing.TB, ctx context.Context, home *userFlStoreHome) {
+	runUserFlStore(t, closing, texts, func(t testing.TB, ctx context.Context, home *userFlStoreHome) {
 		cli := newUserModelPolicyCli(t, ctx, executable, home.phone.Sidecar(), userFlAclMethods()...)
 		runUserFl5(t, ctx, executable, qualification, home.place(t, ctx), home.capture, home.phone, func(floor string) {
 			t.Helper()

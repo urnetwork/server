@@ -229,7 +229,7 @@ func (self *userFlMember) checkSessions(t testing.TB, ctx context.Context, write
 
 // How many sessions `ur status` names under a model rule, each with its cause
 // and its fix, and with none of what they asked for.
-func (self *userFlLaptop) checkStatus(t testing.TB, ctx context.Context, binary, why, remedy string, want int, secrets ...string) {
+func (self *userFlLaptop) checkStatus(t testing.TB, ctx context.Context, closing *caseClose, binary, why, remedy string, want int, secrets ...string) {
 	t.Helper()
 	output, err := self.cli.command(ctx, self.cli.executable, "status").CombinedOutput()
 	if err != nil {
@@ -251,6 +251,10 @@ func (self *userFlLaptop) checkStatus(t testing.TB, ctx context.Context, binary,
 		if bytes.Contains(output, []byte(secret)) {
 			t.Fatal("ur status shows what a refused session asked for")
 		}
+	}
+	if 0 < want {
+		closing.Screens().Showed("laptop", "ur status", string(output))
+		closing.Screens().SaysError("laptop", "ur status", why, remedy)
 	}
 }
 
@@ -276,8 +280,9 @@ func userFlTeeSaw(world *teeComputeWorld, text string) bool {
 // Checks that a verified machine of Chutes answered every one of the session's
 // model calls and saw what the tools gave it, that the broker could read none
 // of it, and that the device's network paid for each call once.
-func checkUserFlTeeCalls(t testing.TB, ctx context.Context, world *teeComputeWorld, session *userFlSession, saw ...string) {
+func (self *userFlPlace) checkTeeCalls(t testing.TB, ctx context.Context, session *userFlSession, saw ...string) {
 	t.Helper()
+	world := self.world
 	calls, envelopes := world.chutes.Calls(), world.faults.Envelopes()
 	if len(calls) != session.asks || len(envelopes) != session.asks || world.chutes.Remaining() != 0 {
 		t.Fatalf("Chutes took %d calls of %d relayed, with %d answers left, want the session's %d", len(calls), len(envelopes), world.chutes.Remaining(), session.asks)
@@ -310,15 +315,15 @@ func checkUserFlTeeCalls(t testing.TB, ctx context.Context, world *teeComputeWor
 	if err != nil {
 		t.Fatal(err)
 	}
+	price := (userFlTeeInputTokens*world.teeSettings.InputMicroUsdPerMillion + userFlTeeOutputTokens*world.teeSettings.OutputMicroUsdPerMillion) / 1000
 	balance, err := client.Balance(ctx)
-	if err != nil || balance.HeldNanoUsd != 0 {
-		t.Fatalf("the network's balance after the gateway's calls: %+v, %v", balance, err)
+	if err != nil || balance.HeldNanoUsd != 0 || balance.BalanceNanoUsd != self.openingNanoUsd-int64(session.asks)*price {
+		t.Fatalf("the network's balance after the gateway's %d calls at %d of %d: %+v, %v", session.asks, price, self.openingNanoUsd, balance, err)
 	}
 	charges, err := client.Charges(ctx, "")
 	if err != nil || len(charges.Charges) != session.asks {
 		t.Fatalf("the network's charges: %+v, %v, want %d", charges, err, session.asks)
 	}
-	price := (userFlTeeInputTokens*world.teeSettings.InputMicroUsdPerMillion + userFlTeeOutputTokens*world.teeSettings.OutputMicroUsdPerMillion) / 1000
 	for _, row := range charges.Charges {
 		if row.Charge.AmountNanoUsd != price {
 			t.Fatalf("a gateway call was charged %d nano-USD, want %d", row.Charge.AmountNanoUsd, price)
