@@ -712,6 +712,6 @@ func TestE2eUserEnc1MapsListener(t *testing.T) {
 
 // Cathedral's exec channel shows a disclosure of its own before it is used.
 func TestE2eUserEnc1CathedralExec(t *testing.T) {
-	t.Skip("not run: no release runs a person's or an agent's command over Cathedral's exec channel. sidecar/ssh_enclave_evidence.go refuses a " +
-		"Cathedral room, whose rooms give no session evidence yet, and the policy names no disclosure of the exec channel's to show first")
+	t.Skip("not run: no release runs a person's or an agent's command over Cathedral's exec channel, and the policy names no disclosure of " +
+		"that channel's to show first. A command in a Cathedral room goes over the room's own SSH, which TestE2eUserScope4 runs")
 }

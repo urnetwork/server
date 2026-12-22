@@ -640,16 +640,22 @@ func (self *userImportRoomWorld) head(ctx context.Context, t testing.TB, reposit
 	return commit
 }
 
-// Saves the policy of a person whose mail is on: the rules a network starts with, which the ones that opened the mail
-// replaced, beside those. Without them no enclave may be created (DESIGN-COMPUTE §16.5).
-func (self *userImportRoomWorld) saveMailPolicy(ctx context.Context, t testing.TB) {
-	t.Helper()
-	grants := append(slices.Clone(defaultWorldSmokeSettings().Mail.AclGrants),
+// What a policy grants a person beside their mail, so that they import and their devices share repos.
+func userImportPersonGrants() []string {
+	return []string{
 		`{"src": ["autogroup:member", "autogroup:untagged"], "dst": ["*"], "allow": ["*"]}`,
 		`{"src": ["autogroup:member"], "dst": ["evs:*"], "allow": ["write", "admin"]}`,
 		`{"src": ["autogroup:member"], "dst": ["model:*"], "allow": ["infer"]}`,
 		`{"src": ["autogroup:member"], "dst": ["compute:search"], "allow": ["query"]}`,
-		`{"src": ["autogroup:member"], "dst": ["compute:enclave"], "allow": ["create"]}`)
+		`{"src": ["autogroup:member"], "dst": ["compute:enclave"], "allow": ["create"]}`,
+	}
+}
+
+// Saves the policy of a person whose mail is on: the rules a network starts with, which the ones that opened the mail
+// replaced, beside those. Without them no enclave may be created (DESIGN-COMPUTE §16.5).
+func (self *userImportRoomWorld) saveMailPolicy(ctx context.Context, t testing.TB) {
+	t.Helper()
+	grants := append(slices.Clone(defaultWorldSmokeSettings().Mail.AclGrants), userImportPersonGrants()...)
 	pin, err := self.SaveAclPolicy(ctx, self.network, self.desk.device, worldAclPolicy(grants...))
 	if err != nil {
 		t.Fatalf("save the network's policy: %v", err)

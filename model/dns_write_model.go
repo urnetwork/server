@@ -165,6 +165,8 @@ func getDnsZoneApexesInTx(ctx context.Context, query server.PgCanQuery, root str
 type dnsStoredRow struct {
 	set      dnsservice.DnsRecordSet
 	withheld bool
+	// when the zone first held it, which a later write keeps
+	createTime time.Time
 }
 
 // Every row a zone holds, withheld or not: a network's, or <root>'s own.
@@ -175,7 +177,7 @@ func getDnsZoneRowsInTx(ctx context.Context, query server.PgCanQuery, root strin
 		result, err = query.Query(
 			ctx,
 			`
-				SELECT owner, rrtype, kind, ttl, rdata, withheld_time IS NOT NULL
+				SELECT owner, rrtype, kind, ttl, rdata, withheld_time IS NOT NULL, create_time
 				FROM network_dns_record
 				WHERE root = $1 AND network_id IS NULL
 				ORDER BY owner, rrtype
@@ -186,7 +188,7 @@ func getDnsZoneRowsInTx(ctx context.Context, query server.PgCanQuery, root strin
 		result, err = query.Query(
 			ctx,
 			`
-				SELECT owner, rrtype, kind, ttl, rdata, withheld_time IS NOT NULL
+				SELECT owner, rrtype, kind, ttl, rdata, withheld_time IS NOT NULL, create_time
 				FROM network_dns_record
 				WHERE network_id = $1 AND root = $2
 				ORDER BY owner, rrtype
@@ -204,7 +206,8 @@ func getDnsZoneRowsInTx(ctx context.Context, query server.PgCanQuery, root strin
 			var ttl int64
 			var rdata []string
 			var withheld bool
-			server.Raise(result.Scan(&owner, &rrType, &kind, &ttl, &rdata, &withheld))
+			var createTime time.Time
+			server.Raise(result.Scan(&owner, &rrType, &kind, &ttl, &rdata, &withheld, &createTime))
 			row := &dnsStoredRow{
 				set: dnsservice.DnsRecordSet{
 					Owner: owner,
@@ -212,7 +215,8 @@ func getDnsZoneRowsInTx(ctx context.Context, query server.PgCanQuery, root strin
 					Ttl:   uint32(ttl),
 					Kind:  dnsservice.DnsRecordKind(kind),
 				},
-				withheld: withheld,
+				withheld:   withheld,
+				createTime: createTime,
 			}
 			if 0 < len(rdata) {
 				row.set.Rdata = rdata

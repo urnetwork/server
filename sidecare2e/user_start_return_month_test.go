@@ -213,8 +213,12 @@ func (self *userStart6Team) rotateAndWrite(ctx context.Context, t testing.TB, pa
 // Ana reads what the implicit tag owners would cover and turns them on: the feature the laptop's release does not know.
 func (self *userStart6Team) turnOnFeature(ctx context.Context, t testing.TB) {
 	t.Helper()
-	core, networkId := self.ana.Sidecar(), sidecar.Id(self.NetworkId)
-	userRecoveryWait(ctx, t, "Ana turning the new feature on", func() (bool, error) {
+	turnOnUserStart6Feature(ctx, t, self.ana.Sidecar(), sidecar.Id(self.NetworkId))
+}
+
+func turnOnUserStart6Feature(ctx context.Context, t testing.TB, core *sidecar.Sidecar, networkId sidecar.Id) {
+	t.Helper()
+	userRecoveryWait(ctx, t, "turning the new feature on", func() (bool, error) {
 		review, err := core.PreviewImplicitTagInventory(ctx, networkId)
 		if err != nil {
 			return false, err
@@ -227,7 +231,6 @@ func (self *userStart6Team) turnOnFeature(ctx context.Context, t testing.TB) {
 // Cleo's laptop in acme, with a clone of the notes.
 type userStart6Laptop struct {
 	*userOffComputer
-	team *userStart6Team
 	// The clone, and the notes' address as git has it.
 	notes   string
 	address string
@@ -242,20 +245,27 @@ const (
 // a clone.
 func (self *userStart6Team) openLaptop(ctx context.Context, t testing.TB, args *computer.Args) *userStart6Laptop {
 	t.Helper()
-	on := &userStart6Laptop{userOffComputer: self.world.LayOut(t, userVariantLaptop, computetest.FakeInstallByScript, args), team: self}
+	on := &userStart6Laptop{userOffComputer: self.world.LayOut(t, userVariantLaptop, computetest.FakeInstallByScript, args)}
 	updInstall(ctx, t, on.userOffComputer, computer.SudoFree)
 	on.SignIn(ctx, t)
 	approveUserStartSelectionDevice(ctx, t, self.desktop, on.Binding, self.cleo.MemberId)
 	on.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
-	on.notes, on.address = on.Home()+"/notes", "ur://"+self.NetworkId.String()+"/id:"+self.repo.RepoId().String()
-	on.Do(ctx, t, 0, "git", "clone", "--quiet", on.address, on.notes)
-	on.Do(ctx, t, 0, "ur", "mount", "add", on.notes, "--repo="+self.repo.RepoId().String())
-	on.git(ctx, t, 0, "config", "user.name", "Cleo")
-	on.git(ctx, t, 0, "config", "user.email", "cleo@people.example")
-	on.git(ctx, t, 0, "switch", "--quiet", "-C", "main")
-	on.commit(ctx, t, userStart6SharedPath, userStart6Shared, "Start the notes")
-	on.git(ctx, t, 0, "push", "--quiet", "origin", "main")
+	on.firstPass(ctx, t)
+	on.startNotes(ctx, t, self.repo.RepoId())
 	return on
+}
+
+// Starts the notes in a clone of their repo.
+func (self *userStart6Laptop) startNotes(ctx context.Context, t testing.TB, repoId sidecar.Id) {
+	t.Helper()
+	self.notes, self.address = self.Home()+"/notes", "ur://"+self.World.NetworkId().String()+"/id:"+repoId.String()
+	self.Do(ctx, t, 0, "git", "clone", "--quiet", self.address, self.notes)
+	self.Do(ctx, t, 0, "ur", "mount", "add", self.notes, "--repo="+repoId.String())
+	self.git(ctx, t, 0, "config", "user.name", "Cleo")
+	self.git(ctx, t, 0, "config", "user.email", "cleo@people.example")
+	self.git(ctx, t, 0, "switch", "--quiet", "-C", "main")
+	self.commit(ctx, t, userStart6SharedPath, userStart6Shared, "Start the notes")
+	self.git(ctx, t, 0, "push", "--quiet", "origin", "main")
 }
 
 // Runs git in the clone, which ends with exit.
@@ -295,19 +305,23 @@ type userStart6Note struct {
 // Has the case's close look for the notes at the services, where none may be readable, and on Ana's screen, where each is.
 // Answers how many bytes they are.
 func (self *userStart6Team) closeNotes(closing *caseClose, notes ...*userStart6Note) int {
-	capture, screens, written := self.world.World.T3().Net().Capture(), closing.Screens(), 0
+	return closeUserStart6Notes(closing, self.world.World, "Ana's laptop", self.repo, notes...)
+}
+
+func closeUserStart6Notes(closing *caseClose, world *World, reader string, repo *sidecar.EvsRepo, notes ...*userStart6Note) int {
+	capture, screens, written := world.T3().Net().Capture(), closing.Screens(), 0
 	for _, note := range notes {
 		closing.Plant(capture, note.kind, strings.TrimSpace(note.content))
 		var ref []byte
 		if note.ref != "" {
 			ref = []byte(note.ref)
 		}
-		screens.Reads("Ana's laptop", note.kind, func(ctx context.Context) (string, error) {
+		screens.Reads(reader, note.kind, func(ctx context.Context) (string, error) {
 			var content bytes.Buffer
-			_, err := self.repo.ReadHead(ctx, &sidecar.EvsReadArgs{RefName: ref, Path: note.path, Fresh: true}, &content)
+			_, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{RefName: ref, Path: note.path, Fresh: true}, &content)
 			return content.String(), err
 		})
-		screens.Says("Ana's laptop", note.kind, note.content)
+		screens.Says(reader, note.kind, note.content)
 		written += len(note.content)
 	}
 	return written
@@ -369,6 +383,17 @@ func (self *userOffComputer) awaitStatus(ctx context.Context, t testing.TB, what
 	return screen
 }
 
+// Runs `ur status` until it says the laptop follows its network's log to version, and answers the screen.
+func (self *userOffComputer) awaitPosition(ctx context.Context, t testing.TB, version uint64) string {
+	t.Helper()
+	return self.awaitStatus(ctx, t, fmt.Sprintf("that it follows its network to %d", version), func(screen string) bool {
+		var position uint64
+		_, after, found := strings.Cut(screen, "  config:   followed, at position ")
+		_, err := fmt.Sscanf(after, "%d", &position)
+		return found && err == nil && version <= position
+	})
+}
+
 // Starts or stops the unit of the laptop's daemon.
 func (self *userOffComputer) unit(ctx context.Context, t testing.TB, act string) {
 	t.Helper()
@@ -395,37 +420,44 @@ func (self *userOffComputer) unlockWith(ctx context.Context, t testing.TB, exit 
 	return self.At(ctx, t, exit, []string{"ur", "unlock"}, userOffAnswer{Asked: "pass: ", Typed: pass})
 }
 
-// Lets the laptop's time pass a minute at a stretch, with nobody at it, until its keychain has locked itself, and holds
-// that it did so once ten minutes had passed and soon after.
+// Gives the laptop's keychain its first pass. Its key store opened it, so there is no current one to type.
+func (self *userOffComputer) firstPass(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.At(ctx, t, 0, []string{"ur", "keychain", "pass"}, userOffAnswer{Asked: "current pass: ", Typed: ""},
+		userOffAnswer{Asked: "new pass: ", Typed: userStart6OldPass}, userOffAnswer{Asked: "new pass again: ", Typed: userStart6OldPass})
+}
+
+// Lets the laptop's time pass with nobody at it until its keychain has locked itself: not in nine idle minutes, and soon
+// after ten. Any request would be a use of it, so only its daemon's log tells.
 func (self *userOffComputer) awaitIdleLock(ctx context.Context, t testing.TB) {
 	t.Helper()
-	const idle, most = 10 * time.Minute, 13 * time.Minute
-	quiet := self.Now()
-	for passed := time.Duration(0); ; {
-		if state, _, err := self.networkState(ctx); err == nil && state == string(sidecar.SidecarStateLocked) {
-			if passed < idle {
-				t.Errorf("the laptop locked itself after %s, before its ten idle minutes were over", passed)
+	const line = "[keys]auto-lock after 10m0s idle"
+	before := strings.Count(updService(self, "", "log"), line)
+	// a daemon whose wait is over acts within the moment this gives it
+	locks := func(moment time.Duration) bool {
+		settled, cancel := context.WithTimeout(ctx, moment)
+		defer cancel()
+		return s5Wait(settled, func() error {
+			if before < strings.Count(updService(self, "", "log"), line) {
+				return nil
 			}
-			return
-		}
-		if most <= self.Now().Sub(quiet) {
-			t.Errorf("the laptop has not locked itself %s after its last use", self.Now().Sub(quiet))
-			return
-		}
+			return errors.Join(errors.New("the keychain is open"), self.Elapse(0))
+		}) == nil
+	}
+	for range 9 {
 		if err := self.Elapse(time.Minute); err != nil {
 			t.Fatal(err)
 		}
-		passed = self.Now().Sub(quiet)
-		// a daemon whose wait is over acts within the moment this gives it
-		settled, cancel := context.WithTimeout(ctx, 2*time.Second)
-		_ = s5Wait(settled, func() error {
-			state, _, err := self.networkState(settled)
-			if err != nil || state != string(sidecar.SidecarStateLocked) {
-				return errors.Join(errors.New("the keychain is open"), err, self.Elapse(0))
-			}
-			return nil
-		})
-		cancel()
+	}
+	if locks(2 * time.Second) {
+		t.Error("the laptop locked itself before its ten idle minutes were over")
+		return
+	}
+	if err := self.Elapse(2 * time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if !locks(30 * time.Second) {
+		t.Errorf("the laptop has not locked itself eleven minutes after its last use:\n%s", updService(self, "", "log"))
 	}
 }
 
@@ -471,7 +503,8 @@ func userStart6Settings(sent *userStart6Sent) *userVariantSettings {
 // START-6. Cleo's laptop comes back to acme after thirty days, with an edit nobody has seen, a clock two hours wrong and an
 // `ur` older than a feature the team turned on.
 func TestE2eUserStart6(t *testing.T) {
-	run := newUserVariantRun(t, "START-6", userVariantHosted)
+	run := newUserVariantRun(t, "START-6", userVariantHosted, userVariantStore)
+	closing := newCaseClose(t, "START-6", nil)
 	kit := newReleaseKit(t, 141)
 	pair := kit.pair(t, 1)
 	older, err := kit.Ur.Program(&computetest.FakeReleaseUrArgs{Version: updRelease2, Pair: pair, Lacks: []string{sidecar.AuthFeatureImplicitTagOwners.String()}})
@@ -480,9 +513,11 @@ func TestE2eUserStart6(t *testing.T) {
 	}
 	old := kit.promote(t, updMake(t, kit, pair, updRelease2, older, nil))
 	next := updMake(t, kit, pair, updRelease3, nil, nil)
-	// the test's own folder is there before the close looks at what the case leaves
 	backups := t.TempDir()
-	closing := newCaseClose(t, "START-6", nil)
+	if run.Variant == userVariantStore {
+		runUserStart6Store(t, run, kit, old, next, backups, closing)
+		return
+	}
 
 	sent := &userStart6Sent{}
 	e2eTestEnv().Run(t, func(outer testing.TB) {
@@ -493,7 +528,7 @@ func TestE2eUserStart6(t *testing.T) {
 		defer cancel()
 		team := openUserStart6Team(ctx, tb, world)
 		eli, eliLaptop := team.join(ctx, tb, "eli")
-		networkId, repoId := team.NetworkId.String(), team.repo.RepoId()
+		repoId := team.repo.RepoId()
 
 		// the laptop before the trip: one note the team has, and one edit its network never took
 		on := team.openLaptop(ctx, tb, &computer.Args{ClockMoves: true})
@@ -542,173 +577,21 @@ func TestE2eUserStart6(t *testing.T) {
 		tabletId := tablets[0].Sidecar().Identity().SidecarId
 		kit.promote(t, next)
 
-		// 2. the laptop opens with its old release and its clock two hours ahead: it names the clock, and signs nothing
+		back := &userStart6Back{
+			world: world, on: on, closing: closing, next: next, backups: backups, mode: sidecar.StorageModeHosted,
+			repo: team.repo, draftRef: draftRef, draftPath: draftPath, draft: draft, away: away, before: before, tabletId: tabletId,
+			admitted: func() bool {
+				team.position(ctx, tb)
+				return team.ana.Follower().Client().State().SidecarRow(tabletId) != nil
+			},
+			quiet: func(when string) { sent.requireNothing(tb, when) },
+			cut:   func() { cutUserStart(tb, run, world.World, WorldBlockEvs) },
+		}
 		sent.clear()
-		if err := on.SetClockOffset(userStart6Skew); err != nil {
-			tb.Fatal(err)
-		}
-		on.unit(ctx, tb, "start")
-		on.unlockWith(ctx, tb, 0, userStart6OldPass)
-		const wrongClock, heldWords = "clock:      This device's clock is 2 hours ahead.", "  config:   held at position "
-		screen := on.awaitStatus(ctx, tb, "that its clock is wrong", func(screen string) bool { return strings.Contains(screen, wrongClock) })
-		closing.Screens().Showed("Cleo's laptop", "status after the trip", screen)
-		approve := func(answer bool) (string, int) {
-			tb.Helper()
-			terminal := on.Open(ctx, tb, "ur", "approve", "device", tabletId.String())
-			if answer {
-				on.Expect(ctx, tb, terminal, userOffNoQuestion)
-				on.Type(tb, terminal, "yes")
-			} else {
-				go func() {
-					if terminal.Expect(ctx, userOffNoQuestion) == nil {
-						_ = terminal.Type("yes\n")
-					}
-				}()
-			}
-			stepCtx, cancel := userOffStep(ctx)
-			defer cancel()
-			result, err := terminal.Wait(stepCtx)
-			if err != nil {
-				tb.Fatalf("ur approve device: %v\n%s", err, result.Stdout)
-			}
-			return result.Stdout, result.Exit
-		}
-		if screen, exit := approve(false); exit == 0 {
-			tb.Errorf("the laptop approved Cleo's tablet with its clock wrong:\n%s", screen)
-		}
-		sent.requireNothing(tb, "with its clock wrong")
-
-		// she sets the clock right, which the laptop sees at once; its release still holds it
-		if err := on.SetClockOffset(0); err != nil {
-			tb.Fatal(err)
-		}
-		screen = on.awaitStatus(ctx, tb, "that its clock is right and an update is needed", func(screen string) bool {
-			return !strings.Contains(screen, "clock:") && strings.Contains(screen, heldWords)
-		})
-		closing.Screens().Showed("Cleo's laptop", "status with its old release", screen)
-		updSays(tb, "ur status", screen, "the network turned on implicit_tag_owners, which this ur does not know", "run ur update")
-		var heldAt uint64
-		if _, err := fmt.Sscanf(screen[strings.Index(screen, heldWords)+len(heldWords):], "%d:", &heldAt); err != nil || heldAt <= before {
-			tb.Errorf("the laptop is held at position %d, %v: the feature came after %d", heldAt, err, before)
-		}
-		screen, exit := approve(false)
-		if exit == 0 {
-			tb.Errorf("the held laptop approved Cleo's tablet:\n%s", screen)
-		}
-		tb.Logf("the held laptop's approval ends with %d:\n%s", exit, screen)
-		if upgrades := on.requireNoAlarm(ctx, tb); upgrades == 0 {
-			tb.Error("the held laptop's daemon never told its apps that an update is needed")
-		}
-
-		// 3. while it waits it locks itself; Cleo opens it, takes a new pass and turns the keychain's keys
-		on.awaitIdleLock(ctx, tb)
-		if err := on.SetClockOffset(0); err != nil {
-			tb.Fatal(err)
-		}
-		on.requireRefused(ctx, tb, "the locked laptop", "ur", "evs", "log", repoId.String(), userStart6SharedPath)
-		on.unlockWith(ctx, tb, 0, userStart6OldPass)
-		on.At(ctx, tb, 0, []string{"ur", "keychain", "pass"}, userOffAnswer{Asked: "current pass: ", Typed: userStart6OldPass},
-			userOffAnswer{Asked: "new pass: ", Typed: userStart6NewPass}, userOffAnswer{Asked: "new pass again: ", Typed: userStart6NewPass})
-		world.Settings.Pass = userStart6NewPass
-		on.Do(ctx, tb, 0, "ur", "lock")
-		updSays(tb, "ur unlock with the old pass", on.unlockWith(ctx, tb, 1, userStart6OldPass), "pass refused")
-		on.unlockWith(ctx, tb, 0, userStart6NewPass)
-		keychain := []string{"unlock.wrap", "keystore", "net/" + networkId + "/keychain.wrap"}
-		stolen, whole := filepath.Join(backups, "stolen"), filepath.Join(backups, "whole")
-		on.copyOut(ctx, tb, stolen, keychain...)
-		on.At(ctx, tb, 0, []string{"ur", "keychain", "rotate"}, userOffAnswer{Asked: "pass: ", Typed: userStart6NewPass})
-		on.awaitStatus(ctx, tb, "that it still waits for the update", func(screen string) bool { return strings.Contains(screen, heldWords) })
-		sent.requireNothing(tb, "held by its old release")
-
-		// the update ends the hold: the laptop checks the change, takes both late keys and sends the draft once
-		updSays(tb, "ur update", on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(updRelease2, updRelease3), Typed: "y"}), "ur is "+updRelease3+" now.")
-		world.release = next
-		on.unit(ctx, tb, "restart")
-		on.unlockWith(ctx, tb, 0, userStart6NewPass)
-		screen = on.awaitStatus(ctx, tb, "that it follows the team again", func(screen string) bool {
-			var position uint64
-			_, after, found := strings.Cut(screen, "  config:   followed, at position ")
-			_, err := fmt.Sscanf(after, "%d", &position)
-			return found && err == nil && heldAt <= position
-		})
-		closing.Screens().Showed("Cleo's laptop", "status after the update", screen)
-		updSays(tb, "ur status after the update", screen, "version:    "+updRelease3+"\n")
-		updSaysNot(tb, "ur status after the update", screen, "clock:", "held")
-		var landed *sidecar.EvsFileInfo
-		if err := s5Wait(ctx, func() error {
-			var content bytes.Buffer
-			info, err := team.repo.ReadHead(ctx, &sidecar.EvsReadArgs{RefName: draftRef, Path: draftPath, Fresh: true}, &content)
-			if err != nil {
-				return err
-			}
-			if content.String() != draft || info.SignerSidecarId != on.Binding.SidecarId {
-				return fmt.Errorf("the draft reads %q, signed by %s", content.String(), info.SignerSidecarId)
-			}
-			landed = info
-			return nil
-		}); err != nil {
-			tb.Fatalf("the draft did not reach the team: %v\n%s\n%s", err, world.recentCalls(on.Name), updService(on.userOffComputer, "", "log"))
-		}
-		if history, err := team.repo.History(ctx, &sidecar.EvsReadArgs{RefName: draftRef, Path: draftPath, Fresh: true}); err != nil || len(history.Versions) != 1 {
-			tb.Errorf("the draft was delivered %+v times: %v", history, err)
-		}
+		landed := back.open(ctx, tb)
 		if generations := sent.generations(landed.RefId); len(generations) == 0 || generations[len(generations)-1] != last {
 			tb.Errorf("the draft was sealed with the keys %d, want generation %d at the last", generations, last)
 		}
-		on.git(ctx, tb, 0, "fetch", "--quiet", "origin")
-		for path, content := range away {
-			if read := on.git(ctx, tb, 0, "show", "refs/remotes/origin/"+userStart6AwayRef+":"+path); read != content {
-				tb.Errorf("the laptop reads %s as %q, want %q", path, read, content)
-			}
-		}
-		if state := team.ana.Follower().Client().State(); state.SidecarRow(tabletId) != nil {
-			tb.Error("Cleo's tablet was admitted while the laptop was held")
-		}
-		if screen, exit := approve(true); exit != 0 {
-			tb.Errorf("the updated laptop did not approve Cleo's tablet: exit %d\n%s", exit, screen)
-		}
-		team.position(ctx, tb)
-		if state := team.ana.Follower().Client().State(); state.SidecarRow(tabletId) == nil {
-			tb.Error("the updated laptop's approval of the tablet did not reach the team")
-		}
-		if upgrades := on.requireNoAlarm(ctx, tb); upgrades != 0 {
-			tb.Errorf("the updated laptop's daemon says %d times that an update is needed", upgrades)
-		}
-
-		// the keychain as it was before its keys turned opens nothing the laptop holds now, and nothing else has changed
-		on.unit(ctx, tb, "stop")
-		on.copyOut(ctx, tb, whole, ".")
-		on.copyIn(ctx, tb, stolen, keychain...)
-		on.unit(ctx, tb, "start")
-		terminal := on.Open(ctx, tb, "ur", "unlock")
-		on.Expect(ctx, tb, terminal, "pass: ")
-		on.Type(tb, terminal, userStart6NewPass)
-		stepCtx, stepCancel := userOffStep(ctx)
-		result, err := terminal.Wait(stepCtx)
-		stepCancel()
-		if err != nil {
-			tb.Fatal(err)
-		}
-		tb.Logf("the old keychain's unlock ends with %d:\n%s", result.Exit, result.Stdout)
-		for _, argv := range [][]string{{"ur", "evs", "log", repoId.String(), "--ref=" + string(draftRef), draftPath}, {"git", "clone", "--quiet", on.address, on.Home() + "/stolen"}} {
-			on.requireRefused(ctx, tb, "with the old keychain", argv...)
-		}
-		if state, _, err := on.networkState(ctx); err != nil || state == string(sidecar.SidecarStateOnline) || state == string(sidecar.SidecarStateOffline) {
-			tb.Errorf("with the old keychain the laptop's network is %q: %v", state, err)
-		}
-		on.unit(ctx, tb, "stop")
-		on.copyIn(ctx, tb, whole, ".")
-		on.unit(ctx, tb, "start")
-		on.unlockWith(ctx, tb, 0, userStart6NewPass)
-		on.AwaitStorage(ctx, tb, sidecar.StorageModeHosted)
-		if networks, err := on.networks(ctx); err != nil || networks[0].SidecarId == nil || *networks[0].SidecarId != on.Binding.SidecarId {
-			tb.Errorf("the laptop is another device after its keychain's keys turned: %+v, %v", networks, err)
-		}
-		updSays(tb, "the draft's history", on.Do(ctx, tb, 0, "ur", "evs", "log", repoId.String(), "--ref="+string(draftRef), draftPath), "by sidecar "+on.Binding.SidecarId.String())
-		if err := on.CheckRoot(on.RootSteps()...); err != nil {
-			tb.Error(err)
-		}
-		on.unit(ctx, tb, "stop")
 		releaseKitDiscard(t, on.FakeReleaseComputer)
 
 		written := team.closeNotes(closing,
@@ -717,22 +600,6 @@ func TestE2eUserStart6(t *testing.T) {
 			&userStart6Note{kind: "first meeting", path: "meeting-1.txt", content: away["meeting-1.txt"], ref: userStart6AwayRef},
 			&userStart6Note{kind: "second meeting", path: "meeting-2.txt", content: away["meeting-2.txt"], ref: userStart6AwayRef},
 		)
-		screens, effects := closing.Screens(), closing.Effects()
-		screens.Says("Cleo's laptop", "status after the trip", wrongClock)
-		screens.Says("Cleo's laptop", "status with its old release", "run ur update")
-		screens.Says("Cleo's laptop", "status after the update", updRelease3)
-		effects.Did("draft", "version 1")
-		effects.Read("draft", func(ctx context.Context) ([]string, error) {
-			history, err := team.repo.History(ctx, &sidecar.EvsReadArgs{RefName: draftRef, Path: draftPath, Fresh: true})
-			if err != nil {
-				return nil, err
-			}
-			keys := []string{}
-			for _, version := range history.Versions {
-				keys = append(keys, fmt.Sprintf("version %d", version.Version))
-			}
-			return keys, nil
-		})
 		closing.expect(&caseNetwork{
 			network: team.T3Network, client: team.ana.Follower().Client(),
 			deviceNames: map[sidecar.Id]string{
@@ -756,4 +623,223 @@ func TestE2eUserStart6(t *testing.T) {
 		closing.finish(ctx, tb)
 	})
 	run.Complete()
+}
+
+// How ur status names the laptop's clock when it opens.
+const userStart6WrongClock = "clock:      This device's clock is 2 hours ahead."
+
+// Cleo's laptop at the end of its thirty days: closed, with the draft on it, before a network that has moved on.
+type userStart6Back struct {
+	world   *userOffWorld
+	on      *userStart6Laptop
+	closing *caseClose
+	// the release that knows the network's new feature, which is promoted by now
+	next *computetest.FakeRelease
+	// a folder of the test's own
+	backups string
+	mode    sidecar.StorageMode
+	// the notes as another device reads them, what was written to them meanwhile, and the draft they never got
+	repo      *sidecar.EvsRepo
+	away      map[string]string
+	draftRef  []byte
+	draftPath string
+	draft     string
+	// where the log stood before the feature came
+	before uint64
+	// a new tablet of Cleo's, which waits for a yes, and whether another device holds it admitted
+	tabletId sidecar.Id
+	admitted func() bool
+	// holds that the laptop has sent nothing since it was closed
+	quiet func(when string)
+	// a chaos run's fault
+	cut func()
+}
+
+// Steps 2 and 3 of START-6, the same on every store. Answers the draft as it reached the network.
+func (self *userStart6Back) open(ctx context.Context, t testing.TB) *sidecar.EvsFileInfo {
+	t.Helper()
+	on, networkId, repoId := self.on, self.world.NetworkId().String(), self.repo.RepoId()
+
+	// 2. the laptop opens with its old release and its clock two hours ahead: it names the clock, and signs nothing
+	if err := on.SetClockOffset(userStart6Skew); err != nil {
+		t.Fatal(err)
+	}
+	on.unit(ctx, t, "start")
+	on.unlockWith(ctx, t, 0, userStart6OldPass)
+	const heldWords = "  config:   held at position "
+	screen := on.awaitStatus(ctx, t, "that its clock is wrong", func(screen string) bool { return strings.Contains(screen, userStart6WrongClock) })
+	self.closing.Screens().Showed("Cleo's laptop", "status after the trip", screen)
+	approve := func(answer bool) (string, int) {
+		t.Helper()
+		terminal := on.Open(ctx, t, "ur", "approve", "device", self.tabletId.String())
+		if answer {
+			on.Expect(ctx, t, terminal, userOffNoQuestion)
+			on.Type(t, terminal, "yes")
+		} else {
+			go func() {
+				if terminal.Expect(ctx, userOffNoQuestion) == nil {
+					_ = terminal.Type("yes\n")
+				}
+			}()
+		}
+		stepCtx, cancel := userOffStep(ctx)
+		defer cancel()
+		result, err := terminal.Wait(stepCtx)
+		if err != nil {
+			t.Fatalf("ur approve device: %v\n%s", err, result.Stdout)
+		}
+		return result.Stdout, result.Exit
+	}
+	if screen, exit := approve(false); exit == 0 {
+		t.Errorf("the laptop approved Cleo's tablet with its clock wrong:\n%s", screen)
+	}
+	self.quiet("with its clock wrong")
+
+	// she sets the clock right, which the laptop sees at once; its release still holds it
+	if err := on.SetClockOffset(0); err != nil {
+		t.Fatal(err)
+	}
+	screen = on.awaitStatus(ctx, t, "that its clock is right and an update is needed", func(screen string) bool {
+		return !strings.Contains(screen, "clock:") && strings.Contains(screen, heldWords)
+	})
+	self.closing.Screens().Showed("Cleo's laptop", "status with its old release", screen)
+	updSays(t, "ur status", screen, "the network turned on implicit_tag_owners, which this ur does not know", "run ur update")
+	var heldAt uint64
+	if _, err := fmt.Sscanf(screen[strings.Index(screen, heldWords)+len(heldWords):], "%d:", &heldAt); err != nil || heldAt <= self.before {
+		t.Errorf("the laptop is held at position %d, %v: the feature came after %d", heldAt, err, self.before)
+	}
+	screen, exit := approve(false)
+	if exit == 0 {
+		t.Errorf("the held laptop approved Cleo's tablet:\n%s", screen)
+	}
+	t.Logf("the held laptop's approval ends with %d:\n%s", exit, screen)
+	if upgrades := on.requireNoAlarm(ctx, t); upgrades == 0 {
+		t.Error("the held laptop's daemon never told its apps that an update is needed")
+	}
+
+	// 3. while it waits it locks itself; Cleo opens it, takes a new pass and turns the keychain's keys
+	on.awaitIdleLock(ctx, t)
+	if err := on.SetClockOffset(0); err != nil {
+		t.Fatal(err)
+	}
+	updSays(t, "ur unlock with a wrong pass", on.unlockWith(ctx, t, 1, userStart6NewPass), "pass refused")
+	on.unlockWith(ctx, t, 0, userStart6OldPass)
+	on.At(ctx, t, 0, []string{"ur", "keychain", "pass"}, userOffAnswer{Asked: "current pass: ", Typed: userStart6OldPass},
+		userOffAnswer{Asked: "new pass: ", Typed: userStart6NewPass}, userOffAnswer{Asked: "new pass again: ", Typed: userStart6NewPass})
+	self.world.Settings.Pass = userStart6NewPass
+	on.Do(ctx, t, 0, "ur", "lock")
+	on.requireRefused(ctx, t, "the locked laptop", "ur", "evs", "log", repoId.String(), userStart6SharedPath)
+	updSays(t, "ur unlock with the old pass", on.unlockWith(ctx, t, 1, userStart6OldPass), "pass refused")
+	on.unlockWith(ctx, t, 0, userStart6NewPass)
+	keychain := []string{"unlock.wrap", "keystore", "net/" + networkId + "/keychain.wrap"}
+	stolen, whole := filepath.Join(self.backups, "stolen"), filepath.Join(self.backups, "whole")
+	on.copyOut(ctx, t, stolen, keychain...)
+	on.At(ctx, t, 0, []string{"ur", "keychain", "rotate"}, userOffAnswer{Asked: "pass: ", Typed: userStart6NewPass})
+	on.awaitStatus(ctx, t, "that it still waits for the update", func(screen string) bool { return strings.Contains(screen, heldWords) })
+	self.quiet("held by its old release")
+
+	// the update ends the hold: the laptop checks the change, takes both late keys and sends the draft once
+	updSays(t, "ur update", on.At(ctx, t, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(updRelease2, updRelease3), Typed: "y"}), "ur is "+updRelease3+" now.")
+	self.world.release = self.next
+	self.cut()
+	on.unit(ctx, t, "restart")
+	on.unlockWith(ctx, t, 0, userStart6NewPass)
+	screen = on.awaitPosition(ctx, t, heldAt)
+	self.closing.Screens().Showed("Cleo's laptop", "status after the update", screen)
+	updSays(t, "ur status after the update", screen, "version:    "+updRelease3+"\n")
+	updSaysNot(t, "ur status after the update", screen, "clock:", "held")
+	var landed *sidecar.EvsFileInfo
+	if err := s5Wait(ctx, func() error {
+		var content bytes.Buffer
+		info, err := self.repo.ReadHead(ctx, &sidecar.EvsReadArgs{RefName: self.draftRef, Path: self.draftPath, Fresh: true}, &content)
+		if err != nil {
+			return err
+		}
+		if content.String() != self.draft || info.SignerSidecarId != on.Binding.SidecarId {
+			return fmt.Errorf("the draft reads %q, signed by %s", content.String(), info.SignerSidecarId)
+		}
+		landed = info
+		return nil
+	}); err != nil {
+		t.Fatalf("the draft did not reach the network: %v\n%s\n%s", err, self.world.recentCalls(on.Name), updService(on.userOffComputer, "", "log"))
+	}
+	if history, err := self.repo.History(ctx, &sidecar.EvsReadArgs{RefName: self.draftRef, Path: self.draftPath, Fresh: true}); err != nil || len(history.Versions) != 1 {
+		t.Errorf("the draft was delivered %+v times: %v", history, err)
+	}
+	on.git(ctx, t, 0, "fetch", "--quiet", "origin")
+	for path, content := range self.away {
+		if read := on.git(ctx, t, 0, "show", "refs/remotes/origin/"+userStart6AwayRef+":"+path); read != content {
+			t.Errorf("the laptop reads %s as %q, want %q", path, read, content)
+		}
+	}
+	if self.admitted() {
+		t.Error("Cleo's tablet was admitted while the laptop was held")
+	}
+	if screen, exit := approve(true); exit != 0 {
+		t.Errorf("the updated laptop did not approve Cleo's tablet: exit %d\n%s", exit, screen)
+	}
+	if !self.admitted() {
+		t.Error("the updated laptop's approval of the tablet did not reach the network")
+	}
+	if upgrades := on.requireNoAlarm(ctx, t); upgrades != 0 {
+		t.Errorf("the updated laptop's daemon says %d times that an update is needed", upgrades)
+	}
+
+	// the keychain as it was before its keys turned opens nothing the laptop holds now, and nothing else has changed
+	on.unit(ctx, t, "stop")
+	on.copyOut(ctx, t, whole, ".")
+	on.copyIn(ctx, t, stolen, keychain...)
+	on.unit(ctx, t, "start")
+	terminal := on.Open(ctx, t, "ur", "unlock")
+	on.Expect(ctx, t, terminal, "pass: ")
+	on.Type(t, terminal, userStart6NewPass)
+	stepCtx, stepCancel := userOffStep(ctx)
+	result, err := terminal.Wait(stepCtx)
+	stepCancel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("the old keychain's unlock ends with %d:\n%s", result.Exit, result.Stdout)
+	for _, argv := range [][]string{{"ur", "evs", "log", repoId.String(), "--ref=" + string(self.draftRef), self.draftPath}, {"git", "clone", "--quiet", on.address, on.Home() + "/stolen"}} {
+		on.requireRefused(ctx, t, "with the old keychain", argv...)
+	}
+	if state, _, err := on.networkState(ctx); err != nil || state == string(sidecar.SidecarStateOnline) || state == string(sidecar.SidecarStateOffline) {
+		t.Errorf("with the old keychain the laptop's network is %q: %v", state, err)
+	}
+	on.unit(ctx, t, "stop")
+	on.copyIn(ctx, t, whole, ".")
+	on.unit(ctx, t, "start")
+	on.unlockWith(ctx, t, 0, userStart6NewPass)
+	on.AwaitStorage(ctx, t, self.mode)
+	if networks, err := on.networks(ctx); err != nil || networks[0].SidecarId == nil || *networks[0].SidecarId != on.Binding.SidecarId {
+		t.Errorf("the laptop is another device after its keychain's keys turned: %+v, %v", networks, err)
+	}
+	updSays(t, "the draft's history", on.Do(ctx, t, 0, "ur", "evs", "log", repoId.String(), "--ref="+string(self.draftRef), self.draftPath), "by sidecar "+on.Binding.SidecarId.String())
+	if err := on.CheckRoot(on.RootSteps()...); err != nil {
+		t.Error(err)
+	}
+	on.unit(ctx, t, "stop")
+	self.atClose(t)
+	return landed
+}
+
+// Holds the close to what the laptop's screens said, and to one version of the draft.
+func (self *userStart6Back) atClose(t testing.TB) {
+	t.Helper()
+	screens, effects := self.closing.Screens(), self.closing.Effects()
+	screens.Says("Cleo's laptop", "status after the trip", userStart6WrongClock)
+	screens.Says("Cleo's laptop", "status with its old release", "run ur update")
+	screens.Says("Cleo's laptop", "status after the update", updRelease3)
+	effects.Did("draft", "version 1")
+	effects.Read("draft", func(ctx context.Context) ([]string, error) {
+		history, err := self.repo.History(ctx, &sidecar.EvsReadArgs{RefName: self.draftRef, Path: self.draftPath, Fresh: true})
+		if err != nil {
+			return nil, err
+		}
+		keys := []string{}
+		for _, version := range history.Versions {
+			keys = append(keys, fmt.Sprintf("version %d", version.Version))
+		}
+		return keys, nil
+	})
 }

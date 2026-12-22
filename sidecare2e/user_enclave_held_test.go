@@ -47,40 +47,7 @@ func TestE2eUserEnc3Held(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// Her computer's own requests take her touch there, as `ur approve` asks for it.
-		touch := sidecartest.NewFixturePresenceProvider("enc-3 dana", bridge.KeyAlg_KEY_ALG_WEBAUTHN_ES256)
-		if _, err := desk.core.RegisterPresenceKey(ctx, touch, sidecar.SidecarActConfirmed, nil); err != nil {
-			t.Fatalf("register Dana's touch at her computer: %v", err)
-		}
-		desk.daemon.SetPresenceProvider(touch)
-		for _, method := range sidecar.DaemonApprovalRequestMethods(&sidecar.DaemonApprovalRequests{
-			Pending: func(ctx context.Context) ([]*sidecar.SidecarRequestItem, error) {
-				approver, err := desk.core.ApprovalApprover()
-				if err != nil {
-					return nil, err
-				}
-				return approver.Pending(ctx)
-			},
-			Decide: func(ctx context.Context, approvalId sidecar.Id, decision *sidecar.SidecarRequestDecision) error {
-				approver, err := desk.core.ApprovalApprover()
-				if err != nil {
-					return err
-				}
-				return approver.Decide(ctx, approvalId, decision, sidecar.SidecarActConfirmed, desk.daemon.PresencePrompt(desk.core))
-			},
-			Cancel: func(ctx context.Context, approvalId sidecar.Id) error {
-				approver, err := desk.core.ApprovalApprover()
-				if err != nil {
-					return err
-				}
-				return approver.Cancel(ctx, approvalId, sidecar.SidecarActConfirmed)
-			},
-		}) {
-			if err := desk.daemon.RegisterMethod(method); err != nil {
-				t.Fatalf("answer %s at the desk: %v", method.Name, err)
-			}
-		}
-
+		touch := world.approveAtDesk(ctx, t)
 		room, _ := world.create(ctx, t, name, false, "--egress=auto")
 		world.openEdge(ctx, t, room)
 		world.measure(ctx, t, room)
@@ -140,18 +107,7 @@ func TestE2eUserEnc3Held(t *testing.T) {
 
 		// She releases it with her touch at the computer that wrote it. Her phone cannot read the version its card names.
 		releasing := desk.cli.converseAside(ctx, []userFlAnswer{{question: question, reply: "y"}}, "enclave", "release", name, ref)
-		approver, err := desk.core.ApprovalApprover()
-		if err != nil {
-			t.Fatal(err)
-		}
-		var asked *sidecar.SidecarRequestItem
-		awaitPassiveVaultWithinT3(t, ctx, 30*time.Second, "the release's request at the desk", func(step context.Context) (bool, error) {
-			waiting, err := approver.Pending(step)
-			if 0 < len(waiting) {
-				asked = waiting[0]
-			}
-			return asked != nil, err
-		})
+		asked := world.askedAtDesk(ctx, t)
 		if asked.Render == nil || asked.Refused != "" || !strings.Contains(asked.Render.Text(), first) || !strings.Contains(asked.Render.Text(), path) ||
 			asked.Channel != protocol.ApprovalChannel_APPROVAL_CHANNEL_PRESENCE {
 			t.Fatalf("the desk shows the release as %+v", asked)
@@ -204,6 +160,64 @@ func TestE2eUserEnc3Held(t *testing.T) {
 		world.requirePrivate(t, map[string]string{"ENC-3 invitation": "hyssop canary", "ENC-3 released note": "sorrel canary", "ENC-3 held note": "lovage canary"})
 		qualification.Complete()
 	})
+}
+
+// Has Dana's computer take its own requests on her touch there, as `ur approve` asks for it. Answers the key she
+// touches.
+func (self *userEncWorld) approveAtDesk(ctx context.Context, t testing.TB) *sidecartest.FixturePresenceProvider {
+	t.Helper()
+	desk := self.desk
+	touch := sidecartest.NewFixturePresenceProvider("dana's desk", bridge.KeyAlg_KEY_ALG_WEBAUTHN_ES256)
+	if _, err := desk.core.RegisterPresenceKey(ctx, touch, sidecar.SidecarActConfirmed, nil); err != nil {
+		t.Fatalf("register Dana's touch at her computer: %v", err)
+	}
+	desk.daemon.SetPresenceProvider(touch)
+	for _, method := range sidecar.DaemonApprovalRequestMethods(&sidecar.DaemonApprovalRequests{
+		Pending: func(ctx context.Context) ([]*sidecar.SidecarRequestItem, error) {
+			approver, err := desk.core.ApprovalApprover()
+			if err != nil {
+				return nil, err
+			}
+			return approver.Pending(ctx)
+		},
+		Decide: func(ctx context.Context, approvalId sidecar.Id, decision *sidecar.SidecarRequestDecision) error {
+			approver, err := desk.core.ApprovalApprover()
+			if err != nil {
+				return err
+			}
+			return approver.Decide(ctx, approvalId, decision, sidecar.SidecarActConfirmed, desk.daemon.PresencePrompt(desk.core))
+		},
+		Cancel: func(ctx context.Context, approvalId sidecar.Id) error {
+			approver, err := desk.core.ApprovalApprover()
+			if err != nil {
+				return err
+			}
+			return approver.Cancel(ctx, approvalId, sidecar.SidecarActConfirmed)
+		},
+	}) {
+		if err := desk.daemon.RegisterMethod(method); err != nil {
+			t.Fatalf("answer %s at the desk: %v", method.Name, err)
+		}
+	}
+	return touch
+}
+
+// The request that waits at Dana's computer.
+func (self *userEncWorld) askedAtDesk(ctx context.Context, t testing.TB) *sidecar.SidecarRequestItem {
+	t.Helper()
+	approver, err := self.desk.core.ApprovalApprover()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var asked *sidecar.SidecarRequestItem
+	awaitPassiveVaultWithinT3(t, ctx, 30*time.Second, "the release's request at the desk", func(step context.Context) (bool, error) {
+		waiting, err := approver.Pending(step)
+		if 0 < len(waiting) {
+			asked = waiting[0]
+		}
+		return asked != nil, err
+	})
+	return asked
 }
 
 // Whether the enclave reads its sponsor's settings with path's version released.

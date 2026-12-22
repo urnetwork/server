@@ -45,6 +45,7 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
@@ -63,6 +64,8 @@ type userVariantSettings struct {
 	// The components of the phone's app, sockets always among them on Community, and how it opens, nil for openUserSdkApp.
 	PhoneComponents []string
 	OpenApp         func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar
+	// The settings of the device each app opened from now on runs on, nil for the defaults.
+	PhoneDevice func(t testing.TB) *sdk.DeviceLocalSettings
 	// The world's blocks and further changes to its settings, the origins and the network's store aside.
 	Blocks    []string
 	Configure []func(settings *WorldSettings)
@@ -79,6 +82,9 @@ type userVariantSettings struct {
 	Pass string
 	// How long a statement the phone files may take to land.
 	StatementLife time.Duration
+	// The folder a `ur` device's own lies in, by the device's name, for a case that fills one device's disk. A device
+	// it does not name has the temp folder.
+	NativeParents map[string]string
 }
 
 func DefaultUserVariantSettings(variant string) *userVariantSettings {
@@ -191,6 +197,11 @@ func newUserVariantBase(t testing.TB, settings *userVariantSettings) *userVarian
 	worldSettings.T3 = sidecart3.DefaultT3WorldSettings()
 	worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 	worldSettings.CaseClose = caseCloseRunning.Load()
+	// one root for the networks' names, the one the devices' host table names, as production has: a zone answered under
+	// another leaves each device a second row of its own network, and a start with no network then knows no address
+	worldSettings.Hosts.DnsRoot = client.UserRoot + "."
+	worldSettings.Hosts.TlsEdgeRoot, worldSettings.Hosts.MxRouteRoot = client.UserRoot, client.UserRoot
+	worldSettings.Hosts.MxPlatformRoot, worldSettings.Hosts.SmtpRoot = client.UserRoot, client.UserRoot
 	for _, configure := range settings.Configure {
 		configure(worldSettings)
 	}
@@ -216,6 +227,8 @@ func newUserVariantBase(t testing.TB, settings *userVariantSettings) *userVarian
 	strategy := connect.DefaultClientStrategySettings()
 	strategy.EnableResilient = false
 	space := sdk.NewNetworkSpaceWithUrls(t.Context(), client.ApiUrl, client.PlatformUrl, strategy)
+	// as an app's space has one: a phone's VPN component keeps its posture there
+	sdk.SetNetworkSpaceStorageForTest(t, space, t.TempDir())
 	userVariantCleanup(t, space.Close)
 	return &userVariantWorld{World: world, Space: space, Settings: settings, Ingress: ingress, Now: time.Now, binary: binary, mailbox: newUserStart1SignupMailbox(t)}
 }
@@ -341,11 +354,17 @@ func (self *userVariantWorld) previewAdmission(ctx context.Context, t testing.TB
 	return approving, userVariantNumber(t, approving.Await("[y/N] "))
 }
 
+// One group of a safety number, which stands by itself: a page's address on the same screen can have a port of five
+// digits.
+var userVariantNumberGroup = regexp.MustCompile(`(?:^|\s)([0-9]{5})\b`)
+
 // The 60 digits a screen shows in their twelve groups.
 func userVariantNumber(t testing.TB, screen string) string {
 	t.Helper()
-	groups := regexp.MustCompile(`\b[0-9]{5}\b`).FindAllString(screen, -1)
-	number := strings.Join(groups, "")
+	number, groups := "", userVariantNumberGroup.FindAllStringSubmatch(screen, -1)
+	for _, group := range groups {
+		number += group[1]
+	}
 	if len(groups) != 12 || !strings.Contains(strings.ReplaceAll(screen, "\r", ""), sidecar.FormatSafetyNumber(number)) {
 		t.Fatalf("the screen shows no safety number: %q", screen)
 	}
@@ -397,10 +416,19 @@ func (self *userVariantWorld) newApp(ctx context.Context, t testing.TB) *userSdk
 		// the shipped app always runs sockets, through which it finds and reaches a store on another device
 		components = append(components, sdk.SidecarComponentSockets)
 	}
-	phone := newUserSdkPhone(ctx, t, self.Space, self.Credential, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+	deviceSettings := sdk.DefaultDeviceLocalSettings()
+	if self.Settings.PhoneDevice != nil {
+		deviceSettings = self.Settings.PhoneDevice(t)
+	}
+	device := signInUserSdkDeviceWith(ctx, t, self.Space, self.Credential, deviceSettings)
+	phone := newUserSdkPhoneOn(ctx, t, self.Space, device, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 		phone.presence = newUserHumanAuthenticator(t)
 		return openApp(t, phone)
 	}, components...)
+	if closing := caseCloseRunning.Load(); closing != nil {
+		// once the app has closed below
+		userVariantCleanup(t, func() { closing.readHeldStores("the phone", phone.settings.StateDir) })
+	}
 	userVariantCleanup(t, func() { phone.close(t) })
 	return phone
 }
@@ -517,7 +545,7 @@ func (self *userVariantWorld) openNative(ctx context.Context, t testing.TB, name
 // terminal. LoginNative or OpenLaptop's own key enrolls it. The front's log and faults know it by name.
 func (self *userVariantWorld) NewNative(ctx context.Context, t testing.TB, name string) *userVariantNative {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "ur-variant-")
+	dir, err := os.MkdirTemp(self.Settings.NativeParents[name], "ur-variant-")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -535,6 +563,10 @@ func (self *userVariantWorld) NewNative(ctx context.Context, t testing.TB, name 
 				return os.Open(native.profile.log)
 			}}}
 		})
+	}
+	if closing := caseCloseRunning.Load(); closing != nil {
+		// after the daemon's end below and before its folder's above
+		userVariantCleanup(t, func() { closing.readHeldStores("the "+name, dir) })
 	}
 	native.Start(ctx, t)
 	userVariantCleanup(t, func() { native.close() })
@@ -1012,11 +1044,14 @@ func (self *userVariantWorld) savePolicy(ctx context.Context, t testing.TB, poli
 		return pin.GetVersion()
 	}
 	core := self.Phone.app.Core()
-	plan, err := core.PlanAclPolicy(ctx, policy)
-	if err != nil {
-		t.Fatalf("preview Dana's policy: %v", err)
-	}
-	pin, err := core.SaveAclPolicy(ctx, policy, plan.Digest, sidecar.SidecarActConfirmed)
+	// api takes one base a minute, and the phone's genesis may have been this minute's
+	pin, err := saveWorldBase(ctx, self.World.Settings().RateLimitWaitTimeout, func(ctx context.Context) (*bridge.AuthPin, error) {
+		plan, err := core.PlanAclPolicy(ctx, policy)
+		if err != nil {
+			return nil, fmt.Errorf("preview: %w", err)
+		}
+		return core.SaveAclPolicy(ctx, policy, plan.Digest, sidecar.SidecarActConfirmed)
+	})
 	if err != nil {
 		t.Fatalf("save Dana's policy: %v", err)
 	}

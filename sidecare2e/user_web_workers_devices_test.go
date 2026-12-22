@@ -28,6 +28,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
 )
 
@@ -54,6 +55,9 @@ type userWeb4DevicesSettings struct {
 	GrantLife time.Duration
 	// How long the services' Redis answers nothing before it is back empty.
 	RedisPause time.Duration
+	// How long connect may take to know every connected device again after Redis lost it: a resident looks for its own
+	// record every 75 s, a quarter of ExchangeResidentTtl, and its device then connects again.
+	ResidentTimeout time.Duration
 }
 
 func defaultUserWeb4DevicesSettings() *userWeb4DevicesSettings {
@@ -66,6 +70,7 @@ func defaultUserWeb4DevicesSettings() *userWeb4DevicesSettings {
 		LeaseTimeout:    75 * time.Second,
 		GrantLife:       75 * time.Second,
 		RedisPause:      3 * time.Second,
+		ResidentTimeout: 100 * time.Second,
 	}
 }
 
@@ -118,14 +123,23 @@ func runUserWeb4Native(t *testing.T, run *userVariantRun) {
 			drained.Binding.SidecarId.String(), killed.Binding.SidecarId.String())
 		journey.openForward(ctx, t)
 
-		// by weight, over workers that are all there
+		// by weight, over workers that are all there. The first job of the worker that drains next stays open: which
+		// worker a later job reaches is by weight, so none can be waited for (§9.7)
+		var held *userWeb4Job
 		for range journey.settings.WeighedJobCount {
-			journey.dial(ctx, t).finish(t)
+			job := journey.dial(ctx, t)
+			if held == nil && job.worker == userWeb4Drained {
+				held = job
+				continue
+			}
+			job.finish(t)
 		}
 		journey.requireWeighed(t)
+		if held == nil {
+			t.Fatalf("no job reached the %s worker", userWeb4Drained)
+		}
 
 		// one drains: the job it has ends on it, and no other comes to it
-		held := journey.dialUntil(ctx, t, userWeb4Drained)
 		if output, err := drained.run(ctx, "socket", "drain", journey.jobs); err != nil || !strings.Contains(output, "draining 1") {
 			t.Fatalf("ur socket drain: %v\n%s", err, output)
 		}
@@ -153,15 +167,21 @@ func runUserWeb4Native(t *testing.T, run *userVariantRun) {
 		journey.awaitListeners(ctx, t, heavy.app.GetSidecarId().String(), light.app.GetSidecarId().String())
 		first.ping(t)
 		second.ping(t)
-		first.finish(t)
-		second.finish(t)
 		if run.Chaos {
 			journey.loseRedis(ctx, t)
 			run.AddFaults(1)
 			journey.awaitListeners(ctx, t, heavy.app.GetSidecarId().String(), light.app.GetSidecarId().String())
 		}
-
+		// each device's resident is made again too, under the open jobs, and then a device that never spoke to a
+		// worker reaches one
+		journey.awaitResidents(ctx, t, world.Laptop.Binding.ClientId, world.Phone.app.Core().Identity().ClientId,
+			heavy.app.Core().Identity().ClientId, light.app.Core().Identity().ClientId)
+		first.ping(t)
+		second.ping(t)
 		journey.dialsBySdk(ctx, t)
+		first.finish(t)
+		second.finish(t)
+
 		journey.deniesAlike(ctx, t)
 		journey.agentListens(ctx, t)
 		journey.requireOneEach(t)
@@ -456,20 +476,6 @@ func (self *userWeb4Journey) give(t testing.TB, conn io.ReadWriteCloser) *userWe
 	return job
 }
 
-// Gives jobs out until worker has one, and leaves that one open.
-func (self *userWeb4Journey) dialUntil(ctx context.Context, t testing.TB, worker string) *userWeb4Job {
-	t.Helper()
-	for self.jobCount < self.settings.JobCount {
-		job := self.dial(ctx, t)
-		if job.worker == worker {
-			return job
-		}
-		job.finish(t)
-	}
-	t.Fatalf("no job reached the %s worker", worker)
-	return nil
-}
-
 func (self *userWeb4Job) ping(t testing.TB) {
 	t.Helper()
 	if _, err := io.WriteString(self.conn, "ping\n"); err != nil {
@@ -553,6 +559,26 @@ func (self *userWeb4Journey) loseRedis(ctx context.Context, t testing.TB) {
 		}
 		server.Raise(lose(ctx, client))
 	})
+}
+
+// Waits until connect knows again where each of clientIds is. Until its resident is made again, only a peer with a path
+// open to a device reaches it, and any other's dial finds no listener.
+func (self *userWeb4Journey) awaitResidents(ctx context.Context, t testing.TB, clientIds ...sidecar.Id) {
+	t.Helper()
+	started := time.Now()
+	waitCtx, cancel := context.WithTimeout(ctx, self.settings.ResidentTimeout)
+	defer cancel()
+	if err := s5Wait(waitCtx, func() error {
+		for _, clientId := range clientIds {
+			if model.GetResidentForClient(waitCtx, server.Id(clientId), 0) == nil {
+				return fmt.Errorf("client %s has no resident", clientId)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("connect after Redis was lost: %v", err)
+	}
+	t.Logf("connect knows every device again %v after the listeners were back", time.Since(started).Round(time.Second))
 }
 
 // Dana's phone gives two jobs out through the sdk.

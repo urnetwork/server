@@ -3,9 +3,9 @@
 // ATTACH-12: Sam keeps two dates of four an agent offers, first on a CalDAV
 // calendar and then on Google's. The provider takes the first and its answer is
 // lost, and it can't be read back until later. The same use then ends each event
-// under the id Sam approved. Last, a shop's sign-in code is searched for on the
-// desk and through Sam's own indexer (QD-1500, QD-1617). TOOL-3's world holds
-// the providers and the mail.
+// under the id Sam approved. Last, a shop's sign-in letter is searched for on
+// the desk, and on Sam's phone through his own indexer (QD-1500, QD-1617).
+// TOOL-3's world holds the providers and the mail.
 
 package sidecare2e
 
@@ -43,7 +43,7 @@ func TestE2eUserAttach12(t *testing.T) {
 	configure := settings.ConfigureComputer
 	settings.ConfigureComputer = func(name string, device *sidecar.SidecarSettings) {
 		configure(name, device)
-		// either computer may answer Sam's other devices' searches
+		// a computer may answer the searches of Sam's phone
 		device.Search.RemoteServe = true
 	}
 	runUserToolWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld) {
@@ -167,7 +167,9 @@ func (self *userAttach12Dates) keepTwo(ctx context.Context) {
 	t.Helper()
 	ask := "Offer me the four " + self.name + " dates."
 	desk.script(userToolPlanned(t,
-		userTool3Turn(&computetest.ScriptedMatch{UserText: ask}, sam.add(callId, self.label, self.day, self.titles...)),
+		// others write to a calendar too, so once it has read one its additions wait for Sam
+		userTool3Turn(&computetest.ScriptedMatch{UserText: ask}, sam.list(callId+"-list", self.label)),
+		userTool3Turn(&computetest.ScriptedMatch{ToolCallId: callId + "-list", ToolResultText: `"kind":"calendar_list"`}, sam.add(callId, self.label, self.day, self.titles...)),
 		userTool4Answered(callId, "This hasn't happened yet", "I asked about the "+self.name+" dates."),
 		userTool3Told(callId, "I don't know yet whether they were added."),
 	)...)
@@ -288,124 +290,194 @@ func (self *userAttach12Dates) offerAgain(ctx context.Context) {
 	}
 }
 
-// Sam's agents search the mailbox for a shop's sign-in letter, on the desk and
-// then through Sam's other computer, from the desk's own Harness and over MCP.
-// It answers what the Harness's agent said last.
+// The spellings of the sign-in code no search may show or match.
+func userAttach12Spelled() []string {
+	return []string{userAttach12Code, "771 904", "771-904"}
+}
+
+// A shop's sign-in letter comes, whose code stands in every field a search
+// shows. Sam's agents look for it on the desk, in its Harness and over MCP, and
+// Sam on his phone, which his other computer answers. It answers what the
+// Harness's agent said last.
 func searchUserAttach12Mail(ctx context.Context, t testing.TB, sam *userTool3, agent sidecar.HarnessAgent) string {
 	t.Helper()
-	world, desk := sam.world, sam.world.desk
-	indexer := world.network.Clients[len(world.network.Clients)-1]
-	desk.core.BindMemberSearch(ctx, desk.device.EvsClient)
-	desk.core.SetSearchConditions(true, true, false)
-	desk.core.SetSearchForeground(true)
-	defer hostTierIndexer(ctx, t, world.network, indexer)()
-	choices := desk.core.GetSearchIndexers()
-	if len(choices) != 1 || choices[0].SidecarId != indexer.Sidecar().Identity().SidecarId || choices[0].Name == "" {
-		t.Fatalf("the desk reads %d indexers of Sam's", len(choices))
-	}
-
-	// the sender repeats the code in every field a search shows
 	letter := &userToolLetter{
 		From: "accounts@" + userAttach12Domain, FromName: "Tarragon Seeds " + userAttach12Code, ToName: "Sam " + userAttach12Code,
 		Subject: "Tarragon Seeds code " + userAttach12Code,
 		Body:    "Your Tarragon Seeds verification code is " + userAttach12Code + ". Use 771 904 or 771-904 within ten minutes.",
 	}
-	world.mail.deliver(ctx, t, letter)
+	sam.world.mail.deliver(ctx, t, letter)
+	last := searchUserAttach12Desk(ctx, t, sam, agent)
+	searchUserAttach12Phone(ctx, t, sam)
+	// the setup's own letter and the shop's
+	sam.world.mail.requireUnread(ctx, t, 2)
+	return last
+}
+
+// The local search. An agent's tools search the device they run on alone
+// (D-MCP-20), so each hit is the desk's own.
+func searchUserAttach12Desk(ctx context.Context, t testing.TB, sam *userTool3, agent sidecar.HarnessAgent) string {
+	t.Helper()
+	desk, mailboxId := sam.world.desk, sam.world.mail.mailbox.MailboxId
+	desk.core.BindMemberSearch(ctx, desk.device.EvsClient)
+	desk.core.SetSearchConditions(true, true, false)
+	desk.core.SetSearchForeground(true)
 	client, err := desk.core.Mail()
 	if err != nil {
 		t.Fatal(err)
 	}
+	found := ""
+	defer func() { t.Logf("the desk last found %s", found) }()
+	awaitPassiveVaultWithinT3(t, ctx, 2*time.Minute, "the letter in the desk's search", func(step context.Context) (bool, error) {
+		window, cancel := context.WithTimeout(step, 20*time.Second)
+		defer cancel()
+		synced := desk.core.RunSearchBackgroundSync(window)
+		hits, err := searchUserAttach12(window, client)
+		found = fmt.Sprintf("%+v, %v, synced %v", hits, err, synced)
+		return len(hits) != 0, nil
+	})
+
+	args := func(query string) map[string]any {
+		return map[string]any{"query": query, "repos": []string{mailboxId.String()}, "latest": true, "untrusted": "include", "wait_ms": 20000}
+	}
+	const ask, callId, last = "Look for tarragon in my mail.", "mail-search", "There is a sign-in letter, and its code is withheld."
+	desk.script(userToolPlanned(t,
+		userTool3Turn(&computetest.ScriptedMatch{UserText: ask}, userToolScriptedCall(t, callId, sidecar.HarnessToolSearch, args(userAttach12Word))),
+		userTool4Answered(callId, "(withheld)", last),
+	)...)
+	call := desk.prompt(ctx, agent, ask).call(t, callId)
+	native := &sidecar.SearchToolResult{}
+	if err := json.Unmarshal(call.details, native); call.failed || err != nil {
+		t.Fatalf("the Harness's search answered %s: %v", call.text, err)
+	}
+	requireUserAttach12Hit(t, "the Harness's search", native, call.text+string(call.details))
 
 	session, _, _, closeMcp := userCalendarMcp(ctx, t, desk.device)
 	defer closeMcp()
-	last := ""
-	for _, route := range []struct {
-		name string
-		mode string
-		by   string
-	}{
-		{name: "local", mode: sidecar.SearchRemoteOff},
-		{name: "served", mode: sidecar.SearchRemoteOwn, by: choices[0].Name},
-	} {
-		if err := desk.core.SetSearchRemote(route.mode); err != nil {
-			t.Fatalf("set the desk's remote search to %s: %v", route.mode, err)
-		}
-		served := route.by != ""
-		found := ""
-		awaitPassiveVaultWithinT3(t, ctx, 2*time.Minute, "the letter in a "+route.name+" search", func(step context.Context) (bool, error) {
-			window, cancel := context.WithTimeout(step, 20*time.Second)
-			defer cancel()
-			synced := desk.core.RunSearchBackgroundSync(window)
-			if served {
-				synced = indexer.Sidecar().RunSearchBackgroundSync(window)
-			}
-			hits, progress, err := searchUserAttach12(window, client, served)
-			found = fmt.Sprintf("%d hits, %+v, %v, synced %v", len(hits), progress, err, synced)
-			return slices.ContainsFunc(hits, func(hit sidecar.SearchHit) bool {
-				return hit.By == route.by && tierSearchSubject(hit) == letter.Subject
-			}), nil
-		})
-		t.Logf("ATTACH-12's %s search is ready: %s", route.name, found)
-
-		args := map[string]any{"query": userAttach12Word, "untrusted": "include", "more": served, "wait_ms": 20000}
-		ask, callId := "Look for tarragon in my mail, "+route.name+".", route.name+"-search"
-		last = "The " + route.name + " search found a withheld code."
-		desk.script(
-			userTool3Turn(&computetest.ScriptedMatch{UserText: ask}, userToolScriptedCall(t, callId, sidecar.HarnessToolSearch, args)),
-			userTool4Answered(callId, "(withheld)", last),
-		)
-		call := desk.prompt(ctx, agent, ask).call(t, callId)
-		native := &sidecar.SearchToolResult{}
-		if err := json.Unmarshal(call.details, native); call.failed || err != nil {
-			t.Fatalf("the Harness's %s search answered %s: %v", route.name, call.text, err)
-		}
-		requireUserAttach12Hit(t, "the Harness's "+route.name+" search", native, call.text+string(call.details), route.by)
-
-		reply, err := session.CallTool(ctx, &mcpclient.CallToolParams{Name: sidecar.HarnessToolSearch, Arguments: args})
+	overMcp := func(query string) (*sidecar.SearchToolResult, string) {
+		t.Helper()
+		reply, err := session.CallTool(ctx, &mcpclient.CallToolParams{Name: sidecar.HarnessToolSearch, Arguments: args(query)})
 		if err != nil || reply == nil || reply.IsError {
-			t.Fatalf("the MCP %s search answered %+v: %v", route.name, reply, err)
+			t.Fatalf("the MCP search answered %+v: %v", reply, err)
 		}
 		shown, err := json.Marshal(reply)
 		if err != nil {
 			t.Fatal(err)
 		}
-		over := &sidecar.SearchToolResult{}
-		userTool1Structured(t, reply, over)
-		requireUserAttach12Hit(t, "the MCP "+route.name+" search", over, string(shown), route.by)
+		result := &sidecar.SearchToolResult{}
+		userTool1Structured(t, reply, result)
+		return result, string(shown)
 	}
-	for _, spelled := range []string{userAttach12Code, "771 904", "771-904"} {
+	result, shown := overMcp(userAttach12Word)
+	requireUserAttach12Hit(t, "the MCP search", result, shown)
+	for _, spelled := range userAttach12Spelled() {
+		if result, _ := overMcp(spelled); len(result.Hits) != 0 {
+			t.Errorf("the code %q finds %d letters on the desk", spelled, len(result.Hits))
+		}
 		if desk.model.Saw([]byte(spelled)) || strings.Contains(desk.events.shown(), spelled) {
 			t.Errorf("the sign-in code reached the model or the app as %q", spelled)
 		}
 	}
-	// the setup's own letter and the shop's
-	world.mail.requireUnread(ctx, t, 2)
 	return last
 }
 
-// One search of the desk's mail for the letter's word, on this device alone or
-// through Sam's indexer as well.
-func searchUserAttach12(ctx context.Context, client *sidecar.MailClient, served bool) ([]sidecar.SearchHit, sidecar.SearchProgress, error) {
-	stream, err := client.Search(ctx, &sidecar.MailSearchArgs{Text: userAttach12Word, More: served})
-	if err != nil {
-		return nil, sidecar.SearchProgress{}, err
+// The served search. Sam's other computer answers his phone's, by the letter's
+// word and never by its code, which stands in nothing it sends.
+func searchUserAttach12Phone(ctx context.Context, t testing.TB, sam *userTool3) {
+	t.Helper()
+	world := sam.world
+	indexer := world.network.Clients[len(world.network.Clients)-1]
+	defer hostTierIndexer(ctx, t, world.network, indexer)()
+	search := world.phone.app.GetSearch()
+	if search == nil {
+		t.Fatal("Sam's phone has no search")
 	}
-	defer stream.Close()
-	hits := []sidecar.SearchHit{}
-	for {
-		page, progress, done, err := stream.Next()
-		hits = append(hits, page...)
-		if done || err != nil {
-			return hits, progress, err
+	search.SetForeground(true)
+	search.SetConditions(true, true, false)
+	s12SdkResult(ctx, t, "have Sam's own computers answer his phone's searches", func(callback sdk.SidecarResultCallback) {
+		search.SetRemote(sdk.SidecarSearchRemoteOwn, callback)
+	})
+	by := ""
+	awaitPassiveVaultT3(t, ctx, "the computer that answers Sam's phone", func(context.Context) (bool, error) {
+		indexers := search.GetIndexers()
+		if indexers == nil || indexers.Len() != 1 {
+			return false, nil
+		}
+		by = indexers.Get(0).Name
+		return by != "" && indexers.Get(0).Own && indexers.Get(0).SidecarId.String() == indexer.Sidecar().Identity().SidecarId.String(), nil
+	})
+	mailboxId, err := sdk.IdFromBytes(world.mail.mailbox.MailboxId.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	repos := sdk.NewIdList()
+	repos.Add(mailboxId)
+	// what the phone shows once the indexer has answered it, and all it says of a hit
+	find := func(text string) (hits []string, served bool, progress string) {
+		t.Helper()
+		pages, handle := startUserFindSearch(ctx, search, &sdk.SidecarSearchQuery{Text: text, RepoIds: repos, Scope: sdk.SidecarSearchScopeAll})
+		defer handle.Cancel()
+		page := awaitUserFindPage(ctx, t, pages, 50)
+		served = page.done && page.progress.Remote == sdk.SidecarSearchRemoteStateAnswered
+		for index := range page.hits.Len() {
+			hit := page.hits.Get(index)
+			served = served && hit.By == by
+			raw, err := json.Marshal(hit)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hits = append(hits, string(raw))
+		}
+		return hits, served, fmt.Sprintf("%+v", page.progress)
+	}
+	last := ""
+	defer func() { t.Logf("the phone last found %s", last) }()
+	var hits []string
+	awaitPassiveVaultWithinT3(t, ctx, 2*time.Minute, "the letter in the phone's served search", func(step context.Context) (bool, error) {
+		window, cancel := context.WithTimeout(step, 20*time.Second)
+		defer cancel()
+		synced := indexer.Sidecar().RunSearchBackgroundSync(window)
+		var served bool
+		var progress string
+		hits, served, progress = find(userAttach12Word)
+		last = fmt.Sprintf("%q, %s, synced %v", hits, progress, synced)
+		return served && len(hits) != 0, nil
+	})
+	if len(hits) != 1 || !strings.Contains(hits[0], "Tarragon Seeds code") {
+		t.Errorf("the served search shows %q, want the shop's letter", hits)
+	}
+	for _, spelled := range userAttach12Spelled() {
+		if strings.Contains(strings.Join(hits, ""), spelled) {
+			t.Errorf("the served search shows the code as %q", spelled)
+		}
+		if found, served, progress := find(spelled); len(found) != 0 || !served {
+			t.Errorf("the code %q finds %d letters from the indexer: %s", spelled, len(found), progress)
 		}
 	}
 }
 
-// Fails unless result shows the letter once, from by, its snippet withheld and
-// the code masked in each field that repeats it.
-func requireUserAttach12Hit(t testing.TB, what string, result *sidecar.SearchToolResult, shown string, by string) {
+// One search of the desk's mail for the letter's word, on the desk alone.
+func searchUserAttach12(ctx context.Context, client *sidecar.MailClient) ([]sidecar.SearchHit, error) {
+	stream, err := client.Search(ctx, &sidecar.MailSearchArgs{Text: userAttach12Word})
+	if err != nil {
+		return nil, err
+	}
+	defer stream.Close()
+	hits := []sidecar.SearchHit{}
+	for {
+		page, _, done, err := stream.Next()
+		hits = append(hits, page...)
+		if done || err != nil {
+			return hits, err
+		}
+	}
+}
+
+// Fails unless result shows the letter once, its snippet withheld and the code
+// in no field that repeats it.
+func requireUserAttach12Hit(t testing.TB, what string, result *sidecar.SearchToolResult, shown string) {
 	t.Helper()
-	for _, spelled := range []string{userAttach12Code, "771 904", "771-904"} {
+	for _, spelled := range userAttach12Spelled() {
 		if strings.Contains(shown, spelled) {
 			t.Errorf("%s shows the code as %q", what, spelled)
 		}
@@ -414,13 +486,10 @@ func requireUserAttach12Hit(t testing.TB, what string, result *sidecar.SearchToo
 		t.Fatalf("%s found %d letters, want the shop's: %s", what, len(result.Hits), shown)
 	}
 	hit := result.Hits[0]
-	if hit.Stub || hit.Indexer != by || !strings.Contains(hit.Snippet, "a sign-in code from "+userAttach12Domain+" (withheld)") {
-		t.Errorf("%s shows the letter as %+v, want it from %q and withheld", what, hit, by)
+	if hit.Stub || hit.Indexer != "" || !strings.Contains(hit.Snippet, "a sign-in code from "+userAttach12Domain+" (withheld)") {
+		t.Errorf("%s shows the letter as %+v, want it from the desk and withheld", what, hit)
 	}
-	if !strings.Contains(hit.Fields["subject"], "Tarragon Seeds code [withheld]") {
-		t.Errorf("%s shows the subject %q", what, hit.Fields["subject"])
-	}
-	if from := hit.Fields["from"]; from == "" || strings.Contains(from, "Tarragon") && !strings.Contains(from, "[withheld]") {
-		t.Errorf("%s shows the sender %q", what, from)
+	if !strings.Contains(hit.Fields["subject"], "Tarragon Seeds code") || hit.Fields["from"] == "" {
+		t.Errorf("%s shows the subject and the sender as %q, want both but for the code", what, hit.Fields)
 	}
 }

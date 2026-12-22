@@ -58,6 +58,7 @@ type inst7Gateway struct {
 	closing *caseClose
 	laptop  *userFlLaptop
 	caller  *directComputeCaller
+	phone   *directComputeCaller
 	records []*sidecar.SidecarRecord
 	vaultId sidecar.Id
 	// what Dana asks her models, which no server may hold
@@ -89,7 +90,8 @@ func runInst7Gateway(t *testing.T, name string, run func(ctx context.Context, t 
 			t.Fatalf("register Dana's own agent: %v", err)
 		}
 		awaitUserFlKeys(t, ctx, devices, me.AgentsRepoId, me.InboxRepoId)
-		world := &inst7Gateway{cacheStackWorld: cache, closing: closing, caller: callers[0], records: records, laptop: newUserFlLaptop(t, ctx, executable, devices[0], callers[0].Router),
+		world := &inst7Gateway{cacheStackWorld: cache, closing: closing, caller: callers[0], phone: callers[1], records: records,
+			laptop:   newUserFlLaptop(t, ctx, executable, devices[0], callers[0].Router),
 			question: cache.T3().Net().Capture().CanaryText("what Dana asked her model")}
 		if world.vaultId, err = records[0].SessionReader().VaultId(); err != nil {
 			t.Fatal(err)

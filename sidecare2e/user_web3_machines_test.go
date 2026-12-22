@@ -59,7 +59,6 @@ func userWeb3Policy(t testing.TB) func(policy string) string {
 
 func TestE2eUserWeb3Machines(t *testing.T) {
 	settings := defaultUserWeb1Settings()
-	settings.Pro = true
 	settings.PhoneComponents = []string{sdk.SidecarComponentSockets, sdk.SidecarComponentTls}
 	settings.Policy = userWeb3Policy(t)
 	runUserWebWorld(t, newUserVariantRun(t, "WEB-3", userVariantHosted), settings, func(ctx context.Context, t testing.TB, world *userWeb1World) {
