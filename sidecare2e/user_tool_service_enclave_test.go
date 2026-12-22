@@ -72,10 +72,29 @@ func openUserTool4Enclave(ctx context.Context, t testing.TB, world *userToolWorl
 	return openUserToolDesk(ctx, t, world.World, device, world.desk.cli.executable, sidecar.DaemonConnectionMethods()...)
 }
 
-// Waits until Dana's devices have sealed a connection's token to a device.
-func awaitUserTool4Sealed(ctx context.Context, t testing.TB, core *sidecar.Sidecar, repoId sidecar.Id, sidecarId sidecar.Id) {
-	t.Helper()
-	awaitPassiveVaultT3(t, ctx, "a connection's token to be sealed to another device", func(step context.Context) (bool, error) {
+// Dana's new device and her desk sync what she keeps sealed, as each does by
+// itself every few minutes: the new one asks for the connection's token, and
+// the desk seals it a copy. Returns once the new device holds it.
+func (self *userToolServices) shareSealed(ctx context.Context, desk *userToolDesk, core *sidecar.Sidecar, repoId sidecar.Id) {
+	self.t.Helper()
+	keepers := []*sidecar.DeviceSealKeeper{}
+	for _, device := range []*sidecar.Sidecar{core, desk.core} {
+		keeper, err := device.DeviceSealKeeper()
+		if err != nil {
+			self.t.Fatal(err)
+		}
+		keepers = append(keepers, keeper)
+	}
+	asker := core.Identity().SidecarId
+	awaitPassiveVaultT3(self.t, ctx, "a connection's token to be sealed to another device", func(step context.Context) (bool, error) {
+		for _, keeper := range keepers {
+			if _, err := keeper.SyncRepo(step, repoId); err != nil {
+				if churnLoadTransient(err) != "" {
+					return false, nil
+				}
+				return false, err
+			}
+		}
 		store, err := core.ConnectionStore()
 		if err != nil {
 			return false, err
@@ -89,7 +108,7 @@ func awaitUserTool4Sealed(ctx context.Context, t testing.TB, core *sidecar.Sidec
 		}
 		index := slices.IndexFunc(entries, func(entry *sidecar.ConnectionEntry) bool { return entry.RepoId == repoId })
 		return 0 <= index && slices.ContainsFunc(entries[index].Connection.Tokens, func(token *sidecar.ConnectionTokenEntry) bool {
-			return slices.Contains(token.RefreshToken.Holders(), sidecarId)
+			return slices.Contains(token.RefreshToken.Holders(), asker)
 		}), nil
 	})
 }
@@ -114,7 +133,7 @@ func TestE2eUserTool4Enclave(t *testing.T) {
 		room := openUserTool4Enclave(ctx, t, world, services)
 		roomId := room.core.Identity().SidecarId
 		checkUserTool4View(t, services.awaitConnection(ctx, room.core, "google", nil), "google", map[string]bool{"notes": true})
-		awaitUserTool4Sealed(ctx, t, room.core, repoId, roomId)
+		services.shareSealed(ctx, desk, room.core, repoId)
 
 		start := func(name string, tools ...string) sidecar.HarnessAgent {
 			t.Helper()
@@ -214,7 +233,7 @@ func TestE2eUserTool4Enclave(t *testing.T) {
 		services.install(ctx, tablet.app.Core())
 		tabletId := tablet.app.Core().Identity().SidecarId
 		services.awaitConnection(ctx, tablet.app.Core(), "google", nil)
-		awaitUserTool4Sealed(ctx, t, tablet.app.Core(), repoId, tabletId)
+		services.shareSealed(ctx, desk, tablet.app.Core(), repoId)
 		world.network.Retire(room.device)
 		userLifeRevokePhone(ctx, t, app, roomId)
 		userLifeRevokePhone(ctx, t, app, tabletId)
