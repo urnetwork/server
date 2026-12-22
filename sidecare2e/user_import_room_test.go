@@ -148,7 +148,7 @@ func (self *userImportRoomGuest) Install(ctx context.Context, request *sidecar.P
 		}
 	}
 	for _, item := range request.Items {
-		if err := self.room.place(item); err != nil {
+		if err := self.room.place(item, request.Command[2]); err != nil {
 			return err
 		}
 	}
@@ -162,11 +162,19 @@ func (self *userImportRoomGuest) Install(ctx context.Context, request *sidecar.P
 }
 
 // Puts one enabled item where its harness finds it.
-func (self *userImportRoom) place(item sidecar.ProgramImportItem) error {
+func (self *userImportRoom) place(item sidecar.ProgramImportItem, harness string) error {
 	const claude = "home/.claude/"
 	switch item.Kind {
 	case "skill":
-		return os.CopyFS(self.path(claude+"skills/"+item.Name), os.DirFS(self.path("work/pack/"+path.Dir(item.Path))))
+		// one copy, which Codex reads where it is and Claude Code through a link
+		skill := self.path("home/.agents/skills/" + item.Name)
+		if err := os.CopyFS(skill, os.DirFS(self.path("work/pack/"+path.Dir(item.Path)))); err != nil || harness != "claude" {
+			return err
+		}
+		if err := os.MkdirAll(self.path(claude+"skills"), 0o700); err != nil {
+			return err
+		}
+		return os.Symlink(skill, self.path(claude+"skills/"+item.Name))
 	case "plugin":
 		// a marketplace's plugin is in a folder of its name, and a pack that is one plugin is its own folder
 		name, _, _ := strings.Cut(item.Name, "@")
