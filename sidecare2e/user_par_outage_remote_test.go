@@ -113,7 +113,7 @@ func runPar15Remote(t *testing.T) {
 	executable := parDeskExecutable(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		writer := computetest.ScriptedManifestModel("writer")
-		writer.HarnessStrength = sidecar.HarnessStrengthWeak
+		writer.HarnessStrength, writer.Measured, writer.MeasuredOn = sidecar.HarnessStrengthWeak, true, "2026-11-20"
 		model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: []*sidecar.InferManifestModel{writer}})
 		if err != nil {
 			t.Fatal(err)
