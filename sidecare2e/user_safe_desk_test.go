@@ -13,6 +13,7 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -33,6 +34,7 @@ import (
 	"google.golang.org/protobuf/encoding/protowire"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
@@ -196,7 +198,7 @@ func withSafeDesk(t *testing.T, args *safeDeskArgs, run func(t testing.TB, ctx c
 		if err := desk.laptop.Sidecar().SetInferLocalEngine(model); err != nil {
 			t.Fatal(err)
 		}
-		desk.startDaemon(ctx, t, executable)
+		desk.startDaemon(ctx, t, executable, space)
 		run(t, ctx, desk)
 	})
 }
@@ -334,20 +336,16 @@ func (self *safeDesk) installGate(ctx context.Context, t testing.TB) {
 }
 
 // Starts ur daemon's control socket over the laptop and the spare computer, the desktop app and the terminal on it.
-func (self *safeDesk) startDaemon(ctx context.Context, t testing.TB, executable string) {
+func (self *safeDesk) startDaemon(ctx context.Context, t testing.TB, executable string, space *sdk.NetworkSpace) {
 	t.Helper()
-	var directory, instance string
-	self.terminal, directory, instance = safeDeskDaemon(ctx, t, executable, self.laptop.Sidecar())
-	self.sparecli, _, _ = safeDeskDaemon(ctx, t, executable, self.spare.Sidecar())
-	settings := sdk.DefaultSidecarSettings()
-	settings.Instance, settings.DaemonSocketDir = instance, directory
-	app, err := sdk.NewSidecarRemote(nil, settings)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(app.Close)
-	self.desktop = app
-	if self.harness, err = app.NewHarness(""); err != nil {
+	var directory string
+	self.terminal, directory = safeDeskDaemon(ctx, t, executable, self.laptop.Sidecar())
+	self.sparecli, _ = safeDeskDaemon(ctx, t, executable, self.spare.Sidecar())
+	// where the app and ur look for the laptop's daemon
+	t.Setenv("XDG_RUNTIME_DIR", directory)
+	self.desktop = self.openDesktop(ctx, t, space)
+	var err error
+	if self.harness, err = self.desktop.NewHarness(""); err != nil {
 		t.Fatalf("open the laptop's Harness from the desktop app: %v", err)
 	}
 	self.events = newSafeDeskEvents(self.settings.EventBufferCount)
@@ -355,16 +353,37 @@ func (self *safeDesk) startDaemon(ctx context.Context, t testing.TB, executable 
 	t.Cleanup(subscription.Close)
 }
 
+// The desktop app on Dana's laptop, signed in as she is and opened on her network at the laptop's daemon.
+func (self *safeDesk) openDesktop(ctx context.Context, t testing.TB, space *sdk.NetworkSpace) *sdk.Sidecar {
+	t.Helper()
+	api := space.GetApi()
+	previous := api.GetByJwt()
+	defer api.SetByJwt(previous)
+	api.SetByJwt(session.NewByJwt(self.network.NetworkId, self.network.OwnerUserId, "dana", false, false).Testing_Sign())
+	signedIn, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{DeviceDescription: "Dana's laptop", DeviceSpec: "synthetic laptop"})
+	if err != nil || signedIn == nil || signedIn.Error != nil || signedIn.ByClientJwt == "" {
+		t.Fatalf("sign the desktop app in: %+v, %v", signedIn, err)
+	}
+	api.SetByJwt(signedIn.ByClientJwt)
+	app := api.OpenDesktopSidecar(nil)
+	if app == nil {
+		t.Fatalf("the signed-in desktop app does not open the laptop's daemon, whose device is %+v and enrolled as %+v",
+			self.laptop.Sidecar().Status(), self.laptop.Sidecar().Enrollment())
+	}
+	t.Cleanup(app.Close)
+	return app
+}
+
 // A daemon hosting running, with the methods ur daemon registers that this family's commands and apps call and more; the ur
-// command on its socket, the directory the app finds the same socket in and the instance's name.
-func safeDeskDaemon(ctx context.Context, t testing.TB, executable string, running *sidecar.Sidecar, more ...*sidecar.DaemonMethod) (*userGatewayCli, string, string) {
+// command on its socket and the runtime directory the socket is in.
+func safeDeskDaemon(ctx context.Context, t testing.TB, executable string, running *sidecar.Sidecar, more ...*sidecar.DaemonMethod) (*userGatewayCli, string) {
 	t.Helper()
 	directory, err := os.MkdirTemp("", "ur-safe-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(directory) })
-	const instance = "desk"
+	instance := sdk.DefaultSidecarSettings().Instance
 	home, stateRoot := filepath.Join(directory, "home"), filepath.Join(directory, "state")
 	state := filepath.Join(stateRoot, "ur", instance)
 	for _, path := range []string{home, state} {
@@ -386,7 +405,7 @@ func safeDeskDaemon(ctx context.Context, t testing.TB, executable string, runnin
 	for _, method := range slices.Concat(
 		daemon.HarnessMethods(), sidecar.DaemonApprovalsAppMethods(), sidecar.DaemonApprovalsMethods(daemon),
 		sidecar.DaemonComputeDisclosureMethods(nil), safeDeskApproveMethods(running), safeDeskContinueMethods(running),
-		[]*sidecar.DaemonMethod{sidecar.DaemonSafetyApprovalSettingsMethod(), sidecar.DaemonSafetyApprovalHistoryMethod(),
+		[]*sidecar.DaemonMethod{safeDeskStatusMethod(running), sidecar.DaemonSidecarEnrollmentMethod(), sidecar.DaemonSafetyApprovalSettingsMethod(), sidecar.DaemonSafetyApprovalHistoryMethod(),
 			sidecar.DaemonSafetyApprovalModeMethod(), sidecar.DaemonEventsMethod(daemon.Events())},
 		more,
 	) {
@@ -402,14 +421,20 @@ func safeDeskDaemon(ctx context.Context, t testing.TB, executable string, runnin
 			t.Errorf("close the desk's daemon: %v", err)
 		}
 	})
-	// the app finds a socket by its app group's name, the terminal by its instance's: one daemon behind both
-	if err := os.Symlink(socket, filepath.Join(directory, sidecar.DaemonAppGroupSocketName(instance))); err != nil {
-		t.Fatal(err)
-	}
 	return &userGatewayCli{executable: executable, home: home, instance: instance, env: []string{
 		"HOME=" + home, "XDG_RUNTIME_DIR=" + directory, "XDG_STATE_HOME=" + stateRoot, "XDG_CONFIG_HOME=" + filepath.Join(directory, "config"),
 		"UR_INSTANCE=" + instance, "PATH=" + filepath.Dir(executable), "TERM=dumb",
-	}}, directory, instance
+	}}, directory
+}
+
+// The daemon's status of the one device it hosts, as ur daemon answers it (sidecar/cli/cmd_daemon.go, in the command's package).
+func safeDeskStatusMethod(running *sidecar.Sidecar) *sidecar.DaemonMethod {
+	return &sidecar.DaemonMethod{Name: "status", Handler: func(context.Context, *sidecar.DaemonCall) (any, error) {
+		status, identity := running.Status(), running.Identity()
+		return map[string]any{"state": status.State, "reason": status.Reason, "generation": status.Generation, "networks": []map[string]any{{
+			"network_id": identity.NetworkId, "sidecar_id": identity.SidecarId, "state": status.State, "reason": status.Reason, "generation": status.Generation,
+		}}}, nil
+	}}
 }
 
 // One request as ur approve reads it (cli/cmd_approve_request.go, whose methods live in the command's own package).
@@ -834,8 +859,12 @@ func (self *safeDeskAgent) close(t testing.TB) {
 }
 
 // Sends Dana's prompt for the model to answer with turns.
-func (self *safeDeskAgent) prompt(t testing.TB, text string, turns ...*computetest.ScriptedTurn) {
+func (self *safeDeskAgent) prompt(ctx context.Context, t testing.TB, text string, turns ...*computetest.ScriptedTurn) {
 	t.Helper()
+	// its last run said it settled a moment before the agent stops counting as busy, when a line would steer that run
+	awaitPassiveVaultT3(t, ctx, "the agent to be idle", func(context.Context) (bool, error) {
+		return !self.harness.Running(), nil
+	})
 	if err := self.desk.model.Script(turns...); err != nil {
 		t.Fatal(err)
 	}
@@ -936,7 +965,7 @@ func (self *safeDeskAgent) settled(ctx context.Context, t testing.TB) map[string
 // Sends Dana's prompt, waits for the agent to settle and answers what each tool call came back with.
 func (self *safeDeskAgent) work(ctx context.Context, t testing.TB, text string, turns ...*computetest.ScriptedTurn) map[string]*safeDeskResult {
 	t.Helper()
-	self.prompt(t, text, turns...)
+	self.prompt(ctx, t, text, safeDeskPlanned(turns)...)
 	results := self.settled(ctx, t)
 	if remaining := self.desk.model.Remaining(); remaining != 0 {
 		t.Fatalf("the agent settled with %d turns of its model unused; its last events:\n%s", remaining, self.desk.events.tail(8))
@@ -974,7 +1003,7 @@ func (self *safeDeskAgent) decide(ctx context.Context, t testing.TB, callId stri
 	if verdict == sdk.SidecarDecisionDeny {
 		outcome = sidecar.HarnessParkedDenied
 	}
-	if err := desk.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: "Your call " + callId}, Text: []string{say}}); err != nil {
+	if err := desk.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: "Your call " + callId}, Text: []string{say}}); err != nil {
 		t.Fatal(err)
 	}
 	approveUserRecordAction(ctx, t, desk.phone.app.GetApprovals(), desk.phoneRecord, desk.laptopRecord, desk.gate, wait.ApprovalId, verdict,
@@ -984,6 +1013,32 @@ func (self *safeDeskAgent) decide(ctx context.Context, t testing.TB, callId stri
 		t.Fatalf("the call %s ended %q after Dana's %s", callId, self.outcomes[callId], verdict)
 	}
 	return request
+}
+
+// Whether a phone's text shows the request a laptop's text does: the same lines, its state's also saying that the kept
+// entry is flagged, which only one reading the record can tell. A calendar write takes its approval on the calendar's
+// cards alone, which the phone draws and the laptop's line points to, so there each field of the action is compared.
+func safeSameRequest(kind string, laptop string, phone string) bool {
+	asked, shown := strings.Split(laptop, "\n"), strings.Split(phone, "\n")
+	state := slices.IndexFunc(asked, func(line string) bool { return strings.HasPrefix(line, "expires ") })
+	if state < 0 {
+		return false
+	}
+	asked[state] += "; its entry is flagged"
+	if kind != "calendar_write" {
+		return slices.Equal(asked, shown)
+	}
+	fieldCount := 0
+	for _, line := range asked[:state] {
+		if name, _, isField := strings.Cut(strings.TrimPrefix(line, "  "), ": "); !strings.HasPrefix(line, "  ") || !isField || strings.Contains(name, " ") {
+			continue
+		}
+		if !slices.Contains(shown, line) {
+			return false
+		}
+		fieldCount++
+	}
+	return 0 < fieldCount && slices.Contains(shown, asked[state]) && strings.Contains(phone, ".card: ")
 }
 
 // The request behind wait as Dana's phone reads and shows it.
@@ -996,7 +1051,7 @@ func (self *safeDesk) request(ctx context.Context, t testing.TB, wait *safeDeskW
 		t.Fatal(err)
 	}
 	shown := awaitUserRecordApprovalItem(ctx, t, self.phone.app.GetApprovals(), wait.ApprovalId)
-	if wait.Kind != "" && (shown.Action != wait.Kind || shown.Text != wait.Text) {
+	if wait.Kind != "" && (shown.Action != wait.Kind || !safeSameRequest(wait.Kind, wait.Text, shown.Text)) {
 		t.Fatalf("Dana's phone shows %s %q where her laptop shows %s %q", shown.Action, shown.Text, wait.Kind, wait.Text)
 	}
 	pending, err := self.phoneRecord.Approvals().Pending(ctx)
@@ -1039,7 +1094,28 @@ func safeDeskCall(match *computetest.ScriptedMatch, id string, tool string, argu
 
 // A model turn that answers the result of call id with text.
 func safeDeskSay(id string, text string) *computetest.ScriptedTurn {
-	return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolCallId: id}, Text: []string{text}}
+	return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: id}, Text: []string{text}}
+}
+
+// turns as a strong model takes them: where one of them does more than read, it says first what it understood, since the
+// Harness holds a new prompt's first write until it has (DESIGN-COMPUTE §33.6). Whether a call counts as one depends on
+// its run, so each that may is planned for.
+func safeDeskPlanned(turns []*computetest.ScriptedTurn) []*computetest.ScriptedTurn {
+	reads := []string{"read", "ls", "web_fetch", "mail_read", sidecar.AgentToolInbox, sidecar.HarnessToolAgentWait}
+	writes := slices.ContainsFunc(turns, func(turn *computetest.ScriptedTurn) bool {
+		return slices.ContainsFunc(turn.ToolCalls, func(call *computetest.ScriptedToolCall) bool { return !slices.Contains(reads, call.Name) })
+	})
+	if !writes {
+		return turns
+	}
+	first := *turns[0]
+	prompt, planId := first.Match, first.ToolCalls[0].Id+"-plan"
+	first.Match = &computetest.ScriptedMatch{Model: prompt.Model, AfterToolCallId: planId}
+	plan := safeDeskCall(prompt, planId, sidecar.AgentToolWorkPlan, map[string]any{
+		"goal": cmp.Or(prompt.AfterUserText, prompt.UserText), "done": "Dana has what she asked for", "first_pass": []string{"work"}, "deadline": "in an hour",
+		"steps": []map[string]string{{"id": "work", "title": "Do what was asked", "state": string(sidecar.AgentWorkDoing)}},
+	})
+	return append([]*computetest.ScriptedTurn{plan, &first}, turns[1:]...)
 }
 
 // A plain page at an outside site.

@@ -33,6 +33,8 @@ type parStackSettings struct {
 	Models []*sidecar.InferManifestModel
 	// Changes the laptop's core settings before it enrolls.
 	Laptop func(settings *sidecar.SidecarSettings)
+	// The laptop's clock; nil is real time. A world sets it for its devices, over any their own settings name.
+	Clock sidecar.Clock
 }
 
 // The time a case takes here is that of enrollment and signed writes, so four minutes stays inside 10.3's five.
@@ -95,7 +97,7 @@ func withParStack(t *testing.T, settings *parStackSettings, run func(t testing.T
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		engine := newParEngine(t, settings.Models)
 		sidecar.UseInferReleaseManifestForTest(t, engine.device.Manifest())
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, func(world *WorldSettings) { world.T3.Sidecar.DeviceClock = settings.Clock })
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), settings.Timeout)
@@ -228,6 +230,8 @@ func (self *parStack) turnReviewOff(ctx context.Context, t testing.TB) {
 // The same choice for one program, whose runs follow the program's own.
 func (self *parStack) turnProgramReviewOff(ctx context.Context, t testing.TB, programId string) {
 	t.Helper()
+	// a program whose newest version is still to be published takes no other
+	userBot4Flush(ctx, t, self.laptopRecord)
 	self.answerTerminal(ctx, t, "Turn off independent review for program", "harness", "reviewer", "none", "--program="+programId)
 	userBot4Flush(ctx, t, self.laptopRecord)
 }

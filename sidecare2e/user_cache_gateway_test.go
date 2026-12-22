@@ -612,7 +612,7 @@ func checkCache11Upstream(t testing.TB, upstream *cache11Upstream) {
 			if err := json.Unmarshal(call.Body, body); err != nil || len(body.Messages) == 0 {
 				t.Fatalf("read %s: %v", name, err)
 			}
-			for _, word := range []string{"cache_control", "ephemeral", "breakpoint", "prompt_cache", "ttl"} {
+			for _, word := range []string{"cache_control", "ephemeral", "breakpoint", "prompt_cache", `"ttl"`} {
 				if bytes.Contains(call.Body, []byte(word)) {
 					t.Fatalf("%s holds %q, on a model that caches by itself", name, word)
 				}

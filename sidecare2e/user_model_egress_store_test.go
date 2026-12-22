@@ -7,6 +7,7 @@ package sidecare2e
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -32,6 +33,11 @@ func (self *userPlanNasStore) start(t testing.TB, ctx context.Context) {
 }
 
 // See userPlanStore.
+func (self *userPlanNasStore) readsOn() bool {
+	return false
+}
+
+// See userPlanStore.
 func (self *userPlanNasStore) requireAway(t testing.TB, err error) {
 	t.Helper()
 	if !errors.Is(err, sidecar.ErrEvsHolderOffline) {
@@ -44,13 +50,18 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		var plans *userPlanWorld
 		hostClass := sdk.SidecarHostClassDesktop
+		names, opened := []string{"dana-laptop", userModel9Home, "dana-phone"}, 0
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Configure = append(settings.Configure, func(settings *WorldSettings) { configureComputeLedgerWorld(settings, "") })
 		settings.OpenApp = func(t testing.TB, device *userSdkPhone) *sdk.Sidecar {
 			t.Helper()
 			device.settings.HostClass = hostClass
 			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, device.space, device.keyStore, nil, device.settings,
-				func(settings *sidecar.SidecarSettings) { plans.configure("", settings) })
+				func(settings *sidecar.SidecarSettings) {
+					plans.configure("", settings)
+					plans.watchApp(names[opened], device.settings.StateDir, settings)
+					opened++
+				})
 			if err != nil {
 				t.Fatalf("open the SDK app: %v", err)
 			}
@@ -66,6 +77,7 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 		}
 		plans = newUserPlanWorld(t, ctx, newDirectComputeWorld(t, ctx, compute))
 		plans.store = &userPlanNasStore{home: home}
+		plans.widenModel9(t, ctx)
 		home.SignUp(ctx, t)
 		home.OpenNas(ctx, t)
 		networkId := home.NetworkId()
@@ -78,12 +90,19 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 		// Dana's vault, and her devices as they read it.
 		memberId := home.Network.MemberId()
 		vault := makeUserPlanVault(ctx, t, cores[2], memberId)
-		names, devices := []string{"dana-laptop", userModel9Home, "dana-phone"}, []*userPlanDevice{}
+		devices := []*userPlanDevice{}
 		for i, core := range cores {
 			awaitUserPlanVault(ctx, t, names[i], core, vault)
 			home.NameDevice(ctx, t, core.Identity().SidecarId, names[i])
 		}
-		// A saved head stands on every device and in the broker's own copy before a call depends on it.
+		// The broker holds no copy of a Community network's configuration (D-CACL-9): it takes a call of one of the
+		// network's devices once it knows that the network keeps its own store.
+		plans.cache.Changed(networkId)
+		userRecoveryWait(ctx, t, "the broker to know that Dana's network keeps its own store", func() (bool, error) {
+			_, status := plans.cache.State(networkId)
+			return status == sidecar.AclGateLocalStore, fmt.Errorf("the broker's gate says %d", status)
+		})
+		// A saved head stands on every device before a call depends on it.
 		stand := func(version uint64) {
 			t.Helper()
 			for i, core := range cores {
@@ -95,7 +114,6 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 					t.Fatalf("%s did not verify version %d: %v", names[i], version, err)
 				}
 			}
-			plans.awaitCallerAt(ctx, networkId, version)
 		}
 		for i, core := range cores {
 			var engine sidecar.InferLocalEngine

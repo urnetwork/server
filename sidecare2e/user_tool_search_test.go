@@ -213,16 +213,14 @@ func runUserTool1(t *testing.T, qualification *userToolQualification) {
 			t.Fatal("a search left the desk before Dana read the disclosure")
 		}
 
-		// The app's first search shows her the disclosure. The clause is still
-		// not accepted, so the broker pays for nothing.
+		// The app's first search shows her the disclosure and waits for her. The
+		// clause is still not accepted, so the broker pays for nothing.
 		agent := desk.newAgent(ctx, "lantern-reader", sidecar.WebSearchToolName)
 		runId := agent.Run().Id()
 		prompt := "When are the harbor lanterns lit?"
-		desk.script(userTool1Turns(t, "first", prompt, sidecar.WebSearchCodeSearchOff, "Search is not on for this network yet.")...)
-		from := desk.events.count()
-		if err := desk.view.Prompt(agent.Id().String(), prompt); err != nil {
-			t.Fatal(err)
-		}
+		desk.script(append(userTool1Turns(t, "first", prompt, "This hasn't happened yet", "I asked to search."),
+			userTool3Told("first", "Search is not on for this network yet."))...)
+		from := desk.send(ctx, agent, prompt)
 		next := from
 		asked := desk.events.await(ctx, t, "the app to show the disclosure", &next, func(event *sidecar.HarnessEvent) bool {
 			return event.Type == sidecar.HarnessEventUiRequest
@@ -232,15 +230,22 @@ func runUserTool1(t *testing.T, qualification *userToolQualification) {
 			view.Covered || !view.Asks || len(view.Exposed) == 0 || len(view.Private) == 0 {
 			t.Fatalf("the app asked %+v over the disclosure %+v", asked, view)
 		}
-		if len(parallel.Requests()) != 0 {
+		waiting := desk.awaitTurn(ctx, agent, from)
+		if len(waiting.parked) != 1 || waiting.answer != "I asked to search." {
+			t.Fatalf("the first search did not wait for Dana: %d calls wait, and the agent said %q", len(waiting.parked), waiting.answer)
+		}
+		if len(parallel.Requests()) != 0 || len(search.wire.authorizations()) != 0 {
 			t.Fatal("the query left before Dana answered")
 		}
 		if err := desk.app.AckDisclosure(userToolSearchDisclosure); err != nil {
 			t.Fatalf("acknowledge the disclosure in the app: %v", err)
 		}
-		turn := desk.awaitTurn(ctx, agent, from)
-		if !turn.call(t, "first").failed || len(parallel.Settlements()) != 0 {
-			t.Fatalf("a search ran before the clause was accepted: %s", turn.call(t, "first").text)
+		turn := desk.awaitTurn(ctx, agent, waiting.next)
+		if len(turn.ended) != 1 || turn.ended[0].Id != waiting.parked[0].Id {
+			t.Fatalf("the acknowledged search did not end once: %+v", turn.ended)
+		}
+		if told := desk.lastRead(); !strings.Contains(told, sidecar.WebSearchCodeSearchOff) || len(parallel.Settlements()) != 0 {
+			t.Fatalf("a search ran before the clause was accepted: %s", told)
 		}
 		if exchanges := search.wire.authorizations(); len(exchanges) != 1 || !bytes.Contains(exchanges[0].answer, []byte(computeservice.ComputeSearchOffReasonClause)) {
 			t.Fatalf("the broker did not name the clause in %d answers", len(exchanges))
@@ -448,12 +453,21 @@ func userTool1Settled(ctx context.Context, t testing.TB, world *userToolWorld, s
 	if len(rows) != len(paid) {
 		t.Fatalf("the app shows %d charges for %d paid searches", len(rows), len(paid))
 	}
-	// each card's search, a failed one's too, has its charge
+	// each card's search, a failed one's too, has its charge, which names the
+	// agent as Dana's network registered it
+	registered := []sidecar.Id{}
+	for _, agent := range agents {
+		card, err := userBotAgentsClient(t, desk.device).Card(ctx, sidecar.AgentName(agent.Name()))
+		if err != nil {
+			t.Fatalf("read the card of %s: %v", agent.Name(), err)
+		}
+		registered = append(registered, card.Card.AgentId)
+	}
 	charged := 0
 	for id, payments := range userTool1Payments(t, desk) {
 		last := payments[len(payments)-1]
 		row := rows[last.RequestId]
-		if row == nil || row.AgentId == nil || !slices.ContainsFunc(agents, func(agent sidecar.HarnessAgent) bool { return agent.Id() == *row.AgentId }) ||
+		if row == nil || row.AgentId == nil || !slices.Contains(registered, *row.AgentId) ||
 			row.StartTime.Unix() != last.MinuteS {
 			t.Fatalf("the card of %s names no charge: %+v, %+v", id, last, row)
 		}

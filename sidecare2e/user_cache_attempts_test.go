@@ -52,7 +52,15 @@ const (
 // The agents' container over one folder of this machine, which is its /workspace: the test's user can mount nothing, so
 // each command is started with the folder's own path where it names the container's. The commands are real ones, each in
 // a session of its own.
-type cache13Container struct{ directory string }
+type cache13Container struct {
+	directory string
+	// The home of the container's own user, whose folder on this machine the test's user may not read.
+	home string
+
+	stateLock sync.Mutex
+	// Each command and how it ended, for a failure's log.
+	ran []string
+}
 
 var _ sidecar.HarnessContainer = (*cache13Container)(nil)
 
@@ -70,19 +78,40 @@ func (self *cache13Container) Exec(_ context.Context, spec *sidecar.EnclaveConta
 		command.Dir = "/"
 	}
 	command.Env = append([]string{"PATH=" + os.Getenv("PATH")}, spec.Env...)
+	command.Env = append(command.Env, "HOME="+self.home)
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := command.Start(); err != nil {
+		self.note(spec, err.Error())
 		return nil, err
 	}
-	return &cache13Process{command: command}, nil
+	return &cache13Process{command: command, ended: func(state string) { self.note(spec, state) }}, nil
 }
 
-type cache13Process struct{ command *exec.Cmd }
+func (self *cache13Container) note(spec *sidecar.EnclaveContainerExec, ended string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.ran = append(self.ran, fmt.Sprintf("%s: in %q %.300q", ended, spec.Dir, spec.Argv[len(spec.Argv)-1]))
+}
+
+// Writes what the agents ran to a failed test's log.
+func (self *cache13Container) log(t testing.TB) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	for _, line := range self.ran {
+		t.Logf("the agents' container: %s", line)
+	}
+}
+
+type cache13Process struct {
+	command *exec.Cmd
+	ended   func(state string)
+}
 
 func (self *cache13Process) Pid() int { return self.command.Process.Pid }
 
 func (self *cache13Process) Wait() (int, error) {
 	err := self.command.Wait()
+	self.ended(fmt.Sprint(self.command.ProcessState))
 	if state := self.command.ProcessState; state != nil && state.Exited() {
 		return state.ExitCode(), nil
 	}
@@ -122,6 +151,23 @@ func (self *cache13Request) text(index int) string {
 		text += part.Text
 	}
 	return text
+}
+
+// What was said since the model's last answer, and the id of the tool call it answers first, or none. An agent's answer
+// may come as a message of its own behind the results.
+func (self *cache13Request) since() (string, string) {
+	from := len(self.Messages)
+	for 0 < from && self.Messages[from-1].Role != "assistant" && self.Messages[from-1].Role != "system" {
+		from--
+	}
+	texts, answers := []string{}, ""
+	for index := from; index < len(self.Messages); index++ {
+		texts = append(texts, self.text(index))
+		if answers == "" {
+			answers = self.Messages[index].ToolCallId
+		}
+	}
+	return strings.Join(texts, "\n"), answers
 }
 
 // What a request is of the case.
@@ -174,8 +220,7 @@ func (self *cache13Model) respond(asked *computetest.FakeInferenceCall) *compute
 	}
 	turn := &computetest.FakeInferenceTurn{Usage: &computetest.FakeInferenceUsage{OutputTokens: 24}}
 	opened := &cache13Open{at: self.clock.Now(), body: asked.Body, request: request}
-	last := request.Messages[len(request.Messages)-1]
-	said := request.text(-1)
+	said, answers := request.since()
 	call := func(id string, name string, args any) *computetest.ScriptedToolCall {
 		encoded, err := json.Marshal(args)
 		if err != nil {
@@ -186,14 +231,14 @@ func (self *cache13Model) respond(asked *computetest.FakeInferenceCall) *compute
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	switch {
-	case last.Role == "tool" && strings.HasPrefix(last.ToolCallId, "call_write_"):
+	case strings.HasPrefix(answers, "call_write_"):
 		opened.kind, turn.Deltas = cache13AttemptDone, []string{"The running order is written in this checkout."}
-	case last.Role == "tool" && strings.HasPrefix(last.ToolCallId, "call_child_"):
+	case strings.HasPrefix(answers, "call_child_"):
 		opened.kind = cache13Launched
 		turn.ToolCalls = []*computetest.ScriptedToolCall{call("call_wait_1", sidecar.HarnessToolAgentWait, map[string]any{
 			"agents": self.children(request), "mode": "all",
 		})}
-	case last.Role == "tool" && strings.HasPrefix(last.ToolCallId, "call_wait_"):
+	case strings.HasPrefix(answers, "call_wait_"):
 		opened.kind, turn.Deltas = cache13Counted, []string{"Both halls are counted."}
 	case strings.Contains(said, "Choose the best of these passing diffs"):
 		opened.kind, turn.Deltas = cache13Judge, []string{cache13Verdict(said)}
@@ -219,6 +264,8 @@ func (self *cache13Model) respond(asked *computetest.FakeInferenceCall) *compute
 			}))
 		}
 	default:
+		self.t.Errorf("the case has no answer for %.600q", said)
+		self.changed.Update(func(count int) int { return count + 1 })
 		return nil
 	}
 	if self.holdNext && (opened.kind == cache13Attempt || opened.kind == cache13Child) {
@@ -292,6 +339,9 @@ func (self *cache13Model) await(ctx context.Context, kind cache13Kind, from int,
 		_, changed := self.changed.Get()
 		if opened := self.of(kind, from); count <= len(opened) {
 			return opened
+		}
+		if self.t.Failed() {
+			self.t.Fatalf("the instances opened %d of %d of %s before the case failed", len(self.of(kind, from)), count, kind)
 		}
 		select {
 		case <-changed:
@@ -390,8 +440,14 @@ func runUserCache13(t *testing.T) {
 	base := &directFixtureClock{}
 	clock := newCacheStackClock(base)
 	workspace := makeCache13Workspace(t)
-	settings := cache13WorldSettings(t, base, clock, workspace)
+	container := &cache13Container{directory: workspace, home: t.TempDir()}
+	settings := cache13WorldSettings(t, base, clock, container)
 	runTeeComputeCase(t, settings, func(ctx context.Context, world *teeComputeWorld) {
+		defer func() {
+			if t.Failed() {
+				container.log(t)
+			}
+		}()
 		fixture := newCache13Case(ctx, world, clock, executable, workspace)
 		fixture.standing(ctx, cache13LongTokens)
 		fixture.checkAttempts(ctx)
@@ -412,13 +468,13 @@ func runUserCache13(t *testing.T) {
 }
 
 // The provider keeps prefixes on each instance, and the signed policy measured the model's attempts and first tokens.
-func cache13WorldSettings(t testing.TB, base *directFixtureClock, clock *cacheStackClock, workspace string) *teeComputeWorldSettings {
+func cache13WorldSettings(t testing.TB, base *directFixtureClock, clock *cacheStackClock, container *cache13Container) *teeComputeWorldSettings {
 	t.Helper()
 	settings := defaultTeeComputeWorldSettings()
 	settings.Clock = base
 	settings.ContextWindow, settings.MaxOutput = 131_072, 2_048
 	settings.AccountMicroUsd, settings.FundingNanoUsd = 100_000_000, 50_000_000_000
-	settings.Timeout = 15 * time.Minute
+	settings.Timeout = 8 * time.Minute
 	settings.withInstanceCache()
 	settings.PolicyModel = func(row *sidecar.ComputePolicyModel) {
 		row.HarnessStrength, row.Measured, row.MeasuredOn = sidecar.HarnessStrengthStrong, true, "2026-12-01"
@@ -429,7 +485,7 @@ func cache13WorldSettings(t testing.TB, base *directFixtureClock, clock *cacheSt
 	}
 	settings.Direct = &directComputeExtension{device: func(device *sidecar.SidecarSettings) {
 		device.Harness.SetClockForTest(clock)
-		if err := device.Harness.SetContainerForTest(&cache13Container{directory: workspace}); err != nil {
+		if err := device.Harness.SetContainerForTest(container); err != nil {
 			t.Fatal(err)
 		}
 		// the 60,000-token head is her standing instructions, which the config file holds
@@ -460,7 +516,7 @@ func newCache13Case(ctx context.Context, world *teeComputeWorld, clock *cacheSta
 	instructions := sidecar.HarnessInstructionsDaemonMethods(func(_ context.Context, call *sidecar.DaemonCall) bool {
 		return int(call.Hello.PeerPid) != os.Getpid()
 	})
-	for _, method := range append(sidecar.HarnessDaemonMethods(), instructions...) {
+	for _, method := range append(cli.daemon.HarnessMethods(), instructions...) {
 		if err := cli.daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
@@ -471,7 +527,27 @@ func newCache13Case(ctx context.Context, world *teeComputeWorld, clock *cacheSta
 	}
 	listener := fixture.view.AddListener(fixture.screen)
 	t.Cleanup(listener.Close)
+	fixture.turnOffReviews()
 	return fixture
+}
+
+// Dana turns off independent review of the agents nobody watches, an attempt among them (§49.10): a reviewer's calls
+// would come on top of the step whose input the case counts.
+func (self *cache13Case) turnOffReviews() {
+	t := self.t
+	t.Helper()
+	preview := &sidecar.HarnessReviewerPreview{}
+	if read, err := self.view.ReviewerPreview("", "", "none"); err != nil || json.Unmarshal([]byte(read), preview) != nil || preview.Choice.On ||
+		preview.Summary != "Turn off independent review for unattended runs?" {
+		t.Fatalf("the app shows another review switch: %s, %v", read, err)
+	}
+	if err := self.view.SetReviewer("", "", "none", preview.Quote, true); err != nil {
+		t.Fatalf("turn off independent review in the app: %v", err)
+	}
+	chosen := &sidecar.HarnessReviewers{}
+	if read, err := self.view.Reviewers(); err != nil || json.Unmarshal([]byte(read), chosen) != nil || chosen.Default.On {
+		t.Fatalf("the review switch stayed on: %s, %v", read, err)
+	}
 }
 
 // A folder with a clean checkout and the check the attempts are held to, by its physical path.

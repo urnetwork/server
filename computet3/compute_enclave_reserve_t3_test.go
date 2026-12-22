@@ -184,6 +184,44 @@ func TestComputeEnclaveMonthHoldsAtSuspensionAndAMonthlessEnclaveStops(t *testin
 	})
 }
 
+// The last of the floor goes while the account is still in its hour of grace, before a review suspends it. A part of an
+// interval cuts its enclave off, so only the enclave with neither a month nor the indexer's 72 hours takes the part.
+func TestComputeEnclaveGraceKeepsTheIndexerAndAReservedMonth(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		ledger := newComputeT3Ledger(t3)
+		withMonth := ledger.enclaveRequest(model.ComputeIntervalHoldRunning)
+		without := ledger.enclaveRequest(model.ComputeIntervalHoldRunning)
+		indexer := ledger.enclaveRequest(model.ComputeIntervalHoldRunning)
+		indexer.Indexer = true
+		// $0.02592, one month of the price and nothing beside it
+		ledger.credit(model.ComputeLotKindPurchase, 25_920_000, withMonth.At.Add(-time.Hour), nil)
+		if made := ledger.enclaveMonth(&withMonth); !made.Made {
+			t3.t.Fatalf("the month: %+v", made)
+		}
+		t3.mustExec(`UPDATE compute_account SET state = $2, negative_floor_nano_usd = 2000, version = version + 1 WHERE network_id = $1`,
+			ledger.networkId, int16(model.ComputeAccountStateGrace))
+		ledger.rebuildFromLedger()
+
+		for _, whole := range []struct {
+			label   string
+			request *controller.ComputeIntervalHoldRequest
+		}{{label: "the reserved month", request: &withMonth}, {label: "the indexer's grace", request: &indexer}} {
+			held := ledger.holdEnclaveInterval(whole.request)
+			if !held.Admitted || held.ReserveNanoUsd != 6_000 || held.BalanceLimited {
+				t3.t.Fatalf("%s did not hold its interval whole: %+v, %+v", whole.label, held, held.ComputeHoldAnswer)
+			}
+			// the next one meets the same floor
+			if _, err := controller.ComputeReleaseInterval(t3.env, t3.ctx, ledger.settings, whole.request.Source, whole.request.At); err != nil {
+				t3.t.Fatalf("release %s's interval: %v", whole.label, err)
+			}
+		}
+		cut := ledger.holdEnclaveInterval(&without)
+		if !cut.Admitted || cut.ReserveNanoUsd != 2_000 || !cut.BalanceLimited || cut.AffordableSeconds != 200 {
+			t3.t.Fatalf("an enclave with neither ran past the floor: %+v, %+v", cut, cut.ComputeHoldAnswer)
+		}
+	})
+}
+
 // A chargeback may reach the reserved month only for the part the balance cannot cover.
 func TestComputeChargebackTakesWhatTheBalanceLacksFromTheMonth(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {

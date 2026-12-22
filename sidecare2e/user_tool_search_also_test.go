@@ -104,8 +104,8 @@ func userToolSearchAlarms(t testing.TB, kind string) float64 {
 }
 
 // Someone's client asks for a payment to an address of their own and settles
-// it themselves, with no search. Their network pays for it, and its search
-// waits for a review.
+// it themselves, with no search. Their network pays for it, and URnetwork
+// reviews it while the network's search goes on.
 func TestE2eUserTool1PaysItself(t *testing.T) {
 	settings := defaultUserToolWorldSettings()
 	settings.Name = "mallory-lanterns"
@@ -157,17 +157,23 @@ func TestE2eUserTool1PaysItself(t *testing.T) {
 			!bytes.Equal(flags[0].Payee, own[:]) || flags[0].SidecarId != core.Identity().SidecarId {
 			t.Fatalf("the payment outside the gateway left the records %+v, %v", flags, err)
 		}
-		userRecoveryWait(ctx, t, "the network's search to wait for its review", func() (bool, error) {
-			exchanges := len(search.wire.authorizations())
-			output, err := runUserCliWithoutTty(desk.cli.command(ctx, desk.cli.executable, "web-search", userTool1Query))
-			made := search.wire.authorizations()
-			if len(made) != exchanges+1 || err == nil {
-				t.Fatalf("a search after the payment outside the gateway asked for %d authorizations: %s", len(made)-exchanges, output)
-			}
-			return bytes.Contains(made[len(made)-1].answer, []byte(computeservice.ComputeSearchOffReasonReview)), nil
-		})
 		if len(search.parallel.Settlements()) != 0 {
 			t.Fatal("the gateway took a payment")
+		}
+
+		// The next search is served and paid for as any other, and the first
+		// payment still waits for its review, alone.
+		search.parallel.Script(userTool1Results())
+		checkUserTool1Card(t, userTool1Terminal(ctx, t, desk))
+		if counts := search.finalize(ctx, 0); counts.issued != 2 || counts.outOfBand != 1 || counts.settled != 1 || len(search.settledNonces()) != 1 {
+			t.Fatalf("a search during the review left the signer counting %+v", counts)
+		}
+		search.book(ctx, world.network.NetworkId, 1)
+		if charges := userTool1Charges(t, desk); len(charges) != 2 {
+			t.Fatalf("a payment and a search made %d charges", len(charges))
+		}
+		if flags, err := computemodel.ComputeSearchFlagsOf(world.env, ctx, world.network.NetworkId); err != nil || len(flags) != 1 || !flags[0].Open() {
+			t.Fatalf("the payment's review came to %+v, %v", flags, err)
 		}
 	})
 }

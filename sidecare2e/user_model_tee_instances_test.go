@@ -123,12 +123,15 @@ func TestE2eUserModel4(t *testing.T) {
 		world.requireNothingSent(ctx, dana.caller, sent, "the answered chats")
 		dana.checkRecord(ctx, sent, faulty)
 
-		// The relay swaps the machines' keys in the middle of a chat.
-		if err := world.faults.Set(computetest.FakeBrokerFaultSwapKeys); err != nil {
+		// In the middle of a chat the relay gives each machine's key as one it holds itself, so no draw meets an honest
+		// one. The chat's next call was admitted ahead, as its last answer ended, on a key no relay can change any more
+		// (D-CACHE-21), so Dana comes back once that admission's one-use nonces have expired.
+		world.clock.Advance(world.chutes.Settings().NonceLifetime)
+		if err := world.faults.Set(computetest.FakeBrokerFaultForgeKeys); err != nil {
 			t.Fatal(err)
 		}
 		dana.refused(ctx, chat, sent, "the relay swapped the keys", string(sidecar.InferErrorTeeUnverified))
-		if world.faults.Count(computetest.FakeBrokerFaultSwapKeys) == 0 {
+		if world.faults.Count(computetest.FakeBrokerFaultForgeKeys) == 0 {
 			t.Fatal("the relay never swapped a key")
 		}
 		if err := world.faults.Set(); err != nil {
@@ -317,7 +320,7 @@ func (self *userModel4Person) chat(ctx context.Context, name string) *userModelP
 	if err != nil {
 		t.Fatal(err)
 	}
-	return listenUserModelPhoneChat(ctx, t, view, name, teeWorldModel)
+	return listenUserModelPhoneChat(ctx, t, self.caller.device.Sidecar(), view, name, teeWorldModel)
 }
 
 // Scripts one turn whose usage no other turn of the case has.

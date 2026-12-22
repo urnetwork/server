@@ -4,7 +4,13 @@ package sidecare2e
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/base32"
+	"encoding/base64"
 	"fmt"
+	"net"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -13,6 +19,7 @@ import (
 	"time"
 
 	"github.com/miekg/dns"
+	"golang.org/x/net/dns/dnsmessage"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/dnsservice"
@@ -25,8 +32,10 @@ import (
 // The DNS hosts' own check (world_dns_hosts_test.go): a Team verifies a domain at a host with Domain Connect, api's
 // signed request passes the host's check of its signature, and once the customer approves, the domain's names lead
 // through the host, the registry and the relays to records the world's own dns edge serves, for a resolver, for the
-// world's devices and for production's check; a root answer that does not validate then pages the rota once, and its
-// repair resolves the page.
+// world's devices and for production's check, which reads each record at both name servers' IPv4 and IPv6 addresses. A
+// device's own check of its selector is at the relays, and its other questions are in the devices' resolver, where a
+// forged answer reaches it. A root answer that does not validate then pages the rota once, and its repair resolves the
+// page.
 func TestE2eWorldDnsHosts(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		const domain = "acme.example"
@@ -38,6 +47,8 @@ func TestE2eWorldDnsHosts(t *testing.T) {
 			for _, records := range settings.RootRecords {
 				records.ReportMx = "rpt.reports.example."
 			}
+			// the switch dns.yml turns on with custom domains' mail
+			settings.Delegated.Enabled = true
 			settings.SendingAddresses = []dnsservice.DnsSendingAddress{{Address: worldSettings.LbAddress, Name: "o1.out.reports.example."}}
 			octets := worldSettings.LbAddress.As4()
 			settings.Reverse.Zones = []dnsservice.DnsReverseZoneSettings{{
@@ -45,6 +56,7 @@ func TestE2eWorldDnsHosts(t *testing.T) {
 				Prefix: netip.PrefixFrom(worldSettings.LbAddress, 24).Masked().String(),
 			}}
 		}
+		worldSettings.Hosts.DnsNsGlue = map[string][]string{"ns1": {"192.0.2.53", "2001:db8::53"}, "ns2": {"198.51.100.53", "2001:db8:1::53"}}
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 6*time.Minute)
@@ -108,13 +120,91 @@ func TestE2eWorldDnsHosts(t *testing.T) {
 			t.Fatal("the world's name servers were read around their relays")
 		}
 
+		// The laptop publishes a selector for the domain, which the edge then answers under the customer's delegation,
+		// and checks it at each address of ns1 and ns2 itself, where no resolver sees it.
+		random := make([]byte, 16)
+		_, err = rand.Read(random)
+		check(err)
+		selector := strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(random))
+		dkimKey, err := rsa.GenerateKey(rand.Reader, sidecar.SmtpDkimRsaKeyBitCount)
+		check(err)
+		dkimPublic, err := x509.MarshalPKIXPublicKey(&dkimKey.PublicKey)
+		check(err)
+		_, err = (&worldDkimPublisher{world: world, device: owner}).SmtpDkimKeys(ctx, &sidecar.SmtpDkimKeysArgs{
+			Publish: []*sidecar.SmtpDkimKeyPublish{{Selector: selector, Domain: domain, PublicKey: dkimPublic}},
+		})
+		check(err)
+		selectorName := dns.Fqdn(selector + ".ur._domainkey." + domain)
+		isKey := func(answer *dns.Msg) bool {
+			return slices.ContainsFunc(answer.Answer, func(rr dns.RR) bool {
+				txt, ok := rr.(*dns.TXT)
+				return ok && strings.Contains(strings.Join(txt.Txt, ""), base64.StdEncoding.EncodeToString(dkimPublic))
+			})
+		}
+		_, err = world.AwaitDnsAnswer(ctx, selectorName, dns.TypeTXT, isKey, nil)
+		check(err)
+		laptop := world.dnssec.As("laptop")
+		for _, network := range []string{"udp", "tcp"} {
+			for _, addresses := range worldSettings.Hosts.DnsNsGlue {
+				for _, address := range addresses {
+					conn, err := laptop.DialAuthority(ctx, network, net.JoinHostPort(address, "53"))
+					check(err)
+					question := new(dns.Msg)
+					question.SetQuestion(selectorName, dns.TypeTXT)
+					question.SetEdns0(4096, true)
+					answer, _, err := (&dns.Client{Net: network, UDPSize: 4096}).ExchangeWithConnContext(ctx, question, &dns.Conn{Conn: conn, UDPSize: 4096})
+					conn.Close()
+					if err != nil || !isKey(answer) {
+						t.Fatalf("%s over %s answers the laptop %v: %v", address, network, answer, err)
+					}
+				}
+			}
+		}
+		direct := map[netip.Addr]int{}
+		for _, name := range []string{"ns1", "ns2"} {
+			for _, query := range internet.Relay(name).Queries() {
+				if query.From == "laptop" && query.Name == selectorName {
+					direct[query.Address] += 1
+				}
+			}
+		}
+		resolved := slices.ContainsFunc(internet.Resolver(worldDnsDeviceResolver).Queries(), func(query sidecartest.FakeDnsQuery) bool { return query.Name == selectorName })
+		if len(direct) != 4 || resolved {
+			t.Fatalf("the laptop's checks of its selector reached %v, and the devices' resolver: %v", direct, resolved)
+		}
+
 		// a device and smtpedge find the domain's mail host in their own resolver
 		check(host.AddRecord(domain, "@", "MX", "10 mx."+apex+"."))
 		anchors, err := world.dnssec.Anchors()
 		check(err)
-		mx, err := sidecar.NewSmtpMxDnsResolver(world.dnssec, anchors, nil, sidecar.RealClock{}).LookupMx(ctx, domain)
+		mx, err := sidecar.NewSmtpMxDnsResolver(laptop, anchors, nil, sidecar.RealClock{}).LookupMx(ctx, domain)
 		if err != nil || !mx.Secure || len(mx.Hosts) != 1 || mx.Hosts[0].Host != "mx."+apex {
 			t.Fatalf("a sending device read the domain's MX as %+v: %v", mx, err)
+		}
+		// a record forged at both name servers reaches a device through its resolver, and is in the log as the laptop's
+		forgedName := "_smtp._tls." + apex + "."
+		forgeries := []*sidecartest.FakeDnsFaultHandle{}
+		for _, name := range []string{"ns1", "ns2"} {
+			forgeries = append(forgeries, internet.Relay(name).AddFault(sidecartest.FakeDnsFault{
+				Kind: sidecartest.FakeDnsFaultForge, From: worldDnsDeviceResolver, Name: forgedName, Type: dns.TypeTXT,
+				Records: []dns.RR{&dns.TXT{Hdr: dns.RR_Header{Name: forgedName, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: 300}, Txt: []string{"forged"}}},
+			}))
+		}
+		packed, ok := laptop.Forward(ctx, dnsmessage.TypeTXT, forgedName)
+		forged := new(dns.Msg)
+		if !ok || forged.Unpack(packed) != nil || len(forged.Answer) != 1 || forgeries[0].ActedCount()+forgeries[1].ActedCount() != 1 {
+			t.Fatalf("the laptop read the forged record as %v", forged)
+		}
+		for _, forgery := range forgeries {
+			forgery.Remove()
+		}
+		if packed, ok = laptop.Forward(ctx, dnsmessage.TypeTXT, forgedName); !ok || forged.Unpack(packed) != nil || !reports(forged) {
+			t.Fatalf("with the forgery gone the laptop read %v", forged)
+		}
+		if !slices.ContainsFunc(internet.Resolver(worldDnsDeviceResolver).Queries(), func(query sidecartest.FakeDnsQuery) bool {
+			return query.From == "laptop" && query.Name == forgedName
+		}) {
+			t.Fatal("the devices' resolver did not log the laptop's question")
 		}
 
 		now := time.Now()
@@ -129,16 +219,11 @@ func TestE2eWorldDnsHosts(t *testing.T) {
 				recordStates[record.Type+" "+record.Owner] = record.State + " " + record.Reason
 			}
 		}
-		// The template's aliases and the customer's MX. Its NS at ur._domainkey is delegated here too, and reads ok only
-		// once a sending device has published a selector and dns.yml answers delegated zones (MAILDNS-12).
-		for _, name := range []string{"CNAME _smtp._tls.", "CNAME mta-sts.", "CNAME _acme-challenge.mta-sts.", "MX "} {
+		// the template's delegation and aliases, and the customer's MX
+		for _, name := range []string{"NS ur._domainkey.", "CNAME _smtp._tls.", "CNAME mta-sts.", "CNAME _acme-challenge.mta-sts.", "MX "} {
 			if state, ok := recordStates[name+domain+"."]; !ok || !strings.HasPrefix(state, "ok ") {
 				t.Fatalf("the check read %s%s as %q of %v", name, domain, state, recordStates)
 			}
-		}
-		delegated := "ur._domainkey." + domain + "."
-		if held, err := host.Records(domain); err != nil || !slices.ContainsFunc(held, func(record string) bool { return strings.HasPrefix(record, delegated+" NS ns1.") }) {
-			t.Fatalf("the DNS host holds no delegation of %s: %v, %v", delegated, held, err)
 		}
 
 		// each name outside a network's zone that the shared check reads, since one failure alone never alarms it
@@ -161,6 +246,10 @@ func TestE2eWorldDnsHosts(t *testing.T) {
 			}
 			if len(evidence.Authorities) == 0 {
 				t.Fatalf("no name server answered %s %s", question.Owner, question.Type)
+			}
+			// its own names at ns1 and ns2, each over IPv4 and IPv6
+			if question.Kind == "root" && question.Type == "MX" && len(evidence.Authorities) != 4 {
+				t.Fatalf("%s was read at %d addresses: %+v", question.Owner, len(evidence.Authorities), evidence)
 			}
 		}
 

@@ -37,6 +37,12 @@ func userCache9System(t testing.TB, request *userCache7Request) string {
 // Schedules the program daily at due from the laptop's app; Dana approves it on her phone.
 func (self *userCache9Program) scheduleDaily(ctx context.Context, t testing.TB, dana *userTeePerson, due time.Time) {
 	t.Helper()
+	self.schedule(ctx, t, dana, "daily "+due.Format("15:04"))
+}
+
+// Schedules the program by trigger, in UTC, from the laptop's app; Dana approves it on her phone.
+func (self *userCache9Program) schedule(ctx context.Context, t testing.TB, dana *userTeePerson, trigger string) {
+	t.Helper()
 	gate, err := dana.world.InstallApprovalGate(ctx, dana.device)
 	if err != nil {
 		t.Fatal(err)
@@ -50,7 +56,7 @@ func (self *userCache9Program) scheduleDaily(ctx context.Context, t testing.TB, 
 	}
 	t.Cleanup(remove)
 	draft, err := json.Marshal(&sidecar.ProgramPageScheduleRequest{
-		Trigger: "daily " + due.Format("15:04"), Zone: "UTC", Runner: dana.running.Identity().SidecarId.String(), RunnerName: "Dana's laptop",
+		Trigger: trigger, Zone: "UTC", Runner: dana.running.Identity().SidecarId.String(), RunnerName: "Dana's laptop",
 		Tools: []string{"read", "ls"}, RunBudgetNanoUsd: 1_000_000_000, MonthBudgetNanoUsd: 10_000_000_000,
 	})
 	if err != nil {
@@ -58,7 +64,7 @@ func (self *userCache9Program) scheduleDaily(ctx context.Context, t testing.TB, 
 	}
 	text, err := self.app.Programs().ReviewSchedule(self.id.String(), string(draft))
 	if err != nil {
-		t.Fatalf("review the daily schedule: %v", err)
+		t.Fatalf("review the schedule %s: %v", trigger, err)
 	}
 	review := &sidecar.ProgramPageScheduleReview{}
 	if err := json.Unmarshal([]byte(text), review); err != nil || review.ReviewId == "" {
@@ -67,7 +73,7 @@ func (self *userCache9Program) scheduleDaily(ctx context.Context, t testing.TB, 
 	file := func(want string) *sidecar.ProgramPageScheduleFiled {
 		text, err := self.app.Programs().Schedule(review.ReviewId)
 		if err != nil {
-			t.Fatalf("file the daily schedule: %v", err)
+			t.Fatalf("file the schedule %s: %v", trigger, err)
 		}
 		filed := &sidecar.ProgramPageScheduleFiled{}
 		if err := json.Unmarshal([]byte(text), filed); err != nil || filed.State != want {
@@ -142,30 +148,32 @@ func (self *userCache9Program) awaitScheduled(ctx context.Context, t testing.TB,
 func TestE2eUserCache9(t *testing.T) {
 	requireUserSdkFixture(t)
 	stock := readUserCacheStockRun(t, "CACHE-9")
-	runUserCacheTeeCase(t, &userTeeWorldArgs{Instances: userTeeMachines(2), CacheLifetime: userCache9Resident, RoutingKey: true}, func(ctx context.Context, world *userCacheTeeWorld) {
+	args := &userTeeWorldArgs{
+		Instances: userTeeMachines(2), CacheLifetime: userCache9Resident, RoutingKey: true, FirstTokenP95: userCacheTeeSlow / 2, SharedClock: true,
+		// a laptop that is awake renews its claim on a run every 30 seconds, and the clock passes 20 minutes in one step
+		Harness: func(settings *sidecar.HarnessSettings) {
+			settings.SessionClaimDuration, settings.SessionClaimMaxDuration = time.Hour, time.Hour
+		},
+	}
+	runUserCacheTeeCase(t, args, func(ctx context.Context, world *userCacheTeeWorld) {
 		t := world.t
 		world.publishPolicy(func(policy *sidecar.ComputePolicy) {
 			policy.Cache = &sidecar.ComputePolicyCache{BurstSeconds: uint32(userCache9Cap / time.Second)}
 		})
 		dana := world.addPerson(ctx, "dana-cache-suite")
+		// a program's versions and its schedule's approval are written straight to the record
+		for _, device := range dana.network.Clients {
+			record, err := device.Sidecar().Record()
+			if err == nil {
+				err = record.PrepareDirectWrites(ctx)
+			}
+			if err != nil {
+				t.Fatalf("prepare %s's record: %v", device.Name, err)
+			}
+		}
 		dana.cli.registerUserCache9(t, slices.Concat(sidecar.ProgramDaemonMethods(dana.cli.daemon), sidecar.ProgramScheduleDaemonMethods(dana.cli.daemon))...)
 		say := func(text string) { world.answer(&computetest.FakeTeeTurn{Text: text}) }
-		save := func(name string) *userCache9Program {
-			return saveUserCache9Program(ctx, t, dana.running, dana.writer, dana.app, dana.cli, name, userTeeModel)
-		}
-
-		// the device compares two machines by the first token each gave it, so both have answered it once
-		warm, answered := save("warm-up"), map[string]bool{}
-		for draw := 0; len(answered) < 2; draw++ {
-			if draw == userCache8Draws {
-				t.Fatalf("%d runs with no burst to join all went to %v", draw, answered)
-			}
-			say("4")
-			warm.run(ctx, t)
-			answered[world.last().InstanceId] = true
-		}
-
-		suite := save("harbour-suite")
+		suite := saveUserCache9Program(ctx, t, dana.running, dana.writer, dana.app, dana.cli, "harbour-suite", userTeeModel)
 		began := world.seller.clock.Now()
 		due := began.Add(userCache9Due).Truncate(time.Minute)
 		suite.scheduleDaily(ctx, t, dana, due)
@@ -178,8 +186,9 @@ func TestE2eUserCache9(t *testing.T) {
 				world.seller.clock.Advance(time.Minute)
 			}
 			if run == userCache9Parent {
+				world.answerReview()
 				world.answer(&computetest.FakeTeeTurn{ToolCalls: []*computetest.FakeTeeToolCall{
-					{Id: "launch-1", Name: sidecar.HarnessToolAgentLaunch, Arguments: fmt.Sprintf(`{"name":"left-grader","model":%q,"instructions":%q}`, userTeeModel, userCache9Brief)},
+					{Id: "launch-1", Name: sidecar.HarnessToolAgentLaunch, Arguments: fmt.Sprintf(`{"name":"left-grader","model":%q,"instructions":%q,"tools":["read","ls"]}`, userTeeModel, userCache9Brief)},
 				}})
 				// the child and the run that waits for it call at once, and only the run's request holds its launch
 				world.answer(&computetest.FakeTeeTurn{Match: "launch-1", ToolCalls: []*computetest.FakeTeeToolCall{
@@ -188,7 +197,8 @@ func TestE2eUserCache9(t *testing.T) {
 				world.answer(&computetest.FakeTeeTurn{Match: userCache9Brief, Text: "3"})
 			}
 			if run == userCache9Runs-1 {
-				// the kept machine turns slow in the suite's last call, so a new draw takes the other
+				// the kept machine turns slow in the suite's last call. The device compares two machines by the first
+				// token each last gave it, or the model's signed figure, so a new draw takes the other
 				world.slow[world.last().InstanceId] = userCacheTeeSlow
 			}
 			say("4")
@@ -209,7 +219,7 @@ func TestE2eUserCache9(t *testing.T) {
 				}
 			}
 		}
-		calls := world.seller.service.Calls()[earlier:]
+		calls := world.callsBesideReviews(earlier, 1)
 		// two in the first run, four with the child's in the third
 		if len(calls) != userCache9Runs+4 || world.seller.service.Remaining() != 0 {
 			t.Fatalf("the suite made %d calls and left %d answers", len(calls), world.seller.service.Remaining())
@@ -264,9 +274,9 @@ func TestE2eUserCache9(t *testing.T) {
 		// beyond the measured window; the machine it draws turns slower than the suite's as it answers, so the next day's
 		// draw takes another than it did
 		world.seller.clock.Advance(userCache9Late)
-		for machine := range answered {
-			if machine != calls[0].InstanceId {
-				world.slow[machine] = 2 * userCacheTeeSlow
+		for _, machine := range world.args.Instances {
+			if machine.Id != calls[0].InstanceId {
+				world.slow[machine.Id] = 2 * userCacheTeeSlow
 			}
 		}
 		seventh, seventhLink := alone("the seventh run", calls[0].InstanceId, func() { suite.run(ctx, t) }, link)

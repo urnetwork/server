@@ -143,7 +143,7 @@ func (self *World) platformReportIntake(ctx context.Context, mxEdge *mxedgeservi
 		Tokens: worldReportTokenSource{},
 		Labels: &worldReportLabelSource{root: settings.Root},
 		Keys:   keys,
-		Txt:    &worldReportTxtSource{doh: self.dnssec},
+		Txt:    &worldReportTxtSource{doh: self.dnssec.As("mxedge")},
 		Sink:   model.NewAbuseSmtpSink(nil),
 		Log:    mxedgehost.HostLogger(),
 	}

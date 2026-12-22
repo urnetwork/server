@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -75,6 +76,7 @@ func TestE2eUserModel9(t *testing.T) {
 	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		plans := newUserPlanWorld(t, ctx, world)
+		plans.widenModel9(t, ctx)
 		team := plans.newTeam(t, ctx, "exit-team")
 		dana := plans.enroll(t, ctx, team, "dana-exits", 3, local)
 		laptop, phone, server := dana.devices[0], dana.devices[1], dana.devices[2]
@@ -98,9 +100,10 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 	t.Helper()
 	plans, laptop, phone, server, limit := place.plans, place.laptop, place.phone, place.server, place.limit
 	limit(sidecar.AclComputeModelEgressAny)
-	plans.widenModel9(t, ctx)
 	plans.paidLot(ctx, place.networkId, directFixtureFunding)
 	terminal, app := laptop.terminal(t, ctx, executable), phone.app(t, ctx)
+	models := sdk.NewSidecarModelsForTest(t, phone.Sidecar())
+	awaitUserModel9Listed(t, ctx, laptop, phone)
 	chat := &userModel9Calls{plans: plans, terminal: terminal, laptop: laptop, phone: phone, app: app, recorded: map[string]int{}}
 	one := userModel9Paid
 	if place.withoutPlan {
@@ -132,7 +135,7 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 	chat.ask(t, ctx, "with nothing chosen", device, auto)
 	// Each choice for every model, on the phone.
 	for _, route := range routes {
-		setUserModel9OnPhone(t, app, userModel9Default, route.choice)
+		setUserModel9OnPhone(t, models, userModel9Default, route.choice)
 		awaitUserModel9(t, ctx, map[string]sidecar.ModelEgress{userModel9Default: route.choice}, laptop, phone)
 		chat.ask(t, ctx, "with every model by "+string(route.choice), route, route)
 	}
@@ -153,7 +156,7 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 
 	// Everything leaves by Dana's server, which goes off in the middle of an answer.
 	setUserModel9AtTerminal(t, ctx, terminal, one, from, home.choice)
-	setUserModel9OnPhone(t, app, userModel9Default, home.choice)
+	setUserModel9OnPhone(t, models, userModel9Default, home.choice)
 	chosen := map[string]sidecar.ModelEgress{userModel9Default: home.choice, one: home.choice}
 	awaitUserModel9(t, ctx, chosen, laptop, phone)
 	stall := computetest.NewScriptedStall(1)
@@ -193,20 +196,20 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 	server.leaf.device.setAway(true)
 	failed("the answer the server left in", interrupted)
 	sent := chat.sent(t)
-	models, onPhone := []string{directFixtureModel}, chat.plan
+	names, onPhone := []string{directFixtureModel}, chat.plan
 	if place.withoutPlan {
 		onPhone = newUserPlanChat(t, ctx, app, phone, "phone-away-chat", directFixtureModel)
 	} else {
-		models = append(models, userPlanChatGptModel)
+		names = append(names, userPlanChatGptModel)
 	}
 	waiting := []<-chan ended{}
-	for _, model := range models {
+	for _, model := range names {
 		waiting = append(waiting, infer(model))
 	}
 	if reason := onPhone.failed(t, ctx, "And from the phone?"); !strings.Contains(reason, string(home.choice)) {
 		t.Fatalf("the phone's agent with the server off: %s", reason)
 	}
-	for i, model := range models {
+	for i, model := range names {
 		failed(model+" with the server off", waiting[i])
 	}
 	if now := chat.sent(t); now != sent {
@@ -247,7 +250,7 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 		setUserModel9AtTerminal(t, ctx, terminal, one, string(home.choice), device.choice)
 		awaitUserModel9(t, ctx, map[string]sidecar.ModelEgress{userModel9Default: home.choice, one: device.choice}, laptop, phone)
 	} else {
-		setUserModel9OnPhone(t, app, userModel9Default, device.choice)
+		setUserModel9OnPhone(t, models, userModel9Default, device.choice)
 		awaitUserModel9(t, ctx, map[string]sidecar.ModelEgress{userModel9Default: device.choice, one: home.choice}, laptop, phone)
 	}
 	sent = chat.sent(t)
@@ -264,6 +267,7 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 	chat.requireRecorded(t, ctx, place.vault)
 	plans.checkUnnamed(t)
 	if place.withoutPlan {
+		plans.checkSecrets(t, nil, userPlanRecord(t, ctx, laptop, place.vault))
 		t.Skip("not run: the plan's steps, on a store a device holds. A plan's login takes format 2, which a held store " +
 			"refuses until its host's SidecarStorageSettings.Format2 is on; it is off by default and ur daemon offers no way to " +
 			"turn it on. The paid and the local model's steps held")
@@ -275,6 +279,7 @@ func runUserModel9(t testing.TB, ctx context.Context, executable string, qualifi
 // One laptop holds two of Dana's networks. Each keeps its own choice.
 func TestE2eUserModel9TwoNetworks(t *testing.T) {
 	requireUserSdkFixture(t)
+	qualification := readUserPlanQualification(t, "MODEL-9", 1, "hosted")
 	executable := buildUserGatewayUr(t)
 	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -302,6 +307,7 @@ func TestE2eUserModel9TwoNetworks(t *testing.T) {
 		for i, device := range devices {
 			setUserModel9AtTerminal(t, ctx, terminal, userModel9Default, "unset", routes[i].choice, network(device))
 		}
+		qualification.at(t, ctx, plans, 0, devices[0])
 		for i, device := range devices {
 			requireUserModel9(t, ctx, map[string]sidecar.ModelEgress{userModel9Default: routes[i].choice}, device)
 			source, turn := userModel9Turn()
@@ -311,5 +317,7 @@ func TestE2eUserModel9TwoNetworks(t *testing.T) {
 			}
 			requireUserModel9Source(t, device.Name+"'s call", source(), routes[i].exits(device))
 		}
+		plans.checkSecrets(t, nil)
+		qualification.complete()
 	})
 }

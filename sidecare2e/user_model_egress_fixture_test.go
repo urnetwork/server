@@ -75,10 +75,13 @@ func (self *userPlanWorld) providersIn(country string) []*userPlanExit {
 	return slices.DeleteFunc(slices.Clone(self.providers), func(exit *userPlanExit) bool { return exit.country != country })
 }
 
-// Publishes a catalog whose paid models have room for an agent's instructions, which the fixture's own window has not.
+// What a paid model of MODEL-9's catalog takes and answers.
+const userModel9Window, userModel9Output = 16 * 1024, 500
+
+// Publishes a catalog whose paid models have room for an agent's instructions, which the fixture's own window has not:
+// before any device enrolls, since a device keeps the catalog it read.
 func (self *userPlanWorld) widenModel9(t testing.TB, ctx context.Context) {
 	t.Helper()
-	const window, output = 16 * 1024, 500
 	db, err := self.env.Db()
 	if err != nil {
 		t.Fatal(err)
@@ -90,11 +93,11 @@ func (self *userPlanWorld) widenModel9(t testing.TB, ctx context.Context) {
 	}
 	version := versions[0]
 	for _, model := range version.Answer.Models {
-		model.ContextWindow, model.MaxOutput, model.Tools = window, output, true
+		model.ContextWindow, model.MaxOutput, model.Tools = userModel9Window, userModel9Output, true
 	}
 	for _, exposure := range version.Exposures {
 		// the costlier model's price in nanodollars a token, for all it may take and answer
-		exposure.WorstCaseNanoUsd = max(exposure.WorstCaseNanoUsd, 2*1000*(window+output))
+		exposure.WorstCaseNanoUsd = max(exposure.WorstCaseNanoUsd, 2*1000*(userModel9Window+userModel9Output))
 	}
 	version.Version++
 	version.PublishedTime = self.clock.Now()
@@ -107,6 +110,23 @@ func (self *userPlanWorld) widenModel9(t testing.TB, ctx context.Context) {
 		t.Fatal(err)
 	}
 	self.awaitBroker(ctx)
+}
+
+// Waits until each device lists the paid model as MODEL-9's catalog has it, which is where a person picks it.
+func awaitUserModel9Listed(t testing.TB, ctx context.Context, devices ...*userPlanDevice) {
+	t.Helper()
+	for _, device := range devices {
+		userRecoveryWait(ctx, t, "the paid model in "+device.Name+"'s list", func() (bool, error) {
+			listing, err := device.Sidecar().InferModels(ctx, nil, nil)
+			if err != nil {
+				return false, err
+			}
+			listed := slices.ContainsFunc(listing.Entries, func(entry *sidecar.InferModelsEntry) bool {
+				return entry.Name == directFixtureModel && entry.ContextWindow == userModel9Window
+			})
+			return listed, fmt.Errorf("it lists %d models, and of the rest it says %q", len(listing.Entries), listing.RemoteUnavailable)
+		})
+	}
 }
 
 // Dana reads what the paid provider receives and accepts it at her terminal.
@@ -136,14 +156,14 @@ func requireUserModel9NoPlan(t testing.TB, ctx context.Context, plans *userPlanW
 	}
 }
 
-// Sets one choice in the app.
-func setUserModel9OnPhone(t testing.TB, app *sdk.Sidecar, provider string, choice sidecar.ModelEgress) {
+// Sets one choice in the phone's app, whose core runs inside it. An app that drives a daemon names its paired network.
+func setUserModel9OnPhone(t testing.TB, models *sdk.SidecarModels, provider string, choice sidecar.ModelEgress) {
 	t.Helper()
 	change, err := json.Marshal(map[string]any{"egress": map[string]string{"provider": provider, "choice": string(choice)}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := app.Models().SetSettings(string(change)); err != nil {
+	if err := models.SetSettings(string(change)); err != nil {
 		t.Fatalf("set %s to %s on the phone: %v", provider, choice, err)
 	}
 }
@@ -330,12 +350,14 @@ func (self *userModel9Calls) requireRecorded(t testing.TB, ctx context.Context, 
 	})
 }
 
-// Sends text and answers what the app shows when the run fails.
+// Sends text and answers what the app says when no way out serves the run's call. It asks the person what to do, who
+// leaves the question, which ends the run.
 func (self *userPlanChat) failed(t testing.TB, ctx context.Context, text string) string {
 	t.Helper()
 	if err := self.view.Prompt(self.id, text); err != nil {
 		t.Fatal(err)
 	}
+	said := ""
 	for {
 		event, err := self.next(ctx)
 		if err != nil {
@@ -343,15 +365,22 @@ func (self *userPlanChat) failed(t testing.TB, ctx context.Context, text string)
 		}
 		switch event.Type {
 		case sidecar.HarnessEventUiRequest, sidecar.HarnessEventApprovalPending:
-			t.Fatalf("%s asked something with %s: %s", self.name, event.Type, userPlanQuestion(event))
+			question := event.UiRequest()
+			if question == nil || said != "" || question.Method != sidecar.HarnessUiSelect || !strings.Contains(question.Title, string(sidecar.InferErrorEgressUnavailable)) {
+				t.Fatalf("%s asked something else with %s: %s", self.name, event.Type, userPlanQuestion(event))
+			}
+			said = question.Message
+			if err := self.view.RespondUi(question.Id, `{"cancelled":true}`); err != nil {
+				t.Fatal(err)
+			}
 		case sidecar.HarnessEventAgentSettled:
 			reason, message := "", ""
 			event.Decode("stopReason", &reason)
 			event.Decode("errorMessage", &message)
-			if reason != sidecar.HarnessStopError {
-				t.Fatalf("%s ended %q", self.name, reason)
+			if reason != sidecar.HarnessStopError || said == "" {
+				t.Fatalf("%s ended %q (%s), having asked %q", self.name, reason, message, said)
 			}
-			return message
+			return said
 		}
 	}
 }

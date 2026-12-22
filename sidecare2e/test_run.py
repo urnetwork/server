@@ -7,7 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from run import SEED_LIMIT, USER_TESTS, WALL_MINUTES, package_plan, phase_minutes, run_package, shard_plan
+from run import SEED_LIMIT, USER_TESTS, WALL_MINUTES, campaign_plan, package_plan, phase_minutes, run_package, shard_plan
 from run import source_revisions, source_tips
 from run import test_selection as select_tests
 from run import user_inventory, user_plan, verify_events
@@ -72,7 +72,7 @@ class UserQualificationTest(unittest.TestCase):
         self.assertTrue(any("outside the parent test run" in problem for problem in self.verify(events)))
 
     def test_scheduled_phase_gets_the_recorded_seed(self):
-        phases = package_plan("full", "go", "example.test", {"sidecare2e": [self.name]}, 42)
+        phases = package_plan("full", "go", "example.test", {("sidecare2e", False): [self.name]}, 42)
         self.assertEqual({"SIDECAR_E2E_SEED": "42"}, phases[0]["environment"])
 
     def test_full_user_plan_shards_every_variant_and_seed_once(self):
@@ -183,6 +183,27 @@ class UserQualificationTest(unittest.TestCase):
                 _, _, problems, _ = verify_events(log, self.package, [self.name])
                 self.assertEqual(f"{self.name} {reason}", problems[0])
 
+    def test_every_scheduled_test_exists_in_the_build_its_row_gets(self):
+        """Go passes a run whose named test is not in the build, so a wrong row would only show as `not run`."""
+        users = user_inventory(USER_TESTS)
+        selection, qualified = select_tests("full", users)
+        options = SimpleNamespace(mode="full", leg=None, test=None, variant=None)
+        server, held, missing = USER_TESTS.parent.parent, {}, []
+        for phase in campaign_plan(options, "go", "example.test", users, selection, qualified, 42):
+            if "command" not in phase or phase.get("seed") not in (None, "42"):
+                continue
+            package, tags = phase["command"][-1], {"linux", "arm64", *phase["command"][phase["command"].index("-tags") + 1].split(",")}
+            if (package, frozenset(tags)) not in held:
+                names = held[(package, frozenset(tags))] = set()
+                for path in (server / package).glob("*_test.go"):
+                    source = path.read_text(encoding="utf-8")
+                    build = re.search(r"^//go:build (.*)$", source.partition("\npackage ")[0], re.M)
+                    rule = re.sub(r"\w+", lambda word: str(word[0] in tags), build[1]) if build else "True"
+                    if eval(rule.replace("&&", " and ").replace("||", " or ").replace("!", " not "), {}):  # noqa: S307
+                        names.update(re.findall(r"^func (Test\w+)\(", source, re.M))
+            missing += [f"{package} {name}" for name in phase["required"] if name not in held[(package, frozenset(tags))]]
+        self.assertEqual([], missing)
+
     def test_a_failure_names_the_error_that_go_marked(self):
         lines = (("    user_pay_test.go:70: the refund arrived\n", {}),
                  ("    user_pay_test.go:80: the charge stayed open\n", {"OutputType": "error"}),
@@ -240,7 +261,14 @@ class UserQualificationTest(unittest.TestCase):
                 self.assertEqual(once, select_tests("full", users))
                 schedule.write_text(f"{user}\n{package}\n{package} TestHostRunsAsItsBlockConfigsFormat\n", encoding="utf-8")
                 self.assertEqual(["TestHostReadyWithEverySeam", "TestHostRunsAsItsBlockConfigsFormat"],
-                                 select_tests("nightly", users)[0]["evshost"])
+                                 select_tests("nightly", users)[0][("evshost", False)])
+                suite = "nightly stack - sidecare2e TestE2eOutsidePartiesTeam"
+                for rows in ((suite, f"{suite} tags=sidecar_testhooks"), (f"{suite} tags=sidecar_testhooks", suite)):
+                    schedule.write_text("\n".join((user, package, *rows)), encoding="utf-8")
+                    with self.subTest(rows=rows):
+                        selection = select_tests("nightly", users)[0]
+                        self.assertEqual(["TestE2eWorldSmoke"], selection[("sidecare2e", False)])
+                        self.assertEqual(["TestE2eOutsidePartiesTeam"], selection[("sidecare2e", True)])
                 for row in (f"{user.splitlines()[1]} tags=sidecar_native_s5", package.replace("nightly", "full")):
                     schedule.write_text(f"{user}\n{package}\n{row}\n", encoding="utf-8")
                     with self.subTest(row=row), self.assertRaises(ValueError):

@@ -178,8 +178,9 @@ func TestE2eUserModel3Phone(t *testing.T) {
 		}
 		question := overruns()
 		if status := engy(question); !question.CanAnswer || !status.Open || status.State != "in_use" || status.Count != 1 ||
+			!status.StopPreview.Complete("engy") || len(status.StopPreview.Models) != 2 ||
 			len(question.Overruns) != 1 || question.Overruns[0].OverrunNanoUsd != userOverrunPast || question.Overruns[0].AmountNanoUsd != userOverrunCharge {
-			t.Fatalf("the phone's question about the overrun: %+v, %+v", status, question)
+			t.Fatalf("the phone's question about the overrun: %+v, %+v, %+v", status, status.StopPreview, question)
 		}
 
 		// Her laptop's agent reads whether the network can pay, not the amount.
@@ -211,16 +212,7 @@ func TestE2eUserModel3Phone(t *testing.T) {
 			t.Fatalf("the agent's view of the balance: %s, %v", encoded, err)
 		}
 
-		// Her agent's enrollment moved the network's settings on, and a stop is confirmed against the ones the app shows.
-		if err := phone.app.Compute().AnswerOverrun("engy", "stop"); err == nil {
-			t.Fatal("the app stopped the provider on what it showed before the settings changed")
-		}
-		if err := phone.core.ConfigFollower().Client().CatchUp(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if status := engy(overruns()); !status.Open || !status.StopPreview.Complete("engy") || len(status.StopPreview.Models) != 2 {
-			t.Fatalf("the app cannot show what stopping the provider changes: %+v, %+v", status, status.StopPreview)
-		}
+		// The API takes one of the network's config bases a minute, so this may wait out the last one's.
 		if err := phone.app.Compute().AnswerOverrun("engy", "stop"); err != nil {
 			t.Fatalf("Dana's answer in the app: %v", err)
 		}

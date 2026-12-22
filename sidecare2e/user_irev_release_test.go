@@ -31,6 +31,7 @@ const (
 	irevFinding = "The note names the wrong version."
 	// the program's work that needs no answer from Dana
 	irevOtherWork = "next.json"
+	irevPlanCall  = "plan"
 	// how the run and its card name a delivery that failed
 	irevFailed = "Didn't pass review"
 )
@@ -455,7 +456,13 @@ func (self *userReviewMailbox) script(t testing.TB, release *userReviewRelease, 
 			turn(&computetest.ScriptedMatch{Model: irevWorker, ToolCallId: "after", ToolResultText: "Successfully wrote"}, "The next plan is written. The message is waiting for Dana."))
 	}
 	if !scheduled {
-		// An unscheduled run is told what became of its call, and says so to the agent that started it.
+		// A run with no signed schedule writes down what it understood before it changes a file.
+		plan := turn(&computetest.ScriptedMatch{Model: irevWorker}, "", userReviewPlan(t, irevPlanCall, "The release note is sent.")...)
+		plan.Usage = &sidecar.InferUsage{InputTokens: 120, OutputTokens: 19}
+		if err := self.model.Script(plan); err != nil {
+			t.Fatal(err)
+		}
+		// It is told what became of its call, and says so to the agent that started it.
 		turns = append(turns, turn(&computetest.ScriptedMatch{Model: irevWorker}, "The note was never sent. Nobody answered."), turn(&computetest.ScriptedMatch{Model: irevJudge}, irevPass),
 			turn(&computetest.ScriptedMatch{Model: irevWorker}, "received"))
 	}
@@ -540,16 +547,21 @@ func checkUserReviewDelivery(t testing.TB, call *computetest.ScriptedCall, relea
 	}
 }
 
-// What the attempt after a failed review starts from: the task, the evidence
-// and the reviewer's reasons as marked data, and none of the first attempt.
-func checkUserReviewRetry(t testing.TB, first, retry *computetest.ScriptedCall, release *userReviewRelease) {
-	t.Helper()
-	var task string
-	for _, message := range first.Request.Messages {
+// The last message a call's request has from its user.
+func userReviewAsked(call *computetest.ScriptedCall) string {
+	asked := ""
+	for _, message := range call.Request.Messages {
 		if message.Role == sidecar.InferRoleUser {
-			task = message.Text()
+			asked = message.Text()
 		}
 	}
+	return asked
+}
+
+// What the attempt after a failed review starts from: the task, the evidence
+// and the reviewer's reasons as marked data, and none of the first attempt.
+func checkUserReviewRetry(t testing.TB, task string, retry *computetest.ScriptedCall, release *userReviewRelease) {
+	t.Helper()
 	var text strings.Builder
 	for _, message := range retry.Request.Messages {
 		if message.Role == sidecar.InferRoleAssistant || message.Role == sidecar.InferRoleTool {
@@ -557,8 +569,11 @@ func checkUserReviewRetry(t testing.TB, first, retry *computetest.ScriptedCall, 
 		}
 		text.WriteString(message.Text() + "\n")
 	}
-	if task == "" || !strings.Contains(text.String(), task) || !strings.Contains(text.String(), "Attempt 2.") || strings.Contains(text.String(), release.text(0, 0)) {
-		t.Fatal("the retry lost its task or read the first draft")
+	if task == "" || !strings.Contains(text.String(), task) || !strings.Contains(text.String(), "Attempt 2.") {
+		t.Fatalf("the retry lost its task %q:\n%s", task, text.String())
+	}
+	if strings.Contains(text.String(), release.text(0, 0)) {
+		t.Fatalf("the retry read the first draft:\n%s", text.String())
 	}
 	section := func(source string) string {
 		t.Helper()
@@ -694,6 +709,7 @@ func (self *userReviewDesk) judge(ctx context.Context, t testing.TB, release *us
 					t.Fatalf("the call %s to %s failed: %s", id, tool, result)
 				}
 				switch {
+				case tool == sidecar.AgentToolWorkPlan && id == irevPlanCall && len(delivery.cards) == 0 && delivery.schedule == (sidecar.Id{}):
 				case tool == "write" && id == "save" && len(delivery.cards) == 0:
 				case tool == "write" && id == "after" && delivery.parked != nil:
 					otherWork = true
@@ -735,7 +751,13 @@ func (self *userReviewDesk) judge(ctx context.Context, t testing.TB, release *us
 					}
 				}
 				if 1 < len(release.attempts) {
-					checkUserReviewRetry(t, calls[0], calls[3], release)
+					// A schedule's first request ends with what it was asked. One that keeps a clock of its own ends with
+					// the clock's line, so its task is the one it was launched with.
+					asked := irevProgramTask
+					if delivery.schedule != (sidecar.Id{}) {
+						asked = userReviewAsked(calls[0])
+					}
+					checkUserReviewRetry(t, asked, calls[3], release)
 				}
 				checkUserReviewRunMeter(t, delivery.meter, len(release.attempts))
 				if !release.passes() {
@@ -812,16 +834,15 @@ type userReviewLeft struct {
 	release *userReviewRelease
 	child   sidecar.HarnessAgent
 	parked  *sidecar.HarnessParkedCall
-	// the calls the scripted models had before the run's first
+	// the calls the scripted models had before the run's work, which its plan comes before
 	start int
-	turns []*computetest.ScriptedTurn
 }
 
 // An agent that one of Dana's agents started, with no schedule and nobody
 // watching. Its held send keeps the whole seven days.
 func (self *userReviewDesk) unscheduled(ctx context.Context, t testing.TB, release *userReviewRelease) *userReviewLeft {
 	t.Helper()
-	tools := []string{"mail_send", "write"}
+	tools := []string{"mail_send", "write", sidecar.AgentToolWorkPlan}
 	lead, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: release.name + "-lead", Model: irevWorker, Tools: tools})
 	if err != nil {
 		t.Fatal(err)
@@ -834,10 +855,10 @@ func (self *userReviewDesk) unscheduled(ctx context.Context, t testing.TB, relea
 		t.Fatal(err)
 	}
 	userProgramIdle(ctx, t, lead)
-	left := &userReviewLeft{desk: self, release: release, start: len(self.model.Calls())}
-	stall, turns := self.script(t, release, false)
+	// its first call is the plan
+	left := &userReviewLeft{desk: self, release: release, start: len(self.model.Calls()) + 1}
+	stall, _ := self.script(t, release, false)
 	defer stall.Release()
-	left.turns = turns
 	events, unsubscribe := self.watch(ctx)
 	defer unsubscribe()
 	if left.child, err = self.harness.Launch(ctx, lead.Id(), &sidecar.HarnessLaunchSpec{Name: release.name, Model: irevWorker, Instructions: irevProgramTask, Tools: tools}); err != nil {

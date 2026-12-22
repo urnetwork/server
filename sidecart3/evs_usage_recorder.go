@@ -137,6 +137,7 @@ func (self *EvsUsageRecorder) act(fault EvsUsageFault) bool {
 	}
 	self.faultRemaining[fault] -= 1
 	self.faultActed[fault] += 1
+	self.changeWithLock()
 	return true
 }
 
