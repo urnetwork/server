@@ -95,7 +95,7 @@ func TestE2eUserCache1(t *testing.T) {
 		userCache1Workspace(t, workspaces)
 
 		// turns 1 and 2: Dana asks, and the agent looks and asks for what it shows
-		seller.script(t, userCacheTool(t, "look", "ls", map[string]any{"path": "."}),
+		seller.script(t, userCachePlanned(t, userCacheTool(t, "look", "ls", map[string]any{"path": "."}), "Find why the test fails"),
 			userCacheText("Send me what the failing test shows."))
 		userCachePrompt(t, ctx, view, agent, events, "The test in total.sh, total_test.sh or expected.txt fails. Fix it. "+canary)
 
@@ -164,9 +164,10 @@ func TestE2eUserCache1(t *testing.T) {
 		}
 		last := requests[len(requests)-1]
 		body := bytes.Join(last.Blocks[last.Head:], nil)
-		// one meter line for each of the batches of tool calls, and each reminder, all where they were first written
-		if meters := bytes.Count(body, []byte(userCache1MeterPrefix)); meters != 9 {
-			t.Fatalf("the last request holds %d meter lines, want one for each of 9 batches", meters)
+		// one meter line for each batch of tool calls, turns 1, 3 to 7 and 10 to 13, and each reminder, all where they were first
+		// written
+		if meters := bytes.Count(body, []byte(userCache1MeterPrefix)); meters != 10 {
+			t.Fatalf("the last request holds %d meter lines, want one for each of 10 batches", meters)
 		}
 		for name, text := range map[string]string{"batching": userCache1BatchReminder, "summary": sidecar.AgentSummaryReminderText} {
 			if count := bytes.Count(body, []byte(text)); count != 1 {

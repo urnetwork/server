@@ -153,8 +153,11 @@ func openDue27Build(ctx context.Context, t testing.TB, world *World, model *comp
 	awaitWorldRepoKeys(t, ctx, world, network, vaultId)
 	self.vault = self.laptop.Sidecar().EvsClient().Repo(vaultId)
 	userProgramWrite(ctx, t, self.vault, userBot5VaultPath, []byte(userBot5VaultNote))
-	if _, err := build.Sidecar().ConfigFollower().Client().WaitFor(ctx, self.laptop.Follower().Client().Pin().GetVersion()); err != nil {
-		t.Fatalf("follow the signed vault on build1: %v", err)
+	// Its record writes under its own follower, so that one must hold the vault too.
+	for _, follower := range []*sidecar.SidecarConfigFollower{build.Sidecar().ConfigFollower(), build.Follower()} {
+		if _, err := follower.Client().WaitFor(ctx, self.laptop.Follower().Client().Pin().GetVersion()); err != nil {
+			t.Fatalf("follow the signed vault on build1: %v", err)
+		}
 	}
 	for _, device := range network.Clients {
 		userProgramWriter(ctx, t, device)

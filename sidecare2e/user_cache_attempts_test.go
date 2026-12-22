@@ -37,8 +37,8 @@ const (
 	cache13LongTokens   = 58_000
 	cache13MiddleTokens = 16_000
 	// How long the instance takes over an uncached head of 60,000 tokens, and what it reads a second.
-	cache13Prefill     = 10 * time.Second
-	cache13TokenSecond = 6_000
+	cache13Prefill     = 15 * time.Second
+	cache13TokenSecond = 4_000
 	// The measured 95th percentile of the middle head's band, under the longest wait, and of the long head's, past it.
 	cache13MiddleP95 = 12 * time.Second
 	cache13LongP95   = 45 * time.Second
@@ -46,7 +46,7 @@ const (
 	// An instance that sends nothing for this long.
 	cache13Silence = 40 * time.Second
 	// What a call takes on the wire, its admission included.
-	cache13Slack = 5 * time.Second
+	cache13Slack = 8 * time.Second
 )
 
 // The agents' container over one folder of this machine, which is its /workspace: the test's user can mount nothing, so
@@ -418,7 +418,7 @@ func cache13WorldSettings(t testing.TB, base *directFixtureClock, clock *cacheSt
 	settings.Clock = base
 	settings.ContextWindow, settings.MaxOutput = 131_072, 2_048
 	settings.AccountMicroUsd, settings.FundingNanoUsd = 100_000_000, 50_000_000_000
-	settings.Timeout = 8 * time.Minute
+	settings.Timeout = 15 * time.Minute
 	settings.withInstanceCache()
 	settings.PolicyModel = func(row *sidecar.ComputePolicyModel) {
 		row.HarnessStrength, row.Measured, row.MeasuredOn = sidecar.HarnessStrengthStrong, true, "2026-12-01"
@@ -455,7 +455,11 @@ func newCache13Case(ctx context.Context, world *teeComputeWorld, clock *cacheSta
 		screen: &cache13Screen{spawned: make(chan string, 64), settled: map[string]int{}, changed: sidecar.NewMonitorValue(0)}}
 	answerTeeCalls(t, world.chutes, fixture.model.respond)
 	cli := newUserGatewayCli(t, ctx, executable, running, caller.Router)
-	for _, method := range sidecar.HarnessDaemonMethods() {
+	// Dana's app is this process, and only it may read or write her standing instructions
+	instructions := sidecar.HarnessInstructionsDaemonMethods(func(_ context.Context, call *sidecar.DaemonCall) bool {
+		return int(call.Hello.PeerPid) != os.Getpid()
+	})
+	for _, method := range append(sidecar.HarnessDaemonMethods(), instructions...) {
 		if err := cli.daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}

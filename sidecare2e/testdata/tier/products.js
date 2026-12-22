@@ -15,12 +15,16 @@ window.tierPage = (() => {
     return [r.left + r.width / 2, r.top + r.height / 2];
   };
 
-  // Settles on the frame after check first answers something, or never: the caller's deadline ends the wait.
+  // Settles on the frame after check first answers something. A page that never gets there fails with the check it
+  // missed, well inside the browser's life.
+  const untilMost = 60000;
   const until = (check) =>
-    new Promise((resolve) => {
+    new Promise((resolve, reject) => {
+      const start = performance.now();
       const look = () => {
         const seen = check();
         if (seen) resolve(seen);
+        else if (untilMost < performance.now() - start) reject(new Error(`the page never reached ${check}`));
         else requestAnimationFrame(look);
       };
       look();
@@ -103,12 +107,16 @@ window.tierPage = (() => {
       number: one("[data-cap-main] > div", cap).firstChild.textContent.trim(),
       title: flat(one("h3", cap)),
     }));
-  const height = (key) => center(one(`[data-layer="${key}"] [data-anch]`))[1];
+  // Where a layer's plane stands on the screen. Its callout's anchor is on the plane's left or right edge, which the
+  // tilted camera moves up or down.
+  const height = (key) => center(one(`[data-layer="${key}"]`))[1];
 
   // A selection's picture: each layer's height, each leader's two ends, and what stands at the face of the layer.
   const layers = (key) => {
+    const face = one(`[data-layer="${key}"] svg g[class]`);
+    face?.scrollIntoView({ block: "center", behavior: "instant" });
     const row = one("[data-stage-row]").getBoundingClientRect();
-    const state = { heights: {}, chassis: center(one("[data-anch-chassis]"))[1], leaders: [], face: [] };
+    const state = { heights: {}, chassis: center(one("[data-anch-chassis]").parentElement)[1], leaders: [], face: [] };
     for (const layer of all("[data-layer]")) state.heights[layer.dataset.layer] = height(layer.dataset.layer);
     for (const leader of all("[data-leader]")) {
       const layer = leader.dataset.leader;
@@ -123,7 +131,6 @@ window.tierPage = (() => {
           Math.min(Math.abs(tx - (card.left - row.left)), Math.abs(tx - (card.right - row.left))) <= 12,
       });
     }
-    const face = one(`[data-layer="${key}"] svg g[class]`);
     if (face) {
       const b = face.getBoundingClientRect();
       for (const [u, v] of [[0.5, 0.5], [0.25, 0.3], [0.75, 0.3], [0.25, 0.7], [0.75, 0.7]]) {
@@ -133,12 +140,9 @@ window.tierPage = (() => {
     }
     return state;
   };
-  const clear = async () => {
-    for (const key of selected()) one(`[data-cap="${key}"] [data-cap-main]`).click();
-    await until(() => selected().length === 0);
-  };
+  // Chooses a layer by its callout. One layer is always open: until one is chosen, and once it is let go by a second
+  // press, that is the one the timeline has reached.
   const select = async (key) => {
-    await clear();
     one(`[data-cap="${key}"] [data-cap-main]`).click();
     await until(() => selected().join() === key);
     return layers(key);

@@ -63,11 +63,6 @@ func runUserCache12(t *testing.T) {
 		dana := callers[0]
 		running := dana.device.Sidecar()
 		cli := newUserGatewayCli(t, ctx, executable, running, dana.Router)
-		for _, method := range sidecar.DaemonComputeMethods(nil) {
-			if err := cli.daemon.RegisterMethod(method); err != nil {
-				t.Fatal(err)
-			}
-		}
 		for _, tier := range [][2]string{{sidecar.HarnessModelsTierOpus, cacheStackMarkedModel}, {sidecar.HarnessModelsTierSonnet, cacheStackMarkedModel},
 			{sidecar.HarnessModelsTierHaiku, teeWorldModel}} {
 			cli.confirm(t, ctx, "set the models key?", "models", "set", "--harness=claude", "--tier="+tier[0], tier[1])

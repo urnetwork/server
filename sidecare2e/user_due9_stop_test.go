@@ -356,8 +356,12 @@ func due9DropsUnfinished(ctx context.Context, t testing.TB, desk *due6Desk) {
 	})
 	card := run.card(t)
 	text := strings.Join(card.Lines(), "\n")
-	if run.file(t, "map.json") != "" || !slices.Equal(card.Left, []string{"Draw the map"}) ||
-		!strings.Contains(text, "first pass and 0 of 1 later items · 1 left for later") || !strings.Contains(text, "Later item 1 · tried, not kept at 4:") {
+	if len(card.Results) == 0 {
+		t.Fatalf("the unfinished map's run shows no result:\n%s", text)
+	}
+	due, stopped := run.requested.Add(60*time.Minute), card.Results[len(card.Results)-1].At
+	if run.file(t, "map.json") != "" || !slices.Equal(card.Left, []string{"Draw the map"}) || stopped.Before(due) || !stopped.Before(due.Add(time.Minute)) ||
+		!strings.Contains(text, "first pass and 0 of 1 later items · 1 left for later") || !strings.Contains(text, "Later item 1 · tried, not kept at "+due6Time(stopped)) {
 		t.Errorf("the unfinished map left the file %q and the card\n%s", run.file(t, "map.json"), text)
 	}
 	record := run.recorded(ctx, t)

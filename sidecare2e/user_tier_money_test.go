@@ -274,8 +274,8 @@ type tierPaygoPage struct {
 	SalesOpen             bool   `json:"sales_open"`
 	FirstBillAtMaxNanoUsd int64  `json:"first_bill_at_max_nano_usd"`
 	CheckoutUrl           string `json:"checkout_url"`
-	// A refusal's code, in place of the rest.
-	Code string `json:"code"`
+	// A refusal's words, in place of the rest.
+	refusal string
 }
 
 // ur.io's compute page for a signed-in person: a GET with no change, else the
@@ -309,9 +309,11 @@ func (self *tierMoneyWorld) webPaygo(ctx context.Context, bearer string, origin 
 	if err != nil {
 		t.Fatalf("read ur.io's compute page: %v", err)
 	}
-	// A device's token is refused before the compute mount, in plain words.
+	// The gates before the compute API refuse in plain words.
 	page := &tierPaygoPage{}
-	if err := json.Unmarshal(answer, page); err != nil && response.StatusCode == http.StatusOK {
+	if response.StatusCode != http.StatusOK {
+		page.refusal = string(answer)
+	} else if err := json.Unmarshal(answer, page); err != nil {
 		t.Fatalf("ur.io's compute page answered %q: %v", answer, err)
 	}
 	return response.StatusCode, page
