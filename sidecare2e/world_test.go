@@ -303,6 +303,8 @@ type WorldSettings struct {
 	SmtpFixtureMx *sidecartest.MxWorld
 	// Whether the world's private Internet MX also sends verified feedback-loop reports.
 	mailFeedbackLoop bool
+	// Wraps each stream tlsedge opens to a listener, for a scenario that reads what the edge passes on. nil leaves it.
+	TlsEdgeStream worldTlsEdgeStream
 	// How the world signs the DNS path above its root (world_mail_dns_test.go).
 	Dnssec *worldDnssecSettings
 	// Changes the world's dns.yml, which the dns blocks start with and World.StartDnsHosts gives api: a report host,
