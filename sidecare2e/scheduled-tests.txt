@@ -284,3 +284,5 @@ user stack default sidecare2e TestE2eUserTmpl14
 user stack default sidecare2e TestE2eUserTmpl14Finders
 user stack default sidecare2e TestE2eUserTmpl14Weekly
 user stack default sidecare2e TestE2eUserTmpl15
+user stack default sidecare2e TestE2eUserInst7
+user stack default sidecare2e TestE2eUserInst11
