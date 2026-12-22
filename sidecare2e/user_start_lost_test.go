@@ -266,7 +266,7 @@ func TestE2eUserStart4ClosesWhatThePhoneHadOpen(t *testing.T) {
 		// the stream the phone keeps open, and the socket it serves
 		var stream *sdk.Socket
 		userRecoveryWait(ctx, t, "a stream from the phone to the laptop", func() (bool, error) {
-			opened, err := openUserStart2Stream(stolen.GetSockets(), "in use")
+			opened, err := openUserStartStream(stolen.GetSockets(), userStart2SocketName, "in use")
 			stream = opened
 			return err == nil, err
 		})

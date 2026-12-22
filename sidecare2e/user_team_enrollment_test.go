@@ -627,6 +627,16 @@ func userTeam3ObserveAdmission(ctx context.Context, t testing.TB, observer *side
 // Uses the shipped Bridge address allocator and signed assignment command on the admitted devices.
 func userTeam3Addresses(ctx context.Context, t testing.TB, admin *sidecart3.T3Device, devices ...*sidecart3.T3Sidecar) {
 	t.Helper()
+	ids := []sidecar.Id{}
+	for _, device := range devices {
+		ids = append(ids, device.Sidecar().Identity().SidecarId)
+	}
+	userTeam3AssignAddresses(ctx, t, admin, ids...)
+}
+
+// userTeam3Addresses by sidecar id, for a device that runs elsewhere.
+func userTeam3AssignAddresses(ctx context.Context, t testing.TB, admin *sidecart3.T3Device, ids ...sidecar.Id) {
+	t.Helper()
 	follower := admin.Follower()
 	state, head, _, err := follower.Client().ReadMemberView(ctx)
 	if err != nil || state == nil || head == nil {
@@ -646,14 +656,14 @@ func userTeam3Addresses(ctx context.Context, t testing.TB, admin *sidecart3.T3De
 		t.Fatal(err)
 	}
 	origin := &sidecar.BridgeFileOrigin{Act: sidecar.SidecarActConfirmed}
-	if _, err := filer.AssignAddress(ctx, origin, devices[0].Sidecar().Identity().SidecarId, netip.AddrFrom4(blockBytes)); !errors.Is(err, sidecar.ErrBridgeAddressInvalid) {
+	if _, err := filer.AssignAddress(ctx, origin, ids[0], netip.AddrFrom4(blockBytes)); !errors.Is(err, sidecar.ErrBridgeAddressInvalid) {
 		t.Fatalf("the Bridge allowed its services address to be assigned: %v", err)
 	}
 	assigned := map[netip.Addr]bool{}
-	for _, device := range devices {
-		if filed, err := filer.AssignAddress(ctx, origin, device.Sidecar().Identity().SidecarId, netip.Addr{}); err != nil || filed == nil ||
+	for _, id := range ids {
+		if filed, err := filer.AssignAddress(ctx, origin, id, netip.Addr{}); err != nil || filed == nil ||
 			!filed.AddressFiled || !blockPrefix.Contains(filed.Address) || services.Contains(filed.Address) || assigned[filed.Address] {
-			t.Fatalf("allocate a distinct device address outside services for %s: %v", device.Name, err)
+			t.Fatalf("allocate a distinct device address outside services for %s: %v", id, err)
 		} else {
 			assigned[filed.Address] = true
 		}

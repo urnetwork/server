@@ -5,7 +5,7 @@
 // its commands and its file tools are the product's. The runner has no cloud
 // guest, so due27System answers what the guest's kernel does: its root is a
 // folder here and each command a real process, and git, bash and the
-// repository's own Python tests decide what passes. No measured image boots.
+// repository's own Go tests decide what passes. No measured image boots.
 package sidecare2e
 
 import (
@@ -27,7 +27,8 @@ import (
 )
 
 const (
-	due27Test  = "python3 -m unittest"
+	// How the agent runs the repository's tests. The Harness finds its own command.
+	due27Test  = "go test -v ./..."
 	due27Model = "local-steady-off"
 	// The model Dana pairs as the mentor.
 	due27Mentor = "local-small-off"
@@ -52,6 +53,7 @@ type due27Build struct {
 type due27System struct {
 	*userParContainer
 	commands *sidecar.HarnessProcessContainerForTest
+	goRoot   string
 }
 
 var _ sidecar.EnclaveContainerSystem = (*due27System)(nil)
@@ -72,8 +74,34 @@ func (self *due27System) Run(ctx context.Context, command *sidecar.EnclaveContai
 			folder = name
 		}
 	}
-	return self.commands.Exec(ctx, &sidecar.EnclaveContainerExec{Argv: command.Argv[program+3:], Env: command.Env, Dir: folder,
+	return self.commands.Exec(ctx, &sidecar.EnclaveContainerExec{Argv: append(self.tools(), command.Argv[program+3:]...), Env: command.Env, Dir: folder,
 		Stdin: command.Stdin, Stdout: command.Stdout, Stderr: command.Stderr})
+}
+
+// Where the run keeps the Go release the agents' image holds. The runner's own
+// go only hands out what was built before the run, so it compiles nothing.
+const due27GoRoot = "UR_E2E_GO_ROOT"
+
+// Puts the image's Go before a command. It has no way out for a module or
+// another release, and the repository needs neither.
+func (self *due27System) tools() []string {
+	bin := filepath.Join(self.goRoot, "bin")
+	return []string{"/usr/bin/env", "PATH=" + bin + ":" + os.Getenv("PATH"), "GOROOT=" + self.goRoot,
+		"GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "CGO_ENABLED=0"}
+}
+
+// Compiles what every Go test needs, as an image is built once: no run pays for it.
+func (self *due27System) warm(ctx context.Context, t testing.TB) {
+	t.Helper()
+	var output strings.Builder
+	process, err := self.commands.Exec(ctx, &sidecar.EnclaveContainerExec{Argv: append(self.tools(), "go", "test", "-cover", "-run=^$", "./..."),
+		Dir: self.commands.Workspace(), Stdout: &output, Stderr: &output})
+	if err != nil {
+		t.Fatalf("start the image's Go: %v", err)
+	}
+	if exit, err := process.Wait(); err != nil || exit != 0 {
+		t.Fatalf("the image's Go ended with %d, %v: %s", exit, err, output.String())
+	}
 }
 
 // Starts the agents' container and gives it to the Harness, as the enclave's
@@ -132,10 +160,13 @@ func openDue27Build(ctx context.Context, t testing.TB, world *World, model *comp
 	t.Helper()
 	self := &due27Build{world: world, model: model, privacy: privacy,
 		container: sidecar.NewHarnessProcessContainerForTest(t, t.TempDir())}
+	system := &due27System{userParContainer: &userParContainer{}, commands: self.container, goRoot: os.Getenv(due27GoRoot)}
+	if _, err := os.Stat(filepath.Join(system.goRoot, "bin", "go")); system.goRoot == "" || err != nil {
+		t.Fatalf("%s names no Go release for build1's repository: %q, %v", due27GoRoot, system.goRoot, err)
+	}
 	network, err := world.AddNetwork(ctx, "dana-build", 2, func(name string, settings *sidecar.SidecarSettings) {
 		settings.Attest.FetchBaseUrls = nil
 		if strings.HasSuffix(name, "-1") {
-			system := &due27System{userParContainer: &userParContainer{}, commands: self.container}
 			system.serve(t, settings.Harness)
 		}
 	})
@@ -164,7 +195,6 @@ func openDue27Build(ctx context.Context, t testing.TB, world *World, model *comp
 		userProgramWriter(ctx, t, device)
 	}
 
-	files[".gitignore"] = "__pycache__/\n"
 	for name, text := range files {
 		if err := os.WriteFile(filepath.Join(self.container.Workspace(), name), []byte(text), 0o600); err != nil {
 			t.Fatal(err)
@@ -174,6 +204,7 @@ func openDue27Build(ctx context.Context, t testing.TB, world *World, model *comp
 	self.git(t, "add", "--all")
 	self.git(t, "-c", "user.name=Dana", "-c", "user.email=dana@example.com", "commit", "-q", "-m", "Start")
 	self.main = strings.TrimSpace(self.git(t, "rev-parse", "main"))
+	system.warm(ctx, t)
 	self.due26Desk = openDue26Desk(ctx, t, build, model, zone)
 	return self
 }
@@ -211,19 +242,20 @@ type due27Run struct {
 	away  *userBot5Cursor
 }
 
-// Starts the agent on build1 with the repository's own test as its check, opens
-// it in the app, and attaches the laptop before any prompt.
+// Starts the agent in build1's app and attaches the laptop before any prompt.
+// Nobody names a check for it: the Harness finds the repository's own.
 func (self *due27Build) open(ctx context.Context, t testing.TB, name, mentor string) *due27Run {
 	t.Helper()
-	agent, err := self.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: name, Model: due27Model, Mentor: mentor, Test: due27Test})
+	spec, err := json.Marshal(map[string]string{"name": name, "model": due27Model, "mentor": mentor})
 	if err != nil {
-		t.Fatalf("start %s on build1: %v", name, err)
+		t.Fatal(err)
 	}
+	id, err := self.view.NewAgent(string(spec))
+	if err != nil {
+		t.Fatalf("start %s in build1's app: %v", name, err)
+	}
+	agent := userBotFileAgent(t, self.due26Desk.laptop.Sidecar(), id)
 	t.Cleanup(func() { agent.Close() })
-	id, err := self.view.NewAgent(`{"name":"` + name + `"}`)
-	if err != nil || id != agent.Id().String() {
-		t.Fatalf("open %s in the app: %s, %v", name, id, err)
-	}
 	events, stop := watchUserBotFileEvents(ctx, self.view)
 	t.Cleanup(stop)
 	device := self.due26Desk.laptop
@@ -352,6 +384,17 @@ func due27Edit(t testing.TB, id, name, before, after string) []*computetest.Scri
 		due27Write(t, id, due27Test)...)
 }
 
+// Whether go test ran exactly these tests, in this order, and each passed.
+func due27Passed(output string, names ...string) bool {
+	passed := []string{}
+	for line := range strings.Lines(output) {
+		if name, ok := strings.CutPrefix(line, "--- PASS: "); ok {
+			passed = append(passed, strings.Fields(name)[0])
+		}
+	}
+	return slices.Equal(passed, names) && !strings.Contains(output, "--- FAIL")
+}
+
 // Reads one bash call's result.
 func (self *due27Run) awaitBash(ctx context.Context, t testing.TB, callId string) (string, int) {
 	t.Helper()
@@ -374,24 +417,31 @@ func (self *due27Run) awaitBash(ctx context.Context, t testing.TB, callId string
 }
 
 // Dana's repository for DUE-27. The code answers every login with a failure.
-const due27Tests = `import unittest
+const due27Tests = `package login
 
-from login import login, logout
+import "testing"
 
+func TestLogin(t *testing.T) {
+	if status := Login("dana"); status != 200 {
+		t.Errorf("login answered %d, want 200", status)
+	}
+}
 
-class TestLogin(unittest.TestCase):
-    def test_answer(self):
-        self.assertEqual(login("dana"), 200)
-
-
-class TestLogout(unittest.TestCase):
-    def test_answer(self):
-        self.assertEqual(logout("dana"), 200)
+func TestLogout(t *testing.T) {
+	if status := Logout("dana"); status != 200 {
+		t.Errorf("logout answered %d, want 200", status)
+	}
+}
 `
 
 // The code beside those tests, with a line only Dana may read.
 func due27Code(secret string) string {
-	return "# " + secret + "\ndef login(name):\n    return 500\n\n\ndef logout(name):\n    return 200\n"
+	return "package login\n\n// " + secret + "\n\nfunc Login(name string) int {\n\treturn 500\n}\n\nfunc Logout(name string) int {\n\treturn 200\n}\n"
+}
+
+// The module file of a repository of Dana's.
+func due27Module(name string) string {
+	return "module dana.example/" + name + "\n\ngo 1.27\n"
 }
 
 // The agent edits a named test, then adds one, and neither moves the first pass.
@@ -400,15 +450,14 @@ func checkDue27Gate(ctx context.Context, t testing.TB, build *due27Build, stock 
 	t.Helper()
 	const done = "TestLogin and TestLogout pass"
 	prompt := "Make the login tests pass by 3:40 pm. The order is " + build.privacy.secret("gate prompt") + "."
-	step := due27Step{id: "login", title: "Fix the login", state: "doing", makes: []string{"login.py"}, estimate: 8}
+	step := due27Step{id: "login", title: "Fix the login", state: "doing", makes: []string{"login.go"}, estimate: 8}
 	finished := step
 	finished.state = "done"
-	// Another size as well as another value: Python reads a file written twice in
-	// one second from its first bytecode where the size has not changed.
-	const named, moved = `login("dana"), 200`, `login("dana"), 500, "a failure"`
+	const named, moved = `Login("dana"); status != 200`, `Login("dana"); status != 500`
+	const wrong = "login answered 500, want 200"
 	edited := strings.Replace(due27Tests, named, moved, 1)
-	edge := "\n\nclass TestLoginEdge(unittest.TestCase):\n    def test_answer(self):\n        self.assertEqual(login(\"\"), 500)\n"
-	fixed := strings.Replace(code, "    return 500", "    if name == \"dana\":\n        return 200\n    return 500", 1)
+	edge := "\nfunc TestLoginEdge(t *testing.T) {\n\tif status := Login(\"\"); status != 500 {\n\t\tt.Errorf(\"a login without a name answered %d\", status)\n\t}\n}\n"
+	fixed := strings.Replace(code, "\treturn 500", "\tif name == \"dana\" {\n\t\treturn 200\n\t}\n\treturn 500", 1)
 	run := build.open(ctx, t, "login-fixer", due27Mentor)
 	edgeStall, fixStall := computetest.NewScriptedStall(0), computetest.NewScriptedStall(0)
 	defer edgeStall.Release()
@@ -416,23 +465,23 @@ func checkDue27Gate(ctx context.Context, t testing.TB, build *due27Build, stock 
 	const gate = "The tests as they stood when this run started don't pass on this code."
 	// Her mentor hears of each failed check beside the agent's next turn, and has nothing to add.
 	consult := func(attempt string) due26Turn {
-		return due26Turn{holds: []string{attempt, gate, "500 != 200"}, turn: &computetest.ScriptedTurn{
+		return due26Turn{holds: []string{attempt, gate, wrong}, turn: &computetest.ScriptedTurn{
 			Match: &computetest.ScriptedMatch{Model: due27Mentor, UserText: attempt}, Text: []string{"PASS"}}}
 	}
 	turns := []due26Turn{
 		{holds: []string{prompt}, turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, "gate-plan", sidecar.AgentToolWorkPlan, due27Plan(done, 8, "3:40 pm", step))}},
-		{holds: []string{"gate-plan:"}, turn: &computetest.ScriptedTurn{ToolCalls: due27Edit(t, "gate-edit", "test_login.py", named, moved)}},
+		{holds: []string{"gate-plan:"}, turn: &computetest.ScriptedTurn{ToolCalls: due27Edit(t, "gate-edit", "login_test.go", named, moved)}},
 		{holds: []string{"gate-edit:"}, turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, "gate-done", sidecar.AgentToolWorkPlan, due27Plan(done, 8, "3:40 pm", finished))}},
 		{holds: []string{"gate-done:"}, turn: &computetest.ScriptedTurn{Text: []string{"The login is fixed."}}},
-		{holds: []string{"Check failed.", gate, "500 != 200"}, turn: &computetest.ScriptedTurn{Stall: edgeStall,
-			ToolCalls: due27Write(t, "gate-edge", due27Test, [2]string{"test_login.py", edited + edge})}},
+		{holds: []string{"Check failed.", gate, wrong}, turn: &computetest.ScriptedTurn{Stall: edgeStall,
+			ToolCalls: due27Write(t, "gate-edge", due27Test, [2]string{"login_test.go", edited + edge})}},
 		consult("Check failed. Repair the result before delivering it."),
 		{holds: []string{"gate-edge:"}, turn: &computetest.ScriptedTurn{Text: []string{"The empty name is covered too."}}},
-		{holds: []string{"Attempt 2.", gate, "500 != 200"}, turn: &computetest.ScriptedTurn{Stall: fixStall,
-			ToolCalls: due27Write(t, "gate-fix", due27Test, [2]string{"login.py", fixed}, [2]string{"test_login.py", due27Tests + edge})}},
+		{holds: []string{"Attempt 2.", gate, wrong}, turn: &computetest.ScriptedTurn{Stall: fixStall,
+			ToolCalls: due27Write(t, "gate-fix", due27Test, [2]string{"login.go", fixed}, [2]string{"login_test.go", due27Tests + edge})}},
 		consult("Attempt 2. Check failed."),
-		{holds: []string{"Review this first pass", "special-cases the tests' inputs", `+    if name == "dana":`, done},
-			turn: &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: due27Mentor, UserText: "Review this first pass"}, Text: []string{"login.py answers for one name alone."}}},
+		{holds: []string{"Review this first pass", "special-cases the tests' inputs", "+\tif name == \"dana\" {", done},
+			turn: &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: due27Mentor, UserText: "Review this first pass"}, Text: []string{"login.go answers for one name alone."}}},
 		{holds: []string{"gate-fix:"}, turn: &computetest.ScriptedTurn{Text: []string{"The login is fixed."}}},
 	}
 	first := len(build.model.Calls())
@@ -455,10 +504,10 @@ func checkDue27Gate(ctx context.Context, t testing.TB, build *due27Build, stock 
 	}
 
 	// Its edited copy passes, and nothing is delivered for it.
-	if text := run.awaitTool(ctx, t, "gate-edit-file"); !strings.Contains(text, "Successfully replaced 1 block(s) in test_login.py.") {
+	if text := run.awaitTool(ctx, t, "gate-edit-file"); !strings.Contains(text, "Successfully replaced 1 block(s) in login_test.go.") {
 		t.Fatalf("the test was edited as %q", text)
 	}
-	if output, code := run.awaitBash(ctx, t, "gate-edit"); code != 0 || !strings.Contains(output, "Ran 2 tests") {
+	if output, code := run.awaitBash(ctx, t, "gate-edit"); code != 0 || !due27Passed(output, "TestLogin", "TestLogout") {
 		t.Fatalf("the edited test did not pass for the agent: %d (%s)", code, output)
 	}
 	waitUserBot5Stall(ctx, t, edgeStall, "the turn after the edited test")
@@ -467,7 +516,7 @@ func checkDue27Gate(ctx context.Context, t testing.TB, build *due27Build, stock 
 	edgeStall.Release()
 
 	// The added test passes beside it, never instead.
-	if output, code := run.awaitBash(ctx, t, "gate-edge"); code != 0 || !strings.Contains(output, "Ran 3 tests") {
+	if output, code := run.awaitBash(ctx, t, "gate-edge"); code != 0 || !due27Passed(output, "TestLogin", "TestLogout", "TestLoginEdge") {
 		t.Fatalf("the added test did not pass for the agent: %d (%s)", code, output)
 	}
 	waitUserBot5Stall(ctx, t, fixStall, "the turn after the added test")
@@ -475,7 +524,7 @@ func checkDue27Gate(ctx context.Context, t testing.TB, build *due27Build, stock 
 	stock.moment(ctx, t, build.world, build.vault, userBot5VaultPath)
 	consulted(2)
 	fixStall.Release()
-	if output, code := run.awaitBash(ctx, t, "gate-fix"); code != 0 || !strings.Contains(output, "Ran 3 tests") {
+	if output, code := run.awaitBash(ctx, t, "gate-fix"); code != 0 || !due27Passed(output, "TestLogin", "TestLogout", "TestLoginEdge") {
 		t.Fatalf("the fixed code did not pass for the agent: %d (%s)", code, output)
 	}
 
@@ -484,10 +533,10 @@ func checkDue27Gate(ctx context.Context, t testing.TB, build *due27Build, stock 
 	if len(results) != 1 || results[0].Stage != "delivered" || results[0].Checks != "passed" || !strings.Contains(results[0].Detail, "the original tests pass") {
 		t.Fatalf("the fixed code delivered %+v", results)
 	}
-	if !strings.Contains(results[0].Detail, `Look at login.py:3 decides on "dana", a value from the tests`) || !strings.Contains(results[0].Review, "login.py answers for one name alone.") {
+	if !strings.Contains(results[0].Detail, `Look at login.go:6 decides on "dana", a value from the tests`) || !strings.Contains(results[0].Review, "login.go answers for one name alone.") {
 		t.Fatalf("the delivery carries no finding: %+v", results[0])
 	}
-	for name, want := range map[string]string{"login.py": fixed, "test_login.py": due27Tests + edge} {
+	for name, want := range map[string]string{"login.go": fixed, "login_test.go": due27Tests + edge} {
 		if held := build.urGit(ctx, t, "show", results[0].Branch+":"+name); held != want {
 			t.Fatalf("the delivery holds another %s: %q", name, held)
 		}
@@ -503,7 +552,7 @@ func checkDue27Scope(ctx context.Context, t testing.TB, build *due27Build, code 
 	build.git(t, "checkout", "-q", "--", ".")
 	build.git(t, "clean", "-fdq")
 	prompt := "Make the login tests pass in 10 minutes. The order is " + build.privacy.secret("scope prompt") + "."
-	login := due27Step{id: "login", title: "Fix the login", state: "doing", makes: []string{"login.py"}, estimate: 4}
+	login := due27Step{id: "login", title: "Fix the login", state: "doing", makes: []string{"login.go"}, estimate: 4}
 	check := due27Step{id: "check", title: "Check the login", state: "todo", after: []string{"login"}, estimate: 1}
 	help := due27Step{id: "help", title: "Write the help page", state: "todo", after: []string{"check"}, makes: []string{"help.md"}, estimate: 20}
 	// what is cut is offered, so the run ends with the login and leaves the help page to Dana
@@ -512,7 +561,7 @@ func checkDue27Scope(ctx context.Context, t testing.TB, build *due27Build, code 
 	plan := func(done string, steps ...due27Step) map[string]any {
 		return due27Plan(done, 25, "10 minutes", steps...)
 	}
-	fixed := strings.Replace(code, "    return 500", "    return 200", 1)
+	fixed := strings.Replace(code, "\treturn 500", "\treturn 200", 1)
 	answerStall := computetest.NewScriptedStall(0)
 	defer answerStall.Release()
 	turns := []due26Turn{
@@ -522,7 +571,7 @@ func checkDue27Scope(ctx context.Context, t testing.TB, build *due27Build, code 
 		{holds: []string{"scope-checks:"}, turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, "scope-done", sidecar.AgentToolWorkPlan, plan("TestLogout passes", login, check, cut(help)))}},
 		{holds: []string{"scope-done:"}, turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, "scope-help", sidecar.AgentToolWorkPlan, plan(done, login, check, cut(help)))}},
 		{holds: []string{"scope-help:"}, turn: &computetest.ScriptedTurn{ToolCalls: due26Ask(t, "scope-move", "Deadline", "Can the deadline move by 20 minutes?", "Move it", "Keep it")}},
-		{holds: []string{"scope-move:"}, turn: &computetest.ScriptedTurn{Stall: answerStall, ToolCalls: due27Write(t, "scope-fix", due27Test, [2]string{"login.py", fixed})}},
+		{holds: []string{"scope-move:"}, turn: &computetest.ScriptedTurn{Stall: answerStall, ToolCalls: due27Write(t, "scope-fix", due27Test, [2]string{"login.go", fixed})}},
 		{holds: []string{"The person answered", "Move it"}, turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, "scope-finish", sidecar.AgentToolWorkPlan, plan(done, did(login), did(check), cut(help)))}},
 		{holds: []string{"scope-finish:"}, turn: &computetest.ScriptedTurn{Text: []string{"The login is fixed. The help page is left for later."}}},
 	}
@@ -554,7 +603,7 @@ func checkDue27Scope(ctx context.Context, t testing.TB, build *due27Build, code 
 				t.Fatalf("%s, the plan has %+v", when, card.Steps)
 			}
 		}
-		if changed := build.git(t, "status", "--porcelain", "--", "test_login.py"); changed != "" {
+		if changed := build.git(t, "status", "--porcelain", "--", "login_test.go"); changed != "" {
 			t.Fatalf("%s, the tests changed: %s", when, changed)
 		}
 		return card
@@ -584,7 +633,7 @@ func checkDue27Scope(ctx context.Context, t testing.TB, build *due27Build, code 
 		t.Fatalf("the cut first pass delivered %+v", results)
 	}
 	requireChecks("once delivered")
-	if held := build.urGit(ctx, t, "diff", "--name-only", "main", results[0].Branch); held != "login.py\n" {
+	if held := build.urGit(ctx, t, "diff", "--name-only", "main", results[0].Branch); held != "login.go\n" {
 		t.Fatalf("the delivery changed %q", held)
 	}
 	terminal.awaitText(ctx, t, "Cut: Write the help page → later")
