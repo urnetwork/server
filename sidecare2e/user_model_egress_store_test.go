@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/computehost"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol"
 )
 
@@ -75,7 +77,17 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 		if err := compute.Start(worldBlockComputeLedger); err != nil {
 			t.Fatal(err)
 		}
-		plans = newUserPlanWorld(t, ctx, newDirectComputeWorld(t, ctx, compute))
+		// The broker reads who calls as its block does. The direct world's own gate looks for every network's
+		// configuration at api, which holds none of a Community network (D-CACL-9).
+		callers, closeCallers, err := computehost.NewHostAuthState(home.World.T3().Context(), home.World.T3().Host(),
+			computeservice.DefaultComputeEngineSettings(), nil, &computehost.HostDeps{ServiceTokens: home.World.T3().ServiceTokens()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		home.World.T3().OnClose(closeCallers)
+		plans = newUserPlanWorld(t, ctx, newExtendedDirectComputeWorld(t, ctx, compute, &directFixtureClock{}, &directComputeExtension{
+			deps: func(deps *computeservice.ComputeEngineDeps) { deps.AuthState = callers },
+		}))
 		plans.store = &userPlanNasStore{home: home}
 		plans.widenModel9(t, ctx)
 		home.SignUp(ctx, t)
@@ -95,12 +107,11 @@ func runUserModel9Store(t *testing.T, executable string, local sidecar.InferLoca
 			awaitUserPlanVault(ctx, t, names[i], core, vault)
 			home.NameDevice(ctx, t, core.Identity().SidecarId, names[i])
 		}
-		// The broker holds no copy of a Community network's configuration (D-CACL-9): it takes a call of one of the
-		// network's devices once it knows that the network keeps its own store.
-		plans.cache.Changed(networkId)
-		userRecoveryWait(ctx, t, "the broker to know that Dana's network keeps its own store", func() (bool, error) {
-			_, status := plans.cache.State(networkId)
-			return status == sidecar.AclGateLocalStore, fmt.Errorf("the broker's gate says %d", status)
+		// The broker takes a call of the network's devices once it knows that the network keeps its own store, and whose
+		// it is.
+		userRecoveryWait(ctx, t, "the broker to know Dana's network", func() (bool, error) {
+			_, answer := callers.Features(networkId)
+			return answer == computeservice.ComputeAuthAllowed, fmt.Errorf("the broker answers %d", answer)
 		})
 		// A saved head stands on every device before a call depends on it.
 		stand := func(version uint64) {
