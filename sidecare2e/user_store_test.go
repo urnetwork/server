@@ -36,11 +36,13 @@ import (
 // STORE-1's hosted Git path. The SDK creates the repo and observes the signed
 // update. Stock Git uses the shipped helper and hooks on two daemon sockets.
 func TestE2eUserStore1(t *testing.T) {
-	requireUserSdkFixture(t)
 	stock := userStore1StockRunFor(t)
 	if stock != nil {
+		// judged after the shared close, whose findings withhold the qualification
 		t.Cleanup(func() { stock.report(t) })
 	}
+	closing := newCaseClose(t, "STORE-1", nil)
+	requireUserSdkFixture(t)
 	const binaryEnv = "UR_S5_NATIVE_BINARY"
 	urBinary := os.Getenv(binaryEnv)
 	if urBinary == "" {
@@ -75,7 +77,7 @@ func TestE2eUserStore1(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 		defer cancel()
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, func(settings *WorldSettings) { settings.CaseClose = closing })
 		defer world.Close()
 		defer space.Close()
 		if stock != nil {
@@ -86,6 +88,7 @@ func TestE2eUserStore1(t *testing.T) {
 		origin := newUserStoreEvsOrigin(t, world)
 		privacy := origin.privacy
 		repoName := privacy.CanaryText("repo name")
+		closing.settings.Privacy.UnshownKindReasons["repo name"] = "git resolves an opaque repo id, and no view the apps bind gives a repo's display name back"
 		fileName := privacy.CanaryText("file name") + ".txt"
 		author := privacy.CanaryText("commit author")
 		message := privacy.CanaryText("commit message")
@@ -131,6 +134,10 @@ func TestE2eUserStore1(t *testing.T) {
 		if head := desktop.git("rev-parse", "HEAD"); head != initial {
 			t.Fatalf("the desktop pulled %s, want %s", head, initial)
 		}
+		effects := closing.Effects()
+		effects.Did("commit", initial)
+		effects.Did("ref", "refs/heads/main")
+		effects.Did("file version", caseFileVersion(fileName, 1, "laptop"))
 		initialFile := userFindRead(ctx, t, phone.app.GetEvs(), repoId, fileName, 0)
 		if string(initialFile.Data) != "original notes\n" {
 			t.Fatal("the app did not open the first pushed commit's file")
@@ -178,17 +185,28 @@ func TestE2eUserStore1(t *testing.T) {
 			change.Version != file.CommitVersion || string(file.Data) != body || file.SignerSidecarId == nil || file.SignerSidecarId.String() != writerId {
 			t.Fatal("the app's verified Git notification and file do not identify the laptop's push")
 		}
+		effects.Did("commit", laptopCommit)
+		effects.Did("file version", caseFileVersion(fileName, 2, "laptop"))
+		closing.Screens().Showed("phone", "notes", fileName+"\n"+string(file.Data))
+		closing.Screens().Says("phone", "notes", fileName, body)
 
 		out, err := desktop.command("-C", desktop.cloneDir, "push", "origin", "HEAD:refs/heads/main").CombinedOutput()
 		if err == nil || !(strings.Contains(string(out), "non-fast-forward") || strings.Contains(string(out), "fetch first")) {
 			t.Fatalf("the desktop's divergent push did not receive a non-fast-forward refusal: %s (%v)", out, err)
 		}
+		closing.Screens().Showed("desktop", "divergent push", string(out))
+		closing.Screens().SaysError("desktop", "divergent push", "rejected", "git pull")
 		desktop.git("fetch", "origin")
 		desktop.git("merge", "--no-ff", "--no-edit", "origin/main")
 		merged := desktop.git("rev-parse", "HEAD")
 		desktop.git("push", "origin", "HEAD:refs/heads/main")
+		effects.Did("commit", desktopCommit)
+		effects.Did("commit", merged)
+		effects.Did("file version", caseFileVersion("desktop.txt", 1, "desktop"))
 
 		desktop.git("push", "origin", "HEAD:refs/heads/draft", "HEAD:refs/tags/snapshot")
+		effects.Did("ref", "refs/heads/draft")
+		effects.Did("ref", "refs/tags/snapshot")
 		// The publishing daemon already follows these refs. Its Git endpoint
 		// replays them from EVS when it advertises them to another process.
 		if refs := desktop.git("ls-remote", "origin", "refs/heads/draft", "refs/tags/snapshot"); refs != merged+"\trefs/heads/draft\n"+merged+"\trefs/tags/snapshot" {
@@ -198,6 +216,8 @@ func TestE2eUserStore1(t *testing.T) {
 		if refs := desktop.git("ls-remote", "origin", "refs/heads/draft", "refs/tags/snapshot"); refs != "" {
 			t.Fatalf("the remote still advertises deleted refs: %s", refs)
 		}
+		effects.Undid("ref", "refs/heads/draft")
+		effects.Undid("ref", "refs/tags/snapshot")
 		branch := desktop.git("branch", "--show-current")
 		desktop.git("switch", "--quiet", "-c", "try-unregistered")
 		desktop.git("-c", "committer.email=another@people.example", "commit", "--quiet", "--allow-empty", "-m", "Unregistered committer")
@@ -208,6 +228,10 @@ func TestE2eUserStore1(t *testing.T) {
 		if refs := desktop.git("ls-remote", "origin", "refs/heads/unregistered"); refs != "" {
 			t.Fatalf("the refused branch appeared on the remote: %s", refs)
 		}
+		effects.Refused("ref", "refs/heads/unregistered")
+		effects.Refused("commit", desktop.git("rev-parse", "HEAD"))
+		closing.Screens().Showed("desktop", "refused push", string(out))
+		closing.Screens().SaysError("desktop", "refused push", "history by others", "ur evs import")
 		desktop.git("switch", "--quiet", branch)
 
 		const recoveredPath, recoveredBody = "restart.txt", "saved during the restart\n"
@@ -243,6 +267,8 @@ func TestE2eUserStore1(t *testing.T) {
 			}
 			device.git("fsck", "--strict")
 		}
+		effects.Did("commit", recovered)
+		effects.Did("file version", caseFileVersion(recoveredPath, 1, "desktop"))
 		if stock != nil {
 			// Consecutive seeds check the desktop's signed file from three other admitted devices.
 			readers := [...]struct {
@@ -260,12 +286,46 @@ func TestE2eUserStore1(t *testing.T) {
 			stock.verifiedCuts = checkUserStore1Availability(ctx, t, world, reader.name, reader.client.Repo(coreRepoId),
 				recoveredPath, recoveredBody, uint64(recoveredAck.version), desktopId, stock.chaos)
 		}
-		if privacy.ItemCount(sidecartest.PrivacyClassHandler) == 0 {
-			t.Fatal("the EVS privacy recorder did not see the transaction")
+
+		laptopId, phoneId := network.Owner().Sidecar().Identity().SidecarId, phone.app.Core().Identity().SidecarId
+		names := map[sidecar.Id]string{
+			laptopId: "laptop", desktopId: "desktop", network.Clients[2].Sidecar().Identity().SidecarId: "fresh clone", phoneId: "phone",
 		}
-		for _, finding := range privacy.Scan() {
-			t.Errorf("EVS exposed %s as %s in %s", finding.Needle, finding.Form, finding.Class)
+		effects.Read("commit", func(ctx context.Context) ([]string, error) {
+			out, err := fresh.command("-C", fresh.cloneDir, "rev-list", "--all").Output()
+			return strings.Fields(string(out)), err
+		})
+		effects.Read("ref", func(ctx context.Context) ([]string, error) {
+			out, err := fresh.command("-C", fresh.cloneDir, "ls-remote", "--refs", "origin").Output()
+			refs := []string{}
+			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+				if _, ref, ok := strings.Cut(line, "\t"); ok {
+					refs = append(refs, ref)
+				}
+			}
+			return refs, err
+		})
+		effects.Read("file version", func(ctx context.Context) ([]string, error) {
+			return caseFileVersions(ctx, fresh.evs.Repo(coreRepoId), names, fileName, "desktop.txt", recoveredPath)
+		})
+		closing.Screens().Showed("fresh clone", "log", fresh.git("log", "--format=%an%n%s", "HEAD"))
+		closing.Screens().Says("fresh clone", "log", author, message, "Keep the acknowledged write")
+		closing.Screens().Reads("laptop", "notes", func(ctx context.Context) (string, error) {
+			out, err := laptop.command("-C", laptop.cloneDir, "show", "HEAD:"+fileName).Output()
+			return string(out), err
+		})
+		closing.Screens().Says("laptop", "notes", body)
+		closing.transferLedger(network.T3Network).DrawsAtLeast(sidecar.QuotaMeterEvs+" "+network.Name, network.Name,
+			int64(len("original notes\n")+len(body)+len("notes from the desktop\n")+len(recoveredBody)))
+		record := closing.authorityRecord("Dana's network", network.Owner().Follower().Client(), names)
+		for range 3 {
+			record.Holds("sidecar_admit", "by laptop")
 		}
+		record.Holds("repo_create", "by phone")
+		record.Holds("repo_admin", "by laptop")
+		closing.TurnOn(sidecartest.CaseCheckOnce, sidecartest.CaseCheckMoney, sidecartest.CaseCheckRecord, sidecartest.CaseCheckScreen)
+		closing.turnOnWorld(t)
+		closing.CheckWorld(ctx)
 		if stock != nil {
 			stock.completed = true
 		}
@@ -770,11 +830,14 @@ type userStoreEvsOrigin struct {
 func newUserStoreEvsOrigin(t testing.TB, world *World) *userStoreEvsOrigin {
 	t.Helper()
 	block := world.Block(WorldBlockEvs)
-	privacy := sidecartest.NewPrivacyCapture()
-	origin := &userStoreEvsOrigin{
-		lb: privacy.WrapHandler("evs", &worldLb{block: block}), privacy: privacy,
-		leased: make(chan userStoreLease, 32),
+	privacy, lb := sidecartest.NewPrivacyCapture(), http.Handler(&worldLb{block: block})
+	if world.settings.CaseClose != nil {
+		// the world already keeps every block's traffic, and its close scans it for the canaries planted here
+		privacy = world.T3().Net().Capture()
+	} else {
+		lb = privacy.WrapHandler("evs", lb)
 	}
+	origin := &userStoreEvsOrigin{lb: lb, privacy: privacy, leased: make(chan userStoreLease, 32)}
 	api := world.T3().Api()
 	if err := api.ServeService(block.service, nil); err != nil {
 		t.Fatal(err)
