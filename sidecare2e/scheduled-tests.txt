@@ -127,6 +127,11 @@ user stack default sidecare2e TestE2eUserPay7
 user stack hosted sidecare2e TestE2eUserStore5 tags=sidecar_native_s5,sidecar_page_console
 user stack fixture sidecare2e TestE2eUserNet5
 user stack default sidecare2e TestE2eUserModel6
+user stack default sidecare2e TestE2eUserModel7
+user stack default sidecare2e TestE2eUserModel8
+user stack hosted sidecare2e TestE2eUserModel9
+user stack store sidecare2e TestE2eUserModel9
+user stack default sidecare2e TestE2eUserModel10
 user stack hosted sidecare2e TestE2eUserTeam6
 user stack default sidecare2e TestE2eUserCache11
 user stack default sidecare2e TestE2eUserCache12
