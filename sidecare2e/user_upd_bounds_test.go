@@ -65,6 +65,7 @@ func upd13Unpacked(on *userOffComputer, from int, version string) []string {
 // download stops at its cap or its signed size, names the file, and leaves nothing; from honest hosts both then go on.
 func TestE2eUserUpd13(t *testing.T) {
 	run := newUserVariantRun(t, "UPD-13", "default")
+	closing := newCaseClose(t, "UPD-13", nil)
 	kit := newReleaseKit(t, 133)
 	pair := kit.pair(t, 1)
 	old := kit.promote(t, updMake(t, kit, pair, updRelease2, nil, nil))
@@ -88,15 +89,10 @@ func TestE2eUserUpd13(t *testing.T) {
 	}
 	settings := DefaultUserVariantSettings(userVariantHosted)
 	settings.Ingress.CertificateLifetime = 2 * upd8DayCount * upd8Day
-	e2eTestEnv().Run(t, func(tb testing.TB) {
-		privacy := newUserVariantPrivacy(tb)
-		world := newUserOffWorld(t, tb, kit, old, settings)
-		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
-		defer cancel()
-		world.SignUp(ctx, tb)
-		world.OpenDevices(ctx, tb)
-		privacy.Capture.AddSecret("the keychains' pass", []byte(world.Settings.Pass))
-		on := updSetUp(ctx, tb, world, "debian", &computer.Args{ClockMoves: true})
+	runUpd(t, run, closing, kit, old, settings, func(ctx context.Context, tb testing.TB, world *userDocWorld) {
+		on := world.LayOut(tb, "debian", computetest.FakeInstallByScript, &computer.Args{ClockMoves: true})
+		updInstall(ctx, tb, on, computer.SudoFree)
+		updJoin(ctx, tb, world, on)
 		// so that no check of her daemon's meets a fault meant for hers
 		on.Do(ctx, tb, 0, "ur", "update", "--daily", "off")
 		fresh := world.LayOut(tb, "fresh debian", computetest.FakeInstallByScript, &computer.Args{})
@@ -129,6 +125,7 @@ func TestE2eUserUpd13(t *testing.T) {
 			tb.Logf("%s:\n%s", what, screen)
 			updSays(tb, what, screen, test.update)
 			updSaysNot(tb, what, screen, userOffNoQuestion)
+			userDocShowed(on, what, screen, test.update)
 			if acted := made.Acted(); acted != 1 {
 				tb.Errorf("%s: it was sent %d times, want once", what, acted)
 			}
@@ -220,6 +217,7 @@ func TestE2eUserUpd13(t *testing.T) {
 			words := fresh.Do(ctx, tb, 1, upd13Bounded(test.most, script...)...)
 			tb.Logf("%s:\n%s", what, words)
 			updSays(tb, what, words, "install.sh: refused: "+test.install+"\n", "install.sh: nothing was installed\n")
+			userDocShowed(fresh, what, words, "install.sh: refused: "+test.install, "install.sh: nothing was installed")
 			if acted := made.Acted(); acted != 1 {
 				tb.Errorf("%s: it was sent %d times, want once", what, acted)
 			}
@@ -239,6 +237,7 @@ func TestE2eUserUpd13(t *testing.T) {
 		updSays(tb, "ur update --check", on.Do(ctx, tb, 2, "ur", "update", "--check"), "ur "+updRelease3+" is out (this is "+updRelease2+")")
 		screen := on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(updRelease2, updRelease3), Typed: "y"})
 		updSays(tb, "ur update", screen, "ur is "+updRelease3+" now.")
+		userDocShowed(on, updScreen, screen, "ur is "+updRelease3+" now.")
 		updRuns(ctx, tb, on, updRelease3)
 		updKeeps(tb, on, updRelease2, updRelease3)
 		fresh.Do(ctx, tb, 0, script...)
@@ -255,7 +254,5 @@ func TestE2eUserUpd13(t *testing.T) {
 		if err := on.CheckRoot(on.RootSteps()...); err != nil {
 			tb.Error(err)
 		}
-		privacy.Check(ctx, tb)
-		run.Complete()
 	})
 }

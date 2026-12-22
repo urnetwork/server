@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/urnetwork/sidecar/sidecartest/computer"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -81,18 +80,12 @@ func upd10Cron(ctx context.Context, t testing.TB, on *userOffComputer, exit int,
 // her sudo needs no password. The computer that asked for one is updated by her own yes at a terminal.
 func TestE2eUserUpd10(t *testing.T) {
 	run := newUserVariantRun(t, "UPD-10", "default")
+	closing := newCaseClose(t, "UPD-10", nil)
 	kit := newReleaseKit(t, 130)
 	pair := kit.pair(t, 1)
 	old, next := updMake(t, kit, pair, updRelease2, nil, nil), updMake(t, kit, pair, updRelease3, nil, nil)
-	e2eTestEnv().Run(t, func(tb testing.TB) {
-		privacy := newUserVariantPrivacy(tb)
-		world := newUserOffWorld(t, tb, kit, old, DefaultUserVariantSettings(userVariantHosted))
-		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
-		defer cancel()
-		world.SignUp(ctx, tb)
-		world.OpenDevices(ctx, tb)
-		privacy.Capture.AddSecret("the keychains' pass", []byte(world.Settings.Pass))
-		privacy.Capture.AddSecret("dana's password", []byte(updPassword))
+	runUpd(t, run, closing, kit, old, DefaultUserVariantSettings(userVariantHosted), func(ctx context.Context, tb testing.TB, world *userDocWorld) {
+		world.privacy.Capture.AddSecret("dana's password", []byte(updPassword))
 
 		for _, test := range []struct {
 			name string
@@ -103,7 +96,7 @@ func TestE2eUserUpd10(t *testing.T) {
 			// Codex is on the computer too, and ur is in Claude Code alone
 			on := world.LayOut(tb, test.name, computetest.FakeInstallByScript, &computer.Args{Sudo: test.sudo, Password: updPassword}, "claude", "codex")
 			updInstall(ctx, tb, on, test.sudo)
-			updSignIn(ctx, tb, on)
+			updJoin(ctx, tb, world, on)
 			on.Do(ctx, tb, 0, "ur", "install", "--yes", "claude")
 			// so that every request from here on is one somebody made
 			on.Do(ctx, tb, 0, "ur", "update", "--daily", "off")
@@ -140,6 +133,7 @@ func TestE2eUserUpd10(t *testing.T) {
 				}
 				updSays(tb, what, words, upd10Harness)
 				updSaysNot(tb, what, words, userOffNoQuestion)
+				userDocShowed(on, what, words, upd10Harness)
 				unchanged(what)
 			}
 			refused := func(line string) {
@@ -186,7 +180,9 @@ func TestE2eUserUpd10(t *testing.T) {
 				answers = append(answers, userOffAnswer{Asked: updPasswordPrompt, Typed: updPassword})
 			}
 			asked = len(kit.Site.Requests())
-			updSays(tb, "sudo ur update", on.At(ctx, tb, 1, []string{"sudo", "ur", "update"}, answers...), upd10Root)
+			screen := on.At(ctx, tb, 1, []string{"sudo", "ur", "update"}, answers...)
+			updSays(tb, "sudo ur update", screen, upd10Root)
+			userDocShowed(on, "sudo ur update", screen, upd10Root)
 			if count, others := statements(asked); count != 0 || len(others) != 0 {
 				tb.Errorf("%s: root's ur had ur.io asked %d times, and for %q", on.Name, count, others)
 			}
@@ -211,7 +207,7 @@ func TestE2eUserUpd10(t *testing.T) {
 			session.Close(ctx, tb)
 
 			// 3. cron's --yes: only where sudo asks nothing
-			want, screen := []string{"ur update"}, ""
+			want := []string{"ur update"}
 			if asks {
 				updSays(tb, "cron's ur update --yes", upd10Cron(ctx, tb, on, 1, updLink+" update --yes"), upd10Password)
 				unchanged("cron's ur update --yes")
@@ -222,6 +218,7 @@ func TestE2eUserUpd10(t *testing.T) {
 				want = append(want, "true")
 			}
 			updSays(tb, "the update", screen, "ur is "+updRelease3+" now.")
+			userDocShowed(on, updScreen, screen, "ur is "+updRelease3+" now.")
 			updRuns(ctx, tb, on, updRelease3)
 			updKeeps(tb, on, updRelease2, updRelease3)
 
@@ -241,9 +238,7 @@ func TestE2eUserUpd10(t *testing.T) {
 			on.AwaitListed(ctx, tb, true)
 			on.RequireLive(tb)
 			// each holds two releases, and the worker's disk is small
-			releaseKitDiscard(t, on.FakeReleaseComputer)
+			updDiscard(tb, world, on)
 		}
-		privacy.Check(ctx, tb)
-		run.Complete()
 	})
 }

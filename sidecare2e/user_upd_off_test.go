@@ -50,6 +50,7 @@ func upd9Looked(t testing.TB, on *userOffComputer, person *upd8Person, from int)
 // the file gone and hers on again, a check comes within the day.
 func TestE2eUserUpd9(t *testing.T) {
 	run := newUserVariantRun(t, "UPD-9", "default")
+	closing := newCaseClose(t, "UPD-9", nil)
 	kit := newReleaseKit(t, 129)
 	pair := kit.pair(t, 1)
 	old := kit.promote(t, updMake(t, kit, pair, updRelease2, nil, nil))
@@ -57,14 +58,7 @@ func TestE2eUserUpd9(t *testing.T) {
 	next := updMake(t, kit, pair, updRelease3, computetest.FakeReleaseStub(&computetest.FakeReleaseStubArgs{Version: updRelease3}), nil)
 	settings := DefaultUserVariantSettings(userVariantHosted)
 	settings.Ingress.CertificateLifetime = 2 * upd8DayCount * upd8Day
-	e2eTestEnv().Run(t, func(tb testing.TB) {
-		privacy := newUserVariantPrivacy(tb)
-		world := newUserOffWorld(t, tb, kit, old, settings)
-		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
-		defer cancel()
-		world.SignUp(ctx, tb)
-		world.OpenDevices(ctx, tb)
-		privacy.Capture.AddSecret("the keychains' pass", []byte(world.Settings.Pass))
+	runUpd(t, run, closing, kit, old, settings, func(ctx context.Context, tb testing.TB, world *userDocWorld) {
 		dana := &upd8Person{id: 1000, instances: []string{"default", "work"}, made: map[int]int{}}
 		// his daemon's requests come through a proxy of the site's, so each is known for his
 		sam := &upd8Person{name: "sam", id: 1001, instances: []string{"default"}, proxied: true, made: map[int]int{}}
@@ -73,7 +67,7 @@ func TestE2eUserUpd9(t *testing.T) {
 		updInstall(ctx, tb, on, computer.SudoFree)
 		clock, installed := &upd8Clock{}, len(kit.Site.Requests())
 		clock.moved(on)
-		updSignIn(ctx, tb, on)
+		updJoin(ctx, tb, world, on)
 		on.Do(ctx, tb, 0, "ur", "--instance=work", "install-daemon")
 		proxy, err := kit.Site.Proxy("127.0.0.1:0")
 		if err != nil {
@@ -120,6 +114,7 @@ func TestE2eUserUpd9(t *testing.T) {
 		kit.promote(t, next)
 		words := on.Do(ctx, tb, 0, "ur", "update", "--daily", "off")
 		updSays(tb, "ur update --daily off", words, "ur no longer checks for updates by itself. ur update still checks when you run it.\n")
+		userDocShowed(on, "ur update --daily off", words, "ur no longer checks for updates by itself.")
 		off, start, before, hers := len(kit.Site.Requests()), on.Now(), len(sam.due), kept(dana)
 		for day := range upd9DayCount {
 			end := start.Add(time.Duration(day+1) * upd8Day)
@@ -198,6 +193,7 @@ func TestE2eUserUpd9(t *testing.T) {
 		asked := len(kit.Site.Requests())
 		words = on.Do(ctx, tb, 2, "ur", "update", "--check")
 		updSays(tb, "Dana's ur update --check", words, "ur "+updRelease3+" is out (this is "+updRelease2+")")
+		userDocShowed(on, "ur update --check", words, "ur "+updRelease3+" is out (this is "+updRelease2+")")
 		if own, others := checks(asked, false), checks(asked, true); len(own) != 1 || len(others) != 0 {
 			tb.Errorf("her check read latest.json %d times, and sam's daemon %d times", len(own), len(others))
 		}
@@ -225,7 +221,5 @@ func TestE2eUserUpd9(t *testing.T) {
 		if err := on.CheckRoot(on.RootSteps()...); err != nil {
 			tb.Error(err)
 		}
-		privacy.Check(ctx, tb)
-		run.Complete()
 	})
 }
