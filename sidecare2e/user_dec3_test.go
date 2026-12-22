@@ -407,7 +407,7 @@ func runUserDec3(ctx context.Context, world *computeLedgerStripeFixture, storeCl
 				cleo.Devices()[0].Sidecar().Identity().SidecarId: "Cleo's laptop", dee.Devices()[0].Sidecar().Identity().SidecarId: "Dee's laptop",
 			},
 			statements: []string{
-				"repo_create(team_directory) by Ana's desktop", "sidecar_admit by Ana's desktop",
+				"repo_create(directory) by Ana's desktop", "sidecar_admit by Ana's desktop",
 				"member_admit by Ana's desktop", "admin_set by Ana's desktop", "sidecar_admit by Ana's desktop",
 				"member_admit by Ana's desktop", "sidecar_admit by Ana's desktop",
 				"member_admit by Ana's desktop", "sidecar_admit by Ana's desktop",

@@ -466,6 +466,7 @@ func TestE2eUserDec4(t *testing.T) {
 				versions: []*caseFileWrite{{"Ana's phone", 1}, {"Ana's laptop", 1}},
 			}},
 			statements: []string{
+				"repo_create(directory) by Ana's laptop",
 				"repo_create(mailcfg) by Ana's laptop", "repo_create(vault) by Ana's laptop", "repo_create(mailbox) by Ana's laptop",
 				"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop",
 				"repo_create(vault) by Ben's laptop", "repo_create(mailbox) by Ben's laptop", "sidecar_admit by Ana's laptop",
