@@ -45,7 +45,7 @@ func TestE2eUserModel9(t *testing.T) {
 		t.Fatal(err)
 	}
 	sidecar.UseInferReleaseManifestForTest(t, local.Manifest())
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		plans := newUserPlanWorld(t, ctx, world)
 		team := plans.newTeam(t, ctx, "exit-team")
@@ -201,7 +201,7 @@ func TestE2eUserModel9(t *testing.T) {
 func TestE2eUserModel9TwoNetworks(t *testing.T) {
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
+	runUserReviewCompute(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
 		plans := newUserPlanWorld(t, ctx, world)
 		devices := []*userPlanDevice{}
