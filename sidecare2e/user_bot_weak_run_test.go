@@ -1,6 +1,6 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// What BOT-7 runs on: Dana's laptop and phone, her folder of 400 files, and the two models that answer her agents, one
+// What BOT-7 runs on: Dana's laptop and phone, her repo of 400 files, and the two models that answer her agents, one
 // the harness bench measured weak and a strong one of the laptop's own. The weak model is the laptop's too, or a TEE
 // model the signed policy names weak and her credit pays for. Each model answers from a script that first checks what the
 // Harness sent it.
@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
@@ -472,6 +473,46 @@ func (self *userBot7Dana) joinPaid(ctx context.Context, t testing.TB) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// Makes Dana's repo in the app and pushes files to it from her laptop, answering the repo and its remote. An agent
+// clones it, so its workspace holds what ur find answers from: the names index hears of a clone, and of no file another
+// program puts there.
+func (self *userBot7Dana) pushRepo(ctx context.Context, t testing.TB, files map[string]string) (*sdk.Id, string) {
+	t.Helper()
+	appId := userStoreCreateRepo(ctx, t, self.network, self.phone.app.GetEvs(), "orbit")
+	userStoreCatchUp(ctx, t, self.phone)
+	repoId := userDayRepoId(t, appId)
+	awaitWorldRepoKeys(t, ctx, self.World, self.network, repoId)
+	remote := "ur://" + self.network.NetworkId.String() + "/id:" + repoId.String()
+	dir := t.TempDir()
+	fileSystem, release, err := sidecar.NewGitOsFileSystem(dir, sidecar.NewGitCapBudget(64*1024*1024, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	laptop := self.desk.core
+	git := func(args ...string) {
+		t.Helper()
+		result := sidecar.GitRun(ctx, &sidecar.GitRunArgs{FileSystem: fileSystem, Dir: "orbit", Args: args,
+			Committer: &sidecar.GitCommitter{ClientId: laptop.Identity().ClientId, Name: "Dana"},
+			Connect: func(context.Context, *sidecar.GitRemoteUrl) (*sidecar.GitEvsArgs, error) {
+				return &sidecar.GitEvsArgs{Evs: laptop.EvsClient()}, nil
+			}})
+		if result.ExitCode != 0 {
+			t.Fatalf("git %s: exit %d\n%s%s", args[0], result.ExitCode, result.Stdout, result.Stderr)
+		}
+	}
+	git("init", remote)
+	for path, text := range files {
+		if err := errors.Join(os.MkdirAll(filepath.Join(dir, filepath.Dir(path)), 0o700), os.WriteFile(filepath.Join(dir, path), []byte(text), 0o600)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("add", "-A")
+	git("commit", "-m", "Add the orbit client")
+	git("push", "-u", "origin", "main")
+	return appId, remote
 }
 
 // Opens an agent in the app, and answers it with its private folder.
