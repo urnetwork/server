@@ -1681,10 +1681,12 @@ func snFleetAutoEmptyNetworks(authorizations []*model.SnFleetAutoAuthorization, 
 func snFleetAutoStepNetwork(ctx context.Context, cfg *StConfig, deploymentKey model.StDeploymentKey, authorization *model.SnFleetAutoAuthorization, holders *model.SnUidHolders, epoch uint64, now time.Time) {
 	generation := model.GetSnFleetAutoNewestGeneration(ctx, deploymentKey, authorization.NetworkId)
 
-	// once per epoch, once the hotkey holds a UID and the devices have had time to ask
+	// once per epoch, once the hotkey holds a UID and the devices have had time to ask. A
+	// hotkey registered by hand for an epoch before the first one waits like any other
 	_, registered := snFleetAutoUid(holders, authorization.Hotkey)
 	settled := snFleetAutoSettle <= now.Sub(authorization.UpdateTime)
-	if registered && settled && (generation == nil || generation.BuiltEpoch < epoch) {
+	open := snFleetAutoConfig.FirstEpochs[cfg.ChainId] <= epoch+1
+	if registered && settled && open && (generation == nil || generation.BuiltEpoch < epoch) {
 		built, err := snFleetAutoBuild(ctx, cfg, deploymentKey, authorization, generation, holders, epoch, now)
 		server.Raise(err)
 		if built != nil {

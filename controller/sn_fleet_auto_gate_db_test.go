@@ -294,6 +294,49 @@ func TestSnFleetAutoNothingIsPaidBeforeTheFirstWindowDb(t *testing.T) {
 	})
 }
 
+// A hotkey registered by hand doesn't get around the first epoch: until the epoch before it
+// no list is built, nobody is asked for a signature and no binding is paid for. Then the
+// network's list is for the first epoch.
+func TestSnFleetAutoNothingIsBoundBeforeTheFirstEpochDb(t *testing.T) {
+	snWalletProviderScopeRun(t, func(t testing.TB) {
+		env := newTestingFleetAuto(t)
+		ctx := env.ctx()
+		key := env.deploymentKey()
+		previous := snFleetAutoConfig
+		snFleetAutoConfig = defaultSnFleetAutoSettings()
+		snFleetAutoConfig.FirstEpochs = map[uint64]uint64{stConfig().ChainId: 13}
+		t.Cleanup(func() { snFleetAutoConfig = previous })
+		hotkeySeed := [32]byte{0xb1}
+		env.consent()
+		env.authorize(hotkeySeed)
+		env.register(env.hotkey(hotkeySeed), 42)
+		env.device(env.f.provider, 1, 1)
+		env.settle()
+		for epoch := uint64(10); epoch <= 12; epoch += 1 {
+			start := 500_000 + (epoch-10)*50_400
+			env.epoch = &StEpochState{Epoch: epoch, EpochStartBlock: start, TEpochBlocks: 50_400, HeadBlock: start + 30_000}
+			env.check(env.f.provider, &SnFleetDeviceArgs{})
+			SnFleetAutoStep(ctx)
+			SnFleetAutoRelayStep(ctx)
+			generation := model.GetSnFleetAutoNewestGeneration(ctx, key, env.f.owner.NetworkId)
+			claim := env.claim()
+			if epoch < 12 {
+				if generation != nil || claim.Manifest != nil || len(claim.HotkeyWork) != 0 || len(env.relayRows()) != 0 || len(env.relayer.sent) != 0 {
+					t.Fatalf("epoch %d: %+v, %+v, sent %d", epoch, generation, claim, len(env.relayer.sent))
+				}
+				continue
+			}
+			if generation == nil || claim.Manifest == nil {
+				t.Fatalf("epoch %d: %+v, %+v", epoch, generation, claim)
+			}
+			members := model.GetSnFleetAutoMembers(ctx, key, env.f.owner.NetworkId, generation.Generation)
+			if len(members) != 1 || members[0].ValidFromEpoch != 13 {
+				t.Fatalf("members %+v", members)
+			}
+		}
+	})
+}
+
 // A payout key or hotkey changed in the middle. A device signs only for the keys it
 // pinned, so one that pinned others isn't counted or chosen, and it gets the authorization
 // to see that for itself. What devices asked before the change says nothing after it.
