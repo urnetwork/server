@@ -421,8 +421,8 @@ type userModelTerminalTraffic struct {
 }
 
 // What the device asked the compute broker for, but for model files, counted
-// apart, and its own balance, which an enrolled device reads whenever it
-// connects, whatever model it uses.
+// apart, and the balance and the overruns, which an enrolled device reads
+// together whenever it connects, whatever model it uses.
 func (self *userModelTerminalTraffic) brokerRequests() []string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -432,7 +432,8 @@ func (self *userModelTerminalTraffic) brokerRequests() []string {
 func (self *userModelTerminalTraffic) observeBroker(request *http.Request) {
 	path := request.URL.Path
 	if !strings.HasPrefix(path, "/v1/") && !strings.HasPrefix(path, "/compute/") ||
-		strings.HasPrefix(path, "/compute/models/") || path == "/compute/balance" {
+		strings.HasPrefix(path, "/compute/models/") ||
+		request.Method == http.MethodGet && (path == "/compute/balance" || path == "/compute/overruns") {
 		return
 	}
 	self.stateLock.Lock()

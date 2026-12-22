@@ -335,7 +335,7 @@ func TestE2eUserTee1(t *testing.T) {
 		}
 		for instanceId, count := range served {
 			if recorded[instanceId] != count {
-				world.t.Fatalf("the record holds %d calls on %s, the seller served %d", recorded[instanceId], instanceId, count)
+				world.t.Fatalf("the record holds %d calls on %s, the seller served %d: %s", recorded[instanceId], instanceId, count, dana.recordState())
 			}
 		}
 		if len(recorded) != len(served) || len(runInstances) != 3 || !runInstances[first.Id()] || !runInstances[second.Id()] || !runInstances[fresh.First.InstanceId] {
