@@ -305,6 +305,14 @@ func (self *cacheTeeWorld) checkRunRecord(ctx context.Context, served []*cacheTe
 			body.GetRoute() != sidecar.RecordModelCallRouteTee {
 			t.Fatalf("model call %d of the signed run is not the device's TEE call", index+1)
 		}
+		// The record rebuilds the request each call sent, a summary's from the turns it replaced (§24.4).
+		rebuilt, err := sidecar.SessionRebuild(ctx, &sidecar.SessionRebuildArgs{Run: view, Call: call})
+		if err != nil {
+			t.Fatalf("rebuild model call %d of the signed run: %v", index+1, err)
+		}
+		if rebuilt.Check != sidecar.SessionCheckVerified || !rebuilt.Exact {
+			t.Fatalf("model call %d of the signed run rebuilds as %s, exact %t: %s", index+1, rebuilt.Check, rebuilt.Exact, rebuilt.Fault)
+		}
 		got[fmt.Sprintf("%d in, %d out", body.GetInputTokens(), body.GetOutputTokens())]++
 		usage := served[index].call.Usage
 		want[fmt.Sprintf("%d in, %d out", usage.InputTokens, usage.OutputTokens)]++
