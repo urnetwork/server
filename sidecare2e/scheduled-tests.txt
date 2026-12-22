@@ -244,6 +244,7 @@ user stack default sidecare2e TestE2eUserTool1
 user stack default sidecare2e TestE2eUserTool2
 user stack default sidecare2e TestE2eUserTool2RefusesPrivateAddresses
 user stack default sidecare2e TestE2eUserTool2TenPagesATurn
+user stack default sidecare2e TestE2eUserTool3
 user stack default sidecare2e TestE2eUserTool3ChangedPassword
 user stack default sidecare2e TestE2eUserTool3ReadOnlyCalendar
 user stack default sidecare2e TestE2eUserTool3TwoDevicesApprove
