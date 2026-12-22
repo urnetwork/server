@@ -28,6 +28,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
@@ -441,9 +442,10 @@ func (self *life5Device) reads(ctx context.Context, t testing.TB, writes ...*lif
 
 // A network that keeps its store on its own phone.
 type life5Garden struct {
-	phone *userSdkPhone
-	repo  *sdk.Id
-	notes map[string]string
+	network *sidecart3.T3Network
+	phone   *userSdkPhone
+	repo    *sdk.Id
+	notes   map[string]string
 }
 
 func openLife5Garden(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace) *life5Garden {
@@ -470,7 +472,7 @@ func openLife5Garden(ctx context.Context, t testing.TB, world *World, space *sdk
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &life5Garden{phone: phone, repo: repo, notes: map[string]string{}}
+	return &life5Garden{network: network, phone: phone, repo: repo, notes: map[string]string{}}
 }
 
 func (self *life5Garden) write(ctx context.Context, t testing.TB, path string, content string) {
@@ -583,6 +585,12 @@ func (self *life5Site) countedBytes(ctx context.Context, t testing.TB, networkId
 // and a Community garden. A fourth was closed after the dump, which still names it.
 func TestE2eUserLife5SiteLoss(t *testing.T) {
 	reportUserCase(t, "LIFE-5", "hosted")
+	closing := newCaseClose(t, "LIFE-5", nil)
+	closing.leaveOut("the case reads each write back at its acknowledged version, and counts the stored bytes around a second re-seed", sidecartest.CaseCheckOnce)
+	closing.leaveOut("debits lost with the dump go unbilled (D-OPS-14), so no ledger of the case equals what its devices did", sidecartest.CaseCheckMoney)
+	closing.leaveOut("the case compares the Team's log before and after the loss, by position and digest", sidecartest.CaseCheckRecord)
+	closing.leaveOut("the case reads every file on each device and on the phone, with its signer", sidecartest.CaseCheckScreen)
+	closing.leaveOut("the case takes every store away under live services and devices, and each says so in its log", sidecartest.CaseCheckSurprises)
 	requireUserSdkFixture(t)
 	siteSettings := defaultLife5SiteSettings()
 	e2eTestEnv().Run(t, func(t testing.TB) {
@@ -596,6 +604,7 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 			settings.Blocks = blocks
 			settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  downgrade_grace: {mode: warn}")
+			closing.join(settings)
 		})
 		defer world.Close()
 		defer space.Close()
@@ -891,5 +900,15 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 		}
 		garden.reads(ctx, t)
 		t.Logf("%s", site.out.String())
+
+		capture := closing.currentCapture()
+		for _, write := range append(writes, after, photos) {
+			closing.Plant(capture, "a file", strings.TrimSpace(string(write.content)))
+		}
+		for _, note := range garden.notes {
+			closing.Plant(capture, "a garden note", strings.TrimSpace(note))
+		}
+		closing.keepsItsOwnStore(garden.network, []sidecar.Id{garden.phone.app.Core().Identity().SidecarId}, sidecar.Id(garden.repo.Bytes()))
+		closing.finish(ctx, t)
 	})
 }
