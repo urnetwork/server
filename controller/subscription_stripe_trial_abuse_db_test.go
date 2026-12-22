@@ -27,6 +27,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -348,6 +349,43 @@ func TestStripeCheckoutSessionClosesOnTheThirdDeclinedCard(t *testing.T) {
 		deliverStripeCheckoutDecline(t, ctx, fake, "evt_cyclingthird_other", "cus_cyclingthirdother", "pi_cyclingthirdother", "four", "issuer_declined", "insufficient_funds")
 		if expired := fake.expired(); len(expired) != 2 || expired[1] != "cs_test_cyclingthirdother" {
 			t.Fatalf("expired %v, want the cooling email's session closed at its first declined card", expired)
+		}
+	})
+}
+
+// Stripe answers no event for a while: the card declined then is not counted at
+// once, and it counts at the next declined card. Two different cards leave the
+// session open, and the third closes it.
+func TestStripeCheckoutSessionClosesOnTheThirdDeclinedCardAfterAnOutage(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		fake := newStripeCardCheckFake(t)
+		network := newStripeCardCheckDbNetwork(t, ctx, "cyclingoutage")
+		const sessionId, customerId = "cs_test_cyclingoutage", "cus_cyclingoutagecheckout"
+		fake.addOpenCheckout(sessionId, "subscription", network.networkId, customerId, "cycler-outage@example.com", "")
+		decline := func(eventId string, card string) {
+			deliverStripeCheckoutDecline(t, ctx, fake, eventId, customerId, "pi_cyclingoutage", card, "issuer_declined", "insufficient_funds")
+		}
+		requireOpen := func(name string) {
+			t.Helper()
+			if expired := fake.expired(); len(expired) != 0 {
+				t.Fatalf("%s: expired %v, want the session open", name, expired)
+			}
+		}
+
+		decline("evt_cyclingoutage_1", "one")
+		fake.failRoute("GET /v1/events/evt_*", http.StatusInternalServerError)
+		decline("evt_cyclingoutage_2", "two")
+		requireOpen("the outage")
+		if reads := fake.requestCount("GET /v1/events/evt_cyclingoutage_1"); reads != defaultStripeCheckoutCyclingSettings().CardReadAttempts {
+			t.Fatalf("%d reads of the first card's event, want each attempt", reads)
+		}
+		fake.failRoute("GET /v1/events/evt_*", 0)
+		decline("evt_cyclingoutage_1b", "one")
+		requireOpen("two different cards after the outage")
+		decline("evt_cyclingoutage_3", "three")
+		if expired := fake.expired(); len(expired) != 1 || expired[0] != sessionId {
+			t.Fatalf("expired %v after the third different card, want the session", expired)
 		}
 	})
 }

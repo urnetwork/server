@@ -33,6 +33,8 @@ type cyclingTestWatch struct {
 	cards map[string]string
 	// how many of an event's next reads fail
 	failReads map[string]int
+	// while set, Stripe answers no read
+	down bool
 	// the events read, in order
 	reads   []string
 	expired []string
@@ -62,6 +64,9 @@ func newCyclingTestWatch() *cyclingTestWatch {
 		},
 		declinedCard: func(ctx context.Context, eventId string) (string, error) {
 			self.reads = append(self.reads, eventId)
+			if self.down {
+				return "", errors.New("synthetic outage")
+			}
 			if 0 < self.failReads[eventId] {
 				self.failReads[eventId] -= 1
 				return "", errors.New("synthetic failure")
@@ -172,6 +177,24 @@ func TestADeclinedCardThatCannotBeReadIsCountedLater(t *testing.T) {
 	watch.failReads = map[string]int{}
 	watch.decline("evt_4", "card:three", "insufficient_funds")
 	watch.requireClosed(t, "the next decline, of the third card again")
+}
+
+// Cards declined while Stripe answers no read are missed only then: afterwards
+// each counts once however often it was tried meanwhile, two of them leave the
+// session open, and the third card closes it.
+func TestCardsDeclinedInAnOutageCountAfterIt(t *testing.T) {
+	watch := newCyclingTestWatch()
+	watch.decline("evt_1", "card:one", "insufficient_funds")
+	watch.down = true
+	watch.decline("evt_2", "card:two", "insufficient_funds")
+	watch.decline("evt_2_again", "card:two", "insufficient_funds")
+	watch.requireOpen(t, "the outage")
+	connect.AssertEqual(t, watch.kept, []string{"evt_1", "evt_2", "evt_2_again"})
+	watch.down = false
+	watch.decline("evt_1_again", "card:one", "insufficient_funds")
+	watch.requireOpen(t, "two different cards after the outage")
+	watch.decline("evt_3", "card:three", "insufficient_funds")
+	watch.requireClosed(t, "the third different card")
 }
 
 // A Radar block closes the session at the first card and waits for no read.
