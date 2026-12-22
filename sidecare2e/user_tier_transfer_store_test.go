@@ -36,13 +36,8 @@ func TestE2eUserTier21StoreIndexer(t *testing.T) {
 		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
 		world.SignUp(ctx, t)
-		if err := world.World.VerifyNetwork(ctx, &WorldNetwork{T3Network: world.Network}, true, nil); err != nil {
-			t.Fatal(err)
-		}
-		if tier := model.NetworkTierOfFresh(ctx, world.Network.NetworkId); tier != model.NetworkTierPro {
-			t.Fatalf("Sam's network is on %s, not Pro", tier)
-		}
 		world.OpenDevices(ctx, t)
+		buyUserTierPlanPro(ctx, t, world)
 
 		tablet := world.Phone
 		repoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {

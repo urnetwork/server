@@ -39,7 +39,7 @@ func (self *userVariantWorld) LoginNative(ctx context.Context, t testing.TB, nat
 		t.Fatalf("%s's login shows no page and codes: %q", native.Name, terminal.screen())
 	}
 	self.ConsentLogin(ctx, t, native.Name, prompt[2], prompt[3])
-	words := terminal.Finish()
+	words := terminal.FinishDeclining(userOffLoginOffers...)
 	native.Binding = readUserStartSelectionBinding(ctx, t, native.s5NativeUr, self.Network.NetworkId, native.Name)
 	return words
 }

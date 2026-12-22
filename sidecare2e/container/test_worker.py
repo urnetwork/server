@@ -128,7 +128,11 @@ class BuildTest(unittest.TestCase):
         go.write_text("#!/bin/bash\nif [[ $1 == version ]]; then echo go version go1.27.5 any/any; exit; fi\n"
                       "if [[ $1 == env ]]; then echo /goroot; exit; fi\n"
                       "if [[ $1 == mod ]]; then cat go.mod.json; exit; fi\necho \"$@\" >> \"${0%/go}/commands\"\n"
-                      "while [[ $1 != -o && $1 != -output ]]; do shift; done\necho \"$PWD $3\" > \"$2\"\n", encoding="utf-8")
+                      # As Go does, it takes the folder's name from PWD, and a file under another name is not replaced.
+                      "table=/dev/null\nif [[ $2 == -overlay && $PWD == \"$(pwd -P)\" ]]; then\n"
+                      "  table=$(sed -E 's/.*: \"([^\"]+)\"}}$/\\1/' \"$3\")\nfi\n"
+                      "while [[ $1 != -o && $1 != -output ]]; do shift; done\n{ echo \"$PWD $3\"; cat \"$table\"; } > \"$2\"\n",
+                      encoding="utf-8")
         go.chmod(0o755)
         sidecar = self.folder / "sidecar"
         (sidecar / "cli").mkdir(parents=True)
@@ -199,6 +203,22 @@ class BuildTest(unittest.TestCase):
         self.assertEqual([str(self.folder / "sidecar/api_hosts_v1.json")], list(overlay["Replace"]))
         self.assertEqual(2, sum("-overlay" in command for command in commands))
         self.assertEqual(1, len(self.build.hosts))
+
+    def test_a_host_table_reaches_the_build_whatever_name_the_driver_was_started_under(self):
+        alias = self.folder / "alias"
+        alias.symlink_to(worker.SERVER)
+        with mock.patch.dict(os.environ, {"PWD": str(alias)}):
+            self.phases("TestE2eUserStore5")
+        table = (worker.HOST_TABLES / "store5/api_hosts_v1.json").read_bytes()
+        for path in (self.folder / "binaries").glob("*-store5*"):
+            if path.suffix != ".json":
+                self.assertIn(table, path.read_bytes(), path.name)
+
+    def test_a_build_that_passed_over_its_host_table_is_refused(self):
+        go = self.folder / "go"
+        go.write_text(go.read_text(encoding="utf-8").replace("$2 == -overlay", "$2 == never"), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "was built without .*store5"):
+            self.phases("TestE2eUserStore5")
 
     def test_a_release_ur_is_built_by_sidecar_and_named_to_its_test(self):
         scripts = self.folder / "scripts"

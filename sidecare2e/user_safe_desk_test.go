@@ -1067,13 +1067,13 @@ func safeDeskSay(id string, text string) *computetest.ScriptedTurn {
 	return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: id}, Text: []string{text}}
 }
 
-// turns as a strong model takes them: where one of them writes, it says first what it understood, since the Harness holds
-// a new prompt's first write until it has (DESIGN-COMPUTE §33.6).
+// turns as a strong model takes them: where one of them does more than read, it says first what it understood, since the
+// Harness holds a new prompt's first write until it has (DESIGN-COMPUTE §33.6). Whether a call counts as one depends on
+// its run, so each that may is planned for.
 func safeDeskPlanned(turns []*computetest.ScriptedTurn) []*computetest.ScriptedTurn {
+	reads := []string{"read", "ls", "web_fetch", "mail_read", sidecar.AgentToolInbox, sidecar.HarnessToolAgentWait}
 	writes := slices.ContainsFunc(turns, func(turn *computetest.ScriptedTurn) bool {
-		return slices.ContainsFunc(turn.ToolCalls, func(call *computetest.ScriptedToolCall) bool {
-			return slices.Contains([]string{"calendar_add", "write", sidecar.AgentToolSend, sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentPrompt}, call.Name)
-		})
+		return slices.ContainsFunc(turn.ToolCalls, func(call *computetest.ScriptedToolCall) bool { return !slices.Contains(reads, call.Name) })
 	})
 	if !writes {
 		return turns

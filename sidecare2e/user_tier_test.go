@@ -1059,7 +1059,8 @@ func TestE2eUserTier19(t *testing.T) {
 		if got := tierFineCredits(24 * hour); got != "0.19726" {
 			t.Fatalf("a day of 120 GB is %s credits, want 0.19726", got)
 		}
-		world.checkTierStorageSpend(ctx, dana.phone.app.Compute(), dana.tierCli(ctx), 24*hour, 24)
+		// Every hour cost what the store held then, which the network's own upkeep may have grown by a few bytes.
+		world.checkTierStorageSpend(ctx, dana.phone.app.Compute(), dana.tierCli(ctx), balance.chargedNanoUsd, 24)
 
 		// Dana adds 50 GB, and the next hour charges for them.
 		reels = append(reels, world.write(ctx, dana.laptop, dana.repoId, "more-reels", 2, 5)...)
@@ -1069,7 +1070,7 @@ func TestE2eUserTier19(t *testing.T) {
 			t.Fatalf("an hour of 170 GB is %s credits, want 0.01164", got)
 		}
 		dana.checkBalance(ctx, balance.nanoUsd)
-		world.checkTierStorageSpend(ctx, dana.phone.app.Compute(), dana.tierCli(ctx), 24*hour+grown, 25)
+		world.checkTierStorageSpend(ctx, dana.phone.app.Compute(), dana.tierCli(ctx), balance.chargedNanoUsd, 25)
 
 		// 3. Dana spends the rest on models. The laptop's whole daily budget is there for one call: no hour of storage
 		// drew it.
@@ -1679,13 +1680,8 @@ func runUserTier25(t *testing.T, missedHourCount int) {
 		acme.checkReadOnly(ctx, libraryId, library[0])
 
 		// 3. Hour by hour until the store is deleted.
-		end := world.runDown(ctx, acme, jobs, mailbox, campaignId, balance.reserveNanoUsd, deletedAt, missedHourCount)
+		end := world.runDown(ctx, acme, jobs, mailbox, []sidecar.Id{libraryId, campaignId}, balance.reserveNanoUsd, deletedAt, missedHourCount)
 		qualification.outage(t, world)
-		for _, repoId := range []sidecar.Id{libraryId, campaignId} {
-			if object := jobs.repo(ctx, networkId, repoId); object.GetState() != protocol.EvsRepoState_EVS_REPO_SHREDDED {
-				t.Fatalf("the suspended store kept a repo as %s", object.GetState())
-			}
-		}
 		if !slices.Equal(end.warnedDays, []int{14, 7, 1}) {
 			t.Fatalf("the warnings of the suspension that ended the store came %v days ahead", end.warnedDays)
 		}

@@ -56,6 +56,7 @@ type userGateDesk struct {
 	app           *sdk.Sidecar
 	writer        *sidecar.SidecarRecord
 	reader        *sidecar.RecordReader
+	sessions      *sidecar.SessionReader
 
 	directory, stateDirectory string
 	settings                  *sidecar.SidecarSettings
@@ -145,7 +146,7 @@ func newUserGateDesk(t testing.TB, ctx context.Context, world *directComputeWorl
 			}
 			desk.writer = record
 		} else {
-			desk.reader = record.Reader()
+			desk.reader, desk.sessions = record.Reader(), record.SessionReader()
 		}
 	}
 	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Turns: nil})
@@ -781,18 +782,44 @@ func (self *userGateDesk) recordedEntries(call *userGateRecordedCall) [3]*sideca
 	return [3]*sidecar.RecordReadEntry{call.entry, input.entry, nodes[string(context.GetOutputNodeIds()[0])].entry}
 }
 
-// The whole text of a recorded call's context, from the session's start to its last input.
+// The whole text of a recorded call's context as the phone reads it, from the session's start to its last input, with
+// every part that stands apart from its item put back.
 func (self *userGateDesk) recordedContext(call *userGateRecordedCall) string {
 	self.t.Helper()
-	nodes := self.recordedNodes()
+	view, err := self.sessions.Open(self.ctx, self.laptop.vaultId, self.recordedRun(call.body.GetRequestId()))
+	if err != nil {
+		self.t.Fatalf("the phone does not open the session of %s: %v", call.body.GetRequestId(), err)
+	}
+	nodes := map[string]*sidecar.SessionReadNode{}
+	for _, node := range view.Nodes {
+		if id, ok := node.NodeId(); ok {
+			nodes[string(id.Bytes())] = node
+		}
+	}
 	texts := []string{}
 	for id := string(call.body.GetContext().GetInputNodeId()); id != ""; {
 		node := nodes[id]
-		if node == nil {
-			self.t.Fatalf("the recorded context of %s breaks after %d entries", call.body.GetRequestId(), len(texts))
+		if node == nil || node.Invalid != nil {
+			self.t.Fatalf("the recorded context of %s breaks after %d entries: %+v", call.body.GetRequestId(), len(texts), node)
 		}
-		texts = append(texts, string(node.body.GetItem()))
-		id = string(node.body.GetParentNodeId())
+		held := node
+		if same := node.Body.GetSameAs(); len(same) != 0 {
+			held = nodes[string(same)]
+		}
+		if held == nil || held.Body == nil {
+			self.t.Fatalf("the recorded context of %s names an item the phone does not hold", call.body.GetRequestId())
+		}
+		for _, part := range held.Body.GetParts() {
+			if _, ok := held.PartBytes[part.GetPointer()]; !ok {
+				self.t.Fatalf("the recorded context of %s lacks its part %s of %d bytes", call.body.GetRequestId(), part.GetPointer(), part.GetSize())
+			}
+		}
+		item, err := sidecar.SessionItemRestore(held.Body.GetItem(), held.Body.GetParts(), held.PartBytes)
+		if err != nil {
+			self.t.Fatalf("the recorded context of %s does not go back together: %v", call.body.GetRequestId(), err)
+		}
+		texts = append(texts, string(item))
+		id = string(node.Body.GetParentNodeId())
 	}
 	slices.Reverse(texts)
 	return strings.Join(texts, "\n")

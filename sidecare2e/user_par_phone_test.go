@@ -47,11 +47,15 @@ func (self *userParDesk) openPhone(ctx context.Context, t testing.TB) *userParPh
 	if err != nil {
 		t.Fatalf("serve the laptop's Harness to the phone: %v", err)
 	}
-	phone.app.Core().UseDeviceSshDialForTest(t, func(_ context.Context, _, deviceId sidecar.Id) (net.Conn, error) {
+	phone.app.Core().UseDeviceSshDialForTest(t, func(dialCtx context.Context, _, deviceId sidecar.Id) (net.Conn, error) {
 		if "device:"+deviceId.String() != phone.laptop {
 			return nil, sidecar.ErrRemoteHarnessUnavailable
 		}
-		caller, host := net.Pipe()
+		// both ends of an SSH handshake write first, which a net.Pipe never finishes
+		caller, host, err := userBot5Stream(dialCtx)
+		if err != nil {
+			return nil, err
+		}
 		go endpoint.Serve(ctx, host)
 		return caller, nil
 	})
