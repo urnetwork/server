@@ -24,12 +24,14 @@ import (
 // store holds nothing of his. In a fault run the NAS goes away and comes back between the write and the read.
 func TestE2eUserTier19Local(t *testing.T) {
 	requireUserSdkFixture(t)
+	closing := newTierClose(t, "TIER-19", false)
 	qualification := readTierQualification(t, "TIER-19", "default", 1)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Configure = append(settings.Configure, func(worldSettings *WorldSettings) {
 			// the plan sheet's routes, which api serves where compute is on
 			worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  compute: {enabled: true, percent: 100}")
+			closing.join(worldSettings)
 		})
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), settings.OpenTimeout)
@@ -51,6 +53,9 @@ func TestE2eUserTier19Local(t *testing.T) {
 
 		// 2. Sam's phone makes a repo and writes to it.
 		const path, text = "set-list.txt", "Open with the slow one, close with the loud one.\n"
+		capture := closing.currentCapture()
+		closing.Plant(capture, "file name", path)
+		closing.Plant(capture, "file", text)
 		evs := world.Phone.app.GetEvs()
 		appId, err := sdk.ParseId(userVariantResult(ctx, t, "create Sam's repo", func(callback sdk.SidecarResultCallback) {
 			evs.CreateRepo("general", "Rehearsals", false, callback)
@@ -80,6 +85,7 @@ func TestE2eUserTier19Local(t *testing.T) {
 		if got, err := exec.CommandContext(ctx, "git", "-C", exported, "show", sidecar.EvsGitRefOfName(sidecar.EvsMainRefName)+":"+path).Output(); err != nil || string(got) != text {
 			t.Fatalf("the laptop read %q from Sam's NAS: %v", got, err)
 		}
+		closing.Screens().Showed("laptop", "the exported repo", path+"\n"+text)
 
 		// evs holds nothing hosted for him: no byte, no log.
 		nightly, err := newWorldNightlyCount(world.World)
@@ -112,6 +118,7 @@ func TestE2eUserTier19Local(t *testing.T) {
 		if app := tierDecode[sidecar.ComputeTiers](t, "the app's plan sheet", word, err); app.NetworkPlan != "network_pro" {
 			t.Fatalf("the app puts Sam's network on %q", app.NetworkPlan)
 		}
+		closing.finish(ctx, t)
 	})
 	qualification.finish(t)
 }

@@ -189,7 +189,8 @@ const (
 	tierPaperErased, tierPaperErasedText = "payroll.txt", "The synthetic payroll nobody should keep.\n"
 )
 
-func (self *userTierStorageOwner) tierWritePapers(ctx context.Context) *tierPapers {
+// Their names and their words are the case's canaries.
+func (self *userTierStorageOwner) tierWritePapers(ctx context.Context, closing *caseClose) *tierPapers {
 	self.t.Helper()
 	client, err := self.laptop.EvsClient()
 	if err != nil {
@@ -207,12 +208,14 @@ func (self *userTierStorageOwner) tierWritePapers(ctx context.Context) *tierPape
 		if written, err := repo.Write(ctx, &sidecar.EvsWriteArgs{Path: path, Content: strings.NewReader(text), Size: int64(len(text))}); err != nil || written == nil {
 			self.t.Fatalf("write %s: %+v, %v", path, written, err)
 		}
+		closing.Plant(closing.currentCapture(), "paper name", path)
+		closing.Plant(closing.currentCapture(), "paper", text)
 	}
 	return &tierPapers{repoId: repo.RepoId(), repo: repo}
 }
 
 // Exports the papers as plain git and reads them back with git.
-func (self *userTierStorageOwner) tierExportPapers(ctx context.Context, papers *tierPapers) {
+func (self *userTierStorageOwner) tierExportPapers(ctx context.Context, closing *caseClose, papers *tierPapers) {
 	self.t.Helper()
 	archive := filepath.Join(self.t.TempDir(), "papers.git")
 	exported, err := papers.repo.Export(ctx, &sidecar.EvsExportArgs{Dir: archive})
@@ -224,6 +227,7 @@ func (self *userTierStorageOwner) tierExportPapers(ctx context.Context, papers *
 		if err != nil || string(text) != want {
 			self.t.Fatalf("the export holds %s as %q, %v", path, text, err)
 		}
+		closing.Screens().Showed("laptop", "the exported papers", path+"\n"+string(text))
 	}
 }
 

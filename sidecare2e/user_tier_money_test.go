@@ -53,6 +53,7 @@ type tierMoneyWorld struct {
 	// The processor's clock, which the case moves beside the ledger's.
 	stripeClock   *sidecartest.FakeClock
 	qualification *tierQualification
+	closing       *caseClose
 }
 
 // Runs one TIER case on the money world inside the Stripe fixture's private
@@ -60,6 +61,7 @@ type tierMoneyWorld struct {
 func runTierMoney(t *testing.T, caseId string, configure func(*WorldSettings), run func(context.Context, *tierMoneyWorld)) {
 	t.Helper()
 	requireUserSdkFixture(t)
+	closing := newTierClose(t, caseId, true)
 	qualification := readTierQualification(t, caseId, "default", 1)
 	var space *sdk.NetworkSpace
 	clock := sidecartest.NewFakeClock(time.Now().UTC().Truncate(time.Second))
@@ -70,6 +72,7 @@ func runTierMoney(t *testing.T, caseId string, configure func(*WorldSettings), r
 	stores.Stripe.Paygo.TeamIncludedSeats = userPay6IncludedSeats
 	child, parent := runComputeLedgerStripeWithStores(t, nil, func(t testing.TB) *computeLedgerWorld {
 		world, opened := newUserSdkWorld(t, func(settings *WorldSettings) {
+			closing.join(settings)
 			configureComputeLedgerWorld(settings, "")
 			if configure != nil {
 				configure(settings)
@@ -83,10 +86,11 @@ func runTierMoney(t *testing.T, caseId string, configure func(*WorldSettings), r
 		}
 		return ledger
 	}, clock, stores, func(ctx context.Context, fixture *computeLedgerStripeFixture) {
-		world := &tierMoneyWorld{computeLedgerStripeFixture: fixture, space: space, stripeClock: clock, qualification: qualification}
+		world := &tierMoneyWorld{computeLedgerStripeFixture: fixture, space: space, stripeClock: clock, qualification: qualification, closing: closing}
 		world.advance(0)
 		world.seedSeller(ctx, map[string]int64{"cpu-1": tierCpu1ProviderHourNanoUsd})
 		run(ctx, world)
+		closing.finish(ctx, world.t)
 		qualification.completed = true
 	})
 	qualification.report(t, child, parent)
