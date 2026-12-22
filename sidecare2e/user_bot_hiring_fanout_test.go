@@ -164,8 +164,9 @@ func TestE2eUserBot2HostedFanout(t *testing.T) {
 		})
 		showUserBotAgents(closing, "desktop", "what the lead heard", engine.lead.texts(), children[0].Name(), children[count-1].Name(), "The assigned studio is ready.")
 		plantUserBotWords(closing, map[string][]string{"an answer": {"The assigned studio is ready."}, "an agent's name": {children[count-1].Name()}})
-		expectUserBotNetwork(closing, network, map[sidecar.Id]string{running.Identity().SidecarId: "desktop"},
-			"repo_create(agents) by desktop", "repo_create(agent) by desktop", "repo_create(vault) by desktop")
+		// Dana's own inbox and the lead's: a child that sends nothing gets none (DESIGN-COMPUTE §20.5)
+		expectUserBotNetwork(closing, network, []string{"The assigned studio is ready."}, map[sidecar.Id]string{running.Identity().SidecarId: "desktop"},
+			"repo_create(agents) by desktop", "repo_create(agent) by desktop", "repo_create(vault) by desktop", "repo_create(agent) by desktop")
 		closing.finish(ctx, t)
 	})
 }

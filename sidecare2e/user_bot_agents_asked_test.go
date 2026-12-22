@@ -335,7 +335,7 @@ func TestE2eUserBot3Asked(t *testing.T) {
 		plantUserBotWords(closing, map[string][]string{
 			"a message": {userBot3AskedParser, userBot3AskedNotice, userBot3AskedLinter}, "an agent's summary": {userBot3AskedSummary},
 		})
-		expectUserBotNetwork(closing, network, map[sidecar.Id]string{
+		expectUserBotNetwork(closing, network, []string{userBot3AskedParser, userBot3AskedNotice, userBot3AskedLinter, userBot3AskedSummary}, map[sidecar.Id]string{
 			desktop.Sidecar().Identity().SidecarId: "desktop", builderHost.Sidecar().Identity().SidecarId: "builder host",
 			linterHost.Sidecar().Identity().SidecarId: "linter host", core.Identity().SidecarId: "phone",
 		}, "sidecar_admit by desktop", "sidecar_admit by desktop", "sidecar_admit by desktop", "repo_create(agents) by desktop",

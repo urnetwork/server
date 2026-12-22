@@ -6,6 +6,7 @@ package sidecare2e
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -15,8 +16,8 @@ import (
 )
 
 const (
-	userBot2LoopLead  = "planner"
-	userBot2LoopChild = "scheduler"
+	userBot2LoopLead  = "tour-planner"
+	userBot2LoopChild = "tour-timekeeper"
 )
 
 // One device's engine for two agents: each reads and answers for itself.
@@ -116,20 +117,25 @@ func TestE2eUserBot2ChildLoop(t *testing.T) {
 		}
 		const sent = "message of the loop"
 		effects := closing.Effects()
-		for range userBot3TalkWakes {
-			effects.Did(sent, userBot2LoopLead)
+		numbered := func(name string, count int) []string {
+			messages := []string{}
+			for number := range count {
+				messages = append(messages, fmt.Sprintf("%s %d", name, number+1))
+			}
+			return messages
 		}
-		for range userBot3TalkWakes + 1 {
-			effects.Did(sent, userBot2LoopChild)
+		for _, message := range slices.Concat(numbered(userBot2LoopLead, userBot3TalkWakes), numbered(userBot2LoopChild, userBot3TalkWakes+1)) {
+			effects.Did(sent, message)
 		}
 		effects.Read(sent, func(context.Context) ([]string, error) {
-			return slices.Concat(slices.Repeat([]string{userBot2LoopLead}, pair.lead.sentCount()),
-				slices.Repeat([]string{userBot2LoopChild}, pair.child.sentCount())), nil
+			return slices.Concat(numbered(userBot2LoopLead, pair.lead.sentCount()), numbered(userBot2LoopChild, pair.child.sentCount())), nil
 		})
 		showUserBotAgents(closing, "desktop", "what the lead heard", pair.lead.texts(), userBot2LoopChild)
 		plantUserBotWords(closing, map[string][]string{"an agent's name": {userBot2LoopChild}})
-		expectUserBotNetwork(closing, network, map[sidecar.Id]string{core.Identity().SidecarId: "desktop"},
-			"repo_create(agents) by desktop", "repo_create(agent) by desktop", "repo_create(vault) by desktop")
+		// Dana's own inbox, the lead's, and the child's at its first message (DESIGN-COMPUTE §20.5)
+		expectUserBotNetwork(closing, network, []string{userBot3Ask}, map[sidecar.Id]string{core.Identity().SidecarId: "desktop"},
+			"repo_create(agents) by desktop", "repo_create(agent) by desktop", "repo_create(vault) by desktop", "repo_create(agent) by desktop",
+			"repo_create(agent) by desktop")
 		closing.finish(ctx, t)
 	})
 }

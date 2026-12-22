@@ -60,11 +60,31 @@ func showUserBotAgents(closing *caseClose, device, what string, texts []string, 
 	showUserBotOutput(closing, device, what, strings.Join(texts, "\n"), parts...)
 }
 
-// A default world's network, whose devices never sync a repo's files: the statements it holds are statements, in order.
-func expectUserBotNetwork(closing *caseClose, network *WorldNetwork, deviceNames map[sidecar.Id]string, statements ...string) {
+// A default world's network, whose devices never sync a repo's files: the statements it holds are statements, in order. Its
+// transfer paid at least for the words its devices kept there, and for its config where they kept none.
+func expectUserBotNetwork(closing *caseClose, network *WorldNetwork, kept []string, deviceNames map[sidecar.Id]string, statements ...string) {
 	closing.expect(&caseNetwork{
 		network: network.T3Network, client: network.Owner().Sidecar().ConfigFollower().Client(), deviceNames: deviceNames, statements: statements,
+		draws: map[string]int64{sidecar.QuotaMeterEvs: int64(max(1, len(strings.Join(kept, ""))))},
 	})
+}
+
+// Keeps what agent shows whoever has it open on device from here on, as that device's screen what, and holds it to each of
+// parts at the close.
+func showUserBotAgent(t testing.TB, closing *caseClose, device, what string, agent sidecar.HarnessAgent, parts ...string) {
+	t.Helper()
+	screen := &userBotScreen{}
+	t.Cleanup(agent.Subscribe(func(event *sidecar.HarnessEvent) {
+		line, err := event.Json()
+		if err != nil {
+			t.Errorf("show a %s event: %v", event.Type, err)
+			return
+		}
+		screen.OnEvent(string(line))
+	}))
+	screens := closing.Screens()
+	screens.Reads(device, what, func(context.Context) (string, error) { return screen.text(), nil })
+	screens.Says(device, what, parts...)
 }
 
 // Plants a person's own words by their kind.

@@ -168,7 +168,7 @@ func TestE2eUserBot5Terminal(t *testing.T) {
 		})
 		closing.Screens().Reads("laptop", "ur harness ls", list)
 		closing.Screens().Says("laptop", "ur harness ls", "device:"+deskId.String())
-		expectUserBotNetwork(closing, network, map[sidecar.Id]string{deskId: "desk", binding.SidecarId: "laptop"},
+		expectUserBotNetwork(closing, network, nil, map[sidecar.Id]string{deskId: "desk", binding.SidecarId: "laptop"},
 			"key_register by desk", "sidecar_admit by desk")
 		closing.finish(ctx, t)
 	})

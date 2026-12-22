@@ -334,7 +334,7 @@ func testUserBotAgents(t *testing.T, executable string, reviewRecords bool, run 
 		plantUserBotWords(closing, map[string][]string{
 			"a message": {request, report, next, notice}, "an agent's summary": {parserSummary}, "an agent's name": {second.Name},
 		})
-		expectUserBotNetwork(closing, network, map[sidecar.Id]string{
+		expectUserBotNetwork(closing, network, []string{request, report, next, notice, parserSummary}, map[sidecar.Id]string{
 			desktopId: "desktop", builderHost.Sidecar().Identity().SidecarId: "parser host", reviewerId: "reviewer host", phoneId: "phone",
 		}, "sidecar_admit by desktop", "sidecar_admit by desktop", "sidecar_admit by desktop", "repo_create(agents) by desktop",
 			"repo_create(agent) by desktop", "repo_create(agent) by parser host", "repo_create(agent) by reviewer host", "repo_create(vault) by desktop")

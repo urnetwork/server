@@ -270,10 +270,13 @@ func runUserBot4Variant(t *testing.T, run *userVariantRun) {
 		plantUserBotWords(closing, map[string][]string{"a prompt": {bot4ContinuePrompt}, "a summary": {bot4ManualSummary}})
 		phoneCore := phone.phone.app.Core()
 		deviceNames := map[sidecar.Id]string{phoneCore.Identity().SidecarId: "phone"}
-		statements := []string{"repo_create(vault) by phone"}
+		// a run that goes on under no name of its own takes the next free one: on the phone alone the fork's is the
+		// continued run's again
+		statements := []string{"repo_create(vault) by phone", "repo_create(agents) by phone", "repo_create(agent) by phone", "repo_create(agent) by phone"}
 		if onStore {
 			deviceNames[world.Nas.Binding.SidecarId], deviceNames[world.Laptop.Binding.SidecarId], deviceNames[desk.id()] = "nas", "laptop", "desk"
-			statements = []string{"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create(vault) by desk"}
+			statements = []string{"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create(vault) by desk",
+				"repo_create(agents) by desk", "repo_create(agent) by desk", "repo_create(agent) by phone", "repo_create(agent) by desk"}
 		}
 		closing.expect(&caseNetwork{
 			network: world.Network, client: phoneCore.ConfigFollower().Client(), community: true, deviceNames: deviceNames, statements: statements,

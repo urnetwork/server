@@ -130,11 +130,8 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		if phoneEvs == nil {
 			t.Fatal("open the phone's independent EVS client")
 		}
-		var phoneRecord, desktopRecord *sidecar.SidecarRecord
-		if verifyRecord {
-			phoneRecord = prepareUserBotFileRecord(ctx, t, phoneCore)
-			desktopRecord = prepareUserBotFileRecord(ctx, t, laptopCore)
-		}
+		// a Harness opens no run whose session it cannot claim in the vault (DESIGN-COMPUTE QD-2094)
+		phoneRecord, desktopRecord := prepareUserBotFileRecord(ctx, t, phoneCore), prepareUserBotFileRecord(ctx, t, laptopCore)
 		const initial = "The rehersal is on Monday.\n"
 		const phoneText = "The rehearsal is on Monday.\n"
 		const desktopText = "The rehearsal is on Tuesday.\n"
@@ -421,19 +418,12 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 			deviceNames: map[sidecar.Id]string{laptopCore.Identity().SidecarId: "laptop", phoneCore.Identity().SidecarId: "phone"},
 			files: []*caseRepoFile{{repo: phoneEvs.Repo(repoId), path: userBotFilePath,
 				versions: append(versions, &caseFileWrite{deviceName: "laptop", byteCount: len(finalText)})}},
-			statements: userBot1Statements(verifyRecord),
+			// the phone, the repo and the vault, then each agent's own inbox
+			statements: []string{"sidecar_admit by laptop", "repo_create by phone", "repo_grant by laptop", "repo_create(vault) by laptop",
+				"repo_create(agents) by phone", "repo_create(agent) by phone", "repo_create(agent) by laptop"},
 		})
 		closing.finish(ctx, t)
 	})
-}
-
-// What Dana's devices signed: the phone, the repo and the vault, then an agent repo for each agent whose runs are recorded.
-func userBot1Statements(recorded bool) []string {
-	statements := []string{"sidecar_admit by laptop", "repo_create by phone", "repo_grant by laptop", "repo_create(vault) by laptop"}
-	if recorded {
-		statements = append(statements, "repo_create(agents) by phone", "repo_create(agent) by phone", "repo_create(agent) by laptop")
-	}
-	return statements
 }
 
 const (

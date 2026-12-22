@@ -189,8 +189,9 @@ func TestE2eUserBot4Terminal(t *testing.T) {
 		closing.Screens().Says("laptop", "ur harness runs", runId.String())
 		showUserBotAgents(closing, "desk", "the conversation", []string{bot4CliAnswer, bot4SecondAnswer}, bot4CliAnswer)
 		plantUserBotWords(closing, map[string][]string{"an answer": {bot4CliAnswer, bot4SecondAnswer}})
-		expectUserBotNetwork(closing, network, map[sidecar.Id]string{desk.Identity().SidecarId: "desk", binding.SidecarId: "laptop"},
-			"repo_create(vault) by desk", "sidecar_admit by desk")
+		expectUserBotNetwork(closing, network, []string{bot4CliAnswer, bot4SecondAnswer},
+			map[sidecar.Id]string{desk.Identity().SidecarId: "desk", binding.SidecarId: "laptop"},
+			"repo_create(vault) by desk", "repo_create(agents) by desk", "repo_create(agent) by desk", "sidecar_admit by desk")
 		closing.finish(ctx, t)
 	})
 }

@@ -186,8 +186,9 @@ func TestE2eUserBot4Shared(t *testing.T) {
 		plantUserBotWords(closing, map[string][]string{
 			"a prompt": {bot4SharedPhonePrompt, bot4SharedDeskPrompt}, "an answer": {bot4SharedPhoneReply, bot4SharedDeskReply},
 		})
-		expectUserBotNetwork(closing, network, map[sidecar.Id]string{desktopId: "desktop", phoneId: "phone"},
-			"sidecar_admit by desktop", "repo_create(vault) by desktop")
+		expectUserBotNetwork(closing, network, []string{bot4SharedPhonePrompt, bot4SharedDeskPrompt, bot4SharedPhoneReply, bot4SharedDeskReply},
+			map[sidecar.Id]string{desktopId: "desktop", phoneId: "phone"}, "sidecar_admit by desktop", "repo_create(vault) by desktop",
+			"repo_create(agents) by desktop", "repo_create(agent) by desktop", "key_register by desktop", "key_register by phone")
 		closing.finish(ctx, t)
 	})
 }

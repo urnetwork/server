@@ -254,7 +254,7 @@ func TestE2eUserBot3Conversation(t *testing.T) {
 		}
 
 		phoneAgents := phone.app.Agents()
-		readUserBotAgentsJson[sidecar.DaemonAgentsSendReply](t, func() (string, error) {
+		asked := readUserBotAgentsJson[sidecar.DaemonAgentsSendReply](t, func() (string, error) {
 			return phoneAgents.Send(fmt.Sprintf(`{"to":"parser","body":%q}`, userBot3Ask))
 		})
 		// the parser hears Dana and then the tester twice; the tester hears the parser twice
@@ -359,8 +359,12 @@ func TestE2eUserBot3Conversation(t *testing.T) {
 			return said, nil
 		})
 		showUserBotOutput(closing, "phone", "the agents' thread", userBot4Json(t, thread), "parser", "tester", messages[0].Body)
+		own := readUserBotAgentsJson[sidecar.AgentPersonInbox](t, func() (string, error) {
+			return phoneAgents.Inbox(fmt.Sprintf(`{"thread":%q}`, asked.Thread))
+		})
+		showUserBotOutput(closing, "phone", "Dana's thread with the parser", userBot4Json(t, own), userBot3Ask)
 		plantUserBotWords(closing, map[string][]string{"a message": {userBot3Ask, messages[0].Body}})
-		expectUserBotNetwork(closing, network, map[sidecar.Id]string{
+		expectUserBotNetwork(closing, network, []string{userBot3Ask, messages[0].Body}, map[sidecar.Id]string{
 			network.Owner().Sidecar().Identity().SidecarId: "desktop", network.Clients[1].Sidecar().Identity().SidecarId: "parser host",
 			network.Clients[2].Sidecar().Identity().SidecarId: "tester host", phone.app.Core().Identity().SidecarId: "phone",
 		}, "sidecar_admit by desktop", "sidecar_admit by desktop", "sidecar_admit by desktop", "repo_create(agents) by desktop",
@@ -647,6 +651,9 @@ func TestE2eUserBot3Team(t *testing.T) {
 		showUserBotOutput(closing, "phone", "the approval of the answer to Ben", item.Text, string(linter.Name))
 		showUserBotOutput(closing, "desktop", "what the parser's model read", heard, outside)
 		plantUserBotWords(closing, map[string][]string{"a message": {outside}})
+		expectUserBotNetwork(closing, team.WorldNetwork, []string{outside, notice}, map[sidecar.Id]string{
+			desktop.Sidecar().Identity().SidecarId: "desktop", phoneCore.Identity().SidecarId: "phone", benHost.Sidecar().Identity().SidecarId: "Ben's host",
+		})
 		closing.finish(ctx, t)
 	})
 }

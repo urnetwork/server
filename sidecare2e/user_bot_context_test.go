@@ -134,6 +134,7 @@ func TestE2eUserBot4(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer source.Close()
+		showUserBotAgent(t, closing, "desktop", "the conversation", source, bot4FirstPrompt, bot4SecondAnswer)
 		if err := source.Run().Mark(ctx, sidecar.HarnessMarkPrivate); err != nil {
 			t.Fatal(err)
 		}
@@ -302,6 +303,7 @@ func TestE2eUserBot4(t *testing.T) {
 		}
 		forkAgent := userBot4Agent(t, desktopHarness, fork.AgentId.String())
 		defer forkAgent.Close()
+		showUserBotAgent(t, closing, "desktop", "the fork", forkAgent, bot4ForkPrompt, bot4ForkReply)
 		userBot4Inherited(t, desktopCore, forkAgent)
 		userBot4Prompt(ctx, t, forkAgent, bot4ForkPrompt)
 		userBot4ModelCalls(t, "desktop fork", desktopModel, 3)
@@ -336,6 +338,7 @@ func TestE2eUserBot4(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer longRun.Close()
+		showUserBotAgent(t, closing, "desktop", "the long conversation", longRun, bot4AutoSummary)
 		compacted := make(chan *sidecar.HarnessEvent, 1)
 		remove := longRun.Subscribe(func(event *sidecar.HarnessEvent) {
 			if event.Type == sidecar.HarnessEventCompactionEnd {
@@ -407,8 +410,11 @@ func TestE2eUserBot4(t *testing.T) {
 		})
 		const written = "answer in the signed runs"
 		effects := closing.Effects()
-		for _, run := range []sidecar.Id{sourceRunId, sourceRunId, continuedRunId, continuedRunId, fork.NewRunId} {
-			effects.Did(written, run.String())
+		// two turns, two and the summary Dana asked for between them, and one
+		for run, count := range map[sidecar.Id]int{sourceRunId: 2, continuedRunId: 3, fork.NewRunId: 1} {
+			for index := range count {
+				effects.Did(written, fmt.Sprintf("%s %d", run, index+1))
+			}
 		}
 		effects.Read(written, func(ctx context.Context) ([]string, error) {
 			runs := []string{}
@@ -417,12 +423,18 @@ func TestE2eUserBot4(t *testing.T) {
 				if err != nil {
 					return nil, err
 				}
-				runs = append(runs, slices.Repeat([]string{run.String()}, len(view.Calls))...)
+				for index := range view.Calls {
+					runs = append(runs, fmt.Sprintf("%s %d", run, index+1))
+				}
 			}
 			return runs, nil
 		})
-		expectUserBotNetwork(closing, network, map[sidecar.Id]string{desktopId: "desktop", witnessId: "witness", phoneId: "phone"},
-			"sidecar_admit by desktop", "repo_create(vault) by desktop", "sidecar_admit by desktop")
+		// an inbox for each conversation's agent: the desk's, the phone's two, the fork's, the long one's and the interrupted one's
+		expectUserBotNetwork(closing, network, []string{longPrompt, bot4ContinuePrompt, bot4ForkPrompt, bot4ManualSummary, bot4AutoSummary},
+			map[sidecar.Id]string{desktopId: "desktop", witnessId: "witness", phoneId: "phone"},
+			"sidecar_admit by desktop", "repo_create(vault) by desktop", "repo_create(agents) by desktop", "repo_create(agent) by desktop",
+			"sidecar_admit by desktop", "repo_create(agent) by phone", "repo_create(agent) by phone", "repo_create(agent) by desktop",
+			"repo_create(agent) by desktop", "repo_create(agent) by phone")
 		closing.finish(ctx, t)
 		qualification.finish(t, world)
 	})
@@ -719,7 +731,13 @@ func userBot4Harness(t testing.TB, core *sidecar.Sidecar, model *computetest.Scr
 // Opens the app's normal mobile view of its native Harness.
 func userBot4PhoneView(t testing.TB, app *sdk.Sidecar) *sdk.SidecarHarness {
 	t.Helper()
-	view, err := app.NewHarness(userBot4Json(t, map[string]any{"workspace_directory": t.TempDir(), "mobile": true}))
+	return userBot4PhoneViewIn(t, app, t.TempDir())
+}
+
+// The same view of an app that keeps its agents' files in directory, as a phone's does in its cache.
+func userBot4PhoneViewIn(t testing.TB, app *sdk.Sidecar, directory string) *sdk.SidecarHarness {
+	t.Helper()
+	view, err := app.NewHarness(userBot4Json(t, map[string]any{"workspace_directory": directory, "mobile": true}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1081,8 +1099,10 @@ type userBot4CrashInput struct {
 	StateDir    string
 	KeyValues   map[string]string
 	ReceiptPath string
-	VaultId     sidecar.Id
-	PhoneId     sidecar.Id
+	// where the app keeps its agents' files
+	WorkspaceDir string
+	VaultId      sidecar.Id
+	PhoneId      sidecar.Id
 }
 
 // The abrupt exit receipt names the committed run and preserves platform keys
@@ -1104,7 +1124,7 @@ func userBot4Crash(ctx context.Context, t testing.TB, phone *userSdkPhone, phone
 	input := userBot4CrashInput{
 		ApiUrl: phone.space.GetConfiguredApiUrl(), PlatformUrl: phone.space.GetConfiguredPlatformUrl(),
 		StateDir: phone.settings.StateDir, KeyValues: userBot4PlatformKeys(phone.keyStore),
-		ReceiptPath: filepath.Join(t.TempDir(), "restart-receipt.json"), VaultId: vaultId, PhoneId: phoneId,
+		ReceiptPath: filepath.Join(t.TempDir(), "restart-receipt.json"), WorkspaceDir: t.TempDir(), VaultId: vaultId, PhoneId: phoneId,
 	}
 	executable, err := os.Executable()
 	if err != nil {
@@ -1133,6 +1153,14 @@ func userBot4Crash(ctx context.Context, t testing.TB, phone *userSdkPhone, phone
 	}
 	_, before := userBot4Rebuild(ctx, t, witness, vaultId, receipt.RunId, phoneId, bot4PhoneModel, 1)
 	userBot4CallContains(t, before[0], []string{bot4CrashPrompt}, nil)
+	// the killed app could not remove its agent's folder, which holds nothing of Dana's
+	left, err := filepath.Glob(filepath.Join(input.WorkspaceDir, "*"))
+	if err != nil || len(left) != 1 {
+		t.Fatalf("the killed app left the folders %q: %v", left, err)
+	}
+	if entries, err := os.ReadDir(left[0]); err != nil || len(entries) != 0 {
+		t.Fatalf("the killed app's agent left %v in its folder: %v", entries, err)
+	}
 
 	phone.keyStore = &s12SdkKeyStore{values: receipt.KeyValues}
 	phone.app = openUserSdkApp(t, phone)
@@ -1144,7 +1172,7 @@ func userBot4Crash(ctx context.Context, t testing.TB, phone *userSdkPhone, phone
 	}
 	engine := newUserBot4Model(t, true, userBot4Turn(bot4PhoneModel, bot4ReopenPrompt, "It opens before lunch."))
 	harness := userBot4Harness(t, reopenedCore, engine)
-	view := userBot4PhoneView(t, phone.app)
+	view := userBot4PhoneViewIn(t, phone.app, input.WorkspaceDir)
 	// the killed app could not release its session, so its claim stands for the rest of its term before the app that
 	// follows takes the run up
 	wait, stop := context.WithTimeout(ctx, sidecar.DefaultHarnessSettings().SessionClaimDuration+35*time.Second)
@@ -1224,7 +1252,7 @@ func runUserBot4CrashChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	harness := userBot4Harness(t, core, model)
-	view := userBot4PhoneView(t, app)
+	view := userBot4PhoneViewIn(t, app, input.WorkspaceDir)
 	agentId, err := view.NewAgent(userBot4Json(t, map[string]string{"name": "dana-interrupted", "model": bot4PhoneModel}))
 	if err != nil {
 		t.Fatal(err)
