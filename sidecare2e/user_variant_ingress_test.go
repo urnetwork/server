@@ -8,7 +8,6 @@
 package sidecare2e
 
 import (
-	"context"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -17,12 +16,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/miekg/dns"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar"
@@ -163,6 +162,18 @@ func newUserVariantIngress(t testing.TB, client *sidecar.SidecarSettings, settin
 	})
 	t.Setenv(connect.ExtraRootCAFileEnv, rootPath)
 	return self
+}
+
+// The sdk's app has no proxy setting and finds the front by name, so the worker's hosts file names each origin of the
+// table the binaries were built with, as testdata/store5 and its hosts file do (container/needs.tsv).
+func (self *userVariantIngress) requireHosts(t testing.TB) {
+	t.Helper()
+	for host := range self.services {
+		addresses, err := net.DefaultResolver.LookupNetIP(t.Context(), "ip", host)
+		if err != nil || slices.ContainsFunc(addresses, func(address netip.Addr) bool { return !address.Unmap().IsLoopback() }) {
+			t.Skipf("requires binaries built with a host table whose names the hosts file has on loopback (e2e run --host-table store5): %s is not there", host)
+		}
+	}
 }
 
 // Starts forwarding: every service through api, the platform's sockets to the exchange at platformUrl.
@@ -426,51 +437,4 @@ func (self *userVariantIngress) proxyFor(t testing.TB, device string) string {
 	}))
 	t.Cleanup(proxy.Close)
 	return proxy.URL
-}
-
-// Resolves hosts to loopback in this process until the test ends, and every other name to nothing: the sdk's app has no
-// proxy setting, so it finds the front by name.
-func resolveUserVariantHosts(t testing.TB, hosts []string) {
-	t.Helper()
-	packet, err := net.ListenPacket("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	served := map[string]bool{}
-	for _, host := range hosts {
-		served[strings.ToLower(dns.Fqdn(host))] = true
-	}
-	ready := make(chan struct{})
-	server := &dns.Server{PacketConn: packet, NotifyStartedFunc: func() { close(ready) },
-		Handler: dns.HandlerFunc(func(writer dns.ResponseWriter, query *dns.Msg) {
-			reply := new(dns.Msg).SetReply(query)
-			switch {
-			case len(query.Question) != 1 || !served[strings.ToLower(query.Question[0].Name)]:
-				reply.Rcode = dns.RcodeNameError
-			case query.Question[0].Qtype == dns.TypeA:
-				reply.Answer = []dns.RR{&dns.A{Hdr: dns.RR_Header{Name: query.Question[0].Name, Rrtype: dns.TypeA, Class: dns.ClassINET}, A: net.IPv4(127, 0, 0, 1)}}
-			}
-			_ = writer.WriteMsg(reply)
-		})}
-	done := make(chan error, 1)
-	go func() { done <- server.ActivateAndServe() }()
-	select {
-	case <-ready:
-	case err := <-done:
-		packet.Close()
-		t.Fatalf("start the variant world's private resolver: %v", err)
-	}
-	previous := net.DefaultResolver
-	net.DefaultResolver = &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _ string, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "udp", packet.LocalAddr().String())
-	}}
-	t.Cleanup(func() {
-		net.DefaultResolver = previous
-		if err := server.Shutdown(); err != nil {
-			t.Error(err)
-		}
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
-	})
 }

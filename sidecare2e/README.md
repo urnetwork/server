@@ -78,6 +78,29 @@ A case on whole networks says most of this with one `closing.expect(&caseNetwork
 
 `newCaseWorldClock(t, closing)` is one clock for a world: real time and an offset, so 72 hours or 30 days pass by the step while TLS and tokens keep real time. `runSequencer` gives it to the authorization log and its recovery windows, `runGraceWorker` runs the downgrade grace pass at each of its hours, and `Every` adds another worker. `advanceTo` runs each pass at its own time on the way. `runDevices` gives it to the devices, whose proofs api judges at real time, so a device's clock can be stepped by less than a minute. `Skewed` is one part whose clock is wrong. Postgres' `now()` does not move: a case that needs a row in the past writes it there.
 
+## Hosted, store and island worlds
+
+`newUserVariantWorld` opens Dana's network as `SIDECAR_E2E_VARIANT` names it, with the same handles on each, so one test body serves a case's three variants. `user_variant_proof_test.go` is the smallest one, and START-1 on `island`, START-2 on `store` and STORE-1 on both are the models.
+
+```go
+variant := userVariantOfEnv(t, userVariantHosted, userVariantStore, userVariantIsland) // the variants the case serves
+settings := DefaultUserVariantSettings(variant)
+settings.Configure = append(settings.Configure, closing.join) // the shared close
+world := newUserVariantWorld(t, settings)                     // or newUserVariantMailWorld, newUserVariantRecoveryWorld
+```
+
+| Variant | The network | Who holds its store |
+| --- | --- | --- |
+| `hosted` | on a compute plan | evs and gkm. `Owner` is its first device |
+| `store` | Community | `Nas`, a stock `ur daemon` designated with `ur indexer add --store`. The laptop and the phone join it by its safety number |
+| `island` | Community | the one device a case opens, the phone by default. `settings.Phone` and `settings.Laptop` choose. Two devices are two islands |
+
+`Phone` is an sdk app, `Laptop` and `Nas` are stock `ur` processes. `run`, `Terminal`, `Stop`, `Start` and `AwaitStorage` drive a `ur` device. `newUserVariantBase` stops before the sign-up, for a case that watches it: `SignUp`, `OpenDevices`, `NewPhone` with `StandPhone`, `NewNative` with `LoginNative`, `AddNative`, `AddPhone`, and `OpenNasIsland` with `DesignateNas` make each later step. `Grant`, `FileStatement`, `SaveHead` and `NameDevice` write to the network's log from the phone wherever that log is.
+
+Every device reaches the services through `Ingress`, at the origins of the host table built into it. `Calls` lists what a device asked, `AddFault` answers or loses the calls it matches and counts each, `SetOffline` cuts a device, and `CutAfter` cuts it in the middle of a transfer. On `store` and `island` a case ends by showing that evs and gkm were asked nothing and that `HostedTip` is 0.
+
+`newUserVariantRun` reads the seed and chaos of a scheduled row and logs its receipt at `Complete`. `newUserVariantPrivacy` plants canaries and looks for them where the services and the logs could show them. A row needs `tags=sidecar_native_s5`, and its test a `host-table` row in `container/needs.tsv`: the binaries carry the host table of `testdata/store5`, whose names the hosts file has on loopback.
+
 ## Redis process restart
 
 Run this selector on its own on Linux. Set `redis_fixture` to the absolute physical path of a fresh fixture directory owned by the worker with mode 0700. Set `redis_owner` to the unique label value used when provisioning that fixture. Use 1–64 ASCII letters, digits, dashes, or underscores, starting with a letter or digit.
