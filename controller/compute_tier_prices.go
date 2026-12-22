@@ -12,6 +12,15 @@ import (
 	"github.com/urnetwork/server"
 )
 
+// The providers this deployment enables, a new copy each call. A pending test puts its own in place.
+var computeTierProviderSettings = func() *computeservice.ComputeProviderSettings {
+	settings := computeservice.DefaultComputeProviderSettings()
+	if name, err := server.Env(); err == nil {
+		settings.Environment = name
+	}
+	return settings
+}
+
 // What this process lists private models by, as the compute host's HostDeps give the broker (computehost).
 type ComputeTierPolicy struct {
 	// The newest immutable policy verified under the deployment's trust roots.
