@@ -416,6 +416,10 @@ user stack default sidecare2e TestE2eUserPar9Instance
 user stack default sidecare2e TestE2eUserPar9Plan
 user stack default sidecare2e TestE2eUserPar10
 user stack hosted sidecare2e TestE2eUserPar11StoreRead
+user stack hosted sidecare2e TestE2eUserPick11 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick12 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick13 tags=sidecar_testhooks
+user stack hosted sidecare2e TestE2eUserPick14 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserPar12Sdk
 user stack default sidecare2e TestE2eUserPar12BusySession
 user stack default sidecare2e TestE2eUserPar13
