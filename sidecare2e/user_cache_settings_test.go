@@ -75,6 +75,10 @@ func (self *cache16World) extend(t testing.TB, clock *directFixtureClock) *direc
 	extension.device = func(settings *sidecar.SidecarSettings) {
 		device(settings)
 		settings.Harness.AskAndContinue = false
+		// An open run renews its session's lease every 30 seconds of the harness's clock, which the case moves by minutes
+		// at a time: the lease outlasts the case instead of lapsing in one move, as it would on a device left asleep.
+		settings.Harness.SessionClaimDuration, settings.Harness.SessionClaimMaxDuration = 24*time.Hour, 24*time.Hour
+		settings.Harness.SessionClaimRenewAfter = 12 * time.Hour
 	}
 	extension.catalog = func(model *protocol.InferCatalogModel) {
 		catalog(model)
