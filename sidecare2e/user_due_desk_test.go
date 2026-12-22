@@ -144,7 +144,16 @@ func withDueDesk(t *testing.T, options *dueOptions, run func(testing.TB, context
 		if options.Mail != nil {
 			options.Mail(t, ctx, stack)
 		}
-		run(t, ctx, stack.openDesk(ctx, t, executable))
+		desk := stack.openDesk(ctx, t, executable)
+		// the independent reviewer that programs and launched agents have unless their person says otherwise is IREV's to
+		// test (§49.10). Its calls would take the answers scripted for the agents here
+		if shown := desk.urYes(ctx, t, "harness", "reviewer", "none"); !strings.Contains(shown, "Turn off independent review for unattended runs?") {
+			t.Fatalf("ur harness reviewer none asked\n%s", shown)
+		}
+		if chosen, err := desk.laptop.Sidecar().HarnessReviewers(ctx); err != nil || chosen.Default.On {
+			t.Fatalf("independent review stayed on: %+v, %v", chosen, err)
+		}
+		run(t, ctx, desk)
 		stack.wantPlayed(t)
 	})
 }
@@ -272,6 +281,16 @@ func (self *dueStack) tails() string {
 	return text.String()
 }
 
+// Waits until an agent has nothing left to do, which with every answer given takes moments.
+func (self *dueStack) idle(ctx context.Context, t testing.TB, agent sidecar.HarnessAgent) {
+	t.Helper()
+	window, cancel := context.WithTimeout(ctx, 2*self.settings.TerminalTimeout)
+	defer cancel()
+	if err := agent.WaitForIdle(window); err != nil {
+		t.Fatalf("wait for %s: %v\n%s", agent.Name(), err, self.tails())
+	}
+}
+
 // Adds the role's next answer, held until the test releases it.
 func (self *dueRole) turn(t testing.TB, text string, calls ...*computetest.ScriptedToolCall) *dueTurn {
 	t.Helper()
@@ -374,9 +393,7 @@ func (self *dueDesk) knows(ctx context.Context, t testing.TB, models ...string) 
 		}
 		role.request(ctx, t, turn)
 		turn.stall.Release()
-		if err := agent.WaitForIdle(ctx); err != nil {
-			t.Fatal(err)
-		}
+		self.idle(ctx, t, agent)
 		agent.Close()
 	}
 }
