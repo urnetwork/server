@@ -447,11 +447,17 @@ func parToolResult(t testing.TB, request *sidecar.InferRequest, callId string) s
 	t.Helper()
 	for _, message := range request.Messages {
 		if message != nil && message.Role == sidecar.InferRoleTool && message.ToolCallId == callId {
-			return message.Text()
+			return parResultText(message)
 		}
 	}
 	t.Fatalf("the agent's context has no result of %s", callId)
 	return ""
+}
+
+// What a tool returned, without the meter's line, which the Harness adds after the newest result.
+func parResultText(message *sidecar.InferMessage) string {
+	text, _, _ := strings.Cut(message.Text(), "[sidecar] turn ")
+	return text
 }
 
 // The merged main the lead pushed is whole for stock git, reaches every child's branch and has the wanted tree.

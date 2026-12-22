@@ -39,6 +39,9 @@ func TestE2eUserPay6Names(t *testing.T) {
 		names := newQuotaDowngradeNames(t, "sam-names", 2)
 		defer names.close()
 		ctx, world, networkId := names.ctx, names.world, names.network.NetworkId
+		// api installs this at its start. Without it every network counts as in its first week, which holds one published
+		// name on any plan, a cap that no purchase lifts (§21.7); Sam's is a month old.
+		world.T3().OnClose(itBridgeInstallAbuseStanding(world.T3().Context()))
 		store := openUserPay6AppStore(t, world, names.network, "sam-names")
 		names.savePolicy(`,"requests":[{"src":["autogroup:member"],"dst":["dns:alpha","sock:tls/443/alpha",` +
 			`"dns:zeta","sock:tls/443/zeta","dns:third","sock:tls/443/third"],` +

@@ -482,6 +482,8 @@ func newUserTierStorageOwner(ctx context.Context, t testing.TB, world *userTierS
 	network := userStoreNetwork(ctx, t, world.World, 1)
 	laptop := network.Owner()
 	phone := openUserSdkPhone(ctx, t, world.space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
+	// the phone counts the days to a deletion by the ledger's days
+	sdk.SetSidecarComputeClockForTest(t, phone.app.Compute(), world.clock)
 	userFindAdmitPhone(ctx, t, laptop, phone.app)
 	world.awaitApiProjection(ctx, laptop)
 	world.credit(ctx, network.NetworkId, computemodel.ComputeLotKindSubscription, world.storage.GrantNanoUsd)

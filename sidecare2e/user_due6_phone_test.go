@@ -76,11 +76,15 @@ func (self *due6Desk) reachFrom(ctx context.Context, t testing.TB, phone *userSd
 		stop()
 		sessions.Wait()
 	})
-	core.UseDeviceSshDialForTest(t, func(_ context.Context, network, device sidecar.Id) (net.Conn, error) {
+	core.UseDeviceSshDialForTest(t, func(ctx context.Context, network, device sidecar.Id) (net.Conn, error) {
 		if network != networkId || device != laptopId {
 			return nil, fmt.Errorf("the overlay has no device %s", device)
 		}
-		near, far := net.Pipe()
+		// both ends of an SSH handshake write first, which a net.Pipe never finishes
+		near, far, err := userBot5Stream(ctx)
+		if err != nil {
+			return nil, err
+		}
 		sessions.Go(func() {
 			// the phone reads its own end's error, so this side's adds nothing
 			_ = endpoint.Serve(serveCtx, far)
@@ -93,17 +97,18 @@ func (self *due6Desk) reachFrom(ctx context.Context, t testing.TB, phone *userSd
 // Opens the laptop's runs on the phone, this one among them.
 func (self *due6Phone) open(ctx context.Context, t testing.TB, run *due6Run) {
 	t.Helper()
-	refused, opened, listed := 0, false, ""
+	refused, opened, listed := []error{}, false, ""
 	defer func() {
 		if !opened {
-			t.Logf("the phone's list was refused %d times with %q, and last read %s", refused, sidecar.ErrMemberTeamScopeRefused, listed)
+			t.Logf("the phone's list was refused with %v, and last read %s", refused, listed)
 		}
 	}()
 	awaitPassiveVaultT3(t, ctx, "the laptop's Harness on the phone", func(context.Context) (bool, error) {
 		raw, err := self.view.Harnesses(`{"live":true}`)
-		if errors.Is(err, sidecar.ErrMemberTeamScopeRefused) {
-			// a list read while the signed configuration moves is discarded, and the person refreshes it
-			refused++
+		if errors.Is(err, sidecar.ErrMemberTeamScopeRefused) || errors.Is(err, sidecar.ErrHarnessRpcRefused) {
+			// a list read while either device's signed configuration moves is discarded, by the roster or by the link it
+			// opened, and the person refreshes it
+			refused = append(refused, err)
 			return false, nil
 		}
 		if err != nil {

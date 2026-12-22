@@ -40,6 +40,8 @@ type userPar12Session struct {
 	relay *sidecar.AttachedHarnessRelay
 	name  string
 	model string
+	// what each of the session's hooks shows of it
+	hook sidecar.AttachedHarnessHook
 
 	stateLock sync.Mutex
 	recorded  []sidecar.AttachedTaskOrigin
@@ -64,20 +66,34 @@ func openUserPar12Session(ctx context.Context, t testing.TB, host *sidecar.Attac
 	if harness.readOnly {
 		permission = "plan"
 	}
-	if err := host.Observe(ctx, session.relay, &sidecar.AttachedHarnessHook{
+	session.hook = sidecar.AttachedHarnessHook{
 		NetworkId: networkId, Process: process, Binary: harness.binary, Version: harness.version, Session: session.name,
 		Project: harness.project, Directory: t.TempDir(), Permission: permission, ReadOnly: harness.readOnly,
-		Model: "recorded", Effort: "high", Start: true, Paths: []string{"hook"},
+		Model: "recorded", Effort: "high",
 		RecordStart: func(_ context.Context, origin sidecar.AttachedTaskOrigin) error {
 			session.stateLock.Lock()
 			defer session.stateLock.Unlock()
 			session.recorded = append(session.recorded, origin)
 			return nil
 		},
-	}); err != nil {
+	}
+	// its first hook, inside a turn its own person started
+	start := session.hook
+	start.Start, start.Paths = true, []string{"hook"}
+	if err := host.Observe(ctx, session.relay, &start); err != nil {
 		t.Fatalf("open the recorded %s session: %v", harness.binary, err)
 	}
 	return session
+}
+
+// The session's next hook: its turn's end where idle, else one inside a turn.
+func (self *userPar12Session) show(ctx context.Context, t testing.TB, idle bool) {
+	t.Helper()
+	hook := self.hook
+	hook.Idle = idle
+	if err := self.host.Observe(ctx, self.relay, &hook); err != nil {
+		t.Fatalf("the %s session's hook: %v", self.relay.Binary, err)
+	}
 }
 
 // The runs the session's record says it started, in order.
@@ -104,10 +120,11 @@ func (self *userPar12Session) look(ctx context.Context, t testing.TB) {
 	}
 }
 
-// The session's turn is over: it takes the next run, which must be this one, and
-// answers it.
+// The session's turn is over: it takes the next run, which must be this one,
+// answers it in a turn of its own and ends that turn.
 func (self *userPar12Session) work(ctx context.Context, t testing.TB, run, task, answer string) {
 	t.Helper()
+	self.show(ctx, t, true)
 	delivery, err := self.host.Next(ctx, self.relay, self.name, "hook", true)
 	if err != nil || delivery == nil {
 		t.Fatalf("the idle %s session took no run: %v", self.relay.Binary, err)
@@ -115,8 +132,20 @@ func (self *userPar12Session) work(ctx context.Context, t testing.TB, run, task,
 	if delivery.Thread.String() != run || !strings.HasSuffix(delivery.Text, task) || delivery.NewSession {
 		t.Fatalf("the idle session took %+v, want %s %q", delivery, run, task)
 	}
+	self.show(ctx, t, false)
+	self.look(ctx, t)
+	self.show(ctx, t, true)
 	if err := self.host.Complete(ctx, self.relay, self.name, "hook", delivery.Thread, answer, "completed", ""); err != nil {
 		t.Fatalf("answer %q: %v", task, err)
+	}
+}
+
+// The session's turn is over and no run is left for it.
+func (self *userPar12Session) rest(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.show(ctx, t, true)
+	if delivery, err := self.host.Next(ctx, self.relay, self.name, "hook", true); err != nil || delivery != nil {
+		t.Fatalf("the idle %s session with nothing queued took %+v: %v", self.relay.Binary, delivery, err)
 	}
 }
 
@@ -350,6 +379,9 @@ func withUserPar12Desk(t *testing.T, name string, run func(context.Context, test
 			awaitWorldRepoKeys(t, ctx, world.World, network, registration.InboxRepoId)
 		}
 		methods := append(sidecar.DaemonComputeDisclosureMethods(nil), userFlRunMethods()...)
+		methods = append(methods, sidecar.HarnessInstructionsDaemonMethods(func(ctx context.Context, call *sidecar.DaemonCall) bool {
+			return call.Sidecar.HarnessAncestor(ctx, int(call.Hello.PeerPid))
+		})...)
 		app := net6SdkApp(t, ctx, phone.Sidecar(), append(methods, sidecar.HarnessDaemonMethods()...))
 		// Sam reads each notice before accepting it
 		shown, err := app.Disclosures()

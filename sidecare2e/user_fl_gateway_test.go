@@ -161,8 +161,9 @@ func deliverUserFlMail(t testing.TB, ctx context.Context, world *World, mailbox 
 }
 
 // Checks what the member's other device reads of the laptop's sessions: one
-// run for each, with its tool calls as the daemon saw them, once each and in
-// order, and one model call for each answer the TEE model gave.
+// run for each, with every tool call as the installed hooks saw it begin and,
+// where it answered, end, once each and in order; the one write as the daemon
+// saw it; and one model call for each answer the TEE model gave.
 func (self *userFlMember) checkSessions(t testing.TB, ctx context.Context, writer, reader int, teeCalls int, sessions ...*userFlSession) {
 	t.Helper()
 	if err := self.records[writer].Flush(ctx); err != nil {
@@ -175,7 +176,8 @@ func (self *userFlMember) checkSessions(t testing.TB, ctx context.Context, write
 	if _, err := record.FetchBodies(ctx, self.vaultId, nil); err != nil {
 		t.Fatalf("open the member's record: %v", err)
 	}
-	runs, tools, modelCalls := map[string]string{}, map[string][]string{}, 0
+	runs, modelCalls := map[string]string{}, 0
+	begun, answered, observed := map[string][]string{}, map[string][]string{}, map[string][]string{}
 	for _, entry := range record.Entries(self.vaultId) {
 		header := entry.Header.Header
 		if entry.State != sidecar.RecordEntryLive || entry.BodyInvalid || !bytes.Equal(header.GetWriterSidecarId(), laptopId.Bytes()) {
@@ -199,9 +201,30 @@ func (self *userFlMember) checkSessions(t testing.TB, ctx context.Context, write
 			if err := proto.Unmarshal(entry.Body, body); err != nil {
 				t.Fatal(err)
 			}
-			if name, ok := strings.CutPrefix(body.GetToolName(), "ur/"); ok && sidecar.RecordSource(header.GetSource()) == sidecar.RecordSourceObserved {
-				tools[runId] = append(tools[runId], name)
+			name, ok := strings.CutPrefix(body.GetToolName(), "ur/")
+			if !ok {
+				t.Fatalf("the record holds a call of %q, which no session made", body.GetToolName())
 			}
+			if sidecar.RecordSource(header.GetSource()) == sidecar.RecordSourceObserved {
+				observed[runId] = append(observed[runId], name)
+			} else {
+				answered[runId] = append(answered[runId], name)
+			}
+		case sidecar.RecordKindHookEvent:
+			body := &protocol.HookEventBody{}
+			if err := proto.Unmarshal(entry.Body, body); err != nil {
+				t.Fatal(err)
+			}
+			if body.GetEvent() != "PreToolUse" {
+				continue
+			}
+			var payload struct {
+				ToolName string `json:"tool_name"`
+			}
+			if err := json.Unmarshal(body.GetPayload(), &payload); err != nil {
+				t.Fatalf("read a recorded PreToolUse: %v", err)
+			}
+			begun[runId] = append(begun[runId], strings.TrimPrefix(payload.ToolName, "mcp__ur__"))
 		case sidecar.RecordKindModelCall:
 			body := &protocol.ModelCallBody{}
 			if err := proto.Unmarshal(entry.Body, body); err != nil {
@@ -216,8 +239,10 @@ func (self *userFlMember) checkSessions(t testing.TB, ctx context.Context, write
 	}
 	for _, session := range sessions {
 		runId, recorded := runs[session.sessionId]
-		if !recorded || !slices.Equal(tools[runId], session.tools) {
-			t.Fatalf("the record holds %v of session %s's tool calls %v (run recorded: %t)", tools[runId], session.sessionId, session.tools, recorded)
+		writes := slices.DeleteFunc(slices.Clone(session.answered), func(name string) bool { return name != "evs_write" })
+		if !recorded || !slices.Equal(begun[runId], session.tools) || !slices.Equal(answered[runId], session.answered) || !slices.Equal(observed[runId], writes) {
+			t.Fatalf("session %s called %v and was answered %v; the record holds %v begun, %v answered and %v from the daemon (run recorded: %t)",
+				session.sessionId, session.tools, session.answered, begun[runId], answered[runId], observed[runId], recorded)
 		}
 	}
 	if modelCalls != teeCalls {

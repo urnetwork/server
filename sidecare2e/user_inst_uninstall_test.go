@@ -169,6 +169,21 @@ func userOffChanges(before map[string]string, after map[string]string) []string 
 	return changes
 }
 
+// What of <state> an uninstall that keeps the data still changes: ur uninstall retires its records of the harnesses it
+// left, and the daemon writes its log, its push versions and its bridge's posture until it stops.
+var userOffStateChange = regexp.MustCompile(`^gone harness/(edits/|skills/)?claude\.json$|^(gone|changed|new) support-log/[0-9-]+\.seg$|` +
+	`^(changed|new) net/[0-9a-f-]+/subprotocol/push-versions$|^(gone|changed|new) bridge/[0-9a-f-]+/(posture|state-[0-9]+)$`)
+
+// Holds that <state> is as it was: its identity, keys, configuration and content byte for byte.
+func requireUserOffAsItWas(t testing.TB, on *userOffComputer, before map[string]string) {
+	t.Helper()
+	for _, change := range userOffChanges(before, userOffFiles(t, on, on.State(), nil)) {
+		if change = strings.Replace(change, on.State()+"/", "", 1); !userOffStateChange.MatchString(change) {
+			t.Errorf("%s: %s is not as it was: %s", on.Name, on.State(), change)
+		}
+	}
+}
+
 // Dana takes ur off four Linux computers by the one command on ur.io, each by the way it came. She keeps its data by the
 // return key alone, and her phone still lists every one of them, offline.
 func TestE2eUserInst14(t *testing.T) {
@@ -237,7 +252,7 @@ func TestE2eUserInst14(t *testing.T) {
 			// nothing of ur's is left but the data, which is as it was
 			requireUserOffGone(ctx, tb, on)
 			requireUserOffOwn(tb, on, userOffClaudeFiles...)
-			tb.Logf("%s: %s: %q", on.Name, on.State(), userOffChanges(data, userOffFiles(tb, on, on.State(), nil)))
+			requireUserOffAsItWas(tb, on, data)
 			if data, err := on.ReadFile(vendor); on.Exists(vendor) && (err != nil || string(data) != other) {
 				tb.Errorf("%s: another vendor's ur changed: %v", on.Name, err)
 			}
@@ -292,7 +307,9 @@ func requireUserOffDry(ctx context.Context, t testing.TB, on *userOffComputer, a
 		t.Errorf("%s: %q ran %q", on.Name, argv, ran)
 	}
 	for _, write := range on.Writes()[writes:] {
-		if strconv.Itoa(write.Pid) != strings.TrimSpace(string(daemon)) {
+		// rpm asks whose a file is through SQLite, which tries for its two files in the package database and is refused
+		rpm := write.Kind == "open" && write.Refused && (write.Path == "/var/lib/rpm/rpmdb.sqlite-wal" || write.Path == "/var/lib/rpm/rpmdb.sqlite-shm")
+		if strconv.Itoa(write.Pid) != strings.TrimSpace(string(daemon)) && !rpm {
 			t.Errorf("%s: %q asked for %s %s", on.Name, argv, write.Kind, write.Path)
 		}
 	}
@@ -310,7 +327,7 @@ func userOffRemovals(on *userOffComputer, plan string) []string {
 			continue
 		}
 		if _, skills, found := strings.Cut(line, "Remove ur's skills for "); found {
-			_, skills, _ = strings.Cut(skills, " ")
+			_, skills, _ = strings.Cut(skills, " in ")
 			folder, names, _ := strings.Cut(skills, ":")
 			for _, name := range strings.Fields(names) {
 				paths = append(paths, folder+"/"+name+"/SKILL.md")

@@ -386,7 +386,7 @@ func cache16Bought(t testing.TB, call *computetest.FakeInferenceCall) (longer bo
 	return longer, call.MaxTokens == 1
 }
 
-// Under Auto the calls after a long gap ask for the longer lifetime, and the wait is renewed until Dana answers.
+// Under Auto the calls after a long gap ask for the longer lifetime, and a wait is renewed until Dana answers.
 func checkCache16Auto(t testing.TB, runs *cache16Runs) {
 	t.Helper()
 	for _, run := range [][]*computetest.FakeInferenceCall{runs.gaps, runs.openAi} {
@@ -403,7 +403,8 @@ func checkCache16Auto(t testing.TB, runs *cache16Runs) {
 	last := len(runs.wait) - 1
 	for index, call := range runs.wait {
 		longer, ping := cache16Bought(t, call)
-		if longer || ping != (0 < index && index < last) {
+		// the run's one gap, the wait of 23 minutes, pays for an hour from the call after it on
+		if longer != (index == last) || ping != (0 < index && index < last) {
 			t.Fatalf("the waiting run's call %d bought a longer lifetime %t, renewal %t", index+1, longer, ping)
 		}
 		// a renewal is the head and one word after it, which is all it can write

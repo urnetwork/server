@@ -181,6 +181,7 @@ func withParRemote(t *testing.T, timeout time.Duration, open func(ctx context.Co
 		stack.harness(t).SetHost(userBotFileWorkspace(stack.workspace))
 		stack.methods = append(sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), sidecar.DaemonComputeDisclosureMethods(nil)...)
 		stack.openDesktop(ctx, t, gitBinary, executable, binDir)
+		defer stack.reportRuns(t)
 		stack.turnReviewOff(ctx, t)
 		run(t, ctx, remote)
 	})
@@ -305,13 +306,13 @@ func (self *parSellers) checkCalls(t testing.TB, label string, before parSellerC
 		t.Fatalf("%s: engy took %d calls, SayGM %d and the third %d, want %d, %d and none",
 			label, now.engy-before.engy, now.saygm-before.saygm, now.third, engy, saygm)
 	}
-	if authorized := int(self.compute.authorizeCount.Load()); authorized != now.engy+now.saygm {
-		t.Fatalf("%s: the broker authorized %d calls and the sellers took %d", label, authorized, now.engy+now.saygm)
-	}
 	for _, seller := range []*computetest.FakeInferenceProvider{self.engy, self.saygm, self.third} {
 		if refusals := seller.Refusals(); len(refusals) != 0 {
 			t.Fatalf("%s: %s refused a request the case never scripted: %+v", label, seller.Host(), refusals[0])
 		}
+	}
+	if authorized := int(self.compute.authorizeCount.Load()); authorized != now.engy+now.saygm {
+		t.Fatalf("%s: the broker authorized %d calls and the sellers took %d", label, authorized, now.engy+now.saygm)
 	}
 	for _, call := range slices.Concat(self.engy.Calls(), self.saygm.Calls()) {
 		if call.DeclaredModel != directFixtureModelPart {
@@ -699,6 +700,7 @@ func parSellerAlone(ctx context.Context, t testing.TB, sellers *parSellers, besi
 			t.Fatalf("save %s: %v", name, err)
 		}
 		userBot4Flush(ctx, t, sellers.laptopRecord)
+		sellers.turnProgramReviewOff(ctx, t, program.Id.String())
 		slow, engyHeld := parSellerHeld(parSellerTurn(answer, 200))
 		defer engyHeld.Release()
 		sellers.engy.Script(slow)
@@ -720,14 +722,14 @@ func parSellerAlone(ctx context.Context, t testing.TB, sellers *parSellers, besi
 			sellers.checkCalls(t, name, before, 1, 1)
 			continue
 		}
-		waiting := func() bool {
-			return slices.ContainsFunc(sellers.harness(t).RunWaits(agent.Run().Id()).Open, func(record *sidecar.HarnessWaitRecord) bool { return record.Row == "K-5" })
+		if hedge == sidecar.HarnessHedgeOff {
+			if sellers.hedgeWaiting(t, agent) {
+				t.Fatal("a run that never hedges waits for a first token to hedge")
+			}
+			sellers.clock.advance(parSlowToken)
+		} else {
+			sellers.passFirstToken(ctx, t, agent)
 		}
-		if hedge == sidecar.HarnessHedgeOff && waiting() {
-			t.Fatal("a run that never hedges waits for a first token to hedge")
-		}
-		sellers.clock.advance(parSlowToken)
-		awaitPassiveVaultT3(t, ctx, name+"'s wait for a first token to pass", func(context.Context) (bool, error) { return !waiting(), nil })
 		// another run's whole call passes meanwhile, so a copy sent now would have been authorized by its end
 		sellers.engy.Script(parSellerTurn("Still here beside "+name+".", 200))
 		sellers.prompt(t, beside, "Are you there beside "+name+"?")
@@ -739,32 +741,71 @@ func parSellerAlone(ctx context.Context, t testing.TB, sellers *parSellers, besi
 	}
 }
 
+// Whether agent's run waits for a first token at this moment.
+func (self *parSellers) hedgeWaiting(t testing.TB, agent sidecar.HarnessAgent) bool {
+	t.Helper()
+	return slices.ContainsFunc(self.harness(t).RunWaits(agent.Run().Id()).Open, func(record *sidecar.HarnessWaitRecord) bool { return record.Row == "K-5" })
+}
+
+// Moves the clock past the wait for a first token of agent, which no one attends. The seller holds its answer a little
+// before the laptop starts to time the call, so the clock moves only once the wait shows that it does.
+func (self *parSellers) passFirstToken(ctx context.Context, t testing.TB, agent sidecar.HarnessAgent) {
+	t.Helper()
+	awaitPassiveVaultT3(t, ctx, agent.Name()+"'s wait for a first token", func(context.Context) (bool, error) { return self.hedgeWaiting(t, agent), nil })
+	self.clock.advance(parSlowToken)
+	awaitPassiveVaultT3(t, ctx, agent.Name()+"'s wait for a first token to pass", func(context.Context) (bool, error) { return !self.hedgeWaiting(t, agent), nil })
+}
+
 // Step 3's measured wait: after fifty short calls the hedge waits the device's own p95, not the catalog's figure.
 func parSellerMeasured(ctx context.Context, t testing.TB, sellers *parSellers, agent, unhedged sidecar.HarnessAgent) {
 	t.Helper()
 	before := sellers.counts()
+	defer func() {
+		if t.Failed() {
+			sizes := []int{}
+			for _, call := range sellers.engy.Calls() {
+				sizes = append(sizes, len(call.Body))
+			}
+			t.Logf("the requests engy took, in bytes: %v", sizes)
+		}
+	}()
+	// a device measures each prompt size on its own, so the readings are shared out and no conversation grows long
+	readers := []sidecar.HarnessAgent{unhedged}
+	for i := range 4 {
+		readers = append(readers, sellers.open(t, fmt.Sprintf("readings-%d", i+2), `,"tools":["read"],"hedge":"off"`))
+	}
+	// no one attends this one, so its slow calls are timed and never sent twice
+	alone, err := sellers.harness(t).NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: "slow-readings", Model: parEngyModel, Tools: []string{"read"}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i := range 50 {
 		answer := fmt.Sprintf("Reading %d is in.", i+1)
 		turn := parSellerTurn(answer, 200)
 		if i%12 != 0 {
+			reader := readers[i%len(readers)]
 			sellers.engy.Script(turn)
-			sellers.prompt(t, unhedged, fmt.Sprintf("Take reading %d.", i+1))
-			sellers.answered(ctx, t, unhedged, answer, parEngyModel)
+			sellers.prompt(t, reader, fmt.Sprintf("Take reading %d.", i+1))
+			sellers.answered(ctx, t, reader, answer, parEngyModel)
 			continue
 		}
 		// every twelfth is slow, five in all, so the p95 is one of them
 		held, stall := parSellerHeld(turn)
 		sellers.engy.Script(held)
-		sellers.prompt(t, unhedged, fmt.Sprintf("Take reading %d.", i+1))
+		if err := alone.Prompt(ctx, fmt.Sprintf("Take reading %d.", i+1), nil); err != nil {
+			t.Fatal(err)
+		}
 		awaitParStall(ctx, t, stall, "a slow reading")
-		sellers.clock.advance(parSlowToken)
+		sellers.passFirstToken(ctx, t, alone)
 		stall.Release()
-		sellers.answered(ctx, t, unhedged, answer, parEngyModel)
+		userBot4Idle(ctx, t, alone)
 	}
-	// this agent's hedge is off, so its slow calls went to engy alone though SayGM is named
+	// none of these agents sends a call twice, so all fifty went to engy alone though SayGM is named
 	sellers.checkCalls(t, "fifty short calls", before, 50, 0)
-	if waits := sellers.hedgeWaits(unhedged); len(waits) != 0 {
-		t.Fatal("an agent whose hedge is off waited to send one")
+	for _, reader := range readers {
+		if waits := sellers.hedgeWaits(reader); len(waits) != 0 {
+			t.Fatal("an agent whose hedge is off waited to send one")
+		}
 	}
 
 	before = sellers.counts()
@@ -816,6 +857,8 @@ func parSellerLedger(ctx context.Context, t testing.TB, sellers *parSellers, bes
 		}
 		return balance.BalanceNanoUsd == parSellerFunding-total, nil
 	})
+	// the broker's job writes the settled charges a person reads, which nothing here runs by itself
+	sellers.compute.bookNetworks(ctx, sellers.laptop.Sidecar().Identity().NetworkId)
 	counted, amounts := 0, map[int64]int{}
 	for _, amount := range charges {
 		amounts[amount]++

@@ -848,7 +848,14 @@ func userBot4Rebuild(ctx context.Context, t testing.TB, record *sidecar.SidecarR
 		}
 		if rebuilt.Check != sidecar.SessionCheckVerified || !rebuilt.Exact || rebuilt.Request == nil ||
 			!bytes.Equal(rebuilt.RequestSha256[:], rebuilt.CallSha256) {
-			t.Fatalf("call %d rebuilt as %s, exact=%t, fault=%q", i+1, rebuilt.Check, rebuilt.Exact, rebuilt.Fault)
+			why := []string{rebuilt.Why}
+			for _, node := range rebuilt.Path {
+				if node.Check != sidecar.SessionCheckVerified {
+					why = append(why, node.NodeId.String()+": "+node.Why)
+				}
+			}
+			t.Fatalf("call %d by %s rebuilt as %s, exact=%t, fault=%q, over %d nodes: %q", i+1, rebuilt.Renderer, rebuilt.Check, rebuilt.Exact,
+				rebuilt.Fault, len(rebuilt.Path), why)
 		}
 		rebuiltCalls = append(rebuiltCalls, rebuilt)
 	}

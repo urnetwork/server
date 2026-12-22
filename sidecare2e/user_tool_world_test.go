@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -174,6 +175,12 @@ func (self *userToolWorld) requirePrivateBut(t testing.TB, values map[string]str
 	for _, finding := range capture.Scan() {
 		if !allowed(finding) {
 			t.Errorf("the hosted side held %s in %s as %s: %s", finding.Needle, finding.Class, finding.Form, finding.Source)
+			// the newest lines of a device's log say which of them it was
+			for _, line := range self.SidecarLogLines(strings.TrimPrefix(finding.Source, "sidecar ")) {
+				if value := values[finding.Needle]; value != "" && strings.Contains(line, value) {
+					t.Logf("%s logged: %s", finding.Source, line)
+				}
+			}
 		}
 	}
 	objects, redisKeys, rows := stores.Counts()

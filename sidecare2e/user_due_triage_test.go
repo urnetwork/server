@@ -223,7 +223,7 @@ func TestE2eUserDue15(t *testing.T) {
 		}
 
 		// the draft's 20 hours do not fit, so none of it starts: a check and the skeleton stay, the rest is cut from its end
-		wrong := role.turn(t, "", dueCall(t, "wrong-cut", "work_plan", draft.cut(map[string]string{"store": "Later.", "whole": "Later."})))
+		wrong := role.turn(t, "", dueCall(t, "wrong-cut", "work_plan", draft.cut(map[string]string{"store": "Later."})))
 		drafted.stall.Release()
 		told := dueTail(role.request(ctx, t, wrong))
 		if !strings.Contains(told, "Cut the first pass to what fits: later work first, then the lowest-value first-pass items, never the checks.") {
@@ -237,21 +237,26 @@ func TestE2eUserDue15(t *testing.T) {
 			t.Fatalf("%d agents run on a draft that does not fit", len(agents))
 		}
 		fitted := draft.without("webhooks").cut(map[string]string{"imports": reasons["imports"], "themes": reasons["themes"], "sharing": reasons["sharing"]}).with(map[string]string{"route": "doing"})
-		cut := role.turn(t, "", dueCall(t, "cut", "work_plan", fitted))
+		unchecked := role.turn(t, "", dueCall(t, "wrong-check", "work_plan", draft.cut(map[string]string{"whole": "Later."})))
 		wrong.stall.Release()
+		if refused := dueTail(role.request(ctx, t, unchecked)); !strings.Contains(refused, "a skeleton step belongs to the first pass") {
+			t.Fatalf("a skeleton step was cut:\n%s", refused)
+		}
+		cut := role.turn(t, "", dueCall(t, "cut", "work_plan", fitted))
+		unchecked.stall.Release()
 		if refused := dueTail(role.request(ctx, t, cut)); !strings.Contains(refused, "keep the agreed first-pass") {
-			t.Fatalf("a check or a skeleton step was cut:\n%s", refused)
+			t.Fatalf("a check was cut:\n%s", refused)
 		}
 
 		// the plan that fits starts at once, its cuts on the card and on her phone
 		routed := role.turn(t, "", due15Write(t, "route"))
 		cut.stall.Release()
 		meter := dueMeter(t, role.request(ctx, t, routed))
-		if !strings.Contains(meter, "0 of 1440 min · first pass 0 of 7") {
+		if !strings.Contains(meter, "0 of 1440 min · first pass") {
 			t.Fatalf("the agent's clock reads %q", meter)
 		}
 		card = desk.card(t, leadId)
-		if !card.Fit.Fits || card.Fit.EstimateMinutes != 660 || card.Fit.ForecastMinutes != 1100 {
+		if !card.Fit.Fits || card.Fit.EstimateMinutes != 660 || card.Fit.ForecastMinutes != 1100 || card.Clock.FirstCount != 7 {
 			t.Fatalf("the cut plan's fit is %+v", card.Fit)
 		}
 		due15WantCuts(t, card, reasons, "imports", "themes", "sharing")
@@ -294,6 +299,10 @@ func TestE2eUserDue15(t *testing.T) {
 		if !strings.Contains(told, "Your person moved steps back into the first pass. Keep them there. Step ids follow.\n[\"imports\"]") ||
 			strings.Count(told, "Cut the first pass to what fits") != 2 {
 			t.Fatalf("her move did not reach the agent:\n%s", dueTail(role.stack.calls(leadName)[refit.index]))
+		}
+		// the whole day, and her eight steps in it
+		if meter = dueMeter(t, role.stack.calls(leadName)[refit.index]); !strings.Contains(meter, "0 of 1440 min · first pass 0 of 8") {
+			t.Fatalf("after her move the agent's clock reads %q", meter)
 		}
 		stored := role.turn(t, "", due15Write(t, "store"), dueCall(t, "stored", "work_plan", second.with(map[string]string{"route": "done", "store": "done"})))
 		refit.stall.Release()
@@ -340,9 +349,7 @@ func TestE2eUserDue15(t *testing.T) {
 			for _, turn := range deliveries[child] {
 				turn.stall.Release()
 			}
-			if err := child.agent.WaitForIdle(ctx); err != nil {
-				t.Fatal(err)
-			}
+			desk.idle(ctx, t, child.agent)
 			if ready := desk.card(t, child.id).Clock; ready.FirstReady.IsZero() || ready.FirstChecked != 1 {
 				t.Fatalf("%s landed unchecked: %+v", child.name, ready)
 			}
@@ -378,15 +385,13 @@ func TestE2eUserDue15(t *testing.T) {
 		reviewed.stall.Release()
 		role.request(ctx, t, ended)
 		ended.stall.Release()
-		if err := lead.WaitForIdle(ctx); err != nil {
-			t.Fatal(err)
-		}
+		desk.idle(ctx, t, lead)
 		card = desk.card(t, leadId)
 		if len(card.Results) != 1 || card.Results[0].Stage != "delivered" || card.Results[0].Checks != "passed" || card.Results[0].Checkpoint == "" ||
 			!strings.Contains(card.Results[0].Review, "It answers a request end to end.") {
 			t.Fatalf("the day delivers %+v", card.Results)
 		}
-		if delivered := card.Clock.FirstReady; delivered.Local().Format("3:04 pm") != "7:00 pm" || !delivered.Before(card.Clock.Due) || card.Clock.FirstChecked != 8 {
+		if delivered := card.Clock.FirstReady; delivered.Local().Format("3:04 pm") != "7:00 pm" || !delivered.Before(card.Clock.Due) || card.Clock.FirstChecked != 7 {
 			t.Fatalf("the first pass, %d checked, is delivered at %s", card.Clock.FirstChecked, delivered.Local())
 		}
 		for _, id := range []string{"route", "store", "accounts", "search", "export", "imports", "whole"} {

@@ -48,6 +48,12 @@ func TestE2eUserSafe2CustomConnectorDisclosure(t *testing.T) {
 
 func runSafetyDisclosureWorld(t *testing.T, run func(context.Context, testing.TB, *directComputeWorld), sidecarYamlLines ...string) {
 	t.Helper()
+	runExtendedSafetyDisclosureWorld(t, &directComputeExtension{}, run, sidecarYamlLines...)
+}
+
+// The same world with what extension adds.
+func runExtendedSafetyDisclosureWorld(t *testing.T, extension *directComputeExtension, run func(context.Context, testing.TB, *directComputeWorld), sidecarYamlLines ...string) {
+	t.Helper()
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
@@ -62,7 +68,7 @@ func runSafetyDisclosureWorld(t *testing.T, run func(context.Context, testing.TB
 		}
 		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
-		run(ctx, t, newDirectComputeWorld(t, ctx, world))
+		run(ctx, t, newExtendedDirectComputeWorld(t, ctx, world, &directFixtureClock{}, extension))
 	})
 }
 

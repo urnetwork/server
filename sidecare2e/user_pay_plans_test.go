@@ -111,7 +111,7 @@ func newUserPay6ClosedWorld(t testing.TB, closing *caseClose) *computeLedgerWorl
 	return world
 }
 
-// Two whole contracts and a short third.
+// Community's transfer allowance, more than any one contract.
 func userPay6FreeTransfer() model.ByteCount {
 	return 2*controller.MaxContractTransferByteCount + controller.MaxContractTransferByteCount/2
 }
@@ -123,7 +123,8 @@ func runUserPay6Plans(ctx context.Context, world *computeLedgerStripeFixture, co
 	defer model.Testing_SetSidecarLimits(model.NetworkTierPro, map[string]int64{
 		"sidecar_clients": userPay6ProDevices, "config_bases_per_min": 6000,
 	})()
-	defer worldInstallTeamData(int64(4 * controller.MaxContractTransferByteCount))()
+	// a contract takes at most an eighth of what is left (§20.6), so Pro's allowance holds the largest one twice over
+	defer worldInstallTeamData(int64(16 * controller.MaxContractTransferByteCount))()
 	teamSettings := DefaultWorldTeamSettings()
 	teamSettings.Name = "ana-plan"
 	teamSettings.SidecarLimits["config_bases_per_min"] = 6000
@@ -216,18 +217,21 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 	reader := userHomeDowngradeRepo(t, phone, repoId)
 	requireUserPay6DeviceRefusal(ctx, t, sam, userPay6FreeDevices)
 	provideUserPay6(ctx, t, world.World, phone)
+	// Each contract takes an eighth of what is left, down to the smallest contract, and the transfer is refused once less
+	// than that is left (§20.6). evs meters what it carried on the same allowance, a batch at a time.
+	metered := userPay6MeteredTransfer(ctx, t, sam)
 	spent := model.ByteCount(0)
 	for {
 		byteCount := requestUserPay6Contract(ctx, t, world.World, laptop, phone)
 		if byteCount == 0 {
 			break
 		}
-		if spent += byteCount; userPay6FreeTransfer() < spent {
-			t.Fatalf("Community's contracts hold %d bytes of its %d", spent, userPay6FreeTransfer())
+		if spent += byteCount; userPay6FreeTransfer() < metered+spent {
+			t.Fatalf("Community's contracts hold %d bytes beside %d metered, of its %d", spent, metered, userPay6FreeTransfer())
 		}
 	}
-	if spent != userPay6FreeTransfer() {
-		t.Fatalf("Community refused a transfer at %d bytes, want %d", spent, userPay6FreeTransfer())
+	if left := userPay6FreeTransfer() - userPay6MeteredTransfer(ctx, t, sam) - spent; controller.MinContractTransferByteCount <= left {
+		t.Fatalf("Community refused a transfer with %d bytes left, enough for a contract of %d", left, controller.MinContractTransferByteCount)
 	}
 	t.Log("PAY-6 Community refused another device and a transfer")
 	companion.stage(userPay6CommunityRefusal)
@@ -411,6 +415,22 @@ func requestUserPay6Contract(ctx context.Context, t testing.TB, world *World, fr
 		t.Fatalf("read the granted contract: %+v, %v", stored, err)
 	}
 	return model.ByteCount(stored.TransferByteCount)
+}
+
+// The bytes the services have debited network's transfer allowance.
+func userPay6MeteredTransfer(ctx context.Context, t testing.TB, network *WorldNetwork) model.ByteCount {
+	t.Helper()
+	state, err := caseTransferLedger(ctx, []*sidecart3.T3Network{network.T3Network})
+	if err != nil {
+		t.Fatalf("read the services' debits: %v", err)
+	}
+	metered := int64(0)
+	for _, line := range state.Lines {
+		if line.Account == network.Name {
+			metered -= line.Amount
+		}
+	}
+	return model.ByteCount(metered)
 }
 
 func callUserPay6Control(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device, message proto.Message) []*connectprotocol.Frame {

@@ -270,9 +270,7 @@ func userTool3Turn(match *computetest.ScriptedMatch, calls ...*computetest.Scrip
 // What the desk's agent was last told its decided write came to.
 func (self *userTool3) told() *sidecar.CalendarWriteResult {
 	self.t.Helper()
-	calls := self.world.desk.model.Calls()
-	messages := calls[len(calls)-1].Request.Messages
-	return self.written(messages[len(messages)-1].Text())
+	return self.written(self.world.desk.lastRead())
 }
 
 // The write result in text.

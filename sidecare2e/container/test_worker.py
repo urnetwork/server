@@ -201,9 +201,16 @@ class BuildTest(unittest.TestCase):
         self.assertEqual(1, len(self.build.hosts))
 
     def test_a_release_ur_is_built_by_sidecar_and_named_to_its_test(self):
-        ordinary, release = self.phases("TestE2eUserStore5", "TestE2eUserInst4")
+        scripts = self.folder / "scripts"
+        scripts.mkdir()
+        for name in ("install.sh", "uninstall.sh", "install.js"):
+            (scripts / name).write_text("exit 0\n", encoding="utf-8")
+        with mock.patch.object(worker, "RELEASE_SCRIPTS", scripts):
+            ordinary, release = self.phases("TestE2eUserStore5", "TestE2eUserInst4")
         self.assertEqual("release-ur-store5", self.build.manifest["inputs"]["TestE2eUserInst4"]["UR_E2E_RELEASE_UR"]["file"])
-        self.assertEqual({"release-ur-store5"}, set(self.build.shard_files([release])) - set(self.build.shard_files([ordinary])))
+        files = self.build.shard_files([release])
+        self.assertEqual({"release-ur-store5", "install.sh", "uninstall.sh"}, set(files) - set(self.build.shard_files([ordinary])))
+        self.assertEqual(scripts / "uninstall.sh", files["uninstall.sh"])
         commands = (self.folder / "commands").read_text(encoding="utf-8").splitlines()
         [command] = [command for command in commands if command.startswith("run ")]
         self.assertIn(f"-replace api_hosts_v1.json={worker.HOST_TABLES}/store5/api_hosts_v1.json", command)

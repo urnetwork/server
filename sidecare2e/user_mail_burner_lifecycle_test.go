@@ -911,8 +911,9 @@ func checkBurnerDkimRetirement(ctx context.Context, t testing.TB, world *World, 
 	if result.FailedCount != 0 || result.RemovedFromDnsCount != 1 {
 		t.Fatalf("expiring the burned label's final selector: %+v", result)
 	}
+	// a name the zone no longer holds is its wildcard's, whose TXT is the null SPF (§12.7)
 	if _, err := world.AwaitDnsAnswer(ctx, owner, dns.TypeTXT, func(answer *dns.Msg) bool {
-		return answer.Authoritative && (answer.Rcode == dns.RcodeSuccess || answer.Rcode == dns.RcodeNameError) && len(answer.Answer) == 0
+		return answer.Authoritative && dnsAnswerHoldsSignedTxt(answer, owner, dnsCertsNullSpf)
 	}, nil); err != nil {
 		t.Fatal(err)
 	}

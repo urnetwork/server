@@ -315,30 +315,6 @@ func requireUserPay4Charges(ctx context.Context, world *computeLedgerWorld, devi
 	}
 }
 
-// Makes the owner's member vault, where a device keeps its agents' sessions and its enclaves' settings, and binds the
-// first device's record to it.
-func createUserPayVault(ctx context.Context, world *World, network *WorldNetwork) {
-	t := world.t
-	t.Helper()
-	device := network.Owner()
-	evs, err := device.EvsClient()
-	if err != nil {
-		t.Fatal(err)
-	}
-	vaultId, err := createWorldMemberVault(ctx, network)
-	if err != nil {
-		t.Fatalf("create %s's member vault: %v", device.Name, err)
-	}
-	awaitWorldRepoKeys(t, ctx, world, network, vaultId)
-	record, err := device.Sidecar().Record()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := record.BindMemberReplica(device.Follower().Client(), evs); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // The direct fixture has already made the devices' shared vault. Bind their
 // normal approval replicas without creating another vault.
 func userPayBudgetApprovals(ctx context.Context, world *computeLedgerWorld, laptop, phone *sidecart3.T3Device) *computeBudgetApproval {
