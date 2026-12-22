@@ -617,10 +617,11 @@ func userBot4ModelCalls(t testing.TB, phase string, model *computetest.ScriptedM
 		last := userBot4LastModelMessage(call)
 		if call.Err != nil || i != call.Turn || last == nil {
 			var role sidecar.InferRole
+			text := ""
 			if last != nil {
-				role = last.Role
+				role, text = last.Role, last.Text()
 			}
-			t.Errorf("%s model attempt %d matched turn %d, last role %q, error %v", phase, i+1, call.Turn, role, call.Err)
+			t.Errorf("%s model attempt %d matched turn %d, last role %q, error %v, last message: %.2000s", phase, i+1, call.Turn, role, call.Err, text)
 		}
 	}
 	if t.Failed() {

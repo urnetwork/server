@@ -378,6 +378,8 @@ func withUserPar12Desk(t *testing.T, name string, run func(context.Context, test
 			}
 			return covered == 2, nil
 		})
+		// a session is claimed under the laptop's own right to write its record
+		userProgramWriter(ctx, t, laptop)
 		host, err := laptop.Sidecar().NewAttachedHarnessHost()
 		if err != nil {
 			t.Fatal(err)
@@ -387,7 +389,8 @@ func withUserPar12Desk(t *testing.T, name string, run func(context.Context, test
 		}
 		run(ctx, t, &userPar12Desk{world: world.World, host: host, device: laptop, laptop: laptop.Sidecar(), phone: &userPar12Runs{runs: app.HarnessRuns()}, app: app, vaultId: vaultId,
 			cli: newUserModelPolicyCli(t, ctx, executable, laptop.Sidecar(), userFlRunMethods()...)})
-	})
+		// an open session's offer is a file with no versions, which only format 2 takes
+	}, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 }
 
 // PAR-12's busy sessions as far as a run can wait for one: a run its sender

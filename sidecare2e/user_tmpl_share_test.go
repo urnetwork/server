@@ -45,9 +45,9 @@ var tmpl18Filed = regexp.MustCompile(`Waiting for approval ([0-9a-f-]{36})`)
 func TestE2eUserTmpl18(t *testing.T) {
 	qualification := qualifyUserReview(t, "TMPL-18", 3)
 	ran := false
-	withProgramShareWorld(t, func(t testing.TB, ctx context.Context, world *World, shares *programShareWorld) {
+	var engine *computetest.ScriptedModel
+	withProgramShareWorldOn(t, func(t testing.TB) { engine = tmplModels(t) }, func(t testing.TB, ctx context.Context, world *World, shares *programShareWorld) {
 		ran = true
-		engine := tmplModels(t)
 		repository := func() *templateRepository {
 			return &templateRepository{base: "1f0c", hosted: true, actions: true, files: map[string]string{"go.mod": "module api.example\n\ngo 1.27\n", "main.go": ""}}
 		}

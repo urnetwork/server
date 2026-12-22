@@ -97,7 +97,7 @@ func TestE2eUserCache4(t *testing.T) {
 			seller.cache.EvictAll()
 			turns := []*computetest.ScriptedTurn{}
 			for turn := range 3 {
-				turns = append(turns, userCacheTool(t, fmt.Sprintf("look-%d-%d", part, turn), "ls", map[string]any{"path": "."}))
+				turns = append(turns, userCacheTool(t, fmt.Sprintf("look-%d-%d", part, turn), "ls", map[string]any{"path": ".", "limit": 10 + turn}))
 			}
 			seller.script(t, append(turns, userCacheText(fmt.Sprintf("Part %d is empty.", part)))...)
 			tee.prompt(t, ctx, fmt.Sprintf("List part %d of the folder.", part))
@@ -117,8 +117,9 @@ func TestE2eUserCache4(t *testing.T) {
 
 		// 8 calls on the Messages model, each past the short lifetime of the last one's entries
 		turns := []*computetest.ScriptedTurn{}
+		// each asks for a little more, since the Harness steps in when an agent repeats one call
 		for turn := range 7 {
-			turns = append(turns, userCacheTool(t, fmt.Sprintf("check-%d", turn), "ls", map[string]any{"path": "."}))
+			turns = append(turns, userCacheTool(t, fmt.Sprintf("check-%d", turn), "ls", map[string]any{"path": ".", "limit": 10 + turn}))
 		}
 		if err := messages.model.Script(append(turns, userCacheText("The folder stayed empty."))...); err != nil {
 			t.Fatal(err)
@@ -133,7 +134,7 @@ func TestE2eUserCache4(t *testing.T) {
 		}
 
 		// the broker's metering of the same calls, booked by the real ledger
-		world.paidLot(ctx, core.Identity().NetworkId, 20*computeLedgerCredit)
+		userCache4TopUp(t, ctx, world, core.Identity().NetworkId, 20*computeLedgerCredit)
 		booked := 0
 		for _, calls := range []struct {
 			model string
@@ -374,6 +375,18 @@ func (self *directComputeWorld) settleUserCacheCall(ctx context.Context, dana *u
 		},
 	}, true); err != nil {
 		self.t.Fatal(err)
+	}
+}
+
+// Buys Dana a second lot, past the small one every network of the world starts with.
+func userCache4TopUp(t testing.TB, ctx context.Context, world *directComputeWorld, networkId sidecar.Id, amount int64) {
+	t.Helper()
+	credited, err := computeledger.ComputeCreditLot(world.computeLedgerWorld.env, ctx, world.computeLedgerWorld.settings, &computeledger.ComputeCreditRequest{
+		NetworkId: networkId, Kind: computemodel.ComputeLotKindPurchase, Market: computemodel.ComputeMarketGooglePlay,
+		MarketRef: "cache-share-" + networkId.String(), AmountNanoUsd: amount,
+	})
+	if err != nil || !credited.Credited || !credited.Projected {
+		t.Fatalf("credit Dana's second lot: %+v, %v", credited, err)
 	}
 }
 

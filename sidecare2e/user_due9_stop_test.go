@@ -51,6 +51,10 @@ func (self *due6Desk) sharedFile(ctx context.Context, t testing.TB, path, conten
 		t.Fatalf("share the repo of %s: %v", path, err)
 	}
 	awaitWorldRepoKeys(t, ctx, self.world, self.network, repoId)
+	// the phone writes only to a repo its own config names
+	if _, err := self.phone.core.ConfigFollower().Client().WaitFor(ctx, self.owner.Follower().Client().Pin().GetVersion()); err != nil {
+		t.Fatalf("follow the repo of %s on the phone: %v", path, err)
+	}
 	version := uint64(0)
 	awaitPassiveVaultT3(t, ctx, path+" from the phone", func(ctx context.Context) (bool, error) {
 		written, err := self.phone.core.EvsClient().Repo(repoId).Write(ctx, &sidecar.EvsWriteArgs{Path: path, Content: strings.NewReader(content), Size: int64(len(content))})
@@ -352,8 +356,12 @@ func due9DropsUnfinished(ctx context.Context, t testing.TB, desk *due6Desk) {
 	})
 	card := run.card(t)
 	text := strings.Join(card.Lines(), "\n")
-	if run.file(t, "map.json") != "" || !slices.Equal(card.Left, []string{"Draw the map"}) ||
-		!strings.Contains(text, "first pass and 0 of 1 later items · 1 left for later") || !strings.Contains(text, "Later item 1 · tried, not kept at 4:") {
+	if len(card.Results) == 0 {
+		t.Fatalf("the unfinished map's run shows no result:\n%s", text)
+	}
+	due, stopped := run.requested.Add(60*time.Minute), card.Results[len(card.Results)-1].At
+	if run.file(t, "map.json") != "" || !slices.Equal(card.Left, []string{"Draw the map"}) || stopped.Before(due) || !stopped.Before(due.Add(time.Minute)) ||
+		!strings.Contains(text, "first pass and 0 of 1 later items · 1 left for later") || !strings.Contains(text, "Later item 1 · tried, not kept at "+due6Time(stopped)) {
 		t.Errorf("the unfinished map left the file %q and the card\n%s", run.file(t, "map.json"), text)
 	}
 	record := run.recorded(ctx, t)

@@ -255,24 +255,31 @@ func (self *quotaDowngradeNames) checkSuspension(lapsePlan func() time.Time, ren
 		t.Fatalf("the committed Pro lapse: %s, %s, %t", at, from, ok)
 	}
 
-	pass := func(at time.Time, want model.ApplyNetworkDowngradesResult) {
+	// Storage follows the tier at every pass and no clock. The bytes the network kept on the hosted store from before
+	// its move are over Pro's limit, which is none of them (§48.11), and never over Community's, which has no limit.
+	// Whether the pass or an evs usage batch before it moved the mark is no part of the plan, so the mark is held.
+	pass := func(at time.Time, storageOver bool, want model.ApplyNetworkDowngradesResult) {
 		t.Helper()
 		result, err := model.ApplyNetworkDowngrades(ctx, at, nil)
-		want.LookedCount = 1
+		want.LookedCount, want.StorageOverCorrected = 1, result.StorageOverCorrected
 		if err != nil || result != want {
 			t.Fatalf("downgrade pass at %s: %+v, %v, want %+v", at, result, err, want)
+		}
+		state, err := model.GetNetworkQuotaState(ctx, network.NetworkId)
+		if err != nil || state == nil || state.StoredByteCount <= 0 || state.StorageOver != storageOver {
+			t.Fatalf("the network's stored bytes after the pass at %s: %+v, %v, want over its storage limit %t", at, state, err, storageOver)
 		}
 		if count := model.DnsEntryCount(ctx, network.NetworkId); count != 2 {
 			t.Fatalf("the two enrolled DNS records after the pass: %d", count)
 		}
 	}
 	boundary := lapse.Add(14 * 24 * time.Hour)
-	pass(boundary.Add(-time.Minute), model.ApplyNetworkDowngradesResult{})
+	pass(boundary.Add(-time.Minute), false, model.ApplyNetworkDowngradesResult{})
 	requireQuotaDowngradeSuspension(t, ctx, world, network.NetworkId, "")
 	awaitPublic(keepHost)
 	awaitPublic(overHost)
 
-	pass(boundary, model.ApplyNetworkDowngradesResult{DnsWithheldCount: 1, TlsSuspendedCount: 1})
+	pass(boundary, false, model.ApplyNetworkDowngradesResult{DnsWithheldCount: 1, TlsSuspendedCount: 1})
 	requireQuotaDowngradeSuspension(t, ctx, world, network.NetworkId, overHost)
 	if _, err := world.AwaitDnsAnswer(ctx, serverName(overHost), dns.TypeTXT, quotaDowngradeTxtAbsent, nil); err != nil {
 		t.Fatal(err)
@@ -285,7 +292,7 @@ func (self *quotaDowngradeNames) checkSuspension(lapsePlan func() time.Time, ren
 	if _, _, ok := model.NetworkDowngradeTime(ctx, network.NetworkId); ok {
 		t.Fatal("the renewed Pro network still has a downgrade time")
 	}
-	pass(lapse.Add(20*24*time.Hour), model.ApplyNetworkDowngradesResult{DnsReleasedCount: 1, TlsLiftedCount: 1})
+	pass(lapse.Add(20*24*time.Hour), true, model.ApplyNetworkDowngradesResult{DnsReleasedCount: 1, TlsLiftedCount: 1})
 	requireQuotaDowngradeSuspension(t, ctx, world, network.NetworkId, "")
 	stopRenewed := startQuotaDowngradeEcho(t, ctx, world, device, overHost, serverName(overHost), tlsSettings, true)
 	defer stopRenewed()

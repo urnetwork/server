@@ -175,6 +175,20 @@ func (self *tierSite) feedReads() (answered int, dropped int) {
 	return self.reads, self.dropped
 }
 
+// Empties the browser's cache, as the time between two visits does: the API
+// lets a browser keep the price list for five minutes, and the browser's clock
+// does not move with the world's.
+func (self *tierSite) forget() {
+	t := self.t
+	t.Helper()
+	var target struct{ TargetId string }
+	self.browser.call(t, "", "Target.createTarget", map[string]string{"url": "about:blank"}, &target)
+	var session struct{ SessionId string }
+	self.browser.call(t, "", "Target.attachToTarget", map[string]any{"targetId": target.TargetId, "flatten": true}, &session)
+	self.browser.call(t, session.SessionId, "Network.clearBrowserCache", nil, nil)
+	self.browser.call(t, "", "Target.closeTarget", map[string]string{"targetId": target.TargetId}, nil)
+}
+
 // One tab on the products page.
 type tierPage struct {
 	site      *tierSite

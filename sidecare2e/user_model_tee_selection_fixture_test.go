@@ -340,7 +340,7 @@ func (self *userModel4SelectionFixture) checkRecord(t testing.TB, record *sideca
 		// The Harness binds its receipt to signed context nodes, not a provider request id.
 		callContext := body.GetContext()
 		outputNodeIds := callContext.GetOutputNodeIds()
-		if !callContext.GetExact() || callContext.GetRenderer() != "harness-1" ||
+		if !callContext.GetExact() || callContext.GetRenderer() != sidecar.SessionRendererHarness3 ||
 			len(callContext.GetRequestSha256()) != sha256.Size || len(outputNodeIds) != 1 {
 			t.Fatal("the signed Harness receipt did not retain its exact request context")
 		}
