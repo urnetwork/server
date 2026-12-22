@@ -133,7 +133,7 @@ On `store` and `island` the world turns on Community's rules at api (`model.Netw
 
 ## Redis process restart
 
-`TestE2eComputeLedgerAfterRedisProcessRestart` needs the extra tag `sidecar_redis_restart_diagnostics` and a namespace with only loopback up. It starts a second `redis-server` on loopback port 56401 for the ledger, stops that process once PostgreSQL holds both outstanding states, sees a fresh connection refused, and starts another. The new process must have its own process and run ids and hold no key, and the coordinator Redis on 56379 must stay the same process throughout.
+`TestE2eComputeLedgerAfterRedisProcessRestart` needs a namespace with only loopback up. It starts a second `redis-server` on loopback port 56401 for the ledger, stops that process once PostgreSQL holds both outstanding states, sees a fresh connection refused, and starts another. The new process must have its own process and run ids and hold no key, and the coordinator Redis on 56379 must stay the same process throughout.
 
 The test takes `redis-server` from the PATH or the end-to-end image. Set `SIDECAR_LEDGER_REDIS_SERVER` to its command, words split at spaces, to use another. Without one the test reports `not run`. It uses fresh Redis sockets and synthetic inference outcomes at the ledger controller.
 
