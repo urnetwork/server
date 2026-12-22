@@ -31,6 +31,7 @@ const (
 	irevFinding = "The note names the wrong version."
 	// the program's work that needs no answer from Dana
 	irevOtherWork = "next.json"
+	irevPlanCall  = "plan"
 	// how the run and its card name a delivery that failed
 	irevFailed = "Didn't pass review"
 )
@@ -455,7 +456,15 @@ func (self *userReviewMailbox) script(t testing.TB, release *userReviewRelease, 
 			turn(&computetest.ScriptedMatch{Model: irevWorker, ToolCallId: "after", ToolResultText: "Successfully wrote"}, "The next plan is written. The message is waiting for Dana."))
 	}
 	if !scheduled {
-		// An unscheduled run is told what became of its call, and says so to the agent that started it.
+		// A run with no signed schedule writes down what it understood before it changes a file.
+		plan := turn(&computetest.ScriptedMatch{Model: irevWorker}, "", userReviewCall(t, irevPlanCall, sidecar.AgentToolWorkPlan, map[string]any{
+			"goal": "The release note is sent.", "done": "The recipient has the note.", "first_pass": []string{"send"}, "deadline": "none was given",
+			"steps": []map[string]string{{"id": "send", "title": "Send the release note", "state": string(sidecar.AgentWorkDoing)}}})...)
+		plan.Usage = &sidecar.InferUsage{InputTokens: 120, OutputTokens: 19}
+		if err := self.model.Script(plan); err != nil {
+			t.Fatal(err)
+		}
+		// It is told what became of its call, and says so to the agent that started it.
 		turns = append(turns, turn(&computetest.ScriptedMatch{Model: irevWorker}, "The note was never sent. Nobody answered."), turn(&computetest.ScriptedMatch{Model: irevJudge}, irevPass),
 			turn(&computetest.ScriptedMatch{Model: irevWorker}, "received"))
 	}
@@ -694,6 +703,7 @@ func (self *userReviewDesk) judge(ctx context.Context, t testing.TB, release *us
 					t.Fatalf("the call %s to %s failed: %s", id, tool, result)
 				}
 				switch {
+				case tool == sidecar.AgentToolWorkPlan && id == irevPlanCall && len(delivery.cards) == 0 && delivery.schedule == (sidecar.Id{}):
 				case tool == "write" && id == "save" && len(delivery.cards) == 0:
 				case tool == "write" && id == "after" && delivery.parked != nil:
 					otherWork = true
@@ -812,9 +822,8 @@ type userReviewLeft struct {
 	release *userReviewRelease
 	child   sidecar.HarnessAgent
 	parked  *sidecar.HarnessParkedCall
-	// the calls the scripted models had before the run's first
+	// the calls the scripted models had before the run's work, which its plan comes before
 	start int
-	turns []*computetest.ScriptedTurn
 }
 
 // An agent that one of Dana's agents started, with no schedule and nobody
@@ -834,10 +843,10 @@ func (self *userReviewDesk) unscheduled(ctx context.Context, t testing.TB, relea
 		t.Fatal(err)
 	}
 	userProgramIdle(ctx, t, lead)
-	left := &userReviewLeft{desk: self, release: release, start: len(self.model.Calls())}
-	stall, turns := self.script(t, release, false)
+	// its first call is the plan
+	left := &userReviewLeft{desk: self, release: release, start: len(self.model.Calls()) + 1}
+	stall, _ := self.script(t, release, false)
 	defer stall.Release()
-	left.turns = turns
 	events, unsubscribe := self.watch(ctx)
 	defer unsubscribe()
 	if left.child, err = self.harness.Launch(ctx, lead.Id(), &sidecar.HarnessLaunchSpec{Name: release.name, Model: irevWorker, Instructions: irevProgramTask, Tools: tools}); err != nil {
