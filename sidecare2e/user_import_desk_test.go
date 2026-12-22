@@ -38,14 +38,19 @@ var errUserImportNoRoom = errors.New("this desk's provider opens no room")
 type userImportDesk struct {
 	*userImportWorld
 	provider *userImportProvider
+	closing  *caseClose
+	// How many imports Dana said yes to at her terminal and answered on her phone.
+	answered int
 }
 
-// Runs a case at the desk, with the provider in place of the world's price alone.
-func runUserImportDesk(t *testing.T, settings *userImportWorldSettings, run func(ctx context.Context, t testing.TB, desk *userImportDesk)) {
+// Runs a case at the desk, with the provider in place of the world's price alone, and ends it with the shared close.
+func runUserImportDesk(t *testing.T, caseId string, settings *userImportWorldSettings, run func(ctx context.Context, t testing.TB, desk *userImportDesk)) {
 	t.Helper()
-	if settings.HourNanoUsd != 0 {
-		t.Fatal("the desk's provider sets its own price")
+	if settings.HourNanoUsd != 0 || settings.ConfigureWorld != nil {
+		t.Fatal("the desk's provider sets its own price, and its close joins the world")
 	}
+	closing := newCaseClose(t, caseId, nil)
+	settings.ConfigureWorld = closing.join
 	runUserImportWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportWorld) {
 		defer func() {
 			if t.Failed() {
@@ -58,7 +63,10 @@ func runUserImportDesk(t *testing.T, settings *userImportWorldSettings, run func
 			t.Fatal(err)
 		}
 		t.Cleanup(remove)
-		run(ctx, t, &userImportDesk{userImportWorld: world, provider: installUserImportProvider(ctx, t, world.desk)})
+		world.public.expectWindowEnds(closing, userImportWindowCount)
+		desk := &userImportDesk{userImportWorld: world, provider: installUserImportProvider(ctx, t, world.desk), closing: closing}
+		run(ctx, t, desk)
+		desk.finishClose(ctx, t)
 	})
 }
 
@@ -131,8 +139,12 @@ func openUserImportTerminal(ctx context.Context, t testing.TB, cli *userGatewayC
 func (self *userImportDesk) featuredCards(ctx context.Context, t testing.TB, flags ...string) []sidecar.ProgramImportCard {
 	t.Helper()
 	cards := []sidecar.ProgramImportCard{}
-	if err := json.Unmarshal([]byte(self.desk.mustRun(ctx, append([]string{"import", "featured", "--json"}, flags...)...)), &cards); err != nil {
+	shown := self.desk.mustRun(ctx, append([]string{"import", "featured", "--json"}, flags...)...)
+	if err := json.Unmarshal([]byte(shown), &cards); err != nil {
 		t.Fatal(err)
+	}
+	for _, card := range cards {
+		self.shows("ur import featured", shown, card.Skill.Name, card.Skill.Repo)
 	}
 	return cards
 }
@@ -197,9 +209,13 @@ func (self *userImportDesk) acknowledges(terminal *userToolTerminal) {
 func (self *userImportDesk) declines(ctx context.Context, t testing.TB, reference *sidecar.ProgramImportReference, reads ...string) {
 	t.Helper()
 	fields := reference.Fields
-	newCasePerson(nil, "dana", nil).decline(ctx, t, "phone", self.phone.app, &casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: userImportAction,
-		Reads: append([]string{"sealed_detail.name: " + reference.Name, "sealed_detail.import.source: " + fields.Source,
-			"sealed_detail.import.commit: " + fields.Commit, "sealed_detail.import.budget_month: " + userImportUsd(fields.BudgetMonth)}, reads...)})
+	reads = append([]string{"sealed_detail.name: " + reference.Name, "sealed_detail.import.source: " + fields.Source,
+		"sealed_detail.import.commit: " + fields.Commit, "sealed_detail.import.budget_month: " + userImportUsd(fields.BudgetMonth)}, reads...)
+	item := newCasePerson(self.closing, "dana", nil).decline(ctx, t, "phone", self.phone.app,
+		&casePersonCard{Kind: sdk.SidecarApprovalKindRequest, Action: userImportAction, Reads: reads})
+	self.closing.Screens().Says("phone", "approval", reads...)
+	self.closing.Effects().Did("import request", item.ApprovalId.String())
+	self.answered += 1
 }
 
 // Dana reads the review args ask for at her terminal and says yes there, then no on her phone, whose card must say each
@@ -214,11 +230,22 @@ func (self *userImportDesk) declinesImport(ctx context.Context, t testing.TB, ar
 	terminal.answer("y")
 	terminal.expect(reference.Name + ": waiting for your approval")
 	self.declines(ctx, t, reference, reads...)
-	if text, err := terminal.wait(); err == nil {
-		t.Fatalf("a declined import ended well:\n%s", text)
-	}
+	self.requireDeclined(t, terminal)
 	self.requireRequests(t, before+1)
 	self.requireNothingFiled(ctx, t)
+}
+
+// Fails unless the terminal that asked for an import ends saying that Dana declined it and what that leaves.
+func (self *userImportDesk) requireDeclined(t testing.TB, terminal *userToolTerminal) {
+	t.Helper()
+	text, err := terminal.wait()
+	if err == nil {
+		t.Fatalf("a declined import ended well:\n%s", text)
+	}
+	self.shows("a declined import", text, sidecar.ErrProgramImportDeclined.Error())
+	if !strings.Contains(text, sidecar.ErrProgramImportDeclined.Error()) {
+		t.Fatalf("the terminal does not say that the import was declined:\n%s", text)
+	}
 }
 
 // In a chaos run, makes the case's one fault and counts it.

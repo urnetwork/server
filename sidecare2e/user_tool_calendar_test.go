@@ -426,16 +426,7 @@ func planUserTool3OnGoogle(ctx context.Context, t testing.TB, sam *userTool3) si
 	t.Helper()
 	const ask = "Put the producer's changes on my work calendar."
 	world, desk, days, services := sam.world, sam.world.desk, sam.days, sam.services
-	if err := services.google.AddUser(&computetest.FakeOauthUserArgs{Name: userTool3WorkAccount}); err != nil {
-		t.Fatal(err)
-	}
-	if err := services.calendar.AddAccount(&computetest.FakeCalendarAccountArgs{Protocol: computetest.FakeCalendarGoogle, Name: userTool3WorkAccount}); err != nil {
-		t.Fatal(err)
-	}
-	calendarId, err := services.calendar.AddCalendar(userTool3WorkAccount, &computetest.FakeCalendarArgs{Name: "Work", TimeZone: userCalendarZone, Default: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	calendarId := sam.openWork()
 	put := func(id string, title string, start time.Time, length time.Duration, recurrence ...string) error {
 		at := func(at time.Time) map[string]any {
 			return map[string]any{"dateTime": at.Format(time.RFC3339), "timeZone": userCalendarZone}
@@ -462,23 +453,7 @@ func planUserTool3OnGoogle(ctx context.Context, t testing.TB, sam *userTool3) si
 		t.Fatal(err)
 	}
 
-	browser := services.browser(&computetest.FakeOauthConsent{User: userTool3WorkAccount})
-	if screen, err := services.signInAtDesk(ctx, desk, browser, "connect", "google", "--feature=calendar", "--label="+userTool3Work); err != nil ||
-		!strings.Contains(screen, "connected   "+userTool3Work+": ") {
-		t.Fatalf("connect Google at the desk: %v\n%s", err, screen)
-	}
-	terminal := startUserToolTerminal(t, desk.cli.command(ctx, desk.cli.executable, "calendar", "link", "set", userTool3Work, "--google", "--connection="+userTool3Work))
-	terminal.expect("Save this link? [y/N] ")
-	terminal.answer("y")
-	screen, err := terminal.wait()
-	services.show(screen)
-	if err != nil || !strings.Contains(screen, "saved       "+userTool3Work+": Work") {
-		t.Fatalf("ur calendar link set: %v\n%s", err, screen)
-	}
-	services.awaitConnection(ctx, world.phone.app.Core(), userTool3Work, nil)
-	if link := sam.awaitLink(ctx, world.phone.app.Core(), userTool3Work); link.Form != sidecar.CalendarLinkFormGoogle || !link.Writable || link.Default {
-		t.Fatalf("the phone reads the work calendar as %+v", link)
-	}
+	sam.connectWork(ctx)
 
 	letter := &userToolLetter{
 		From: "producer@studio.example", Subject: "Week two",
