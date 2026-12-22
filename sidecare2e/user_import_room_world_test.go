@@ -154,7 +154,10 @@ func (self *userImportRoomWorld) openImports(ctx context.Context, t testing.TB) 
 		}
 	}
 	self.chooseModels(ctx, t)
-	self.enclaves.paidLot(ctx, self.desk.core.Identity().NetworkId, 20*computeLedgerCredit)
+	networkId := self.desk.core.Identity().NetworkId
+	// the broker launches nothing for a network whose standing it has not loaded, and the fixture's ledger answers standing
+	self.compute.ledger.allowNetwork(networkId)
+	self.enclaves.paidLot(ctx, networkId, 20*computeLedgerCredit)
 	self.sponsor = self.enclaves.newSponsor(ctx, self.desk.device, nil, self.desk.record, self.phoneRecord, self.desk.gate)
 	self.awaitPhoneHarnesses(ctx, t)
 }
