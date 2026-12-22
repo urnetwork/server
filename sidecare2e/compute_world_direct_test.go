@@ -84,6 +84,19 @@ type directComputeWorld struct {
 	engine         *computeservice.ComputeEngine
 	serviceLog     *sidecartest.PrivacyCapture
 	authorizeCount atomic.Int64
+	extension      *directComputeExtension
+}
+
+// What a case adds to the direct world before its broker starts. A nil member adds nothing.
+type directComputeExtension struct {
+	// Edits the broker's settings, and the policy before it is signed.
+	settings func(*computeservice.ComputeEngineSettings)
+	policy   func(*sidecar.ComputePolicy)
+	// Gives the catalog's further models. The world's stores are open, and its policy is signed.
+	models func(context.Context, *directComputeWorld) []*protocol.InferCatalogModel
+	// Edits the dependencies of each broker run, and each caller's fixture.
+	deps   func(*computeservice.ComputeEngineDeps)
+	caller func(*sidecar.EnrolledDirectInferTestArgs)
 }
 
 // Starts a fixture broker in the same world and with the same real API mounts
@@ -96,6 +109,12 @@ func newDirectComputeWorld(t testing.TB, ctx context.Context, world *computeLedg
 
 // Installs the fixture provider and the ordinary broker on the given world's clock and stores.
 func newDirectComputeWorldWithClock(t testing.TB, ctx context.Context, world *computeLedgerWorld, clock *directFixtureClock) *directComputeWorld {
+	t.Helper()
+	return newExtendedDirectComputeWorld(t, ctx, world, clock, &directComputeExtension{})
+}
+
+// The same world with what extension adds.
+func newExtendedDirectComputeWorld(t testing.TB, ctx context.Context, world *computeLedgerWorld, clock *directFixtureClock, extension *directComputeExtension) *directComputeWorld {
 	t.Helper()
 	signer := &directFixtureSigner{key: computetest.NewFakeBtauthSigner(t.Name(), "private spending hotkey")}
 	provider, err := computetest.NewFakeInferenceProvider(&computetest.FakeInferenceProviderArgs{
@@ -118,6 +137,9 @@ func newDirectComputeWorldWithClock(t testing.TB, ctx context.Context, world *co
 	}
 	policy := fakePolicy.NewPolicy(1)
 	policy.Direct.Providers = []*sidecar.ComputePolicyDirect{provider.PolicyDirect()}
+	if extension.policy != nil {
+		extension.policy(policy)
+	}
 	signed, err := fakePolicy.Sign(policy, computetest.FakePolicySignerPolicy)
 	if err != nil {
 		t.Fatal(err)
@@ -142,11 +164,14 @@ func newDirectComputeWorldWithClock(t testing.TB, ctx context.Context, world *co
 	settings.Providers.Environment = "direct-fixture"
 	settings.Providers.EnvironmentKinds["direct-fixture"] = computeservice.ComputeDeploymentDevelopment
 	settings.Providers.ProviderEnvironments[computeservice.ComputeProviderIdEngy] = []string{"direct-fixture"}
+	if extension.settings != nil {
+		extension.settings(settings)
+	}
 	result := &directComputeWorld{
 		computeLedgerWorld: world, clock: clock, provider: provider, signer: signer, fakePolicy: fakePolicy,
 		policy: signed, tickets: tickets, settings: settings, key: key, region: proxyAddr.Addr(),
 		caches: make(chan *sidecar.AclGateCache, 1), engines: make(chan *computeservice.ComputeEngine, 1),
-		serviceLog: sidecartest.NewPrivacyCapture(),
+		serviceLog: sidecartest.NewPrivacyCapture(), extension: extension,
 	}
 	result.ledger = newDirectFixtureLedger(world)
 	result.publishCatalog(ctx)
@@ -194,6 +219,9 @@ func (self *directComputeWorld) publishCatalog(ctx context.Context) {
 			Host: direct.ApiHost, ReceiverHotkey: direct.ReceiverHotkey, Targets: targets,
 		})
 	}
+	if self.extension.models != nil {
+		catalogModels = append(catalogModels, self.extension.models(ctx, self)...)
+	}
 	now := self.clock.Now()
 	store := computeservice.NewComputeCatalogStore(db, self.settings.Broker)
 	err = store.Publish(ctx, &computeservice.ComputeCatalogVersion{
@@ -240,6 +268,9 @@ func (self *directComputeWorld) runDirectCompute(ctx context.Context, listeners 
 		// The production broker asks the real ledger about the request's provider.
 	}); err != nil {
 		return err
+	}
+	if self.extension.deps != nil {
+		self.extension.deps(deps)
 	}
 	engine, err := computeservice.NewComputeEngine(ctx, host, self.settings, deps)
 	if err != nil {
@@ -313,6 +344,8 @@ func (self *directComputeWorld) awaitCaller(ctx context.Context, device *sidecar
 // The actual enrolled device and the two fixture handoff channels it owns.
 type directComputeCaller struct {
 	device *sidecart3.T3Device
+	// its member's vault, set by addCallers
+	vaultId sidecar.Id
 	*sidecar.EnrolledDirectInferTest
 	keeps        *directFixtureEvents
 	policyDevice *computetest.FakePolicyDevice
@@ -358,7 +391,9 @@ func (self *directComputeWorld) addCallersWithFunding(ctx context.Context, name 
 	self.ledger.allowNetwork(identity.NetworkId)
 	callers := make([]*directComputeCaller, 0, count)
 	for _, device := range network.Clients {
-		callers = append(callers, self.attachDirectCaller(ctx, device))
+		caller := self.attachDirectCaller(ctx, device)
+		caller.vaultId = vaultId
+		callers = append(callers, caller)
 	}
 	return callers
 }
@@ -386,11 +421,15 @@ func (self *directComputeWorld) attachDirectCaller(ctx context.Context, device *
 	}
 	keeps := &directFixtureEvents{}
 	session := &directFixtureEgress{provider: self.provider, exitId: sidecar.NewId()}
-	infer, err := sidecar.NewEnrolledDirectInferForTest(&sidecar.EnrolledDirectInferTestArgs{
+	args := &sidecar.EnrolledDirectInferTestArgs{
 		Device: device.Sidecar(), Policy: policy.Gate, PolicyStore: policy.Store, BrokerHttp: self.apiClient(),
 		Egress: session, ProviderRoots: self.provider.RootCAs(), Settlement: keeps, Reporter: keeps,
 		Marks: directFixtureMarks{device: device.Sidecar()},
-	})
+	}
+	if self.extension.caller != nil {
+		self.extension.caller(args)
+	}
+	infer, err := sidecar.NewEnrolledDirectInferForTest(args)
 	if err != nil {
 		self.t.Fatal(err)
 	}
