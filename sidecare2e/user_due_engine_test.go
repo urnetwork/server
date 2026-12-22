@@ -238,12 +238,17 @@ func (self *due30Engine) plan(finished bool) string {
 
 // The next step of whichever agent is asking, from the conversation it sent.
 func (self *due30Engine) answer(messages []*sidecar.InferMessage) (key, text string, tools []*sidecar.InferToolCall) {
-	last, lastCall := "", ""
+	last, lastCall, review := "", "", false
 	for _, message := range messages {
+		// An agent another agent launched has its result reviewed (§49.10).
+		review = review || message.Role == sidecar.InferRoleSystem && strings.HasPrefix(message.Text(), "Independently judge the delivery.")
 		if message.Role == sidecar.InferRoleUser {
 			last = message.Text()
 			for _, name := range self.later {
 				if strings.Contains(last, due30Draft(name)) {
+					if review {
+						return name + "/review", `{"pass":true,"severity":"none","reasons":[],"criteria":["The draft is written."]}`, nil
+					}
 					return name + "/draft", "The " + name + " draft is written.", nil
 				}
 			}
