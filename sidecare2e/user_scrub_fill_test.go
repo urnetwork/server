@@ -189,8 +189,9 @@ func TestE2eUserScrub6(t *testing.T) {
 		if words := "It sends the " + scrubTokenRule + " value you redacted to " + scrubGitApiHost; !strings.Contains(wait.Text, words) || !strings.Contains(wait.Text, marker) {
 			t.Fatalf("the card does not name the token's kind and where it goes:\n%s", wait.Text)
 		}
-		if reason, _ := desk.laptop.Sidecar().SafetyAskReason(wait.ApprovalId); reason != uint32(sidecar.SafetyReasonRule) {
-			t.Fatalf("the laptop asked Dana for reason %d, not by a rule", reason)
+		// the rule stands in the action itself, which ends the check before it judges anything (DESIGN-COMPUTE §27.7)
+		if reason, judged := desk.laptop.Sidecar().SafetyAskReason(wait.ApprovalId); judged {
+			t.Fatalf("the check judged the token's request, for reason %d", reason)
 		}
 		if keys := git.keys(t, "/repos/"+scrubGitApp+"/branches"); len(keys) != 0 {
 			t.Fatal("the request went before Dana decided")
@@ -207,8 +208,8 @@ func TestE2eUserScrub6(t *testing.T) {
 		}
 		history, ledger := desk.history(ctx, t), desk.ledger(ctx, t)
 		desk.checkPerson(t, ledger, history, wait.ApprovalId)
-		if verdict := ledger.verdicts[wait.ApprovalId]; verdict != nil && verdict.GetVerdict() != uint32(sidecar.SafetyVerdictAsk) {
-			t.Errorf("the check's verdict on the token's request is %v", verdict)
+		if verdict := ledger.verdicts[wait.ApprovalId]; verdict != nil {
+			t.Errorf("Dana's vault holds a verdict of the check's on the token's request: %v", verdict)
 		}
 
 		run.pass(t, desk.world, 2)
