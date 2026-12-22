@@ -67,7 +67,7 @@ func TestE2eUserPay6Names(t *testing.T) {
 			t.Fatalf("Sam's first record on Community: %v", err)
 		}
 		// a standing publish needs Pro (§8.5), so Community's one name is a short one
-		if err := publishUserPay6Host(ctx, t, names, grants, quotaDowngradeKeepHost); err != nil {
+		if err := publishUserPay6Host(ctx, t, names.network, grants, quotaDowngradeKeepHost, time.Hour); err != nil {
 			t.Fatalf("Sam's first publish on Community: %v", err)
 		}
 		requireRecordRefused(quotaDowngradeOverHost, 1)
