@@ -119,29 +119,29 @@ func (self *userReviewBudgetPath) Infer(ctx context.Context, call *sidecar.Infer
 
 // The device's own count of one agent's day, as `ur compute budget` prints it
 // and answers it to a script.
-func (self *userReviewTerminal) agentDay(t testing.TB, ctx context.Context, name, left string) *sidecar.ComputeBudgetView {
+func (self *userReviewTerminal) agentDay(t testing.TB, ctx context.Context, name, left string) *sidecar.ComputeBudgetRow {
 	t.Helper()
-	views := []*sidecar.ComputeBudgetView{}
+	rows := []*sidecar.ComputeBudgetRow{}
 	raw := self.run(t, ctx, "compute", "budget", "--json")
-	if err := json.Unmarshal([]byte(raw), &views); err != nil {
+	if err := json.Unmarshal([]byte(raw), &rows); err != nil {
 		t.Fatalf("ur compute budget --json: %v\n%s", err, raw)
 	}
-	index := slices.IndexFunc(views, func(view *sidecar.ComputeBudgetView) bool {
-		return view.Subject == sidecar.ComputeBudgetSubjectAgent && view.Name == name && view.Period == "day"
+	index := slices.IndexFunc(rows, func(row *sidecar.ComputeBudgetRow) bool {
+		return row.Subject == sidecar.ComputeBudgetNameAgent && row.Name == name && row.Period == "day"
 	})
 	if index < 0 {
 		t.Fatalf("ur compute budget lists no day of %s: %s", name, raw)
 	}
-	line := fmt.Sprintf("agent    %s  $5.00 a day, %s left  %s\n", views[index].SubjectId, left, name)
+	line := fmt.Sprintf("agent    %s  $5.00 a day, %s left  %s\n", rows[index].SubjectId, left, name)
 	if text := self.run(t, ctx, "compute", "budget"); !strings.Contains(text, line) {
 		t.Fatalf("ur compute budget does not show %q:\n%s", line, text)
 	}
-	return views[index]
+	return rows[index]
 }
 
 // The app's half of a budget raise: kind 21 filed for a person to decide on
 // another of their devices, which sees the whole raise and refuses it.
-func declineUserReviewRaise(t testing.TB, ctx context.Context, world *directComputeWorld, desk *userReviewTerminal, requester, approver *sidecart3.T3Device, day *sidecar.ComputeBudgetView) {
+func declineUserReviewRaise(t testing.TB, ctx context.Context, world *directComputeWorld, desk *userReviewTerminal, requester, approver *sidecart3.T3Device, day *sidecar.ComputeBudgetRow) {
 	t.Helper()
 	const summary = "Room for the independent review"
 	raw, err := json.Marshal(&sidecar.ComputeBudgetRaiseArgs{AgentId: &day.SubjectId, Period: "day", AmountNanoUsd: 10_000_000_000, CurrentNanoUsd: day.CapNanoUsd, Summary: summary})
