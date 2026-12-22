@@ -364,7 +364,7 @@ func TestE2eUserScope11(t *testing.T) {
 		long.Usage = &computetest.FakeInferenceUsage{InputTokens: 1_000, OutputTokens: 1_999_000}
 		world.provider.Script(long)
 		served := callDirect(ctx, direct.directComputeCaller, directFixtureRequest())
-		if served.err != nil || served.usage == nil || served.usage.ChargeNanoUsd != userScope11OverrunCharge {
+		if served.err != nil || served.usage == nil || served.usage.ChargeNanoUsd != uint64(userScope11OverrunCharge) {
 			t.Fatalf("Dana was shown %v, want the whole %d", served, int64(userScope11OverrunCharge))
 		}
 		_, status := world.directQuestion(ctx, direct)

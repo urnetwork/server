@@ -139,7 +139,7 @@ func userScope15Models(ctx context.Context, t testing.TB, running *sidecar.Sidec
 		t.Fatal(err)
 	}
 	for _, entry := range catalog.Entries() {
-		names = append(names, entry.Name)
+		names = append(names, entry.Names()...)
 	}
 	recommended, _ = catalog.Recommended()
 	return names, recommended, catalog.LocalUnavailable()
