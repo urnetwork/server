@@ -56,10 +56,25 @@ func TestIdleCleanupKeepsThePaidGuestsDevice(t *testing.T) {
 			})
 		}
 
+		// as playCreditWindowInTx credits a data plan
+		payPlayData := func(networkId server.Id) {
+			AddTransferBalance(ctx, &TransferBalance{
+				NetworkId:             networkId,
+				StartTime:             now.Add(-20 * 24 * time.Hour),
+				EndTime:               now.Add(20 * 24 * time.Hour),
+				StartBalanceByteCount: 1024 * 1024 * 1024,
+				BalanceByteCount:      1024 * 1024 * 1024,
+				SubsidyNetRevenue:     UsdToNanoCents(5),
+				PurchaseToken:         "play-data-" + networkId.String(),
+			})
+		}
+
 		planNetworkId := guest()
 		payPlan(planNetworkId, now.Add(300*24*time.Hour))
 		dataNetworkId := guest()
 		payData(dataNetworkId)
+		playDataNetworkId := guest()
+		payPlayData(playDataNetworkId)
 		endedNetworkId := guest()
 		payPlan(endedNetworkId, now.Add(-time.Hour))
 		signInNetworkId := server.NewId()
@@ -73,6 +88,7 @@ func TestIdleCleanupKeepsThePaidGuestsDevice(t *testing.T) {
 		}{
 			{"a guest with a paid plan", device(planNetworkId), true},
 			{"a guest with paid data", device(dataNetworkId), true},
+			{"a guest with a Play data plan", device(playDataNetworkId), true},
 			{"a guest whose plan ended", device(endedNetworkId), false},
 			{"a free guest", device(guest()), false},
 			{"a paid network with a sign-in", device(signInNetworkId), false},

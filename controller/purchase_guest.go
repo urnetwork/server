@@ -30,7 +30,8 @@ import (
 func paidWithoutSignIn(clientSession *session.ClientSession, markets []model.SubscriptionMarket, balances []*model.TransferBalance) bool {
 	paid := 0 < len(markets)
 	for _, balance := range balances {
-		paid = paid || 0 < balance.NetRevenue
+		// the data of a Play data plan has only a subsidy revenue
+		paid = paid || 0 < balance.NetRevenue || balance.Paid && !balance.Pro
 	}
 	return paid && !model.HasUsableAuthMethod(clientSession.Ctx, clientSession.ByJwt.UserId)
 }
