@@ -180,14 +180,19 @@ func userBot8GuidedRequest(request *sidecar.InferRequest, prompt string) error {
 	return nil
 }
 
-// Checks the full system guidance and the person's prompt in the model's input.
+// Checks the full system guidance and the person's prompt in the model's input. The agent's own instructions open its
+// first message, so every agent of a model shares one system text (DESIGN-SECOND-PASS §50.4).
 func userBot8GuidedText(request *sidecar.InferRequest, prompt string) error {
-	if !userBot8HasText(request, sidecar.InferRoleSystem, "who you are: your member's agent") ||
-		!userBot8HasText(request, sidecar.InferRoleSystem, userBot8FullSkill) ||
-		!userBot8HasText(request, sidecar.InferRoleSystem, "Only your person") ||
-		!userBot8HasText(request, sidecar.InferRoleSystem, bot8Instructions) ||
-		!userBot8HasText(request, sidecar.InferRoleUser, prompt) {
-		return errors.New("the request omitted the guided skill, agent instructions or person's prompt")
+	for _, want := range []struct {
+		role sidecar.InferRole
+		text string
+	}{
+		{sidecar.InferRoleSystem, "who you are: your member's agent"}, {sidecar.InferRoleSystem, userBot8FullSkill},
+		{sidecar.InferRoleSystem, "Only your person"}, {sidecar.InferRoleUser, bot8Instructions}, {sidecar.InferRoleUser, prompt},
+	} {
+		if !userBot8HasText(request, want.role, want.text) {
+			return fmt.Errorf("the request holds no %s text %q", want.role, want.text[:min(len(want.text), 80)])
+		}
 	}
 	return nil
 }

@@ -22,6 +22,9 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// The call that plans the rename.
+const userBot7PlanCall = "rename-plan"
+
 // Dana uses the real SDK and native file tools. A separate enrolled identity
 // reads the signed run through EVS, including the fixture changelog's taint.
 func TestE2eUserBot7HostedRecordAndTaint(t *testing.T) {
@@ -51,7 +54,7 @@ func TestE2eUserBot7HostedRecordAndTaint(t *testing.T) {
 			t.Fatal(err)
 		}
 		modelName := computetest.ScriptedModelDefaultName
-		agentId, err := harnessView.NewAgent(fmt.Sprintf(`{"name":"dana-api-notes","model":%q,"tools":["read","edit"]}`, modelName))
+		agentId, err := harnessView.NewAgent(fmt.Sprintf(`{"name":"dana-api-notes","model":%q,"tools":["read","edit",%q]}`, modelName, sidecar.AgentToolWorkPlan))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -88,6 +91,11 @@ func TestE2eUserBot7HostedRecordAndTaint(t *testing.T) {
 			lastId := calls[len(calls)-1].Id
 			match = &computetest.ScriptedMatch{ToolCallId: lastId, ToolResultText: expected[lastId]}
 		}
+		// the laptop's own model is a strong one, which says what it understood before its first write
+		plan := userBot1PlanStep(userBot7PlanCall, "Rename the old API in the notes")
+		expected[plan.id] = plan.result
+		turns = append(turns, &computetest.ScriptedTurn{Match: match, ToolCalls: []*computetest.ScriptedToolCall{userBot7Call(t, plan.id, plan.name, plan.args)}})
+		match = &computetest.ScriptedMatch{ToolCallId: plan.id, ToolResultText: plan.result}
 		const editId, editResult = "rename-note", "Successfully replaced 1 block(s) in note-001.txt."
 		expected[editId] = editResult
 		turns = append(turns, &computetest.ScriptedTurn{Match: match, ToolCalls: []*computetest.ScriptedToolCall{{
@@ -127,7 +135,7 @@ func TestE2eUserBot7HostedRecordAndTaint(t *testing.T) {
 			firstTools = append(firstTools, tool.Name)
 		}
 		slices.Sort(firstTools)
-		if !slices.Equal(firstTools, []string{"edit", "read"}) {
+		if !slices.Equal(firstTools, []string{"edit", "read", sidecar.AgentToolWorkPlan}) {
 			t.Fatalf("the actual first request's explicitly selected tools were %v", firstTools)
 		}
 		view, rebuilt := userBot4Rebuild(ctx, t, reader, stack.vaultId, runId, writerId, modelName, len(turns))
@@ -249,7 +257,10 @@ func checkUserBot7WorkspaceEvents(ctx context.Context, t testing.TB, events <-ch
 					t.Fatalf("the SDK did not deliver a successful typed workspace result: %s", line)
 				}
 				wantName := "read"
-				if id == "rename-note" {
+				switch id {
+				case userBot7PlanCall:
+					wantName = sidecar.AgentToolWorkPlan
+				case "rename-note":
 					wantName = "edit"
 				}
 				text := result.Content[0].Text()
