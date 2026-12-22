@@ -72,9 +72,11 @@ type StLedgerV2EpochReadSettings struct {
 	// their rows are not recorded.
 	PrecomputeEndedEpochs uint64
 	// How long a precompute chain with nothing to read waits before it looks
-	// again: an ended epoch read whole, waiting for its root's build, or an
-	// epoch not readable now. The chain stays pending, so a sync turn starts no
-	// other.
+	// again: an ended epoch read whole, waiting for its root's build, an epoch
+	// not readable now, or a running epoch whose next batch has not aged. Each
+	// look finds the newest checkpoint again, so one that is gone is noticed
+	// within this, not at the next batch. The chain stays pending, so a sync
+	// turn starts no other.
 	PrecomputeIdleDelay time.Duration
 	// A precompute slice whose read takes longer than this means Main is
 	// struggling (an hour slice reads in 15 to 20 s on a healthy Main): the
@@ -111,6 +113,12 @@ func DefaultStLedgerV2EpochReadSettings() *StLedgerV2EpochReadSettings {
 // longer than PrecomputeSlowSlice.
 var errStLedgerV2PrecomputeSlow = errors.New("st ledger v2: a precompute slice read slowly")
 
+// How long after its start an epoch's first two batches are due: its reads have
+// saved checkpoints by then.
+func (self *StLedgerV2EpochReadSettings) behindAge() time.Duration {
+	return self.PrecomputeLag + 2*self.PrecomputeBatch
+}
+
 // The precompute's pace (model.StEpochUsageSlices.Pace): it stops after a
 // slice slower than the settings' PrecomputeSlowSlice.
 func stLedgerV2PrecomputePace(epoch uint64, settings *StLedgerV2EpochReadSettings) func(time.Time, time.Duration, int) error {
@@ -145,9 +153,44 @@ func stLedgerV2BuildSlicing(ctx context.Context, epoch uint64) model.StEpochUsag
 		// a shadow close resumes from the checkpoints and saves none
 		// (st_ledger_v2_shadow_close.go)
 		slicing.Checkpoints = &model.StEpochUsageCheckpoints{Store: stLedgerV2BuildCheckpointStore(ctx), Scope: scope, SaveEvery: settings.CheckpointEvery,
-			SaveThrough: stLedgerV2EpochReadNow().Add(-settings.PrecomputeLag)}
+			SaveThrough: stLedgerV2EpochReadNow().Add(-settings.PrecomputeLag),
+			// a requested rebuild and a recovery's source epoch are read from
+			// their start on purpose
+			Report: stLedgerV2UsageCheckpointReport(cfg, settings, scope != stLedgerV2CheckpointScope(cfg) || stLedgerV2IsRecoverySource(cfg, epoch))}
 	}
 	return slicing
+}
+
+// StLedgerV2AlertUsageFromStart is raised once per process and epoch when an
+// epoch whose checkpoints should exist is read from its start.
+const StLedgerV2AlertUsageFromStart = "v2_usage_read_from_start"
+
+// Counts the problems epoch usage reads have with their stored checkpoints
+// (stLedgerV2UsageCheckpointProblems), and raises an alert for an epoch read
+// from its start: extrapolated to 2.4 to 4.2 hours in a commit window of 4 from
+// 12 minutes of closes read in 18 to 27 s (Main, 2026-12-22, during a base
+// backup). The first read of an epoch finds none, so a
+// missing checkpoint counts only once the epoch is two batches past the time
+// its first one was due, and never for a read that starts there on purpose.
+func stLedgerV2UsageCheckpointReport(cfg *StConfig, settings *StLedgerV2EpochReadSettings, onPurpose bool) func(problem *model.StEpochUsageCheckpointProblem) {
+	return func(problem *model.StEpochUsageCheckpointProblem) {
+		age := stLedgerV2EpochReadNow().Sub(problem.EarningStart)
+		if problem.Kind == model.StEpochUsageCheckpointMissing && (onPurpose || age <= settings.behindAge()) {
+			return
+		}
+		stLedgerV2UsageCheckpointProblems.WithLabelValues(problem.Kind).Inc()
+		why := ""
+		switch problem.Kind {
+		case model.StEpochUsageCheckpointMissing:
+			why = "none of its checkpoints is stored any more"
+		case model.StEpochUsageCheckpointRefused:
+			why = "none of its stored checkpoints can be used"
+		default:
+			return
+		}
+		stLedgerV2Alert(cfg, StLedgerV2AlertUsageFromStart, fmt.Sprintf("epoch %d", problem.Epoch), "epoch %d usage is read from its start, %s of it: %s. The read can outlast the epoch's commit window",
+			problem.Epoch, age.Round(time.Minute), why)
+	}
 }
 
 // The pool a checkpoint belongs to.
@@ -170,18 +213,23 @@ func stLedgerV2CheckpointPrefix(store server.BlobStore, key string) string {
 	return path.Join(store.Prefix(), "st", "v2", "usage-checkpoint", key) + "/"
 }
 
-// The newest checkpoint object under key, by the time its name holds.
-func (stLedgerV2CheckpointStore) newest(ctx context.Context, key string) (server.BlobStore, string, time.Time, bool, error) {
+// A checkpoint's object: a name sorts as its time.
+func stLedgerV2CheckpointObjectKey(store server.BlobStore, key string, through time.Time) string {
+	return stLedgerV2CheckpointPrefix(store, key) + fmt.Sprintf("%020d", through.UnixNano()) + stLedgerV2CheckpointSuffix
+}
+
+// The checkpoint objects under key by the times their names hold, newest first.
+func (stLedgerV2CheckpointStore) Throughs(ctx context.Context, key string) ([]time.Time, error) {
 	store, err := stLedgerV2Store()
 	if err != nil {
-		return nil, "", time.Time{}, false, err
+		return nil, err
 	}
 	prefix := stLedgerV2CheckpointPrefix(store, key)
 	objects, err := store.List(ctx, prefix)
 	if err != nil {
-		return nil, "", time.Time{}, false, err
+		return nil, err
 	}
-	newestKey, newest, found := "", int64(0), false
+	throughs := []time.Time{}
 	for _, object := range objects {
 		name, ok := strings.CutSuffix(strings.TrimPrefix(object.Key, prefix), stLedgerV2CheckpointSuffix)
 		if !ok || strings.Contains(name, "/") {
@@ -191,33 +239,29 @@ func (stLedgerV2CheckpointStore) newest(ctx context.Context, key string) (server
 		if err != nil {
 			continue
 		}
-		if !found || newest < nanos {
-			newestKey, newest, found = object.Key, nanos, true
+		throughs = append(throughs, time.Unix(0, nanos).UTC())
+	}
+	slices.SortFunc(throughs, func(a, b time.Time) int { return b.Compare(a) })
+	return throughs, nil
+}
+
+func (stLedgerV2CheckpointStore) Read(ctx context.Context, key string, through time.Time) ([]byte, bool, error) {
+	store, err := stLedgerV2Store()
+	if err != nil {
+		return nil, false, err
+	}
+	data, err := func() ([]byte, error) {
+		reader, err := store.Get(ctx, stLedgerV2CheckpointObjectKey(store, key, through))
+		if err != nil {
+			return nil, err
 		}
+		defer reader.Close()
+		return io.ReadAll(reader)
+	}()
+	if server.IsBlobNotFound(err) {
+		return nil, false, nil
 	}
-	return store, newestKey, time.Unix(0, newest).UTC(), found, nil
-}
-
-func (self stLedgerV2CheckpointStore) NewestThrough(ctx context.Context, key string) (time.Time, bool, error) {
-	_, _, through, ok, err := self.newest(ctx, key)
-	return through, ok, err
-}
-
-func (self stLedgerV2CheckpointStore) Newest(ctx context.Context, key string) (time.Time, []byte, bool, error) {
-	store, objectKey, through, ok, err := self.newest(ctx, key)
-	if err != nil || !ok {
-		return time.Time{}, nil, false, err
-	}
-	reader, err := store.Get(ctx, objectKey)
-	if err != nil {
-		return time.Time{}, nil, false, err
-	}
-	defer reader.Close()
-	data, err := io.ReadAll(reader)
-	if err != nil {
-		return time.Time{}, nil, false, err
-	}
-	return through, data, true, nil
+	return data, err == nil, err
 }
 
 func (stLedgerV2CheckpointStore) Put(ctx context.Context, key string, through time.Time, data []byte) error {
@@ -235,9 +279,8 @@ func (stLedgerV2CheckpointStore) Put(ctx context.Context, key string, through ti
 	if err := errors.Join(writeErr, tmp.Close()); err != nil {
 		return err
 	}
-	// a name sorts as its time, and an equal one holds the same totals
-	objectKey := stLedgerV2CheckpointPrefix(store, key) + fmt.Sprintf("%020d", through.UnixNano()) + stLedgerV2CheckpointSuffix
-	_, err = store.PutIfAbsent(ctx, objectKey, tmpPath, "application/octet-stream")
+	// an equal name holds the same totals
+	_, err = store.PutIfAbsent(ctx, stLedgerV2CheckpointObjectKey(store, key, through), tmpPath, "application/octet-stream")
 	return err
 }
 
@@ -531,6 +574,18 @@ func stLedgerV2RunPrecompute(ctx context.Context, cfg *StConfig, client StClient
 	if due {
 		runCtx, cancel := context.WithTimeout(ctx, settings.PrecomputeRunTime)
 		var done bool
+		// sets the lag to what a read cut short left stored: nothing saved is
+		// the whole epoch, not the lag before the read
+		saved := func() {
+			through, earningStart, found, err := model.StEpochUsageCheckpointThrough(ctx, plan.spec, slicing)
+			if err != nil {
+				return
+			}
+			if !found {
+				through = earningStart
+			}
+			stLedgerV2UsageCheckpointMetrics(epochState, max(0, target.Sub(through)), now)
+		}
 		// the precompute yields to a struggling Main; a root's build never does
 		slicing.Pace = stLedgerV2PrecomputePace(epoch, settings)
 		through, done, err = model.AdvanceStEpochUsageCheckpoint(runCtx, plan.spec, plan.endTime, plan.until, slicing)
@@ -540,9 +595,7 @@ func stLedgerV2RunPrecompute(ctx context.Context, cfg *StConfig, client StClient
 			next := server.NowUtc().Add(settings.PrecomputeSlowDelay)
 			stLedgerV2PrecomputePauses.WithLabelValues(epochState).Inc()
 			glog.Warningf("[st]v2 usage_precompute step epoch %d paused: %s; it reads again from %s\n", epoch, err, next.Format(time.RFC3339))
-			if saved, _, found, err := model.StEpochUsageCheckpointThrough(ctx, plan.spec, slicing); err == nil && found {
-				stLedgerV2UsageCheckpointMetrics(epochState, max(0, target.Sub(saved)), now)
-			}
+			saved()
 			return &StPublishOutcome{Status: model.StPublishStatusSkipped, Reason: fmt.Sprintf("epoch %d precompute paused: %s; it reads again from %s", epoch, err, next.Format(time.RFC3339)), Retry: true, RetryAt: next}
 		}
 		if err != nil && !(errors.Is(runCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil) {
@@ -550,9 +603,7 @@ func stLedgerV2RunPrecompute(ctx context.Context, cfg *StConfig, client StClient
 		}
 		if err != nil {
 			// cut by its own bound: what it read is saved; the chain goes on at once
-			if saved, _, found, err := model.StEpochUsageCheckpointThrough(ctx, plan.spec, slicing); err == nil && found {
-				stLedgerV2UsageCheckpointMetrics(epochState, max(0, target.Sub(saved)), now)
-			}
+			saved()
 			return &StPublishOutcome{Status: model.StPublishStatusSkipped, Reason: fmt.Sprintf("epoch %d precompute ran its %s; it goes on", epoch, settings.PrecomputeRunTime), Retry: true, RetryAt: server.NowUtc()}
 		}
 		if done && source {
@@ -565,7 +616,8 @@ func stLedgerV2RunPrecompute(ctx context.Context, cfg *StConfig, client StClient
 	}
 	stLedgerV2UsageCheckpointMetrics(epochState, max(0, target.Sub(through)), now)
 	// the next batch: once a batch past the checkpoint has aged, or once the
-	// epoch's end has
+	// epoch's end has. Until then the chain looks at least every
+	// PrecomputeIdleDelay whether its checkpoint is still stored.
 	next := through.Add(settings.PrecomputeBatch).Add(settings.PrecomputeLag)
 	if plan.endTime != nil {
 		next = plan.endTime.Add(settings.PrecomputeLag)
@@ -573,7 +625,12 @@ func stLedgerV2RunPrecompute(ctx context.Context, cfg *StConfig, client StClient
 	if next.Before(now.Add(stLedgerV2UsagePollDelay)) {
 		next = now.Add(stLedgerV2UsagePollDelay)
 	}
-	return &StPublishOutcome{Status: model.StPublishStatusSkipped, Reason: fmt.Sprintf("epoch %d usage checkpoint through %s; next read from %s", epoch, through.UTC().Format(time.RFC3339), next.UTC().Format(time.RFC3339)), Retry: true, RetryAt: next.Add(server.NowUtc().Sub(now))}
+	look := next
+	if limit := now.Add(max(settings.PrecomputeIdleDelay, stLedgerV2UsagePollDelay)); limit.Before(look) {
+		look = limit
+	}
+	return &StPublishOutcome{Status: model.StPublishStatusSkipped, Reason: fmt.Sprintf("epoch %d usage checkpoint through %s; next read from %s, next look from %s", epoch, through.UTC().Format(time.RFC3339), next.UTC().Format(time.RFC3339), look.UTC().Format(time.RFC3339)),
+		Retry: true, RetryAt: look.Add(server.NowUtc().Sub(now))}
 }
 
 // The close time a precompute may read up to: the epoch's end once the lag has
@@ -597,7 +654,8 @@ func stLedgerV2PrecomputeTarget(earningStart time.Time, plan *stLedgerV2Precompu
 // checkpoint is read only until its epoch's rows are recorded: the running
 // epoch and at most the two before it, about three weeks after it was
 // written. One gone sooner costs a read from the start, never a different
-// total.
+// total: a read that can outlast the epoch's commit window, so it is paged
+// (stLedgerV2UsageCheckpointReport).
 const stLedgerV2UsageCheckpointTtl = 30 * 24 * time.Hour
 
 // How long a usage checkpoint's noncurrent version is kept once an expiry
