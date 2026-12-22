@@ -490,10 +490,21 @@ func (self *userTierStorageOwner) checkBalance(ctx context.Context, want int64) 
 	return self.world.cliStatus(ctx, self.cli, balance)
 }
 
-// A model call the ledger held and settled for amount.
+// A model call the ledger held and settled for amount. Redis stamps the hold by the wall clock, which the ledger's
+// clock has left hours behind, so the call ends and settles by the ledger's.
 func (self *userTierStorageOwner) call(ctx context.Context, amount int64) {
 	self.t.Helper()
-	self.world.settleInference(ctx, self.laptop, amount)
+	world := self.world
+	settlement, err := world.prepareInference(ctx, self.laptop, amount)
+	if err != nil {
+		self.t.Fatalf("hold the model call: %v", err)
+	}
+	world.clock.AdvanceTo(settlement.Outcome.EndTime)
+	settlement.Outcome.EndTime = world.clock.Now().UTC()
+	settlement.Outcome.SettleTime = settlement.Outcome.EndTime
+	if err := world.reportInference(ctx, settlement, true); err != nil {
+		self.t.Fatal(err)
+	}
 }
 
 // A web search the ledger held and settled for amount.

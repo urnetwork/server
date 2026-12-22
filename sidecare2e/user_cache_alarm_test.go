@@ -39,8 +39,10 @@ import (
 const (
 	// One bench run: enough calls for a cold first one to leave h over the floor.
 	userCacheBenchCallCount = 15
-	// How often the second build's tool list comes out in another order within a run.
-	userCacheBenchMoveCount = 3
+	// How often the second build's tool list comes out in another order within a run, all in its second half, where the
+	// context a move writes again is at its longest: every draw of the calls takes h from 93% to 77% or 78%.
+	userCacheBenchMoveCount = 4
+	userCacheBenchMoveFirst = userCacheBenchCallCount / 2
 	// The model's window and prices: a call's worst case, 200,000 tokens in and 4,096 out at one cent a million.
 	userCacheBenchWindow       = 200_000
 	userCacheBenchMaxOutput    = 4096
@@ -290,10 +292,10 @@ func checkUserCacheReleases(t testing.TB, ctx context.Context, world *directComp
 	if err != nil || firstRow.BelowFloor || len(firstRow.Misses) != 0 {
 		t.Fatalf("the first build's release: h %.3f, misses %v, %v", firstRow.HitRate, firstRow.Misses, err)
 	}
-	// the order moves within the run, never before its second call, at the calls the seed draws
-	moves := stock.random.Perm(userCacheBenchCallCount - 2)[:userCacheBenchMoveCount]
+	// the order moves within the run, at the calls the seed draws
+	moves := stock.random.Perm(userCacheBenchCallCount - userCacheBenchMoveFirst)[:userCacheBenchMoveCount]
 	for i := range moves {
-		moves[i] += 2
+		moves[i] += userCacheBenchMoveFirst
 	}
 	second, secondRow := scoreUserCacheBench(t, remote,
 		runUserCacheBench(t, ctx, world, caller, record.Writer(), "bench-second-build", moves), accepted.BenchCache)

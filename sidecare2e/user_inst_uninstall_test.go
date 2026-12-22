@@ -56,11 +56,17 @@ func newUserOffWorld(outer *testing.T, t testing.TB, kit *releaseKit, release *c
 func (self *userOffWorld) SetUp(ctx context.Context, t testing.TB, name string, method computetest.FakeInstallMethod, harnesses ...string) *userOffComputer {
 	t.Helper()
 	on := self.NewComputer(ctx, t, name, method, nil, harnesses...)
+	self.Enroll(ctx, t, on, harnesses...)
+	return on
+}
+
+// Signs a computer in to the hosted network, has Dana admit it, and puts ur in its harnesses.
+func (self *userOffWorld) Enroll(ctx context.Context, t testing.TB, on *userOffComputer, harnesses ...string) {
+	t.Helper()
 	on.SignIn(ctx, t)
 	approveUserStartSelectionDevice(ctx, t, self.Owner, on.Binding, self.Network.MemberId())
 	on.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 	on.Do(ctx, t, 0, append([]string{"ur", "install", "--yes"}, harnesses...)...)
-	return on
 }
 
 // The screen of a run of uninstall.sh up to its first question, or a dry run's to its last line.

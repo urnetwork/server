@@ -73,6 +73,9 @@ func runUserPayChainStop(ctx context.Context, world *computeLedgerStripeFixture,
 	const searchAmount = 2 * computeLedgerCredit
 	intent, lot := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: 10})
 	surfaces := openUserPay7Surfaces(ctx, t, executable, device.Sidecar())
+	// Redis stamps the holds with the real time, which the purchase may have carried past the frozen clock's next
+	// interval: the boundary is the one after both.
+	world.clock.AdvanceTo(time.Now().UTC())
 	world.clock.AdvanceTo(world.clock.Now().Truncate(world.settings.EnclaveInterval).Add(world.settings.EnclaveInterval))
 	enclaves := newPayEnclaves(world.computeLedgerWorld, device, userPayRoomHourly)
 	call, err := world.prepareInference(ctx, device, inference)
@@ -106,6 +109,9 @@ func runUserPayChainStop(ctx context.Context, world *computeLedgerStripeFixture,
 	treasury.watch(ctx, 1)
 	treasury.refuse(ctx, incident)
 
+	// The call ends now by the ledger's clock, which stands at the interval's boundary. The hold's own time is up to a
+	// whole interval behind it, so an outcome of that time would reach the repeat past the settlement's window.
+	call.Outcome.EndTime, call.Outcome.SettleTime = world.clock.Now(), world.clock.Now()
 	if err := world.reportInference(ctx, call, true); err != nil {
 		t.Fatal(err)
 	}
