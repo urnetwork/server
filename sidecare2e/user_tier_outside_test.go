@@ -10,10 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"slices"
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
@@ -233,12 +233,13 @@ func (self *userTierSearchEgress) Close() error { return nil }
 // at the stand-in provider. It is the Mac's launch host, since no build ships one that offers a shape.
 type userTierEnclaves struct {
 	*payEnclaves
-	sheets    *userTierSheets
-	mac       *userTierDevice
-	iphone    *userTierDevice
-	gate      *sidecar.ApprovalGate
-	approvals *sidecar.ApprovalApprover
-	// the enclave the last admitted start made
+	sheets *userTierSheets
+	mac    *userTierDevice
+	iphone *userTierDevice
+	gate   *sidecar.ApprovalGate
+	dana   *casePerson
+	// the name of the enclave being started, and the enclave the last admitted start made
+	name    string
 	created sidecar.Id
 }
 
@@ -259,7 +260,10 @@ func (self *userTierSheets) openEnclaves(ctx context.Context, person *userTierPe
 	t := self.t
 	t.Helper()
 	mac, iphone := person.devices[0], person.devices[1]
-	enclaves := &userTierEnclaves{payEnclaves: newPayEnclaves(self.computeLedgerWorld, mac.device, userTierEnclaveHour), sheets: self, mac: mac, iphone: iphone}
+	enclaves := &userTierEnclaves{
+		payEnclaves: newPayEnclaves(self.computeLedgerWorld, mac.device, userTierEnclaveHour),
+		sheets:      self, mac: mac, iphone: iphone, dana: newCasePerson(self.closing, "dana", nil),
+	}
 	broker, err := computeservice.NewEnclaveBroker(enclaves.rooms, enclaves)
 	if err != nil {
 		t.Fatal(err)
@@ -277,11 +281,6 @@ func (self *userTierSheets) openEnclaves(ctx context.Context, person *userTierPe
 	if enclaves.gate, err = self.InstallApprovalGate(ctx, mac.device); err != nil {
 		t.Fatal(err)
 	}
-	approvals, err := iphone.core.ApprovalApprover()
-	if err != nil {
-		t.Fatal(err)
-	}
-	enclaves.approvals = approvals.WithDisclosureLines(enclaveFixtureDisclosureLines{registry: iphone.caller.Disclosures})
 	remove, err := mac.core.InstallEnclaveLaunchHost(enclaves)
 	if err != nil {
 		t.Fatal(err)
@@ -305,6 +304,7 @@ func (self *userTierEnclaves) acknowledge(ctx context.Context) {
 func (self *userTierEnclaves) start(name string) error {
 	t := self.sheets.t
 	t.Helper()
+	self.name = name
 	month := true
 	spec, err := json.Marshal(&sidecar.EnclaveLaunchSpec{
 		Name: name, Shape: payRoomShape, Provider: sidecar.EnclaveProviderCathedral, Role: "agents", ReserveMonth: &month,
@@ -373,7 +373,7 @@ func (self *userTierEnclaves) Quote(_ context.Context, review sidecar.EnclaveLau
 	}, nil
 }
 
-// Asks for the approval and has Dana give it on her phone.
+// Asks for the approval, and Dana reads the card in her phone's app and gives it there.
 func (self *userTierEnclaves) Decide(ctx context.Context, canonical []byte) (*bridge.Signed, error) {
 	stored, err := sidecar.ParseStoredCanonicalAction(canonical)
 	if err != nil {
@@ -398,17 +398,14 @@ func (self *userTierEnclaves) Decide(ctx context.Context, canonical []byte) (*br
 	if err := flush(self.mac); err != nil {
 		return nil, err
 	}
-	items, err := self.approvals.Pending(ctx)
+	card, err := self.dana.decide(ctx, self.iphone.name, self.iphone.app, &casePersonCard{
+		Kind: sdk.SidecarApprovalKindRequest, Action: "enclave_create", Reads: []string{self.name, "$0.006 an hour", "reserves $4.32 for 30 days"},
+	}, sdk.SidecarDecisionApprove)
 	if err != nil {
 		return nil, err
 	}
-	index := slices.IndexFunc(items, func(item *sidecar.SidecarRequestItem) bool { return item.ApprovalId == pending.ApprovalId })
-	if index < 0 || items[index].Render == nil || items[index].Render.Kind != sidecar.SidecarActionEnclaveCreate {
-		return nil, fmt.Errorf("the phone shows %d requests and not the enclave's", len(items))
-	}
-	if err := self.approvals.Decide(ctx, pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove},
-		sidecar.SidecarActConfirmed, nil); err != nil {
-		return nil, err
+	if card.ApprovalId.String() != pending.ApprovalId.String() {
+		return nil, fmt.Errorf("the phone showed the request %s and not the start's %s", card.ApprovalId, pending.ApprovalId)
 	}
 	if err := flush(self.iphone); err != nil {
 		return nil, err
