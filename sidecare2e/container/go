@@ -80,7 +80,9 @@ def run_tests(package):
         ur = built(entry["ur"])
         environment.update({name: ur for name in UR_VARIABLES}, SIDECAR_E2E_PREBUILT_UR=json.dumps(entry["ur"]))
     for name in names:
-        environment.update({variable: built(file) for variable, file in manifest["inputs"].get(name, {}).items()})
+        for variable, given in manifest["inputs"].get(name, {}).items():
+            environment[variable] = (given["value"] if "value" in given else
+                                     str(MANIFEST.parent / given["folder"]) if "folder" in given else built(given))
     limit = re.fullmatch(r"([0-9]+)([smh])", value("-timeout") or "10m")
     if not limit:
         refuse("no such -timeout")

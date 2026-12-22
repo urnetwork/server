@@ -386,8 +386,18 @@ func TestComputeEnclaveSuspensionAndTopUp(t *testing.T) {
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), world.HostsSettings().CaseTimeout)
 		defer cancel()
-		owner := world.addNetwork(ctx, "enclave-suspension", 1, nil).Owner()
+		network := world.addNetwork(ctx, "enclave-suspension", 1, nil)
+		owner := network.Owner()
 		networkId := owner.Sidecar().Identity().NetworkId
+		// the keeper's settings files live in the sponsor's own vault
+		if _, err := owner.EvsClient(); err != nil {
+			t.Fatal(err)
+		}
+		vaultId, err := createWorldMemberVault(ctx, network)
+		if err != nil {
+			t.Fatalf("create the sponsor's vault: %v", err)
+		}
+		awaitWorldRepoKeys(t, ctx, world.World, network, vaultId)
 		const credit = 10 * computeLedgerCredit
 		world.paidLot(ctx, networkId, credit)
 		interval := world.settings.EnclaveInterval

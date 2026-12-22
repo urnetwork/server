@@ -85,7 +85,7 @@ func TestE2eUserCache1(t *testing.T) {
 		}
 		workspaces := t.TempDir()
 		harness.SetHost(userBotFileWorkspace(workspaces))
-		app := net6SdkApp(t, ctx, core, append(sidecar.HarnessDaemonMethods(), sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx})...))
+		app := net6SdkApp(t, ctx, core, append(userCacheRunHarnessMethods(core), sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx})...))
 		view, err := app.NewHarness("{}")
 		if err != nil {
 			t.Fatal(err)
@@ -121,6 +121,7 @@ func TestE2eUserCache1(t *testing.T) {
 		userCache1Approve(t, ctx, dana, gate, sharedPath)
 		events.until(t, ctx, sidecar.HarnessEventCallResumed)
 		userCacheRequireSettled(t, "the approved note", events.until(t, ctx, sidecar.HarnessEventAgentSettled))
+		userCacheAwaitIdle(t, ctx, agent)
 		if written, _, err := userProgramRead(ctx, shared, sharedPath); err != nil || string(written) != sharedAfter {
 			t.Fatalf("the approved note reads %q, %v", written, err)
 		}
@@ -186,7 +187,7 @@ func TestE2eUserCache1(t *testing.T) {
 			t.Fatal(err)
 		}
 		otherHarness.SetHost(userBotFileWorkspace(t.TempDir()))
-		otherApp := net6SdkApp(t, ctx, desktop.device.Sidecar(), sidecar.HarnessDaemonMethods())
+		otherApp := net6SdkApp(t, ctx, desktop.device.Sidecar(), userCacheRunHarnessMethods(desktop.device.Sidecar()))
 		otherView, err := otherApp.NewHarness("{}")
 		if err != nil {
 			t.Fatal(err)

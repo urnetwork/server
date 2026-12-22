@@ -64,7 +64,10 @@ func (self *dueStack) daemonOf(ctx context.Context, t testing.TB, executable str
 	if err := daemon.AddSidecar(core.Identity().NetworkId, core); err != nil {
 		t.Fatal(err)
 	}
-	for _, method := range sidecar.HarnessDaemonMethods() {
+	settingsMethods := sidecar.HarnessInstructionsDaemonMethods(func(ctx context.Context, call *sidecar.DaemonCall) bool {
+		return call.Sidecar == nil || call.Hello == nil || call.Sidecar.HarnessAncestor(ctx, int(call.Hello.PeerPid))
+	})
+	for _, method := range append(daemon.HarnessMethods(), settingsMethods...) {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}

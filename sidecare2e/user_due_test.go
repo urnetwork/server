@@ -188,8 +188,12 @@ func TestE2eUserDue1LocalTime(t *testing.T) {
 			if reading.Source != sidecar.HarnessDeadlinePerson || !reading.Due.Equal(due) {
 				t.Fatalf("%q became %s, set by %q, want %s", each.prompt, reading.Due.In(zone), reading.Source, due)
 			}
-			last := script.turn(t, "I will go on after your word.")
+			// the meter of the plan's own turn is settled before the plan counts
+			look := script.turn(t, "", dueCall(t, "look", "read", map[string]string{"path": dueLoginPath}))
 			first.stall.Release()
+			script.request(ctx, t, look)
+			last := script.turn(t, "I will go on after your word.")
+			look.stall.Release()
 			window := int((due.Sub(reading.Requested)-1)/time.Minute) + 1
 			dueWantMeter(t, script.request(ctx, t, last), fmt.Sprintf("0 of %d min · first pass 0 of 3 · about 9 min for it", window))
 			if card := agent.card(t); !card.Clock.Due.Equal(due) || card.Clock.RemainingMinutes != 9 {
@@ -252,9 +256,10 @@ func TestE2eUserDue1Terminal(t *testing.T) {
 		if !reading.Due.Equal(extended) || reading.Source != sidecar.HarnessDeadlinePerson || !strings.Contains(printed, "due "+extended.Local().Format(time.RFC3339)+" · person") {
 			t.Fatalf("the terminal moved the deadline to %s (%s) and printed:\n%s", reading.Due, reading.Source, printed)
 		}
+		stack.clock.advanceTo(t, reading.Requested.Add(4*time.Minute))
 		again := script.turn(t, "", dueCall(t, "look-again", "read", map[string]string{"path": dueLoginPath}))
 		wait.stall.Release()
-		dueWantMeter(t, script.request(ctx, t, again), "0 of 35 min · first pass 0 of 3 · about 9 min for it")
+		dueWantMeter(t, script.request(ctx, t, again), "4 of 35 min · first pass 0 of 3 · about 9 min for it")
 
 		later := reading.Requested.Truncate(time.Minute).Add(45 * time.Minute)
 		desktop.terminal(ctx, t, "Change the deadline to "+later.Local().Format(time.RFC3339)+" for run "+run, "y",
@@ -276,6 +281,79 @@ func TestE2eUserDue1Terminal(t *testing.T) {
 		dueWantBounds(t, view, stack.laptop.Sidecar().Identity().SidecarId, dueBound{Due: asked, Source: sidecar.HarnessDeadlinePerson},
 			dueBound{Due: extended, Source: sidecar.HarnessDeadlinePerson}, dueBound{Due: later, Source: sidecar.HarnessDeadlinePerson},
 			dueBound{Source: sidecar.HarnessDeadlineNone}, dueBound{Source: sidecar.HarnessDeadlinePerson, Stopped: true})
+	})
+}
+
+// DUE-1, also. The run is on Dana's laptop and she is away from it: her phone shows its clock, and what she taps there
+// is her own word on the laptop.
+func TestE2eUserDue1Phone(t *testing.T) {
+	executable := dueTerminal(t)
+	withDueStack(t, func(t testing.TB, ctx context.Context, stack *dueStack) {
+		desktop, closeDesktop := stack.desktop(ctx, t, executable)
+		defer closeDesktop()
+		const name = "dana-away"
+		agent, closeAgent := desktop.openAgent(ctx, t, name, dueWorker, "read", "write", "work_plan")
+		defer closeAgent()
+		stack.clock.advanceTo(t, stack.start)
+		script := stack.script(dueWorker)
+		first := script.turn(t, "", dueCall(t, "plan", "work_plan", dueLoginPlan("3:20 pm")))
+		if err := agent.view.Prompt(agent.id, "Fix the login bug in 20 minutes."); err != nil {
+			t.Fatal(err)
+		}
+		script.request(ctx, t, first)
+		wait := script.turn(t, "", dueCall(t, "look", "read", map[string]string{"path": dueLoginPath}))
+		first.stall.Release()
+		sent := dueText(script.request(ctx, t, wait))
+		asked := agent.deadline(t).Due
+
+		run := &due6Run{name: name, agentId: agent.id, agent: agent.agent}
+		phone := (&due6Desk{core: stack.laptop.Sidecar(), view: agent.view}).reachFrom(ctx, t, stack.device)
+		phone.open(ctx, t, run)
+		if card := phone.card(t, run); !card.Clock.Due.Equal(asked) || !strings.Contains(card.Clock.CardLine(card.At), "first pass in about 9 min · due 3:20 pm") {
+			t.Fatalf("the phone's card reads %q", card.Clock.CardLine(card.At))
+		}
+
+		// each tap moves the laptop's run, whose event names her and whose next request counts to it
+		extended := asked.Add(15 * time.Minute)
+		if clock := phone.tap(t, run, sidecar.HarnessDeadlineChange{Extend: 15 * time.Minute}); !clock.Due.Equal(extended) || clock.Source != sidecar.HarnessDeadlinePerson {
+			t.Fatalf("the phone's Extend answered %s (%s)", clock.Due, clock.Source)
+		}
+		agent.await(ctx, t, "the extended deadline's event", func(event *sidecar.HarnessEvent) bool {
+			return dueDeadlineEvent(event, extended, sidecar.HarnessDeadlinePerson)
+		})
+		if now := dueText(script.sent(t, wait)); now != sent {
+			t.Fatal("the change reached a request already sent")
+		}
+		requested := agent.deadline(t).Requested
+		stack.clock.advanceTo(t, requested.Add(4*time.Minute))
+		again := script.turn(t, "", dueCall(t, "look-again", "read", map[string]string{"path": dueLoginPath}))
+		wait.stall.Release()
+		dueWantMeter(t, script.request(ctx, t, again), "4 of 35 min · first pass 0 of 3 · about 9 min for it")
+		if card := agent.card(t); !strings.Contains(card.Clock.CardLine(card.At), "due 3:35 pm") {
+			t.Fatalf("after the phone's Extend the laptop's card reads %q", card.Clock.CardLine(card.At))
+		}
+		later := requested.Truncate(time.Minute).Add(45 * time.Minute)
+		if clock := phone.tap(t, run, sidecar.HarnessDeadlineChange{Due: later}); !clock.Due.Equal(later) {
+			t.Fatalf("the phone's Change answered %s", clock.Due)
+		}
+		stack.clock.advanceTo(t, requested.Add(6*time.Minute))
+		last := script.turn(t, "", dueWrite(t, "never", dueNotePath, dueNoteText))
+		again.stall.Release()
+		dueWantMeter(t, script.request(ctx, t, last), "6 of 45 min · first pass 0 of 3 · about 9 min for it")
+		if clock := phone.tap(t, run, sidecar.HarnessDeadlineChange{Stop: true}); !clock.Stopped {
+			t.Fatal("the phone's Stop now left the run open")
+		}
+		if err := agent.agent.WaitForIdle(ctx); err != nil {
+			t.Fatal(err)
+		}
+		last.stall.Release()
+		agent.await(ctx, t, "the stopped run's end", func(event *sidecar.HarnessEvent) bool { return event.Type == sidecar.HarnessEventAgentSettled })
+		agent.workspaceHolds(t, dueNotePath, "# Changes\n")
+
+		view := stack.recorded(ctx, t, stack.laptopRecord, phone.record, agent.agent)
+		dueWantBounds(t, view, stack.laptop.Sidecar().Identity().SidecarId, dueBound{Due: asked, Source: sidecar.HarnessDeadlinePerson},
+			dueBound{Due: extended, Source: sidecar.HarnessDeadlinePerson}, dueBound{Due: later, Source: sidecar.HarnessDeadlinePerson},
+			dueBound{Due: later, Source: sidecar.HarnessDeadlinePerson, Stopped: true})
 	})
 }
 
@@ -325,8 +403,11 @@ func TestE2eUserDue2(t *testing.T) {
 		}
 
 		// its 12 minutes corrected by a quarter, and twice that, both on the card before any write
-		look := script.turn(t, "", dueCall(t, "look", "read", map[string]string{"path": dueNotePath}))
+		planned := script.turn(t, "", dueCall(t, "planned", "read", map[string]string{"path": dueNotePath}))
 		first.stall.Release()
+		script.request(ctx, t, planned)
+		look := script.turn(t, "", dueCall(t, "look", "read", map[string]string{"path": dueNotePath}))
+		planned.stall.Release()
 		dueWantMeter(t, script.request(ctx, t, look), "0 of 30 min · first pass 0 of 1 · about 15 min for it")
 		proposed := asked.Requested.Add(30 * time.Minute)
 		card := agent.card(t)
@@ -412,8 +493,11 @@ func TestE2eUserDue2Cap(t *testing.T) {
 			t.Fatal(err)
 		}
 		script.request(ctx, t, first)
-		last := script.turn(t, "I sorted nothing yet.")
+		look := script.turn(t, "", dueCall(t, "look", "read", map[string]string{"path": dueNotePath}))
 		first.stall.Release()
+		script.request(ctx, t, look)
+		last := script.turn(t, "I sorted nothing yet.")
+		look.stall.Release()
 		dueWantMeter(t, script.request(ctx, t, last), "0 of 24 min · first pass 0 of 1 · about 12 min for it")
 		if reading := agent.deadline(t); reading.Source != sidecar.HarnessDeadlineProposal || !reading.Due.Equal(reading.Requested.Add(24*time.Minute)) {
 			t.Fatalf("the weak model's run is due %s by %q", reading.Due.Local(), reading.Source)
@@ -3335,7 +3419,8 @@ func TestE2eUserDue20(t *testing.T) {
 			host.host.set(func(sample *sidecar.HarnessHostSample) { sample.Load = load })
 			world.sample(ctx, t, host)
 		}
-		load(build3, .3)
+		// build3 has less room than build2. No run reads it yet.
+		build3.host.set(func(sample *sidecar.HarnessHostSample) { sample.Load = .3 })
 		scouts := app.openScouts(ctx, t, build1, "pull-pages", all, dueScoutStep("one", 10), dueScoutStep("two", 10), dueScoutStep("three", 10))
 		load(build1, .95)
 		scouts.plan.release()
