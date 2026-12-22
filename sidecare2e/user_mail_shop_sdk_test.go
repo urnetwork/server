@@ -477,9 +477,19 @@ func requireUserMailShopSignedEntries(t testing.TB, ctx context.Context, evs *si
 		}
 		path := sidecar.MailVaultPath(entryId)
 		var content bytes.Buffer
-		info, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true, MaxByteCount: int64(sidecar.DefaultMailVaultSettings().EntryMaxByteCount)}, &content)
-		if err != nil || info == nil || info.Path != path || !acl.ConsentedFor(info.SignerSidecarId, mailbox.Reader.MemberId) {
-			t.Fatalf("the phone could not open a verified site record signed by a consented device: %v", err)
+		var info *sidecar.EvsFileInfo
+		// a member's other device wraps the repo's key to the phone a moment after its admission
+		awaitPassiveVaultT3(t, ctx, "the mailbox's key on the phone", func(ctx context.Context) (bool, error) {
+			content.Reset()
+			var err error
+			info, err = repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true, MaxByteCount: int64(sidecar.DefaultMailVaultSettings().EntryMaxByteCount)}, &content)
+			if errors.Is(err, sidecar.ErrGkmUnavailable) {
+				return false, nil
+			}
+			return err == nil, err
+		})
+		if info == nil || info.Path != path || !acl.ConsentedFor(info.SignerSidecarId, mailbox.Reader.MemberId) {
+			t.Fatal("the phone could not open a verified site record signed by a consented device")
 		}
 		actual := &protocol.VaultEntry{}
 		if err := proto.Unmarshal(content.Bytes(), actual); err != nil {
