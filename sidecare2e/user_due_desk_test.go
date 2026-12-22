@@ -47,7 +47,9 @@ func newDueDeskEvents(timeout time.Duration) *dueDeskEvents {
 // The last events before a wait failed, short enough to read.
 func dueEventTail(events []sidecar.HarnessEvent) string {
 	lines := []string{}
-	for _, event := range events[max(0, len(events)-12):] {
+	// each sample of the hosts is an event of every agent, and would be all there is to read
+	told := slices.DeleteFunc(slices.Clone(events), func(event sidecar.HarnessEvent) bool { return event.Type == sidecar.HarnessEventHosts })
+	for _, event := range told[max(0, len(told)-12):] {
 		line, err := json.Marshal(event)
 		if err != nil {
 			line = []byte(err.Error())

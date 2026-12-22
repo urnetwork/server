@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -129,8 +130,13 @@ func runUserPick(t *testing.T, closing *caseClose, run func(ctx context.Context,
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
+		settings.T3 = sidecart3.DefaultT3WorldSettings()
+		// a case saves several policies, and names its devices, within a minute
+		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 60
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		configureComputeLedgerWorld(settings, "")
+		// a device whose clock a case moves on reads api's time from its answers, as from any http server's
+		settings.T3.Sidecar.DateAnswers = true
 		closing.join(settings)
 		ledger := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		defer ledger.Close()
@@ -311,11 +317,23 @@ func (self *userPickWorld) attach(t testing.TB, ctx context.Context, phone, desk
 	return laptop
 }
 
-// Waits until the app's picker lists exactly these attached sessions, each name to why it is grey.
+// Waits until the app's picker lists exactly these attached sessions, each name to why it is grey. A list that never
+// comes to that is told whole, with what Show all says of each session.
 func (self *userPickSeat) awaitSessions(t testing.TB, ctx context.Context, when string, want map[string]string) {
 	t.Helper()
-	awaitUserHelp(t, ctx, self.name+"'s attached sessions "+when, func() bool {
-		return maps.Equal(userFlHarnessRows(self.picker(t, sidecar.PickerChat, false)), want)
+	userRecoveryWait(ctx, t, self.name+"'s attached sessions "+when, func() (bool, error) {
+		got := userFlHarnessRows(self.picker(t, sidecar.PickerChat, false))
+		if maps.Equal(got, want) {
+			return true, nil
+		}
+		told := []string{}
+		for _, row := range self.picker(t, sidecar.PickerChat, true).Rows {
+			if row.Worker != nil && row.Worker.Attached != nil {
+				told = append(told, fmt.Sprintf("%s: %q, unavailable %q by %q, disclosure %t", row.Name, row.Disabled, row.Worker.Unavailable, row.Worker.RefusedBy,
+					row.Worker.Attached.Disclosure != nil))
+			}
+		}
+		return false, fmt.Errorf("the picker lists %v, want %v; Show all has %v", got, want, told)
 	})
 }
 

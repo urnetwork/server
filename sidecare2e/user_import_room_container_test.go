@@ -149,6 +149,10 @@ func installUserImportRoomHarness(instance string, harness string, grant *sideca
 // the container where one of its ancestors is a command the container started. Safe for concurrent use.
 type userImportRoomSystem struct {
 	*userParContainer
+	// The guest's own directory, outside the container's root, where a root session runs.
+	guest string
+	// The commands of root sessions, under the container's lock.
+	outside []string
 }
 
 var _ sidecar.EnclaveContainerSystem = (*userImportRoomSystem)(nil)
@@ -188,6 +192,15 @@ func (self *userImportRoomSystem) runs(pid int) bool {
 // As userParContainer runs one, known to the container before its first call can reach the socket.
 func (self *userImportRoomSystem) Run(_ context.Context, command *sidecar.EnclaveContainerCommand) (sidecar.EnclaveContainerProcess, error) {
 	program := slices.Index(command.Argv[2:], "--")
+	if program < 0 && command.CgroupLeaf {
+		// the guest runs a root session itself, in a cgroup of its own, with no container to enter
+		func() {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			self.outside = append(self.outside, strings.Join(command.Argv, " "))
+		}()
+		return self.start(command, command.Argv[0], command.Argv, self.guest)
+	}
 	if program < 0 || len(command.Argv) <= program+3 {
 		return nil, fmt.Errorf("the room got no program: %v", command.Argv)
 	}
@@ -202,7 +215,11 @@ func (self *userImportRoomSystem) Run(_ context.Context, command *sidecar.Enclav
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(found, argv[1:]...)
+	return self.start(command, found, argv, dir)
+}
+
+func (self *userImportRoomSystem) start(command *sidecar.EnclaveContainerCommand, program string, argv []string, dir string) (sidecar.EnclaveContainerProcess, error) {
+	cmd := exec.Command(program, argv[1:]...)
 	cmd.Args[0] = argv[0]
 	cmd.Dir, cmd.Env = dir, slices.Clone(command.Env)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = command.Stdin, command.Stdout, command.Stderr
@@ -215,6 +232,13 @@ func (self *userImportRoomSystem) Run(_ context.Context, command *sidecar.Enclav
 	run := &userParRun{command: strings.Join(argv, " "), process: cmd.Process.Pid, done: make(chan struct{})}
 	self.userParContainer.runs = append(self.userParContainer.runs, run)
 	return &userParProcess{cmd: cmd, run: run}, nil
+}
+
+// The commands root sessions ran in the guest itself.
+func (self *userImportRoomSystem) rootRuns() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.outside)
 }
 
 // The program a name means inside the container: on the path of the command's own environment, not of this process.
@@ -337,7 +361,11 @@ func (self *userImportRoom) serve(ctx context.Context, binding *sidecar.EnclaveS
 	read func(context.Context) (*sidecar.EnclaveDaemonSponsorSettings, error)) (_ *sidecar.EnclaveDaemonService, returnErr error) {
 	core, settings := self.room.guest.Sidecar(), self.room.guest.Settings
 	networkId := core.Identity().NetworkId
-	self.system = &userImportRoomSystem{userParContainer: &userParContainer{root: self.root, bin: self.path("bin")}}
+	guest, err := os.MkdirTemp("", "ur-guest-")
+	if err != nil {
+		return nil, err
+	}
+	self.system = &userImportRoomSystem{userParContainer: &userParContainer{root: self.root, bin: self.path("bin")}, guest: guest}
 	containerSettings := sidecar.DefaultEnclaveContainerSettings()
 	// no user namespace here: the container's root is the runner's own user
 	containerSettings.Agents.UidBase, containerSettings.Agents.UidCount = uint32(os.Getuid()), 1

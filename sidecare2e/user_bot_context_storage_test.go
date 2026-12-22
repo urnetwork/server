@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
@@ -27,7 +29,7 @@ import (
 
 const (
 	// the storage of Dana's network, a few dozen runs' worth: a limit of its own, since a compute plan's hosted store has
-	// none. The tenth of it that history leaves free holds the run that passed the cap, the headers of the one after it
+	// none. The tenth of it that history leaves free holds the run that passed the cap, the headers of the two after it
 	// and what the network keeps besides
 	userBot4ShareByteCount = 8 * 1024 * 1024
 	// how long the store gathers what it took before it reports it, so the count the app reads follows each run
@@ -36,6 +38,8 @@ const (
 	userBot4ShareRunCount = 64
 	// each prompt's bytes
 	userBot4SharePromptByteCount = 64 * 1024
+	// the prompt of a run past the share, short enough to stay in its node, so it waits on the phone whole
+	userBot4ShareHeldPromptByteCount = 4 * 1024
 	// the prompts of the run Dana later erases, and each one's bytes, more than any other run's
 	userBot4ShareLargestCount           = 4
 	userBot4ShareLargestPromptByteCount = 96 * 1024
@@ -90,6 +94,44 @@ func userBot4AwaitStored(ctx context.Context, t testing.TB, networkId server.Id,
 		return err == nil && !sizes.Caps.NetworkUsedEstimated && 0 <= behind && behind < userBot4SharePromptByteCount, err
 	})
 	return sizes
+}
+
+// The run was sent a prompt of promptByteCount bytes past the share, where a text that needs a blob of its own is kept
+// by its hash and size alone and its run says so (DESIGN-COMPUTE §24.10). Its nodes left the phone like any others.
+func userBot4ShareOmitted(ctx context.Context, t testing.TB, record *sidecar.SidecarRecord, vaultId, runId sidecar.Id, promptByteCount int) {
+	t.Helper()
+	run, err := record.SessionReader().Open(ctx, vaultId, runId)
+	if err != nil {
+		t.Fatalf("open the long run on the laptop: %v", err)
+	}
+	omitted := []uint64{}
+	for _, node := range run.Nodes {
+		if node.State != sidecar.RecordEntryLive || node.Body == nil || node.Invalid != nil {
+			t.Fatalf("a node of the long run did not leave the phone: %v, %v", node.State, node.Invalid)
+		}
+		for _, part := range node.Body.GetParts() {
+			if part.GetOmitted() {
+				omitted = append(omitted, part.GetSize())
+			}
+		}
+	}
+	if len(run.Blobs) != 0 || !slices.Equal(omitted, []uint64{uint64(promptByteCount)}) {
+		t.Errorf("the long run has %d blobs and omits texts of %d bytes, wanted its prompt of %d alone", len(run.Blobs), omitted, promptByteCount)
+	}
+	gaps := []string{}
+	entries, _ := record.Reader().EntriesOfKinds(vaultId, 0, sidecar.RecordKindCoverage)
+	for _, entry := range entries {
+		coverage := &protocol.Coverage{}
+		if err := proto.Unmarshal(entry.Body, coverage); err != nil {
+			t.Fatalf("read a run's coverage: %v", err)
+		}
+		if bytes.Equal(coverage.GetRunId(), runId[:]) {
+			gaps = append(gaps, coverage.GetGaps()...)
+		}
+	}
+	if !slices.Contains(gaps, sidecar.RecordCoverageGapOversize) {
+		t.Errorf("the long run's coverage does not say that its prompt was left out: %q", gaps)
+	}
 }
 
 // Dana's history fills its share. The app warns and names the largest run, then history stops leaving the phone while
@@ -193,8 +235,12 @@ func TestE2eUserBot4Storage(t *testing.T) {
 			t.Fatalf("%d runs did not fill the history's share: %+v", index, sizes.Caps)
 		}
 
-		// history stops here: the run answers, its bodies wait on the phone, and every other write lands
-		heldId := userBot4ShareRun(ctx, t, harness, view, model, random, index, 1, userBot4SharePromptByteCount)
+		// history stops here: the runs answer, their bodies wait on the phone, and every other write lands
+		heldId := userBot4ShareRun(ctx, t, harness, view, model, random, index, 1, userBot4ShareHeldPromptByteCount)
+		index += 1
+		longIndex := index
+		longId := userBot4ShareRun(ctx, t, harness, view, model, random, longIndex, 1, userBot4SharePromptByteCount)
+		index += 1
 		userBot4Flush(ctx, t, record)
 		sizes = runs()
 		if sizes.Caps.HeldBodyCount == 0 || sizes.Caps.HeldByteCount == 0 {
@@ -257,11 +303,31 @@ func TestE2eUserBot4Storage(t *testing.T) {
 			sizes = runs()
 			return sizes.Caps.HeldBodyCount == 0, record.Flush(ctx)
 		})
-		at := slices.IndexFunc(sizes.Runs, func(run *sidecar.SessionRunSize) bool { return run.RunId == largestId })
-		if 0 <= at && (sizes.Runs[at].ErasedCount == 0 || sizes.Runs[at].BlobByteCount != 0) {
-			t.Fatalf("the erased run still holds its history: %+v", sizes.Runs[at])
-		}
 		userBot4Rebuild(ctx, t, laptopRecord, vaultId, heldId, core.Identity().SidecarId, bot4PhoneModel, 1)
+		userBot4ShareOmitted(ctx, t, laptopRecord, vaultId, longId, len(userBot4SharePrompt(random, longIndex, userBot4SharePromptByteCount)))
+
+		// the erased run keeps its signed headers and nothing else (RECORD.md section 8), on the phone's list and the laptop
+		headerByteCount := int64(0)
+		for _, entryId := range entryIds {
+			entry, ok := laptopRecord.Reader().Entry(vaultId, entryId)
+			if !ok {
+				t.Fatalf("the laptop lost the header of the erased entry %s", entryId)
+			}
+			if entry.State != sidecar.RecordEntryErased || len(entry.Body) != 0 || len(entry.Salt) != 0 {
+				t.Errorf("the laptop still holds an erased entry of kind %d as %v, %d bytes of its body", entry.Kind(), entry.State, len(entry.Body))
+			}
+			if kind := entry.Kind(); kind == sidecar.RecordKindSessionEntry || kind == sidecar.RecordKindSessionBlob {
+				headerByteCount += int64(len(entry.SignedBytes))
+			}
+		}
+		at := slices.IndexFunc(sizes.Runs, func(run *sidecar.SessionRunSize) bool { return run.RunId == largestId })
+		if at < 0 {
+			t.Fatal("the app's list lost the erased run")
+		}
+		if left := sizes.Runs[at]; left.NodeCount != largest.NodeCount || left.BlobCount != largest.BlobCount ||
+			left.ErasedCount != left.NodeCount+left.BlobCount || left.ByteCount() != headerByteCount {
+			t.Errorf("the erased run still holds more than its headers' %d bytes: %+v", headerByteCount, left)
+		}
 
 		// the vault out of reach: the app says so and shows nothing partial
 		spec := userBot4Json(t, &sidecar.SessionContinueSpec{RunId: heldId, Model: bot4PhoneModel})

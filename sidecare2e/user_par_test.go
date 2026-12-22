@@ -220,14 +220,17 @@ func userParEvsCall(id, tool string, repoId sidecar.Id, path string, more string
 	return &computetest.ScriptedToolCall{Id: id, Name: tool, Arguments: fmt.Sprintf(`{"repo":%q,"path":%q%s}`, repoId.String(), path, more)}
 }
 
+// Reads a file of a repo.
 func userParEvsRead(id string, repoId sidecar.Id, path string) *computetest.ScriptedToolCall {
 	return userParEvsCall(id, sidecar.HarnessToolEvsRead, repoId, path, "")
 }
 
+// Writes text over the version of a repo's file the agent read.
 func userParEvsWrite(id string, repoId sidecar.Id, path, text string, base uint64) *computetest.ScriptedToolCall {
 	return userParEvsCall(id, sidecar.HarnessToolEvsWrite, repoId, path, fmt.Sprintf(`,"content":%q,"base_version":%d`, text, base))
 }
 
+// Lists a directory of a repo.
 func userParEvsList(id string, repoId sidecar.Id, path string) *computetest.ScriptedToolCall {
 	return userParEvsCall(id, sidecar.HarnessToolEvsList, repoId, path, "")
 }
@@ -242,8 +245,8 @@ func userParBash(id, command, more string) *computetest.ScriptedToolCall {
 func TestE2eUserPar6(t *testing.T) {
 	run := parStockRunFor(t, "PAR-6")
 	settings := defaultParStackSettings()
-	// forty children beside four other runs
-	settings.Timeout = 8 * time.Minute
+	// forty children beside four other runs, which a busy host takes over seven minutes for, inside 10.3's ten
+	settings.Timeout = 9*time.Minute + 30*time.Second
 	clock := newParClock()
 	settings.Laptop = parHarnessClock(clock)
 	withParStack(t, settings, func(t testing.TB, ctx context.Context, stack *parStack) {
@@ -263,6 +266,7 @@ func TestE2eUserPar6(t *testing.T) {
 
 // PAR-6 on remote models: children launched together spread over their model's machines and the alternate Dana named.
 func TestE2eUserPar6Spread(t *testing.T) {
+	reportUserCase(t, "PAR-6", "default")
 	withParInstances(t, 5*time.Minute, func(t testing.TB, ctx context.Context, instances *parInstances) {
 		parChildrenSpread(ctx, t, instances)
 		instances.checkServices(t)
@@ -339,6 +343,7 @@ func TestE2eUserPar9(t *testing.T) {
 
 // PAR-9 on a model with several machines: a refused call moves to another of them before any alternate.
 func TestE2eUserPar9Instance(t *testing.T) {
+	reportUserCase(t, "PAR-9", "default")
 	withParInstances(t, 5*time.Minute, func(t testing.TB, ctx context.Context, instances *parInstances) {
 		parInstanceFirst(ctx, t, instances)
 		instances.checkServices(t)
@@ -347,6 +352,7 @@ func TestE2eUserPar9Instance(t *testing.T) {
 
 // PAR-9 on a subscription, whose models have one provider and take no alternate.
 func TestE2eUserPar9Plan(t *testing.T) {
+	reportUserCase(t, "PAR-9", "default")
 	requireUserSdkFixture(t)
 	executable := buildUserGatewayUr(t)
 	withParSubscriptions(t, func(ctx context.Context, plans *userPlanWorld) { parPlanAlone(ctx, plans, executable) })

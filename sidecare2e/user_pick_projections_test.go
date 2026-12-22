@@ -17,6 +17,7 @@ const (
 	userPickBaseline     = "anthropic-opus-5.5-high"
 	userPickBaselineName = "Opus 5.5"
 	userPickPriceDate    = "2026-12-08"
+	userPickPrices       = "Prices of Dec 8"
 	userPickSource       = "goodput analysis, definition v3"
 
 	userPickGemma26b = "local-gemma-4-26b-a4b-off"
@@ -72,7 +73,7 @@ var userPickFigures = map[sidecar.PickerTask][]userPickFigure{
 		{combination: userPickGemmaE4b, successPct: 40, ratio: 6.55, minutes: 5},
 		{combination: userPickQwen, successPct: 90, ratio: 8.35, minutes: 0.9},
 		{combination: userPickQwenBig, successPct: 92, ratio: 4.55, minutes: 0.9},
-		{combination: userPickLuna, successPct: 93, ratio: 34.5, minutes: 0.6},
+		{combination: userPickLuna, successPct: 93, ratio: 34.5, minutes: 0.6, cost: 25.5},
 		{combination: userPickSol, successPct: 94, ratio: 3.55, minutes: 0.8},
 		{combination: userPickAstra, successPct: 96, ratio: 0.385, minutes: 1},
 		{combination: userPickGrok, successPct: 91, ratio: 7.25, minutes: 0.8},
@@ -120,7 +121,7 @@ var userPickFigures = map[sidecar.PickerTask][]userPickFigure{
 		{combination: userPickGrok, successPct: 84, ratio: 11.5, minutes: 0.9},
 		{combination: userPickGrokBig, successPct: 90, ratio: 2.15, minutes: 0.9},
 		{combination: userPickEngy, successPct: 80, ratio: 4.65, minutes: 1},
-		{combination: userPickGemma26b + userPickMentor + userPickLuna, successPct: 88, ratio: 36.5, minutes: 4.3, cost: 158.5},
+		{combination: userPickGemma26b + userPickMentor + userPickLuna, successPct: 72, ratio: 36.5, minutes: 4, cost: 158.5},
 		{combination: userPickGemma26b + userPickMentor + userPickQwenBig, successPct: 80, ratio: 35.2, minutes: 4},
 		{combination: userPickGemma26b + userPickFallback + userPickLuna, successPct: 85, ratio: 28.5, minutes: 3},
 		{combination: userPickGemmaE4b + userPickMentor + userPickLuna, successPct: 80, ratio: 24.5, minutes: 5},
@@ -132,6 +133,7 @@ var userPickFigures = map[sidecar.PickerTask][]userPickFigure{
 		{combination: userPickQwen + userPickMentor + userPickQwenBig, successPct: 85, ratio: 14.5, minutes: 1.2},
 		{combination: userPickQwen + userPickFallback + userPickQwenBig, successPct: 85, ratio: 15.5, minutes: 1.1},
 		{combination: userPickQwen + userPickMentor + userPickGrokBig, successPct: 88, ratio: 9.15, minutes: 1.5},
+		{combination: userPickQwen + userPickMentor + userPickSol, successPct: 91, ratio: 7.55, minutes: 1.3},
 	},
 	sidecar.PickerOps: {
 		{combination: userPickGemma26b, successPct: 70, ratio: 35.5, minutes: 3},
