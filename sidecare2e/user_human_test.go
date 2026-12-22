@@ -89,7 +89,7 @@ func TestE2eUserHuman1Service(t *testing.T) {
 			t.Fatalf("the agent did not go on with its other work while the call waited: %q, %v", written, err)
 		}
 		const call = "POST https://" + userHumanRegistryHost + "/v1/login\n" + `{"password":"` + standIn + `","username":"dana"}`
-		if shown.Agent != agent.agentId || shown.Tool != "service_call" || shown.Call != call || shown.Tainted ||
+		if shown.Agent != agent.agentId || shown.Task != "Log in to my registry" || shown.Tool != "service_call" || shown.Call != call || shown.Tainted ||
 			shown.Destination != "https://"+userHumanRegistryHost+":443" || shown.Warning != "" || !shown.CanSubmit || shown.PendingCount != 1 {
 			t.Fatalf("the phone's private dialog: %+v", shown)
 		}
