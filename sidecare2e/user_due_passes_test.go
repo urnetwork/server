@@ -94,12 +94,20 @@ func checkDue26Questions(ctx context.Context, t testing.TB, home *due26Home, sto
 			map[string]any{"path": "note.json", "content": `{"release":"2.5"}`})}},
 		{holds: append(after("write", ""), "The person answered", "2.5"), turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, id("finish"), sidecar.AgentToolWorkPlan, plan("done"))}},
 		{holds: after("finish", ""), turn: &computetest.ScriptedTurn{Text: []string{due26Ready}}},
-		// The agreed later work needs Dana twice, and she is away for both.
-		{holds: []string{"Work on just this agreed later item"}, turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, id("announce"), sidecar.HarnessToolEvsWrite, map[string]any{
-			"repo": home.shared.RepoId().String(), "path": due26Path, "content": announcement, "base_version": home.seed.PathVersion})}},
-		{holds: after("announce", ""), turn: &computetest.ScriptedTurn{ToolCalls: due26Ask(t, id("where"), "Where", "Where else should the date go?", "The team list", "The website")}},
-		{holds: after("where", ""), turn: &computetest.ScriptedTurn{Text: []string{"The date waits for Dana."}}},
 	}
+	// The agreed later work needs Dana twice, and she is away for both. A weak
+	// harness declares the shared write only once its agent asks for it.
+	item := []string{"Work on just this agreed later item"}
+	if strength == sidecar.HarnessStrengthWeak {
+		turns = append(turns, due26Turn{holds: item, turn: &computetest.ScriptedTurn{
+			ToolCalls: due26Call(t, id("load"), "tools_load", map[string]any{"names": []string{sidecar.HarnessToolEvsWrite}})}})
+		item = after("load", "Loaded "+sidecar.HarnessToolEvsWrite)
+	}
+	turns = append(turns,
+		due26Turn{holds: item, turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, id("announce"), sidecar.HarnessToolEvsWrite, map[string]any{
+			"repo": home.shared.RepoId().String(), "path": due26Path, "content": announcement, "base_version": home.seed.PathVersion})}},
+		due26Turn{holds: after("announce", ""), turn: &computetest.ScriptedTurn{ToolCalls: due26Ask(t, id("where"), "Where", "Where else should the date go?", "The team list", "The website")}},
+		due26Turn{holds: after("where", ""), turn: &computetest.ScriptedTurn{Text: []string{"The date waits for Dana."}}})
 	first := len(home.model.Calls())
 	scriptDue26(t, home.model, modelName, turns...)
 
@@ -217,9 +225,9 @@ func checkDue26Questions(ctx context.Context, t testing.TB, home *due26Home, sto
 		t.Fatal(err)
 	}
 	approvals := home.phone.app.GetApprovals()
-	item := awaitUserRecordApprovalItem(ctx, t, approvals, parked.ApprovalId)
-	if item.Channel != "device" || item.Uses != 1 || !strings.Contains(item.Text, due26Path) {
-		t.Fatalf("her phone shows another approval: %q", item.Text)
+	approval := awaitUserRecordApprovalItem(ctx, t, approvals, parked.ApprovalId)
+	if approval.Channel != "device" || approval.Uses != 1 || !strings.Contains(approval.Text, due26Path) {
+		t.Fatalf("her phone shows another approval: %q", approval.Text)
 	}
 	requireUserProg3ApprovalRequest(ctx, t, home.phoneRecord, parked.ApprovalId, run.agent, home.shared.RepoId(), due26Path,
 		home.seed.PathVersion, sha256.Sum256([]byte(announcement)))
@@ -246,7 +254,7 @@ func checkDue26Questions(ctx context.Context, t testing.TB, home *due26Home, sto
 	}
 	unchanged("at the deadline")
 	s12SdkResult(ctx, t, "approve too late from the phone", func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(item.ApprovalId, sdk.SidecarDecisionApprove, callback)
+		approvals.Decide(approval.ApprovalId, sdk.SidecarDecisionApprove, callback)
 	})
 	if err := home.phoneRecord.Flush(ctx); err != nil {
 		t.Fatal(err)
@@ -737,11 +745,9 @@ func openDue30Run(ctx context.Context, t testing.TB, core *sidecar.Sidecar, view
 	events, stop := watchUserBotFileEvents(ctx, view)
 	t.Cleanup(stop)
 	// What each tool answered explains a call that came when none should.
-	answers := &due30Answers{}
-	t.Cleanup(harness.Subscribe(answers.note))
+	logDue26Answers(t, harness, name)
 	t.Cleanup(func() {
 		if t.Failed() {
-			t.Logf("the tools of %s answered: %s", name, answers.text())
 			calls, _ := engine.seen()
 			for index, call := range calls {
 				t.Logf("call %d, %s, was asked: %s", index+1, call.key, call.asked)
@@ -752,14 +758,26 @@ func openDue30Run(ctx context.Context, t testing.TB, core *sidecar.Sidecar, view
 		events: &due26Run{agent: agent, id: id, run: agent.Run().Id().String(), events: events}}
 }
 
+// Logs what a device's tools answered once the test has failed.
+func logDue26Answers(t testing.TB, harness *sidecar.Harness, name string) {
+	t.Helper()
+	answers := &due26Answers{}
+	t.Cleanup(harness.Subscribe(answers.note))
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the tools of %s answered: %s", name, answers.text())
+		}
+	})
+}
+
 // The end of every tool call on a device, for a failure's log. Safe for concurrent use.
-type due30Answers struct {
+type due26Answers struct {
 	stateLock sync.Mutex
 	lines     []string
 }
 
 // Keeps one tool's answer.
-func (self *due30Answers) note(event *sidecar.HarnessEvent) {
+func (self *due26Answers) note(event *sidecar.HarnessEvent) {
 	if event.Type != sidecar.HarnessEventToolExecutionEnd {
 		return
 	}
@@ -771,7 +789,7 @@ func (self *due30Answers) note(event *sidecar.HarnessEvent) {
 }
 
 // Everything kept so far.
-func (self *due30Answers) text() string {
+func (self *due26Answers) text() string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return strings.Join(self.lines, "\n")

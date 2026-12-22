@@ -79,8 +79,6 @@ func newDue30Engine(t testing.TB, later []string, waitMode string, held ...strin
 	models := due26Models()
 	weak := models[1]
 	weak.HarnessSettings = &sidecar.HarnessModelSettings{MeasuredOn: due29MeasuredOn, TypedTools: sidecar.HarnessSwitchOn}
-	// Room for those tools' schemas.
-	weak.ContextWindow = 256 * 1024
 	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Models: models})
 	if err != nil {
 		t.Fatal(err)
