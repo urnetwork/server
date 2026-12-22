@@ -954,6 +954,9 @@ user stack default sidecare2e TestE2eUserHimp14Budget
 user stack default sidecare2e TestE2eUserHimp14Shell
 user stack default sidecare2e TestE2eUserGplan1Disclosure
 user stack default sidecare2e TestE2eUserGplan2Gateway
+user stack default sidecare2e TestE2eUserGplan7Egress
+user stack default sidecare2e TestE2eUserGplan8Program
+user stack default sidecare2e TestE2eUserGplan9Disclosure
 user stack default sidecare2e TestE2eUserOvr2 TestE2eUserOvr2Holds
 user stack default sidecare2e TestE2eUserOvr3 TestE2eUserOvr3Personal
 user stack default sidecare2e TestE2eUserOvr3Community tags=sidecar_native_s5
