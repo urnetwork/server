@@ -754,6 +754,7 @@ user stack default sidecare2e TestE2eUserHstr7 TestE2eUserHstr7Later
 user stack default sidecare2e TestE2eUserHstr8
 user stack default sidecare2e TestE2eUserHstr9
 user stack default sidecare2e TestE2eUserHstr10 TestE2eUserHstr10Limits
+user stack default sidecare2e TestE2eUserThr6
 user stack default sidecare2e TestE2eUserThr7
 user stack default sidecare2e TestE2eUserThr8
 user stack default sidecare2e TestE2eUserThr9
