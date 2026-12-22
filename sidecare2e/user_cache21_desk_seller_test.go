@@ -109,43 +109,12 @@ func cache21DeskLastItem(body []byte) []byte {
 	return items[len(items)-1]
 }
 
-// Counts the settlements the broker answered: once a call's is counted, it is on the ledger.
-type cache21DeskSettles struct {
-	next  http.RoundTripper
-	count *sidecar.MonitorValue[int]
-}
-
-// Passes a request on, counting a settlement the broker took.
-func (self *cache21DeskSettles) RoundTrip(request *http.Request) (*http.Response, error) {
-	response, err := self.next.RoundTrip(request)
-	if err == nil && request.URL.Path == "/v1/infer/settle" && response.StatusCode == http.StatusOK {
-		self.count.Update(func(count int) int { return count + 1 })
-	}
-	return response, err
-}
-
-// Waits for the broker to have answered count settlements.
-func (self *cache21DeskSettles) await(ctx context.Context, t testing.TB, count int) {
-	t.Helper()
-	for {
-		settled, changed := self.count.Get()
-		if count <= settled {
-			return
-		}
-		select {
-		case <-changed:
-		case <-ctx.Done():
-			t.Fatalf("the broker answered %d settlements, wanted %d: %v", settled, count, ctx.Err())
-		}
-	}
-}
-
 // The direct world with the case's seller in it.
 type cache21DeskSeller struct {
 	*directComputeWorld
 	models  []*cache21DeskModel
 	script  *cache21DeskScript
-	settles *cache21DeskSettles
+	settles *cacheStackSettles
 }
 
 // Runs run over a seller of models.
@@ -157,8 +126,8 @@ func runCache21DeskSellerCase(t *testing.T, models []*cache21DeskModel, run func
 		ctx, cancel := ledgerWorld.StepContext(t.Context(), cache21DeskSellerTimeout)
 		defer cancel()
 		clock := &directFixtureClock{}
-		world := &cache21DeskSeller{models: models, script: &cache21DeskScript{}, settles: &cache21DeskSettles{count: sidecar.NewMonitorValue(0)}}
-		world.directComputeWorld = newDirectComputeWorldWithOptions(t, ctx, ledgerWorld, clock, world.options(t, clock))
+		world := &cache21DeskSeller{models: models, script: &cache21DeskScript{}, settles: &cacheStackSettles{count: sidecar.NewMonitorValue(0)}}
+		world.directComputeWorld = newExtendedDirectComputeWorld(t, ctx, ledgerWorld, clock, world.extend(t, clock))
 		run(ctx, world)
 	})
 }
@@ -183,7 +152,7 @@ func (self *cache21DeskSeller) route(model *cache21DeskModel) *cache21DeskRoute 
 }
 
 // The world's changes to the direct fixture.
-func (self *cache21DeskSeller) options(t testing.TB, clock *directFixtureClock) *directComputeOptions {
+func (self *cache21DeskSeller) extend(t testing.TB, clock *directFixtureClock) *directComputeExtension {
 	t.Helper()
 	forms := map[string]sidecar.InferApiForm{}
 	apis := []sidecar.InferApiForm{}
@@ -211,9 +180,9 @@ func (self *cache21DeskSeller) options(t testing.TB, clock *directFixtureClock) 
 		caches[model.api], apis = cache, append(apis, model.api)
 	}
 	engy := computeservice.ComputeProviderIdEngy
-	options := &directComputeOptions{
-		BalanceMicroUsd: cache21DeskSellerBalance,
-		Provider: func(args *computetest.FakeInferenceProviderArgs) {
+	extension := &directComputeExtension{
+		balanceMicroUsd: cache21DeskSellerBalance,
+		provider: func(args *computetest.FakeInferenceProviderArgs) {
 			args.Apis, args.Caches, args.Respond = apis, caches, self.script.respond
 			args.Models = []*computetest.FakeInferenceModel{}
 			for _, model := range self.models {
@@ -224,7 +193,7 @@ func (self *cache21DeskSeller) options(t testing.TB, clock *directFixtureClock) 
 				})
 			}
 		},
-		Catalog: func(row *protocol.InferCatalogModel) {
+		catalog: func(row *protocol.InferCatalogModel) {
 			model := self.model(row.Model)
 			if model == nil {
 				t.Errorf("the catalog lists %s, which the seller does not have", row.Model)
@@ -243,10 +212,10 @@ func (self *cache21DeskSeller) options(t testing.TB, clock *directFixtureClock) 
 				row.Cache.Lifetimes[0].WriteNanoUsdPerMillion = model.writePrice * 1000
 			}
 		},
-		Caller: func(world *directComputeWorld, args *sidecar.EnrolledDirectInferTestArgs) {
+		caller: func(args *sidecar.EnrolledDirectInferTestArgs) {
 			if 0 < len(forms) {
 				half, err := sidecar.NewInferFormHalfForTest(&sidecar.InferFormHalfForTestArgs{
-					Provider: string(engy), Apis: forms, ReceiptKey: world.provider.ReceiptKey(), Clock: clock,
+					Provider: string(engy), Apis: forms, ReceiptKey: self.provider.ReceiptKey(), Clock: clock,
 				})
 				if err != nil {
 					t.Fatal(err)
@@ -264,7 +233,7 @@ func (self *cache21DeskSeller) options(t testing.TB, clock *directFixtureClock) 
 		},
 	}
 	if 0 < len(forms) {
-		options.Adapters = func(provider *computetest.FakeInferenceProvider) (map[computeservice.ComputeProviderId]computeservice.ComputeProviderConstructor, error) {
+		extension.adapters = func(provider *computetest.FakeInferenceProvider) (map[computeservice.ComputeProviderId]computeservice.ComputeProviderConstructor, error) {
 			constructor, err := computeservice.ComputeFormProviderForTest(&computeservice.ComputeFormProviderTestArgs{Apis: forms, ReceiptKey: provider.ReceiptKey()})
 			if err != nil {
 				return nil, err
@@ -272,7 +241,7 @@ func (self *cache21DeskSeller) options(t testing.TB, clock *directFixtureClock) 
 			return map[computeservice.ComputeProviderId]computeservice.ComputeProviderConstructor{engy: constructor}, nil
 		}
 	}
-	return options
+	return extension
 }
 
 // Dana's desk on the seller: her account funded, the seller's terms accepted, her other device the reader.
@@ -297,7 +266,7 @@ func (self *cache21DeskSeller) desk(ctx context.Context, executable, name string
 func (self *cache21DeskSeller) checkCharges(ctx context.Context, caller *directComputeCaller, shown uint64) {
 	self.t.Helper()
 	calls := self.provider.Calls()
-	self.settles.await(ctx, self.t, len(calls))
+	self.settles.await(self.t, ctx, len(calls))
 	total := int64(0)
 	for i, call := range calls {
 		model := self.model(call.DeclaredModel)
