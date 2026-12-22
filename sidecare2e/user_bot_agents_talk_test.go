@@ -215,6 +215,7 @@ func TestE2eUserBot3Conversation(t *testing.T) {
 		network, err := world.AddNetwork(ctx, "dana-conversation", 3, func(_ string, settings *sidecar.SidecarSettings) {
 			settings.Skill.MaxWakesPerSender = userBot3TalkWakes
 			settings.Skill.WatchPassMinInterval = 50 * time.Millisecond
+			settings.Skill.StatusMinInterval = time.Second
 		})
 		if err != nil {
 			world.FailProgress(t, "enroll Dana's agent hosts", err, nil)
