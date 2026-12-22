@@ -175,12 +175,8 @@ func newUserVariantBase(t testing.TB, settings *userVariantSettings) *userVarian
 	if !ok {
 		t.Fatal("the host table's api origin is not an api. name")
 	}
-	hosts := []string{}
-	for _, host := range table.Hosts {
-		hosts = append(hosts, host.Host)
-	}
-	resolveUserVariantHosts(t, hosts)
 	ingress := newUserVariantIngress(t, client, settings.Ingress)
+	ingress.requireHosts(t)
 
 	worldSettings := DefaultWorldSettings()
 	worldSettings.Blocks = slices.Clone(settings.Blocks)
