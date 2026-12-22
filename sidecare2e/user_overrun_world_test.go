@@ -71,6 +71,10 @@ type userOvrSettings struct {
 	Tee bool
 	// Puts web search in the world, with a payer of its own.
 	Search bool
+	// Signs SayGM's calls with a hotkey of its own, as each provider has one in a release (D-GAMMA-1). The broker counts
+	// a day's failed receipts by hotkey, so with one key for both, two networks' failures at SayGM and a third's at engy
+	// suspend a provider.
+	OwnKeys bool
 }
 
 // 10.3's five minutes, and a balance no case of one agent empties.
@@ -174,7 +178,19 @@ func runUserOvr(t *testing.T, name string, settings *userOvrSettings, run func(c
 		engine := newParEngine(t, []*sidecar.InferManifestModel{parModel("par", 200*1024)})
 		clock := &directFixtureClock{schedule: ledger.clock, scheduleStart: ledger.clock.Now()}
 		world := &userOvrWorld{local: engine, settings: settings, executable: executable}
-		if extension := userOvrExtension(t, clock, engine); settings.Tee {
+		extension := userOvrExtension(t, clock, engine)
+		if settings.OwnKeys {
+			sellers := extension.sellers
+			extension.sellers = func(clock *directFixtureClock, _ *directFixtureSigner) []*directFixtureSeller {
+				own := &directFixtureSigner{key: computetest.NewFakeBtauthSigner(t.Name(), "private saygm hotkey")}
+				made := sellers(clock, own)
+				for _, seller := range made {
+					seller.key = own.key
+				}
+				return made
+			}
+		}
+		if settings.Tee {
 			world.tee = newTeeComputeWorld(t, ctx, ledger, userOvrTeeSettings(clock, extension, settings))
 			world.directComputeWorld = world.tee.directComputeWorld
 			defer func() {
