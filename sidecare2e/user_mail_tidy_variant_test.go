@@ -541,6 +541,19 @@ func (self *userMail6Home) addEvent(ctx context.Context, t testing.TB, invitatio
 	if notices := self.Calendar.Notices(); len(notices) != 1 || notices[0].To != guest {
 		t.Errorf("the calendar mailed %d people, not the one guest: %+v", len(notices), notices)
 	}
+	// the written event's card names who approved it, and where
+	next := from
+	shown := station.events.await(ctx, t, "the added event's card", &next, func(event *sidecar.HarnessEvent) bool { return event.Type == "calendar_event" })
+	written := &struct {
+		State          string `json:"state"`
+		Approver       string `json:"approver"`
+		ApproverDevice string `json:"approver_device"`
+		Automatic      bool   `json:"automatic"`
+	}{}
+	if !shown.Decode("card", written) || written.State != "written" || written.Approver != self.Network.MemberId().String() ||
+		written.ApproverDevice != self.Handset.sidecarId.String() || written.Automatic {
+		t.Errorf("the added event's card reads %s, not approved by Sam on the phone %s", shown.Field("card"), self.Handset.sidecarId)
+	}
 	station.model.check(t)
 
 	// Sam opens it in the calendar

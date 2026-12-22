@@ -26,8 +26,9 @@ import (
 func TestE2eUserEnc3HouseholdMail(t *testing.T) {
 	requireLoopbackOnly(t, "ENC-3")
 	qualification := newUserVariantRun(t, "ENC-3", "default")
+	closing := newCaseClose(t, "ENC-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world := newUserMailWorld(t)
+		world := newUserMailWorld(t, closing.join)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)
 		defer cancel()
@@ -74,6 +75,8 @@ func TestE2eUserEnc3HouseholdMail(t *testing.T) {
 		checkUserEnc3CrossingConsent(ctx, t, world, dana, danaRunId, privateMarker)
 		userEncRestartVaults(t, world, qualification)
 		checkUserEnc3Mailbox(ctx, t, leeMcp, lee.MailboxId, buildSubject, buildBody, privateMarker)
+		finishUserEnc3Mail(ctx, t, closing, &userEnc3Letter{whose: "Dana's", inbox: dana, subject: privateSubject, body: privateBody},
+			&userEnc3Letter{whose: "Lee's", inbox: lee, subject: buildSubject, body: buildBody})
 		qualification.Complete()
 		t.Log("Lee's builder verified its own signed report, and Dana's signed approval let one crossing through.")
 	})

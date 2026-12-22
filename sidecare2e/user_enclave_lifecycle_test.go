@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
+//go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 package sidecare2e
 
@@ -34,6 +34,8 @@ import (
 // different device verifies its signed writes through both stops and deletion.
 func TestE2eUserEnc1ProviderLifecycle(t *testing.T) {
 	stock := readUserEnc1StockRun(t)
+	// nil in the parent, whose child has the world
+	closing := newTierWholeClose(t, "ENC-1", true)
 	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		evs, gkm := world.Block(WorldBlockEvs), world.Block(WorldBlockGkm)
@@ -180,6 +182,24 @@ func TestE2eUserEnc1ProviderLifecycle(t *testing.T) {
 			t.Fatalf("restart the broker over Dana's paid lot: %v", err)
 		}
 		launch.checkPaidBalance(ctx, world)
+		for _, guest := range guests {
+			for _, write := range guest.writes {
+				userEncShowed(closing, guest.reader.Name, write.path, write.body, map[string]string{"line of a work file": strings.TrimSpace(write.body)})
+			}
+		}
+		closing.Effects().Did("machine", launch.vmId)
+		closing.Effects().Read("machine", func(context.Context) ([]string, error) {
+			made := []string{}
+			for _, call := range fake.Calls() {
+				if call.Operation == computetest.FakeEnclaveCreate {
+					made = append(made, call.VmId)
+				}
+			}
+			return made, nil
+		})
+		closing.leaveOut("the case reads Dana's paid lot before the launch and after the broker's restart", sidecartest.CaseCheckMoney)
+		closing.leaveOut("another device reads each guest's admission, grant and removal in the log as it is made", sidecartest.CaseCheckRecord)
+		closing.finish(ctx, t)
 		if stock != nil {
 			restarts := evs.RunCount() - evsRun + gkm.RunCount() - gkmRun
 			if restarts != stock.faults || stock.storeFaults.Load() != 0 {

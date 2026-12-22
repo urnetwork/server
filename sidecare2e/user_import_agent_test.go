@@ -116,7 +116,7 @@ func TestE2eUserImp6(t *testing.T) {
 				}
 			}
 			world.talks(ctx, t, closing, room)
-			room.requireHourToken(ctx, t, run.harness)
+			room.requireHourTokens(ctx, t, run.harness)
 			room.requireNoCredential(t)
 			// 5. nor does anything of her plan enter the enclave
 			room.requireNoPlan(ctx, t)
@@ -344,8 +344,8 @@ func (self *userImportRoomWorld) writesTo(ctx context.Context, t testing.TB, fri
 func TestE2eUserImp10(t *testing.T) {
 	settings := defaultUserImportRoomWorldSettings()
 	// one parked call is left past its limit
-	settings.ApprovalTimeout, settings.Timeout = 90*time.Second, 8*time.Minute
-	settings.Mail = true
+	settings.ApprovalTimeout, settings.Timeout = time.Minute, 8*time.Minute
+	settings.Mail, settings.MailGrants = true, userImportPersonGrants()
 	closing, reporter := newUserImportPartClose(t, "IMP-10", settings)
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		world.public.expectImportWindows(closing)
@@ -364,7 +364,6 @@ func TestE2eUserImp10(t *testing.T) {
 			t.Fatalf("write Dana's guide: %v", err)
 		}
 		// Bo is somebody she writes to, whom her own agents may write to without asking since she said yes to it once
-		world.saveMailPolicy(ctx, t)
 		from := world.writesTo(ctx, t, friend, "The usual order, please.")
 		room := world.get(ctx, t, computetest.FakePackStack, "stackpack/stackpack", "--harness", "claude")
 		world.applyEgress(ctx, t, room)

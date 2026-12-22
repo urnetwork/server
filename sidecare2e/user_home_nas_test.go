@@ -310,6 +310,40 @@ func home3Bar(ctx context.Context, t testing.TB, app *sdk.Sidecar) *home3BarLine
 	return line
 }
 
+// Waits until app's bar says that what the device keeps waits to move to the NAS, by its name.
+func awaitHome3Waiting(ctx context.Context, t testing.TB, app *sdk.Sidecar, device string) *home3BarLine {
+	t.Helper()
+	var bar *home3BarLine
+	defer func() {
+		if t.Failed() {
+			t.Logf("the %s's migration bar reads %+v", device, bar)
+		}
+	}()
+	awaitPassiveVaultT3(t, ctx, "the "+device+"'s migration bar", func(ctx context.Context) (bool, error) {
+		// the wizard's list, opened again, which names the NAS once the device has read its name
+		home4Migrations(ctx, t, app)
+		bar = home3Bar(ctx, t, app)
+		return bar.Kind == "waiting" && bar.DestinationName == "nas", nil
+	})
+	return bar
+}
+
+// Whether a move lists repoId, with what it holds and none of it moved, and beside it no more than the device's list of
+// what listens on it.
+func home3Waits(migration *sdk.SidecarMigration, repoId *sdk.Id) bool {
+	found := false
+	for i := range migration.Repos.Len() {
+		repo := migration.Repos.Get(i)
+		switch {
+		case repo.RepoId != nil && repo.RepoId.String() == repoId.String():
+			found = 0 < repo.ByteCount && !repo.Finished
+		case repo.Kind != protocol.RepoKind_REPO_KIND_LISTENERS.String():
+			return false
+		}
+	}
+	return found
+}
+
 // The bar's one line (ST1), as the app is given it.
 type home3BarLine struct {
 	Kind            string `json:"kind"`
@@ -552,6 +586,18 @@ func TestE2eUserHome3(t *testing.T) {
 	})
 }
 
+// Logs each change that waits on the phone.
+func (self *home3Store) logWaiting(t testing.TB) {
+	t.Helper()
+	entries, err := self.core().EvsClient().QueueWaiting(false)
+	if err != nil {
+		t.Logf("list what waits on the phone: %v", err)
+	}
+	for _, entry := range entries {
+		t.Logf("waiting on the phone: a %s change of repo %s, Sam's own %t, at %q", entry.Kind, entry.RepoId, entry.RepoId == sidecar.Id(self.repoId.Bytes()), entry.Paths)
+	}
+}
+
 // Both devices say two changes wait for nas, which is away, and neither shows the migration bar.
 func (self *home3Store) checkWaiting(ctx context.Context, t testing.TB, closing *caseClose) {
 	t.Helper()
@@ -563,6 +609,7 @@ func (self *home3Store) checkWaiting(ctx context.Context, t testing.TB, closing 
 	}
 	if queue, err := self.core().EvsClient().QueueStatus(); err != nil || queue.Text != "2 changes waiting for nas" {
 		t.Errorf("with the NAS off the phone's sync status is %+v, %v", queue, err)
+		self.logWaiting(t)
 	} else {
 		closing.Screens().Showed("phone", "sync status", queue.Text)
 		closing.Screens().Says("phone", "sync status", "2 changes waiting for nas")
@@ -877,6 +924,7 @@ func TestE2eUserHome3TwoClaimants(t *testing.T) {
 		}
 		if status := homeStorageStatus(ctx, t, app); status.HolderReachable || status.QueuedCount != 1 || status.HolderId == nil || status.HolderId.String() != nasId.String() {
 			t.Errorf("with only the claimant on the phone's storage screen reads %+v", status)
+			store.logWaiting(t)
 		}
 		store.plugIn(ctx, t)
 		if run.Chaos {
@@ -943,21 +991,14 @@ func TestE2eUserHome3MovesOver(t *testing.T) {
 		designateHome3Nas(ctx, t, world)
 		world.JoinNative(ctx, t, world.Laptop)
 		joinHome3Phone(ctx, t, world)
-		awaitPassiveVaultT3(t, ctx, "the phone's migration bar", func(ctx context.Context) (bool, error) {
-			return home3Bar(ctx, t, app).Kind == "waiting", nil
-		})
-		if bar := home3Bar(ctx, t, app); bar.RepoCount != 1 || bar.DestinationName == "" {
-			t.Errorf("the phone's bar for one repo reads %+v", bar)
-		}
+		world.Laptop.AwaitConfig(ctx, t, world.NameDevice(ctx, t, world.Nas.Binding.SidecarId, "nas"))
+		bar := awaitHome3Waiting(ctx, t, app, "phone")
 		if words, err := world.Laptop.run(ctx, "storage", "status"); err != nil || !strings.Contains(words, "migrations: 1, the newest pending") {
 			t.Errorf("the laptop's storage status for one repo reads %q, %v", words, err)
 		}
-		migrations := homeAnswer(ctx, t, "the phone's migrations", func(callback connect.ApiCallback[*sdk.SidecarMigrationList]) {
-			app.Storage().Migrations().List(callback)
-		})
-		if migrations.Len() != 1 || migrations.Get(0).Repos.Len() != 1 || migrations.Get(0).Repos.Get(0).RepoId.String() != phoneRepoId.String() ||
-			!slices.Contains([]string{"pending", "clash"}, migrations.Get(0).State) {
-			t.Fatalf("the phone lists %d migrations", migrations.Len())
+		if migrations := home4Migrations(ctx, t, app); migrations.Len() != 1 || migrations.Get(0).State != "pending" || !home3Waits(migrations.Get(0), phoneRepoId) ||
+			bar.RepoCount != int64(migrations.Get(0).Repos.Len()) || bar.ByteCount != migrations.Get(0).ByteCount {
+			t.Errorf("the phone lists %d migrations under the bar %+v", migrations.Len(), bar)
 		}
 		store := &home3Store{world: world, run: run, laptop: world.Laptop, repoId: phoneRepoId}
 		store.serversHoldNothing(ctx, t)

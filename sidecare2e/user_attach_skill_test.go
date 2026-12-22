@@ -47,9 +47,14 @@ func readAttach2Skill(t testing.TB, path string) (string, string) {
 func TestE2eUserAttach2(t *testing.T) {
 	const model = "recipes"
 	module := safetyDisclosureModule(t)
-	core, err := os.ReadFile(filepath.Join(module, "testdata", "skill", "sidecar.local.md"))
+	installed, err := os.ReadFile(filepath.Join(module, "testdata", "skill", "sidecar.local.md"))
 	if err != nil {
 		t.Fatal(err)
+	}
+	// an install's file ends with a line for each area skill; the Harness lists the areas in a section of their own
+	core, _, listed := strings.Cut(string(installed), "\n- Read `"+sidecar.SkillName+"-")
+	if !listed {
+		t.Fatal("the installed core skill lists no area skill")
 	}
 	description, body := readAttach2Skill(t, filepath.Join(module, "skill", sidecar.SupportSkillName, "SKILL.md"))
 	args := &userParDeskArgs{Who: "dana", Models: []*sidecar.InferManifestModel{userParDeskModel(model, sidecar.HarnessStrengthStrong)},
@@ -68,7 +73,7 @@ func TestE2eUserAttach2(t *testing.T) {
 		}
 		salt, system := sidecar.InferCacheSaltCut(messages[0].Text())
 		// the Harness's own working rules come before the skills (DESIGN-COMPUTE §7.4's prompt row), and of the skills the core is first
-		rules, skills, found := strings.Cut(system, strings.TrimRight(string(core), "\n"))
+		rules, skills, found := strings.Cut(system, core)
 		if !found || strings.Contains(rules, sidecar.SkillName+"-") {
 			t.Fatalf("the core skill is not the first in the prompt: %.200q", system)
 		}
