@@ -113,6 +113,7 @@ func testClientExitDevice(ctx context.Context, networkId server.Id) (clientId se
 // than given a duplicate.
 // The device reads its exit back, without an address, pinned to one provider.
 func TestDeviceUniqueExitsNeverShareAnExitWithTheNetworksOthers(t *testing.T) {
+	useSyntheticIpDb(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		var providers []*testExitProvider
@@ -286,6 +287,7 @@ func TestSweepProxyExitsMovesAndReleasesADevicesExit(t *testing.T) {
 // A network that lost Pro reads no exit and can still release it, which
 // frees its key; a residential set draws only what the lock admits.
 func TestDeviceUniqueExitAfterProEndsAndUnderTheResidentialLock(t *testing.T) {
+	useSyntheticIpDb(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		var providers []*testExitProvider
