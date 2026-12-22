@@ -45,6 +45,19 @@ const extenderAddressCacheStaleAfter = 60 * time.Second
 // matched by its exact address, as before.
 const extenderAddressCacheIpv6PrefixBitCount = 64
 
+// How recently a probe or the activation must have reached an active address
+// for it to be a known extender's to the rate limits (KnownExtenderAddress). A
+// day outlasts an outage of the probes themselves; an address that stops
+// answering is deactivated by its failures long before.
+const knownExtenderReachedWithin = 24 * time.Hour
+
+// How long the rate limits trust a snapshot. A process that can't refresh it
+// for this long goes back to the ordinary limits for everyone. While the
+// directory answers, a snapshot in use is refreshed each
+// extenderAddressCacheStaleAfter, so an extender that is revoked, or whose
+// network is banned or deleted, is an ordinary address within about a minute.
+const knownExtenderSnapshotMaxAge = 15 * time.Minute
+
 // Addresses are keyed unmapped, so a v4 caller seen through a v4-mapped v6
 // socket matches the v4 address row that was activated.
 type extenderAddressCacheSnapshot struct {
@@ -54,7 +67,26 @@ type extenderAddressCacheSnapshot struct {
 	// here: a caller in it that is none of their exact addresses could be any
 	// of them, so it is tagged by none (extenderAddressCacheIpv6Prefixes)
 	ipv6PrefixExtenderIds map[netip.Prefix]server.Id
-	loadTime              time.Time
+	// each ipv4 address and each /64 of an ipv6 address that was reached
+	// within knownExtenderReachedWithin (knownExtenderPrefix), of an extender
+	// not revoked whose network exists and is not banned. A ban leaves the
+	// extender active, and a deletion does until its cleanup runs
+	// (network_extender_account_deletion.go). Unlike above, a /64 of several
+	// extenders is here: a rate limit needs only that the address is an
+	// extender's, not whose
+	knownPrefixes map[netip.Prefix]bool
+	loadTime      time.Time
+}
+
+// What a rate limit knows an address by: an ipv4 address itself, and the /64
+// of an ipv6 one, for its host's temporary addresses
+// (extenderAddressCacheIpv6PrefixBitCount). Invalid for an invalid address.
+func knownExtenderPrefix(ip netip.Addr) netip.Prefix {
+	ip = ip.Unmap().WithZone("")
+	if ip.Is4() {
+		return netip.PrefixFrom(ip, 32)
+	}
+	return netip.PrefixFrom(ip, extenderAddressCacheIpv6PrefixBitCount).Masked()
 }
 
 // The /64 of each ipv6 address of the snapshot by the one extender whose
@@ -167,6 +199,7 @@ func (self *extenderAddressCacheState) current(generation *extenderAddressCacheG
 func (self *extenderAddressCacheState) publish(
 	generation *extenderAddressCacheGeneration,
 	addrExtenderIds map[netip.Addr]server.Id,
+	knownPrefixes map[netip.Prefix]bool,
 ) bool {
 	self.publishLock.Lock()
 	defer self.publishLock.Unlock()
@@ -177,6 +210,7 @@ func (self *extenderAddressCacheState) publish(
 	self.snapshot.Store(&extenderAddressCacheSnapshot{
 		addrExtenderIds:       addrExtenderIds,
 		ipv6PrefixExtenderIds: extenderAddressCacheIpv6Prefixes(addrExtenderIds),
+		knownPrefixes:         knownPrefixes,
 		loadTime:              server.NowUtc(),
 	})
 	return true
@@ -206,6 +240,43 @@ func ActiveExtenderIdForAddress(ip netip.Addr) (server.Id, bool) {
 func ActiveExtenderAddressPublished(ip netip.Addr) bool {
 	_, found := currentExtenderAddressCache.snapshot.Load().extenderIdForAddress(ip)
 	return found
+}
+
+// KnownExtenderAddress reports whether ip is an active extender's address that
+// a probe or its activation reached within knownExtenderReachedWithin, or
+// shares the /64 of one, by the published snapshot. It decides which addresses
+// the rate limits allow more (server.ConnectionRateLimitSettings.KnownExtender),
+// so it waits for nothing. False for every address before the first load, which
+// it leaves to the first connection that registers (ActiveExtenderIdForAddress):
+// that one waits for it, and a load started here would leave it without its
+// extender. A stale snapshot is refreshed behind the caller, so an extender
+// withdrawn from the directory is an ordinary address within about a minute in
+// a process that only refuses it. False too once the snapshot is older than
+// knownExtenderSnapshotMaxAge, when the refreshes fail.
+func KnownExtenderAddress(ip netip.Addr) bool {
+	snapshot := currentExtenderAddressCache.snapshot.Load()
+	if snapshot == nil {
+		return false
+	}
+	if extenderAddressCacheStaleAfter <= time.Since(snapshot.loadTime) {
+		snapshot = activeExtenderAddressCacheSnapshot()
+	}
+	return snapshot.knownExtender(ip, server.NowUtc())
+}
+
+// KnownExtenderAddressLoaded is KnownExtenderAddress for a caller that may wait
+// for the first load: a sign-in, in a process that registers no connections and
+// so would never load the directory otherwise. False while another caller holds
+// that load.
+func KnownExtenderAddressLoaded(ip netip.Addr) bool {
+	return activeExtenderAddressCacheSnapshot().knownExtender(ip, server.NowUtc())
+}
+
+func (self *extenderAddressCacheSnapshot) knownExtender(ip netip.Addr, now time.Time) bool {
+	if self == nil || !ip.IsValid() || knownExtenderSnapshotMaxAge < now.Sub(self.loadTime) {
+		return false
+	}
+	return self.knownPrefixes[knownExtenderPrefix(ip)]
 }
 
 // The cached address set, loading it on first use and starting one background
@@ -252,30 +323,44 @@ func loadExtenderAddressCache(
 	ctx := generation.ctx
 
 	addrExtenderIds := map[netip.Addr]server.Id{}
+	knownPrefixes := map[netip.Prefix]bool{}
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
 			`
 			SELECT
 				network_extender_address.ip,
-				network_extender_address.extender_id
+				network_extender_address.extender_id,
+				$1 <= GREATEST(network_extender_address.activate_time, network_extender_address.last_probe_success_time) AND
+				network_extender.revoke_time IS NULL AND
+				network.network_id IS NOT NULL AND
+				network_ban.network_id IS NULL
 			FROM network_extender_address
 			INNER JOIN network_extender ON
 				network_extender.extender_id = network_extender_address.extender_id AND
 				network_extender.active
+			LEFT JOIN network ON
+				network.network_id = network_extender.network_id
+			LEFT JOIN network_ban ON
+				network_ban.network_id = network_extender.network_id
 			WHERE network_extender_address.active
 			`,
+			server.NowUtc().Add(-knownExtenderReachedWithin),
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
 				var ip netip.Addr
 				var extenderId server.Id
-				server.Raise(result.Scan(&ip, &extenderId))
+				var known bool
+				server.Raise(result.Scan(&ip, &extenderId, &known))
 				addrExtenderIds[ip.Unmap()] = extenderId
+				if known {
+					knownPrefixes[knownExtenderPrefix(ip)] = true
+				}
 			}
 		})
 	})
-	state.publish(generation, addrExtenderIds)
+	state.publish(generation, addrExtenderIds, knownPrefixes)
 }
 
 // Testing_ResetExtenderAddressCache drops the cached addresses, so the next
@@ -290,4 +375,27 @@ func Testing_ResetExtenderAddressCache() {
 func Testing_RefreshExtenderAddressCache() {
 	state := currentExtenderAddressCache
 	loadExtenderAddressCache(state, state.generation.Load())
+}
+
+// Testing_SetKnownExtenderAddresses publishes a snapshot, loaded now, in which
+// ips alone are known extenders' (KnownExtenderAddress) and none has an
+// extender id, without a database, until the returned restore is called. No
+// load runs meanwhile, however late the test's clock says it is.
+func Testing_SetKnownExtenderAddresses(ips ...netip.Addr) (restore func()) {
+	state := currentExtenderAddressCache
+	knownPrefixes := map[netip.Prefix]bool{}
+	for _, ip := range ips {
+		knownPrefixes[knownExtenderPrefix(ip)] = true
+	}
+	generation, claimed := state.startLoad()
+	previous := state.snapshot.Swap(&extenderAddressCacheSnapshot{
+		knownPrefixes: knownPrefixes,
+		loadTime:      server.NowUtc(),
+	})
+	return func() {
+		state.snapshot.Store(previous)
+		if claimed {
+			state.finishLoad(generation)
+		}
+	}
 }

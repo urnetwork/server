@@ -271,7 +271,7 @@ func TestExtenderAddressCacheLoadsOnceAndFencesOldGenerations(t *testing.T) {
 	addrExtenderIds := map[netip.Addr]server.Id{
 		netip.MustParseAddr("192.0.2.70"): server.NewId(),
 	}
-	if !state.publish(current, addrExtenderIds) {
+	if !state.publish(current, addrExtenderIds, nil) {
 		t.Fatal("the current generation could not publish")
 	}
 	if snapshot := state.snapshot.Load(); snapshot == nil || len(snapshot.addrExtenderIds) != 1 {
@@ -287,7 +287,7 @@ func TestExtenderAddressCacheLoadsOnceAndFencesOldGenerations(t *testing.T) {
 	if state.current(current) {
 		t.Fatal("the generation from before the reset is still current")
 	}
-	if state.publish(current, addrExtenderIds) {
+	if state.publish(current, addrExtenderIds, nil) {
 		t.Fatal("a generation from before the reset published")
 	}
 	if state.snapshot.Load() != nil {
@@ -359,7 +359,7 @@ func TestActiveExtenderAddressPublishedNeverLoads(t *testing.T) {
 		t.Fatal("the lookup started a load")
 	}
 	extenderId := server.NewId()
-	if !state.publish(state.generation.Load(), map[netip.Addr]server.Id{addresses[0]: extenderId, addresses[1]: extenderId}) {
+	if !state.publish(state.generation.Load(), map[netip.Addr]server.Id{addresses[0]: extenderId, addresses[1]: extenderId}, nil) {
 		t.Fatal("not published")
 	}
 	for ip, want := range map[string]bool{

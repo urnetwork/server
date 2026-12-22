@@ -17,7 +17,7 @@ package controller
 // build without them as well (the before-runs): there the flag is an unknown
 // field, which the server drops, so the tests of a payment made with it fail,
 // and the tests of a payment made without it pass, as they do here. Needs the
-// test database (server.DefaultTestEnv) and pro.yml.
+// test database (server.DefaultTestEnv).
 
 import (
 	"context"
@@ -107,7 +107,7 @@ func cryptoUnlinkedAtCreditTestSolana(t testing.TB) {
 // network holds names the invoice; the plan and its Pro stay. Fails before
 // refund codes: the flag is dropped, and the invoice stays linked.
 func TestCryptoInvoiceShowingItsRefundCodeIsUnlinkedOnceFinal(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		wallet, taskSession := cryptoUnlinkedAtCreditTestRail(t, ctx)
@@ -163,7 +163,7 @@ func TestCryptoInvoiceShowingItsRefundCodeIsUnlinkedOnceFinal(t *testing.T) {
 // it only 30 days after its credit, with the old pointer the server derives.
 // Passes before refund codes too.
 func TestCryptoInvoiceWithoutItsRefundCodeStaysLinkedAsBefore(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		wallet, taskSession := cryptoUnlinkedAtCreditTestRail(t, ctx)
@@ -268,7 +268,7 @@ func TestGiftCryptoOrderShowingItsRefundCodeIsUnlinkedOnceFinal(t *testing.T) {
 // renewal no longer carries the payment's reference; the plan and its Pro
 // stay. Fails before refund codes.
 func TestSolanaPayPlanShowingItsRefundCodeIsUnlinkedOnceFinal(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()
@@ -325,7 +325,7 @@ func TestSolanaPayPlanShowingItsRefundCodeIsUnlinkedOnceFinal(t *testing.T) {
 // and an operator refunds it by its reference. Passes before refund codes
 // too.
 func TestSolanaPayPlanWithoutItsRefundCodeStaysLinkedAsBefore(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()
@@ -365,7 +365,7 @@ func TestSolanaPayPlanWithoutItsRefundCodeStaysLinkedAsBefore(t *testing.T) {
 // ends it, and its network loses Pro, as before refund codes (owner decision
 // 31, 2026-12-11). Passes before refund codes too.
 func TestPaymentReconcileSolanaEndsAVanishedCreditBeforeItsUnlink(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()
@@ -391,7 +391,7 @@ func TestPaymentReconcileSolanaEndsAVanishedCreditBeforeItsUnlink(t *testing.T) 
 // Nothing is examined or ended. Fails before refund codes, where the plan
 // stays linked and is ended.
 func TestPaymentReconcileSolanaLeavesAFinalUnlinkedCreditStanding(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer disableAllReconcileStores(t)()

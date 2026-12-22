@@ -164,6 +164,11 @@ applied before a taskworker that scans Bitcoin is deployed.
   grace_end_time`, never before. `asset` is the coin the term was paid with (`usdc_solana`, `sol`, `xmr`, `zec`,
   `tao`, `btc`, `eth`): native SOL credits under `solana`, as USDC does, and `asset` tells them apart for the whole
   term, though the payment is unlinked from the renewal once final.
+- `crypto_other_plan`: another plan that renewed when a crypto plan was credited, turned off by the server or for the
+  customer to cancel (its fields are below, with a plan's term). Left out when there is nothing to say.
+  `card_other_plan` and `gamma_other_plan` say the same after a card plan and after a Gamma plan.
+- `paid_time_end`: when a plan bought now by card, with a coin or with Gamma starts, while Pro already paid for pushes
+  it back. Left out when it starts at the payment.
 
   `crypto_unavailable_assets` (above) is its final name and shape: an array of `CryptoPaymentAsset`, each with
   `available: false` and its `unavailable_reason`, left out when empty.
@@ -231,7 +236,6 @@ Refusals, in the order they are checked:
 | `asset_unavailable` | the coin is off, or not configured |
 | `plan_unavailable` | the coin does not sell the plan (`monthly` included), or no price is configured |
 | `item_unavailable` | the coin does not sell the item; no price is configured; the price is over the per-invoice cap |
-| `guest_sign_in_required` | plans only: the network has no sign-in method |
 | `offer_unavailable` | `yearly_onboarding` while the welcome offer is not redeemable |
 | `rate_limited` | more than 10 intents a minute for this network (shared with `/solana/payment-intent`) |
 | `asset_unavailable` | the coin cannot be quoted now: fewer than two fresh rates, rates more than 3% apart, the scanner or its source lagging (such a coin is in `unavailable_assets`, not `assets`), the address pool empty, too many open invoices |
@@ -248,6 +252,31 @@ keys and an ordinary network's client tokens get the network's open invoice back
 
 A coin switched off (`asset_unavailable`) still credits the invoices it already handed out: the kill switch stops
 new invoices and re-quotes only.
+
+A plan is sold beside any other plan of the network, whether it renews or not.
+
+A plan's term starts where the Pro the network has already paid for ends, in whatever way it was paid (a card period,
+an earlier coin year, a gift year), and at the payment when there is none, so it adds its days after those. A free trial, a
+free grant and the grace after a paid period delay nothing. When the plan it waits for ends early (a refund), the term
+moves up within the hour. `crypto_term` in `/subscription/balance` shows its end at once; `/subscription/details`
+lists it once it starts.
+
+After a plan is credited, the server turns off the renewal of the network's other plans where it can (a card plan or
+trial at the end of its period, Google Play, Gamma). An App Store plan can only be canceled by the customer. The
+balance's `crypto_other_plan` says what became of it:
+
+| field | meaning |
+|---|---|
+| `store` | `stripe`, `apple`, `google` or `gamma` |
+| `trial` | the other plan is a free trial |
+| `renewal_off` | `true`: the server turned its renewal off for this payment. `false`: it still renews, and the customer has to cancel it at `manage_url` |
+| `credit_time` | when the crypto payment was credited; the same for every answer about it, so an app can remember that a notice was closed |
+| `end_time` | when the other plan's paid time or trial ends, and its next charge while it renews |
+| `manage_url` | where the customer manages the other plan |
+
+It is left out before the credit, when no other plan renewed, and when the customer had canceled the other plan
+already. With several plans it names one that still renews first. `renewal_off` `true` is sent for 30 days, `false` for
+as long as the plan renews. A renewal the customer turns on again stays on.
 
 Response `CryptoPaymentIntentResult`:
 
@@ -398,10 +427,16 @@ Response `CryptoPaymentStatusResult`:
 | `unknown` | no such invoice, or the token does not match. Nothing else is filled in |
 | `paid` | credited. A credited invoice that later received a second payment stays `paid` (the second payment is held, `extra`, for an operator) |
 | `review` | needs an operator: `underpaid` (short at expiry; Bitcoin: at the end of its grace), `late_underpaid` (arrived after expiry, Bitcoin after its grace, worth less than the price at its first-seen rate), `orphaned` (a credited payment left the chain while still linked, before its final depth or within its 30 days without a refund code: its entitlement was ended and its credit taken back, `credited_at` is `null` again, until an operator grants it again; the credit of a payment already unlinked stands, and its status stays `paid`), `voided` (a payment to an invoice an operator closed), `credit_failed` (the payment is there but its credit kept failing; an operator credits it by hand), `screening` (the payment is held by the sanctions screen; it is credited once it clears), `transfer_shape` (a TAO transfer sent as a batch, a proxy or multisig call, an EVM precompile send or a stake transfer: an operator confirms it reached Coinbase, then credits it), `amount_unmatched` (reserved for a coin whose deposit address is shared, matched by amount; not produced while every invoice has its own address), `unlinked` (a late payment worth the price to an invoice older than the retention window, 30 days: the invoice no longer knows the account it was for, so an operator matches the payment to its buyer; a `code` invoice is still credited; a gift order's invoice that received a payment within its 30 days stays linked until the payment is resolved, so it reads `unlinked` only for a payment first seen after its unlink) |
-| `confirming` | received at least 99.5% of the amount (or, after expiry, a late payment worth the price at its first-seen rate), not yet at `confirmations_required` |
-| `seen` | something arrived, less than 99.5% of the amount; `remaining` says how much more to send to the same address |
+| `confirming` | received the amount, less at most the shortfall allowed (below) (or, after expiry, a late payment worth the price, less the same shortfall, at its first-seen rate), not yet at `confirmations_required` |
+| `seen` | something arrived, short of the amount by more than the shortfall allowed; `remaining` says how much more to send to the same address |
 | `expired` | past `expires_at` with nothing received; for Bitcoin, past `expires_at` and its 3-hour confirmation grace |
 | `pending` | nothing received yet; for Bitcoin also through the grace after `expires_at`, since a payment sent in time may not be mined yet |
+
+The shortfall allowed is the larger of 1% of the price and 5 US cents, and never more than 5% of the price: a
+wallet's rounding or an exchange's fee does not hold a payment. The cents are converted at the invoice's own quote.
+Such a payment is credited as paid in full, and `remaining` is `"0"`. The rule is one for every coin, for USDC paid
+with its reference, and for late payments (`quote.shortfall` in crypto_pay.yml; the server's defaults are these
+numbers). A client shows the status and `remaining` as they come, and applies no rule of its own.
 
 `usdc_solana` reports only `pending`, `paid` and `expired` (Helius reports confirmed transfers only); a voided USDC
 invoice is `expired`, and a payment to it is held for an operator. A late payment that covers the price is

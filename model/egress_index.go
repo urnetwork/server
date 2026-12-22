@@ -454,7 +454,7 @@ func DefaultEgressIndexSettings() *EgressIndexSettings {
 		// one slot of a window per party (see the field)
 		MaxProvidersPerPayoutGroup: 1,
 		// the budget of FindProviders2's other per-request primary read
-		// (providerQualityValidationTimeout)
+		// (defaultProviderQualityValidationTimeout)
 		PayoutGroupReadTimeout: 250 * time.Millisecond,
 		// a quality window holds six exits; the rest is room for a round's
 		// answers and remembered exits

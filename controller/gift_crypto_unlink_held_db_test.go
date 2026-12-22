@@ -163,7 +163,7 @@ func TestGiftCryptoUnlinkKeepsAnInvoiceWithAPayment(t *testing.T) {
 
 		// held for review: short of its quote when it expired
 		heldOrder, held := giftUnlinkTestOrder(t, ctx, 3, 941)
-		giftUnlinkTestReceipt(t, ctx, held, "tx-gift-unlink-underpaid", held.AmountAtomic*99/100, model.CryptoReceiptStateReview, model.CryptoReviewReasonUnderpaid)
+		giftUnlinkTestReceipt(t, ctx, held, "tx-gift-unlink-underpaid", held.AmountAtomic*90/100, model.CryptoReceiptStateReview, model.CryptoReviewReasonUnderpaid)
 		// received and not credited yet: late, and in the mempool when the
 		// unlink runs
 		receivedOrder, received := giftUnlinkTestOrder(t, ctx, 2, 942)

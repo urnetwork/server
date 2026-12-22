@@ -2161,9 +2161,10 @@ func (self *paymentReconcileRun) reconcileStripeRenewal(renewal *model.Reconcile
 // window the invoice's credit wrote on this network: the invoice's own ledger
 // network, the subscription's network metadata, and a subscription line whose
 // period starts the window and either ends the period the credit recorded
-// (paid_end_time), or ends the window with a grace a credit wrote. paidWindow
-// false otherwise. Reuse the caller's PostgreSQL session; nil selects the outer
-// acquisition boundary.
+// (paid_end_time), or ends the window with a grace a credit wrote. A period that
+// waited for Pro paid for before it starts later, with the line's length, and
+// ends where the credit recorded. paidWindow false otherwise. Reuse the caller's
+// PostgreSQL session; nil selects the outer acquisition boundary.
 func stripeRenewalPaidPeriodEndInConn(connOwner server.PgConn,
 	ctx context.Context,
 	renewal *model.ReconcileSubscriptionRenewal,
@@ -2196,8 +2197,13 @@ func stripeRenewalPaidPeriodEndInConn(connOwner server.PgConn,
 		if line.Subscription != nil && *line.Subscription != invoice.Subscription.Id {
 			continue
 		}
+		periodStart := time.Unix(line.Period.Start, 0)
 		periodEnd := time.Unix(line.Period.End, 0)
-		if !renewal.StartTime.Equal(time.Unix(line.Period.Start, 0)) {
+		if periodStart.Before(renewal.StartTime) && renewal.PaidEndTime != nil &&
+			renewal.PaidEndTime.Sub(renewal.StartTime) == periodEnd.Sub(periodStart) {
+			return *renewal.PaidEndTime, true
+		}
+		if !renewal.StartTime.Equal(periodStart) {
 			continue
 		}
 		// The recorded period matches whatever grace the window runs
@@ -3329,8 +3335,9 @@ func playRenewalMatchesSubscriptionInConn(connOwner server.PgConn,
 // decision table:
 //
 //	recorded no_intent payment whose reference NOW resolves to an open intent,
-//	    amount >= quote - tolerance -> credit (through the intent one-shot),
-//	    newest records first; under the quote -> left, with a match note
+//	    not short of its quote by more than the shortfall allowed
+//	    (crypto_pay_shortfall.go) -> credit (through the intent one-shot),
+//	    newest records first; shorter -> left, with a match note
 //	recorded no_intent payment already credited elsewhere -> clear the record
 //	recorded no_intent payment past the memo grace whose exact amount names
 //	    one intent, as a payment without a memo is matched, its network not
@@ -3397,11 +3404,6 @@ func reconcileSolana(run *paymentReconcileRun, since time.Time) (bool, error) {
 		if !renewal.EndTime.After(run.now) {
 			continue
 		}
-		// only re-verify well past finality, so a fresh credit is never judged
-		// missing while the index catches up
-		if renewal.StartTime.After(run.now.Add(-paymentReconcileSolanaFinalityGrace)) {
-			continue
-		}
 		// past the retention window: unlinked, or about to be
 		if renewal.StartTime.Before(linkedSince) {
 			continue
@@ -3411,6 +3413,16 @@ func reconcileSolana(run *paymentReconcileRun, since time.Time) (bool, error) {
 		}
 		intentNetworkId, signature, ok := model.GetSolanaPaymentIntentCompletionInConn(run.connOwner, ctx, renewal.TransactionId)
 		if !ok || intentNetworkId != renewal.NetworkId {
+			continue
+		}
+		// the payment's own time: a term that waits for paid days starts later
+		creditTime := model.GetRenewalCreditTimeInConn(run.connOwner, ctx, store, renewal)
+		if creditTime.Before(linkedSince) {
+			continue
+		}
+		// only re-verify well past finality, so a fresh credit is never judged
+		// missing while the index catches up
+		if creditTime.After(run.now.Add(-paymentReconcileSolanaFinalityGrace)) {
 			continue
 		}
 		run.examine(store)
@@ -4067,8 +4079,10 @@ func cryptoReconcileOrphan(
 			remainingUsd += *other.UsdValueNanoCents
 		}
 	}
-	covered := cryptoAcceptThresholdAtomic(intent.AmountAtomic, policy.acceptPercent) <= remainingAtomic
-	if usdKnown && intent.CreditedUsdNanoCents != nil && cryptoAcceptValueNanoCents(*intent.CreditedUsdNanoCents, policy.acceptPercent) <= remainingUsd {
+	// as the credit judged them: the coins against the amount, or, for a late
+	// payment, their value against what was credited
+	covered := policy.shortfall.AcceptAtomic(intent.AmountAtomic, intent.PriceUsdNanoCents) <= remainingAtomic
+	if usdKnown && intent.CreditedUsdNanoCents != nil && policy.shortfall.AcceptValueNanoCents(*intent.CreditedUsdNanoCents) <= remainingUsd {
 		covered = true
 	}
 

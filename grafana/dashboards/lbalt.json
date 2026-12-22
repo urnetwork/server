@@ -1819,6 +1819,60 @@
           "legendFormat": "max {{kem}} retry={{retry}}"
         }
       ]
+    },
+    {
+      "id": 42,
+      "type": "row",
+      "title": "known extenders at the front's limits (nginx/limit.go)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 168
+      },
+      "panels": []
+    },
+    {
+      "id": 43,
+      "type": "timeseries",
+      "title": "refusals of known extenders' addresses / s by limit and class",
+      "description": "Requests and QUIC connections the front refused that came from a known extender's address, by limit and by the class of the name they asked for (rate_class extender). An extender carries many people's traffic from one address, so its address is allowed limit_fan_out times (20 by default) an address's limits. request, route, concurrency and quic are the address's own limits, and expected to be zero: a steady rate means one extender floods or the fan-out is too low. identity and identity_concurrency are one client's own limits, which are the same behind an extender. A validator's refusals are in the validator class instead.",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 169
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (limit, name_class) (rate(urnetwork_front_limit_refusals_total{env=\"$env\",block=~\"$block\",host=~\"$host\",rate_class=\"extender\"}[$__rate_interval]))",
+          "legendFormat": "{{limit}} {{name_class}}"
+        }
+      ]
     }
   ]
 }

@@ -124,7 +124,6 @@ func TestStripeProCheckoutFindsThePaidOneAmongSeveral(t *testing.T) {
 func TestStripePurchaseIsTakenWhileTheLastPaymentIs(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		cryptoTestHasAuthMethod(t, true)
 		installWinbackTestEnv(t)
 		stripeEnv := installWinbackStripeTestEnv(t)
 		clientSession := newStripeCardHoldTestNetwork(t, ctx, "procheckouttaken", "198.51.100.170:40001")

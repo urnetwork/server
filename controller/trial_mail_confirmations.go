@@ -530,9 +530,9 @@ const (
 // stripeTrialFirstChargeEnd is when the free trial ended when the failing
 // invoice is the subscription's first charge after it: the subscription had a
 // trial and the invoice was made at its end. ok false for any other invoice,
-// a renewal among them.
+// a renewal among them, also one after days paid ahead.
 func stripeTrialFirstChargeEnd(invoice *stripeDunningInvoice, sub *stripeDunningSubscription) (trialEnd time.Time, ok bool) {
-	if invoice == nil || sub == nil || sub.TrialEnd <= 0 || invoice.Created <= 0 {
+	if invoice == nil || sub == nil || sub.TrialEnd <= 0 || invoice.Created <= 0 || stripePaidAheadInvoice(sub.Metadata, sub.TrialEnd) != "" {
 		return time.Time{}, false
 	}
 	trialEnd = time.Unix(sub.TrialEnd, 0).UTC()

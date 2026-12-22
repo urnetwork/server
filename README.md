@@ -5,8 +5,12 @@
 [The source lock](local/source-graph/lock.yml) locks the sibling repositories to
 complete commit IDs. Check out those revisions beside `server`, using the listed
 directory names, and use Go 1.27.5. The source gate verifies the effective module
-replacements and refuses stale or dirty sibling inputs. Build first to populate
-the checksum-verified module cache used by the offline source check:
+replacements and refuses stale or dirty sibling inputs. Any changed or untracked
+file in a sibling is refused. An ignored one, such as a test binary, a profile or
+`node_modules` that the sibling's own suite left, is refused only when go reads
+it to build or test server, and the refusal names the package that reads it.
+Build first to populate the checksum-verified module cache used by the offline
+source check:
 
 ```sh
 GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=0 go build -mod=readonly -p 2 ./cli/api ./cli/taskworker ./cli/connect ./cli/proxy
@@ -37,16 +41,21 @@ local/source-graph/nightly-lock-check.sh v2026.12.17-1127213230 [lock.yml] [sibl
 The lock defaults to the checked-in one and the siblings directory to the one
 holding `server`.
 
-The service build and SN import checks compile against the locked commits
-wherever the sibling checkouts stand. A checkout that is clean at its locked
-commit is used in place; any other sibling's locked commit is exported from its
-repository, never fetched. Run them alone before landing a server change, so
-that main never needs a sibling API the lock does not pin. The source checks set
-`GOENV=off`, so pass a `GOMODCACHE` or `GOCACHE` set with `go env -w` through
-the environment:
+The service build, every-package and SN import checks compile against the locked
+commits wherever the sibling checkouts stand. A checkout at its locked commit
+that holds nothing else, ignored files included, is used in place; any other
+sibling's locked commit is exported from its repository, never fetched. Run them
+alone before landing a server change, so that main never needs a sibling API the
+lock does not pin. The source checks set `GOENV=off`, so pass a `GOMODCACHE` or
+`GOCACHE` set with `go env -w` through the environment.
+
+The every-package check covers all programs, tests and Linux-only files, and
+links nothing. Run the three checks on the merged tree before every push to
+server main, whether or not the change touches the lock. When server needs a
+newer sibling API, land the sibling first and bump the lock in the same push:
 
 ```sh
-GOWORK=off GOTOOLCHAIN=local go test -mod=readonly ./local/source-graph -run 'TestReleaseSourceGraph(BuildsRuntimeConsumers|ResolvesActualSnServiceImports)$' -count=1
+GOWORK=off GOTOOLCHAIN=local go test -mod=readonly ./local/source-graph -run 'TestReleaseSourceGraph(BuildsRuntimeConsumers|ChecksEveryPackage|ResolvesActualSnServiceImports)$' -count=1
 ```
 
 ## Local integration tests
@@ -83,6 +92,25 @@ throwaway resources under `local/testdata`; normally a sibling `vault`/`config`
 checkout or explicit `WARP_VAULT_HOME`/`WARP_CONFIG_HOME` takes precedence. Set
 `WARP_TEST_ENV_USE_PORTABLE_RESOURCES=1` to force the throwaway resources in an
 environment that also has sibling configuration checkouts.
+
+To run tests on a PostgreSQL and Redis of their own, without the launcher, start
+a throwaway pair. It has the local environment's images and settings plus
+`fsync=off` and `full_page_writes=off`, which made a sample of 150 `./model`
+tests about 30% faster; tests that mostly wait, as in `./session`, gain nothing:
+
+```sh
+pair="$(mktemp -d)"
+./local/throwaway/up.sh "$pair"
+(export WARP_TEST_ENV_THROWAWAY_SERVICES="$pair"
+  source ./test-env.sh && go test ./session -count=1)
+./local/throwaway/down.sh "$pair"
+```
+
+`up.sh` needs both images on the machine already and the `sn` checkout beside
+the server, whose generator makes the test resources. Only the variable selects
+the pair, also for `test.sh`; without it nothing changes. `test-env.sh` then asks
+Docker where the pair's own two containers listen and refuses anything else.
+`down.sh` removes them with their data.
 
 Use the same resource selection for the launcher and tests. For example, forcing
 portable resources only for `go test` cannot authenticate to a container started

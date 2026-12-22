@@ -4,6 +4,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -11,29 +12,40 @@ import (
 
 // Keep the fixture young to real sweepers; a synthetic future cutoff makes it
 // eligible only to the test's own reaper. Cleanup names only this database.
-func newTestPgDbReaperFixture(ctx context.Context) (string, int64, func()) {
+//
+// The create and the drop are bounded on their own, not by the test's time: a
+// DROP DATABASE waits for a checkpoint and for every other backend of the
+// server, so on a shared one it can take longer than what the test checks.
+func newTestPgDbReaperFixture() (string, int64, func()) {
 	created := NowUtc()
 	datname := fmt.Sprintf("test_%d_%x", created.UnixMilli(), NewId().Bytes())
-	Db(ctx, func(conn PgConn) {
-		_, err := conn.Exec(ctx, fmt.Sprintf(`CREATE DATABASE %s`, datname))
-		Raise(err)
-	}, OptReadWrite())
-	return datname, created.Add(testPgDbOrphanAge).UnixMilli(), func() {
+	exec := func(statement string) {
+		ctx, cancel := context.WithTimeout(context.Background(), testPgDropBound)
+		defer cancel()
 		Db(ctx, func(conn PgConn) {
-			_, err := conn.Exec(ctx, fmt.Sprintf(`DROP DATABASE IF EXISTS %s`, datname))
+			_, err := conn.Exec(ctx, statement)
 			Raise(err)
 		}, OptReadWrite())
 	}
+	exec(fmt.Sprintf(`CREATE DATABASE %s`, datname))
+	return datname, created.Add(testPgDbOrphanAge).UnixMilli(), func() {
+		exec(fmt.Sprintf(`DROP DATABASE IF EXISTS %s`, datname))
+	}
+}
+
+// Sweeps one database, if its name is that of a test database old enough.
+func dropOrphanedTestPgDb(ctx context.Context, datname string, cutoffMillis int64) bool {
+	return isTestPgDbNameBefore(datname, cutoffMillis) && sweepTestPgDbs(ctx, []string{datname}) == 1
 }
 
 // Force the discovery/use race: the candidate is already known when its live
 // owner connects. The old forced drop destroyed that owner and its database.
 func TestTestPgDbReaperPreservesLiveOldDatabase(t *testing.T) {
 	(&TestEnv{}).Run(t, func(t testing.TB) {
+		datname, cutoffMillis, cleanup := newTestPgDbReaperFixture()
+		defer cleanup()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		datname, cutoffMillis, cleanup := newTestPgDbReaperFixture(ctx)
-		defer cleanup()
 		owner := acquireTestPgDbLease(ctx, datname)
 		defer closePgConnection(ctx, owner)
 		if dropOrphanedTestPgDb(ctx, datname, cutoffMillis) {
@@ -49,10 +61,10 @@ func TestTestPgDbReaperPreservesLiveOldDatabase(t *testing.T) {
 // does not make its database look abandoned, and releasing it permits cleanup.
 func TestTestPgDbReaperReapsReleasedDatabase(t *testing.T) {
 	(&TestEnv{}).Run(t, func(t testing.TB) {
+		datname, cutoffMillis, cleanup := newTestPgDbReaperFixture()
+		defer cleanup()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		datname, cutoffMillis, cleanup := newTestPgDbReaperFixture(ctx)
-		defer cleanup()
 		owner := acquireTestPgDbLease(ctx, datname)
 		defer closePgConnection(ctx, owner)
 		PgReset()
@@ -77,9 +89,7 @@ func TestTestPgDbReaperReapsReleasedDatabase(t *testing.T) {
 // window; only its synthetic future cutoff admits it to the test operation.
 func TestTestPgDbReaperFixtureIsYoungToRealSweepers(t *testing.T) {
 	(&TestEnv{}).Run(t, func(t testing.TB) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		datname, cutoffMillis, cleanup := newTestPgDbReaperFixture(ctx)
+		datname, cutoffMillis, cleanup := newTestPgDbReaperFixture()
 		defer cleanup()
 		createdMillis, ok := parseTestPgDbName(datname)
 		if !ok || createdMillis < NowUtc().Add(-testPgDbOrphanAge).UnixMilli() || cutoffMillis <= createdMillis {
@@ -88,8 +98,9 @@ func TestTestPgDbReaperFixtureIsYoungToRealSweepers(t *testing.T) {
 	})
 }
 
-// Force a sweep to win after all fixture connections close but before its own
-// teardown drop. Both owners must complete without a spurious missing-db error.
+// Force a sweep to win after all fixture connections close but before the end of
+// its own teardown. Both owners must complete without a spurious missing-db
+// error.
 func TestTestPgDbTeardownToleratesReaperAfterLeaseRelease(t *testing.T) {
 	var reaperWon atomic.Bool
 	testEnv := &TestEnv{
@@ -145,4 +156,46 @@ func TestTestPgDbReaperRejectsUnsafeOrYoungCandidates(t *testing.T) {
 			t.Errorf("reaped unsafe or young candidate %q", datname)
 		}
 	}
+}
+
+// No session can be on a template, so its owner lock is what protects it: while
+// the lock is held no sweep takes it, whatever its age, and once the lock is
+// gone the next sweep does, however young it is.
+func TestTestPgDbReaperTakesATemplateOnlyFromAnEndedOwner(t *testing.T) {
+	(&TestEnv{}).Run(t, func(t testing.TB) {
+		ctx, cancel := context.WithTimeout(context.Background(), testPgDropBound)
+		defer cancel()
+		cutoffMillis := NowUtc().Add(testPgDbOrphanAge).UnixMilli()
+		var owner testPgDatabases
+		owner.stateLock.Lock()
+		owner.connectWithLock(ctx, testPgDbAdminConfiguration(safePool.open().Config().ConnConfig), testPgServer{
+			user: Vault.RequireSimpleResource(DefaultPgVaultResourceName).RequireString("user"),
+		})
+		owner.makeTemplateWithLock(ctx, func(string) {})
+		template := owner.template.datname
+		owner.stateLock.Unlock()
+		defer func() {
+			if !owner.connection.IsClosed() {
+				owner.close(ctx)
+			}
+		}()
+		if slices.Contains(findOrphanedTestPgDbs(ctx, cutoffMillis), template) {
+			t.Fatal("the sweep would drop the template of a live process")
+		}
+
+		closePgConnection(ctx, owner.connection)
+		exists := func() (exists bool) {
+			Db(ctx, func(conn PgConn) {
+				Raise(conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)`, template).Scan(&exists))
+			})
+			return
+		}
+		// another process's sweep may take it first
+		if !slices.Contains(findOrphanedTestPgDbs(ctx, 0), template) && exists() {
+			t.Fatal("the sweep left the template of an ended process")
+		}
+		if sweepTestPgDbs(ctx, []string{template}) != 1 || exists() {
+			t.Fatal("the ended process's template was not dropped")
+		}
+	})
 }

@@ -11,6 +11,23 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
+// The rest of the package's tests run with the budget for tests: a database
+// slower than the default ends Quality early, and their results with it.
+func init() {
+	Testing_SetProviderQualityValidationTimeout(testingProviderQualityValidationTimeout)
+}
+
+// For a test about the budget: it runs with the default one.
+func useDefaultQualityBudget(t testing.TB) {
+	t.Helper()
+	t.Cleanup(Testing_SetProviderQualityValidationTimeout(0))
+}
+
+func TestProviderQualityValidationTimeoutDefault(t *testing.T) {
+	useDefaultQualityBudget(t)
+	connect.AssertEqual(t, providerQualityValidationTimeout(), 250*time.Millisecond)
+}
+
 func qualityBudgetFixture(t testing.TB) (server.Id, map[server.Id]bool) {
 	t.Helper()
 	enableSubscriberQualityPolicy(t)
@@ -82,6 +99,7 @@ func TestFindProviders2QualityValidatesOnlyNeededCandidates(t *testing.T) {
 // validation must leave the request alive to return same-target native Speed.
 func TestFindProviders2QualityBlockedDatabaseKeepsFallback(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		useDefaultQualityBudget(t)
 		location, speedIds := qualityBudgetFixture(t)
 		server.Db(t.Context(), func(conn server.PgConn) {
 			held, err := conn.Begin(t.Context())
@@ -149,6 +167,7 @@ func TestFindProviders2QualityRefillsRejectedCandidates(t *testing.T) {
 
 func TestFindProviders2QualityUnavailablePreservesOnlineAndStrictPolicy(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		useDefaultQualityBudget(t)
 		location, _ := qualityBudgetFixture(t)
 		nativeTestPublishLocation(t, location, RankModeSpeed, nil)
 		strictScore := nativeTestScore(RankModeQuality, ipFamilyFacetV4Only)

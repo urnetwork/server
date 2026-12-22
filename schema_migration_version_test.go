@@ -53,6 +53,7 @@ func TestSchemaMigrationVersionsNameTheirMigrations(t *testing.T) {
 		{name: "self-serve Embed request history", sql: embedRequestHistorySchemaSql, version: EmbedRequestHistorySchemaMigrationVersion},
 		{name: "network bans", sql: networkBanSchemaSql, version: NetworkBanSchemaMigrationVersion},
 		{name: "network ban warnings", sql: networkBanWarningSchemaSql, version: NetworkBanWarningSchemaMigrationVersion},
+		{name: "the daily grant's progress", sql: transferBalanceGrantProgressSchemaSql, version: TransferBalanceGrantProgressSchemaMigrationVersion},
 		{name: "agent accounts", sql: agentAccountsSchemaSql, version: AgentAccountsMigrationVersion},
 		{name: "one-click unsubscribe", sql: emailUnsubscribeSchemaSql, version: EmailUnsubscribeSchemaMigrationVersion},
 		{name: "the fronts' post-quantum server keys", sql: platformAuthServerKeySchemaSql, version: PlatformAuthServerKeySchemaMigrationVersion},
@@ -74,6 +75,7 @@ func TestSchemaMigrationVersionsNameTheirMigrations(t *testing.T) {
 		{name: "the address a password reset code was sent to", sql: userAuthResetAddressSchemaSql, version: UserAuthResetAddressSchemaMigrationVersion},
 		{name: "the OpenVPN profiles a proxy's revoke revoked", sql: proxyClientOpenVpnProfileRevokeSchemaSql, version: ProxyClientOpenVpnProfileRevokeMigrationVersion},
 		{name: "the side tables of a HOT contract close", sql: contractHotCloseSchemaSql, version: ContractHotCloseMigrationVersion},
+		{name: "a Gamma purchase that waits for another one", sql: gammaSecondPurchaseSchemaSql, version: GammaSecondPurchaseSchemaMigrationVersion},
 	} {
 		registered := 0
 		for _, migration := range migrations {

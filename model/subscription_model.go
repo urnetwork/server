@@ -6461,11 +6461,12 @@ func HasSubscriptionRenewalInTx(
 }
 
 // HasSupporterRenewalStartedSinceInConn reports whether the network has a
-// supporter renewal, of any market, paid or not, that started at or after
-// since: a term the network got after a payment sent at since (it paid again,
-// or was granted the term), which the reconcile does not credit a second time
-// on its own (controller/solana_unfulfilled_amount_match.go). Reuse the
-// caller's PostgreSQL session; nil selects the outer acquisition boundary.
+// supporter renewal, of any market, paid or not, that started and was credited
+// at or after since: a term the network got after a payment sent at since (it
+// paid again, or was granted the term), which the reconcile does not credit a
+// second time on its own (controller/solana_unfulfilled_amount_match.go). A term
+// it got before since that waits for paid days and starts later is none. Reuse
+// the caller's PostgreSQL session; nil selects the outer acquisition boundary.
 func HasSupporterRenewalStartedSinceInConn(
 	connOwner server.PgConn,
 	ctx context.Context,
@@ -6478,11 +6479,12 @@ func HasSupporterRenewalStartedSinceInConn(
 			`
 				SELECT EXISTS (
 					SELECT 1
-					FROM subscription_renewal
+					FROM subscription_renewal renewal
 					WHERE
-						network_id = $1 AND
-						subscription_type = $2 AND
-						$3 <= start_time
+						renewal.network_id = $1 AND
+						renewal.subscription_type = $2 AND
+						$3 <= renewal.start_time AND
+						$3 <= `+renewalCreditTimeSql("renewal")+`
 				)
 			`,
 			networkId,
@@ -6619,110 +6621,6 @@ func IsProFresh(
 // The monthly Pro grant to every subscriber (AddProTransferBalanceToAllNetworks, on
 // the 1st of each month) is retired: each network's Pro grant now comes at the start
 // of each of its own subscription cycles (GrantProCycleInTx, PRO-GRANT-CYCLE.md).
-
-// AddFreeTransferBalanceToAllNetworks grants the free-tier data allowance to every
-// network, Pro included, for the window [startTime, endTime). The owner,
-// 2026-11-11: "pro should get the 1tib per month plus the 30gb per day" (the
-// monthly amount is pro.yml's 10 TiB), and "extend daily data in grace". So a
-// network in a billing-grace hold or in a manual-payment grace, which keeps Pro
-// but starts no cycle (PRO-GRANT-CYCLE.md), still gets the day's free data after
-// its last cycle grant expires. Only a lag.dev guest and a prober shard's private
-// network are left out.
-//
-// The balance is unpaid and carries pro = false, so the free grant can never
-// confer Pro. A Pro network spends it only after its paid Pro grants: paid Pro
-// data funds first (transfer_balance_funding_order.go).
-// A supplied task run id commits a replay receipt with all grants; omit it for
-// an intentional independent refresh.
-func AddFreeTransferBalanceToAllNetworks(
-	ctx context.Context,
-	startTime time.Time,
-	endTime time.Time,
-	balanceByteCount ByteCount,
-	runIds ...server.Id,
-) (addedTransferBalances map[server.Id]ByteCount) {
-	addedTransferBalances = map[server.Id]ByteCount{}
-
-	// Seeker/Saga holders get their free daily data scaled (pro.yml seeker.data_multiplier).
-	seekers := GetAllSeekerHolders(ctx)
-	seekerMultiplier := Pro().SeekerDataMultiplier()
-
-	server.Tx(ctx, func(tx server.PgTx) {
-		addedTransferBalances = map[server.Id]ByteCount{}
-		if !claimTransferGrantRunInTx(ctx, tx, GrantKindFree, startTime, endTime, runIds) {
-			return
-		}
-		networkIds := []server.Id{}
-
-		result, err := tx.Query(
-			ctx,
-			`
-				SELECT
-					network.network_id
-				FROM network
-
-				WHERE
-					-- a lag.dev guest gets no free data (lag.dev/PLAN.md A1)
-					NOT EXISTS (
-						SELECT 1 FROM lag_guest
-						WHERE lag_guest.network_id = network.network_id
-					) AND
-					-- a prober shard's private network is funded only by its
-					-- own credit (BeginProberShard). A free grant there would
-					-- be data no user owns, and the shard's cleanup refuses to
-					-- remove a network that holds a second balance
-					NOT EXISTS (
-						SELECT 1 FROM prober_shard_run
-						WHERE prober_shard_run.network_id = network.network_id
-					)
-			`,
-		)
-		server.WithPgResult(result, err, func() {
-			for result.Next() {
-				var networkId server.Id
-				server.Raise(result.Scan(&networkId))
-				networkIds = append(networkIds, networkId)
-			}
-		})
-
-		server.BatchInTx(ctx, tx, func(batch server.PgBatch) {
-			for _, networkId := range networkIds {
-				byteCount := balanceByteCount
-				if seekerMultiplier != 1.0 && seekers[networkId] {
-					byteCount = ByteCount(float64(balanceByteCount) * seekerMultiplier)
-				}
-				batch.Queue(
-					`
-		                INSERT INTO transfer_balance (
-		                    balance_id,
-		                    network_id,
-		                    start_time,
-		                    end_time,
-		                    start_balance_byte_count,
-		                    net_revenue_nano_cents,
-		                    subsidy_net_revenue_nano_cents,
-		                    balance_byte_count,
-		                    pro,
-		                    grant_kind
-		                )
-		                VALUES ($1, $2, $3, $4, $5, $6, $7, $5, false, $8)
-		            `,
-					server.NewId(),
-					networkId,
-					startTime,
-					endTime,
-					byteCount,
-					NanoCents(0),
-					NanoCents(0),
-					GrantKindFree,
-				)
-				addedTransferBalances[networkId] = byteCount
-			}
-		})
-	})
-
-	return
-}
 
 func RemoveCompletedContracts(ctx context.Context, minTime time.Time) {
 	// The delete pass, last, starts no batch past this, so the run returns

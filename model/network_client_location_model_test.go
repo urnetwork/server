@@ -367,7 +367,9 @@ func TestFindProviders2WithExclude(t *testing.T) {
 			)
 		}
 
-		UpdateClientReliabilityScores(ctx, server.NowUtc().Add(time.Hour), true)
+		// up to now: the hour lookback of a score an hour from now would begin at
+		// this minute, and leave out a provider recorded before the minute turned
+		UpdateClientReliabilityScores(ctx, server.NowUtc(), true)
 		testing_providerReliabilityPasses(ctx, slices.Collect(maps.Keys(clientSessions))...)
 		// The TTL is the redis expiry on the score/sample keys FindProviders2
 		// reads, and a cache miss there returns zero providers with a nil error

@@ -299,26 +299,27 @@ func syntheticFastNativeIterationJoinError(report syntheticFastNativeIterationRe
 	return nil
 }
 
-// A joined device owns nothing: every live amount it reports but the four pools
-// is zero, and so is its total less the pools, which also holds any part not
-// named here. The pools (message buffers, send items, decoded Packs and
-// quic-go's free lists) are the process's: each device's total counts what
-// they hold free for every device and the test itself, so they are no
-// ownership of this one. The other fields left out own nothing: budgets and
-// capacities, the peak, the lifetime counts, the active handoff's labels and
-// the window's readiness. The error names each amount that remained.
+// A joined device owns nothing: every live amount it reports but the process's
+// is zero, and so is its total less those, which also holds any part not named
+// here. The process's are the four pools (message buffers, send items, decoded
+// Packs and quic-go's free lists) and the API requests that outlived the
+// device they began under: each device's total counts what they hold for every
+// device and the test itself, so they are no ownership of this one. The other
+// fields left out own nothing: budgets and capacities, the peak, the lifetime
+// counts, the active handoff's labels and the window's readiness. The error
+// names each amount that remained.
 func syntheticFastDeviceOwnershipError(usage *sdk.DeviceLocalMemoryUsage) error {
 	if usage == nil {
 		return errors.New("synthetic Fast iteration is missing public SDK ownership after join")
 	}
-	processPoolByteCount := usage.MessagePoolRetainedByteCount + usage.SendItemPoolRetainedByteCount +
-		usage.DecodedPackPoolRetainedByteCount + usage.QuicFreeListRetainedByteCount
+	processByteCount := usage.MessagePoolRetainedByteCount + usage.SendItemPoolRetainedByteCount +
+		usage.DecodedPackPoolRetainedByteCount + usage.QuicFreeListRetainedByteCount + usage.UnownedApiByteCount
 	remaining := ""
 	for _, part := range []struct {
 		name  string
 		count int64
 	}{
-		{name: "total less the process pools", count: usage.TotalByteCount - processPoolByteCount},
+		{name: "total less the process's", count: usage.TotalByteCount - processByteCount},
 		{name: "dns", count: usage.DnsByteCount},
 		{name: "blocker", count: usage.BlockerByteCount},
 		{name: "rpc queues", count: usage.RpcQueueUsedByteCount},

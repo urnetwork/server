@@ -347,6 +347,7 @@ func TestPlayWebhookCreditErrorIsNon2xx(t *testing.T) {
 // so a failed acknowledge is a non-2xx, Pub/Sub redelivers, and the acknowledge is
 // attempted again before anything is credited.
 func TestPlayWebhookAcknowledgeFailureIsNon2xx(t *testing.T) {
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 

@@ -108,7 +108,7 @@ func TestHostedProxyThatNeedsProIsNo402ToAnExtension(t *testing.T) {
 // That is why this path settles before the plan is checked, while the mcp fetch
 // tool, whose payments buy data, checks the plan first.
 func TestX402InlineTeamOrProMonthBuysTheHostedProxyThatNeededIt(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	for _, skuId := range []string{model.TeamX402SkuMonth, X402SkuProMonth} {
 		x402InlineMonthTestBuysAHostedProxy(t, skuId)
 	}

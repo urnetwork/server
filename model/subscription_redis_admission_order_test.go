@@ -18,13 +18,18 @@ type redisAdmissionReadTrace struct {
 	stateLock     sync.Mutex
 	readBatches   int
 	separateReads int
+	custodyReads  int
 }
 
 func (self *redisAdmissionReadTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	ctx = self.redisPublicationObserver.TraceQueryStart(ctx, conn, data)
 	if ctx.Value(self.redisPublicationObserver) == true {
 		sql := strings.Join(strings.Fields(data.SQL), " ")
-		if strings.Contains(sql, "pg_advisory_xact_lock(hashtextextended") || strings.HasPrefix(sql, "SELECT EXISTS(SELECT 1 FROM transfer_contract") || strings.Contains(sql, "FOR SHARE") || strings.Contains(sql, "contract_lifecycle_write_boundary") || strings.HasPrefix(sql, "SELECT count(*)=$2 FROM transfer_balance") {
+		if strings.HasPrefix(sql, "SELECT EXISTS(SELECT 1 FROM transfer_contract") {
+			self.stateLock.Lock()
+			self.custodyReads++
+			self.stateLock.Unlock()
+		} else if strings.Contains(sql, "pg_advisory_xact_lock(hashtextextended") || strings.Contains(sql, "FOR SHARE") || strings.Contains(sql, "contract_lifecycle_write_boundary") || strings.HasPrefix(sql, "SELECT count(*)=$2 FROM transfer_balance") {
 			self.stateLock.Lock()
 			self.separateReads++
 			self.stateLock.Unlock()
@@ -48,6 +53,9 @@ func (self *redisAdmissionReadTrace) TraceBatchEnd(context.Context, *pgx.Conn, p
 
 // Main's independent checks accept each result before later work is dispatched.
 // Held-owner refusal controls separately prove why these boundaries matter.
+// The read of the request's own contract id is not one of them on a first
+// attempt: nothing can have written that id yet, so it is not sent
+// (TestRedisAdmissionFirstAttemptSendsNoContractRead).
 func TestRedisAdmissionPreservesMainReadBoundaries(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -73,10 +81,10 @@ func TestRedisAdmissionPreservesMainReadBoundaries(t *testing.T) {
 		}
 		requireRedisPublicationCustody(t, ctx, fixture, neighbor.ContractId, escrow.ContractId, 40, 2)
 		trace.stateLock.Lock()
-		batches, separate := trace.readBatches, trace.separateReads
+		batches, separate, custody := trace.readBatches, trace.separateReads, trace.custodyReads
 		trace.stateLock.Unlock()
-		if batches != 0 || separate != 5 {
-			t.Fatalf("admission driver sends: read_batches=%d separate_reads=%d; want 0/5", batches, separate)
+		if batches != 0 || separate != 4 || custody != 0 {
+			t.Fatalf("admission driver sends: read_batches=%d separate_reads=%d custody_reads=%d; want 0/4/0", batches, separate, custody)
 		}
 		trace.redisPublicationObserver.require(t, 1+redisPublicationDiscoveryAcquisitions, 0)
 	})

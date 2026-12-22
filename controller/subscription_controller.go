@@ -206,10 +206,18 @@ type SubscriptionBalanceResult struct {
 	 * or seedphrase sign-in): a legacy guest network. Read from the live auth
 	 * tables on every call, so it is right after a token refresh (which signs
 	 * every jwt without the guest_mode claim) and turns false the moment a
-	 * login method is added with AddAuth. A client must not sell a plan to a
-	 * guest network, because nothing can sign back in to it.
+	 * login method is added with AddAuth.
 	 */
 	Guest bool `json:"guest"`
+	// GuestCanPay - with Guest: every purchase takes a guest's payment, and the
+	// client asks for a sign-in after it (purchase_guest.go). A server without
+	// this field still refuses it.
+	GuestCanPay bool `json:"guest_can_pay,omitempty"`
+	// PaidWithoutSignIn - the network has something paid, and nothing that signs
+	// back in to it: no wallet, seedphrase, SSO or confirmed email or phone. The
+	// client asks for a sign-in right after the payment and at every start, until
+	// this is gone. An added email or phone counts once its code was entered.
+	PaidWithoutSignIn bool `json:"paid_without_sign_in,omitempty"`
 
 	// ----- the onboarding plan fields (onboarding_controller.go DecoratePlan) -----
 	// PriceTier is the caller's regional price tier (display estimate unless the
@@ -247,6 +255,26 @@ type SubscriptionBalanceResult struct {
 	// ended. Apps show the renewal notice while term_end_time <= now <
 	// grace_end_time, and never before.
 	CryptoTerm *CryptoTerm `json:"crypto_term,omitempty"`
+	// CryptoOtherPlan is another plan that renewed when a coin plan was
+	// credited: turned off by the server, or for the customer to cancel
+	// (crypto_other_plan.go). Omitted when there is nothing to say, and never
+	// there before the credit.
+	CryptoOtherPlan *CryptoOtherPlan `json:"crypto_other_plan,omitempty"`
+	// CardOtherPlan is the same for a card plan: another plan that renewed when
+	// its first payment was credited.
+	CardOtherPlan *CryptoOtherPlan `json:"card_other_plan,omitempty"`
+	// GammaOtherPlan is the same for a plan paid with gamma.
+	GammaOtherPlan *CryptoOtherPlan `json:"gamma_other_plan,omitempty"`
+	// PaidTimeEnd is when a plan bought now by card, with a coin or with gamma
+	// starts, while Pro already paid for pushes it back; absent otherwise. A free
+	// trial, a free grant and a grace push nothing back.
+	PaidTimeEnd *time.Time `json:"paid_time_end,omitempty"`
+	// StoreOverlapAdded - an App Store or Google Play plan starts when it is
+	// bought, and the days of it that were paid for already are added after
+	// everything the network has paid for (model/store_overlap_model.go). Set by
+	// every server that does this, for every network, so an app can offer the
+	// store's plan beside running Pro.
+	StoreOverlapAdded bool `json:"store_overlap_added"`
 
 	// ----- failed renewals (subscription_stripe_dunning.go) -----
 	// PaymentPastDue is set while a store retries a payment that did not go
@@ -329,6 +357,8 @@ func SubscriptionBalance(session *session.ClientSession) (*SubscriptionBalanceRe
 		})
 	}
 
+	guest := isGuestNetwork(session, model.HasAnyAuthMethod)
+
 	return &SubscriptionBalanceResult{
 		PlanLabel:              model.PlanLabel(isPro, founder),
 		Founder:                founder,
@@ -339,7 +369,10 @@ func SubscriptionBalance(session *session.ClientSession) (*SubscriptionBalanceRe
 		Subscriptions:          subscriptions,
 		ActiveTransferBalances: transferBalanceSummary.ActiveTransferBalances,
 		UpdateTime:             server.NowUtc(),
-		Guest:                  isGuestNetwork(session, model.HasAnyAuthMethod),
+		StoreOverlapAdded:      true,
+		Guest:                  guest,
+		GuestCanPay:            guest,
+		PaidWithoutSignIn:      paidWithoutSignIn(session, markets, transferBalanceSummary.ActiveTransferBalances),
 		PaymentPastDue:         paymentPastDueForNetwork(session.Ctx, session.ByJwt.NetworkId, stripeDunningNow(), stripeDunningSettingsFunc()),
 	}, nil
 }
@@ -387,8 +420,6 @@ func isGuestNetwork(
 // the code and fall back to `Message`, which every refusal still carries, so a
 // client older than a code reads the refusal as before.
 const (
-	// the network has no login method; add one (AddAuth) before buying
-	PurchaseErrorCodeGuestSignInRequired = "guest_sign_in_required"
 	// the network already has an active Pro subscription; nothing was charged
 	PurchaseErrorCodeAlreadySubscribed = "already_subscribed"
 	// the plan cannot be sold now: no price or product is configured for it
@@ -454,34 +485,9 @@ const (
 	PurchaseErrorCodeSandboxPurchase = "sandbox_purchase"
 )
 
-const purchaseGuestSignInRequiredMessage = "Add a sign-in to your account before buying a plan."
-
 // The message of a payment that could not be started. The cause is logged, not
 // sent: it can carry Stripe's or the database's own words.
 const purchaseStartFailedMessage = "Could not start the payment. Please try again."
-
-// The auth-method lookup, model.HasAnyAuthMethod. Replaceable only by hermetic
-// tests, which answer the lookup without a database. Production never mutates
-// it.
-var purchaseHasAnyAuthMethod = model.HasAnyAuthMethod
-
-// Reports whether the session's network must not start a checkout or a
-// payment intent: a legacy guest network has no login method, so nothing could
-// sign back in to the plan it bought. Current apps convert a guest in place
-// before checkout; this covers the builds from before that.
-//
-// Only the server-created checkouts and intents call this. A store-verified
-// purchase (verify-play-purchase, verify-apple-transaction) and every webhook
-// still credit a guest network: the store has already taken the money.
-func refuseGuestPurchase(session *session.ClientSession) bool {
-	if !isGuestNetwork(session, purchaseHasAnyAuthMethod) {
-		return false
-	}
-	if glog.V(1) {
-		glog.Infof("[sub]refused a purchase for guest network %s\n", session.ByJwt.NetworkId)
-	}
-	return true
-}
 
 type CoinbaseWebhookArgs struct {
 	Event *CoinbaseEvent `json:"event"`
@@ -1318,6 +1324,7 @@ func playWebhook(
 				}
 				networkId = boundNetworkId
 			}
+			otherPlanRenewalChanged(clientSession.Ctx, networkId, model.SubscriptionMarketGoogle, "", playSubscriptionRenews(sub))
 
 			minExpiryTime := sub.LineItems[0].RequireExpiryTime()
 			for _, item := range sub.LineItems[1:] {
@@ -1927,8 +1934,10 @@ func playCreditWindowInTx(
 	// this one is added: for the credit, and for the sales notice
 	testPurchase := sub.testPurchase()
 	credit := playCreditNew
+	var earlierExpiries []time.Time
 	if !testPurchase {
-		earlierExpiries, err := playEarlierCreditExpiriesInTx(
+		var err error
+		earlierExpiries, err = playEarlierCreditExpiriesInTx(
 			tx,
 			clientSession.Ctx,
 			playSubscriptionRenewal.NetworkId,
@@ -1994,6 +2003,15 @@ func playCreditWindowInTx(
 		}
 		if err := model.AddSubscriptionRenewalInTx(tx, clientSession.Ctx, renewal); err != nil {
 			return playWindowCovered, false, err
+		}
+		if !testPurchase && credit != playCreditTrial {
+			// the days of the charged period that were paid for already in another
+			// way are added after them (model/store_overlap_model.go)
+			periodStartTime := startTime
+			if 0 < len(earlierExpiries) {
+				periodStartTime = server.MaxTime(startTime, earlierExpiries[len(earlierExpiries)-1])
+			}
+			model.GiveBackStoreOverlapInTx(tx, clientSession.Ctx, renewal.NetworkId, model.SubscriptionMarketGoogle, periodStartTime, paidEndTime, server.NowUtc())
 		}
 		// the regional price tier and the welcome offer, from the
 		// store's region code and offer tag
@@ -2508,6 +2526,7 @@ func verifyPlayAuth(ctx context.Context, auth string, publisherEmail string, aud
 // A Pro network also gets the daily free amount, from the daily run
 // (RefreshFreeTransferBalances), like every network; a network that becomes Pro
 // keeps the day's free grant it already holds, so a refresh adds no second one.
+// A free network that holds the day's grant, spent or not, gets no second one.
 //
 // ReadCommitted, which the cycle grant needs (model.GrantProCycleInTx).
 func AddRefreshTransferBalance(ctx context.Context, networkId server.Id) (returnErr error) {
@@ -2555,19 +2574,20 @@ func AddRefreshTransferBalanceInTx(tx server.PgTx, ctx context.Context, networkI
 		return model.GrantProCycleInTx(tx, ctx, networkId), nil
 	}
 
+	// once per network and day: the daily run may reach the network first, or
+	// after this (model/free_grant_day_model.go)
 	startTime, endTime := model.FreeGrantWindow(server.NowUtc())
-	return false, model.AddGrantTransferBalanceInTx(
-		tx,
-		ctx,
-		networkId,
-		model.GrantKindFree,
-		model.Pro().DataAmount(false),
-		startTime,
-		endTime,
-	)
+	model.AddDailyFreeGrantInTx(ctx, tx, networkId, model.Pro().DataAmount(false), startTime, endTime)
+	return false, nil
 }
 
 // ----- Free grant: runs every day -----
+
+// The daily run's key. Its pending row stays until the run finishes, so a row
+// that is due means the run is waiting, running or being retried.
+func refreshFreeTransferBalancesRunOnce() *task.RunOnceOption {
+	return task.RunOnce("refresh_free_transfer_balances")
+}
 
 type RefreshFreeTransferBalancesArgs struct {
 }
@@ -2576,7 +2596,7 @@ type RefreshFreeTransferBalancesResult struct {
 }
 
 // The worker's durable task id survives body replay after a lost handback.
-// Direct administrative refreshes intentionally remain independent grants.
+// No identity outside a task.
 func transferGrantRunIds(ctx context.Context) []server.Id {
 	if identity, ok := task.ExecutionIdentityFromContext(ctx); ok {
 		return []server.Id{identity.TaskId}
@@ -2593,7 +2613,7 @@ func ScheduleRefreshFreeTransferBalances(clientSession *session.ClientSession, t
 		RefreshFreeTransferBalances,
 		&RefreshFreeTransferBalancesArgs{},
 		clientSession,
-		task.RunOnce("refresh_free_transfer_balances"),
+		refreshFreeTransferBalancesRunOnce(),
 		task.RunAt(runAt),
 		task.MaxTime(1*time.Hour),
 	)
@@ -2602,7 +2622,7 @@ func ScheduleRefreshFreeTransferBalances(clientSession *session.ClientSession, t
 // RefreshFreeTransferBalances grants the daily free allowance (pro.yml free.data) to
 // every network, Pro and payment grace included, on top of the Pro cycle grant
 // (model.AddFreeTransferBalanceToAllNetworks). A Pro network spends it after its
-// paid Pro data.
+// paid Pro data. A retry goes on from the last committed page of networks.
 func RefreshFreeTransferBalances(
 	refreshFreeTransferBalances *RefreshFreeTransferBalancesArgs,
 	clientSession *session.ClientSession,
@@ -2633,6 +2653,126 @@ func RefreshFreeTransferBalancesPost(
 	tx server.PgTx,
 ) error {
 	ScheduleRefreshFreeTransferBalances(clientSession, tx)
+	return nil
+}
+
+// Whether the day still belongs to the daily run: its row is due, running or
+// waiting for a retry. It goes on by itself then, and a worker of an earlier
+// release may hold the whole day in a transaction nothing else can see. A
+// finished run leaves a row for the start of the next day.
+func freeTransferBalancesRunActive(ctx context.Context, now time.Time) (active bool) {
+	startTime, _ := model.FreeGrantWindow(now)
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(
+			ctx,
+			`
+				SELECT EXISTS (
+					SELECT 1
+					FROM pending_task
+					WHERE run_once_key = $1 AND run_at < $2
+				)
+			`,
+			refreshFreeTransferBalancesRunOnce().String(),
+			startTime.AddDate(0, 0, 1),
+		).Scan(&active))
+	})
+	return
+}
+
+// RefreshFreeTransferBalancesIfIdle goes on with the day's free grant, or reads a
+// complete day again and grants what is missing. It never gives a network a
+// second one. Nil, and nothing done, while the day belongs to the daily run or
+// with no amount configured. For `bringyourctl refresh-transfer-balances` and
+// the check below.
+func RefreshFreeTransferBalancesIfIdle(clientSession *session.ClientSession) *model.FreeGrantDay {
+	now := server.NowUtc()
+	byteCount := model.Pro().DataAmount(false)
+	if byteCount <= 0 {
+		glog.Errorf("[sub]RefreshFreeTransferBalancesIfIdle: no amount configured (is pro.yml present?); skipping the grant\n")
+		return nil
+	}
+	if freeTransferBalancesRunActive(clientSession.Ctx, now) {
+		glog.Infof("[sub]the daily free grant's own run is due, running or waiting for a retry; it goes on by itself\n")
+		return nil
+	}
+	startTime, endTime := model.FreeGrantWindow(now)
+	return model.AddFreeTransferBalanceToAllNetworks(clientSession.Ctx, startTime, endTime, byteCount)
+}
+
+// ----- Free grant check: half an hour into every day -----
+
+// How long after the day's start the check runs: past a normal run, and with
+// half an hour left before the previous day's grants end (model.FreeGrantGrace).
+const CheckFreeTransferBalancesDelay = 30 * time.Minute
+
+// How soon the check looks again at a day that was not complete.
+const checkFreeTransferBalancesRetryDelay = 5 * time.Minute
+
+type CheckFreeTransferBalancesArgs struct {
+}
+
+type CheckFreeTransferBalancesResult struct {
+	// The day needs no further check.
+	Done bool `json:"done"`
+}
+
+func ScheduleCheckFreeTransferBalances(clientSession *session.ClientSession, tx server.PgTx) {
+	scheduleCheckFreeTransferBalancesAt(clientSession, tx, nextCheckFreeTransferBalancesTime(server.NowUtc()))
+}
+
+func scheduleCheckFreeTransferBalancesAt(clientSession *session.ClientSession, tx server.PgTx, runAt time.Time) {
+	task.ScheduleTaskInTx(
+		tx,
+		CheckFreeTransferBalances,
+		&CheckFreeTransferBalancesArgs{},
+		clientSession,
+		task.RunOnce("check_free_transfer_balances"),
+		task.RunAt(runAt),
+		task.MaxTime(1*time.Hour),
+	)
+}
+
+// The next check strictly after now.
+func nextCheckFreeTransferBalancesTime(now time.Time) time.Time {
+	year, month, day := now.UTC().Date()
+	runAt := time.Date(year, month, day, 0, 0, 0, 0, time.UTC).Add(CheckFreeTransferBalancesDelay)
+	if !now.Before(runAt) {
+		runAt = runAt.AddDate(0, 0, 1)
+	}
+	return runAt
+}
+
+// CheckFreeTransferBalances finishes a day whose run ended early. During a roll a
+// worker of an earlier release can take the run over, find its receipt and end it
+// with the day half granted; or the run's chain may have been lost. While the run
+// is active the day is left to it, and looked at again soon.
+func CheckFreeTransferBalances(
+	checkFreeTransferBalances *CheckFreeTransferBalancesArgs,
+	clientSession *session.ClientSession,
+) (*CheckFreeTransferBalancesResult, error) {
+	if model.Pro().DataAmount(false) <= 0 {
+		// no amount configured: the daily run says so
+		return &CheckFreeTransferBalancesResult{Done: true}, nil
+	}
+	startTime, _ := model.FreeGrantWindow(server.NowUtc())
+	day := model.GetFreeGrantDay(clientSession.Ctx, startTime)
+	if day == nil || !day.Complete() {
+		day = RefreshFreeTransferBalancesIfIdle(clientSession)
+	}
+	return &CheckFreeTransferBalancesResult{Done: day != nil && day.Complete()}, nil
+}
+
+func CheckFreeTransferBalancesPost(
+	checkFreeTransferBalances *CheckFreeTransferBalancesArgs,
+	checkFreeTransferBalancesResult *CheckFreeTransferBalancesResult,
+	clientSession *session.ClientSession,
+	tx server.PgTx,
+) error {
+	if checkFreeTransferBalancesResult.Done {
+		ScheduleCheckFreeTransferBalances(clientSession, tx)
+	} else {
+		scheduleCheckFreeTransferBalancesAt(clientSession, tx, server.NowUtc().Add(checkFreeTransferBalancesRetryDelay))
+	}
 	return nil
 }
 
@@ -2733,6 +2873,10 @@ func RefreshProTransferBalancesPost(
 
 // ----- Referral grant: runs every referral period -----
 
+func refreshReferralTransferBalancesRunOnce() *task.RunOnceOption {
+	return task.RunOnce("refresh_referral_transfer_balances")
+}
+
 type RefreshReferralTransferBalancesArgs struct {
 }
 
@@ -2748,7 +2892,7 @@ func ScheduleRefreshReferralTransferBalances(clientSession *session.ClientSessio
 		RefreshReferralTransferBalances,
 		&RefreshReferralTransferBalancesArgs{},
 		clientSession,
-		task.RunOnce("refresh_referral_transfer_balances"),
+		refreshReferralTransferBalancesRunOnce(),
 		task.RunAt(runAt),
 		task.MaxTime(1*time.Hour),
 	)
@@ -2783,6 +2927,38 @@ func RefreshReferralTransferBalances(
 		transferGrantRunIds(clientSession.Ctx)...,
 	)
 	return &RefreshReferralTransferBalancesResult{}, nil
+}
+
+// RefreshReferralTransferBalancesIfLapsed grants the referral bonus only when
+// nothing else will: no run is scheduled, and no recorded run's window, its grace
+// included, contains now. False when it did nothing. A second call finds the
+// first one's record. For `bringyourctl refresh-transfer-balances`.
+func RefreshReferralTransferBalancesIfLapsed(clientSession *session.ClientSession) bool {
+	if model.Pro().ReferralBonus <= 0 && model.Pro().ReferredBonus <= 0 {
+		return false
+	}
+	now := server.NowUtc()
+	scheduled := false
+	server.Db(clientSession.Ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(
+			clientSession.Ctx,
+			`SELECT EXISTS (SELECT 1 FROM pending_task WHERE run_once_key = $1)`,
+			refreshReferralTransferBalancesRunOnce().String(),
+		).Scan(&scheduled))
+	})
+	if scheduled || model.HasTransferGrantRun(clientSession.Ctx, model.GrantKindReferral, now) {
+		return false
+	}
+	startTime, endTime := model.ReferralGrantWindow(now)
+	model.AddReferralBonusesToAllNetworks(
+		clientSession.Ctx,
+		startTime,
+		endTime,
+		model.Pro().ReferralBonus,
+		model.Pro().ReferredBonus,
+		server.NewId(),
+	)
+	return true
 }
 
 func RefreshReferralTransferBalancesPost(
@@ -3248,7 +3424,8 @@ func (self *solanaDbPaymentLookups) intentsByAmountMicro(amountMicro int64, minE
 //     a payment; anything else is skipped
 //   - the reference is searched among the account keys and memo texts
 //     (solanaReferenceCandidates); an open intent found there is credited when
-//     the amount is not under its quote (underpaid is recorded)
+//     the amount is not short of its quote by more than the shortfall allowed
+//     (crypto_pay_shortfall.go; underpaid is recorded)
 //   - no open intent: a redelivery of an already credited signature is
 //     skipped; otherwise the payment is matched by its exact unique amount
 //     (solanaDecideMemolessPayment) and credited only when unambiguous, else
@@ -3416,9 +3593,10 @@ func solanaDecidePaymentMatching(
 	// Verify the payment against what the customer was QUOTED. Underpaying must not
 	// buy a plan; overpaying is their choice and is honored.
 	//
-	// The tolerance absorbs float dust in the token amount (it arrives as a float64
-	// from the chain), not a real discount.
-	if solanaAmountTolerance < paymentSearchResult.ExpectedAmountUsd-tokenAmountReceived {
+	// The shortfall allowed is every crypto payment's (crypto_pay_shortfall.go):
+	// the payment names its quote, so a few cents missing are a wallet's
+	// rounding or an exchange's fee, not another buyer's amount.
+	if !cryptoPayConfigFunc().Quote.Shortfall.AcceptsUsdc(paymentSearchResult.ExpectedAmountUsd, tokenAmountReceived) {
 		glog.Errorf(
 			"HeliusWebhook: underpaid %s: received %.2f USDC, quoted %.2f (reference %s)\n",
 			transaction.Signature,
@@ -3547,7 +3725,9 @@ func solanaRevenueNanoCents(receivedUsd float64) model.NanoCents {
 
 // solanaCreditPlanIntentInTx is one attempt of a plan intent's credit, in the
 // caller's ReadCommitted transaction: the intent one-shot, then the renewal and
-// the pro balance, then the sales notice of the new payment.
+// the pro balance, then the sales notice of the new payment. startTime is the
+// payment's time and endTime the end of a term that started then, grace
+// included.
 func solanaCreditPlanIntentInTx(
 	tx server.PgTx,
 	clientSession *session.ClientSession,
@@ -3582,14 +3762,18 @@ func solanaCreditPlanIntentInTx(
 		return false, nil
 	}
 
+	// the term starts after the days the network has paid for already
+	// (model.PaidProCoverEndInTx), and keeps its length
+	termStartTime := model.PaidProCoverEndInTx(tx, clientSession.Ctx, *paymentSearchResult.NetworkId, startTime)
+	termEndTime := endTime.Add(termStartTime.Sub(startTime))
 	// the paid term, without the manual-payment grace the caller added to
 	// endTime (solanaCreditPaymentIntentInConn)
-	paidEndTime := endTime.Add(-manualPaymentGracePeriod)
+	paidEndTime := termEndTime.Add(-manualPaymentGracePeriod)
 	subscriptionRenewal := model.SubscriptionRenewal{
 		NetworkId:          *paymentSearchResult.NetworkId,
 		SubscriptionType:   model.SubscriptionTypeSupporter,
-		StartTime:          startTime,
-		EndTime:            endTime,
+		StartTime:          termStartTime,
+		EndTime:            termEndTime,
 		NetRevenue:         netRevenue,
 		SubscriptionMarket: model.SubscriptionMarketSolana,
 		TransactionId:      paymentSearchResult.PaymentReference,
@@ -3607,8 +3791,8 @@ func solanaCreditPlanIntentInTx(
 	// marker holds no data (SupporterPeriodTransferBalance)
 	transferBalance := &model.TransferBalance{
 		NetworkId:             *paymentSearchResult.NetworkId,
-		StartTime:             startTime,
-		EndTime:               endTime,
+		StartTime:             termStartTime,
+		EndTime:               termEndTime,
 		StartBalanceByteCount: SupporterPeriodTransferBalance,
 		SubsidyNetRevenue:     netRevenue,
 		BalanceByteCount:      SupporterPeriodTransferBalance,
@@ -3621,6 +3805,9 @@ func solanaCreditPlanIntentInTx(
 	)
 	// the term's data: the full Pro grant for the cycle it starts
 	model.GrantProCycleInTx(tx, clientSession.Ctx, *paymentSearchResult.NetworkId)
+	// another plan that renews would charge for days this one pays for
+	// (crypto_other_plan.go)
+	scheduleTurnOffOtherRenewalsInTx(tx, clientSession, *paymentSearchResult.NetworkId, server.NowUtc())
 	// the regional tier and the welcome offer, in the credit's transaction
 	// and before its unlink, which takes the reference off the renewal
 	solanaRecordOnboardingInTx(tx, clientSession.Ctx, paymentSearchResult, startTime)
@@ -3654,10 +3841,6 @@ const solanaPlanIntentDuration = 1 * time.Hour
 var solanaPickAmountSuffixMicro = func() int64 {
 	return 1 + mathrand.Int64N(model.SolanaUniqueAmountMaxSuffixMicro)
 }
-
-// solanaAmountTolerance absorbs float dust in the chain-reported token amount. It is not
-// a discount: anything more than a cent short of the quoted price is an underpayment.
-const solanaAmountTolerance = 0.01
 
 // solanaPlanDuration is how long the plan the customer bought lasts. An empty plan means
 // an intent created before the plan was recorded, which was always treated as yearly --
@@ -3775,14 +3958,6 @@ func CreateSolanaPaymentIntent(
 	intent *SolanaPaymentIntentArgs,
 	clientSession *session.ClientSession,
 ) (*SolanaPaymentIntentResult, error) {
-	if refuseGuestPurchase(clientSession) {
-		return &SolanaPaymentIntentResult{
-			Error: &SolanaPaymentIntentError{
-				Code:    PurchaseErrorCodeGuestSignInRequired,
-				Message: purchaseGuestSignInRequiredMessage,
-			},
-		}, nil
-	}
 	// the per-network budget shared with POST /pay/crypto/intent (decision
 	// 13: this endpoint had no limit)
 	if !allowNetworkIntent(clientSession.ByJwt.NetworkId) {
