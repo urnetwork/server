@@ -68,10 +68,11 @@ func parseUserPar12Screen(frame string) *userPar12Screen {
 	return screen
 }
 
-// Whether the whole frame has arrived: its last row is painted and the cursor
-// placed after it.
+// Whether the whole frame has arrived. Each row is painted once and the cursor
+// placed after them all, on a painted row or, past a full one, below it. A row
+// still on its way looks like a cursor on a row nothing painted.
 func (self *userPar12Screen) painted() bool {
-	return self.rows[userPar12Rows] != "" && self.cursor != 0
+	return self.cursor != 0 && (self.rows[userPar12Rows] != "" || self.rows[self.cursor] != "")
 }
 
 // The row being typed on.
@@ -112,7 +113,9 @@ type userPar12Console struct {
 
 	stateLock sync.Mutex
 	frame     string
-	changed   chan struct{}
+	// how many frames the window painted
+	frameCount int
+	changed    chan struct{}
 }
 
 // Opens a window on the agent's session, a new one where the laptop has none of
@@ -124,6 +127,17 @@ func (self *userParStack) openConsole(ctx context.Context, t testing.TB, agent s
 
 // Opens a window that runs command, which is ur harness on that agent.
 func openUserPar12Console(ctx context.Context, t testing.TB, agent string, command *exec.Cmd) *userPar12Console {
+	t.Helper()
+	console := startUserPar12Console(t, command, agent)
+	console.await(ctx, t, "an empty prompt", func(screen *userPar12Screen) bool {
+		return screen.prompt() == "> " && screen.holds("[Session]")
+	})
+	return console
+}
+
+// Runs a full-screen ur in a window of its own. The agent's name is for what a
+// failure says, and for the row Stop shows.
+func startUserPar12Console(t testing.TB, command *exec.Cmd, agent string) *userPar12Console {
 	t.Helper()
 	command.Env = append(slices.Clone(command.Env), "TERM=xterm-256color")
 	terminal, err := pty.StartWithSize(command, &pty.Winsize{Rows: userPar12Rows, Cols: userPar12Columns})
@@ -142,9 +156,6 @@ func openUserPar12Console(ctx context.Context, t testing.TB, agent string, comma
 			}
 		}
 	}()
-	console.await(ctx, t, "an empty prompt", func(screen *userPar12Screen) bool {
-		return screen.prompt() == "> " && screen.holds("[Session]")
-	})
 	return console
 }
 
@@ -152,7 +163,9 @@ func openUserPar12Console(ctx context.Context, t testing.TB, agent string, comma
 func (self *userPar12Console) paint(output string) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
+	before := strings.Count(self.frame, userPar12Clear)
 	self.frame += output
+	self.frameCount += strings.Count(self.frame, userPar12Clear) - before
 	if last := strings.LastIndex(self.frame, userPar12Clear); 0 < last {
 		self.frame = self.frame[last:]
 	}
@@ -169,13 +182,19 @@ func (self *userPar12Console) painted() string {
 // Waits until the screen shows what holds asks for.
 func (self *userPar12Console) await(ctx context.Context, t testing.TB, what string, holds func(*userPar12Screen) bool) *userPar12Screen {
 	t.Helper()
+	return self.awaitFrame(ctx, t, what, func(screen *userPar12Screen) bool { return screen.painted() && holds(screen) })
+}
+
+// The same for a frame with nothing on its last row, as the model picker's is.
+func (self *userPar12Console) awaitFrame(ctx context.Context, t testing.TB, what string, holds func(*userPar12Screen) bool) *userPar12Screen {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, userPar12ScreenWait)
 	defer cancel()
 	for {
 		self.stateLock.Lock()
 		screen, changed := parseUserPar12Screen(self.frame), self.changed
 		self.stateLock.Unlock()
-		if screen.painted() && holds(screen) {
+		if holds(screen) {
 			return screen
 		}
 		select {
@@ -195,9 +214,24 @@ func (self *userPar12Console) press(t testing.TB, keys string) {
 	}
 }
 
+// Presses Escape and waits until the console has taken it. It holds a lone
+// Escape a moment, since another key may begin with one: it paints once as the
+// byte comes in and again as it acts on it.
+func (self *userPar12Console) escape(ctx context.Context, t testing.TB) {
+	t.Helper()
+	count := func() int {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		return self.frameCount
+	}
+	before := count()
+	self.press(t, userPar12Escape)
+	self.awaitFrame(ctx, t, "the Escape taken", func(*userPar12Screen) bool { return before+2 <= count() })
+}
+
 // Types text into the empty prompt, waiting for the screen to echo each key
-// before the next, and enters it.
-func (self *userPar12Console) enter(ctx context.Context, t testing.TB, text string) {
+// before the next.
+func (self *userPar12Console) write(ctx context.Context, t testing.TB, text string) {
 	t.Helper()
 	self.await(ctx, t, "an empty prompt", func(screen *userPar12Screen) bool { return screen.prompt() == "> " })
 	typed := "> "
@@ -206,6 +240,12 @@ func (self *userPar12Console) enter(ctx context.Context, t testing.TB, text stri
 		typed += string(key)
 		self.await(ctx, t, "the key "+strconv.QuoteRune(key), func(screen *userPar12Screen) bool { return screen.prompt() == typed })
 	}
+}
+
+// Types text into the empty prompt and enters it.
+func (self *userPar12Console) enter(ctx context.Context, t testing.TB, text string) {
+	t.Helper()
+	self.write(ctx, t, text)
 	self.press(t, userPar12Enter)
 	self.await(ctx, t, "the prompt taken", func(screen *userPar12Screen) bool { return screen.prompt() == "> " })
 }

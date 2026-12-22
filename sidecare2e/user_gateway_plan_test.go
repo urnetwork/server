@@ -77,13 +77,13 @@ func runUserGatePlanCase(t *testing.T, run func(context.Context, *directComputeW
 	})
 }
 
-// Turns the switch at Dana's terminal, which shows text before its question.
-func confirmUserGatePlan(t testing.TB, desk *userGateDesk, state, question, text string) {
+// Turns plan's switch at Dana's terminal, which shows text before its question.
+func confirmUserGatePlan(t testing.TB, desk *userGateDesk, plan, state, question, text string) {
 	t.Helper()
-	command := desk.cli.command(desk.ctx, desk.cli.executable, "plan", "gateway", sidecar.PlanIdChatGpt, "--harness=codex", state)
+	command := desk.cli.command(desk.ctx, desk.cli.executable, "plan", "gateway", plan, "--harness=codex", state)
 	output, err := answerUserCliPrompt(t, command, text, question, "y", nil)
-	if err != nil || !bytes.Contains(output, []byte("codex access to chatgpt is "+state+" on this device.")) {
-		t.Fatalf("ur plan gateway %s: %v: %s", state, err, output)
+	if err != nil || !bytes.Contains(output, []byte("codex access to "+plan+" is "+state+" on this device.")) {
+		t.Fatalf("ur plan gateway %s %s: %v: %s", plan, state, err, output)
 	}
 }
 

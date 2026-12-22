@@ -203,8 +203,7 @@ func TestE2eUserInst23(t *testing.T) {
 		healthy := templates()
 
 		// ur's old place, and everything that names it
-		on.Do(ctx, t, 0, "sudo", "install", "-D", "-m", "0755", userDocUr, userDocOldUr)
-		on.Do(ctx, t, 0, userDocOldUr, "install", "--yes", "codex")
+		on.InstallOld(ctx, t, "codex")
 		on.Do(ctx, t, 0, userDocOldUr, "install-daemon")
 		on.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 		on.Session(ctx, t, "codex", &inst1Script{Trust: true})

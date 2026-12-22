@@ -37,6 +37,7 @@ const (
 // pays for writing the context there the run keeps its model, and at one over it changes.
 func TestE2eUserCache24(t *testing.T) {
 	stock := readCache21DeskStock(t, "CACHE-24")
+	closing := newCache21DeskClose(t, "CACHE-24", cache21DeskSellerMoney)
 	requireUserSdkFixture(t)
 	executable := cache21DeskUr(t)
 	costly := &cache21DeskModel{part: "cache-costly", api: sidecar.InferApiChatCompletions, efforts: []string{"off"},
@@ -162,7 +163,8 @@ func TestE2eUserCache24(t *testing.T) {
 		world.checkCharges(ctx, caller, shown)
 		stock.at(ctx, desk, agent.Run().Id(), 1, 2)
 		desk.close(agent)
-		checkCache21DeskPrivacy(t, world.World)
+		closing.Screens().Says(cache21DeskLaptop, cache21DeskView, "I have read the notes.", "Nine.", "It is a Monday.")
+		closing.finish(ctx, t)
 		stock.finish(t)
 	})
 }

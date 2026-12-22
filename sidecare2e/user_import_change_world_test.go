@@ -123,6 +123,7 @@ type userImportRoomWay struct {
 	ca      string
 }
 
+// Opens the way out of a running room.
 func (self *userImportRoomWorld) openWay(ctx context.Context, t testing.TB, room *userImportRoom) *userImportRoomWay {
 	t.Helper()
 	public, err := sidecar.NewProgramImportPublicForTest(ctx, room.room.guest.Sidecar())
@@ -147,7 +148,8 @@ func (self *userImportRoomWorld) openWay(ctx context.Context, t testing.TB, room
 		}
 		return public.Tunnel(ctx, host, addrs[:1])
 	}
-	way := &userImportRoomWay{room: room, ca: room.path("etc/way.pem")}
+	// beside the settings its install sealed, as a file more among them holds the import's next turn
+	way := &userImportRoomWay{room: room, ca: room.path("run/way.pem")}
 	if way.proxy, err = sidecartest.NewInterceptingProxy(nil, settings); err != nil {
 		t.Fatal(err)
 	}
@@ -199,6 +201,36 @@ func (self *userImportRoomWorld) egressOf(ctx context.Context, room *userImportR
 		return "", errors.New("the enclave has no settings")
 	}
 	return read.File.Egress, nil
+}
+
+// Applies to a room the egress mode its sponsor holds for it, as its daemon does before it serves: until then the
+// product answers no file to an enclave's harness, since it can't say what the file could reach (DESIGN-COMPUTE 7.8).
+func (self *userImportRoomWorld) applyEgress(ctx context.Context, t testing.TB, room *userImportRoom) {
+	t.Helper()
+	mode, err := self.egressOf(ctx, room)
+	if err != nil {
+		t.Fatal(err)
+	}
+	(&par15RoomEdge{}).installMode(ctx, t, room.room.guest.Sidecar(), sidecar.EnclaveEgressMode(mode))
+}
+
+// Whether the network's policy opens Dana's mailbox to a room, as DESIGN-COMPUTE 11.4 has it for each of her devices.
+func (self *userImportRoomWorld) opensMailbox(t testing.TB, room *userImportRoom) bool {
+	t.Helper()
+	mailboxId, ok := worldMemberMailboxId(self.desk.device)
+	if !ok {
+		t.Fatal("Dana has no mailbox")
+	}
+	guest := room.room.guest.Sidecar()
+	follower, identity := guest.ConfigFollower(), guest.Identity()
+	if follower == nil || identity == nil || follower.VerifiedState() == nil {
+		t.Fatal("the room follows no configuration")
+	}
+	acl, err := follower.VerifiedState().Acl()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return acl.EvsAccess(sidecar.AclSidecarSubject(identity.SidecarId), mailboxId, sidecar.AclTokenAudienceEvs, time.Now()).Rights.Has(sidecar.AclEvsRead)
 }
 
 // Has the import fetch a page as its harness's shell does.
@@ -316,6 +348,7 @@ func (self *userImportRoomWorld) root() *userImportRoomWorld {
 	return self
 }
 
+// Every person's rooms, ended ones among them.
 func (self *userImportRoomWorld) everyRoom() []*userImportRoom {
 	self = self.root()
 	self.stateLock.Lock()
@@ -323,6 +356,7 @@ func (self *userImportRoomWorld) everyRoom() []*userImportRoom {
 	return slices.Collect(maps.Values(self.rooms))
 }
 
+// Answers check under the room's lock.
 func (self *userImportRoom) holds(check func() bool) bool {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -558,6 +592,7 @@ func (self *userImportRoomWorld) installed(t testing.TB, name string) *sidecar.P
 	return rows[0]
 }
 
+// What an accessor answered as JSON, which the named read must have given.
 func decodeUserImport[V any](t testing.TB, what string, raw string, err error) *V {
 	t.Helper()
 	value := new(V)
@@ -601,6 +636,7 @@ func (self *userImportRoomWorld) push(ctx context.Context, t testing.TB, name st
 	return commits
 }
 
+// A pack of the world's by its name.
 func (self *userImportRoomWorld) pack(t testing.TB, name string) *computetest.FakePack {
 	t.Helper()
 	pack, err := computetest.NewFakePack(name, &computetest.FakePackArgs{Markers: self.markers})
@@ -610,6 +646,7 @@ func (self *userImportRoomWorld) pack(t testing.TB, name string) *computetest.Fa
 	return pack
 }
 
+// The commit a repository's default branch is at.
 func (self *userImportRoomWorld) head(ctx context.Context, t testing.TB, repository string) string {
 	t.Helper()
 	commit, err := self.git.Head(ctx, repository, "")

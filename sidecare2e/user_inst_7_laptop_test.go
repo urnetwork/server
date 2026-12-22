@@ -1,6 +1,6 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
-// Dana's computers as INST-8 to INST-13 find them: a fixture home (computetest.FakeHome) with the harnesses a case
+// Dana's computers as INST-9, INST-10, INST-12 and INST-13 find them: a fixture home (computetest.FakeHome) with the harnesses a case
 // names, the stock `ur` on its PATH and no daemon, so the commands she types start their own, as on a computer fresh
 // out of its box. Her browser is a stand-in for xdg-open that keeps the address `ur` gave it, and the case answers the
 // consent page there as she would. claude and codex are recorded harnesses (user_fl_harness_process_test.go).

@@ -287,7 +287,9 @@ func (self *userPickBench) script(task *userPickTagTask, key *userPickTagKey, wr
 		Output: spent.Output - 2*(useful.Output+waste.Output)})
 	said.Text = []string{"The count is written."}
 	return []*computetest.ScriptedTurn{
-		turn(userPickBenchUseful, dueCall(self.t, "source", "read", map[string]string{"path": key.Sources[0]})),
+		// a strong harness has the model say what it understood before its first change
+		turn(userPickBenchUseful, slices.Concat(parPlans(self.t, "Count the boxes").ToolCalls, []*computetest.ScriptedToolCall{
+			dueCall(self.t, "source", "read", map[string]string{"path": key.Sources[0]})})...),
 		turn(waste, dueCall(self.t, "unused", "read", map[string]string{"path": unused})),
 		turn(waste, dueWrite(self.t, "mistake", userPickBenchAnswer, mistake)),
 		turn(userPickBenchUseful, dueWrite(self.t, "answer", userPickBenchAnswer, answer)),
@@ -327,7 +329,7 @@ func (self *userPickBench) run(ctx context.Context, fixture harnessbench.TagFixt
 	host.trials++
 	self.turns = self.script(task, key, wrong)
 	agent, err := host.harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: fmt.Sprintf("tag-%d", host.trials), Model: "local-" + userPickBenchModel + "-off",
-		Task: string(fixture.Task), Tools: []string{"read", "write"}, Hedge: sidecar.HarnessHedgeOff})
+		Task: string(fixture.Task), Tools: []string{"read", "write", sidecar.AgentToolWorkPlan}, Hedge: sidecar.HarnessHedgeOff})
 	if err != nil {
 		return none, err
 	}
@@ -351,6 +353,12 @@ func (self *userPickBench) run(ctx context.Context, fixture harnessbench.TagFixt
 	for settled := false; !settled; {
 		select {
 		case event := <-host.events:
+			if failed := false; event.Type == sidecar.HarnessEventToolExecutionEnd && event.Decode("isError", &failed) && failed {
+				id, result := "", json.RawMessage{}
+				event.Decode("toolCallId", &id)
+				event.Decode("result", &result)
+				return none, fmt.Errorf("%s's call %s failed: %s", fixture.Id, id, result)
+			}
 			if settled = event.Type == sidecar.HarnessEventAgentSettled && event.Agent == agent.Id().String(); settled {
 				reason, message := "", ""
 				event.Decode("stopReason", &reason)

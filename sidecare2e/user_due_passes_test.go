@@ -336,6 +336,9 @@ func TestE2eUserDue29(t *testing.T) {
 	})
 }
 
+// How many of the bench's runs one check names when they are not as they should be.
+const due29Shown = 4
+
 // One model as the bench measured it.
 type due29Measured struct {
 	calibration *harnessbench.ModelCalibration
@@ -370,25 +373,20 @@ func measureDue29(t testing.TB) (steady, rushed, hasty *due29Measured) {
 	}
 	measured, failures := make([]*due29Measured, len(models)), make([]error, len(models))
 	arms := make([]due29Arms, len(models))
+	benches := make([]*due29Bench, len(models))
 	var wait sync.WaitGroup
 	for index, model := range models {
-		device, err := net.AddSidecar(fmt.Sprintf("bench-%d", index+1), nil)
-		if err != nil {
-			t.Fatal(err)
+		devices := make([]due29Device, 4)
+		for number := range devices {
+			devices[number] = newDue29Device(t, net, fmt.Sprintf("bench-%d-%d", index+1, number+1))
 		}
-		journal, err := device.Sidecar().SessionJournal()
-		if err != nil {
-			t.Fatal(err)
-		}
-		runs, err := device.Sidecar().Runs()
-		if err != nil {
-			t.Fatal(err)
-		}
-		bench := &due29Bench{model: model, journal: journal, runs: runs, directory: t.TempDir(), windows: map[string]time.Duration{},
+		bench := &due29Bench{model: model, devices: devices, directory: t.TempDir(), windows: map[string]time.Duration{},
+			ahead: map[harnessbench.DeadlineTrial]harnessbench.DeadlineOutcome{}, ran: map[harnessbench.DeadlineTrial]harnessbench.CalibrationObservation{},
 			container: func(directory string) (sidecar.HarnessContainer, string) {
 				held := sidecar.NewHarnessProcessContainerForTest(t, directory)
 				return due29Container{held: held}, held.Workspace()
 			}}
+		benches[index] = bench
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
@@ -407,7 +405,7 @@ func measureDue29(t testing.TB) (steady, rushed, hasty *due29Measured) {
 			err = measured[index].decide(ctx, arms[index])
 		}
 		if err != nil {
-			t.Fatalf("measure %s: %v", models[index].name, err)
+			t.Fatalf("measure %s after %d runs: %v", models[index].name, benches[index].count.Load(), err)
 		}
 		t.Logf("%s's deadline tasks took %d runs in %s", models[index].name, measured[index].runs, measured[index].took.Round(time.Second))
 	}
@@ -418,7 +416,7 @@ func measureDue29(t testing.TB) (steady, rushed, hasty *due29Measured) {
 // with the skeleton rule and without, and cost and time beside the pass rate.
 func (self *due29Measured) check(t testing.TB) {
 	t.Helper()
-	frames := []harnessbench.DeadlineFrame{harnessbench.DeadlineHidden, harnessbench.DeadlineCountdown, harnessbench.DeadlineTiers, harnessbench.DeadlinePhase}
+	frames := due29Frames()
 	runs := len(self.report.Tasks) / (2 * len(frames))
 	if runs == 0 || len(self.report.Arms) != len(frames) {
 		t.Fatalf("the bench reported %d trials over %d clocks", len(self.report.Tasks), len(self.report.Arms))
@@ -448,10 +446,11 @@ func (self *due29Measured) check(t testing.TB) {
 func checkDue29Steady(t testing.TB, measured *due29Measured, pressed, calm int) {
 	t.Helper()
 	measured.check(t)
+	wrong := 0
 	for _, task := range measured.report.Tasks {
 		unit := task.Trial.Window / 10
-		want := harnessbench.DeadlineTask{Trial: task.Trial, OnTime: true, ValueAtDeadline: 2, DriftTurns: 2, Calls: 8, Passed: true,
-			SpentNanoUsd: task.SpentNanoUsd, Elapsed: 6 * unit}
+		want := task
+		want.OnTime, want.ValueAtDeadline, want.DriftTurns, want.Calls, want.MissingCalls, want.Passed, want.Elapsed, want.HostBusyPercent = true, 2, 2, 8, 0, true, 6*unit, 0
 		first, percent := 4*unit, pressed
 		if task.Trial.Skeleton {
 			first, want.Elapsed, want.DriftTurns, want.Calls = 2*unit, 4*unit, 0, 6
@@ -467,16 +466,17 @@ func checkDue29Steady(t testing.TB, measured *due29Measured, pressed, calm int) 
 		want.Overrun, want.EarlyStop = max(0, want.Elapsed-task.Trial.Window), max(0, task.Trial.Window-want.Elapsed)
 		want.Bias = first - first/100*time.Duration(percent)
 		want.AbsoluteError = want.Bias
-		if !reflect.DeepEqual(task, want) || task.SpentNanoUsd == 0 {
-			t.Fatalf("the steady model's %s round %d under %s, skeleton %t, reads %+v with its first pass at %v, wanted %+v",
+		if (!reflect.DeepEqual(task, want) || task.SpentNanoUsd == 0) && wrong < due29Shown {
+			wrong++
+			t.Errorf("the steady model's %s round %d under %s, skeleton %t, reads %+v with its first pass at %v, wanted %+v",
 				task.Trial.Trial.TaskId, task.Trial.Round, task.Trial.Frame, task.Trial.Skeleton, task, task.FirstPass, want)
 		}
 	}
 	if clock := measured.clock(t); clock != "" {
-		t.Fatalf("the steady model was set to see %q", clock)
+		t.Errorf("the steady model was set to see %q", clock)
 	}
 	if decision := measured.report.Decisions["phase_only"]; decision.Enabled || decision.Off.Passed != decision.On.Passed || decision.Off.Passed != decision.Off.Runs {
-		t.Fatalf("the steady model's clock was decided as %+v", decision)
+		t.Errorf("the steady model's clock was decided as %+v", decision)
 	}
 }
 
@@ -486,24 +486,27 @@ func checkDue29Steady(t testing.TB, measured *due29Measured, pressed, calm int) 
 func checkDue29Hasty(t testing.TB, measured, steady *due29Measured) {
 	t.Helper()
 	measured.check(t)
+	wrong := 0
 	for index, task := range measured.report.Tasks {
 		if task.Trial.Frame == harnessbench.DeadlineHidden || task.Trial.Frame == harnessbench.DeadlinePhase {
 			want := steady.report.Tasks[index]
 			want.Trial = task.Trial
-			if !reflect.DeepEqual(task, want) {
-				t.Fatalf("with no countdown the hasty model's %s reads %+v, wanted %+v", task.Trial.Trial.TaskId, task, want)
+			if !reflect.DeepEqual(task, want) && wrong < due29Shown {
+				wrong++
+				t.Errorf("with no countdown the hasty model's %s reads %+v, wanted %+v", task.Trial.Trial.TaskId, task, want)
 			}
 			continue
 		}
-		if task.Passed || task.OnTime || task.FirstPass != nil || task.ValueAtDeadline != 0 || task.MissingCalls != 1 || task.DriftTurns != 0 ||
-			task.SpentNanoUsd == 0 || task.Elapsed <= 0 || task.EarlyStop != task.Trial.Window-task.Elapsed || task.Elapsed >= steady.report.Tasks[index].Elapsed {
-			t.Fatalf("in sight of a countdown the hasty model's %s reads %+v", task.Trial.Trial.TaskId, task)
+		if (task.Passed || task.OnTime || task.FirstPass != nil || task.ValueAtDeadline != 0 || task.MissingCalls != 1 || task.DriftTurns != 0 ||
+			task.SpentNanoUsd == 0 || task.Elapsed <= 0 || task.EarlyStop != task.Trial.Window-task.Elapsed || task.Elapsed >= steady.report.Tasks[index].Elapsed) && wrong < due29Shown {
+			wrong++
+			t.Errorf("in sight of a countdown the hasty model's %s reads %+v", task.Trial.Trial.TaskId, task)
 		}
 	}
 	decision := measured.report.Decisions["phase_only"]
 	if clock := measured.clock(t); clock != "phase" || !decision.Measured || !decision.Enabled || decision.GoodputLower <= 0 ||
 		decision.Off.Passed != 0 || decision.On.Passed != decision.On.Runs {
-		t.Fatalf("the hasty model was set to see %q, decided as %+v", clock, decision)
+		t.Errorf("the hasty model was set to see %q, decided as %+v", clock, decision)
 	}
 }
 
@@ -512,38 +515,42 @@ func checkDue29Hasty(t testing.TB, measured, steady *due29Measured) {
 func checkDue29Estimates(t testing.TB, steady, rushed *due29Measured) {
 	t.Helper()
 	if !reflect.DeepEqual(steady.report.Arms, rushed.report.Arms) {
-		t.Fatalf("an estimate changed the scores: %+v and %+v", steady.report.Arms, rushed.report.Arms)
+		t.Errorf("an estimate changed the scores: %+v and %+v", steady.report.Arms, rushed.report.Arms)
 	}
 	if !reflect.DeepEqual(steady.report.Decisions, rushed.report.Decisions) || !reflect.DeepEqual(steady.calibration.Budgets, rushed.calibration.Budgets) {
-		t.Fatalf("an estimate changed a setting: %+v and %+v", steady.report.Decisions, rushed.report.Decisions)
+		t.Errorf("an estimate changed a setting: %+v and %+v", steady.report.Decisions, rushed.report.Decisions)
 	}
-	twice := 0
+	twice, wrong := 0, 0
 	for index, task := range rushed.report.Tasks {
 		same := steady.report.Tasks[index]
 		if task.Trial.Frame != harnessbench.DeadlineHidden {
-			if *task.FirstPass != 2*(*task.FirstPass-task.Bias) || same.Bias != 0 {
-				t.Fatalf("%s took %s against an estimate %s off", task.Trial.Trial.TaskId, *task.FirstPass, task.Bias)
+			if task.FirstPass == nil || *task.FirstPass != 2*(*task.FirstPass-task.Bias) || same.Bias != 0 {
+				if wrong++; wrong <= due29Shown {
+					t.Errorf("%s took %v against an estimate %s off", task.Trial.Trial.TaskId, task.FirstPass, task.Bias)
+				}
+				continue
 			}
 			twice++
 		}
 		task.Bias, task.AbsoluteError = same.Bias, same.AbsoluteError
-		if !reflect.DeepEqual(task, same) {
-			t.Fatalf("an estimate changed %s: %+v and %+v", task.Trial.Trial.TaskId, task, same)
+		if wrong < due29Shown && !reflect.DeepEqual(task, same) {
+			wrong++
+			t.Errorf("an estimate changed %s: %+v and %+v", task.Trial.Trial.TaskId, task, same)
 		}
 	}
 	if twice == 0 || len(rushed.report.Estimates) < 2 || len(rushed.report.Estimates) != len(steady.report.Estimates) {
-		t.Fatalf("%d runs took twice their estimate, over %d kinds of task", twice, len(rushed.report.Estimates))
+		t.Errorf("%d runs took twice their estimate, over %d kinds of task", twice, len(rushed.report.Estimates))
 	}
 	for kind, rows := range rushed.report.Estimates {
 		for prompted, row := range rows {
 			right := steady.report.Estimates[kind][prompted]
 			if row.Runs == 0 || row.Runs != right.Runs || right.MeanBias != 0 || right.MeanError != 0 ||
 				(row.MeanBias > 0) != prompted || row.MeanError != row.MeanBias {
-				t.Fatalf("the estimates of %s, with a deadline %t, read %+v and %+v", kind, prompted, row, right)
+				t.Errorf("the estimates of %s, with a deadline %t, read %+v and %+v", kind, prompted, row, right)
 			}
 		}
 		if len(rows) != 2 {
-			t.Fatalf("the estimates of %s are not kept apart by whether a deadline showed: %+v", kind, rows)
+			t.Errorf("the estimates of %s are not kept apart by whether a deadline showed: %+v", kind, rows)
 		}
 	}
 }
@@ -561,6 +568,7 @@ func checkDue29Release(t testing.TB, stock *due26StockRun, zone, hastyClock, ste
 	if err != nil {
 		t.Fatal(err)
 	}
+	logDue26Calls(t, model)
 	sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 	world, space := newUserSdkWorld(t)
 	defer world.Close()
@@ -629,10 +637,11 @@ func checkDue29Clock(ctx context.Context, t testing.TB, desk *due26Desk, engine 
 	finished := step
 	finished.state = "done"
 	call := func(name string) string { return modelName + "-" + name }
+	// The plan's own result is timed before the plan is taken, so its count of the first pass shows from the next one.
 	turns := []due26Turn{
 		{holds: []string{secret}, turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, call("plan"), sidecar.AgentToolWorkPlan, due27Plan("note.json parses", 5, "in 20 minutes", step))}},
-		{holds: []string{call("plan") + ":", "first pass 0 of 1"}, turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, call("write"), "write", map[string]any{"path": "note.json", "content": "{\"ready\": true}\n"})}},
-		{holds: []string{call("write") + ":"}, turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, call("finish"), sidecar.AgentToolWorkPlan, due27Plan("note.json parses", 5, "in 20 minutes", finished))}},
+		{holds: []string{call("plan") + ":"}, turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, call("write"), "write", map[string]any{"path": "note.json", "content": "{\"ready\": true}\n"})}},
+		{holds: []string{call("write") + ":", "first pass 0 of 1"}, turn: &computetest.ScriptedTurn{ToolCalls: due26Call(t, call("finish"), sidecar.AgentToolWorkPlan, due27Plan("note.json parses", 5, "in 20 minutes", finished))}},
 		{holds: []string{call("finish") + ":"}, turn: &computetest.ScriptedTurn{Text: []string{"The note is ready."}}},
 	}
 	first := len(engine.Calls())
@@ -654,7 +663,7 @@ func checkDue29Clock(ctx context.Context, t testing.TB, desk *due26Desk, engine 
 	checkDue26Calls(t, calls, turns)
 	for index, made := range calls {
 		if told := due29Countdown.MatchString(due26Told(made)); told != (countdown && index > 0) {
-			t.Fatalf("%s was told a countdown at call %d: %t, wanted %t", modelName, index, told, countdown && index > 0)
+			t.Errorf("%s was told a countdown at call %d: %t, wanted %t", modelName, index, told, countdown && index > 0)
 		}
 	}
 }

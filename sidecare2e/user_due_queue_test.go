@@ -28,7 +28,9 @@ const (
 	due13Needle = "needle-meridian"
 	// A search that reads every line to its end, so it keeps a core busy.
 	due13Pattern = "(?:x+x+x+x+x+)+y|needle-[a-z]+"
-	due13Brief   = "Each part names its map, its scale and its legend.\n"
+	// How much more of each line the archive's search tries, so that it still runs when a check has been launched beside it.
+	due13LongRuns = 40
+	due13Brief    = "Each part names its map, its scale and its legend.\n"
 )
 
 // The laptop's counters as a case sets them. It is cool and has room, and its
@@ -219,16 +221,20 @@ func due13Children(kind string, from, through int) []string {
 	return names
 }
 
+// The file a child writes, in a folder of its own: children that write into one folder are told of each other, and
+// each word of that is a turn more.
+func due13File(folder, name string) string { return folder + "/" + name + "/text.md" }
+
 // The lead's plan: 36 parts and their check in the first pass, 10 extras later.
 func due13Plan() duePlan {
 	plan := duePlan{Goal: "Write the atlas", Ask: "Write the atlas's parts and check them.", Done: "Every part is written and checked.",
 		FirstPass: []string{"parts", "check"}, Deadline: "5:00 pm", Estimate: 10}
 	for _, name := range due13Children("part", 1, due13PartCount) {
-		plan.Steps = append(plan.Steps, dueStep{Id: name, Title: "Write " + name, State: "todo", Pass: 1, Estimate: 5, Makes: []string{"parts/" + name + ".md"}})
+		plan.Steps = append(plan.Steps, dueStep{Id: name, Title: "Write " + name, State: "todo", Pass: 1, Estimate: 5, Makes: []string{due13File("parts", name)}})
 	}
 	plan.Steps = append(plan.Steps, dueStep{Id: "check", Title: "Check the parts", State: "todo", Pass: 1, Estimate: 5, Makes: []string{"checks/parts.md"}})
 	for _, name := range due13Children("extra", 1, due13ExtraCount) {
-		plan.Steps = append(plan.Steps, dueStep{Id: name, Title: "Write " + name, State: "todo", Pass: "later", Estimate: 5, Makes: []string{"extras/" + name + ".md"}})
+		plan.Steps = append(plan.Steps, dueStep{Id: name, Title: "Write " + name, State: "todo", Pass: "later", Estimate: 5, Makes: []string{due13File("extras", name)}})
 	}
 	return plan
 }
@@ -238,7 +244,7 @@ func due13Launches(t testing.TB, model, folder string, names []string) []*comput
 	t.Helper()
 	calls := []*computetest.ScriptedToolCall{}
 	for _, name := range names {
-		path := folder + "/" + name + ".md"
+		path := due13File(folder, name)
 		if name == due13Check {
 			path = "checks/parts.md"
 		}
@@ -246,6 +252,11 @@ func due13Launches(t testing.TB, model, folder string, names []string) []*comput
 			Tools: []string{"read", "grep", "write"}, Paths: []string{path}, Workspace: "shared"}))
 	}
 	return calls
+}
+
+// The archive's search: due13Pattern's, with many more runs of x to try on each line.
+func due13LongPattern() string {
+	return "(?:" + strings.Repeat("x+", due13LongRuns) + ")+y|needle-[a-z]+"
 }
 
 // Fills a folder of the lead's with this many files that take a search a while to read, the needle in the last.
@@ -281,7 +292,7 @@ func TestE2eUserDue13(t *testing.T) {
 	// 31 agents open in one step, each with writes of its own to her network's record
 	withDueDesk(t, &dueOptions{Hour: 15, Models: []*sidecar.InferManifestModel{leadServed, partServed, extraServed}, Configure: meter.install, StepWait: 2 * time.Minute}, func(t testing.TB, ctx context.Context, desk *dueDesk) {
 		desk.knows(ctx, t, partModel, extraModel)
-		heard := desk.hearAll(t)
+		greeted, heard := len(desk.calls(extraModel)), desk.hearAll(t)
 		leadId, lead := desk.agent(t, due13Lead, leadModel)
 		desk.due13Tree(t, "survey", 16)
 		desk.due13Tree(t, "archive", 64)
@@ -289,17 +300,15 @@ func TestE2eUserDue13(t *testing.T) {
 		role, parts, extras := desk.role(leadModel), desk.role(partModel), desk.role(extraModel)
 		partNames, extraNames := due13Children("part", 1, due13PartCount), due13Children("extra", 1, due13ExtraCount)
 
-		// the lead plans, and its own search shows the laptop what a search takes: every core
-		planned := role.turn(t, "", dueCall(t, "plan", "work_plan", due13Plan()))
-		searched := role.turn(t, "", dueCall(t, "survey", "grep", map[string]any{"pattern": due13Pattern, "path": "survey"}))
+		// the lead plans, and its own search shows the laptop what a search takes: every core. Behind the plan it starts once
+		// the model has ended its answer. A search beside a call to the laptop's own model is no measure of either
+		planned := role.turn(t, "", dueCall(t, "plan", "work_plan", due13Plan()), dueCall(t, "survey", "grep", map[string]any{"pattern": due13Pattern, "path": "survey"}))
 		first := role.turn(t, "", due13Launches(t, partModel, "parts", partNames[:due13Backstop-1])...)
 		if err := desk.view.Prompt(leadId, "Write the atlas's 36 parts and check them, then the 10 extras, in 2 hours. It is for "+desk.privacy.word("DUE-13 reader")); err != nil {
 			t.Fatal(err)
 		}
 		role.request(ctx, t, planned)
 		planned.stall.Release()
-		role.request(ctx, t, searched)
-		searched.stall.Release()
 		heard.awaitRunning(ctx, t, "the lead's search", "survey")
 		busy := meter.set(1)
 		desk.clock.advanceTo(t, desk.clock.Now().Add(sidecar.DefaultHarnessSettings().Hosts.SampleInterval))
@@ -322,7 +331,7 @@ func TestE2eUserDue13(t *testing.T) {
 		for range due13PartCount {
 			partTurns = append(partTurns, parts.turn(t, "This part is written."))
 		}
-		extraTurns := []*dueTurn{extras.turn(t, "", dueCall(t, "archive", "grep", map[string]any{"pattern": due13Pattern, "path": "archive"}))}
+		extraTurns := []*dueTurn{extras.turn(t, "", dueCall(t, "archive", "grep", map[string]any{"pattern": due13LongPattern(), "path": "archive"}))}
 		for range due13ExtraCount - 1 {
 			extraTurns = append(extraTurns, extras.turn(t, "This extra is written."))
 		}
@@ -358,8 +367,8 @@ func TestE2eUserDue13(t *testing.T) {
 			turn.stall.Release()
 		}
 		desk.awaitCalls(ctx, t, heard, parts, partTurns, due13PartCount)
-		if waiting := desk.waitingOn("extra-", "K-33"); len(waiting) != due13ExtraCount || len(desk.calls(extraModel)) != 0 {
-			t.Fatalf("with every part at work, %d extras wait and %d have asked their model", len(waiting), len(desk.calls(extraModel)))
+		if waiting := desk.waitingOn("extra-", "K-33"); len(waiting) != due13ExtraCount || len(desk.calls(extraModel)) != greeted {
+			t.Fatalf("with every part at work, %d extras wait and %d have asked their model", len(waiting), len(desk.calls(extraModel))-greeted)
 		}
 		// no part waits any more, so the extras start as places come free
 		again := role.turn(t, "", dueCall(t, "wait-extras", "agent_wait", map[string]any{"agents": extraNames, "mode": "any"}))
@@ -390,8 +399,11 @@ func TestE2eUserDue13(t *testing.T) {
 		finished := role.turn(t, "The atlas is written.")
 		launched.stall.Release()
 		parts.request(ctx, t, read)
-		heard.until(ctx, t, "the extra's search to stop for the check", func() bool { return heard.searchWaits(t, searching, "archive") })
-		if len(heard.matching(t, due13Tool(sidecar.HarnessEventToolExecutionEnd, "archive"))) != 0 {
+		ended := func() bool {
+			return len(heard.matching(t, due13Tool(sidecar.HarnessEventToolExecutionEnd, "archive"))) != 0
+		}
+		heard.until(ctx, t, "the extra's search to stop for the check", func() bool { return heard.searchWaits(t, searching, "archive") || ended() })
+		if ended() {
 			t.Fatal("the extra's search ended before the check needed its core, so nothing was preempted")
 		}
 		read.stall.Release()
@@ -402,7 +414,7 @@ func TestE2eUserDue13(t *testing.T) {
 		done.stall.Release()
 		checked.stall.Release()
 		role.request(ctx, t, stayed)
-		if len(heard.matching(t, due13Tool(sidecar.HarnessEventToolExecutionEnd, "archive"))) != 0 {
+		if ended() {
 			t.Fatal("the check ended after the later search it was to run before")
 		}
 		for _, row := range []string{"K-23", "K-33"} {

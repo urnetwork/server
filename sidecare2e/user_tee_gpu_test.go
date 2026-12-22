@@ -227,6 +227,12 @@ func TestE2eUserTee11(t *testing.T) {
 	evidence.NrasHost = nras.Hostname()
 	runUserTeeCase(t, 11, &userTeeWorldArgs{
 		Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, SharedClock: true, GpuModel: "h100", Evidence: evidence,
+		// A laptop that is awake renews its claim on a run every half minute. The runs' clock steps over each short wait and
+		// over a day at once, which leaves no time for that. Renewed after a third of the term, as shipped.
+		Harness: func(settings *sidecar.HarnessSettings) {
+			settings.SessionClaimDuration, settings.SessionClaimMaxDuration = 48*time.Hour, 48*time.Hour
+			settings.SessionClaimRenewAfter = 16 * time.Hour
+		},
 	}, func(ctx context.Context, world *userTeeWorld) {
 		// the policy pins a machine of one GPU and one of eight, whose driver and VBIOS stand at its floor
 		for _, gpus := range []int{1, userTeeGpuCount} {

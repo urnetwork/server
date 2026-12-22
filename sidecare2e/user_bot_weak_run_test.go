@@ -30,16 +30,20 @@ import (
 )
 
 const (
-	userBot7Weak   = "bot7-weak"
-	userBot7Docs   = "bot7-docs"
-	userBot7Day    = "2026-12-14"
-	userBot7Window = 64 * 1024
+	userBot7Weak = "bot7-weak"
+	userBot7Docs = "bot7-docs"
+	userBot7Day  = "2026-12-14"
+	// The job's 230 calls stay under it, on the laptop's own model as on the paid one.
+	userBot7Window = 128 * 1024
 	// A weak model of the laptop's whose window a thousand turns do not fill.
 	userBot7Loop       = "bot7-loop"
 	userBot7LoopWindow = 512 * 1024
+	// A weak model of the laptop's whose window one long message fills.
+	userBot7Ledger       = "bot7-ledger"
+	userBot7LedgerWindow = 64 * 1024
 	// The person's credit, and the budget she gives the paid run, to the cent.
 	userBot7Funding   = 5_000_000_000
-	userBot7RunBudget = 150_000_000
+	userBot7RunBudget = 200_000_000
 	// Every call's input after the first, but its last tokens, is read from the seller's cache.
 	userBot7CachedTokens = 5888
 	userBot7InputTokens  = 6000
@@ -66,6 +70,9 @@ type userBot7Script struct {
 	name string
 	// Whether its agent's harness is a strong one, whose prompts are capped at 100 turns.
 	strong bool
+	// Whether its agent is a weak one that spends credit under no run budget. The run's budget is what lifts a weak
+	// run's cap to 1,000 turns (Q-HARN-32), so without one it keeps a strong run's.
+	unbudgeted bool
 	// The model's window, zero for the world's weak model's.
 	window uint64
 
@@ -397,7 +404,9 @@ func runUserBot7(t *testing.T, args *userBot7Args, run func(ctx context.Context,
 	weak.ContextWindow = userBot7Window
 	loop := userParDeskModel(userBot7Loop, sidecar.HarnessStrengthWeak)
 	loop.ContextWindow = userBot7LoopWindow
-	models := []*sidecar.InferManifestModel{weak, loop, userParDeskModel(userBot7Docs, sidecar.HarnessStrengthStrong)}
+	ledger := userParDeskModel(userBot7Ledger, sidecar.HarnessStrengthWeak)
+	ledger.ContextWindow = userBot7LedgerWindow
+	models := []*sidecar.InferManifestModel{weak, loop, ledger, userParDeskModel(userBot7Docs, sidecar.HarnessStrengthStrong)}
 	settings := defaultUserToolWorldSettings()
 	settings.Name, settings.Timeout, settings.Models = args.name, 9*time.Minute, models
 	settings.ConfigureWorld = closing.join
@@ -555,7 +564,8 @@ func (self *userBot7Dana) open(t testing.TB, spec map[string]any) (sidecar.Harne
 // leaves the question of what to do next.
 func (self *userBot7Dana) settled(ctx context.Context, t testing.TB, agent sidecar.HarnessAgent, from int, stop string) []*sidecar.HarnessEvent {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+	// the longest prompt takes a thousand turns
+	ctx, cancel := context.WithTimeout(ctx, 7*time.Minute)
 	defer cancel()
 	id, shown, asked := agent.Id().String(), []*sidecar.HarnessEvent{}, ""
 	for {
@@ -612,6 +622,8 @@ func userBot7MeterPattern(turnCap string, stallLimit int) *regexp.Regexp {
 var (
 	userBot7WeakMeter   = userBot7MeterPattern("1,000", 30)
 	userBot7StrongMeter = userBot7MeterPattern("100", 10)
+	// a weak run's own limit of turns without progress, under a strong run's cap
+	userBot7UnbudgetedMeter = userBot7MeterPattern("100", 30)
 )
 
 // Holds the meters the app showed to what the model read at each turn's end and to what the calls used, from the turn
@@ -620,15 +632,15 @@ func (self *userBot7Dana) checkMeters(t testing.TB, script *userBot7Script, even
 	t.Helper()
 	results, usages, toolTurns := script.read()
 	window := uint64(userBot7Window)
-	switch {
-	case script.window != 0:
+	if script.window != 0 {
 		window = script.window
-	case self.paid():
-		window = 131072
 	}
 	pattern, turnCap := userBot7WeakMeter, 1000
-	if script.strong {
+	switch {
+	case script.strong:
 		pattern, turnCap = userBot7StrongMeter, 100
+	case script.unbudgeted:
+		pattern, turnCap = userBot7UnbudgetedMeter, 100
 	}
 	index := from
 	for _, event := range events {

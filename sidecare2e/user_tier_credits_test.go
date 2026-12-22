@@ -18,6 +18,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -260,6 +261,11 @@ func runUserTierCredits(t *testing.T) {
 			if after := readUserTierBalance(t, danaWeb); after.BalanceNanoUsd != before.BalanceNanoUsd || after.Version != before.Version {
 				t.Fatalf("a refused card moved acme's balance from %+v to %+v", before, after)
 			}
+		}
+		// each card let go on Stripe's page is told to operations, and the three below are all there are
+		if err := closing.Surprises().Expect("a card past its limits is refused at capture, three times in the case", sidecartest.CaseSurpriseAlarm,
+			`\{kind=purchase_refused\} rose by 3$`, 1, 1); err != nil {
+			t.Fatal(err)
 		}
 		firstDay := world.clock.Now().UTC().Truncate(24 * time.Hour)
 		dayOf := func(day int) { world.clock.AdvanceTo(firstDay.AddDate(0, 0, day).Add(time.Hour)) }
