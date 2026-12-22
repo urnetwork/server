@@ -286,10 +286,6 @@ func runUserModel4Case(t *testing.T, settings *teeComputeWorldSettings, run func
 		callers := world.addTeeCallers(ctx, "dana-verified-model", 2)
 		dana := &userModel4Person{world: world, caller: callers[0], usages: map[uint64]*computetest.FakeInferenceUsage{}}
 		dana.record, dana.reader = world.bindRecords(callers)
-		// as the daemon's record loop does at its start: a call records only beside a sealed answer, not a spooled one
-		if err := dana.record.PrepareDirectWrites(ctx); err != nil {
-			t.Fatalf("prepare Dana's signed vault stream: %v", err)
-		}
 		if err := dana.caller.InstallOnDevice(); err != nil {
 			t.Fatal(err)
 		}
