@@ -373,7 +373,11 @@ func setUpUserFlMember(t testing.TB, ctx context.Context, world *teeComputeWorld
 	member.vaultId = vault.RepoId()
 	awaitUserFlKeys(t, ctx, devices, member.vaultId)
 	for _, device := range devices {
-		awaitUserHelp(t, ctx, device.Name+"'s signed file format", device.Sidecar().EvsClient().Format2Admitted)
+		if device.t3 != nil {
+			// a device offers its open sessions in a versionless file. A device's own store admits none by default
+			// (SidecarStorageSettings.Format2), and no case there sends a task to a session.
+			awaitUserHelp(t, ctx, device.Name+"'s signed file format", device.Sidecar().EvsClient().Format2Admitted)
+		}
 		member.records = append(member.records, bindUserFlRecord(t, device))
 	}
 	agents, err := first.Sidecar().AgentsClient()
