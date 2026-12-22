@@ -353,6 +353,7 @@ user stack default sidecare2e TestE2eUserCache3Redaction
 user stack default sidecare2e TestE2eUserCache4
 user stack default sidecare2e TestE2eUserCache5
 user stack default sidecare2e TestE2eUserTee6
+user stack default sidecare2e TestE2eUserTee6CloudRegions
 user stack default sidecare2e TestE2eUserTee7
 user stack default sidecare2e TestE2eUserTee8
 user stack default sidecare2e TestE2eUserTee9
