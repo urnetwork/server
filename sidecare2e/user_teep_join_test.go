@@ -193,7 +193,7 @@ func (self *userTeepTreasury) restartAndRead(ctx context.Context, paged bool, pe
 		if err != nil || readTime.Before(from) || read != units {
 			return false, err
 		}
-		standing, err := userTeepSeries(computeservice.ComputeProviderBalancePageMetric, "provider", userTeeSlug)
+		standing, err := userTeepGauge(computeservice.ComputeProviderBalancePageMetric, userTeeSlug)
 		return standing == page, err
 	})
 	reads := self.world.seller.service.GammaReads()
@@ -234,8 +234,8 @@ func (self *userTeepTreasury) observed(ctx context.Context) (int64, time.Time, e
 	return units, readTime, err
 }
 
-// What the series of this process's gauge or counter name whose label is value stands at, -1 where nothing set it.
-func userTeepSeries(name string, labelName string, value string) (float64, error) {
+// What the gauge name of this process stands at for provider, -1 where nothing set it.
+func userTeepGauge(name string, provider string) (float64, error) {
 	families, err := prometheus.DefaultGatherer.Gather()
 	if err != nil {
 		return 0, err
@@ -246,8 +246,8 @@ func userTeepSeries(name string, labelName string, value string) (float64, error
 		}
 		for _, metric := range family.GetMetric() {
 			for _, label := range metric.GetLabel() {
-				if label.GetName() == labelName && label.GetValue() == value {
-					return metric.GetGauge().GetValue() + metric.GetCounter().GetValue(), nil
+				if label.GetName() == "provider" && label.GetValue() == provider {
+					return metric.GetGauge().GetValue(), nil
 				}
 			}
 		}
@@ -830,30 +830,46 @@ func TestE2eUserTeep11Beacon(t *testing.T) {
 }
 
 // TEEP-11's first Also without Chutes' written confirmation: a spend it never credits leaves its calls refused for
-// capacity once the balance runs out, and 48 hours after it was paid its models leave the catalog for new work, the
-// operator paged and no USDC sent. They return once the operator records what became of the spend.
+// capacity once the balance runs out, and no USDC moves. DESIGN-COMPUTE 10.9 takes the provider out of the catalog where
+// that stands unresolved for 48 hours: the rota's act, which reads the recorded payments and records the gate failed. Its
+// models return once a spend is credited and the gate passes again.
 func TestE2eUserTeep11Unpaid(t *testing.T) {
 	const prompt, answer = "Juniper canary: when does the harbor open?", "Maple canary: at seven."
-	// how long before the 48 hours are over the case begins
-	const left = 10 * time.Minute
-	treasury := &userTeepTreasury{behind: 48*time.Hour - left}
+	const unresolved = 48 * time.Hour
+	treasury := &userTeepTreasury{behind: unresolved}
 	runUserTeeCaseOf(t, "TEEP-11", treasury.args(t, answer, "Credited at last."), func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
 		plantUserTeepWords(prompt, answer)
 		ptest := world.addBeside(userTeePublishedText(t, userTeeDisclosure))
 		rota := newUserTeepRota(world)
 		gate, _ := computeservice.ComputeProviderGateOf(computeservice.ComputeProviderIdChutes)
+		record := func(passed bool, evidence string, want computeservice.ComputeProviderStatus) {
+			t.Helper()
+			if row := rota.record(ctx, &computeservice.ComputeProviderGateResult{Gate: gate, Passed: passed, Evidence: evidence}); row.Status != want {
+				t.Fatalf("%q left Chutes at status %v", evidence, row.Status)
+			}
+		}
+		clock := sidecartest.NewFakeClock(time.Now().UTC().Truncate(time.Millisecond))
+		world.installPrices(clock, map[string]string{userTeeModelId: userTeeRegion})
+		// Lists Chutes' model as a build would, then runs the hour: whether it is still listed.
+		hour := func() bool {
+			world.relistAsBuilt(ctx)
+			clock.Advance(time.Hour)
+			return slices.Contains(world.hourlyPrices(ctx), userTeeSlug+"-"+userTeeModelPart)
+		}
 		spend := treasury.requireTopup(ctx, 7*userTeepGammaFloor*userTeepDollar)
-		rota.record(ctx, &computeservice.ComputeProviderGateResult{Gate: gate, Passed: true, Evidence: "E5: spend " + spend.Reference + " was credited"})
-		world.relistAsBuilt(ctx)
+		record(true, "E5: spend "+spend.Reference+" was credited", computeservice.ComputeProviderStatusGated)
+		if !hour() {
+			t.Fatal("the hour does not list Chutes' model once its gate passed")
+		}
 		dana := world.addPerson(ctx, "user-teep-11-unpaid-dana")
 		treasury.restartAndRead(ctx, false, dana)
 		dana.awaitEntry(ctx, userTeeModel, "offered", userTeepOffered)
 		agent := dana.newAgent("harbor", userTeeModel, sidecar.HarnessHedgeOff)
 		agent.requirePriced(ctx, prompt, answer)
 
-		// The next spend is credited to nobody, and the balance runs out. Until its 48 hours are over the model stays
-		// listed and its calls are refused with a time to ask again.
+		// The next spend is credited to nobody, and the balance runs out: the operator is paged, and a call is refused with
+		// a time to ask again while the model stays listed.
 		if err := treasury.chain.Arm(computetest.FakeGammaFaultUncredited, 0); err != nil {
 			t.Fatal(err)
 		}
@@ -865,39 +881,39 @@ func TestE2eUserTeep11Unpaid(t *testing.T) {
 		treasury.drain()
 		treasury.restartAndRead(ctx, true, dana)
 		dana.requireInferShort(ctx, "with no spend credited", userTeepShort)
-		dana.awaitEntry(ctx, userTeeModel, "offered still", userTeepOffered)
-		world.cutAt(ctx, 0, 1, dana)
-		pages := func() float64 {
-			t.Helper()
-			raised, err := userTeepSeries("urnetwork_compute_alarms_total", "kind", computeservice.ComputeAlarmChutesUncredited)
-			if err != nil {
-				t.Fatal(err)
-			}
-			return max(raised, 0)
+		if !hour() {
+			t.Fatal("the hour took Chutes' model out while its gate stands")
 		}
-		before := pages()
 		world.reached("the empty account")
+		world.cutAt(ctx, 0, 1, dana)
 
-		// The 48 hours are over: neither surface offers it, a new call finds no such model, and the hour pages.
-		world.clock.Advance(left)
-		world.seller.clock.Advance(left)
+		// The rota finds the spend first among the recorded payments, uncredited for 48 hours, and fails the gate.
+		payments, err := computemodel.ComputePaymentsSince(world.env, ctx, time.Unix(0, 0), 100)
+		if err != nil || len(payments) != 2 || payments[0].PaymentId != lost.PaymentId || payments[0].Credited() || !payments[1].Credited() ||
+			world.clock.Now().Sub(payments[0].PaidTime) < unresolved {
+			t.Fatalf("the recorded payments do not open with the spend uncredited for %s: %+v, %v", unresolved, payments, err)
+		}
+		record(false, "spend "+lost.Reference+" is unresolved after 48 hours", computeservice.ComputeProviderStatusOut)
+		if hour() {
+			t.Fatal("the hour lists Chutes' model after its gate failed")
+		}
 		dana.awaitEntry(ctx, userTeeModel, "gone", func(entry *sidecar.InferModelsEntry) bool { return entry == nil })
 		dana.requireOtherAlone(ctx)
 		dana.requireInferRefused(ctx, userTeeModel, sidecar.InferErrorModelRefused, userTeepUnlisted)
 		agent.requireRefused(ctx, "Is it open still?", sidecar.InferErrorModelRefused, userTeepUnlisted)
-		treasury.restart(ctx, dana)
-		awaitPassiveVaultT3(t, ctx, "the page of the uncredited spend", func(context.Context) (bool, error) {
-			return pages() == before+1, nil
-		})
 		treasury.requireGammaAlone(ctx)
 		world.reached("the models' leave")
 
-		// The operator writes the lost spend off and pays again, and Chutes credits that one.
+		// Chutes credits spends again: the operator writes the lost one off and pays once more, and the gate passes.
 		treasury.chain.Disarm(computetest.FakeGammaFaultUncredited)
 		if marked, err := computemodel.ComputePaymentCredit(world.env, ctx, lost.PaymentId, 0, treasury.clock.Now()); err != nil || !marked {
 			t.Fatalf("record what became of the spend: %t, %v", marked, err)
 		}
 		treasury.raise(ctx)
+		record(true, "E5: a new spend was credited", computeservice.ComputeProviderStatusGated)
+		if !hour() {
+			t.Fatal("the hour does not list Chutes' model once its gate passed again")
+		}
 		treasury.restartAndRead(ctx, false, dana)
 		dana.awaitEntry(ctx, userTeeModel, "back", userTeepOffered)
 		agent.requirePriced(ctx, "And now?", "Credited at last.")
