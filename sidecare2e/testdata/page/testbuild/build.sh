@@ -19,7 +19,7 @@ shift 4
 mkdir -p -- "$output/sidecar.ur.io"
 for name in allowed-origins.json promoted.py stage.mjs client v1; do cp -R -- "$mmm/sidecar.ur.io/$name" "$output/sidecar.ur.io/"; done
 cp -- "$mmm/mmm/nginx/nginx.conf.j2" "$mmm/mmm/nginx/mime.types" "$sdk/js/test/fake_indexeddb.mjs" "$output/"
-cp -- "$("$@" env GOROOT | tail -1)/lib/wasm/wasm_exec.js" "$output/"
+cp -f -- "$("$@" env GOROOT | tail -1)/lib/wasm/wasm_exec.js" "$output/"
 cat > "$output/test/overlay.json" <<JSON
 {"Replace": {
   "$sdk/js/cmd/sidecarwasm/roots_js.go": "$recipe/roots_js.go",
